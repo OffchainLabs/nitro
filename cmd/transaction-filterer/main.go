@@ -14,10 +14,8 @@ import (
 	"github.com/knadh/koanf/parsers/json"
 	"github.com/spf13/pflag"
 
-	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/ethclient"
 
-	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/cmd/conf"
 	"github.com/offchainlabs/nitro/cmd/genericconf"
 	"github.com/offchainlabs/nitro/cmd/transaction-filterer/api"
@@ -227,39 +225,12 @@ func mainImpl() int {
 		return 1
 	}
 
-	var pruneOpts *api.PruneOptions
-	if config.Pruning.Enable {
-		if !common.IsHexAddress(config.ParentChain.Bridge) {
-			fmt.Fprintf(os.Stderr, "parent-chain.bridge is required and must be a valid hex address when pruning is enabled; got %q\n", config.ParentChain.Bridge)
-			return 1
-		}
-		bridgeAddr := common.HexToAddress(config.ParentChain.Bridge)
-		if bridgeAddr == (common.Address{}) {
-			fmt.Fprintf(os.Stderr, "parent-chain.bridge must not be the zero address\n")
-			return 1
-		}
-		parentChainRPCConfigFetcher := func() *rpcclient.ClientConfig { return &config.ParentChain.Connection }
-		parentChainRPCClient := rpcclient.NewRpcClient(parentChainRPCConfigFetcher, nil)
-		if err := parentChainRPCClient.Start(ctx); err != nil {
-			fmt.Fprintf(os.Stderr, "error starting parent chain rpc client: %v\n", err)
-			return 1
-		}
-		defer parentChainRPCClient.Close()
-		parentChainClient := ethclient.NewClient(parentChainRPCClient)
-		defer parentChainClient.Close()
-
-		delayedBridge, err := arbnode.NewDelayedBridge(parentChainClient, bridgeAddr, 0)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "error creating delayed bridge: %v\n", err)
-			return 1
-		}
-
-		pruneOpts, err = api.NewPruneOptions(config.Pruning, big.NewInt(config.ChainId), parentChainClient, sequencerClient, delayedBridge)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "error creating prune options: %v\n", err)
-			return 1
-		}
+	pruneOpts, prunerCleanup, err := api.SetupPruning(ctx, config.Pruning, config.ChainId, config.ParentChain.Connection, config.ParentChain.Bridge, sequencerClient)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error setting up pruning: %v\n", err)
+		return 1
 	}
+	defer prunerCleanup()
 
 	stack, service, err := api.NewStack(&stackConf, txOpts, sequencerClient, pruneOpts)
 	if err != nil {

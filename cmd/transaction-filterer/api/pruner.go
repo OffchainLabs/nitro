@@ -23,6 +23,7 @@ import (
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbos"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
+	"github.com/offchainlabs/nitro/util/rpcclient"
 	"github.com/offchainlabs/nitro/util/stopwaiter"
 )
 
@@ -104,6 +105,50 @@ func NewPruneOptions(
 		childChainClient:  childChainClient,
 		delayedBridge:     delayedBridge,
 	}, nil
+}
+
+// SetupPruning starts a parent-chain RPC client, constructs the delayed bridge, and returns
+// validated PruneOptions plus a cleanup func that closes the parent-chain client. Returns
+// (nil, no-op, nil) when cfg.Enable is false.
+func SetupPruning(
+	ctx context.Context,
+	cfg PruneConfig,
+	chainId int64,
+	parentChainConn rpcclient.ClientConfig,
+	bridgeAddr string,
+	sequencerClient *ethclient.Client,
+) (*PruneOptions, func(), error) {
+	noop := func() {}
+	if !cfg.Enable {
+		return nil, noop, nil
+	}
+	if !common.IsHexAddress(bridgeAddr) {
+		return nil, noop, fmt.Errorf("parent-chain.bridge is required and must be a valid hex address; got %q", bridgeAddr)
+	}
+	addr := common.HexToAddress(bridgeAddr)
+	if addr == (common.Address{}) {
+		return nil, noop, errors.New("parent-chain.bridge must not be the zero address")
+	}
+	parentChainRPCClient := rpcclient.NewRpcClient(func() *rpcclient.ClientConfig { return &parentChainConn }, nil)
+	if err := parentChainRPCClient.Start(ctx); err != nil {
+		return nil, noop, fmt.Errorf("starting parent chain rpc client: %w", err)
+	}
+	parentChainClient := ethclient.NewClient(parentChainRPCClient)
+	cleanup := func() {
+		parentChainClient.Close()
+		parentChainRPCClient.Close()
+	}
+	delayedBridge, err := arbnode.NewDelayedBridge(parentChainClient, addr, 0)
+	if err != nil {
+		cleanup()
+		return nil, noop, fmt.Errorf("creating delayed bridge: %w", err)
+	}
+	opts, err := NewPruneOptions(cfg, big.NewInt(chainId), parentChainClient, sequencerClient, delayedBridge)
+	if err != nil {
+		cleanup()
+		return nil, noop, err
+	}
+	return opts, cleanup, nil
 }
 
 type pruner struct {
