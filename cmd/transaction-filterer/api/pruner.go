@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"sync/atomic"
 	"time"
 
 	"github.com/spf13/pflag"
 
+	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/log"
@@ -19,8 +21,9 @@ import (
 	"github.com/ethereum/go-ethereum/rpc"
 
 	"github.com/offchainlabs/nitro/arbnode"
-	"github.com/offchainlabs/nitro/arbnode/mel"
 	"github.com/offchainlabs/nitro/arbos"
+	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
+	"github.com/offchainlabs/nitro/util/stopwaiter"
 )
 
 type PruneConfig struct {
@@ -47,6 +50,10 @@ func (c *PruneConfig) Validate() error {
 	if c.ParentBlockChunkSize == 0 {
 		return errors.New("pruning.parent-block-chunk-size must be positive")
 	}
+	// Either both start fields are zero (genesis) or both must be set; mixing yields permanent gap-stall.
+	if (c.StartParentBlock == 0) != (c.StartDelayedMsgIdx == 0) {
+		return errors.New("pruning.start-parent-block and pruning.start-delayed-msg-idx must both be zero or both non-zero")
+	}
 	return nil
 }
 
@@ -58,94 +65,150 @@ func PruneConfigAddOptions(prefix string, f *pflag.FlagSet) {
 	f.Uint64(prefix+".parent-block-chunk-size", DefaultPruneConfig.ParentBlockChunkSize, "max parent chain block range per LookupMessagesInRange call")
 }
 
-// PruneOptions bundles the runtime dependencies the pruner needs.
-// All fields are required when Config.Enable is true.
 type PruneOptions struct {
-	Config            PruneConfig
-	ChainId           *big.Int
-	ParentChainClient *ethclient.Client
-	ChildChainClient  *ethclient.Client
-	DelayedBridge     *arbnode.DelayedBridge
-}
-
-func validatePruneOptions(p *PruneOptions) error {
-	if p == nil || !p.Config.Enable {
-		return nil
-	}
-	if err := p.Config.Validate(); err != nil {
-		return err
-	}
-	if p.ChainId == nil {
-		return errors.New("pruning enabled but chain ID not provided")
-	}
-	if p.ParentChainClient == nil {
-		return errors.New("pruning enabled but parent chain client not provided")
-	}
-	if p.ChildChainClient == nil {
-		return errors.New("pruning enabled but child chain client not provided")
-	}
-	if p.DelayedBridge == nil {
-		return errors.New("pruning enabled but delayed bridge not provided")
-	}
-	return nil
-}
-
-// pruner scans parent-chain delayed messages in order, gates on child-chain finality,
-// and yields the transaction hashes contained in each finalized-and-sequenced message.
-// Consumers decide what to do with the hashes (typically: IsTransactionFiltered + unfilter).
-type pruner struct {
 	config            PruneConfig
 	chainId           *big.Int
 	parentChainClient *ethclient.Client
 	childChainClient  *ethclient.Client
 	delayedBridge     *arbnode.DelayedBridge
+}
+
+func NewPruneOptions(
+	cfg PruneConfig,
+	chainId *big.Int,
+	parentChainClient, childChainClient *ethclient.Client,
+	delayedBridge *arbnode.DelayedBridge,
+) (*PruneOptions, error) {
+	if !cfg.Enable {
+		return &PruneOptions{config: cfg}, nil
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	if chainId == nil {
+		return nil, errors.New("pruning enabled but chain ID not provided")
+	}
+	if parentChainClient == nil {
+		return nil, errors.New("pruning enabled but parent chain client not provided")
+	}
+	if childChainClient == nil {
+		return nil, errors.New("pruning enabled but child chain client not provided")
+	}
+	if delayedBridge == nil {
+		return nil, errors.New("pruning enabled but delayed bridge not provided")
+	}
+	return &PruneOptions{
+		config:            cfg,
+		chainId:           chainId,
+		parentChainClient: parentChainClient,
+		childChainClient:  childChainClient,
+		delayedBridge:     delayedBridge,
+	}, nil
+}
+
+type pruner struct {
+	stopwaiter.StopWaiter
+
+	config            PruneConfig
+	chainId           *big.Int
+	parentChainClient *ethclient.Client
+	childChainClient  *ethclient.Client
+	delayedBridge     *arbnode.DelayedBridge
+	manager           *atomic.Pointer[precompilesgen.ArbFilteredTransactionsManager]
+	unfilterQueue     chan<- common.Hash
+
 	nextParentBlock   uint64
 	nextDelayedMsgIdx uint64
 }
 
-func newPruner(opts *PruneOptions) (*pruner, error) {
-	if err := validatePruneOptions(opts); err != nil {
-		return nil, err
+func newPruner(
+	opts *PruneOptions,
+	manager *atomic.Pointer[precompilesgen.ArbFilteredTransactionsManager],
+	unfilterQueue chan<- common.Hash,
+) *pruner {
+	if opts == nil || !opts.config.Enable {
+		return &pruner{}
 	}
-	p := &pruner{}
-	if opts == nil || !opts.Config.Enable {
-		return p, nil
+	return &pruner{
+		config:            opts.config,
+		chainId:           opts.chainId,
+		parentChainClient: opts.parentChainClient,
+		childChainClient:  opts.childChainClient,
+		delayedBridge:     opts.delayedBridge,
+		manager:           manager,
+		unfilterQueue:     unfilterQueue,
+		nextParentBlock:   opts.config.StartParentBlock,
+		nextDelayedMsgIdx: opts.config.StartDelayedMsgIdx,
 	}
-	p.config = opts.Config
-	p.chainId = opts.ChainId
-	p.parentChainClient = opts.ParentChainClient
-	p.childChainClient = opts.ChildChainClient
-	p.delayedBridge = opts.DelayedBridge
-	p.nextParentBlock = opts.Config.StartParentBlock
-	p.nextDelayedMsgIdx = opts.Config.StartDelayedMsgIdx
-	return p, nil
 }
 
-// pruneResult carries the output of a single scan tick.
-// FinalizedChildNumber is the child-chain block the caller should use for state-read CallOpts.
-type pruneResult struct {
-	Hashes               []common.Hash
-	FinalizedChildNumber *big.Int
+func (p *pruner) Start(ctx context.Context) {
+	if !p.config.Enable {
+		return
+	}
+	p.StopWaiter.Start(ctx, p)
+	if p.config.StartParentBlock == 0 && p.config.StartDelayedMsgIdx == 0 {
+		log.Info("pruner scanning from genesis; set pruning.start-parent-block and pruning.start-delayed-msg-idx to avoid rescan on each restart")
+	}
+	p.CallIteratively(p.tick)
 }
 
-func (p *pruner) step(ctx context.Context) (pruneResult, error) {
+func (p *pruner) StopAndWait() {
+	if !p.config.Enable {
+		return
+	}
+	p.StopWaiter.StopAndWait()
+}
+
+func (p *pruner) tick(ctx context.Context) time.Duration {
+	manager := p.manager.Load()
+	if manager == nil {
+		log.Info("pruner: sequencer client not set yet; skipping tick")
+		return p.config.PollInterval
+	}
+	if err := p.scanAndEnqueueUnfilters(ctx, manager); err != nil {
+		log.Warn("pruner tick failed", "err", err)
+	}
+	return p.config.PollInterval
+}
+
+func canProcessDelayedMsg(delayedMsgIdx, sequencedDelayedCount uint64) bool {
+	return delayedMsgIdx < sequencedDelayedCount
+}
+
+type msgGroup struct {
+	DelayedMsgIdx          uint64
+	DelayedTxHashes        []common.Hash
+	ParentChainBlockNumber uint64
+}
+
+type scanResult struct {
+	Groups                 []msgGroup
+	FinalizedChildNumber   *big.Int
+	LastScannedParentBlock uint64
+	Stopped                bool
+	StopParentBlock        uint64
+}
+
+// scan never advances pruner state; the caller advances per group on processing success.
+func (p *pruner) scan(ctx context.Context) (*scanResult, error) {
 	finalizedChild, err := p.childChainClient.HeaderByNumber(ctx, big.NewInt(rpc.FinalizedBlockNumber.Int64()))
 	if err != nil {
-		return pruneResult{}, fmt.Errorf("child chain finalized header: %w", err)
+		return nil, fmt.Errorf("child chain finalized header: %w", err)
 	}
 	// L2 block header Nonce holds the cumulative count of delayed messages sequenced up to and including this block.
-	cumulativeDelayed := finalizedChild.Nonce.Uint64()
-	if p.nextDelayedMsgIdx >= cumulativeDelayed {
-		return pruneResult{}, nil
+	sequencedDelayedCount := finalizedChild.Nonce.Uint64()
+	if !canProcessDelayedMsg(p.nextDelayedMsgIdx, sequencedDelayedCount) {
+		return nil, nil
 	}
 
 	finalizedParent, err := p.parentChainClient.HeaderByNumber(ctx, big.NewInt(rpc.FinalizedBlockNumber.Int64()))
 	if err != nil {
-		return pruneResult{}, fmt.Errorf("parent chain finalized header: %w", err)
+		return nil, fmt.Errorf("parent chain finalized header: %w", err)
 	}
 	finalizedParentNum := finalizedParent.Number.Uint64()
 	if p.nextParentBlock > finalizedParentNum {
-		return pruneResult{}, nil
+		return nil, nil
 	}
 
 	toBlock := min(p.nextParentBlock+p.config.ParentBlockChunkSize-1, finalizedParentNum)
@@ -156,51 +219,111 @@ func (p *pruner) step(ctx context.Context) (pruneResult, error) {
 		nil,
 	)
 	if err != nil {
-		return pruneResult{}, fmt.Errorf("lookup delayed messages: %w", err)
+		return nil, fmt.Errorf("lookup delayed messages: %w", err)
 	}
 
-	hashes, stopParentBlock, stopped := p.collectHashes(msgs, cumulativeDelayed)
-	if stopped {
-		p.nextParentBlock = stopParentBlock
-	} else {
-		p.nextParentBlock = toBlock + 1
+	res := &scanResult{
+		FinalizedChildNumber:   finalizedChild.Number,
+		LastScannedParentBlock: toBlock,
 	}
-	return pruneResult{Hashes: hashes, FinalizedChildNumber: finalizedChild.Number}, nil
-}
-
-// collectHashes iterates sorted-by-idx delayed messages, parses each in order, and accumulates
-// the contained tx hashes. Returns (hashes, stopParentBlock, stopped). stopped=true means the
-// scan halted mid-range because the next msg is past child-chain finality or has an idx gap;
-// the caller should resume from stopParentBlock next tick.
-func (p *pruner) collectHashes(msgs []*mel.DelayedInboxMessage, cumulativeDelayed uint64) ([]common.Hash, uint64, bool) {
-	var hashes []common.Hash
+	expectedNextIdx := p.nextDelayedMsgIdx
 	for _, msg := range msgs {
-		if msg.Message.Header.RequestId == nil {
+		delayedMsgIdx, err := msg.Message.Header.SeqNum()
+		if err != nil {
+			log.Error("delayed message missing or invalid requestId", "err", err, "parentBlock", msg.ParentChainBlockNumber)
+			res.Stopped = true
+			res.StopParentBlock = msg.ParentChainBlockNumber
+			return res, nil
+		}
+		if delayedMsgIdx < p.nextDelayedMsgIdx {
 			continue
 		}
-		idx := new(big.Int).SetBytes(msg.Message.Header.RequestId[:]).Uint64()
-		if idx < p.nextDelayedMsgIdx {
-			continue
+		// Bridge emits contiguously; a gap means Start{ParentBlock,DelayedMsgIdx} are misaligned. Stop and surface.
+		if delayedMsgIdx != expectedNextIdx {
+			log.Error("delayed message index gap", "expected", expectedNextIdx, "got", delayedMsgIdx, "parentBlock", msg.ParentChainBlockNumber)
+			res.Stopped = true
+			res.StopParentBlock = msg.ParentChainBlockNumber
+			return res, nil
 		}
-		if idx != p.nextDelayedMsgIdx {
-			log.Error("delayed message index gap", "expected", p.nextDelayedMsgIdx, "got", idx, "parentBlock", msg.ParentChainBlockNumber)
-			return hashes, msg.ParentChainBlockNumber, true
-		}
-		if idx >= cumulativeDelayed {
-			return hashes, msg.ParentChainBlockNumber, true
+		if !canProcessDelayedMsg(delayedMsgIdx, sequencedDelayedCount) {
+			res.Stopped = true
+			res.StopParentBlock = msg.ParentChainBlockNumber
+			return res, nil
 		}
 		// ArbOS version only matters for L1MessageType_BatchPostingReport (internal tx, never filtered),
 		// so the max supported version parses every user-facing message kind correctly.
 		txs, err := arbos.ParseL2Transactions(msg.Message, p.chainId, params.MaxDebugArbosVersionSupported)
 		if err != nil {
-			// Same log-and-continue handling as arbos/block_processor.go and execution/gethexec/executionengine.go.
-			log.Warn("error parsing incoming delayed message", "idx", idx, "kind", msg.Message.Header.Kind, "err", err)
-		} else {
-			for _, tx := range txs {
-				hashes = append(hashes, tx.Hash())
-			}
+			log.Error("error parsing incoming delayed message", "delayedMsgIdx", delayedMsgIdx, "kind", msg.Message.Header.Kind, "err", err)
+			res.Stopped = true
+			res.StopParentBlock = msg.ParentChainBlockNumber
+			return res, nil
 		}
-		p.nextDelayedMsgIdx = idx + 1
+		var delayedTxHashes []common.Hash
+		for _, tx := range txs {
+			delayedTxHashes = append(delayedTxHashes, tx.Hash())
+		}
+		res.Groups = append(res.Groups, msgGroup{
+			DelayedMsgIdx:          delayedMsgIdx,
+			DelayedTxHashes:        delayedTxHashes,
+			ParentChainBlockNumber: msg.ParentChainBlockNumber,
+		})
+		expectedNextIdx = delayedMsgIdx + 1
 	}
-	return hashes, 0, false
+	return res, nil
+}
+
+// scanAndEnqueueUnfilters advances per-group on success; nextParentBlock advances only after every group, so a failure mid-chunk retries cleanly.
+func (p *pruner) scanAndEnqueueUnfilters(ctx context.Context, manager *precompilesgen.ArbFilteredTransactionsManager) error {
+	res, err := p.scan(ctx)
+	if err != nil {
+		return err
+	}
+	if res == nil {
+		return nil
+	}
+	callOpts := &bind.CallOpts{
+		Context:     ctx,
+		BlockNumber: res.FinalizedChildNumber,
+	}
+	for _, g := range res.Groups {
+		if !p.processGroup(ctx, manager, callOpts, g) {
+			return nil
+		}
+		p.nextDelayedMsgIdx = g.DelayedMsgIdx + 1
+	}
+	if res.Stopped {
+		p.nextParentBlock = res.StopParentBlock
+	} else {
+		p.nextParentBlock = res.LastScannedParentBlock + 1
+	}
+	return nil
+}
+
+// processGroup returns false on ctx cancellation; the caller must not advance state past g.
+func (p *pruner) processGroup(
+	ctx context.Context,
+	manager *precompilesgen.ArbFilteredTransactionsManager,
+	callOpts *bind.CallOpts,
+	g msgGroup,
+) bool {
+	for _, h := range g.DelayedTxHashes {
+		filtered, err := manager.IsTransactionFiltered(callOpts, h)
+		if err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return false
+			}
+			// Fail-open: check is a gas optimization; DeleteFilteredTransaction is idempotent on-chain.
+			log.Warn("IsTransactionFiltered check failed; enqueueing unfilter optimistically", "txHash", h.Hex(), "err", err)
+		} else if !filtered {
+			continue
+		}
+		select {
+		case p.unfilterQueue <- h:
+			log.Info("enqueued unfilter", "txHash", h.Hex())
+		case <-ctx.Done():
+			return false
+		}
+	}
+	return true
 }

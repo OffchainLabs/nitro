@@ -254,26 +254,20 @@ func mainImpl() int {
 			return 1
 		}
 
-		pruneOpts = &api.PruneOptions{
-			Config:            config.Pruning,
-			ChainId:           big.NewInt(config.ChainId),
-			ParentChainClient: parentChainClient,
-			ChildChainClient:  sequencerClient,
-			DelayedBridge:     delayedBridge,
+		pruneOpts, err = api.NewPruneOptions(config.Pruning, big.NewInt(config.ChainId), parentChainClient, sequencerClient, delayedBridge)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error creating prune options: %v\n", err)
+			return 1
 		}
 	}
 
-	stack, api, err := api.NewStack(&stackConf, txOpts, sequencerClient, pruneOpts)
+	stack, service, err := api.NewStack(&stackConf, txOpts, sequencerClient, pruneOpts)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error creating stack: %v\n", err)
 		return 1
 	}
-	err = api.Start(ctx)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "error starting API: %v\n", err)
-		return 1
-	}
-	defer api.StopAndWait()
+	service.Start(ctx)
+	defer service.StopAndWait()
 
 	err = stack.Start()
 	if err != nil {

@@ -139,7 +139,7 @@ func waitForDelayedSequencerResume(t *testing.T, ctx context.Context, builder *N
 	t.Fatal("timeout waiting for delayed sequencer to resume")
 }
 
-func createTransactionFiltererService(t *testing.T, ctx context.Context, builder *NodeBuilder, filtererName string) *api.TransactionFiltererAPI {
+func createTransactionFiltererService(t *testing.T, ctx context.Context, builder *NodeBuilder, filtererName string) *api.Service {
 	t.Helper()
 
 	filtererTxOpts := builder.L2Info.GetDefaultTransactOpts(filtererName, ctx)
@@ -153,8 +153,7 @@ func createTransactionFiltererService(t *testing.T, ctx context.Context, builder
 	transactionFiltererStack, transactionFiltererAPI, err := api.NewStack(&transactionFiltererStackConf, &filtererTxOpts, nil, nil)
 	require.NoError(t, err)
 
-	err = transactionFiltererAPI.Start(ctx)
-	require.NoError(t, err)
+	transactionFiltererAPI.Start(ctx)
 	t.Cleanup(func() { transactionFiltererAPI.StopAndWait() })
 
 	err = transactionFiltererStack.Start()
@@ -2897,19 +2896,20 @@ func TestTransactionFiltererPruner(t *testing.T) {
 	delayedBridge, err := arbnode.NewDelayedBridge(builder.L1.Client, bridgeAddr, 0)
 	require.NoError(t, err)
 
-	pruneOpts := &api.PruneOptions{
-		Config: api.PruneConfig{
+	pruneOpts, err := api.NewPruneOptions(
+		api.PruneConfig{
 			Enable:               true,
 			StartParentBlock:     0,
 			StartDelayedMsgIdx:   0,
 			PollInterval:         200 * time.Millisecond,
 			ParentBlockChunkSize: 10000,
 		},
-		ChainId:           chaininfo.ArbitrumDevTestChainConfig().ChainID,
-		ParentChainClient: builder.L1.Client,
-		ChildChainClient:  builder.L2.Client,
-		DelayedBridge:     delayedBridge,
-	}
+		chaininfo.ArbitrumDevTestChainConfig().ChainID,
+		builder.L1.Client,
+		builder.L2.Client,
+		delayedBridge,
+	)
+	require.NoError(t, err)
 
 	filtererStackConf := api.DefaultStackConfig
 	filtererStackConf.HTTPPort = 0
@@ -2917,7 +2917,7 @@ func TestTransactionFiltererPruner(t *testing.T) {
 	filtererStackConf.AuthPort = 0
 	filtererStack, filtererAPI, err := api.NewStack(&filtererStackConf, &filtererTxOpts, builder.L2.Client, pruneOpts)
 	require.NoError(t, err)
-	require.NoError(t, filtererAPI.Start(ctx))
+	filtererAPI.Start(ctx)
 	t.Cleanup(filtererAPI.StopAndWait)
 	require.NoError(t, filtererStack.Start())
 	t.Cleanup(func() { filtererStack.Close() })

@@ -9,135 +9,37 @@ import (
 	"net/http"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
-	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/p2p"
 	"github.com/ethereum/go-ethereum/rpc"
 
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
-	"github.com/offchainlabs/nitro/util/stopwaiter"
 )
 
 const filterQueueSize = 100
 
 type TransactionFiltererAPI struct {
-	stopwaiter.StopWaiter
-
-	filterQueue   chan common.Hash
-	unfilterQueue chan common.Hash
-
-	arbFilteredTransactionsManager atomic.Pointer[precompilesgen.ArbFilteredTransactionsManager]
-	txOpts                         *bind.TransactOpts
-
-	prune *pruner
+	filterQueue   chan<- common.Hash
+	unfilterQueue chan<- common.Hash
 }
 
-func NewTransactionFiltererAPI(
-	manager *precompilesgen.ArbFilteredTransactionsManager,
-	txOpts *bind.TransactOpts,
-	pruneOpts *PruneOptions,
-) (*TransactionFiltererAPI, error) {
-	p, err := newPruner(pruneOpts)
-	if err != nil {
-		return nil, err
-	}
-	api := &TransactionFiltererAPI{
-		filterQueue:   make(chan common.Hash, filterQueueSize),
-		unfilterQueue: make(chan common.Hash, filterQueueSize),
-		txOpts:        txOpts,
-		prune:         p,
-	}
-	api.arbFilteredTransactionsManager.Store(manager)
-	return api, nil
-}
-
-func (t *TransactionFiltererAPI) Start(ctx context.Context) error {
-	t.StopWaiter.Start(ctx, t)
-	t.LaunchThread(func(ctx context.Context) {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case h := <-t.filterQueue:
-				t.filter(ctx, h)
-			case h := <-t.unfilterQueue:
-				t.unfilter(ctx, h)
-			}
-		}
-	})
-	if t.prune.config.Enable {
-		if t.prune.config.StartParentBlock == 0 && t.prune.config.StartDelayedMsgIdx == 0 {
-			log.Warn("pruner scanning from genesis; set pruning.start-parent-block and pruning.start-delayed-msg-idx to avoid rescan on each restart")
-		}
-		t.CallIteratively(func(ctx context.Context) time.Duration {
-			manager := t.arbFilteredTransactionsManager.Load()
-			if manager == nil {
-				log.Info("pruner: sequencer client not set yet; skipping tick")
-				return t.prune.config.PollInterval
-			}
-			result, err := t.prune.step(ctx)
-			if err != nil {
-				log.Warn("pruner step failed", "err", err)
-				return t.prune.config.PollInterval
-			}
-			t.checkAndUnfilter(ctx, manager, result)
-			return t.prune.config.PollInterval
-		})
-	}
-	return nil
-}
-
-// checkAndUnfilter checks each candidate hash against the on-chain filter set at the finalized
-// child-chain block and enqueues filtered entries for removal via the shared consumer. Transient
-// network retries are handled by rpcclient.RpcClient.CallContext underneath IsTransactionFiltered.
-func (t *TransactionFiltererAPI) checkAndUnfilter(ctx context.Context, manager *precompilesgen.ArbFilteredTransactionsManager, result pruneResult) {
-	if len(result.Hashes) == 0 {
-		return
-	}
-	callOpts := &bind.CallOpts{
-		Context:     ctx,
-		BlockNumber: result.FinalizedChildNumber,
-	}
-	for _, h := range result.Hashes {
-		filtered, err := manager.IsTransactionFiltered(callOpts, h)
-		if err != nil {
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				return
-			}
-			// Fail-open: check is a gas optimization; DeleteFilteredTransaction is idempotent on-chain.
-			log.Warn("IsTransactionFiltered check failed; enqueueing unfilter optimistically", "txHash", h.Hex(), "err", err)
-		} else if !filtered {
-			continue
-		}
-		select {
-		case t.unfilterQueue <- h:
-			log.Info("enqueued unfilter", "txHash", h.Hex())
-		case <-ctx.Done():
-			return
-		}
-	}
-}
-
-// Filter adds the given transaction hash to the filtered transactions set,
-// which is managed by the ArbFilteredTransactionsManager precompile.
-// Requests are processed sequentially by a single consumer goroutine to avoid nonce collisions.
+// Filter enqueues txHashToFilter for addition to the on-chain filter set.
 func (t *TransactionFiltererAPI) Filter(ctx context.Context, txHashToFilter common.Hash) error {
-	return t.enqueue(ctx, t.filterQueue, txHashToFilter)
+	return enqueue(ctx, t.filterQueue, txHashToFilter)
 }
 
-// Unfilter removes the given transaction hash from the filtered transactions set via the shared consumer.
+// Unfilter enqueues txHashToUnfilter for removal from the on-chain filter set.
 func (t *TransactionFiltererAPI) Unfilter(ctx context.Context, txHashToUnfilter common.Hash) error {
-	return t.enqueue(ctx, t.unfilterQueue, txHashToUnfilter)
+	return enqueue(ctx, t.unfilterQueue, txHashToUnfilter)
 }
 
-func (t *TransactionFiltererAPI) enqueue(ctx context.Context, q chan<- common.Hash, h common.Hash) error {
+func enqueue(ctx context.Context, q chan<- common.Hash, h common.Hash) error {
 	select {
 	case q <- h:
 		return nil
@@ -146,45 +48,49 @@ func (t *TransactionFiltererAPI) enqueue(ctx context.Context, q chan<- common.Ha
 	}
 }
 
-func (t *TransactionFiltererAPI) filter(ctx context.Context, h common.Hash) {
-	t.submit(ctx, "filter", h, func(m *precompilesgen.ArbFilteredTransactionsManager, o *bind.TransactOpts) (*types.Transaction, error) {
-		return m.AddFilteredTransaction(o, h)
-	})
+type Service struct {
+	api      *TransactionFiltererAPI
+	consumer *queueConsumer
+	pruner   *pruner
+	manager  *atomic.Pointer[precompilesgen.ArbFilteredTransactionsManager]
 }
 
-func (t *TransactionFiltererAPI) unfilter(ctx context.Context, h common.Hash) {
-	t.submit(ctx, "unfilter", h, func(m *precompilesgen.ArbFilteredTransactionsManager, o *bind.TransactOpts) (*types.Transaction, error) {
-		return m.DeleteFilteredTransaction(o, h)
-	})
+func NewService(
+	manager *precompilesgen.ArbFilteredTransactionsManager,
+	txOpts *bind.TransactOpts,
+	pruneOpts *PruneOptions,
+) *Service {
+	managerPtr := &atomic.Pointer[precompilesgen.ArbFilteredTransactionsManager]{}
+	if manager != nil {
+		managerPtr.Store(manager)
+	}
+	filterQueue := make(chan common.Hash, filterQueueSize)
+	unfilterQueue := make(chan common.Hash, filterQueueSize)
+	return &Service{
+		api: &TransactionFiltererAPI{
+			filterQueue:   filterQueue,
+			unfilterQueue: unfilterQueue,
+		},
+		consumer: newQueueConsumer(filterQueue, unfilterQueue, txOpts, managerPtr),
+		pruner:   newPruner(pruneOpts, managerPtr, unfilterQueue),
+		manager:  managerPtr,
+	}
 }
 
-func (t *TransactionFiltererAPI) submit(
-	ctx context.Context,
-	op string,
-	h common.Hash,
-	call func(*precompilesgen.ArbFilteredTransactionsManager, *bind.TransactOpts) (*types.Transaction, error),
-) {
-	txOpts := *t.txOpts
-	txOpts.Context = ctx
+func (s *Service) Start(ctx context.Context) {
+	s.consumer.Start(ctx)
+	s.pruner.Start(ctx)
+}
 
-	log.Info("Received "+op+" request", "txHash", h.Hex())
-	manager := t.arbFilteredTransactionsManager.Load()
-	if manager == nil {
-		log.Warn("Sequencer client not set yet")
-		return
-	}
-	tx, err := call(manager, &txOpts)
-	if err != nil {
-		log.Warn("Failed to "+op+" transaction", "txHash", h.Hex(), "err", err)
-		return
-	}
-	log.Info("Submitted "+op+" transaction", "txHash", h.Hex(), "onchainTxHash", tx.Hash().Hex())
+func (s *Service) StopAndWait() {
+	s.pruner.StopAndWait()
+	s.consumer.StopAndWait()
 }
 
 // Only used for testing.
-// Sequencer and TransactionFiltererAPI depend on each other, as a workaround for the egg/chicken problem,
+// Sequencer and Service depend on each other, as a workaround for the egg/chicken problem,
 // we set the sequencer client after both are created.
-func (t *TransactionFiltererAPI) SetSequencerClient(_ *testing.T, sequencerClient *ethclient.Client) error {
+func (s *Service) SetSequencerClient(_ *testing.T, sequencerClient *ethclient.Client) error {
 	if sequencerClient == nil {
 		return errors.New("cannot set nil sequencer client")
 	}
@@ -195,7 +101,7 @@ func (t *TransactionFiltererAPI) SetSequencerClient(_ *testing.T, sequencerClien
 	if err != nil {
 		return err
 	}
-	t.arbFilteredTransactionsManager.Store(arbFilteredTransactionsManager)
+	s.manager.Store(arbFilteredTransactionsManager)
 	return nil
 }
 
@@ -225,7 +131,7 @@ func NewStack(
 	txOpts *bind.TransactOpts,
 	sequencerClient *ethclient.Client,
 	pruneOpts *PruneOptions,
-) (*node.Node, *TransactionFiltererAPI, error) {
+) (*node.Node, *Service, error) {
 	stack, err := node.New(stackConfig)
 	if err != nil {
 		return nil, nil, err
@@ -242,14 +148,11 @@ func NewStack(
 		}
 	}
 
-	api, err := NewTransactionFiltererAPI(arbFilteredTransactionsManager, txOpts, pruneOpts)
-	if err != nil {
-		return nil, nil, err
-	}
+	service := NewService(arbFilteredTransactionsManager, txOpts, pruneOpts)
 	apis := []rpc.API{{
 		Namespace: gethexec.TransactionFiltererNamespace,
 		Version:   "1.0",
-		Service:   api,
+		Service:   service.api,
 		Public:    true,
 	}}
 	stack.RegisterAPIs(apis)
@@ -261,5 +164,5 @@ func NewStack(
 		w.WriteHeader(http.StatusOK)
 	}))
 
-	return stack, api, nil
+	return stack, service, nil
 }
