@@ -22,6 +22,7 @@ import (
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbos"
+	"github.com/offchainlabs/nitro/arbos/arbostypes"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/util/rpcclient"
 	"github.com/offchainlabs/nitro/util/stopwaiter"
@@ -221,6 +222,17 @@ func canProcessDelayedMsg(delayedMsgIdx, sequencedDelayedCount uint64) bool {
 	return delayedMsgIdx < sequencedDelayedCount
 }
 
+func isInternalDelayedMsgKind(kind uint8) bool {
+	switch kind {
+	case arbostypes.L1MessageType_Initialize,
+		arbostypes.L1MessageType_BatchPostingReport,
+		arbostypes.L1MessageType_BatchForGasEstimation,
+		arbostypes.L1MessageType_Invalid:
+		return true
+	}
+	return false
+}
+
 type msgGroup struct {
 	DelayedMsgIdx          uint64
 	DelayedTxHashes        []common.Hash
@@ -295,18 +307,19 @@ func (p *pruner) scan(ctx context.Context) (*scanResult, error) {
 			res.StopParentBlock = msg.ParentChainBlockNumber
 			return res, nil
 		}
-		// ArbOS version only matters for L1MessageType_BatchPostingReport (internal tx, never filtered),
-		// so the max supported version parses every user-facing message kind correctly.
-		txs, err := arbos.ParseL2Transactions(msg.Message, p.chainId, params.MaxDebugArbosVersionSupported)
-		if err != nil {
-			log.Error("error parsing incoming delayed message", "delayedMsgIdx", delayedMsgIdx, "kind", msg.Message.Header.Kind, "err", err)
-			res.Stopped = true
-			res.StopParentBlock = msg.ParentChainBlockNumber
-			return res, nil
-		}
 		var delayedTxHashes []common.Hash
-		for _, tx := range txs {
-			delayedTxHashes = append(delayedTxHashes, tx.Hash())
+		// Skip internal kinds: no user-filterable txs.
+		if !isInternalDelayedMsgKind(msg.Message.Header.Kind) {
+			txs, err := arbos.ParseL2Transactions(msg.Message, p.chainId, params.MaxDebugArbosVersionSupported)
+			if err != nil {
+				log.Error("error parsing incoming delayed message", "delayedMsgIdx", delayedMsgIdx, "kind", msg.Message.Header.Kind, "err", err)
+				res.Stopped = true
+				res.StopParentBlock = msg.ParentChainBlockNumber
+				return res, nil
+			}
+			for _, tx := range txs {
+				delayedTxHashes = append(delayedTxHashes, tx.Hash())
+			}
 		}
 		res.Groups = append(res.Groups, msgGroup{
 			DelayedMsgIdx:          delayedMsgIdx,
