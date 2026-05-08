@@ -271,7 +271,7 @@ func (p *pruner) scan(ctx context.Context) (*scanResult, error) {
 		FinalizedChildNumber:   finalizedChild.Number,
 		LastScannedParentBlock: toBlock,
 	}
-	expectedNextIdx := p.nextDelayedMsgIdx
+	expectedNextMsgIdx := p.nextDelayedMsgIdx
 	for _, msg := range msgs {
 		delayedMsgIdx, err := msg.Message.Header.SeqNum()
 		if err != nil {
@@ -284,8 +284,8 @@ func (p *pruner) scan(ctx context.Context) (*scanResult, error) {
 			continue
 		}
 		// Bridge emits contiguously; a gap means Start{ParentBlock,DelayedMsgIdx} are misaligned. Stop and surface.
-		if delayedMsgIdx != expectedNextIdx {
-			log.Error("delayed message index gap", "expected", expectedNextIdx, "got", delayedMsgIdx, "parentBlock", msg.ParentChainBlockNumber)
+		if delayedMsgIdx != expectedNextMsgIdx {
+			log.Error("delayed message index gap", "expected", expectedNextMsgIdx, "got", delayedMsgIdx, "parentBlock", msg.ParentChainBlockNumber)
 			res.Stopped = true
 			res.StopParentBlock = msg.ParentChainBlockNumber
 			return res, nil
@@ -313,7 +313,7 @@ func (p *pruner) scan(ctx context.Context) (*scanResult, error) {
 			DelayedTxHashes:        delayedTxHashes,
 			ParentChainBlockNumber: msg.ParentChainBlockNumber,
 		})
-		expectedNextIdx = delayedMsgIdx + 1
+		expectedNextMsgIdx = delayedMsgIdx + 1
 	}
 	return res, nil
 }
