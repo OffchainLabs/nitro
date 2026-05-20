@@ -650,6 +650,10 @@ func (s *TransactionStreamer) AddBroadcastMessages(feedMessages []*message.Broad
 		if feedMessage.Message.Message == nil || feedMessage.Message.Message.Header == nil {
 			return fmt.Errorf("invalid feed message at sequence number %v", feedMessage.SequenceNumber)
 		}
+		// don't allow feed to fill LegacyBatchGasCost, it can fill the BatchDataStats or nothing
+		// this is because rest of the code assumes if LegacyBatchGasCost is not nil, it means
+		// message was read correctly from parent chain and so BatchDataStats must also be filled
+		feedMessage.Message.Message.LegacyBatchGasCost = nil
 		msgWithBlockInfo := arbostypes.MessageWithMetadataAndBlockInfo{
 			MessageWithMeta: feedMessage.Message,
 			BlockHash:       feedMessage.BlockHash,
