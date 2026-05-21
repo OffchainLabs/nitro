@@ -74,6 +74,23 @@ func TestParseL2TransactionsErrorClassification(t *testing.T) {
 			},
 			wantBuildErr: false,
 		},
+		{
+			name: "sequencer message with garbage data can advance",
+			msg: &arbostypes.L1IncomingMessage{
+				Header: &arbostypes.L1IncomingMessageHeader{Kind: arbostypes.L1MessageType_L2Message},
+				L2msg:  []byte{99},
+			},
+			wantBuildErr: true,
+		},
+		{
+			name: "batch posting report without batchDataStats cannot advance",
+			msg: &arbostypes.L1IncomingMessage{
+				Header: &arbostypes.L1IncomingMessageHeader{Kind: arbostypes.L1MessageType_BatchPostingReport},
+				// 32 timestamp + 20 poster + 32 dataHash + 32 batchNum + 32 l1BaseFee
+				L2msg: make([]byte, 32+20+32+32+32),
+			},
+			wantBuildErr: false,
+		},
 	}
 
 	for _, tc := range tests {
