@@ -500,8 +500,9 @@ func lookupSubmissionTxHash(t *testing.T, ctx context.Context, builder *NodeBuil
 		if message.Message.Header.Kind != arbostypes.L1MessageType_SubmitRetryable {
 			continue
 		}
-		txs, err := arbos.ParseL2Transactions(message.Message, chaininfo.ArbitrumDevTestChainConfig().ChainID, params.MaxDebugArbosVersionSupported)
+		txs, buildOnError, err := arbos.ParseL2Transactions(message.Message, chaininfo.ArbitrumDevTestChainConfig().ChainID, params.MaxDebugArbosVersionSupported)
 		require.NoError(t, err)
+		require.True(t, buildOnError)
 		for _, tx := range txs {
 			if tx.Type() == types.ArbitrumSubmitRetryableTxType {
 				return tx.Hash()

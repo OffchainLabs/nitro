@@ -10,6 +10,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/stretchr/testify/require"
 
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
 )
@@ -39,11 +40,57 @@ func TestSerializeAndParseL1Message(t *testing.T) {
 	if err != nil {
 		t.Error(err)
 	}
-	txes, err := ParseL2Transactions(newMsg, chainId, params.MaxDebugArbosVersionSupported)
+	txes, buildOnErr, err := ParseL2Transactions(newMsg, chainId, params.MaxDebugArbosVersionSupported)
 	if err != nil {
 		t.Error(err)
 	}
+	require.True(t, buildOnErr)
 	if len(txes) != 0 {
 		Fail(t, "unexpected tx count")
+	}
+}
+
+func TestParseL2TransactionsErrorClassification(t *testing.T) {
+	chainID := big.NewInt(42161)
+
+	tests := []struct {
+		name         string
+		msg          *arbostypes.L1IncomingMessage
+		wantBuildErr bool
+	}{
+		{
+			name: "too large l2 message can advance",
+			msg: &arbostypes.L1IncomingMessage{
+				Header: &arbostypes.L1IncomingMessageHeader{Kind: arbostypes.L1MessageType_L2Message},
+				L2msg:  make([]byte, arbostypes.MaxL2MessageSize+1),
+			},
+			wantBuildErr: true,
+		},
+		{
+			name: "unknown kind halts",
+			msg: &arbostypes.L1IncomingMessage{
+				Header: &arbostypes.L1IncomingMessageHeader{Kind: 0},
+			},
+			wantBuildErr: false,
+		},
+		{
+			name: "missing request id for deposit halts",
+			msg: &arbostypes.L1IncomingMessage{
+				Header: &arbostypes.L1IncomingMessageHeader{Kind: arbostypes.L1MessageType_EthDeposit},
+			},
+			wantBuildErr: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, buildOnErr, err := ParseL2Transactions(tc.msg, chainID, params.MaxDebugArbosVersionSupported)
+			if err == nil {
+				t.Fatal("expected parse error")
+			}
+			if buildOnErr != tc.wantBuildErr {
+				t.Fatalf("unexpected buildOnErr: got %v want %v", buildOnErr, tc.wantBuildErr)
+			}
+		})
 	}
 }

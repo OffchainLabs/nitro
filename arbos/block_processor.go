@@ -285,9 +285,12 @@ func ProduceBlock(
 ) (*types.Block, *state.StateDB, types.Receipts, error) {
 	chainConfig := chainContext.Config()
 	lastArbosVersion := types.DeserializeHeaderExtraInformation(lastBlockHeader).ArbOSFormatVersion
-	txes, err := ParseL2Transactions(message, chainConfig.ChainID, lastArbosVersion)
+	txes, buildBlockOnError, err := ParseL2Transactions(message, chainConfig.ChainID, lastArbosVersion)
 	if err != nil {
-		log.Warn("error parsing incoming message", "err", err)
+		if !buildBlockOnError {
+			return nil, nil, nil, fmt.Errorf("%w: cannot proceed to process block", err)
+		}
+		log.Warn("error parsing incoming message, creating empty block", "err", err)
 		txes = types.Transactions{}
 	}
 	hooks := NewNoopSequencingHooks(txes)
