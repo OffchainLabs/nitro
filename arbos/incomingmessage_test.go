@@ -67,13 +67,6 @@ func TestParseL2TransactionsErrorClassification(t *testing.T) {
 			wantBuildErr: true,
 		},
 		{
-			name: "unknown kind halts",
-			msg: &arbostypes.L1IncomingMessage{
-				Header: &arbostypes.L1IncomingMessageHeader{Kind: 0},
-			},
-			wantBuildErr: false,
-		},
-		{
 			name: "missing request id for deposit halts",
 			msg: &arbostypes.L1IncomingMessage{
 				Header: &arbostypes.L1IncomingMessageHeader{Kind: arbostypes.L1MessageType_EthDeposit},

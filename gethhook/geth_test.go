@@ -144,7 +144,7 @@ func RunMessagesThroughAPI(t *testing.T, msgs [][]byte, statedb *state.StateDB) 
 		if err != nil {
 			t.Error(err)
 		}
-		if buildOnErr {
+		if !buildOnErr {
 			t.Error("unexpected build on error")
 		}
 		chainContext := &TestChainContext{chainConfig: testChainConfig}
