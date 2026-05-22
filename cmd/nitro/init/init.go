@@ -1166,9 +1166,23 @@ func getGenesisAssertionCreationInfo(ctx context.Context, rollupAddress common.A
 	return genesisAssertionCreationInfo, assertionHash, true, nil
 }
 
-// A single-block filter at rollupDeploymentBlock suffices because the rollup
-// proxy is deployed and initialized in the same transaction.
+// Walks back from latestConfirmed if the deployment-block log filter misses,
+// since rollupDeploymentBlock is the L1 block on Arbitrum-hosted rollups while
+// eth_getLogs uses L2.
 func FindRollupGenesisAssertion(ctx context.Context, userLogic *rollupgen.RollupUserLogic, l1Client *ethclient.Client, rollupAddress common.Address) (*protocol.AssertionCreatedInfo, error) {
+	info, fastErr := findGenesisByDeploymentBlock(ctx, userLogic, l1Client, rollupAddress)
+	if fastErr == nil {
+		return info, nil
+	}
+	log.Debug("deployment-block genesis lookup failed; walking from latestConfirmed", "rollup", rollupAddress, "err", fastErr)
+	info, walkErr := walkToGenesisAssertion(ctx, userLogic, l1Client, rollupAddress)
+	if walkErr != nil {
+		return nil, fmt.Errorf("rollup at %v: deployment-block probe failed (%v) and walk-back also failed: %w", rollupAddress, fastErr, walkErr)
+	}
+	return info, nil
+}
+
+func findGenesisByDeploymentBlock(ctx context.Context, userLogic *rollupgen.RollupUserLogic, l1Client *ethclient.Client, rollupAddress common.Address) (*protocol.AssertionCreatedInfo, error) {
 	deployBlockBig, err := userLogic.RollupDeploymentBlock(&bind.CallOpts{Context: ctx})
 	if err != nil {
 		return nil, fmt.Errorf("reading rollupDeploymentBlock: %w", err)
@@ -1196,7 +1210,42 @@ func FindRollupGenesisAssertion(ctx context.Context, userLogic *rollupgen.Rollup
 	if len(logs) > 1 {
 		return nil, fmt.Errorf("multiple AssertionCreated events at rollupDeploymentBlock %d for rollup %v", deployBlock, rollupAddress)
 	}
-	return bold.ParseAssertionCreatedLog(ctx, userLogic, l1Client, logs[0])
+	info, err := bold.ParseAssertionCreatedLog(ctx, userLogic, l1Client, logs[0])
+	if err != nil {
+		return nil, fmt.Errorf("parsing AssertionCreated log at deployBlock %d: %w", deployBlock, err)
+	}
+	// The genesis assertion is the only one emitted with parentAssertionHash == 0
+	// (RollupAdminLogic.initialize). Reject any other same-block event.
+	if info.ParentAssertionHash.Hash != (common.Hash{}) {
+		return nil, fmt.Errorf("AssertionCreated event at deployBlock %d for rollup %v has non-zero parentAssertionHash=%v; not the genesis assertion", deployBlock, rollupAddress, info.ParentAssertionHash.Hash)
+	}
+	return info, nil
+}
+
+// Bounds the cost of walkToGenesisAssertion on chains with many confirmed
+// assertions. Each step is two parent-chain RPC calls.
+const maxGenesisWalkSteps = 10000
+
+func walkToGenesisAssertion(ctx context.Context, userLogic *rollupgen.RollupUserLogic, l1Client *ethclient.Client, rollupAddress common.Address) (*protocol.AssertionCreatedInfo, error) {
+	latestConfirmed, err := userLogic.LatestConfirmed(&bind.CallOpts{Context: ctx})
+	if err != nil {
+		return nil, fmt.Errorf("reading latestConfirmed: %w", err)
+	}
+	if latestConfirmed == [32]byte{} {
+		return nil, fmt.Errorf("rollup at %v has zero latestConfirmed", rollupAddress)
+	}
+	hash := common.Hash(latestConfirmed)
+	for i := 0; i < maxGenesisWalkSteps; i++ {
+		info, err := bold.ReadBoldAssertionCreationInfo(ctx, userLogic, l1Client, rollupAddress, hash)
+		if err != nil {
+			return nil, fmt.Errorf("reading assertion %v while walking to genesis: %w", hash, err)
+		}
+		if info.ParentAssertionHash.Hash == (common.Hash{}) {
+			return info, nil
+		}
+		hash = info.ParentAssertionHash.Hash
+	}
+	return nil, fmt.Errorf("exceeded %d walk steps from latestConfirmed without reaching genesis on rollup %v", maxGenesisWalkSteps, rollupAddress)
 }
 
 func GetAndValidateGenesisAssertion(ctx context.Context, l2BlockChain *core.BlockChain, initDataReader statetransfer.InitDataReader, rollupAddrs *chaininfo.RollupAddresses, l1Client *ethclient.Client) error {
