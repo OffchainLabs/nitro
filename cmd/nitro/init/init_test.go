@@ -1380,12 +1380,12 @@ func TestValidateGenesisAssertion(t *testing.T) {
 		wantErrSub      string
 		wantMigrateWarn bool
 	}{
-		{"null assertion without accounts is allowed", zeroState, zeroState, false, "", false},
-		{"null assertion with accounts is rejected", zeroState, zeroState, true, "accounts in the init data", false},
-		{"non-null assertion with matching block hash is allowed", zeroState, nonNullMatching, false, "", false},
-		{"non-null assertion with matching block hash and accounts is allowed", zeroState, nonNullMatching, true, "", false},
-		{"fresh-BoLD chain with mismatching block hash is misconfig", zeroState, nonNullMismatching, false, "likely wrong chain config", false},
-		{"pre-BoLD migrated chain (Batch>1) is skipped", zeroState, migratedAnchor, false, "", true},
+		{name: "null assertion without accounts is allowed", before: zeroState, after: zeroState, hasAccounts: false, wantErrSub: "", wantMigrateWarn: false},
+		{name: "null assertion with accounts is rejected", before: zeroState, after: zeroState, hasAccounts: true, wantErrSub: "accounts in the init data", wantMigrateWarn: false},
+		{name: "non-null assertion with matching block hash is allowed", before: zeroState, after: nonNullMatching, hasAccounts: false, wantErrSub: "", wantMigrateWarn: false},
+		{name: "non-null assertion with matching block hash and accounts is allowed", before: zeroState, after: nonNullMatching, hasAccounts: true, wantErrSub: "", wantMigrateWarn: false},
+		{name: "fresh-BoLD chain with mismatching block hash is misconfig", before: zeroState, after: nonNullMismatching, hasAccounts: false, wantErrSub: "likely wrong chain config", wantMigrateWarn: false},
+		{name: "pre-BoLD migrated chain (Batch>1) is skipped", before: zeroState, after: migratedAnchor, hasAccounts: false, wantErrSub: "", wantMigrateWarn: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logHandler.Clear()
