@@ -1177,7 +1177,7 @@ func FindRollupGenesisAssertion(ctx context.Context, userLogic *rollupgen.Rollup
 	log.Debug("deployment-block genesis lookup failed; walking from latestConfirmed", "rollup", rollupAddress, "err", fastErr)
 	info, walkErr := walkToGenesisAssertion(ctx, userLogic, l1Client, rollupAddress)
 	if walkErr != nil {
-		return nil, fmt.Errorf("rollup at %v: deployment-block probe failed (%v) and walk-back also failed: %w", rollupAddress, fastErr, walkErr)
+		return nil, fmt.Errorf("rollup at %v: deployment-block probe failed (%w) and walk-back also failed: %w", rollupAddress, fastErr, walkErr)
 	}
 	return info, nil
 }
