@@ -25,6 +25,7 @@ import (
 	"github.com/cavaliergopher/grab/v3"
 	"github.com/codeclysm/extract/v3"
 
+	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
@@ -1113,7 +1114,7 @@ func getGenesisAssertionCreationInfo(ctx context.Context, rollupAddress common.A
 		return nil, assertionHash, false, nil
 	}
 
-	assertionHash, err = userLogic.GenesisAssertionHash(&bind.CallOpts{Context: context.Background()})
+	assertionHash, err = userLogic.GenesisAssertionHash(&bind.CallOpts{Context: ctx})
 	if err != nil {
 		return nil, assertionHash, false, err
 	}
@@ -1143,9 +1144,59 @@ func getGenesisAssertionCreationInfo(ctx context.Context, rollupAddress common.A
 		}
 
 		genesisAssertionCreationInfo, err = bold.ReadBoldAssertionCreationInfo(ctx, userLogic, l1Client, rollupAddress, assertionHash)
+		if err != nil {
+			if !headerreader.IsExecutionReverted(err) {
+				return nil, assertionHash, true, err
+			}
+			latestConfirmed, lcErr := userLogic.LatestConfirmed(&bind.CallOpts{Context: ctx})
+			if lcErr != nil {
+				return nil, assertionHash, true, fmt.Errorf("checking latestConfirmed on rollup %v: %w", rollupAddress, lcErr)
+			}
+			if latestConfirmed == [32]byte{} {
+				return nil, assertionHash, true, fmt.Errorf("rollup at %v on the parent chain has no stored genesis assertion; call RollupAdminLogic.initialize() before syncing nitro against it", rollupAddress)
+			}
+			onChainGenesis, gErr := FindRollupGenesisAssertion(ctx, userLogic, l1Client, rollupAddress)
+			if gErr != nil {
+				return nil, assertionHash, true, fmt.Errorf("rollup at %v: both genesis-assertion probes failed and the on-chain lookup also failed: %w", rollupAddress, gErr)
+			}
+			return onChainGenesis, onChainGenesis.AssertionHash.Hash, true, nil
+		}
 	}
 
-	return genesisAssertionCreationInfo, assertionHash, true, err
+	return genesisAssertionCreationInfo, assertionHash, true, nil
+}
+
+// A single-block filter at rollupDeploymentBlock suffices because the rollup
+// proxy is deployed and initialized in the same transaction.
+func FindRollupGenesisAssertion(ctx context.Context, userLogic *rollupgen.RollupUserLogic, l1Client *ethclient.Client, rollupAddress common.Address) (*protocol.AssertionCreatedInfo, error) {
+	deployBlockBig, err := userLogic.RollupDeploymentBlock(&bind.CallOpts{Context: ctx})
+	if err != nil {
+		return nil, fmt.Errorf("reading rollupDeploymentBlock: %w", err)
+	}
+	if !deployBlockBig.IsUint64() {
+		return nil, errors.New("rollupDeploymentBlock is not a uint64")
+	}
+	deployBlock := deployBlockBig.Uint64()
+	if deployBlock == 0 {
+		return nil, fmt.Errorf("rollup at %v has rollupDeploymentBlock=0; on-chain rollup storage appears inconsistent", rollupAddress)
+	}
+	query := ethereum.FilterQuery{
+		FromBlock: new(big.Int).SetUint64(deployBlock),
+		ToBlock:   new(big.Int).SetUint64(deployBlock),
+		Addresses: []common.Address{rollupAddress},
+		Topics:    [][]common.Hash{{bold.AssertionCreatedID}},
+	}
+	logs, err := l1Client.FilterLogs(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("filtering AssertionCreated at deployBlock %d: %w", deployBlock, err)
+	}
+	if len(logs) == 0 {
+		return nil, fmt.Errorf("no AssertionCreated event at rollupDeploymentBlock %d for rollup %v", deployBlock, rollupAddress)
+	}
+	if len(logs) > 1 {
+		return nil, fmt.Errorf("multiple AssertionCreated events at rollupDeploymentBlock %d for rollup %v", deployBlock, rollupAddress)
+	}
+	return bold.ParseAssertionCreatedLog(ctx, userLogic, l1Client, logs[0])
 }
 
 func GetAndValidateGenesisAssertion(ctx context.Context, l2BlockChain *core.BlockChain, initDataReader statetransfer.InitDataReader, rollupAddrs *chaininfo.RollupAddresses, l1Client *ethclient.Client) error {
@@ -1162,21 +1213,36 @@ func GetAndValidateGenesisAssertion(ctx context.Context, l2BlockChain *core.Bloc
 			return err
 		}
 
-		return validateGenesisAssertion(genesisAssertionCreationInfo, genesisAssertionHash, genesisBlock.Hash(), sendRoot, accountsReader.More())
+		return validateGenesisAssertion(genesisAssertionCreationInfo, genesisAssertionHash, genesisBlock.Hash(), sendRoot, accountsReader.More(), rollupAddrs.Rollup)
 	}
 
 	return nil
 }
 
-func validateGenesisAssertion(genesisAssertionCreationInfo *protocol.AssertionCreatedInfo, genesisAssertionHash [32]byte, genesisHash common.Hash, sendRoot common.Hash, initDataReaderHasAccounts bool) error {
+func validateGenesisAssertion(genesisAssertionCreationInfo *protocol.AssertionCreatedInfo, genesisAssertionHash [32]byte, genesisHash common.Hash, sendRoot common.Hash, initDataReaderHasAccounts bool, rollupAddress common.Address) error {
 	beforeGlobalState := protocol.GoGlobalStateFromSolidity(genesisAssertionCreationInfo.BeforeState.GlobalState)
 	afterGlobalState := protocol.GoGlobalStateFromSolidity(genesisAssertionCreationInfo.AfterState.GlobalState)
 	isNullAssertion := beforeGlobalState.Batch == afterGlobalState.Batch && beforeGlobalState.PosInBatch == afterGlobalState.PosInBatch
 	if isNullAssertion && initDataReaderHasAccounts {
 		return errors.New("genesis assertion is null but there are accounts in the init data")
 	}
-	if !isNullAssertion && afterGlobalState.BlockHash != genesisHash {
-		return errors.New("genesis assertion is non null and its afterGlobalState.BlockHash doesn't match the genesis blockHash")
+	if !isNullAssertion {
+		// Only pre-BoLD migrations produce Batch > 1: BOLDUpgradeAction copies
+		// the legacy latestConfirmed's execution state into genesisAssertionState.
+		if afterGlobalState.Batch > 1 {
+			log.Warn("Skipping genesis assertion validation: on-chain genesis is anchored past Batch:1, treating as pre-BoLD migrated chain",
+				"rollup", rollupAddress,
+				"onChainBatch", afterGlobalState.Batch,
+				"onChainBlockHash", afterGlobalState.BlockHash,
+				"onChainSendRoot", afterGlobalState.SendRoot,
+				"localGenesisHash", genesisHash,
+				"localSendRoot", sendRoot)
+			return nil
+		}
+		if afterGlobalState.BlockHash != genesisHash {
+			return fmt.Errorf("genesis assertion on rollup %v at Batch:%d has afterState.BlockHash=%v; local genesisHash=%v does not match -- likely wrong chain config (chainID, genesisHash, or rollup address)",
+				rollupAddress, afterGlobalState.Batch, afterGlobalState.BlockHash, genesisHash)
+		}
 	}
 	log.Info("Genesis assertion validated", "genesisAssertionHash", genesisAssertionHash, "genesisBlockHash", genesisHash, "genesisSendRoot", sendRoot)
 	return nil

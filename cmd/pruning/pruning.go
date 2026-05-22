@@ -216,7 +216,7 @@ func getLatestConfirmedHash(ctx context.Context, rollupAddrs chaininfo.RollupAdd
 			latestConfirmed,
 		)
 		if err != nil {
-			return common.Hash{}, err
+			return common.Hash{}, fmt.Errorf("reading assertion creation info for rollup %v latestConfirmed=%v: %w", rollupAddress, common.Hash(latestConfirmed), err)
 		}
 		return protocol.GoGlobalStateFromSolidity(assertion.AfterState.GlobalState).BlockHash, nil
 	} else {

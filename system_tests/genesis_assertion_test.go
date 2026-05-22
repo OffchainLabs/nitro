@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"math/big"
+	"strings"
 	gotesting "testing"
 	"time"
 
@@ -51,6 +52,8 @@ import (
 	"github.com/offchainlabs/nitro/validator/server_common"
 )
 
+// The Batch>1 (pre-BoLD migration) path requires a real BOLDUpgradeAction
+// migration against a legacy rollup, which this harness cannot reproduce.
 func TestValidateGenesisAssertion(t *gotesting.T) {
 	ctx, cancelCtx := context.WithCancel(context.Background())
 	defer cancelCtx()
@@ -140,6 +143,69 @@ func TestValidateGenesisAssertionWithBuilder(t *gotesting.T) {
 
 	err := nitroinit.GetAndValidateGenesisAssertion(ctx, builder.L2.ExecNode.Backend.ArbInterface().BlockChain(), initDataReader, builder.addresses, builder.L1.Client)
 	Require(t, err)
+}
+
+func TestFindRollupGenesisAssertion(t *gotesting.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
+	cleanup := builder.Build(t)
+	defer cleanup()
+
+	rollupAddr := builder.addresses.Rollup
+	userLogic, err := rollupgen.NewRollupUserLogic(rollupAddr, builder.L1.Client)
+	Require(t, err)
+
+	info, err := nitroinit.FindRollupGenesisAssertion(ctx, userLogic, builder.L1.Client, rollupAddr)
+	Require(t, err)
+	if info == nil {
+		t.Fatal("expected non-nil AssertionCreatedInfo")
+	}
+	expectedHash, err := userLogic.GenesisAssertionHash(&bind.CallOpts{Context: ctx})
+	Require(t, err)
+	if info.AssertionHash.Hash != expectedHash {
+		t.Fatalf("AssertionHash mismatch: got %v, want %v (GenesisAssertionHash)", info.AssertionHash.Hash, common.Hash(expectedHash))
+	}
+
+	wrongAddr := common.HexToAddress("0x000000000000000000000000000000000000dEaD")
+	wrongLogic, err := rollupgen.NewRollupUserLogic(wrongAddr, builder.L1.Client)
+	Require(t, err)
+	_, err = nitroinit.FindRollupGenesisAssertion(ctx, wrongLogic, builder.L1.Client, wrongAddr)
+	if err == nil {
+		t.Fatal("expected error for non-rollup address, got nil")
+	}
+	if !strings.Contains(err.Error(), "rollupDeploymentBlock") {
+		t.Fatalf("expected error to mention rollupDeploymentBlock probe failure, got: %v", err)
+	}
+}
+
+// Confirms an uninitialized rollup yields the actionable
+// "call RollupAdminLogic.initialize()" error rather than an opaque revert.
+func TestGetAndValidateGenesisAssertion_Uninitialized(t *gotesting.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
+	cleanup := builder.Build(t)
+	defer cleanup()
+
+	owner := builder.L1Info.GetDefaultTransactOpts("RollupOwner", ctx)
+	bareAddr, tx, _, err := rollupgen.DeployRollupUserLogic(&owner, builder.L1.Client)
+	Require(t, err)
+	_, err = EnsureTxSucceeded(ctx, builder.L1.Client, tx)
+	Require(t, err)
+
+	fakeAddrs := &chaininfo.RollupAddresses{Rollup: bareAddr}
+	initDataReader := statetransfer.NewMemoryInitDataReader(&statetransfer.ArbosInitializationInfo{NextBlockNumber: 0})
+
+	err = nitroinit.GetAndValidateGenesisAssertion(ctx, builder.L2.ExecNode.Backend.ArbInterface().BlockChain(), initDataReader, fakeAddrs, builder.L1.Client)
+	if err == nil {
+		t.Fatal("expected error for uninitialized rollup, got nil")
+	}
+	if !strings.Contains(err.Error(), "call RollupAdminLogic.initialize()") {
+		t.Fatalf("expected actionable initialize() guidance, got: %v", err)
+	}
 }
 
 func createCompleteTestNodeOnL1(
