@@ -14,12 +14,25 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
+	"github.com/ethereum/go-ethereum/metrics"
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/p2p"
 	"github.com/ethereum/go-ethereum/rpc"
 
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
+)
+
+var (
+	addFilteredTransactionFailureCounter = metrics.NewRegisteredCounter(
+		"arb/tx_filterer/add_failure_total", nil,
+	)
+	addFilteredTransactionSuccessCounter = metrics.NewRegisteredCounter(
+		"arb/tx_filterer/add_success_total", nil,
+	)
+	filterQueueDepthGauge = metrics.NewRegisteredGauge(
+		"arb/tx_filterer/queue_depth", nil,
+	)
 )
 
 const filterQueueSize = 100
@@ -31,7 +44,9 @@ type TransactionFiltererAPI struct {
 
 // Filter enqueues txHashToFilter for addition to the on-chain filter set.
 func (t *TransactionFiltererAPI) Filter(ctx context.Context, txHashToFilter common.Hash) error {
-	return enqueue(ctx, t.filterQueue, txHashToFilter)
+	err := enqueue(ctx, t.filterQueue, txHashToFilter)
+	filterQueueDepthGauge.Update(int64(len(t.filterQueue)))
+	return err
 }
 
 // Unfilter enqueues txHashToUnfilter for removal from the on-chain filter set.

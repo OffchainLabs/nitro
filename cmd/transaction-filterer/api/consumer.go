@@ -11,6 +11,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/log"
+	"github.com/ethereum/go-ethereum/metrics"
 
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/util/stopwaiter"
@@ -59,13 +60,13 @@ func (c *queueConsumer) Start(ctx context.Context) {
 func (c *queueConsumer) filter(ctx context.Context, h common.Hash) {
 	c.submit(ctx, "filter", h, func(m *precompilesgen.ArbFilteredTransactionsManager, o *bind.TransactOpts) (*types.Transaction, error) {
 		return m.AddFilteredTransaction(o, h)
-	})
+	}, addFilteredTransactionSuccessCounter, addFilteredTransactionFailureCounter)
 }
 
 func (c *queueConsumer) unfilter(ctx context.Context, h common.Hash) {
 	c.submit(ctx, "unfilter", h, func(m *precompilesgen.ArbFilteredTransactionsManager, o *bind.TransactOpts) (*types.Transaction, error) {
 		return m.DeleteFilteredTransaction(o, h)
-	})
+	}, nil, nil)
 }
 
 func (c *queueConsumer) submit(
@@ -73,6 +74,7 @@ func (c *queueConsumer) submit(
 	op string,
 	h common.Hash,
 	call func(*precompilesgen.ArbFilteredTransactionsManager, *bind.TransactOpts) (*types.Transaction, error),
+	successes, failures *metrics.Counter,
 ) {
 	if ctx.Err() != nil {
 		return
@@ -88,8 +90,14 @@ func (c *queueConsumer) submit(
 	}
 	tx, err := call(manager, &txOpts)
 	if err != nil {
+		if failures != nil {
+			failures.Inc(1)
+		}
 		log.Warn("Failed to "+op+" transaction", "txHash", h.Hex(), "err", err)
 		return
+	}
+	if successes != nil {
+		successes.Inc(1)
 	}
 	log.Info("Submitted "+op+" transaction", "txHash", h.Hex(), "onchainTxHash", tx.Hash().Hex())
 }
