@@ -45,7 +45,9 @@ type TransactionFiltererAPI struct {
 // Filter enqueues txHashToFilter for addition to the on-chain filter set.
 func (t *TransactionFiltererAPI) Filter(ctx context.Context, txHashToFilter common.Hash) error {
 	err := enqueue(ctx, t.filterQueue, txHashToFilter)
-	filterQueueDepthGauge.Update(int64(len(t.filterQueue)))
+	if err == nil {
+		filterQueueDepthGauge.Update(int64(len(t.filterQueue)))
+	}
 	return err
 }
 

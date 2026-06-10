@@ -49,6 +49,7 @@ func (c *queueConsumer) Start(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case h := <-c.filterQueue:
+				filterQueueDepthGauge.Update(int64(len(c.filterQueue)))
 				c.filter(ctx, h)
 			case h := <-c.unfilterQueue:
 				c.unfilter(ctx, h)
