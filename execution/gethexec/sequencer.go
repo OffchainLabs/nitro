@@ -1636,9 +1636,19 @@ func (s *Sequencer) updateExpectedSurplus(ctx context.Context) (int64, error) {
 	}
 	l1GasPrice := header.BaseFee.Int64()
 
+	// Cache backlog still feeds the physical-backlog gauge only.
 	// #nosec G115
-	backlogCallDataUnits := int64(s.execEngine.backlogCallDataUnits())
-	var backlogCost int64 // tx's cached calldata units are already scaled by TxDataNonZeroGasEIP2028 = 16, so we divide them by 16 while calculating cost for blobs and for EIP7623 pricing accordingly
+	physicalBacklogCallDataUnits := int64(s.execEngine.backlogCallDataUnits())
+
+	// Use unitsSinceUpdate (not the cache) as the backlog term: it resets in the same
+	// transition that debits the surplus, so the two terms stay aligned (no saw-tooth).
+	surplus, unsettledUnits, err := s.execEngine.getL1PricingSurplusAndUnitsSinceUpdate()
+	if err != nil {
+		return 0, fmt.Errorf("error encountered getting l1 pricing surplus while updating expectedSurplus: %w", err)
+	}
+	// #nosec G115
+	backlogCallDataUnits := int64(unsettledUnits)
+	var backlogCost int64 // backlog units are already scaled by TxDataNonZeroGasEIP2028 = 16, so we divide them by 16 while calculating cost for blobs and for EIP7623 pricing accordingly
 	switch s.config().ExpectedSurplusGasPriceMode {
 	case "CalldataPrice":
 		backlogCost = backlogCallDataUnits * header.BaseFee.Int64()
@@ -1689,15 +1699,11 @@ func (s *Sequencer) updateExpectedSurplus(ctx context.Context) (int64, error) {
 		return 0, fmt.Errorf("unrecognized ExpectedSurplusGasPriceMode: %s", s.config().ExpectedSurplusGasPriceMode)
 	}
 
-	surplus, err := s.execEngine.getL1PricingSurplus()
-	if err != nil {
-		return 0, fmt.Errorf("error encountered getting l1 pricing surplus while updating expectedSurplus: %w", err)
-	}
 	expectedSurplus := surplus - backlogCost
 
 	// update metrics
 	l1GasPriceGauge.Update(l1GasPrice)
-	callDataUnitsBacklogGauge.Update(backlogCallDataUnits)
+	callDataUnitsBacklogGauge.Update(physicalBacklogCallDataUnits)
 	currentSurplusGauge.Update(surplus)
 	expectedSurplusGauge.Update(expectedSurplus)
 	config := s.config()

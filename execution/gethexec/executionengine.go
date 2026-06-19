@@ -1140,22 +1140,30 @@ func (s *ExecutionEngine) updateL1GasPriceEstimateMetric() {
 	l1GasPriceEstimateGauge.Update(l2EstimateL1GasPrice.Int64())
 }
 
-func (s *ExecutionEngine) getL1PricingSurplus() (int64, error) {
+// getL1PricingSurplusAndUnitsSinceUpdate reads surplus and unitsSinceUpdate from a
+// single snapshot: they move together on-chain, so reading both at once keeps
+// expectedSurplus consistent (two snapshots could straddle a block and drift).
+func (s *ExecutionEngine) getL1PricingSurplusAndUnitsSinceUpdate() (surplus int64, unitsSinceUpdate uint64, err error) {
 	bc := s.bc
 	latestHeader := bc.CurrentBlock()
 	latestState, err := bc.StateAt(latestHeader.Root)
 	if err != nil {
-		return 0, errors.New("error getting latest statedb while fetching current L1 pricing surplus")
+		return 0, 0, errors.New("error getting latest statedb while fetching current L1 pricing surplus")
 	}
 	arbState, err := arbosState.OpenSystemArbosState(latestState, nil, true)
 	if err != nil {
-		return 0, errors.New("error opening system arbos state while fetching current L1 pricing surplus")
+		return 0, 0, errors.New("error opening system arbos state while fetching current L1 pricing surplus")
 	}
-	surplus, err := arbState.L1PricingState().GetL1PricingSurplus()
+	l1PricingState := arbState.L1PricingState()
+	surplusBig, err := l1PricingState.GetL1PricingSurplus()
 	if err != nil {
-		return 0, errors.New("error fetching current L1 pricing surplus")
+		return 0, 0, errors.New("error fetching current L1 pricing surplus")
 	}
-	return surplus.Int64(), nil
+	unitsSinceUpdate, err = l1PricingState.UnitsSinceUpdate()
+	if err != nil {
+		return 0, 0, errors.New("error fetching L1 pricing units since update")
+	}
+	return surplusBig.Int64(), unitsSinceUpdate, nil
 }
 
 func (s *ExecutionEngine) cacheL1PriceDataOfMsg(msgIdx arbutil.MessageIndex, block *types.Block, blockBuiltUsingDelayedMessage bool) {
