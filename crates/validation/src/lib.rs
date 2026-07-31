@@ -1,18 +1,37 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-use std::{
-    collections::{BTreeMap, HashMap},
-    io::{self, BufRead},
+
+#![cfg_attr(not(feature = "std"), no_std)]
+
+#[cfg(not(feature = "std"))]
+extern crate alloc;
+
+#[cfg(not(feature = "std"))]
+use alloc::{collections::BTreeMap, vec::Vec};
+
+#[cfg(feature = "std")]
+use {
+    arbutil::{Bytes32, PreimageType},
+    serde::{Deserialize, Serialize},
+    serde_with::{As, DisplayFromStr, base64::Base64},
+    std::{
+        collections::{BTreeMap, HashMap},
+        io::{self, BufRead},
+    },
 };
 
-use arbutil::{Bytes32, PreimageType};
-use serde::{Deserialize, Serialize};
-use serde_with::{As, DisplayFromStr, base64::Base64};
-
+#[cfg(feature = "transfer")]
 pub mod transfer;
 
 pub type Inbox = BTreeMap<u64, Vec<u8>>;
 pub type Preimages = BTreeMap<u8, BTreeMap<[u8; 32], Vec<u8>>>;
+
+/// Magic payload the SP1 builder feeds as the program's third input during
+/// the bootloading step. The program recognizes this exact byte string,
+/// halts cleanly after the `beforeFirstIO` ELF dump, and skips parsing a
+/// `ValidationInput`. Any other payload, including a genuinely empty one,
+/// falls through to the normal parse path and may panic loudly.
+pub const SP1_BOOTLOAD_SENTINEL: &[u8] = b"SP1_BOOTLOAD_ONLY";
 
 /// The runtime data needed by any machine (JIT, SP1, Prover) to execute
 /// a single block validation. Extracted from a `ValidationRequest` by
@@ -31,12 +50,32 @@ pub struct ValidationInput {
     pub module_asms: BTreeMap<[u8; 32], Vec<u8>>,
 }
 
+#[cfg(feature = "std")]
 impl ValidationInput {
     /// Extract runtime data from a request for the given target architecture.
     ///
     /// Returns an error if the request contains user WASMs for a different
     /// architecture but none for `target`.
     pub fn from_request(req: &ValidationRequest, target: &str) -> Result<Self, String> {
+        Self::extract(req, target, true)
+    }
+
+    /// Like [`Self::from_request`], but a request without binaries for
+    /// `target` is not an error: `module_asms` is left empty (or partial)
+    /// and the caller is responsible for compiling the request's `wasm`-arch
+    /// sources to `target` itself, as the SP1 runner does.
+    pub fn from_request_allowing_missing_binaries(
+        req: &ValidationRequest,
+        target: &str,
+    ) -> Result<Self, String> {
+        Self::extract(req, target, false)
+    }
+
+    fn extract(
+        req: &ValidationRequest,
+        target: &str,
+        require_target_binaries: bool,
+    ) -> Result<Self, String> {
         let mut sequencer_messages = Inbox::new();
         for batch in &req.batch_info {
             sequencer_messages.insert(batch.number, batch.data.clone());
@@ -60,7 +99,7 @@ impl ValidationInput {
             for (module_hash, wasm) in user_wasms {
                 module_asms.insert(**module_hash, wasm.as_vec());
             }
-        } else {
+        } else if require_target_binaries {
             for (arch, wasms) in &req.user_wasms {
                 if !wasms.is_empty() {
                     return Err(format!("bad stylus arch: got {arch}, expected {target}"));
@@ -107,6 +146,7 @@ pub fn local_target() -> &'static str {
 }
 
 /// Counterpart to Go `validator.GoGlobalState`.
+#[cfg(feature = "std")]
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct GoGlobalState {
@@ -119,6 +159,7 @@ pub struct GoGlobalState {
 }
 
 /// Counterpart to Go `validator.server_api.BatchInfoJson`.
+#[cfg(feature = "std")]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct BatchInfo {
@@ -131,9 +172,11 @@ pub struct BatchInfo {
 ///
 /// Note: The wrapped `Vec<u8>` is already `Base64` decoded before `from(Vec<u8>)` is called by
 /// `serde`.
+#[cfg(feature = "std")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UserWasm(Vec<u8>);
 
+#[cfg(feature = "std")]
 impl UserWasm {
     /// `as_vec` returns the decompressed wasm module as a `Vec<u8>`
     pub fn as_vec(&self) -> Vec<u8> {
@@ -141,13 +184,14 @@ impl UserWasm {
     }
 }
 
+#[cfg(feature = "std")]
 impl AsRef<[u8]> for UserWasm {
     fn as_ref(&self) -> &[u8] {
         &self.0
     }
 }
 
-/// The `Vec<u8>` is assumed to be compressed using `brotli`, and must be decompressed before use.
+#[cfg(feature = "std")]
 impl TryFrom<Vec<u8>> for UserWasm {
     type Error = brotli::BrotliStatus;
 
@@ -157,6 +201,7 @@ impl TryFrom<Vec<u8>> for UserWasm {
 }
 
 /// Counterpart to Go `validator.server_api.InputJSON`.
+#[cfg(feature = "std")]
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct ValidationRequest {
@@ -179,6 +224,7 @@ pub struct ValidationRequest {
     pub max_user_wasm_size: u64,
 }
 
+#[cfg(feature = "std")]
 impl ValidationRequest {
     pub fn from_reader<R: BufRead>(mut reader: R) -> io::Result<Self> {
         Ok(serde_json::from_reader(&mut reader)?)
@@ -303,8 +349,39 @@ mod tests {
     fn from_request_errors_on_wrong_target() {
         let req = make_request();
         let err = ValidationInput::from_request(&req, "nonexistent").unwrap_err();
-
         assert!(err.contains("bad stylus arch"));
+    }
+
+    /// Consumers like the SP1 runner compile missing target binaries from
+    /// `wasm` sources on the fly, so a request with user wasms only for
+    /// another arch is valid and yields empty `module_asms`.
+    #[test]
+    fn from_request_allowing_missing_binaries_accepts_wrong_target() {
+        let req = make_request();
+        let input =
+            ValidationInput::from_request_allowing_missing_binaries(&req, "nonexistent").unwrap();
+        assert!(input.module_asms.is_empty());
+    }
+
+    /// The lenient constructor still picks up binaries that do exist for the
+    /// requested target.
+    #[test]
+    fn from_request_allowing_missing_binaries_uses_present_target() {
+        let req = make_request();
+        let input = ValidationInput::from_request_allowing_missing_binaries(&req, "host").unwrap();
+        assert_eq!(input.module_asms.len(), 1);
+        assert_eq!(input.module_asms[&[0xBB; 32]], vec![0, 1, 2, 3]);
+    }
+
+    /// The SP1 program distinguishes the bootload sentinel from a real input
+    /// by exact byte equality before parsing, and any non-sentinel payload
+    /// must fail parsing loudly rather than validate garbage. Guarantee the
+    /// two cannot be confused: the sentinel itself is not a parseable input.
+    #[cfg(feature = "rkyv")]
+    #[test]
+    fn bootload_sentinel_is_not_a_valid_input() {
+        let err = ValidationInput::from_reader(io::Cursor::new(SP1_BOOTLOAD_SENTINEL)).unwrap_err();
+        assert!(err.contains("rkyv"), "unexpected error: {err}");
     }
 
     #[test]

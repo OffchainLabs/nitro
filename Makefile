@@ -43,6 +43,15 @@ ifeq ($(STRIP),1)
  GOLANG_PARAMS += -trimpath
 endif
 
+# Tool pins, so a fresh checkout builds and lints identically to CI (which
+# runs lint through `make lint`; see .github/actions/lint-go). GOTOOLCHAIN
+# makes every go invocation under make use exactly this toolchain — the
+# `toolchain` directive in go.mod only upgrades older installs, never
+# downgrades newer ones. Bump these two and go.mod's toolchain together.
+export GOTOOLCHAIN := go1.25.12
+GOLANGCI_LINT_VERSION := v2.5.0
+golangci_lint := target/bin/golangci-lint
+
 UNAME_S := $(shell uname -s)
 
 # In Mac OSX, there are a lot of warnings emitted if these environment variables aren't set.
@@ -68,6 +77,7 @@ color_reset = "\e[0;0m"
 done = "%bdone!%b\n" $(color_pink) $(color_reset)
 
 replay_wasm=$(output_latest)/replay.wasm
+unified_replay_wasm=$(output_latest)/unified_replay.wasm
 
 arb_brotli_files = $(wildcard crates/brotli/src/*.* crates/brotli/src/*/*.* crates/brotli/*.toml crates/brotli/*.rs) .make/cbrotli-lib .make/cbrotli-wasm
 
@@ -207,7 +217,7 @@ all: build build-replay-env test-gen-proofs
 	@touch .make/all
 
 .PHONY: build ## Build Nitro binaries.
-build: $(patsubst %,$(output_root)/bin/%, nitro deploy relay daprovider anytrustserver autonomous-auctioneer bidder-client anytrusttool blobtool el-proxy mockexternalsigner seq-coordinator-invalidate nitro-val seq-coordinator-manager dbconv genesis-generator transaction-filterer filtering-report)
+build: $(patsubst %,$(output_root)/bin/%, nitro deploy relay daprovider anytrustserver autonomous-auctioneer bidder-client anytrusttool blobtool el-proxy mockexternalsigner seq-coordinator-invalidate nitro-val seq-coordinator-manager dbconv genesis-generator transaction-filterer filtering-report stylus-raw-deploycode)
 	@printf $(done)
 
 .PHONY: build-node-deps ## Build dependencies needed by Nitro node binaries.
@@ -216,6 +226,7 @@ build-node-deps: $(go_source) build-prover-header build-prover-lib build-jit .ma
 .PHONY: test-go-deps ## Build dependencies required by Go tests.
 test-go-deps: \
 	build-replay-env \
+	build-unified-replay-env \
 	build-validation-server \
 	$(stylus_test_wasms) \
 	$(arbitrator_stylus_lib) \
@@ -240,6 +251,12 @@ build-validation-server: $(validation_server)
 .PHONY: build-replay-env ## Build the replay environment.
 build-replay-env: $(prover_bin) $(arbitrator_jit) $(arbitrator_wasm_libs) $(replay_wasm) $(output_latest)/machine.v2.wavm.br
 
+.PHONY: build-unified-replay-env ## Build the unified replay environment.
+build-unified-replay-env: $(unified_replay_wasm) $(output_latest)/unified_machine.wavm.br
+
+.PHONY: build-unified-wasm-bin ## Build the unified replay WASM binary.
+build-unified-wasm-bin: $(unified_replay_wasm)
+
 .PHONY: build-wasm-libs ## Build arbitrator WASM libraries.
 build-wasm-libs: $(arbitrator_wasm_libs)
 
@@ -263,6 +280,12 @@ fmt: format
 
 .PHONY: lint ## Run linters.
 lint: .make/lint
+	@printf $(done)
+
+.PHONY: lint-fix ## Run linters and apply automatic fixes.
+lint-fix: build-node-deps .make/golangci-lint-$(GOLANGCI_LINT_VERSION)
+	go run ./linters ./...
+	$(golangci_lint) run --fix
 	@printf $(done)
 
 ##@ Test
@@ -430,10 +453,18 @@ $(output_root)/bin/transaction-filterer: $(DEP_PREDICATE) build-node-deps
 $(output_root)/bin/filtering-report: $(DEP_PREDICATE) build-node-deps
 	go build $(GOLANG_PARAMS) -o $@ "$(CURDIR)/cmd/filtering-report"
 
+$(output_root)/bin/stylus-raw-deploycode: $(DEP_PREDICATE) build-node-deps
+	go build $(GOLANG_PARAMS) -o $@ "$(CURDIR)/cmd/stylus-raw-deploycode"
+
 # recompile wasm, but don't change timestamp unless files differ
 $(replay_wasm): $(DEP_PREDICATE) $(go_source) .make/solgen
 	mkdir -p `dirname $(replay_wasm)`
 	GOOS=wasip1 GOARCH=wasm go build -o $@ ./cmd/replay/...
+	./scripts/remove_reference_types.sh $@
+
+$(unified_replay_wasm): $(DEP_PREDICATE) $(go_source) .make/solgen
+	mkdir -p `dirname $(unified_replay_wasm)`
+	GOOS=wasip1 GOARCH=wasm go build -o $@ ./cmd/unified-replay/...
 	./scripts/remove_reference_types.sh $@
 
 $(prover_bin): $(DEP_PREDICATE) $(rust_prover_files)
@@ -481,7 +512,7 @@ crates/wasm-libraries/soft-float/SoftFloat/build/Wasm-Clang/softfloat.a: $(DEP_P
 		crates/wasm-libraries/soft-float/SoftFloat/source/include/*.h \
 		crates/wasm-libraries/soft-float/SoftFloat/source/8086/*.c \
 		crates/wasm-libraries/soft-float/SoftFloat/source/8086/*.h
-	cd crates/wasm-libraries/soft-float/SoftFloat/build/Wasm-Clang && make $(MAKEFLAGS)
+	cd crates/wasm-libraries/soft-float/SoftFloat/build/Wasm-Clang && $(MAKE)
 
 crates/wasm-libraries/soft-float/bindings32.o: $(DEP_PREDICATE) crates/wasm-libraries/soft-float/bindings32.c
 	clang crates/wasm-libraries/soft-float/bindings32.c --sysroot $(WASI_SYSROOT) -I crates/wasm-libraries/soft-float/SoftFloat/source/include -target wasm32-wasip1 -Wconversion -c -o $@
@@ -552,6 +583,10 @@ $(output_latest)/forward_stub.wasm: $(DEP_PREDICATE) $(wasm_lib_forward) .make/m
 
 $(output_latest)/machine.v2.wavm.br: $(DEP_PREDICATE) $(prover_bin) $(arbitrator_wasm_libs) $(replay_wasm)
 	$(prover_bin) $(replay_wasm) --generate-binaries $(output_latest) \
+	$(patsubst %,-l $(output_latest)/%.wasm, forward soft-float wasi_stub host_io user_host arbcompress arbcrypto program_exec)
+
+$(output_latest)/unified_machine.wavm.br: $(DEP_PREDICATE) $(prover_bin) $(arbitrator_wasm_libs) $(unified_replay_wasm)
+	$(prover_bin) $(unified_replay_wasm) --generate-binaries $(output_latest) --until-hostio-bin-filename="unified-until-host-io-state.bin" --brotli-wavm-machine-filename="unified_machine.wavm.br" --module-root-filename="unified-module-root.txt" \
 	$(patsubst %,-l $(output_latest)/%.wasm, forward soft-float wasi_stub host_io user_host arbcompress arbcrypto program_exec)
 
 $(arbitrator_cases)/%.wasm: $(arbitrator_cases)/%.wat
@@ -669,14 +704,20 @@ contracts/test/prover/proofs/%.json: $(arbitrator_cases)/%.wasm $(prover_bin)
 
 # strategic rules to minimize dependency building
 
-.make/lint: $(DEP_PREDICATE) build-node-deps $(ORDER_ONLY_PREDICATE) .make
+# The version is part of the stamp name so bumping GOLANGCI_LINT_VERSION
+# triggers a reinstall without spurious reinstalls on other Makefile edits.
+.make/golangci-lint-$(GOLANGCI_LINT_VERSION): $(ORDER_ONLY_PREDICATE) .make
+	GOBIN=$(abspath target/bin) go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+	@touch $@
+
+.make/lint: $(DEP_PREDICATE) build-node-deps .make/golangci-lint-$(GOLANGCI_LINT_VERSION) $(ORDER_ONLY_PREDICATE) .make
 	go run ./linters ./...
-	golangci-lint run --fix
+	$(golangci_lint) run
 	yarn --cwd contracts solhint
 	@touch $@
 
-.make/fmt: $(DEP_PREDICATE) build-node-deps .make/yarndeps $(ORDER_ONLY_PREDICATE) .make
-	golangci-lint fmt
+.make/fmt: $(DEP_PREDICATE) build-node-deps .make/yarndeps .make/golangci-lint-$(GOLANGCI_LINT_VERSION) $(ORDER_ONLY_PREDICATE) .make
+	$(golangci_lint) fmt
 	cargo +nightly fmt -- --check
 	cargo +nightly fmt --manifest-path crates/wasm-testsuite/Cargo.toml -- --check
 	forge fmt --root contracts-local
@@ -705,7 +746,7 @@ contracts/test/prover/proofs/%.json: $(arbitrator_cases)/%.wasm $(prover_bin)
 	@touch $@
 
 .make/yarndeps: $(DEP_PREDICATE) */package.json */yarn.lock $(ORDER_ONLY_PREDICATE) .make
-	npm --prefix safe-smart-account install
+	npm --prefix safe-smart-account ci
 	yarn --cwd contracts install
 	yarn --cwd contracts-legacy install
 	+make -C contracts-local install

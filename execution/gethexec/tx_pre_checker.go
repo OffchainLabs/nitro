@@ -34,6 +34,10 @@ var (
 	conditionalTxAcceptedByTxPreCheckerCurrentStateCounter = metrics.NewRegisteredCounter("arb/txprechecker/conditionaltx/currentstate/accepted", nil)
 	conditionalTxRejectedByTxPreCheckerOldStateCounter     = metrics.NewRegisteredCounter("arb/txprechecker/conditionaltx/oldstate/rejected", nil)
 	conditionalTxAcceptedByTxPreCheckerOldStateCounter     = metrics.NewRegisteredCounter("arb/txprechecker/conditionaltx/oldstate/accepted", nil)
+	// prechecker's own express-lane work (validate, StateAt, PreCheckTx, filtering)
+	expressLanePreCheckOnlyHistogram = metrics.NewRegisteredHistogram("arb/txprechecker/expresslane/precheckonly", nil, metrics.NewBoundedHistogramSample())
+	// downstream (sequencer) express-lane publish
+	expressLanePublishDownstreamHistogram = metrics.NewRegisteredHistogram("arb/txprechecker/expresslane/publishdownstream", nil, metrics.NewBoundedHistogramSample())
 )
 
 const TxPreCheckerStrictnessNone uint = 0
@@ -69,16 +73,21 @@ type TxPreChecker struct {
 	config             TxPreCheckerConfigFetcher
 	expressLaneTracker *timeboost.ExpressLaneTracker
 	backend            core.NodeInterfaceBackendAPI
+	// nil disables prechecker address-filter dry-run (e.g. on sequencer nodes).
+	txFilterer core.TxFilterer
 }
 
 func NewTxPreChecker(
 	publisher TransactionPublisher,
 	bc *core.BlockChain,
-	config TxPreCheckerConfigFetcher) *TxPreChecker {
+	config TxPreCheckerConfigFetcher,
+	txFilterer core.TxFilterer,
+) *TxPreChecker {
 	return &TxPreChecker{
 		TransactionPublisher: publisher,
 		bc:                   bc,
 		config:               config,
+		txFilterer:           txFilterer,
 	}
 }
 
@@ -250,6 +259,7 @@ func (c *TxPreChecker) PublishExpressLaneTransaction(ctx context.Context, msg *t
 		log.Error("ExpressLaneTracker not properly initialized in TxPreChecker, rejecting transaction.", "msg", msg)
 		return errors.New("express lane server misconfiguration")
 	}
+	preCheckStart := time.Now()
 	err := c.expressLaneTracker.ValidateExpressLaneTx(msg)
 	if err != nil {
 		return err
@@ -271,7 +281,25 @@ func (c *TxPreChecker) PublishExpressLaneTransaction(ctx context.Context, msg *t
 	if err := c.checkFilteredAddresses(ctx, msg.Transaction, block); err != nil {
 		return err
 	}
-	return c.TransactionPublisher.PublishExpressLaneTransaction(ctx, msg)
+	precheckOnly := time.Since(preCheckStart)
+	expressLanePreCheckOnlyHistogram.Update(precheckOnly.Microseconds())
+
+	publishStart := time.Now()
+	err = c.TransactionPublisher.PublishExpressLaneTransaction(ctx, msg)
+	downstream := time.Since(publishStart)
+	expressLanePublishDownstreamHistogram.Update(downstream.Microseconds())
+
+	if total := precheckOnly + downstream; total > 100*time.Millisecond {
+		log.Info("Slow express lane tx through prechecker+sequencer publish path",
+			"total", total,
+			"precheckOnly", precheckOnly,
+			"downstream", downstream,
+			"round", msg.Round,
+			"seqNum", msg.SequenceNumber,
+			"txHash", msg.Transaction.Hash(),
+		)
+	}
+	return err
 }
 
 func (c *TxPreChecker) PublishAuctionResolutionTransaction(ctx context.Context, tx *types.Transaction) error {
@@ -299,7 +327,7 @@ func (c *TxPreChecker) SetExpressLaneTracker(tracker *timeboost.ExpressLaneTrack
 }
 
 func (c *TxPreChecker) checkFilteredAddresses(ctx context.Context, tx *types.Transaction, header *types.Header) error {
-	if c.backend == nil || c.backend.TxFilter() == nil || c.config().Strictness < TxPreCheckerStrictnessAlwaysCompatible {
+	if c.txFilterer == nil || c.backend == nil || c.config().Strictness < TxPreCheckerStrictnessAlwaysCompatible {
 		return nil
 	}
 	statedb, err := c.bc.StateAt(header.Root)
@@ -322,8 +350,9 @@ func (c *TxPreChecker) checkFilteredAddresses(ctx context.Context, tx *types.Tra
 		State:            statedb,
 		Backend:          c.backend,
 		RunScheduledTxes: retryables.RunScheduledTxes,
+		TxFilterer:       c.txFilterer,
 	})
-	if errors.Is(err, state.ErrArbTxFilter) {
+	if errors.Is(err, state.ErrSeqFilter) {
 		return err
 	}
 	// Other execution errors are ignored since the pre-check is only concerned

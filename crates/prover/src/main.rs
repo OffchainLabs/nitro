@@ -73,6 +73,10 @@ struct Opts {
     #[structopt(long)]
     last_send_root: Option<String>,
     #[structopt(long)]
+    mel_state_root: Option<String>,
+    #[structopt(long)]
+    mel_msg_hash: Option<String>,
+    #[structopt(long)]
     inbox: Vec<PathBuf>,
     #[structopt(long)]
     delayed_inbox: Vec<PathBuf>,
@@ -90,10 +94,21 @@ struct Opts {
     skip_until_host_io: bool,
     #[structopt(long)]
     max_steps: Option<u64>,
+    /// Options for WAVM binary generation.
+    #[structopt(long, default_value = "module-root.txt")]
+    module_root_filename: String,
+    #[structopt(long, default_value = "machine.v2.wavm.br")]
+    brotli_wavm_machine_filename: String,
+    #[structopt(long, default_value = "until-host-io-state.bin")]
+    until_hostio_bin_filename: String,
     // JSON inputs supercede any of the command-line inputs which could
     // be specified in the JSON file.
     #[structopt(long)]
     json_inputs: Option<PathBuf>,
+    /// Count WAVM steps to completion and print the result, then exit.
+    /// Much faster than proof generation or --profile-run.
+    #[structopt(long)]
+    count_steps: bool,
 }
 
 fn file_with_stub_header(path: &Path, headerlength: usize) -> Result<Vec<u8>> {
@@ -155,20 +170,37 @@ fn main() -> Result<()> {
             .wrap_err_with(err)?;
     }
 
+    if opts.count_steps {
+        let start = std::time::Instant::now();
+        while !mach.is_halted() {
+            mach.step_n(1 << 20)?;
+        }
+        if opts.require_success && mach.get_status() != MachineStatus::Finished {
+            eprintln!("Machine didn't finish: {}", mach.get_status().red());
+            std::process::exit(1);
+        }
+        println!(
+            "WAVM steps: {}, time: {:.3}s",
+            mach.get_steps(),
+            start.elapsed().as_secs_f64(),
+        );
+        return Ok(());
+    }
+
     if opts.print_modules {
         mach.print_modules();
     }
 
     if let Some(output_path) = opts.generate_binaries {
-        let mut module_root_file = File::create(output_path.join("module-root.txt"))?;
+        let mut module_root_file = File::create(output_path.join(opts.module_root_filename))?;
         writeln!(module_root_file, "{}", mach.get_modules_root())?;
         module_root_file.flush()?;
 
-        mach.serialize_binary(output_path.join("machine.v2.wavm.br"))?;
+        mach.serialize_binary(output_path.join(opts.brotli_wavm_machine_filename))?;
         while !mach.next_instruction_is_host_io() {
             mach.step_n(1)?;
         }
-        mach.serialize_state(output_path.join("until-host-io-state.bin"))?;
+        mach.serialize_state(output_path.join(opts.until_hostio_bin_filename))?;
 
         return Ok(());
     }
@@ -567,10 +599,17 @@ fn initialize_machine(opts: &Opts) -> eyre::Result<Machine> {
 
         let last_block_hash = decode_hex_arg(&opts.last_block_hash, "--last-block-hash")?;
         let last_send_root = decode_hex_arg(&opts.last_send_root, "--last-send-root")?;
+        let mel_state_root = decode_hex_arg(&opts.mel_state_root, "--mel-state-root")?;
+        let mel_msg_hash = decode_hex_arg(&opts.mel_msg_hash, "--mel-msg-hash")?;
 
         let global_state = GlobalState {
             u64_vals: [opts.inbox_position, opts.position_within_message],
-            bytes32_vals: [last_block_hash, last_send_root],
+            bytes32_vals: [
+                last_block_hash,
+                last_send_root,
+                mel_state_root,
+                mel_msg_hash,
+            ],
         };
 
         Machine::from_paths(
