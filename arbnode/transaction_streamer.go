@@ -713,9 +713,7 @@ func (s *TransactionStreamer) AddBroadcastMessages(feedMessages []*message.Broad
 		if feedMessage.Message.Message == nil || feedMessage.Message.Message.Header == nil {
 			return fmt.Errorf("invalid feed message at sequence number %v", feedMessage.SequenceNumber)
 		}
-		// don't allow feed to fill LegacyBatchGasCost, it can fill the BatchDataStats or nothing
-		// this is because rest of the code assumes if LegacyBatchGasCost is not nil, it means
-		// message was read correctly from parent chain and so BatchDataStats must also be filled
+		// don't read LegacyBatchGasCost from feed
 		feedMessage.Message.Message.ResetLegacyCostFromBatchStats()
 		msgWithBlockInfo := arbostypes.MessageWithMetadataAndBlockInfo{
 			MessageWithMeta: feedMessage.Message,
@@ -919,12 +917,12 @@ func (s *TransactionStreamer) getPrevPrevDelayedRead(msgIdx arbutil.MessageIndex
 
 // messages are considered identical, the only difference is one has other gas fields but they dont disagree
 func consideredIdentical(incoming, current *arbostypes.MessageWithMetadata) bool {
+	if current.Message == nil {
+		return false
+	}
 	if !(incoming.Message.IsBatchGasFieldsMissing() || current.Message.IsBatchGasFieldsMissing()) {
 		return false
 	}
-
-	// if incoming has Legacy, it must have BatchDataStats
-	incoming.Message.ResetLegacyCostFromBatchStats()
 
 	// compare gas fields if they exist
 	if current.Message.BatchDataStats != nil && incoming.Message.BatchDataStats != nil {
@@ -975,6 +973,7 @@ func (s *TransactionStreamer) countDuplicateMessages(
 			return 0, false, nil, err
 		}
 		nextMessage := messages[curMsg]
+		nextMessage.MessageWithMeta.Message.ResetLegacyCostFromBatchStats()
 		wantMessage, err := rlp.EncodeToBytes(nextMessage.MessageWithMeta)
 		if err != nil {
 			return 0, false, nil, err
