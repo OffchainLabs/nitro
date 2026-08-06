@@ -716,7 +716,7 @@ func (s *TransactionStreamer) AddBroadcastMessages(feedMessages []*message.Broad
 		// don't allow feed to fill LegacyBatchGasCost, it can fill the BatchDataStats or nothing
 		// this is because rest of the code assumes if LegacyBatchGasCost is not nil, it means
 		// message was read correctly from parent chain and so BatchDataStats must also be filled
-		feedMessage.Message.Message.LegacyBatchGasCost = nil
+		feedMessage.Message.Message.ResetLegacyCostFromBatchStats()
 		msgWithBlockInfo := arbostypes.MessageWithMetadataAndBlockInfo{
 			MessageWithMeta: feedMessage.Message,
 			BlockHash:       feedMessage.BlockHash,
@@ -917,6 +917,41 @@ func (s *TransactionStreamer) getPrevPrevDelayedRead(msgIdx arbutil.MessageIndex
 	return prevDelayedRead, nil
 }
 
+// messages are considered identical, the only difference is one has other gas fields but they dont disagree
+func consideredIdentical(incoming, current *arbostypes.MessageWithMetadata) bool {
+	if !(incoming.Message.IsBatchGasFieldsMissing() || current.Message.IsBatchGasFieldsMissing()) {
+		return false
+	}
+
+	// if incoming has Legacy, it must have BatchDataStats
+	incoming.Message.ResetLegacyCostFromBatchStats()
+
+	// compare gas fields if they exist
+	if current.Message.BatchDataStats != nil && incoming.Message.BatchDataStats != nil {
+		if current.Message.BatchDataStats.Length != incoming.Message.BatchDataStats.Length {
+			return false
+		}
+		if current.Message.BatchDataStats.NonZeros != incoming.Message.BatchDataStats.NonZeros {
+			return false
+		}
+	}
+	if current.Message.LegacyBatchGasCost != nil && incoming.Message.LegacyBatchGasCost != nil {
+		if *current.Message.LegacyBatchGasCost != *incoming.Message.LegacyBatchGasCost {
+			return false
+		}
+	}
+
+	statsBkup := current.Message.BatchDataStats
+	legacyBkup := current.Message.LegacyBatchGasCost
+	defer func() {
+		current.Message.BatchDataStats = statsBkup
+		current.Message.LegacyBatchGasCost = legacyBkup
+	}()
+	current.Message.BatchDataStats = incoming.Message.BatchDataStats
+	current.Message.LegacyBatchGasCost = incoming.Message.LegacyBatchGasCost
+	return reflect.DeepEqual(current, incoming)
+}
+
 func (s *TransactionStreamer) countDuplicateMessages(
 	msgIdx arbutil.MessageIndex,
 	messages []arbostypes.MessageWithMetadataAndBlockInfo,
@@ -955,38 +990,17 @@ func (s *TransactionStreamer) countDuplicateMessages(
 				)
 				return curMsg, true, nil, nil
 			}
-			var duplicateMessage bool
-			if nextMessage.MessageWithMeta.Message != nil {
-				if dbMessageParsed.Message.BatchDataStats == nil || nextMessage.MessageWithMeta.Message.BatchDataStats == nil {
-					// Remove both of the batch gas costs and see if the messages still differ
-					nextMessageCopy := nextMessage.MessageWithMeta
-					nextMessageCopy.Message = new(arbostypes.L1IncomingMessage)
-					*nextMessageCopy.Message = *nextMessage.MessageWithMeta.Message
-					batchGasCostBkup := dbMessageParsed.Message.LegacyBatchGasCost
-					statsBkup := dbMessageParsed.Message.BatchDataStats
-					dbMessageParsed.Message.LegacyBatchGasCost = nil
-					nextMessageCopy.Message.LegacyBatchGasCost = nil
-					dbMessageParsed.Message.BatchDataStats = nil
-					nextMessageCopy.Message.BatchDataStats = nil
-					if reflect.DeepEqual(dbMessageParsed, nextMessageCopy) {
-						// Actually this isn't a reorg; only the batch gas costs differed
-						duplicateMessage = true
-						// If possible - update the message in the database to add the gas cost cache.
-						if batch != nil && nextMessage.MessageWithMeta.Message.BatchDataStats != nil {
-							if *batch == nil {
-								*batch = s.db.NewBatch()
-							}
-							if err := s.writeMessage(msgIdx, nextMessage, *batch); err != nil {
-								return 0, false, nil, err
-							}
-						}
-					}
-					dbMessageParsed.Message.LegacyBatchGasCost = batchGasCostBkup
-					dbMessageParsed.Message.BatchDataStats = statsBkup
-				}
-			}
 
-			if !duplicateMessage {
+			if consideredIdentical(&nextMessage.MessageWithMeta, &dbMessageParsed) {
+				if batch != nil && nextMessage.MessageWithMeta.Message.BatchDataStats != nil {
+					if *batch == nil {
+						*batch = s.db.NewBatch()
+					}
+					if err := s.writeMessage(msgIdx, nextMessage, *batch); err != nil {
+						return 0, false, nil, err
+					}
+				}
+			} else {
 				return curMsg, true, &dbMessageParsed, nil
 			}
 		}
