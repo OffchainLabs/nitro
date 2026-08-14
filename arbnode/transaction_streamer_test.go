@@ -14,9 +14,14 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/rawdb"
+	"github.com/ethereum/go-ethereum/ethdb"
 
+	"github.com/offchainlabs/nitro/arbnode/db/schema"
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
 	"github.com/offchainlabs/nitro/arbutil"
+	"github.com/offchainlabs/nitro/execution"
+	"github.com/offchainlabs/nitro/util/containers"
 	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
@@ -182,6 +187,309 @@ func TestExecuteNextMsgEphemeralAccumulatorNotFound(t *testing.T) {
 	streamer.ExecuteNextMsg(ctx)
 	if handler.FirstOccurrence.Equal(time.Time{}) {
 		t.Fatal("expected handler to engage after AccumulatorNotFoundErr from ExecuteNextMsg, but FirstOccurrence is still zero")
+	}
+}
+
+func TestExecuteNextMsgYieldsWhileBlockProductionMutexHeld(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	exec, streamer, _, _ := NewTransactionStreamerForTest(t, ctx, common.Address{})
+
+	streamer.StopWaiter.Start(ctx, streamer)
+	defer streamer.StopAndWait()
+	Require(t, exec.Start(ctx))
+	defer exec.StopAndWait()
+
+	// consensusHead=1, execHead=0, so ExecuteNextMsg would otherwise have work.
+	Require(t, streamer.AddMessages(1, false, []arbostypes.MessageWithMetadata{buildL2NormalMessage()}, nil))
+
+	execHeadBefore, err := exec.HeadMessageIndex()
+	Require(t, err)
+
+	// Simulate a concurrent block producer holding the gate.
+	streamer.blockProductionMutex.Lock()
+
+	done := make(chan bool, 1)
+	go func() { done <- streamer.ExecuteNextMsg(ctx) }()
+
+	select {
+	case again := <-done:
+		if again {
+			t.Fatal("ExecuteNextMsg should return false (yield) while blockProductionMutex is held")
+		}
+	case <-time.After(2 * time.Second):
+		streamer.blockProductionMutex.Unlock()
+		t.Fatal("ExecuteNextMsg blocked on blockProductionMutex; expected non-blocking TryLock yield")
+	}
+
+	execHeadAfter, err := exec.HeadMessageIndex()
+	Require(t, err)
+	if execHeadAfter != execHeadBefore {
+		t.Fatalf("exec head advanced (%d -> %d) while blockProductionMutex was held; digest was not gated", execHeadBefore, execHeadAfter)
+	}
+
+	streamer.blockProductionMutex.Unlock()
+}
+
+type checkResultFixture struct {
+	streamer     *TransactionStreamer
+	db           ethdb.Database
+	fatalErrChan chan error
+	info         *arbostypes.MessageWithMetadataAndBlockInfo
+	msgResult    *execution.MessageResult
+}
+
+// Wires a streamer with the given config and pre-populates the cleanup-branch preconditions
+func newCheckResultMismatchFixture(t *testing.T, cfg TransactionStreamerConfig) checkResultFixture {
+	t.Helper()
+	fatalErrChan := make(chan error, 1)
+	db := rawdb.NewMemoryDatabase()
+	s := &TransactionStreamer{
+		db:                     db,
+		fatalErrChan:           fatalErrChan,
+		config:                 func() *TransactionStreamerConfig { return &cfg },
+		trackBlockMetadataFrom: 1,
+	}
+	Require(t, db.Put(dbKey(schema.BlockMetadataInputFeedPrefix, 42), []byte{0xcd}))
+	feedHash := common.HexToHash("0x1111111111111111111111111111111111111111111111111111111111111111")
+	localHash := common.HexToHash("0x2222222222222222222222222222222222222222222222222222222222222222")
+	return checkResultFixture{
+		streamer:     s,
+		db:           db,
+		fatalErrChan: fatalErrChan,
+		info: &arbostypes.MessageWithMetadataAndBlockInfo{
+			MessageWithMeta: arbostypes.MessageWithMetadata{},
+			BlockHash:       &feedHash,
+			BlockMetadata:   common.BlockMetadata{0xab},
+		},
+		msgResult: &execution.MessageResult{BlockHash: localHash},
+	}
+}
+
+// BlockMetadata + trackBlockMetadataFrom are set so the cleanup branch is
+// reachable; the assertion is that the shutdown path skips it (no mutation).
+func TestCheckResultShutdownOnMismatch(t *testing.T) {
+	logHandler := testhelpers.InitTestLog(t, slog.LevelDebug)
+
+	if !DefaultTransactionStreamerConfig.ShutdownOnBlockhashMismatch {
+		t.Fatal("DefaultTransactionStreamerConfig.ShutdownOnBlockhashMismatch must be true; the safe default was flipped intentionally")
+	}
+
+	f := newCheckResultMismatchFixture(t, DefaultTransactionStreamerConfig)
+
+	if f.streamer.checkResult(42, f.msgResult, f.info) {
+		t.Fatal("expected checkResult to return false (halt) on mismatch with shutdown flag set")
+	}
+
+	if !logHandler.WasLogged(BlockHashMismatchLogMsg) {
+		t.Error("expected BlockHashMismatchLogMsg to be logged")
+	}
+	if !logHandler.WasLogged("shutdown-on-blockhash-mismatch=false") {
+		t.Error("expected override-hint log naming the override flag")
+	}
+
+	select {
+	case err := <-f.fatalErrChan:
+		msg := err.Error()
+		for _, want := range []string{BlockHashMismatchLogMsg, "42", "1111", "2222"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("fatal err missing %q; got: %v", want, err)
+			}
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected a fatal error on fatalErrChan")
+	}
+
+	hadOld, err := f.db.Has(dbKey(schema.BlockMetadataInputFeedPrefix, 42))
+	Require(t, err)
+	if !hadOld {
+		t.Error("shutdown path must not delete pre-existing blockMetadata")
+	}
+	hasMissing, err := f.db.Has(dbKey(schema.MissingBlockMetadataInputFeedPrefix, 42))
+	Require(t, err)
+	if hasMissing {
+		t.Error("shutdown path must not write the Missing marker")
+	}
+}
+
+func TestCheckResultOverrideContinues(t *testing.T) {
+	cfg := DefaultTransactionStreamerConfig
+	cfg.ShutdownOnBlockhashMismatch = false
+	f := newCheckResultMismatchFixture(t, cfg)
+
+	if !f.streamer.checkResult(42, f.msgResult, f.info) {
+		t.Fatal("expected checkResult to return true (continue) when shutdown flag is off")
+	}
+
+	select {
+	case err := <-f.fatalErrChan:
+		t.Fatalf("did not expect a fatal error in override mode: %v", err)
+	default:
+	}
+
+	hadOld, err := f.db.Has(dbKey(schema.BlockMetadataInputFeedPrefix, 42))
+	Require(t, err)
+	if hadOld {
+		t.Error("expected stale blockMetadata to be deleted by override path")
+	}
+	hasMissing, err := f.db.Has(dbKey(schema.MissingBlockMetadataInputFeedPrefix, 42))
+	Require(t, err)
+	if !hasMissing {
+		t.Error("expected MissingBlockMetadata marker to be written by override path")
+	}
+}
+
+func TestCheckResultMatchingHashes(t *testing.T) {
+	fatalErrChan := make(chan error, 1)
+	cfg := DefaultTransactionStreamerConfig
+	s := &TransactionStreamer{
+		db:           rawdb.NewMemoryDatabase(),
+		fatalErrChan: fatalErrChan,
+		config:       func() *TransactionStreamerConfig { return &cfg },
+	}
+	h := common.HexToHash("0xabcd000000000000000000000000000000000000000000000000000000000000")
+	info := &arbostypes.MessageWithMetadataAndBlockInfo{
+		MessageWithMeta: arbostypes.MessageWithMetadata{},
+		BlockHash:       &h,
+		BlockMetadata:   nil,
+	}
+	msgResult := &execution.MessageResult{BlockHash: h}
+
+	if !s.checkResult(42, msgResult, info) {
+		t.Fatal("matching hashes should return true")
+	}
+	select {
+	case err := <-fatalErrChan:
+		t.Fatalf("did not expect fatal err on matching hashes: %v", err)
+	default:
+	}
+}
+
+type stubExecutionSequencer struct {
+	execution.ExecutionSequencer
+	startResult *execution.SequencedMsg
+	startWait   time.Duration
+	startCalls  int
+	appendErr   error
+	appendCalls int
+	endErrs     []error
+}
+
+func (s *stubExecutionSequencer) IsActive() bool { return true }
+
+func (s *stubExecutionSequencer) StartSequencing(ctx context.Context) (*execution.SequencedMsg, time.Duration) {
+	s.startCalls++
+	return s.startResult, s.startWait
+}
+
+func (s *stubExecutionSequencer) EndSequencing(ctx context.Context, errWhileSequencing error) {
+	s.endErrs = append(s.endErrs, errWhileSequencing)
+}
+
+func (s *stubExecutionSequencer) AppendLastSequencedBlock() error {
+	s.appendCalls++
+	return s.appendErr
+}
+
+func setupTriggerSequencingTest(t *testing.T, ctx context.Context) (*TransactionStreamer, *stubExecutionSequencer) {
+	t.Helper()
+	_, streamer, _, _ := NewTransactionStreamerForTest(t, ctx, common.Address{})
+	stub := &stubExecutionSequencer{}
+	streamer.execSequencer = containers.Some[execution.ExecutionSequencer](stub)
+	return streamer, stub
+}
+
+func sequencedMsgAtIdx(msgIdx arbutil.MessageIndex) *execution.SequencedMsg {
+	return &execution.SequencedMsg{
+		MsgIdx:      msgIdx,
+		MsgWithMeta: buildL2NormalMessage(),
+		MsgResult:   &execution.MessageResult{},
+	}
+}
+
+// A failed exec-chain append after the message was durably written must count
+// as a successful turn (EndSequencing sees nil) and back off so ExecuteNextMsg
+// can digest the durable message, instead of the historical zero-backoff spin.
+func TestTriggerSequencingAppendFailureCommitsTurnAndBacksOff(t *testing.T) {
+	ctx := t.Context()
+	streamer, stub := setupTriggerSequencingTest(t, ctx)
+	stub.startResult = sequencedMsgAtIdx(1)
+	stub.appendErr = errors.New("append failed")
+
+	delay := streamer.triggerSequencing(ctx)
+
+	if want := streamer.config().ExecuteMessageLoopDelay; delay != want {
+		t.Errorf("triggerSequencing returned %v, want backoff %v", delay, want)
+	}
+	if len(stub.endErrs) != 1 || stub.endErrs[0] != nil {
+		t.Errorf("EndSequencing errs = %v, want exactly one nil (append failure is exec-local; the message is durable)", stub.endErrs)
+	}
+	head, err := streamer.GetHeadMessageIndex()
+	Require(t, err)
+	if head != 1 {
+		t.Errorf("consensus head = %d, want 1 (message durably written)", head)
+	}
+}
+
+func TestTriggerSequencingWriteFailureEndsTurnWithErrorAndBacksOff(t *testing.T) {
+	ctx := t.Context()
+	streamer, stub := setupTriggerSequencingTest(t, ctx)
+	// Wrong msgIdx (expected is 1) makes WriteSequencedMsg fail before any write.
+	stub.startResult = sequencedMsgAtIdx(5)
+
+	delay := streamer.triggerSequencing(ctx)
+
+	if want := streamer.config().ExecuteMessageLoopDelay; delay != want {
+		t.Errorf("triggerSequencing returned %v, want backoff %v", delay, want)
+	}
+	if len(stub.endErrs) != 1 || stub.endErrs[0] == nil {
+		t.Errorf("EndSequencing errs = %v, want exactly one non-nil write error", stub.endErrs)
+	}
+	if stub.appendCalls != 0 {
+		t.Errorf("AppendLastSequencedBlock called %d times after a failed write, want 0", stub.appendCalls)
+	}
+}
+
+func TestTriggerSequencingYieldsWhileExecBehindConsensus(t *testing.T) {
+	ctx := t.Context()
+	streamer, stub := setupTriggerSequencingTest(t, ctx)
+	// StopWaiter context only (AddMessages needs it); skip Start to keep the
+	// sequencing/execution loops out of the test.
+	streamer.StopWaiter.Start(ctx, streamer)
+	defer streamer.StopAndWait()
+	// consensusHead=1, execHead=0: exec must catch up via ExecuteNextMsg before
+	// sequencing may resume.
+	Require(t, streamer.AddMessages(1, false, []arbostypes.MessageWithMetadata{buildL2NormalMessage()}, nil))
+
+	delay := streamer.triggerSequencing(ctx)
+
+	if want := streamer.config().ExecuteMessageLoopDelay; delay != want {
+		t.Errorf("triggerSequencing returned %v, want backoff %v", delay, want)
+	}
+	if stub.startCalls != 0 {
+		t.Errorf("StartSequencing called %d times while exec is behind consensus, want 0", stub.startCalls)
+	}
+	if len(stub.endErrs) != 0 {
+		t.Errorf("EndSequencing errs = %v, want none (no turn started)", stub.endErrs)
+	}
+}
+
+func TestTriggerSequencingIdleTurnReturnsThrottleWait(t *testing.T) {
+	ctx := t.Context()
+	streamer, stub := setupTriggerSequencingTest(t, ctx)
+	stub.startWait = 50 * time.Millisecond
+
+	delay := streamer.triggerSequencing(ctx)
+
+	if delay <= 0 || delay > stub.startWait {
+		t.Errorf("triggerSequencing returned %v, want in (0, %v]", delay, stub.startWait)
+	}
+	if stub.startCalls != 1 {
+		t.Errorf("StartSequencing called %d times, want 1", stub.startCalls)
+	}
+	if len(stub.endErrs) != 1 || stub.endErrs[0] != nil {
+		t.Errorf("EndSequencing errs = %v, want exactly one nil", stub.endErrs)
 	}
 }
 

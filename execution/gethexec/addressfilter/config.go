@@ -13,7 +13,6 @@ import (
 )
 
 type Config struct {
-	Enable                    bool            `koanf:"enable"`
 	S3                        s3syncer.Config `koanf:"s3"`
 	PollInterval              time.Duration   `koanf:"poll-interval"`
 	CacheSize                 int             `koanf:"cache-size"`
@@ -22,7 +21,6 @@ type Config struct {
 }
 
 var DefaultConfig = Config{
-	Enable:                    false,
 	S3:                        s3syncer.DefaultS3Config,
 	PollInterval:              5 * time.Minute,
 	CacheSize:                 10000,
@@ -31,7 +29,6 @@ var DefaultConfig = Config{
 }
 
 func ConfigAddOptions(prefix string, f *pflag.FlagSet) {
-	f.Bool(prefix+".enable", DefaultConfig.Enable, "enable restricted address synchronization service")
 	s3syncer.ConfigAddOptions(prefix+".s3", f)
 	f.Duration(prefix+".poll-interval", DefaultConfig.PollInterval, "interval between polling S3 for hash list updates")
 	f.Int(prefix+".cache-size", DefaultConfig.CacheSize, "LRU cache size for address lookup results")
@@ -39,11 +36,32 @@ func ConfigAddOptions(prefix string, f *pflag.FlagSet) {
 	f.Int(prefix+".address-checker-queue-size", DefaultConfig.AddressCheckerQueueSize, "work queue size for address checker")
 }
 
-func (c *Config) Validate() error {
-	if !c.Enable {
-		return nil
-	}
+const bytesInMB = 1024 * 1024
 
+// minBytesPerHashEntry is a hard lower bound on the JSON size of one 32-byte hash entry: 64 hex chars plus the two
+// surrounding quotes. Dividing the max file size by it yields a safe upper bound on the number of hashes.
+const minBytesPerHashEntry = 66
+
+// estimateHashCount returns a safe upper bound on the number of hashes in a
+// hash-list JSON document of the given byte size.
+func estimateHashCount(sizeBytes int64) int {
+	if sizeBytes < 0 {
+		return 0
+	}
+	return int(sizeBytes / minBytesPerHashEntry)
+}
+
+// numPreallocatedHashes returns how many hashes to preallocate structures for, derived from max-file-size-mb, or 0 when
+// preallocation is disabled (the toggle is off or max-file-size-mb is unset).
+func (c *Config) numPreallocatedHashes() int {
+	if !c.S3.PreallocateMemory || c.S3.MaxFileSizeMB <= 0 {
+		return 0
+	}
+	// Compute the byte count in int64; it exceeds 32 bits for multi-GB files.
+	return estimateHashCount(int64(c.S3.MaxFileSizeMB) * bytesInMB)
+}
+
+func (c *Config) Validate() error {
 	if err := c.S3.Validate(); err != nil {
 		return err
 	}

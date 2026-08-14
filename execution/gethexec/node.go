@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"sort"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"github.com/spf13/pflag"
@@ -40,9 +41,11 @@ import (
 	"github.com/offchainlabs/nitro/gethhook"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/timeboost"
+	"github.com/offchainlabs/nitro/transactionfeed"
 	"github.com/offchainlabs/nitro/util"
 	"github.com/offchainlabs/nitro/util/arbmath"
 	"github.com/offchainlabs/nitro/util/containers"
+	"github.com/offchainlabs/nitro/util/dbutil"
 	"github.com/offchainlabs/nitro/util/headerreader"
 	"github.com/offchainlabs/nitro/util/rpcclient"
 	"github.com/offchainlabs/nitro/util/rpcserver"
@@ -144,15 +147,20 @@ func TxIndexerConfigAddOptions(prefix string, f *pflag.FlagSet) {
 }
 
 type TransactionFilteringConfig struct {
+	Enable                         bool                          `koanf:"enable"`
 	DisableDelayedSequencingFilter bool                          `koanf:"disable-delayed-sequencing-filter"`
 	EnableETHCallFilter            bool                          `koanf:"enable-ethcall-filter"`
 	EventFilter                    eventfilter.EventFilterConfig `koanf:"event-filter"`
 	AddressFilter                  addressfilter.Config          `koanf:"address-filter" reload:"hot"`
 	TransactionFiltererRPCClient   rpcclient.ClientConfig        `koanf:"transaction-filterer-rpc-client" reload:"hot"`
 	FilteringReportRPCClient       rpcclient.ClientConfig        `koanf:"filtering-report-rpc-client" reload:"hot"`
+	FilteredTxFullRetryInterval    time.Duration                 `koanf:"filtered-tx-full-retry-interval"`
 }
 
 func (c *TransactionFilteringConfig) Validate() error {
+	if !c.Enable {
+		return nil
+	}
 	if err := c.EventFilter.Validate(); err != nil {
 		return fmt.Errorf("invalid event filter config: %w", err)
 	}
@@ -165,56 +173,78 @@ func (c *TransactionFilteringConfig) Validate() error {
 	if err := c.FilteringReportRPCClient.Validate(); err != nil {
 		return fmt.Errorf("error validating filtering-report-rpc-client config: %w", err)
 	}
+	if c.FilteredTxFullRetryInterval <= 0 {
+		return fmt.Errorf("filtered-tx-full-retry-interval must be positive, got %v", c.FilteredTxFullRetryInterval)
+	}
 	return nil
 }
 
 var DefaultTransactionFilteringConfig = TransactionFilteringConfig{
+	Enable:                         false,
 	DisableDelayedSequencingFilter: false,
 	EnableETHCallFilter:            false,
 	EventFilter:                    eventfilter.DefaultEventFilterConfig,
 	AddressFilter:                  addressfilter.DefaultConfig,
 	TransactionFiltererRPCClient:   DefaultTransactionFiltererRPCClientConfig,
 	FilteringReportRPCClient:       DefaultFilteringReportRPCClientConfig,
+	FilteredTxFullRetryInterval:    30 * time.Second,
+}
+
+var TestTransactionFilteringConfig = TransactionFilteringConfig{
+	Enable:                         false,
+	DisableDelayedSequencingFilter: false,
+	EnableETHCallFilter:            false,
+	EventFilter:                    eventfilter.DefaultEventFilterConfig,
+	AddressFilter:                  addressfilter.DefaultConfig,
+	TransactionFiltererRPCClient:   DefaultTransactionFiltererRPCClientConfig,
+	FilteringReportRPCClient:       DefaultFilteringReportRPCClientConfig,
+	FilteredTxFullRetryInterval:    time.Second,
 }
 
 func TransactionFilteringConfigAddOptions(prefix string, f *pflag.FlagSet) {
+	f.Bool(prefix+".enable", DefaultTransactionFilteringConfig.Enable, "enable transaction filtering")
 	f.Bool(prefix+".disable-delayed-sequencing-filter", DefaultTransactionFilteringConfig.DisableDelayedSequencingFilter, "disable delayed sequencing filter")
 	f.Bool(prefix+".enable-ethcall-filter", DefaultTransactionFilteringConfig.EnableETHCallFilter, "enable address filtering for eth_estimateGas and eth_call")
 	EventFilterAddOptions(prefix+".event-filter", f)
 	addressfilter.ConfigAddOptions(prefix+".address-filter", f)
 	rpcclient.RPCClientAddOptions(prefix+".transaction-filterer-rpc-client", f, &DefaultTransactionFilteringConfig.TransactionFiltererRPCClient)
 	rpcclient.RPCClientAddOptions(prefix+".filtering-report-rpc-client", f, &DefaultTransactionFilteringConfig.FilteringReportRPCClient)
+	f.Duration(prefix+".filtered-tx-full-retry-interval", DefaultTransactionFilteringConfig.FilteredTxFullRetryInterval, "how often to do a full re-execution when halted on a filtered delayed message")
 }
 
 type Config struct {
-	ParentChainReader           headerreader.Config        `koanf:"parent-chain-reader" reload:"hot"`
-	Sequencer                   SequencerConfig            `koanf:"sequencer" reload:"hot"`
-	RecordingDatabase           BlockRecorderConfig        `koanf:"recording-database"`
-	TxPreChecker                TxPreCheckerConfig         `koanf:"tx-pre-checker" reload:"hot"`
-	TransactionFiltering        TransactionFilteringConfig `koanf:"transaction-filtering" reload:"hot"`
-	Forwarder                   ForwarderConfig            `koanf:"forwarder"`
-	ForwardingTarget            string                     `koanf:"forwarding-target"`
-	SecondaryForwardingTarget   []string                   `koanf:"secondary-forwarding-target"`
-	Caching                     CachingConfig              `koanf:"caching"`
-	RPC                         arbitrum.Config            `koanf:"rpc"`
-	TxIndexer                   TxIndexerConfig            `koanf:"tx-indexer"`
-	EnablePrefetchBlock         bool                       `koanf:"enable-prefetch-block"`
-	SyncMonitor                 SyncMonitorConfig          `koanf:"sync-monitor"`
-	StylusTarget                StylusTargetConfig         `koanf:"stylus-target"`
-	BlockMetadataApiCacheSize   uint64                     `koanf:"block-metadata-api-cache-size"`
-	BlockMetadataApiBlocksLimit uint64                     `koanf:"block-metadata-api-blocks-limit"`
-	VmTrace                     LiveTracingConfig          `koanf:"vmtrace"`
-	ExposeMultiGas              bool                       `koanf:"expose-multi-gas"`
-	RPCServer                   rpcserver.Config           `koanf:"rpc-server"`
-	ConsensusRPCClient          rpcclient.ClientConfig     `koanf:"consensus-rpc-client" reload:"hot"`
-	DisableArbOwnerEthCall      bool                       `koanf:"disable-arbowner-ethcall"`
-	LegacyZeroBaseFeeUntil      uint64                     `koanf:"legacy-zero-base-fee-until"`
+	ParentChainReader           headerreader.Config          `koanf:"parent-chain-reader" reload:"hot"`
+	Sequencer                   SequencerConfig              `koanf:"sequencer" reload:"hot"`
+	RecordingDatabase           BlockRecorderConfig          `koanf:"recording-database"`
+	TxPreChecker                TxPreCheckerConfig           `koanf:"tx-pre-checker" reload:"hot"`
+	TransactionFiltering        TransactionFilteringConfig   `koanf:"transaction-filtering" reload:"hot"`
+	Forwarder                   ForwarderConfig              `koanf:"forwarder"`
+	ForwardingTarget            string                       `koanf:"forwarding-target"`
+	SecondaryForwardingTarget   []string                     `koanf:"secondary-forwarding-target"`
+	Caching                     CachingConfig                `koanf:"caching"`
+	RPC                         arbitrum.Config              `koanf:"rpc"`
+	TxIndexer                   TxIndexerConfig              `koanf:"tx-indexer"`
+	EnablePrefetchBlock         bool                         `koanf:"enable-prefetch-block"`
+	SyncMonitor                 SyncMonitorConfig            `koanf:"sync-monitor"`
+	StylusTarget                StylusTargetConfig           `koanf:"stylus-target"`
+	BlockMetadataApiCacheSize   uint64                       `koanf:"block-metadata-api-cache-size"`
+	BlockMetadataApiBlocksLimit uint64                       `koanf:"block-metadata-api-blocks-limit"`
+	VmTrace                     LiveTracingConfig            `koanf:"vmtrace"`
+	ExposeMultiGas              bool                         `koanf:"expose-multi-gas"`
+	RPCServer                   rpcserver.Config             `koanf:"rpc-server"`
+	ConsensusRPCClient          rpcclient.ClientConfig       `koanf:"consensus-rpc-client" reload:"hot"`
+	DisableArbOwnerEthCall      bool                         `koanf:"disable-arbowner-ethcall"`
+	LegacyZeroBaseFeeUntil      uint64                       `koanf:"legacy-zero-base-fee-until"`
+	TransactionFeed             transactionfeed.ServerConfig `koanf:"transaction-feed"`
 
 	forwardingTarget string
 }
 
 func (c *Config) Validate() error {
 	if err := c.Caching.Validate(); err != nil {
+		return err
+	}
+	if err := c.RecordingDatabase.Validate(); err != nil {
 		return err
 	}
 	if err := c.Sequencer.Validate(); err != nil {
@@ -243,6 +273,9 @@ func (c *Config) Validate() error {
 	if err := c.ConsensusRPCClient.Validate(); err != nil {
 		return fmt.Errorf("error validating ConsensusRPCClient config: %w", err)
 	}
+	if err := c.TransactionFeed.Validate(); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -266,6 +299,7 @@ func ConfigAddOptions(prefix string, f *pflag.FlagSet) {
 	f.Bool(prefix+".expose-multi-gas", false, "experimental: expose multi-dimensional gas in transaction receipts")
 	f.Bool(prefix+".disable-arbowner-ethcall", ConfigDefault.DisableArbOwnerEthCall, "disable ArbOwner precompile calls outside on-chain execution (ethcall, gas estimation)")
 	f.Uint64(prefix+".legacy-zero-base-fee-until", ConfigDefault.LegacyZeroBaseFeeUntil, "orbit-chain compat: re-enables the pre-v3.7 behavior of treating ArbOS<=40 blocks with zero base fee as non-arbitrum, for blocks with unix timestamp strictly less than this value (0 disables; set to a timestamp past the last zero-basefee block on the chain)")
+	transactionfeed.ServerConfigAddOptions(prefix+".transaction-feed", f)
 	LiveTracingConfigAddOptions(prefix+".vmtrace", f)
 	rpcserver.ConfigAddOptions(prefix+".rpc-server", "execution", f)
 	rpcclient.RPCClientAddOptions(prefix+".consensus-rpc-client", f, &ConfigDefault.ConsensusRPCClient)
@@ -309,6 +343,8 @@ var ConfigDefault = Config{
 	DisableArbOwnerEthCall:      false,
 	LegacyZeroBaseFeeUntil:      0,
 
+	TransactionFeed: transactionfeed.DefaultServerConfig,
+
 	RPCServer: rpcserver.DefaultConfig,
 	ConsensusRPCClient: rpcclient.ClientConfig{
 		URL:                       "",
@@ -331,7 +367,7 @@ type ExecutionNode struct {
 	FilterSystem             *filters.FilterSystem
 	ArbInterface             *ArbInterface
 	ExecEngine               *ExecutionEngine
-	Recorder                 *BlockRecorder
+	Recorder                 ExecutionBlockRecorder
 	Sequencer                *Sequencer // either nil or same as TxPublisher
 	TxPreChecker             *TxPreChecker
 	TxPublisher              TransactionPublisher
@@ -346,6 +382,32 @@ type ExecutionNode struct {
 	filteringReportRPCClient *FilteringReportRPCClient
 	AddressFilterService     *addressfilter.FilterService
 	EventFilter              *eventfilter.EventFilter
+	TransactionFeedServer    *transactionfeed.Server
+}
+
+type executionNodeOptions struct {
+	l1Client      containers.Option[*ethclient.Client]
+	syncTillBlock uint64
+	parentChain   *parent.ParentChain
+	fatalErrChan  chan error
+}
+
+type ExecutionNodeOption func(*executionNodeOptions)
+
+func WithL1Client(l1Client containers.Option[*ethclient.Client]) ExecutionNodeOption {
+	return func(o *executionNodeOptions) { o.l1Client = l1Client }
+}
+
+func WithSyncTillBlock(syncTillBlock uint64) ExecutionNodeOption {
+	return func(o *executionNodeOptions) { o.syncTillBlock = syncTillBlock }
+}
+
+func WithParentChain(parentChain *parent.ParentChain) ExecutionNodeOption {
+	return func(o *executionNodeOptions) { o.parentChain = parentChain }
+}
+
+func WithFatalErrChan(fatalErrChan chan error) ExecutionNodeOption {
+	return func(o *executionNodeOptions) { o.fatalErrChan = fatalErrChan }
 }
 
 func CreateExecutionNode(
@@ -353,11 +415,14 @@ func CreateExecutionNode(
 	stack *node.Node,
 	executionDB ethdb.Database,
 	l2BlockChain *core.BlockChain,
-	l1client containers.Option[*ethclient.Client],
 	configFetcher ConfigFetcher,
-	syncTillBlock uint64,
-	seqParentChain *parent.ParentChain,
+	opts ...ExecutionNodeOption,
 ) (*ExecutionNode, error) {
+	var options executionNodeOptions
+	for _, opt := range opts {
+		opt(&options)
+	}
+
 	config := configFetcher.Get()
 
 	var err error
@@ -366,12 +431,13 @@ func CreateExecutionNode(
 	if err != nil {
 		return nil, err
 	}
-	addressFilterService, err := addressfilter.NewFilterService(&config.TransactionFiltering.AddressFilter)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create address filter service: %w", err)
-	}
+	var addressFilterService *addressfilter.FilterService
 	var addressChecker state.AddressChecker
-	if addressFilterService != nil {
+	if config.TransactionFiltering.Enable {
+		addressFilterService, err = addressfilter.NewFilterService(&config.TransactionFiltering.AddressFilter)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create address filter service: %w", err)
+		}
 		addressChecker = addressFilterService.GetAddressChecker()
 	}
 
@@ -383,7 +449,7 @@ func CreateExecutionNode(
 		filteringReportRPCClient = NewFilteringReportRPCClient(filteringReportConfigFetcher)
 	}
 
-	execEngine := NewExecutionEngine(l2BlockChain, syncTillBlock, config.ExposeMultiGas, config.TransactionFiltering.DisableDelayedSequencingFilter, addressChecker, filteringReportRPCClient)
+	execEngine := NewExecutionEngine(l2BlockChain, options.syncTillBlock, config.ExposeMultiGas, config.TransactionFiltering.DisableDelayedSequencingFilter, addressChecker, filteringReportRPCClient, config.TransactionFiltering.FilteredTxFullRetryInterval)
 	if config.EnablePrefetchBlock {
 		execEngine.EnablePrefetchBlock()
 	}
@@ -391,13 +457,48 @@ func CreateExecutionNode(
 		execEngine.DisableStylusCacheMetricsCollection()
 	}
 
-	recorder := NewBlockRecorder(&config.RecordingDatabase, execEngine, executionDB)
+	var recorder ExecutionBlockRecorder
+	switch config.RecordingDatabase.Mode {
+	case BlockRecorderModeOff:
+	case BlockRecorderModeLegacy:
+		recorder = NewBlockRecorder(&config.RecordingDatabase, execEngine, executionDB)
+	case BlockRecorderModeChainTip:
+		ancientDir, ancientErr := executionDB.AncientDatadir()
+		if ancientErr != nil || ancientDir == "" {
+			// An empty DataDir means geth kept the whole database in memory no matter
+			// which engine the config names.
+			if stack.Config().DBEngine != dbutil.MemoryDB && stack.Config().DataDir != "" {
+				if ancientErr != nil {
+					return nil, fmt.Errorf("chain-tip block recorder requires an ancient data directory: %w", ancientErr)
+				}
+				return nil, errors.New("chain-tip block recorder requires an ancient data directory, but the execution database reports none")
+			}
+			log.Warn("Chain-tip block recordings are kept in memory, so they are lost on restart and grow without bound", "dbEngine", stack.Config().DBEngine)
+			ancientDir = ""
+		}
+		chainTipBlockRecordsFreezer, err := rawdb.NewChainTipBlockRecordsFreezer(ancientDir, false)
+		if err != nil {
+			return nil, fmt.Errorf("failed to open chain-tip block records freezer: %w", err)
+		}
+		recorder = NewChainTipBlockRecorder(execEngine, newBlockRecordsFreezer(chainTipBlockRecordsFreezer))
+	default:
+		return nil, fmt.Errorf("unknown block recorder mode %q", config.RecordingDatabase.Mode)
+	}
+	created := false
+	defer func() {
+		if created || recorder == nil {
+			return
+		}
+		if err := recorder.Close(); err != nil {
+			log.Error("failed to close block recorder after a failed startup", "err", err)
+		}
+	}()
 	var txPublisher TransactionPublisher
 	var sequencer *Sequencer
 
 	var parentChainReader *headerreader.HeaderReader
-	if l1client.IsSome() {
-		l1clientUnwrapped := l1client.Unwrap()
+	if options.l1Client.IsSome() {
+		l1clientUnwrapped := options.l1Client.Unwrap()
 		arbSys, _ := precompilesgen.NewArbSys(types.ArbSysAddress, l1clientUnwrapped)
 		parentChainReader, err = headerreader.New(ctx, l1clientUnwrapped, func() *headerreader.Config { return &configFetcher.Get().ParentChainReader }, arbSys)
 		if err != nil {
@@ -409,14 +510,19 @@ func CreateExecutionNode(
 
 	if config.Sequencer.Enable {
 		seqConfigFetcher := func() *SequencerConfig { return &configFetcher.Get().Sequencer }
-		if config.TransactionFiltering.TransactionFiltererRPCClient.URL != "" {
+		filtererURL := config.TransactionFiltering.TransactionFiltererRPCClient.URL
+		if filtererURL == TransactionFiltererURLNone {
+			log.Warn("transaction filtering enabled without a transaction-filterer (url is \"none\") - filtered delayed messages will HALT the delayed sequencer and cannot auto-resolve until their hashes are added to the onchain filter")
+		} else if filtererURL != "" {
 			filtererConfigFetcher := func() *rpcclient.ClientConfig {
 				return &configFetcher.Get().TransactionFiltering.TransactionFiltererRPCClient
 			}
 			execEngine.SetTransactionFiltererRPCClient(NewTransactionFiltererRPCClient(filtererConfigFetcher))
+		} else if config.TransactionFiltering.Enable && !config.TransactionFiltering.DisableDelayedSequencingFilter {
+			return nil, errors.New("transaction filtering enabled but transaction-filterer-rpc-client.url is not set; set it to \"none\" to run without a transaction-filterer (filtered delayed messages will halt the delayed sequencer)")
 		}
 		sequencer, err = NewSequencer(
-			execEngine, parentChainReader, seqConfigFetcher, seqParentChain, eventFilter, addressFilterService)
+			execEngine, parentChainReader, seqConfigFetcher, options.parentChain, eventFilter, addressFilterService)
 		if err != nil {
 			return nil, err
 		}
@@ -434,7 +540,13 @@ func CreateExecutionNode(
 
 	txprecheckConfigFetcher := func() *TxPreCheckerConfig { return &configFetcher.Get().TxPreChecker }
 
-	txPreChecker := NewTxPreChecker(txPublisher, l2BlockChain, txprecheckConfigFetcher)
+	var precheckerFilterer core.TxFilterer
+	// Sequencer filters via block-production hooks; skip prechecker dry-run when it is the publisher.
+	if config.TransactionFiltering.Enable && txPublisher != sequencer {
+		precheckerFilterer = &txFilterer{execEngine: execEngine, eventFilter: eventFilter, filteringReportRPCClient: filteringReportRPCClient}
+	}
+
+	txPreChecker := NewTxPreChecker(txPublisher, l2BlockChain, txprecheckConfigFetcher, precheckerFilterer)
 	txPublisher = txPreChecker
 	arbInterface, err := NewArbInterface(l2BlockChain, txPublisher)
 	if err != nil {
@@ -468,6 +580,12 @@ func CreateExecutionNode(
 
 	bulkBlockMetadataFetcher := NewBulkBlockMetadataFetcher(l2BlockChain, execEngine, config.BlockMetadataApiCacheSize, config.BlockMetadataApiBlocksLimit)
 
+	var transactionFeedServer *transactionfeed.Server
+	if config.TransactionFeed.Enable {
+		transactionFeedServer = transactionfeed.NewServer(config.TransactionFeed, options.fatalErrChan)
+		execEngine.SetTransactionBroadcaster(transactionFeedServer)
+	}
+
 	execNode := &ExecutionNode{
 		ExecutionDB:              executionDB,
 		Backend:                  backend,
@@ -481,12 +599,13 @@ func CreateExecutionNode(
 		configFetcher:            configFetcher,
 		SyncMonitor:              syncMon,
 		ParentChainReader:        parentChainReader,
-		ParentChain:              seqParentChain,
+		ParentChain:              options.parentChain,
 		ClassicOutbox:            classicOutbox,
 		bulkBlockMetadataFetcher: bulkBlockMetadataFetcher,
 		filteringReportRPCClient: filteringReportRPCClient,
 		AddressFilterService:     addressFilterService,
 		EventFilter:              eventFilter,
+		TransactionFeedServer:    transactionFeedServer,
 	}
 
 	if config.ConsensusRPCClient.URL != "" {
@@ -550,6 +669,7 @@ func CreateExecutionNode(
 
 	stack.RegisterAPIs(apis)
 
+	created = true
 	return execNode, nil
 
 }
@@ -636,12 +756,19 @@ func (n *ExecutionNode) Start(ctxIn context.Context) error {
 	if n.ParentChain != nil {
 		n.ParentChain.Start(ctx)
 	}
+	if n.TransactionFeedServer != nil {
+		err = n.TransactionFeedServer.Start(ctx)
+		if err != nil {
+			return fmt.Errorf("error starting transaction feed server: %w", err)
+		}
+	}
 	n.bulkBlockMetadataFetcher.Start(ctx)
 	return nil
 }
 
 func (n *ExecutionNode) StopAndWait() {
 	if !n.started.Load() {
+		n.closeRecorder()
 		return
 	}
 	if n.AddressFilterService != nil {
@@ -654,7 +781,9 @@ func (n *ExecutionNode) StopAndWait() {
 	if n.TxPublisher.Started() {
 		n.TxPublisher.StopAndWait()
 	}
-	n.Recorder.OrderlyShutdown()
+	if n.Recorder != nil {
+		n.Recorder.OrderlyShutdown()
+	}
 	if n.ParentChain != nil && n.ParentChain.Started() {
 		n.ParentChain.StopAndWait()
 	}
@@ -674,18 +803,46 @@ func (n *ExecutionNode) StopAndWait() {
 	if err := n.Backend.Stop(); err != nil {
 		log.Error("backend stop", "err", err)
 	}
+	if n.TransactionFeedServer != nil && n.TransactionFeedServer.Started() {
+		n.TransactionFeedServer.StopAndWait()
+	}
 	// TODO after separation
 	// if err := n.Stack.Close(); err != nil {
 	// 	log.Error("error on stak close", "err", err)
 	// }
 	n.StopWaiter.StopAndWait()
+	n.closeRecorder()
+}
+
+func (n *ExecutionNode) closeRecorder() {
+	if n.Recorder == nil {
+		return
+	}
+	if err := n.Recorder.Close(); err != nil {
+		log.Error("failed to close block recorder", "err", err)
+	}
 }
 
 func (n *ExecutionNode) DigestMessage(num arbutil.MessageIndex, msg *arbostypes.MessageWithMetadata, msgForPrefetch *arbostypes.MessageWithMetadata) containers.PromiseInterface[*execution.MessageResult] {
 	return containers.NewReadyPromise(n.ExecEngine.DigestMessage(num, msg, msgForPrefetch))
 }
-func (n *ExecutionNode) Reorg(newHeadMsgIdx arbutil.MessageIndex, newMessages []arbostypes.MessageWithMetadataAndBlockInfo, oldMessages []*arbostypes.MessageWithMetadata) containers.PromiseInterface[[]*execution.MessageResult] {
-	return containers.NewReadyPromise(n.ExecEngine.Reorg(newHeadMsgIdx, newMessages, oldMessages))
+func (n *ExecutionNode) Reorg(newHeadMsgIdx arbutil.MessageIndex, newMessages []arbostypes.MessageWithMetadataAndBlockInfo) containers.PromiseInterface[[]*execution.MessageResult] {
+	return containers.NewReadyPromise(n.ExecEngine.Reorg(newHeadMsgIdx, newMessages))
+}
+func (n *ExecutionNode) ResequenceReorgedMessage(msg *arbostypes.MessageWithMetadata) (*execution.SequencedMsg, error) {
+	return n.ExecEngine.ResequenceReorgedMessage(msg)
+}
+func (n *ExecutionNode) StartSequencing(ctx context.Context) (*execution.SequencedMsg, time.Duration) {
+	if n.Sequencer == nil {
+		return nil, time.Hour
+	}
+	return n.Sequencer.StartSequencing(ctx)
+}
+func (n *ExecutionNode) EndSequencing(ctx context.Context, errWhileSequencing error) {
+	if n.Sequencer == nil {
+		return
+	}
+	n.Sequencer.EndSequencing(ctx, errWhileSequencing)
 }
 func (n *ExecutionNode) HeadMessageIndex() containers.PromiseInterface[arbutil.MessageIndex] {
 	return containers.NewReadyPromise(n.ExecEngine.HeadMessageIndex())
@@ -693,11 +850,14 @@ func (n *ExecutionNode) HeadMessageIndex() containers.PromiseInterface[arbutil.M
 func (n *ExecutionNode) NextDelayedMessageNumber() (uint64, error) {
 	return n.ExecEngine.NextDelayedMessageNumber()
 }
-func (n *ExecutionNode) SequenceDelayedMessage(message *arbostypes.L1IncomingMessage, delayedSeqNum uint64) error {
-	return n.ExecEngine.SequenceDelayedMessage(message, delayedSeqNum)
+func (n *ExecutionNode) EnqueueDelayedMessages(msgs []*arbostypes.L1IncomingMessage, firstMsgIdx uint64) {
+	if n.Sequencer == nil {
+		return
+	}
+	n.ExecEngine.EnqueueDelayedMessages(msgs, firstMsgIdx)
 }
-func (n *ExecutionNode) IsTxHashInOnchainFilter(txHash common.Hash) (bool, error) {
-	return n.ExecEngine.IsTxHashInOnchainFilter(txHash)
+func (n *ExecutionNode) AppendLastSequencedBlock() error {
+	return n.ExecEngine.AppendLastSequencedBlock()
 }
 func (n *ExecutionNode) ResultAtMessageIndex(msgIdx arbutil.MessageIndex) containers.PromiseInterface[*execution.MessageResult] {
 	return containers.NewReadyPromise(n.ExecEngine.ResultAtMessageIndex(msgIdx))
@@ -712,13 +872,28 @@ func (n *ExecutionNode) RecordBlockCreation(
 	wasmTargets []rawdb.WasmTarget,
 ) containers.PromiseInterface[*execution.RecordResult] {
 	return stopwaiter.LaunchPromiseThread(n, func(ctx context.Context) (*execution.RecordResult, error) {
+		if n.Recorder == nil {
+			return nil, errors.New("block recorder unavailable")
+		}
 		return n.Recorder.RecordBlockCreation(ctx, pos, msg, wasmTargets)
 	})
 }
 
 func (n *ExecutionNode) PrepareForRecord(start, end arbutil.MessageIndex) containers.PromiseInterface[struct{}] {
 	return stopwaiter.LaunchPromiseThread(n, func(ctx context.Context) (struct{}, error) {
+		if n.Recorder == nil {
+			return struct{}{}, errors.New("block recorder unavailable")
+		}
 		return struct{}{}, n.Recorder.PrepareForRecord(ctx, start, end)
+	})
+}
+
+func (n *ExecutionNode) PruneBlockRecordings(before arbutil.MessageIndex) containers.PromiseInterface[struct{}] {
+	return stopwaiter.LaunchPromiseThread(n, func(ctx context.Context) (struct{}, error) {
+		if n.Recorder == nil {
+			return struct{}{}, nil
+		}
+		return struct{}{}, n.Recorder.PruneRecordingsBefore(before)
 	})
 }
 
@@ -731,6 +906,19 @@ func (n *ExecutionNode) Pause() {
 func (n *ExecutionNode) Activate() {
 	if n.Sequencer != nil {
 		n.Sequencer.Activate()
+	}
+}
+
+func (n *ExecutionNode) IsActive() bool {
+	if n.Sequencer != nil {
+		return n.Sequencer.IsActive()
+	}
+	return false
+}
+
+func (n *ExecutionNode) SetActiveUntil(deadline time.Time) {
+	if n.Sequencer != nil {
+		n.Sequencer.SetActiveUntil(deadline)
 	}
 }
 
@@ -822,9 +1010,9 @@ func (n *ExecutionNode) InitializeTimeboost(ctx context.Context, chainConfig *pa
 
 		var isActiveFunc func() bool
 		if n.Sequencer != nil {
+			s := n.Sequencer
 			isActiveFunc = func() bool {
-				pause, forwarder := n.Sequencer.GetPauseAndForwarder()
-				return pause == nil && forwarder == nil
+				return s.IsActive()
 			}
 		}
 
@@ -860,4 +1048,8 @@ func (n *ExecutionNode) InitializeTimeboost(ctx context.Context, chainConfig *pa
 	}
 
 	return nil
+}
+
+func (n *ExecutionNode) WaitingForFilteredTx(t *testing.T) ([]common.Hash, bool) {
+	return n.ExecEngine.WaitingForFilteredTx(t)
 }

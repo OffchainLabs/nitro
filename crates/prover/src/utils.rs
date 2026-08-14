@@ -6,10 +6,13 @@ use std::{convert::TryInto, fs::File, io::Read, path::Path};
 use eyre::{Result, eyre};
 use serde::{Deserialize, Serialize};
 use wasmparser::{RefType, TableType};
+#[cfg(feature = "kzg")]
+use {crate::kzg::ETHEREUM_KZG_SETTINGS, c_kzg::Blob};
 #[cfg(feature = "native")]
 use {
-    crate::kzg::ETHEREUM_KZG_SETTINGS, arbutil::PreimageType, c_kzg::Blob, digest::Digest,
-    sha2::Sha256, sha3::Keccak256,
+    arbutil::{PreimageType, crypto},
+    digest::Digest,
+    sha2::Sha256,
 };
 
 pub use crate::cbytes::CBytes;
@@ -75,8 +78,9 @@ pub fn split_import(qualified: &str) -> Result<(&str, &str)> {
 #[cfg(feature = "native")]
 pub fn hash_preimage(preimage: &[u8], ty: PreimageType) -> Result<[u8; 32]> {
     match ty {
-        PreimageType::Keccak256 => Ok(Keccak256::digest(preimage).into()),
+        PreimageType::Keccak256 => Ok(crypto::keccak(preimage)),
         PreimageType::Sha2_256 => Ok(Sha256::digest(preimage).into()),
+        #[cfg(feature = "kzg")]
         PreimageType::EthVersionedHash => {
             // TODO: really we should also accept what version it is,
             // but right now only one version is supported by this hash format anyways.
@@ -85,6 +89,10 @@ pub fn hash_preimage(preimage: &[u8], ty: PreimageType) -> Result<[u8; 32]> {
             let mut commitment_hash: [u8; 32] = Sha256::digest(*commitment.to_bytes()).into();
             commitment_hash[0] = 1;
             Ok(commitment_hash)
+        }
+        #[cfg(not(feature = "kzg"))]
+        PreimageType::EthVersionedHash => {
+            eyre::bail!("EthVersionedHash preimage hashing requires the 'kzg' feature");
         }
         PreimageType::DACertificate => {
             // There is no way for us to compute the hash of the preimage for DACertificate.
