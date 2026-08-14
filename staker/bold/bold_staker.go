@@ -50,7 +50,7 @@ var (
 	boldStakerAmountStakedGauge = metrics.GetOrRegisterGauge("arb/staker/amount_staked", nil)
 )
 
-var AssertionCreatedID common.Hash
+var assertionCreatedId common.Hash
 
 func init() {
 	rollupAbi, err := rollupgen.RollupCoreMetaData.GetAbi()
@@ -61,7 +61,7 @@ func init() {
 	if !ok {
 		panic("RollupCore ABI missing AssertionCreated event")
 	}
-	AssertionCreatedID = assertionCreatedEvent.ID
+	assertionCreatedId = assertionCreatedEvent.ID
 }
 
 type BoldConfig struct {
@@ -755,7 +755,7 @@ func ReadBoldAssertionCreationInfo(
 		FromBlock: new(big.Int).SetUint64(creationBlock),
 		ToBlock:   new(big.Int).SetUint64(creationBlock),
 		Addresses: []common.Address{rollupAddress},
-		Topics:    [][]common.Hash{{AssertionCreatedID}, {assertionHash}},
+		Topics:    [][]common.Hash{{assertionCreatedId}, {assertionHash}},
 	}
 	logs, err := client.FilterLogs(ctx, query)
 	if err != nil {
@@ -767,10 +767,10 @@ func ReadBoldAssertionCreationInfo(
 	if len(logs) > 1 {
 		return nil, errors.New("found multiple instances of requested node")
 	}
-	return ParseAssertionCreatedLog(ctx, rollup, client, logs[0])
+	return parseAssertionCreatedLog(ctx, rollup, client, logs[0])
 }
 
-func ParseAssertionCreatedLog(
+func parseAssertionCreatedLog(
 	ctx context.Context,
 	rollup *rollupgen.RollupUserLogic,
 	client bind.ContractBackend,

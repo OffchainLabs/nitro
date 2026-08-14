@@ -40,12 +40,10 @@ import (
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbos/programs"
-	"github.com/offchainlabs/nitro/bold/protocol"
 	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/cmd/conf"
 	"github.com/offchainlabs/nitro/cmd/nitro/config"
 	"github.com/offchainlabs/nitro/execution/gethexec"
-	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
 	"github.com/offchainlabs/nitro/statetransfer"
 	"github.com/offchainlabs/nitro/util/testhelpers"
 	"github.com/offchainlabs/nitro/util/testhelpers/env"
@@ -1932,53 +1930,50 @@ func TestShouldValidateGenesisAssertion(t *testing.T) {
 
 func TestValidateGenesisAssertion(t *testing.T) {
 	logHandler := testhelpers.InitTestLog(t, slog.LevelInfo)
-	migrationSkipPattern := regexp.QuoteMeta("Skipping genesis assertion validation")
+	validatedPattern := regexp.QuoteMeta("Genesis assertion validated")
 
 	genesisHash := common.HexToHash("0xaa")
-	otherHash := common.HexToHash("0xbb")
-	rollupAddress := common.HexToAddress("0x042b2e6c5e99d4c521bd49beed5e99651d9b0cf4")
-	zeroState := rollupgen.AssertionState{GlobalState: rollupgen.GlobalState{}}
-	nonNullMatching := rollupgen.AssertionState{GlobalState: rollupgen.GlobalState{
-		Bytes32Vals: [2][32]byte{genesisHash, {}},
-		U64Vals:     [2]uint64{1, 0},
-	}}
-	nonNullMismatching := rollupgen.AssertionState{GlobalState: rollupgen.GlobalState{
-		Bytes32Vals: [2][32]byte{otherHash, {}},
-		U64Vals:     [2]uint64{1, 0},
-	}}
-	migratedAnchor := rollupgen.AssertionState{GlobalState: rollupgen.GlobalState{
-		Bytes32Vals: [2][32]byte{otherHash, {}},
-		U64Vals:     [2]uint64{12345, 0},
-	}}
+	sendRoot := common.HexToHash("0xbb")
+	assertionHash := common.HexToHash("0xcc")
+	rollupAddrs := &chaininfo.RollupAddresses{
+		Rollup: common.HexToAddress("0x042b2e6c5e99d4c521bd49beed5e99651d9b0cf4"),
+		Bridge: common.HexToAddress("0x38f918d0e9f1b721edaa41302e399fa1b79333a9"),
+	}
 
 	for _, tc := range []struct {
-		name            string
-		before          rollupgen.AssertionState
-		after           rollupgen.AssertionState
-		hasAccounts     bool
-		wantErrSub      string
-		wantMigrateWarn bool
+		name          string
+		kind          genesisAssertionKind
+		hasAccounts   bool
+		wantErrSub    string
+		wantValidated bool
 	}{
-		{name: "null assertion without accounts is allowed", before: zeroState, after: zeroState, hasAccounts: false, wantErrSub: "", wantMigrateWarn: false},
-		{name: "null assertion with accounts is rejected", before: zeroState, after: zeroState, hasAccounts: true, wantErrSub: "accounts in the init data", wantMigrateWarn: false},
-		{name: "non-null assertion with matching block hash is allowed", before: zeroState, after: nonNullMatching, hasAccounts: false, wantErrSub: "", wantMigrateWarn: false},
-		{name: "non-null assertion with matching block hash and accounts is allowed", before: zeroState, after: nonNullMatching, hasAccounts: true, wantErrSub: "", wantMigrateWarn: false},
-		{name: "fresh-BoLD chain with mismatching block hash is misconfig", before: zeroState, after: nonNullMismatching, hasAccounts: false, wantErrSub: "likely wrong chain config", wantMigrateWarn: false},
-		{name: "pre-BoLD migrated chain (Batch>1) is skipped", before: zeroState, after: migratedAnchor, hasAccounts: false, wantErrSub: "", wantMigrateWarn: true},
+		{name: "null assertion without accounts is allowed", kind: genesisNull, hasAccounts: false, wantValidated: true},
+		{name: "null assertion with accounts is rejected", kind: genesisNull, hasAccounts: true, wantErrSub: "accounts in the init data"},
+		{name: "assertion matching the local genesis is allowed", kind: genesisMatchesLocal, hasAccounts: false, wantValidated: true},
+		{name: "assertion matching the local genesis is allowed with accounts", kind: genesisMatchesLocal, hasAccounts: true, wantValidated: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logHandler.Clear()
-			info := &protocol.AssertionCreatedInfo{BeforeState: tc.before, AfterState: tc.after}
-			err := validateGenesisAssertion(info, [32]byte{}, genesisHash, common.Hash{}, tc.hasAccounts, rollupAddress)
+			// None of these kinds reach the parent chain, so a nil userLogic is
+			// enough. genesisAnchored does, and is covered by
+			// TestGenesisAssertionMigratedChain and friends in system_tests.
+			err := validateGenesisAssertion(context.Background(), tc.kind, assertionHash, genesisHash, sendRoot, tc.hasAccounts, nil, rollupAddrs, big.NewInt(412346))
 			if tc.wantErrSub == "" {
 				require.NoError(t, err)
 			} else {
 				require.ErrorContains(t, err, tc.wantErrSub)
 			}
-			gotMigrateWarn := logHandler.WasLoggedAtLevel(migrationSkipPattern, slog.LevelWarn)
-			require.Equal(t, tc.wantMigrateWarn, gotMigrateWarn, "migration-skip warn presence mismatch")
+			require.Equal(t, tc.wantValidated, logHandler.WasLoggedAtLevel(validatedPattern, slog.LevelInfo))
 		})
 	}
+}
+
+func TestAssertionExistsShortCircuitsOnZeroHash(t *testing.T) {
+	// getAssertionStorage reverts on the zero hash, so it must never be asked.
+	// A nil userLogic proves we didn't.
+	exists, err := assertionExists(context.Background(), nil, [32]byte{})
+	require.NoError(t, err)
+	require.False(t, exists)
 }
 
 func Require(t *testing.T, err error, text ...interface{}) {
