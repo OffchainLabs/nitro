@@ -31,8 +31,8 @@ func TestScheduleDoesNotMutateRegistry(t *testing.T) {
 	b.name = "X"
 	stubRegistry(t, b)
 
-	_ = schedule(scheduleParams{})
-	if b.validation || len(b.postHooks) != 0 || b.topology != TopologyL2Only {
+	_ = schedule(scheduleParams{FollowerExec: "arb-reth"})
+	if b.validation || b.followerExec != "" || len(b.postHooks) != 0 || b.topology != TopologyL2Only {
 		t.Fatalf("schedule mutated the shared registry builder: %+v", b)
 	}
 }

@@ -46,7 +46,8 @@ type builder struct {
 	skipChainOwner   bool
 	exposeRPC        bool
 
-	validation bool
+	validation   bool
+	followerExec string
 
 	postHooks []Hook
 	dims      map[axis][]axisVariant
@@ -222,6 +223,7 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		ExposeRPC:      b.exposeRPC,
 		arbOSInit:      b.arbOSInit,
 		Validate:       b.validation,
+		FollowerExec:   b.followerExec,
 	}
 }
 

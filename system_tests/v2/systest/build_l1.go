@@ -40,6 +40,7 @@ import (
 	"github.com/offchainlabs/nitro/util/headerreader"
 	"github.com/offchainlabs/nitro/util/signature"
 	"github.com/offchainlabs/nitro/util/testhelpers"
+	"github.com/offchainlabs/nitro/wsbroadcastserver"
 )
 
 // defaultL1Accounts are funded at L1 genesis: RollupOwner deploys the rollup,
@@ -69,6 +70,12 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 
 	if spec.Validate {
 		mustEnableValidation(t, execCfg, nodeConfig, "validation requested but no wasm machines found")
+	}
+	if spec.FollowerExec != "" {
+		// The external follower verifies every block hash against this feed.
+		nodeConfig.Feed.Output = wsbroadcastserver.DefaultTestBroadcasterConfig
+		nodeConfig.Feed.Output.Enable = true
+		nodeConfig.Feed.Output.Port = "0"
 	}
 
 	var rb rollbackGuard
