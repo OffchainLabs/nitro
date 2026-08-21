@@ -3,19 +3,21 @@ name: mel-go-test-suite
 on:
   workflow_call:
 
-# MEL test modes are gated out of default CI because they triple runner contention
-# on the shared go-tests runner pool. Opt in per-PR with the `test-mel` label (see
-# ci.yml) or wait for the scheduled nightly run (see nightly-ci.yml).
+# MEL test modes span the configured L1 forks and are gated out of default CI because
+# of their runner cost. Opt in per-PR with the `test-mel` label (see ci.yml) or
+# wait for the scheduled nightly run (see nightly-ci.yml).
 jobs:
   main:
     strategy:
       fail-fast: false
       matrix:
         test-mode: [defaults-A-MEL, defaults-B-MEL, pathdb-A-MEL, pathdb-B-MEL, flaky-MEL]
+        l1-fork: [current, amsterdam]
     uses: ./.github/workflows/_go-tests.yml
     secrets: inherit
     with:
-      run-name: ${{ matrix.test-mode }}
+      run-name: ${{ matrix.test-mode }}-${{ matrix.l1-fork }}
+      l1-fork: ${{ matrix.l1-fork }}
       run-defaults-a-mel: ${{ matrix.test-mode == 'defaults-A-MEL' }}
       run-defaults-b-mel: ${{ matrix.test-mode == 'defaults-B-MEL' }}
       run-pathdb-a-mel: ${{ matrix.test-mode == 'pathdb-A-MEL' }}

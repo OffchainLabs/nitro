@@ -8,8 +8,13 @@ permissions:
 
 jobs:
   bold-legacy:
+    strategy:
+      fail-fast: false
+      matrix:
+        l1-fork: [current, amsterdam]
     uses: ./.github/workflows/_go-tests.yml
     secrets: inherit
     with:
-      run-name: bold-legacy
+      run-name: bold-legacy-${{ matrix.l1-fork }}
+      l1-fork: ${{ matrix.l1-fork }}
       run-legacy-challenge: true

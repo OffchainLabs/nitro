@@ -7,6 +7,11 @@ on:
         required: true
         type: string
         description: "The name of the test run. It will be used for labeling artifacts."
+      l1-fork:
+        required: false
+        type: string
+        default: current
+        description: "The external L1 fork preset."
       run-defaults-a:
         required: false
         type: boolean
@@ -116,6 +121,8 @@ jobs:
         uses: ./.github/actions/ci-setup
 
       - name: Set environment variables
+        env:
+          L1_FORK: ${{ inputs.l1-fork }}
         run: |
           mkdir -p target/tmp/deadbeefbee
           echo "TMPDIR=$(pwd)/target/tmp/deadbeefbee" >> "$GITHUB_ENV"
@@ -125,6 +132,7 @@ jobs:
           # Scale pollUntil / retryUntilFound timeouts for loaded shared CI runners.
           # Consumed by system_tests helpers (see getTestTimeoutScale in common_test.go).
           echo "NITRO_TEST_TIMEOUT_SCALE=2.0" >> "$GITHUB_ENV"
+          echo "NITRO_TEST_L1_FORK=$L1_FORK" >> "$GITHUB_ENV"
 
       # npm intermittently hangs forever after a successful install (NIT-5420),
       # so bound each attempt (successful builds take at most ~7 min) and retry;

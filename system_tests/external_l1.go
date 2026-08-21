@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -24,6 +25,7 @@ import (
 	"github.com/ethereum/go-ethereum/crypto/kzg4844"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/ethclient/gethclient"
+	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rpc"
 
 	"github.com/offchainlabs/nitro/daprovider"
@@ -35,6 +37,10 @@ const (
 	externalL1ShutdownTimeout = 5 * time.Second
 	externalL1LogTailBytes    = 16 * 1024
 	externalL1GasLimit        = 150_000_000
+	// Amsterdam charges 120 state bytes at 1,530 gas each when a value
+	// transfer creates its recipient, in addition to the legacy 21,000 gas.
+	externalL1NewAccountGas     = params.TxGas + 120*1_530
+	externalL1DelayedMessageGas = 250_000
 )
 
 type synchronizedBuffer struct {
@@ -51,6 +57,68 @@ type externalL1MiningClient struct {
 	inner      rpc.ClientInterface
 	blobReader *externalL1BlobReader
 	timeOffset time.Duration
+	holdMining bool
+	heldTxs    []*types.Transaction
+}
+
+// HoldMining accepts submitted transactions into the pool without sealing
+// blocks until ReleaseMining.
+func (c *externalL1MiningClient) HoldMining() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.holdMining = true
+	c.heldTxs = nil
+}
+
+func (c *externalL1MiningClient) HeldTransactions() []*types.Transaction {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]*types.Transaction{}, c.heldTxs...)
+}
+
+// ReleaseMining mines held transactions in submission order, collapsing
+// replacement transactions onto the original sender/nonce position.
+func (c *externalL1MiningClient) ReleaseMining(ctx context.Context) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	held := c.heldTxs
+	c.holdMining = false
+	c.heldTxs = nil
+	if len(held) == 0 {
+		_, err := c.commitBlock(ctx, nil)
+		return err
+	}
+	type senderNonce struct {
+		sender common.Address
+		nonce  uint64
+	}
+	position := make(map[senderNonce]int)
+	ordered := make([]*types.Transaction, 0, len(held))
+	for _, tx := range held {
+		sender, err := types.Sender(types.LatestSignerForChainID(tx.ChainId()), tx)
+		if err != nil {
+			_, err := c.commitBlock(ctx, nil)
+			return err
+		}
+		key := senderNonce{sender: sender, nonce: tx.Nonce()}
+		if i, ok := position[key]; ok {
+			ordered[i] = tx
+			continue
+		}
+		position[key] = len(ordered)
+		ordered = append(ordered, tx)
+	}
+	rawTxs := make([]hexutil.Bytes, 0, len(ordered))
+	for _, tx := range ordered {
+		raw, err := tx.MarshalBinary()
+		if err != nil {
+			_, err := c.commitBlock(ctx, nil)
+			return err
+		}
+		rawTxs = append(rawTxs, raw)
+	}
+	_, err := c.commitSentTransactions(ctx, rawTxs)
+	return err
 }
 
 // AdvanceTime makes future blocks at least d newer and immediately seals an
@@ -143,7 +211,7 @@ func (c *externalL1MiningClient) CallContext(ctx context.Context, result interfa
 	// After a time jump the head may be ahead of wall clock. Because this
 	// harness mines submissions synchronously, latest and pending balances are
 	// equivalent and latest avoids geth rejecting the future pending block.
-	if method == "eth_getBalance" && c.timeOffset > 0 && len(args) == 2 {
+	if method == "eth_getBalance" && c.timeOffset > 0 && !c.holdMining && len(args) == 2 {
 		if blockTag, ok := args[1].(string); ok && blockTag == "pending" {
 			args[1] = "latest"
 		}
@@ -153,6 +221,10 @@ func (c *externalL1MiningClient) CallContext(ctx context.Context, result interfa
 	}
 	if method == "eth_sendRawTransaction" {
 		c.blobReader.record([]*types.Transaction{sentTx})
+		if c.holdMining {
+			c.heldTxs = append(c.heldTxs, sentTx)
+			return nil
+		}
 		_, err := c.commitSentTransactions(ctx, []hexutil.Bytes{sentRaw})
 		return err
 	}
@@ -228,6 +300,10 @@ func (c *externalL1MiningClient) BatchCallContext(ctx context.Context, batch []r
 	}
 	if len(acceptedRaws) > 0 {
 		c.blobReader.record(acceptedTxs)
+		if c.holdMining {
+			c.heldTxs = append(c.heldTxs, acceptedTxs...)
+			return nil
+		}
 		_, err := c.commitSentTransactions(ctx, acceptedRaws)
 		return err
 	}
@@ -317,6 +393,8 @@ type ExternalL1Params struct {
 	// Info is the L1 test info to use; nil creates a fresh NewL1TestInfo.
 	Info       *BlockchainTestInfo
 	GethBinary string
+	// Fork selects the L1 fork preset the external geth runs with.
+	Fork string
 	// WithClientWrapper wraps the returned client so tests can intercept and
 	// stall L1 RPC traffic.
 	WithClientWrapper bool
@@ -342,6 +420,7 @@ func CreateExternalL1(t *testing.T, ctx context.Context, params ExternalL1Params
 
 	l1info := params.Info
 	gethBinary := params.GethBinary
+	fork := params.Fork
 	withClientWrapper := params.WithClientWrapper
 	genesisOverrides := params.GenesisOverrides
 	if l1info == nil {
@@ -354,6 +433,14 @@ func CreateExternalL1(t *testing.T, ctx context.Context, params ExternalL1Params
 		if !l1info.HasAccount(acct) {
 			l1info.GenerateAccount(acct)
 		}
+	}
+	callerOwnsForkSchedule := genesisOverrides != nil
+	// Only the Amsterdam fork changes account-creation cost. A caller-owned
+	// schedule on the current fork (e.g. the Osaka->BPO1 transition test) keeps
+	// the 21,000 gas baseline.
+	if fork == "amsterdam" {
+		l1info.TransferGas = max(l1info.TransferGas, uint64(externalL1NewAccountGas))
+		l1info.NewAccountTransferGas = externalL1NewAccountGas
 	}
 	gethBinary, err := filepath.Abs(gethBinary)
 	Require(t, err)
@@ -375,14 +462,18 @@ func CreateExternalL1(t *testing.T, ctx context.Context, params ExternalL1Params
 			t.Logf("Could not remove external geth IPC socket: %v", err)
 		}
 	})
-	if genesisOverrides == nil {
+	if fork == "current" && !callerOwnsForkSchedule {
 		// The selected upstream developer genesis schedules Bogota at genesis.
-		// Remove it so Osaka remains the latest active fork in Nitro's current
-		// external-L1 preset.
+		// Remove it so Osaka remains the latest active fork, matching Nitro's
+		// current in-process test configuration.
 		genesisOverrides = map[string]interface{}{"bogotaTime": nil}
 	}
 	writeExternalL1Genesis(t, gethBinary, genesisPath, l1info.GetAddress("Faucet"), genesisOverrides)
-	initArgs := []string{"init", "--datadir", dataDir, genesisPath}
+	var overrideFlags []string
+	if fork == "amsterdam" && !callerOwnsForkSchedule {
+		overrideFlags = []string{"--override.amsterdam", "0"}
+	}
+	initArgs := append(append([]string{"init"}, overrideFlags...), "--datadir", dataDir, genesisPath)
 	if initOutput, err := exec.Command(gethBinary, initArgs...).CombinedOutput(); err != nil {
 		t.Fatalf("Could not initialize external geth genesis: %v\n%s", err, initOutput)
 	}
@@ -392,7 +483,7 @@ func CreateExternalL1(t *testing.T, ctx context.Context, params ExternalL1Params
 	// the engine API is what ReorgToOldBlock needs to rewind the head without
 	// truncating the abandoned blocks.
 	var gethLog synchronizedBuffer
-	runArgs := []string{
+	runArgs := append(append([]string{}, overrideFlags...),
 		"--syncmode", "full",
 		"--nodiscover",
 		"--maxpeers", "0",
@@ -408,7 +499,7 @@ func CreateExternalL1(t *testing.T, ctx context.Context, params ExternalL1Params
 		"--datadir", dataDir,
 		"--ipcpath", ipcPath,
 		"--verbosity", "4",
-	}
+	)
 	cmd := exec.Command(gethBinary, runArgs...)
 	cmd.Stdout = &gethLog
 	cmd.Stderr = &gethLog
@@ -476,8 +567,9 @@ func CreateExternalL1(t *testing.T, ctx context.Context, params ExternalL1Params
 	if chainID.Cmp(bigChainID1337) != 0 {
 		t.Fatalf("Unexpected external L1 chain ID: got %s, want %s", chainID, bigChainID1337)
 	}
-	verifyExternalL1HeaderHash(t, startupCtx, rpcClient)
+	verifyExternalL1Header(t, startupCtx, rpcClient, fork == "amsterdam" && !callerOwnsForkSchedule)
 	markExternalL1Synced(t, startupCtx, rpcClient)
+	logL1Fork(t, fork)
 	blobReader := &externalL1BlobReader{blobs: make(map[common.Hash]kzg4844.Blob)}
 	miningClient := &externalL1MiningClient{inner: rpcClient, blobReader: blobReader}
 	client = ethclient.NewClient(miningClient)
@@ -488,7 +580,7 @@ func CreateExternalL1(t *testing.T, ctx context.Context, params ExternalL1Params
 		fundingTxs = append(fundingTxs, l1info.PrepareTx(
 			"Faucet",
 			acct,
-			l1info.TransferGas,
+			l1info.NewAccountTransferGas,
 			new(big.Int).Set(externalAccountBalance),
 			nil,
 		))
@@ -502,7 +594,7 @@ func CreateExternalL1(t *testing.T, ctx context.Context, params ExternalL1Params
 		fundingTxs = append(fundingTxs, l1info.PrepareTxTo(
 			"Faucet",
 			&address,
-			l1info.TransferGas,
+			l1info.NewAccountTransferGas,
 			new(big.Int).Set(account.EthBalance),
 			nil,
 		))
@@ -514,7 +606,7 @@ func CreateExternalL1(t *testing.T, ctx context.Context, params ExternalL1Params
 		clientWrapper = NewClientWrapper(miningClient, l1info)
 		client = ethclient.NewClient(clientWrapper)
 	}
-	t.Logf("Using external L1 from %s", gethBinary)
+	t.Logf("Using external L1 (fork=%s) from %s", fork, gethBinary)
 	return &ExternalL1{
 		Info:          l1info,
 		Client:        client,
@@ -566,6 +658,11 @@ func writeExternalL1Genesis(t *testing.T, gethBinary, genesisPath string, faucet
 // no-op update flips geth's synced flag, without which the engine API
 // silently ignores forkchoice updates that rewind the head (see
 // eth/catalyst.(*ConsensusAPI).forkchoiceUpdated).
+func logL1Fork(t *testing.T, fork string) {
+	t.Helper()
+	t.Logf("l1-fork=%s NITRO_TEST_L1_FORK=%q NITRO_TEST_L1_GETH=%q", fork, os.Getenv("NITRO_TEST_L1_FORK"), os.Getenv("NITRO_TEST_L1_GETH"))
+}
+
 func markExternalL1Synced(t *testing.T, ctx context.Context, rpcClient *rpc.Client) {
 	t.Helper()
 	head, err := ethclient.NewClient(rpcClient).HeaderByNumber(ctx, nil)
@@ -583,15 +680,29 @@ func markExternalL1Synced(t *testing.T, ctx context.Context, rpcClient *rpc.Clie
 	}
 }
 
-func verifyExternalL1HeaderHash(t *testing.T, ctx context.Context, rpcClient rpc.ClientInterface) {
+func verifyExternalL1Header(t *testing.T, ctx context.Context, rpcClient rpc.ClientInterface, expectAmsterdam bool) {
 	t.Helper()
 	var block map[string]json.RawMessage
 	Require(t, rpcClient.CallContext(ctx, &block, "eth_getBlockByNumber", "latest", false))
+	if expectAmsterdam {
+		for _, field := range []string{"blockAccessListHash", "slotNumber"} {
+			value, ok := block[field]
+			if !ok || len(value) == 0 || strings.TrimSpace(string(value)) == "null" {
+				t.Fatalf("External L1 latest block does not contain a non-null %s field", field)
+			}
+		}
+	}
 	var rpcHash common.Hash
 	Require(t, json.Unmarshal(block["hash"], &rpcHash))
 	header, err := ethclient.NewClient(rpcClient).HeaderByHash(ctx, rpcHash)
 	Require(t, err)
+	if expectAmsterdam && header.BlockAccessListHash == nil {
+		t.Fatal("Typed external L1 header does not contain blockAccessListHash")
+	}
 	if header.Hash() != rpcHash {
 		t.Fatalf("Typed external L1 header hash mismatch: got %s, want %s", header.Hash(), rpcHash)
+	}
+	if expectAmsterdam {
+		t.Log("Verified Amsterdam blockAccessListHash and slotNumber fields on the external L1")
 	}
 }

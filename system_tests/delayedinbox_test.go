@@ -32,6 +32,7 @@ func init() {
 }
 
 func WrapL2ForDelayed(t *testing.T, l2Tx *types.Transaction, l1info *BlockchainTestInfo, delayedSender string, gas uint64) *types.Transaction {
+	gas = max(gas, externalL1DelayedMessageGas)
 	txbytes, err := l2Tx.MarshalBinary()
 	Require(t, err)
 	txwrapped := append([]byte{arbos.L2MessageKind_SignedTx}, txbytes...)

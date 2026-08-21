@@ -161,6 +161,19 @@ func (tc *TestClient) TransferBalanceTo(t *testing.T, from string, to common.Add
 	return TransferBalanceTo(t, from, to, amount, lInfo, tc.Client, tc.ctx)
 }
 
+// FundNewAccount sends a value transfer that must create its recipient and
+// asserts the exact fork-dependent gas consumption.
+func (tc *TestClient) FundNewAccount(t *testing.T, lInfo info, from string, to common.Address, amount *big.Int) *types.Receipt {
+	t.Helper()
+	gas := lInfo.NewAccountTransferGas
+	tx := lInfo.PrepareTxTo(from, &to, gas, amount, nil)
+	receipts := SendWaitTestTransactions(t, tc.ctx, tc.Client, []*types.Transaction{tx})
+	if used := receipts[0].GasUsed; used != gas {
+		t.Fatalf("New-account transfer used %d gas, want exactly %d", used, gas)
+	}
+	return receipts[0]
+}
+
 func (tc *TestClient) GetBalance(t *testing.T, account common.Address) *big.Int {
 	t.Helper()
 	return GetBalance(t, tc.ctx, tc.Client, account)
@@ -908,7 +921,12 @@ func (b *NodeBuilder) CheckConfig(t *testing.T) {
 }
 
 func (b *NodeBuilder) BuildL1(t *testing.T) {
-	gethBinary := externalL1Binary(t)
+	gethBinary, fork := resolveExternalL1Fork(t)
+	if fork == "amsterdam" && b.nodeConfig.BatchPoster.ParentChainEip7623 == "auto" {
+		// The gas-delta probe is unreliable on Amsterdam. Test configuration
+		// declares the active rule without changing the current preset.
+		b.nodeConfig.BatchPoster.ParentChainEip7623 = "yes"
+	}
 	if b.parallelise {
 		b.parallelise = false
 		t.Parallel()
@@ -921,6 +939,7 @@ func (b *NodeBuilder) BuildL1(t *testing.T) {
 	extL1 := CreateExternalL1(t, b.ctx, ExternalL1Params{
 		Info:              b.L1Info,
 		GethBinary:        gethBinary,
+		Fork:              fork,
 		WithClientWrapper: b.withL1ClientWrapper,
 		GenesisOverrides:  b.externalL1GenesisOverrides,
 	})
@@ -953,9 +972,12 @@ func (b *NodeBuilder) BuildL1(t *testing.T) {
 	)
 }
 
-func externalL1Binary(t *testing.T) string {
+// resolveExternalL1Fork returns the external geth binary and the fork preset it
+// should run. The binary defaults to the repository's build output;
+// NITRO_TEST_L1_GETH is an optional override.
+func resolveExternalL1Fork(t *testing.T) (gethBinary, fork string) {
 	t.Helper()
-	gethBinary := os.Getenv("NITRO_TEST_L1_GETH")
+	gethBinary = os.Getenv("NITRO_TEST_L1_GETH")
 	if gethBinary == "" {
 		_, filename, _, ok := runtime.Caller(0)
 		if !ok {
@@ -963,7 +985,15 @@ func externalL1Binary(t *testing.T) string {
 		}
 		gethBinary = filepath.Join(filepath.Dir(filepath.Dir(filename)), "target", "bin", "geth")
 	}
-	return gethBinary
+	switch fork = os.Getenv("NITRO_TEST_L1_FORK"); fork {
+	case "", "current":
+		return gethBinary, "current"
+	case "amsterdam":
+		return gethBinary, fork
+	default:
+		t.Fatalf("unknown NITRO_TEST_L1_FORK value %q: expected current or amsterdam", fork)
+		return "", ""
+	}
 }
 
 func clientForStackUseHTTP(stackConfig *node.Config) bool {

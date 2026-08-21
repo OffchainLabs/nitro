@@ -116,8 +116,7 @@ func testBatchPosterParallel(t *testing.T, useRedis bool, useRedisLock bool) {
 
 	addNewBatchPoster(ctx, t, builder, srv.Address)
 
-	builder.L1.SendWaitTestTransactions(t, []*types.Transaction{
-		builder.L1Info.PrepareTxTo("Faucet", &srv.Address, 30000, big.NewInt(1e18), nil)})
+	builder.L1.FundNewAccount(t, builder.L1Info, "Faucet", srv.Address, big.NewInt(1e18))
 
 	var txs []*types.Transaction
 
@@ -259,8 +258,7 @@ func TestRedisBatchPosterHandoffFlaky(t *testing.T) {
 
 	addNewBatchPoster(ctx, t, builder, srv.Address)
 
-	builder.L1.SendWaitTestTransactions(t, []*types.Transaction{
-		builder.L1Info.PrepareTxTo("Faucet", &srv.Address, 30000, new(big.Int).Mul(big.NewInt(1e18), big.NewInt(10)), nil)})
+	builder.L1.FundNewAccount(t, builder.L1Info, "Faucet", srv.Address, new(big.Int).Mul(big.NewInt(1e18), big.NewInt(10)))
 
 	var txs []*types.Transaction
 
@@ -656,6 +654,10 @@ func TestBatchPosterDelayBufferDontForceNonDelayedMessages(t *testing.T) {
 }
 
 func TestParentChainNonEIP7623(t *testing.T) {
+	_, fork := resolveExternalL1Fork(t)
+	if fork == "amsterdam" {
+		t.Skip("the EIP-7623 auto-detection probe is not maintained for Amsterdam parent chains")
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -988,6 +990,44 @@ func TestBatchPosterActuallyPostsBlobsToL1(t *testing.T) {
 		restoredBlobs, err := builder.L1.L1BlobReader.Unwrap().GetBlobs(ctx, l1Block.Hash(), []common.Hash{blobVersionedHash})
 		Require(t, err)
 		require.Len(t, restoredBlobs, 1)
+	}
+}
+
+// TestBatchPosterBlobPriceComparison exercises the price-based calldata/blob
+// decision with the parent-chain calldata rule declared explicitly. Dev-chain
+// blob fees are cheaper, so both rule settings must select blob batches.
+func TestBatchPosterBlobPriceComparison(t *testing.T) {
+	for _, parentChainEip7623 := range []string{"yes", "no"} {
+		t.Run("parent-chain-eip7623-"+parentChainEip7623, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
+			builder.nodeConfig.BatchPoster.Post4844Blobs = true
+			builder.nodeConfig.BatchPoster.IgnoreBlobPrice = false
+			builder.nodeConfig.BatchPoster.ParentChainEip7623 = parentChainEip7623
+			cleanup := builder.Build(t)
+			defer cleanup()
+			testClientB, cleanupB := builder.Build2ndNode(t, &SecondNodeParams{})
+			defer cleanupB()
+
+			l1HeightBeforeBatch, err := builder.L1.Client.BlockNumber(ctx)
+			require.NoError(t, err)
+			checkBatchPosting(t, ctx, builder, testClientB.Client)
+			l1HeightAfterBatch, err := builder.L1.Client.BlockNumber(ctx)
+			require.NoError(t, err)
+
+			seqInbox, err := arbnode.NewSequencerInbox(builder.L1.Client, builder.addresses.SequencerInbox, int64(l1HeightBeforeBatch)) // nolint: gosec
+			Require(t, err)
+			batches, err := seqInbox.LookupBatchesInRange(ctx, new(big.Int).SetUint64(l1HeightBeforeBatch), new(big.Int).SetUint64(l1HeightAfterBatch))
+			Require(t, err)
+			require.NotZero(t, len(batches), "no batches found between L1 blocks %d and %d", l1HeightBeforeBatch, l1HeightAfterBatch)
+			for _, batch := range batches {
+				l1Block, err := builder.L1.Client.HeaderByNumber(ctx, big.NewInt(int64(batch.ParentChainBlockNumber))) // nolint: gosec
+				Require(t, err)
+				require.NotZero(t, l1Block.BlobGasUsed, "price comparison should have selected a blob batch")
+			}
+		})
 	}
 }
 

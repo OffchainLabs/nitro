@@ -81,8 +81,8 @@ jobs:
           name: go-tests-passed-tree-${{ steps.tree.outputs.tree }}
           path: go-tests-passed
 
-  # --- MEL test modes: opt-in per-PR via the `test-mel` label. ---
-  # MEL triples runner contention on the go-tests runner pool; see _mel-go-test-suite.yml.
+  # --- MEL test modes across configured L1 forks: opt-in per-PR via the `test-mel` label. ---
+  # The 10-job matrix adds substantial contention to the go-tests runner pool.
   mel-tests:
     if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'test-mel')
     uses: ./.github/workflows/_mel-go-test-suite.yml

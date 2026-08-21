@@ -408,6 +408,7 @@ func NewBatchPoster(ctx context.Context, opts *BatchPosterOpts) (*BatchPoster, e
 	case "auto":
 		checkEip7623 = true
 		useEip7623 = false
+		log.Warn("batch-poster.parent-chain-eip7623=auto: calldata-pricing auto-detection is unreliable on Amsterdam parent chains; consider declaring the rule with \"yes\"/\"no\", or setting ignore-blob-price to always post blobs")
 	}
 	if opts.Config().Post4844Blobs && !opts.Config().IgnoreBlobPrice {
 		log.Warn("the dynamic price calculation and fallback to calldata is deprecated post-Amsterdam and may not function correctly if used; set --node.batch-poster.ignore-blob-price=true to always post blobs when --node.batch-poster.post-4844-blobs is enabled and the parent chain supports them")
