@@ -38,8 +38,14 @@ jobs:
   # coverage is preserved without blocking every PR.
   mel-tests-scheduled:
     if: github.event_name != 'schedule' || github.repository == 'OffchainLabs/nitro-private' || github.repository == 'OffchainLabs/nitro'
+    strategy:
+      fail-fast: false
+      matrix:
+        l1-fork: [current, amsterdam]
     uses: ./.github/workflows/_mel-go-test-suite.yml
     secrets: inherit
+    with:
+      l1-fork: ${{ matrix.l1-fork }}
 
   # --- Upload nightly test results to Codecov for flaky-test tracking ---
   codecov:

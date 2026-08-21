@@ -41,8 +41,14 @@ jobs:
   bold-legacy:
     needs: changes
     if: needs.changes.outputs.bold_legacy_changed == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        l1-fork: [current, amsterdam]
     uses: ./.github/workflows/_bold-legacy.yml
     secrets: inherit
+    with:
+      l1-fork: ${{ matrix.l1-fork }}
 
   # --- Run Nitro Reth tests (not required by can_proceed) ---
   nitro-reth-tests:
@@ -55,8 +61,14 @@ jobs:
   go-tests:
     needs: changes
     if: needs.changes.outputs.code_changed == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        l1-fork: [current, amsterdam]
     uses: ./.github/workflows/_standard-go-test-suite.yml
     secrets: inherit
+    with:
+      l1-fork: ${{ matrix.l1-fork }}
 
   # --- Record the tested tree so the merge queue can skip an identical re-run ---
   record-tested-tree:
@@ -85,8 +97,14 @@ jobs:
   # The 10-job matrix adds substantial contention to the go-tests runner pool.
   mel-tests:
     if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'test-mel')
+    strategy:
+      fail-fast: false
+      matrix:
+        l1-fork: [current, amsterdam]
     uses: ./.github/workflows/_mel-go-test-suite.yml
     secrets: inherit
+    with:
+      l1-fork: ${{ matrix.l1-fork }}
 
   # --- Validation tests (not required by can_proceed) ---
   validation-tests:

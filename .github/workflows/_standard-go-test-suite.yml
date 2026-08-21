@@ -2,19 +2,30 @@
 name: standard-go-test-suite
 on:
   workflow_call:
+    inputs:
+      l1-fork:
+        required: false
+        type: string
+        default: current
+        description: "The external L1 fork preset. Callers matrix over this so the fork branches the job tree."
 
 jobs:
   main:
+    # Explicit name suppresses the auto-appended matrix suffix; the leaf job
+    # already carries the mode.
+    name: main
     strategy:
       fail-fast: false
       matrix:
         test-mode: [defaults-A, defaults-B, flaky, pathdb-A, pathdb-B, consensus-execution-rpc-A, consensus-execution-rpc-B, challenge-A, challenge-B, stylus, l3challenge]
-        l1-fork: [current, amsterdam]
     uses: ./.github/workflows/_go-tests.yml
     secrets: inherit
     with:
-      run-name: ${{ matrix.test-mode }}-${{ matrix.l1-fork }}
-      l1-fork: ${{ matrix.l1-fork }}
+      # The fork stays in run-name (it names artifacts, which must be unique
+      # across forks) but not in the job label — the caller's matrix shows it.
+      run-name: ${{ matrix.test-mode }}-${{ inputs.l1-fork }}
+      display-name: ${{ matrix.test-mode }}
+      l1-fork: ${{ inputs.l1-fork }}
       run-defaults-a: ${{ matrix.test-mode == 'defaults-A' }}
       run-defaults-b: ${{ matrix.test-mode == 'defaults-B' }}
       run-flaky: ${{ matrix.test-mode == 'flaky' }}

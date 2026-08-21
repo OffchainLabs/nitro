@@ -7,6 +7,10 @@ on:
         required: true
         type: string
         description: "The name of the test run. It will be used for labeling artifacts."
+      display-name:
+        required: false
+        type: string
+        description: "Leaf job label. Callers whose job tree already shows the fork pass the bare mode; defaults to run-name."
       l1-fork:
         required: false
         type: string
@@ -84,7 +88,9 @@ permissions:
 
 jobs:
   go-tests:
-    name: Go tests
+    # Some views show only this leaf name, so it must identify the run by
+    # itself; when the parent node already shows the fork, it is the bare mode.
+    name: ${{ inputs.display-name || inputs.run-name }}
     runs-on: ocl-16cpu-64ram-dind-500gi
     env:
       # `nproc` reports the node's cores, not this pod's share; track runs-on.
