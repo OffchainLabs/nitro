@@ -368,10 +368,8 @@ func stakerGasDriftTestImpl(t *testing.T, firstStake bool, gapKind string, extra
 			if receipt.GasUsed >= stakerTx.Gas() {
 				t.Fatalf("expected gas left over (63/64 rule), used %d of %d", receipt.GasUsed, stakerTx.Gas())
 			}
-		} else {
-			if receipt.Status != types.ReceiptStatusSuccessful {
-				t.Fatalf("drift %+d but the staker tx failed (used %d of %d)", gapDrift, receipt.GasUsed, stakerTx.Gas())
-			}
+		} else if receipt.Status != types.ReceiptStatusSuccessful {
+			t.Fatalf("drift %+d but the staker tx failed (used %d of %d)", gapDrift, receipt.GasUsed, stakerTx.Gas())
 		}
 	} else {
 		if receipt.Status != types.ReceiptStatusSuccessful {
