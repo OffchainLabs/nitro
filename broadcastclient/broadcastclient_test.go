@@ -937,3 +937,87 @@ func Require(t *testing.T, err error, printables ...interface{}) {
 	t.Helper()
 	testhelpers.RequireImpl(t, err, printables...)
 }
+
+// dialWithClientIPHeader starts a broadcaster with the given config and
+// attempts a raw websocket handshake sending the given HTTP headers,
+// returning the handshake error (nil on success).
+func dialWithClientIPHeader(t *testing.T, config wsbroadcastserver.BroadcasterConfig, headers http.Header) error {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	feedErrChan := make(chan error, 10)
+	b := broadcaster.NewBroadcaster(func() *wsbroadcastserver.BroadcasterConfig { return &config }, 8742, feedErrChan, nil)
+	Require(t, b.Initialize())
+	Require(t, b.Start(ctx))
+	defer b.StopAndWait()
+
+	port := testhelpers.AddrTCPPort(b.ListenerAddr(), t)
+	dialer := ws.Dialer{
+		Header: ws.HandshakeHeaderHTTP(headers),
+	}
+	conn, _, _, err := dialer.Dial(ctx, fmt.Sprintf("ws://127.0.0.1:%d/", port))
+	if conn != nil {
+		_ = conn.Close()
+	}
+	select {
+	case ferr := <-feedErrChan:
+		t.Errorf("unexpected feed error: %v", ferr)
+	default:
+	}
+	return err
+}
+
+func TestClientIPHeaderSpoofedPrivateIPRejected(t *testing.T) {
+	t.Parallel()
+	config := wsbroadcastserver.DefaultTestBroadcasterConfig
+	err := dialWithClientIPHeader(t, config, http.Header{"CF-Connecting-IP": []string{"10.0.0.1"}})
+	if !errors.Is(err, ws.StatusError(http.StatusBadRequest)) {
+		t.Fatalf("expected handshake rejection with status 400, got %v", err)
+	}
+}
+
+func TestClientIPHeaderPublicIPAccepted(t *testing.T) {
+	t.Parallel()
+	config := wsbroadcastserver.DefaultTestBroadcasterConfig
+	err := dialWithClientIPHeader(t, config, http.Header{"CF-Connecting-IP": []string{"93.184.216.34"}})
+	Require(t, err)
+}
+
+func TestClientIPHeaderIgnoredInSocketOnlyMode(t *testing.T) {
+	t.Parallel()
+	config := wsbroadcastserver.DefaultTestBroadcasterConfig
+	config.ClientIPFromSocket = true
+	err := dialWithClientIPHeader(t, config, http.Header{"CF-Connecting-IP": []string{"10.0.0.1"}})
+	Require(t, err)
+}
+
+func TestClientIPConfigMutuallyExclusive(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	config := wsbroadcastserver.DefaultTestBroadcasterConfig
+	config.ClientIPFromSocket = true
+	config.ClientIPHeader = "X-Forwarded-For"
+	feedErrChan := make(chan error, 10)
+	b := broadcaster.NewBroadcaster(func() *wsbroadcastserver.BroadcasterConfig { return &config }, 8742, feedErrChan, nil)
+	Require(t, b.Initialize())
+	if err := b.Start(ctx); err == nil {
+		b.StopAndWait()
+		t.Fatal("expected broadcaster start to fail with mutually exclusive client IP config")
+	}
+}
+
+func TestClientIPHeaderCustomHeader(t *testing.T) {
+	t.Parallel()
+	config := wsbroadcastserver.DefaultTestBroadcasterConfig
+	config.ClientIPHeader = "X-Forwarded-For"
+	err := dialWithClientIPHeader(t, config, http.Header{"X-Forwarded-For": []string{"93.184.216.34, 10.0.0.1"}})
+	if !errors.Is(err, ws.StatusError(http.StatusBadRequest)) {
+		t.Fatalf("expected handshake rejection with status 400, got %v", err)
+	}
+	// The default header is no longer consulted when a custom one is configured.
+	err = dialWithClientIPHeader(t, config, http.Header{"CF-Connecting-IP": []string{"10.0.0.1"}})
+	Require(t, err)
+}

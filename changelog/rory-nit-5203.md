@@ -1,0 +1,2 @@
+### Security
+- Feed relay client IP detection is now configurable via `--node.feed.output.client-ip-header` (defaults to `CF-Connecting-IP`) and `--node.feed.output.client-ip-from-socket` (use the TCP socket address instead of a proxy header), and header values reporting non-public addresses are rejected instead of falling back to the socket address, preventing per-IP connection limit evasion via spoofed headers
