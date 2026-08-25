@@ -22,12 +22,13 @@ Osaka as the latest scheduled fork and matching Nitro's current test
 configuration. The Amsterdam preset uses `--override.amsterdam 0` during
 genesis initialization and node startup.
 
-Each L1 instance logs its selected fork when it starts. The line includes the
-raw selector values and uses the same fork names as CI's `l1-fork` matrix:
+Each L1 instance logs one line when it starts: the fork preset it enforces
+(same names as CI's `l1-fork` matrix), the binary it launched, and that
+binary's self-reported version — the binary drifts because it is installed
+from a moving branch:
 
 ```text
-l1-fork=current NITRO_TEST_L1_FORK="" NITRO_TEST_L1_GETH=""
-l1-fork=amsterdam NITRO_TEST_L1_FORK="amsterdam" NITRO_TEST_L1_GETH=""
+l1-fork=amsterdam l1-geth=/path/to/repo/target/bin/geth l1-geth-version=Geth/v1.17.6-unstable/darwin-arm64/go1.26.5
 ```
 
 Use verbose test output and grep for `l1-fork=` to inspect it:

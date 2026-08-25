@@ -569,7 +569,7 @@ func CreateExternalL1(t *testing.T, ctx context.Context, params ExternalL1Params
 	}
 	verifyExternalL1Header(t, startupCtx, rpcClient, fork == "amsterdam" && !callerOwnsForkSchedule)
 	markExternalL1Synced(t, startupCtx, rpcClient)
-	logL1Fork(t, fork)
+	logL1Fork(t, startupCtx, rpcClient, fork, gethBinary)
 	blobReader := &externalL1BlobReader{blobs: make(map[common.Hash]kzg4844.Blob)}
 	miningClient := &externalL1MiningClient{inner: rpcClient, blobReader: blobReader}
 	client = ethclient.NewClient(miningClient)
@@ -606,7 +606,6 @@ func CreateExternalL1(t *testing.T, ctx context.Context, params ExternalL1Params
 		clientWrapper = NewClientWrapper(miningClient, l1info)
 		client = ethclient.NewClient(clientWrapper)
 	}
-	t.Logf("Using external L1 (fork=%s) from %s", fork, gethBinary)
 	return &ExternalL1{
 		Info:          l1info,
 		Client:        client,
@@ -654,15 +653,20 @@ func writeExternalL1Genesis(t *testing.T, gethBinary, genesisPath string, faucet
 	Require(t, os.WriteFile(genesisPath, encoded, 0o600))
 }
 
+// logL1Fork records which fork rule-set this L1 runs and which geth build
+// enforces it: the same binary serves both presets, and the binary itself
+// drifts because it is installed from a moving branch.
+func logL1Fork(t *testing.T, ctx context.Context, rpcClient *rpc.Client, fork, gethBinary string) {
+	t.Helper()
+	var gethVersion string
+	Require(t, rpcClient.CallContext(ctx, &gethVersion, "web3_clientVersion"))
+	t.Logf("l1-fork=%s l1-geth=%s l1-geth-version=%s", fork, gethBinary, gethVersion)
+}
+
 // markExternalL1Synced issues a forkchoice update to the current head. The
 // no-op update flips geth's synced flag, without which the engine API
 // silently ignores forkchoice updates that rewind the head (see
 // eth/catalyst.(*ConsensusAPI).forkchoiceUpdated).
-func logL1Fork(t *testing.T, fork string) {
-	t.Helper()
-	t.Logf("l1-fork=%s NITRO_TEST_L1_FORK=%q NITRO_TEST_L1_GETH=%q", fork, os.Getenv("NITRO_TEST_L1_FORK"), os.Getenv("NITRO_TEST_L1_GETH"))
-}
-
 func markExternalL1Synced(t *testing.T, ctx context.Context, rpcClient *rpc.Client) {
 	t.Helper()
 	head, err := ethclient.NewClient(rpcClient).HeaderByNumber(ctx, nil)
