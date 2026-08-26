@@ -176,6 +176,7 @@ func TestGenesisAssertionMigratedChain(t *gotesting.T) {
 	logHandler := testhelpers.InitTestLog(t, log.LvlInfo)
 	anchor, inboxCount := anchoredGenesisState()
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true).WithAnchoredGenesisAssertion(anchor, inboxCount)
+	builder.DontParalellise()
 	cleanup := builder.Build(t)
 	defer cleanup()
 
@@ -198,6 +199,7 @@ func TestGenesisAssertionMigratedChainOnArbitrumParent(t *gotesting.T) {
 	logHandler := testhelpers.InitTestLog(t, log.LvlInfo)
 	anchor, inboxCount := anchoredGenesisState()
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true).WithAnchoredGenesisAssertion(anchor, inboxCount)
+	builder.DontParalellise()
 	cleanup := builder.Build(t)
 	defer cleanup()
 	cleanupL3 := builder.BuildL3OnL2(t)
