@@ -1,20 +1,27 @@
 // Copyright 2021-2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
-package arbtest
+// Package genesis holds tests covering chain genesis and initial state.
+package genesis
 
 import (
-	"context"
 	"math/big"
-	"testing"
 
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 
-	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/statetransfer"
+	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 	"github.com/offchainlabs/nitro/util/testhelpers"
 )
+
+// Named rather than derived: scenario names share one flat namespace across
+// every package in the aggregate runner, and -systest.tests globs against it.
+var contractStateTests = []systest.Scenario{
+	systest.Test(testRunContractState,
+		systest.Named("GenesisContractState"),
+		systest.WithInitDataOverride(seedGenesisContracts)),
+}
 
 // Each contract gets a set of storage cells with values, and code that returns a sum of their cell
 // Getting expectedsum proves both code and storage cells are correct
@@ -45,12 +52,15 @@ func InitOneContract(prand *testhelpers.PseudoRandomDataSource) (*statetransfer.
 	}, sum
 }
 
-func TestInitContract(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+// expectedSums and genesisAccounts are read concurrently by every matrix cell's
+// override, so neither may be mutated after this assignment.
+var expectedSums, genesisAccounts = initContracts()
+
+func initContracts() (map[common.Address]*big.Int, []statetransfer.AccountInitializationInfo) {
 	expectedSums := make(map[common.Address]*big.Int)
-	prand := testhelpers.NewPseudoRandomDataSource(t, 1)
-	l2info := NewArbTestInfo(t, chaininfo.ArbitrumDevTestChainConfig().ChainID)
+	var accounts []statetransfer.AccountInitializationInfo
+	// The *testing.T is ignored, and package init has none to give.
+	prand := testhelpers.NewPseudoRandomDataSource(nil, 1)
 	for i := 0; i < 50; i++ {
 		contractData, sum := InitOneContract(prand)
 		accountAddress := prand.GetAddress()
@@ -60,23 +70,23 @@ func TestInitContract(t *testing.T) {
 			Nonce:        1,
 			ContractInfo: contractData,
 		}
-		l2info.ArbInitData.Accounts = append(l2info.ArbInitData.Accounts, accountInfo)
+		accounts = append(accounts, accountInfo)
 		expectedSums[accountAddress] = sum
 	}
-	builder := NewNodeBuilder(ctx).DefaultConfig(t, false)
-	builder.L2Info = l2info
-	cleanup := builder.Build(t)
-	defer cleanup()
+	return expectedSums, accounts
+}
 
+func seedGenesisContracts(initData *statetransfer.ArbosInitializationInfo) {
+	initData.Accounts = append(initData.Accounts, genesisAccounts...)
+}
+
+func testRunContractState(env *systest.Env) {
 	for accountAddress, sum := range expectedSums {
 		msg := ethereum.CallMsg{
 			To: &accountAddress,
 		}
-		res, err := builder.L2.Client.CallContract(ctx, msg, big.NewInt(0))
-		Require(t, err)
+		res := env.L2.CallContract(msg, big.NewInt(0))
 		resBig := new(big.Int).SetBytes(res)
-		if resBig.Cmp(sum) != 0 {
-			t.Fatal("address {} exp {} got {}", accountAddress, sum, resBig)
-		}
+		env.EqualBig(sum, resBig, "wrong sum for address %v", accountAddress)
 	}
 }
