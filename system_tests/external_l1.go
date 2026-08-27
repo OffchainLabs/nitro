@@ -462,18 +462,18 @@ func CreateExternalL1(t *testing.T, ctx context.Context, params ExternalL1Params
 			t.Logf("Could not remove external geth IPC socket: %v", err)
 		}
 	})
-	if fork == "current" && !callerOwnsForkSchedule {
-		// The selected upstream developer genesis schedules Bogota at genesis.
-		// Remove it so Osaka remains the latest active fork, matching Nitro's
-		// current in-process test configuration.
+	if !callerOwnsForkSchedule {
+		// The upstream developer genesis pre-activates Bogota, geth's bucket for
+		// in-development EVM changes. Remove it on both presets so the chain runs
+		// exactly the selected fork, and schedule Amsterdam from genesis when
+		// that preset asks for it.
 		genesisOverrides = map[string]interface{}{"bogotaTime": nil}
+		if fork == "amsterdam" {
+			genesisOverrides["amsterdamTime"] = 0
+		}
 	}
 	writeExternalL1Genesis(t, gethBinary, genesisPath, l1info.GetAddress("Faucet"), genesisOverrides)
-	var overrideFlags []string
-	if fork == "amsterdam" && !callerOwnsForkSchedule {
-		overrideFlags = []string{"--override.amsterdam", "0"}
-	}
-	initArgs := append(append([]string{"init"}, overrideFlags...), "--datadir", dataDir, genesisPath)
+	initArgs := []string{"init", "--datadir", dataDir, genesisPath}
 	if initOutput, err := exec.Command(gethBinary, initArgs...).CombinedOutput(); err != nil {
 		t.Fatalf("Could not initialize external geth genesis: %v\n%s", err, initOutput)
 	}
@@ -483,7 +483,7 @@ func CreateExternalL1(t *testing.T, ctx context.Context, params ExternalL1Params
 	// the engine API is what ReorgToOldBlock needs to rewind the head without
 	// truncating the abandoned blocks.
 	var gethLog synchronizedBuffer
-	runArgs := append(append([]string{}, overrideFlags...),
+	runArgs := []string{
 		"--syncmode", "full",
 		"--nodiscover",
 		"--maxpeers", "0",
@@ -499,7 +499,7 @@ func CreateExternalL1(t *testing.T, ctx context.Context, params ExternalL1Params
 		"--datadir", dataDir,
 		"--ipcpath", ipcPath,
 		"--verbosity", "4",
-	)
+	}
 	cmd := exec.Command(gethBinary, runArgs...)
 	cmd.Stdout = &gethLog
 	cmd.Stderr = &gethLog
