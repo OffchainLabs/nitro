@@ -619,10 +619,6 @@ func (n *ExecutionNode) Initialize(ctx context.Context) error {
 		return fmt.Errorf("error initializing execution engine: %w", err)
 	}
 	n.ArbInterface.Initialize(n)
-	err = n.Backend.Start()
-	if err != nil {
-		return fmt.Errorf("error starting geth backend: %w", err)
-	}
 	err = n.TxPublisher.Initialize(ctx)
 	if err != nil {
 		return fmt.Errorf("error initializing transaction publisher: %w", err)
@@ -650,6 +646,11 @@ func (n *ExecutionNode) Start(ctxIn context.Context) error {
 
 	if n.started.Swap(true) {
 		return errors.New("already started")
+	}
+	// The backend spawns background workers (filtermaps indexer) that write to
+	// the chain database, so it must not start before the stack is up.
+	if err := n.Backend.Start(); err != nil {
+		return fmt.Errorf("error starting geth backend: %w", err)
 	}
 	if n.consensusRPCClient != nil {
 		if err := n.consensusRPCClient.Start(ctx); err != nil {

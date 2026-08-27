@@ -14,6 +14,21 @@ import (
 )
 
 func InitAndStartExecutionAndConsensusNodes(ctx context.Context, stack *node.Node, execNode *gethexec.ExecutionNode, consensusNode *arbnode.Node) (func(), error) {
+	cleanup := func() {
+		consensusNode.StopAndWait()
+		if execNode != nil {
+			execNode.StopAndWait()
+		}
+		if err := stack.Close(); err != nil {
+			log.Error("error on stack close", "err", err)
+		}
+	}
+	startupSucceeded := false
+	defer func() {
+		if !startupSucceeded {
+			cleanup()
+		}
+	}()
 	if execNode != nil {
 		if err := execNode.Initialize(ctx); err != nil {
 			return nil, fmt.Errorf("error initializing exec node: %w", err)
@@ -31,13 +46,6 @@ func InitAndStartExecutionAndConsensusNodes(ctx context.Context, stack *node.Nod
 	if err := consensusNode.Start(ctx); err != nil {
 		return nil, fmt.Errorf("error starting consensus node: %w", err)
 	}
-	return func() {
-		consensusNode.StopAndWait()
-		if execNode != nil {
-			execNode.StopAndWait()
-		}
-		if err := stack.Close(); err != nil {
-			log.Error("error on stack close", "err", err)
-		}
-	}, nil
+	startupSucceeded = true
+	return cleanup, nil
 }
