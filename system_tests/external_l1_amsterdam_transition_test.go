@@ -60,7 +60,11 @@ func TestExternalL1AmsterdamTransition(t *testing.T) {
 		if got != want {
 			t.Fatalf("%s: blockAccessListHash presence = %v, want %v", phase, got, want)
 		}
-		verifyExternalL1Header(t, ctx, l1RPC, want)
+		fork := "current"
+		if want {
+			fork = "amsterdam"
+		}
+		verifyExternalL1Header(t, ctx, l1RPC, fork)
 	}
 	assertAmsterdamHeaderFields("pre-fork", false)
 

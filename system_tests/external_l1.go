@@ -567,7 +567,13 @@ func CreateExternalL1(t *testing.T, ctx context.Context, params ExternalL1Params
 	if chainID.Cmp(bigChainID1337) != 0 {
 		t.Fatalf("Unexpected external L1 chain ID: got %s, want %s", chainID, bigChainID1337)
 	}
-	verifyExternalL1Header(t, startupCtx, rpcClient, fork == "amsterdam" && !callerOwnsForkSchedule)
+	// A caller-owned schedule may place amsterdam in the future, so only the
+	// preset path asserts its header fields from the first block.
+	headerFork := fork
+	if callerOwnsForkSchedule {
+		headerFork = "current"
+	}
+	verifyExternalL1Header(t, startupCtx, rpcClient, headerFork)
 	markExternalL1Synced(t, startupCtx, rpcClient)
 	logL1Fork(t, startupCtx, rpcClient, fork, gethBinary)
 	blobReader := &externalL1BlobReader{blobs: make(map[common.Hash]kzg4844.Blob)}
@@ -684,11 +690,11 @@ func markExternalL1Synced(t *testing.T, ctx context.Context, rpcClient *rpc.Clie
 	}
 }
 
-func verifyExternalL1Header(t *testing.T, ctx context.Context, rpcClient rpc.ClientInterface, expectAmsterdam bool) {
+func verifyExternalL1Header(t *testing.T, ctx context.Context, rpcClient rpc.ClientInterface, fork string) {
 	t.Helper()
 	var block map[string]json.RawMessage
 	Require(t, rpcClient.CallContext(ctx, &block, "eth_getBlockByNumber", "latest", false))
-	if expectAmsterdam {
+	if fork == "amsterdam" {
 		for _, field := range []string{"blockAccessListHash", "slotNumber"} {
 			value, ok := block[field]
 			if !ok || len(value) == 0 || strings.TrimSpace(string(value)) == "null" {
@@ -700,13 +706,13 @@ func verifyExternalL1Header(t *testing.T, ctx context.Context, rpcClient rpc.Cli
 	Require(t, json.Unmarshal(block["hash"], &rpcHash))
 	header, err := ethclient.NewClient(rpcClient).HeaderByHash(ctx, rpcHash)
 	Require(t, err)
-	if expectAmsterdam && header.BlockAccessListHash == nil {
+	if fork == "amsterdam" && header.BlockAccessListHash == nil {
 		t.Fatal("Typed external L1 header does not contain blockAccessListHash")
 	}
 	if header.Hash() != rpcHash {
 		t.Fatalf("Typed external L1 header hash mismatch: got %s, want %s", header.Hash(), rpcHash)
 	}
-	if expectAmsterdam {
+	if fork == "amsterdam" {
 		t.Log("Verified Amsterdam blockAccessListHash and slotNumber fields on the external L1")
 	}
 }
