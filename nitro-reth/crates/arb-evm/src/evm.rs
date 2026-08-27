@@ -2114,7 +2114,28 @@ where
                 }
             }
         }
-        self.inner.frame_return_result(result)
+        let result = self.inner.frame_return_result(result)?;
+        if result.is_some() {
+            let burn = self
+                .inner
+                .ctx
+                .journal()
+                .inner
+                .journal
+                .iter()
+                .filter_map(|entry| match entry {
+                    revm::JournalEntry::AccountDestroyed {
+                        address,
+                        target,
+                        had_balance,
+                        ..
+                    } if address == target => Some(*had_balance),
+                    _ => None,
+                })
+                .fold(U256::ZERO, U256::saturating_add);
+            self.inner.precompiles.ctx.tx.lock().selfdestruct_burn = burn;
+        }
+        Ok(result)
     }
 }
 

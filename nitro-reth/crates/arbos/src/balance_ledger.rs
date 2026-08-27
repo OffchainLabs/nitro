@@ -24,7 +24,7 @@ pub struct BalanceLedger {
 }
 
 /// Widens a [`U256`] value losslessly; the result is non-negative and cannot overflow [`I512`].
-fn to_i512(value: U256) -> I512 {
+pub fn to_i512(value: U256) -> I512 {
     I512::from_raw(value.to::<U512>())
 }
 
