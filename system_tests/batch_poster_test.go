@@ -1031,6 +1031,53 @@ func TestBatchPosterBlobPriceComparison(t *testing.T) {
 	}
 }
 
+// TestBatchPosterAccessListHotReload posts one batch with use-access-lists on
+// (the default for L1 parents) and one after hot-reloading it off, asserting
+// the landed batch transactions carry and drop the access list respectively.
+func TestBatchPosterAccessListHotReload(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
+	builder.L2Info.GenerateAccount("User2")
+	builder.nodeConfig.BatchPoster.PollInterval = time.Hour // we call MaybePostSequencerBatch manually
+	cleanup := builder.Build(t)
+	defer cleanup()
+	builder.L2.ConsensusNode.BatchPoster.StopAndWait() // stop the loop so the flag flip lands between batches
+
+	postBatchTx := func(phase string) *types.Transaction {
+		t.Helper()
+		heightBefore, err := builder.L1.Client.BlockNumber(ctx)
+		Require(t, err)
+		batchCountBefore := GetBatchCount(t, builder)
+		builder.L2.TransferBalance(t, "Owner", "User2", common.Big1, builder.L2Info)
+		_, err = builder.L2.ConsensusNode.BatchPoster.MaybePostSequencerBatch(ctx)
+		Require(t, err)
+		pollUntil(t, ctx, 30*time.Second, 100*time.Millisecond, phase+": batch landed on L1", func() bool {
+			return GetBatchCount(t, builder) > batchCountBefore
+		})
+		heightAfter, err := builder.L1.Client.BlockNumber(ctx)
+		Require(t, err)
+		seqInbox, err := arbnode.NewSequencerInbox(builder.L1.Client, builder.addresses.SequencerInbox, int64(heightBefore)) // #nosec G115
+		Require(t, err)
+		batches, err := seqInbox.LookupBatchesInRange(ctx, new(big.Int).SetUint64(heightBefore), new(big.Int).SetUint64(heightAfter))
+		Require(t, err)
+		require.NotZero(t, len(batches), "%s: no batches found between L1 blocks %d and %d", phase, heightBefore, heightAfter)
+		tx, err := arbutil.GetLogTransaction(ctx, builder.L1.Client, batches[len(batches)-1].RawLog)
+		Require(t, err)
+		return tx
+	}
+
+	tx := postBatchTx("use-access-lists on")
+	require.NotEmpty(t, tx.AccessList(), "batch tx posted with use-access-lists on has no access list")
+
+	builder.nodeConfig.BatchPoster.UseAccessLists = false
+	builder.L2.ConsensusConfigFetcher.Set(builder.nodeConfig)
+
+	tx = postBatchTx("use-access-lists off")
+	require.Empty(t, tx.AccessList(), "batch tx posted after hot-reloading use-access-lists off still has an access list")
+}
+
 func TestBatchPosterPostsReportOnlyBatchAfterMaxEmptyBatchDelay(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
