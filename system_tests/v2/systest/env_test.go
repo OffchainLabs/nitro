@@ -227,7 +227,7 @@ func TestGroupWaitAbortsOnCtxCancelWithStuckWorker(t *testing.T) {
 
 // TestGroupWaitAbortKeepsCapturedError guards the one path where an error could
 // vanish: the join never completes, so Wait must fall back on what the group
-// already recorded. Teardown skips a waited group, so nothing else would.
+// already recorded.
 func TestGroupWaitAbortKeepsCapturedError(t *testing.T) {
 	tb := &recordingT{}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -253,6 +253,37 @@ func TestGroupWaitAbortKeepsCapturedError(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(tb.errors, "\n"), "send failed") {
 		t.Fatalf("captured worker error must survive the abort, got %v", tb.errors)
+	}
+}
+
+// TestGroupErrorRecordedAfterWaitAbortsSurfacesAtTeardown covers the gap between
+// "Wait was called" and "Wait reported": the abort names the stuck worker while
+// firstErr is still nil, and the worker's error only lands afterwards.
+func TestGroupErrorRecordedAfterWaitAbortsSurfacesAtTeardown(t *testing.T) {
+	tb := &recordingT{}
+	ctx, cancel := context.WithCancel(context.Background())
+	e := &Env{t: tb, Ctx: ctx}
+
+	g := e.Group()
+	release := make(chan struct{})
+	g.Go(func(context.Context) error { <-release; return errors.New("late failure") })
+	cancel()
+
+	saved := envWaitTimeout
+	envWaitTimeout = 20 * time.Millisecond
+	defer func() { envWaitTimeout = saved }()
+
+	runIsolated(g.Wait) // aborts on the stuck worker, nothing captured yet
+	close(release)      // record() lands before goWG.Done, so teardown sees it
+	envWaitTimeout = saved
+	e.wait(context.Background())
+
+	joined := strings.Join(tb.errors, "\n")
+	if tb.errCount() != 2 {
+		t.Fatalf("want the stuck-worker report and the late error, got %d: %v", tb.errCount(), tb.errors)
+	}
+	if !strings.Contains(joined, "late failure") || !strings.Contains(joined, "recorded after Wait returned") {
+		t.Fatalf("teardown must name the late error and why it was missed, got %v", tb.errors)
 	}
 }
 

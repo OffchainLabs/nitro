@@ -346,19 +346,19 @@ func (e *Env) wait(ctx context.Context) {
 	if failure != "" {
 		e.t.Errorf("%s", failure)
 	}
-	e.reportUnwaitedGroups()
+	e.reportUnreportedGroupErrors()
 	e.dead = true
 }
 
-// Group routes failures through Wait, so a scenario that forgets to call it
-// would otherwise pass with the error swallowed. Callers hold asyncMu.
-func (e *Env) reportUnwaitedGroups() {
+// Group errors live inside the group until something reports them. Callers hold asyncMu.
+func (e *Env) reportUnreportedGroupErrors() {
 	for i, g := range e.groups {
-		if g.isWaited() {
+		err, waited := g.unreportedError()
+		if err == nil || suppressedAtShutdown(e.Ctx, err) {
 			continue
 		}
-		err := g.firstError()
-		if err == nil || suppressedAtShutdown(e.Ctx, err) {
+		if waited {
+			e.t.Errorf("env.Group %d: %v (recorded after Wait returned)", i, err)
 			continue
 		}
 		e.t.Errorf("env.Group %d: %v (Wait was never called)", i, err)
@@ -403,7 +403,7 @@ func (e *Env) Group() *Group {
 	defer e.asyncMu.Unlock()
 	if e.dead {
 		// Same guard as guarded(), inlined because we already hold asyncMu.
-		// Registering now would append past reportUnwaitedGroups and let Go
+		// Registering now would append past reportUnreportedGroupErrors and let Go
 		// call Add on a goWG whose Wait has already returned.
 		log.Printf("systest: %q: dropped an env.Group created after teardown (leaked goroutine)", e.Spec.Name)
 		runtime.Goexit()
@@ -426,12 +426,13 @@ type Group struct {
 	// inFlight counts this group's unfinished workers, named when Wait aborts.
 	inFlight atomic.Int64
 
-	// mu covers waited and firstErr together. waited has to be checked and
-	// acted on atomically: a plain load would let a Go racing Wait reach
-	// eg.Go after eg.Wait started, turning a clear panic into errgroup's
-	// "WaitGroup misuse", which takes down the whole worker binary.
+	// mu covers all three together. waited has to be checked and acted on
+	// atomically: a plain load would let a Go racing Wait reach eg.Go after
+	// eg.Wait started, turning a clear panic into errgroup's "WaitGroup
+	// misuse", which takes down the whole worker binary.
 	mu       sync.Mutex
 	waited   bool
+	reported bool
 	firstErr error
 }
 
@@ -497,15 +498,15 @@ func (g *Group) Wait() {
 				g.e.t.Errorf("env.Group.Wait aborted (%v): %d worker(s) ignored ctx and are still running",
 					context.Cause(g.parent), g.inFlight.Load())
 			})
-			// The join never completed, so fall through on whatever the group
-			// already captured. Teardown skips a waited group, so returning
-			// here instead would drop a real error for good.
+			// joined will never deliver, so fall through on what was captured.
 			err = g.firstError()
 		}
 	}
 	if err == nil || suppressedAtShutdown(g.parent, err) {
 		return
 	}
+	// Before Require, which Goexits the scenario on failure.
+	g.markReported()
 	g.e.Require(err, "env.Group")
 }
 
@@ -526,8 +527,17 @@ func (g *Group) firstError() error {
 	return g.firstErr
 }
 
-func (g *Group) isWaited() bool {
+func (g *Group) markReported() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.waited
+	g.reported = true
+}
+
+func (g *Group) unreportedError() (err error, waited bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.reported {
+		return nil, g.waited
+	}
+	return g.firstErr, g.waited
 }
