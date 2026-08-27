@@ -57,11 +57,14 @@ if [ ! -f .gitmodules ]; then
   exit 1
 fi
 
-# Absolute path to the repo root so the hook installer can resolve
-# scripts/pre-push-private-check.sh regardless of where the hook is run
-# from (parent or submodule).
 repo_root=$(pwd -P)
-hook_script="${repo_root}/scripts/pre-push-private-check.sh"
+
+# The hook body hardcodes this path and the parent hook is shared with every
+# worktree, so it must outlive the checkout that installed it: a worktree is
+# removable, the common dir's checkout is not. Which copy runs does not
+# matter — it resolves the pushing repo at run time.
+common_root=$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)
+hook_script="${common_root}/scripts/pre-push-private-check.sh"
 
 # detect_prefers_ssh sets `prefers_ssh` to 0 or 1 — see lib for rationale.
 # When 1 we fold both public URL forms as multi-valued insteadOf on the
@@ -74,16 +77,15 @@ hook_script="${repo_root}/scripts/pre-push-private-check.sh"
 prefers_ssh=0
 detect_prefers_ssh
 
-# install_pre_push_hook <target-git-dir>
+# install_pre_push_hook <target-hook-path>
 #
 # Writes a one-line shell hook that execs pre-push-private-check.sh. If
 # an existing hook is present and wasn't installed by us (no sentinel),
 # skip with a warning rather than clobber a developer's own hook — they
 # can integrate the check manually by sourcing / calling the script.
 install_pre_push_hook() {
-  tgt_git_dir=$1
-  tgt_hooks_dir="${tgt_git_dir}/hooks"
-  tgt_hook="${tgt_hooks_dir}/pre-push"
+  tgt_hook=$1
+  tgt_hooks_dir=$(dirname "$tgt_hook")
   sentinel="# nitro-private: pre-push-private-check"
 
   if [ ! -x "$hook_script" ]; then
@@ -121,12 +123,8 @@ EOF
 # accidental push to OffchainLabs/nitro. Submodule-scope hooks are
 # installed inside the submodule loop below (only reachable once the
 # submodule has been initialized).
-parent_git_dir=$(git rev-parse --git-dir)
-case "$parent_git_dir" in
-  /*) ;;
-  *) parent_git_dir="${repo_root}/${parent_git_dir}" ;;
-esac
-install_pre_push_hook "$parent_git_dir"
+parent_hook=$(parent_pre_push_hook_path)
+install_pre_push_hook "$parent_hook"
 
 # Clear only the insteadof keys we manage, not the whole url.<base> section
 # (which may hold unrelated keys like pushInsteadOf). Input-file checks
@@ -358,7 +356,7 @@ while IFS= read -r key; do
         /*) ;;
         *) sub_git_dir="${repo_root}/${path}/${sub_git_dir}" ;;
       esac
-      install_pre_push_hook "$sub_git_dir"
+      install_pre_push_hook "${sub_git_dir}/hooks/pre-push"
     fi
   elif [ "$submodule_initialized" = "1" ]; then
     # Not in conf: drop any submodule-local rule / pushurl we may have
