@@ -972,28 +972,28 @@ func (b *NodeBuilder) BuildL1(t *testing.T) {
 	)
 }
 
-// resolveExternalL1Fork returns the external geth binary and the fork preset it
-// should run. The binary defaults to the repository's build output;
-// NITRO_TEST_L1_GETH is an optional override.
+// resolveExternalL1Fork returns the external geth binary and the fork preset
+// it should run. Each fork has its own pinned binary (see build-upstream-geth
+// in the Makefile): "current" runs a stable release, "amsterdam" a devnet
+// snapshot. NITRO_TEST_L1_GETH is an optional override for either.
 func resolveExternalL1Fork(t *testing.T) (gethBinary, fork string) {
 	t.Helper()
+	switch fork = os.Getenv("NITRO_TEST_L1_FORK"); fork {
+	case "":
+		fork = "current"
+	case "current", "amsterdam":
+	default:
+		t.Fatalf("unknown NITRO_TEST_L1_FORK value %q: expected current or amsterdam", fork)
+	}
 	gethBinary = os.Getenv("NITRO_TEST_L1_GETH")
 	if gethBinary == "" {
 		_, filename, _, ok := runtime.Caller(0)
 		if !ok {
 			t.Fatal("could not locate the repository root for the default external geth; run make build-upstream-geth and set NITRO_TEST_L1_GETH")
 		}
-		gethBinary = filepath.Join(filepath.Dir(filepath.Dir(filename)), "target", "bin", "geth")
+		gethBinary = filepath.Join(filepath.Dir(filepath.Dir(filename)), "target", "bin", "l1-"+fork, "geth")
 	}
-	switch fork = os.Getenv("NITRO_TEST_L1_FORK"); fork {
-	case "", "current":
-		return gethBinary, "current"
-	case "amsterdam":
-		return gethBinary, fork
-	default:
-		t.Fatalf("unknown NITRO_TEST_L1_FORK value %q: expected current or amsterdam", fork)
-		return "", ""
-	}
+	return gethBinary, fork
 }
 
 func clientForStackUseHTTP(stackConfig *node.Config) bool {
