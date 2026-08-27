@@ -39,8 +39,8 @@ const (
 	externalL1GasLimit        = 150_000_000
 	// Amsterdam charges 120 state bytes at 1,530 gas each when a value
 	// transfer creates its recipient, in addition to the legacy 21,000 gas.
-	externalL1NewAccountGas     = params.TxGas + 120*1_530
-	externalL1DelayedMessageGas = 250_000
+	amsterdamNewAccountTransferGas = params.TxGas + 120*1_530
+	externalL1DelayedMessageGas    = 250_000
 )
 
 type synchronizedBuffer struct {
@@ -439,8 +439,8 @@ func CreateExternalL1(t *testing.T, ctx context.Context, params ExternalL1Params
 	// schedule on the current fork (e.g. the Osaka->BPO1 transition test) keeps
 	// the 21,000 gas baseline.
 	if fork == "amsterdam" {
-		l1info.TransferGas = max(l1info.TransferGas, uint64(externalL1NewAccountGas))
-		l1info.NewAccountTransferGas = externalL1NewAccountGas
+		l1info.TransferGas = max(l1info.TransferGas, uint64(amsterdamNewAccountTransferGas))
+		l1info.NewAccountTransferGas = amsterdamNewAccountTransferGas
 	}
 	gethBinary, err := filepath.Abs(gethBinary)
 	Require(t, err)
