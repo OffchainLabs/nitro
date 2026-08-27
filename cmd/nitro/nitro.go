@@ -553,11 +553,11 @@ func mainImpl() int {
 			stack,
 			executionDB,
 			l2BlockChain,
-			l1ClientOpt,
 			&config.ExecutionNodeConfigFetcher{LiveConfig: liveNodeConfig},
-			liveNodeConfig.Get().Node.TransactionStreamer.SyncTillBlock,
-			parentChain,
-			fatalErrChan,
+			gethexec.WithL1Client(l1ClientOpt),
+			gethexec.WithSyncTillBlock(liveNodeConfig.Get().Node.TransactionStreamer.SyncTillBlock),
+			gethexec.WithParentChain(parentChain),
+			gethexec.WithFatalErrChan(fatalErrChan),
 		)
 		if err != nil {
 			log.Error("failed to create execution node", "err", err)
@@ -732,7 +732,7 @@ func mainImpl() int {
 	signal.Notify(sigint, os.Interrupt, syscall.SIGTERM)
 
 	if err == nil && nodeConfig.Init.IsReorgRequested() {
-		err = nitroinit.InitReorg(nodeConfig.Init, chainInfo.ChainConfig, consensusNode.InboxTracker)
+		err = nitroinit.InitReorg(nodeConfig.Init, chainInfo.ChainConfig, consensusNode.InboxTracker, consensusNode.TxStreamer, consensusNode.MessageExtractor)
 		if err != nil {
 			fatalErrChan <- fmt.Errorf("error reorging per init config: %w", err)
 		} else if nodeConfig.Init.ThenQuit {

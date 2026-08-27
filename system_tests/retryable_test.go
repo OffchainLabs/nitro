@@ -325,7 +325,7 @@ func TestSubmitRetryableProcessResultGasUsed(t *testing.T) {
 	if parent == nil {
 		Fatal(t, "parent block not found:", block.ParentHash())
 	}
-	statedb, err := bc.StateAt(parent.Root())
+	statedb, err := bc.StateAt(parent.Header())
 	Require(t, err)
 	res, err := bc.Processor().Process(ctx, block, statedb, vm.Config{})
 	Require(t, err)
@@ -1672,9 +1672,9 @@ func setupFeeAddresses(t *testing.T, ctx context.Context, builder *NodeBuilder) 
 	ownerCallOpts := builder.L2Info.GetDefaultCallOpts("Owner", ctx)
 	// make "Owner" a chain owner
 	arbdebug, err := precompilesgen.NewArbDebug(common.HexToAddress("0xff"), builder.L2.Client)
-	Require(t, err, "failed to deploy ArbDebug")
+	Require(t, err, "failed to bind ArbDebug precompile")
 	tx, err := arbdebug.BecomeChainOwner(&ownerTxOpts)
-	Require(t, err, "failed to deploy ArbDebug")
+	Require(t, err, "failed to send BecomeChainOwner tx")
 	_, err = builder.L2.EnsureTxSucceeded(tx)
 	Require(t, err)
 	arbowner, err := precompilesgen.NewArbOwner(common.HexToAddress("70"), builder.L2.Client)
