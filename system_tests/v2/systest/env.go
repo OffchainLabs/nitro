@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -47,13 +48,17 @@ type Env struct {
 	Spec Spec
 
 	goWG sync.WaitGroup
-	// running counts in-flight env.Go goroutines, reported on a Wait timeout.
+	// running counts in-flight goroutines from env.Go and env.Group alike,
+	// reported on a Wait timeout.
 	running atomic.Int64
-	// asyncMu guards writes to T. dead flips true after Wait returns; later
-	// writes are dropped so a leaked goroutine can't hit a finished subtest
-	// (which panics the test binary in the worker-pool model).
+	// asyncMu guards writes to T and the groups slice. dead flips true after
+	// Wait returns; later writes are dropped so a leaked goroutine can't hit a
+	// finished subtest (which panics the test binary in the worker-pool model).
 	asyncMu sync.Mutex
 	dead    bool
+	// groups records every Group handed out, so teardown can report one whose
+	// Wait was never called rather than swallowing its error.
+	groups []*Group
 }
 
 func (e *Env) Require(err error, msgAndArgs ...any) {
@@ -290,6 +295,8 @@ func (e *Env) l2MessageBatchData(txes types.Transactions) []byte {
 // Go spawns fn in a goroutine. Errors and panics surface via t.Errorf;
 // context.Canceled / DeadlineExceeded are ignored once env.Ctx is done. Joined
 // by the runner via wait() after env.Ctx is cancelled, so fn must observe ctx to exit.
+//
+// Use env.Group instead when the scenario waits for the work before asserting.
 func (e *Env) Go(fn func() error) {
 	e.running.Add(1)
 	e.goWG.Go(func() {
@@ -328,10 +335,10 @@ func (e *Env) wait(ctx context.Context) {
 	case <-done:
 	case <-ctx.Done():
 		if n := e.running.Load(); n > 0 {
-			failure = fmt.Sprintf("env.Wait aborted (%v): %d env.Go goroutine(s) still running; their pending failures are now suppressed", context.Cause(ctx), n)
+			failure = fmt.Sprintf("env.Wait aborted (%v): %d scenario goroutine(s) still running; their pending failures are now suppressed", context.Cause(ctx), n)
 		}
 	case <-time.After(envWaitTimeout):
-		failure = fmt.Sprintf("env.Wait timed out after %v: %d env.Go goroutine(s) still running; their pending failures are now suppressed — raise envWaitTimeout and rerun to surface the real error", envWaitTimeout, e.running.Load())
+		failure = fmt.Sprintf("env.Wait timed out after %v: %d scenario goroutine(s) still running; their pending failures are now suppressed — raise envWaitTimeout and rerun to surface the real error", envWaitTimeout, e.running.Load())
 	}
 
 	e.asyncMu.Lock()
@@ -339,7 +346,23 @@ func (e *Env) wait(ctx context.Context) {
 	if failure != "" {
 		e.t.Errorf("%s", failure)
 	}
+	e.reportUnwaitedGroups()
 	e.dead = true
+}
+
+// Group routes failures through Wait, so a scenario that forgets to call it
+// would otherwise pass with the error swallowed. Callers hold asyncMu.
+func (e *Env) reportUnwaitedGroups() {
+	for i, g := range e.groups {
+		if g.isWaited() {
+			continue
+		}
+		err := g.firstError()
+		if err == nil || suppressedAtShutdown(e.Ctx, err) {
+			continue
+		}
+		e.t.Errorf("env.Group %d: %v (Wait was never called)", i, err)
+	}
 }
 
 // guarded runs fn under the dead guard: once wait has marked the env dead, fn
@@ -361,4 +384,150 @@ func (e *Env) guarded(fn func()) {
 func suppressedAtShutdown(ctx context.Context, err error) bool {
 	return ctx != nil && ctx.Err() != nil &&
 		(errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
+}
+
+// Group returns a set of goroutines the scenario waits on, for the "start N
+// workers, then assert on their combined result" shape.
+//
+// A Group is single use. Go registers workers, Wait joins them once.
+func (e *Env) Group() *Group {
+	if e.Ctx == nil {
+		// Substituting Background here would leave Wait unbounded, quietly
+		// breaking the one guarantee it makes.
+		panic("systest: env.Group requires env.Ctx, which bounds Wait")
+	}
+	eg, ctx := errgroup.WithContext(e.Ctx)
+	g := &Group{e: e, eg: eg, ctx: ctx, parent: e.Ctx}
+
+	e.asyncMu.Lock()
+	defer e.asyncMu.Unlock()
+	if e.dead {
+		// Same guard as guarded(), inlined because we already hold asyncMu.
+		// Registering now would append past reportUnwaitedGroups and let Go
+		// call Add on a goWG whose Wait has already returned.
+		log.Printf("systest: %q: dropped an env.Group created after teardown (leaked goroutine)", e.Spec.Name)
+		runtime.Goexit()
+	}
+	e.groups = append(e.groups, g)
+	return g
+}
+
+// Group is a set of scenario goroutines joined by Wait. The first worker error
+// cancels the group's context so the rest stop instead of running to
+// completion, and Wait fails the scenario with that error.
+type Group struct {
+	e  *Env
+	eg *errgroup.Group
+	// ctx is the workers' context, canceled on the first error. parent is what
+	// it derives from, which is what bounds Wait: ctx would abort Wait as soon
+	// as a worker failed, before its siblings had been joined.
+	ctx    context.Context
+	parent context.Context
+	// inFlight counts this group's unfinished workers, named when Wait aborts.
+	inFlight atomic.Int64
+
+	// mu covers waited and firstErr together. waited has to be checked and
+	// acted on atomically: a plain load would let a Go racing Wait reach
+	// eg.Go after eg.Wait started, turning a clear panic into errgroup's
+	// "WaitGroup misuse", which takes down the whole worker binary.
+	mu       sync.Mutex
+	waited   bool
+	firstErr error
+}
+
+// Go starts fn as a worker in the group. Returning an error cancels ctx for the
+// other workers, and Wait reports the first error received.
+//
+// Cancellation only reaches calls fn threads ctx through. The env.L2 and env.L1
+// helpers are bound to env.Ctx, not to this ctx, so a worker built from them
+// will not stop early. Pass ctx to the client calls that should observe the
+// group, as in env.L2.Client.SendTransaction(ctx, tx).
+func (g *Group) Go(fn func(context.Context) error) {
+	// Held across eg.Go so Wait cannot start joining between the check and the
+	// spawn. Workers block briefly in record() if they finish that fast.
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.waited {
+		panic("systest: env.Group.Go called after Wait")
+	}
+	g.e.running.Add(1)
+	g.inFlight.Add(1)
+	g.e.goWG.Add(1)
+	g.eg.Go(func() (err error) {
+		// LIFO: recover runs first so a panic becomes the returned error, and
+		// record lands before goWG.Done releases teardown's join.
+		defer g.e.goWG.Done()
+		defer g.e.running.Add(-1)
+		defer g.inFlight.Add(-1)
+		defer func() {
+			if r := recover(); r != nil {
+				err = fmt.Errorf("panic: %v\n%s", r, debug.Stack())
+			}
+			g.record(err)
+		}()
+		return fn(g.ctx)
+	})
+}
+
+// Wait joins the group's workers and fails the scenario on the first error.
+// It is bounded by env.Ctx, because errgroup.Wait alone would block forever on
+// a worker that ignores its context and the runner only checks the deadline
+// once the scenario returns.
+func (g *Group) Wait() {
+	g.e.t.Helper()
+	g.mu.Lock()
+	g.waited = true
+	g.mu.Unlock()
+
+	joined := make(chan error, 1)
+	go func() { joined <- g.eg.Wait() }()
+
+	var err error
+	select {
+	case err = <-joined:
+	case <-g.parent.Done():
+		// A canceled ctx is not itself a failure: workers observe it and
+		// exit, and their errors are the ones worth reporting. Only a worker
+		// that ignores ctx gets called out, after the same grace period
+		// teardown allows for exactly that case.
+		select {
+		case err = <-joined:
+		case <-time.After(envWaitTimeout):
+			g.e.guarded(func() {
+				g.e.t.Errorf("env.Group.Wait aborted (%v): %d worker(s) ignored ctx and are still running",
+					context.Cause(g.parent), g.inFlight.Load())
+			})
+			// The join never completed, so fall through on whatever the group
+			// already captured. Teardown skips a waited group, so returning
+			// here instead would drop a real error for good.
+			err = g.firstError()
+		}
+	}
+	if err == nil || suppressedAtShutdown(g.parent, err) {
+		return
+	}
+	g.e.Require(err, "env.Group")
+}
+
+func (g *Group) record(err error) {
+	if err == nil {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.firstErr == nil {
+		g.firstErr = err
+	}
+}
+
+func (g *Group) firstError() error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.firstErr
+}
+
+func (g *Group) isWaited() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.waited
 }

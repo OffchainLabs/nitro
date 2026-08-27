@@ -289,6 +289,52 @@ func TestRunOneAbortedRunCtxStopsWaitFast(t *testing.T) {
 	}
 }
 
+// TestRunOneGroupFailureFailsFast is the NIT-5559 outcome. A worker error must
+// stop the scenario at Group.Wait, not leave it polling in a WaitFor whose
+// condition can no longer hold until the scenario deadline expires.
+func TestRunOneGroupFailureFailsFast(t *testing.T) {
+	rt := &recordingT{}
+	reachedWaitFor := false
+	item := scheduledTest{
+		Spec: Spec{Name: "X", Timeout: time.Minute},
+		Scenario: func(e *Env) {
+			g := e.Group()
+			g.Go(func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() })
+			g.Go(func(context.Context) error { return errors.New("send failed") })
+			g.Wait()
+
+			// Unreachable once Wait fails. Left in because it is the shape that
+			// used to hang: without the group the scenario waited here for a
+			// balance the failed worker was never going to produce.
+			reachedWaitFor = true
+			e.WaitFor("an outcome that can never happen", func() bool { return false })
+		},
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runOneWith(rt, item, func(c context.Context, _ Spec, _ overrides) (*Env, func()) {
+			return &Env{t: rt, Ctx: c}, func() {}
+		})
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("runOneWith did not return; the group failure rode the scenario deadline")
+	}
+
+	if reachedWaitFor {
+		t.Error("scenario continued past a failed Group.Wait")
+	}
+	if rt.errCount() != 1 {
+		t.Errorf("group failure should report once, got %d: %v", rt.errCount(), rt.errors)
+	}
+	if rt.errCount() > 0 && !strings.Contains(rt.errors[0], "send failed") {
+		t.Errorf("report must name the worker error, got %q", rt.errors[0])
+	}
+}
+
 // TestRunOnePostHookSeesLiveCtx guards the LIFO teardown order: post-hooks must
 // run before cancel(), since hooks poll on env.Ctx. A future reorder
 // (cancel before hooks) would silently break them.
