@@ -14,6 +14,7 @@ permissions:
 jobs:
   # Only run on schedule
   tests-scheduled:
+    name: tests-scheduled (l1-fork=${{ matrix.l1-fork }})
     if: github.event_name != 'schedule' || github.repository == 'OffchainLabs/nitro-private' || github.repository == 'OffchainLabs/nitro'
     strategy:
       fail-fast: false
@@ -27,6 +28,7 @@ jobs:
   # MEL test modes are gated out of default CI; run them nightly so master
   # coverage is preserved without blocking every PR.
   mel-tests-scheduled:
+    name: mel-tests-scheduled (l1-fork=${{ matrix.l1-fork }})
     if: github.event_name != 'schedule' || github.repository == 'OffchainLabs/nitro-private' || github.repository == 'OffchainLabs/nitro'
     strategy:
       fail-fast: false

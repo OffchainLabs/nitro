@@ -39,6 +39,7 @@ jobs:
 
   # --- Run Bold Legacy challenge tests (not required by can_proceed) ---
   bold-legacy:
+    name: bold-legacy (l1-fork=${{ matrix.l1-fork }})
     needs: changes
     if: needs.changes.outputs.bold_legacy_changed == 'true'
     strategy:
@@ -59,6 +60,7 @@ jobs:
 
   # --- Full GO tests (not required by can_proceed) ---
   go-tests:
+    name: go-tests (l1-fork=${{ matrix.l1-fork }})
     needs: changes
     if: needs.changes.outputs.code_changed == 'true'
     strategy:
@@ -96,6 +98,7 @@ jobs:
   # --- MEL test modes across configured L1 forks: opt-in per-PR via the `test-mel` label. ---
   # The 10-job matrix adds substantial contention to the go-tests runner pool.
   mel-tests:
+    name: mel-tests (l1-fork=${{ matrix.l1-fork }})
     if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'test-mel')
     strategy:
       fail-fast: false

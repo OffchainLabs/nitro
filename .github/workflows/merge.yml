@@ -32,6 +32,7 @@ jobs:
 
   # --- Run Bold Legacy challenge tests ---
   bold-legacy:
+    name: bold-legacy (l1-fork=${{ matrix.l1-fork }})
     needs: changes
     if: needs.changes.outputs.bold_legacy_changed == 'true'
     strategy:
@@ -85,6 +86,7 @@ jobs:
 
   # --- Full GO tests ---
   go-tests:
+    name: go-tests (l1-fork=${{ matrix.l1-fork }})
     needs: [changes, tested-tree]
     # !cancelled() so a failed marker lookup falls back to running the suite
     if: ${{ !cancelled() && needs.changes.outputs.code_changed == 'true' && needs.tested-tree.outputs.already-tested != 'true' }}
