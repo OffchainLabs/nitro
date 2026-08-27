@@ -160,7 +160,7 @@ func TestRunOneBuildGoexitStillReturns(t *testing.T) {
 	}
 }
 
-func TestGroupSchedule(t *testing.T) {
+func TestMatchScenarios(t *testing.T) {
 	a := Scenario(func(*Env) {})
 	b := Scenario(func(*Env) {})
 	c := Scenario(func(*Env) {})
@@ -169,7 +169,7 @@ func TestGroupSchedule(t *testing.T) {
 		{Spec: Spec{Name: "A[v=1]"}, Scenario: a},
 		{Spec: Spec{Name: "B"}, Scenario: b},
 	}
-	matched, missing := groupSchedule(items, []Scenario{a, a, c})
+	matched, missing := matchScenarios(items, []Scenario{a, a, c})
 	if len(matched) != 2 || matched[0].Spec.Name != "A" || matched[1].Spec.Name != "A[v=1]" {
 		t.Fatalf("want both registrations of a exactly once, got %d matched", len(matched))
 	}
