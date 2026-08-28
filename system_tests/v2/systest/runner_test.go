@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	_ "github.com/offchainlabs/nitro/system_tests/v2/blocks"
+	_ "github.com/offchainlabs/nitro/system_tests/v2/sequencer"
 	_ "github.com/offchainlabs/nitro/system_tests/v2/smoketest"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
