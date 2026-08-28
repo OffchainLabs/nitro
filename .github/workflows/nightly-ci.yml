@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test-mode: [legacychallenge, long, challenge-A, challenge-B, l3challenge, execution-spec-tests, pebble-a, pebble-b]
+        test-mode: [legacychallenge, long, challenge-A, challenge-B, l3challenge, execution-spec-tests, pebble-a, pebble-b, systest-pebble]
     uses: ./.github/workflows/_go-tests.yml
     secrets: inherit
     with:
@@ -31,6 +31,7 @@ jobs:
       run-execution-spec-tests: ${{ matrix.test-mode == 'execution-spec-tests' }}
       run-pebble-a: ${{ matrix.test-mode == 'pebble-a' }}
       run-pebble-b: ${{ matrix.test-mode == 'pebble-b' }}
+      run-systest-pebble: ${{ matrix.test-mode == 'systest-pebble' }}
 
   # MEL test modes are gated out of default CI; run them nightly so master
   # coverage is preserved without blocking every PR.
