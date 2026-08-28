@@ -712,6 +712,9 @@ func mainImpl() int {
 		cleanup, err := execution_consensus.InitAndStartExecutionAndConsensusNodes(ctx, stack, execNode, consensusNode)
 		if err != nil {
 			log.Error("Error initializing and starting execution and consensus", "err", err)
+			// The failure unwind inside InitAndStartExecutionAndConsensusNodes
+			// already stopped the blockchain and closed the databases and stack.
+			deferFuncs = []func(){}
 			return 1
 		}
 		// remove previous deferFuncs, StopAndWait closes database and blockchain.

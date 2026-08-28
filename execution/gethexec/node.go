@@ -303,6 +303,7 @@ type ExecutionNode struct {
 	ParentChain              *parent.ParentChain
 	ClassicOutbox            *ClassicOutboxRetriever
 	started                  atomic.Bool
+	stopped                  atomic.Bool
 	bulkBlockMetadataFetcher *BulkBlockMetadataFetcher
 	consensusRPCClient       *consensusrpcclient.ConsensusRPCClient
 	filteringReportRPCClient *FilteringReportRPCClient
@@ -694,6 +695,12 @@ func (n *ExecutionNode) Start(ctxIn context.Context) error {
 }
 
 func (n *ExecutionNode) StopAndWait() {
+	// BlockChain.Stop and Backend.Stop are not safe to call twice, and a
+	// startup failure can leave both the failure unwind and the caller's own
+	// cleanup pointing at this node.
+	if n.stopped.Swap(true) {
+		return
+	}
 	if !n.started.Load() {
 		n.closeRecorder()
 		return
