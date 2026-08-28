@@ -575,6 +575,9 @@ func CreateExternalL1(t *testing.T, ctx context.Context, params ExternalL1Params
 		headerFork = forks.Osaka
 	}
 	verifyExternalL1Header(t, startupCtx, rpcClient, headerFork)
+	if !callerOwnsForkSchedule {
+		verifyExternalL1ForkSchedule(t, startupCtx, rpcClient, fork)
+	}
 	markExternalL1Synced(t, startupCtx, rpcClient)
 	logL1Fork(t, startupCtx, rpcClient, fork, gethBinary)
 	blobReader := &externalL1BlobReader{blobs: make(map[common.Hash]kzg4844.Blob)}
@@ -695,6 +698,46 @@ func markExternalL1Synced(t *testing.T, ctx context.Context, rpcClient *rpc.Clie
 	))
 	if response.PayloadStatus.Status != engine.VALID {
 		t.Fatalf("Priming forkchoice update returned status %s", response.PayloadStatus.Status)
+	}
+}
+
+// verifyExternalL1ForkSchedule asks the node which chain config it actually
+// loaded (admin_nodeInfo) and asserts the preset's schedule: the selected
+// fork active from genesis, no amsterdam on the osaka preset, and no bogota
+// on either. The raw JSON keys are compared on purpose — parsing into the
+// vendored ChainConfig would silently drop fork fields the vendored geth
+// predates (it knows nothing of bogota, for example).
+func verifyExternalL1ForkSchedule(t *testing.T, ctx context.Context, rpcClient *rpc.Client, fork forks.Fork) {
+	t.Helper()
+	var nodeInfo struct {
+		Protocols struct {
+			Eth struct {
+				Config map[string]json.RawMessage `json:"config"`
+			} `json:"eth"`
+		} `json:"protocols"`
+	}
+	Require(t, rpcClient.CallContext(ctx, &nodeInfo, "admin_nodeInfo"))
+	config := nodeInfo.Protocols.Eth.Config
+	if len(config) == 0 {
+		t.Fatal("External L1 admin_nodeInfo returned no chain config")
+	}
+	activeAtGenesis := func(key string) bool {
+		value, ok := config[key]
+		return ok && strings.TrimSpace(string(value)) == "0"
+	}
+	if value, ok := config["bogotaTime"]; ok {
+		t.Fatalf("External L1 chain config schedules bogotaTime=%s; the presets must remove it", value)
+	}
+	if !activeAtGenesis("osakaTime") {
+		t.Fatalf("External L1 chain config does not activate osaka at genesis: osakaTime=%s", config["osakaTime"])
+	}
+	if fork == forks.Amsterdam && !activeAtGenesis("amsterdamTime") {
+		t.Fatalf("External L1 chain config does not activate amsterdam at genesis: amsterdamTime=%s", config["amsterdamTime"])
+	}
+	if fork == forks.Osaka {
+		if value, ok := config["amsterdamTime"]; ok {
+			t.Fatalf("External L1 chain config schedules amsterdamTime=%s on the osaka preset", value)
+		}
 	}
 }
 
