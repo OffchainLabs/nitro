@@ -1025,7 +1025,8 @@ where
     type Result = EthTxResult<E::HaltReason, <R::Transaction as TransactionEnvelope>::TxType>;
 
     fn apply_pre_execution_changes(&mut self) -> Result<(), BlockExecutionError> {
-        self.balance_delta_offset = -state_balance_delta(self.inner.evm().db());
+        self.balance_delta_offset = I512::ZERO
+            .saturating_sub(state_balance_delta(self.inner.evm().db()).unwrap_or_default());
         self.inner.apply_pre_execution_changes()?;
 
         // Populate header-derived fields from the EVM block/cfg environment.
@@ -2397,21 +2398,25 @@ where
             let l2_to_l1_tx_topic = keccak256(
                 b"L2ToL1Tx(address,address,uint256,uint256,uint256,uint256,uint256,uint256,bytes)",
             );
-            let native_token_minted_topic = keccak256(b"NativeTokenMinted(address,uint256)");
-            let native_token_burned_topic = keccak256(b"NativeTokenBurned(address,uint256)");
+            let native_token_minted_topic = arb_precompiles::native_token_minted_topic();
+            let native_token_burned_topic = arb_precompiles::native_token_burned_topic();
             for log in logs {
                 if log.address == arb_precompiles::ARBNATIVETOKENMANAGER_ADDRESS
-                    && log.data.data.len() >= 32
                     && let Some(topic) = log.data.topics().first()
+                    && (*topic == native_token_minted_topic || *topic == native_token_burned_topic)
                 {
-                    let amount = to_i512(U256::from_be_slice(&log.data.data[..32]));
-                    if *topic == native_token_minted_topic {
-                        self.balance_delta_offset =
-                            self.balance_delta_offset.saturating_sub(amount);
-                    } else if *topic == native_token_burned_topic {
-                        self.balance_delta_offset =
-                            self.balance_delta_offset.saturating_add(amount);
+                    if log.data.data.len() != 32 {
+                        return Err(BlockExecutionError::msg(format!(
+                            "malformed native token event data length {}",
+                            log.data.data.len()
+                        )));
                     }
+                    let amount = to_i512(U256::from_be_slice(&log.data.data));
+                    self.balance_delta_offset = if *topic == native_token_minted_topic {
+                        self.balance_delta_offset.saturating_sub(amount)
+                    } else {
+                        self.balance_delta_offset.saturating_add(amount)
+                    };
                 }
                 if log.address == arbsys_addr
                     && !log.data.topics().is_empty()
@@ -3066,11 +3071,14 @@ where
     }
 
     fn finish(self) -> Result<(Self::Evm, BlockExecutionResult<R::Receipt>), BlockExecutionError> {
-        let actual =
-            state_balance_delta(self.inner.evm.db()).saturating_add(self.balance_delta_offset);
-        self.balance_ledger
-            .verify(actual, self.precompile_ctx.block.allow_debug_precompiles)
-            .map_err(BlockExecutionError::other)?;
+        if let Some(delta) = state_balance_delta(self.inner.evm.db()) {
+            self.balance_ledger
+                .verify(
+                    delta.saturating_add(self.balance_delta_offset),
+                    self.precompile_ctx.block.allow_debug_precompiles,
+                )
+                .map_err(BlockExecutionError::other)?;
+        }
         // Skip inner.finish() to avoid Ethereum block rewards.
         // Arbitrum has no block rewards (no PoW/PoS mining).
         // Directly extract the EVM and receipts instead.
@@ -3239,19 +3247,22 @@ fn apply_balance_op<DB: Database>(
     Ok(())
 }
 
-/// Net balance change across all accounts in the state's pending transitions.
-fn state_balance_delta<DB: Database>(state: &State<DB>) -> I512 {
+/// Net balance change across all accounts in the state's pending transitions; `None` without
+/// transition tracking.
+fn state_balance_delta<DB: Database>(state: &State<DB>) -> Option<I512> {
     let balance = |info: &Option<revm_state::AccountInfo>| {
         to_i512(info.as_ref().map_or(U256::ZERO, |i| i.balance))
     };
-    state
+    let delta = state
         .transition_state
-        .iter()
-        .flat_map(|ts| ts.transitions.values())
+        .as_ref()?
+        .transitions
+        .values()
         .fold(I512::ZERO, |acc, t| {
             acc.saturating_add(balance(&t.info))
                 .saturating_sub(balance(&t.previous_info))
-        })
+        });
+    Some(delta)
 }
 
 /// Increment the nonce of an account.
