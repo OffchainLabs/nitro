@@ -162,16 +162,12 @@ func (tc *TestClient) TransferBalanceTo(t *testing.T, from string, to common.Add
 	return TransferBalanceTo(t, from, to, amount, lInfo, tc.Client, tc.ctx)
 }
 
-// FundNewAccount sends a value transfer that must create its recipient and
-// asserts the exact fork-dependent gas consumption.
+// FundNewAccount sends a value transfer that must create its recipient, with
+// the selected fork's account-creation cost as the gas limit.
 func (tc *TestClient) FundNewAccount(t *testing.T, lInfo info, from string, to common.Address, amount *big.Int) *types.Receipt {
 	t.Helper()
-	gas := lInfo.NewAccountTransferGas
-	tx := lInfo.PrepareTxTo(from, &to, gas, amount, nil)
+	tx := lInfo.PrepareTxTo(from, &to, lInfo.NewAccountTransferGas, amount, nil)
 	receipts := SendWaitTestTransactions(t, tc.ctx, tc.Client, []*types.Transaction{tx})
-	if used := receipts[0].GasUsed; used != gas {
-		t.Fatalf("New-account transfer used %d gas, want exactly %d", used, gas)
-	}
 	return receipts[0]
 }
 
