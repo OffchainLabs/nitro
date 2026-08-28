@@ -59,11 +59,11 @@ endif
 export GOTOOLCHAIN := go1.25.12
 GOLANGCI_LINT_VERSION := v2.5.0
 golangci_lint := target/bin/golangci-lint
-# Per-fork external L1 pins: the current preset runs what mainnet operators
+# Per-fork external L1 pins: the osaka preset runs what mainnet operators
 # run (a stable release); the amsterdam preset runs a devnet snapshot of the
 # in-development fork, revisited on rollout milestones and deleted with the
 # amsterdam lane once the fork ships.
-upstream_geth_current_version ?= v1.17.5
+upstream_geth_osaka_version ?= v1.17.5
 upstream_geth_amsterdam_version ?= glamsterdam-devnet-8
 upstream_geth_toolchain ?= auto
 
@@ -252,8 +252,8 @@ test-go-deps: \
 
 .PHONY: build-upstream-geth ## Install the per-fork upstream geth binaries used to run external L1
 build-upstream-geth:
-	GOTOOLCHAIN=$(upstream_geth_toolchain) GOBIN=$(abspath target/bin/l1-current) \
-		go install github.com/ethereum/go-ethereum/cmd/geth@$(upstream_geth_current_version)
+	GOTOOLCHAIN=$(upstream_geth_toolchain) GOBIN=$(abspath target/bin/l1-osaka) \
+		go install github.com/ethereum/go-ethereum/cmd/geth@$(upstream_geth_osaka_version)
 	GOTOOLCHAIN=$(upstream_geth_toolchain) GOBIN=$(abspath target/bin/l1-amsterdam) \
 		go install github.com/ethereum/go-ethereum/cmd/geth@$(upstream_geth_amsterdam_version)
 

@@ -6,7 +6,7 @@ on:
       l1-fork:
         required: false
         type: string
-        default: current
+        default: osaka
         description: "The external L1 fork preset. Callers matrix over this so the fork branches the job tree."
 
 jobs:
@@ -35,9 +35,9 @@ jobs:
       run-pebble-b: ${{ matrix.test-mode == 'pebble-b' }}
 
   # The spec suite runs against a dockerized nitro-devnode and never touches
-  # the external L1, so a non-current leg would be a byte-identical duplicate.
+  # the external L1, so any other leg would be a byte-identical duplicate.
   execution-spec-tests:
-    if: inputs.l1-fork == 'current'
+    if: inputs.l1-fork == 'osaka'
     uses: ./.github/workflows/_go-tests.yml
     secrets: inherit
     with:

@@ -60,7 +60,7 @@ func TestExternalL1AmsterdamTransition(t *testing.T) {
 		if got != want {
 			t.Fatalf("%s: blockAccessListHash presence = %v, want %v", phase, got, want)
 		}
-		fork := "current"
+		fork := "osaka"
 		if want {
 			fork = "amsterdam"
 		}

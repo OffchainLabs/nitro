@@ -924,7 +924,7 @@ func (b *NodeBuilder) BuildL1(t *testing.T) {
 	gethBinary, fork := resolveExternalL1Fork(t)
 	if fork == "amsterdam" && b.nodeConfig.BatchPoster.ParentChainEip7623 == "auto" {
 		// The gas-delta probe is unreliable on Amsterdam. Test configuration
-		// declares the active rule without changing the current preset.
+		// declares the active rule without changing the selected preset.
 		b.nodeConfig.BatchPoster.ParentChainEip7623 = "yes"
 	}
 	if b.parallelise {
@@ -974,16 +974,16 @@ func (b *NodeBuilder) BuildL1(t *testing.T) {
 
 // resolveExternalL1Fork returns the external geth binary and the fork preset
 // it should run. Each fork has its own pinned binary (see build-upstream-geth
-// in the Makefile): "current" runs a stable release, "amsterdam" a devnet
+// in the Makefile): "osaka" runs a stable release, "amsterdam" a devnet
 // snapshot. NITRO_TEST_L1_GETH is an optional override for either.
 func resolveExternalL1Fork(t *testing.T) (gethBinary, fork string) {
 	t.Helper()
 	switch fork = os.Getenv("NITRO_TEST_L1_FORK"); fork {
 	case "":
-		fork = "current"
-	case "current", "amsterdam":
+		fork = "osaka"
+	case "osaka", "amsterdam":
 	default:
-		t.Fatalf("unknown NITRO_TEST_L1_FORK value %q: expected current or amsterdam", fork)
+		t.Fatalf("unknown NITRO_TEST_L1_FORK value %q: expected osaka or amsterdam", fork)
 	}
 	gethBinary = os.Getenv("NITRO_TEST_L1_GETH")
 	if gethBinary == "" {

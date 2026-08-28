@@ -38,7 +38,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        l1-fork: [current, amsterdam]
+        l1-fork: [osaka, amsterdam]
     uses: ./.github/workflows/_bold-legacy.yml
     secrets: inherit
     with:
@@ -93,7 +93,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        l1-fork: [current, amsterdam]
+        l1-fork: [osaka, amsterdam]
     uses: ./.github/workflows/_standard-go-test-suite.yml
     secrets: inherit
     with:

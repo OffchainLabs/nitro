@@ -85,8 +85,8 @@ func TestParentChainEthConfigPolling(t *testing.T) {
 // detects when the parent chain transitions through a fork that changes the
 // blob schedule (e.g., Osaka -> BPO1).
 func TestParentChainEthConfigForkTransitionFlaky(t *testing.T) {
-	if _, fork := resolveExternalL1Fork(t); fork != "current" {
-		t.Skipf("tests the Osaka-to-BPO1 transition and requires NITRO_TEST_L1_FORK=current, got %q", fork)
+	if _, fork := resolveExternalL1Fork(t); fork != "osaka" {
+		t.Skipf("tests the Osaka-to-BPO1 transition and requires NITRO_TEST_L1_FORK=osaka, got %q", fork)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

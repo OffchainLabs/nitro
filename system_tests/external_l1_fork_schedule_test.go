@@ -13,16 +13,16 @@ import (
 // TestExternalL1DevGenesisForkSchedule is only a staleness alarm: it pins the
 // fork schedule of each external geth's developer genesis so we notice when a
 // pin bump changes it. The presets in CreateExternalL1 assume exactly this
-// schedule ("current" strips bogotaTime and relies on osaka being the newest
+// schedule ("osaka" strips bogotaTime and relies on osaka being the newest
 // remaining fork; "amsterdam" additionally schedules amsterdamTime). If this
 // test fails, review those presets against the new schedule, then update the
 // expected list here.
 func TestExternalL1DevGenesisForkSchedule(t *testing.T) {
 	expected := map[string][]string{
-		"current":   {"bogotaTime", "cancunTime", "osakaTime", "pragueTime", "shanghaiTime"},
+		"osaka":     {"bogotaTime", "cancunTime", "osakaTime", "pragueTime", "shanghaiTime"},
 		"amsterdam": {"bogotaTime", "cancunTime", "osakaTime", "pragueTime", "shanghaiTime"},
 	}
-	for _, fork := range []string{"current", "amsterdam"} {
+	for _, fork := range []string{"osaka", "amsterdam"} {
 		t.Run(fork, func(t *testing.T) {
 			t.Setenv("NITRO_TEST_L1_FORK", fork)
 			gethBinary, _ := resolveExternalL1Fork(t)

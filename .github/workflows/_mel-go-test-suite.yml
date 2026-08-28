@@ -6,7 +6,7 @@ on:
       l1-fork:
         required: false
         type: string
-        default: current
+        default: osaka
         description: "The external L1 fork preset. Callers matrix over this so the fork branches the job tree."
 
 # MEL test modes span the configured L1 forks and are gated out of default CI because

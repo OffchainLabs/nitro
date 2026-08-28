@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        l1-fork: [current, amsterdam]
+        l1-fork: [osaka, amsterdam]
     uses: ./.github/workflows/_nightly-go-test-suite.yml
     secrets: inherit
     with:
@@ -33,13 +33,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        l1-fork: [current, amsterdam]
+        l1-fork: [osaka, amsterdam]
     uses: ./.github/workflows/_mel-go-test-suite.yml
     secrets: inherit
     with:
       l1-fork: ${{ matrix.l1-fork }}
 
-  # The current-preset external L1 pin is meant to track what mainnet
+  # The osaka-preset external L1 pin is meant to track what mainnet
   # operators run; fail (and thereby page Slack via notify-on-failure) when
   # upstream publishes a newer stable release than the pinned one.
   geth-pin-freshness:
@@ -54,15 +54,15 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          pinned=$(sed -n 's/^upstream_geth_current_version ?= //p' Makefile)
+          pinned=$(sed -n 's/^upstream_geth_osaka_version ?= //p' Makefile)
           if [ -z "$pinned" ]; then
-            echo "::error::Could not read upstream_geth_current_version from the Makefile"
+            echo "::error::Could not read upstream_geth_osaka_version from the Makefile"
             exit 1
           fi
           latest=$(gh api repos/ethereum/go-ethereum/releases/latest --jq .tag_name)
           echo "pinned: $pinned, upstream latest: $latest"
           if [ "$pinned" != "$latest" ]; then
-            echo "::error::External L1 geth pin $pinned is behind the latest upstream release $latest; bump upstream_geth_current_version in the Makefile (the dev-genesis fork-schedule test guards the bump)"
+            echo "::error::External L1 geth pin $pinned is behind the latest upstream release $latest; bump upstream_geth_osaka_version in the Makefile (the dev-genesis fork-schedule test guards the bump)"
             exit 1
           fi
 

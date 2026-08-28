@@ -436,7 +436,7 @@ func CreateExternalL1(t *testing.T, ctx context.Context, params ExternalL1Params
 	}
 	callerOwnsForkSchedule := genesisOverrides != nil
 	// Only the Amsterdam fork changes account-creation cost. A caller-owned
-	// schedule on the current fork (e.g. the Osaka->BPO1 transition test) keeps
+	// schedule on the osaka fork (e.g. the Osaka->BPO1 transition test) keeps
 	// the 21,000 gas baseline.
 	if fork == "amsterdam" {
 		l1info.TransferGas = max(l1info.TransferGas, uint64(amsterdamNewAccountTransferGas))
@@ -571,7 +571,7 @@ func CreateExternalL1(t *testing.T, ctx context.Context, params ExternalL1Params
 	// preset path asserts its header fields from the first block.
 	headerFork := fork
 	if callerOwnsForkSchedule {
-		headerFork = "current"
+		headerFork = "osaka"
 	}
 	verifyExternalL1Header(t, startupCtx, rpcClient, headerFork)
 	markExternalL1Synced(t, startupCtx, rpcClient)
