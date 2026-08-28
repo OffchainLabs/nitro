@@ -53,6 +53,7 @@ import (
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/params/forks"
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbnode/parent"
@@ -922,7 +923,7 @@ func (b *NodeBuilder) CheckConfig(t *testing.T) {
 
 func (b *NodeBuilder) BuildL1(t *testing.T) {
 	gethBinary, fork := resolveExternalL1Fork(t)
-	if fork == "amsterdam" && b.nodeConfig.BatchPoster.ParentChainEip7623 == "auto" {
+	if fork >= forks.Amsterdam && b.nodeConfig.BatchPoster.ParentChainEip7623 == "auto" {
 		// The gas-delta probe is unreliable on Amsterdam. Test configuration
 		// declares the active rule without changing the selected preset.
 		b.nodeConfig.BatchPoster.ParentChainEip7623 = "yes"
@@ -973,17 +974,20 @@ func (b *NodeBuilder) BuildL1(t *testing.T) {
 }
 
 // resolveExternalL1Fork returns the external geth binary and the fork preset
-// it should run. Each fork has its own pinned binary (see build-upstream-geth
-// in the Makefile): "osaka" runs a stable release, "amsterdam" a devnet
-// snapshot. NITRO_TEST_L1_GETH is an optional override for either.
-func resolveExternalL1Fork(t *testing.T) (gethBinary, fork string) {
+// it should run. This is the only place the NITRO_TEST_L1_FORK string becomes
+// a typed forks.Fork; everything downstream compares the typed constants.
+// Each fork has its own pinned binary (see build-upstream-geth in the
+// Makefile): osaka runs a stable release, amsterdam a devnet snapshot.
+// NITRO_TEST_L1_GETH is an optional override for either.
+func resolveExternalL1Fork(t *testing.T) (gethBinary string, fork forks.Fork) {
 	t.Helper()
-	switch fork = os.Getenv("NITRO_TEST_L1_FORK"); fork {
-	case "":
-		fork = "osaka"
-	case "osaka", "amsterdam":
+	switch v := os.Getenv("NITRO_TEST_L1_FORK"); v {
+	case "", "osaka":
+		fork = forks.Osaka
+	case "amsterdam":
+		fork = forks.Amsterdam
 	default:
-		t.Fatalf("unknown NITRO_TEST_L1_FORK value %q: expected osaka or amsterdam", fork)
+		t.Fatalf("unknown NITRO_TEST_L1_FORK value %q: expected osaka or amsterdam", v)
 	}
 	gethBinary = os.Getenv("NITRO_TEST_L1_GETH")
 	if gethBinary == "" {
@@ -991,7 +995,7 @@ func resolveExternalL1Fork(t *testing.T) (gethBinary, fork string) {
 		if !ok {
 			t.Fatal("could not locate the repository root for the default external geth; run make build-upstream-geth and set NITRO_TEST_L1_GETH")
 		}
-		gethBinary = filepath.Join(filepath.Dir(filepath.Dir(filename)), "target", "bin", "l1-"+fork, "geth")
+		gethBinary = filepath.Join(filepath.Dir(filepath.Dir(filename)), "target", "bin", "l1-"+externalL1ForkName(fork), "geth")
 	}
 	return gethBinary, fork
 }

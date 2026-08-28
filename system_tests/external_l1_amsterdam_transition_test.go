@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/params/forks"
+
 	"github.com/offchainlabs/nitro/arbutil"
 )
 
@@ -23,7 +25,7 @@ import (
 // which has no Amsterdam rules.
 func TestExternalL1AmsterdamTransition(t *testing.T) {
 	_, fork := resolveExternalL1Fork(t)
-	if fork != "amsterdam" {
+	if fork != forks.Amsterdam {
 		t.Skip("requires NITRO_TEST_L1_FORK=amsterdam")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -60,9 +62,9 @@ func TestExternalL1AmsterdamTransition(t *testing.T) {
 		if got != want {
 			t.Fatalf("%s: blockAccessListHash presence = %v, want %v", phase, got, want)
 		}
-		fork := "osaka"
+		fork := forks.Osaka
 		if want {
-			fork = "amsterdam"
+			fork = forks.Amsterdam
 		}
 		verifyExternalL1Header(t, ctx, l1RPC, fork)
 	}

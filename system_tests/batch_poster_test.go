@@ -21,6 +21,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/log"
+	"github.com/ethereum/go-ethereum/params/forks"
 
 	"github.com/offchainlabs/nitro/arbnode"
 	dataposterconfig "github.com/offchainlabs/nitro/arbnode/dataposter/config"
@@ -655,7 +656,7 @@ func TestBatchPosterDelayBufferDontForceNonDelayedMessages(t *testing.T) {
 
 func TestParentChainNonEIP7623(t *testing.T) {
 	_, fork := resolveExternalL1Fork(t)
-	if fork == "amsterdam" {
+	if fork >= forks.Amsterdam {
 		t.Skip("the EIP-7623 auto-detection probe is not maintained for Amsterdam parent chains")
 	}
 	ctx, cancel := context.WithCancel(context.Background())

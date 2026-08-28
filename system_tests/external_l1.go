@@ -26,6 +26,7 @@ import (
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/ethclient/gethclient"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/params/forks"
 	"github.com/ethereum/go-ethereum/rpc"
 
 	"github.com/offchainlabs/nitro/daprovider"
@@ -394,7 +395,7 @@ type ExternalL1Params struct {
 	Info       *BlockchainTestInfo
 	GethBinary string
 	// Fork selects the L1 fork preset the external geth runs with.
-	Fork string
+	Fork forks.Fork
 	// WithClientWrapper wraps the returned client so tests can intercept and
 	// stall L1 RPC traffic.
 	WithClientWrapper bool
@@ -438,7 +439,7 @@ func CreateExternalL1(t *testing.T, ctx context.Context, params ExternalL1Params
 	// Only the Amsterdam fork changes account-creation cost. A caller-owned
 	// schedule on the osaka fork (e.g. the Osaka->BPO1 transition test) keeps
 	// the 21,000 gas baseline.
-	if fork == "amsterdam" {
+	if fork >= forks.Amsterdam {
 		l1info.TransferGas = max(l1info.TransferGas, uint64(amsterdamNewAccountTransferGas))
 		l1info.NewAccountTransferGas = amsterdamNewAccountTransferGas
 	}
@@ -468,7 +469,7 @@ func CreateExternalL1(t *testing.T, ctx context.Context, params ExternalL1Params
 		// exactly the selected fork, and schedule Amsterdam from genesis when
 		// that preset asks for it.
 		genesisOverrides = map[string]interface{}{"bogotaTime": nil}
-		if fork == "amsterdam" {
+		if fork == forks.Amsterdam {
 			genesisOverrides["amsterdamTime"] = 0
 		}
 	}
@@ -571,7 +572,7 @@ func CreateExternalL1(t *testing.T, ctx context.Context, params ExternalL1Params
 	// preset path asserts its header fields from the first block.
 	headerFork := fork
 	if callerOwnsForkSchedule {
-		headerFork = "osaka"
+		headerFork = forks.Osaka
 	}
 	verifyExternalL1Header(t, startupCtx, rpcClient, headerFork)
 	markExternalL1Synced(t, startupCtx, rpcClient)
@@ -659,14 +660,21 @@ func writeExternalL1Genesis(t *testing.T, gethBinary, genesisPath string, faucet
 	Require(t, os.WriteFile(genesisPath, encoded, 0o600))
 }
 
+// externalL1ForkName is the lowercase preset name used at the string
+// boundaries: the l1-<name> binary directory, the l1-fork= log label, and the
+// CI matrix values.
+func externalL1ForkName(fork forks.Fork) string {
+	return strings.ToLower(fork.String())
+}
+
 // logL1Fork records which fork rule-set this L1 runs and which geth build
 // enforces it: the same binary serves both presets, and the binary itself
 // drifts because it is installed from a moving branch.
-func logL1Fork(t *testing.T, ctx context.Context, rpcClient *rpc.Client, fork, gethBinary string) {
+func logL1Fork(t *testing.T, ctx context.Context, rpcClient *rpc.Client, fork forks.Fork, gethBinary string) {
 	t.Helper()
 	var gethVersion string
 	Require(t, rpcClient.CallContext(ctx, &gethVersion, "web3_clientVersion"))
-	t.Logf("l1-fork=%s l1-geth=%s l1-geth-version=%s", fork, gethBinary, gethVersion)
+	t.Logf("l1-fork=%s l1-geth=%s l1-geth-version=%s", externalL1ForkName(fork), gethBinary, gethVersion)
 }
 
 // markExternalL1Synced issues a forkchoice update to the current head. The
@@ -690,11 +698,11 @@ func markExternalL1Synced(t *testing.T, ctx context.Context, rpcClient *rpc.Clie
 	}
 }
 
-func verifyExternalL1Header(t *testing.T, ctx context.Context, rpcClient rpc.ClientInterface, fork string) {
+func verifyExternalL1Header(t *testing.T, ctx context.Context, rpcClient rpc.ClientInterface, fork forks.Fork) {
 	t.Helper()
 	var block map[string]json.RawMessage
 	Require(t, rpcClient.CallContext(ctx, &block, "eth_getBlockByNumber", "latest", false))
-	if fork == "amsterdam" {
+	if fork >= forks.Amsterdam {
 		for _, field := range []string{"blockAccessListHash", "slotNumber"} {
 			value, ok := block[field]
 			if !ok || len(value) == 0 || strings.TrimSpace(string(value)) == "null" {
@@ -706,13 +714,13 @@ func verifyExternalL1Header(t *testing.T, ctx context.Context, rpcClient rpc.Cli
 	Require(t, json.Unmarshal(block["hash"], &rpcHash))
 	header, err := ethclient.NewClient(rpcClient).HeaderByHash(ctx, rpcHash)
 	Require(t, err)
-	if fork == "amsterdam" && header.BlockAccessListHash == nil {
+	if fork >= forks.Amsterdam && header.BlockAccessListHash == nil {
 		t.Fatal("Typed external L1 header does not contain blockAccessListHash")
 	}
 	if header.Hash() != rpcHash {
 		t.Fatalf("Typed external L1 header hash mismatch: got %s, want %s", header.Hash(), rpcHash)
 	}
-	if fork == "amsterdam" {
+	if fork >= forks.Amsterdam {
 		t.Log("Verified Amsterdam blockAccessListHash and slotNumber fields on the external L1")
 	}
 }
