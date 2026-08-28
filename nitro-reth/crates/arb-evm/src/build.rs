@@ -2406,9 +2406,11 @@ where
                 {
                     let amount = to_i512(U256::from_be_slice(&log.data.data[..32]));
                     if *topic == native_token_minted_topic {
-                        self.balance_delta_offset -= amount;
+                        self.balance_delta_offset =
+                            self.balance_delta_offset.saturating_sub(amount);
                     } else if *topic == native_token_burned_topic {
-                        self.balance_delta_offset += amount;
+                        self.balance_delta_offset =
+                            self.balance_delta_offset.saturating_add(amount);
                     }
                 }
                 if log.address == arbsys_addr
@@ -2429,7 +2431,9 @@ where
         for addr in output.result.state.keys() {
             self.touched_accounts.insert(*addr);
         }
-        self.balance_delta_offset += to_i512(self.precompile_ctx.tx.lock().selfdestruct_burn);
+        self.balance_delta_offset = self
+            .balance_delta_offset
+            .saturating_add(to_i512(self.precompile_ctx.tx.lock().selfdestruct_burn));
 
         let gas_used = self.inner.commit_transaction(output)?;
 
@@ -3062,7 +3066,8 @@ where
     }
 
     fn finish(self) -> Result<(Self::Evm, BlockExecutionResult<R::Receipt>), BlockExecutionError> {
-        let actual = state_balance_delta(self.inner.evm.db()) + self.balance_delta_offset;
+        let actual =
+            state_balance_delta(self.inner.evm.db()).saturating_add(self.balance_delta_offset);
         self.balance_ledger
             .verify(actual, self.precompile_ctx.block.allow_debug_precompiles)
             .map_err(BlockExecutionError::other)?;
@@ -3244,7 +3249,8 @@ fn state_balance_delta<DB: Database>(state: &State<DB>) -> I512 {
         .iter()
         .flat_map(|ts| ts.transitions.values())
         .fold(I512::ZERO, |acc, t| {
-            acc + balance(&t.info) - balance(&t.previous_info)
+            acc.saturating_add(balance(&t.info))
+                .saturating_sub(balance(&t.previous_info))
         })
 }
 
