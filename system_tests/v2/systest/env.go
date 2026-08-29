@@ -158,6 +158,18 @@ func (e *Env) waitFollowersSynced() error {
 	if err != nil {
 		return err
 	}
+	// The batch poster never posts a batch whose only messages are posting
+	// reports, so a target including a trailing report is unreachable.
+	for target > 0 {
+		msg, err := e.L2.Consensus.TxStreamer.GetMessage(target - 1)
+		if err != nil {
+			return err
+		}
+		if msg.Message.Header.Kind != arbostypes.L1MessageType_BatchPostingReport {
+			break
+		}
+		target--
+	}
 	for _, f := range e.L2Followers {
 		var lastErr, sendErr error
 		var lastGot uint64
