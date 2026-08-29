@@ -36,14 +36,13 @@ pub struct ValidatorOpts {
     /// Path to the `replay.wasm` binary
     #[clap(short, long)]
     pub binary: PathBuf,
-    /// Machine directory holding `user_host.wasm`, `forward.wasm` and
-    /// `program_exec.wasm`.
+    /// Directory holding `user_host.wasm`, `forward.wasm` and
+    /// `program_exec.wasm`. Defaults to the directory containing `--binary`,
+    /// where a machine's libraries sit alongside its `replay.wasm`.
     ///
-    /// Given these, jit runs the Stylus host by executing the same modules the
-    /// prover does, so its hostio semantics follow the machine rather than the
-    /// version jit was built at. Without it jit falls back to its own native
-    /// implementation, which is only correct when binary and machine come from
-    /// the same commit.
+    /// jit runs the Stylus host by executing these modules, so its hostio
+    /// semantics follow the machine being validated rather than the version
+    /// jit itself was built at.
     #[clap(long)]
     pub machine_dir: Option<PathBuf>,
     /// Use Cranelift backend
@@ -55,6 +54,27 @@ pub struct ValidatorOpts {
     /// Require that the validation succeeds
     #[clap(long)]
     pub require_success: bool,
+}
+
+impl ValidatorOpts {
+    /// Where to load the library modules from.
+    ///
+    /// A machine directory holds `replay.wasm` beside the libraries it was
+    /// built with, so the default keeps the two in step: pointing jit at a
+    /// replay binary implicitly selects the matching Stylus host.
+    pub fn machine_dir(&self) -> eyre::Result<PathBuf> {
+        if let Some(dir) = &self.machine_dir {
+            return Ok(dir.clone());
+        }
+        match self.binary.parent() {
+            Some(dir) => Ok(dir.to_path_buf()),
+            None => eyre::bail!(
+                "--binary {:?} has no parent directory to load the \
+                                 library modules from; pass --machine-dir",
+                self.binary
+            ),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Subcommand)]

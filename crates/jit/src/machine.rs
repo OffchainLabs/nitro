@@ -30,7 +30,7 @@ use wasmer::{
 };
 use wasmer_compiler_cranelift::Cranelift;
 
-use crate::{InputMode, LocalInput, Opts, ValidatorOpts, program, stylus_backend::CothreadHandler};
+use crate::{InputMode, LocalInput, Opts, ValidatorOpts, stylus_backend::CothreadHandler};
 
 /// A pre-compiled WASM module bundled with the Engine that produced it.
 ///
@@ -72,15 +72,11 @@ pub fn instantiate(
 
     let mut imports = imports(&mut store, &func_env);
 
-    // With a machine directory, the Stylus host comes from the machine's own
-    // library modules rather than from jit. Replacing the namespace wholesale
-    // means there is no path by which jit's native implementation can service
-    // a call once the loaded one is in play.
-    if let Some(dir) = opts.validator.machine_dir.clone() {
-        let programs =
-            crate::loaded_host::programs_namespace(&mut store, &func_env, &compiled.module, &dir)?;
-        imports.register_namespace("programs", programs);
-    }
+    // The Stylus host comes from the machine's own library modules.
+    let dir = opts.validator.machine_dir()?;
+    let programs =
+        crate::loaded_host::programs_namespace(&mut store, &func_env, &compiled.module, &dir)?;
+    imports.register_namespace("programs", programs);
 
     let instance = Instance::new(&mut store, &compiled.module, &imports)?;
 
@@ -156,23 +152,6 @@ fn imports(store: &mut Store, func_env: &FunctionEnv<WasmEnv>) -> wasmer::Import
             "resolvePreImage" => func!(wavmio::resolve_keccak_preimage::<WasmEnv>),
             "resolveTypedPreimage" => func!(wavmio::resolve_typed_preimage::<WasmEnv>),
             "validateCertificate" => func!(wavmio::validate_certificate::<WasmEnv>),
-        },
-        "programs" => {
-            "program_prepare" => func!(program::program_prepare),
-            "program_requires_prepare" => func!(program::program_requires_prepare),
-            "new_program" => func!(program::new_program),
-            "pop" => func!(program::pop),
-            "set_response" => func!(program::set_response),
-            "get_request" => func!(program::get_request),
-            "get_request_data" => func!(program::get_request_data),
-            "start_program" => func!(program::start_program),
-            "send_response" => func!(program::send_response),
-            "create_stylus_config" => func!(program::create_stylus_config),
-            "create_evm_data" => func!(program::create_evm_data),
-            "create_evm_data_v2" => func!(program::create_evm_data_v2),
-            "create_evm_data_v3" => func!(program::create_evm_data_v3),
-            "activate" => func!(program::activate),
-            "activate_v2" => func!(program::activate_v2),
         },
     };
     let mut wasi_ns = wasi::exports(store, func_env);
@@ -369,7 +348,7 @@ impl TryFrom<&Opts> for WasmEnv {
     fn try_from(opts: &Opts) -> Result<Self> {
         let mut env = Self::default();
         env.process.debug = opts.validator.debug;
-        env.machine_dir = opts.validator.machine_dir.clone();
+        env.machine_dir = Some(opts.validator.machine_dir()?);
 
         match &opts.input_mode {
             InputMode::Json { inputs } => {

@@ -1,22 +1,10 @@
 // Copyright 2022-2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
-use caller_env::{ExecEnv, wasmer_traits::WasmerMem};
+use caller_env::ExecEnv;
 use rand::Rng;
 
-use crate::machine::{WasmEnv, WasmEnvMut};
-
-pub(crate) trait JitEnv<'a> {
-    fn jit_env(&mut self) -> (WasmerMem<'_>, &mut WasmEnv);
-}
-
-impl<'a> JitEnv<'a> for WasmEnvMut<'a> {
-    fn jit_env(&mut self) -> (WasmerMem<'_>, &mut WasmEnv) {
-        let memory = self.data().memory.clone().unwrap();
-        let (wenv, store) = self.data_and_store_mut();
-        (WasmerMem::new(memory, store), wenv)
-    }
-}
+use crate::machine::WasmEnv;
 
 impl ExecEnv for WasmEnv {
     fn advance_time(&mut self, ns: u64) {
