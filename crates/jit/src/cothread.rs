@@ -134,8 +134,13 @@ impl Cothread {
                     if matches!(cmd, Cmd::Shutdown) {
                         break;
                     }
-                    let reply = match idle_dispatch(&mut store, &env, cmd) {
-                        Ok(reply) => reply,
+                    let reply = match dispatch(&mut store, &env, cmd) {
+                        // Nothing is parked, so there is nothing to resume:
+                        // the two sides disagree about the machine's state.
+                        Ok(Handled::Resume(_)) => {
+                            Reply::Failed("resume with no program parked".into())
+                        }
+                        Ok(Handled::Reply(reply)) => reply,
                         Err(error) => Reply::Failed(error.to_string()),
                     };
                     if channels.send(reply).is_err() {
@@ -205,31 +210,51 @@ impl Cothread {
 
 impl Drop for Cothread {
     fn drop(&mut self) {
-        let _ = self.commands.send(Cmd::Shutdown);
-        if let Some(thread) = self.thread.take() {
+        // Non-blocking on purpose. If a program is parked — which is where an
+        // error mid-execution leaves things — the cothread is not waiting at
+        // its top-level loop and will never take a Shutdown, so a blocking
+        // send followed by a join would hang the process instead of reporting
+        // the error that got us here. Detaching is safe: the thread owns its
+        // store, and dropping the command sender wakes it with a disconnect.
+        if self.commands.try_send(Cmd::Shutdown).is_ok()
+            && let Some(thread) = self.thread.take()
+        {
             let _ = thread.join();
         }
     }
 }
 
-/// Handles one command with nothing parked.
-fn idle_dispatch(store: &mut Store, env: &FunctionEnv<WavmEnv>, cmd: Cmd) -> Result<Reply> {
+/// What handling a command produced.
+enum Handled {
+    Reply(Reply),
+    /// Told to resume; only the parked dispatcher can act on this.
+    Resume(u32),
+}
+
+/// Handles one command.
+/// Both loops share this so that a nested program — a Stylus contract
+/// calling another — is entered the same way whether or not something is
+/// already parked.
+fn dispatch(store: &mut impl AsStoreMut, env: &FunctionEnv<WavmEnv>, cmd: Cmd) -> Result<Handled> {
     match cmd {
         Cmd::Call {
             export,
             args,
             caller,
-        } => Ok(call_export(
+        } => Ok(Handled::Reply(call_export(
             store,
             env,
             &export,
             &args,
             Caller::Parked(caller),
-        )),
-        Cmd::CallMain { module, args_len } => call_main(store, env, module, args_len),
-        // Nothing is parked, so there is nothing to resume. This means the main
-        // thread and the cothread disagree about the state of the machine.
-        Cmd::Continue(id) => bail!("resume of request {id} with no program parked"),
+        ))),
+        // A program entered while another is parked nests on this stack, which
+        // is how the proof machine's FIFO cothreads behave: the inner program
+        // runs to its own park or completion before the outer one resumes.
+        Cmd::CallMain { module, args_len } => {
+            Ok(Handled::Reply(call_main(store, env, module, args_len)?))
+        }
+        Cmd::Continue(id) => Ok(Handled::Resume(id)),
         Cmd::Shutdown => bail!("shutdown is handled by the caller"),
     }
 }
@@ -237,7 +262,7 @@ fn idle_dispatch(store: &mut Store, env: &FunctionEnv<WavmEnv>, cmd: Cmd) -> Res
 /// Runs a `user_host` export with `caller` in effect, restoring the previous
 /// caller afterwards so nested entries unwind correctly.
 fn call_export(
-    store: &mut Store,
+    store: &mut impl AsStoreMut,
     env: &FunctionEnv<WavmEnv>,
     export: &str,
     args: &[Value],
@@ -248,7 +273,7 @@ fn call_export(
         Err(error) => return Reply::Failed(error.to_string()),
     };
     let previous = env.as_mut(store).set_caller(Some(caller));
-    let result = func.call(store, args);
+    let result = func.call(&mut store.as_store_mut(), args);
     env.as_mut(store).set_caller(previous);
 
     match result {
@@ -260,7 +285,7 @@ fn call_export(
 /// Enters a program's entry point. Returns once it parks or finishes; the
 /// parking itself happens inside `program_request`, further down this stack.
 fn call_main(
-    store: &mut Store,
+    store: &mut impl AsStoreMut,
     env: &FunctionEnv<WavmEnv>,
     module: u32,
     args_len: u32,
@@ -296,38 +321,13 @@ pub fn park(env: &mut wasmer::FunctionEnvMut<WavmEnv>, id: u32) -> Result<u32> {
     let channels = env.data().channels()?;
     channels.send(Reply::Req(id))?;
 
+    let handle = env.as_ref();
     loop {
         let cmd = channels.recv()?;
-        match cmd {
-            Cmd::Continue(resume) => return Ok(resume),
-            Cmd::Call {
-                export,
-                args,
-                caller,
-            } => {
-                let func = match env.data().user_host_export(&export) {
-                    Ok(func) => func.clone(),
-                    Err(error) => {
-                        channels.send(Reply::Failed(error.to_string()))?;
-                        continue;
-                    }
-                };
-                let previous = env.data_mut().set_caller(Some(Caller::Parked(caller)));
-                let result = func.call(&mut env.as_store_mut(), &args);
-                env.data_mut().set_caller(previous);
-
-                channels.send(match result {
-                    Ok(values) => Reply::Returned(values.into()),
-                    Err(error) => Reply::Failed(error.to_string()),
-                })?;
-            }
-            // Entering a second program is `new_program` followed by
-            // `start_program`, both of which arrive as `Call`; a bare CallMain
-            // here would mean the main thread lost track of the nesting.
-            Cmd::CallMain { .. } => {
-                channels.send(Reply::Failed("CallMain while parked".into()))?;
-            }
-            Cmd::Shutdown => bail!("shutdown while a program was parked"),
+        match dispatch(env, &handle, cmd) {
+            Ok(Handled::Resume(id)) => return Ok(id),
+            Ok(Handled::Reply(reply)) => channels.send(reply)?,
+            Err(error) => channels.send(Reply::Failed(error.to_string()))?,
         }
     }
 }

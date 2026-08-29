@@ -393,6 +393,7 @@ fn link_module(mut env: FunctionEnvMut<WavmEnv>, hash_ptr: u32) -> Result<u32, R
         }
         let hash = Bytes32(hash);
 
+        let env_handle = env.as_ref();
         let (data, mut store) = env.data_and_store_mut();
         let Some(engine) = data.stylus_engine.clone() else {
             bail!("wavm_link_module before the Stylus engine was registered");
@@ -409,8 +410,15 @@ fn link_module(mut env: FunctionEnvMut<WavmEnv>, hash_ptr: u32) -> Result<u32, R
         // The program's `vm_hooks` are satisfied by `forward.wasm`, which is
         // what routes them into the loaded `user_host.wasm`.
         let mut imports = wasmer::Imports::new();
+        imports.register_namespace(
+            "console",
+            console_exports(&mut store.as_store_mut(), &env_handle),
+        );
         for import in module.imports() {
             let (ns, name) = (import.module(), import.name());
+            if imports.get_export(ns, name).is_some() {
+                continue; // already provided, e.g. the debug `console` namespace
+            }
             let Some(external) = data.vm_hooks.get(&format!("{ns}__{name}")).cloned() else {
                 bail!("user program imports unsatisfied symbol {ns}.{name}");
             };
@@ -558,6 +566,60 @@ pub fn hostio_exports(store: &mut StoreMut, env: &FunctionEnv<WavmEnv>) -> Expor
         set_global(&mut env, index, STYLUS_INK_LEFT, ink).map_err(err)?;
         set_global(&mut env, index, STYLUS_INK_STATUS, status).map_err(err)
     });
+    ns
+}
+
+/// The `console` namespace a debug-built Stylus program imports.
+///
+/// The proof machine treats these as debug hostios outside consensus: the
+/// logging ones have empty bodies and the tee ones return their argument
+/// (`prover::host::Hostio::body`). jit additionally prints, which is the whole
+/// point of them for a Stylus developer and changes no state.
+fn console_exports(store: &mut StoreMut, env: &FunctionEnv<WavmEnv>) -> Exports {
+    let mut ns = Exports::new();
+    macro_rules! log {
+        ($name:expr, $ty:ty) => {
+            ns.insert(
+                $name,
+                Function::new_typed(store, |value: $ty| println!("Stylus says: {value}")),
+            );
+        };
+    }
+    macro_rules! tee {
+        ($name:expr, $ty:ty) => {
+            ns.insert(
+                $name,
+                Function::new_typed(store, |value: $ty| -> $ty {
+                    println!("Stylus says: {value}");
+                    value
+                }),
+            );
+        };
+    }
+    log!("log_i32", u32);
+    log!("log_i64", u64);
+    log!("log_f32", f32);
+    log!("log_f64", f64);
+    tee!("tee_i32", u32);
+    tee!("tee_i64", u64);
+    tee!("tee_f32", f32);
+    tee!("tee_f64", f64);
+
+    // The text lives in the calling program's memory, which is exactly what
+    // the caller-relative accessors already address.
+    ns.insert(
+        "log_txt",
+        Function::new_typed_with_env(
+            store,
+            env,
+            |mut env: FunctionEnvMut<WavmEnv>, ptr: u32, len: u32| -> Result<(), RuntimeError> {
+                let mut text = vec![0u8; len as usize];
+                read(&mut env, ptr, &mut text)?;
+                println!("Stylus says: {}", String::from_utf8_lossy(&text));
+                Ok(())
+            },
+        ),
+    );
     ns
 }
 

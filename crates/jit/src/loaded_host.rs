@@ -1,0 +1,204 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+
+//! Wiring `replay.wasm`'s `programs` namespace to the loaded library modules.
+//!
+//! With `--machine-dir`, jit stops implementing the Stylus host and starts
+//! running the machine's own `user_host.wasm`, `program_exec.wasm` and
+//! `forward.wasm`. This module builds the namespace that makes that swap:
+//!
+//! - `start_program` and `send_response` bind straight to `program_exec.wasm`, instantiated in this
+//!   store, because they must return to Go while the program stays parked on the other stack;
+//! - everything else becomes a trampoline onto the cothread.
+//!
+//! The trampolines are generated from `replay.wasm`'s own import signatures
+//! rather than a hardcoded list, so a machine that adds or drops a `programs`
+//! entry point needs no change here — which is the same version-independence
+//! that motivates loading the modules at all.
+
+use std::{collections::HashMap, path::Path, sync::Arc};
+
+use eyre::{Result, bail};
+use wasmer::{
+    Exports, Function, FunctionEnv, FunctionEnvMut, Imports, Module, RuntimeError, Store, Value,
+};
+
+use crate::{
+    cothread::{Cothread, Outcome},
+    link::{Linker, load_libraries},
+    machine::WasmEnv,
+    wavm_env::RawWindow,
+};
+
+/// Builds the `programs` namespace backed by the loaded modules.
+///
+/// `replay` is the module about to be instantiated; its imports drive what
+/// gets generated.
+pub fn programs_namespace(
+    store: &mut Store,
+    env: &FunctionEnv<WasmEnv>,
+    replay: &Module,
+    dir: &Path,
+) -> Result<Exports> {
+    let program_exec = instantiate_program_exec(store, env, dir)?;
+
+    let mut ns = Exports::new();
+    for import in replay.imports() {
+        if import.module() != "programs" {
+            continue;
+        }
+        let name = import.name().to_owned();
+
+        // program_exec owns the Go-facing call protocol: which of a request id
+        // and a terminal status came back, and what to do about it. Binding
+        // its exports directly is what keeps that decision out of jit.
+        if let Ok(func) = program_exec
+            .exports
+            .get_function(&format!("programs__{name}"))
+        {
+            ns.insert(name, func.clone());
+            continue;
+        }
+
+        let Some(ty) = import.ty().func() else {
+            bail!("programs.{name} is not a function import");
+        };
+        let export = format!("programs__{name}");
+        ns.insert(
+            name,
+            Function::new_with_env(store, env, ty.clone(), move |mut env, args| {
+                rpc(&mut env, &export, args.to_vec())
+            }),
+        );
+    }
+    Ok(ns)
+}
+
+/// Instantiates `program_exec.wasm` in this store.
+///
+/// It belongs here rather than with the cothread because its frames must sit
+/// on the main stack: `programs__send_response` calls `program_continue` and
+/// then inspects what came back, so it has to be a fresh call on this side
+/// while the program it resumes stays parked on the other.
+fn instantiate_program_exec(
+    store: &mut Store,
+    env: &FunctionEnv<WasmEnv>,
+    dir: &Path,
+) -> Result<wasmer::Instance> {
+    let mut host = Imports::new();
+
+    // program_exec's two user_host imports are ordinary crossings...
+    for name in ["args_len", "set_done"] {
+        let module = Module::new(store, std::fs::read(dir.join("program_exec.wasm"))?)?;
+        let Some(ty) = module
+            .imports()
+            .find(|i| i.module() == "program_internal" && i.name() == name)
+            .and_then(|i| i.ty().func().cloned())
+        else {
+            bail!("program_exec.wasm does not import program_internal.{name}");
+        };
+        let export = format!("program_internal__{name}");
+        host.define(
+            "program_internal",
+            name,
+            Function::new_with_env(store, env, ty, move |mut env, args| {
+                rpc(&mut env, &export, args.to_vec())
+            }),
+        );
+    }
+
+    // ...and its two thread-switching imports drive the cothread. Both hand
+    // back a bare u32; program_exec's own check_program_done decides whether
+    // it is a request id or a terminal status.
+    host.define(
+        "hostio",
+        "program_call_main",
+        Function::new_typed_with_env(
+            store,
+            env,
+            |mut env: FunctionEnvMut<WasmEnv>, module: u32, args_len: u32| {
+                switch(&mut env, |cothread| cothread.call_main(module, args_len))
+            },
+        ),
+    );
+    host.define(
+        "hostio",
+        "program_continue",
+        Function::new_typed_with_env(store, env, |mut env: FunctionEnvMut<WasmEnv>, id: u32| {
+            switch(&mut env, |cothread| cothread.resume(id))
+        }),
+    );
+
+    let module = Module::new(store, std::fs::read(dir.join("program_exec.wasm"))?)?;
+    Linker::new().instantiate(store, &module, &host)
+}
+
+fn switch(
+    env: &mut FunctionEnvMut<WasmEnv>,
+    act: impl FnOnce(&Cothread) -> Result<Outcome>,
+) -> Result<u32, RuntimeError> {
+    let cothread = cothread(env).map_err(runtime_error)?;
+    match act(&cothread).map_err(runtime_error)? {
+        Outcome::Req(id) => Ok(id),
+        Outcome::Done(status) => Ok(status),
+    }
+}
+
+/// Runs a `user_host` export on the cothread, giving it a window onto this
+/// thread's memory for the duration.
+fn rpc(
+    env: &mut FunctionEnvMut<WasmEnv>,
+    export: &str,
+    args: Vec<Value>,
+) -> Result<Vec<Value>, RuntimeError> {
+    let cothread = cothread(env).map_err(runtime_error)?;
+
+    let window = {
+        let (data, store) = env.data_and_store_mut();
+        let Some(memory) = data.memory.clone() else {
+            return Err(RuntimeError::new("replay's memory is not registered yet"));
+        };
+        // SAFETY: this thread blocks inside `call` below for the whole
+        // crossing, so the window cannot be invalidated while in use.
+        unsafe { RawWindow::capture(&memory, &store) }
+    };
+
+    // SAFETY: as above. The borrows are released before the call so nothing
+    // aliases the memory the cothread is about to touch.
+    unsafe { cothread.call(export, args, window) }.map_err(runtime_error)
+}
+
+/// The cothread, started on first use.
+///
+/// Deliberately lazy. `WasmEnv::acquire_input` forks on the first wavmio call
+/// and documents that the process is single-threaded there; a cothread spawned
+/// before that would not survive into the child, which would then hang the
+/// first time a program needed it. Every `programs__*` call happens after the
+/// input is loaded, so first use is always on the right side of the fork.
+fn cothread(env: &mut FunctionEnvMut<WasmEnv>) -> Result<Arc<Cothread>> {
+    if let Some(cothread) = &env.data().cothread {
+        return Ok(cothread.clone());
+    }
+
+    let (dir, asms, go_state, engine) = {
+        let data = env.data();
+        let Some(dir) = data.machine_dir.clone() else {
+            bail!("the loaded Stylus host was requested without a machine directory");
+        };
+        let asms: HashMap<_, _> = data
+            .module_asms
+            .iter()
+            .map(|(hash, asm)| (*hash, asm.to_vec()))
+            .collect();
+        (dir, asms, data.go_state.clone(), data.stylus_engine()?)
+    };
+
+    let (store, wavm_env, _) = load_libraries(&dir, engine, asms, Store::default(), go_state)?;
+    let cothread = Arc::new(Cothread::spawn(store, wavm_env)?);
+    env.data_mut().cothread = Some(cothread.clone());
+    Ok(cothread)
+}
+
+fn runtime_error(error: eyre::Report) -> RuntimeError {
+    RuntimeError::new(error.to_string())
+}

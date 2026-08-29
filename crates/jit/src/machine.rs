@@ -6,6 +6,7 @@ use std::{
     fs::File,
     io::{self, BufReader, BufWriter, ErrorKind, Read},
     net::TcpStream,
+    path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
     time::Instant,
 };
@@ -20,6 +21,7 @@ use caller_env::{
     wavmio::{HasInput, host as wavmio},
 };
 use eyre::{ErrReport, Report, Result, bail};
+use prover::programs::config::CompileConfig;
 use thiserror::Error;
 use validation::{ValidationInput, local_target, transfer::receive_validation_input};
 use wasmer::{
@@ -68,7 +70,18 @@ pub fn instantiate(
     let env = WasmEnv::try_from(opts)?;
     let func_env = FunctionEnv::new(&mut store, env);
 
-    let imports = imports(&mut store, &func_env);
+    let mut imports = imports(&mut store, &func_env);
+
+    // With a machine directory, the Stylus host comes from the machine's own
+    // library modules rather than from jit. Replacing the namespace wholesale
+    // means there is no path by which jit's native implementation can service
+    // a call once the loaded one is in play.
+    if let Some(dir) = opts.validator.machine_dir.clone() {
+        let programs =
+            crate::loaded_host::programs_namespace(&mut store, &func_env, &compiled.module, &dir)?;
+        imports.register_namespace("programs", programs);
+    }
+
     let instance = Instance::new(&mut store, &compiled.module, &imports)?;
 
     let memory = instance.exports.get_memory("memory")?.clone();
@@ -235,11 +248,27 @@ pub struct WasmEnv {
     pub module_asms: HashMap<Bytes32, ModuleAsm>,
     /// The purpose and connections of this process
     pub process: ProcessEnv,
+    /// Machine directory to load `user_host.wasm` and friends from. When set,
+    /// the Stylus host comes from these modules instead of from jit.
+    pub machine_dir: Option<PathBuf>,
+    /// The second stack the library modules park on, started on first use.
+    pub cothread: Option<Arc<crate::cothread::Cothread>>,
     // threads
     pub threads: Vec<CothreadHandler>,
 }
 
 impl WasmEnv {
+    /// Engine used to deserialize activated Stylus programs.
+    ///
+    /// The Stylus middleware runs at compile time and `deserialize_unchecked`
+    /// skips the artifact's header check, so what matters here is the target
+    /// and compiler backend, not the Stylus version an artifact was compiled
+    /// at — which jit no longer sees, since `create_stylus_config` is now
+    /// handled inside the loaded `user_host.wasm`.
+    pub(crate) fn stylus_engine(&self) -> Result<wasmer::Engine> {
+        Ok(CompileConfig::default().engine(stylus::target_cache::target_native()))
+    }
+
     /// The clock and PRNG shared with the store holding `user_host.wasm`.
     pub(crate) fn go_state(&self) -> MutexGuard<'_, GoRuntimeState> {
         self.go_state.lock().expect("go runtime state poisoned")
@@ -340,6 +369,7 @@ impl TryFrom<&Opts> for WasmEnv {
     fn try_from(opts: &Opts) -> Result<Self> {
         let mut env = Self::default();
         env.process.debug = opts.validator.debug;
+        env.machine_dir = opts.validator.machine_dir.clone();
 
         match &opts.input_mode {
             InputMode::Json { inputs } => {
