@@ -10,6 +10,7 @@ use wasmer::{FrameInfo, FunctionEnv, Instance, Pages, Store};
 use crate::machine::Escape;
 
 mod caller_env;
+pub mod cothread;
 pub mod link;
 pub mod machine;
 pub mod program;

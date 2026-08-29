@@ -15,7 +15,7 @@
 //! memory a word at a time, which makes these four the hottest functions on the
 //! path.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use arbutil::{Bytes32, evm::user::UserOutcomeKind};
 use eyre::{Result, bail};
@@ -29,6 +29,8 @@ use wasmer::{
     Module, RuntimeError, StoreMut, Value,
 };
 
+use crate::cothread::Channels;
+
 /// A Stylus program linked into this store by `wavm_link_module`.
 ///
 /// The instance is compiled by the Stylus engine, so it carries the ink and
@@ -36,6 +38,72 @@ use wasmer::{
 pub struct LinkedProgram {
     pub instance: Instance,
     pub memory: Memory,
+}
+
+/// A window onto a memory owned by another thread.
+///
+/// `replay.wasm` lives in the main thread's store, but `user_host` runs on the
+/// cothread and must read its calldata and write its results. The two threads
+/// strictly alternate — the main thread is blocked in `recv` for the whole time
+/// the cothread holds this — so the pointer cannot be invalidated by a
+/// concurrent `memory.grow` while it is in use.
+///
+/// # Safety
+///
+/// A `RawWindow` is only valid while the thread that produced it is parked
+/// waiting for the cothread's reply. It is captured afresh on every crossing
+/// rather than cached, so a memory that grew between crossings is picked up.
+#[derive(Clone, Copy)]
+pub struct RawWindow {
+    ptr: *mut u8,
+    len: usize,
+}
+
+// SAFETY: see the type's documentation — the owning thread is quiesced for the
+// entire lifetime of the window.
+unsafe impl Send for RawWindow {}
+
+impl RawWindow {
+    /// Captures the current base and length of `memory`.
+    ///
+    /// # Safety
+    ///
+    /// The caller must park the thread owning `memory` before handing the
+    /// window over, and must not resume it until the window is out of use.
+    pub unsafe fn capture(memory: &Memory, store: &impl wasmer::AsStoreRef) -> Self {
+        let view = memory.view(store);
+        Self {
+            ptr: view.data_ptr(),
+            len: view.data_size() as usize,
+        }
+    }
+
+    fn bounds(&self, ptr: u32, len: usize) -> Result<usize> {
+        let start = ptr as usize;
+        match start.checked_add(len) {
+            Some(end) if end <= self.len => Ok(start),
+            _ => bail!(
+                "out of bounds access at {ptr} for {len} bytes in a {} byte memory",
+                self.len
+            ),
+        }
+    }
+
+    fn read(&self, ptr: u32, buf: &mut [u8]) -> Result<()> {
+        let start = self.bounds(ptr, buf.len())?;
+        // SAFETY: bounds-checked above, and the owning thread is parked.
+        unsafe { buf.copy_from_slice(std::slice::from_raw_parts(self.ptr.add(start), buf.len())) };
+        Ok(())
+    }
+
+    fn write(&self, ptr: u32, buf: &[u8]) -> Result<()> {
+        let start = self.bounds(ptr, buf.len())?;
+        // SAFETY: bounds-checked above, and the owning thread is parked.
+        unsafe {
+            std::slice::from_raw_parts_mut(self.ptr.add(start), buf.len()).copy_from_slice(buf)
+        };
+        Ok(())
+    }
 }
 
 /// Who `user_host` is currently acting on behalf of.
@@ -48,9 +116,10 @@ pub struct LinkedProgram {
 pub enum Caller {
     /// A linked Stylus program, calling a `vm_hooks` function via `forward`.
     Program(usize),
-    /// The module driving the `programs__*` entry points — `replay.wasm` in
-    /// production, whose memory belongs to the other thread.
+    /// A module in this store driving the `programs__*` entry points.
     Host(Memory),
+    /// The same, but owned by the parked main thread — `replay.wasm`.
+    Parked(RawWindow),
 }
 
 /// Host state for the store that owns `user_host.wasm`.
@@ -75,6 +144,12 @@ pub struct WavmEnv {
     /// program's `vm_hooks` imports bind to these, which is what routes its
     /// hostio calls into the loaded `user_host.wasm`.
     vm_hooks: HashMap<String, Extern>,
+    /// `user_host.wasm`'s exported functions, so the dispatcher can run one by
+    /// name on behalf of the other thread.
+    user_host_exports: HashMap<String, Function>,
+    /// Rendezvous with the main thread. Absent until the cothread is spawned,
+    /// which is what makes a program that tries to park say so plainly.
+    channels: Option<Arc<Channels>>,
 }
 
 impl WavmEnv {
@@ -93,6 +168,42 @@ impl WavmEnv {
     pub fn set_programs_source(&mut self, engine: Engine, asms: HashMap<Bytes32, Vec<u8>>) {
         self.stylus_engine = Some(engine);
         self.module_asms = asms;
+    }
+
+    /// Records `user_host.wasm`'s exports so the dispatcher can run one by name
+    /// on behalf of the parked thread.
+    pub fn set_user_host_exports(&mut self, instance: &Instance) {
+        self.user_host_exports = instance
+            .exports
+            .iter()
+            .filter_map(|(name, external)| match external {
+                Extern::Function(func) => Some((name.clone(), func.clone())),
+                _ => None,
+            })
+            .collect();
+    }
+
+    pub fn user_host_export(&self, name: &str) -> Result<&Function> {
+        match self.user_host_exports.get(name) {
+            Some(func) => Ok(func),
+            None => bail!("user_host has no export {name}"),
+        }
+    }
+
+    pub fn set_channels(&mut self, channels: Arc<Channels>) {
+        self.channels = Some(channels);
+    }
+
+    pub fn channels(&self) -> Result<Arc<Channels>> {
+        match &self.channels {
+            Some(channels) => Ok(channels.clone()),
+            // Reached when a program calls back into the host but jit was not
+            // set up with a second stack to park it on.
+            None => bail!(
+                "this program calls back into the host mid-execution, \
+                           which needs the cothread"
+            ),
+        }
     }
 
     /// Registers `forward.wasm`'s exports as the `vm_hooks` a linked program
@@ -117,11 +228,21 @@ impl WavmEnv {
         }
     }
 
-    /// The memory `wavm_caller_*` addresses right now.
-    fn caller_memory(&self) -> Result<Memory> {
+    /// The memory `wavm_caller_*` addresses right now, if it lives in this
+    /// store. `None` means the caller is the parked thread's, reached through
+    /// a [`RawWindow`] instead.
+    fn caller_memory(&self) -> Result<Option<Memory>> {
         match self.caller()? {
-            Caller::Host(memory) => Ok(memory.clone()),
-            Caller::Program(index) => Ok(self.program(*index)?.memory.clone()),
+            Caller::Host(memory) => Ok(Some(memory.clone())),
+            Caller::Program(index) => Ok(Some(self.program(*index)?.memory.clone())),
+            Caller::Parked(_) => Ok(None),
+        }
+    }
+
+    fn parked_window(&self) -> Option<RawWindow> {
+        match self.caller.as_ref()? {
+            Caller::Parked(window) => Some(*window),
+            _ => None,
         }
     }
 
@@ -143,7 +264,10 @@ impl WavmEnv {
 /// Reads `len` bytes at `ptr` from the caller's memory, bounds-checked.
 fn read(env: &mut FunctionEnvMut<WavmEnv>, ptr: u32, buf: &mut [u8]) -> Result<(), RuntimeError> {
     let (data, store) = env.data_and_store_mut();
-    let memory = data.caller_memory().map_err(err)?;
+    if let Some(window) = data.parked_window() {
+        return window.read(ptr, buf).map_err(err);
+    }
+    let memory = data.caller_memory().map_err(err)?.expect("checked above");
     memory
         .view(&store)
         .read(ptr.into(), buf)
@@ -153,7 +277,10 @@ fn read(env: &mut FunctionEnvMut<WavmEnv>, ptr: u32, buf: &mut [u8]) -> Result<(
 /// Writes `buf` at `ptr` into the caller's memory, bounds-checked.
 fn write(env: &mut FunctionEnvMut<WavmEnv>, ptr: u32, buf: &[u8]) -> Result<(), RuntimeError> {
     let (data, store) = env.data_and_store_mut();
-    let memory = data.caller_memory().map_err(err)?;
+    if let Some(window) = data.parked_window() {
+        return window.write(ptr, buf).map_err(err);
+    }
+    let memory = data.caller_memory().map_err(err)?.expect("checked above");
     memory
         .view(&store)
         .write(ptr.into(), buf)
@@ -220,7 +347,11 @@ fn set_global(
 fn caller_index(env: &FunctionEnvMut<WavmEnv>) -> Result<usize> {
     match env.data().caller()? {
         Caller::Program(index) => Ok(*index),
-        Caller::Host(_) => bail!("caller-relative metering hostio invoked outside a program"),
+        // Only a Stylus program carries the middleware's globals; the module
+        // driving the `programs__*` entry points is not metered.
+        Caller::Host(_) | Caller::Parked(_) => {
+            bail!("caller-relative metering hostio invoked outside a program")
+        }
     }
 }
 
@@ -326,21 +457,24 @@ pub fn hostio_exports(store: &mut StoreMut, env: &FunctionEnv<WavmEnv>) -> Expor
     func!("wavm_unlink_module", unlink_module);
     func!("program_call_main", program_call_main);
 
-    // Parking needs a second stack to park on. Until the cothread exists, a
-    // program that tries to call back into Go mid-execution fails loudly
-    // rather than deadlocking or silently returning a wrong answer.
-    func!("program_request", |_: FunctionEnvMut<WavmEnv>,
-                              _: u32|
+    // Parks the running program and hands control back to the main thread.
+    // Without a cothread there is no second stack to park on, and
+    // `WavmEnv::channels` says so rather than deadlocking.
+    func!("program_request", |mut env: FunctionEnvMut<WavmEnv>,
+                              id: u32|
      -> Result<u32, RuntimeError> {
-        Err(RuntimeError::new(
-            "program_request: this program calls back into the host mid-execution, \
-                 which needs the cothread",
-        ))
+        crate::cothread::park(&mut env, id).map_err(err)
     });
+
+    // `program_continue` is imported by `program_exec.wasm`, which runs on the
+    // main thread and resumes the cothread through its handle. Reaching this
+    // copy means program_exec was instantiated on the wrong side.
     func!("program_continue", |_: FunctionEnvMut<WavmEnv>,
                                _: u32|
      -> Result<u32, RuntimeError> {
-        Err(RuntimeError::new("program_continue: nothing is parked"))
+        Err(RuntimeError::new(
+            "program_continue reached the cothread: program_exec belongs on the main thread",
+        ))
     });
 
     // Explicit-index forms, used from the `programs__*` direction.

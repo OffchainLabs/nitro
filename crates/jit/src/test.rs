@@ -711,7 +711,9 @@ struct Loaded {
     store: Store,
     env: wasmer::FunctionEnv<crate::wavm_env::WavmEnv>,
     user_host: Instance,
-    program_exec: Instance,
+    /// Present only when the caller asked for it in this store; with a
+    /// cothread it belongs on the main thread instead.
+    program_exec: Option<Instance>,
     /// Stands in for the caller `programs__*` entry points read from.
     caller: wasmer::Memory,
 }
@@ -725,7 +727,11 @@ impl Loaded {
 
     /// Calls an export of the loaded `program_exec.wasm`.
     fn program_exec(&mut self, name: &str, args: &[Value]) -> Result<Vec<Value>> {
-        let func = self.program_exec.exports.get_function(name)?.clone();
+        let program_exec = self
+            .program_exec
+            .as_ref()
+            .ok_or_else(|| eyre::eyre!("program_exec was not loaded into this store"))?;
+        let func = program_exec.exports.get_function(name)?.clone();
         Ok(func.call(&mut self.store, args)?.into())
     }
 }
@@ -737,6 +743,7 @@ impl Loaded {
 fn load_machine(
     asms: std::collections::HashMap<arbutil::Bytes32, Vec<u8>>,
     stylus_version: u16,
+    program_exec_here: bool,
 ) -> Result<Option<Loaded>> {
     use prover::programs::config::CompileConfig;
     use wasmer::{
@@ -835,14 +842,21 @@ fn load_machine(
         .map_err(|_| eyre::eyre!("set_trap bound twice"))?;
 
     // program_exec's program_internal.* imports resolve against user_host; its
-    // hostio.* ones against the host namespace.
-    let program_exec_module = Module::new(&store, std::fs::read(dir.join("program_exec.wasm"))?)?;
-    let program_exec = linker.instantiate(&mut store, &program_exec_module, &host)?;
+    // hostio.* ones against the host namespace. With a cothread it lives on
+    // the main thread instead, so this is optional.
+    let program_exec = match program_exec_here {
+        true => {
+            let module = Module::new(&store, std::fs::read(dir.join("program_exec.wasm"))?)?;
+            Some(linker.instantiate(&mut store, &module, &host)?)
+        }
+        false => None,
+    };
 
     {
         let data = env.as_mut(&mut store);
         data.set_user_host_memory(user_host.exports.get_memory("memory")?.clone());
         data.set_vm_hooks(&forward);
+        data.set_user_host_exports(&user_host);
     }
 
     Ok(Some(Loaded {
@@ -904,7 +918,7 @@ fn activate_through_loaded_user_host() -> Result<()> {
         return Ok(());
     }
     let wasm = std::fs::read(&program)?;
-    let Some(mut m) = load_machine(Default::default(), STYLUS_VERSION)? else {
+    let Some(mut m) = load_machine(Default::default(), STYLUS_VERSION, true)? else {
         return Ok(());
     };
 
@@ -1104,6 +1118,7 @@ fn new_program_links_and_meters() -> Result<()> {
     let Some(mut m) = load_machine(
         std::collections::HashMap::from([(module_hash, asm)]),
         STYLUS_VERSION,
+        true,
     )?
     else {
         return Ok(());
@@ -1164,6 +1179,7 @@ fn keccak_runs_end_to_end_through_loaded_modules() -> Result<()> {
     let Some(mut m) = load_machine(
         std::collections::HashMap::from([(module_hash, asm)]),
         STYLUS_VERSION,
+        true,
     )?
     else {
         return Ok(());
@@ -1239,5 +1255,364 @@ fn keccak_runs_end_to_end_through_loaded_modules() -> Result<()> {
     );
 
     m.user_host("programs__pop", &[])?;
+    Ok(())
+}
+
+/// A Stylus storage read, serviced across the cothread boundary.
+///
+/// This is the shape jit will run in production, minus `replay.wasm`: store C
+/// holds `user_host.wasm`, `forward.wasm` and the program and lives on the
+/// cothread; store M holds `program_exec.wasm` and a memory standing in for
+/// replay's, and stays on this thread.
+///
+/// The program reads a storage slot, which user_host turns into a `GetBytes32`
+/// request and parks on. Control returns here through `program_call_main`, the
+/// request is read and answered while the program's frames stay live on the
+/// other stack, and `send_response` resumes it. That is exactly the
+/// `SwitchThread` dance the proof machine does with cothreads, and none of the
+/// protocol around it — deciding the program finished, turning a status into a
+/// request, pricing the ink — is jit's: it all comes from the loaded modules.
+#[test]
+fn storage_read_parks_and_resumes_through_the_cothread() -> Result<()> {
+    use std::sync::Arc;
+
+    use arbutil::evm::api::EVM_API_METHOD_REQ_OFFSET;
+    use wasmer::{
+        Function, FunctionEnv, FunctionEnvMut, Imports, Memory, MemoryType, RuntimeError,
+    };
+
+    use crate::{
+        cothread::{Cothread, Outcome},
+        link::Linker,
+        wavm_env::RawWindow,
+    };
+
+    let program = stylus_test_program("storage");
+    if !program.exists() {
+        eprintln!("skipping: run `make test-go-deps` first");
+        return Ok(());
+    }
+    let (module_hash, asm) = activate_and_compile(&std::fs::read(&program)?, STYLUS_VERSION)?;
+    let Some(loaded) = load_machine(
+        std::collections::HashMap::from([(module_hash, asm)]),
+        STYLUS_VERSION,
+        false,
+    )?
+    else {
+        return Ok(());
+    };
+
+    // Hand store C to the cothread. Everything below runs on this thread and
+    // reaches user_host only through the rendezvous.
+    let cothread = Arc::new(Cothread::spawn(loaded.store, loaded.env)?);
+
+    // --- store M: program_exec plus replay.wasm's stand-in memory ----------
+    struct MainEnv {
+        cothread: Arc<Cothread>,
+        memory: Option<Memory>,
+    }
+
+    /// Captures a window onto this thread's memory and runs a user_host export
+    /// on the cothread. This thread blocks for the duration, which is what
+    /// makes the window sound.
+    fn rpc(
+        env: &mut FunctionEnvMut<MainEnv>,
+        export: &str,
+        args: Vec<Value>,
+    ) -> Result<Vec<Value>, RuntimeError> {
+        let (window, cothread) = {
+            let (data, store) = env.data_and_store_mut();
+            let memory = data
+                .memory
+                .clone()
+                .ok_or_else(|| RuntimeError::new("main memory not registered"))?;
+            // SAFETY: this thread parks in `call` below for the whole crossing.
+            let window = unsafe { RawWindow::capture(&memory, &store) };
+            (window, data.cothread.clone())
+        };
+        // SAFETY: as above — the window outlives nothing, and this thread is
+        // blocked until the cothread replies.
+        unsafe { cothread.call(export, args, window) }.map_err(|e| RuntimeError::new(e.to_string()))
+    }
+
+    let mut store = make_jit_store();
+    let memory = Memory::new(&mut store, MemoryType::new(4, None, false))?;
+    let main_env = FunctionEnv::new(
+        &mut store,
+        MainEnv {
+            cothread: cothread.clone(),
+            memory: Some(memory.clone()),
+        },
+    );
+
+    let mut host = Imports::new();
+    macro_rules! func {
+        ($ns:expr, $name:expr, $f:expr) => {
+            host.define(
+                $ns,
+                $name,
+                Function::new_typed_with_env(&mut store, &main_env, $f),
+            );
+        };
+    }
+
+    // program_exec's two user_host imports become plain RPCs...
+    func!("program_internal", "args_len", |mut env: FunctionEnvMut<
+        MainEnv,
+    >,
+                                           module: u32|
+     -> Result<
+        u32,
+        RuntimeError,
+    > {
+        match rpc(
+            &mut env,
+            "program_internal__args_len",
+            vec![Value::I32(module as i32)],
+        )?[0]
+        {
+            Value::I32(len) => Ok(len as u32),
+            _ => Err(RuntimeError::new("args_len returned the wrong type")),
+        }
+    });
+    func!("program_internal", "set_done", |mut env: FunctionEnvMut<
+        MainEnv,
+    >,
+                                           status: u32|
+     -> Result<
+        u32,
+        RuntimeError,
+    > {
+        match rpc(
+            &mut env,
+            "program_internal__set_done",
+            vec![Value::I32(status as i32)],
+        )?[0]
+        {
+            Value::I32(id) => Ok(id as u32),
+            _ => Err(RuntimeError::new("set_done returned the wrong type")),
+        }
+    });
+
+    // ...and its two thread-switching imports drive the cothread directly.
+    // Both hand back a bare u32; it is program_exec's check_program_done, not
+    // jit, that decides whether it is a request id or a terminal status.
+    func!("hostio", "program_call_main", |env: FunctionEnvMut<
+        MainEnv,
+    >,
+                                          module: u32,
+                                          args_len: u32|
+     -> Result<
+        u32,
+        RuntimeError,
+    > {
+        let cothread = env.data().cothread.clone();
+        match cothread
+            .call_main(module, args_len)
+            .map_err(|e| RuntimeError::new(e.to_string()))?
+        {
+            Outcome::Req(id) => Ok(id),
+            Outcome::Done(status) => Ok(status),
+        }
+    });
+    func!("hostio", "program_continue", |env: FunctionEnvMut<
+        MainEnv,
+    >,
+                                         id: u32|
+     -> Result<
+        u32,
+        RuntimeError,
+    > {
+        let cothread = env.data().cothread.clone();
+        match cothread
+            .resume(id)
+            .map_err(|e| RuntimeError::new(e.to_string()))?
+        {
+            Outcome::Req(id) => Ok(id),
+            Outcome::Done(status) => Ok(status),
+        }
+    });
+
+    let dir = std::path::Path::new("../../target/machines/latest");
+    let module = Module::new(&store, std::fs::read(dir.join("program_exec.wasm"))?)?;
+    let program_exec = Linker::new().instantiate(&mut store, &module, &host)?;
+
+    // --- drive it ----------------------------------------------------------
+
+    // Every user_host call from this thread is an RPC carrying a fresh window.
+    let window = |store: &Store| unsafe { RawWindow::capture(&memory, store) };
+    let user_host = |store: &Store, name: &str, args: Vec<Value>| -> Result<Vec<Value>> {
+        unsafe { cothread.call(name, args, window(store)) }
+    };
+
+    const ZEROS: u32 = 0x100;
+    const HASH: u32 = 0x200;
+    const CALLDATA: u32 = 0x300;
+    const LEN_PTR: u32 = 0x400;
+    const DATA_PTR: u32 = 0x500;
+    const VALUE_PTR: u32 = 0x600;
+
+    // storage.wasm reads the slot named by `0x00 || key`.
+    let key = [0x42u8; 32];
+    let mut calldata = vec![0x00];
+    calldata.extend_from_slice(&key);
+
+    let view = memory.view(&store);
+    view.write(ZEROS.into(), &[0u8; 32])?;
+    view.write(HASH.into(), module_hash.as_slice())?;
+    view.write(CALLDATA.into(), &calldata)?;
+
+    const GAS: u64 = 1_000_000_000;
+    let config = user_host(
+        &store,
+        "programs__create_stylus_config",
+        vec![
+            Value::I32(STYLUS_VERSION as i32),
+            Value::I32(MAX_DEPTH as i32),
+            Value::I32(INK_PRICE as i32),
+            Value::I32(0),
+        ],
+    )?;
+    let ptr = Value::I32(ZEROS as i32);
+    let evm_data = user_host(
+        &store,
+        "programs__create_evm_data_v3",
+        vec![
+            Value::I64(31),
+            ptr.clone(),
+            Value::I64(412),
+            ptr.clone(),
+            Value::I64(1_000_000),
+            Value::I64(1),
+            Value::I64(0),
+            ptr.clone(),
+            ptr.clone(),
+            ptr.clone(),
+            ptr.clone(),
+            ptr.clone(),
+            ptr.clone(),
+            Value::I32(0),
+            Value::I32(0),
+            Value::I32(0),
+        ],
+    )?;
+    let module_index = user_host(
+        &store,
+        "programs__new_program",
+        vec![
+            Value::I32(HASH as i32),
+            Value::I32(CALLDATA as i32),
+            Value::I32(calldata.len() as i32),
+            config[0].clone(),
+            evm_data[0].clone(),
+            Value::I64(GAS as i64),
+        ],
+    )?;
+    let Value::I32(module_index) = module_index[0] else {
+        bail!("new_program did not return a module index")
+    };
+
+    // start_program runs on this thread, inside the loaded program_exec, and
+    // returns once the program parks on the other stack.
+    let start = program_exec
+        .exports
+        .get_function("programs__start_program")?
+        .clone();
+    let req_id = match start.call(&mut store, &[Value::I32(module_index)])?[0] {
+        Value::I32(id) => id,
+        _ => bail!("start_program returned the wrong type"),
+    };
+
+    // The program is parked. Read what it is asking for.
+    let req_type = user_host(
+        &store,
+        "programs__get_request",
+        vec![Value::I32(req_id), Value::I32(LEN_PTR as i32)],
+    )?;
+    let Value::I32(req_type) = req_type[0] else {
+        bail!("get_request returned the wrong type")
+    };
+    #[allow(clippy::cast_possible_wrap)]
+    let get_bytes32 =
+        EVM_API_METHOD_REQ_OFFSET as i32 + arbutil::evm::api::EvmApiMethod::GetBytes32 as i32;
+    assert_eq!(
+        req_type, get_bytes32,
+        "expected the parked program to be asking for a storage slot"
+    );
+
+    let mut len = [0u8; 4];
+    memory.view(&store).read(LEN_PTR.into(), &mut len)?;
+    user_host(
+        &store,
+        "programs__get_request_data",
+        vec![Value::I32(req_id), Value::I32(DATA_PTR as i32)],
+    )?;
+    let mut asked = vec![0u8; u32::from_le_bytes(len) as usize];
+    memory.view(&store).read(DATA_PTR.into(), &mut asked)?;
+    assert_eq!(asked, key, "the program asked for the wrong storage key");
+
+    // Answer it, then resume. GetBytes32 expects exactly the 32-byte value.
+    let value = [0x99u8; 32];
+    memory.view(&store).write(VALUE_PTR.into(), &value)?;
+    user_host(
+        &store,
+        "programs__set_response",
+        vec![
+            Value::I32(req_id),
+            Value::I64(0), // gas charged by the host for the lookup
+            Value::I32(VALUE_PTR as i32),
+            Value::I32(value.len() as i32),
+            Value::I32(VALUE_PTR as i32),
+            Value::I32(0),
+        ],
+    )?;
+
+    let send = program_exec
+        .exports
+        .get_function("programs__send_response")?
+        .clone();
+    let final_id = match send.call(&mut store, &[Value::I32(req_id)])?[0] {
+        Value::I32(id) => id,
+        _ => bail!("send_response returned the wrong type"),
+    };
+
+    // The program ran to completion after being resumed, so this is the
+    // terminal request set_done built.
+    let outcome = user_host(
+        &store,
+        "programs__get_request",
+        vec![Value::I32(final_id), Value::I32(LEN_PTR as i32)],
+    )?;
+    let Value::I32(outcome) = outcome[0] else {
+        bail!("get_request returned the wrong type")
+    };
+    assert_eq!(
+        outcome,
+        arbutil::evm::user::UserOutcomeKind::Success as i32,
+        "program did not succeed after being resumed"
+    );
+
+    let mut len = [0u8; 4];
+    memory.view(&store).read(LEN_PTR.into(), &mut len)?;
+    user_host(
+        &store,
+        "programs__get_request_data",
+        vec![Value::I32(final_id), Value::I32(DATA_PTR as i32)],
+    )?;
+    let mut payload = vec![0u8; u32::from_le_bytes(len) as usize];
+    memory.view(&store).read(DATA_PTR.into(), &mut payload)?;
+
+    // gas_left (8 bytes big-endian) then the program's return data — the slot
+    // value it read, echoed back.
+    assert!(payload.len() >= 8, "terminal request is too short");
+    let gas_left = u64::from_be_bytes(payload[..8].try_into().unwrap());
+    assert!(gas_left < GAS, "no gas was consumed");
+    assert_eq!(
+        &payload[8..],
+        &value,
+        "the program returned a different value than the one it was handed"
+    );
+
+    user_host(&store, "programs__pop", vec![])?;
     Ok(())
 }
