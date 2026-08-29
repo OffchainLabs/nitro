@@ -6,7 +6,6 @@ use std::{
     fs::File,
     io::{self, BufReader, BufWriter, ErrorKind, Read},
     net::TcpStream,
-    path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
     time::Instant,
 };
@@ -72,11 +71,21 @@ pub fn instantiate(
 
     let mut imports = imports(&mut store, &func_env);
 
-    // The Stylus host comes from the machine's own library modules.
-    let dir = opts.validator.machine_dir()?;
-    let programs =
-        crate::loaded_host::programs_namespace(&mut store, &func_env, &compiled.module, &dir)?;
+    // The Stylus host comes from the machine's own library modules. They are
+    // compiled here, before `_start` and therefore before the fork in
+    // `acquire_input`; see `CompiledLibraries`.
+    let libraries = Arc::new(crate::link::CompiledLibraries::compile(
+        &opts.validator.machine_dir()?,
+        compiled.engine.clone(),
+    )?);
+    let programs = crate::loaded_host::programs_namespace(
+        &mut store,
+        &func_env,
+        &compiled.module,
+        &libraries,
+    )?;
     imports.register_namespace("programs", programs);
+    func_env.as_mut(&mut store).libraries = Some(libraries);
 
     let instance = Instance::new(&mut store, &compiled.module, &imports)?;
 
@@ -227,9 +236,9 @@ pub struct WasmEnv {
     pub module_asms: HashMap<Bytes32, ModuleAsm>,
     /// The purpose and connections of this process
     pub process: ProcessEnv,
-    /// Machine directory to load `user_host.wasm` and friends from. When set,
-    /// the Stylus host comes from these modules instead of from jit.
-    pub machine_dir: Option<PathBuf>,
+    /// The machine's library modules, compiled before any fork and shared with
+    /// every child through copy-on-write.
+    pub libraries: Option<Arc<crate::link::CompiledLibraries>>,
     /// The second stack the library modules park on, started on first use.
     pub cothread: Option<Arc<crate::cothread::Cothread>>,
     // threads
@@ -348,7 +357,6 @@ impl TryFrom<&Opts> for WasmEnv {
     fn try_from(opts: &Opts) -> Result<Self> {
         let mut env = Self::default();
         env.process.debug = opts.validator.debug;
-        env.machine_dir = Some(opts.validator.machine_dir()?);
 
         match &opts.input_mode {
             InputMode::Json { inputs } => {

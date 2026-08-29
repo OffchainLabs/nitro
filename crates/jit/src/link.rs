@@ -104,9 +104,54 @@ impl Linker {
     }
 }
 
-/// The library modules a machine directory must carry for jit to load rather
-/// than reimplement them.
-pub const REQUIRED_LIBRARIES: [&str; 3] = ["user_host.wasm", "forward.wasm", "program_exec.wasm"];
+/// Builds the store that holds `user_host.wasm`, `forward.wasm` and, later, the
+/// Stylus programs they run.
+///
+/// The library modules, compiled but not yet instantiated.
+///
+/// Compilation is separated from instantiation because of the fork.
+/// `WasmEnv::acquire_input` forks on the first wavmio call, and wasmer compiles
+/// through rayon: the child inherits rayon's pool structures but none of its
+/// worker threads, so a `Module::new` after the fork waits on a latch nothing
+/// will ever satisfy. Compiling in the parent sidesteps that entirely, and the
+/// children get the result for free through copy-on-write.
+pub struct CompiledLibraries {
+    engine: Engine,
+    user_host: Module,
+    forward: Module,
+    program_exec: Module,
+}
+
+impl CompiledLibraries {
+    /// Compiles `user_host.wasm`, `forward.wasm` and `program_exec.wasm`.
+    ///
+    /// Must be called before any fork — see the type's documentation.
+    pub fn compile(dir: &Path, engine: Engine) -> Result<Self> {
+        let read = |name: &str| -> Result<Module> {
+            let path = dir.join(name);
+            if !path.exists() {
+                bail!(
+                    "{} has no {name}; this machine directory predates jit loading the \
+                     library modules, so it cannot be validated by this binary",
+                    dir.display()
+                );
+            }
+            Ok(Module::new(&engine, std::fs::read(&path)?)?)
+        };
+        Ok(Self {
+            user_host: read("user_host.wasm")?,
+            forward: read("forward.wasm")?,
+            program_exec: read("program_exec.wasm")?,
+            engine,
+        })
+    }
+
+    /// The compiled `program_exec.wasm`, which is instantiated in the main
+    /// thread's store rather than the cothread's.
+    pub fn program_exec(&self) -> &Module {
+        &self.program_exec
+    }
+}
 
 /// Builds the store that holds `user_host.wasm`, `forward.wasm` and, later, the
 /// Stylus programs they run.
@@ -117,26 +162,14 @@ pub const REQUIRED_LIBRARIES: [&str; 3] = ["user_host.wasm", "forward.wasm", "pr
 /// replay sees.
 ///
 /// The returned store is not yet on a cothread. Handing it over is
-/// [`crate::cothread::Cothread::spawn`]'s job, and must happen after any fork:
-/// `WasmEnv::acquire_input` forks on the first wavmio call and relies on the
-/// process being single-threaded at that point.
-pub fn load_libraries(
-    dir: &Path,
+/// [`crate::cothread::Cothread::spawn`]'s job.
+pub fn instantiate_libraries(
+    libraries: &CompiledLibraries,
     stylus_engine: Engine,
     asms: HashMap<Bytes32, Vec<u8>>,
-    mut store: Store,
     go_state: Arc<Mutex<caller_env::GoRuntimeState>>,
 ) -> Result<(Store, FunctionEnv<WavmEnv>, Instance)> {
-    for name in REQUIRED_LIBRARIES {
-        if !dir.join(name).exists() {
-            bail!(
-                "{} has no {name}; this machine directory predates jit loading the \
-                 library modules, so it cannot be validated by this binary",
-                dir.display()
-            );
-        }
-    }
-
+    let mut store = Store::new(libraries.engine.clone());
     let env = FunctionEnv::new(&mut store, WavmEnv::default());
     {
         let data = env.as_mut(&mut store);
@@ -150,6 +183,7 @@ pub fn load_libraries(
         "hostio",
         wavm_env::hostio_exports(&mut store.as_store_mut(), &env),
     );
+
     // `exports` deliberately omits proc_exit, leaving how a guest exit
     // surfaces to the embedder. A library module calling it is a panic
     // unwinding out of user_host, which must not take the process down.
@@ -170,7 +204,7 @@ pub fn load_libraries(
     // linking any — so this trampoline stands in for set_trap until forward
     // exists. One forward declaration beats forward's 42, and implementing
     // set_trap natively would put trap semantics back into jit.
-    let trap = std::sync::Arc::new(std::sync::OnceLock::<Function>::new());
+    let trap = Arc::new(std::sync::OnceLock::<Function>::new());
     let trap_env = FunctionEnv::new(&mut store, trap.clone());
     host.define(
         "forward",
@@ -178,8 +212,7 @@ pub fn load_libraries(
         Function::new_typed_with_env(
             &mut store,
             &trap_env,
-            |mut env: FunctionEnvMut<std::sync::Arc<std::sync::OnceLock<Function>>>|
-             -> Result<(), RuntimeError> {
+            |mut env: FunctionEnvMut<Arc<std::sync::OnceLock<Function>>>| -> Result<(), RuntimeError> {
                 let target = env.data().get().cloned();
                 let Some(target) = target else {
                     return Err(RuntimeError::new("set_trap before forward.wasm was linked"));
@@ -191,10 +224,8 @@ pub fn load_libraries(
     );
 
     let mut linker = Linker::new();
-    let user_host_module = Module::new(&store, std::fs::read(dir.join("user_host.wasm"))?)?;
-    let user_host = linker.instantiate(&mut store, &user_host_module, &host)?;
-    let forward_module = Module::new(&store, std::fs::read(dir.join("forward.wasm"))?)?;
-    let forward = linker.instantiate(&mut store, &forward_module, &Imports::new())?;
+    let user_host = linker.instantiate(&mut store, &libraries.user_host, &host)?;
+    let forward = linker.instantiate(&mut store, &libraries.forward, &Imports::new())?;
     if trap
         .set(forward.exports.get_function("forward__set_trap")?.clone())
         .is_err()

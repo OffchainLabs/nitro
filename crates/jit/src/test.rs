@@ -748,21 +748,21 @@ fn load_machine(
     use prover::programs::config::CompileConfig;
     use wasmer::{AsStoreMut, Imports, Memory, MemoryType, sys::Target};
 
-    use crate::link::{Linker, load_libraries};
+    use crate::link::{CompiledLibraries, Linker, instantiate_libraries};
 
     let dir = std::path::Path::new("../../target/machines/latest");
-    for name in crate::link::REQUIRED_LIBRARIES {
+    for name in ["user_host.wasm", "forward.wasm", "program_exec.wasm"] {
         if !dir.join(name).exists() {
             eprintln!("skipping: {name} not built — run `make build-replay-env`");
             return Ok(None);
         }
     }
 
-    let (mut store, env, user_host) = load_libraries(
-        dir,
+    let libraries = CompiledLibraries::compile(dir, make_jit_store().engine().clone())?;
+    let (mut store, env, user_host) = instantiate_libraries(
+        &libraries,
         CompileConfig::version(stylus_version, false).engine(Target::default()),
         asms,
-        make_jit_store(),
         Default::default(),
     )?;
 
@@ -787,8 +787,7 @@ fn load_machine(
                 "hostio",
                 crate::wavm_env::hostio_exports(&mut store.as_store_mut(), &env),
             );
-            let module = Module::new(&store, std::fs::read(dir.join("program_exec.wasm"))?)?;
-            Some(Linker::new().instantiate(&mut store, &module, &host)?)
+            Some(Linker::new().instantiate(&mut store, libraries.program_exec(), &host)?)
         }
         false => None,
     };

@@ -16,7 +16,7 @@
 //! entry point needs no change here — which is the same version-independence
 //! that motivates loading the modules at all.
 
-use std::{collections::HashMap, path::Path, sync::Arc};
+use std::{collections::HashMap, sync::Arc};
 
 use eyre::{Result, bail};
 use wasmer::{
@@ -25,7 +25,7 @@ use wasmer::{
 
 use crate::{
     cothread::{Cothread, Outcome},
-    link::{Linker, load_libraries},
+    link::{CompiledLibraries, Linker, instantiate_libraries},
     machine::WasmEnv,
     wavm_env::RawWindow,
 };
@@ -38,9 +38,9 @@ pub fn programs_namespace(
     store: &mut Store,
     env: &FunctionEnv<WasmEnv>,
     replay: &Module,
-    dir: &Path,
+    libraries: &CompiledLibraries,
 ) -> Result<Exports> {
-    let program_exec = instantiate_program_exec(store, env, dir)?;
+    let program_exec = instantiate_program_exec(store, env, libraries)?;
 
     let mut ns = Exports::new();
     for import in replay.imports() {
@@ -83,13 +83,13 @@ pub fn programs_namespace(
 fn instantiate_program_exec(
     store: &mut Store,
     env: &FunctionEnv<WasmEnv>,
-    dir: &Path,
+    libraries: &CompiledLibraries,
 ) -> Result<wasmer::Instance> {
+    let module = libraries.program_exec();
     let mut host = Imports::new();
 
     // program_exec's two user_host imports are ordinary crossings...
     for name in ["args_len", "set_done"] {
-        let module = Module::new(store, std::fs::read(dir.join("program_exec.wasm"))?)?;
         let Some(ty) = module
             .imports()
             .find(|i| i.module() == "program_internal" && i.name() == name)
@@ -129,8 +129,7 @@ fn instantiate_program_exec(
         }),
     );
 
-    let module = Module::new(store, std::fs::read(dir.join("program_exec.wasm"))?)?;
-    Linker::new().instantiate(store, &module, &host)
+    Linker::new().instantiate(store, module, &host)
 }
 
 fn switch(
@@ -170,30 +169,37 @@ fn rpc(
 
 /// The cothread, started on first use.
 ///
-/// Deliberately lazy. `WasmEnv::acquire_input` forks on the first wavmio call
-/// and documents that the process is single-threaded there; a cothread spawned
-/// before that would not survive into the child, which would then hang the
-/// first time a program needed it. Every `programs__*` call happens after the
-/// input is loaded, so first use is always on the right side of the fork.
+/// Deliberately lazy, for the fork. `WasmEnv::acquire_input` forks on the first
+/// wavmio call and documents that the process is single-threaded there, so a
+/// cothread spawned earlier would not survive into the child. Note the
+/// complement: the library modules must be *compiled* before that same fork,
+/// because wasmer compiles through rayon and the child inherits none of its
+/// worker threads — see [`CompiledLibraries`]. Compile early, instantiate
+/// late.
 fn cothread(env: &mut FunctionEnvMut<WasmEnv>) -> Result<Arc<Cothread>> {
     if let Some(cothread) = &env.data().cothread {
         return Ok(cothread.clone());
     }
 
-    let (dir, asms, go_state, engine) = {
+    let (libraries, asms, go_state, engine) = {
         let data = env.data();
-        let Some(dir) = data.machine_dir.clone() else {
-            bail!("the loaded Stylus host was requested without a machine directory");
+        let Some(libraries) = data.libraries.clone() else {
+            bail!("the loaded Stylus host was requested before its modules were compiled");
         };
         let asms: HashMap<_, _> = data
             .module_asms
             .iter()
             .map(|(hash, asm)| (*hash, asm.to_vec()))
             .collect();
-        (dir, asms, data.go_state.clone(), data.stylus_engine()?)
+        (
+            libraries,
+            asms,
+            data.go_state.clone(),
+            data.stylus_engine()?,
+        )
     };
 
-    let (store, wavm_env, _) = load_libraries(&dir, engine, asms, Store::default(), go_state)?;
+    let (store, wavm_env, _) = instantiate_libraries(&libraries, engine, asms, go_state)?;
     let cothread = Arc::new(Cothread::spawn(store, wavm_env)?);
     env.data_mut().cothread = Some(cothread.clone());
     Ok(cothread)
