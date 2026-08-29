@@ -699,3 +699,215 @@ fn link_user_host_and_forward() -> Result<()> {
     );
     Ok(())
 }
+
+/// Runs `programs__activate_v2` inside the loaded `user_host.wasm` and checks
+/// it against `Module::activate` called directly.
+///
+/// Activation is the one consensus-critical `programs` entry point that needs
+/// no cothread, which makes it the first place the loaded module can be proven
+/// to produce the same answer as jit's native path: same module hash, same
+/// footprint, same activation gas. It also exercises the caller-relative memory
+/// hostios for real — user_host reads the wasm out of the caller's memory a
+/// word at a time and writes every result back the same way.
+#[test]
+fn activate_through_loaded_user_host() -> Result<()> {
+    use prover::machine::Module as ProverModule;
+    use wasmer::{AsStoreMut, Function, FunctionEnv, FunctionEnvMut, Imports, Memory, MemoryType};
+
+    use crate::{link::Linker, wavm_env::WavmEnv};
+
+    let dir = std::path::Path::new("../../target/machines/latest");
+    let program = std::path::Path::new(
+        "../../crates/stylus/tests/target/wasm32-unknown-unknown/release/keccak.wasm",
+    );
+    if !dir.join("user_host.wasm").exists() || !program.exists() {
+        eprintln!("skipping: run `make build-replay-env` and `make test-go-deps` first");
+        return Ok(());
+    }
+    let wasm = std::fs::read(program)?;
+
+    const STYLUS_VERSION: u16 = 2;
+    const ARBOS_VERSION: u64 = 31;
+    const PAGE_LIMIT: u16 = 128;
+    const GAS: u64 = 1_000_000_000;
+    let codehash = [0x11u8; 32];
+
+    // The expected answer, straight from the prover crate jit links today.
+    let mut native_gas = GAS;
+    let (native_module, native_data) = ProverModule::activate(
+        &wasm,
+        &codehash.into(),
+        STYLUS_VERSION,
+        ARBOS_VERSION,
+        PAGE_LIMIT,
+        false,
+        &mut native_gas,
+        0,
+    )?;
+
+    let mut store = make_jit_store();
+    let env = FunctionEnv::new(&mut store, WavmEnv::default());
+
+    // Stand-in for replay.wasm's memory: the module being activated is read
+    // from here, and every output is written back into it.
+    let caller = Memory::new(&mut store, MemoryType::new(64, None, false))?;
+    env.as_mut(&mut store).set_caller(Some(caller.clone()));
+
+    let mut host = Imports::new();
+    host.register_namespace(
+        "env",
+        crate::wavm_env::exports(&mut store.as_store_mut(), &env),
+    );
+
+    // set_trap closes the user_host <-> forward cycle; see link.rs.
+    #[derive(Clone)]
+    struct SetTrap(std::sync::Arc<std::sync::OnceLock<Function>>);
+    let set_trap = SetTrap(std::sync::Arc::new(std::sync::OnceLock::new()));
+    let trap_env = FunctionEnv::new(&mut store, set_trap.clone());
+    host.define(
+        "forward",
+        "set_trap",
+        Function::new_typed_with_env(
+            &mut store,
+            &trap_env,
+            |mut env: FunctionEnvMut<SetTrap>| -> std::result::Result<(), wasmer::RuntimeError> {
+                let target = env.data().0.get().cloned();
+                let Some(target) = target else {
+                    return Err(wasmer::RuntimeError::new("set_trap before linking"));
+                };
+                target.call(&mut env.as_store_mut(), &[])?;
+                Ok(())
+            },
+        ),
+    );
+
+    // Activation touches none of these; they exist only to satisfy linking.
+    macro_rules! stub {
+        ($ns:expr, $name:expr, $f:expr) => {
+            host.define($ns, $name, Function::new_typed(&mut store, $f));
+        };
+    }
+    stub!("hostio", "wavm_link_module", |_: u32| -> u32 { 0 });
+    stub!("hostio", "wavm_unlink_module", || {});
+    stub!("hostio", "program_set_ink", |_: u32, _: u64| {});
+    stub!("hostio", "program_set_stack", |_: u32, _: u32| {});
+    stub!("hostio", "program_ink_left", |_: u32| -> u64 { 0 });
+    stub!("hostio", "program_ink_status", |_: u32| -> u32 { 0 });
+    stub!("hostio", "program_stack_left", |_: u32| -> u32 { 0 });
+    stub!("hostio", "program_memory_size", |_: u32| -> u32 { 0 });
+    stub!("hostio", "program_request", |x: u32| -> u32 { x });
+    stub!("hostio", "user_ink_left", || -> u64 { 0 });
+    stub!("hostio", "user_ink_status", || -> u32 { 0 });
+    stub!("hostio", "user_set_ink", |_: u64, _: u32| {});
+    for name in ["environ_get", "environ_sizes_get", "random_get"] {
+        stub!("wasi_snapshot_preview1", name, |_: u32, _: u32| -> u32 {
+            0
+        });
+    }
+    stub!("wasi_snapshot_preview1", "sched_yield", || -> u32 { 0 });
+    stub!("wasi_snapshot_preview1", "fd_write", |_: u32,
+                                                 _: u32,
+                                                 _: u32,
+                                                 _: u32|
+     -> u32 { 0 });
+    stub!("wasi_snapshot_preview1", "clock_time_get", |_: u32,
+                                                       _: u64,
+                                                       _: u32|
+     -> u32 {
+        0
+    });
+    stub!("wasi_snapshot_preview1", "proc_exit", |_: u32| {});
+
+    let mut linker = Linker::new();
+    let user_host_module = Module::new(&store, std::fs::read(dir.join("user_host.wasm"))?)?;
+    let user_host = linker.instantiate(&mut store, &user_host_module, &host)?;
+    let forward_module = Module::new(&store, std::fs::read(dir.join("forward.wasm"))?)?;
+    let forward = linker.instantiate(&mut store, &forward_module, &Imports::new())?;
+    set_trap
+        .0
+        .set(forward.exports.get_function("forward__set_trap")?.clone())
+        .map_err(|_| eyre::eyre!("set_trap bound twice"))?;
+
+    // Lay the inputs out in the caller's memory.
+    const CODEHASH: u32 = 0x100;
+    const MODULE_HASH: u32 = 0x140;
+    const GAS_PTR: u32 = 0x180;
+    const PAGES: u32 = 0x190;
+    const ASM_ESTIMATE: u32 = 0x194;
+    const INIT_COST: u32 = 0x198;
+    const CACHED_INIT_COST: u32 = 0x19a;
+    const ERR_BUF: u32 = 0x200;
+    const ERR_BUF_LEN: u32 = 1024;
+    const WASM: u32 = 0x10000;
+
+    let view = caller.view(&store);
+    view.write(CODEHASH.into(), &codehash)?;
+    view.write(GAS_PTR.into(), &GAS.to_le_bytes())?;
+    view.write(PAGES.into(), &PAGE_LIMIT.to_le_bytes())?;
+    view.write(WASM.into(), &wasm)?;
+
+    let activate = user_host.exports.get_function("programs__activate_v2")?;
+    let result = activate.call(
+        &mut store,
+        &[
+            Value::I32(WASM as i32),
+            Value::I32(wasm.len() as i32),
+            Value::I32(PAGES as i32),
+            Value::I32(ASM_ESTIMATE as i32),
+            Value::I32(INIT_COST as i32),
+            Value::I32(CACHED_INIT_COST as i32),
+            Value::I32(STYLUS_VERSION as i32),
+            Value::I64(ARBOS_VERSION as i64),
+            Value::I32(0), // debug
+            Value::I32(CODEHASH as i32),
+            Value::I32(MODULE_HASH as i32),
+            Value::I32(GAS_PTR as i32),
+            Value::I32(ERR_BUF as i32),
+            Value::I32(ERR_BUF_LEN as i32),
+        ],
+    )?;
+
+    let view = caller.view(&store);
+    let mut err_len = [0u8; 4];
+    err_len.copy_from_slice(&match result[0] {
+        Value::I32(x) => (x as u32).to_le_bytes(),
+        _ => bail!("expected i32 result"),
+    });
+    let err_len = u32::from_le_bytes(err_len);
+    if err_len != 0 {
+        let mut message = vec![0u8; err_len as usize];
+        view.read(ERR_BUF.into(), &mut message)?;
+        bail!(
+            "activation failed inside user_host: {}",
+            String::from_utf8_lossy(&message)
+        );
+    }
+
+    let mut module_hash = [0u8; 32];
+    view.read(MODULE_HASH.into(), &mut module_hash)?;
+    let mut gas_left = [0u8; 8];
+    view.read(GAS_PTR.into(), &mut gas_left)?;
+    let gas_left = u64::from_le_bytes(gas_left);
+    let mut footprint = [0u8; 2];
+    view.read(PAGES.into(), &mut footprint)?;
+    let footprint = u16::from_le_bytes(footprint);
+
+    // Guard against agreeing vacuously: activation must actually have charged
+    // for the work, and produced a non-zero hash.
+    assert!(
+        gas_left < GAS,
+        "activation consumed no gas, so the comparison below proves nothing"
+    );
+    assert_ne!(module_hash, [0u8; 32], "module hash was never written");
+
+    // The module hash is the consensus-critical output: it is what the Go side
+    // stores and what LinkModule later looks the program up by.
+    assert_eq!(
+        module_hash,
+        *native_module.hash(),
+        "module hash from loaded user_host differs from the native prover"
+    );
+    assert_eq!(gas_left, native_gas, "activation gas differs");
+    assert_eq!(footprint, native_data.footprint, "footprint differs");
+    Ok(())
+}

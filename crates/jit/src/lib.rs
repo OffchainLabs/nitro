@@ -15,6 +15,7 @@ pub mod machine;
 pub mod program;
 pub mod stylus_backend;
 mod test;
+pub mod wavm_env;
 
 pub use machine::CompiledModule;
 
