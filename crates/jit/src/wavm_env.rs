@@ -15,32 +15,126 @@
 //! memory a word at a time, which makes these four the hottest functions on the
 //! path.
 
+use std::collections::HashMap;
+
+use arbutil::Bytes32;
 use eyre::{Result, bail};
-use wasmer::{Exports, Function, FunctionEnv, FunctionEnvMut, Memory, RuntimeError, StoreMut};
+use prover::programs::{
+    depth::STYLUS_STACK_LEFT,
+    meter::{STYLUS_INK_LEFT, STYLUS_INK_STATUS},
+};
+use wasmer::{
+    AsStoreMut, Engine, Exports, Extern, Function, FunctionEnv, FunctionEnvMut, Instance, Memory,
+    Module, RuntimeError, StoreMut, Value,
+};
+
+/// A Stylus program linked into this store by `wavm_link_module`.
+///
+/// The instance is compiled by the Stylus engine, so it carries the ink and
+/// depth globals the middleware injects; the rest of the store is plain.
+pub struct LinkedProgram {
+    pub instance: Instance,
+    pub memory: Memory,
+}
+
+/// Who `user_host` is currently acting on behalf of.
+///
+/// In the proof machine this is implicit — `CallerModuleInternalCall` resolves
+/// against the frame's caller module. Here it has to be tracked, because it
+/// selects both the memory `wavm_caller_*` addresses and the instance the
+/// caller-relative metering hostios (`user_ink_left` and friends) read.
+#[derive(Clone)]
+pub enum Caller {
+    /// A linked Stylus program, calling a `vm_hooks` function via `forward`.
+    Program(usize),
+    /// The module driving the `programs__*` entry points — `replay.wasm` in
+    /// production, whose memory belongs to the other thread.
+    Host(Memory),
+}
 
 /// Host state for the store that owns `user_host.wasm`.
 #[derive(Default)]
 pub struct WavmEnv {
-    /// Memory of the module currently calling into `user_host`.
-    caller: Option<Memory>,
+    /// Whoever is currently calling into `user_host`.
+    caller: Option<Caller>,
+    /// `user_host.wasm`'s own memory. Distinct from the caller's: a few
+    /// hostios, `wavm_link_module` among them, are handed pointers into
+    /// user_host's own linear memory rather than the caller's.
+    user_host_memory: Option<Memory>,
+    /// Programs linked so far. `wavm_link_module` returns a 1-based index into
+    /// this, mirroring the module index the proof machine hands back.
+    programs: Vec<LinkedProgram>,
+    /// Activated Stylus programs, keyed by module hash, as supplied by the
+    /// validation input.
+    module_asms: HashMap<Bytes32, Vec<u8>>,
+    /// Engine that compiled those artifacts. Kept separate from the store's
+    /// own engine so the Stylus middleware never touches the library modules.
+    stylus_engine: Option<Engine>,
+    /// `forward.wasm`'s `vm_hooks__*` exports, keyed by mangled name. A linked
+    /// program's `vm_hooks` imports bind to these, which is what routes its
+    /// hostio calls into the loaded `user_host.wasm`.
+    vm_hooks: HashMap<String, Extern>,
 }
 
 impl WavmEnv {
-    /// Records the memory that caller-relative hostios should address.
+    /// Records who the caller-relative hostios should act for.
     ///
     /// Returns the previous caller so the invoker can restore it, which is how
-    /// nesting is handled once Stylus programs can call into one another.
-    pub fn set_caller(&mut self, memory: Option<Memory>) -> Option<Memory> {
-        std::mem::replace(&mut self.caller, memory)
+    /// nesting is handled when Stylus programs call one another.
+    pub fn set_caller(&mut self, caller: Option<Caller>) -> Option<Caller> {
+        std::mem::replace(&mut self.caller, caller)
     }
 
-    fn caller(&self) -> Result<&Memory> {
+    pub fn set_user_host_memory(&mut self, memory: Memory) {
+        self.user_host_memory = Some(memory);
+    }
+
+    pub fn set_programs_source(&mut self, engine: Engine, asms: HashMap<Bytes32, Vec<u8>>) {
+        self.stylus_engine = Some(engine);
+        self.module_asms = asms;
+    }
+
+    /// Registers `forward.wasm`'s exports as the `vm_hooks` a linked program
+    /// binds against. Only the `vm_hooks__*` ones are relevant; the rest of
+    /// forward's surface is not importable by a user program.
+    pub fn set_vm_hooks(&mut self, instance: &Instance) {
+        self.vm_hooks = instance
+            .exports
+            .iter()
+            .filter(|(name, _)| name.starts_with("vm_hooks__"))
+            .map(|(name, external)| (name.clone(), external.clone()))
+            .collect();
+    }
+
+    fn caller(&self) -> Result<&Caller> {
         match &self.caller {
-            Some(memory) => Ok(memory),
+            Some(caller) => Ok(caller),
             // A library module reached a caller-relative hostio with no caller
             // established. That is a wiring bug in jit, not something a guest
             // can provoke.
             None => bail!("caller-relative hostio invoked with no caller"),
+        }
+    }
+
+    /// The memory `wavm_caller_*` addresses right now.
+    fn caller_memory(&self) -> Result<Memory> {
+        match self.caller()? {
+            Caller::Host(memory) => Ok(memory.clone()),
+            Caller::Program(index) => Ok(self.program(*index)?.memory.clone()),
+        }
+    }
+
+    /// A linked program, for callers that need to drive or inspect it — the
+    /// cothread calls `user_entrypoint` through this.
+    pub fn program_instance(&self, index: usize) -> Result<&Instance> {
+        Ok(&self.program(index)?.instance)
+    }
+
+    /// Resolves the 1-based module index `wavm_link_module` handed out.
+    fn program(&self, index: usize) -> Result<&LinkedProgram> {
+        match index.checked_sub(1).and_then(|i| self.programs.get(i)) {
+            Some(program) => Ok(program),
+            None => bail!("no linked program with module index {index}"),
         }
     }
 }
@@ -48,7 +142,7 @@ impl WavmEnv {
 /// Reads `len` bytes at `ptr` from the caller's memory, bounds-checked.
 fn read(env: &mut FunctionEnvMut<WavmEnv>, ptr: u32, buf: &mut [u8]) -> Result<(), RuntimeError> {
     let (data, store) = env.data_and_store_mut();
-    let memory = data.caller().map_err(err)?.clone();
+    let memory = data.caller_memory().map_err(err)?;
     memory
         .view(&store)
         .read(ptr.into(), buf)
@@ -58,7 +152,7 @@ fn read(env: &mut FunctionEnvMut<WavmEnv>, ptr: u32, buf: &mut [u8]) -> Result<(
 /// Writes `buf` at `ptr` into the caller's memory, bounds-checked.
 fn write(env: &mut FunctionEnvMut<WavmEnv>, ptr: u32, buf: &[u8]) -> Result<(), RuntimeError> {
     let (data, store) = env.data_and_store_mut();
-    let memory = data.caller().map_err(err)?.clone();
+    let memory = data.caller_memory().map_err(err)?;
     memory
         .view(&store)
         .write(ptr.into(), buf)
@@ -95,6 +189,171 @@ fn caller_store32(
     value: u32,
 ) -> Result<(), RuntimeError> {
     write(&mut env, ptr, &value.to_le_bytes())
+}
+
+/// Reads a global off a linked program, by the name the Stylus middleware
+/// gives it.
+fn get_global<T>(env: &mut FunctionEnvMut<WavmEnv>, index: usize, name: &str) -> Result<T>
+where
+    T: TryFrom<Value>,
+    T::Error: std::fmt::Debug,
+{
+    let (data, mut store) = env.data_and_store_mut();
+    let global = data.program(index)?.instance.exports.get_global(name)?;
+    let value = global.get(&mut store);
+    T::try_from(value).map_err(|e| eyre::eyre!("global {name} has unexpected type: {e:?}"))
+}
+
+fn set_global(
+    env: &mut FunctionEnvMut<WavmEnv>,
+    index: usize,
+    name: &str,
+    value: impl Into<Value>,
+) -> Result<()> {
+    let (data, mut store) = env.data_and_store_mut();
+    let global = data.program(index)?.instance.exports.get_global(name)?;
+    Ok(global.set(&mut store, value.into())?)
+}
+
+/// Resolves the module index for the caller-relative metering hostios.
+fn caller_index(env: &FunctionEnvMut<WavmEnv>) -> Result<usize> {
+    match env.data().caller()? {
+        Caller::Program(index) => Ok(*index),
+        Caller::Host(_) => bail!("caller-relative metering hostio invoked outside a program"),
+    }
+}
+
+/// `wavm_link_module` — instantiate an activated program and return its module
+/// index.
+///
+/// The hash is read from **user_host's own** memory rather than the caller's:
+/// user_host stages it through a local, 256-byte-aligned `MemoryLeaf` before
+/// calling (see `crates/wasm-libraries/user-host/src/link.rs`).
+fn link_module(mut env: FunctionEnvMut<WavmEnv>, hash_ptr: u32) -> Result<u32, RuntimeError> {
+    let link = |env: &mut FunctionEnvMut<WavmEnv>| -> Result<u32> {
+        let mut hash = [0u8; 32];
+        {
+            let (data, store) = env.data_and_store_mut();
+            let Some(memory) = data.user_host_memory.clone() else {
+                bail!("wavm_link_module before user_host's memory was registered");
+            };
+            memory.view(&store).read(hash_ptr.into(), &mut hash)?;
+        }
+        let hash = Bytes32(hash);
+
+        let (data, mut store) = env.data_and_store_mut();
+        let Some(engine) = data.stylus_engine.clone() else {
+            bail!("wavm_link_module before the Stylus engine was registered");
+        };
+        let Some(asm) = data.module_asms.get(&hash).cloned() else {
+            bail!("no activated program for module hash {hash}");
+        };
+
+        // Deserialized by the Stylus engine that produced it, then instantiated
+        // into this store. Instantiation does not recompile, so the store's
+        // plain engine never re-instruments the program.
+        let module = unsafe { Module::deserialize_unchecked(&engine, asm)? };
+
+        // The program's `vm_hooks` are satisfied by `forward.wasm`, which is
+        // what routes them into the loaded `user_host.wasm`.
+        let mut imports = wasmer::Imports::new();
+        for import in module.imports() {
+            let (ns, name) = (import.module(), import.name());
+            let Some(external) = data.vm_hooks.get(&format!("{ns}__{name}")).cloned() else {
+                bail!("user program imports unsatisfied symbol {ns}.{name}");
+            };
+            imports.define(ns, name, external);
+        }
+        let instance = Instance::new(&mut store.as_store_mut(), &module, &imports)?;
+        let memory = instance.exports.get_memory("memory")?.clone();
+
+        let data = env.data_mut();
+        data.programs.push(LinkedProgram { instance, memory });
+        Ok(data.programs.len() as u32)
+    };
+    link(&mut env).map_err(err)
+}
+
+fn unlink_module(mut env: FunctionEnvMut<WavmEnv>) {
+    env.data_mut().programs.pop();
+}
+
+/// Builds the `hostio` namespace that `user_host.wasm` and `program_exec.wasm`
+/// import, minus the three thread-switching entries which belong to the
+/// cothread.
+pub fn hostio_exports(store: &mut StoreMut, env: &FunctionEnv<WavmEnv>) -> Exports {
+    let mut ns = Exports::new();
+    macro_rules! func {
+        ($name:expr, $f:expr) => {
+            ns.insert($name, Function::new_typed_with_env(store, env, $f));
+        };
+    }
+
+    func!("wavm_link_module", link_module);
+    func!("wavm_unlink_module", unlink_module);
+
+    // Explicit-index forms, used from the `programs__*` direction.
+    func!("program_ink_left", |mut env: FunctionEnvMut<WavmEnv>,
+                               module: u32|
+     -> Result<u64, RuntimeError> {
+        get_global(&mut env, module as usize, STYLUS_INK_LEFT).map_err(err)
+    });
+    func!("program_ink_status", |mut env: FunctionEnvMut<WavmEnv>,
+                                 module: u32|
+     -> Result<u32, RuntimeError> {
+        get_global(&mut env, module as usize, STYLUS_INK_STATUS).map_err(err)
+    });
+    func!("program_set_ink", |mut env: FunctionEnvMut<WavmEnv>,
+                              module: u32,
+                              ink: u64|
+     -> Result<(), RuntimeError> {
+        set_global(&mut env, module as usize, STYLUS_INK_LEFT, ink).map_err(err)?;
+        set_global(&mut env, module as usize, STYLUS_INK_STATUS, 0u32).map_err(err)
+    });
+    func!("program_stack_left", |mut env: FunctionEnvMut<WavmEnv>,
+                                 module: u32|
+     -> Result<u32, RuntimeError> {
+        get_global(&mut env, module as usize, STYLUS_STACK_LEFT).map_err(err)
+    });
+    func!("program_set_stack", |mut env: FunctionEnvMut<WavmEnv>,
+                                module: u32,
+                                stack: u32|
+     -> Result<(), RuntimeError> {
+        set_global(&mut env, module as usize, STYLUS_STACK_LEFT, stack).map_err(err)
+    });
+    func!("program_memory_size", |mut env: FunctionEnvMut<WavmEnv>,
+                                  module: u32|
+     -> Result<u32, RuntimeError> {
+        let (data, store) = env.data_and_store_mut();
+        let memory = data.program(module as usize).map_err(err)?.memory.clone();
+        Ok(memory.view(&store).size().0)
+    });
+
+    // Caller-relative forms, used when user_host is reached through `forward`
+    // and the running program is implicit.
+    func!(
+        "user_ink_left",
+        |mut env: FunctionEnvMut<WavmEnv>| -> Result<u64, RuntimeError> {
+            let index = caller_index(&env).map_err(err)?;
+            get_global(&mut env, index, STYLUS_INK_LEFT).map_err(err)
+        }
+    );
+    func!(
+        "user_ink_status",
+        |mut env: FunctionEnvMut<WavmEnv>| -> Result<u32, RuntimeError> {
+            let index = caller_index(&env).map_err(err)?;
+            get_global(&mut env, index, STYLUS_INK_STATUS).map_err(err)
+        }
+    );
+    func!("user_set_ink", |mut env: FunctionEnvMut<WavmEnv>,
+                           ink: u64,
+                           status: u32|
+     -> Result<(), RuntimeError> {
+        let index = caller_index(&env).map_err(err)?;
+        set_global(&mut env, index, STYLUS_INK_LEFT, ink).map_err(err)?;
+        set_global(&mut env, index, STYLUS_INK_STATUS, status).map_err(err)
+    });
+    ns
 }
 
 /// Builds the `env` namespace that `user_host.wasm` imports.

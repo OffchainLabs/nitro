@@ -751,7 +751,8 @@ fn activate_through_loaded_user_host() -> Result<()> {
     // Stand-in for replay.wasm's memory: the module being activated is read
     // from here, and every output is written back into it.
     let caller = Memory::new(&mut store, MemoryType::new(64, None, false))?;
-    env.as_mut(&mut store).set_caller(Some(caller.clone()));
+    env.as_mut(&mut store)
+        .set_caller(Some(crate::wavm_env::Caller::Host(caller.clone())));
 
     let mut host = Imports::new();
     host.register_namespace(
@@ -909,5 +910,258 @@ fn activate_through_loaded_user_host() -> Result<()> {
     );
     assert_eq!(gas_left, native_gas, "activation gas differs");
     assert_eq!(footprint, native_data.footprint, "footprint differs");
+    Ok(())
+}
+
+/// Links a real activated Stylus program into the loaded `user_host.wasm` via
+/// `programs__new_program`, and checks the metering hostios landed.
+///
+/// `new_program` is the first place several loaded-module mechanisms have to
+/// work together: `create_stylus_config` and `create_evm_data_v3` hand back
+/// opaque pointers into user_host's own heap, `wavm_link_module` deserializes
+/// the activated program and instantiates it with `forward.wasm` supplying its
+/// `vm_hooks`, and `program_set_ink`/`program_set_stack` write the middleware's
+/// globals. Reading those globals back is what shows the program is a real,
+/// instrumented instance rather than an empty slot.
+#[test]
+fn new_program_links_and_meters() -> Result<()> {
+    use std::collections::HashMap;
+
+    use arbutil::evm::api::Gas;
+    use prover::{
+        machine::Module as ProverModule,
+        programs::{
+            config::{CompileConfig, StylusConfig},
+            meter::STYLUS_INK_LEFT,
+        },
+    };
+    use wasmer::{
+        AsStoreMut, Function, FunctionEnv, FunctionEnvMut, Imports, Memory, MemoryType, sys::Target,
+    };
+
+    use crate::{link::Linker, wavm_env::WavmEnv};
+
+    let dir = std::path::Path::new("../../target/machines/latest");
+    let program_path = std::path::Path::new(
+        "../../crates/stylus/tests/target/wasm32-unknown-unknown/release/keccak.wasm",
+    );
+    if !dir.join("user_host.wasm").exists() || !program_path.exists() {
+        eprintln!("skipping: run `make build-replay-env` and `make test-go-deps` first");
+        return Ok(());
+    }
+    let wasm = std::fs::read(program_path)?;
+
+    const STYLUS_VERSION: u16 = 2;
+    const MAX_DEPTH: u32 = 1_000_000;
+    const INK_PRICE: u32 = 10_000;
+    const GAS: u64 = 1_000_000;
+
+    // Activation gives the module hash the Go side would store; compilation
+    // gives the artifact the validation input would carry. Both come from the
+    // same source wasm, exactly as in production.
+    let mut activation_gas = u64::MAX;
+    let (prover_module, _) = ProverModule::activate(
+        &wasm,
+        &[0x11u8; 32].into(),
+        STYLUS_VERSION,
+        31,
+        128,
+        false,
+        &mut activation_gas,
+        0,
+    )?;
+    let module_hash = *prover_module.hash();
+    let asm = stylus::native::compile(&wasm, STYLUS_VERSION, false, Target::default(), true, None)?;
+    let stylus_engine = CompileConfig::version(STYLUS_VERSION, false).engine(Target::default());
+
+    let mut store = make_jit_store();
+    let env = FunctionEnv::new(&mut store, WavmEnv::default());
+    let caller = Memory::new(&mut store, MemoryType::new(4, None, false))?;
+    {
+        let data = env.as_mut(&mut store);
+        data.set_caller(Some(crate::wavm_env::Caller::Host(caller.clone())));
+        data.set_programs_source(stylus_engine, HashMap::from([(module_hash.into(), asm)]));
+    }
+
+    let mut host = Imports::new();
+    host.register_namespace(
+        "env",
+        crate::wavm_env::exports(&mut store.as_store_mut(), &env),
+    );
+    host.register_namespace(
+        "hostio",
+        crate::wavm_env::hostio_exports(&mut store.as_store_mut(), &env),
+    );
+
+    #[derive(Clone)]
+    struct SetTrap(std::sync::Arc<std::sync::OnceLock<Function>>);
+    let set_trap = SetTrap(std::sync::Arc::new(std::sync::OnceLock::new()));
+    let trap_env = FunctionEnv::new(&mut store, set_trap.clone());
+    host.define(
+        "forward",
+        "set_trap",
+        Function::new_typed_with_env(
+            &mut store,
+            &trap_env,
+            |mut env: FunctionEnvMut<SetTrap>| -> std::result::Result<(), wasmer::RuntimeError> {
+                let target = env.data().0.get().cloned();
+                let Some(target) = target else {
+                    return Err(wasmer::RuntimeError::new("set_trap before linking"));
+                };
+                target.call(&mut env.as_store_mut(), &[])?;
+                Ok(())
+            },
+        ),
+    );
+
+    // program_request is the cothread's park point; nothing here reaches it.
+    host.define(
+        "hostio",
+        "program_request",
+        Function::new_typed(&mut store, |x: u32| -> u32 { x }),
+    );
+    macro_rules! stub {
+        ($ns:expr, $name:expr, $f:expr) => {
+            host.define($ns, $name, Function::new_typed(&mut store, $f));
+        };
+    }
+    for name in ["environ_get", "environ_sizes_get", "random_get"] {
+        stub!("wasi_snapshot_preview1", name, |_: u32, _: u32| -> u32 {
+            0
+        });
+    }
+    stub!("wasi_snapshot_preview1", "sched_yield", || -> u32 { 0 });
+    stub!("wasi_snapshot_preview1", "fd_write", |_: u32,
+                                                 _: u32,
+                                                 _: u32,
+                                                 _: u32|
+     -> u32 { 0 });
+    stub!("wasi_snapshot_preview1", "clock_time_get", |_: u32,
+                                                       _: u64,
+                                                       _: u32|
+     -> u32 {
+        0
+    });
+    stub!("wasi_snapshot_preview1", "proc_exit", |_: u32| {});
+
+    let mut linker = Linker::new();
+    let user_host_module = Module::new(&store, std::fs::read(dir.join("user_host.wasm"))?)?;
+    let user_host = linker.instantiate(&mut store, &user_host_module, &host)?;
+    let forward_module = Module::new(&store, std::fs::read(dir.join("forward.wasm"))?)?;
+    let forward = linker.instantiate(&mut store, &forward_module, &Imports::new())?;
+    set_trap
+        .0
+        .set(forward.exports.get_function("forward__set_trap")?.clone())
+        .map_err(|_| eyre::eyre!("set_trap bound twice"))?;
+    {
+        let data = env.as_mut(&mut store);
+        data.set_user_host_memory(user_host.exports.get_memory("memory")?.clone());
+        data.set_vm_hooks(&forward);
+    }
+
+    // Lay out the caller's memory. The evm-data fields are all zeroed; only
+    // the module hash and calldata matter to what is being checked here.
+    const ZEROS: u32 = 0x100;
+    const HASH: u32 = 0x200;
+    const CALLDATA: u32 = 0x300;
+    let calldata = b"\x01recorded linking test".to_vec();
+    let view = caller.view(&store);
+    view.write(ZEROS.into(), &[0u8; 32])?;
+    view.write(HASH.into(), &module_hash)?;
+    view.write(CALLDATA.into(), &calldata)?;
+
+    let call = |store: &mut Store, name: &str, args: &[Value]| -> Result<Vec<Value>> {
+        Ok(user_host
+            .exports
+            .get_function(name)?
+            .call(store, args)?
+            .into())
+    };
+
+    let config = call(
+        &mut store,
+        "programs__create_stylus_config",
+        &[
+            Value::I32(STYLUS_VERSION as i32),
+            Value::I32(MAX_DEPTH as i32),
+            Value::I32(INK_PRICE as i32),
+            Value::I32(0),
+        ],
+    )?;
+    let Value::I64(config) = config[0] else {
+        bail!("create_stylus_config did not return a handle")
+    };
+
+    let ptr = Value::I32(ZEROS as i32);
+    let evm_data = call(
+        &mut store,
+        "programs__create_evm_data_v3",
+        &[
+            Value::I64(31), // arbos version
+            ptr.clone(),    // block_basefee
+            Value::I64(412),
+            ptr.clone(), // block_coinbase
+            Value::I64(1_000_000),
+            Value::I64(1),
+            Value::I64(0),
+            ptr.clone(), // contract_address
+            ptr.clone(), // module_hash
+            ptr.clone(), // msg_sender
+            ptr.clone(), // msg_value
+            ptr.clone(), // tx_gas_price
+            ptr.clone(), // tx_origin
+            Value::I32(0),
+            Value::I32(0),
+            Value::I32(0),
+        ],
+    )?;
+    let Value::I64(evm_data) = evm_data[0] else {
+        bail!("create_evm_data_v3 did not return a handle")
+    };
+
+    let module = call(
+        &mut store,
+        "programs__new_program",
+        &[
+            Value::I32(HASH as i32),
+            Value::I32(CALLDATA as i32),
+            Value::I32(calldata.len() as i32),
+            Value::I64(config),
+            Value::I64(evm_data),
+            Value::I64(GAS as i64),
+        ],
+    )?;
+    let Value::I32(module) = module[0] else {
+        bail!("new_program did not return a module index")
+    };
+    assert_eq!(module, 1, "first linked program should be module 1");
+
+    // user_host bought ink at the configured price and wrote it into the
+    // program's metering global; reading it back proves the program really was
+    // deserialized, instantiated and instrumented.
+    let expected_ink = StylusConfig::new(STYLUS_VERSION, MAX_DEPTH, INK_PRICE)
+        .pricing
+        .gas_to_ink(Gas(GAS));
+    let instance = env
+        .as_ref(&store)
+        .program_instance(module as usize)?
+        .clone();
+    let ink_left = instance
+        .exports
+        .get_global(STYLUS_INK_LEFT)?
+        .get(&mut store);
+    assert_eq!(
+        ink_left,
+        Value::I64(expected_ink.0 as i64),
+        "ink was not set on the linked program"
+    );
+
+    // args_len round-trips the calldata user_host recorded for the program.
+    let args_len = call(
+        &mut store,
+        "program_internal__args_len",
+        &[Value::I32(module)],
+    )?;
+    assert_eq!(args_len[0], Value::I32(calldata.len() as i32));
     Ok(())
 }
