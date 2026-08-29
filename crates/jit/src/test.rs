@@ -571,3 +571,131 @@ fn cross_engine_instantiation() -> Result<()> {
     );
     Ok(())
 }
+
+/// Phase-1 proof: the real `user_host.wasm` and `forward.wasm` link against
+/// each other under the prover's mangled-symbol rule, in a single store.
+///
+/// This is the load-bearing check for replacing jit's native `programs`
+/// implementation with the library modules the prover actually runs. It also
+/// pins down the module cycle: `user_host` imports `forward.set_trap` while
+/// `forward` imports 42 `user_host.arbitrator_forward__*` symbols, so neither
+/// can be instantiated strictly before the other.
+#[test]
+fn link_user_host_and_forward() -> Result<()> {
+    use std::sync::{Arc, OnceLock};
+
+    use jit_link::Linker;
+    use wasmer::{AsStoreMut, Function, FunctionEnv, FunctionEnvMut, Imports};
+
+    use crate::link as jit_link;
+
+    let dir = std::path::Path::new("../../target/machines/latest");
+    if !dir.join("user_host.wasm").exists() {
+        // Requires `make build-replay-env`.
+        eprintln!("skipping: {} not built", dir.display());
+        return Ok(());
+    }
+
+    let mut store = make_jit_store();
+
+    // `forward.set_trap` cannot exist yet — forward is instantiated second,
+    // because late-binding one symbol beats late-binding forward's 42. The
+    // placeholder forwards to the real export once it does.
+    #[derive(Clone)]
+    struct SetTrap(Arc<OnceLock<Function>>);
+    let set_trap = SetTrap(Arc::new(OnceLock::new()));
+    let env = FunctionEnv::new(&mut store, set_trap.clone());
+    let trap_stub = Function::new_typed_with_env(
+        &mut store,
+        &env,
+        |mut env: FunctionEnvMut<SetTrap>| -> std::result::Result<(), wasmer::RuntimeError> {
+            let target = env.data().0.get().cloned();
+            let Some(target) = target else {
+                return Err(wasmer::RuntimeError::new("set_trap called before linking"));
+            };
+            target.call(&mut env.as_store_mut(), &[])?;
+            Ok(())
+        },
+    );
+
+    // Stubs stand in for the host namespaces jit still has to implement.
+    // Their bodies are irrelevant here; only that every import resolves is.
+    let mut host = Imports::new();
+    host.define("forward", "set_trap", trap_stub);
+    macro_rules! stub {
+        ($ns:expr, $name:expr, $f:expr) => {
+            host.define($ns, $name, Function::new_typed(&mut store, $f));
+        };
+    }
+    stub!("env", "wavm_caller_load8", |_: u32| -> u32 { 0 });
+    stub!("env", "wavm_caller_load32", |_: u32| -> u32 { 0 });
+    stub!("env", "wavm_caller_store8", |_: u32, _: u32| {});
+    stub!("env", "wavm_caller_store32", |_: u32, _: u32| {});
+    stub!("hostio", "wavm_link_module", |_: u32| -> u32 { 0 });
+    stub!("hostio", "wavm_unlink_module", || {});
+    stub!("hostio", "program_set_ink", |_: u32, _: u64| {});
+    stub!("hostio", "program_set_stack", |_: u32, _: u32| {});
+    stub!("hostio", "program_ink_left", |_: u32| -> u64 { 0 });
+    stub!("hostio", "program_ink_status", |_: u32| -> u32 { 0 });
+    stub!("hostio", "program_stack_left", |_: u32| -> u32 { 0 });
+    stub!("hostio", "program_memory_size", |_: u32| -> u32 { 0 });
+    stub!("hostio", "program_request", |x: u32| -> u32 { x });
+    stub!("hostio", "user_ink_left", || -> u64 { 0 });
+    stub!("hostio", "user_ink_status", || -> u32 { 0 });
+    stub!("hostio", "user_set_ink", |_: u64, _: u32| {});
+    for name in ["environ_get", "environ_sizes_get", "random_get"] {
+        stub!("wasi_snapshot_preview1", name, |_: u32, _: u32| -> u32 {
+            0
+        });
+    }
+    stub!("wasi_snapshot_preview1", "sched_yield", || -> u32 { 0 });
+    stub!("wasi_snapshot_preview1", "fd_write", |_: u32,
+                                                 _: u32,
+                                                 _: u32,
+                                                 _: u32|
+     -> u32 { 0 });
+    stub!("wasi_snapshot_preview1", "clock_time_get", |_: u32,
+                                                       _: u64,
+                                                       _: u32|
+     -> u32 {
+        0
+    });
+    stub!("wasi_snapshot_preview1", "proc_exit", |_: u32| {});
+
+    let mut linker = Linker::new();
+
+    let user_host = Module::new(&store, std::fs::read(dir.join("user_host.wasm"))?)?;
+    linker.instantiate(&mut store, &user_host, &host)?;
+
+    // Every one of forward's 42 imports must resolve against user_host purely
+    // through the mangling rule, with no host fallback involved.
+    let forward = Module::new(&store, std::fs::read(dir.join("forward.wasm"))?)?;
+    let forward_instance = linker.instantiate(&mut store, &forward, &Imports::new())?;
+
+    // Close the cycle.
+    set_trap
+        .0
+        .set(
+            forward_instance
+                .exports
+                .get_function("forward__set_trap")?
+                .clone(),
+        )
+        .map_err(|_| eyre::eyre!("set_trap bound twice"))?;
+
+    // forward re-exports the user-facing hostio surface; the Stylus user
+    // program imports these as `vm_hooks`.
+    assert!(
+        forward_instance
+            .exports
+            .get_function("vm_hooks__read_args")
+            .is_ok()
+    );
+    assert!(
+        forward_instance
+            .exports
+            .get_function("vm_hooks__storage_load_bytes32")
+            .is_ok()
+    );
+    Ok(())
+}
