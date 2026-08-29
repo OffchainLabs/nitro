@@ -15,9 +15,13 @@
 //! memory a word at a time, which makes these four the hottest functions on the
 //! path.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 
 use arbutil::{Bytes32, evm::user::UserOutcomeKind};
+use caller_env::GoRuntimeState;
 use eyre::{Result, bail};
 use prover::programs::{
     STYLUS_ENTRY_POINT,
@@ -150,6 +154,8 @@ pub struct WavmEnv {
     /// Rendezvous with the main thread. Absent until the cothread is spawned,
     /// which is what makes a program that tries to park say so plainly.
     channels: Option<Arc<Channels>>,
+    /// The clock and PRNG, shared with `replay.wasm`'s store.
+    go_state: Arc<Mutex<GoRuntimeState>>,
 }
 
 impl WavmEnv {
@@ -188,6 +194,20 @@ impl WavmEnv {
             Some(func) => Ok(func),
             None => bail!("user_host has no export {name}"),
         }
+    }
+
+    /// Adopts the clock and PRNG `replay.wasm` is using.
+    ///
+    /// Sharing is not an optimisation: the proof machine has one
+    /// `wasi_stub.wasm` instance serving both modules, so any `random_get` or
+    /// `clock_time_get` user_host performs consumes from the same stream
+    /// replay sees. Separate state would silently diverge.
+    pub fn set_go_state(&mut self, go_state: Arc<Mutex<GoRuntimeState>>) {
+        self.go_state = go_state;
+    }
+
+    fn go_state(&self) -> std::sync::MutexGuard<'_, GoRuntimeState> {
+        self.go_state.lock().expect("go runtime state poisoned")
     }
 
     pub fn set_channels(&mut self, channels: Arc<Channels>) {
@@ -561,4 +581,38 @@ pub fn exports(store: &mut StoreMut, env: &FunctionEnv<WavmEnv>) -> Exports {
         Function::new_typed_with_env(store, env, caller_store32),
     );
     ns
+}
+
+// The wasip1 surface `user_host.wasm` pulls in through Rust's std. In the
+// proof machine one `wasi_stub.wasm` instance serves both it and
+// `replay.wasm`, so the clock and PRNG below are the same ones replay draws
+// from — see `WavmEnv::set_go_state`.
+
+impl caller_env::ExecEnv for WavmEnv {
+    fn advance_time(&mut self, ns: u64) {
+        self.go_state().time += ns;
+    }
+
+    fn get_time(&self) -> u64 {
+        self.go_state().time
+    }
+
+    fn next_rand_u32(&mut self) -> u32 {
+        use rand::Rng;
+        self.go_state().rng.next_u32()
+    }
+
+    fn print_string(&mut self, bytes: &[u8]) {
+        eprintln!("JIT: user_host says: {}", String::from_utf8_lossy(bytes));
+    }
+}
+
+impl caller_env::wasmer_traits::HasMemory for WavmEnv {
+    fn memory(&self) -> Memory {
+        // wasi writes into whichever module called it, and only user_host
+        // imports this namespace.
+        self.user_host_memory
+            .clone()
+            .expect("user_host's memory was not registered before a wasi call")
+    }
 }

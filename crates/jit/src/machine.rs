@@ -6,7 +6,7 @@ use std::{
     fs::File,
     io::{self, BufReader, BufWriter, ErrorKind, Read},
     net::TcpStream,
-    sync::Arc,
+    sync::{Arc, Mutex, MutexGuard},
     time::Instant,
 };
 
@@ -220,8 +220,13 @@ pub type ModuleAsm = Arc<[u8]>;
 pub struct WasmEnv {
     /// Mechanism for reading and writing the module's memory
     pub memory: Option<Memory>,
-    /// Go's general runtime state
-    pub go_state: GoRuntimeState,
+    /// Go's general runtime state.
+    ///
+    /// Shared with the store holding `user_host.wasm`: the proof machine
+    /// serves both modules from one `wasi_stub.wasm` instance, so a single
+    /// monotonic clock and PRNG stream covers them both. Two independent
+    /// copies would diverge the moment user_host drew from its own.
+    pub go_state: Arc<Mutex<GoRuntimeState>>,
     /// Validation input (globals, inbox, preimages). Note: module_asms is drained
     /// into the `module_asms` field below during loading, so it will be empty at runtime.
     pub input: ValidationInput,
@@ -235,6 +240,11 @@ pub struct WasmEnv {
 }
 
 impl WasmEnv {
+    /// The clock and PRNG shared with the store holding `user_host.wasm`.
+    pub(crate) fn go_state(&self) -> MutexGuard<'_, GoRuntimeState> {
+        self.go_state.lock().expect("go runtime state poisoned")
+    }
+
     /// Ensures the [`ValidationInput`] is loaded and returns a mutable reference to it.
     ///
     /// On the first wavmio call: reads a validator address from stdin, forks, connects to

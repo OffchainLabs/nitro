@@ -746,7 +746,7 @@ fn load_machine(
     program_exec_here: bool,
 ) -> Result<Option<Loaded>> {
     use prover::programs::config::CompileConfig;
-    use wasmer::{AsStoreMut, Exports, Function, Imports, Memory, MemoryType, sys::Target};
+    use wasmer::{AsStoreMut, Imports, Memory, MemoryType, sys::Target};
 
     use crate::link::{Linker, load_libraries};
 
@@ -758,30 +758,12 @@ fn load_machine(
         }
     }
 
-    // The wasip1 surface user_host pulls in through std. A real runner hands
-    // over the same state replay.wasm is using; none of it is reached on the
-    // paths under test.
-    let mut probe = make_jit_store();
-    let mut wasi = Exports::new();
-    macro_rules! stub {
-        ($name:expr, $f:expr) => {
-            wasi.insert($name, Function::new_typed(&mut probe, $f));
-        };
-    }
-    for name in ["environ_get", "environ_sizes_get", "random_get"] {
-        stub!(name, |_: u32, _: u32| -> u32 { 0 });
-    }
-    stub!("sched_yield", || -> u32 { 0 });
-    stub!("fd_write", |_: u32, _: u32, _: u32, _: u32| -> u32 { 0 });
-    stub!("clock_time_get", |_: u32, _: u64, _: u32| -> u32 { 0 });
-    stub!("proc_exit", |_: u32| {});
-
     let (mut store, env, user_host) = load_libraries(
         dir,
         CompileConfig::version(stylus_version, false).engine(Target::default()),
         asms,
-        || probe,
-        wasi,
+        make_jit_store(),
+        Default::default(),
     )?;
 
     // Stands in for replay.wasm's memory. In the cothread shape it lives in

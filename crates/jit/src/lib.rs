@@ -35,6 +35,16 @@ pub struct ValidatorOpts {
     /// Path to the `replay.wasm` binary
     #[clap(short, long)]
     pub binary: PathBuf,
+    /// Machine directory holding `user_host.wasm`, `forward.wasm` and
+    /// `program_exec.wasm`.
+    ///
+    /// Given these, jit runs the Stylus host by executing the same modules the
+    /// prover does, so its hostio semantics follow the machine rather than the
+    /// version jit was built at. Without it jit falls back to its own native
+    /// implementation, which is only correct when binary and machine come from
+    /// the same commit.
+    #[clap(long)]
+    pub machine_dir: Option<PathBuf>,
     /// Use Cranelift backend
     #[clap(long, default_value_t = true)]
     pub cranelift: bool,

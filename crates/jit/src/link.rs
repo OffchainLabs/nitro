@@ -10,7 +10,11 @@
 //! lets jit run the very same `user_host.wasm` bytes the prover does, instead
 //! of a native reimplementation that has to be kept in lockstep with them.
 
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{Arc, Mutex},
+};
 
 use arbutil::Bytes32;
 use eyre::{Result, bail};
@@ -107,12 +111,10 @@ pub const REQUIRED_LIBRARIES: [&str; 3] = ["user_host.wasm", "forward.wasm", "pr
 /// Builds the store that holds `user_host.wasm`, `forward.wasm` and, later, the
 /// Stylus programs they run.
 ///
-/// `wasi` supplies the `wasi_snapshot_preview1` namespace. It is a parameter
-/// rather than something built here because the proof machine serves both
-/// `replay.wasm` and `user_host.wasm` from a single `wasi_stub.wasm` instance,
-/// so they share one `GoRuntimeState` — a monotonic clock and a seeded PRNG.
-/// Giving user_host its own would silently desync the stream replay sees, so
-/// the caller has to hand over the state it is already using.
+/// `go_state` is the clock and PRNG `replay.wasm` is already using. The proof
+/// machine serves both modules from a single `wasi_stub.wasm` instance, so
+/// they share one stream; giving user_host its own would silently desync what
+/// replay sees.
 ///
 /// The returned store is not yet on a cothread. Handing it over is
 /// [`crate::cothread::Cothread::spawn`]'s job, and must happen after any fork:
@@ -122,8 +124,8 @@ pub fn load_libraries(
     dir: &Path,
     stylus_engine: Engine,
     asms: HashMap<Bytes32, Vec<u8>>,
-    make_store: impl FnOnce() -> Store,
-    wasi: wasmer::Exports,
+    mut store: Store,
+    go_state: Arc<Mutex<caller_env::GoRuntimeState>>,
 ) -> Result<(Store, FunctionEnv<WavmEnv>, Instance)> {
     for name in REQUIRED_LIBRARIES {
         if !dir.join(name).exists() {
@@ -135,16 +137,30 @@ pub fn load_libraries(
         }
     }
 
-    let mut store = make_store();
     let env = FunctionEnv::new(&mut store, WavmEnv::default());
-    env.as_mut(&mut store)
-        .set_programs_source(stylus_engine, asms);
+    {
+        let data = env.as_mut(&mut store);
+        data.set_programs_source(stylus_engine, asms);
+        data.set_go_state(go_state);
+    }
 
     let mut host = Imports::new();
     host.register_namespace("env", wavm_env::exports(&mut store.as_store_mut(), &env));
     host.register_namespace(
         "hostio",
         wavm_env::hostio_exports(&mut store.as_store_mut(), &env),
+    );
+    // `exports` deliberately omits proc_exit, leaving how a guest exit
+    // surfaces to the embedder. A library module calling it is a panic
+    // unwinding out of user_host, which must not take the process down.
+    let mut wasi = caller_env::wasip1_stub::host::exports(&mut store.as_store_mut(), &env);
+    wasi.insert(
+        "proc_exit",
+        Function::new_typed(&mut store, |code: u32| -> Result<(), RuntimeError> {
+            Err(RuntimeError::new(format!(
+                "a library module called proc_exit({code})"
+            )))
+        }),
     );
     host.register_namespace("wasi_snapshot_preview1", wasi);
 

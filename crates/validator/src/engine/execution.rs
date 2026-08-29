@@ -44,6 +44,8 @@ pub async fn validate_native(
             debug: false, /* JIT's debug messages are using printlns, which would clutter the
                            * server logs */
             require_success: false, // Relevant for JIT binary only.
+            // Opt-in for now: jit still defaults to its own native Stylus host.
+            machine_dir: None,
         },
         input_mode: jit::InputMode::Native(
             ValidationInput::from_request(&input, local_target()).map_err(|e| e.to_string())?,

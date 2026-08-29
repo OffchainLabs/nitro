@@ -20,15 +20,15 @@ impl<'a> JitEnv<'a> for WasmEnvMut<'a> {
 
 impl ExecEnv for WasmEnv {
     fn advance_time(&mut self, ns: u64) {
-        self.go_state.time += ns;
+        self.go_state().time += ns;
     }
 
     fn get_time(&self) -> u64 {
-        self.go_state.time
+        self.go_state().time
     }
 
     fn next_rand_u32(&mut self) -> u32 {
-        self.go_state.rng.next_u32()
+        self.go_state().rng.next_u32()
     }
 
     fn print_string(&mut self, bytes: &[u8]) {
