@@ -10,10 +10,16 @@
 //! lets jit run the very same `user_host.wasm` bytes the prover does, instead
 //! of a native reimplementation that has to be kept in lockstep with them.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, path::Path};
 
+use arbutil::Bytes32;
 use eyre::{Result, bail};
-use wasmer::{Extern, Imports, Instance, Module, Store};
+use wasmer::{
+    AsStoreMut, Engine, Extern, Function, FunctionEnv, FunctionEnvMut, Imports, Instance, Module,
+    RuntimeError, Store,
+};
+
+use crate::wavm_env::{self, WavmEnv};
 
 /// Marks an import that must be resolved against the *caller's* module rather
 /// than the importer's. The prover strips this prefix before qualifying the
@@ -92,4 +98,99 @@ impl Linker {
         }
         Ok(instance)
     }
+}
+
+/// The library modules a machine directory must carry for jit to load rather
+/// than reimplement them.
+pub const REQUIRED_LIBRARIES: [&str; 3] = ["user_host.wasm", "forward.wasm", "program_exec.wasm"];
+
+/// Builds the store that holds `user_host.wasm`, `forward.wasm` and, later, the
+/// Stylus programs they run.
+///
+/// `wasi` supplies the `wasi_snapshot_preview1` namespace. It is a parameter
+/// rather than something built here because the proof machine serves both
+/// `replay.wasm` and `user_host.wasm` from a single `wasi_stub.wasm` instance,
+/// so they share one `GoRuntimeState` — a monotonic clock and a seeded PRNG.
+/// Giving user_host its own would silently desync the stream replay sees, so
+/// the caller has to hand over the state it is already using.
+///
+/// The returned store is not yet on a cothread. Handing it over is
+/// [`crate::cothread::Cothread::spawn`]'s job, and must happen after any fork:
+/// `WasmEnv::acquire_input` forks on the first wavmio call and relies on the
+/// process being single-threaded at that point.
+pub fn load_libraries(
+    dir: &Path,
+    stylus_engine: Engine,
+    asms: HashMap<Bytes32, Vec<u8>>,
+    make_store: impl FnOnce() -> Store,
+    wasi: wasmer::Exports,
+) -> Result<(Store, FunctionEnv<WavmEnv>, Instance)> {
+    for name in REQUIRED_LIBRARIES {
+        if !dir.join(name).exists() {
+            bail!(
+                "{} has no {name}; this machine directory predates jit loading the \
+                 library modules, so it cannot be validated by this binary",
+                dir.display()
+            );
+        }
+    }
+
+    let mut store = make_store();
+    let env = FunctionEnv::new(&mut store, WavmEnv::default());
+    env.as_mut(&mut store)
+        .set_programs_source(stylus_engine, asms);
+
+    let mut host = Imports::new();
+    host.register_namespace("env", wavm_env::exports(&mut store.as_store_mut(), &env));
+    host.register_namespace(
+        "hostio",
+        wavm_env::hostio_exports(&mut store.as_store_mut(), &env),
+    );
+    host.register_namespace("wasi_snapshot_preview1", wasi);
+
+    // user_host imports forward.set_trap while forward imports 42 symbols from
+    // user_host, so the two cannot be instantiated in either order. The prover
+    // has no such constraint — it collects every library's exports before
+    // linking any — so this trampoline stands in for set_trap until forward
+    // exists. One forward declaration beats forward's 42, and implementing
+    // set_trap natively would put trap semantics back into jit.
+    let trap = std::sync::Arc::new(std::sync::OnceLock::<Function>::new());
+    let trap_env = FunctionEnv::new(&mut store, trap.clone());
+    host.define(
+        "forward",
+        "set_trap",
+        Function::new_typed_with_env(
+            &mut store,
+            &trap_env,
+            |mut env: FunctionEnvMut<std::sync::Arc<std::sync::OnceLock<Function>>>|
+             -> Result<(), RuntimeError> {
+                let target = env.data().get().cloned();
+                let Some(target) = target else {
+                    return Err(RuntimeError::new("set_trap before forward.wasm was linked"));
+                };
+                target.call(&mut env.as_store_mut(), &[])?;
+                Ok(())
+            },
+        ),
+    );
+
+    let mut linker = Linker::new();
+    let user_host_module = Module::new(&store, std::fs::read(dir.join("user_host.wasm"))?)?;
+    let user_host = linker.instantiate(&mut store, &user_host_module, &host)?;
+    let forward_module = Module::new(&store, std::fs::read(dir.join("forward.wasm"))?)?;
+    let forward = linker.instantiate(&mut store, &forward_module, &Imports::new())?;
+    if trap
+        .set(forward.exports.get_function("forward__set_trap")?.clone())
+        .is_err()
+    {
+        bail!("forward.set_trap was bound twice");
+    }
+
+    {
+        let data = env.as_mut(&mut store);
+        data.set_user_host_memory(user_host.exports.get_memory("memory")?.clone());
+        data.set_vm_hooks(&forward);
+        data.set_user_host_exports(&user_host);
+    }
+    Ok((store, env, user_host))
 }

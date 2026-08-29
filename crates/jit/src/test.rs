@@ -746,118 +746,70 @@ fn load_machine(
     program_exec_here: bool,
 ) -> Result<Option<Loaded>> {
     use prover::programs::config::CompileConfig;
-    use wasmer::{
-        AsStoreMut, Function, FunctionEnv, FunctionEnvMut, Imports, Memory, MemoryType, sys::Target,
-    };
+    use wasmer::{AsStoreMut, Exports, Function, Imports, Memory, MemoryType, sys::Target};
 
-    use crate::{link::Linker, wavm_env::WavmEnv};
+    use crate::link::{Linker, load_libraries};
 
     let dir = std::path::Path::new("../../target/machines/latest");
-    for name in ["user_host.wasm", "forward.wasm", "program_exec.wasm"] {
+    for name in crate::link::REQUIRED_LIBRARIES {
         if !dir.join(name).exists() {
             eprintln!("skipping: {name} not built — run `make build-replay-env`");
             return Ok(None);
         }
     }
 
-    let mut store = make_jit_store();
-    let env = FunctionEnv::new(&mut store, WavmEnv::default());
-    let caller = Memory::new(&mut store, MemoryType::new(64, None, false))?;
-    {
-        let data = env.as_mut(&mut store);
-        data.set_caller(Some(crate::wavm_env::Caller::Host(caller.clone())));
-        data.set_programs_source(
-            CompileConfig::version(stylus_version, false).engine(Target::default()),
-            asms,
-        );
-    }
-
-    let mut host = Imports::new();
-    host.register_namespace(
-        "env",
-        crate::wavm_env::exports(&mut store.as_store_mut(), &env),
-    );
-    host.register_namespace(
-        "hostio",
-        crate::wavm_env::hostio_exports(&mut store.as_store_mut(), &env),
-    );
-
-    // user_host imports forward.set_trap while forward imports 42 symbols from
-    // user_host, so one of the two has to be forward-declared. See link.rs.
-    #[derive(Clone)]
-    struct SetTrap(std::sync::Arc<std::sync::OnceLock<Function>>);
-    let set_trap = SetTrap(std::sync::Arc::new(std::sync::OnceLock::new()));
-    let trap_env = FunctionEnv::new(&mut store, set_trap.clone());
-    host.define(
-        "forward",
-        "set_trap",
-        Function::new_typed_with_env(
-            &mut store,
-            &trap_env,
-            |mut env: FunctionEnvMut<SetTrap>| -> std::result::Result<(), wasmer::RuntimeError> {
-                let target = env.data().0.get().cloned();
-                let Some(target) = target else {
-                    return Err(wasmer::RuntimeError::new("set_trap before linking"));
-                };
-                target.call(&mut env.as_store_mut(), &[])?;
-                Ok(())
-            },
-        ),
-    );
-
-    // The wasip1 surface user_host pulls in through std. None of it is reached
-    // on the paths under test; a real runner shares replay.wasm's stub state.
+    // The wasip1 surface user_host pulls in through std. A real runner hands
+    // over the same state replay.wasm is using; none of it is reached on the
+    // paths under test.
+    let mut probe = make_jit_store();
+    let mut wasi = Exports::new();
     macro_rules! stub {
-        ($ns:expr, $name:expr, $f:expr) => {
-            host.define($ns, $name, Function::new_typed(&mut store, $f));
+        ($name:expr, $f:expr) => {
+            wasi.insert($name, Function::new_typed(&mut probe, $f));
         };
     }
     for name in ["environ_get", "environ_sizes_get", "random_get"] {
-        stub!("wasi_snapshot_preview1", name, |_: u32, _: u32| -> u32 {
-            0
-        });
+        stub!(name, |_: u32, _: u32| -> u32 { 0 });
     }
-    stub!("wasi_snapshot_preview1", "sched_yield", || -> u32 { 0 });
-    stub!("wasi_snapshot_preview1", "fd_write", |_: u32,
-                                                 _: u32,
-                                                 _: u32,
-                                                 _: u32|
-     -> u32 { 0 });
-    stub!("wasi_snapshot_preview1", "clock_time_get", |_: u32,
-                                                       _: u64,
-                                                       _: u32|
-     -> u32 {
-        0
-    });
-    stub!("wasi_snapshot_preview1", "proc_exit", |_: u32| {});
+    stub!("sched_yield", || -> u32 { 0 });
+    stub!("fd_write", |_: u32, _: u32, _: u32, _: u32| -> u32 { 0 });
+    stub!("clock_time_get", |_: u32, _: u64, _: u32| -> u32 { 0 });
+    stub!("proc_exit", |_: u32| {});
 
-    let mut linker = Linker::new();
-    let user_host_module = Module::new(&store, std::fs::read(dir.join("user_host.wasm"))?)?;
-    let user_host = linker.instantiate(&mut store, &user_host_module, &host)?;
-    let forward_module = Module::new(&store, std::fs::read(dir.join("forward.wasm"))?)?;
-    let forward = linker.instantiate(&mut store, &forward_module, &Imports::new())?;
-    set_trap
-        .0
-        .set(forward.exports.get_function("forward__set_trap")?.clone())
-        .map_err(|_| eyre::eyre!("set_trap bound twice"))?;
+    let (mut store, env, user_host) = load_libraries(
+        dir,
+        CompileConfig::version(stylus_version, false).engine(Target::default()),
+        asms,
+        || probe,
+        wasi,
+    )?;
+
+    // Stands in for replay.wasm's memory. In the cothread shape it lives in
+    // the other store and is reached through a RawWindow instead.
+    let caller = Memory::new(&mut store, MemoryType::new(64, None, false))?;
+    env.as_mut(&mut store)
+        .set_caller(Some(crate::wavm_env::Caller::Host(caller.clone())));
 
     // program_exec's program_internal.* imports resolve against user_host; its
     // hostio.* ones against the host namespace. With a cothread it lives on
     // the main thread instead, so this is optional.
     let program_exec = match program_exec_here {
         true => {
+            let mut host = Imports::new();
+            for (name, external) in user_host.exports.iter() {
+                if let Some(short) = name.strip_prefix("program_internal__") {
+                    host.define("program_internal", short, external.clone());
+                }
+            }
+            host.register_namespace(
+                "hostio",
+                crate::wavm_env::hostio_exports(&mut store.as_store_mut(), &env),
+            );
             let module = Module::new(&store, std::fs::read(dir.join("program_exec.wasm"))?)?;
-            Some(linker.instantiate(&mut store, &module, &host)?)
+            Some(Linker::new().instantiate(&mut store, &module, &host)?)
         }
         false => None,
     };
-
-    {
-        let data = env.as_mut(&mut store);
-        data.set_user_host_memory(user_host.exports.get_memory("memory")?.clone());
-        data.set_vm_hooks(&forward);
-        data.set_user_host_exports(&user_host);
-    }
 
     Ok(Some(Loaded {
         store,
