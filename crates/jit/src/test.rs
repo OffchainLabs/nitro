@@ -520,3 +520,54 @@ fn test_f64_binary_nan_canonicalization() -> Result<()> {
     }
     Ok(())
 }
+
+/// Spike for the store-placement question in the plan: can a module compiled by
+/// a plain engine be instantiated into a store whose engine carries the Stylus
+/// middleware stack?
+///
+/// This matters because a wasmer `Store` has exactly one engine. The Stylus
+/// engine pushes ink metering and depth checking onto every module it compiles
+/// (`CompileConfig::push_stylus_middlewares`), which must never be applied to
+/// `user_host.wasm`. If instantiation is engine-agnostic then `user_host.wasm`,
+/// `forward.wasm` and the Stylus user programs can share one store — each
+/// compiled by the engine appropriate to it — and no cross-store call is needed
+/// on the hostio path.
+#[test]
+fn cross_engine_instantiation() -> Result<()> {
+    use prover::programs::config::CompileConfig;
+    use wasmer::sys::Target;
+
+    // A memory is required: the Stylus middleware stack includes HeapBound,
+    // which refuses to compile a module without one.
+    let wat = r#"(module
+        (memory (export "memory") 1)
+        (func (export "answer") (result i32) (i32.const 42)))"#;
+    let wasm = wasmer::wat2wasm(wat.as_bytes())?.to_vec();
+
+    // Compile with a plain engine, exactly as user_host.wasm would be.
+    let plain_store = make_jit_store();
+    let module = Module::new(&plain_store, &wasm)?;
+
+    // Instantiate into a store owned by the Stylus engine, which has the
+    // metering middleware the plain module must not be subjected to.
+    let compile = CompileConfig::version(2, false);
+    let mut stylus_store = compile.store(Target::default(), true);
+    let instance = Instance::new(&mut stylus_store, &module, &imports! {})?;
+
+    let answer = instance.exports.get_function("answer")?;
+    let result = answer.call(&mut stylus_store, &[])?;
+    assert_eq!(result[0], Value::I32(42));
+
+    // Control: the Stylus engine cannot compile this module at all, because
+    // its middleware requires the Stylus program shape (here, a
+    // `vm_hooks.pay_for_memory_grow` import). That the plain-compiled module
+    // instantiated and ran in this very store is therefore proof that
+    // instantiation reuses the existing artifact rather than recompiling with
+    // the store's engine — had it recompiled, it would have failed the same way.
+    assert!(
+        Module::new(&stylus_store, &wasm).is_err(),
+        "control failed: the Stylus engine compiled a module its middleware should reject, \
+         so this test no longer proves that instantiation preserves the original compilation"
+    );
+    Ok(())
+}
