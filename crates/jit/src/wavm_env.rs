@@ -17,9 +17,10 @@
 
 use std::collections::HashMap;
 
-use arbutil::Bytes32;
+use arbutil::{Bytes32, evm::user::UserOutcomeKind};
 use eyre::{Result, bail};
 use prover::programs::{
+    STYLUS_ENTRY_POINT,
     depth::STYLUS_STACK_LEFT,
     meter::{STYLUS_INK_LEFT, STYLUS_INK_STATUS},
 };
@@ -278,9 +279,41 @@ fn unlink_module(mut env: FunctionEnvMut<WavmEnv>) {
     env.data_mut().programs.pop();
 }
 
+/// `program_call_main` — run a linked program's entry point.
+///
+/// The proof machine switches to a cothread before entering the program
+/// (`prover::host::Hostio::ProgramCallMain`) so that a hostio can later hand
+/// control back to Go mid-execution. Here the call is direct, which is correct
+/// only for programs that never park; `program_request` rejects the rest.
+///
+/// A trap becomes `Failure`, matching the recovery landing pad WAVM jumps to
+/// when the cothread errors.
+fn program_call_main(
+    mut env: FunctionEnvMut<WavmEnv>,
+    module: u32,
+    args_len: u32,
+) -> Result<u32, RuntimeError> {
+    let entry = {
+        let (data, store) = env.data_and_store_mut();
+        data.program_instance(module as usize)
+            .map_err(err)?
+            .exports
+            .get_typed_function::<u32, u32>(&store, STYLUS_ENTRY_POINT)
+            .map_err(|e| RuntimeError::new(format!("program has no {STYLUS_ENTRY_POINT}: {e}")))?
+    };
+
+    // While the program runs, it is the caller that user_host acts for.
+    let previous = env
+        .data_mut()
+        .set_caller(Some(Caller::Program(module as usize)));
+    let status = entry.call(&mut env.as_store_mut(), args_len);
+    env.data_mut().set_caller(previous);
+
+    Ok(status.unwrap_or(UserOutcomeKind::Failure as u32))
+}
+
 /// Builds the `hostio` namespace that `user_host.wasm` and `program_exec.wasm`
-/// import, minus the three thread-switching entries which belong to the
-/// cothread.
+/// import.
 pub fn hostio_exports(store: &mut StoreMut, env: &FunctionEnv<WavmEnv>) -> Exports {
     let mut ns = Exports::new();
     macro_rules! func {
@@ -291,6 +324,24 @@ pub fn hostio_exports(store: &mut StoreMut, env: &FunctionEnv<WavmEnv>) -> Expor
 
     func!("wavm_link_module", link_module);
     func!("wavm_unlink_module", unlink_module);
+    func!("program_call_main", program_call_main);
+
+    // Parking needs a second stack to park on. Until the cothread exists, a
+    // program that tries to call back into Go mid-execution fails loudly
+    // rather than deadlocking or silently returning a wrong answer.
+    func!("program_request", |_: FunctionEnvMut<WavmEnv>,
+                              _: u32|
+     -> Result<u32, RuntimeError> {
+        Err(RuntimeError::new(
+            "program_request: this program calls back into the host mid-execution, \
+                 which needs the cothread",
+        ))
+    });
+    func!("program_continue", |_: FunctionEnvMut<WavmEnv>,
+                               _: u32|
+     -> Result<u32, RuntimeError> {
+        Err(RuntimeError::new("program_continue: nothing is parked"))
+    });
 
     // Explicit-index forms, used from the `programs__*` direction.
     func!("program_ink_left", |mut env: FunctionEnvMut<WavmEnv>,
