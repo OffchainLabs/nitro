@@ -14,10 +14,10 @@
 
 # parent_pre_push_hook_path
 # Prints the absolute path where git looks for this repo's pre-push hook.
-# Not `$(git rev-parse --git-dir)/hooks`: in a linked worktree that names
-# .git/worktrees/<name>/hooks, which git never reads. `--git-path` answers
-# relative to the current directory when it can, and every caller runs
-# from the parent repo root.
+# Resolves against the current directory, so call it from the parent repo:
+# from inside a submodule it answers with that submodule's hook path.
+# `--git-path` rather than `--git-dir`/hooks because it follows
+# core.hooksPath and, in a linked worktree, names the shared hooks dir.
 parent_pre_push_hook_path() {
   _hook=$(git rev-parse --git-path hooks/pre-push) || return 1
   case "$_hook" in
