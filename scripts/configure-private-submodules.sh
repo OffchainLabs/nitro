@@ -84,7 +84,7 @@ detect_prefers_ssh
 install_pre_push_hook() {
   tgt_hook=$1
   tgt_hooks_dir=$(dirname "$tgt_hook")
-  sentinel="# nitro-private: pre-push-private-check"
+  sentinel=$HOOK_SENTINEL
 
   if [ ! -x "$hook_script" ]; then
     echo "ERROR: $hook_script missing or not executable" >&2
@@ -96,11 +96,16 @@ install_pre_push_hook() {
     return 1
   }
 
-  if [ -e "$tgt_hook" ] && ! grep -qF "$sentinel" "$tgt_hook" 2>/dev/null; then
-    echo "WARNING: $tgt_hook exists and wasn't installed by this script; leaving it alone." >&2
-    echo "         Integrate '$hook_script \"\$@\"' into your hook to re-enable the private-push guard." >&2
-    return 0
-  fi
+  state=0
+  hook_sentinel_state "$tgt_hook" || state=$?
+  case "$state" in
+    1)
+      echo "WARNING: $tgt_hook exists and wasn't installed by this script; leaving it alone." >&2
+      echo "         Integrate '$hook_script \"\$@\"' into your hook to re-enable the private-push guard." >&2
+      return 0
+      ;;
+    3) return 1 ;;
+  esac
 
   # Write atomically (tmp + mv) so a killed script never leaves a
   # half-written hook that would break all future pushes.
@@ -353,23 +358,17 @@ while IFS= read -r key; do
         echo "ERROR: Failed to set remote.origin.pushurl for '${name}'" >&2
         exit 1
       fi
-      # The submodule's own hooks live under its git-dir (typically
-      # .git/modules/<name>/hooks/ for a normal submodule). The guard
-      # runs when a dev invokes `git push` from inside the submodule —
-      # where parent-scope pushurl and insteadOf rules are invisible, so
-      # a cleared submodule-scope rewrite would otherwise send the push
-      # to the public remote without any warning.
+      # The guard runs when a dev invokes `git push` from inside the
+      # submodule — where parent-scope pushurl and insteadOf rules are
+      # invisible, so a cleared submodule-scope rewrite would otherwise
+      # send the push to the public remote without any warning.
       rc=0
-      sub_git_dir=$(git -C "$path" rev-parse --git-dir 2>&1) || rc=$?
+      sub_hook=$(submodule_pre_push_hook_path "$path") || rc=$?
       if [ "$rc" -ne 0 ]; then
-        echo "ERROR: git -C '$path' rev-parse --git-dir failed (rc=$rc): $sub_git_dir" >&2
+        echo "ERROR: could not resolve the pre-push hook path for '$path' (rc=$rc)" >&2
         exit 1
       fi
-      case "$sub_git_dir" in
-        /*) ;;
-        *) sub_git_dir="${repo_root}/${path}/${sub_git_dir}" ;;
-      esac
-      install_pre_push_hook "${sub_git_dir}/hooks/pre-push"
+      install_pre_push_hook "$sub_hook"
     fi
   elif [ "$submodule_initialized" = "1" ]; then
     # Not in conf: drop any submodule-local rule / pushurl we may have
