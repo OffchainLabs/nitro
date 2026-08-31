@@ -59,10 +59,7 @@ fi
 
 repo_root=$(pwd -P)
 
-# Checked so we fail here rather than writing a hook that never fires. The
-# installed hook does not point at this copy — it resolves the script from
-# whichever tree is being pushed, so no path into this checkout is baked in.
-hook_script="${repo_root}/scripts/pre-push-private-check.sh"
+hook_script="${repo_root}/${GUARD_SCRIPT_REL}"
 
 # detect_prefers_ssh sets `prefers_ssh` to 0 or 1 — see lib for rationale.
 # When 1 we fold both public URL forms as multi-valued insteadOf on the
@@ -86,9 +83,11 @@ install_pre_push_hook() {
   tgt_hooks_dir=$(dirname "$tgt_hook")
   sentinel=$HOOK_SENTINEL
 
+  # A warning, not a failure: the hook resolves the script from the tree being
+  # pushed, so this copy being unusable does not stop it working elsewhere.
   if [ ! -x "$hook_script" ]; then
-    echo "ERROR: $hook_script missing or not executable" >&2
-    return 1
+    echo "WARNING: $hook_script is missing or not executable; the guard will not" >&2
+    echo "         run for pushes from this checkout until that is fixed." >&2
   fi
 
   mkdir -p "$tgt_hooks_dir" || {
@@ -101,7 +100,8 @@ install_pre_push_hook() {
   case "$state" in
     1)
       echo "WARNING: $tgt_hook exists and wasn't installed by this script; leaving it alone." >&2
-      echo "         Integrate '$hook_script \"\$@\"' into your hook to re-enable the private-push guard." >&2
+      echo "         To re-enable the guard, call ${GUARD_SCRIPT_REL} from your hook," >&2
+      echo "         resolving it against 'git rev-parse --show-toplevel' rather than a fixed path." >&2
       return 0
       ;;
     3) return 1 ;;
@@ -117,13 +117,29 @@ $sentinel
 # Blocks accidental pushes to public OffchainLabs remotes from a
 # -private workspace. See the target script for the bypass knobs.
 #
-# The tree being pushed is resolved here rather than baked in: this hook is
-# shared by every worktree, and core.hooksPath can share it machine-wide.
-# Exiting 0 when the script is absent keeps it inert in unrelated trees.
-top=\$(git rev-parse --show-superproject-working-tree 2>/dev/null)
-[ -n "\$top" ] || top=\$(git rev-parse --show-toplevel 2>/dev/null)
-[ -n "\$top" ] && [ -x "\$top/scripts/pre-push-private-check.sh" ] || exit 0
-exec "\$top/scripts/pre-push-private-check.sh" "\$@"
+# Resolved here rather than baked in: this hook is shared by every worktree,
+# and core.hooksPath can share it machine-wide. Either candidate can be the
+# workspace — superproject when pushing from a submodule, toplevel when
+# nitro-private is itself somebody's submodule.
+for _top in \\
+  "\$(git rev-parse --show-superproject-working-tree 2>/dev/null)" \\
+  "\$(git rev-parse --show-toplevel 2>/dev/null)"
+do
+  [ -n "\$_top" ] && [ -x "\$_top/$GUARD_SCRIPT_REL" ] || continue
+  exec "\$_top/$GUARD_SCRIPT_REL" "\$@"
+done
+
+# Inert in the unrelated trees a machine-wide core.hooksPath drags in, but
+# refused inside a nitro-private workspace, where silence would drop the guard
+# exactly where it earns its keep.
+case "\$(git config --get remote.origin.url 2>/dev/null)" in
+  *[Oo]ffchain[Ll]abs/nitro-private*)
+    echo "pre-push: $GUARD_SCRIPT_REL not found in this workspace; refusing." >&2
+    echo "  Restore it, or bypass with 'git push --no-verify'." >&2
+    exit 1
+    ;;
+esac
+exit 0
 EOF
   chmod +x "$tmp"
   mv "$tmp" "$tgt_hook"
@@ -137,11 +153,15 @@ if [ "$rc" -ne 0 ]; then
   echo "ERROR: could not resolve the parent pre-push hook path (rc=$rc)" >&2
   exit 1
 fi
-if git config --get core.hooksPath >/dev/null 2>&1; then
-  echo "WARNING: core.hooksPath is set, so the guard goes to ${parent_hook}," >&2
-  echo "         outside this repo and shared with every repo using that path." >&2
-fi
+case "$parent_hook" in
+  "${repo_root}"/*) ;;
+  *)
+    echo "WARNING: core.hooksPath puts the guard at ${parent_hook}, outside this" >&2
+    echo "         repo, where every repo sharing that path will run it." >&2
+    ;;
+esac
 parent_hook_installed=1
+sub_hooks_failed=""
 install_pre_push_hook "$parent_hook" || parent_hook_installed=0
 
 # Clear only the insteadof keys we manage, not the whole url.<base> section
@@ -368,7 +388,9 @@ while IFS= read -r key; do
         echo "ERROR: could not resolve the pre-push hook path for '$path' (rc=$rc)" >&2
         exit 1
       fi
-      install_pre_push_hook "$sub_hook"
+      # Soft, like the parent's: one submodule with an unwritable hooks dir
+      # must not abort the loop and leave the rest unrouted.
+      install_pre_push_hook "$sub_hook" || sub_hooks_failed="${sub_hooks_failed}${path} "
     fi
   elif [ "$submodule_initialized" = "1" ]; then
     # Not in conf: drop any submodule-local rule / pushurl we may have
@@ -418,6 +440,13 @@ done <<EOF
 $keys
 EOF
 
+# Reported rather than retried: nothing above changes what made the install
+# fail, so a second attempt would only repeat its diagnostic.
 if [ "$parent_hook_installed" = "0" ]; then
-  install_pre_push_hook "$parent_hook"
+  echo "ERROR: could not install the parent pre-push guard at ${parent_hook}." >&2
+  exit 1
+fi
+if [ -n "$sub_hooks_failed" ]; then
+  echo "ERROR: could not install the pre-push guard in: ${sub_hooks_failed}" >&2
+  exit 1
 fi

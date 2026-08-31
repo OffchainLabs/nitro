@@ -10,12 +10,13 @@
 # prints the same table but exits non-zero if any routed submodule is in a
 # class that indicates broken local routing (OVERRIDE-NOT-APPLIED /
 # STRAY-PRIVATE-REWRITE) or if any *submodule* pre-push hook is missing.
-# Parent-hook problems are reported but never fail --strict: --strict's only
-# caller is the parent hook, so one broken enough to matter never ran this.
-# That gives us
-# a local block for the "I swapped a routed submodule for its public
-# counterpart" class of mistake, which the URL-based pre-push check cannot
-# see — the parent push is heading to nitro-private either way.
+# Parent-hook problems are printed but never fail --strict: the automated
+# caller is the parent hook itself, so one broken enough to matter never ran
+# this. A --strict run invoked by hand or from CI therefore does not vet the
+# parent guard — read the table for that. What it does give us is a local
+# block for the "I swapped a routed submodule for its public counterpart"
+# class of mistake, which the URL-based pre-push check cannot see — the
+# parent push is heading to nitro-private either way.
 #
 # KEEP THE CONF PARSER IN SYNC with scripts/configure-private-submodules.sh,
 # .github/actions/init-submodules/action.yml, and the intentionally-inline
@@ -150,7 +151,7 @@ if [ "$is_private_fork" = "1" ]; then
     state=0
     hook_sentinel_state "$parent_hook" || state=$?
     case "$state" in
-      1|2)
+      1|2|3)
         hook_warnings="${hook_warnings}HOOK-MISSING  (parent pre-push)  ${parent_hook}
 "
         ;;
@@ -165,9 +166,10 @@ if [ "$is_private_fork" = "1" ]; then
 
   # The sentinel only says the wrapper is ours; the guard also needs the script
   # it delegates to. This is the copy every wrapper reaches for a push from here.
-  guard_script="$(pwd -P)/scripts/pre-push-private-check.sh"
+  guard_script="$(pwd -P)/${GUARD_SCRIPT_REL}"
   if [ ! -x "$guard_script" ]; then
     hook_warnings="${hook_warnings}GUARD-SCRIPT-MISSING  ${guard_script}
+  (restore it with 'git checkout -- ${GUARD_SCRIPT_REL}' or 'chmod +x' — init-submodules cannot)
 "
   fi
 fi
@@ -456,7 +458,7 @@ if [ -n "$hook_warnings" ]; then
   printf '\n'
   printf 'pre-push guard hook status:\n'
   printf '%s' "$hook_warnings"
-  printf "Re-run 'make init-submodules' to reinstall. Bypass knobs live in scripts/pre-push-private-check.sh.\n"
+  printf "Re-run 'make init-submodules' to reinstall. Bypass knobs live in %s.\n" "$GUARD_SCRIPT_REL"
 fi
 
 if [ "$strict" = "1" ] && [ -n "$strict_failures" ]; then

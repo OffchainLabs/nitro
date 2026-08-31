@@ -12,8 +12,10 @@
 #
 # POSIX-compatible so it runs under bash, dash, and make's default shell.
 
-# Shared so the installer and the checker cannot drift on it.
+# Shared so the installer, the checker and the installed hook cannot drift.
 HOOK_SENTINEL='# nitro-private: pre-push-private-check'
+# shellcheck disable=SC2034  # consumed by callers after sourcing.
+GUARD_SCRIPT_REL='scripts/pre-push-private-check.sh'
 
 # abspath <path> [base]
 # git prints repo-relative paths whenever it can; base defaults to cwd.
@@ -59,13 +61,15 @@ hook_broken_exec_target() {
 hook_sentinel_state() {
   _h=$1
   [ -e "$_h" ] || return 2
-  _rc=0
-  _err=$(grep -qF "$HOOK_SENTINEL" "$_h" 2>&1) || _rc=$?
-  case "$_rc" in
-    0) return 0 ;;
-    1) return 1 ;;
-    *) printf 'ERROR: cannot read %s: %s\n' "$_h" "$_err" >&2; return 3 ;;
-  esac
+  # Probed with test rather than read from grep's exit code: BSD grep -q
+  # suppresses the diagnostic and answers 1 (not 2) for a directory, so the
+  # unreadable case would pass for somebody else's hook on macOS only.
+  if [ -d "$_h" ] || [ ! -r "$_h" ]; then
+    printf 'ERROR: %s is not a readable file\n' "$_h" >&2
+    return 3
+  fi
+  grep -qF "$HOOK_SENTINEL" "$_h" >/dev/null 2>&1 && return 0
+  return 1
 }
 
 # normalize_github_url <url>
