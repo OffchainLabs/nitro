@@ -73,8 +73,8 @@ case "$common_git_dir" in
   /*) ;;
   *) common_git_dir="${repo_root}/${common_git_dir}" ;;
 esac
-# CDPATH=: cd consults it for relative paths, then echoes the one it picked.
-common_root=$(CDPATH= cd -- "${common_git_dir}/.." && pwd -P)
+# cd consults CDPATH for relative paths, then echoes the one it picked.
+common_root=$(CDPATH='' cd -- "${common_git_dir}/.." && pwd -P)
 
 # --separate-git-dir keeps its checkout elsewhere and bare-plus-worktree has
 # none, so degrade to master's behavior there rather than aborting the run.
