@@ -164,8 +164,8 @@ func init() {
 func init() {
 	name := "PGASameSenderNonceChain"
 	testCases := []struct {
-		subtest string
-		tips    []uint64
+		suffix string
+		tips   []uint64
 	}{
 		{"AscendingTips", []uint64{10, 20, 30}},
 		{"DescendingTips", []uint64{30, 20, 10}},
@@ -188,7 +188,7 @@ func init() {
 			requireBlockOrder(env, bids)
 			requirePaidTips(env, bids, env.L2.HeaderByNumber(block).BaseFee)
 		}
-		appendTest(scenario, name+"/"+testCase.subtest, withPGA)
+		appendTest(scenario, name+testCase.suffix, withPGA)
 	}
 }
 
