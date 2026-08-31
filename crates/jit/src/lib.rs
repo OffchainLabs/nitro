@@ -14,8 +14,6 @@ pub mod cothread;
 pub mod link;
 pub mod loaded_host;
 pub mod machine;
-pub mod program;
-pub mod stylus_backend;
 mod test;
 pub mod wavm_env;
 

@@ -1,6 +1,13 @@
 // Copyright 2023-2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
+//! Runs a Stylus program on its own thread and relays its host requests.
+//!
+//! This used to live in `crates/jit`, back when jit implemented the Stylus
+//! host itself. jit now runs the machine's own `user_host.wasm` instead, and
+//! cannot report what this tool needs — the benchmark counters live inside
+//! that module's linear memory — so the machinery moved to its only consumer.
+
 #![allow(clippy::too_many_arguments)]
 
 use std::{
@@ -22,11 +29,9 @@ use arbutil::{
         user::UserOutcome,
     },
 };
-use eyre::{Result, eyre};
+use eyre::{Result, bail, eyre};
 use prover::programs::prelude::*;
 use stylus::{native::NativeInstance, run::RunProgram};
-
-use crate::machine::{Escape, MaybeEscape};
 
 struct MessageToCothread {
     result: Vec<u8>,
@@ -73,59 +78,33 @@ impl RequestHandler<VecReader> for CothreadRequestor {
 }
 
 pub struct CothreadHandler {
-    tx: SyncSender<MessageToCothread>,
     rx: Receiver<MessageFromCothread>,
-    thread: Option<JoinHandle<MaybeEscape>>,
+    thread: Option<JoinHandle<Result<()>>>,
     last_request: Option<(MessageFromCothread, u32)>,
 }
 
 impl CothreadHandler {
-    pub fn wait_next_message(&mut self) -> MaybeEscape {
+    pub fn wait_next_message(&mut self) -> Result<()> {
         let msg = self.rx.recv_timeout(Duration::from_secs(10));
         let Ok(msg) = msg else {
-            return Escape::hostio("did not receive message");
+            bail!("did not receive message");
         };
         self.last_request = Some((msg, 0x33333333)); // TODO: Ids
         Ok(())
     }
 
-    pub fn wait_done(&mut self) -> MaybeEscape {
-        let error = || Escape::Child(eyre!("no child"));
-        let status = self.thread.take().ok_or_else(error)?.join();
+    pub fn wait_done(&mut self) -> Result<()> {
+        let status = self.thread.take().ok_or_else(|| eyre!("no child"))?.join();
         match status {
             Ok(res) => res,
-            Err(_) => Escape::hostio("failed joining child process"),
+            Err(_) => bail!("failed joining child process"),
         }
     }
 
-    pub fn last_message(&self) -> Result<(MessageFromCothread, u32), Escape> {
+    pub fn last_message(&self) -> Result<(MessageFromCothread, u32)> {
         self.last_request
             .clone()
-            .ok_or_else(|| Escape::HostIO("no message waiting".to_string()))
-    }
-
-    pub fn set_response(
-        &mut self,
-        id: u32,
-        result: Vec<u8>,
-        raw_data: Vec<u8>,
-        cost: Gas,
-    ) -> MaybeEscape {
-        let Some(msg) = self.last_request.clone() else {
-            return Escape::hostio("trying to set response but no message pending");
-        };
-        if msg.1 != id {
-            return Escape::hostio("trying to set response for wrong message id");
-        };
-        let msg = MessageToCothread {
-            result,
-            raw_data,
-            cost,
-        };
-        if let Err(err) = self.tx.send(msg) {
-            return Escape::hostio(format!("failed to send response to stylus thread: {err:?}"));
-        };
-        Ok(())
+            .ok_or_else(|| eyre!("no message waiting"))
     }
 }
 
@@ -182,11 +161,16 @@ pub fn exec_wasm(
             .request_handler()
             .tx
             .send(msg)
-            .or_else(|_| Escape::hostio("failed sending messaage to thread"))
+            .map_err(|_| eyre!("failed sending message to thread"))
     });
 
+    // `tothread_tx` is deliberately dropped here. Answering a program's host
+    // requests is not something this tool does — a scenario that called out
+    // would panic in `run` — and dropping the sender makes the program's wait
+    // for a reply fail at once instead of after a timeout.
+    drop(tothread_tx);
+
     Ok(CothreadHandler {
-        tx: tothread_tx,
         rx: fromthread_rx,
         thread: Some(thread),
         last_request: None,

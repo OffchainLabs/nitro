@@ -29,7 +29,7 @@ use wasmer::{
 };
 use wasmer_compiler_cranelift::Cranelift;
 
-use crate::{InputMode, LocalInput, Opts, ValidatorOpts, stylus_backend::CothreadHandler};
+use crate::{InputMode, LocalInput, Opts, ValidatorOpts};
 
 /// A pre-compiled WASM module bundled with the Engine that produced it.
 ///
@@ -241,8 +241,6 @@ pub struct WasmEnv {
     pub libraries: Option<Arc<crate::link::CompiledLibraries>>,
     /// The second stack the library modules park on, started on first use.
     pub cothread: Option<Arc<crate::cothread::Cothread>>,
-    // threads
-    pub threads: Vec<CothreadHandler>,
 }
 
 impl WasmEnv {

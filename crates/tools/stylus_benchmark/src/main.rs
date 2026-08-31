@@ -4,6 +4,7 @@
 mod benchmark;
 mod scenario;
 mod scenarios;
+mod stylus_backend;
 
 use std::path::PathBuf;
 
