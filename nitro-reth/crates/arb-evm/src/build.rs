@@ -160,7 +160,6 @@ impl<R, Spec, EvmF> ArbBlockExecutorFactory<R, Spec, EvmF> {
             gas_used_for_l1: Vec::new(),
             multi_gas_used: Vec::new(),
             balance_ledger: BalanceLedger::new(),
-            balance_delta_offset: I512::ZERO,
             redeem_queue: VecDeque::new(),
             zombie_accounts: rustc_hash::FxHashSet::default(),
             finalise_deleted: rustc_hash::FxHashSet::default(),
@@ -276,11 +275,9 @@ pub struct ArbBlockExecutor<'a, Evm, Spec, R: ReceiptBuilder> {
     pub gas_used_for_l1: Vec<u64>,
     /// Per-receipt multi-dimensional gas, parallel to the receipts vector.
     pub multi_gas_used: Vec<MultiGas>,
-    /// Ledger of expected balance changes from deposits and L2→L1 withdrawals.
+    /// Ledger of expected balance changes (deposits, withdrawals, native token mints/burns,
+    /// `selfdestruct(this)`); `finish` verifies the state's delta against it.
     balance_ledger: BalanceLedger,
-    /// Added to the state's balance delta at block end: cancels the pre-block delta and
-    /// applies the `selfdestruct(this)` / native-token mint-burn offsets (Go's `ExpectBalance*`).
-    balance_delta_offset: I512,
     /// Block-scoped FIFO of scheduled retry txs pending execution, fed from the per-tx
     /// `scheduled_txs` staging on commit.
     pub redeem_queue: VecDeque<Vec<u8>>,
@@ -593,7 +590,7 @@ where
         self.touched_accounts.insert(sender);
 
         // Track retryable deposit for balance delta verification.
-        self.balance_ledger.track_deposit(info.deposit_value);
+        self.balance_ledger.expect_mint(info.deposit_value);
 
         // Get sender balance after minting.
         let _ = db.load_cache_account(sender);
@@ -1025,8 +1022,8 @@ where
     type Result = EthTxResult<E::HaltReason, <R::Transaction as TransactionEnvelope>::TxType>;
 
     fn apply_pre_execution_changes(&mut self) -> Result<(), BlockExecutionError> {
-        self.balance_delta_offset = I512::ZERO
-            .saturating_sub(state_balance_delta(self.inner.evm().db()).unwrap_or_default());
+        self.balance_ledger
+            .expect_delta(state_balance_delta(self.inner.evm().db()).unwrap_or_default());
         self.inner.apply_pre_execution_changes()?;
 
         // Populate header-derived fields from the EVM block/cfg environment.
@@ -1459,7 +1456,7 @@ where
             self.touched_accounts.insert(to);
 
             // Track deposit for balance delta verification.
-            self.balance_ledger.track_deposit(value);
+            self.balance_ledger.expect_mint(value);
 
             self.pending_tx = Some(PendingArbTx {
                 sender,
@@ -2411,12 +2408,12 @@ where
                             log.data.data.len()
                         )));
                     }
-                    let amount = to_i512(U256::from_be_slice(&log.data.data));
-                    self.balance_delta_offset = if *topic == native_token_minted_topic {
-                        self.balance_delta_offset.saturating_sub(amount)
+                    let amount = U256::from_be_slice(&log.data.data);
+                    if *topic == native_token_minted_topic {
+                        self.balance_ledger.expect_mint(amount);
                     } else {
-                        self.balance_delta_offset.saturating_add(amount)
-                    };
+                        self.balance_ledger.expect_burn(amount);
+                    }
                 }
                 if log.address == arbsys_addr
                     && !log.data.topics().is_empty()
@@ -2427,7 +2424,7 @@ where
                     if log.data.data.len() >= 160 {
                         let callvalue = U256::from_be_slice(&log.data.data[128..160]);
                         withdrawal_value = withdrawal_value.saturating_add(callvalue);
-                        self.balance_ledger.track_withdrawal(callvalue);
+                        self.balance_ledger.expect_burn(callvalue);
                     }
                 }
             }
@@ -2436,9 +2433,8 @@ where
         for addr in output.result.state.keys() {
             self.touched_accounts.insert(*addr);
         }
-        self.balance_delta_offset = self
-            .balance_delta_offset
-            .saturating_add(to_i512(self.precompile_ctx.tx.lock().selfdestruct_burn));
+        self.balance_ledger
+            .expect_burn(self.precompile_ctx.tx.lock().selfdestruct_burn);
 
         let gas_used = self.inner.commit_transaction(output)?;
 
@@ -3073,10 +3069,7 @@ where
     fn finish(self) -> Result<(Self::Evm, BlockExecutionResult<R::Receipt>), BlockExecutionError> {
         if let Some(delta) = state_balance_delta(self.inner.evm.db()) {
             self.balance_ledger
-                .verify(
-                    delta.saturating_add(self.balance_delta_offset),
-                    self.precompile_ctx.block.allow_debug_precompiles,
-                )
+                .verify(delta, self.precompile_ctx.block.allow_debug_precompiles)
                 .map_err(BlockExecutionError::other)?;
         }
         // Skip inner.finish() to avoid Ethereum block rewards.
