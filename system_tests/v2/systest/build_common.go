@@ -89,7 +89,7 @@ func buildL2Node(t *testing.T, ctx context.Context, spec Spec, overrides overrid
 		t.Fatalf("AddFakeInitMessage: %v", err)
 	}
 
-	e := newEnv(t, ctx, spec)
+	e := newEnv(t, ctx, spec, nodeConfig)
 	handle, fullCleanup := startNode(t, ctx, &rb, e, "l2", l2Info, stack, execNode, consensusNode, fatalCh, nil)
 	becomeChainOwner(t, ctx, spec, handle.Client, l2Info)
 	e.L2 = handle

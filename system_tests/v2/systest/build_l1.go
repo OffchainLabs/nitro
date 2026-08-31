@@ -106,7 +106,7 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 	consensusNode := newConsensusNode(t, ctx, "l2", stack, execNode, consensusDB, nodeConfig, blockchain.Config(),
 		l1Client, addresses, nil, seqTxOpts, dataSigner, fatalCh, l1BlobReader, wasmModuleRoot, parentChain)
 
-	e := newEnv(t, ctx, spec)
+	e := newEnv(t, ctx, spec, nodeConfig)
 	l2Handle, fullCleanup := startNode(t, ctx, &rb, e, "l2", l2Info, stack, execNode, consensusNode, fatalCh, closeL1Chain)
 	becomeChainOwner(t, ctx, spec, l2Handle.Client, l2Info)
 
