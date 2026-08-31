@@ -207,16 +207,18 @@ jobs:
         if: inputs.run-systest
         run: >-
           ${{ github.workspace }}/.github/workflows/gotestsum.sh
-          --tags systest --packages './system_tests/v2/...' --run TestRunner
+          --tags systest --packages './system_tests/v2/systest'
           --timeout 30m $COVER --coverprofile systests-v2.txt
           --junitfile test-results/junit-systest.xml
           --systest-args '-systest.max-weight=16 -systest.matrix.state-scheme=hash,path'
 
+      # Replaces the RPC coverage the `systest` tag takes away; retire it once RPC
+      # is a Spec axis rather than a process-global flag.
       - name: run v2 system tests (consensus/execution over RPC)
         if: inputs.run-systest
         run: >-
           ${{ github.workspace }}/.github/workflows/gotestsum.sh
-          --tags systest --packages './system_tests/v2/...' --run TestRunner
+          --tags systest --packages './system_tests/v2/systest'
           --timeout 30m $COVER --coverprofile systests-v2-rpc.txt
           --consensus_execution_in_same_process_use_rpc
           --junitfile test-results/junit-systest-rpc.xml
@@ -226,7 +228,7 @@ jobs:
         if: inputs.run-systest-pebble
         run: >-
           ${{ github.workspace }}/.github/workflows/gotestsum.sh
-          --tags systest --packages './system_tests/v2/...' --run TestRunner
+          --tags systest --packages './system_tests/v2/systest'
           --timeout 70m --junitfile test-results/junit-systest-pebble.xml
           --systest-args '-systest.max-weight=16 -systest.matrix.db-engine=pebble'
 
@@ -234,7 +236,7 @@ jobs:
         if: inputs.run-systest-race
         run: >-
           ${{ github.workspace }}/.github/workflows/gotestsum.sh
-          --tags systest --packages './system_tests/v2/...' --run TestRunner
+          --tags systest --packages './system_tests/v2/systest'
           --race --timeout 70m --test_state_scheme hash --no-rerun
           --junitfile test-results/junit-systest-race.xml
           --systest-args '-systest.max-weight=4'
