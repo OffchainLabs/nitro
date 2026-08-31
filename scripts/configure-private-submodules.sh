@@ -59,31 +59,10 @@ fi
 
 repo_root=$(pwd -P)
 
-# Every worktree shares the parent hook, so the path its body hardcodes must
-# not point into a removable worktree. The trade: the guard that runs is
-# whatever the common checkout has on its current branch, though it then calls
-# back into the pushing worktree's check-submodules.sh.
-rc=0
-common_git_dir=$(git rev-parse --git-common-dir) || rc=$?
-if [ "$rc" -ne 0 ]; then
-  echo "ERROR: could not resolve the git common dir (rc=$rc)" >&2
-  exit 1
-fi
-case "$common_git_dir" in
-  /*) ;;
-  *) common_git_dir="${repo_root}/${common_git_dir}" ;;
-esac
-# cd consults CDPATH for relative paths, then echoes the one it picked.
-common_root=$(CDPATH='' cd -- "${common_git_dir}/.." && pwd -P)
-
-# --separate-git-dir keeps its checkout elsewhere and bare-plus-worktree has
-# none, so degrade to master's behavior there rather than aborting the run.
-hook_script="${common_root}/scripts/pre-push-private-check.sh"
-if [ ! -x "$hook_script" ]; then
-  echo "WARNING: no checkout at ${common_root}; pointing the parent hook at this one." >&2
-  echo "         The guard stops working if this checkout is removed." >&2
-  hook_script="${repo_root}/scripts/pre-push-private-check.sh"
-fi
+# Checked so we fail here rather than writing a hook that never fires. The
+# installed hook does not point at this copy — it resolves the script from
+# whichever tree is being pushed, so no path into this checkout is baked in.
+hook_script="${repo_root}/scripts/pre-push-private-check.sh"
 
 # detect_prefers_ssh sets `prefers_ssh` to 0 or 1 — see lib for rationale.
 # When 1 we fold both public URL forms as multi-valued insteadOf on the
@@ -98,10 +77,10 @@ detect_prefers_ssh
 
 # install_pre_push_hook <target-hook-path>
 #
-# Writes a shell hook that execs pre-push-private-check.sh. If an existing
-# hook is present and wasn't installed by us (no sentinel), skip with a
-# warning rather than clobber a developer's own hook — they can integrate
-# the check manually by sourcing / calling the script.
+# Writes a shell hook that locates pre-push-private-check.sh in the tree being
+# pushed and execs it. If an existing hook is present and wasn't installed by
+# us (no sentinel), skip with a warning rather than clobber a developer's own
+# hook — they can integrate the check manually by sourcing / calling it.
 install_pre_push_hook() {
   tgt_hook=$1
   tgt_hooks_dir=$(dirname "$tgt_hook")
@@ -132,11 +111,33 @@ $sentinel
 # Installed by scripts/configure-private-submodules.sh.
 # Blocks accidental pushes to public OffchainLabs remotes from a
 # -private workspace. See the target script for the bypass knobs.
-exec "$hook_script" "\$@"
+#
+# The tree being pushed is resolved here rather than baked in: this hook is
+# shared by every worktree, and core.hooksPath can share it machine-wide.
+# Exiting 0 when the script is absent keeps it inert in unrelated trees.
+top=\$(git rev-parse --show-superproject-working-tree 2>/dev/null)
+[ -n "\$top" ] || top=\$(git rev-parse --show-toplevel 2>/dev/null)
+[ -n "\$top" ] && [ -x "\$top/scripts/pre-push-private-check.sh" ] || exit 0
+exec "\$top/scripts/pre-push-private-check.sh" "\$@"
 EOF
   chmod +x "$tmp"
   mv "$tmp" "$tgt_hook"
 }
+
+# Before any routing, so a run dying partway still leaves a guard behind. Soft
+# here, hard at the end: it must fail the run without taking routing with it.
+rc=0
+parent_hook=$(parent_pre_push_hook_path) || rc=$?
+if [ "$rc" -ne 0 ]; then
+  echo "ERROR: could not resolve the parent pre-push hook path (rc=$rc)" >&2
+  exit 1
+fi
+if git config --get core.hooksPath >/dev/null 2>&1; then
+  echo "WARNING: core.hooksPath is set, so the guard goes to ${parent_hook}," >&2
+  echo "         outside this repo and shared with every repo using that path." >&2
+fi
+parent_hook_installed=1
+install_pre_push_hook "$parent_hook" || parent_hook_installed=0
 
 # Clear only the insteadof keys we manage, not the whole url.<base> section
 # (which may hold unrelated keys like pushInsteadOf). Input-file checks
@@ -418,8 +419,6 @@ done <<EOF
 $keys
 EOF
 
-# Protects nitro-private itself from an accidental push to OffchainLabs/nitro;
-# the submodule-scope hooks go in inside the loop above. Last and still
-# hard-failing, so a hook we cannot write can't strand the routing half-done.
-parent_hook=$(parent_pre_push_hook_path)
-install_pre_push_hook "$parent_hook"
+if [ "$parent_hook_installed" = "0" ]; then
+  install_pre_push_hook "$parent_hook"
+fi
