@@ -44,7 +44,8 @@ pub async fn validate_native(
             debug: false, /* JIT's debug messages are using printlns, which would clutter the
                            * server logs */
             require_success: false, // Relevant for JIT binary only.
-            // Opt-in for now: jit still defaults to its own native Stylus host.
+            // Derived from `binary`'s directory, where a machine's library
+            // modules sit beside its replay.wasm.
             machine_dir: None,
         },
         input_mode: jit::InputMode::Native(

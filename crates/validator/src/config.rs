@@ -76,7 +76,8 @@ impl ServerState {
                         cranelift: DEFAULT_JIT_CRANELIFT,
                         debug: false,
                         require_success: false,
-                        // Opt-in for now: jit still defaults to its own native Stylus host.
+                        // Derived from `binary`'s directory, where a machine's library
+                        // modules sit beside its replay.wasm.
                         machine_dir: None,
                     };
                     match jit::machine::compile_module(&validator_opts) {
