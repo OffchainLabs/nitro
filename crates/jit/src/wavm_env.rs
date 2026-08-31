@@ -20,11 +20,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use arbutil::{Bytes32, evm::user::UserOutcomeKind};
+use arbutil::Bytes32;
 use caller_env::GoRuntimeState;
 use eyre::{Result, bail};
 use prover::programs::{
-    STYLUS_ENTRY_POINT,
     depth::STYLUS_STACK_LEFT,
     meter::{STYLUS_INK_LEFT, STYLUS_INK_STATUS},
 };
@@ -412,7 +411,7 @@ fn link_module(mut env: FunctionEnvMut<WavmEnv>, hash_ptr: u32) -> Result<u32, R
         let mut imports = wasmer::Imports::new();
         imports.register_namespace(
             "console",
-            console_exports(&mut store.as_store_mut(), &env_handle),
+            console_hostios(&mut store.as_store_mut(), &env_handle),
         );
         for import in module.imports() {
             let (ns, name) = (import.module(), import.name());
@@ -438,42 +437,16 @@ fn unlink_module(mut env: FunctionEnvMut<WavmEnv>) {
     env.data_mut().programs.pop();
 }
 
-/// `program_call_main` — run a linked program's entry point.
+/// The `hostio` namespace as `user_host.wasm` imports it.
 ///
-/// The proof machine switches to a cothread before entering the program
-/// (`prover::host::Hostio::ProgramCallMain`) so that a hostio can later hand
-/// control back to Go mid-execution. Here the call is direct, which is correct
-/// only for programs that never park; `program_request` rejects the rest.
-///
-/// A trap becomes `Failure`, matching the recovery landing pad WAVM jumps to
-/// when the cothread errors.
-fn program_call_main(
-    mut env: FunctionEnvMut<WavmEnv>,
-    module: u32,
-    args_len: u32,
-) -> Result<u32, RuntimeError> {
-    let entry = {
-        let (data, store) = env.data_and_store_mut();
-        data.program_instance(module as usize)
-            .map_err(err)?
-            .exports
-            .get_typed_function::<u32, u32>(&store, STYLUS_ENTRY_POINT)
-            .map_err(|e| RuntimeError::new(format!("program has no {STYLUS_ENTRY_POINT}: {e}")))?
-    };
-
-    // While the program runs, it is the caller that user_host acts for.
-    let previous = env
-        .data_mut()
-        .set_caller(Some(Caller::Program(module as usize)));
-    let status = entry.call(&mut env.as_store_mut(), args_len);
-    env.data_mut().set_caller(previous);
-
-    Ok(status.unwrap_or(UserOutcomeKind::Failure as u32))
-}
-
-/// Builds the `hostio` namespace that `user_host.wasm` and `program_exec.wasm`
-/// import.
-pub fn hostio_exports(store: &mut StoreMut, env: &FunctionEnv<WavmEnv>) -> Exports {
+/// `program_exec.wasm` imports a different pair from the same namespace —
+/// `program_call_main` and `program_continue` — but it is instantiated in the
+/// main thread's store, so those are built there instead by
+/// [`crate::loaded_host::program_exec_hostios`]. Defining them here as well
+/// would leave this store offering functions nothing in it imports, and would
+/// turn a program_exec instantiated on the wrong side into a runtime error
+/// rather than an unresolved import.
+pub fn user_host_hostios(store: &mut StoreMut, env: &FunctionEnv<WavmEnv>) -> Exports {
     let mut ns = Exports::new();
     macro_rules! func {
         ($name:expr, $f:expr) => {
@@ -483,7 +456,6 @@ pub fn hostio_exports(store: &mut StoreMut, env: &FunctionEnv<WavmEnv>) -> Expor
 
     func!("wavm_link_module", link_module);
     func!("wavm_unlink_module", unlink_module);
-    func!("program_call_main", program_call_main);
 
     // Parks the running program and hands control back to the main thread.
     // Without a cothread there is no second stack to park on, and
@@ -492,17 +464,6 @@ pub fn hostio_exports(store: &mut StoreMut, env: &FunctionEnv<WavmEnv>) -> Expor
                               id: u32|
      -> Result<u32, RuntimeError> {
         crate::cothread::park(&mut env, id).map_err(err)
-    });
-
-    // `program_continue` is imported by `program_exec.wasm`, which runs on the
-    // main thread and resumes the cothread through its handle. Reaching this
-    // copy means program_exec was instantiated on the wrong side.
-    func!("program_continue", |_: FunctionEnvMut<WavmEnv>,
-                               _: u32|
-     -> Result<u32, RuntimeError> {
-        Err(RuntimeError::new(
-            "program_continue reached the cothread: program_exec belongs on the main thread",
-        ))
     });
 
     // Explicit-index forms, used from the `programs__*` direction.
@@ -575,7 +536,7 @@ pub fn hostio_exports(store: &mut StoreMut, env: &FunctionEnv<WavmEnv>) -> Expor
 /// logging ones have empty bodies and the tee ones return their argument
 /// (`prover::host::Hostio::body`). jit additionally prints, which is the whole
 /// point of them for a Stylus developer and changes no state.
-fn console_exports(store: &mut StoreMut, env: &FunctionEnv<WavmEnv>) -> Exports {
+fn console_hostios(store: &mut StoreMut, env: &FunctionEnv<WavmEnv>) -> Exports {
     let mut ns = Exports::new();
     macro_rules! log {
         ($name:expr, $ty:ty) => {
@@ -623,8 +584,8 @@ fn console_exports(store: &mut StoreMut, env: &FunctionEnv<WavmEnv>) -> Exports 
     ns
 }
 
-/// Builds the `env` namespace that `user_host.wasm` imports.
-pub fn exports(store: &mut StoreMut, env: &FunctionEnv<WavmEnv>) -> Exports {
+/// The `env` namespace that `user_host.wasm` imports.
+pub fn env_hostios(store: &mut StoreMut, env: &FunctionEnv<WavmEnv>) -> Exports {
     let mut ns = Exports::new();
     ns.insert(
         "wavm_caller_load8",

@@ -104,9 +104,6 @@ impl Linker {
     }
 }
 
-/// Builds the store that holds `user_host.wasm`, `forward.wasm` and, later, the
-/// Stylus programs they run.
-///
 /// The library modules, compiled but not yet instantiated.
 ///
 /// Compilation is separated from instantiation because of the fork.
@@ -178,10 +175,13 @@ pub fn instantiate_libraries(
     }
 
     let mut host = Imports::new();
-    host.register_namespace("env", wavm_env::exports(&mut store.as_store_mut(), &env));
+    host.register_namespace(
+        "env",
+        wavm_env::env_hostios(&mut store.as_store_mut(), &env),
+    );
     host.register_namespace(
         "hostio",
-        wavm_env::hostio_exports(&mut store.as_store_mut(), &env),
+        wavm_env::user_host_hostios(&mut store.as_store_mut(), &env),
     );
 
     // `exports` deliberately omits proc_exit, leaving how a guest exit

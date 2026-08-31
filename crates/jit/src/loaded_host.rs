@@ -80,7 +80,7 @@ pub fn programs_namespace(
 /// on the main stack: `programs__send_response` calls `program_continue` and
 /// then inspects what came back, so it has to be a fresh call on this side
 /// while the program it resumes stays parked on the other.
-fn instantiate_program_exec(
+pub(crate) fn instantiate_program_exec(
     store: &mut Store,
     env: &FunctionEnv<WasmEnv>,
     libraries: &CompiledLibraries,
@@ -107,11 +107,23 @@ fn instantiate_program_exec(
         );
     }
 
-    // ...and its two thread-switching imports drive the cothread. Both hand
-    // back a bare u32; program_exec's own check_program_done decides whether
-    // it is a request id or a terminal status.
-    host.define(
-        "hostio",
+    // ...and its two thread-switching imports drive the cothread.
+    host.register_namespace("hostio", program_exec_hostios(store, env));
+
+    Linker::new().instantiate(store, module, &host)
+}
+
+/// The `hostio` namespace as `program_exec.wasm` imports it.
+///
+/// The complement of [`crate::wavm_env::user_host_hostios`]: `hostio` has two
+/// importers and they sit in different stores, so each store defines only what
+/// the module in it actually asks for. Both of these hand back a bare `u32`; it
+/// is program_exec's own `check_program_done` that decides whether the value is
+/// a request id or a terminal status, which is precisely the protocol logic
+/// jit no longer owns.
+pub fn program_exec_hostios(store: &mut Store, env: &FunctionEnv<WasmEnv>) -> Exports {
+    let mut ns = Exports::new();
+    ns.insert(
         "program_call_main",
         Function::new_typed_with_env(
             store,
@@ -121,15 +133,13 @@ fn instantiate_program_exec(
             },
         ),
     );
-    host.define(
-        "hostio",
+    ns.insert(
         "program_continue",
         Function::new_typed_with_env(store, env, |mut env: FunctionEnvMut<WasmEnv>, id: u32| {
             switch(&mut env, |cothread| cothread.resume(id))
         }),
     );
-
-    Linker::new().instantiate(store, module, &host)
+    ns
 }
 
 fn switch(
