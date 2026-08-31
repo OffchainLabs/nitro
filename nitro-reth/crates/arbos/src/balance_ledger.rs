@@ -6,13 +6,13 @@ use std::cmp::Ordering;
 use alloy_primitives::{U256, U512, aliases::I512};
 
 /// Mismatch between the balance delta observed in state and the delta implied by the block's
-/// deposits and withdrawals.
+/// expected mints and burns.
 #[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
 #[error("unexpected balance delta {actual} (expected {expected})")]
 pub struct BalanceDeltaError {
     /// Delta observed in state.
     pub actual: I512,
-    /// Delta implied by tracked deposits/withdrawals.
+    /// Delta implied by tracked mints/burns.
     pub expected: I512,
 }
 
@@ -33,7 +33,7 @@ impl BalanceLedger {
         Self::default()
     }
 
-    /// The delta implied by tracked deposits and withdrawals.
+    /// The delta implied by tracked mints and burns.
     pub fn expected_delta(&self) -> I512 {
         self.expected_delta
     }
