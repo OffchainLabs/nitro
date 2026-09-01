@@ -5,7 +5,7 @@ use nitro_arbutil::{
     evm::{
         self as evm_gas,
         api::{CreateResponse, DataReader},
-        storage::StorageCache,
+        storage::{StorageCache, StorageCacheLimitExceeded},
         user::UserOutcomeKind,
     },
 };
@@ -23,6 +23,16 @@ macro_rules! hostio {
     ($env:expr_2021) => {
         WasmEnv::program($env)?
     };
+}
+
+/// Classify a storage `EvmApi` error: hitting the cache's slot cap is a
+/// distinct outcome (Go's `userStorageCacheLimitExceeded`); anything else is
+/// an internal failure.
+fn storage_api_error(error: eyre::Report) -> StylusError {
+    if error.downcast_ref::<StorageCacheLimitExceeded>().is_some() {
+        return StylusError::StorageCacheLimitExceeded;
+    }
+    StylusError::Internal(error.to_string())
 }
 
 /// Read the program's arguments into WASM memory.
@@ -115,7 +125,7 @@ pub fn storage_load_bytes32<E: EvmApi>(
         .env
         .evm_api
         .get_bytes32(key, evm_api_gas)
-        .map_err(|e| StylusError::Internal(e.to_string()))?;
+        .map_err(storage_api_error)?;
     info.buy_gas(gas_cost)?;
     info.write_slice(dest_ptr, value.as_slice())?;
     if trace_on {
@@ -149,7 +159,7 @@ pub fn storage_cache_bytes32<E: EvmApi>(
         .env
         .evm_api
         .cache_bytes32(key, value)
-        .map_err(|e| StylusError::Internal(e.to_string()))?;
+        .map_err(storage_api_error)?;
     info.buy_gas(gas_cost)?;
     if trace_on {
         let end_ink = info.ink_ready().map(|i| i.0).unwrap_or(0);

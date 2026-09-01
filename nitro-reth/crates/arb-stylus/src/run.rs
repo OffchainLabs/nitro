@@ -91,6 +91,9 @@ impl<E: EvmApi> RunProgram for NativeInstance<E> {
                     };
                     match escape {
                         StylusError::OutOfInk => return Ok(UserOutcome::OutOfInk),
+                        StylusError::StorageCacheLimitExceeded => {
+                            return Ok(UserOutcome::StorageCacheLimitExceeded);
+                        }
                         StylusError::Exit(status) => status,
                         _ => return Ok(UserOutcome::Failure),
                     }
