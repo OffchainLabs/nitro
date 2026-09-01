@@ -190,10 +190,11 @@ pub fn call_user_host<S: AsStoreMut>(
 
 /// Runs a linked Stylus program's entry point.
 ///
-/// Unlike [`call_user_host`] this takes no caller: entering program `module`
-/// necessarily makes that program the caller, since every `vm_hooks` call it
-/// goes on to make must resolve to its memory and its ink globals. Deriving it
-/// leaves no way to pass the wrong one.
+/// Takes no caller, and sets none: each hostio the program goes on to make
+/// establishes its own, in [`vm_hook_trampoline`] or in `console.log_txt`.
+/// Those are the only paths from a running program into caller-relative code —
+/// `program_internal__set_done`, which runs from the host side, reads the
+/// explicit-index metering forms instead.
 pub fn call_program<S: AsStoreMut>(
     store: &mut S,
     env: &FunctionEnv<WavmEnv>,
@@ -206,9 +207,7 @@ pub fn call_program<S: AsStoreMut>(
             .exports
             .get_typed_function::<u32, u32>(store, STYLUS_ENTRY_POINT)?
     };
-    let status = with_caller(store, env, Caller::Program(module as usize), |store| {
-        entry.call(&mut store.as_store_mut(), args_len)
-    });
+    let status = entry.call(&mut store.as_store_mut(), args_len);
 
     // A trap becomes Failure, matching the recovery landing pad WAVM jumps to
     // when its cothread errors.
@@ -480,22 +479,30 @@ fn link_module(mut env: FunctionEnvMut<WavmEnv>, hash_ptr: u32) -> Result<u32, R
         // plain engine never re-instruments the program.
         let module = unsafe { Module::deserialize_unchecked(&engine, asm)? };
 
+        // The index this program is about to be given by the push below. The
+        // trampolines capture it, and stay correct across link/unlink because
+        // each one lives and dies with the instance it was built for.
+        let program = data.programs.len() + 1;
+
         // The program's `vm_hooks` are satisfied by `forward.wasm`, which is
-        // what routes them into the loaded `user_host.wasm`.
+        // what routes them into the loaded `user_host.wasm` — wrapped so the
+        // crossing names this program as the caller.
         let mut imports = wasmer::Imports::new();
         imports.register_namespace(
             "console",
-            console_hostios(&mut store.as_store_mut(), &env_handle),
+            console_hostios(&mut store.as_store_mut(), &env_handle, program),
         );
         for import in module.imports() {
             let (ns, name) = (import.module(), import.name());
             if imports.get_export(ns, name).is_some() {
                 continue; // already provided, e.g. the debug `console` namespace
             }
-            let Some(external) = data.vm_hooks.get(&format!("{ns}__{name}")).cloned() else {
+            let Some(Extern::Function(target)) = data.vm_hooks.get(&format!("{ns}__{name}")) else {
                 bail!("user program imports unsatisfied symbol {ns}.{name}");
             };
-            imports.define(ns, name, external);
+            let trampoline =
+                vm_hook_trampoline(&mut store.as_store_mut(), &env_handle, target, program);
+            imports.define(ns, name, trampoline);
         }
         let instance = Instance::new(&mut store.as_store_mut(), &module, &imports)?;
         let memory = instance.exports.get_memory("memory")?.clone();
@@ -604,13 +611,47 @@ pub fn user_host_hostios(store: &mut StoreMut, env: &FunctionEnv<WavmEnv>) -> Ex
     ns
 }
 
+/// Wraps one of `forward.wasm`'s `vm_hooks__*` exports so that the program
+/// calling it is the caller for the duration.
+///
+/// This is the program side of the boundary. Its counterpart is
+/// [`call_user_host`], which does the same for the host side; between them,
+/// whoever crosses into user_host names the caller for that crossing and no
+/// ambient caller spans a program's execution.
+///
+/// `forward.wasm` is wrapped rather than replaced. Past its wrappers it holds
+/// the trap flag that `user_host` sets on any hostio error, and the `$check`
+/// that turns the flag into a trap in the program's own frame — the thing that
+/// decides when a Stylus program fails. Synthesizing that here would put
+/// consensus-visible control flow back into jit.
+///
+/// The signature comes from forward's own export, so nothing here hardcodes
+/// the hostio list.
+fn vm_hook_trampoline(
+    store: &mut StoreMut,
+    env: &FunctionEnv<WavmEnv>,
+    target: &Function,
+    program: usize,
+) -> Function {
+    let ty = target.ty(store);
+    let target = target.clone();
+    Function::new_with_env(store, env, ty, move |mut env, args| {
+        let handle = env.as_ref();
+        let target = target.clone();
+        let values = with_caller(&mut env, &handle, Caller::Program(program), |store| {
+            target.call(store, args)
+        })?;
+        Ok(values.into())
+    })
+}
+
 /// The `console` namespace a debug-built Stylus program imports.
 ///
 /// The proof machine treats these as debug hostios outside consensus: the
 /// logging ones have empty bodies and the tee ones return their argument
 /// (`prover::host::Hostio::body`). jit additionally prints, which is the whole
 /// point of them for a Stylus developer and changes no state.
-fn console_hostios(store: &mut StoreMut, env: &FunctionEnv<WavmEnv>) -> Exports {
+fn console_hostios(store: &mut StoreMut, env: &FunctionEnv<WavmEnv>, program: usize) -> Exports {
     let mut ns = Exports::new();
     macro_rules! log {
         ($name:expr, $ty:ty) => {
@@ -640,16 +681,23 @@ fn console_hostios(store: &mut StoreMut, env: &FunctionEnv<WavmEnv>) -> Exports 
     tee!("tee_f32", f32);
     tee!("tee_f64", f64);
 
-    // The text lives in the calling program's memory, which is exactly what
-    // the caller-relative accessors already address.
+    // The text lives in the calling program's memory, so this sets the caller
+    // for itself the way a vm_hook trampoline does — it is the other door from
+    // a program into caller-relative code.
     ns.insert(
         "log_txt",
         Function::new_typed_with_env(
             store,
             env,
-            |mut env: FunctionEnvMut<WavmEnv>, ptr: u32, len: u32| -> Result<(), RuntimeError> {
+            move |mut env: FunctionEnvMut<WavmEnv>,
+                  ptr: u32,
+                  len: u32|
+                  -> Result<(), RuntimeError> {
+                let handle = env.as_ref();
                 let mut text = vec![0u8; len as usize];
-                read(&mut env, ptr, &mut text)?;
+                with_caller(&mut env, &handle, Caller::Program(program), |env| {
+                    read(env, ptr, &mut text)
+                })?;
                 println!("Stylus says: {}", String::from_utf8_lossy(&text));
                 Ok(())
             },
