@@ -76,10 +76,10 @@ func newPGABid(env *systest.Env, sender string, tip uint64, wantPos int, opts ..
 		env.L2.Info.GenerateAccount(sender)
 		env.L2.TransferBalance("Faucet", sender, big.NewInt(params.Ether))
 	}
-	bid := &pgaBid{sender: sender, tip: tip, label: options.label, wantPos: wantPos}
-	if bid.label == "" {
-		bid.label = fmt.Sprintf("%s tip %d", sender, tip)
+	if options.label == "" {
+		options.label = fmt.Sprintf("%s tip %d", sender, tip)
 	}
+	bid := &pgaBid{sender: sender, tip: tip, label: options.label, wantPos: wantPos}
 	bid.tx = signBidTx(env, sender, tip, options)
 	return bid
 }
