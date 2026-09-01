@@ -22,7 +22,7 @@ use tracing::info;
 use crate::{
     engine::{
         DEFAULT_JIT_CRANELIFT, ModuleRoot, machine::JitProcessManager,
-        machine_locator::MachineLocator, replay_binary,
+        machine_locator::MachineLocator,
     },
     jwt,
 };
@@ -70,21 +70,17 @@ impl ServerState {
             InputMode::Native => {
                 let mut module_cache = HashMap::new();
                 for meta in locator.module_roots() {
-                    let binary = replay_binary(&meta.path);
                     let validator_opts = jit::ValidatorOpts {
-                        binary: binary.clone(),
+                        machine_dir: meta.path.clone(),
                         cranelift: DEFAULT_JIT_CRANELIFT,
                         debug: false,
                         require_success: false,
-                        // Derived from `binary`'s directory, where a machine's library
-                        // modules sit beside its replay.wasm.
-                        machine_dir: None,
                     };
                     match jit::machine::compile_module(&validator_opts) {
                         Ok(compiled) => {
                             info!(
-                                "Pre-compiled module for root 0x{} from {binary:?}",
-                                meta.module_root
+                                "Pre-compiled module for root 0x{} from {:?}",
+                                meta.module_root, meta.path
                             );
                             module_cache.insert(meta.module_root, compiled);
                         }

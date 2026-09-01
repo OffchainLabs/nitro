@@ -31,18 +31,17 @@ pub struct Opts {
 
 #[derive(Clone, Debug, Args)]
 pub struct ValidatorOpts {
-    /// Path to the `replay.wasm` binary
-    #[clap(short, long)]
-    pub binary: PathBuf,
-    /// Directory holding `user_host.wasm`, `forward.wasm` and
-    /// `program_exec.wasm`. Defaults to the directory containing `--binary`,
-    /// where a machine's libraries sit alongside its `replay.wasm`.
+    /// The machine directory to validate against: `replay.wasm` plus the
+    /// library modules it was built with.
     ///
-    /// jit runs the Stylus host by executing these modules, so its hostio
-    /// semantics follow the machine being validated rather than the version
-    /// jit itself was built at.
-    #[clap(long)]
-    pub machine_dir: Option<PathBuf>,
+    /// The directory is the unit, not the replay binary. jit runs the Stylus
+    /// host by executing that machine's own `user_host.wasm`, `forward.wasm`
+    /// and `program_exec.wasm`, so its hostio semantics follow the machine
+    /// rather than the version jit itself was built at — which only holds if
+    /// all four files come from one build. Naming the directory is what makes
+    /// mixing them inexpressible.
+    #[clap(short, long)]
+    pub machine_dir: PathBuf,
     /// Use Cranelift backend
     #[clap(long, default_value_t = true)]
     pub cranelift: bool,
@@ -52,27 +51,6 @@ pub struct ValidatorOpts {
     /// Require that the validation succeeds
     #[clap(long)]
     pub require_success: bool,
-}
-
-impl ValidatorOpts {
-    /// Where to load the library modules from.
-    ///
-    /// A machine directory holds `replay.wasm` beside the libraries it was
-    /// built with, so the default keeps the two in step: pointing jit at a
-    /// replay binary implicitly selects the matching Stylus host.
-    pub fn machine_dir(&self) -> eyre::Result<PathBuf> {
-        if let Some(dir) = &self.machine_dir {
-            return Ok(dir.clone());
-        }
-        match self.binary.parent() {
-            Some(dir) => Ok(dir.to_path_buf()),
-            None => eyre::bail!(
-                "--binary {:?} has no parent directory to load the \
-                                 library modules from; pass --machine-dir",
-                self.binary
-            ),
-        }
-    }
 }
 
 #[derive(Clone, Debug, Subcommand)]

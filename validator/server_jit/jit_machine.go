@@ -27,15 +27,17 @@ import (
 var jitWasmMemoryUsage = metrics.NewRegisteredHistogram("jit/wasm/memoryusage", nil, metrics.NewBoundedHistogramSample())
 
 type JitMachine struct {
-	binary               string
 	process              *exec.Cmd
 	stdin                io.WriteCloser
 	wasmMemoryUsageLimit int
 	maxExecutionTime     time.Duration
 }
 
-func createJitMachine(jitBinary string, binaryPath string, cranelift bool, wasmMemoryUsageLimit int, maxExecutionTime time.Duration, _ common.Hash, fatalErrChan chan error) (*JitMachine, error) {
-	invocation := []string{"--binary", binaryPath}
+func createJitMachine(jitBinary string, machineDir string, cranelift bool, wasmMemoryUsageLimit int, maxExecutionTime time.Duration, _ common.Hash, fatalErrChan chan error) (*JitMachine, error) {
+	// The directory, not the replay binary: jit takes replay.wasm and the
+	// library modules it was built with from the same place, so the two cannot
+	// be drawn from different builds.
+	invocation := []string{"--machine-dir", machineDir}
 	if cranelift {
 		invocation = append(invocation, "--cranelift")
 	}
@@ -54,7 +56,6 @@ func createJitMachine(jitBinary string, binaryPath string, cranelift bool, wasmM
 	}()
 
 	machine := &JitMachine{
-		binary:               binaryPath,
 		process:              process,
 		stdin:                stdin,
 		wasmMemoryUsageLimit: wasmMemoryUsageLimit,

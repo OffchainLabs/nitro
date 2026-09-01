@@ -1,0 +1,2 @@
+### Changed
+- `jit` now runs the Stylus host by executing the machine's own `user_host.wasm`, `program_exec.wasm` and `forward.wasm` instead of its native reimplementation, so its hostio semantics follow the machine being validated rather than the version `jit` was built at. It takes `--machine-dir <dir>` in place of `--binary <dir>/replay.wasm`, and a machine directory that does not carry the library modules is rejected.

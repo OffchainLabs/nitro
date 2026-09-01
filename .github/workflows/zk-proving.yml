@@ -125,7 +125,7 @@ jobs:
             echo "--- Running JIT validation ($BLOCK) ---"
             if ! ./target/bin/jit \
               --debug --cranelift \
-              --binary target/machines/latest/replay.wasm \
+              --machine-dir target/machines/latest \
               --require-success \
               json --inputs="$INPUT" >"$LOG" 2>&1; then
               echo "::error::JIT validation failed for $BLOCK"

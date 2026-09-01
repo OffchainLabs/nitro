@@ -44,8 +44,9 @@ while getopts ":o:r:ps" opt; do
 	esac
 done
 
-replay_wasm="$root/target/machines/latest/replay.wasm"
-wavm_machine="$root/target/machines/latest/machine.v2.wavm.br"
+machine_dir="$root/target/machines/latest"
+replay_wasm="$machine_dir/replay.wasm"
+wavm_machine="$machine_dir/machine.v2.wavm.br"
 jit_bin="$root/target/bin/jit"
 prover_bin="$root/target/bin/prover"
 
@@ -101,7 +102,7 @@ for input in "${inputs[@]}"; do
 	count=$((count + 1))
 	printf '%-48s' "$name"
 
-	if replay jit "$input" "$jit_bin" --binary "$replay_wasm" --require-success json --inputs "$input"; then
+	if replay jit "$input" "$jit_bin" --machine-dir "$machine_dir" --require-success json --inputs "$input"; then
 		printf ' jit=ok'
 	else
 		printf ' jit=FAIL'

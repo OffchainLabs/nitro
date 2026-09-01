@@ -104,6 +104,9 @@ impl Linker {
     }
 }
 
+/// The main binary a machine directory holds, beside the libraries below.
+pub const REPLAY_WASM: &str = "replay.wasm";
+
 /// The library modules, compiled but not yet instantiated.
 ///
 /// Compilation is separated from instantiation because of the fork.

@@ -48,7 +48,7 @@ use crate::{
     config::get_jit_path,
     engine::{
         DEFAULT_JIT_CRANELIFT, DEFAULT_WASM_MEMORY_USAGE_LIMIT, ModuleRoot,
-        machine_locator::MachineLocator, replay_binary,
+        machine_locator::MachineLocator,
     },
 };
 
@@ -147,8 +147,7 @@ impl JitProcessManager {
             .module_roots()
             .iter()
             .map(|root_meta| {
-                let root_path = replay_binary(&root_meta.path);
-                let sub_machine = create_jit_machine(DEFAULT_JIT_CRANELIFT, &root_path)?;
+                let sub_machine = create_jit_machine(DEFAULT_JIT_CRANELIFT, &root_meta.path)?;
                 Ok::<(ModuleRoot, Arc<JitMachine>), anyhow::Error>((
                     root_meta.module_root,
                     Arc::new(sub_machine),
@@ -212,7 +211,7 @@ impl JitProcessManager {
     }
 }
 
-fn create_jit_machine(jit_cranelift: bool, prover_bin_path: &PathBuf) -> Result<JitMachine> {
+fn create_jit_machine(jit_cranelift: bool, machine_dir: &PathBuf) -> Result<JitMachine> {
     let jit_path = get_jit_path()?;
     let mut cmd = Command::new(jit_path);
 
@@ -220,8 +219,8 @@ fn create_jit_machine(jit_cranelift: bool, prover_bin_path: &PathBuf) -> Result<
         cmd.arg("--cranelift");
     }
 
-    cmd.arg("--binary")
-        .arg(prover_bin_path)
+    cmd.arg("--machine-dir")
+        .arg(machine_dir)
         .arg("continuous")
         .stdin(Stdio::piped()) // We must pipe stdin so we can write to it.
         .stdout(Stdio::inherit()) // Inherit stdout/stderr so logs show up in your main console.
@@ -237,7 +236,7 @@ fn create_jit_machine(jit_cranelift: bool, prover_bin_path: &PathBuf) -> Result<
     sleep(Duration::from_secs(2));
     ensure_process_is_alive(&mut child)?;
 
-    info!("Machine with bin path {prover_bin_path:?} is up");
+    info!("Machine for {machine_dir:?} is up");
 
     let stdin = child
         .stdin

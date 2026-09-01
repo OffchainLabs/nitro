@@ -45,7 +45,7 @@ jobs:
       - name: Run jit prover on block input json
         id: jit
         run: |
-          target/bin/jit --binary target/machines/latest/replay.wasm --require-success --debug \
+          target/bin/jit --machine-dir target/machines/latest --require-success --debug \
             json --inputs '${{ env.INPUT_FILE }}' | tee /tmp/jit_output.txt
 
           grep -q "Computed state matches the expected one" /tmp/jit_output.txt

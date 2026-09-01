@@ -17,7 +17,6 @@ import (
 )
 
 type JitMachineConfig struct {
-	ProverBinPath        string
 	JitCranelift         bool
 	WasmMemoryUsageLimit int
 	JitPath              string
@@ -25,7 +24,6 @@ type JitMachineConfig struct {
 
 var DefaultJitMachineConfig = JitMachineConfig{
 	JitCranelift:         true,
-	ProverBinPath:        "replay.wasm",
 	WasmMemoryUsageLimit: 4294967296,
 	JitPath:              "", // Empty string means use default path resolution
 }
@@ -71,8 +69,8 @@ func NewJitMachineLoader(config *JitMachineConfig, locator *server_common.Machin
 		return nil, err
 	}
 	createMachineThreadFunc := func(ctx context.Context, moduleRoot common.Hash) (*JitMachine, error) {
-		binPath := filepath.Join(locator.GetMachinePath(moduleRoot), config.ProverBinPath)
-		return createJitMachine(jitPath, binPath, config.JitCranelift, config.WasmMemoryUsageLimit, maxExecutionTime, moduleRoot, fatalErrChan)
+		machineDir := locator.GetMachinePath(moduleRoot)
+		return createJitMachine(jitPath, machineDir, config.JitCranelift, config.WasmMemoryUsageLimit, maxExecutionTime, moduleRoot, fatalErrChan)
 	}
 	return &JitMachineLoader{
 		MachineLoader: *server_common.NewMachineLoader[JitMachine](locator, createMachineThreadFunc),

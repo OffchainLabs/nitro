@@ -51,7 +51,7 @@ pub struct CompiledModule {
 /// per-request instances without re-compiling.
 pub fn compile_module(validator: &ValidatorOpts) -> Result<CompiledModule> {
     let engine = make_engine(validator.cranelift);
-    let wasm = std::fs::read(&validator.binary)?;
+    let wasm = std::fs::read(validator.machine_dir.join(crate::link::REPLAY_WASM))?;
     let module = Module::new(&engine, wasm)?;
     Ok(CompiledModule { module, engine })
 }
@@ -75,7 +75,7 @@ pub fn instantiate(
     // compiled here, before `_start` and therefore before the fork in
     // `acquire_input`; see `CompiledLibraries`.
     let libraries = Arc::new(crate::link::CompiledLibraries::compile(
-        &opts.validator.machine_dir()?,
+        &opts.validator.machine_dir,
         compiled.engine.clone(),
     )?);
     let programs = crate::loaded_host::programs_namespace(
