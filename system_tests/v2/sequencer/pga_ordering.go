@@ -130,8 +130,8 @@ func init() {
 		env.Equal(common.Address{}, infraFeeAccount, "an infra fee account would take a share of the network fees")
 		feeAccount, err := arbOwnerPublic.GetNetworkFeeAccount(callOpts)
 		env.Require(err)
-		before := balanceAt(env, feeAccount, new(big.Int).Sub(block, common.Big1))
-		after := balanceAt(env, feeAccount, block)
+		before := env.L2.BalanceAtBlock(feeAccount, new(big.Int).Sub(block, common.Big1))
+		after := env.L2.BalanceAtBlock(feeAccount, block)
 		env.EqualBig(wantCredit, new(big.Int).Sub(after, before), "network fee account credit")
 	}
 	appendTest(scenario, name, withPGA)
@@ -450,10 +450,4 @@ func init() {
 
 func currentBaseFee(env *systest.Env) *big.Int {
 	return env.L2.HeaderByNumber(nil).BaseFee
-}
-
-func balanceAt(env *systest.Env, addr common.Address, block *big.Int) *big.Int {
-	balance, err := env.L2.Client.BalanceAt(env.Ctx, addr, block)
-	env.Require(err, "BalanceAt %v block %v", addr, block)
-	return balance
 }

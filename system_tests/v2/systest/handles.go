@@ -48,6 +48,13 @@ func (c *ChainHandle) BalanceAt(addr common.Address) *big.Int {
 	return bal
 }
 
+func (c *ChainHandle) BalanceAtBlock(addr common.Address, blockNumber *big.Int) *big.Int {
+	c.e.t.Helper()
+	bal, err := c.Client.BalanceAt(c.e.Ctx, addr, blockNumber)
+	c.e.Require(err, "%s BalanceAt %v block %v", c.name, addr, blockNumber)
+	return bal
+}
+
 func (c *ChainHandle) ChainID() *big.Int {
 	c.e.t.Helper()
 	id, err := c.Client.ChainID(c.e.Ctx)
