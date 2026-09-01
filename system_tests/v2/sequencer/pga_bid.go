@@ -10,7 +10,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
@@ -148,8 +147,9 @@ func enqueueAndSequence(env *systest.Env, bids []*pgaBid) {
 		env.Require(env.Ctx.Err(), "burst interrupted")
 	}()
 	// A sequencing pass that already passed the active check can still drain the queue.
-	time.Sleep(2 * pgaMaxBlockSpeed)
+	sequencer.WaitForSequencingPassForTesting()
 	env.Zero(sequencer.QueuedTxCount(), "sequencer queue is not empty")
+	env.True(!sequencer.IsActive(), "sequencer still active")
 
 	for i, bid := range bids {
 		done := make(chan struct{})

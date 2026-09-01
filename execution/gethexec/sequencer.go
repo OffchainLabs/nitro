@@ -1796,6 +1796,11 @@ func (s *Sequencer) QueuedTxCount() int {
 	return len(s.txQueue)
 }
 
+func (s *Sequencer) WaitForSequencingPassForTesting() {
+	s.createBlockMutex.Lock()
+	defer s.createBlockMutex.Unlock()
+}
+
 func (s *Sequencer) hasPendingRegularTxs() bool {
 	return s.txRetryQueue.Len() > 0 ||
 		len(s.txQueue) > 0 ||
