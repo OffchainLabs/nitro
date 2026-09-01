@@ -56,6 +56,7 @@ type ArbitratorMachine struct {
 	ptr       *C.struct_Machine
 	contextId *int64
 	frozen    bool // does not allow anything that changes machine state, not cloned with the machine
+	preBold   bool // hash errored machines the pre-BOLD way, cloned with the machine
 }
 
 // Assert that ArbitratorMachine implements MachineInterface
@@ -130,6 +131,13 @@ func (m *ArbitratorMachine) Freeze() {
 	m.frozen = true
 }
 
+// SetPreBold selects the convention used to hash an errored machine. Pre-BOLD
+// hashes it to a fixed value; BOLD, the default, commits to the global state
+// the machine errored at.
+func (m *ArbitratorMachine) SetPreBold(preBold bool) {
+	m.preBold = preBold
+}
+
 // Even if origin is frozen - clone is not
 func (m *ArbitratorMachine) Clone() *ArbitratorMachine {
 	defer runtime.KeepAlive(m)
@@ -137,6 +145,7 @@ func (m *ArbitratorMachine) Clone() *ArbitratorMachine {
 	defer m.mutex.Unlock()
 	newMach := machineFromPointer(C.arbitrator_clone_machine(m.ptr))
 	newMach.contextId = m.contextId
+	newMach.preBold = m.preBold
 
 	if m.contextId != nil {
 		resolverWithRefCounter, ok := preimageResolvers.Load(*m.contextId)
@@ -281,7 +290,12 @@ func (m *ArbitratorMachine) Hash() (hash common.Hash) {
 	defer runtime.KeepAlive(m)
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
-	bytes := C.arbitrator_hash(m.ptr)
+	var bytes C.Bytes32
+	if m.preBold {
+		bytes = C.arbitrator_hash_pre_bold(m.ptr)
+	} else {
+		bytes = C.arbitrator_hash(m.ptr)
+	}
 	for i, b := range bytes.bytes {
 		hash[i] = byte(b)
 	}

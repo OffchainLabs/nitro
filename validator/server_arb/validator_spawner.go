@@ -32,6 +32,7 @@ type ArbitratorSpawnerConfig struct {
 	Execution                   MachineCacheConfig           `koanf:"execution" reload:"hot"` // hot reloading for new executions only
 	ExecutionRunTimeout         time.Duration                `koanf:"execution-run-timeout" reload:"hot"`
 	RedisValidationServerConfig redis.ValidationServerConfig `koanf:"redis-validation-server-config"`
+	PreBold                     bool                         `koanf:"pre-bold" reload:"hot"`
 }
 
 type ArbitratorSpawnerConfigFetcher func() *ArbitratorSpawnerConfig
@@ -42,12 +43,14 @@ var DefaultArbitratorSpawnerConfig = ArbitratorSpawnerConfig{
 	Execution:                   DefaultMachineCacheConfig,
 	ExecutionRunTimeout:         time.Minute * 15,
 	RedisValidationServerConfig: redis.DefaultValidationServerConfig,
+	PreBold:                     false,
 }
 
 func ArbitratorSpawnerConfigAddOptions(prefix string, f *pflag.FlagSet) {
 	f.Int(prefix+".workers", DefaultArbitratorSpawnerConfig.Workers, "number of concurrent validation threads")
 	f.Duration(prefix+".execution-run-timeout", DefaultArbitratorSpawnerConfig.ExecutionRunTimeout, "timeout before discarding execution run")
 	f.String(prefix+".output-path", DefaultArbitratorSpawnerConfig.OutputPath, "path to write machines to")
+	f.Bool(prefix+".pre-bold", DefaultArbitratorSpawnerConfig.PreBold, "hash errored machines the pre-BOLD way, omitting the global state (for testing only)")
 	MachineCacheConfigConfigAddOptions(prefix+".execution", f)
 	redis.ValidationServerConfigAddOptions(prefix+".redis-validation-server-config", f)
 }
@@ -123,6 +126,7 @@ func (v *ArbitratorSpawner) loadEntryToMachine(_ context.Context, entry *validat
 	if err := mach.SetPreimageResolver(resolver); err != nil {
 		return err
 	}
+	mach.SetPreBold(v.config().PreBold)
 	err := mach.SetGlobalState(entry.StartState)
 	if err != nil {
 		log.Error("error while setting global state for proving", "err", err, "gsStart", entry.StartState)

@@ -4,6 +4,7 @@
 package server_arb
 
 import (
+	"context"
 	"path"
 	"reflect"
 	"runtime"
@@ -11,9 +12,11 @@ import (
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
 
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/util/testhelpers"
+	"github.com/offchainlabs/nitro/validator"
 )
 
 func TestEntriesAreDeletedFromPreimageResolversGlobalMap(t *testing.T) {
@@ -91,4 +94,81 @@ func TestEntriesAreDeletedFromPreimageResolversGlobalMap(t *testing.T) {
 
 	machine2.Destroy()
 	checkKeys([]int64{}, "after machine2 is destroyed")
+}
+
+// erroredGlobalState is the state the machine has errored at. Its block hash
+// and send root must be non-zero, so that a hash committing to it differs from
+// one that doesn't.
+var erroredGlobalState = validator.GoGlobalState{
+	BlockHash:  common.HexToHash("0x1111"),
+	SendRoot:   common.HexToHash("0x2222"),
+	Batch:      3,
+	PosInBatch: 4,
+}
+
+// erroredMachine returns a machine that has halted in the Errored status at
+// erroredGlobalState. The caller is responsible for destroying it.
+func erroredMachine(t *testing.T, setup func(*ArbitratorMachine)) *ArbitratorMachine {
+	t.Helper()
+
+	_, filename, _, _ := runtime.Caller(0)
+	wasmPath := path.Join(path.Dir(filename), "../../crates/prover/test-cases/errored.wasm")
+
+	machine, err := LoadSimpleMachine(wasmPath, nil, false)
+	testhelpers.RequireImpl(t, err)
+	testhelpers.RequireImpl(t, machine.SetGlobalState(erroredGlobalState))
+	setup(machine)
+
+	testhelpers.RequireImpl(t, machine.Step(context.Background(), ^uint64(0)))
+	if !machine.IsErrored() {
+		t.Fatal("machine did not error, status", machine.Status())
+	}
+	return machine
+}
+
+// The BOLD contracts commit to the global state in the errored machine hash,
+// so the default arbitrator hash must too.
+func TestErroredMachineHashCommitsToGlobalState(t *testing.T) {
+	machine := erroredMachine(t, func(*ArbitratorMachine) {})
+	defer machine.Destroy()
+
+	expected := crypto.Keccak256Hash(
+		[]byte("Machine errored:"),
+		erroredGlobalState.Hash().Bytes(),
+	)
+	if machine.Hash() != expected {
+		t.Fatal("got errored machine hash", machine.Hash(), "expected", expected)
+	}
+}
+
+// The pre-BOLD contracts hash an errored machine to a single fixed value.
+func TestPreBoldErroredMachineHashOmitsGlobalState(t *testing.T) {
+	machine := erroredMachine(t, func(m *ArbitratorMachine) { m.SetPreBold(true) })
+	defer machine.Destroy()
+
+	expected := crypto.Keccak256Hash([]byte("Machine errored:"))
+	if machine.Hash() != expected {
+		t.Fatal("got pre-BOLD errored machine hash", machine.Hash(), "expected", expected)
+	}
+}
+
+// The spawner config is the only way an operator can ask for pre-BOLD hashing,
+// so it has to reach the machines the spawner loads.
+func TestSpawnerPreBoldConfige(t *testing.T) {
+	config := DefaultArbitratorSpawnerConfig
+	config.PreBold = true
+	spawner := &ArbitratorSpawner{
+		config: func() *ArbitratorSpawnerConfig { return &config },
+	}
+
+	machine := erroredMachine(t, func(m *ArbitratorMachine) {
+		input := &validator.ValidationInput{StartState: erroredGlobalState}
+		testhelpers.RequireImpl(t, spawner.loadEntryToMachine(context.Background(), input, m))
+	})
+	defer machine.Destroy()
+
+	expected := crypto.Keccak256Hash([]byte("Machine errored:"))
+	if machine.Hash() != expected {
+		t.Fatal("got errored machine hash", machine.Hash(), "expected pre-BOLD hash", expected)
+	}
 }

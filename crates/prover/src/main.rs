@@ -87,6 +87,10 @@ struct Opts {
     /// Require that the machine end in the Finished state
     #[arg(long)]
     require_success: bool,
+    /// Hash errored machines the pre-BOLD way, omitting the global state.
+    /// Only affects proofs of machines that reach the Errored state.
+    #[arg(long, default_value_t = false)]
+    pre_bold: bool,
     /// Generate WAVM binary, until host io state, and module root and exit
     #[arg(long)]
     generate_binaries: Option<PathBuf>,
@@ -205,7 +209,17 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    println!("Starting machine hash: {}", mach.hash());
+    // Which of the two errored-machine hash conventions the proofs are for.
+    let pre_bold = opts.pre_bold;
+    let machine_hash = move |mach: &Machine| {
+        if pre_bold {
+            mach.hash_pre_bold()
+        } else {
+            mach.hash()
+        }
+    };
+
+    println!("Starting machine hash: {}", machine_hash(&mach));
 
     let mut proofs: Vec<ProofInfo> = Vec::new();
     let mut seen_states = HashSet::default();
@@ -344,13 +358,13 @@ fn main() -> Result<()> {
                 }
             );
             std::io::stdout().flush().unwrap();
-            let before = mach.hash();
+            let before = machine_hash(&mach);
             if !seen_states.insert(before) {
                 break;
             }
             let proof = mach.serialize_proof();
             mach.step_n(1)?;
-            let after = mach.hash();
+            let after = machine_hash(&mach);
             println!(" - done");
             proofs.push(ProofInfo {
                 before: hex::encode(before),
@@ -373,7 +387,7 @@ fn main() -> Result<()> {
     let cycles_bigloop = cycles_bigloop_end - cycles_bigloop_start;
 
     if !proofs.is_empty() && mach.is_halted() {
-        let hash = mach.hash();
+        let hash = machine_hash(&mach);
         proofs.push(ProofInfo {
             before: hex::encode(hash),
             proof: hex::encode(mach.serialize_proof()),
@@ -389,7 +403,7 @@ fn main() -> Result<()> {
         mach.get_global_state().u64_vals[1]
     );
     println!("End machine status: {:?}", mach.get_status());
-    println!("End machine hash: {}", mach.hash());
+    println!("End machine hash: {}", machine_hash(&mach));
     println!("End machine stack: {:?}", mach.get_data_stack());
     println!("End machine backtrace:");
     mach.print_backtrace(false);

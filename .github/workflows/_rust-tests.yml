@@ -122,8 +122,7 @@ jobs:
 
       - name: Run proof validation tests
         run: |
-          cd contracts-legacy
-          cp -r ../contracts/test/prover/proofs/* ./test/prover/proofs
+          cd contracts
           yarn install
           yarn build
           yarn build:forge:yul

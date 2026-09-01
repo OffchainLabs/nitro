@@ -8,7 +8,7 @@ use eyre::Result;
 
 use crate::binary;
 
-fn as_wasm(wat: &str) -> Vec<u8> {
+pub(crate) fn as_wasm(wat: &str) -> Vec<u8> {
     let wasm = wasmer::wat2wasm(wat.as_bytes());
     wasm.unwrap().to_vec()
 }
