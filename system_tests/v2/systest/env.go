@@ -30,8 +30,8 @@ import (
 )
 
 // newEnv seeds the runtime Env for a node build.
-func newEnv(t testing.TB, ctx context.Context, spec Spec, seqNodeConfig *arbnode.Config) *Env {
-	return &Env{t: t, Ctx: ctx, Spec: spec, seqNodeConfig: seqNodeConfig}
+func newEnv(t testing.TB, ctx context.Context, spec Spec) *Env {
+	return &Env{t: t, Ctx: ctx, Spec: spec}
 }
 
 // Env is the runtime handle passed to a Scenario.
@@ -46,8 +46,6 @@ type Env struct {
 	// L1 is the parent chain handle. Nil for TopologyL2Only scenarios.
 	L1   *L1Handle
 	Spec Spec
-
-	seqNodeConfig *arbnode.Config
 
 	goWG sync.WaitGroup
 	// running counts in-flight env.Go goroutines, reported on a Wait timeout.
@@ -155,7 +153,8 @@ func (e *Env) requireFollower() {
 }
 
 // waitFollowersSynced blocks until every follower executes the sequencer's
-// message count, mining an L1 block while behind so batches post and heads advance.
+// reachable message count, mining an L1 block while behind so batches post and
+// heads advance.
 func (e *Env) waitFollowersSynced() error {
 	target, err := e.L2.Consensus.TxStreamer.GetMessageCount()
 	if err != nil {
@@ -202,13 +201,10 @@ func (e *Env) waitFollowersSynced() error {
 	return nil
 }
 
-// reachableTarget drops trailing batch-posting reports the sequencer will never
-// put in a batch, which a follower syncing from L1 could never reach.
+// reachableTarget drops trailing batch-posting reports, which the poster leaves
+// unbatched by default. The wait polls for got >= target, so a low target only
+// ever finishes early, while one the poster never reaches hangs.
 func (e *Env) reachableTarget(target arbutil.MessageIndex) (arbutil.MessageIndex, error) {
-	postsReportOnlyBatches := e.seqNodeConfig.BatchPoster.MaxEmptyBatchDelay > 0
-	if postsReportOnlyBatches {
-		return target, nil
-	}
 	for target > 0 {
 		msg, err := e.L2.Consensus.TxStreamer.GetMessage(target - 1)
 		if err != nil {

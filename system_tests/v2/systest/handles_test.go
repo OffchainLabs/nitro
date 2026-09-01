@@ -16,7 +16,6 @@ import (
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/rpc"
 
-	"github.com/offchainlabs/nitro/arbnode"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
 )
 
@@ -90,7 +89,7 @@ func newStubHandle(t *testing.T, api *stubEthAPI) *ChainHandle {
 	return &ChainHandle{
 		Client: client,
 		Info:   arbtest.NewArbTestInfo(t, big.NewInt(412346)),
-		e:      newEnv(t, t.Context(), Spec{}, arbnode.ConfigDefaultL2Test()),
+		e:      newEnv(t, t.Context(), Spec{}),
 		name:   "stub",
 	}
 }
