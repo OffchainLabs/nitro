@@ -1618,7 +1618,9 @@ where
     }
 
     let consumed_gas_left = match outcome {
-        UserOutcome::OutOfInk | UserOutcome::OutOfStack => 0,
+        UserOutcome::OutOfInk
+        | UserOutcome::OutOfStack
+        | UserOutcome::StorageCacheLimitExceeded => 0,
         _ => gas_left,
     };
     // Gas forwarded to sub-calls is attributed by the callee frame, so exclude
@@ -1647,6 +1649,16 @@ where
         }
         UserOutcome::Failure => {
             InterpreterResult::new(InstructionResult::Revert, Bytes::new(), gas_result)
+        }
+        UserOutcome::StorageCacheLimitExceeded => {
+            // Go returns `ErrStorageCacheLimitExceeded`: a VM error, not a
+            // revert — the frame consumes all forwarded gas. revm has no
+            // bespoke code for it, so use its generic error halt. Go also
+            // marks the tx for sequencer filtering (`FilterTx`); unreachable
+            // on-chain while `storage_cache_limit` is hardwired to 0, a
+            // future producer/RPC path must add the filtering side.
+            tracing::info!(target: "stylus", "storage cache limit exceeded");
+            InterpreterResult::new(InstructionResult::PrecompileError, Bytes::new(), zero_gas())
         }
     }
 }
