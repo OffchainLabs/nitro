@@ -1,0 +1,39 @@
+---
+name: L1 forks
+
+# Publishes the tested external L1 fork presets from l1-forks.json, so every
+# caller's matrix expands from the same single source instead of repeating
+# the list. The same file feeds the Makefile's geth pins, the nightly
+# pin-freshness check, and the system-test harness's fork-schedule check.
+
+on:
+  workflow_call:
+    outputs:
+      list:
+        description: "JSON array of the external L1 fork presets, in l1-forks.json file order."
+        value: ${{ jobs.define.outputs.list }}
+
+jobs:
+  define:
+    runs-on: ubuntu-4
+    timeout-minutes: 5
+    outputs:
+      list: ${{ steps.forks.outputs.list }}
+    steps:
+      - name: Checkout l1-forks.json
+        uses: actions/checkout@v6
+        with:
+          sparse-checkout: l1-forks.json
+          sparse-checkout-cone-mode: false
+
+      - name: Read tested L1 forks
+        id: forks
+        # keys_unsorted keeps file order, so the osaka leg stays first in the
+        # checks list.
+        run: |
+          list=$(jq -ce 'keys_unsorted' l1-forks.json)
+          if [ "$list" = "[]" ]; then
+            echo "::error::l1-forks.json defines no forks"
+            exit 1
+          fi
+          echo "list=$list" >> "$GITHUB_OUTPUT"

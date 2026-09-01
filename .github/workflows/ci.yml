@@ -16,6 +16,11 @@ jobs:
     uses: ./.github/workflows/_detect-changes.yml
     secrets: inherit
 
+  # --- Read the tested external L1 forks (single source: l1-forks.json) ---
+  l1-forks:
+    uses: ./.github/workflows/_l1-forks.yml
+    secrets: inherit
+
   # --- Fast: Build + Lint only (required by can_proceed) ---
   fast:
     needs: changes
@@ -40,12 +45,12 @@ jobs:
   # --- Run Bold Legacy challenge tests (not required by can_proceed) ---
   bold-legacy:
     name: bold-legacy (l1-fork=${{ matrix.l1-fork }})
-    needs: changes
+    needs: [changes, l1-forks]
     if: needs.changes.outputs.bold_legacy_changed == 'true'
     strategy:
       fail-fast: false
       matrix:
-        l1-fork: [osaka, amsterdam]
+        l1-fork: ${{ fromJSON(needs.l1-forks.outputs.list) }}
     uses: ./.github/workflows/_bold-legacy.yml
     secrets: inherit
     with:
@@ -61,12 +66,12 @@ jobs:
   # --- Full GO tests (not required by can_proceed) ---
   go-tests:
     name: go-tests (l1-fork=${{ matrix.l1-fork }})
-    needs: changes
+    needs: [changes, l1-forks]
     if: needs.changes.outputs.code_changed == 'true'
     strategy:
       fail-fast: false
       matrix:
-        l1-fork: [osaka, amsterdam]
+        l1-fork: ${{ fromJSON(needs.l1-forks.outputs.list) }}
     uses: ./.github/workflows/_standard-go-test-suite.yml
     secrets: inherit
     with:
@@ -99,11 +104,12 @@ jobs:
   # The 10-job matrix adds substantial contention to the go-tests runner pool.
   mel-tests:
     name: mel-tests (l1-fork=${{ matrix.l1-fork }})
+    needs: l1-forks
     if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'test-mel')
     strategy:
       fail-fast: false
       matrix:
-        l1-fork: [osaka, amsterdam]
+        l1-fork: ${{ fromJSON(needs.l1-forks.outputs.list) }}
     uses: ./.github/workflows/_mel-go-test-suite.yml
     secrets: inherit
     with:

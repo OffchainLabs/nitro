@@ -12,14 +12,21 @@ permissions:
   contents: read
 
 jobs:
+  # --- Read the tested external L1 forks (single source: l1-forks.json) ---
+  l1-forks:
+    if: github.event_name != 'schedule' || github.repository == 'OffchainLabs/nitro-private' || github.repository == 'OffchainLabs/nitro'
+    uses: ./.github/workflows/_l1-forks.yml
+    secrets: inherit
+
   # Only run on schedule
   tests-scheduled:
     name: tests-scheduled (l1-fork=${{ matrix.l1-fork }})
+    needs: l1-forks
     if: github.event_name != 'schedule' || github.repository == 'OffchainLabs/nitro-private' || github.repository == 'OffchainLabs/nitro'
     strategy:
       fail-fast: false
       matrix:
-        l1-fork: [osaka, amsterdam]
+        l1-fork: ${{ fromJSON(needs.l1-forks.outputs.list) }}
     uses: ./.github/workflows/_nightly-go-test-suite.yml
     secrets: inherit
     with:
@@ -29,11 +36,12 @@ jobs:
   # coverage is preserved without blocking every PR.
   mel-tests-scheduled:
     name: mel-tests-scheduled (l1-fork=${{ matrix.l1-fork }})
+    needs: l1-forks
     if: github.event_name != 'schedule' || github.repository == 'OffchainLabs/nitro-private' || github.repository == 'OffchainLabs/nitro'
     strategy:
       fail-fast: false
       matrix:
-        l1-fork: [osaka, amsterdam]
+        l1-fork: ${{ fromJSON(needs.l1-forks.outputs.list) }}
     uses: ./.github/workflows/_mel-go-test-suite.yml
     secrets: inherit
     with:
@@ -54,15 +62,15 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          pinned=$(sed -n 's/^upstream_geth_osaka_version ?= //p' Makefile)
+          pinned=$(jq -r '.osaka.gethPin // empty' l1-forks.json)
           if [ -z "$pinned" ]; then
-            echo "::error::Could not read upstream_geth_osaka_version from the Makefile"
+            echo "::error::Could not read the osaka gethPin from l1-forks.json"
             exit 1
           fi
           latest=$(gh api repos/ethereum/go-ethereum/releases/latest --jq .tag_name)
           echo "pinned: $pinned, upstream latest: $latest"
           if [ "$pinned" != "$latest" ]; then
-            echo "::error::External L1 geth pin $pinned is behind the latest upstream release $latest; bump upstream_geth_osaka_version in the Makefile (the dev-genesis fork-schedule test guards the bump)"
+            echo "::error::External L1 geth pin $pinned is behind the latest upstream release $latest; bump the osaka gethPin in l1-forks.json (the dev-genesis fork-schedule test guards the bump)"
             exit 1
           fi
 
@@ -79,7 +87,7 @@ jobs:
 
   notify-on-failure:
     name: Notify Slack on failure
-    needs: [tests-scheduled, mel-tests-scheduled, geth-pin-freshness]
+    needs: [l1-forks, tests-scheduled, mel-tests-scheduled, geth-pin-freshness]
     runs-on: ubuntu-4
     timeout-minutes: 10
     if: ${{ failure() }}

@@ -11,6 +11,11 @@ jobs:
     uses: ./.github/workflows/_detect-changes.yml
     secrets: inherit
 
+  # --- Read the tested external L1 forks (single source: l1-forks.json) ---
+  l1-forks:
+    uses: ./.github/workflows/_l1-forks.yml
+    secrets: inherit
+
   # --- Fast: Build + Lint only ---
   fast:
     uses: ./.github/workflows/_fast.yml
@@ -33,12 +38,12 @@ jobs:
   # --- Run Bold Legacy challenge tests ---
   bold-legacy:
     name: bold-legacy (l1-fork=${{ matrix.l1-fork }})
-    needs: changes
+    needs: [changes, l1-forks]
     if: needs.changes.outputs.bold_legacy_changed == 'true'
     strategy:
       fail-fast: false
       matrix:
-        l1-fork: [osaka, amsterdam]
+        l1-fork: ${{ fromJSON(needs.l1-forks.outputs.list) }}
     uses: ./.github/workflows/_bold-legacy.yml
     secrets: inherit
     with:
@@ -87,13 +92,14 @@ jobs:
   # --- Full GO tests ---
   go-tests:
     name: go-tests (l1-fork=${{ matrix.l1-fork }})
-    needs: [changes, tested-tree]
-    # !cancelled() so a failed marker lookup falls back to running the suite
-    if: ${{ !cancelled() && needs.changes.outputs.code_changed == 'true' && needs.tested-tree.outputs.already-tested != 'true' }}
+    needs: [changes, tested-tree, l1-forks]
+    # !cancelled() so a failed marker lookup falls back to running the suite;
+    # l1-forks must have succeeded or the matrix has nothing to expand from
+    if: ${{ !cancelled() && needs.l1-forks.result == 'success' && needs.changes.outputs.code_changed == 'true' && needs.tested-tree.outputs.already-tested != 'true' }}
     strategy:
       fail-fast: false
       matrix:
-        l1-fork: [osaka, amsterdam]
+        l1-fork: ${{ fromJSON(needs.l1-forks.outputs.list) }}
     uses: ./.github/workflows/_standard-go-test-suite.yml
     secrets: inherit
     with:
@@ -114,12 +120,13 @@ jobs:
   can_proceed:
     runs-on: ubuntu-4
     timeout-minutes: 5
-    needs: [changes, fast, rust-tests, cargo-lock-check, bold-legacy, nitro-reth-tests, go-tests, tested-tree]
+    needs: [changes, fast, rust-tests, cargo-lock-check, bold-legacy, nitro-reth-tests, go-tests, tested-tree, l1-forks]
     if: always()
     steps:
       - name: Aggregate results
         run: |
           fast_result="${{ needs.fast.result }}"
+          l1_forks_result="${{ needs['l1-forks'].result }}"
           go_tests_result="${{ needs['go-tests'].result }}"
           rust_tests_result="${{ needs['rust-tests'].result }}"
           bold_legacy_result="${{ needs['bold-legacy'].result }}"
@@ -131,6 +138,12 @@ jobs:
           if [ "$fast_result" != "success" ]; then
             ok=0
             echo "Fast job failed or was skipped"
+          fi
+          # Always runs, so anything but success means the fork-matrixed
+          # jobs (go-tests, bold-legacy) were skipped without testing.
+          if [ "$l1_forks_result" != "success" ]; then
+            ok=0
+            echo "L1 forks job failed or was skipped"
           fi
           if [ "$go_tests_result" == "skipped" ] && { [ "$already_tested" == "true" ] || [ "$code_changed" != "true" ]; }; then
             echo "Go tests skipped: tree already passed PR CI or no code changed"

@@ -456,7 +456,7 @@ func CreateExternalL1(t *testing.T, ctx context.Context, params ExternalL1Params
 	if !usesCustomGethBinary || !usesModifiedForkSchedule {
 		// this is a staleness alarm: it pins the fork schedule of the pinned geth's developer genesis
 		// so we notice when a pin bump changes it.
-		require.ElementsMatch(t, externalL1DevGenesisForkTimes[fork], extractForkTimes(t, devGenesis),
+		require.ElementsMatch(t, externalL1DevGenesisForkTimes(t, fork), extractForkTimes(t, devGenesis),
 			"unexpected geth developer genesis for times for l1-mode='%s', does upstream geth pin needs to be updated?", externalL1ForkName(fork))
 	}
 
@@ -739,11 +739,31 @@ func resolveExternalL1GethBinary(t *testing.T, fork forks.Fork) string {
 	return filepath.Join(filepath.Dir(filepath.Dir(filename)), "target", "bin", "l1-"+externalL1ForkName(fork), "geth")
 }
 
-// externalL1DevGenesisForkTimes pins the fork schedule each pinned geth's
-// developer genesis is expected to carry. Keyed by fork so the two pins may diverge.
-var externalL1DevGenesisForkTimes = map[forks.Fork][]string{
-	forks.Osaka:     {"shanghaiTime", "cancunTime", "pragueTime", "osakaTime", "bogotaTime"},
-	forks.Amsterdam: {"shanghaiTime", "cancunTime", "pragueTime", "osakaTime", "bogotaTime"},
+// externalL1ForkSpec mirrors one entry of l1-forks.json, the single source
+// for the tested fork presets. The file also carries each fork's geth pin,
+// read by the Makefile and the nightly pin-freshness check; the harness only
+// needs the fork schedule the pinned geth's developer genesis is expected to
+// carry. Keyed by fork so the two pins may diverge.
+type externalL1ForkSpec struct {
+	DevForkSchedule []string `json:"devForkSchedule"`
+}
+
+func externalL1DevGenesisForkTimes(t *testing.T, fork forks.Fork) []string {
+	t.Helper()
+	_, filename, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("could not locate the repository root for l1-forks.json")
+	}
+	path := filepath.Join(filepath.Dir(filepath.Dir(filename)), "l1-forks.json")
+	data, err := os.ReadFile(path)
+	Require(t, err)
+	specs := map[string]externalL1ForkSpec{}
+	Require(t, json.Unmarshal(data, &specs))
+	spec, ok := specs[externalL1ForkName(fork)]
+	if !ok {
+		t.Fatalf("l1-forks.json has no entry for fork %q", externalL1ForkName(fork))
+	}
+	return spec.DevForkSchedule
 }
 
 func extractForkTimes(t *testing.T, genesis map[string]interface{}) []string {

@@ -1,0 +1,10 @@
+{
+  "osaka": {
+    "gethPin": "v1.17.5",
+    "devForkSchedule": ["shanghaiTime", "cancunTime", "pragueTime", "osakaTime", "bogotaTime"]
+  },
+  "amsterdam": {
+    "gethPin": "glamsterdam-devnet-8",
+    "devForkSchedule": ["shanghaiTime", "cancunTime", "pragueTime", "osakaTime", "bogotaTime"]
+  }
+}
