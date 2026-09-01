@@ -12,6 +12,9 @@ on:
       list:
         description: "JSON array of the external L1 fork presets, in l1-forks.json file order."
         value: ${{ jobs.define.outputs.list }}
+      osaka-geth-pin:
+        description: "The osaka preset's pinned upstream geth release, consumed by the nightly pin-freshness check."
+        value: ${{ jobs.define.outputs.osaka-geth-pin }}
 
 jobs:
   define:
@@ -19,6 +22,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       list: ${{ steps.forks.outputs.list }}
+      osaka-geth-pin: ${{ steps.forks.outputs.osaka-geth-pin }}
     steps:
       - name: Checkout l1-forks.json
         uses: actions/checkout@v6
@@ -37,3 +41,6 @@ jobs:
             exit 1
           fi
           echo "list=$list" >> "$GITHUB_OUTPUT"
+          # -e fails the job here if the key is missing or null
+          pin=$(jq -re '.osaka.gethPin' l1-forks.json)
+          echo "osaka-geth-pin=$pin" >> "$GITHUB_OUTPUT"

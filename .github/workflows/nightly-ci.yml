@@ -51,26 +51,22 @@ jobs:
   # operators run; fail (and thereby page Slack via notify-on-failure) when
   # upstream publishes a newer stable release than the pinned one.
   geth-pin-freshness:
+    # The pin arrives via the l1-forks job's output, so no checkout is needed
+    # here; l1-forks already fails if the pin is missing from l1-forks.json.
+    needs: l1-forks
     if: github.event_name != 'schedule' || github.repository == 'OffchainLabs/nitro-private' || github.repository == 'OffchainLabs/nitro'
     runs-on: ubuntu-4
     timeout-minutes: 5
     steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
       - name: Compare pinned geth release with upstream latest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PINNED: ${{ needs.l1-forks.outputs.osaka-geth-pin }}
         run: |
-          pinned=$(jq -r '.osaka.gethPin // empty' l1-forks.json)
-          if [ -z "$pinned" ]; then
-            echo "::error::Could not read the osaka gethPin from l1-forks.json"
-            exit 1
-          fi
           latest=$(gh api repos/ethereum/go-ethereum/releases/latest --jq .tag_name)
-          echo "pinned: $pinned, upstream latest: $latest"
-          if [ "$pinned" != "$latest" ]; then
-            echo "::error::External L1 geth pin $pinned is behind the latest upstream release $latest; bump the osaka gethPin in l1-forks.json (the dev-genesis fork-schedule test guards the bump)"
+          echo "pinned: $PINNED, upstream latest: $latest"
+          if [ "$PINNED" != "$latest" ]; then
+            echo "::error::External L1 geth pin $PINNED is behind the latest upstream release $latest; bump the osaka gethPin in l1-forks.json (the dev-genesis fork-schedule test guards the bump)"
             exit 1
           fi
 
