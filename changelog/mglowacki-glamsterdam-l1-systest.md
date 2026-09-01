@@ -4,3 +4,4 @@
 - Run the standard, scheduled, MEL, and change-gated BOLD Go suites across an `l1-fork` matrix, against Amsterdam external geth in addition to the osaka preset.
 - Log the selected L1 fork and selector environment when each system-test L1 starts.
 - Pin one external geth per fork preset: the osaka lane runs the latest stable release, the amsterdam lane the devnet snapshot.
+- Make the `l1-fork` input required in every reusable workflow, so a caller that omits it fails at parse time instead of silently running the default fork.

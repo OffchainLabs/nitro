@@ -12,9 +12,8 @@ on:
         type: string
         description: "Leaf job label. Callers whose job tree already shows the fork pass the bare mode; defaults to run-name."
       l1-fork:
-        required: false
+        required: true
         type: string
-        default: osaka
         description: "The external L1 fork preset."
       run-defaults-a:
         required: false

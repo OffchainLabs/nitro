@@ -4,9 +4,8 @@ on:
   workflow_call:
     inputs:
       l1-fork:
-        required: false
+        required: true
         type: string
-        default: osaka
         description: "The external L1 fork preset. Callers matrix over this so the fork branches the job tree."
 
 jobs:
@@ -43,4 +42,9 @@ jobs:
     with:
       run-name: execution-spec-tests
       display-name: execution-spec-tests
+      # Inert for this mode: it runs against a dockerized nitro-devnode and
+      # never starts an external L1, and build-upstream-geth builds both fork
+      # binaries regardless. The `if` above already pins this to osaka, so
+      # forward it rather than repeating the literal.
+      l1-fork: ${{ inputs.l1-fork }}
       run-execution-spec-tests: true
