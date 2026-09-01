@@ -104,8 +104,7 @@ func assertFailsOverToNextTarget(t *testing.T, op publishOp) {
 	}
 }
 
-// An answer from the target itself belongs to the submitter, and the submission must not be
-// offered to any other target.
+// A valid error from a target should be returned
 func assertReturnsTargetRejectionWithoutFailover(t *testing.T, op publishOp) {
 	t.Helper()
 	for _, rejection := range op.rejections {
@@ -132,8 +131,7 @@ func assertReturnsTargetRejectionWithoutFailover(t *testing.T, op publishOp) {
 	}
 }
 
-// Once every target has failed, the submitter learns that forwarding failed and nothing about
-// where it was attempted: target URLs carry credentials.
+// Once every target has failed, an error is returned without any URL details
 func assertDoesNotLeakTargetWhenAllTargetsFail(t *testing.T, op publishOp) {
 	t.Helper()
 	const secret = "deadbeefsecretkey"
