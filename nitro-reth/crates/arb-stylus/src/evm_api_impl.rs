@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use alloy_primitives::{Address, B256, Log, U256};
 use arb_chainspec::arbos_version::ARBOS_VERSION_STYLUS_LAST_CODE_CACHE_FIX;
 use arb_primitives::multigas::MultiGas;
@@ -7,6 +5,7 @@ use nitro_arbutil::{
     Bytes20, Bytes32,
     evm::{
         api::{CreateResponse, EvmApi, VecReader},
+        storage::StorageCache,
         user::UserOutcomeKind,
     },
 };
@@ -202,67 +201,6 @@ pub type DoCallFn = fn(
 /// Type-erased function pointer for executing CREATE/CREATE2 from Stylus.
 pub type DoCreateFn =
     fn(*mut (), *const (), Address, &[u8], u64, U256, Option<B256>, (u16, u16)) -> SubCreateResult;
-
-/// Per-call storage cache entry.
-struct StorageCacheEntry {
-    /// Current value (may be dirty from a write).
-    value: B256,
-    /// Original value from the journal (None = written before first read).
-    known: Option<B256>,
-}
-
-impl StorageCacheEntry {
-    fn known(value: B256) -> Self {
-        Self {
-            value,
-            known: Some(value),
-        }
-    }
-
-    fn unknown(value: B256) -> Self {
-        Self { value, known: None }
-    }
-
-    fn dirty(&self) -> bool {
-        self.known != Some(self.value)
-    }
-}
-
-/// Per-call storage cache: avoids repeat journal hits and charges the
-/// `evm_api_gas` surcharge only on the first miss per slot.
-struct StorageCache {
-    slots: HashMap<B256, StorageCacheEntry>,
-    reads: u32,
-    writes: u32,
-}
-
-impl StorageCache {
-    fn new() -> Self {
-        Self {
-            slots: HashMap::new(),
-            reads: 0,
-            writes: 0,
-        }
-    }
-
-    fn read_gas(&mut self) -> Gas {
-        self.reads += 1;
-        match self.reads {
-            0..=32 => Gas(0),
-            33..=128 => Gas(2),
-            _ => Gas(10),
-        }
-    }
-
-    fn write_gas(&mut self) -> Gas {
-        self.writes += 1;
-        match self.writes {
-            0..=8 => Gas(0),
-            9..=64 => Gas(7),
-            _ => Gas(10),
-        }
-    }
-}
 
 /// Concrete [`EvmApi`] bridging WASM host function calls to revm's journaled state.
 ///
