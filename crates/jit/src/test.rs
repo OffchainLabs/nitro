@@ -724,10 +724,18 @@ struct Loaded {
 }
 
 impl Loaded {
-    /// Calls an export of the loaded `user_host.wasm`.
+    /// Calls an export of the loaded `user_host.wasm`, with the stand-in
+    /// replay memory as the caller for the duration — the same scoping the
+    /// worker gives a real call.
     fn user_host(&mut self, name: &str, args: &[Value]) -> Result<Vec<Value>> {
+        use crate::wavm_env::{Caller, with_caller};
+
         let func = self.user_host.exports.get_function(name)?.clone();
-        Ok(func.call(&mut self.store, args)?.into())
+        let caller = Caller::Host(self.caller.clone());
+        let result = with_caller(&mut self.store, &self.env, caller, |store| {
+            func.call(store, args)
+        });
+        Ok(result?.into())
     }
 }
 
@@ -763,8 +771,6 @@ fn load_machine(
     // Stands in for replay.wasm's memory. Under a cothread it lives in the
     // other store and is reached through a RawWindow instead.
     let caller = Memory::new(&mut store, MemoryType::new(64, None, false))?;
-    env.as_mut(&mut store)
-        .set_caller(Some(crate::wavm_env::Caller::Host(caller.clone())));
 
     Ok(Some(Loaded {
         store,

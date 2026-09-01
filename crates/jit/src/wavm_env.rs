@@ -158,12 +158,35 @@ pub struct WavmEnv {
     go_state: Arc<Mutex<GoRuntimeState>>,
 }
 
+/// Runs `body` with `caller` in effect, restoring the previous caller after.
+///
+/// The caller has to live in the environment rather than be passed along: the
+/// seven hostios that read it — `wavm_caller_{load8,load32,store8,store32}` and
+/// `user_{ink_left,ink_status,set_ink}` — are invoked by wasm with exactly the
+/// arguments `user_host.wasm` declares, so a `FunctionEnv` is their only
+/// channel to Rust state. Scoping every write to one call is the next best
+/// thing, and the reason `WavmEnv::set_caller` is private to this module.
+///
+/// Restoring the *previous* caller rather than clearing is what makes nesting
+/// work: a Stylus program that calls another leaves the outer program's frames
+/// live, and they must resolve to the outer program again once it resumes.
+pub fn with_caller<S: AsStoreMut, R>(
+    store: &mut S,
+    env: &FunctionEnv<WavmEnv>,
+    caller: Caller,
+    body: impl FnOnce(&mut S) -> R,
+) -> R {
+    let previous = env.as_mut(store).set_caller(Some(caller));
+    let result = body(store);
+    env.as_mut(store).set_caller(previous);
+    result
+}
+
 impl WavmEnv {
-    /// Records who the caller-relative hostios should act for.
-    ///
-    /// Returns the previous caller so the invoker can restore it, which is how
-    /// nesting is handled when Stylus programs call one another.
-    pub fn set_caller(&mut self, caller: Option<Caller>) -> Option<Caller> {
+    /// Records who the caller-relative hostios should act for, returning the
+    /// previous one. Private: [`with_caller`] is the only way to set it, so
+    /// that every write is paired with the restore that ends it.
+    fn set_caller(&mut self, caller: Option<Caller>) -> Option<Caller> {
         std::mem::replace(&mut self.caller, caller)
     }
 

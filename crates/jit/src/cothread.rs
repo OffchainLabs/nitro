@@ -225,7 +225,7 @@ pub(crate) mod worker {
     use wasmer::{AsStoreMut, FunctionEnv, Store, Value};
 
     use super::{Request, Response, WorkerChannel};
-    use crate::wavm_env::{Caller, WavmEnv};
+    use crate::wavm_env::{Caller, WavmEnv, with_caller};
 
     /// The cothread's top-level loop, with nothing parked.
     pub(super) fn main_loop(
@@ -328,9 +328,9 @@ pub(crate) mod worker {
             Ok(func) => func.clone(),
             Err(error) => return Response::Failed(error.to_string()),
         };
-        let previous = env.as_mut(store).set_caller(Some(caller));
-        let result = func.call(&mut store.as_store_mut(), args);
-        env.as_mut(store).set_caller(previous);
+        let result = with_caller(store, env, caller, |store| {
+            func.call(&mut store.as_store_mut(), args)
+        });
 
         match result {
             Ok(values) => Response::Returned(values.into()),
@@ -353,11 +353,9 @@ pub(crate) mod worker {
                 .get_typed_function::<u32, u32>(store, prover::programs::STYLUS_ENTRY_POINT)?
         };
 
-        let previous = env
-            .as_mut(store)
-            .set_caller(Some(Caller::Program(module as usize)));
-        let status = entry.call(&mut store.as_store_mut(), args_len);
-        env.as_mut(store).set_caller(previous);
+        let status = with_caller(store, env, Caller::Program(module as usize), |store| {
+            entry.call(&mut store.as_store_mut(), args_len)
+        });
 
         // A trap becomes Failure, matching the recovery landing pad WAVM jumps
         // to when its cothread errors.
