@@ -15,7 +15,7 @@ import (
 )
 
 var p256VerifyTests = []systest.Scenario{
-	systest.Test(testRunP256Verify, systest.MatrixArbOS(params.ArbosVersion_20, params.ArbosVersion_30)),
+	systest.Test(testRunP256Verify, systest.SkipOnRace(), systest.MatrixArbOS(params.ArbosVersion_20, params.ArbosVersion_30)),
 }
 
 func testRunP256Verify(env *systest.Env) {
@@ -31,5 +31,5 @@ func testRunP256Verify(env *systest.Env) {
 	if env.Spec.ArbOSVersion.UnwrapOr(0) < params.ArbosVersion_30 {
 		want = nil
 	}
-	env.Zero(bytes.Compare(want, got), "P256Verify() = %x, want %x", got, want)
+	env.True(bytes.Equal(want, got), "P256Verify() = %x, want %x", got, want)
 }

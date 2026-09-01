@@ -9,6 +9,7 @@ pub mod chainspec;
 pub mod consensus;
 pub mod engine;
 pub mod error;
+pub mod flush;
 pub mod genesis;
 pub mod launcher;
 pub mod network;
@@ -25,7 +26,8 @@ use arb_evm::ArbEvmConfig;
 use arb_payload::ArbEngineTypes;
 use arb_primitives::{ArbPrimitives, ArbTransactionSigned};
 use arb_rpc::{
-    ArbApiHandler, ArbApiServer, ArbEthApiBuilder, NitroExecutionApiServer, NitroExecutionHandler,
+    ArbApiHandler, ArbApiServer, ArbEthApiBuilder, MelApiHandler, MelApiServer, MelProvider,
+    NitroExecutionApiServer, NitroExecutionHandler,
     stylus_debug::{StylusDebugHandler, StylusDebugServer},
 };
 pub use error::{GenesisError, LauncherError};
@@ -228,7 +230,7 @@ where
     let flush_interval = std::env::var("ARB_FLUSH_INTERVAL")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(producer::DEFAULT_FLUSH_INTERVAL);
+        .unwrap_or(flush::DEFAULT_FLUSH_INTERVAL);
     let cross_block_cache_size = ctx.config().engine.tree_config().cross_block_cache_size();
 
     let head_block = ctx.provider().last_block_number()?;
@@ -255,6 +257,16 @@ where
     let nitro_rpc = nitro_exec.into_rpc();
     ctx.modules.merge_configured(nitro_rpc.clone())?;
     ctx.auth_module.merge_auth_methods(nitro_rpc)?;
+
+    // MEL data-provider RPC (`meldataprovider_*`), served on both the public and auth
+    // modules like `nitroexecution`.
+    // TODO(NIT-5198): wire the real MelProvider backing; None = no-op.
+    let mel_provider: Option<Arc<dyn MelProvider>> = None;
+    if let Some(provider) = mel_provider {
+        let mel_rpc = MelApiHandler::new(provider).into_rpc();
+        ctx.modules.merge_configured(mel_rpc.clone())?;
+        ctx.auth_module.merge_auth_methods(mel_rpc)?;
+    }
 
     Ok(())
 }

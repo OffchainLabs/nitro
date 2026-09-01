@@ -35,6 +35,7 @@ import (
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/rlp"
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbos/programs"
@@ -45,6 +46,7 @@ import (
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
 	"github.com/offchainlabs/nitro/statetransfer"
+	"github.com/offchainlabs/nitro/util/dbutil"
 	"github.com/offchainlabs/nitro/util/testhelpers"
 	"github.com/offchainlabs/nitro/util/testhelpers/env"
 )
@@ -271,16 +273,46 @@ func TestDownloadInitInPartsWithChecksum(t *testing.T) {
 	}
 }
 
+func TestLatestSnapshotKind(t *testing.T) {
+	testCases := []struct {
+		kind        string
+		stateScheme string
+		want        string
+		wantErr     bool
+	}{
+		{kind: conf.SnapshotKindArchive, stateScheme: rawdb.HashScheme, want: conf.SnapshotKindArchive},
+		{kind: conf.SnapshotKindPruned, stateScheme: rawdb.HashScheme, want: conf.SnapshotKindPruned},
+		{kind: conf.SnapshotKindGenesis, stateScheme: rawdb.HashScheme, want: conf.SnapshotKindGenesis},
+		{kind: conf.SnapshotKindArchive, stateScheme: rawdb.PathScheme, want: "archive-path"},
+		{kind: conf.SnapshotKindPruned, stateScheme: rawdb.PathScheme, want: "full-path"},
+		{kind: conf.SnapshotKindGenesis, stateScheme: rawdb.PathScheme, wantErr: true},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.stateScheme+" "+testCase.kind, func(t *testing.T) {
+			got, err := latestSnapshotKind(testCase.kind, testCase.stateScheme)
+			if testCase.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, testCase.want, got)
+		})
+	}
+}
+
 func TestSetLatestSnapshotUrl(t *testing.T) {
 	const (
-		chain        = "arb1"
-		snapshotKind = "archive"
-		latestFile   = "latest-" + snapshotKind + ".txt"
+		chain             = "arb1"
+		snapshotKind      = conf.SnapshotKindArchive
+		defaultLatestFile = "latest-" + snapshotKind + ".txt"
 	)
 
 	testCases := []struct {
 		name           string
 		chain          string
+		stateScheme    string
+		latestFile     string
 		latestContents string
 		wantUrl        func(string) string
 	}{
@@ -305,6 +337,13 @@ func TestSetLatestSnapshotUrl(t *testing.T) {
 			wantUrl:        func(serverAddr string) string { return "https://some.domain.com/arb1/2024/21/archive.tar.gz" },
 		},
 		{
+			name:           "path state scheme",
+			stateScheme:    rawdb.PathScheme,
+			latestFile:     "latest-archive-path.txt",
+			latestContents: "/arb1/2024/21/archive-path.tar.gz",
+			wantUrl:        func(serverAddr string) string { return serverAddr + "/arb1/2024/21/archive-path.tar.gz" },
+		},
+		{
 			name:           "chain and contents with upper case",
 			chain:          "ARB1",
 			latestContents: "ARB1/2024/21/ARCHIVE.TAR.GZ",
@@ -321,6 +360,10 @@ func TestSetLatestSnapshotUrl(t *testing.T) {
 
 			err := os.Mkdir(filepath.Join(serverDir, chain), dirPerm)
 			Require(t, err)
+			latestFile := testCase.latestFile
+			if latestFile == "" {
+				latestFile = defaultLatestFile
+			}
 			err = os.WriteFile(filepath.Join(serverDir, chain, latestFile), []byte(testCase.latestContents), filePerm)
 			Require(t, err)
 
@@ -339,7 +382,11 @@ func TestSetLatestSnapshotUrl(t *testing.T) {
 			if configChain == "" {
 				configChain = chain
 			}
-			err = setLatestSnapshotUrl(ctx, &initConfig, configChain)
+			stateScheme := testCase.stateScheme
+			if stateScheme == "" {
+				stateScheme = rawdb.HashScheme
+			}
+			err = setLatestSnapshotUrl(ctx, &initConfig, configChain, stateScheme)
 			Require(t, err)
 
 			// Check url
@@ -387,7 +434,12 @@ func TestEmptyDatabaseDir(t *testing.T) {
 		{
 			name:    "fail with unexpected files",
 			files:   []string{"LOCK", "a", "b", "c", "d"},
-			wantErr: "found 4 unexpected files in database directory, including: a, b, c",
+			wantErr: "found 4 unexpected files in database directory",
+		},
+		{
+			name:    "truncate a long list of unexpected files",
+			files:   []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"},
+			wantErr: "including: a, b, c, d, e, f, g, h, i, j, ...",
 		},
 		{
 			name:    "fail with unexpected files when forcing",
@@ -1550,6 +1602,332 @@ func TestCheckDBDirReturnsErrorOnl2chaindataWrongDir(t *testing.T) {
 	require.ErrorContains(t, err, "have you placed the database in the wrong directory?")
 }
 
+// os.Stat failing for any reason other than the path not existing used to leave info nil
+// and panic on info.IsDir().
+func TestDirExists(t *testing.T) {
+	t.Parallel()
+
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "dir")
+	Require(t, os.MkdirAll(dir, 0700))
+	regularFile := filepath.Join(parent, "file")
+	Require(t, os.WriteFile(regularFile, []byte{1}, 0600))
+
+	require.True(t, dirExists(dir))
+	require.False(t, dirExists(filepath.Join(parent, "missing")))
+	require.False(t, dirExists(regularFile))
+	require.False(t, dirExists(filepath.Join(regularFile, "under-a-file")))
+}
+
+func TestCheckDBDirNamesUnexpectedFiles(t *testing.T) {
+	t.Parallel()
+
+	stackConfig := testhelpers.CreateStackConfigForTest(t.TempDir())
+	stackConfig.DBEngine = rawdb.DBPebble
+	stack, err := node.New(stackConfig)
+	Require(t, err)
+	defer stack.Close()
+
+	for _, dir := range []string{"l2chaindata", "arbitrumdata", "nodes"} {
+		Require(t, os.MkdirAll(filepath.Join(stack.InstanceDir(), dir), 0700))
+	}
+
+	nodeConfig := config.NodeConfigDefault
+
+	err = checkDBDir(stack, &nodeConfig)
+	require.Error(t, err)
+	require.ErrorContains(t, err, "found 2 unexpected files in database directory")
+	require.ErrorContains(t, err, stack.InstanceDir())
+	require.ErrorContains(t, err, "arbitrumdata, nodes")
+}
+
+func TestOpenExistingExecutionDBRefusesDataWithoutChainConfig(t *testing.T) {
+	t.Parallel()
+
+	stackConfig := testhelpers.CreateStackConfigForTest(t.TempDir())
+	stackConfig.DBEngine = rawdb.DBPebble
+	stack, err := node.New(stackConfig)
+	Require(t, err)
+	defer stack.Close()
+
+	// A database that holds data but never had its chain config written, as an init that
+	// died between extracting a snapshot and writing genesis would leave behind.
+	db, err := stack.OpenDatabaseWithOptions("l2chaindata", node.DatabaseOptions{NoFreezer: true})
+	Require(t, err)
+	Require(t, db.Put([]byte("key"), []byte("value")))
+	Require(t, db.Close())
+
+	nodeConfig := config.NodeConfigDefault
+	_, _, _, _, err = OpenExistingExecutionDB(
+		stack,
+		&nodeConfig,
+		gethexec.DefaultCacheConfigFor(&nodeConfig.Execution.Caching),
+		nil,
+		&nodeConfig.Persistent,
+	)
+	require.Error(t, err)
+	require.ErrorContains(t, err, "holds data but no stored chain config")
+}
+
+// A node that opened its databases and shut down before writing genesis must still be able
+// to initialize on the next boot, so the open must leave l2chaindata empty for the
+// no-chain-config path to keep telling that apart from a database holding data.
+func TestOpenExistingExecutionDBAllowsDatabaseOpenedButNeverInitialized(t *testing.T) {
+	t.Parallel()
+
+	stackConfig := testhelpers.CreateStackConfigForTest(t.TempDir())
+	stackConfig.DBEngine = rawdb.DBPebble
+	stack, err := node.New(stackConfig)
+	Require(t, err)
+
+	nodeConfig := config.NodeConfigDefault
+	cacheConfig := gethexec.DefaultCacheConfigFor(&nodeConfig.Execution.Caching)
+
+	opened, err := openExecutionDB(stack, &nodeConfig, cacheConfig, &nodeConfig.Persistent)
+	Require(t, err)
+	empty, err := databaseIsEmpty(opened.executionDB)
+	Require(t, err)
+	require.True(t, empty, "opening l2chaindata must not write to it")
+	Require(t, opened.executionDB.Close())
+	Require(t, opened.wasmDB.Close())
+	stack.Close()
+
+	reopenedStack, err := node.New(stackConfig)
+	Require(t, err)
+	defer reopenedStack.Close()
+
+	executionDB, _, _, chainConfig, err := OpenExistingExecutionDB(
+		reopenedStack,
+		&nodeConfig,
+		cacheConfig,
+		nil,
+		&nodeConfig.Persistent,
+	)
+	Require(t, err)
+	require.Nil(t, executionDB, "a database opened but never initialized must fall through to initialization")
+	require.Nil(t, chainConfig)
+}
+
+// An unreadable database must not be mistaken for an empty one, because the caller responds
+// to empty by initializing a fresh chain in its place.
+func TestOpenExistingExecutionDBRefusesUnreadableDatabase(t *testing.T) {
+	t.Parallel()
+
+	stackConfig := testhelpers.CreateStackConfigForTest(t.TempDir())
+	stackConfig.DBEngine = rawdb.DBPebble
+	stack, err := node.New(stackConfig)
+	Require(t, err)
+
+	db, err := stack.OpenDatabaseWithOptions("l2chaindata", node.DatabaseOptions{NoFreezer: true})
+	Require(t, err)
+	batch := db.NewBatch()
+	for i := 0; i < 20000; i++ {
+		Require(t, batch.Put([]byte{byte(i >> 8), byte(i)}, make([]byte, 200)))
+	}
+	Require(t, batch.Write())
+	Require(t, db.Compact(nil, nil))
+	Require(t, db.Close())
+	dbDir := filepath.Join(stack.InstanceDir(), "l2chaindata")
+	stack.Close()
+
+	entries, err := os.ReadDir(dbDir)
+	Require(t, err)
+	corrupted := 0
+	for _, entry := range entries {
+		if !strings.HasSuffix(entry.Name(), ".sst") {
+			continue
+		}
+		path := filepath.Join(dbDir, entry.Name())
+		data, err := os.ReadFile(path)
+		Require(t, err)
+		// Flipping bytes in place keeps the file size, which pebble checks on open, so the
+		// failure surfaces from the iterator rather than from the open.
+		for i := 100; i < len(data)/2; i++ {
+			data[i] ^= 0xff
+		}
+		Require(t, os.WriteFile(path, data, 0600))
+		corrupted++
+	}
+	require.NotZero(t, corrupted, "found no sstables to corrupt, the database layout might have changed")
+
+	reopenedStack, err := node.New(stackConfig)
+	Require(t, err)
+	defer reopenedStack.Close()
+
+	nodeConfig := config.NodeConfigDefault
+	_, _, _, _, err = OpenExistingExecutionDB(
+		reopenedStack,
+		&nodeConfig,
+		gethexec.DefaultCacheConfigFor(&nodeConfig.Execution.Caching),
+		nil,
+		&nodeConfig.Persistent,
+	)
+	require.Error(t, err)
+	require.ErrorContains(t, err, "cannot tell whether l2chaindata")
+}
+
+// An interrupted database conversion leaves the canary next to partial data and no chain
+// config, so it must be diagnosed as such rather than as a database missing its config.
+func TestOpenExistingExecutionDBReportsUnfinishedConversion(t *testing.T) {
+	t.Parallel()
+
+	stackConfig := testhelpers.CreateStackConfigForTest(t.TempDir())
+	stackConfig.DBEngine = rawdb.DBPebble
+	stack, err := node.New(stackConfig)
+	Require(t, err)
+	defer stack.Close()
+
+	db, err := stack.OpenDatabaseWithOptions("l2chaindata", node.DatabaseOptions{NoFreezer: true})
+	Require(t, err)
+	Require(t, db.Put([]byte("key"), []byte("value")))
+	Require(t, dbutil.PutUnfinishedConversionCanary(db))
+	Require(t, db.Close())
+
+	nodeConfig := config.NodeConfigDefault
+	_, _, _, _, err = OpenExistingExecutionDB(
+		stack,
+		&nodeConfig,
+		gethexec.DefaultCacheConfigFor(&nodeConfig.Execution.Caching),
+		nil,
+		&nodeConfig.Persistent,
+	)
+	require.Error(t, err)
+	require.ErrorContains(t, err, "unfinished database conversion")
+	require.NotContains(t, err.Error(), "holds data but no stored chain config")
+}
+
+// On a chain whose genesis block number is not 0, such as Arbitrum One, blocks below it are
+// classic blocks that live only in the ancient store, and the stored chain config is keyed
+// by the hash of block 0. Reading the config therefore needs the ancients attached, which a
+// probe cannot do while also tolerating a freezer table the store predates.
+func TestOpenExistingExecutionDBReadsChainConfigKeyedByAncientBlockZero(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	stackConfig := testhelpers.CreateStackConfigForTest(t.TempDir())
+	stackConfig.DBEngine = rawdb.DBPebble
+	stack, err := node.New(stackConfig)
+	Require(t, err)
+
+	nodeConfig := config.NodeConfigDefault
+	nodeConfig.Chain.ID = 42161
+	nodeConfig.Node = *arbnode.ConfigDefaultL2Test()
+	nodeConfig.Init.DevInit = true
+	nodeConfig.Init.DevInitAddress = "0x3f1Eae7D46d88F08fc2F8ed27FCb2AB183EB2d0E"
+	nodeConfig.Init.ValidateGenesisAssertion = false
+	cacheConfig := gethexec.DefaultCacheConfigFor(&nodeConfig.Execution.Caching)
+
+	l1Client := ethclient.NewClient(stack.Attach())
+	executionDB, wasmDB, blockchain, _, err := OpenInitializeExecutionDB(
+		ctx, stack, &nodeConfig, new(big.Int).SetUint64(nodeConfig.Chain.ID),
+		cacheConfig, nil, &nodeConfig.Persistent, l1Client, chaininfo.RollupAddresses{},
+	)
+	Require(t, err)
+	genesis := blockchain.Genesis()
+	blockchain.Stop()
+
+	// Move block 0 into the ancient store and drop its key-value canonical hash, which is
+	// the shape Arbitrum One's imported classic segment has on disk.
+	emptyReceipts, err := rlp.EncodeToBytes([]*types.Receipt{})
+	Require(t, err)
+	_, err = rawdb.WriteAncientBlocks(executionDB, []*types.Block{genesis}, []rlp.RawValue{emptyReceipts})
+	Require(t, err)
+	Require(t, executionDB.SyncAncient())
+	rawdb.DeleteCanonicalHash(executionDB, 0)
+	Require(t, executionDB.Close())
+	Require(t, wasmDB.Close())
+	stack.Close()
+
+	reopenedStack, err := node.New(stackConfig)
+	Require(t, err)
+	defer reopenedStack.Close()
+
+	probe, err := reopenedStack.OpenDatabaseWithOptions("l2chaindata", node.DatabaseOptions{ReadOnly: true, NoFreezer: true})
+	Require(t, err)
+	require.Nil(t, gethexec.TryReadStoredChainConfig(probe),
+		"a probe without the freezer cannot reach block 0, so it must not be the handle the chain config is read from")
+	Require(t, probe.Close())
+
+	reopenedDB, _, reopenedBlockchain, chainConfig, err := OpenExistingExecutionDB(
+		reopenedStack, &nodeConfig, cacheConfig, nil, &nodeConfig.Persistent,
+	)
+	Require(t, err)
+	require.NotNil(t, chainConfig, "a database whose block 0 is in the ancient store was not recognized as initialized")
+	require.Equal(t, nodeConfig.Chain.ID, chainConfig.ChainID.Uint64())
+	require.NotNil(t, reopenedBlockchain)
+	reopenedBlockchain.Stop()
+	Require(t, reopenedDB.Close())
+}
+
+func TestOpenExistingExecutionDBWithMissingFreezerTable(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	stackConfig := testhelpers.CreateStackConfigForTest(t.TempDir())
+	stackConfig.DBEngine = rawdb.DBPebble
+	stack, err := node.New(stackConfig)
+	Require(t, err)
+
+	nodeConfig := config.NodeConfigDefault
+	nodeConfig.Chain.ID = 42161
+	nodeConfig.Node = *arbnode.ConfigDefaultL2Test()
+	nodeConfig.Init.DevInit = true
+	nodeConfig.Init.DevInitAddress = "0x3f1Eae7D46d88F08fc2F8ed27FCb2AB183EB2d0E"
+	nodeConfig.Init.ValidateGenesisAssertion = false
+
+	l1Client := ethclient.NewClient(stack.Attach())
+	executionDB, _, blockchain, _, err := OpenInitializeExecutionDB(
+		ctx,
+		stack,
+		&nodeConfig,
+		new(big.Int).SetUint64(nodeConfig.Chain.ID),
+		gethexec.DefaultCacheConfigFor(&nodeConfig.Execution.Caching),
+		nil,
+		&nodeConfig.Persistent,
+		l1Client,
+		chaininfo.RollupAddresses{},
+	)
+	Require(t, err)
+	blockchain.Stop()
+	Require(t, executionDB.Close())
+	ancientDir := filepath.Join(stack.InstanceDir(), "l2chaindata", "ancient", "chain")
+	stack.Close()
+
+	// A store written before a chain freezer table was added upstream has no files for it.
+	entries, err := os.ReadDir(ancientDir)
+	Require(t, err)
+	removed := 0
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), rawdb.ChainFreezerBALTable+".") {
+			Require(t, os.Remove(filepath.Join(ancientDir, entry.Name())))
+			removed++
+		}
+	}
+	require.NotZero(t, removed, "expected files for the %q freezer table", rawdb.ChainFreezerBALTable)
+
+	reopenedStack, err := node.New(stackConfig)
+	Require(t, err)
+	defer reopenedStack.Close()
+
+	reopenedDB, _, reopenedBlockchain, chainConfig, err := OpenExistingExecutionDB(
+		reopenedStack,
+		&nodeConfig,
+		gethexec.DefaultCacheConfigFor(&nodeConfig.Execution.Caching),
+		nil,
+		&nodeConfig.Persistent,
+	)
+	Require(t, err)
+	require.NotNil(t, chainConfig, "existing database was not recognized as initialized")
+	require.Equal(t, nodeConfig.Chain.ID, chainConfig.ChainID.Uint64())
+	require.NotNil(t, reopenedDB)
+	reopenedBlockchain.Stop()
+	Require(t, reopenedDB.Close())
+}
+
 func TestCheckAndDownloadDBNoSnapshot(t *testing.T) {
 	t.Parallel()
 
@@ -1568,7 +1946,7 @@ func TestCheckAndDownloadDBNoSnapshot(t *testing.T) {
 	require.False(t, downloaded)
 }
 
-func getInitHelper(t *testing.T, ownerAdress string, chainID uint64, emptyState bool, importFile, genesisJsonFile string, useDevInit, skipInitDataReader bool) (statetransfer.InitDataReader, *params.ChainConfig, *params.ArbOSInit, ethdb.Database, func(), error) {
+func getInitHelper(t *testing.T, ownerAddress string, chainID uint64, emptyState bool, importFile, genesisJsonFile, inlineGenesisJson string, useDevInit, skipInitDataReader bool) (statetransfer.InitDataReader, *params.ChainConfig, *params.ArbOSInit, ethdb.Database, func(), error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -1594,12 +1972,15 @@ func getInitHelper(t *testing.T, ownerAdress string, chainID uint64, emptyState 
 	if genesisJsonFile != "" {
 		nodeConfig.Init.GenesisJsonFile = genesisJsonFile
 	}
+	if inlineGenesisJson != "" {
+		nodeConfig.Init.GenesisJson = inlineGenesisJson
+	}
 
 	if useDevInit {
 		nodeConfig.Init.DevInit = true
 	}
 
-	nodeConfig.Init.DevInitAddress = ownerAdress
+	nodeConfig.Init.DevInitAddress = ownerAddress
 	nodeConfig.Init.ValidateGenesisAssertion = false
 
 	l1Client := ethclient.NewClient(stack.Attach())
@@ -1622,6 +2003,7 @@ func getInitHelper(t *testing.T, ownerAdress string, chainID uint64, emptyState 
 		nodeConfig.Init.Empty = false
 		nodeConfig.Init.ImportFile = ""
 		nodeConfig.Init.GenesisJsonFile = ""
+		nodeConfig.Init.GenesisJson = ""
 		nodeConfig.Init.DevInit = false
 	}
 
@@ -1635,9 +2017,9 @@ func getInitHelper(t *testing.T, ownerAdress string, chainID uint64, emptyState 
 func TestSimpleGetInit(t *testing.T) {
 	t.Parallel()
 
-	ownerAdress := "0x3f1Eae7D46d88F08fc2F8ed27FCb2AB183EB2d0E"
+	ownerAddress := "0x3f1Eae7D46d88F08fc2F8ed27FCb2AB183EB2d0E"
 	expectedChainConfig := chaininfo.ArbitrumDevTestChainConfig()
-	initDataReader, chainConfig, arbOsInit, _, cleanup, err := getInitHelper(t, ownerAdress, expectedChainConfig.ChainID.Uint64(), false, "", "", true, false)
+	initDataReader, chainConfig, arbOsInit, _, cleanup, err := getInitHelper(t, ownerAddress, expectedChainConfig.ChainID.Uint64(), false, "", "", "", true, false)
 	Require(t, err)
 	defer cleanup()
 
@@ -1658,7 +2040,7 @@ func TestSimpleGetInit(t *testing.T) {
 	chainOwner, err := initDataReader.GetChainOwner()
 	Require(t, err)
 
-	expectedOwnerAddress := common.HexToAddress(ownerAdress)
+	expectedOwnerAddress := common.HexToAddress(ownerAddress)
 	if chainOwner != expectedOwnerAddress {
 		t.Fatalf("chainOwner address %s does not match expected address: %s", chainOwner.Hex(), expectedOwnerAddress.Hex())
 	}
@@ -1679,9 +2061,9 @@ func TestSimpleGetInit(t *testing.T) {
 func TestGetInitSkipInitDataReader(t *testing.T) {
 	t.Parallel()
 
-	ownerAdress := "0x3f1Eae7D46d88F08fc2F8ed27FCb2AB183EB2d0E"
+	ownerAddress := "0x3f1Eae7D46d88F08fc2F8ed27FCb2AB183EB2d0E"
 	expectedChainConfig := chaininfo.ArbitrumRollupGoerliTestnetChainConfig()
-	initDataReader, chainConfig, arbOsInit, _, cleanup, err := getInitHelper(t, ownerAdress, expectedChainConfig.ChainID.Uint64(), false, "", "", true, true)
+	initDataReader, chainConfig, arbOsInit, _, cleanup, err := getInitHelper(t, ownerAddress, expectedChainConfig.ChainID.Uint64(), false, "", "", "", true, true)
 	Require(t, err)
 	defer cleanup()
 
@@ -1703,9 +2085,9 @@ func TestGetInitSkipInitDataReader(t *testing.T) {
 func TestGetInitWithEmpty(t *testing.T) {
 	t.Parallel()
 
-	ownerAdress := "0x3f1Eae7D46d88F08fc2F8ed27FCb2AB183EB2d0E"
+	ownerAddress := "0x3f1Eae7D46d88F08fc2F8ed27FCb2AB183EB2d0E"
 	expectedChainConfig := chaininfo.ArbitrumOneChainConfig()
-	initDataReader, chainConfig, arbOsInit, _, cleanup, err := getInitHelper(t, ownerAdress, expectedChainConfig.ChainID.Uint64(), true, "", "", false, false)
+	initDataReader, chainConfig, arbOsInit, _, cleanup, err := getInitHelper(t, ownerAddress, expectedChainConfig.ChainID.Uint64(), true, "", "", "", false, false)
 	Require(t, err)
 	defer cleanup()
 
@@ -1750,10 +2132,10 @@ func TestGetInitWithEmpty(t *testing.T) {
 func TestGetInitWithImportFile(t *testing.T) {
 	t.Parallel()
 
-	ownerAdress := "0x3f1Eae7D46d88F08fc2F8ed27FCb2AB183EB2d0E"
+	ownerAddress := "0x3f1Eae7D46d88F08fc2F8ed27FCb2AB183EB2d0E"
 	importFile := "testdata/initFileContent.json"
 	expectedChainConfig := chaininfo.ArbitrumDevTestAnyTrustChainConfig()
-	initDataReader, chainConfig, arbOsInit, _, cleanup, err := getInitHelper(t, ownerAdress, expectedChainConfig.ChainID.Uint64(), false, importFile, "", false, false)
+	initDataReader, chainConfig, arbOsInit, _, cleanup, err := getInitHelper(t, ownerAddress, expectedChainConfig.ChainID.Uint64(), false, importFile, "", "", false, false)
 	Require(t, err)
 	defer cleanup()
 
@@ -1795,10 +2177,10 @@ func TestGetInitWithImportFile(t *testing.T) {
 func TestGetInitWithGenesis(t *testing.T) {
 	t.Parallel()
 
-	ownerAdress := "0x3f1Eae7D46d88F08fc2F8ed27FCb2AB183EB2d0E"
+	ownerAddress := "0x3f1Eae7D46d88F08fc2F8ed27FCb2AB183EB2d0E"
 	genesisJsonFile := "testdata/testGenesis.json"
 	expectedChainIdNum := uint64(3503995874084926)
-	initDataReader, chainConfig, arbOsInit, _, cleanup, err := getInitHelper(t, ownerAdress, expectedChainIdNum, false, "", genesisJsonFile, false, false)
+	initDataReader, chainConfig, arbOsInit, _, cleanup, err := getInitHelper(t, ownerAddress, expectedChainIdNum, false, "", genesisJsonFile, "", false, false)
 	Require(t, err)
 	defer cleanup()
 
@@ -1859,13 +2241,317 @@ func TestGetInitWithGenesis(t *testing.T) {
 	Require(t, err)
 }
 
+func makeInlineTestGenesis(t *testing.T, chainId uint64, cancunTime uint64) string {
+	t.Helper()
+	chainConfigSerialized, err := json.Marshal(params.ChainConfig{
+		ChainID:    new(big.Int).SetUint64(chainId),
+		CancunTime: &cancunTime,
+	})
+	Require(t, err)
+	gen := core.Genesis{
+		SerializedChainConfig: string(chainConfigSerialized),
+		GasLimit:              0,
+		Difficulty:            big.NewInt(0),
+		Alloc:                 core.GenesisAlloc{},
+	}
+	genesisBytes, err := gen.MarshalJSON()
+	Require(t, err)
+	return string(genesisBytes)
+}
+
+func TestGetInitWithInlineGenesis(t *testing.T) {
+	t.Parallel()
+
+	ownerAddress := "0x3f1Eae7D46d88F08fc2F8ed27FCb2AB183EB2d0E"
+	genesisJson, err := os.ReadFile("testdata/testGenesis.json")
+	Require(t, err)
+	var gen core.Genesis
+	Require(t, json.Unmarshal(genesisJson, &gen))
+	expectedChainIdNum := uint64(3503995874084926)
+
+	initDataReader, chainConfig, arbOsInit, _, cleanup, err := getInitHelper(t, ownerAddress, expectedChainIdNum, false, "", "", string(genesisJson), false, false)
+	Require(t, err)
+	defer cleanup()
+
+	if chainConfig == nil {
+		t.Fatalf("Expected non nil chainConfig")
+	}
+	// The inline genesis must produce the same chain config as the same
+	// document supplied as a file (see TestGetInitWithGenesis)
+	expectedChainConfig, err := gen.GetConfig()
+	Require(t, err)
+	require.Equal(t, expectedChainConfig, chainConfig)
+
+	if arbOsInit != nil {
+		t.Fatalf("arbOsInit expected to be nil")
+	}
+	if initDataReader == nil {
+		t.Fatalf("initDataReader shouldn't be nil")
+	}
+	err = initDataReader.Close()
+	Require(t, err)
+}
+
+func TestGetInitInlineGenesisPrecedence(t *testing.T) {
+	t.Parallel()
+
+	chainId := uint64(42161)
+	inlineGenJson := makeInlineTestGenesis(t, chainId, 111)
+	fileGenJson := makeInlineTestGenesis(t, chainId, 222)
+	genesisFile := filepath.Join(t.TempDir(), "genesis.json")
+	Require(t, os.WriteFile(genesisFile, []byte(fileGenJson), 0600))
+
+	nodeConfig := config.NodeConfigDefault
+	nodeConfig.Chain.ID = chainId
+	nodeConfig.Init.GenesisJson = inlineGenJson
+	nodeConfig.Init.GenesisJsonFile = genesisFile
+
+	// default mode: the inline genesis wins over the file
+	_, chainConfig, _, err := GetInit(&nodeConfig, nil)
+	Require(t, err)
+	if *chainConfig.CancunTime != 111 {
+		t.Fatalf("expected inline genesis to win, got CancunTime %d", *chainConfig.CancunTime)
+	}
+
+	// explicit file mode overrides the precedence
+	nodeConfig.Init.GenesisMode = conf.GenesisModeFile
+	_, chainConfig, _, err = GetInit(&nodeConfig, nil)
+	Require(t, err)
+	if *chainConfig.CancunTime != 222 {
+		t.Fatalf("expected genesis file to win with genesis-mode=file, got CancunTime %d", *chainConfig.CancunTime)
+	}
+
+	// explicit inline mode
+	nodeConfig.Init.GenesisMode = conf.GenesisModeInline
+	_, chainConfig, _, err = GetInit(&nodeConfig, nil)
+	Require(t, err)
+	if *chainConfig.CancunTime != 111 {
+		t.Fatalf("expected inline genesis to win with genesis-mode=inline, got CancunTime %d", *chainConfig.CancunTime)
+	}
+
+	// no inline genesis: default mode falls back to the file
+	nodeConfig.Init.GenesisMode = conf.GenesisModeDefault
+	nodeConfig.Init.GenesisJson = ""
+	_, chainConfig, _, err = GetInit(&nodeConfig, nil)
+	Require(t, err)
+	if *chainConfig.CancunTime != 222 {
+		t.Fatalf("expected fallback to genesis file when inline genesis is absent, got CancunTime %d", *chainConfig.CancunTime)
+	}
+}
+
+func TestGetInitInlineGenesisMalformed(t *testing.T) {
+	t.Parallel()
+
+	nodeConfig := config.NodeConfigDefault
+	nodeConfig.Chain.ID = 42161
+	nodeConfig.Init.GenesisJson = `{"gasLimit":"0x0","difficulty":"0x0","alloc":{"0x3f1Eae7D46d88F08fc2F8ed27FCb2AB183EB2d0E":{"balance":"not-a-number"}}}`
+
+	_, _, _, err := GetInit(&nodeConfig, nil)
+	if err == nil {
+		t.Fatal("expected malformed inline genesis to fail at init")
+	}
+}
+
+func TestGetInitInlineGenesisWrongChainId(t *testing.T) {
+	t.Parallel()
+
+	nodeConfig := config.NodeConfigDefault
+	nodeConfig.Chain.ID = 42161
+	nodeConfig.Init.GenesisJson = makeInlineTestGenesis(t, 42162, 0)
+
+	// GetInit is faithful to the init source; the mismatch against the
+	// configured chain id is caught at boot by validateConfiguredChainId
+	_, chainConfig, _, err := GetInit(&nodeConfig, nil)
+	Require(t, err)
+	if chainConfig.ChainID.Uint64() != 42162 {
+		t.Fatal("expected genesis chain id 42162, got:", chainConfig.ChainID)
+	}
+
+	err = validateConfiguredChainId(chainConfig, new(big.Int).SetUint64(nodeConfig.Chain.ID))
+	if err == nil {
+		t.Fatal("expected error when genesis chain id does not match configured chain id")
+	}
+	if !strings.Contains(err.Error(), "but configured chain ID is") {
+		t.Fatal("expected chain id mismatch error, got:", err.Error())
+	}
+
+	Require(t, validateConfiguredChainId(chainConfig, new(big.Int).SetUint64(42162)))
+
+	if err := validateConfiguredChainId(&params.ChainConfig{}, new(big.Int).SetUint64(42161)); err == nil {
+		t.Fatal("expected error for chain config without chain id")
+	}
+}
+
+func TestGetInitInlineGenesisConflictsWithDevInit(t *testing.T) {
+	t.Parallel()
+
+	nodeConfig := config.NodeConfigDefault
+	nodeConfig.Chain.ID = 42161
+	nodeConfig.Init.GenesisJson = makeInlineTestGenesis(t, 42161, 0)
+	nodeConfig.Init.DevInit = true
+
+	_, _, _, err := GetInit(&nodeConfig, nil)
+	if err == nil {
+		t.Fatal("expected error when both dev-init and inline genesis are supplied")
+	}
+	if !strings.Contains(err.Error(), "multiple init methods supplied") {
+		t.Fatal("expected multiple init methods error, got:", err.Error())
+	}
+}
+
+func TestGetInitResolvedGenesisJsonFile(t *testing.T) {
+	t.Parallel()
+
+	chainId := uint64(42161)
+	genesisFile := filepath.Join(t.TempDir(), "genesis.json")
+	Require(t, os.WriteFile(genesisFile, []byte(makeInlineTestGenesis(t, chainId, 333)), 0600))
+
+	// default mode: the directory file resolved at config parse time is used
+	nodeConfig := config.NodeConfigDefault
+	nodeConfig.Chain.ID = chainId
+	nodeConfig.Init.SetResolvedGenesisJsonFile(genesisFile)
+	_, chainConfig, _, err := GetInit(&nodeConfig, nil)
+	Require(t, err)
+	if *chainConfig.CancunTime != 333 {
+		t.Fatalf("expected genesis from resolved directory file, got CancunTime %d", *chainConfig.CancunTime)
+	}
+
+	// explicit directory mode uses the resolved file without rescanning the directory
+	nodeConfig.Init.GenesisMode = conf.GenesisModeDirectory
+	nodeConfig.Init.GenesisJsonFileDirectory = "/nonexistent"
+	_, chainConfig, _, err = GetInit(&nodeConfig, nil)
+	Require(t, err)
+	if *chainConfig.CancunTime != 333 {
+		t.Fatalf("expected genesis-mode directory to use the resolved file, got CancunTime %d", *chainConfig.CancunTime)
+	}
+}
+
+func TestInitConfigInlineGenesisValidation(t *testing.T) {
+	gen := makeInlineTestGenesis(t, 42161, 0)
+
+	initConfig := conf.InitConfigDefault
+	initConfig.GenesisJson = gen
+	initConfig.Empty = true
+	err := initConfig.Validate()
+	if err == nil || !strings.Contains(err.Error(), "cannot be both empty") {
+		t.Fatal("expected conflict between empty and inline genesis, got:", err)
+	}
+
+	initConfig = conf.InitConfigDefault
+	initConfig.Empty = true
+	initConfig.SetResolvedGenesisJsonFile("/some/genesis.json")
+	err = initConfig.Validate()
+	if err == nil || !strings.Contains(err.Error(), "cannot be both empty") {
+		t.Fatal("expected conflict between empty and discovered genesis, got:", err)
+	}
+
+	for _, mode := range []string{conf.GenesisModeInline, conf.GenesisModeFile, conf.GenesisModeDirectory} {
+		initConfig = conf.InitConfigDefault
+		initConfig.GenesisMode = mode
+		err = initConfig.Validate()
+		if err == nil || !strings.Contains(err.Error(), "genesis-mode") {
+			t.Fatalf("expected error for genesis-mode %q without its source, got: %v", mode, err)
+		}
+	}
+
+	initConfig = conf.InitConfigDefault
+	initConfig.GenesisMode = "bogus"
+	err = initConfig.Validate()
+	if err == nil || !strings.Contains(err.Error(), "invalid value of genesis-mode") {
+		t.Fatal("expected invalid genesis-mode error, got:", err)
+	}
+
+	// mode values are case-insensitive
+	initConfig = conf.InitConfigDefault
+	initConfig.GenesisMode = "INLINE"
+	initConfig.GenesisJson = gen
+	Require(t, initConfig.Validate())
+}
+
+// TestInlineGenesisEndToEnd joins the two halves the other tests cover
+// separately: a single config file with a nested genesis-json object goes
+// through config.ParseNode and the result initializes a real database with
+// the genesis block built from the inline document.
+func TestInlineGenesisEndToEnd(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	devChainConfig := chaininfo.ArbitrumDevTestChainConfig()
+	chainConfigSerialized, err := json.Marshal(devChainConfig)
+	Require(t, err)
+	fundedAddress := "0x3f1Eae7D46d88F08fc2F8ed27FCb2AB183EB2d0E"
+	nodeCfg := map[string]interface{}{
+		"persistent":   map[string]interface{}{"chain": t.TempDir()},
+		"chain":        map[string]interface{}{"id": devChainConfig.ChainID.Uint64()},
+		"parent-chain": map[string]interface{}{"id": 1337},
+		"node":         map[string]interface{}{"parent-chain-reader": map[string]interface{}{"enable": false}},
+		"execution":    map[string]interface{}{"forwarding-target": "null"},
+		"init": map[string]interface{}{
+			"genesis-json": map[string]interface{}{
+				"gasLimit":              "0x0",
+				"difficulty":            "0x0",
+				"alloc":                 map[string]interface{}{fundedAddress: map[string]interface{}{"balance": "0x3635c9adc5dea00000"}},
+				"serializedChainConfig": string(chainConfigSerialized),
+			},
+		},
+	}
+	cfgBytes, err := json.Marshal(nodeCfg)
+	Require(t, err)
+	configFile := filepath.Join(t.TempDir(), "config.json")
+	Require(t, os.WriteFile(configFile, cfgBytes, 0600))
+
+	nodeConfig, _, err := config.ParseNode(ctx, []string{"--conf.file", configFile})
+	Require(t, err)
+
+	if nodeConfig.Init.GenesisJson == "" {
+		t.Fatal("expected the nested genesis-json object to populate Init.GenesisJson")
+	}
+	if nodeConfig.Init.Empty {
+		t.Fatal("expected inline genesis to disable the empty init default")
+	}
+
+	stackConfig := testhelpers.CreateStackConfigForTest(t.TempDir())
+	stackConfig.DBEngine = rawdb.DBPebble
+	stack, err := node.New(stackConfig)
+	Require(t, err)
+	defer stack.Close()
+
+	nodeConfig.Execution.Caching.StateScheme = rawdb.PathScheme
+	l1Client := ethclient.NewClient(stack.Attach())
+
+	_, _, l2BlockChain, _, err := OpenInitializeExecutionDB(
+		ctx,
+		stack,
+		nodeConfig,
+		new(big.Int).SetUint64(nodeConfig.Chain.ID),
+		gethexec.DefaultCacheConfigFor(&nodeConfig.Execution.Caching),
+		nil,
+		&nodeConfig.Persistent,
+		l1Client,
+		chaininfo.RollupAddresses{},
+	)
+	Require(t, err)
+
+	genesisBlock := l2BlockChain.Genesis()
+	if genesisBlock == nil {
+		t.Fatal("expected genesis block to be built from the inline genesis")
+	}
+	statedb, err := l2BlockChain.State()
+	Require(t, err)
+	if statedb.GetBalance(common.HexToAddress(fundedAddress)).IsZero() {
+		t.Fatal("expected the inline genesis alloc account to be funded in genesis state")
+	}
+}
+
 func TestGetInitWithChainconfigInDB(t *testing.T) {
 	t.Parallel()
 
 	// Force getInitHelper to store chainConfig to DB (similar to TestGetInitSkipInitDataReader)
-	ownerAdress := "0x3f1Eae7D46d88F08fc2F8ed27FCb2AB183EB2d0E"
+	ownerAddress := "0x3f1Eae7D46d88F08fc2F8ed27FCb2AB183EB2d0E"
 	expectedChainConfig := chaininfo.ArbitrumRollupGoerliTestnetChainConfig()
-	initDataReader, chainConfig, arbOsInit, executionDB, cleanup, err := getInitHelper(t, ownerAdress, expectedChainConfig.ChainID.Uint64(), false, "", "", true, true)
+	initDataReader, chainConfig, arbOsInit, executionDB, cleanup, err := getInitHelper(t, ownerAddress, expectedChainConfig.ChainID.Uint64(), false, "", "", "", true, true)
 	Require(t, err)
 	defer cleanup()
 
