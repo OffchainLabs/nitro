@@ -279,6 +279,7 @@ impl StylusEvmApi {
         call_value: U256,
         read_only: bool,
         arbos_version: u64,
+        storage_cache_limit: u32,
         ctx_ptr: *mut (),
         precompile_ctx_ptr: *const (),
         do_call: Option<DoCallFn>,
@@ -301,7 +302,7 @@ impl StylusEvmApi {
                 address,
                 caller,
                 call_value,
-                storage_cache: StorageCache::new(),
+                storage_cache: StorageCache::new(storage_cache_limit),
                 sstore_refund: 0,
                 return_data: Vec::new(),
                 read_only,
@@ -369,7 +370,6 @@ impl std::fmt::Debug for StylusEvmApi {
         f.debug_struct("StylusEvmApi")
             .field("address", &self.address)
             .field("read_only", &self.read_only)
-            .field("cache_size", &self.storage_cache.slots.len())
             .finish()
     }
 }
@@ -380,16 +380,16 @@ impl EvmApi<VecReader> for StylusEvmApi {
         key: Bytes32,
         evm_api_gas_to_use: Gas,
     ) -> eyre::Result<(Bytes32, Gas)> {
-        let key = B256::from(key.0);
         let mut cost = self.storage_cache.read_gas();
 
-        let value = if let Some(entry) = self.storage_cache.slots.get(&key) {
-            entry.value
+        let value = if let Some(value) = self.storage_cache.get(&key) {
+            value
         } else {
+            self.storage_cache.ensure_capacity()?;
             let storage_key = U256::from_be_bytes(key.0);
             let addr = self.address;
             let (value_u256, is_cold) = self.journal().sload(addr, storage_key)?;
-            let value = B256::from(value_u256.to_be_bytes());
+            let value = Bytes32::from(value_u256.to_be_bytes());
 
             let sload_cost = if is_cold {
                 COLD_SLOAD_COST
@@ -402,26 +402,16 @@ impl EvmApi<VecReader> for StylusEvmApi {
                 .saturating_add(evm_api_gas_to_use.0));
             self.add_multi_gas(multi_gas::state_load(is_cold));
 
-            self.storage_cache
-                .slots
-                .insert(key, StorageCacheEntry::known(value));
+            self.storage_cache.insert_known(key, value)?;
             value
         };
 
-        Ok((Bytes32::from(value.0), cost))
+        Ok((value, cost))
     }
 
     fn cache_bytes32(&mut self, key: Bytes32, value: Bytes32) -> eyre::Result<Gas> {
-        let (key, value) = (B256::from(key.0), B256::from(value.0));
         let cost = self.storage_cache.write_gas();
-        match self.storage_cache.slots.get_mut(&key) {
-            Some(entry) => entry.value = value,
-            None => {
-                self.storage_cache
-                    .slots
-                    .insert(key, StorageCacheEntry::unknown(value));
-            }
-        }
+        self.storage_cache.cache(key, value)?;
         Ok(cost)
     }
 
@@ -430,23 +420,7 @@ impl EvmApi<VecReader> for StylusEvmApi {
         clear: bool,
         gas_left: Gas,
     ) -> eyre::Result<(Gas, UserOutcomeKind)> {
-        // Collect dirty entries
-        let dirty: Vec<(B256, B256)> = self
-            .storage_cache
-            .slots
-            .iter()
-            .filter(|(_, v)| v.dirty())
-            .map(|(k, v)| (*k, v.value))
-            .collect();
-
-        if clear {
-            self.storage_cache.slots.clear();
-        } else {
-            // Mark all entries as known (clean)
-            for entry in self.storage_cache.slots.values_mut() {
-                entry.known = Some(entry.value);
-            }
-        }
+        let dirty = self.storage_cache.flush(clear);
 
         if dirty.is_empty() {
             return Ok((Gas(0), UserOutcomeKind::Success));
