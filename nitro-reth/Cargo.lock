@@ -742,7 +742,7 @@ checksum = "489f1620bb7e2483fb5819ed01ab6edc1d2f93939dce35a5695085a1afd1d699"
 dependencies = [
  "alloy-sol-macro-input",
  "const-hex",
- "heck 0.5.0",
+ "heck",
  "indexmap 2.13.0",
  "proc-macro-error2",
  "proc-macro2",
@@ -760,7 +760,7 @@ checksum = "56cef806ad22d4392c5fc83cf8f2089f988eb99c7067b4e0c6f1971fc1cca318"
 dependencies = [
  "const-hex",
  "dunce",
- "heck 0.5.0",
+ "heck",
  "macro-string",
  "proc-macro2",
  "quote",
@@ -912,15 +912,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4b46cbb362ab8752921c97e041f5e366ee6297bd428a31275b9fcf1e380f7299"
 
 [[package]]
-name = "ansi_term"
-version = "0.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d52a9bb7ec0cf484c551830a7ce27bd20d67eac647e1befb56b0be4ee39a55d2"
-dependencies = [
- "winapi",
-]
-
-[[package]]
 name = "anstream"
 version = "0.6.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -956,7 +947,7 @@ version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "40c48f72fd53cd289104fc64099abca73db4166ad86ea0b4341abe65af83dadc"
 dependencies = [
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -967,7 +958,7 @@ checksum = "291e6a250ff86cd4a820112fb8898808a366d8f9f58ce16d1f538353ad55747d"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1022,9 +1013,9 @@ dependencies = [
  "arb-primitives",
  "arb-test-utils",
  "base64 0.22.1",
- "brotli 8.0.2",
+ "brotli 0.1.0",
  "chrono",
- "clap 4.5.60",
+ "clap",
  "criterion",
  "csv",
  "eyre",
@@ -1085,6 +1076,8 @@ dependencies = [
  "alloy-rlp",
  "arb-mel-types",
  "arbos-types",
+ "reth-libmdbx",
+ "tempfile",
  "thiserror 2.0.18",
 ]
 
@@ -1234,7 +1227,7 @@ dependencies = [
  "arb-storage-errors",
  "arbos-types",
  "async-trait",
- "brotli 8.0.2",
+ "brotli 0.1.0",
  "thiserror 2.0.18",
  "tokio",
  "tracing",
@@ -1250,6 +1243,29 @@ dependencies = [
  "arb-mel-types",
  "arbos-types",
  "thiserror 2.0.18",
+]
+
+[[package]]
+name = "arb-mel-node"
+version = "0.1.5"
+dependencies = [
+ "alloy-eips",
+ "alloy-primitives",
+ "alloy-provider",
+ "arb-consensus-db",
+ "arb-da-provider",
+ "arb-mel-db",
+ "arb-mel-runner",
+ "arb-mel-types",
+ "arb-parent-chain-client",
+ "arbos-types",
+ "async-trait",
+ "clap",
+ "eyre",
+ "humantime",
+ "tokio",
+ "tracing",
+ "tracing-subscriber 0.3.23",
 ]
 
 [[package]]
@@ -1278,6 +1294,8 @@ dependencies = [
  "alloy-primitives",
  "alloy-rlp",
  "arbos-types",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1303,7 +1321,7 @@ dependencies = [
  "arb-txpool",
  "arbos",
  "async-trait",
- "clap 4.5.60",
+ "clap",
  "crossbeam-channel",
  "eyre",
  "futures",
@@ -1436,12 +1454,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "arb-replay"
+version = "0.1.5"
+dependencies = [
+ "brotli 0.1.0",
+ "caller-env",
+ "wasmer",
+]
+
+[[package]]
 name = "arb-reth"
 version = "0.1.5"
 dependencies = [
  "alloy-consensus",
  "arb-node",
- "clap 4.5.60",
+ "clap",
  "eyre",
  "reth",
  "reth-chainspec",
@@ -1480,6 +1507,7 @@ dependencies = [
  "arb-chainspec",
  "arb-errors",
  "arb-evm",
+ "arb-mel-types",
  "arb-precompiles",
  "arb-primitives",
  "arb-storage",
@@ -1574,7 +1602,7 @@ dependencies = [
  "tracing",
  "wasmer",
  "wasmer-compiler",
- "wasmer-types 7.1.0 (git+https://github.com/OffchainLabs/wasmer.git?rev=5e7d8fd287436b01fa52d8dbcc9674b3cc7a66ca)",
+ "wasmer-types",
  "wasmparser 0.121.2",
  "wat",
 ]
@@ -1587,7 +1615,7 @@ dependencies = [
  "anyhow",
  "arb-spec-tests",
  "arb-test-harness",
- "clap 4.5.60",
+ "clap",
  "hex",
  "serde",
  "serde_json",
@@ -1663,7 +1691,7 @@ dependencies = [
  "arb-storage",
  "arb-test-utils",
  "arbos-types",
- "cc",
+ "brotli 0.1.0",
  "proptest",
  "revm",
  "revm-database",
@@ -1685,17 +1713,15 @@ dependencies = [
 [[package]]
 name = "arbutil"
 version = "0.1.0"
-source = "git+https://github.com/OffchainLabs/nitro.git?rev=b1cf6db81afbc1f67c898ac9add5d37391ebd87b#b1cf6db81afbc1f67c898ac9add5d37391ebd87b"
 dependencies = [
  "digest 0.10.7",
  "eyre",
- "fnv",
  "hex",
  "num-traits",
  "num_enum",
  "ruint2",
  "serde",
- "siphasher 0.3.11",
+ "thiserror 1.0.69",
  "tiny-keccak",
  "wasmparser 0.245.1",
 ]
@@ -2156,17 +2182,6 @@ name = "atomic-waker"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
-
-[[package]]
-name = "atty"
-version = "0.2.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d9b39be18770d11421cdb1b9947a45dd3f37e93092cbf377614828a319d5fee8"
-dependencies = [
- "hermit-abi 0.1.19",
- "libc",
- "winapi",
-]
 
 [[package]]
 name = "aurora-engine-modexp"
@@ -2664,11 +2679,11 @@ dependencies = [
 [[package]]
 name = "brotli"
 version = "0.1.0"
-source = "git+https://github.com/OffchainLabs/nitro.git?rev=b1cf6db81afbc1f67c898ac9add5d37391ebd87b#b1cf6db81afbc1f67c898ac9add5d37391ebd87b"
 dependencies = [
  "cc",
  "lazy_static",
  "num_enum",
+ "wasmer",
 ]
 
 [[package]]
@@ -2804,6 +2819,22 @@ dependencies = [
  "libc",
  "once_cell",
  "serde",
+]
+
+[[package]]
+name = "caller-env"
+version = "0.1.0"
+dependencies = [
+ "arbutil",
+ "brotli 0.1.0",
+ "hex",
+ "k256",
+ "rand 0.10.2",
+ "rand_pcg",
+ "spin",
+ "tiny-keccak",
+ "validation",
+ "wasmer",
 ]
 
 [[package]]
@@ -2957,21 +2988,6 @@ dependencies = [
 
 [[package]]
 name = "clap"
-version = "2.34.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a0610544180c38b88101fecf2dd634b174a62eef6946f84dfc6a7127512b381c"
-dependencies = [
- "ansi_term",
- "atty",
- "bitflags 1.3.2",
- "strsim 0.8.0",
- "textwrap",
- "unicode-width 0.1.14",
- "vec_map",
-]
-
-[[package]]
-name = "clap"
 version = "4.5.60"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2797f34da339ce31042b27d23607e051786132987f595b02ba4f6a6dffb7030a"
@@ -2989,7 +3005,7 @@ dependencies = [
  "anstream",
  "anstyle",
  "clap_lex",
- "strsim 0.11.1",
+ "strsim",
 ]
 
 [[package]]
@@ -2998,7 +3014,7 @@ version = "4.5.55"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a92793da1a46a5f2a02a6f4c46c6496b28c43638adea8306fcb0caa1634f24e5"
 dependencies = [
- "heck 0.5.0",
+ "heck",
  "proc-macro2",
  "quote",
  "syn 2.0.117",
@@ -3094,7 +3110,7 @@ checksum = "958c5d6ecf1f214b4c2bbbbf6ab9523a864bd136dcf71a7e8904799acfe1ad47"
 dependencies = [
  "crossterm",
  "unicode-segmentation",
- "unicode-width 0.2.2",
+ "unicode-width",
 ]
 
 [[package]]
@@ -3336,7 +3352,7 @@ dependencies = [
  "cranelift-assembler-x64-meta",
  "cranelift-codegen-shared",
  "cranelift-srcgen",
- "heck 0.5.0",
+ "heck",
 ]
 
 [[package]]
@@ -3421,7 +3437,7 @@ dependencies = [
  "anes",
  "cast",
  "ciborium",
- "clap 4.5.60",
+ "clap",
  "criterion-plot",
  "is-terminal",
  "itertools 0.10.5",
@@ -3659,7 +3675,7 @@ dependencies = [
  "ident_case",
  "proc-macro2",
  "quote",
- "strsim 0.11.1",
+ "strsim",
  "syn 2.0.117",
 ]
 
@@ -3673,7 +3689,7 @@ dependencies = [
  "ident_case",
  "proc-macro2",
  "quote",
- "strsim 0.11.1",
+ "strsim",
  "syn 2.0.117",
 ]
 
@@ -3687,7 +3703,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "serde",
- "strsim 0.11.1",
+ "strsim",
  "syn 2.0.117",
 ]
 
@@ -4177,7 +4193,7 @@ version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a1e6a265c649f3f5979b601d26f1d05ada116434c87741c9493cb56218f76cbc"
 dependencies = [
- "heck 0.5.0",
+ "heck",
  "proc-macro2",
  "quote",
  "syn 2.0.117",
@@ -4277,7 +4293,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4551,10 +4567,9 @@ dependencies = [
 [[package]]
 name = "forward"
 version = "0.1.0"
-source = "git+https://github.com/OffchainLabs/nitro.git?rev=b1cf6db81afbc1f67c898ac9add5d37391ebd87b#b1cf6db81afbc1f67c898ac9add5d37391ebd87b"
 dependencies = [
+ "clap",
  "eyre",
- "structopt",
 ]
 
 [[package]]
@@ -4867,9 +4882,9 @@ dependencies = [
 
 [[package]]
 name = "h2"
-version = "0.4.13"
+version = "0.4.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2f44da3a8150a6703ed5d34e164b875fd14c2cdab9af1252a9a1020bde2bdc54"
+checksum = "a9f37a958b41b3b19ee2707c06439c0e9e547e847223eb791ecb0cb821c65e27"
 dependencies = [
  "atomic-waker",
  "bytes",
@@ -4972,27 +4987,9 @@ dependencies = [
 
 [[package]]
 name = "heck"
-version = "0.3.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6d621efb26863f0e9924c6ac577e8275e5e6b77455db64ffa6c65c904e9e132c"
-dependencies = [
- "unicode-segmentation",
-]
-
-[[package]]
-name = "heck"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
-
-[[package]]
-name = "hermit-abi"
-version = "0.1.19"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "62b467343b94ba476dcb2500d242dadbb39557df889310ac77c5d99100aaac33"
-dependencies = [
- "libc",
-]
 
 [[package]]
 name = "hermit-abi"
@@ -5252,7 +5249,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.57.0",
+ "windows-core 0.62.2",
 ]
 
 [[package]]
@@ -5575,9 +5572,9 @@ version = "0.4.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3640c1c38b8e4e43584d8df18be5fc6b0aa314ce6ebf51b53313d4306cca8e46"
 dependencies = [
- "hermit-abi 0.5.2",
+ "hermit-abi",
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5810,7 +5807,7 @@ version = "0.26.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2da3f8ab5ce1bb124b6d082e62dffe997578ceaf0aeb9f3174a214589dc00f07"
 dependencies = [
- "heck 0.5.0",
+ "heck",
  "proc-macro-crate",
  "proc-macro2",
  "quote",
@@ -6590,7 +6587,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6691,7 +6688,7 @@ version = "1.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "91df4bbde75afed763b708b7eee1e8e7651e02d97f6d5dd763e89367e957b23b"
 dependencies = [
- "hermit-abi 0.5.2",
+ "hermit-abi",
  "libc",
 ]
 
@@ -7080,7 +7077,7 @@ version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e57fef6bc5981e38c2ce2d63bfa546861309f875b8a75f092d1d54ae2d64f266"
 dependencies = [
- "siphasher 1.0.2",
+ "siphasher",
 ]
 
 [[package]]
@@ -7257,30 +7254,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "proc-macro-error"
-version = "1.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "da25490ff9892aab3fcf7c36f08cfb902dd3e71ca0f9f9517bea02a73a5ce38c"
-dependencies = [
- "proc-macro-error-attr",
- "proc-macro2",
- "quote",
- "syn 1.0.109",
- "version_check",
-]
-
-[[package]]
-name = "proc-macro-error-attr"
-version = "1.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a1be40180e52ecc98ad80b184934baf3d0d29f979574e439af5a55274b35f869"
-dependencies = [
- "proc-macro2",
- "quote",
- "version_check",
-]
-
-[[package]]
 name = "proc-macro-error-attr2"
 version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7391,7 +7364,6 @@ dependencies = [
 [[package]]
 name = "prover"
 version = "0.1.0"
-source = "git+https://github.com/OffchainLabs/nitro.git?rev=b1cf6db81afbc1f67c898ac9add5d37391ebd87b#b1cf6db81afbc1f67c898ac9add5d37391ebd87b"
 dependencies = [
  "arbutil",
  "bincode",
@@ -7415,11 +7387,10 @@ dependencies = [
  "serde_json",
  "serde_with",
  "sha2 0.10.9",
- "sha3 0.10.8",
  "smallvec",
- "structopt",
+ "tiny-keccak",
  "validation",
- "wasmer-types 7.1.0 (git+https://github.com/OffchainLabs/nitro.git?rev=b1cf6db81afbc1f67c898ac9add5d37391ebd87b)",
+ "wasmer-types",
  "wasmparser 0.245.1",
  "wat",
 ]
@@ -7584,6 +7555,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rand"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c7f5fa3a058cd35567ef9bfa5e75732bee0f9e4c55fa90477bef2dfcdbc4be80"
+dependencies = [
+ "rand_core 0.10.1",
+]
+
+[[package]]
 name = "rand_chacha"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7620,6 +7600,21 @@ checksum = "76afc826de14238e6e8c374ddcc1fa19e374fd8dd986b0d2af0d02377261d83c"
 dependencies = [
  "getrandom 0.3.4",
  "serde",
+]
+
+[[package]]
+name = "rand_core"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
+
+[[package]]
+name = "rand_pcg"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "caa0f4137e1c0a72f4c651489402276c8e8e1cf081f3b0ba156d2cbeef09e86a"
+dependencies = [
+ "rand_core 0.10.1",
 ]
 
 [[package]]
@@ -7685,7 +7680,7 @@ dependencies = [
  "thiserror 2.0.18",
  "unicode-segmentation",
  "unicode-truncate",
- "unicode-width 0.2.2",
+ "unicode-width",
 ]
 
 [[package]]
@@ -7716,7 +7711,7 @@ dependencies = [
  "strum",
  "time",
  "unicode-segmentation",
- "unicode-width 0.2.2",
+ "unicode-width",
 ]
 
 [[package]]
@@ -7975,7 +7970,7 @@ dependencies = [
  "alloy-primitives",
  "alloy-rpc-types",
  "aquamarine",
- "clap 4.5.60",
+ "clap",
  "reth-chainspec",
  "reth-cli-runner",
  "reth-cli-util",
@@ -8091,7 +8086,7 @@ version = "2.0.0"
 source = "git+https://github.com/paradigmxyz/reth.git?tag=v2.0.0#eb4c15e5e36d8776d46629beae4c0a69af7ab04f"
 dependencies = [
  "alloy-genesis",
- "clap 4.5.60",
+ "clap",
  "eyre",
  "reth-cli-runner",
  "reth-db",
@@ -8110,7 +8105,7 @@ dependencies = [
  "alloy-rlp",
  "backon",
  "blake3",
- "clap 4.5.60",
+ "clap",
  "comfy-table",
  "crossterm",
  "eyre",
@@ -8779,7 +8774,7 @@ name = "reth-ethereum-cli"
 version = "2.0.0"
 source = "git+https://github.com/paradigmxyz/reth.git?tag=v2.0.0#eb4c15e5e36d8776d46629beae4c0a69af7ab04f"
 dependencies = [
- "clap 4.5.60",
+ "clap",
  "eyre",
  "reth-chainspec",
  "reth-cli",
@@ -9411,7 +9406,7 @@ dependencies = [
  "alloy-eips",
  "alloy-primitives",
  "alloy-rpc-types-engine",
- "clap 4.5.60",
+ "clap",
  "derive_more 2.1.1",
  "dirs-next",
  "eyre",
@@ -10239,7 +10234,7 @@ version = "2.0.0"
 source = "git+https://github.com/paradigmxyz/reth.git?tag=v2.0.0#eb4c15e5e36d8776d46629beae4c0a69af7ab04f"
 dependencies = [
  "alloy-primitives",
- "clap 4.5.60",
+ "clap",
  "derive_more 2.1.1",
  "fixed-map",
  "reth-stages-types",
@@ -10326,7 +10321,7 @@ name = "reth-tracing"
 version = "2.0.0"
 source = "git+https://github.com/paradigmxyz/reth.git?tag=v2.0.0#eb4c15e5e36d8776d46629beae4c0a69af7ab04f"
 dependencies = [
- "clap 4.5.60",
+ "clap",
  "eyre",
  "reth-tracing-otlp",
  "rolling-file",
@@ -10343,7 +10338,7 @@ name = "reth-tracing-otlp"
 version = "2.0.0"
 source = "git+https://github.com/paradigmxyz/reth.git?tag=v2.0.0#eb4c15e5e36d8776d46629beae4c0a69af7ab04f"
 dependencies = [
- "clap 4.5.60",
+ "clap",
  "eyre",
  "opentelemetry",
  "opentelemetry-appender-tracing",
@@ -10992,7 +10987,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -11072,7 +11067,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs 1.0.6",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -11630,12 +11625,6 @@ dependencies = [
 
 [[package]]
 name = "siphasher"
-version = "0.3.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "38b58827f4464d87d377d175e90bf58eb00fd8716ff0a62f80356b5e61555d0d"
-
-[[package]]
-name = "siphasher"
 version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b2aa850e253778c88a04c3d7323b043aeda9d3e30d5971937c1855769763678e"
@@ -11702,7 +11691,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "52d1cfed4120b4d927bf7c0f86d2087a4a7d6027c906d9f9d525a80573b9be51"
 dependencies = [
  "libc",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -11719,6 +11708,15 @@ dependencies = [
  "log",
  "rand 0.8.6",
  "sha1",
+]
+
+[[package]]
+name = "spin"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "023a211cb3138dbc438680b32560ad89f699977624c9f8dbb95a47d5b4c07dd3"
+dependencies = [
+ "lock_api",
 ]
 
 [[package]]
@@ -11745,39 +11743,9 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "strsim"
-version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8ea5119cdb4c55b55d432abb513a0429384878c15dde60cc77b1c99de1a95a6a"
-
-[[package]]
-name = "strsim"
 version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
-
-[[package]]
-name = "structopt"
-version = "0.3.26"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0c6b5c64445ba8094a6ab0c3cd2ad323e07171012d9c98b0b15651daf1787a10"
-dependencies = [
- "clap 2.34.0",
- "lazy_static",
- "structopt-derive",
-]
-
-[[package]]
-name = "structopt-derive"
-version = "0.4.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dcb5ae327f9cc13b68763b5749770cb9e048a99bd9dfdfa58d0cf05d5f64afe0"
-dependencies = [
- "heck 0.3.3",
- "proc-macro-error",
- "proc-macro2",
- "quote",
- "syn 1.0.109",
-]
 
 [[package]]
 name = "strum"
@@ -11794,7 +11762,7 @@ version = "0.27.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7695ce3845ea4b33927c055a39dc438a45b059f7c1b3d91d38d10355fb8cbca7"
 dependencies = [
- "heck 0.5.0",
+ "heck",
  "proc-macro2",
  "quote",
  "syn 2.0.117",
@@ -11943,16 +11911,7 @@ dependencies = [
  "getrandom 0.4.1",
  "once_cell",
  "rustix",
- "windows-sys 0.59.0",
-]
-
-[[package]]
-name = "textwrap"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d326610f408c7a4eb6f51c37c330e496b08506c9457c9d34287ecc38809fb060"
-dependencies = [
- "unicode-width 0.1.14",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -12667,14 +12626,8 @@ checksum = "16b380a1238663e5f8a691f9039c73e1cdae598a30e9855f541d29b08b53e9a5"
 dependencies = [
  "itertools 0.14.0",
  "unicode-segmentation",
- "unicode-width 0.2.2",
+ "unicode-width",
 ]
-
-[[package]]
-name = "unicode-width"
-version = "0.1.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7dd6e30e90baa6f72411720665d41d89b9a3d039dc45b8faea1ddd07f617f6af"
 
 [[package]]
 name = "unicode-width"
@@ -12778,7 +12731,6 @@ dependencies = [
 [[package]]
 name = "validation"
 version = "0.1.0"
-source = "git+https://github.com/OffchainLabs/nitro.git?rev=b1cf6db81afbc1f67c898ac9add5d37391ebd87b#b1cf6db81afbc1f67c898ac9add5d37391ebd87b"
 dependencies = [
  "arbutil",
  "brotli 0.1.0",
@@ -12798,12 +12750,6 @@ name = "vcpkg"
 version = "0.2.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
-
-[[package]]
-name = "vec_map"
-version = "0.8.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f1bddf1187be692e79c5ffeab891132dfb0f236ed36a43c7ed39f1165ee20191"
 
 [[package]]
 name = "vergen"
@@ -13046,7 +12992,6 @@ dependencies = [
 [[package]]
 name = "wasmer"
 version = "7.1.0"
-source = "git+https://github.com/OffchainLabs/wasmer.git?rev=5e7d8fd287436b01fa52d8dbcc9674b3cc7a66ca#5e7d8fd287436b01fa52d8dbcc9674b3cc7a66ca"
 dependencies = [
  "bindgen",
  "bytes",
@@ -13069,15 +13014,16 @@ dependencies = [
  "wasmer-compiler",
  "wasmer-compiler-cranelift",
  "wasmer-derive",
- "wasmer-types 7.1.0 (git+https://github.com/OffchainLabs/wasmer.git?rev=5e7d8fd287436b01fa52d8dbcc9674b3cc7a66ca)",
+ "wasmer-types",
  "wasmer-vm",
+ "wasmparser 0.245.1",
+ "wat",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "wasmer-compiler"
 version = "7.1.0"
-source = "git+https://github.com/OffchainLabs/wasmer.git?rev=5e7d8fd287436b01fa52d8dbcc9674b3cc7a66ca#5e7d8fd287436b01fa52d8dbcc9674b3cc7a66ca"
 dependencies = [
  "backtrace",
  "bytes",
@@ -13102,7 +13048,7 @@ dependencies = [
  "target-lexicon",
  "tempfile",
  "thiserror 2.0.18",
- "wasmer-types 7.1.0 (git+https://github.com/OffchainLabs/wasmer.git?rev=5e7d8fd287436b01fa52d8dbcc9674b3cc7a66ca)",
+ "wasmer-types",
  "wasmer-vm",
  "wasmparser 0.245.1",
  "which",
@@ -13112,7 +13058,6 @@ dependencies = [
 [[package]]
 name = "wasmer-compiler-cranelift"
 version = "7.1.0"
-source = "git+https://github.com/OffchainLabs/wasmer.git?rev=5e7d8fd287436b01fa52d8dbcc9674b3cc7a66ca#5e7d8fd287436b01fa52d8dbcc9674b3cc7a66ca"
 dependencies = [
  "cranelift-codegen",
  "cranelift-entity",
@@ -13127,13 +13072,12 @@ dependencies = [
  "target-lexicon",
  "tracing",
  "wasmer-compiler",
- "wasmer-types 7.1.0 (git+https://github.com/OffchainLabs/wasmer.git?rev=5e7d8fd287436b01fa52d8dbcc9674b3cc7a66ca)",
+ "wasmer-types",
 ]
 
 [[package]]
 name = "wasmer-derive"
 version = "7.1.0"
-source = "git+https://github.com/OffchainLabs/wasmer.git?rev=5e7d8fd287436b01fa52d8dbcc9674b3cc7a66ca#5e7d8fd287436b01fa52d8dbcc9674b3cc7a66ca"
 dependencies = [
  "proc-macro-error2",
  "proc-macro2",
@@ -13144,25 +13088,6 @@ dependencies = [
 [[package]]
 name = "wasmer-types"
 version = "7.1.0"
-source = "git+https://github.com/OffchainLabs/wasmer.git?rev=5e7d8fd287436b01fa52d8dbcc9674b3cc7a66ca#5e7d8fd287436b01fa52d8dbcc9674b3cc7a66ca"
-dependencies = [
- "bytecheck",
- "enum-iterator",
- "enumset",
- "getrandom 0.4.1",
- "hex",
- "indexmap 2.13.0",
- "more-asserts",
- "rkyv",
- "sha2 0.11.0",
- "target-lexicon",
- "thiserror 2.0.18",
-]
-
-[[package]]
-name = "wasmer-types"
-version = "7.1.0"
-source = "git+https://github.com/OffchainLabs/nitro.git?rev=b1cf6db81afbc1f67c898ac9add5d37391ebd87b#b1cf6db81afbc1f67c898ac9add5d37391ebd87b"
 dependencies = [
  "bytecheck",
  "enum-iterator",
@@ -13180,7 +13105,6 @@ dependencies = [
 [[package]]
 name = "wasmer-vm"
 version = "7.1.0"
-source = "git+https://github.com/OffchainLabs/wasmer.git?rev=5e7d8fd287436b01fa52d8dbcc9674b3cc7a66ca#5e7d8fd287436b01fa52d8dbcc9674b3cc7a66ca"
 dependencies = [
  "backtrace",
  "bytesize",
@@ -13204,7 +13128,7 @@ dependencies = [
  "rustversion",
  "scopeguard",
  "thiserror 2.0.18",
- "wasmer-types 7.1.0 (git+https://github.com/OffchainLabs/wasmer.git?rev=5e7d8fd287436b01fa52d8dbcc9674b3cc7a66ca)",
+ "wasmer-types",
  "windows-sys 0.61.2",
 ]
 
@@ -13297,7 +13221,7 @@ dependencies = [
  "bumpalo",
  "leb128fmt",
  "memchr",
- "unicode-width 0.2.2",
+ "unicode-width",
  "wasm-encoder 0.246.2",
 ]
 
@@ -13403,7 +13327,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.48.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -14019,7 +13943,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ea61de684c3ea68cb082b7a88508a8b27fcc8b797d738bfc99a82facf1d752dc"
 dependencies = [
  "anyhow",
- "heck 0.5.0",
+ "heck",
  "wit-parser",
 ]
 
@@ -14030,7 +13954,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b7c566e0f4b284dd6561c786d9cb0142da491f46a9fbed79ea69cdad5db17f21"
 dependencies = [
  "anyhow",
- "heck 0.5.0",
+ "heck",
  "indexmap 2.13.0",
  "prettyplease",
  "syn 2.0.117",

@@ -39,14 +39,10 @@ func Run(t *testing.T) {
 		t.Skip("dry run: no tests executed")
 	}
 
-	skipped, validated := scheduleStats(items)
+	skipped := scheduleStats(items)
 	t.Logf("scheduled %d test runs (%d skipped)", len(items)-skipped, skipped)
 
-	if sp.Validate && validated == 0 {
-		t.Fatalf("systest: validation requested but 0 of %d scheduled runs validate", len(items)-skipped)
-	}
-
-	base := capacityFor(sp)
+	base := baseCapacity()
 	capacity := poolCapacity(base, items)
 	if capacity > base {
 		t.Logf("systest: capacity %d raised to %d to fit the heaviest scheduled test", base, capacity)
@@ -54,38 +50,38 @@ func Run(t *testing.T) {
 	runPool(t, capacity, items, runOne)
 }
 
-// RunTestMain is the shared TestMain body: runs the package's tests, then
-// tears down process-wide resources (the shared valnode).
+// RunTestMain is the shared TestMain body.
 func RunTestMain(m *testing.M) {
 	code := m.Run()
+	validators.shutdown()
 	os.Exit(code)
 }
 
 // RunScenario runs every registration of scenario — each Named/matrix variant
 // the func was registered under, with its own options.
 func RunScenario(t *testing.T, scenario Scenario) {
-	RunGroup(t, []Scenario{scenario})
+	RunScenarios(t, []Scenario{scenario})
 }
 
-// RunGroup is the IDE entry point: it schedules the registered tests through
+// RunScenarios is the IDE entry point: it schedules the registered tests through
 // the same schedule the runner uses, then runs those matching the given
 // scenario funcs. Filters, pins, and category gating are ignored; registered
 // options (matrix, WithValidation, …) are honored; dedupes by func.
-func RunGroup(t *testing.T, scenarios []Scenario) {
+func RunScenarios(t *testing.T, scenarios []Scenario) {
 	if os.Getenv("CI") != "" {
 		t.Skip("IDE wrapper: covered by TestRunner on CI")
 	}
 	sp := scheduleParams{AllCategories: true, DefaultStateScheme: envDefaultScheme()}
-	matched, missing := groupSchedule(schedule(sp), scenarios)
+	matched, missing := matchScenarios(schedule(sp), scenarios)
 	for _, item := range matched {
 		t.Run(item.Spec.Name, func(t *testing.T) { runOne(t, item) })
 	}
 	for _, p := range missing {
-		t.Fatalf("systest: scenario %s not registered", runtime.FuncForPC(p).Name())
+		t.Errorf("systest: scenario %s not registered", runtime.FuncForPC(p).Name())
 	}
 }
 
-func groupSchedule(items []scheduledTest, scenarios []Scenario) (matched []scheduledTest, missing []uintptr) {
+func matchScenarios(items []scheduledTest, scenarios []Scenario) (matched []scheduledTest, missing []uintptr) {
 	want := map[uintptr]bool{}
 	for _, s := range scenarios {
 		want[reflect.ValueOf(s).Pointer()] = true
@@ -108,13 +104,13 @@ func groupSchedule(items []scheduledTest, scenarios []Scenario) (matched []sched
 	return matched, missing
 }
 
-func scheduleStats(items []scheduledTest) (skipped, validated int) {
+func scheduleStats(items []scheduledTest) (skipped int) {
 	for _, it := range items {
 		if it.SkipReason != "" {
 			skipped++
 		}
 	}
-	return skipped, validated
+	return skipped
 }
 
 // poolCapacity floors base to the heaviest scheduled weight to avoid deadlock.
@@ -170,10 +166,9 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 		scenarioOk bool
 	)
 	// Teardown defers, registered before buildNode so a construction panic fails
-	// only this test, not the worker binary. Executed LIFO: scenario-recover →
-	// post-hooks (ctx live) → cancel/env.wait/cleanup. The cleanup defer is
-	// registered first (runs last) so a post-hook Goexit (fatal sugar) can't skip
-	// node teardown.
+	// only this test, not the worker binary. LIFO: scenario-recover -> post-hooks
+	// (ctx live unless a failure cancelled it) -> cancel/env.wait/cleanup; cleanup
+	// runs last so a post-hook Goexit (fatal sugar) can't skip node teardown.
 	defer func() {
 		defer recoverAndReport(t, "teardown for %q", item.Spec.Name)
 		cancel()
@@ -208,6 +203,10 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 func runPostHook(t testing.TB, env *Env, h Hook) {
 	defer recoverAndReport(t, "post-hook")
 	if err := h(env); err != nil {
+		if errors.Is(err, context.Canceled) && errors.Is(env.Ctx.Err(), context.Canceled) {
+			t.Logf("post-hook suppressed (env.Ctx cancelled by an earlier failure): %v", err)
+			return
+		}
 		t.Errorf("post-hook: %v", err)
 	}
 }

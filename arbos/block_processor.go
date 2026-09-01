@@ -194,7 +194,7 @@ func (info *L1Info) L1BlockNumber() uint64 {
 	return info.l1BlockNumber
 }
 
-func createNewHeader(prevHeader *types.Header, l1info *L1Info, baseFee *big.Int, chainConfig *params.ChainConfig) *types.Header {
+func createNewHeader(prevHeader *types.Header, l1info *L1Info, baseFee *big.Int, _chainConfig *params.ChainConfig) *types.Header {
 	var lastBlockHash common.Hash
 	blockNumber := big.NewInt(0)
 	timestamp := uint64(0)
@@ -254,7 +254,7 @@ type SequencingHooks interface {
 	TxFilter
 	BlockFilter
 	// NextTxToSequence returns the next tx to include, or nil when done.
-	NextTxToSequence() (*types.Transaction, *arbitrum_types.ConditionalOptions, error)
+	NextTxToSequence(statedb *state.StateDB, blockGasLeft uint64) (*types.Transaction, *arbitrum_types.ConditionalOptions, error)
 	// CanDiscardTx returns whether failed txs can be excluded from the block.
 	// This is a static property of the implementing type (true for sequencer, false for replay).
 	CanDiscardTx() bool
@@ -275,7 +275,7 @@ type NoopSequencingHooks struct {
 	scheduledTxsCount int
 }
 
-func (n *NoopSequencingHooks) NextTxToSequence() (*types.Transaction, *arbitrum_types.ConditionalOptions, error) {
+func (n *NoopSequencingHooks) NextTxToSequence(statedb *state.StateDB, blockGasLeft uint64) (*types.Transaction, *arbitrum_types.ConditionalOptions, error) {
 	// This is not supposed to happen, if so we have a bug
 	if n.scheduledTxsCount > len(n.txs) {
 		return nil, nil, errors.New("noopTxScheduler: requested too many transactions")
@@ -452,7 +452,7 @@ func ProduceBlockAdvanced(
 			}
 			buildState.clearGroupCheckpoint()
 			var conditionalOptions *arbitrum_types.ConditionalOptions
-			tx, conditionalOptions, err = sequencingHooks.NextTxToSequence()
+			tx, conditionalOptions, err = sequencingHooks.NextTxToSequence(statedb, buildState.blockGasLeft)
 			if err != nil {
 				return nil, nil, nil, fmt.Errorf("error fetching next transaction to sequence, userTxsProcessed: %d, err: %w", buildState.userTxsProcessed, err)
 			}
@@ -542,7 +542,12 @@ func ProduceBlockAdvanced(
 			}
 
 			snap := buildState.statedb.Snapshot()
-			buildState.statedb.SetTxContext(tx.Hash(), len(buildState.receipts)) // the number of successful state transitions
+			// The block access list index follows geth's convention of txIndex+1, with
+			// index 0 reserved for pre-execution system calls. It is only consumed when
+			// EIP-7928 block access lists are active, which for Arbitrum chains requires
+			// ArbOS >= params.ArbosVersion_Amsterdam; below that the value is inert.
+			// #nosec G115
+			buildState.statedb.SetTxContext(tx.Hash(), len(buildState.receipts), uint32(len(buildState.receipts)+1)) // the number of successful state transitions
 
 			// Also snapshot the warm-start cache so a dropped or rolled-back tx that warmed a
 			// program leaves nothing behind for later included txs
@@ -558,7 +563,7 @@ func ProduceBlockAdvanced(
 			preTxGasPool := gethGas.Snapshot()
 			blockContext := core.NewEVMBlockContext(header, chainContext, &header.Coinbase)
 			evm := vm.NewEVM(blockContext, buildState.statedb, chainConfig, vm.Config{ExposeMultiGas: exposeMultiGas})
-			receipt, result, err := core.ApplyTransactionWithResultFilter(
+			receipt, _, result, err := core.ApplyTransactionWithResultFilter(
 				evm,
 				gethGas,
 				buildState.statedb,
@@ -588,7 +593,7 @@ func ProduceBlockAdvanced(
 				// function; restore also undoes any warm-start it left behind.
 				checkpoint.restore(buildState.statedb)
 				buildState.statedb.ClearTxFilter()
-				// Restore gas pool: state_transition's normal path already ran SubGas/ReturnGas
+				// Restore gas pool: state_transition's normal path already ran CheckGasLegacy/ChargeGasLegacy
 				// before resultFilter (which is what reported the error here), so gp's
 				// cumulativeUsed and remaining were charged for this discarded tx.
 				// Leaving them as-is would inflate subsequent receipts' CumulativeGasUsed
@@ -769,7 +774,7 @@ func ProduceBlockAdvanced(
 
 	binary.BigEndian.PutUint64(header.Nonce[:], delayedMessagesRead)
 
-	FinalizeBlock(header, buildState.complete, buildState.statedb, chainConfig)
+	FinalizeBlock(header, buildState.statedb, chainConfig)
 
 	// Touch up the block hashes in receipts
 	tmpBlock := types.NewBlock(header, &types.Body{Transactions: buildState.complete}, buildState.receipts, trie.NewStackTrie(nil))
@@ -801,52 +806,50 @@ func ProduceBlockAdvanced(
 	return block, buildState.statedb, buildState.receipts, nil
 }
 
-// Also sets header.Root
-func FinalizeBlock(header *types.Header, txs types.Transactions, statedb vm.StateDB, chainConfig *params.ChainConfig) {
-	if header != nil {
-		if header.Number.Uint64() < chainConfig.ArbitrumChainParams.GenesisBlockNum {
-			panic("cannot finalize blocks before genesis")
-		}
+// FinalizeBlock writes the Arbitrum header info into header and sets header.Root; no-op if header is nil.
+func FinalizeBlock(header *types.Header, statedb vm.StateDB, chainConfig *params.ChainConfig) {
+	if header == nil {
+		return
+	}
+	var arbitrumHeader *types.HeaderInfo
+	genesisBlockNum := chainConfig.ArbitrumChainParams.GenesisBlockNum
+	switch blockNum := header.Number.Uint64(); {
+	case blockNum < genesisBlockNum:
+		panic("cannot finalize blocks before genesis")
+	case blockNum == genesisBlockNum:
+		arbitrumHeader = &types.HeaderInfo{ArbOSFormatVersion: chainConfig.ArbitrumChainParams.InitialArbOSVersion}
+	default:
+		arbitrumHeader = postGenesisHeaderInfo(statedb, header)
+	}
 
-		var sendRoot common.Hash
-		var sendCount uint64
-		var nextL1BlockNumber uint64
-		var arbosVersion uint64
-		collectTips := false
+	arbitrumHeader.UpdateHeaderWithInfo(header)
+	header.Root = statedb.IntermediateRoot(true)
+}
 
-		if header.Number.Uint64() == chainConfig.ArbitrumChainParams.GenesisBlockNum {
-			arbosVersion = chainConfig.ArbitrumChainParams.InitialArbOSVersion
-		} else {
-			state, err := arbosState.OpenSystemArbosState(statedb, nil, true)
-			if err != nil {
-				newErr := fmt.Errorf("%w while opening arbos state. Block: %d root: %v", err, header.Number, header.Root)
-				panic(newErr)
-			}
-			collectTips, err = state.CollectTips()
-			if err != nil {
-				newErr := fmt.Errorf("%w while reading collect tips setting. Block: %d root: %v", err, header.Number, header.Root)
-				panic(newErr)
-			}
-			// Delayed-message blocks never collect tips, regardless of the chain-wide setting.
-			// All transactions in a block share the same Coinbase, so this is a block-level property.
-			if collectTips && header.Coinbase != l1pricing.BatchPosterAddress {
-				collectTips = false
-			}
-			// Add outbox info to the header for client-side proving
-			acc := state.SendMerkleAccumulator()
-			sendRoot, _ = acc.Root()
-			sendCount, _ = acc.Size()
-			nextL1BlockNumber, _ = state.Blockhashes().L1BlockNumber()
-			arbosVersion = state.ArbOSVersion()
-		}
-		arbitrumHeader := types.HeaderInfo{
-			SendRoot:           sendRoot,
-			SendCount:          sendCount,
-			L1BlockNumber:      nextL1BlockNumber,
-			ArbOSFormatVersion: arbosVersion,
-			CollectTips:        collectTips,
-		}
-		arbitrumHeader.UpdateHeaderWithInfo(header)
-		header.Root = statedb.IntermediateRoot(true)
+func postGenesisHeaderInfo(statedb vm.StateDB, header *types.Header) *types.HeaderInfo {
+	arbState, err := arbosState.OpenSystemArbosState(statedb, nil, true)
+	if err != nil {
+		panic(fmt.Errorf("%w while opening arbos state. Block: %d root: %v", err, header.Number, header.Root))
+	}
+	collectTips, err := arbState.CollectTips()
+	if err != nil {
+		panic(fmt.Errorf("%w while reading collect tips setting. Block: %d root: %v", err, header.Number, header.Root))
+	}
+	// Delayed-message blocks never collect tips, regardless of the chain-wide setting.
+	// All transactions in a block share the same Coinbase, so this is a block-level property.
+	if collectTips && header.Coinbase != l1pricing.BatchPosterAddress {
+		collectTips = false
+	}
+	acc := arbState.SendMerkleAccumulator()
+	sendRoot, _ := acc.Root()
+	sendCount, _ := acc.Size()
+	nextL1BlockNumber, _ := arbState.Blockhashes().L1BlockNumber()
+
+	return &types.HeaderInfo{
+		SendRoot:           sendRoot,
+		SendCount:          sendCount,
+		L1BlockNumber:      nextL1BlockNumber,
+		ArbOSFormatVersion: arbState.ArbOSVersion(),
+		CollectTips:        collectTips,
 	}
 }

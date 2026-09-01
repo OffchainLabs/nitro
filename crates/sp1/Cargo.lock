@@ -152,12 +152,12 @@ version = "0.1.0"
 dependencies = [
  "digest 0.10.7",
  "eyre",
- "fnv",
  "hex",
  "num-traits",
  "num_enum 0.7.3",
  "ruint2",
  "serde",
+ "thiserror 1.0.63",
  "tiny-keccak",
  "wasmparser 0.245.1",
 ]
@@ -3880,16 +3880,35 @@ name = "replay-builder"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "clap 4.5.53",
+ "bytes",
+ "clap",
+ "replay-io",
+ "serde_json",
  "sp1-build",
+ "sp1-core-executor",
  "sp1-sdk",
+ "wasm-encoder 0.245.1",
+ "wasmer",
+ "wasmparser 0.245.1",
+]
+
+[[package]]
+name = "replay-io"
+version = "0.1.0"
+dependencies = [
+ "sp1-core-executor",
+ "sp1-sdk",
+ "sp1-zkvm",
 ]
 
 [[package]]
 name = "replay-program"
 version = "0.1.0"
 dependencies = [
+ "hex",
+ "replay-io",
  "sp1-zkvm",
+ "validation",
 ]
 
 [[package]]
@@ -3897,8 +3916,17 @@ name = "replay-runner"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "clap 4.5.53",
+ "arbutil",
+ "bincode",
+ "clap",
+ "replay-io",
+ "rkyv",
+ "serde_json",
  "sp1-core-executor",
+ "sp1-sdk",
+ "stylus-compiler-program",
+ "tracing",
+ "validation",
 ]
 
 [[package]]
@@ -6299,6 +6327,7 @@ version = "0.1.0"
 dependencies = [
  "arbutil",
  "brotli",
+ "rkyv",
  "serde",
  "serde_json",
  "serde_with",
