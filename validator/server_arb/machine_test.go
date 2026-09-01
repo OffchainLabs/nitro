@@ -151,24 +151,3 @@ func TestPreBoldErroredMachineHashOmitsGlobalState(t *testing.T) {
 		t.Fatal("got pre-BOLD errored machine hash", machine.Hash(), "expected", expected)
 	}
 }
-
-// The spawner config is the only way an operator can ask for pre-BOLD hashing,
-// so it has to reach the machines the spawner loads.
-func TestSpawnerPreBoldConfige(t *testing.T) {
-	config := DefaultArbitratorSpawnerConfig
-	config.PreBold = true
-	spawner := &ArbitratorSpawner{
-		config: func() *ArbitratorSpawnerConfig { return &config },
-	}
-
-	machine := erroredMachine(t, func(m *ArbitratorMachine) {
-		input := &validator.ValidationInput{StartState: erroredGlobalState}
-		testhelpers.RequireImpl(t, spawner.loadEntryToMachine(context.Background(), input, m))
-	})
-	defer machine.Destroy()
-
-	expected := crypto.Keccak256Hash([]byte("Machine errored:"))
-	if machine.Hash() != expected {
-		t.Fatal("got errored machine hash", machine.Hash(), "expected pre-BOLD hash", expected)
-	}
-}

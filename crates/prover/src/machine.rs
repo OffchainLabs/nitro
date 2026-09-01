@@ -3751,9 +3751,6 @@ mod global_state_hash_tests {
         assert_eq!(gs.hash(), legacy_two_slot_hash(&gs));
     }
 
-    /// A state with every bytes32 slot set, so that a hash committing to it
-    /// differs from one that doesn't, and `full_four_slot_hash` is the golden
-    /// value (no trailing slots are trimmed).
     fn nonzero_global_state() -> GlobalState {
         GlobalState {
             bytes32_vals: [bytes32(0x01), bytes32(0x02), bytes32(0x03), bytes32(0x04)],
@@ -3824,8 +3821,7 @@ mod global_state_hash_tests {
     }
 
     /// Pre-BOLD contracts (contracts-legacy/src/state/Machine.sol) hash an
-    /// errored machine to a single fixed value, whatever global state it
-    /// errored at.
+    /// errored machine to a single fixed value.
     #[test]
     fn pre_bold_errored_machine_hash_omits_global_state() {
         let mach = errored_machine(nonzero_global_state());
