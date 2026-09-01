@@ -933,8 +933,7 @@ func connectAndGetCachedMessages(ctx context.Context, addr net.Addr, chainId uin
 	}()
 }
 
-// awaitSeqNum waits until a message with the given sequence number has been
-// received.
+// awaitSeqNum waits until a message with the given sequence number arrives.
 func awaitSeqNum(t *testing.T, ts *accumulatingTransactionStreamer, seqNum arbutil.MessageIndex, timeout time.Duration) {
 	t.Helper()
 	deadline := time.After(timeout)
@@ -970,8 +969,7 @@ func awaitBacklogCount(t *testing.T, b *broadcaster.Broadcaster, count int, time
 
 // awaitClientCount waits until count clients have registered with the
 // broadcaster. A client only registers once it has been sent the backlog, so
-// this also marks the point after which a broadcast reaches the client as a
-// live message rather than through the backlog.
+// this also marks the point after which a broadcast reaches it as a live message.
 func awaitClientCount(t *testing.T, b *broadcaster.Broadcaster, count int32, timeout time.Duration) {
 	t.Helper()
 	deadline := time.After(timeout)
@@ -988,15 +986,14 @@ func awaitClientCount(t *testing.T, b *broadcaster.Broadcaster, count int32, tim
 }
 
 // TestBroadcasterRequestedSequenceNumber checks which of the cached messages a
-// client is sent for the sequence number it requests. A client that requests a
-// sequence number after the end of the backlog is already up to date, so it
-// must be sent none of the backlog, and must still be sent the messages that
-// follow it.
+// client is sent for the sequence number it requests. One past the end of the
+// backlog means the client is already up to date: it must get none of the
+// backlog, and must still get the messages that follow.
 func TestBroadcasterRequestedSequenceNumber(t *testing.T) {
 	t.Parallel()
 
-	// The backlog is populated from firstSeqNum rather than 0 so that a
-	// sequence number before the start of the backlog can be requested.
+	// Starts at firstSeqNum rather than 0 so a sequence number before the start
+	// of the backlog can be requested.
 	const firstSeqNum = 10
 	const backlogCount = 5
 	const lastSeqNum = firstSeqNum + backlogCount - 1
@@ -1004,13 +1001,11 @@ func TestBroadcasterRequestedSequenceNumber(t *testing.T) {
 
 	for _, tc := range []struct {
 		name string
-		// requestedSeqNum is sent to the broadcaster in the
-		// Arbitrum-Requested-Sequence-Number header. A client that has not
-		// received any messages requests 0, which is what a client that omits
-		// the header entirely is treated as requesting.
+		// requestedSeqNum is sent in the Arbitrum-Requested-Sequence-Number
+		// header. 0 is what a client omitting the header is treated as sending.
 		requestedSeqNum uint64
-		// expectedFromBacklog are the sequence numbers the client is expected
-		// to be sent from the backlog, in order.
+		// expectedFromBacklog are the sequence numbers expected from the
+		// backlog, in order.
 		expectedFromBacklog []uint64
 	}{
 		{
@@ -1063,9 +1058,8 @@ func TestBroadcasterRequestedSequenceNumber(t *testing.T) {
 			Require(t, b.Start(ctx))
 			defer b.StopAndWait()
 
-			// Fill the backlog before the client connects, so that the
-			// requested sequence number is resolved against a backlog of
-			// firstSeqNum to lastSeqNum.
+			// Fill the backlog before the client connects, so the requested
+			// sequence number resolves against firstSeqNum to lastSeqNum.
 			for seqNum := firstSeqNum; seqNum <= lastSeqNum; seqNum++ {
 				// #nosec G115
 				Require(t, b.BroadcastFeedMessages(feedMessage(t, b, arbutil.MessageIndex(seqNum))))
@@ -1091,18 +1085,11 @@ func TestBroadcasterRequestedSequenceNumber(t *testing.T) {
 
 			awaitClientCount(t, b, 1, 10*time.Second)
 
-			// Sentinel: a live message broadcast after the client has been sent
-			// the backlog. WebSocket messages are ordered, so once the sentinel
-			// has arrived every message the client was going to be sent from
-			// the backlog has already arrived, which makes the exact count
-			// below deterministic. The sentinel also has to arrive at all: a
-			// client that is sent none of the backlog must not be left unable
-			// to receive the messages that follow it.
+			// A live message sent after the backlog. WebSocket messages are
+			// ordered, so waiting for it rather than for a count makes the
+			// comparison below deterministic. It also has to arrive at all: a
+			// client sent none of the backlog must still get what follows.
 			Require(t, b.BroadcastFeedMessages(feedMessage(t, b, sentinelSeqNum)))
-
-			// Waiting for the sentinel rather than for a message count means the
-			// client has been sent everything it is going to be sent, whether
-			// or not that is what is expected.
 			awaitSeqNum(t, ts, sentinelSeqNum, 10*time.Second)
 
 			expected := append(append([]uint64{}, tc.expectedFromBacklog...), sentinelSeqNum)
