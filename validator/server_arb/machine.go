@@ -135,6 +135,8 @@ func (m *ArbitratorMachine) Freeze() {
 // hashes it to a fixed value; BOLD, the default, commits to the global state
 // the machine errored at.
 func (m *ArbitratorMachine) SetPreBold(preBold bool) {
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
 	m.preBold = preBold
 }
 
