@@ -29,25 +29,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
-      - uses: ./.github/actions/init-submodules
+      - uses: ./.github/actions/sp1-setup
         with:
           client-id: ${{ vars.NITRO_CI_APP_CLIENT_ID }}
           app-private-key: ${{ secrets.NITRO_CI_APP_PRIVATE_KEY }}
-
-      - name: Setup CI
-        uses: ./.github/actions/ci-setup
-
-      - name: Ensure python points to python3
-        run: |
-          command -v python >/dev/null 2>&1 || sudo ln -s "$(command -v python3)" /usr/local/bin/python
-
-      - name: Setup LLVM
-        uses: ZhongRuoyu/setup-llvm@v0
-        with:
-          llvm-version: 21
-
-      - name: Install LLVM link dependencies
-        run: sudo apt-get update && sudo apt-get install -y libzstd-dev
 
       - name: Install nightly rustfmt
         run: rustup toolchain install nightly --component rustfmt --profile minimal
@@ -55,9 +40,6 @@ jobs:
       - name: Rustfmt (SP1 crates)
         working-directory: crates/sp1
         run: cargo +nightly fmt -- --check
-
-      - name: Install SP1 toolchain
-        run: make -C crates/sp1 install-sp1
 
       - name: Clippy check (SP1 crates)
         run: make -C crates/sp1 clippy
@@ -72,11 +54,6 @@ jobs:
       - name: Run stylus-compiler-runner proving
         # Generate and verify a proof of correct Stylus compilation.
         run: make -C crates/sp1 stylus-compiler-prove
-
-      # The recording tests boot an external geth binary as the L1
-      # (see externalL1Binary in system_tests/common_test.go).
-      - name: Build external L1 geth
-        run: make -j8 build-upstream-geth
 
       - name: Record block inputs
         run: make -C crates/sp1 record-blocks
