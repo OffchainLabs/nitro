@@ -9,6 +9,8 @@ pub mod evm_api_impl;
 pub mod meter;
 pub mod multi_gas;
 pub mod pages;
+#[cfg(target_family = "wasm")]
+pub mod programs;
 pub mod trace;
 
 pub use nitro_arbutil::pricing;
@@ -321,22 +323,10 @@ pub fn activate_program(
     })
 }
 
-/// Activate a Stylus program (wasm stub).
-///
-/// Under wasm, activation is the runner's job: it will be reached through the
-/// `programs` host module (`activate_v2`), which is not wired up yet.
+/// Under wasm, activation is the runner's job, reached through the `programs`
+/// host module.
 #[cfg(target_family = "wasm")]
-pub fn activate_program(
-    _wasm: &[u8],
-    _codehash: &[u8; 32],
-    _stylus_version: u16,
-    _arbos_version: u64,
-    _page_limit: u16,
-    _debug: bool,
-    _gas: &mut u64,
-) -> Result<arbos::programs::types::ActivationResult, StylusError> {
-    unimplemented!("stylus activation on wasm requires the `programs` host module")
-}
+pub use programs::activate_program;
 
 #[cfg(test)]
 mod stylus_root_tests {
