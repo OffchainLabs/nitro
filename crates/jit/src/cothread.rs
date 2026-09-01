@@ -222,10 +222,10 @@ impl StylusHostCothread {
 /// reachable from the main thread, the boundary has been broken.
 pub(crate) mod worker {
     use eyre::Result;
-    use wasmer::{AsStoreMut, FunctionEnv, Store, Value};
+    use wasmer::{AsStoreMut, FunctionEnv, Store};
 
     use super::{Request, Response, WorkerChannel};
-    use crate::wavm_env::{Caller, WavmEnv, with_caller};
+    use crate::wavm_env::{Caller, WavmEnv, call_program, call_user_host};
 
     /// The cothread's top-level loop, with nothing parked.
     pub(super) fn main_loop(
@@ -297,70 +297,20 @@ pub(crate) mod worker {
                 export,
                 args,
                 caller,
-            } => Ok(Dispatched::Respond(run_export(
-                store,
-                env,
-                &export,
-                &args,
-                Caller::Parked(caller),
-            ))),
+            } => Ok(Dispatched::Respond(
+                match call_user_host(store, env, &export, &args, Caller::Parked(caller)) {
+                    Ok(values) => Response::Returned(values),
+                    Err(error) => Response::Failed(error.to_string()),
+                },
+            )),
             // A program entered while another is parked nests on this stack,
             // which is how the proof machine's FIFO cothreads behave: the inner
             // program runs to its own park or completion before the outer one
             // resumes.
-            Request::EnterProgram { module, args_len } => Ok(Dispatched::Respond(run_program(
-                store, env, module, args_len,
-            )?)),
+            Request::EnterProgram { module, args_len } => Ok(Dispatched::Respond(
+                Response::Finished(call_program(store, env, module, args_len)?),
+            )),
             Request::Resume(id) => Ok(Dispatched::Resume(id)),
         }
-    }
-
-    /// Runs a `user_host` export with `caller` in effect, restoring the
-    /// previous caller afterwards so nested entries unwind correctly.
-    fn run_export(
-        store: &mut impl AsStoreMut,
-        env: &FunctionEnv<WavmEnv>,
-        export: &str,
-        args: &[Value],
-        caller: Caller,
-    ) -> Response {
-        let func = match env.as_ref(store).user_host_export(export) {
-            Ok(func) => func.clone(),
-            Err(error) => return Response::Failed(error.to_string()),
-        };
-        let result = with_caller(store, env, caller, |store| {
-            func.call(&mut store.as_store_mut(), args)
-        });
-
-        match result {
-            Ok(values) => Response::Returned(values.into()),
-            Err(error) => Response::Failed(error.to_string()),
-        }
-    }
-
-    /// Enters a program's entry point. Returns once it parks or finishes; the
-    /// parking itself happens inside [`park`], further down this stack.
-    fn run_program(
-        store: &mut impl AsStoreMut,
-        env: &FunctionEnv<WavmEnv>,
-        module: u32,
-        args_len: u32,
-    ) -> Result<Response> {
-        let entry = {
-            let data = env.as_ref(store);
-            data.program_instance(module as usize)?
-                .exports
-                .get_typed_function::<u32, u32>(store, prover::programs::STYLUS_ENTRY_POINT)?
-        };
-
-        let status = with_caller(store, env, Caller::Program(module as usize), |store| {
-            entry.call(&mut store.as_store_mut(), args_len)
-        });
-
-        // A trap becomes Failure, matching the recovery landing pad WAVM jumps
-        // to when its cothread errors.
-        Ok(Response::Finished(status.unwrap_or(
-            arbutil::evm::user::UserOutcomeKind::Failure as u32,
-        )))
     }
 }

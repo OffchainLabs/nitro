@@ -728,14 +728,10 @@ impl Loaded {
     /// replay memory as the caller for the duration — the same scoping the
     /// worker gives a real call.
     fn user_host(&mut self, name: &str, args: &[Value]) -> Result<Vec<Value>> {
-        use crate::wavm_env::{Caller, with_caller};
+        use crate::wavm_env::{Caller, call_user_host};
 
-        let func = self.user_host.exports.get_function(name)?.clone();
         let caller = Caller::Host(self.caller.clone());
-        let result = with_caller(&mut self.store, &self.env, caller, |store| {
-            func.call(store, args)
-        });
-        Ok(result?.into())
+        call_user_host(&mut self.store, &self.env, name, args, caller)
     }
 }
 

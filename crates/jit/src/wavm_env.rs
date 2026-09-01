@@ -20,10 +20,11 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use arbutil::Bytes32;
+use arbutil::{Bytes32, evm::user::UserOutcomeKind};
 use caller_env::GoRuntimeState;
 use eyre::{Result, bail};
 use prover::programs::{
+    STYLUS_ENTRY_POINT,
     depth::STYLUS_STACK_LEFT,
     meter::{STYLUS_INK_LEFT, STYLUS_INK_STATUS},
 };
@@ -158,27 +159,68 @@ pub struct WavmEnv {
     go_state: Arc<Mutex<GoRuntimeState>>,
 }
 
-/// Runs `body` with `caller` in effect, restoring the previous caller after.
+/// Calls an export of `user_host.wasm` with `caller` in effect for the call.
 ///
-/// The caller has to live in the environment rather than be passed along.
-/// Eight hostios read it, and every one is invoked by wasm with exactly the
-/// arguments its importer declares, so a `FunctionEnv` is their only channel
-/// to Rust state:
+/// The caller cannot be an argument to the hostios that consult it — those are
+/// invoked by wasm with exactly the arguments their importer declares, so a
+/// `FunctionEnv` is their only channel to Rust state. Eight read it:
 ///
 /// - `user_host.wasm` imports `env.wavm_caller_{load8,load32,store8,store32}` to reach the memory
 ///   of whoever called it, and `hostio.user_{ink_left,ink_status,set_ink}` to meter the running
 ///   program;
 /// - a debug-built **Stylus program** imports `console.log_txt`, whose text lives in the program's
-///   own memory — so it resolves through the caller too, and correctly, because a program only
-///   reaches it while `worker::run_program` has that program in effect.
+///   own memory, so it resolves through the caller too.
 ///
-/// Scoping every write to one call is the next best thing to passing it, and
-/// the reason `WavmEnv::set_caller` is private to this module.
+/// Making it an argument *here* is the next best thing, and the reason
+/// [`WavmEnv::set_caller`] is private: the field can only be written for the
+/// span of one call.
+pub fn call_user_host<S: AsStoreMut>(
+    store: &mut S,
+    env: &FunctionEnv<WavmEnv>,
+    export: &str,
+    args: &[Value],
+    caller: Caller,
+) -> Result<Vec<Value>> {
+    let func = env.as_ref(store).user_host_export(export)?.clone();
+    let values = with_caller(store, env, caller, |store| {
+        func.call(&mut store.as_store_mut(), args)
+    })?;
+    Ok(values.into())
+}
+
+/// Runs a linked Stylus program's entry point.
+///
+/// Unlike [`call_user_host`] this takes no caller: entering program `module`
+/// necessarily makes that program the caller, since every `vm_hooks` call it
+/// goes on to make must resolve to its memory and its ink globals. Deriving it
+/// leaves no way to pass the wrong one.
+pub fn call_program<S: AsStoreMut>(
+    store: &mut S,
+    env: &FunctionEnv<WavmEnv>,
+    module: u32,
+    args_len: u32,
+) -> Result<u32> {
+    let entry = {
+        let data = env.as_ref(store);
+        data.program_instance(module as usize)?
+            .exports
+            .get_typed_function::<u32, u32>(store, STYLUS_ENTRY_POINT)?
+    };
+    let status = with_caller(store, env, Caller::Program(module as usize), |store| {
+        entry.call(&mut store.as_store_mut(), args_len)
+    });
+
+    // A trap becomes Failure, matching the recovery landing pad WAVM jumps to
+    // when its cothread errors.
+    Ok(status.unwrap_or(UserOutcomeKind::Failure as u32))
+}
+
+/// Runs `body` with `caller` in effect, restoring the previous caller after.
 ///
 /// Restoring the *previous* caller rather than clearing is what makes nesting
 /// work: a Stylus program that calls another leaves the outer program's frames
 /// live, and they must resolve to the outer program again once it resumes.
-pub fn with_caller<S: AsStoreMut, R>(
+fn with_caller<S: AsStoreMut, R>(
     store: &mut S,
     env: &FunctionEnv<WavmEnv>,
     caller: Caller,
