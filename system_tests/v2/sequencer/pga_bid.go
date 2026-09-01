@@ -4,14 +4,12 @@
 package sequencer
 
 import (
-	"errors"
 	"fmt"
 	"math/big"
 	"sort"
 	"strings"
 	"sync"
 
-	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
@@ -208,12 +206,7 @@ func requireBlockOrder(env *systest.Env, bids []*pgaBid) {
 func requireNoReceipt(env *systest.Env, bid *pgaBid) {
 	env.Equal(notIncluded, bid.wantPos, "bid %s is expected in a block", bid.label)
 	env.NotNil(bid.seqResult, "bid %s was sequenced, so it may still get a receipt", bid.label)
-	var err error
-	env.WaitFor("tx indexing to settle", func() bool {
-		_, err = env.L2.Client.TransactionReceipt(env.Ctx, bid.tx.Hash())
-		return !systest.IsTxIndexing(err)
-	})
-	env.True(errors.Is(err, ethereum.NotFound), "bid %s has a receipt (err %v)", bid.label, err)
+	env.L2.RequireNoReceipt(bid.tx)
 }
 
 func requirePaidTips(env *systest.Env, bids []*pgaBid, baseFee *big.Int) {
