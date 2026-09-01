@@ -41,6 +41,12 @@ pub enum StylusError {
     #[error("out of ink")]
     OutOfInk,
 
+    /// The per-call storage cache would exceed its slot cap
+    /// (`EvmData::storage_cache_limit`, a node-side limit). Surfaces as
+    /// `UserOutcome::StorageCacheLimitExceeded`.
+    #[error("storage cache limit exceeded")]
+    StorageCacheLimitExceeded,
+
     /// The program returned voluntarily via `exit_early(status)`. A
     /// non-zero status is reported as `UserOutcome::Revert`.
     #[error("program exited with status {0}")]
