@@ -1587,9 +1587,9 @@ func (s *Sequencer) updateExpectedSurplus(ctx context.Context) (int64, error) {
 	}
 	l1GasPrice := header.BaseFee.Int64()
 
-	// Cache backlog still feeds the physical-backlog gauge only.
+	// The locally cached backlog now only feeds its gauge, not expectedSurplus.
 	// #nosec G115
-	physicalBacklogCallDataUnits := int64(s.execEngine.backlogCallDataUnits())
+	cachedBacklogCallDataUnits := int64(s.execEngine.backlogCallDataUnits())
 
 	// Use unitsSinceUpdate (not the cache) as the backlog term: it resets in the same
 	// transition that debits the surplus, so the two terms stay aligned (no saw-tooth).
@@ -1654,7 +1654,7 @@ func (s *Sequencer) updateExpectedSurplus(ctx context.Context) (int64, error) {
 
 	// update metrics
 	l1GasPriceGauge.Update(l1GasPrice)
-	callDataUnitsBacklogGauge.Update(physicalBacklogCallDataUnits)
+	callDataUnitsBacklogGauge.Update(cachedBacklogCallDataUnits)
 	currentSurplusGauge.Update(surplus)
 	expectedSurplusGauge.Update(expectedSurplus)
 	config := s.config()
