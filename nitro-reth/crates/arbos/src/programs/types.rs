@@ -42,6 +42,7 @@ pub struct EvmData {
     pub tx_gas_price: B256,
     pub tx_origin: Address,
     pub reentrant: u32,
+    pub storage_cache_limit: u32,
     pub cached: bool,
     pub tracing: bool,
 }
