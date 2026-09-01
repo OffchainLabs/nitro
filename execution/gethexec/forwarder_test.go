@@ -67,19 +67,19 @@ func assertFailsOverToNextTarget(t *testing.T, op publishOp) {
 		},
 		{
 			name:          "connection closed without a response",
-			brokenHandler: closeConnection,
+			brokenHandler: closeConnection(t),
 		},
 		{
 			name:          "response is not json",
-			brokenHandler: respondWith(http.StatusOK, "<html>502 Bad Gateway</html>"),
+			brokenHandler: respondWith(t, http.StatusOK, "<html>502 Bad Gateway</html>"),
 		},
 		{
 			name:          "response is not a json-rpc message",
-			brokenHandler: respondWith(http.StatusOK, `["not", "a", "response"]`),
+			brokenHandler: respondWith(t, http.StatusOK, `["not", "a", "response"]`),
 		},
 		{
 			name:          "response is truncated",
-			brokenHandler: respondWith(http.StatusOK, `{"jsonrpc":"2.0","id":1,"res`),
+			brokenHandler: respondWith(t, http.StatusOK, `{"jsonrpc":"2.0","id":1,"res`),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -311,23 +311,26 @@ func sequencerRejects(code int, message string) sequencerResponse {
 	}
 }
 
-func respondWith(status int, body string) http.HandlerFunc {
+func respondWith(t *testing.T, status int, body string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		if _, err := w.Write([]byte(body)); err != nil {
-			panic(err)
+			t.Errorf("failed to write response: %v", err)
 		}
 	}
 }
 
 // closeConnection drops the connection the way an upstream dying mid-request does.
-func closeConnection(w http.ResponseWriter, r *http.Request) {
-	conn, _, err := w.(http.Hijacker).Hijack()
-	if err != nil {
-		panic(err)
+func closeConnection(t *testing.T) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Errorf("failed to hijack connection: %v", err)
+			return
+		}
+		conn.Close()
 	}
-	conn.Close()
 }
 
 func deadTCPAddr(t *testing.T) string {
