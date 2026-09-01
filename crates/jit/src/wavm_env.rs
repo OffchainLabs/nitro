@@ -160,12 +160,20 @@ pub struct WavmEnv {
 
 /// Runs `body` with `caller` in effect, restoring the previous caller after.
 ///
-/// The caller has to live in the environment rather than be passed along: the
-/// seven hostios that read it — `wavm_caller_{load8,load32,store8,store32}` and
-/// `user_{ink_left,ink_status,set_ink}` — are invoked by wasm with exactly the
-/// arguments `user_host.wasm` declares, so a `FunctionEnv` is their only
-/// channel to Rust state. Scoping every write to one call is the next best
-/// thing, and the reason `WavmEnv::set_caller` is private to this module.
+/// The caller has to live in the environment rather than be passed along.
+/// Eight hostios read it, and every one is invoked by wasm with exactly the
+/// arguments its importer declares, so a `FunctionEnv` is their only channel
+/// to Rust state:
+///
+/// - `user_host.wasm` imports `env.wavm_caller_{load8,load32,store8,store32}` to reach the memory
+///   of whoever called it, and `hostio.user_{ink_left,ink_status,set_ink}` to meter the running
+///   program;
+/// - a debug-built **Stylus program** imports `console.log_txt`, whose text lives in the program's
+///   own memory — so it resolves through the caller too, and correctly, because a program only
+///   reaches it while `worker::run_program` has that program in effect.
+///
+/// Scoping every write to one call is the next best thing to passing it, and
+/// the reason `WavmEnv::set_caller` is private to this module.
 ///
 /// Restoring the *previous* caller rather than clearing is what makes nesting
 /// work: a Stylus program that calls another leaves the outer program's frames
