@@ -289,23 +289,19 @@ func TestRunOneAbortedRunCtxStopsWaitFast(t *testing.T) {
 	}
 }
 
-// TestRunOneGroupFailureFailsFast is the NIT-5559 outcome. A worker error must
-// stop the scenario at Group.Wait, not leave it polling in a WaitFor whose
-// condition can no longer hold until the scenario deadline expires.
 func TestRunOneGroupFailureFailsFast(t *testing.T) {
 	rt := &recordingT{}
 	reachedWaitFor := false
 	item := scheduledTest{
-		Spec: Spec{Name: "X", Timeout: time.Minute},
+		Spec: Spec{Name: "X", Timeout: 5 * time.Second},
 		Scenario: func(e *Env) {
 			g := e.Group()
 			g.Go(func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() })
 			g.Go(func(context.Context) error { return errors.New("send failed") })
 			g.Wait()
 
-			// Unreachable once Wait fails. Left in because it is the shape that
-			// used to hang: without the group the scenario waited here for a
-			// balance the failed worker was never going to produce.
+			// Prevents reintroduction of a bug that caused scenarios to hang waiting
+			// for work that would never be performed.
 			reachedWaitFor = true
 			e.WaitFor("an outcome that can never happen", func() bool { return false })
 		},
@@ -320,8 +316,8 @@ func TestRunOneGroupFailureFailsFast(t *testing.T) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("runOneWith did not return; the group failure rode the scenario deadline")
+	case <-time.After(time.Second):
+		t.Fatal("runOneWith did not return; the group failure used the scenario deadline")
 	}
 
 	if reachedWaitFor {
