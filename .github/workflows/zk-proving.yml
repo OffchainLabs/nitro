@@ -123,3 +123,165 @@ jobs:
             fi
             echo "$BLOCK JIT hash: $JIT_HASH"
           done
+
+  # Cycle-regression check: build the runner artifacts for the PR branch and its base in parallel,
+  # then measure both sides on one shared set of block inputs (recorded alongside the PR build)
+  # and post the delta as a PR comment.
+  bench-head:
+    name: Bench setup (PR branch)
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.code_changed == 'true'
+    runs-on: ocl-32cpu-128ram-dind
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - uses: ./.github/actions/sp1-setup
+        with:
+          client-id: ${{ vars.NITRO_CI_APP_CLIENT_ID }}
+          app-private-key: ${{ secrets.NITRO_CI_APP_PRIVATE_KEY }}
+
+      - name: Record block inputs
+        run: make -C crates/sp1 record-blocks
+
+      - name: Build binaries
+        run: make -C crates/sp1 build
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@v7
+        with:
+          name: sp1-bench-head
+          path: |
+            target/sp1/replay-runner
+            target/sp1/dumped_replay_wasm.elf
+            target/sp1/stylus-compiler-program.elf
+
+      - name: Upload block inputs
+        uses: actions/upload-artifact@v7
+        with:
+          name: sp1-bench-block-inputs
+          path: target/sp1/block-inputs/*.json
+
+  bench-base:
+    name: Bench setup (base branch)
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.code_changed == 'true'
+    runs-on: ocl-32cpu-128ram-dind
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout base branch
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+
+      # The base tree may predate the sp1-setup action; take it from the PR ref.
+      - name: Checkout sp1-setup from the PR branch
+        uses: actions/checkout@v6
+        with:
+          sparse-checkout: .github
+          path: .pr-github
+
+      - uses: ./.pr-github/.github/actions/sp1-setup
+        with:
+          client-id: ${{ vars.NITRO_CI_APP_CLIENT_ID }}
+          app-private-key: ${{ secrets.NITRO_CI_APP_PRIVATE_KEY }}
+
+      - name: Build binaries
+        run: make -C crates/sp1 build
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@v7
+        with:
+          name: sp1-bench-base
+          path: |
+            target/sp1/replay-runner
+            target/sp1/dumped_replay_wasm.elf
+            target/sp1/stylus-compiler-program.elf
+
+  bench-report:
+    name: Bench report (SP1 cycles vs the PR base)
+    needs: [bench-head, bench-base]
+    runs-on: ocl-32cpu-128ram-dind
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: sp1-bench-head
+          path: cycles/head
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: sp1-bench-base
+          path: cycles/base
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: sp1-bench-block-inputs
+          path: cycles/block-inputs
+
+      - name: Make binaries executable
+        run: chmod +x cycles/head/replay-runner cycles/base/replay-runner
+
+      - name: Measure SP1 cycles (PR branch)
+        run: >
+          python3 crates/sp1/cycles.py measure
+          --output-dir cycles/head
+          --block-inputs-dir cycles/block-inputs
+          --snapshot cycles/head.json
+
+      - name: Measure SP1 cycles (base branch)
+        run: >
+          python3 crates/sp1/cycles.py measure
+          --output-dir cycles/base
+          --block-inputs-dir cycles/block-inputs
+          --snapshot cycles/base.json
+
+      - name: Compare cycles
+        run: >
+          python3 crates/sp1/cycles.py compare
+          --base cycles/base.json
+          --head cycles/head.json
+          --output cycles/delta.md
+
+      - name: Mint token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.NITRO_CI_APP_CLIENT_ID }}
+          private-key: ${{ secrets.NITRO_CI_APP_PRIVATE_KEY }}
+
+      - name: Post cycles comment
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            const fs = require('fs');
+            const body = fs.readFileSync('cycles/delta.md', 'utf8');
+            const marker = '<!-- sp1-cycles-comment -->';
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+
+            const comments = await github.paginate(
+              github.rest.issues.listComments,
+              { owner, repo, issue_number }
+            );
+            const existing = comments.find(c => (c.body || '').includes(marker));
+
+            if (existing) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number, body });
+            }
