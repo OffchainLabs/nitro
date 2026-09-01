@@ -144,15 +144,8 @@ func enqueueAndSequence(env *systest.Env, bids []*pgaBid) {
 	var wg sync.WaitGroup
 	defer func() {
 		sequencer.Activate()
-		done := make(chan struct{})
-		go func() {
-			wg.Wait()
-			close(done)
-		}()
-		select {
-		case <-done:
-		case <-env.Ctx.Done():
-		}
+		wg.Wait() // Workers return once env.Ctx dies, so Wait cannot hang
+		env.Require(env.Ctx.Err(), "burst interrupted")
 	}()
 	// A sequencing pass that already passed the active check can still drain the queue.
 	time.Sleep(2 * pgaMaxBlockSpeed)
