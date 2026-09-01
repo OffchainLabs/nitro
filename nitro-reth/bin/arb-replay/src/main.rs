@@ -8,14 +8,6 @@ use std::mem::MaybeUninit;
 
 use nitro_brotli::{DEFAULT_WINDOW_SIZE, Dictionary};
 
-/// A minimal activatable Stylus program.
-const ACTIVATE_FIXTURE_WAT: &str = r#"
-(module
-    (memory (export "memory") 1 1)
-    (func (export "user_entrypoint") (param i32) (result i32)
-        (i32.const 0)))
-"#;
-
 fn main() {
     brotli_round_trip();
     stylus_activation();
@@ -44,12 +36,21 @@ fn brotli_round_trip() {
 /// the ABI end to end. On wasm this reaches the runner through `programs.activate_v2`;
 /// natively the same call runs real prover activation on the same bytes.
 fn stylus_activation() {
-    let wasm = wat::parse_str(ACTIVATE_FIXTURE_WAT).expect("compile activation fixture");
-    let codehash = [0x41u8; 32];
-    let mut gas = 1_000_000u64;
+    let p = arb_replay::ACTIVATION_PARAMS;
+    let wasm =
+        wat::parse_str(arb_replay::ACTIVATE_FIXTURE_WAT).expect("compile activation fixture");
+    let mut gas = p.gas;
 
-    let result = arb_stylus::activate_program(&wasm, &codehash, 2, 60, 128, false, &mut gas)
-        .expect("activation failed");
+    let result = arb_stylus::activate_program(
+        &wasm,
+        &p.codehash,
+        p.stylus_version,
+        p.arbos_version,
+        p.page_limit,
+        p.debug,
+        &mut gas,
+    )
+    .expect("activation failed");
 
     println!(
         "arb-replay stylus activation: ok (module {}, footprint {}, init {}, cached {}, asm {}, gas left {})",
