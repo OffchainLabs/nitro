@@ -324,7 +324,12 @@ func respondWith(t *testing.T, status int, body string) http.HandlerFunc {
 // closeConnection drops the connection the way an upstream dying mid-request does.
 func closeConnection(t *testing.T) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		conn, _, err := w.(http.Hijacker).Hijack()
+		hijacker, ok := w.(http.Hijacker)
+		if !ok {
+			t.Error("response writer does not support hijacking")
+			return
+		}
+		conn, _, err := hijacker.Hijack()
 		if err != nil {
 			t.Errorf("failed to hijack connection: %v", err)
 			return
