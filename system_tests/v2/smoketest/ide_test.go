@@ -1,7 +1,7 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
-// IDE entry points: one Test wrapper per scenario set.
+// IDE entry points: one Test wrapper per scenario group.
 package smoketest
 
 import (
@@ -20,8 +20,4 @@ func TestDeployment(t *testing.T) { systest.RunScenarios(t, deploymentTests) }
 
 func TestP256Verify(t *testing.T) { systest.RunScenarios(t, p256VerifyTests) }
 
-func TestL1(t *testing.T) { systest.RunScenarios(t, l1Tests) }
-
 func TestMultiNode(t *testing.T) { systest.RunScenarios(t, multiNodeTests) }
-
-func TestBlockValidator(t *testing.T) { systest.RunScenarios(t, blockValidatorTests) }
