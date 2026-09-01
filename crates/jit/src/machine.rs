@@ -240,7 +240,7 @@ pub struct WasmEnv {
     /// every child through copy-on-write.
     pub libraries: Option<Arc<crate::link::CompiledLibraries>>,
     /// The second stack the library modules park on, started on first use.
-    pub cothread: Option<Arc<crate::cothread::Cothread>>,
+    pub cothread: Option<Arc<crate::cothread::StylusHostCothread>>,
 }
 
 impl WasmEnv {

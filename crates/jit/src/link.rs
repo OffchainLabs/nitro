@@ -162,7 +162,7 @@ impl CompiledLibraries {
 /// replay sees.
 ///
 /// The returned store is not yet on a cothread. Handing it over is
-/// [`crate::cothread::Cothread::spawn`]'s job.
+/// [`crate::cothread::StylusHostCothread::spawn`]'s job.
 pub fn instantiate_libraries(
     libraries: &CompiledLibraries,
     stylus_engine: Engine,

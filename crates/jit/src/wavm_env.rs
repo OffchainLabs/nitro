@@ -32,7 +32,7 @@ use wasmer::{
     Module, RuntimeError, StoreMut, Value,
 };
 
-use crate::cothread::Channels;
+use crate::cothread::WorkerChannel;
 
 /// A Stylus program linked into this store by `wavm_link_module`.
 ///
@@ -150,9 +150,10 @@ pub struct WavmEnv {
     /// `user_host.wasm`'s exported functions, so the dispatcher can run one by
     /// name on behalf of the other thread.
     user_host_exports: HashMap<String, Function>,
-    /// Rendezvous with the main thread. Absent until the cothread is spawned,
-    /// which is what makes a program that tries to park say so plainly.
-    channels: Option<Arc<Channels>>,
+    /// The cothread's end of the rendezvous with the main thread. Absent until
+    /// the cothread is spawned, which is what makes a program that tries to
+    /// park say so plainly.
+    channel: Option<Arc<WorkerChannel>>,
     /// The clock and PRNG, shared with `replay.wasm`'s store.
     go_state: Arc<Mutex<GoRuntimeState>>,
 }
@@ -209,13 +210,13 @@ impl WavmEnv {
         self.go_state.lock().expect("go runtime state poisoned")
     }
 
-    pub fn set_channels(&mut self, channels: Arc<Channels>) {
-        self.channels = Some(channels);
+    pub fn set_channel(&mut self, channel: Arc<WorkerChannel>) {
+        self.channel = Some(channel);
     }
 
-    pub fn channels(&self) -> Result<Arc<Channels>> {
-        match &self.channels {
-            Some(channels) => Ok(channels.clone()),
+    pub fn channel(&self) -> Result<Arc<WorkerChannel>> {
+        match &self.channel {
+            Some(channel) => Ok(channel.clone()),
             // Reached when a program calls back into the host but jit was not
             // set up with a second stack to park it on.
             None => bail!(
@@ -463,7 +464,7 @@ pub fn user_host_hostios(store: &mut StoreMut, env: &FunctionEnv<WavmEnv>) -> Ex
     func!("program_request", |mut env: FunctionEnvMut<WavmEnv>,
                               id: u32|
      -> Result<u32, RuntimeError> {
-        crate::cothread::park(&mut env, id).map_err(err)
+        crate::cothread::worker::park(&mut env, id).map_err(err)
     });
 
     // Explicit-index forms, used from the `programs__*` direction.

@@ -24,7 +24,7 @@ use wasmer::{
 };
 
 use crate::{
-    cothread::{Cothread, Outcome},
+    cothread::{Outcome, StylusHostCothread},
     link::{CompiledLibraries, Linker, instantiate_libraries},
     machine::WasmEnv,
     wavm_env::RawWindow,
@@ -129,7 +129,9 @@ pub fn program_exec_hostios(store: &mut Store, env: &FunctionEnv<WasmEnv>) -> Ex
             store,
             env,
             |mut env: FunctionEnvMut<WasmEnv>, module: u32, args_len: u32| {
-                switch(&mut env, |cothread| cothread.call_main(module, args_len))
+                switch(&mut env, |cothread| {
+                    cothread.enter_program(module, args_len)
+                })
             },
         ),
     );
@@ -144,12 +146,12 @@ pub fn program_exec_hostios(store: &mut Store, env: &FunctionEnv<WasmEnv>) -> Ex
 
 fn switch(
     env: &mut FunctionEnvMut<WasmEnv>,
-    act: impl FnOnce(&Cothread) -> Result<Outcome>,
+    act: impl FnOnce(&StylusHostCothread) -> Result<Outcome>,
 ) -> Result<u32, RuntimeError> {
     let cothread = cothread(env).map_err(runtime_error)?;
     match act(&cothread).map_err(runtime_error)? {
-        Outcome::Req(id) => Ok(id),
-        Outcome::Done(status) => Ok(status),
+        Outcome::Parked(id) => Ok(id),
+        Outcome::Finished(status) => Ok(status),
     }
 }
 
@@ -174,7 +176,7 @@ fn rpc(
 
     // SAFETY: as above. The borrows are released before the call so nothing
     // aliases the memory the cothread is about to touch.
-    unsafe { cothread.call(export, args, window) }.map_err(runtime_error)
+    unsafe { cothread.call_user_host(export, args, window) }.map_err(runtime_error)
 }
 
 /// The cothread, started on first use.
@@ -186,7 +188,7 @@ fn rpc(
 /// because wasmer compiles through rayon and the child inherits none of its
 /// worker threads — see [`CompiledLibraries`]. Compile early, instantiate
 /// late.
-fn cothread(env: &mut FunctionEnvMut<WasmEnv>) -> Result<Arc<Cothread>> {
+fn cothread(env: &mut FunctionEnvMut<WasmEnv>) -> Result<Arc<StylusHostCothread>> {
     if let Some(cothread) = &env.data().cothread {
         return Ok(cothread.clone());
     }
@@ -210,7 +212,7 @@ fn cothread(env: &mut FunctionEnvMut<WasmEnv>) -> Result<Arc<Cothread>> {
     };
 
     let (store, wavm_env, _) = instantiate_libraries(&libraries, engine, asms, go_state)?;
-    let cothread = Arc::new(Cothread::spawn(store, wavm_env)?);
+    let cothread = Arc::new(StylusHostCothread::spawn(store, wavm_env)?);
     env.data_mut().cothread = Some(cothread.clone());
     Ok(cothread)
 }

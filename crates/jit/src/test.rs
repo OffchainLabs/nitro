@@ -1073,7 +1073,7 @@ struct CothreadHarness {
     store: Store,
     memory: wasmer::Memory,
     program_exec: Instance,
-    cothread: std::sync::Arc<crate::cothread::Cothread>,
+    cothread: std::sync::Arc<crate::cothread::StylusHostCothread>,
 }
 
 impl CothreadHarness {
@@ -1085,13 +1085,13 @@ impl CothreadHarness {
 
         use wasmer::{FunctionEnv, Memory, MemoryType};
 
-        use crate::{cothread::Cothread, machine::WasmEnv};
+        use crate::{cothread::StylusHostCothread, machine::WasmEnv};
 
         let Some(loaded) = load_machine(asms, stylus_version)? else {
             return Ok(None);
         };
         let libraries = loaded.libraries;
-        let cothread = Arc::new(Cothread::spawn(loaded.store, loaded.env)?);
+        let cothread = Arc::new(StylusHostCothread::spawn(loaded.store, loaded.env)?);
 
         // Store M holds the same `WasmEnv` the binary uses, with the two fields
         // `loaded_host` reads pre-set: the memory to lend the cothread, and the
@@ -1122,7 +1122,7 @@ impl CothreadHarness {
         // SAFETY: `call` blocks this thread until the cothread is done with the
         // window, and nothing here holds a borrow of the memory across it.
         let window = unsafe { crate::wavm_env::RawWindow::capture(&self.memory, &self.store) };
-        unsafe { self.cothread.call(name, args, window) }
+        unsafe { self.cothread.call_user_host(name, args, window) }
     }
 
     /// Calls a `program_exec` export, which runs on this thread.
