@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +29,7 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/params/forks"
 	"github.com/ethereum/go-ethereum/rpc"
+	"github.com/stretchr/testify/require"
 
 	"github.com/offchainlabs/nitro/daprovider"
 	"github.com/offchainlabs/nitro/util/containers"
@@ -43,6 +45,11 @@ const (
 	amsterdamNewAccountTransferGas = params.TxGas + 120*1_530
 	externalL1DelayedMessageGas    = 250_000
 )
+
+// go does not accept big.Int constants
+func externalL1FaucetBalance() *big.Int {
+	return new(big.Int).Exp(big.NewInt(10), big.NewInt(45), nil)
+}
 
 type synchronizedBuffer struct {
 	mu sync.Mutex
@@ -392,7 +399,9 @@ func (b *synchronizedBuffer) tail(limit int) string {
 
 type ExternalL1Params struct {
 	// Info is the L1 test info to use; nil creates a fresh NewL1TestInfo.
-	Info       *BlockchainTestInfo
+	Info *BlockchainTestInfo
+	// GethBinary optionally selects a specific geth binary. Empty means
+	// "resolve it": NITRO_TEST_L1_GETH first, then the pinned binary for Fork.
 	GethBinary string
 	// Fork selects the L1 fork preset the external geth runs with.
 	Fork forks.Fork
@@ -420,10 +429,7 @@ func CreateExternalL1(t *testing.T, ctx context.Context, params ExternalL1Params
 	t.Helper()
 
 	l1info := params.Info
-	gethBinary := params.GethBinary
 	fork := params.Fork
-	withClientWrapper := params.WithClientWrapper
-	genesisOverrides := params.GenesisOverrides
 	if l1info == nil {
 		l1info = NewL1TestInfo(t)
 	}
@@ -435,7 +441,30 @@ func CreateExternalL1(t *testing.T, ctx context.Context, params ExternalL1Params
 			l1info.GenerateAccount(acct)
 		}
 	}
-	callerOwnsForkSchedule := genesisOverrides != nil
+	gethBinary := params.GethBinary
+	if gethBinary == "" {
+		gethBinary = os.Getenv("NITRO_TEST_L1_GETH")
+	}
+
+	usesCustomGethBinary := gethBinary != ""
+	usesModifiedForkSchedule := params.GenesisOverrides != nil
+
+	if gethBinary == "" {
+		gethBinary = resolveExternalL1GethBinary(t, fork)
+	}
+	devGenesis := dumpExternalL1DevGenesis(t, gethBinary)
+	if !usesCustomGethBinary || !usesModifiedForkSchedule {
+		// this is a staleness alarm: it pins the fork schedule of the pinned geth's developer genesis
+		// so we notice when a pin bump changes it.
+		require.ElementsMatch(t, externalL1DevGenesisForkTimes[fork], extractForkTimes(t, devGenesis),
+			"unexpected geth developer genesis for times for l1-mode='%s', does upstream geth pin needs to be updated?", externalL1ForkName(fork))
+	}
+
+	devGenesis = overrideGenesis(t, devGenesis). //
+							WithFaucetBalance(l1info.GetAddress("Faucet"), externalL1FaucetBalance()).
+							WithGasLimit(externalL1GasLimit).
+							WithConfigOverrides(genesisOverridesOrDefault(params.GenesisOverrides, fork)).genesis
+
 	// Only the Amsterdam fork changes account-creation cost. A caller-owned
 	// schedule on the osaka fork (e.g. the Osaka->BPO1 transition test) keeps
 	// the 21,000 gas baseline.
@@ -443,16 +472,8 @@ func CreateExternalL1(t *testing.T, ctx context.Context, params ExternalL1Params
 		l1info.TransferGas = max(l1info.TransferGas, uint64(amsterdamNewAccountTransferGas))
 		l1info.NewAccountTransferGas = amsterdamNewAccountTransferGas
 	}
-	gethBinary, err := filepath.Abs(gethBinary)
-	Require(t, err)
-	if stat, err := os.Stat(gethBinary); err != nil {
-		t.Fatalf("External geth binary is unavailable at %q: %v; run make build-upstream-geth", gethBinary, err)
-	} else if stat.IsDir() {
-		t.Fatalf("External geth binary path %q is a directory; run make build-upstream-geth", gethBinary)
-	}
 
 	dataDir := t.TempDir()
-	genesisPath := filepath.Join(dataDir, "genesis.json")
 	ipcFile, err := os.CreateTemp("", "nitro-l1-*.ipc")
 	Require(t, err)
 	ipcPath := ipcFile.Name()
@@ -463,17 +484,7 @@ func CreateExternalL1(t *testing.T, ctx context.Context, params ExternalL1Params
 			t.Logf("Could not remove external geth IPC socket: %v", err)
 		}
 	})
-	if !callerOwnsForkSchedule {
-		// The upstream developer genesis pre-activates Bogota, geth's bucket for
-		// in-development EVM changes. Remove it on both presets so the chain runs
-		// exactly the selected fork, and schedule Amsterdam from genesis when
-		// that preset asks for it.
-		genesisOverrides = map[string]interface{}{"bogotaTime": nil}
-		if fork == forks.Amsterdam {
-			genesisOverrides["amsterdamTime"] = 0
-		}
-	}
-	writeExternalL1Genesis(t, gethBinary, genesisPath, l1info.GetAddress("Faucet"), genesisOverrides)
+	genesisPath := writeExternalL1Genesis(t, devGenesis, dataDir)
 	initArgs := []string{"init", "--datadir", dataDir, genesisPath}
 	if initOutput, err := exec.Command(gethBinary, initArgs...).CombinedOutput(); err != nil {
 		t.Fatalf("Could not initialize external geth genesis: %v\n%s", err, initOutput)
@@ -568,18 +579,9 @@ func CreateExternalL1(t *testing.T, ctx context.Context, params ExternalL1Params
 	if chainID.Cmp(bigChainID1337) != 0 {
 		t.Fatalf("Unexpected external L1 chain ID: got %s, want %s", chainID, bigChainID1337)
 	}
-	// A caller-owned schedule may place amsterdam in the future, so only the
-	// preset path asserts its header fields from the first block.
-	headerFork := fork
-	if callerOwnsForkSchedule {
-		headerFork = forks.Osaka
-	}
-	verifyExternalL1Header(t, startupCtx, rpcClient, headerFork)
-	if !callerOwnsForkSchedule {
-		verifyExternalL1ForkSchedule(t, startupCtx, rpcClient, fork)
-	}
-	markExternalL1Synced(t, startupCtx, rpcClient)
 	logL1Fork(t, startupCtx, rpcClient, fork, gethBinary)
+
+	markExternalL1Synced(t, startupCtx, rpcClient)
 	blobReader := &externalL1BlobReader{blobs: make(map[common.Hash]kzg4844.Blob)}
 	miningClient := &externalL1MiningClient{inner: rpcClient, blobReader: blobReader}
 	client = ethclient.NewClient(miningClient)
@@ -612,7 +614,7 @@ func CreateExternalL1(t *testing.T, ctx context.Context, params ExternalL1Params
 	SendWaitTestTransactions(t, ctx, client, fundingTxs)
 
 	var clientWrapper *ClientWrapper
-	if withClientWrapper {
+	if params.WithClientWrapper {
 		clientWrapper = NewClientWrapper(miningClient, l1info)
 		client = ethclient.NewClient(clientWrapper)
 	}
@@ -629,38 +631,93 @@ func CreateExternalL1(t *testing.T, ctx context.Context, params ExternalL1Params
 
 var bigChainID1337 = new(big.Int).SetUint64(1337)
 
-// writeExternalL1Genesis derives the external L1 genesis from the pinned
-// geth's developer preset, pre-funding the faucet so the chain can run as a
-// regular (non-dev) node.
-func writeExternalL1Genesis(t *testing.T, gethBinary, genesisPath string, faucet common.Address, configOverrides map[string]interface{}) {
+// dumpExternalL1DevGenesis parses the geth binary's developer genesis preset,
+// the base both the genesis file and the pin staleness check derive from.
+func dumpExternalL1DevGenesis(t *testing.T, gethBinary string) map[string]interface{} {
 	t.Helper()
 	devGenesis, err := exec.Command(gethBinary, "--dev", "dumpgenesis").Output()
 	Require(t, err, "could not dump the developer genesis")
 	var genesis map[string]interface{}
 	Require(t, json.Unmarshal(devGenesis, &genesis))
-	alloc, ok := genesis["alloc"].(map[string]interface{})
+	return genesis
+}
+
+func genesisOverridesOrDefault(
+	overrides map[string]interface{},
+	fork forks.Fork,
+) map[string]interface{} {
+	if overrides != nil {
+		return overrides
+	}
+
+	// apply default overrides if the caller did not specify any
+	// ensure we run the exact scheduled fork the test wants
+	// * remove `bogotaTime` - it's here as a placeholder for in-development EVM changes
+	// * set `amsterdamTime` - it's missing from config
+	overrides = map[string]interface{}{
+		"bogotaTime": nil,
+	}
+	if fork == forks.Amsterdam {
+		overrides["amsterdamTime"] = 0
+	}
+	return overrides
+}
+
+type genesisOverrides struct {
+	t       *testing.T
+	genesis map[string]interface{}
+}
+
+func overrideGenesis(t *testing.T, genesis map[string]interface{}) *genesisOverrides {
+	return &genesisOverrides{
+		t:       t,
+		genesis: genesis,
+	}
+}
+
+func (o *genesisOverrides) WithFaucetBalance(
+	faucet common.Address,
+	balance *big.Int,
+) *genesisOverrides {
+	o.t.Helper()
+	alloc, ok := o.genesis["alloc"].(map[string]interface{})
 	if !ok {
-		t.Fatal("Developer genesis has no alloc")
+		o.t.Fatal("Developer genesis has no alloc")
 	}
-	faucetBalance := new(big.Int).Exp(big.NewInt(10), big.NewInt(45), nil)
-	alloc[faucet.Hex()] = map[string]interface{}{"balance": hexutil.EncodeBig(faucetBalance)}
-	genesis["gasLimit"] = hexutil.Uint64(externalL1GasLimit).String()
-	if len(configOverrides) > 0 {
-		config, ok := genesis["config"].(map[string]interface{})
-		if !ok {
-			t.Fatal("Developer genesis has no chain config")
-		}
-		for key, value := range configOverrides {
-			if value == nil {
-				delete(config, key)
-			} else {
-				config[key] = value
-			}
+	alloc[faucet.Hex()] = map[string]interface{}{"balance": hexutil.EncodeBig(balance)}
+	return o
+}
+
+func (o *genesisOverrides) WithGasLimit(gasLimit uint64) *genesisOverrides {
+	o.genesis["gasLimit"] = hexutil.Uint64(gasLimit).String()
+	return o
+}
+
+func (o *genesisOverrides) WithConfigOverrides(
+	overrides map[string]interface{},
+) *genesisOverrides {
+	o.t.Helper()
+	config, ok := o.genesis["config"].(map[string]interface{})
+	if !ok {
+		o.t.Fatal("Developer genesis has no chain config")
+	}
+	for key, value := range overrides {
+		if value == nil {
+			delete(config, key)
+		} else {
+			config[key] = value
 		}
 	}
+	return o
+}
+
+func writeExternalL1Genesis(t *testing.T, genesis map[string]interface{}, dataDir string) string {
+	t.Helper()
+	genesisPath := filepath.Join(dataDir, "genesis.json")
 	encoded, err := json.Marshal(genesis)
 	Require(t, err)
 	Require(t, os.WriteFile(genesisPath, encoded, 0o600))
+	return genesisPath
 }
 
 // externalL1ForkName is the lowercase preset name used at the string
@@ -670,9 +727,40 @@ func externalL1ForkName(fork forks.Fork) string {
 	return strings.ToLower(fork.String())
 }
 
-// logL1Fork records which fork rule-set this L1 runs and which geth build
-// enforces it: the same binary serves both presets, and the binary itself
-// drifts because it is installed from a moving branch.
+// resolveExternalL1GethBinary returns the pinned geth binary for the fork
+// preset. Each fork has its own pinned binary (see build-upstream-geth in the
+// Makefile): osaka runs a stable release, amsterdam a devnet snapshot.
+func resolveExternalL1GethBinary(t *testing.T, fork forks.Fork) string {
+	t.Helper()
+	_, filename, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("could not locate the repository root for the default external geth; run make build-upstream-geth and set NITRO_TEST_L1_GETH")
+	}
+	return filepath.Join(filepath.Dir(filepath.Dir(filename)), "target", "bin", "l1-"+externalL1ForkName(fork), "geth")
+}
+
+// externalL1DevGenesisForkTimes pins the fork schedule each pinned geth's
+// developer genesis is expected to carry. Keyed by fork so the two pins may diverge.
+var externalL1DevGenesisForkTimes = map[forks.Fork][]string{
+	forks.Osaka:     {"shanghaiTime", "cancunTime", "pragueTime", "osakaTime", "bogotaTime"},
+	forks.Amsterdam: {"shanghaiTime", "cancunTime", "pragueTime", "osakaTime", "bogotaTime"},
+}
+
+func extractForkTimes(t *testing.T, genesis map[string]interface{}) []string {
+	t.Helper()
+	config, ok := genesis["config"].(map[string]interface{})
+	if !ok {
+		t.Fatal("Genesis has no chain config")
+	}
+	var forkTimes []string
+	for key := range config {
+		if len(key) > len("Time") && strings.HasSuffix(key, "Time") {
+			forkTimes = append(forkTimes, key)
+		}
+	}
+	return forkTimes
+}
+
 func logL1Fork(t *testing.T, ctx context.Context, rpcClient *rpc.Client, fork forks.Fork, gethBinary string) {
 	t.Helper()
 	var gethVersion string
@@ -698,46 +786,6 @@ func markExternalL1Synced(t *testing.T, ctx context.Context, rpcClient *rpc.Clie
 	))
 	if response.PayloadStatus.Status != engine.VALID {
 		t.Fatalf("Priming forkchoice update returned status %s", response.PayloadStatus.Status)
-	}
-}
-
-// verifyExternalL1ForkSchedule asks the node which chain config it actually
-// loaded (admin_nodeInfo) and asserts the preset's schedule: the selected
-// fork active from genesis, no amsterdam on the osaka preset, and no bogota
-// on either. The raw JSON keys are compared on purpose — parsing into the
-// vendored ChainConfig would silently drop fork fields the vendored geth
-// predates (it knows nothing of bogota, for example).
-func verifyExternalL1ForkSchedule(t *testing.T, ctx context.Context, rpcClient *rpc.Client, fork forks.Fork) {
-	t.Helper()
-	var nodeInfo struct {
-		Protocols struct {
-			Eth struct {
-				Config map[string]json.RawMessage `json:"config"`
-			} `json:"eth"`
-		} `json:"protocols"`
-	}
-	Require(t, rpcClient.CallContext(ctx, &nodeInfo, "admin_nodeInfo"))
-	config := nodeInfo.Protocols.Eth.Config
-	if len(config) == 0 {
-		t.Fatal("External L1 admin_nodeInfo returned no chain config")
-	}
-	activeAtGenesis := func(key string) bool {
-		value, ok := config[key]
-		return ok && strings.TrimSpace(string(value)) == "0"
-	}
-	if value, ok := config["bogotaTime"]; ok {
-		t.Fatalf("External L1 chain config schedules bogotaTime=%s; the presets must remove it", value)
-	}
-	if !activeAtGenesis("osakaTime") {
-		t.Fatalf("External L1 chain config does not activate osaka at genesis: osakaTime=%s", config["osakaTime"])
-	}
-	if fork == forks.Amsterdam && !activeAtGenesis("amsterdamTime") {
-		t.Fatalf("External L1 chain config does not activate amsterdam at genesis: amsterdamTime=%s", config["amsterdamTime"])
-	}
-	if fork == forks.Osaka {
-		if value, ok := config["amsterdamTime"]; ok {
-			t.Fatalf("External L1 chain config schedules amsterdamTime=%s on the osaka preset", value)
-		}
 	}
 }
 

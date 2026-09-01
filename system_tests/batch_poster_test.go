@@ -655,8 +655,7 @@ func TestBatchPosterDelayBufferDontForceNonDelayedMessages(t *testing.T) {
 }
 
 func TestParentChainNonEIP7623(t *testing.T) {
-	_, fork := resolveExternalL1Fork(t)
-	if fork >= forks.Amsterdam {
+	if resolveExternalL1Fork(t) >= forks.Amsterdam {
 		t.Skip("the EIP-7623 auto-detection probe is not maintained for Amsterdam parent chains")
 	}
 	ctx, cancel := context.WithCancel(context.Background())

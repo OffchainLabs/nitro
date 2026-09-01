@@ -205,8 +205,8 @@ func setupL1WithRollupAddresses(
 	}
 	nodeConfig.BatchPoster.DataPoster.MaxMempoolTransactions = 18
 	// The external harness registers its process cleanup directly on the test.
-	gethBinary, fork := resolveExternalL1Fork(t)
-	extL1 := CreateExternalL1(t, ctx, ExternalL1Params{GethBinary: gethBinary, Fork: fork})
+	fork := resolveExternalL1Fork(t)
+	extL1 := CreateExternalL1(t, ctx, ExternalL1Params{Fork: fork})
 	l1info, l1client = extL1.Info, extL1.Client
 
 	var err error

@@ -24,8 +24,7 @@ import (
 // must simply continue. External-only: the in-process L1 runs the fork geth,
 // which has no Amsterdam rules.
 func TestExternalL1AmsterdamTransition(t *testing.T) {
-	_, fork := resolveExternalL1Fork(t)
-	if fork != forks.Amsterdam {
+	if resolveExternalL1Fork(t) != forks.Amsterdam {
 		t.Skip("requires NITRO_TEST_L1_FORK=amsterdam")
 	}
 	ctx, cancel := context.WithCancel(context.Background())

@@ -18,9 +18,7 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"reflect"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -918,7 +916,7 @@ func (b *NodeBuilder) CheckConfig(t *testing.T) {
 }
 
 func (b *NodeBuilder) BuildL1(t *testing.T) {
-	gethBinary, fork := resolveExternalL1Fork(t)
+	fork := resolveExternalL1Fork(t)
 	if fork >= forks.Amsterdam && b.nodeConfig.BatchPoster.ParentChainEip7623 == "auto" {
 		// The gas-delta probe is unreliable on Amsterdam. Test configuration
 		// declares the active rule without changing the selected preset.
@@ -935,7 +933,6 @@ func (b *NodeBuilder) BuildL1(t *testing.T) {
 	b.L1 = NewTestClient(b.ctx)
 	extL1 := CreateExternalL1(t, b.ctx, ExternalL1Params{
 		Info:              b.L1Info,
-		GethBinary:        gethBinary,
 		Fork:              fork,
 		WithClientWrapper: b.withL1ClientWrapper,
 		GenesisOverrides:  b.externalL1GenesisOverrides,
@@ -969,31 +966,20 @@ func (b *NodeBuilder) BuildL1(t *testing.T) {
 	)
 }
 
-// resolveExternalL1Fork returns the external geth binary and the fork preset
-// it should run. This is the only place the NITRO_TEST_L1_FORK string becomes
-// a typed forks.Fork; everything downstream compares the typed constants.
-// Each fork has its own pinned binary (see build-upstream-geth in the
-// Makefile): osaka runs a stable release, amsterdam a devnet snapshot.
-// NITRO_TEST_L1_GETH is an optional override for either.
-func resolveExternalL1Fork(t *testing.T) (gethBinary string, fork forks.Fork) {
+// resolveExternalL1Fork returns the fork preset the external L1 should run.
+// This is the only place the NITRO_TEST_L1_FORK string becomes a typed
+// forks.Fork; everything downstream compares the typed constants.
+func resolveExternalL1Fork(t *testing.T) forks.Fork {
 	t.Helper()
 	switch v := os.Getenv("NITRO_TEST_L1_FORK"); v {
 	case "", "osaka":
-		fork = forks.Osaka
+		return forks.Osaka
 	case "amsterdam":
-		fork = forks.Amsterdam
+		return forks.Amsterdam
 	default:
 		t.Fatalf("unknown NITRO_TEST_L1_FORK value %q: expected osaka or amsterdam", v)
+		panic("unreachable")
 	}
-	gethBinary = os.Getenv("NITRO_TEST_L1_GETH")
-	if gethBinary == "" {
-		_, filename, _, ok := runtime.Caller(0)
-		if !ok {
-			t.Fatal("could not locate the repository root for the default external geth; run make build-upstream-geth and set NITRO_TEST_L1_GETH")
-		}
-		gethBinary = filepath.Join(filepath.Dir(filepath.Dir(filename)), "target", "bin", "l1-"+externalL1ForkName(fork), "geth")
-	}
-	return gethBinary, fork
 }
 
 func clientForStackUseHTTP(stackConfig *node.Config) bool {
