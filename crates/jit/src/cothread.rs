@@ -53,8 +53,6 @@ pub enum Request {
     EnterProgram { module: u32, args_len: u32 },
     /// Resume the parked `program_request`, which returns this id.
     Resume(u32),
-    /// Stop the cothread.
-    Shutdown,
 }
 
 /// What the cothread reports back.
@@ -118,10 +116,15 @@ impl WorkerChannel {
 /// The response receiver sits behind a mutex so the handle is `Sync` and can
 /// live in a wasmer `FunctionEnv`, which is how `program_exec.wasm`'s imports
 /// reach it. Only one thread ever receives, so the lock is never contended.
+///
+/// Dropping the handle stops the cothread. This is the only sender, so the
+/// worker's next `recv` fails and its loop ends; a parked worker unwinds out
+/// of the wasm it is suspended in and reaches the same place. No shutdown
+/// message and no join: the thread cannot outlive its own store, and nothing
+/// here waits on it.
 pub struct StylusHostCothread {
     request_tx: SyncSender<Request>,
     response_rx: Mutex<Receiver<Response>>,
-    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl StylusHostCothread {
@@ -143,7 +146,7 @@ impl StylusHostCothread {
         });
         env.as_mut(&mut store).set_channel(channel.clone());
 
-        let thread = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name("jit-stylus-host".into())
             // A parked program_request nests another dispatcher on this stack,
             // and a Stylus program may recurse to its configured depth, so the
@@ -154,7 +157,6 @@ impl StylusHostCothread {
         Ok(Self {
             request_tx,
             response_rx: Mutex::new(response_rx),
-            thread: Some(thread),
         })
     }
 
@@ -213,29 +215,13 @@ impl StylusHostCothread {
     }
 }
 
-impl Drop for StylusHostCothread {
-    fn drop(&mut self) {
-        // Non-blocking on purpose. If a program is parked — which is where an
-        // error mid-execution leaves things — the cothread is not waiting at
-        // its top-level loop and will never take a Shutdown, so a blocking
-        // send followed by a join would hang the process instead of reporting
-        // the error that got us here. Detaching is safe: the thread owns its
-        // store, and dropping the request sender wakes it with a disconnect.
-        if self.request_tx.try_send(Request::Shutdown).is_ok()
-            && let Some(thread) = self.thread.take()
-        {
-            let _ = thread.join();
-        }
-    }
-}
-
 /// Everything that runs **on** the cothread.
 ///
 /// This module is the only code that touches the cothread's store. Its
 /// counterpart above only sends and receives, so if something here is ever
 /// reachable from the main thread, the boundary has been broken.
 pub(crate) mod worker {
-    use eyre::{Result, bail};
+    use eyre::Result;
     use wasmer::{AsStoreMut, FunctionEnv, Store, Value};
 
     use super::{Request, Response, WorkerChannel};
@@ -247,10 +233,9 @@ pub(crate) mod worker {
         env: &FunctionEnv<WavmEnv>,
         channel: &WorkerChannel,
     ) {
+        // Ends when the handle drops: it holds the only sender, so `recv`
+        // then fails.
         while let Ok(request) = channel.recv_request() {
-            if matches!(request, Request::Shutdown) {
-                break;
-            }
             let response = match dispatch(store, env, request) {
                 // Nothing is parked, so there is nothing to resume: the two
                 // sides disagree about the state of the machine.
@@ -327,7 +312,6 @@ pub(crate) mod worker {
                 store, env, module, args_len,
             )?)),
             Request::Resume(id) => Ok(Dispatched::Resume(id)),
-            Request::Shutdown => bail!("shutdown is handled by the caller"),
         }
     }
 
