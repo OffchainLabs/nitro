@@ -580,7 +580,7 @@ pub fn user_host_hostios(store: &mut StoreMut, env: &FunctionEnv<WavmEnv>) -> Ex
                                   module: u32|
      -> Result<u32, RuntimeError> {
         let (data, store) = env.data_and_store_mut();
-        let memory = data.program(module as usize).map_err(err)?.memory.clone();
+        let memory = &data.program(module as usize).map_err(err)?.memory;
         Ok(memory.view(&store).size().0)
     });
 
