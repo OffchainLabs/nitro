@@ -288,31 +288,28 @@ func (m *ArbitratorMachine) StepUntilHostIo(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (m *ArbitratorMachine) Hash() (hash common.Hash) {
-	defer runtime.KeepAlive(m)
-	m.mutex.Lock()
-	defer m.mutex.Unlock()
-	var bytes C.Bytes32
-	if m.preBold {
-		bytes = C.arbitrator_hash_pre_bold(m.ptr)
-	} else {
-		bytes = C.arbitrator_hash(m.ptr)
-	}
-	for i, b := range bytes.bytes {
+func CBytes32ToHash(cHash C.Bytes32) (hash common.Hash) {
+	for i, b := range cHash.bytes {
 		hash[i] = byte(b)
 	}
 	return
 }
 
-func (m *ArbitratorMachine) GetModuleRoot() (hash common.Hash) {
+func (m *ArbitratorMachine) Hash() common.Hash {
 	defer runtime.KeepAlive(m)
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
-	bytes := C.arbitrator_module_root(m.ptr)
-	for i, b := range bytes.bytes {
-		hash[i] = byte(b)
+	if m.preBold {
+		return CBytes32ToHash(C.arbitrator_hash_pre_bold(m.ptr))
 	}
-	return
+	return CBytes32ToHash(C.arbitrator_hash(m.ptr))
+}
+
+func (m *ArbitratorMachine) GetModuleRoot() common.Hash {
+	defer runtime.KeepAlive(m)
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	return CBytes32ToHash(C.arbitrator_module_root(m.ptr))
 }
 
 func (m *ArbitratorMachine) ProveNextStep() []byte {
