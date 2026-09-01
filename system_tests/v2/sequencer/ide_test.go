@@ -13,6 +13,6 @@ func TestMain(m *testing.M) {
 	systest.RunTestMain(m)
 }
 
-func TestNonces(t *testing.T) { systest.RunGroup(t, nonceTests) }
+func TestNonces(t *testing.T) { systest.RunScenarios(t, nonceTests) }
 
-func TestPGAOrdering(t *testing.T) { systest.RunGroup(t, pgaOrderingTests) }
+func TestPGAOrdering(t *testing.T) { systest.RunScenarios(t, pgaOrderingTests) }
