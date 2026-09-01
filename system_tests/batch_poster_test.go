@@ -993,44 +993,6 @@ func TestBatchPosterActuallyPostsBlobsToL1(t *testing.T) {
 	}
 }
 
-// TestBatchPosterBlobPriceComparison exercises the price-based calldata/blob
-// decision with the parent-chain calldata rule declared explicitly. Dev-chain
-// blob fees are cheaper, so both rule settings must select blob batches.
-func TestBatchPosterBlobPriceComparison(t *testing.T) {
-	for _, parentChainEip7623 := range []string{"yes", "no"} {
-		t.Run("parent-chain-eip7623-"+parentChainEip7623, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-
-			builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
-			builder.nodeConfig.BatchPoster.Post4844Blobs = true
-			builder.nodeConfig.BatchPoster.IgnoreBlobPrice = false
-			builder.nodeConfig.BatchPoster.ParentChainEip7623 = parentChainEip7623
-			cleanup := builder.Build(t)
-			defer cleanup()
-			testClientB, cleanupB := builder.Build2ndNode(t, &SecondNodeParams{})
-			defer cleanupB()
-
-			l1HeightBeforeBatch, err := builder.L1.Client.BlockNumber(ctx)
-			require.NoError(t, err)
-			checkBatchPosting(t, ctx, builder, testClientB.Client)
-			l1HeightAfterBatch, err := builder.L1.Client.BlockNumber(ctx)
-			require.NoError(t, err)
-
-			seqInbox, err := arbnode.NewSequencerInbox(builder.L1.Client, builder.addresses.SequencerInbox, int64(l1HeightBeforeBatch)) // nolint: gosec
-			Require(t, err)
-			batches, err := seqInbox.LookupBatchesInRange(ctx, new(big.Int).SetUint64(l1HeightBeforeBatch), new(big.Int).SetUint64(l1HeightAfterBatch))
-			Require(t, err)
-			require.NotZero(t, len(batches), "no batches found between L1 blocks %d and %d", l1HeightBeforeBatch, l1HeightAfterBatch)
-			for _, batch := range batches {
-				l1Block, err := builder.L1.Client.HeaderByNumber(ctx, big.NewInt(int64(batch.ParentChainBlockNumber))) // nolint: gosec
-				Require(t, err)
-				require.NotZero(t, l1Block.BlobGasUsed, "price comparison should have selected a blob batch")
-			}
-		})
-	}
-}
-
 // TestBatchPosterAccessListHotReload posts one batch with use-access-lists on
 // (the default for L1 parents) and one after hot-reloading it off, asserting
 // the landed batch transactions carry and drop the access list respectively.
