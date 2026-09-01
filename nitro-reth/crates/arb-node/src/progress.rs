@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Periodic block production progress logging.
 //!
 //! Producers update shared per window counters and carry over gauges. The reporter atomically

@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Single-node tests for the Stylus consensus `PageLimit` gate and the
 //! `pay_for_memory_grow` operand width, asserted against the runtime primitives
 //! directly: the page charge saturates exactly when `arbos_version >= 59 &&

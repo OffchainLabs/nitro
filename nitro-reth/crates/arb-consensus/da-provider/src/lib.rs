@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! The Arbitrum data availability (DA) provider abstraction.
 //!
 //! Provides [`DaReader`], a small trait for recovering batch payloads and

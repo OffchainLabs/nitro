@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Seed of the classic replay entrypoint (replay.wasm design doc, P3).
 //!
 //! For now it only proves the wasm build works end to end: brotli round-trips through the

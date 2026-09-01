@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! An in-memory [`KvStore`], backed by a [`BTreeMap`]. Useful for tests and as the
 //! reference implementation of the backend contract.
 

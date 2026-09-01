@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Re-execute blocks from the local archive in parallel.
 //!
 //! Mirrors `reth re-execute` (CLI, defaults, work-stealing, validation,

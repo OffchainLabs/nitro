@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! A disk-backed [`crate::kv::KvStore`] over libmdbx (via reth-libmdbx), using the
 //! default (unnamed) table.
 

@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Rebuild derived state from the canonical blocks already in the database.
 //!
 //! Re-executes every block forward from genesis over the stored headers and

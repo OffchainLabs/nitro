@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! End-to-end test for the `pay_for_memory_grow` operand width.
 //!
 //! The host import param is `u32`. These tests instantiate a real WASM module

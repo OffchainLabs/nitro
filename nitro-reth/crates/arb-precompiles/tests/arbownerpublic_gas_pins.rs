@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Per-selector gas pins for ArbOwnerPublic (0x6b).
 //!
 //! Method-level version gating means some selectors are only reachable at

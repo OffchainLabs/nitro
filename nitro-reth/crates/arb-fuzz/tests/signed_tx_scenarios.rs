@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Deterministic smoke tests for `DiffSignedTxScenario::into_scenario`.
 //! Confirms the fuzz scenario constructor produces a well-formed
 //! deposit + signed-tx pair for each supported tx kind, without needing

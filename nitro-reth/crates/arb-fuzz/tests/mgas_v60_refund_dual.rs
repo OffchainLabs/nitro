@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Differential test for the v60 multi-gas refund against Nitro.
 //!
 //! The per-transaction refund (`max(0, header*gasUsed - sum(fee*rawGas))`) only

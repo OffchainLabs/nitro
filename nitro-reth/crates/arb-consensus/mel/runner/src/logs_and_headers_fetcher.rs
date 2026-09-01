@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! The logs-and-headers prefetcher backing `arb-mel`'s sync `LogsFetcher`.
 //!
 //! Ports nitro's `arbnode/mel/runner/logs_and_headers_fetcher.go`.

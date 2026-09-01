@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Regression: Stylus ERC-1155 `safeTransferFrom` at Sepolia block 253,170,068.
 //!
 //! tx[1] 0x0779a1d0… calls Stylus contract 0x8bb9… (selector 0xf242432a).

@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! v60 baseline state_root divergence — slot dump diagnostic.
 //!
 //! Submits a single ETH deposit at v60 and compares the ArbOS state

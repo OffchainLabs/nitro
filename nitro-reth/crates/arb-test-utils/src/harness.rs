@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! In-memory ArbOS state for unit tests.
 
 use alloy_primitives::{Address, B256, U256};

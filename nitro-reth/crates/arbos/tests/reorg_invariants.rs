@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_primitives::{B256, U256, address};
 use arb_test_utils::ArbosHarness;
 use arbos::address_set::{initialize_address_set, open_address_set};

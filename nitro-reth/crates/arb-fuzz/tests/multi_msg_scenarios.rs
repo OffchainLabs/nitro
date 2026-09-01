@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Live multi-message differential vs Nitro Docker.
 //!
 //!   ARB_SPEC_BINARY=$(pwd)/target/release/arb-reth \

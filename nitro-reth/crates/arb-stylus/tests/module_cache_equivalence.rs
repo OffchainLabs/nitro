@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! The process-wide module cache must be execution-equivalent to compiling a
 //! program's WASM directly: a module served from the cache produces the same
 //! result and consumes the same ink as one freshly compiled. This pins the

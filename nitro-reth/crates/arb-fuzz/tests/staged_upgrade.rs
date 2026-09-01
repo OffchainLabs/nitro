@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Differential test for the v40→v50→v60 ArbOS upgrade transition.
 //!
 //! Boots a fresh `NitroDocker` + `ArbrethProcess` pair per test (NOT shared,

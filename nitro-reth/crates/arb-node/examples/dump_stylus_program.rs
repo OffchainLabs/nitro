@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! One-shot diagnostic for Stylus contract activation parity.
 //!
 //! Opens the existing reth chain DB read-only, fetches the contract bytecode

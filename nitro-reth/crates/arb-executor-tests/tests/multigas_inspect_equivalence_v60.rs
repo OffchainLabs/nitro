@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Under v60 the multi-gas inspector drives the per-transaction refund, so any
 //! mis-attribution becomes a state difference. The inspector path and the plain
 //! path must produce identical post-state across multi-transaction blocks —

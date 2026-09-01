@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Per-block ledger of expected balance changes, mirroring the `expectedBalanceDelta` accounting
 //! of Go's `blockBuildState` (`arbos/block_processor.go`).
 
