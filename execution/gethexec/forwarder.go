@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"regexp"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -83,10 +82,9 @@ type TxForwarder struct {
 	healthErr     error
 	healthChecked time.Time
 
-	targets               []string
-	rpcClients            []*rpc.Client
-	ethClients            []*ethclient.Client
-	tryNewForwarderErrors *regexp.Regexp
+	targets    []string
+	rpcClients []*rpc.Client
+	ethClients []*ethclient.Client
 }
 
 func NewForwarder(targets []string, config *ForwarderConfig) *TxForwarder {
@@ -109,10 +107,9 @@ func NewForwarder(targets []string, config *ForwarderConfig) *TxForwarder {
 		ExpectContinueTimeout: 1 * time.Second,
 	}
 	return &TxForwarder{
-		targets:               targets,
-		timeout:               config.ConnectionTimeout,
-		transport:             transport,
-		tryNewForwarderErrors: regexp.MustCompile(`(?i)(^http:|^json:|^i/0|timeout exceeded|no such host)`),
+		targets:   targets,
+		timeout:   config.ConnectionTimeout,
+		transport: transport,
 	}
 }
 
@@ -139,7 +136,7 @@ func (f *TxForwarder) PublishTransaction(inctx context.Context, tx *types.Transa
 		if err == nil {
 			return nil
 		}
-		if !f.tryNewForwarderErrors.MatchString(err.Error()) {
+		if !shouldTryNextTarget(err) {
 			log.Warn("error forwarding transaction, returning error to client without trying other targets", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err)
 			return err
 		}
@@ -160,7 +157,7 @@ func (f *TxForwarder) PublishExpressLaneTransaction(inctx context.Context, msg *
 		if err == nil {
 			return nil
 		}
-		if !f.tryNewForwarderErrors.MatchString(err.Error()) {
+		if !shouldTryNextTarget(err) {
 			log.Warn("error forwarding express lane transaction, returning error to client without trying other targets", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err)
 			return err
 		}
@@ -189,7 +186,7 @@ func (f *TxForwarder) PublishAuctionResolutionTransaction(inctx context.Context,
 		if err == nil {
 			return nil
 		}
-		if !f.tryNewForwarderErrors.MatchString(err.Error()) {
+		if !shouldTryNextTarget(err) {
 			log.Warn("error forwarding auction resolution transaction, returning error to client without trying other targets", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err)
 			return err
 		}
@@ -285,6 +282,13 @@ func (f *TxForwarder) PrimaryTarget() string {
 		return ""
 	}
 	return f.targets[0]
+}
+
+// A peer's JSON-RPC error answers the request itself; anything else is a
+// transport failure worth retrying against the next target.
+func shouldTryNextTarget(err error) bool {
+	var answer rpc.Error
+	return !errors.As(err, &answer)
 }
 
 type TxDropper struct{}
