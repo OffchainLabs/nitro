@@ -19,8 +19,8 @@ unsafe extern "C" {
         wasm_size: u32,
         pages_ptr: *mut u16,
         asm_estimate_ptr: *mut u32,
-        init_cost_ptr: *mut u16,
-        cached_init_cost_ptr: *mut u16,
+        init_gas_ptr: *mut u16,
+        cached_init_gas_ptr: *mut u16,
         stylus_version: u32,
         arbos_version: u64,
         debug: u32,
@@ -47,8 +47,8 @@ pub fn activate_program(
 ) -> Result<ActivationResult, StylusError> {
     let mut footprint = page_limit;
     let mut asm_estimate = 0u32;
-    let mut init_cost = 0u16;
-    let mut cached_init_cost = 0u16;
+    let mut init_gas = 0u16;
+    let mut cached_init_gas = 0u16;
     let mut module_hash = [0u8; 32];
     let mut err_buf = [0u8; ERR_BUF_LEN];
 
@@ -58,7 +58,7 @@ pub fn activate_program(
             wasm.len() as u32,
             &mut footprint,
             &mut asm_estimate,
-            &mut init_cost,
+            &mut init_gas,
             &mut cached_init_gas,
             u32::from(stylus_version),
             arbos_version,
@@ -79,8 +79,8 @@ pub fn activate_program(
 
     Ok(ActivationResult {
         module_hash: B256::from(module_hash),
-        init_gas: init_cost,
-        cached_init_gas: cached_init_cost,
+        init_gas,
+        cached_init_gas,
         asm_estimate,
         footprint,
     })
