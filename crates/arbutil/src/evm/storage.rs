@@ -41,7 +41,7 @@ impl StorageCache {
 
     /// Creates a cache that holds at most `limit` distinct storage slots. A limit of 0 disables
     /// the cap.
-    pub(super) fn new(limit: u32) -> Self {
+    pub fn new(limit: u32) -> Self {
         Self {
             clean: HashMap::new(),
             dirty: HashMap::new(),
@@ -51,7 +51,7 @@ impl StorageCache {
         }
     }
 
-    pub(super) fn read_gas(&mut self) -> Gas {
+    pub fn read_gas(&mut self) -> Gas {
         self.reads += 1;
         match self.reads {
             0..=32 => Gas(0),
@@ -60,7 +60,7 @@ impl StorageCache {
         }
     }
 
-    pub(super) fn write_gas(&mut self) -> Gas {
+    pub fn write_gas(&mut self) -> Gas {
         self.writes += 1;
         match self.writes {
             0..=8 => Gas(0),
@@ -69,14 +69,14 @@ impl StorageCache {
         }
     }
 
-    pub(super) fn get(&self, key: &Bytes32) -> Option<Bytes32> {
+    pub fn get(&self, key: &Bytes32) -> Option<Bytes32> {
         self.dirty
             .get(key)
             .map(|word| word.value)
             .or_else(|| self.clean.get(key).copied())
     }
 
-    pub(super) fn insert_known(&mut self, key: Bytes32, value: Bytes32) -> Result<()> {
+    pub fn insert_known(&mut self, key: Bytes32, value: Bytes32) -> Result<()> {
         if self.get(&key).is_some() {
             return Ok(());
         }
@@ -85,7 +85,7 @@ impl StorageCache {
         Ok(())
     }
 
-    pub(super) fn cache(&mut self, key: Bytes32, value: Bytes32) -> Result<()> {
+    pub fn cache(&mut self, key: Bytes32, value: Bytes32) -> Result<()> {
         if let Some(word) = self.dirty.get_mut(&key) {
             word.value = value;
             return Ok(());
@@ -113,7 +113,7 @@ impl StorageCache {
 
     /// Returns changed entries in ascending key order. Unless `clear` is set, their cached values
     /// become clean entries. Otherwise, the entire cache is emptied.
-    pub(super) fn flush(&mut self, clear: bool) -> Vec<(Bytes32, Bytes32)> {
+    pub fn flush(&mut self, clear: bool) -> Vec<(Bytes32, Bytes32)> {
         let dirty = std::mem::take(&mut self.dirty);
         let mut entries = Vec::with_capacity(dirty.len());
 
@@ -137,7 +137,7 @@ impl StorageCache {
         self.clean.len() + self.dirty.len()
     }
 
-    pub(super) fn ensure_capacity(&self) -> Result<()> {
+    pub fn ensure_capacity(&self) -> Result<()> {
         if self.limit > 0 && self.len() >= self.limit {
             return Err(StorageCacheLimitExceeded.into());
         }
