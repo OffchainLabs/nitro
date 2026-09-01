@@ -13,5 +13,6 @@ func TestMain(m *testing.M) {
 	systest.RunTestMain(m)
 }
 
-// IDE entry points, one Test wrapper per scenario group.
+func TestNonces(t *testing.T) { systest.RunGroup(t, nonceTests) }
+
 func TestPGAOrdering(t *testing.T) { systest.RunGroup(t, pgaOrderingTests) }
