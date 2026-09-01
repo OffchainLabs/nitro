@@ -1,3 +1,3 @@
-### Fixed
-- Make TxForwarder error filtering more robust.
+### Ignored
+- Make TxForwarder error handling more robust.
 
