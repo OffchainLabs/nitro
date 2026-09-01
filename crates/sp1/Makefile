@@ -58,6 +58,8 @@ nitro-deps: # Build necessary nitro dependencies, including contract bindings an
 nitro-deps: $(BROTLI_LIB_DIR)/lib/libbrotlienc-static.a
 	@cd $(TOP) && $(MAKE) contracts
 	@cd $(TOP) && $(MAKE) test-go-deps
+	@# The recording tests boot an external geth binary as the L1.
+	@cd $(TOP) && $(MAKE) build-upstream-geth
 
 .PHONY: record-blocks
 record-blocks: # Run all block-recording system tests; artifacts go to $(BLOCK_INPUTS_DIR).
