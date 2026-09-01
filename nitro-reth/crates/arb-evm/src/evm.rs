@@ -1443,6 +1443,7 @@ where
             call_value,
             is_static,
             arbos_version,
+            evm_data.storage_cache_limit,
             ctx_ptr,
             precompile_ctx_ptr,
             Some(stylus_call_trampoline::<BlockEnv, TxEnv, CfgEnv, DB, Chain>),
@@ -1688,6 +1689,7 @@ where
         tx_gas_price: B256::from(gas_price.to_be_bytes()),
         tx_origin: context.tx.caller(),
         reentrant: 0,
+        storage_cache_limit: 0,
         cached: false,
         tracing: false,
     }

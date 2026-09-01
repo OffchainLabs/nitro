@@ -224,6 +224,7 @@ fn evm_data_stub(arbos_version: u64) -> EvmData {
         tx_gas_price: B256::ZERO,
         tx_origin: Address::ZERO,
         reentrant: 0,
+        storage_cache_limit: 0,
         cached: false,
         tracing: false,
     }

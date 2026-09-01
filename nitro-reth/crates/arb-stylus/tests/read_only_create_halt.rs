@@ -234,6 +234,7 @@ fn evm_data_stub() -> EvmData {
         tx_gas_price: B256::ZERO,
         tx_origin: Address::ZERO,
         reentrant: 0,
+        storage_cache_limit: 0,
         cached: false,
         tracing: false,
     }
