@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Per-selector gas pins for ArbFunctionTable (0x68).
 //!
 //! All three selectors are degenerate (the table is empty / no-op) but each

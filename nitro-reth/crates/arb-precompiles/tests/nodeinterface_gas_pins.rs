@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Per-selector gas pins for NodeInterface (0xc8).
 //!
 //! NodeInterface is RPC-only — most selectors are advisory and don't

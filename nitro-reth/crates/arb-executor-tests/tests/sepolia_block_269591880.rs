@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Replays Sepolia block 269,591,880 (v60) through the multi-gas inspector
 //! path — a StartBlock InternalTx then one EIP-1559 value-dispersing call — and
 //! asserts the sender's net balance matches canonical. The header base fee sits

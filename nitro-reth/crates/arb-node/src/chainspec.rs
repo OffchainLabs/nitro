@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Chain spec parser that pre-populates the genesis `alloc` with
 //! ArbOS state when the spec declares `config.arbitrum.InitialArbOSVersion`
 //! but does not include the ArbOS state account in the alloc.

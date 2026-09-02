@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! The `ProcessingNextBlock` FSM phase: fetch the next block, detect reorgs, and
 //! extract messages.
 //!

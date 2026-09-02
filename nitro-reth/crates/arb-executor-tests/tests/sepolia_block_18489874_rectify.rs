@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Replays the canonical EIP-1559 `rectifyChainOwner(address)` call to
 //! ArbOwnerPublic at Sepolia block 18,489,874 against a harness seeded with
 //! the captured block-start state. The chain-owner set carries a stale

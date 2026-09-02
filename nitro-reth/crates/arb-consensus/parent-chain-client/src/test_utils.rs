@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Builders for constructing alloy values in tests.
 //!
 //! Shared across this crate's own test modules and, under the `test-utils`

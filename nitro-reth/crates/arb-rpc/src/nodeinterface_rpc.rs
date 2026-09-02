@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! RPC-layer handlers for NodeInterface (0xc8) methods that require
 //! chain-history or call-stack access beyond what a precompile can do.
 //!

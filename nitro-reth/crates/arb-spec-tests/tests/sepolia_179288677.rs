@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use arb_spec_tests::runner::{fixtures_root, run_execution_fixture};
 
 /// Sepolia block 179,288,677. L2FundedByL1 message carries an unsigned tx

@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Numeric helpers shared by ArbOS components.
 //!
 //! The functions here are pure, allocation-free and operate on primitive

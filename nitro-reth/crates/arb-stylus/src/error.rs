@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Error types raised by the Stylus runtime.
 //!
 //! All public APIs return [`StylusError`]. Host-function failures and

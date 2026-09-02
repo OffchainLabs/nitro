@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Pure-WASM execution and metering tests.
 //!
 //! Mirrors Nitro's `crates/stylus/src/test/wavm.rs`. Drives Wasmer directly

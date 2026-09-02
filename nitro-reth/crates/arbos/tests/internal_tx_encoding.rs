@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_primitives::{U256, address};
 use arbos::internal_tx::{
     INTERNAL_TX_BATCH_POSTING_REPORT_METHOD_ID, INTERNAL_TX_BATCH_POSTING_REPORT_V2_METHOD_ID,

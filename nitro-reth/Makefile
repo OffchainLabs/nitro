@@ -1,5 +1,5 @@
 # Copyright 2026, Offchain Labs, Inc.
-# For license information, see https://github.com/OffchainLabs/arbitrum-reth/blob/main/LICENSE.md
+# For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 ##@ Help
 

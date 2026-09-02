@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! End-to-end checks of `MultiGasInspector` against real revm execution.
 //!
 //! The central invariant is that the inspector's accumulated per-dimension gas,

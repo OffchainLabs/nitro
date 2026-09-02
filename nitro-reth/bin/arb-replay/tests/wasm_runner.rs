@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Executes `arb-replay.wasm` under a JIT-style wasmer runner with *mocked*
 //! `arbcompress` imports. The mocks are only consistent with each other (marker
 //! framing instead of real compression), so the guest's round-trip succeeds only

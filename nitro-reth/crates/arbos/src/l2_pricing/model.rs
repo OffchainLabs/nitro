@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_primitives::U256;
 use arb_chainspec::arbos_version as version;
 use arb_primitives::multigas::{MultiGas, NUM_RESOURCE_KIND, ResourceKind};

@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_consensus::Transaction;
 use alloy_eips::eip2930::AccessList;
 use alloy_evm::tx::{FromRecoveredTx, FromTxWithEncoded, IntoTxEnv};

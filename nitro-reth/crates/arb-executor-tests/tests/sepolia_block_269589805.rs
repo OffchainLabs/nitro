@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Replays Sepolia block 269,589,805 (v60) from captured canonical pre-state
 //! through the multi-gas inspector path the block-derivation pipeline uses:
 //! the StartBlock InternalTx followed by four user transactions. Asserts each

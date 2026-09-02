@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Transaction-level intrinsic gas split, mirroring Nitro's `IntrinsicMultiGas`.
 //!
 //! The intrinsic cost is charged before any opcode runs, so the inspector never

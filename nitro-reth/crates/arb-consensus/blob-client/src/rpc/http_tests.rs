@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! End-to-end tests for [`BeaconBlobReader`] against a mock beacon HTTP server
 //! ([`wiremock`]) and a mock parent chain, covering the request/verification
 //! paths that the pure unit tests in `mod.rs` can't reach.

@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Differential fuzz scenario for SubmitRetryable (kind=9) messages.
 
 use alloy_primitives::{Address, Bytes, U256};

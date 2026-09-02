@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Arbitrum-specific RPC types, converters, and builders.
 //!
 //! Provides the Arbitrum Eth API builder and RPC type conversions needed

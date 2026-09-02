@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_eips::eip4895::Withdrawal;
 use alloy_primitives::{B256, Bytes, address};
 use alloy_rpc_types_engine::PayloadAttributes as AlloyPayloadAttributes;
