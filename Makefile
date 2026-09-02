@@ -68,6 +68,9 @@ golangci_lint := target/bin/golangci-lint
 upstream_geth_osaka_version ?= $(shell jq -r '.osaka.gethPin' l1-forks.json)
 upstream_geth_amsterdam_version ?= $(shell jq -r '.amsterdam.gethPin' l1-forks.json)
 upstream_geth_toolchain ?= auto
+upstream_geth_forks ?= $(shell jq -r 'keys[]' l1-forks.json)
+# Recursively expanded: output_root is defined further down.
+upstream_geth_binaries = $(patsubst %,$(output_root)/bin/l1-%/geth, $(upstream_geth_forks))
 
 UNAME_S := $(shell uname -s)
 
@@ -247,17 +250,14 @@ test-go-deps: \
 	build-replay-env \
 	build-unified-replay-env \
 	build-validation-server \
+	$(upstream_geth_binaries) \
 	$(stylus_test_wasms) \
 	$(arbitrator_stylus_lib) \
 	$(arbitrator_generated_header) \
 	$(patsubst %,$(arbitrator_cases)/%.wasm, global-state read-inboxmsg-10 global-state-wrapper const)
 
 .PHONY: build-upstream-geth ## Install the per-fork upstream geth binaries used to run external L1
-build-upstream-geth:
-	GOTOOLCHAIN=$(upstream_geth_toolchain) GOBIN=$(abspath target/bin/l1-osaka) \
-		go install github.com/ethereum/go-ethereum/cmd/geth@$(upstream_geth_osaka_version)
-	GOTOOLCHAIN=$(upstream_geth_toolchain) GOBIN=$(abspath target/bin/l1-amsterdam) \
-		go install github.com/ethereum/go-ethereum/cmd/geth@$(upstream_geth_amsterdam_version)
+build-upstream-geth: $(upstream_geth_binaries)
 
 .PHONY: build-prover-header ## Build the prover generated header.
 build-prover-header: $(arbitrator_generated_header)
@@ -424,6 +424,15 @@ check-license-headers:
 	@go run ./scripts/licenser.go
 
 # regular build rules
+
+# One pinned upstream geth per fork preset, installed into its own directory so
+# system_tests can pick the binary matching the fork under test. Rebuilt only
+# when a pin moves in l1-forks.json, so this can sit in test-go-deps without
+# re-running `go install` on every test invocation.
+$(output_root)/bin/l1-%/geth: $(DEP_PREDICATE) l1-forks.json
+	mkdir -p $(dir $@)
+	GOTOOLCHAIN=$(upstream_geth_toolchain) GOBIN=$(abspath $(dir $@)) \
+		go install github.com/ethereum/go-ethereum/cmd/geth@$(upstream_geth_$*_version)
 
 $(output_root)/bin/nitro: $(DEP_PREDICATE) build-node-deps
 	go build $(GOLANG_PARAMS) -o $@ "$(CURDIR)/cmd/nitro"
