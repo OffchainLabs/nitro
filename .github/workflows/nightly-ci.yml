@@ -31,9 +31,21 @@ jobs:
     secrets: inherit
     with:
       l1-fork: ${{ matrix.l1-fork }}
-      # The spec suite never touches the external L1, so run it once, under
-      # the default preset (first entry of l1-forks.json).
-      run-execution-spec-tests: ${{ matrix.l1-fork == needs.l1-forks.outputs.default }}
+
+  # The spec suite runs against a dockerized nitro-devnode (`--dev`, no L1
+  # listener) and never starts the external L1, so it sits outside the fork
+  # matrix and runs once. The leaf still requires an l1-fork, so pass the
+  # default preset (first entry of l1-forks.json); it is inert for this mode.
+  execution-spec-tests:
+    name: execution-spec-tests
+    needs: l1-forks
+    if: github.event_name != 'schedule' || github.repository == 'OffchainLabs/nitro-private' || github.repository == 'OffchainLabs/nitro'
+    uses: ./.github/workflows/_go-tests.yml
+    secrets: inherit
+    with:
+      run-name: execution-spec-tests
+      l1-fork: ${{ needs.l1-forks.outputs.default }}
+      run-execution-spec-tests: true
 
   # MEL test modes are gated out of default CI; run them nightly so master
   # coverage is preserved without blocking every PR.
@@ -77,7 +89,7 @@ jobs:
 
   # --- Upload nightly test results to Codecov for flaky-test tracking ---
   codecov:
-    needs: [tests-scheduled, mel-tests-scheduled]
+    needs: [tests-scheduled, mel-tests-scheduled, execution-spec-tests]
     if: ${{ !cancelled() }}
     uses: ./.github/workflows/_codecov.yml
     secrets: inherit
@@ -88,7 +100,7 @@ jobs:
 
   notify-on-failure:
     name: Notify Slack on failure
-    needs: [l1-forks, tests-scheduled, mel-tests-scheduled, geth-pin-freshness]
+    needs: [l1-forks, tests-scheduled, mel-tests-scheduled, execution-spec-tests, geth-pin-freshness]
     runs-on: ubuntu-4
     timeout-minutes: 10
     if: ${{ failure() }}
