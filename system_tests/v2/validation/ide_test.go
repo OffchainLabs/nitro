@@ -14,4 +14,4 @@ func TestMain(m *testing.M) {
 	systest.RunTestMain(m)
 }
 
-func TestBlockValidator(t *testing.T) { systest.RunGroup(t, blockValidatorTests) }
+func TestBlockValidator(t *testing.T) { systest.RunScenarios(t, blockValidatorTests) }

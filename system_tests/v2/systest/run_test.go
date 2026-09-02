@@ -161,7 +161,7 @@ func TestRunOneBuildGoexitStillReturns(t *testing.T) {
 	}
 }
 
-func TestGroupSchedule(t *testing.T) {
+func TestMatchScenarios(t *testing.T) {
 	a := Scenario(func(*Env) {})
 	b := Scenario(func(*Env) {})
 	c := Scenario(func(*Env) {})
@@ -170,7 +170,7 @@ func TestGroupSchedule(t *testing.T) {
 		{Spec: Spec{Name: "A[v=1]"}, Scenario: a},
 		{Spec: Spec{Name: "B"}, Scenario: b},
 	}
-	matched, missing := groupSchedule(items, []Scenario{a, a, c})
+	matched, missing := matchScenarios(items, []Scenario{a, a, c})
 	if len(matched) != 2 || matched[0].Spec.Name != "A" || matched[1].Spec.Name != "A[v=1]" {
 		t.Fatalf("want both registrations of a exactly once, got %d matched", len(matched))
 	}
@@ -287,6 +287,48 @@ func TestRunOneAbortedRunCtxStopsWaitFast(t *testing.T) {
 	}
 	if rt.errCount() != 1 {
 		t.Errorf("aborted wait with in-flight goroutine should report once, got %d: %v", rt.errCount(), rt.errors)
+	}
+}
+
+func TestRunOneGroupFailureFailsFast(t *testing.T) {
+	rt := &recordingT{}
+	reachedWaitFor := false
+	item := scheduledTest{
+		Spec: Spec{Name: "X", Timeout: 5 * time.Second},
+		Scenario: func(e *Env) {
+			g := e.Group()
+			g.Go(func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() })
+			g.Go(func(context.Context) error { return errors.New("send failed") })
+			g.Wait()
+
+			// Prevents reintroduction of a bug that caused scenarios to hang waiting
+			// for work that would never be performed.
+			reachedWaitFor = true
+			e.WaitFor("an outcome that can never happen", func() bool { return false })
+		},
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runOneWith(rt, item, func(c context.Context, _ Spec, _ overrides) (*Env, func()) {
+			return &Env{t: rt, Ctx: c}, func() {}
+		})
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("runOneWith did not return; the group failure used the scenario deadline")
+	}
+
+	if reachedWaitFor {
+		t.Error("scenario continued past a failed Group.Wait")
+	}
+	if rt.errCount() != 1 {
+		t.Errorf("group failure should report once, got %d: %v", rt.errCount(), rt.errors)
+	}
+	if rt.errCount() > 0 && !strings.Contains(rt.errors[0], "send failed") {
+		t.Errorf("report must name the worker error, got %q", rt.errors[0])
 	}
 }
 
