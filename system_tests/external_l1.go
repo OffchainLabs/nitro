@@ -747,9 +747,8 @@ type externalL1ForkSpec struct {
 	Name                    string   `json:"name"`
 	GethPin                 string   `json:"gethPin"`
 	ExpectedDevForkSchedule []string `json:"expectedDevForkSchedule"`
-	// ForkScheduleOverrides mirrors geth's *uint64 fork-time fields: a nil
-	// pointer (JSON null) deletes the key from the developer genesis chain
-	// config, a value sets the fork time.
+	// ForkScheduleOverrides maps fork names to their activation times.
+	// A JSON null deletes the corresponding developer-genesis config key.
 	ForkScheduleOverrides map[string]*uint64 `json:"forkScheduleOverrides"`
 }
 
