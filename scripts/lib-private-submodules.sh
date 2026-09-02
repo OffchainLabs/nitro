@@ -12,64 +12,18 @@
 #
 # POSIX-compatible so it runs under bash, dash, and make's default shell.
 
-# Shared so the installer, the checker and the installed hook cannot drift.
-HOOK_SENTINEL='# nitro-private: pre-push-private-check'
-# shellcheck disable=SC2034  # consumed by callers after sourcing.
-GUARD_SCRIPT_REL='scripts/pre-push-private-check.sh'
-
-# abspath <path> [base]
-# git prints repo-relative paths whenever it can; base defaults to cwd.
-abspath() {
-  case "$1" in
-    /*) printf '%s\n' "$1" ;;
-    *)  printf '%s\n' "${2:-$(pwd -P)}/$1" ;;
-  esac
-}
-
 # parent_pre_push_hook_path
-# Where git looks for this repo's pre-push hook. Resolves against the current
-# directory, so call it from the parent repo. `--git-path` rather than
-# `--git-dir`/hooks because it follows core.hooksPath and, in a linked
-# worktree, names the shared hooks dir.
+# Absolute path git will look up, resolved against the cwd — call it from the
+# parent repo. `--git-path` not `--git-dir`/hooks: it follows core.hooksPath,
+# and in a linked worktree it names the shared hooks dir rather than
+# .git/worktrees/<name>/hooks, which git never reads.
 parent_pre_push_hook_path() {
   _hook=$(git rev-parse --git-path hooks/pre-push) || return 1
-  abspath "$_hook"
-}
-
-# submodule_pre_push_hook_path <submodule-path>
-# A submodule is its own repository, not a linked worktree, so --git-path buys
-# only core.hooksPath here — which is still what a global setting would lose.
-submodule_pre_push_hook_path() {
-  _sub=$1
-  _sub_hook=$(git -C "$_sub" rev-parse --git-path hooks/pre-push) || return 1
-  abspath "$_sub_hook" "$(abspath "$_sub")"
-}
-
-# hook_broken_exec_target <hook-path>
-# Prints a hardcoded exec target that is no longer executable. Current wrappers
-# resolve at push time, so a hit means a stale install from an older one.
-hook_broken_exec_target() {
-  _target=$(sed -n 's/^exec "\(\/[^"]*\)".*/\1/p' "$1" 2>/dev/null | head -1)
-  [ -n "$_target" ] || return 1
-  [ -x "$_target" ] && return 1
-  printf '%s\n' "$_target"
-}
-
-# hook_sentinel_state <hook-path>
-# 0 = ours, 1 = someone else's, 2 = absent, 3 = unreadable. 3 is split from 1
-# because a hook we cannot read is a permissions problem, not a hook to respect.
-hook_sentinel_state() {
-  _h=$1
-  [ -e "$_h" ] || return 2
-  # Probed with test rather than read from grep's exit code: BSD grep -q
-  # suppresses the diagnostic and answers 1 (not 2) for a directory, so the
-  # unreadable case would pass for somebody else's hook on macOS only.
-  if [ -d "$_h" ] || [ ! -r "$_h" ]; then
-    printf 'ERROR: %s is not a readable file\n' "$_h" >&2
-    return 3
-  fi
-  grep -qF "$HOOK_SENTINEL" "$_h" >/dev/null 2>&1 && return 0
-  return 1
+  case "$_hook" in
+    /*) ;;
+    *) _hook="$(pwd -P)/${_hook}" ;;
+  esac
+  printf '%s\n' "$_hook"
 }
 
 # normalize_github_url <url>
