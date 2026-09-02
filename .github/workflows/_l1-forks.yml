@@ -3,18 +3,22 @@ name: L1 forks
 
 # Publishes the tested external L1 fork presets from l1-forks.json, so every
 # caller's matrix expands from the same single source instead of repeating
-# the list. The same file feeds the Makefile's geth pins, the nightly
+# the list. The file is an ordered list; its first entry is the default
+# preset. The same file feeds the Makefile's geth pins, the nightly
 # pin-freshness check, and the system-test harness's fork-schedule check.
 
 on:
   workflow_call:
     outputs:
       list:
-        description: "JSON array of the external L1 fork presets, in l1-forks.json file order."
+        description: "JSON array of the external L1 fork preset names, in l1-forks.json file order (first entry is the default)."
         value: ${{ jobs.define.outputs.list }}
-      osaka-geth-pin:
-        description: "The osaka preset's pinned upstream geth release, consumed by the nightly pin-freshness check."
-        value: ${{ jobs.define.outputs.osaka-geth-pin }}
+      default:
+        description: "The default preset's name: the first entry of l1-forks.json."
+        value: ${{ jobs.define.outputs.default }}
+      default-geth-pin:
+        description: "The default preset's pinned upstream geth release, consumed by the nightly pin-freshness check."
+        value: ${{ jobs.define.outputs.default-geth-pin }}
 
 jobs:
   define:
@@ -22,7 +26,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       list: ${{ steps.forks.outputs.list }}
-      osaka-geth-pin: ${{ steps.forks.outputs.osaka-geth-pin }}
+      default: ${{ steps.forks.outputs.default }}
+      default-geth-pin: ${{ steps.forks.outputs.default-geth-pin }}
     steps:
       - name: Checkout l1-forks.json
         uses: actions/checkout@v6
@@ -32,15 +37,16 @@ jobs:
 
       - name: Read tested L1 forks
         id: forks
-        # keys_unsorted keeps file order, so the osaka leg stays first in the
-        # checks list.
+        # map(.name) keeps file order, so the default preset stays first in
+        # the checks list. The name regex keeps values safe as matrix entries,
+        # l1-<name> directories and single-line outputs.
         run: |
-          list=$(jq -ce 'keys_unsorted' l1-forks.json)
-          if [ "$list" = "[]" ]; then
-            echo "::error::l1-forks.json defines no forks"
-            exit 1
-          fi
-          echo "list=$list" >> "$GITHUB_OUTPUT"
-          # -e fails the job here if the key is missing or null
-          pin=$(jq -re '.osaka.gethPin' l1-forks.json)
-          echo "osaka-geth-pin=$pin" >> "$GITHUB_OUTPUT"
+          jq -e 'type == "array" and length > 0
+            and all(.[]; (.name | type) == "string" and (.name | test("^[a-z0-9]+$"))
+                        and (.gethPin | type) == "string" and (.gethPin | length) > 0)
+            and (map(.name) | unique | length) == length' l1-forks.json > /dev/null \
+            || { echo "::error::l1-forks.json must be a non-empty list of entries with unique lowercase names and a gethPin"; exit 1; }
+          list=$(jq -ce 'map(.name)' l1-forks.json)
+          default=$(jq -re '.[0].name' l1-forks.json)
+          default_pin=$(jq -re '.[0].gethPin' l1-forks.json)
+          { echo "list=$list"; echo "default=$default"; echo "default-geth-pin=$default_pin"; } >> "$GITHUB_OUTPUT"

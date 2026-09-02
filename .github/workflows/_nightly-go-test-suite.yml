@@ -7,6 +7,10 @@ on:
         required: true
         type: string
         description: "The external L1 fork preset. Callers matrix over this so the fork branches the job tree."
+      run-execution-spec-tests:
+        required: true
+        type: boolean
+        description: "Run the execution-spec-tests leg. The caller enables it for the default preset only; the other legs would be byte-identical duplicates."
 
 jobs:
   main:
@@ -34,17 +38,18 @@ jobs:
       run-pebble-b: ${{ matrix.test-mode == 'pebble-b' }}
 
   # The spec suite runs against a dockerized nitro-devnode and never touches
-  # the external L1, so any other leg would be a byte-identical duplicate.
+  # the external L1, so the caller enables this leg for the default preset
+  # only; any other leg would be a byte-identical duplicate.
   execution-spec-tests:
-    if: inputs.l1-fork == 'osaka'
+    if: inputs.run-execution-spec-tests
     uses: ./.github/workflows/_go-tests.yml
     secrets: inherit
     with:
       run-name: execution-spec-tests
       display-name: execution-spec-tests
       # Inert for this mode: it runs against a dockerized nitro-devnode and
-      # never starts an external L1, and build-upstream-geth builds both fork
-      # binaries regardless. The `if` above already pins this to osaka, so
-      # forward it rather than repeating the literal.
+      # never starts an external L1, and build-upstream-geth builds every
+      # preset's binary regardless. The caller already restricts this leg to
+      # the default preset, so forward the input rather than naming a fork.
       l1-fork: ${{ inputs.l1-fork }}
       run-execution-spec-tests: true

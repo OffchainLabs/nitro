@@ -1,10 +1,14 @@
-{
-  "osaka": {
+[
+  {
+    "name": "osaka",
     "gethPin": "v1.17.5",
-    "devForkSchedule": ["shanghaiTime", "cancunTime", "pragueTime", "osakaTime", "bogotaTime"]
+    "expectedDevForkSchedule": ["shanghaiTime", "cancunTime", "pragueTime", "osakaTime", "bogotaTime"],
+    "forkScheduleOverrides": { "bogotaTime": null }
   },
-  "amsterdam": {
+  {
+    "name": "amsterdam",
     "gethPin": "glamsterdam-devnet-8",
-    "devForkSchedule": ["shanghaiTime", "cancunTime", "pragueTime", "osakaTime", "bogotaTime"]
+    "expectedDevForkSchedule": ["shanghaiTime", "cancunTime", "pragueTime", "osakaTime", "bogotaTime"],
+    "forkScheduleOverrides": { "bogotaTime": null, "amsterdamTime": 0 }
   }
-}
+]

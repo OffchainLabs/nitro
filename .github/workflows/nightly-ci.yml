@@ -31,6 +31,9 @@ jobs:
     secrets: inherit
     with:
       l1-fork: ${{ matrix.l1-fork }}
+      # The spec suite never touches the external L1, so run it once, under
+      # the default preset (first entry of l1-forks.json).
+      run-execution-spec-tests: ${{ matrix.l1-fork == needs.l1-forks.outputs.default }}
 
   # MEL test modes are gated out of default CI; run them nightly so master
   # coverage is preserved without blocking every PR.
@@ -47,9 +50,10 @@ jobs:
     with:
       l1-fork: ${{ matrix.l1-fork }}
 
-  # The osaka-preset external L1 pin is meant to track what mainnet
-  # operators run; fail (and thereby page Slack via notify-on-failure) when
-  # upstream publishes a newer stable release than the pinned one.
+  # The default preset (first entry of l1-forks.json) pins the external L1
+  # geth that mainnet operators run; fail (and thereby page Slack via
+  # notify-on-failure) when upstream publishes a newer stable release than
+  # the pinned one.
   geth-pin-freshness:
     # The pin arrives via the l1-forks job's output, so no checkout is needed
     # here; l1-forks already fails if the pin is missing from l1-forks.json.
@@ -61,12 +65,13 @@ jobs:
       - name: Compare pinned geth release with upstream latest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PINNED: ${{ needs.l1-forks.outputs.osaka-geth-pin }}
+          PINNED: ${{ needs.l1-forks.outputs.default-geth-pin }}
+          DEFAULT_FORK: ${{ needs.l1-forks.outputs.default }}
         run: |
           latest=$(gh api repos/ethereum/go-ethereum/releases/latest --jq .tag_name)
           echo "pinned: $PINNED, upstream latest: $latest"
           if [ "$PINNED" != "$latest" ]; then
-            echo "::error::External L1 geth pin $PINNED is behind the latest upstream release $latest; bump the osaka gethPin in l1-forks.json (the dev-genesis fork-schedule test guards the bump)"
+            echo "::error::External L1 geth pin $PINNED is behind the latest upstream release $latest; bump the gethPin of the default preset '$DEFAULT_FORK' (first entry of l1-forks.json; the dev-genesis fork-schedule test guards the bump)"
             exit 1
           fi
 

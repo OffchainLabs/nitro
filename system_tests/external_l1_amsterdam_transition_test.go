@@ -37,9 +37,6 @@ func TestExternalL1AmsterdamTransition(t *testing.T) {
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true).
 		WithExternalL1GenesisOverrides(map[string]interface{}{
 			"amsterdamTime": amsterdamTime,
-			// The dev genesis schedules Bogota (the fork after Amsterdam) at
-			// genesis; drop it so the future Amsterdam keeps fork order valid.
-			"bogotaTime": nil,
 		})
 	// The time jump puts the L1 head ~8h ahead of the wall clock; the
 	// sequencer refuses to sequence when the L1 timestamp is more than

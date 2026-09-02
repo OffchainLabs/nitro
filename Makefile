@@ -59,16 +59,16 @@ endif
 export GOTOOLCHAIN := go1.25.12
 GOLANGCI_LINT_VERSION := v2.5.0
 golangci_lint := target/bin/golangci-lint
-# Per-fork external L1 pins, read from l1-forks.json — the single source
+# External L1 fork presets, read from l1-forks.json — the single source
 # also feeding CI's fork matrix, the nightly pin-freshness check, and the
-# system-test harness. The osaka preset runs what mainnet operators run (a
-# stable release); the amsterdam preset runs a devnet snapshot of the
-# in-development fork, revisited on rollout milestones and deleted with the
-# amsterdam lane once the fork ships.
-upstream_geth_osaka_version ?= $(shell jq -r '.osaka.gethPin' l1-forks.json)
-upstream_geth_amsterdam_version ?= $(shell jq -r '.amsterdam.gethPin' l1-forks.json)
+# system-test harness. The file is an ordered list; its first entry is the
+# default preset. Each entry's geth pin is looked up by name in the
+# $(output_root)/bin/l1-%/geth pattern rule below. The osaka preset runs what
+# mainnet operators run (a stable release); the amsterdam preset runs a devnet
+# snapshot of the in-development fork, revisited on rollout milestones and
+# deleted with the amsterdam lane once the fork ships.
 upstream_geth_toolchain ?= auto
-upstream_geth_forks ?= $(shell jq -r 'keys[]' l1-forks.json)
+upstream_geth_forks := $(shell jq -r '.[].name' l1-forks.json)
 # Recursively expanded: output_root is defined further down.
 upstream_geth_binaries = $(patsubst %,$(output_root)/bin/l1-%/geth, $(upstream_geth_forks))
 
@@ -430,9 +430,11 @@ check-license-headers:
 # when a pin moves in l1-forks.json, so this can sit in test-go-deps without
 # re-running `go install` on every test invocation.
 $(output_root)/bin/l1-%/geth: $(DEP_PREDICATE) l1-forks.json
-	mkdir -p $(dir $@)
+	pin=$$(jq -re --arg name '$*' 'first(.[] | select(.name == $$name)) | .gethPin' l1-forks.json) \
+		|| { echo "l1-forks.json has no entry named '$*' with a gethPin" >&2; exit 1; }; \
+	mkdir -p $(dir $@) && \
 	GOTOOLCHAIN=$(upstream_geth_toolchain) GOBIN=$(abspath $(dir $@)) \
-		go install github.com/ethereum/go-ethereum/cmd/geth@$(upstream_geth_$*_version)
+		go install github.com/ethereum/go-ethereum/cmd/geth@$$pin
 
 $(output_root)/bin/nitro: $(DEP_PREDICATE) build-node-deps
 	go build $(GOLANG_PARAMS) -o $@ "$(CURDIR)/cmd/nitro"

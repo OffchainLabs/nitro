@@ -105,9 +105,6 @@ func TestParentChainEthConfigForkTransitionFlaky(t *testing.T) {
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true).WithExternalL1GenesisOverrides(map[string]interface{}{
 		"bpo1Time":     bpo1Time,
 		"blobSchedule": blobSchedule,
-		// The upstream developer genesis schedules Bogota at genesis. Remove it
-		// so BPO1 is the next fork after Osaka.
-		"bogotaTime": nil,
 	})
 	cleanup := builder.Build(t)
 	defer cleanup()

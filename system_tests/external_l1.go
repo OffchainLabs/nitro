@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/big"
 	"os"
 	"os/exec"
@@ -416,8 +417,9 @@ type ExternalL1Params struct {
 	// WithClientWrapper wraps the returned client so tests can intercept and
 	// stall L1 RPC traffic.
 	WithClientWrapper bool
-	// GenesisOverrides is merged into the genesis chain config (nil deletes a
-	// key). A non-nil map makes the caller authoritative for the fork schedule.
+	// GenesisOverrides is layered on top of the fork preset's
+	// forkScheduleOverrides from l1-forks.json and merged into the genesis
+	// chain config. The caller wins per key; a nil value deletes the key.
 	GenesisOverrides map[string]interface{}
 }
 
@@ -460,18 +462,19 @@ func CreateExternalL1(t *testing.T, ctx context.Context, params ExternalL1Params
 	if gethBinary == "" {
 		gethBinary = resolveExternalL1GethBinary(t, fork)
 	}
+	spec := externalL1ForkSpecFor(t, fork)
 	devGenesis := dumpExternalL1DevGenesis(t, gethBinary)
 	if !usesCustomGethBinary || !usesModifiedForkSchedule {
 		// this is a staleness alarm: it pins the fork schedule of the pinned geth's developer genesis
 		// so we notice when a pin bump changes it.
-		require.ElementsMatch(t, externalL1DevGenesisForkTimes(t, fork), extractForkTimes(t, devGenesis),
+		require.ElementsMatch(t, spec.ExpectedDevForkSchedule, extractForkTimes(t, devGenesis),
 			"unexpected geth developer genesis for times for l1-mode='%s', does upstream geth pin needs to be updated?", externalL1ForkName(fork))
 	}
 
 	devGenesis = overrideGenesis(t, devGenesis). //
 							WithFaucetBalance(l1info.GetAddress("Faucet"), externalL1FaucetBalance()).
 							WithGasLimit(externalL1GasLimit).
-							WithConfigOverrides(genesisOverridesOrDefault(params.GenesisOverrides, fork)).genesis
+							WithConfigOverrides(externalL1GenesisConfigOverrides(spec, params.GenesisOverrides)).genesis
 
 	// Only the Amsterdam fork changes account-creation cost. A caller-owned
 	// schedule on the osaka fork (e.g. the Osaka->BPO1 transition test) keeps
@@ -650,25 +653,26 @@ func dumpExternalL1DevGenesis(t *testing.T, gethBinary string) map[string]interf
 	return genesis
 }
 
-func genesisOverridesOrDefault(
-	overrides map[string]interface{},
-	fork forks.Fork,
+// externalL1GenesisConfigOverrides layers the test's overrides on top of the
+// preset's forkScheduleOverrides from l1-forks.json. The test wins per key, so
+// it states only what it changes. A nil preset entry (JSON null) deletes the
+// key from the developer genesis chain config; it is stored as an untyped nil
+// because WithConfigOverrides deletes on `== nil`, which a boxed (*uint64)(nil)
+// would not satisfy.
+func externalL1GenesisConfigOverrides(
+	spec externalL1ForkSpec,
+	testOverrides map[string]interface{},
 ) map[string]interface{} {
-	if overrides != nil {
-		return overrides
+	merged := make(map[string]interface{}, len(spec.ForkScheduleOverrides)+len(testOverrides))
+	for key, value := range spec.ForkScheduleOverrides {
+		if value == nil {
+			merged[key] = nil
+		} else {
+			merged[key] = *value
+		}
 	}
-
-	// apply default overrides if the caller did not specify any
-	// ensure we run the exact scheduled fork the test wants
-	// * remove `bogotaTime` - it's here as a placeholder for in-development EVM changes
-	// * set `amsterdamTime` - it's missing from config
-	overrides = map[string]interface{}{
-		"bogotaTime": nil,
-	}
-	if fork == forks.Amsterdam {
-		overrides["amsterdamTime"] = 0
-	}
-	return overrides
+	maps.Copy(merged, testOverrides)
+	return merged
 }
 
 type genesisOverrides struct {
@@ -736,8 +740,8 @@ func externalL1ForkName(fork forks.Fork) string {
 }
 
 // resolveExternalL1GethBinary returns the pinned geth binary for the fork
-// preset. Each fork has its own pinned binary (see build-upstream-geth in the
-// Makefile): osaka runs a stable release, amsterdam a devnet snapshot.
+// preset, one pin per l1-forks.json entry (see build-upstream-geth in the
+// Makefile).
 func resolveExternalL1GethBinary(t *testing.T, fork forks.Fork) string {
 	t.Helper()
 	_, filename, _, ok := runtime.Caller(0)
@@ -748,15 +752,22 @@ func resolveExternalL1GethBinary(t *testing.T, fork forks.Fork) string {
 }
 
 // externalL1ForkSpec mirrors one entry of l1-forks.json, the single source
-// for the tested fork presets. The file also carries each fork's geth pin,
-// read by the Makefile and the nightly pin-freshness check; the harness only
-// needs the fork schedule the pinned geth's developer genesis is expected to
-// carry. Keyed by fork so the two pins may diverge.
+// for the tested fork presets. The file is an ordered list; its first entry
+// is the default preset. The geth pin is also read by the Makefile and the
+// nightly pin-freshness check; the harness uses the fork schedule the pinned
+// geth's developer genesis is expected to carry and the fork-time overrides
+// to apply on top of it.
 type externalL1ForkSpec struct {
-	DevForkSchedule []string `json:"devForkSchedule"`
+	Name                    string   `json:"name"`
+	GethPin                 string   `json:"gethPin"`
+	ExpectedDevForkSchedule []string `json:"expectedDevForkSchedule"`
+	// ForkScheduleOverrides mirrors geth's *uint64 fork-time fields: a nil
+	// pointer (JSON null) deletes the key from the developer genesis chain
+	// config, a value sets the fork time.
+	ForkScheduleOverrides map[string]*uint64 `json:"forkScheduleOverrides"`
 }
 
-func externalL1DevGenesisForkTimes(t *testing.T, fork forks.Fork) []string {
+func loadExternalL1ForkSpecs(t *testing.T) []externalL1ForkSpec {
 	t.Helper()
 	_, filename, _, ok := runtime.Caller(0)
 	if !ok {
@@ -765,13 +776,47 @@ func externalL1DevGenesisForkTimes(t *testing.T, fork forks.Fork) []string {
 	path := filepath.Join(filepath.Dir(filepath.Dir(filename)), "l1-forks.json")
 	data, err := os.ReadFile(path)
 	Require(t, err)
-	specs := map[string]externalL1ForkSpec{}
-	Require(t, json.Unmarshal(data, &specs))
-	spec, ok := specs[externalL1ForkName(fork)]
-	if !ok {
-		t.Fatalf("l1-forks.json has no entry for fork %q", externalL1ForkName(fork))
+	var specs []externalL1ForkSpec
+	Require(t, json.Unmarshal(data, &specs), "l1-forks.json must be a list of fork presets")
+	if len(specs) == 0 {
+		t.Fatal("l1-forks.json defines no fork presets")
 	}
-	return spec.DevForkSchedule
+	seen := make(map[string]struct{}, len(specs))
+	for i, spec := range specs {
+		if spec.Name == "" {
+			t.Fatalf("l1-forks.json entry %d has an empty name", i)
+		}
+		if _, dup := seen[spec.Name]; dup {
+			t.Fatalf("l1-forks.json has more than one entry named %q", spec.Name)
+		}
+		seen[spec.Name] = struct{}{}
+	}
+	return specs
+}
+
+func externalL1ForkSpecFor(t *testing.T, fork forks.Fork) externalL1ForkSpec {
+	t.Helper()
+	name := externalL1ForkName(fork)
+	for _, spec := range loadExternalL1ForkSpecs(t) {
+		if spec.Name == name {
+			return spec
+		}
+	}
+	t.Fatalf("l1-forks.json has no entry named %q", name)
+	panic("unreachable")
+}
+
+// externalL1ForkFromName maps a preset name back to geth's typed fork
+// constant. It scans the constants from Frontier upward until geth stops
+// recognising the value, so no fork is named here.
+func externalL1ForkFromName(name string) (forks.Fork, bool) {
+	unknown := forks.Fork(-1).String()
+	for f := forks.Frontier; f.String() != unknown; f++ {
+		if externalL1ForkName(f) == name {
+			return f, true
+		}
+	}
+	return 0, false
 }
 
 func extractForkTimes(t *testing.T, genesis map[string]interface{}) []string {

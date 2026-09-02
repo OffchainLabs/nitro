@@ -657,8 +657,9 @@ func (b *NodeBuilder) WithL1ClientWrapper(t *testing.T) *NodeBuilder {
 }
 
 // WithExternalL1GenesisOverrides changes the external geth genesis chain
-// config. A nil value deletes a key. A non-nil map makes the caller
-// authoritative for the fork schedule.
+// config. The overrides are layered on top of the fork preset's
+// forkScheduleOverrides from l1-forks.json: the caller wins per key and a nil
+// value deletes the key.
 func (b *NodeBuilder) WithExternalL1GenesisOverrides(overrides map[string]interface{}) *NodeBuilder {
 	b.externalL1GenesisOverrides = overrides
 	return b
@@ -969,17 +970,28 @@ func (b *NodeBuilder) BuildL1(t *testing.T) {
 // resolveExternalL1Fork returns the fork preset the external L1 should run.
 // This is the only place the NITRO_TEST_L1_FORK string becomes a typed
 // forks.Fork; everything downstream compares the typed constants.
+// An empty NITRO_TEST_L1_FORK selects the first entry of l1-forks.json.
 func resolveExternalL1Fork(t *testing.T) forks.Fork {
 	t.Helper()
-	switch v := os.Getenv("NITRO_TEST_L1_FORK"); v {
-	case "", "osaka":
-		return forks.Osaka
-	case "amsterdam":
-		return forks.Amsterdam
-	default:
-		t.Fatalf("unknown NITRO_TEST_L1_FORK value %q: expected osaka or amsterdam", v)
-		panic("unreachable")
+	specs := loadExternalL1ForkSpecs(t)
+	name := os.Getenv("NITRO_TEST_L1_FORK")
+	if name == "" {
+		name = specs[0].Name
 	}
+	names := make([]string, 0, len(specs))
+	known := false
+	for _, spec := range specs {
+		names = append(names, spec.Name)
+		known = known || spec.Name == name
+	}
+	if !known {
+		t.Fatalf("unknown NITRO_TEST_L1_FORK value %q: expected one of %s (from l1-forks.json)", name, strings.Join(names, ", "))
+	}
+	fork, ok := externalL1ForkFromName(name)
+	if !ok {
+		t.Fatalf("l1-forks.json preset %q does not match any go-ethereum fork constant", name)
+	}
+	return fork
 }
 
 func clientForStackUseHTTP(stackConfig *node.Config) bool {
