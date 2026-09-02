@@ -10,13 +10,14 @@ use wasmer::Memory;
 /// Data attached to the wasmer `FunctionEnv`, shared by all host functions.
 #[derive(Default)]
 pub struct CustomEnvData {
-    /// `None` until instantiation: imports are built before the memory exists.
+    /// `None` until instantiation: it has to be set later.
     memory: Option<Memory>,
     pub go_state: GoRuntimeState,
 }
 
 impl CustomEnvData {
     pub(crate) fn set_memory(&mut self, memory: Memory) {
+        assert!(self.memory.is_none());
         self.memory = Some(memory);
     }
 }
