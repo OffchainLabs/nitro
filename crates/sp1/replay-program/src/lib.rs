@@ -2,3 +2,4 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 pub mod replay;
+pub mod state;
