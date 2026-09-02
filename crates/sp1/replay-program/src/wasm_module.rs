@@ -11,30 +11,39 @@ use wasmer::{
 
 use crate::host_env::HostEnv;
 
-/// Deserializes the AOT-compiled replay.wasm and instantiates it against the host API.
-pub fn instantiate(wasmu: &'static [u8]) -> (Store, Instance) {
-    let mut store = Store::new(Engine::headless());
-    let wasmu = bytes::Bytes::from_static(wasmu);
-    let module = unsafe { Module::deserialize(&store, wasmu) }.expect("deserialize wasmu");
-    let (imports, func_env) = build_imports(&mut store);
-    let instance = Instance::new(&mut store, &module, &imports).expect("instantiate wasmu");
-
-    // Imports are built before the memory exists; backfill it from the instance's exports.
-    let memory = instance
-        .exports
-        .get_memory("memory")
-        .expect("exported memory");
-    func_env.as_mut(&mut store).set_memory(memory.clone());
-
-    (store, instance)
+/// The instantiated replay.wasm, ready to run against the host API.
+pub struct WasmModule {
+    store: Store,
+    instance: Instance,
 }
 
-pub fn run(store: &mut Store, instance: &Instance) {
-    let start = instance
-        .exports
-        .get_function("_start")
-        .expect("_start export");
-    start.call(store, &[]).expect("run replay.wasm");
+impl WasmModule {
+    /// Deserializes the AOT-compiled replay.wasm and instantiates it against the host API.
+    pub fn instantiate(wasmu: &'static [u8]) -> Self {
+        let mut store = Store::new(Engine::headless());
+        let wasmu = bytes::Bytes::from_static(wasmu);
+        let module = unsafe { Module::deserialize(&store, wasmu) }.expect("deserialize wasmu");
+        let (imports, func_env) = build_imports(&mut store);
+        let instance = Instance::new(&mut store, &module, &imports).expect("instantiate wasmu");
+
+        // Imports are built before the memory exists; backfill it from the instance's exports.
+        let memory = instance
+            .exports
+            .get_memory("memory")
+            .expect("exported memory");
+        func_env.as_mut(&mut store).set_memory(memory.clone());
+
+        Self { store, instance }
+    }
+
+    pub fn run(&mut self) {
+        let start = self
+            .instance
+            .exports
+            .get_function("_start")
+            .expect("_start export");
+        start.call(&mut self.store, &[]).expect("run replay.wasm");
+    }
 }
 
 /// Builds the host API for replay.wasm; a missing import fails instantiation by name.
