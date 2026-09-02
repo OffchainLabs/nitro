@@ -3,30 +3,52 @@
 
 //! Hosting of the AOT-compiled replay.wasm inside the zkVM.
 
+use caller_env::wasip1_stub::host as wasi;
 use wasmer::{
-    Engine, ExternType, Function, Imports, Instance, Module, RuntimeError, Store,
+    Engine, ExternType, Function, FunctionEnv, Imports, Instance, Module, RuntimeError, Store,
     sys::NativeEngineExt,
 };
+
+use crate::state::CustomEnvData;
 
 /// Deserializes the AOT-compiled replay.wasm and instantiates it against the host API.
 pub fn instantiate(wasmu: &'static [u8]) -> (Store, Instance) {
     let mut store = Store::new(Engine::headless());
     let wasmu = bytes::Bytes::from_static(wasmu);
     let module = unsafe { Module::deserialize(&store, wasmu) }.expect("deserialize wasmu");
-    let imports = build_imports(&mut store, &module);
+    let (imports, func_env) = build_imports(&mut store, &module);
     let instance = Instance::new(&mut store, &module, &imports).expect("instantiate wasmu");
+
+    // Imports are built before the memory exists; backfill it from the instance's exports.
+    let memory = instance
+        .exports
+        .get_memory("memory")
+        .expect("exported memory");
+    func_env.as_mut(&mut store).set_memory(memory.clone());
+
     (store, instance)
 }
 
 pub fn run(store: &mut Store, instance: &Instance) {
-    let start = instance.exports.get_function("_start").expect("_start export");
+    let start = instance
+        .exports
+        .get_function("_start")
+        .expect("_start export");
     start.call(store, &[]).expect("run replay.wasm");
 }
 
-/// Builds the host API for replay.wasm: currently stub imports that trap when called.
-fn build_imports(store: &mut Store, module: &Module) -> Imports {
+/// Builds the host API for replay.wasm: real wasi imports; everything else (including
+/// `proc_exit`, which is runner policy) is a stub import that traps when called.
+fn build_imports(store: &mut Store, module: &Module) -> (Imports, FunctionEnv<CustomEnvData>) {
+    let func_env = FunctionEnv::new(store, CustomEnvData::default());
+
     let mut imports = Imports::new();
+    imports.register_namespace("wasi_snapshot_preview1", wasi::exports(store, &func_env));
+
     for import in module.imports() {
+        if imports.exists(import.module(), import.name()) {
+            continue;
+        }
         let ExternType::Function(func_ty) = import.ty() else {
             panic!("unsupported non-function import: {import:?}");
         };
@@ -38,5 +60,6 @@ fn build_imports(store: &mut Store, module: &Module) -> Imports {
         });
         imports.define(import.module(), import.name(), stub);
     }
-    imports
+
+    (imports, func_env)
 }
