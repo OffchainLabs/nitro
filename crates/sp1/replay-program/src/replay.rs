@@ -3,10 +3,12 @@
 
 //! Hosting of the AOT-compiled replay.wasm inside the zkVM.
 
-use caller_env::{arbcrypto::host as arbcrypto, wasip1_stub::host as wasi};
+use caller_env::{GuestPtr, arbcrypto::host as arbcrypto, wasip1_stub::host as wasi};
+use replay_io::recv::ValidationPayload;
+use validation::ValidationInput;
 use wasmer::{
-    Engine, ExternType, Function, FunctionEnv, Imports, Instance, Module, RuntimeError, Store,
-    imports, sys::NativeEngineExt,
+    Engine, ExternType, Function, FunctionEnv, FunctionEnvMut, Imports, Instance, Module,
+    RuntimeError, Store, imports, sys::NativeEngineExt,
 };
 
 use crate::state::CustomEnvData;
@@ -52,6 +54,12 @@ fn build_imports(store: &mut Store, module: &Module) -> (Imports, FunctionEnv<Cu
             "ecrecovery" => func!(arbcrypto::ecrecovery::<CustomEnvData>),
             "keccak256" => func!(arbcrypto::keccak256::<CustomEnvData>),
         },
+        "hooks" => {
+            "beforeFirstIO" => func!(dump_elf),
+        },
+        "wavmio" => {
+            "getGlobalStateBytes32" => func!(get_global_state_bytes32),
+        },
     };
     imports.register_namespace("wasi_snapshot_preview1", wasi::exports(store, &func_env));
 
@@ -72,4 +80,26 @@ fn build_imports(store: &mut Store, module: &Module) -> (Imports, FunctionEnv<Cu
     }
 
     (imports, func_env)
+}
+
+/// Dumps the initialized guest as an ELF; replay.wasm calls this hook right before its first IO,
+/// i.e. once all input-independent work is done.
+fn dump_elf(_ctx: FunctionEnvMut<CustomEnvData>) {
+    sp1_zkvm::syscalls::syscall_dump_elf();
+}
+
+/// Temporary stand-in for the first wavmio read: consumes the validation payload and halts.
+/// Bootload ends here by design; validation is still mocked.
+fn get_global_state_bytes32(_ctx: FunctionEnvMut<CustomEnvData>, _idx: u32, _out_ptr: GuestPtr) {
+    match replay_io::recv::validation_payload() {
+        ValidationPayload::Bootload => sp1_zkvm::syscalls::syscall_halt(0),
+        ValidationPayload::Input(payload) => {
+            let input = ValidationInput::from_bytes(payload).expect("parse validation input");
+            println!(
+                "Validation MOCKED with hash 0x{}",
+                hex::encode(input.large_globals[0])
+            );
+            sp1_zkvm::syscalls::syscall_halt(0);
+        }
+    }
 }
