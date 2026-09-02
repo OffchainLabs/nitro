@@ -1655,7 +1655,6 @@ where
             // marks the tx for sequencer filtering (`FilterTx`); unreachable
             // on-chain while `storage_cache_limit` is hardwired to 0, a
             // future producer/RPC path must add the filtering side.
-            tracing::info!(target: "stylus", "storage cache limit exceeded");
             InterpreterResult::new(InstructionResult::PrecompileError, Bytes::new(), zero_gas())
         }
     }
