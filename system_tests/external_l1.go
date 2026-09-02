@@ -127,10 +127,8 @@ func (c *externalL1MiningClient) ReleaseMining(ctx context.Context) error {
 		}
 		rawTxs = append(rawTxs, raw)
 	}
-	if _, err := c.commitBlock(ctx, &rawTxs); err != nil {
-		return fmt.Errorf("release mining: mine %d held txs: %w", len(rawTxs), err)
-	}
-	return nil
+	_, err := c.commitBlock(ctx, &rawTxs)
+	return err
 }
 
 // AdvanceTime makes future blocks at least d newer and immediately seals an
@@ -237,28 +235,10 @@ func (c *externalL1MiningClient) CallContext(ctx context.Context, result interfa
 			c.heldTxs = append(c.heldTxs, sentTx)
 			return nil
 		}
-		_, err := c.commitSentTransactions(ctx, []hexutil.Bytes{sentRaw})
+		_, err := c.commitBlock(ctx, &[]hexutil.Bytes{sentRaw})
 		return err
 	}
 	return nil
-}
-
-// commitSentTransactions mines the just-accepted transactions into a block by
-// forcing their inclusion. Relying on pool-based selection instead would race
-// geth's asynchronous txpool promotion and occasionally mine an empty block.
-// Forced inclusion fails for legitimately stale transactions (e.g. a replaced
-// nonce), so fall back to pool selection in that case. If the fallback fails
-// too, the returned error reports both failures.
-func (c *externalL1MiningClient) commitSentTransactions(ctx context.Context, rawTxs []hexutil.Bytes) (common.Hash, error) {
-	blockHash, err := c.commitBlock(ctx, &rawTxs)
-	if err == nil {
-		return blockHash, nil
-	}
-	blockHash, fallbackErr := c.commitBlock(ctx, nil)
-	if fallbackErr != nil {
-		return common.Hash{}, fmt.Errorf("forced inclusion failed (%w) and pool fallback failed: %w", err, fallbackErr)
-	}
-	return blockHash, nil
 }
 
 func transactionFromRPCArgs(args []interface{}) (*types.Transaction, hexutil.Bytes, error) {
@@ -321,7 +301,7 @@ func (c *externalL1MiningClient) BatchCallContext(ctx context.Context, batch []r
 			c.heldTxs = append(c.heldTxs, acceptedTxs...)
 			return nil
 		}
-		_, err := c.commitSentTransactions(ctx, acceptedRaws)
+		_, err := c.commitBlock(ctx, &acceptedRaws)
 		return err
 	}
 	return nil
@@ -349,6 +329,12 @@ func (c *externalL1MiningClient) CommitTransactions(ctx context.Context, txs []*
 	return err
 }
 
+// commitBlock seals one block on top of the current head. Passing the
+// transactions forces their inclusion. Relying on pool-based selection instead
+// would race geth's asynchronous txpool promotion and occasionally mine an
+// empty block. Inclusion is strict: if any listed transaction is invalid, geth
+// mines nothing and returns the rejection. A nil list lets geth pick from its
+// pool.
 func (c *externalL1MiningClient) commitBlock(ctx context.Context, txs *[]hexutil.Bytes) (common.Hash, error) {
 	header, err := ethclient.NewClient(c.inner).HeaderByNumber(ctx, nil)
 	if err != nil {
