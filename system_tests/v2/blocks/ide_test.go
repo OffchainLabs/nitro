@@ -13,4 +13,6 @@ func TestMain(m *testing.M) {
 	systest.RunTestMain(m)
 }
 
-func TestPending(t *testing.T) { systest.RunGroup(t, pendingBlockTests) }
+func TestPending(t *testing.T) { systest.RunScenarios(t, pendingBlockTests) }
+
+func TestHistoricalBlockHash(t *testing.T) { systest.RunScenarios(t, historicalBlockHashTests) }
