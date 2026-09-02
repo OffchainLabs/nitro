@@ -18,6 +18,11 @@ pub fn instantiate(wasmu: &'static [u8]) -> (Store, Instance) {
     (store, instance)
 }
 
+pub fn run(store: &mut Store, instance: &Instance) {
+    let start = instance.exports.get_function("_start").expect("_start export");
+    start.call(store, &[]).expect("run replay.wasm");
+}
+
 /// Builds the host API for replay.wasm: currently stub imports that trap when called.
 fn build_imports(store: &mut Store, module: &Module) -> Imports {
     let mut imports = Imports::new();

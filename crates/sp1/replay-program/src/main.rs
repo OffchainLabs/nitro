@@ -12,7 +12,9 @@ use validation::ValidationInput;
 
 fn main() {
     let inputs = replay_io::recv::bootload_inputs();
-    let (_store, _instance) = replay::instantiate(inputs.wasmu);
+    let (mut store, instance) = replay::instantiate(inputs.wasmu);
+
+    replay::run(&mut store, &instance);
 
     sp1_zkvm::syscalls::syscall_dump_elf();
 
