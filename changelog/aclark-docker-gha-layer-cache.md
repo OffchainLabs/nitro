@@ -1,2 +1,2 @@
 ### Internal
-- CI: enable BuildKit layer caching (`cache-from`/`cache-to: type=gha,mode=max`) on the `docker.yml` nitro-node-dev build. Layer cache is served by the in-cluster S3-backed Actions cache server (in-region, same one behind `actions/cache`), so the expensive but rarely-changing stages — the Rust prover/wasm-libs/wavm-machine builds, the rustup toolchain, and `go mod download` — are restored across PRs instead of rebuilt, while only the final Go `make build` recompiles. `mode=max` caches intermediate stages (where the win is); `ignore-error=true` means a cache-server hiccup can never fail the build (it just builds uncached).
+- CI: enable BuildKit layer caching (`cache-from`/`cache-to: type=gha,mode=max`) on the `docker.yml` nitro-node-dev build.
