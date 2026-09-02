@@ -6,13 +6,13 @@
 #[cfg(target_os = "zkvm")]
 sp1_zkvm::entrypoint!(main);
 
-use replay_program::replay;
+use replay_program::wasm_module;
 
 fn main() {
     let inputs = replay_io::recv::bootload_inputs();
-    let (mut store, instance) = replay::instantiate(inputs.wasmu);
+    let (mut store, instance) = wasm_module::instantiate(inputs.wasmu);
 
-    replay::run(&mut store, &instance);
+    wasm_module::run(&mut store, &instance);
 
     unreachable!("replay.wasm halts inside its first wavmio call");
 }

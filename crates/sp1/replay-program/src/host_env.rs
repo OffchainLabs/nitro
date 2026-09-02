@@ -1,8 +1,6 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
-//! Host-side state shared by replay.wasm's imports.
-
 use caller_env::{ExecEnv, GoRuntimeState, wasmer_traits::HasMemory};
 use rand::Rng;
 use wasmer::Memory;
