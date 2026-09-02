@@ -27,6 +27,7 @@ import (
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbos"
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
+	"github.com/offchainlabs/nitro/arbutil"
 )
 
 // newEnv seeds the runtime Env for a node build.
@@ -160,9 +161,14 @@ func (e *Env) requireFollower() {
 }
 
 // waitFollowersSynced blocks until every follower executes the sequencer's
-// message count, mining an L1 block while behind so batches post and heads advance.
+// reachable message count, mining an L1 block while behind so batches post and
+// heads advance.
 func (e *Env) waitFollowersSynced() error {
 	target, err := e.L2.Consensus.TxStreamer.GetMessageCount()
+	if err != nil {
+		return err
+	}
+	target, err = e.reachableTarget(target)
 	if err != nil {
 		return err
 	}
@@ -201,6 +207,23 @@ func (e *Env) waitFollowersSynced() error {
 		return fmt.Errorf("%s: %w (at %d, want %d)", f.name, werr, lastGot, uint64(target))
 	}
 	return nil
+}
+
+// reachableTarget drops trailing batch-posting reports, which the poster leaves
+// unbatched by default. The wait polls for got >= target, so a low target only
+// ever finishes early, while one the poster never reaches hangs.
+func (e *Env) reachableTarget(target arbutil.MessageIndex) (arbutil.MessageIndex, error) {
+	for target > 0 {
+		msg, err := e.L2.Consensus.TxStreamer.GetMessage(target - 1)
+		if err != nil {
+			return 0, err
+		}
+		if msg.Message.Header.Kind != arbostypes.L1MessageType_BatchPostingReport {
+			break
+		}
+		target--
+	}
+	return target, nil
 }
 
 // SendSignedTxViaL1 posts a signed L2 tx through the L1 delayed inbox, advances

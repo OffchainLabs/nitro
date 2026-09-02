@@ -49,7 +49,8 @@ func ensureTxSucceededWithin(ctx context.Context, client *ethclient.Client, tx *
 	return receipt, nil
 }
 
-func isTxIndexing(err error) bool {
+// IsTxIndexing reports whether err is the RPC error returned while the tx index is still catching up.
+func IsTxIndexing(err error) bool {
 	return err != nil && strings.Contains(strings.ToLower(err.Error()), "indexing is in progress")
 }
 
@@ -93,7 +94,7 @@ func waitForTxWithTimeout(ctx context.Context, client *ethclient.Client, hash co
 	var receipt *types.Receipt
 	err := defaultBackoff.until(ctx, func() (bool, error) {
 		r, err := client.TransactionReceipt(ctx, hash)
-		if errors.Is(err, ethereum.NotFound) || isTxIndexing(err) {
+		if errors.Is(err, ethereum.NotFound) || IsTxIndexing(err) {
 			return false, nil
 		}
 		if err != nil {
