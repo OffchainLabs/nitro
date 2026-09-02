@@ -14,6 +14,6 @@ rust-version.workspace = true
 bytes = { workspace = true }
 hex = { workspace = true, features = ["alloc"] }
 replay-io = { workspace = true }
-sp1-zkvm = { workspace = true, features = ["may_dump_elf"] }
+sp1-zkvm = { workspace = true, features = ["may_dump_elf", "untrusted_programs"] }
 validation = { workspace = true, features = ["rkyv"] }
 wasmer = { workspace = true, features = ["baremetal"] }
