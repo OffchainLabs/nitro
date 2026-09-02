@@ -973,6 +973,9 @@ func (s *TransactionStreamer) countDuplicateMessages(
 			return 0, false, nil, err
 		}
 		nextMessage := messages[curMsg]
+		if nextMessage.MessageWithMeta.Message == nil || nextMessage.MessageWithMeta.Message.Header == nil {
+			return 0, false, nil, fmt.Errorf("nil message or header at index %v", msgIdx)
+		}
 		nextMessage.MessageWithMeta.Message.ResetLegacyCostFromBatchStats()
 		wantMessage, err := rlp.EncodeToBytes(nextMessage.MessageWithMeta)
 		if err != nil {
