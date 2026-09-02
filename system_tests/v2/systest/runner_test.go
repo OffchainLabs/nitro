@@ -1,6 +1,8 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
+//go:build systest
+
 // External test package: blank-imports the test subpackages so their
 // registrations run, then hands off to systest.Run. Lives outside
 // package systest to avoid an import cycle (systest can't import the suites).
