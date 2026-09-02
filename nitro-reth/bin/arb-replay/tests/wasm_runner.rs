@@ -30,6 +30,87 @@ struct RunnerEnv {
     stdout: Vec<u8>,
     compress_params: Option<(u32, u32, Dictionary)>,
     decompress_dictionary: Option<Dictionary>,
+    activation: Option<ActivationCall>,
+    fail_activation: bool,
+}
+
+/// Everything the guest passed to `programs.activate_v2`, for ABI pinning.
+#[derive(Debug, PartialEq)]
+struct ActivationCall {
+    wasm: Vec<u8>,
+    codehash: [u8; 32],
+    stylus_version: u32,
+    arbos_version: u64,
+    debug: u32,
+    page_limit: u16,
+    gas: u64,
+    err_buf_len: u32,
+}
+
+/// Canned results the mock runner reports back through the out-pointers.
+const MOCK_MODULE_HASH: [u8; 32] = [0x42; 32];
+const MOCK_FOOTPRINT: u16 = 77;
+const MOCK_ASM_ESTIMATE: u32 = 0xAABB_CCDD;
+const MOCK_INIT_GAS: u16 = 0x1234;
+const MOCK_CACHED_INIT_GAS: u16 = 0x0567;
+const MOCK_ACTIVATION_GAS_COST: u64 = 12_345;
+const MOCK_ACTIVATION_ERROR: &[u8] = b"mock activation rejection";
+
+/// Mock `programs.activate_v2`: records every argument and writes distinctive
+/// values through each out-pointer, so the guest's echo pins the whole ABI.
+#[allow(clippy::too_many_arguments)]
+fn mock_activate_v2(
+    mut ctx: FunctionEnvMut<RunnerEnv>,
+    wasm_ptr: GuestPtr,
+    wasm_size: u32,
+    pages_ptr: GuestPtr,
+    asm_estimate_ptr: GuestPtr,
+    init_gas_ptr: GuestPtr,
+    cached_init_gas_ptr: GuestPtr,
+    stylus_version: u32,
+    arbos_version: u64,
+    debug: u32,
+    codehash: GuestPtr,
+    module_hash_ptr: GuestPtr,
+    gas_ptr: GuestPtr,
+    err_buf: GuestPtr,
+    err_buf_len: u32,
+) -> u32 {
+    let (data, store) = ctx.data_and_store_mut();
+    let fail = data.fail_activation;
+    let mut mem = WasmerMem::new(data.memory(), store);
+
+    let gas = mem.read_u64(gas_ptr);
+    data.activation = Some(ActivationCall {
+        wasm: mem.read_slice(wasm_ptr, wasm_size as usize),
+        codehash: mem.read_fixed(codehash),
+        stylus_version,
+        arbos_version,
+        debug,
+        page_limit: mem.read_u16(pages_ptr),
+        gas,
+        err_buf_len,
+    });
+
+    if fail {
+        assert!(MOCK_ACTIVATION_ERROR.len() as u32 <= err_buf_len);
+        mem.write_slice(err_buf, MOCK_ACTIVATION_ERROR);
+        mem.write_u64(gas_ptr, 0);
+        mem.write_u16(pages_ptr, 0);
+        mem.write_u32(asm_estimate_ptr, 0);
+        mem.write_u16(init_gas_ptr, 0);
+        mem.write_u16(cached_init_gas_ptr, 0);
+        mem.write_slice(module_hash_ptr, &[0u8; 32]);
+        return MOCK_ACTIVATION_ERROR.len() as u32;
+    }
+
+    mem.write_u16(pages_ptr, MOCK_FOOTPRINT);
+    mem.write_u32(asm_estimate_ptr, MOCK_ASM_ESTIMATE);
+    mem.write_u16(init_gas_ptr, MOCK_INIT_GAS);
+    mem.write_u16(cached_init_gas_ptr, MOCK_CACHED_INIT_GAS);
+    mem.write_slice(module_hash_ptr, &MOCK_MODULE_HASH);
+    mem.write_u64(gas_ptr, gas - MOCK_ACTIVATION_GAS_COST);
+    0 // success
 }
 
 impl HasMemory for RunnerEnv {
@@ -157,6 +238,9 @@ fn build_imports(store: &mut Store, func_env: &FunctionEnv<RunnerEnv>) -> Import
             "brotli_compress" => func!(mock_compress),
             "brotli_decompress" => func!(mock_decompress),
         },
+        "programs" => {
+            "activate_v2" => func!(mock_activate_v2),
+        },
     };
     let mut wasi_ns = wasi::exports(store, func_env);
     wasi_ns.insert(
@@ -190,12 +274,12 @@ fn instantiate_guest(
 }
 
 /// Runs the guest's entrypoint to completion.
-fn run_guest(store: &mut Store, instance: &Instance) {
+fn run_guest(store: &mut Store, instance: &Instance) -> Result<(), RuntimeError> {
     let start = instance
         .exports
         .get_typed_function::<(), ()>(store, "_start")
         .expect("_start export");
-    start.call(store).expect("wasm execution");
+    start.call(store)
 }
 
 /// Returns everything the guest printed.
@@ -211,7 +295,7 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
     let func_env = FunctionEnv::new(&mut store, RunnerEnv::default());
 
     let instance = instantiate_guest(&mut store, &wasm, &func_env);
-    run_guest(&mut store, &instance);
+    run_guest(&mut store, &instance).expect("wasm execution");
 
     let stdout = guest_stdout(&store, &func_env);
     let env = func_env.as_ref(&store);
@@ -235,4 +319,67 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
         "guest passed unexpected compress arguments"
     );
     assert_eq!(env.decompress_dictionary, Some(Dictionary::Empty));
+
+    // The activation section pins the `programs.activate_v2` ABI: the recorded
+    // arguments prove the ordering the guest marshaled, and the echoed line
+    // proves each out-pointer landed in the right field.
+    assert_eq!(
+        env.activation,
+        Some(ActivationCall {
+            wasm: wat::parse_str(arb_replay::ACTIVATE_FIXTURE_WAT).expect("compile fixture wat"),
+            codehash: arb_replay::ACTIVATION_PARAMS.codehash,
+            stylus_version: u32::from(arb_replay::ACTIVATION_PARAMS.stylus_version),
+            arbos_version: arb_replay::ACTIVATION_PARAMS.arbos_version,
+            debug: u32::from(arb_replay::ACTIVATION_PARAMS.debug),
+            page_limit: arb_replay::ACTIVATION_PARAMS.page_limit,
+            gas: arb_replay::ACTIVATION_PARAMS.gas,
+            err_buf_len: 1024,
+        }),
+        "guest passed unexpected activation arguments"
+    );
+    let expected = format!(
+        "arb-replay stylus activation: ok (module 0x{}, footprint {MOCK_FOOTPRINT}, init {MOCK_INIT_GAS}, cached {MOCK_CACHED_INIT_GAS}, asm {MOCK_ASM_ESTIMATE}, gas left {})",
+        "42".repeat(32),
+        arb_replay::ACTIVATION_PARAMS.gas - MOCK_ACTIVATION_GAS_COST,
+    );
+    assert!(
+        stdout.contains(&expected),
+        "activation echo mismatch: {stdout:?}"
+    );
+}
+
+#[test]
+#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
+fn replay_wasm_surfaces_activation_errors() {
+    let wasm = std::fs::read(build_wasm()).expect("read arb-replay.wasm");
+    let mut store = Store::default();
+    let func_env = FunctionEnv::new(
+        &mut store,
+        RunnerEnv {
+            fail_activation: true,
+            ..RunnerEnv::default()
+        },
+    );
+
+    let instance = instantiate_guest(&mut store, &wasm, &func_env);
+    let trap = run_guest(&mut store, &instance)
+        .expect_err("guest must not report success when activation fails");
+
+    let stdout = guest_stdout(&store, &func_env);
+    assert!(
+        stdout.contains("arb-replay brotli round-trip: ok"),
+        "unexpected wasm output: {stdout:?}"
+    );
+    assert!(
+        !stdout.contains("stylus activation: ok"),
+        "guest reported success despite the host failing activation: {stdout:?}"
+    );
+    assert!(
+        stdout.contains(r#"Activation("mock activation rejection")"#),
+        "host-written error missing from guest output: {stdout:?} (trap: {trap})"
+    );
+    assert!(
+        func_env.as_ref(&store).activation.is_some(),
+        "activation arguments were not recorded"
+    );
 }
