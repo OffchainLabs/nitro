@@ -14,10 +14,10 @@ func TestMain(m *testing.M) {
 	systest.RunTestMain(m)
 }
 
-func TestOwnership(t *testing.T) { systest.RunGroup(t, ownershipTests) }
+func TestOwnership(t *testing.T) { systest.RunScenarios(t, ownershipTests) }
 
-func TestPrecompileInclusion(t *testing.T) { systest.RunGroup(t, precompileInclusionTests) }
+func TestPrecompileInclusion(t *testing.T) { systest.RunScenarios(t, precompileInclusionTests) }
 
-func TestPrecompileSanity(t *testing.T) { systest.RunGroup(t, precompileSanityTests) }
+func TestPrecompileSanity(t *testing.T) { systest.RunScenarios(t, precompileSanityTests) }
 
-func TestNativeToken(t *testing.T) { systest.RunGroup(t, nativeTokenTests) }
+func TestNativeToken(t *testing.T) { systest.RunScenarios(t, nativeTokenTests) }
