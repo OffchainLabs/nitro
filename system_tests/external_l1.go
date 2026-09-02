@@ -86,7 +86,9 @@ func (c *externalL1MiningClient) HeldTransactions() []*types.Transaction {
 }
 
 // ReleaseMining mines held transactions in submission order, collapsing
-// replacement transactions onto the original sender/nonce position.
+// replacement transactions onto the original sender/nonce position. Inclusion
+// is strict: every held transaction must be valid in the new block, otherwise
+// no block is mined and the geth rejection is returned to the test.
 func (c *externalL1MiningClient) ReleaseMining(ctx context.Context) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -106,8 +108,7 @@ func (c *externalL1MiningClient) ReleaseMining(ctx context.Context) error {
 	for _, tx := range held {
 		sender, err := types.Sender(types.LatestSignerForChainID(tx.ChainId()), tx)
 		if err != nil {
-			_, err := c.commitBlock(ctx, nil)
-			return err
+			return fmt.Errorf("release mining: recover sender of held tx %s: %w", tx.Hash(), err)
 		}
 		key := senderNonce{sender: sender, nonce: tx.Nonce()}
 		if i, ok := position[key]; ok {
@@ -121,13 +122,14 @@ func (c *externalL1MiningClient) ReleaseMining(ctx context.Context) error {
 	for _, tx := range ordered {
 		raw, err := tx.MarshalBinary()
 		if err != nil {
-			_, err := c.commitBlock(ctx, nil)
-			return err
+			return fmt.Errorf("release mining: encode held tx %s: %w", tx.Hash(), err)
 		}
 		rawTxs = append(rawTxs, raw)
 	}
-	_, err := c.commitSentTransactions(ctx, rawTxs)
-	return err
+	if _, err := c.commitBlock(ctx, &rawTxs); err != nil {
+		return fmt.Errorf("release mining: mine %d held txs: %w", len(rawTxs), err)
+	}
+	return nil
 }
 
 // AdvanceTime makes future blocks at least d newer and immediately seals an
@@ -244,11 +246,16 @@ func (c *externalL1MiningClient) CallContext(ctx context.Context, result interfa
 // forcing their inclusion. Relying on pool-based selection instead would race
 // geth's asynchronous txpool promotion and occasionally mine an empty block.
 // Forced inclusion fails for legitimately stale transactions (e.g. a replaced
-// nonce), so fall back to pool selection in that case.
+// nonce), so fall back to pool selection in that case. If the fallback fails
+// too, the returned error reports both failures.
 func (c *externalL1MiningClient) commitSentTransactions(ctx context.Context, rawTxs []hexutil.Bytes) (common.Hash, error) {
 	blockHash, err := c.commitBlock(ctx, &rawTxs)
-	if err != nil {
-		return c.commitBlock(ctx, nil)
+	if err == nil {
+		return blockHash, nil
+	}
+	blockHash, fallbackErr := c.commitBlock(ctx, nil)
+	if fallbackErr != nil {
+		return common.Hash{}, fmt.Errorf("forced inclusion failed (%w) and pool fallback failed: %w", err, fallbackErr)
 	}
 	return blockHash, nil
 }
