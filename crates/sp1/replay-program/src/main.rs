@@ -9,8 +9,14 @@ sp1_zkvm::entrypoint!(main);
 use replay_io::recv::ValidationPayload;
 use validation::ValidationInput;
 
+use wasmer::{Engine, Module, Store, sys::NativeEngineExt};
+
 fn main() {
-    let _inputs = replay_io::recv::bootload_inputs();
+    let inputs = replay_io::recv::bootload_inputs();
+    let wasmu = bytes::Bytes::from_static(inputs.wasmu);
+
+    let store = Store::new(Engine::headless());
+    let _module = unsafe { Module::deserialize(&store, wasmu) }.expect("deserialize wasmu");
 
     sp1_zkvm::syscalls::syscall_dump_elf();
 

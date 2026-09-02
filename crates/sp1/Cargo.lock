@@ -3905,10 +3905,12 @@ dependencies = [
 name = "replay-program"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "hex",
  "replay-io",
  "sp1-zkvm",
  "validation",
+ "wasmer",
 ]
 
 [[package]]
