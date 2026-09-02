@@ -63,22 +63,6 @@ fn build_imports(store: &mut Store, module: &Module) -> (Imports, FunctionEnv<Ho
     };
     imports.register_namespace("wasi_snapshot_preview1", wasi::exports(store, &func_env));
 
-    for import in module.imports() {
-        if imports.exists(import.module(), import.name()) {
-            continue;
-        }
-        let ExternType::Function(func_ty) = import.ty() else {
-            panic!("unsupported non-function import: {import:?}");
-        };
-        let name = format!("{}::{}", import.module(), import.name());
-        let stub = Function::new(store, func_ty, move |_args| {
-            Err(RuntimeError::new(format!(
-                "unexpected call to stub import {name}"
-            )))
-        });
-        imports.define(import.module(), import.name(), stub);
-    }
-
     (imports, func_env)
 }
 
