@@ -1618,9 +1618,7 @@ where
     }
 
     let consumed_gas_left = match outcome {
-        UserOutcome::OutOfInk
-        | UserOutcome::OutOfStack
-        | UserOutcome::StorageCacheLimitExceeded => 0,
+        UserOutcome::OutOfInk | UserOutcome::OutOfStack => 0,
         _ => gas_left,
     };
     // Gas forwarded to sub-calls is attributed by the callee frame, so exclude
