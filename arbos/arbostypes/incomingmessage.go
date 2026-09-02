@@ -205,11 +205,15 @@ func (msg *L1IncomingMessage) FillInBatchGasFields(batchFetcher FallibleBatchFet
 
 func (msg *L1IncomingMessage) ResetLegacyCostFromBatchStats() {
 	if msg.BatchDataStats == nil {
-		msg.LegacyBatchGasCost = nil
+		if msg.LegacyBatchGasCost != nil {
+			msg.LegacyBatchGasCost = nil
+		}
 		return
 	}
 	legacyCost := LegacyCostForStats(msg.BatchDataStats)
-	msg.LegacyBatchGasCost = &legacyCost
+	if msg.LegacyBatchGasCost == nil || *msg.LegacyBatchGasCost != legacyCost {
+		msg.LegacyBatchGasCost = &legacyCost
+	}
 }
 
 func (msg *L1IncomingMessage) FillInBatchGasFieldsWithParentBlock(batchFetcher FallibleBatchFetcherWithParentBlock, parentChainBlockNumber uint64) error {
