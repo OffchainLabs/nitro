@@ -297,25 +297,60 @@ impl StylusEvmApi {
                 let r: &mut dyn JournalAccess = &mut *journal;
                 core::mem::transmute(r)
             };
-            Self {
+            Self::from_journal(
                 journal,
                 address,
                 caller,
                 call_value,
-                storage_cache: StorageCache::new(storage_cache_limit),
-                sstore_refund: 0,
-                return_data: Vec::new(),
                 read_only,
                 arbos_version,
+                storage_cache_limit,
                 ctx_ptr,
                 precompile_ctx_ptr,
                 do_call,
                 do_create,
-                last_code: None,
-                multi_gas: MultiGas::zero(),
-                sub_call_gas: 0,
-                pages: PageTracker::default(),
-            }
+            )
+        }
+    }
+
+    /// [`Self::new`] with the `DB` type already erased. Tests use it to run
+    /// against a mock [`JournalAccess`] instead of a revm journal.
+    ///
+    /// # Safety
+    ///
+    /// Same contract as [`Self::new`].
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn from_journal(
+        journal: *mut dyn JournalAccess,
+        address: Address,
+        caller: Address,
+        call_value: U256,
+        read_only: bool,
+        arbos_version: u64,
+        storage_cache_limit: u32,
+        ctx_ptr: *mut (),
+        precompile_ctx_ptr: *const (),
+        do_call: Option<DoCallFn>,
+        do_create: Option<DoCreateFn>,
+    ) -> Self {
+        Self {
+            journal,
+            address,
+            caller,
+            call_value,
+            storage_cache: StorageCache::new(storage_cache_limit),
+            sstore_refund: 0,
+            return_data: Vec::new(),
+            read_only,
+            arbos_version,
+            ctx_ptr,
+            precompile_ctx_ptr,
+            do_call,
+            do_create,
+            last_code: None,
+            multi_gas: MultiGas::zero(),
+            sub_call_gas: 0,
+            pages: PageTracker::default(),
         }
     }
 

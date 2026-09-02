@@ -14,7 +14,6 @@
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn __rust_probestack() {}
 
-use alloy_primitives::{Address, B256};
 use arb_stylus::{
     Gas, Ink,
     config::{CompileConfig, StylusConfig},
@@ -22,7 +21,6 @@ use arb_stylus::{
     native::NativeInstance,
     pages::PageTracker,
 };
-use arbos::programs::types::EvmData;
 use nitro_arbutil::{
     Bytes20, Bytes32,
     evm::{
@@ -31,6 +29,8 @@ use nitro_arbutil::{
     },
 };
 use wasmer::{TypedFunction, Value};
+
+mod common;
 
 const ARBOS_60: u64 = 60;
 const ARBOS_58: u64 = 58;
@@ -82,7 +82,7 @@ fn run(operand: u32, arbos_version: u64) -> Outcome {
     let mut native = NativeInstance::from_bytes(
         &wasm,
         NoopEvmApi::new(arbos_version),
-        evm_data_stub(arbos_version),
+        common::evm_data_stub(arbos_version),
         &compile,
         config,
     )
@@ -178,7 +178,7 @@ fn grow_65536_at_v58_barely_consumes_ink() {
     let mut native = NativeInstance::from_bytes(
         &wasm,
         NoopEvmApi::new(ARBOS_58),
-        evm_data_stub(ARBOS_58),
+        common::evm_data_stub(ARBOS_58),
         &compile,
         StylusConfig::default(),
     )
@@ -207,28 +207,6 @@ fn grow_16_succeeds_on_both_versions() {
 }
 
 // ── Test fixtures ───────────────────────────────────────────────────
-
-fn evm_data_stub(arbos_version: u64) -> EvmData {
-    EvmData {
-        arbos_version,
-        block_basefee: B256::ZERO,
-        chain_id: 0,
-        block_coinbase: Address::ZERO,
-        block_gas_limit: 0,
-        block_number: 0,
-        block_timestamp: 0,
-        contract_address: Address::ZERO,
-        module_hash: B256::ZERO,
-        msg_sender: Address::ZERO,
-        msg_value: B256::ZERO,
-        tx_gas_price: B256::ZERO,
-        tx_origin: Address::ZERO,
-        reentrant: 0,
-        storage_cache_limit: 0,
-        cached: false,
-        tracing: false,
-    }
-}
 
 #[derive(Debug)]
 struct NoopEvmApi {

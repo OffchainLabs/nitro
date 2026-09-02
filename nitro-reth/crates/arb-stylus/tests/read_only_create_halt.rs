@@ -20,14 +20,13 @@
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn __rust_probestack() {}
 
-use alloy_primitives::{Address, B256, address};
+use alloy_primitives::{Address, address};
 use arb_stylus::{
     Gas, Ink,
     config::{CompileConfig, StylusConfig},
     meter::{MachineMeter, MeteredMachine, STYLUS_INK_LEFT, STYLUS_INK_STATUS, STYLUS_STACK_LEFT},
     native::NativeInstance,
 };
-use arbos::programs::types::EvmData;
 use nitro_arbutil::{
     Bytes20, Bytes32,
     evm::{
@@ -36,6 +35,8 @@ use nitro_arbutil::{
     },
 };
 use wasmer::{TypedFunction, Value};
+
+mod common;
 
 const SEED_INK: i64 = i64::MAX;
 const DEPLOYED: Address = address!("00000000000000000000000000000000deadbeef");
@@ -114,7 +115,7 @@ fn run(wat: &str, outcome: CreateOutcome) -> Outcome {
     let mut native = NativeInstance::from_bytes(
         &wasm,
         ProbeEvmApi { outcome },
-        evm_data_stub(),
+        common::evm_data_stub(0),
         &compile,
         config,
     )
@@ -217,28 +218,6 @@ fn create2_success_continues() {
 }
 
 // ── Test fixtures ───────────────────────────────────────────────────
-
-fn evm_data_stub() -> EvmData {
-    EvmData {
-        arbos_version: 0,
-        block_basefee: B256::ZERO,
-        chain_id: 0,
-        block_coinbase: Address::ZERO,
-        block_gas_limit: 0,
-        block_number: 0,
-        block_timestamp: 0,
-        contract_address: Address::ZERO,
-        module_hash: B256::ZERO,
-        msg_sender: Address::ZERO,
-        msg_value: B256::ZERO,
-        tx_gas_price: B256::ZERO,
-        tx_origin: Address::ZERO,
-        reentrant: 0,
-        storage_cache_limit: 0,
-        cached: false,
-        tracing: false,
-    }
-}
 
 #[derive(Debug)]
 struct ProbeEvmApi {
