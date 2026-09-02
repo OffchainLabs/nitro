@@ -11,7 +11,7 @@ use wasmer::{
     RuntimeError, Store, imports, sys::NativeEngineExt,
 };
 
-use crate::state::CustomEnvData;
+use crate::host_env::HostEnv;
 
 /// Deserializes the AOT-compiled replay.wasm and instantiates it against the host API.
 pub fn instantiate(wasmu: &'static [u8]) -> (Store, Instance) {
@@ -41,8 +41,8 @@ pub fn run(store: &mut Store, instance: &Instance) {
 
 /// Builds the host API for replay.wasm: real wasi and arbcrypto imports; everything else
 /// (including `proc_exit`, which is runner policy) is a stub import that traps when called.
-fn build_imports(store: &mut Store, module: &Module) -> (Imports, FunctionEnv<CustomEnvData>) {
-    let func_env = FunctionEnv::new(store, CustomEnvData::default());
+fn build_imports(store: &mut Store, module: &Module) -> (Imports, FunctionEnv<HostEnv>) {
+    let func_env = FunctionEnv::new(store, HostEnv::default());
     macro_rules! func {
         ($func:expr) => {
             Function::new_typed_with_env(store, &func_env, $func)
@@ -51,8 +51,8 @@ fn build_imports(store: &mut Store, module: &Module) -> (Imports, FunctionEnv<Cu
 
     let mut imports = imports! {
         "arbcrypto" => {
-            "ecrecovery" => func!(arbcrypto::ecrecovery::<CustomEnvData>),
-            "keccak256" => func!(arbcrypto::keccak256::<CustomEnvData>),
+            "ecrecovery" => func!(arbcrypto::ecrecovery::<HostEnv>),
+            "keccak256" => func!(arbcrypto::keccak256::<HostEnv>),
         },
         "hooks" => {
             "beforeFirstIO" => func!(dump_elf),
@@ -84,13 +84,13 @@ fn build_imports(store: &mut Store, module: &Module) -> (Imports, FunctionEnv<Cu
 
 /// Dumps the initialized guest as an ELF; replay.wasm calls this hook right before its first IO,
 /// i.e. once all input-independent work is done.
-fn dump_elf(_ctx: FunctionEnvMut<CustomEnvData>) {
+fn dump_elf(_ctx: FunctionEnvMut<HostEnv>) {
     sp1_zkvm::syscalls::syscall_dump_elf();
 }
 
 /// Temporary stand-in for the first wavmio read: consumes the validation payload and halts.
 /// Bootload ends here by design; validation is still mocked.
-fn get_global_state_bytes32(_ctx: FunctionEnvMut<CustomEnvData>, _idx: u32, _out_ptr: GuestPtr) {
+fn get_global_state_bytes32(_ctx: FunctionEnvMut<HostEnv>, _idx: u32, _out_ptr: GuestPtr) {
     match replay_io::recv::validation_payload() {
         ValidationPayload::Bootload => sp1_zkvm::syscalls::syscall_halt(0),
         ValidationPayload::Input(payload) => {

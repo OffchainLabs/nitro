@@ -9,20 +9,20 @@ use wasmer::Memory;
 
 /// Data attached to the wasmer `FunctionEnv`, shared by all host functions.
 #[derive(Default)]
-pub struct CustomEnvData {
+pub struct HostEnv {
     /// `None` until instantiation: it has to be set later.
     memory: Option<Memory>,
     pub go_state: GoRuntimeState,
 }
 
-impl CustomEnvData {
+impl HostEnv {
     pub(crate) fn set_memory(&mut self, memory: Memory) {
         assert!(self.memory.is_none());
         self.memory = Some(memory);
     }
 }
 
-impl HasMemory for CustomEnvData {
+impl HasMemory for HostEnv {
     fn memory(&self) -> Memory {
         self.memory
             .clone()
@@ -30,7 +30,7 @@ impl HasMemory for CustomEnvData {
     }
 }
 
-impl ExecEnv for CustomEnvData {
+impl ExecEnv for HostEnv {
     fn advance_time(&mut self, ns: u64) {
         self.go_state.time += ns;
     }
