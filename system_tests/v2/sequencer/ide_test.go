@@ -1,7 +1,6 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
-// IDE entry points: one Test wrapper per scenario group.
 package sequencer
 
 import (
@@ -15,3 +14,5 @@ func TestMain(m *testing.M) {
 }
 
 func TestNonces(t *testing.T) { systest.RunScenarios(t, nonceTests) }
+
+func TestPGAOrdering(t *testing.T) { systest.RunScenarios(t, pgaOrderingTests) }
