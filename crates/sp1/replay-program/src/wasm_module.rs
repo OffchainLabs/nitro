@@ -5,8 +5,8 @@ use caller_env::{GuestPtr, arbcrypto::host as arbcrypto, wasip1_stub::host as wa
 use replay_io::recv::ValidationPayload;
 use validation::ValidationInput;
 use wasmer::{
-    Engine, Function, FunctionEnv, FunctionEnvMut, Imports, Instance, Module, Store, imports,
-    sys::NativeEngineExt,
+    Engine, ExternType, Function, FunctionEnv, FunctionEnvMut, Imports, Instance, Module,
+    RuntimeError, Store, imports, sys::NativeEngineExt,
 };
 
 use crate::host_env::HostEnv;
@@ -23,7 +23,7 @@ impl WasmModule {
         let mut store = Store::new(Engine::headless());
         let wasmu = bytes::Bytes::from_static(wasmu);
         let module = unsafe { Module::deserialize(&store, wasmu) }.expect("deserialize wasmu");
-        let (imports, func_env) = build_imports(&mut store);
+        let (imports, func_env) = build_imports(&mut store, &module);
         let instance = Instance::new(&mut store, &module, &imports).expect("instantiate wasmu");
 
         // Imports are built before the memory exists; backfill it from the instance's exports.
@@ -46,8 +46,9 @@ impl WasmModule {
     }
 }
 
-/// Builds the host API for replay.wasm; a missing import fails instantiation by name.
-fn build_imports(store: &mut Store) -> (Imports, FunctionEnv<HostEnv>) {
+/// Builds the host API for replay.wasm. Not-yet-implemented imports get stubs that trap when
+/// called, so instantiation succeeds and a run fails lazily, naming the first missing hostio.
+fn build_imports(store: &mut Store, module: &Module) -> (Imports, FunctionEnv<HostEnv>) {
     let func_env = FunctionEnv::new(store, HostEnv::default());
     macro_rules! func {
         ($func:expr) => {
@@ -68,6 +69,22 @@ fn build_imports(store: &mut Store) -> (Imports, FunctionEnv<HostEnv>) {
         },
     };
     imports.register_namespace("wasi_snapshot_preview1", wasi::exports(store, &func_env));
+
+    for import in module.imports() {
+        if imports.exists(import.module(), import.name()) {
+            continue;
+        }
+        let ExternType::Function(func_ty) = import.ty() else {
+            panic!("unsupported non-function import: {import:?}");
+        };
+        let name = format!("{}::{}", import.module(), import.name());
+        let stub = Function::new(store, func_ty, move |_args| {
+            Err(RuntimeError::new(format!(
+                "unexpected call to stub import {name}"
+            )))
+        });
+        imports.define(import.module(), import.name(), stub);
+    }
 
     (imports, func_env)
 }
