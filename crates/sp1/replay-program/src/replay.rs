@@ -3,10 +3,10 @@
 
 //! Hosting of the AOT-compiled replay.wasm inside the zkVM.
 
-use caller_env::wasip1_stub::host as wasi;
+use caller_env::{arbcrypto::host as arbcrypto, wasip1_stub::host as wasi};
 use wasmer::{
     Engine, ExternType, Function, FunctionEnv, Imports, Instance, Module, RuntimeError, Store,
-    sys::NativeEngineExt,
+    imports, sys::NativeEngineExt,
 };
 
 use crate::state::CustomEnvData;
@@ -37,12 +37,22 @@ pub fn run(store: &mut Store, instance: &Instance) {
     start.call(store, &[]).expect("run replay.wasm");
 }
 
-/// Builds the host API for replay.wasm: real wasi imports; everything else (including
-/// `proc_exit`, which is runner policy) is a stub import that traps when called.
+/// Builds the host API for replay.wasm: real wasi and arbcrypto imports; everything else
+/// (including `proc_exit`, which is runner policy) is a stub import that traps when called.
 fn build_imports(store: &mut Store, module: &Module) -> (Imports, FunctionEnv<CustomEnvData>) {
     let func_env = FunctionEnv::new(store, CustomEnvData::default());
+    macro_rules! func {
+        ($func:expr) => {
+            Function::new_typed_with_env(store, &func_env, $func)
+        };
+    }
 
-    let mut imports = Imports::new();
+    let mut imports = imports! {
+        "arbcrypto" => {
+            "ecrecovery" => func!(arbcrypto::ecrecovery::<CustomEnvData>),
+            "keccak256" => func!(arbcrypto::keccak256::<CustomEnvData>),
+        },
+    };
     imports.register_namespace("wasi_snapshot_preview1", wasi::exports(store, &func_env));
 
     for import in module.imports() {
