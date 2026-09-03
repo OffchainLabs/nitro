@@ -91,8 +91,10 @@ pub fn instantiate(
         &opts.validator.machine_dir,
         compiled.engine.clone(),
     )?);
+    let program_exec =
+        crate::programs::instantiate_program_exec(&mut store, &func_env, &libraries)?;
     let programs =
-        crate::programs::programs_namespace(&mut store, &func_env, &compiled.module, &libraries)?;
+        crate::programs::programs_namespace(&mut store, &func_env, &compiled.module, program_exec)?;
     imports.register_namespace("programs", programs);
     func_env.as_mut(&mut store).libraries = Some(libraries);
 

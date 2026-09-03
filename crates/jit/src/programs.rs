@@ -42,10 +42,8 @@ pub(crate) fn programs_namespace(
     store: &mut Store,
     env: &FunctionEnv<WasmEnv>,
     replay: &Module,
-    libraries: &CompiledLibraries,
+    program_exec: wasmer::Instance,
 ) -> Result<Exports> {
-    let program_exec = instantiate_program_exec(store, env, libraries)?;
-
     let mut ns = Exports::new();
     for import in replay.imports() {
         if import.module() != "programs" {
