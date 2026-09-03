@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/rpc"
 
 	"github.com/offchainlabs/nitro/timeboost"
 )
@@ -65,6 +66,104 @@ func TestTxForwarder_PublishAuctionResolutionTransaction_DoesNotLeakTargetWhenAl
 
 func TestTxForwarder_PublishAuctionResolutionTransaction_ReturnsErrorWhenContextEnds(t *testing.T) {
 	assertReturnsErrorWhenContextEnds(t, publishAuctionResolutionTransaction())
+}
+
+func TestShouldReturnEarly(t *testing.T) {
+	const targetURL = "http://sequencer.example:8547/v3/deadbeefsecretkey"
+	rejection := stubRPCError{code: -32000, message: "nonce too low"}
+	transportFailure := func(cause error) error {
+		return fmt.Errorf("Post %q: %w", targetURL, cause)
+	}
+
+	for _, tc := range []struct {
+		name       string
+		newContext func(t *testing.T) context.Context
+		err        error
+		wantDone   bool
+		wantErr    error
+	}{
+		{
+			name:       "target rejection",
+			newContext: liveContext,
+			err:        rejection,
+			wantDone:   true,
+			wantErr:    rejection,
+		},
+		{
+			// The rejection answers the transaction itself, so it outranks the ended context.
+			name:       "target rejection once the context is cancelled",
+			newContext: cancelledContext,
+			err:        rejection,
+			wantDone:   true,
+			wantErr:    rejection,
+		},
+		{
+			name:       "transport failure once the context is cancelled",
+			newContext: cancelledContext,
+			err:        transportFailure(context.Canceled),
+			wantDone:   true,
+			wantErr:    context.Canceled,
+		},
+		{
+			name:       "transport failure once the deadline has passed",
+			newContext: expiredContext,
+			err:        transportFailure(context.DeadlineExceeded),
+			wantDone:   true,
+			wantErr:    context.DeadlineExceeded,
+		},
+		{
+			name:       "transport failure with time left to try another target",
+			newContext: liveContext,
+			err:        transportFailure(errors.New("connection refused")),
+			wantDone:   false,
+			wantErr:    nil,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			done, err := shouldReturnEarly(tc.newContext(t), tc.err)
+			if done != tc.wantDone {
+				t.Fatalf("expected done %v, got %v with error %v", tc.wantDone, done, err)
+			}
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("expected error %v, got %v", tc.wantErr, err)
+			}
+			if err != nil && strings.Contains(err.Error(), targetURL) {
+				t.Fatalf("forwarding target reached the submitter: %v", err)
+			}
+		})
+	}
+}
+
+// stubRPCError is a target's own answer to the request, as the rpc client reports it.
+type stubRPCError struct {
+	code    int
+	message string
+}
+
+func (e stubRPCError) Error() string  { return e.message }
+func (e stubRPCError) ErrorCode() int { return e.code }
+
+var _ rpc.Error = stubRPCError{}
+
+func liveContext(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	return ctx
+}
+
+func cancelledContext(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	return ctx
+}
+
+func expiredContext(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	t.Cleanup(cancel)
+	return ctx
 }
 
 // A target that never answers as a JSON-RPC peer should be skipped in favor of the next one.
