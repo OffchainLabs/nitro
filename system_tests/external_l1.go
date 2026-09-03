@@ -68,68 +68,6 @@ type externalL1MiningClient struct {
 	inner      rpc.ClientInterface
 	blobReader *externalL1BlobReader
 	timeOffset time.Duration
-	holdMining bool
-	heldTxs    []*types.Transaction
-}
-
-// HoldMining accepts submitted transactions into the pool without sealing
-// blocks until ReleaseMining.
-func (c *externalL1MiningClient) HoldMining() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.holdMining = true
-	c.heldTxs = nil
-}
-
-func (c *externalL1MiningClient) HeldTransactions() []*types.Transaction {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return append([]*types.Transaction{}, c.heldTxs...)
-}
-
-// ReleaseMining mines held transactions in submission order, collapsing
-// replacement transactions onto the original sender/nonce position. Inclusion
-// is strict: every held transaction must be valid in the new block, otherwise
-// no block is mined and the geth rejection is returned to the test.
-func (c *externalL1MiningClient) ReleaseMining(ctx context.Context) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	held := c.heldTxs
-	c.holdMining = false
-	c.heldTxs = nil
-	if len(held) == 0 {
-		_, err := c.commitBlock(ctx, nil)
-		return err
-	}
-	type senderNonce struct {
-		sender common.Address
-		nonce  uint64
-	}
-	position := make(map[senderNonce]int)
-	ordered := make([]*types.Transaction, 0, len(held))
-	for _, tx := range held {
-		sender, err := types.Sender(types.LatestSignerForChainID(tx.ChainId()), tx)
-		if err != nil {
-			return fmt.Errorf("release mining: recover sender of held tx %s: %w", tx.Hash(), err)
-		}
-		key := senderNonce{sender: sender, nonce: tx.Nonce()}
-		if i, ok := position[key]; ok {
-			ordered[i] = tx
-			continue
-		}
-		position[key] = len(ordered)
-		ordered = append(ordered, tx)
-	}
-	rawTxs := make([]hexutil.Bytes, 0, len(ordered))
-	for _, tx := range ordered {
-		raw, err := tx.MarshalBinary()
-		if err != nil {
-			return fmt.Errorf("release mining: encode held tx %s: %w", tx.Hash(), err)
-		}
-		rawTxs = append(rawTxs, raw)
-	}
-	_, err := c.commitBlock(ctx, &rawTxs)
-	return err
 }
 
 // AdvanceTime makes future blocks at least d newer and immediately seals an
@@ -222,7 +160,7 @@ func (c *externalL1MiningClient) CallContext(ctx context.Context, result interfa
 	// After a time jump the head may be ahead of wall clock. Because this
 	// harness mines submissions synchronously, latest and pending balances are
 	// equivalent and latest avoids geth rejecting the future pending block.
-	if method == "eth_getBalance" && c.timeOffset > 0 && !c.holdMining && len(args) == 2 {
+	if method == "eth_getBalance" && c.timeOffset > 0 && len(args) == 2 {
 		if blockTag, ok := args[1].(string); ok && blockTag == "pending" {
 			args[1] = "latest"
 		}
@@ -232,10 +170,6 @@ func (c *externalL1MiningClient) CallContext(ctx context.Context, result interfa
 	}
 	if method == "eth_sendRawTransaction" {
 		c.blobReader.record([]*types.Transaction{sentTx})
-		if c.holdMining {
-			c.heldTxs = append(c.heldTxs, sentTx)
-			return nil
-		}
 		_, err := c.commitSentTransactions(ctx, []hexutil.Bytes{sentRaw})
 		return err
 	}
@@ -317,10 +251,6 @@ func (c *externalL1MiningClient) BatchCallContext(ctx context.Context, batch []r
 	}
 	if len(acceptedRaws) > 0 {
 		c.blobReader.record(acceptedTxs)
-		if c.holdMining {
-			c.heldTxs = append(c.heldTxs, acceptedTxs...)
-			return nil
-		}
 		_, err := c.commitSentTransactions(ctx, acceptedRaws)
 		return err
 	}
