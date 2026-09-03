@@ -273,7 +273,7 @@ func (p *followerExecProc) awaitReady(ctx context.Context) error {
 		client, err := rpc.DialContext(ctx, p.httpURL)
 		if err == nil {
 			var id string
-			if err = client.Call(&id, "eth_chainId"); err == nil {
+			if err = client.CallContext(ctx, &id, "eth_chainId"); err == nil {
 				p.rpc = client
 				return true
 			}

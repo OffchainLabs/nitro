@@ -8,7 +8,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test-mode: [defaults-A, defaults-B, flaky, pathdb-A, pathdb-B, consensus-execution-rpc-A, consensus-execution-rpc-B, challenge-A, challenge-B, stylus, l3challenge, systest, systest-race]
+        test-mode: [defaults-A, defaults-B, flaky, pathdb-A, pathdb-B, consensus-execution-rpc-A, consensus-execution-rpc-B, challenge-A, challenge-B, stylus, l3challenge, systest, systest-race, systest-reth]
     uses: ./.github/workflows/_go-tests.yml
     secrets: inherit
     with:
@@ -26,3 +26,4 @@ jobs:
       run-l3challenge: ${{ matrix.test-mode == 'l3challenge' }}
       run-systest: ${{ matrix.test-mode == 'systest' }}
       run-systest-race: ${{ matrix.test-mode == 'systest-race' }}
+      run-systest-reth: ${{ matrix.test-mode == 'systest-reth' }}
