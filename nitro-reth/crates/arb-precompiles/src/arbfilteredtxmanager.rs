@@ -21,12 +21,9 @@ pub const ARBFILTEREDTXMANAGER_ADDRESS: Address = Address::new([
     0x00, 0x00, 0x00, 0x74,
 ]);
 
-const SLOAD_GAS: u64 = STORAGE_READ_GAS;
-const SSTORE_GAS: u64 = STORAGE_WRITE_GAS;
-const SSTORE_CLEAR_GAS: u64 = STORAGE_WRITE_ZERO_GAS;
-const COPY_GAS: u64 = evm_gas::COPY_WORD_GAS.0;
-/// `params.LogGas` plus two topics.
-const LOG_GAS: u64 = 3 * evm_gas::LOG_TOPIC_GAS.0;
+const COPY_WORD_GAS: u64 = evm_gas::COPY_WORD_GAS.0;
+/// LOG2 event: base charge plus two topics.
+const EVENT_GAS: u64 = 3 * evm_gas::LOG_TOPIC_GAS.0;
 
 pub fn create_arbfilteredtxmanager_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
     DynPrecompile::new_stateful(PrecompileId::custom("arbfilteredtxmanager"), move |input| {
@@ -51,7 +48,7 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
     // for filterers. Inner per-dim contributions are snapshotted and discarded.
     let mg_snapshot = ctx.snapshot_precompile_multi_gas();
     let mut wrapper_gas_used = 0u64;
-    crate::charge_storage_read(&mut wrapper_gas_used, ctx, SLOAD_GAS);
+    crate::charge_storage_read(&mut wrapper_gas_used, ctx, STORAGE_READ_GAS);
     let caller = input.caller;
     load_accounts(&mut input)?;
     let is_filterer = {
@@ -64,7 +61,7 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
             .transaction_filterers
             .is_member(internals, caller)
             .map_err(ArbPrecompileError::fatal)?;
-        crate::charge_storage_read(&mut wrapper_gas_used, ctx, SLOAD_GAS);
+        crate::charge_storage_read(&mut wrapper_gas_used, ctx, STORAGE_READ_GAS);
         res
     };
     let wrapper_gas = wrapper_gas_used;
@@ -118,7 +115,7 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
         // Re-record the two wrapper SLOADs after the snapshot restore.
         ctx.add_precompile_multi_gas(
             arb_primitives::multigas::ResourceKind::StorageAccessRead,
-            2 * SLOAD_GAS,
+            2 * STORAGE_READ_GAS,
         );
     }
     match inner_result {
@@ -168,7 +165,7 @@ fn is_transaction_filterer(
         .transaction_filterers
         .is_member(internals, addr)
         .map_err(ArbPrecompileError::fatal)?;
-    crate::charge_storage_read(gas_used, ctx, SLOAD_GAS);
+    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
     Ok(is_member)
 }
 
@@ -194,7 +191,7 @@ fn handle_is_tx_filtered(
         .filtered_transactions
         .is_filtered(internals, tx_hash)
         .map_err(ArbPrecompileError::fatal)?;
-    crate::charge_storage_read(gas_used, ctx, SLOAD_GAS);
+    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
 
     let is_filtered = if is_filtered_bool {
         U256::from(1u64)
@@ -202,7 +199,7 @@ fn handle_is_tx_filtered(
         U256::ZERO
     };
 
-    crate::charge_computation(gas_used, ctx, COPY_GAS);
+    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         is_filtered.to_be_bytes::<32>().to_vec().into(),
@@ -237,7 +234,7 @@ fn handle_add_filtered_tx(
             .filtered_transactions
             .set(internals, tx_hash, true)
             .map_err(ArbPrecompileError::fatal)?;
-        crate::charge_storage_write(gas_used, ctx, SSTORE_GAS);
+        crate::charge_storage_write(gas_used, ctx, STORAGE_WRITE_GAS);
     }
 
     input.internals_mut().log(Log::new_unchecked(
@@ -248,7 +245,7 @@ fn handle_add_filtered_tx(
         ],
         Default::default(),
     ));
-    crate::charge_history_growth(gas_used, ctx, LOG_GAS);
+    crate::charge_history_growth(gas_used, ctx, EVENT_GAS);
 
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
@@ -284,7 +281,7 @@ fn handle_delete_filtered_tx(
             .filtered_transactions
             .set(internals, tx_hash, false)
             .map_err(ArbPrecompileError::fatal)?;
-        crate::charge_storage_write(gas_used, ctx, SSTORE_CLEAR_GAS);
+        crate::charge_storage_write(gas_used, ctx, STORAGE_WRITE_ZERO_GAS);
     }
 
     input.internals_mut().log(Log::new_unchecked(
@@ -295,7 +292,7 @@ fn handle_delete_filtered_tx(
         ],
         Default::default(),
     ));
-    crate::charge_history_growth(gas_used, ctx, LOG_GAS);
+    crate::charge_history_growth(gas_used, ctx, EVENT_GAS);
 
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),

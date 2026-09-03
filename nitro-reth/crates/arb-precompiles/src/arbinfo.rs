@@ -17,7 +17,7 @@ pub const ARBINFO_ADDRESS: Address = Address::new([
     0x00, 0x00, 0x00, 0x65,
 ]);
 
-const COPY_GAS: u64 = evm_gas::COPY_WORD_GAS.0;
+const COPY_WORD_GAS: u64 = evm_gas::COPY_WORD_GAS.0;
 
 pub fn create_arbinfo_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
     DynPrecompile::new_stateful(PrecompileId::custom("arbinfo"), move |input| {
@@ -70,7 +70,7 @@ fn handle_get_balance(
             .map_err(ArbPrecompileError::fatal)
     })?;
     crate::charge_computation(gas_used, ctx, 700);
-    crate::charge_computation(gas_used, ctx, COPY_GAS);
+    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         balance.to_be_bytes::<32>().to_vec().into(),
@@ -105,8 +105,8 @@ fn handle_get_code(
 
     let code_words = (code.len() as u64).div_ceil(32);
     let result_words = (out.len() as u64).div_ceil(32);
-    crate::charge_storage_read(gas_used, ctx, 2100 + COPY_GAS * code_words);
-    crate::charge_computation(gas_used, ctx, COPY_GAS * result_words);
+    crate::charge_storage_read(gas_used, ctx, 2100 + COPY_WORD_GAS * code_words);
+    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS * result_words);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),

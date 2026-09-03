@@ -173,14 +173,11 @@ pub fn charge_computation(gas_used: &mut u64, ctx: &arb_context::ArbPrecompileCt
     ctx.add_precompile_multi_gas(arb_primitives::multigas::ResourceKind::Computation, gas);
 }
 
-/// `WarmStorageReadCostEIP2929` — the cost of the warm StylusParams slot read.
-const PARAMS_WARM_READ_GAS: u64 = evm_gas::WARM_SLOAD_GAS.0;
-
-/// Charge the warm StylusParams read. The params slot is read frequently and
+/// Charge the warm StylusParams read (`WarmStorageReadCostEIP2929`). The params slot is read frequently and
 /// billed to `Computation`, not as a storage read; centralized so every reader
 /// attributes it to the same resource.
 pub fn charge_params_read(gas_used: &mut u64, ctx: &arb_context::ArbPrecompileCtx) {
-    charge_computation(gas_used, ctx, PARAMS_WARM_READ_GAS);
+    charge_computation(gas_used, ctx, evm_gas::WARM_SLOAD_GAS.0);
 }
 
 /// Initialize gas tracking for a precompile call: charge `argsCost` as

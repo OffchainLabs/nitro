@@ -24,12 +24,7 @@ pub const ARBWASMCACHE_ADDRESS: Address = Address::new([
     0x00, 0x00, 0x00, 0x72,
 ]);
 
-const SLOAD_GAS: u64 = STORAGE_READ_GAS;
-const COPY_GAS: u64 = evm_gas::COPY_WORD_GAS.0;
-
-const COLD_ACCOUNT_ACCESS_GAS: u64 = evm_gas::COLD_ACCOUNT_GAS.0;
-const SSTORE_SET_GAS: u64 = STORAGE_WRITE_GAS;
-const SSTORE_RESET_GAS: u64 = STORAGE_WRITE_ZERO_GAS;
+const COPY_WORD_GAS: u64 = evm_gas::COPY_WORD_GAS.0;
 
 /// LOG3 for UpdateProgramCache(address,bytes32,bool):
 /// base + 3 topics + 32 bytes of data.
@@ -144,8 +139,8 @@ fn handle_is_cache_manager(
     } else {
         U256::ZERO
     };
-    crate::charge_storage_read(gas_used, ctx, SLOAD_GAS);
-    crate::charge_computation(gas_used, ctx, COPY_GAS * words_for_bytes(32));
+    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
+    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS * words_for_bytes(32));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         result.to_be_bytes::<32>().to_vec().into(),
@@ -183,8 +178,12 @@ fn handle_all_cache_managers(
         out.extend_from_slice(&word);
     }
 
-    crate::charge_storage_read(gas_used, ctx, sloads * SLOAD_GAS);
-    crate::charge_computation(gas_used, ctx, COPY_GAS * words_for_bytes(out.len() as u64));
+    crate::charge_storage_read(gas_used, ctx, sloads * STORAGE_READ_GAS);
+    crate::charge_computation(
+        gas_used,
+        ctx,
+        COPY_WORD_GAS * words_for_bytes(out.len() as u64),
+    );
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),
@@ -216,8 +215,8 @@ fn handle_codehash_is_cached(
     } else {
         U256::ZERO
     };
-    crate::charge_storage_read(gas_used, ctx, SLOAD_GAS);
-    crate::charge_computation(gas_used, ctx, COPY_GAS * words_for_bytes(32));
+    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
+    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS * words_for_bytes(32));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         result.to_be_bytes::<32>().to_vec().into(),
@@ -243,13 +242,13 @@ fn caller_has_cache_access(
         .is_member(internals, caller)
         .map_err(ArbPrecompileError::fatal)?
     {
-        return Ok((true, SLOAD_GAS));
+        return Ok((true, STORAGE_READ_GAS));
     }
     let is_owner = arb_state
         .chain_owners
         .is_member(internals, caller)
         .map_err(ArbPrecompileError::fatal)?;
-    Ok((is_owner, 2 * SLOAD_GAS))
+    Ok((is_owner, 2 * STORAGE_READ_GAS))
 }
 
 fn read_params_and_program(
@@ -303,7 +302,7 @@ fn set_program_cached(
     let (params, mut program) = read_params_and_program(input, codehash, now, ctx)?;
     // params is a warm read billed to computation; get_program is one SLOAD.
     crate::charge_params_read(gas_used, ctx);
-    crate::charge_storage_read(gas_used, ctx, SLOAD_GAS);
+    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
     let already_cached = program.cached;
     let expiry_seconds = (params.expiry_days as u64).saturating_mul(86_400);
     let expired = program.age_seconds > expiry_seconds;
@@ -347,9 +346,9 @@ fn set_program_cached(
     let stored = program.to_storage();
     let stored_u = U256::from_be_bytes(stored.0);
     let sstore_gas = if stored_u == U256::ZERO {
-        SSTORE_RESET_GAS
+        STORAGE_WRITE_ZERO_GAS
     } else {
-        SSTORE_SET_GAS
+        STORAGE_WRITE_GAS
     };
 
     let topic1 = address_to_b256(caller);
@@ -366,7 +365,7 @@ fn set_program_cached(
 
     // Re-caching reads the previous module hash (one SLOAD), then charges the
     // init cost, the cache-update event, and the program write.
-    crate::charge_storage_read(gas_used, ctx, SLOAD_GAS);
+    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
     crate::charge_storage_read(gas_used, ctx, prog_init_cost as u64);
     crate::charge_history_growth(gas_used, ctx, EMIT_UPDATE_PROGRAM_CACHE_GAS);
     crate::charge_storage_write(gas_used, ctx, sstore_gas);
@@ -427,7 +426,7 @@ fn handle_cache_program(
         gas_used,
         codehash,
         true,
-        COLD_ACCOUNT_ACCESS_GAS,
+        evm_gas::COLD_ACCOUNT_GAS.0,
     )
 }
 

@@ -23,10 +23,7 @@ pub const ARBRETRYABLETX_ADDRESS: Address = Address::new([
     0x00, 0x00, 0x00, 0x6e,
 ]);
 
-const SLOAD_GAS: u64 = STORAGE_READ_GAS;
-const SSTORE_GAS: u64 = STORAGE_WRITE_GAS;
-const SSTORE_ZERO_GAS: u64 = STORAGE_WRITE_ZERO_GAS;
-const COPY_GAS: u64 = evm_gas::COPY_WORD_GAS.0;
+const COPY_WORD_GAS: u64 = evm_gas::COPY_WORD_GAS.0;
 const TX_GAS: u64 = 21_000;
 /// `params.LogGas`, equal to the per-topic charge.
 const LOG_GAS: u64 = evm_gas::LOG_TOPIC_GAS.0;
@@ -100,7 +97,7 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
     let result = match call {
         Calls::getLifetime(_) => {
             let lifetime = U256::from(RETRYABLE_LIFETIME_SECONDS);
-            crate::charge_computation(&mut gas_used, ctx, COPY_GAS);
+            crate::charge_computation(&mut gas_used, ctx, COPY_WORD_GAS);
             Ok(PrecompileOutput::new(
                 (gas_used).min(gas_limit),
                 lifetime.to_be_bytes::<32>().to_vec().into(),
@@ -108,7 +105,7 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
         }
         Calls::getCurrentRedeemer(_) => {
             let redeemer = ctx.tx_snapshot().redeemer_word();
-            crate::charge_computation(&mut gas_used, ctx, COPY_GAS);
+            crate::charge_computation(&mut gas_used, ctx, COPY_WORD_GAS);
             Ok(PrecompileOutput::new(
                 (gas_used).min(gas_limit),
                 redeemer.to_be_bytes::<32>().to_vec().into(),
@@ -193,14 +190,14 @@ fn handle_get_timeout(
     let effective_timeout = match lookup.outcome {
         LookupOutcome::Found(t) => t,
         LookupOutcome::NoTicket => {
-            crate::charge_storage_read(gas_used, ctx, SLOAD_GAS);
+            crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
             let data = IArbRetryableTx::NoTicketWithID {}.abi_encode();
             return crate::sol_error_revert(gas_used, ctx, data, gas_limit);
         }
     };
 
-    crate::charge_storage_read(gas_used, ctx, 3 * SLOAD_GAS);
-    crate::charge_computation(gas_used, ctx, COPY_GAS);
+    crate::charge_storage_read(gas_used, ctx, 3 * STORAGE_READ_GAS);
+    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         U256::from(effective_timeout)
@@ -234,13 +231,13 @@ fn handle_get_beneficiary(
     let beneficiary = match lookup.outcome {
         LookupOutcome::Found(addr) => addr,
         LookupOutcome::NoTicket => {
-            crate::charge_storage_read(gas_used, ctx, SLOAD_GAS);
+            crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
             return not_found_revert(ctx, gas_used, gas_limit);
         }
     };
 
-    crate::charge_storage_read(gas_used, ctx, 2 * SLOAD_GAS);
-    crate::charge_computation(gas_used, ctx, COPY_GAS);
+    crate::charge_storage_read(gas_used, ctx, 2 * STORAGE_READ_GAS);
+    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         U256::from_be_slice(beneficiary.as_slice())
@@ -278,14 +275,14 @@ fn handle_redeem(
     let (opened, open_extra) = retryable_state
         .open_retryable_metered(internals, ticket_id, now)
         .map_err(|e| map_retryable_error(e, *gas_used))?;
-    crate::charge_storage_read(gas_used, ctx, SLOAD_GAS);
+    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
     crate::charge_storage_read(gas_used, ctx, open_extra);
 
     let calldata_raw_size = if let Some(ref ret) = opened {
         let size = ret
             .calldata_size(internals)
             .map_err(|e| map_retryable_error(e, *gas_used))?;
-        crate::charge_storage_read(gas_used, ctx, SLOAD_GAS);
+        crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
         size
     } else {
         0
@@ -309,15 +306,15 @@ fn handle_redeem(
     let nonce = match inc.outcome {
         LookupOutcome::Found(n) => n,
         LookupOutcome::NoTicket => {
-            crate::charge_storage_read(gas_used, ctx, SLOAD_GAS);
+            crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
             return not_found_revert(ctx, gas_used, gas_limit);
         }
     };
-    crate::charge_storage_read(gas_used, ctx, 2 * SLOAD_GAS);
-    crate::charge_storage_write(gas_used, ctx, SSTORE_GAS);
+    crate::charge_storage_read(gas_used, ctx, 2 * STORAGE_READ_GAS);
+    crate::charge_storage_write(gas_used, ctx, STORAGE_WRITE_GAS);
 
     let make_tx_reads = 5 + calldata_raw_size / 32;
-    crate::charge_storage_read(gas_used, ctx, make_tx_reads * SLOAD_GAS);
+    crate::charge_storage_read(gas_used, ctx, make_tx_reads * STORAGE_READ_GAS);
 
     let mut hash_input = [0u8; 64];
     hash_input[..32].copy_from_slice(ticket_id.as_slice());
@@ -327,7 +324,7 @@ fn handle_redeem(
     let backlog_reservation = compute_backlog_update_cost(input, ctx, gas_used)?;
 
     let gas_used_so_far = *gas_used;
-    let future_gas_costs = REDEEM_SCHEDULED_EVENT_COST + COPY_GAS + backlog_reservation;
+    let future_gas_costs = REDEEM_SCHEDULED_EVENT_COST + COPY_WORD_GAS + backlog_reservation;
     let gas_remaining = gas_limit.saturating_sub(gas_used_so_far);
     if gas_remaining < future_gas_costs {
         *gas_used = gas_limit;
@@ -370,7 +367,7 @@ fn handle_redeem(
     // `actual_backlog_cost` is the per-constraint SLOAD + SSTORE charge for
     // updating each constraint's backlog when the donation is applied.
     crate::charge_storage_write(gas_used, ctx, actual_backlog_cost);
-    crate::charge_computation(gas_used, ctx, COPY_GAS);
+    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS);
     let _ = gas_used_so_far;
 
     Ok(PrecompileOutput::new(
@@ -413,7 +410,7 @@ fn handle_keepalive(
     let new_timeout = match lookup.outcome {
         LookupOutcome::Found(t) => t,
         LookupOutcome::NoTicket => {
-            crate::charge_storage_read(gas_used, ctx, SLOAD_GAS);
+            crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
             return not_found_revert(ctx, gas_used, gas_limit);
         }
     };
@@ -429,13 +426,13 @@ fn handle_keepalive(
 
     let calldata_words = calldata_size.div_ceil(32);
     let nbytes = 6 * 32 + 32 + 32 * calldata_words;
-    let update_cost = nbytes.div_ceil(32) * (SSTORE_GAS / 100);
+    let update_cost = nbytes.div_ceil(32) * (STORAGE_WRITE_GAS / 100);
     let event_cost = LOG_GAS + 2 * LOG_TOPIC_GAS + LOG_DATA_GAS * 32;
 
-    crate::charge_storage_read(gas_used, ctx, 7 * SLOAD_GAS + update_cost);
-    crate::charge_storage_write(gas_used, ctx, 3 * SSTORE_GAS);
+    crate::charge_storage_read(gas_used, ctx, 7 * STORAGE_READ_GAS + update_cost);
+    crate::charge_storage_write(gas_used, ctx, 3 * STORAGE_WRITE_GAS);
     crate::charge_history_growth(gas_used, ctx, event_cost);
-    crate::charge_computation(gas_used, ctx, COPY_GAS + RETRYABLE_REAP_PRICE);
+    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS + RETRYABLE_REAP_PRICE);
 
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
@@ -483,11 +480,11 @@ fn handle_cancel(
             calldata_size
         }
         CancelOutcome::NoTicket => {
-            crate::charge_storage_read(gas_used, ctx, SLOAD_GAS);
+            crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
             return not_found_revert(ctx, gas_used, gas_limit);
         }
         CancelOutcome::NotBeneficiary => {
-            crate::charge_storage_read(gas_used, ctx, 2 * SLOAD_GAS);
+            crate::charge_storage_read(gas_used, ctx, 2 * STORAGE_READ_GAS);
             return Err(ArbPrecompileError::empty_revert(*gas_used).into());
         }
     };
@@ -500,11 +497,11 @@ fn handle_cancel(
 
     let calldata_words = calldata_size.div_ceil(32);
     // Length-slot reset is charged even for empty calldata.
-    let clear_bytes_cost = (calldata_words + 1) * SSTORE_ZERO_GAS;
+    let clear_bytes_cost = (calldata_words + 1) * STORAGE_WRITE_ZERO_GAS;
     let event_cost = LOG_GAS + 2 * LOG_TOPIC_GAS;
 
-    crate::charge_storage_read(gas_used, ctx, 5 * SLOAD_GAS);
-    crate::charge_storage_write(gas_used, ctx, 7 * SSTORE_ZERO_GAS + clear_bytes_cost);
+    crate::charge_storage_read(gas_used, ctx, 5 * STORAGE_READ_GAS);
+    crate::charge_storage_write(gas_used, ctx, 7 * STORAGE_WRITE_ZERO_GAS + clear_bytes_cost);
     crate::charge_history_growth(gas_used, ctx, event_cost);
 
     Ok(PrecompileOutput::new(
@@ -526,18 +523,18 @@ fn compute_backlog_update_cost(
 
     let mut result = 0u64;
     if arbos_version >= arb_ver::ARBOS_VERSION_50 {
-        result += SLOAD_GAS;
+        result += STORAGE_READ_GAS;
     }
     if arbos_version >= arb_ver::ARBOS_VERSION_MULTI_CONSTRAINT_FIX {
         let len = read_gas_constraints_length(input, ctx)?;
-        crate::charge_storage_read(gas_used, ctx, SLOAD_GAS);
+        crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
         if len > 0 {
-            result += SLOAD_GAS;
-            result += len.saturating_mul(SLOAD_GAS + SSTORE_GAS);
+            result += STORAGE_READ_GAS;
+            result += len.saturating_mul(STORAGE_READ_GAS + STORAGE_WRITE_GAS);
             return Ok(result);
         }
     }
-    result += SLOAD_GAS + SSTORE_GAS;
+    result += STORAGE_READ_GAS + STORAGE_WRITE_GAS;
     Ok(result)
 }
 
@@ -562,7 +559,7 @@ fn compute_actual_backlog_cost(
             .gas_constraints_length(internals)
             .map_err(ArbPrecompileError::fatal)?;
         if len > 0 {
-            let mut total = 2 * SLOAD_GAS;
+            let mut total = 2 * STORAGE_READ_GAS;
             for i in 0..len {
                 let constraint = arb_state.l2_pricing_state.open_gas_constraint_at(i);
                 let backlog = constraint
@@ -576,7 +573,7 @@ fn compute_actual_backlog_cost(
     let mut cost = legacy_actual_backlog_cost(ctx.block.current_gas_backlog(), gas_to_donate);
     if arbos_version >= arb_ver::ARBOS_VERSION_50 {
         // Matches the constraints-length read reserved in compute_backlog_update_cost.
-        cost += SLOAD_GAS;
+        cost += STORAGE_READ_GAS;
     }
     Ok(cost)
 }
@@ -584,22 +581,22 @@ fn compute_actual_backlog_cost(
 fn legacy_actual_backlog_cost(current_backlog: u64, gas_to_donate: u64) -> u64 {
     let new_backlog = current_backlog.saturating_sub(gas_to_donate);
     let write_cost = if new_backlog == 0 {
-        SSTORE_ZERO_GAS
+        STORAGE_WRITE_ZERO_GAS
     } else {
-        SSTORE_GAS
+        STORAGE_WRITE_GAS
     };
-    SLOAD_GAS + write_cost
+    STORAGE_READ_GAS + write_cost
 }
 
 #[inline]
 fn constraint_actual_backlog_cost(current_backlog: u64, gas_to_donate: u64) -> u64 {
     let new_backlog = current_backlog.saturating_sub(gas_to_donate);
     let write_cost = if new_backlog == 0 {
-        SSTORE_ZERO_GAS
+        STORAGE_WRITE_ZERO_GAS
     } else {
-        SSTORE_GAS
+        STORAGE_WRITE_GAS
     };
-    SLOAD_GAS + write_cost
+    STORAGE_READ_GAS + write_cost
 }
 
 fn read_gas_constraints_length(
@@ -625,7 +622,7 @@ mod redeem_gas_tests {
     fn drains_backlog_to_zero_uses_sstore_reset() {
         assert_eq!(
             legacy_actual_backlog_cost(100_000, 100_000),
-            SLOAD_GAS + SSTORE_ZERO_GAS,
+            STORAGE_READ_GAS + STORAGE_WRITE_ZERO_GAS,
         );
         assert_eq!(legacy_actual_backlog_cost(100_000, 100_000), 5_800);
     }
@@ -634,7 +631,7 @@ mod redeem_gas_tests {
     fn drains_backlog_partially_uses_sstore_set() {
         assert_eq!(
             legacy_actual_backlog_cost(100_000, 99_000),
-            SLOAD_GAS + SSTORE_GAS,
+            STORAGE_READ_GAS + STORAGE_WRITE_GAS,
         );
         assert_eq!(legacy_actual_backlog_cost(100_000, 99_000), 20_800);
     }
@@ -643,7 +640,7 @@ mod redeem_gas_tests {
     fn donate_exceeds_backlog_saturates_to_zero() {
         assert_eq!(
             legacy_actual_backlog_cost(50_000, 200_000),
-            SLOAD_GAS + SSTORE_ZERO_GAS,
+            STORAGE_READ_GAS + STORAGE_WRITE_ZERO_GAS,
         );
     }
 
@@ -651,13 +648,13 @@ mod redeem_gas_tests {
     fn empty_backlog_zero_donate_still_writes_zero() {
         assert_eq!(
             legacy_actual_backlog_cost(0, 0),
-            SLOAD_GAS + SSTORE_ZERO_GAS,
+            STORAGE_READ_GAS + STORAGE_WRITE_ZERO_GAS,
         );
     }
 
     #[test]
     fn full_drain_uses_reset_cost_15000_below_static_set() {
-        let static_set_cost = SLOAD_GAS + SSTORE_GAS;
+        let static_set_cost = STORAGE_READ_GAS + STORAGE_WRITE_GAS;
         let drain_cost = legacy_actual_backlog_cost(100_000, 100_000);
         assert_eq!(static_set_cost - drain_cost, 15_000);
     }
@@ -666,7 +663,7 @@ mod redeem_gas_tests {
     fn constraint_with_remaining_backlog_charges_sstore_set() {
         assert_eq!(
             constraint_actual_backlog_cost(10_000_000, 1_100_000),
-            SLOAD_GAS + SSTORE_GAS,
+            STORAGE_READ_GAS + STORAGE_WRITE_GAS,
         );
     }
 
@@ -674,7 +671,7 @@ mod redeem_gas_tests {
     fn constraint_draining_to_zero_charges_sstore_reset() {
         assert_eq!(
             constraint_actual_backlog_cost(100_000, 100_000),
-            SLOAD_GAS + SSTORE_ZERO_GAS,
+            STORAGE_READ_GAS + STORAGE_WRITE_ZERO_GAS,
         );
     }
 
@@ -683,8 +680,8 @@ mod redeem_gas_tests {
         let len = 6u64;
         let gas_to_donate = 1_100_000u64;
         let per_constraint_backlog = 10_000_000u64;
-        let reservation = 2 * SLOAD_GAS + len * (SLOAD_GAS + SSTORE_GAS);
-        let actual = 2 * SLOAD_GAS
+        let reservation = 2 * STORAGE_READ_GAS + len * (STORAGE_READ_GAS + STORAGE_WRITE_GAS);
+        let actual = 2 * STORAGE_READ_GAS
             + (0..len)
                 .map(|_| constraint_actual_backlog_cost(per_constraint_backlog, gas_to_donate))
                 .sum::<u64>();
@@ -697,21 +694,24 @@ mod redeem_gas_tests {
         let len = 6u64;
         let backlog_per_constraint = 10_000_000u64;
         let gas_used_so_far = 50_000u64;
-        let reservation = 2 * SLOAD_GAS + len * (SLOAD_GAS + SSTORE_GAS);
-        let future = REDEEM_SCHEDULED_EVENT_COST + COPY_GAS + reservation;
+        let reservation = 2 * STORAGE_READ_GAS + len * (STORAGE_READ_GAS + STORAGE_WRITE_GAS);
+        let future = REDEEM_SCHEDULED_EVENT_COST + COPY_WORD_GAS + reservation;
         let gas_to_donate = gas_limit - gas_used_so_far - future;
 
-        let reset_actual = 2 * SLOAD_GAS + len * (SLOAD_GAS + SSTORE_ZERO_GAS);
-        let reset_total =
-            gas_used_so_far + REDEEM_SCHEDULED_EVENT_COST + gas_to_donate + reset_actual + COPY_GAS;
+        let reset_actual = 2 * STORAGE_READ_GAS + len * (STORAGE_READ_GAS + STORAGE_WRITE_ZERO_GAS);
+        let reset_total = gas_used_so_far
+            + REDEEM_SCHEDULED_EVENT_COST
+            + gas_to_donate
+            + reset_actual
+            + COPY_WORD_GAS;
         assert_eq!(gas_limit - reset_total, 90_000);
 
-        let actual = 2 * SLOAD_GAS
+        let actual = 2 * STORAGE_READ_GAS
             + (0..len)
                 .map(|_| constraint_actual_backlog_cost(backlog_per_constraint, gas_to_donate))
                 .sum::<u64>();
         let total =
-            gas_used_so_far + REDEEM_SCHEDULED_EVENT_COST + gas_to_donate + actual + COPY_GAS;
+            gas_used_so_far + REDEEM_SCHEDULED_EVENT_COST + gas_to_donate + actual + COPY_WORD_GAS;
         assert_eq!(total, gas_limit);
     }
 }

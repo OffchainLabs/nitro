@@ -17,7 +17,7 @@ pub const NODE_INTERFACE_DEBUG_ADDRESS: Address = Address::new([
     0x00, 0x00, 0x00, 0xc9,
 ]);
 
-const COPY_GAS: u64 = evm_gas::COPY_WORD_GAS.0;
+const COPY_WORD_GAS: u64 = evm_gas::COPY_WORD_GAS.0;
 
 pub fn create_nodeinterface_debug_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
     DynPrecompile::new_stateful(PrecompileId::custom("nodeinterfacedebug"), move |input| {
@@ -51,5 +51,8 @@ fn handle_get_retryable(input: &PrecompileInput<'_>) -> PrecompileResult {
         .iter()
         .enumerate()
         .for_each(|(i, b)| out[6 * 32 + i] = *b);
-    Ok(PrecompileOutput::new(COPY_GAS.min(input.gas), out.into()))
+    Ok(PrecompileOutput::new(
+        COPY_WORD_GAS.min(input.gas),
+        out.into(),
+    ))
 }

@@ -19,14 +19,11 @@ pub const ARBWASM_ADDRESS: Address = Address::new([
     0x00, 0x00, 0x00, 0x71,
 ]);
 
-const SLOAD_GAS: u64 = STORAGE_READ_GAS;
-const SSTORE_GAS: u64 = STORAGE_WRITE_GAS;
-const COPY_GAS: u64 = evm_gas::COPY_WORD_GAS.0;
+const COPY_WORD_GAS: u64 = evm_gas::COPY_WORD_GAS.0;
 const WARM_SLOAD_GAS: u64 = evm_gas::WARM_SLOAD_GAS.0;
-const STORAGE_CODE_HASH_COST: u64 = evm_gas::COLD_ACCOUNT_GAS.0;
-const FRAMEWORK_GAS_PROGRAM_ADDR: u64 = COPY_GAS + 800;
+const FRAMEWORK_GAS_PROGRAM_ADDR: u64 = COPY_WORD_GAS + 800;
 const PROGRAM_LOOKUP_GAS: u64 =
-    FRAMEWORK_GAS_PROGRAM_ADDR + WARM_SLOAD_GAS + STORAGE_CODE_HASH_COST + SLOAD_GAS;
+    FRAMEWORK_GAS_PROGRAM_ADDR + WARM_SLOAD_GAS + evm_gas::COLD_ACCOUNT_GAS.0 + STORAGE_READ_GAS;
 
 const MIN_INIT_GAS_UNITS: u64 = 128;
 const MIN_CACHED_GAS_UNITS: u64 = 32;
@@ -126,7 +123,7 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
             if ctx.block.arbos_version
                 < arb_chainspec::arbos_version::ARBOS_VERSION_STYLUS_CHARGING_FIXES
             {
-                let pre_revert_gas = (SLOAD_GAS + WARM_SLOAD_GAS).min(input.gas);
+                let pre_revert_gas = (STORAGE_READ_GAS + WARM_SLOAD_GAS).min(input.gas);
                 return Ok(PrecompileOutput::new_reverted(
                     pre_revert_gas,
                     Default::default(),
@@ -198,11 +195,12 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
                 .programs
                 .activation_gas(internals)
                 .map_err(ArbPrecompileError::fatal)?;
-            crate::charge_storage_read(&mut gas_used, ctx, SLOAD_GAS);
+            crate::charge_storage_read(&mut gas_used, ctx, STORAGE_READ_GAS);
             ok_u256(&mut gas_used, ctx, input.gas, U256::from(gas))
         }
         Calls::codehashVersion(c) => {
-            const LOOKUP_GAS: u64 = SLOAD_GAS + WARM_SLOAD_GAS + SLOAD_GAS + COPY_GAS;
+            const LOOKUP_GAS: u64 =
+                STORAGE_READ_GAS + WARM_SLOAD_GAS + STORAGE_READ_GAS + COPY_WORD_GAS;
 
             let (params, program) =
                 load_params_and_program(&mut input, ctx, &mut gas_used, c.codehash)?;
@@ -218,7 +216,8 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
             ok_u256(&mut gas_used, ctx, input.gas, U256::from(program.version))
         }
         Calls::codehashAsmSize(c) => {
-            const LOOKUP_GAS: u64 = SLOAD_GAS + WARM_SLOAD_GAS + SLOAD_GAS + COPY_GAS;
+            const LOOKUP_GAS: u64 =
+                STORAGE_READ_GAS + WARM_SLOAD_GAS + STORAGE_READ_GAS + COPY_WORD_GAS;
 
             let (params, program) =
                 load_params_and_program(&mut input, ctx, &mut gas_used, c.codehash)?;
@@ -374,7 +373,7 @@ fn load_params_and_program(
         .map_err(ArbPrecompileError::fatal)?;
     // params (warm, computation) + program slot (one SLOAD).
     crate::charge_params_read(gas_used, ctx);
-    crate::charge_storage_read(gas_used, ctx, SLOAD_GAS);
+    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
     Ok((params, program))
 }
 
@@ -395,14 +394,14 @@ fn get_account_codehash(
                 .code_hash,
         )
     })?;
-    crate::charge_storage_read(gas_used, ctx, STORAGE_CODE_HASH_COST);
+    crate::charge_storage_read(gas_used, ctx, evm_gas::COLD_ACCOUNT_GAS.0);
     Ok(codehash)
 }
 
 /// Returns ProgramNotActivated, ProgramNeedsUpgrade(progV, paramsV),
 /// or ProgramExpired(ageSeconds), in that order. `lookup_gas` is the
 /// method's argsCost + state-access charges (everything except the
-/// result-copy cost). The revert charges `lookup_gas + COPY_GAS * words`
+/// result-copy cost). The revert charges `lookup_gas + COPY_WORD_GAS * words`
 /// where `words` is rounded up from the actual error payload length.
 fn validate_active_program(
     program: &Program,
@@ -436,7 +435,7 @@ fn validate_active_program(
 
 /// Revert with `lookup_gas + CopyGas * ceil(payload_len / 32)` charged.
 fn revert_with_payload(payload: Vec<u8>, lookup_gas: u64, gas_limit: u64) -> PrecompileResult {
-    let result_cost = COPY_GAS.saturating_mul((payload.len() as u64).div_ceil(32));
+    let result_cost = COPY_WORD_GAS.saturating_mul((payload.len() as u64).div_ceil(32));
     let gas_used = lookup_gas.saturating_add(result_cost);
     Ok(PrecompileOutput::new_reverted(
         gas_used.min(gas_limit),
@@ -452,7 +451,7 @@ fn ok_u256(
     gas_limit: u64,
     value: U256,
 ) -> PrecompileResult {
-    crate::charge_computation(gas_used, ctx, COPY_GAS);
+    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         value.to_be_bytes::<32>().to_vec().into(),
@@ -469,7 +468,7 @@ fn ok_two_u256(
     let mut out = Vec::with_capacity(64);
     out.extend_from_slice(&a.to_be_bytes::<32>());
     out.extend_from_slice(&b.to_be_bytes::<32>());
-    crate::charge_computation(gas_used, ctx, 2 * COPY_GAS);
+    crate::charge_computation(gas_used, ctx, 2 * COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),
@@ -488,9 +487,9 @@ fn handle_activate_program(
     const ACTIVATION_UPFRONT_GAS: u64 = 1_659_168;
 
     let mut gas_used = 0u64;
-    let args_cost = COPY_GAS * (input.data.len() as u64).saturating_sub(4).div_ceil(32);
+    let args_cost = COPY_WORD_GAS * (input.data.len() as u64).saturating_sub(4).div_ceil(32);
     crate::charge_l2_calldata(&mut gas_used, ctx, args_cost);
-    crate::charge_storage_read(&mut gas_used, ctx, SLOAD_GAS);
+    crate::charge_storage_read(&mut gas_used, ctx, STORAGE_READ_GAS);
 
     if ctx.block.arbos_version >= arb_chainspec::arbos_version::ARBOS_VERSION_59 {
         load_arbos(&mut input)?;
@@ -503,7 +502,7 @@ fn handle_activate_program(
             .programs
             .activation_gas(internals)
             .map_err(ArbPrecompileError::fatal)?;
-        crate::charge_storage_read(&mut gas_used, ctx, SLOAD_GAS);
+        crate::charge_storage_read(&mut gas_used, ctx, STORAGE_READ_GAS);
         // The configurable activation gas is burned up front (default 0).
         crate::charge_computation(&mut gas_used, ctx, activation_gas);
     }
@@ -548,7 +547,7 @@ fn handle_activate_program(
             .map_err(ArbPrecompileError::fatal)?;
         (params, existing)
     };
-    crate::charge_storage_read(&mut gas_used, ctx, SLOAD_GAS);
+    crate::charge_storage_read(&mut gas_used, ctx, STORAGE_READ_GAS);
 
     // An already-current program short-circuits before reconstructing its WASM,
     // so a fragmented root is not billed for fragment reads it never needs.
@@ -687,7 +686,7 @@ fn handle_activate_program(
                 .get_module_hash(internals, code_hash)
                 .map_err(ArbPrecompileError::fatal)?
         };
-        crate::charge_storage_read(&mut gas_used, ctx, SLOAD_GAS);
+        crate::charge_storage_read(&mut gas_used, ctx, STORAGE_READ_GAS);
     }
 
     {
@@ -701,7 +700,7 @@ fn handle_activate_program(
             .set_module_hash(internals, code_hash, info.module_hash)
             .map_err(ArbPrecompileError::fatal)?;
     }
-    crate::charge_storage_write(&mut gas_used, ctx, SSTORE_GAS);
+    crate::charge_storage_write(&mut gas_used, ctx, STORAGE_WRITE_GAS);
 
     let data_fee = {
         let internals = input.internals_mut();
@@ -715,8 +714,8 @@ fn handle_activate_program(
             .update_model(internals, info.asm_estimate, time)
             .map_err(ArbPrecompileError::fatal)?
     };
-    crate::charge_storage_read(&mut gas_used, ctx, 5 * SLOAD_GAS);
-    crate::charge_storage_write(&mut gas_used, ctx, 2 * SSTORE_GAS);
+    crate::charge_storage_read(&mut gas_used, ctx, 5 * STORAGE_READ_GAS);
+    crate::charge_storage_write(&mut gas_used, ctx, 2 * STORAGE_WRITE_GAS);
 
     let estimate_kb = div_ceil(info.asm_estimate as u64, 1024).min(0xFF_FFFF) as u32;
     let new_program = Program {
@@ -740,7 +739,7 @@ fn handle_activate_program(
             .set_program(internals, code_hash, new_program)
             .map_err(ArbPrecompileError::fatal)?;
     }
-    crate::charge_storage_write(&mut gas_used, ctx, SSTORE_GAS);
+    crate::charge_storage_write(&mut gas_used, ctx, STORAGE_WRITE_GAS);
 
     let stashed_outer_value = ctx.stylus_call_value();
     let inner_call_value = input.value;
@@ -774,7 +773,7 @@ fn handle_activate_program(
                 .network_fee_account(internals)
                 .map_err(ArbPrecompileError::fatal)?
         };
-        crate::charge_storage_read(&mut gas_used, ctx, SLOAD_GAS);
+        crate::charge_storage_read(&mut gas_used, ctx, STORAGE_READ_GAS);
         let _ = input
             .internals_mut()
             .transfer(ARBWASM_ADDRESS, network_addr, data_fee);
@@ -786,7 +785,7 @@ fn handle_activate_program(
         }
         ctx.set_stylus_activation_addr(Some(program_address));
     } else {
-        crate::charge_storage_read(&mut gas_used, ctx, SLOAD_GAS);
+        crate::charge_storage_read(&mut gas_used, ctx, STORAGE_READ_GAS);
         ctx.set_stylus_activation_addr(Some(program_address));
         ctx.set_stylus_activation_data_fee(data_fee);
     }
@@ -817,7 +816,7 @@ fn handle_activate_program(
         output.extend_from_slice(&data_fee.to_be_bytes::<32>());
         output
     };
-    let return_gas = COPY_GAS * (return_data.len() as u64).div_ceil(32);
+    let return_gas = COPY_WORD_GAS * (return_data.len() as u64).div_ceil(32);
     crate::charge_computation(&mut gas_used, ctx, return_gas);
 
     if gas_used > input.gas {
@@ -832,7 +831,7 @@ fn handle_codehash_keepalive(
     codehash: B256,
 ) -> PrecompileResult {
     let mut gas_used = 0u64;
-    let args_cost = COPY_GAS * (input.data.len() as u64).saturating_sub(4).div_ceil(32);
+    let args_cost = COPY_WORD_GAS * (input.data.len() as u64).saturating_sub(4).div_ceil(32);
     crate::charge_l2_calldata(&mut gas_used, ctx, args_cost);
 
     load_arbos(&mut input)?;
@@ -854,7 +853,7 @@ fn handle_codehash_keepalive(
         (params, program)
     };
     crate::charge_params_read(&mut gas_used, ctx);
-    crate::charge_storage_read(&mut gas_used, ctx, 2 * SLOAD_GAS);
+    crate::charge_storage_read(&mut gas_used, ctx, 2 * STORAGE_READ_GAS);
 
     if program.version == 0 {
         return crate::revert_sol_error(
@@ -908,8 +907,8 @@ fn handle_codehash_keepalive(
             .update_model(internals, asm_size, time)
             .map_err(ArbPrecompileError::fatal)?
     };
-    crate::charge_storage_read(&mut gas_used, ctx, 5 * SLOAD_GAS);
-    crate::charge_storage_write(&mut gas_used, ctx, 2 * SSTORE_GAS);
+    crate::charge_storage_read(&mut gas_used, ctx, 5 * STORAGE_READ_GAS);
+    crate::charge_storage_write(&mut gas_used, ctx, 2 * STORAGE_WRITE_GAS);
 
     program.activated_at = hours_since_arbitrum(time);
     program.age_seconds = 0;
@@ -924,7 +923,7 @@ fn handle_codehash_keepalive(
             .set_program(internals, codehash, program)
             .map_err(ArbPrecompileError::fatal)?;
     }
-    crate::charge_storage_write(&mut gas_used, ctx, SSTORE_GAS);
+    crate::charge_storage_write(&mut gas_used, ctx, STORAGE_WRITE_GAS);
 
     let stashed_outer_value = ctx.stylus_call_value();
     let inner_call_value = input.value;
@@ -958,7 +957,7 @@ fn handle_codehash_keepalive(
                 .network_fee_account(internals)
                 .map_err(ArbPrecompileError::fatal)?
         };
-        crate::charge_storage_read(&mut gas_used, ctx, SLOAD_GAS);
+        crate::charge_storage_read(&mut gas_used, ctx, STORAGE_READ_GAS);
         let _ = input
             .internals_mut()
             .transfer(ARBWASM_ADDRESS, network_addr, data_fee);
@@ -970,7 +969,7 @@ fn handle_codehash_keepalive(
         }
         ctx.set_stylus_keepalive_hash(Some(codehash));
     } else {
-        crate::charge_storage_read(&mut gas_used, ctx, SLOAD_GAS);
+        crate::charge_storage_read(&mut gas_used, ctx, STORAGE_READ_GAS);
         ctx.set_stylus_keepalive_hash(Some(codehash));
         ctx.set_stylus_activation_data_fee(data_fee);
     }
@@ -1019,7 +1018,8 @@ mod failure_gas_tests {
 
     #[test]
     fn codehash_asm_size_failure_charges_lookup_plus_error_word() {
-        const LOOKUP_GAS: u64 = SLOAD_GAS + WARM_SLOAD_GAS + SLOAD_GAS + COPY_GAS;
+        const LOOKUP_GAS: u64 =
+            STORAGE_READ_GAS + WARM_SLOAD_GAS + STORAGE_READ_GAS + COPY_WORD_GAS;
         assert_eq!(LOOKUP_GAS, 1703);
         assert_eq!(revert_gas(LOOKUP_GAS), 1706);
     }

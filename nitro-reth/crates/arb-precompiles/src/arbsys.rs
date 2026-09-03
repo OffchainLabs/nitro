@@ -30,16 +30,13 @@ const L1_ALIAS_OFFSET: Address = Address::new([
 // MerkleAccumulator: size at offset 0, partials at offset (2 + level).
 
 // Gas costs from the precompile framework (params package).
-const COPY_GAS: u64 = evm_gas::COPY_WORD_GAS.0; // per 32-byte word
+const COPY_WORD_GAS: u64 = evm_gas::COPY_WORD_GAS.0; // per 32-byte word
 /// `params.LogGas`, equal to the per-topic charge.
 const LOG_GAS: u64 = evm_gas::LOG_TOPIC_GAS.0;
 const LOG_TOPIC_GAS: u64 = evm_gas::LOG_TOPIC_GAS.0;
 const LOG_DATA_GAS: u64 = evm_gas::LOG_DATA_GAS.0; // per byte
 
 // Storage gas costs from ArbOS storage accounting.
-const STORAGE_READ_COST: u64 = STORAGE_READ_GAS;
-const STORAGE_WRITE_COST: u64 = STORAGE_WRITE_GAS;
-const STORAGE_WRITE_ZERO_COST: u64 = STORAGE_WRITE_ZERO_GAS;
 
 fn words_for_bytes(n: u64) -> u64 {
     n.div_ceil(32)
@@ -160,7 +157,7 @@ fn handle_arb_block_number(
 ) -> PrecompileResult {
     let block_num = U256::from(ctx.block.l2_block_number);
     let gas_limit = input.gas;
-    crate::charge_computation(gas_used, ctx, COPY_GAS * words_for_bytes(32));
+    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS * words_for_bytes(32));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         block_num.to_be_bytes::<32>().to_vec().into(),
@@ -195,7 +192,7 @@ fn handle_arb_block_hash(
             crate::charge_computation(
                 gas_used,
                 ctx,
-                COPY_GAS * words_for_bytes(revert_data.len() as u64),
+                COPY_WORD_GAS * words_for_bytes(revert_data.len() as u64),
             );
             return Ok(PrecompileOutput::new_reverted(
                 (*gas_used).min(gas_limit),
@@ -216,7 +213,7 @@ fn handle_arb_block_hash(
         }
     };
 
-    crate::charge_computation(gas_used, ctx, COPY_GAS * words_for_bytes(32));
+    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS * words_for_bytes(32));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         hash.0.to_vec().into(),
@@ -230,7 +227,7 @@ fn handle_arb_chain_id(
 ) -> PrecompileResult {
     let chain_id = input.internals().chain_id();
     let gas_limit = input.gas;
-    crate::charge_computation(gas_used, ctx, COPY_GAS * words_for_bytes(32));
+    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS * words_for_bytes(32));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         U256::from(chain_id).to_be_bytes::<32>().to_vec().into(),
@@ -260,7 +257,7 @@ fn handle_arbos_version(
         .map_err(ArbPrecompileError::fatal)?;
     let version = arbos_version_from_format(U256::from(arb_state.arbos_version()));
 
-    crate::charge_computation(gas_used, ctx, COPY_GAS * words_for_bytes(32));
+    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS * words_for_bytes(32));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         version.to_be_bytes::<32>().to_vec().into(),
@@ -276,7 +273,7 @@ fn handle_is_top_level_call(
     let is_top = depth <= 2;
     let val = if is_top { U256::from(1) } else { U256::ZERO };
     let gas_limit = input.gas;
-    crate::charge_computation(gas_used, ctx, COPY_GAS * words_for_bytes(32));
+    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS * words_for_bytes(32));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         val.to_be_bytes::<32>().to_vec().into(),
@@ -313,7 +310,7 @@ fn handle_was_aliased(
 
     let aliased = is_top_level && ctx.tx_is_aliased();
     let val = if aliased { U256::from(1) } else { U256::ZERO };
-    crate::charge_computation(gas_used, ctx, COPY_GAS * words_for_bytes(32));
+    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS * words_for_bytes(32));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         val.to_be_bytes::<32>().to_vec().into(),
@@ -353,7 +350,7 @@ fn handle_caller_without_alias(
 
     let mut out = [0u8; 32];
     out[12..32].copy_from_slice(result_addr.as_slice());
-    crate::charge_computation(gas_used, ctx, COPY_GAS * words_for_bytes(32));
+    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS * words_for_bytes(32));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.to_vec().into(),
@@ -372,7 +369,7 @@ fn handle_map_l1_sender(
     out[12..32].copy_from_slice(aliased.as_slice());
     // `mapL1SenderContractAddressToL2Alias` is `pure` — no OpenArbosState read,
     // init already charged argsCost only. Body adds result_cost as Computation.
-    crate::charge_computation(gas_used, ctx, COPY_GAS * words_for_bytes(32));
+    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS * words_for_bytes(32));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.to_vec().into(),
@@ -385,7 +382,7 @@ fn handle_get_storage_gas(
     ctx: &ArbPrecompileCtx,
 ) -> PrecompileResult {
     let gas_limit = input.gas;
-    crate::charge_computation(gas_used, ctx, COPY_GAS * words_for_bytes(32));
+    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS * words_for_bytes(32));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         U256::ZERO.to_be_bytes::<32>().to_vec().into(),
@@ -449,7 +446,7 @@ fn do_send_tx_to_l1(
 
     // ArbOS v41+: prevent sending value when native token owners exist.
     if !value.is_zero() && arbos_version >= 41 {
-        crate::charge_storage_read(gas_used, ctx, STORAGE_READ_COST);
+        crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
         let num_owners = arb_state
             .native_token_owners
             .size(internals)
@@ -460,7 +457,7 @@ fn do_send_tx_to_l1(
     }
 
     // Merkle accumulator size: one read before append, one phantom read after.
-    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_COST);
+    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
     let old_size = arb_state
         .send_merkle_accumulator
         .size(internals)
@@ -491,17 +488,17 @@ fn do_send_tx_to_l1(
     let num_partials_old = calc_num_partials(old_size);
     let n_events = merkle_events.len() as u64;
     let per_merge_keccak = keccak_gas(64);
-    crate::charge_storage_read(gas_used, ctx, n_events * STORAGE_READ_COST);
+    crate::charge_storage_read(gas_used, ctx, n_events * STORAGE_READ_GAS);
     crate::charge_computation(gas_used, ctx, n_events * per_merge_keccak);
-    crate::charge_storage_write(gas_used, ctx, n_events * STORAGE_WRITE_ZERO_COST);
+    crate::charge_storage_write(gas_used, ctx, n_events * STORAGE_WRITE_ZERO_GAS);
     if n_events == num_partials_old {
-        crate::charge_storage_write(gas_used, ctx, STORAGE_WRITE_COST);
+        crate::charge_storage_write(gas_used, ctx, STORAGE_WRITE_GAS);
     } else {
-        crate::charge_storage_read(gas_used, ctx, STORAGE_READ_COST);
-        crate::charge_storage_write(gas_used, ctx, STORAGE_WRITE_COST);
+        crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
+        crate::charge_storage_write(gas_used, ctx, STORAGE_WRITE_GAS);
     }
-    crate::charge_storage_write(gas_used, ctx, STORAGE_WRITE_COST); // size.set
-    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_COST); // phantom post-Append size
+    crate::charge_storage_write(gas_used, ctx, STORAGE_WRITE_GAS); // size.set
+    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS); // phantom post-Append size
 
     // Emit SendMerkleUpdate events (one per intermediate node, all topics, empty data).
     let update_topic = send_merkle_update_topic();
@@ -568,7 +565,7 @@ fn do_send_tx_to_l1(
     crate::charge_computation(
         gas_used,
         ctx,
-        COPY_GAS * words_for_bytes(output.len() as u64),
+        COPY_WORD_GAS * words_for_bytes(output.len() as u64),
     );
 
     Ok(PrecompileOutput::new(
@@ -598,7 +595,7 @@ fn handle_send_merkle_tree_state(
         .arbos_state(internals)
         .map_err(ArbPrecompileError::fatal)?;
 
-    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_COST);
+    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
     let size_u64 = arb_state
         .send_merkle_accumulator
         .size(internals)
@@ -608,7 +605,7 @@ fn handle_send_merkle_tree_state(
     let num_partials = calc_num_partials(size_u64);
     let mut partials = Vec::new();
     for i in 0..num_partials {
-        crate::charge_storage_read(gas_used, ctx, STORAGE_READ_COST);
+        crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
         let val = arb_state
             .send_merkle_accumulator
             .partial_at(internals, i)
@@ -629,7 +626,11 @@ fn handle_send_merkle_tree_state(
         out.extend_from_slice(p.0.as_slice());
     }
 
-    crate::charge_computation(gas_used, ctx, COPY_GAS * words_for_bytes(out.len() as u64));
+    crate::charge_computation(
+        gas_used,
+        ctx,
+        COPY_WORD_GAS * words_for_bytes(out.len() as u64),
+    );
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),

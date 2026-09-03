@@ -18,8 +18,6 @@ pub const ARBNATIVETOKENMANAGER_ADDRESS: Address = Address::new([
     0x00, 0x00, 0x00, 0x73,
 ]);
 
-const SLOAD_GAS: u64 = STORAGE_READ_GAS;
-
 /// Gas cost for mint/burn: WarmStorageReadCost + CallValueTransferGas.
 const MINT_BURN_GAS: u64 = evm_gas::WARM_SLOAD_GAS.0 + CALL_VALUE_TRANSFER_GAS;
 /// `params.CallValueTransferGas` (no arbutil counterpart).
@@ -139,7 +137,7 @@ fn handle_mint(
         event_data.into(),
     ));
 
-    crate::charge_storage_read(gas_used, ctx, SLOAD_GAS);
+    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
     crate::charge_computation(gas_used, ctx, MINT_BURN_GAS);
     crate::charge_history_growth(gas_used, ctx, EVENT_GAS);
     Ok(PrecompileOutput::new(
@@ -169,7 +167,7 @@ fn handle_burn(
     let current_balance = acct.data.info.balance;
 
     if current_balance < amount {
-        crate::charge_storage_read(gas_used, ctx, SLOAD_GAS);
+        crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
         crate::charge_computation(gas_used, ctx, MINT_BURN_GAS);
         return Ok(PrecompileOutput::new_reverted(
             (*gas_used).min(gas_limit),
@@ -194,7 +192,7 @@ fn handle_burn(
         event_data.into(),
     ));
 
-    crate::charge_storage_read(gas_used, ctx, SLOAD_GAS);
+    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
     crate::charge_computation(gas_used, ctx, MINT_BURN_GAS);
     crate::charge_history_growth(gas_used, ctx, EVENT_GAS);
     Ok(PrecompileOutput::new(

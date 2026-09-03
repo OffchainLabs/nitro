@@ -19,8 +19,7 @@ pub const NODE_INTERFACE_ADDRESS: Address = Address::new([
     0x00, 0x00, 0x00, 0xc8,
 ]);
 
-const SLOAD_GAS: u64 = STORAGE_READ_GAS;
-const COPY_GAS: u64 = evm_gas::COPY_WORD_GAS.0;
+const COPY_WORD_GAS: u64 = evm_gas::COPY_WORD_GAS.0;
 
 pub fn create_nodeinterface_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
     DynPrecompile::new_stateful(PrecompileId::custom("nodeinterface"), move |input| {
@@ -84,7 +83,7 @@ fn handle_gas_estimate_components(
     out.extend_from_slice(&l1_price.to_be_bytes::<32>());
 
     Ok(PrecompileOutput::new(
-        (2 * SLOAD_GAS + COPY_GAS).min(gas_limit),
+        (2 * STORAGE_READ_GAS + COPY_WORD_GAS).min(gas_limit),
         out.into(),
     ))
 }
@@ -116,7 +115,7 @@ fn handle_gas_estimate_l1_component(
     out.extend_from_slice(&l1_price.to_be_bytes::<32>());
 
     Ok(PrecompileOutput::new(
-        (2 * SLOAD_GAS + COPY_GAS).min(gas_limit),
+        (2 * STORAGE_READ_GAS + COPY_WORD_GAS).min(gas_limit),
         out.into(),
     ))
 }
@@ -140,7 +139,7 @@ fn handle_nitro_genesis_block(
         .map_err(ArbPrecompileError::fatal)?;
 
     Ok(PrecompileOutput::new(
-        (SLOAD_GAS + COPY_GAS).min(gas_limit),
+        (STORAGE_READ_GAS + COPY_WORD_GAS).min(gas_limit),
         U256::from(genesis_block_num)
             .to_be_bytes::<32>()
             .to_vec()
@@ -155,14 +154,14 @@ fn handle_block_l1_num(
 ) -> PrecompileResult {
     let l1_block = ctx.block.cached_l1_block_number(block_num).unwrap_or(0);
     Ok(PrecompileOutput::new(
-        COPY_GAS.min(input.gas),
+        COPY_WORD_GAS.min(input.gas),
         U256::from(l1_block).to_be_bytes::<32>().to_vec().into(),
     ))
 }
 
 fn handle_zero_u64(input: &PrecompileInput<'_>) -> PrecompileResult {
     Ok(PrecompileOutput::new(
-        COPY_GAS.min(input.gas),
+        COPY_WORD_GAS.min(input.gas),
         U256::ZERO.to_be_bytes::<32>().to_vec().into(),
     ))
 }
@@ -186,7 +185,10 @@ fn handle_legacy_lookup_empty(input: &PrecompileInput<'_>) -> PrecompileResult {
         .iter()
         .enumerate()
         .for_each(|(i, b)| out[0x100 + i] = *b);
-    Ok(PrecompileOutput::new(COPY_GAS.min(input.gas), out.into()))
+    Ok(PrecompileOutput::new(
+        COPY_WORD_GAS.min(input.gas),
+        out.into(),
+    ))
 }
 
 fn read_estimate_fields(

@@ -21,9 +21,7 @@ pub const ARBDEBUG_ADDRESS: Address = Address::new([
     0x00, 0x00, 0x00, 0xff,
 ]);
 
-const SLOAD_GAS: u64 = STORAGE_READ_GAS;
-const SSTORE_GAS: u64 = STORAGE_WRITE_GAS;
-const COPY_GAS: u64 = evm_gas::COPY_WORD_GAS.0;
+const COPY_WORD_GAS: u64 = evm_gas::COPY_WORD_GAS.0;
 /// `params.LogGas`, equal to the per-topic charge.
 const LOG_GAS: u64 = evm_gas::LOG_TOPIC_GAS.0;
 const LOG_TOPIC_GAS: u64 = evm_gas::LOG_TOPIC_GAS.0;
@@ -108,15 +106,15 @@ fn handle_become_chain_owner(
         .chain_owners
         .is_member(internals, caller)
         .map_err(ArbPrecompileError::fatal)?;
-    crate::charge_storage_read(gas_used, ctx, SLOAD_GAS);
+    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
 
     if !was_member {
         arb_state
             .chain_owners
             .add(internals, caller)
             .map_err(ArbPrecompileError::fatal)?;
-        crate::charge_storage_read(gas_used, ctx, 2 * SLOAD_GAS);
-        crate::charge_storage_write(gas_used, ctx, 3 * SSTORE_GAS);
+        crate::charge_storage_read(gas_used, ctx, 2 * STORAGE_READ_GAS);
+        crate::charge_storage_write(gas_used, ctx, 3 * STORAGE_WRITE_GAS);
     }
 
     Ok(PrecompileOutput::new(
@@ -152,7 +150,7 @@ fn handle_events(
     let basic_log_gas = LOG_GAS + LOG_TOPIC_GAS * 2 + LOG_DATA_GAS * 32;
     let mixed_log_gas = LOG_GAS + LOG_TOPIC_GAS * 4 + LOG_DATA_GAS * 64;
     crate::charge_history_growth(gas_used, ctx, basic_log_gas + mixed_log_gas);
-    crate::charge_computation(gas_used, ctx, COPY_GAS * result_words);
+    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS * result_words);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),
@@ -258,7 +256,7 @@ fn handle_overwrite_contract_code(
     out.resize(64 + padded_len, 0);
 
     let result_words = (out.len() as u64).div_ceil(32);
-    crate::charge_computation(gas_used, ctx, COPY_GAS.saturating_mul(result_words));
+    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS.saturating_mul(result_words));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),
