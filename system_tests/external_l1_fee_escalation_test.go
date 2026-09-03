@@ -26,8 +26,9 @@ func TestExternalL1DataPosterFeeEscalation(t *testing.T) {
 	defer cleanup()
 	mining := builder.L1.ExternalL1Mining
 
-	batchCountBefore, err := builder.L2.ConsensusNode.InboxTracker.GetBatchCount()
-	Require(t, err)
+	// Read the batch count from the L1 sequencer inbox contract: the node's
+	// InboxTracker is nil under message extraction (MEL replaces it).
+	batchCountBefore := GetBatchCount(t, builder)
 
 	// Stop sealing, then trigger a batch: the dataposter's tx stays pending
 	// and its replacement schedule (1s, 2s, ... in the test config) kicks in.
@@ -64,9 +65,7 @@ func TestExternalL1DataPosterFeeEscalation(t *testing.T) {
 	// batch must land.
 	Require(t, mining.ReleaseMining(ctx))
 	pollUntil(t, ctx, 60*time.Second, 200*time.Millisecond, "batch posted after release", func() bool {
-		batchCount, err := builder.L2.ConsensusNode.InboxTracker.GetBatchCount()
-		Require(t, err)
-		if batchCount > batchCountBefore {
+		if GetBatchCount(t, builder) > batchCountBefore {
 			return true
 		}
 		AdvanceL1(t, ctx, builder.L1.Client, builder.L1Info, 1)
