@@ -60,7 +60,7 @@ pub fn build_store(
     stylus_engine: Engine,
     asms: HashMap<Bytes32, Vec<u8>>,
     go_state: Arc<Mutex<GoRuntimeState>>,
-) -> Result<(Store, FunctionEnv<StylusHostEnv>, Instance)> {
+) -> Result<StylusHostStore> {
     let mut store = Store::new(libraries.engine().clone());
     let env = FunctionEnv::new(&mut store, StylusHostEnv::default());
     {
@@ -131,7 +131,35 @@ pub fn build_store(
         data.set_vm_hooks(&forward);
         data.set_user_host_exports(&user_host);
     }
-    Ok((store, env, user_host))
+    Ok(StylusHostStore {
+        store,
+        env,
+        user_host,
+    })
+}
+
+/// The Stylus host store and the handles into it that are only meaningful
+/// together.
+///
+/// `env` and `user_host` are `StoreHandle`s resolved against `store` — wasmer
+/// keeps a `FunctionEnv`'s data inside the store's object arena rather than in
+/// the handle, so pairing either with a *different* store is a runtime fault
+/// the type system would otherwise not catch. Keeping the three as one value
+/// from [`build_store`] to [`crate::bridge::StylusHostBridge::spawn`] is what
+/// makes that mispairing inexpressible.
+///
+/// This is also why the store cannot simply live in [`StylusHostEnv`]: the env
+/// is owned *by* the store, and reaching it already requires a store reference.
+pub struct StylusHostStore {
+    pub(crate) store: Store,
+    pub(crate) env: FunctionEnv<StylusHostEnv>,
+    /// The instantiated `user_host.wasm`.
+    ///
+    /// Nothing running reads this: `build_store` already cached the exports and
+    /// memory the host path needs into `env`, so the instance itself is only
+    /// kept alive by `store`. Tests use it to enumerate the real export set.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) user_host: Instance,
 }
 
 /// A Stylus program linked into this store by `wavm_link_module`.

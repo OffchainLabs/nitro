@@ -748,7 +748,10 @@ fn load_machine(
     use prover::programs::config::CompileConfig;
     use wasmer::{Memory, MemoryType, sys::Target};
 
-    use crate::{link::CompiledLibraries, stylus_host::build_store};
+    use crate::{
+        link::CompiledLibraries,
+        stylus_host::{StylusHostStore, build_store},
+    };
 
     let dir = std::path::Path::new("../../target/machines/latest");
     for name in ["user_host.wasm", "forward.wasm", "program_exec.wasm"] {
@@ -759,7 +762,11 @@ fn load_machine(
     }
 
     let libraries = CompiledLibraries::compile(dir, make_jit_store().engine().clone())?;
-    let (mut store, env, user_host) = build_store(
+    let StylusHostStore {
+        mut store,
+        env,
+        user_host,
+    } = build_store(
         &libraries,
         CompileConfig::version(stylus_version, false).engine(Target::default()),
         asms,
@@ -1091,13 +1098,19 @@ impl CothreadHarness {
 
         use wasmer::{FunctionEnv, Memory, MemoryType};
 
-        use crate::{bridge::StylusHostBridge, machine::WasmEnv};
+        use crate::{bridge::StylusHostBridge, machine::WasmEnv, stylus_host::StylusHostStore};
 
         let Some(loaded) = load_machine(asms, stylus_version)? else {
             return Ok(None);
         };
         let libraries = loaded.libraries;
-        let bridge = Arc::new(StylusHostBridge::spawn(loaded.store, loaded.env)?);
+        // Sound to reassemble: `Loaded` only ever splits one `build_store`
+        // result, so these three are handles into the same store.
+        let bridge = Arc::new(StylusHostBridge::spawn(StylusHostStore {
+            store: loaded.store,
+            env: loaded.env,
+            user_host: loaded.user_host,
+        })?);
 
         // The replay store holds the same `WasmEnv` the binary uses, with the two fields
         // `programs` reads pre-set: the memory to lend the cothread, and the

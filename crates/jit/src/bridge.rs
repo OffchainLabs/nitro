@@ -38,9 +38,9 @@ use std::sync::{
 };
 
 use eyre::{Result, bail};
-use wasmer::{FunctionEnv, Store, Value};
+use wasmer::Value;
 
-use crate::stylus_host::{RawWindow, StylusHostEnv};
+use crate::stylus_host::{RawWindow, StylusHostStore};
 
 /// What the main thread asks the cothread to do.
 ///
@@ -133,12 +133,16 @@ pub struct StylusHostBridge {
 }
 
 impl StylusHostBridge {
-    /// Moves `store` onto a new thread and starts its dispatcher.
+    /// Moves the Stylus host store onto a new thread and starts its dispatcher.
+    ///
+    /// Takes the whole [`StylusHostStore`] rather than a store and an env: the
+    /// env is a handle resolved against that particular store, and taking them
+    /// as two arguments would let a caller pair mismatched halves.
     ///
     /// The store is built on the calling thread and handed over; `Store` is
-    /// `Send`, and jit already relies on that today when it spawns a Stylus
-    /// program.
-    pub fn spawn(mut store: Store, env: FunctionEnv<StylusHostEnv>) -> Result<Self> {
+    /// `Send`.
+    pub fn spawn(host: StylusHostStore) -> Result<Self> {
+        let StylusHostStore { mut store, env, .. } = host;
         // Rendezvous channels: the two threads strictly alternate, and a zero
         // capacity is what makes "the other side is parked" true by
         // construction rather than by convention.

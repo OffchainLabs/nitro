@@ -213,8 +213,8 @@ fn bridge(env: &mut FunctionEnvMut<WasmEnv>) -> Result<Arc<StylusHostBridge>> {
         )
     };
 
-    let (store, host_env, _) = build_store(&libraries, engine, asms, go_state)?;
-    let bridge = Arc::new(StylusHostBridge::spawn(store, host_env)?);
+    let host = build_store(&libraries, engine, asms, go_state)?;
+    let bridge = Arc::new(StylusHostBridge::spawn(host)?);
     env.data_mut().bridge = Some(bridge.clone());
     Ok(bridge)
 }
