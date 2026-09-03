@@ -37,7 +37,8 @@ type pgaBidOptions struct {
 	feeCap   *big.Int
 	gasPrice *big.Int
 	nonce    containers.Option[uint64]
-	dataLen  int // dataLen bytes of zero calldata pad the tx.
+	dataLen  int  // dataLen bytes of zero calldata pad the tx.
+	checkTip bool // checkTip verifies the fee fields yield the bid's effective tip; off for invalid-by-design bids.
 }
 
 type pgaBidOption func(*pgaBidOptions)
@@ -67,8 +68,12 @@ func withDataLen(dataLen int) pgaBidOption {
 	return func(o *pgaBidOptions) { o.dataLen = dataLen }
 }
 
+func withTipCheck(check bool) pgaBidOption {
+	return func(o *pgaBidOptions) { o.checkTip = check }
+}
+
 func newPGABid(env *systest.Env, sender string, tip uint64, wantPos int, opts ...pgaBidOption) *pgaBid {
-	var options pgaBidOptions
+	options := pgaBidOptions{checkTip: true}
 	for _, opt := range opts {
 		opt(&options)
 	}
@@ -123,10 +128,34 @@ func signBidTx(env *systest.Env, sender string, tip uint64, options pgaBidOption
 			Data:      make([]byte, options.dataLen),
 		})
 	}
-	effectiveTip, err := tx.EffectiveGasTip(baseFee)
-	env.Require(err, "effective tip of %s", options.label)
-	env.EqualBig(new(big.Int).SetUint64(tip), effectiveTip, "%s bid fee fields disagree with tip", options.label)
+	if options.checkTip {
+		effectiveTip, err := tx.EffectiveGasTip(baseFee)
+		env.Require(err, "effective tip of %s", options.label)
+		env.EqualBig(new(big.Int).SetUint64(tip), effectiveTip, "%s bid fee fields disagree with tip", options.label)
+	}
 	return tx
+}
+
+// newExactSizePGABid pads the bid's calldata until the signed tx's marshalled size.
+func newExactSizePGABid(env *systest.Env, sender string, tip uint64, wantPos int, targetSize int) *pgaBid {
+	bid := newPGABid(env, sender, tip, wantPos, withDataLen(targetSize/2))
+	options := pgaBidOptions{
+		label:    bid.label,
+		nonce:    containers.Some(bid.tx.Nonce()),
+		checkTip: true,
+		dataLen:  targetSize / 2,
+	}
+	for attempts := 0; txSize(bid.tx) != targetSize && attempts < 20; attempts++ {
+		options.dataLen += targetSize - txSize(bid.tx)
+		bid.tx = signBidTx(env, sender, tip, options)
+	}
+	env.Equal(targetSize, txSize(bid.tx), "no calldata length yields an exact-size tx for %s", bid.label)
+	return bid
+}
+
+// txSize mirrors the sequencer's queueItem.txSize computation.
+func txSize(tx *types.Transaction) int {
+	return int(tx.Size()) // #nosec G115
 }
 
 // generousFeeCap keeps the effective tip equal to the tip cap despite basefee drift.
@@ -146,9 +175,15 @@ func enqueueAndSequence(env *systest.Env, bids []*pgaBid) {
 	}()
 	// A sequencing pass that already passed the active check can still drain the queue.
 	sequencer.WaitForSequencingPassForTesting()
+	enqueueParked(env, bids, &wg)
+}
+
+// enqueueParked submits the bids to the paused sequencer, whose queue must start empty. The
+// submissions run on the wait group; the caller waits on it after resuming the sequencer.
+func enqueueParked(env *systest.Env, bids []*pgaBid, wg *sync.WaitGroup) {
+	sequencer := env.L2.ExecNode.Sequencer
 	env.Zero(sequencer.QueuedTxCount(), "sequencer queue is not empty")
 	env.True(!sequencer.IsActive(), "sequencer still active")
-
 	for i, bid := range bids {
 		done := make(chan struct{})
 		wg.Go(func() {
