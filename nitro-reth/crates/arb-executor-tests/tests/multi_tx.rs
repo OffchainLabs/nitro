@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use std::sync::Arc;
 
 use alloy_consensus::transaction::Recovered;
@@ -7,7 +9,7 @@ use alloy_evm::{
     eth::EthBlockExecutionCtx,
 };
 use alloy_primitives::{Address, B256, Bytes, Signature, TxKind, U256};
-use arb_alloy_consensus::tx::ArbDepositTx;
+use arb_alloy_consensus::tx::{ArbDepositTx, ArbSubmitRetryableTx};
 use arb_evm::config::ArbEvmConfig;
 use arb_executor_tests::helpers::{
     ExecutorScaffold, ONE_ETH, ONE_GWEI, RECIPIENT, alice, alice_key, balance_of, bob, bob_key,
@@ -342,7 +344,7 @@ fn set_per_block_gas_limit(state: &mut State<EmptyDb>, limit: u64) {
 }
 
 #[test]
-fn block_gas_budget_exhaustion_rejects_user_txs_but_not_deposits() {
+fn block_gas_budget_exhaustion_rejects_deposits_and_submit_retryables_too() {
     // A budget that fits exactly two TX_GAS transfers.
     let per_block_gas_limit = 3 * TX_GAS - 1;
 
@@ -397,7 +399,8 @@ fn block_gas_budget_exhaustion_rejects_user_txs_but_not_deposits() {
         "unexpected error: {err}"
     );
 
-    // Deposits are not rate-limited by the block gas budget.
+    // Go counts deposits and submit-retryables as user txs: both are discarded
+    // once the budget is exhausted.
     let deposit = ArbTransactionSigned::new_unhashed(
         ArbTypedTransaction::Deposit(ArbDepositTx {
             chain_id: U256::from(s.chain_id),
@@ -408,16 +411,85 @@ fn block_gas_budget_exhaustion_rejects_user_txs_but_not_deposits() {
         }),
         Signature::new(U256::ZERO, U256::ZERO, false),
     );
-    let result = executor
+    let err = executor
         .execute_transaction_without_commit(Recovered::new_unchecked(deposit, bob()))
-        .expect("deposit must pass despite exhausted budget");
-    assert!(result.result.result.is_success());
-    executor.commit_transaction(result).expect("commit deposit");
+        .expect_err("deposit beyond budget must be rejected");
+    assert!(
+        err.to_string().contains("block gas limit reached"),
+        "unexpected error: {err}"
+    );
+
+    let submit_retryable = ArbTransactionSigned::new_unhashed(
+        ArbTypedTransaction::SubmitRetryable(ArbSubmitRetryableTx {
+            chain_id: U256::from(s.chain_id),
+            request_id: B256::repeat_byte(0x02),
+            from: bob(),
+            l1_base_fee: U256::from(ONE_GWEI),
+            deposit_value: send,
+            gas_fee_cap: U256::from(ONE_GWEI),
+            gas: 0,
+            retry_to: Some(charlie()),
+            retry_value: U256::ZERO,
+            beneficiary: charlie(),
+            max_submission_fee: U256::from(ONE_GWEI),
+            fee_refund_addr: charlie(),
+            retry_data: Bytes::new(),
+        }),
+        Signature::new(U256::ZERO, U256::ZERO, false),
+    );
+    let err = executor
+        .execute_transaction_without_commit(Recovered::new_unchecked(submit_retryable, bob()))
+        .expect_err("submit-retryable beyond budget must be rejected");
+    assert!(
+        err.to_string().contains("block gas limit reached"),
+        "unexpected error: {err}"
+    );
     let _ = executor.finish().expect("finish");
 
     assert_eq!(
         balance_of(s.harness.state(), RECIPIENT),
         send * U256::from(2u64)
     );
+    assert_eq!(balance_of(s.harness.state(), charlie()), U256::ZERO);
+}
+
+#[test]
+fn deposit_counts_as_user_tx_for_pre_arbos_50_compute_gas_rejection() {
+    let per_block_gas_limit = 1_000_000;
+
+    let mut s = ExecutorScaffold::new().with_funded(&[(alice(), U256::from(10u128 * ONE_ETH))]);
+    set_per_block_gas_limit(s.harness.state(), per_block_gas_limit);
+
+    let send = U256::from(ONE_ETH);
+    let deposit = ArbTransactionSigned::new_unhashed(
+        ArbTypedTransaction::Deposit(ArbDepositTx {
+            chain_id: U256::from(s.chain_id),
+            l1_request_id: B256::repeat_byte(0x01),
+            from: bob(),
+            to: charlie(),
+            value: send,
+        }),
+        Signature::new(U256::ZERO, U256::ZERO, false),
+    );
+    // The deposit consumed the first-user-tx bypass, so a transfer whose compute
+    // gas exceeds the remaining budget is rejected under ArbOS < 50.
+    let oversized = sign_legacy(
+        s.chain_id,
+        0,
+        ONE_GWEI,
+        per_block_gas_limit,
+        TxKind::Call(RECIPIENT),
+        send,
+        Bytes::new(),
+        alice_key(),
+    );
+    let results = run_multi_tx_block(
+        &mut s.harness,
+        s.base_fee,
+        s.chain_id,
+        vec![deposit, oversized],
+    );
+    assert_eq!(results, [true, false]);
+    assert_eq!(balance_of(s.harness.state(), RECIPIENT), U256::ZERO);
     assert_eq!(balance_of(s.harness.state(), charlie()), send);
 }

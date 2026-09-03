@@ -1612,7 +1612,7 @@ func lookupRetryableSubmissionTx(t *testing.T, p *retryableFilterTestParams, l1R
 		if message.Message.Header.Kind != arbostypes.L1MessageType_SubmitRetryable {
 			continue
 		}
-		txs, err := arbos.ParseL2Transactions(message.Message, chaininfo.ArbitrumDevTestChainConfig().ChainID, params.MaxDebugArbosVersionSupported)
+		txs, _, err := arbos.ParseL2Transactions(message.Message, chaininfo.ArbitrumDevTestChainConfig().ChainID, params.MaxDebugArbosVersionSupported)
 		require.NoError(t, err)
 		for _, tx := range txs {
 			if tx.Type() == types.ArbitrumSubmitRetryableTxType {

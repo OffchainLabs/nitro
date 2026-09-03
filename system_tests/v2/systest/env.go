@@ -285,7 +285,7 @@ func (e *Env) LookupL2Tx(l1Receipt *types.Receipt) *types.Transaction {
 		if !msgTypes[message.Message.Header.Kind] {
 			continue
 		}
-		txs, err := arbos.ParseL2Transactions(message.Message, chainID, params.MaxDebugArbosVersionSupported)
+		txs, _, err := arbos.ParseL2Transactions(message.Message, chainID, params.MaxDebugArbosVersionSupported)
 		e.Require(err, "ParseL2Transactions")
 		for _, tx := range txs {
 			if txTypes[tx.Type()] {

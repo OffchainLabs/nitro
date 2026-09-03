@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use arb_bench::{
     capture::synthetic::generate,
     runner::{RunnerConfig, in_process::InProcessRunner},

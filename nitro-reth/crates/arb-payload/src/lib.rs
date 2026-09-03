@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Arbitrum payload and engine types.
 //!
 //! Defines the payload attributes, built payload, payload types, and engine

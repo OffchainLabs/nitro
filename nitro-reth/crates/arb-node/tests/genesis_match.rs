@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Pins the canonical genesis header constants the parser must produce.
 
 use alloy_primitives::{Address, B64, B256, Bytes, U256, address, hex};

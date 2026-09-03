@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! A Stylus upfront-abort under a Stylus ancestor must be dimensioned (the
 //! ancestor attributes its gas), so no v60 refund is due. A Stylus caller
 //! forwards through an EVM forwarder into a fresh callee capped below its

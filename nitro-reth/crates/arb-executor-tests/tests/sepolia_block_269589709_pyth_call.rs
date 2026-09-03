@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Replays the canonical user EIP-1559 transaction at Sepolia block
 //! 269,589,709 (an oracle price-update call) against a harness seeded with
 //! the captured pre-state, and asserts every canonical post-state change —

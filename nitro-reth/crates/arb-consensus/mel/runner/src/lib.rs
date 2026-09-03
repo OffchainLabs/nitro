@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! The Message Extraction Layer (MEL) runner.
 //!
 //! MEL reads parent-chain (L1) blocks one at a time and transforms them into L2

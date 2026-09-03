@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use std::io::{self, Cursor, Read};
 
 use alloy_eips::eip2718::{Decodable2718, Typed2718};

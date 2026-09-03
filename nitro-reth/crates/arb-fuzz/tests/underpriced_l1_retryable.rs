@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Directed differential test: an L1→L2 SubmitRetryable whose
 //! `max_fee_per_gas` is below the L2 basefee.
 //!

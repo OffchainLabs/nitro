@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Differential fuzz scenario covering signed Ethereum tx envelopes
 //! (Legacy / EIP-2930 / EIP-1559 / EIP-7702) wrapped in a kind=4 L2
 //! `SignedTx` sub-message. Mirrors the [`super::DiffTxScenario`] pattern

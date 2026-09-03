@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Nitro execution RPC namespace (`nitroexecution_*`).
 //!
 //! Implements the RPC interface that the Nitro consensus layer uses to drive

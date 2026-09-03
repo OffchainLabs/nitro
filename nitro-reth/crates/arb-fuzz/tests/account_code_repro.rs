@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Pins the Stylus account_code repeat-read gas charge: a program that reads a
 //! large data contract's code via account_code in many small chunks is charged
 //! the account-touch cost only on the first read of an address. Compares

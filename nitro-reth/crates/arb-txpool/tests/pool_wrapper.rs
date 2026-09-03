@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_consensus::{
     EthereumTxEnvelope, SignableTransaction, TxLegacy, crypto::secp256k1::sign_message,
     transaction::Recovered,

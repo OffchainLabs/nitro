@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
@@ -64,8 +66,9 @@ func getLookupL2Tx(t *testing.T, ctx context.Context, delayedBridge *arbnode.Del
 			if !msgTypes[message.Message.Header.Kind] {
 				continue
 			}
-			txs, err := arbos.ParseL2Transactions(message.Message, chaininfo.ArbitrumDevTestChainConfig().ChainID, params.MaxDebugArbosVersionSupported)
+			txs, buildOnError, err := arbos.ParseL2Transactions(message.Message, chaininfo.ArbitrumDevTestChainConfig().ChainID, params.MaxDebugArbosVersionSupported)
 			Require(t, err)
+			require.True(t, buildOnError)
 			for _, tx := range txs {
 				if txTypes[tx.Type()] {
 					submissionTxs = append(submissionTxs, tx)

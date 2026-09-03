@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Host-I/O trace buffer for `debug_traceTransaction` on Stylus programs.
 //!
 //! Host functions call [`record`] to push a trace entry; a tracing

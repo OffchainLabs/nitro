@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Verifies that the precompile set we register for each ArbOS version matches
 //! Nitro's `gethhook/geth-hook.go`:
 //!

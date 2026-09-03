@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Per-precompile differential matrix.
 //!
 //! For each Ethereum precompile address (0x01..=0x09, 0x0a, 0x0b..=0x11, 0x100)

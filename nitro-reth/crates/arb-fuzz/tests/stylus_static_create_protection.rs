@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! A read-only CREATE/CREATE2 must halt the Stylus frame, not continue past it.
 //!
 //! When a Stylus program is entered through a STATICCALL its host runs in

@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! A client for reading Arbitrum's parent chain over JSON-RPC.
 //!
 //! Provides [`ParentChainReader`], a small trait that wraps the standard

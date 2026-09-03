@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Merkle proof construction for L2→L1 send messages.
 //!
 //! Implements `NodeInterface.constructOutboxProof(size, leaf)`. Walks the

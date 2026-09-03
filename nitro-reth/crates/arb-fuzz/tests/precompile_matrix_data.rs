@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 // Auto-generated from .gen/*.sol — do not edit by hand.
 // Re-run /tmp/gen_precompile_matrix.py if interfaces change.
 // Total: 188 methods across 17 precompiles.

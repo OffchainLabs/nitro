@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Differential tests: ArbOwner methods at a tight forwarded budget.
 //!
 //! Owner methods bill the caller zero but revert if their computed cost

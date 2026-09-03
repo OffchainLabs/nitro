@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Arbitrum chain specification and ArbOS version constants.
 //!
 //! Defines the ArbOS version progression, hardfork timestamps, and the

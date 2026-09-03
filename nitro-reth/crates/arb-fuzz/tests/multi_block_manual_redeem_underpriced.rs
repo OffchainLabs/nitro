@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Multi-block manual-redeem parity test for an underpriced retryable.
 //!
 //! Companion to `underpriced_l1_retryable.rs`. The submitted retryable has

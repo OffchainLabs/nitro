@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! `pay_for_memory_grow` page-operand overflow handling (arbos >= 59).
 //!
 //! At ArbOS >= 59 `pay_for_memory_grow` takes `pages: u32`; when

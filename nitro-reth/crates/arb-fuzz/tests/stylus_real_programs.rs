@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Sweep real Stylus-SDK programs × calldata variants × ArbOS versions.
 //!
 //! For each program (counter, erc20_mini, sol_caller, storage_stress) we

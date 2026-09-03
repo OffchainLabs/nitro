@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! `arbtimeboost_*` and `arbtimeboostauctioneer_*` RPC namespaces.
 //!
 //! Arbitrum Timeboost is an optional sequencer-side priority-lane

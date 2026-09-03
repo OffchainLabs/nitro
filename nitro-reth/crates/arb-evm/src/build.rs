@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use std::collections::VecDeque;
 
 use alloy_consensus::{Transaction, TransactionEnvelope, TxReceipt};
@@ -1165,11 +1167,8 @@ where
         let is_contract_tx = arb_tx_type == Some(ArbTxType::ArbitrumContractTx);
         let has_poster_costs = tx_type_has_poster_costs(tx_type_raw);
 
-        // Block gas rate limit: reject user txs when block gas budget is
-        // exhausted. Internal, deposit, and submit retryable txs always proceed
-        // (they are block-critical or come from the delayed inbox).
-        let is_user_tx =
-            !is_arb_internal && !is_arb_deposit && !is_submit_retryable && !is_retry_tx;
+        // Block gas rate limit: reject user txs when block gas budget is exhausted.
+        let is_user_tx = is_user_tx_type(arb_tx_type);
         if is_user_tx && self.compute_budget.exhausted_for_user_tx() {
             return Err(BlockExecutionError::other(BlockGasLimitReached));
         }
@@ -2045,9 +2044,11 @@ where
                 Ok(())
             };
 
-        // Manual balance and nonce validation for user txs. ContractTx
-        // (0x66) and RetryTx (0x68) skip nonce checks.
-        if is_user_tx {
+        // Manual balance and nonce validation. ContractTx (0x66) and RetryTx
+        // (0x68) skip nonce checks.
+        let needs_precheck =
+            !is_arb_internal && !is_arb_deposit && !is_submit_retryable && !is_retry_tx;
+        if needs_precheck {
             let db: &mut State<DB> = self.inner.evm_mut().db_mut();
             let account = db
                 .load_cache_account(sender)
@@ -2074,9 +2075,8 @@ where
             // intent (ArbitrumDepositTx, ArbitrumInternalTx). Every other user tx,
             // including ArbitrumUnsignedTx (0x65), ArbitrumContractTx (0x66),
             // ArbitrumRetryTx (0x68), and ArbitrumSubmitRetryableTx (0x69), has a
-            // non-zero GasFeeCap and gets the check applied. is_user_tx already
-            // excludes deposit and internal, and retry/submit-retryable are not
-            // user txs in this branch.
+            // non-zero GasFeeCap and gets the check applied. needs_precheck already
+            // excludes deposit and internal, as well as retry/submit-retryable.
             let base_fee = self.arb_ctx.basefee;
             if U256::from(upfront_gas_price) < base_fee {
                 rollback_pre_exec_state(self, calldata_units)?;
@@ -2955,13 +2955,7 @@ where
             };
 
             // Track user txs for the ArbOS < 50 first-tx bypass.
-            let is_user_tx = !matches!(
-                pending.arb_tx_type,
-                Some(ArbTxType::ArbitrumInternalTx)
-                    | Some(ArbTxType::ArbitrumDepositTx)
-                    | Some(ArbTxType::ArbitrumSubmitRetryableTx)
-                    | Some(ArbTxType::ArbitrumRetryTx)
-            );
+            let is_user_tx = is_user_tx_type(pending.arb_tx_type);
 
             // Block gas rate limiting: deduct compute gas from block budget.
             self.compute_budget.charge(
@@ -3472,6 +3466,15 @@ fn process_parent_block_hash<DB: Database>(
 
     arb_storage::write_storage_at(state, HISTORY_STORAGE_ADDRESS, slot, value)
         .expect("HISTORY_STORAGE write must succeed: in-memory state writes are infallible");
+}
+
+/// Go's `isUserTx`: everything the sequencing hooks hand over except the internal tx.
+/// Retries never come from the hooks, only from the block's redeem queue.
+fn is_user_tx_type(arb_tx_type: Option<ArbTxType>) -> bool {
+    !matches!(
+        arb_tx_type,
+        Some(ArbTxType::ArbitrumInternalTx) | Some(ArbTxType::ArbitrumRetryTx)
+    )
 }
 
 /// Extract the gas field from a scheduled retry tx's encoded bytes.

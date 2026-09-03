@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Error types for the arb-node launcher and genesis flows.
 //!
 //! Replaces the historical `Result<_, String>` plumbing through the

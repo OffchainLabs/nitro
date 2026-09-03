@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Per-selector gas pins for ArbWasmCache (0x72).
 //!
 //! Gated on ArbOS Stylus (v30). Method-level gating: `cacheCodehash` is

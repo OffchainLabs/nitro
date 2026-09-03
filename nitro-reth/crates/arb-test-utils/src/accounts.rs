@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Canonical test account addresses (mirror `testing/synthetic_suite.py`).
 
 use alloy_primitives::{Address, address};

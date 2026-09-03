@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Stylus WASM smart contract runtime.
 //!
 //! Provides the execution pipeline for Stylus programs: WASM compilation

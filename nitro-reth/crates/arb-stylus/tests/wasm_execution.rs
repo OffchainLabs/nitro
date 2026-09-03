@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Additional WASM execution tests covering surfaces not in wavm.rs/codegen.rs:
 //! memory operations, branching ink cost, mutable globals, and trap behaviour.
 

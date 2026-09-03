@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! RPC-driven execution fixtures. Each JSON file contains a list of
 //! L1 incoming messages and per-block / eth_call / storage / balance
 //! assertions; the runner replays them against the endpoint in

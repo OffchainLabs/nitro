@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Stylus dispatch-path tests.
 //!
 //! Full Stylus WASM execution requires a valid brotli-compressed WASM +
