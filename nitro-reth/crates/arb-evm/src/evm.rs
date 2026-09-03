@@ -7,9 +7,9 @@ use alloy_evm::{
 };
 use alloy_primitives::{Address, B256, Bytes, U256};
 use arb_precompiles::register_arb_precompiles;
-use arb_stylus::{
-    Gas as StylusGas, StylusEvmApi, config::StylusConfig, meter::MeteredMachine, run::RunProgram,
-};
+#[cfg(not(target_family = "wasm"))]
+use arb_stylus::{Gas as StylusGas, meter::MeteredMachine, run::RunProgram};
+use arb_stylus::{StylusEvmApi, config::StylusConfig};
 use arbos::programs::types::EvmData;
 use revm::{
     ExecuteEvm, InspectEvm, Inspector, SystemCallEvm,
@@ -1322,6 +1322,7 @@ struct StylusRunOutput {
 
 /// How a program run aborted before producing an outcome.
 enum StylusRunAbort {
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
     Revert,
     Fatal,
 }
@@ -1496,6 +1497,7 @@ where
         Ok(code.original_bytes().to_vec())
     };
 
+    #[cfg(not(target_family = "wasm"))]
     let run = match load_module(
         module_hash,
         code_hash,
@@ -1521,6 +1523,24 @@ where
             write_pages(parent_open, pages.ever);
             Err(abort)
         }
+    };
+    // Stylus execution needs the native wasmer runtime; the wasm-side path
+    // arrives with the `programs` request loop (NIT-5603). Abort the block —
+    // executing a Stylus frame any other way would diverge.
+    #[cfg(target_family = "wasm")]
+    let run: Result<StylusRunOutput, StylusRunAbort> = {
+        // Consumed by the native arm.
+        let _ = (
+            calldata,
+            &fragment_reader,
+            evm_api,
+            evm_data,
+            stylus_config,
+            gas_for_wasm,
+        );
+        tracing::error!(target: "stylus", codehash = %code_hash, "Stylus execution unavailable on wasm");
+        write_pages(parent_open, pages.ever);
+        Err(StylusRunAbort::Fatal)
     };
     let run = match run {
         Ok(run) => run,
@@ -1587,6 +1607,7 @@ where
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 /// Fetches the program's compiled module from the process-wide cache,
 /// compiling and inserting it on a miss. Keyed by module hash, independent of
 /// block/tx state. `code_hash` is diagnostics-only. The caller owns the page
@@ -1653,6 +1674,7 @@ fn load_module(
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 /// Instantiates the compiled module and runs it against the EVM state behind
 /// `evm_api`, reporting page counters through `write_pages`. `code_hash` is
 /// diagnostics-only.
