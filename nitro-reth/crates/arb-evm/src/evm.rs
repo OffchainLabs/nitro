@@ -1440,7 +1440,13 @@ where
     evm_data.module_hash = module_hash;
 
     let start_open = parent_open.saturating_add(program.footprint);
-    let start_ever = parent_ever.max(start_open);
+    let pages = arb_stylus::pages::PageTracker {
+        open: start_open,
+        ever: parent_ever.max(start_open),
+        free_pages: params.free_pages,
+        page_gas: params.page_gas,
+        page_limit: params.page_limit,
+    };
 
     let calldata_owned: Bytes = inputs.input.bytes(context);
     let calldata: &[u8] = &calldata_owned;
@@ -1502,8 +1508,7 @@ where
         evm_data,
         gas_for_wasm,
         parent_open,
-        start_open,
-        start_ever,
+        pages,
         write_pages,
         fragment_reader,
     );
@@ -1587,8 +1592,7 @@ fn compile_and_run(
     evm_data: EvmData,
     gas_for_wasm: u64,
     parent_open: u16,
-    start_open: u16,
-    start_ever: u16,
+    pages: arb_stylus::pages::PageTracker,
     write_pages: impl Fn(u16, u16),
     fragment_reader: impl FnMut(Address) -> Result<Vec<u8>, arb_stylus::StylusError>,
 ) -> Result<StylusRunOutput, StylusRunAbort> {
@@ -1621,12 +1625,12 @@ fn compile_and_run(
                 // than revert, so a transient read error can't pass as a bad program.
                 Err(arb_stylus::StylusError::Backend(e)) => {
                     tracing::error!(target: "stylus", codehash = %code_hash, err = %e, "fragment read failed");
-                    write_pages(parent_open, start_ever);
+                    write_pages(parent_open, pages.ever);
                     return Err(StylusRunAbort::Fatal);
                 }
                 Err(e) => {
                     tracing::warn!(target: "stylus", codehash = %code_hash, err = %e, "WASM decompression failed");
-                    write_pages(parent_open, start_ever);
+                    write_pages(parent_open, pages.ever);
                     return Err(StylusRunAbort::Revert);
                 }
             };
@@ -1635,7 +1639,7 @@ fn compile_and_run(
                 Ok(s) => s,
                 Err(e) => {
                     tracing::warn!(target: "stylus", codehash = %code_hash, err = %e, "failed to compile WASM");
-                    write_pages(parent_open, start_ever);
+                    write_pages(parent_open, pages.ever);
                     return Err(StylusRunAbort::Revert);
                 }
             };
@@ -1649,7 +1653,7 @@ fn compile_and_run(
                 Ok(loaded) => loaded,
                 Err(e) => {
                     tracing::warn!(target: "stylus", codehash = %code_hash, err = %e, "failed to load compiled module");
-                    write_pages(parent_open, start_ever);
+                    write_pages(parent_open, pages.ever);
                     return Err(StylusRunAbort::Revert);
                 }
             }
@@ -1660,29 +1664,23 @@ fn compile_and_run(
         Ok(c) => c,
         Err(e) => {
             tracing::warn!(target: "stylus", codehash = %code_hash, err = %e, "unsupported Stylus version");
-            write_pages(parent_open, start_ever);
+            write_pages(parent_open, pages.ever);
             return Err(StylusRunAbort::Revert);
         }
     };
     let mut evm_api = evm_api;
-    evm_api.set_pages(arb_stylus::pages::PageTracker {
-        open: start_open,
-        ever: start_ever,
-        free_pages: params.free_pages,
-        page_gas: params.page_gas,
-        page_limit: params.page_limit,
-    });
+    evm_api.set_pages(pages);
     let env = arb_stylus::env::WasmEnv::new(compile, Some(stylus_config), evm_api, evm_data);
     let mut instance = match arb_stylus::NativeInstance::from_module(module, store, env) {
         Ok(inst) => inst,
         Err(e) => {
             tracing::warn!(target: "stylus", codehash = %code_hash, err = %e, "failed to build instance");
-            write_pages(parent_open, start_ever);
+            write_pages(parent_open, pages.ever);
             return Err(StylusRunAbort::Revert);
         }
     };
 
-    write_pages(start_open, start_ever);
+    write_pages(pages.open, pages.ever);
 
     let ink = stylus_config.pricing.gas_to_ink(StylusGas(gas_for_wasm));
 
@@ -1690,13 +1688,13 @@ fn compile_and_run(
         Ok(outcome) => outcome,
         Err(e) => {
             tracing::warn!(target: "stylus", codehash = %code_hash, err = %e, "WASM execution failed");
-            let final_ever = instance.env().evm_api.pages_ever().max(start_ever);
+            let final_ever = instance.env().evm_api.pages_ever().max(pages.ever);
             write_pages(parent_open, final_ever);
             return Err(StylusRunAbort::Revert);
         }
     };
 
-    let final_ever = instance.env().evm_api.pages_ever().max(start_ever);
+    let final_ever = instance.env().evm_api.pages_ever().max(pages.ever);
     write_pages(parent_open, final_ever);
 
     let ink_left = match instance.ink_left() {
