@@ -14,8 +14,8 @@
 //!   [`machine::instantiate`] builds it.
 //! - The **Stylus host store** lives on a cothread and holds the machine's
 //!   `user_host.wasm`, `forward.wasm` and every Stylus program linked into
-//!   them. Its host state is [`stylus_host::StylusHostEnv`], and
-//!   [`stylus_host::build_store`] builds it.
+//!   them. Its host state is `stylus_host::StylusHostEnv`, and
+//!   `stylus_host::build_store` builds it.
 //!
 //! Only one of those two env types is named for its store. `WasmEnv` predates
 //! the split and is shared with upstream nitro, so it keeps that name to hold
@@ -24,18 +24,18 @@
 //! The split is not a design preference. A Stylus program calls back into Go
 //! part-way through executing, and wasmer cannot suspend a call, so the program
 //! has to be parked on a second real thread while the host services it.
-//! [`bridge::StylusHostBridge`] is the main thread's handle on that thread; see
-//! [`bridge`] for why a store cannot simply be shared.
+//! `bridge::StylusHostBridge` is the main thread's handle on that thread; see
+//! `bridge` for why a store cannot simply be shared.
 //!
 //! # Where each module sits
 //!
 //! | module | store |
 //! |---|---|
 //! | [`machine`] | the replay store: its env, lifecycle and import table |
-//! | [`programs`] | the replay store's `programs` namespace — the main-thread side of the bridge |
-//! | [`bridge`] | the boundary between the two |
-//! | [`stylus_host`] | the Stylus host store: its env, hostios and construction |
-//! | [`link`] | neither — the prover's linking rule, applied when building either |
+//! | `programs` | the replay store's `programs` namespace — the main-thread side of the bridge |
+//! | `bridge` | the boundary between the two |
+//! | `stylus_host` | the Stylus host store: its env, hostios and construction |
+//! | `link` | neither — the prover's linking rule, applied when building either |
 
 use std::{io::BufWriter, net::TcpStream, path::PathBuf, time::Duration};
 
@@ -45,11 +45,11 @@ use wasmer::{FrameInfo, FunctionEnv, Instance, Pages, Store};
 
 use crate::machine::Escape;
 
-pub mod bridge;
-pub mod link;
+pub(crate) mod bridge;
+pub(crate) mod link;
 pub mod machine;
-pub mod programs;
-pub mod stylus_host;
+pub(crate) mod programs;
+pub(crate) mod stylus_host;
 mod test;
 
 pub use machine::CompiledModule;

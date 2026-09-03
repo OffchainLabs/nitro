@@ -206,11 +206,11 @@ fn unlink_module(mut env: FunctionEnvMut<StylusHostEnv>) {
 /// `program_exec.wasm` imports a different pair from the same namespace —
 /// `program_call_main` and `program_continue` — but it is instantiated in the
 /// main thread's store, so those are built there instead by
-/// [`crate::programs::program_exec_hostios`]. Defining them here as well
+/// `crate::programs::program_exec_hostios`. Defining them here as well
 /// would leave this store offering functions nothing in it imports, and would
 /// turn a program_exec instantiated on the wrong side into a runtime error
 /// rather than an unresolved import.
-pub fn user_host_hostios(store: &mut StoreMut, env: &FunctionEnv<StylusHostEnv>) -> Exports {
+pub(crate) fn user_host_hostios(store: &mut StoreMut, env: &FunctionEnv<StylusHostEnv>) -> Exports {
     let mut ns = Exports::new();
     macro_rules! func {
         ($name:expr, $f:expr) => {
@@ -408,7 +408,7 @@ fn console_hostios(
 }
 
 /// The `env` namespace that `user_host.wasm` imports.
-pub fn env_hostios(store: &mut StoreMut, env: &FunctionEnv<StylusHostEnv>) -> Exports {
+pub(super) fn env_hostios(store: &mut StoreMut, env: &FunctionEnv<StylusHostEnv>) -> Exports {
     let mut ns = Exports::new();
     ns.insert(
         "wavm_caller_load8",

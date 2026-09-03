@@ -7,7 +7,7 @@
 //! [`instantiate`] builds it, [`WasmEnv`] is its host state, and the
 //! `imports` table below is what `replay.wasm` asks for — wavmio, brotli,
 //! arbcrypto and wasi. The one namespace not built here is `programs`, which
-//! comes from [`crate::programs`] because answering it means reaching across to
+//! comes from `crate::programs` because answering it means reaching across to
 //! the Stylus host store.
 //!
 //! This module also owns the process lifecycle that surrounds a validation:

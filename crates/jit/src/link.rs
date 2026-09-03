@@ -31,13 +31,13 @@ const FORWARDING_PREFIX: &str = "arbitrator_forward__";
 /// Instantiation order matters and mirrors the prover's: every library must be
 /// linked before the module that imports from it.
 #[derive(Default)]
-pub struct Linker {
+pub(crate) struct Linker {
     /// Exported functions, keyed by their raw (already mangled) export name.
     available: HashMap<String, Extern>,
 }
 
 impl Linker {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
@@ -55,7 +55,7 @@ impl Linker {
     /// version mismatch between the jit binary and the machine directory
     /// resurface as wrong-but-running behaviour, which is the failure mode
     /// this whole mechanism exists to remove.
-    pub fn instantiate(
+    pub(crate) fn instantiate(
         &mut self,
         store: &mut Store,
         module: &Module,
@@ -95,7 +95,7 @@ impl Linker {
 }
 
 /// The main binary a machine directory holds, beside the libraries below.
-pub const REPLAY_WASM: &str = "replay.wasm";
+pub(crate) const REPLAY_WASM: &str = "replay.wasm";
 
 /// The library modules, compiled but not yet instantiated.
 ///

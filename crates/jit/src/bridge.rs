@@ -160,7 +160,7 @@ impl RawCallerMemory {
 /// Not to be confused with a *program's* request: [`Response::Parked`] carries
 /// the id of one of those, which `programs__get_request` reads. These four are
 /// jit's own thread-to-thread messages and mean nothing to the loaded modules.
-pub enum Request {
+pub(crate) enum Request {
     /// Run an export of `user_host.wasm` on behalf of the parked caller.
     CallUserHost {
         export: String,
@@ -175,7 +175,7 @@ pub enum Request {
 
 /// What the cothread reports back.
 #[derive(Debug)]
-pub enum Response {
+pub(crate) enum Response {
     /// A `CallUserHost` finished with these results.
     Returned(Vec<Value>),
     /// The program stopped inside `program_request` and wants the host to
@@ -203,7 +203,7 @@ pub enum Outcome {
 /// shared environment; there is no contention, since only the cothread ever
 /// receives. The lock is released before dispatching, so the nested dispatch a
 /// parked `program_request` runs can take it again.
-pub struct WorkerChannel {
+pub(crate) struct WorkerChannel {
     request_rx: Mutex<Receiver<Request>>,
     response_tx: SyncSender<Response>,
 }

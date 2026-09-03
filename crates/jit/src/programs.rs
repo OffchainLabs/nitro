@@ -38,7 +38,7 @@ use crate::{
 ///
 /// `replay` is the module about to be instantiated; its imports drive what
 /// gets generated.
-pub fn programs_namespace(
+pub(crate) fn programs_namespace(
     store: &mut Store,
     env: &FunctionEnv<WasmEnv>,
     replay: &Module,
@@ -125,7 +125,7 @@ pub(crate) fn instantiate_program_exec(
 /// is program_exec's own `check_program_done` that decides whether the value is
 /// a request id or a terminal status, which is precisely the protocol logic
 /// jit no longer owns.
-pub fn program_exec_hostios(store: &mut Store, env: &FunctionEnv<WasmEnv>) -> Exports {
+fn program_exec_hostios(store: &mut Store, env: &FunctionEnv<WasmEnv>) -> Exports {
     let mut ns = Exports::new();
     ns.insert(
         "program_call_main",

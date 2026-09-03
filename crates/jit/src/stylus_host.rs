@@ -43,7 +43,7 @@ use crate::{
     link::{CompiledLibraries, Linker},
 };
 
-pub mod hostios;
+pub(crate) mod hostios;
 
 /// Engine used to deserialize activated Stylus programs.
 ///
@@ -68,7 +68,7 @@ fn stylus_engine() -> Engine {
 ///
 /// The returned store is not yet on a cothread. Handing it over is
 /// [`StylusHostStore::spawn`]'s job.
-pub fn build_store(
+pub(crate) fn build_store(
     libraries: &CompiledLibraries,
     asms: HashMap<Bytes32, Vec<u8>>,
     go_state: Arc<Mutex<GoRuntimeState>>,
@@ -162,7 +162,7 @@ pub fn build_store(
 ///
 /// This is also why the store cannot simply live in [`StylusHostEnv`]: the env
 /// is owned *by* the store, and reaching it already requires a store reference.
-pub struct StylusHostStore {
+pub(crate) struct StylusHostStore {
     store: Store,
     env: FunctionEnv<StylusHostEnv>,
     /// The instantiated `user_host.wasm`.
@@ -181,7 +181,7 @@ impl StylusHostStore {
     /// Consuming `self` is the point: after this returns, the store exists only
     /// on that thread, and the only way to reach it is through the returned
     /// [`StylusHostBridge`].
-    pub fn spawn(mut self) -> Result<StylusHostBridge> {
+    pub(crate) fn spawn(mut self) -> Result<StylusHostBridge> {
         let (bridge, channel) = StylusHostBridge::rendezvous();
         self.env.as_mut(&mut self.store).set_channel(channel);
 
@@ -346,7 +346,7 @@ impl StylusHostStore {
 ///
 /// The instance is compiled by the Stylus engine, so it carries the ink and
 /// depth globals the middleware injects; the rest of the store is plain.
-pub struct LinkedProgram {
+pub(crate) struct LinkedProgram {
     pub instance: Instance,
     pub memory: Memory,
 }
@@ -358,10 +358,17 @@ pub struct LinkedProgram {
 /// selects both the memory `wavm_caller_*` addresses and the instance the
 /// caller-relative metering hostios (`user_ink_left` and friends) read.
 #[derive(Clone)]
-pub enum CallerModule {
+pub(crate) enum CallerModule {
     /// A linked Stylus program, calling a `vm_hooks` function via `forward`.
     Program(usize),
     /// A module in this store driving the `programs__*` entry points.
+    ///
+    /// Only tests construct this: in a real run the driver is `replay.wasm` on
+    /// the other thread, which is `Parked` below. It exists so a test can call
+    /// a `user_host` export in-process, against a stand-in memory in this same
+    /// store, without standing up a cothread — which is what makes the loaded
+    /// modules assertable on their own.
+    #[cfg_attr(not(test), allow(dead_code))]
     Host(Memory),
     /// The same, but owned by the parked main thread — `replay.wasm`.
     Parked(RawCallerMemory),
@@ -369,7 +376,7 @@ pub enum CallerModule {
 
 /// Host state for the store that owns `user_host.wasm`.
 #[derive(Default)]
-pub struct StylusHostEnv {
+pub(crate) struct StylusHostEnv {
     /// Whoever is currently calling into `user_host`.
     caller: Option<CallerModule>,
     /// `user_host.wasm`'s own memory. Distinct from the caller's: a few
@@ -415,7 +422,7 @@ pub struct StylusHostEnv {
 /// Making it an argument *here* is the next best thing, and the reason
 /// `StylusHostEnv::set_caller` is private: the field can only be written for the
 /// span of one call.
-pub fn call_user_host<S: AsStoreMut>(
+fn call_user_host<S: AsStoreMut>(
     store: &mut S,
     env: &FunctionEnv<StylusHostEnv>,
     export: &str,
@@ -436,7 +443,7 @@ pub fn call_user_host<S: AsStoreMut>(
 /// Those are the only paths from a running program into caller-relative code —
 /// `program_internal__set_done`, which runs from the host side, reads the
 /// explicit-index metering forms instead.
-pub fn call_program<S: AsStoreMut>(
+fn call_program<S: AsStoreMut>(
     store: &mut S,
     env: &FunctionEnv<StylusHostEnv>,
     module: u32,
@@ -480,18 +487,18 @@ impl StylusHostEnv {
         std::mem::replace(&mut self.caller, caller)
     }
 
-    pub fn set_user_host_memory(&mut self, memory: Memory) {
+    fn set_user_host_memory(&mut self, memory: Memory) {
         self.user_host_memory = Some(memory);
     }
 
-    pub fn set_programs_source(&mut self, engine: Engine, asms: HashMap<Bytes32, Vec<u8>>) {
+    fn set_programs_source(&mut self, engine: Engine, asms: HashMap<Bytes32, Vec<u8>>) {
         self.stylus_engine = Some(engine);
         self.module_asms = asms;
     }
 
     /// Records `user_host.wasm`'s exports so the dispatcher can run one by name
     /// on behalf of the parked thread.
-    pub fn set_user_host_exports(&mut self, instance: &Instance) {
+    fn set_user_host_exports(&mut self, instance: &Instance) {
         self.user_host_exports = instance
             .exports
             .iter()
@@ -502,7 +509,7 @@ impl StylusHostEnv {
             .collect();
     }
 
-    pub fn user_host_export(&self, name: &str) -> Result<&Function> {
+    fn user_host_export(&self, name: &str) -> Result<&Function> {
         match self.user_host_exports.get(name) {
             Some(func) => Ok(func),
             None => bail!("user_host has no export {name}"),
@@ -515,7 +522,7 @@ impl StylusHostEnv {
     /// `wasi_stub.wasm` instance serving both modules, so any `random_get` or
     /// `clock_time_get` user_host performs consumes from the same stream
     /// replay sees. Separate state would silently diverge.
-    pub fn set_go_state(&mut self, go_state: Arc<Mutex<GoRuntimeState>>) {
+    fn set_go_state(&mut self, go_state: Arc<Mutex<GoRuntimeState>>) {
         self.go_state = go_state;
     }
 
@@ -523,11 +530,11 @@ impl StylusHostEnv {
         self.go_state.lock().expect("go runtime state poisoned")
     }
 
-    pub fn set_channel(&mut self, channel: Arc<WorkerChannel>) {
+    fn set_channel(&mut self, channel: Arc<WorkerChannel>) {
         self.channel = Some(channel);
     }
 
-    pub fn channel(&self) -> Result<Arc<WorkerChannel>> {
+    fn channel(&self) -> Result<Arc<WorkerChannel>> {
         match &self.channel {
             Some(channel) => Ok(channel.clone()),
             // Reached when a program calls back into the host but jit was not
@@ -542,7 +549,7 @@ impl StylusHostEnv {
     /// Registers `forward.wasm`'s exports as the `vm_hooks` a linked program
     /// binds against. Only the `vm_hooks__*` ones are relevant; the rest of
     /// forward's surface is not importable by a user program.
-    pub fn set_vm_hooks(&mut self, instance: &Instance) {
+    fn set_vm_hooks(&mut self, instance: &Instance) {
         self.vm_hooks = instance
             .exports
             .iter()
@@ -581,7 +588,7 @@ impl StylusHostEnv {
 
     /// A linked program, for callers that need to drive or inspect it — the
     /// cothread calls `user_entrypoint` through this.
-    pub fn program_instance(&self, index: usize) -> Result<&Instance> {
+    pub(crate) fn program_instance(&self, index: usize) -> Result<&Instance> {
         Ok(&self.program(index)?.instance)
     }
 
