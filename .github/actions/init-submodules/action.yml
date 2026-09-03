@@ -82,5 +82,5 @@ runs:
       if: "!endsWith(github.repository, '-private')"
       shell: bash
       # Blobless partial clone (--filter=blob:none) fetches the history graph but
-      # lazy-fetches only checked-out blobs, cutting submodule fetch egress (SREP-3585).
+      # lazy-fetches only checked-out blobs, cutting submodule fetch egress.
       run: git submodule update --init --recursive --filter=blob:none

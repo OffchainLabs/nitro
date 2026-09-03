@@ -53,7 +53,7 @@ git submodule sync --recursive
 # go-ethereum/.gitmodules, not a path — a wrong key, or setting it before
 # go-ethereum exists, silently no-ops.
 # --filter=blob:none: blobless partial clone (fetch trees/commits, lazy-fetch only
-# checked-out blobs) — cuts the full-history submodule fetch egress through NAT (SREP-3585).
+# checked-out blobs) — cuts the full-history submodule fetch egress through NAT.
 git submodule update --init --filter=blob:none go-ethereum
 if [ "${INIT_GETH_TESTDATA:-0}" != "1" ]; then
   git -C go-ethereum config submodule.tests.update none
