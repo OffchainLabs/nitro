@@ -14,6 +14,25 @@
 
 set -eu
 
+# A newly created App installation token is briefly rejected for a repo it is
+# scoped to, and accepted about a second later: 2 failures in 320 probes. Git
+# retries a failed submodule clone once, ~300ms after the first attempt, and
+# fails the same way, so the job stops with "Repository not found".
+retry() {
+  _n=0
+  _delay=0.2
+  while :; do
+    if "$@"; then
+      [ "$_n" -gt 0 ] && echo "recovered after $_n retry(ies)" >&2
+      return 0
+    fi
+    _n=$((_n + 1))
+    [ "$_n" -ge "${SUBMODULE_CLONE_RETRIES:-6}" ] && return 1
+    sleep "$_delay"
+    _delay=$(awk -v d="$_delay" 'BEGIN { d = d * 2; printf "%.1f", (d > 8 ? 8 : d) }')
+  done
+}
+
 if [ ! -f .gitmodules ]; then
   echo "ERROR: .gitmodules not found (cwd=$(pwd))." >&2
   exit 1
@@ -49,13 +68,35 @@ fi
 
 git submodule sync --recursive
 
+# Wait for the token to be honored before cloning anything. ls-remote issues the
+# same ref request a clone starts with, so it fails in exactly the same way while
+# costing nothing, and retrying it here keeps the retry off the clone itself.
+if [ -n "${GITHUB_TOKEN:-}" ]; then
+  private_urls=$(git config --file .gitmodules --get-regexp '^submodule\..*\.url$' \
+    | awk '$2 ~ /-private\.git$/ {print $2}')
+  while IFS= read -r url; do
+    [ -z "$url" ] && continue
+    # The token is embedded in the URL, so never print one unredacted.
+    safe=$(printf '%s' "$url" | sed 's|//[^@]*@|//***@|')
+    # git's own errors are left on stderr rather than suppressed: when a retry
+    # recovers they are the record of what happened, and when it does not they
+    # are more use than anything this script could say about them.
+    if ! retry git ls-remote "$url" HEAD >/dev/null; then
+      echo "ERROR: ${safe} not reachable; see the git errors above." >&2
+      exit 1
+    fi
+  done <<EOF
+$private_urls
+EOF
+fi
+
 # Nothing here reads geth's test fixtures. `tests` is the name in
 # go-ethereum/.gitmodules, not a path — a wrong key, or setting it before
 # go-ethereum exists, silently no-ops.
-git submodule update --init --filter=blob:none go-ethereum
+retry git submodule update --init --filter=blob:none go-ethereum
 if [ "${INIT_GETH_TESTDATA:-0}" != "1" ]; then
   git -C go-ethereum config submodule.tests.update none
   git -C go-ethereum config submodule.evm-benchmarks.update none
 fi
 
-git submodule update --init --recursive --filter=blob:none
+retry git submodule update --init --recursive --filter=blob:none
