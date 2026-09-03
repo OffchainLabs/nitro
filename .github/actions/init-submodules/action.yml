@@ -81,4 +81,4 @@ runs:
     - name: Initialize submodules (public)
       if: "!endsWith(github.repository, '-private')"
       shell: bash
-      run: git submodule update --init --recursive
+      run: git submodule update --init --recursive --filter=blob:none
