@@ -136,7 +136,8 @@ func signBidTx(env *systest.Env, sender string, tip uint64, options pgaBidOption
 	return tx
 }
 
-// newExactSizePGABid pads the bid's calldata until the signed tx's marshalled size.
+// newExactSizePGABid pads the bid's calldata until the signed tx's marshalled size is exactly
+// targetSize, re-signing with a pinned nonce since the size shifts with the signature encoding.
 func newExactSizePGABid(env *systest.Env, sender string, tip uint64, wantPos int, targetSize int) *pgaBid {
 	bid := newPGABid(env, sender, tip, wantPos, withDataLen(targetSize/2))
 	options := pgaBidOptions{

@@ -227,7 +227,10 @@ func init() {
 		first := env.L2.HeaderByNumber(included[0].receipt.BlockNumber).Time
 		last := env.L2.HeaderByNumber(included[9].receipt.BlockNumber).Time
 		span := time.Duration(last-first) * time.Second // #nosec G115
-		env.True(span >= 3*time.Second, "ten blocks spanned only %v: the block throttle is not pacing them", span)
+		// Header timestamps have second resolution, so allow one second of truncation slack.
+		minSpan := time.Duration(len(included)-1)*pgaMaxBlockSpeed/pgaRoundsPerBlock - time.Second
+		env.True(span >= minSpan, "%d blocks spanned only %v, less than the %v the round throttle enforces",
+			len(included), span, minSpan)
 		env.Zero(sequencer.QueuedTxCount(), "sequencer queue is not empty")
 	}
 	appendHandlingTest(scenario, name, withPGA, withSmallBlockDataBudget)
