@@ -741,10 +741,8 @@ impl Loaded {
 /// what a validation input carries.
 fn load_machine(
     asms: std::collections::HashMap<arbutil::Bytes32, Vec<u8>>,
-    stylus_version: u16,
 ) -> Result<Option<Loaded>> {
-    use prover::programs::config::CompileConfig;
-    use wasmer::{Memory, MemoryType, sys::Target};
+    use wasmer::{Memory, MemoryType};
 
     use crate::{link::CompiledLibraries, stylus_host::build_store};
 
@@ -757,12 +755,7 @@ fn load_machine(
     }
 
     let libraries = CompiledLibraries::compile(dir, make_jit_store().engine().clone())?;
-    let mut host = build_store(
-        &libraries,
-        CompileConfig::version(stylus_version, false).engine(Target::default()),
-        asms,
-        Default::default(),
-    )?;
+    let mut host = build_store(&libraries, asms, Default::default())?;
 
     // Stands in for replay.wasm's memory. Under a cothread it lives in the
     // other store and is reached through a RawCallerMemory instead.
@@ -825,7 +818,7 @@ fn activate_through_loaded_user_host() -> Result<()> {
         return Ok(());
     }
     let wasm = std::fs::read(&program)?;
-    let Some(mut m) = load_machine(Default::default(), STYLUS_VERSION)? else {
+    let Some(mut m) = load_machine(Default::default())? else {
         return Ok(());
     };
 
@@ -1022,11 +1015,7 @@ fn new_program_links_and_meters() -> Result<()> {
         return Ok(());
     }
     let (module_hash, asm) = activate_and_compile(&std::fs::read(&program)?, STYLUS_VERSION)?;
-    let Some(mut m) = load_machine(
-        std::collections::HashMap::from([(module_hash, asm)]),
-        STYLUS_VERSION,
-    )?
-    else {
+    let Some(mut m) = load_machine(std::collections::HashMap::from([(module_hash, asm)]))? else {
         return Ok(());
     };
 
@@ -1084,17 +1073,14 @@ struct CothreadHarness {
 }
 
 impl CothreadHarness {
-    fn new(
-        asms: std::collections::HashMap<arbutil::Bytes32, Vec<u8>>,
-        stylus_version: u16,
-    ) -> Result<Option<Self>> {
+    fn new(asms: std::collections::HashMap<arbutil::Bytes32, Vec<u8>>) -> Result<Option<Self>> {
         use std::sync::Arc;
 
         use wasmer::{FunctionEnv, Memory, MemoryType};
 
         use crate::machine::WasmEnv;
 
-        let Some(loaded) = load_machine(asms, stylus_version)? else {
+        let Some(loaded) = load_machine(asms)? else {
             return Ok(None);
         };
         let libraries = loaded.libraries;
@@ -1262,10 +1248,7 @@ fn keccak_runs_end_to_end_through_loaded_modules() -> Result<()> {
         return Ok(());
     }
     let (module_hash, asm) = activate_and_compile(&std::fs::read(&program)?, STYLUS_VERSION)?;
-    let Some(mut m) = CothreadHarness::new(
-        std::collections::HashMap::from([(module_hash, asm)]),
-        STYLUS_VERSION,
-    )?
+    let Some(mut m) = CothreadHarness::new(std::collections::HashMap::from([(module_hash, asm)]))?
     else {
         return Ok(());
     };
@@ -1327,10 +1310,7 @@ fn storage_read_parks_and_resumes_through_the_cothread() -> Result<()> {
         return Ok(());
     }
     let (module_hash, asm) = activate_and_compile(&std::fs::read(&program)?, STYLUS_VERSION)?;
-    let Some(mut m) = CothreadHarness::new(
-        std::collections::HashMap::from([(module_hash, asm)]),
-        STYLUS_VERSION,
-    )?
+    let Some(mut m) = CothreadHarness::new(std::collections::HashMap::from([(module_hash, asm)]))?
     else {
         return Ok(());
     };
@@ -1406,7 +1386,7 @@ fn program_exec_does_not_link_against_the_stylus_host_store() -> Result<()> {
 
     use crate::link::Linker;
 
-    let Some(mut m) = load_machine(Default::default(), STYLUS_VERSION)? else {
+    let Some(mut m) = load_machine(Default::default())? else {
         return Ok(());
     };
 

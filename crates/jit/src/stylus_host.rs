@@ -32,7 +32,7 @@ use std::{
 use arbutil::{Bytes32, evm::user::UserOutcomeKind};
 use caller_env::GoRuntimeState;
 use eyre::{Result, bail};
-use prover::programs::STYLUS_ENTRY_POINT;
+use prover::programs::{STYLUS_ENTRY_POINT, config::CompileConfig};
 use wasmer::{
     AsStoreMut, Engine, Extern, Function, FunctionEnv, FunctionEnvMut, Imports, Instance, Memory,
     RuntimeError, Store, Value,
@@ -44,6 +44,19 @@ use crate::{
 };
 
 pub mod hostios;
+
+/// Engine used to deserialize activated Stylus programs.
+///
+/// The Stylus middleware runs at compile time and `deserialize_unchecked` skips
+/// the artifact's header check, so what matters here is the target and compiler
+/// backend, not the Stylus version an artifact was compiled at — which jit no
+/// longer sees, since `create_stylus_config` is now handled inside the loaded
+/// `user_host.wasm`. The Go side compiles artifacts at the chain's version and
+/// this has always read them back at the default; that is the same path the
+/// tests take.
+fn stylus_engine() -> Engine {
+    CompileConfig::default().engine(stylus::target_cache::target_native())
+}
 
 /// Builds the Stylus host store: `user_host.wasm`, `forward.wasm` and, later,
 /// the Stylus programs they run.
@@ -57,7 +70,6 @@ pub mod hostios;
 /// [`StylusHostStore::spawn`]'s job.
 pub fn build_store(
     libraries: &CompiledLibraries,
-    stylus_engine: Engine,
     asms: HashMap<Bytes32, Vec<u8>>,
     go_state: Arc<Mutex<GoRuntimeState>>,
 ) -> Result<StylusHostStore> {
@@ -65,7 +77,7 @@ pub fn build_store(
     let env = FunctionEnv::new(&mut store, StylusHostEnv::default());
     {
         let data = env.as_mut(&mut store);
-        data.set_programs_source(stylus_engine, asms);
+        data.set_programs_source(stylus_engine(), asms);
         data.set_go_state(go_state);
     }
 

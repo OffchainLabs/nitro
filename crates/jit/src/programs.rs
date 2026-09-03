@@ -195,7 +195,7 @@ fn bridge(env: &mut FunctionEnvMut<WasmEnv>) -> Result<Arc<StylusHostBridge>> {
         return Ok(bridge.clone());
     }
 
-    let (libraries, asms, go_state, engine) = {
+    let (libraries, asms, go_state) = {
         let data = env.data();
         let Some(libraries) = data.libraries.clone() else {
             bail!("the loaded Stylus host was requested before its modules were compiled");
@@ -205,15 +205,10 @@ fn bridge(env: &mut FunctionEnvMut<WasmEnv>) -> Result<Arc<StylusHostBridge>> {
             .iter()
             .map(|(hash, asm)| (*hash, asm.to_vec()))
             .collect();
-        (
-            libraries,
-            asms,
-            data.go_state.clone(),
-            data.stylus_engine()?,
-        )
+        (libraries, asms, data.go_state.clone())
     };
 
-    let bridge = Arc::new(build_store(&libraries, engine, asms, go_state)?.spawn()?);
+    let bridge = Arc::new(build_store(&libraries, asms, go_state)?.spawn()?);
     env.data_mut().bridge = Some(bridge.clone());
     Ok(bridge)
 }

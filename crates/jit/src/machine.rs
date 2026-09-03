@@ -33,7 +33,6 @@ use caller_env::{
     wavmio::{HasInput, host as wavmio},
 };
 use eyre::{ErrReport, Report, Result, bail};
-use prover::programs::config::CompileConfig;
 use rand::Rng;
 use thiserror::Error;
 use validation::{ValidationInput, local_target, transfer::receive_validation_input};
@@ -254,17 +253,6 @@ pub struct WasmEnv {
 }
 
 impl WasmEnv {
-    /// Engine used to deserialize activated Stylus programs.
-    ///
-    /// The Stylus middleware runs at compile time and `deserialize_unchecked`
-    /// skips the artifact's header check, so what matters here is the target
-    /// and compiler backend, not the Stylus version an artifact was compiled
-    /// at — which jit no longer sees, since `create_stylus_config` is now
-    /// handled inside the loaded `user_host.wasm`.
-    pub(crate) fn stylus_engine(&self) -> Result<wasmer::Engine> {
-        Ok(CompileConfig::default().engine(stylus::target_cache::target_native()))
-    }
-
     /// The clock and PRNG shared with the store holding `user_host.wasm`.
     pub(crate) fn go_state(&self) -> MutexGuard<'_, GoRuntimeState> {
         self.go_state.lock().expect("go runtime state poisoned")
