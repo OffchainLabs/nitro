@@ -1496,22 +1496,32 @@ where
         Ok(code.original_bytes().to_vec())
     };
 
-    let run = compile_and_run(
+    let run = match load_module(
         module_hash,
         code_hash,
         bytecode,
-        calldata,
         &params,
         program.cached,
-        stylus_config,
-        evm_api,
-        evm_data,
-        gas_for_wasm,
-        parent_open,
-        pages,
-        write_pages,
         fragment_reader,
-    );
+    ) {
+        Ok((module, store)) => run_program(
+            module,
+            store,
+            code_hash,
+            calldata,
+            stylus_config,
+            evm_api,
+            evm_data,
+            gas_for_wasm,
+            parent_open,
+            pages,
+            write_pages,
+        ),
+        Err(abort) => {
+            write_pages(parent_open, pages.ever);
+            Err(abort)
+        }
+    };
     let run = match run {
         Ok(run) => run,
         Err(StylusRunAbort::Revert) => {
@@ -1577,16 +1587,81 @@ where
     }
 }
 
-/// Compiles (or cache-loads) the program's module and runs it in a wasmer
-/// instance, reporting page counters through `write_pages`.
-#[allow(clippy::too_many_arguments)]
-fn compile_and_run(
+/// Fetches the program's compiled module from the process-wide cache,
+/// compiling and inserting it on a miss. Keyed by module hash, independent of
+/// block/tx state. `code_hash` is diagnostics-only. The caller owns the page
+/// write-back on abort.
+fn load_module(
     module_hash: B256,
     code_hash: B256,
     bytecode: &[u8],
-    calldata: &[u8],
     params: &StylusParams,
     program_cached: bool,
+    fragment_reader: impl FnMut(Address) -> Result<Vec<u8>, arb_stylus::StylusError>,
+) -> Result<(arb_stylus::Module, arb_stylus::Store), StylusRunAbort> {
+    let long_term_tag = if program_cached { 1u32 } else { 0u32 };
+    if let Some(loaded) =
+        arb_stylus::cache::InitCache::get(module_hash, params.version, long_term_tag, false)
+    {
+        return Ok(loaded);
+    }
+
+    // A root program's WASM is reconstructed from its fragments.
+    let decompressed_result = if arb_stylus::is_stylus_root(bytecode) {
+        arb_stylus::get_wasm_from_root(
+            bytecode,
+            params.max_wasm_size,
+            params.max_fragment_count,
+            false,
+            fragment_reader,
+        )
+    } else {
+        arb_stylus::decompress_wasm(bytecode)
+    };
+    let decompressed = match decompressed_result {
+        Ok(w) => w,
+        // A backing-store failure is an infrastructure error: abort rather
+        // than revert, so a transient read error can't pass as a bad program.
+        Err(arb_stylus::StylusError::Backend(e)) => {
+            tracing::error!(target: "stylus", codehash = %code_hash, err = %e, "fragment read failed");
+            return Err(StylusRunAbort::Fatal);
+        }
+        Err(e) => {
+            tracing::warn!(target: "stylus", codehash = %code_hash, err = %e, "WASM decompression failed");
+            return Err(StylusRunAbort::Revert);
+        }
+    };
+    let serialized = match arb_stylus::compile_module(&decompressed, params.version, false) {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::warn!(target: "stylus", codehash = %code_hash, err = %e, "failed to compile WASM");
+            return Err(StylusRunAbort::Revert);
+        }
+    };
+    match arb_stylus::cache::InitCache::insert(
+        module_hash,
+        &serialized,
+        params.version,
+        long_term_tag,
+        false,
+    ) {
+        Ok(loaded) => Ok(loaded),
+        Err(e) => {
+            tracing::warn!(target: "stylus", codehash = %code_hash, err = %e, "failed to load compiled module");
+            Err(StylusRunAbort::Revert)
+        }
+    }
+}
+
+/// Instantiates the compiled module and runs it against the EVM state behind
+/// `evm_api`, reporting page counters through `write_pages`. `code_hash` is
+/// diagnostics-only.
+#[allow(clippy::too_many_arguments)]
+fn run_program(
+    module: arb_stylus::Module,
+    store: arb_stylus::Store,
+    code_hash: B256,
+    calldata: &[u8],
     stylus_config: StylusConfig,
     evm_api: StylusEvmApi,
     evm_data: EvmData,
@@ -1594,73 +1669,8 @@ fn compile_and_run(
     parent_open: u16,
     pages: arb_stylus::pages::PageTracker,
     write_pages: impl Fn(u16, u16),
-    fragment_reader: impl FnMut(Address) -> Result<Vec<u8>, arb_stylus::StylusError>,
 ) -> Result<StylusRunOutput, StylusRunAbort> {
-    // Reuse the program's compiled module from the process-wide cache, compiling
-    // and inserting it on a miss. Keyed by module hash, independent of block/tx state.
-    let long_term_tag = if program_cached { 1u32 } else { 0u32 };
-    let (module, store) = match arb_stylus::cache::InitCache::get(
-        module_hash,
-        params.version,
-        long_term_tag,
-        false,
-    ) {
-        Some(loaded) => loaded,
-        None => {
-            // A root program's WASM is reconstructed from its fragments.
-            let decompressed_result = if arb_stylus::is_stylus_root(bytecode) {
-                arb_stylus::get_wasm_from_root(
-                    bytecode,
-                    params.max_wasm_size,
-                    params.max_fragment_count,
-                    false,
-                    fragment_reader,
-                )
-            } else {
-                arb_stylus::decompress_wasm(bytecode)
-            };
-            let decompressed = match decompressed_result {
-                Ok(w) => w,
-                // A backing-store failure is an infrastructure error: abort rather
-                // than revert, so a transient read error can't pass as a bad program.
-                Err(arb_stylus::StylusError::Backend(e)) => {
-                    tracing::error!(target: "stylus", codehash = %code_hash, err = %e, "fragment read failed");
-                    write_pages(parent_open, pages.ever);
-                    return Err(StylusRunAbort::Fatal);
-                }
-                Err(e) => {
-                    tracing::warn!(target: "stylus", codehash = %code_hash, err = %e, "WASM decompression failed");
-                    write_pages(parent_open, pages.ever);
-                    return Err(StylusRunAbort::Revert);
-                }
-            };
-            let serialized = match arb_stylus::compile_module(&decompressed, params.version, false)
-            {
-                Ok(s) => s,
-                Err(e) => {
-                    tracing::warn!(target: "stylus", codehash = %code_hash, err = %e, "failed to compile WASM");
-                    write_pages(parent_open, pages.ever);
-                    return Err(StylusRunAbort::Revert);
-                }
-            };
-            match arb_stylus::cache::InitCache::insert(
-                module_hash,
-                &serialized,
-                params.version,
-                long_term_tag,
-                false,
-            ) {
-                Ok(loaded) => loaded,
-                Err(e) => {
-                    tracing::warn!(target: "stylus", codehash = %code_hash, err = %e, "failed to load compiled module");
-                    write_pages(parent_open, pages.ever);
-                    return Err(StylusRunAbort::Revert);
-                }
-            }
-        }
-    };
-
-    let compile = match arb_stylus::CompileConfig::version(params.version, false) {
+    let compile = match arb_stylus::CompileConfig::version(stylus_config.version, false) {
         Ok(c) => c,
         Err(e) => {
             tracing::warn!(target: "stylus", codehash = %code_hash, err = %e, "unsupported Stylus version");
