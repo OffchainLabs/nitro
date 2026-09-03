@@ -1455,6 +1455,24 @@ where
         )
     };
 
+    // Resolves a fragment's code for root-WASM reconstruction. Reads straight
+    // from the database so the account is not warmed (execution does not charge
+    // for these reads; the activation path does).
+    let fragment_reader = |addr: Address| -> Result<Vec<u8>, arb_stylus::StylusError> {
+        let db = &mut context.journaled_state.database;
+        let info = db
+            .basic(addr)
+            .map_err(|e| arb_stylus::StylusError::Backend(format!("{e:?}")))?
+            .unwrap_or_default();
+        let code = match info.code {
+            Some(c) => c,
+            None => db
+                .code_by_hash(info.code_hash)
+                .map_err(|e| arb_stylus::StylusError::Backend(format!("{e:?}")))?,
+        };
+        Ok(code.original_bytes().to_vec())
+    };
+
     // Reuse the program's compiled module from the process-wide cache, compiling
     // and inserting it on a miss. Keyed by module hash, independent of block/tx state.
     let long_term_tag = if program.cached { 1u32 } else { 0u32 };
@@ -1466,29 +1484,14 @@ where
     ) {
         Some(loaded) => loaded,
         None => {
-            // A root program's WASM is reconstructed from its fragments; execution
-            // does not charge for the reads (the activation path does) and reads
-            // fragment code straight from the database so it is not warmed.
+            // A root program's WASM is reconstructed from its fragments.
             let decompressed_result = if arb_stylus::is_stylus_root(bytecode) {
                 arb_stylus::get_wasm_from_root(
                     bytecode,
                     params.max_wasm_size,
                     params.max_fragment_count,
                     false,
-                    |addr| {
-                        let db = &mut context.journaled_state.database;
-                        let info = db
-                            .basic(addr)
-                            .map_err(|e| arb_stylus::StylusError::Backend(format!("{e:?}")))?
-                            .unwrap_or_default();
-                        let code = match info.code {
-                            Some(c) => c,
-                            None => db
-                                .code_by_hash(info.code_hash)
-                                .map_err(|e| arb_stylus::StylusError::Backend(format!("{e:?}")))?,
-                        };
-                        Ok(code.original_bytes().to_vec())
-                    },
+                    fragment_reader,
                 )
             } else {
                 arb_stylus::decompress_wasm(bytecode)
