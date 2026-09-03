@@ -103,7 +103,7 @@ jobs:
     needs: [l1-forks, tests-scheduled, mel-tests-scheduled, execution-spec-tests, geth-pin-freshness]
     runs-on: ubuntu-4
     timeout-minutes: 10
-    if: ${{ failure() }}
+    if: ${{ failure() && github.event_name == 'schedule' }}
     env:
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
