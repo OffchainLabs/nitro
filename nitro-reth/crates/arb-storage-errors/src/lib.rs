@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Error types for the arb-storage layer.
 //!
 //! This crate intentionally mirrors `reth-storage-errors`: a thin leaf-level

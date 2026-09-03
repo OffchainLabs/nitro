@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Top-level error types for arbreth.
 //!
 //! Thin umbrella over the leaf-level error crates (currently

@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! ArbFilteredTransactionsManager (`0x74`) free-access add must out-of-gas at the
 //! 22_728 threshold (argsCost + OpenArbosState + IsMember + SSTORE + log) and
 //! surface that OOG as a revert that rolls back the SSTORE and log.

@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 /// Per-block metadata byte array.
 ///
 /// Format: first byte is version (currently 0), subsequent bytes are

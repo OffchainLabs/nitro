@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Isolates whether ArbitrumSubmitRetryableTx increments the sender nonce.
 //! Canonical (Nitro) does NOT: only the auto-redeem RetryTx bumps it.
 

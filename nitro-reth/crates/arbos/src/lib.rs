@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Core ArbOS state machine.
 //!
 //! Implements the Arbitrum Operating System: L1/L2 pricing, retryable tickets,

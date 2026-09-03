@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use arb_spec_tests::runner::{fixtures_root, run_execution_fixture};
 
 /// Sepolia tx 0x40ad…c5c0 at block 112,694,675 (tx index 153).

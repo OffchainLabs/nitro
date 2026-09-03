@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Differential test: ArbAggregator owner-gated success paths.
 //!
 //! The precompile CALL matrix exercises these methods only from a non-owner

@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! `debug_traceTransaction` override that adds the `stylusTracer`
 //! named tracer.
 //!

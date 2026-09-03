@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Reaps harness child nodes orphaned by a previous run.
 //!
 //! Nodes live behind a process-wide `OnceLock`, which Rust never drops at

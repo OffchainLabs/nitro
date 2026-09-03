@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Activating a Stylus program must not warm the program address (reading its
 //! code is a pure state read), so a later `CALL` still pays cold access. Two
 //! identical-bytecode programs share a code hash, so activating `P` then calling

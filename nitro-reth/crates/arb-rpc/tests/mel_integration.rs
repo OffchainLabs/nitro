@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Integration tests for the `meldataprovider` surface: drive `MelApiHandler`
 //! over a seeded `MockMelProvider` (the 9 primitives), exercising the shared
 //! default-method logic (bounds, binary search, finalized, safe/finalized clamp)

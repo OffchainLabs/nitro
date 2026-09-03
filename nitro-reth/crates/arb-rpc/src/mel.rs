@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! `meldataprovider` JSON-RPC namespace: the read/query/control surface a MEL
 //! provider (this node) serves to a Nitro node, so a Nitro node can consume MEL
 //! extraction results over RPC instead of running its own in-process extractor.

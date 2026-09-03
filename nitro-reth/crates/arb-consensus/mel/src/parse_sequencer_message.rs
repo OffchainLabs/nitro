@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Parsing a serialized sequencer batch into a [`SequencerMessage`].
 //!
 //! Port of `arbstate.ParseSequencerMessage` (`arbstate/inbox.go`). A serialized

@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use std::{collections::HashMap, sync::RwLock};
 
 // Use the wasmparser bundled with wasmer-compiler so the `Operator` type matches the

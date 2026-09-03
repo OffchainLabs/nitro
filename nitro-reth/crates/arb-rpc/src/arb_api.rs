@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Arbitrum `arb_` RPC namespace.
 //!
 //! Implements the `arb_` JSON-RPC methods: maintenance status,

@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Unit coverage for `BlockCtx`, `TxCtx`, and `ArbPrecompileCtx`.
 
 use std::sync::Arc;

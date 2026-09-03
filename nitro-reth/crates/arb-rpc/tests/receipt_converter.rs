@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Golden tests for [`arb_rpc::ArbReceiptConverter`].
 //!
 //! Locks the exact RPC receipt shape for each `ArbReceiptKind`. Fields

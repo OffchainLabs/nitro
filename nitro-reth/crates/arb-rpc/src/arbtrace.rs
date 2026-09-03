@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! `arbtrace_*` namespace — forwards pre-Arbitrum-One classic trace
 //! requests to a configured classic-node RPC endpoint.
 

@@ -12,6 +12,20 @@
 #
 # POSIX-compatible so it runs under bash, dash, and make's default shell.
 
+# parent_pre_push_hook_path
+# Absolute path git will look up, resolved against the cwd — call it from the
+# parent repo. `--git-path` not `--git-dir`/hooks: it follows core.hooksPath,
+# and in a linked worktree it names the shared hooks dir rather than
+# .git/worktrees/<name>/hooks, which git never reads.
+parent_pre_push_hook_path() {
+  _hook=$(git rev-parse --git-path hooks/pre-push) || return 1
+  case "$_hook" in
+    /*) ;;
+    *) _hook="$(pwd -P)/${_hook}" ;;
+  esac
+  printf '%s\n' "$_hook"
+}
+
 # normalize_github_url <url>
 # Prints <owner>/<repo> (lowercased) for any GitHub-shaped URL we see in
 # our submodules or origin remotes. Handles HTTPS, SSH, and the

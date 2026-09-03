@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_consensus::{Eip658Value, Receipt as AlloyReceipt, Typed2718};
 use alloy_eips::eip2718::Encodable2718;
 use arb_primitives::receipt::{ArbDepositReceipt, ArbReceipt, ArbReceiptKind};

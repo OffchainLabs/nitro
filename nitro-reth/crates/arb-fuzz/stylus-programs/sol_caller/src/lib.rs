@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Stylus contract that bridges into arbitrary Solidity contracts.
 //!
 //! Exposes:

@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! A live JSON-RPC [`DaReader`] for an Arbitrum data availability provider.
 //!
 //! Split out of `arb-da-provider` so the networking stack (alloy RPC client,

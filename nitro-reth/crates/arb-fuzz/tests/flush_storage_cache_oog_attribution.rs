@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! A Stylus storage-cache flush that OOGs must not attribute its pre-OOG slots
 //! to storage dimensions.
 //!

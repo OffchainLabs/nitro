@@ -141,12 +141,11 @@ hook_warnings=""
 sentinel='# nitro-private: pre-push-private-check'
 if [ "$is_private_fork" = "1" ]; then
   rc=0
-  parent_git_dir=$(git rev-parse --git-dir) || rc=$?
+  parent_hook=$(parent_pre_push_hook_path) || rc=$?
   if [ "$rc" -ne 0 ]; then
-    hook_warnings="${hook_warnings}ERROR: could not resolve parent git-dir; re-run 'make init-submodules'.
+    hook_warnings="${hook_warnings}ERROR: could not resolve the parent pre-push hook path; re-run 'make init-submodules'.
 "
   else
-    parent_hook="${parent_git_dir}/hooks/pre-push"
     if [ ! -f "$parent_hook" ] || ! grep -qF "$sentinel" "$parent_hook" 2>/dev/null; then
       hook_warnings="${hook_warnings}HOOK-MISSING  (parent pre-push)  ${parent_hook}
 "

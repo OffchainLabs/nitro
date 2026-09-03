@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Arbitrum RPC conformance tests.
 //!
 //! Verifies that arb-rpc emits the Arbitrum-specific fields the protocol

@@ -81,6 +81,15 @@ on:
       run-consensus-execution-rpc-b:
         required: false
         type: boolean
+      run-systest:
+        required: false
+        type: boolean
+      run-systest-pebble:
+        required: false
+        type: boolean
+      run-systest-race:
+        required: false
+        type: boolean
 
 permissions:
   contents: read
@@ -204,6 +213,46 @@ jobs:
           ${{ github.workspace }}/.github/workflows/gotestsum.sh
           --tags cionly --timeout 60m $COVER --test_state_scheme hash --consensus_execution_in_same_process_use_rpc
           --junitfile test-results/junit-consensus-execution-rpc-b.xml --skip '^Test[A-L]'
+
+      # --------------------- SYSTESTS V2 MODE ---------------------
+
+      - name: run v2 system tests
+        if: inputs.run-systest
+        run: >-
+          ${{ github.workspace }}/.github/workflows/gotestsum.sh
+          --tags systest --packages './system_tests/v2/systest'
+          --timeout 30m $COVER --coverprofile systests-v2.txt
+          --junitfile test-results/junit-systest.xml
+          --systest-args '-systest.max-weight=16 -systest.matrix.state-scheme=hash,path'
+
+      # Replaces the RPC coverage the `systest` tag takes away; retire it once RPC
+      # is a Spec axis rather than a process-global flag.
+      - name: run v2 system tests (consensus/execution over RPC)
+        if: inputs.run-systest
+        run: >-
+          ${{ github.workspace }}/.github/workflows/gotestsum.sh
+          --tags systest --packages './system_tests/v2/systest'
+          --timeout 30m $COVER --coverprofile systests-v2-rpc.txt
+          --consensus_execution_in_same_process_use_rpc
+          --junitfile test-results/junit-systest-rpc.xml
+          --systest-args '-systest.max-weight=16'
+
+      - name: run v2 system tests (pebble)
+        if: inputs.run-systest-pebble
+        run: >-
+          ${{ github.workspace }}/.github/workflows/gotestsum.sh
+          --tags systest --packages './system_tests/v2/systest'
+          --timeout 70m --junitfile test-results/junit-systest-pebble.xml
+          --systest-args '-systest.max-weight=16 -systest.matrix.db-engine=pebble'
+
+      - name: run v2 system tests (race)
+        if: inputs.run-systest-race
+        run: >-
+          ${{ github.workspace }}/.github/workflows/gotestsum.sh
+          --tags systest --packages './system_tests/v2/systest'
+          --race --timeout 70m --test_state_scheme hash --no-rerun
+          --junitfile test-results/junit-systest-race.xml
+          --systest-args '-systest.max-weight=4'
 
       # --------------------- PATHDB MEL MODE ---------------------
 
@@ -393,7 +442,7 @@ jobs:
         uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f  # v7.0.0
         with:
           fail_ci_if_error: false
-          files: ./coverage.txt,./coverage-a.txt,./coverage-b.txt,./coverage-redis.txt
+          files: ./coverage.txt,./coverage-a.txt,./coverage-b.txt,./coverage-redis.txt,./systests-v2.txt,./systests-v2-rpc.txt
           verbose: false
           token: ${{ secrets.CODECOV_TOKEN }}
 

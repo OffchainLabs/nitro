@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Tight-budget pins for `ArbOwner.removeWasmCacheManager`, modelled on the
 //! canonical Arbitrum Sepolia call that forwarded only 20,111 gas to the
 //! precompile. `AddressSet::remove` clears slots, so its writes bill a storage
