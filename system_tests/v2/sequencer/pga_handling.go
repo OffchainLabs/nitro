@@ -188,6 +188,7 @@ func init() {
 	scenario := func(env *systest.Env) {
 		enableCollectTips(env)
 		sequencer := env.L2.ExecNode.Sequencer
+		sequencer.RecordBlockThrottlesForTesting()
 
 		bids := []*pgaBid{newExactSizePGABid(env, 0)}
 		for i := 1; i < 10; i++ {
@@ -222,16 +223,16 @@ func init() {
 			env.Require(err, "TransactionCount")
 			env.Equal(uint(2), txCount, "block %v tx count", receipt.BlockNumber)
 			requirePaidTip(env, receipt, env.L2.HeaderByNumber(receipt.BlockNumber).BaseFee, bid.tip)
+			// A size-limited block throttles the next block for one round; the last block
+			// empties the queue, runs all rounds, and throttles for the full block time.
+			wantThrottle := pgaMaxBlockSpeed / pgaRoundsPerBlock
+			if i == len(included)-1 {
+				wantThrottle = pgaMaxBlockSpeed
+			}
+			throttle, ok := sequencer.BlockThrottleForTesting(receipt.BlockHash)
+			env.True(ok, "no recorded throttle for block %v", receipt.BlockNumber)
+			env.Equal(wantThrottle, throttle, "block %v throttle", receipt.BlockNumber)
 		}
-		// Round-length pacing is pinned by the deterministic BlockInterval unit tests, since
-		// measuring it here would potentially flake; load can only stretch the span, so its bound is one-sided.
-		first := env.L2.HeaderByNumber(included[0].receipt.BlockNumber).Time
-		last := env.L2.HeaderByNumber(included[9].receipt.BlockNumber).Time
-		span := time.Duration(last-first) * time.Second // #nosec G115
-		// Header timestamps have second resolution, so allow one second of truncation slack.
-		minSpan := time.Duration(len(included)-1)*pgaMaxBlockSpeed/pgaRoundsPerBlock - time.Second
-		env.True(span >= minSpan, "%d blocks spanned only %v, less than the %v the round throttle enforces",
-			len(included), span, minSpan)
 		env.Zero(sequencer.QueuedTxCount(), "sequencer queue is not empty")
 	}
 	appendHandlingTest(scenario, name, withPGA, withSmallBlockDataBudget)
