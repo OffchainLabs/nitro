@@ -4,8 +4,7 @@
 #![cfg(test)]
 
 use eyre::{Result, bail};
-use wasmer::{Engine, Instance, Module, Store, Value, imports};
-use wasmer_compiler_cranelift::Cranelift;
+use wasmer::{Instance, Module, Store, Value, imports};
 
 #[test]
 fn test_crate() -> Result<()> {
@@ -34,12 +33,10 @@ fn load_soft_float() -> Result<(Store, Instance)> {
     Ok((store, instance))
 }
 
-/// Creates a Wasmer store backed by Cranelift with NaN canonicalization enabled,
-/// matching the JIT configuration in `crates/jit/src/machine.rs`.
+/// Creates a Wasmer store on the very engine the binary runs on, so nothing
+/// here is compiled under a configuration the real thing does not use.
 fn make_jit_store() -> Store {
-    let mut compiler = Cranelift::new();
-    compiler.canonicalize_nans(true);
-    Store::new(Engine::from(compiler))
+    Store::new(crate::machine::make_cranelift_engine())
 }
 
 /// Compiles a tiny WASM module in the JIT store that wraps the given float binary

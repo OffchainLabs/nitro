@@ -123,7 +123,12 @@ fn make_engine(cranelift: bool) -> Engine {
     }
 }
 
-fn make_cranelift_engine() -> Engine {
+/// The Cranelift engine every module jit compiles itself runs on.
+///
+/// `pub(crate)` so the tests compile their modules exactly as the binary does,
+/// verifier included, rather than against a second configuration that could
+/// drift from this one.
+pub(crate) fn make_cranelift_engine() -> Engine {
     let mut compiler = Cranelift::new();
     compiler.canonicalize_nans(true);
     compiler.enable_verifier();
