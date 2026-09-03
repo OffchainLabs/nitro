@@ -112,6 +112,11 @@ jobs:
           # Keep in sync with the number of TestRecordBlock* tests in
           # system_tests/block_recording_test.go — catches a skipped or
           # silently dropped recording, which a zero-check would miss.
+          #
+          # Only that file's tests count: crates/sp1's record-blocks target
+          # builds with `-tags block_recording` alone, which deliberately
+          # leaves out the far larger block_recording_stylus corpus in
+          # system_tests/block_recording_stylus_test.go.
           EXPECTED_BLOCKS=8
           INPUTS=(target/sp1/block-inputs/*.json)
           if [ ${#INPUTS[@]} -ne "$EXPECTED_BLOCKS" ]; then

@@ -28,6 +28,7 @@ root="$PWD"
 
 output_dir="$root/target/recordings"
 regex='^TestRecordBlock'
+tags='block_recording,block_recording_stylus'
 run_prover=false
 skip_record=false
 
@@ -66,10 +67,15 @@ fi
 
 if [ "$skip_record" = false ]; then
 	echo "recording $regex into $output_dir"
-	# The recording tests sit behind a build tag so they never run in the normal
-	# suite. Flags after '--' are consumed by the tests' own FlagSet, not by
+	# The recording tests sit behind build tags so they never run in the normal
+	# suite. 'block_recording' carries the base corpus and the shared helpers;
+	# 'block_recording_stylus' adds the contract-to-contract, error-path and
+	# hostio recordings, which require the first tag as well. Both are passed
+	# here because the corpus is only an oracle if it is the whole corpus.
+	#
+	# Flags after '--' are consumed by the tests' own FlagSet, not by
 	# 'go test' (see util/testhelpers/flag).
-	go test -tags block_recording -run "$regex" -count 1 -timeout 30m ./system_tests/ -- \
+	go test -tags "$tags" -run "$regex" -count 1 -timeout 30m ./system_tests/ -- \
 		--recordBlockInputs.enable=true \
 		--recordBlockInputs.WithBaseDir="$output_dir" \
 		--recordBlockInputs.WithTimestampDirEnabled=false \

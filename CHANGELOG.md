@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on Keep a Changelog, and this project adheres to Semantic Versioning.
 
+## [Unreleased]
+
+### Internal
+
+- Expanded the `block_recording` test suite to 56 recorded blocks covering contract-to-contract calls, Stylus error paths, and `user_host` hostios, and added `scripts/record-validation-corpus.sh` to regenerate and replay the corpus through jit and the prover. The added recordings sit in `system_tests/block_recording_stylus_test.go` behind a `block_recording_stylus` build tag, on top of the existing `block_recording` one, so the base corpus can still be recorded on its own.
+
 ## [v3.11.0-rc.6](https://github.com/OffchainLabs/nitro-private/compare/v3.11.0-rc.5...v3.11.0-rc.6) - 2026-06-16
 
 ### Fixed
