@@ -78,6 +78,7 @@ reth-trie-parallel = { workspace = true }
 revm = { workspace = true }
 revm-database = { workspace = true }
 rustc-hash = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["macros", "sync", "time"] }

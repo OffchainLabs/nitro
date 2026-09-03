@@ -2,10 +2,11 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! ArbOS genesis state initialization.
 //!
-//! Initializes the ArbOS system state in the database when the chain boots.
-//! Runs when the first message (Kind=11, Initialize) is received from the
-//! consensus sidecar.
+//! Initializes ArbOS system state from a Nitro initialization message.
 
+use ::arbos::{
+    arbos_state::ArbosState, burn::SystemBurner, l1_pricing, l2_pricing, types::ParsedInitMessage,
+};
 use alloy_primitives::{Address, B256, Bytes, U256, address};
 use arb_storage::{
     ARBOS_STATE_ADDRESS, Storage, StorageBackedBigUint, StorageBackedBytes,
@@ -15,9 +16,6 @@ use arb_storage::{
         SEND_MERKLE_SUBSPACE,
     },
     set_account_code, set_account_nonce,
-};
-use arbos::{
-    arbos_state::ArbosState, burn::SystemBurner, l1_pricing, l2_pricing, types::ParsedInitMessage,
 };
 use revm::{Database, database::State};
 use tracing::info;
