@@ -765,7 +765,7 @@ fn load_machine(
     )?;
 
     // Stands in for replay.wasm's memory. Under a cothread it lives in the
-    // other store and is reached through a RawWindow instead.
+    // other store and is reached through a RawCallerMemory instead.
     let caller = Memory::new(host.store_mut(), MemoryType::new(64, None, false))?;
 
     Ok(Some(Loaded {
@@ -1127,7 +1127,7 @@ impl CothreadHarness {
     fn user_host(&self, name: &str, args: Vec<Value>) -> Result<Vec<Value>> {
         // SAFETY: `call` blocks this thread until the cothread is done with the
         // window, and nothing here holds a borrow of the memory across it.
-        let window = unsafe { crate::stylus_host::RawWindow::capture(&self.memory, &self.store) };
+        let window = unsafe { crate::bridge::RawCallerMemory::capture(&self.memory, &self.store) };
         unsafe { self.bridge.call_user_host(name, args, window) }
     }
 
@@ -1433,4 +1433,26 @@ fn program_exec_does_not_link_against_the_stylus_host_store() -> Result<()> {
         "expected both thread-switching imports to be reported as unresolved, got: {error}"
     );
     Ok(())
+}
+
+/// The debug guard on [`crate::bridge::RawCallerMemory`] actually fires.
+///
+/// Without this, removing the `check_owner` call from `read`/`write` would go
+/// unnoticed: every other test uses the window the correct way, across the
+/// thread boundary, so none of them would fail. Debug-only, because the check
+/// and its field compile out of release builds entirely.
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "used on the thread that captured it")]
+fn caller_memory_rejects_use_on_the_capturing_thread() {
+    use wasmer::{Memory, MemoryType};
+
+    let mut store = make_jit_store();
+    let memory = Memory::new(&mut store, MemoryType::new(1, None, false)).unwrap();
+    // SAFETY: deliberately violated — this thread is not parked, which is the
+    // misuse under test.
+    let window = unsafe { crate::bridge::RawCallerMemory::capture(&memory, &store) };
+
+    let mut buf = [0u8; 4];
+    let _ = window.read(0, &mut buf);
 }

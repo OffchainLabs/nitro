@@ -45,9 +45,115 @@ use std::sync::{
 };
 
 use eyre::{Result, bail};
-use wasmer::Value;
+use wasmer::{Memory, Value};
 
-use crate::stylus_host::RawWindow;
+/// The replay memory a parked thread lends the cothread, as base and length.
+///
+/// `replay.wasm` lives in the main thread's store, but `user_host` runs on the
+/// cothread and must read its calldata and write its results. The two threads
+/// strictly alternate — the main thread is blocked in `recv` for the whole time
+/// the cothread holds this — so the pointer cannot be invalidated by a
+/// concurrent `memory.grow` while it is in use.
+///
+/// # Why not a `Memory` and its `Store`
+///
+/// Because neither survives the crossing, and it is worth saying so before
+/// someone tries:
+///
+/// - A [`Memory`] is a `StoreHandle` — an index into *its own store's* arena.
+///   The cothread holds the Stylus host store, not the replay store, so
+///   resolving one there is the wrong-arena mispairing
+///   [`crate::stylus_host::StylusHostStore`] exists to prevent.
+/// - The replay `Store` cannot come along. It is mutably borrowed by the live
+///   wasm call at the moment the window is captured, so it cannot be moved.
+/// - Nor can a borrow of it. `Store` is `Send + Sync`, so `&Store` *would* be
+///   `Send`, but it carries a lifetime — and this value has to be stored in
+///   `StylusHostEnv` via `CallerModule::Parked`, where `FunctionEnv<T>`'s
+///   `T: Any + 'static` bound admits nothing borrowed.
+///
+/// # Safety
+///
+/// Only valid while the thread that produced it is parked waiting for the
+/// cothread's reply. It is captured afresh on every crossing rather than
+/// cached, so a memory that grew between crossings is picked up.
+#[derive(Clone, Copy)]
+pub struct RawCallerMemory {
+    ptr: *mut u8,
+    len: usize,
+    /// The thread that captured this, so a debug build can catch the one
+    /// misuse that is mechanically checkable — see [`Self::check_owner`].
+    #[cfg(debug_assertions)]
+    owner: std::thread::ThreadId,
+}
+
+// SAFETY: see the type's documentation — the owning thread is quiesced for the
+// entire lifetime of the window.
+unsafe impl Send for RawCallerMemory {}
+
+impl RawCallerMemory {
+    /// Captures the current base and length of `memory`.
+    ///
+    /// # Safety
+    ///
+    /// The caller must park the thread owning `memory` before handing this
+    /// over, and must not resume it until the window is out of use.
+    pub unsafe fn capture(memory: &Memory, store: &impl wasmer::AsStoreRef) -> Self {
+        let view = memory.view(store);
+        Self {
+            ptr: view.data_ptr(),
+            len: view.data_size() as usize,
+            #[cfg(debug_assertions)]
+            owner: std::thread::current().id(),
+        }
+    }
+
+    /// The real invariant — "the owning thread is parked" — cannot be observed
+    /// from here. This checks the one consequence that can be: reaching the
+    /// window *from* the owning thread means that thread is plainly running,
+    /// so it is not parked. Debug-only, because `read` and `write` are the
+    /// hottest functions on the hostio path.
+    #[inline]
+    fn check_owner(&self) {
+        #[cfg(debug_assertions)]
+        debug_assert_ne!(
+            std::thread::current().id(),
+            self.owner,
+            "caller memory used on the thread that captured it, which therefore \
+             is not parked; the pointer may have been invalidated by a grow",
+        );
+    }
+
+    fn bounds(&self, ptr: u32, len: usize) -> Result<usize> {
+        let start = ptr as usize;
+        match start.checked_add(len) {
+            Some(end) if end <= self.len => Ok(start),
+            _ => bail!(
+                "out of bounds access at {ptr} for {len} bytes in a {} byte memory",
+                self.len
+            ),
+        }
+    }
+
+    // `pub(crate)` rather than private because the hostios that call these live
+    // in `stylus_host`, on the other side of the wire.
+    pub(crate) fn read(&self, ptr: u32, buf: &mut [u8]) -> Result<()> {
+        self.check_owner();
+        let start = self.bounds(ptr, buf.len())?;
+        // SAFETY: bounds-checked above, and the owning thread is parked.
+        unsafe { buf.copy_from_slice(std::slice::from_raw_parts(self.ptr.add(start), buf.len())) };
+        Ok(())
+    }
+
+    pub(crate) fn write(&self, ptr: u32, buf: &[u8]) -> Result<()> {
+        self.check_owner();
+        let start = self.bounds(ptr, buf.len())?;
+        // SAFETY: bounds-checked above, and the owning thread is parked.
+        unsafe {
+            std::slice::from_raw_parts_mut(self.ptr.add(start), buf.len()).copy_from_slice(buf)
+        };
+        Ok(())
+    }
+}
 
 /// What the main thread asks the cothread to do.
 ///
@@ -59,7 +165,7 @@ pub enum Request {
     CallUserHost {
         export: String,
         args: Vec<Value>,
-        caller: RawWindow,
+        caller: RawCallerMemory,
     },
     /// Enter a linked program's entry point.
     EnterProgram { module: u32, args_len: u32 },
@@ -182,7 +288,7 @@ impl StylusHostBridge {
         &self,
         export: &str,
         args: Vec<Value>,
-        caller: RawWindow,
+        caller: RawCallerMemory,
     ) -> Result<Vec<Value>> {
         match self.exchange(Request::CallUserHost {
             export: export.to_owned(),

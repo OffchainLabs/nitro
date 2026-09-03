@@ -28,10 +28,10 @@ use wasmer::{
 };
 
 use crate::{
-    bridge::{Outcome, StylusHostBridge},
+    bridge::{Outcome, RawCallerMemory, StylusHostBridge},
     link::{CompiledLibraries, Linker},
     machine::WasmEnv,
-    stylus_host::{RawWindow, build_store},
+    stylus_host::build_store,
 };
 
 /// Builds the `programs` namespace backed by the loaded modules.
@@ -173,7 +173,7 @@ fn rpc(
         };
         // SAFETY: this thread blocks inside `call` below for the whole
         // crossing, so the window cannot be invalidated while in use.
-        unsafe { RawWindow::capture(&memory, &store) }
+        unsafe { RawCallerMemory::capture(&memory, &store) }
     };
 
     // SAFETY: as above. The borrows are released before the call so nothing

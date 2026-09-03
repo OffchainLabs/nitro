@@ -35,7 +35,7 @@ fn read(
     buf: &mut [u8],
 ) -> Result<(), RuntimeError> {
     let (data, store) = env.data_and_store_mut();
-    if let Some(window) = data.parked_window() {
+    if let Some(window) = data.parked_caller() {
         return window.read(ptr, buf).map_err(err);
     }
     let memory = data.caller_memory().map_err(err)?.expect("checked above");
@@ -52,7 +52,7 @@ fn write(
     buf: &[u8],
 ) -> Result<(), RuntimeError> {
     let (data, store) = env.data_and_store_mut();
-    if let Some(window) = data.parked_window() {
+    if let Some(window) = data.parked_caller() {
         return window.write(ptr, buf).map_err(err);
     }
     let memory = data.caller_memory().map_err(err)?.expect("checked above");

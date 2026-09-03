@@ -39,7 +39,7 @@ use wasmer::{
 };
 
 use crate::{
-    bridge::{Request, Response, StylusHostBridge, WorkerChannel},
+    bridge::{RawCallerMemory, Request, Response, StylusHostBridge, WorkerChannel},
     link::{CompiledLibraries, Linker},
 };
 
@@ -339,72 +339,6 @@ pub struct LinkedProgram {
     pub memory: Memory,
 }
 
-/// A window onto a memory owned by another thread.
-///
-/// `replay.wasm` lives in the main thread's store, but `user_host` runs on the
-/// cothread and must read its calldata and write its results. The two threads
-/// strictly alternate — the main thread is blocked in `recv` for the whole time
-/// the cothread holds this — so the pointer cannot be invalidated by a
-/// concurrent `memory.grow` while it is in use.
-///
-/// # Safety
-///
-/// A `RawWindow` is only valid while the thread that produced it is parked
-/// waiting for the cothread's reply. It is captured afresh on every crossing
-/// rather than cached, so a memory that grew between crossings is picked up.
-#[derive(Clone, Copy)]
-pub struct RawWindow {
-    ptr: *mut u8,
-    len: usize,
-}
-
-// SAFETY: see the type's documentation — the owning thread is quiesced for the
-// entire lifetime of the window.
-unsafe impl Send for RawWindow {}
-
-impl RawWindow {
-    /// Captures the current base and length of `memory`.
-    ///
-    /// # Safety
-    ///
-    /// The caller must park the thread owning `memory` before handing the
-    /// window over, and must not resume it until the window is out of use.
-    pub unsafe fn capture(memory: &Memory, store: &impl wasmer::AsStoreRef) -> Self {
-        let view = memory.view(store);
-        Self {
-            ptr: view.data_ptr(),
-            len: view.data_size() as usize,
-        }
-    }
-
-    fn bounds(&self, ptr: u32, len: usize) -> Result<usize> {
-        let start = ptr as usize;
-        match start.checked_add(len) {
-            Some(end) if end <= self.len => Ok(start),
-            _ => bail!(
-                "out of bounds access at {ptr} for {len} bytes in a {} byte memory",
-                self.len
-            ),
-        }
-    }
-
-    fn read(&self, ptr: u32, buf: &mut [u8]) -> Result<()> {
-        let start = self.bounds(ptr, buf.len())?;
-        // SAFETY: bounds-checked above, and the owning thread is parked.
-        unsafe { buf.copy_from_slice(std::slice::from_raw_parts(self.ptr.add(start), buf.len())) };
-        Ok(())
-    }
-
-    fn write(&self, ptr: u32, buf: &[u8]) -> Result<()> {
-        let start = self.bounds(ptr, buf.len())?;
-        // SAFETY: bounds-checked above, and the owning thread is parked.
-        unsafe {
-            std::slice::from_raw_parts_mut(self.ptr.add(start), buf.len()).copy_from_slice(buf)
-        };
-        Ok(())
-    }
-}
-
 /// Who `user_host` is currently acting on behalf of.
 ///
 /// In the proof machine this is implicit — `CallerModuleInternalCall` resolves
@@ -418,7 +352,7 @@ pub enum CallerModule {
     /// A module in this store driving the `programs__*` entry points.
     Host(Memory),
     /// The same, but owned by the parked main thread — `replay.wasm`.
-    Parked(RawWindow),
+    Parked(RawCallerMemory),
 }
 
 /// Host state for the store that owns `user_host.wasm`.
@@ -617,7 +551,7 @@ impl StylusHostEnv {
 
     /// The memory `wavm_caller_*` addresses right now, if it lives in this
     /// store. `None` means the caller is the parked thread's, reached through
-    /// a [`RawWindow`] instead.
+    /// a [`RawCallerMemory`] instead.
     fn caller_memory(&self) -> Result<Option<Memory>> {
         match self.caller()? {
             CallerModule::Host(memory) => Ok(Some(memory.clone())),
@@ -626,7 +560,7 @@ impl StylusHostEnv {
         }
     }
 
-    fn parked_window(&self) -> Option<RawWindow> {
+    fn parked_caller(&self) -> Option<RawCallerMemory> {
         match self.caller.as_ref()? {
             CallerModule::Parked(window) => Some(*window),
             _ => None,
