@@ -1,6 +1,5 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-use nitro_arbutil::evm as evm_gas;
 use std::sync::Arc;
 
 use alloy_consensus::{SignableTransaction, TxEip1559, TxEnvelope};
@@ -9,6 +8,7 @@ use alloy_primitives::{Address, Bytes, ChainId, Signature, U256, keccak256};
 use alloy_sol_types::SolInterface;
 use arb_context::ArbPrecompileCtx;
 use arb_storage::{ARBOS_STATE_ADDRESS, STORAGE_READ_GAS};
+use nitro_arbutil::evm as evm_gas;
 use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
 
 use crate::{ArbPrecompileError, interfaces::INodeInterface};

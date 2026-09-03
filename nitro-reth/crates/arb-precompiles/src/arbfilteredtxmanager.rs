@@ -1,6 +1,5 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-use nitro_arbutil::evm as evm_gas;
 use std::sync::Arc;
 
 use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
@@ -11,6 +10,7 @@ use arb_storage::{
     ARBOS_STATE_ADDRESS, FILTERED_TX_STATE_ADDRESS, STORAGE_READ_GAS, STORAGE_WRITE_GAS,
     STORAGE_WRITE_ZERO_GAS,
 };
+use nitro_arbutil::evm as evm_gas;
 use revm::precompile::{PrecompileError, PrecompileId, PrecompileOutput, PrecompileResult};
 
 use crate::{ArbPrecompileError, interfaces::IArbFilteredTxManager};

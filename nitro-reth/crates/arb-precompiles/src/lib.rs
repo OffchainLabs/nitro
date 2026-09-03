@@ -30,7 +30,6 @@ mod arbwasmcache;
 mod nodeinterface;
 mod nodeinterface_debug;
 
-use nitro_arbutil::evm as evm_gas;
 use std::sync::Arc;
 
 use alloy_evm::{
@@ -64,6 +63,7 @@ pub use arbsys::{ARBSYS_ADDRESS, create_arbsys_precompile};
 pub use arbwasm::{ARBWASM_ADDRESS, create_arbwasm_precompile};
 pub use arbwasmcache::{ARBWASMCACHE_ADDRESS, create_arbwasmcache_precompile};
 pub use error::ArbPrecompileError;
+use nitro_arbutil::evm as evm_gas;
 pub use nodeinterface::{
     NODE_INTERFACE_ADDRESS, build_fake_tx_bytes, compute_l1_gas_for_estimate,
     create_nodeinterface_precompile, decode_estimate_args,
@@ -173,8 +173,8 @@ pub fn charge_computation(gas_used: &mut u64, ctx: &arb_context::ArbPrecompileCt
     ctx.add_precompile_multi_gas(arb_primitives::multigas::ResourceKind::Computation, gas);
 }
 
-/// Charge the warm StylusParams read (`WarmStorageReadCostEIP2929`). The params slot is read frequently and
-/// billed to `Computation`, not as a storage read; centralized so every reader
+/// Charge the warm StylusParams read (`WarmStorageReadCostEIP2929`). The params slot is read
+/// frequently and billed to `Computation`, not as a storage read; centralized so every reader
 /// attributes it to the same resource.
 pub fn charge_params_read(gas_used: &mut u64, ctx: &arb_context::ArbPrecompileCtx) {
     charge_computation(gas_used, ctx, evm_gas::WARM_SLOAD_GAS.0);
