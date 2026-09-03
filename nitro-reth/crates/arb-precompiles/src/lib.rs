@@ -30,6 +30,7 @@ mod arbwasmcache;
 mod nodeinterface;
 mod nodeinterface_debug;
 
+use nitro_arbutil::evm as evm_gas;
 use std::sync::Arc;
 
 use alloy_evm::{
@@ -173,7 +174,7 @@ pub fn charge_computation(gas_used: &mut u64, ctx: &arb_context::ArbPrecompileCt
 }
 
 /// `WarmStorageReadCostEIP2929` — the cost of the warm StylusParams slot read.
-const PARAMS_WARM_READ_GAS: u64 = 100;
+const PARAMS_WARM_READ_GAS: u64 = evm_gas::WARM_SLOAD_GAS.0;
 
 /// Charge the warm StylusParams read. The params slot is read frequently and
 /// billed to `Computation`, not as a storage read; centralized so every reader

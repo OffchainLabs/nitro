@@ -1,5 +1,6 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+use nitro_arbutil::evm as evm_gas;
 use std::sync::Arc;
 
 use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
@@ -21,7 +22,7 @@ pub const ARBGASINFO_ADDRESS: Address = Address::new([
 ]);
 
 const SLOAD_GAS: u64 = STORAGE_READ_GAS;
-const COPY_GAS: u64 = 3;
+const COPY_GAS: u64 = evm_gas::COPY_WORD_GAS.0;
 
 const TX_DATA_NON_ZERO_GAS: u64 = 16;
 const ASSUMED_SIMPLE_TX_SIZE: u64 = 140;

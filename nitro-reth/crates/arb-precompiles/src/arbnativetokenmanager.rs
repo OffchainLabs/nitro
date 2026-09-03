@@ -1,5 +1,6 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+use nitro_arbutil::evm as evm_gas;
 use std::sync::Arc;
 
 use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
@@ -20,10 +21,12 @@ pub const ARBNATIVETOKENMANAGER_ADDRESS: Address = Address::new([
 const SLOAD_GAS: u64 = STORAGE_READ_GAS;
 
 /// Gas cost for mint/burn: WarmStorageReadCost + CallValueTransferGas.
-const MINT_BURN_GAS: u64 = 100 + 9000;
+const MINT_BURN_GAS: u64 = evm_gas::WARM_SLOAD_GAS.0 + CALL_VALUE_TRANSFER_GAS;
+/// `params.CallValueTransferGas` (no arbutil counterpart).
+const CALL_VALUE_TRANSFER_GAS: u64 = 9_000;
 
 /// LOG2 with one 32-byte data word: base + 2 topics + data.
-const EVENT_GAS: u64 = 375 + 2 * 375 + 8 * 32;
+const EVENT_GAS: u64 = 3 * evm_gas::LOG_TOPIC_GAS.0 + 32 * evm_gas::LOG_DATA_GAS.0;
 
 pub fn create_arbnativetokenmanager_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
     DynPrecompile::new_stateful(

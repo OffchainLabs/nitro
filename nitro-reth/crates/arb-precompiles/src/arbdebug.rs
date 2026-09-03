@@ -1,5 +1,6 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+use nitro_arbutil::evm as evm_gas;
 use std::sync::Arc;
 
 use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
@@ -22,10 +23,11 @@ pub const ARBDEBUG_ADDRESS: Address = Address::new([
 
 const SLOAD_GAS: u64 = STORAGE_READ_GAS;
 const SSTORE_GAS: u64 = STORAGE_WRITE_GAS;
-const COPY_GAS: u64 = 3;
-const LOG_GAS: u64 = 375;
-const LOG_TOPIC_GAS: u64 = 375;
-const LOG_DATA_GAS: u64 = 8;
+const COPY_GAS: u64 = evm_gas::COPY_WORD_GAS.0;
+/// `params.LogGas`, equal to the per-topic charge.
+const LOG_GAS: u64 = evm_gas::LOG_TOPIC_GAS.0;
+const LOG_TOPIC_GAS: u64 = evm_gas::LOG_TOPIC_GAS.0;
+const LOG_DATA_GAS: u64 = evm_gas::LOG_DATA_GAS.0;
 
 pub fn create_arbdebug_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
     DynPrecompile::new_stateful(PrecompileId::custom("arbdebug"), move |input| {

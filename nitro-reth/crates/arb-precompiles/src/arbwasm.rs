@@ -1,5 +1,6 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+use nitro_arbutil::evm as evm_gas;
 use std::sync::Arc;
 
 use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
@@ -20,9 +21,9 @@ pub const ARBWASM_ADDRESS: Address = Address::new([
 
 const SLOAD_GAS: u64 = STORAGE_READ_GAS;
 const SSTORE_GAS: u64 = STORAGE_WRITE_GAS;
-const COPY_GAS: u64 = 3;
-const WARM_SLOAD_GAS: u64 = 100;
-const STORAGE_CODE_HASH_COST: u64 = 2_600;
+const COPY_GAS: u64 = evm_gas::COPY_WORD_GAS.0;
+const WARM_SLOAD_GAS: u64 = evm_gas::WARM_SLOAD_GAS.0;
+const STORAGE_CODE_HASH_COST: u64 = evm_gas::COLD_ACCOUNT_GAS.0;
 const FRAMEWORK_GAS_PROGRAM_ADDR: u64 = COPY_GAS + 800;
 const PROGRAM_LOOKUP_GAS: u64 =
     FRAMEWORK_GAS_PROGRAM_ADDR + WARM_SLOAD_GAS + STORAGE_CODE_HASH_COST + SLOAD_GAS;
@@ -799,7 +800,8 @@ fn handle_activate_program(
     let mut ver = [0u8; 32];
     ver[30..32].copy_from_slice(&params.version.to_be_bytes());
     event_data.extend_from_slice(&ver);
-    let event_gas = 375 + 2 * 375 + 8 * event_data.len() as u64;
+    let event_gas =
+        3 * evm_gas::LOG_TOPIC_GAS.0 + evm_gas::LOG_DATA_GAS.0 * event_data.len() as u64;
     crate::charge_history_growth(&mut gas_used, ctx, event_gas);
     input.internals_mut().log(Log::new_unchecked(
         ARBWASM_ADDRESS,
@@ -976,7 +978,8 @@ fn handle_codehash_keepalive(
     let event_topic = IArbWasm::ProgramLifetimeExtended::SIGNATURE_HASH;
     let mut event_data = Vec::with_capacity(32);
     event_data.extend_from_slice(&data_fee.to_be_bytes::<32>());
-    let event_gas = 375 + 2 * 375 + 8 * event_data.len() as u64;
+    let event_gas =
+        3 * evm_gas::LOG_TOPIC_GAS.0 + evm_gas::LOG_DATA_GAS.0 * event_data.len() as u64;
     crate::charge_history_growth(&mut gas_used, ctx, event_gas);
     input.internals_mut().log(Log::new_unchecked(
         ARBWASM_ADDRESS,

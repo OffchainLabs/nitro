@@ -1,5 +1,6 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+use nitro_arbutil::evm as evm_gas;
 use std::sync::Arc;
 
 use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
@@ -22,7 +23,7 @@ pub const ARBOWNERPUBLIC_ADDRESS: Address = Address::new([
 
 const SLOAD_GAS: u64 = STORAGE_READ_GAS;
 const SSTORE_GAS: u64 = STORAGE_WRITE_GAS;
-const COPY_GAS: u64 = 3;
+const COPY_GAS: u64 = evm_gas::COPY_WORD_GAS.0;
 
 pub fn create_arbownerpublic_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
     DynPrecompile::new_stateful(PrecompileId::custom("arbownerpublic"), move |input| {

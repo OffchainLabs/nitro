@@ -1,5 +1,6 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+use nitro_arbutil::evm as evm_gas;
 use std::sync::Arc;
 
 use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
@@ -24,15 +25,16 @@ pub const ARBWASMCACHE_ADDRESS: Address = Address::new([
 ]);
 
 const SLOAD_GAS: u64 = STORAGE_READ_GAS;
-const COPY_GAS: u64 = 3;
+const COPY_GAS: u64 = evm_gas::COPY_WORD_GAS.0;
 
-const COLD_ACCOUNT_ACCESS_GAS: u64 = 2600;
+const COLD_ACCOUNT_ACCESS_GAS: u64 = evm_gas::COLD_ACCOUNT_GAS.0;
 const SSTORE_SET_GAS: u64 = STORAGE_WRITE_GAS;
 const SSTORE_RESET_GAS: u64 = STORAGE_WRITE_ZERO_GAS;
 
 /// LOG3 for UpdateProgramCache(address,bytes32,bool):
-/// base 375 + 3 topics * 375 + 32 bytes data * 8.
-const EMIT_UPDATE_PROGRAM_CACHE_GAS: u64 = 375 + 3 * 375 + 32 * 8;
+/// base + 3 topics + 32 bytes of data.
+const EMIT_UPDATE_PROGRAM_CACHE_GAS: u64 =
+    4 * evm_gas::LOG_TOPIC_GAS.0 + 32 * evm_gas::LOG_DATA_GAS.0;
 
 pub fn create_arbwasmcache_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
     DynPrecompile::new_stateful(PrecompileId::custom("arbwasmcache"), move |input| {

@@ -1,5 +1,6 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+use nitro_arbutil::evm as evm_gas;
 use std::sync::Arc;
 
 use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
@@ -29,10 +30,11 @@ const L1_ALIAS_OFFSET: Address = Address::new([
 // MerkleAccumulator: size at offset 0, partials at offset (2 + level).
 
 // Gas costs from the precompile framework (params package).
-const COPY_GAS: u64 = 3; // per 32-byte word
-const LOG_GAS: u64 = 375;
-const LOG_TOPIC_GAS: u64 = 375;
-const LOG_DATA_GAS: u64 = 8; // per byte
+const COPY_GAS: u64 = evm_gas::COPY_WORD_GAS.0; // per 32-byte word
+/// `params.LogGas`, equal to the per-topic charge.
+const LOG_GAS: u64 = evm_gas::LOG_TOPIC_GAS.0;
+const LOG_TOPIC_GAS: u64 = evm_gas::LOG_TOPIC_GAS.0;
+const LOG_DATA_GAS: u64 = evm_gas::LOG_DATA_GAS.0; // per byte
 
 // Storage gas costs from ArbOS storage accounting.
 const STORAGE_READ_COST: u64 = STORAGE_READ_GAS;

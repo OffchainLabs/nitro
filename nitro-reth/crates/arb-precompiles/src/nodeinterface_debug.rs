@@ -1,5 +1,6 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+use nitro_arbutil::evm as evm_gas;
 use std::sync::Arc;
 
 use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
@@ -16,7 +17,7 @@ pub const NODE_INTERFACE_DEBUG_ADDRESS: Address = Address::new([
     0x00, 0x00, 0x00, 0xc9,
 ]);
 
-const COPY_GAS: u64 = 3;
+const COPY_GAS: u64 = evm_gas::COPY_WORD_GAS.0;
 
 pub fn create_nodeinterface_debug_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
     DynPrecompile::new_stateful(PrecompileId::custom("nodeinterfacedebug"), move |input| {

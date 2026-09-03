@@ -1,5 +1,6 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+use nitro_arbutil::evm as evm_gas;
 use std::sync::Arc;
 
 use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
@@ -16,7 +17,7 @@ pub const ARBFUNCTIONTABLE_ADDRESS: Address = Address::new([
     0x00, 0x00, 0x00, 0x68,
 ]);
 
-const COPY_GAS: u64 = 3;
+const COPY_GAS: u64 = evm_gas::COPY_WORD_GAS.0;
 
 pub fn create_arbfunctiontable_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
     DynPrecompile::new_stateful(PrecompileId::custom("arbfunctiontable"), move |input| {

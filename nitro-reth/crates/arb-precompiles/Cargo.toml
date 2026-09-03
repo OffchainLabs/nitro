@@ -23,6 +23,7 @@ arb-storage = { workspace = true }
 arb-storage-errors = { workspace = true }
 arb-stylus = { workspace = true }
 arbos = { workspace = true }
+nitro-arbutil = { workspace = true }
 revm = { workspace = true }
 thiserror = { workspace = true }
 

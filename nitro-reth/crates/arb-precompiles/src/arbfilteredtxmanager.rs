@@ -1,5 +1,6 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+use nitro_arbutil::evm as evm_gas;
 use std::sync::Arc;
 
 use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
@@ -23,8 +24,9 @@ pub const ARBFILTEREDTXMANAGER_ADDRESS: Address = Address::new([
 const SLOAD_GAS: u64 = STORAGE_READ_GAS;
 const SSTORE_GAS: u64 = STORAGE_WRITE_GAS;
 const SSTORE_CLEAR_GAS: u64 = STORAGE_WRITE_ZERO_GAS;
-const COPY_GAS: u64 = 3;
-const LOG_GAS: u64 = 375 + 2 * 375;
+const COPY_GAS: u64 = evm_gas::COPY_WORD_GAS.0;
+/// `params.LogGas` plus two topics.
+const LOG_GAS: u64 = 3 * evm_gas::LOG_TOPIC_GAS.0;
 
 pub fn create_arbfilteredtxmanager_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
     DynPrecompile::new_stateful(PrecompileId::custom("arbfilteredtxmanager"), move |input| {
