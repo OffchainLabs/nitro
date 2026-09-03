@@ -229,7 +229,7 @@ pub fn user_host_hostios(store: &mut StoreMut, env: &FunctionEnv<StylusHostEnv>)
     >,
                               id: u32|
      -> Result<u32, RuntimeError> {
-        crate::bridge::worker::park(&mut env, id).map_err(err)
+        super::StylusHostStore::park(&mut env, id).map_err(err)
     });
 
     // Explicit-index forms, used from the `programs__*` direction.

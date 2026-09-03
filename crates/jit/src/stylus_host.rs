@@ -39,7 +39,7 @@ use wasmer::{
 };
 
 use crate::{
-    bridge::WorkerChannel,
+    bridge::{Request, Response, StylusHostBridge, WorkerChannel},
     link::{CompiledLibraries, Linker},
 };
 
@@ -54,7 +54,7 @@ pub mod hostios;
 /// replay sees.
 ///
 /// The returned store is not yet on a cothread. Handing it over is
-/// [`crate::bridge::StylusHostBridge::spawn`]'s job.
+/// [`StylusHostStore::spawn`]'s job.
 pub fn build_store(
     libraries: &CompiledLibraries,
     stylus_engine: Engine,
@@ -144,22 +144,190 @@ pub fn build_store(
 /// `env` and `user_host` are `StoreHandle`s resolved against `store` — wasmer
 /// keeps a `FunctionEnv`'s data inside the store's object arena rather than in
 /// the handle, so pairing either with a *different* store is a runtime fault
-/// the type system would otherwise not catch. Keeping the three as one value
-/// from [`build_store`] to [`crate::bridge::StylusHostBridge::spawn`] is what
-/// makes that mispairing inexpressible.
+/// the type system would otherwise not catch. The fields are private and
+/// [`spawn`](Self::spawn) is the only way out, so that mispairing is
+/// inexpressible.
 ///
 /// This is also why the store cannot simply live in [`StylusHostEnv`]: the env
 /// is owned *by* the store, and reaching it already requires a store reference.
 pub struct StylusHostStore {
-    pub(crate) store: Store,
-    pub(crate) env: FunctionEnv<StylusHostEnv>,
+    store: Store,
+    env: FunctionEnv<StylusHostEnv>,
     /// The instantiated `user_host.wasm`.
     ///
     /// Nothing running reads this: `build_store` already cached the exports and
     /// memory the host path needs into `env`, so the instance itself is only
     /// kept alive by `store`. Tests use it to enumerate the real export set.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) user_host: Instance,
+    user_host: Instance,
+}
+
+impl StylusHostStore {
+    /// Moves this store onto a cothread and returns the main thread's handle
+    /// on it.
+    ///
+    /// Consuming `self` is the point: after this returns, the store exists only
+    /// on that thread, and the only way to reach it is through the returned
+    /// [`StylusHostBridge`].
+    pub fn spawn(mut self) -> Result<StylusHostBridge> {
+        let (bridge, channel) = StylusHostBridge::rendezvous();
+        self.env.as_mut(&mut self.store).set_channel(channel);
+
+        std::thread::Builder::new()
+            .name("jit-stylus-host".into())
+            // A parked program_request nests another dispatcher on this stack,
+            // and a Stylus program may recurse to its configured depth, so the
+            // default stack is not enough.
+            .stack_size(64 * 1024 * 1024)
+            .spawn(move || self.main_loop())?;
+
+        Ok(bridge)
+    }
+
+    /// The cothread's top-level loop, with nothing parked.
+    ///
+    /// Takes `self` by value because the cothread owns the store outright: when
+    /// this returns, the store drops *on this thread*. That is what lets
+    /// shutdown be a plain disconnect with no join — see [`StylusHostBridge`].
+    fn main_loop(mut self) {
+        // Set by `spawn` a moment ago, so this cannot fail. Returning drops the
+        // store, which disconnects the main thread rather than hanging it.
+        let Ok(channel) = self.env.as_ref(&self.store).channel() else {
+            eprintln!("JIT: the Stylus host cothread started with no channel");
+            return;
+        };
+
+        // Ends when the handle drops: it holds the only sender, so `recv`
+        // then fails.
+        while let Ok(request) = channel.recv_request() {
+            let response = match Self::dispatch(&mut self.store, &self.env, request) {
+                // Nothing is parked, so there is nothing to resume: the two
+                // sides disagree about the state of the machine.
+                Ok(Dispatched::Resume(_)) => {
+                    Response::Failed("resume with no program parked".into())
+                }
+                Ok(Dispatched::Respond(response)) => response,
+                Err(error) => Response::Failed(error.to_string()),
+            };
+            if channel.send_response(response).is_err() {
+                break; // the main thread is gone
+            }
+        }
+    }
+
+    /// The dispatcher a parked program runs, entered from `program_request`.
+    ///
+    /// Services calls from the main thread — `get_request`, `set_response` and
+    /// the rest — by re-entering this store, and returns when told to resume.
+    /// That re-entry is safe by construction: `user_host::send_request`
+    /// deliberately holds no Rust borrows across the boundary so that exactly
+    /// these callbacks can run
+    /// (`crates/wasm-libraries/user-host/src/program.rs`).
+    ///
+    /// Associated rather than a method, and that is forced: this runs inside
+    /// the `program_request` hostio, where wasmer supplies only a
+    /// `FunctionEnvMut` — no `StylusHostStore` value is reachable, because the
+    /// one that exists is in [`main_loop`](Self::main_loop)'s frame, mutably
+    /// borrowed by the call in progress.
+    pub(super) fn park(env: &mut FunctionEnvMut<StylusHostEnv>, id: u32) -> Result<u32> {
+        let channel = env.data().channel()?;
+        channel.send_response(Response::Parked(id))?;
+
+        let handle = env.as_ref();
+        loop {
+            let request = channel.recv_request()?;
+            match Self::dispatch(env, &handle, request) {
+                Ok(Dispatched::Resume(id)) => return Ok(id),
+                Ok(Dispatched::Respond(response)) => channel.send_response(response)?,
+                Err(error) => channel.send_response(Response::Failed(error.to_string()))?,
+            }
+        }
+    }
+
+    /// Handles one request.
+    ///
+    /// Both loops share this so that a nested program — a Stylus contract
+    /// calling another — is entered the same way whether or not something is
+    /// already parked. Generic over the store for the same reason
+    /// [`park`](Self::park) is associated: `main_loop` holds an owned
+    /// `&mut Store`, while `park` has only a borrowed `FunctionEnvMut`.
+    fn dispatch(
+        store: &mut impl AsStoreMut,
+        env: &FunctionEnv<StylusHostEnv>,
+        request: Request,
+    ) -> Result<Dispatched> {
+        match request {
+            Request::CallUserHost {
+                export,
+                args,
+                caller,
+            } => Ok(Dispatched::Respond(
+                match call_user_host(store, env, &export, &args, CallerModule::Parked(caller)) {
+                    Ok(values) => Response::Returned(values),
+                    Err(error) => Response::Failed(error.to_string()),
+                },
+            )),
+            // A program entered while another is parked nests on this stack,
+            // which is how the proof machine's FIFO cothreads behave: the inner
+            // program runs to its own park or completion before the outer one
+            // resumes.
+            Request::EnterProgram { module, args_len } => Ok(Dispatched::Respond(
+                Response::Finished(call_program(store, env, module, args_len)?),
+            )),
+            Request::Resume(id) => Ok(Dispatched::Resume(id)),
+        }
+    }
+}
+
+/// What handling one request produced.
+enum Dispatched {
+    /// Reply with this and keep serving.
+    Respond(Response),
+    /// Told to resume; only a parked dispatcher can act on this.
+    Resume(u32),
+}
+
+/// Reaching into the store without moving it to a cothread.
+///
+/// Test-only on purpose: [`StylusHostStore::spawn`] is the whole of the running
+/// system's interface to this type, and these would let production code pair
+/// the store with a foreign handle again. Tests need them to drive
+/// `user_host.wasm` in-process, which is what makes the loaded modules
+/// assertable without a live cothread.
+#[cfg(test)]
+impl StylusHostStore {
+    pub(crate) fn store(&self) -> &Store {
+        &self.store
+    }
+
+    pub(crate) fn store_mut(&mut self) -> &mut Store {
+        &mut self.store
+    }
+
+    pub(crate) fn env(&self) -> &FunctionEnv<StylusHostEnv> {
+        &self.env
+    }
+
+    pub(crate) fn user_host(&self) -> &Instance {
+        &self.user_host
+    }
+
+    /// Both halves at once, for the callers that build imports against this
+    /// store and so need to borrow the arena and the handle together.
+    pub(crate) fn parts(&mut self) -> (&mut Store, &FunctionEnv<StylusHostEnv>) {
+        (&mut self.store, &self.env)
+    }
+
+    /// Runs a `user_host` export against this store directly, standing in for
+    /// what [`StylusHostStore::dispatch`] does on the cothread.
+    pub(crate) fn call_user_host(
+        &mut self,
+        export: &str,
+        args: &[Value],
+        caller: CallerModule,
+    ) -> Result<Vec<Value>> {
+        call_user_host(&mut self.store, &self.env, export, args, caller)
+    }
 }
 
 /// A Stylus program linked into this store by `wavm_link_module`.

@@ -1,10 +1,17 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
-//! The boundary between the two stores, and the dispatcher that drives it.
+//! The wire between the two stores: the messages, and the main thread's end.
 //!
-//! Neither store owns this module: it is what lets the replay store, on the
-//! main thread, drive the Stylus host store, on a cothread.
+//! Neither store owns this module. It defines what the two threads say to each
+//! other ([`Request`], [`Response`]), both ends of the channel they say it over
+//! ([`StylusHostBridge`], [`WorkerChannel`]), and nothing else.
+//!
+//! The cothread's end of the *conversation* — the loop that receives a
+//! [`Request`], drives the store and replies — is
+//! `StylusHostStore::main_loop`, because it is that store
+//! it drives. Read the two together: `StylusHostBridge::exchange` sends and
+//! blocks, `main_loop` receives and answers.
 //!
 //! # Why there are two stores at all
 //!
@@ -27,10 +34,10 @@
 //! # Which thread am I on?
 //!
 //! The split is load-bearing and easy to blur, so it is a module boundary:
-//! [`StylusHostBridge`] and its methods are the **main thread's** handle on the
-//! Stylus host store and only ever send and receive, while everything in the
-//! `worker` module runs **on the cothread** and is the only code that touches
-//! that store.
+//! **everything in this file runs on the main thread** and only ever sends and
+//! receives — nothing here touches the Stylus host store. The code that does
+//! runs on the cothread and lives in [`crate::stylus_host`]. If something here
+//! ever reaches that store directly, the boundary has been broken.
 
 use std::sync::{
     Arc, Mutex,
@@ -40,7 +47,7 @@ use std::sync::{
 use eyre::{Result, bail};
 use wasmer::Value;
 
-use crate::stylus_host::{RawWindow, StylusHostStore};
+use crate::stylus_host::RawWindow;
 
 /// What the main thread asks the cothread to do.
 ///
@@ -96,7 +103,10 @@ pub struct WorkerChannel {
 }
 
 impl WorkerChannel {
-    fn recv_request(&self) -> Result<Request> {
+    // `pub(crate)` rather than private because the loop that drives this end
+    // lives in `stylus_host`, a sibling module, which gets no access to private
+    // items here. Nothing outside that loop should call either.
+    pub(crate) fn recv_request(&self) -> Result<Request> {
         let request_rx = self
             .request_rx
             .lock()
@@ -104,7 +114,7 @@ impl WorkerChannel {
         Ok(request_rx.recv()?)
     }
 
-    fn send_response(&self, response: Response) -> Result<()> {
+    pub(crate) fn send_response(&self, response: Response) -> Result<()> {
         // SendError carries the undelivered value, and Request holds a raw
         // pointer, so it is not Sync and cannot become an eyre::Report.
         self.response_tx
@@ -116,7 +126,8 @@ impl WorkerChannel {
 /// The main thread's handle on the cothread that runs the Stylus host.
 ///
 /// Every method here sends a [`Request`] and waits for a [`Response`]; none of
-/// them touch the cothread's store. The code that does is in `worker`.
+/// them touch the cothread's store. The code that does is
+/// `StylusHostStore::main_loop`.
 ///
 /// The response receiver sits behind a mutex so the handle is `Sync` and can
 /// live in a wasmer `FunctionEnv`, which is how `program_exec.wasm`'s imports
@@ -133,16 +144,16 @@ pub struct StylusHostBridge {
 }
 
 impl StylusHostBridge {
-    /// Moves the Stylus host store onto a new thread and starts its dispatcher.
+    /// Creates the rendezvous: this handle for the main thread, and the
+    /// cothread's end to be installed in the store that is about to be moved
+    /// over.
     ///
-    /// Takes the whole [`StylusHostStore`] rather than a store and an env: the
-    /// env is a handle resolved against that particular store, and taking them
-    /// as two arguments would let a caller pair mismatched halves.
-    ///
-    /// The store is built on the calling thread and handed over; `Store` is
-    /// `Send`.
-    pub fn spawn(host: StylusHostStore) -> Result<Self> {
-        let StylusHostStore { mut store, env, .. } = host;
+    /// Only [`crate::stylus_host::StylusHostStore::spawn`] should call this —
+    /// a `WorkerChannel` with no cothread behind it is a deadlock waiting to
+    /// happen. It lives here because both ends are defined here, and it exists
+    /// at all so `spawn` can build the pair without reaching into this type's
+    /// private fields.
+    pub(crate) fn rendezvous() -> (Self, Arc<WorkerChannel>) {
         // Rendezvous channels: the two threads strictly alternate, and a zero
         // capacity is what makes "the other side is parked" true by
         // construction rather than by convention.
@@ -153,20 +164,11 @@ impl StylusHostBridge {
             request_rx: Mutex::new(request_rx),
             response_tx,
         });
-        env.as_mut(&mut store).set_channel(channel.clone());
-
-        std::thread::Builder::new()
-            .name("jit-stylus-host".into())
-            // A parked program_request nests another dispatcher on this stack,
-            // and a Stylus program may recurse to its configured depth, so the
-            // default stack is not enough.
-            .stack_size(64 * 1024 * 1024)
-            .spawn(move || worker::main_loop(&mut store, &env, &channel))?;
-
-        Ok(Self {
+        let bridge = Self {
             request_tx,
             response_rx: Mutex::new(response_rx),
-        })
+        };
+        (bridge, channel)
     }
 
     /// Runs a `user_host` export on the cothread, letting it read and write
@@ -220,106 +222,6 @@ impl StylusHostBridge {
             Response::Finished(status) => Ok(Outcome::Finished(status)),
             Response::Failed(error) => bail!("cothread: {error}"),
             other => bail!("cothread: unexpected response {other:?}"),
-        }
-    }
-}
-
-/// Everything that runs **on** the cothread.
-///
-/// This module is the only code that touches the cothread's store. Its
-/// counterpart above only sends and receives, so if something here is ever
-/// reachable from the main thread, the boundary has been broken.
-pub(crate) mod worker {
-    use eyre::Result;
-    use wasmer::{AsStoreMut, FunctionEnv, Store};
-
-    use super::{Request, Response, WorkerChannel};
-    use crate::stylus_host::{CallerModule, StylusHostEnv, call_program, call_user_host};
-
-    /// The cothread's top-level loop, with nothing parked.
-    pub(super) fn main_loop(
-        store: &mut Store,
-        env: &FunctionEnv<StylusHostEnv>,
-        channel: &WorkerChannel,
-    ) {
-        // Ends when the handle drops: it holds the only sender, so `recv`
-        // then fails.
-        while let Ok(request) = channel.recv_request() {
-            let response = match dispatch(store, env, request) {
-                // Nothing is parked, so there is nothing to resume: the two
-                // sides disagree about the state of the machine.
-                Ok(Dispatched::Resume(_)) => {
-                    Response::Failed("resume with no program parked".into())
-                }
-                Ok(Dispatched::Respond(response)) => response,
-                Err(error) => Response::Failed(error.to_string()),
-            };
-            if channel.send_response(response).is_err() {
-                break; // the main thread is gone
-            }
-        }
-    }
-
-    /// The dispatcher a parked program runs, entered from `program_request`.
-    ///
-    /// Services calls from the main thread — `get_request`, `set_response` and
-    /// the rest — by re-entering this store, and returns when told to resume.
-    /// That re-entry is safe by construction: `user_host::send_request`
-    /// deliberately holds no Rust borrows across the boundary so that exactly
-    /// these callbacks can run
-    /// (`crates/wasm-libraries/user-host/src/program.rs`).
-    pub(crate) fn park(env: &mut wasmer::FunctionEnvMut<StylusHostEnv>, id: u32) -> Result<u32> {
-        let channel = env.data().channel()?;
-        channel.send_response(Response::Parked(id))?;
-
-        let handle = env.as_ref();
-        loop {
-            let request = channel.recv_request()?;
-            match dispatch(env, &handle, request) {
-                Ok(Dispatched::Resume(id)) => return Ok(id),
-                Ok(Dispatched::Respond(response)) => channel.send_response(response)?,
-                Err(error) => channel.send_response(Response::Failed(error.to_string()))?,
-            }
-        }
-    }
-
-    /// What handling one request produced.
-    enum Dispatched {
-        /// Reply with this and keep serving.
-        Respond(Response),
-        /// Told to resume; only a parked dispatcher can act on this.
-        Resume(u32),
-    }
-
-    /// Handles one request.
-    ///
-    /// Both loops share this so that a nested program — a Stylus contract
-    /// calling another — is entered the same way whether or not something is
-    /// already parked.
-    fn dispatch(
-        store: &mut impl AsStoreMut,
-        env: &FunctionEnv<StylusHostEnv>,
-        request: Request,
-    ) -> Result<Dispatched> {
-        match request {
-            Request::CallUserHost {
-                export,
-                args,
-                caller,
-            } => Ok(Dispatched::Respond(
-                match call_user_host(store, env, &export, &args, CallerModule::Parked(caller)) {
-                    Ok(values) => Response::Returned(values),
-                    Err(error) => Response::Failed(error.to_string()),
-                },
-            )),
-            // A program entered while another is parked nests on this stack,
-            // which is how the proof machine's FIFO cothreads behave: the inner
-            // program runs to its own park or completion before the outer one
-            // resumes.
-            Request::EnterProgram { module, args_len } => Ok(Dispatched::Respond(
-                Response::Finished(call_program(store, env, module, args_len)?),
-            )),
-            Request::Resume(id) => Ok(Dispatched::Resume(id)),
         }
     }
 }

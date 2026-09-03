@@ -714,9 +714,7 @@ fn link_user_host_and_forward() -> Result<()> {
 /// end needs `program_exec.wasm` on a second stack as well; that is
 /// [`CothreadHarness`].
 struct Loaded {
-    store: Store,
-    env: wasmer::FunctionEnv<crate::stylus_host::StylusHostEnv>,
-    user_host: Instance,
+    host: crate::stylus_host::StylusHostStore,
     /// Stands in for the caller `programs__*` entry points read from.
     caller: wasmer::Memory,
     /// Kept so a harness can instantiate `program_exec.wasm` from the same
@@ -729,10 +727,10 @@ impl Loaded {
     /// replay memory as the caller for the duration — the same scoping the
     /// worker gives a real call.
     fn user_host(&mut self, name: &str, args: &[Value]) -> Result<Vec<Value>> {
-        use crate::stylus_host::{CallerModule, call_user_host};
+        use crate::stylus_host::CallerModule;
 
         let caller = CallerModule::Host(self.caller.clone());
-        call_user_host(&mut self.store, &self.env, name, args, caller)
+        self.host.call_user_host(name, args, caller)
     }
 }
 
@@ -748,10 +746,7 @@ fn load_machine(
     use prover::programs::config::CompileConfig;
     use wasmer::{Memory, MemoryType, sys::Target};
 
-    use crate::{
-        link::CompiledLibraries,
-        stylus_host::{StylusHostStore, build_store},
-    };
+    use crate::{link::CompiledLibraries, stylus_host::build_store};
 
     let dir = std::path::Path::new("../../target/machines/latest");
     for name in ["user_host.wasm", "forward.wasm", "program_exec.wasm"] {
@@ -762,11 +757,7 @@ fn load_machine(
     }
 
     let libraries = CompiledLibraries::compile(dir, make_jit_store().engine().clone())?;
-    let StylusHostStore {
-        mut store,
-        env,
-        user_host,
-    } = build_store(
+    let mut host = build_store(
         &libraries,
         CompileConfig::version(stylus_version, false).engine(Target::default()),
         asms,
@@ -775,12 +766,10 @@ fn load_machine(
 
     // Stands in for replay.wasm's memory. Under a cothread it lives in the
     // other store and is reached through a RawWindow instead.
-    let caller = Memory::new(&mut store, MemoryType::new(64, None, false))?;
+    let caller = Memory::new(host.store_mut(), MemoryType::new(64, None, false))?;
 
     Ok(Some(Loaded {
-        store,
-        env,
-        user_host,
+        host,
         caller,
         libraries,
     }))
@@ -869,7 +858,7 @@ fn activate_through_loaded_user_host() -> Result<()> {
     const ERR_BUF_LEN: u32 = 1024;
     const WASM: u32 = 0x10000;
 
-    let view = m.caller.view(&m.store);
+    let view = m.caller.view(m.host.store());
     view.write(CODEHASH.into(), &codehash)?;
     view.write(GAS_PTR.into(), &GAS.to_le_bytes())?;
     view.write(PAGES.into(), &PAGE_LIMIT.to_le_bytes())?;
@@ -895,7 +884,7 @@ fn activate_through_loaded_user_host() -> Result<()> {
         ],
     )?;
 
-    let view = m.caller.view(&m.store);
+    let view = m.caller.view(m.host.store());
     let Value::I32(err_len) = result[0] else {
         bail!("expected i32 result")
     };
@@ -949,7 +938,7 @@ fn new_program(
     const HASH: u32 = 0x200;
     const CALLDATA: u32 = 0x300;
 
-    let view = m.caller.view(&m.store);
+    let view = m.caller.view(m.host.store());
     view.write(ZEROS.into(), &[0u8; 32])?;
     view.write(HASH.into(), module_hash.as_slice())?;
     view.write(CALLDATA.into(), calldata)?;
@@ -1052,11 +1041,16 @@ fn new_program_links_and_meters() -> Result<()> {
     let expected_ink = StylusConfig::new(STYLUS_VERSION, MAX_DEPTH, INK_PRICE)
         .pricing
         .gas_to_ink(Gas(GAS));
-    let instance = m.env.as_ref(&m.store).program_instance(1)?.clone();
+    let instance = m
+        .host
+        .env()
+        .as_ref(m.host.store())
+        .program_instance(1)?
+        .clone();
     let ink_left = instance
         .exports
         .get_global(STYLUS_INK_LEFT)?
-        .get(&mut m.store);
+        .get(m.host.store_mut());
     assert_eq!(
         ink_left,
         Value::I64(expected_ink.0 as i64),
@@ -1098,19 +1092,13 @@ impl CothreadHarness {
 
         use wasmer::{FunctionEnv, Memory, MemoryType};
 
-        use crate::{bridge::StylusHostBridge, machine::WasmEnv, stylus_host::StylusHostStore};
+        use crate::machine::WasmEnv;
 
         let Some(loaded) = load_machine(asms, stylus_version)? else {
             return Ok(None);
         };
         let libraries = loaded.libraries;
-        // Sound to reassemble: `Loaded` only ever splits one `build_store`
-        // result, so these three are handles into the same store.
-        let bridge = Arc::new(StylusHostBridge::spawn(StylusHostStore {
-            store: loaded.store,
-            env: loaded.env,
-            user_host: loaded.user_host,
-        })?);
+        let bridge = Arc::new(loaded.host.spawn()?);
 
         // The replay store holds the same `WasmEnv` the binary uses, with the two fields
         // `programs` reads pre-set: the memory to lend the cothread, and the
@@ -1422,19 +1410,22 @@ fn program_exec_does_not_link_against_the_stylus_host_store() -> Result<()> {
         return Ok(());
     };
 
-    let mut host = Imports::new();
-    host.register_namespace(
-        "hostio",
-        crate::stylus_host::hostios::user_host_hostios(&mut m.store.as_store_mut(), &m.env),
-    );
-    for (name, external) in m.user_host.exports.iter() {
+    let mut imports = Imports::new();
+    {
+        let (store, env) = m.host.parts();
+        imports.register_namespace(
+            "hostio",
+            crate::stylus_host::hostios::user_host_hostios(&mut store.as_store_mut(), env),
+        );
+    }
+    for (name, external) in m.host.user_host().exports.iter() {
         if let Some(short) = name.strip_prefix("program_internal__") {
-            host.define("program_internal", short, external.clone());
+            imports.define("program_internal", short, external.clone());
         }
     }
 
     let error = Linker::new()
-        .instantiate(&mut m.store, m.libraries.program_exec(), &host)
+        .instantiate(m.host.store_mut(), m.libraries.program_exec(), &imports)
         .expect_err("the Stylus host store should not be able to satisfy program_exec");
     let error = error.to_string();
     assert!(
