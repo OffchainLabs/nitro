@@ -189,7 +189,7 @@ func init() {
 		enableCollectTips(env)
 		sequencer := env.L2.ExecNode.Sequencer
 
-		bids := []*pgaBid{newExactSizePGABid(env, "Exact", 1000, 0, smallBlockDataBudget)}
+		bids := []*pgaBid{newExactSizePGABid(env, 0)}
 		for i := 1; i < 10; i++ {
 			sender := fmt.Sprintf("Bidder%d", i)
 			tip := uint64(1000 - 100*i) // #nosec G115 -- i < 10 keeps the tip positive

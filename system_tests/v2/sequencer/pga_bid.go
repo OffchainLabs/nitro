@@ -136,21 +136,23 @@ func signBidTx(env *systest.Env, sender string, tip uint64, options pgaBidOption
 	return tx
 }
 
-// newExactSizePGABid pads the bid's calldata until the signed tx's marshalled size is exactly
-// targetSize, re-signing with a pinned nonce since the size shifts with the signature encoding.
-func newExactSizePGABid(env *systest.Env, sender string, tip uint64, wantPos int, targetSize int) *pgaBid {
-	bid := newPGABid(env, sender, tip, wantPos, withDataLen(targetSize/2))
-	options := pgaBidOptions{
-		label:    bid.label,
-		nonce:    containers.Some(bid.tx.Nonce()),
-		checkTip: true,
-		dataLen:  targetSize / 2,
-	}
-	for attempts := 0; txSize(bid.tx) != targetSize && attempts < 20; attempts++ {
-		options.dataLen += targetSize - txSize(bid.tx)
-		bid.tx = signBidTx(env, sender, tip, options)
-	}
-	env.Equal(targetSize, txSize(bid.tx), "no calldata length yields an exact-size tx for %s", bid.label)
+// The exact-size bid is a snapshot.
+const (
+	exactSizeTip     = 1000
+	exactSizeDataLen = 1885
+)
+
+var exactSizeFeeCap = big.NewInt(10 * params.GWei)
+
+// newExactSizePGABid builds a bid whose signed tx size is exactly smallBlockDataBudget,
+// pinning the strict > in the sequencer's size checks.
+func newExactSizePGABid(env *systest.Env, wantPos int) *pgaBid {
+	bid := newPGABid(env, "Exact", exactSizeTip, wantPos,
+		withTipCap(big.NewInt(exactSizeTip)),
+		withFeeCap(exactSizeFeeCap),
+		withDataLen(exactSizeDataLen))
+	env.Equal(smallBlockDataBudget, txSize(bid.tx),
+		"the exact-size tx bytes changed; adjust exactSizeDataLen by the difference")
 	return bid
 }
 
