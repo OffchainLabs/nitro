@@ -1309,6 +1309,17 @@ impl Drop for StylusFrameGuard<'_> {
     }
 }
 
+/// Everything the target-agnostic tail of [`execute_stylus_program`] needs
+/// from a completed program run.
+struct StylusRunOutput {
+    outcome: arbos::programs::types::UserOutcome,
+    output: Bytes,
+    gas_left: u64,
+    sstore_refund: i64,
+    multi_gas: arb_primitives::multigas::MultiGas,
+    sub_call_gas: u64,
+}
+
 /// Execute a Stylus WASM program by creating a NativeInstance and running it.
 ///
 /// Validates the program, computes upfront gas costs (memory pages + init/cached
@@ -1600,49 +1611,53 @@ where
         arb_stylus::MachineMeter::Ready(ink_val) => ink_val,
         arb_stylus::MachineMeter::Exhausted => arb_stylus::Ink(0),
     };
-    let gas_left = stylus_config.pricing.ink_to_gas(ink_left).0;
+    let run = StylusRunOutput {
+        outcome,
+        output: instance.env().outs.clone().into(),
+        gas_left: stylus_config.pricing.ink_to_gas(ink_left).0,
+        sstore_refund: instance.env().evm_api.sstore_refund(),
+        multi_gas: instance.env().evm_api.multi_gas(),
+        sub_call_gas: instance.env().evm_api.sub_call_gas(),
+    };
 
-    let output: Bytes = instance.env().outs.clone().into();
-    let gas_left = if !output.is_empty()
+    let gas_left = if !run.output.is_empty()
         && arbos_version >= arb_chainspec::arbos_version::ARBOS_VERSION_STYLUS_FIXES
     {
-        let evm_cost = arbos::programs::types::evm_memory_cost(output.len() as u64);
+        let evm_cost = arbos::programs::types::evm_memory_cost(run.output.len() as u64);
         if total_gas < evm_cost {
             0
         } else {
-            gas_left.min(total_gas - evm_cost)
+            run.gas_left.min(total_gas - evm_cost)
         }
     } else {
-        gas_left
+        run.gas_left
     };
 
     let mut gas_result = EvmGas::new(gas_left);
-    let sstore_refund = instance.env().evm_api.sstore_refund();
-    if sstore_refund != 0 {
-        gas_result.record_refund(sstore_refund);
+    if run.sstore_refund != 0 {
+        gas_result.record_refund(run.sstore_refund);
     }
 
-    let consumed_gas_left = match outcome {
+    let consumed_gas_left = match run.outcome {
         UserOutcome::OutOfInk | UserOutcome::OutOfStack => 0,
         _ => gas_left,
     };
     // Gas forwarded to sub-calls is attributed by the callee frame, so exclude
     // it from this frame's WasmComputation residual.
-    let sub_call_gas = instance.env().evm_api.sub_call_gas();
-    let mut program_multi_gas = instance.env().evm_api.multi_gas();
+    let mut program_multi_gas = run.multi_gas;
     arbos::programs::attribute_wasm_computation(
         &mut program_multi_gas,
-        total_gas.saturating_sub(sub_call_gas),
+        total_gas.saturating_sub(run.sub_call_gas),
         consumed_gas_left,
     );
     ctx.add_stylus_multi_gas(program_multi_gas);
 
-    match outcome {
+    match run.outcome {
         UserOutcome::Success => {
-            InterpreterResult::new(InstructionResult::Return, output, gas_result)
+            InterpreterResult::new(InstructionResult::Return, run.output, gas_result)
         }
         UserOutcome::Revert => {
-            InterpreterResult::new(InstructionResult::Revert, output, gas_result)
+            InterpreterResult::new(InstructionResult::Revert, run.output, gas_result)
         }
         UserOutcome::OutOfInk => {
             InterpreterResult::new(InstructionResult::OutOfGas, Bytes::new(), zero_gas())
