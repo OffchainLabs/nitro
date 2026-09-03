@@ -58,8 +58,6 @@ jobs:
           load: true
           context: .
           tags: nitro-node-dev:latest
-          cache-from: type=gha
-          cache-to: type=gha,mode=max,ignore-error=true
           secrets: |
             gh_token=${{ steps.submods.outputs.token }}
 
