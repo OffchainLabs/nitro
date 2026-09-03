@@ -6,7 +6,9 @@ use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
 use alloy_primitives::{Address, B256, Log, U256, keccak256};
 use alloy_sol_types::{SolError, SolEvent, SolInterface};
 use arb_context::ArbPrecompileCtx;
-use arb_storage::ARBOS_STATE_ADDRESS;
+use arb_storage::{
+    ARBOS_STATE_ADDRESS, STORAGE_READ_GAS, STORAGE_WRITE_GAS, STORAGE_WRITE_ZERO_GAS,
+};
 use arbos::merkle_accumulator::calc_num_partials;
 use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
 
@@ -33,9 +35,9 @@ const LOG_TOPIC_GAS: u64 = 375;
 const LOG_DATA_GAS: u64 = 8; // per byte
 
 // Storage gas costs from ArbOS storage accounting.
-const STORAGE_READ_COST: u64 = 800; // params.SloadGasEIP2200
-const STORAGE_WRITE_COST: u64 = 20_000; // params.SstoreSetGasEIP2200
-const STORAGE_WRITE_ZERO_COST: u64 = 5_000; // params.SstoreResetGasEIP2200
+const STORAGE_READ_COST: u64 = STORAGE_READ_GAS;
+const STORAGE_WRITE_COST: u64 = STORAGE_WRITE_GAS;
+const STORAGE_WRITE_ZERO_COST: u64 = STORAGE_WRITE_ZERO_GAS;
 
 fn words_for_bytes(n: u64) -> u64 {
     n.div_ceil(32)

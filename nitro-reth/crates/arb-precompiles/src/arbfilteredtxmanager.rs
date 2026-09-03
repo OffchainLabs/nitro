@@ -6,7 +6,10 @@ use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
 use alloy_primitives::{Address, B256, Log, U256};
 use alloy_sol_types::{SolEvent, SolInterface};
 use arb_context::ArbPrecompileCtx;
-use arb_storage::{ARBOS_STATE_ADDRESS, FILTERED_TX_STATE_ADDRESS};
+use arb_storage::{
+    ARBOS_STATE_ADDRESS, FILTERED_TX_STATE_ADDRESS, STORAGE_READ_GAS, STORAGE_WRITE_GAS,
+    STORAGE_WRITE_ZERO_GAS,
+};
 use revm::precompile::{PrecompileError, PrecompileId, PrecompileOutput, PrecompileResult};
 
 use crate::{ArbPrecompileError, interfaces::IArbFilteredTxManager};
@@ -17,9 +20,9 @@ pub const ARBFILTEREDTXMANAGER_ADDRESS: Address = Address::new([
     0x00, 0x00, 0x00, 0x74,
 ]);
 
-const SLOAD_GAS: u64 = 800;
-const SSTORE_GAS: u64 = 20_000;
-const SSTORE_CLEAR_GAS: u64 = 5_000;
+const SLOAD_GAS: u64 = STORAGE_READ_GAS;
+const SSTORE_GAS: u64 = STORAGE_WRITE_GAS;
+const SSTORE_CLEAR_GAS: u64 = STORAGE_WRITE_ZERO_GAS;
 const COPY_GAS: u64 = 3;
 const LOG_GAS: u64 = 375 + 2 * 375;
 

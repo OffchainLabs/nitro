@@ -6,7 +6,9 @@ use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
 use alloy_primitives::{Address, U256};
 use alloy_sol_types::SolInterface;
 use arb_context::ArbPrecompileCtx;
-use arb_storage::ARBOS_STATE_ADDRESS;
+use arb_storage::{
+    ARBOS_STATE_ADDRESS, STORAGE_READ_GAS, STORAGE_WRITE_GAS, STORAGE_WRITE_ZERO_GAS,
+};
 use arbos::address_set::AddressSetError;
 use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
 
@@ -18,8 +20,8 @@ pub const ARBOWNERPUBLIC_ADDRESS: Address = Address::new([
     0x00, 0x00, 0x00, 0x6b,
 ]);
 
-const SLOAD_GAS: u64 = 800;
-const SSTORE_GAS: u64 = 20_000;
+const SLOAD_GAS: u64 = STORAGE_READ_GAS;
+const SSTORE_GAS: u64 = STORAGE_WRITE_GAS;
 const COPY_GAS: u64 = 3;
 
 pub fn create_arbownerpublic_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
@@ -647,7 +649,7 @@ fn handle_rectify_chain_owner(
             addr_hash.0.to_vec().into(),
         ));
 
-    const SSTORE_ZERO_GAS: u64 = 5_000;
+    const SSTORE_ZERO_GAS: u64 = STORAGE_WRITE_ZERO_GAS;
     const RECTIFY_EVENT_GAS: u64 = 1_006;
     crate::charge_storage_read(gas_used, ctx, 7 * SLOAD_GAS);
     crate::charge_storage_write(gas_used, ctx, SSTORE_ZERO_GAS + 3 * SSTORE_GAS);

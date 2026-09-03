@@ -6,7 +6,7 @@ use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
 use alloy_primitives::{Address, B256, Log, U256};
 use alloy_sol_types::{SolEvent, SolInterface};
 use arb_context::ArbPrecompileCtx;
-use arb_storage::ARBOS_STATE_ADDRESS;
+use arb_storage::{ARBOS_STATE_ADDRESS, STORAGE_READ_GAS};
 use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
 
 use crate::{ArbPrecompileError, interfaces::IArbNativeTokenManager};
@@ -17,7 +17,7 @@ pub const ARBNATIVETOKENMANAGER_ADDRESS: Address = Address::new([
     0x00, 0x00, 0x00, 0x73,
 ]);
 
-const SLOAD_GAS: u64 = 800;
+const SLOAD_GAS: u64 = STORAGE_READ_GAS;
 
 /// Gas cost for mint/burn: WarmStorageReadCost + CallValueTransferGas.
 const MINT_BURN_GAS: u64 = 100 + 9000;

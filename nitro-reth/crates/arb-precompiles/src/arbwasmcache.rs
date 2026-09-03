@@ -6,7 +6,9 @@ use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
 use alloy_primitives::{Address, B256, Log, U256};
 use alloy_sol_types::{SolError, SolEvent, SolInterface};
 use arb_context::ArbPrecompileCtx;
-use arb_storage::ARBOS_STATE_ADDRESS;
+use arb_storage::{
+    ARBOS_STATE_ADDRESS, STORAGE_READ_GAS, STORAGE_WRITE_GAS, STORAGE_WRITE_ZERO_GAS,
+};
 use arbos::programs::{Program, params::StylusParams};
 use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
 
@@ -21,12 +23,12 @@ pub const ARBWASMCACHE_ADDRESS: Address = Address::new([
     0x00, 0x00, 0x00, 0x72,
 ]);
 
-const SLOAD_GAS: u64 = 800;
+const SLOAD_GAS: u64 = STORAGE_READ_GAS;
 const COPY_GAS: u64 = 3;
 
 const COLD_ACCOUNT_ACCESS_GAS: u64 = 2600;
-const SSTORE_SET_GAS: u64 = 20_000;
-const SSTORE_RESET_GAS: u64 = 5_000;
+const SSTORE_SET_GAS: u64 = STORAGE_WRITE_GAS;
+const SSTORE_RESET_GAS: u64 = STORAGE_WRITE_ZERO_GAS;
 
 /// LOG3 for UpdateProgramCache(address,bytes32,bool):
 /// base 375 + 3 topics * 375 + 32 bytes data * 8.

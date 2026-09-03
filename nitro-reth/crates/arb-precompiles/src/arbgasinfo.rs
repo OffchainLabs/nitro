@@ -6,7 +6,7 @@ use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
 use alloy_primitives::{Address, U256};
 use alloy_sol_types::SolInterface;
 use arb_context::ArbPrecompileCtx;
-use arb_storage::ARBOS_STATE_ADDRESS;
+use arb_storage::{ARBOS_STATE_ADDRESS, STORAGE_READ_GAS, STORAGE_WRITE_GAS};
 use revm::{
     context_interface::block::Block,
     precompile::{PrecompileId, PrecompileOutput, PrecompileResult},
@@ -20,12 +20,12 @@ pub const ARBGASINFO_ADDRESS: Address = Address::new([
     0x00, 0x00, 0x00, 0x6c,
 ]);
 
-const SLOAD_GAS: u64 = 800;
+const SLOAD_GAS: u64 = STORAGE_READ_GAS;
 const COPY_GAS: u64 = 3;
 
 const TX_DATA_NON_ZERO_GAS: u64 = 16;
 const ASSUMED_SIMPLE_TX_SIZE: u64 = 140;
-const STORAGE_WRITE_COST: u64 = 20_000;
+const STORAGE_WRITE_COST: u64 = STORAGE_WRITE_GAS;
 
 use arbos::l1_pricing::L1_PRICER_FUNDS_POOL_ADDRESS;
 
