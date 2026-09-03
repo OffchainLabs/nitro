@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"log"
 	"math/big"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -108,6 +107,10 @@ func (p *followerExecPool) acquire(t *testing.T, ctx context.Context, binPath st
 		p.proc = proc
 	}
 	if err := p.proc.reset(ctx, initMsg); err != nil {
+		// Retire the instance: a reset that failed leaves it in an unknown state,
+		// and every later test would fail the same way on the same process.
+		p.proc.stop()
+		p.proc = nil
 		release()
 		t.Fatalf("systest: reset external exec client: %v", err)
 	}
@@ -115,7 +118,12 @@ func (p *followerExecPool) acquire(t *testing.T, ctx context.Context, binPath st
 }
 
 func (p *followerExecPool) shutdown() {
-	p.mu.Lock()
+	// Runs after m.Run, when no test should still hold the pool; a leaked lock
+	// must leave a stray process behind rather than hang the worker binary.
+	if !p.mu.TryLock() {
+		log.Print("systest: external exec client still held at shutdown; leaving it running")
+		return
+	}
 	defer p.mu.Unlock()
 	if p.proc == nil {
 		return
@@ -144,14 +152,20 @@ func spawnFollowerExec(t *testing.T, ctx context.Context, binPath string, initMs
 	if err := os.WriteFile(chainPath, chainSpec, 0600); err != nil {
 		return nil, fmt.Errorf("write chain spec: %w", err)
 	}
-	httpPort, err := freeTCPPort()
+	// Hold both listeners until every port is picked, so the two don't collide.
+	httpListener, err := testhelpers.FreeTCPPortListener()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("http port: %w", err)
 	}
-	authPort, err := freeTCPPort()
+	authListener, err := testhelpers.FreeTCPPortListener()
 	if err != nil {
-		return nil, err
+		httpListener.Close()
+		return nil, fmt.Errorf("authrpc port: %w", err)
 	}
+	httpPort := testhelpers.AddrTCPPort(httpListener.Addr(), t)
+	authPort := testhelpers.AddrTCPPort(authListener.Addr(), t)
+	httpListener.Close()
+	authListener.Close()
 
 	// #nosec G204 -- binPath comes from the operator's -systest.follower-exec flag.
 	cmd := exec.Command(binPath, "node",
@@ -387,18 +401,6 @@ func (p *followerExecProc) stop() {
 	}
 	p.log.Close()
 	_ = os.RemoveAll(p.workdir)
-}
-
-func freeTCPPort() (int, error) {
-	l, err := testhelpers.FreeTCPPortListener()
-	if err != nil {
-		return 0, err
-	}
-	addr, ok := l.Addr().(*net.TCPAddr)
-	if !ok {
-		return 0, fmt.Errorf("unexpected listener address type %T", l.Addr())
-	}
-	return addr.Port, l.Close()
 }
 
 // followerExecEligible reports whether params may attach an external exec
