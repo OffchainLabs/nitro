@@ -1425,6 +1425,9 @@ where
     let start_open = parent_open.saturating_add(program.footprint);
     let start_ever = parent_ever.max(start_open);
 
+    let calldata_owned: Bytes = inputs.input.bytes(context);
+    let calldata: &[u8] = &calldata_owned;
+
     let journal_ptr = &mut context.journaled_state as *mut revm::Journal<DB>;
     let is_static = inputs.is_static || matches!(inputs.scheme, CallScheme::StaticCall);
     let ctx_ptr = context as *mut _ as *mut ();
@@ -1577,8 +1580,6 @@ where
 
     let ink = stylus_config.pricing.gas_to_ink(StylusGas(gas_for_wasm));
 
-    let calldata_owned: Bytes = inputs.input.bytes(context);
-    let calldata: &[u8] = &calldata_owned;
     let outcome = match instance.run_main(calldata, stylus_config, ink) {
         Ok(outcome) => outcome,
         Err(e) => {
