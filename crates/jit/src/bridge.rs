@@ -4,11 +4,16 @@
 //! The wire between the two stores: the messages, and the main thread's end.
 //!
 //! Neither store owns this module. It defines what the two threads say to each
-//! other ([`Request`], [`Response`]), both ends of the channel they say it over
-//! ([`StylusHostBridge`], [`WorkerChannel`]), and nothing else.
+//! other ([`ToCothread`], [`FromCothread`]), both ends of the channel they say
+//! it over ([`StylusHostBridge`], [`WorkerChannel`]), and nothing else.
+//!
+//! The message types are named for the direction they travel, not as a
+//! request/response pair: the loaded modules run a request protocol of their
+//! own through this same path — `program_request`, `programs__get_request`,
+//! `programs__set_response` — and the two have nothing to do with each other.
 //!
 //! The cothread's end of the *conversation* — the loop that receives a
-//! [`Request`], drives the store and replies — is
+//! [`ToCothread`], drives the store and replies — is
 //! `StylusHostStore::main_loop`, because it is that store
 //! it drives. Read the two together: `StylusHostBridge::exchange` sends and
 //! blocks, `main_loop` receives and answers.
@@ -157,10 +162,13 @@ impl RawCallerMemory {
 
 /// What the main thread asks the cothread to do.
 ///
-/// Not to be confused with a *program's* request: [`Response::Parked`] carries
-/// the id of one of those, which `programs__get_request` reads. These four are
-/// jit's own thread-to-thread messages and mean nothing to the loaded modules.
-pub(crate) enum Request {
+/// Named for the direction it travels rather than for being a "request",
+/// because the loaded modules have a request protocol of their own —
+/// `program_request`, `programs__get_request`, `programs__set_response` — that
+/// runs through this very call path and means something else entirely. These
+/// three are jit's own thread-to-thread messages and mean nothing to those
+/// modules.
+pub(crate) enum ToCothread {
     /// Run an export of `user_host.wasm` on behalf of the parked caller.
     CallUserHost {
         export: String,
@@ -173,9 +181,9 @@ pub(crate) enum Request {
     Resume(u32),
 }
 
-/// What the cothread reports back.
+/// What the cothread reports back. The other direction of [`ToCothread`].
 #[derive(Debug)]
-pub(crate) enum Response {
+pub(crate) enum FromCothread {
     /// A `CallUserHost` finished with these results.
     Returned(Vec<Value>),
     /// The program stopped inside `program_request` and wants the host to
@@ -188,54 +196,52 @@ pub(crate) enum Response {
 
 /// How entering or resuming a program ended.
 ///
-/// The caller-facing half of [`Response`], with failures already turned into
-/// `Err` and `Returned` — which cannot arise here — ruled out.
+/// The caller-facing half of [`FromCothread`], with failures already turned
+/// into `Err` and `Returned` — which cannot arise here — ruled out.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
     Parked(u32),
     Finished(u32),
 }
 
-/// The cothread's end of the rendezvous: it receives requests and sends
-/// responses.
+/// The cothread's end of the rendezvous.
 ///
-/// The receiver sits behind a mutex only so it can be reached through the
-/// shared environment; there is no contention, since only the cothread ever
-/// receives. The lock is released before dispatching, so the nested dispatch a
-/// parked `program_request` runs can take it again.
+/// Its inbox carries [`ToCothread`] and its outbox [`FromCothread`]; the
+/// [`StylusHostBridge`] holds the mirror image. The receiver sits behind a
+/// mutex only so it can be reached through the shared environment; there is no
+/// contention, since only the cothread ever receives. The lock is released
+/// before dispatching, so the nested dispatch a parked `program_request` runs
+/// can take it again.
 pub(crate) struct WorkerChannel {
-    request_rx: Mutex<Receiver<Request>>,
-    response_tx: SyncSender<Response>,
+    inbox: Mutex<Receiver<ToCothread>>,
+    outbox: SyncSender<FromCothread>,
 }
 
 impl WorkerChannel {
     // `pub(crate)` rather than private because the loop that drives this end
     // lives in `stylus_host`, a sibling module, which gets no access to private
     // items here. Nothing outside that loop should call either.
-    pub(crate) fn recv_request(&self) -> Result<Request> {
-        let request_rx = self
-            .request_rx
-            .lock()
-            .map_err(|_| eyre::eyre!("poisoned"))?;
-        Ok(request_rx.recv()?)
+    pub(crate) fn recv(&self) -> Result<ToCothread> {
+        let inbox = self.inbox.lock().map_err(|_| eyre::eyre!("poisoned"))?;
+        Ok(inbox.recv()?)
     }
 
-    pub(crate) fn send_response(&self, response: Response) -> Result<()> {
-        // SendError carries the undelivered value, and Request holds a raw
-        // pointer, so it is not Sync and cannot become an eyre::Report.
-        self.response_tx
-            .send(response)
+    pub(crate) fn send(&self, message: FromCothread) -> Result<()> {
+        // SendError carries the undelivered value, and FromCothread holds
+        // wasmer Values, so it is not Sync and cannot become an eyre::Report.
+        self.outbox
+            .send(message)
             .map_err(|_| eyre::eyre!("main thread is gone"))
     }
 }
 
 /// The main thread's handle on the cothread that runs the Stylus host.
 ///
-/// Every method here sends a [`Request`] and waits for a [`Response`]; none of
-/// them touch the cothread's store. The code that does is
+/// Every method here sends a [`ToCothread`] and waits for a [`FromCothread`];
+/// none of them touch the cothread's store. The code that does is
 /// `StylusHostStore::main_loop`.
 ///
-/// The response receiver sits behind a mutex so the handle is `Sync` and can
+/// The inbox sits behind a mutex so the handle is `Sync` and can
 /// live in a wasmer `FunctionEnv`, which is how `program_exec.wasm`'s imports
 /// reach it. Only one thread ever receives, so the lock is never contended.
 ///
@@ -245,8 +251,8 @@ impl WorkerChannel {
 /// message and no join: the thread cannot outlive its own store, and nothing
 /// here waits on it.
 pub struct StylusHostBridge {
-    request_tx: SyncSender<Request>,
-    response_rx: Mutex<Receiver<Response>>,
+    outbox: SyncSender<ToCothread>,
+    inbox: Mutex<Receiver<FromCothread>>,
 }
 
 impl StylusHostBridge {
@@ -263,16 +269,16 @@ impl StylusHostBridge {
         // Rendezvous channels: the two threads strictly alternate, and a zero
         // capacity is what makes "the other side is parked" true by
         // construction rather than by convention.
-        let (request_tx, request_rx) = sync_channel::<Request>(0);
-        let (response_tx, response_rx) = sync_channel::<Response>(0);
+        let (to_tx, to_rx) = sync_channel::<ToCothread>(0);
+        let (from_tx, from_rx) = sync_channel::<FromCothread>(0);
 
         let channel = Arc::new(WorkerChannel {
-            request_rx: Mutex::new(request_rx),
-            response_tx,
+            inbox: Mutex::new(to_rx),
+            outbox: from_tx,
         });
         let bridge = Self {
-            request_tx,
-            response_rx: Mutex::new(response_rx),
+            outbox: to_tx,
+            inbox: Mutex::new(from_rx),
         };
         (bridge, channel)
     }
@@ -290,44 +296,41 @@ impl StylusHostBridge {
         args: Vec<Value>,
         caller: RawCallerMemory,
     ) -> Result<Vec<Value>> {
-        match self.exchange(Request::CallUserHost {
+        match self.exchange(ToCothread::CallUserHost {
             export: export.to_owned(),
             args,
             caller,
         })? {
-            Response::Returned(values) => Ok(values),
-            Response::Failed(error) => bail!("{export}: {error}"),
-            other => bail!("{export}: unexpected response {other:?}"),
+            FromCothread::Returned(values) => Ok(values),
+            FromCothread::Failed(error) => bail!("{export}: {error}"),
+            other => bail!("{export}: unexpected reply {other:?}"),
         }
     }
 
     /// Enters a program, returning once it parks or finishes.
     pub fn enter_program(&self, module: u32, args_len: u32) -> Result<Outcome> {
-        self.expect_outcome(Request::EnterProgram { module, args_len })
+        self.expect_outcome(ToCothread::EnterProgram { module, args_len })
     }
 
     /// Resumes a parked program, returning once it parks again or finishes.
     pub fn resume(&self, id: u32) -> Result<Outcome> {
-        self.expect_outcome(Request::Resume(id))
+        self.expect_outcome(ToCothread::Resume(id))
     }
 
-    fn exchange(&self, request: Request) -> Result<Response> {
-        self.request_tx
-            .send(request)
+    fn exchange(&self, message: ToCothread) -> Result<FromCothread> {
+        self.outbox
+            .send(message)
             .map_err(|_| eyre::eyre!("cothread is gone"))?;
-        let response_rx = self
-            .response_rx
-            .lock()
-            .map_err(|_| eyre::eyre!("poisoned"))?;
-        Ok(response_rx.recv()?)
+        let inbox = self.inbox.lock().map_err(|_| eyre::eyre!("poisoned"))?;
+        Ok(inbox.recv()?)
     }
 
-    fn expect_outcome(&self, request: Request) -> Result<Outcome> {
-        match self.exchange(request)? {
-            Response::Parked(id) => Ok(Outcome::Parked(id)),
-            Response::Finished(status) => Ok(Outcome::Finished(status)),
-            Response::Failed(error) => bail!("cothread: {error}"),
-            other => bail!("cothread: unexpected response {other:?}"),
+    fn expect_outcome(&self, message: ToCothread) -> Result<Outcome> {
+        match self.exchange(message)? {
+            FromCothread::Parked(id) => Ok(Outcome::Parked(id)),
+            FromCothread::Finished(status) => Ok(Outcome::Finished(status)),
+            FromCothread::Failed(error) => bail!("cothread: {error}"),
+            other => bail!("cothread: unexpected reply {other:?}"),
         }
     }
 }

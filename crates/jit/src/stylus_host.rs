@@ -39,7 +39,7 @@ use wasmer::{
 };
 
 use crate::{
-    bridge::{RawCallerMemory, Request, Response, StylusHostBridge, WorkerChannel},
+    bridge::{FromCothread, RawCallerMemory, StylusHostBridge, ToCothread, WorkerChannel},
     link::{CompiledLibraries, Linker},
 };
 
@@ -211,17 +211,17 @@ impl StylusHostStore {
 
         // Ends when the handle drops: it holds the only sender, so `recv`
         // then fails.
-        while let Ok(request) = channel.recv_request() {
-            let response = match Self::dispatch(&mut self.store, &self.env, request) {
+        while let Ok(message) = channel.recv() {
+            let reply = match Self::dispatch(&mut self.store, &self.env, message) {
                 // Nothing is parked, so there is nothing to resume: the two
                 // sides disagree about the state of the machine.
                 Ok(Dispatched::Resume(_)) => {
-                    Response::Failed("resume with no program parked".into())
+                    FromCothread::Failed("resume with no program parked".into())
                 }
                 Ok(Dispatched::Respond(response)) => response,
-                Err(error) => Response::Failed(error.to_string()),
+                Err(error) => FromCothread::Failed(error.to_string()),
             };
-            if channel.send_response(response).is_err() {
+            if channel.send(reply).is_err() {
                 break; // the main thread is gone
             }
         }
@@ -243,15 +243,15 @@ impl StylusHostStore {
     /// borrowed by the call in progress.
     pub(super) fn park(env: &mut FunctionEnvMut<StylusHostEnv>, id: u32) -> Result<u32> {
         let channel = env.data().channel()?;
-        channel.send_response(Response::Parked(id))?;
+        channel.send(FromCothread::Parked(id))?;
 
         let handle = env.as_ref();
         loop {
-            let request = channel.recv_request()?;
-            match Self::dispatch(env, &handle, request) {
+            let message = channel.recv()?;
+            match Self::dispatch(env, &handle, message) {
                 Ok(Dispatched::Resume(id)) => return Ok(id),
-                Ok(Dispatched::Respond(response)) => channel.send_response(response)?,
-                Err(error) => channel.send_response(Response::Failed(error.to_string()))?,
+                Ok(Dispatched::Respond(response)) => channel.send(response)?,
+                Err(error) => channel.send(FromCothread::Failed(error.to_string()))?,
             }
         }
     }
@@ -266,27 +266,27 @@ impl StylusHostStore {
     fn dispatch(
         store: &mut impl AsStoreMut,
         env: &FunctionEnv<StylusHostEnv>,
-        request: Request,
+        message: ToCothread,
     ) -> Result<Dispatched> {
-        match request {
-            Request::CallUserHost {
+        match message {
+            ToCothread::CallUserHost {
                 export,
                 args,
                 caller,
             } => Ok(Dispatched::Respond(
                 match call_user_host(store, env, &export, &args, CallerModule::Parked(caller)) {
-                    Ok(values) => Response::Returned(values),
-                    Err(error) => Response::Failed(error.to_string()),
+                    Ok(values) => FromCothread::Returned(values),
+                    Err(error) => FromCothread::Failed(error.to_string()),
                 },
             )),
             // A program entered while another is parked nests on this stack,
             // which is how the proof machine's FIFO cothreads behave: the inner
             // program runs to its own park or completion before the outer one
             // resumes.
-            Request::EnterProgram { module, args_len } => Ok(Dispatched::Respond(
-                Response::Finished(call_program(store, env, module, args_len)?),
+            ToCothread::EnterProgram { module, args_len } => Ok(Dispatched::Respond(
+                FromCothread::Finished(call_program(store, env, module, args_len)?),
             )),
-            Request::Resume(id) => Ok(Dispatched::Resume(id)),
+            ToCothread::Resume(id) => Ok(Dispatched::Resume(id)),
         }
     }
 }
@@ -294,7 +294,7 @@ impl StylusHostStore {
 /// What handling one request produced.
 enum Dispatched {
     /// Reply with this and keep serving.
-    Respond(Response),
+    Respond(FromCothread),
     /// Told to resume; only a parked dispatcher can act on this.
     Resume(u32),
 }
