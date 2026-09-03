@@ -49,6 +49,7 @@ pub use arbgasinfo::{ARBGASINFO_ADDRESS, create_arbgasinfo_precompile};
 pub use arbinfo::{ARBINFO_ADDRESS, create_arbinfo_precompile};
 pub use arbnativetokenmanager::{
     ARBNATIVETOKENMANAGER_ADDRESS, create_arbnativetokenmanager_precompile,
+    native_token_burned_topic, native_token_minted_topic,
 };
 pub use arbosacts::{ARBOSACTS_ADDRESS, create_arbosacts_precompile};
 pub use arbostest::{ARBOSTEST_ADDRESS, create_arbostest_precompile};
