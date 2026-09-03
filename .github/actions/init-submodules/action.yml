@@ -81,4 +81,6 @@ runs:
     - name: Initialize submodules (public)
       if: "!endsWith(github.repository, '-private')"
       shell: bash
-      run: git submodule update --init --recursive
+      # Blobless partial clone (--filter=blob:none) fetches the history graph but
+      # lazy-fetches only checked-out blobs, cutting submodule fetch egress (SREP-3585).
+      run: git submodule update --init --recursive --filter=blob:none
