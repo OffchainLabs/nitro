@@ -1320,6 +1320,12 @@ struct StylusRunOutput {
     sub_call_gas: u64,
 }
 
+/// How a program run aborted before producing an outcome.
+enum StylusRunAbort {
+    Revert,
+    Fatal,
+}
+
 /// Execute a Stylus WASM program by creating a NativeInstance and running it.
 ///
 /// Validates the program, computes upfront gas costs (memory pages + init/cached
