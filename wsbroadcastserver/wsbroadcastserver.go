@@ -78,6 +78,12 @@ func (bc *BroadcasterConfig) Validate() error {
 	if !bc.EnableCompression && bc.RequireCompression {
 		return errors.New("require-compression cannot be true while enable-compression is false")
 	}
+	if bc.ClientIPFromSocket && bc.ClientIPHeader != "" {
+		return errors.New("client-ip-from-socket and client-ip-header are mutually exclusive")
+	}
+	if bc.ClientIPHeader != "" && !httpguts.ValidHeaderFieldName(bc.ClientIPHeader) {
+		return fmt.Errorf("client-ip-header %q is not a valid HTTP header name", bc.ClientIPHeader)
+	}
 	return nil
 }
 
@@ -87,7 +93,15 @@ func (bc *BroadcasterConfig) Validate() error {
 // than falling back.
 func parseClientIPHeader(value string) (net.IP, error) {
 	values := strings.Split(value, ",")
-	ip := net.ParseIP(strings.TrimSpace(values[len(values)-1]))
+	entry := strings.TrimSpace(values[len(values)-1])
+	ip := net.ParseIP(entry)
+	if ip == nil {
+		// Some load balancers (e.g. Azure Application Gateway) write
+		// "ip:port" entries.
+		if host, _, err := net.SplitHostPort(entry); err == nil {
+			ip = net.ParseIP(host)
+		}
+	}
 	if ip == nil || !ip.IsGlobalUnicast() || ip.IsPrivate() {
 		return nil, fmt.Errorf("invalid client IP header value: %q", value)
 	}
@@ -243,18 +257,19 @@ func (s *WSBroadcastServer) StartWithHeader(ctx context.Context, header ws.Hands
 		return errors.New("broadcast server already started")
 	}
 
+	// Validate explicitly: the relay wires this config in directly without
+	// going through the node's config Validate chain.
 	startConfig := s.config()
+	if err := startConfig.Validate(); err != nil {
+		return err
+	}
 	switch {
-	case startConfig.ClientIPFromSocket && startConfig.ClientIPHeader != "":
-		return errors.New("client-ip-from-socket and client-ip-header are mutually exclusive")
 	case startConfig.ClientIPFromSocket:
 		log.Info("feed client IP detection using TCP socket address")
 	case startConfig.ClientIPHeader == "":
-		log.Info("feed client IP detection using trusted header", "header", "CF-Connecting-IP")
-	case httpguts.ValidHeaderFieldName(startConfig.ClientIPHeader):
-		log.Info("feed client IP detection using trusted header", "header", startConfig.ClientIPHeader)
+		log.Info("feed client IP detection using trusted header", "header", HTTPHeaderCloudflareConnectingIP)
 	default:
-		return fmt.Errorf("client-ip-header %q is not a valid HTTP header name", startConfig.ClientIPHeader)
+		log.Info("feed client IP detection using trusted header", "header", startConfig.ClientIPHeader)
 	}
 
 	s.clientManager.Start(ctx)
