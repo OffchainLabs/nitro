@@ -50,7 +50,7 @@ use std::sync::{
 };
 
 use eyre::{Result, bail};
-use wasmer::{Memory, Value};
+use wasmer::{AsStoreRef, Memory, Value};
 
 /// The replay memory a parked thread lends the cothread, as base and length.
 ///
@@ -315,6 +315,33 @@ impl StylusHostBridge {
     /// Resumes a parked program, returning once it parks again or finishes.
     pub fn resume(&self, id: u32) -> Result<Outcome> {
         self.expect_outcome(ToCothread::Resume(id))
+    }
+
+    /// Runs a `user_host` export on the cothread, lending it a window onto
+    /// `memory` for the duration.
+    ///
+    /// The window is captured here rather than by the caller so that the one
+    /// place it is taken is the one place it is used, and so that every
+    /// crossing gets a fresh capture — a memory that grew since the last one
+    /// is picked up.
+    ///
+    /// # Safety
+    ///
+    /// `memory` must belong to `store`, and both to the calling thread. That
+    /// thread blocks for the whole crossing, which is what makes the window
+    /// sound.
+    pub(crate) unsafe fn call_lending_memory(
+        &self,
+        memory: &Memory,
+        store: &impl AsStoreRef,
+        export: &str,
+        args: Vec<Value>,
+    ) -> Result<Vec<Value>> {
+        // SAFETY: the caller's obligation, discharged by the block below.
+        let window = unsafe { RawCallerMemory::capture(memory, store) };
+        // SAFETY: this thread blocks inside the call for the whole crossing,
+        // so the window cannot be invalidated while the cothread holds it.
+        unsafe { self.call_user_host(export, args, window) }
     }
 
     fn exchange(&self, message: ToCothread) -> Result<FromCothread> {

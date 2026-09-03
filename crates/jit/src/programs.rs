@@ -24,11 +24,12 @@ use std::{collections::HashMap, sync::Arc};
 
 use eyre::{Result, bail};
 use wasmer::{
-    Exports, Function, FunctionEnv, FunctionEnvMut, Imports, Module, RuntimeError, Store, Value,
+    AsStoreRef, Exports, Function, FunctionEnv, FunctionEnvMut, Imports, Module, RuntimeError,
+    Store, Value,
 };
 
 use crate::{
-    bridge::{Outcome, RawCallerMemory, StylusHostBridge},
+    bridge::{Outcome, StylusHostBridge},
     link::{CompiledLibraries, Linker},
     machine::WasmEnv,
     stylus_host::build_store,
@@ -163,20 +164,15 @@ fn rpc(
     args: Vec<Value>,
 ) -> Result<Vec<Value>, RuntimeError> {
     let bridge = bridge(env).map_err(runtime_error)?;
-
-    let window = {
-        let (data, store) = env.data_and_store_mut();
-        let Some(memory) = data.memory.clone() else {
-            return Err(RuntimeError::new("replay's memory is not registered yet"));
-        };
-        // SAFETY: this thread blocks inside `call` below for the whole
-        // crossing, so the window cannot be invalidated while in use.
-        unsafe { RawCallerMemory::capture(&memory, &store) }
+    let Some(memory) = env.data().memory.clone() else {
+        return Err(RuntimeError::new("replay's memory is not registered yet"));
     };
 
-    // SAFETY: as above. The borrows are released before the call so nothing
-    // aliases the memory the cothread is about to touch.
-    unsafe { bridge.call_user_host(export, args, window) }.map_err(runtime_error)
+    // SAFETY: the memory is this thread's, and this thread blocks for the
+    // whole crossing. Only an immutable borrow of the store is held across it,
+    // so nothing aliases the memory the cothread is about to touch.
+    unsafe { bridge.call_lending_memory(&memory, &env.as_store_ref(), export, args) }
+        .map_err(runtime_error)
 }
 
 /// The bridge to the Stylus host store, started on first use.

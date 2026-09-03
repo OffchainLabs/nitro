@@ -569,147 +569,55 @@ fn cross_engine_instantiation() -> Result<()> {
     Ok(())
 }
 
-/// Phase-1 proof: the real `user_host.wasm` and `forward.wasm` link against
-/// each other under the prover's mangled-symbol rule, in a single store.
+// ---------------------------------------------------------------------------
+// The loaded machine: user_host.wasm and forward.wasm
+// ---------------------------------------------------------------------------
+
+const STYLUS_VERSION: u16 = 2;
+const ARBOS_VERSION: u64 = 31;
+const PAGE_LIMIT: u16 = 128;
+const MAX_DEPTH: u32 = 1_000_000;
+const INK_PRICE: u32 = 10_000;
+
+// A fixed layout in whichever memory stands in for replay's, shared by every
+// test and by the helpers below.
+const ZEROS: u32 = 0x100;
+const HASH: u32 = 0x200;
+const CALLDATA: u32 = 0x300;
+const LEN_PTR: u32 = 0x400;
+const DATA_PTR: u32 = 0x500;
+const VALUE_PTR: u32 = 0x600;
+
+/// The two ways a test reaches the loaded `user_host.wasm`: in-process against
+/// a stand-in memory ([`Loaded`]), or across the cothread
+/// ([`CothreadHarness`]).
 ///
-/// This is the load-bearing check for replacing jit's native `programs`
-/// implementation with the library modules the prover actually runs. It also
-/// pins down the module cycle: `user_host` imports `forward.set_trap` while
-/// `forward` imports 42 `user_host.arbitrator_forward__*` symbols, so neither
-/// can be instantiated strictly before the other.
-#[test]
-fn link_user_host_and_forward() -> Result<()> {
-    use std::sync::{Arc, OnceLock};
+/// Everything above that crossing — setting a program up, reading back the
+/// request it parked on — is the same either way, so it is written once
+/// against this trait rather than twice against the two harnesses.
+trait DriveUserHost {
+    /// Calls an export of the loaded `user_host.wasm`, naming this harness's
+    /// memory as the caller for the duration.
+    fn user_host(&mut self, name: &str, args: Vec<Value>) -> Result<Vec<Value>>;
 
-    use jit_link::Linker;
-    use wasmer::{AsStoreMut, Function, FunctionEnv, FunctionEnvMut, Imports};
+    /// Writes into the memory `user_host` will see as its caller's.
+    fn write(&mut self, ptr: u32, bytes: &[u8]) -> Result<()>;
 
-    use crate::link as jit_link;
+    /// Reads it back.
+    fn read(&mut self, ptr: u32, len: usize) -> Result<Vec<u8>>;
 
-    let dir = std::path::Path::new("../../target/machines/latest");
-    if !dir.join("user_host.wasm").exists() {
-        // Requires `make build-replay-env`.
-        eprintln!("skipping: {} not built", dir.display());
-        return Ok(());
+    fn read_u32(&mut self, ptr: u32) -> Result<u32> {
+        Ok(u32::from_le_bytes(self.read(ptr, 4)?.try_into().unwrap()))
     }
-
-    let mut store = make_jit_store();
-
-    // `forward.set_trap` cannot exist yet — forward is instantiated second,
-    // because late-binding one symbol beats late-binding forward's 42. The
-    // placeholder forwards to the real export once it does.
-    #[derive(Clone)]
-    struct SetTrap(Arc<OnceLock<Function>>);
-    let set_trap = SetTrap(Arc::new(OnceLock::new()));
-    let env = FunctionEnv::new(&mut store, set_trap.clone());
-    let trap_stub = Function::new_typed_with_env(
-        &mut store,
-        &env,
-        |mut env: FunctionEnvMut<SetTrap>| -> std::result::Result<(), wasmer::RuntimeError> {
-            let target = env.data().0.get().cloned();
-            let Some(target) = target else {
-                return Err(wasmer::RuntimeError::new("set_trap called before linking"));
-            };
-            target.call(&mut env.as_store_mut(), &[])?;
-            Ok(())
-        },
-    );
-
-    // Stubs stand in for the host namespaces jit still has to implement.
-    // Their bodies are irrelevant here; only that every import resolves is.
-    let mut host = Imports::new();
-    host.define("forward", "set_trap", trap_stub);
-    macro_rules! stub {
-        ($ns:expr, $name:expr, $f:expr) => {
-            host.define($ns, $name, Function::new_typed(&mut store, $f));
-        };
-    }
-    stub!("env", "wavm_caller_load8", |_: u32| -> u32 { 0 });
-    stub!("env", "wavm_caller_load32", |_: u32| -> u32 { 0 });
-    stub!("env", "wavm_caller_store8", |_: u32, _: u32| {});
-    stub!("env", "wavm_caller_store32", |_: u32, _: u32| {});
-    stub!("hostio", "wavm_link_module", |_: u32| -> u32 { 0 });
-    stub!("hostio", "wavm_unlink_module", || {});
-    stub!("hostio", "program_set_ink", |_: u32, _: u64| {});
-    stub!("hostio", "program_set_stack", |_: u32, _: u32| {});
-    stub!("hostio", "program_ink_left", |_: u32| -> u64 { 0 });
-    stub!("hostio", "program_ink_status", |_: u32| -> u32 { 0 });
-    stub!("hostio", "program_stack_left", |_: u32| -> u32 { 0 });
-    stub!("hostio", "program_memory_size", |_: u32| -> u32 { 0 });
-    stub!("hostio", "program_request", |x: u32| -> u32 { x });
-    stub!("hostio", "user_ink_left", || -> u64 { 0 });
-    stub!("hostio", "user_ink_status", || -> u32 { 0 });
-    stub!("hostio", "user_set_ink", |_: u64, _: u32| {});
-    for name in ["environ_get", "environ_sizes_get", "random_get"] {
-        stub!("wasi_snapshot_preview1", name, |_: u32, _: u32| -> u32 {
-            0
-        });
-    }
-    stub!("wasi_snapshot_preview1", "sched_yield", || -> u32 { 0 });
-    stub!("wasi_snapshot_preview1", "fd_write", |_: u32,
-                                                 _: u32,
-                                                 _: u32,
-                                                 _: u32|
-     -> u32 { 0 });
-    stub!("wasi_snapshot_preview1", "clock_time_get", |_: u32,
-                                                       _: u64,
-                                                       _: u32|
-     -> u32 {
-        0
-    });
-    stub!("wasi_snapshot_preview1", "proc_exit", |_: u32| {});
-
-    let mut linker = Linker::new();
-
-    let user_host = Module::new(&store, std::fs::read(dir.join("user_host.wasm"))?)?;
-    linker.instantiate(&mut store, &user_host, &host)?;
-
-    // Every one of forward's 42 imports must resolve against user_host purely
-    // through the mangling rule, with no host fallback involved.
-    let forward = Module::new(&store, std::fs::read(dir.join("forward.wasm"))?)?;
-    let forward_instance = linker.instantiate(&mut store, &forward, &Imports::new())?;
-
-    // Close the cycle.
-    set_trap
-        .0
-        .set(
-            forward_instance
-                .exports
-                .get_function("forward__set_trap")?
-                .clone(),
-        )
-        .map_err(|_| eyre::eyre!("set_trap bound twice"))?;
-
-    // forward re-exports the user-facing hostio surface; the Stylus user
-    // program imports these as `vm_hooks`.
-    assert!(
-        forward_instance
-            .exports
-            .get_function("vm_hooks__read_args")
-            .is_ok()
-    );
-    assert!(
-        forward_instance
-            .exports
-            .get_function("vm_hooks__storage_load_bytes32")
-            .is_ok()
-    );
-    Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// The loaded machine: user_host.wasm + forward.wasm + program_exec.wasm
-// ---------------------------------------------------------------------------
-
-/// Everything needed to drive the loaded library modules, laid out the way jit
-/// will lay them out: one store holding `user_host.wasm`, `forward.wasm` and
-/// `program_exec.wasm`, plus a memory standing in for `replay.wasm`'s.
 /// The Stylus host store — `user_host.wasm` and `forward.wasm` — reachable
-/// in-process.
+/// in-process, with a memory of its own standing in for `replay.wasm`'s.
 ///
-/// Enough for the tests that poke user_host directly. Running a program end to
-/// end needs `program_exec.wasm` on a second stack as well; that is
-/// [`CothreadHarness`].
+/// Enough for the tests that poke user_host directly, and the only way to
+/// reach *into* the store: `program_exec.wasm` is deliberately absent, since
+/// it belongs to the replay store. Running a program end to end needs it on a
+/// second stack; that is [`CothreadHarness`].
 struct Loaded {
     host: crate::stylus_host::StylusHostStore,
     /// Stands in for the caller `programs__*` entry points read from.
@@ -719,16 +627,42 @@ struct Loaded {
     libraries: crate::link::CompiledLibraries,
 }
 
-impl Loaded {
-    /// Calls an export of the loaded `user_host.wasm`, with the stand-in
-    /// replay memory as the caller for the duration — the same scoping the
-    /// worker gives a real call.
-    fn user_host(&mut self, name: &str, args: &[Value]) -> Result<Vec<Value>> {
+impl DriveUserHost for Loaded {
+    fn user_host(&mut self, name: &str, args: Vec<Value>) -> Result<Vec<Value>> {
         use crate::stylus_host::CallerModule;
 
+        // The stand-in replay memory is the caller for the duration — the same
+        // scoping the worker gives a real call.
         let caller = CallerModule::Host(self.caller.clone());
-        self.host.call_user_host(name, args, caller)
+        self.host.call_user_host(name, &args, caller)
     }
+
+    fn write(&mut self, ptr: u32, bytes: &[u8]) -> Result<()> {
+        Ok(self.caller.view(self.host.store()).write(ptr.into(), bytes)?)
+    }
+
+    fn read(&mut self, ptr: u32, len: usize) -> Result<Vec<u8>> {
+        let mut buf = vec![0u8; len];
+        self.caller
+            .view(self.host.store())
+            .read(ptr.into(), &mut buf)?;
+        Ok(buf)
+    }
+}
+
+/// Reports a build artifact that is not there.
+///
+/// Locally this is a skip, so `cargo test` stays useful without a full build.
+/// In CI it is a failure: `wasm-ci-build` and `build-replay-env` always
+/// produce these, so a missing one means a path went stale and every test
+/// below would otherwise pass without testing anything. The soft-float tests
+/// above avoid the same trap by propagating with `?`.
+fn missing(what: &str, build_with: &str) -> Result<()> {
+    if std::env::var_os("CI").is_some() {
+        bail!("{what} is missing, but CI runs `{build_with}` and should have built it");
+    }
+    eprintln!("skipping: {what} not built — run `{build_with}`");
+    Ok(())
 }
 
 /// Builds the Stylus host store, or `None` when the artifacts have not been
@@ -746,7 +680,7 @@ fn load_machine(
     let dir = std::path::Path::new("../../target/machines/latest");
     for name in ["user_host.wasm", "forward.wasm", "program_exec.wasm"] {
         if !dir.join(name).exists() {
-            eprintln!("skipping: {name} not built — run `make build-replay-env`");
+            missing(name, "make build-replay-env")?;
             return Ok(None);
         }
     }
@@ -765,19 +699,23 @@ fn load_machine(
     }))
 }
 
-/// Activates `wasm` with the prover and compiles it the way the Go side would,
-/// returning the module hash and the artifact a validation input would carry.
+/// Activates `wasm` and compiles it the way the Go side would, returning the
+/// module hash and the artifact a validation input would carry.
+///
+/// Both halves go through the `stylus` crate rather than straight to
+/// `prover::machine::Module`, because those are the entry points arbos calls
+/// over cgo — so this stays an oracle for what the chain does, not for what
+/// one layer underneath it does.
 fn activate_and_compile(wasm: &[u8], stylus_version: u16) -> Result<(arbutil::Bytes32, Vec<u8>)> {
-    use prover::machine::Module as ProverModule;
     use wasmer::sys::Target;
 
     let mut gas = u64::MAX;
-    let (module, _) = ProverModule::activate(
+    let (module, _) = stylus::native::activate(
         wasm,
         &[0x11u8; 32].into(),
         stylus_version,
-        31,
-        128,
+        ARBOS_VERSION,
+        PAGE_LIMIT,
         false,
         &mut gas,
         0,
@@ -786,18 +724,96 @@ fn activate_and_compile(wasm: &[u8], stylus_version: u16) -> Result<(arbutil::By
     Ok(((*module.hash()).into(), asm))
 }
 
-const STYLUS_VERSION: u16 = 2;
-const MAX_DEPTH: u32 = 1_000_000;
-const INK_PRICE: u32 = 10_000;
-
 fn stylus_test_program(name: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(format!(
         "../../crates/stylus/tests/target/wasm32-unknown-unknown/release/{name}.wasm"
     ))
 }
 
+/// Sets a program up through `programs__new_program` and returns its module
+/// index, having written the calldata into the caller's memory. Mirrors what
+/// `CallProgramLoop` does before `start_program`.
+fn new_program(
+    m: &mut impl DriveUserHost,
+    module_hash: arbutil::Bytes32,
+    calldata: &[u8],
+    gas: u64,
+) -> Result<u32> {
+    m.write(ZEROS, &[0u8; 32])?;
+    m.write(HASH, module_hash.as_slice())?;
+    m.write(CALLDATA, calldata)?;
+
+    let config = m.user_host(
+        "programs__create_stylus_config",
+        vec![
+            Value::I32(STYLUS_VERSION as i32),
+            Value::I32(MAX_DEPTH as i32),
+            Value::I32(INK_PRICE as i32),
+            Value::I32(0),
+        ],
+    )?;
+
+    // Every evm-data field points at the same zeroed region; none of them
+    // matter to what these tests check.
+    let ptr = Value::I32(ZEROS as i32);
+    let evm_data = m.user_host(
+        "programs__create_evm_data_v3",
+        vec![
+            Value::I64(ARBOS_VERSION as i64),
+            ptr.clone(), // block_basefee
+            Value::I64(412),
+            ptr.clone(), // block_coinbase
+            Value::I64(1_000_000),
+            Value::I64(1),
+            Value::I64(0),
+            ptr.clone(), // contract_address
+            ptr.clone(), // module_hash
+            ptr.clone(), // msg_sender
+            ptr.clone(), // msg_value
+            ptr.clone(), // tx_gas_price
+            ptr.clone(), // tx_origin
+            Value::I32(0),
+            Value::I32(0),
+            Value::I32(0),
+        ],
+    )?;
+
+    let module = m.user_host(
+        "programs__new_program",
+        vec![
+            Value::I32(HASH as i32),
+            Value::I32(CALLDATA as i32),
+            Value::I32(calldata.len() as i32),
+            config[0].clone(),
+            evm_data[0].clone(),
+            Value::I64(gas as i64),
+        ],
+    )?;
+    match module[0] {
+        Value::I32(module) => Ok(module as u32),
+        _ => bail!("new_program did not return a module index"),
+    }
+}
+
+/// Reads the request a parked or finished program produced.
+fn request(m: &mut impl DriveUserHost, id: i32) -> Result<(i32, Vec<u8>)> {
+    let req_type = m.user_host(
+        "programs__get_request",
+        vec![Value::I32(id), Value::I32(LEN_PTR as i32)],
+    )?;
+    let Value::I32(req_type) = req_type[0] else {
+        bail!("get_request returned the wrong type")
+    };
+    let len = m.read_u32(LEN_PTR)? as usize;
+    m.user_host(
+        "programs__get_request_data",
+        vec![Value::I32(id), Value::I32(DATA_PTR as i32)],
+    )?;
+    Ok((req_type, m.read(DATA_PTR, len)?))
+}
+
 /// Runs `programs__activate_v2` inside the loaded `user_host.wasm` and checks
-/// it against `Module::activate` called directly.
+/// it against `stylus::native::activate` called directly.
 ///
 /// Activation is the one consensus-critical `programs` entry point that needs
 /// no cothread, which makes it the first place the loaded module can be proven
@@ -807,11 +823,9 @@ fn stylus_test_program(name: &str) -> std::path::PathBuf {
 /// word at a time and writes every result back the same way.
 #[test]
 fn activate_through_loaded_user_host() -> Result<()> {
-    use prover::machine::Module as ProverModule;
-
     let program = stylus_test_program("keccak");
     if !program.exists() {
-        eprintln!("skipping: run `make test-go-deps` first");
+        missing(&program.display().to_string(), "make test-go-deps")?;
         return Ok(());
     }
     let wasm = std::fs::read(&program)?;
@@ -819,14 +833,12 @@ fn activate_through_loaded_user_host() -> Result<()> {
         return Ok(());
     };
 
-    const ARBOS_VERSION: u64 = 31;
-    const PAGE_LIMIT: u16 = 128;
     const GAS: u64 = 1_000_000_000;
     let codehash = [0x11u8; 32];
 
-    // The expected answer, straight from the prover crate jit links today.
+    // The expected answer, from the entry point arbos calls over cgo.
     let mut native_gas = GAS;
-    let (native_module, native_data) = ProverModule::activate(
+    let (native_module, native_data) = stylus::native::activate(
         &wasm,
         &codehash.into(),
         STYLUS_VERSION,
@@ -848,15 +860,14 @@ fn activate_through_loaded_user_host() -> Result<()> {
     const ERR_BUF_LEN: u32 = 1024;
     const WASM: u32 = 0x10000;
 
-    let view = m.caller.view(m.host.store());
-    view.write(CODEHASH.into(), &codehash)?;
-    view.write(GAS_PTR.into(), &GAS.to_le_bytes())?;
-    view.write(PAGES.into(), &PAGE_LIMIT.to_le_bytes())?;
-    view.write(WASM.into(), &wasm)?;
+    m.write(CODEHASH, &codehash)?;
+    m.write(GAS_PTR, &GAS.to_le_bytes())?;
+    m.write(PAGES, &PAGE_LIMIT.to_le_bytes())?;
+    m.write(WASM, &wasm)?;
 
     let result = m.user_host(
         "programs__activate_v2",
-        &[
+        vec![
             Value::I32(WASM as i32),
             Value::I32(wasm.len() as i32),
             Value::I32(PAGES as i32),
@@ -874,27 +885,20 @@ fn activate_through_loaded_user_host() -> Result<()> {
         ],
     )?;
 
-    let view = m.caller.view(m.host.store());
     let Value::I32(err_len) = result[0] else {
         bail!("expected i32 result")
     };
     if err_len != 0 {
-        let mut message = vec![0u8; err_len as usize];
-        view.read(ERR_BUF.into(), &mut message)?;
+        let message = m.read(ERR_BUF, err_len as usize)?;
         bail!(
             "activation failed inside user_host: {}",
             String::from_utf8_lossy(&message)
         );
     }
 
-    let mut module_hash = [0u8; 32];
-    view.read(MODULE_HASH.into(), &mut module_hash)?;
-    let mut gas_left = [0u8; 8];
-    view.read(GAS_PTR.into(), &mut gas_left)?;
-    let gas_left = u64::from_le_bytes(gas_left);
-    let mut footprint = [0u8; 2];
-    view.read(PAGES.into(), &mut footprint)?;
-    let footprint = u16::from_le_bytes(footprint);
+    let module_hash: [u8; 32] = m.read(MODULE_HASH, 32)?.try_into().unwrap();
+    let gas_left = u64::from_le_bytes(m.read(GAS_PTR, 8)?.try_into().unwrap());
+    let footprint = u16::from_le_bytes(m.read(PAGES, 2)?.try_into().unwrap());
 
     // Guard against agreeing vacuously: activation must actually have charged
     // for the work, and produced a non-zero hash.
@@ -916,81 +920,6 @@ fn activate_through_loaded_user_host() -> Result<()> {
     Ok(())
 }
 
-/// Sets up a program through `programs__new_program` and returns its module
-/// index, having written the calldata into the caller's memory.
-fn new_program(
-    m: &mut Loaded,
-    module_hash: arbutil::Bytes32,
-    calldata: &[u8],
-    gas: u64,
-) -> Result<u32> {
-    const ZEROS: u32 = 0x100;
-    const HASH: u32 = 0x200;
-    const CALLDATA: u32 = 0x300;
-
-    let view = m.caller.view(m.host.store());
-    view.write(ZEROS.into(), &[0u8; 32])?;
-    view.write(HASH.into(), module_hash.as_slice())?;
-    view.write(CALLDATA.into(), calldata)?;
-
-    let config = m.user_host(
-        "programs__create_stylus_config",
-        &[
-            Value::I32(STYLUS_VERSION as i32),
-            Value::I32(MAX_DEPTH as i32),
-            Value::I32(INK_PRICE as i32),
-            Value::I32(0),
-        ],
-    )?;
-    let Value::I64(config) = config[0] else {
-        bail!("create_stylus_config did not return a handle")
-    };
-
-    // Every evm-data field points at the same zeroed region; none of them
-    // matter to what these tests check.
-    let ptr = Value::I32(ZEROS as i32);
-    let evm_data = m.user_host(
-        "programs__create_evm_data_v3",
-        &[
-            Value::I64(31), // arbos version
-            ptr.clone(),    // block_basefee
-            Value::I64(412),
-            ptr.clone(), // block_coinbase
-            Value::I64(1_000_000),
-            Value::I64(1),
-            Value::I64(0),
-            ptr.clone(), // contract_address
-            ptr.clone(), // module_hash
-            ptr.clone(), // msg_sender
-            ptr.clone(), // msg_value
-            ptr.clone(), // tx_gas_price
-            ptr.clone(), // tx_origin
-            Value::I32(0),
-            Value::I32(0),
-            Value::I32(0),
-        ],
-    )?;
-    let Value::I64(evm_data) = evm_data[0] else {
-        bail!("create_evm_data_v3 did not return a handle")
-    };
-
-    let module = m.user_host(
-        "programs__new_program",
-        &[
-            Value::I32(HASH as i32),
-            Value::I32(CALLDATA as i32),
-            Value::I32(calldata.len() as i32),
-            Value::I64(config),
-            Value::I64(evm_data),
-            Value::I64(gas as i64),
-        ],
-    )?;
-    match module[0] {
-        Value::I32(module) => Ok(module as u32),
-        _ => bail!("new_program did not return a module index"),
-    }
-}
-
 /// Links a real activated Stylus program through `programs__new_program` and
 /// checks the metering hostios landed.
 ///
@@ -1008,7 +937,7 @@ fn new_program_links_and_meters() -> Result<()> {
 
     let program = stylus_test_program("keccak");
     if !program.exists() {
-        eprintln!("skipping: run `make test-go-deps` first");
+        missing(&program.display().to_string(), "make test-go-deps")?;
         return Ok(());
     }
     let (module_hash, asm) = activate_and_compile(&std::fs::read(&program)?, STYLUS_VERSION)?;
@@ -1044,7 +973,7 @@ fn new_program_links_and_meters() -> Result<()> {
     );
 
     // args_len round-trips the calldata user_host recorded for the program.
-    let args_len = m.user_host("program_internal__args_len", &[Value::I32(module as i32)])?;
+    let args_len = m.user_host("program_internal__args_len", vec![Value::I32(module as i32)])?;
     assert_eq!(args_len[0], Value::I32(calldata.len() as i32));
     Ok(())
 }
@@ -1058,10 +987,9 @@ fn new_program_links_and_meters() -> Result<()> {
 ///
 /// The replay store stays on this thread and holds `program_exec.wasm` plus a
 /// memory standing in for replay's. The Stylus host store — `user_host.wasm`,
-/// `forward.wasm` and the
-/// programs they run — lives on a cothread. Everything this thread asks of
-/// user_host is an RPC carrying a window onto its own memory, exactly as
-/// `programs` does it in the binary.
+/// `forward.wasm` and the programs they run — lives on a cothread. Everything
+/// this thread asks of user_host is an RPC carrying a window onto its own
+/// memory, exactly as `programs` does it in the binary.
 struct CothreadHarness {
     store: Store,
     memory: wasmer::Memory,
@@ -1106,14 +1034,6 @@ impl CothreadHarness {
         }))
     }
 
-    /// Calls a `user_host` export across the cothread boundary.
-    fn user_host(&self, name: &str, args: Vec<Value>) -> Result<Vec<Value>> {
-        // SAFETY: `call` blocks this thread until the cothread is done with the
-        // window, and nothing here holds a borrow of the memory across it.
-        let window = unsafe { crate::bridge::RawCallerMemory::capture(&self.memory, &self.store) };
-        unsafe { self.bridge.call_user_host(name, args, window) }
-    }
-
     /// Calls a `program_exec` export, which runs on this thread.
     fn program_exec(&mut self, name: &str, args: &[Value]) -> Result<i32> {
         let func = self.program_exec.exports.get_function(name)?.clone();
@@ -1122,105 +1042,29 @@ impl CothreadHarness {
             _ => bail!("{name} returned the wrong type"),
         }
     }
+}
 
-    fn write(&self, ptr: u32, bytes: &[u8]) -> Result<()> {
+impl DriveUserHost for CothreadHarness {
+    fn user_host(&mut self, name: &str, args: Vec<Value>) -> Result<Vec<Value>> {
+        // SAFETY: the memory is this thread's, and the call blocks this thread
+        // until the cothread is done with the window. This is the same crossing
+        // `programs::rpc` makes in the binary, through the same helper.
+        unsafe {
+            self.bridge
+                .call_lending_memory(&self.memory, &self.store, name, args)
+        }
+    }
+
+    fn write(&mut self, ptr: u32, bytes: &[u8]) -> Result<()> {
         Ok(self.memory.view(&self.store).write(ptr.into(), bytes)?)
     }
 
-    fn read(&self, ptr: u32, len: usize) -> Result<Vec<u8>> {
+    fn read(&mut self, ptr: u32, len: usize) -> Result<Vec<u8>> {
         let mut buf = vec![0u8; len];
         self.memory.view(&self.store).read(ptr.into(), &mut buf)?;
         Ok(buf)
     }
-
-    fn read_u32(&self, ptr: u32) -> Result<u32> {
-        Ok(u32::from_le_bytes(self.read(ptr, 4)?.try_into().unwrap()))
-    }
-
-    /// Sets a program up through `programs__new_program`, returning its module
-    /// index. Mirrors what `CallProgramLoop` does before `start_program`.
-    fn new_program(&self, module_hash: arbutil::Bytes32, calldata: &[u8], gas: u64) -> Result<i32> {
-        self.write(ZEROS, &[0u8; 32])?;
-        self.write(HASH, module_hash.as_slice())?;
-        self.write(CALLDATA, calldata)?;
-
-        let config = self.user_host(
-            "programs__create_stylus_config",
-            vec![
-                Value::I32(STYLUS_VERSION as i32),
-                Value::I32(MAX_DEPTH as i32),
-                Value::I32(INK_PRICE as i32),
-                Value::I32(0),
-            ],
-        )?;
-
-        // Every evm-data field points at the same zeroed region; none of them
-        // matter to what these tests check.
-        let ptr = Value::I32(ZEROS as i32);
-        let evm_data = self.user_host(
-            "programs__create_evm_data_v3",
-            vec![
-                Value::I64(31), // arbos version
-                ptr.clone(),
-                Value::I64(412), // chain id
-                ptr.clone(),
-                Value::I64(1_000_000), // gas limit
-                Value::I64(1),         // block number
-                Value::I64(0),         // timestamp
-                ptr.clone(),
-                ptr.clone(),
-                ptr.clone(),
-                ptr.clone(),
-                ptr.clone(),
-                ptr.clone(),
-                Value::I32(0),
-                Value::I32(0),
-                Value::I32(0),
-            ],
-        )?;
-
-        let module = self.user_host(
-            "programs__new_program",
-            vec![
-                Value::I32(HASH as i32),
-                Value::I32(CALLDATA as i32),
-                Value::I32(calldata.len() as i32),
-                config[0].clone(),
-                evm_data[0].clone(),
-                Value::I64(gas as i64),
-            ],
-        )?;
-        match module[0] {
-            Value::I32(module) => Ok(module),
-            _ => bail!("new_program did not return a module index"),
-        }
-    }
-
-    /// Reads the request a parked or finished program produced.
-    fn request(&self, id: i32) -> Result<(i32, Vec<u8>)> {
-        let req_type = self.user_host(
-            "programs__get_request",
-            vec![Value::I32(id), Value::I32(LEN_PTR as i32)],
-        )?;
-        let Value::I32(req_type) = req_type[0] else {
-            bail!("get_request returned the wrong type")
-        };
-        let len = self.read_u32(LEN_PTR)? as usize;
-        self.user_host(
-            "programs__get_request_data",
-            vec![Value::I32(id), Value::I32(DATA_PTR as i32)],
-        )?;
-        Ok((req_type, self.read(DATA_PTR, len)?))
-    }
 }
-
-// A fixed layout in the stand-in replay memory, shared by the tests below.
-const ZEROS: u32 = 0x100;
-const HASH: u32 = 0x200;
-const CALLDATA: u32 = 0x300;
-const LEN_PTR: u32 = 0x400;
-const DATA_PTR: u32 = 0x500;
-const VALUE_PTR: u32 = 0x600;
 
 /// Executes a Stylus program end to end and reads back its output.
 ///
@@ -1241,7 +1085,7 @@ fn keccak_runs_end_to_end_through_loaded_modules() -> Result<()> {
 
     let program = stylus_test_program("keccak");
     if !program.exists() {
-        eprintln!("skipping: run `make test-go-deps` first");
+        missing(&program.display().to_string(), "make test-go-deps")?;
         return Ok(());
     }
     let (module_hash, asm) = activate_and_compile(&std::fs::read(&program)?, STYLUS_VERSION)?;
@@ -1255,12 +1099,12 @@ fn keccak_runs_end_to_end_through_loaded_modules() -> Result<()> {
     let mut calldata = vec![0x01]; // the program's "hash this" selector
     calldata.extend_from_slice(preimage);
 
-    let module = m.new_program(module_hash, &calldata, GAS)?;
-    let req_id = m.program_exec("programs__start_program", &[Value::I32(module)])?;
+    let module = new_program(&mut m, module_hash, &calldata, GAS)?;
+    let req_id = m.program_exec("programs__start_program", &[Value::I32(module as i32)])?;
 
     // Below the EVM-API offset means the program finished and the "request" is
     // its outcome (arbutil::evm::api::EVM_API_METHOD_REQ_OFFSET).
-    let (outcome, payload) = m.request(req_id)?;
+    let (outcome, payload) = request(&mut m, req_id)?;
     assert_eq!(
         outcome,
         UserOutcomeKind::Success as i32,
@@ -1303,7 +1147,7 @@ fn storage_read_parks_and_resumes_through_the_cothread() -> Result<()> {
 
     let program = stylus_test_program("storage");
     if !program.exists() {
-        eprintln!("skipping: run `make test-go-deps` first");
+        missing(&program.display().to_string(), "make test-go-deps")?;
         return Ok(());
     }
     let (module_hash, asm) = activate_and_compile(&std::fs::read(&program)?, STYLUS_VERSION)?;
@@ -1318,13 +1162,13 @@ fn storage_read_parks_and_resumes_through_the_cothread() -> Result<()> {
     let mut calldata = vec![0x00];
     calldata.extend_from_slice(&key);
 
-    let module = m.new_program(module_hash, &calldata, GAS)?;
+    let module = new_program(&mut m, module_hash, &calldata, GAS)?;
 
     // start_program runs on this thread, inside the loaded program_exec, and
     // returns once the program parks on the other stack.
-    let req_id = m.program_exec("programs__start_program", &[Value::I32(module)])?;
+    let req_id = m.program_exec("programs__start_program", &[Value::I32(module as i32)])?;
 
-    let (req_type, asked) = m.request(req_id)?;
+    let (req_type, asked) = request(&mut m, req_id)?;
     #[allow(clippy::cast_possible_wrap)]
     let get_bytes32 = EVM_API_METHOD_REQ_OFFSET as i32 + EvmApiMethod::GetBytes32 as i32;
     assert_eq!(
@@ -1351,7 +1195,7 @@ fn storage_read_parks_and_resumes_through_the_cothread() -> Result<()> {
 
     // The program ran to completion after being resumed, so this is the
     // terminal request set_done built.
-    let (outcome, payload) = m.request(final_id)?;
+    let (outcome, payload) = request(&mut m, final_id)?;
     assert_eq!(
         outcome,
         UserOutcomeKind::Success as i32,
