@@ -3,6 +3,7 @@ package gethexec
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"net"
@@ -30,6 +31,10 @@ func TestTxForwarder_PublishTransaction_DoesNotLeakTargetWhenAllTargetsFail(t *t
 	assertDoesNotLeakTargetWhenAllTargetsFail(t, publishTransaction())
 }
 
+func TestTxForwarder_PublishTransaction_ReturnsErrorWhenContextEnds(t *testing.T) {
+	assertReturnsErrorWhenContextEnds(t, publishTransaction())
+}
+
 func TestTxForwarder_PublishExpressLaneTransaction_FailsOverToNextTarget(t *testing.T) {
 	assertFailsOverToNextTarget(t, publishExpressLaneTransaction())
 }
@@ -42,6 +47,10 @@ func TestTxForwarder_PublishExpressLaneTransaction_DoesNotLeakTargetWhenAllTarge
 	assertDoesNotLeakTargetWhenAllTargetsFail(t, publishExpressLaneTransaction())
 }
 
+func TestTxForwarder_PublishExpressLaneTransaction_ReturnsErrorWhenContextEnds(t *testing.T) {
+	assertReturnsErrorWhenContextEnds(t, publishExpressLaneTransaction())
+}
+
 func TestTxForwarder_PublishAuctionResolutionTransaction_FailsOverToNextTarget(t *testing.T) {
 	assertFailsOverToNextTarget(t, publishAuctionResolutionTransaction())
 }
@@ -52,6 +61,10 @@ func TestTxForwarder_PublishAuctionResolutionTransaction_ReturnsTargetRejectionW
 
 func TestTxForwarder_PublishAuctionResolutionTransaction_DoesNotLeakTargetWhenAllTargetsFail(t *testing.T) {
 	assertDoesNotLeakTargetWhenAllTargetsFail(t, publishAuctionResolutionTransaction())
+}
+
+func TestTxForwarder_PublishAuctionResolutionTransaction_ReturnsErrorWhenContextEnds(t *testing.T) {
+	assertReturnsErrorWhenContextEnds(t, publishAuctionResolutionTransaction())
 }
 
 // A target that never answers as a JSON-RPC peer should be skipped in favor of the next one.
@@ -137,18 +150,15 @@ func assertDoesNotLeakTargetWhenAllTargetsFail(t *testing.T, op publishOp) {
 	const secret = "deadbeefsecretkey"
 	for _, tc := range []struct {
 		name           string
-		timeout        time.Duration
 		unusableTarget func(t *testing.T) string
 	}{
 		{
 			name:           "connection refused",
-			timeout:        2 * time.Second,
 			unusableTarget: deadTCPAddr,
 		},
 		{
-			name:           "no response before the timeout",
-			timeout:        200 * time.Millisecond,
-			unusableTarget: stallingAddr,
+			name:           "response is not json",
+			unusableTarget: notJSONAddr,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -162,7 +172,6 @@ func assertDoesNotLeakTargetWhenAllTargetsFail(t *testing.T, op publishOp) {
 			}
 
 			forwarder := newTestForwarder(t, ctx, targets...)
-			forwarder.timeout = tc.timeout
 
 			err := op.publish(ctx, forwarder)
 			if err == nil {
@@ -179,6 +188,68 @@ func assertDoesNotLeakTargetWhenAllTargetsFail(t *testing.T, op publishOp) {
 			const expected = "failed to publish transaction to any of the forwarding targets"
 			if err.Error() != expected {
 				t.Fatalf("expected %q, got %q", expected, err.Error())
+			}
+		})
+	}
+}
+
+// Once the forwarder's context is done, the submission is over: the reason is reported to the
+// submitter instead of being retried against targets that cannot answer either.
+func assertReturnsErrorWhenContextEnds(t *testing.T, op publishOp) {
+	t.Helper()
+	for _, tc := range []struct {
+		name                string
+		timeout             time.Duration
+		firstTarget         func(t *testing.T, cancel context.CancelFunc) string
+		cancelBeforePublish bool
+		wantErr             error
+	}{
+		{
+			name:    "cancelled before the submission",
+			timeout: 5 * time.Second,
+			firstTarget: func(t *testing.T, _ context.CancelFunc) string {
+				return newSequencerStub(t, sequencerAccepts).URL()
+			},
+			cancelBeforePublish: true,
+			wantErr:             context.Canceled,
+		},
+		{
+			name:        "cancelled while the first target holds the request",
+			timeout:     5 * time.Second,
+			firstTarget: cancellingAddr,
+			wantErr:     context.Canceled,
+		},
+		{
+			name:    "timeout elapses while the first target holds the request",
+			timeout: 200 * time.Millisecond,
+			firstTarget: func(t *testing.T, _ context.CancelFunc) string {
+				return "http://" + stallingAddr(t)
+			},
+			wantErr: context.DeadlineExceeded,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			first := tc.firstTarget(t, cancel)
+			healthy := newSequencerStub(t, sequencerAccepts)
+
+			forwarder := newTestForwarder(t, ctx, first, healthy.URL())
+			forwarder.timeout = tc.timeout
+			if tc.cancelBeforePublish {
+				cancel()
+			}
+
+			err := op.publish(ctx, forwarder)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("expected %v, got %v", tc.wantErr, err)
+			}
+			if strings.Contains(err.Error(), first) {
+				t.Fatalf("forwarding target reached the submitter: %v", err)
+			}
+			if got := healthy.calls(); len(got) != 0 {
+				t.Fatalf("submission was offered to a further target: %v", got)
 			}
 		})
 	}
@@ -349,6 +420,30 @@ func deadTCPAddr(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return addr
+}
+
+// cancellingAddr returns the URL of a server that, instead of answering, cancels the context the
+// forwarder was initialized with, the way a shutdown does mid-request.
+func cancellingAddr(t *testing.T, cancel context.CancelFunc) string {
+	t.Helper()
+	shutdown := make(chan struct{})
+	server := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		cancel()
+		select {
+		case <-r.Context().Done():
+		case <-shutdown:
+		}
+	})
+	t.Cleanup(func() { close(shutdown) })
+	return server.URL
+}
+
+// notJSONAddr returns the address of a server that answers with something other than JSON-RPC,
+// the way a proxy in front of a dead upstream does.
+func notJSONAddr(t *testing.T) string {
+	t.Helper()
+	server := newTestServer(t, respondWith(t, http.StatusOK, "<html>502 Bad Gateway</html>"))
+	return server.Listener.Addr().String()
 }
 
 // stallingAddr returns the address of a server that accepts requests but never answers them.
