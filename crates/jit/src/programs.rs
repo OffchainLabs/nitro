@@ -1,15 +1,19 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
-//! Wiring `replay.wasm`'s `programs` namespace to the loaded library modules.
+//! The replay store's `programs` namespace — the main-thread side of the
+//! bridge.
 //!
-//! With `--machine-dir`, jit stops implementing the Stylus host and starts
-//! running the machine's own `user_host.wasm`, `program_exec.wasm` and
-//! `forward.wasm`. This module builds the namespace that makes that swap:
+//! Everything here is built into the **replay store**; its counterpart on the
+//! other side is [`crate::stylus_host::hostios`]. `replay.wasm` imports
+//! `programs.*` to drive Stylus, and this module answers those imports out of
+//! the machine's own `user_host.wasm`, `program_exec.wasm` and `forward.wasm`
+//! rather than a native reimplementation:
 //!
-//! - `start_program` and `send_response` bind straight to `program_exec.wasm`, instantiated in this
-//!   store, because they must return to Go while the program stays parked on the other stack;
-//! - everything else becomes a trampoline onto the cothread.
+//! - `start_program` and `send_response` bind straight to `program_exec.wasm`, instantiated in the
+//!   replay store, because they must return to Go while the program stays parked on the other
+//!   stack;
+//! - everything else becomes a trampoline across the bridge onto the Stylus host store.
 //!
 //! The trampolines are generated from `replay.wasm`'s own import signatures
 //! rather than a hardcoded list, so a machine that adds or drops a `programs`
@@ -24,10 +28,10 @@ use wasmer::{
 };
 
 use crate::{
-    cothread::{Outcome, StylusHostCothread},
-    link::{CompiledLibraries, Linker, instantiate_libraries},
+    bridge::{Outcome, StylusHostBridge},
+    link::{CompiledLibraries, Linker},
     machine::WasmEnv,
-    wavm_env::RawWindow,
+    stylus_host::{RawWindow, build_store},
 };
 
 /// Builds the `programs` namespace backed by the loaded modules.
@@ -74,12 +78,12 @@ pub fn programs_namespace(
     Ok(ns)
 }
 
-/// Instantiates `program_exec.wasm` in this store.
+/// Instantiates `program_exec.wasm` in the replay store.
 ///
-/// It belongs here rather than with the cothread because its frames must sit
-/// on the main stack: `programs__send_response` calls `program_continue` and
-/// then inspects what came back, so it has to be a fresh call on this side
-/// while the program it resumes stays parked on the other.
+/// It belongs in this store rather than the Stylus host store because its
+/// frames must sit on the main stack: `programs__send_response` calls
+/// `program_continue` and then inspects what came back, so it has to be a fresh
+/// call on this side while the program it resumes stays parked on the other.
 pub(crate) fn instantiate_program_exec(
     store: &mut Store,
     env: &FunctionEnv<WasmEnv>,
@@ -115,7 +119,7 @@ pub(crate) fn instantiate_program_exec(
 
 /// The `hostio` namespace as `program_exec.wasm` imports it.
 ///
-/// The complement of [`crate::wavm_env::user_host_hostios`]: `hostio` has two
+/// The complement of [`crate::stylus_host::hostios::user_host_hostios`]: `hostio` has two
 /// importers and they sit in different stores, so each store defines only what
 /// the module in it actually asks for. Both of these hand back a bare `u32`; it
 /// is program_exec's own `check_program_done` that decides whether the value is
@@ -129,16 +133,14 @@ pub fn program_exec_hostios(store: &mut Store, env: &FunctionEnv<WasmEnv>) -> Ex
             store,
             env,
             |mut env: FunctionEnvMut<WasmEnv>, module: u32, args_len: u32| {
-                switch(&mut env, |cothread| {
-                    cothread.enter_program(module, args_len)
-                })
+                switch(&mut env, |bridge| bridge.enter_program(module, args_len))
             },
         ),
     );
     ns.insert(
         "program_continue",
         Function::new_typed_with_env(store, env, |mut env: FunctionEnvMut<WasmEnv>, id: u32| {
-            switch(&mut env, |cothread| cothread.resume(id))
+            switch(&mut env, |bridge| bridge.resume(id))
         }),
     );
     ns
@@ -146,10 +148,10 @@ pub fn program_exec_hostios(store: &mut Store, env: &FunctionEnv<WasmEnv>) -> Ex
 
 fn switch(
     env: &mut FunctionEnvMut<WasmEnv>,
-    act: impl FnOnce(&StylusHostCothread) -> Result<Outcome>,
+    act: impl FnOnce(&StylusHostBridge) -> Result<Outcome>,
 ) -> Result<u32, RuntimeError> {
-    let cothread = cothread(env).map_err(runtime_error)?;
-    match act(&cothread).map_err(runtime_error)? {
+    let bridge = bridge(env).map_err(runtime_error)?;
+    match act(&bridge).map_err(runtime_error)? {
         Outcome::Parked(id) => Ok(id),
         Outcome::Finished(status) => Ok(status),
     }
@@ -162,7 +164,7 @@ fn rpc(
     export: &str,
     args: Vec<Value>,
 ) -> Result<Vec<Value>, RuntimeError> {
-    let cothread = cothread(env).map_err(runtime_error)?;
+    let bridge = bridge(env).map_err(runtime_error)?;
 
     let window = {
         let (data, store) = env.data_and_store_mut();
@@ -176,21 +178,21 @@ fn rpc(
 
     // SAFETY: as above. The borrows are released before the call so nothing
     // aliases the memory the cothread is about to touch.
-    unsafe { cothread.call_user_host(export, args, window) }.map_err(runtime_error)
+    unsafe { bridge.call_user_host(export, args, window) }.map_err(runtime_error)
 }
 
-/// The cothread, started on first use.
+/// The bridge to the Stylus host store, started on first use.
 ///
-/// Deliberately lazy, for the fork. `WasmEnv::acquire_input` forks on the first
-/// wavmio call and documents that the process is single-threaded there, so a
-/// cothread spawned earlier would not survive into the child. Note the
+/// Deliberately lazy, for the fork. `WasmEnv::acquire_input` forks on the
+/// first wavmio call and documents that the process is single-threaded there,
+/// so a cothread spawned earlier would not survive into the child. Note the
 /// complement: the library modules must be *compiled* before that same fork,
 /// because wasmer compiles through rayon and the child inherits none of its
 /// worker threads — see [`CompiledLibraries`]. Compile early, instantiate
 /// late.
-fn cothread(env: &mut FunctionEnvMut<WasmEnv>) -> Result<Arc<StylusHostCothread>> {
-    if let Some(cothread) = &env.data().cothread {
-        return Ok(cothread.clone());
+fn bridge(env: &mut FunctionEnvMut<WasmEnv>) -> Result<Arc<StylusHostBridge>> {
+    if let Some(bridge) = &env.data().bridge {
+        return Ok(bridge.clone());
     }
 
     let (libraries, asms, go_state, engine) = {
@@ -211,10 +213,10 @@ fn cothread(env: &mut FunctionEnvMut<WasmEnv>) -> Result<Arc<StylusHostCothread>
         )
     };
 
-    let (store, wavm_env, _) = instantiate_libraries(&libraries, engine, asms, go_state)?;
-    let cothread = Arc::new(StylusHostCothread::spawn(store, wavm_env)?);
-    env.data_mut().cothread = Some(cothread.clone());
-    Ok(cothread)
+    let (store, host_env, _) = build_store(&libraries, engine, asms, go_state)?;
+    let bridge = Arc::new(StylusHostBridge::spawn(store, host_env)?);
+    env.data_mut().bridge = Some(bridge.clone());
+    Ok(bridge)
 }
 
 fn runtime_error(error: eyre::Report) -> RuntimeError {

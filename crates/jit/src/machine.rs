@@ -1,6 +1,19 @@
 // Copyright 2022-2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
+//! The **replay store**: `replay.wasm` and `program_exec.wasm`, on the main
+//! thread.
+//!
+//! [`instantiate`] builds it, [`WasmEnv`] is its host state, and the
+//! `imports` table below is what `replay.wasm` asks for — wavmio, brotli,
+//! arbcrypto and wasi. The one namespace not built here is `programs`, which
+//! comes from [`crate::programs`] because answering it means reaching across to
+//! the Stylus host store.
+//!
+//! This module also owns the process lifecycle that surrounds a validation:
+//! [`CompiledModule`] and its cache, [`Escape`], and the fork in
+//! `WasmEnv::acquire_input` that every child validation descends from.
+
 use std::{
     collections::HashMap,
     fs::File,
@@ -12,7 +25,7 @@ use std::{
 
 use arbutil::{Bytes32, Color, PreimageType, crypto};
 use caller_env::{
-    GoRuntimeState,
+    ExecEnv, GoRuntimeState,
     arbcrypto::host::{ecrecovery, keccak256},
     brotli::host::{brotli_compress, brotli_decompress},
     wasip1_stub::host as wasi,
@@ -21,6 +34,7 @@ use caller_env::{
 };
 use eyre::{ErrReport, Report, Result, bail};
 use prover::programs::config::CompileConfig;
+use rand::Rng;
 use thiserror::Error;
 use validation::{ValidationInput, local_target, transfer::receive_validation_input};
 use wasmer::{
@@ -78,12 +92,8 @@ pub fn instantiate(
         &opts.validator.machine_dir,
         compiled.engine.clone(),
     )?);
-    let programs = crate::loaded_host::programs_namespace(
-        &mut store,
-        &func_env,
-        &compiled.module,
-        &libraries,
-    )?;
+    let programs =
+        crate::programs::programs_namespace(&mut store, &func_env, &compiled.module, &libraries)?;
     imports.register_namespace("programs", programs);
     func_env.as_mut(&mut store).libraries = Some(libraries);
 
@@ -240,7 +250,7 @@ pub struct WasmEnv {
     /// every child through copy-on-write.
     pub libraries: Option<Arc<crate::link::CompiledLibraries>>,
     /// The second stack the library modules park on, started on first use.
-    pub cothread: Option<Arc<crate::cothread::StylusHostCothread>>,
+    pub bridge: Option<Arc<crate::bridge::StylusHostBridge>>,
 }
 
 impl WasmEnv {
@@ -340,6 +350,34 @@ impl HasInput for WasmEnv {
 
     fn input(&mut self) -> Result<&mut ValidationInput, Escape> {
         self.acquire_input()
+    }
+}
+
+// The wasi surface `replay.wasm` pulls in through Go. Its counterpart for the
+// Stylus host store is `stylus_host`'s impl of the same trait, and the two draw
+// from the one `go_state` — see [`WasmEnv::go_state`].
+impl ExecEnv for WasmEnv {
+    fn advance_time(&mut self, ns: u64) {
+        self.go_state().time += ns;
+    }
+
+    fn get_time(&self) -> u64 {
+        self.go_state().time
+    }
+
+    fn next_rand_u32(&mut self) -> u32 {
+        self.go_state().rng.next_u32()
+    }
+
+    fn print_string(&mut self, bytes: &[u8]) {
+        match String::from_utf8(bytes.to_vec()) {
+            Ok(s) => eprintln!("JIT: WASM says: {s}"), // TODO: this adds too many newlines
+            // since go calls this in chunks
+            Err(e) => {
+                let bytes = e.as_bytes();
+                eprintln!("Go string {} is not valid utf8: {e:?}", hex::encode(bytes));
+            }
+        }
     }
 }
 

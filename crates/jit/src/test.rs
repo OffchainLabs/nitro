@@ -707,14 +707,15 @@ fn link_user_host_and_forward() -> Result<()> {
 /// Everything needed to drive the loaded library modules, laid out the way jit
 /// will lay them out: one store holding `user_host.wasm`, `forward.wasm` and
 /// `program_exec.wasm`, plus a memory standing in for `replay.wasm`'s.
-/// Store C — `user_host.wasm` and `forward.wasm` — reachable in-process.
+/// The Stylus host store — `user_host.wasm` and `forward.wasm` — reachable
+/// in-process.
 ///
 /// Enough for the tests that poke user_host directly. Running a program end to
 /// end needs `program_exec.wasm` on a second stack as well; that is
 /// [`CothreadHarness`].
 struct Loaded {
     store: Store,
-    env: wasmer::FunctionEnv<crate::wavm_env::WavmEnv>,
+    env: wasmer::FunctionEnv<crate::stylus_host::StylusHostEnv>,
     user_host: Instance,
     /// Stands in for the caller `programs__*` entry points read from.
     caller: wasmer::Memory,
@@ -728,14 +729,15 @@ impl Loaded {
     /// replay memory as the caller for the duration — the same scoping the
     /// worker gives a real call.
     fn user_host(&mut self, name: &str, args: &[Value]) -> Result<Vec<Value>> {
-        use crate::wavm_env::{Caller, call_user_host};
+        use crate::stylus_host::{CallerModule, call_user_host};
 
-        let caller = Caller::Host(self.caller.clone());
+        let caller = CallerModule::Host(self.caller.clone());
         call_user_host(&mut self.store, &self.env, name, args, caller)
     }
 }
 
-/// Builds store C, or `None` when the artifacts have not been built.
+/// Builds the Stylus host store, or `None` when the artifacts have not been
+/// built.
 ///
 /// `asms` maps module hash to the activated program artifact, standing in for
 /// what a validation input carries.
@@ -746,7 +748,7 @@ fn load_machine(
     use prover::programs::config::CompileConfig;
     use wasmer::{Memory, MemoryType, sys::Target};
 
-    use crate::link::{CompiledLibraries, instantiate_libraries};
+    use crate::{link::CompiledLibraries, stylus_host::build_store};
 
     let dir = std::path::Path::new("../../target/machines/latest");
     for name in ["user_host.wasm", "forward.wasm", "program_exec.wasm"] {
@@ -757,7 +759,7 @@ fn load_machine(
     }
 
     let libraries = CompiledLibraries::compile(dir, make_jit_store().engine().clone())?;
-    let (mut store, env, user_host) = instantiate_libraries(
+    let (mut store, env, user_host) = build_store(
         &libraries,
         CompileConfig::version(stylus_version, false).engine(Target::default()),
         asms,
@@ -1061,21 +1063,23 @@ fn new_program_links_and_meters() -> Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// The production shape: store M on this thread, store C on a cothread
+// The production shape: the replay store on this thread, the Stylus host store
+// on a cothread
 // ---------------------------------------------------------------------------
 
 /// jit's real two-store layout, minus `replay.wasm`.
 ///
-/// Store M stays on this thread and holds `program_exec.wasm` plus a memory
-/// standing in for replay's. Store C — `user_host.wasm`, `forward.wasm` and the
+/// The replay store stays on this thread and holds `program_exec.wasm` plus a
+/// memory standing in for replay's. The Stylus host store — `user_host.wasm`,
+/// `forward.wasm` and the
 /// programs they run — lives on a cothread. Everything this thread asks of
 /// user_host is an RPC carrying a window onto its own memory, exactly as
-/// `loaded_host` does it in the binary.
+/// `programs` does it in the binary.
 struct CothreadHarness {
     store: Store,
     memory: wasmer::Memory,
     program_exec: Instance,
-    cothread: std::sync::Arc<crate::cothread::StylusHostCothread>,
+    bridge: std::sync::Arc<crate::bridge::StylusHostBridge>,
 }
 
 impl CothreadHarness {
@@ -1087,16 +1091,16 @@ impl CothreadHarness {
 
         use wasmer::{FunctionEnv, Memory, MemoryType};
 
-        use crate::{cothread::StylusHostCothread, machine::WasmEnv};
+        use crate::{bridge::StylusHostBridge, machine::WasmEnv};
 
         let Some(loaded) = load_machine(asms, stylus_version)? else {
             return Ok(None);
         };
         let libraries = loaded.libraries;
-        let cothread = Arc::new(StylusHostCothread::spawn(loaded.store, loaded.env)?);
+        let bridge = Arc::new(StylusHostBridge::spawn(loaded.store, loaded.env)?);
 
-        // Store M holds the same `WasmEnv` the binary uses, with the two fields
-        // `loaded_host` reads pre-set: the memory to lend the cothread, and the
+        // The replay store holds the same `WasmEnv` the binary uses, with the two fields
+        // `programs` reads pre-set: the memory to lend the cothread, and the
         // cothread itself, already started. Everything below is then the
         // binary's own wiring rather than a copy of it.
         let mut store = make_jit_store();
@@ -1105,17 +1109,16 @@ impl CothreadHarness {
         {
             let data = env.as_mut(&mut store);
             data.memory = Some(memory.clone());
-            data.cothread = Some(cothread.clone());
+            data.bridge = Some(bridge.clone());
         }
 
-        let program_exec =
-            crate::loaded_host::instantiate_program_exec(&mut store, &env, &libraries)?;
+        let program_exec = crate::programs::instantiate_program_exec(&mut store, &env, &libraries)?;
 
         Ok(Some(Self {
             store,
             memory,
             program_exec,
-            cothread,
+            bridge,
         }))
     }
 
@@ -1123,8 +1126,8 @@ impl CothreadHarness {
     fn user_host(&self, name: &str, args: Vec<Value>) -> Result<Vec<Value>> {
         // SAFETY: `call` blocks this thread until the cothread is done with the
         // window, and nothing here holds a borrow of the memory across it.
-        let window = unsafe { crate::wavm_env::RawWindow::capture(&self.memory, &self.store) };
-        unsafe { self.cothread.call_user_host(name, args, window) }
+        let window = unsafe { crate::stylus_host::RawWindow::capture(&self.memory, &self.store) };
+        unsafe { self.bridge.call_user_host(name, args, window) }
     }
 
     /// Calls a `program_exec` export, which runs on this thread.
@@ -1389,7 +1392,7 @@ fn storage_read_parks_and_resumes_through_the_cothread() -> Result<()> {
     Ok(())
 }
 
-/// Store C must not satisfy `program_exec.wasm`'s imports.
+/// The Stylus host store must not satisfy `program_exec.wasm`'s imports.
 ///
 /// `hostio` has two importers in different stores, and each store now defines
 /// only what the module in it asks for. The payoff is this: a `program_exec`
@@ -1397,7 +1400,7 @@ fn storage_read_parks_and_resumes_through_the_cothread() -> Result<()> {
 /// anything runs, rather than reaching a stub that reports the mistake at call
 /// time — by which point a program is already mid-flight.
 #[test]
-fn program_exec_does_not_link_against_the_cothread_store() -> Result<()> {
+fn program_exec_does_not_link_against_the_stylus_host_store() -> Result<()> {
     use wasmer::{AsStoreMut, Imports};
 
     use crate::link::Linker;
@@ -1409,7 +1412,7 @@ fn program_exec_does_not_link_against_the_cothread_store() -> Result<()> {
     let mut host = Imports::new();
     host.register_namespace(
         "hostio",
-        crate::wavm_env::user_host_hostios(&mut m.store.as_store_mut(), &m.env),
+        crate::stylus_host::hostios::user_host_hostios(&mut m.store.as_store_mut(), &m.env),
     );
     for (name, external) in m.user_host.exports.iter() {
         if let Some(short) = name.strip_prefix("program_internal__") {
@@ -1419,7 +1422,7 @@ fn program_exec_does_not_link_against_the_cothread_store() -> Result<()> {
 
     let error = Linker::new()
         .instantiate(&mut m.store, m.libraries.program_exec(), &host)
-        .expect_err("store C should not be able to satisfy program_exec");
+        .expect_err("the Stylus host store should not be able to satisfy program_exec");
     let error = error.to_string();
     assert!(
         error.contains("hostio.program_call_main") && error.contains("hostio.program_continue"),

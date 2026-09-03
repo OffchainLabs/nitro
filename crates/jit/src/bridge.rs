@@ -1,7 +1,12 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
-//! The second stack the library modules need, and the dispatcher that drives it.
+//! The boundary between the two stores, and the dispatcher that drives it.
+//!
+//! Neither store owns this module: it is what lets the replay store, on the
+//! main thread, drive the Stylus host store, on a cothread.
+//!
+//! # Why there are two stores at all
 //!
 //! A Stylus program calls back into Go part-way through executing — a storage
 //! read, say — and Go must regain control while the program's frames stay
@@ -11,9 +16,8 @@
 //!
 //! Wasmer cannot suspend a call, and a `Store` can be touched by only one
 //! thread and cannot move while a call into it is live. So jit parks on a real
-//! thread: the cothread owns the store holding `user_host.wasm`,
-//! `forward.wasm` and the linked programs, and the main thread — which owns
-//! `replay.wasm` and `program_exec.wasm` — talks to it over a rendezvous.
+//! thread: the cothread owns the Stylus host store, and the main thread — which
+//! owns the replay store — talks to it over a rendezvous.
 //!
 //! The dispatcher is a *primitive*, not a protocol. It knows two requests, run
 //! an export and resume, and never inspects a program's request type, status
@@ -23,9 +27,10 @@
 //! # Which thread am I on?
 //!
 //! The split is load-bearing and easy to blur, so it is a module boundary:
-//! [`StylusHostCothread`] and its methods are the **main thread's** handle and
-//! only ever send and receive, while everything in the `worker` module runs **on the
-//! cothread** and is the only code that touches its store.
+//! [`StylusHostBridge`] and its methods are the **main thread's** handle on the
+//! Stylus host store and only ever send and receive, while everything in the
+//! `worker` module runs **on the cothread** and is the only code that touches
+//! that store.
 
 use std::sync::{
     Arc, Mutex,
@@ -35,7 +40,7 @@ use std::sync::{
 use eyre::{Result, bail};
 use wasmer::{FunctionEnv, Store, Value};
 
-use crate::wavm_env::{RawWindow, WavmEnv};
+use crate::stylus_host::{RawWindow, StylusHostEnv};
 
 /// What the main thread asks the cothread to do.
 ///
@@ -122,18 +127,18 @@ impl WorkerChannel {
 /// of the wasm it is suspended in and reaches the same place. No shutdown
 /// message and no join: the thread cannot outlive its own store, and nothing
 /// here waits on it.
-pub struct StylusHostCothread {
+pub struct StylusHostBridge {
     request_tx: SyncSender<Request>,
     response_rx: Mutex<Receiver<Response>>,
 }
 
-impl StylusHostCothread {
+impl StylusHostBridge {
     /// Moves `store` onto a new thread and starts its dispatcher.
     ///
     /// The store is built on the calling thread and handed over; `Store` is
     /// `Send`, and jit already relies on that today when it spawns a Stylus
     /// program.
-    pub fn spawn(mut store: Store, env: FunctionEnv<WavmEnv>) -> Result<Self> {
+    pub fn spawn(mut store: Store, env: FunctionEnv<StylusHostEnv>) -> Result<Self> {
         // Rendezvous channels: the two threads strictly alternate, and a zero
         // capacity is what makes "the other side is parked" true by
         // construction rather than by convention.
@@ -225,12 +230,12 @@ pub(crate) mod worker {
     use wasmer::{AsStoreMut, FunctionEnv, Store};
 
     use super::{Request, Response, WorkerChannel};
-    use crate::wavm_env::{Caller, WavmEnv, call_program, call_user_host};
+    use crate::stylus_host::{CallerModule, StylusHostEnv, call_program, call_user_host};
 
     /// The cothread's top-level loop, with nothing parked.
     pub(super) fn main_loop(
         store: &mut Store,
-        env: &FunctionEnv<WavmEnv>,
+        env: &FunctionEnv<StylusHostEnv>,
         channel: &WorkerChannel,
     ) {
         // Ends when the handle drops: it holds the only sender, so `recv`
@@ -259,7 +264,7 @@ pub(crate) mod worker {
     /// deliberately holds no Rust borrows across the boundary so that exactly
     /// these callbacks can run
     /// (`crates/wasm-libraries/user-host/src/program.rs`).
-    pub(crate) fn park(env: &mut wasmer::FunctionEnvMut<WavmEnv>, id: u32) -> Result<u32> {
+    pub(crate) fn park(env: &mut wasmer::FunctionEnvMut<StylusHostEnv>, id: u32) -> Result<u32> {
         let channel = env.data().channel()?;
         channel.send_response(Response::Parked(id))?;
 
@@ -289,7 +294,7 @@ pub(crate) mod worker {
     /// already parked.
     fn dispatch(
         store: &mut impl AsStoreMut,
-        env: &FunctionEnv<WavmEnv>,
+        env: &FunctionEnv<StylusHostEnv>,
         request: Request,
     ) -> Result<Dispatched> {
         match request {
@@ -298,7 +303,7 @@ pub(crate) mod worker {
                 args,
                 caller,
             } => Ok(Dispatched::Respond(
-                match call_user_host(store, env, &export, &args, Caller::Parked(caller)) {
+                match call_user_host(store, env, &export, &args, CallerModule::Parked(caller)) {
                     Ok(values) => Response::Returned(values),
                     Err(error) => Response::Failed(error.to_string()),
                 },
