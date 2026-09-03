@@ -24,7 +24,7 @@ pub const ARBGASINFO_ADDRESS: Address = Address::new([
 const SLOAD_GAS: u64 = STORAGE_READ_GAS;
 const COPY_GAS: u64 = evm_gas::COPY_WORD_GAS.0;
 
-const TX_DATA_NON_ZERO_GAS: u64 = 16;
+const TX_DATA_NON_ZERO_GAS: u64 = arbos::l1_pricing::TX_DATA_NON_ZERO_GAS_EIP2028;
 const ASSUMED_SIMPLE_TX_SIZE: u64 = 140;
 const STORAGE_WRITE_COST: u64 = STORAGE_WRITE_GAS;
 

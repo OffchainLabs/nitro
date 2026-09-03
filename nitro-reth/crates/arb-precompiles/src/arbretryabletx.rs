@@ -26,7 +26,6 @@ pub const ARBRETRYABLETX_ADDRESS: Address = Address::new([
 const SLOAD_GAS: u64 = STORAGE_READ_GAS;
 const SSTORE_GAS: u64 = STORAGE_WRITE_GAS;
 const SSTORE_ZERO_GAS: u64 = STORAGE_WRITE_ZERO_GAS;
-const SSTORE_RESET_GAS: u64 = STORAGE_WRITE_ZERO_GAS;
 const COPY_GAS: u64 = evm_gas::COPY_WORD_GAS.0;
 const TX_GAS: u64 = 21_000;
 /// `params.LogGas`, equal to the per-topic charge.
@@ -585,7 +584,7 @@ fn compute_actual_backlog_cost(
 fn legacy_actual_backlog_cost(current_backlog: u64, gas_to_donate: u64) -> u64 {
     let new_backlog = current_backlog.saturating_sub(gas_to_donate);
     let write_cost = if new_backlog == 0 {
-        SSTORE_RESET_GAS
+        SSTORE_ZERO_GAS
     } else {
         SSTORE_GAS
     };
@@ -596,7 +595,7 @@ fn legacy_actual_backlog_cost(current_backlog: u64, gas_to_donate: u64) -> u64 {
 fn constraint_actual_backlog_cost(current_backlog: u64, gas_to_donate: u64) -> u64 {
     let new_backlog = current_backlog.saturating_sub(gas_to_donate);
     let write_cost = if new_backlog == 0 {
-        SSTORE_RESET_GAS
+        SSTORE_ZERO_GAS
     } else {
         SSTORE_GAS
     };
@@ -626,7 +625,7 @@ mod redeem_gas_tests {
     fn drains_backlog_to_zero_uses_sstore_reset() {
         assert_eq!(
             legacy_actual_backlog_cost(100_000, 100_000),
-            SLOAD_GAS + SSTORE_RESET_GAS,
+            SLOAD_GAS + SSTORE_ZERO_GAS,
         );
         assert_eq!(legacy_actual_backlog_cost(100_000, 100_000), 5_800);
     }
@@ -644,7 +643,7 @@ mod redeem_gas_tests {
     fn donate_exceeds_backlog_saturates_to_zero() {
         assert_eq!(
             legacy_actual_backlog_cost(50_000, 200_000),
-            SLOAD_GAS + SSTORE_RESET_GAS,
+            SLOAD_GAS + SSTORE_ZERO_GAS,
         );
     }
 
@@ -652,7 +651,7 @@ mod redeem_gas_tests {
     fn empty_backlog_zero_donate_still_writes_zero() {
         assert_eq!(
             legacy_actual_backlog_cost(0, 0),
-            SLOAD_GAS + SSTORE_RESET_GAS,
+            SLOAD_GAS + SSTORE_ZERO_GAS,
         );
     }
 
@@ -675,7 +674,7 @@ mod redeem_gas_tests {
     fn constraint_draining_to_zero_charges_sstore_reset() {
         assert_eq!(
             constraint_actual_backlog_cost(100_000, 100_000),
-            SLOAD_GAS + SSTORE_RESET_GAS,
+            SLOAD_GAS + SSTORE_ZERO_GAS,
         );
     }
 
@@ -702,7 +701,7 @@ mod redeem_gas_tests {
         let future = REDEEM_SCHEDULED_EVENT_COST + COPY_GAS + reservation;
         let gas_to_donate = gas_limit - gas_used_so_far - future;
 
-        let reset_actual = 2 * SLOAD_GAS + len * (SLOAD_GAS + SSTORE_RESET_GAS);
+        let reset_actual = 2 * SLOAD_GAS + len * (SLOAD_GAS + SSTORE_ZERO_GAS);
         let reset_total =
             gas_used_so_far + REDEEM_SCHEDULED_EVENT_COST + gas_to_donate + reset_actual + COPY_GAS;
         assert_eq!(gas_limit - reset_total, 90_000);

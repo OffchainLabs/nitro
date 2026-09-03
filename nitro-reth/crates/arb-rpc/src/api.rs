@@ -55,7 +55,7 @@ use arbos::{
 };
 
 /// Non-zero calldata gas cost per byte (EIP-2028).
-const TX_DATA_NON_ZERO_GAS: u64 = 16;
+const TX_DATA_NON_ZERO_GAS: u64 = arbos::l1_pricing::TX_DATA_NON_ZERO_GAS_EIP2028;
 
 /// Padding applied to L1 fee estimates (110% = 11000 bips).
 const GAS_ESTIMATION_L1_PRICE_PADDING: u64 = 11000;

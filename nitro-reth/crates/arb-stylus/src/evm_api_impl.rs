@@ -853,7 +853,7 @@ impl EvmApi<VecReader> for StylusEvmApi {
         };
 
         let keccak_words = (code.len() as u64).div_ceil(32);
-        let keccak_cost = keccak_words.saturating_mul(6);
+        let keccak_cost = keccak_words.saturating_mul(nitro_arbutil::evm::KECCAK_WORD_GAS.0);
         let base_cost = 32000u64.saturating_add(keccak_cost);
         if gas.0 < base_cost {
             self.return_data = Vec::new();
