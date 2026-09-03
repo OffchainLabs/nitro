@@ -192,7 +192,8 @@ func init() {
 		bids := []*pgaBid{newExactSizePGABid(env, "Exact", 1000, 0, smallBlockDataBudget)}
 		for i := 1; i < 10; i++ {
 			sender := fmt.Sprintf("Bidder%d", i)
-			bids = append(bids, newPGABid(env, sender, uint64(1000-100*i), i, withDataLen(fillerDataLen)))
+			tip := uint64(1000 - 100*i) // #nosec G115 -- i < 10 keeps the tip positive
+			bids = append(bids, newPGABid(env, sender, tip, i, withDataLen(fillerDataLen)))
 		}
 		// The budget and the per-tx limit are the same number, so an over-budget tx has no
 		// block to fit in and is rejected outright.
