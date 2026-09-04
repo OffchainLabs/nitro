@@ -5,7 +5,7 @@
 //!
 //! The proof machine links `replay.wasm` against a fixed set of library modules
 //! by mangled symbol: an import `(module, name)` is satisfied by the export
-//! `{module}__{name}` of some previously loaded library
+//! `{module}__{name}` of some previously loaded library.
 
 use std::{collections::HashMap, path::Path};
 

@@ -198,7 +198,7 @@ impl StylusHostStore {
     ///
     /// Takes `self` by value because the cothread owns the store outright: when
     /// this returns, the store drops *on this thread*. That is what lets
-    /// shutdown be a plain disconnect with no join — see [`StylusHostBridge`].
+    /// shutdown be a plain disconnect with no join.
     fn main_loop(mut self) {
         // Set by `spawn` a moment ago, so this cannot fail. Returning drops the
         // store, which disconnects the main thread rather than hanging it.
