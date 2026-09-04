@@ -12,37 +12,84 @@ permissions:
   contents: read
 
 jobs:
+  # --- Read the tested external L1 forks (single source: l1-forks.json) ---
+  l1-forks:
+    if: github.event_name != 'schedule' || github.repository == 'OffchainLabs/nitro-private' || github.repository == 'OffchainLabs/nitro'
+    uses: ./.github/workflows/_l1-forks.yml
+    secrets: inherit
+
   # Only run on schedule
   tests-scheduled:
+    name: tests-scheduled (l1-fork=${{ matrix.l1-fork }})
+    needs: l1-forks
     if: github.event_name != 'schedule' || github.repository == 'OffchainLabs/nitro-private' || github.repository == 'OffchainLabs/nitro'
     strategy:
       fail-fast: false
       matrix:
-        test-mode: [legacychallenge, long, challenge-A, challenge-B, l3challenge, execution-spec-tests, pebble-a, pebble-b, systest-pebble]
+        l1-fork: ${{ fromJSON(needs.l1-forks.outputs.list) }}
+    uses: ./.github/workflows/_nightly-go-test-suite.yml
+    secrets: inherit
+    with:
+      l1-fork: ${{ matrix.l1-fork }}
+
+  # The spec suite runs against a dockerized nitro-devnode (`--dev`, no L1
+  # listener) and never starts the external L1, so it sits outside the fork
+  # matrix and runs once. The leaf still requires an l1-fork, so pass the
+  # default preset (first entry of l1-forks.json); it is inert for this mode.
+  execution-spec-tests:
+    name: execution-spec-tests
+    needs: l1-forks
+    if: github.event_name != 'schedule' || github.repository == 'OffchainLabs/nitro-private' || github.repository == 'OffchainLabs/nitro'
     uses: ./.github/workflows/_go-tests.yml
     secrets: inherit
     with:
-      run-name: ${{ matrix.test-mode }}
-      run-legacy-challenge: ${{ matrix.test-mode == 'legacychallenge' }}
-      run-long: ${{ matrix.test-mode == 'long' }}
-      run-challenge-a: ${{ matrix.test-mode == 'challenge-A' }}
-      run-challenge-b: ${{ matrix.test-mode == 'challenge-B' }}
-      run-l3challenge: ${{ matrix.test-mode == 'l3challenge' }}
-      run-execution-spec-tests: ${{ matrix.test-mode == 'execution-spec-tests' }}
-      run-pebble-a: ${{ matrix.test-mode == 'pebble-a' }}
-      run-pebble-b: ${{ matrix.test-mode == 'pebble-b' }}
-      run-systest-pebble: ${{ matrix.test-mode == 'systest-pebble' }}
+      run-name: execution-spec-tests
+      l1-fork: ${{ needs.l1-forks.outputs.default }}
+      run-execution-spec-tests: true
 
   # MEL test modes are gated out of default CI; run them nightly so master
   # coverage is preserved without blocking every PR.
   mel-tests-scheduled:
+    name: mel-tests-scheduled (l1-fork=${{ matrix.l1-fork }})
+    needs: l1-forks
     if: github.event_name != 'schedule' || github.repository == 'OffchainLabs/nitro-private' || github.repository == 'OffchainLabs/nitro'
+    strategy:
+      fail-fast: false
+      matrix:
+        l1-fork: ${{ fromJSON(needs.l1-forks.outputs.list) }}
     uses: ./.github/workflows/_mel-go-test-suite.yml
     secrets: inherit
+    with:
+      l1-fork: ${{ matrix.l1-fork }}
+
+  # The default preset (first entry of l1-forks.json) pins the external L1
+  # geth that mainnet operators run; fail (and thereby page Slack via
+  # notify-on-failure) when upstream publishes a newer stable release than
+  # the pinned one.
+  geth-pin-freshness:
+    # The pin arrives via the l1-forks job's output, so no checkout is needed
+    # here; l1-forks already fails if the pin is missing from l1-forks.json.
+    needs: l1-forks
+    if: github.event_name != 'schedule' || github.repository == 'OffchainLabs/nitro-private' || github.repository == 'OffchainLabs/nitro'
+    runs-on: ubuntu-4
+    timeout-minutes: 5
+    steps:
+      - name: Compare pinned geth release with upstream latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PINNED: ${{ needs.l1-forks.outputs.default-geth-pin }}
+          DEFAULT_FORK: ${{ needs.l1-forks.outputs.default }}
+        run: |
+          latest=$(gh api repos/ethereum/go-ethereum/releases/latest --jq .tag_name)
+          echo "pinned: $PINNED, upstream latest: $latest"
+          if [ "$PINNED" != "$latest" ]; then
+            echo "::error::External L1 geth pin $PINNED is behind the latest upstream release $latest; bump the gethPin of the default preset '$DEFAULT_FORK' (first entry of l1-forks.json; the dev-genesis fork-schedule test guards the bump)"
+            exit 1
+          fi
 
   # --- Upload nightly test results to Codecov for flaky-test tracking ---
   codecov:
-    needs: [tests-scheduled, mel-tests-scheduled]
+    needs: [tests-scheduled, mel-tests-scheduled, execution-spec-tests]
     if: ${{ !cancelled() }}
     uses: ./.github/workflows/_codecov.yml
     secrets: inherit
@@ -53,10 +100,10 @@ jobs:
 
   notify-on-failure:
     name: Notify Slack on failure
-    needs: [tests-scheduled, mel-tests-scheduled]
+    needs: [l1-forks, tests-scheduled, mel-tests-scheduled, execution-spec-tests, geth-pin-freshness]
     runs-on: ubuntu-4
     timeout-minutes: 10
-    if: ${{ failure() }}
+    if: ${{ failure() && github.event_name == 'schedule' }}
     env:
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:

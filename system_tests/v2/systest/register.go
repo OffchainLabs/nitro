@@ -149,8 +149,9 @@ func schedule(sp scheduleParams) []scheduledTest {
 	for c := range unmatchedCategories {
 		panic(fmt.Sprintf("systest: category %q has no registered tests", c))
 	}
-	// Sort scenarios heaviest-first
-	sort.SliceStable(out, func(i, j int) bool { return out[i].Spec.Weight > out[j].Spec.Weight })
+	// Lightest-first: heaviest-first measured slower than unweighted on today's
+	// wait-dominated scenarios. Revisit if CPU-bound ones land.
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Spec.Weight < out[j].Spec.Weight })
 	return out
 }
 

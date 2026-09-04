@@ -2,12 +2,20 @@
 name: mel-go-test-suite
 on:
   workflow_call:
+    inputs:
+      l1-fork:
+        required: true
+        type: string
+        description: "The external L1 fork preset. Callers matrix over this so the fork branches the job tree."
 
-# MEL test modes are gated out of default CI because they triple runner contention
-# on the shared go-tests runner pool. Opt in per-PR with the `test-mel` label (see
-# ci.yml) or wait for the scheduled nightly run (see nightly-ci.yml).
+# MEL test modes span the configured L1 forks and are gated out of default CI because
+# of their runner cost. Opt in per-PR with the `test-mel` label (see ci.yml) or
+# wait for the scheduled nightly run (see nightly-ci.yml).
 jobs:
   main:
+    # Explicit name suppresses the auto-appended matrix suffix; the leaf job
+    # already carries the mode.
+    name: main
     strategy:
       fail-fast: false
       matrix:
@@ -15,7 +23,9 @@ jobs:
     uses: ./.github/workflows/_go-tests.yml
     secrets: inherit
     with:
-      run-name: ${{ matrix.test-mode }}
+      run-name: ${{ matrix.test-mode }}-${{ inputs.l1-fork }}
+      display-name: ${{ matrix.test-mode }}
+      l1-fork: ${{ inputs.l1-fork }}
       run-defaults-a-mel: ${{ matrix.test-mode == 'defaults-A-MEL' }}
       run-defaults-b-mel: ${{ matrix.test-mode == 'defaults-B-MEL' }}
       run-pathdb-a-mel: ${{ matrix.test-mode == 'pathdb-A-MEL' }}

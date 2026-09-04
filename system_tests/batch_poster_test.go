@@ -21,6 +21,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/log"
+	"github.com/ethereum/go-ethereum/params/forks"
 
 	"github.com/offchainlabs/nitro/arbnode"
 	dataposterconfig "github.com/offchainlabs/nitro/arbnode/dataposter/config"
@@ -116,8 +117,7 @@ func testBatchPosterParallel(t *testing.T, useRedis bool, useRedisLock bool) {
 
 	addNewBatchPoster(ctx, t, builder, srv.Address)
 
-	builder.L1.SendWaitTestTransactions(t, []*types.Transaction{
-		builder.L1Info.PrepareTxTo("Faucet", &srv.Address, 30000, big.NewInt(1e18), nil)})
+	builder.L1.FundNewAccount(t, builder.L1Info, "Faucet", srv.Address, big.NewInt(1e18))
 
 	var txs []*types.Transaction
 
@@ -259,8 +259,7 @@ func TestRedisBatchPosterHandoffFlaky(t *testing.T) {
 
 	addNewBatchPoster(ctx, t, builder, srv.Address)
 
-	builder.L1.SendWaitTestTransactions(t, []*types.Transaction{
-		builder.L1Info.PrepareTxTo("Faucet", &srv.Address, 30000, new(big.Int).Mul(big.NewInt(1e18), big.NewInt(10)), nil)})
+	builder.L1.FundNewAccount(t, builder.L1Info, "Faucet", srv.Address, new(big.Int).Mul(big.NewInt(1e18), big.NewInt(10)))
 
 	var txs []*types.Transaction
 
@@ -656,6 +655,9 @@ func TestBatchPosterDelayBufferDontForceNonDelayedMessages(t *testing.T) {
 }
 
 func TestParentChainNonEIP7623(t *testing.T) {
+	if resolveExternalL1Fork(t) >= forks.Amsterdam {
+		t.Skip("the EIP-7623 auto-detection probe is not maintained for Amsterdam parent chains")
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -989,6 +991,53 @@ func TestBatchPosterActuallyPostsBlobsToL1(t *testing.T) {
 		Require(t, err)
 		require.Len(t, restoredBlobs, 1)
 	}
+}
+
+// TestBatchPosterAccessListHotReload posts one batch with use-access-lists on
+// (the default for L1 parents) and one after hot-reloading it off, asserting
+// the landed batch transactions carry and drop the access list respectively.
+func TestBatchPosterAccessListHotReload(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
+	builder.L2Info.GenerateAccount("User2")
+	builder.nodeConfig.BatchPoster.PollInterval = time.Hour // we call MaybePostSequencerBatch manually
+	cleanup := builder.Build(t)
+	defer cleanup()
+	builder.L2.ConsensusNode.BatchPoster.StopAndWait() // stop the loop so the flag flip lands between batches
+
+	postBatchTx := func(phase string) *types.Transaction {
+		t.Helper()
+		heightBefore, err := builder.L1.Client.BlockNumber(ctx)
+		Require(t, err)
+		batchCountBefore := GetBatchCount(t, builder)
+		builder.L2.TransferBalance(t, "Owner", "User2", common.Big1, builder.L2Info)
+		_, err = builder.L2.ConsensusNode.BatchPoster.MaybePostSequencerBatch(ctx)
+		Require(t, err)
+		pollUntil(t, ctx, 30*time.Second, 100*time.Millisecond, phase+": batch landed on L1", func() bool {
+			return GetBatchCount(t, builder) > batchCountBefore
+		})
+		heightAfter, err := builder.L1.Client.BlockNumber(ctx)
+		Require(t, err)
+		seqInbox, err := arbnode.NewSequencerInbox(builder.L1.Client, builder.addresses.SequencerInbox, int64(heightBefore)) // #nosec G115
+		Require(t, err)
+		batches, err := seqInbox.LookupBatchesInRange(ctx, new(big.Int).SetUint64(heightBefore), new(big.Int).SetUint64(heightAfter))
+		Require(t, err)
+		require.NotZero(t, len(batches), "%s: no batches found between L1 blocks %d and %d", phase, heightBefore, heightAfter)
+		tx, err := arbutil.GetLogTransaction(ctx, builder.L1.Client, batches[len(batches)-1].RawLog)
+		Require(t, err)
+		return tx
+	}
+
+	tx := postBatchTx("use-access-lists on")
+	require.NotEmpty(t, tx.AccessList(), "batch tx posted with use-access-lists on has no access list")
+
+	builder.nodeConfig.BatchPoster.UseAccessLists = false
+	builder.L2.ConsensusConfigFetcher.Set(builder.nodeConfig)
+
+	tx = postBatchTx("use-access-lists off")
+	require.Empty(t, tx.AccessList(), "batch tx posted after hot-reloading use-access-lists off still has an access list")
 }
 
 func TestBatchPosterPostsReportOnlyBatchAfterMaxEmptyBatchDelay(t *testing.T) {

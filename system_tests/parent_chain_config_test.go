@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/params/forks"
 
 	"github.com/offchainlabs/nitro/arbnode/parent"
 	"github.com/offchainlabs/nitro/util/headerreader"
@@ -85,6 +86,9 @@ func TestParentChainEthConfigPolling(t *testing.T) {
 // detects when the parent chain transitions through a fork that changes the
 // blob schedule (e.g., Osaka -> BPO1).
 func TestParentChainEthConfigForkTransitionFlaky(t *testing.T) {
+	if fork := resolveExternalL1Fork(t); fork != forks.Osaka {
+		t.Skipf("tests the Osaka-to-BPO1 transition and requires NITRO_TEST_L1_FORK=osaka, got %v", fork)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -101,9 +105,6 @@ func TestParentChainEthConfigForkTransitionFlaky(t *testing.T) {
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true).WithExternalL1GenesisOverrides(map[string]interface{}{
 		"bpo1Time":     bpo1Time,
 		"blobSchedule": blobSchedule,
-		// The upstream developer genesis schedules Bogota at genesis. Remove it
-		// so BPO1 is the next fork after Osaka.
-		"bogotaTime": nil,
 	})
 	cleanup := builder.Build(t)
 	defer cleanup()

@@ -188,7 +188,7 @@ func testSequencerInboxReaderImpl(t *testing.T, validator bool) {
 	var faucetTxs []*types.Transaction
 	for _, acct := range accounts {
 		builder.L1Info.GenerateAccount(acct)
-		faucetTxs = append(faucetTxs, builder.L1Info.PrepareTx("Faucet", acct, 30000, big.NewInt(1e16), nil))
+		faucetTxs = append(faucetTxs, builder.L1Info.PrepareTx("Faucet", acct, max(uint64(30000), builder.L1Info.NewAccountTransferGas), big.NewInt(1e16), nil))
 	}
 	builder.L1.SendWaitTestTransactions(t, faucetTxs)
 
