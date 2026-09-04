@@ -88,7 +88,7 @@ impl Linker {
     }
 }
 
-/// The main binary a machine directory holds, beside the libraries below.
+/// The main binary a machine directory holds.
 pub(crate) const REPLAY_WASM: &str = "replay.wasm";
 
 /// The library modules, compiled but not yet instantiated.

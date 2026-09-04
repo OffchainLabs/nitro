@@ -354,7 +354,7 @@ fn console_hostios(
     tee!("tee_f64", f64);
 
     // The text lives in the calling program's memory, so this sets the caller
-    // for itself the way a vm_hook trampoline does
+    // for itself the way a vm_hook trampoline does.
     ns.insert(
         "log_txt",
         Function::new_typed_with_env(

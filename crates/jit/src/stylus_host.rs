@@ -408,13 +408,9 @@ pub(crate) struct StylusHostEnv {
 ///
 /// The caller cannot be an argument to the hostios that consult it — those are
 /// invoked by wasm with exactly the arguments their importer declares, so a
-/// `FunctionEnv` is their only channel to Rust state. The readers are
-/// `env.wavm_caller_{load8,load32,store8,store32}` and
-/// `hostio.user_{ink_left,ink_status,set_ink}` in `user_host.wasm`, plus
-/// `console.log_txt` in a debug-built Stylus program.
-///
-/// Making it an argument *here* is why `StylusHostEnv::set_caller` is private:
-/// the field can only be written for the span of one call.
+/// `FunctionEnv` is their only channel to Rust state. Making it an argument
+/// *here* is why `StylusHostEnv::set_caller` is private: the field can only be
+/// written for the span of one call.
 fn call_user_host<S: AsStoreMut>(
     store: &mut S,
     env: &FunctionEnv<StylusHostEnv>,

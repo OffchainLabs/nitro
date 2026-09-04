@@ -33,10 +33,8 @@ use crate::{
     stylus_host::build_store,
 };
 
-/// Builds the `programs` namespace backed by the loaded modules.
-///
-/// `replay` is the module about to be instantiated; its imports drive what
-/// gets generated.
+/// Builds the `programs` namespace backed by the loaded modules, from the
+/// imports `replay` declares.
 pub(crate) fn programs_namespace(
     store: &mut Store,
     env: &FunctionEnv<WasmEnv>,
@@ -116,11 +114,8 @@ pub(crate) fn instantiate_program_exec(
 
 /// The `hostio` namespace as `program_exec.wasm` imports it.
 ///
-/// The complement of [`crate::stylus_host::hostios::user_host_hostios`]:
-/// `hostio` has two importers in different stores, so each store defines only
-/// what the module in it asks for. Both of these hand back a bare `u32`; it is
-/// program_exec's own `check_program_done` that decides whether the value is a
-/// request id or a terminal status, which is protocol logic jit does not own.
+/// Both hand back a bare `u32`; it is program_exec's own `check_program_done`
+/// that decides whether the value is a request id or a terminal status.
 fn program_exec_hostios(store: &mut Store, env: &FunctionEnv<WasmEnv>) -> Exports {
     let mut ns = Exports::new();
     ns.insert(

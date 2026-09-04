@@ -65,9 +65,7 @@ pub struct CompiledModule {
 
 /// Compiles a machine directory into a reusable [`CompiledModule`].
 ///
-/// This is the expensive operation that should be done once and cached.
-/// The resulting `CompiledModule` can be passed to [`instantiate`] to create
-/// per-request instances without re-compiling.
+/// This is the expensive half, and worth caching per module root.
 ///
 /// Everything is compiled here, before `_start` and therefore before the fork
 /// in `acquire_input`; see `CompiledLibraries` for why the libraries in
@@ -87,10 +85,8 @@ pub fn compile_module(validator: &ValidatorOpts) -> Result<CompiledModule> {
     })
 }
 
-/// Creates a new WASM instance from a pre-compiled module and per-request options.
-///
-/// This is the cheap, per-request operation. It creates a fresh `Store` from the
-/// compiled module's `Engine`, builds the `WasmEnv`, and instantiates the module.
+/// Creates a new WASM instance from a pre-compiled module and per-request
+/// options. The cheap half, run once per validation.
 pub fn instantiate(
     compiled: &CompiledModule,
     opts: &Opts,
@@ -120,11 +116,9 @@ pub fn instantiate(
     Ok((instance, func_env, store))
 }
 
-/// Creates a WASM instance by compiling the binary and instantiating it.
-///
-/// This is a convenience function that combines [`compile_module`] and [`instantiate`].
-/// For repeated executions with the same binary, prefer caching the result of
-/// `compile_module()` and calling `instantiate()` directly.
+/// Creates a WASM instance by compiling the machine directory and
+/// instantiating it. For repeated validations against one directory, cache a
+/// [`CompiledModule`] and call [`instantiate`] instead.
 pub fn create(opts: &Opts) -> Result<(Instance, FunctionEnv<WasmEnv>, Store)> {
     let compiled = compile_module(&opts.validator)?;
     instantiate(&compiled, opts)
@@ -137,11 +131,9 @@ fn make_engine(cranelift: bool) -> Engine {
     }
 }
 
-/// The Cranelift engine every module jit compiles itself runs on.
-///
-/// `pub(crate)` so the tests compile their modules exactly as the binary does,
-/// verifier included, rather than against a second configuration that could
-/// drift from this one.
+/// The Cranelift engine every module jit compiles itself runs on, tests
+/// included, so nothing is ever compiled under a configuration the binary does
+/// not use.
 pub(crate) fn make_cranelift_engine() -> Engine {
     let mut compiler = Cranelift::new();
     compiler.canonicalize_nans(true);

@@ -13,9 +13,6 @@
 //! Stylus host store, and the main thread — which owns the replay store — talks
 //! to it over a rendezvous.
 //!
-//! This module defines the messages ([`ToCothread`], [`FromCothread`]) and both
-//! ends of the channel ([`StylusHostBridge`], [`WorkerChannel`]).
-//!
 //! The dispatcher is a *primitive*, not a protocol. It knows three messages —
 //! run a `user_host` export, enter a program, resume a parked one — and never
 //! inspects a program's request type, status code or gas value.
@@ -162,10 +159,9 @@ pub(crate) enum FromCothread {
 /// The cothread's end of the rendezvous.
 ///
 /// Its inbox carries [`ToCothread`] and its outbox [`FromCothread`]; the
-/// [`StylusHostBridge`] holds the mirror image. The receiver sits behind a mutex
-/// so it can be reached through the shared environment; only the cothread ever
-/// receives, so there is no contention. The lock is released before dispatching,
-/// so the nested dispatch a parked `program_request` runs can take it again.
+/// [`StylusHostBridge`] holds the mirror image. The inbox lock is released
+/// before dispatching, so the nested dispatch a parked `program_request` runs
+/// can take it again.
 pub(crate) struct WorkerChannel {
     inbox: Mutex<Receiver<ToCothread>>,
     outbox: SyncSender<FromCothread>,
@@ -188,7 +184,7 @@ impl WorkerChannel {
 
 /// The main thread's handle on the cothread that runs the Stylus host.
 ///
-/// Every method here sends a [`ToCothread`] and waits for a [`FromCothread`];
+/// Every method here sends a [`ToCothread`] and waits for a [`FromCothread`].
 pub struct StylusHostBridge {
     outbox: SyncSender<ToCothread>,
     inbox: Mutex<Receiver<FromCothread>>,
