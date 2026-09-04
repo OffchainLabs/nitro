@@ -75,8 +75,10 @@ fi
 git submodule sync --recursive
 
 # Wait for the token to be honored before cloning anything. ls-remote issues the
-# same ref request a clone starts with, so it fails in exactly the same way while
-# costing nothing, and retrying it here keeps the retry off the clone itself.
+# same ref request a clone starts with, so it is the smallest operation that can
+# tell whether the token is accepted yet. Gating here rather than retrying the
+# clones below keeps auth failures separate: once this passes, anything the
+# clones report is a different problem.
 if [ -n "${GITHUB_TOKEN:-}" ]; then
   private_urls=$(git config --file .gitmodules --get-regexp '^submodule\..*\.url$' \
     | awk '$2 ~ /-private\.git$/ {print $2}')
