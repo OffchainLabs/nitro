@@ -205,7 +205,8 @@ func setupL1WithRollupAddresses(
 	}
 	nodeConfig.BatchPoster.DataPoster.MaxMempoolTransactions = 18
 	// The external harness registers its process cleanup directly on the test.
-	extL1 := CreateExternalL1(t, ctx, ExternalL1Params{GethBinary: externalL1Binary(t)})
+	fork := resolveExternalL1Fork(t)
+	extL1 := CreateExternalL1(t, ctx, ExternalL1Params{Fork: fork})
 	l1info, l1client = extL1.Info, extL1.Client
 
 	var err error
@@ -228,12 +229,15 @@ func setupL1WithRollupAddresses(
 	startingBal := big.NewInt(params.Ether)
 	startingBal.Mul(startingBal, big.NewInt(100))
 
+	// These transfers create their recipients, so the limit must cover the
+	// selected fork's account-creation cost.
+	transferGas := max(uint64(30000), l1info.NewAccountTransferGas)
 	SendWaitTestTransactions(t, ctx, l1client, []*types.Transaction{
-		l1info.PrepareTx("Faucet", "RollupOwner", 30000, startingBal, nil),
-		l1info.PrepareTx("Faucet", "Sequencer", 30000, big.NewInt(9223372036854775807), nil),
-		l1info.PrepareTx("Faucet", "User", 30000, big.NewInt(9223372036854775807), nil),
-		l1info.PrepareTxTo("Faucet", &asserterOpts.From, 30000, big.NewInt(9223372036854775807), nil),
-		l1info.PrepareTx("Faucet", "EvilAsserter", 30000, big.NewInt(9223372036854775807), nil),
+		l1info.PrepareTx("Faucet", "RollupOwner", transferGas, startingBal, nil),
+		l1info.PrepareTx("Faucet", "Sequencer", transferGas, big.NewInt(9223372036854775807), nil),
+		l1info.PrepareTx("Faucet", "User", transferGas, big.NewInt(9223372036854775807), nil),
+		l1info.PrepareTxTo("Faucet", &asserterOpts.From, transferGas, big.NewInt(9223372036854775807), nil),
+		l1info.PrepareTx("Faucet", "EvilAsserter", transferGas, big.NewInt(9223372036854775807), nil),
 	})
 
 	l1TransactionOpts := l1info.GetDefaultTransactOpts("RollupOwner", ctx)

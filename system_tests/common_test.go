@@ -18,9 +18,7 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"reflect"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -53,6 +51,7 @@ import (
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/params/forks"
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbnode/parent"
@@ -159,6 +158,15 @@ func (tc *TestClient) TransferBalance(t *testing.T, from string, to string, amou
 func (tc *TestClient) TransferBalanceTo(t *testing.T, from string, to common.Address, amount *big.Int, lInfo info) (*types.Transaction, *types.Receipt) {
 	t.Helper()
 	return TransferBalanceTo(t, from, to, amount, lInfo, tc.Client, tc.ctx)
+}
+
+// FundNewAccount sends a value transfer that must create its recipient, with
+// the selected fork's account-creation cost as the gas limit.
+func (tc *TestClient) FundNewAccount(t *testing.T, lInfo info, from string, to common.Address, amount *big.Int) *types.Receipt {
+	t.Helper()
+	tx := lInfo.PrepareTxTo(from, &to, lInfo.NewAccountTransferGas, amount, nil)
+	receipts := SendWaitTestTransactions(t, tc.ctx, tc.Client, []*types.Transaction{tx})
+	return receipts[0]
 }
 
 func (tc *TestClient) GetBalance(t *testing.T, account common.Address) *big.Int {
@@ -649,8 +657,9 @@ func (b *NodeBuilder) WithL1ClientWrapper(t *testing.T) *NodeBuilder {
 }
 
 // WithExternalL1GenesisOverrides changes the external geth genesis chain
-// config. A nil value deletes a key. A non-nil map makes the caller
-// authoritative for the fork schedule.
+// config. The overrides are layered on top of the fork preset's
+// forkScheduleOverrides from l1-forks.json: the caller wins per key and a nil
+// value deletes the key.
 func (b *NodeBuilder) WithExternalL1GenesisOverrides(overrides map[string]interface{}) *NodeBuilder {
 	b.externalL1GenesisOverrides = overrides
 	return b
@@ -908,7 +917,12 @@ func (b *NodeBuilder) CheckConfig(t *testing.T) {
 }
 
 func (b *NodeBuilder) BuildL1(t *testing.T) {
-	gethBinary := externalL1Binary(t)
+	fork := resolveExternalL1Fork(t)
+	if fork >= forks.Amsterdam && b.nodeConfig.BatchPoster.ParentChainEip7623 == "auto" {
+		// The gas-delta probe is unreliable on Amsterdam. Test configuration
+		// declares the active rule without changing the selected preset.
+		b.nodeConfig.BatchPoster.ParentChainEip7623 = "yes"
+	}
 	if b.parallelise {
 		b.parallelise = false
 		t.Parallel()
@@ -920,7 +934,7 @@ func (b *NodeBuilder) BuildL1(t *testing.T) {
 	b.L1 = NewTestClient(b.ctx)
 	extL1 := CreateExternalL1(t, b.ctx, ExternalL1Params{
 		Info:              b.L1Info,
-		GethBinary:        gethBinary,
+		Fork:              fork,
 		WithClientWrapper: b.withL1ClientWrapper,
 		GenesisOverrides:  b.externalL1GenesisOverrides,
 	})
@@ -953,17 +967,31 @@ func (b *NodeBuilder) BuildL1(t *testing.T) {
 	)
 }
 
-func externalL1Binary(t *testing.T) string {
+// resolveExternalL1Fork returns the fork preset the external L1 should run.
+// This is the only place the NITRO_TEST_L1_FORK string becomes a typed
+// forks.Fork; everything downstream compares the typed constants.
+// An empty NITRO_TEST_L1_FORK selects the first entry of l1-forks.json.
+func resolveExternalL1Fork(t *testing.T) forks.Fork {
 	t.Helper()
-	gethBinary := os.Getenv("NITRO_TEST_L1_GETH")
-	if gethBinary == "" {
-		_, filename, _, ok := runtime.Caller(0)
-		if !ok {
-			t.Fatal("could not locate the repository root for the default external geth; run make build-upstream-geth and set NITRO_TEST_L1_GETH")
-		}
-		gethBinary = filepath.Join(filepath.Dir(filepath.Dir(filename)), "target", "bin", "geth")
+	specs := loadExternalL1ForkSpecs(t)
+	name := os.Getenv("NITRO_TEST_L1_FORK")
+	if name == "" {
+		name = specs[0].Name
 	}
-	return gethBinary
+	names := make([]string, 0, len(specs))
+	known := false
+	for _, spec := range specs {
+		names = append(names, spec.Name)
+		known = known || spec.Name == name
+	}
+	if !known {
+		t.Fatalf("unknown NITRO_TEST_L1_FORK value %q: expected one of %s (from l1-forks.json)", name, strings.Join(names, ", "))
+	}
+	fork, ok := externalL1ForkFromName(name)
+	if !ok {
+		t.Fatalf("l1-forks.json preset %q does not match any go-ethereum fork constant", name)
+	}
+	return fork
 }
 
 func clientForStackUseHTTP(stackConfig *node.Config) bool {
