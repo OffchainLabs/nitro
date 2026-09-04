@@ -466,8 +466,10 @@ func TestRecordBlockErc20(t *testing.T) {
 	defer cleanup()
 
 	program := deployWasm(t, builder.ctx, auth, builder.L2.Client, rustFile("erc20"))
+	// mint() is payable and mints msg_value, so a valueless call would record
+	// a mint of zero: balance 0 to 0, supply 0 to 0, and no workload at all.
 	mint := crypto.Keccak256([]byte("mint()"))[:4]
-	sendRecord(t, builder, prepareTo(builder, program, 1e9, nil, mint))
+	sendRecord(t, builder, prepareTo(builder, program, 1e9, big.NewInt(1e15), mint))
 }
 
 // A large keccak workload — the heaviest pure-compute Stylus block.
