@@ -455,11 +455,17 @@ fn call_program<S: AsStoreMut>(
             .exports
             .get_typed_function::<u32, u32>(store, STYLUS_ENTRY_POINT)?
     };
-    let status = entry.call(&mut store.as_store_mut(), args_len);
-
     // A trap becomes Failure, matching the recovery landing pad WAVM jumps to
-    // when its cothread errors.
-    Ok(status.unwrap_or(UserOutcomeKind::Failure as u32))
+    // when its cothread errors. A jit fault — an unresolved caller, a dead
+    // cothread — unwinds to this same point and the status cannot tell it from
+    // a program's own trap, so the log is its only trace.
+    Ok(match entry.call(&mut store.as_store_mut(), args_len) {
+        Ok(status) => status,
+        Err(error) => {
+            eprintln!("JIT: program {module} trapped: {error}");
+            UserOutcomeKind::Failure as u32
+        }
+    })
 }
 
 /// Runs `body` with `caller` in effect, restoring the previous caller after.
