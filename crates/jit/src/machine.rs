@@ -44,9 +44,15 @@ use wasmer_compiler_cranelift::Cranelift;
 
 use crate::{InputMode, LocalInput, Opts, ValidatorOpts};
 
-/// A pre-compiled WASM module bundled with the Engine that produced it.
+/// One machine directory, compiled: `replay.wasm`, the library modules the
+/// Stylus host runs, and the engine that produced all four.
 ///
-/// Cheap to clone (both `Module` and `Engine` are Arc-based internally).
+/// The directory is the unit — see [`ValidatorOpts::machine_dir`] — and holding
+/// the libraries here keeps that true of a cached module: only one path is ever
+/// read, so the replay binary and the `user_host.wasm` it links against cannot
+/// come from two directories.
+///
+/// Cheap to clone (`Module`, `Engine` and the libraries are all behind Arcs).
 /// Safe to share across threads (`Send + Sync`).
 ///
 /// Use [`compile_module`] to create one, then [`instantiate`] to create
@@ -55,18 +61,31 @@ use crate::{InputMode, LocalInput, Opts, ValidatorOpts};
 pub struct CompiledModule {
     module: Module,
     engine: Engine,
+    libraries: Arc<crate::link::CompiledLibraries>,
 }
 
-/// Compiles a WASM binary into a reusable [`CompiledModule`].
+/// Compiles a machine directory into a reusable [`CompiledModule`].
 ///
 /// This is the expensive operation that should be done once and cached.
 /// The resulting `CompiledModule` can be passed to [`instantiate`] to create
 /// per-request instances without re-compiling.
+///
+/// Everything is compiled here, before `_start` and therefore before the fork
+/// in `acquire_input`; see `CompiledLibraries` for why the libraries in
+/// particular cannot wait.
 pub fn compile_module(validator: &ValidatorOpts) -> Result<CompiledModule> {
     let engine = make_engine(validator.cranelift);
     let wasm = std::fs::read(validator.machine_dir.join(crate::link::REPLAY_WASM))?;
     let module = Module::new(&engine, wasm)?;
-    Ok(CompiledModule { module, engine })
+    let libraries = Arc::new(crate::link::CompiledLibraries::compile(
+        &validator.machine_dir,
+        engine.clone(),
+    )?);
+    Ok(CompiledModule {
+        module,
+        engine,
+        libraries,
+    })
 }
 
 /// Creates a new WASM instance from a pre-compiled module and per-request options.
@@ -84,13 +103,9 @@ pub fn instantiate(
 
     let mut imports = imports(&mut store, &func_env);
 
-    // The Stylus host comes from the machine's own library modules. They are
-    // compiled here, before `_start` and therefore before the fork in
-    // `acquire_input`; see `CompiledLibraries`.
-    let libraries = Arc::new(crate::link::CompiledLibraries::compile(
-        &opts.validator.machine_dir,
-        compiled.engine.clone(),
-    )?);
+    // The Stylus host comes from the machine's own library modules, compiled
+    // alongside `replay.wasm` from the one directory `compiled` was built from.
+    let libraries = compiled.libraries.clone();
     let program_exec =
         crate::programs::instantiate_program_exec(&mut store, &func_env, &libraries)?;
     let programs =
