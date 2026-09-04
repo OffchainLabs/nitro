@@ -855,18 +855,25 @@ func WaitAndRun(t testing.TB, ctx context.Context, weight int64) error {
 			globalCollection.cond.Broadcast()
 		}
 		if ctx.Err() != nil {
+			stopWaiting(name, weight)
+			globalCollection.cond.L.Unlock()
 			return fmt.Errorf("Context cancelled while waiting to launch test: %s", name)
 		}
 		globalCollection.cond.Wait()
 	}
-	current = globalCollection.waiting[name]
+	stopWaiting(name, weight)
+	runningLocked(t, ctx, weight)
+	return nil
+}
+
+// stopWaiting drops name's queued weight. Callers must hold cond.L.
+func stopWaiting(name string, weight int64) {
+	current := globalCollection.waiting[name]
 	if current-weight <= 0 {
 		delete(globalCollection.waiting, name)
 	} else {
 		globalCollection.waiting[name] = current - weight
 	}
-	runningLocked(t, ctx, weight)
-	return nil
 }
 
 func DontWaitAndRun(t testing.TB, ctx context.Context, weight int64) {
