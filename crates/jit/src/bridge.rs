@@ -3,46 +3,29 @@
 
 //! The wire between the two stores: the messages, and the main thread's end.
 //!
-//! Neither store owns this module. It defines what the two threads say to each
-//! other ([`ToCothread`], [`FromCothread`]), both ends of the channel they say
-//! it over ([`StylusHostBridge`], [`WorkerChannel`]), and nothing else.
-//!
-//! The message types are named for the direction they travel, not as a
-//! request/response pair: the loaded modules run a request protocol of their
-//! own through this same path — `program_request`, `programs__get_request`,
-//! `programs__set_response` — and the two have nothing to do with each other.
-//!
-//! The cothread's end of the *conversation* — the loop that receives a
-//! [`ToCothread`], drives the store and replies — is
-//! `StylusHostStore::main_loop`, because it is that store
-//! it drives. Read the two together: `StylusHostBridge::exchange` sends and
-//! blocks, `main_loop` receives and answers.
-//!
-//! # Why there are two stores at all
-//!
 //! A Stylus program calls back into Go part-way through executing — a storage
-//! read, say — and Go must regain control while the program's frames stay
-//! live. The proof machine does this with cothreads: `program_call_main`
-//! switches stacks before entering the program, and `program_request` switches
-//! back, leaving the program parked (`prover::host::Hostio::body`).
+//! read, say — and Go must regain control while the program's frames stay live.
+//! The proof machine does this with cothreads: `program_call_main` switches
+//! stacks before entering the program and `program_request` switches back,
+//! leaving it parked (`prover::host::Hostio::body`). Wasmer cannot suspend a
+//! call, and a `Store` can be touched by only one thread and cannot move while
+//! a call into it is live, so jit parks on a real thread: the cothread owns the
+//! Stylus host store, and the main thread — which owns the replay store — talks
+//! to it over a rendezvous.
 //!
-//! Wasmer cannot suspend a call, and a `Store` can be touched by only one
-//! thread and cannot move while a call into it is live. So jit parks on a real
-//! thread: the cothread owns the Stylus host store, and the main thread — which
-//! owns the replay store — talks to it over a rendezvous.
+//! This module defines the messages ([`ToCothread`], [`FromCothread`]) and both
+//! ends of the channel ([`StylusHostBridge`], [`WorkerChannel`]). The cothread's
+//! end of the conversation is `StylusHostStore::main_loop`; read it alongside
+//! `StylusHostBridge::exchange`, which sends and blocks.
 //!
-//! The dispatcher is a *primitive*, not a protocol. It knows two requests, run
-//! an export and resume, and never inspects a program's request type, status
-//! code or gas value. All of that logic lives in the loaded `program_exec.wasm`
-//! and `user_host.wasm`, which is the entire point of loading them.
+//! The dispatcher is a *primitive*, not a protocol. It knows three messages —
+//! run a `user_host` export, enter a program, resume a parked one — and never
+//! inspects a program's request type, status code or gas value. All of that
+//! lives in the loaded `program_exec.wasm` and `user_host.wasm`.
 //!
-//! # Which thread am I on?
-//!
-//! The split is load-bearing and easy to blur, so it is a module boundary:
-//! **everything in this file runs on the main thread** and only ever sends and
-//! receives — nothing here touches the Stylus host store. The code that does
-//! runs on the cothread and lives in [`crate::stylus_host`]. If something here
-//! ever reaches that store directly, the boundary has been broken.
+//! **Everything in this file runs on the main thread**, and only ever sends and
+//! receives; nothing here touches the Stylus host store. The code that does runs
+//! on the cothread, in [`crate::stylus_host`].
 
 use std::sync::{
     Arc, Mutex,
@@ -55,26 +38,16 @@ use wasmer::{AsStoreRef, Memory, Value};
 /// The replay memory a parked thread lends the cothread, as base and length.
 ///
 /// `replay.wasm` lives in the main thread's store, but `user_host` runs on the
-/// cothread and must read its calldata and write its results. The two threads
-/// strictly alternate — the main thread is blocked in `recv` for the whole time
-/// the cothread holds this — so the pointer cannot be invalidated by a
-/// concurrent `memory.grow` while it is in use.
+/// cothread and must read its calldata and write its results. It crosses as a
+/// raw pointer because nothing safer can: a [`Memory`] is an index into its own
+/// store's arena and resolves to nothing in the cothread's store, the replay
+/// `Store` is mutably borrowed by the live wasm call and so cannot move, and a
+/// borrow of it cannot live in `StylusHostEnv`, whose `FunctionEnv<T>` bounds
+/// `T: Any + 'static`.
 ///
-/// # Why not a `Memory` and its `Store`
-///
-/// Because neither survives the crossing, and it is worth saying so before
-/// someone tries:
-///
-/// - A [`Memory`] is a `StoreHandle` — an index into *its own store's* arena.
-///   The cothread holds the Stylus host store, not the replay store, so
-///   resolving one there is the wrong-arena mispairing
-///   [`crate::stylus_host::StylusHostStore`] exists to prevent.
-/// - The replay `Store` cannot come along. It is mutably borrowed by the live
-///   wasm call at the moment the window is captured, so it cannot be moved.
-/// - Nor can a borrow of it. `Store` is `Send + Sync`, so `&Store` *would* be
-///   `Send`, but it carries a lifetime — and this value has to be stored in
-///   `StylusHostEnv` via `CallerModule::Parked`, where `FunctionEnv<T>`'s
-///   `T: Any + 'static` bound admits nothing borrowed.
+/// The two threads strictly alternate — the main thread is blocked in `recv`
+/// for the whole time the cothread holds this — so a concurrent `memory.grow`
+/// cannot invalidate the pointer.
 ///
 /// # Safety
 ///
@@ -112,11 +85,10 @@ impl RawCallerMemory {
         }
     }
 
-    /// The real invariant — "the owning thread is parked" — cannot be observed
-    /// from here. This checks the one consequence that can be: reaching the
-    /// window *from* the owning thread means that thread is plainly running,
-    /// so it is not parked. Debug-only, because `read` and `write` are the
-    /// hottest functions on the hostio path.
+    /// "The owning thread is parked" cannot be observed from here; this checks
+    /// the one consequence that can be, that reaching the window *from* the
+    /// owning thread means that thread is running. Debug-only, because `read`
+    /// and `write` are the hottest functions on the hostio path.
     #[inline]
     fn check_owner(&self) {
         #[cfg(debug_assertions)]
@@ -139,8 +111,6 @@ impl RawCallerMemory {
         }
     }
 
-    // `pub(crate)` rather than private because the hostios that call these live
-    // in `stylus_host`, on the other side of the wire.
     pub(crate) fn read(&self, ptr: u32, buf: &mut [u8]) -> Result<()> {
         self.check_owner();
         let start = self.bounds(ptr, buf.len())?;
@@ -162,12 +132,10 @@ impl RawCallerMemory {
 
 /// What the main thread asks the cothread to do.
 ///
-/// Named for the direction it travels rather than for being a "request",
-/// because the loaded modules have a request protocol of their own —
-/// `program_request`, `programs__get_request`, `programs__set_response` — that
-/// runs through this very call path and means something else entirely. These
-/// three are jit's own thread-to-thread messages and mean nothing to those
-/// modules.
+/// Named for the direction it travels rather than as a request, because the
+/// loaded modules run a request protocol of their own — `program_request`,
+/// `programs__get_request`, `programs__set_response` — through this same path,
+/// and these three mean nothing to it.
 pub(crate) enum ToCothread {
     /// Run an export of `user_host.wasm` on behalf of the parked caller.
     CallUserHost {
@@ -191,6 +159,7 @@ pub(crate) enum FromCothread {
     Parked(u32),
     /// The program ran to completion with this status.
     Finished(u32),
+    /// The cothread could not do what was asked, for this reason.
     Failed(String),
 }
 
@@ -207,20 +176,16 @@ pub enum Outcome {
 /// The cothread's end of the rendezvous.
 ///
 /// Its inbox carries [`ToCothread`] and its outbox [`FromCothread`]; the
-/// [`StylusHostBridge`] holds the mirror image. The receiver sits behind a
-/// mutex only so it can be reached through the shared environment; there is no
-/// contention, since only the cothread ever receives. The lock is released
-/// before dispatching, so the nested dispatch a parked `program_request` runs
-/// can take it again.
+/// [`StylusHostBridge`] holds the mirror image. The receiver sits behind a mutex
+/// so it can be reached through the shared environment; only the cothread ever
+/// receives, so there is no contention. The lock is released before dispatching,
+/// so the nested dispatch a parked `program_request` runs can take it again.
 pub(crate) struct WorkerChannel {
     inbox: Mutex<Receiver<ToCothread>>,
     outbox: SyncSender<FromCothread>,
 }
 
 impl WorkerChannel {
-    // `pub(crate)` rather than private because the loop that drives this end
-    // lives in `stylus_host`, a sibling module, which gets no access to private
-    // items here. Nothing outside that loop should call either.
     pub(crate) fn recv(&self) -> Result<ToCothread> {
         let inbox = self.inbox.lock().map_err(|_| eyre::eyre!("poisoned"))?;
         Ok(inbox.recv()?)
@@ -238,18 +203,14 @@ impl WorkerChannel {
 /// The main thread's handle on the cothread that runs the Stylus host.
 ///
 /// Every method here sends a [`ToCothread`] and waits for a [`FromCothread`];
-/// none of them touch the cothread's store. The code that does is
-/// `StylusHostStore::main_loop`.
-///
-/// The inbox sits behind a mutex so the handle is `Sync` and can
-/// live in a wasmer `FunctionEnv`, which is how `program_exec.wasm`'s imports
-/// reach it. Only one thread ever receives, so the lock is never contended.
+/// none of them touch the cothread's store. The inbox sits behind a mutex so
+/// the handle is `Sync` and can live in a wasmer `FunctionEnv`, which is how
+/// `program_exec.wasm`'s imports reach it.
 ///
 /// Dropping the handle stops the cothread. This is the only sender, so the
-/// worker's next `recv` fails and its loop ends; a parked worker unwinds out
-/// of the wasm it is suspended in and reaches the same place. No shutdown
-/// message and no join: the thread cannot outlive its own store, and nothing
-/// here waits on it.
+/// worker's next `recv` fails and its loop ends; a parked worker unwinds out of
+/// the wasm it is suspended in and reaches the same place. No shutdown message
+/// and no join: the thread cannot outlive its own store.
 pub struct StylusHostBridge {
     outbox: SyncSender<ToCothread>,
     inbox: Mutex<Receiver<FromCothread>>,
@@ -260,11 +221,9 @@ impl StylusHostBridge {
     /// cothread's end to be installed in the store that is about to be moved
     /// over.
     ///
-    /// Only [`crate::stylus_host::StylusHostStore::spawn`] should call this —
-    /// a `WorkerChannel` with no cothread behind it is a deadlock waiting to
-    /// happen. It lives here because both ends are defined here, and it exists
-    /// at all so `spawn` can build the pair without reaching into this type's
-    /// private fields.
+    /// Only [`crate::stylus_host::StylusHostStore::spawn`] should call this — a
+    /// `WorkerChannel` with no cothread behind it is a deadlock waiting to
+    /// happen.
     pub(crate) fn rendezvous() -> (Self, Arc<WorkerChannel>) {
         // Rendezvous channels: the two threads strictly alternate, and a zero
         // capacity is what makes "the other side is parked" true by
@@ -320,10 +279,8 @@ impl StylusHostBridge {
     /// Runs a `user_host` export on the cothread, lending it a window onto
     /// `memory` for the duration.
     ///
-    /// The window is captured here rather than by the caller so that the one
-    /// place it is taken is the one place it is used, and so that every
-    /// crossing gets a fresh capture — a memory that grew since the last one
-    /// is picked up.
+    /// The window is captured here so that every crossing gets a fresh one and
+    /// a memory that grew since the last is picked up.
     ///
     /// # Safety
     ///

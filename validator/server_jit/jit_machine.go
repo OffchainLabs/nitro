@@ -34,9 +34,8 @@ type JitMachine struct {
 }
 
 func createJitMachine(jitBinary string, machineDir string, cranelift bool, wasmMemoryUsageLimit int, maxExecutionTime time.Duration, _ common.Hash, fatalErrChan chan error) (*JitMachine, error) {
-	// The directory, not the replay binary: jit takes replay.wasm and the
-	// library modules it was built with from the same place, so the two cannot
-	// be drawn from different builds.
+	// jit takes replay.wasm and the library modules it was built with from this
+	// one directory, so the two cannot be drawn from different builds.
 	invocation := []string{"--machine-dir", machineDir}
 	if cranelift {
 		invocation = append(invocation, "--cranelift")

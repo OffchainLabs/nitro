@@ -7,8 +7,7 @@
 //! Everything here is built into the **replay store**; its counterpart on the
 //! other side is [`crate::stylus_host::hostios`]. `replay.wasm` imports
 //! `programs.*` to drive Stylus, and this module answers those imports out of
-//! the machine's own `user_host.wasm`, `program_exec.wasm` and `forward.wasm`
-//! rather than a native reimplementation:
+//! the machine's own `user_host.wasm`, `program_exec.wasm` and `forward.wasm`:
 //!
 //! - `start_program` and `send_response` bind straight to `program_exec.wasm`, instantiated in the
 //!   replay store, because they must return to Go while the program stays parked on the other
@@ -17,8 +16,7 @@
 //!
 //! The trampolines are generated from `replay.wasm`'s own import signatures
 //! rather than a hardcoded list, so a machine that adds or drops a `programs`
-//! entry point needs no change here — which is the same version-independence
-//! that motivates loading the modules at all.
+//! entry point needs no change here.
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -118,12 +116,11 @@ pub(crate) fn instantiate_program_exec(
 
 /// The `hostio` namespace as `program_exec.wasm` imports it.
 ///
-/// The complement of [`crate::stylus_host::hostios::user_host_hostios`]: `hostio` has two
-/// importers and they sit in different stores, so each store defines only what
-/// the module in it actually asks for. Both of these hand back a bare `u32`; it
-/// is program_exec's own `check_program_done` that decides whether the value is
-/// a request id or a terminal status, which is precisely the protocol logic
-/// jit no longer owns.
+/// The complement of [`crate::stylus_host::hostios::user_host_hostios`]:
+/// `hostio` has two importers in different stores, so each store defines only
+/// what the module in it asks for. Both of these hand back a bare `u32`; it is
+/// program_exec's own `check_program_done` that decides whether the value is a
+/// request id or a terminal status, which is protocol logic jit does not own.
 fn program_exec_hostios(store: &mut Store, env: &FunctionEnv<WasmEnv>) -> Exports {
     let mut ns = Exports::new();
     ns.insert(
@@ -177,13 +174,10 @@ fn rpc(
 
 /// The bridge to the Stylus host store, started on first use.
 ///
-/// Deliberately lazy, for the fork. `WasmEnv::acquire_input` forks on the
-/// first wavmio call and documents that the process is single-threaded there,
-/// so a cothread spawned earlier would not survive into the child. Note the
-/// complement: the library modules must be *compiled* before that same fork,
-/// because wasmer compiles through rayon and the child inherits none of its
-/// worker threads — see [`CompiledLibraries`]. Compile early, instantiate
-/// late.
+/// Lazy for the fork: `WasmEnv::acquire_input` forks on the first wavmio call,
+/// and a cothread spawned before it would not survive into the child. The
+/// library modules must be *compiled* before that same fork — see
+/// [`CompiledLibraries`]. Compile early, instantiate late.
 fn bridge(env: &mut FunctionEnvMut<WasmEnv>) -> Result<Arc<StylusHostBridge>> {
     if let Some(bridge) = &env.data().bridge {
         return Ok(bridge.clone());

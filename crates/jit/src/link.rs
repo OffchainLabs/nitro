@@ -3,12 +3,11 @@
 
 //! Linking of the WAVM library modules under wasmer.
 //!
-//! The proof machine links `replay.wasm` against a fixed set of library
-//! modules by mangled symbol: an import `(module, name)` is satisfied by the
-//! export `{module}__{name}` of some previously loaded library
+//! The proof machine links `replay.wasm` against a fixed set of library modules
+//! by mangled symbol: an import `(module, name)` is satisfied by the export
+//! `{module}__{name}` of some previously loaded library
 //! (`prover::machine::Module::from_binary`). Reproducing that rule here is what
-//! lets jit run the very same `user_host.wasm` bytes the prover does, instead
-//! of a native reimplementation that has to be kept in lockstep with them.
+//! lets jit run the very same `user_host.wasm` bytes the prover does.
 
 use std::{collections::HashMap, path::Path};
 
@@ -17,12 +16,14 @@ use wasmer::{Engine, Extern, Imports, Instance, Module, Store};
 
 /// Marks an import that must be resolved against the *caller's* module rather
 /// than the importer's. The prover strips this prefix before qualifying the
-/// name and emits `CrossModuleForward` instead of `CrossModuleCall`
-/// (`prover::machine::Module::FORWARDING_PREFIX`).
+/// name and emits `CrossModuleForward` instead of `CrossModuleCall`, for system
+/// modules only (`prover::machine::Module::from_binary`, `allow_hostapi`).
 ///
-/// Only `forward.wasm` uses it. Under wasmer the call itself is an ordinary
-/// direct call; what the prefix changes is which memory `wavm_caller_*` sees,
-/// which the caller-window stack handles separately.
+/// Only `forward.wasm` uses it, and only library modules pass through
+/// [`Linker`], so stripping unconditionally here matches the prover. Under
+/// wasmer the call itself is an ordinary direct call; what the prefix changes is
+/// which memory `wavm_caller_*` sees, which the caller-window stack handles
+/// separately.
 const FORWARDING_PREFIX: &str = "arbitrator_forward__";
 
 /// Accumulates the exports of already-instantiated modules and resolves later
@@ -51,10 +52,9 @@ impl Linker {
     /// library first and from `host` second, then records its exports for
     /// later modules.
     ///
-    /// An import that matches neither is a hard error. Stubbing it would let a
-    /// version mismatch between the jit binary and the machine directory
-    /// resurface as wrong-but-running behaviour, which is the failure mode
-    /// this whole mechanism exists to remove.
+    /// An import that matches neither is a hard error, never a stub: a stub
+    /// would turn a mismatch between the jit binary and the machine directory
+    /// into wrong-but-running behaviour.
     pub(crate) fn instantiate(
         &mut self,
         store: &mut Store,
@@ -103,8 +103,8 @@ pub(crate) const REPLAY_WASM: &str = "replay.wasm";
 /// `WasmEnv::acquire_input` forks on the first wavmio call, and wasmer compiles
 /// through rayon: the child inherits rayon's pool structures but none of its
 /// worker threads, so a `Module::new` after the fork waits on a latch nothing
-/// will ever satisfy. Compiling in the parent sidesteps that entirely, and the
-/// children get the result for free through copy-on-write.
+/// will ever satisfy. Compiling in the parent avoids that, and the children get
+/// the result through copy-on-write.
 pub struct CompiledLibraries {
     engine: Engine,
     user_host: Module,
@@ -142,19 +142,19 @@ impl CompiledLibraries {
         &self.program_exec
     }
 
-    /// The compiled `user_host.wasm` and `forward.wasm`, and the engine that
-    /// produced all three. Only [`crate::stylus_host::build_store`] needs
-    /// these: the store it builds must run on the engine they were compiled
-    /// with, so handing out the modules without it would be a mismatch waiting
-    /// to happen.
+    /// The compiled `user_host.wasm`, `forward.wasm` and the engine that
+    /// produced all three, for [`crate::stylus_host::build_store`]. The store
+    /// it builds must run on that engine, so the three are handed out together.
     pub(crate) fn user_host(&self) -> &Module {
         &self.user_host
     }
 
+    /// See [`user_host`](Self::user_host).
     pub(crate) fn forward(&self) -> &Module {
         &self.forward
     }
 
+    /// See [`user_host`](Self::user_host).
     pub(crate) fn engine(&self) -> &Engine {
         &self.engine
     }

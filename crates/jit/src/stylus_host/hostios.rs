@@ -206,10 +206,9 @@ fn unlink_module(mut env: FunctionEnvMut<StylusHostEnv>) {
 /// `program_exec.wasm` imports a different pair from the same namespace —
 /// `program_call_main` and `program_continue` — but it is instantiated in the
 /// main thread's store, so those are built there instead by
-/// `crate::programs::program_exec_hostios`. Defining them here as well
-/// would leave this store offering functions nothing in it imports, and would
-/// turn a program_exec instantiated on the wrong side into a runtime error
-/// rather than an unresolved import.
+/// `crate::programs::program_exec_hostios`. Each store defining only what the
+/// module in it imports is what makes a `program_exec` instantiated on the wrong
+/// side fail as an unresolved import rather than at call time.
 pub(crate) fn user_host_hostios(store: &mut StoreMut, env: &FunctionEnv<StylusHostEnv>) -> Exports {
     let mut ns = Exports::new();
     macro_rules! func {
@@ -223,7 +222,7 @@ pub(crate) fn user_host_hostios(store: &mut StoreMut, env: &FunctionEnv<StylusHo
 
     // Parks the running program and hands control back to the main thread.
     // Without a cothread there is no second stack to park on, and
-    // `StylusHostEnv::channels` says so rather than deadlocking.
+    // `StylusHostEnv::channel` says so rather than deadlocking.
     func!("program_request", |mut env: FunctionEnvMut<
         StylusHostEnv,
     >,
@@ -311,19 +310,18 @@ pub(crate) fn user_host_hostios(store: &mut StoreMut, env: &FunctionEnv<StylusHo
 /// Wraps one of `forward.wasm`'s `vm_hooks__*` exports so that the program
 /// calling it is the caller for the duration.
 ///
-/// This is the program side of the boundary. Its counterpart is
-/// [`super::call_user_host`], which does the same for the host side; between them,
-/// whoever crosses into user_host names the caller for that crossing and no
-/// ambient caller spans a program's execution.
+/// The program side of the boundary; [`super::call_user_host`] is the host
+/// side. Between them, whoever crosses into user_host names the caller for that
+/// crossing, so no ambient caller spans a program's execution.
 ///
-/// `forward.wasm` is wrapped rather than replaced. Past its wrappers it holds
-/// the trap flag that `user_host` sets on any hostio error, and the `$check`
-/// that turns the flag into a trap in the program's own frame — the thing that
+/// `forward.wasm` is wrapped rather than replaced: past its wrappers it holds
+/// the trap flag `user_host` sets on any hostio error, and the `$check` that
+/// turns the flag into a trap in the program's own frame — the thing that
 /// decides when a Stylus program fails. Synthesizing that here would put
-/// consensus-visible control flow back into jit.
+/// consensus-visible control flow into jit.
 ///
-/// The signature comes from forward's own export, so nothing here hardcodes
-/// the hostio list.
+/// The signature comes from forward's own export, so nothing here hardcodes the
+/// hostio list.
 fn vm_hook_trampoline(
     store: &mut StoreMut,
     env: &FunctionEnv<StylusHostEnv>,

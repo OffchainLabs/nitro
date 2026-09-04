@@ -3,10 +3,9 @@
 
 //! Runs a Stylus program on its own thread and relays its host requests.
 //!
-//! This used to live in `crates/jit`, back when jit implemented the Stylus
-//! host itself. jit now runs the machine's own `user_host.wasm` instead, and
-//! cannot report what this tool needs — the benchmark counters live inside
-//! that module's linear memory — so the machinery moved to its only consumer.
+//! A native runner rather than jit's, because the counters this tool reports
+//! live inside the loaded `user_host.wasm`'s linear memory, where jit cannot
+//! reach them.
 
 #![allow(clippy::too_many_arguments)]
 
@@ -164,10 +163,9 @@ pub fn exec_wasm(
             .map_err(|_| eyre!("failed sending message to thread"))
     });
 
-    // `tothread_tx` is deliberately dropped here. Answering a program's host
-    // requests is not something this tool does — a scenario that called out
-    // would panic in `run` — and dropping the sender makes the program's wait
-    // for a reply fail at once instead of after a timeout.
+    // This tool never answers a program's host requests, so dropping the sender
+    // makes a program that waits for a reply fail at once rather than after a
+    // timeout.
     drop(tothread_tx);
 
     Ok(CothreadHandler {

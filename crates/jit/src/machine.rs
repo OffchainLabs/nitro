@@ -4,11 +4,10 @@
 //! The **replay store**: `replay.wasm` and `program_exec.wasm`, on the main
 //! thread.
 //!
-//! [`instantiate`] builds it, [`WasmEnv`] is its host state, and the
-//! `imports` table below is what `replay.wasm` asks for — wavmio, brotli,
-//! arbcrypto and wasi. The one namespace not built here is `programs`, which
-//! comes from `crate::programs` because answering it means reaching across to
-//! the Stylus host store.
+//! [`instantiate`] builds it, [`WasmEnv`] is its host state, and the `imports`
+//! table below is what `replay.wasm` asks for. The one namespace not built here
+//! is `programs`, which comes from `crate::programs` because answering it means
+//! reaching across to the Stylus host store.
 //!
 //! This module also owns the process lifecycle that surrounds a validation:
 //! [`CompiledModule`] and its cache, [`Escape`], and the fork in
@@ -262,15 +261,15 @@ pub struct WasmEnv {
     /// Validation input (globals, inbox, preimages). Note: module_asms is drained
     /// into the `module_asms` field below during loading, so it will be empty at runtime.
     pub input: ValidationInput,
-    /// Arc-wrapped module assemblies, drained from `input.module_asms` to allow
-    /// cheap cloning when passing modules to stylus program threads.
+    /// Activated Stylus programs, drained from `input.module_asms` at load and
+    /// copied into the Stylus host store when its cothread starts.
     pub module_asms: HashMap<Bytes32, ModuleAsm>,
     /// The purpose and connections of this process
     pub process: ProcessEnv,
     /// The machine's library modules, compiled before any fork and shared with
     /// every child through copy-on-write.
     pub libraries: Option<Arc<crate::link::CompiledLibraries>>,
-    /// The second stack the library modules park on, started on first use.
+    /// Handle on the cothread the library modules park on, started on first use.
     pub bridge: Option<Arc<crate::bridge::StylusHostBridge>>,
 }
 

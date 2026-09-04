@@ -518,17 +518,16 @@ fn test_f64_binary_nan_canonicalization() -> Result<()> {
     Ok(())
 }
 
-/// Spike for the store-placement question in the plan: can a module compiled by
-/// a plain engine be instantiated into a store whose engine carries the Stylus
-/// middleware stack?
+/// A module compiled by a plain engine can be instantiated into a store whose
+/// engine carries the Stylus middleware stack.
 ///
-/// This matters because a wasmer `Store` has exactly one engine. The Stylus
-/// engine pushes ink metering and depth checking onto every module it compiles
-/// (`CompileConfig::push_stylus_middlewares`), which must never be applied to
-/// `user_host.wasm`. If instantiation is engine-agnostic then `user_host.wasm`,
-/// `forward.wasm` and the Stylus user programs can share one store — each
-/// compiled by the engine appropriate to it — and no cross-store call is needed
-/// on the hostio path.
+/// The whole single-store design rests on this. A wasmer `Store` has exactly one
+/// engine, and the Stylus engine pushes ink metering and depth checking onto
+/// every module it compiles (`CompileConfig::push_stylus_middlewares`), which
+/// must never be applied to `user_host.wasm`. Because instantiation is
+/// engine-agnostic, `user_host.wasm`, `forward.wasm` and the Stylus programs
+/// share one store — each compiled by the engine appropriate to it — and the
+/// hostio path needs no cross-store call.
 #[test]
 fn cross_engine_instantiation() -> Result<()> {
     use prover::programs::config::CompileConfig;
@@ -816,11 +815,12 @@ fn request(m: &mut impl DriveUserHost, id: i32) -> Result<(i32, Vec<u8>)> {
 /// it against `stylus::native::activate` called directly.
 ///
 /// Activation is the one consensus-critical `programs` entry point that needs
-/// no cothread, which makes it the first place the loaded module can be proven
-/// to produce the same answer as jit's native path: same module hash, same
-/// activation gas, same footprint. It also exercises the caller-relative memory
-/// hostios for real — user_host reads the wasm out of the caller's memory a
-/// word at a time and writes every result back the same way.
+/// no cothread, which makes it the cheapest place to prove the loaded module
+/// agrees with `stylus::native::activate`, the entry point arbos calls over
+/// cgo: same module hash, same activation gas, same footprint. It also
+/// exercises the caller-relative memory hostios for real — user_host reads the
+/// wasm out of the caller's memory a word at a time and writes every result
+/// back the same way.
 #[test]
 fn activate_through_loaded_user_host() -> Result<()> {
     let program = stylus_test_program("keccak");
@@ -913,7 +913,7 @@ fn activate_through_loaded_user_host() -> Result<()> {
     assert_eq!(
         module_hash,
         *native_module.hash(),
-        "module hash from loaded user_host differs from the native prover"
+        "module hash from loaded user_host differs from stylus::native::activate"
     );
     assert_eq!(gas_left, native_gas, "activation gas differs");
     assert_eq!(footprint, native_data.footprint, "footprint differs");

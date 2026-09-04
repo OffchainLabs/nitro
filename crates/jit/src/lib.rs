@@ -17,13 +17,12 @@
 //!   them. Its host state is `stylus_host::StylusHostEnv`, and
 //!   `stylus_host::build_store` builds it.
 //!
-//! Only one of those two env types is named for its store. `WasmEnv` predates
-//! the split and is shared with upstream nitro, so it keeps that name to hold
-//! the diff down; the store it serves is named here instead.
+//! `WasmEnv` is the one env not named for its store; it is shared with upstream
+//! nitro, so the store it serves is named here instead.
 //!
-//! The split is not a design preference. A Stylus program calls back into Go
-//! part-way through executing, and wasmer cannot suspend a call, so the program
-//! has to be parked on a second real thread while the host services it.
+//! The split is forced: a Stylus program calls back into Go part-way through
+//! executing, and wasmer cannot suspend a call, so the program has to be parked
+//! on a second real thread while the host services it.
 //! `bridge::StylusHostBridge` is the main thread's handle on that thread; see
 //! `bridge` for why a store cannot simply be shared.
 //!

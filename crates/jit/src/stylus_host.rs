@@ -49,11 +49,10 @@ pub(crate) mod hostios;
 ///
 /// The Stylus middleware runs at compile time and `deserialize_unchecked` skips
 /// the artifact's header check, so what matters here is the target and compiler
-/// backend, not the Stylus version an artifact was compiled at — which jit no
-/// longer sees, since `create_stylus_config` is now handled inside the loaded
-/// `user_host.wasm`. The Go side compiles artifacts at the chain's version and
-/// this has always read them back at the default; that is the same path the
-/// tests take.
+/// backend, not the Stylus version an artifact was compiled at. That version is
+/// `create_stylus_config`'s business, inside the loaded `user_host.wasm`, and
+/// jit never sees it: the Go side compiles artifacts at the chain's version and
+/// this reads them back at the default.
 fn stylus_engine() -> Engine {
     CompileConfig::default().engine(stylus::target_cache::target_native())
 }
@@ -102,12 +101,11 @@ pub(crate) fn build_store(
     );
     host.register_namespace("wasi_snapshot_preview1", wasi);
 
-    // user_host imports forward.set_trap while forward imports 42 symbols from
-    // user_host, so the two cannot be instantiated in either order. The prover
-    // has no such constraint — it collects every library's exports before
-    // linking any — so this trampoline stands in for set_trap until forward
-    // exists. One forward declaration beats forward's 42, and implementing
-    // set_trap natively would put trap semantics back into jit.
+    // user_host imports forward.set_trap while forward imports user_host's
+    // vm_hooks, so neither can be instantiated first. The prover has no such
+    // constraint, collecting every library's exports before linking any, so
+    // this trampoline stands in for set_trap until forward exists.
+    // Implementing set_trap natively would put trap semantics into jit.
     let trap = Arc::new(std::sync::OnceLock::<Function>::new());
     let trap_env = FunctionEnv::new(&mut store, trap.clone());
     host.define(
@@ -167,9 +165,9 @@ pub(crate) struct StylusHostStore {
     env: FunctionEnv<StylusHostEnv>,
     /// The instantiated `user_host.wasm`.
     ///
-    /// Nothing running reads this: `build_store` already cached the exports and
-    /// memory the host path needs into `env`, so the instance itself is only
-    /// kept alive by `store`. Tests use it to enumerate the real export set.
+    /// `build_store` caches the exports and memory the host path needs into
+    /// `env`, so nothing running reads this; tests use it to enumerate the real
+    /// export set.
     #[cfg_attr(not(test), allow(dead_code))]
     user_host: Instance,
 }
@@ -231,16 +229,15 @@ impl StylusHostStore {
     ///
     /// Services calls from the main thread — `get_request`, `set_response` and
     /// the rest — by re-entering this store, and returns when told to resume.
-    /// That re-entry is safe by construction: `user_host::send_request`
-    /// deliberately holds no Rust borrows across the boundary so that exactly
-    /// these callbacks can run
+    /// That re-entry is safe by construction: `user_host::send_request` holds no
+    /// Rust borrows across the boundary so that exactly these callbacks can run
     /// (`crates/wasm-libraries/user-host/src/program.rs`).
     ///
-    /// Associated rather than a method, and that is forced: this runs inside
-    /// the `program_request` hostio, where wasmer supplies only a
-    /// `FunctionEnvMut` — no `StylusHostStore` value is reachable, because the
-    /// one that exists is in [`main_loop`](Self::main_loop)'s frame, mutably
-    /// borrowed by the call in progress.
+    /// Associated rather than a method because this runs inside the
+    /// `program_request` hostio, where wasmer supplies only a `FunctionEnvMut`:
+    /// the one `StylusHostStore` that exists is in
+    /// [`main_loop`](Self::main_loop)'s frame, mutably borrowed by the call in
+    /// progress.
     pub(super) fn park(env: &mut FunctionEnvMut<StylusHostEnv>, id: u32) -> Result<u32> {
         let channel = env.data().channel()?;
         channel.send(FromCothread::Parked(id))?;
@@ -302,10 +299,9 @@ enum Dispatched {
 /// Reaching into the store without moving it to a cothread.
 ///
 /// Test-only on purpose: [`StylusHostStore::spawn`] is the whole of the running
-/// system's interface to this type, and these would let production code pair
-/// the store with a foreign handle again. Tests need them to drive
-/// `user_host.wasm` in-process, which is what makes the loaded modules
-/// assertable without a live cothread.
+/// system's interface to this type, and these would let production code pair the
+/// store with a foreign handle. Tests need them to drive `user_host.wasm`
+/// in-process, without a live cothread.
 #[cfg(test)]
 impl StylusHostStore {
     pub(crate) fn store(&self) -> &Store {
@@ -364,10 +360,9 @@ pub(crate) enum CallerModule {
     /// A module in this store driving the `programs__*` entry points.
     ///
     /// Only tests construct this: in a real run the driver is `replay.wasm` on
-    /// the other thread, which is `Parked` below. It exists so a test can call
-    /// a `user_host` export in-process, against a stand-in memory in this same
-    /// store, without standing up a cothread — which is what makes the loaded
-    /// modules assertable on their own.
+    /// the other thread, which is `Parked` below. It lets a test call a
+    /// `user_host` export in-process, against a stand-in memory in this same
+    /// store.
     #[cfg_attr(not(test), allow(dead_code))]
     Host(Memory),
     /// The same, but owned by the parked main thread — `replay.wasm`.
@@ -411,17 +406,13 @@ pub(crate) struct StylusHostEnv {
 ///
 /// The caller cannot be an argument to the hostios that consult it — those are
 /// invoked by wasm with exactly the arguments their importer declares, so a
-/// `FunctionEnv` is their only channel to Rust state. Eight read it:
+/// `FunctionEnv` is their only channel to Rust state. The readers are
+/// `env.wavm_caller_{load8,load32,store8,store32}` and
+/// `hostio.user_{ink_left,ink_status,set_ink}` in `user_host.wasm`, plus
+/// `console.log_txt` in a debug-built Stylus program.
 ///
-/// - `user_host.wasm` imports `env.wavm_caller_{load8,load32,store8,store32}` to reach the memory
-///   of whoever called it, and `hostio.user_{ink_left,ink_status,set_ink}` to meter the running
-///   program;
-/// - a debug-built **Stylus program** imports `console.log_txt`, whose text lives in the program's
-///   own memory, so it resolves through the caller too.
-///
-/// Making it an argument *here* is the next best thing, and the reason
-/// `StylusHostEnv::set_caller` is private: the field can only be written for the
-/// span of one call.
+/// Making it an argument *here* is why `StylusHostEnv::set_caller` is private:
+/// the field can only be written for the span of one call.
 fn call_user_host<S: AsStoreMut>(
     store: &mut S,
     env: &FunctionEnv<StylusHostEnv>,
@@ -524,10 +515,9 @@ impl StylusHostEnv {
 
     /// Adopts the clock and PRNG `replay.wasm` is using.
     ///
-    /// Sharing is not an optimisation: the proof machine has one
-    /// `wasi_stub.wasm` instance serving both modules, so any `random_get` or
-    /// `clock_time_get` user_host performs consumes from the same stream
-    /// replay sees. Separate state would silently diverge.
+    /// The proof machine has one `wasi_stub.wasm` instance serving both modules,
+    /// so any `random_get` or `clock_time_get` user_host performs consumes from
+    /// the same stream replay sees. Separate state would silently diverge.
     fn set_go_state(&mut self, go_state: Arc<Mutex<GoRuntimeState>>) {
         self.go_state = go_state;
     }

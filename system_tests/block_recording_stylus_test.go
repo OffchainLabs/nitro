@@ -6,14 +6,13 @@
 package arbtest
 
 // The Stylus half of the block-recording corpus: contract-to-contract calls,
-// error paths, and the user_host hostio surface. Split out from
-// block_recording_test.go because these are the slowest and most numerous
-// recordings, and are worth being able to leave out.
+// error paths, and the user_host hostio surface. These are the slowest and most
+// numerous recordings, so they carry a tag of their own and can be left out.
 //
-// Both tags are required, and deliberately: the shared helpers these tests
-// call — setupRecordingTest, recordBlockInputs, recordingKV — live in
-// block_recording_test.go behind `block_recording`, so this file is a strict
-// extension of that build rather than a build of its own.
+// Both tags are required: the shared helpers these tests call —
+// setupRecordingTest, recordBlockInputs, recordingKV — live in
+// block_recording_test.go behind `block_recording`, so this file extends that
+// build rather than being one of its own.
 
 import (
 	"encoding/binary"
