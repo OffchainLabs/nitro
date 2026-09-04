@@ -1258,7 +1258,14 @@ func (s *Sequencer) createBlockWithRegularTxs(ctx context.Context) (*execution.S
 		s.blockTxOrderer = containers.None[txOrderer]()
 	}()
 
-	return s.createBlockWithTxOrderer(ctx, orderer, statedb)
+	sequencedMsg, throttle := s.createBlockWithTxOrderer(ctx, orderer, statedb)
+
+	// For testing, record the throttle duration for this block hash so tests can assert on it.
+	if s.blockThrottlesForTesting != nil {
+		s.blockThrottlesForTesting[sequencedMsg.MsgResult.BlockHash] = throttle
+	}
+
+	return sequencedMsg, throttle
 }
 
 // createBlockWithTxOrderer creates one block from the txs yielded by the orderer; split from
@@ -1814,25 +1821,13 @@ func (s *Sequencer) RecordBlockThrottlesForTesting() {
 	s.blockThrottlesForTesting = make(map[common.Hash]time.Duration)
 }
 
-// recordBlockThrottleForTesting records the throttle fed into the pacing state for a produced
-// block; a nil sequencedMsg means no block was made and there is nothing to attribute it to.
-func (s *Sequencer) recordBlockThrottleForTesting(sequencedMsg *execution.SequencedMsg, throttle time.Duration) {
-	if sequencedMsg == nil || sequencedMsg.MsgResult == nil {
-		return
-	}
+// TakeBlockThrottlesForTesting returns the recorded throttles and stops recording.
+func (s *Sequencer) TakeBlockThrottlesForTesting() map[common.Hash]time.Duration {
 	s.createBlockMutex.Lock()
 	defer s.createBlockMutex.Unlock()
-	if s.blockThrottlesForTesting != nil {
-		s.blockThrottlesForTesting[sequencedMsg.MsgResult.BlockHash] = throttle
-	}
-}
-
-// BlockThrottleForTesting returns the throttle the sequencer chose after producing the given block.
-func (s *Sequencer) BlockThrottleForTesting(blockHash common.Hash) (time.Duration, bool) {
-	s.createBlockMutex.Lock()
-	defer s.createBlockMutex.Unlock()
-	throttle, ok := s.blockThrottlesForTesting[blockHash]
-	return throttle, ok
+	throttles := s.blockThrottlesForTesting
+	s.blockThrottlesForTesting = nil
+	return throttles
 }
 
 func (s *Sequencer) hasPendingRegularTxs() bool {
@@ -1892,7 +1887,6 @@ func (s *Sequencer) StartSequencing(ctx context.Context) (*execution.SequencedMs
 	switch turn {
 	case regularSequencingTurn:
 		sequencedMsg, throttleRegularSequencingFor := s.createBlockWithRegularTxs(ctx)
-		s.recordBlockThrottleForTesting(sequencedMsg, throttleRegularSequencingFor)
 		s.sequencingState = sequencingStateAfterRegularSequencing(s.sequencingState, throttleRegularSequencingFor, now)
 		return sequencedMsg, 0
 	case delayedSequencingTurn:

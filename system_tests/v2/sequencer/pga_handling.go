@@ -212,6 +212,7 @@ func init() {
 		included := bids[:10]
 		requireIncluded(env, included)
 		requireBlockOrder(env, included)
+		throttles := sequencer.TakeBlockThrottlesForTesting()
 		for i, bid := range included {
 			receipt := bid.receipt
 			if i > 0 {
@@ -229,7 +230,7 @@ func init() {
 			if i == len(included)-1 {
 				wantThrottle = pgaMaxBlockSpeed
 			}
-			throttle, ok := sequencer.BlockThrottleForTesting(receipt.BlockHash)
+			throttle, ok := throttles[receipt.BlockHash]
 			env.True(ok, "no recorded throttle for block %v", receipt.BlockNumber)
 			env.Equal(wantThrottle, throttle, "block %v throttle", receipt.BlockNumber)
 		}
