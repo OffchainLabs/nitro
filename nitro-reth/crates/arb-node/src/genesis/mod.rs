@@ -3,9 +3,10 @@
 //! Nitro genesis construction and ArbOS state initialization.
 
 mod arbos;
+mod database;
 mod document;
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, fmt, sync::Arc};
 
 use ::arbos::{header::compute_arbos_mixhash, types::ParsedInitMessage};
 use alloy_genesis::{Genesis, GenesisAccount};
@@ -17,7 +18,10 @@ pub use arbos::{
 pub use document::NitroGenesis;
 pub(crate) use document::chain_spec_from_nitro_genesis;
 use document::resolve_chain_spec_from_genesis_file;
-use eyre::{ensure, eyre};
+use eyre::{WrapErr, ensure, eyre};
+use reth_db::mdbx::DatabaseArguments;
+use reth_node_core::dirs::{ChainPath, DataDirPath};
+use reth_tasks::Runtime;
 use revm::database::{EmptyDB, State, StateBuilder};
 use revm_database::states::bundle_state::BundleRetention;
 
@@ -29,7 +33,31 @@ use crate::{
 const NITRO_GENESIS_GAS_LIMIT: u64 = 1 << 50;
 const NITRO_GENESIS_BASE_FEE: u128 = 100_000_000;
 
-pub fn resolve_chain_spec(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GenesisSource {
+    Database,
+    GenesisFile,
+    ChainSpec,
+}
+
+impl fmt::Display for GenesisSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Database => "database",
+            Self::GenesisFile => "genesis-file",
+            Self::ChainSpec => "chain-spec",
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct ChainSpecResolution {
+    pub chain_spec: Arc<ArbChainSpec>,
+    pub source: GenesisSource,
+    pub ignored_genesis_file: bool,
+}
+
+fn resolve_chain_spec_without_database(
     chain_spec: &Arc<ArbChainSpec>,
     rollup_args: &RollupArgs,
 ) -> eyre::Result<Arc<ArbChainSpec>> {
@@ -42,6 +70,47 @@ pub fn resolve_chain_spec(
     }
     ensure_resolved(chain_spec, "requires --genesis")?;
     Ok(Arc::clone(chain_spec))
+}
+
+pub fn resolve_chain_spec(
+    chain_spec: &Arc<ArbChainSpec>,
+    rollup_args: &RollupArgs,
+    data_dir: &ChainPath<DataDirPath>,
+    database_args: DatabaseArguments,
+    runtime: Runtime,
+) -> eyre::Result<ChainSpecResolution> {
+    ensure!(
+        rollup_args.genesis.is_none() || chain_spec.is_pending(),
+        "--genesis can only be used with chain-info that has no embedded genesis"
+    );
+
+    if chain_spec.is_pending()
+        && let Some(resolved) =
+            database::resolve_chain_spec(chain_spec, data_dir, database_args, runtime)
+                .wrap_err_with(|| {
+                    format!(
+                        "resolve genesis from database at {}",
+                        data_dir.db().display()
+                    )
+                })?
+    {
+        return Ok(ChainSpecResolution {
+            chain_spec: resolved,
+            source: GenesisSource::Database,
+            ignored_genesis_file: rollup_args.genesis.is_some(),
+        });
+    }
+
+    let chain_spec = resolve_chain_spec_without_database(chain_spec, rollup_args)?;
+    Ok(ChainSpecResolution {
+        source: if rollup_args.genesis.is_some() {
+            GenesisSource::GenesisFile
+        } else {
+            GenesisSource::ChainSpec
+        },
+        chain_spec,
+        ignored_genesis_file: false,
+    })
 }
 
 pub(crate) fn build_genesis(
@@ -427,7 +496,7 @@ mod tests {
         )
         .expect("write genesis");
 
-        let resolved = resolve_chain_spec(
+        let resolved = resolve_chain_spec_without_database(
             &pending,
             &RollupArgs {
                 genesis: Some(path.clone()),
@@ -453,11 +522,11 @@ mod tests {
             )
             .expect("resolved chain spec"),
         );
-        let unchanged = resolve_chain_spec(&resolved, &RollupArgs::default())
+        let unchanged = resolve_chain_spec_without_database(&resolved, &RollupArgs::default())
             .expect("reuse resolved chain spec");
         assert!(Arc::ptr_eq(&resolved, &unchanged));
 
-        let error = resolve_chain_spec(
+        let error = resolve_chain_spec_without_database(
             &resolved,
             &RollupArgs {
                 genesis: Some("genesis.json".into()),
@@ -473,7 +542,7 @@ mod tests {
 
         let pending =
             Arc::new(ArbChainSpec::pending(resolved.chain_config().clone()).expect("pending spec"));
-        let error = resolve_chain_spec(&pending, &RollupArgs::default())
+        let error = resolve_chain_spec_without_database(&pending, &RollupArgs::default())
             .expect_err("pending chain spec must require external genesis");
         assert!(error.to_string().contains("requires --genesis"));
     }
