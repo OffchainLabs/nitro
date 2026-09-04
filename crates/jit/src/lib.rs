@@ -17,9 +17,6 @@
 //!   them. Its host state is `stylus_host::StylusHostEnv`, and
 //!   `stylus_host::build_store` builds it.
 //!
-//! `WasmEnv` is the one env not named for its store; it is shared with upstream
-//! nitro, so the store it serves is named here instead.
-//!
 //! The split is forced: a Stylus program calls back into Go part-way through
 //! executing, and wasmer cannot suspend a call, so the program has to be parked
 //! on a second real thread while the host services it.
@@ -65,15 +62,7 @@ pub struct Opts {
 
 #[derive(Clone, Debug, Args)]
 pub struct ValidatorOpts {
-    /// The machine directory to validate against: `replay.wasm` plus the
-    /// library modules it was built with.
-    ///
-    /// The directory is the unit, not the replay binary. jit runs the Stylus
-    /// host by executing that machine's own `user_host.wasm`, `forward.wasm`
-    /// and `program_exec.wasm`, so its hostio semantics follow the machine
-    /// rather than the version jit itself was built at — which only holds if
-    /// all four files come from one build. Naming the directory is what makes
-    /// mixing them inexpressible.
+    /// The directory that contains `replay.wasm` and library modules
     #[clap(short, long)]
     pub machine_dir: PathBuf,
     /// Use Cranelift backend

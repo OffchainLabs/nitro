@@ -6,8 +6,6 @@
 //! The proof machine links `replay.wasm` against a fixed set of library modules
 //! by mangled symbol: an import `(module, name)` is satisfied by the export
 //! `{module}__{name}` of some previously loaded library
-//! (`prover::machine::Module::from_binary`). Reproducing that rule here is what
-//! lets jit run the very same `user_host.wasm` bytes the prover does.
 
 use std::{collections::HashMap, path::Path};
 
@@ -50,11 +48,7 @@ impl Linker {
 
     /// Instantiates `module`, satisfying each import from a previously linked
     /// library first and from `host` second, then records its exports for
-    /// later modules.
-    ///
-    /// An import that matches neither is a hard error, never a stub: a stub
-    /// would turn a mismatch between the jit binary and the machine directory
-    /// into wrong-but-running behaviour.
+    /// later modules. An import that matches neither is a hard error.
     pub(crate) fn instantiate(
         &mut self,
         store: &mut Store,

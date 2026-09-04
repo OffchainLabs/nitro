@@ -202,13 +202,6 @@ fn unlink_module(mut env: FunctionEnvMut<StylusHostEnv>) {
 }
 
 /// The `hostio` namespace as `user_host.wasm` imports it.
-///
-/// `program_exec.wasm` imports a different pair from the same namespace —
-/// `program_call_main` and `program_continue` — but it is instantiated in the
-/// main thread's store, so those are built there instead by
-/// `crate::programs::program_exec_hostios`. Each store defining only what the
-/// module in it imports is what makes a `program_exec` instantiated on the wrong
-/// side fail as an unresolved import rather than at call time.
 pub(crate) fn user_host_hostios(store: &mut StoreMut, env: &FunctionEnv<StylusHostEnv>) -> Exports {
     let mut ns = Exports::new();
     macro_rules! func {
@@ -221,8 +214,6 @@ pub(crate) fn user_host_hostios(store: &mut StoreMut, env: &FunctionEnv<StylusHo
     func!("wavm_unlink_module", unlink_module);
 
     // Parks the running program and hands control back to the main thread.
-    // Without a cothread there is no second stack to park on, and
-    // `StylusHostEnv::channel` says so rather than deadlocking.
     func!("program_request", |mut env: FunctionEnvMut<
         StylusHostEnv,
     >,
@@ -309,19 +300,6 @@ pub(crate) fn user_host_hostios(store: &mut StoreMut, env: &FunctionEnv<StylusHo
 
 /// Wraps one of `forward.wasm`'s `vm_hooks__*` exports so that the program
 /// calling it is the caller for the duration.
-///
-/// The program side of the boundary; [`super::call_user_host`] is the host
-/// side. Between them, whoever crosses into user_host names the caller for that
-/// crossing, so no ambient caller spans a program's execution.
-///
-/// `forward.wasm` is wrapped rather than replaced: past its wrappers it holds
-/// the trap flag `user_host` sets on any hostio error, and the `$check` that
-/// turns the flag into a trap in the program's own frame — the thing that
-/// decides when a Stylus program fails. Synthesizing that here would put
-/// consensus-visible control flow into jit.
-///
-/// The signature comes from forward's own export, so nothing here hardcodes the
-/// hostio list.
 fn vm_hook_trampoline(
     store: &mut StoreMut,
     env: &FunctionEnv<StylusHostEnv>,
@@ -341,11 +319,6 @@ fn vm_hook_trampoline(
 }
 
 /// The `console` namespace a debug-built Stylus program imports.
-///
-/// The proof machine treats these as debug hostios outside consensus: the
-/// logging ones have empty bodies and the tee ones return their argument
-/// (`prover::host::Hostio::body`). jit additionally prints, which is the whole
-/// point of them for a Stylus developer and changes no state.
 fn console_hostios(
     store: &mut StoreMut,
     env: &FunctionEnv<StylusHostEnv>,
@@ -381,8 +354,7 @@ fn console_hostios(
     tee!("tee_f64", f64);
 
     // The text lives in the calling program's memory, so this sets the caller
-    // for itself the way a vm_hook trampoline does — it is the other door from
-    // a program into caller-relative code.
+    // for itself the way a vm_hook trampoline does
     ns.insert(
         "log_txt",
         Function::new_typed_with_env(

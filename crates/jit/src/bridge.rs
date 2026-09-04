@@ -14,14 +14,11 @@
 //! to it over a rendezvous.
 //!
 //! This module defines the messages ([`ToCothread`], [`FromCothread`]) and both
-//! ends of the channel ([`StylusHostBridge`], [`WorkerChannel`]). The cothread's
-//! end of the conversation is `StylusHostStore::main_loop`; read it alongside
-//! `StylusHostBridge::exchange`, which sends and blocks.
+//! ends of the channel ([`StylusHostBridge`], [`WorkerChannel`]).
 //!
 //! The dispatcher is a *primitive*, not a protocol. It knows three messages —
 //! run a `user_host` export, enter a program, resume a parked one — and never
-//! inspects a program's request type, status code or gas value. All of that
-//! lives in the loaded `program_exec.wasm` and `user_host.wasm`.
+//! inspects a program's request type, status code or gas value.
 //!
 //! **Everything in this file runs on the main thread**, and only ever sends and
 //! receives; nothing here touches the Stylus host store. The code that does runs
@@ -131,11 +128,6 @@ impl RawCallerMemory {
 }
 
 /// What the main thread asks the cothread to do.
-///
-/// Named for the direction it travels rather than as a request, because the
-/// loaded modules run a request protocol of their own — `program_request`,
-/// `programs__get_request`, `programs__set_response` — through this same path,
-/// and these three mean nothing to it.
 pub(crate) enum ToCothread {
     /// Run an export of `user_host.wasm` on behalf of the parked caller.
     CallUserHost {
@@ -149,26 +141,21 @@ pub(crate) enum ToCothread {
     Resume(u32),
 }
 
-/// What the cothread reports back. The other direction of [`ToCothread`].
+/// How entering or resuming a program ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Parked(u32),
+    Finished(u32),
+}
+
+/// What the cothread reports back.
 #[derive(Debug)]
 pub(crate) enum FromCothread {
     /// A `CallUserHost` finished with these results.
     Returned(Vec<Value>),
-    /// The program stopped inside `program_request` and wants the host to
-    /// service the program request with this id.
-    Parked(u32),
-    /// The program ran to completion with this status.
-    Finished(u32),
     /// The cothread could not do what was asked, for this reason.
     Failed(String),
-}
-
-/// How entering or resuming a program ended.
-///
-/// The caller-facing half of [`FromCothread`], with failures already turned
-/// into `Err` and `Returned` — which cannot arise here — ruled out.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Outcome {
+    /// a program Outcome
     Parked(u32),
     Finished(u32),
 }
@@ -203,14 +190,6 @@ impl WorkerChannel {
 /// The main thread's handle on the cothread that runs the Stylus host.
 ///
 /// Every method here sends a [`ToCothread`] and waits for a [`FromCothread`];
-/// none of them touch the cothread's store. The inbox sits behind a mutex so
-/// the handle is `Sync` and can live in a wasmer `FunctionEnv`, which is how
-/// `program_exec.wasm`'s imports reach it.
-///
-/// Dropping the handle stops the cothread. This is the only sender, so the
-/// worker's next `recv` fails and its loop ends; a parked worker unwinds out of
-/// the wasm it is suspended in and reaches the same place. No shutdown message
-/// and no join: the thread cannot outlive its own store.
 pub struct StylusHostBridge {
     outbox: SyncSender<ToCothread>,
     inbox: Mutex<Receiver<FromCothread>>,
