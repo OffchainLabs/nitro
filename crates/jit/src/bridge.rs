@@ -155,9 +155,8 @@ pub(crate) enum FromCothread {
     Returned(Vec<Value>),
     /// The cothread could not do what was asked, for this reason.
     Failed(String),
-    /// a program Outcome
-    Parked(u32),
-    Finished(u32),
+    /// How an `EnterProgram` or `Resume` ended.
+    ProgramOutcome(Outcome),
 }
 
 /// The cothread's end of the rendezvous.
@@ -290,8 +289,7 @@ impl StylusHostBridge {
 
     fn expect_outcome(&self, message: ToCothread) -> Result<Outcome> {
         match self.exchange(message)? {
-            FromCothread::Parked(id) => Ok(Outcome::Parked(id)),
-            FromCothread::Finished(status) => Ok(Outcome::Finished(status)),
+            FromCothread::ProgramOutcome(outcome) => Ok(outcome),
             FromCothread::Failed(error) => bail!("cothread: {error}"),
             other => bail!("cothread: unexpected reply {other:?}"),
         }

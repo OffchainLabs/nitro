@@ -39,7 +39,7 @@ use wasmer::{
 };
 
 use crate::{
-    bridge::{FromCothread, RawCallerMemory, StylusHostBridge, ToCothread, WorkerChannel},
+    bridge::{FromCothread, Outcome, RawCallerMemory, StylusHostBridge, ToCothread, WorkerChannel},
     link::{CompiledLibraries, Linker},
 };
 
@@ -240,7 +240,7 @@ impl StylusHostStore {
     /// progress.
     pub(super) fn park(env: &mut FunctionEnvMut<StylusHostEnv>, id: u32) -> Result<u32> {
         let channel = env.data().channel()?;
-        channel.send(FromCothread::Parked(id))?;
+        channel.send(FromCothread::ProgramOutcome(Outcome::Parked(id)))?;
 
         let handle = env.as_ref();
         loop {
@@ -280,9 +280,11 @@ impl StylusHostStore {
             // which is how the proof machine's FIFO cothreads behave: the inner
             // program runs to its own park or completion before the outer one
             // resumes.
-            ToCothread::EnterProgram { module, args_len } => Ok(Dispatched::Respond(
-                FromCothread::Finished(call_program(store, env, module, args_len)?),
-            )),
+            ToCothread::EnterProgram { module, args_len } => {
+                Ok(Dispatched::Respond(FromCothread::ProgramOutcome(
+                    Outcome::Finished(call_program(store, env, module, args_len)?),
+                )))
+            }
             ToCothread::Resume(id) => Ok(Dispatched::Resume(id)),
         }
     }
