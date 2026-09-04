@@ -74,6 +74,12 @@ git submodule sync --recursive
 if [ -n "${GITHUB_TOKEN:-}" ]; then
   private_urls=$(git config --file .gitmodules --get-regexp '^submodule\..*\.url$' \
     | awk '$2 ~ /-private\.git$/ {print $2}')
+  # Check from outside this repo. actions/checkout writes an
+  # http.<url>.extraheader holding the workflow token and scopes it to this
+  # gitdir, and that header outranks the credentials in the URL. The workflow
+  # token cannot read the -private repos, so a check run here 404s every time.
+  # Submodule clones have their own gitdir and never see the header.
+  preflight_dir=$(mktemp -d)
   while IFS= read -r url; do
     [ -z "$url" ] && continue
     # The token is embedded in the URL, so never print one unredacted.
@@ -81,13 +87,14 @@ if [ -n "${GITHUB_TOKEN:-}" ]; then
     # git's own errors are left on stderr rather than suppressed: when a retry
     # recovers they are the record of what happened, and when it does not they
     # are more use than anything this script could say about them.
-    if ! retry git ls-remote "$url" HEAD >/dev/null; then
+    if ! retry git -C "$preflight_dir" ls-remote "$url" HEAD >/dev/null; then
       echo "ERROR: ${safe} not reachable; see the git errors above." >&2
       exit 1
     fi
   done <<EOF
 $private_urls
 EOF
+  rmdir "$preflight_dir"
 fi
 
 # Nothing here reads geth's test fixtures. `tests` is the name in
