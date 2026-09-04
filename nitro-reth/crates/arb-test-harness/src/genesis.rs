@@ -2,8 +2,10 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use std::collections::BTreeMap;
 
+use alloy_genesis::{ChainConfig, Genesis};
 use alloy_primitives::{Address, B256, Bytes, U256};
-use arbos::header::ARBOS_STATE_ADDRESS;
+pub use arb_node::{chainspec::ChainInfo, genesis::NitroGenesis};
+use arbos::{header::ARBOS_STATE_ADDRESS, types::DEFAULT_INITIAL_L1_BASE_FEE};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -62,6 +64,41 @@ const DEFAULT_OWNER: Address = {
 
 const DEFAULT_GAS_LIMIT: u64 = 0x4000000000000;
 const DEFAULT_BASE_FEE: u64 = 0x5f5e100;
+
+pub fn genesis_from_fixture(
+    mut genesis: Value,
+    l2_chain_id: u64,
+) -> Result<(ChainInfo, NitroGenesis)> {
+    let object = genesis.as_object_mut().ok_or_else(|| {
+        crate::error::HarnessError::Invalid("fixture genesis must be an object".into())
+    })?;
+    let chain_config = object.shift_remove("config").ok_or_else(|| {
+        crate::error::HarnessError::Invalid("fixture genesis is missing config".into())
+    })?;
+    let chain_id = chain_config
+        .get("chainId")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| {
+            crate::error::HarnessError::Invalid("fixture genesis is missing config.chainId".into())
+        })?;
+    if chain_id != l2_chain_id {
+        return Err(crate::error::HarnessError::Invalid(format!(
+            "fixture chain id {chain_id} does not match node chain id {l2_chain_id}"
+        )));
+    }
+
+    let serialized_chain_config = serde_json::to_string(&chain_config)?;
+    let chain_config: ChainConfig = serde_json::from_value(chain_config)?;
+    let genesis: Genesis = serde_json::from_value(genesis)?;
+    Ok((
+        ChainInfo::new(chain_config),
+        NitroGenesis::new(
+            genesis,
+            serialized_chain_config,
+            U256::from(DEFAULT_INITIAL_L1_BASE_FEE),
+        ),
+    ))
+}
 
 impl GenesisBuilder {
     pub fn new(l2_chain_id: u64, initial_arbos_version: u64) -> Self {
@@ -266,5 +303,33 @@ mod tests {
         let entry = alloc.get(&key).unwrap();
         let storage = entry.get("storage").unwrap().as_object().unwrap();
         assert_eq!(storage.len(), 1);
+    }
+
+    #[test]
+    fn initialization_documents_preserve_chain_config_order() {
+        let fixture = GenesisBuilder::new(412346, 32)
+            .with_initial_chain_owner(Address::ZERO)
+            .build()
+            .unwrap();
+        let (chain_info, genesis) = genesis_from_fixture(fixture, 412346).unwrap();
+        let chain_info = serde_json::to_value(chain_info).unwrap();
+        let genesis = serde_json::to_value(genesis).unwrap();
+
+        assert_eq!(chain_info["chain-config"]["chainId"], 412346);
+        assert!(genesis.get("config").is_none());
+        assert_eq!(
+            genesis["serializedChainConfig"],
+            concat!(
+                r#"{"chainId":412346,"homesteadBlock":0,"daoForkSupport":true,"#,
+                r#""eip150Block":0,"eip155Block":0,"eip158Block":0,"#,
+                r#""byzantiumBlock":0,"constantinopleBlock":0,"petersburgBlock":0,"#,
+                r#""istanbulBlock":0,"muirGlacierBlock":0,"berlinBlock":0,"londonBlock":0,"#,
+                r#""depositContractAddress":"0x0000000000000000000000000000000000000000","#,
+                r#""clique":{"period":0,"epoch":0},"arbitrum":{"EnableArbOS":true,"#,
+                r#""AllowDebugPrecompiles":true,"DataAvailabilityCommittee":false,"#,
+                r#""InitialArbOSVersion":32,"InitialChainOwner":"0x0000000000000000000000000000000000000000","#,
+                r#""GenesisBlockNum":0}}"#,
+            )
+        );
     }
 }

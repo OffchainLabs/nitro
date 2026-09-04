@@ -11,6 +11,7 @@ description = "Shared test orchestration for arbreth: spawn nodes, build L1 mess
 [dependencies]
 alloy-consensus = { workspace = true, features = ["std", "k256"] }
 alloy-eips = { workspace = true, features = ["std"] }
+alloy-genesis = { workspace = true }
 alloy-primitives = { workspace = true, features = ["std", "serde", "k256"] }
 arb-node = { workspace = true }
 arb-primitives = { workspace = true }
