@@ -14,6 +14,31 @@
 
 set -eu
 
+# A newly created App installation token is briefly rejected for a repo it is
+# scoped to, and accepted about a second later: 2 failures in 320 probes. Git
+# retries a failed submodule clone once, ~300ms after the first attempt, and
+# fails the same way, so the job stops with "Repository not found".
+#
+# Delays double from 1s and stop at 8s, so five retries span 23s.
+retry_attempts=6
+retry_max_delay=8
+
+retry() {
+  _n=0
+  _delay=1
+  while :; do
+    if "$@"; then
+      [ "$_n" -gt 0 ] && echo "recovered after $_n retry(ies)" >&2
+      return 0
+    fi
+    _n=$((_n + 1))
+    [ "$_n" -ge "$retry_attempts" ] && return 1
+    sleep "$_delay"
+    _delay=$((_delay * 2))
+    [ "$_delay" -gt "$retry_max_delay" ] && _delay=$retry_max_delay
+  done
+}
+
 if [ ! -f .gitmodules ]; then
   echo "ERROR: .gitmodules not found (cwd=$(pwd))." >&2
   exit 1
@@ -21,7 +46,8 @@ fi
 
 backup=$(mktemp)
 cp .gitmodules "$backup"
-trap 'cp "$backup" .gitmodules; rm -f "$backup"' EXIT INT TERM
+preflight_dir=$(mktemp -d)
+trap 'cp "$backup" .gitmodules; rm -f "$backup"; rm -rf "$preflight_dir"' EXIT INT TERM
 
 edit() {
   sed "$@" .gitmodules > .gitmodules.tmp && mv .gitmodules.tmp .gitmodules
@@ -48,6 +74,35 @@ if [ -n "${GITHUB_TOKEN:-}" ]; then
 fi
 
 git submodule sync --recursive
+
+# Wait for the token to be honored before cloning anything. ls-remote issues the
+# same ref request a clone starts with, so it is the smallest operation that can
+# tell whether the token is accepted yet. Gating here rather than retrying the
+# clones below keeps auth failures separate: once this passes, anything the
+# clones report is a different problem.
+if [ -n "${GITHUB_TOKEN:-}" ]; then
+  private_urls=$(git config --file .gitmodules --get-regexp '^submodule\..*\.url$' \
+    | awk '$2 ~ /-private\.git$/ {print $2}')
+  # Check from outside this repo. actions/checkout writes an
+  # http.<url>.extraheader holding the workflow token and scopes it to this
+  # gitdir, and that header outranks the credentials in the URL. The workflow
+  # token cannot read the -private repos, so a check run here 404s every time.
+  # Submodule clones have their own gitdir and never see the header.
+  while IFS= read -r url; do
+    [ -z "$url" ] && continue
+    # The token is embedded in the URL, so never print one unredacted.
+    safe=$(printf '%s' "$url" | sed 's|//[^@]*@|//***@|')
+    # git's own errors are left on stderr rather than suppressed: when a retry
+    # recovers they are the record of what happened, and when it does not they
+    # are more use than anything this script could say about them.
+    if ! retry git -C "$preflight_dir" ls-remote "$url" HEAD >/dev/null; then
+      echo "ERROR: ${safe} not reachable; see the git errors above." >&2
+      exit 1
+    fi
+  done <<EOF
+$private_urls
+EOF
+fi
 
 # Nothing here reads geth's test fixtures. `tests` is the name in
 # go-ethereum/.gitmodules, not a path — a wrong key, or setting it before
