@@ -24,8 +24,7 @@
       "DataAvailabilityCommittee": false,
       "InitialArbOSVersion": 50,
       "InitialChainOwner": "0x0000000000000000000000000000000000000000",
-      "GenesisBlockNum": 0,
-      "SkipGenesisInjection": true
+      "GenesisBlockNum": 0
     }
   },
   "alloc": {
