@@ -68,13 +68,13 @@ fn run() -> eyre::Result<()> {
             .datadir
             .clone()
             .resolve_datadir(command.chain.chain());
-        let resolution = resolve_chain_spec(
+        let resolution = runner.block_on(resolve_chain_spec(
             &command.chain,
             &command.ext,
             &data_dir,
             command.db.database_args(),
             runner.runtime(),
-        )?;
+        ))?;
         command.chain = resolution.chain_spec.clone();
         (Some(runner), Some(resolution))
     } else {
@@ -89,8 +89,8 @@ fn run() -> eyre::Result<()> {
     app.run_with_components::<ArbNode>(cli_components, async move |builder, rollup_args| {
         if let Some(resolution) = resolution {
             info!(target: "reth::cli", source = %resolution.source, "Resolved chain genesis");
-            if resolution.ignored_genesis_file {
-                warn!(target: "reth::cli", "Ignoring --genesis because the database is already initialized");
+            for source in resolution.ignored_sources {
+                warn!(target: "reth::cli", %source, "Ignoring explicit initialization source because the database is already initialized");
             }
         }
         info!(target: "reth::cli", "Launching arb-reth node");

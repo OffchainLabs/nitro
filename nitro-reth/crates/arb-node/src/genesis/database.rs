@@ -151,7 +151,8 @@ mod tests {
         )
         .expect("data directory");
         let data_dir = ChainPath::new(path, Chain::from(421614), DatadirArgs::default());
-        let chain_spec = ArbChainSpec::pending(chain_config(0)).expect("pending chain spec");
+        let chain_spec =
+            ArbChainSpec::pending(chain_config(0), Default::default()).expect("pending chain spec");
         let runtime = RuntimeBuilder::new(RuntimeConfig::default())
             .build()
             .expect("runtime");
@@ -182,7 +183,8 @@ mod tests {
         let runtime = RuntimeBuilder::new(RuntimeConfig::default())
             .build()
             .expect("runtime");
-        let chain_spec = ArbChainSpec::pending(chain_config(0)).expect("pending chain spec");
+        let chain_spec =
+            ArbChainSpec::pending(chain_config(0), Default::default()).expect("pending chain spec");
         for has_static_files_directory in [false, true] {
             for is_genesis_initialized in [false, true] {
                 let temp = tempfile::tempdir().expect("temporary directory");
@@ -272,15 +274,16 @@ mod tests {
 
         let mut supplied_config = stored_config.clone();
         supplied_config.prague_time = Some(1);
-        let supplied_spec =
-            Arc::new(ArbChainSpec::pending(supplied_config).expect("pending chain spec"));
-        let resolution = crate::genesis::resolve_chain_spec(
+        let supplied_spec = Arc::new(
+            ArbChainSpec::pending(supplied_config, Default::default()).expect("pending chain spec"),
+        );
+        let resolution = futures::executor::block_on(crate::genesis::resolve_chain_spec(
             &supplied_spec,
             &RollupArgs::default(),
             &data_dir,
             database_args.clone(),
             runtime.clone(),
-        )
+        ))
         .expect("resolve initialized database");
         assert_eq!(resolution.source, GenesisSource::Database);
         let resolved = resolution.chain_spec;
@@ -289,13 +292,13 @@ mod tests {
         assert_eq!(resolved.chain_config().prague_time, Some(1));
 
         for supplied_spec in [&stored_spec, &resolved] {
-            let resolution = crate::genesis::resolve_chain_spec(
+            let resolution = futures::executor::block_on(crate::genesis::resolve_chain_spec(
                 supplied_spec,
                 &RollupArgs::default(),
                 &data_dir,
                 database_args.clone(),
                 runtime.clone(),
-            )
+            ))
             .expect("validate resolved chain spec");
             assert!(Arc::ptr_eq(&resolution.chain_spec, supplied_spec));
             assert_eq!(resolution.source, GenesisSource::ChainSpec);
@@ -309,7 +312,10 @@ mod tests {
         ] {
             for is_pending in [false, true] {
                 let supplied_spec = if is_pending {
-                    Arc::new(ArbChainSpec::pending(config.clone()).expect("pending chain spec"))
+                    Arc::new(
+                        ArbChainSpec::pending(config.clone(), Default::default())
+                            .expect("pending chain spec"),
+                    )
                 } else {
                     ArbChainSpec::from_stored_genesis(
                         config.clone(),
@@ -317,13 +323,13 @@ mod tests {
                     )
                     .expect("resolved chain spec")
                 };
-                let error = crate::genesis::resolve_chain_spec(
+                let error = futures::executor::block_on(crate::genesis::resolve_chain_spec(
                     &supplied_spec,
                     &RollupArgs::default(),
                     &data_dir,
                     database_args.clone(),
                     runtime.clone(),
-                )
+                ))
                 .expect_err("incompatible chain config must be rejected");
                 assert!(format!("{error:#}").contains(expected_error));
             }
@@ -417,7 +423,10 @@ mod tests {
             ] {
                 for is_pending in [false, true] {
                     let supplied_spec = if is_pending {
-                        Arc::new(ArbChainSpec::pending(config.clone()).expect("pending chain spec"))
+                        Arc::new(
+                            ArbChainSpec::pending(config.clone(), Default::default())
+                                .expect("pending chain spec"),
+                        )
                     } else {
                         ArbChainSpec::from_stored_genesis(
                             config.clone(),
@@ -425,13 +434,13 @@ mod tests {
                         )
                         .expect("resolved chain spec")
                     };
-                    let result = crate::genesis::resolve_chain_spec(
+                    let result = futures::executor::block_on(crate::genesis::resolve_chain_spec(
                         &supplied_spec,
                         &RollupArgs::default(),
                         &data_dir,
                         database_args.clone(),
                         runtime.clone(),
-                    );
+                    ));
                     let expected_error = expected_error
                         .or((serialized_length != 0).then_some("invalid ArbOS chain config"));
                     if let Some(expected_error) = expected_error {
