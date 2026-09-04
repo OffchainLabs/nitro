@@ -20,4 +20,8 @@ func TestPrecompileInclusion(t *testing.T) { systest.RunScenarios(t, precompileI
 
 func TestPrecompileSanity(t *testing.T) { systest.RunScenarios(t, precompileSanityTests) }
 
+func TestPrecompileDoesntRevert(t *testing.T) {
+	systest.RunScenarios(t, precompileDoesntRevertTests)
+}
+
 func TestNativeToken(t *testing.T) { systest.RunScenarios(t, nativeTokenTests) }
