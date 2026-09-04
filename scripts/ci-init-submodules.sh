@@ -46,7 +46,8 @@ fi
 
 backup=$(mktemp)
 cp .gitmodules "$backup"
-trap 'cp "$backup" .gitmodules; rm -f "$backup"' EXIT INT TERM
+preflight_dir=$(mktemp -d)
+trap 'cp "$backup" .gitmodules; rm -f "$backup"; rm -rf "$preflight_dir"' EXIT INT TERM
 
 edit() {
   sed "$@" .gitmodules > .gitmodules.tmp && mv .gitmodules.tmp .gitmodules
@@ -87,7 +88,6 @@ if [ -n "${GITHUB_TOKEN:-}" ]; then
   # gitdir, and that header outranks the credentials in the URL. The workflow
   # token cannot read the -private repos, so a check run here 404s every time.
   # Submodule clones have their own gitdir and never see the header.
-  preflight_dir=$(mktemp -d)
   while IFS= read -r url; do
     [ -z "$url" ] && continue
     # The token is embedded in the URL, so never print one unredacted.
@@ -102,7 +102,6 @@ if [ -n "${GITHUB_TOKEN:-}" ]; then
   done <<EOF
 $private_urls
 EOF
-  rmdir "$preflight_dir"
 fi
 
 # Nothing here reads geth's test fixtures. `tests` is the name in
