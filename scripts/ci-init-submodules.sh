@@ -18,18 +18,24 @@ set -eu
 # scoped to, and accepted about a second later: 2 failures in 320 probes. Git
 # retries a failed submodule clone once, ~300ms after the first attempt, and
 # fails the same way, so the job stops with "Repository not found".
+#
+# Delays double from 1s and stop at 8s, so five retries span 23s.
+retry_attempts=6
+retry_max_delay=8
+
 retry() {
   _n=0
-  _delay=0.2
+  _delay=1
   while :; do
     if "$@"; then
       [ "$_n" -gt 0 ] && echo "recovered after $_n retry(ies)" >&2
       return 0
     fi
     _n=$((_n + 1))
-    [ "$_n" -ge "${SUBMODULE_CLONE_RETRIES:-6}" ] && return 1
+    [ "$_n" -ge "$retry_attempts" ] && return 1
     sleep "$_delay"
-    _delay=$(awk -v d="$_delay" 'BEGIN { d = d * 2; printf "%.1f", (d > 8 ? 8 : d) }')
+    _delay=$((_delay * 2))
+    [ "$_delay" -gt "$retry_max_delay" ] && _delay=$retry_max_delay
   done
 }
 
