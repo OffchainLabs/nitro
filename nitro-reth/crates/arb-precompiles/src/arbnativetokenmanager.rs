@@ -19,6 +19,14 @@ pub const ARBNATIVETOKENMANAGER_ADDRESS: Address = Address::new([
 
 const SLOAD_GAS: u64 = 800;
 
+pub fn native_token_minted_topic() -> B256 {
+    IArbNativeTokenManager::NativeTokenMinted::SIGNATURE_HASH
+}
+
+pub fn native_token_burned_topic() -> B256 {
+    IArbNativeTokenManager::NativeTokenBurned::SIGNATURE_HASH
+}
+
 /// Gas cost for mint/burn: WarmStorageReadCost + CallValueTransferGas.
 const MINT_BURN_GAS: u64 = 100 + 9000;
 

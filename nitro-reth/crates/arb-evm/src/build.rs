@@ -16,7 +16,7 @@ use alloy_evm::{
     },
     tx::{FromRecoveredTx, FromTxWithEncoded},
 };
-use alloy_primitives::{Address, B256, Log, TxKind, U256, keccak256};
+use alloy_primitives::{Address, B256, Log, TxKind, U256, aliases::I512, keccak256};
 use arb_chainspec;
 use arb_primitives::{
     multigas::{MultiGas, NUM_RESOURCE_KIND},
@@ -25,7 +25,7 @@ use arb_primitives::{
 };
 use arbos::{
     arbos_state::ArbosState,
-    balance_ledger::BalanceLedger,
+    balance_ledger::{BalanceLedger, to_i512},
     burn::SystemBurner,
     compute_budget::ComputeBudget,
     internal_tx::{self, InternalTxContext},
@@ -277,7 +277,8 @@ pub struct ArbBlockExecutor<'a, Evm, Spec, R: ReceiptBuilder> {
     pub gas_used_for_l1: Vec<u64>,
     /// Per-receipt multi-dimensional gas, parallel to the receipts vector.
     pub multi_gas_used: Vec<MultiGas>,
-    /// Ledger of expected balance changes from deposits and L2→L1 withdrawals.
+    /// Ledger of expected balance changes (deposits, withdrawals, native token mints/burns,
+    /// `selfdestruct(this)`); `finish` verifies the state's delta against it.
     balance_ledger: BalanceLedger,
     /// Block-scoped FIFO of scheduled retry txs pending execution, fed from the per-tx
     /// `scheduled_txs` staging on commit.
@@ -591,7 +592,7 @@ where
         self.touched_accounts.insert(sender);
 
         // Track retryable deposit for balance delta verification.
-        self.balance_ledger.track_deposit(info.deposit_value);
+        self.balance_ledger.expect_mint(info.deposit_value);
 
         // Get sender balance after minting.
         let _ = db.load_cache_account(sender);
@@ -1023,6 +1024,8 @@ where
     type Result = EthTxResult<E::HaltReason, <R::Transaction as TransactionEnvelope>::TxType>;
 
     fn apply_pre_execution_changes(&mut self) -> Result<(), BlockExecutionError> {
+        self.balance_ledger
+            .expect_delta(state_balance_delta(self.inner.evm().db()).unwrap_or_default());
         self.inner.apply_pre_execution_changes()?;
 
         // Populate header-derived fields from the EVM block/cfg environment.
@@ -1452,7 +1455,7 @@ where
             self.touched_accounts.insert(to);
 
             // Track deposit for balance delta verification.
-            self.balance_ledger.track_deposit(value);
+            self.balance_ledger.expect_mint(value);
 
             self.pending_tx = Some(PendingArbTx {
                 sender,
@@ -2392,7 +2395,26 @@ where
             let l2_to_l1_tx_topic = keccak256(
                 b"L2ToL1Tx(address,address,uint256,uint256,uint256,uint256,uint256,uint256,bytes)",
             );
+            let native_token_minted_topic = arb_precompiles::native_token_minted_topic();
+            let native_token_burned_topic = arb_precompiles::native_token_burned_topic();
             for log in logs {
+                if log.address == arb_precompiles::ARBNATIVETOKENMANAGER_ADDRESS
+                    && let Some(topic) = log.data.topics().first()
+                    && (*topic == native_token_minted_topic || *topic == native_token_burned_topic)
+                {
+                    if log.data.data.len() != 32 {
+                        return Err(BlockExecutionError::msg(format!(
+                            "malformed native token event data length {}",
+                            log.data.data.len()
+                        )));
+                    }
+                    let amount = U256::from_be_slice(&log.data.data);
+                    if *topic == native_token_minted_topic {
+                        self.balance_ledger.expect_mint(amount);
+                    } else {
+                        self.balance_ledger.expect_burn(amount);
+                    }
+                }
                 if log.address == arbsys_addr
                     && !log.data.topics().is_empty()
                     && log.data.topics()[0] == l2_to_l1_tx_topic
@@ -2402,7 +2424,7 @@ where
                     if log.data.data.len() >= 160 {
                         let callvalue = U256::from_be_slice(&log.data.data[128..160]);
                         withdrawal_value = withdrawal_value.saturating_add(callvalue);
-                        self.balance_ledger.track_withdrawal(callvalue);
+                        self.balance_ledger.expect_burn(callvalue);
                     }
                 }
             }
@@ -2411,6 +2433,8 @@ where
         for addr in output.result.state.keys() {
             self.touched_accounts.insert(*addr);
         }
+        self.balance_ledger
+            .expect_burn(self.precompile_ctx.tx.lock().selfdestruct_burn);
 
         let gas_used = self.inner.commit_transaction(output)?;
 
@@ -3037,13 +3061,10 @@ where
     }
 
     fn finish(self) -> Result<(Self::Evm, BlockExecutionResult<R::Receipt>), BlockExecutionError> {
-        // Log if expected balance delta is non-zero (deposits/withdrawals occurred).
-        if !self.balance_ledger.expected_delta().is_zero() {
-            tracing::trace!(
-                target: "arb::executor",
-                delta = %self.balance_ledger.expected_delta(),
-                "expected balance delta from deposits/withdrawals"
-            );
+        if let Some(delta) = state_balance_delta(self.inner.evm.db()) {
+            self.balance_ledger
+                .verify(delta, self.precompile_ctx.block.allow_debug_precompiles)
+                .map_err(BlockExecutionError::other)?;
         }
         // Skip inner.finish() to avoid Ethereum block rewards.
         // Arbitrum has no block rewards (no PoW/PoS mining).
@@ -3211,6 +3232,24 @@ fn apply_balance_op<DB: Database>(
         (None, None) => {}
     }
     Ok(())
+}
+
+/// Net balance change across all accounts in the state's pending transitions; `None` without
+/// transition tracking.
+fn state_balance_delta<DB: Database>(state: &State<DB>) -> Option<I512> {
+    let balance = |info: &Option<revm_state::AccountInfo>| {
+        to_i512(info.as_ref().map_or(U256::ZERO, |i| i.balance))
+    };
+    let delta = state
+        .transition_state
+        .as_ref()?
+        .transitions
+        .values()
+        .fold(I512::ZERO, |acc, t| {
+            acc.saturating_add(balance(&t.info))
+                .saturating_sub(balance(&t.previous_info))
+        });
+    Some(delta)
 }
 
 /// Increment the nonce of an account.
