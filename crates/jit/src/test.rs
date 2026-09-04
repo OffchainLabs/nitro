@@ -637,7 +637,10 @@ impl DriveUserHost for Loaded {
     }
 
     fn write(&mut self, ptr: u32, bytes: &[u8]) -> Result<()> {
-        Ok(self.caller.view(self.host.store()).write(ptr.into(), bytes)?)
+        Ok(self
+            .caller
+            .view(self.host.store())
+            .write(ptr.into(), bytes)?)
     }
 
     fn read(&mut self, ptr: u32, len: usize) -> Result<Vec<u8>> {
@@ -973,7 +976,10 @@ fn new_program_links_and_meters() -> Result<()> {
     );
 
     // args_len round-trips the calldata user_host recorded for the program.
-    let args_len = m.user_host("program_internal__args_len", vec![Value::I32(module as i32)])?;
+    let args_len = m.user_host(
+        "program_internal__args_len",
+        vec![Value::I32(module as i32)],
+    )?;
     assert_eq!(args_len[0], Value::I32(calldata.len() as i32));
     Ok(())
 }

@@ -9,13 +9,11 @@
 //! in this crate belongs to one of them. Naming which is the first thing each
 //! module doc does.
 //!
-//! - The **replay store** lives on the main thread and holds `replay.wasm` and
-//!   `program_exec.wasm`. Its host state is [`machine::WasmEnv`], and
-//!   [`machine::instantiate`] builds it.
-//! - The **Stylus host store** lives on a cothread and holds the machine's
-//!   `user_host.wasm`, `forward.wasm` and every Stylus program linked into
-//!   them. Its host state is `stylus_host::StylusHostEnv`, and
-//!   `stylus_host::build_store` builds it.
+//! - The **replay store** lives on the main thread and holds `replay.wasm` and `program_exec.wasm`.
+//!   Its host state is [`machine::WasmEnv`], and [`machine::instantiate`] builds it.
+//! - The **Stylus host store** lives on a cothread and holds the machine's `user_host.wasm`,
+//!   `forward.wasm` and every Stylus program linked into them. Its host state is
+//!   `stylus_host::StylusHostEnv`, and `stylus_host::build_store` builds it.
 //!
 //! The split is forced: a Stylus program calls back into Go part-way through
 //! executing, and wasmer cannot suspend a call, so the program has to be parked

@@ -5,12 +5,12 @@
 //!
 //! Three kinds of module live in that store and each asks for a different set:
 //!
-//! - `user_host.wasm` imports [`env_hostios`] (the four caller-relative memory
-//!   accessors) and [`user_host_hostios`] (linking, parking and metering);
-//! - a linked Stylus program imports the `vm_hooks` its wasm declares, wrapped
-//!   by `vm_hook_trampoline`, plus `console_hostios` when built for debug;
-//! - `forward.wasm` imports nothing from the host — it is satisfied entirely by
-//!   `user_host`'s exports through [`crate::link::Linker`].
+//! - `user_host.wasm` imports [`env_hostios`] (the four caller-relative memory accessors) and
+//!   [`user_host_hostios`] (linking, parking and metering);
+//! - a linked Stylus program imports the `vm_hooks` its wasm declares, wrapped by
+//!   `vm_hook_trampoline`, plus `console_hostios` when built for debug;
+//! - `forward.wasm` imports nothing from the host — it is satisfied entirely by `user_host`'s
+//!   exports through [`crate::link::Linker`].
 //!
 //! [`crate::stylus_host::build_store`] assembles the first two; the third is
 //! built per program by `wavm_link_module` as programs are linked.
