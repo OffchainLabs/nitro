@@ -93,7 +93,7 @@ func simpleRedisLockTest(t *testing.T, redisKeySuffix string, chosen int, backgr
 			if cntVal != test_attempts {
 				t.Fatalf("counter %d value %d", i, cntVal)
 			}
-			if successful > 0 {
+			if successful >= 0 {
 				t.Fatalf("counter %d and %d both positive", i, successful)
 			}
 			successful = i
