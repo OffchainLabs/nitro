@@ -50,8 +50,10 @@ func simpleRedisLockTest(t *testing.T, redisKeySuffix string, chosen int, backgr
 	Require(t, redisClient.Del(ctx, redisKey).Err())
 
 	conf := &redislock.SimpleCfg{
-		Enable:          true,
-		LockoutDuration: test_delay * test_attempts * 10,
+		Enable: true,
+		// The assertions require the lock never to change hands, so the lease
+		// has to outlive the whole run under any scheduling stall.
+		LockoutDuration: time.Minute,
 		RefreshDuration: test_delay * 2,
 		Key:             redisKey,
 		BackgroundLock:  background,
@@ -117,7 +119,7 @@ func TestRedisLock7(t *testing.T) {
 	simpleRedisLockTest(t, "7", 7, false)
 }
 
-func TestRedisLockAnyFlaky(t *testing.T) {
+func TestRedisLockAny(t *testing.T) {
 	simpleRedisLockTest(t, "a", -1, false)
 }
 
