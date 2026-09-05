@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/params/forks"
 
@@ -82,10 +83,10 @@ func TestParentChainEthConfigPolling(t *testing.T) {
 	}
 }
 
-// TestParentChainEthConfigForkTransitionFlaky verifies that the ParentChain poller
+// TestParentChainEthConfigForkTransition verifies that the ParentChain poller
 // detects when the parent chain transitions through a fork that changes the
 // blob schedule (e.g., Osaka -> BPO1).
-func TestParentChainEthConfigForkTransitionFlaky(t *testing.T) {
+func TestParentChainEthConfigForkTransition(t *testing.T) {
 	if fork := resolveExternalL1Fork(t); fork != forks.Osaka {
 		t.Skipf("tests the Osaka-to-BPO1 transition and requires NITRO_TEST_L1_FORK=osaka, got %v", fork)
 	}
@@ -151,18 +152,20 @@ func TestParentChainEthConfigForkTransitionFlaky(t *testing.T) {
 			lastPhase1Cfg.Max == params.DefaultOsakaBlobConfig.Max
 	})
 
+	var postBPO1Header *types.Header
 	pollUntil(t, ctx, 60*time.Second, 100*time.Millisecond, "L1 timestamp past BPO1Time", func() bool {
-		head, err := builder.L1.Client.BlockByNumber(ctx, nil)
+		head, err := builder.L1.Client.HeaderByNumber(ctx, nil)
 		if err != nil {
-			t.Logf("BlockByNumber failed: %v", err)
+			t.Logf("HeaderByNumber failed: %v", err)
 			return false
 		}
-		if head.Time() >= bpo1Time {
+		if head.Time >= bpo1Time {
+			postBPO1Header = head
 			return true
 		}
 		// Retry if another L1 submission happens to be in flight.
 		// #nosec G115 -- the subtraction is guarded by the comparison above
-		if err := builder.L1.AdvanceL1Time(ctx, time.Duration(bpo1Time-head.Time()+1)*time.Second); err != nil {
+		if err := builder.L1.AdvanceL1Time(ctx, time.Duration(bpo1Time-head.Time+1)*time.Second); err != nil {
 			t.Logf("AdvanceL1Time failed (will retry): %v", err)
 		}
 		return false
@@ -179,7 +182,7 @@ func TestParentChainEthConfigForkTransitionFlaky(t *testing.T) {
 			lastPhase2Cfg.Max == params.DefaultBPO1BlobConfig.Max
 	})
 
-	maxBlobGas, err := pc.MaxBlobGasPerBlock(ctx, nil)
+	maxBlobGas, err := pc.MaxBlobGasPerBlock(ctx, postBPO1Header)
 	Require(t, err)
 	// #nosec G115
 	expectedMaxBlobGas := uint64(params.DefaultBPO1BlobConfig.Max) * params.BlobTxBlobGasPerBlob
