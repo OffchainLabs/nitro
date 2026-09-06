@@ -51,6 +51,7 @@ type ClientConnection struct {
 	clientAction    chan ClientConnectionAction
 	requestedSeqNum arbutil.MessageIndex
 	LastSentSeqNum  atomic.Uint64
+	sentAny         atomic.Bool
 
 	lastHeardUnix atomic.Int64
 	out           chan message
@@ -95,6 +96,21 @@ func NewClientConnection(
 	return clientConnection
 }
 
+// nextSeqNum is the first sequence number the client has not been sent. Until something has been
+// sent it is the client's requested sequence number, since LastSentSeqNum's zero value would
+// otherwise read as "message 0 already sent".
+func (cc *ClientConnection) nextSeqNum() uint64 {
+	if !cc.sentAny.Load() {
+		return uint64(cc.requestedSeqNum)
+	}
+	return cc.LastSentSeqNum.Load() + 1
+}
+
+func (cc *ClientConnection) markSent(end uint64) {
+	cc.LastSentSeqNum.Store(end)
+	cc.sentAny.Store(true)
+}
+
 func (cc *ClientConnection) Age() time.Duration {
 	return time.Since(cc.creation)
 }
@@ -119,7 +135,7 @@ func (cc *ClientConnection) Remove() {
 	}
 }
 
-func (cc *ClientConnection) writeBacklog(ctx context.Context, segment backlog.BacklogSegment) error {
+func (cc *ClientConnection) writeBacklog(ctx context.Context, segment backlog.BacklogSegment, start uint64) error {
 	var prevSegment backlog.BacklogSegment
 	isFirstSegment := true
 	for !backlog.IsBacklogSegmentNil(segment) {
@@ -135,8 +151,8 @@ func (cc *ClientConnection) writeBacklog(ctx context.Context, segment backlog.Ba
 		}
 
 		msgs := prevSegment.Messages()
-		if isFirstSegment && prevSegment.Contains(uint64(cc.requestedSeqNum)) {
-			requestedIdx := uint64(cc.requestedSeqNum) - prevSegment.Start()
+		if isFirstSegment && prevSegment.Contains(start) {
+			requestedIdx := start - prevSegment.Start()
 			// This might be false if messages were added after we fetched the segment's messages
 			if uint64(len(msgs)) >= requestedIdx {
 				msgs = msgs[requestedIdx:]
@@ -159,10 +175,45 @@ func (cc *ClientConnection) writeBacklog(ctx context.Context, segment backlog.Ba
 		// sequence number from the messages that were actually sent in case
 		// more messages are added.
 		end := uint64(msgs[len(msgs)-1].SequenceNumber)
-		cc.LastSentSeqNum.Store(end)
+		cc.markSent(end)
 		log.Debug("segment sent to client", "client", cc.Name, "sentCount", len(bm.Messages), "lastSentSeqNum", end)
 	}
 	return nil
+}
+
+// writeBacklogGap sends the messages appended to the backlog after the snapshot in Start and
+// before registration, which reach neither the snapshot nor the out channel.
+func (cc *ClientConnection) writeBacklogGap(ctx context.Context) error {
+	tail := cc.backlog.Tail()
+	if backlog.IsBacklogSegmentNil(tail) || len(tail.Messages()) == 0 {
+		return nil
+	}
+	start := cc.nextSeqNum()
+	if start > tail.End() {
+		return nil
+	}
+	segment, err := cc.backlog.Lookup(start)
+	if err != nil {
+		head := cc.backlog.Head()
+		if backlog.IsBacklogSegmentNil(head) || start >= head.Start() {
+			// Still being appended, so not indexed yet. Broadcasts after registration arrive on
+			// cc.out, and the catch-up on the first live message covers the rest.
+			log.Debug("skipping backlog catch-up after registration", "client", cc.Name, "start", start, "err", err)
+			return nil
+		}
+		segment = head
+	}
+	return cc.writeBacklog(ctx, segment, start)
+}
+
+// backlogChunkSize bounds a backlog Get/write round trip to one backlog segment's worth of messages.
+var backlogChunkSize = uint64(backlog.DefaultConfig.SegmentLimit)
+
+func nextChunkEnd(start, end uint64) uint64 {
+	if end-start+1 > backlogChunkSize {
+		return start + backlogChunkSize - 1
+	}
+	return end
 }
 
 func (cc *ClientConnection) writeBroadcastMessage(bm *m.BroadcastMessage) error {
@@ -211,7 +262,7 @@ func (cc *ClientConnection) Start(parentCtx context.Context) {
 				segment = s
 			}
 		}
-		err := cc.writeBacklog(ctx, segment)
+		err := cc.writeBacklog(ctx, segment, uint64(cc.requestedSeqNum))
 		if errors.Is(err, errContextDone) {
 			return
 		} else if err != nil {
@@ -233,31 +284,55 @@ func (cc *ClientConnection) Start(parentCtx context.Context) {
 			log.Error("timed out waiting for ClientConnection to register with ClientManager", "client", cc.Name)
 		}
 
+		err = cc.writeBacklogGap(ctx)
+		if errors.Is(err, errContextDone) {
+			return
+		} else if err != nil {
+			logWarn(err, "error writing messages broadcast before registration from backlog")
+			cc.Remove()
+			return
+		}
+
 		// broadcast any new messages sent to the out channel
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case msg := <-cc.out:
-				if msg.sequenceNumber != nil && uint64(*msg.sequenceNumber) <= cc.LastSentSeqNum.Load() {
+				if msg.sequenceNumber != nil && cc.sentAny.Load() && uint64(*msg.sequenceNumber) <= cc.LastSentSeqNum.Load() {
 					log.Debug("client has already sent message with this sequence number, skipping the message", "client", cc.Name, "sequence number", *msg.sequenceNumber)
 					continue
 				}
 
-				expSeqNum := cc.LastSentSeqNum.Load() + 1
+				expSeqNum := cc.nextSeqNum()
+				if head := cc.backlog.Head(); !backlog.IsBacklogSegmentNil(head) && expSeqNum < head.Start() {
+					// Messages before the head were confirmed and pruned; Get rejects a range
+					// that ends below it rather than clamping.
+					expSeqNum = head.Start()
+				}
 				if !cc.backlogSent && msg.sequenceNumber != nil && uint64(*msg.sequenceNumber) > expSeqNum {
 					catchupSeqNum := uint64(*msg.sequenceNumber) - 1
-					bm, err := cc.backlog.Get(expSeqNum, catchupSeqNum)
-					if err != nil {
-						logWarn(err, fmt.Sprintf("error reading messages %d to %d from backlog", expSeqNum, catchupSeqNum))
-						return
-					}
+					for start := expSeqNum; start <= catchupSeqNum; {
+						select {
+						case <-ctx.Done():
+							return
+						default:
+						}
+						chunkEnd := nextChunkEnd(start, catchupSeqNum)
+						bm, err := cc.backlog.Get(start, chunkEnd)
+						if err != nil {
+							logWarn(err, fmt.Sprintf("error reading messages %d to %d from backlog", start, chunkEnd))
+							cc.Remove()
+							return
+						}
 
-					err = cc.writeBroadcastMessage(bm)
-					if err != nil {
-						logWarn(err, fmt.Sprintf("error writing messages %d to %d from backlog", expSeqNum, catchupSeqNum))
-						cc.Remove()
-						return
+						err = cc.writeBroadcastMessage(bm)
+						if err != nil {
+							logWarn(err, fmt.Sprintf("error writing messages %d to %d from backlog", start, chunkEnd))
+							cc.Remove()
+							return
+						}
+						start = chunkEnd + 1
 					}
 				}
 				cc.backlogSent = true
