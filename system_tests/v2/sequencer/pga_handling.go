@@ -95,7 +95,6 @@ func init() {
 
 		// Submit the successor alone so it goes through a full drain and parks in the cache.
 		sequencer.Pause()
-		sequencer.WaitForSequencingPassForTesting()
 		enqueueParked(env, []*pgaBid{n2}, &wg)
 		sequencer.Activate()
 		env.WaitFor("successor left the incoming queue", func() bool {
@@ -106,7 +105,6 @@ func init() {
 
 		// The predecessors release it.
 		sequencer.Pause()
-		sequencer.WaitForSequencingPassForTesting()
 		enqueueParked(env, []*pgaBid{n0, n1}, &wg)
 		sequencer.Activate()
 		wg.Wait()

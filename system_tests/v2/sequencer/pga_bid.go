@@ -176,8 +176,6 @@ func enqueueAndSequence(env *systest.Env, bids []*pgaBid) {
 		wg.Wait() // Workers return once env.Ctx dies, so Wait cannot hang
 		env.Require(env.Ctx.Err(), "burst interrupted")
 	}()
-	// A sequencing pass that already passed the active check can still drain the queue.
-	sequencer.WaitForSequencingPassForTesting()
 	enqueueParked(env, bids, &wg)
 }
 

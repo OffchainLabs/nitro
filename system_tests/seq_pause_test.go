@@ -14,7 +14,7 @@ import (
 	"github.com/offchainlabs/nitro/execution/gethexec"
 )
 
-func TestSequencerPauseFlaky(t *testing.T) {
+func TestSequencerPause(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 

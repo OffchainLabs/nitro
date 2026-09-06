@@ -934,12 +934,20 @@ func (s *Sequencer) Activate() {
 
 func (s *Sequencer) Pause() {
 	s.forwarderMutex.Lock()
-	defer s.forwarderMutex.Unlock()
 	if s.forwarder != nil {
 		s.forwarder.Disable()
 		s.forwarder = nil
 	}
 	s.isActive = false
+	s.forwarderMutex.Unlock()
+	s.waitForInFlightBlockCreation()
+}
+
+// waitForInFlightBlockCreation also bars the next build: creation re-checks IsActive under this
+// mutex, so nothing queued after it returns is sequenced.
+func (s *Sequencer) waitForInFlightBlockCreation() {
+	s.createBlockMutex.Lock()
+	defer s.createBlockMutex.Unlock()
 }
 
 var ErrNoSequencer = errors.New("sequencer temporarily not available")
@@ -1222,6 +1230,10 @@ func (s *Sequencer) createBlockWithRegularTxs(ctx context.Context) (*execution.S
 	defer s.createBlockMutex.Unlock()
 
 	config := s.config()
+	if !s.IsActive() { // see waitForInFlightBlockCreation
+		// A MaxBlockSpeed throttle would outlive the pause and defer sequencing past Activate.
+		return nil, min(config.PollInterval, config.MaxBlockSpeed)
+	}
 	latestHeader := s.execEngine.bc.CurrentBlock()
 	statedb, err := s.execEngine.bc.StateAt(latestHeader)
 	if err != nil {
@@ -1808,9 +1820,10 @@ func (s *Sequencer) QueuedTxCount() int {
 	return len(s.txQueue)
 }
 
+// WaitForSequencingPassForTesting is only for ordering an assertion against a pass the test did
+// not pause for; Pause already waits this out.
 func (s *Sequencer) WaitForSequencingPassForTesting() {
-	s.createBlockMutex.Lock()
-	defer s.createBlockMutex.Unlock()
+	s.waitForInFlightBlockCreation()
 }
 
 // RecordBlockThrottlesForTesting makes the sequencer record the throttle it chooses after each
