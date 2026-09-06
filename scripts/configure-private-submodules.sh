@@ -80,7 +80,7 @@ detect_prefers_ssh
 install_pre_push_hook() {
   tgt_hook=$1
   tgt_hooks_dir=$(dirname "$tgt_hook")
-  sentinel="# nitro-private: pre-push-private-check"
+  sentinel=$HOOK_SENTINEL
 
   # Not fatal: the hook resolves the script from whichever tree is pushed.
   if [ ! -x "$hook_script" ]; then

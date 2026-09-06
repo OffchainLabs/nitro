@@ -142,19 +142,48 @@ printf '%-50s %-12s %-45s %s\n' PATH PIN URL CLASS
 # stable/greppable. Parent hook is checked once up-front.
 hook_warnings=""
 hook_file_rows=0
-sentinel='# nitro-private: pre-push-private-check'
+
+add_hook_warning() {
+  hook_warnings="${hook_warnings}$(printf '%-28s %-30s %s' "$1" "$2" "$3")
+"
+  if [ -n "$4" ]; then
+    hook_warnings="${hook_warnings}$(printf '    %s' "$4")
+"
+  fi
+}
+
+not_fixed_by_rerun='not fixed by re-running init-submodules; resolve manually'
+
 if [ "$is_private_fork" = "1" ]; then
+  guard_script="$(pwd -P)/scripts/pre-push-private-check.sh"
   rc=0
   parent_hook=$(parent_pre_push_hook_path) || rc=$?
   if [ "$rc" -ne 0 ]; then
-    hook_warnings="${hook_warnings}ERROR: could not resolve the parent pre-push hook path; re-run 'make init-submodules'.
-"
+    add_hook_warning ERROR '(parent pre-push)' 'could not resolve the hook path' ''
   else
-    if [ ! -f "$parent_hook" ] || ! grep -qF "$sentinel" "$parent_hook" 2>/dev/null; then
-      hook_warnings="${hook_warnings}HOOK-MISSING  (parent pre-push)  ${parent_hook}
-"
-      hook_file_rows=1
-    fi
+    state=0
+    hook_sentinel_state "$parent_hook" || state=$?
+    case "$state" in
+      1) add_hook_warning HOOK-FOREIGN '(parent pre-push)' "$parent_hook" "$not_fixed_by_rerun"; hook_file_rows=1 ;;
+      2) add_hook_warning HOOK-MISSING '(parent pre-push)' "$parent_hook" ''; hook_file_rows=1 ;;
+      3) add_hook_warning HOOK-UNREADABLE '(parent pre-push)' "$parent_hook" "$not_fixed_by_rerun"; hook_file_rows=1 ;;
+      4) add_hook_warning HOOK-NOT-EXECUTABLE '(parent pre-push)' "$parent_hook" ''; hook_file_rows=1 ;;
+      *)
+        if stale=$(hook_broken_exec_target "$parent_hook" "$guard_script"); then
+          add_hook_warning HOOK-STALE '(parent pre-push)' "execs ${stale}" ''
+          hook_file_rows=1
+        fi
+        ;;
+    esac
+  fi
+
+  # The parent hook is what runs the routing check on a push, so a wrapper
+  # carrying our sentinel is only half the answer: the script it execs has to
+  # be there too.
+  if [ ! -e "$guard_script" ]; then
+    add_hook_warning GUARD-SCRIPT-MISSING '(this checkout)' "$guard_script" "$not_fixed_by_rerun"
+  elif [ ! -x "$guard_script" ]; then
+    add_hook_warning GUARD-SCRIPT-NOT-EXECUTABLE '(this checkout)' "$guard_script" "$not_fixed_by_rerun"
   fi
 fi
 
@@ -407,11 +436,20 @@ while IFS= read -r key; do
         *)  abs_git_dir="$(pwd)/$path/$sub_git_dir" ;;
       esac
       sub_hook="${abs_git_dir}/hooks/pre-push"
-      if [ ! -f "$sub_hook" ] || ! grep -qF "$sentinel" "$sub_hook" 2>/dev/null; then
-        hook_warnings="${hook_warnings}HOOK-MISSING  ${path}  ${sub_hook}
-"
-        hook_file_rows=1
-      fi
+      sub_state=0
+      hook_sentinel_state "$sub_hook" || sub_state=$?
+      case "$sub_state" in
+        1) add_hook_warning HOOK-FOREIGN "$path" "$sub_hook" "$not_fixed_by_rerun"; hook_file_rows=1 ;;
+        2) add_hook_warning HOOK-MISSING "$path" "$sub_hook" ''; hook_file_rows=1 ;;
+        3) add_hook_warning HOOK-UNREADABLE "$path" "$sub_hook" "$not_fixed_by_rerun"; hook_file_rows=1 ;;
+        4) add_hook_warning HOOK-NOT-EXECUTABLE "$path" "$sub_hook" ''; hook_file_rows=1 ;;
+        *)
+          if sub_stale=$(hook_broken_exec_target "$sub_hook" "$guard_script"); then
+            add_hook_warning HOOK-STALE "$path" "execs ${sub_stale}" ''
+            hook_file_rows=1
+          fi
+          ;;
+      esac
     fi
   fi
 

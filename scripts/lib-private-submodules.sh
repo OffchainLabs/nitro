@@ -12,6 +12,39 @@
 #
 # POSIX-compatible so it runs under bash, dash, and make's default shell.
 
+# Shared so the installer and the checker cannot drift on it.
+# shellcheck disable=SC2034  # consumed by callers after sourcing.
+HOOK_SENTINEL='# nitro-private: pre-push-private-check'
+
+# hook_sentinel_state <hook-path>
+# 0 = ours, 1 = someone else's, 2 = absent, 3 = unreadable, 4 = ours but not
+# executable, so git silently skips it. 3 and 4 are separate states because a
+# permissions problem is not a hook to respect. Prints nothing: callers place
+# their own text, which the table's layout constrains.
+hook_sentinel_state() {
+  [ -e "$1" ] || return 2
+  _rc=0
+  grep -qF "$HOOK_SENTINEL" "$1" 2>/dev/null || _rc=$?
+  case "$_rc" in
+    0) [ -x "$1" ] || return 4
+       return 0 ;;
+    1) return 1 ;;
+    *) return 3 ;;
+  esac
+}
+
+# hook_broken_exec_target <hook-path> <this-checkout-guard-script>
+# Prints a hardcoded exec target that doesn't match
+# <this-checkout-guard-script> — the leading / is what keeps a templated
+# "$_top/scripts/..." line from matching. Identity, not executability,
+# decides staleness: a foreign target can still be executable.
+hook_broken_exec_target() {
+  _target=$(sed -n 's/^exec "\(\/[^"]*\)".*/\1/p' "$1" 2>/dev/null | head -1)
+  [ -n "$_target" ] || return 1
+  [ "$_target" = "$2" ] && return 1
+  printf '%s\n' "$_target"
+}
+
 # parent_pre_push_hook_path
 # Absolute path git will look up, resolved against the cwd — call it from the
 # parent repo. `--git-path` not `--git-dir`/hooks: it follows core.hooksPath,
