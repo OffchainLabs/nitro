@@ -6,6 +6,7 @@ package arbtest
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math/big"
 	"strings"
 	"testing"
@@ -79,17 +80,25 @@ func TestExternalL1AmsterdamTransition(t *testing.T) {
 	)
 
 	// Cross the fork: jump the L1 head timestamp past amsterdamTime.
-	pollUntil(t, ctx, 60*time.Second, 100*time.Millisecond, "L1 timestamp past amsterdamTime", func() bool {
-		head, err := builder.L1.Client.HeaderByNumber(ctx, nil)
-		Require(t, err)
+	pollUntilNoError(t, ctx, 60*time.Second, 100*time.Millisecond, "L1 timestamp past amsterdamTime", func() error {
+		readCtx, cancelRead := externalL1CallCtx(ctx)
+		defer cancelRead()
+		head, err := builder.L1.Client.HeaderByNumber(readCtx, nil)
+		if err != nil {
+			t.Logf("HeaderByNumber failed (will retry): %v", err)
+			return fmt.Errorf("HeaderByNumber: %w", err)
+		}
 		if head.Time >= amsterdamTime {
-			return true
+			return nil
 		}
+		advanceCtx, cancelAdvance := externalL1CallCtx(ctx)
+		defer cancelAdvance()
 		// #nosec G115
-		if err := builder.L1.AdvanceL1Time(ctx, time.Duration(amsterdamTime-head.Time+1)*time.Second); err != nil {
+		if err := builder.L1.AdvanceL1Time(advanceCtx, time.Duration(amsterdamTime-head.Time+1)*time.Second); err != nil {
 			t.Logf("AdvanceL1Time failed (will retry): %v", err)
+			return fmt.Errorf("AdvanceL1Time: %w", err)
 		}
-		return false
+		return fmt.Errorf("head timestamp %d has not reached amsterdamTime %d", head.Time, amsterdamTime)
 	})
 
 	// Post-fork: the very same chain now produces Amsterdam headers, and the

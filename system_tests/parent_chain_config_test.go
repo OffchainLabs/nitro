@@ -4,6 +4,7 @@ package arbtest
 
 import (
 	"context"
+	"fmt"
 	"math/big"
 	"testing"
 	"time"
@@ -153,22 +154,27 @@ func TestParentChainEthConfigForkTransition(t *testing.T) {
 	})
 
 	var postBPO1Header *types.Header
-	pollUntil(t, ctx, 60*time.Second, 100*time.Millisecond, "L1 timestamp past BPO1Time", func() bool {
-		head, err := builder.L1.Client.HeaderByNumber(ctx, nil)
+	pollUntilNoError(t, ctx, 60*time.Second, 100*time.Millisecond, "L1 timestamp past BPO1Time", func() error {
+		readCtx, cancelRead := externalL1CallCtx(ctx)
+		defer cancelRead()
+		head, err := builder.L1.Client.HeaderByNumber(readCtx, nil)
 		if err != nil {
-			t.Logf("HeaderByNumber failed: %v", err)
-			return false
+			t.Logf("HeaderByNumber failed (will retry): %v", err)
+			return fmt.Errorf("HeaderByNumber: %w", err)
 		}
 		if head.Time >= bpo1Time {
 			postBPO1Header = head
-			return true
+			return nil
 		}
+		advanceCtx, cancelAdvance := externalL1CallCtx(ctx)
+		defer cancelAdvance()
 		// Retry if another L1 submission happens to be in flight.
 		// #nosec G115 -- the subtraction is guarded by the comparison above
-		if err := builder.L1.AdvanceL1Time(ctx, time.Duration(bpo1Time-head.Time+1)*time.Second); err != nil {
+		if err := builder.L1.AdvanceL1Time(advanceCtx, time.Duration(bpo1Time-head.Time+1)*time.Second); err != nil {
 			t.Logf("AdvanceL1Time failed (will retry): %v", err)
+			return fmt.Errorf("AdvanceL1Time: %w", err)
 		}
-		return false
+		return fmt.Errorf("head timestamp %d has not reached bpo1Time %d", head.Time, bpo1Time)
 	})
 
 	var lastPhase2Cfg *params.BlobConfig
