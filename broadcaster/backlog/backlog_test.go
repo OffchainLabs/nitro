@@ -554,6 +554,27 @@ func TestBacklogSizeInBytesReleasesLockOnError(t *testing.T) {
 	})
 }
 
+// TestBacklogGetEmptyTailAfterHeadPruned reproduces the panic possible when Get is called with an
+// empty tail segment and a head that no longer starts at 0: clamping start up to head.Start()
+// leaves end (0, from the empty tail) before start, and segment.Get's index math underflows on
+// that inverted range instead of erroring.
+func TestBacklogGetEmptyTailAfterHeadPruned(t *testing.T) {
+	b := &backlog{config: func() *Config { return &DefaultTestConfig }}
+	b.lookupByIndex = containers.SyncMap[uint64, *backlogSegment]{}
+
+	head := newBacklogSegment()
+	head.messages = message.CreateDummyBroadcastMessages([]arbutil.MessageIndex{2})
+	tail := newBacklogSegment()
+	head.nextSegment.Store(tail)
+	b.head.Store(head)
+	b.tail.Store(tail)
+
+	_, err := b.Get(0, 0)
+	if !errors.Is(err, errOutOfBounds) {
+		t.Fatalf("expected errOutOfBounds, got %v", err)
+	}
+}
+
 // TestBacklogRaceConditionFlaky performs read & write operations in separate
 // goroutines to ensure that the backlog does not have race conditions. The
 // `go test -race` command can be used to test this.

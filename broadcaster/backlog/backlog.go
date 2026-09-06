@@ -30,6 +30,7 @@ var (
 // Backlog defines the interface for backlog.
 type Backlog interface {
 	Head() BacklogSegment
+	Tail() BacklogSegment
 	Append(*message.BroadcastMessage) error
 	Get(uint64, uint64) (*message.BroadcastMessage, error)
 	Count() uint64
@@ -58,6 +59,11 @@ func NewBacklog(c ConfigFetcher) Backlog {
 // Head return the head backlogSegment within the backlog.
 func (b *backlog) Head() BacklogSegment {
 	return b.head.Load()
+}
+
+// Tail return the tail backlogSegment within the backlog.
+func (b *backlog) Tail() BacklogSegment {
+	return b.tail.Load()
 }
 
 func (b *backlog) backlogSizeInBytes() (uint64, error) {
@@ -215,6 +221,10 @@ func (b *backlog) Get(start, end uint64) (*message.BroadcastMessage, error) {
 		// condition with a delete call
 		start = head.Start()
 		segment = head
+		if end < start {
+			// entirely-stale range: segment.Get's index math underflows if end precedes start
+			return nil, errOutOfBounds
+		}
 	} else if err != nil {
 		return nil, err
 	}
