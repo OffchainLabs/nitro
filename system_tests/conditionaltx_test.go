@@ -103,8 +103,13 @@ func getOptions(address common.Address, rootHash common.Hash, slotValueMap map[c
 	}
 }
 
+// The sequencer checks timestamp bounds against its own clock when it builds the block
+// (Sequencer.PreTxFilter), not against the head the test sampled, so a bound meant to stay in the
+// future has to outlive the send loops, which run for minutes under CI load.
+const conditionalTxFarFutureSeconds = 24 * 60 * 60
+
 func getFulfillableBlockTimeLimits(t *testing.T, blockNumber uint64, timestamp uint64) []*arbitrum_types.ConditionalOptions {
-	future := math.HexOrDecimal64(timestamp + 70)
+	future := math.HexOrDecimal64(timestamp + conditionalTxFarFutureSeconds)
 	past := math.HexOrDecimal64(timestamp - 1)
 	futureBlockNumber := math.HexOrDecimal64(blockNumber + 1000)
 	currentBlockNumber := math.HexOrDecimal64(blockNumber)
@@ -112,7 +117,7 @@ func getFulfillableBlockTimeLimits(t *testing.T, blockNumber uint64, timestamp u
 }
 
 func getUnfulfillableBlockTimeLimits(t *testing.T, blockNumber uint64, timestamp uint64) []*arbitrum_types.ConditionalOptions {
-	future := math.HexOrDecimal64(timestamp + 30)
+	future := math.HexOrDecimal64(timestamp + conditionalTxFarFutureSeconds)
 	past := math.HexOrDecimal64(timestamp - 1)
 	futureBlockNumber := math.HexOrDecimal64(blockNumber + 1000)
 	previousBlockNumber := math.HexOrDecimal64(blockNumber - 1)
@@ -200,7 +205,7 @@ func dedupOptions(t *testing.T, options []*arbitrum_types.ConditionalOptions) []
 	return result
 }
 
-func TestSendRawTransactionConditionalBasicFlaky(t *testing.T) {
+func TestSendRawTransactionConditionalBasic(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -403,14 +408,32 @@ func TestSendRawTransactionConditionalMultiRoutine(t *testing.T) {
 	}
 }
 
-func TestSendRawTransactionConditionalPreCheckFlaky(t *testing.T) {
+// waitForRequiredStateAge returns once the pre-checker will accept conditions against the L2 head
+// without walking back to an older block, using the same whole-second arithmetic as PreCheckTx.
+func waitForRequiredStateAge(t *testing.T, ctx context.Context, builder *NodeBuilder) {
+	t.Helper()
+	age := builder.execConfig.TxPreChecker.RequiredStateAge
+	bc := builder.L2.ExecNode.Backend.ArbInterface().BlockChain()
+	pollUntil(t, ctx, time.Duration(age)*time.Second+time.Second, 10*time.Millisecond, "required state age", func() bool {
+		// #nosec G115
+		return time.Now().Unix()-int64(bc.CurrentBlock().Time) >= age
+	})
+}
+
+func TestSendRawTransactionConditionalPreCheck(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
 	builder.execConfig.Sequencer.MaxBlockSpeed = 5 * time.Millisecond
 	builder.execConfig.TxPreChecker.Strictness = gethexec.TxPreCheckerStrictnessLikelyCompatible
-	builder.execConfig.TxPreChecker.RequiredStateAge = 1
+	// Age is measured in whole seconds, so a block created just before a second boundary already
+	// reads as a second old: 3 buys a budget from creation of (2s, 3s], at least two seconds wide.
+	// Ample for idx 0 and idx 2, one RPC each; idx 3 fills it with a whole tx round trip, and once
+	// the Increment block ages out the cap-2 walkback stops there and accepts what idx 3 asserts is
+	// rejected. That also assumes the head stays one block past Increment -- a background L2 block
+	// lands the walk on Increment regardless of age.
+	builder.execConfig.TxPreChecker.RequiredStateAge = 3
 	builder.execConfig.TxPreChecker.RequiredStateMaxBlocks = 2
 	cleanup := builder.Build(t)
 	defer cleanup()
@@ -432,9 +455,9 @@ func TestSendRawTransactionConditionalPreCheckFlaky(t *testing.T) {
 		},
 	}
 	testConditionalTxThatShouldFail(t, ctx, 0, builder.L2Info, rpcClient, options, -32003)
-	time.Sleep(time.Second)
+	waitForRequiredStateAge(t, ctx, builder)
 	testConditionalTxThatShouldSucceed(t, ctx, 1, builder.L2Info, rpcClient, options)
-	time.Sleep(time.Second)
+	waitForRequiredStateAge(t, ctx, builder)
 
 	tx, err = simple.Increment(&auth)
 	Require(t, err, "failed to call Increment()")
