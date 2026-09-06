@@ -810,15 +810,21 @@ func initTestCollection() {
 	globalCollection.room.Store(room)
 }
 
-func releaseRoom(weight int64, name string) {
+// dropWeight decrements name's booked weight in m, deleting the entry once it
+// reaches zero so finished tests don't leave stale zero-value keys behind.
+func dropWeight(m map[string]int64, name string, weight int64) {
+	current := m[name]
+	if current-weight <= 0 {
+		delete(m, name)
+	} else {
+		m[name] = current - weight
+	}
+}
+
+func releaseRoom(name string, weight int64) {
 	globalCollection.cond.L.Lock()
 	defer globalCollection.cond.L.Unlock()
-	current := globalCollection.running[name]
-	if current-weight <= 0 {
-		delete(globalCollection.running, name)
-	} else {
-		globalCollection.running[name] = current - weight
-	}
+	dropWeight(globalCollection.running, name, weight)
 	if globalCollection.room.Add(weight) > 0 {
 		globalCollection.cond.Broadcast()
 	}
@@ -836,11 +842,11 @@ func runningLocked(t testing.TB, ctx context.Context, weight int64) {
 	globalCollection.cond.L.Unlock()
 
 	stop := context.AfterFunc(ctx, func() {
-		releaseRoom(weight, name)
+		releaseRoom(name, weight)
 	})
 	t.Cleanup(func() {
 		if stop() {
-			releaseRoom(weight, name)
+			releaseRoom(name, weight)
 		}
 	})
 }
@@ -868,12 +874,7 @@ func WaitAndRun(t testing.TB, ctx context.Context, weight int64) error {
 
 // stopWaiting drops name's queued weight. Callers must hold cond.L.
 func stopWaiting(name string, weight int64) {
-	current := globalCollection.waiting[name]
-	if current-weight <= 0 {
-		delete(globalCollection.waiting, name)
-	} else {
-		globalCollection.waiting[name] = current - weight
-	}
+	dropWeight(globalCollection.waiting, name, weight)
 }
 
 func DontWaitAndRun(t testing.TB, ctx context.Context, weight int64) {
