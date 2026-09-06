@@ -1,0 +1,2 @@
+### Internal
+- Unquarantine `TestDelayedMessageFilterResumeNotBlockedByLaterUnfinalizedMessage`: the external L1 harness seals one block per transaction the test sends, which removed the empty blocks the simulated beacon used to mine during the test's L1 advance; the test now checks that the head lands in the range where the filtered message finalizes and the later one doesn't, rather than asserting an exact block.
