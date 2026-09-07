@@ -15,8 +15,6 @@ import (
 	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
-// Named rather than derived: scenario names share one flat namespace across
-// every package in the aggregate runner, and -systest.tests globs against it.
 var contractStateTests = []systest.Scenario{
 	systest.Test(testRunContractState,
 		systest.Named("GenesisContractState"),
