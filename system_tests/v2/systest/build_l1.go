@@ -15,6 +15,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/crypto/kzg4844"
 	"github.com/ethereum/go-ethereum/eth"
 	"github.com/ethereum/go-ethereum/eth/catalyst"
 	"github.com/ethereum/go-ethereum/eth/ethconfig"
@@ -230,7 +231,19 @@ func createL1Chain(t *testing.T) (*arbtest.BlockchainTestInfo, *ethclient.Client
 
 	started = true
 	l1Client := ethclient.NewClient(stack.Attach())
-	return l1Info, l1Client, l1Backend, stack, containers.Some[daprovider.BlobReader](simBeacon)
+	return l1Info, l1Client, l1Backend, stack, containers.Some[daprovider.BlobReader](&sharedL1BlobReader{beacon: simBeacon})
+}
+
+type sharedL1BlobReader struct {
+	beacon *catalyst.SimulatedBeacon
+}
+
+func (r *sharedL1BlobReader) Initialize(context.Context) error {
+	return nil
+}
+
+func (r *sharedL1BlobReader) GetBlobs(ctx context.Context, batchBlockHash common.Hash, versionedHashes []common.Hash) ([]kzg4844.Blob, error) {
+	return r.beacon.GetBlobs(ctx, batchBlockHash, versionedHashes)
 }
 
 // deployRollup deploys the legacy (non-BOLD) rollup contracts and returns the

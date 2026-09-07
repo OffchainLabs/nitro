@@ -7,6 +7,14 @@ on:
         required: true
         type: string
         description: "The name of the test run. It will be used for labeling artifacts."
+      display-name:
+        required: false
+        type: string
+        description: "Leaf job label. Callers whose job tree already shows the fork pass the bare mode; defaults to run-name."
+      l1-fork:
+        required: true
+        type: string
+        description: "The external L1 fork preset."
       run-defaults-a:
         required: false
         type: boolean
@@ -91,7 +99,9 @@ permissions:
 
 jobs:
   go-tests:
-    name: Go tests
+    # Some views show only this leaf name, so it must identify the run by
+    # itself; when the parent node already shows the fork, it is the bare mode.
+    name: ${{ inputs.display-name || inputs.run-name }}
     runs-on: ocl-16cpu-64ram-dind-500gi
     env:
       # `nproc` reports the node's cores, not this pod's share; track runs-on.
@@ -128,6 +138,8 @@ jobs:
         uses: ./.github/actions/ci-setup
 
       - name: Set environment variables
+        env:
+          L1_FORK: ${{ inputs.l1-fork }}
         run: |
           mkdir -p target/tmp/deadbeefbee
           echo "TMPDIR=$(pwd)/target/tmp/deadbeefbee" >> "$GITHUB_ENV"
@@ -137,6 +149,7 @@ jobs:
           # Scale pollUntil / retryUntilFound timeouts for loaded shared CI runners.
           # Consumed by system_tests helpers (see getTestTimeoutScale in common_test.go).
           echo "NITRO_TEST_TIMEOUT_SCALE=2.0" >> "$GITHUB_ENV"
+          echo "NITRO_TEST_L1_FORK=$L1_FORK" >> "$GITHUB_ENV"
 
       # npm intermittently hangs forever after a successful install (NIT-5420),
       # so bound each attempt (successful builds take at most ~7 min) and retry;

@@ -33,6 +33,7 @@ wasm-check = [
     "-p", "arb-context",
     "-p", "arb-da-provider",
     "-p", "arb-errors",
+    "-p", "arb-evm",
     "-p", "arb-math",
     "-p", "arb-mel",
     "-p", "arb-mel-db",

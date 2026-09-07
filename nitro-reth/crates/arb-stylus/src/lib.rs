@@ -52,6 +52,8 @@ pub use native::{NativeInstance, compile_module};
 pub use nitro_arbutil::evm::api::{Gas, Ink};
 #[cfg(not(target_family = "wasm"))]
 pub use run::RunProgram;
+#[cfg(not(target_family = "wasm"))]
+pub use wasmer::{Module, Store};
 
 /// Prefix bytes that identify a Stylus WASM program in contract bytecode.
 ///
