@@ -105,6 +105,8 @@ func TestFollowerCallAllowed(t *testing.T) {
 		{"send raw tx", "eth_sendRawTransaction", []any{"0xdead"}, "read-only"},
 		{"safe tag", "eth_getBlockByNumber", []any{"safe", false}, "unreliable"},
 		{"finalized tag", "eth_getBalance", []any{"0xabc", "finalized"}, "unreliable"},
+		{"numbered log filter", "eth_getLogs", []any{map[string]any{"fromBlock": "0x0", "toBlock": "latest"}}, ""},
+		{"finalized log filter", "eth_getLogs", []any{map[string]any{"fromBlock": "finalized", "toBlock": "latest"}}, "unreliable"},
 	}
 	for _, c := range tests {
 		t.Run(c.name, func(t *testing.T) {

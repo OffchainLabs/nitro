@@ -39,9 +39,13 @@ import (
 	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
-// followerExecStartupTimeout bounds the wait for a spawned external exec
-// client to answer eth_chainId.
-const followerExecStartupTimeout = 30 * time.Second
+const (
+	// followerExecStartupTimeout bounds the wait for a spawned external exec
+	// client to answer eth_chainId.
+	followerExecStartupTimeout  = 30 * time.Second
+	followerExecShutdownTimeout = 5 * time.Second
+	followerExecLogTailBytes    = 16 * 1024
+)
 
 // followerExecPool owns the shared external exec client (arb-reth) for the
 // worker binary: one spawned process, serialized across tests, reset between them.
@@ -82,6 +86,7 @@ func (p *followerExecPool) acquire(t *testing.T, ctx context.Context, binPath st
 		// A failed test may leave its halted consensus mid-digest; a straggler
 		// request landing after the next reset would poison the shared chain.
 		if t.Failed() && p.proc != nil {
+			t.Logf("systest: external exec client log tail:\n%s", p.proc.logTail())
 			p.proc.stop()
 			p.proc = nil
 		}
@@ -288,7 +293,18 @@ func (p *followerExecProc) awaitReady(ctx context.Context) error {
 	if lastErr != nil {
 		werr = fmt.Errorf("%w (last error: %w)", werr, lastErr)
 	}
-	return fmt.Errorf("%w; see %s", werr, filepath.Join(p.workdir, "node.log"))
+	return fmt.Errorf("%w; log tail:\n%s", werr, p.logTail())
+}
+
+func (p *followerExecProc) logTail() string {
+	data, err := os.ReadFile(p.log.Name())
+	if err != nil {
+		return "systest: read node.log: " + err.Error()
+	}
+	if len(data) > followerExecLogTailBytes {
+		data = data[len(data)-followerExecLogTailBytes:]
+	}
+	return string(data)
 }
 
 // reset rolls the shared chain back to genesis and re-delivers the test's init
@@ -359,6 +375,12 @@ func followerCallAllowed(method string, args []any) error {
 		return errors.New("systest: the external follower is read-only; send transactions to the sequencer (env.L2)")
 	}
 	for _, arg := range args {
+		if filter, ok := arg.(map[string]any); ok {
+			if err := followerCallAllowed(method, []any{filter["fromBlock"], filter["toBlock"]}); err != nil {
+				return err
+			}
+			continue
+		}
 		if tag, ok := arg.(string); ok && (tag == "safe" || tag == "finalized") {
 			return fmt.Errorf("systest: %s %q is unreliable on the external follower across resets; use an explicit block number or the sequencer", method, tag)
 		}
@@ -396,8 +418,17 @@ func (p *followerExecProc) stop() {
 		p.rpc.Close()
 	}
 	_ = p.cmd.Process.Signal(syscall.SIGTERM)
-	if err := p.cmd.Wait(); err != nil {
-		log.Printf("systest: external exec client exit: %v", err)
+	exited := make(chan error, 1)
+	go func() { exited <- p.cmd.Wait() }()
+	select {
+	case err := <-exited:
+		if err != nil {
+			log.Printf("systest: external exec client exit: %v", err)
+		}
+	case <-time.After(followerExecShutdownTimeout):
+		log.Print("systest: external exec client ignored SIGTERM; killing it")
+		_ = p.cmd.Process.Kill()
+		<-exited
 	}
 	p.log.Close()
 	_ = os.RemoveAll(p.workdir)
