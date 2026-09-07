@@ -11,6 +11,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/params"
 
 	"github.com/offchainlabs/nitro/arbos/l1pricing"
 	"github.com/offchainlabs/nitro/cmd/chaininfo"
@@ -26,8 +27,9 @@ var precompileDoesntRevertTests = []systest.Scenario{
 	systest.Test(testRunArbAggregatorDoesntRevert),
 	systest.Test(testRunArbosTestDoesntRevert),
 	systest.Test(testRunArbSysDoesntRevert),
-	systest.Test(testRunArbOwnerDoesntRevert),
-	systest.Test(testRunArbGasInfoDoesntRevert),
+	// Both pins below are the highest ArbOS gate among the methods their scenario calls.
+	systest.Test(testRunArbOwnerDoesntRevert, systest.MinArbOS(params.ArbosVersion_11)),
+	systest.Test(testRunArbGasInfoDoesntRevert, systest.MinArbOS(params.ArbosVersion_20)),
 	systest.Test(testRunArbRetryableTxDoesntRevert),
 }
 
