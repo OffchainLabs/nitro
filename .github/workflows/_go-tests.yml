@@ -39,6 +39,9 @@ on:
       run-challenge-b:
         required: false
         type: boolean
+      run-challenge-c:
+        required: false
+        type: boolean
       run-l3challenge:
         required: false
         type: boolean
@@ -367,23 +370,38 @@ jobs:
 
       # --------------------- CHALLENGE MODES ---------------------
 
-      # The challenge suite is split across two shards to keep wall-clock off the
-      # CI critical path. The ~8 heavy TestChallengeProtocolBOLD* system tests run
-      # serially at ~4.5min each; the CustomDA group (A) balances against the
-      # ReadInbox/StartStep group plus all the fast tests (B), ~18min each.
-      - name: run challenge tests (CustomDA, A-batch)
+      # Three shards balanced on measured time, not on what the tests are about:
+      # eight heavy TestChallengeProtocolBOLD* run serially at 5.3-6.3 min each,
+      # A and B name three apiece and C sweeps the rest, so a new TestChallenge*
+      # still runs somewhere. C's --skip must list exactly the names A and B run,
+      # or a test is dropped or runs twice. The anchors are load-bearing:
+      # unanchored, TestChallengeProtocolBOLDReadInboxChallenge also matches
+      # ...ReadInboxChallengeWithExternalSigner, running it in two shards. Each
+      # pattern stays on one line because `run: >-` folds a newline into a space.
+      - name: run challenge tests (A-batch)
         if: inputs.run-challenge-a
         run: >-
           ${{ github.workspace }}/.github/workflows/gotestsum.sh --tags challengetest
-          --run TestChallengeProtocolBOLDCustomDA --timeout 70m $COVER
+          --run '^(TestChallengeProtocolBOLDCustomDA_UntrustedSignerCert|TestChallengeProtocolBOLDCustomDA_ValidCertClaimedInvalid|TestChallengeProtocolBOLDReadInboxChallengeWithExternalSigner)$'
+          --timeout 70m $COVER
           --junitfile test-results/junit-challenge-a.xml
 
       - name: run challenge tests (B-batch)
         if: inputs.run-challenge-b
         run: >-
           ${{ github.workspace }}/.github/workflows/gotestsum.sh --tags challengetest
-          --run TestChallenge --skip TestChallengeProtocolBOLDCustomDA --timeout 70m $COVER
+          --run '^(TestChallengeProtocolBOLDCustomDA_EvilDataGoodCert|TestChallengeProtocolBOLDReadInboxChallenge|TestChallengeProtocolBOLDStartStepChallenge)$'
+          --timeout 70m $COVER
           --junitfile test-results/junit-challenge-b.xml
+
+      - name: run challenge tests (C-batch, catch-all)
+        if: inputs.run-challenge-c
+        run: >-
+          ${{ github.workspace }}/.github/workflows/gotestsum.sh --tags challengetest
+          --run TestChallenge
+          --skip '^(TestChallengeProtocolBOLDCustomDA_UntrustedSignerCert|TestChallengeProtocolBOLDCustomDA_ValidCertClaimedInvalid|TestChallengeProtocolBOLDReadInboxChallengeWithExternalSigner|TestChallengeProtocolBOLDCustomDA_EvilDataGoodCert|TestChallengeProtocolBOLDReadInboxChallenge|TestChallengeProtocolBOLDStartStepChallenge)$'
+          --timeout 70m $COVER
+          --junitfile test-results/junit-challenge-c.xml
 
       - name: run L3 challenge tests
         if: inputs.run-l3challenge
