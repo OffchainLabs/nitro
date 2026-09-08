@@ -18,4 +18,6 @@ func TestEstimation(t *testing.T) { systest.RunScenarios(t, estimationTests) }
 
 func TestMultigas(t *testing.T) { systest.RunScenarios(t, multigasTests) }
 
+func TestMultiGasRefund(t *testing.T) { systest.RunScenarios(t, multiGasRefundTests) }
+
 func TestTipCollection(t *testing.T) { systest.RunScenarios(t, tipCollectionTests) }
