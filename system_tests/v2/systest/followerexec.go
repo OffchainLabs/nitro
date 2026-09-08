@@ -112,6 +112,7 @@ func (p *followerExecPool) acquire(t *testing.T, ctx context.Context, binPath st
 		p.proc = proc
 	}
 	if err := p.proc.reset(ctx, initMsg); err != nil {
+		err = fmt.Errorf("%w; log tail:\n%s", err, p.proc.logTail())
 		// Retire the instance: a reset that failed leaves it in an unknown state,
 		// and every later test would fail the same way on the same process.
 		p.proc.stop()
