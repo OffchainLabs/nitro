@@ -239,6 +239,16 @@ func TestRedisBatchPosterHandoff(t *testing.T) {
 	Require(t, err)
 	err = client.Del(ctx, "data-poster.queue", batchPosterRedisLockKey).Err()
 	Require(t, err)
+	// A lease left by a failure inside the handoff loop outlives the test, and
+	// TestRedisBatchPosterParallelWithRedisLock clears only data-poster.queue.
+	if redisutil.IsSharedTestRedisInstance() {
+		afterTest := context.WithoutCancel(ctx)
+		t.Cleanup(func() {
+			if err := client.Del(afterTest, batchPosterRedisLockKey).Err(); err != nil {
+				log.Error("Failed to clear the batch poster redis lock", "err", err)
+			}
+		})
+	}
 
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
 	if redisutil.IsSharedTestRedisInstance() {
@@ -246,6 +256,9 @@ func TestRedisBatchPosterHandoff(t *testing.T) {
 	}
 	builder.nodeConfig.BatchPoster.Enable = false
 	builder.nodeConfig.BatchPoster.RedisUrl = redisUrl
+	// The assertions require the lock never to change hands, so the lease has
+	// to outlive a post under any scheduling stall. The test expires it.
+	builder.nodeConfig.BatchPoster.RedisLock.LockoutDuration = time.Minute
 	signerCfg, err := dataposterconfig.ExternalSignerTestConfig(srv.Address, srv.URL())
 	if err != nil {
 		t.Fatalf("Error getting external signer config: %v", err)
@@ -330,15 +343,13 @@ func TestRedisBatchPosterHandoff(t *testing.T) {
 			t.Fatalf("Batch poster %s should have failed to acquire the lock, got error: %v, iter: %d", nameB, err, i)
 		}
 		if miniredis != nil {
-			// fastforward to expire redis lock
 			miniredis.FastForward(builder.nodeConfig.BatchPoster.RedisLock.LockoutDuration)
 		} else {
-			// delete the key instead of waiting out LockoutDuration, most of which has
-			// already elapsed by the time the rival checks the lock
+			// real redis has no clock to advance, so drop the key outright
 			delErr := client.Del(ctx, batchPosterRedisLockKey).Err()
 			Require(t, delErr)
 		}
-		// we need also to wait for our redislock.Simple lockedUntil to expire after RefreshDuration
+		// the holder's own lockedUntil sits RefreshDuration out and gates AttemptLock
 		time.Sleep(builder.nodeConfig.BatchPoster.RedisLock.RefreshDuration)
 
 		// swap posters
