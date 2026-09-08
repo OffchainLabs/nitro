@@ -58,13 +58,6 @@ func CopyBlobScheduleConfig(blobSchedule *params.BlobScheduleConfig) *params.Blo
 			UpdateFraction: blobSchedule.Prague.UpdateFraction,
 		}
 	}
-	if blobSchedule.Osaka != nil {
-		blobScheduleCopy.Osaka = &params.BlobConfig{
-			Target:         blobSchedule.Osaka.Target,
-			Max:            blobSchedule.Osaka.Max,
-			UpdateFraction: blobSchedule.Osaka.UpdateFraction,
-		}
-	}
 	if blobSchedule.BPO1 != nil {
 		blobScheduleCopy.BPO1 = &params.BlobConfig{
 			Target:         blobSchedule.BPO1.Target,
@@ -98,20 +91,6 @@ func CopyBlobScheduleConfig(blobSchedule *params.BlobScheduleConfig) *params.Blo
 			Target:         blobSchedule.BPO5.Target,
 			Max:            blobSchedule.BPO5.Max,
 			UpdateFraction: blobSchedule.BPO5.UpdateFraction,
-		}
-	}
-	if blobSchedule.Amsterdam != nil {
-		blobScheduleCopy.Amsterdam = &params.BlobConfig{
-			Target:         blobSchedule.Amsterdam.Target,
-			Max:            blobSchedule.Amsterdam.Max,
-			UpdateFraction: blobSchedule.Amsterdam.UpdateFraction,
-		}
-	}
-	if blobSchedule.UBT != nil {
-		blobScheduleCopy.UBT = &params.BlobConfig{
-			Target:         blobSchedule.UBT.Target,
-			Max:            blobSchedule.UBT.Max,
-			UpdateFraction: blobSchedule.UBT.UpdateFraction,
 		}
 	}
 	return blobScheduleCopy
