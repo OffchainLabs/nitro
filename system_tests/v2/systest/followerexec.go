@@ -438,15 +438,15 @@ func (p *followerExecProc) stop() {
 // followerExecEligible reports whether params may attach an external exec
 // follower: the shared instance runs one fixed chain spec, so anything that
 // changes the genesis (or needs geth follower internals) is out.
-func (b *builder) followerExecEligible() (bool, string) {
+func (b *builder) followerExecEligible(sp scheduleParams) (bool, string) {
 	switch {
 	case b.topology == TopologyL2Only:
 		return false, "L2-only scenarios assume no parent chain"
 	case b.topology == TopologyStakingValidation:
 		return false, "full-stack follower runs a staker; external exec clients lack the recorder API"
-	case b.arbOS.IsSome():
+	case b.arbOS.IsSome() || sp.ArbOS.IsSome():
 		return false, "pinned ArbOS version changes the genesis"
-	case len(b.dims[axisArbOS]) > 0:
+	case len(b.dims[axisArbOS]) > 0 || len(sp.MatrixArbOS) > 0:
 		return false, "ArbOS matrix changes the genesis"
 	case b.arbOSInit != nil:
 		return false, "custom ArbOS init changes the genesis"
@@ -467,7 +467,7 @@ func applyFollowerExec(b *builder, sp scheduleParams) {
 	if sp.FollowerExec == "" {
 		return
 	}
-	ok, reason := b.followerExecEligible()
+	ok, reason := b.followerExecEligible(sp)
 	if !ok {
 		log.Printf("systest: external follower skipped for %q: %s", b.name, reason)
 		return

@@ -11,33 +11,37 @@ import (
 
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/statetransfer"
+	"github.com/offchainlabs/nitro/util/containers"
 )
 
 func TestFollowerExecEligibility(t *testing.T) {
 	tests := []struct {
 		name       string
 		setup      func(*builder)
+		params     scheduleParams
 		wantReason string
 	}{
-		{"L2-only", func(b *builder) {}, "L2-only scenarios assume no parent chain"},
-		{"with L1", func(b *builder) { WithL1()(b) }, ""},
-		{"multi-node", func(b *builder) { WithMultiNode()(b) }, ""},
-		{"full stack", func(b *builder) { WithStakingValidation()(b) }, "full-stack follower runs a staker; external exec clients lack the recorder API"},
-		{"arbos pin", func(b *builder) { WithL1()(b); WithArbOS(params.ArbosVersion_40)(b) }, "pinned ArbOS version changes the genesis"},
-		{"arbos matrix", func(b *builder) { WithL1()(b); MatrixArbOS(params.ArbosVersion_30, params.ArbosVersion_40)(b) }, "ArbOS matrix changes the genesis"},
-		{"arbos init", func(b *builder) { WithL1()(b); WithArbOSInit(params.ArbOSInit{})(b) }, "custom ArbOS init changes the genesis"},
+		{"L2-only", func(b *builder) {}, scheduleParams{}, "L2-only scenarios assume no parent chain"},
+		{"with L1", func(b *builder) { WithL1()(b) }, scheduleParams{}, ""},
+		{"multi-node", func(b *builder) { WithMultiNode()(b) }, scheduleParams{}, ""},
+		{"full stack", func(b *builder) { WithStakingValidation()(b) }, scheduleParams{}, "full-stack follower runs a staker; external exec clients lack the recorder API"},
+		{"arbos pin", func(b *builder) { WithL1()(b); WithArbOS(params.ArbosVersion_40)(b) }, scheduleParams{}, "pinned ArbOS version changes the genesis"},
+		{"arbos pin param", func(b *builder) { WithL1()(b) }, scheduleParams{ArbOS: containers.Some(uint64(params.ArbosVersion_40))}, "pinned ArbOS version changes the genesis"},
+		{"arbos matrix", func(b *builder) { WithL1()(b); MatrixArbOS(params.ArbosVersion_30, params.ArbosVersion_40)(b) }, scheduleParams{}, "ArbOS matrix changes the genesis"},
+		{"arbos matrix param", func(b *builder) { WithL1()(b) }, scheduleParams{MatrixArbOS: []uint64{params.ArbosVersion_30, params.ArbosVersion_40}}, "ArbOS matrix changes the genesis"},
+		{"arbos init", func(b *builder) { WithL1()(b); WithArbOSInit(params.ArbOSInit{})(b) }, scheduleParams{}, "custom ArbOS init changes the genesis"},
 		{"init data override", func(b *builder) {
 			WithL1()(b)
 			WithInitDataOverride(func(*statetransfer.ArbosInitializationInfo) {})(b)
-		}, "init data override changes the genesis"},
-		{"chain config override", func(b *builder) { WithL1()(b); WithChainConfigOverride(func(*params.ChainConfig) {})(b) }, "chain config override changes the genesis"},
-		{"follower exec override", func(b *builder) { WithMultiNode()(b); WithFollowerExecConfigOverride(func(*gethexec.Config) {})(b) }, "follower exec-config overrides only apply to the in-process geth follower"},
+		}, scheduleParams{}, "init data override changes the genesis"},
+		{"chain config override", func(b *builder) { WithL1()(b); WithChainConfigOverride(func(*params.ChainConfig) {})(b) }, scheduleParams{}, "chain config override changes the genesis"},
+		{"follower exec override", func(b *builder) { WithMultiNode()(b); WithFollowerExecConfigOverride(func(*gethexec.Config) {})(b) }, scheduleParams{}, "follower exec-config overrides only apply to the in-process geth follower"},
 	}
 	for _, c := range tests {
 		t.Run(c.name, func(t *testing.T) {
 			b := newBuilder()
 			c.setup(b)
-			ok, reason := b.followerExecEligible()
+			ok, reason := b.followerExecEligible(c.params)
 			if ok != (c.wantReason == "") || reason != c.wantReason {
 				t.Fatalf("eligible = %v, reason = %q; want reason %q", ok, reason, c.wantReason)
 			}
