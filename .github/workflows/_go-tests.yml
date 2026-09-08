@@ -15,6 +15,11 @@ on:
         required: true
         type: string
         description: "The external L1 fork preset."
+      cache-save:
+        required: false
+        type: boolean
+        default: true
+        description: "Whether these legs save the Go build cache. Callers pass false when shorter jobs on the same commit already save it."
       run-defaults-a:
         required: false
         type: boolean
@@ -133,6 +138,8 @@ jobs:
 
       - name: Setup CI
         uses: ./.github/actions/ci-setup
+        with:
+          cache-save: ${{ inputs.cache-save }}
 
       - name: Set environment variables
         env:
@@ -159,13 +166,6 @@ jobs:
           HANG_REPORT_DIR: ${{ github.workspace }}/hang-reports
           NODE_OPTIONS: --report-on-signal --report-signal=SIGUSR2 --report-directory=${{ github.workspace }}/hang-reports
         run: ${{ github.workspace }}/.github/workflows/buildWithRetry.sh
-
-      - name: Build node dependencies
-        timeout-minutes: 20
-        run: make -j "${BUILD_JOBS:-$(nproc)}" build-node-deps
-
-      - name: Build external L1 geth
-        run: make -j8 build-upstream-geth
 
       # --------------------- PATHDB MODE ---------------------
 
