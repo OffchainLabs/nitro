@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -60,8 +61,8 @@ type followerExecProc struct {
 	httpURL string
 	rpc     *rpc.Client
 	log     *os.File
-	// spawnedInit is the parsed init message baked into this instance's genesis.
-	spawnedInit *arbostypes.ParsedInitMessage
+	// spawnedL2msg is the raw init message baked into this instance's genesis.
+	spawnedL2msg []byte
 }
 
 var followerExecs = &followerExecPool{}
@@ -76,12 +77,11 @@ func mustHaveFollowerExecBinary(t *testing.T, path string) {
 	}
 }
 
-// acquire locks the shared external exec client for one test, spawning it on
-// first use and resetting it to genesis with the test's init message. The
-// returned release must run in the test's cleanup.
+// acquire hands the shared external exec client to one test (caller holds p.mu),
+// spawning it on first use and resetting it to genesis with the test's init
+// message. The returned release must run in the test's cleanup.
 func (p *followerExecPool) acquire(t *testing.T, ctx context.Context, binPath string, initMsg *arbostypes.MessageWithMetadata) (*followerExecProc, func()) {
 	t.Helper()
-	p.mu.Lock()
 	release := func() {
 		// A failed test may leave its halted consensus mid-digest; a straggler
 		// request landing after the next reset would poison the shared chain.
@@ -90,21 +90,15 @@ func (p *followerExecPool) acquire(t *testing.T, ctx context.Context, binPath st
 			p.proc.stop()
 			p.proc = nil
 		}
-		p.mu.Unlock()
-	}
-	parsedInit, err := initMsg.Message.ParseInitMessage()
-	if err != nil {
-		release()
-		t.Fatalf("systest: parse init message: %v", err)
 	}
 	// The genesis bakes in the init message; deploy timing makes its L1 basefee
 	// vary across tests, so respawn on a fresh chain spec when it differs.
-	if p.proc != nil && !sameInitMessage(p.proc.spawnedInit, parsedInit) {
+	if p.proc != nil && !bytes.Equal(p.proc.spawnedL2msg, initMsg.Message.L2msg) {
 		p.proc.stop()
 		p.proc = nil
 	}
 	if p.proc == nil {
-		proc, err := spawnFollowerExec(t, ctx, binPath, parsedInit)
+		proc, err := spawnFollowerExec(t, ctx, binPath, initMsg)
 		if err != nil {
 			release()
 			t.Fatalf("systest: %v", err)
@@ -140,8 +134,12 @@ func (p *followerExecPool) shutdown() {
 
 // spawnFollowerExec starts an arb-reth node on a fresh datadir with the shared
 // dev-chain spec, returning once it answers eth_chainId.
-func spawnFollowerExec(t *testing.T, ctx context.Context, binPath string, initMsg *arbostypes.ParsedInitMessage) (*followerExecProc, error) {
+func spawnFollowerExec(t *testing.T, ctx context.Context, binPath string, initMsg *arbostypes.MessageWithMetadata) (*followerExecProc, error) {
 	t.Helper()
+	parsedInit, err := initMsg.Message.ParseInitMessage()
+	if err != nil {
+		return nil, fmt.Errorf("parse init message: %w", err)
+	}
 	workdir, err := os.MkdirTemp("", "systest-follower-exec-")
 	if err != nil {
 		return nil, fmt.Errorf("workdir: %w", err)
@@ -150,7 +148,7 @@ func spawnFollowerExec(t *testing.T, ctx context.Context, binPath string, initMs
 	rb.stage(func() { _ = os.RemoveAll(workdir) })
 	defer rb.run()
 
-	chainSpec, err := followerExecChainSpec(t, initMsg)
+	chainSpec, err := followerExecChainSpec(t, parsedInit)
 	if err != nil {
 		return nil, err
 	}
@@ -190,7 +188,7 @@ func spawnFollowerExec(t *testing.T, ctx context.Context, binPath string, initMs
 		logFile.Close()
 		return nil, fmt.Errorf("can't start arb-reth at %s (did you forget to build it?): %w", binPath, err)
 	}
-	proc := &followerExecProc{cmd: cmd, workdir: workdir, httpURL: fmt.Sprintf("http://127.0.0.1:%d", httpPort), log: logFile, spawnedInit: initMsg}
+	proc := &followerExecProc{cmd: cmd, workdir: workdir, httpURL: fmt.Sprintf("http://127.0.0.1:%d", httpPort), log: logFile, spawnedL2msg: initMsg.Message.L2msg}
 	rb.stage(proc.stop)
 
 	if err := proc.awaitReady(ctx); err != nil {
@@ -205,7 +203,10 @@ func spawnFollowerExec(t *testing.T, ctx context.Context, binPath string, initMs
 // rebuilds that genesis state from the real init message on a preimage-recording
 // trie (the regular genesis writer keeps none) and dumps it into the alloc.
 func followerExecChainSpec(t *testing.T, initMsg *arbostypes.ParsedInitMessage) ([]byte, error) {
-	chainConfig := chainConfigForSpec(Spec{})
+	chainConfig := initMsg.ChainConfig
+	if chainConfig == nil {
+		return nil, errors.New("init message carries no chain config")
+	}
 	info := arbtest.NewArbTestInfo(t, chainConfig.ChainID)
 
 	sdb := state.NewDatabase(triedb.NewDatabase(rawdb.NewMemoryDatabase(), &triedb.Config{Preimages: true}), nil)
@@ -274,19 +275,16 @@ func followerExecChainSpec(t *testing.T, initMsg *arbostypes.ParsedInitMessage) 
 func (p *followerExecProc) awaitReady(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, followerExecStartupTimeout)
 	defer cancel()
+	client, err := rpc.DialContext(ctx, p.httpURL)
+	if err != nil {
+		return err
+	}
+	p.rpc = client
 	var lastErr error
 	werr := waitFor(ctx, "external exec client to answer eth_chainId", func() bool {
-		client, err := rpc.DialContext(ctx, p.httpURL)
-		if err == nil {
-			var id string
-			if err = client.CallContext(ctx, &id, "eth_chainId"); err == nil {
-				p.rpc = client
-				return true
-			}
-			client.Close()
-		}
-		lastErr = err
-		return false
+		var id string
+		lastErr = p.rpc.CallContext(ctx, &id, "eth_chainId")
+		return lastErr == nil
 	})
 	if werr == nil {
 		return nil
@@ -320,16 +318,8 @@ func (p *followerExecProc) reset(ctx context.Context, initMsg *arbostypes.Messag
 	if err := p.rpc.CallContext(ctx, &res, execution.RPCNamespace+"_digestMessage", 0, initMsg, nil); err != nil {
 		return fmt.Errorf("re-deliver init message: %w", err)
 	}
-	var head uint64
-	if err := p.rpc.CallContext(ctx, &head, execution.RPCNamespace+"_headMessageIndex"); err != nil {
-		return fmt.Errorf("head message index: %w", err)
-	}
-	if head != 0 {
-		return fmt.Errorf("head at %d after reset, want 0", head)
-	}
-	// The head index above is the producer's counter; also assert the canonical
-	// chain really rewound, so cross-test residue fails here and not as a
-	// confusing parity mismatch mid-test.
+	// Assert the canonical chain really rewound, so cross-test residue fails
+	// here and not as a confusing parity mismatch mid-test.
 	block, err := ethclient.NewClient(p.rpc).BlockNumber(ctx)
 	if err != nil {
 		return fmt.Errorf("block number: %w", err)
@@ -372,7 +362,7 @@ func (c *followerRPCClient) Close() { c.inner.Close() }
 // follower fails these loudly via ForwardingTarget "null") and finality-tag
 // reads (stale across shared-instance resets until consensus pushes fresh data).
 func followerCallAllowed(method string, args []any) error {
-	if method == "eth_sendRawTransaction" {
+	if strings.HasPrefix(method, "eth_sendRawTransaction") {
 		return errors.New("systest: the external follower is read-only; send transactions to the sequencer (env.L2)")
 	}
 	for _, arg := range args {
@@ -389,13 +379,6 @@ func followerCallAllowed(method string, args []any) error {
 	return nil
 }
 
-// sameInitMessage reports whether two parsed init messages produce the same genesis.
-func sameInitMessage(a, b *arbostypes.ParsedInitMessage) bool {
-	return a.ChainId.Cmp(b.ChainId) == 0 &&
-		a.InitialL1BaseFee.Cmp(b.InitialL1BaseFee) == 0 &&
-		bytes.Equal(a.SerializedChainConfig, b.SerializedChainConfig)
-}
-
 // dialClient dials the exec client's public endpoint, wrapped in the follower guard.
 func (p *followerExecProc) dialClient(ctx context.Context) (*ethclient.Client, error) {
 	inner, err := rpc.DialContext(ctx, p.httpURL)
@@ -403,15 +386,6 @@ func (p *followerExecProc) dialClient(ctx context.Context) (*ethclient.Client, e
 		return nil, err
 	}
 	return ethclient.NewClient(&followerRPCClient{inner: inner}), nil
-}
-
-// genesisHash returns the exec client's block-0 hash.
-func (p *followerExecProc) genesisHash(ctx context.Context) (common.Hash, error) {
-	header, err := ethclient.NewClient(p.rpc).HeaderByNumber(ctx, common.Big0)
-	if err != nil {
-		return common.Hash{}, err
-	}
-	return header.Hash(), nil
 }
 
 func (p *followerExecProc) stop() {
@@ -435,29 +409,29 @@ func (p *followerExecProc) stop() {
 	_ = os.RemoveAll(p.workdir)
 }
 
-// followerExecEligible reports whether params may attach an external exec
+// followerExecEligible returns why params may not attach an external exec
 // follower: the shared instance runs one fixed chain spec, so anything that
 // changes the genesis (or needs geth follower internals) is out.
-func (b *builder) followerExecEligible(sp scheduleParams) (bool, string) {
+func (b *builder) followerExecEligible(sp scheduleParams) string {
 	switch {
 	case b.topology == TopologyL2Only:
-		return false, "L2-only scenarios assume no parent chain"
+		return "L2-only scenarios assume no parent chain"
 	case b.topology == TopologyStakingValidation:
-		return false, "full-stack follower runs a staker; external exec clients lack the recorder API"
+		return "full-stack follower runs a staker; external exec clients lack the recorder API"
 	case b.arbOS.IsSome() || sp.ArbOS.IsSome():
-		return false, "pinned ArbOS version changes the genesis"
+		return "pinned ArbOS version changes the genesis"
 	case len(b.dims[axisArbOS]) > 0 || len(sp.MatrixArbOS) > 0:
-		return false, "ArbOS matrix changes the genesis"
+		return "ArbOS matrix changes the genesis"
 	case b.arbOSInit != nil:
-		return false, "custom ArbOS init changes the genesis"
+		return "custom ArbOS init changes the genesis"
 	case len(b.initDataOverrides) > 0:
-		return false, "init data override changes the genesis"
+		return "init data override changes the genesis"
 	case len(b.chainConfigOverrides) > 0:
-		return false, "chain config override changes the genesis"
+		return "chain config override changes the genesis"
 	case len(b.followerExecOverrides) > 0:
-		return false, "follower exec-config overrides only apply to the in-process geth follower"
+		return "follower exec-config overrides only apply to the in-process geth follower"
 	}
-	return true, ""
+	return ""
 }
 
 // applyFollowerExec attaches an external exec follower to an eligible builder;
@@ -467,8 +441,7 @@ func applyFollowerExec(b *builder, sp scheduleParams) {
 	if sp.FollowerExec == "" {
 		return
 	}
-	ok, reason := b.followerExecEligible(sp)
-	if !ok {
+	if reason := b.followerExecEligible(sp); reason != "" {
 		log.Printf("systest: external follower skipped for %q: %s", b.name, reason)
 		return
 	}

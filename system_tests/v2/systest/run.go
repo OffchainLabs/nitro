@@ -142,6 +142,12 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 		return
 	}
 
+	// Serialize on the shared external exec client before the scenario clock starts.
+	if item.Spec.FollowerExec != "" {
+		followerExecs.mu.Lock()
+		defer followerExecs.mu.Unlock()
+	}
+
 	// Backstop for ctx-aware hangs in build/scenario: fail this one item at its
 	// deadline instead of riding the package -timeout; teardown and non-ctx-aware
 	// calls stay unbounded. Spec.Timeout overrides the default; a

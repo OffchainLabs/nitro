@@ -41,9 +41,8 @@ func TestFollowerExecEligibility(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			b := newBuilder()
 			c.setup(b)
-			ok, reason := b.followerExecEligible(c.params)
-			if ok != (c.wantReason == "") || reason != c.wantReason {
-				t.Fatalf("eligible = %v, reason = %q; want reason %q", ok, reason, c.wantReason)
+			if reason := b.followerExecEligible(c.params); reason != c.wantReason {
+				t.Fatalf("reason = %q, want %q", reason, c.wantReason)
 			}
 		})
 	}
@@ -66,8 +65,8 @@ func TestApplyFollowerExec(t *testing.T) {
 				b := newBuilder()
 				setup(b)
 				applyFollowerExec(b, scheduleParams{FollowerExec: "arb-reth"})
-				if b.followerExec != "arb-reth" {
-					t.Fatal("followerExec not set")
+				if got := b.freeze("").FollowerExec; got != "arb-reth" {
+					t.Fatalf("Spec.FollowerExec = %q, want arb-reth", got)
 				}
 				if b.topology != TopologyMultiNode {
 					t.Fatalf("topology = %v, want TopologyMultiNode", b.topology)
@@ -89,14 +88,6 @@ func TestApplyFollowerExec(t *testing.T) {
 	})
 }
 
-func TestFreezeCarriesFollowerExec(t *testing.T) {
-	b := newBuilder()
-	b.followerExec = "arb-reth"
-	if got := b.freeze("").FollowerExec; got != "arb-reth" {
-		t.Fatalf("Spec.FollowerExec = %q, want arb-reth", got)
-	}
-}
-
 func TestFollowerCallAllowed(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -107,6 +98,8 @@ func TestFollowerCallAllowed(t *testing.T) {
 		{"latest read", "eth_getBlockByNumber", []any{"latest", false}, ""},
 		{"numbered read", "eth_getBalance", []any{"0xabc", "0x1"}, ""},
 		{"send raw tx", "eth_sendRawTransaction", []any{"0xdead"}, "read-only"},
+		{"send raw tx sync", "eth_sendRawTransactionSync", []any{"0xdead", nil}, "read-only"},
+		{"send raw tx conditional", "eth_sendRawTransactionConditional", []any{"0xdead", map[string]any{}}, "read-only"},
 		{"safe tag", "eth_getBlockByNumber", []any{"safe", false}, "unreliable"},
 		{"finalized tag", "eth_getBalance", []any{"0xabc", "finalized"}, "unreliable"},
 		{"numbered log filter", "eth_getLogs", []any{map[string]any{"fromBlock": "0x0", "toBlock": "latest"}}, ""},

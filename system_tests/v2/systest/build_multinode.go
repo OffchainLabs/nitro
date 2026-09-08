@@ -11,6 +11,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/node"
 
 	"github.com/offchainlabs/nitro/arbnode"
@@ -106,12 +107,12 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 	if err != nil {
 		t.Fatalf("systest: sequencer genesis header: %v", err)
 	}
-	followerGenesis, err := reth.genesisHash(ctx)
+	followerGenesis, err := ethclient.NewClient(reth.rpc).HeaderByNumber(ctx, common.Big0)
 	if err != nil {
 		t.Fatalf("systest: follower genesis header: %v", err)
 	}
-	if seqGenesis.Hash() != followerGenesis {
-		t.Fatalf("systest: genesis mismatch: sequencer %s, external follower %s — the follower chain spec no longer reproduces the harness genesis", seqGenesis.Hash(), followerGenesis)
+	if seqGenesis.Hash() != followerGenesis.Hash() {
+		t.Fatalf("systest: genesis mismatch: sequencer %s, external follower %s — the follower chain spec no longer reproduces the harness genesis", seqGenesis.Hash(), followerGenesis.Hash())
 	}
 
 	nodeConfig, chainConfig, _, stackCfg := seedConfigs(t, spec, overrides, arbnode.ConfigDefaultL1NonSequencerTest())
