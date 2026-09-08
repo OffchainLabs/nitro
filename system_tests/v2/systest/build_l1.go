@@ -73,7 +73,7 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 		mustEnableValidation(t, execCfg, nodeConfig, "validation requested but no wasm machines found")
 	}
 	if spec.FollowerExec != "" {
-		// The external follower verifies every block hash against this feed.
+		// The external follower verifies block hashes against this feed.
 		nodeConfig.Feed.Output = wsbroadcastserver.DefaultTestBroadcasterConfig
 		nodeConfig.Feed.Output.Enable = true
 		nodeConfig.Feed.Output.Port = "0"

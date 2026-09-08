@@ -4,13 +4,21 @@
 package systest
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
+	"github.com/ethereum/go-ethereum/core"
+	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/rpc"
 
+	"github.com/offchainlabs/nitro/arbos/arbosState"
+	"github.com/offchainlabs/nitro/arbos/arbostypes"
+	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/statetransfer"
+	arbtest "github.com/offchainlabs/nitro/system_tests"
 	"github.com/offchainlabs/nitro/util/containers"
 )
 
@@ -24,7 +32,7 @@ func TestFollowerExecEligibility(t *testing.T) {
 		{"L2-only", func(b *builder) {}, scheduleParams{}, "L2-only scenarios assume no parent chain"},
 		{"with L1", func(b *builder) { WithL1()(b) }, scheduleParams{}, ""},
 		{"multi-node", func(b *builder) { WithMultiNode()(b) }, scheduleParams{}, ""},
-		{"full stack", func(b *builder) { WithStakingValidation()(b) }, scheduleParams{}, "full-stack follower runs a staker; external exec clients lack the recorder API"},
+		{"staking validation", func(b *builder) { WithStakingValidation()(b) }, scheduleParams{}, "staking-validation follower runs a staker; external exec clients lack the recorder API"},
 		{"arbos pin", func(b *builder) { WithL1()(b); WithArbOS(params.ArbosVersion_40)(b) }, scheduleParams{}, "pinned ArbOS version changes the genesis"},
 		{"arbos pin param", func(b *builder) { WithL1()(b) }, scheduleParams{ArbOS: containers.Some(uint64(params.ArbosVersion_40))}, "pinned ArbOS version changes the genesis"},
 		{"arbos matrix", func(b *builder) { WithL1()(b); MatrixArbOS(params.ArbosVersion_30, params.ArbosVersion_40)(b) }, scheduleParams{}, "ArbOS matrix changes the genesis"},
@@ -104,6 +112,8 @@ func TestFollowerCallAllowed(t *testing.T) {
 		{"finalized tag", "eth_getBalance", []any{"0xabc", "finalized"}, "unreliable"},
 		{"numbered log filter", "eth_getLogs", []any{map[string]any{"fromBlock": "0x0", "toBlock": "latest"}}, ""},
 		{"finalized log filter", "eth_getLogs", []any{map[string]any{"fromBlock": "finalized", "toBlock": "latest"}}, "unreliable"},
+		{"safe block receipts", "eth_getBlockReceipts", []any{rpc.BlockNumberOrHashWithNumber(rpc.SafeBlockNumber)}, "unreliable"},
+		{"numbered block receipts", "eth_getBlockReceipts", []any{rpc.BlockNumberOrHashWithNumber(1)}, ""},
 	}
 	for _, c := range tests {
 		t.Run(c.name, func(t *testing.T) {
@@ -118,5 +128,37 @@ func TestFollowerCallAllowed(t *testing.T) {
 				t.Fatalf("want error containing %q, got %v", c.wantErr, err)
 			}
 		})
+	}
+}
+
+func TestFollowerExecChainSpecRoot(t *testing.T) {
+	chainConfig := chaininfo.ArbitrumDevTestChainConfig()
+	serialized, err := json.Marshal(chainConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initMsg := &arbostypes.ParsedInitMessage{
+		ChainId:               chainConfig.ChainID,
+		InitialL1BaseFee:      arbostypes.DefaultInitialL1BaseFee,
+		ChainConfig:           chainConfig,
+		SerializedChainConfig: serialized,
+	}
+	spec, err := followerExecChainSpec(t, initMsg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gen core.Genesis
+	if err := json.Unmarshal(spec, &gen); err != nil {
+		t.Fatal(err)
+	}
+
+	info := arbtest.NewArbTestInfo(t, chainConfig.ChainID)
+	initReader := statetransfer.NewMemoryInitDataReader(&info.ArbInitData)
+	want, err := arbosState.InitializeArbosInDatabase(rawdb.NewMemoryDatabase(), core.DefaultConfig().WithStateScheme(rawdb.HashScheme), initReader, chainConfig, nil, initMsg, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := gen.ToBlock().Root(); got != want {
+		t.Fatalf("chain spec state root %s, harness genesis root %s", got, want)
 	}
 }

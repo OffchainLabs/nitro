@@ -101,7 +101,7 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 	rb.stage(release)
 	defer rb.run()
 
-	// The shared instance boots one fixed chain spec; catch drift loudly
+	// The chain spec must reproduce the harness genesis; catch drift loudly
 	// instead of via a confusing parity mismatch at block 0.
 	seqGenesis, err := env.L2.Client.HeaderByNumber(ctx, common.Big0)
 	if err != nil {
@@ -112,7 +112,7 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 		t.Fatalf("systest: follower genesis header: %v", err)
 	}
 	if seqGenesis.Hash() != followerGenesis.Hash() {
-		t.Fatalf("systest: genesis mismatch: sequencer %s, external follower %s — the follower chain spec no longer reproduces the harness genesis", seqGenesis.Hash(), followerGenesis.Hash())
+		t.Fatalf("systest: genesis mismatch: sequencer %s, external follower %s; the follower chain spec no longer reproduces the harness genesis", seqGenesis.Hash(), followerGenesis.Hash())
 	}
 
 	nodeConfig, chainConfig, _, stackCfg := seedConfigs(t, spec, overrides, arbnode.ConfigDefaultL1NonSequencerTest())

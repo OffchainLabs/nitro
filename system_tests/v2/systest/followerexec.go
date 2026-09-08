@@ -78,8 +78,7 @@ func mustHaveFollowerExecBinary(t *testing.T, path string) {
 }
 
 // acquire hands the shared external exec client to one test (caller holds p.mu),
-// spawning it on first use and resetting it to genesis with the test's init
-// message. The returned release must run in the test's cleanup.
+// resetting it to the test's init message; the returned release runs in the test's cleanup.
 func (p *followerExecPool) acquire(t *testing.T, ctx context.Context, binPath string, initMsg *arbostypes.MessageWithMetadata) (*followerExecProc, func()) {
 	t.Helper()
 	release := func() {
@@ -100,7 +99,6 @@ func (p *followerExecPool) acquire(t *testing.T, ctx context.Context, binPath st
 	if p.proc == nil {
 		proc, err := spawnFollowerExec(t, ctx, binPath, initMsg)
 		if err != nil {
-			release()
 			t.Fatalf("systest: %v", err)
 		}
 		p.proc = proc
@@ -111,7 +109,6 @@ func (p *followerExecPool) acquire(t *testing.T, ctx context.Context, binPath st
 		// and every later test would fail the same way on the same process.
 		p.proc.stop()
 		p.proc = nil
-		release()
 		t.Fatalf("systest: reset external exec client: %v", err)
 	}
 	return p.proc, release
@@ -132,8 +129,8 @@ func (p *followerExecPool) shutdown() {
 	p.proc = nil
 }
 
-// spawnFollowerExec starts an arb-reth node on a fresh datadir with the shared
-// dev-chain spec, returning once it answers eth_chainId.
+// spawnFollowerExec starts an arb-reth node on a fresh datadir with a chain spec
+// built from initMsg, returning once it answers eth_chainId.
 func spawnFollowerExec(t *testing.T, ctx context.Context, binPath string, initMsg *arbostypes.MessageWithMetadata) (*followerExecProc, error) {
 	t.Helper()
 	parsedInit, err := initMsg.Message.ParseInitMessage()
@@ -198,10 +195,8 @@ func spawnFollowerExec(t *testing.T, ctx context.Context, binPath string, initMs
 	return proc, nil
 }
 
-// followerExecChainSpec builds the geth-genesis chain spec the external exec
-// client boots from. It must reproduce the harness's L2 genesis exactly, so it
-// rebuilds that genesis state from the real init message on a preimage-recording
-// trie (the regular genesis writer keeps none) and dumps it into the alloc.
+// followerExecChainSpec rebuilds the harness's L2 genesis from the init message on a
+// preimage-recording trie and dumps it into a geth-genesis chain spec for the exec client.
 func followerExecChainSpec(t *testing.T, initMsg *arbostypes.ParsedInitMessage) ([]byte, error) {
 	chainConfig := initMsg.ChainConfig
 	if chainConfig == nil {
@@ -306,9 +301,8 @@ func (p *followerExecProc) logTail() string {
 	return string(data)
 }
 
-// reset rolls the shared chain back to genesis and re-delivers the test's init
-// message: the exec client consumes its cached init at block 1, and consensus
-// digests from message 1, so message 0 must come from the harness.
+// reset rolls the shared chain back to genesis and re-delivers the init message:
+// the exec client consumes its cached init at block 1, and consensus digests from message 1.
 func (p *followerExecProc) reset(ctx context.Context, initMsg *arbostypes.MessageWithMetadata) error {
 	none := []arbostypes.MessageWithMetadataAndBlockInfo{}
 	if err := p.rpc.CallContext(ctx, nil, execution.RPCNamespace+"_reorg", 1, none, none); err != nil {
@@ -358,9 +352,8 @@ func (c *followerRPCClient) EthSubscribe(ctx context.Context, channel any, args 
 
 func (c *followerRPCClient) Close() { c.inner.Close() }
 
-// followerCallAllowed rejects sends (the follower must never sequence; the geth
-// follower fails these loudly via ForwardingTarget "null") and finality-tag
-// reads (stale across shared-instance resets until consensus pushes fresh data).
+// followerCallAllowed rejects sends (the follower must never sequence) and
+// finality-tag reads (stale across shared-instance resets).
 func followerCallAllowed(method string, args []any) error {
 	if strings.HasPrefix(method, "eth_sendRawTransaction") {
 		return errors.New("systest: the external follower is read-only; send transactions to the sequencer (env.L2)")
@@ -371,6 +364,9 @@ func followerCallAllowed(method string, args []any) error {
 				return err
 			}
 			continue
+		}
+		if bnh, ok := arg.(rpc.BlockNumberOrHash); ok && bnh.BlockNumber != nil {
+			arg = bnh.BlockNumber.String()
 		}
 		if tag, ok := arg.(string); ok && (tag == "safe" || tag == "finalized") {
 			return fmt.Errorf("systest: %s %q is unreliable on the external follower across resets; use an explicit block number or the sequencer", method, tag)
@@ -409,15 +405,14 @@ func (p *followerExecProc) stop() {
 	_ = os.RemoveAll(p.workdir)
 }
 
-// followerExecEligible returns why params may not attach an external exec
-// follower: the shared instance runs one fixed chain spec, so anything that
-// changes the genesis (or needs geth follower internals) is out.
+// followerExecEligible returns why params may not attach an external exec follower:
+// anything that changes the genesis (or needs geth follower internals) is out.
 func (b *builder) followerExecEligible(sp scheduleParams) string {
 	switch {
 	case b.topology == TopologyL2Only:
 		return "L2-only scenarios assume no parent chain"
 	case b.topology == TopologyStakingValidation:
-		return "full-stack follower runs a staker; external exec clients lack the recorder API"
+		return "staking-validation follower runs a staker; external exec clients lack the recorder API"
 	case b.arbOS.IsSome() || sp.ArbOS.IsSome():
 		return "pinned ArbOS version changes the genesis"
 	case len(b.dims[axisArbOS]) > 0 || len(sp.MatrixArbOS) > 0:
@@ -435,8 +430,7 @@ func (b *builder) followerExecEligible(sp scheduleParams) string {
 }
 
 // applyFollowerExec attaches an external exec follower to an eligible builder;
-// ineligible tests run unchanged. The post-hook waits for the follower to digest
-// the sequencer's stream; consensus enforces block-hash parity per message via the feed.
+// ineligible tests run unchanged. The post-hook waits for the follower to sync.
 func applyFollowerExec(b *builder, sp scheduleParams) {
 	if sp.FollowerExec == "" {
 		return
