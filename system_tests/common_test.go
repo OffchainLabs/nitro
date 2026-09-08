@@ -810,27 +810,49 @@ func initTestCollection() {
 	globalCollection.room.Store(room)
 }
 
-func runningWithContext(ctx context.Context, weight int64, name string) {
+// dropWeight decrements name's booked weight in m, deleting the entry once it
+// reaches zero so finished tests don't leave stale zero-value keys behind.
+func dropWeight(m map[string]int64, name string, weight int64) {
+	current := m[name]
+	if current-weight <= 0 {
+		delete(m, name)
+	} else {
+		m[name] = current - weight
+	}
+}
+
+func releaseRoom(name string, weight int64) {
+	globalCollection.cond.L.Lock()
+	defer globalCollection.cond.L.Unlock()
+	dropWeight(globalCollection.running, name, weight)
+	if globalCollection.room.Add(weight) > 0 {
+		globalCollection.cond.Broadcast()
+	}
+}
+
+// runningLocked records an admitted slot and schedules its return, unlocking
+// cond.L. Both triggers are load-bearing: cancellation returns each node's
+// weight as a multi-node test like TestMockChallengeManagerAsserterIncorrect
+// tears them down, and cleanup covers a t.Fatal inside Build, which leaves the
+// caller's cancel closure unbuilt.
+func runningLocked(t testing.TB, ctx context.Context, weight int64) {
+	name := t.Name()
 	current := globalCollection.running[name]
 	globalCollection.running[name] = current + weight
 	globalCollection.cond.L.Unlock()
-	go func() {
-		<-ctx.Done()
-		globalCollection.cond.L.Lock()
-		current := globalCollection.running[name]
-		if current-weight <= 0 {
-			delete(globalCollection.running, name)
-		} else {
-			globalCollection.running[name] = current - weight
+
+	stop := context.AfterFunc(ctx, func() {
+		releaseRoom(name, weight)
+	})
+	t.Cleanup(func() {
+		if stop() {
+			releaseRoom(name, weight)
 		}
-		if globalCollection.room.Add(weight) > 0 {
-			globalCollection.cond.Broadcast()
-		}
-		globalCollection.cond.L.Unlock()
-	}()
+	})
 }
 
-func WaitAndRun(ctx context.Context, weight int64, name string) error {
+func WaitAndRun(t testing.TB, ctx context.Context, weight int64) error {
+	name := t.Name()
 	globalCollection.cond.L.Lock()
 	current := globalCollection.waiting[name]
 	globalCollection.waiting[name] = current + weight
@@ -839,24 +861,26 @@ func WaitAndRun(ctx context.Context, weight int64, name string) error {
 			globalCollection.cond.Broadcast()
 		}
 		if ctx.Err() != nil {
+			stopWaiting(name, weight)
+			globalCollection.cond.L.Unlock()
 			return fmt.Errorf("Context cancelled while waiting to launch test: %s", name)
 		}
 		globalCollection.cond.Wait()
 	}
-	current = globalCollection.waiting[name]
-	if current-weight <= 0 {
-		delete(globalCollection.waiting, name)
-	} else {
-		globalCollection.waiting[name] = current - weight
-	}
-	runningWithContext(ctx, weight, name)
+	stopWaiting(name, weight)
+	runningLocked(t, ctx, weight)
 	return nil
 }
 
-func DontWaitAndRun(ctx context.Context, weight int64, name string) {
+// stopWaiting drops name's queued weight. Callers must hold cond.L.
+func stopWaiting(name string, weight int64) {
+	dropWeight(globalCollection.waiting, name, weight)
+}
+
+func DontWaitAndRun(t testing.TB, ctx context.Context, weight int64) {
 	globalCollection.room.Add(0 - weight)
 	globalCollection.cond.L.Lock()
-	runningWithContext(ctx, weight, name)
+	runningLocked(t, ctx, weight)
 }
 
 func CurrentlyRunning() (map[string]int64, map[string]int64) {
@@ -927,7 +951,7 @@ func (b *NodeBuilder) BuildL1(t *testing.T) {
 		b.parallelise = false
 		t.Parallel()
 	}
-	err := WaitAndRun(b.ctx, 2, t.Name())
+	err := WaitAndRun(t, b.ctx, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1093,7 +1117,7 @@ func buildOnParentChain(
 }
 
 func (b *NodeBuilder) BuildL3OnL2(t *testing.T) func() {
-	DontWaitAndRun(b.ctx, 1, t.Name())
+	DontWaitAndRun(t, b.ctx, 1)
 	b.L3Info = NewArbTestInfo(t, b.l3Config.chainConfig.ChainID)
 
 	locator, err := server_common.NewMachineLocator(b.l3Config.valnodeConfig.Wasm.RootPath)
@@ -1259,7 +1283,7 @@ func (b *NodeBuilder) BuildL2(t *testing.T) func() {
 		b.parallelise = false
 		t.Parallel()
 	}
-	err := WaitAndRun(b.ctx, 1, t.Name())
+	err := WaitAndRun(t, b.ctx, 1)
 	if err != nil {
 		Fatal(t, err)
 	}
@@ -1466,7 +1490,7 @@ func build2ndNode(
 }
 
 func (b *NodeBuilder) Build2ndNode(t *testing.T, params *SecondNodeParams) (*TestClient, func()) {
-	DontWaitAndRun(b.ctx, 1, t.Name())
+	DontWaitAndRun(t, b.ctx, 1)
 	if b.L2 == nil {
 		t.Fatal("builder did not previously build an L2 Node")
 	}
@@ -1496,7 +1520,7 @@ func (b *NodeBuilder) Build2ndNode(t *testing.T, params *SecondNodeParams) (*Tes
 }
 
 func (b *NodeBuilder) Build2ndNodeOnL3(t *testing.T, params *SecondNodeParams) (*TestClient, func()) {
-	DontWaitAndRun(b.ctx, 1, t.Name())
+	DontWaitAndRun(t, b.ctx, 1)
 	if b.L3 == nil {
 		t.Fatal("builder did not previously built an L3 Node")
 	}
@@ -1949,7 +1973,7 @@ func AddValNode(t *testing.T, ctx context.Context, nodeConfig *arbnode.Config, u
 	conf := valnode.TestValidationConfig
 	conf.UseJit = useJit
 	conf.Wasm.RootPath = wasmRootDir
-	DontWaitAndRun(ctx, 2, t.Name())
+	DontWaitAndRun(t, ctx, 2)
 	// Enable redis streams when URL is specified
 	if redisURL != "" {
 		conf.Arbitrator.RedisValidationServerConfig = rediscons.TestValidationServerConfig
