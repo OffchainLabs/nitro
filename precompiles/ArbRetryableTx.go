@@ -39,6 +39,10 @@ type ArbRetryableTx struct {
 
 var ErrSelfModifyingRetryable = errors.New("retryable cannot modify itself")
 
+// redeemGasPerWord is the gas burned per 32-byte word of retryable data when
+// scheduling a redeem. It is consensus-relevant and must not change.
+const redeemGasPerWord uint64 = 50
+
 func (con ArbRetryableTx) oldNotFoundError(c ctx) error {
 	if c.State.ArbOSVersion() >= params.ArbosVersion_3 {
 		return con.NoTicketWithIDError()
@@ -57,7 +61,7 @@ func (con ArbRetryableTx) Redeem(c ctx, evm mech, ticketId bytes32) (bytes32, er
 		return hash{}, err
 	}
 	writeBytes := arbmath.WordsForBytes(byteCount)
-	if err := c.Burn(multigas.ResourceKindStorageAccessWrite, params.SloadGas*writeBytes); err != nil {
+	if err := c.Burn(multigas.ResourceKindStorageAccessWrite, redeemGasPerWord*writeBytes); err != nil {
 		return hash{}, err
 	}
 
