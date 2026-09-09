@@ -39,6 +39,10 @@ func Run(t *testing.T) {
 		t.Skip("dry run: no tests executed")
 	}
 
+	if sp.FollowerExec != "" {
+		mustHaveFollowerExecBinary(t, sp.FollowerExec)
+	}
+
 	skipped := scheduleStats(items)
 	t.Logf("scheduled %d test runs (%d skipped)", len(items)-skipped, skipped)
 
@@ -54,6 +58,7 @@ func Run(t *testing.T) {
 func RunTestMain(m *testing.M) {
 	code := m.Run()
 	validators.shutdown()
+	followerExecs.shutdown()
 	os.Exit(code)
 }
 
@@ -135,6 +140,12 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 	if item.SkipReason != "" {
 		t.Skip(item.SkipReason)
 		return
+	}
+
+	// Serialize on the shared external exec client before the scenario clock starts.
+	if item.Spec.FollowerExec != "" {
+		followerExecs.mu.Lock()
+		defer followerExecs.mu.Unlock()
 	}
 
 	// Backstop for ctx-aware hangs in build/scenario: fail this one item at its
