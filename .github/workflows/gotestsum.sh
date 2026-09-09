@@ -27,6 +27,7 @@ flaky=false
 no_rerun=false
 reduce_parallelism=false
 systest_args=""
+rerun_max_failures=30
 while [[ $# -gt 0 ]]; do
   case $1 in
     --timeout)
@@ -142,103 +143,218 @@ if [ "$flaky" == true ]; then
   fi
 fi
 
-# Add the gotestsum flags first
-cmd="stdbuf -oL gotestsum --format short-verbose --packages=\"$packages\""
+# The command is assembled in pieces rather than one string because the retry
+# below reruns the same leg with only the -run filter swapped, and it must not
+# rebuild the tags, skip list and -args tail that define what the leg is.
+gotestsum_flags="--format short-verbose --no-color=false"
 
 if [ "$no_rerun" == true ]; then
-  cmd="$cmd --rerun-fails=0"
+  rerun_flags="--rerun-fails=0"
 else
-  cmd="$cmd --rerun-fails=1 --rerun-fails-max-failures=30"
+  rerun_flags="--rerun-fails=1 --rerun-fails-max-failures=$rerun_max_failures"
 fi
 
-cmd="$cmd --no-color=false"
-
-if [ "$junitfile" != "" ]; then
-  cmd="$cmd --junitfile \"$junitfile\""
-fi
-
-# Append the separator and go test arguments
-cmd="$cmd --"
+# go test arguments that precede -run.
+test_args_head=""
 
 if [ "$timeout" != "" ]; then
-  cmd="$cmd -timeout $timeout"
+  test_args_head="$test_args_head -timeout $timeout"
 fi
 
 if [ "$tags" != "" ]; then
-  cmd="$cmd -tags=$tags"
+  test_args_head="$test_args_head -tags=$tags"
 fi
 
+run_flag=""
 if [ "$run" != "" ]; then
-  cmd="$cmd -run=\"$run\""
+  run_flag="-run=\"$run\""
 fi
+
+# go test arguments that follow -run.
+test_args_tail=""
 
 if [ "$skip" != "" ] && [ "$flaky" == false ]; then
-  cmd="$cmd -skip=\"$skip|Flaky\""
+  test_args_tail="$test_args_tail -skip=\"$skip|Flaky\""
 elif [ "$skip" != "" ]; then
-  cmd="$cmd -skip=\"$skip\""
+  test_args_tail="$test_args_tail -skip=\"$skip\""
 elif [ "$flaky" == false ]; then
-  cmd="$cmd -skip=Flaky"
+  test_args_tail="$test_args_tail -skip=Flaky"
 fi
 
 if [ "$race" == true ]; then
-  cmd="$cmd -race"
+  test_args_tail="$test_args_tail -race"
 fi
 
+if [ "$reduce_parallelism" == true ]; then
+  jobs=${BUILD_JOBS:-$(nproc)}
+  test_args_tail="$test_args_tail -p 1 -parallel $(( jobs > 4 ? jobs / 4 : 1 ))"
+elif [ "$test_redis" != "" ]; then
+  # Tests share a single external redis instance, so run packages serially.
+  test_args_tail="$test_args_tail -p 1"
+fi
+
+# Held out of test_args_tail so the retry can drop it: the retry covers a handful
+# of tests, so letting it write the profile would replace the leg's coverage with
+# theirs. It has to precede -args, or go test never sees it and the test binary
+# rejects it.
+cover_flags=""
 if [ "$cover" == true ]; then
   if [ "$coverprofile" == "" ]; then
     coverprofile="coverage.txt"
   fi
   printf -v escaped_coverprofile '%q' "$coverprofile"
-  cmd="$cmd -coverprofile=$escaped_coverprofile -covermode=atomic -coverpkg=./...,./go-ethereum/..."
+  cover_flags="-coverprofile=$escaped_coverprofile -covermode=atomic -coverpkg=./...,./go-ethereum/..."
 fi
 
-if [ "$reduce_parallelism" == true ]; then
-  jobs=${BUILD_JOBS:-$(nproc)}
-  cmd="$cmd -p 1 -parallel $(( jobs > 4 ? jobs / 4 : 1 ))"
-elif [ "$test_redis" != "" ]; then
-  # Tests share a single external redis instance, so run packages serially.
-  cmd="$cmd -p 1"
-fi
-
-cmd="$cmd -args"
+# Everything from -args on is consumed by the test binary, so it stays last.
+test_binary_args="-args"
 
 if [ "$systest_args" != "" ]; then
-    cmd="$cmd $systest_args"
+    test_binary_args="$test_binary_args $systest_args"
 fi
 
-cmd="$cmd --"
+test_binary_args="$test_binary_args --"
 
 if [ "$test_state_scheme" != "" ]; then
-    cmd="$cmd --test_state_scheme=$test_state_scheme --test_loglevel=8"
+    test_binary_args="$test_binary_args --test_state_scheme=$test_state_scheme --test_loglevel=8"
 else
-    cmd="$cmd --test_loglevel=8" # Use error log level, which is the value 8 in the slog level enum for tests.
+    test_binary_args="$test_binary_args --test_loglevel=8" # Use error log level, which is the value 8 in the slog level enum for tests.
 fi
 
 if [ "$consensus_execution_in_same_process_use_rpc" == true ]; then
-    cmd="$cmd --consensus_execution_in_same_process_use_rpc=true"
+    test_binary_args="$test_binary_args --consensus_execution_in_same_process_use_rpc=true"
 fi
 
 if [ "$test_mel" == true ]; then
-    cmd="$cmd --test_mel=true"
+    test_binary_args="$test_binary_args --test_mel=true"
 fi
 
 if [ "$test_database_engine" != "" ]; then
-    cmd="$cmd --test_database_engine=$test_database_engine"
+    test_binary_args="$test_binary_args --test_database_engine=$test_database_engine"
 fi
 
 if [ "$test_redis" != "" ]; then
-    cmd="$cmd --test_redis=$test_redis"
+    test_binary_args="$test_binary_args --test_redis=$test_redis"
 fi
 
 if [ "$log" == true ]; then
-    cmd="$cmd > >(stdbuf -oL tee -a full.log | grep -vE \"DEBUG|TRACE|INFO|seal\")"
+    redirect="> >(stdbuf -oL tee -a full.log | grep -vE \"DEBUG|TRACE|INFO|seal\")"
 else
-    cmd="$cmd | grep -vE \"DEBUG|TRACE|INFO|seal\""
+    redirect="| grep -vE \"DEBUG|TRACE|INFO|seal\""
 fi
+
+# $1=packages $2=rerun flags $3=junit file $4=-run flag $5=coverage flags
+build_cmd() {
+  local c="stdbuf -oL gotestsum $gotestsum_flags --packages=\"$1\" $2"
+  if [ "$3" != "" ]; then
+    c="$c --junitfile \"$3\""
+  fi
+  printf '%s' "$c -- $test_args_head $4 $test_args_tail $5 $test_binary_args $redirect"
+}
+
+# GNU mktemp reads -t's argument as a template and rejects one without X's, so
+# spell the template out rather than relying on the BSD prefix form.
+tmp_dir=${TMPDIR:-/tmp}
+stderr_log=$(mktemp "$tmp_dir/gotestsum-stderr.XXXXXX")
+internal_junitfile=""
+
+cleanup() {
+  rm -f "$stderr_log"
+  if [ "$internal_junitfile" != "" ]; then
+    rm -f "$internal_junitfile"
+  fi
+}
+trap cleanup EXIT INT TERM
+
+# The retry needs a JUnit report to know what failed, so make one even when the
+# caller did not ask for a report of its own.
+first_junitfile=$junitfile
+if [ "$first_junitfile" == "" ]; then
+  internal_junitfile=$(mktemp "$tmp_dir/gotestsum-junit.XXXXXX")
+  first_junitfile=$internal_junitfile
+fi
+
+cmd=$(build_cmd "$packages" "$rerun_flags" "$first_junitfile" "$run_flag" "$cover_flags")
 
 echo ""
 echo "$cmd"
 
+# Straight to a file, not through a process substitution: bash does not wait for
+# one, and the panic-guard message is the last thing gotestsum writes before it
+# exits, so the read below would race the tee that carries it.
+eval "$cmd" 2>"$stderr_log"
+status=$?
+cat "$stderr_log" >&2
+
+if [ "$status" -eq 0 ]; then
+  exit 0
+fi
+
+# gotestsum sets its panic flag on any output line starting with "panic: ",
+# including one a passing test printed, and then refuses to rerun anything in the
+# invocation (NIT-5711). Rerun the recorded failures ourselves so a flake does not
+# fail the leg. The tradeoff, when the guard fires on a genuine panic: tests that
+# never started are absent from the report either way, but the leg can now go
+# green with them unrun, where before it was always red.
+if ! grep -q "rerun aborted because previous run had a suspected panic" "$stderr_log"; then
+  exit 1
+fi
+
+# Written to a file first because bash does not report a process substitution's
+# exit status, and the helper signals an unrerunnable report through it.
+failure_list="$tmp_dir/gotestsum-failures.$$"
+python3 "$(dirname "${BASH_SOURCE[0]}")/junit_failures.py" "$first_junitfile" > "$failure_list"
+list_status=$?
+
+# A read loop rather than readarray, which macOS's bash 3.2 does not have.
+failures=()
+while IFS= read -r failure; do
+  failures+=("$failure")
+done < "$failure_list"
+rm -f "$failure_list"
+
+# Exit 3 means the report holds a failure with no test to rerun — a package that
+# failed on its own, so passing the rest proves nothing about it.
+if [ "$list_status" -eq 3 ]; then
+  echo "not rerunning: the report has a package-level failure that no test rerun can clear"
+  exit 1
+fi
+
+if [ "$list_status" -ne 0 ] || [ "${#failures[@]}" -eq 0 ] || [ "${#failures[@]}" -gt "$rerun_max_failures" ]; then
+  echo "not rerunning: ${#failures[@]} recorded failures (max $rerun_max_failures)"
+  exit 1
+fi
+
+retry_packages=""
+retry_tests=""
+for failure in "${failures[@]}"; do
+  package=${failure%%$'\t'*}
+  test_name=${failure##*$'\t'}
+  case " $retry_packages " in *" $package "*) ;; *) retry_packages="$retry_packages $package";; esac
+  case "|$retry_tests|" in *"|$test_name|"*) ;; *) retry_tests="$retry_tests|$test_name";; esac
+done
+retry_packages=${retry_packages# }
+retry_tests=${retry_tests#|}
+
+retry_junitfile=""
+if [ "$junitfile" != "" ]; then
+  # Named so the CI report step's junit*.xml glob still picks it up.
+  retry_junitfile="${junitfile%.xml}-retry.xml"
+fi
+
+echo ""
+echo "rerun aborted by gotestsum's panic guard; rerunning ${#failures[@]} recorded failure(s)"
+cmd=$(build_cmd "$retry_packages" "--rerun-fails=0" "$retry_junitfile" "-run=\"^($retry_tests)\$\"" "")
+
+echo "$cmd"
+
 if ! eval "$cmd"; then
   exit 1
+fi
+
+# gotestsum's own rerun records a recovered test as passed; this one writes a
+# separate report, so without this the leg is green while its report still says
+# the test failed — and _codecov.yml feeds every junit*.xml in as test results.
+if [ "$junitfile" != "" ] && [ "$retry_junitfile" != "" ]; then
+  python3 "$(dirname "${BASH_SOURCE[0]}")/junit_failures.py" --reconcile "$junitfile" "$retry_junitfile"
 fi
