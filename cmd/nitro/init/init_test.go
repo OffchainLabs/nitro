@@ -1709,7 +1709,8 @@ func TestOpenExistingExecutionDBAllowsDatabaseOpenedButNeverInitialized(t *testi
 }
 
 // An unreadable database must not be mistaken for an empty one, because the caller responds
-// to empty by initializing a fresh chain in its place.
+// to empty by initializing a fresh chain in its place. Pebble treats on-disk corruption found
+// while reading as fatal, so the refusal surfaces as a panic rather than as a returned error.
 func TestOpenExistingExecutionDBRefusesUnreadableDatabase(t *testing.T) {
 	t.Parallel()
 
@@ -1741,7 +1742,7 @@ func TestOpenExistingExecutionDBRefusesUnreadableDatabase(t *testing.T) {
 		data, err := os.ReadFile(path)
 		Require(t, err)
 		// Flipping bytes in place keeps the file size, which pebble checks on open, so the
-		// failure surfaces from the iterator rather than from the open.
+		// failure surfaces from the first read rather than from the open.
 		for i := 100; i < len(data)/2; i++ {
 			data[i] ^= 0xff
 		}
@@ -1750,20 +1751,25 @@ func TestOpenExistingExecutionDBRefusesUnreadableDatabase(t *testing.T) {
 	}
 	require.NotZero(t, corrupted, "found no sstables to corrupt, the database layout might have changed")
 
+	// The stack is intentionally left open: after pebble aborts a read on corruption, its file
+	// cache still holds a reference to the poisoned sstable and Close panics on it.
 	reopenedStack, err := node.New(stackConfig)
 	Require(t, err)
-	defer reopenedStack.Close()
 
 	nodeConfig := config.NodeConfigDefault
-	_, _, _, _, err = OpenExistingExecutionDB(
-		reopenedStack,
-		&nodeConfig,
-		gethexec.DefaultCacheConfigFor(&nodeConfig.Execution.Caching),
-		nil,
-		&nodeConfig.Persistent,
-	)
-	require.Error(t, err)
-	require.ErrorContains(t, err, "cannot tell whether l2chaindata")
+	var recovered any
+	func() {
+		defer func() { recovered = recover() }()
+		_, _, _, _, err = OpenExistingExecutionDB(
+			reopenedStack,
+			&nodeConfig,
+			gethexec.DefaultCacheConfigFor(&nodeConfig.Execution.Caching),
+			nil,
+			&nodeConfig.Persistent,
+		)
+	}()
+	require.NotNil(t, recovered, "opening a corrupted database must not succeed, got err=%v", err)
+	require.Contains(t, fmt.Sprint(recovered), "on-disk corruption")
 }
 
 // An interrupted database conversion leaves the canary next to partial data and no chain
