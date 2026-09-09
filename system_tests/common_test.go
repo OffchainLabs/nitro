@@ -2910,6 +2910,9 @@ func deployContract(
 	return address
 }
 
+// deployContractForwardError never reads auth.GasLimit; it always uses its own padded estimate.
+// Honoring a caller's value would cap the deploy at that constant -- the 32M most callers set is
+// under the ~41.5M an L2-only multicall deploy needs at the default 50 gwei parent chain price.
 func deployContractForwardError(
 	t *testing.T, ctx context.Context, auth bind.TransactOpts, client *ethclient.Client, code []byte,
 ) (common.Address, error) {
@@ -2929,6 +2932,9 @@ func deployContractForwardError(
 	if err != nil {
 		return common.Address{}, err
 	}
+	// Batch posting reports sequenced before the deploy executes raise the L1 calldata
+	// price by more than the estimate's own padding covers.
+	gas += gas / 5
 	tx := types.NewContractCreation(nonce, big.NewInt(0), gas, basefee, deploy)
 	tx, err = auth.Signer(auth.From, tx)
 	if err != nil {
