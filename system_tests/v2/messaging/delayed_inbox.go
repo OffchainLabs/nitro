@@ -18,9 +18,6 @@ import (
 var delayedInboxTests = []systest.Scenario{
 	systest.Test(testRunDelayInboxSimple, systest.WithL1()),
 	systest.Test(testRunDelayInboxBatch, systest.WithL1()),
-	// FinalizeDistance=1 matches v1. Any value below WaitForDelayBlocks's 30
-	// mined blocks works: the sequencer builds one L2 block per delayed
-	// message however many it releases at once.
 	systest.Test(testRunDelayedMessagesSequencedInOrder, systest.WithL1(),
 		systest.WithNodeConfigOverride(func(c *arbnode.Config) { c.DelayedSequencer.FinalizeDistance = 1 })),
 	systest.Test(testRunDepositETH, systest.WithL1()),
