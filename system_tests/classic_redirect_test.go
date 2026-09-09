@@ -32,7 +32,7 @@ func TestClassicRedirectURLNotLeaked(t *testing.T) {
 	l2rpc := builder.L2.Stack.Attach()
 
 	var result traceResult
-	err = l2rpc.CallContext(ctx, &result, "arbtrace_call", callTxArgs{}, []string{"trace"}, rpc.BlockNumberOrHash{})
+	err = l2rpc.CallContext(ctx, &result, "arbtrace_call", callTxArgs{}, []string{"trace"}, rpc.BlockNumberOrHashWithNumber(0))
 	// checks that it errors and that the error message does not contain the classic redirect URL
 	expectedErrMsg := "Failed to call fallback API"
 	if err == nil || err.Error() != expectedErrMsg {
