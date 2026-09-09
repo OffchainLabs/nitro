@@ -1,75 +1,92 @@
 // Copyright 2021-2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
-package arbtest
+package rpc
 
 import (
-	"context"
 	"encoding/hex"
 	"math/big"
 	"math/rand"
-	"testing"
 
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/crypto"
-	"github.com/ethereum/go-ethereum/params"
 
-	"github.com/offchainlabs/nitro/gethhook"
+	"github.com/offchainlabs/nitro/arbos/util"
 	"github.com/offchainlabs/nitro/solgen/go/node_interfacegen"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
+	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 	"github.com/offchainlabs/nitro/util/arbmath"
 	"github.com/offchainlabs/nitro/util/merkletree"
 )
 
-func TestP256VerifyEnabled(t *testing.T) {
-	gethhook.RequireHookedGeth()
-	for _, tc := range []struct {
-		stylusEnabled  bool
-		wantP256Verify bool
-	}{
-		{
-			stylusEnabled:  false,
-			wantP256Verify: false,
-		},
-		{
-			stylusEnabled:  true,
-			wantP256Verify: true,
-		},
-	} {
-		got := false
-		for _, a := range vm.ActivePrecompiles(params.Rules{IsStylus: tc.stylusEnabled}) {
-			got = got || (a == common.BytesToAddress([]byte{0x01, 0x00}))
-		}
-		if got != tc.wantP256Verify {
-			t.Errorf("Got P256Verify enabled: %t, want: %t", got, tc.wantP256Verify)
-		}
-	}
+var nodeInterfaceTests = []systest.Scenario{
+	systest.Test(testRunL2BlockRangeForL1, systest.WithL1()),
+	systest.Test(testRunOutboxProofs),
 }
 
-func TestOutboxProofs(t *testing.T) {
-	gethhook.RequireHookedGeth()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+// blockRangeTransfers is how many L2 transfers to send before querying the
+// block ranges, enough to spread L2 blocks over several L1 blocks.
+const blockRangeTransfers = 200
 
+func testRunL2BlockRangeForL1(env *systest.Env) {
+	recipient := util.RemapL1Address(env.L1.Info.GetAddress("User"))
+	for range blockRangeTransfers {
+		tx := env.L2.Info.PrepareTxTo("Owner", &recipient, env.L2.Info.TransferGas, big.NewInt(1e18), nil)
+		env.L2.SendTx(tx)
+		env.L2.EnsureTxSucceeded(tx)
+	}
+
+	nodeInterface, err := node_interfacegen.NewNodeInterface(types.NodeInterfaceAddress, env.L2.Client)
+	env.Require(err, "NewNodeInterface")
+	callOpts := &bind.CallOpts{Context: env.Ctx}
+
+	latestL2, err := env.L2.Client.BlockNumber(env.Ctx)
+	env.Require(err, "BlockNumber")
+
+	l1BlockNums := map[uint64]*[2]uint64{}
+	for l2BlockNum := uint64(0); l2BlockNum <= latestL2; l2BlockNum++ {
+		l1BlockNum, err := nodeInterface.BlockL1Num(callOpts, l2BlockNum)
+		env.Require(err, "BlockL1Num for L2 block %d", l2BlockNum)
+		if _, ok := l1BlockNums[l1BlockNum]; !ok {
+			l1BlockNums[l1BlockNum] = &[2]uint64{l2BlockNum, l2BlockNum}
+		}
+		l1BlockNums[l1BlockNum][1] = l2BlockNum
+	}
+
+	for l1BlockNum, expected := range l1BlockNums {
+		rng, err := nodeInterface.L2BlockRangeForL1(callOpts, l1BlockNum)
+		env.Require(err, "L2BlockRangeForL1 for L1 block %d", l1BlockNum)
+		if rng.FirstBlock == expected[0] && rng.LastBlock == expected[1] {
+			continue
+		}
+		// The chain keeps producing L2 blocks after latestL2 was read, which
+		// extends the newest L1 block's range past what was recorded.
+		lastBlockL1Num, err := nodeInterface.BlockL1Num(callOpts, rng.LastBlock)
+		env.Require(err, "BlockL1Num for L2 block %d", rng.LastBlock)
+		env.True(lastBlockL1Num == l1BlockNum && rng.LastBlock >= expected[1] && rng.FirstBlock == expected[0],
+			"L2BlockRangeForL1(%d) = (%d %d) want (%d %d)", l1BlockNum, rng.FirstBlock, rng.LastBlock, expected[0], expected[1])
+	}
+
+	_, err = nodeInterface.L2BlockRangeForL1(callOpts, 1e5)
+	env.True(err != nil, "L2BlockRangeForL1 didn't fail for an L1 block the chain never saw")
+}
+
+func testRunOutboxProofs(env *systest.Env) {
 	arbSysAbi, err := precompilesgen.ArbSysMetaData.GetAbi()
-	Require(t, err, "failed to get abi")
+	env.Require(err, "ArbSys abi")
 	withdrawTopic := arbSysAbi.Events["L2ToL1Tx"].ID
 	merkleTopic := arbSysAbi.Events["SendMerkleUpdate"].ID
 
-	builder := NewNodeBuilder(ctx).DefaultConfig(t, false)
-	cleanup := builder.Build(t)
-	defer cleanup()
+	auth := env.L2.TransactOpts("Owner")
+	callOpts := &bind.CallOpts{Context: env.Ctx}
 
-	auth := builder.L2Info.GetDefaultTransactOpts("Owner", ctx)
-
-	arbSys, err := precompilesgen.NewArbSys(types.ArbSysAddress, builder.L2.Client)
-	Require(t, err)
-	nodeInterface, err := node_interfacegen.NewNodeInterface(types.NodeInterfaceAddress, builder.L2.Client)
-	Require(t, err)
+	arbSys, err := precompilesgen.NewArbSys(types.ArbSysAddress, env.L2.Client)
+	env.Require(err, "NewArbSys")
+	nodeInterface, err := node_interfacegen.NewNodeInterface(types.NodeInterfaceAddress, env.L2.Client)
+	env.Require(err, "NewNodeInterface")
 
 	txnCount := int64(1 + rand.Intn(16))
 
@@ -90,37 +107,32 @@ func TestOutboxProofs(t *testing.T) {
 
 	for i := int64(0); i < txnCount; i++ {
 		auth.Value = big.NewInt(i * 1000000000)
-		auth.Nonce = big.NewInt(i + 1)
 		tx, err := arbSys.WithdrawEth(&auth, common.Address{})
-		Require(t, err, "ArbSys failed")
-		receipt, err := builder.L2.EnsureTxSucceeded(tx)
-		Require(t, err)
+		env.Require(err, "WithdrawEth")
+		receipt := env.L2.EnsureTxSucceeded(tx)
 
-		if len(receipt.Logs) == 0 {
-			Fatal(t, "Tx didn't emit any logs")
-		}
+		env.NotEmpty(receipt.Logs, "WithdrawEth emitted no logs")
 		for _, log := range receipt.Logs {
-			if log.Topics[0] == withdrawTopic {
-				parsedLog, err := arbSys.ParseL2ToL1Tx(*log)
-				Require(t, err, "Failed to parse log")
-				provables = append(provables, proofPair{
-					hash: common.BigToHash(parsedLog.Hash),
-					leaf: parsedLog.Position.Uint64(),
-				})
+			if log.Topics[0] != withdrawTopic {
+				continue
 			}
+			parsedLog, err := arbSys.ParseL2ToL1Tx(*log)
+			env.Require(err, "ParseL2ToL1Tx")
+			provables = append(provables, proofPair{
+				hash: common.BigToHash(parsedLog.Hash),
+				leaf: parsedLog.Position.Uint64(),
+			})
 		}
 
-		merkleState, err := arbSys.SendMerkleTreeState(&bind.CallOpts{})
-		Require(t, err, "could not get merkle root")
-		root := proofRoot{
+		merkleState, err := arbSys.SendMerkleTreeState(callOpts)
+		env.Require(err, "SendMerkleTreeState")
+		roots = append(roots, proofRoot{
 			root: merkleState.Root,          // we assume the user knows the root and size
 			size: merkleState.Size.Uint64(), //
-		}
-		roots = append(roots, root)
+		})
 	}
 
-	t.Log("Proving against", len(roots), "historical roots among the", txnCount, "ever")
-	t.Log("Will query against topics\n\tmerkle:   ", merkleTopic, "\n\twithdraw: ", withdrawTopic)
+	env.Logf("Proving against %d historical roots among the %d ever", len(roots), txnCount)
 
 	for _, root := range roots {
 		rootHash := root.root
@@ -135,9 +147,8 @@ func TestOutboxProofs(t *testing.T) {
 			walkLevels -= 1 // skip the root
 		}
 
-		t.Log("Tree has", treeSize, "leaves and", treeLevels, "levels")
-		t.Log("Root hash", hex.EncodeToString(rootHash[:]))
-		t.Log("Balanced:", balanced)
+		env.Logf("Tree has %d leaves and %d levels, root %s, balanced %t",
+			treeSize, treeLevels, hex.EncodeToString(rootHash[:]), balanced)
 
 		// using only the root and position, we'll prove the send hash exists for each leaf
 		for _, provable := range provables {
@@ -145,7 +156,7 @@ func TestOutboxProofs(t *testing.T) {
 				continue
 			}
 
-			t.Log("Proving leaf", provable.leaf)
+			env.Logf("Proving leaf %d of %d", provable.leaf, treeSize)
 
 			// find which nodes we'll want in our proof up to a partial
 			query := make([]common.Hash, 0)             // the nodes we'll query for
@@ -194,12 +205,11 @@ func TestOutboxProofs(t *testing.T) {
 					power >>= 1
 				}
 			}
-			t.Log("Found", len(partials), "partials")
 
-			// in one lookup, query geth for all the data we need to construct a proof
+			// in one lookup, query the node for all the data we need to construct a proof
 			var logs []types.Log
 			if len(query) > 0 {
-				logs, err = builder.L2.Client.FilterLogs(ctx, ethereum.FilterQuery{
+				logs, err = env.L2.Client.FilterLogs(env.Ctx, ethereum.FilterQuery{
 					Addresses: []common.Address{
 						types.ArbSysAddress,
 					},
@@ -210,11 +220,10 @@ func TestOutboxProofs(t *testing.T) {
 						query,
 					},
 				})
-				Require(t, err, "couldn't get logs")
+				env.Require(err, "FilterLogs")
 			}
 
-			t.Log("Querried for", len(query), "positions", query)
-			t.Log("Found", len(logs), "logs for proof", provable.leaf, "of", treeSize)
+			env.Logf("Queried for %d positions, found %d logs and %d partials", len(query), len(logs), len(partials))
 
 			known := make(map[merkletree.LevelAndLeaf]common.Hash) // all values in the tree we know
 			partialsByLevel := make(map[uint64]common.Hash)        // maps for each level the partial it may have
@@ -237,13 +246,10 @@ func TestOutboxProofs(t *testing.T) {
 					Leaf:  leaf,
 				}
 
-				t.Log("Log:\n\tposition: level", level, "leaf", leaf, "\n\thash:    ", hash)
 				known[place] = hash
 
 				if zero, ok := partials[place]; ok {
-					if zero != (common.Hash{}) {
-						Fatal(t, "Somehow got 2 partials for the same level\n\t1st:", zero, "\n\t2nd:", hash)
-					}
+					env.True(zero == (common.Hash{}), "got 2 partials for level %d: %v and %v", level, zero, hash)
 					partials[place] = hash
 					partialsByLevel[level] = hash
 					if minPartialPlace == nil || level < minPartialPlace.Level {
@@ -252,15 +258,7 @@ func TestOutboxProofs(t *testing.T) {
 				}
 			}
 
-			for place, hash := range known {
-				t.Log("known  ", place.Level, hash, "@", place)
-			}
-			t.Log(len(known), "values are known\n")
-
-			for place, hash := range partials {
-				t.Log("partial", place.Level, hash, "@", place)
-			}
-			t.Log("resolving frontiers\n")
+			env.Logf("%d values are known", len(known))
 
 			if !balanced {
 				// This tree isn't balanced, so we'll need to use the partials to recover the missing info.
@@ -276,9 +274,7 @@ func TestOutboxProofs(t *testing.T) {
 				for step.Level < uint64(treeLevels) {
 
 					curr, ok := known[step]
-					if !ok {
-						Fatal(t, "We should know the current node's value")
-					}
+					env.True(ok, "we should know the current node's value at %v", step)
 
 					left := curr
 					right := curr
@@ -288,9 +284,7 @@ func TestOutboxProofs(t *testing.T) {
 						// moving leftward for a level l skips 2^l leaves
 						step.Leaf -= 1 << step.Level
 						partial, ok := known[step]
-						if !ok {
-							Fatal(t, "There should be a partial here")
-						}
+						env.True(ok, "there should be a partial at %v", step)
 						left = partial
 					} else {
 						// getting to the next partial means covering its mirror subtree, so we look right
@@ -308,24 +302,15 @@ func TestOutboxProofs(t *testing.T) {
 
 				if known[step] != rootHash {
 					// a correct walk of the frontier should end with resolving the root
-					t.Log("Walking up the tree didn't re-create the root", known[step], "vs", rootHash)
-				}
-
-				for place, hash := range known {
-					t.Log("known", place, hash)
+					env.Logf("Walking up the tree didn't re-create the root: %v vs %v", known[step], rootHash)
 				}
 			}
-
-			t.Log("Complete proof of leaf", provable.leaf)
 
 			hashes := make([]common.Hash, len(nodes))
 			for i, place := range nodes {
 				hash, ok := known[place]
-				if !ok {
-					Fatal(t, "We're missing data for the node at position", place)
-				}
+				env.True(ok, "missing data for the node at position %v", place)
 				hashes[i] = hash
-				t.Log("node", place, hash)
 			}
 
 			proof := merkletree.MerkleProof{
@@ -334,34 +319,18 @@ func TestOutboxProofs(t *testing.T) {
 				LeafIndex: provable.leaf,
 				Proof:     hashes,
 			}
-
-			if !proof.IsCorrect() {
-				Fatal(t, "Proof is wrong")
-			}
+			env.True(proof.IsCorrect(), "proof of leaf %d is wrong", provable.leaf)
 
 			// Check NodeInterface.sol produces equivalent proofs
-			outboxProof, err := nodeInterface.ConstructOutboxProof(
-				&bind.CallOpts{}, treeSize, provable.leaf,
-			)
-			Require(t, err, "failed to construct outbox proof using NodeInterface.sol")
-			nodeRoot := common.Hash(outboxProof.Root)
-			nodeProof := outboxProof.Proof
-			nodeSend := outboxProof.Send
+			outboxProof, err := nodeInterface.ConstructOutboxProof(callOpts, treeSize, provable.leaf)
+			env.Require(err, "ConstructOutboxProof")
 
-			if nodeRoot != rootHash {
-				Fatal(t, "NodeInterface root differs\n", nodeRoot, "\n", rootHash)
-			}
-			if len(hashes) != len(nodeProof) {
-				Fatal(t, "NodeInterface proof is the wrong size", len(nodeProof), len(hashes))
-			}
+			env.Equal(rootHash, common.Hash(outboxProof.Root), "NodeInterface root differs")
+			env.Len(outboxProof.Proof, len(hashes), "NodeInterface proof is the wrong size")
 			for i, correct := range hashes {
-				if nodeProof[i] != correct {
-					t.Error("NodeInterface proof differs", i, correct, nodeProof[i])
-				}
+				env.Equal(correct, common.Hash(outboxProof.Proof[i]), "NodeInterface proof differs at %d", i)
 			}
-			if nodeSend != provable.hash {
-				Fatal(t, "NodeInterface send differs\n", nodeSend, "\n", provable.hash)
-			}
+			env.Equal(provable.hash, common.Hash(outboxProof.Send), "NodeInterface send differs")
 		}
 	}
 }
