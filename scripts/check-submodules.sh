@@ -14,11 +14,8 @@
 # URL-based pre-push check cannot see — the parent push is heading to
 # nitro-private either way.
 #
-# Hook problems are reported but never fail --strict. Whether a hook is in
-# place is not a fact about routing, and a push blocked on one cannot always
-# be cleared: a dev's own pre-push hook in go-ethereum or wasmer is one
-# init-submodules correctly refuses to clobber, so every parent push would
-# be refused with nothing the dev could do about it.
+# Hook problems are reported but never fail --strict: init-submodules refuses
+# to clobber a dev's own pre-push hook, so blocking on one is not clearable.
 #
 # KEEP THE CONF PARSER IN SYNC with scripts/configure-private-submodules.sh,
 # .github/actions/init-submodules/action.yml, and the intentionally-inline
@@ -438,9 +435,7 @@ if [ -n "$hook_warnings" ]; then
   printf 'pre-push guard hook status:\n'
   printf '%s' "$hook_warnings"
   if [ "$hook_file_rows" = "1" ]; then
-    printf "If the hook is genuinely absent, 'make init-submodules' installs it. It won't touch a\n"
-    printf "pre-existing hook that isn't ours (e.g. one you or another tool installed) — resolve that\n"
-    printf "manually.\n"
+    printf "'make init-submodules' installs the hook, but won't replace one that isn't ours.\n"
   fi
   printf 'Bypass knobs live in scripts/pre-push-private-check.sh.\n'
 fi
