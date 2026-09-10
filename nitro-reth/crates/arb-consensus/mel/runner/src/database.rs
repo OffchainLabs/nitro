@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! The MEL database interface.
 //!
 //! In nitro this is a concrete `*Database` over an `ethdb.KeyValueStore`. Here it

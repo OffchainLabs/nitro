@@ -15,6 +15,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/crypto/kzg4844"
 	"github.com/ethereum/go-ethereum/eth"
 	"github.com/ethereum/go-ethereum/eth/catalyst"
 	"github.com/ethereum/go-ethereum/eth/ethconfig"
@@ -40,6 +41,7 @@ import (
 	"github.com/offchainlabs/nitro/util/headerreader"
 	"github.com/offchainlabs/nitro/util/signature"
 	"github.com/offchainlabs/nitro/util/testhelpers"
+	"github.com/offchainlabs/nitro/wsbroadcastserver"
 )
 
 // defaultL1Accounts are funded at L1 genesis: RollupOwner deploys the rollup,
@@ -69,6 +71,12 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 
 	if spec.Validate {
 		mustEnableValidation(t, execCfg, nodeConfig, "validation requested but no wasm machines found")
+	}
+	if spec.FollowerExec != "" {
+		// The external follower verifies block hashes against this feed.
+		nodeConfig.Feed.Output = wsbroadcastserver.DefaultTestBroadcasterConfig
+		nodeConfig.Feed.Output.Enable = true
+		nodeConfig.Feed.Output.Port = "0"
 	}
 
 	var rb rollbackGuard
@@ -223,7 +231,19 @@ func createL1Chain(t *testing.T) (*arbtest.BlockchainTestInfo, *ethclient.Client
 
 	started = true
 	l1Client := ethclient.NewClient(stack.Attach())
-	return l1Info, l1Client, l1Backend, stack, containers.Some[daprovider.BlobReader](simBeacon)
+	return l1Info, l1Client, l1Backend, stack, containers.Some[daprovider.BlobReader](&sharedL1BlobReader{beacon: simBeacon})
+}
+
+type sharedL1BlobReader struct {
+	beacon *catalyst.SimulatedBeacon
+}
+
+func (r *sharedL1BlobReader) Initialize(context.Context) error {
+	return nil
+}
+
+func (r *sharedL1BlobReader) GetBlobs(ctx context.Context, batchBlockHash common.Hash, versionedHashes []common.Hash) ([]kzg4844.Blob, error) {
+	return r.beacon.GetBlobs(ctx, batchBlockHash, versionedHashes)
 }
 
 // deployRollup deploys the legacy (non-BOLD) rollup contracts and returns the

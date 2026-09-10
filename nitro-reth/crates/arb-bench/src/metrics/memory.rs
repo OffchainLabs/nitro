@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use sysinfo::{Pid, ProcessRefreshKind, RefreshKind, System};
 
 /// Cached system handle for cheap repeated RSS reads.

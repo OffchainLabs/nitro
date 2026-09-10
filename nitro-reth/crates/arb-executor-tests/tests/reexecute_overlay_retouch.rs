@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Cross-block overlay→bundle persistence under re-execution.
 //!
 //! Re-execution reuses one `State` across a chunk of blocks, committing each

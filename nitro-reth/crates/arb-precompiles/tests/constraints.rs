@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Round-trip tests for the ArbOwner -> ArbGasInfo path for
 //! `setGasPricingConstraints` / `getGasPricingConstraints` and their multi-gas
 //! siblings at ArbOS v50/v60. The owner-gated setter writes through journaled

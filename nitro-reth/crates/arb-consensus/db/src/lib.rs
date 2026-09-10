@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Typed access to Nitro's consensus database: the classic (non-MEL) `arbitrumdata`
 //! schema, layered over a generic [`kv::KvStore`] backend.
 //!

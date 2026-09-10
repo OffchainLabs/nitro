@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Per-block and per-tx context threaded into Arbitrum precompile handlers.
 
 use std::{
@@ -232,6 +234,7 @@ pub struct TxCtx {
     pub precompile_multi_gas: MultiGas,
     pub stylus_upfront_oog_gas: u64,
     pub cancel_escrow_sweep: Option<(Address, Address)>,
+    pub selfdestruct_burn: U256,
 }
 
 impl TxCtx {

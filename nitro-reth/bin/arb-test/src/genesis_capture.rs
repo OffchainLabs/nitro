@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use std::{
     collections::BTreeMap,
     process::{Command, Stdio},
@@ -633,7 +635,6 @@ fn build_genesis_json(
                 "InitialArbOSVersion": arbos_version,
                 "InitialChainOwner": format!("{chain_owner:#x}"),
                 "GenesisBlockNum": 0u64,
-                "SkipGenesisInjection": true,
             }
         },
         "alloc": alloc,

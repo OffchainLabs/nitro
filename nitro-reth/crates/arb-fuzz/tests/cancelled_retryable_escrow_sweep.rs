@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! `ArbRetryableTx.cancel()` must move a cancelled ticket's escrow balance to its
 //! beneficiary before clearing the ticket.
 //!

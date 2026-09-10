@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Per-selector gas pins for ArbGasInfo (0x6c).
 //!
 //! Locks the exact `PrecompileOutput::gas_used` returned for every selector

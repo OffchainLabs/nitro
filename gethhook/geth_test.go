@@ -140,9 +140,12 @@ func RunMessagesThroughAPI(t *testing.T, msgs [][]byte, statedb *state.StateDB) 
 		if err != nil {
 			t.Error(err)
 		}
-		txes, err := arbos.ParseL2Transactions(msg, chainId, params.MaxDebugArbosVersionSupported)
+		txes, buildOnErr, err := arbos.ParseL2Transactions(msg, chainId, params.MaxDebugArbosVersionSupported)
 		if err != nil {
 			t.Error(err)
+		}
+		if !buildOnErr {
+			t.Error("unexpected build on error")
 		}
 		chainContext := &TestChainContext{chainConfig: testChainConfig}
 		header := &types.Header{

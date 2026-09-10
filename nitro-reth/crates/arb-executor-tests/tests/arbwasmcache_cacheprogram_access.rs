@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! `ArbWasmCache.cacheProgram` must not warm the program address (resolving its
 //! code hash is a pure state read), so a later `CALL` still pays cold access.
 //! Caching `P` then calling `P` must cost the same as caching `P` then calling

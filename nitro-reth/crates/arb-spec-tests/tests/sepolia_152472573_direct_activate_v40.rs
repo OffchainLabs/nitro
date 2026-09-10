@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use arb_spec_tests::runner::{fixtures_root, run_execution_fixture};
 
 /// Sepolia tx 0xb0d3394d… at block 152,472,573 (idx 6). Direct EOA -> 0x71

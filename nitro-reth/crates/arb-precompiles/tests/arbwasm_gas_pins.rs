@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Per-selector gas pins for ArbWasm (0x71).
 //!
 //! Locks the exact `PrecompileOutput::gas_used` returned for each pure read

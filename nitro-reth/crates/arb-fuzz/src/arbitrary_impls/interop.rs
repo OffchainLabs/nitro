@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Cross-language interop scenarios: real Stylus-SDK contracts driven via
 //! signed L2 EIP-1559 envelopes, with optional Solidity-companion calls
 //! through `SolCaller.forward`.

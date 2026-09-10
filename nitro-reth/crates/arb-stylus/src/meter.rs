@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use crate::{Gas, Ink, config::PricingParams, error::StylusError};
 
 /// Names of the WASM globals used for ink metering.

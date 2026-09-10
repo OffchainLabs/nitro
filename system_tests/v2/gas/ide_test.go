@@ -14,8 +14,10 @@ func TestMain(m *testing.M) {
 	systest.RunTestMain(m)
 }
 
-func TestEstimation(t *testing.T) { systest.RunGroup(t, estimationTests) }
+func TestEstimation(t *testing.T) { systest.RunScenarios(t, estimationTests) }
 
-func TestMultigas(t *testing.T) { systest.RunGroup(t, multigasTests) }
+func TestInfraFee(t *testing.T) { systest.RunScenarios(t, infraFeeTests) }
 
-func TestTipCollection(t *testing.T) { systest.RunGroup(t, tipCollectionTests) }
+func TestMultigas(t *testing.T) { systest.RunScenarios(t, multigasTests) }
+
+func TestTipCollection(t *testing.T) { systest.RunScenarios(t, tipCollectionTests) }

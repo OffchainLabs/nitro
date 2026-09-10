@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Value codecs for the consensus DB: an RLP field helper ([`rlp::Rlp`]) and small shared
 //! helpers.
 

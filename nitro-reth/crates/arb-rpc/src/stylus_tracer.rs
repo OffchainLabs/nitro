@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Stylus host-I/O tracer: records each WASM host function call made
 //! during Stylus program execution so `debug_traceTransaction` can
 //! surface them alongside EVM events.

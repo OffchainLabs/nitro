@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Drives a real `arb-reth` subprocess via the `nitroexecution_digestMessage` RPC.
 
 use std::{

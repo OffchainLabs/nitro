@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use arb_primitives::multigas::{MultiGas, NUM_RESOURCE_KIND, ResourceKind};
 use proptest::prelude::*;
 

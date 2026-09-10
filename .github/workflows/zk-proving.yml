@@ -74,7 +74,7 @@ jobs:
         run: make -C crates/sp1 stylus-compiler-prove
 
       # The recording tests boot an external geth binary as the L1
-      # (see externalL1Binary in system_tests/common_test.go).
+      # (see resolveExternalL1GethBinary in system_tests/external_l1.go).
       - name: Build external L1 geth
         run: make -j8 build-upstream-geth
 

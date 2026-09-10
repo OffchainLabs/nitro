@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! `arbdebug_*` namespace — historical pricing + retryable queue
 //! introspection. Samples ArbOS state at each block in the requested
 //! range.

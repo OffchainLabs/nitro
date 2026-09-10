@@ -90,8 +90,7 @@ func stakerTestImpl(t *testing.T, faultyStaker bool, honestStakerInactive bool) 
 	cleanupA := builder.Build(t)
 	defer cleanupA()
 
-	builder.L1.SendWaitTestTransactions(t, []*types.Transaction{
-		builder.L1Info.PrepareTxTo("Faucet", &srv.Address, 30000, big.NewInt(1).Mul(big.NewInt(1e18), big.NewInt(1e18)), nil)})
+	builder.L1.FundNewAccount(t, builder.L1Info, "Faucet", srv.Address, big.NewInt(1).Mul(big.NewInt(1e18), big.NewInt(1e18)))
 
 	l2nodeA := builder.L2.ConsensusNode
 	execNodeA := builder.L2.ExecNode

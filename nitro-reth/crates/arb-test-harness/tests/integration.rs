@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use arb_test_harness::{mock_l1::MockL1, rpc::JsonRpcClient};
 
 const TEST_L1_CHAIN_ID: u64 = 0xaa36a7;

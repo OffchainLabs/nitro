@@ -614,7 +614,7 @@ func fastMathTest(t *testing.T, jit bool, builderOpts ...func(*NodeBuilder)) {
 	validateBlocks(t, 6, jit, builder)
 }
 
-func TestProgramCallsFlaky(t *testing.T) {
+func TestProgramCalls(t *testing.T) {
 	testProgramRecorderModes(t, func(t *testing.T, recorderOpt func(*NodeBuilder)) {
 		testCalls(t, true, recorderOpt)
 	})
@@ -779,7 +779,11 @@ func testCalls(t *testing.T, jit bool, builderOpts ...func(*NodeBuilder)) {
 		args := argsForMulticall(vm.CALL, types.ArbosTestAddress, nil, burn)
 		tx := l2info.PrepareTxTo("Owner", &callsAddr, 1e9, nil, args)
 		receipt := ensure(tx, l2client.SendTransaction(ctx, tx))
-		return receipt.GasUsed - receipt.GasUsedForL1
+		// The burn amount sets how many zero bytes the calldata has, and a zero
+		// byte costs 4 intrinsic gas where a non-zero byte costs 16 (EIP-2028
+		// rates, params.TxDataZeroGas / TxDataNonZeroGasEIP2028), so the
+		// calldata charge has to come out before comparing the two burns.
+		return receipt.GasUsed - receipt.GasUsedForL1 - calldataGas(args)
 	}
 
 	smallGas := testhelpers.RandomUint64(2000, 8000)
@@ -2587,6 +2591,19 @@ func assertStorageAt(
 	if value != storedValue {
 		Fatal(t, "wrong value", value, storedValue)
 	}
+}
+
+// calldataGas is the intrinsic gas a transaction pays for its calldata.
+func calldataGas(data []byte) uint64 {
+	var gas uint64
+	for _, b := range data {
+		if b == 0 {
+			gas += params.TxDataZeroGas
+		} else {
+			gas += params.TxDataNonZeroGasEIP2028
+		}
+	}
+	return gas
 }
 
 func rustFile(name string) string {

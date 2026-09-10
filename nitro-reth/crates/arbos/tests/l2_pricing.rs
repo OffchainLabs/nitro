@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_primitives::U256;
 use arb_primitives::multigas::{NUM_RESOURCE_KIND, ResourceKind};
 use arb_test_utils::ArbosHarness;

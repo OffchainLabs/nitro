@@ -1,6 +1,8 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Pins the canonical genesis header constants the parser must produce.
 
-use alloy_primitives::{Address, B64, B256, Bytes, U256, address, hex};
+use alloy_primitives::{Address, B64, B256, Bytes, address, hex};
 use arb_node::chainspec::ArbChainSpecParser;
 use reth_chainspec::EthChainSpec;
 use reth_cli::chainspec::ChainSpecParser;
@@ -170,93 +172,15 @@ fn genesis_state_root_is_non_empty_with_arbos_alloc() {
 }
 
 #[test]
-fn parser_injects_sentinels_without_skip_flag() {
+fn parser_injects_arbos_sentinels() {
     let json = build_chain_json(50);
     let spec = ArbChainSpecParser::parse(&json).expect("parse");
 
     let arbsys = address!("0000000000000000000000000000000000000064");
     assert!(
         spec.genesis().alloc.contains_key(&arbsys),
-        "alloc should contain the ArbSys sentinel without SkipGenesisInjection"
+        "alloc should contain the ArbSys sentinel"
     );
-}
-
-#[test]
-fn parser_with_skip_genesis_injection_still_injects_arbos_state() {
-    // SkipGenesisInjection used to disable the alloc-injection step entirely,
-    // but the cache files produced by `arb-test genesis-capture` set the flag
-    // and are missing both `FilteredTransactionsState` and the storage trie of
-    // the ArbOS state account, so honoring the flag verbatim breaks the
-    // genesis state root. The parser now always merges the injection table:
-    // user-supplied accounts/fields/slots win on conflict, anything missing
-    // gets filled in.
-    let user_addr: Address = address!("00000000000000000000000000000000deadbeef");
-    let user_balance = U256::from(0x1234u64);
-
-    let json = serde_json::json!({
-        "config": {
-            "chainId": 421614,
-            "homesteadBlock": 0,
-            "eip150Block": 0,
-            "eip155Block": 0,
-            "eip158Block": 0,
-            "byzantiumBlock": 0,
-            "constantinopleBlock": 0,
-            "petersburgBlock": 0,
-            "istanbulBlock": 0,
-            "berlinBlock": 0,
-            "londonBlock": 0,
-            "arbitrum": {
-                "EnableArbOS": true,
-                "InitialArbOSVersion": 50u64,
-                "InitialChainOwner": "0x0000000000000000000000000000000000000000",
-                "GenesisBlockNum": 0u64,
-                "SkipGenesisInjection": true,
-            },
-        },
-        "nonce": "0x1",
-        "timestamp": "0x0",
-        "extraData": "0x0000000000000000000000000000000000000000000000000000000000000000",
-        "gasLimit": "0x4000000000000",
-        "difficulty": "0x1",
-        "mixHash": "0x00000000000000000000000000000000000000000000003200000000000000000",
-        "coinbase": "0x0000000000000000000000000000000000000000",
-        "baseFeePerGas": "0x5f5e100",
-        "alloc": {
-            "00000000000000000000000000000000deadbeef": {
-                "balance": "0x1234"
-            }
-        }
-    })
-    .to_string();
-
-    let spec = ArbChainSpecParser::parse(&json).expect("parse");
-    let alloc = &spec.genesis().alloc;
-
-    let entry = alloc
-        .get(&user_addr)
-        .expect("user-supplied entry preserved");
-    assert_eq!(entry.balance, user_balance);
-
-    let arbsys = address!("0000000000000000000000000000000000000064");
-    let arb_owner = address!("0000000000000000000000000000000000000070");
-    let arbos_state = address!("a4b05fffffffffffffffffffffffffffffffffff");
-    assert!(
-        alloc.contains_key(&arbsys),
-        "ArbSys sentinel must be injected"
-    );
-    assert!(
-        alloc.contains_key(&arb_owner),
-        "ArbOwner sentinel must be injected"
-    );
-    let state_account = alloc
-        .get(&arbos_state)
-        .expect("ArbOS state account must be injected");
-    let storage = state_account
-        .storage
-        .as_ref()
-        .expect("ArbOS state account must carry storage slots");
-    assert!(!storage.is_empty(), "ArbOS storage must be populated");
 }
 
 /// Pinning tests: parsing each captured Nitro genesis cache file plus the

@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Implementation of the `nitroexecution` RPC handler.
 //!
 //! Receives messages from the Nitro consensus layer, produces blocks,

@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Chain spec parser that pre-populates the genesis `alloc` with
 //! ArbOS state when the spec declares `config.arbitrum.InitialArbOSVersion`
 //! but does not include the ArbOS state account in the alloc.
@@ -21,9 +23,6 @@ use crate::genesis;
 const NITRO_GENESIS_GAS_LIMIT: u64 = 1 << 50;
 /// Initial L2 base fee in wei at genesis (0.1 gwei).
 const NITRO_GENESIS_BASE_FEE: u64 = 100_000_000;
-/// JSON pointer for the flag that suppresses ArbOS alloc injection (used when the genesis already
-/// carries a complete pre-seeded alloc).
-const SKIP_GENESIS_INJECTION_POINTER: &str = "/config/arbitrum/SkipGenesisInjection";
 /// Default initial L1 base fee when no override is provided (50 gwei).
 const DEFAULT_INITIAL_L1_BASE_FEE_WEI: u64 = 50_000_000_000;
 
@@ -65,18 +64,7 @@ impl ChainSpecParser for ArbChainSpecParser {
             .unwrap_or(Address::ZERO);
         let arbos_init = parse_arbos_init(&value);
 
-        let skip_injection = value
-            .pointer(SKIP_GENESIS_INJECTION_POINTER)
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-
         if initial_arbos > 0 && chain_id > 0 {
-            // SkipGenesisInjection used to gate this call, but captured cache
-            // files miss accounts (FilteredTransactionsState) and never carry
-            // ArbOS-state-account storage. The injection helper merges per-
-            // account (user-supplied fields and explicit slots win), so it is
-            // safe to run unconditionally.
-            let _ = skip_injection;
             inject_arbos_alloc(
                 &mut value,
                 chain_id,

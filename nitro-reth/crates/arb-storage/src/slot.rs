@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_primitives::{B256, U256, keccak256};
 
 /// Computes a storage slot using the keccak256-based mapAddress algorithm.
