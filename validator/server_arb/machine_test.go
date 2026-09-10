@@ -108,7 +108,7 @@ var erroredGlobalState = validator.GoGlobalState{
 
 // erroredMachine returns a machine that has halted in the Errored status at
 // erroredGlobalState. The caller is responsible for destroying it.
-func erroredMachine(t *testing.T, setup func(*ArbitratorMachine)) *ArbitratorMachine {
+func erroredMachine(t *testing.T) *ArbitratorMachine {
 	t.Helper()
 
 	_, filename, _, _ := runtime.Caller(0)
@@ -117,7 +117,6 @@ func erroredMachine(t *testing.T, setup func(*ArbitratorMachine)) *ArbitratorMac
 	machine, err := LoadSimpleMachine(wasmPath, nil, false)
 	testhelpers.RequireImpl(t, err)
 	testhelpers.RequireImpl(t, machine.SetGlobalState(erroredGlobalState))
-	setup(machine)
 
 	testhelpers.RequireImpl(t, machine.Step(context.Background(), ^uint64(0)))
 	if !machine.IsErrored() {
@@ -127,9 +126,9 @@ func erroredMachine(t *testing.T, setup func(*ArbitratorMachine)) *ArbitratorMac
 }
 
 // The BOLD contracts commit to the global state in the errored machine hash,
-// so the default arbitrator hash must too.
+// so the arbitrator must too.
 func TestErroredMachineHashCommitsToGlobalState(t *testing.T) {
-	machine := erroredMachine(t, func(*ArbitratorMachine) {})
+	machine := erroredMachine(t)
 	defer machine.Destroy()
 
 	expected := crypto.Keccak256Hash(
@@ -138,16 +137,5 @@ func TestErroredMachineHashCommitsToGlobalState(t *testing.T) {
 	)
 	if machine.Hash() != expected {
 		t.Fatal("got errored machine hash", machine.Hash(), "expected", expected)
-	}
-}
-
-// The pre-BOLD contracts hash an errored machine to a single fixed value.
-func TestPreBoldErroredMachineHashOmitsGlobalState(t *testing.T) {
-	machine := erroredMachine(t, func(m *ArbitratorMachine) { m.SetPreBold(true) })
-	defer machine.Destroy()
-
-	expected := crypto.Keccak256Hash([]byte("Machine errored:"))
-	if machine.Hash() != expected {
-		t.Fatal("got pre-BOLD errored machine hash", machine.Hash(), "expected", expected)
 	}
 }

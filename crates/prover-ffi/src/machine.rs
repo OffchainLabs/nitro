@@ -309,13 +309,6 @@ pub unsafe extern "C" fn arbitrator_hash(mach: *mut Machine) -> Bytes32 {
     unsafe { (*mach).hash() }
 }
 
-/// Hashes the machine the way the pre-BOLD contracts do. Differs from
-/// [`arbitrator_hash`] only for errored machines.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn arbitrator_hash_pre_bold(mach: *mut Machine) -> Bytes32 {
-    unsafe { (*mach).hash_pre_bold() }
-}
-
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arbitrator_module_root(mach: *mut Machine) -> Bytes32 {
     unsafe { (*mach).get_modules_root() }

@@ -3119,17 +3119,6 @@ impl Machine {
     }
 
     pub fn hash(&self) -> Bytes32 {
-        self.hash_inner(false)
-    }
-
-    /// Hashes the machine the way the pre-BOLD contracts do
-    /// (contracts-legacy/src/state/Machine.sol). Differs from [`Self::hash`]
-    /// only for errored machines, where pre-BOLD doesn't commit the global state.
-    pub fn hash_pre_bold(&self) -> Bytes32 {
-        self.hash_inner(true)
-    }
-
-    fn hash_inner(&self, pre_bold: bool) -> Bytes32 {
         match self.status {
             MachineStatus::Running => {
                 let (frame_stacks, value_stacks, inter_stack) = self.stack_hashes();
@@ -3149,7 +3138,6 @@ impl Machine {
             MachineStatus::Finished => {
                 crypto::keccak_seq(&[b"Machine finished:", self.global_state.hash().as_ref()])
             }
-            MachineStatus::Errored if pre_bold => crypto::keccak_seq(&[b"Machine errored:"]),
             MachineStatus::Errored => {
                 crypto::keccak_seq(&[b"Machine errored:", self.global_state.hash().as_ref()])
             }
@@ -3751,16 +3739,21 @@ mod global_state_hash_tests {
         assert_eq!(gs.hash(), legacy_two_slot_hash(&gs));
     }
 
-    fn nonzero_global_state() -> GlobalState {
-        GlobalState {
+    /// The BOLD contracts (contracts/src/state/Machine.sol) commit to the global
+    /// state in the errored machine hash, so the arbitrator must too.
+    #[test]
+    fn errored_machine_hash_commits_to_global_state() {
+        let global_state = GlobalState {
             bytes32_vals: [bytes32(0x01), bytes32(0x02), bytes32(0x03), bytes32(0x04)],
             u64_vals: [5, 6],
-        }
-    }
+        };
 
-    /// Runs the given wat to completion, returning the halted machine.
-    fn run_to_halt(wat: &str, global_state: GlobalState) -> Machine {
-        let wasm = as_wasm(wat);
+        let wasm = as_wasm(
+            r#"
+        (module
+            (func (export "_start") unreachable)
+        )"#,
+        );
         let bin = binary::parse(&wasm, Path::new("")).unwrap();
         let mut mach = Machine::from_binaries(
             &[],
@@ -3769,7 +3762,7 @@ mod global_state_hash_tests {
             false,
             false,
             false,
-            global_state,
+            global_state.clone(),
             Default::default(),
             get_empty_preimage_resolver(),
             None,
@@ -3779,62 +3772,12 @@ mod global_state_hash_tests {
         while !mach.is_halted() {
             mach.step_n(1).unwrap();
         }
-        mach
-    }
-
-    fn errored_machine(global_state: GlobalState) -> Machine {
-        let mach = run_to_halt(
-            r#"
-        (module
-            (func (export "_start") unreachable)
-        )"#,
-            global_state,
-        );
         assert_eq!(mach.get_status(), MachineStatus::Errored);
-        mach
-    }
-
-    fn finished_machine(global_state: GlobalState) -> Machine {
-        let mach = run_to_halt(
-            r#"
-        (module
-            (func (export "_start") nop)
-        )"#,
-            global_state,
-        );
-        assert_eq!(mach.get_status(), MachineStatus::Finished);
-        mach
-    }
-
-    /// BOLD contracts (contracts/src/state/Machine.sol) commit to the global state
-    /// in the errored machine hash, so the arbitrator must too.
-    #[test]
-    fn errored_machine_hash_commits_to_global_state() {
-        let global_state = nonzero_global_state();
-        let mach = errored_machine(global_state.clone());
 
         let expected = crypto::keccak_seq(&[
             b"Machine errored:",
             full_four_slot_hash(&global_state).as_ref(),
         ]);
         assert_eq!(mach.hash(), expected);
-    }
-
-    /// Pre-BOLD contracts (contracts-legacy/src/state/Machine.sol) hash an
-    /// errored machine to a single fixed value.
-    #[test]
-    fn pre_bold_errored_machine_hash_omits_global_state() {
-        let mach = errored_machine(nonzero_global_state());
-
-        let expected = crypto::keccak_seq(&[b"Machine errored:"]);
-        assert_eq!(mach.hash_pre_bold(), expected);
-    }
-
-    /// The two conventions differ only for errored machines.
-    #[test]
-    fn pre_bold_hash_matches_default_hash_when_not_errored() {
-        let mach = finished_machine(nonzero_global_state());
-
-        assert_eq!(mach.hash_pre_bold(), mach.hash());
     }
 }

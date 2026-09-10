@@ -56,7 +56,6 @@ type ArbitratorMachine struct {
 	ptr       *C.struct_Machine
 	contextId *int64
 	frozen    bool // does not allow anything that changes machine state, not cloned with the machine
-	preBold   bool // hash errored machines the pre-BOLD way, cloned with the machine
 }
 
 // Assert that ArbitratorMachine implements MachineInterface
@@ -131,15 +130,6 @@ func (m *ArbitratorMachine) Freeze() {
 	m.frozen = true
 }
 
-// SetPreBold selects the convention used to hash an errored machine. Pre-BOLD
-// hashes it to a fixed value; BOLD, the default, commits to the global state
-// the machine errored at.
-func (m *ArbitratorMachine) SetPreBold(preBold bool) {
-	m.mutex.Lock()
-	defer m.mutex.Unlock()
-	m.preBold = preBold
-}
-
 // Even if origin is frozen - clone is not
 func (m *ArbitratorMachine) Clone() *ArbitratorMachine {
 	defer runtime.KeepAlive(m)
@@ -147,7 +137,6 @@ func (m *ArbitratorMachine) Clone() *ArbitratorMachine {
 	defer m.mutex.Unlock()
 	newMach := machineFromPointer(C.arbitrator_clone_machine(m.ptr))
 	newMach.contextId = m.contextId
-	newMach.preBold = m.preBold
 
 	if m.contextId != nil {
 		resolverWithRefCounter, ok := preimageResolvers.Load(*m.contextId)
@@ -288,28 +277,26 @@ func (m *ArbitratorMachine) StepUntilHostIo(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func CBytes32ToHash(cHash C.Bytes32) (hash common.Hash) {
-	for i, b := range cHash.bytes {
+func (m *ArbitratorMachine) Hash() (hash common.Hash) {
+	defer runtime.KeepAlive(m)
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	bytes := C.arbitrator_hash(m.ptr)
+	for i, b := range bytes.bytes {
 		hash[i] = byte(b)
 	}
 	return
 }
 
-func (m *ArbitratorMachine) Hash() common.Hash {
+func (m *ArbitratorMachine) GetModuleRoot() (hash common.Hash) {
 	defer runtime.KeepAlive(m)
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
-	if m.preBold {
-		return CBytes32ToHash(C.arbitrator_hash_pre_bold(m.ptr))
+	bytes := C.arbitrator_module_root(m.ptr)
+	for i, b := range bytes.bytes {
+		hash[i] = byte(b)
 	}
-	return CBytes32ToHash(C.arbitrator_hash(m.ptr))
-}
-
-func (m *ArbitratorMachine) GetModuleRoot() common.Hash {
-	defer runtime.KeepAlive(m)
-	m.mutex.Lock()
-	defer m.mutex.Unlock()
-	return CBytes32ToHash(C.arbitrator_module_root(m.ptr))
+	return
 }
 
 func (m *ArbitratorMachine) ProveNextStep() []byte {
