@@ -96,9 +96,6 @@ func TestSetForwardToWhilePaused(t *testing.T) {
 	// creates node A
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true).WithTakeOwnership(false)
 	builder.nodeConfig.BatchPoster.Enable = false
-	// throttles node A to one block per hour after its first; Pause below is what
-	// keeps the transaction queued after it from being sequenced
-	builder.execConfig.Sequencer.MaxBlockSpeed = time.Hour
 	cleanupA := builder.Build(t)
 	defer cleanupA()
 	clientA := builder.L2.Client
