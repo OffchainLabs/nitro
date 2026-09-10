@@ -1,5 +1,5 @@
 ### Fixed
-- Hold sequencing while the consensus DB is still empty instead of rejecting every transaction submitted before the init message arrives from the parent chain.
+- Sequencer holds transactions submitted before the init message arrives from the parent chain instead of rejecting them
 
 ### Internal
-- Unquarantine `TestSimpleL3`.
+- Unquarantine `TestSimpleL3`
