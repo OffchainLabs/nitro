@@ -31,7 +31,6 @@ members = [
     "crates/arb-bench",
     "crates/arbos",
     "crates/arbos-types",
-    "bin/arb-mel-node",
     "bin/arb-reth",
     "bin/arb-replay",
     "bin/arb-test",
