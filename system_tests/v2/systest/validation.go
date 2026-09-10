@@ -17,7 +17,7 @@ import (
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/execution/gethexec"
-	"github.com/offchainlabs/nitro/solgen/go/rollup_legacy_gen"
+	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
 	"github.com/offchainlabs/nitro/staker"
 	"github.com/offchainlabs/nitro/util/testhelpers/env"
 	"github.com/offchainlabs/nitro/validator/server_api"
@@ -217,14 +217,19 @@ func verifyStaked(e *Env) error {
 	if e.Spec.Topology != TopologyStakingValidation {
 		return nil
 	}
-	rollup, err := rollup_legacy_gen.NewRollupUserLogic(e.L2.Consensus.DeployInfo.Rollup, e.L1.Client)
+	deployInfo := e.L2.Consensus.DeployInfo
+	rollup, err := rollupgen.NewRollupUserLogic(deployInfo.Rollup, e.L1.Client)
 	if err != nil {
 		return fmt.Errorf("NewRollupUserLogic: %w", err)
+	}
+	filterer, err := rollupgen.NewRollupUserLogicFilterer(deployInfo.Rollup, e.L1.Client)
+	if err != nil {
+		return fmt.Errorf("NewRollupUserLogicFilterer: %w", err)
 	}
 	ctx, cancel := context.WithTimeout(e.Ctx, validationBackstop)
 	defer cancel()
 	opts := &bind.CallOpts{Context: ctx}
-	var lastStakers, lastAssertion uint64
+	var lastStakers, lastAssertions uint64
 	if werr := defaultBackoff.until(ctx, func() (bool, error) {
 		if err := e.advanceL1ForPoll(ctx); err != nil {
 			return false, err
@@ -233,16 +238,36 @@ func verifyStaked(e *Env) error {
 		if err != nil {
 			return false, fmt.Errorf("StakerCount: %w", err)
 		}
-		assertion, err := rollup.LatestNodeCreated(opts)
+		assertions, err := assertionsBeyondGenesis(ctx, filterer, deployInfo.DeployedAt)
 		if err != nil {
-			return false, fmt.Errorf("LatestNodeCreated: %w", err)
+			return false, err
 		}
-		lastStakers, lastAssertion = stakers, assertion
-		return stakers >= 1 && assertion >= 1, nil
+		lastStakers, lastAssertions = stakers, assertions
+		return stakers >= 1 && assertions >= 1, nil
 	}); werr != nil {
-		return fmt.Errorf("waiting for a staked assertion on the rollup (stakers=%d, latest assertion=%d): %w", lastStakers, lastAssertion, werr)
+		return fmt.Errorf("waiting for a staked assertion on the rollup (stakers=%d, assertions beyond genesis=%d): %w", lastStakers, lastAssertions, werr)
 	}
 	return nil
+}
+
+// assertionsBeyondGenesis counts posted assertions, excluding the genesis assertion,
+// which the rollup emits with a zero parent hash when it initializes.
+func assertionsBeyondGenesis(ctx context.Context, filterer *rollupgen.RollupUserLogicFilterer, deployedAt uint64) (uint64, error) {
+	it, err := filterer.FilterAssertionCreated(&bind.FilterOpts{Context: ctx, Start: deployedAt}, nil, nil)
+	if err != nil {
+		return 0, fmt.Errorf("FilterAssertionCreated: %w", err)
+	}
+	defer it.Close()
+	var count uint64
+	for it.Next() {
+		if it.Event.ParentAssertionHash != ([32]byte{}) {
+			count++
+		}
+	}
+	if err := it.Error(); err != nil {
+		return 0, fmt.Errorf("AssertionCreated logs: %w", err)
+	}
+	return count, nil
 }
 
 // advanceL1ForPoll mines one L1 block for a poll iteration; deadline errors
