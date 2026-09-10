@@ -1246,25 +1246,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "arb-mel-runner"
-version = "0.1.5"
-dependencies = [
- "alloy-consensus",
- "alloy-eips",
- "alloy-primitives",
- "alloy-rpc-types-eth",
- "alloy-sol-types",
- "arb-da-provider",
- "arb-mel",
- "arb-parent-chain-client",
- "arbos",
- "async-trait",
- "thiserror 2.0.18",
- "tokio",
- "tracing",
-]
-
-[[package]]
 name = "arb-mel-types"
 version = "0.1.5"
 dependencies = [
