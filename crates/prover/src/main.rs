@@ -73,10 +73,6 @@ struct Opts {
     #[arg(long)]
     last_send_root: Option<String>,
     #[arg(long)]
-    mel_state_root: Option<String>,
-    #[arg(long)]
-    mel_msg_hash: Option<String>,
-    #[arg(long)]
     inbox: Vec<PathBuf>,
     #[arg(long)]
     delayed_inbox: Vec<PathBuf>,
@@ -599,16 +595,14 @@ fn initialize_machine(opts: &Opts) -> eyre::Result<Machine> {
 
         let last_block_hash = decode_hex_arg(&opts.last_block_hash, "--last-block-hash")?;
         let last_send_root = decode_hex_arg(&opts.last_send_root, "--last-send-root")?;
-        let mel_state_root = decode_hex_arg(&opts.mel_state_root, "--mel-state-root")?;
-        let mel_msg_hash = decode_hex_arg(&opts.mel_msg_hash, "--mel-msg-hash")?;
 
         let global_state = GlobalState {
             u64_vals: [opts.inbox_position, opts.position_within_message],
             bytes32_vals: [
                 last_block_hash,
                 last_send_root,
-                mel_state_root,
-                mel_msg_hash,
+                Bytes32::default(),
+                Bytes32::default(),
             ],
         };
 
