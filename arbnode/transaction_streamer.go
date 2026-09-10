@@ -80,6 +80,7 @@ type TransactionStreamer struct {
 	blockProductionMutex sync.Mutex
 	reorgMutex           sync.RWMutex
 	newMessageNotifier   chan struct{}
+	messageCountFeed     countFeed
 
 	nextAllowedFeedReorgLog time.Time
 
@@ -308,11 +309,20 @@ func (s *TransactionStreamer) ReorgAtAndEndBatch(batch ethdb.Batch, firstMsgIdxR
 	if err != nil {
 		return err
 	}
-	err = batch.Write()
-	if err != nil {
+	if err := s.commitMessageCount(batch); err != nil {
 		return err
 	}
 	s.resequenceReorgedMessages(oldMessages)
+	return nil
+}
+
+// commitMessageCount writes batch and signals the message count subscribers.
+// Every batch that changes the count must commit through commitMessageCount.
+func (s *TransactionStreamer) commitMessageCount(batch ethdb.Batch) error {
+	if err := batch.Write(); err != nil {
+		return err
+	}
+	s.messageCountFeed.notify()
 	return nil
 }
 
@@ -638,6 +648,12 @@ func (s *TransactionStreamer) getMessageWithMetadataAndBlockInfo(msgIdx arbutil.
 		BlockMetadata:   blockMetadata,
 	}
 	return &msgWithBlockInfo, nil
+}
+
+// SubscribeMessageCount signals every change to the persisted message count,
+// reorgs included, and returns a function that stops delivery.
+func (s *TransactionStreamer) SubscribeMessageCount() (<-chan struct{}, func()) {
+	return s.messageCountFeed.subscribe()
 }
 
 // Note: if changed to acquire the mutex, some internal users may need to be updated to a non-locking version.
@@ -1135,8 +1151,7 @@ func (s *TransactionStreamer) addMessagesAndEndBatchImpl(firstMsgIdx arbutil.Mes
 		if err != nil {
 			return nil, err
 		}
-		err = reorgBatch.Write()
-		if err != nil {
+		if err := s.commitMessageCount(reorgBatch); err != nil {
 			return nil, err
 		}
 	}
@@ -1357,8 +1372,7 @@ func (s *TransactionStreamer) writeMessages(firstMsgIdx arbutil.MessageIndex, me
 	if err != nil {
 		return err
 	}
-	err = batch.Write()
-	if err != nil {
+	if err := s.commitMessageCount(batch); err != nil {
 		return err
 	}
 

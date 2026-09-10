@@ -41,6 +41,9 @@ type InboxTracker struct {
 	validator  *staker.BlockValidator
 	dapReaders *daprovider.DAProviderRegistry
 
+	batchCountFeed   countFeed
+	delayedCountFeed countFeed
+
 	batchMetaMutex sync.Mutex
 	batchMeta      *containers.LruCache[uint64, mel.BatchMetadata]
 }
@@ -57,6 +60,18 @@ func NewInboxTracker(db ethdb.Database, txStreamer *TransactionStreamer, dapRead
 
 func (t *InboxTracker) SetBlockValidator(validator *staker.BlockValidator) {
 	t.validator = validator
+}
+
+// SubscribeBatchCount signals every change to the persisted sequencer batch
+// count, reorgs included, and returns a function that stops delivery.
+func (t *InboxTracker) SubscribeBatchCount() (<-chan struct{}, func()) {
+	return t.batchCountFeed.subscribe()
+}
+
+// SubscribeDelayedCount signals every change to the persisted delayed message
+// count, reorgs included, and returns a function that stops delivery.
+func (t *InboxTracker) SubscribeDelayedCount() (<-chan struct{}, func()) {
+	return t.delayedCountFeed.subscribe()
 }
 
 func (t *InboxTracker) Initialize() error {
@@ -520,7 +535,11 @@ func (t *InboxTracker) setDelayedCountReorgAndWriteBatch(batch ethdb.Batch, firs
 	// which we'll do because of the defer.
 	seqBatchIter.Release()
 	if reorgSeqBatchesToCount == nil {
-		return batch.Write()
+		if err := batch.Write(); err != nil {
+			return err
+		}
+		t.delayedCountFeed.notify()
+		return nil
 	}
 
 	count := *reorgSeqBatchesToCount
@@ -547,7 +566,12 @@ func (t *InboxTracker) setDelayedCountReorgAndWriteBatch(batch ethdb.Batch, firs
 		}
 	}
 	// Writes batch
-	return t.txStreamer.ReorgAtAndEndBatch(batch, prevMessageCount)
+	if err := t.txStreamer.ReorgAtAndEndBatch(batch, prevMessageCount); err != nil {
+		return err
+	}
+	t.delayedCountFeed.notify()
+	t.batchCountFeed.notify()
+	return nil
 }
 
 type multiplexerBackend struct {
@@ -767,6 +791,7 @@ func (t *InboxTracker) AddSequencerBatches(ctx context.Context, client *ethclien
 	if err != nil {
 		return err
 	}
+	t.batchCountFeed.notify()
 
 	// Update the batchMeta cache immediately after writing the batch
 	t.batchMetaMutex.Lock()
@@ -849,7 +874,11 @@ func (t *InboxTracker) ReorgBatchesTo(count uint64) error {
 		return err
 	}
 	log.Info("InboxTracker", "SequencerBatchCount", count)
-	return t.txStreamer.ReorgAtAndEndBatch(dbBatch, prevBatchMeta.MessageCount)
+	if err := t.txStreamer.ReorgAtAndEndBatch(dbBatch, prevBatchMeta.MessageCount); err != nil {
+		return err
+	}
+	t.batchCountFeed.notify()
+	return nil
 }
 
 // FinalizedDelayedMessageAtPosition returns the delayed message at the

@@ -175,7 +175,10 @@ func (e *Env) waitFollowersSynced() error {
 	for _, f := range e.L2Followers {
 		var lastErr, sendErr error
 		var lastGot uint64
-		werr := waitFor(e.Ctx, "follower to execute sequencer message count", func() bool {
+		// Subscribe before the first read, so a change in between wakes the
+		// wait rather than being missed.
+		ingested, unsubscribe := f.Consensus.TxStreamer.SubscribeMessageCount()
+		werr := waitForNotified(e.Ctx, "follower to execute sequencer message count", ingested, func() bool {
 			got, err := f.Consensus.TxStreamer.GetProcessedMessageCount(e.Ctx)
 			lastErr = err
 			lastGot = uint64(got)
@@ -185,8 +188,14 @@ func (e *Env) waitFollowersSynced() error {
 			if got >= target {
 				return true
 			}
-			// The follower has no feed: it syncs from the L1 inbox, and the
-			// simulated L1 only mines on demand.
+			ingestedCount, err := f.Consensus.TxStreamer.GetMessageCount()
+			lastErr = err
+			if err != nil || ingestedCount >= target {
+				// Execution catches up on its own once the follower holds the messages.
+				return false
+			}
+			// The follower has no sequencer feed: it syncs from the L1 inbox,
+			// and the simulated L1 only mines on demand.
 			tx := e.L1.Info.PrepareTx("Faucet", "Faucet", e.L1.Info.TransferGas, common.Big1, nil)
 			if err := e.L1.Client.SendTransaction(e.Ctx, tx); err != nil {
 				sendErr = err
@@ -195,6 +204,7 @@ func (e *Env) waitFollowersSynced() error {
 			_, _ = ensureTxSucceededWithin(e.Ctx, e.L1.Client, tx, DefaultTxWaitTimeout)
 			return false
 		})
+		unsubscribe()
 		if sendErr != nil {
 			return fmt.Errorf("%s: advance L1: %w (at %d, want %d)", f.name, sendErr, lastGot, uint64(target))
 		}
