@@ -96,9 +96,9 @@ type Config struct {
 	ConsensusExecutionSyncer ConsensusExecutionSyncerConfig `koanf:"consensus-execution-syncer"`
 	RPCServer                rpcserver.Config               `koanf:"rpc-server"`
 	ExecutionRPCClient       rpcclient.ClientConfig         `koanf:"execution-rpc-client" reload:"hot"`
-	// MELRPCClient, when its URL is set, makes this node consume MEL from a remote provider over
-	// "meldataprovider" instead of running native extraction; the provider delivers extracted
-	// messages back via the "nitromelconsumer" sink.
+	// MELRPCClient, when its URL is set, points this node at a remote MEL provider on the
+	// "meldataprovider" namespace.
+	// TODO(NIT-5724): the proof-data API defines what this client requests.
 	MELRPCClient         rpcclient.ClientConfig           `koanf:"mel-rpc-client" reload:"hot"`
 	VersionAlerterServer nitroversionalerter.ServerConfig `koanf:"version-alerter-server" reload:"hot"`
 }
@@ -158,11 +158,6 @@ func (c *Config) Validate() error {
 	}
 	if err := c.MELRPCClient.Validate(); err != nil {
 		return fmt.Errorf("error validating MEL RPC client config: %w", err)
-	}
-	if c.MELRPCClient.URL != "" {
-		if c.MessageExtraction.Enable {
-			return errors.New("cannot enable both message-extraction (native MEL) and mel-rpc-client")
-		}
 	}
 	// Check that sync-interval is not more than msg-lag / 2
 	if c.ConsensusExecutionSyncer.SyncInterval > c.SyncMonitor.MsgLag/2 {
@@ -361,6 +356,7 @@ type Node struct {
 	DeployInfo               *chaininfo.RollupAddresses
 	BlobReader               containers.Option[daprovider.BlobReader]
 	MessageExtractor         mel.MELNative
+	MELProofDataClient       *melrpcclient.Client
 	InboxReader              *InboxReader
 	InboxTracker             *InboxTracker
 	DelayedSequencer         *DelayedSequencer
@@ -964,8 +960,6 @@ func validateAndInitializeDBForMEL(
 func getMessageExtractor(
 	ctx context.Context,
 	config *Config,
-	configFetcher ConfigFetcher,
-	stack *node.Node,
 	l2Config *params.ChainConfig,
 	l1client *ethclient.Client,
 	deployInfo *chaininfo.RollupAddresses,
@@ -975,13 +969,6 @@ func getMessageExtractor(
 	l1Reader *headerreader.HeaderReader,
 	melReorgDetector chan uint64,
 ) (mel.MELNative, error) {
-	// Validate() guarantees this is mutually exclusive with MessageExtraction.Enable, so the
-	// native-DB guard below does not apply here.
-	if config.MELRPCClient.URL != "" {
-		melCfgFetcher := func() *rpcclient.ClientConfig { return &configFetcher.Get().MELRPCClient }
-		log.Info("Consuming MEL from remote provider over RPC", "url", config.MELRPCClient.URL)
-		return melrpcclient.NewClient(melCfgFetcher, stack, l1Reader), nil
-	}
 	if !config.MessageExtraction.Enable {
 		// Prevent database corruption. If HeadMelStateBlockNumKey exists,
 		// it indicates this node was previously run with Message Extraction (MEL) enabled.
@@ -1518,15 +1505,22 @@ func createNodeImpl(
 	if config.MessageExtraction.Enable && config.ValidatorRequired() {
 		melReorgDetector = make(chan uint64, 8)
 	}
-	messageExtractor, err := getMessageExtractor(ctx, config, configFetcher, stack, l2Config, l1client, deployInfo, consensusDB, dapRegistry, sequencerInbox, l1Reader, melReorgDetector)
+	messageExtractor, err := getMessageExtractor(ctx, config, l2Config, l1client, deployInfo, consensusDB, dapRegistry, sequencerInbox, l1Reader, melReorgDetector)
 	if err != nil {
 		return nil, err
 	}
 	if messageExtractor != nil {
-		// No-op for the RPC client: messages arrive via the nitromelconsumer sink instead.
 		if err := messageExtractor.SetMessageConsumer(txStreamer); err != nil {
 			return nil, err
 		}
+	}
+	// Reaches a remote MEL provider for proof data. Not a message source: ingestion stays with
+	// InboxReader/InboxTracker.
+	var melProofDataClient *melrpcclient.Client
+	if config.MELRPCClient.URL != "" {
+		melCfgFetcher := func() *rpcclient.ClientConfig { return &configFetcher.Get().MELRPCClient }
+		log.Info("MEL proof-data provider configured", "url", config.MELRPCClient.URL)
+		melProofDataClient = melrpcclient.NewClient(melCfgFetcher, stack, l1Reader)
 	}
 
 	var batchDataProvider BatchDataProvider
@@ -1624,6 +1618,7 @@ func createNodeImpl(
 		InboxReader:              inboxReader,
 		InboxTracker:             inboxTracker,
 		MessageExtractor:         messageExtractor,
+		MELProofDataClient:       melProofDataClient,
 		DelayedSequencer:         delayedSequencer,
 		BatchPoster:              batchPoster,
 		MessagePruner:            messagePruner,
@@ -1824,8 +1819,13 @@ func (n *Node) Start(ctx context.Context) error {
 			return fmt.Errorf("error starting message extractor: %w", err)
 		}
 	}
+	if n.MELProofDataClient != nil {
+		if err := n.MELProofDataClient.Start(ctx); err != nil {
+			return fmt.Errorf("error starting MEL proof-data client: %w", err)
+		}
+	}
 	// Drains melReorgDetector into the block validator. Must be launched after
-	// MessageExtractor.Start, or GetState races the RPC client's connection setup. Drains even
+	// MessageExtractor.Start, or GetState races the extractor's setup. Drains even
 	// with no block validator, since the runner's sends are blocking.
 	// TODO: remove once the MEL validator owns melReorgDetector and rewinds the block validator.
 	if n.melReorgDetector != nil {
@@ -2013,6 +2013,9 @@ func (n *Node) StopAndWait() {
 	}
 	if n.MessageExtractor != nil && n.MessageExtractor.Started() {
 		n.MessageExtractor.StopAndWait()
+	}
+	if n.MELProofDataClient != nil && n.MELProofDataClient.Started() {
+		n.MELProofDataClient.StopAndWait()
 	}
 	if n.L1Reader != nil && n.L1Reader.Started() {
 		n.L1Reader.StopAndWait()

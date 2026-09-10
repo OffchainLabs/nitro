@@ -43,15 +43,6 @@ func TestConfigValidateMEL(t *testing.T) {
 			},
 		},
 		{
-			name: "both native mel and mel over rpc",
-			mutate: func(c *Config) {
-				c.MessageExtraction.Enable = true
-				c.MELRPCClient.URL = melRPCTestURL
-				c.RPCServer.Enable = true
-			},
-			wantErr: "cannot enable both message-extraction (native MEL) and mel-rpc-client",
-		},
-		{
 			name: "native mel with always-fallback-to-parent-chain-da",
 			mutate: func(c *Config) {
 				c.MessageExtraction.Enable = true
