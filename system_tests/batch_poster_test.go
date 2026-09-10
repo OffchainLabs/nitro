@@ -223,7 +223,10 @@ func testBatchPosterParallel(t *testing.T, useRedis bool, useRedisLock bool) {
 	}
 }
 
-func TestRedisBatchPosterHandoffFlaky(t *testing.T) {
+// Copy of the unexported arbnode.batchPosterSimpleRedisLockKey.
+const batchPosterRedisLockKey = "node.batch-poster.redis-lock.simple-lock-key"
+
+func TestRedisBatchPosterHandoff(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	srv := externalsignertest.NewServer(t)
@@ -236,8 +239,18 @@ func TestRedisBatchPosterHandoffFlaky(t *testing.T) {
 	miniredis, redisUrl := redisutil.CreateTestRedisAdvanced(ctx, t)
 	client, err := redisutil.RedisClientFromURL(redisUrl)
 	Require(t, err)
-	err = client.Del(ctx, "data-poster.queue").Err()
+	err = client.Del(ctx, "data-poster.queue", batchPosterRedisLockKey).Err()
 	Require(t, err)
+	// A lease left by a failure inside the handoff loop outlives the test, and
+	// TestRedisBatchPosterParallelWithRedisLock clears only data-poster.queue.
+	if redisutil.IsSharedTestRedisInstance() {
+		afterTest := context.WithoutCancel(ctx)
+		t.Cleanup(func() {
+			if err := client.Del(afterTest, batchPosterRedisLockKey).Err(); err != nil {
+				log.Error("Failed to clear the batch poster redis lock", "err", err)
+			}
+		})
+	}
 
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
 	if redisutil.IsSharedTestRedisInstance() {
@@ -245,8 +258,9 @@ func TestRedisBatchPosterHandoffFlaky(t *testing.T) {
 	}
 	builder.nodeConfig.BatchPoster.Enable = false
 	builder.nodeConfig.BatchPoster.RedisUrl = redisUrl
-	builder.nodeConfig.BatchPoster.RedisLock.LockoutDuration = 100 * time.Millisecond
-	builder.nodeConfig.BatchPoster.RedisLock.RefreshDuration = 50 * time.Millisecond
+	// The assertions require the lock never to change hands, so the lease has
+	// to outlive a post under any scheduling stall. The test expires it.
+	builder.nodeConfig.BatchPoster.RedisLock.LockoutDuration = time.Minute
 	signerCfg, err := dataposterconfig.ExternalSignerTestConfig(srv.Address, srv.URL())
 	if err != nil {
 		t.Fatalf("Error getting external signer config: %v", err)
@@ -326,18 +340,19 @@ func TestRedisBatchPosterHandoffFlaky(t *testing.T) {
 		if posted {
 			t.Fatalf("Batch poster %s should not have posted just after %s, iter: %d", nameB, nameA, i)
 		}
-		if err != nil && !strings.Contains(err.Error(), "failed to acquire lock") {
-			t.Fatalf("Batch poster %s failed with unexpected error: %v, iter: %d", nameB, err, i)
+		// a nil error means B returned early and never reached the lock, leaving the handoff untested
+		if err == nil || !strings.Contains(err.Error(), "failed to acquire lock") {
+			t.Fatalf("Batch poster %s should have failed to acquire the lock, got error: %v, iter: %d", nameB, err, i)
 		}
 		if miniredis != nil {
-			// fastforward to expire redis lock
 			miniredis.FastForward(builder.nodeConfig.BatchPoster.RedisLock.LockoutDuration)
-			// we need also to wait for our redislock.Simple lockedUntil to expire after RefreshDuration
-			time.Sleep(builder.nodeConfig.BatchPoster.RedisLock.RefreshDuration)
 		} else {
-			// we need to wait full LockoutDuration for the redis key to expire
-			time.Sleep(builder.nodeConfig.BatchPoster.RedisLock.LockoutDuration)
+			// real redis has no clock to advance, so drop the key outright
+			delErr := client.Del(ctx, batchPosterRedisLockKey).Err()
+			Require(t, delErr)
 		}
+		// the holder's own lockedUntil sits RefreshDuration out and gates AttemptLock
+		time.Sleep(builder.nodeConfig.BatchPoster.RedisLock.RefreshDuration)
 
 		// swap posters
 		nameA, batchPosterA, nameB, batchPosterB = nameB, batchPosterB, nameA, batchPosterA
