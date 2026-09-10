@@ -7,20 +7,16 @@ license.workspace = true
 
 [dependencies]
 # Internal crates
-arbos-types = { workspace = true }
-arb-mel-types = { workspace = true }
-arb-storage-errors = { workspace = true }
 arb-da-provider = { workspace = true }
 
 # Alloy
-alloy-primitives = { workspace = true, features = ["std", "rlp"] }
+alloy-primitives = { workspace = true, features = ["std"] }
 alloy-consensus = { workspace = true }
 alloy-rpc-types-eth = { workspace = true }
-alloy-rlp = { workspace = true, features = ["derive"] }
+alloy-rlp = { workspace = true }
 alloy-sol-types = { workspace = true }
 
 # Common
-async-trait = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 
