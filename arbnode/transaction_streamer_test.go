@@ -561,6 +561,26 @@ func TestTriggerSequencingYieldsWhileExecBehindConsensus(t *testing.T) {
 	}
 }
 
+func TestTriggerSequencingYieldsWhileConsensusEmpty(t *testing.T) {
+	ctx := t.Context()
+	streamer, stub := setupTriggerSequencingTest(t, ctx)
+	// consensusHead=none, execHead=0: a MEL node before the extractor delivers
+	// the init message. Sequencing now would write msgIdx 1 where 0 is expected.
+	Require(t, setMessageCount(streamer.db, 0))
+
+	delay := streamer.triggerSequencing(ctx)
+
+	if want := streamer.config().ExecuteMessageLoopDelay; delay != want {
+		t.Errorf("triggerSequencing returned %v, want backoff %v", delay, want)
+	}
+	if stub.startCalls != 0 {
+		t.Errorf("StartSequencing called %d times while consensus is empty, want 0", stub.startCalls)
+	}
+	if len(stub.endErrs) != 0 {
+		t.Errorf("EndSequencing errs = %v, want none (no turn started)", stub.endErrs)
+	}
+}
+
 func TestTriggerSequencingIdleTurnReturnsThrottleWait(t *testing.T) {
 	ctx := t.Context()
 	streamer, stub := setupTriggerSequencingTest(t, ctx)

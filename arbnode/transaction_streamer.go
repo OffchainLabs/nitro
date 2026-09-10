@@ -99,6 +99,8 @@ type TransactionStreamer struct {
 	// (e.g. during sync, broadcast-feed lead, or inbox reorg windows). Single-goroutine
 	// access via the executeMessages loop, so no lock is needed.
 	accNotFoundErrHandler *util.EphemeralErrorHandler
+	// Keeps a node whose init message never arrives from holding silently.
+	emptyConsensusHandler *util.EphemeralErrorHandler
 }
 
 type TransactionStreamerConfig struct {
@@ -161,6 +163,9 @@ func NewTransactionStreamer(
 		accNotFoundErrHandler: util.NewEphemeralErrorHandler(
 			5*time.Minute, AccumulatorNotFoundErr.Error(), time.Minute,
 		),
+		emptyConsensusHandler: util.NewEphemeralErrorHandler(
+			emptyConsensusErr, errConsensusEmpty.Error(), emptyConsensusWarn,
+		),
 	}
 	err := streamer.cleanupInconsistentState()
 	if err != nil {
@@ -181,7 +186,10 @@ const (
 )
 
 var (
-	ErrNoMessages = errors.New("No messages stored in the database.")
+	ErrNoMessages      = errors.New("No messages stored in the database.")
+	errConsensusEmpty  = errors.New("consensus DB has not received the init message")
+	emptyConsensusWarn = 30 * time.Second
+	emptyConsensusErr  = 5 * time.Minute
 )
 
 // Encodes a uint64 as bytes in a lexically sortable manner for database iteration.
@@ -1721,19 +1729,26 @@ func (s *TransactionStreamer) triggerSequencing(ctx context.Context) time.Durati
 }
 
 func (s *TransactionStreamer) execHeadMatchesConsensusHead(ctx context.Context) bool {
-	consensusHeadMsgIdx, err := s.GetHeadMessageIndex()
-	if errors.Is(err, ErrNoMessages) {
-		// Empty consensus DB; nothing for exec to catch up on.
-		return true
-	} else if err != nil {
-		log.Error("triggerSequencing failed to get consensus head msg index", "err", err)
-		return false
-	}
 	execHeadMsgIdx, err := s.execClient.HeadMessageIndex().Await(ctx)
 	if err != nil {
 		log.Error("triggerSequencing failed to get exec engine head message index", "err", err)
 		return false
 	}
+	consensusHeadMsgIdx, err := s.GetHeadMessageIndex()
+	if errors.Is(err, ErrNoMessages) {
+		if execHeadMsgIdx > 0 {
+			log.Error("exec engine head is ahead of an empty consensus DB, not sequencing", "execHeadMsgIdx", execHeadMsgIdx)
+			return false
+		}
+		// Exec already holds genesis, so a block sequenced now would have
+		// msgIdx 1 while the empty consensus DB expects 0.
+		s.emptyConsensusHandler.LogLevel(errConsensusEmpty, log.Error)("triggerSequencing waiting for the init message to reach the consensus DB")
+		return false
+	} else if err != nil {
+		log.Error("triggerSequencing failed to get consensus head msg index", "err", err)
+		return false
+	}
+	s.emptyConsensusHandler.Reset()
 	if execHeadMsgIdx < consensusHeadMsgIdx {
 		log.Debug("triggerSequencing waiting for exec engine to catch up to consensus head", "execHeadMsgIdx", execHeadMsgIdx, "consensusHeadMsgIdx", consensusHeadMsgIdx)
 		return false
