@@ -226,9 +226,11 @@ func (e *Env) reachableTarget(target arbutil.MessageIndex) (arbutil.MessageIndex
 	return target, nil
 }
 
-// SendSignedTxViaL1 posts a signed L2 tx through the L1 delayed inbox, advances
-// L1 past the delay, and waits for it to land on L2. Returns the L2 receipt.
-func (e *Env) SendSignedTxViaL1(delayedTx *types.Transaction) *types.Receipt {
+// PostSignedTxToDelayedInbox posts a signed L2 tx into the L1 delayed inbox and
+// returns the L1 receipt, not the L2 one. It leaves the message queued, so a
+// scenario that needs several released together posts each one and then
+// advances L1 itself.
+func (e *Env) PostSignedTxToDelayedInbox(delayedTx *types.Transaction) *types.Receipt {
 	e.t.Helper()
 	e.requireL1()
 	opts := e.L1.Info.GetDefaultTransactOpts("User", e.Ctx)
@@ -237,7 +239,14 @@ func (e *Env) SendSignedTxViaL1(delayedTx *types.Transaction) *types.Receipt {
 	wrapped := append([]byte{arbos.L2MessageKind_SignedTx}, txbytes...)
 	l1tx, err := e.L1.DelayedInbox().SendL2Message(&opts, wrapped)
 	e.Require(err, "SendL2Message")
-	e.L1.EnsureTxSucceeded(l1tx)
+	return e.L1.EnsureTxSucceeded(l1tx)
+}
+
+// SendSignedTxViaL1 posts a signed L2 tx through the L1 delayed inbox, advances
+// L1 past the delay, and waits for it to land on L2. Returns the L2 receipt.
+func (e *Env) SendSignedTxViaL1(delayedTx *types.Transaction) *types.Receipt {
+	e.t.Helper()
+	e.PostSignedTxToDelayedInbox(delayedTx)
 	e.L1.WaitForDelayBlocks()
 	return e.L2.EnsureTxSucceeded(delayedTx)
 }
