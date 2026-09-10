@@ -1,3 +1,6 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+
 package gethexec
 
 import (
@@ -68,7 +71,7 @@ func TestTxForwarder_PublishAuctionResolutionTransaction_ReturnsErrorWhenContext
 	assertReturnsErrorWhenContextEnds(t, publishAuctionResolutionTransaction())
 }
 
-func TestShouldReturnEarly(t *testing.T) {
+func TestTerminalError(t *testing.T) {
 	const targetURL = "http://sequencer.example:8547/v3/deadbeefsecretkey"
 	rejection := stubRPCError{code: -32000, message: "nonce too low"}
 	transportFailure := func(cause error) error {
@@ -79,14 +82,12 @@ func TestShouldReturnEarly(t *testing.T) {
 		name       string
 		newContext func(t *testing.T) context.Context
 		err        error
-		wantDone   bool
 		wantErr    error
 	}{
 		{
 			name:       "target rejection",
 			newContext: liveContext,
 			err:        rejection,
-			wantDone:   true,
 			wantErr:    rejection,
 		},
 		{
@@ -94,36 +95,41 @@ func TestShouldReturnEarly(t *testing.T) {
 			name:       "target rejection once the context is cancelled",
 			newContext: cancelledContext,
 			err:        rejection,
-			wantDone:   true,
 			wantErr:    rejection,
 		},
 		{
 			name:       "transport failure once the context is cancelled",
 			newContext: cancelledContext,
 			err:        transportFailure(context.Canceled),
-			wantDone:   true,
 			wantErr:    context.Canceled,
 		},
 		{
 			name:       "transport failure once the deadline has passed",
 			newContext: expiredContext,
 			err:        transportFailure(context.DeadlineExceeded),
-			wantDone:   true,
 			wantErr:    context.DeadlineExceeded,
 		},
 		{
 			name:       "transport failure with time left to try another target",
 			newContext: liveContext,
 			err:        transportFailure(errors.New("connection refused")),
-			wantDone:   false,
+			wantErr:    nil,
+		},
+		{
+			name:       "target rejection wrapped by a caller",
+			newContext: liveContext,
+			err:        fmt.Errorf("forwarding to target: %w", rejection),
+			wantErr:    rejection,
+		},
+		{
+			name:       "http status from a gateway in front of the target",
+			newContext: liveContext,
+			err:        rpc.HTTPError{StatusCode: 503, Status: "503 Service Unavailable"},
 			wantErr:    nil,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			done, err := shouldReturnEarly(tc.newContext(t), tc.err)
-			if done != tc.wantDone {
-				t.Fatalf("expected done %v, got %v with error %v", tc.wantDone, done, err)
-			}
+			err := terminalError(tc.newContext(t), tc.err)
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("expected error %v, got %v", tc.wantErr, err)
 			}
@@ -193,6 +199,10 @@ func assertFailsOverToNextTarget(t *testing.T, op publishOp) {
 			name:          "response is truncated",
 			brokenHandler: respondWith(t, http.StatusOK, `{"jsonrpc":"2.0","id":1,"res`),
 		},
+		{
+			name:          "gateway reports the upstream is unavailable",
+			brokenHandler: respondWith(t, http.StatusServiceUnavailable, "upstream unavailable"),
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
@@ -205,6 +215,9 @@ func assertFailsOverToNextTarget(t *testing.T, op publishOp) {
 			healthy := newSequencerStub(t, sequencerAccepts)
 
 			forwarder := newTestForwarder(t, ctx, brokenTarget, healthy.URL())
+			if len(forwarder.targets) != 2 || forwarder.targets[0] == healthy.URL() {
+				t.Fatalf("expected a distinct broken target ahead of the healthy one, got %v", forwarder.targets)
+			}
 
 			if err := op.publish(ctx, forwarder); err != nil {
 				t.Fatalf("expected the submission to reach the healthy target, got: %v", err)
@@ -406,8 +419,6 @@ func testExpressLaneSubmission() *timeboost.ExpressLaneSubmission {
 	}
 }
 
-// Servers must be created before the forwarder that talks to them: cleanups run in reverse,
-// so the forwarder closes its connections before the server waits for them.
 func newTestServer(t *testing.T, handler http.HandlerFunc) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(handler)

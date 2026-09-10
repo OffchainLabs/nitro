@@ -136,7 +136,7 @@ func (f *TxForwarder) PublishTransaction(inctx context.Context, tx *types.Transa
 		if err == nil {
 			return nil
 		}
-		if done, returnErr := shouldReturnEarly(ctx, err); done {
+		if returnErr := terminalError(ctx, err); returnErr != nil {
 			log.Warn("error forwarding transaction, returning error to client without trying other targets", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err, "returning", returnErr)
 			return returnErr
 		}
@@ -157,7 +157,7 @@ func (f *TxForwarder) PublishExpressLaneTransaction(inctx context.Context, msg *
 		if err == nil {
 			return nil
 		}
-		if done, returnErr := shouldReturnEarly(ctx, err); done {
+		if returnErr := terminalError(ctx, err); returnErr != nil {
 			log.Warn("error forwarding express lane transaction, returning error to client without trying other targets", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err, "returning", returnErr)
 			return returnErr
 		}
@@ -186,7 +186,7 @@ func (f *TxForwarder) PublishAuctionResolutionTransaction(inctx context.Context,
 		if err == nil {
 			return nil
 		}
-		if done, returnErr := shouldReturnEarly(ctx, err); done {
+		if returnErr := terminalError(ctx, err); returnErr != nil {
 			log.Warn("error forwarding auction resolution transaction, returning error to client without trying other targets", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err, "returning", returnErr)
 			return returnErr
 		}
@@ -284,22 +284,20 @@ func (f *TxForwarder) PrimaryTarget() string {
 	return f.targets[0]
 }
 
-// shouldReturnEarly reports whether forwarding should stop at the failing target, along with the
-// error to give the submitter. A peer's JSON-RPC error answers the request itself, and a finished
-// context leaves no time to reach anyone else; anything else is a transport failure worth retrying
-// against the next target.
-func shouldReturnEarly(ctx context.Context, err error) (bool, error) {
+// terminalError returns nil when the next target should be tried. An rpc.Error is the peer's answer
+// to the request, not a failure to reach it, so no other target should be offered the submission.
+func terminalError(ctx context.Context, err error) error {
 	var answer rpc.Error
 	if errors.As(err, &answer) {
-		return true, err
+		return err
 	}
 
-	// The transport error names the target, so the context's own error is returned instead
+	// Nothing reachable in time, and err may embed the target URL and its credentials.
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return true, ctxErr
+		return ctxErr
 	}
 
-	return false, nil
+	return nil
 }
 
 type TxDropper struct{}
