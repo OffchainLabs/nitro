@@ -23,6 +23,10 @@ pub enum MelProviderError {
     /// Anything the concrete backing failed at.
     #[error("mel backing error: {0}")]
     Backing(String),
+    /// A surface that is not implemented yet. The message is a wire contract
+    /// clients match on, so it reaches the wire with no added prefix.
+    #[error("{0}")]
+    Unsupported(String),
 }
 
 /// The seam a MEL provider backing implements.

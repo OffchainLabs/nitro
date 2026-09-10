@@ -29,7 +29,7 @@ fn handler(result: fn() -> MelProviderResult<()>) -> MelApiHandler {
 #[tokio::test]
 async fn get_proof_data_surfaces_the_backing_not_supported_error() {
     let h = handler(|| {
-        Err(MelProviderError::Backing(
+        Err(MelProviderError::Unsupported(
             "getProofData not yet supported".into(),
         ))
     });

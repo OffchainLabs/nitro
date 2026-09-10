@@ -80,11 +80,12 @@ impl From<MelProviderError> for RpcError {
     fn from(err: MelProviderError) -> Self {
         match err {
             MelProviderError::NotFound(msg) => RpcError::NotFound(msg),
-            // The stub's message is the Go/Rust wire contract, so it must reach the
-            // wire verbatim rather than being redacted as an internal failure.
-            // TODO(NIT-5724): route real backing failures through RpcError::Internal
-            // once getProofData has a body that can fail for internal reasons.
-            MelProviderError::Backing(msg) => RpcError::InvalidParams(msg),
+            // Genuine backing failures (DB read, L1 fetch, extraction) may carry
+            // sensitive detail, so they stay redacted like any other internal error.
+            MelProviderError::Backing(msg) => RpcError::Internal(msg),
+            // Unlike `Backing`, this variant's message is a Go/Rust wire contract
+            // clients match on, so it must reach the wire verbatim.
+            MelProviderError::Unsupported(msg) => RpcError::InvalidParams(msg),
         }
     }
 }
@@ -167,12 +168,19 @@ mod tests {
     }
 
     #[test]
-    fn mel_backing_reaches_wire_verbatim() {
+    fn mel_unsupported_reaches_wire_verbatim() {
         // The stub's message is the Go/Rust wire contract (see error.rs's
         // `From<MelProviderError> for RpcError`), so it must not be redacted.
         let obj =
-            into_obj(MelProviderError::Backing("getProofData not yet supported".into()).into());
+            into_obj(MelProviderError::Unsupported("getProofData not yet supported".into()).into());
         assert_eq!(obj.code(), INVALID_PARAMS_CODE);
         assert!(obj.message().contains("getProofData not yet supported"));
+    }
+
+    #[test]
+    fn mel_backing_is_redacted() {
+        let obj = into_obj(MelProviderError::Backing("db connection lost".into()).into());
+        assert_eq!(obj.code(), INTERNAL_ERROR_CODE);
+        assert!(!obj.message().contains("db connection lost"));
     }
 }
