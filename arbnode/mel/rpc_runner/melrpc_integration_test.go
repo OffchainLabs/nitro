@@ -1,12 +1,10 @@
 // Copyright 2025-2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
-// Package melrpcrunner_test exercises Nitro's MEL consumer-side JSON-RPC code end to end over
-// an in-process HTTP RPC server: the "meldataprovider" query client (melrpcclient) and the
-// "nitromelconsumer" node-side server (melrpcserver). The provider side (the "meldataprovider"
-// query server and the provider->node RPC client) lives outside this repo, so it is stubbed
-// locally here (queryServer, pushClient, reorgClient) — which also makes queryServer the
-// executable spec of the wire shape the external provider has to implement.
+// Package melrpcrunner_test exercises Nitro's MEL "meldataprovider" query client (melrpcclient)
+// end to end over an in-process HTTP RPC server. The provider side (the "meldataprovider" query
+// server) lives outside this repo, so it is stubbed locally here (queryServer) — which also makes
+// queryServer the executable spec of the wire shape the external provider has to implement.
 package melrpcrunner_test
 
 import (
@@ -16,7 +14,6 @@ import (
 	"math/big"
 	"net/http/httptest"
 	"reflect"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -28,7 +25,6 @@ import (
 
 	"github.com/offchainlabs/nitro/arbnode/mel"
 	"github.com/offchainlabs/nitro/arbnode/mel/rpc_runner/rpc_client"
-	"github.com/offchainlabs/nitro/arbnode/mel/rpc_runner/rpc_server"
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/util/headerreader"
@@ -342,19 +338,12 @@ func startRPC(t *testing.T, services map[string]interface{}) string {
 	return ts.URL
 }
 
-// startServer registers the "meldataprovider" query server and "nitromelconsumer" node-side
-// server (with no reorg notifier) on an in-process HTTP RPC server and returns its URL.
-func startServer(t *testing.T, provider mel.MELNative, consumer mel.MessageConsumer) string {
-	return startServerWithReorg(t, provider, consumer, nil)
-}
-
-// startServerWithReorg is like startServer but wires the node-side server's reorg notifier
-// channel (the node's melReorgDetector), which ReorgedToParentChainBlock feeds.
-func startServerWithReorg(t *testing.T, provider mel.MELNative, consumer mel.MessageConsumer, reorgNotifier chan<- uint64) string {
+// startServer registers the "meldataprovider" query server on an in-process HTTP RPC server and
+// returns its URL.
+func startServer(t *testing.T, provider mel.MELNative) string {
 	t.Helper()
 	return startRPC(t, map[string]interface{}{
-		mel.RPCNamespace:         &queryServer{svc: provider},
-		mel.ConsumerRPCNamespace: melrpcserver.NewServer(consumer, reorgNotifier),
+		mel.RPCNamespace: &queryServer{svc: provider},
 	})
 }
 
@@ -526,7 +515,7 @@ var roundTripCases = []roundTripCase{
 
 func TestMELQueryClientRoundTrips(t *testing.T) {
 	provider := newFakeProvider()
-	url := startServer(t, provider, &fakeConsumer{})
+	url := startServer(t, provider)
 	client, ctx := startQueryClient(t, url)
 
 	for _, tc := range roundTripCases {
@@ -545,8 +534,16 @@ func TestMELQueryClientLocalMethods(t *testing.T) {
 
 	// SetMessageConsumer is a no-op because the provider pushes into the sink, but a nil
 	// consumer still has to be rejected rather than silently accepted.
-	require.NoError(t, client.SetMessageConsumer(&fakeConsumer{}))
+	require.NoError(t, client.SetMessageConsumer(noopConsumer{}))
 	require.Error(t, client.SetMessageConsumer(nil))
+}
+
+// noopConsumer is a minimal mel.MessageConsumer, used only to give SetMessageConsumer a non-nil
+// argument.
+type noopConsumer struct{}
+
+func (noopConsumer) PushMessages(context.Context, uint64, []*arbostypes.MessageWithMetadata) error {
+	return nil
 }
 
 // TestMELNativeCoverage fails when a method is added to mel.MELNative without a round-trip case,
@@ -695,158 +692,4 @@ func TestMELQueryClientSupportsPushingFinalityData(t *testing.T) {
 			require.Equal(t, tc.want, client.SupportsPushingFinalityData())
 		})
 	}
-}
-
-// fakeConsumer records pushed messages for the sink-service test.
-type fakeConsumer struct {
-	mu     sync.Mutex
-	first  uint64
-	pushed []*arbostypes.MessageWithMetadata
-}
-
-func (c *fakeConsumer) PushMessages(_ context.Context, firstMsgIdx uint64, messages []*arbostypes.MessageWithMetadata) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.first = firstMsgIdx
-	c.pushed = append(c.pushed, messages...)
-	return nil
-}
-
-// pushClient is a local stand-in for the external MEL provider's message-push RPC client
-// (which lives outside this repo): it implements mel.MessageConsumer by calling the
-// nitromelconsumer sink over JSON-RPC.
-type pushClient struct{ rc *rpc.Client }
-
-var _ mel.MessageConsumer = (*pushClient)(nil)
-
-func (p *pushClient) PushMessages(ctx context.Context, firstMsgIdx uint64, messages []*arbostypes.MessageWithMetadata) error {
-	return p.rc.CallContext(ctx, nil, mel.ConsumerRPCNamespace+"_pushMessages", firstMsgIdx, messages)
-}
-
-// reorgClient is a local stand-in for the external MEL provider notifying the node that it
-// reorged, by calling the nitromelconsumer server over JSON-RPC.
-type reorgClient struct{ rc *rpc.Client }
-
-func (r *reorgClient) ReorgedToParentChainBlock(ctx context.Context, parentChainBlockNumber uint64) error {
-	return r.rc.CallContext(ctx, nil, mel.ConsumerRPCNamespace+"_reorgedToParentChainBlock", parentChainBlockNumber)
-}
-
-func TestMELConsumerSinkReceivesPushedMessages(t *testing.T) {
-	consumer := &fakeConsumer{}
-	url := startServer(t, newFakeProvider(), consumer)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	rc, err := rpc.DialContext(ctx, url)
-	require.NoError(t, err)
-	defer rc.Close()
-	pusher := &pushClient{rc: rc}
-
-	msgs := []*arbostypes.MessageWithMetadata{
-		{Message: makeL1Msg(1)},
-		{Message: makeL1Msg(2)},
-	}
-	require.NoError(t, pusher.PushMessages(ctx, 42, msgs))
-
-	consumer.mu.Lock()
-	defer consumer.mu.Unlock()
-	require.Equal(t, uint64(42), consumer.first)
-	require.Len(t, consumer.pushed, 2)
-	require.Equal(t, msgs[0].Message.L2msg, consumer.pushed[0].Message.L2msg)
-	require.Equal(t, msgs[1].Message.L2msg, consumer.pushed[1].Message.L2msg)
-}
-
-func TestMELSinkReorgNotification(t *testing.T) {
-	// melReorgDetector stand-in; buffered like the real node-side channel.
-	reorgCh := make(chan uint64, 8)
-	url := startServerWithReorg(t, newFakeProvider(), &fakeConsumer{}, reorgCh)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	rc, err := rpc.DialContext(ctx, url)
-	require.NoError(t, err)
-	defer rc.Close()
-	notifier := &reorgClient{rc: rc}
-
-	require.NoError(t, notifier.ReorgedToParentChainBlock(ctx, 4242))
-	select {
-	case got := <-reorgCh:
-		require.Equal(t, uint64(4242), got)
-	case <-time.After(5 * time.Second):
-		t.Fatal("reorg notification did not reach the melReorgDetector channel")
-	}
-}
-
-// TestMELSinkReorgNotificationUnblocksOnCancel covers the ctx guard: when melReorgDetector
-// cannot accept the send, a cancelled request must return instead of wedging the handler, and
-// the abandoned notification must not surface later. Called directly rather than over RPC so
-// the send is provably still parked when the ctx is cancelled.
-func TestMELSinkReorgNotificationUnblocksOnCancel(t *testing.T) {
-	const queuedPCBN = 7777
-	for _, tc := range []struct {
-		name        string
-		newNotifier func() chan uint64
-		queued      []uint64 // already in the channel, so it stays full
-	}{
-		{
-			name:        "unbuffered",
-			newNotifier: func() chan uint64 { return make(chan uint64) },
-		},
-		{
-			name: "buffer full",
-			newNotifier: func() chan uint64 {
-				ch := make(chan uint64, 1)
-				ch <- queuedPCBN
-				return ch
-			},
-			queued: []uint64{queuedPCBN},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			notifier := tc.newNotifier()
-			srv := melrpcserver.NewServer(&fakeConsumer{}, notifier)
-
-			ctx, cancel := context.WithCancel(context.Background())
-			errCh := make(chan error, 1)
-			go func() { errCh <- srv.ReorgedToParentChainBlock(ctx, 4242) }()
-
-			// Nothing drains the channel, so the handler must still be parked on the send.
-			select {
-			case err := <-errCh:
-				t.Fatalf("returned before cancellation: %v", err)
-			case <-time.After(50 * time.Millisecond):
-			}
-
-			cancel()
-			select {
-			case err := <-errCh:
-				require.ErrorIs(t, err, context.Canceled)
-			case <-time.After(5 * time.Second):
-				t.Fatal("ReorgedToParentChainBlock stayed blocked after its ctx was cancelled")
-			}
-
-			// The handler has returned, so no one can send: closing drains what is really there.
-			close(notifier)
-			var got []uint64
-			for pcbn := range notifier {
-				got = append(got, pcbn)
-			}
-			require.Equal(t, tc.queued, got, "cancelled notification must not be delivered late")
-		})
-	}
-}
-
-func TestMELSinkReorgNotificationNilNotifier(t *testing.T) {
-	// A consumer node without a MEL validator has a nil reorg channel; the call must be a
-	// no-op that returns nil without blocking.
-	url := startServerWithReorg(t, newFakeProvider(), &fakeConsumer{}, nil)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	rc, err := rpc.DialContext(ctx, url)
-	require.NoError(t, err)
-	defer rc.Close()
-	notifier := &reorgClient{rc: rc}
-
-	require.NoError(t, notifier.ReorgedToParentChainBlock(ctx, 1))
 }

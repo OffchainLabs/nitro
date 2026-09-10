@@ -52,16 +52,6 @@ func TestConfigValidateMEL(t *testing.T) {
 			wantErr: "cannot enable both message-extraction (native MEL) and mel-rpc-client",
 		},
 		{
-			// The remote provider pushes extracted messages back to this node's
-			// nitromelconsumer sink, which only exists when the RPC server is up.
-			name: "mel over rpc without rpc server",
-			mutate: func(c *Config) {
-				c.MELRPCClient.URL = melRPCTestURL
-				c.RPCServer.Enable = false
-			},
-			wantErr: "mel-rpc-client requires rpc-server.enable",
-		},
-		{
 			name: "native mel with always-fallback-to-parent-chain-da",
 			mutate: func(c *Config) {
 				c.MessageExtraction.Enable = true

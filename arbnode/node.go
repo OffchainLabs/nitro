@@ -31,7 +31,6 @@ import (
 	"github.com/offchainlabs/nitro/arbnode/db/schema"
 	"github.com/offchainlabs/nitro/arbnode/mel"
 	"github.com/offchainlabs/nitro/arbnode/mel/rpc_runner/rpc_client"
-	"github.com/offchainlabs/nitro/arbnode/mel/rpc_runner/rpc_server"
 	melrunner "github.com/offchainlabs/nitro/arbnode/mel/runner"
 	nitroversionalerter "github.com/offchainlabs/nitro/arbnode/nitro-version-alerter"
 	"github.com/offchainlabs/nitro/arbnode/parent"
@@ -163,9 +162,6 @@ func (c *Config) Validate() error {
 	if c.MELRPCClient.URL != "" {
 		if c.MessageExtraction.Enable {
 			return errors.New("cannot enable both message-extraction (native MEL) and mel-rpc-client")
-		}
-		if !c.RPCServer.Enable {
-			return errors.New("mel-rpc-client requires rpc-server.enable so the remote MEL provider can push extracted messages to this node's nitromelconsumer sink")
 		}
 	}
 	// Check that sync-interval is not more than msg-lag / 2
@@ -1516,11 +1512,10 @@ func createNodeImpl(
 		return nil, err
 	}
 
-	// Carries MEL reorg notifications to local consumers that must rewind: written by the runner
-	// in native mode, by melrpcserver in RPC mode. Buffered because senders block and the reader
-	// only starts in Node.Start, after the RPC endpoint goes live.
+	// Carries MEL reorg notifications to local consumers that must rewind, written by the
+	// runner. Buffered because senders block and the reader only starts in Node.Start.
 	var melReorgDetector chan uint64
-	if (config.MessageExtraction.Enable || config.MELRPCClient.URL != "") && config.ValidatorRequired() {
+	if config.MessageExtraction.Enable && config.ValidatorRequired() {
 		melReorgDetector = make(chan uint64, 8)
 	}
 	messageExtractor, err := getMessageExtractor(ctx, config, configFetcher, stack, l2Config, l1client, deployInfo, consensusDB, dapRegistry, sequencerInbox, l1Reader, melReorgDetector)
@@ -1690,17 +1685,6 @@ func registerAPIs(currentNode *Node, stack *node.Node, genesisBlockNum uint64) {
 			Public:        config.RPCServer.Public,
 			Authenticated: config.RPCServer.Authenticated,
 		})
-		// Sink the remote provider pushes extracted messages and reorg notifications into. This
-		// node never serves the meldataprovider query namespace; the provider owns that.
-		if config.MELRPCClient.URL != "" {
-			apis = append(apis, rpc.API{
-				Namespace:     mel.ConsumerRPCNamespace,
-				Version:       "1.0",
-				Service:       melrpcserver.NewServer(currentNode.TxStreamer, currentNode.melReorgDetector),
-				Public:        config.RPCServer.Public,
-				Authenticated: config.RPCServer.Authenticated,
-			})
-		}
 	}
 	versionAlerterServerCfg := func() *nitroversionalerter.ServerConfig { return &currentNode.configFetcher.Get().VersionAlerterServer }
 	if versionAlerterServerCfg().Enable {
