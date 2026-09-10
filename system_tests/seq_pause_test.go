@@ -77,3 +77,43 @@ func TestSequencerPause(t *testing.T) {
 		Require(t, err)
 	}
 }
+
+// TestSequencerPauseDelayedMessage covers Activate releasing a delayed message, not the in-turn
+// check: triggerSequencing skips StartSequencing entirely while the node is paused.
+func TestSequencerPauseDelayedMessage(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
+	builder.nodeConfig.DelayedSequencer.Enable = true
+	builder.nodeConfig.DelayedSequencer.FinalizeDistance = 1
+	cleanup := builder.Build(t)
+	defer cleanup()
+
+	builder.L2Info.GenerateAccount("DelayedRecipient")
+	tx := builder.L2Info.PrepareTx("Owner", "DelayedRecipient", builder.L2Info.TransferGas, big.NewInt(1e12), nil)
+
+	builder.L2.ExecNode.Pause()
+
+	// The delayed sequencer has no coordinator to consult here, so it enqueues the message
+	// whether or not the node is paused.
+	txHash, _ := sendDelayedTx(t, ctx, builder, tx)
+	advanceL1ForDelayed(t, ctx, builder)
+
+	if _, err := builder.L2.EnsureTxSucceededWithTimeout(tx, 2*time.Second); err == nil {
+		t.Error("delayed message was sequenced while the sequencer was paused")
+	}
+
+	builder.L2.ExecNode.Activate()
+
+	receipt, err := WaitForTx(ctx, builder.L2.Client, txHash, 15*time.Second)
+	Require(t, err)
+	if receipt.Status != types.ReceiptStatusSuccessful {
+		t.Fatalf("delayed message receipt status = %d, want success", receipt.Status)
+	}
+	balance, err := builder.L2.Client.BalanceAt(ctx, builder.L2Info.GetAddress("DelayedRecipient"), nil)
+	Require(t, err)
+	if balance.Cmp(big.NewInt(1e12)) != 0 {
+		t.Fatalf("DelayedRecipient balance = %s, want 1e12", balance)
+	}
+}

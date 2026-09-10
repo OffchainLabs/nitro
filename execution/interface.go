@@ -119,16 +119,8 @@ type ExecutionRecorder interface {
 type ExecutionSequencer interface {
 	ExecutionClient
 
-	// Pause stops this node from acting as the active sequencer: it drops any
-	// forwarder and marks the node inactive. It returns only after any in-flight
-	// regular-tx block creation has finished, so transactions queued after it
-	// returns are not sequenced until Activate. Delayed-message turns are exempt:
-	// they neither synchronize with Pause nor re-check the paused flag, so a
-	// pending delayed message can still be sequenced. Idempotent.
-	// Waiting that out also serializes Pause against DigestMessage, Reorg,
-	// ResequenceReorgedMessage, AppendLastSequencedBlock, EndSequencing and
-	// StartSequencing, so it blocks for whichever is in flight; SeqCoordinator
-	// calls it synchronously, so a coordinator pass can stall for a full Reorg.
+	// Pause drops any forwarder, marks the node inactive, and waits out a running turn, so
+	// nothing queued after Pause returns is sequenced before Activate. Idempotent.
 	Pause()
 	// Activate makes this node the active sequencer: it drops any forwarder and
 	// marks the node active. Idempotent.
