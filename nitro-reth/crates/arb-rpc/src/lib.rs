@@ -36,9 +36,7 @@ pub use block_producer::{BlockProducer, BlockProducerError, ProducedBlock};
 pub use builder::{ArbEthApiBuilder, ArbRpcConvert};
 pub use error::{RpcError, RpcResult};
 pub use header::ArbHeaderConverter;
-pub use mel::{
-    L1BlockTag, MelApiServer, MelFinalizedDelayed, MelProvider, MelProviderError, MelProviderResult,
-};
+pub use mel::{MelApiServer, MelProvider, MelProviderError, MelProviderResult};
 pub use mel_handler::MelApiHandler;
 pub use nitro_execution::{NitroExecutionApiServer, RpcMessageResult, RpcMessageWithMetadata};
 pub use nitro_execution_handler::NitroExecutionHandler;
