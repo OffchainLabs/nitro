@@ -598,12 +598,7 @@ fn initialize_machine(opts: &Opts) -> eyre::Result<Machine> {
 
         let global_state = GlobalState {
             u64_vals: [opts.inbox_position, opts.position_within_message],
-            bytes32_vals: [
-                last_block_hash,
-                last_send_root,
-                Bytes32::default(),
-                Bytes32::default(),
-            ],
+            bytes32_vals: [last_block_hash, last_send_root],
         };
 
         Machine::from_paths(

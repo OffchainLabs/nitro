@@ -991,11 +991,9 @@ impl Module {
 // GlobalState holds:
 // bytes32 - last_block_hash
 // bytes32 - send_root
-// bytes32 - mel_state_hash
-// bytes32 - mel_message_hash
 // uint64 - inbox_position
 // uint64 - position_within_message
-pub const GLOBAL_STATE_BYTES32_NUM: usize = 4;
+pub const GLOBAL_STATE_BYTES32_NUM: usize = 2;
 pub const GLOBAL_STATE_U64_NUM: usize = 2;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1020,9 +1018,8 @@ impl GlobalState {
     fn hash(&self) -> Bytes32 {
         let mut h = Keccak::v256();
         h.update(b"Global state:");
-        let end_idx = self.bytes32_last_non_zero_index();
-        for i in 0..=end_idx {
-            h.update(self.bytes32_vals[i].as_ref());
+        for val in self.bytes32_vals {
+            h.update(val.as_ref());
         }
         for item in self.u64_vals {
             h.update(&item.to_be_bytes());
@@ -1035,33 +1032,13 @@ impl GlobalState {
     #[cfg(feature = "native")]
     fn serialize(&self) -> Vec<u8> {
         let mut data = Vec::new();
-        let end_idx = self.bytes32_last_non_zero_index();
-        for i in 0..=end_idx {
-            data.extend(self.bytes32_vals[i]);
+        for val in self.bytes32_vals {
+            data.extend(val);
         }
         for item in self.u64_vals {
             data.extend(item.to_be_bytes())
         }
         data
-    }
-    /// Returns the index of the last non-zero bytes32 value, or 1 if all values
-    /// past index 1 are zero (and 1 also when every value is zero). Always
-    /// returns at least 1, so the first two slots (block_hash, send_root) are
-    /// always serialized — preserving the pre-MEL GlobalState hash format for
-    /// backwards compatibility.
-    fn bytes32_last_non_zero_index(&self) -> usize {
-        let last_non_zero_idx = self
-            .bytes32_vals
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|&(_, &val)| val != Bytes32::default())
-            .map(|(i, _)| i);
-
-        match last_non_zero_idx {
-            Some(idx) => std::cmp::max(1, idx),
-            None => 1,
-        }
     }
 }
 
@@ -3662,7 +3639,7 @@ impl Machine {
 }
 
 #[cfg(test)]
-mod global_state_hash_tests {
+mod global_state_tests {
     use super::*;
 
     fn bytes32(byte: u8) -> Bytes32 {
@@ -3671,111 +3648,10 @@ mod global_state_hash_tests {
         b.into()
     }
 
-    // Recomputes hash() the way the pre-MEL 2-slot GlobalState did: always
-    // exactly two bytes32 followed by the u64 values. Every existing
-    // assertion proof was generated against this format, so hash() for a
-    // state with slots 2 and 3 zero must still match byte-for-byte.
-    fn legacy_two_slot_hash(gs: &GlobalState) -> Bytes32 {
-        let mut h = Keccak::v256();
-        h.update(b"Global state:");
-        h.update(gs.bytes32_vals[0].as_ref());
-        h.update(gs.bytes32_vals[1].as_ref());
-        for item in gs.u64_vals {
-            h.update(&item.to_be_bytes());
-        }
-        let mut out = [0u8; 32];
-        h.finalize(&mut out);
-        out.into()
-    }
-
-    // Recomputes hash() including all 4 bytes32 slots unconditionally. Used
-    // as the golden vector for states where slot 3 is non-zero (so all four
-    // slots must be serialized).
-    fn full_four_slot_hash(gs: &GlobalState) -> Bytes32 {
-        let mut h = Keccak::v256();
-        h.update(b"Global state:");
-        for v in gs.bytes32_vals {
-            h.update(v.as_ref());
-        }
-        for item in gs.u64_vals {
-            h.update(&item.to_be_bytes());
-        }
-        let mut out = [0u8; 32];
-        h.finalize(&mut out);
-        out.into()
-    }
-
-    #[test]
-    fn all_zeros_matches_legacy_two_slot_layout() {
-        let gs = GlobalState::default();
-        assert_eq!(gs.bytes32_last_non_zero_index(), 1);
-        assert_eq!(gs.serialize().len(), 2 * 32 + 2 * 8);
-        assert_eq!(gs.hash(), legacy_two_slot_hash(&gs));
-    }
-
-    #[test]
-    fn only_slot_0_set_matches_legacy() {
-        let mut gs = GlobalState::default();
-        gs.bytes32_vals[0] = bytes32(0xAA);
-        gs.u64_vals = [7, 11];
-        assert_eq!(gs.bytes32_last_non_zero_index(), 1);
-        assert_eq!(gs.serialize().len(), 2 * 32 + 2 * 8);
-        assert_eq!(gs.hash(), legacy_two_slot_hash(&gs));
-    }
-
-    #[test]
-    fn only_slot_1_set_matches_legacy() {
-        let mut gs = GlobalState::default();
-        gs.bytes32_vals[1] = bytes32(0xBB);
-        gs.u64_vals = [42, 0];
-        assert_eq!(gs.bytes32_last_non_zero_index(), 1);
-        assert_eq!(gs.serialize().len(), 2 * 32 + 2 * 8);
-        assert_eq!(gs.hash(), legacy_two_slot_hash(&gs));
-    }
-
-    #[test]
-    fn slot_2_set_extends_serialization_and_preserves_intermediate_zeros() {
-        let mut gs = GlobalState::default();
-        gs.bytes32_vals[0] = bytes32(0x01);
-        // intermediate slot 1 left zero on purpose
-        gs.bytes32_vals[2] = bytes32(0x03);
-        gs.u64_vals = [1, 2];
-        assert_eq!(gs.bytes32_last_non_zero_index(), 2);
-        let bytes = gs.serialize();
-        assert_eq!(bytes.len(), 3 * 32 + 2 * 8);
-        // slot 1 (the intermediate zero) must still be present in the prefix
-        assert_eq!(&bytes[32..64], &[0u8; 32]);
-        // and slot 2 should appear next
-        assert_eq!(&bytes[64..96], gs.bytes32_vals[2].as_slice());
-    }
-
-    #[test]
-    fn slot_3_set_serializes_all_four_slots() {
-        let mut gs = GlobalState::default();
-        gs.bytes32_vals[0] = bytes32(0x01);
-        gs.bytes32_vals[3] = bytes32(0x04);
-        gs.u64_vals = [5, 9];
-        assert_eq!(gs.bytes32_last_non_zero_index(), 3);
-        assert_eq!(gs.serialize().len(), 4 * 32 + 2 * 8);
-        assert_eq!(gs.hash(), full_four_slot_hash(&gs));
-    }
-
-    #[test]
-    fn padded_legacy_state_hashes_equal_unpadded_legacy_state() {
-        // {a, b, 0, 0} must hash identically to the pre-MEL {a, b} layout —
-        // this is the backwards-compatibility invariant that every existing
-        // on-chain assertion depends on.
-        let mut gs = GlobalState::default();
-        gs.bytes32_vals[0] = bytes32(0xDE);
-        gs.bytes32_vals[1] = bytes32(0xAD);
-        gs.u64_vals = [123, 456];
-        assert_eq!(gs.hash(), legacy_two_slot_hash(&gs));
-    }
-
     #[test]
     fn errored_machine_hash_commits_to_global_state() {
         let global_state = GlobalState {
-            bytes32_vals: [bytes32(0x01), bytes32(0x02), bytes32(0x03), bytes32(0x04)],
+            bytes32_vals: [bytes32(0x01), bytes32(0x02)],
             u64_vals: [5, 6],
         };
 
@@ -3806,10 +3682,7 @@ mod global_state_hash_tests {
         }
         assert_eq!(mach.get_status(), MachineStatus::Errored);
 
-        let expected = crypto::keccak_seq(&[
-            b"Machine errored:",
-            full_four_slot_hash(&global_state).as_ref(),
-        ]);
+        let expected = crypto::keccak_seq(&[b"Machine errored:", global_state.hash().as_ref()]);
         assert_eq!(mach.hash(), expected);
     }
 }
