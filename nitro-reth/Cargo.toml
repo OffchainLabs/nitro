@@ -9,7 +9,6 @@ members = [
     "crates/arb-consensus/da-provider/rpc-client",
     "crates/arb-math",
     "crates/arb-consensus/mel",
-    "crates/arb-consensus/mel/db",
     "crates/arb-consensus/mel/types",
     "crates/arb-consensus/parent-chain-client",
     "crates/arb-storage",
@@ -55,7 +54,6 @@ arb-da-provider = { path = "crates/arb-consensus/da-provider" }
 arb-da-provider-rpc-client = { path = "crates/arb-consensus/da-provider/rpc-client" }
 arb-math = { path = "crates/arb-math" }
 arb-mel = { path = "crates/arb-consensus/mel" }
-arb-mel-db = { path = "crates/arb-consensus/mel/db" }
 arb-mel-types = { path = "crates/arb-consensus/mel/types" }
 arb-parent-chain-client = { path = "crates/arb-consensus/parent-chain-client" }
 arb-storage = { path = "crates/arb-storage" }

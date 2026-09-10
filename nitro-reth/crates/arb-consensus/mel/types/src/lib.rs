@@ -1,8 +1,8 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-//! Core MEL data types, shared between the extraction logic (`arb-mel`), the runner,
-//! and the storage layer (`arb-mel-db`, `arb-consensus-db`). These mirror nitro's
-//! `arbnode/mel` types and are byte-faithful to its `arbitrumdata` RLP encoding.
+//! Core MEL data types, shared between the extraction logic (`arb-mel`) and the storage
+//! layer (`arb-consensus-db`). These mirror nitro's `arbnode/mel` types and are
+//! byte-faithful to its `arbitrumdata` RLP encoding.
 //!
 //! [`MelState`] and [`BatchMetadata`] additionally derive serde and serialize to the
 //! `meldataprovider` JSON-RPC wire shape (PascalCase), matching nitro's tagless

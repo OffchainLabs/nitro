@@ -42,7 +42,7 @@ pub trait ConsensusDbValue: Sized {
 /// Implements [`ConsensusDbKey`] for a positional key: `prefix ++ big-endian(pos)`,
 /// where `pos` is the key's single `u64` field.
 ///
-/// Exported so downstream crates (e.g. `arb-mel-db`) can extend the schema with their own
+/// Exported so downstream crates can extend the schema with their own
 /// positional keys.
 #[macro_export]
 macro_rules! prefix_key {
