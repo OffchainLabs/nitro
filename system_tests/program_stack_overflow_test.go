@@ -54,22 +54,30 @@ var stackOverflowWat = `(module
 
 var (
 	stackOverflowWatPath string
+	stackOverflowWatErr  error
 	stackOverflowWatOnce sync.Once
 )
 
-// stackOverflowWatFile returns the path to a temp .wat file containing the
-// stack-overflow program. The file is created once and reused across tests.
-// deployWasm expects a file path, and .wat files are globally gitignored
-// so we can't check one in.
+// stackOverflowWatFile returns the path to a temp .wat file holding the
+// stack-overflow program. deployWasm wants a path and .wat is globally
+// gitignored, so one cannot be checked in.
 func stackOverflowWatFile(t *testing.T) string {
 	t.Helper()
 	stackOverflowWatOnce.Do(func() {
-		dir, err := os.MkdirTemp("", "stylus-test-wat-*")
-		Require(t, err)
-		stackOverflowWatPath = filepath.Join(dir, "stack-overflow.wat")
-		err = os.WriteFile(stackOverflowWatPath, []byte(stackOverflowWat), 0644) //nolint:gosec
-		Require(t, err)
+		var dir string
+		dir, stackOverflowWatErr = os.MkdirTemp("", "stylus-test-wat-*")
+		if stackOverflowWatErr != nil {
+			return
+		}
+		path := filepath.Join(dir, "stack-overflow.wat")
+		stackOverflowWatErr = os.WriteFile(path, []byte(stackOverflowWat), 0644) //nolint:gosec
+		if stackOverflowWatErr != nil {
+			return
+		}
+		stackOverflowWatPath = path
 	})
+	// sync.Once completes on the Goexit a t.Fatal inside it would trigger.
+	Require(t, stackOverflowWatErr)
 	return stackOverflowWatPath
 }
 
