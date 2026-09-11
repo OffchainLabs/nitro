@@ -422,13 +422,7 @@ func testSequencerInboxReaderImpl(t *testing.T, validator bool) {
 			// execution head to land exactly on the expected block (messages map
 			// 1:1 to blocks, so the head never legitimately exceeds it).
 			pollUntil(t, ctx, 60*time.Second, 20*time.Millisecond, "consensus node to ingest posted batches", func() bool {
-				var batchCount uint64
-				var err error
-				if builder.L2.ConsensusNode.InboxTracker != nil {
-					batchCount, err = builder.L2.ConsensusNode.InboxTracker.GetBatchCount()
-				} else {
-					batchCount, err = builder.L2.ConsensusNode.MessageExtractor.GetBatchCount()
-				}
+				batchCount, err := builder.L2.ConsensusNode.InboxTracker.GetBatchCount()
 				if err != nil {
 					t.Logf("error getting consensus batch count: %v", err)
 					return false

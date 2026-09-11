@@ -182,7 +182,6 @@ func setupLegacyStaker(ctx context.Context, t *testing.T, fastConfirm bool) (*No
 	if fastConfirm {
 		builder = builder.WithProdConfirmPeriodBlocks()
 	}
-	builder.nodeConfig.MessageExtraction.Enable = false
 	builder.L2Info = NewBlockChainTestInfo(
 		t,
 		types.NewArbitrumSigner(types.NewLondonSigner(builder.chainConfig.ChainID)), big.NewInt(l2pricing.InitialBaseFeeWei*2),
@@ -355,7 +354,6 @@ func TestFastConfirmationWithSafe(t *testing.T) {
 
 	// Create a node with a large confirm period to ensure that the staker can't confirm without the fast confirmer.
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true).WithPreBoldDeployment().WithProdConfirmPeriodBlocks()
-	builder.nodeConfig.MessageExtraction.Enable = false
 	builder.L2Info = NewBlockChainTestInfo(
 		t,
 		types.NewArbitrumSigner(types.NewLondonSigner(builder.chainConfig.ChainID)), big.NewInt(l2pricing.InitialBaseFeeWei*2),

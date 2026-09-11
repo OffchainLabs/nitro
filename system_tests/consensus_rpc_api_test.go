@@ -263,7 +263,6 @@ func TestFindBatch(t *testing.T) {
 	defer cancel()
 
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true).DontParalellise()
-	builder.nodeConfig.MessageExtraction.Enable = false
 	l1Info := builder.L1Info
 	// Large, but small enough that the external L1's dev faucet (~10^45 wei)
 	// can fund four such accounts.

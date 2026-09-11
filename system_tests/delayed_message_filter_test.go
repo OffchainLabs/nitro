@@ -310,18 +310,9 @@ func verifyCascadingRedeemFiltered(t *testing.T, ctx context.Context, builder *N
 }
 
 // setupFilteredTxTestBuilder creates a NodeBuilder configured for delayed message filtering tests.
-// getDelayedCount reads the delayed message count from whichever inbox-tracking
-// component the node runs: when message extraction is enabled the node has a
-// MessageExtractor and no InboxTracker (see createNodeImpl), and vice versa.
 func getDelayedCount(t *testing.T, node *arbnode.Node) uint64 {
 	t.Helper()
-	var count uint64
-	var err error
-	if node.MessageExtractor != nil {
-		count, err = node.MessageExtractor.GetDelayedCount()
-	} else {
-		count, err = node.InboxTracker.GetDelayedCount()
-	}
+	count, err := node.InboxTracker.GetDelayedCount()
 	require.NoError(t, err)
 	return count
 }

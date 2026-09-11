@@ -246,20 +246,6 @@ func waitForNodeBatchCount(t *testing.T, node *arbnode.Node, target uint64, fata
 	t.Fatalf("node did not reach batch count %d within %s", target, timeout)
 }
 
-func TestDangerousAlwaysFallback_RejectsMessageExtractionCombo(t *testing.T) {
-	cfg := arbnode.ConfigDefaultL1Test()
-	cfg.Dangerous.AlwaysFallbackToParentChainDA = true
-	cfg.MessageExtraction.Enable = true
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("expected validation error")
-	}
-	if !strings.Contains(err.Error(), "message-extraction.enable=true") {
-		t.Fatalf("expected error to mention message-extraction.enable=true, got: %v", err)
-	}
-}
-
 func TestDangerousAlwaysFallback_RejectsAnyTrustDisabled(t *testing.T) {
 	cfg := arbnode.ConfigDefaultL1Test()
 	cfg.Dangerous.AlwaysFallbackToParentChainDA = true

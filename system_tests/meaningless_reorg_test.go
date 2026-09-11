@@ -97,14 +97,6 @@ func TestMeaninglessBatchReorgFlaky(t *testing.T) {
 		if i >= 500 {
 			Fatal(t, "Failed to read batch reorg from L1")
 		}
-		if builder.L2.ConsensusNode.MessageExtractor != nil {
-			batchCount, err := builder.L2.ConsensusNode.MessageExtractor.GetBatchCount()
-			Require(t, err)
-			if batchCount <= 1 {
-				time.Sleep(10 * time.Millisecond)
-				continue
-			}
-		}
 		metadata, err = builder.L2.ConsensusNode.GetParentChainDataSource().GetBatchMetadata(1)
 		Require(t, err)
 		if metadata.ParentChainBlock == newBatchBlock {

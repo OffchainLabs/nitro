@@ -69,7 +69,6 @@ func TestRecreateMissingStates(t *testing.T) {
 	}()
 
 	nodeConfig2 := arbnode.ConfigDefaultL1NonSequencerTest()
-	nodeConfig2.MessageExtraction.Enable = true
 	testClient, cleanup := builder.Build2ndNode(t, &SecondNodeParams{
 		nodeConfig:  nodeConfig2,
 		stackConfig: builder.l2StackConfig,

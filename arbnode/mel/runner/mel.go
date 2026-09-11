@@ -99,8 +99,14 @@ type ParentChainReader interface {
 	FilterLogs(ctx context.Context, q ethereum.FilterQuery) ([]types.Log, error)
 }
 
-// MessageExtractor is the in-process ("native") implementation of mel.MELNative.
-var _ mel.MELNative = (*MessageExtractor)(nil)
+// MessageConsumer is implemented by readers of MEL such as the nitro node's transaction streamer.
+type MessageConsumer interface {
+	PushMessages(
+		ctx context.Context,
+		firstMsgIdx uint64,
+		messages []*arbostypes.MessageWithMetadata,
+	) error
+}
 
 // Defines a message extraction service for a Nitro node which reads parent chain
 // blocks one by one to transform them into messages for the execution layer.
@@ -112,7 +118,7 @@ type MessageExtractor struct {
 	logsAndHeadersPreFetcher *logsAndHeadersFetcher
 	addrs                    *chaininfo.RollupAddresses
 	melDB                    *Database
-	msgConsumer              mel.MessageConsumer
+	msgConsumer              MessageConsumer
 	dataProviders            *daprovider.DAProviderRegistry
 	fsm                      *fsm.Fsm[action, FSMState]
 	caughtUp                 bool
@@ -157,7 +163,7 @@ func NewMessageExtractor(
 	}, nil
 }
 
-func (m *MessageExtractor) SetMessageConsumer(consumer mel.MessageConsumer) error {
+func (m *MessageExtractor) SetMessageConsumer(consumer MessageConsumer) error {
 	if m.Started() {
 		return errors.New("cannot set message consumer after start")
 	}

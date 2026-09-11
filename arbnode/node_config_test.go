@@ -30,25 +30,10 @@ func TestConfigValidateMEL(t *testing.T) {
 			mutate: func(c *Config) {},
 		},
 		{
-			name: "native mel",
-			mutate: func(c *Config) {
-				c.MessageExtraction.Enable = true
-			},
-		},
-		{
 			name: "mel over rpc",
 			mutate: func(c *Config) {
 				c.MELRPCClient.URL = melRPCTestURL
-				c.RPCServer.Enable = true
 			},
-		},
-		{
-			name: "native mel with always-fallback-to-parent-chain-da",
-			mutate: func(c *Config) {
-				c.MessageExtraction.Enable = true
-				c.Dangerous.AlwaysFallbackToParentChainDA = true
-			},
-			wantErr: "always-fallback-to-parent-chain-da is not supported with message-extraction.enable=true",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -77,67 +62,29 @@ func (f *staticConfigFetcher) Start(context.Context) {}
 func (f *staticConfigFetcher) StopAndWait()          {}
 func (f *staticConfigFetcher) Started() bool         { return true }
 
-// TestGetInboxTrackerAndReaderMEL pins the wiring decision that the legacy inbox tracker and
-// reader are skipped only when native message extraction is enabled.
-// createNodeImpl rejects a node that ends up with both, so this is the invariant feeding that check.
-func TestGetInboxTrackerAndReaderMEL(t *testing.T) {
+// TestGetInboxTrackerAndReader_ConstructsTrackerAndReader pins the wiring decision that the inbox
+// tracker and reader are always the node's message source.
+func TestGetInboxTrackerAndReader_ConstructsTrackerAndReader(t *testing.T) {
 	t.Parallel()
 
-	for _, tc := range []struct {
-		name      string
-		mutate    func(c *Config)
-		wantInbox bool
-	}{
-		{
-			name:      "no mel keeps the inbox tracker and reader",
-			mutate:    func(c *Config) {},
-			wantInbox: true,
-		},
-		{
-			name: "native mel disables the inbox tracker and reader",
-			mutate: func(c *Config) {
-				c.MessageExtraction.Enable = true
-			},
-		},
-		{
-			name: "mel over rpc keeps the inbox tracker and reader",
-			mutate: func(c *Config) {
-				c.MELRPCClient.URL = melRPCTestURL
-				c.RPCServer.Enable = true
-			},
-			wantInbox: true,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			config := ConfigDefault
-			tc.mutate(&config)
-			require.NoError(t, config.Validate())
+	config := ConfigDefault
+	require.NoError(t, config.Validate())
 
-			// Only the arguments the MEL branch can reach need to be real: it returns before
-			// touching the parent chain, and the two constructors it calls only populate structs.
-			tracker, reader, err := getInboxTrackerAndReader(
-				&config,
-				rawdb.NewMemoryDatabase(),
-				nil, // txStreamer
-				nil, // dapReaders
-				&staticConfigFetcher{config: &config},
-				nil, // l1client
-				nil, // l1Reader
-				&chaininfo.RollupAddresses{DeployedAt: 0},
-				nil, // delayedBridge
-				nil, // sequencerInbox
-				nil, // fatalErrChan
-			)
-			require.NoError(t, err)
-
-			if tc.wantInbox {
-				require.NotNil(t, tracker)
-				require.NotNil(t, reader)
-			} else {
-				require.Nil(t, tracker)
-				require.Nil(t, reader)
-			}
-		})
-	}
+	// Only the arguments the constructors reach need to be real: they populate structs without
+	// touching the parent chain.
+	tracker, reader, err := getInboxTrackerAndReader(
+		rawdb.NewMemoryDatabase(),
+		nil, // txStreamer
+		nil, // dapReaders
+		&staticConfigFetcher{config: &config},
+		nil, // l1client
+		nil, // l1Reader
+		&chaininfo.RollupAddresses{DeployedAt: 0},
+		nil, // delayedBridge
+		nil, // sequencerInbox
+		nil, // fatalErrChan
+	)
+	require.NoError(t, err)
+	require.NotNil(t, tracker)
+	require.NotNil(t, reader)
 }

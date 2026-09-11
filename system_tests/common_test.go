@@ -715,17 +715,10 @@ func (b *NodeBuilder) waitForNodeToCatchUpWithParentChain(t *testing.T) {
 	if node == nil || b.L1 == nil || b.addresses == nil {
 		return
 	}
-	// Under MEL the message extractor replaces the inbox tracker, so read whichever is wired.
-	// Keying only off InboxTracker silently skipped the wait for every MEL node.
-	var batches batchProgressSource
-	switch {
-	case node.InboxTracker != nil:
-		batches = node.InboxTracker
-	case node.MessageExtractor != nil:
-		batches = node.MessageExtractor
-	default:
+	if node.InboxTracker == nil {
 		return
 	}
+	batches := batchProgressSource(node.InboxTracker)
 	// The target has to come from the parent chain; the node's own batch count
 	// only covers what it has read, so it is already reached mid-catch-up.
 	seqInbox, err := bridgegen.NewSequencerInboxCaller(b.addresses.SequencerInbox, b.L1.Client)
@@ -1443,7 +1436,6 @@ func build2ndNode(
 ) (*TestClient, func()) {
 	if params.nodeConfig == nil {
 		params.nodeConfig = arbnode.ConfigDefaultL1NonSequencerTest()
-		params.nodeConfig.MessageExtraction.Enable = firstNodeNodeConfig.MessageExtraction.Enable
 	}
 	if params.anyTrustConfig != nil {
 		params.nodeConfig.DA.AnyTrust = *params.anyTrustConfig

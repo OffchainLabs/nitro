@@ -3,7 +3,6 @@
 package mel
 
 import (
-	"context"
 	"errors"
 	"fmt"
 
@@ -57,15 +56,6 @@ type State struct {
 	// accumulated and read in the same block, so it may not be in the DB yet
 	// when ReadDelayedMessage is called in native mode.
 	initMsg *DelayedInboxMessage
-}
-
-// MessageConsumer is an interface to be implemented by readers of MEL such as transaction streamer of the nitro node
-type MessageConsumer interface {
-	PushMessages(
-		ctx context.Context,
-		firstMsgIdx uint64,
-		messages []*arbostypes.MessageWithMetadata,
-	) error
 }
 
 func (s *State) InitMsg() *DelayedInboxMessage { return s.initMsg }
