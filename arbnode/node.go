@@ -1048,7 +1048,7 @@ func getBatchPoster(
 	var batchPoster *BatchPoster
 	if config.BatchPoster.Enable {
 		if batchMetaFetcher == nil {
-			return nil, errors.New("batch poster requires either an inbox tracker or a message extractor")
+			return nil, errors.New("batch poster requires an inbox tracker")
 		}
 		if arbOSVersionGetter == nil {
 			return nil, errors.New("batch poster requires ArbOS version getter")
@@ -1102,7 +1102,7 @@ func getDelayedSequencer(
 		return nil, nil
 	}
 	if delayedMessageFetcher == nil {
-		return nil, errors.New("delayed sequencer requires either an inbox tracker or a message extractor")
+		return nil, errors.New("delayed sequencer requires an inbox tracker")
 	}
 	// always create DelayedSequencer if exec is non nil, it won't do anything if it is disabled
 	return NewDelayedSequencer(l1Reader, delayedMessageFetcher, delayedBridge, exec.Unwrap(), coordinator, func() *DelayedSequencerConfig { return &configFetcher.Get().DelayedSequencer })

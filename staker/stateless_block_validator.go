@@ -54,9 +54,8 @@ type BlockValidatorRegistrer interface {
 	SetBlockValidator(*BlockValidator)
 }
 
-// InboxTrackerInterface is implemented by the legacy InboxTracker and by MEL. It deliberately
-// omits BlockValidatorRegistrer, since arbnode/mel must not depend on staker; the block validator
-// is registered by the caller instead.
+// InboxTrackerInterface is the inbox surface the block validator needs. It deliberately omits
+// BlockValidatorRegistrer; the block validator is registered by the caller instead.
 type InboxTrackerInterface interface {
 	GetDelayedMessageBytes(context.Context, uint64) ([]byte, error)
 	GetBatchMessageCount(seqNum uint64) (arbutil.MessageIndex, error)

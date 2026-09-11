@@ -697,13 +697,6 @@ func (b *NodeBuilder) WithTakeOwnership(takeOwnership bool) *NodeBuilder {
 	return b
 }
 
-// batchProgressSource reports how far a node has read the parent chain's posted batches. The
-// legacy InboxTracker and the MEL message extractor both satisfy it.
-type batchProgressSource interface {
-	GetBatchCount() (uint64, error)
-	GetBatchMessageCount(seqNum uint64) (arbutil.MessageIndex, error)
-}
-
 // waitForNodeToCatchUpWithParentChain blocks until the node has executed every
 // message from the batches already posted to the parent chain. A node built on
 // a parent chain that already holds batches starts behind and catches up in the
@@ -718,7 +711,6 @@ func (b *NodeBuilder) waitForNodeToCatchUpWithParentChain(t *testing.T) {
 	if node.InboxTracker == nil {
 		return
 	}
-	batches := batchProgressSource(node.InboxTracker)
 	// The target has to come from the parent chain; the node's own batch count
 	// only covers what it has read, so it is already reached mid-catch-up.
 	seqInbox, err := bridgegen.NewSequencerInboxCaller(b.addresses.SequencerInbox, b.L1.Client)
@@ -732,11 +724,11 @@ func (b *NodeBuilder) waitForNodeToCatchUpWithParentChain(t *testing.T) {
 
 	deadline := time.Now().Add(time.Minute)
 	for {
-		trackedBatches, err := batches.GetBatchCount()
+		trackedBatches, err := node.InboxTracker.GetBatchCount()
 		Require(t, err)
 		var targetMessage, executedMessage arbutil.MessageIndex
 		if trackedBatches >= targetBatch {
-			targetMessage, err = batches.GetBatchMessageCount(targetBatch - 1)
+			targetMessage, err = node.InboxTracker.GetBatchMessageCount(targetBatch - 1)
 			Require(t, err)
 			head, err := b.L2.ExecNode.ExecEngine.HeadMessageIndex()
 			Require(t, err)
