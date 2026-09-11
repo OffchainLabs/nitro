@@ -12,30 +12,12 @@ import (
 	"github.com/offchainlabs/nitro/arbnode/mel"
 )
 
-// MELSequencerBatchCount returns the batch count corresponding to the head MEL state
-func MELSequencerBatchCount(db ethdb.KeyValueStore) (uint64, error) {
-	headStateBlockNum, err := Value[uint64](db, schema.HeadMelStateBlockNumKey)
-	if err != nil {
-		return 0, err
-	}
-	headState, err := Value[mel.State](db, Key(schema.MelStatePrefix, headStateBlockNum))
-	if err != nil {
-		return 0, err
-	}
-	return headState.BatchCount, nil
-}
-
-// SequencerBatchCount returns the pre-MEL sequencer batch count
+// SequencerBatchCount returns the sequencer batch count
 func SequencerBatchCount(db ethdb.KeyValueStore) (uint64, error) {
 	return Value[uint64](db, schema.SequencerBatchCountKey)
 }
 
-// MELBatchMetadata returns the BatchMetadata corresponding to the given batch sequence number
-func MELBatchMetadata(db ethdb.KeyValueStore, seqNum uint64) (mel.BatchMetadata, error) {
-	return Value[mel.BatchMetadata](db, Key(schema.MelSequencerBatchMetaPrefix, seqNum))
-}
-
-// BatchMetadata returns the pre-MEL BatchMetadata corresponding to the given batch sequence number
+// BatchMetadata returns the BatchMetadata corresponding to the given batch sequence number
 func BatchMetadata(db ethdb.KeyValueStore, seqNum uint64) (mel.BatchMetadata, error) {
 	return Value[mel.BatchMetadata](db, Key(schema.SequencerBatchMetaPrefix, seqNum))
 }
