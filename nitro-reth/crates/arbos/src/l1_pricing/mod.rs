@@ -281,7 +281,8 @@ impl<'a, D> L1PricingState<'a, D> {
         negative: bool,
     ) -> Result<(), L1PricingError> {
         if self.arbos_version < 7 {
-            return Ok(());
+            // Go's `Set_preVersion7` stores `big.Int.Bytes()`, which drops the sign.
+            return Ok(self.last_surplus.set(backend, magnitude)?);
         }
         if negative {
             Ok(self.last_surplus.set_negative(backend, magnitude)?)
@@ -454,26 +455,6 @@ impl<'a, D> L1PricingState<'a, D> {
         let l1_bytes = byte_count_after_brotli_level(tx_bytes, brotli_compression_level);
         TX_DATA_NON_ZERO_GAS_EIP2028.saturating_mul(l1_bytes)
     }
-
-    fn _preversion10_update(
-        &self,
-        _update_time: u64,
-        _current_time: u64,
-        _wei_spent: U256,
-        _l1_basefee: U256,
-    ) -> Result<(), L1PricingError> {
-        Ok(())
-    }
-
-    fn _preversion2_update(
-        &self,
-        _update_time: u64,
-        _current_time: u64,
-        _wei_spent: U256,
-        _l1_basefee: U256,
-    ) -> Result<(), L1PricingError> {
-        Ok(())
-    }
 }
 
 impl<D: revm::Database> L1PricingState<'_, D> {
@@ -499,7 +480,7 @@ impl<D: revm::Database> L1PricingState<'_, D> {
     }
 
     /// Update pricing based on a batch poster spending report.
-    pub fn update_for_batch_poster_spending<F, B>(
+    pub fn update_for_batch_poster_spending<F, G, B>(
         &self,
         backend: &mut B,
         update_time: u64,
@@ -508,73 +489,33 @@ impl<D: revm::Database> L1PricingState<'_, D> {
         wei_spent: U256,
         l1_basefee: U256,
         mut transfer_fn: F,
+        mut balance_of: G,
     ) -> Result<(), L1PricingError>
     where
         F: FnMut(Address, Address, U256) -> Result<(), BalanceError>,
+        G: FnMut(Address) -> U256,
         B: StorageBackend,
     {
         if self.arbos_version < 10 {
-            return self._preversion10_update(update_time, current_time, wei_spent, l1_basefee);
+            return self.preversion10_update(
+                backend,
+                update_time,
+                current_time,
+                batch_poster,
+                wei_spent,
+                l1_basefee,
+                &mut transfer_fn,
+                &mut balance_of,
+            );
         }
 
-        let bpt = self.batch_poster_table();
-        let poster_state = bpt.open_poster(backend, batch_poster, true)?;
-
-        let funds_due_for_rewards = self.funds_due_for_rewards(backend)?;
+        let batch_posters = self.batch_poster_table();
+        let poster_state = batch_posters.open_poster(backend, batch_poster, true)?;
         let l1_fees_available = self.l1_fees_available.get(backend)?;
-
-        let mut last_update_time = self.last_update_time(backend)?;
-        if last_update_time == 0 && update_time > 0 {
-            last_update_time = update_time.saturating_sub(1);
-        }
-
-        if update_time > current_time || update_time < last_update_time {
-            return Err(L1PricingError::InvalidUpdateTime);
-        }
-
-        let alloc_num = update_time.saturating_sub(last_update_time);
-        let alloc_denom = current_time.saturating_sub(last_update_time);
-        let (alloc_num, alloc_denom) = if alloc_denom == 0 {
-            (1u64, 1u64)
-        } else {
-            (alloc_num, alloc_denom)
-        };
-
-        let units_since = self.units_since_update(backend)?;
-        let units_allocated = units_since
-            .saturating_mul(alloc_num)
-            .checked_div(alloc_denom)
-            .unwrap_or(0);
-        self.set_units_since_update(backend, units_since.saturating_sub(units_allocated))?;
-
-        let mut wei_spent = wei_spent;
-        if self.arbos_version >= 3 {
-            let cap_bips = self.amortized_cost_cap_bips(backend)?;
-            if cap_bips != 0 {
-                let cap = l1_basefee
-                    .saturating_mul(U256::from(units_allocated))
-                    .saturating_mul(U256::from(cap_bips))
-                    .checked_div(U256::from(10000u64))
-                    .unwrap_or(U256::MAX);
-                if cap < wei_spent {
-                    wei_spent = cap;
-                }
-            }
-        }
-
-        let due = poster_state.funds_due(backend)?;
-        let _ = poster_state.set_funds_due(
-            backend,
-            due.saturating_add(wei_spent),
-            &bpt.total_funds_due,
-        );
-
-        let per_unit_reward = self.per_unit_reward(backend)?;
-        let reward_amount = U256::from(units_allocated).saturating_mul(U256::from(per_unit_reward));
-        self.set_funds_due_for_rewards(
-            backend,
-            funds_due_for_rewards.saturating_add(reward_amount),
-        )?;
+        let units_allocated = self.allocate_units(backend, update_time, current_time)?;
+        let wei_spent = self.cap_amortized_cost(backend, wei_spent, l1_basefee, units_allocated)?;
+        let reward_amount =
+            self.credit_poster_and_rewards(backend, &poster_state, wei_spent, units_allocated)?;
 
         let mut l1_fees = l1_fees_available;
         let mut payment_for_rewards = reward_amount;
@@ -616,64 +557,228 @@ impl<D: revm::Database> L1PricingState<'_, D> {
             let _ = poster_state.set_funds_due(
                 backend,
                 balance_due.saturating_sub(transfer_amount),
-                &bpt.total_funds_due,
+                &batch_posters.total_funds_due,
             );
         }
 
         self.set_last_update_time(backend, update_time)?;
 
         if units_allocated > 0 {
-            let total_funds_due = bpt.total_funds_due(backend)?;
-            let fdr = self.funds_due_for_rewards(backend)?;
-
-            let need_funds = total_funds_due.saturating_add(fdr);
-            let (surplus_mag, surplus_positive) = if l1_fees >= need_funds {
-                (l1_fees.saturating_sub(need_funds), true)
-            } else {
-                (need_funds.saturating_sub(l1_fees), false)
-            };
-
-            let inertia = self.inertia(backend)?;
-            let equil_units = self.equilibration_units(backend)?;
-            let inertia_units = equil_units
-                .checked_div(U256::from(inertia))
-                .unwrap_or(U256::ZERO);
-            let price = self.price_per_unit(backend)?;
-
-            let alloc_plus_inert = inertia_units.saturating_add(U256::from(units_allocated));
-            let (old_surplus_mag, old_surplus_neg) = self.last_surplus.get_signed(backend)?;
-
-            let units_u256 = U256::from(units_allocated);
-
-            let (desired_mag, desired_pos) =
-                signed_div(surplus_mag, !surplus_positive, equil_units);
-
-            let (diff_mag, diff_pos) = signed_sub(
-                surplus_mag,
-                surplus_positive,
-                old_surplus_mag,
-                !old_surplus_neg,
-            );
-            let (actual_mag, actual_pos) = signed_div(diff_mag, diff_pos, units_u256);
-
-            let (change_mag, change_pos) =
-                signed_sub(desired_mag, desired_pos, actual_mag, actual_pos);
-
-            let change_times_units = change_mag.saturating_mul(units_u256);
-            let (price_change, price_change_pos) =
-                signed_div(change_times_units, change_pos, alloc_plus_inert);
-
-            let new_price = if price_change_pos {
-                price.saturating_add(price_change)
-            } else {
-                price.saturating_sub(price_change)
-            };
-
-            self.set_last_surplus(backend, surplus_mag, !surplus_positive)?;
-            self.set_price_per_unit(backend, new_price)?;
+            self.adjust_price_per_unit(backend, l1_fees, units_allocated)?;
         }
 
         Ok(())
+    }
+
+    fn adjust_price_per_unit<B: StorageBackend>(
+        &self,
+        backend: &mut B,
+        available_funds: U256,
+        units_allocated: u64,
+    ) -> Result<(), L1PricingError> {
+        let batch_posters = self.batch_poster_table();
+        let total_funds_due = batch_posters.total_funds_due(backend)?;
+        let funds_due_for_rewards = self.funds_due_for_rewards(backend)?;
+
+        let funds_needed = total_funds_due.saturating_add(funds_due_for_rewards);
+        let (surplus_magnitude, surplus_positive) = if available_funds >= funds_needed {
+            (available_funds - funds_needed, true)
+        } else {
+            (funds_needed - available_funds, false)
+        };
+
+        let inertia = self.inertia(backend)?;
+        let equil_units = self.equilibration_units(backend)?;
+        let inertia_units = equil_units
+            .checked_div(U256::from(inertia))
+            .unwrap_or(U256::ZERO);
+        let price = self.price_per_unit(backend)?;
+
+        let alloc_plus_inert = inertia_units.saturating_add(U256::from(units_allocated));
+        let (old_surplus_magnitude, old_surplus_negative) =
+            self.last_surplus.get_signed(backend)?;
+
+        let units_allocated_u256 = U256::from(units_allocated);
+
+        let (desired_magnitude, desired_positive) =
+            signed_div(surplus_magnitude, !surplus_positive, equil_units);
+
+        let (difference_magnitude, difference_positive) = signed_sub(
+            surplus_magnitude,
+            surplus_positive,
+            old_surplus_magnitude,
+            !old_surplus_negative,
+        );
+        let (actual_magnitude, actual_positive) = signed_div(
+            difference_magnitude,
+            difference_positive,
+            units_allocated_u256,
+        );
+
+        let (change_magnitude, change_positive) = signed_sub(
+            desired_magnitude,
+            desired_positive,
+            actual_magnitude,
+            actual_positive,
+        );
+
+        let change_times_units = change_magnitude.saturating_mul(units_allocated_u256);
+        let (price_change, price_change_positive) =
+            signed_div(change_times_units, change_positive, alloc_plus_inert);
+
+        let new_price = if price_change_positive {
+            price.saturating_add(price_change)
+        } else {
+            price.saturating_sub(price_change)
+        };
+
+        self.set_last_surplus(backend, surplus_magnitude, !surplus_positive)?;
+        self.set_price_per_unit(backend, new_price)?;
+        Ok(())
+    }
+
+    /// Go's `_preversion10_UpdateForBatchPosterSpending`, which pays from the pool balance.
+    #[allow(clippy::too_many_arguments)]
+    fn preversion10_update<F, G, B>(
+        &self,
+        backend: &mut B,
+        update_time: u64,
+        current_time: u64,
+        batch_poster: Address,
+        wei_spent: U256,
+        l1_basefee: U256,
+        transfer_fn: &mut F,
+        balance_of: &mut G,
+    ) -> Result<(), L1PricingError>
+    where
+        F: FnMut(Address, Address, U256) -> Result<(), BalanceError>,
+        G: FnMut(Address) -> U256,
+        B: StorageBackend,
+    {
+        if self.arbos_version < 2 {
+            return self.preversion2_update();
+        }
+
+        let batch_posters = self.batch_poster_table();
+        let poster_state = batch_posters.open_poster(backend, batch_poster, true)?;
+        let units_allocated = self.allocate_units(backend, update_time, current_time)?;
+        let wei_spent = self.cap_amortized_cost(backend, wei_spent, l1_basefee, units_allocated)?;
+        let reward_amount =
+            self.credit_poster_and_rewards(backend, &poster_state, wei_spent, units_allocated)?;
+
+        let payment_for_rewards = reward_amount.min(balance_of(L1_PRICER_FUNDS_POOL_ADDRESS));
+        let funds_due_for_rewards = self.funds_due_for_rewards(backend)?;
+        self.set_funds_due_for_rewards(
+            backend,
+            funds_due_for_rewards.saturating_sub(payment_for_rewards),
+        )?;
+        if payment_for_rewards > U256::ZERO {
+            transfer_fn(
+                L1_PRICER_FUNDS_POOL_ADDRESS,
+                self.pay_rewards_to(backend)?,
+                payment_for_rewards,
+            )?;
+        }
+
+        let funds_due = poster_state.funds_due(backend)?;
+        let poster_payment = funds_due.min(balance_of(L1_PRICER_FUNDS_POOL_ADDRESS));
+        if poster_payment > U256::ZERO {
+            transfer_fn(
+                L1_PRICER_FUNDS_POOL_ADDRESS,
+                poster_state.pay_to(backend)?,
+                poster_payment,
+            )?;
+            poster_state.set_funds_due(
+                backend,
+                funds_due - poster_payment,
+                &batch_posters.total_funds_due,
+            )?;
+        }
+
+        self.set_last_update_time(backend, update_time)?;
+        if units_allocated > 0 {
+            self.adjust_price_per_unit(
+                backend,
+                balance_of(L1_PRICER_FUNDS_POOL_ADDRESS),
+                units_allocated,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Go's `_preVersion2_UpdateForBatchPosterSpending` is not ported. Arbitrum One never ran it,
+    /// only a from genesis replay of Arbitrum Nova, which launched on ArbOS 1, would need it.
+    fn preversion2_update(&self) -> Result<(), L1PricingError> {
+        Err(L1PricingError::UnsupportedArbosVersion(self.arbos_version))
+    }
+
+    fn allocate_units<B: StorageBackend>(
+        &self,
+        backend: &mut B,
+        update_time: u64,
+        current_time: u64,
+    ) -> Result<u64, L1PricingError> {
+        let mut last_update_time = self.last_update_time(backend)?;
+        if last_update_time == 0 && update_time > 0 {
+            last_update_time = update_time - 1;
+        }
+        if update_time > current_time || update_time < last_update_time {
+            return Err(L1PricingError::InvalidUpdateTime);
+        }
+        let (numerator, denominator) = match current_time - last_update_time {
+            0 => (1, 1),
+            elapsed => (update_time - last_update_time, elapsed),
+        };
+
+        let units_since_update = self.units_since_update(backend)?;
+        let units_allocated = units_since_update.saturating_mul(numerator) / denominator;
+        self.set_units_since_update(backend, units_since_update - units_allocated)?;
+        Ok(units_allocated)
+    }
+
+    fn cap_amortized_cost<B: StorageBackend>(
+        &self,
+        backend: &mut B,
+        wei_spent: U256,
+        l1_basefee: U256,
+        units_allocated: u64,
+    ) -> Result<U256, L1PricingError> {
+        if self.arbos_version < 3 {
+            return Ok(wei_spent);
+        }
+        let cap_bips = self.amortized_cost_cap_bips(backend)?;
+        if cap_bips == 0 {
+            return Ok(wei_spent);
+        }
+        let cap = l1_basefee
+            .saturating_mul(U256::from(units_allocated))
+            .saturating_mul(U256::from(cap_bips))
+            / U256::from(10_000u64);
+        Ok(wei_spent.min(cap))
+    }
+
+    fn credit_poster_and_rewards<B: StorageBackend>(
+        &self,
+        backend: &mut B,
+        poster_state: &BatchPosterState,
+        wei_spent: U256,
+        units_allocated: u64,
+    ) -> Result<U256, L1PricingError> {
+        let funds_due = poster_state.funds_due(backend)?;
+        poster_state.set_funds_due(
+            backend,
+            funds_due.saturating_add(wei_spent),
+            &self.batch_poster_table().total_funds_due,
+        )?;
+
+        let per_unit_reward = self.per_unit_reward(backend)?;
+        let reward_amount = U256::from(units_allocated).saturating_mul(U256::from(per_unit_reward));
+        let funds_due_for_rewards = self.funds_due_for_rewards(backend)?;
+        self.set_funds_due_for_rewards(
+            backend,
+            funds_due_for_rewards.saturating_add(reward_amount),
+        )?;
+        Ok(reward_amount)
     }
 }
 
@@ -766,4 +871,149 @@ pub fn byte_count_after_brotli_level(data: &[u8], level: u64) -> u64 {
     )
     .map(|compressed| compressed.len() as u64)
     .unwrap_or(data.len() as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use alloy_primitives::{B256, address, utils::Unit};
+    use arb_storage::ARBOS_STATE_ADDRESS;
+    use revm::{
+        database::{EmptyDB, PlainAccount, State, states::account_status::AccountStatus},
+        state::AccountInfo,
+    };
+
+    use super::*;
+
+    /// An in memory state holding the ArbOS account, so its storage writes have somewhere to land.
+    fn state_with_arbos_account() -> State<EmptyDB> {
+        let mut state = State::builder().build();
+        state
+            .load_cache_account(ARBOS_STATE_ADDRESS)
+            .expect("load the ArbOS account");
+        let cached = state
+            .cache
+            .accounts
+            .get_mut(&ARBOS_STATE_ADDRESS)
+            .expect("cached ArbOS account");
+        cached.account = Some(PlainAccount {
+            info: AccountInfo {
+                nonce: 1,
+                ..Default::default()
+            },
+            storage: Default::default(),
+        });
+        cached.status = AccountStatus::InMemoryChange;
+        state
+    }
+
+    #[test]
+    fn pre_arbos_10_batch_posting_report_pays_the_poster_from_the_pool() {
+        let mut state = state_with_arbos_account();
+        let mut root = Storage::new(&mut state, B256::ZERO);
+        let storage = root.open_sub_storage(&[0]);
+        let backend = &mut root;
+
+        let initial_price = U256::from(50u64) * Unit::GWEI.wei();
+        let rewards_to = address!("00000000000000000000000000000000000000aa");
+        L1PricingState::<EmptyDB>::initialize(&storage, backend, rewards_to, initial_price)
+            .unwrap();
+        let pricing = open_l1_pricing_state(storage, 6);
+        assert_eq!(pricing.arbos_version, 6);
+
+        let poster = BATCH_POSTER_ADDRESS;
+        let pay_to = pricing
+            .batch_poster_table()
+            .open_poster(backend, poster, false)
+            .unwrap()
+            .pay_to(backend)
+            .unwrap();
+        pricing.set_units_since_update(backend, 1_000).unwrap();
+
+        let pool_balance = U256::from(3_000_000u64);
+        let wei_spent = U256::from(7_000_000u64);
+        let mut transfers = Vec::new();
+        pricing
+            .update_for_batch_poster_spending(
+                backend,
+                100,
+                110,
+                poster,
+                wei_spent,
+                U256::from(10u64),
+                |from, to, amount| {
+                    transfers.push((from, to, amount));
+                    Ok(())
+                },
+                |account| {
+                    assert_eq!(account, L1_PRICER_FUNDS_POOL_ADDRESS);
+                    pool_balance
+                },
+            )
+            .expect("pre-v10 update");
+
+        // 1/11 of the 1000 pending units are allocated, so 90 units at 10 wei each.
+        assert_eq!(
+            transfers[0],
+            (L1_PRICER_FUNDS_POOL_ADDRESS, rewards_to, U256::from(900u64))
+        );
+        assert_eq!(
+            transfers[1],
+            (L1_PRICER_FUNDS_POOL_ADDRESS, pay_to, pool_balance)
+        );
+        assert_eq!(transfers.len(), 2);
+        let funds_due = pricing
+            .batch_poster_table()
+            .open_poster(backend, poster, false)
+            .unwrap()
+            .funds_due(backend)
+            .unwrap();
+        assert_eq!(
+            funds_due,
+            wei_spent - pool_balance,
+            "unpaid remainder stays due"
+        );
+        assert_eq!(pricing.last_update_time(backend).unwrap(), 100);
+        assert_eq!(pricing.units_since_update(backend).unwrap(), 910);
+        // The 1,000,000 shortfall is stored as a magnitude before ArbOS 7.
+        assert_eq!(
+            pricing.last_surplus(backend).unwrap(),
+            (U256::from(1_000_000u64), false),
+            "pre-v7 surplus keeps the magnitude only"
+        );
+        assert_eq!(pricing.price_per_unit(backend).unwrap(), initial_price);
+        assert_eq!(
+            pricing.l1_fees_available(backend).unwrap(),
+            U256::ZERO,
+            "the ArbOS 10 slot must stay untouched before ArbOS 10"
+        );
+    }
+
+    #[test]
+    fn arbos_versions_before_2_are_rejected() {
+        let mut state = state_with_arbos_account();
+        let mut root = Storage::new(&mut state, B256::ZERO);
+        let storage = root.open_sub_storage(&[0]);
+        let backend = &mut root;
+        L1PricingState::<EmptyDB>::initialize(&storage, backend, Address::ZERO, U256::from(1u64))
+            .unwrap();
+        let pricing = open_l1_pricing_state(storage, 1);
+
+        let error = pricing
+            .update_for_batch_poster_spending(
+                backend,
+                1,
+                2,
+                BATCH_POSTER_ADDRESS,
+                U256::ZERO,
+                U256::ZERO,
+                |_, _, _| Ok(()),
+                |_| U256::ZERO,
+            )
+            .expect_err("ArbOS 1 has no ported update");
+
+        assert!(
+            matches!(error, L1PricingError::UnsupportedArbosVersion(1)),
+            "{error}"
+        );
+    }
 }

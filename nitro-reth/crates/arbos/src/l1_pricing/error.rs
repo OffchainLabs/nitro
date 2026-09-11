@@ -34,4 +34,12 @@ pub enum L1PricingError {
     /// monotonic window `[last_update_time, current_time]`.
     #[error("invalid update time")]
     InvalidUpdateTime,
+
+    /// The batch posting report update is not ported for ArbOS 0 and 1.
+    #[error("L1 pricing update is not supported on ArbOS version {0}")]
+    UnsupportedArbosVersion(u64),
+
+    /// A payment from the L1 pricer funds pool failed.
+    #[error(transparent)]
+    Balance(#[from] crate::util::BalanceError),
 }
