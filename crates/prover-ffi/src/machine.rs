@@ -297,6 +297,20 @@ pub unsafe extern "C" fn arbitrator_set_end_parent_chain_block_hash(
     }
 }
 
+/// Sets the MEL metadata hash (`keccak256(MEL_META)`) that the `get_mel_meta_hash` host-io
+/// returns to the replay machine. This is execution context, not global state.
+///
+/// # Safety
+/// `mach` must point to a valid, non-null `Machine`. `hash` must point to a readable,
+/// 32-byte-aligned `Bytes32`; the callee dereferences and copies it. Passing a null or unaligned
+/// `hash` is undefined behavior.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn arbitrator_set_mel_meta_hash(mach: *mut Machine, hash: *const Bytes32) {
+    unsafe {
+        (*mach).set_mel_meta_hash(*hash);
+    }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arbitrator_set_context(mach: *mut Machine, context: u64) {
     unsafe {
