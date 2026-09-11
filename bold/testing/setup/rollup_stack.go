@@ -669,9 +669,13 @@ func deployBridgeCreator(
 	var bridgeTemplate common.Address
 	var err error
 	if useMockBridge {
-		bridgeTemplate, _, _, err = mocksgen.DeployBridgeStub(auth, backend)
+		var tx *types.Transaction
+		bridgeTemplate, tx, _, err = mocksgen.DeployBridgeStub(auth, backend)
 		if err != nil {
 			return common.Address{}, err
+		}
+		if err = challenge_testing.TxSucceeded(ctx, tx, bridgeTemplate, backend, err); err != nil {
+			return common.Address{}, errors.Wrap(err, "mocksgen.DeployBridgeStub")
 		}
 	} else {
 		log.Info("Deploying bridge template")
@@ -802,32 +806,56 @@ func deployBridgeCreator(
 
 	/// deploy ERC20 based templates
 	erc20BridgeTemplate, err := retry.UntilSucceeds(ctx, func() (common.Address, error) {
-		addr, _, _, innerErr := bridgegen.DeployERC20Bridge(auth, backend)
-		return addr, innerErr
+		addr, tx, _, innerErr := bridgegen.DeployERC20Bridge(auth, backend)
+		if innerErr != nil {
+			return common.Address{}, innerErr
+		}
+		if innerErr = challenge_testing.TxSucceeded(ctx, tx, addr, backend, innerErr); innerErr != nil {
+			return common.Address{}, errors.Wrap(innerErr, "bridgegen.DeployERC20Bridge")
+		}
+		return addr, nil
 	})
 	if err != nil {
 		return common.Address{}, err
 	}
 
 	erc20InboxTemplate, err := retry.UntilSucceeds(ctx, func() (common.Address, error) {
-		addr, _, _, innerErr := bridgegen.DeployERC20Inbox(auth, backend, maxDataSize)
-		return addr, innerErr
+		addr, tx, _, innerErr := bridgegen.DeployERC20Inbox(auth, backend, maxDataSize)
+		if innerErr != nil {
+			return common.Address{}, innerErr
+		}
+		if innerErr = challenge_testing.TxSucceeded(ctx, tx, addr, backend, innerErr); innerErr != nil {
+			return common.Address{}, errors.Wrap(innerErr, "bridgegen.DeployERC20Inbox")
+		}
+		return addr, nil
 	})
 	if err != nil {
 		return common.Address{}, err
 	}
 
 	erc20RollupEventBridgeTemplate, err := retry.UntilSucceeds(ctx, func() (common.Address, error) {
-		addr, _, _, innerErr := rollupgen.DeployERC20RollupEventInbox(auth, backend)
-		return addr, innerErr
+		addr, tx, _, innerErr := rollupgen.DeployERC20RollupEventInbox(auth, backend)
+		if innerErr != nil {
+			return common.Address{}, innerErr
+		}
+		if innerErr = challenge_testing.TxSucceeded(ctx, tx, addr, backend, innerErr); innerErr != nil {
+			return common.Address{}, errors.Wrap(innerErr, "rollupgen.DeployERC20RollupEventInbox")
+		}
+		return addr, nil
 	})
 	if err != nil {
 		return common.Address{}, err
 	}
 
 	erc20OutboxTemplate, err := retry.UntilSucceeds(ctx, func() (common.Address, error) {
-		addr, _, _, innerErr := bridgegen.DeployERC20Outbox(auth, backend)
-		return addr, innerErr
+		addr, tx, _, innerErr := bridgegen.DeployERC20Outbox(auth, backend)
+		if innerErr != nil {
+			return common.Address{}, innerErr
+		}
+		if innerErr = challenge_testing.TxSucceeded(ctx, tx, addr, backend, innerErr); innerErr != nil {
+			return common.Address{}, errors.Wrap(innerErr, "bridgegen.DeployERC20Outbox")
+		}
+		return addr, nil
 	})
 	if err != nil {
 		return common.Address{}, err
@@ -887,9 +915,12 @@ func deployChallengeFactory(
 	} else {
 		log.Info("Deploying osp0")
 		osp0, err := retry.UntilSucceeds(ctx, func() (common.Address, error) {
-			osp0Addr, _, _, err2 := ospgen.DeployOneStepProver0(auth, backend)
+			osp0Addr, tx, _, err2 := ospgen.DeployOneStepProver0(auth, backend)
 			if err2 != nil {
 				return common.Address{}, err2
+			}
+			if err2 = challenge_testing.TxSucceeded(ctx, tx, osp0Addr, backend, err2); err2 != nil {
+				return common.Address{}, errors.Wrap(err2, "ospgen.DeployOneStepProver0")
 			}
 			return osp0Addr, nil
 		})
@@ -898,9 +929,12 @@ func deployChallengeFactory(
 		}
 		log.Info("Deploying ospMem")
 		ospMem, err := retry.UntilSucceeds(ctx, func() (common.Address, error) {
-			ospMemAddr, _, _, err2 := ospgen.DeployOneStepProverMemory(auth, backend)
+			ospMemAddr, tx, _, err2 := ospgen.DeployOneStepProverMemory(auth, backend)
 			if err2 != nil {
 				return common.Address{}, err2
+			}
+			if err2 = challenge_testing.TxSucceeded(ctx, tx, ospMemAddr, backend, err2); err2 != nil {
+				return common.Address{}, errors.Wrap(err2, "ospgen.DeployOneStepProverMemory")
 			}
 			return ospMemAddr, nil
 		})
@@ -909,9 +943,12 @@ func deployChallengeFactory(
 		}
 		log.Info("Deploying ospMath")
 		ospMath, err := retry.UntilSucceeds(ctx, func() (common.Address, error) {
-			ospMathAddr, _, _, err2 := ospgen.DeployOneStepProverMath(auth, backend)
+			ospMathAddr, tx, _, err2 := ospgen.DeployOneStepProverMath(auth, backend)
 			if err2 != nil {
 				return common.Address{}, err2
+			}
+			if err2 = challenge_testing.TxSucceeded(ctx, tx, ospMathAddr, backend, err2); err2 != nil {
+				return common.Address{}, errors.Wrap(err2, "ospgen.DeployOneStepProverMath")
 			}
 			return ospMathAddr, nil
 		})
@@ -920,9 +957,12 @@ func deployChallengeFactory(
 		}
 		log.Info("Deploying ospHostIo")
 		ospHostIo, err := retry.UntilSucceeds(ctx, func() (common.Address, error) {
-			ospHostIoAddr, _, _, err2 := ospgen.DeployOneStepProverHostIo(auth, backend, common.Address{})
+			ospHostIoAddr, tx, _, err2 := ospgen.DeployOneStepProverHostIo(auth, backend, common.Address{})
 			if err2 != nil {
 				return common.Address{}, err2
+			}
+			if err2 = challenge_testing.TxSucceeded(ctx, tx, ospHostIoAddr, backend, err2); err2 != nil {
+				return common.Address{}, errors.Wrap(err2, "ospgen.DeployOneStepProverHostIo")
 			}
 			return ospHostIoAddr, nil
 		})
@@ -931,9 +971,12 @@ func deployChallengeFactory(
 		}
 		log.Info("Deploying ospEntry")
 		ospEntry, err := retry.UntilSucceeds(ctx, func() (common.Address, error) {
-			ospEntryAddr2, _, _, err2 := ospgen.DeployOneStepProofEntry(auth, backend, osp0, ospMem, ospMath, ospHostIo)
+			ospEntryAddr2, tx, _, err2 := ospgen.DeployOneStepProofEntry(auth, backend, osp0, ospMem, ospMath, ospHostIo)
 			if err2 != nil {
 				return common.Address{}, err2
+			}
+			if err2 = challenge_testing.TxSucceeded(ctx, tx, ospEntryAddr2, backend, err2); err2 != nil {
+				return common.Address{}, errors.Wrap(err2, "ospgen.DeployOneStepProofEntry")
 			}
 			return ospEntryAddr2, nil
 		})
@@ -944,12 +987,15 @@ func deployChallengeFactory(
 	}
 	log.Info("Deploying edge challenge manager")
 	edgeChallengeManagerAddr, err := retry.UntilSucceeds(ctx, func() (common.Address, error) {
-		edgeChallengeManagerAddr2, _, _, err2 := challengeV2gen.DeployEdgeChallengeManager(
+		edgeChallengeManagerAddr2, tx, _, err2 := challengeV2gen.DeployEdgeChallengeManager(
 			auth,
 			backend,
 		)
 		if err2 != nil {
 			return common.Address{}, err2
+		}
+		if err2 = challenge_testing.TxSucceeded(ctx, tx, edgeChallengeManagerAddr2, backend, err2); err2 != nil {
+			return common.Address{}, errors.Wrap(err2, "challengeV2gen.DeployEdgeChallengeManager")
 		}
 		return edgeChallengeManagerAddr2, nil
 	})
