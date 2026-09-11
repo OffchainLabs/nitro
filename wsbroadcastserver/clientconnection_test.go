@@ -173,23 +173,25 @@ func TestClientConnectionSendsMessagesBroadcastBeforeRegistration(t *testing.T) 
 	expectSequenceNumbers(t, readSequenceNumbers(t, ctx, clientConn, 2), 0, 1)
 }
 
-// A request past the end of the backlog records that end as last sent without sending anything,
-// so it has to set sentAny with it or the dedup treats every sequence number as still unsent.
-func TestClientConnectionRequestPastBacklogEndSkipsOlderMessages(t *testing.T) {
+// A client past the end of the backlog is sent nothing and nothing is recorded as sent, so the gap
+// send starts from the number it asked for rather than from the backlog end it never wanted.
+func TestClientConnectionRequestPastBacklogEndStartsAtRequested(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	bklg := newTestBacklog()
-	if err := bklg.Append(m.CreateDummyBroadcastMessage(sequenceNumberRange(0, 2))); err != nil {
+	if err := bklg.Append(m.CreateDummyBroadcastMessage(sequenceNumberRange(10, 500))); err != nil {
 		t.Fatal(err)
 	}
-	cc, clientConn, actions := startTestClientConnection(t, ctx, bklg, 10)
+	cc, clientConn, actions := startTestClientConnection(t, ctx, bklg, 505)
 	awaitRegisterAction(t, actions)
+
+	// Broadcast past the requested number while the client is registering.
+	if err := bklg.Append(m.CreateDummyBroadcastMessage(sequenceNumberRange(501, 510))); err != nil {
+		t.Fatal(err)
+	}
 	cc.Registered()
 
-	cc.out <- liveMessage(t, m.CreateDummyBroadcastMessage([]arbutil.MessageIndex{2}))
-	cc.out <- liveMessage(t, m.CreateDummyBroadcastMessage([]arbutil.MessageIndex{3}))
-
-	expectSequenceNumbers(t, readSequenceNumbers(t, ctx, clientConn, 1), 3)
+	expectSequenceNumbers(t, readSequenceNumbers(t, ctx, clientConn, 6), sequenceNumberRange(505, 510)...)
 }
 
 // prunedMidCatchupBacklog answers the first chunk in full and clamps the second, which is what

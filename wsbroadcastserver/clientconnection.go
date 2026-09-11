@@ -266,12 +266,10 @@ func (cc *ClientConnection) Start(parentCtx context.Context) {
 			}
 
 			if backlogEnd != 0 && uint64(cc.requestedSeqNum) > backlogEnd {
-				// Record the backlog end, not the requested number, as last
-				// sent: leaving it unset makes the catch up below treat the
-				// whole backlog as a gap, and the requested number can be
-				// arbitrarily far ahead, dropping every message that follows.
+				// Nothing is recorded as sent. While sentAny is false nextSeqNum returns
+				// the requested number, which is what stops the catch up below treating
+				// the whole backlog as a gap.
 				log.Debug("client requested sequence number after the end of the backlog, no backlog to send", "client", cc.Name, "requestedSeqNum", cc.requestedSeqNum, "backlogEnd", backlogEnd)
-				cc.markSent(backlogEnd)
 				segment = nil
 			} else if s, err := cc.backlog.Lookup(uint64(cc.requestedSeqNum)); err != nil {
 				logWarn(err, "error finding requested sequence number in backlog: sending the entire backlog instead")
