@@ -42,7 +42,6 @@ import (
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/util/arbmath"
 	"github.com/offchainlabs/nitro/util/sqsclient"
-	testflag "github.com/offchainlabs/nitro/util/testhelpers/flag"
 )
 
 // CheckCommonReportFields asserts FilteredTxReport fields common to every reporter (prechecker, delayed sequencer, regular sequencer).
@@ -559,14 +558,6 @@ func TestDelayedMessageFilterBypass(t *testing.T) {
 // message processing resumes as soon as its onchain-filter condition is met, regardless of a later
 // message's finality.
 func TestDelayedMessageFilterResumeNotBlockedByLaterUnfinalizedMessage(t *testing.T) {
-	if *testflag.MelFlag {
-		// Under message extraction the delayed sequencer never records
-		// waitingForFinalizedBlock for the later message while halted on the
-		// filtered one, so this test's phase-B precondition fails. Whether that
-		// is a MEL finality-tracking gap or expected behavior needs a separate
-		// investigation; until then this test only covers the InboxTracker path.
-		t.Skip("delayed-sequencer finality tracking under message extraction needs investigation")
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 

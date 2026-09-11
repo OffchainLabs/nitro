@@ -478,7 +478,6 @@ func (b *NodeBuilder) DefaultConfig(t *testing.T, withL1 bool) *NodeBuilder {
 	if withL1 {
 		b.isSequencer = true
 		b.nodeConfig = arbnode.ConfigDefaultL1Test()
-		b.nodeConfig.MessageExtraction.Enable = *testflag.MelFlag
 	} else {
 		b.nodeConfig = arbnode.ConfigDefaultL2Test()
 	}
@@ -696,29 +695,6 @@ func (b *NodeBuilder) TakeOwnership() *NodeBuilder {
 func (b *NodeBuilder) WithTakeOwnership(takeOwnership bool) *NodeBuilder {
 	b.takeOwnership = takeOwnership
 	return b
-}
-
-func (b *NodeBuilder) waitForMelToReadInitMsg(t *testing.T, tc *TestClient) {
-	t.Helper()
-	if tc.ConsensusNode.MessageExtractor == nil {
-		return
-	}
-	timeout := time.NewTimer(time.Minute)
-	defer timeout.Stop()
-	tick := time.NewTicker(100 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		count, err := tc.ConsensusNode.TxStreamer.GetMessageCount()
-		Require(t, err)
-		if count > 0 {
-			return
-		}
-		select {
-		case <-tick.C:
-		case <-timeout.C:
-			t.Fatal("timed out waiting for MEL to read init message")
-		}
-	}
 }
 
 // batchProgressSource reports how far a node has read the parent chain's posted batches. The
@@ -1201,8 +1177,6 @@ func (b *NodeBuilder) BuildL3OnL2(t *testing.T) func() {
 		b.NoHistoryIndexDelay,
 	)
 
-	b.waitForMelToReadInitMsg(t, b.L3)
-
 	return func() {
 		b.L3.cleanup()
 	}
@@ -1237,8 +1211,6 @@ func (b *NodeBuilder) BuildL2OnL1(t *testing.T) func() {
 		b.TrieNoAsyncFlush,
 		b.NoHistoryIndexDelay,
 	)
-
-	b.waitForMelToReadInitMsg(t, b.L2)
 
 	b.waitForNodeToCatchUpWithParentChain(t)
 
@@ -1377,7 +1349,6 @@ func (b *NodeBuilder) BuildL2(t *testing.T) func() {
 
 	b.L2.ExecNode = execNode
 	b.L2.cleanup = cleanup
-	b.waitForMelToReadInitMsg(t, b.L2)
 	return func() {
 		if b.WithPrestateTracerChecks {
 			AutomatedPrestateTracerTest(t, b.L2)

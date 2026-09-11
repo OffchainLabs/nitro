@@ -65,21 +65,6 @@ on:
       run-pebble-b:
         required: false
         type: boolean
-      run-defaults-a-mel:
-        required: false
-        type: boolean
-      run-defaults-b-mel:
-        required: false
-        type: boolean
-      run-pathdb-a-mel:
-        required: false
-        type: boolean
-      run-pathdb-b-mel:
-        required: false
-        type: boolean
-      run-flaky-mel:
-        required: false
-        type: boolean
       run-consensus-execution-rpc-a:
         required: false
         type: boolean
@@ -291,36 +276,6 @@ jobs:
           --junitfile test-results/junit-systest-race.xml
           --systest-args '-systest.max-weight=4'
 
-      # --------------------- PATHDB MEL MODE ---------------------
-
-      - name: run tests without race detection and path state scheme (A-batch, MEL)
-        if: inputs.run-pathdb-a-mel
-        run: >-
-          ${{ github.workspace }}/.github/workflows/gotestsum.sh
-          --tags cionly --timeout 70m $COVER --test_state_scheme path
-          --junitfile test-results/junit-pathdb-a-mel.xml --run '^Test[A-L]' --reduce-parallelism --test_mel
-
-      - name: run tests without race detection and path state scheme (B-batch, MEL)
-        if: inputs.run-pathdb-b-mel
-        run: >-
-          ${{ github.workspace }}/.github/workflows/gotestsum.sh
-          --tags cionly --timeout 70m $COVER --test_state_scheme path
-          --junitfile test-results/junit-pathdb-b-mel.xml --skip '^Test[A-L]' --reduce-parallelism --test_mel
-
-      # --------------------- DEFAULTS MEL MODE ---------------------
-
-      - name: run tests without race detection and hash state scheme (A-batch, MEL)
-        if: inputs.run-defaults-a-mel
-        run: >-
-          ${{ github.workspace }}/.github/workflows/gotestsum.sh
-          --tags cionly --timeout 60m --test_state_scheme hash
-          --junitfile test-results/junit-defaults-a-mel.xml --run '^Test[A-L]' --test_mel
-      - name: run tests without race detection and hash state scheme (B-batch, MEL)
-        if: inputs.run-defaults-b-mel
-        run: >-
-          ${{ github.workspace }}/.github/workflows/gotestsum.sh
-          --tags cionly --timeout 60m --test_state_scheme hash
-          --junitfile test-results/junit-defaults-b-mel.xml --skip '^Test[A-L]' --test_mel
       - name: run redis tests
         if: inputs.run-defaults-a
         run: >-
@@ -360,24 +315,6 @@ jobs:
           --run TestRedis --packages './arbnode/... ./pubsub/... ./system_tests/...'
           --test_redis redis://localhost:6379/0
           --junitfile test-results/junit-flaky-redis.xml
-
-      - name: run flaky tests (hash state scheme, MEL)
-        if: inputs.run-flaky-mel
-        continue-on-error: true
-        timeout-minutes: 30
-        run: >-
-          ${{ github.workspace }}/.github/workflows/gotestsum.sh
-          --tags cionly --timeout 25m --test_state_scheme hash --flaky --test_mel
-          --junitfile test-results/junit-flaky-mel-hash.xml
-
-      - name: run flaky tests (path state scheme, MEL)
-        if: inputs.run-flaky-mel
-        continue-on-error: true
-        timeout-minutes: 30
-        run: >-
-          ${{ github.workspace }}/.github/workflows/gotestsum.sh
-          --tags cionly --timeout 25m --test_state_scheme path --flaky --test_mel
-          --junitfile test-results/junit-flaky-mel-path.xml
 
       # --------------------- CHALLENGE MODES ---------------------
 
