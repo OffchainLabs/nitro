@@ -63,10 +63,9 @@ golangci_lint := target/bin/golangci-lint
 # also feeding CI's fork matrix, the nightly pin-freshness check, and the
 # system-test harness. The file is an ordered list; its first entry is the
 # default preset. Each entry's geth pin is looked up by name in the
-# $(output_root)/bin/l1-%/geth pattern rule below. The osaka preset runs what
-# mainnet operators run (a stable release); the amsterdam preset runs a devnet
-# snapshot of the in-development fork, revisited on rollout milestones and
-# deleted with the amsterdam lane once the fork ships.
+# $(output_root)/bin/l1-%/geth pattern rule below. Amsterdam is the fork under
+# development and the preset CI runs; osaka stays for the parent-chain tests
+# that skip once the parent chain reaches Amsterdam.
 upstream_geth_toolchain ?= auto
 # Only the preset under test is built, following the variable the tests read.
 upstream_geth_fork ?= $(or $(NITRO_TEST_L1_FORK),$(shell jq -r '.[0].name' l1-forks.json))

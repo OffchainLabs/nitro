@@ -96,6 +96,17 @@ on:
       run-systest-reth:
         required: false
         type: boolean
+      run-filtered:
+        required: false
+        type: boolean
+      test-filter:
+        required: false
+        type: string
+        description: "Filtered mode: the Go test name pattern, passed to gotestsum.sh --run."
+      test-packages:
+        required: false
+        type: string
+        description: "Filtered mode: packages to test. Defaults to gotestsum.sh's own default."
 
 permissions:
   contents: read
@@ -464,6 +475,38 @@ jobs:
         run: >-
           ${{ github.workspace }}/.github/workflows/gotestsum.sh --timeout 70m --test_database_engine pebble
           --junitfile test-results/junit-pebble-b.xml --skip '^Test[A-N]' --reduce-parallelism
+
+      # --------------------- FILTERED MODE ---------------------
+
+      - name: run filtered tests
+        if: inputs.run-filtered
+        env:
+          TEST_FILTER: ${{ inputs.test-filter }}
+          TEST_PACKAGES: ${{ inputs.test-packages }}
+        run: |
+          # An empty pattern would silently widen to the whole suite.
+          if [ -z "$TEST_FILTER" ]; then
+            echo "::error::run-filtered requires test-filter"
+            exit 1
+          fi
+          junit=test-results/junit-filtered.xml
+          args=(--timeout 30m --run "$TEST_FILTER" --junitfile "$junit")
+          if [ -n "$TEST_PACKAGES" ]; then
+            args+=(--packages "$TEST_PACKAGES")
+          fi
+          "${{ github.workspace }}/.github/workflows/gotestsum.sh" "${args[@]}"
+          ran=0
+          skipped=0
+          if [ -f "$junit" ]; then
+            ran=$(grep -c '<testcase' "$junit" || true)
+            skipped=$(grep -c '<skipped' "$junit" || true)
+          fi
+          # A pattern matching nothing and an all-skipped run both exit 0, so
+          # without this the job passes green having executed no test.
+          if [ "$ran" -eq 0 ] || [ "$ran" -eq "$skipped" ]; then
+            echo "::error::filtered run executed no test (matched $ran, skipped $skipped) for pattern $TEST_FILTER"
+            exit 1
+          fi
 
       # --------------------- PROCESS JUNIT LOGS ---------------------
 
