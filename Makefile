@@ -68,9 +68,10 @@ golangci_lint := target/bin/golangci-lint
 # snapshot of the in-development fork, revisited on rollout milestones and
 # deleted with the amsterdam lane once the fork ships.
 upstream_geth_toolchain ?= auto
-upstream_geth_forks := $(shell jq -r '.[].name' l1-forks.json)
+# Only the preset under test is built, following the variable the tests read.
+upstream_geth_fork ?= $(or $(NITRO_TEST_L1_FORK),$(shell jq -r '.[0].name' l1-forks.json))
 # Recursively expanded: output_root is defined further down.
-upstream_geth_binaries = $(patsubst %,$(output_root)/bin/l1-%/geth, $(upstream_geth_forks))
+upstream_geth_binaries = $(output_root)/bin/l1-$(upstream_geth_fork)/geth
 
 UNAME_S := $(shell uname -s)
 
