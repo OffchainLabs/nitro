@@ -92,3 +92,39 @@ func TestEntriesAreDeletedFromPreimageResolversGlobalMap(t *testing.T) {
 	machine2.Destroy()
 	checkKeys([]int64{}, "after machine2 is destroyed")
 }
+
+func TestSetMelMetaHashRejectsFrozenMachine(t *testing.T) {
+	_, filename, _, _ := runtime.Caller(0)
+	wasmDir := path.Join(path.Dir(filename), "../../crates/prover/test-cases/")
+	wasmPath := path.Join(wasmDir, "global-state.wasm")
+	modulePaths := []string{path.Join(wasmDir, "global-state-wrapper.wasm")}
+
+	machine, err := LoadSimpleMachine(wasmPath, modulePaths, true)
+	testhelpers.RequireImpl(t, err)
+	defer machine.Destroy()
+
+	hash := common.HexToHash("0x579154ab07094bb990478a43b2e47967e3f749ee2baac2aaada1a2bae57532c9")
+	if err := machine.SetMelMetaHash(hash); err != nil {
+		t.Fatalf("SetMelMetaHash on a live machine must succeed, got %v", err)
+	}
+	// Setting execution context must not perturb the machine hash.
+	before := machine.Hash()
+	if err := machine.SetMelMetaHash(common.HexToHash("0x01")); err != nil {
+		t.Fatal(err)
+	}
+	if after := machine.Hash(); after != before {
+		t.Fatalf("SetMelMetaHash changed the machine hash: %v -> %v", before, after)
+	}
+
+	machine.Freeze()
+	if err := machine.SetMelMetaHash(hash); err == nil {
+		t.Fatal("SetMelMetaHash on a frozen machine must be rejected")
+	}
+
+	// Clones of a frozen machine are not frozen and must accept the setter.
+	clone := machine.Clone()
+	defer clone.Destroy()
+	if err := clone.SetMelMetaHash(hash); err != nil {
+		t.Fatalf("SetMelMetaHash on a clone of a frozen machine must succeed, got %v", err)
+	}
+}

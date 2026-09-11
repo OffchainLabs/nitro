@@ -4,7 +4,15 @@ package server_api
 
 import (
 	"encoding/json"
+	"reflect"
+	"strings"
 	"testing"
+
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/rawdb"
+
+	"github.com/offchainlabs/nitro/daprovider"
+	"github.com/offchainlabs/nitro/validator"
 )
 
 func TestJSON(t *testing.T) {
@@ -425,3 +433,73 @@ var JsonTestString string = `
     }
 }
 `
+
+func TestJSONMelMetaHashRoundTrip(t *testing.T) {
+	melMetaHash := common.HexToHash("0x579154ab07094bb990478a43b2e47967e3f749ee2baac2aaada1a2bae57532c9")
+	input := &validator.ValidationInput{
+		Id:            7,
+		HasDelayedMsg: true,
+		DelayedMsgNr:  3,
+		Preimages:     daprovider.PreimagesMap{},
+		UserWasms:     map[rawdb.WasmTarget]map[common.Hash][]byte{},
+		BatchInfo:     []validator.BatchInfo{{Number: 1, Data: []byte{1, 2, 3}}},
+		DelayedMsg:    []byte{4, 5},
+		StartState: validator.GoGlobalState{
+			BlockHash:  common.HexToHash("0x01"),
+			SendRoot:   common.HexToHash("0x02"),
+			Batch:      1,
+			PosInBatch: 2,
+		},
+		DebugChain:  false,
+		MelMetaHash: melMetaHash,
+	}
+
+	asJson := ValidationInputToJson(input)
+	if asJson.MelMetaHash != melMetaHash {
+		t.Fatalf("ValidationInputToJson dropped MelMetaHash: got %v", asJson.MelMetaHash)
+	}
+	encoded, err := asJson.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), `"MelMetaHash"`) {
+		t.Fatalf("serialized JSON is missing the MelMetaHash key: %s", encoded)
+	}
+
+	var decodedJson InputJSON
+	if err := json.Unmarshal(encoded, &decodedJson); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := ValidationInputFromJson(&decodedJson)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decoded.MelMetaHash != melMetaHash {
+		t.Fatalf("MelMetaHash did not round-trip: got %v want %v", decoded.MelMetaHash, melMetaHash)
+	}
+	if !reflect.DeepEqual(decoded, input) {
+		t.Fatalf("ValidationInput did not round-trip:\n got %+v\nwant %+v", decoded, input)
+	}
+}
+
+func TestJSONLegacyInputWithoutMelMetaHash(t *testing.T) {
+	if strings.Contains(JsonTestString, "MelMetaHash") {
+		t.Fatal("legacy fixture unexpectedly contains MelMetaHash")
+	}
+	var valEntry InputJSON
+	if err := json.Unmarshal([]byte(JsonTestString), &valEntry); err != nil {
+		t.Fatal(err)
+	}
+	valEntry.MaxUserWasmSize = 4_000_000
+	decoded, err := ValidationInputFromJson(&valEntry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decoded.MelMetaHash != (common.Hash{}) {
+		t.Fatalf("legacy input must decode with a zero MelMetaHash, got %v", decoded.MelMetaHash)
+	}
+	// And a legacy input converted back to JSON carries an explicit zero hash.
+	if ValidationInputToJson(decoded).MelMetaHash != (common.Hash{}) {
+		t.Fatal("re-encoded legacy input must carry a zero MelMetaHash")
+	}
+}
