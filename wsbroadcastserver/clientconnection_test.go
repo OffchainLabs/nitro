@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"testing"
 	"time"
@@ -189,6 +190,69 @@ func TestClientConnectionRequestPastBacklogEndSkipsOlderMessages(t *testing.T) {
 	cc.out <- liveMessage(t, m.CreateDummyBroadcastMessage([]arbutil.MessageIndex{3}))
 
 	expectSequenceNumbers(t, readSequenceNumbers(t, ctx, clientConn, 1), 3)
+}
+
+// prunedMidCatchupBacklog answers the first chunk in full and clamps the second, which is what
+// Get does when a confirm prunes the head between two chunk reads.
+type prunedMidCatchupBacklog struct {
+	calls int
+}
+
+func (prunedMidCatchupBacklog) Head() backlog.BacklogSegment { return startsAtZeroSegment{} }
+func (prunedMidCatchupBacklog) Tail() backlog.BacklogSegment { return startsAtZeroSegment{} }
+func (prunedMidCatchupBacklog) Append(*m.BroadcastMessage) error {
+	return nil
+}
+func (prunedMidCatchupBacklog) Count() uint64 { return 0 }
+func (prunedMidCatchupBacklog) Lookup(uint64) (backlog.BacklogSegment, error) {
+	return nil, errors.New("not found")
+}
+
+func (b *prunedMidCatchupBacklog) Get(start, end uint64) (*m.BroadcastMessage, error) {
+	b.calls++
+	if b.calls > 1 {
+		// The clamp: fewer messages than asked for, starting above start, with a nil error.
+		start += 160
+	}
+	return m.CreateDummyBroadcastMessage(sequenceNumberRange(arbutil.MessageIndex(start), arbutil.MessageIndex(end))), nil
+}
+
+// startsAtZeroSegment is a non-empty segment based at 0, so neither the empty-tail guard nor the
+// head clamp fires and the catch-up reaches the chunk loop.
+type startsAtZeroSegment struct{}
+
+func (startsAtZeroSegment) Start() uint64                { return 0 }
+func (startsAtZeroSegment) End() uint64                  { return 1000 }
+func (startsAtZeroSegment) Next() backlog.BacklogSegment { return nil }
+func (startsAtZeroSegment) Contains(uint64) bool         { return false }
+func (startsAtZeroSegment) Messages() []*m.BroadcastFeedMessage {
+	return m.CreateDummyBroadcastMessage([]arbutil.MessageIndex{0}).Messages
+}
+func (startsAtZeroSegment) Get(uint64, uint64) ([]*m.BroadcastFeedMessage, error) {
+	panic("startsAtZeroSegment.Get must not be called")
+}
+
+func TestClientConnectionDropsClientWhenCatchUpChunkIsPruned(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cc, clientConn, actions := startTestClientConnection(t, ctx, &prunedMidCatchupBacklog{}, 0)
+	go func() {
+		// net.Pipe is unbuffered, so every write needs a reader or Start blocks before registering.
+		_, _ = io.Copy(io.Discard, clientConn)
+	}()
+	awaitRegisterAction(t, actions)
+	cc.Registered()
+
+	cc.out <- liveMessage(t, m.CreateDummyBroadcastMessage([]arbutil.MessageIndex{500}))
+
+	select {
+	case action := <-actions:
+		if action.create {
+			t.Fatal("expected a remove action, got a register")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("client was not removed after the backlog was pruned mid catch-up")
+	}
 }
 
 func TestClientConnectionCatchesUpFromFirstMessage(t *testing.T) {

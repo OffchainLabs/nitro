@@ -206,7 +206,8 @@ func (cc *ClientConnection) writeBacklogGap(ctx context.Context) error {
 	return cc.writeBacklog(ctx, segment, start)
 }
 
-// backlogChunkSize bounds a backlog Get/write round trip to one backlog segment's worth of messages.
+// backlogChunkSize bounds one backlog Get and write. It is a fixed size rather than the node's
+// configured segment limit, because Get spans segments and the bound only caps the round trip.
 var backlogChunkSize = uint64(backlog.DefaultConfig.SegmentLimit)
 
 func nextChunkEnd(start, end uint64) uint64 {
@@ -320,35 +321,44 @@ func (cc *ClientConnection) Start(parentCtx context.Context) {
 					continue
 				}
 
-				expSeqNum := cc.nextSeqNum()
-				if head := cc.backlog.Head(); !backlog.IsBacklogSegmentNil(head) && expSeqNum < head.Start() {
-					// Messages before the head were confirmed and pruned; Get rejects a range
-					// that ends below it rather than clamping.
-					expSeqNum = head.Start()
-				}
-				if !cc.backlogSent && msg.sequenceNumber != nil && uint64(*msg.sequenceNumber) > expSeqNum {
-					catchupSeqNum := uint64(*msg.sequenceNumber) - 1
-					for start := expSeqNum; start <= catchupSeqNum; {
-						select {
-						case <-ctx.Done():
-							return
-						default:
-						}
-						chunkEnd := nextChunkEnd(start, catchupSeqNum)
-						bm, err := cc.backlog.Get(start, chunkEnd)
-						if err != nil {
-							logWarn(err, fmt.Sprintf("error reading messages %d to %d from backlog", start, chunkEnd))
-							cc.Remove()
-							return
-						}
+				if !cc.backlogSent && msg.sequenceNumber != nil {
+					expSeqNum := cc.nextSeqNum()
+					if head := cc.backlog.Head(); !backlog.IsBacklogSegmentNil(head) && expSeqNum < head.Start() {
+						// Messages before the head were confirmed and pruned; Get rejects a range
+						// that ends below it rather than clamping.
+						expSeqNum = head.Start()
+					}
+					if uint64(*msg.sequenceNumber) > expSeqNum {
+						catchupSeqNum := uint64(*msg.sequenceNumber) - 1
+						for start := expSeqNum; start <= catchupSeqNum; {
+							select {
+							case <-ctx.Done():
+								return
+							default:
+							}
+							chunkEnd := nextChunkEnd(start, catchupSeqNum)
+							bm, err := cc.backlog.Get(start, chunkEnd)
+							if err != nil {
+								logWarn(err, fmt.Sprintf("error reading messages %d to %d from backlog", start, chunkEnd))
+								cc.Remove()
+								return
+							}
+							// Get clamps start up to the head and still reports success, so a
+							// confirm between chunks would otherwise skip a range silently.
+							if len(bm.Messages) == 0 || uint64(bm.Messages[0].SequenceNumber) != start {
+								log.Warn("backlog pruned past the catch-up position, dropping client to resync", "client", cc.Name, "start", start, "chunkEnd", chunkEnd)
+								cc.Remove()
+								return
+							}
 
-						err = cc.writeBroadcastMessage(bm)
-						if err != nil {
-							logWarn(err, fmt.Sprintf("error writing messages %d to %d from backlog", start, chunkEnd))
-							cc.Remove()
-							return
+							err = cc.writeBroadcastMessage(bm)
+							if err != nil {
+								logWarn(err, fmt.Sprintf("error writing messages %d to %d from backlog", start, chunkEnd))
+								cc.Remove()
+								return
+							}
+							start = chunkEnd + 1
 						}
-						start = chunkEnd + 1
 					}
 				}
 				cc.backlogSent = true
