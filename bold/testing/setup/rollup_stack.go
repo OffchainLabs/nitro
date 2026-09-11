@@ -566,9 +566,8 @@ func DeployFullRollupStack(
 			fmt.Println(creationErr)
 			return nil, creationErr
 		}
-		err = challenge_testing.TxSucceeded(ctx, creationTx, rollupCreatorAddress, backend, err)
-		if err != nil {
-			return nil, err
+		if creationErr = challenge_testing.TxSucceeded(ctx, creationTx, rollupCreatorAddress, backend, creationErr); creationErr != nil {
+			return nil, creationErr
 		}
 		return creationTx, nil
 	})
@@ -780,7 +779,7 @@ func deployBridgeCreator(
 	outboxTemplate, err := retry.UntilSucceeds(ctx, func() (common.Address, error) {
 		outboxTemplateAddr, tx, _, err2 := bridgegen.DeployOutbox(auth, backend)
 		if err2 != nil {
-			return common.Address{}, err
+			return common.Address{}, err2
 		}
 		err2 = challenge_testing.TxSucceeded(ctx, tx, outboxTemplateAddr, backend, err2)
 		if err2 != nil {
@@ -878,8 +877,11 @@ func deployChallengeFactory(
 	var ospEntryAddr common.Address
 	if useMockOneStepProver {
 		ospEntry, tx, _, err := mocksgen.DeploySimpleOneStepProofEntry(auth, backend)
-		if waitErr := challenge_testing.WaitForTx(ctx, backend, tx); waitErr != nil {
-			return common.Address{}, common.Address{}, errors.Wrap(err, "mocksgen.DeployMockOneStepProofEntry")
+		if err != nil {
+			return common.Address{}, common.Address{}, errors.Wrap(err, "mocksgen.DeploySimpleOneStepProofEntry")
+		}
+		if err = challenge_testing.TxSucceeded(ctx, tx, ospEntry, backend, err); err != nil {
+			return common.Address{}, common.Address{}, errors.Wrap(err, "mocksgen.DeploySimpleOneStepProofEntry")
 		}
 		ospEntryAddr = ospEntry
 	} else {
