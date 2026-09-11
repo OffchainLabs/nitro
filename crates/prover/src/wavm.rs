@@ -211,6 +211,8 @@ pub enum Opcode {
     ValidateCertificate,
     /// Gets the end parent chain block hash for MEL
     GetEndParentChainBlockHash,
+    /// Gets the MEL metadata hash (keccak256 of MEL_META) supplied as execution context
+    GetMelMetaHash,
 }
 
 impl Opcode {
@@ -326,6 +328,7 @@ impl Opcode {
             Opcode::PopCoThread => 0x8031,
             Opcode::SwitchThread => 0x8032,
             Opcode::GetEndParentChainBlockHash => 0x8033,
+            Opcode::GetMelMetaHash => 0x8034,
         }
     }
 
@@ -340,6 +343,7 @@ impl Opcode {
                 | Opcode::ReadPreImage
                 | Opcode::ReadInboxMessage
                 | Opcode::GetEndParentChainBlockHash
+                | Opcode::GetMelMetaHash
         )
     }
 
@@ -559,6 +563,8 @@ impl Opcode {
             0x8030 => Opcode::NewCoThread,
             0x8031 => Opcode::PopCoThread,
             0x8032 => Opcode::SwitchThread,
+            0x8033 => Opcode::GetEndParentChainBlockHash,
+            0x8034 => Opcode::GetMelMetaHash,
 
             other => bail!("wavm decode: unknown opcode repr 0x{other:04X}"),
         })

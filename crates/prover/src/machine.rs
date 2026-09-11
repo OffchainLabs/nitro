@@ -1198,6 +1198,7 @@ pub struct Machine {
     first_too_far: u64, // Not part of machine hash
     preimage_resolver: PreimageResolverWrapper,
     end_parent_chain_block_hash: Bytes32, // Used for MEL proving.
+    mel_meta_hash: Bytes32,
     /// Linkable Stylus modules in compressed form. Not part of the machine hash.
     pub(crate) stylus_modules: HashMap<Bytes32, Vec<u8>>,
     initial_hash: Bytes32,
@@ -1808,6 +1809,7 @@ impl Machine {
             stylus_modules: HashMap::default(),
             initial_hash: Bytes32::default(),
             end_parent_chain_block_hash: Bytes32::default(),
+            mel_meta_hash: Bytes32::default(),
             context: 0,
             debug_info,
         };
@@ -1842,6 +1844,7 @@ impl Machine {
             initial_hash: Default::default(),
             context: Default::default(),
             end_parent_chain_block_hash: Default::default(),
+            mel_meta_hash: Default::default(),
             debug_info: Default::default(),
         }
     }
@@ -1880,6 +1883,7 @@ impl Machine {
             stylus_modules: HashMap::default(),
             initial_hash: Bytes32::default(),
             end_parent_chain_block_hash: Bytes32::default(),
+            mel_meta_hash: Bytes32::default(),
             context: 0,
             debug_info: false,
         };
@@ -2714,6 +2718,15 @@ impl Machine {
                     if !module
                         .memory
                         .store_slice_aligned(ptr.into(), &*self.end_parent_chain_block_hash)
+                    {
+                        error!();
+                    }
+                }
+                Opcode::GetMelMetaHash => {
+                    let ptr = value_stack.pop().unwrap().assume_u32();
+                    if !module
+                        .memory
+                        .store_slice_aligned(ptr.into(), &*self.mel_meta_hash)
                     {
                         error!();
                     }
@@ -3563,6 +3576,10 @@ impl Machine {
 
     pub fn set_end_parent_chain_block_hash(&mut self, hash: Bytes32) {
         self.end_parent_chain_block_hash = hash;
+    }
+
+    pub fn set_mel_meta_hash(&mut self, hash: Bytes32) {
+        self.mel_meta_hash = hash;
     }
 
     pub fn set_preimage_resolver(&mut self, resolver: PreimageResolver) {
