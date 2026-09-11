@@ -39,6 +39,9 @@ on:
       run-challenge-b:
         required: false
         type: boolean
+      run-challenge-c:
+        required: false
+        type: boolean
       run-l3challenge:
         required: false
         type: boolean
@@ -90,6 +93,9 @@ on:
       run-systest-race:
         required: false
         type: boolean
+      run-systest-reth:
+        required: false
+        type: boolean
 
 permissions:
   contents: read
@@ -111,7 +117,7 @@ jobs:
     # execution-spec-tests is the one mode that legitimately needs longer: it also
     # builds the nitro-node-dev image (~15m) and then walks ~4.5k spec tests
     # serially at ~1.6s each, for ~2.4h total (NIT-5479).
-    timeout-minutes: ${{ inputs.run-execution-spec-tests && 150 || 90 }}
+    timeout-minutes: ${{ inputs.run-execution-spec-tests && 150 || inputs.run-systest-reth && 120 || 90 }}
     services:
       redis:
         # Only the redis test steps use an external redis instance (--test_redis).
@@ -166,6 +172,18 @@ jobs:
 
       - name: Build external L1 geth
         run: make -j8 build-upstream-geth
+
+      - name: Cache nitro-reth build
+        if: inputs.run-systest-reth
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: nitro-reth
+
+      - name: Build arb-reth
+        if: inputs.run-systest-reth
+        timeout-minutes: 40
+        working-directory: nitro-reth
+        run: cargo build --locked --release -p arb-reth
 
       # --------------------- PATHDB MODE ---------------------
 
@@ -244,6 +262,14 @@ jobs:
           --tags systest --packages './system_tests/v2/systest'
           --timeout 70m --junitfile test-results/junit-systest-pebble.xml
           --systest-args '-systest.max-weight=16 -systest.matrix.db-engine=pebble'
+
+      - name: run v2 system tests (reth follower smoketest)
+        if: inputs.run-systest-reth
+        run: >-
+          ${{ github.workspace }}/.github/workflows/gotestsum.sh
+          --tags systest --packages './system_tests/v2/systest'
+          --timeout 20m --junitfile test-results/junit-systest-reth.xml
+          --systest-args '-systest.tests=MultiNodeSync,DelayInboxSimple,DepositETH -systest.follower-exec=${{ github.workspace }}/nitro-reth/target/release/arb-reth'
 
       - name: run v2 system tests (race)
         if: inputs.run-systest-race
@@ -344,23 +370,38 @@ jobs:
 
       # --------------------- CHALLENGE MODES ---------------------
 
-      # The challenge suite is split across two shards to keep wall-clock off the
-      # CI critical path. The ~8 heavy TestChallengeProtocolBOLD* system tests run
-      # serially at ~4.5min each; the CustomDA group (A) balances against the
-      # ReadInbox/StartStep group plus all the fast tests (B), ~18min each.
-      - name: run challenge tests (CustomDA, A-batch)
+      # Three shards balanced on measured time, not on what the tests are about:
+      # eight heavy TestChallengeProtocolBOLD* run serially at 5.3-6.3 min each,
+      # A and B name three apiece and C sweeps the rest, so a new TestChallenge*
+      # still runs somewhere. C's --skip must list exactly the names A and B run,
+      # or a test is dropped or runs twice. The anchors are load-bearing:
+      # unanchored, TestChallengeProtocolBOLDReadInboxChallenge also matches
+      # ...ReadInboxChallengeWithExternalSigner, running it in two shards. Each
+      # pattern stays on one line because `run: >-` folds a newline into a space.
+      - name: run challenge tests (A-batch)
         if: inputs.run-challenge-a
         run: >-
           ${{ github.workspace }}/.github/workflows/gotestsum.sh --tags challengetest
-          --run TestChallengeProtocolBOLDCustomDA --timeout 70m $COVER
+          --run '^(TestChallengeProtocolBOLDCustomDA_UntrustedSignerCert|TestChallengeProtocolBOLDCustomDA_ValidCertClaimedInvalid|TestChallengeProtocolBOLDReadInboxChallengeWithExternalSigner)$'
+          --timeout 70m $COVER
           --junitfile test-results/junit-challenge-a.xml
 
       - name: run challenge tests (B-batch)
         if: inputs.run-challenge-b
         run: >-
           ${{ github.workspace }}/.github/workflows/gotestsum.sh --tags challengetest
-          --run TestChallenge --skip TestChallengeProtocolBOLDCustomDA --timeout 70m $COVER
+          --run '^(TestChallengeProtocolBOLDCustomDA_EvilDataGoodCert|TestChallengeProtocolBOLDReadInboxChallenge|TestChallengeProtocolBOLDStartStepChallenge)$'
+          --timeout 70m $COVER
           --junitfile test-results/junit-challenge-b.xml
+
+      - name: run challenge tests (C-batch, catch-all)
+        if: inputs.run-challenge-c
+        run: >-
+          ${{ github.workspace }}/.github/workflows/gotestsum.sh --tags challengetest
+          --run TestChallenge
+          --skip '^(TestChallengeProtocolBOLDCustomDA_UntrustedSignerCert|TestChallengeProtocolBOLDCustomDA_ValidCertClaimedInvalid|TestChallengeProtocolBOLDReadInboxChallengeWithExternalSigner|TestChallengeProtocolBOLDCustomDA_EvilDataGoodCert|TestChallengeProtocolBOLDReadInboxChallenge|TestChallengeProtocolBOLDStartStepChallenge)$'
+          --timeout 70m $COVER
+          --junitfile test-results/junit-challenge-c.xml
 
       - name: run L3 challenge tests
         if: inputs.run-l3challenge

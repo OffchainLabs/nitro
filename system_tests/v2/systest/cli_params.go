@@ -30,6 +30,8 @@ var (
 	flagMatrixStates = flag.String("systest.matrix.state-scheme", "", "matrix state schemes, e.g. hash,path")
 	flagMatrixDBs    = flag.String("systest.matrix.db-engine", "", "matrix db engines")
 
+	flagFollowerExec = flag.String("systest.follower-exec", "", "path to an arb-reth binary; eligible tests run an external exec follower with per-block parity checks")
+
 	flagDryRun = flag.Bool("systest.dry-run", false, "print resolved specs and exit without running")
 
 	flagTestTimeout = flag.Duration("systest.test-timeout", defaultTestTimeout, "per-scenario wall-clock backstop against hangs (0 = none); keep below the package -timeout so a hang fails one test, not the whole binary")
@@ -46,6 +48,7 @@ func parseCLI() scheduleParams {
 	if err != nil {
 		panic(err.Error())
 	}
+	p.FollowerExec = *flagFollowerExec
 	p.DefaultStateScheme = envDefaultScheme()
 	return p
 }

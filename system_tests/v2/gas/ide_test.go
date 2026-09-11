@@ -16,6 +16,8 @@ func TestMain(m *testing.M) {
 
 func TestEstimation(t *testing.T) { systest.RunScenarios(t, estimationTests) }
 
+func TestInfraFee(t *testing.T) { systest.RunScenarios(t, infraFeeTests) }
+
 func TestMultigas(t *testing.T) { systest.RunScenarios(t, multigasTests) }
 
 func TestTipCollection(t *testing.T) { systest.RunScenarios(t, tipCollectionTests) }

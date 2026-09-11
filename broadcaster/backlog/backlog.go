@@ -61,7 +61,7 @@ func (b *backlog) Head() BacklogSegment {
 	return b.head.Load()
 }
 
-// Tail return the tail backlogSegment within the backlog.
+// Tail returns the tail backlogSegment within the backlog.
 func (b *backlog) Tail() BacklogSegment {
 	return b.tail.Load()
 }
@@ -174,7 +174,6 @@ func (b *backlog) Append(bm *message.BroadcastMessage) error {
 			segment.nextSegment.Store(nextSegment)
 			prevMsgIdx = segment.End()
 			segment = nextSegment
-			b.tail.Store(segment)
 		}
 
 		err := segment.append(prevMsgIdx, msgToAppend)
@@ -191,6 +190,9 @@ func (b *backlog) Append(bm *message.BroadcastMessage) error {
 		} else if err != nil {
 			return err
 		}
+		// Publish a new segment as tail only once it holds a message. Get compares
+		// end against tail.End() and an empty tail would make it reject every range.
+		b.tail.Store(segment)
 		b.lookupByIndex.Store(uint64(msg.SequenceNumber), segment)
 		b.messageCount.Add(1)
 		// #nosec G115
@@ -218,15 +220,16 @@ func (b *backlog) Get(start, end uint64) (*message.BroadcastMessage, error) {
 	head = b.head.Load()
 	if start < head.Start() {
 		// doing this check after the Lookup call ensures there is no race
-		// condition with a delete call
+		// condition with a delete call, which publishes the new head before
+		// removing lookup entries
 		start = head.Start()
 		segment = head
-		if end < start {
-			// entirely-stale range: segment.Get's index math underflows if end precedes start
-			return nil, errOutOfBounds
-		}
 	} else if err != nil {
 		return nil, err
+	}
+	if start > end {
+		// everything up to end has been deleted
+		return nil, errOutOfBounds
 	}
 
 	bm := &message.BroadcastMessage{Version: 1}
@@ -306,11 +309,14 @@ func (b *backlog) delete(confirmed uint64) {
 		}
 	}
 
-	// tidy up lookup, count and head
-	b.removeFromLookup(start, confirmed)
-	count := b.Count() + start - confirmed - uint64(1)
-	b.messageCount.Store(count)
+	// tidy up head, lookup and count. The head is published first: Get checks
+	// the lookup and then the head, so a lookup miss caused by this delete must
+	// already see the advanced head and clamp to it.
 	b.head.Store(newHead)
+	b.removeFromLookup(start, confirmed)
+	// Subtract confirmed-start+1 in a single atomic step so an add from a
+	// concurrent Append is not lost.
+	b.messageCount.Add(^(confirmed - start))
 }
 
 // removeFromLookup removes all entries from the head segment's start index to
@@ -447,11 +453,8 @@ func (s *backlogSegment) Get(start, end uint64) ([]*message.BroadcastFeedMessage
 	s.messagesLock.RLock()
 	defer s.messagesLock.RUnlock()
 	noMsgs := []*message.BroadcastFeedMessage{}
-	if start < s.start() {
-		return noMsgs, errOutOfBounds
-	}
-
-	if end > s.end() {
+	// start > end can happen when the caller's clamping raced with a delete.
+	if start > end || start < s.start() || end > s.end() {
 		return noMsgs, errOutOfBounds
 	}
 

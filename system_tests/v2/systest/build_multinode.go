@@ -5,13 +5,20 @@ package systest
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/ethclient"
+	"github.com/ethereum/go-ethereum/node"
 
 	"github.com/offchainlabs/nitro/arbnode"
+	"github.com/offchainlabs/nitro/broadcastclient"
+	"github.com/offchainlabs/nitro/execution_consensus"
 	legacystaker "github.com/offchainlabs/nitro/staker/legacy"
+	testenv "github.com/offchainlabs/nitro/util/testhelpers/env"
 )
 
 // buildMultiNodeStack builds a sequencer stack plus a non-sequencer follower.
@@ -39,6 +46,10 @@ func buildMultiNodeStack(t *testing.T, ctx context.Context, spec Spec, overrides
 // Under TopologyStakingValidation it also runs block validation and a staker.
 func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides, env *Env) (*L2Handle, func()) {
 	t.Helper()
+
+	if spec.FollowerExec != "" {
+		return buildExternalFollowerNode(t, ctx, spec, overrides, env)
+	}
 
 	overrides.Exec = slices.Concat(overrides.Exec, overrides.FollowerExec)
 	nodeConfig, chainConfig, execCfg, stackCfg := seedConfigs(t, spec, overrides, arbnode.ConfigDefaultL1NonSequencerTest())
@@ -72,4 +83,85 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 
 	rb.commit()
 	return handle, fullCleanup
+}
+
+// buildExternalFollowerNode attaches the shared external exec client as the
+// follower: consensus runs in-process and drives it over the execution RPC.
+func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides, env *Env) (*L2Handle, func()) {
+	t.Helper()
+
+	// Message 0 is the init message; consensus digests from message 1, so the
+	// harness re-delivers it to the freshly reset exec client itself.
+	initMsg, err := env.L2.Consensus.TxStreamer.GetMessage(0)
+	if err != nil {
+		t.Fatalf("systest: sequencer init message: %v", err)
+	}
+	reth, release := followerExecs.acquire(t, ctx, spec.FollowerExec, initMsg)
+	var rb rollbackGuard
+	rb.stage(release)
+	defer rb.run()
+
+	// The chain spec must reproduce the harness genesis; catch drift loudly
+	// instead of via a confusing parity mismatch at block 0.
+	seqGenesis, err := env.L2.Client.HeaderByNumber(ctx, common.Big0)
+	if err != nil {
+		t.Fatalf("systest: sequencer genesis header: %v", err)
+	}
+	followerGenesis, err := ethclient.NewClient(reth.rpc).HeaderByNumber(ctx, common.Big0)
+	if err != nil {
+		t.Fatalf("systest: follower genesis header: %v", err)
+	}
+	if seqGenesis.Hash() != followerGenesis.Hash() {
+		t.Fatalf("systest: genesis mismatch: sequencer %s, external follower %s; the follower chain spec no longer reproduces the harness genesis", seqGenesis.Hash(), followerGenesis.Hash())
+	}
+
+	nodeConfig, chainConfig, _, stackCfg := seedConfigs(t, spec, overrides, arbnode.ConfigDefaultL1NonSequencerTest())
+	nodeConfig.ExecutionRPCClient.URL = reth.httpURL
+	// The sequencer's feed carries its block hash per message; the follower's
+	// consensus verifies each digest against it and fatals on mismatch.
+	nodeConfig.Feed.Input = broadcastclient.DefaultTestConfig
+	nodeConfig.Feed.Input.URL = []string{fmt.Sprintf("ws://%s/feed", env.L2.Consensus.BroadcastServer.ListenerAddr())}
+
+	stack, err := node.New(stackCfg)
+	if err != nil {
+		t.Fatalf("node.New: %v", err)
+	}
+	rb.stage(func() { closeStack("follower", stack); release() })
+	consensusDB := openStackDB(t, stack, stackCfg.DBEngine == testenv.MemoryDB, "arbitrumdata", true)
+
+	fatalCh := make(chan error, 10)
+	consensusNode := newConsensusNode(t, ctx, "follower", stack, nil, consensusDB, nodeConfig, chainConfig,
+		env.L1.Client, env.L2.Consensus.DeployInfo, nil, nil, nil, fatalCh, env.L1.blobReader, env.L1.wasmRoot, env.L2.Consensus.ParentChain)
+
+	h := &L2Handle{
+		ChainHandle: ChainHandle{Info: env.L2.Info, e: env, name: "follower"},
+		Stack:       stack,
+		Consensus:   consensusNode,
+	}
+	cleanup, err := execution_consensus.InitAndStartExecutionAndConsensusNodes(ctx, stack, nil, consensusNode)
+	if err != nil {
+		consensusNode.StopAndWait()
+		for len(fatalCh) > 0 {
+			t.Logf("follower fatal during InitAndStart: %v", <-fatalCh)
+		}
+		t.Fatalf("follower InitAndStart: %v", err)
+	}
+	stopWatcher := startFatalWatcher(ctx, t, fatalCh)
+	rb.stage(func() { cleanup(); stopWatcher(); release() })
+
+	client, err := reth.dialClient(ctx)
+	if err != nil {
+		t.Fatalf("dial external follower: %v", err)
+	}
+	h.Client = client
+
+	fullCleanup := func() {
+		cleanup()
+		stopWatcher()
+		client.Close()
+		release()
+	}
+	rb.stage(fullCleanup)
+	rb.commit()
+	return h, fullCleanup
 }

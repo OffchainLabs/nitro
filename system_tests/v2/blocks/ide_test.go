@@ -16,3 +16,5 @@ func TestMain(m *testing.M) {
 func TestPending(t *testing.T) { systest.RunScenarios(t, pendingBlockTests) }
 
 func TestHistoricalBlockHash(t *testing.T) { systest.RunScenarios(t, historicalBlockHashTests) }
+
+func TestBlockHash(t *testing.T) { systest.RunScenarios(t, blockHashTests) }

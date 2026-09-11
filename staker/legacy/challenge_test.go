@@ -27,21 +27,30 @@ import (
 	"github.com/offchainlabs/nitro/validator/server_arb"
 )
 
-func DeployOneStepProofEntry(t *testing.T, auth *bind.TransactOpts, client bind.ContractBackend) common.Address {
-	osp0, _, _, err := osp_legacy_gen.DeployOneStepProver0(auth, client)
+// The simulated backend promotes a sent transaction to pending on a background
+// goroutine, and only then bumps the pending nonce that bind reads for the next
+// transaction. Commit waits for that promotion before mining, so each deploy
+// commits before the next one asks for a nonce.
+func DeployOneStepProofEntry(t *testing.T, auth *bind.TransactOpts, backend *backends.SimulatedBackend) common.Address {
+	osp0, _, _, err := osp_legacy_gen.DeployOneStepProver0(auth, backend)
 	Require(t, err)
+	backend.Commit()
 
-	ospMem, _, _, err := osp_legacy_gen.DeployOneStepProverMemory(auth, client)
+	ospMem, _, _, err := osp_legacy_gen.DeployOneStepProverMemory(auth, backend)
 	Require(t, err)
+	backend.Commit()
 
-	ospMath, _, _, err := osp_legacy_gen.DeployOneStepProverMath(auth, client)
+	ospMath, _, _, err := osp_legacy_gen.DeployOneStepProverMath(auth, backend)
 	Require(t, err)
+	backend.Commit()
 
-	ospHostIo, _, _, err := osp_legacy_gen.DeployOneStepProverHostIo(auth, client)
+	ospHostIo, _, _, err := osp_legacy_gen.DeployOneStepProverHostIo(auth, backend)
 	Require(t, err)
+	backend.Commit()
 
-	ospEntry, _, _, err := osp_legacy_gen.DeployOneStepProofEntry(auth, client, osp0, ospMem, ospMath, ospHostIo)
+	ospEntry, _, _, err := osp_legacy_gen.DeployOneStepProofEntry(auth, backend, osp0, ospMem, ospMath, ospHostIo)
 	Require(t, err)
+	backend.Commit()
 	return ospEntry
 }
 
@@ -49,15 +58,16 @@ func CreateChallenge(
 	t *testing.T,
 	ctx context.Context,
 	auth *bind.TransactOpts,
-	client bind.ContractBackend,
+	backend *backends.SimulatedBackend,
 	ospEntry common.Address,
 	inputMachine server_arb.MachineInterface,
 	maxInboxMessage uint64,
 	asserter common.Address,
 	challenger common.Address,
 ) (*mocks_legacy_gen.MockResultReceiver, common.Address) {
-	resultReceiverAddr, _, resultReceiver, err := mocks_legacy_gen.DeployMockResultReceiver(auth, client, common.Address{})
+	resultReceiverAddr, _, resultReceiver, err := mocks_legacy_gen.DeployMockResultReceiver(auth, backend, common.Address{})
 	Require(t, err)
+	backend.Commit()
 
 	machine := inputMachine.CloneMachineInterface()
 	startMachineHash := machine.Hash()
@@ -73,7 +83,7 @@ func CreateChallenge(
 	copy(endHashBytes[:], endMachineHash[:])
 	challenge, _, _, err := mocks_legacy_gen.DeploySingleExecutionChallenge(
 		auth,
-		client,
+		backend,
 		ospEntry,
 		resultReceiverAddr,
 		maxInboxMessage,
@@ -133,7 +143,6 @@ func runChallengeTest(
 	backend.Commit()
 
 	ospEntry := DeployOneStepProofEntry(t, deployer, backend)
-	backend.Commit()
 
 	var asserterMachine, challengerMachine server_arb.MachineInterface
 	var expectedWinner common.Address
@@ -287,7 +296,7 @@ func TestChallengeToTimeout(t *testing.T) {
 	runChallengeTest(t, machine, IncorrectMachine, false, true, 0)
 }
 
-func TestChallengeToTooFarFlaky(t *testing.T) {
+func TestChallengeToTooFar(t *testing.T) {
 	machine := createBaseMachine(t, "read-inboxmsg-10.wasm", []string{"global-state-wrapper.wasm"})
 	Require(t, machine.SetGlobalState(validator.GoGlobalState{PosInBatch: 10}))
 	incorrectMachine := machine.Clone()
