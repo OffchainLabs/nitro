@@ -3384,6 +3384,18 @@ impl Machine {
                     out!(mem_merkle.prove(idx).unwrap_or_default());
                 }
             }
+            GetMelMetaHash => {
+                // No global_state.serialize(): the value is execution context, not global
+                // state. The one-step prover reads the leaf contents followed by the
+                // memory merkle proof, starting at proof offset zero. Do not reorder.
+                let ptr = value_stack.last().unwrap().assume_u32();
+                if let Some(mut idx) = usize::try_from(ptr).ok().filter(|x| x % 32 == 0) {
+                    // Prove the leaf this index is in
+                    idx /= Memory::LEAF_SIZE;
+                    out!(module.memory.get_leaf_data(idx));
+                    out!(mem_merkle.prove(idx).unwrap_or_default());
+                }
+            }
             ReadPreImage | ReadInboxMessage => {
                 let offset = value_stack.last().unwrap().assume_u32();
                 let ptr = value_stack.get(value_stack.len() - 2).unwrap().assume_u32();
