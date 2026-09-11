@@ -3672,6 +3672,22 @@ mod global_state_tests {
         assert_eq!(sample_global_state().serialize(), expected);
     }
 
+    // Uses four pairwise-distinguishable field values so that transposing any
+    // two of them (e.g. block_hash/send_root or batch/pos_in_batch) fails
+    // the assertions below instead of passing unnoticed.
+    #[test]
+    fn go_global_state_from_global_state_maps_fields_in_order() {
+        let gs = GlobalState {
+            bytes32_vals: [bytes32(0xAA), bytes32(0xBB)],
+            u64_vals: [111, 222],
+        };
+        let go_gs: validation::GoGlobalState = gs.into();
+        assert_eq!(go_gs.block_hash, bytes32(0xAA));
+        assert_eq!(go_gs.send_root, bytes32(0xBB));
+        assert_eq!(go_gs.batch, 111);
+        assert_eq!(go_gs.pos_in_batch, 222);
+    }
+
     #[test]
     fn errored_machine_hash_commits_to_global_state() {
         let global_state = GlobalState {
