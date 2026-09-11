@@ -70,10 +70,7 @@ pub(crate) fn build_genesis(
     let supplied_alloc = std::mem::take(&mut genesis.alloc);
 
     // Initialize ArbOS state.
-    let mut state: State<EmptyDB> = StateBuilder::new()
-        .with_database(EmptyDB::default())
-        .with_bundle_update()
-        .build();
+    let mut state: State<EmptyDB> = StateBuilder::new().with_bundle_update().build();
     initialize_arbos_state(
         &mut state,
         &ParsedInitMessage {
@@ -89,16 +86,14 @@ pub(crate) fn build_genesis(
     .map_err(|err| eyre!("initialize_arbos_state: {err}"))?;
 
     state.merge_transitions(BundleRetention::PlainState);
-    let bundle = state.take_bundle();
-
     // Convert generated accounts.
-    for (address, account) in &bundle.state {
-        let Some(info) = &account.info else {
+    for (address, account) in state.take_bundle().state {
+        let Some(info) = account.info else {
             continue;
         };
         let storage = account
             .storage
-            .iter()
+            .into_iter()
             .filter(|(_, value)| !value.present_value.is_zero())
             .map(|(slot, value)| {
                 (
@@ -107,17 +102,15 @@ pub(crate) fn build_genesis(
                 )
             })
             .collect::<BTreeMap<_, _>>();
-        let code = info
-            .code
-            .as_ref()
-            .filter(|code| !code.original_bytes().is_empty())
-            .map(|code| code.original_bytes());
         genesis.alloc.insert(
-            *address,
+            address,
             GenesisAccount {
                 balance: info.balance,
                 nonce: Some(info.nonce),
-                code,
+                code: info
+                    .code
+                    .map(|code| code.original_bytes())
+                    .filter(|code| !code.is_empty()),
                 storage: (!storage.is_empty()).then_some(storage),
                 private_key: None,
             },
@@ -125,27 +118,22 @@ pub(crate) fn build_genesis(
     }
 
     // Merge supplied accounts.
-    for (address, mut supplied) in supplied_alloc {
-        if let Some(mut generated) = genesis.alloc.remove(&address) {
-            generated.balance = supplied.balance;
-            if supplied.nonce.is_some() {
-                generated.nonce = supplied.nonce;
-            }
-            if supplied.code.is_some() {
-                generated.code = supplied.code.take();
-            }
-            if supplied.private_key.is_some() {
-                generated.private_key = supplied.private_key;
-            }
-            let mut storage = generated.storage.take().unwrap_or_default();
-            if let Some(supplied_storage) = supplied.storage.take() {
-                storage.extend(supplied_storage);
-            }
-            generated.storage = (!storage.is_empty()).then_some(storage);
-            genesis.alloc.insert(address, generated);
-        } else {
+    for (address, supplied) in supplied_alloc {
+        let Some(mut generated) = genesis.alloc.remove(&address) else {
             genesis.alloc.insert(address, supplied);
-        }
+            continue;
+        };
+
+        let mut storage = generated.storage.unwrap_or_default();
+        storage.extend(supplied.storage.into_iter().flatten());
+
+        generated.balance = supplied.balance;
+        generated.nonce = supplied.nonce.or(generated.nonce);
+        generated.code = supplied.code.or(generated.code);
+        generated.private_key = supplied.private_key.or(generated.private_key);
+        generated.storage = (!storage.is_empty()).then_some(storage);
+
+        genesis.alloc.insert(address, generated);
     }
 
     // Set canonical header fields.
