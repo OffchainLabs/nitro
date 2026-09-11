@@ -968,15 +968,8 @@ func getMessageExtractor(
 	melReorgDetector chan uint64,
 ) (mel.MELNative, error) {
 	if !config.MessageExtraction.Enable {
-		// Prevent database corruption. If HeadMelStateBlockNumKey exists,
-		// it indicates this node was previously run with Message Extraction (MEL) enabled.
-		// Switching back to the standard inbox reader/tracker is not allowed.
-		hasHeadMelStateBlockNumKey, err := consensusDB.Has(schema.HeadMelStateBlockNumKey)
-		if err != nil {
+		if err := checkNoMELState(consensusDB); err != nil {
 			return nil, err
-		}
-		if hasHeadMelStateBlockNumKey {
-			return nil, errors.New("node already has MEL related database entries and is trying to start inbox reader and tracker, not allowed")
 		}
 		return nil, nil
 	}
