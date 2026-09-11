@@ -2003,6 +2003,8 @@ var (
 	smallStepChallengeLeafHeight = uint64(1 << 10)
 )
 
+const deployOnParentChainTimeout = 10 * time.Minute
+
 // deployCustomDAOSP deploys the OneStepProver contracts configured for custom DA.
 // Returns the address of the custom OneStepProofEntry contract.
 func deployCustomDAOSP(
@@ -2055,6 +2057,11 @@ func deployOnParentChain(
 	chainSupportsBlobs bool,
 	deployConfig DeployConfig,
 ) (*chaininfo.RollupAddresses, *arbostypes.ParsedInitMessage) {
+	// Must precede the transact opts below, which carry this ctx into bind's
+	// nonce, gas and send calls.
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(float64(deployOnParentChainTimeout)*getTestTimeoutScale()))
+	defer cancel()
+
 	var fundingTxs []*types.Transaction
 	for _, acct := range DefaultChainAccounts {
 		if !parentChainInfo.HasAccount(acct) {
