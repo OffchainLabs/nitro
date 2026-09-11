@@ -3769,3 +3769,139 @@ mod global_state_hash_tests {
         assert_eq!(gs.hash(), legacy_two_slot_hash(&gs));
     }
 }
+
+#[cfg(all(test, feature = "native"))]
+mod mel_meta_hash_tests {
+    use std::path::Path;
+
+    use super::*;
+
+    /// 32-byte aligned guest pointer the test module hands to `wavm_get_mel_meta_hash`.
+    const ALIGNED_PTR: u32 = 64;
+
+    /// A minimal module that imports wavm_get_mel_meta_hash, calls it once with `ptr`, then halts.
+    /// The data segment fills the target leaf with a known value so the
+    /// test can tell "written" apart from "left untouched".
+    fn wat(ptr: u32) -> String {
+        format!(
+            r#"(module
+                (import "env" "wavm_get_mel_meta_hash" (func $get_mel_meta_hash (param i32)))
+                (import "env" "wavm_halt_and_set_finished" (func $halt))
+                (memory 1)
+                (data (i32.const {ALIGNED_PTR}) "{value}")
+                (func $entry
+                    (call $get_mel_meta_hash (i32.const {ptr}))
+                    (call $halt))
+                (start $entry))"#,
+            value = "\\ee".repeat(Memory::LEAF_SIZE),
+        )
+    }
+
+    fn build_machine(ptr: u32) -> Machine {
+        let wat = wat(ptr);
+        let wasm = wasmer::wat2wasm(wat.as_bytes()).expect("wat2wasm");
+        let bin = binary::parse(&wasm, Path::new("mel-meta-hash-test")).expect("parse");
+        Machine::from_binaries(
+            &[],
+            bin,
+            false,
+            true,
+            false,
+            false,
+            GlobalState::default(),
+            HashMap::default(),
+            get_empty_preimage_resolver(),
+            None,
+            0,
+        )
+        .expect("from_binaries")
+    }
+
+    fn context_hash() -> Bytes32 {
+        Bytes32(core::array::from_fn(|i| 0x40 + i as u8))
+    }
+
+    fn run_to_completion(mach: &mut Machine) {
+        mach.step_n(1_000).expect("step_n");
+        assert!(mach.is_halted(), "machine did not halt");
+    }
+
+    fn leaf_at(mach: &Machine, ptr: u32) -> [u8; Memory::LEAF_SIZE] {
+        mach.main_module_memory()
+            .get_leaf_data(ptr as usize / Memory::LEAF_SIZE)
+    }
+
+    #[test]
+    fn host_import_maps_to_the_opcode() {
+        let mach = build_machine(ALIGNED_PTR);
+        // Step through the entrypoint into the main module's start function and
+        // check the first host-io the machine stops at is ours.
+        let mut mach = mach;
+        let mut saw_get_mel_meta_hash = false;
+        for _ in 0..1_000 {
+            if mach.is_halted() {
+                break;
+            }
+            if let Some(inst) = mach.get_next_instruction()
+                && inst.opcode == Opcode::GetMelMetaHash
+            {
+                assert!(
+                    mach.next_instruction_is_host_io(),
+                    "GetMelMetaHash must be classified as host io"
+                );
+                saw_get_mel_meta_hash = true;
+                break;
+            }
+            mach.step_n(1).unwrap();
+        }
+        assert!(
+            saw_get_mel_meta_hash,
+            "wavm_get_mel_meta_hash import did not lower to Opcode::GetMelMetaHash"
+        );
+    }
+
+    #[test]
+    fn execute_writes_context_hash_to_guest_pointer() {
+        let mut mach = build_machine(ALIGNED_PTR);
+        assert_eq!(
+            leaf_at(&mach, ALIGNED_PTR),
+            [0xee; Memory::LEAF_SIZE],
+            "data segment known value must be in place before execution"
+        );
+
+        mach.set_mel_meta_hash(context_hash());
+        run_to_completion(&mut mach);
+
+        assert_eq!(mach.get_status(), MachineStatus::Finished);
+        assert_eq!(leaf_at(&mach, ALIGNED_PTR), context_hash().0);
+        // Neighbouring leaves must be untouched.
+        assert_eq!(
+            leaf_at(&mach, ALIGNED_PTR + Memory::LEAF_SIZE as u32),
+            [0u8; Memory::LEAF_SIZE]
+        );
+    }
+
+    #[test]
+    fn zero_value_is_written() {
+        let mut mach = build_machine(ALIGNED_PTR);
+        run_to_completion(&mut mach);
+        assert_eq!(mach.get_status(), MachineStatus::Finished);
+        assert_eq!(leaf_at(&mach, ALIGNED_PTR), [0u8; Memory::LEAF_SIZE]);
+    }
+
+    #[test]
+    fn context_is_preserved_across_clone() {
+        let mut original = build_machine(ALIGNED_PTR);
+        original.set_mel_meta_hash(context_hash());
+
+        let mut cloned = original.clone();
+        assert_eq!(cloned.mel_meta_hash, context_hash());
+
+        // The clone must execute against the same context, independently of the
+        // original being mutated afterwards.
+        original.set_mel_meta_hash(Bytes32::default());
+        run_to_completion(&mut cloned);
+        assert_eq!(cloned.get_status(), MachineStatus::Finished);
+        assert_eq!(leaf_at(&cloned, ALIGNED_PTR), context_hash().0);
+    }
+}
