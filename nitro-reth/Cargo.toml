@@ -31,6 +31,8 @@ members = [
     "crates/arb-bench",
     "crates/arbos",
     "crates/arbos-types",
+    "crates/mel0/chain-storage",
+    "crates/mel0/recording",
     "bin/arb-mel-node",
     "bin/arb-reth",
     "bin/arb-replay",
@@ -78,6 +80,8 @@ arb-test-harness = { path = "crates/arb-test-harness" }
 arb-spec-tests = { path = "crates/arb-spec-tests" }
 arbos = { path = "crates/arbos" }
 arbos-types = { path = "crates/arbos-types" }
+mel0-chain-storage = { path = "crates/mel0/chain-storage" }
+mel0-recording = { path = "crates/mel0/recording" }
 
 # Reth SDK (official)
 reth = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
@@ -163,6 +167,7 @@ alloy-rpc-types-beacon = { version = "1.8.2" }
 alloy-rpc-types-engine = { version = "1.8.2", default-features = false }
 alloy-rpc-types-trace = { version = "1.8.2" }
 alloy-serde = { version = "1.8.2" }
+alloy-json-rpc = { version = "1.8.2" }
 alloy-transport = { version = "1.8.2" }
 alloy-sol-types = { version = "1.5.6" }
 alloy-trie = { version = "0.9.4" }
@@ -198,6 +203,7 @@ c-kzg = { version = "2.1.7" }
 thiserror = { version = "2" }
 serde = { version = "1" }
 serde_json = { version = "1" }
+tower = { version = "0.5" }
 tokio = { version = "1" }
 tracing = { version = "0.1" }
 rustc-hash = { version = "2.1" }

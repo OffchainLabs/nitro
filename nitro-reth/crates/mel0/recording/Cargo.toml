@@ -1,0 +1,33 @@
+[package]
+name = "mel0-recording"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+mel0-chain-storage = { workspace = true }
+
+alloy-primitives = { workspace = true }
+alloy-provider = { workspace = true }
+alloy-rpc-types-eth = { workspace = true }
+alloy-transport = { workspace = true }
+async-trait = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+# The trie builders the recording tests build their state from.
+mel0-chain-storage = { workspace = true, features = ["test-utils"] }
+alloy-consensus = { workspace = true }
+alloy-rlp = { workspace = true }
+alloy-rpc-client = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+# A transport that captures the outgoing request, to assert the block pinning.
+alloy-json-rpc = { workspace = true }
+tower = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
