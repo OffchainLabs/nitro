@@ -77,8 +77,8 @@ func (f *staticConfigFetcher) Start(context.Context) {}
 func (f *staticConfigFetcher) StopAndWait()          {}
 func (f *staticConfigFetcher) Started() bool         { return true }
 
-// TestGetInboxTrackerAndReaderMEL pins the wiring decision that both the legacy inbox tracker and
-// reader are skipped whenever messages come from MEL, natively extracted or consumed over RPC.
+// TestGetInboxTrackerAndReaderMEL pins the wiring decision that the legacy inbox tracker and
+// reader are skipped only when native message extraction is enabled.
 // createNodeImpl rejects a node that ends up with both, so this is the invariant feeding that check.
 func TestGetInboxTrackerAndReaderMEL(t *testing.T) {
 	t.Parallel()
@@ -100,11 +100,12 @@ func TestGetInboxTrackerAndReaderMEL(t *testing.T) {
 			},
 		},
 		{
-			name: "mel over rpc disables the inbox tracker and reader",
+			name: "mel over rpc keeps the inbox tracker and reader",
 			mutate: func(c *Config) {
 				c.MELRPCClient.URL = melRPCTestURL
 				c.RPCServer.Enable = true
 			},
+			wantInbox: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

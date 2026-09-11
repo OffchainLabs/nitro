@@ -808,8 +808,8 @@ func getInboxTrackerAndReader(
 	sequencerInbox *SequencerInbox,
 	fatalErrChan chan<- error,
 ) (*InboxTracker, *InboxReader, error) {
-	// Disabled under native MEL and under mel-rpc-client alike: either way messages come from MEL.
-	if config.MessageExtraction.Enable || config.MELRPCClient.URL != "" {
+	// Disabled under native MEL: messages come from MEL message extraction.
+	if config.MessageExtraction.Enable {
 		log.Info("Inbox reader and tracker disabled")
 		return nil, nil, nil
 	}
