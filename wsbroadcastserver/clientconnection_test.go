@@ -172,6 +172,25 @@ func TestClientConnectionSendsMessagesBroadcastBeforeRegistration(t *testing.T) 
 	expectSequenceNumbers(t, readSequenceNumbers(t, ctx, clientConn, 2), 0, 1)
 }
 
+// A request past the end of the backlog records that end as last sent without sending anything,
+// so it has to set sentAny with it or the dedup treats every sequence number as still unsent.
+func TestClientConnectionRequestPastBacklogEndSkipsOlderMessages(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	bklg := newTestBacklog()
+	if err := bklg.Append(m.CreateDummyBroadcastMessage(sequenceNumberRange(0, 2))); err != nil {
+		t.Fatal(err)
+	}
+	cc, clientConn, actions := startTestClientConnection(t, ctx, bklg, 10)
+	awaitRegisterAction(t, actions)
+	cc.Registered()
+
+	cc.out <- liveMessage(t, m.CreateDummyBroadcastMessage([]arbutil.MessageIndex{2}))
+	cc.out <- liveMessage(t, m.CreateDummyBroadcastMessage([]arbutil.MessageIndex{3}))
+
+	expectSequenceNumbers(t, readSequenceNumbers(t, ctx, clientConn, 1), 3)
+}
+
 func TestClientConnectionCatchesUpFromFirstMessage(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
