@@ -103,9 +103,15 @@ func TestSetMelMetaHashRejectsFrozenMachine(t *testing.T) {
 	testhelpers.RequireImpl(t, err)
 	defer machine.Destroy()
 
+	if got := machine.GetMelMetaHash(); got != (common.Hash{}) {
+		t.Fatalf("fresh machine must report a zero MEL meta hash, got %v", got)
+	}
 	hash := common.HexToHash("0x579154ab07094bb990478a43b2e47967e3f749ee2baac2aaada1a2bae57532c9")
 	if err := machine.SetMelMetaHash(hash); err != nil {
 		t.Fatalf("SetMelMetaHash on a live machine must succeed, got %v", err)
+	}
+	if got := machine.GetMelMetaHash(); got != hash {
+		t.Fatalf("GetMelMetaHash returned %v, want %v", got, hash)
 	}
 	// Setting execution context must not perturb the machine hash.
 	before := machine.Hash()
@@ -126,5 +132,39 @@ func TestSetMelMetaHashRejectsFrozenMachine(t *testing.T) {
 	defer clone.Destroy()
 	if err := clone.SetMelMetaHash(hash); err != nil {
 		t.Fatalf("SetMelMetaHash on a clone of a frozen machine must succeed, got %v", err)
+	}
+}
+
+func TestCloneCarriesMelMetaHash(t *testing.T) {
+	_, filename, _, _ := runtime.Caller(0)
+	wasmDir := path.Join(path.Dir(filename), "../../crates/prover/test-cases/")
+	wasmPath := path.Join(wasmDir, "global-state.wasm")
+	modulePaths := []string{path.Join(wasmDir, "global-state-wrapper.wasm")}
+
+	original, err := LoadSimpleMachine(wasmPath, modulePaths, true)
+	testhelpers.RequireImpl(t, err)
+	defer original.Destroy()
+
+	hash := common.HexToHash("0x579154ab07094bb990478a43b2e47967e3f749ee2baac2aaada1a2bae57532c9")
+	testhelpers.RequireImpl(t, original.SetMelMetaHash(hash))
+
+	clone := original.Clone()
+	defer clone.Destroy()
+	if got := clone.GetMelMetaHash(); got != hash {
+		t.Fatalf("clone must carry the MEL meta hash: got %v, want %v", got, hash)
+	}
+	if clone.Hash() != original.Hash() {
+		t.Fatal("clone must have the same machine hash as the original")
+	}
+
+	// The clone owns its copy: changing either side must not leak to the other.
+	other := common.HexToHash("0x01")
+	testhelpers.RequireImpl(t, original.SetMelMetaHash(other))
+	if got := clone.GetMelMetaHash(); got != hash {
+		t.Fatalf("setting the original changed the clone: got %v", got)
+	}
+	testhelpers.RequireImpl(t, clone.SetMelMetaHash(common.Hash{}))
+	if got := original.GetMelMetaHash(); got != other {
+		t.Fatalf("setting the clone changed the original: got %v", got)
 	}
 }
