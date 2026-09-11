@@ -73,11 +73,10 @@ func stackOverflowWatFile(t *testing.T) string {
 	return stackOverflowWatPath
 }
 
-// saveAndRestoreNativeStackGlobals saves the current process-wide Wasmer stack
-// size and allowFallback flag, restoring both when the test finishes. Tests that
-// modify these via StylusTargetConfig must call this to avoid polluting other
-// tests running in the same process.
-func saveAndRestoreNativeStackGlobals(t *testing.T) {
+// isolateStylusProcessState registers a cleanup that restores the stack size and
+// allowFallback flag and drops the compiled-module cache a cranelift retry
+// replaces. Call before the node is built, or it saves the test's own values.
+func isolateStylusProcessState(t *testing.T) {
 	t.Helper()
 	savedSize := programs.GetNativeStackSize()
 	savedFallback := programs.GetAllowFallback()
@@ -85,6 +84,9 @@ func saveAndRestoreNativeStackGlobals(t *testing.T) {
 		programs.SetInitialNativeStackSize(savedSize)
 		programs.DrainStackPool()
 		programs.SetAllowFallback(savedFallback)
+		// Clearing the long-term cache moves its entries into the LRU.
+		programs.ClearWasmLongTermCache()
+		programs.ClearWasmLruCache()
 	})
 }
 
@@ -102,7 +104,7 @@ func TestProgramNativeStackOverflowRecovery(t *testing.T) {
 }
 
 func testProgramNativeStackOverflowRecovery(t *testing.T, builderOpts ...func(*NodeBuilder)) {
-	saveAndRestoreNativeStackGlobals(t)
+	isolateStylusProcessState(t)
 	builderOpts = append(builderOpts, func(b *NodeBuilder) {
 		b.DontParalellise()                                   // mutates process-wide native stack size
 		b.execConfig.StylusTarget.NativeStackSize = 64 * 1024 // 64 KB
@@ -157,7 +159,7 @@ func TestProgramNativeStackOverflowNoFallback(t *testing.T) {
 }
 
 func testProgramNativeStackOverflowNoFallback(t *testing.T, builderOpts ...func(*NodeBuilder)) {
-	saveAndRestoreNativeStackGlobals(t)
+	isolateStylusProcessState(t)
 	builderOpts = append(builderOpts, func(b *NodeBuilder) {
 		b.DontParalellise() // mutates process-wide native stack size
 		b.execConfig.StylusTarget.NativeStackSize = 64 * 1024
@@ -214,7 +216,7 @@ func TestProgramCraneliftPersistenceIntegration(t *testing.T) {
 }
 
 func testProgramCraneliftPersistenceIntegration(t *testing.T, builderOpts ...func(*NodeBuilder)) {
-	saveAndRestoreNativeStackGlobals(t)
+	isolateStylusProcessState(t)
 	builderOpts = append(builderOpts, func(b *NodeBuilder) {
 		b.DontParalellise() // mutates process-wide native stack size
 		b.execConfig.StylusTarget.NativeStackSize = 64 * 1024
@@ -292,7 +294,7 @@ func TestProgramCraneliftTargetCacheRegistration(t *testing.T) {
 }
 
 func testProgramCraneliftTargetCacheRegistration(t *testing.T, builderOpts ...func(*NodeBuilder)) {
-	saveAndRestoreNativeStackGlobals(t)
+	isolateStylusProcessState(t)
 	builderOpts = append(builderOpts, func(b *NodeBuilder) {
 		b.DontParalellise()                                   // mutates process-wide native stack size
 		b.execConfig.StylusTarget.NativeStackSize = 64 * 1024 // small stack to trigger overflow
