@@ -25,6 +25,10 @@ type ValidationInput struct {
 	DelayedMsg    []byte
 	StartState    GoGlobalState
 	DebugChain    bool
+	// MelMetaHash is keccak256(MEL_META), where MEL_META is the 52-byte
+	// abi.encodePacked(bytes32 targetBlockHash, address melConfig) and
+	// zero for pre-MEL validations.
+	MelMetaHash common.Hash
 }
 
 func CopyPreimagesInto(dest, source daprovider.PreimagesMap) {
