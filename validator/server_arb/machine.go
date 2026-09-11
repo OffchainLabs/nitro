@@ -166,6 +166,22 @@ func (m *ArbitratorMachine) SetGlobalState(globalState validator.GoGlobalState) 
 	return nil
 }
 
+// SetMelMetaHash sets the MEL metadata hash that get_mel_meta_hash returns to the replay machine
+func (m *ArbitratorMachine) SetMelMetaHash(hash common.Hash) error {
+	defer runtime.KeepAlive(m)
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	if m.frozen {
+		return errors.New("machine frozen")
+	}
+	hashBytes := [32]u8{}
+	for index, b := range hash.Bytes() {
+		hashBytes[index] = u8(b)
+	}
+	C.arbitrator_set_mel_meta_hash(m.ptr, &C.struct_Bytes32{hashBytes})
+	return nil
+}
+
 func (m *ArbitratorMachine) GetGlobalState() validator.GoGlobalState {
 	defer runtime.KeepAlive(m)
 	m.mutex.Lock()
