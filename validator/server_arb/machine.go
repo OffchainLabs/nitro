@@ -182,6 +182,18 @@ func (m *ArbitratorMachine) SetMelMetaHash(hash common.Hash) error {
 	return nil
 }
 
+func (m *ArbitratorMachine) GetMelMetaHash() common.Hash {
+	defer runtime.KeepAlive(m)
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	cHash := C.arbitrator_get_mel_meta_hash(m.ptr)
+	var hash common.Hash
+	for i := range hash {
+		hash[i] = byte(cHash.bytes[i])
+	}
+	return hash
+}
+
 func (m *ArbitratorMachine) GetGlobalState() validator.GoGlobalState {
 	defer runtime.KeepAlive(m)
 	m.mutex.Lock()

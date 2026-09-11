@@ -311,6 +311,15 @@ pub unsafe extern "C" fn arbitrator_set_mel_meta_hash(mach: *mut Machine, hash: 
     }
 }
 
+/// Returns the MEL metadata hash currently installed on the machine (zero if none was set).
+///
+/// # Safety
+/// `mach` must point to a valid, non-null `Machine`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn arbitrator_get_mel_meta_hash(mach: *const Machine) -> Bytes32 {
+    unsafe { (*mach).get_mel_meta_hash() }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arbitrator_set_context(mach: *mut Machine, context: u64) {
     unsafe {

@@ -3594,6 +3594,10 @@ impl Machine {
         self.mel_meta_hash = hash;
     }
 
+    pub fn get_mel_meta_hash(&self) -> Bytes32 {
+        self.mel_meta_hash
+    }
+
     pub fn set_preimage_resolver(&mut self, resolver: PreimageResolver) {
         self.preimage_resolver.resolver = resolver;
     }
