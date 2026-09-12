@@ -3012,6 +3012,7 @@ func initDefaultTestLog() {
 
 func TestMain(m *testing.M) {
 	initDefaultTestLog()
+	testhelpers.StartHangDump()
 	initTestCollection()
 	code := m.Run()
 	os.Exit(code)

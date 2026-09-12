@@ -13,6 +13,8 @@ import (
 	"runtime/debug"
 	"testing"
 	"time"
+
+	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
 // defaultTestTimeout is the per-scenario wall-clock backstop when no
@@ -56,6 +58,7 @@ func Run(t *testing.T) {
 
 // RunTestMain is the shared TestMain body.
 func RunTestMain(m *testing.M) {
+	testhelpers.StartHangDump()
 	code := m.Run()
 	validators.shutdown()
 	followerExecs.shutdown()
