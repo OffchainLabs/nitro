@@ -355,7 +355,8 @@ func (cc *ClientConnection) Start(parentCtx context.Context) {
 								cc.Remove()
 								return
 							}
-							start = chunkEnd + 1
+							cc.markSent(uint64(bm.Messages[len(bm.Messages)-1].SequenceNumber))
+							start = cc.nextSeqNum()
 						}
 					}
 					cc.backlogSent = true

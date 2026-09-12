@@ -376,4 +376,9 @@ func TestClientConnectionCatchesUpOnFirstLiveMessageAboveRequested(t *testing.T)
 
 	want := sequenceNumberRange(5000, 5101)
 	expectSequenceNumbers(t, readSequenceNumbers(t, ctx, clientConn, len(want)), want...)
+
+	// A re-broadcast inside the caught-up range is a duplicate and must be skipped.
+	cc.out <- liveMessage(t, m.CreateDummyBroadcastMessage([]arbutil.MessageIndex{5050}))
+	cc.out <- liveMessage(t, m.CreateDummyBroadcastMessage([]arbutil.MessageIndex{5102}))
+	expectSequenceNumbers(t, readSequenceNumbers(t, ctx, clientConn, 1), 5102)
 }
