@@ -90,15 +90,10 @@ func runMultiGasRefundDrain(env *systest.Env, initialSetup, triggerDrain pricing
 
 	endBalance := env.L2.BalanceAt(userAddr)
 
-	// Confirm a drain actually happened; otherwise the bug can't reproduce.
-	peak := receipts[0].EffectiveGasPrice
-	for _, r := range receipts {
-		if r.EffectiveGasPrice.Cmp(peak) > 0 {
-			peak = r.EffectiveGasPrice
-		}
-	}
+	// The fall has to come after triggerDrain, so the reference is the last pre-drain receipt.
+	preDrain := receipts[pumpTxs-1].EffectiveGasPrice
 	final := receipts[len(receipts)-1].EffectiveGasPrice
-	env.True(peak.Cmp(final) > 0, "base fee did not fall during the run; bug cannot reproduce: peak %v final %v", peak, final)
+	env.True(preDrain.Cmp(final) > 0, "base fee did not fall after the drain trigger: pre-drain %v final %v", preDrain, final)
 
 	expectedPaid := new(big.Int)
 	for _, r := range receipts {
