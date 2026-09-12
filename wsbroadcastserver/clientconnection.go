@@ -201,6 +201,7 @@ func (cc *ClientConnection) writeBacklogGap(ctx context.Context) error {
 			log.Debug("skipping backlog catch-up after registration", "client", cc.Name, "start", start, "err", err)
 			return nil
 		}
+		log.Debug("backlog starts above the client's position, sending from the head", "client", cc.Name, "start", start, "head", head.Start())
 		segment = head
 	}
 	return cc.writeBacklog(ctx, segment, start)
@@ -320,15 +321,14 @@ func (cc *ClientConnection) Start(parentCtx context.Context) {
 				}
 
 				if !cc.backlogSent && msg.sequenceNumber != nil {
-					expSeqNum := cc.nextSeqNum()
-					if head := cc.backlog.Head(); !backlog.IsBacklogSegmentNil(head) && expSeqNum < head.Start() {
-						// Messages before the head were confirmed and pruned; Get rejects a range
-						// that ends below it rather than clamping.
-						expSeqNum = head.Start()
+					start := cc.nextSeqNum()
+					if head := cc.backlog.Head(); !backlog.IsBacklogSegmentNil(head) && start < head.Start() {
+						log.Debug("backlog starts above the client's position, sending from the head", "client", cc.Name, "start", start, "head", head.Start())
+						start = head.Start()
 					}
-					if uint64(*msg.sequenceNumber) > expSeqNum {
+					if uint64(*msg.sequenceNumber) > start {
 						catchupSeqNum := uint64(*msg.sequenceNumber) - 1
-						for start := expSeqNum; start <= catchupSeqNum; {
+						for start <= catchupSeqNum {
 							select {
 							case <-ctx.Done():
 								return
@@ -337,16 +337,24 @@ func (cc *ClientConnection) Start(parentCtx context.Context) {
 							chunkEnd := nextChunkEnd(start, catchupSeqNum)
 							bm, err := cc.backlog.Get(start, chunkEnd)
 							if err != nil {
+								// Get fails rather than moving start when a confirm pruned the whole chunk.
+								if head := cc.backlog.Head(); !backlog.IsBacklogSegmentNil(head) && start < head.Start() {
+									log.Warn("backlog pruned past the catch-up position, sending from the head", "client", cc.Name, "start", start, "head", head.Start())
+									start = head.Start()
+									continue
+								}
 								logWarn(err, fmt.Sprintf("error reading messages %d to %d from backlog", start, chunkEnd))
 								cc.Remove()
 								return
 							}
-							// Get clamps start up to the head and still reports success, so a
-							// confirm between chunks would otherwise skip a range silently.
-							if len(bm.Messages) == 0 || uint64(bm.Messages[0].SequenceNumber) != start {
-								log.Warn("backlog pruned past the catch-up position, dropping client to resync", "client", cc.Name, "start", start, "chunkEnd", chunkEnd)
+							if len(bm.Messages) == 0 {
+								logWarn(errors.New("empty read"), fmt.Sprintf("error reading messages %d to %d from backlog", start, chunkEnd))
 								cc.Remove()
 								return
+							}
+							// Get moves start up to the head and still reports success.
+							if first := uint64(bm.Messages[0].SequenceNumber); first != start {
+								log.Warn("backlog pruned past the catch-up position, sending from the head", "client", cc.Name, "start", start, "head", first)
 							}
 
 							err = cc.writeBroadcastMessage(bm)
