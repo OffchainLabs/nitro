@@ -86,9 +86,6 @@ jobs:
               - 'crates/tools/wasmer/**'
             changelog:
               - 'changelog/**.md'
-              # Agent guidance living in changelog/, not fragments for unclog.
-              - '!changelog/AGENTS.md'
-              - '!changelog/CLAUDE.md'
             code:
               - '**'
               - '!CHANGELOG.md'

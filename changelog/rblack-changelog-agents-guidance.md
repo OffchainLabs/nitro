@@ -1,2 +1,2 @@
 ### Ignored
-- Contributor docs only; no change to the node.
+- Changelog fragment guidance in the root `AGENTS.md`.
