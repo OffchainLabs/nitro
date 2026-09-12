@@ -358,8 +358,8 @@ func (cc *ClientConnection) Start(parentCtx context.Context) {
 							start = chunkEnd + 1
 						}
 					}
+					cc.backlogSent = true
 				}
-				cc.backlogSent = true
 
 				err := cc.writeRaw(msg.data)
 				if err != nil {

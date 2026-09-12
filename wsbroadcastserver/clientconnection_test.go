@@ -319,6 +319,44 @@ type nilTailBacklog struct{ backlog.Backlog }
 
 func (nilTailBacklog) Tail() backlog.BacklogSegment { return nil }
 
+// confirmMessage is what doBroadcast queues for a Confirm: a BroadcastMessage with no Messages,
+// so the ClientManager gives it no sequence number.
+func confirmMessage(t *testing.T, confirmed arbutil.MessageIndex) message {
+	t.Helper()
+	bm := &m.BroadcastMessage{
+		Version:                        m.V1,
+		ConfirmedSequenceNumberMessage: &m.ConfirmedSequenceNumberMessage{SequenceNumber: confirmed},
+	}
+	notCompressed, _, err := serializeMessage(bm, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return message{data: notCompressed.Bytes(), sequenceNumber: nil}
+}
+
+// A confirm arriving before the first live message must not disarm the catch-up, or messages
+// appended during registration that writeBacklogGap declined are never sent.
+func TestClientConnectionCatchesUpAfterConfirmArrivesFirst(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	bklg := newTestBacklog()
+	cc, clientConn, actions := startTestClientConnection(t, ctx, nilTailBacklog{bklg}, 0)
+	awaitRegisterAction(t, actions)
+
+	if err := bklg.Append(m.CreateDummyBroadcastMessage([]arbutil.MessageIndex{0, 1})); err != nil {
+		t.Fatal(err)
+	}
+	cc.Registered()
+	cc.out <- confirmMessage(t, 0)
+	live := m.CreateDummyBroadcastMessage([]arbutil.MessageIndex{2})
+	if err := bklg.Append(live); err != nil {
+		t.Fatal(err)
+	}
+	cc.out <- liveMessage(t, live)
+
+	expectSequenceNumbers(t, readSequenceNumbers(t, ctx, clientConn, 3), 0, 1, 2)
+}
+
 func TestClientConnectionCatchesUpOnFirstLiveMessageAboveRequested(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
