@@ -39,7 +39,7 @@ func testRunMultiGasRefundDuringDrainWithConstraints(env *systest.Env) {
 
 // runMultiGasRefundDrain runs a pump-and-drain scenario and asserts that the sender's balance
 // delta equals Σ(EffectiveGasPrice × GasUsed). initialSetup creates the pricing pressure,
-// triggerDrain releases it so the next block's base fee crashes.
+// triggerDrain releases it so the base fee crashes.
 func runMultiGasRefundDrain(env *systest.Env, initialSetup, triggerDrain pricingStep) {
 	// Raise the fee cap so the pump burst isn't rejected when base fee spikes.
 	env.L2.Info.GasPrice = big.NewInt(100 * params.GWei)
@@ -90,10 +90,12 @@ func runMultiGasRefundDrain(env *systest.Env, initialSetup, triggerDrain pricing
 
 	endBalance := env.L2.BalanceAt(userAddr)
 
-	// The fall has to come after triggerDrain, so the reference is the last pre-drain receipt.
-	preDrain := receipts[pumpTxs-1].EffectiveGasPrice
+	// The header base fee is set before the start tx updates the pricing state. The block after
+	// the trigger is therefore priced pre-drain while the state has already fallen, and that is
+	// the only block where the refund can fire.
+	inWindow := receipts[pumpTxs].EffectiveGasPrice
 	final := receipts[len(receipts)-1].EffectiveGasPrice
-	env.True(preDrain.Cmp(final) > 0, "base fee did not fall after the drain trigger: pre-drain %v final %v", preDrain, final)
+	env.True(inWindow.Cmp(final) > 0, "drain window not exercised: in-window %v final %v", inWindow, final)
 
 	expectedPaid := new(big.Int)
 	for _, r := range receipts {
