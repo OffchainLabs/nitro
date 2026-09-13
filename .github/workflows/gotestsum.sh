@@ -351,10 +351,3 @@ echo "$cmd"
 if ! eval "$cmd"; then
   exit 1
 fi
-
-# gotestsum's own rerun records a recovered test as passed; this one writes a
-# separate report, so without this the leg is green while its report still says
-# the test failed — and _codecov.yml feeds every junit*.xml in as test results.
-if [ "$junitfile" != "" ] && [ "$retry_junitfile" != "" ]; then
-  python3 "$(dirname "${BASH_SOURCE[0]}")/junit_failures.py" --reconcile "$junitfile" "$retry_junitfile"
-fi
