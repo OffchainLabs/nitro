@@ -2333,17 +2333,35 @@ func StartWatchChanErr(t *testing.T, ctx context.Context, feedErrChan chan error
 // The check function should handle errors by logging and returning false, not by calling Fatal/Require.
 func pollUntil(t *testing.T, ctx context.Context, timeout time.Duration, interval time.Duration, desc string, check func() bool) {
 	t.Helper()
+	pollUntilNoError(t, ctx, timeout, interval, desc, func() error {
+		if check() {
+			return nil
+		}
+		return errPollAgain
+	})
+}
+
+// errPollAgain reports "not yet" from a bool check, which has no cause to name.
+var errPollAgain = errors.New("condition not met")
+
+// pollUntilNoError is pollUntil for checks that know why they failed: the last
+// error goes into the fatal message, so a persistent RPC failure names itself
+// instead of surfacing as a bare timeout.
+func pollUntilNoError(t *testing.T, ctx context.Context, timeout time.Duration, interval time.Duration, desc string, check func() error) {
+	t.Helper()
 	timeout = time.Duration(float64(timeout) * getTestTimeoutScale())
 	deadline := time.Now().Add(timeout)
 	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
 		deadline = ctxDeadline
 	}
 	iterations := 0
+	var lastErr error
 	for {
 		if ctx.Err() != nil {
 			t.Fatalf("context cancelled while waiting for %s after %d iterations: %v", desc, iterations, ctx.Err())
 		}
-		if check() {
+		lastErr = check()
+		if lastErr == nil {
 			return
 		}
 		iterations++
@@ -2352,7 +2370,10 @@ func pollUntil(t *testing.T, ctx context.Context, timeout time.Duration, interva
 		}
 		time.Sleep(interval)
 	}
-	t.Fatalf("timed out waiting for %s after %d iterations", desc, iterations)
+	if errors.Is(lastErr, errPollAgain) {
+		t.Fatalf("timed out waiting for %s after %d iterations", desc, iterations)
+	}
+	t.Fatalf("timed out waiting for %s after %d iterations, last error: %v", desc, iterations, lastErr)
 }
 
 // retryUntilFound retries fn until it succeeds, retrying only errors whose message

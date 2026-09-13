@@ -71,6 +71,15 @@ hook_script="${repo_root}/scripts/pre-push-private-check.sh"
 prefers_ssh=0
 detect_prefers_ssh
 
+# warn_guard_not_installed <what-failed>
+# Shared so both install failures describe the same resulting state the same way.
+warn_guard_not_installed() {
+  echo "WARNING: $1." >&2
+  echo "         The pre-push guard is not installed, so pushes from this checkout are" >&2
+  echo "         unguarded and 'make check-submodules' will keep reporting it." >&2
+  echo "         Make that path writable, then re-run 'make init-submodules'." >&2
+}
+
 # install_pre_push_hook <target-hook-path>
 #
 # Writes a shell hook that locates pre-push-private-check.sh in the tree being
@@ -88,10 +97,18 @@ install_pre_push_hook() {
     echo "         run for pushes from this checkout until that is fixed." >&2
   fi
 
-  mkdir -p "$tgt_hooks_dir" || {
-    echo "ERROR: failed to create $tgt_hooks_dir" >&2
-    return 1
-  }
+  # Warn for the same reason the write failure below does: a hooks dir we
+  # cannot create must not strand the run with the routing half applied.
+  # Something already at the path is a different fault and stays fatal —
+  # shell cannot read errno, so it is separated by testing after mkdir fails.
+  if ! mkdir -p "$tgt_hooks_dir" 2>/dev/null; then
+    if [ -e "$tgt_hooks_dir" ] || [ -L "$tgt_hooks_dir" ]; then
+      echo "ERROR: $tgt_hooks_dir exists and is not a directory." >&2
+      return 1
+    fi
+    warn_guard_not_installed "could not create $tgt_hooks_dir"
+    return 0
+  fi
 
   if [ -e "$tgt_hook" ] && ! grep -qF "$sentinel" "$tgt_hook" 2>/dev/null; then
     echo "WARNING: $tgt_hook exists and wasn't installed by this script; leaving it alone." >&2
@@ -103,7 +120,11 @@ install_pre_push_hook() {
   # Write atomically (tmp + mv) so a killed script never leaves a
   # half-written hook that would break all future pushes.
   tmp="${tgt_hook}.tmp.$$"
-  cat > "$tmp" <<EOF
+  write_rc=0
+  # Suppressed so the shell's own redirect error is not a second message for
+  # the failure warned about below; ahead of the redirect because zsh reports
+  # a failed one to whatever stderr the left-to-right pass has open by then.
+  cat 2>/dev/null > "$tmp" <<EOF || write_rc=$?
 #!/bin/sh
 $sentinel
 # Installed by scripts/configure-private-submodules.sh.
@@ -133,8 +154,13 @@ case "\${_origin%/}" in
 esac
 exit 0
 EOF
-  chmod +x "$tmp"
-  mv "$tmp" "$tgt_hook"
+  # A hooks dir we cannot write — root-owned, most likely — must not take the
+  # rest of the run down with it; check-submodules reports the gap afterwards.
+  if [ "$write_rc" -ne 0 ] || ! chmod +x "$tmp" 2>/dev/null || ! mv "$tmp" "$tgt_hook" 2>/dev/null; then
+    warn_guard_not_installed "could not install the pre-push guard at $tgt_hook"
+    rm -f "$tmp" 2>/dev/null || :
+    return 0
+  fi
 }
 
 # Parent-scope hook: protects the nitro-private repo itself from an

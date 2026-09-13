@@ -29,13 +29,13 @@ import (
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbnode/parent"
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
+	"github.com/offchainlabs/nitro/bold/testing/setup"
 	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	nitroinit "github.com/offchainlabs/nitro/cmd/nitro/init"
 	"github.com/offchainlabs/nitro/daprovider"
-	"github.com/offchainlabs/nitro/deploy"
+	"github.com/offchainlabs/nitro/solgen/go/localgen"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
-	"github.com/offchainlabs/nitro/solgen/go/rollup_legacy_gen"
-	"github.com/offchainlabs/nitro/solgen/go/upgrade_executorgen"
+	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
 	"github.com/offchainlabs/nitro/util/containers"
 	"github.com/offchainlabs/nitro/util/headerreader"
@@ -49,8 +49,11 @@ import (
 // Validator stakes in the staking-validation topology.
 var defaultL1Accounts = []string{"RollupOwner", "Sequencer", "Validator", "User"}
 
-// maxL1DataSize bounds sequencer-inbox batch data on the parent chain.
-const maxL1DataSize = 117964
+const (
+	blockChallengeLeafHeight     = uint64(1 << 5)
+	bigStepChallengeLeafHeight   = uint64(1 << 10)
+	smallStepChallengeLeafHeight = uint64(1 << 10)
+)
 
 // simulatedParentChainID matches geth's DeveloperGenesisBlock chain id (1337).
 var simulatedParentChainID = big.NewInt(1337)
@@ -94,7 +97,7 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 		t.Fatalf("no wasm module root found under target/machines; run `make build-replay-env`")
 	}
 
-	addresses, initMsg := deployRollup(t, ctx, l1Info, l1Client, chainConfig, wasmModuleRoot, spec.Topology == TopologyStakingValidation)
+	addresses, initMsg := deployRollup(t, ctx, l1Info, l1Client, chainConfig, wasmModuleRoot)
 
 	nodeFetcher := newConfigFetcher(nodeConfig)
 	// l1Reader's poll loop is never started here; the consensus node builds and
@@ -246,9 +249,8 @@ func (r *sharedL1BlobReader) GetBlobs(ctx context.Context, batchBlockHash common
 	return r.beacon.GetBlobs(ctx, batchBlockHash, versionedHashes)
 }
 
-// deployRollup deploys the legacy (non-BOLD) rollup contracts and returns the
-// rollup addresses plus the parsed init message read back from the parent chain's inbox.
-// disableValidatorWhitelist opens the rollup's validator whitelist (for the staking-validation staker).
+// deployRollup deploys the BOLD rollup contracts and returns the rollup addresses
+// plus the parsed init message read back from the parent chain's inbox.
 func deployRollup(
 	t *testing.T,
 	ctx context.Context,
@@ -256,7 +258,6 @@ func deployRollup(
 	parentClient *ethclient.Client,
 	chainConfig *params.ChainConfig,
 	wasmModuleRoot common.Hash,
-	disableValidatorWhitelist bool,
 ) (*chaininfo.RollupAddresses, *arbostypes.ParsedInitMessage) {
 	t.Helper()
 
@@ -266,25 +267,79 @@ func deployRollup(
 		t.Fatalf("marshal chainConfig: %v", err)
 	}
 
-	readerCfg := headerreader.TestConfig
-	reader := newL1Reader(t, ctx, parentClient, func() *headerreader.Config { return &readerCfg })
-	reader.Start(ctx)
-	defer reader.StopAndWait()
+	stakeToken, tx, _, err := localgen.DeployTestWETH9(&rollupOwnerOpts, parentClient, "Weth", "WETH")
+	if err != nil {
+		t.Fatalf("DeployTestWETH9: %v", err)
+	}
+	if _, err := ensureTxSucceededWithin(ctx, parentClient, tx, DefaultSetupTxTimeout); err != nil {
+		t.Fatalf("stake token deploy tx: %v", err)
+	}
 
-	addresses, err := deploy.DeployLegacyOnParentChain(
+	cfg := rollupgen.Config{
+		MiniStakeValues:     []*big.Int{big.NewInt(5), big.NewInt(4), big.NewInt(3), big.NewInt(2), big.NewInt(1)},
+		ConfirmPeriodBlocks: 120,
+		StakeToken:          stakeToken,
+		BaseStake:           big.NewInt(1),
+		WasmModuleRoot:      wasmModuleRoot,
+		Owner:               rollupOwnerOpts.From,
+		LoserStakeEscrow:    rollupOwnerOpts.From,
+		// DeployFullRollupStack overrides this with RollupStackConfig.MinimumAssertionPeriod.
+		MinimumAssertionPeriod: big.NewInt(0),
+		ValidatorAfkBlocks:     201600,
+		ChainId:                chainConfig.ChainID,
+		ChainConfig:            string(serializedChainConfig),
+		SequencerInboxMaxTimeVariation: rollupgen.ISequencerInboxMaxTimeVariation{
+			DelayBlocks:   big.NewInt(60 * 60 * 24 / 15),
+			FutureBlocks:  big.NewInt(12),
+			DelaySeconds:  big.NewInt(60 * 60 * 24),
+			FutureSeconds: big.NewInt(60 * 60),
+		},
+		LayerZeroBlockEdgeHeight:     new(big.Int).SetUint64(blockChallengeLeafHeight),
+		LayerZeroBigStepEdgeHeight:   new(big.Int).SetUint64(bigStepChallengeLeafHeight),
+		LayerZeroSmallStepEdgeHeight: new(big.Int).SetUint64(smallStepChallengeLeafHeight),
+		GenesisAssertionState: rollupgen.AssertionState{
+			GlobalState:    rollupgen.GlobalState{},
+			MachineStatus:  1, // Finished
+			EndHistoryRoot: [32]byte{},
+		},
+		GenesisInboxCount:          common.Big0,
+		AnyTrustFastConfirmer:      common.Address{},
+		NumBigStepLevel:            3,
+		ChallengeGracePeriodBlocks: 3,
+		// Threshold 0 leaves the delay buffer off, matching v1's default, so the
+		// delayed-inbox scenarios keep the batch-posting deadline they were written against.
+		BufferConfig: rollupgen.BufferConfig{
+			Threshold:            0,
+			Max:                  14400,
+			ReplenishRateInBasis: 500,
+		},
+		// At 0 the rollup reports the parent chain's current base fee, and the deploy's
+		// own blocks decay that to 1 wei, which zeroes every L1 data cost ArbOS charges.
+		DataCostEstimate: new(big.Int).Set(arbostypes.DefaultInitialL1BaseFee),
+	}
+
+	boldAddresses, err := setup.DeployFullRollupStack(
 		ctx,
-		reader,
+		parentClient,
 		&rollupOwnerOpts,
-		[]common.Address{parentInfo.GetAddress("Sequencer")},
-		parentInfo.GetAddress("RollupOwner"),
-		0,
-		deploy.GenerateLegacyRollupConfig(false, wasmModuleRoot, parentInfo.GetAddress("RollupOwner"), chainConfig, serializedChainConfig, common.Address{}),
-		common.Address{},
-		big.NewInt(maxL1DataSize),
-		true,
+		parentInfo.GetAddress("Sequencer"),
+		cfg,
+		setup.RollupStackConfig{UseBlobs: true, MinimumAssertionPeriod: 0},
 	)
 	if err != nil {
-		t.Fatalf("DeployLegacyOnParentChain: %v", err)
+		t.Fatalf("DeployFullRollupStack: %v", err)
+	}
+	addresses := &chaininfo.RollupAddresses{
+		Bridge:                 boldAddresses.Bridge,
+		Inbox:                  boldAddresses.Inbox,
+		SequencerInbox:         boldAddresses.SequencerInbox,
+		Rollup:                 boldAddresses.Rollup,
+		NativeToken:            common.Address{},
+		UpgradeExecutor:        boldAddresses.UpgradeExecutor,
+		ValidatorUtils:         boldAddresses.ValidatorUtils,
+		ValidatorWalletCreator: boldAddresses.ValidatorWalletCreator,
+		StakeToken:             stakeToken,
+		DeployedAt:             boldAddresses.DeployedAt,
 	}
 
 	parentInfo.SetContract("Bridge", addresses.Bridge)
@@ -292,41 +347,9 @@ func deployRollup(
 	parentInfo.SetContract("Inbox", addresses.Inbox)
 	parentInfo.SetContract("UpgradeExecutor", addresses.UpgradeExecutor)
 
-	// Open the validator whitelist and drop the min assertion period for the staker.
-	if disableValidatorWhitelist {
-		executeRollupAdmin(t, ctx, parentInfo, parentClient, reader, addresses, "setValidatorWhitelistDisabled", true)
-		executeRollupAdmin(t, ctx, parentInfo, parentClient, reader, addresses, "setMinimumAssertionPeriod", big.NewInt(1))
-	}
-
 	initMsg, err := nitroinit.GetConsensusParsedInitMsg(ctx, true, chainConfig.ChainID, parentClient, addresses, chainConfig)
 	if err != nil {
 		t.Fatalf("GetConsensusParsedInitMsg: %v", err)
 	}
 	return addresses, initMsg
-}
-
-// executeRollupAdmin calls a RollupAdminLogic method through the UpgradeExecutor
-// (which owns rollup admin), signed by RollupOwner, and waits for inclusion.
-func executeRollupAdmin(t *testing.T, ctx context.Context, parentInfo *arbtest.BlockchainTestInfo, parentClient *ethclient.Client, reader *headerreader.HeaderReader, addresses *chaininfo.RollupAddresses, method string, args ...any) {
-	t.Helper()
-	rollupABI, err := rollup_legacy_gen.RollupAdminLogicMetaData.GetAbi()
-	if err != nil {
-		t.Fatalf("rollup admin abi: %v", err)
-	}
-	calldata, err := rollupABI.Pack(method, args...)
-	if err != nil {
-		t.Fatalf("pack %s: %v", method, err)
-	}
-	upgradeExecutor, err := upgrade_executorgen.NewUpgradeExecutor(addresses.UpgradeExecutor, parentClient)
-	if err != nil {
-		t.Fatalf("NewUpgradeExecutor: %v", err)
-	}
-	ownerOpts := parentInfo.GetDefaultTransactOpts("RollupOwner", ctx)
-	tx, err := upgradeExecutor.ExecuteCall(&ownerOpts, addresses.Rollup, calldata)
-	if err != nil {
-		t.Fatalf("%s: %v", method, err)
-	}
-	if _, err := reader.WaitForTxApproval(ctx, tx); err != nil {
-		t.Fatalf("%s tx: %v", method, err)
-	}
 }

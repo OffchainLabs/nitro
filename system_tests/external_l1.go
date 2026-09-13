@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,8 +42,12 @@ import (
 const (
 	externalL1StartupTimeout  = 30 * time.Second
 	externalL1ShutdownTimeout = 5 * time.Second
-	externalL1LogTailBytes    = 16 * 1024
-	externalL1GasLimit        = 150_000_000
+	// externalL1CallTimeout is the unscaled bound applied by externalL1CallCtx,
+	// so a stalled geth fails a polling loop's own deadline instead of hanging
+	// the package.
+	externalL1CallTimeout  = 5 * time.Second
+	externalL1LogTailBytes = 16 * 1024
+	externalL1GasLimit     = 150_000_000
 	// Amsterdam charges 120 state bytes at 1,530 gas each when a value
 	// transfer creates its recipient, in addition to the legacy 21,000 gas.
 	amsterdamNewAccountTransferGas = params.TxGas + 120*1_530
@@ -52,6 +57,12 @@ const (
 // go does not accept big.Int constants
 func externalL1FaucetBalance() *big.Int {
 	return new(big.Int).Exp(big.NewInt(10), big.NewInt(45), nil)
+}
+
+// externalL1CallCtx bounds one RPC, scaled the way pollUntil scales the
+// surrounding loop so slow hardware widens both together.
+func externalL1CallCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, time.Duration(float64(externalL1CallTimeout)*getTestTimeoutScale()))
 }
 
 type synchronizedBuffer struct {
@@ -64,20 +75,60 @@ type synchronizedBuffer struct {
 }
 
 type externalL1MiningClient struct {
-	mu         sync.Mutex
+	// sealing serializes send-and-commit sequences; read-only RPCs do not take
+	// it, so a stalled call cannot block callers that carry their own deadline.
+	// Must be built via newExternalL1MiningClient: a zero-valued nil channel
+	// would block acquireSealing/releaseSealing forever.
+	sealing    chan struct{}
 	inner      rpc.ClientInterface
 	blobReader *externalL1BlobReader
-	timeOffset time.Duration
+	timeOffset atomic.Int64
+	// Recorded before the commit RPC returns, so a response lost to a deadline
+	// does not lose the fact that the head jumped.
+	committedHeadTime atomic.Int64
+}
+
+func newExternalL1MiningClient(inner rpc.ClientInterface, blobReader *externalL1BlobReader) *externalL1MiningClient {
+	return &externalL1MiningClient{
+		sealing:    make(chan struct{}, 1),
+		inner:      inner,
+		blobReader: blobReader,
+	}
+}
+
+func (c *externalL1MiningClient) acquireSealing(ctx context.Context) error {
+	select {
+	case c.sealing <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (c *externalL1MiningClient) releaseSealing() {
+	<-c.sealing
+}
+
+// Derived from the committed timestamp rather than timeOffset, so rolling back
+// a jump whose commit failed cannot also switch this off.
+func (c *externalL1MiningClient) headAheadOfWallClock() bool {
+	return c.committedHeadTime.Load() > time.Now().Unix()
 }
 
 // AdvanceTime makes future blocks at least d newer and immediately seals an
 // empty block. It lets transition tests cross timestamp-activated L1 forks.
 func (c *externalL1MiningClient) AdvanceTime(ctx context.Context, d time.Duration) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.timeOffset += d
+	if err := c.acquireSealing(ctx); err != nil {
+		return err
+	}
+	defer c.releaseSealing()
+	c.timeOffset.Add(int64(d))
 	empty := []hexutil.Bytes{}
 	_, err := c.commitBlock(ctx, &empty)
+	if err != nil {
+		// Undo: a retrying caller would otherwise compound this offset per attempt.
+		c.timeOffset.Add(-int64(d))
+	}
 	return err
 }
 
@@ -125,8 +176,6 @@ func (r *externalL1BlobReader) record(txs []*types.Transaction) {
 }
 
 func (c *externalL1MiningClient) CallContext(ctx context.Context, result interface{}, method string, args ...interface{}) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	var sentTx *types.Transaction
 	var sentRaw hexutil.Bytes
 	if method == "eth_sendRawTransaction" {
@@ -135,6 +184,10 @@ func (c *externalL1MiningClient) CallContext(ctx context.Context, result interfa
 		if err != nil {
 			return err
 		}
+		if err := c.acquireSealing(ctx); err != nil {
+			return err
+		}
+		defer c.releaseSealing()
 	}
 	var finalizedTag string
 	for _, arg := range args {
@@ -160,7 +213,7 @@ func (c *externalL1MiningClient) CallContext(ctx context.Context, result interfa
 	// After a time jump the head may be ahead of wall clock. Because this
 	// harness mines submissions synchronously, latest and pending balances are
 	// equivalent and latest avoids geth rejecting the future pending block.
-	if method == "eth_getBalance" && c.timeOffset > 0 && len(args) == 2 {
+	if method == "eth_getBalance" && c.headAheadOfWallClock() && len(args) == 2 {
 		if blockTag, ok := args[1].(string); ok && blockTag == "pending" {
 			args[1] = "latest"
 		}
@@ -219,8 +272,6 @@ func (c *externalL1MiningClient) EthSubscribe(ctx context.Context, channel inter
 }
 
 func (c *externalL1MiningClient) BatchCallContext(ctx context.Context, batch []rpc.BatchElem) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	var sentTxs []*types.Transaction
 	var sentRaws []hexutil.Bytes
 	for _, elem := range batch {
@@ -232,6 +283,12 @@ func (c *externalL1MiningClient) BatchCallContext(ctx context.Context, batch []r
 			sentTxs = append(sentTxs, tx)
 			sentRaws = append(sentRaws, raw)
 		}
+	}
+	if len(sentRaws) > 0 {
+		if err := c.acquireSealing(ctx); err != nil {
+			return err
+		}
+		defer c.releaseSealing()
 	}
 	if err := c.inner.BatchCallContext(ctx, batch); err != nil {
 		return err
@@ -262,8 +319,10 @@ func (c *externalL1MiningClient) Close() {
 }
 
 func (c *externalL1MiningClient) CommitTransactions(ctx context.Context, txs []*types.Transaction) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	if err := c.acquireSealing(ctx); err != nil {
+		return err
+	}
+	defer c.releaseSealing()
 	rawTxs := make([]hexutil.Bytes, 0, len(txs))
 	for _, tx := range txs {
 		rawTx, err := tx.MarshalBinary()
@@ -290,7 +349,8 @@ func (c *externalL1MiningClient) commitBlock(ctx context.Context, txs *[]hexutil
 	if err != nil {
 		return common.Hash{}, err
 	}
-	timestamp := max(header.Time+1, uint64(time.Now().Add(c.timeOffset).Unix())) // #nosec G115 -- current Unix time is non-negative
+	timestamp := max(header.Time+1, uint64(time.Now().Add(time.Duration(c.timeOffset.Load())).Unix())) // #nosec G115 -- current Unix time is non-negative
+	c.committedHeadTime.Store(int64(timestamp))                                                        // #nosec G115 -- a Unix second count fits an int64
 	slotNumber := uint64(0)
 	if header.SlotNumber != nil {
 		slotNumber = *header.SlotNumber + 1
@@ -530,7 +590,7 @@ func CreateExternalL1(t *testing.T, ctx context.Context, params ExternalL1Params
 
 	markExternalL1Synced(t, startupCtx, rpcClient)
 	blobReader := &externalL1BlobReader{blobs: make(map[common.Hash]kzg4844.Blob)}
-	miningClient := &externalL1MiningClient{inner: rpcClient, blobReader: blobReader}
+	miningClient := newExternalL1MiningClient(rpcClient, blobReader)
 	client = ethclient.NewClient(miningClient)
 
 	var fundingTxs []*types.Transaction
