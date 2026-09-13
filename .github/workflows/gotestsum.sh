@@ -257,14 +257,35 @@ build_cmd() {
 tmp_dir=${TMPDIR:-/tmp}
 stderr_log=$(mktemp "$tmp_dir/gotestsum-stderr.XXXXXX")
 internal_junitfile=""
+failure_list=""
+stderr_shown=false
+
+# cleanup removes the only copy of the captured stderr, so the flush belongs
+# inside it. The flag keeps the normal path from printing the log twice.
+show_stderr() {
+  if [ "$stderr_shown" == false ]; then
+    stderr_shown=true
+    cat "$stderr_log" >&2
+  fi
+}
 
 cleanup() {
+  show_stderr
   rm -f "$stderr_log"
   if [ "$internal_junitfile" != "" ]; then
     rm -f "$internal_junitfile"
   fi
+  if [ "$failure_list" != "" ]; then
+    rm -f "$failure_list"
+  fi
+  return 0
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+
+# Without a trap that exits, the script resumes past the interrupted line and
+# reports the next line's status as its own.
+trap 'exit 143' TERM
+trap 'exit 130' INT
 
 # The retry needs a JUnit report to know what failed, so make one even when the
 # caller did not ask for a report of its own.
@@ -284,7 +305,7 @@ echo "$cmd"
 # exits, so the read below would race the tee that carries it.
 eval "$cmd" 2>"$stderr_log"
 status=$?
-cat "$stderr_log" >&2
+show_stderr
 
 if [ "$status" -eq 0 ]; then
   exit 0
@@ -302,7 +323,7 @@ fi
 
 # Written to a file first because bash does not report a process substitution's
 # exit status, and the helper signals an unrerunnable report through it.
-failure_list="$tmp_dir/gotestsum-failures.$$"
+failure_list=$(mktemp "$tmp_dir/gotestsum-failures.XXXXXX")
 python3 "$(dirname "${BASH_SOURCE[0]}")/junit_failures.py" "$first_junitfile" > "$failure_list"
 list_status=$?
 
@@ -311,7 +332,6 @@ failures=()
 while IFS= read -r failure; do
   failures+=("$failure")
 done < "$failure_list"
-rm -f "$failure_list"
 
 # Exit 3 means the report holds a failure with no test to rerun — a package that
 # failed on its own, so passing the rest proves nothing about it.
