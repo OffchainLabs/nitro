@@ -164,7 +164,7 @@ func NewTransactionStreamer(
 			5*time.Minute, AccumulatorNotFoundErr.Error(), time.Minute,
 		),
 		emptyConsensusHandler: util.NewEphemeralErrorHandler(
-			emptyConsensusErr, errConsensusEmpty.Error(), emptyConsensusWarn,
+			emptyConsensusErrorAfter, errConsensusEmpty.Error(), emptyConsensusWarnAfter,
 		),
 	}
 	err := streamer.cleanupInconsistentState()
@@ -186,10 +186,13 @@ const (
 )
 
 var (
-	ErrNoMessages      = errors.New("No messages stored in the database.")
-	errConsensusEmpty  = errors.New("consensus DB has not received the init message")
-	emptyConsensusWarn = 30 * time.Second
-	emptyConsensusErr  = 5 * time.Minute
+	ErrNoMessages     = errors.New("No messages stored in the database.")
+	errConsensusEmpty = errors.New("consensus DB has not received the init message")
+)
+
+const (
+	emptyConsensusWarnAfter  = 30 * time.Second
+	emptyConsensusErrorAfter = 5 * time.Minute
 )
 
 // Encodes a uint64 as bytes in a lexically sortable manner for database iteration.
