@@ -96,6 +96,14 @@ impl TryFrom<u8> for PreimageType {
 pub type Payload = Vec<u8>;
 pub type Preimages = HashMap<PreimageType, HashMap<B256, Vec<u8>>>;
 
+/// Files `value` under the hash a replay will ask for it by.
+///
+/// The caller supplies the hash because it is usually already computed; it
+/// must be the hash *of* `value` under `ty`, or the replay will never find it.
+pub fn record_preimage(preimages: &mut Preimages, ty: PreimageType, hash: B256, value: Vec<u8>) {
+    preimages.entry(ty).or_default().insert(hash, value);
+}
+
 /// Read payloads and preimages from the DA provider.
 ///
 /// Each method is a wrapper around one JSON-RPC call.

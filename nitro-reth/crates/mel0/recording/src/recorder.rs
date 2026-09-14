@@ -99,15 +99,11 @@ pub async fn record_accumulator_access_at<P: ParentChainProofReader>(
             .map(|i| array_element_slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, *i)),
     );
 
-    let values = fetch_and_record(
-        reader,
-        header.hash,
-        header.inner.state_root,
-        bridge,
-        &slots,
-        preimages,
-    )
-    .await?;
+    let proof = reader
+        .account_proof(bridge, slots.clone(), header.hash)
+        .await?;
+    let values =
+        verify_and_record_proof(preimages, header.inner.state_root, bridge, &slots, &proof)?;
 
     let delayed_end = 2 + delayed_indices.len();
     Ok(AccumulatorReads {
@@ -116,24 +112,6 @@ pub async fn record_accumulator_access_at<P: ParentChainProofReader>(
         delayed_accs: values[2..delayed_end].to_vec(),
         sequencer_accs: values[delayed_end..].to_vec(),
     })
-}
-
-/// Fetches `slots` in one proof, checks it against `state_root`, records its
-/// nodes, and returns one value per slot.
-async fn fetch_and_record<P: ParentChainProofReader>(
-    reader: &P,
-    block_hash: B256,
-    state_root: B256,
-    account: Address,
-    slots: &[B256],
-    preimages: &mut Preimages,
-) -> Result<Vec<B256>, RecordingError> {
-    let proof = reader
-        .account_proof(account, slots.to_vec(), block_hash)
-        .await?;
-    Ok(verify_and_record_proof(
-        preimages, state_root, account, slots, &proof,
-    )?)
 }
 
 /// A [`ChainStorageFetcher`] that records what it reads, pinned to one

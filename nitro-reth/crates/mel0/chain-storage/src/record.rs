@@ -9,10 +9,9 @@ use alloy_rlp::Decodable;
 use alloy_rpc_types_eth::{EIP1186AccountProofResponse, Header};
 use alloy_trie::{EMPTY_ROOT_HASH, TrieAccount};
 
-use crate::{
-    preimages::{PreimageType, Preimages, record_preimage},
-    trie::{TrieWalkError, resolve},
-};
+use arb_da_provider::{PreimageType, Preimages, record_preimage};
+
+use crate::trie::{TrieWalkError, resolve};
 
 /// Reads a contract's storage slot as of a fixed parent-chain block.
 ///

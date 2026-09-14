@@ -22,7 +22,6 @@
 
 #![cfg_attr(not(test), warn(unused_crate_dependencies))]
 
-mod preimages;
 mod record;
 mod slots;
 mod trie;
@@ -32,7 +31,10 @@ mod trie;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test_utils;
 
-pub use preimages::{PreimageType, Preimages, record_preimage};
+// The preimage types are `arb-da-provider`'s: recording DA and blob batch
+// payloads goes through its readers, which hand back this same map, so a
+// second definition here would only put a conversion at that boundary.
+pub use arb_da_provider::{PreimageType, Preimages, record_preimage};
 pub use record::{
     ChainStorageError, ChainStorageFetcher, record_header_preimage, verify_and_record_proof,
 };

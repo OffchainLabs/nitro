@@ -25,7 +25,7 @@ use alloy_trie::{
     proof::{ProofNodes, ProofRetainer, verify_proof},
 };
 
-use crate::preimages::{PreimageType, Preimages};
+use arb_da_provider::{PreimageType, Preimages};
 
 /// One account in a [`StateFixture`], with its storage.
 #[derive(Debug, Clone)]

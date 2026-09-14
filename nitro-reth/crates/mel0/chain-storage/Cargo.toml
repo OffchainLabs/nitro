@@ -13,6 +13,10 @@ version.workspace = true
 test-utils = []
 
 [dependencies]
+# Owns `PreimageType`/`Preimages`; its DA readers feed the same map when
+# batch payloads are recorded, so the types must be shared, not mirrored.
+arb-da-provider = { workspace = true }
+
 alloy-primitives = { workspace = true, features = ["std", "rlp"] }
 alloy-rlp = { workspace = true }
 alloy-rpc-types-eth = { workspace = true }
