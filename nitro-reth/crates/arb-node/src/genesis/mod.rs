@@ -6,7 +6,7 @@ mod arbos;
 
 use std::collections::BTreeMap;
 
-use ::arbos::types::ParsedInitMessage;
+use ::arbos::{header::compute_arbos_mixhash, types::ParsedInitMessage};
 use alloy_genesis::{ChainConfig, Genesis, GenesisAccount};
 use alloy_primitives::{Address, B256, Bytes, U256};
 pub use arbos::{
@@ -137,12 +137,10 @@ pub(crate) fn build_genesis(
     }
 
     // Set canonical header fields.
-    let mut mix_hash = [0u8; 32];
-    mix_hash[16..24].copy_from_slice(&arbitrum.initial_arbos_version.to_be_bytes());
     Ok(Genesis {
         nonce: 1,
         extra_data: Bytes::from_static(&[0; 32]),
-        mix_hash: B256::from(mix_hash),
+        mix_hash: compute_arbos_mixhash(0, 0, arbitrum.initial_arbos_version, false),
         difficulty: U256::from(1),
         gas_limit: NITRO_GENESIS_GAS_LIMIT,
         base_fee_per_gas: Some(NITRO_GENESIS_BASE_FEE),
@@ -214,15 +212,18 @@ mod tests {
         )
         .expect("build genesis");
         let chain_spec = ChainSpec::from_genesis(genesis.clone());
+        let expected_mix_hash = compute_arbos_mixhash(0, 0, 32, false);
 
         assert_eq!(genesis.config.chain_id, 421614);
         assert_eq!(genesis.nonce, 1);
         assert_eq!(genesis.extra_data, Bytes::from_static(&[0; 32]));
+        assert_eq!(genesis.mix_hash, expected_mix_hash);
         assert_eq!(genesis.difficulty, U256::from(1));
         assert_eq!(genesis.gas_limit, NITRO_GENESIS_GAS_LIMIT);
         assert_eq!(genesis.base_fee_per_gas, Some(NITRO_GENESIS_BASE_FEE));
         assert_eq!(genesis.coinbase, Address::ZERO);
         assert!(!genesis.alloc.is_empty());
+        assert_eq!(chain_spec.genesis_header().mix_hash, expected_mix_hash);
         assert_ne!(chain_spec.genesis_header().state_root, B256::ZERO);
     }
 
@@ -284,14 +285,22 @@ mod tests {
     }
 
     #[test]
-    fn supplied_alloc_merges_with_generated_account_fields() {
+    fn supplied_alloc_merges_with_generated_accounts() {
         let precompile = alloy_primitives::address!("0000000000000000000000000000000000000064");
         let overridden_precompile =
             alloy_primitives::address!("0000000000000000000000000000000000000065");
-        let slot = B256::repeat_byte(0xff);
+        let precompile_slot = B256::repeat_byte(0xff);
         let value = B256::repeat_byte(0x11);
         let private_key = B256::repeat_byte(0x22);
         let serialized_chain_config = serialized_chain_config(0);
+        let generated = build(serialized_chain_config.clone(), 1, ArbOSInit::default())
+            .expect("build generated genesis");
+        let generated_slot = *generated
+            .alloc
+            .get(&ARBOS_STATE_ADDRESS)
+            .and_then(|account| account.storage.as_ref())
+            .and_then(|storage| storage.keys().next())
+            .expect("generated ArbOS storage");
         let mut genesis = genesis(&serialized_chain_config);
         genesis.alloc.insert(
             ARBOS_STATE_ADDRESS,
@@ -299,7 +308,7 @@ mod tests {
                 balance: U256::from(123),
                 nonce: None,
                 code: None,
-                storage: Some(BTreeMap::from([(slot, value)])),
+                storage: Some(BTreeMap::from([(generated_slot, value)])),
                 private_key: Some(private_key),
             },
         );
@@ -309,7 +318,7 @@ mod tests {
                 balance: U256::ZERO,
                 nonce: None,
                 code: None,
-                storage: Some(BTreeMap::from([(slot, value)])),
+                storage: Some(BTreeMap::from([(precompile_slot, value)])),
                 private_key: None,
             },
         );
@@ -338,13 +347,21 @@ mod tests {
 
         assert_eq!(account.balance, U256::from(123));
         assert_eq!(account.nonce, Some(1));
+        assert_eq!(account.code, None);
         assert_eq!(account.private_key, Some(private_key));
-        assert_eq!(account.storage.as_ref().unwrap().get(&slot), Some(&value));
+        assert_eq!(
+            account.storage.as_ref().unwrap().get(&generated_slot),
+            Some(&value)
+        );
         assert!(account.storage.as_ref().unwrap().len() > 1);
 
         let account = genesis.alloc.get(&precompile).expect("ArbOS precompile");
+        assert_eq!(account.nonce, Some(0));
         assert!(account.code.as_ref().is_some_and(|code| !code.is_empty()));
-        assert_eq!(account.storage.as_ref().unwrap().get(&slot), Some(&value));
+        assert_eq!(
+            account.storage.as_ref().unwrap().get(&precompile_slot),
+            Some(&value)
+        );
 
         let account = genesis
             .alloc
