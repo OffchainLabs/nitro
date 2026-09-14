@@ -24,7 +24,6 @@ use alloy_trie::{
     nodes::TrieNode,
     proof::{ProofNodes, ProofRetainer, verify_proof},
 };
-
 use arb_da_provider::{PreimageType, Preimages};
 
 /// One account in a [`StateFixture`], with its storage.

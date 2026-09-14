@@ -6299,7 +6299,6 @@ dependencies = [
  "alloy-rpc-types-eth",
  "alloy-trie",
  "arb-da-provider",
- "async-trait",
  "thiserror 2.0.18",
 ]
 

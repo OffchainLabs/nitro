@@ -17,7 +17,7 @@ pub const BRIDGE_ROLLUP_ADDR_SLOT: u64 = 8;
 
 /// The 32-byte storage key of a top-level slot.
 pub fn slot_key(slot: u64) -> B256 {
-    B256::from(U256::from(slot).to_be_bytes::<32>())
+    B256::from(U256::from(slot))
 }
 
 /// The storage slot of `array[index]`, for a dynamic array whose length lives
@@ -32,7 +32,7 @@ pub fn array_element_slot(array_slot: u64, index: u64) -> B256 {
     let base = U256::from_be_bytes(keccak256(slot_key(array_slot)).0);
     // Wrapping matches EVM slot arithmetic (and `U256` addition panics on
     // overflow in debug builds).
-    B256::from(base.wrapping_add(U256::from(index)).to_be_bytes::<32>())
+    B256::from(base.wrapping_add(U256::from(index)))
 }
 
 /// The low 64 bits of a slot value, for slots holding a counter.
@@ -64,10 +64,7 @@ mod tests {
 
         let mut expected = U256::from_be_bytes(base.0);
         expected += U256::from(3);
-        assert_eq!(
-            array_element_slot(7, 3),
-            B256::from(expected.to_be_bytes::<32>())
-        );
+        assert_eq!(array_element_slot(7, 3), B256::from(expected));
     }
 
     #[test]
@@ -81,13 +78,7 @@ mod tests {
     #[test]
     fn slot_value_reads_the_low_eight_bytes() {
         assert_eq!(slot_value_to_u64(B256::ZERO), 0);
-        assert_eq!(
-            slot_value_to_u64(B256::from(U256::from(u64::MAX).to_be_bytes::<32>())),
-            u64::MAX
-        );
-        assert_eq!(
-            slot_value_to_u64(B256::from(U256::from(1234u64).to_be_bytes::<32>())),
-            1234
-        );
+        assert_eq!(slot_value_to_u64(slot_key(u64::MAX)), u64::MAX);
+        assert_eq!(slot_value_to_u64(slot_key(1234)), 1234);
     }
 }

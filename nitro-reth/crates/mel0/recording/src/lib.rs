@@ -11,23 +11,27 @@
 //! [`mel0_chain_storage`], which has no IO and compiles to wasm. This crate is
 //! the part that talks to a node.
 //!
-//! [`record_accumulator_access`] is the entry point.
+//! [`record_accumulator_access`] is the entry point: one call records
+//! everything one block's accumulator access needs — header, lengths, the
+//! requested elements — in a single `eth_getProof`.
 
 #![cfg_attr(not(test), warn(unused_crate_dependencies))]
 
 use alloy_primitives::B256;
 
+/// An in-memory parent chain. For this crate's tests, and downstream crates'
+/// under the `test-utils` feature; never part of a release build.
+#[cfg(any(test, feature = "test-utils"))]
 mod mock;
 /// Reading the parent chain. Public so that code implementing
 /// [`ParentChainProofReader`] can name its [`parent_chain::Result`] alias.
 pub mod parent_chain;
 mod recorder;
 
+#[cfg(any(test, feature = "test-utils"))]
 pub use mock::{MockProofReader, ProofCall};
 pub use parent_chain::{ParentChainError, ParentChainProofReader, RpcProofReader};
-pub use recorder::{
-    AccumulatorReads, ChainStorageRecorder, record_accumulator_access, record_accumulator_access_at,
-};
+pub use recorder::{AccumulatorReads, record_accumulator_access};
 
 /// Something went wrong while recording.
 #[derive(Debug, thiserror::Error)]

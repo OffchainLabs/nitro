@@ -136,6 +136,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn header_by_hash_returns_the_block_header() {
+        let inner = alloy_consensus::Header {
+            number: 42,
+            ..Default::default()
+        };
+        let header = Header {
+            hash: inner.hash_slow(),
+            inner,
+            ..Default::default()
+        };
+        let block: alloy_rpc_types_eth::Block = alloy_rpc_types_eth::Block::new(
+            header.clone(),
+            alloy_rpc_types_eth::BlockTransactions::Hashes(vec![]),
+        );
+        let asserter = Asserter::new();
+        asserter.push_success(&block);
+
+        let got = reader(asserter).header_by_hash(header.hash).await.unwrap();
+
+        assert_eq!(got, Some(header));
+    }
+
+    #[tokio::test]
     async fn header_by_hash_returns_none_when_the_block_is_missing() {
         let asserter = Asserter::new();
         asserter.push_success(&Option::<alloy_rpc_types_eth::Block>::None);

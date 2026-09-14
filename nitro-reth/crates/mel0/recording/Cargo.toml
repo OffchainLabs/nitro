@@ -7,6 +7,10 @@ repository.workspace = true
 rust-version.workspace = true
 version.workspace = true
 
+[features]
+# Exposes `MockProofReader` for downstream crates' tests.
+test-utils = []
+
 [dependencies]
 mel0-chain-storage = { workspace = true }
 

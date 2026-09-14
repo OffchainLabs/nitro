@@ -22,7 +22,6 @@ alloy-rlp = { workspace = true }
 alloy-rpc-types-eth = { workspace = true }
 # `ethereum` supplies `TrieAccount`, the RLP shape of a state-trie account leaf.
 alloy-trie = { workspace = true, features = ["ethereum"] }
-async-trait = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]

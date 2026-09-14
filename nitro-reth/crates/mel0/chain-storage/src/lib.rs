@@ -35,9 +35,7 @@ pub mod test_utils;
 // payloads goes through its readers, which hand back this same map, so a
 // second definition here would only put a conversion at that boundary.
 pub use arb_da_provider::{PreimageType, Preimages, record_preimage};
-pub use record::{
-    ChainStorageError, ChainStorageFetcher, record_header_preimage, verify_and_record_proof,
-};
+pub use record::{ChainStorageError, record_header_preimage, verify_and_record_proof};
 pub use slots::{
     BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_ROLLUP_ADDR_SLOT,
     BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, array_element_slot, slot_key, slot_value_to_u64,

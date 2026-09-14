@@ -26,7 +26,10 @@ use std::collections::HashMap;
 
 use alloy_primitives::B256;
 use alloy_rlp::Decodable;
-use alloy_trie::{EMPTY_ROOT_HASH, Nibbles, nodes::TrieNode};
+use alloy_trie::{
+    EMPTY_ROOT_HASH, Nibbles,
+    nodes::{ExtensionNode, LeafNode, TrieNode},
+};
 
 /// How many nibbles a key has: 32 bytes, two nibbles each.
 const PATH_NIBBLES: usize = 64;
@@ -65,18 +68,21 @@ pub fn resolve(
     let mut walked = Nibbles::new();
     // A child is either referenced by hash, or small enough that its RLP is
     // inlined in its parent, in which case there is nothing to look up. Either
-    // way `from` names the recorded node the bytes came from, for errors.
+    // way `source_hash` names the recorded node the bytes came from, so errors
+    // can point at it (for an inlined child, that is its containing node).
     let mut next = Child::Hash(root);
 
     loop {
-        let (node, from) = match next {
+        let (node, source_hash) = match next {
             Child::Hash(hash) => {
                 let raw = nodes
                     .get(&hash)
                     .ok_or(TrieWalkError::MissingNode { hash })?;
                 (decode_node(raw, hash)?, hash)
             }
-            Child::Inline { bytes, from } => (decode_node(&bytes, from)?, from),
+            Child::Inline { bytes, source_hash } => {
+                (decode_node(&bytes, source_hash)?, source_hash)
+            }
         };
 
         match node {
@@ -84,24 +90,24 @@ pub fn resolve(
             // above; a node referencing one is malformed, not a proof.
             TrieNode::EmptyRoot => {
                 return Err(TrieWalkError::UndecodableNode {
-                    hash: from,
+                    hash: source_hash,
                     message: "empty-root node reached mid-walk".into(),
                 });
             }
 
             TrieNode::Leaf(leaf) => {
-                extend(&mut walked, &leaf.key, from)?;
+                extend(&mut walked, &leaf.key, source_hash)?;
                 // A leaf on our path whose key differs proves absence: it
                 // occupies the only place ours could have been.
                 return Ok((walked == key).then_some(leaf.value));
             }
 
             TrieNode::Extension(extension) => {
-                extend(&mut walked, &extension.key, from)?;
+                extend(&mut walked, &extension.key, source_hash)?;
                 if !key.starts_with(&walked) {
                     return Ok(None); // diverges: absent
                 }
-                next = child_of(extension.child, from);
+                next = child_of(extension.child, source_hash);
             }
 
             TrieNode::Branch(branch) => {
@@ -109,7 +115,7 @@ pub fn resolve(
                     // The path ran out at a branch. Ethereum tries hold no
                     // value there, so this cannot be an inclusion, and it is
                     // not a proof of absence either.
-                    return Err(TrieWalkError::OversizedPath { hash: from });
+                    return Err(TrieWalkError::OversizedPath { hash: source_hash });
                 };
                 if !branch.state_mask.is_bit_set(nibble) {
                     return Ok(None); // no child that way: absent
@@ -118,12 +124,12 @@ pub fn resolve(
                 let index = (branch.state_mask.get() & ((1u16 << nibble) - 1)).count_ones();
                 let Some(child) = branch.stack.get(index as usize) else {
                     return Err(TrieWalkError::UndecodableNode {
-                        hash: from,
+                        hash: source_hash,
                         message: "branch mask names more children than it carries".into(),
                     });
                 };
                 walked.push(nibble);
-                next = child_of(child.clone(), from);
+                next = child_of(child.clone(), source_hash);
             }
         }
     }
@@ -131,15 +137,15 @@ pub fn resolve(
 
 enum Child {
     Hash(B256),
-    Inline { bytes: Vec<u8>, from: B256 },
+    Inline { bytes: Vec<u8>, source_hash: B256 },
 }
 
-fn child_of(node: alloy_trie::nodes::RlpNode, from: B256) -> Child {
+fn child_of(node: alloy_trie::nodes::RlpNode, source_hash: B256) -> Child {
     match node.as_hash() {
         Some(hash) => Child::Hash(hash),
         None => Child::Inline {
             bytes: node.to_vec(),
-            from,
+            source_hash,
         },
     }
 }
@@ -148,16 +154,16 @@ fn child_of(node: alloy_trie::nodes::RlpNode, from: B256) -> Child {
 ///
 /// `Nibbles::extend` asserts instead of erroring, and these lengths come from
 /// untrusted bytes.
-fn extend(walked: &mut Nibbles, key: &Nibbles, from: B256) -> Result<(), TrieWalkError> {
+fn extend(walked: &mut Nibbles, key: &Nibbles, source_hash: B256) -> Result<(), TrieWalkError> {
     if walked.len() + key.len() > PATH_NIBBLES {
-        return Err(TrieWalkError::OversizedPath { hash: from });
+        return Err(TrieWalkError::OversizedPath { hash: source_hash });
     }
     walked.extend(key);
     Ok(())
 }
 
 fn decode_node(raw: &[u8], hash: B256) -> Result<TrieNode, TrieWalkError> {
-    if !path_fits(raw) {
+    if has_oversized_path(raw) {
         return Err(TrieWalkError::OversizedPath { hash });
     }
     TrieNode::decode(&mut &raw[..]).map_err(|err| TrieWalkError::UndecodableNode {
@@ -166,35 +172,46 @@ fn decode_node(raw: &[u8], hash: B256) -> Result<TrieNode, TrieWalkError> {
     })
 }
 
-/// Whether a node's packed path is short enough for the decoder to unpack
-/// without asserting.
+/// Whether a node's packed path is too long for the decoder to unpack safely.
 ///
 /// `TrieNode::decode` unpacks a leaf or extension key through `Nibbles::unpack`
-/// and `join`, both of which assert on over-long input, so an oversized key
-/// aborts the process rather than returning an error. The first item of a
-/// two-item node is that packed key; for a branch it is a child reference,
-/// which is never long enough to trip the check. Anything this cannot parse is
-/// passed through for the decoder to reject properly.
-fn path_fits(raw: &[u8]) -> bool {
+/// and `join`, both of which *assert* on over-long input, so an oversized key
+/// would abort the process instead of returning an error. This screens for
+/// exactly that case; anything it cannot make sense of is `false`, passing the
+/// bytes through for the decoder to reject with a proper error.
+fn has_oversized_path(raw: &[u8]) -> bool {
+    // A node is an RLP list; anything else is the decoder's problem.
     let mut buf = raw;
     let Ok(header) = alloy_rlp::Header::decode(&mut buf) else {
-        return true;
+        return false;
     };
     if !header.list {
-        return true;
-    }
-    let Ok(item) = alloy_rlp::Header::decode(&mut buf) else {
-        return true;
-    };
-    if item.list || item.payload_length == 0 || item.payload_length > buf.len() {
-        return true;
+        return false;
     }
 
+    // The dangerous input is the first item of a two-item (leaf or extension)
+    // node: its packed path, which the decoder unpacks unchecked. A branch's
+    // first item is a child reference, never long enough to matter. Skip
+    // shapes that cannot be that packed path.
+    let Ok(item) = alloy_rlp::Header::decode(&mut buf) else {
+        return false;
+    };
+    if item.list || item.payload_length == 0 || item.payload_length > buf.len() {
+        return false;
+    }
     let packed = &buf[..item.payload_length];
-    let rest = packed.len() - 1; // the first byte is the flag
-    // An odd-length path contributes one more nibble from the flag byte.
-    let odd = matches!(packed[0] & 0xf0, 0x10 | 0x30);
-    rest <= B256::len_bytes() && rest * 2 + usize::from(odd) <= PATH_NIBBLES
+
+    // Compact path encoding: a flag byte, then two nibbles per byte. An odd
+    // flag carries the path's first nibble in the flag byte itself.
+    let packed_nibble_bytes = packed.len() - 1;
+    let odd = matches!(
+        packed[0] & 0xf0,
+        ExtensionNode::ODD_FLAG | LeafNode::ODD_FLAG
+    );
+    let path_nibbles = packed_nibble_bytes * 2 + usize::from(odd);
+
+    // `Nibbles::unpack` asserts at 32 packed bytes; `join` at 64 nibbles.
+    packed_nibble_bytes > B256::len_bytes() || path_nibbles > PATH_NIBBLES
 }
 
 #[cfg(test)]
@@ -224,17 +241,28 @@ mod tests {
         (root, nodes)
     }
 
-    /// Keys sharing a long prefix, so the trie needs an extension node, and
-    /// with tiny values, so the leaves below it are small enough to be inlined
-    /// rather than referenced by hash.
-    fn deep_trie() -> (B256, HashMap<B256, Vec<u8>>, B256, B256) {
+    /// A trie whose keys share a long prefix, so it needs an extension node,
+    /// and whose values are tiny, so the leaves below it are inlined into
+    /// their parent rather than referenced by hash.
+    struct DeepTrie {
+        root: B256,
+        nodes: HashMap<B256, Vec<u8>>,
+        /// The key-value pairs the trie holds, for tests to reference.
+        leaves: [(B256, Vec<u8>); 2],
+    }
+
+    fn deep_trie() -> DeepTrie {
         let mut a = [0xab; 32];
         let mut b = [0xab; 32];
         a[31] = 0x01;
         b[31] = 0x02;
-        let (a, b) = (B256::from(a), B256::from(b));
-        let (root, nodes) = trie_of(&[(a, vec![0x11]), (b, vec![0x22])]);
-        (root, nodes, a, b)
+        let leaves = [(B256::from(a), vec![0x11]), (B256::from(b), vec![0x22])];
+        let (root, nodes) = trie_of(&leaves);
+        DeepTrie {
+            root,
+            nodes,
+            leaves,
+        }
     }
 
     #[test]
@@ -303,9 +331,10 @@ mod tests {
     /// share a long prefix.
     #[test]
     fn keys_sharing_a_long_prefix_resolve_through_an_extension_node() {
-        let (root, nodes, a, b) = deep_trie();
+        let trie = deep_trie();
 
-        let kinds: Vec<_> = nodes
+        let kinds: Vec<_> = trie
+            .nodes
             .values()
             .filter_map(|raw| TrieNode::decode(&mut &raw[..]).ok())
             .collect();
@@ -314,17 +343,24 @@ mod tests {
             "fixture should contain an extension node, found {kinds:?}"
         );
 
-        assert_eq!(resolve(&nodes, root, a), Ok(Some(vec![0x11])));
-        assert_eq!(resolve(&nodes, root, b), Ok(Some(vec![0x22])));
+        for (key, value) in &trie.leaves {
+            assert_eq!(
+                resolve(&trie.nodes, trie.root, *key),
+                Ok(Some(value.clone()))
+            );
+        }
     }
 
     /// A key that leaves the extension's path proves absence.
     #[test]
     fn a_diverging_extension_proves_absence() {
-        let (root, nodes, _, _) = deep_trie();
+        let trie = deep_trie();
         let mut elsewhere = [0xab; 32];
         elsewhere[0] = 0xcd; // leaves the shared prefix immediately
-        assert_eq!(resolve(&nodes, root, B256::from(elsewhere)), Ok(None));
+        assert_eq!(
+            resolve(&trie.nodes, trie.root, B256::from(elsewhere)),
+            Ok(None)
+        );
     }
 
     /// Children small enough to be inlined live in their parent's bytes and are
@@ -332,21 +368,25 @@ mod tests {
     /// than look for a node that will never be there.
     #[test]
     fn inlined_children_are_decoded_from_their_parent() {
-        let (root, nodes, a, b) = deep_trie();
+        let trie = deep_trie();
 
         // Drop every leaf from the node set. A leaf referenced by hash would
         // now be unreachable; one inlined into its parent is unaffected,
         // because its bytes were never a separate entry to begin with.
-        let mut without_leaves = nodes.clone();
+        let mut without_leaves = trie.nodes.clone();
         without_leaves
             .retain(|_, raw| !matches!(TrieNode::decode(&mut &raw[..]), Ok(TrieNode::Leaf(_))));
         assert!(
-            without_leaves.len() < nodes.len(),
+            without_leaves.len() < trie.nodes.len(),
             "fixture should have leaf entries to drop"
         );
 
-        assert_eq!(resolve(&without_leaves, root, a), Ok(Some(vec![0x11])));
-        assert_eq!(resolve(&without_leaves, root, b), Ok(Some(vec![0x22])));
+        for (key, value) in &trie.leaves {
+            assert_eq!(
+                resolve(&without_leaves, trie.root, *key),
+                Ok(Some(value.clone()))
+            );
+        }
     }
 
     #[test]
@@ -380,16 +420,34 @@ mod tests {
         );
     }
 
+    /// RLP-encodes a two-item `[packed_path, value]` list — the wire shape of
+    /// a leaf or extension node — so malformed-node tests can state the path
+    /// they mean instead of hand-assembling RLP headers.
+    fn two_item_node(packed_path: &[u8], value: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        alloy_rlp::encode_list::<&[u8], [u8]>(&[packed_path, value], &mut out);
+        out
+    }
+
+    /// The compact path encoding: a flag byte (odd flags carry the path's
+    /// first nibble), then the remaining nibbles packed two per byte.
+    fn packed_path(flag_byte: u8, packed_nibbles: &[u8]) -> Vec<u8> {
+        let mut out = vec![flag_byte];
+        out.extend_from_slice(packed_nibbles);
+        out
+    }
+
     /// Node bytes come from an untrusted RPC, so a malformed one must be an
     /// error. The decoder asserts on an over-long path, so this would abort the
     /// process if it were not screened first.
     #[test]
     fn a_node_whose_path_overruns_the_key_is_an_error_not_a_panic() {
-        // A two-item list whose key is 33 bytes with the odd-leaf flag, so it
-        // unpacks to 65 nibbles: one more than a key has.
-        let mut node = vec![0xe3, 0xa1, 0x1f];
-        node.extend_from_slice(&[0xaa; 32]);
-        node.push(0x64);
+        // 32 packed bytes under an odd flag unpack to 65 nibbles: one more
+        // than a key has.
+        let node = two_item_node(
+            &packed_path(ExtensionNode::ODD_FLAG | 0x0f, &[0xaa; 32]),
+            &[0x64],
+        );
         let hash = keccak256(&node);
 
         let nodes = HashMap::from([(hash, node)]);
@@ -401,10 +459,8 @@ mod tests {
 
     #[test]
     fn an_even_flagged_over_long_path_is_also_refused() {
-        // 34-byte key, even flag: `Nibbles::unpack` alone would assert.
-        let mut node = vec![0xe4, 0xa2, 0x20];
-        node.extend_from_slice(&[0xbb; 33]);
-        node.push(0x64);
+        // 33 packed bytes: more than `Nibbles::unpack` accepts at all.
+        let node = two_item_node(&packed_path(LeafNode::EVEN_FLAG, &[0xbb; 33]), &[0x64]);
         let hash = keccak256(&node);
 
         let nodes = HashMap::from([(hash, node)]);

@@ -2,13 +2,10 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Recording the preimages a replay needs to read the inbox accumulators.
 
-use std::sync::Mutex;
-
 use alloy_primitives::{Address, B256};
-use alloy_rpc_types_eth::Header;
 use mel0_chain_storage::{
-    BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, ChainStorageFetcher,
-    Preimages, array_element_slot, record_header_preimage, slot_key, slot_value_to_u64,
+    BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, Preimages,
+    array_element_slot, record_header_preimage, slot_key, slot_value_to_u64,
     verify_and_record_proof,
 };
 
@@ -61,28 +58,7 @@ pub async fn record_accumulator_access<P: ParentChainProofReader>(
             returned: header.hash,
         });
     }
-
-    record_accumulator_access_at(
-        reader,
-        &header,
-        bridge,
-        sequencer_indices,
-        delayed_indices,
-        preimages,
-    )
-    .await
-}
-
-/// As [`record_accumulator_access`], for a caller that already holds the header.
-pub async fn record_accumulator_access_at<P: ParentChainProofReader>(
-    reader: &P,
-    header: &Header,
-    bridge: Address,
-    sequencer_indices: &[u64],
-    delayed_indices: &[u64],
-    preimages: &mut Preimages,
-) -> Result<AccumulatorReads, RecordingError> {
-    record_header_preimage(preimages, header)?;
+    record_header_preimage(preimages, &header)?;
 
     let mut slots = vec![
         slot_key(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
@@ -114,87 +90,10 @@ pub async fn record_accumulator_access_at<P: ParentChainProofReader>(
     })
 }
 
-/// A [`ChainStorageFetcher`] that records what it reads, pinned to one
-/// parent-chain block.
-pub struct ChainStorageRecorder<'a, P> {
-    reader: &'a P,
-    block_hash: B256,
-    state_root: B256,
-    // `storage_at` takes `&self`, so the map needs interior mutability.
-    preimages: &'a Mutex<Preimages>,
-}
-
-impl<'a, P: ParentChainProofReader> ChainStorageRecorder<'a, P> {
-    /// Records reads taken as of `header`, into `preimages`.
-    ///
-    /// Recording `header` is part of constructing the recorder, not something
-    /// the caller is left to remember: every read below is rooted in this
-    /// header's state root, so without it the preimages have nothing to be
-    /// anchored to and a replay handed them could not begin.
-    pub fn new(
-        reader: &'a P,
-        header: &Header,
-        preimages: &'a Mutex<Preimages>,
-    ) -> Result<Self, RecordingError> {
-        let recorder = Self {
-            reader,
-            block_hash: header.hash,
-            state_root: header.inner.state_root,
-            preimages,
-        };
-        record_header_preimage(&mut recorder.lock(), header)?;
-        Ok(recorder)
-    }
-
-    /// Reads several slots of one account in a single proof.
-    ///
-    /// The fetch happens before the lock is taken, and the map is only ever
-    /// added to — never removed and put back. So concurrent reads accumulate
-    /// instead of overwriting each other, and dropping this future part-way
-    /// (a timeout, a `select!`) costs at most the reads it was making.
-    pub async fn storage_slots(
-        &self,
-        account: Address,
-        slots: &[B256],
-    ) -> Result<Vec<B256>, RecordingError> {
-        let proof = self
-            .reader
-            .account_proof(account, slots.to_vec(), self.block_hash)
-            .await?;
-
-        let mut preimages = self.lock();
-        Ok(verify_and_record_proof(
-            &mut preimages,
-            self.state_root,
-            account,
-            slots,
-            &proof,
-        )?)
-    }
-
-    /// The map holds plain data with no invariant a panic could break, so a
-    /// poisoned lock is recovered rather than propagated — otherwise one failed
-    /// read would turn every later one into a panic.
-    fn lock(&self) -> std::sync::MutexGuard<'_, Preimages> {
-        self.preimages
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-}
-
-#[async_trait::async_trait]
-impl<P: ParentChainProofReader> ChainStorageFetcher for ChainStorageRecorder<'_, P> {
-    type Error = RecordingError;
-
-    async fn storage_at(&self, account: Address, slot: B256) -> Result<B256, Self::Error> {
-        let mut values = self.storage_slots(account, &[slot]).await?;
-        Ok(values.pop().expect("one value per requested slot"))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use alloy_primitives::{U256, keccak256};
+    use alloy_rpc_types_eth::Header;
     use mel0_chain_storage::test_utils::{
         AccountFixture, StateFixture, assert_proven, keccak_bucket,
     };
@@ -204,30 +103,6 @@ mod tests {
 
     const BRIDGE: Address = Address::repeat_byte(0xb0);
     const BLOCK_NUMBER: u64 = 1234;
-
-    /// Wraps a reader so every call suspends, giving other tasks a chance to
-    /// interleave and letting a caller drop the future mid-flight.
-    struct Suspending(MockProofReader);
-
-    #[async_trait::async_trait]
-    impl ParentChainProofReader for Suspending {
-        async fn header_by_hash(&self, hash: B256) -> ParentChainResult<Option<Header>> {
-            tokio::task::yield_now().await;
-            self.0.header_by_hash(hash).await
-        }
-
-        async fn account_proof(
-            &self,
-            address: Address,
-            keys: Vec<B256>,
-            block_hash: B256,
-        ) -> ParentChainResult<alloy_rpc_types_eth::EIP1186AccountProofResponse> {
-            tokio::task::yield_now().await;
-            let proof = self.0.account_proof(address, keys, block_hash).await;
-            tokio::task::yield_now().await;
-            proof
-        }
-    }
 
     fn fixture() -> StateFixture {
         StateFixture::build([
@@ -435,16 +310,41 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_read_records_nothing_from_the_read() {
+        /// Serves the header it holds, but fails every proof fetch.
+        struct ProofsDown(Header);
+
+        #[async_trait::async_trait]
+        impl ParentChainProofReader for ProofsDown {
+            async fn header_by_hash(&self, _hash: B256) -> ParentChainResult<Option<Header>> {
+                Ok(Some(self.0.clone()))
+            }
+
+            async fn account_proof(
+                &self,
+                _address: Address,
+                _keys: Vec<B256>,
+                _block_hash: B256,
+            ) -> ParentChainResult<alloy_rpc_types_eth::EIP1186AccountProofResponse> {
+                Err(crate::ParentChainError::Transport(
+                    alloy_transport::RpcError::local_usage_str("boom"),
+                ))
+            }
+        }
+
         let fixture = fixture();
-        let reader = reader(&fixture);
-        let header = header(&fixture);
-        reader.set_error(Some("boom"));
+        let reader = ProofsDown(header(&fixture));
         let mut preimages = Preimages::new();
 
-        let err =
-            record_accumulator_access_at(&reader, &header, BRIDGE, &[4], &[2], &mut preimages)
-                .await
-                .unwrap_err();
+        let err = record_accumulator_access(
+            &reader,
+            block_hash(&fixture),
+            BRIDGE,
+            &[4],
+            &[2],
+            &mut preimages,
+        )
+        .await
+        .unwrap_err();
 
         assert!(matches!(err, RecordingError::ParentChain(_)));
         assert!(err.to_string().contains("boom"));
@@ -479,74 +379,23 @@ mod tests {
     #[tokio::test]
     async fn a_header_that_does_not_match_its_hash_is_refused_before_any_read() {
         let fixture = fixture();
-        let reader = reader(&fixture);
-        let mut header = header(&fixture);
-        header.hash = B256::repeat_byte(0x66);
+        let claimed = B256::repeat_byte(0x66);
+        // A header whose bytes hash to something other than the hash it
+        // claims: registered under the claimed hash, so the block-identity
+        // check passes and the header's own consistency check must catch it.
+        let mut liar = header(&fixture);
+        liar.hash = claimed;
+        let mut reader = MockProofReader::new();
+        reader.with_header(liar);
         let mut preimages = Preimages::new();
 
-        let err = record_accumulator_access_at(&reader, &header, BRIDGE, &[], &[], &mut preimages)
+        let err = record_accumulator_access(&reader, claimed, BRIDGE, &[], &[], &mut preimages)
             .await
             .unwrap_err();
 
         assert!(matches!(err, RecordingError::ChainStorage(_)));
         assert!(preimages.is_empty());
         assert!(reader.proof_calls().is_empty());
-    }
-
-    #[tokio::test]
-    async fn the_fetcher_reads_one_slot_and_records_it() {
-        let fixture = fixture();
-        let reader = reader(&fixture);
-        let header = header(&fixture);
-        let preimages = Mutex::new(Preimages::new());
-        let recorder = ChainStorageRecorder::new(&reader, &header, &preimages).unwrap();
-
-        let slot = slot_key(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT);
-        let value = recorder.storage_at(BRIDGE, slot).await.unwrap();
-
-        assert_eq!(slot_value_to_u64(value), 5);
-        assert_proven(
-            &keccak_bucket(&preimages.into_inner().unwrap()),
-            fixture.storage_root(BRIDGE),
-            keccak256(slot),
-            Some(alloy_rlp::encode(U256::from(5))),
-        );
-    }
-
-    #[tokio::test]
-    async fn the_fetcher_accumulates_across_reads() {
-        let fixture = fixture();
-        let reader = reader(&fixture);
-        let header = header(&fixture);
-        let preimages = Mutex::new(Preimages::new());
-        let recorder = ChainStorageRecorder::new(&reader, &header, &preimages).unwrap();
-
-        recorder
-            .storage_at(BRIDGE, slot_key(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT))
-            .await
-            .unwrap();
-        recorder
-            .storage_at(
-                BRIDGE,
-                array_element_slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, 4),
-            )
-            .await
-            .unwrap();
-
-        let nodes = keccak_bucket(&preimages.into_inner().unwrap());
-        let storage_root = fixture.storage_root(BRIDGE);
-        assert_proven(
-            &nodes,
-            storage_root,
-            keccak256(slot_key(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT)),
-            Some(alloy_rlp::encode(U256::from(3))),
-        );
-        assert_proven(
-            &nodes,
-            storage_root,
-            keccak256(array_element_slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, 4)),
-            Some(alloy_rlp::encode(U256::from(0xacc4))),
-        );
     }
 
     /// The hash identifies the block, so a node answering with a different one
@@ -702,95 +551,5 @@ mod tests {
 
     fn word(value: u64) -> B256 {
         B256::from(U256::from(value).to_be_bytes::<32>())
-    }
-
-    /// Recording must only ever add to the shared map. Abandoning a read
-    /// half-way must not cost the reads that already finished.
-    #[tokio::test]
-    async fn abandoning_a_read_keeps_what_was_already_recorded() {
-        let fixture = fixture();
-        let reader = Suspending(reader(&fixture));
-        let header = header(&fixture);
-        let preimages = Mutex::new(Preimages::new());
-        let recorder = ChainStorageRecorder::new(&reader, &header, &preimages).unwrap();
-
-        let len_slot = slot_key(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT);
-        recorder.storage_at(BRIDGE, len_slot).await.unwrap();
-        let recorded = keccak_bucket(&preimages.lock().unwrap()).len();
-        assert!(recorded > 0);
-
-        // Drop a second read while it is suspended mid-flight.
-        let abandoned = recorder.storage_at(
-            BRIDGE,
-            array_element_slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, 4),
-        );
-        let abandoned = std::pin::pin!(abandoned);
-        assert!(
-            futures_poll_once(abandoned).is_none(),
-            "the read should still be in flight"
-        );
-
-        let nodes = keccak_bucket(&preimages.lock().unwrap());
-        assert_eq!(nodes.len(), recorded, "the finished read must survive");
-        assert_proven(
-            &nodes,
-            fixture.storage_root(BRIDGE),
-            keccak256(len_slot),
-            Some(alloy_rlp::encode(U256::from(5))),
-        );
-    }
-
-    /// The fetcher hands out `&self`, so it advertises concurrent use; reads
-    /// that overlap must both land.
-    #[tokio::test]
-    async fn overlapping_reads_both_land() {
-        let fixture = fixture();
-        let reader = Suspending(reader(&fixture));
-        let header = header(&fixture);
-        let preimages = Mutex::new(Preimages::new());
-        let recorder = ChainStorageRecorder::new(&reader, &header, &preimages).unwrap();
-
-        let len_slot = slot_key(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT);
-        let elem_slot = array_element_slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, 4);
-        let (a, b) = tokio::join!(
-            recorder.storage_at(BRIDGE, len_slot),
-            recorder.storage_at(BRIDGE, elem_slot),
-        );
-        assert_eq!(slot_value_to_u64(a.unwrap()), 3);
-        assert_eq!(slot_value_to_u64(b.unwrap()), 0xacc4);
-
-        // Both reads' nodes are present, not just the last writer's.
-        let nodes = keccak_bucket(&preimages.into_inner().unwrap());
-        let storage_root = fixture.storage_root(BRIDGE);
-        assert_proven(
-            &nodes,
-            storage_root,
-            keccak256(len_slot),
-            Some(alloy_rlp::encode(U256::from(3))),
-        );
-        assert_proven(
-            &nodes,
-            storage_root,
-            keccak256(elem_slot),
-            Some(alloy_rlp::encode(U256::from(0xacc4))),
-        );
-    }
-
-    /// Polls a future once, returning its output only if it is already ready.
-    fn futures_poll_once<F: Future>(mut future: std::pin::Pin<&mut F>) -> Option<F::Output> {
-        use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
-
-        const VTABLE: RawWakerVTable = RawWakerVTable::new(
-            |_| RawWaker::new(std::ptr::null(), &VTABLE),
-            |_| {},
-            |_| {},
-            |_| {},
-        );
-        // Safety: the vtable's operations are all no-ops on a null pointer.
-        let waker = unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VTABLE)) };
-        match future.as_mut().poll(&mut Context::from_waker(&waker)) {
-            Poll::Ready(output) => Some(output),
-            Poll::Pending => None,
-        }
     }
 }
