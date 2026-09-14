@@ -117,23 +117,18 @@ pub(crate) fn build_genesis(
         );
     }
 
-    // Merge supplied accounts.
-    for (address, supplied) in supplied_alloc {
-        let Some(mut generated) = genesis.alloc.remove(&address) else {
+    // Apply supplied accounts over generated ArbOS state.
+    for (address, mut supplied) in supplied_alloc {
+        let Some(generated) = genesis.alloc.remove(&address) else {
             genesis.alloc.insert(address, supplied);
             continue;
         };
 
         let mut storage = generated.storage.unwrap_or_default();
-        storage.extend(supplied.storage.into_iter().flatten());
+        storage.extend(supplied.storage.take().into_iter().flatten());
+        supplied.storage = (!storage.is_empty()).then_some(storage);
 
-        generated.balance = supplied.balance;
-        generated.nonce = supplied.nonce.or(generated.nonce);
-        generated.code = supplied.code.or(generated.code);
-        generated.private_key = supplied.private_key.or(generated.private_key);
-        generated.storage = (!storage.is_empty()).then_some(storage);
-
-        genesis.alloc.insert(address, generated);
+        genesis.alloc.insert(address, supplied);
     }
 
     // Set canonical header fields.
@@ -285,7 +280,7 @@ mod tests {
     }
 
     #[test]
-    fn supplied_alloc_merges_with_generated_accounts() {
+    fn supplied_alloc_overlays_generated_accounts() {
         let precompile = alloy_primitives::address!("0000000000000000000000000000000000000064");
         let overridden_precompile =
             alloy_primitives::address!("0000000000000000000000000000000000000065");
@@ -346,7 +341,7 @@ mod tests {
             .expect("ArbOS state account");
 
         assert_eq!(account.balance, U256::from(123));
-        assert_eq!(account.nonce, Some(1));
+        assert_eq!(account.nonce, None);
         assert_eq!(account.code, None);
         assert_eq!(account.private_key, Some(private_key));
         assert_eq!(
@@ -356,8 +351,8 @@ mod tests {
         assert!(account.storage.as_ref().unwrap().len() > 1);
 
         let account = genesis.alloc.get(&precompile).expect("ArbOS precompile");
-        assert_eq!(account.nonce, Some(0));
-        assert!(account.code.as_ref().is_some_and(|code| !code.is_empty()));
+        assert_eq!(account.nonce, None);
+        assert_eq!(account.code, None);
         assert_eq!(
             account.storage.as_ref().unwrap().get(&precompile_slot),
             Some(&value)
