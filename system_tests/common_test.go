@@ -352,6 +352,15 @@ type DeployConfig struct {
 	DeployBold                 bool
 	DeployReferenceDAContracts bool
 	DelayBufferThreshold       uint64
+	// GenesisAssertionState, when set, replaces the empty genesis assertion the
+	// rollup is normally deployed with. Setting it to a state past the chain's
+	// genesis block reproduces a chain migrated to BoLD by BOLDUpgradeAction,
+	// which seeds genesisAssertionState from the legacy rollup's latestConfirmed.
+	// RollupAdminLogic.initialize places no constraints on it, and runs the same
+	// code either way, so the resulting rollup state is indistinguishable.
+	// GenesisInboxCount must be set alongside it.
+	GenesisAssertionState *rollupgen.AssertionState
+	GenesisInboxCount     *big.Int
 }
 
 type NodeBuilder struct {
@@ -383,6 +392,8 @@ type NodeBuilder struct {
 	l3InitMessage               *arbostypes.ParsedInitMessage
 	withProdConfirmPeriodBlocks bool
 	delayBufferThreshold        uint64
+	genesisAssertionState       *rollupgen.AssertionState
+	genesisInboxCount           *big.Int
 	withL1ClientWrapper         bool
 	deployReferenceDAContracts  bool
 	withReferenceDAProvider     bool
@@ -594,6 +605,15 @@ func blockRecorderTestCases() []blockRecorderTestCase {
 // Setting the threshold to zero disabled the delay buffer (default behaviour).
 func (b *NodeBuilder) WithDelayBuffer(threshold uint64) *NodeBuilder {
 	b.delayBufferThreshold = threshold
+	return b
+}
+
+// WithAnchoredGenesisAssertion deploys the rollup with a genesis assertion that
+// sits past the chain's genesis block, the way a chain migrated to BoLD by
+// BOLDUpgradeAction looks. See DeployConfig.GenesisAssertionState.
+func (b *NodeBuilder) WithAnchoredGenesisAssertion(state rollupgen.AssertionState, inboxCount *big.Int) *NodeBuilder {
+	b.genesisAssertionState = &state
+	b.genesisInboxCount = inboxCount
 	return b
 }
 
@@ -975,6 +995,8 @@ func (b *NodeBuilder) BuildL1(t *testing.T) {
 		DeployBold:                 b.deployBold,
 		DeployReferenceDAContracts: b.deployReferenceDAContracts,
 		DelayBufferThreshold:       b.delayBufferThreshold,
+		GenesisAssertionState:      b.genesisAssertionState,
+		GenesisInboxCount:          b.genesisInboxCount,
 	}
 	t.Logf("BuildL1 deployConfig: DeployBold=%v, DeployReferenceDAContracts=%v", deployConfig.DeployBold, deployConfig.DeployReferenceDAContracts)
 	b.addresses, b.initMessage = deployOnParentChain(
@@ -1129,6 +1151,8 @@ func (b *NodeBuilder) BuildL3OnL2(t *testing.T) func() {
 		DeployBold:                 b.deployBold,
 		DeployReferenceDAContracts: false, // L3 doesn't need ReferenceDA
 		DelayBufferThreshold:       0,
+		GenesisAssertionState:      b.genesisAssertionState,
+		GenesisInboxCount:          b.genesisInboxCount,
 	}
 	b.l3Addresses, b.l3InitMessage = deployOnParentChain(
 		t,
@@ -2114,6 +2138,11 @@ func deployOnParentChain(
 			MachineStatus:  1, // Finished
 			EndHistoryRoot: [32]byte{},
 		}
+		genesisInboxCount := common.Big0
+		if deployConfig.GenesisAssertionState != nil {
+			genesisExecutionState = *deployConfig.GenesisAssertionState
+			genesisInboxCount = deployConfig.GenesisInboxCount
+		}
 		bufferConfig := rollupgen.BufferConfig{
 			Threshold:            deployConfig.DelayBufferThreshold, // number of blocks
 			Max:                  14400,                             // 2 days of blocks
@@ -2141,7 +2170,7 @@ func deployOnParentChain(
 			LayerZeroBigStepEdgeHeight:   new(big.Int).SetUint64(bigStepChallengeLeafHeight),
 			LayerZeroSmallStepEdgeHeight: new(big.Int).SetUint64(smallStepChallengeLeafHeight),
 			GenesisAssertionState:        genesisExecutionState,
-			GenesisInboxCount:            common.Big0,
+			GenesisInboxCount:            genesisInboxCount,
 			AnyTrustFastConfirmer:        common.Address{},
 			NumBigStepLevel:              3,
 			ChallengeGracePeriodBlocks:   3,
