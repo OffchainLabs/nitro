@@ -159,7 +159,7 @@ if [ "$is_private_fork" = "1" ]; then
   rc=0
   parent_hook=$(parent_pre_push_hook_path) || rc=$?
   if [ "$rc" -ne 0 ]; then
-    add_hook_warning ERROR '(parent pre-push)' 'could not resolve the hook path' ''
+    add_hook_warning ERROR '(parent pre-push)' 'could not resolve the hook path' "$not_fixed_by_rerun"
   else
     state=0
     hook_sentinel_state "$parent_hook" || state=$?
