@@ -58,8 +58,10 @@ else
 	fi
 	download_asset machine.v2.wavm.br "$machine_id"
 
-	replay_id="$(asset_id_for replay.wasm)"
-	if [ -n "$replay_id" ]; then
-		download_asset replay.wasm "$replay_id"
-	fi
+	for asset in replay.wasm forward.wasm host_io.wasm program_exec.wasm soft-float.wasm user_host.wasm wasi_stub.wasm; do
+		replay_id="$(asset_id_for $asset)"
+		if [ -n "$replay_id" ]; then
+			download_asset $asset "$replay_id"
+		fi
+	done
 fi
