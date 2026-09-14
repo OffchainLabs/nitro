@@ -1,0 +1,2 @@
+### Fixed
+- Nodes no longer refuse to start against a chain that was migrated to BoLD by `BOLDUpgradeAction`. Such a chain's genesis assertion is anchored at the legacy rollup's last confirmed state rather than at the chain's genesis block, so it can't be compared against the local genesis; the comparison is now skipped, after checking that the rollup's `chainId` and `bridge` match the chain being synced. Genesis assertion validation also no longer needs `eth_getLogs`, which makes it work on rollups hosted on an Arbitrum parent chain.
