@@ -20,7 +20,11 @@ Every PR adds one new file to `changelog/`, named `<author>-<issue-or-slug>.md`.
 - Ignore the fragments already there. They predate this guidance.
 - One bullet per PR, in any section, under 100 characters. No mechanism, no detail.
 - Extra bullets only for configuration items and metrics: one per added, changed, or removed item. Backtick their names.
+- A change that breaks an interface leads with `**Breaking:**`.
 - Sections: `Security`, `Configuration`, `Added`, `Changed`, `Deprecated`, `Removed`, `Fixed`, `Internal`, `Ignored`.
 - `Configuration`: configuration items.
+- `Changed`: the behavior worked as intended and now works differently.
+- `Deprecated`: names the replacement and the release that removes it.
+- `Fixed`: the old behavior was a bug.
 - `Internal`: major features not yet released.
 - `Ignored`: CI or docs changes.
