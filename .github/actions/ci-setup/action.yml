@@ -2,6 +2,14 @@
 name: Nitro CI Setup
 description: Common setup for Nitro CI jobs
 
+inputs:
+  cache-save:
+    description: >-
+      Whether this job saves the Go build cache. Pass "false" when a cheaper
+      job on the same commit already saves it.
+    required: false
+    default: "true"
+
 runs:
   using: composite
 
@@ -58,14 +66,26 @@ runs:
       with:
         tool: cbindgen@0.29
 
+    # github.sha makes the key unique per commit, so a restore-keys hit is the
+    # normal case here rather than a bug, and each commit saves a fresh entry.
+    # Exactly one of the next two steps runs; their keys must stay in sync.
     - name: Cache Go build
+      if: inputs.cache-save != 'false'
       uses: actions/cache@v5
       with:
         path: ~/.cache/go-build
-        # github.sha prevents exact-key hits, which would skip the save and
-        # let the cache go stale.
         key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
         # Stale restores are safe: the build cache is content-addressed.
+        restore-keys: |
+          ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}-
+          ${{ runner.os }}-go-
+
+    - name: Restore Go build cache
+      if: inputs.cache-save == 'false'
+      uses: actions/cache/restore@v5
+      with:
+        path: ~/.cache/go-build
+        key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
         restore-keys: |
           ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}-
           ${{ runner.os }}-go-

@@ -554,6 +554,25 @@ func TestBacklogSizeInBytesReleasesLockOnError(t *testing.T) {
 	})
 }
 
+// Get clamps start up to head.Start(), which can leave start past an end read from an empty
+// tail. Without the bounds check, backlogSegment.Get's index math underflows into a panic.
+func TestBacklogGetEmptyTailAfterHeadPruned(t *testing.T) {
+	b := &backlog{config: func() *Config { return &DefaultTestConfig }}
+	b.lookupByIndex = containers.SyncMap[uint64, *backlogSegment]{}
+
+	head := newBacklogSegment()
+	head.messages = message.CreateDummyBroadcastMessages([]arbutil.MessageIndex{2})
+	tail := newBacklogSegment()
+	head.nextSegment.Store(tail)
+	b.head.Store(head)
+	b.tail.Store(tail)
+
+	_, err := b.Get(0, 0)
+	if !errors.Is(err, errOutOfBounds) {
+		t.Fatalf("expected errOutOfBounds, got %v", err)
+	}
+}
+
 // TestBacklogRaceCondition performs read, write and delete operations in
 // separate goroutines to ensure that the backlog does not have race
 // conditions. The `go test -race` command can be used to test this.
