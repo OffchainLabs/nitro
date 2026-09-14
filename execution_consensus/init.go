@@ -13,8 +13,8 @@ import (
 	"github.com/offchainlabs/nitro/execution/gethexec"
 )
 
-func InitAndStartExecutionAndConsensusNodes(ctx context.Context, stack *node.Node, execNode *gethexec.ExecutionNode, consensusNode *arbnode.Node) (func(), error) {
-	cleanup := func() {
+func InitAndStartExecutionAndConsensusNodes(ctx context.Context, stack *node.Node, execNode *gethexec.ExecutionNode, consensusNode *arbnode.Node) (cleanup func(), err error) {
+	cleanup = func() {
 		consensusNode.StopAndWait()
 		if execNode != nil {
 			execNode.StopAndWait()
@@ -23,29 +23,39 @@ func InitAndStartExecutionAndConsensusNodes(ctx context.Context, stack *node.Nod
 			log.Error("error on stack close", "err", err)
 		}
 	}
-	startupSucceeded := false
+	stackStartFailed := false
 	defer func() {
-		if !startupSucceeded {
-			cleanup()
+		if err == nil {
+			return
 		}
+		log.Error("Error initializing and starting execution and consensus", "err", err)
+		// A failed node.Node.Start has already closed every database opened
+		// through the stack and left the node in the closed state. Stopping
+		// the blockchain now would write the snapshot journal to a closed
+		// database, which is a log.Crit, and stack.Close would only return
+		// ErrNodeStopped, so there is nothing to unwind on that path.
+		if stackStartFailed {
+			return
+		}
+		cleanup()
 	}()
 	if execNode != nil {
-		if err := execNode.Initialize(ctx); err != nil {
+		if err = execNode.Initialize(ctx); err != nil {
 			return nil, fmt.Errorf("error initializing exec node: %w", err)
 		}
 	}
-	if err := stack.Start(); err != nil {
+	if err = stack.Start(); err != nil {
+		stackStartFailed = true
 		return nil, fmt.Errorf("error starting geth stack: %w", err)
 	}
 	if execNode != nil {
 		execNode.SetConsensusClient(consensusNode)
-		if err := execNode.Start(ctx); err != nil {
+		if err = execNode.Start(ctx); err != nil {
 			return nil, fmt.Errorf("error starting exec node: %w", err)
 		}
 	}
-	if err := consensusNode.Start(ctx); err != nil {
+	if err = consensusNode.Start(ctx); err != nil {
 		return nil, fmt.Errorf("error starting consensus node: %w", err)
 	}
-	startupSucceeded = true
 	return cleanup, nil
 }

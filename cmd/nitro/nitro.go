@@ -711,9 +711,15 @@ func mainImpl() int {
 	if err == nil {
 		cleanup, err := execution_consensus.InitAndStartExecutionAndConsensusNodes(ctx, stack, execNode, consensusNode)
 		if err != nil {
-			log.Error("Error initializing and starting execution and consensus", "err", err)
 			// The failure unwind inside InitAndStartExecutionAndConsensusNodes
-			// already stopped the blockchain and closed the databases and stack.
+			// stopped the execution node (which stops the blockchain whether or
+			// not it had started) and closed the stack, which closes the
+			// databases. If stack.Start itself failed, geth already closed the
+			// databases, so stopping the blockchain here would log.Crit on the
+			// snapshot journal write. Either way the deferred blockchain stop
+			// and database closes must not run.
+			// With remote execution (execNode == nil) nothing stops the
+			// blockchain on any path; that predates this unwind.
 			deferFuncs = []func(){}
 			return 1
 		}

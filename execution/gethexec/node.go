@@ -702,6 +702,12 @@ func (n *ExecutionNode) StopAndWait() {
 		return
 	}
 	if !n.started.Load() {
+		// The blockchain's background workers (tx indexer, snapshot generator)
+		// are launched by core.NewBlockChain, not by Start, so they are running
+		// even if this node never started. They write to the chain database, and
+		// a write against a closed database is a log.Crit or a panic, so they
+		// must be stopped before the caller closes it.
+		n.ArbInterface.BlockChain().Stop()
 		n.closeRecorder()
 		return
 	}
@@ -733,7 +739,7 @@ func (n *ExecutionNode) StopAndWait() {
 	if n.filteringReportRPCClient != nil {
 		n.filteringReportRPCClient.StopAndWait()
 	}
-	n.ArbInterface.BlockChain().Stop() // does nothing if not running
+	n.ArbInterface.BlockChain().Stop()
 	if err := n.Backend.Stop(); err != nil {
 		log.Error("backend stop", "err", err)
 	}
