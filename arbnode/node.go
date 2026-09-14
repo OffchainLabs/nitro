@@ -356,7 +356,7 @@ type Node struct {
 	DeployInfo               *chaininfo.RollupAddresses
 	BlobReader               containers.Option[daprovider.BlobReader]
 	MessageExtractor         mel.MELNative
-	MELProofDataClient       *melrpcclient.Client
+	MELRPCClient             *melrpcclient.Client
 	InboxReader              *InboxReader
 	InboxTracker             *InboxTracker
 	DelayedSequencer         *DelayedSequencer
@@ -1516,11 +1516,11 @@ func createNodeImpl(
 	}
 	// Reaches a remote MEL provider for proof data. Not a message source: ingestion stays with
 	// InboxReader/InboxTracker.
-	var melProofDataClient *melrpcclient.Client
+	var melRpcClient *melrpcclient.Client
 	if config.MELRPCClient.URL != "" {
 		melCfgFetcher := func() *rpcclient.ClientConfig { return &configFetcher.Get().MELRPCClient }
-		log.Info("MEL proof-data provider configured", "url", config.MELRPCClient.URL)
-		melProofDataClient = melrpcclient.NewClient(melCfgFetcher, stack, l1Reader)
+		log.Info("MEL rpc client configured", "url", config.MELRPCClient.URL)
+		melRpcClient = melrpcclient.NewClient(melCfgFetcher, stack, l1Reader)
 	}
 
 	var batchDataProvider BatchDataProvider
@@ -1618,7 +1618,7 @@ func createNodeImpl(
 		InboxReader:              inboxReader,
 		InboxTracker:             inboxTracker,
 		MessageExtractor:         messageExtractor,
-		MELProofDataClient:       melProofDataClient,
+		MELRPCClient:             melRpcClient,
 		DelayedSequencer:         delayedSequencer,
 		BatchPoster:              batchPoster,
 		MessagePruner:            messagePruner,
@@ -1819,8 +1819,8 @@ func (n *Node) Start(ctx context.Context) error {
 			return fmt.Errorf("error starting message extractor: %w", err)
 		}
 	}
-	if n.MELProofDataClient != nil {
-		if err := n.MELProofDataClient.Start(ctx); err != nil {
+	if n.MELRPCClient != nil {
+		if err := n.MELRPCClient.Start(ctx); err != nil {
 			return fmt.Errorf("error starting MEL proof-data client: %w", err)
 		}
 	}
@@ -2014,8 +2014,8 @@ func (n *Node) StopAndWait() {
 	if n.MessageExtractor != nil && n.MessageExtractor.Started() {
 		n.MessageExtractor.StopAndWait()
 	}
-	if n.MELProofDataClient != nil && n.MELProofDataClient.Started() {
-		n.MELProofDataClient.StopAndWait()
+	if n.MELRPCClient != nil && n.MELRPCClient.Started() {
+		n.MELRPCClient.StopAndWait()
 	}
 	if n.L1Reader != nil && n.L1Reader.Started() {
 		n.L1Reader.StopAndWait()
