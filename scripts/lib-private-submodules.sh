@@ -13,7 +13,6 @@
 # POSIX-compatible so it runs under bash, dash, and make's default shell.
 
 # Shared so the installer and the checker cannot drift on it.
-# shellcheck disable=SC2034  # consumed by callers after sourcing.
 HOOK_SENTINEL='# nitro-private: pre-push-private-check'
 
 # hook_sentinel_state <hook-path>
