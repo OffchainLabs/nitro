@@ -333,10 +333,10 @@ while IFS= read -r failure; do
   failures+=("$failure")
 done < "$failure_list"
 
-# Exit 3 means the report holds a failure with no test to rerun — a package that
-# failed on its own, so passing the rest proves nothing about it.
+# Exit 3 means the report holds a failure no rerun can clear, so passing the rest
+# proves nothing. The helper has already named the failure on stderr.
 if [ "$list_status" -eq 3 ]; then
-  echo "not rerunning: the report has a package-level failure that no test rerun can clear"
+  echo "not rerunning: the report holds a failure no test rerun can clear"
   exit 1
 fi
 

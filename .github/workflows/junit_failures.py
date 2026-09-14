@@ -4,10 +4,11 @@ Prints the failed tests in a report, one `package<TAB>test` per line. Subtests
 collapse to their root test, because `go test -run` selects the root and replays
 the subtests under it.
 
-Exit 3 means the report holds a failure that no test rerun can clear — a package
-that failed on its own, with no test name to select. gotestsum emits one of those
-for a package whose TestMain failed or whose binary died outside a test, and
-rerunning the other failures would leave it unaccounted for.
+Exit 3 means the report holds a failure no test rerun can clear, in either of two
+shapes. A package that failed on its own has no test name to select, which is what
+gotestsum emits when a TestMain fails or a binary dies outside a test. A test still
+running when the run ended means the binary really died, so tests that never started
+are missing from the report and rerunning the rest proves nothing.
 """
 
 import sys
@@ -24,6 +25,15 @@ def _failed(testcase):
     return testcase.find("failure") is not None or testcase.find("error") is not None
 
 
+def _never_finished(testcase):
+    """Report whether gotestsum recorded the test as still running when the run ended.
+
+    Such a test gets an elapsed time of -1ns, which the report renders as
+    "-0.000000". Read the sign off the string, because float("-0.000000") < 0 is False.
+    """
+    return (testcase.get("time") or "").strip().startswith("-")
+
+
 def failed_tests(path):
     """Yield (package, root test) for each failure, or raise ValueError if one is unrerunnable."""
     root = ET.parse(path).getroot()
@@ -35,6 +45,8 @@ def failed_tests(path):
         name = _root_test(testcase)
         if not package or not name:
             raise ValueError(f"failure with no test to rerun: classname={package!r} name={name!r}")
+        if _never_finished(testcase):
+            raise ValueError(f"{package} {name} was still running when the run ended")
         if (package, name) not in seen:
             seen.append((package, name))
     return seen
