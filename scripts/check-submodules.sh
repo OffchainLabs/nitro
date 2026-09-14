@@ -168,6 +168,7 @@ if [ "$is_private_fork" = "1" ]; then
       2) add_hook_warning HOOK-MISSING '(parent pre-push)' "$parent_hook" ''; hook_file_rows=1 ;;
       3) add_hook_warning HOOK-UNREADABLE '(parent pre-push)' "$parent_hook" "$not_fixed_by_rerun"; hook_file_rows=1 ;;
       4) add_hook_warning HOOK-NOT-EXECUTABLE '(parent pre-push)' "$parent_hook" ''; hook_file_rows=1 ;;
+      5) add_hook_warning HOOK-NOT-A-FILE '(parent pre-push)' "$parent_hook" "$not_fixed_by_rerun"; hook_file_rows=1 ;;
       *)
         if stale=$(hook_broken_exec_target "$parent_hook" "$guard_script"); then
           add_hook_warning HOOK-STALE '(parent pre-push)' "execs ${stale}" ''
@@ -180,7 +181,7 @@ if [ "$is_private_fork" = "1" ]; then
   # The parent hook is what runs the routing check on a push, so a wrapper
   # carrying our sentinel is only half the answer: the script it execs has to
   # be there too.
-  if [ ! -e "$guard_script" ]; then
+  if [ ! -f "$guard_script" ]; then
     add_hook_warning GUARD-SCRIPT-MISSING '(this checkout)' "$guard_script" "$not_fixed_by_rerun"
   elif [ ! -x "$guard_script" ]; then
     add_hook_warning GUARD-SCRIPT-NOT-EXECUTABLE '(this checkout)' "$guard_script" "$not_fixed_by_rerun"
@@ -443,6 +444,7 @@ while IFS= read -r key; do
         2) add_hook_warning HOOK-MISSING "$path" "$sub_hook" ''; hook_file_rows=1 ;;
         3) add_hook_warning HOOK-UNREADABLE "$path" "$sub_hook" "$not_fixed_by_rerun"; hook_file_rows=1 ;;
         4) add_hook_warning HOOK-NOT-EXECUTABLE "$path" "$sub_hook" ''; hook_file_rows=1 ;;
+        5) add_hook_warning HOOK-NOT-A-FILE "$path" "$sub_hook" "$not_fixed_by_rerun"; hook_file_rows=1 ;;
         *)
           if sub_stale=$(hook_broken_exec_target "$sub_hook" "$guard_script"); then
             add_hook_warning HOOK-STALE "$path" "execs ${sub_stale}" ''

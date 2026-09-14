@@ -17,11 +17,13 @@ HOOK_SENTINEL='# nitro-private: pre-push-private-check'
 
 # hook_sentinel_state <hook-path>
 # 0 = ours, 1 = someone else's, 2 = absent, 3 = unreadable, 4 = ours but not
-# executable, so git silently skips it. 3 and 4 are separate states because a
-# permissions problem is not a hook to respect. Prints nothing: callers place
-# their own text, which the table's layout constrains.
+# executable (git silently skips it), 5 = present but not a regular file.
+# 3, 4 and 5 are distinct from 1 because a broken hook is not a hook to
+# respect, and from 2 because reinstalling repairs only an absent one.
+# Prints nothing: callers place their own text, which the table constrains.
 hook_sentinel_state() {
   [ -e "$1" ] || return 2
+  [ -f "$1" ] || return 5
   _rc=0
   grep -qF "$HOOK_SENTINEL" "$1" 2>/dev/null || _rc=$?
   case "$_rc" in
