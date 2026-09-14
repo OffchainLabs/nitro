@@ -529,6 +529,11 @@ type Sequencer struct {
 	blockTxOrderer containers.Option[txOrderer]
 
 	loggedOrderingStrategy string
+
+	// blockThrottlesForTesting, when non-nil, records the throttle chosen after each produced
+	// block, letting tests assert the block pacing without timing block arrivals. Keyed by
+	// block hash; guarded by createBlockMutex.
+	blockThrottlesForTesting map[common.Hash]time.Duration
 }
 
 func NewSequencer(
@@ -1253,7 +1258,14 @@ func (s *Sequencer) createBlockWithRegularTxs(ctx context.Context) (*execution.S
 		s.blockTxOrderer = containers.None[txOrderer]()
 	}()
 
-	return s.createBlockWithTxOrderer(ctx, orderer, statedb)
+	sequencedMsg, throttle := s.createBlockWithTxOrderer(ctx, orderer, statedb)
+
+	// For testing, record the throttle duration for this block hash so tests can assert on it.
+	if s.blockThrottlesForTesting != nil {
+		s.blockThrottlesForTesting[sequencedMsg.MsgResult.BlockHash] = throttle
+	}
+
+	return sequencedMsg, throttle
 }
 
 // createBlockWithTxOrderer creates one block from the txs yielded by the orderer; split from
@@ -1788,6 +1800,34 @@ func (s *Sequencer) startFilterSetReporting() {
 		}
 		return interval
 	})
+}
+
+// QueuedTxCount returns the length of the incoming tx queue. It excludes the retry queue, parked
+// nonce failures, and the auction resolution queue.
+func (s *Sequencer) QueuedTxCount() int {
+	return len(s.txQueue)
+}
+
+func (s *Sequencer) WaitForSequencingPassForTesting() {
+	s.createBlockMutex.Lock()
+	defer s.createBlockMutex.Unlock()
+}
+
+// RecordBlockThrottlesForTesting makes the sequencer record the throttle it chooses after each
+// produced block, read back through BlockThrottleForTesting.
+func (s *Sequencer) RecordBlockThrottlesForTesting() {
+	s.createBlockMutex.Lock()
+	defer s.createBlockMutex.Unlock()
+	s.blockThrottlesForTesting = make(map[common.Hash]time.Duration)
+}
+
+// TakeBlockThrottlesForTesting returns the recorded throttles and stops recording.
+func (s *Sequencer) TakeBlockThrottlesForTesting() map[common.Hash]time.Duration {
+	s.createBlockMutex.Lock()
+	defer s.createBlockMutex.Unlock()
+	throttles := s.blockThrottlesForTesting
+	s.blockThrottlesForTesting = nil
+	return throttles
 }
 
 func (s *Sequencer) hasPendingRegularTxs() bool {

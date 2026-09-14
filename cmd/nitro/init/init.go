@@ -52,7 +52,6 @@ import (
 	cmd_util "github.com/offchainlabs/nitro/cmd/util"
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
-	"github.com/offchainlabs/nitro/staker/bold"
 	"github.com/offchainlabs/nitro/statetransfer"
 	"github.com/offchainlabs/nitro/util"
 	"github.com/offchainlabs/nitro/util/arbmath"
@@ -431,7 +430,7 @@ func ValidateBlockChain(blockChain *core.BlockChain, chainConfig *params.ChainCo
 
 func dirExists(path string) bool {
 	info, err := os.Stat(path)
-	if os.IsNotExist(err) {
+	if err != nil {
 		return false
 	}
 	return info.IsDir()
@@ -455,16 +454,26 @@ func checkEmptyDatabaseDir(dir string, force bool) error {
 		if force {
 			return fmt.Errorf("trying to overwrite old database directory '%s' (delete the database directory and try again)", dir)
 		}
-		firstThreeFilenames := strings.Join(unexpectedFiles[:min(len(unexpectedFiles), 3)], ", ")
-		return fmt.Errorf("found %d unexpected files in database directory, including: %s", len(unexpectedFiles), firstThreeFilenames)
+		const maxListed = 10
+		listed := strings.Join(unexpectedFiles[:min(len(unexpectedFiles), maxListed)], ", ")
+		if len(unexpectedFiles) > maxListed {
+			listed += ", ..."
+		}
+		return fmt.Errorf("found %d unexpected files in database directory %s, including: %s", len(unexpectedFiles), dir, listed)
 	}
 	return nil
 }
 
-func databaseIsEmpty(db ethdb.Database) bool {
+// A transient I/O failure must not be misread as "no entries" by a caller about to
+// initialize a fresh chain over the database.
+func databaseIsEmpty(db ethdb.Database) (bool, error) {
 	it := db.NewIterator(nil, nil)
 	defer it.Release()
-	return !it.Next()
+	hasNext := it.Next()
+	if err := it.Error(); err != nil {
+		return false, err
+	}
+	return !hasNext, nil
 }
 
 // wavmPrefixHasEntries reports whether any WAVM-prefixed key exists.
@@ -585,7 +594,11 @@ func deleteWasmEntries(db ethdb.Database, prefixes [][]byte, checkKeyLength bool
 }
 
 func validateOrUpgradeWasmerSerializeVersion(db ethdb.Database) error {
-	if !databaseIsEmpty(db) {
+	empty, err := databaseIsEmpty(db)
+	if err != nil {
+		return fmt.Errorf("failed to check whether wasm database is empty: %w", err)
+	}
+	if !empty {
 		versionInDB, err := rawdb.ReadWasmerSerializeVersion(db)
 		if err != nil {
 			if rawdb.IsDbErrNotFound(err) {
@@ -682,7 +695,11 @@ func reconcileWavmSerializeVersion(db ethdb.Database) (purged bool, err error) {
 // if db is not empty, validates if wasm database schema version matches current version
 // otherwise persists current version
 func validateOrUpgradeWasmStoreSchemaVersion(db ethdb.Database) error {
-	if !databaseIsEmpty(db) {
+	empty, err := databaseIsEmpty(db)
+	if err != nil {
+		return fmt.Errorf("failed to check whether wasm database is empty: %w", err)
+	}
+	if !empty {
 		version, err := rawdb.ReadWasmSchemaVersion(db)
 		if err != nil {
 			if rawdb.IsDbErrNotFound(err) {
@@ -1241,28 +1258,53 @@ func openExecutionDB(stack *node.Node, config *config.NodeConfig, cacheConfig *c
 
 func OpenExistingExecutionDB(stack *node.Node, config *config.NodeConfig, cacheConfig *core.BlockChainConfig, tracer *tracing.Hooks, persistentConfig *conf.PersistentConfig) (ethdb.Database, ethdb.Database, *core.BlockChain, *params.ChainConfig, error) {
 	if !config.Init.Force {
-		if readOnlyDb, err := stack.OpenDatabaseWithOptions("l2chaindata", node.DatabaseOptions{AncientsDirectory: config.Persistent.Ancient, MetricsNamespace: "l2chaindata/", ReadOnly: true, PebbleExtraOptions: persistentConfig.Pebble.ExtraOptions("l2chaindata")}); err == nil {
-			if chainConfig := gethexec.TryReadStoredChainConfig(readOnlyDb); chainConfig != nil {
-				readOnlyDb.Close()
-				opened, err := openExecutionDB(stack, config, cacheConfig, persistentConfig)
-				if err != nil {
-					return nil, nil, nil, chainConfig, err
-				}
-
-				l2BlockChain, err := gethexec.GetBlockChain(opened.executionDB, cacheConfig, chainConfig, tracer, &config.Execution.TxIndexer, config.Execution.ExposeMultiGas)
-				if err != nil {
-					return nil, nil, nil, chainConfig, err
-				}
-
-				return opened.executionDB, opened.wasmDB, l2BlockChain, chainConfig, nil
+		dbPath := filepath.Join(stack.InstanceDir(), "l2chaindata")
+		// A read-only open with the freezer attached fails when any chain freezer table's
+		// files are missing, which is how a store written before a table was added upstream
+		// looks. This probe only has to answer whether a key-value store is there, so it
+		// skips the freezer; the chain config is read further down, from the read-write
+		// handle, because ReadCanonicalHash(0) needs the ancients on a chain whose genesis
+		// block number is not 0.
+		readOnlyDb, err := stack.OpenDatabaseWithOptions("l2chaindata", node.DatabaseOptions{MetricsNamespace: "l2chaindata/", ReadOnly: true, NoFreezer: true, PebbleExtraOptions: persistentConfig.Pebble.ExtraOptions("l2chaindata")})
+		if err != nil {
+			if !dbutil.IsNotExistError(err) {
+				return nil, nil, nil, nil, fmt.Errorf("failed to open database: %w", err)
 			}
-			readOnlyDb.Close()
-		} else if !dbutil.IsNotExistError(err) {
-			// we only want to continue if the database does not exist
-			return nil, nil, nil, nil, fmt.Errorf("failed to open database: %w", err)
-		} else {
-			log.Debug("failed to open l2chaindata", "err", err)
+			log.Info("no existing l2chaindata database found, a new one will be initialized", "path", dbPath, "err", err)
+			return nil, nil, nil, nil, nil
 		}
+		// Decided before the read-write open below, which creates freezer tables, stamps wasm
+		// versions and can purge WAVM entries: a database this function goes on to decline
+		// must not be mutated on the way to declining it.
+		empty, err := databaseIsEmpty(readOnlyDb)
+		readOnlyDb.Close()
+		if err != nil {
+			return nil, nil, nil, nil, fmt.Errorf("cannot tell whether l2chaindata at %s holds data, refusing to initialize a fresh chain over it: %w", dbPath, err)
+		}
+		if empty {
+			log.Info("existing l2chaindata is empty, a new database will be initialized", "path", dbPath)
+			return nil, nil, nil, nil, nil
+		}
+
+		// Reopening read-write creates a freezer table the store predates, and attaches the
+		// ancients that the chain config read below needs.
+		opened, err := openExecutionDB(stack, config, cacheConfig, persistentConfig)
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
+
+		chainConfig := gethexec.TryReadStoredChainConfig(opened.executionDB)
+		if chainConfig == nil {
+			opened.executionDB.Close()
+			return nil, nil, nil, nil, fmt.Errorf("l2chaindata at %s holds data but no stored chain config, refusing to initialize a fresh chain over it (restore it from a backup or a complete snapshot, or delete the directory to discard it and start over)", dbPath)
+		}
+
+		l2BlockChain, err := gethexec.GetBlockChain(opened.executionDB, cacheConfig, chainConfig, tracer, &config.Execution.TxIndexer, config.Execution.ExposeMultiGas)
+		if err != nil {
+			opened.executionDB.Close()
+			return nil, nil, nil, chainConfig, err
+		}
+		return opened.executionDB, opened.wasmDB, l2BlockChain, chainConfig, nil
 	}
 
 	return nil, nil, nil, nil, nil
@@ -1320,60 +1362,122 @@ func GetConsensusParsedInitMsg(ctx context.Context, parentChainReaderEnabled boo
 	return parsedInitMessage, nil
 }
 
-func getGenesisAssertionCreationInfo(ctx context.Context, rollupAddress common.Address, l1Client *ethclient.Client, genesisHash common.Hash, sendRoot common.Hash) (*protocol.AssertionCreatedInfo, [32]byte, bool, error) {
-	var assertionHash [32]byte
+// genesisAssertionKind describes how the rollup's on-chain genesis assertion
+// relates to this node's local genesis block.
+type genesisAssertionKind int
 
-	if l1Client == nil {
-		return nil, assertionHash, false, fmt.Errorf("no l1 client")
+const (
+	// The rollup isn't a BoLD rollup, so there is no genesis assertion to check.
+	genesisNotBold genesisAssertionKind = iota
+	// The genesis assertion is the null assertion over the empty global state.
+	genesisNull
+	// The genesis assertion commits to exactly this node's genesis block at Batch 1.
+	genesisMatchesLocal
+	// The genesis assertion is anchored past this node's genesis block. That's
+	// what BOLDUpgradeAction produces when a pre-BoLD chain is migrated: it seeds
+	// genesisAssertionState from the legacy rollup's latestConfirmed execution
+	// state, so the "genesis" assertion sits at an arbitrary batch.
+	genesisAnchored
+)
+
+func (k genesisAssertionKind) String() string {
+	switch k {
+	case genesisNotBold:
+		return "not-bold"
+	case genesisNull:
+		return "null"
+	case genesisMatchesLocal:
+		return "matches-local-genesis"
+	case genesisAnchored:
+		return "anchored-past-local-genesis"
 	}
-
-	userLogic, err := rollupgen.NewRollupUserLogic(rollupAddress, l1Client)
-	if err != nil {
-		return nil, assertionHash, false, err
-	}
-	_, err = userLogic.ChallengeGracePeriodBlocks(&bind.CallOpts{Context: ctx})
-	if err != nil {
-		if !headerreader.IsExecutionReverted(err) {
-			return nil, assertionHash, false, err
-		}
-		log.Warn("Genesis Assertion is not tested") // not a bold chain
-		return nil, assertionHash, false, nil
-	}
-
-	assertionHash, err = userLogic.GenesisAssertionHash(&bind.CallOpts{Context: context.Background()})
-	if err != nil {
-		return nil, assertionHash, false, err
-	}
-
-	genesisAssertionCreationInfo, err := bold.ReadBoldAssertionCreationInfo(ctx, userLogic, l1Client, rollupAddress, assertionHash)
-
-	if err != nil {
-		// If we can't find the empty genesis assertion, try to compute the assertion for non-empty genesis
-		genesisGlobalState := protocol.GoGlobalState{
-			BlockHash:  genesisHash,
-			SendRoot:   sendRoot,
-			Batch:      1,
-			PosInBatch: 0,
-		}
-		genesisAssertionState := rollupgen.AssertionState{
-			GlobalState: rollupgen.GlobalState{
-				Bytes32Vals: genesisGlobalState.AsSolidityStruct().Bytes32Vals,
-				U64Vals:     genesisGlobalState.AsSolidityStruct().U64Vals,
-			},
-			MachineStatus:  1,
-			EndHistoryRoot: [32]byte{},
-		}
-
-		assertionHash, err = userLogic.ComputeAssertionHash(&bind.CallOpts{Context: ctx}, common.Hash{}, genesisAssertionState, common.Hash{})
-		if err != nil {
-			return nil, assertionHash, false, err
-		}
-
-		genesisAssertionCreationInfo, err = bold.ReadBoldAssertionCreationInfo(ctx, userLogic, l1Client, rollupAddress, assertionHash)
-	}
-
-	return genesisAssertionCreationInfo, assertionHash, true, err
+	return "unknown"
 }
+
+// classifyGenesisAssertion works out which of the kinds above applies, using
+// only pure/view calls.
+//
+// Both candidates are derived locally and then tested for existence on chain.
+// computeAssertionHash is the same RollupLib.assertionHash that
+// RollupAdminLogic.initialize uses to derive the genesis hash, so a candidate
+// existing on chain proves the on-chain genesis assertion state equals ours in
+// full -- not just its block hash. And since only initialize creates an
+// assertion whose parent is the zero hash, a hash derived with a zero parent
+// can't collide with a later assertion.
+//
+// This deliberately avoids eth_getLogs. Looking the assertion up by its
+// creation event needs a parent-chain block number, and rollupDeploymentBlock
+// is an L1 block number even when the parent chain is an Arbitrum chain
+// indexing its logs by ArbSys block number. Existence checks have no such
+// ambiguity and cost one eth_call each.
+func classifyGenesisAssertion(ctx context.Context, userLogic *rollupgen.RollupUserLogic, genesisHash common.Hash, sendRoot common.Hash) (genesisAssertionKind, common.Hash, error) {
+	if _, err := userLogic.ChallengeGracePeriodBlocks(&bind.CallOpts{Context: ctx}); err != nil {
+		if !headerreader.IsExecutionReverted(err) {
+			return genesisNotBold, common.Hash{}, err
+		}
+		return genesisNotBold, common.Hash{}, nil
+	}
+
+	nullHash, err := userLogic.GenesisAssertionHash(&bind.CallOpts{Context: ctx})
+	if err != nil {
+		return genesisNotBold, common.Hash{}, fmt.Errorf("reading genesisAssertionHash: %w", err)
+	}
+	exists, err := assertionExists(ctx, userLogic, nullHash)
+	if err != nil {
+		return genesisNotBold, common.Hash{}, err
+	}
+	if exists {
+		return genesisNull, nullHash, nil
+	}
+
+	// Not the null assertion, so try the assertion a chain whose genesis block
+	// carries state would have been deployed with.
+	genesisGlobalState := protocol.GoGlobalState{
+		BlockHash:  genesisHash,
+		SendRoot:   sendRoot,
+		Batch:      1,
+		PosInBatch: 0,
+	}
+	genesisAssertionState := rollupgen.AssertionState{
+		GlobalState: rollupgen.GlobalState{
+			Bytes32Vals: genesisGlobalState.AsSolidityStruct().Bytes32Vals,
+			U64Vals:     genesisGlobalState.AsSolidityStruct().U64Vals,
+		},
+		MachineStatus:  1, // Finished
+		EndHistoryRoot: [32]byte{},
+	}
+	localHash, err := userLogic.ComputeAssertionHash(&bind.CallOpts{Context: ctx}, common.Hash{}, genesisAssertionState, common.Hash{})
+	if err != nil {
+		return genesisNotBold, common.Hash{}, fmt.Errorf("computing the assertion hash for the local genesis block: %w", err)
+	}
+	exists, err = assertionExists(ctx, userLogic, localHash)
+	if err != nil {
+		return genesisNotBold, common.Hash{}, err
+	}
+	if exists {
+		return genesisMatchesLocal, localHash, nil
+	}
+
+	return genesisAnchored, common.Hash{}, nil
+}
+
+// assertionExists reports whether the rollup has an assertion stored under the
+// given hash. getAssertion never reverts for a non-zero hash; it returns a
+// zeroed AssertionNode, whose Status is AssertionStatus.NoAssertion.
+func assertionExists(ctx context.Context, userLogic *rollupgen.RollupUserLogic, assertionHash [32]byte) (bool, error) {
+	if assertionHash == ([32]byte{}) {
+		// getAssertionStorage reverts on the zero hash.
+		return false, nil
+	}
+	assertion, err := userLogic.GetAssertion(&bind.CallOpts{Context: ctx}, assertionHash)
+	if err != nil {
+		return false, fmt.Errorf("reading assertion %v: %w", common.Hash(assertionHash), err)
+	}
+	return assertion.Status != uint8(assertionStatusNoAssertion), nil
+}
+
+// Mirrors AssertionStatus.NoAssertion in contracts/src/rollup/Assertion.sol.
+const assertionStatusNoAssertion = 0
 
 // Only meaningful while head is at genesis.
 func ShouldValidateGenesisAssertion(currentBlock *types.Header, genesisHash common.Hash, cfg *conf.InitConfig) (bool, error) {
@@ -1384,52 +1488,98 @@ func ShouldValidateGenesisAssertion(currentBlock *types.Header, genesisHash comm
 }
 
 func GetAndValidateGenesisAssertion(ctx context.Context, l2BlockChain *core.BlockChain, initDataReader statetransfer.InitDataReader, rollupAddrs *chaininfo.RollupAddresses, l1Client *ethclient.Client, dbFreshlyCreated bool) error {
-	genesisBlock := l2BlockChain.Genesis()
-	sendRoot := types.DeserializeHeaderExtraInformation(genesisBlock.Header()).SendRoot
-	genesisAssertionCreationInfo, genesisAssertionHash, isBoldChain, err := getGenesisAssertionCreationInfo(ctx, rollupAddrs.Rollup, l1Client, genesisBlock.Hash(), sendRoot)
+	if l1Client == nil {
+		return errors.New("no l1 client")
+	}
+	userLogic, err := rollupgen.NewRollupUserLogic(rollupAddrs.Rollup, l1Client)
 	if err != nil {
 		return err
 	}
 
-	if isBoldChain {
-		hasAccounts := false
-		if initDataReader != nil {
-			accountsReader, err := initDataReader.GetAccountDataReader()
-			if err != nil {
-				return err
-			}
-			hasAccounts = accountsReader.More()
-		} else if !dbFreshlyCreated && isNullGenesisAssertion(genesisAssertionCreationInfo) {
-			// Warm restart of an existing DB whose original init data is no
-			// longer in memory. The init-time check ran when the DB was first
-			// created; without the original initDataReader we can't re-verify
-			// the null-assertion / has-accounts consistency. The BlockHash
-			// mismatch check below still runs.
-			log.Warn("genesis assertion is null and init data unavailable on this restart; cannot verify init-time account consistency",
-				"genesisAssertionHash", genesisAssertionHash, "genesisBlockHash", genesisBlock.Hash())
-		}
-		return validateGenesisAssertion(genesisAssertionCreationInfo, genesisAssertionHash, genesisBlock.Hash(), sendRoot, hasAccounts)
+	genesisBlock := l2BlockChain.Genesis()
+	genesisHash := genesisBlock.Hash()
+	sendRoot := types.DeserializeHeaderExtraInformation(genesisBlock.Header()).SendRoot
+	kind, genesisAssertionHash, err := classifyGenesisAssertion(ctx, userLogic, genesisHash, sendRoot)
+	if err != nil {
+		return err
+	}
+	if kind == genesisNotBold {
+		log.Warn("Genesis Assertion is not tested") // not a bold chain
+		return nil
 	}
 
+	hasAccounts := false
+	if initDataReader != nil {
+		accountsReader, err := initDataReader.GetAccountDataReader()
+		if err != nil {
+			return err
+		}
+		hasAccounts = accountsReader.More()
+	} else if !dbFreshlyCreated && kind == genesisNull {
+		// Warm restart of an existing DB whose original init data is no
+		// longer in memory. The init-time check ran when the DB was first
+		// created; without the original initDataReader we can't re-verify
+		// the null-assertion / has-accounts consistency.
+		log.Warn("genesis assertion is null and init data unavailable on this restart; cannot verify init-time account consistency",
+			"genesisAssertionHash", genesisAssertionHash, "genesisBlockHash", genesisHash)
+	}
+	return validateGenesisAssertion(ctx, kind, genesisAssertionHash, genesisHash, sendRoot, hasAccounts, userLogic, rollupAddrs, l2BlockChain.Config().ChainID)
+}
+
+func validateGenesisAssertion(ctx context.Context, kind genesisAssertionKind, genesisAssertionHash common.Hash, genesisHash common.Hash, sendRoot common.Hash, initDataReaderHasAccounts bool, userLogic *rollupgen.RollupUserLogic, rollupAddrs *chaininfo.RollupAddresses, localChainID *big.Int) error {
+	switch kind {
+	case genesisNull:
+		if initDataReaderHasAccounts {
+			return errors.New("genesis assertion is null but there are accounts in the init data")
+		}
+	case genesisMatchesLocal:
+		// The assertion hash covers the whole genesis assertion state, so
+		// finding it on chain already proved the block hash, the send root and
+		// the batch position all agree with ours.
+	case genesisAnchored:
+		return checkAnchoredGenesisAssertion(ctx, userLogic, rollupAddrs, localChainID, genesisHash, sendRoot)
+	default:
+		return fmt.Errorf("unexpected genesis assertion kind %v", kind)
+	}
+	log.Info("Genesis assertion validated", "genesisAssertionKind", kind, "genesisAssertionHash", genesisAssertionHash, "genesisBlockHash", genesisHash, "genesisSendRoot", sendRoot)
 	return nil
 }
 
-func isNullGenesisAssertion(info *protocol.AssertionCreatedInfo) bool {
-	before := protocol.GoGlobalStateFromSolidity(info.BeforeState.GlobalState)
-	after := protocol.GoGlobalStateFromSolidity(info.AfterState.GlobalState)
-	return before.Batch == after.Batch && before.PosInBatch == after.PosInBatch
-}
+// checkAnchoredGenesisAssertion handles a rollup whose genesis assertion sits
+// past our genesis block. That's expected of a chain migrated to BoLD by
+// BOLDUpgradeAction, and there is nothing left to compare against: the anchor
+// commits to a block we won't have until we've synced up to it.
+//
+// It's also what a misconfigured node looks like, so before waving it through
+// we confirm the rollup really is the one this chain config describes. Without
+// this the genesis check would silently pass for any wrong rollup address on a
+// chain that has been running long enough.
+func checkAnchoredGenesisAssertion(ctx context.Context, userLogic *rollupgen.RollupUserLogic, rollupAddrs *chaininfo.RollupAddresses, localChainID *big.Int, genesisHash common.Hash, sendRoot common.Hash) error {
+	const optOut = "set --init.validate-genesis-assertion=false to skip this check"
 
-func validateGenesisAssertion(genesisAssertionCreationInfo *protocol.AssertionCreatedInfo, genesisAssertionHash [32]byte, genesisHash common.Hash, sendRoot common.Hash, initDataReaderHasAccounts bool) error {
-	afterGlobalState := protocol.GoGlobalStateFromSolidity(genesisAssertionCreationInfo.AfterState.GlobalState)
-	isNullAssertion := isNullGenesisAssertion(genesisAssertionCreationInfo)
-	if isNullAssertion && initDataReaderHasAccounts {
-		return errors.New("genesis assertion is null but there are accounts in the init data")
+	rollupChainID, err := userLogic.ChainId(&bind.CallOpts{Context: ctx})
+	if err != nil {
+		return fmt.Errorf("reading chainId of rollup %v: %w", rollupAddrs.Rollup, err)
 	}
-	if !isNullAssertion && afterGlobalState.BlockHash != genesisHash {
-		return errors.New("genesis assertion is non null and its afterGlobalState.BlockHash doesn't match the genesis blockHash")
+	if localChainID == nil || rollupChainID.Cmp(localChainID) != 0 {
+		return fmt.Errorf("rollup %v reports chainId %v but the local chain config has %v; wrong rollup address or wrong chain (%s)",
+			rollupAddrs.Rollup, rollupChainID, localChainID, optOut)
 	}
-	log.Info("Genesis assertion validated", "genesisAssertionHash", genesisAssertionHash, "genesisBlockHash", genesisHash, "genesisSendRoot", sendRoot)
+
+	rollupBridge, err := userLogic.Bridge(&bind.CallOpts{Context: ctx})
+	if err != nil {
+		return fmt.Errorf("reading bridge of rollup %v: %w", rollupAddrs.Rollup, err)
+	}
+	if rollupAddrs.Bridge == (common.Address{}) {
+		log.Warn("chain info has no bridge address; skipping the rollup/bridge cross-check",
+			"rollup", rollupAddrs.Rollup, "rollupBridge", rollupBridge)
+	} else if rollupBridge != rollupAddrs.Bridge {
+		return fmt.Errorf("rollup %v reports bridge %v but chain info has %v; wrong rollup address (%s)",
+			rollupAddrs.Rollup, rollupBridge, rollupAddrs.Bridge, optOut)
+	}
+
+	log.Warn("Genesis assertion is anchored past the local genesis block, which is what a pre-BoLD chain migrated to BoLD looks like; skipping the genesis comparison",
+		"rollup", rollupAddrs.Rollup, "chainId", rollupChainID, "localGenesisHash", genesisHash, "localSendRoot", sendRoot)
 	return nil
 }
 

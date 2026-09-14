@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! ArbOS genesis state initialization.
 //!
 //! Initializes the ArbOS system state in the database when the chain boots.

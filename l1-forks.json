@@ -1,0 +1,14 @@
+[
+  {
+    "name": "osaka",
+    "gethPin": "v1.17.5",
+    "expectedDevForkSchedule": ["shanghaiTime", "cancunTime", "pragueTime", "osakaTime", "bogotaTime"],
+    "forkScheduleOverrides": { "bogotaTime": null }
+  },
+  {
+    "name": "amsterdam",
+    "gethPin": "glamsterdam-devnet-8",
+    "expectedDevForkSchedule": ["shanghaiTime", "cancunTime", "pragueTime", "osakaTime", "bogotaTime"],
+    "forkScheduleOverrides": { "bogotaTime": null, "amsterdamTime": 0 }
+  }
+]

@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Replays Sepolia block 269,737,870 (v60) through the multi-gas inspector
 //! path — a StartBlock InternalTx then an ArbWasm.activateProgram call for a
 //! classic Stylus program — and asserts the sender's net balance matches

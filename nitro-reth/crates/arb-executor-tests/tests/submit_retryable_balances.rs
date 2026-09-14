@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! A submit-retryable plus its auto-redeem where the redeemer is the block
 //! coinbase and is first seen during this block. The redeemer's gas is prepaid
 //! at submit time, so it pays nothing net; the prepaid-gas amount is minted to

@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 /// Memory pricing model for Stylus WASM programs.
 #[derive(Debug, Clone, Copy)]
 pub struct MemoryModel {

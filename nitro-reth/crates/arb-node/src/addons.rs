@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Arbitrum RPC add-ons and builder types.
 
 use arb_payload::ArbEngineTypes;

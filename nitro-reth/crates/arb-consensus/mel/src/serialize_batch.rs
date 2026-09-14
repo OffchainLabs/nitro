@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Serializing a `SequencerInboxBatch` into the canonical batch bytes.
 use alloy_consensus::Transaction;
 use alloy_primitives::B256;

@@ -9,10 +9,13 @@
 # With --strict (used by the parent-scope pre-push hook), the script still
 # prints the same table but exits non-zero if any routed submodule is in a
 # class that indicates broken local routing (OVERRIDE-NOT-APPLIED /
-# STRAY-PRIVATE-REWRITE) or if any pre-push hook is missing. That gives us
-# a local block for the "I swapped a routed submodule for its public
-# counterpart" class of mistake, which the URL-based pre-push check cannot
-# see — the parent push is heading to nitro-private either way.
+# STRAY-PRIVATE-REWRITE). That gives us a local block for the "I swapped a
+# routed submodule for its public counterpart" class of mistake, which the
+# URL-based pre-push check cannot see — the parent push is heading to
+# nitro-private either way.
+#
+# Hook problems are reported but never fail --strict: init-submodules refuses
+# to clobber a dev's own pre-push hook, so blocking on one is not clearable.
 #
 # KEEP THE CONF PARSER IN SYNC with scripts/configure-private-submodules.sh,
 # .github/actions/init-submodules/action.yml, and the intentionally-inline
@@ -138,18 +141,19 @@ printf '%-50s %-12s %-45s %s\n' PATH PIN URL CLASS
 # Collected while iterating; emitted after the table so table columns stay
 # stable/greppable. Parent hook is checked once up-front.
 hook_warnings=""
+hook_file_rows=0
 sentinel='# nitro-private: pre-push-private-check'
 if [ "$is_private_fork" = "1" ]; then
   rc=0
-  parent_git_dir=$(git rev-parse --git-dir) || rc=$?
+  parent_hook=$(parent_pre_push_hook_path) || rc=$?
   if [ "$rc" -ne 0 ]; then
-    hook_warnings="${hook_warnings}ERROR: could not resolve parent git-dir; re-run 'make init-submodules'.
+    hook_warnings="${hook_warnings}ERROR: could not resolve the parent pre-push hook path; re-run 'make init-submodules'.
 "
   else
-    parent_hook="${parent_git_dir}/hooks/pre-push"
     if [ ! -f "$parent_hook" ] || ! grep -qF "$sentinel" "$parent_hook" 2>/dev/null; then
       hook_warnings="${hook_warnings}HOOK-MISSING  (parent pre-push)  ${parent_hook}
 "
+      hook_file_rows=1
     fi
   fi
 fi
@@ -406,8 +410,7 @@ while IFS= read -r key; do
       if [ ! -f "$sub_hook" ] || ! grep -qF "$sentinel" "$sub_hook" 2>/dev/null; then
         hook_warnings="${hook_warnings}HOOK-MISSING  ${path}  ${sub_hook}
 "
-        strict_failures="${strict_failures}  ${path}: pre-push hook missing (${sub_hook})
-"
+        hook_file_rows=1
       fi
     fi
   fi
@@ -431,13 +434,16 @@ if [ -n "$hook_warnings" ]; then
   printf '\n'
   printf 'pre-push guard hook status:\n'
   printf '%s' "$hook_warnings"
-  printf "Re-run 'make init-submodules' to reinstall. Bypass knobs live in scripts/pre-push-private-check.sh.\n"
+  if [ "$hook_file_rows" = "1" ]; then
+    printf "'make init-submodules' installs the hook, but won't replace one that isn't ours.\n"
+  fi
+  printf 'Bypass knobs live in scripts/pre-push-private-check.sh.\n'
 fi
 
 if [ "$strict" = "1" ] && [ -n "$strict_failures" ]; then
   printf '\n' >&2
   printf 'ERROR: strict routing check failed. Offenders:\n' >&2
   printf '%s' "$strict_failures" >&2
-  printf "Re-run 'make init-submodules' to repair. See docs/private-submodules.md for context.\n" >&2
+  printf "Re-run 'make init-submodules' to repair.\n" >&2
   exit 1
 fi

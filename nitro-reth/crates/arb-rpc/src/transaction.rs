@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Arbitrum transaction request and conversion types.
 
 use alloy_consensus::{SignableTransaction, error::ValueError};

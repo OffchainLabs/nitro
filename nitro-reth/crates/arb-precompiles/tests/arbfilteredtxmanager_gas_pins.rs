@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Per-selector gas pins for ArbFilteredTransactionsManager (0x74).
 //!
 //! Precompile-level gated to ArbOS v60+. Below that, dispatch returns the

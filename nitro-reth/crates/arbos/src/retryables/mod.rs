@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_primitives::{Address, B256, U256, keccak256};
 use arb_storage::{
     Queue, Storage, StorageBackedAddress, StorageBackedAddressOrNil, StorageBackedBigUint,

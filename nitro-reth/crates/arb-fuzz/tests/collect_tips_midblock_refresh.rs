@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Mid-block `setCollectTips` must take effect for later transactions in the
 //! same block. `collect_tips` is refreshed per transaction (v60+), so a tx that
 //! follows `setCollectTips(true)` in the same block prices its tip at the full

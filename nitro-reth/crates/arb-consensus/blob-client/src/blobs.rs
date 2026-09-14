@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Encoding/decoding batch data to and from EIP-4844 blobs.
 //!
 //! Ports nitro's `util/blobs` (`EncodeBlobs`/`DecodeBlobs`). A blob is 4096

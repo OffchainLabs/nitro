@@ -1457,9 +1457,11 @@ dependencies = [
 name = "arb-replay"
 version = "0.1.5"
 dependencies = [
+ "arb-stylus",
  "brotli 0.1.0",
  "caller-env",
  "wasmer",
+ "wat",
 ]
 
 [[package]]

@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_primitives::B256;
 use arb_storage::{Storage, vector::open_sub_storage_vector};
 use arb_test_utils::ArbosHarness;

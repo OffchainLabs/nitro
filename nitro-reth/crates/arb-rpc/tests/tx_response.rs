@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Golden tests for [`arb_rpc::response::ArbRpcTxConverter`].
 //!
 //! Locks the exact `WithOtherFields<Transaction>` shape per `ArbTxType`:

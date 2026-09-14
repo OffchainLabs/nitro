@@ -8,7 +8,9 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"maps"
 	"math/big"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +23,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/log"
+	"github.com/ethereum/go-ethereum/params/forks"
 
 	"github.com/offchainlabs/nitro/arbnode"
 	dataposterconfig "github.com/offchainlabs/nitro/arbnode/dataposter/config"
@@ -116,8 +119,7 @@ func testBatchPosterParallel(t *testing.T, useRedis bool, useRedisLock bool) {
 
 	addNewBatchPoster(ctx, t, builder, srv.Address)
 
-	builder.L1.SendWaitTestTransactions(t, []*types.Transaction{
-		builder.L1Info.PrepareTxTo("Faucet", &srv.Address, 30000, big.NewInt(1e18), nil)})
+	builder.L1.FundNewAccount(t, builder.L1Info, "Faucet", srv.Address, big.NewInt(1e18))
 
 	var txs []*types.Transaction
 
@@ -221,7 +223,10 @@ func testBatchPosterParallel(t *testing.T, useRedis bool, useRedisLock bool) {
 	}
 }
 
-func TestRedisBatchPosterHandoffFlaky(t *testing.T) {
+// Copy of the unexported arbnode.batchPosterSimpleRedisLockKey.
+const batchPosterRedisLockKey = "node.batch-poster.redis-lock.simple-lock-key"
+
+func TestRedisBatchPosterHandoff(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	srv := externalsignertest.NewServer(t)
@@ -234,8 +239,18 @@ func TestRedisBatchPosterHandoffFlaky(t *testing.T) {
 	miniredis, redisUrl := redisutil.CreateTestRedisAdvanced(ctx, t)
 	client, err := redisutil.RedisClientFromURL(redisUrl)
 	Require(t, err)
-	err = client.Del(ctx, "data-poster.queue").Err()
+	err = client.Del(ctx, "data-poster.queue", batchPosterRedisLockKey).Err()
 	Require(t, err)
+	// A lease left by a failure inside the handoff loop outlives the test, and
+	// TestRedisBatchPosterParallelWithRedisLock clears only data-poster.queue.
+	if redisutil.IsSharedTestRedisInstance() {
+		afterTest := context.WithoutCancel(ctx)
+		t.Cleanup(func() {
+			if err := client.Del(afterTest, batchPosterRedisLockKey).Err(); err != nil {
+				log.Error("Failed to clear the batch poster redis lock", "err", err)
+			}
+		})
+	}
 
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
 	if redisutil.IsSharedTestRedisInstance() {
@@ -243,8 +258,9 @@ func TestRedisBatchPosterHandoffFlaky(t *testing.T) {
 	}
 	builder.nodeConfig.BatchPoster.Enable = false
 	builder.nodeConfig.BatchPoster.RedisUrl = redisUrl
-	builder.nodeConfig.BatchPoster.RedisLock.LockoutDuration = 100 * time.Millisecond
-	builder.nodeConfig.BatchPoster.RedisLock.RefreshDuration = 50 * time.Millisecond
+	// The assertions require the lock never to change hands, so the lease has
+	// to outlive a post under any scheduling stall. The test expires it.
+	builder.nodeConfig.BatchPoster.RedisLock.LockoutDuration = time.Minute
 	signerCfg, err := dataposterconfig.ExternalSignerTestConfig(srv.Address, srv.URL())
 	if err != nil {
 		t.Fatalf("Error getting external signer config: %v", err)
@@ -259,8 +275,7 @@ func TestRedisBatchPosterHandoffFlaky(t *testing.T) {
 
 	addNewBatchPoster(ctx, t, builder, srv.Address)
 
-	builder.L1.SendWaitTestTransactions(t, []*types.Transaction{
-		builder.L1Info.PrepareTxTo("Faucet", &srv.Address, 30000, new(big.Int).Mul(big.NewInt(1e18), big.NewInt(10)), nil)})
+	builder.L1.FundNewAccount(t, builder.L1Info, "Faucet", srv.Address, new(big.Int).Mul(big.NewInt(1e18), big.NewInt(10)))
 
 	var txs []*types.Transaction
 
@@ -325,18 +340,19 @@ func TestRedisBatchPosterHandoffFlaky(t *testing.T) {
 		if posted {
 			t.Fatalf("Batch poster %s should not have posted just after %s, iter: %d", nameB, nameA, i)
 		}
-		if err != nil && !strings.Contains(err.Error(), "failed to acquire lock") {
-			t.Fatalf("Batch poster %s failed with unexpected error: %v, iter: %d", nameB, err, i)
+		// a nil error means B returned early and never reached the lock, leaving the handoff untested
+		if err == nil || !strings.Contains(err.Error(), "failed to acquire lock") {
+			t.Fatalf("Batch poster %s should have failed to acquire the lock, got error: %v, iter: %d", nameB, err, i)
 		}
 		if miniredis != nil {
-			// fastforward to expire redis lock
 			miniredis.FastForward(builder.nodeConfig.BatchPoster.RedisLock.LockoutDuration)
-			// we need also to wait for our redislock.Simple lockedUntil to expire after RefreshDuration
-			time.Sleep(builder.nodeConfig.BatchPoster.RedisLock.RefreshDuration)
 		} else {
-			// we need to wait full LockoutDuration for the redis key to expire
-			time.Sleep(builder.nodeConfig.BatchPoster.RedisLock.LockoutDuration)
+			// real redis has no clock to advance, so drop the key outright
+			delErr := client.Del(ctx, batchPosterRedisLockKey).Err()
+			Require(t, delErr)
 		}
+		// the holder's own lockedUntil sits RefreshDuration out and gates AttemptLock
+		time.Sleep(builder.nodeConfig.BatchPoster.RedisLock.RefreshDuration)
 
 		// swap posters
 		nameA, batchPosterA, nameB, batchPosterB = nameB, batchPosterB, nameA, batchPosterA
@@ -656,6 +672,9 @@ func TestBatchPosterDelayBufferDontForceNonDelayedMessages(t *testing.T) {
 }
 
 func TestParentChainNonEIP7623(t *testing.T) {
+	if resolveExternalL1Fork(t) >= forks.Amsterdam {
+		t.Skip("the EIP-7623 auto-detection probe is not maintained for Amsterdam parent chains")
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -688,7 +707,7 @@ func TestParentChainNonEIP7623(t *testing.T) {
 	}
 }
 
-func TestBatchPosterWithDelayProofsAndBacklogFlaky(t *testing.T) {
+func TestBatchPosterWithDelayProofsAndBacklog(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -698,14 +717,10 @@ func TestBatchPosterWithDelayProofsAndBacklogFlaky(t *testing.T) {
 		WithDelayBuffer(threshold).
 		WithL1ClientWrapper(t).
 		WithTakeOwnership(false)
-	// While the L1 transaction filter below is enabled, the data poster never sees its
-	// batch transactions confirm, and the aggressive test replacement schedule (1s, 2s,
-	// 5s, ...) would make it re-send fee-bumped replacements of the same nonces within
-	// the capture window. That makes the captured set nondeterministic, and the earlier
-	// variant of a replaced nonce can never mine, so replaying it would time out.
-	// Disable replace-by-fee within the test window so exactly numBatches transactions
-	// are captured. The fees are always sufficient here; replacement is purely
-	// time-triggered.
+	// The filtered batch transactions never confirm, so the data poster would replace them by fee: a
+	// second transaction for the same nonce, and the replay below cannot mine both. The fees are always
+	// sufficient here, so replacement is purely time-triggered and pushing the first one an hour out
+	// disables it for the test window.
 	builder.nodeConfig.BatchPoster.DataPoster.ReplacementTimes = []time.Duration{time.Hour}
 	cleanup := builder.Build(t)
 	defer cleanup()
@@ -715,8 +730,24 @@ func TestBatchPosterWithDelayProofsAndBacklogFlaky(t *testing.T) {
 	// Filter batch poster transactions using the L1 client wrapper
 	batchPosterAddress := builder.L1Info.GetAddress("Sequencer")
 	batchPosterTxsChan := make(chan *types.Transaction, 100)
-	batchPosterTxs := []*types.Transaction{}
 	builder.L1.ClientWrapper.EnableRawTransactionFilter(batchPosterAddress, batchPosterTxsChan)
+
+	// The data poster still wakes on its own schedule and re-broadcasts each queued transaction
+	// unchanged: mainloop.go's tick() takes the min of ReplacementTimes[0] and the un-overridden
+	// BlobTxReplacementTimes[0] (1s in the test config), floored to its 10s minWait. Those duplicates
+	// are dropped by hash; a different transaction for a known nonce is a fee replacement.
+	captured := make(map[uint64]*types.Transaction)
+	recordOnePerNonce := func(tx *types.Transaction) {
+		prev, seen := captured[tx.Nonce()]
+		if !seen {
+			captured[tx.Nonce()] = tx
+			return
+		}
+		if prev.Hash() != tx.Hash() {
+			Fatal(t, "data poster replaced its transaction for nonce", tx.Nonce(),
+				"old hash", prev.Hash(), "fee cap", prev.GasFeeCap(), "new hash", tx.Hash(), "fee cap", tx.GasFeeCap())
+		}
+	}
 
 	builder.L2Info.GenerateAccount("User2")
 	delayedTx := builder.L2Info.PrepareTx("Owner", "User2", builder.L2Info.TransferGas, common.Big1, nil)
@@ -725,29 +756,27 @@ func TestBatchPosterWithDelayProofsAndBacklogFlaky(t *testing.T) {
 	for i := 0; i < numBatches; i++ {
 		// Send transactions using the bridge to generate delay proofs
 		SendSignedTxViaL1(t, ctx, builder.L1Info, builder.L1.Client, builder.L2.Client, delayedTx)
-		// Capture the batch poster transaction, ensuring the batch was closed. If it was not
-		// closed, the select will time out and the test will fail.
-		select {
-		case tx := <-batchPosterTxsChan:
-			batchPosterTxs = append(batchPosterTxs, tx)
-		case <-time.After(10 * time.Second):
-			Fatal(t, "Timed out waiting for batch poster tx")
+		// The batch closing this delayed message is the first transaction with a new nonce.
+		timeout := time.After(10 * time.Second)
+		for len(captured) < i+1 {
+			select {
+			case tx := <-batchPosterTxsChan:
+				recordOnePerNonce(tx)
+			case <-timeout:
+				Fatal(t, "Timed out waiting for batch poster tx", i+1, "of", numBatches)
+			}
 		}
 	}
-	// Drain any extra batch poster transactions that may arrive within a short window.
-	drainTimeout := time.After(2 * time.Second)
-drain:
-	for {
+	for drained := false; !drained; {
 		select {
 		case tx := <-batchPosterTxsChan:
-			batchPosterTxs = append(batchPosterTxs, tx)
-		case <-drainTimeout:
-			break drain
+			recordOnePerNonce(tx)
+		default:
+			drained = true
 		}
 	}
-
-	if uint64(len(batchPosterTxs)) > numBatches {
-		t.Logf("WARNING: captured %d batch poster txs during drain, expected %d", len(batchPosterTxs), numBatches)
+	if len(captured) != numBatches {
+		Fatal(t, "expected", numBatches, "batch poster nonces, captured", len(captured))
 	}
 
 	// Verify the filter actually blocked batches from landing on L1.
@@ -756,31 +785,20 @@ drain:
 		t.Fatalf("expected filter to block all batches, but %d landed on L1", batchCountBeforeReplay-initialBatchCount)
 	}
 
-	// Disable the filter and send the captured batch poster transactions.
+	// Once the filter is off, the data poster's own re-broadcast can reach L1 before the
+	// replay, which L1 reports as already known or, once mined, nonce too low. With one
+	// transaction per nonce, the wait below still covers it.
 	builder.L1.ClientWrapper.DisableRawTransactionFilter()
-	var sentTxs []*types.Transaction
-	var skipped int
-	for _, bptx := range batchPosterTxs {
-		err := builder.L1.Client.SendTransaction(ctx, bptx)
-		if err != nil {
-			if strings.Contains(err.Error(), "nonce too low") || strings.Contains(err.Error(), "already known") {
-				skipped++
-				t.Logf("Skipping batch poster tx: %v", err)
-				continue
-			}
+	nonces := slices.Sorted(maps.Keys(captured))
+	for _, nonce := range nonces {
+		err := builder.L1.Client.SendTransaction(ctx, captured[nonce])
+		if err != nil && !strings.Contains(err.Error(), "nonce too low") && !strings.Contains(err.Error(), "already known") {
 			Require(t, err)
 		}
-		sentTxs = append(sentTxs, bptx)
 	}
-	t.Logf("Replayed %d batch poster txs (%d captured, %d skipped due to stale nonce)", len(sentTxs), len(batchPosterTxs), skipped)
-	for _, tx := range sentTxs {
-		_, err := EnsureTxSucceeded(ctx, builder.L1.Client, tx)
+	for _, nonce := range nonces {
+		_, err := EnsureTxSucceeded(ctx, builder.L1.Client, captured[nonce])
 		Require(t, err)
-	}
-	// If any batches were skipped due to stale nonces, the test's assumptions are violated.
-	if uint64(len(sentTxs)) != numBatches {
-		t.Fatalf("expected %d replayed batches, got %d (skipped %d due to stale nonce out of %d captured)",
-			numBatches, len(sentTxs), skipped, len(batchPosterTxs))
 	}
 	CheckBatchCount(t, builder, initialBatchCount+numBatches)
 }
@@ -989,6 +1007,53 @@ func TestBatchPosterActuallyPostsBlobsToL1(t *testing.T) {
 		Require(t, err)
 		require.Len(t, restoredBlobs, 1)
 	}
+}
+
+// TestBatchPosterAccessListHotReload posts one batch with use-access-lists on
+// (the default for L1 parents) and one after hot-reloading it off, asserting
+// the landed batch transactions carry and drop the access list respectively.
+func TestBatchPosterAccessListHotReload(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
+	builder.L2Info.GenerateAccount("User2")
+	builder.nodeConfig.BatchPoster.PollInterval = time.Hour // we call MaybePostSequencerBatch manually
+	cleanup := builder.Build(t)
+	defer cleanup()
+	builder.L2.ConsensusNode.BatchPoster.StopAndWait() // stop the loop so the flag flip lands between batches
+
+	postBatchTx := func(phase string) *types.Transaction {
+		t.Helper()
+		heightBefore, err := builder.L1.Client.BlockNumber(ctx)
+		Require(t, err)
+		batchCountBefore := GetBatchCount(t, builder)
+		builder.L2.TransferBalance(t, "Owner", "User2", common.Big1, builder.L2Info)
+		_, err = builder.L2.ConsensusNode.BatchPoster.MaybePostSequencerBatch(ctx)
+		Require(t, err)
+		pollUntil(t, ctx, 30*time.Second, 100*time.Millisecond, phase+": batch landed on L1", func() bool {
+			return GetBatchCount(t, builder) > batchCountBefore
+		})
+		heightAfter, err := builder.L1.Client.BlockNumber(ctx)
+		Require(t, err)
+		seqInbox, err := arbnode.NewSequencerInbox(builder.L1.Client, builder.addresses.SequencerInbox, int64(heightBefore)) // #nosec G115
+		Require(t, err)
+		batches, err := seqInbox.LookupBatchesInRange(ctx, new(big.Int).SetUint64(heightBefore), new(big.Int).SetUint64(heightAfter))
+		Require(t, err)
+		require.NotZero(t, len(batches), "%s: no batches found between L1 blocks %d and %d", phase, heightBefore, heightAfter)
+		tx, err := arbutil.GetLogTransaction(ctx, builder.L1.Client, batches[len(batches)-1].RawLog)
+		Require(t, err)
+		return tx
+	}
+
+	tx := postBatchTx("use-access-lists on")
+	require.NotEmpty(t, tx.AccessList(), "batch tx posted with use-access-lists on has no access list")
+
+	builder.nodeConfig.BatchPoster.UseAccessLists = false
+	builder.L2.ConsensusConfigFetcher.Set(builder.nodeConfig)
+
+	tx = postBatchTx("use-access-lists off")
+	require.Empty(t, tx.AccessList(), "batch tx posted after hot-reloading use-access-lists off still has an access list")
 }
 
 func TestBatchPosterPostsReportOnlyBatchAfterMaxEmptyBatchDelay(t *testing.T) {

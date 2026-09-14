@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! `ArbInfo.getCode` must not warm the queried address (it is a pure state
 //! read), so a later `CALL` still pays cold access. Reading `X` then calling
 //! `X` must cost the same as reading `X` then calling its twin `Y`.

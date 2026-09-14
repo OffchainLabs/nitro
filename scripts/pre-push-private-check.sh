@@ -62,9 +62,9 @@ super_is_nitro_private=0
 # only inspects the push target, not the commit payload. The check catches
 # the "I deleted arbitrator/tools/wasmer and replaced it with the public
 # one" class of mistake: the push target is still nitro-private (so the
-# URL check would allow it) but the submodule's local config has lost
-# pushurl / insteadOf / the pre-push hook, and the strict check sees those
-# gaps. CI still enforces the pinned-SHA check (submodule-pin-check), but
+# URL check would allow it) but the submodule's local config has lost its
+# pushurl / insteadOf routing, and the strict check sees those gaps. CI
+# still enforces the pinned-SHA check (submodule-pin-check), but
 # this gives a local block that fails fast and doesn't cost a round trip.
 if [ "$at_superproject" = "1" ] && [ "$super_is_nitro_private" = "1" ]; then
   if [ -x "${super}/scripts/check-submodules.sh" ]; then

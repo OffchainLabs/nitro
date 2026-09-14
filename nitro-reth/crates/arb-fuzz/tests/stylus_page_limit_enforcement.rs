@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! The Stylus consensus `PageLimit` (ArbOS >= 59) must be enforced.
 //!
 //! At ArbOS >= 59 with `PageLimit > 0` and `newOpen > PageLimit` the page charge

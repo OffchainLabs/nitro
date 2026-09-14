@@ -204,8 +204,24 @@ func (cc *ClientConnection) Start(parentCtx context.Context) {
 		// case the backlog is very large
 		segment := cc.backlog.Head()
 		if !backlog.IsBacklogSegmentNil(segment) && segment.Start() < uint64(cc.requestedSeqNum) {
-			s, err := cc.backlog.Lookup(uint64(cc.requestedSeqNum))
-			if err != nil {
+			// A zero end means unknown rather than zero: Append publishes the
+			// tail segment before appending to it, so it reads as empty in
+			// that window. Messages appended after this read are covered by
+			// the catch up below.
+			var backlogEnd uint64
+			if tail := cc.backlog.Tail(); !backlog.IsBacklogSegmentNil(tail) {
+				backlogEnd = tail.End()
+			}
+
+			if backlogEnd != 0 && uint64(cc.requestedSeqNum) > backlogEnd {
+				// Record the backlog end, not the requested number, as last
+				// sent: leaving it unset makes the catch up below treat the
+				// whole backlog as a gap, and the requested number can be
+				// arbitrarily far ahead, dropping every message that follows.
+				log.Debug("client requested sequence number after the end of the backlog, no backlog to send", "client", cc.Name, "requestedSeqNum", cc.requestedSeqNum, "backlogEnd", backlogEnd)
+				cc.LastSentSeqNum.Store(backlogEnd)
+				segment = nil
+			} else if s, err := cc.backlog.Lookup(uint64(cc.requestedSeqNum)); err != nil {
 				logWarn(err, "error finding requested sequence number in backlog: sending the entire backlog instead")
 			} else {
 				segment = s

@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Flush scheduling for the block producer.
 
 pub const DEFAULT_FLUSH_INTERVAL: u64 = 128;
