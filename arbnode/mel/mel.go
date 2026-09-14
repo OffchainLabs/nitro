@@ -50,7 +50,6 @@ type MELNative interface {
 	Started() bool
 	CaughtUp() chan struct{}
 	ReorgTo(parentChainBlockNumber uint64) error
-	// GetL1Reader cannot go over RPC, so the RPC client returns the local node's reader.
 	GetL1Reader() *headerreader.HeaderReader
 
 	// Batch / delayed-message queries.

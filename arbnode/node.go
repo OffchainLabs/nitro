@@ -1520,7 +1520,7 @@ func createNodeImpl(
 	if config.MELRPCClient.URL != "" {
 		melCfgFetcher := func() *rpcclient.ClientConfig { return &configFetcher.Get().MELRPCClient }
 		log.Info("MEL rpc client configured", "url", config.MELRPCClient.URL)
-		melRpcClient = melrpcclient.NewClient(melCfgFetcher, stack, l1Reader)
+		melRpcClient = melrpcclient.NewClient(melCfgFetcher, stack)
 	}
 
 	var batchDataProvider BatchDataProvider

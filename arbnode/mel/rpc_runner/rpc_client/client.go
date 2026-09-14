@@ -16,7 +16,6 @@ import (
 	"github.com/ethereum/go-ethereum/node"
 
 	"github.com/offchainlabs/nitro/arbnode/mel"
-	"github.com/offchainlabs/nitro/util/headerreader"
 	"github.com/offchainlabs/nitro/util/rpcclient"
 	"github.com/offchainlabs/nitro/util/stopwaiter"
 )
@@ -26,15 +25,12 @@ var ErrProofDataNotSupported = errors.New("getProofData not yet supported")
 
 type Client struct {
 	stopwaiter.StopWaiter
-	client   *rpcclient.RpcClient
-	l1Reader *headerreader.HeaderReader
+	client *rpcclient.RpcClient
 }
 
-// NewClient takes the local node's parent chain reader, since it cannot be fetched over RPC.
-func NewClient(config rpcclient.ClientConfigFetcher, stack *node.Node, l1Reader *headerreader.HeaderReader) *Client {
+func NewClient(config rpcclient.ClientConfigFetcher, stack *node.Node) *Client {
 	return &Client{
-		client:   rpcclient.NewRpcClient(config, stack),
-		l1Reader: l1Reader,
+		client: rpcclient.NewRpcClient(config, stack),
 	}
 }
 
@@ -47,9 +43,6 @@ func (c *Client) StopAndWait() {
 	c.StopWaiter.StopAndWait()
 	c.client.Close()
 }
-
-// GetL1Reader cannot go over RPC, so this returns the local node's reader.
-func (c *Client) GetL1Reader() *headerreader.HeaderReader { return c.l1Reader }
 
 // GetProofData requests proof data for the provider's target snapshot.
 func (c *Client) GetProofData(ctx context.Context) error {

@@ -55,7 +55,7 @@ func startQueryClient(t *testing.T, url string) (*melrpcclient.Client, context.C
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	client := melrpcclient.NewClient(clientConfigFetcher(url), nil, nil)
+	client := melrpcclient.NewClient(clientConfigFetcher(url), nil)
 	require.NoError(t, client.Start(ctx))
 	t.Cleanup(client.StopAndWait)
 	return client, ctx
