@@ -260,9 +260,7 @@ internal_junitfile=""
 failure_list=""
 stderr_shown=false
 
-# cleanup removes the only copy of the captured stderr, so the flush belongs
-# inside it. The flag keeps the normal path from printing the log twice.
-show_stderr() {
+flush_stderr_once() {
   if [ "$stderr_shown" == false ]; then
     stderr_shown=true
     cat "$stderr_log" >&2
@@ -270,7 +268,7 @@ show_stderr() {
 }
 
 cleanup() {
-  show_stderr
+  flush_stderr_once
   rm -f "$stderr_log"
   if [ "$internal_junitfile" != "" ]; then
     rm -f "$internal_junitfile"
@@ -305,7 +303,7 @@ echo "$cmd"
 # exits, so the read below would race the tee that carries it.
 eval "$cmd" 2>"$stderr_log"
 status=$?
-show_stderr
+flush_stderr_once
 
 if [ "$status" -eq 0 ]; then
   exit 0
@@ -333,8 +331,7 @@ while IFS= read -r failure; do
   failures+=("$failure")
 done < "$failure_list"
 
-# Exit 3 means the report holds a failure no rerun can clear, so passing the rest
-# proves nothing. The helper has already named the failure on stderr.
+# 3 is junit_failures.py's UNRERUNNABLE. It has already named the failure on stderr.
 if [ "$list_status" -eq 3 ]; then
   echo "not rerunning: the report holds a failure no test rerun can clear"
   exit 1

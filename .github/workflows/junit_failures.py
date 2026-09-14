@@ -7,8 +7,8 @@ the subtests under it.
 Exit 3 means the report holds a failure no test rerun can clear, in either of two
 shapes. A package that failed on its own has no test name to select, which is what
 gotestsum emits when a TestMain fails or a binary dies outside a test. A test still
-running when the run ended means the binary really died, so tests that never started
-are missing from the report and rerunning the rest proves nothing.
+running when the run ended means the binary really died. Tests that never started
+are then missing from the report, so rerunning the rest proves nothing.
 """
 
 import sys
