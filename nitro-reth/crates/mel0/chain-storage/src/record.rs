@@ -5,12 +5,10 @@
 use std::collections::HashMap;
 
 use alloy_primitives::{Address, B256, Bytes, U256, keccak256};
-use alloy_rlp::Decodable;
 use alloy_rpc_types_eth::{EIP1186AccountProofResponse, Header};
-use alloy_trie::{EMPTY_ROOT_HASH, TrieAccount};
 use arb_da_provider::{PreimageType, Preimages, record_preimage};
 
-use crate::trie::{TrieWalkError, resolve};
+use crate::read::{StorageReadError, storage_root_of, storage_word};
 
 /// A proof or header that cannot be recorded as it stands.
 #[derive(Debug, thiserror::Error)]
@@ -45,32 +43,9 @@ pub enum ChainStorageError {
         got: B256,
     },
 
-    #[error("proof of account {address} against state root {state_root} is incomplete: {source}")]
-    IncompleteAccountProof {
-        address: Address,
-        state_root: B256,
-        source: Box<TrieWalkError>,
-    },
-
-    #[error(
-        "proof of {address} slot {slot} against storage root {storage_root} is incomplete: {source}"
-    )]
-    IncompleteStorageProof {
-        address: Address,
-        slot: B256,
-        storage_root: B256,
-        source: Box<TrieWalkError>,
-    },
-
-    #[error("account leaf for {address} is not a valid account: {message}")]
-    MalformedAccountLeaf { address: Address, message: String },
-
-    #[error("storage leaf for {address} slot {slot} is not a valid word: {message}")]
-    MalformedStorageLeaf {
-        address: Address,
-        slot: B256,
-        message: String,
-    },
+    /// The proof does not reach, or does not decode into, what it claims.
+    #[error(transparent)]
+    Read(#[from] StorageReadError),
 
     #[error("eth_getProof reported {address} slot {slot} as {reported}, but proves it is {proven}")]
     StorageValueMismatch {
@@ -83,9 +58,8 @@ pub enum ChainStorageError {
 
 /// Records `header`'s RLP under its hash, and returns that hash.
 ///
-/// The key is recomputed from the encoding rather than taken from the RPC: a
-/// replay resolves preimages by hashing what it is given, so an entry filed
-/// under an unverified hash would simply never be found.
+/// The key is recomputed from the encoding, not taken from the RPC: an entry
+/// filed under an unverified hash would never be found by a replay.
 pub fn record_header_preimage(
     preimages: &mut Preimages,
     header: &Header,
@@ -104,17 +78,13 @@ pub fn record_header_preimage(
 }
 
 /// Records the trie nodes of an `eth_getProof` response for `account` and
-/// `slots`, and returns the value of each slot, in the order requested.
+/// `slots`, and returns each slot's value in request order.
 ///
-/// The returned values are read *out of the proof*, not taken from the fields
-/// the node reported alongside it — those are checked against the proof and a
-/// disagreement is an error. The check is a walk over the very nodes being
-/// recorded, using only hash lookups, so it establishes exactly the property a
-/// replay depends on: these nodes are enough to reach these values. A response
-/// whose proof is truncated is rejected rather than being read as a proof that
-/// the slot is empty.
-///
-/// Nothing is recorded unless all of it checks out.
+/// Values are read *out of the proof* by walking the very nodes being recorded;
+/// the node's reported values are only checked against them. That establishes
+/// what a replay depends on — these nodes reach these values — and rejects a
+/// truncated proof instead of reading it as an empty slot. Nothing is recorded
+/// unless all of it checks out.
 pub fn verify_and_record_proof(
     preimages: &mut Preimages,
     state_root: B256,
@@ -130,58 +100,19 @@ pub fn verify_and_record_proof(
     }
     check_storage_proof_keys(proof, slots)?;
 
-    // Check against a scratch copy, so a response that turns out to be bad
-    // leaves the caller's preimages untouched.
+    // A scratch copy, so a bad response leaves the caller's preimages untouched.
     let mut nodes = HashMap::new();
     collect(&mut nodes, &proof.account_proof);
     for sp in &proof.storage_proof {
         collect(&mut nodes, &sp.proof);
     }
 
-    let storage_root = match resolve(&nodes, state_root, keccak256(account)).map_err(|source| {
-        ChainStorageError::IncompleteAccountProof {
-            address: account,
-            state_root,
-            source: Box::new(source),
-        }
-    })? {
-        Some(leaf) => {
-            TrieAccount::decode(&mut leaf.as_slice())
-                .map_err(|err| ChainStorageError::MalformedAccountLeaf {
-                    address: account,
-                    message: err.to_string(),
-                })?
-                .storage_root
-        }
-        // The account does not exist, so it has no storage; every slot of it
-        // reads as zero, which the loop below confirms against the proofs.
-        None => EMPTY_ROOT_HASH,
-    };
+    let storage_root = storage_root_of(&nodes, state_root, account)?;
 
     let mut values = Vec::with_capacity(proof.storage_proof.len());
     for sp in &proof.storage_proof {
         let slot = sp.key.as_b256();
-        let leaf = resolve(&nodes, storage_root, keccak256(slot)).map_err(|source| {
-            ChainStorageError::IncompleteStorageProof {
-                address: account,
-                slot,
-                storage_root,
-                source: Box::new(source),
-            }
-        })?;
-
-        // A storage leaf holds the word RLP-encoded with leading zeros trimmed,
-        // which is how `U256` encodes. An absent key is a zero word.
-        let proven = match leaf {
-            Some(bytes) => U256::decode(&mut bytes.as_slice()).map_err(|err| {
-                ChainStorageError::MalformedStorageLeaf {
-                    address: account,
-                    slot,
-                    message: err.to_string(),
-                }
-            })?,
-            None => U256::ZERO,
-        };
+        let proven = storage_word(&nodes, account, storage_root, slot)?;
         if proven != sp.value {
             return Err(ChainStorageError::StorageValueMismatch {
                 address: account,
@@ -190,7 +121,7 @@ pub fn verify_and_record_proof(
                 proven,
             });
         }
-        values.push(B256::from(proven.to_be_bytes::<32>()));
+        values.push(B256::from(proven));
     }
 
     for (hash, node) in nodes {
@@ -199,8 +130,7 @@ pub fn verify_and_record_proof(
     Ok(values)
 }
 
-/// Checks that a response carries exactly one storage proof per requested slot,
-/// in request order — the alignment that makes the returned values meaningful.
+/// One storage proof per requested slot, in request order.
 fn check_storage_proof_keys(
     proof: &EIP1186AccountProofResponse,
     slots: &[B256],
@@ -234,72 +164,21 @@ fn collect(nodes: &mut HashMap<B256, Vec<u8>>, list: &[Bytes]) {
 
 #[cfg(test)]
 mod tests {
-    use alloy_trie::{Nibbles, proof::verify_proof};
+    use alloy_rlp::Decodable;
+    use alloy_trie::{Nibbles, TrieAccount, proof::verify_proof};
 
     use super::*;
     use crate::{
         BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT,
         array_element_slot, slot_key, slot_value_to_u64,
-        test_utils::{AccountFixture, StateFixture, assert_proven, keccak_bucket},
+        test_utils::{
+            BRIDGE, DELAYED_ACCS, MISSING, OTHER, SEQUENCER_ACCS, assert_proven, bridge_fixture,
+            header_at, keccak_bucket,
+        },
     };
 
-    const BRIDGE: Address = Address::repeat_byte(0xb0);
-    const OTHER: Address = Address::repeat_byte(0xc0);
-    const MISSING: Address = Address::repeat_byte(0xde);
-
-    /// The accumulators the fixture bridge holds, so assertions can reference
-    /// them by name instead of repeating magic values.
-    const SEQUENCER_ACCS: [u64; 2] = [0xa1, 0xa2];
-    const DELAYED_ACCS: [u64; 1] = [0xd1];
-
-    /// A bridge-shaped account: both array lengths, and entries of each array.
-    fn bridge_fixture() -> StateFixture {
-        let mut storage = vec![
-            (
-                slot_key(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
-                U256::from(DELAYED_ACCS.len()),
-            ),
-            (
-                slot_key(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
-                U256::from(SEQUENCER_ACCS.len()),
-            ),
-        ];
-        for (i, acc) in SEQUENCER_ACCS.iter().enumerate() {
-            storage.push((
-                array_element_slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, i as u64),
-                U256::from(*acc),
-            ));
-        }
-        for (i, acc) in DELAYED_ACCS.iter().enumerate() {
-            storage.push((
-                array_element_slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, i as u64),
-                U256::from(*acc),
-            ));
-        }
-        StateFixture::build([
-            AccountFixture::with_storage(BRIDGE, storage),
-            // A second account so the state trie branches rather than holding a
-            // lone leaf.
-            AccountFixture::with_storage(OTHER, [(B256::repeat_byte(0x01), U256::from(5))]),
-        ])
-    }
-
-    fn header_at(number: u64, state_root: B256) -> Header {
-        let inner = alloy_consensus::Header {
-            number,
-            state_root,
-            ..Default::default()
-        };
-        Header {
-            hash: inner.hash_slow(),
-            inner,
-            ..Default::default()
-        }
-    }
-
-    /// The array's length and its first element live at slots one keccak apart,
-    /// and so at trie paths *two* keccaks apart. Reading an element with only
-    /// one hash applied would land on the length instead.
+    /// Length and element 0 are one keccak apart as slots, two as trie paths;
+    /// one hash too few reads the length.
     #[test]
     fn array_length_and_first_element_are_distinct_leaves() {
         let fixture = bridge_fixture();
@@ -397,10 +276,9 @@ mod tests {
         );
     }
 
-    /// The contract recording exists to satisfy: from the pinned state root,
-    /// content-addressed lookups alone reach the account, its storage root, and
-    /// every accumulator value. Asserted with alloy-trie's own verifier, which
-    /// is an implementation independent of the walk used while recording.
+    /// The contract recording exists for: from the state root, hash lookups
+    /// alone reach the account, its storage root, and every value. Asserted with
+    /// alloy-trie's verifier, independent of the walk used while recording.
     #[test]
     fn recorded_set_carries_a_replay_from_state_root_to_values() {
         let fixture = bridge_fixture();
@@ -418,8 +296,7 @@ mod tests {
                 .unwrap();
         let nodes = keccak_bucket(&preimages);
 
-        // Reach the account leaf, then take the storage root from the leaf
-        // itself rather than from the fixture.
+        // Take the storage root from the leaf, not the fixture.
         let account_leaf = alloy_rlp::encode(fixture.trie_account(BRIDGE).unwrap());
         assert_proven(
             &nodes,
@@ -475,15 +352,14 @@ mod tests {
         );
     }
 
-    /// An account that does not exist has no storage, so its slots read as
-    /// zero — and that is settled by the account proof, not by the balance and
-    /// hashes the node reports next to it.
+    /// Settled by the account proof, not the balance and hashes the node
+    /// reports beside it.
     #[test]
     fn slots_of_an_absent_account_are_zero_whatever_the_node_reports() {
         let fixture = bridge_fixture();
         let slots = [slot_key(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT)];
         let mut resp = fixture.eip1186_response(MISSING, &slots);
-        // Fields a node could get wrong, or lie about; none of them are read.
+        // None of these are read.
         resp.nonce = 42;
         resp.balance = U256::from(1_000);
         resp.storage_hash = B256::repeat_byte(0x77);
@@ -497,18 +373,15 @@ mod tests {
         assert_eq!(values, vec![B256::ZERO]);
     }
 
-    /// The storage root must come from the account leaf the proof commits to,
-    /// not from the `storage_hash` field beside it. A node serving a stale or
-    /// invented root there would otherwise have its storage proofs checked
-    /// against the wrong trie.
+    /// A stale or invented `storage_hash` must not steer which trie the storage
+    /// proofs are checked against.
     #[test]
     fn the_storage_root_comes_from_the_account_leaf_not_the_reported_field() {
         let fixture = bridge_fixture();
         let slots = [slot_key(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT)];
         let mut resp = fixture.eip1186_response(BRIDGE, &slots);
         assert_eq!(resp.storage_hash, fixture.storage_root(BRIDGE));
-        // The account exists, so the Some(leaf) arm decides the root; the
-        // reported field is a lie that must not be consulted.
+        // The account exists, so the leaf decides; the reported field is a lie.
         resp.storage_hash = B256::repeat_byte(0x77);
 
         let mut preimages = Preimages::new();
@@ -519,9 +392,8 @@ mod tests {
         assert_eq!(slot_value_to_u64(values[0]), SEQUENCER_ACCS.len() as u64);
     }
 
-    /// A node claiming a slot is empty while supplying a proof that merely
-    /// stops short must be refused. `verify_proof` accepts exactly this, so the
-    /// test also pins that we no longer rely on it.
+    /// `verify_proof` accepts exactly this, so the test also pins that we no
+    /// longer rely on it.
     #[test]
     fn a_truncated_proof_is_not_read_as_an_empty_slot() {
         let fixture = bridge_fixture();
@@ -533,7 +405,7 @@ mod tests {
         resp.storage_proof[0].value = U256::ZERO;
         resp.storage_proof[0].proof = honest[..honest.len() - 1].to_vec();
 
-        // alloy-trie is satisfied: a walk that stops early looks like absence.
+        // alloy-trie is satisfied: stopping early looks like absence to it.
         verify_proof(
             fixture.storage_root(BRIDGE),
             Nibbles::unpack(keccak256(slots[0])),
@@ -549,7 +421,7 @@ mod tests {
 
         assert!(matches!(
             err,
-            ChainStorageError::IncompleteStorageProof { .. }
+            ChainStorageError::Read(StorageReadError::SlotUnresolved { .. })
         ));
         assert!(preimages.is_empty());
     }
@@ -568,13 +440,12 @@ mod tests {
 
         assert!(matches!(
             err,
-            ChainStorageError::IncompleteAccountProof { .. }
+            ChainStorageError::Read(StorageReadError::AccountUnresolved { .. })
         ));
         assert!(preimages.is_empty());
     }
 
-    /// A node answering with a valid proof for a *different* account must not
-    /// pass: the proof is genuine, so only the address binding catches it.
+    /// The proof is genuine, so only the address binding catches it.
     #[test]
     fn a_proof_for_another_account_is_refused() {
         let fixture = bridge_fixture();
@@ -616,12 +487,10 @@ mod tests {
             verify_and_record_proof(&mut preimages, fixture.state_root(), BRIDGE, &slots, &resp)
                 .unwrap_err();
 
-        // The tampered node no longer hashes to the state root, so it is simply
-        // not found: content addressing makes forgery indistinguishable from
-        // omission.
+        // Content addressing makes forgery indistinguishable from omission.
         assert!(matches!(
             err,
-            ChainStorageError::IncompleteAccountProof { .. }
+            ChainStorageError::Read(StorageReadError::AccountUnresolved { .. })
         ));
         assert!(preimages.is_empty(), "a rejected proof must record nothing");
     }
@@ -657,8 +526,7 @@ mod tests {
         let mut preimages = Preimages::new();
         let hash = record_header_preimage(&mut preimages, &header).unwrap();
 
-        // Exactly one entry, and it is the header a replay asks for by the
-        // hash the chain knows it by.
+        // Exactly one entry, under the hash the chain knows the header by.
         let recorded = keccak_bucket(&preimages);
         assert_eq!(recorded.len(), 1);
         let bytes = &recorded[&header.hash];

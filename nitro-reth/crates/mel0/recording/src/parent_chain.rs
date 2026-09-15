@@ -1,9 +1,7 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-//! Reading the parent chain for the sake of recording proofs.
-//!
-//! Deliberately narrow: a recorder needs a pinned header and the proofs rooted
-//! in it, and nothing else.
+//! Reading the parent chain for recording: a pinned header and the proofs
+//! rooted in it, nothing else.
 
 use alloy_primitives::{Address, B256};
 use alloy_provider::{Provider, RootProvider};
@@ -30,14 +28,12 @@ pub trait ParentChainProofReader: Send + Sync {
     /// Returns the header of the block with the given hash.
     async fn header_by_hash(&self, hash: B256) -> Result<Option<Header>>;
 
-    /// Returns the account and storage proofs for `address` as of the block
-    /// with the given hash, one storage proof per entry of `keys`.
+    /// Returns the account and storage proofs for `address` as of `block_hash`,
+    /// one storage proof per entry of `keys`.
     ///
-    /// Blocks are named by hash, never by height or a tag, because that is how
-    /// a replay names them: it is handed a block hash and resolves the header
-    /// from it. A height would also be ambiguous across a reorg — two blocks
-    /// can share one — so proofs could arrive from a different block than the
-    /// header they are checked against.
+    /// Blocks are named by hash because a replay names them so, and because a
+    /// height is ambiguous across a reorg: proofs could come from a different
+    /// block than the header they are checked against.
     async fn account_proof(
         &self,
         address: Address,
@@ -74,8 +70,7 @@ impl ParentChainProofReader for RpcProofReader {
         keys: Vec<B256>,
         block_hash: B256,
     ) -> Result<EIP1186AccountProofResponse> {
-        // `.hash()` is load-bearing: an unpinned `get_proof` defaults to
-        // `latest`, which would prove against a state root nobody recorded.
+        // Load-bearing: an unpinned `get_proof` defaults to `latest`.
         Ok(self
             .provider
             .get_proof(address, keys)
@@ -171,11 +166,8 @@ mod tests {
         assert!(got.is_none());
     }
 
-    /// The request that actually goes out must name the pinned block. An
-    /// unpinned `get_proof` silently defaults to `latest`, which compiles and
-    /// works and proves against the wrong state — so assert the wire form,
-    /// which [`Asserter`] alone cannot see (it only replays queued responses
-    /// and never inspects the request).
+    /// An unpinned `get_proof` silently defaults to `latest`, so assert the wire
+    /// form — [`Asserter`] only replays responses and never sees the request.
     #[tokio::test]
     async fn account_proof_asks_for_the_pinned_block_hash_and_slots() {
         use std::sync::{Arc, Mutex};

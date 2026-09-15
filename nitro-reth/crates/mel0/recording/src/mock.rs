@@ -18,11 +18,8 @@ pub struct ProofCall {
     pub block_hash: B256,
 }
 
-/// A [`ParentChainProofReader`] serving canned data.
-///
-/// Data goes in through the `with_*` builders and comes back out through the
-/// trait. Every call is logged, so tests can assert what was asked for — above
-/// all which block it was pinned to.
+/// A [`ParentChainProofReader`] serving canned data, logging every call so
+/// tests can assert what was asked for — above all which block.
 #[derive(Debug, Default)]
 pub struct MockProofReader {
     headers: HashMap<B256, Header>,
@@ -49,9 +46,6 @@ impl MockProofReader {
     }
 
     /// The proof calls made so far, in order.
-    ///
-    /// Like [`Self::set_error`] this takes `&self`, so it can be read through a
-    /// shared handle while the reader is in use.
     pub fn proof_calls(&self) -> Vec<ProofCall> {
         self.proof_calls.lock().unwrap().clone()
     }
@@ -95,8 +89,7 @@ impl ParentChainProofReader for MockProofReader {
             )));
         };
 
-        // A real node echoes one storage proof per requested key, in request
-        // order. Reproduce that, so callers' alignment checks are exercised.
+        // Echo one storage proof per requested key, in request order, as a node does.
         let mut storage_proof = Vec::with_capacity(keys.len());
         for key in &keys {
             let Some(sp) = stored

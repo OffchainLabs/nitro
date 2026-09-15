@@ -2,36 +2,31 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Recording the preimages a MEL0 replay needs to read the inbox accumulators.
 //!
-//! A replay machine reads the Bridge's accumulator arrays out of parent-chain
-//! storage as of a pinned block, resolving trie nodes by hash from a preimage
-//! oracle. Nothing puts them in that oracle, so this crate does: it makes the
-//! same reads over `eth_getProof` and records every node they touch.
+//! A replay resolves trie nodes by hash from a preimage oracle; this crate
+//! fills that oracle by making the same reads over `eth_getProof`. Layout,
+//! verification, and recording live in [`mel0_chain_storage`] (no IO, wasm);
+//! this is the part that talks to a node.
 //!
-//! The storage layout, proof verification, and recording all live in
-//! [`mel0_chain_storage`], which has no IO and compiles to wasm. This crate is
-//! the part that talks to a node.
-//!
-//! [`record_accumulator_access`] is the entry point: one call records
-//! everything one block's accumulator access needs — header, lengths, the
-//! requested elements — in a single `eth_getProof`.
+//! [`record_accumulator_access`] records one block's accumulator access —
+//! header, lengths, requested elements — in a single `eth_getProof`.
 
 #![cfg_attr(not(test), warn(unused_crate_dependencies))]
 
 use alloy_primitives::B256;
 
-/// An in-memory parent chain. For this crate's tests, and downstream crates'
-/// under the `test-utils` feature; never part of a release build.
+/// An in-memory parent chain for tests, here and (via `test-utils`) downstream.
 #[cfg(any(test, feature = "test-utils"))]
 mod mock;
-/// Reading the parent chain. Public so that code implementing
-/// [`ParentChainProofReader`] can name its [`parent_chain::Result`] alias.
+/// Public so implementors of [`ParentChainProofReader`] can name
+/// [`parent_chain::Result`].
 pub mod parent_chain;
 mod recorder;
 
+pub use mel0_chain_storage::AccumulatorReads;
 #[cfg(any(test, feature = "test-utils"))]
 pub use mock::{MockProofReader, ProofCall};
 pub use parent_chain::{ParentChainError, ParentChainProofReader, RpcProofReader};
-pub use recorder::{AccumulatorReads, record_accumulator_access};
+pub use recorder::record_accumulator_access;
 
 /// Something went wrong while recording.
 #[derive(Debug, thiserror::Error)]

@@ -3,22 +3,18 @@
 //! Trie builders and assertions for exercising chain-storage recording.
 //!
 //! [`StateFixture`] builds a real secure Merkle-Patricia state and hands out
-//! the `eth_getProof` responses a node would return for it. [`assert_proven`]
-//! checks the other direction: that a set of recorded preimages is enough to
-//! reach a value using content-addressed lookups alone, the way a replay must.
-//! That round trip — build, record, walk — is the contract recording exists to
-//! satisfy, so these helpers carry their own tests.
+//! the `eth_getProof` responses a node would return for it; [`assert_proven`]
+//! checks that recorded preimages reach a value by hash lookups alone.
 //!
-//! [`walk_recorded`] deliberately repeats work that [`crate::resolve`] already
-//! does. Checking a recording with the same code that produced it would let one
-//! bug hide another, so this walk is written separately and leans on
-//! `alloy_trie`'s verifier to judge what it collects.
+//! [`walk_recorded`] deliberately duplicates [`crate::resolve`]: checking a
+//! recording with the code that produced it would let one bug hide another, so
+//! this walk is separate and leans on `alloy_trie`'s verifier.
 
 use std::collections::{BTreeMap, HashMap};
 
 use alloy_primitives::{Address, B256, Bytes, U256, keccak256};
 use alloy_rlp::Decodable;
-use alloy_rpc_types_eth::{EIP1186AccountProofResponse, EIP1186StorageProof};
+use alloy_rpc_types_eth::{EIP1186AccountProofResponse, EIP1186StorageProof, Header};
 use alloy_trie::{
     EMPTY_ROOT_HASH, HashBuilder, KECCAK_EMPTY, Nibbles, TrieAccount,
     nodes::TrieNode,
@@ -26,14 +22,75 @@ use alloy_trie::{
 };
 use arb_da_provider::{PreimageType, Preimages};
 
+use crate::slots::{
+    BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, array_element_slot,
+    slot_key,
+};
+
+/// The Bridge in [`bridge_fixture`].
+pub const BRIDGE: Address = Address::repeat_byte(0xb0);
+/// A second account in [`bridge_fixture`], so its state trie branches.
+pub const OTHER: Address = Address::repeat_byte(0xc0);
+/// An address [`bridge_fixture`] does not hold, for absent-account cases.
+pub const MISSING: Address = Address::repeat_byte(0xde);
+
+/// The accumulators the fixture bridge holds.
+pub const SEQUENCER_ACCS: [u64; 2] = [0xa1, 0xa2];
+pub const DELAYED_ACCS: [u64; 1] = [0xd1];
+
+/// A bridge-shaped account: both array lengths, and entries of each array.
+pub fn bridge_fixture() -> StateFixture {
+    let mut storage = vec![
+        (
+            slot_key(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
+            U256::from(DELAYED_ACCS.len()),
+        ),
+        (
+            slot_key(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
+            U256::from(SEQUENCER_ACCS.len()),
+        ),
+    ];
+    for (i, acc) in SEQUENCER_ACCS.iter().enumerate() {
+        storage.push((
+            array_element_slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, i as u64),
+            U256::from(*acc),
+        ));
+    }
+    for (i, acc) in DELAYED_ACCS.iter().enumerate() {
+        storage.push((
+            array_element_slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, i as u64),
+            U256::from(*acc),
+        ));
+    }
+    StateFixture::build([
+        AccountFixture::with_storage(BRIDGE, storage),
+        // So the state trie branches rather than holding a lone leaf.
+        AccountFixture::with_storage(OTHER, [(B256::repeat_byte(0x01), U256::from(5))]),
+    ])
+}
+
+/// A header pinned to `state_root`, with a hash that matches its encoding.
+pub fn header_at(number: u64, state_root: B256) -> Header {
+    let inner = alloy_consensus::Header {
+        number,
+        state_root,
+        ..Default::default()
+    };
+    Header {
+        hash: inner.hash_slow(),
+        inner,
+        ..Default::default()
+    }
+}
+
 /// One account in a [`StateFixture`], with its storage.
 #[derive(Debug, Clone)]
 pub struct AccountFixture {
     pub address: Address,
     pub nonce: u64,
     pub balance: U256,
-    /// Slot to value. Zero values are not stored on chain, so don't put them
-    /// here — query them instead, to get an exclusion proof.
+    /// Slot to value. Zero is not stored on chain: query it for an exclusion
+    /// proof instead.
     pub storage: BTreeMap<B256, U256>,
 }
 
@@ -63,8 +120,8 @@ struct BuiltTrie {
     nodes: ProofNodes,
 }
 
-/// Builds a secure trie over `leaves` (already-hashed key to RLP value),
-/// retaining every node so a proof can be cut for any key afterwards.
+/// A secure trie over `leaves` (hashed key to RLP value), retaining every node
+/// so a proof can be cut for any key afterwards.
 fn build_trie(leaves: &BTreeMap<B256, Vec<u8>>) -> BuiltTrie {
     if leaves.is_empty() {
         return BuiltTrie {
@@ -72,9 +129,8 @@ fn build_trie(leaves: &BTreeMap<B256, Vec<u8>>) -> BuiltTrie {
             nodes: ProofNodes::default(),
         };
     }
-    // Retaining every leaf key retains every node: each internal node's path is
-    // a prefix of some leaf. That lets `proof_for` serve exclusion proofs for
-    // keys nobody declared up front.
+    // Every internal node's path prefixes some leaf, so retaining all leaf keys
+    // retains every node — including what an exclusion proof needs.
     let retainer = ProofRetainer::from_iter(leaves.keys().map(Nibbles::unpack));
     let mut builder = HashBuilder::default().with_proof_retainer(retainer);
     // `add_leaf` requires strictly ascending keys, which `BTreeMap` gives us.
@@ -89,8 +145,8 @@ fn build_trie(leaves: &BTreeMap<B256, Vec<u8>>) -> BuiltTrie {
 }
 
 impl BuiltTrie {
-    /// The proof nodes for `hashed_key`, root-first, as `eth_getProof` returns
-    /// them. Works for absent keys too, yielding an exclusion proof.
+    /// The proof nodes for `hashed_key`, root-first; an exclusion proof for an
+    /// absent key.
     fn proof_for(&self, hashed_key: B256) -> Vec<Bytes> {
         self.nodes
             .matching_nodes_sorted(&Nibbles::unpack(hashed_key))
@@ -100,8 +156,8 @@ impl BuiltTrie {
     }
 }
 
-/// A parent-chain state built from [`AccountFixture`]s, able to answer
-/// `eth_getProof` for any account and slot — present or not.
+/// A parent-chain state that answers `eth_getProof` for any account and slot,
+/// present or not.
 pub struct StateFixture {
     state_root: B256,
     state: BuiltTrie,
@@ -163,8 +219,7 @@ impl StateFixture {
             .unwrap_or(U256::ZERO)
     }
 
-    /// The `eth_getProof` response for `address` and `slots`, shaped exactly as
-    /// a node returns it: one storage proof per slot, in request order.
+    /// The `eth_getProof` response for `address` and `slots`, as a node returns it.
     pub fn eip1186_response(
         &self,
         address: Address,
@@ -208,13 +263,9 @@ pub fn keccak_bucket(preimages: &Preimages) -> HashMap<B256, Vec<u8>> {
         .unwrap_or_default()
 }
 
-/// Walks from `root` towards `hashed_key`, resolving each node only by its
-/// hash, and returns the nodes it passed through, root-first.
-///
-/// This is the replay's view of a recorded set: it can follow nothing that was
-/// not recorded. `Err(hash)` names the first node that is missing, meaning the
-/// recorded set is insufficient. Stopping early is normal and correct — an
-/// exclusion proof ends at whichever node proves the key is absent.
+/// Walks from `root` towards `hashed_key` by hash lookups alone, returning the
+/// nodes visited root-first, or `Err(hash)` for the first node missing.
+/// Stopping early is fine: an exclusion proof ends where absence is proven.
 pub fn walk_recorded(
     nodes: &HashMap<B256, Vec<u8>>,
     root: B256,
@@ -258,19 +309,17 @@ pub fn walk_recorded(
                 }
                 next = extension.child.as_hash();
             }
-            // The leaf (or an empty root) settles it; `verify_proof` judges
-            // whether it holds the expected value.
+            // `verify_proof` judges what the leaf holds.
             TrieNode::Leaf(_) | TrieNode::EmptyRoot => break,
         }
-        // A child small enough to be inlined has no hash of its own and lives
-        // in the bytes of the node just visited, so there is nothing to fetch.
+        // An inlined child lives in the node just visited; nothing to fetch.
     }
 
     Ok(visited)
 }
 
-/// Asserts that `nodes` proves `hashed_key` holds `expected` under `root`
-/// (`None` asserting the key is absent), reachable by content address alone.
+/// Asserts `nodes` proves `hashed_key` holds `expected` under `root` (`None`:
+/// absent), reachable by hash alone.
 pub fn assert_proven(
     nodes: &HashMap<B256, Vec<u8>>,
     root: B256,
@@ -308,8 +357,8 @@ mod tests {
         ])
     }
 
-    /// Records straight from the fixture, bypassing the production recorder, so
-    /// the harness can be trusted before it is used to test that recorder.
+    /// Bypasses the production recorder, so the harness is trusted before it
+    /// tests that recorder.
     fn record_all(resp: &EIP1186AccountProofResponse) -> HashMap<B256, Vec<u8>> {
         let mut nodes = HashMap::new();
         for node in resp
@@ -384,8 +433,7 @@ mod tests {
         );
     }
 
-    /// The sufficiency assertion must fail when a node is missing, or every
-    /// test built on it would pass without proving anything.
+    /// Without this, every test built on `assert_proven` could pass vacuously.
     #[test]
     fn walk_reports_a_missing_node() {
         let fixture = fixture();
