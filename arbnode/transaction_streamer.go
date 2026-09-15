@@ -1455,6 +1455,9 @@ func (s *TransactionStreamer) loadResult(msgIdx arbutil.MessageIndex) (*executio
 	return nil, nil
 }
 
+// Returns false to halt processing of this message when the feed's block
+// hash disagrees with ours and ShutdownOnBlockhashMismatch is set.
+// With Dangerous.CheckStoredResultBlockhash set, also halts on a missing or mismatching stored result.
 func (s *TransactionStreamer) checkResult(msgIdx arbutil.MessageIndex, msgResult *execution.MessageResult, msgAndBlockInfo *arbostypes.MessageWithMetadataAndBlockInfo) bool {
 	if s.config().Dangerous.CheckStoredResultBlockhash && !s.checkResultAgainstStored(msgIdx, msgResult) {
 		return false
