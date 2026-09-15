@@ -52,12 +52,14 @@ import (
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/params/forks"
+	"github.com/ethereum/go-ethereum/rlp"
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbnode/parent"
 	"github.com/offchainlabs/nitro/arbos"
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
 	arbosutil "github.com/offchainlabs/nitro/arbos/util"
+	"github.com/offchainlabs/nitro/arbstate"
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/blsSignatures"
 	"github.com/offchainlabs/nitro/bold/testing/setup"
@@ -3198,5 +3200,30 @@ func keepChainMoving(t *testing.T, delay time.Duration, ctx context.Context, l1I
 				continue
 			}
 		}
+	}
+}
+
+func writeTxToBatch(writer io.Writer, tx *types.Transaction) error {
+	txData, err := tx.MarshalBinary()
+	if err != nil {
+		return err
+	}
+	var segment []byte
+	segment = append(segment, arbstate.BatchSegmentKindL2Message)
+	segment = append(segment, arbos.L2MessageKind_SignedTx)
+	segment = append(segment, txData...)
+	err = rlp.Encode(writer, segment)
+	return err
+}
+
+func confirmLatestBlock(ctx context.Context, t *testing.T, l1Info *BlockchainTestInfo, backend *ethclient.Client) {
+	t.Helper()
+	// With the test L1's on-demand block production, the finalized block is
+	// considered to be the nearest multiple of 32 less than or equal to the
+	// block number.
+	for i := 0; i < 32; i++ {
+		SendWaitTestTransactions(t, ctx, backend, []*types.Transaction{
+			l1Info.PrepareTx("Faucet", "Faucet", 30000, big.NewInt(1e12), nil),
+		})
 	}
 }
