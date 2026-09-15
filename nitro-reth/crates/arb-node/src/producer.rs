@@ -28,7 +28,10 @@ use arb_evm::{
         delete_empty_accounts, execute_and_commit_tx, filter_unchanged_storage,
     },
     build::is_block_gas_limit_reached,
-    config::{ArbEvmConfig, arbos_version_from_mix_hash, monotonic_l1_block_number},
+    config::{
+        ArbEvmConfig, arbos_version_from_mix_hash, monotonic_l1_block_number,
+        recorded_l1_block_number,
+    },
     multi_gas::MultiGasInspector,
 };
 use arb_primitives::{ArbPrimitives, signed_tx::ArbTransactionSigned};
@@ -439,7 +442,10 @@ where
         // The StartBlock tx carries the reported value verbatim; the EVM sees
         // the monotonic one.
         let l1_block_number = input.message.header.block_number;
-        let block_l1_block_number = monotonic_l1_block_number(l1_block_number, &parent_mix_hash);
+        let block_l1_block_number = monotonic_l1_block_number(
+            recorded_l1_block_number(l1_block_number, parent_arbos_version),
+            &parent_mix_hash,
+        );
         let arbos_version = parent_arbos_version; // May upgrade during StartBlock
 
         // Construct a provisional mix_hash for the EVM environment.

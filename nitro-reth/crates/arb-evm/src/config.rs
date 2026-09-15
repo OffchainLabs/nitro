@@ -464,11 +464,31 @@ pub fn monotonic_l1_block_number(reported: u64, parent_mix_hash: &B256) -> u64 {
     reported.max(l1_block_number_from_mix_hash(parent_mix_hash))
 }
 
+/// Returns the L1 block number recorded by ArbOS.
+///
+/// Before ArbOS 8 StartBlock incorrectly recorded the reported L1 block number plus one.
+/// ArbOS 8 fixed this to record the reported number unchanged.
+pub fn recorded_l1_block_number(reported: u64, arbos_version: u64) -> u64 {
+    if arbos_version < arb_chainspec::arbos_version::ARBOS_VERSION_8 {
+        reported.saturating_add(1)
+    } else {
+        reported
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use arbos::header::compute_arbos_mixhash;
 
     use super::*;
+
+    #[test]
+    fn pre_arbos_8_records_one_block_too_high() {
+        assert_eq!(recorded_l1_block_number(15_447_604, 6), 15_447_605);
+        assert_eq!(recorded_l1_block_number(15_447_604, 7), 15_447_605);
+        assert_eq!(recorded_l1_block_number(15_447_604, 8), 15_447_604);
+        assert_eq!(recorded_l1_block_number(15_447_604, 32), 15_447_604);
+    }
 
     #[test]
     fn l1_block_number_clamps_to_parent() {
