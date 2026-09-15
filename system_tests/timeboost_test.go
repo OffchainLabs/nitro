@@ -1311,8 +1311,8 @@ func TestTimeboostSequencerFeed_ExpressLaneAuction_InnerPayloadNoncesAreRespecte
 	verifyTimeboostedCorrectness(t, ctx, "Alice", feedListener.ConsensusNode, feedListener.Client, false, aliceTx, aliceBlock)
 	verifyTimeboostedCorrectness(t, ctx, "Charlie", feedListener.ConsensusNode, feedListener.Client, true, charlie0, charlieBlock)
 
-	if logHandler.WasLogged(arbnode.BlockHashMismatchLogMsg) {
-		t.Fatal("BlockHashMismatchLogMsg was logged unexpectedly")
+	if logHandler.WasLogged(arbnode.BlockHashFromFeedMismatchLogMsg) {
+		t.Fatal("BlockHashFromFeedMismatchLogMsg was logged unexpectedly")
 	}
 }
 

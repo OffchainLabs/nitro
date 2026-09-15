@@ -368,8 +368,8 @@ func TestCheckResultShutdownOnMismatch(t *testing.T) {
 		t.Fatal("expected checkResult to return false (halt) on mismatch with shutdown flag set")
 	}
 
-	if !logHandler.WasLogged(BlockHashMismatchLogMsg) {
-		t.Error("expected BlockHashMismatchLogMsg to be logged")
+	if !logHandler.WasLogged(BlockHashFromFeedMismatchLogMsg) {
+		t.Error("expected BlockHashFromFeedMismatchLogMsg to be logged")
 	}
 	if !logHandler.WasLogged("shutdown-on-blockhash-mismatch=false") {
 		t.Error("expected override-hint log naming the override flag")
@@ -378,7 +378,7 @@ func TestCheckResultShutdownOnMismatch(t *testing.T) {
 	select {
 	case err := <-f.fatalErrChan:
 		msg := err.Error()
-		for _, want := range []string{BlockHashMismatchLogMsg, "42", "1111", "2222"} {
+		for _, want := range []string{BlockHashFromFeedMismatchLogMsg, "42", "1111", "2222"} {
 			if !strings.Contains(msg, want) {
 				t.Errorf("fatal err missing %q; got: %v", want, err)
 			}
