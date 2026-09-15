@@ -452,6 +452,119 @@ func TestCheckResultMatchingHashes(t *testing.T) {
 	}
 }
 
+func newCheckStoredResultFixture(t *testing.T) checkResultFixture {
+	t.Helper()
+	cfg := DefaultTransactionStreamerConfig
+	cfg.ShutdownOnBlockhashMismatch = false
+	cfg.Dangerous.CheckStoredResultBlockhash = true
+	return newCheckResultMismatchFixture(t, cfg)
+}
+
+func storeResultForTest(t *testing.T, f checkResultFixture, hash common.Hash) {
+	t.Helper()
+	batch := f.db.NewBatch()
+	Require(t, f.streamer.storeResult(42, execution.MessageResult{BlockHash: hash}, batch))
+	Require(t, batch.Write())
+}
+
+func TestCheckResultStoredMissingHalts(t *testing.T) {
+	logHandler := testhelpers.InitTestLog(t, slog.LevelDebug)
+	f := newCheckStoredResultFixture(t)
+
+	if f.streamer.checkResult(42, f.msgResult, f.info) {
+		t.Fatal("expected halt when no stored result exists, regardless of shutdown-on-blockhash-mismatch")
+	}
+	if !logHandler.WasLogged("couldn't load result") {
+		t.Error("expected missing-stored-result log")
+	}
+	select {
+	case err := <-f.fatalErrChan:
+		if !strings.Contains(err.Error(), "42") {
+			t.Errorf("fatal err missing msgIdx; got: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected a fatal error on fatalErrChan")
+	}
+}
+
+func TestCheckResultStoredUndecodableHalts(t *testing.T) {
+	logHandler := testhelpers.InitTestLog(t, slog.LevelDebug)
+	f := newCheckStoredResultFixture(t)
+	Require(t, f.db.Put(dbKey(schema.MessageResultPrefix, 42), []byte{0x80}))
+
+	if f.streamer.checkResult(42, f.msgResult, f.info) {
+		t.Fatal("expected halt when the stored result cannot be decoded")
+	}
+	if !logHandler.WasLogged("Failed to decode rlp of MessageResult") {
+		t.Error("expected decode-failure log")
+	}
+	select {
+	case err := <-f.fatalErrChan:
+		if !strings.Contains(err.Error(), "couldn't load result") {
+			t.Errorf("unexpected fatal err: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected a fatal error on fatalErrChan")
+	}
+}
+
+func TestCheckResultStoredMismatchHalts(t *testing.T) {
+	logHandler := testhelpers.InitTestLog(t, slog.LevelDebug)
+	f := newCheckStoredResultFixture(t)
+	storeResultForTest(t, f, common.HexToHash("0x3333333333333333333333333333333333333333333333333333333333333333"))
+
+	if f.streamer.checkResult(42, f.msgResult, f.info) {
+		t.Fatal("expected halt on stored-result mismatch even with shutdown-on-blockhash-mismatch=false")
+	}
+	if !logHandler.WasLogged(BlockHashFromStoredResultMismatchLogMsg) {
+		t.Error("expected BlockHashFromStoredResultMismatchLogMsg to be logged")
+	}
+	if logHandler.WasLogged(BlockHashFromFeedMismatchLogMsg) {
+		t.Error("feed check must not run after a stored-result halt")
+	}
+	select {
+	case err := <-f.fatalErrChan:
+		for _, want := range []string{BlockHashFromStoredResultMismatchLogMsg, "42", "3333", "2222"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("fatal err missing %q; got: %v", want, err)
+			}
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected a fatal error on fatalErrChan")
+	}
+	hadOld, err := f.db.Has(dbKey(schema.BlockMetadataInputFeedPrefix, 42))
+	Require(t, err)
+	if !hadOld {
+		t.Error("stored-result halt must not delete feed blockMetadata")
+	}
+}
+
+func TestCheckResultStoredMatchFallsThroughToFeed(t *testing.T) {
+	logHandler := testhelpers.InitTestLog(t, slog.LevelDebug)
+	f := newCheckStoredResultFixture(t)
+	storeResultForTest(t, f, f.msgResult.BlockHash)
+
+	if !f.streamer.checkResult(42, f.msgResult, f.info) {
+		t.Fatal("expected continue: stored result matches and the feed mismatch is overridden")
+	}
+	if logHandler.WasLogged(BlockHashFromStoredResultMismatchLogMsg) {
+		t.Error("did not expect a stored-result mismatch log")
+	}
+	if !logHandler.WasLogged(BlockHashFromFeedMismatchLogMsg) {
+		t.Error("expected the feed check to run after the stored check passed")
+	}
+	select {
+	case err := <-f.fatalErrChan:
+		t.Fatalf("did not expect a fatal error: %v", err)
+	default:
+	}
+	hasMissing, err := f.db.Has(dbKey(schema.MissingBlockMetadataInputFeedPrefix, 42))
+	Require(t, err)
+	if !hasMissing {
+		t.Error("expected the feed override path to write the Missing marker")
+	}
+}
+
 type stubExecutionSequencer struct {
 	execution.ExecutionSequencer
 	startResult *execution.SequencedMsg
