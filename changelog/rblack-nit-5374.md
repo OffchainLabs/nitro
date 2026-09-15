@@ -1,5 +1,2 @@
 ### Fixed
-- Sequencer holds transactions submitted before the init message arrives from the parent chain instead of rejecting them
-
-### Internal
-- Unquarantine `TestSimpleL3`
+- Sequencer holds transactions sent before the init message arrives instead of rejecting them
