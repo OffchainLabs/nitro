@@ -10,7 +10,7 @@ use alloy_evm::eth::spec::EthExecutorSpec;
 use alloy_genesis::{ChainConfig, Genesis};
 use alloy_primitives::{Address, B256, U256};
 use arb_chainspec::ArbitrumChainSpec;
-use eyre::{ensure, eyre};
+use eyre::{bail, ensure, eyre};
 use reth_chainspec::{
     ChainSpec, DepositContract, EthChainSpec, EthereumHardfork, EthereumHardforks, ForkCondition,
     ForkFilter, ForkId, Hardfork, Hardforks, Head,
@@ -47,10 +47,12 @@ pub struct ArbitrumChainConfig {
 
 impl ArbitrumChainConfig {
     pub(crate) fn from_chain_config(config: &ChainConfig) -> eyre::Result<Self> {
-        let Some(config) = config.extra_fields.get_deserialized::<Self>("arbitrum") else {
-            return Err(eyre!("chain config has no arbitrum settings"));
-        };
-        let config = config.map_err(|err| eyre!("invalid arbitrum chain config: {err}"))?;
+        let config = config
+            .extra_fields
+            .get_deserialized::<Self>("arbitrum")
+            .transpose()
+            .map_err(|err| eyre!("invalid arbitrum chain config: {err}"))?
+            .ok_or_else(|| eyre!("chain config has no arbitrum settings"))?;
         ensure!(config.enable_arbos, "arbitrum EnableArbOS must be true");
         ensure!(
             config.initial_arbos_version != 0,
@@ -213,9 +215,14 @@ pub struct ArbChainSpecParser;
 impl ChainSpecParser for ArbChainSpecParser {
     type ChainSpec = ArbChainSpec;
 
+    // TODO(NIT-5780): add builtin chain specs (arb1, sepolia, etc).
     const SUPPORTED_CHAINS: &'static [&'static str] = &[];
 
     fn parse(s: &str) -> eyre::Result<Arc<ArbChainSpec>> {
+        // TODO(NIT-5779): support `--dev`, which clap passes through as `--chain dev`.
+        if s == "dev" {
+            bail!("--dev is not supported yet, pass an Arbitrum chain spec file with --chain");
+        }
         let raw = if s.trim_start().starts_with('{') {
             s.to_string()
         } else {
