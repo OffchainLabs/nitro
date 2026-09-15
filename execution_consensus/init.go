@@ -13,8 +13,8 @@ import (
 	"github.com/offchainlabs/nitro/execution/gethexec"
 )
 
-func InitAndStartExecutionAndConsensusNodes(ctx context.Context, stack *node.Node, execNode *gethexec.ExecutionNode, consensusNode *arbnode.Node) (cleanup func(), err error) {
-	cleanup = func() {
+func InitAndStartExecutionAndConsensusNodes(ctx context.Context, stack *node.Node, execNode *gethexec.ExecutionNode, consensusNode *arbnode.Node) (func(), error) {
+	stopAll := func() {
 		consensusNode.StopAndWait()
 		if execNode != nil {
 			execNode.StopAndWait()
@@ -23,6 +23,7 @@ func InitAndStartExecutionAndConsensusNodes(ctx context.Context, stack *node.Nod
 			log.Error("error on stack close", "err", err)
 		}
 	}
+	var err error
 	stackStartFailed := false
 	defer func() {
 		if err == nil {
@@ -37,7 +38,7 @@ func InitAndStartExecutionAndConsensusNodes(ctx context.Context, stack *node.Nod
 		if stackStartFailed {
 			return
 		}
-		cleanup()
+		stopAll()
 	}()
 	if execNode != nil {
 		if err = execNode.Initialize(ctx); err != nil {
@@ -57,5 +58,5 @@ func InitAndStartExecutionAndConsensusNodes(ctx context.Context, stack *node.Nod
 	if err = consensusNode.Start(ctx); err != nil {
 		return nil, fmt.Errorf("error starting consensus node: %w", err)
 	}
-	return cleanup, nil
+	return stopAll, nil
 }

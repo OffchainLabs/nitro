@@ -719,7 +719,8 @@ func mainImpl() int {
 			// snapshot journal write. Either way the deferred blockchain stop
 			// and database closes must not run.
 			// With remote execution (execNode == nil) nothing stops the
-			// blockchain on any path; that predates this unwind.
+			// blockchain before the stack closes its database, on either the
+			// failure or the success path.
 			deferFuncs = []func(){}
 			return 1
 		}
