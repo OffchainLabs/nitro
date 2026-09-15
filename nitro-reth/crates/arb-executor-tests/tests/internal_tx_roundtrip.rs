@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! DB Compress/Decompress + 2718 round-trip fidelity for the StartBlock
 //! InternalTx. The re-execute and sync paths read transactions back from the
 //! reth database, so the InternalTx type byte must survive that round-trip;

@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Deep differential matrix: Stylus -> 7702-delegated EOA, sweeping
 //! call type × delegate shape × calldata at ArbOS v50 and v51.
 //!

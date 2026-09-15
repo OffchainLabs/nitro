@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! In-memory `Database` impl for tests.
 //!
 //! Returns zero/default for every read so the cache layer above can serve

@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! NodeInterface (0xc8) / NodeInterfaceDebug (0xc9) must be RPC-only, not
 //! consensus precompiles.
 //!

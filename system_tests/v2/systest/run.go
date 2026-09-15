@@ -39,6 +39,10 @@ func Run(t *testing.T) {
 		t.Skip("dry run: no tests executed")
 	}
 
+	if sp.FollowerExec != "" {
+		mustHaveFollowerExecBinary(t, sp.FollowerExec)
+	}
+
 	skipped := scheduleStats(items)
 	t.Logf("scheduled %d test runs (%d skipped)", len(items)-skipped, skipped)
 
@@ -54,25 +58,26 @@ func Run(t *testing.T) {
 func RunTestMain(m *testing.M) {
 	code := m.Run()
 	validators.shutdown()
+	followerExecs.shutdown()
 	os.Exit(code)
 }
 
 // RunScenario runs every registration of scenario — each Named/matrix variant
 // the func was registered under, with its own options.
 func RunScenario(t *testing.T, scenario Scenario) {
-	RunGroup(t, []Scenario{scenario})
+	RunScenarios(t, []Scenario{scenario})
 }
 
-// RunGroup is the IDE entry point: it schedules the registered tests through
+// RunScenarios is the IDE entry point: it schedules the registered tests through
 // the same schedule the runner uses, then runs those matching the given
 // scenario funcs. Filters, pins, and category gating are ignored; registered
 // options (matrix, WithValidation, …) are honored; dedupes by func.
-func RunGroup(t *testing.T, scenarios []Scenario) {
+func RunScenarios(t *testing.T, scenarios []Scenario) {
 	if os.Getenv("CI") != "" {
 		t.Skip("IDE wrapper: covered by TestRunner on CI")
 	}
 	sp := scheduleParams{AllCategories: true, DefaultStateScheme: envDefaultScheme()}
-	matched, missing := groupSchedule(schedule(sp), scenarios)
+	matched, missing := matchScenarios(schedule(sp), scenarios)
 	for _, item := range matched {
 		t.Run(item.Spec.Name, func(t *testing.T) { runOne(t, item) })
 	}
@@ -81,7 +86,7 @@ func RunGroup(t *testing.T, scenarios []Scenario) {
 	}
 }
 
-func groupSchedule(items []scheduledTest, scenarios []Scenario) (matched []scheduledTest, missing []uintptr) {
+func matchScenarios(items []scheduledTest, scenarios []Scenario) (matched []scheduledTest, missing []uintptr) {
 	want := map[uintptr]bool{}
 	for _, s := range scenarios {
 		want[reflect.ValueOf(s).Pointer()] = true
@@ -137,6 +142,12 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 		return
 	}
 
+	// Serialize on the shared external exec client before the scenario clock starts.
+	if item.Spec.FollowerExec != "" {
+		followerExecs.mu.Lock()
+		defer followerExecs.mu.Unlock()
+	}
+
 	// Backstop for ctx-aware hangs in build/scenario: fail this one item at its
 	// deadline instead of riding the package -timeout; teardown and non-ctx-aware
 	// calls stay unbounded. Spec.Timeout overrides the default; a
@@ -166,10 +177,9 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 		scenarioOk bool
 	)
 	// Teardown defers, registered before buildNode so a construction panic fails
-	// only this test, not the worker binary. Executed LIFO: scenario-recover →
-	// post-hooks (ctx live) → cancel/env.wait/cleanup. The cleanup defer is
-	// registered first (runs last) so a post-hook Goexit (fatal sugar) can't skip
-	// node teardown.
+	// only this test, not the worker binary. LIFO: scenario-recover -> post-hooks
+	// (ctx live unless a failure cancelled it) -> cancel/env.wait/cleanup; cleanup
+	// runs last so a post-hook Goexit (fatal sugar) can't skip node teardown.
 	defer func() {
 		defer recoverAndReport(t, "teardown for %q", item.Spec.Name)
 		cancel()
@@ -204,6 +214,10 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 func runPostHook(t testing.TB, env *Env, h Hook) {
 	defer recoverAndReport(t, "post-hook")
 	if err := h(env); err != nil {
+		if errors.Is(err, context.Canceled) && errors.Is(env.Ctx.Err(), context.Canceled) {
+			t.Logf("post-hook suppressed (env.Ctx cancelled by an earlier failure): %v", err)
+			return
+		}
 		t.Errorf("post-hook: %v", err)
 	}
 }

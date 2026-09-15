@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Multi-block re-execution parity for the v60 StartBlock InternalTx.
 //!
 //! Mirrors the `re-execute` chunk loop: one `State` reused across several

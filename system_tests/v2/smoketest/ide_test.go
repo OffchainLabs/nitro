@@ -14,14 +14,10 @@ func TestMain(m *testing.M) {
 	systest.RunTestMain(m)
 }
 
-func TestTransfers(t *testing.T) { systest.RunGroup(t, transferTests) }
+func TestTransfers(t *testing.T) { systest.RunScenarios(t, transferTests) }
 
-func TestDeployment(t *testing.T) { systest.RunGroup(t, deploymentTests) }
+func TestDeployment(t *testing.T) { systest.RunScenarios(t, deploymentTests) }
 
-func TestP256Verify(t *testing.T) { systest.RunGroup(t, p256VerifyTests) }
+func TestP256Verify(t *testing.T) { systest.RunScenarios(t, p256VerifyTests) }
 
-func TestL1(t *testing.T) { systest.RunGroup(t, l1Tests) }
-
-func TestMultiNode(t *testing.T) { systest.RunGroup(t, multiNodeTests) }
-
-func TestBlockValidator(t *testing.T) { systest.RunGroup(t, blockValidatorTests) }
+func TestMultiNode(t *testing.T) { systest.RunScenarios(t, multiNodeTests) }

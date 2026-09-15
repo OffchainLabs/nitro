@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! `open_retryable` must apply the v60 `timeoutWindowsLeft` lifetime extension.
 //!
 //! At ArbOS v60 `open_retryable` reads `timeoutWindowsLeft` on the expired

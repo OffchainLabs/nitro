@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! The message extractor: the FSM driver.
 //!
 //! Ports nitro's `arbnode/mel/runner/mel.go`. Each FSM phase's handler is an

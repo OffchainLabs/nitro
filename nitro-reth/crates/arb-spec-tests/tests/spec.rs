@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use arb_spec_tests::{
     run_dir, run_execution_dir,
     runner::{BINARY_ENV, REQUIRE_BINARY_ENV, RPC_URL_ENV, fixtures_root},

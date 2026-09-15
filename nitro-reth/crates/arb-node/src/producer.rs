@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Block producer implementation.
 //!
 //! Produces blocks from L1 incoming messages by parsing transactions,

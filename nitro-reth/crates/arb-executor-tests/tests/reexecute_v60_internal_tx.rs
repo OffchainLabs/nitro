@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Re-execution-path parity for the v60 StartBlock InternalTx.
 //!
 //! Unlike the executor-driven tests, this drives the *exact* entrypoint the

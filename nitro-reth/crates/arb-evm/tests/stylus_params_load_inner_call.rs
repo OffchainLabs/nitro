@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Verifies that the inner-call gas-cost path in `arb-evm` loads
 //! `StylusParams` through the canonical `load` reader, including
 //! the v40+ `max_wasm_size` field and the v60+ `max_fragment_count` field.

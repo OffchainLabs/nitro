@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Arbitrum EthApi wrapper with L1 gas estimation.
 //!
 //! Wraps reth's [`EthApiInner`] to override gas estimation

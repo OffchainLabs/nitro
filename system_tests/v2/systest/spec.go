@@ -114,4 +114,7 @@ type Spec struct {
 	arbOSInit *params.ArbOSInit
 	// Validate requests block validation (JIT) for this node.
 	Validate bool
+	// FollowerExec is the external exec client binary the follower runs on,
+	// attached over RPC. Empty = in-process geth.
+	FollowerExec string
 }

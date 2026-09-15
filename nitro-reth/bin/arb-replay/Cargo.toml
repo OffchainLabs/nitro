@@ -12,11 +12,15 @@ description = "The classic replay entrypoint: re-executes one block inside the p
 name = "arb-replay"
 path = "src/main.rs"
 
+[dependencies]
+arb-stylus = { workspace = true }
+wat = { workspace = true }
+
 [target.'cfg(target_family = "wasm")'.dependencies]
 nitro-brotli = { workspace = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-nitro-brotli = { workspace = true, features = ["cc_brotli"] }
+nitro-brotli = { workspace = true, features = ["link"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 caller-env = { workspace = true, features = ["brotli", "wasmer_traits"] }

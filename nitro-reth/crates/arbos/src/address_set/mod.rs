@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_primitives::{Address, B256, U256};
 use arb_storage::{
     STORAGE_READ_GAS as STORAGE_READ_COST, STORAGE_WRITE_ZERO_GAS as STORAGE_WRITE_ZERO_COST,

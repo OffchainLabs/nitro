@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use arb_stylus::pricing::{keccak_price, pow_price, read_price, write_price};
 use proptest::prelude::*;
 

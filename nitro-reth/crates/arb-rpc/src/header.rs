@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Arbitrum header conversion for RPC responses.
 //!
 //! Extracts Arbitrum-specific fields (sendRoot, sendCount, l1BlockNumber)

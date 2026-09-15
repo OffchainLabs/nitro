@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Per-selector gas pins for ArbDebug (0xff).
 //!
 //! ArbDebug is debug-only. When `allow_debug_precompiles=false` it burns the

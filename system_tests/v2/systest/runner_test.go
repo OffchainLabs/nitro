@@ -1,6 +1,8 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
+//go:build systest
+
 // External test package: blank-imports the test subpackages so their
 // registrations run, then hands off to systest.Run. Lives outside
 // package systest to avoid an import cycle (systest can't import the suites).
@@ -12,9 +14,16 @@ import (
 	"strings"
 	"testing"
 
+	_ "github.com/offchainlabs/nitro/system_tests/v2/arbos"
 	_ "github.com/offchainlabs/nitro/system_tests/v2/blocks"
+	_ "github.com/offchainlabs/nitro/system_tests/v2/gas"
+	_ "github.com/offchainlabs/nitro/system_tests/v2/genesis"
+	_ "github.com/offchainlabs/nitro/system_tests/v2/messaging"
+	_ "github.com/offchainlabs/nitro/system_tests/v2/rpc"
+	_ "github.com/offchainlabs/nitro/system_tests/v2/sequencer"
 	_ "github.com/offchainlabs/nitro/system_tests/v2/smoketest"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
+	_ "github.com/offchainlabs/nitro/system_tests/v2/validation"
 )
 
 func TestMain(m *testing.M) {

@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Parsing delayed inbox messages from a parent-chain block.
 //!
 //! The "from origin" variant emits no data in the log; the data lives in the

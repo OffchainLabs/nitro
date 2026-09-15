@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use std::{collections::HashMap, sync::Mutex};
 
 use alloy_eips::{BlockNumberOrTag, eip2718::Encodable2718};

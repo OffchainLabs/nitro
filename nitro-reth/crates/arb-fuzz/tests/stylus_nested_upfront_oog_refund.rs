@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! A Stylus upfront-abort is dimensioned only when an outer Stylus frame
 //! attributes it: under a Stylus ancestor no v60 refund is due; under a
 //! plain-EVM ancestor (or top level) it is undimensioned and the sender is

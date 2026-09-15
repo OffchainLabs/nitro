@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Fetches EIP-4844 blobs for MEL, porting Nitro's `BlobClient`
 //! (`util/headerreader/blob_client.go`) to reth.
 //!

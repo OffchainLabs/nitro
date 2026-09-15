@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Storage-backed types for ArbOS state.
 //!
 //! Provides typed wrappers over raw storage slots — integers, addresses,

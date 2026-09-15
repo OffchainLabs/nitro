@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Supporting MEL types owned by the runner.
 //!
 //! The core MEL types (`MelState`, `DelayedInboxMessage`, `BatchMetadata`) live in

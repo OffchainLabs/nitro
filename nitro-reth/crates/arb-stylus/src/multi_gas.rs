@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Per-host-call multi-gas dimension assignment for Stylus execution: each host
 //! op contributes the same per-dimension gas as the equivalent EVM opcode.
 //! Framework gas (host ink, the EVM-API surcharge, the per-call storage cache)

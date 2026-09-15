@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! NodeInterface precompile conformance tests.
 //!
 //! Documents the expected behavior of the 0xc8 virtual contract against

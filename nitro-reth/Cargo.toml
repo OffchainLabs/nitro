@@ -160,7 +160,7 @@ alloy-rlp = { version = "0.3", features = ["derive"] }
 alloy-rpc-client = { version = "1.8.2" }
 alloy-rpc-types = { version = "1.8.2" }
 alloy-rpc-types-beacon = { version = "1.8.2" }
-alloy-rpc-types-engine = { version = "1.8.2" }
+alloy-rpc-types-engine = { version = "1.8.2", default-features = false }
 alloy-rpc-types-trace = { version = "1.8.2" }
 alloy-serde = { version = "1.8.2" }
 alloy-transport = { version = "1.8.2" }

@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! RPC error types for the arb-rpc handlers.
 //!
 //! Mirrors reth's `reth-engine-api/src/error.rs` pattern: every variant

@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Regression test for a Stylus-via-proxy-via-CREATE call chain.
 
 #[cfg(target_arch = "x86_64")]
