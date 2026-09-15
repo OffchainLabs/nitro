@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test-mode: [legacychallenge, long, challenge-A, challenge-B, challenge-C, l3challenge, pebble-a, pebble-b, systest-pebble]
+        test-mode: [long, challenge-A, challenge-B, challenge-C, l3challenge, pebble-a, pebble-b, systest-pebble]
     uses: ./.github/workflows/_go-tests.yml
     secrets: inherit
     with:
@@ -25,7 +25,6 @@ jobs:
       run-name: ${{ matrix.test-mode }}-${{ inputs.l1-fork }}
       display-name: ${{ matrix.test-mode }}
       l1-fork: ${{ inputs.l1-fork }}
-      run-legacy-challenge: ${{ matrix.test-mode == 'legacychallenge' }}
       run-long: ${{ matrix.test-mode == 'long' }}
       run-challenge-a: ${{ matrix.test-mode == 'challenge-A' }}
       run-challenge-b: ${{ matrix.test-mode == 'challenge-B' }}
