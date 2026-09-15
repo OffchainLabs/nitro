@@ -3630,7 +3630,6 @@ impl Machine {
 #[cfg(test)]
 mod global_state_hash_tests {
     use super::*;
-    use crate::test::as_wasm;
 
     fn bytes32(byte: u8) -> Bytes32 {
         let mut b = [0u8; 32];
@@ -3739,8 +3738,6 @@ mod global_state_hash_tests {
         assert_eq!(gs.hash(), legacy_two_slot_hash(&gs));
     }
 
-    /// The BOLD contracts (contracts/src/state/Machine.sol) commit to the global
-    /// state in the errored machine hash, so the arbitrator must too.
     #[test]
     fn errored_machine_hash_commits_to_global_state() {
         let global_state = GlobalState {
@@ -3748,12 +3745,13 @@ mod global_state_hash_tests {
             u64_vals: [5, 6],
         };
 
-        let wasm = as_wasm(
-            r#"
+        let wasm = wasmer::wat2wasm(
+            br#"
         (module
             (func (export "_start") unreachable)
         )"#,
-        );
+        )
+        .unwrap();
         let bin = binary::parse(&wasm, Path::new("")).unwrap();
         let mut mach = Machine::from_binaries(
             &[],

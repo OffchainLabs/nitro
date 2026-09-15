@@ -96,45 +96,28 @@ func TestEntriesAreDeletedFromPreimageResolversGlobalMap(t *testing.T) {
 	checkKeys([]int64{}, "after machine2 is destroyed")
 }
 
-// erroredGlobalState is the state the machine has errored at. Its block hash
-// and send root must be non-zero, so that a hash committing to it differs from
-// one that doesn't.
-var erroredGlobalState = validator.GoGlobalState{
-	BlockHash:  common.HexToHash("0x1111"),
-	SendRoot:   common.HexToHash("0x2222"),
-	Batch:      3,
-	PosInBatch: 4,
-}
+func TestErroredMachineHashCommitsToGlobalState(t *testing.T) {
 
-// erroredMachine returns a machine that has halted in the Errored status at
-// erroredGlobalState. The caller is responsible for destroying it.
-func erroredMachine(t *testing.T) *ArbitratorMachine {
-	t.Helper()
+	globalState := validator.GoGlobalState{
+		BlockHash:  common.HexToHash("0x1111"),
+		SendRoot:   common.HexToHash("0x2222"),
+		Batch:      3,
+		PosInBatch: 4,
+	}
 
 	_, filename, _, _ := runtime.Caller(0)
 	wasmPath := path.Join(path.Dir(filename), "../../crates/prover/test-cases/errored.wasm")
-
 	machine, err := LoadSimpleMachine(wasmPath, nil, false)
 	testhelpers.RequireImpl(t, err)
-	testhelpers.RequireImpl(t, machine.SetGlobalState(erroredGlobalState))
+	defer machine.Destroy()
+	testhelpers.RequireImpl(t, machine.SetGlobalState(globalState))
 
 	testhelpers.RequireImpl(t, machine.Step(context.Background(), ^uint64(0)))
 	if !machine.IsErrored() {
 		t.Fatal("machine did not error, status", machine.Status())
 	}
-	return machine
-}
 
-// The BOLD contracts commit to the global state in the errored machine hash,
-// so the arbitrator must too.
-func TestErroredMachineHashCommitsToGlobalState(t *testing.T) {
-	machine := erroredMachine(t)
-	defer machine.Destroy()
-
-	expected := crypto.Keccak256Hash(
-		[]byte("Machine errored:"),
-		erroredGlobalState.Hash().Bytes(),
-	)
+	expected := crypto.Keccak256Hash([]byte("Machine errored:"), globalState.Hash().Bytes())
 	if machine.Hash() != expected {
 		t.Fatal("got errored machine hash", machine.Hash(), "expected", expected)
 	}
