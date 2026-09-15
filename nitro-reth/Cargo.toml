@@ -13,6 +13,7 @@ members = [
     "crates/arb-consensus/mel/types",
     "crates/arb-consensus/parent-chain-client",
     "crates/arb-consensus/mel/runner",
+    "crates/arb-crypto",
     "crates/arb-storage",
     "crates/arb-storage-errors",
     "crates/arb-errors",
@@ -34,6 +35,7 @@ members = [
     "bin/arb-mel-node",
     "bin/arb-reth",
     "bin/arb-replay",
+    "bin/arb-replay-abi",
     "bin/arb-test",
 ]
 resolver = "3"
@@ -50,6 +52,8 @@ version = "0.1.5"
 # Internal crates
 arb-primitives = { path = "crates/arb-primitives" }
 arb-blob-client = { path = "crates/arb-consensus/blob-client" }
+arb-crypto = { path = "crates/arb-crypto" }
+arb-replay-abi = { path = "bin/arb-replay-abi" }
 arb-chainspec = { path = "crates/arb-chainspec" }
 arb-consensus-db = { path = "crates/arb-consensus/db" }
 arb-context = { path = "crates/arb-context" }

@@ -8,7 +8,7 @@
 //! `meldataprovider` JSON-RPC wire shape (PascalCase), matching nitro's tagless
 //! `mel.State` / `mel.BatchMetadata` JSON so a Nitro node can consume them directly.
 
-use alloy_primitives::{Address, B256, Keccak256, keccak256};
+use alloy_primitives::{Address, B256, keccak256};
 use alloy_rlp::{RlpDecodable, RlpEncodable};
 use arbos_types::L1IncomingMessage;
 use serde::{Deserialize, Serialize};
@@ -62,15 +62,15 @@ impl DelayedInboxMessage {
     /// accumulator chain and the on-chain `Bridge`/`Inbox` accumulator.
     pub fn abi_hash(&self) -> B256 {
         let header = &self.message.header;
-        let mut hasher = Keccak256::new();
-        hasher.update([header.kind]);
-        hasher.update(header.poster.as_slice());
-        hasher.update(header.block_number.to_be_bytes());
-        hasher.update(header.timestamp.to_be_bytes());
-        hasher.update(header.request_id.unwrap_or_default().as_slice());
-        hasher.update(header.l1_base_fee.unwrap_or_default().to_be_bytes::<32>());
-        hasher.update(keccak256(&self.message.l2_msg).as_slice());
-        hasher.finalize()
+        let mut buf = Vec::with_capacity(133);
+        buf.push(header.kind);
+        buf.extend_from_slice(header.poster.as_slice());
+        buf.extend_from_slice(&header.block_number.to_be_bytes());
+        buf.extend_from_slice(&header.timestamp.to_be_bytes());
+        buf.extend_from_slice(header.request_id.unwrap_or_default().as_slice());
+        buf.extend_from_slice(&header.l1_base_fee.unwrap_or_default().to_be_bytes::<32>());
+        buf.extend_from_slice(keccak256(&self.message.l2_msg).as_slice());
+        keccak256(&buf)
     }
 
     /// The delayed-inbox accumulator value after this message, byte-compatible
@@ -78,10 +78,10 @@ impl DelayedInboxMessage {
     /// `Bridge`/`Inbox` accumulator: `keccak256(before_inbox_acc || abi_hash())`.
     /// This is the value returned by the `meldataprovider_getDelayedAcc` RPC.
     pub fn after_inbox_acc(&self) -> B256 {
-        let mut chain = Keccak256::new();
-        chain.update(self.before_inbox_acc.as_slice());
-        chain.update(self.abi_hash().as_slice());
-        chain.finalize()
+        let mut buf = [0u8; 64];
+        buf[..32].copy_from_slice(self.before_inbox_acc.as_slice());
+        buf[32..].copy_from_slice(self.abi_hash().as_slice());
+        keccak256(buf)
     }
 }
 

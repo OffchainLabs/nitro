@@ -8,11 +8,14 @@
 
 use std::mem::MaybeUninit;
 
+use alloy_primitives::{Signature, U256, keccak256};
 use nitro_brotli::{DEFAULT_WINDOW_SIZE, Dictionary};
 
 fn main() {
     brotli_round_trip();
     stylus_activation();
+    keccak_hashing();
+    signature_recovery();
 }
 
 /// Round-trips a payload through the raw `arbcompress` host imports.
@@ -63,4 +66,38 @@ fn stylus_activation() {
         result.asm_estimate,
         gas
     );
+}
+
+/// Hashes a fixture payload through `alloy_primitives::keccak256` — the same
+/// funnel revm, alloy-trie, and tx hashing use. On wasm (with `native-keccak`
+/// plus the import rename) the digest comes from the `arbcrypto.keccak256`
+/// host import; natively it is computed in-process.
+fn keccak_hashing() {
+    let digest = keccak256(arb_replay::KECCAK_PAYLOAD);
+    println!("arb-replay keccak256: ok (digest {digest})");
+}
+
+/// Recovers a fixture signature through alloy's provider-aware funnel — the
+/// exact path sender recovery takes in production. On wasm, `arb_crypto`'s
+/// installed provider routes it through `arbcrypto.ecrecovery`.
+fn signature_recovery() {
+    #[cfg(target_family = "wasm")]
+    arb_crypto::install();
+
+    let f = &arb_replay::ECRECOVER_FIXTURE;
+    let sig = Signature::new(
+        U256::from_be_bytes(f.r.0),
+        U256::from_be_bytes(f.s.0),
+        f.odd_y_parity,
+    );
+    let signer = alloy_consensus::crypto::secp256k1::recover_signer_unchecked(&sig, f.hash)
+        .expect("ecrecovery failed");
+
+    // Under the mocked runner the host answers with a canned key and the
+    // harness asserts the derived address; natively (and under real runners)
+    // recovery must reproduce the fixture's signer.
+    #[cfg(not(target_family = "wasm"))]
+    assert_eq!(signer, f.signer, "ecrecovery signer mismatch");
+
+    println!("arb-replay ecrecovery: ok (signer {signer})");
 }
