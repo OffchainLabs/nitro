@@ -1081,21 +1081,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "arb-da-provider-rpc-client"
-version = "0.1.5"
-dependencies = [
- "alloy-primitives",
- "alloy-provider",
- "alloy-rpc-client",
- "arb-da-provider",
- "async-trait",
- "base64 0.22.1",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
 name = "arb-errors"
 version = "0.1.5"
 dependencies = [

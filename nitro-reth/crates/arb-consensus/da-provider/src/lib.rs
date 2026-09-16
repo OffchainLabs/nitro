@@ -11,9 +11,8 @@
 //! this reader first and then work on the results.
 //!
 //! Dependency-light and wasm-compatible so `arb-mel`'s batch decoding can depend
-//! on it. The live JSON-RPC reader lives in the sibling
-//! `arb-da-provider-rpc-client` crate, keeping the networking stack out of the
-//! wasm build.
+//! on it inside the replay machine. Implementations live with their callers, and
+//! keep their networking out of the wasm build.
 
 use std::{collections::HashMap, error::Error};
 
