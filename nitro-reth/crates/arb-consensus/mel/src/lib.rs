@@ -2,12 +2,9 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! arb-mel: sequencer batch wire-format encoding and decoding.
 //!
-//! The batch format is independent of how messages are extracted. MEL0's proof-data
-//! provider reconstructs batch bytes from Bridge accumulator preimages and reuses these
-//! utilities to do it.
-//!
-//! TODO(NIT-5724): the proof-data provider is the intended consumer. Until it lands these
-//! utilities have no in-tree caller and are kept for it.
+//! TODO(NIT-5684): no in-tree caller - the the proof-data provider is the intended consumer.
+//! If we reuse nitro's Go implementation rather than reconstructing batch bytes on the Rust side,
+//! this crate is deletable
 
 #![cfg_attr(not(test), warn(unused_crate_dependencies))]
 
