@@ -5,8 +5,7 @@
 //! Ports nitro's `daprovider.readerForBlobReader`: it recovers a blob-hashes
 //! batch by parsing the EIP-4844 versioned hashes out of the sequencer message,
 //! fetching the blobs, and decoding them back into the batch payload. Registered
-//! under the blob-hashes header byte (`0x50`) in a `DaReaderSource` and supplied
-//! to the MEL runner by the consensus node.
+//! under the blob-hashes header byte (`0x50`) in a `DaReaderSource`.
 
 use std::sync::Arc;
 

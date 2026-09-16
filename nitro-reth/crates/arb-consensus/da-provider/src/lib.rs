@@ -10,8 +10,8 @@
 //! deterministic, no-IO processing is expected to pull what it needs through
 //! this reader first and then work on the results.
 //!
-//! Dependency-light and wasm-compatible so `arb-mel`'s message extraction can
-//! depend on it. The live JSON-RPC reader lives in the sibling
+//! Dependency-light and wasm-compatible so `arb-mel`'s batch decoding can depend
+//! on it. The live JSON-RPC reader lives in the sibling
 //! `arb-da-provider-rpc-client` crate, keeping the networking stack out of the
 //! wasm build.
 

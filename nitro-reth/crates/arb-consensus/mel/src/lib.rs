@@ -29,7 +29,7 @@ pub use serialize_batch::SequencerBatchData;
 pub use types::*;
 
 /// Parent-chain log source. `serialize_batch` reads the transaction and event logs backing a
-/// batch through this seam, so implementations own all network access.
+/// batch through this trait, so implementations own all network access.
 pub trait LogsFetcher {
     fn logs_for_block_hash(&self, block_hash: B256) -> Result<Vec<Log>, MelError>;
     fn logs_for_tx_index(&self, block_hash: B256, tx_index: u64) -> Result<Vec<Log>, MelError>;
