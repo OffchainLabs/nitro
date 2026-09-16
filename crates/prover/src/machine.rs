@@ -3831,13 +3831,10 @@ mod mel_meta_hash_tests {
             .get_leaf_data(ptr as usize / Memory::LEAF_SIZE)
     }
 
-    #[test]
-    fn host_import_maps_to_the_opcode() {
-        let mach = build_machine(ALIGNED_PTR);
-        // Step through the entrypoint into the main module's start function and
-        // check the first host-io the machine stops at is ours.
-        let mut mach = mach;
-        let mut saw_get_mel_meta_hash = false;
+    /// Steps through the entrypoint into the main module's start function until
+    /// the next instruction to execute is `GetMelMetaHash`. Panics if the machine
+    /// halts first, i.e. the import did not lower to the opcode.
+    fn step_to_get_mel_meta_hash(mach: &mut Machine) {
         for _ in 0..1_000 {
             if mach.is_halted() {
                 break;
@@ -3845,18 +3842,20 @@ mod mel_meta_hash_tests {
             if let Some(inst) = mach.get_next_instruction()
                 && inst.opcode == Opcode::GetMelMetaHash
             {
-                assert!(
-                    mach.next_instruction_is_host_io(),
-                    "GetMelMetaHash must be classified as host io"
-                );
-                saw_get_mel_meta_hash = true;
-                break;
+                return;
             }
             mach.step_n(1).unwrap();
         }
+        panic!("wavm_get_mel_meta_hash import did not lower to Opcode::GetMelMetaHash");
+    }
+
+    #[test]
+    fn host_import_maps_to_the_opcode() {
+        let mut mach = build_machine(ALIGNED_PTR);
+        step_to_get_mel_meta_hash(&mut mach);
         assert!(
-            saw_get_mel_meta_hash,
-            "wavm_get_mel_meta_hash import did not lower to Opcode::GetMelMetaHash"
+            mach.next_instruction_is_host_io(),
+            "GetMelMetaHash must be classified as host io"
         );
     }
 
@@ -3903,5 +3902,70 @@ mod mel_meta_hash_tests {
         run_to_completion(&mut cloned);
         assert_eq!(cloned.get_status(), MachineStatus::Finished);
         assert_eq!(leaf_at(&cloned, ALIGNED_PTR), context_hash().0);
+    }
+
+    #[test]
+    fn misaligned_pointer_errors_the_machine() {
+        let mut mach = build_machine(ALIGNED_PTR + 1);
+        mach.set_mel_meta_hash(context_hash());
+        mach.step_n(1_000).expect("step_n");
+        assert_eq!(mach.get_status(), MachineStatus::Errored);
+        assert_eq!(
+            leaf_at(&mach, ALIGNED_PTR),
+            [0xee; Memory::LEAF_SIZE],
+            "a rejected store must leave memory untouched"
+        );
+    }
+
+    #[test]
+    fn out_of_range_pointer_errors_the_machine() {
+        // One past the end of the single declared page; aligned, so only the
+        // bounds check can reject it.
+        let mut mach = build_machine(Memory::PAGE_SIZE as u32);
+        mach.set_mel_meta_hash(context_hash());
+        mach.step_n(1_000).expect("step_n");
+        assert_eq!(mach.get_status(), MachineStatus::Errored);
+    }
+
+    #[test]
+    fn proof_carries_the_target_leaf_then_its_merkle_proof() {
+        let mut mach = build_machine(ALIGNED_PTR);
+        mach.set_mel_meta_hash(context_hash());
+        step_to_get_mel_meta_hash(&mut mach);
+        let proof = mach.serialize_proof();
+
+        // The one-step prover reads the leaf contents followed by the memory
+        // merkle proof, and nothing else (no global state) for this opcode.
+        let idx = ALIGNED_PTR as usize / Memory::LEAF_SIZE;
+        let mem = mach.main_module_memory();
+        let mut expected = Vec::new();
+        expected.extend(mem.get_leaf_data(idx));
+        expected.extend(mem.merkelize().prove(idx).unwrap_or_default());
+        assert!(
+            proof.ends_with(&expected),
+            "proof tail must be leaf || merkle proof"
+        );
+    }
+
+    #[test]
+    fn proof_for_misaligned_pointer_emits_no_leaf() {
+        // The two machines differ only in the pointer argument, so their proofs
+        // differ only in the opcode-specific section: the aligned one carries
+        // the leaf and its merkle proof, the misaligned one carries nothing.
+        let mut aligned = build_machine(ALIGNED_PTR);
+        aligned.set_mel_meta_hash(context_hash());
+        step_to_get_mel_meta_hash(&mut aligned);
+
+        let mut misaligned = build_machine(ALIGNED_PTR + 1);
+        misaligned.set_mel_meta_hash(context_hash());
+        step_to_get_mel_meta_hash(&mut misaligned);
+
+        let idx = ALIGNED_PTR as usize / Memory::LEAF_SIZE;
+        let mem = aligned.main_module_memory();
+        let section_len = Memory::LEAF_SIZE + mem.merkelize().prove(idx).unwrap_or_default().len();
+        assert_eq!(
+            aligned.serialize_proof().len(),
+            misaligned.serialize_proof().len() + section_len,
+        );
     }
 }
