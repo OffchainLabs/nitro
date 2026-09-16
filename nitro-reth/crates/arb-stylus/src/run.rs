@@ -1,10 +1,11 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use arbos::programs::types::UserOutcome;
 
 use crate::{
+    EvmApi, Ink,
     config::StylusConfig,
     error::StylusError,
-    evm_api::EvmApi,
-    ink::Ink,
     meter::{DepthCheckedMachine, MachineMeter, MeteredMachine, STYLUS_ENTRY_POINT},
     native::NativeInstance,
 };

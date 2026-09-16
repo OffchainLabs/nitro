@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! revm inspector that accumulates per-transaction multi-gas by dimension.
 //!
 //! Each opcode's observed gas delta (`step` to `step_end`) is split with

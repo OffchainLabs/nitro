@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Stylus contract fixtures: deploys real WASM at genesis, activated in
 //! block 1 via `ArbWasm.activateProgram`.
 

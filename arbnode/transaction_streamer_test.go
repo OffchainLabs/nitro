@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -24,6 +25,91 @@ import (
 	"github.com/offchainlabs/nitro/util/containers"
 	"github.com/offchainlabs/nitro/util/testhelpers"
 )
+
+type blockingHeadExecutionClient struct {
+	execution.ExecutionClient
+	headRequestStarted chan struct{}
+	headRequestStopped chan struct{}
+	headRequestRelease chan struct{}
+	startedOnce        sync.Once
+	stoppedOnce        sync.Once
+	releaseOnce        sync.Once
+}
+
+func (c *blockingHeadExecutionClient) HeadMessageIndex() containers.PromiseInterface[arbutil.MessageIndex] {
+	return containers.DoPromise(context.Background(), func(ctx context.Context) (arbutil.MessageIndex, error) {
+		c.startedOnce.Do(func() { close(c.headRequestStarted) })
+		defer c.stoppedOnce.Do(func() { close(c.headRequestStopped) })
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-c.headRequestRelease:
+			return 0, errors.New("blocking head request released by test")
+		}
+	})
+}
+
+func (c *blockingHeadExecutionClient) releaseHeadRequest() {
+	c.releaseOnce.Do(func() { close(c.headRequestRelease) })
+}
+
+const processedMessageCountTestTimeout = 5 * time.Second
+
+func waitForProcessedMessageCountSignal(t *testing.T, signal <-chan struct{}, description string) {
+	t.Helper()
+	select {
+	case <-signal:
+	case <-time.After(processedMessageCountTestTimeout):
+		t.Fatalf("timed out waiting for %s", description)
+	}
+}
+
+func TestGetProcessedMessageCountReturnsWhenCallerStops(t *testing.T) {
+	execClient := &blockingHeadExecutionClient{
+		headRequestStarted: make(chan struct{}),
+		headRequestStopped: make(chan struct{}),
+		headRequestRelease: make(chan struct{}),
+	}
+	streamer := &TransactionStreamer{
+		db:         rawdb.NewMemoryDatabase(),
+		execClient: execClient,
+	}
+	Require(t, streamer.db.Put(schema.MessageCountKey, []byte{1}))
+	streamer.StopWaiter.Start(t.Context(), streamer)
+	t.Cleanup(func() {
+		execClient.releaseHeadRequest()
+		streamer.StopAndWait()
+	})
+
+	callerCtx, stopCaller := context.WithCancel(t.Context())
+	defer stopCaller()
+	result := make(chan error, 1)
+	go func() {
+		_, err := streamer.GetProcessedMessageCount(callerCtx)
+		result <- err
+	}()
+	waitForProcessedMessageCountSignal(t, execClient.headRequestStarted, "execution head request to start")
+	stopCaller()
+
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected caller cancellation, got %v", err)
+		}
+	case <-time.After(processedMessageCountTestTimeout):
+		execClient.releaseHeadRequest()
+		select {
+		case <-result:
+		case <-time.After(processedMessageCountTestTimeout):
+		}
+		t.Fatal("GetProcessedMessageCount remained blocked after its caller stopped")
+	}
+
+	waitForProcessedMessageCountSignal(t, execClient.headRequestStopped, "execution head request to stop")
+	if streamer.Stopped() {
+		t.Fatal("transaction streamer stopped while canceling only the caller")
+	}
+}
 
 // stubBatchDataProvider returns getErr from the GetSequencerMessageBytes* methods
 // (the only ones exercised by these tests). All other methods return zero values
@@ -282,8 +368,8 @@ func TestCheckResultShutdownOnMismatch(t *testing.T) {
 		t.Fatal("expected checkResult to return false (halt) on mismatch with shutdown flag set")
 	}
 
-	if !logHandler.WasLogged(BlockHashMismatchLogMsg) {
-		t.Error("expected BlockHashMismatchLogMsg to be logged")
+	if !logHandler.WasLogged(BlockHashFromFeedMismatchLogMsg) {
+		t.Error("expected BlockHashFromFeedMismatchLogMsg to be logged")
 	}
 	if !logHandler.WasLogged("shutdown-on-blockhash-mismatch=false") {
 		t.Error("expected override-hint log naming the override flag")
@@ -292,7 +378,7 @@ func TestCheckResultShutdownOnMismatch(t *testing.T) {
 	select {
 	case err := <-f.fatalErrChan:
 		msg := err.Error()
-		for _, want := range []string{BlockHashMismatchLogMsg, "42", "1111", "2222"} {
+		for _, want := range []string{BlockHashFromFeedMismatchLogMsg, "42", "1111", "2222"} {
 			if !strings.Contains(msg, want) {
 				t.Errorf("fatal err missing %q; got: %v", want, err)
 			}
@@ -363,6 +449,119 @@ func TestCheckResultMatchingHashes(t *testing.T) {
 	case err := <-fatalErrChan:
 		t.Fatalf("did not expect fatal err on matching hashes: %v", err)
 	default:
+	}
+}
+
+func newCheckStoredResultFixture(t *testing.T) checkResultFixture {
+	t.Helper()
+	cfg := DefaultTransactionStreamerConfig
+	cfg.ShutdownOnBlockhashMismatch = false
+	cfg.Dangerous.CheckStoredResultBlockhash = true
+	return newCheckResultMismatchFixture(t, cfg)
+}
+
+func storeResultForTest(t *testing.T, f checkResultFixture, hash common.Hash) {
+	t.Helper()
+	batch := f.db.NewBatch()
+	Require(t, f.streamer.storeResult(42, execution.MessageResult{BlockHash: hash}, batch))
+	Require(t, batch.Write())
+}
+
+func TestCheckResultStoredMissingHalts(t *testing.T) {
+	logHandler := testhelpers.InitTestLog(t, slog.LevelDebug)
+	f := newCheckStoredResultFixture(t)
+
+	if f.streamer.checkResult(42, f.msgResult, f.info) {
+		t.Fatal("expected halt when no stored result exists, regardless of shutdown-on-blockhash-mismatch")
+	}
+	if !logHandler.WasLogged("couldn't load result") {
+		t.Error("expected missing-stored-result log")
+	}
+	select {
+	case err := <-f.fatalErrChan:
+		if !strings.Contains(err.Error(), "42") {
+			t.Errorf("fatal err missing msgIdx; got: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected a fatal error on fatalErrChan")
+	}
+}
+
+func TestCheckResultStoredUndecodableHalts(t *testing.T) {
+	logHandler := testhelpers.InitTestLog(t, slog.LevelDebug)
+	f := newCheckStoredResultFixture(t)
+	Require(t, f.db.Put(dbKey(schema.MessageResultPrefix, 42), []byte{0x80}))
+
+	if f.streamer.checkResult(42, f.msgResult, f.info) {
+		t.Fatal("expected halt when the stored result cannot be decoded")
+	}
+	if !logHandler.WasLogged("Failed to decode rlp of MessageResult") {
+		t.Error("expected decode-failure log")
+	}
+	select {
+	case err := <-f.fatalErrChan:
+		if !strings.Contains(err.Error(), "couldn't load result") {
+			t.Errorf("unexpected fatal err: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected a fatal error on fatalErrChan")
+	}
+}
+
+func TestCheckResultStoredMismatchHalts(t *testing.T) {
+	logHandler := testhelpers.InitTestLog(t, slog.LevelDebug)
+	f := newCheckStoredResultFixture(t)
+	storeResultForTest(t, f, common.HexToHash("0x3333333333333333333333333333333333333333333333333333333333333333"))
+
+	if f.streamer.checkResult(42, f.msgResult, f.info) {
+		t.Fatal("expected halt on stored-result mismatch even with shutdown-on-blockhash-mismatch=false")
+	}
+	if !logHandler.WasLogged(BlockHashFromStoredResultMismatchLogMsg) {
+		t.Error("expected BlockHashFromStoredResultMismatchLogMsg to be logged")
+	}
+	if logHandler.WasLogged(BlockHashFromFeedMismatchLogMsg) {
+		t.Error("feed check must not run after a stored-result halt")
+	}
+	select {
+	case err := <-f.fatalErrChan:
+		for _, want := range []string{BlockHashFromStoredResultMismatchLogMsg, "42", "3333", "2222"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("fatal err missing %q; got: %v", want, err)
+			}
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected a fatal error on fatalErrChan")
+	}
+	hadOld, err := f.db.Has(dbKey(schema.BlockMetadataInputFeedPrefix, 42))
+	Require(t, err)
+	if !hadOld {
+		t.Error("stored-result halt must not delete feed blockMetadata")
+	}
+}
+
+func TestCheckResultStoredMatchFallsThroughToFeed(t *testing.T) {
+	logHandler := testhelpers.InitTestLog(t, slog.LevelDebug)
+	f := newCheckStoredResultFixture(t)
+	storeResultForTest(t, f, f.msgResult.BlockHash)
+
+	if !f.streamer.checkResult(42, f.msgResult, f.info) {
+		t.Fatal("expected continue: stored result matches and the feed mismatch is overridden")
+	}
+	if logHandler.WasLogged(BlockHashFromStoredResultMismatchLogMsg) {
+		t.Error("did not expect a stored-result mismatch log")
+	}
+	if !logHandler.WasLogged(BlockHashFromFeedMismatchLogMsg) {
+		t.Error("expected the feed check to run after the stored check passed")
+	}
+	select {
+	case err := <-f.fatalErrChan:
+		t.Fatalf("did not expect a fatal error: %v", err)
+	default:
+	}
+	hasMissing, err := f.db.Has(dbKey(schema.MissingBlockMetadataInputFeedPrefix, 42))
+	Require(t, err)
+	if !hasMissing {
+		t.Error("expected the feed override path to write the Missing marker")
 	}
 }
 
@@ -469,6 +668,26 @@ func TestTriggerSequencingYieldsWhileExecBehindConsensus(t *testing.T) {
 	}
 	if stub.startCalls != 0 {
 		t.Errorf("StartSequencing called %d times while exec is behind consensus, want 0", stub.startCalls)
+	}
+	if len(stub.endErrs) != 0 {
+		t.Errorf("EndSequencing errs = %v, want none (no turn started)", stub.endErrs)
+	}
+}
+
+func TestTriggerSequencingYieldsWhileConsensusEmpty(t *testing.T) {
+	ctx := t.Context()
+	streamer, stub := setupTriggerSequencingTest(t, ctx)
+	// consensusHead=none, execHead=0: a MEL node before the extractor delivers
+	// the init message. Sequencing now would write msgIdx 1 where 0 is expected.
+	Require(t, setMessageCount(streamer.db, 0))
+
+	delay := streamer.triggerSequencing(ctx)
+
+	if want := streamer.config().ExecuteMessageLoopDelay; delay != want {
+		t.Errorf("triggerSequencing returned %v, want backoff %v", delay, want)
+	}
+	if stub.startCalls != 0 {
+		t.Errorf("StartSequencing called %d times while consensus is empty, want 0", stub.startCalls)
 	}
 	if len(stub.endErrs) != 0 {
 		t.Errorf("EndSequencing errs = %v, want none (no turn started)", stub.endErrs)

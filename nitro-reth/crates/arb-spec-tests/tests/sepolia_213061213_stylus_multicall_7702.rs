@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use arb_spec_tests::runner::{fixtures_root, run_execution_fixture};
 
 /// Sepolia tx 0x2bd2b083… at block 213,061,213 (idx 4). EOA -> Stylus

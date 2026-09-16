@@ -1,5 +1,7 @@
-use super::ink::Gas;
-use crate::{error::StylusError, ink::Ink};
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+use super::Gas;
+use crate::{Ink, error::StylusError};
 
 /// Runtime configuration for a Stylus program execution.
 #[derive(Clone, Copy, Debug)]

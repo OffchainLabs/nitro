@@ -34,6 +34,9 @@ type scheduleParams struct {
 	// DefaultStateScheme is the ambient scheme used
 	// when neither the test nor StateScheme pins one; resolved by the params producer.
 	DefaultStateScheme containers.Option[StateScheme]
+	// FollowerExec is the external exec client binary eligible tests run their
+	// follower on. Empty = in-process geth followers only.
+	FollowerExec string
 }
 
 // resolvedScheme returns the explicit StateScheme pin, else the ambient default.
@@ -141,6 +144,7 @@ func schedule(sp scheduleParams) []scheduledTest {
 		// Mutate a copy, not the shared registry builder; clone() drops dims, restore for expansion.
 		b := orig.clone()
 		b.dims = orig.dims
+		applyFollowerExec(b, sp)
 		out = append(out, expandMatrix(b, sp)...)
 	}
 	for p := range unmatchedTests {
@@ -149,8 +153,9 @@ func schedule(sp scheduleParams) []scheduledTest {
 	for c := range unmatchedCategories {
 		panic(fmt.Sprintf("systest: category %q has no registered tests", c))
 	}
-	// Sort scenarios heaviest-first
-	sort.SliceStable(out, func(i, j int) bool { return out[i].Spec.Weight > out[j].Spec.Weight })
+	// Lightest-first: heaviest-first measured slower than unweighted on today's
+	// wait-dominated scenarios. Revisit if CPU-bound ones land.
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Spec.Weight < out[j].Spec.Weight })
 	return out
 }
 

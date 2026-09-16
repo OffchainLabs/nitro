@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! MEL state-transition operations over [`MelState`].
 
 use alloy_primitives::{B256, keccak256};

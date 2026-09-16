@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Differential test for every ArbWasm read-only precompile method.
 //!
 //! Calls each method via a signed EIP-1559 tx against both arbreth and

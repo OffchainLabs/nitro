@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! The message consumer interface: the nitro node we push to.
 //!
 //! In the standalone-RPC-provider model, the MEL runner is the RPC client and the

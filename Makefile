@@ -59,6 +59,18 @@ endif
 export GOTOOLCHAIN := go1.25.12
 GOLANGCI_LINT_VERSION := v2.5.0
 golangci_lint := target/bin/golangci-lint
+# External L1 fork presets, read from l1-forks.json — the single source
+# also feeding CI's fork matrix, the nightly pin-freshness check, and the
+# system-test harness. The file is an ordered list; its first entry is the
+# default preset. Each entry's geth pin is looked up by name in the
+# $(output_root)/bin/l1-%/geth pattern rule below. Amsterdam is the fork under
+# development and the preset CI runs; osaka stays for the parent-chain tests
+# that skip once the parent chain reaches Amsterdam.
+upstream_geth_toolchain ?= auto
+# Only the preset under test is built, following the variable the tests read.
+upstream_geth_fork ?= $(or $(NITRO_TEST_L1_FORK),$(shell jq -r '.[0].name' l1-forks.json))
+# Recursively expanded: output_root is defined further down.
+upstream_geth_binaries = $(output_root)/bin/l1-$(upstream_geth_fork)/geth
 
 UNAME_S := $(shell uname -s)
 
@@ -227,7 +239,7 @@ all: build build-replay-env test-gen-proofs
 	@touch .make/all
 
 .PHONY: build ## Build Nitro binaries.
-build: $(patsubst %,$(output_root)/bin/%, nitro deploy relay daprovider anytrustserver autonomous-auctioneer bidder-client anytrusttool blobtool el-proxy mockexternalsigner seq-coordinator-invalidate nitro-val seq-coordinator-manager dbconv genesis-generator transaction-filterer filtering-report stylus-raw-deploycode)
+build: $(patsubst %,$(output_root)/bin/%, nitro deploy relay daprovider anytrustserver autonomous-auctioneer bidder-client anytrusttool blobtool el-proxy mockexternalsigner seq-coordinator-invalidate nitro-val seq-coordinator-manager dbconv genesis-generator transaction-filterer filtering-report stylus-raw-deploycode transaction-feed-client)
 	@printf $(done)
 
 .PHONY: build-node-deps ## Build dependencies needed by Nitro node binaries.
@@ -238,10 +250,14 @@ test-go-deps: \
 	build-replay-env \
 	build-unified-replay-env \
 	build-validation-server \
+	$(upstream_geth_binaries) \
 	$(stylus_test_wasms) \
 	$(arbitrator_stylus_lib) \
 	$(arbitrator_generated_header) \
-	$(patsubst %,$(arbitrator_cases)/%.wasm, global-state read-inboxmsg-10 global-state-wrapper const)
+	$(patsubst %,$(arbitrator_cases)/%.wasm, global-state read-inboxmsg-10 global-state-wrapper const errored)
+
+.PHONY: build-upstream-geth ## Install the per-fork upstream geth binaries used to run external L1
+build-upstream-geth: $(upstream_geth_binaries)
 
 .PHONY: build-prover-header ## Build the prover generated header.
 build-prover-header: $(arbitrator_generated_header)
@@ -409,6 +425,17 @@ check-license-headers:
 
 # regular build rules
 
+# One pinned upstream geth per fork preset, installed into its own directory so
+# system_tests can pick the binary matching the fork under test. Rebuilt only
+# when a pin moves in l1-forks.json, so this can sit in test-go-deps without
+# re-running `go install` on every test invocation.
+$(output_root)/bin/l1-%/geth: $(DEP_PREDICATE) l1-forks.json
+	pin=$$(jq -re --arg name '$*' 'first(.[] | select(.name == $$name)) | .gethPin' l1-forks.json) \
+		|| { echo "l1-forks.json has no entry named '$*' with a gethPin" >&2; exit 1; }; \
+	mkdir -p $(dir $@) && \
+	GOTOOLCHAIN=$(upstream_geth_toolchain) GOBIN=$(abspath $(dir $@)) \
+		go install github.com/ethereum/go-ethereum/cmd/geth@$$pin
+
 $(output_root)/bin/nitro: $(DEP_PREDICATE) build-node-deps
 	go build $(GOLANG_PARAMS) -o $@ "$(CURDIR)/cmd/nitro"
 
@@ -438,6 +465,9 @@ $(output_root)/bin/anytrusttool: $(DEP_PREDICATE) build-node-deps
 
 $(output_root)/bin/blobtool: $(DEP_PREDICATE) build-node-deps
 	go build $(GOLANG_PARAMS) -o $@ "$(CURDIR)/cmd/blobtool"
+
+$(output_root)/bin/transaction-feed-client: $(DEP_PREDICATE) build-node-deps
+	go build $(GOLANG_PARAMS) -o $@ "$(CURDIR)/cmd/transaction-feed-client"
 
 $(output_root)/bin/genesis-generator: $(DEP_PREDICATE) build-node-deps
 	go build $(GOLANG_PARAMS) -o $@ "$(CURDIR)/cmd/genesis-generator"

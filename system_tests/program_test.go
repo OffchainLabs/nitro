@@ -614,7 +614,7 @@ func fastMathTest(t *testing.T, jit bool, builderOpts ...func(*NodeBuilder)) {
 	validateBlocks(t, 6, jit, builder)
 }
 
-func TestProgramCallsFlaky(t *testing.T) {
+func TestProgramCalls(t *testing.T) {
 	testProgramRecorderModes(t, func(t *testing.T, recorderOpt func(*NodeBuilder)) {
 		testCalls(t, true, recorderOpt)
 	})
@@ -779,7 +779,11 @@ func testCalls(t *testing.T, jit bool, builderOpts ...func(*NodeBuilder)) {
 		args := argsForMulticall(vm.CALL, types.ArbosTestAddress, nil, burn)
 		tx := l2info.PrepareTxTo("Owner", &callsAddr, 1e9, nil, args)
 		receipt := ensure(tx, l2client.SendTransaction(ctx, tx))
-		return receipt.GasUsed - receipt.GasUsedForL1
+		// The burn amount sets how many zero bytes the calldata has, and a zero
+		// byte costs 4 intrinsic gas where a non-zero byte costs 16 (EIP-2028
+		// rates, params.TxDataZeroGas / TxDataNonZeroGasEIP2028), so the
+		// calldata charge has to come out before comparing the two burns.
+		return receipt.GasUsed - receipt.GasUsedForL1 - calldataGas(args)
 	}
 
 	smallGas := testhelpers.RandomUint64(2000, 8000)
@@ -2589,6 +2593,19 @@ func assertStorageAt(
 	}
 }
 
+// calldataGas is the intrinsic gas a transaction pays for its calldata.
+func calldataGas(data []byte) uint64 {
+	var gas uint64
+	for _, b := range data {
+		if b == 0 {
+			gas += params.TxDataZeroGas
+		} else {
+			gas += params.TxDataNonZeroGasEIP2028
+		}
+	}
+	return gas
+}
+
 func rustFile(name string) string {
 	return fmt.Sprintf("../crates/stylus/tests/target/wasm32-unknown-unknown/release/%v.wasm", name)
 }
@@ -3590,5 +3607,53 @@ func testProgramMemoryFillOverflow(t *testing.T, builderOpts ...func(*NodeBuilde
 	err := l2client.SendTransaction(ctx, tx)
 	if err == nil || !strings.Contains(err.Error(), state.ErrSeqFilter.Error()) {
 		t.Fatal("should get filtered, got: ", err)
+	}
+}
+
+func TestProgramSinglepassOutputSizeLimit(t *testing.T) {
+	const maxOutputSize = 64 * 1024
+
+	savedFallback := programs.GetAllowFallback()
+	t.Cleanup(func() { programs.SetAllowFallback(savedFallback) })
+
+	builder, auth, cleanup := setupProgramTest(t, true, func(b *NodeBuilder) {
+		b.DontParalellise()
+		b.execConfig.StylusTarget.AllowFallback = true
+		b.execConfig.StylusTarget.MaxSinglepassOutputSize = maxOutputSize
+	})
+	defer cleanup()
+
+	statedb, err := builder.L2.ExecNode.Backend.ArbInterface().BlockChain().State()
+	Require(t, err)
+	nodeConfig := programs.GetStylusConfig(statedb)
+	if nodeConfig.MaxSinglepassOutputSize != maxOutputSize {
+		t.Fatalf("expected Singlepass output limit %d, got: %+v", maxOutputSize, nodeConfig)
+	}
+
+	ctx := builder.ctx
+	l2client := builder.L2.Client
+
+	wasm, _ := readWasmFile(t, rustFile("multicall"))
+	program := deployContract(t, ctx, auth, l2client, wasm)
+	arbWasm, err := precompilesgen.NewArbWasm(types.ArbWasmAddress, l2client)
+	Require(t, err)
+
+	auth.Value = oneEth
+	auth.GasLimit = 32_000_000
+	tx, err := arbWasm.ActivateProgram(&auth, program)
+	Require(t, err)
+	receipt, err := EnsureTxSucceeded(ctx, l2client, tx)
+	Require(t, err)
+	if len(receipt.Logs) != 1 {
+		t.Fatalf("expected one activation log, got %d", len(receipt.Logs))
+	}
+	activationLog, err := arbWasm.ParseProgramActivated(*receipt.Logs[0])
+	Require(t, err)
+	craneliftTarget, err := rawdb.CraneliftTarget(rawdb.LocalTarget())
+	Require(t, err)
+	statedb, err = builder.L2.ExecNode.Backend.ArbInterface().BlockChain().State()
+	Require(t, err)
+	if asm := statedb.ActivatedAsm(craneliftTarget, activationLog.ModuleHash); len(asm) == 0 {
+		t.Fatalf("expected activation to store Cranelift output for target %s", craneliftTarget)
 	}
 }

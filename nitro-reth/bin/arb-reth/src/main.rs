@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 #![allow(missing_docs)]
 
 /// Stack-probe shim for x86_64. wasmer's vm crate references the LLVM

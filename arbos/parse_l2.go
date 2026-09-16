@@ -21,32 +21,41 @@ import (
 	"github.com/offchainlabs/nitro/util/arbmath"
 )
 
-// note: lastArbosVersion is arbos version in previous block, not current!
-func ParseL2Transactions(msg *arbostypes.L1IncomingMessage, chainId *big.Int, lastArbosVersion uint64) (types.Transactions, error) {
+// args:
+//
+//	lastArbosVersion is arbos version in previous block, not current!
+//
+// returns:
+//
+//	bool indicates if we should build an empty block on error:
+//	true: the error could happen in the canonical chain, create an empty block
+//	false: the error is due to bug in the node/feed/etc. Do not advance.
+func ParseL2Transactions(msg *arbostypes.L1IncomingMessage, chainId *big.Int, lastArbosVersion uint64) (types.Transactions, bool, error) {
 	if len(msg.L2msg) > arbostypes.MaxL2MessageSize {
 		// ignore the message if l2msg is too large
-		return nil, errors.New("message too large")
+		return nil, true, errors.New("message too large")
 	}
 	switch msg.Header.Kind {
 	case arbostypes.L1MessageType_L2Message:
-		return parseL2Message(bytes.NewReader(msg.L2msg), msg.Header.Poster, msg.Header.Timestamp, msg.Header.RequestId, chainId, 0)
+		txs, err := parseL2Message(bytes.NewReader(msg.L2msg), msg.Header.Poster, msg.Header.Timestamp, msg.Header.RequestId, chainId, 0)
+		return txs, true, err
 	case arbostypes.L1MessageType_Initialize:
-		return nil, errors.New("ParseL2Transactions encountered initialize message (should've been handled explicitly at genesis)")
+		return nil, true, errors.New("ParseL2Transactions encountered initialize message (should've been handled explicitly at genesis)")
 	case arbostypes.L1MessageType_EndOfBlock:
-		return nil, nil
+		return nil, true, nil
 	case arbostypes.L1MessageType_L2FundedByL1:
 		if len(msg.L2msg) < 1 {
-			return nil, errors.New("L2FundedByL1 message has no data")
+			return nil, true, errors.New("L2FundedByL1 message has no data")
 		}
 		if msg.Header.RequestId == nil {
-			return nil, errors.New("cannot issue L2 funded by L1 tx without L1 request id")
+			return nil, false, errors.New("cannot issue L2 funded by L1 tx without L1 request id")
 		}
 		kind := msg.L2msg[0]
 		depositRequestId := crypto.Keccak256Hash(msg.Header.RequestId[:], arbmath.U256Bytes(common.Big0))
 		unsignedRequestId := crypto.Keccak256Hash(msg.Header.RequestId[:], arbmath.U256Bytes(common.Big1))
 		tx, err := parseUnsignedTx(bytes.NewReader(msg.L2msg[1:]), msg.Header.Poster, &unsignedRequestId, chainId, kind)
 		if err != nil {
-			return nil, err
+			return nil, true, err
 		}
 		deposit := types.NewTx(&types.ArbitrumDepositTx{
 			ChainId:     chainId,
@@ -55,36 +64,42 @@ func ParseL2Transactions(msg *arbostypes.L1IncomingMessage, chainId *big.Int, la
 			To:    msg.Header.Poster,
 			Value: tx.Value(),
 		})
-		return types.Transactions{deposit, tx}, nil
+		return types.Transactions{deposit, tx}, true, nil
 	case arbostypes.L1MessageType_SubmitRetryable:
+		if msg.Header.RequestId == nil {
+			return nil, false, errors.New("cannot issue submit retryable tx without L1 request id")
+		}
 		tx, err := parseSubmitRetryableMessage(bytes.NewReader(msg.L2msg), msg.Header, chainId)
 		if err != nil {
-			return nil, err
+			return nil, true, err
 		}
-		return types.Transactions{tx}, nil
+		return types.Transactions{tx}, true, nil
 	case arbostypes.L1MessageType_BatchForGasEstimation:
-		return nil, errors.New("L1 message type BatchForGasEstimation is unimplemented")
+		return nil, true, errors.New("L1 message type BatchForGasEstimation is unimplemented")
 	case arbostypes.L1MessageType_EthDeposit:
+		if msg.Header.RequestId == nil {
+			return nil, false, errors.New("cannot issue deposit tx without L1 request id")
+		}
 		tx, err := parseEthDepositMessage(bytes.NewReader(msg.L2msg), msg.Header, chainId)
 		if err != nil {
-			return nil, err
+			return nil, true, err
 		}
-		return types.Transactions{tx}, nil
+		return types.Transactions{tx}, true, nil
 	case arbostypes.L1MessageType_RollupEvent:
 		log.Debug("ignoring rollup event message")
-		return types.Transactions{}, nil
+		return types.Transactions{}, true, nil
 	case arbostypes.L1MessageType_BatchPostingReport:
-		tx, err := createBatchPostingReportTransaction(bytes.NewReader(msg.L2msg), chainId, lastArbosVersion, msg.BatchDataStats, msg.LegacyBatchGasCost)
+		tx, canAdvance, err := createBatchPostingReportTransaction(bytes.NewReader(msg.L2msg), chainId, lastArbosVersion, msg.BatchDataStats, msg.LegacyBatchGasCost)
 		if err != nil {
-			return nil, err
+			return nil, canAdvance, err
 		}
-		return types.Transactions{tx}, nil
+		return types.Transactions{tx}, true, nil
 	case arbostypes.L1MessageType_Invalid:
 		// intentionally invalid message
-		return nil, errors.New("invalid message")
+		return nil, true, errors.New("invalid message")
 	default:
 		// invalid message, just ignore it
-		return nil, fmt.Errorf("invalid message type %v", msg.Header.Kind)
+		return nil, true, fmt.Errorf("invalid message type %v", msg.Header.Kind)
 	}
 }
 
@@ -378,10 +393,10 @@ func parseSubmitRetryableMessage(rd io.Reader, header *arbostypes.L1IncomingMess
 
 // if lastArbosVersion is under 50: we'll create a legacy batch-posting report
 // arbos-50+ can parse both legacy and v2 batch posting report, so it's o.k. that we rely on previous block
-func createBatchPostingReportTransaction(rd io.Reader, chainId *big.Int, lastArbosVersion uint64, batchDataStats *arbostypes.BatchDataStats, legacyBatchGas *uint64) (*types.Transaction, error) {
+func createBatchPostingReportTransaction(rd io.Reader, chainId *big.Int, lastArbosVersion uint64, batchDataStats *arbostypes.BatchDataStats, legacyBatchGas *uint64) (*types.Transaction, bool, error) {
 	batchTimestamp, batchPosterAddr, _, batchNum, l1BaseFee, extraGas, err := arbostypes.ParseBatchPostingReportMessageFields(rd)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var legacyGas uint64
 	if batchDataStats != nil {
@@ -391,7 +406,7 @@ func createBatchPostingReportTransaction(rd io.Reader, chainId *big.Int, lastArb
 		}
 	} else {
 		if legacyBatchGas == nil {
-			return nil, fmt.Errorf("no gas data field in a batch posting report")
+			return nil, false, fmt.Errorf("no gas data field in a batch posting report")
 		}
 		legacyGas = *legacyBatchGas
 	}
@@ -403,17 +418,17 @@ func createBatchPostingReportTransaction(rd io.Reader, chainId *big.Int, lastArb
 			batchTimestamp, batchPosterAddr, batchNum, batchGas, l1BaseFee,
 		)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	} else {
 		if batchDataStats == nil {
-			return nil, fmt.Errorf("no gas data stats in a batch posting report post arbos 50")
+			return nil, false, fmt.Errorf("no gas data stats in a batch posting report post arbos 50")
 		}
 		data, err = util.PackInternalTxDataBatchPostingReportV2(
 			batchTimestamp, batchPosterAddr, batchNum, batchDataStats.Length, batchDataStats.NonZeros, extraGas, l1BaseFee,
 		)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
 
@@ -421,5 +436,5 @@ func createBatchPostingReportTransaction(rd io.Reader, chainId *big.Int, lastArb
 		ChainId: chainId,
 		Data:    data,
 		// don't need to fill in the other fields, since they exist only to ensure uniqueness, and batchNum is already unique
-	}), nil
+	}), true, nil
 }

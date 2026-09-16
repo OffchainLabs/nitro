@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! `ArbWasmCache.cacheProgram` (and `cacheCodehash` / `evictCodehash`) must
 //! attribute every gas charge to its correct multi-gas resource dimension:
 //!

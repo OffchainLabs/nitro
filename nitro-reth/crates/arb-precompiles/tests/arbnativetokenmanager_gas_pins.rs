@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Per-selector gas pins for ArbNativeTokenManager (0x73).
 //!
 //! Precompile is gated to ArbOS v41+. Below v41 the dispatch returns an

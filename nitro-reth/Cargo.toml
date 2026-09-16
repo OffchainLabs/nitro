@@ -33,6 +33,7 @@ members = [
     "crates/arbos-types",
     "bin/arb-mel-node",
     "bin/arb-reth",
+    "bin/arb-replay",
     "bin/arb-test",
 ]
 resolver = "3"
@@ -159,7 +160,7 @@ alloy-rlp = { version = "0.3", features = ["derive"] }
 alloy-rpc-client = { version = "1.8.2" }
 alloy-rpc-types = { version = "1.8.2" }
 alloy-rpc-types-beacon = { version = "1.8.2" }
-alloy-rpc-types-engine = { version = "1.8.2" }
+alloy-rpc-types-engine = { version = "1.8.2", default-features = false }
 alloy-rpc-types-trace = { version = "1.8.2" }
 alloy-serde = { version = "1.8.2" }
 alloy-transport = { version = "1.8.2" }
@@ -235,8 +236,9 @@ wiremock = { version = "0.6" }
 
 # Nitro repo dependencies
 nitro-arbutil = { package = "arbutil", path = "../crates/arbutil" }
-nitro-brotli = { package = "brotli", path = "../crates/brotli" }
-nitro-prover = { package = "prover", path = "../crates/prover", default-features = false, features = ["cc_brotli"] }
+nitro-brotli = { package = "brotli", path = "../crates/brotli", default-features = false }
+nitro-prover = { package = "prover", path = "../crates/prover", default-features = false }
+caller-env = { path = "../crates/caller-env", default-features = false }
 wasmer = { path = "../crates/tools/wasmer/lib/api", default-features = false }
 wasmer-compiler = { path = "../crates/tools/wasmer/lib/compiler" }
 wasmer-types = { path = "../crates/tools/wasmer/lib/types" }

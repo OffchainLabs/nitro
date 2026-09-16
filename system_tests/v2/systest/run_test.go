@@ -35,6 +35,7 @@ func (r *recordingT) Context() context.Context {
 func (r *recordingT) Helper()              {}
 func (r *recordingT) Name() string         { return "recordingT" }
 func (r *recordingT) FailNow()             { runtime.Goexit() }
+func (r *recordingT) Logf(string, ...any)  {}
 func (r *recordingT) Skip(...any)          { r.mu.Lock(); r.skipped = true; r.mu.Unlock() }
 func (r *recordingT) Skipf(string, ...any) { r.mu.Lock(); r.skipped = true; r.mu.Unlock() }
 
@@ -160,7 +161,7 @@ func TestRunOneBuildGoexitStillReturns(t *testing.T) {
 	}
 }
 
-func TestGroupSchedule(t *testing.T) {
+func TestMatchScenarios(t *testing.T) {
 	a := Scenario(func(*Env) {})
 	b := Scenario(func(*Env) {})
 	c := Scenario(func(*Env) {})
@@ -169,7 +170,7 @@ func TestGroupSchedule(t *testing.T) {
 		{Spec: Spec{Name: "A[v=1]"}, Scenario: a},
 		{Spec: Spec{Name: "B"}, Scenario: b},
 	}
-	matched, missing := groupSchedule(items, []Scenario{a, a, c})
+	matched, missing := matchScenarios(items, []Scenario{a, a, c})
 	if len(matched) != 2 || matched[0].Spec.Name != "A" || matched[1].Spec.Name != "A[v=1]" {
 		t.Fatalf("want both registrations of a exactly once, got %d matched", len(matched))
 	}
@@ -289,6 +290,48 @@ func TestRunOneAbortedRunCtxStopsWaitFast(t *testing.T) {
 	}
 }
 
+func TestRunOneGroupFailureFailsFast(t *testing.T) {
+	rt := &recordingT{}
+	reachedWaitFor := false
+	item := scheduledTest{
+		Spec: Spec{Name: "X", Timeout: 5 * time.Second},
+		Scenario: func(e *Env) {
+			g := e.Group()
+			g.Go(func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() })
+			g.Go(func(context.Context) error { return errors.New("send failed") })
+			g.Wait()
+
+			// Prevents reintroduction of a bug that caused scenarios to hang waiting
+			// for work that would never be performed.
+			reachedWaitFor = true
+			e.WaitFor("an outcome that can never happen", func() bool { return false })
+		},
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runOneWith(rt, item, func(c context.Context, _ Spec, _ overrides) (*Env, func()) {
+			return &Env{t: rt, Ctx: c}, func() {}
+		})
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("runOneWith did not return; the group failure used the scenario deadline")
+	}
+
+	if reachedWaitFor {
+		t.Error("scenario continued past a failed Group.Wait")
+	}
+	if rt.errCount() != 1 {
+		t.Errorf("group failure should report once, got %d: %v", rt.errCount(), rt.errors)
+	}
+	if rt.errCount() > 0 && !strings.Contains(rt.errors[0], "send failed") {
+		t.Errorf("report must name the worker error, got %q", rt.errors[0])
+	}
+}
+
 // TestRunOnePostHookSeesLiveCtx guards the LIFO teardown order: post-hooks must
 // run before cancel(), since hooks poll on env.Ctx. A future reorder
 // (cancel before hooks) would silently break them.
@@ -398,5 +441,31 @@ func TestPostHookErrorAndPanicIsolated(t *testing.T) {
 	}
 	if rt.errCount() != 2 {
 		t.Fatalf("want 2 recorded failures (error + panic), got %d", rt.errCount())
+	}
+}
+
+func TestPostHookCtxErrorSuppression(t *testing.T) {
+	tb := &recordingT{}
+	e := newEnv(tb, context.Background(), Spec{})
+	e.cancel()
+	runPostHook(tb, e, func(*Env) error { return fmt.Errorf("validation head: %w", context.Canceled) })
+	if tb.errCount() != 0 {
+		t.Fatalf("canceled hook error on a cancelled env.Ctx must be suppressed, got %d", tb.errCount())
+	}
+
+	tb2 := &recordingT{}
+	e2 := newEnv(tb2, context.Background(), Spec{})
+	runPostHook(tb2, e2, func(*Env) error { return fmt.Errorf("spurious: %w", context.Canceled) })
+	if tb2.errCount() != 1 {
+		t.Fatalf("canceled hook error on a live env.Ctx must be reported, got %d", tb2.errCount())
+	}
+
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	tb3 := &recordingT{}
+	e3 := newEnv(tb3, ctx, Spec{})
+	runPostHook(tb3, e3, func(*Env) error { return fmt.Errorf("stalled: %w", context.DeadlineExceeded) })
+	if tb3.errCount() != 1 {
+		t.Fatalf("deadline hook error must be reported, got %d", tb3.errCount())
 	}
 }
