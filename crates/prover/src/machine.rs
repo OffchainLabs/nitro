@@ -3151,7 +3151,9 @@ impl Machine {
             MachineStatus::Finished => {
                 crypto::keccak_seq(&[b"Machine finished:", self.global_state.hash().as_ref()])
             }
-            MachineStatus::Errored => crypto::keccak_seq(&[b"Machine errored:"]),
+            MachineStatus::Errored => {
+                crypto::keccak_seq(&[b"Machine errored:", self.global_state.hash().as_ref()])
+            }
             MachineStatus::TooFar => crypto::keccak_seq(&[b"Machine too far:"]),
         }
     }
@@ -3767,6 +3769,47 @@ mod global_state_hash_tests {
         gs.bytes32_vals[1] = bytes32(0xAD);
         gs.u64_vals = [123, 456];
         assert_eq!(gs.hash(), legacy_two_slot_hash(&gs));
+    }
+
+    #[test]
+    fn errored_machine_hash_commits_to_global_state() {
+        let global_state = GlobalState {
+            bytes32_vals: [bytes32(0x01), bytes32(0x02), bytes32(0x03), bytes32(0x04)],
+            u64_vals: [5, 6],
+        };
+
+        let wasm = wasmer::wat2wasm(
+            br#"
+        (module
+            (func (export "_start") unreachable)
+        )"#,
+        )
+        .unwrap();
+        let bin = binary::parse(&wasm, Path::new("")).unwrap();
+        let mut mach = Machine::from_binaries(
+            &[],
+            bin,
+            true,
+            false,
+            false,
+            false,
+            global_state.clone(),
+            Default::default(),
+            get_empty_preimage_resolver(),
+            None,
+            0,
+        )
+        .unwrap();
+        while !mach.is_halted() {
+            mach.step_n(1).unwrap();
+        }
+        assert_eq!(mach.get_status(), MachineStatus::Errored);
+
+        let expected = crypto::keccak_seq(&[
+            b"Machine errored:",
+            full_four_slot_hash(&global_state).as_ref(),
+        ]);
+        assert_eq!(mach.hash(), expected);
     }
 }
 

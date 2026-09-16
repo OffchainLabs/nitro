@@ -6,13 +6,22 @@ package parent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/big"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/ethereum/go-ethereum/accounts/abi/bind"
+	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/rpc"
+
+	"github.com/offchainlabs/nitro/util/headerreader"
 )
 
 func TestBlobConfigSelectsNextWhenHeaderTimePastActivation(t *testing.T) {
@@ -191,4 +200,129 @@ func TestBlobConfigNoNextField(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, currentBlob.Target, got.Target, "expected current target")
 	require.Equal(t, currentBlob.Max, got.Max, "expected current max")
+}
+
+// stubRPCClient is a minimal rpc.ClientInterface that records the methods
+// called on it. eth_getCode returns arbSysCode so tests can make the header
+// reader classify the parent as an Arbitrum chain; eth_config always fails,
+// which is enough to observe whether it was attempted.
+type stubRPCClient struct {
+	arbSysCode hexutil.Bytes
+
+	mu    sync.Mutex
+	calls []string
+}
+
+func (c *stubRPCClient) CallContext(_ context.Context, result interface{}, method string, _ ...interface{}) error {
+	c.mu.Lock()
+	c.calls = append(c.calls, method)
+	c.mu.Unlock()
+
+	switch method {
+	case "eth_getCode":
+		ptr, ok := result.(*hexutil.Bytes)
+		if !ok {
+			return fmt.Errorf("eth_getCode: result is %T, want *hexutil.Bytes", result)
+		}
+		*ptr = c.arbSysCode
+		return nil
+	case "eth_config":
+		return errors.New("eth_config not supported by stub")
+	default:
+		return fmt.Errorf("unexpected RPC call %s", method)
+	}
+}
+
+func (c *stubRPCClient) EthSubscribe(context.Context, interface{}, ...interface{}) (*rpc.ClientSubscription, error) {
+	return nil, errors.New("subscriptions not supported by stub")
+}
+
+func (c *stubRPCClient) BatchCallContext(context.Context, []rpc.BatchElem) error {
+	return errors.New("batch calls not supported by stub")
+}
+
+func (c *stubRPCClient) Close() {}
+
+func (c *stubRPCClient) callCount(method string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := 0
+	for _, m := range c.calls {
+		if m == method {
+			n++
+		}
+	}
+	return n
+}
+
+type stubArbSys struct{}
+
+func (stubArbSys) ArbBlockNumber(*bind.CallOpts) (*big.Int, error) {
+	return big.NewInt(0), nil
+}
+
+// newTestHeaderReader builds an unstarted HeaderReader over a stubRPCClient.
+// It always passes an ArbSys binding, as production does, so headerreader.New
+// takes the real detection path and probes eth_getCode at the ArbSys address:
+// non-empty code marks the parent as an Arbitrum chain, empty code as not.
+func newTestHeaderReader(t *testing.T, parentIsArbitrum bool) (*headerreader.HeaderReader, *stubRPCClient) {
+	t.Helper()
+	stub := &stubRPCClient{}
+	if parentIsArbitrum {
+		stub.arbSysCode = hexutil.Bytes{0xfe}
+	}
+	hr, err := headerreader.New(
+		context.Background(),
+		ethclient.NewClient(stub),
+		func() *headerreader.Config { c := headerreader.TestConfig; return &c },
+		stubArbSys{},
+	)
+	require.NoError(t, err)
+	require.Equal(t, 1, stub.callCount("eth_getCode"), "headerreader.New must probe the ArbSys address")
+	require.Equal(t, parentIsArbitrum, hr.IsParentChainArbitrum())
+	return hr, stub
+}
+
+func TestArbitrumParentDoesNotPollEthConfig(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	hr, stub := newTestHeaderReader(t, true)
+	pollInterval := 10 * time.Millisecond
+	pc := NewParentChainWithConfig(ctx, big.NewInt(42161), hr, func() *Config {
+		return &Config{ConfigPollInterval: pollInterval}
+	})
+	require.Zero(t, stub.callCount("eth_config"), "constructor must not eagerly fetch eth_config for an Arbitrum parent")
+
+	pc.Start(ctx)
+	defer pc.StopAndWait()
+	time.Sleep(20 * pollInterval)
+	require.Zero(t, stub.callCount("eth_config"), "Start must not poll eth_config for an Arbitrum parent")
+	require.Nil(t, pc.CachedBlobConfig())
+
+	// #nosec G115
+	header := &types.Header{Time: uint64(time.Now().Unix())}
+	maxBlobGas, err := pc.MaxBlobGasPerBlock(ctx, header)
+	require.NoError(t, err)
+	require.Zero(t, maxBlobGas, "Arbitrum parent has no blob gas")
+	fee, err := pc.BlobFeePerByte(ctx, header)
+	require.NoError(t, err)
+	require.Zero(t, fee.Sign(), "Arbitrum parent has no blob fee")
+}
+
+func TestEthereumParentPollsEthConfig(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	hr, stub := newTestHeaderReader(t, false)
+	pollInterval := 10 * time.Millisecond
+	pc := NewParentChainWithConfig(ctx, big.NewInt(1), hr, func() *Config {
+		return &Config{ConfigPollInterval: pollInterval}
+	})
+	require.Equal(t, 1, stub.callCount("eth_config"), "constructor eagerly fetches eth_config")
+
+	pc.Start(ctx)
+	defer pc.StopAndWait()
+	require.Eventually(t, func() bool { return stub.callCount("eth_config") >= 2 }, 5*time.Second, pollInterval,
+		"Start keeps polling eth_config for a non-Arbitrum parent")
 }

@@ -934,12 +934,20 @@ func (s *Sequencer) Activate() {
 
 func (s *Sequencer) Pause() {
 	s.forwarderMutex.Lock()
-	defer s.forwarderMutex.Unlock()
 	if s.forwarder != nil {
 		s.forwarder.Disable()
 		s.forwarder = nil
 	}
 	s.isActive = false
+	s.forwarderMutex.Unlock()
+	s.waitForInFlightSequencingTurn()
+}
+
+// waitForInFlightSequencingTurn returns once no sequencing turn is running. A caller that clears
+// isActive first also stops the next turn, which re-reads the flag under this mutex.
+func (s *Sequencer) waitForInFlightSequencingTurn() {
+	s.createBlockMutex.Lock()
+	defer s.createBlockMutex.Unlock()
 }
 
 var ErrNoSequencer = errors.New("sequencer temporarily not available")
@@ -1218,9 +1226,6 @@ func readBaseFeeAndCollectTips(statedb *state.StateDB) (*big.Int, bool, error) {
 }
 
 func (s *Sequencer) createBlockWithRegularTxs(ctx context.Context) (*execution.SequencedMsg, time.Duration) {
-	s.createBlockMutex.Lock()
-	defer s.createBlockMutex.Unlock()
-
 	config := s.config()
 	latestHeader := s.execEngine.bc.CurrentBlock()
 	statedb, err := s.execEngine.bc.StateAt(latestHeader)
@@ -1808,9 +1813,10 @@ func (s *Sequencer) QueuedTxCount() int {
 	return len(s.txQueue)
 }
 
+// WaitForSequencingPassForTesting blocks until any in-flight sequencing turn has finished, so a
+// test can assert on what that turn did. Tests do not need it after Pause, which waits already.
 func (s *Sequencer) WaitForSequencingPassForTesting() {
-	s.createBlockMutex.Lock()
-	defer s.createBlockMutex.Unlock()
+	s.waitForInFlightSequencingTurn()
 }
 
 // RecordBlockThrottlesForTesting makes the sequencer record the throttle it chooses after each
@@ -1865,16 +1871,22 @@ func (s *Sequencer) AppendLastSequencedBlock() error {
 }
 
 func (s *Sequencer) StartSequencing(ctx context.Context) (*execution.SequencedMsg, time.Duration) {
+	// Held for the whole turn so Pause can wait out one already running.
+	s.createBlockMutex.Lock()
+	defer s.createBlockMutex.Unlock()
+
 	s.pendingDelayedMsgCommit = false
 	config := s.config()
 
 	// Service the nonceFailures cache every turn, regardless of which turn is
 	// taken (or none), so stuck entries are expired even when there are no other
 	// pending regular txs.
-	s.createBlockMutex.Lock()
 	s.nonceFailures.Resize(config.NonceFailureCacheSize)
 	s.expireNonceFailures()
-	s.createBlockMutex.Unlock()
+
+	if !s.IsActive() {
+		return nil, min(config.PollInterval, config.MaxBlockSpeed)
+	}
 
 	now := time.Now()
 	turn, wait := decideSequencingTurn(

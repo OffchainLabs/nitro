@@ -47,6 +47,20 @@ jobs:
       l1-fork: ${{ needs.l1-forks.outputs.default }}
       run-execution-spec-tests: true
 
+  # Both tests assert on parent-chain behavior Amsterdam has already moved past,
+  # so they skip on the default preset and the job names the one they need.
+  parent-chain-osaka:
+    name: parent-chain-osaka (l1-fork=osaka)
+    if: github.event_name != 'schedule' || github.repository == 'OffchainLabs/nitro-private' || github.repository == 'OffchainLabs/nitro'
+    uses: ./.github/workflows/_go-tests.yml
+    secrets: inherit
+    with:
+      run-name: parent-chain-osaka
+      l1-fork: osaka
+      run-filtered: true
+      test-filter: '^(TestParentChainEthConfigForkTransition|TestParentChainNonEIP7623)$'
+      test-packages: './system_tests'
+
   # MEL test modes are gated out of default CI; run them nightly so master
   # coverage is preserved without blocking every PR.
   mel-tests-scheduled:
@@ -63,9 +77,8 @@ jobs:
       l1-fork: ${{ matrix.l1-fork }}
 
   # The default preset (first entry of l1-forks.json) pins the external L1
-  # geth that mainnet operators run; fail (and thereby page Slack via
-  # notify-on-failure) when upstream publishes a newer stable release than
-  # the pinned one.
+  # geth the tests run; fail (and thereby page Slack via notify-on-failure)
+  # when upstream has something newer.
   geth-pin-freshness:
     # The pin arrives via the l1-forks job's output, so no checkout is needed
     # here; l1-forks already fails if the pin is missing from l1-forks.json.
@@ -74,22 +87,33 @@ jobs:
     runs-on: ubuntu-4
     timeout-minutes: 5
     steps:
-      - name: Compare pinned geth release with upstream latest
+      - name: Compare the pinned geth with the newest upstream candidate
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PINNED: ${{ needs.l1-forks.outputs.default-geth-pin }}
           DEFAULT_FORK: ${{ needs.l1-forks.outputs.default }}
         run: |
-          latest=$(gh api repos/ethereum/go-ethereum/releases/latest --jq .tag_name)
-          echo "pinned: $PINNED, upstream latest: $latest"
+          if [[ "$PINNED" == v[0-9]* ]]; then
+            latest=$(gh api repos/ethereum/go-ethereum/releases/latest --jq .tag_name)
+          else
+            # A devnet preset pins a branch, not a tag, and the series advances
+            # by the trailing number rather than by anything semver can order.
+            latest=$(gh api "repos/ethereum/go-ethereum/git/matching-refs/heads/${PINNED%-*}-" \
+              --jq '.[].ref' | sed 's|refs/heads/||' | sort -V | tail -1)
+          fi
+          if [ -z "$latest" ]; then
+            echo "::error::found nothing upstream to compare against the pin $PINNED"
+            exit 1
+          fi
+          echo "pinned: $PINNED, newest upstream: $latest"
           if [ "$PINNED" != "$latest" ]; then
-            echo "::error::External L1 geth pin $PINNED is behind the latest upstream release $latest; bump the gethPin of the default preset '$DEFAULT_FORK' (first entry of l1-forks.json; the dev-genesis fork-schedule test guards the bump)"
+            echo "::error::External L1 geth pin $PINNED is behind $latest; bump the gethPin of the default preset '$DEFAULT_FORK' (first entry of l1-forks.json; the dev-genesis fork-schedule test guards the bump)"
             exit 1
           fi
 
   # --- Upload nightly test results to Codecov for flaky-test tracking ---
   codecov:
-    needs: [tests-scheduled, mel-tests-scheduled, execution-spec-tests]
+    needs: [tests-scheduled, mel-tests-scheduled, execution-spec-tests, parent-chain-osaka]
     if: ${{ !cancelled() }}
     uses: ./.github/workflows/_codecov.yml
     secrets: inherit
@@ -100,7 +124,7 @@ jobs:
 
   notify-on-failure:
     name: Notify Slack on failure
-    needs: [l1-forks, tests-scheduled, mel-tests-scheduled, execution-spec-tests, geth-pin-freshness]
+    needs: [l1-forks, tests-scheduled, mel-tests-scheduled, execution-spec-tests, geth-pin-freshness, parent-chain-osaka]
     runs-on: ubuntu-4
     timeout-minutes: 10
     if: ${{ failure() && github.event_name == 'schedule' }}
