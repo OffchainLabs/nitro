@@ -2,14 +2,22 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Chain spec parser that constructs Nitro genesis state for Arbitrum specs.
 
-use std::{path::Path, sync::Arc};
+use std::{fmt::Display, ops::Deref, sync::Arc};
 
-use alloy_genesis::Genesis;
-use alloy_primitives::U256;
-use eyre::eyre;
-use reth_chainspec::ChainSpec;
+use alloy_consensus::Header;
+use alloy_eips::{eip1559::BaseFeeParams, eip7840::BlobParams};
+use alloy_evm::eth::spec::EthExecutorSpec;
+use alloy_genesis::{ChainConfig, Genesis};
+use alloy_primitives::{Address, B256, U256};
+use arb_chainspec::ArbitrumChainSpec;
+use eyre::{bail, ensure, eyre};
+use reth_chainspec::{
+    ChainSpec, DepositContract, EthChainSpec, EthereumHardfork, EthereumHardforks, ForkCondition,
+    ForkFilter, ForkId, Hardfork, Hardforks, Head,
+};
 use reth_cli::chainspec::ChainSpecParser;
-use reth_ethereum_cli::chainspec::EthereumChainSpecParser;
+use reth_network_peers::NodeRecord;
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::genesis::{self, build_genesis};
@@ -17,61 +25,234 @@ use crate::genesis::{self, build_genesis};
 /// Default initial L1 base fee when no override is provided (50 gwei).
 const DEFAULT_INITIAL_L1_BASE_FEE_WEI: u64 = 50_000_000_000;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArbChainSpec {
+    chain_spec: ChainSpec,
+    arbitrum: ArbitrumChainConfig,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "PascalCase")]
+pub struct ArbitrumChainConfig {
+    #[serde(rename = "EnableArbOS")]
+    pub enable_arbos: bool,
+    #[serde(rename = "InitialArbOSVersion")]
+    pub initial_arbos_version: u64,
+    pub initial_chain_owner: Address,
+    #[serde(default)]
+    pub genesis_block_num: u64,
+    #[serde(default)]
+    pub allow_debug_precompiles: bool,
+}
+
+impl ArbitrumChainConfig {
+    pub(crate) fn from_chain_config(config: &ChainConfig) -> eyre::Result<Self> {
+        let config = config
+            .extra_fields
+            .get_deserialized::<Self>("arbitrum")
+            .transpose()
+            .map_err(|err| eyre!("invalid arbitrum chain config: {err}"))?
+            .ok_or_else(|| eyre!("chain config has no arbitrum settings"))?;
+        ensure!(config.enable_arbos, "arbitrum EnableArbOS must be true");
+        ensure!(
+            config.initial_arbos_version != 0,
+            "arbitrum InitialArbOSVersion must be greater than zero"
+        );
+        Ok(config)
+    }
+}
+
+impl ArbChainSpec {
+    fn from_nitro_genesis(
+        genesis: Genesis,
+        serialized_chain_config: Vec<u8>,
+        initial_l1_base_fee: U256,
+        arbos_init: genesis::ArbOSInit,
+    ) -> eyre::Result<Self> {
+        let arbitrum = ArbitrumChainConfig::from_chain_config(&genesis.config)?;
+        Ok(Self {
+            chain_spec: ChainSpec::from_genesis(build_genesis(
+                genesis,
+                &arbitrum,
+                serialized_chain_config,
+                initial_l1_base_fee,
+                arbos_init,
+            )?),
+            arbitrum,
+        })
+    }
+
+    pub(crate) fn allow_debug_precompiles(&self) -> bool {
+        self.arbitrum.allow_debug_precompiles
+    }
+}
+
+impl TryFrom<ChainSpec> for ArbChainSpec {
+    type Error = eyre::Report;
+
+    fn try_from(chain_spec: ChainSpec) -> Result<Self, Self::Error> {
+        Ok(Self {
+            arbitrum: ArbitrumChainConfig::from_chain_config(&chain_spec.genesis.config)?,
+            chain_spec,
+        })
+    }
+}
+
+impl Deref for ArbChainSpec {
+    type Target = ChainSpec;
+
+    fn deref(&self) -> &Self::Target {
+        &self.chain_spec
+    }
+}
+
+impl EthChainSpec for ArbChainSpec {
+    type Header = Header;
+
+    fn chain(&self) -> reth_chainspec::Chain {
+        EthChainSpec::chain(&self.chain_spec)
+    }
+
+    fn base_fee_params_at_timestamp(&self, timestamp: u64) -> BaseFeeParams {
+        EthChainSpec::base_fee_params_at_timestamp(&self.chain_spec, timestamp)
+    }
+
+    fn blob_params_at_timestamp(&self, timestamp: u64) -> Option<BlobParams> {
+        EthChainSpec::blob_params_at_timestamp(&self.chain_spec, timestamp)
+    }
+
+    fn deposit_contract(&self) -> Option<&DepositContract> {
+        EthChainSpec::deposit_contract(&self.chain_spec)
+    }
+
+    fn genesis_hash(&self) -> B256 {
+        EthChainSpec::genesis_hash(&self.chain_spec)
+    }
+
+    fn prune_delete_limit(&self) -> usize {
+        EthChainSpec::prune_delete_limit(&self.chain_spec)
+    }
+
+    fn display_hardforks(&self) -> Box<dyn Display> {
+        EthChainSpec::display_hardforks(&self.chain_spec)
+    }
+
+    fn genesis_header(&self) -> &Header {
+        EthChainSpec::genesis_header(&self.chain_spec)
+    }
+
+    fn genesis(&self) -> &Genesis {
+        EthChainSpec::genesis(&self.chain_spec)
+    }
+
+    fn bootnodes(&self) -> Option<Vec<NodeRecord>> {
+        EthChainSpec::bootnodes(&self.chain_spec)
+    }
+
+    fn is_optimism(&self) -> bool {
+        EthChainSpec::is_optimism(&self.chain_spec)
+    }
+
+    fn final_paris_total_difficulty(&self) -> Option<U256> {
+        EthChainSpec::final_paris_total_difficulty(&self.chain_spec)
+    }
+}
+
+impl Hardforks for ArbChainSpec {
+    fn fork<H: Hardfork>(&self, fork: H) -> ForkCondition {
+        Hardforks::fork(&self.chain_spec, fork)
+    }
+
+    fn forks_iter(&self) -> impl Iterator<Item = (&dyn Hardfork, ForkCondition)> {
+        Hardforks::forks_iter(&self.chain_spec)
+    }
+
+    fn fork_id(&self, head: &Head) -> ForkId {
+        Hardforks::fork_id(&self.chain_spec, head)
+    }
+
+    fn latest_fork_id(&self) -> ForkId {
+        Hardforks::latest_fork_id(&self.chain_spec)
+    }
+
+    fn fork_filter(&self, head: Head) -> ForkFilter {
+        Hardforks::fork_filter(&self.chain_spec, head)
+    }
+}
+
+impl EthereumHardforks for ArbChainSpec {
+    fn ethereum_fork_activation(&self, fork: EthereumHardfork) -> ForkCondition {
+        EthereumHardforks::ethereum_fork_activation(&self.chain_spec, fork)
+    }
+}
+
+impl EthExecutorSpec for ArbChainSpec {
+    fn deposit_contract_address(&self) -> Option<Address> {
+        self.chain_spec
+            .deposit_contract
+            .map(|deposit_contract| deposit_contract.address)
+    }
+}
+
+impl ArbitrumChainSpec for ArbChainSpec {
+    fn chain_id(&self) -> u64 {
+        ArbitrumChainSpec::chain_id(&self.chain_spec)
+    }
+
+    fn spec_id_by_timestamp(&self, timestamp: u64) -> revm::primitives::hardfork::SpecId {
+        ArbitrumChainSpec::spec_id_by_timestamp(&self.chain_spec, timestamp)
+    }
+
+    fn spec_id_by_arbos_version(&self, arbos_version: u64) -> revm::primitives::hardfork::SpecId {
+        ArbitrumChainSpec::spec_id_by_arbos_version(&self.chain_spec, arbos_version)
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct ArbChainSpecParser;
 
 impl ChainSpecParser for ArbChainSpecParser {
-    type ChainSpec = ChainSpec;
+    type ChainSpec = ArbChainSpec;
 
-    const SUPPORTED_CHAINS: &'static [&'static str] = EthereumChainSpecParser::SUPPORTED_CHAINS;
+    // TODO(NIT-5780): add builtin chain specs (arb1, sepolia, etc).
+    const SUPPORTED_CHAINS: &'static [&'static str] = &[];
 
-    fn parse(s: &str) -> eyre::Result<Arc<ChainSpec>> {
-        if EthereumChainSpecParser::SUPPORTED_CHAINS.contains(&s) {
-            return EthereumChainSpecParser::parse(s);
+    fn parse(s: &str) -> eyre::Result<Arc<ArbChainSpec>> {
+        // TODO(NIT-5779): support `--dev`, which clap passes through as `--chain dev`.
+        if s == "dev" {
+            bail!("--dev is not supported yet, pass an Arbitrum chain spec file with --chain");
         }
-
-        let raw = if Path::new(s).exists() {
-            std::fs::read_to_string(s).map_err(|e| eyre!("read chain spec {s}: {e}"))?
-        } else {
+        let raw = if s.trim_start().starts_with('{') {
             s.to_string()
+        } else {
+            std::fs::read_to_string(s).map_err(|err| eyre!("read chain spec {s}: {err}"))?
         };
 
         let value: Value =
             serde_json::from_str(&raw).map_err(|e| eyre!("parse chain spec JSON: {e}"))?;
 
-        if value.pointer("/config/arbitrum").is_some() {
-            let serialized_chain_config = value
-                .get("config")
-                .map(serialize_chain_config_go_style)
-                .ok_or_else(|| eyre!("chain spec has no config"))?;
-            let arbos_init = parse_arbos_init(&value);
-            let genesis: Genesis = serde_json::from_value(value)
-                .map_err(|err| eyre!("parse chain spec genesis: {err}"))?;
-            let genesis = build_genesis(
-                genesis,
-                serialized_chain_config,
-                U256::from(DEFAULT_INITIAL_L1_BASE_FEE_WEI),
-                arbos_init,
-            )?;
-            return Ok(Arc::new(ChainSpec::from_genesis(genesis)));
-        }
-
-        EthereumChainSpecParser::parse(&raw)
+        let config = value
+            .pointer("/config")
+            .filter(|config| config.get("arbitrum").is_some())
+            .ok_or_else(|| {
+                eyre!(
+                    "chain spec has no config.arbitrum section; Nitro chains require \
+                     EnableArbOS, InitialArbOSVersion, and InitialChainOwner"
+                )
+            })?;
+        let serialized_chain_config = serialize_chain_config_go_style(config);
+        let arbos_init = parse_arbos_init(&value);
+        let genesis: Genesis = serde_json::from_value(value)
+            .map_err(|err| eyre!("parse chain spec genesis: {err}"))?;
+        ArbChainSpec::from_nitro_genesis(
+            genesis,
+            serialized_chain_config,
+            U256::from(DEFAULT_INITIAL_L1_BASE_FEE_WEI),
+            arbos_init,
+        )
+        .map(Arc::new)
     }
-}
-
-/// Returns the `AllowDebugPrecompiles` flag declared in the chain spec's
-/// `config.arbitrum` section, defaulting to `false`.
-pub fn allow_debug_precompiles(chain_spec: &ChainSpec) -> bool {
-    chain_spec
-        .genesis()
-        .config
-        .extra_fields
-        .get_deserialized::<serde_json::Value>("arbitrum")
-        .and_then(|v| v.ok())
-        .and_then(|arb| arb.get("AllowDebugPrecompiles").and_then(Value::as_bool))
-        .unwrap_or(false)
 }
 
 fn parse_arbos_init(value: &Value) -> genesis::ArbOSInit {
@@ -459,6 +640,64 @@ mod tests {
                 .to_string()
                 .contains("InitialArbOSVersion must be greater than zero")
         );
+    }
+
+    #[test]
+    fn chain_spec_deserializes_arbitrum_settings() {
+        let spec = ArbChainSpecParser::parse(
+            &json!({
+                "config": {
+                    "chainId": 421614,
+                    "arbitrum": {
+                        "EnableArbOS": true,
+                        "InitialArbOSVersion": 32,
+                        "InitialChainOwner": Address::ZERO,
+                        "AllowDebugPrecompiles": true
+                    }
+                },
+                "alloc": {}
+            })
+            .to_string(),
+        )
+        .expect("parse Arbitrum chain spec");
+
+        assert!(spec.allow_debug_precompiles());
+        assert_eq!(spec.arbitrum.initial_arbos_version, 32);
+    }
+
+    #[test]
+    fn rejects_ethereum_chain_spec() {
+        let error = ArbChainSpecParser::parse(
+            &json!({
+                "config": { "chainId": 1 },
+                "alloc": {}
+            })
+            .to_string(),
+        )
+        .expect_err("Ethereum chain spec must be rejected");
+
+        assert!(error.to_string().contains("no config.arbitrum section"));
+    }
+
+    #[test]
+    fn allow_debug_precompiles_defaults_to_false() {
+        let spec = ArbChainSpecParser::parse(
+            &json!({
+                "config": {
+                    "chainId": 421614,
+                    "arbitrum": {
+                        "EnableArbOS": true,
+                        "InitialArbOSVersion": 32,
+                        "InitialChainOwner": Address::ZERO
+                    }
+                },
+                "alloc": {}
+            })
+            .to_string(),
+        )
+        .expect("parse Arbitrum chain spec");
+
+        assert!(!spec.allow_debug_precompiles());
     }
 
     #[test]
