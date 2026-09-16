@@ -29,7 +29,6 @@ wasm-check = [
     "--target",
     "wasm32-wasip1",
     "-p", "arb-chainspec",
-    "-p", "arb-consensus-db",
     "-p", "arb-context",
     "-p", "arb-da-provider",
     "-p", "arb-errors",

@@ -1046,19 +1046,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "arb-consensus-db"
-version = "0.1.5"
-dependencies = [
- "alloy-primitives",
- "alloy-rlp",
- "arb-mel-types",
- "arbos-types",
- "reth-libmdbx",
- "tempfile",
- "thiserror 2.0.18",
-]
-
-[[package]]
 name = "arb-context"
 version = "0.1.5"
 dependencies = [

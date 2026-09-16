@@ -2,7 +2,6 @@
 members = [
     "crates/arb-primitives",
     "crates/arb-chainspec",
-    "crates/arb-consensus/db",
     "crates/arb-context",
     "crates/arb-consensus/da-provider",
     "crates/arb-math",
@@ -44,7 +43,6 @@ version = "0.1.5"
 # Internal crates
 arb-primitives = { path = "crates/arb-primitives" }
 arb-chainspec = { path = "crates/arb-chainspec" }
-arb-consensus-db = { path = "crates/arb-consensus/db" }
 arb-context = { path = "crates/arb-context" }
 arb-da-provider = { path = "crates/arb-consensus/da-provider" }
 arb-math = { path = "crates/arb-math" }
