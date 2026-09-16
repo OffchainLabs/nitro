@@ -262,23 +262,23 @@ func (stubArbSys) ArbBlockNumber(*bind.CallOpts) (*big.Int, error) {
 }
 
 // newTestHeaderReader builds an unstarted HeaderReader over a stubRPCClient.
-// With parentIsArbitrum the stub reports code at the ArbSys address, which is
-// how headerreader.New detects an Arbitrum parent chain.
+// It always passes an ArbSys binding, as production does, so headerreader.New
+// takes the real detection path and probes eth_getCode at the ArbSys address:
+// non-empty code marks the parent as an Arbitrum chain, empty code as not.
 func newTestHeaderReader(t *testing.T, parentIsArbitrum bool) (*headerreader.HeaderReader, *stubRPCClient) {
 	t.Helper()
 	stub := &stubRPCClient{}
-	var arbSys headerreader.ArbSysInterface
 	if parentIsArbitrum {
 		stub.arbSysCode = hexutil.Bytes{0xfe}
-		arbSys = stubArbSys{}
 	}
 	hr, err := headerreader.New(
 		context.Background(),
 		ethclient.NewClient(stub),
 		func() *headerreader.Config { c := headerreader.TestConfig; return &c },
-		arbSys,
+		stubArbSys{},
 	)
 	require.NoError(t, err)
+	require.Equal(t, 1, stub.callCount("eth_getCode"), "headerreader.New must probe the ArbSys address")
 	require.Equal(t, parentIsArbitrum, hr.IsParentChainArbitrum())
 	return hr, stub
 }
