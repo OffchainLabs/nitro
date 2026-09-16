@@ -9,13 +9,29 @@ go-ethereum (geth) process as the parent chain (the "external L1").
 make test-go-deps
 ```
 
-This builds everything the tests need, including one pinned geth binary per
-L1 fork preset listed in `l1-forks.json`. The binaries land in
-`target/bin/l1-<name>/geth` and are rebuilt only when a pin in that file
-changes. To build just the geth binaries:
+This builds everything the tests need, including the pinned geth binary for
+one L1 fork preset from `l1-forks.json`. It goes to
+`target/bin/l1-<name>/geth` and is rebuilt only when that preset's pin
+changes. To build just the geth binary:
 
 ```bash
 make build-upstream-geth
+```
+
+`NITRO_TEST_L1_FORK` picks the preset to build, the same variable the tests
+read, so switching preset means building its geth first:
+
+```bash
+NITRO_TEST_L1_FORK=osaka make build-upstream-geth
+```
+
+A preset whose `gethPin` names a branch rather than a release resolves to
+whatever that branch points at when the binary is built. Make treats the
+binary as up to date afterwards, so CI can be running a newer geth than you
+are under the same pin. Delete the binary to pick the branch up again:
+
+```bash
+rm -f target/bin/l1-amsterdam/geth && make build-upstream-geth
 ```
 
 ## Running a test against a given L1 fork
