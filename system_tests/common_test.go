@@ -697,6 +697,9 @@ func (b *NodeBuilder) WithTakeOwnership(takeOwnership bool) *NodeBuilder {
 
 func (b *NodeBuilder) waitForMelToReadInitMsg(t *testing.T, tc *TestClient) {
 	t.Helper()
+	if tc.ConsensusNode.MessageExtractor == nil {
+		return
+	}
 	timeout := time.NewTimer(time.Minute)
 	defer timeout.Stop()
 	tick := time.NewTicker(100 * time.Millisecond)
@@ -1196,6 +1199,8 @@ func (b *NodeBuilder) BuildL3OnL2(t *testing.T) func() {
 		b.NoHistoryIndexDelay,
 	)
 
+	b.waitForMelToReadInitMsg(t, b.L3)
+
 	return func() {
 		b.L3.cleanup()
 	}
@@ -1231,9 +1236,7 @@ func (b *NodeBuilder) BuildL2OnL1(t *testing.T) func() {
 		b.NoHistoryIndexDelay,
 	)
 
-	if b.nodeConfig.MessageExtraction.Enable {
-		b.waitForMelToReadInitMsg(t, b.L2)
-	}
+	b.waitForMelToReadInitMsg(t, b.L2)
 
 	b.waitForNodeToCatchUpWithParentChain(t)
 
@@ -1372,9 +1375,7 @@ func (b *NodeBuilder) BuildL2(t *testing.T) func() {
 
 	b.L2.ExecNode = execNode
 	b.L2.cleanup = cleanup
-	if b.nodeConfig.MessageExtraction.Enable {
-		b.waitForMelToReadInitMsg(t, b.L2)
-	}
+	b.waitForMelToReadInitMsg(t, b.L2)
 	return func() {
 		if b.WithPrestateTracerChecks {
 			AutomatedPrestateTracerTest(t, b.L2)
