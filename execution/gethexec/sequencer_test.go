@@ -485,6 +485,35 @@ func TestFailQueuedItemsResolvesAllQueues(t *testing.T) {
 	}
 }
 
+// TestPausedSequencerTakesNoDelayedTurn fails loudly if the check regresses: the engine has no
+// chain, so a delayed turn panics instead of returning.
+func TestPausedSequencerTakesNoDelayedTurn(t *testing.T) {
+	engine := &ExecutionEngine{}
+	engine.delayedMsgs.Push(&delayedMsg{msgIdx: 7})
+	configFetcher := func() *SequencerConfig { c := DefaultSequencerConfig; return &c }
+	seq, err := NewSequencer(engine, nil, configFetcher, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seq.IsActive() {
+		t.Fatal("a freshly constructed sequencer should be paused")
+	}
+
+	sequencedMsg, wait := seq.StartSequencing(context.Background())
+	if sequencedMsg != nil {
+		t.Error("paused sequencer sequenced a delayed message")
+	}
+	if wait == 0 {
+		t.Error("paused sequencer returned a zero wait, which hot-spins the sequencing loop")
+	}
+	if seq.execEngine.delayedMsgs.Len() != 1 {
+		t.Error("delayed message should stay queued while paused")
+	}
+	if seq.sequencingState.lastTurn != noSequencingTurn {
+		t.Errorf("lastTurn = %v, want noSequencingTurn", seq.sequencingState.lastTurn)
+	}
+}
+
 func TestSequencerDoesntBlockWithoutTransactions(t *testing.T) {
 	engine := &ExecutionEngine{}
 	configFetcher := func() *SequencerConfig { c := DefaultSequencerConfig; return &c }
@@ -492,6 +521,7 @@ func TestSequencerDoesntBlockWithoutTransactions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	seq.Activate() // without this the paused sequencer returns before the turn decision
 
 	done := make(chan time.Duration, 1)
 	go func() {
