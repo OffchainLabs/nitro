@@ -98,7 +98,6 @@ type Config struct {
 	ExecutionRPCClient       rpcclient.ClientConfig         `koanf:"execution-rpc-client" reload:"hot"`
 	// MELRPCClient, when its URL is set, points this node at a remote MEL provider on the
 	// "meldataprovider" namespace.
-	// TODO(NIT-5724): the proof-data API defines what this client requests.
 	MELRPCClient         rpcclient.ClientConfig           `koanf:"mel-rpc-client" reload:"hot"`
 	VersionAlerterServer nitroversionalerter.ServerConfig `koanf:"version-alerter-server" reload:"hot"`
 }

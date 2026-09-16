@@ -2,9 +2,6 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Integration tests for the `meldataprovider` surface: drive `MelApiHandler`
 //! over a `MockMelProvider`, asserting the JSON wire shapes.
-//!
-//! TODO(NIT-5724): the proof-data API replaces `getProofData`'s stub body with a
-//! real request/response. Extend this harness rather than rebuilding it.
 
 use std::sync::Arc;
 

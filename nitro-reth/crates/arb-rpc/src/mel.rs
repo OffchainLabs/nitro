@@ -6,10 +6,6 @@
 //! The wire contract mirrors nitro (`arbnode/mel/rpc_runner`, namespace const
 //! `mel.RPCNamespace = "meldataprovider"`). Any change to a method name,
 //! argument, return shape, or error string must land in BOTH repos.
-//!
-//! TODO(NIT-5724): replace the `getProofData` stub with the proof-data API.
-//! Requests identify the target block, the `MELConfig` address, and the required
-//! inbox inputs; responses carry preimages keyed by type and hash.
 
 use jsonrpsee::{core::RpcResult, proc_macros::rpc};
 
@@ -32,6 +28,7 @@ pub enum MelProviderError {
 /// The seam a MEL provider backing implements.
 #[async_trait::async_trait]
 pub trait MelProvider: Send + Sync + 'static {
+    // TODO(NIT-5724): replace the `getProofData` stub with the proof-data API.
     async fn get_proof_data(&self) -> MelProviderResult<()>;
 }
 

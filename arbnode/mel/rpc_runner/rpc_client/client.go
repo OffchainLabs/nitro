@@ -2,10 +2,6 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 // Package melrpcclient reaches a remote MEL provider over the "meldataprovider" namespace.
-//
-// TODO(NIT-5724): getProofData is a stub. The proof-data API defines the real request —
-// target block, MELConfig address, required inbox inputs — and a response carrying preimages
-// keyed by type and hash.
 package melrpcclient
 
 import (
@@ -45,6 +41,7 @@ func (c *Client) StopAndWait() {
 }
 
 // GetProofData requests proof data for the provider's target snapshot.
+// TODO(NIT-5724): replace the `getProofData` stub with the proof-data API.
 func (c *Client) GetProofData(ctx context.Context) error {
 	return convertError(c.client.CallContext(ctx, nil, mel.RPCNamespace+"_getProofData"))
 }

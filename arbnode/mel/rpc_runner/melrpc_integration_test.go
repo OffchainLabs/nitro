@@ -3,9 +3,6 @@
 
 // Package melrpcrunner_test covers the meldataprovider transport end to end: a Go server on
 // the namespace, the real client against it.
-//
-// TODO(NIT-5724): the proof-data API replaces getProofData's stub. Extend this harness rather
-// than rebuilding it.
 package melrpcrunner_test
 
 import (
