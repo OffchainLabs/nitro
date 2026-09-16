@@ -694,6 +694,8 @@ mod tests {
             Opcode::GetGlobalStateU64,
             Opcode::SetGlobalStateU64,
             Opcode::ValidateCertificate,
+            Opcode::GetEndParentChainBlockHash,
+            Opcode::GetMelMetaHash,
             Opcode::ReadPreImage,
             Opcode::ReadInboxMessage,
             Opcode::LinkModule,
