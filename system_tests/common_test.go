@@ -2003,7 +2003,8 @@ var (
 	smallStepChallengeLeafHeight = uint64(1 << 10)
 )
 
-const deployOnParentChainTimeout = 10 * time.Minute
+// deployOnParentChainTimeout has to exceed bold/retry's 30-second sleep between attempts.
+const deployOnParentChainTimeout = 2 * time.Minute
 
 // deployCustomDAOSP deploys the OneStepProver contracts configured for custom DA.
 // Returns the address of the custom OneStepProofEntry contract.
