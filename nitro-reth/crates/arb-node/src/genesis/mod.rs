@@ -7,7 +7,7 @@ mod arbos;
 use std::collections::BTreeMap;
 
 use ::arbos::{header::compute_arbos_mixhash, types::ParsedInitMessage};
-use alloy_genesis::{ChainConfig, Genesis, GenesisAccount};
+use alloy_genesis::{Genesis, GenesisAccount};
 use alloy_primitives::{Address, B256, Bytes, U256};
 pub use arbos::{
     ArbOSInit, DEFAULT_CHAIN_OWNER, INITIAL_ARBOS_VERSION, apply_cached_init,
@@ -16,41 +16,15 @@ pub use arbos::{
 use eyre::{ensure, eyre};
 use revm::database::{EmptyDB, State, StateBuilder};
 use revm_database::states::bundle_state::BundleRetention;
-use serde::Deserialize;
+
+use crate::chainspec::ArbitrumChainConfig;
 
 const NITRO_GENESIS_GAS_LIMIT: u64 = 1 << 50;
 const NITRO_GENESIS_BASE_FEE: u128 = 100_000_000;
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct ArbitrumChainConfig {
-    #[serde(rename = "EnableArbOS")]
-    enable_arbos: bool,
-    #[serde(rename = "InitialArbOSVersion")]
-    initial_arbos_version: u64,
-    initial_chain_owner: Address,
-    #[serde(default)]
-    genesis_block_num: u64,
-}
-
-impl ArbitrumChainConfig {
-    fn required(config: &ChainConfig) -> eyre::Result<Self> {
-        let config: Self = config
-            .extra_fields
-            .get_deserialized("arbitrum")
-            .ok_or_else(|| eyre!("chain config has no arbitrum settings"))?
-            .map_err(|err| eyre!("invalid arbitrum chain config: {err}"))?;
-        ensure!(config.enable_arbos, "arbitrum EnableArbOS must be true");
-        ensure!(
-            config.initial_arbos_version != 0,
-            "arbitrum InitialArbOSVersion must be greater than zero"
-        );
-        Ok(config)
-    }
-}
-
 pub(crate) fn build_genesis(
     mut genesis: Genesis,
+    arbitrum: &ArbitrumChainConfig,
     serialized_chain_config: Vec<u8>,
     initial_l1_base_fee: U256,
     arbos_init: ArbOSInit,
@@ -59,7 +33,6 @@ pub(crate) fn build_genesis(
         !serialized_chain_config.is_empty(),
         "serialized chain config is empty"
     );
-    let arbitrum = ArbitrumChainConfig::required(&genesis.config)?;
     let chain_id = genesis.config.chain_id;
     ensure!(chain_id != 0, "arbitrum chain id must be greater than zero");
     ensure!(
@@ -173,6 +146,10 @@ mod tests {
         }
     }
 
+    fn arbitrum(serialized_chain_config: &str) -> eyre::Result<ArbitrumChainConfig> {
+        ArbitrumChainConfig::from_chain_config(&genesis(serialized_chain_config).config)
+    }
+
     fn build(
         serialized_chain_config: String,
         initial_l1_base_fee: u64,
@@ -180,6 +157,7 @@ mod tests {
     ) -> eyre::Result<Genesis> {
         build_genesis(
             genesis(&serialized_chain_config),
+            &arbitrum(&serialized_chain_config)?,
             serialized_chain_config.into_bytes(),
             U256::from(initial_l1_base_fee),
             arbos_init,
@@ -191,7 +169,6 @@ mod tests {
         let serialized_chain_config = serialized_chain_config(0);
         let genesis = build_genesis(
             Genesis {
-                config: serde_json::from_str(&serialized_chain_config).expect("parse chain config"),
                 nonce: u64::MAX,
                 extra_data: Bytes::from_static(&[0x12, 0x34]),
                 mix_hash: B256::repeat_byte(0x11),
@@ -199,8 +176,9 @@ mod tests {
                 gas_limit: 2,
                 base_fee_per_gas: Some(2),
                 coinbase: Address::repeat_byte(0x22),
-                ..Default::default()
+                ..genesis(&serialized_chain_config)
             },
+            &arbitrum(&serialized_chain_config).expect("Arbitrum config"),
             serialized_chain_config.into_bytes(),
             U256::from(1),
             ArbOSInit::default(),
@@ -327,9 +305,9 @@ mod tests {
                 private_key: None,
             },
         );
-
         let genesis = build_genesis(
             genesis,
+            &arbitrum(&serialized_chain_config).expect("Arbitrum config"),
             serialized_chain_config.into_bytes(),
             U256::ZERO,
             ArbOSInit::default(),
@@ -369,8 +347,10 @@ mod tests {
 
     #[test]
     fn rejects_empty_serialized_chain_config() {
+        let serialized_chain_config = serialized_chain_config(0);
         let error = build_genesis(
-            genesis(&serialized_chain_config(0)),
+            genesis(&serialized_chain_config),
+            &arbitrum(&serialized_chain_config).expect("Arbitrum config"),
             Vec::new(),
             U256::ZERO,
             ArbOSInit::default(),
