@@ -4,9 +4,7 @@
 //! (`arbos/block_processor.go`).
 
 use arb_chainspec::arbos_version::{ARBOS_VERSION_50, ARBOS_VERSION_FIX_REDEEM_GAS};
-
-/// Standard Ethereum transaction gas; the compute-charging floor.
-pub const TX_GAS: u64 = 21_000;
+use arb_primitives::TX_GAS;
 
 /// Per-block compute budget for block gas rate limiting. Caps the compute portion of gas: total
 /// minus the L1 poster component. Distinct from the header gas limit.

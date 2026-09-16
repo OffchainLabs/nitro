@@ -15,9 +15,8 @@ use arb_executor_tests::helpers::{
     ExecutorScaffold, ONE_ETH, ONE_GWEI, RECIPIENT, alice, alice_key, balance_of, bob, bob_key,
     charlie, charlie_key, deploy_contract, fund_account, nonce_of, recover, sign_legacy,
 };
-use arb_primitives::{ArbTransactionSigned, signed_tx::ArbTypedTransaction};
+use arb_primitives::{ArbTransactionSigned, TX_GAS, signed_tx::ArbTypedTransaction};
 use arb_test_utils::{ArbosHarness, EmptyDb};
-use arbos::compute_budget::TX_GAS;
 use reth_chainspec::ChainSpec;
 use reth_evm::{ConfigureEvm, EvmEnv};
 use revm::{database::State, primitives::hardfork::SpecId};

@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 use alloy_primitives::{Address, B256, U256};
 use arb_chainspec::arbos_version as arb_ver;
+use arb_primitives::TX_GAS;
 
 use crate::{l1_pricing, retryables, util::BalanceError};
 
@@ -645,9 +646,6 @@ pub struct SubmitRetryableFees {
     /// Error if validation fails.
     pub error: Option<String>,
 }
-
-/// Standard Ethereum base transaction gas.
-pub const TX_GAS: u64 = 21_000;
 
 // =====================================================================
 // Helper functions

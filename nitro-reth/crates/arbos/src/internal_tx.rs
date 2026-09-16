@@ -2,6 +2,7 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_primitives::{Address, B256, U256};
 use arb_chainspec::arbos_version;
+use arb_primitives::TX_GAS;
 use arb_storage::{StorageBackend, StorageError};
 
 use crate::{
@@ -11,9 +12,6 @@ use crate::{
     types::{BatchDataStats, legacy_cost_for_stats},
     util::BalanceError,
 };
-
-/// Standard Ethereum base transaction gas.
-const TX_GAS: u64 = 21_000;
 
 /// Errors raised while decoding or applying an ArbOS internal transaction.
 #[derive(thiserror::Error, Debug)]
