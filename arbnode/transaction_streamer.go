@@ -39,6 +39,7 @@ import (
 	"github.com/offchainlabs/nitro/staker"
 	"github.com/offchainlabs/nitro/util"
 	"github.com/offchainlabs/nitro/util/arbmath"
+	"github.com/offchainlabs/nitro/util/changefeed"
 	"github.com/offchainlabs/nitro/util/containers"
 	"github.com/offchainlabs/nitro/util/sharedmetrics"
 	"github.com/offchainlabs/nitro/util/stopwaiter"
@@ -80,7 +81,7 @@ type TransactionStreamer struct {
 	blockProductionMutex sync.Mutex
 	reorgMutex           sync.RWMutex
 	newMessageNotifier   chan struct{}
-	messageCountFeed     countFeed
+	messageCountFeed     changefeed.Feed
 
 	nextAllowedFeedReorgLog time.Time
 
@@ -322,7 +323,7 @@ func (s *TransactionStreamer) commitMessageCount(batch ethdb.Batch) error {
 	if err := batch.Write(); err != nil {
 		return err
 	}
-	s.messageCountFeed.notify()
+	s.messageCountFeed.Notify()
 	return nil
 }
 
@@ -653,7 +654,7 @@ func (s *TransactionStreamer) getMessageWithMetadataAndBlockInfo(msgIdx arbutil.
 // SubscribeMessageCount signals every change to the persisted message count,
 // reorgs included, and returns a function that stops delivery.
 func (s *TransactionStreamer) SubscribeMessageCount() (<-chan struct{}, func()) {
-	return s.messageCountFeed.subscribe()
+	return s.messageCountFeed.Subscribe()
 }
 
 // Note: if changed to acquire the mutex, some internal users may need to be updated to a non-locking version.

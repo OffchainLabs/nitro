@@ -26,6 +26,7 @@ import (
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/daprovider"
 	"github.com/offchainlabs/nitro/staker"
+	"github.com/offchainlabs/nitro/util/changefeed"
 	"github.com/offchainlabs/nitro/util/containers"
 )
 
@@ -41,8 +42,8 @@ type InboxTracker struct {
 	validator  *staker.BlockValidator
 	dapReaders *daprovider.DAProviderRegistry
 
-	batchCountFeed   countFeed
-	delayedCountFeed countFeed
+	batchCountFeed   changefeed.Feed
+	delayedCountFeed changefeed.Feed
 
 	batchMetaMutex sync.Mutex
 	batchMeta      *containers.LruCache[uint64, mel.BatchMetadata]
@@ -65,13 +66,13 @@ func (t *InboxTracker) SetBlockValidator(validator *staker.BlockValidator) {
 // SubscribeBatchCount signals every change to the persisted sequencer batch
 // count, reorgs included, and returns a function that stops delivery.
 func (t *InboxTracker) SubscribeBatchCount() (<-chan struct{}, func()) {
-	return t.batchCountFeed.subscribe()
+	return t.batchCountFeed.Subscribe()
 }
 
 // SubscribeDelayedCount signals every change to the persisted delayed message
 // count, reorgs included, and returns a function that stops delivery.
 func (t *InboxTracker) SubscribeDelayedCount() (<-chan struct{}, func()) {
-	return t.delayedCountFeed.subscribe()
+	return t.delayedCountFeed.Subscribe()
 }
 
 func (t *InboxTracker) Initialize() error {
@@ -538,7 +539,7 @@ func (t *InboxTracker) setDelayedCountReorgAndWriteBatch(batch ethdb.Batch, firs
 		if err := batch.Write(); err != nil {
 			return err
 		}
-		t.delayedCountFeed.notify()
+		t.delayedCountFeed.Notify()
 		return nil
 	}
 
@@ -569,8 +570,8 @@ func (t *InboxTracker) setDelayedCountReorgAndWriteBatch(batch ethdb.Batch, firs
 	if err := t.txStreamer.ReorgAtAndEndBatch(batch, prevMessageCount); err != nil {
 		return err
 	}
-	t.delayedCountFeed.notify()
-	t.batchCountFeed.notify()
+	t.delayedCountFeed.Notify()
+	t.batchCountFeed.Notify()
 	return nil
 }
 
@@ -791,7 +792,7 @@ func (t *InboxTracker) AddSequencerBatches(ctx context.Context, client *ethclien
 	if err != nil {
 		return err
 	}
-	t.batchCountFeed.notify()
+	t.batchCountFeed.Notify()
 
 	// Update the batchMeta cache immediately after writing the batch
 	t.batchMetaMutex.Lock()
@@ -877,7 +878,7 @@ func (t *InboxTracker) ReorgBatchesTo(count uint64) error {
 	if err := t.txStreamer.ReorgAtAndEndBatch(dbBatch, prevBatchMeta.MessageCount); err != nil {
 		return err
 	}
-	t.batchCountFeed.notify()
+	t.batchCountFeed.Notify()
 	return nil
 }
 
