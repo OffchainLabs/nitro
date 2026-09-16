@@ -529,6 +529,11 @@ type Sequencer struct {
 	blockTxOrderer containers.Option[txOrderer]
 
 	loggedOrderingStrategy string
+
+	// blockThrottlesForTesting, when non-nil, records the throttle chosen after each produced
+	// block, letting tests assert the block pacing without timing block arrivals. Keyed by
+	// block hash; guarded by createBlockMutex.
+	blockThrottlesForTesting map[common.Hash]time.Duration
 }
 
 func NewSequencer(
@@ -929,12 +934,20 @@ func (s *Sequencer) Activate() {
 
 func (s *Sequencer) Pause() {
 	s.forwarderMutex.Lock()
-	defer s.forwarderMutex.Unlock()
 	if s.forwarder != nil {
 		s.forwarder.Disable()
 		s.forwarder = nil
 	}
 	s.isActive = false
+	s.forwarderMutex.Unlock()
+	s.waitForInFlightSequencingTurn()
+}
+
+// waitForInFlightSequencingTurn returns once no sequencing turn is running. A caller that clears
+// isActive first also stops the next turn, which re-reads the flag under this mutex.
+func (s *Sequencer) waitForInFlightSequencingTurn() {
+	s.createBlockMutex.Lock()
+	defer s.createBlockMutex.Unlock()
 }
 
 var ErrNoSequencer = errors.New("sequencer temporarily not available")
@@ -1213,9 +1226,6 @@ func readBaseFeeAndCollectTips(statedb *state.StateDB) (*big.Int, bool, error) {
 }
 
 func (s *Sequencer) createBlockWithRegularTxs(ctx context.Context) (*execution.SequencedMsg, time.Duration) {
-	s.createBlockMutex.Lock()
-	defer s.createBlockMutex.Unlock()
-
 	config := s.config()
 	latestHeader := s.execEngine.bc.CurrentBlock()
 	statedb, err := s.execEngine.bc.StateAt(latestHeader)
@@ -1253,7 +1263,14 @@ func (s *Sequencer) createBlockWithRegularTxs(ctx context.Context) (*execution.S
 		s.blockTxOrderer = containers.None[txOrderer]()
 	}()
 
-	return s.createBlockWithTxOrderer(ctx, orderer, statedb)
+	sequencedMsg, throttle := s.createBlockWithTxOrderer(ctx, orderer, statedb)
+
+	// For testing, record the throttle duration for this block hash so tests can assert on it.
+	if s.blockThrottlesForTesting != nil {
+		s.blockThrottlesForTesting[sequencedMsg.MsgResult.BlockHash] = throttle
+	}
+
+	return sequencedMsg, throttle
 }
 
 // createBlockWithTxOrderer creates one block from the txs yielded by the orderer; split from
@@ -1796,9 +1813,27 @@ func (s *Sequencer) QueuedTxCount() int {
 	return len(s.txQueue)
 }
 
+// WaitForSequencingPassForTesting blocks until any in-flight sequencing turn has finished, so a
+// test can assert on what that turn did. Tests do not need it after Pause, which waits already.
 func (s *Sequencer) WaitForSequencingPassForTesting() {
+	s.waitForInFlightSequencingTurn()
+}
+
+// RecordBlockThrottlesForTesting makes the sequencer record the throttle it chooses after each
+// produced block, read back through BlockThrottleForTesting.
+func (s *Sequencer) RecordBlockThrottlesForTesting() {
 	s.createBlockMutex.Lock()
 	defer s.createBlockMutex.Unlock()
+	s.blockThrottlesForTesting = make(map[common.Hash]time.Duration)
+}
+
+// TakeBlockThrottlesForTesting returns the recorded throttles and stops recording.
+func (s *Sequencer) TakeBlockThrottlesForTesting() map[common.Hash]time.Duration {
+	s.createBlockMutex.Lock()
+	defer s.createBlockMutex.Unlock()
+	throttles := s.blockThrottlesForTesting
+	s.blockThrottlesForTesting = nil
+	return throttles
 }
 
 func (s *Sequencer) hasPendingRegularTxs() bool {
@@ -1836,16 +1871,22 @@ func (s *Sequencer) AppendLastSequencedBlock() error {
 }
 
 func (s *Sequencer) StartSequencing(ctx context.Context) (*execution.SequencedMsg, time.Duration) {
+	// Held for the whole turn so Pause can wait out one already running.
+	s.createBlockMutex.Lock()
+	defer s.createBlockMutex.Unlock()
+
 	s.pendingDelayedMsgCommit = false
 	config := s.config()
 
 	// Service the nonceFailures cache every turn, regardless of which turn is
 	// taken (or none), so stuck entries are expired even when there are no other
 	// pending regular txs.
-	s.createBlockMutex.Lock()
 	s.nonceFailures.Resize(config.NonceFailureCacheSize)
 	s.expireNonceFailures()
-	s.createBlockMutex.Unlock()
+
+	if !s.IsActive() {
+		return nil, min(config.PollInterval, config.MaxBlockSpeed)
+	}
 
 	now := time.Now()
 	turn, wait := decideSequencingTurn(

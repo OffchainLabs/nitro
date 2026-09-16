@@ -9,13 +9,29 @@ go-ethereum (geth) process as the parent chain (the "external L1").
 make test-go-deps
 ```
 
-This builds everything the tests need, including one pinned geth binary per
-L1 fork preset listed in `l1-forks.json`. The binaries land in
-`target/bin/l1-<name>/geth` and are rebuilt only when a pin in that file
-changes. To build just the geth binaries:
+This builds everything the tests need, including the pinned geth binary for
+one L1 fork preset from `l1-forks.json`. It goes to
+`target/bin/l1-<name>/geth` and is rebuilt only when that preset's pin
+changes. To build just the geth binary:
 
 ```bash
 make build-upstream-geth
+```
+
+`NITRO_TEST_L1_FORK` picks the preset to build, the same variable the tests
+read, so switching preset means building its geth first:
+
+```bash
+NITRO_TEST_L1_FORK=osaka make build-upstream-geth
+```
+
+A preset whose `gethPin` names a branch rather than a release resolves to
+whatever that branch points at when the binary is built. Make treats the
+binary as up to date afterwards, so CI can be running a newer geth than you
+are under the same pin. Delete the binary to pick the branch up again:
+
+```bash
+rm -f target/bin/l1-amsterdam/geth && make build-upstream-geth
 ```
 
 ## Running a test against a given L1 fork
@@ -25,8 +41,15 @@ Pick the fork preset with `NITRO_TEST_L1_FORK`. The value must be one of the
 of the file is used.
 
 ```bash
-NITRO_TEST_L1_FORK=amsterdam go test ./system_tests -run '^TestBlockHash$' -count=1
+NITRO_TEST_L1_FORK=amsterdam go test ./system_tests -run '^TestExternalL1AmsterdamTransition$' -count=1
 ```
+
+That test asserts on Amsterdam-only header fields, so it skips under any other
+preset, and a skip still prints `ok` and exits 0.
+
+System tests v2 (`system_tests/v2`) has no equivalent yet: its `WithL1()` helper
+builds an in-process L1 and does not honor `NITRO_TEST_L1_FORK`, so there is
+currently no way to run a v2 scenario against a specific L1 fork preset.
 
 Each test that starts an external L1 logs which preset and binary it used:
 
@@ -49,7 +72,7 @@ the pinned one. `NITRO_TEST_L1_FORK` still selects the preset, so the expected
 fork schedule and the genesis overrides come from the matching entry.
 
 ```bash
-NITRO_TEST_L1_GETH=/path/to/geth NITRO_TEST_L1_FORK=osaka go test ./system_tests -run '^TestBlockHash$' -count=1
+NITRO_TEST_L1_GETH=/path/to/geth NITRO_TEST_L1_FORK=amsterdam go test ./system_tests -run '^TestExternalL1AmsterdamTransition$' -count=1
 ```
 
 ## Where the code lives

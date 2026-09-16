@@ -26,9 +26,12 @@ import (
 var pgaOrderingTests []systest.Scenario
 
 func appendTest(scenario systest.Scenario, name string, opts ...systest.TestOption) {
+	pgaOrderingTests = appendScenario(pgaOrderingTests, scenario, name, opts...)
+}
+
+func appendScenario(tests []systest.Scenario, scenario systest.Scenario, name string, opts ...systest.TestOption) []systest.Scenario {
 	opts = append(opts, systest.Named(name))
-	scenario = systest.Test(scenario, opts...)
-	pgaOrderingTests = append(pgaOrderingTests, scenario)
+	return append(tests, systest.Test(scenario, opts...))
 }
 
 const (
@@ -40,19 +43,25 @@ const (
 	// The filler's encoding adds 100 to 120 bytes to its calldata, so it fits the budget and
 	// leaves less than a plain transfer tx (about 110 bytes) behind it.
 	fillerDataLen = smallBlockDataBudget - 150
+	// The calldata alone exceeds the budget, so the tx is oversized regardless of its encoding.
+	oversizedDataLen = smallBlockDataBudget + 500
 )
+
+// pgaExecConfig tunes the sequencer for the PGA scenarios; withPGA pairs it with the ArbOS
+// version whose tip collection activates the orderer.
+var pgaExecConfig = systest.WithExecConfigOverride(func(c *gethexec.Config) {
+	c.Sequencer.MaxBlockSpeed = pgaMaxBlockSpeed
+	c.Sequencer.QueueTimeout = pgaQueueTimeout
+	c.Sequencer.NonceFailureCacheExpiry = time.Minute
+	c.Sequencer.PGA.DangerousForceFIFO = false
+	c.Sequencer.PGA.RoundsPerBlock = pgaRoundsPerBlock
+})
 
 // withPGA runs the sequencer with the auction orderer. The orderer only activates on a
 // collect-tips chain, which each scenario enables through enableCollectTips.
 var withPGA = systest.Compose(
 	systest.WithArbOS(params.ArbosVersion_60),
-	systest.WithExecConfigOverride(func(c *gethexec.Config) {
-		c.Sequencer.MaxBlockSpeed = pgaMaxBlockSpeed
-		c.Sequencer.QueueTimeout = pgaQueueTimeout
-		c.Sequencer.NonceFailureCacheExpiry = time.Minute
-		c.Sequencer.PGA.DangerousForceFIFO = false
-		c.Sequencer.PGA.RoundsPerBlock = pgaRoundsPerBlock
-	}),
+	pgaExecConfig,
 )
 
 var withFIFO = systest.Compose(
@@ -74,10 +83,14 @@ var withSmallBlockDataBudget = systest.WithExecConfigOverride(func(c *gethexec.C
 
 // enableCollectTips flips the chain onto tip collection, which is what activates the PGA orderer.
 func enableCollectTips(env *systest.Env) {
+	setCollectTips(env, true)
+}
+
+func setCollectTips(env *systest.Env, collect bool) {
 	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)
 	env.Require(err)
 	opts := env.L2.TransactOpts("Owner")
-	tx, err := arbOwner.SetCollectTips(&opts, true)
+	tx, err := arbOwner.SetCollectTips(&opts, collect)
 	env.Require(err)
 	env.L2.EnsureTxSucceeded(tx)
 }

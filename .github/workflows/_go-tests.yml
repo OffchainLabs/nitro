@@ -15,6 +15,11 @@ on:
         required: true
         type: string
         description: "The external L1 fork preset."
+      cache-save:
+        required: false
+        type: boolean
+        default: true
+        description: "Whether these legs save the Go build cache. Callers pass false when shorter jobs on the same commit already save it."
       run-defaults-a:
         required: false
         type: boolean
@@ -37,6 +42,9 @@ on:
         required: false
         type: boolean
       run-challenge-b:
+        required: false
+        type: boolean
+      run-challenge-c:
         required: false
         type: boolean
       run-l3challenge:
@@ -90,6 +98,20 @@ on:
       run-systest-race:
         required: false
         type: boolean
+      run-systest-reth:
+        required: false
+        type: boolean
+      run-filtered:
+        required: false
+        type: boolean
+      test-filter:
+        required: false
+        type: string
+        description: "Filtered mode: the Go test name pattern, passed to gotestsum.sh --run."
+      test-packages:
+        required: false
+        type: string
+        description: "Filtered mode: packages to test. Defaults to gotestsum.sh's own default."
 
 permissions:
   contents: read
@@ -111,7 +133,7 @@ jobs:
     # execution-spec-tests is the one mode that legitimately needs longer: it also
     # builds the nitro-node-dev image (~15m) and then walks ~4.5k spec tests
     # serially at ~1.6s each, for ~2.4h total (NIT-5479).
-    timeout-minutes: ${{ inputs.run-execution-spec-tests && 150 || 90 }}
+    timeout-minutes: ${{ inputs.run-execution-spec-tests && 150 || inputs.run-systest-reth && 120 || 90 }}
     services:
       redis:
         # Only the redis test steps use an external redis instance (--test_redis).
@@ -133,6 +155,8 @@ jobs:
 
       - name: Setup CI
         uses: ./.github/actions/ci-setup
+        with:
+          cache-save: ${{ inputs.cache-save }}
 
       - name: Set environment variables
         env:
@@ -160,12 +184,17 @@ jobs:
           NODE_OPTIONS: --report-on-signal --report-signal=SIGUSR2 --report-directory=${{ github.workspace }}/hang-reports
         run: ${{ github.workspace }}/.github/workflows/buildWithRetry.sh
 
-      - name: Build node dependencies
-        timeout-minutes: 20
-        run: make -j "${BUILD_JOBS:-$(nproc)}" build-node-deps
+      - name: Cache nitro-reth build
+        if: inputs.run-systest-reth
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: nitro-reth
 
-      - name: Build external L1 geth
-        run: make -j8 build-upstream-geth
+      - name: Build arb-reth
+        if: inputs.run-systest-reth
+        timeout-minutes: 40
+        working-directory: nitro-reth
+        run: cargo build --locked --release -p arb-reth
 
       # --------------------- PATHDB MODE ---------------------
 
@@ -244,6 +273,14 @@ jobs:
           --tags systest --packages './system_tests/v2/systest'
           --timeout 70m --junitfile test-results/junit-systest-pebble.xml
           --systest-args '-systest.max-weight=16 -systest.matrix.db-engine=pebble'
+
+      - name: run v2 system tests (reth follower smoketest)
+        if: inputs.run-systest-reth
+        run: >-
+          ${{ github.workspace }}/.github/workflows/gotestsum.sh
+          --tags systest --packages './system_tests/v2/systest'
+          --timeout 20m --junitfile test-results/junit-systest-reth.xml
+          --systest-args '-systest.tests=MultiNodeSync,DelayInboxSimple,DepositETH -systest.follower-exec=${{ github.workspace }}/nitro-reth/target/release/arb-reth'
 
       - name: run v2 system tests (race)
         if: inputs.run-systest-race
@@ -344,23 +381,38 @@ jobs:
 
       # --------------------- CHALLENGE MODES ---------------------
 
-      # The challenge suite is split across two shards to keep wall-clock off the
-      # CI critical path. The ~8 heavy TestChallengeProtocolBOLD* system tests run
-      # serially at ~4.5min each; the CustomDA group (A) balances against the
-      # ReadInbox/StartStep group plus all the fast tests (B), ~18min each.
-      - name: run challenge tests (CustomDA, A-batch)
+      # Three shards balanced on measured time, not on what the tests are about:
+      # eight heavy TestChallengeProtocolBOLD* run serially at 5.3-6.3 min each,
+      # A and B name three apiece and C sweeps the rest, so a new TestChallenge*
+      # still runs somewhere. C's --skip must list exactly the names A and B run,
+      # or a test is dropped or runs twice. The anchors are load-bearing:
+      # unanchored, TestChallengeProtocolBOLDReadInboxChallenge also matches
+      # ...ReadInboxChallengeWithExternalSigner, running it in two shards. Each
+      # pattern stays on one line because `run: >-` folds a newline into a space.
+      - name: run challenge tests (A-batch)
         if: inputs.run-challenge-a
         run: >-
           ${{ github.workspace }}/.github/workflows/gotestsum.sh --tags challengetest
-          --run TestChallengeProtocolBOLDCustomDA --timeout 70m $COVER
+          --run '^(TestChallengeProtocolBOLDCustomDA_UntrustedSignerCert|TestChallengeProtocolBOLDCustomDA_ValidCertClaimedInvalid|TestChallengeProtocolBOLDReadInboxChallengeWithExternalSigner)$'
+          --timeout 70m $COVER
           --junitfile test-results/junit-challenge-a.xml
 
       - name: run challenge tests (B-batch)
         if: inputs.run-challenge-b
         run: >-
           ${{ github.workspace }}/.github/workflows/gotestsum.sh --tags challengetest
-          --run TestChallenge --skip TestChallengeProtocolBOLDCustomDA --timeout 70m $COVER
+          --run '^(TestChallengeProtocolBOLDCustomDA_EvilDataGoodCert|TestChallengeProtocolBOLDReadInboxChallenge|TestChallengeProtocolBOLDStartStepChallenge)$'
+          --timeout 70m $COVER
           --junitfile test-results/junit-challenge-b.xml
+
+      - name: run challenge tests (C-batch, catch-all)
+        if: inputs.run-challenge-c
+        run: >-
+          ${{ github.workspace }}/.github/workflows/gotestsum.sh --tags challengetest
+          --run TestChallenge
+          --skip '^(TestChallengeProtocolBOLDCustomDA_UntrustedSignerCert|TestChallengeProtocolBOLDCustomDA_ValidCertClaimedInvalid|TestChallengeProtocolBOLDReadInboxChallengeWithExternalSigner|TestChallengeProtocolBOLDCustomDA_EvilDataGoodCert|TestChallengeProtocolBOLDReadInboxChallenge|TestChallengeProtocolBOLDStartStepChallenge)$'
+          --timeout 70m $COVER
+          --junitfile test-results/junit-challenge-c.xml
 
       - name: run L3 challenge tests
         if: inputs.run-l3challenge
@@ -423,6 +475,38 @@ jobs:
         run: >-
           ${{ github.workspace }}/.github/workflows/gotestsum.sh --timeout 70m --test_database_engine pebble
           --junitfile test-results/junit-pebble-b.xml --skip '^Test[A-N]' --reduce-parallelism
+
+      # --------------------- FILTERED MODE ---------------------
+
+      - name: run filtered tests
+        if: inputs.run-filtered
+        env:
+          TEST_FILTER: ${{ inputs.test-filter }}
+          TEST_PACKAGES: ${{ inputs.test-packages }}
+        run: |
+          # An empty pattern would silently widen to the whole suite.
+          if [ -z "$TEST_FILTER" ]; then
+            echo "::error::run-filtered requires test-filter"
+            exit 1
+          fi
+          junit=test-results/junit-filtered.xml
+          args=(--timeout 30m --run "$TEST_FILTER" --junitfile "$junit")
+          if [ -n "$TEST_PACKAGES" ]; then
+            args+=(--packages "$TEST_PACKAGES")
+          fi
+          "${{ github.workspace }}/.github/workflows/gotestsum.sh" "${args[@]}"
+          ran=0
+          skipped=0
+          if [ -f "$junit" ]; then
+            ran=$(grep -c '<testcase' "$junit" || true)
+            skipped=$(grep -c '<skipped' "$junit" || true)
+          fi
+          # A pattern matching nothing and an all-skipped run both exit 0, so
+          # without this the job passes green having executed no test.
+          if [ "$ran" -eq 0 ] || [ "$ran" -eq "$skipped" ]; then
+            echo "::error::filtered run executed no test (matched $ran, skipped $skipped) for pattern $TEST_FILTER"
+            exit 1
+          fi
 
       # --------------------- PROCESS JUNIT LOGS ---------------------
 

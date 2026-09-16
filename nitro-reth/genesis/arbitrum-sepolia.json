@@ -12,7 +12,15 @@
     "berlinBlock": 0,
     "londonBlock": 0,
     "terminalTotalDifficulty": 0,
-    "terminalTotalDifficultyPassed": true
+    "terminalTotalDifficultyPassed": true,
+    "arbitrum": {
+      "EnableArbOS": true,
+      "AllowDebugPrecompiles": false,
+      "DataAvailabilityCommittee": false,
+      "InitialArbOSVersion": 10,
+      "InitialChainOwner": "0x71B61c2E250AFa05dFc36304D6c91501bE0965D8",
+      "GenesisBlockNum": 0
+    }
   },
   "nonce": "0x0000000000000001",
   "timestamp": "0x0",

@@ -99,15 +99,18 @@ type TransactionStreamer struct {
 	// (e.g. during sync, broadcast-feed lead, or inbox reorg windows). Single-goroutine
 	// access via the executeMessages loop, so no lock is needed.
 	accNotFoundErrHandler *util.EphemeralErrorHandler
+	// Keeps a node whose init message never arrives from holding silently.
+	emptyConsensusHandler *util.EphemeralErrorHandler
 }
 
 type TransactionStreamerConfig struct {
-	MaxBroadcasterQueueSize     int           `koanf:"max-broadcaster-queue-size"`
-	MaxReorgResequenceDepth     int64         `koanf:"max-reorg-resequence-depth" reload:"hot"`
-	ExecuteMessageLoopDelay     time.Duration `koanf:"execute-message-loop-delay" reload:"hot"`
-	SyncTillBlock               uint64        `koanf:"sync-till-block"`
-	TrackBlockMetadataFrom      uint64        `koanf:"track-block-metadata-from"`
-	ShutdownOnBlockhashMismatch bool          `koanf:"shutdown-on-blockhash-mismatch"`
+	MaxBroadcasterQueueSize     int                                `koanf:"max-broadcaster-queue-size"`
+	MaxReorgResequenceDepth     int64                              `koanf:"max-reorg-resequence-depth" reload:"hot"`
+	ExecuteMessageLoopDelay     time.Duration                      `koanf:"execute-message-loop-delay" reload:"hot"`
+	SyncTillBlock               uint64                             `koanf:"sync-till-block"`
+	TrackBlockMetadataFrom      uint64                             `koanf:"track-block-metadata-from"`
+	ShutdownOnBlockhashMismatch bool                               `koanf:"shutdown-on-blockhash-mismatch"`
+	Dangerous                   TransactionStreamerDangerousConfig `koanf:"dangerous"`
 }
 
 type TransactionStreamerConfigFetcher func() *TransactionStreamerConfig
@@ -119,6 +122,7 @@ var DefaultTransactionStreamerConfig = TransactionStreamerConfig{
 	SyncTillBlock:               0,
 	TrackBlockMetadataFrom:      0,
 	ShutdownOnBlockhashMismatch: true,
+	Dangerous:                   DefaultTransactionStreamerDangerousConfig,
 }
 
 var TestTransactionStreamerConfig = TransactionStreamerConfig{
@@ -128,6 +132,7 @@ var TestTransactionStreamerConfig = TransactionStreamerConfig{
 	SyncTillBlock:               0,
 	TrackBlockMetadataFrom:      0,
 	ShutdownOnBlockhashMismatch: false,
+	Dangerous:                   DefaultTransactionStreamerDangerousConfig,
 }
 
 func TransactionStreamerConfigAddOptions(prefix string, f *pflag.FlagSet) {
@@ -137,6 +142,19 @@ func TransactionStreamerConfigAddOptions(prefix string, f *pflag.FlagSet) {
 	f.Uint64(prefix+".sync-till-block", DefaultTransactionStreamerConfig.SyncTillBlock, "node will not sync past this block")
 	f.Uint64(prefix+".track-block-metadata-from", DefaultTransactionStreamerConfig.TrackBlockMetadataFrom, "block number to start saving blockmetadata, 0 to disable")
 	f.Bool(prefix+".shutdown-on-blockhash-mismatch", DefaultTransactionStreamerConfig.ShutdownOnBlockhashMismatch, "when true (default), on a feed-vs-local block hash mismatch the node refuses to process further messages and shuts down gracefully; set to false only if you trust local execution over the feed and want to keep processing")
+	TransactionStreamerDangerousConfigAddOptions(prefix+".dangerous", f)
+}
+
+type TransactionStreamerDangerousConfig struct {
+	CheckStoredResultBlockhash bool `koanf:"check-stored-result-blockhash"`
+}
+
+var DefaultTransactionStreamerDangerousConfig = TransactionStreamerDangerousConfig{
+	CheckStoredResultBlockhash: false,
+}
+
+func TransactionStreamerDangerousConfigAddOptions(prefix string, f *pflag.FlagSet) {
+	f.Bool(prefix+".check-stored-result-blockhash", DefaultTransactionStreamerDangerousConfig.CheckStoredResultBlockhash, "check block hash against the previously stored message result and stop processing messages in case of mismatch or if the stored result is not available; dangerous, intended only for debugging")
 }
 
 func NewTransactionStreamer(
@@ -161,6 +179,9 @@ func NewTransactionStreamer(
 		accNotFoundErrHandler: util.NewEphemeralErrorHandler(
 			5*time.Minute, AccumulatorNotFoundErr.Error(), time.Minute,
 		),
+		emptyConsensusHandler: util.NewEphemeralErrorHandler(
+			emptyConsensusErrorAfter, errConsensusEmpty.Error(), emptyConsensusWarnAfter,
+		),
 	}
 	err := streamer.cleanupInconsistentState()
 	if err != nil {
@@ -176,12 +197,19 @@ type blockHashDBValue struct {
 }
 
 const (
-	BlockHashMismatchLogMsg    = "BlockHash from feed doesn't match locally computed hash. Check feed source."
-	FailedToGetMsgResultFromDB = "Reading message result remotely."
+	BlockHashFromFeedMismatchLogMsg         = "BlockHash from feed doesn't match locally computed hash. Check feed source."
+	BlockHashFromStoredResultMismatchLogMsg = "BlockHash from stored result doesn't match locally computed hash. Refusing to process further messages."
+	FailedToGetMsgResultFromDB              = "Reading message result remotely."
 )
 
 var (
-	ErrNoMessages = errors.New("No messages stored in the database.")
+	ErrNoMessages     = errors.New("No messages stored in the database.")
+	errConsensusEmpty = errors.New("consensus DB has not received the init message")
+)
+
+const (
+	emptyConsensusWarnAfter  = 30 * time.Second
+	emptyConsensusErrorAfter = 5 * time.Minute
 )
 
 // Encodes a uint64 as bytes in a lexically sortable manner for database iteration.
@@ -1387,16 +1415,12 @@ func (s *TransactionStreamer) BlockMetadataAtMessageIndex(msgIdx arbutil.Message
 }
 
 func (s *TransactionStreamer) ResultAtMessageIndex(msgIdx arbutil.MessageIndex) (*execution.MessageResult, error) {
-	key := dbKey(schema.MessageResultPrefix, uint64(msgIdx))
-	data, err := s.db.Get(key)
-	if err == nil {
-		var msgResult execution.MessageResult
-		err = rlp.DecodeBytes(data, &msgResult)
-		if err == nil {
-			return &msgResult, nil
-		}
-	} else if !rawdb.IsDbErrNotFound(err) {
+	msgResult, err := s.loadResult(msgIdx)
+	if err != nil {
 		return nil, err
+	}
+	if msgResult != nil {
+		return msgResult, nil
 	}
 	log.Info(FailedToGetMsgResultFromDB, "msgIdx", msgIdx)
 
@@ -1404,7 +1428,7 @@ func (s *TransactionStreamer) ResultAtMessageIndex(msgIdx arbutil.MessageIndex) 
 	if s.Started() {
 		ctx = s.GetContext()
 	}
-	msgResult, err := s.execClient.ResultAtMessageIndex(msgIdx).Await(ctx)
+	msgResult, err = s.execClient.ResultAtMessageIndex(msgIdx).Await(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1424,9 +1448,35 @@ func (s *TransactionStreamer) ResultAtMessageIndex(msgIdx arbutil.MessageIndex) 
 	return msgResult, nil
 }
 
+// note: if rlp decoding of the loaded result fails, the error is ignored and nil result is returned
+func (s *TransactionStreamer) loadResult(msgIdx arbutil.MessageIndex) (*execution.MessageResult, error) {
+	key := dbKey(schema.MessageResultPrefix, uint64(msgIdx))
+	data, err := s.db.Get(key)
+	if err == nil {
+		var msgResult execution.MessageResult
+		err = rlp.DecodeBytes(data, &msgResult)
+		if err == nil {
+			return &msgResult, nil
+		}
+		log.Error("Failed to decode rlp of MessageResult loaded from database", "msgIdx", msgIdx, "err", err)
+		return nil, nil
+	} else if !rawdb.IsDbErrNotFound(err) {
+		return nil, err
+	}
+	return nil, nil
+}
+
 // Returns false to halt processing of this message when the feed's block
 // hash disagrees with ours and ShutdownOnBlockhashMismatch is set.
+// With Dangerous.CheckStoredResultBlockhash set, also halts on a missing or mismatching stored result.
 func (s *TransactionStreamer) checkResult(msgIdx arbutil.MessageIndex, msgResult *execution.MessageResult, msgAndBlockInfo *arbostypes.MessageWithMetadataAndBlockInfo) bool {
+	if s.config().Dangerous.CheckStoredResultBlockhash && !s.checkResultAgainstStored(msgIdx, msgResult) {
+		return false
+	}
+	return s.checkResultAgainstFeed(msgIdx, msgResult, msgAndBlockInfo)
+}
+
+func (s *TransactionStreamer) checkResultAgainstFeed(msgIdx arbutil.MessageIndex, msgResult *execution.MessageResult, msgAndBlockInfo *arbostypes.MessageWithMetadataAndBlockInfo) bool {
 	if msgAndBlockInfo.BlockHash == nil {
 		return true
 	}
@@ -1434,18 +1484,44 @@ func (s *TransactionStreamer) checkResult(msgIdx arbutil.MessageIndex, msgResult
 		return true
 	}
 	log.Error(
-		BlockHashMismatchLogMsg,
+		BlockHashFromFeedMismatchLogMsg,
 		"msgIdx", msgIdx,
 		"expected", msgAndBlockInfo.BlockHash,
 		"actual", msgResult.BlockHash,
 	)
 	if s.config().ShutdownOnBlockhashMismatch {
 		log.Error("refusing to process further messages due to block hash mismatch with feed; to override (only if you trust local execution over the feed), set --node.transaction-streamer.shutdown-on-blockhash-mismatch=false")
-		s.fatalErrChan <- fmt.Errorf("%s: msgIdx: %d, expectedHash: %v actualHash: %v", BlockHashMismatchLogMsg, msgIdx, msgAndBlockInfo.BlockHash, msgResult.BlockHash)
+		s.fatalErrChan <- fmt.Errorf("%s: msgIdx: %d, expectedHash: %v actualHash: %v", BlockHashFromFeedMismatchLogMsg, msgIdx, msgAndBlockInfo.BlockHash, msgResult.BlockHash)
 		return false
 	}
 	s.markMismatchedBlockMetadataMissing(msgIdx, msgAndBlockInfo)
 	return true
+}
+
+// note: missing stored result is considered fatal error
+func (s *TransactionStreamer) checkResultAgainstStored(msgIdx arbutil.MessageIndex, msgResult *execution.MessageResult) bool {
+	storedResult, err := s.loadResult(msgIdx)
+	if err != nil {
+		log.Error("Error when loading stored result", "err", err)
+		s.fatalErrChan <- fmt.Errorf("Error when loading stored result: %w", err)
+		return false
+	}
+	if storedResult == nil {
+		log.Error("check-stored-result-blockhash is set, but couldn't load result for the message index", "msgIdx", msgIdx)
+		s.fatalErrChan <- fmt.Errorf("check-stored-result-blockhash is set, but couldn't load result for msgIdx: %d", msgIdx)
+		return false
+	}
+	if msgResult.BlockHash == storedResult.BlockHash {
+		return true
+	}
+	log.Error(
+		BlockHashFromStoredResultMismatchLogMsg,
+		"msgIdx", msgIdx,
+		"expected", storedResult.BlockHash,
+		"actual", msgResult.BlockHash,
+	)
+	s.fatalErrChan <- fmt.Errorf("%s: msgIdx: %d, expectedHash: %v actualHash: %v", BlockHashFromStoredResultMismatchLogMsg, msgIdx, storedResult.BlockHash, msgResult.BlockHash)
+	return false
 }
 
 // Best-effort: failures are swallowed because the caller is on the override
@@ -1721,19 +1797,26 @@ func (s *TransactionStreamer) triggerSequencing(ctx context.Context) time.Durati
 }
 
 func (s *TransactionStreamer) execHeadMatchesConsensusHead(ctx context.Context) bool {
-	consensusHeadMsgIdx, err := s.GetHeadMessageIndex()
-	if errors.Is(err, ErrNoMessages) {
-		// Empty consensus DB; nothing for exec to catch up on.
-		return true
-	} else if err != nil {
-		log.Error("triggerSequencing failed to get consensus head msg index", "err", err)
-		return false
-	}
 	execHeadMsgIdx, err := s.execClient.HeadMessageIndex().Await(ctx)
 	if err != nil {
 		log.Error("triggerSequencing failed to get exec engine head message index", "err", err)
 		return false
 	}
+	consensusHeadMsgIdx, err := s.GetHeadMessageIndex()
+	if errors.Is(err, ErrNoMessages) {
+		if execHeadMsgIdx > 0 {
+			log.Error("exec engine head is ahead of an empty consensus DB, not sequencing", "execHeadMsgIdx", execHeadMsgIdx)
+			return false
+		}
+		// Exec already holds genesis, so a block sequenced now would have
+		// msgIdx 1 while the empty consensus DB expects 0.
+		s.emptyConsensusHandler.LogLevel(errConsensusEmpty, log.Error)("triggerSequencing waiting for the init message to reach the consensus DB")
+		return false
+	} else if err != nil {
+		log.Error("triggerSequencing failed to get consensus head msg index", "err", err)
+		return false
+	}
+	s.emptyConsensusHandler.Reset()
 	if execHeadMsgIdx < consensusHeadMsgIdx {
 		log.Debug("triggerSequencing waiting for exec engine to catch up to consensus head", "execHeadMsgIdx", execHeadMsgIdx, "consensusHeadMsgIdx", consensusHeadMsgIdx)
 		return false

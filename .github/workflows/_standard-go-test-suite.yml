@@ -16,10 +16,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test-mode: [defaults-A, defaults-B, flaky, pathdb-A, pathdb-B, consensus-execution-rpc-A, consensus-execution-rpc-B, challenge-A, challenge-B, stylus, l3challenge, systest, systest-race]
+        test-mode: [defaults-A, defaults-B, flaky, pathdb-A, pathdb-B, consensus-execution-rpc-A, consensus-execution-rpc-B, challenge-A, challenge-B, challenge-C, stylus, l3challenge, systest, systest-race, systest-reth]
     uses: ./.github/workflows/_go-tests.yml
     secrets: inherit
     with:
+      # Both callers run a shorter job on the same commit that saves the Go
+      # build cache: `fast`, ungated in merge.yml and sharing go-tests'
+      # `code_changed` gate in ci.yml, plus `validation-tests` and
+      # zk-proving.yml on the PR path. So these legs restore without racing to
+      # save it. nightly-ci.yml runs none of them and keeps the default.
+      cache-save: false
       # The fork stays in run-name (it names artifacts, which must be unique
       # across forks) but not in the job label — the caller's matrix shows it.
       run-name: ${{ matrix.test-mode }}-${{ inputs.l1-fork }}
@@ -34,7 +40,9 @@ jobs:
       run-consensus-execution-rpc-b: ${{ matrix.test-mode == 'consensus-execution-rpc-B' }}
       run-challenge-a: ${{ matrix.test-mode == 'challenge-A' }}
       run-challenge-b: ${{ matrix.test-mode == 'challenge-B' }}
+      run-challenge-c: ${{ matrix.test-mode == 'challenge-C' }}
       run-stylus: ${{ matrix.test-mode == 'stylus' }}
       run-l3challenge: ${{ matrix.test-mode == 'l3challenge' }}
       run-systest: ${{ matrix.test-mode == 'systest' }}
       run-systest-race: ${{ matrix.test-mode == 'systest-race' }}
+      run-systest-reth: ${{ matrix.test-mode == 'systest-reth' }}

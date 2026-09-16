@@ -194,14 +194,20 @@ func consume(ctx context.Context, t *testing.T, consumers []*Consumer[testReques
 		}
 		idx, c := idx, consumers[idx]
 		c.Start(ctx)
+		// A promise resolves as soon as the consumer's SetNX lands, two round
+		// trips before its XAck and XDel. The test stops consumers once every
+		// promise has resolved, so completing a message on threadCtx would let
+		// StopAndWait cancel the XDel and leave the entry in the stream. Read
+		// on threadCtx so StopAndWait can interrupt a blocked Consume, and
+		// complete on the test's ctx so the two round trips after SetNX still
+		// run.
 		c.StopWaiter.LaunchThread(
-			func(ctx context.Context) {
+			func(threadCtx context.Context) {
 				for {
-					msg, err := c.Consume(ctx)
+					msg, err := c.Consume(threadCtx)
 					if err != nil {
 						if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
 							t.Errorf("Consume() unexpected error: %v", err)
-							continue
 						}
 						return
 					}
@@ -212,15 +218,10 @@ func consume(ctx context.Context, t *testing.T, consumers []*Consumer[testReques
 					if msg.Value.IsInvalid {
 						errString := fmt.Sprintf("invalid request: %v", msg.ID)
 						if err := c.SetError(ctx, msg.ID, errString); err != nil {
-							if errors.Is(err, ErrAlreadySet) {
-								// Another consumer auto-claimed this message (e.g.
-								// because this consumer's heartbeat lapsed on a
-								// loaded runner) and responded first. That is
-								// expected at-least-once behavior; the winner owns
-								// the response, so drop this consumer's record to
-								// keep the bookkeeping exactly-once.
-								delete(gotMessages[idx], msg.ID)
-							} else {
+							// ErrAlreadySet means another consumer auto-claimed
+							// this message after a heartbeat lapse and responded
+							// first, which at-least-once delivery allows.
+							if !errors.Is(err, ErrAlreadySet) {
 								t.Errorf("Error setting a error: %v", err)
 							}
 						} else {
@@ -229,11 +230,7 @@ func consume(ctx context.Context, t *testing.T, consumers []*Consumer[testReques
 					} else {
 						resp := fmt.Sprintf("result for: %v", msg.ID)
 						if err := c.SetResult(ctx, msg.ID, testResponse{Response: resp}); err != nil {
-							if errors.Is(err, ErrAlreadySet) {
-								// See above: lost the SetResult race to another
-								// consumer that auto-claimed this message.
-								delete(gotMessages[idx], msg.ID)
-							} else {
+							if !errors.Is(err, ErrAlreadySet) {
 								t.Errorf("Error setting a result: %v", err)
 							}
 						} else {
@@ -247,7 +244,7 @@ func consume(ctx context.Context, t *testing.T, consumers []*Consumer[testReques
 	return wantResponses, wantErrors
 }
 
-func TestRedisProduceComplexFlaky(t *testing.T) {
+func TestRedisProduceComplex(t *testing.T) {
 	log.SetDefault(log.NewLogger(log.NewTerminalHandlerWithLevel(os.Stderr, log.LevelTrace, true)))
 	t.Parallel()
 	for _, tc := range []struct {
@@ -421,14 +418,16 @@ func TestRedisProduceComplexFlaky(t *testing.T) {
 				c.StopAndWait()
 			}
 
-			got, err := mergeValues(gotMessages, tc.withInvalidEntries)
-			if err != nil {
-				t.Fatalf("mergeMaps() unexpected error: %v", err)
-			}
-			// Only when there are invalid entries got will have duplicates
-			if tc.withInvalidEntries {
-				got = removeDuplicates(got)
-			}
+			// A message stolen after a heartbeat lapse can be completed by two
+			// consumers, and once the producer has read and deleted the first
+			// result the second SetNX succeeds as well. The package promises
+			// at-least-once, so compare what the consumers saw as sets; the
+			// promise checks below still require one answer per request. A
+			// duplicate key here means two consumers saw one message, which
+			// takes an autoclaim, so the strict check stays where no consumer
+			// retries: unreachable against today's code, a guard if that
+			// changes.
+			got := mergeValues(t, gotMessages, tc.notRetryingConsumers == consumersCount)
 
 			var combinedEntries []string
 			for i := 0; i < tc.numProducers; i++ {
@@ -444,13 +443,13 @@ func TestRedisProduceComplexFlaky(t *testing.T) {
 			}
 
 			sort.Strings(gotResponses)
-			wantResp := flatten(wantResponses)
+			wantResp := removeDuplicates(flatten(wantResponses))
 			if diff := cmp.Diff(wantResp, gotResponses); diff != "" {
 				t.Errorf("Unexpected diff in responses:\n%s\n", diff)
 			}
 
 			sort.Strings(gotErrors)
-			wantErr := flatten(wantErrors)
+			wantErr := removeDuplicates(flatten(wantErrors))
 			if diff := cmp.Diff(wantErr, gotErrors); diff != "" {
 				t.Errorf("Unexpected diff in errors:\n%s\n", diff)
 			}
@@ -494,22 +493,26 @@ func removeDuplicates(list []string) []string {
 	return ret
 }
 
-// mergeValues merges maps from the slice and returns their values.
-// Returns and error if there exists duplicate key.
-func mergeValues(messages []map[string]string, withInvalidEntries bool) ([]string, error) {
-	res := make(map[string]any)
+// mergeValues merges maps from the slice and returns their values, once per
+// key, failing the test on a duplicate key when checkDuplicates is set.
+func mergeValues(t *testing.T, messages []map[string]string, checkDuplicates bool) []string {
+	t.Helper()
+	res := make(map[string]struct{})
 	var ret []string
 	for _, m := range messages {
 		for k, v := range m {
-			if _, found := res[k]; found && !withInvalidEntries {
-				return nil, fmt.Errorf("duplicate key: %v", k)
+			if _, found := res[k]; found {
+				if checkDuplicates {
+					t.Errorf("duplicate key: %v", k)
+				}
+				continue
 			}
-			res[k] = v
+			res[k] = struct{}{}
 			ret = append(ret, v)
 		}
 	}
 	sort.Strings(ret)
-	return ret, nil
+	return ret
 }
 
 func filterEntries(entries []string, toSkip map[string]struct{}) []string {
