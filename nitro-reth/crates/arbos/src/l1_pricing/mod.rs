@@ -511,63 +511,81 @@ impl<D: revm::Database> L1PricingState<'_, D> {
 
         let batch_posters = self.batch_poster_table();
         let poster_state = batch_posters.open_poster(backend, batch_poster, true)?;
-        let l1_fees_available = self.l1_fees_available.get(backend)?;
+        let funds_due_for_rewards = self.funds_due_for_rewards(backend)?;
+        let mut l1_fees_available = self.l1_fees_available(backend)?;
         let units_allocated = self.allocate_units(backend, update_time, current_time)?;
         let wei_spent = self.cap_amortized_cost(backend, wei_spent, l1_basefee, units_allocated)?;
-        let reward_amount =
-            self.credit_poster_and_rewards(backend, &poster_state, wei_spent, units_allocated)?;
 
-        let mut l1_fees = l1_fees_available;
-        let mut payment_for_rewards = reward_amount;
-        if l1_fees < payment_for_rewards {
-            payment_for_rewards = l1_fees;
-        }
-        let fdr_after = self
-            .funds_due_for_rewards(backend)?
-            .saturating_sub(payment_for_rewards);
-        self.set_funds_due_for_rewards(backend, fdr_after)?;
+        let due_to_poster = poster_state.funds_due(backend)?;
+        poster_state.set_funds_due(
+            backend,
+            due_to_poster.saturating_add(wei_spent),
+            &batch_posters.total_funds_due,
+        )?;
+        let per_unit_reward = self.per_unit_reward(backend)?;
+        let reward_amount = U256::from(units_allocated).saturating_mul(U256::from(per_unit_reward));
+        let funds_due_for_rewards = funds_due_for_rewards.saturating_add(reward_amount);
+        self.set_funds_due_for_rewards(backend, funds_due_for_rewards)?;
 
+        let payment_for_rewards = reward_amount.min(l1_fees_available);
+        self.set_funds_due_for_rewards(
+            backend,
+            funds_due_for_rewards.saturating_sub(payment_for_rewards),
+        )?;
         let pay_rewards_to = self.pay_rewards_to(backend)?;
-        if payment_for_rewards > U256::ZERO {
-            // payment_for_rewards was clamped to l1_fees just above, which mirrors
-            // the L1 pricer pool balance. A typed shortfall here would indicate
-            // pool/state drift and must not block the rest of the bookkeeping.
-            let _ = transfer_fn(
-                L1_PRICER_FUNDS_POOL_ADDRESS,
-                pay_rewards_to,
-                payment_for_rewards,
-            );
-            l1_fees = l1_fees.saturating_sub(payment_for_rewards);
-            self.set_l1_fees_available(backend, l1_fees)?;
-        }
+        l1_fees_available = self.pay_from_l1_fees_available(
+            backend,
+            pay_rewards_to,
+            payment_for_rewards,
+            &mut transfer_fn,
+        )?;
 
         let balance_due = poster_state.funds_due(backend)?;
-        let mut transfer_amount = balance_due;
-        if l1_fees < transfer_amount {
-            transfer_amount = l1_fees;
-        }
+        let transfer_amount = balance_due.min(l1_fees_available);
         if transfer_amount > U256::ZERO {
             let addr_to_pay = poster_state.pay_to(backend)?;
-            // transfer_amount is capped to the remaining pool balance above; a
-            // shortfall here would be a pool/state inconsistency rather than a
-            // user-driven error, so do not surface it as Err.
-            let _ = transfer_fn(L1_PRICER_FUNDS_POOL_ADDRESS, addr_to_pay, transfer_amount);
-            l1_fees = l1_fees.saturating_sub(transfer_amount);
-            self.set_l1_fees_available(backend, l1_fees)?;
-            let _ = poster_state.set_funds_due(
+            l1_fees_available = self.pay_from_l1_fees_available(
                 backend,
-                balance_due.saturating_sub(transfer_amount),
+                addr_to_pay,
+                transfer_amount,
+                &mut transfer_fn,
+            )?;
+            poster_state.set_funds_due(
+                backend,
+                balance_due - transfer_amount,
                 &batch_posters.total_funds_due,
-            );
+            )?;
         }
 
         self.set_last_update_time(backend, update_time)?;
 
         if units_allocated > 0 {
-            self.adjust_price_per_unit(backend, l1_fees, units_allocated)?;
+            self.adjust_price_per_unit(backend, l1_fees_available, units_allocated)?;
         }
 
         Ok(())
+    }
+
+    /// Go's TransferFromL1FeesAvailable, moves amount out of the pool and returns the remaining
+    /// l1_fees_available
+    fn pay_from_l1_fees_available<F, B>(
+        &self,
+        backend: &mut B,
+        recipient: Address,
+        amount: U256,
+        transfer_fn: &mut F,
+    ) -> Result<U256, L1PricingError>
+    where
+        F: FnMut(Address, Address, U256) -> Result<(), BalanceError>,
+        B: StorageBackend,
+    {
+        transfer_fn(L1_PRICER_FUNDS_POOL_ADDRESS, recipient, amount)?;
+        let updated = self
+            .l1_fees_available(backend)?
+            .checked_sub(amount)
+            .ok_or(L1PricingError::InsufficientL1FeesAvailable)?;
+        self.set_l1_fees_available(backend, updated)?;
+        Ok(updated)
     }
 
     fn adjust_price_per_unit<B: StorageBackend>(
@@ -589,9 +607,10 @@ impl<D: revm::Database> L1PricingState<'_, D> {
 
         let inertia = self.inertia(backend)?;
         let equil_units = self.equilibration_units(backend)?;
-        let inertia_units = equil_units
-            .checked_div(U256::from(inertia))
-            .unwrap_or(U256::ZERO);
+        if inertia == 0 || equil_units.is_zero() {
+            return Err(L1PricingError::DivisionByZero);
+        }
+        let inertia_units = equil_units / U256::from(inertia);
         let price = self.price_per_unit(backend)?;
 
         let alloc_plus_inert = inertia_units.saturating_add(U256::from(units_allocated));
@@ -627,7 +646,9 @@ impl<D: revm::Database> L1PricingState<'_, D> {
             signed_div(change_times_units, change_positive, alloc_plus_inert);
 
         let new_price = if price_change_positive {
-            price.saturating_add(price_change)
+            price
+                .checked_add(price_change)
+                .ok_or(L1PricingError::PricePerUnitOverflow)?
         } else {
             price.saturating_sub(price_change)
         };
@@ -661,24 +682,31 @@ impl<D: revm::Database> L1PricingState<'_, D> {
 
         let batch_posters = self.batch_poster_table();
         let poster_state = batch_posters.open_poster(backend, batch_poster, true)?;
+        let funds_due_for_rewards = self.funds_due_for_rewards(backend)?;
         let units_allocated = self.allocate_units(backend, update_time, current_time)?;
         let wei_spent = self.cap_amortized_cost(backend, wei_spent, l1_basefee, units_allocated)?;
-        let reward_amount =
-            self.credit_poster_and_rewards(backend, &poster_state, wei_spent, units_allocated)?;
+
+        let due_to_poster = poster_state.funds_due(backend)?;
+        poster_state.set_funds_due(
+            backend,
+            due_to_poster.saturating_add(wei_spent),
+            &batch_posters.total_funds_due,
+        )?;
+        let per_unit_reward = self.per_unit_reward(backend)?;
+        let reward_amount = U256::from(units_allocated).saturating_mul(U256::from(per_unit_reward));
+        let funds_due_for_rewards = funds_due_for_rewards.saturating_add(reward_amount);
+        self.set_funds_due_for_rewards(backend, funds_due_for_rewards)?;
 
         let payment_for_rewards = reward_amount.min(balance_of(L1_PRICER_FUNDS_POOL_ADDRESS));
-        let funds_due_for_rewards = self.funds_due_for_rewards(backend)?;
         self.set_funds_due_for_rewards(
             backend,
             funds_due_for_rewards.saturating_sub(payment_for_rewards),
         )?;
-        if payment_for_rewards > U256::ZERO {
-            transfer_fn(
-                L1_PRICER_FUNDS_POOL_ADDRESS,
-                self.pay_rewards_to(backend)?,
-                payment_for_rewards,
-            )?;
-        }
+        transfer_fn(
+            L1_PRICER_FUNDS_POOL_ADDRESS,
+            self.pay_rewards_to(backend)?,
+            payment_for_rewards,
+        )?;
 
         let funds_due = poster_state.funds_due(backend)?;
         let poster_payment = funds_due.min(balance_of(L1_PRICER_FUNDS_POOL_ADDRESS));
@@ -746,7 +774,7 @@ impl<D: revm::Database> L1PricingState<'_, D> {
         if self.arbos_version < 3 {
             return Ok(wei_spent);
         }
-        let cap_bips = self.amortized_cost_cap_bips(backend)?;
+        let cap_bips = self.amortized_cost_cap_bips(backend)?.min(i64::MAX as u64);
         if cap_bips == 0 {
             return Ok(wei_spent);
         }
@@ -755,30 +783,6 @@ impl<D: revm::Database> L1PricingState<'_, D> {
             .saturating_mul(U256::from(cap_bips))
             / U256::from(10_000u64);
         Ok(wei_spent.min(cap))
-    }
-
-    fn credit_poster_and_rewards<B: StorageBackend>(
-        &self,
-        backend: &mut B,
-        poster_state: &BatchPosterState,
-        wei_spent: U256,
-        units_allocated: u64,
-    ) -> Result<U256, L1PricingError> {
-        let funds_due = poster_state.funds_due(backend)?;
-        poster_state.set_funds_due(
-            backend,
-            funds_due.saturating_add(wei_spent),
-            &self.batch_poster_table().total_funds_due,
-        )?;
-
-        let per_unit_reward = self.per_unit_reward(backend)?;
-        let reward_amount = U256::from(units_allocated).saturating_mul(U256::from(per_unit_reward));
-        let funds_due_for_rewards = self.funds_due_for_rewards(backend)?;
-        self.set_funds_due_for_rewards(
-            backend,
-            funds_due_for_rewards.saturating_add(reward_amount),
-        )?;
-        Ok(reward_amount)
     }
 }
 
