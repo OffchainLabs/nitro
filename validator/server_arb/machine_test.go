@@ -123,8 +123,8 @@ func TestSetMelMetaHashRejectsFrozenMachine(t *testing.T) {
 	}
 
 	machine.Freeze()
-	if err := machine.SetMelMetaHash(hash); err == nil {
-		t.Fatal("SetMelMetaHash on a frozen machine must be rejected")
+	if err := machine.SetMelMetaHash(hash); err == nil || err.Error() != "machine frozen" {
+		t.Fatalf("SetMelMetaHash on a frozen machine must fail with \"machine frozen\", got %v", err)
 	}
 
 	// Clones of a frozen machine are not frozen and must accept the setter.
