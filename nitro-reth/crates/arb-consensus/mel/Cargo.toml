@@ -11,10 +11,7 @@ arb-da-provider = { workspace = true }
 
 # Alloy
 alloy-primitives = { workspace = true, features = ["std"] }
-alloy-consensus = { workspace = true }
-alloy-rpc-types-eth = { workspace = true }
 alloy-rlp = { workspace = true }
-alloy-sol-types = { workspace = true }
 
 # Common
 thiserror = { workspace = true }

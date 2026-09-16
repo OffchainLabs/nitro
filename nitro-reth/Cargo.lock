@@ -1217,11 +1217,8 @@ version = "0.1.5"
 name = "arb-mel"
 version = "0.1.5"
 dependencies = [
- "alloy-consensus",
  "alloy-primitives",
  "alloy-rlp",
- "alloy-rpc-types-eth",
- "alloy-sol-types",
  "arb-da-provider",
  "brotli 0.1.0",
  "thiserror 2.0.18",
