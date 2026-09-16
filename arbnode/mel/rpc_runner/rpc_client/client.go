@@ -16,7 +16,6 @@ import (
 	"github.com/offchainlabs/nitro/util/stopwaiter"
 )
 
-// ErrProofDataNotSupported is returned when the provider has no proof-data implementation yet.
 var ErrProofDataNotSupported = errors.New("getProofData not yet supported")
 
 type Client struct {

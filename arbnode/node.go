@@ -96,8 +96,6 @@ type Config struct {
 	ConsensusExecutionSyncer ConsensusExecutionSyncerConfig `koanf:"consensus-execution-syncer"`
 	RPCServer                rpcserver.Config               `koanf:"rpc-server"`
 	ExecutionRPCClient       rpcclient.ClientConfig         `koanf:"execution-rpc-client" reload:"hot"`
-	// MELRPCClient, when its URL is set, points this node at a remote MEL provider on the
-	// "meldataprovider" namespace.
 	MELRPCClient         rpcclient.ClientConfig           `koanf:"mel-rpc-client" reload:"hot"`
 	VersionAlerterServer nitroversionalerter.ServerConfig `koanf:"version-alerter-server" reload:"hot"`
 }
@@ -1513,8 +1511,6 @@ func createNodeImpl(
 			return nil, err
 		}
 	}
-	// Reaches a remote MEL provider for proof data. Not a message source: ingestion stays with
-	// InboxReader/InboxTracker.
 	var melRpcClient *melrpcclient.Client
 	if config.MELRPCClient.URL != "" {
 		melCfgFetcher := func() *rpcclient.ClientConfig { return &configFetcher.Get().MELRPCClient }
