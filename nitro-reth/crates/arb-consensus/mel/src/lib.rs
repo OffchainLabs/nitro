@@ -6,10 +6,6 @@
 //! recovering data-availability payloads through `arb-da-provider` as the payload's header
 //! byte directs. Reconstructing those bytes from the parent chain is nitro's Go
 //! `SerializeSequencerInboxBatch`; this crate only reads them.
-//!
-//! TODO(NIT-5684): no in-tree caller. The in-flight `cmd/replay` migration is the expected
-//! consumer, since decoding has to run inside the wasm machine where the Go implementation
-//! cannot.
 
 #![cfg_attr(not(test), warn(unused_crate_dependencies))]
 
