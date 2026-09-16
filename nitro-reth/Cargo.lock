@@ -1210,6 +1210,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "arb-geth-freezer"
+version = "0.1.5"
+dependencies = [
+ "alloy-consensus",
+ "alloy-primitives",
+ "alloy-rlp",
+ "reth-primitives-traits",
+ "snap",
+ "tempfile",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "arb-math"
 version = "0.1.5"
 
