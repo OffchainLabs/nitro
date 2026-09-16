@@ -128,10 +128,6 @@ func (v *ArbitratorSpawner) loadEntryToMachine(_ context.Context, entry *validat
 		log.Error("error while setting global state for proving", "err", err, "gsStart", entry.StartState)
 		return fmt.Errorf("error while setting global state for proving: %w", err)
 	}
-	if err := mach.SetMelMetaHash(entry.MelMetaHash); err != nil {
-		log.Error("error while setting MEL meta hash for proving", "err", err, "melMetaHash", entry.MelMetaHash)
-		return fmt.Errorf("error while setting MEL meta hash for proving: %w", err)
-	}
 	for _, batch := range entry.BatchInfo {
 		err = mach.AddSequencerInboxMessage(batch.Number, batch.Data)
 		if err != nil {

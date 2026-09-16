@@ -266,12 +266,11 @@ func TestValidationServerAPI(t *testing.T) {
 		Preimages: daprovider.PreimagesMap{
 			arbutil.Keccak256PreimageType: globalstateToTestPreimages(endState),
 		},
-		UserWasms:   make(map[rawdb.WasmTarget]map[common.Hash][]byte),
-		BatchInfo:   []validator.BatchInfo{},
-		DelayedMsg:  []byte{},
-		StartState:  startState,
-		DebugChain:  false,
-		MelMetaHash: common.Hash{},
+		UserWasms:  make(map[rawdb.WasmTarget]map[common.Hash][]byte),
+		BatchInfo:  []validator.BatchInfo{},
+		DelayedMsg: []byte{},
+		StartState: startState,
+		DebugChain: false,
 	}
 	valRun := client.Launch(&valInput, mockWasmModuleRoots[0])
 	res, err := valRun.Await(ctx)
@@ -372,12 +371,11 @@ func TestValidationServerAPIWithBoldValidationConsumerProducer(t *testing.T) {
 		Preimages: map[arbutil.PreimageType]map[common.Hash][]byte{
 			arbutil.Keccak256PreimageType: globalstateToTestPreimages(endState),
 		},
-		UserWasms:   make(map[rawdb.WasmTarget]map[common.Hash][]byte),
-		BatchInfo:   []validator.BatchInfo{},
-		DelayedMsg:  []byte{},
-		StartState:  startState,
-		DebugChain:  false,
-		MelMetaHash: common.Hash{},
+		UserWasms:  make(map[rawdb.WasmTarget]map[common.Hash][]byte),
+		BatchInfo:  []validator.BatchInfo{},
+		DelayedMsg: []byte{},
+		StartState: startState,
+		DebugChain: false,
 	}
 	proof, err := client.GetProofAt(ctx, mockWasmModuleRoots[0], &valInput, 0)
 	Require(t, err)
@@ -463,12 +461,11 @@ func TestThrottledValidationSpawner(t *testing.T) {
 		Preimages: daprovider.PreimagesMap{
 			arbutil.Keccak256PreimageType: globalstateToTestPreimages(endState),
 		},
-		UserWasms:   make(map[rawdb.WasmTarget]map[common.Hash][]byte),
-		BatchInfo:   []validator.BatchInfo{},
-		DelayedMsg:  []byte{},
-		StartState:  startState,
-		DebugChain:  false,
-		MelMetaHash: common.Hash{},
+		UserWasms:  make(map[rawdb.WasmTarget]map[common.Hash][]byte),
+		BatchInfo:  []validator.BatchInfo{},
+		DelayedMsg: []byte{},
+		StartState: startState,
+		DebugChain: false,
 	}
 
 	// Launch 4 validations without delay - they complete immediately
@@ -563,7 +560,6 @@ func TestExecutionKeepAlive(t *testing.T) {
 		DelayedMsg:    []byte{},
 		StartState:    validator.GoGlobalState{},
 		DebugChain:    false,
-		MelMetaHash:   common.Hash{},
 	}
 	runDefault, err := clientDefault.CreateExecutionRun(mockWasmModuleRoots[0], &valInput, false).Await(ctx)
 	Require(t, err)

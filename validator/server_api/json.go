@@ -71,8 +71,6 @@ type InputJSON struct {
 	DebugChain       bool
 	MaxUserWasmSize  uint64                   `json:"max-user-wasmSize,omitempty"`
 	ExpectedEndState *validator.GoGlobalState `json:",omitempty"`
-	// MelMetaHash is zero for legacy inputs
-	MelMetaHash common.Hash
 }
 
 // Marshal returns the JSON encoding of the InputJSON.
@@ -99,7 +97,6 @@ func ValidationInputToJson(entry *validator.ValidationInput) *InputJSON {
 		PreimagesB64:  jsonPreimagesMap,
 		UserWasms:     make(map[rawdb.WasmTarget]map[common.Hash]string),
 		DebugChain:    entry.DebugChain,
-		MelMetaHash:   entry.MelMetaHash,
 	}
 	for _, binfo := range entry.BatchInfo {
 		encData := base64.StdEncoding.EncodeToString(binfo.Data)
@@ -139,7 +136,6 @@ func ValidationInputFromJson(entry *InputJSON) (*validator.ValidationInput, erro
 		BatchInfo:     nil,
 		DelayedMsg:    nil,
 		DebugChain:    entry.DebugChain,
-		MelMetaHash:   entry.MelMetaHash,
 	}
 	delayed, err := base64.StdEncoding.DecodeString(entry.DelayedMsgB64)
 	if err != nil {
