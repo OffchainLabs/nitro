@@ -2030,6 +2030,9 @@ var (
 	smallStepChallengeLeafHeight = uint64(1 << 10)
 )
 
+// deployOnParentChainTimeout has to exceed bold/retry's 30-second sleep between attempts.
+const deployOnParentChainTimeout = 2 * time.Minute
+
 // deployCustomDAOSP deploys the OneStepProver contracts configured for custom DA.
 // Returns the address of the custom OneStepProofEntry contract.
 func deployCustomDAOSP(
@@ -2082,6 +2085,11 @@ func deployOnParentChain(
 	chainSupportsBlobs bool,
 	deployConfig DeployConfig,
 ) (*chaininfo.RollupAddresses, *arbostypes.ParsedInitMessage) {
+	// Must precede the transact opts below, which carry this ctx into bind's
+	// nonce, gas and send calls.
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(float64(deployOnParentChainTimeout)*getTestTimeoutScale()))
+	defer cancel()
+
 	var fundingTxs []*types.Transaction
 	for _, acct := range DefaultChainAccounts {
 		if !parentChainInfo.HasAccount(acct) {
@@ -3044,6 +3052,7 @@ func initDefaultTestLog() {
 
 func TestMain(m *testing.M) {
 	initDefaultTestLog()
+	testhelpers.StartHangDump()
 	initTestCollection()
 	code := m.Run()
 	os.Exit(code)
