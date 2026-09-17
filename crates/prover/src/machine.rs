@@ -3851,13 +3851,24 @@ mod mel_meta_hash_tests {
             true,
             false,
             false,
-            GlobalState::default(),
+            global_state(),
             HashMap::default(),
             get_empty_preimage_resolver(),
             None,
             0,
         )
         .expect("from_binaries")
+    }
+
+    /// Every slot non-zero, so `GlobalState::serialize` yields a byte pattern
+    /// that cannot occur by chance elsewhere in a proof.
+    fn global_state() -> GlobalState {
+        GlobalState {
+            bytes32_vals: core::array::from_fn(|i| {
+                Bytes32(core::array::from_fn(|j| 1 + (i * 32 + j) as u8))
+            }),
+            u64_vals: [0x1122_3344_5566_7788, 0x99aa_bbcc_ddee_ff00],
+        }
     }
 
     fn context_hash() -> Bytes32 {
@@ -4009,6 +4020,32 @@ mod mel_meta_hash_tests {
         assert_eq!(
             aligned.serialize_proof().len(),
             misaligned.serialize_proof().len() + section_len,
+        );
+    }
+
+    #[test]
+    fn proof_omits_the_global_state() {
+        let mut mach = build_machine(ALIGNED_PTR);
+        mach.set_mel_meta_hash(context_hash());
+        step_to_get_mel_meta_hash(&mut mach);
+        let proof = mach.serialize_proof();
+
+        // The MEL meta hash is execution context, not global state, so the
+        // serialized global state must appear nowhere in the proof. Only its
+        // hash, written by the machine-state prefix, may.
+        let serialized = global_state().serialize();
+        assert!(
+            !proof
+                .windows(serialized.len())
+                .any(|window| window == serialized),
+            "proof must not carry the serialized global state"
+        );
+        assert!(
+            proof
+                .windows(32)
+                .any(|window| window == global_state().hash().as_ref()),
+            "the global state hash is expected in the machine-state prefix, \
+             so its absence would make this test vacuous"
         );
     }
 }
