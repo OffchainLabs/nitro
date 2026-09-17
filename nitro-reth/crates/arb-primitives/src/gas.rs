@@ -2,5 +2,5 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Protocol gas constants shared across crates.
 
-/// Base gas charged for every Ethereum transaction (i.e. the compute charging floor).
-pub const TX_GAS: u64 = 21_000;
+/// Minimum gas charged for every transaction.
+pub const TX_MIN_GAS: u64 = 21_000;

@@ -14,7 +14,7 @@ pub mod receipt;
 pub mod signed_tx;
 pub mod tx_types;
 
-pub use gas::TX_GAS;
+pub use gas::TX_MIN_GAS;
 pub use receipt::{ArbDepositReceipt, ArbReceipt, ArbReceiptKind, SetArbReceiptFields};
 pub use signed_tx::{
     ArbTransactionExt, ArbTransactionSigned, ArbTxTypeLocal, ArbTypedTransaction, RetryTxInfo,

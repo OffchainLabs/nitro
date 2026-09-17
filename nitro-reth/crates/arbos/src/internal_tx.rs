@@ -2,7 +2,7 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_primitives::{Address, B256, U256};
 use arb_chainspec::arbos_version;
-use arb_primitives::TX_GAS;
+use arb_primitives::TX_MIN_GAS;
 use arb_storage::{StorageBackend, StorageError};
 
 use crate::{
@@ -508,7 +508,7 @@ where
 
         let floor_gas_spent = gas_floor_per_token
             .saturating_mul(total_tokens)
-            .saturating_add(TX_GAS);
+            .saturating_add(TX_MIN_GAS);
 
         if floor_gas_spent > gas_spent {
             gas_spent = floor_gas_spent;

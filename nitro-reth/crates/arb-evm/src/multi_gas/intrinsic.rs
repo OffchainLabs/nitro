@@ -7,7 +7,7 @@
 //! per-tx accumulator.
 
 use arb_primitives::{
-    TX_GAS,
+    TX_MIN_GAS,
     multigas::{MultiGas, ResourceKind},
 };
 
@@ -38,7 +38,7 @@ pub fn intrinsic_multigas(input: IntrinsicInput) -> MultiGas {
     let base = if input.is_create {
         TX_GAS_CREATE
     } else {
-        TX_GAS
+        TX_MIN_GAS
     };
     let init_code = if input.is_create {
         input.init_code_words * INIT_CODE_WORD

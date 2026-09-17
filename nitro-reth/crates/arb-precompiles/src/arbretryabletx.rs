@@ -6,7 +6,7 @@ use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
 use alloy_primitives::{Address, B256, Log, U256, keccak256};
 use alloy_sol_types::{SolError, SolEvent, SolInterface};
 use arb_context::ArbPrecompileCtx;
-use arb_primitives::TX_GAS;
+use arb_primitives::TX_MIN_GAS;
 use arb_storage::ARBOS_STATE_ADDRESS;
 use arbos::retryables::{
     CancelOutcome, LookupOutcome, RETRYABLE_LIFETIME_SECONDS, RETRYABLE_REAP_PRICE, RetryableError,
@@ -331,7 +331,7 @@ fn handle_redeem(
         return Err(ArbPrecompileError::empty_revert(*gas_used).into());
     }
     let gas_to_donate = gas_remaining - future_gas_costs;
-    if gas_to_donate < TX_GAS {
+    if gas_to_donate < TX_MIN_GAS {
         return Err(ArbPrecompileError::empty_revert(*gas_used).into());
     }
 
