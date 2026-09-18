@@ -9,9 +9,11 @@
 //! somewhere: a preimage oracle, keyed by hash, populated ahead of time by a
 //! node that made the same reads over `eth_getProof`.
 //!
-//! This crate is the half both sides share — the storage layout, and the
-//! recording that turns a proof into oracle contents. It performs no IO and
-//! compiles to wasm, so the replay side can link it too.
+//! This crate is the half both sides share: where the accumulators sit in
+//! storage, and how to walk a trie to them resolving nodes only by hash. It
+//! performs no IO and compiles to wasm, so the replay side can link it. Turning
+//! a node's `eth_getProof` answers into oracle contents is the recording side's
+//! job and lives in `mel0-recording`.
 //!
 //! What a recorded set must be sufficient for:
 //!
@@ -22,7 +24,6 @@
 
 #![cfg_attr(not(test), warn(unused_crate_dependencies))]
 
-mod record;
 mod slots;
 mod trie;
 
@@ -35,7 +36,6 @@ pub mod test_utils;
 // payloads goes through its readers, which hand back this same map, so a
 // second definition here would only put a conversion at that boundary.
 pub use arb_da_provider::{PreimageType, Preimages, record_preimage};
-pub use record::{ChainStorageError, record_header_preimage, verify_and_record_proof};
 pub use slots::{
     BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_ROLLUP_ADDR_SLOT,
     BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, array_element_slot, slot_key, slot_value_to_u64,

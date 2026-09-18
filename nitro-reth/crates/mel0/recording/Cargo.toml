@@ -16,7 +16,10 @@ mel0-chain-storage = { workspace = true }
 
 alloy-primitives = { workspace = true }
 alloy-provider = { workspace = true }
+alloy-rlp = { workspace = true }
 alloy-rpc-types-eth = { workspace = true }
+# `ethereum` supplies `TrieAccount`, the RLP shape of a state-trie account leaf.
+alloy-trie = { workspace = true, features = ["ethereum"] }
 alloy-transport = { workspace = true }
 async-trait = { workspace = true }
 thiserror = { workspace = true }
@@ -25,7 +28,6 @@ thiserror = { workspace = true }
 # The trie builders the recording tests build their state from.
 mel0-chain-storage = { workspace = true, features = ["test-utils"] }
 alloy-consensus = { workspace = true }
-alloy-rlp = { workspace = true }
 alloy-rpc-client = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 # A transport that captures the outgoing request, to assert the block pinning.

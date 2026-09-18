@@ -1,6 +1,6 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-//! Trie builders and assertions for exercising chain-storage recording.
+//! Trie builders and assertions for exercising both halves of a storage read.
 //!
 //! [`StateFixture`] builds a real secure Merkle-Patricia state and hands out
 //! the `eth_getProof` responses a node would return for it. [`assert_proven`]

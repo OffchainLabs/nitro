@@ -7,9 +7,10 @@
 //! oracle. Nothing puts them in that oracle, so this crate does: it makes the
 //! same reads over `eth_getProof` and records every node they touch.
 //!
-//! The storage layout, proof verification, and recording all live in
-//! [`mel0_chain_storage`], which has no IO and compiles to wasm. This crate is
-//! the part that talks to a node.
+//! The storage layout and the trie walk live in [`mel0_chain_storage`], which
+//! has no IO and compiles to wasm, so the replay side links it too. This crate
+//! is the recording half: talking to a node, and checking what it serves before
+//! recording it.
 //!
 //! [`record_accumulator_access`] is the entry point: one call records
 //! everything one block's accumulator access needs — header, lengths, the
@@ -26,11 +27,13 @@ mod mock;
 /// Reading the parent chain. Public so that code implementing
 /// [`ParentChainProofReader`] can name its [`parent_chain::Result`] alias.
 pub mod parent_chain;
+mod proof;
 mod recorder;
 
 #[cfg(any(test, feature = "test-utils"))]
 pub use mock::{MockProofReader, ProofCall};
 pub use parent_chain::{ParentChainError, ParentChainProofReader, RpcProofReader};
+pub use proof::{ProofError, record_header_preimage, verify_and_record_proof};
 pub use recorder::{AccumulatorReads, record_accumulator_access};
 
 /// Something went wrong while recording.
@@ -40,9 +43,9 @@ pub enum RecordingError {
     #[error(transparent)]
     ParentChain(#[from] ParentChainError),
 
-    /// A proof or header could not be recorded as it stands.
+    /// A proof or header did not check out, so nothing was recorded from it.
     #[error(transparent)]
-    ChainStorage(#[from] mel0_chain_storage::ChainStorageError),
+    Proof(#[from] ProofError),
 
     /// The block to record against does not exist on the parent chain.
     #[error("parent chain has no block {block_hash}")]

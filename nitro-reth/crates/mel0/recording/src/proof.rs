@@ -1,6 +1,10 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-//! Turning an `eth_getProof` response into oracle contents a replay can use.
+//! Turning a node's answers — a header, and an `eth_getProof` response — into
+//! oracle contents a replay can use.
+//!
+//! Verification walks the very nodes being recorded, using
+//! [`mel0_chain_storage::resolve`]: the same walker the replay will run.
 
 use std::collections::HashMap;
 
@@ -8,13 +12,14 @@ use alloy_primitives::{Address, B256, Bytes, U256, keccak256};
 use alloy_rlp::Decodable;
 use alloy_rpc_types_eth::{EIP1186AccountProofResponse, Header};
 use alloy_trie::{EMPTY_ROOT_HASH, TrieAccount};
-use arb_da_provider::{PreimageType, Preimages, record_preimage};
+use mel0_chain_storage::{PreimageType, Preimages, TrieWalkError, record_preimage, resolve};
 
-use crate::trie::{TrieWalkError, resolve};
-
-/// A proof or header that cannot be recorded as it stands.
+/// A proof or header that does not check out, and so cannot be recorded.
+///
+/// The header is included because it is what proves the state root the proof is
+/// checked against.
 #[derive(Debug, thiserror::Error)]
-pub enum ChainStorageError {
+pub enum ProofError {
     #[error("header {number} RLP hashes to {computed}, but the RPC reported {reported}")]
     HeaderHashMismatch {
         number: u64,
@@ -89,11 +94,11 @@ pub enum ChainStorageError {
 pub fn record_header_preimage(
     preimages: &mut Preimages,
     header: &Header,
-) -> Result<B256, ChainStorageError> {
+) -> Result<B256, ProofError> {
     let encoded = alloy_rlp::encode(&header.inner);
     let computed_hash = keccak256(&encoded);
     if computed_hash != header.hash {
-        return Err(ChainStorageError::HeaderHashMismatch {
+        return Err(ProofError::HeaderHashMismatch {
             number: header.inner.number,
             computed: computed_hash,
             reported: header.hash,
@@ -121,9 +126,9 @@ pub fn verify_and_record_proof(
     account: Address,
     slots: &[B256],
     proof: &EIP1186AccountProofResponse,
-) -> Result<Vec<B256>, ChainStorageError> {
+) -> Result<Vec<B256>, ProofError> {
     if proof.address != account {
-        return Err(ChainStorageError::AccountMismatch {
+        return Err(ProofError::AccountMismatch {
             requested: account,
             returned: proof.address,
         });
@@ -139,7 +144,7 @@ pub fn verify_and_record_proof(
     }
 
     let storage_root = match resolve(&nodes, state_root, keccak256(account)).map_err(|source| {
-        ChainStorageError::IncompleteAccountProof {
+        ProofError::IncompleteAccountProof {
             address: account,
             state_root,
             source: Box::new(source),
@@ -147,7 +152,7 @@ pub fn verify_and_record_proof(
     })? {
         Some(leaf) => {
             TrieAccount::decode(&mut leaf.as_slice())
-                .map_err(|err| ChainStorageError::MalformedAccountLeaf {
+                .map_err(|err| ProofError::MalformedAccountLeaf {
                     address: account,
                     message: err.to_string(),
                 })?
@@ -162,7 +167,7 @@ pub fn verify_and_record_proof(
     for sp in &proof.storage_proof {
         let slot = sp.key.as_b256();
         let leaf = resolve(&nodes, storage_root, keccak256(slot)).map_err(|source| {
-            ChainStorageError::IncompleteStorageProof {
+            ProofError::IncompleteStorageProof {
                 address: account,
                 slot,
                 storage_root,
@@ -174,7 +179,7 @@ pub fn verify_and_record_proof(
         // which is how `U256` encodes. An absent key is a zero word.
         let proven = match leaf {
             Some(bytes) => U256::decode(&mut bytes.as_slice()).map_err(|err| {
-                ChainStorageError::MalformedStorageLeaf {
+                ProofError::MalformedStorageLeaf {
                     address: account,
                     slot,
                     message: err.to_string(),
@@ -183,7 +188,7 @@ pub fn verify_and_record_proof(
             None => U256::ZERO,
         };
         if proven != sp.value {
-            return Err(ChainStorageError::StorageValueMismatch {
+            return Err(ProofError::StorageValueMismatch {
                 address: account,
                 slot,
                 reported: sp.value,
@@ -204,9 +209,9 @@ pub fn verify_and_record_proof(
 fn check_storage_proof_keys(
     proof: &EIP1186AccountProofResponse,
     slots: &[B256],
-) -> Result<(), ChainStorageError> {
+) -> Result<(), ProofError> {
     if proof.storage_proof.len() != slots.len() {
-        return Err(ChainStorageError::StorageProofCountMismatch {
+        return Err(ProofError::StorageProofCountMismatch {
             address: proof.address,
             expected: slots.len(),
             got: proof.storage_proof.len(),
@@ -215,7 +220,7 @@ fn check_storage_proof_keys(
     for (index, (sp, expected)) in proof.storage_proof.iter().zip(slots).enumerate() {
         let got = sp.key.as_b256();
         if got != *expected {
-            return Err(ChainStorageError::StorageProofKeyMismatch {
+            return Err(ProofError::StorageProofKeyMismatch {
                 address: proof.address,
                 index,
                 expected: *expected,
@@ -235,13 +240,13 @@ fn collect(nodes: &mut HashMap<B256, Vec<u8>>, list: &[Bytes]) {
 #[cfg(test)]
 mod tests {
     use alloy_trie::{Nibbles, proof::verify_proof};
-
-    use super::*;
-    use crate::{
+    use mel0_chain_storage::{
         BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT,
         array_element_slot, slot_key, slot_value_to_u64,
         test_utils::{AccountFixture, StateFixture, assert_proven, keccak_bucket},
     };
+
+    use super::*;
 
     const BRIDGE: Address = Address::repeat_byte(0xb0);
     const OTHER: Address = Address::repeat_byte(0xc0);
@@ -547,10 +552,7 @@ mod tests {
             verify_and_record_proof(&mut preimages, fixture.state_root(), BRIDGE, &slots, &resp)
                 .unwrap_err();
 
-        assert!(matches!(
-            err,
-            ChainStorageError::IncompleteStorageProof { .. }
-        ));
+        assert!(matches!(err, ProofError::IncompleteStorageProof { .. }));
         assert!(preimages.is_empty());
     }
 
@@ -566,10 +568,7 @@ mod tests {
         let err = verify_and_record_proof(&mut preimages, fixture.state_root(), BRIDGE, &[], &resp)
             .unwrap_err();
 
-        assert!(matches!(
-            err,
-            ChainStorageError::IncompleteAccountProof { .. }
-        ));
+        assert!(matches!(err, ProofError::IncompleteAccountProof { .. }));
         assert!(preimages.is_empty());
     }
 
@@ -593,7 +592,7 @@ mod tests {
 
         assert!(matches!(
             err,
-            ChainStorageError::AccountMismatch {
+            ProofError::AccountMismatch {
                 requested: BRIDGE,
                 returned: OTHER
             }
@@ -619,10 +618,7 @@ mod tests {
         // The tampered node no longer hashes to the state root, so it is simply
         // not found: content addressing makes forgery indistinguishable from
         // omission.
-        assert!(matches!(
-            err,
-            ChainStorageError::IncompleteAccountProof { .. }
-        ));
+        assert!(matches!(err, ProofError::IncompleteAccountProof { .. }));
         assert!(preimages.is_empty(), "a rejected proof must record nothing");
     }
 
@@ -640,7 +636,7 @@ mod tests {
 
         assert!(matches!(
             err,
-            ChainStorageError::StorageValueMismatch {
+            ProofError::StorageValueMismatch {
                 reported,
                 proven,
                 ..
@@ -680,7 +676,7 @@ mod tests {
 
         assert!(matches!(
             err,
-            ChainStorageError::HeaderHashMismatch { number: 42, .. }
+            ProofError::HeaderHashMismatch { number: 42, .. }
         ));
         assert!(preimages.is_empty());
     }
@@ -700,7 +696,7 @@ mod tests {
             .unwrap_err();
         assert!(matches!(
             err,
-            ChainStorageError::StorageProofCountMismatch {
+            ProofError::StorageProofCountMismatch {
                 expected: 1,
                 got: 2,
                 ..
@@ -715,7 +711,7 @@ mod tests {
             .unwrap_err();
         assert!(matches!(
             err,
-            ChainStorageError::StorageProofKeyMismatch { index: 0, .. }
+            ProofError::StorageProofKeyMismatch { index: 0, .. }
         ));
     }
 }
