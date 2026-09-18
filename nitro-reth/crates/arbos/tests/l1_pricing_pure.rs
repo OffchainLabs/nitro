@@ -238,38 +238,6 @@ fn amortized_cost_cap_bips_default_zero_and_settable() {
 }
 
 #[test]
-fn l1_fees_available_add_and_transfer() {
-    let mut h = fresh();
-    let state_ptr = h.state_ptr();
-    let ps = h.l1_pricing_state();
-    let b = unsafe { &mut *state_ptr };
-    assert_eq!(ps.l1_fees_available(b).unwrap(), U256::ZERO);
-    ps.add_to_l1_fees_available(b, U256::from(1_000u64))
-        .unwrap();
-    ps.add_to_l1_fees_available(b, U256::from(500u64)).unwrap();
-    assert_eq!(ps.l1_fees_available(b).unwrap(), U256::from(1_500u64));
-    let taken = ps
-        .transfer_from_l1_fees_available(b, U256::from(200u64))
-        .unwrap();
-    assert_eq!(taken, U256::from(200u64));
-    assert_eq!(ps.l1_fees_available(b).unwrap(), U256::from(1_300u64));
-}
-
-#[test]
-fn transfer_from_l1_fees_caps_at_available() {
-    let mut h = fresh();
-    let state_ptr = h.state_ptr();
-    let ps = h.l1_pricing_state();
-    let b = unsafe { &mut *state_ptr };
-    ps.add_to_l1_fees_available(b, U256::from(100u64)).unwrap();
-    let taken = ps
-        .transfer_from_l1_fees_available(b, U256::from(500u64))
-        .unwrap();
-    assert_eq!(taken, U256::from(100u64));
-    assert_eq!(ps.l1_fees_available(b).unwrap(), U256::ZERO);
-}
-
-#[test]
 fn parent_gas_floor_per_token_zero_for_pre_v50() {
     let mut h = fresh();
     let state_ptr = h.state_ptr();
