@@ -16,11 +16,30 @@ import (
 
 var wasmRootExp = regexp.MustCompile(`\*\*WAVM Module Root\*\*: (0x[a-f0-9]{64})`)
 
+var RequiredMachineAssets = []string{
+	"machine.v2.wavm.br",
+	"replay.wasm",
+	"forward.wasm",
+	"program_exec.wasm",
+	"user_host.wasm",
+}
+
 type ConsensusRelease struct {
 	ArbosVersion   uint64
 	WavmModuleRoot string
-	MachineWavmURL url.URL
-	ReplayWasmURL  url.URL
+	Assets         map[string]url.URL
+}
+
+func (cr *ConsensusRelease) RequiredAssets() (map[string]url.URL, error) {
+	assets := make(map[string]url.URL, len(RequiredMachineAssets))
+	for _, name := range RequiredMachineAssets {
+		assetURL, ok := cr.Assets[name]
+		if !ok || assetURL.String() == "" {
+			return nil, fmt.Errorf("consensus-v%d release is missing machine asset: %s", cr.ArbosVersion, name)
+		}
+		assets[name] = assetURL
+	}
+	return assets, nil
 }
 
 func getAuthGitClient(ctx context.Context) *github.Client {
@@ -71,23 +90,13 @@ func fromRelease(release *github.RepositoryRelease) (*ConsensusRelease, error) {
 		return nil, fmt.Errorf("no WAVM module root found in release body")
 	}
 	wavmModuleRoot := matches[1]
-	var machineWavmURL url.URL
-	var replayWasmURL url.URL
+	assets := make(map[string]url.URL, len(release.Assets))
 	for _, asset := range release.Assets {
-		if asset.GetName() == "machine.v2.wavm.br" {
-			wURL, err := url.Parse(asset.GetBrowserDownloadURL())
-			if err != nil {
-				return nil, err
-			}
-			machineWavmURL = *wURL
+		assetURL, err := url.Parse(asset.GetBrowserDownloadURL())
+		if err != nil {
+			return nil, fmt.Errorf("parsing download URL of asset %s: %w", asset.GetName(), err)
 		}
-		if asset.GetName() == "replay.wasm" {
-			rURL, err := url.Parse(asset.GetBrowserDownloadURL())
-			if err != nil {
-				return nil, err
-			}
-			replayWasmURL = *rURL
-		}
+		assets[asset.GetName()] = *assetURL
 	}
 	var arbosVersion uint64
 	if _, err := fmt.Sscanf(release.GetTagName(), "consensus-v%d", &arbosVersion); err != nil {
@@ -96,7 +105,6 @@ func fromRelease(release *github.RepositoryRelease) (*ConsensusRelease, error) {
 	return &ConsensusRelease{
 		ArbosVersion:   arbosVersion,
 		WavmModuleRoot: wavmModuleRoot,
-		MachineWavmURL: machineWavmURL,
-		ReplayWasmURL:  replayWasmURL,
+		Assets:         assets,
 	}, nil
 }
