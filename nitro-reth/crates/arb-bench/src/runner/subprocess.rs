@@ -308,7 +308,19 @@ fn build_custom_genesis(base_genesis: &Path, dest: &Path, workload: &Workload) -
         );
     }
 
-    std::fs::write(dest, serde_json::to_vec(&json)?)?;
+    let config = json
+        .as_object_mut()
+        .and_then(|genesis| genesis.shift_remove("config"))
+        .ok_or_else(|| eyre::eyre!("base genesis has no config object"))?;
+    json["serializedChainConfig"] = serde_json::to_string(&config)?.into();
+    json["arbOSInit"] = serde_json::json!({ "initialL1BaseFee": 50_000_000_000u64 });
+    std::fs::write(
+        dest,
+        serde_json::to_vec(&serde_json::json!({
+            "chain-config": config,
+            "genesis": json,
+        }))?,
+    )?;
     Ok(())
 }
 
