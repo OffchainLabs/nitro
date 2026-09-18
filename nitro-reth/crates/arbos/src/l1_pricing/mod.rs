@@ -347,18 +347,6 @@ impl<'a, D> L1PricingState<'a, D> {
             .set(backend, current.saturating_add(amount))?)
     }
 
-    pub fn transfer_from_l1_fees_available<B: StorageBackend>(
-        &self,
-        backend: &mut B,
-        amount: U256,
-    ) -> Result<U256, L1PricingError> {
-        let available = self.l1_fees_available.get(backend)?;
-        let transfer = amount.min(available);
-        self.l1_fees_available
-            .set(backend, available.saturating_sub(transfer))?;
-        Ok(transfer)
-    }
-
     pub fn parent_gas_floor_per_token<B: SystemStateBackend>(
         &self,
         backend: &mut B,
