@@ -45,7 +45,7 @@ pub enum TrieWalkError {
 ///
 /// `Some(rlp value)` if present, `None` if the trie proves it absent, an error
 /// if the nodes are too incomplete or malformed to tell.
-pub fn resolve<R: PreimageResolver + ?Sized>(
+pub fn resolve<R: PreimageResolver>(
     resolver: &R,
     root: B256,
     hashed_key: B256,
@@ -63,6 +63,7 @@ pub fn resolve<R: PreimageResolver + ?Sized>(
     loop {
         let (node, source_hash) = match next {
             Child::Hash(hash) => {
+                // Either way the walk cannot fetch this node.
                 let raw = resolver
                     .resolve_typed_preimage(PreimageType::Keccak256, hash)
                     .map_err(|_| TrieWalkError::MissingNode { hash })?;

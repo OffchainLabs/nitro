@@ -273,9 +273,8 @@ pub fn record_header(preimages: &mut Preimages, header: &Header) -> B256 {
 
 /// Files every trie node of `resp` under its own hash.
 ///
-/// What a correct recording produces, without the checks `mel0-recording`
-/// wraps around it — that crate depends on this one, so the read side builds
-/// its oracle here instead of borrowing the recorder it is meant to mirror.
+/// The read tests build their oracle with this rather than with the real
+/// recorder, which lives in a crate that depends on this one.
 pub fn record_proof_nodes(preimages: &mut Preimages, resp: &EIP1186AccountProofResponse) {
     for node in resp
         .account_proof

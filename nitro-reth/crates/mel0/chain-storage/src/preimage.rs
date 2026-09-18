@@ -21,12 +21,19 @@ pub trait PreimageResolver {
     ) -> Result<Vec<u8>, PreimageError>;
 }
 
-/// Nothing filed under that hash. Only map-backed resolvers fail this way;
-/// the wavm host-io aborts the machine instead.
+/// A resolver could not produce the bytes asked for.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PreimageError {
+    /// Nothing is recorded under that hash.
     #[error("no {ty:?} preimage recorded for {hash}")]
     NotFound { ty: PreimageType, hash: B256 },
+
+    /// The resolver serves a different hashing scheme, so nothing was looked up.
+    #[error("resolver serves {want:?} preimages only, not {ty:?}")]
+    UnsupportedType {
+        ty: PreimageType,
+        want: PreimageType,
+    },
 }
 
 impl PreimageResolver for Preimages {
@@ -42,7 +49,8 @@ impl PreimageResolver for Preimages {
     }
 }
 
-/// A bare keccak bucket: any other type is by definition not found.
+/// A plain keccak bucket, which is all a storage walk needs. It cannot answer
+/// for any other hashing scheme.
 impl PreimageResolver for HashMap<B256, Vec<u8>> {
     fn resolve_typed_preimage(
         &self,
@@ -50,7 +58,10 @@ impl PreimageResolver for HashMap<B256, Vec<u8>> {
         hash: B256,
     ) -> Result<Vec<u8>, PreimageError> {
         if ty != PreimageType::Keccak256 {
-            return Err(PreimageError::NotFound { ty, hash });
+            return Err(PreimageError::UnsupportedType {
+                ty,
+                want: PreimageType::Keccak256,
+            });
         }
         self.get(&hash)
             .cloned()
@@ -58,7 +69,7 @@ impl PreimageResolver for HashMap<B256, Vec<u8>> {
     }
 }
 
-impl<R: PreimageResolver + ?Sized> PreimageResolver for &R {
+impl<R: PreimageResolver> PreimageResolver for &R {
     fn resolve_typed_preimage(
         &self,
         ty: PreimageType,
@@ -117,6 +128,7 @@ mod tests {
         );
     }
 
+    /// Another scheme is unsupported, not unrecorded: no lookup happened.
     #[test]
     fn a_flat_map_serves_keccak_preimages_only() {
         let bucket = HashMap::from([(HASH, vec![7u8])]);
@@ -132,9 +144,31 @@ mod tests {
         ] {
             assert_eq!(
                 bucket.resolve_typed_preimage(ty, HASH),
-                Err(PreimageError::NotFound { ty, hash: HASH })
+                Err(PreimageError::UnsupportedType {
+                    ty,
+                    want: PreimageType::Keccak256
+                })
             );
         }
+
+        // The wording has to separate the two cases, or the caller is misled.
+        assert_eq!(
+            bucket
+                .resolve_typed_preimage(PreimageType::Sha2_256, HASH)
+                .unwrap_err()
+                .to_string(),
+            "resolver serves Keccak256 preimages only, not Sha2_256"
+        );
+        assert_eq!(
+            bucket
+                .resolve_typed_preimage(PreimageType::Keccak256, B256::repeat_byte(0x22))
+                .unwrap_err()
+                .to_string(),
+            format!(
+                "no Keccak256 preimage recorded for {}",
+                B256::repeat_byte(0x22)
+            )
+        );
     }
 
     /// Recorder and reader fail the same way whichever resolver is behind them.

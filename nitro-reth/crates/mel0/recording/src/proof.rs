@@ -3,8 +3,8 @@
 //! Turning a node's answers — a header, and an `eth_getProof` response — into
 //! oracle contents a replay can use.
 //!
-//! Verification reads the values back out of the very nodes being recorded,
-//! through the same chain-storage walk the replay will run.
+//! Verification reads the values back out of the nodes being recorded, using
+//! the same chain-storage walk the replay runs.
 
 use std::collections::HashMap;
 
@@ -14,8 +14,7 @@ use mel0_chain_storage::{
     PreimageType, Preimages, StorageReadError, record_preimage, storage_root_of, storage_word,
 };
 
-/// A proof or header that cannot be recorded as it stands. The header belongs
-/// here because it is what proves the state root a proof is checked against.
+/// A proof or header that cannot be recorded as it stands.
 #[derive(Debug, thiserror::Error)]
 pub enum ProofError {
     #[error("header {number} RLP hashes to {computed}, but the RPC reported {reported}")]

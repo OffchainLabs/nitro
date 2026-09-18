@@ -70,7 +70,7 @@ pub enum StorageReadError {
 
 /// The storage root of `account` under `state_root`; the empty trie's root if
 /// the account is proven absent.
-pub fn storage_root_of<R: PreimageResolver + ?Sized>(
+pub fn storage_root_of<R: PreimageResolver>(
     resolver: &R,
     state_root: B256,
     account: Address,
@@ -95,7 +95,7 @@ pub fn storage_root_of<R: PreimageResolver + ?Sized>(
 
 /// The word at `slot` under `storage_root`: `RLP(U256)` in the leaf, zero if
 /// proven absent.
-pub fn storage_word<R: PreimageResolver + ?Sized>(
+pub fn storage_word<R: PreimageResolver>(
     resolver: &R,
     account: Address,
     storage_root: B256,
