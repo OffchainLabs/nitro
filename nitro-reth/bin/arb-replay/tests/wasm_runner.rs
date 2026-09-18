@@ -10,6 +10,7 @@
 
 use std::{env, path::PathBuf, process::Command};
 
+use alloy_primitives::hex;
 use caller_env::{
     ExecEnv, GuestPtr, MemAccess,
     wasip1_stub::host as wasi,
@@ -34,6 +35,7 @@ struct RunnerEnv {
     decompress_dictionary: Option<Dictionary>,
     activation: Option<ActivationCall>,
     fail_activation: bool,
+    wavmio: WavmioState,
 }
 
 /// Everything the guest passed to `programs.activate_v2`, for ABI pinning.
@@ -195,6 +197,167 @@ fn mock_decompress(
     BrotliStatus::Success
 }
 
+/// State the wavmio mocks serve, with distinctive values (disjoint from the
+/// guest's `WAVMIO_PARAMS` fills) so misrouted registers can't false-pass.
+const SERVED_LAST_BLOCK: [u8; 32] = [0x60; 32];
+const SERVED_INBOX_POS: u64 = 13;
+const SERVED_POS_WITHIN: u64 = 100;
+/// Truthy but not 1: pins the guest's `!= 0` decode.
+const CERT_RESPONSE: u32 = 2;
+
+/// 70 bytes: two full chunks and a short third (32 + 32 + 6) — pins the loop.
+fn served_seq_msg() -> Vec<u8> {
+    (0..70).map(|i| i as u8).collect()
+}
+
+/// 64 bytes: the final chunk is empty, pinning the exact-boundary case.
+fn served_delayed_msg() -> Vec<u8> {
+    (0..64).map(|i| 0xFF - i as u8).collect()
+}
+
+/// 33 bytes: one full chunk plus one byte.
+fn served_preimage() -> Vec<u8> {
+    (0..33).map(|i| 0x80 + i as u8).collect()
+}
+
+/// A u64 global-state access, in call order — the guest's `advance_inbox_message`
+/// must show up as Get(0) immediately followed by Set(0, n + 1).
+#[derive(Debug, PartialEq)]
+enum U64Op {
+    Get(u32),
+    Set(u32, u64),
+}
+
+/// Everything the guest did to the `wavmio` namespace, for ABI pinning.
+struct WavmioState {
+    inbox_pos: u64,
+    pos_within: u64,
+    bytes32_reads: Vec<u32>,
+    bytes32_writes: Vec<(u32, [u8; 32])>,
+    u64_ops: Vec<U64Op>,
+    seq_reads: Vec<(u64, u32)>,
+    delayed_reads: Vec<(u64, u32)>,
+    preimage_reads: Vec<(u32, [u8; 32], u32)>,
+    cert_checks: Vec<(u32, [u8; 32])>,
+}
+
+impl Default for WavmioState {
+    fn default() -> Self {
+        Self {
+            inbox_pos: SERVED_INBOX_POS,
+            pos_within: SERVED_POS_WITHIN,
+            bytes32_reads: vec![],
+            bytes32_writes: vec![],
+            u64_ops: vec![],
+            seq_reads: vec![],
+            delayed_reads: vec![],
+            preimage_reads: vec![],
+            cert_checks: vec![],
+        }
+    }
+}
+
+fn mock_get_bytes32(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32, out_ptr: GuestPtr) {
+    let (data, store) = ctx.data_and_store_mut();
+    data.wavmio.bytes32_reads.push(idx);
+    assert_eq!(idx, 0, "guest read an unexpected bytes32 register");
+    let mut mem = WasmerMem::new(data.memory(), store);
+    mem.write_slice(out_ptr, &SERVED_LAST_BLOCK);
+}
+
+fn mock_set_bytes32(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32, src_ptr: GuestPtr) {
+    let (data, store) = ctx.data_and_store_mut();
+    let val = WasmerMem::new(data.memory(), store).read_fixed(src_ptr);
+    data.wavmio.bytes32_writes.push((idx, val));
+}
+
+fn mock_get_u64(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32) -> u64 {
+    let w = &mut ctx.data_mut().wavmio;
+    w.u64_ops.push(U64Op::Get(idx));
+    match idx {
+        0 => w.inbox_pos,
+        1 => w.pos_within,
+        _ => panic!("guest read unknown u64 register {idx}"),
+    }
+}
+
+fn mock_set_u64(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32, val: u64) {
+    let w = &mut ctx.data_mut().wavmio;
+    w.u64_ops.push(U64Op::Set(idx, val));
+    match idx {
+        0 => w.inbox_pos = val,
+        1 => w.pos_within = val,
+        _ => panic!("guest wrote unknown u64 register {idx}"),
+    }
+}
+
+fn mock_read_inbox(
+    mut ctx: FunctionEnvMut<RunnerEnv>,
+    msg_num: u64,
+    offset: u32,
+    out_ptr: GuestPtr,
+) -> u32 {
+    let (data, store) = ctx.data_and_store_mut();
+    data.wavmio.seq_reads.push((msg_num, offset));
+    write_chunk(
+        &mut WasmerMem::new(data.memory(), store),
+        &served_seq_msg(),
+        offset,
+        out_ptr,
+    )
+}
+
+fn mock_read_delayed(
+    mut ctx: FunctionEnvMut<RunnerEnv>,
+    seq_num: u64,
+    offset: u32,
+    out_ptr: GuestPtr,
+) -> u32 {
+    let (data, store) = ctx.data_and_store_mut();
+    data.wavmio.delayed_reads.push((seq_num, offset));
+    write_chunk(
+        &mut WasmerMem::new(data.memory(), store),
+        &served_delayed_msg(),
+        offset,
+        out_ptr,
+    )
+}
+
+fn mock_resolve_preimage(
+    mut ctx: FunctionEnvMut<RunnerEnv>,
+    ty: u32,
+    hash_ptr: GuestPtr,
+    offset: u32,
+    out_ptr: GuestPtr,
+) -> u32 {
+    let (data, store) = ctx.data_and_store_mut();
+    let mut mem = WasmerMem::new(data.memory(), store);
+    let hash = mem.read_fixed(hash_ptr);
+    data.wavmio.preimage_reads.push((ty, hash, offset));
+    write_chunk(&mut mem, &served_preimage(), offset, out_ptr)
+}
+
+fn mock_validate_certificate(
+    mut ctx: FunctionEnvMut<RunnerEnv>,
+    ty: u32,
+    hash_ptr: GuestPtr,
+) -> u32 {
+    let (data, store) = ctx.data_and_store_mut();
+    let hash = WasmerMem::new(data.memory(), store).read_fixed(hash_ptr);
+    data.wavmio.cert_checks.push((ty, hash));
+    CERT_RESPONSE
+}
+
+/// Serves up to 32 bytes of `data` at `offset`; the short chunk ends the guest's read loop.
+fn write_chunk(mem: &mut WasmerMem, data: &[u8], offset: u32, out_ptr: GuestPtr) -> u32 {
+    let offset = offset as usize;
+    let chunk = data
+        .get(offset..data.len().min(offset + 32))
+        .unwrap_or_default();
+    mem.write_slice(out_ptr, chunk);
+    chunk.len() as u32
+}
+
 /// Extracts `(in, out)` from the guest's "(<in> -> <out> bytes)" report.
 fn parse_sizes(stdout: &str) -> (usize, usize) {
     let (_, tail) = stdout.split_once('(').expect("no sizes in guest output");
@@ -242,6 +405,16 @@ fn build_imports(store: &mut Store, func_env: &FunctionEnv<RunnerEnv>) -> Import
         },
         "programs" => {
             "activate_v2" => func!(mock_activate_v2),
+        },
+        "wavmio" => {
+            "getGlobalStateBytes32" => func!(mock_get_bytes32),
+            "setGlobalStateBytes32" => func!(mock_set_bytes32),
+            "getGlobalStateU64" => func!(mock_get_u64),
+            "setGlobalStateU64" => func!(mock_set_u64),
+            "readInboxMessage" => func!(mock_read_inbox),
+            "readDelayedInboxMessage" => func!(mock_read_delayed),
+            "resolveTypedPreimage" => func!(mock_resolve_preimage),
+            "validateCertificate" => func!(mock_validate_certificate),
         },
     };
     let mut wasi_ns = wasi::exports(store, func_env);
@@ -347,6 +520,73 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
     assert!(
         stdout.contains(&expected),
         "activation echo mismatch: {stdout:?}"
+    );
+
+    // The wavmio section: the recorder pins the wire ABI — argument routing, the
+    // 32-byte chunk protocol, and register indices — while the echoed report pins
+    // that the served bytes survived the trip into the guest.
+    let p = arb_replay::WAVMIO_PARAMS;
+    let w = &env.wavmio;
+    assert_eq!(
+        w.bytes32_reads,
+        vec![0],
+        "unexpected bytes32 register reads"
+    );
+    assert_eq!(
+        w.u64_ops,
+        vec![
+            U64Op::Get(0), // inbox_position, echoed and reused as the msg_num
+            U64Op::Get(1), // position_within_message
+            U64Op::Set(1, SERVED_POS_WITHIN + 1),
+            U64Op::Get(0), // advance_inbox_message must be get-then-set
+            U64Op::Set(0, SERVED_INBOX_POS + 1),
+        ],
+        "unexpected u64 register traffic"
+    );
+    assert_eq!(
+        w.seq_reads,
+        vec![
+            (SERVED_INBOX_POS, 0),
+            (SERVED_INBOX_POS, 32),
+            (SERVED_INBOX_POS, 64)
+        ],
+        "sequencer read did not follow the 32-byte chunk protocol"
+    );
+    assert_eq!(
+        w.delayed_reads,
+        vec![
+            (p.delayed_seq_num, 0),
+            (p.delayed_seq_num, 32),
+            (p.delayed_seq_num, 64)
+        ],
+        "delayed read did not follow the 32-byte chunk protocol"
+    );
+    assert_eq!(
+        w.preimage_reads,
+        vec![(0, p.preimage_hash, 0), (0, p.preimage_hash, 32)], // 0 = Keccak256
+        "unexpected preimage resolution calls"
+    );
+    assert_eq!(
+        w.cert_checks,
+        vec![(3, p.cert_hash)], // 3 = DACertificate
+        "unexpected certificate checks"
+    );
+    assert_eq!(
+        w.bytes32_writes,
+        vec![(0, p.next_block_hash), (1, p.send_root)],
+        "unexpected bytes32 register writes"
+    );
+
+    let expected = format!(
+        "arb-replay wavmio: ok (block 0x{}, inbox {SERVED_INBOX_POS}, pos {SERVED_POS_WITHIN}, seq {}, delayed {}, preimage {}, cert true)",
+        "60".repeat(32),
+        hex::encode(served_seq_msg()),
+        hex::encode(served_delayed_msg()),
+        hex::encode(served_preimage()),
+    );
+    assert!(
+        stdout.contains(&expected),
+        "wavmio echo mismatch: {stdout:?}"
     );
 }
 

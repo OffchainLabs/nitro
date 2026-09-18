@@ -13,6 +13,8 @@ use nitro_brotli::{DEFAULT_WINDOW_SIZE, Dictionary};
 fn main() {
     brotli_round_trip();
     stylus_activation();
+    #[cfg(target_family = "wasm")]
+    wavmio_smoke_test();
 }
 
 /// Round-trips a payload through the raw `arbcompress` host imports.
@@ -62,5 +64,40 @@ fn stylus_activation() {
         result.cached_init_gas,
         result.asm_estimate,
         gas
+    );
+}
+
+/// Exercises every `wavmio` import through the oracle trait. Reads are echoed
+/// in the report so the runner can assert the guest saw the mock's data; writes
+/// land in the runner's recorded state — together they pin both directions of
+/// each call. Wasm-only: natively there is no wavmio host, by design.
+#[cfg(target_family = "wasm")]
+fn wavmio_smoke_test() {
+    use alloy_primitives::{B256, hex};
+    use arb_wavmio::{HostOracle, PreimageType, WavmioOracle};
+
+    let p = arb_replay::WAVMIO_PARAMS;
+    let mut oracle = HostOracle;
+
+    let last_block = oracle.last_block_hash();
+    let inbox_pos = oracle.inbox_position();
+    let pos_within = oracle.position_within_message();
+
+    let seq_msg = oracle.read_inbox_message(inbox_pos);
+    let delayed_msg = oracle.read_delayed_inbox_message(p.delayed_seq_num);
+    let preimage =
+        oracle.resolve_typed_preimage(PreimageType::Keccak256, B256::from(p.preimage_hash));
+    let cert_ok = oracle.validate_certificate(PreimageType::DACertificate, B256::from(p.cert_hash));
+
+    oracle.set_position_within_message(pos_within + 1);
+    oracle.advance_inbox_message();
+    oracle.set_last_block_hash(B256::from(p.next_block_hash));
+    oracle.set_send_root(B256::from(p.send_root));
+
+    println!(
+        "arb-replay wavmio: ok (block {last_block}, inbox {inbox_pos}, pos {pos_within}, seq {}, delayed {}, preimage {}, cert {cert_ok})",
+        hex::encode(&seq_msg),
+        hex::encode(&delayed_msg),
+        hex::encode(&preimage),
     );
 }

@@ -22,6 +22,7 @@ members = [
     "crates/arb-payload",
     "crates/arb-rpc",
     "crates/arb-txpool",
+    "crates/arb-wavmio",
     "crates/arb-executor-tests",
     "crates/arb-spec-tests",
     "crates/arb-stylus",
@@ -70,6 +71,7 @@ arb-node = { path = "crates/arb-node" }
 arb-payload = { path = "crates/arb-payload" }
 arb-rpc = { path = "crates/arb-rpc" }
 arb-txpool = { path = "crates/arb-txpool" }
+arb-wavmio = { path = "crates/arb-wavmio" }
 
 arb-stylus = { path = "crates/arb-stylus" }
 arb-executor-tests = { path = "crates/arb-executor-tests" }
