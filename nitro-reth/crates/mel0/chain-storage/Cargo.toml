@@ -10,7 +10,7 @@ version.workspace = true
 [features]
 # Exposes the trie builders and the content-addressed walker used to check that
 # a recorded preimage set is sufficient. Native-only; tests just need it.
-test-utils = []
+test-utils = ["dep:alloy-rpc-types-eth"]
 
 [dependencies]
 # Owns `PreimageType`/`Preimages`; its DA readers feed the same map when
@@ -21,10 +21,16 @@ arb-da-provider = { workspace = true }
 alloy-consensus = { workspace = true }
 alloy-primitives = { workspace = true, features = ["std", "rlp"] }
 alloy-rlp = { workspace = true }
-alloy-rpc-types-eth = { workspace = true }
+# Only the fixtures shape `eth_getProof` responses, so a plain build — the wasm
+# one included — leaves this out. Also a dev-dependency, for `cfg(test)` builds
+# that compile the fixtures without enabling the feature.
+alloy-rpc-types-eth = { workspace = true, optional = true }
 # `ethereum` supplies `TrieAccount`, the RLP shape of a state-trie account leaf.
 alloy-trie = { workspace = true, features = ["ethereum"] }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+alloy-rpc-types-eth = { workspace = true }
 
 [lints]
 workspace = true

@@ -6314,6 +6314,7 @@ dependencies = [
  "alloy-rpc-client",
  "alloy-rpc-types-eth",
  "alloy-transport",
+ "alloy-trie",
  "async-trait",
  "mel0-chain-storage",
  "serde_json",

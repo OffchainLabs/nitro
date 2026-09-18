@@ -251,23 +251,17 @@ mod tests {
     use arb_da_provider::{Preimages, record_preimage};
 
     use super::*;
-    use crate::{
-        record::{record_header_preimage, verify_and_record_proof},
-        test_utils::{
-            BRIDGE, DELAYED_ACCS, MISSING, SEQUENCER_ACCS, StateFixture, assert_proven,
-            bridge_fixture, header_at, keccak_bucket,
-        },
+    use crate::test_utils::{
+        BRIDGE, DELAYED_ACCS, MISSING, SEQUENCER_ACCS, StateFixture, assert_proven, bridge_fixture,
+        header_at, keccak_bucket, record_header, record_proof_nodes,
     };
 
-    /// Records the header and proofs for `slots` of `account` the honest way;
-    /// returns the preimages and the block hash.
+    /// The oracle a recording of `slots` for `account` leaves behind, with the
+    /// block hash a replay would be given.
     fn record_slots(fixture: &StateFixture, account: Address, slots: &[B256]) -> (Preimages, B256) {
-        let header = header_at(42, fixture.state_root());
         let mut preimages = Preimages::new();
-        let block_hash = record_header_preimage(&mut preimages, &header).unwrap();
-        let resp = fixture.eip1186_response(account, slots);
-        verify_and_record_proof(&mut preimages, fixture.state_root(), account, slots, &resp)
-            .unwrap();
+        let block_hash = record_header(&mut preimages, &header_at(42, fixture.state_root()));
+        record_proof_nodes(&mut preimages, &fixture.eip1186_response(account, slots));
         (preimages, block_hash)
     }
 
@@ -552,8 +546,7 @@ mod tests {
     fn preimages_with_state_leaf(state_leaf: Vec<u8>) -> (Preimages, B256) {
         let state_root = keccak256(&state_leaf);
         let mut preimages = Preimages::new();
-        let block_hash =
-            record_header_preimage(&mut preimages, &header_at(42, state_root)).unwrap();
+        let block_hash = record_header(&mut preimages, &header_at(42, state_root));
         record_preimage(
             &mut preimages,
             PreimageType::Keccak256,

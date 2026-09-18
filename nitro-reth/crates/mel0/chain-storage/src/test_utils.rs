@@ -1,6 +1,6 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-//! Trie builders and assertions for exercising chain-storage recording.
+//! Trie builders and assertions for exercising both halves of a storage read.
 //!
 //! [`StateFixture`] builds a real secure Merkle-Patricia state and hands out
 //! the `eth_getProof` responses a node would return for it; [`assert_proven`]
@@ -20,7 +20,7 @@ use alloy_trie::{
     nodes::TrieNode,
     proof::{ProofNodes, ProofRetainer, verify_proof},
 };
-use arb_da_provider::{PreimageType, Preimages};
+use arb_da_provider::{PreimageType, Preimages, record_preimage};
 
 use crate::slots::{
     BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, array_element_slot,
@@ -263,6 +263,34 @@ pub fn keccak_bucket(preimages: &Preimages) -> HashMap<B256, Vec<u8>> {
         .unwrap_or_default()
 }
 
+/// Files `header`'s RLP under the hash of that encoding, and returns the hash.
+pub fn record_header(preimages: &mut Preimages, header: &Header) -> B256 {
+    let encoded = alloy_rlp::encode(&header.inner);
+    let hash = keccak256(&encoded);
+    record_preimage(preimages, PreimageType::Keccak256, hash, encoded);
+    hash
+}
+
+/// Files every trie node of `resp` under its own hash.
+///
+/// What a correct recording produces, without the checks `mel0-recording`
+/// wraps around it — that crate depends on this one, so the read side builds
+/// its oracle here instead of borrowing the recorder it is meant to mirror.
+pub fn record_proof_nodes(preimages: &mut Preimages, resp: &EIP1186AccountProofResponse) {
+    for node in resp
+        .account_proof
+        .iter()
+        .chain(resp.storage_proof.iter().flat_map(|sp| sp.proof.iter()))
+    {
+        record_preimage(
+            preimages,
+            PreimageType::Keccak256,
+            keccak256(node),
+            node.to_vec(),
+        );
+    }
+}
+
 /// Walks from `root` towards `hashed_key` by hash lookups alone, returning the
 /// nodes visited root-first, or `Err(hash)` for the first node missing.
 /// Stopping early is fine: an exclusion proof ends where absence is proven.
@@ -357,18 +385,10 @@ mod tests {
         ])
     }
 
-    /// Bypasses the production recorder, so the harness is trusted before it
-    /// tests that recorder.
     fn record_all(resp: &EIP1186AccountProofResponse) -> HashMap<B256, Vec<u8>> {
-        let mut nodes = HashMap::new();
-        for node in resp
-            .account_proof
-            .iter()
-            .chain(resp.storage_proof.iter().flat_map(|sp| sp.proof.iter()))
-        {
-            nodes.insert(keccak256(node), node.to_vec());
-        }
-        nodes
+        let mut preimages = Preimages::new();
+        record_proof_nodes(&mut preimages, resp);
+        keccak_bucket(&preimages)
     }
 
     #[test]

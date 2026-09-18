@@ -5,11 +5,14 @@
 use alloy_primitives::{Address, B256};
 use mel0_chain_storage::{
     AccumulatorReads, BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT,
-    Preimages, array_element_slot, record_header_preimage, slot_key, slot_value_to_u64,
-    verify_and_record_proof,
+    Preimages, array_element_slot, slot_key, slot_value_to_u64,
 };
 
-use crate::{RecordingError, parent_chain::ParentChainProofReader};
+use crate::{
+    RecordingError,
+    parent_chain::ParentChainProofReader,
+    proof::{record_header_preimage, verify_and_record_proof},
+};
 
 /// Records everything a replay needs to read the Bridge accumulators as of
 /// `block_hash`: the header, the Bridge account, both array lengths, and the
@@ -79,7 +82,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::{MockProofReader, parent_chain::Result as ParentChainResult};
+    use crate::{MockProofReader, ProofError, parent_chain::Result as ParentChainResult};
 
     const BRIDGE: Address = Address::repeat_byte(0xb0);
     const BLOCK_NUMBER: u64 = 1234;
@@ -354,6 +357,9 @@ mod tests {
         assert!(preimages.is_empty());
     }
 
+    /// A header that does not hash to the hash it claims is a fault of its own,
+    /// distinct from the wrong-block case below: the node answered for the block
+    /// asked for, but the bytes it served are not that block's.
     #[tokio::test]
     async fn a_header_that_does_not_match_its_hash_is_refused_before_any_read() {
         let fixture = fixture();
@@ -370,7 +376,13 @@ mod tests {
             .await
             .unwrap_err();
 
-        assert!(matches!(err, RecordingError::ChainStorage(_)));
+        assert!(matches!(
+            err,
+            RecordingError::Proof(ProofError::HeaderHashMismatch {
+                number: BLOCK_NUMBER,
+                ..
+            })
+        ));
         assert!(preimages.is_empty());
         assert!(reader.proof_calls().is_empty());
     }
@@ -430,27 +442,6 @@ mod tests {
             0,
             "the wrong block must be caught before any proof is fetched"
         );
-    }
-
-    /// A different fault from the wrong block: caught when the header is recorded.
-    #[tokio::test]
-    async fn a_header_that_lies_about_its_own_hash_is_refused() {
-        let fixture = fixture();
-        let wanted = B256::repeat_byte(0x5a);
-
-        // Identity check passes; the bytes hash to something else.
-        let mut reader = MockProofReader::new();
-        let mut liar = header(&fixture);
-        liar.hash = wanted;
-        reader.with_header(liar);
-
-        let mut preimages = Preimages::new();
-        let err = record_accumulator_access(&reader, wanted, BRIDGE, &[], &[], &mut preimages)
-            .await
-            .unwrap_err();
-
-        assert!(matches!(err, RecordingError::ChainStorage(_)));
-        assert!(preimages.is_empty());
     }
 
     /// The boundary between the two arrays is only pinned by uneven requests.

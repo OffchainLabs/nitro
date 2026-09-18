@@ -3,9 +3,9 @@
 //! Recording the preimages a MEL0 replay needs to read the inbox accumulators.
 //!
 //! A replay resolves trie nodes by hash from a preimage oracle; this crate
-//! fills that oracle by making the same reads over `eth_getProof`. Layout,
-//! verification, and recording live in [`mel0_chain_storage`] (no IO, wasm);
-//! this is the part that talks to a node.
+//! fills that oracle by making the same reads over `eth_getProof`, checking
+//! what the node serves before recording it. The layout and the walk itself
+//! live in [`mel0_chain_storage`] (no IO, wasm), which the replay links too.
 //!
 //! [`record_accumulator_access`] records one block's accumulator access —
 //! header, lengths, requested elements — in a single `eth_getProof`.
@@ -20,12 +20,14 @@ mod mock;
 /// Public so implementors of [`ParentChainProofReader`] can name
 /// [`parent_chain::Result`].
 pub mod parent_chain;
+mod proof;
 mod recorder;
 
 pub use mel0_chain_storage::AccumulatorReads;
 #[cfg(any(test, feature = "test-utils"))]
 pub use mock::{MockProofReader, ProofCall};
 pub use parent_chain::{ParentChainError, ParentChainProofReader, RpcProofReader};
+pub use proof::{ProofError, record_header_preimage, verify_and_record_proof};
 pub use recorder::record_accumulator_access;
 
 /// Something went wrong while recording.
@@ -35,9 +37,9 @@ pub enum RecordingError {
     #[error(transparent)]
     ParentChain(#[from] ParentChainError),
 
-    /// A proof or header could not be recorded as it stands.
+    /// A proof or header did not check out, so nothing was recorded from it.
     #[error(transparent)]
-    ChainStorage(#[from] mel0_chain_storage::ChainStorageError),
+    Proof(#[from] ProofError),
 
     /// The block to record against does not exist on the parent chain.
     #[error("parent chain has no block {block_hash}")]
