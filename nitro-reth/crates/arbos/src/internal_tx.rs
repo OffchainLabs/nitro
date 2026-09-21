@@ -2,6 +2,7 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_primitives::{Address, B256, U256};
 use arb_chainspec::arbos_version;
+use arb_primitives::TX_MIN_GAS;
 use arb_storage::{StorageBackend, StorageError};
 
 use crate::{
@@ -11,9 +12,6 @@ use crate::{
     types::{BatchDataStats, legacy_cost_for_stats},
     util::BalanceError,
 };
-
-/// Standard Ethereum base transaction gas.
-const TX_GAS: u64 = 21_000;
 
 /// Errors raised while decoding or applying an ArbOS internal transaction.
 #[derive(thiserror::Error, Debug)]
@@ -365,11 +363,25 @@ where
         }
         INTERNAL_TX_BATCH_POSTING_REPORT_METHOD_ID => {
             let inputs = decode_batch_posting_report(data)?;
-            apply_batch_posting_report(backend, inputs, state, ctx, &mut transfer_fn)
+            apply_batch_posting_report(
+                backend,
+                inputs,
+                state,
+                ctx,
+                &mut transfer_fn,
+                &mut balance_of,
+            )
         }
         INTERNAL_TX_BATCH_POSTING_REPORT_V2_METHOD_ID => {
             let inputs = decode_batch_posting_report_v2(data)?;
-            apply_batch_posting_report_v2(backend, inputs, state, ctx, &mut transfer_fn)
+            apply_batch_posting_report_v2(
+                backend,
+                inputs,
+                state,
+                ctx,
+                &mut transfer_fn,
+                &mut balance_of,
+            )
         }
         _ => Err(InternalTxDecodeError::UnknownSelector { selector }),
     }
@@ -434,15 +446,17 @@ where
     Ok(())
 }
 
-fn apply_batch_posting_report<D: revm::Database, B: Burner, F, C>(
+fn apply_batch_posting_report<D: revm::Database, B: Burner, F, G, C>(
     backend: &mut C,
     inputs: BatchPostingReportData,
     state: &mut ArbosState<'_, D, B>,
     ctx: &InternalTxContext,
     transfer_fn: &mut F,
+    balance_of: &mut G,
 ) -> Result<(), InternalTxDecodeError>
 where
     F: FnMut(Address, Address, U256) -> Result<(), BalanceError>,
+    G: FnMut(Address) -> U256,
     C: StorageBackend,
 {
     let per_batch_gas = state
@@ -463,6 +477,7 @@ where
         wei_spent,
         inputs.l1_base_fee,
         &mut *transfer_fn,
+        &mut *balance_of,
     ) {
         tracing::warn!(error = ?e, "L1 pricing update failed for batch posting report");
     }
@@ -470,15 +485,17 @@ where
     Ok(())
 }
 
-fn apply_batch_posting_report_v2<D: revm::Database, B: Burner, F, C>(
+fn apply_batch_posting_report_v2<D: revm::Database, B: Burner, F, G, C>(
     backend: &mut C,
     inputs: BatchPostingReportV2Data,
     state: &mut ArbosState<'_, D, B>,
     ctx: &InternalTxContext,
     transfer_fn: &mut F,
+    balance_of: &mut G,
 ) -> Result<(), InternalTxDecodeError>
 where
     F: FnMut(Address, Address, U256) -> Result<(), BalanceError>,
+    G: FnMut(Address) -> U256,
     C: StorageBackend,
 {
     let arbos_version = state.arbos_version();
@@ -510,7 +527,7 @@ where
 
         let floor_gas_spent = gas_floor_per_token
             .saturating_mul(total_tokens)
-            .saturating_add(TX_GAS);
+            .saturating_add(TX_MIN_GAS);
 
         if floor_gas_spent > gas_spent {
             gas_spent = floor_gas_spent;
@@ -527,6 +544,7 @@ where
         wei_spent,
         inputs.l1_base_fee,
         &mut *transfer_fn,
+        &mut *balance_of,
     ) {
         tracing::warn!(error = ?e, "L1 pricing update failed for batch posting report v2");
     }

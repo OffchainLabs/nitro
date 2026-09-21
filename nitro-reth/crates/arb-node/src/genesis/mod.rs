@@ -3,6 +3,7 @@
 //! Nitro genesis construction and ArbOS state initialization.
 
 mod arbos;
+mod document;
 
 use std::collections::BTreeMap;
 
@@ -13,6 +14,8 @@ pub use arbos::{
     ArbOSInit, DEFAULT_CHAIN_OWNER, INITIAL_ARBOS_VERSION, apply_cached_init,
     initialize_arbos_state, is_arbos_initialized,
 };
+pub use document::NitroGenesis;
+pub(crate) use document::chain_spec_from_nitro_genesis;
 use eyre::{ensure, eyre};
 use revm::database::{EmptyDB, State, StateBuilder};
 use revm_database::states::bundle_state::BundleRetention;

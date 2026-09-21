@@ -20,7 +20,7 @@ use reth_network_peers::NodeRecord;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::genesis::{self, build_genesis};
+use crate::genesis::{self, NitroGenesis, build_genesis, chain_spec_from_nitro_genesis};
 
 /// Default initial L1 base fee when no override is provided (50 gwei).
 const DEFAULT_INITIAL_L1_BASE_FEE_WEI: u64 = 50_000_000_000;
@@ -63,7 +63,7 @@ impl ArbitrumChainConfig {
 }
 
 impl ArbChainSpec {
-    fn from_nitro_genesis(
+    pub(crate) fn from_nitro_genesis(
         genesis: Genesis,
         serialized_chain_config: Vec<u8>,
         initial_l1_base_fee: U256,
@@ -212,6 +212,39 @@ impl ArbitrumChainSpec for ArbChainSpec {
 #[non_exhaustive]
 pub struct ArbChainSpecParser;
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct ChainInfo {
+    #[serde(default)]
+    pub parent_chain_id: u64,
+    #[serde(default)]
+    pub parent_chain_is_arbitrum: Option<bool>,
+    #[serde(default)]
+    pub chain_name: String,
+    #[serde(default)]
+    pub has_genesis_state: bool,
+    pub chain_config: ChainConfig,
+    #[serde(default)]
+    pub rollup: RollupAddresses,
+    #[serde(default)]
+    pub genesis: Option<NitroGenesis>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct RollupAddresses {
+    pub bridge: Address,
+    pub inbox: Address,
+    pub sequencer_inbox: Address,
+    pub rollup: Address,
+    pub native_token: Address,
+    pub upgrade_executor: Address,
+    pub validator_utils: Address,
+    pub validator_wallet_creator: Address,
+    pub stake_token: Address,
+    pub deployed_at: u64,
+}
+
 impl ChainSpecParser for ArbChainSpecParser {
     type ChainSpec = ArbChainSpec;
 
@@ -223,14 +256,43 @@ impl ChainSpecParser for ArbChainSpecParser {
         if s == "dev" {
             bail!("--dev is not supported yet, pass an Arbitrum chain spec file with --chain");
         }
-        let raw = if s.trim_start().starts_with('{') {
-            s.to_string()
+        let raw = if matches!(s.trim_start().as_bytes().first(), Some(b'{' | b'[')) {
+            s.to_owned()
         } else {
             std::fs::read_to_string(s).map_err(|err| eyre!("read chain spec {s}: {err}"))?
         };
 
-        let value: Value =
-            serde_json::from_str(&raw).map_err(|e| eyre!("parse chain spec JSON: {e}"))?;
+        let value: Value = serde_json::from_str(&raw)
+            .map_err(|err| eyre!("parse chain specification JSON: {err}"))?;
+
+        let chain_info = match &value {
+            Value::Array(_) => {
+                let mut entries: Vec<ChainInfo> = serde_json::from_str(&raw)
+                    .map_err(|err| eyre!("parse chain info JSON: {err}"))?;
+                ensure!(
+                    entries.len() == 1,
+                    "--chain must contain exactly one chain info entry"
+                );
+                Some(entries.pop().expect("length checked above"))
+            }
+            Value::Object(fields) if fields.contains_key("chain-config") => Some(
+                serde_json::from_str(&raw).map_err(|err| eyre!("parse chain info JSON: {err}"))?,
+            ),
+            Value::Object(fields) if fields.contains_key("config") => None,
+            Value::Object(_) => {
+                bail!(
+                    "unknown --chain document: expected a chain-info object with `chain-config` or a genesis object with `config`"
+                )
+            }
+            _ => bail!("--chain document must be a JSON object or array"),
+        };
+
+        if let Some(chain_info) = chain_info {
+            let genesis = chain_info.genesis.ok_or_else(|| {
+                eyre!("chain-info must contain embedded genesis in this configuration")
+            })?;
+            return chain_spec_from_nitro_genesis(chain_info.chain_config, genesis);
+        }
 
         let config = value
             .pointer("/config")
@@ -617,6 +679,112 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    fn embedded_chain_info() -> Value {
+        let chain_config = json!({
+            "chainId": 4663,
+            "arbitrum": {
+                "EnableArbOS": true,
+                "InitialArbOSVersion": 32,
+                "InitialChainOwner": Address::ZERO
+            }
+        });
+        json!({
+            "parent-chain-id": 1,
+            "parent-chain-is-arbitrum": false,
+            "chain-name": "Test Chain",
+            "chain-config": chain_config,
+            "rollup": {
+                "bridge": "0x1111111111111111111111111111111111111111",
+                "deployed-at": 1
+            },
+            "genesis": {
+                "serializedChainConfig": chain_config.to_string(),
+                "arbOSInit": { "initialL1BaseFee": 1 },
+                "alloc": {}
+            }
+        })
+    }
+
+    #[test]
+    fn parses_embedded_chain_info_object_and_array() {
+        let chain_info = embedded_chain_info();
+        let object = ArbChainSpecParser::parse(&chain_info.to_string())
+            .expect("parse object-form chain-info");
+        let array = ArbChainSpecParser::parse(&json!([chain_info]).to_string())
+            .expect("parse array-form chain-info");
+
+        assert_eq!(object.chain(), 4663);
+        assert_eq!(object.genesis_hash(), array.genesis_hash());
+        assert_ne!(object.genesis_header().state_root, B256::ZERO);
+    }
+
+    #[test]
+    fn chain_info_array_requires_exactly_one_entry() {
+        for entries in [
+            json!([]),
+            json!([embedded_chain_info(), embedded_chain_info()]),
+        ] {
+            let error = ArbChainSpecParser::parse(&entries.to_string())
+                .expect_err("invalid chain-info array length must be rejected");
+            assert!(error.to_string().contains("exactly one"));
+        }
+    }
+
+    #[test]
+    fn malformed_chain_info_does_not_fall_back_to_genesis() {
+        let error = ArbChainSpecParser::parse(
+            &json!({ "chain-config": { "chainId": "wrong" } }).to_string(),
+        )
+        .expect_err("malformed chain-info must be rejected");
+        assert!(error.to_string().contains("parse chain info JSON"));
+
+        let error =
+            ArbChainSpecParser::parse(&json!({ "chain-confg": { "chainId": 4663 } }).to_string())
+                .expect_err("unknown document must be rejected");
+        assert!(error.to_string().contains("unknown --chain document"));
+    }
+
+    #[test]
+    fn chain_info_requires_embedded_genesis() {
+        let mut chain_info = embedded_chain_info();
+        chain_info
+            .as_object_mut()
+            .expect("chain-info object")
+            .remove("genesis");
+
+        let error = ArbChainSpecParser::parse(&chain_info.to_string())
+            .expect_err("chain-info without embedded genesis must be rejected");
+        assert!(error.to_string().contains("must contain embedded genesis"));
+    }
+
+    #[test]
+    fn embedded_genesis_rejects_deprecated_config() {
+        let mut chain_info = embedded_chain_info();
+        chain_info["genesis"]["config"] = chain_info["chain-config"].clone();
+
+        let error = ArbChainSpecParser::parse(&chain_info.to_string())
+            .expect_err("deprecated genesis config must be rejected");
+        assert!(error.to_string().contains("`config` field is deprecated"));
+    }
+
+    #[test]
+    fn embedded_genesis_chain_config_must_match_chain_info() {
+        let mut chain_info = embedded_chain_info();
+        let serialized_config = json!({
+            "chainId": 4664,
+            "arbitrum": {
+                "EnableArbOS": true,
+                "InitialArbOSVersion": 32,
+                "InitialChainOwner": Address::ZERO
+            }
+        });
+        chain_info["genesis"]["serializedChainConfig"] = serialized_config.to_string().into();
+
+        let error = ArbChainSpecParser::parse(&chain_info.to_string())
+            .expect_err("mismatched chain ids must be rejected");
+        assert!(error.to_string().contains("does not match"));
+    }
 
     #[test]
     fn rejects_invalid_arbitrum_config() {
