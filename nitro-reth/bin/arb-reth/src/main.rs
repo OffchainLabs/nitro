@@ -26,7 +26,7 @@ use arb_node::{
     launcher::ArbEngineLauncher,
 };
 use clap::Parser;
-use commands::ClassicImportCommand;
+use commands::{ClassicImportCommand, UnwindCommand};
 use reth::{
     CliRunner,
     cli::{Cli, Commands},
@@ -56,6 +56,11 @@ fn main() {
 }
 
 fn run() -> eyre::Result<()> {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("stage") && args.next().as_deref() == Some("unwind") {
+        return run_stage_unwind();
+    }
+
     if let Some(sub @ ("classic-import" | "re-execute" | "repair")) =
         std::env::args().nth(1).as_deref()
     {
@@ -118,6 +123,19 @@ fn run() -> eyre::Result<()> {
     })
 }
 
+fn run_stage_unwind() -> eyre::Result<()> {
+    let arguments: Vec<_> = std::env::args_os()
+        .take(1)
+        .chain(std::env::args_os().skip(3))
+        .collect();
+
+    let _guard = RethTracer::new().init()?;
+    let runner = CliRunner::try_default_runtime()?;
+    let runtime = runner.runtime();
+    let command = UnwindCommand::parse_from(arguments);
+    runner.run_until_ctrl_c(command.execute(runtime))
+}
+
 fn ensure_non_node_chain_is_resolved(
     cli: &Cli<ArbChainSpecParser, RollupArgs>,
 ) -> eyre::Result<()> {
@@ -132,28 +150,28 @@ fn ensure_non_node_chain_is_resolved(
 
 fn run_offline(sub: &str) -> eyre::Result<()> {
     // Strip the subcommand token before clap parses the flags-only struct.
-    let mut args = std::env::args_os();
-    let bin = args.next().unwrap_or_default();
-    let _ = args.next();
-    let argv: Vec<_> = std::iter::once(bin).chain(args).collect();
+    let arguments: Vec<_> = std::env::args_os()
+        .take(1)
+        .chain(std::env::args_os().skip(2))
+        .collect();
 
-    let _guard = RethTracer::new().init().ok().flatten();
+    let _guard = RethTracer::new().init()?;
 
     let runner = CliRunner::try_default_runtime()?;
     let runtime = runner.runtime();
 
     match sub {
         "classic-import" => {
-            let cmd = ClassicImportCommand::parse_from(argv);
+            let cmd = ClassicImportCommand::parse_from(arguments);
             runner.run_until_ctrl_c(cmd.execute(runtime))
         }
         "re-execute" => {
-            let cmd = commands::re_execute::Command::<ArbChainSpecParser>::parse_from(argv);
+            let cmd = commands::re_execute::Command::<ArbChainSpecParser>::parse_from(arguments);
             ensure_offline_chain_is_resolved(cmd.chain_spec(), "re-execute")?;
             runner.run_until_ctrl_c(cmd.execute::<ArbNode>(cli_components, runtime))
         }
         "repair" => {
-            let cmd = commands::repair::Command::<ArbChainSpecParser>::parse_from(argv);
+            let cmd = commands::repair::Command::<ArbChainSpecParser>::parse_from(arguments);
             ensure_offline_chain_is_resolved(cmd.chain_spec(), "repair")?;
             runner.run_until_ctrl_c(cmd.execute::<ArbNode>(cli_components, runtime))
         }
