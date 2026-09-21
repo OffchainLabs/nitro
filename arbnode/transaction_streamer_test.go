@@ -477,6 +477,9 @@ func TestCheckResultStoredMissing(t *testing.T) {
 	if !logHandler.WasLogged("couldn't load result") {
 		t.Error("expected missing-stored-result log")
 	}
+	if !logHandler.WasLogged(BlockHashFromFeedMismatchLogMsg) {
+		t.Error("expected the feed check to run after the missing stored result was skipped")
+	}
 	select {
 	case err := <-f.fatalErrChan:
 		t.Errorf("unexpected fatal err: %v", err)
@@ -494,6 +497,9 @@ func TestCheckResultStoredUndecodable(t *testing.T) {
 	}
 	if !logHandler.WasLogged("Failed to decode rlp of MessageResult") {
 		t.Error("expected decode-failure log")
+	}
+	if !logHandler.WasLogged(BlockHashFromFeedMismatchLogMsg) {
+		t.Error("expected the feed check to run after the undecodable stored result was skipped")
 	}
 	select {
 	case err := <-f.fatalErrChan:
