@@ -154,7 +154,7 @@ var DefaultTransactionStreamerDangerousConfig = TransactionStreamerDangerousConf
 }
 
 func TransactionStreamerDangerousConfigAddOptions(prefix string, f *pflag.FlagSet) {
-	f.Bool(prefix+".check-stored-result-blockhash", DefaultTransactionStreamerDangerousConfig.CheckStoredResultBlockhash, "check block hash against the previously stored message result and stop processing messages in case of mismatch or if the stored result is not available; dangerous, intended only for debugging")
+	f.Bool(prefix+".check-stored-result-blockhash", DefaultTransactionStreamerDangerousConfig.CheckStoredResultBlockhash, "check block hash against the previously stored message result and stop processing messages in case of mismatch; if the stored result is not available only a warning is logged; dangerous, intended only for debugging")
 }
 
 func NewTransactionStreamer(
@@ -1468,7 +1468,7 @@ func (s *TransactionStreamer) loadResult(msgIdx arbutil.MessageIndex) (*executio
 
 // Returns false to halt processing of this message when the feed's block
 // hash disagrees with ours and ShutdownOnBlockhashMismatch is set.
-// With Dangerous.CheckStoredResultBlockhash set, also halts on a missing or mismatching stored result.
+// With Dangerous.CheckStoredResultBlockhash set, also halts on a mismatching stored result.
 func (s *TransactionStreamer) checkResult(msgIdx arbutil.MessageIndex, msgResult *execution.MessageResult, msgAndBlockInfo *arbostypes.MessageWithMetadataAndBlockInfo) bool {
 	if s.config().Dangerous.CheckStoredResultBlockhash && !s.checkResultAgainstStored(msgIdx, msgResult) {
 		return false
