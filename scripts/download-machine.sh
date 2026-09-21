@@ -18,14 +18,19 @@ ln -sfT "$module_root" latest
 cd "$module_root"
 echo "$module_root" > module-root.txt
 
+machine_wasms=(replay.wasm forward.wasm host_io.wasm program_exec.wasm soft-float.wasm user_host.wasm wasi_stub.wasm)
+
 if [ "$repo" = "OffchainLabs/nitro" ]; then
 	url_base="https://github.com/$repo/releases/download/$tag"
 	wget "$url_base/machine.v2.wavm.br"
 
-	status_code="$(curl -LI --retry 3 --retry-all-errors "$url_base/replay.wasm" -so /dev/null -w '%{http_code}')"
-	if [ "$status_code" -ne 404 ]; then
-		wget "$url_base/replay.wasm"
-	fi
+	for asset in "${machine_wasms[@]}"; do
+		status_code="$(curl -LI --retry 3 --retry-all-errors "$url_base/$asset" -so /dev/null -w '%{http_code}')"
+		if [ "$status_code" -ne 404 ]; then
+			wget "$url_base/$asset"
+		fi
+	done
+
 else
 	if [ -z "$token" ]; then
 		echo "ERROR: $repo requires a GitHub token; mount one as a BuildKit secret with id=gh_token (e.g., --mount=type=secret,id=gh_token,required=false)" >&2
@@ -58,8 +63,10 @@ else
 	fi
 	download_asset machine.v2.wavm.br "$machine_id"
 
-	replay_id="$(asset_id_for replay.wasm)"
-	if [ -n "$replay_id" ]; then
-		download_asset replay.wasm "$replay_id"
-	fi
+	for asset in "${machine_wasms[@]}"; do
+		replay_id="$(asset_id_for "$asset")"
+		if [ -n "$replay_id" ]; then
+			download_asset "$asset" "$replay_id"
+		fi
+	done
 fi

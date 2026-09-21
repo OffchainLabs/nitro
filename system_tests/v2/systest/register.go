@@ -34,6 +34,9 @@ type scheduleParams struct {
 	// DefaultStateScheme is the ambient scheme used
 	// when neither the test nor StateScheme pins one; resolved by the params producer.
 	DefaultStateScheme containers.Option[StateScheme]
+	// FollowerExec is the external exec client binary eligible tests run their
+	// follower on. Empty = in-process geth followers only.
+	FollowerExec string
 }
 
 // resolvedScheme returns the explicit StateScheme pin, else the ambient default.
@@ -141,6 +144,7 @@ func schedule(sp scheduleParams) []scheduledTest {
 		// Mutate a copy, not the shared registry builder; clone() drops dims, restore for expansion.
 		b := orig.clone()
 		b.dims = orig.dims
+		applyFollowerExec(b, sp)
 		out = append(out, expandMatrix(b, sp)...)
 	}
 	for p := range unmatchedTests {

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"math/big"
+	"strings"
 	gotesting "testing"
 	"time"
 
@@ -51,6 +52,8 @@ import (
 	"github.com/offchainlabs/nitro/validator/server_common"
 )
 
+// The Batch>1 (pre-BoLD migration) path requires a real BOLDUpgradeAction
+// migration against a legacy rollup, which this harness cannot reproduce.
 func TestValidateGenesisAssertion(t *gotesting.T) {
 	ctx, cancelCtx := context.WithCancel(context.Background())
 	defer cancelCtx()
@@ -138,6 +141,127 @@ func TestValidateGenesisAssertionWithBuilder(t *gotesting.T) {
 
 	err := nitroinit.GetAndValidateGenesisAssertion(ctx, builder.L2.ExecNode.Backend.ArbInterface().BlockChain(), initDataReader, builder.addresses, builder.L1.Client, true)
 	Require(t, err)
+}
+
+// anchoredGenesisState is a genesis assertion sitting well past the chain's
+// genesis block, standing in for what BOLDUpgradeAction copies over from the
+// legacy rollup's latestConfirmed when a pre-BoLD chain is migrated.
+func anchoredGenesisState() (rollupgen.AssertionState, *big.Int) {
+	anchor := protocol.GoGlobalState{
+		BlockHash:  common.HexToHash("0x1111111111111111111111111111111111111111111111111111111111111111"),
+		SendRoot:   common.HexToHash("0x2222222222222222222222222222222222222222222222222222222222222222"),
+		Batch:      7,
+		PosInBatch: 0,
+	}
+	return rollupgen.AssertionState{
+		GlobalState: rollupgen.GlobalState{
+			Bytes32Vals: anchor.AsSolidityStruct().Bytes32Vals,
+			U64Vals:     anchor.AsSolidityStruct().U64Vals,
+		},
+		MachineStatus:  1, // Finished
+		EndHistoryRoot: [32]byte{},
+	}, new(big.Int).SetUint64(anchor.Batch)
+}
+
+// A chain whose genesis assertion is anchored past its genesis block can't have
+// that assertion compared against the local genesis, so validation is skipped.
+// Before NIT-4951 this combination failed the node's startup outright.
+func TestGenesisAssertionMigratedChain(t *gotesting.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	logHandler := testhelpers.InitTestLog(t, log.LvlInfo)
+	anchor, inboxCount := anchoredGenesisState()
+	builder := NewNodeBuilder(ctx).DefaultConfig(t, true).WithAnchoredGenesisAssertion(anchor, inboxCount)
+	builder.DontParalellise()
+	cleanup := builder.Build(t)
+	defer cleanup()
+
+	initDataReader := statetransfer.NewMemoryInitDataReader(&statetransfer.ArbosInitializationInfo{NextBlockNumber: 0})
+	err := nitroinit.GetAndValidateGenesisAssertion(ctx, builder.L2.ExecNode.Backend.ArbInterface().BlockChain(), initDataReader, builder.addresses, builder.L1.Client, true)
+	Require(t, err)
+	if !logHandler.WasLogged("Genesis assertion is anchored past the local genesis block") {
+		t.Fatal("expected the anchored-genesis skip to be logged")
+	}
+}
+
+// Same as above but with an Arbitrum parent chain, where the rollup indexes its
+// assertion creation blocks by ArbSys block number while rollupDeploymentBlock
+// stays an L1 block number. Looking the genesis assertion up by its creation
+// event can't work here; deriving and testing its hash can.
+func TestGenesisAssertionMigratedChainOnArbitrumParent(t *gotesting.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	logHandler := testhelpers.InitTestLog(t, log.LvlInfo)
+	anchor, inboxCount := anchoredGenesisState()
+	builder := NewNodeBuilder(ctx).DefaultConfig(t, true).WithAnchoredGenesisAssertion(anchor, inboxCount)
+	builder.DontParalellise()
+	cleanup := builder.Build(t)
+	defer cleanup()
+	cleanupL3 := builder.BuildL3OnL2(t)
+	defer cleanupL3()
+
+	initDataReader := statetransfer.NewMemoryInitDataReader(&statetransfer.ArbosInitializationInfo{NextBlockNumber: 0})
+	err := nitroinit.GetAndValidateGenesisAssertion(ctx, builder.L3.ExecNode.Backend.ArbInterface().BlockChain(), initDataReader, builder.l3Addresses, builder.L2.Client, true)
+	Require(t, err)
+	if !logHandler.WasLogged("Genesis assertion is anchored past the local genesis block") {
+		t.Fatal("expected the anchored-genesis skip to be logged")
+	}
+}
+
+// An anchored genesis assertion is indistinguishable from a wrong rollup
+// address by inspection alone, so the rollup has to corroborate that it belongs
+// to this chain before validation is skipped.
+func TestGenesisAssertionMigratedChainWrongRollup(t *gotesting.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	anchor, inboxCount := anchoredGenesisState()
+	builder := NewNodeBuilder(ctx).DefaultConfig(t, true).WithAnchoredGenesisAssertion(anchor, inboxCount)
+	cleanup := builder.Build(t)
+	defer cleanup()
+
+	initDataReader := statetransfer.NewMemoryInitDataReader(&statetransfer.ArbosInitializationInfo{NextBlockNumber: 0})
+	l2BlockChain := builder.L2.ExecNode.Backend.ArbInterface().BlockChain()
+
+	wrongBridge := *builder.addresses
+	wrongBridge.Bridge = common.HexToAddress("0x000000000000000000000000000000000000dEaD")
+	err := nitroinit.GetAndValidateGenesisAssertion(ctx, l2BlockChain, initDataReader, &wrongBridge, builder.L1.Client, true)
+	if err == nil {
+		t.Fatal("expected an error when chain info's bridge doesn't match the rollup's")
+	}
+	if !strings.Contains(err.Error(), "reports bridge") {
+		t.Fatalf("expected the error to name the bridge mismatch, got: %v", err)
+	}
+}
+
+// A rollup address pointing at something that isn't an initialized rollup must
+// not be mistaken for a migrated chain and waved through.
+func TestGetAndValidateGenesisAssertion_Uninitialized(t *gotesting.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
+	cleanup := builder.Build(t)
+	defer cleanup()
+
+	owner := builder.L1Info.GetDefaultTransactOpts("RollupOwner", ctx)
+	bareAddr, tx, _, err := rollupgen.DeployRollupUserLogic(&owner, builder.L1.Client)
+	Require(t, err)
+	_, err = EnsureTxSucceeded(ctx, builder.L1.Client, tx)
+	Require(t, err)
+
+	fakeAddrs := &chaininfo.RollupAddresses{Rollup: bareAddr, Bridge: builder.addresses.Bridge}
+	initDataReader := statetransfer.NewMemoryInitDataReader(&statetransfer.ArbosInitializationInfo{NextBlockNumber: 0})
+
+	err = nitroinit.GetAndValidateGenesisAssertion(ctx, builder.L2.ExecNode.Backend.ArbInterface().BlockChain(), initDataReader, fakeAddrs, builder.L1.Client, true)
+	if err == nil {
+		t.Fatal("expected error for uninitialized rollup, got nil")
+	}
+	if !strings.Contains(err.Error(), "reports chainId") {
+		t.Fatalf("expected the error to name the chainId mismatch, got: %v", err)
+	}
 }
 
 func createCompleteTestNodeOnL1(

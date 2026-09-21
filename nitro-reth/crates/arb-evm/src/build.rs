@@ -1286,7 +1286,10 @@ where
                 let arbos_ver = self.arb_ctx.arbos_version;
                 let transfer_storage = closure_storage.clone();
                 let balance_storage = closure_storage.clone();
-                let mut do_transfer = move |from: Address, to: Address, amount: U256| {
+                let mut do_transfer = move |from: Address,
+                                            to: Address,
+                                            amount: U256|
+                      -> Result<(), BalanceError> {
                     // SAFETY: see `Storage::state_mut()` invariant.
                     unsafe {
                         let state = transfer_storage.state_mut();
@@ -1302,19 +1305,7 @@ where
                                 &mut *touched_ptr,
                             );
                         }
-                        // Internal-tx transfers move funds between system accounts
-                        // (L1 pricer pool, fee accounts, retryable escrow). Their
-                        // bookkeeping keeps the source funded by construction; a
-                        // shortfall here would indicate consensus-state drift and
-                        // must not abort the internal tx — match the historic
-                        // best-effort behavior by swallowing the typed error.
-                        let _ = apply_balance_op(
-                            state,
-                            &mut *overlay_ptr,
-                            Some(&from),
-                            Some(&to),
-                            amount,
-                        );
+                        apply_balance_op(state, &mut *overlay_ptr, Some(&from), Some(&to), amount)?;
                         if !amount.is_zero() {
                             (*zombie_ptr).remove(&from);
                         }

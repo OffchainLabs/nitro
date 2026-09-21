@@ -41,7 +41,6 @@ use arbos::{
 };
 use parking_lot::{Mutex, RwLock};
 use reth_chain_state::{CanonicalInMemoryState, ExecutedBlock, NewCanonicalChain};
-use reth_chainspec::ChainSpec;
 use reth_evm::ConfigureEvm;
 use reth_execution_cache::{CachedStateMetrics, CachedStateProvider, ExecutionCache};
 use reth_metrics::{
@@ -58,6 +57,7 @@ use revm_database::{State, states::bundle_state::BundleRetention};
 use tracing::{debug, info, warn};
 
 use crate::{
+    chainspec::ArbChainSpec,
     flush::{FlushScheduler, read_dirty_pages_mb},
     genesis,
     progress::ProgressCounters,
@@ -118,8 +118,8 @@ struct ArbBlockProducerMetrics {
 /// Block producer using reth's save_blocks(Full) for persistence.
 pub struct ArbBlockProducer<Provider> {
     provider: Provider,
-    chain_spec: Arc<ChainSpec>,
-    evm_config: ArbEvmConfig,
+    chain_spec: Arc<ArbChainSpec>,
+    evm_config: ArbEvmConfig<ArbChainSpec>,
     in_memory_state: CanonicalInMemoryState<ArbPrimitives>,
     head_block_num: AtomicU64,
     blocks_since_flush: AtomicU64,
@@ -165,8 +165,8 @@ where
 {
     pub(crate) fn new(
         provider: Provider,
-        chain_spec: Arc<ChainSpec>,
-        evm_config: ArbEvmConfig,
+        chain_spec: Arc<ArbChainSpec>,
+        evm_config: ArbEvmConfig<ArbChainSpec>,
         in_memory_state: CanonicalInMemoryState<ArbPrimitives>,
         flush_interval: u64,
         cross_block_cache_size: usize,
@@ -1307,7 +1307,7 @@ fn drain_scheduled_txs<'a>(
     executor: &mut ArbBlockExecutor<
         'a,
         ArbEvm<&mut State<StateProviderDatabase<&(dyn StateProvider + Send)>>, MultiGasInspector>,
-        &'a Arc<ChainSpec>,
+        &'a Arc<ArbChainSpec>,
         &'a ArbReceiptBuilder,
     >,
     all_txs: &mut Vec<ArbTransactionSigned>,
