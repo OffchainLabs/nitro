@@ -7,6 +7,7 @@ use std::{collections::HashMap, sync::Mutex};
 use alloy_primitives::{Address, B256};
 use alloy_rpc_types_eth::{EIP1186AccountProofResponse, Header};
 use alloy_transport::RpcError;
+use mel0_chain_storage::test_utils::StateFixture;
 
 use crate::parent_chain::{ParentChainError, ParentChainProofReader, Result};
 
@@ -27,6 +28,7 @@ pub struct ProofCall {
 pub struct MockProofReader {
     headers: HashMap<B256, Header>,
     proofs: HashMap<(Address, B256), EIP1186AccountProofResponse>,
+    fixtures: HashMap<B256, StateFixture>,
     proof_calls: Mutex<Vec<ProofCall>>,
     error: Mutex<Option<String>>,
 }
@@ -45,6 +47,16 @@ impl MockProofReader {
     /// Registers an `eth_getProof` response for `(resp.address, block_hash)`.
     pub fn with_proof(&mut self, block_hash: B256, resp: EIP1186AccountProofResponse) -> &mut Self {
         self.proofs.insert((resp.address, block_hash), resp);
+        self
+    }
+
+    /// Answers proofs for `block_hash` from `fixture`, computed per request.
+    ///
+    /// Unlike [`Self::with_proof`] a test need not enumerate the slots it will
+    /// ask for, and a slot the fixture does not hold comes back as an exclusion
+    /// proof — what a real node does, where [`Self::with_proof`] would error.
+    pub fn with_state_fixture(&mut self, block_hash: B256, fixture: StateFixture) -> &mut Self {
+        self.fixtures.insert(block_hash, fixture);
         self
     }
 
@@ -88,6 +100,10 @@ impl ParentChainProofReader for MockProofReader {
             block_hash,
         });
         self.check_error()?;
+
+        if let Some(fixture) = self.fixtures.get(&block_hash) {
+            return Ok(fixture.eip1186_response(address, &keys));
+        }
 
         let Some(stored) = self.proofs.get(&(address, block_hash)) else {
             return Err(transport(&format!(

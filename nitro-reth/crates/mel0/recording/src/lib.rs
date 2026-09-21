@@ -12,7 +12,7 @@
 //! is the recording half: talking to a node, and checking what it serves before
 //! recording it.
 //!
-//! [`record_accumulator_access`] is the entry point: one call records
+//! [`read_and_record_bridge_accumulators`] is the entry point: one call records
 //! everything one block's accumulator access needs — header, lengths, the
 //! requested elements — in a single `eth_getProof`.
 
@@ -33,8 +33,8 @@ mod recorder;
 #[cfg(any(test, feature = "test-utils"))]
 pub use mock::{MockProofReader, ProofCall};
 pub use parent_chain::{ParentChainError, ParentChainProofReader, RpcProofReader};
-pub use proof::{ProofError, record_header_preimage, verify_and_record_proof};
-pub use recorder::{AccumulatorReads, record_accumulator_access};
+pub use proof::{ProofError, record_header, record_trie_storage_proof};
+pub use recorder::{AccumulatorReads, read_and_record_bridge_accumulators};
 
 /// Something went wrong while recording.
 #[derive(Debug, thiserror::Error)]

@@ -5,13 +5,13 @@
 use alloy_primitives::{Address, B256};
 use mel0_chain_storage::{
     BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, Preimages,
-    array_element_slot, slot_key, slot_value_to_u64,
+    array_element_slot, slot, slot_to_u64,
 };
 
 use crate::{
     RecordingError,
     parent_chain::ParentChainProofReader,
-    proof::{record_header_preimage, verify_and_record_proof},
+    proof::{record_header, record_trie_storage_proof},
 };
 
 /// What one accumulator recording read off the Bridge.
@@ -41,7 +41,7 @@ pub struct AccumulatorReads {
 ///
 /// Every slot goes into a single `eth_getProof`, so the account proof is
 /// fetched and recorded once rather than once per slot.
-pub async fn record_accumulator_access<P: ParentChainProofReader>(
+pub async fn read_and_record_bridge_accumulators<P: ParentChainProofReader>(
     reader: &P,
     block_hash: B256,
     bridge: Address,
@@ -61,11 +61,11 @@ pub async fn record_accumulator_access<P: ParentChainProofReader>(
             returned: header.hash,
         });
     }
-    record_header_preimage(preimages, &header)?;
+    record_header(preimages, &header)?;
 
     let mut slots = vec![
-        slot_key(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
-        slot_key(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
+        slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
+        slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
     ];
     slots.extend(
         delayed_indices
@@ -82,12 +82,12 @@ pub async fn record_accumulator_access<P: ParentChainProofReader>(
         .account_proof(bridge, slots.clone(), header.hash)
         .await?;
     let values =
-        verify_and_record_proof(preimages, header.inner.state_root, bridge, &slots, &proof)?;
+        record_trie_storage_proof(preimages, header.inner.state_root, bridge, &slots, &proof)?;
 
     let delayed_end = 2 + delayed_indices.len();
     Ok(AccumulatorReads {
-        delayed_count: slot_value_to_u64(values[0]),
-        batch_count: slot_value_to_u64(values[1]),
+        delayed_count: slot_to_u64(values[0]),
+        batch_count: slot_to_u64(values[1]),
         delayed_accs: values[2..delayed_end].to_vec(),
         sequencer_accs: values[delayed_end..].to_vec(),
     })
@@ -107,23 +107,41 @@ mod tests {
     const BRIDGE: Address = Address::repeat_byte(0xb0);
     const BLOCK_NUMBER: u64 = 1234;
 
+    /// What the fixture Bridge holds: both array lengths, and one entry in each
+    /// array, at the index it sits at. The arrays are deliberately longer than
+    /// the entries recorded in them, so an index in range and one past the end
+    /// are both reachable.
+    const BATCH_COUNT: u64 = 5;
+    const BATCH_INDEX: u64 = 4;
+    const BATCH_ACC: u64 = 0xacc4;
+    const DELAYED_COUNT: u64 = 3;
+    const DELAYED_INDEX: u64 = 2;
+    const DELAYED_ACC: u64 = 0xde2;
+
+    fn word(value: u64) -> B256 {
+        B256::from(U256::from(value).to_be_bytes::<32>())
+    }
+
     fn fixture() -> StateFixture {
         StateFixture::build([
             AccountFixture::with_storage(
                 BRIDGE,
                 [
-                    (slot_key(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT), U256::from(3)),
                     (
-                        slot_key(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
-                        U256::from(5),
+                        slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
+                        U256::from(DELAYED_COUNT),
                     ),
                     (
-                        array_element_slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, 4),
-                        U256::from(0xacc4),
+                        slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
+                        U256::from(BATCH_COUNT),
                     ),
                     (
-                        array_element_slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, 2),
-                        U256::from(0xde2),
+                        array_element_slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, BATCH_INDEX),
+                        U256::from(BATCH_ACC),
+                    ),
+                    (
+                        array_element_slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, DELAYED_INDEX),
+                        U256::from(DELAYED_ACC),
                     ),
                 ],
             ),
@@ -157,10 +175,10 @@ mod tests {
     /// A reader serving the header and proofs for every slot in play.
     fn reader(fixture: &StateFixture) -> MockProofReader {
         let slots = [
-            slot_key(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
-            slot_key(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
-            array_element_slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, 4),
-            array_element_slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, 2),
+            slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
+            slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
+            array_element_slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, BATCH_INDEX),
+            array_element_slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, DELAYED_INDEX),
         ];
         let mut mock = MockProofReader::new();
         mock.with_header(header(fixture)).with_proof(
@@ -176,12 +194,12 @@ mod tests {
         let reader = reader(&fixture);
         let mut preimages = Preimages::new();
 
-        let reads = record_accumulator_access(
+        let reads = read_and_record_bridge_accumulators(
             &reader,
             block_hash(&fixture),
             BRIDGE,
-            &[4],
-            &[2],
+            &[BATCH_INDEX],
+            &[DELAYED_INDEX],
             &mut preimages,
         )
         .await
@@ -190,10 +208,10 @@ mod tests {
         assert_eq!(
             reads,
             AccumulatorReads {
-                delayed_count: 3,
-                batch_count: 5,
-                delayed_accs: vec![B256::from(U256::from(0xde2).to_be_bytes::<32>())],
-                sequencer_accs: vec![B256::from(U256::from(0xacc4).to_be_bytes::<32>())],
+                delayed_count: DELAYED_COUNT,
+                batch_count: BATCH_COUNT,
+                delayed_accs: vec![word(DELAYED_ACC)],
+                sequencer_accs: vec![word(BATCH_ACC)],
             }
         );
     }
@@ -206,12 +224,12 @@ mod tests {
         let reader = reader(&fixture);
         let mut preimages = Preimages::new();
 
-        record_accumulator_access(
+        read_and_record_bridge_accumulators(
             &reader,
             block_hash(&fixture),
             BRIDGE,
-            &[4],
-            &[2],
+            &[BATCH_INDEX],
+            &[DELAYED_INDEX],
             &mut preimages,
         )
         .await
@@ -230,15 +248,15 @@ mod tests {
         );
         let storage_root = fixture.storage_root(BRIDGE);
         for (slot, value) in [
-            (slot_key(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT), 3u64),
-            (slot_key(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT), 5),
+            (slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT), DELAYED_COUNT),
+            (slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT), BATCH_COUNT),
             (
-                array_element_slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, 4),
-                0xacc4,
+                array_element_slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, BATCH_INDEX),
+                BATCH_ACC,
             ),
             (
-                array_element_slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, 2),
-                0xde2,
+                array_element_slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, DELAYED_INDEX),
+                DELAYED_ACC,
             ),
         ] {
             assert_proven(
@@ -256,12 +274,12 @@ mod tests {
         let reader = reader(&fixture);
         let mut preimages = Preimages::new();
 
-        record_accumulator_access(
+        read_and_record_bridge_accumulators(
             &reader,
             block_hash(&fixture),
             BRIDGE,
-            &[4],
-            &[2],
+            &[BATCH_INDEX],
+            &[DELAYED_INDEX],
             &mut preimages,
         )
         .await
@@ -274,10 +292,10 @@ mod tests {
         assert_eq!(
             calls[0].keys,
             vec![
-                slot_key(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
-                slot_key(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
-                array_element_slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, 2),
-                array_element_slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, 4),
+                slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
+                slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
+                array_element_slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, DELAYED_INDEX),
+                array_element_slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, BATCH_INDEX),
             ]
         );
     }
@@ -288,7 +306,7 @@ mod tests {
         let reader = reader(&fixture);
         let mut preimages = Preimages::new();
 
-        let reads = record_accumulator_access(
+        let reads = read_and_record_bridge_accumulators(
             &reader,
             block_hash(&fixture),
             BRIDGE,
@@ -299,16 +317,77 @@ mod tests {
         .await
         .unwrap();
 
-        assert_eq!(reads.delayed_count, 3);
-        assert_eq!(reads.batch_count, 5);
+        assert_eq!(reads.delayed_count, DELAYED_COUNT);
+        assert_eq!(reads.batch_count, BATCH_COUNT);
         assert!(reads.delayed_accs.is_empty());
         assert!(reads.sequencer_accs.is_empty());
         assert_proven(
             &keccak_bucket(&preimages),
             fixture.storage_root(BRIDGE),
-            keccak256(slot_key(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT)),
-            Some(alloy_rlp::encode(U256::from(5))),
+            keccak256(slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT)),
+            Some(alloy_rlp::encode(U256::from(BATCH_COUNT))),
         );
+    }
+
+    /// A reader answering any slot from the fixture, so a test can ask for one
+    /// the Bridge does not hold and get the exclusion proof a node would serve.
+    fn fixture_reader(state: &StateFixture) -> MockProofReader {
+        let mut mock = MockProofReader::new();
+        // `fixture()` is deterministic, so the reader's copy is the same state.
+        mock.with_header(header(state))
+            .with_state_fixture(block_hash(state), fixture());
+        mock
+    }
+
+    /// How a replay learns an accumulator array has ended: the index reads as
+    /// zero, backed by a recorded exclusion proof rather than a missing node.
+    #[tokio::test]
+    async fn an_index_past_the_end_reads_as_zero_with_an_exclusion_proof() {
+        let fixture = fixture(); // sequencerInboxAccs.length == 5
+        let reader = fixture_reader(&fixture);
+        let mut preimages = Preimages::new();
+
+        let reads = read_and_record_bridge_accumulators(
+            &reader,
+            block_hash(&fixture),
+            BRIDGE,
+            &[9],
+            &[],
+            &mut preimages,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(reads.batch_count, BATCH_COUNT);
+        assert_eq!(reads.sequencer_accs, vec![B256::ZERO]);
+        assert_proven(
+            &keccak_bucket(&preimages),
+            fixture.storage_root(BRIDGE),
+            keccak256(array_element_slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, 9)),
+            None,
+        );
+    }
+
+    /// The shape a replay actually asks for: the last live index and the one
+    /// past it, in a single request.
+    #[tokio::test]
+    async fn a_request_straddling_the_end_of_the_array_reads_both() {
+        let fixture = fixture();
+        let reader = fixture_reader(&fixture);
+        let mut preimages = Preimages::new();
+
+        let reads = read_and_record_bridge_accumulators(
+            &reader,
+            block_hash(&fixture),
+            BRIDGE,
+            &[BATCH_INDEX, BATCH_COUNT],
+            &[],
+            &mut preimages,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(reads.sequencer_accs, vec![word(BATCH_ACC), B256::ZERO]);
     }
 
     #[tokio::test]
@@ -338,12 +417,12 @@ mod tests {
         let reader = ProofsDown(header(&fixture));
         let mut preimages = Preimages::new();
 
-        let err = record_accumulator_access(
+        let err = read_and_record_bridge_accumulators(
             &reader,
             block_hash(&fixture),
             BRIDGE,
-            &[4],
-            &[2],
+            &[BATCH_INDEX],
+            &[DELAYED_INDEX],
             &mut preimages,
         )
         .await
@@ -361,7 +440,7 @@ mod tests {
         let reader = reader(&fixture);
         let mut preimages = Preimages::new();
 
-        let err = record_accumulator_access(
+        let err = read_and_record_bridge_accumulators(
             &reader,
             B256::repeat_byte(0xef),
             BRIDGE,
@@ -394,9 +473,10 @@ mod tests {
         reader.with_header(liar);
         let mut preimages = Preimages::new();
 
-        let err = record_accumulator_access(&reader, claimed, BRIDGE, &[], &[], &mut preimages)
-            .await
-            .unwrap_err();
+        let err =
+            read_and_record_bridge_accumulators(&reader, claimed, BRIDGE, &[], &[], &mut preimages)
+                .await
+                .unwrap_err();
 
         assert!(matches!(
             err,
@@ -449,9 +529,10 @@ mod tests {
         let wanted = B256::repeat_byte(0x5a);
 
         let mut preimages = Preimages::new();
-        let err = record_accumulator_access(&reader, wanted, BRIDGE, &[], &[], &mut preimages)
-            .await
-            .unwrap_err();
+        let err =
+            read_and_record_bridge_accumulators(&reader, wanted, BRIDGE, &[], &[], &mut preimages)
+                .await
+                .unwrap_err();
 
         assert!(matches!(
             err,
@@ -468,6 +549,13 @@ mod tests {
         );
     }
 
+    /// The split-boundary fixture: arrays whose recorded entries start at
+    /// index 0, so an uneven request pins where one array ends.
+    const SPLIT_BATCH_COUNT: u64 = 7;
+    const SPLIT_BATCH_ACCS: [u64; 3] = [0x50, 0x51, 0x52];
+    const SPLIT_DELAYED_COUNT: u64 = 9;
+    const SPLIT_DELAYED_ACCS: [u64; 1] = [0xd0];
+
     /// The two arrays are sliced out of one flat list of values, so their
     /// boundary is only pinned when the two index lists differ in length.
     #[tokio::test]
@@ -475,33 +563,36 @@ mod tests {
         let fixture = StateFixture::build([AccountFixture::with_storage(
             BRIDGE,
             [
-                (slot_key(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT), U256::from(9)),
                 (
-                    slot_key(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
-                    U256::from(7),
+                    slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
+                    U256::from(SPLIT_DELAYED_COUNT),
+                ),
+                (
+                    slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
+                    U256::from(SPLIT_BATCH_COUNT),
                 ),
                 (
                     array_element_slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, 0),
-                    U256::from(0xd0),
+                    U256::from(SPLIT_DELAYED_ACCS[0]),
                 ),
                 (
                     array_element_slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, 0),
-                    U256::from(0x50),
+                    U256::from(SPLIT_BATCH_ACCS[0]),
                 ),
                 (
                     array_element_slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, 1),
-                    U256::from(0x51),
+                    U256::from(SPLIT_BATCH_ACCS[1]),
                 ),
                 (
                     array_element_slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, 2),
-                    U256::from(0x52),
+                    U256::from(SPLIT_BATCH_ACCS[2]),
                 ),
             ],
         )]);
         let header = header(&fixture);
         let slots = [
-            slot_key(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
-            slot_key(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
+            slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
+            slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
             array_element_slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, 0),
             array_element_slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, 0),
             array_element_slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, 1),
@@ -515,7 +606,7 @@ mod tests {
         // One delayed index, three sequencer indices: a boundary that only
         // lands correctly if it is taken from the delayed list's length.
         let mut preimages = Preimages::new();
-        let reads = record_accumulator_access(
+        let reads = read_and_record_bridge_accumulators(
             &reader,
             block_hash(&fixture),
             BRIDGE,
@@ -529,15 +620,11 @@ mod tests {
         assert_eq!(
             reads,
             AccumulatorReads {
-                delayed_count: 9,
-                batch_count: 7,
-                delayed_accs: vec![word(0xd0)],
-                sequencer_accs: vec![word(0x50), word(0x51), word(0x52)],
+                delayed_count: SPLIT_DELAYED_COUNT,
+                batch_count: SPLIT_BATCH_COUNT,
+                delayed_accs: vec![word(SPLIT_DELAYED_ACCS[0])],
+                sequencer_accs: SPLIT_BATCH_ACCS.iter().copied().map(word).collect(),
             }
         );
-    }
-
-    fn word(value: u64) -> B256 {
-        B256::from(U256::from(value).to_be_bytes::<32>())
     }
 }

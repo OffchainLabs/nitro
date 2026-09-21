@@ -9,9 +9,9 @@
 //! That round trip — build, record, walk — is the contract recording exists to
 //! satisfy, so these helpers carry their own tests.
 //!
-//! [`walk_recorded`] deliberately repeats work that [`crate::resolve`] already
-//! does. Checking a recording with the same code that produced it would let one
-//! bug hide another, so this walk is written separately and leans on
+//! [`walk_recorded`] deliberately repeats work [`crate::read_trie_value`]
+//! already does. Checking a recording with the same code that produced it would
+//! let one bug hide another, so this walk is written separately and leans on
 //! `alloy_trie`'s verifier to judge what it collects.
 
 use std::collections::{BTreeMap, HashMap};
@@ -58,6 +58,7 @@ impl AccountFixture {
     }
 }
 
+#[derive(Debug)]
 struct BuiltTrie {
     root: B256,
     nodes: ProofNodes,
@@ -102,6 +103,7 @@ impl BuiltTrie {
 
 /// A parent-chain state built from [`AccountFixture`]s, able to answer
 /// `eth_getProof` for any account and slot — present or not.
+#[derive(Debug)]
 pub struct StateFixture {
     state_root: B256,
     state: BuiltTrie,

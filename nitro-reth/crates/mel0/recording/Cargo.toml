@@ -9,7 +9,7 @@ version.workspace = true
 
 [features]
 # Exposes `MockProofReader` for downstream crates' tests.
-test-utils = []
+test-utils = ["mel0-chain-storage/test-utils"]
 
 [dependencies]
 mel0-chain-storage = { workspace = true }
