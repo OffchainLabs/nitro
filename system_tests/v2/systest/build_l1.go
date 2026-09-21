@@ -181,6 +181,11 @@ func createL1Chain(t *testing.T) (*arbtest.BlockchainTestInfo, *ethclient.Client
 	nodeConf.NetworkId = simulatedParentChainID.Uint64()
 	faucetAddr := l1Info.GetAddress("Faucet")
 	l1Genesis := core.DeveloperGenesisBlock(l1GasLimit, &faucetAddr)
+	// The dev config activates the Bogota placeholder at genesis, which uses
+	// Amsterdam gas costs while the txpool still enforces the Osaka tx gas cap.
+	// The rollup creation tx does not fit under that combination, so run plain
+	// Osaka, as the l1-forks.json presets do.
+	l1Genesis.Config.BogotaTime = nil //nolint:staticcheck
 
 	bigBalance := new(big.Int).SetUint64(math.MaxInt64)
 	for _, acct := range defaultL1Accounts {
