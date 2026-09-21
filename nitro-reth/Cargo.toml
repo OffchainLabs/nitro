@@ -241,11 +241,9 @@ nitro-prover = { package = "prover", path = "../crates/prover", default-features
 caller-env = { path = "../crates/caller-env", default-features = false }
 wasmer = { path = "../crates/tools/wasmer/lib/api", default-features = false }
 wasmer-compiler = { path = "../crates/tools/wasmer/lib/compiler" }
-wasmer-types = { path = "../crates/tools/wasmer/lib/types" }
 
 # Transitive deps for Nitro crates
 tiny-keccak = { version = "2.0.2" }
-wasmparser = { version = "0.121" }
 
 # Test deps
 rstest = { version = "0.26" }

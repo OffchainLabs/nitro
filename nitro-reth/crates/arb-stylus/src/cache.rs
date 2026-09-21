@@ -6,7 +6,10 @@ use alloy_primitives::B256;
 use parking_lot::Mutex;
 use wasmer::{Engine, Module, Store};
 
-use crate::{config::CompileConfig, error::StylusError};
+use crate::{
+    config::{CompileConfig, compile_config},
+    error::StylusError,
+};
 
 // Process-wide compiled-WASM module cache. Module compilation through
 // Cranelift takes hundreds of milliseconds per program; entries are
@@ -122,14 +125,14 @@ pub fn deserialize_module(
     version: u16,
     debug: bool,
 ) -> Result<(Module, Engine, usize), StylusError> {
-    let compile = CompileConfig::version(version, debug)?;
-    let engine = compile.engine();
+    let compile = compile_config(version, debug)?;
+    let engine = new_engine(&compile);
     // SAFETY: wasmer's `Module::deserialize_unchecked` requires that the
     // bytes were produced by `Module::serialize` of a module compiled
     // with a compatible engine. Inputs reach this path only after
     // round-tripping through `deserialize_module`/`InitCache::insert`,
     // which write artifacts from `Module::serialize` of an `engine`
-    // built by the same `CompileConfig::version` parameters.
+    // built by the same `compile_config` parameters.
     let module = unsafe {
         Module::deserialize_unchecked(&engine, module)
             .map_err(|e| StylusError::Compile(e.to_string()))?
@@ -142,47 +145,22 @@ pub fn deserialize_module(
     Ok((module, engine, entry_size_estimate_bytes))
 }
 
-impl CompileConfig {
-    /// Create a wasmer Engine with the configured middleware.
-    pub fn engine(&self) -> Engine {
-        use std::sync::Arc;
+/// Create a wasmer Engine with the configured middleware.
+fn new_engine(compile: &CompileConfig) -> Engine {
+    // wasmer 7: Cranelift + CraneliftOptLevel moved under `sys`.
+    use wasmer::sys::{Cranelift, CraneliftOptLevel, EngineBuilder};
 
-        // wasmer 7: Cranelift + CraneliftOptLevel moved under `sys`; CompilerConfig
-        // is now re-exported via `wasmer_compiler`.
-        use wasmer::sys::{Cranelift, CraneliftOptLevel, EngineBuilder};
-        use wasmer_compiler::CompilerConfig;
+    let mut cranelift = Cranelift::new();
+    cranelift.opt_level(CraneliftOptLevel::Speed);
+    cranelift.canonicalize_nans(true);
+    compile.push_stylus_middlewares(&mut cranelift);
 
-        use crate::middleware;
+    EngineBuilder::new(cranelift).into()
+}
 
-        let mut cranelift = Cranelift::new();
-        cranelift.opt_level(CraneliftOptLevel::Speed);
-        cranelift.canonicalize_nans(true);
-
-        if self.pricing.ink_header_cost > 0 {
-            // Middleware order:
-            //   StartMover -> InkMeter -> DynamicMeter -> DepthChecker -> HeapBound
-            cranelift.push_middleware(Arc::new(middleware::StartMover::new(self.debug.debug_info)));
-            cranelift.push_middleware(Arc::new(middleware::InkMeter::new(
-                self.pricing.ink_header_cost,
-            )));
-            cranelift.push_middleware(Arc::new(middleware::DynamicMeter::new(
-                self.pricing.memory_fill_ink,
-                self.pricing.memory_copy_ink,
-            )));
-            cranelift.push_middleware(Arc::new(middleware::DepthChecker::new(
-                self.bounds.max_frame_size,
-                self.bounds.max_frame_contention,
-            )));
-            cranelift.push_middleware(Arc::new(middleware::HeapBound::new()));
-        }
-
-        EngineBuilder::new(cranelift).into()
-    }
-
-    /// Create a wasmer Store from this config.
-    pub fn store(&self) -> Store {
-        Store::new(self.engine())
-    }
+/// Create a wasmer Store from this config.
+pub fn new_store(compile: &CompileConfig) -> Store {
+    Store::new(new_engine(compile))
 }
 
 impl InitCache {

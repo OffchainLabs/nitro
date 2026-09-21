@@ -6,9 +6,9 @@
 //! (bypassing `NativeInstance`) so the test exercises only the middleware
 //! pipeline — no hostio, no `EvmApi`, no chain state.
 //!
-//! Goal: catch any divergence from Nitro in the InkMeter, DepthChecker,
-//! StartMover, or per-opcode pricing table without needing a full block
-//! replay.
+//! Goal: catch any divergence in how arb-reth wires Nitro's middlewares
+//! (Meter, DepthChecker, StartMover) into wasmer without needing a full
+//! block replay.
 
 /// Stack-probe shim for x86_64 test binaries that link wasmer's vm
 /// crate, which references the LLVM `__rust_probestack` intrinsic that
@@ -22,14 +22,10 @@
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn __rust_probestack() {}
 
-use std::{collections::HashMap, sync::Arc};
-
-use arb_stylus::{config::CompileConfig, middleware::opcode_ink_cost};
-use wasmer::{
-    Function, Imports, Instance, Module, Store, Value, imports,
-    sys::{Cranelift, CraneliftOptLevel, EngineBuilder},
-};
-use wasmer_compiler::{CompilerConfig, wasmparser::Operator};
+use arb_stylus::{cache::new_store, config::compile_config};
+use nitro_prover::programs::{config::SigMap, meter::pricing_v1};
+use wasmer::{Function, Imports, Instance, Module, RuntimeError, Store, Value, imports};
+use wasmer_compiler::wasmparser::Operator;
 
 // ── Test fixtures (verbatim from Nitro's crates/stylus/tests/) ─────
 
@@ -88,32 +84,11 @@ const START_WAT: &str = r#"
 /// `debug_info=true` so `StartMover` keeps non-whitelist exports
 /// (`add_one`, `recurse`, `depth`, `status`) visible to the test.
 fn make_store() -> Store {
-    let mut compile = CompileConfig::version(1, true).expect("version 1 is supported");
+    let mut compile = compile_config(1, true).expect("version 1 is supported");
     compile.debug.debug_funcs = true;
     compile.debug.debug_info = true;
 
-    // Build the engine directly so we get the same middleware order as
-    // production (`StartMover -> InkMeter -> DynamicMeter -> DepthChecker
-    // -> HeapBound`) but without going through the cache crate.
-    let mut cranelift = Cranelift::new();
-    cranelift.opt_level(CraneliftOptLevel::Speed);
-    cranelift.canonicalize_nans(true);
-    cranelift.push_middleware(Arc::new(arb_stylus::middleware::StartMover::new(true)));
-    cranelift.push_middleware(Arc::new(arb_stylus::middleware::InkMeter::new(
-        compile.pricing.ink_header_cost,
-    )));
-    cranelift.push_middleware(Arc::new(arb_stylus::middleware::DynamicMeter::new(
-        compile.pricing.memory_fill_ink,
-        compile.pricing.memory_copy_ink,
-    )));
-    cranelift.push_middleware(Arc::new(arb_stylus::middleware::DepthChecker::new(
-        compile.bounds.max_frame_size,
-        compile.bounds.max_frame_contention,
-    )));
-    cranelift.push_middleware(Arc::new(arb_stylus::middleware::HeapBound::new()));
-
-    let engine: wasmer::Engine = EngineBuilder::new(cranelift).into();
-    Store::new(engine)
+    new_store(&compile)
 }
 
 fn instantiate(wat: &str, imports: &Imports, store: &mut Store) -> Instance {
@@ -369,14 +344,13 @@ fn start_function_is_renamed_and_does_not_auto_run() {
 
 // ── Pricing parity ─────────────────────────────────────────────────
 //
-// Asserts that our `opcode_ink_cost` returns the exact same value as
-// Nitro's `prover/programs/meter::pricing_v1` for every opcode that
-// Stylus actually meters. If anyone tweaks the table, this test breaks
-// loudly with a one-line diff instead of waiting for a chain replay.
+// Pins `prover/programs/meter::pricing_v1` for every opcode that Stylus
+// actually meters. If anyone tweaks the table, this test breaks loudly
+// with a one-line diff instead of waiting for a chain replay.
 
 #[test]
-fn opcode_ink_cost_matches_nitro_pricing_v1() {
-    let sigs: HashMap<u32, usize> = HashMap::new();
+fn pricing_v1_matches_pinned_costs() {
+    let sigs = SigMap::default();
 
     // (opcode, expected ink). Values lifted verbatim from
     // /data/nitro/crates/prover/src/programs/meter.rs::pricing_v1.
@@ -468,7 +442,7 @@ fn opcode_ink_cost_matches_nitro_pricing_v1() {
     ];
 
     for (op, expected) in cases {
-        let got = opcode_ink_cost(op, &sigs);
+        let got = pricing_v1(op, &sigs);
         assert_eq!(
             got, *expected,
             "opcode {op:?} priced {got}, expected {expected}"
@@ -487,7 +461,7 @@ fn unsupported_opcodes_return_max_cost() {
     // F32/F64 ops are unsupported and must price at u64::MAX so that
     // the meter rejects any program containing them at the very first
     // basic block.
-    let sigs: HashMap<u32, usize> = HashMap::new();
+    let sigs = SigMap::default();
     let unsupported = [
         Operator::F32Add,
         Operator::F64Add,
@@ -496,9 +470,75 @@ fn unsupported_opcodes_return_max_cost() {
     ];
     for op in unsupported {
         assert_eq!(
-            opcode_ink_cost(&op, &sigs),
+            pricing_v1(&op, &sigs),
             u64::MAX,
             "{op:?} must be rejected by pricing"
         );
     }
+}
+
+// ── Memory grow ────────────────────────────────────────────────────
+
+fn grow_wat(memory: &str) -> String {
+    format!(
+        r#"
+(module
+    (import "vm_hooks" "pay_for_memory_grow" (func $pay (param i32)))
+    {memory}
+    (export "memory" (memory 0))
+    (func (export "grow") (param $pages i32) (result i32)
+        local.get $pages
+        memory.grow)
+    (func (export "user_entrypoint") (param $args_len i32) (result i32)
+        (i32.const 0)
+    ))
+"#
+    )
+}
+
+/// Host stub that traps with the operand, so a call is observable in the error.
+fn trapping_pay(store: &mut Store) -> Imports {
+    let pay = Function::new_typed(store, |pages: u32| -> Result<(), RuntimeError> {
+        Err(RuntimeError::new(format!("pay_for_memory_grow({pages})")))
+    });
+    imports! {
+        "vm_hooks" => { "pay_for_memory_grow" => pay },
+    }
+}
+
+/// Growable memory: HeapBound injects `pay_for_memory_grow(delta)` before
+/// `memory.grow`.
+#[test]
+fn growable_memory_grow_calls_pay_for_memory_grow() {
+    let mut store = make_store();
+    let imports = trapping_pay(&mut store);
+    let instance = instantiate(&grow_wat("(memory 1)"), &imports, &mut store);
+    let grow = instance.exports.get_function("grow").unwrap().clone();
+
+    let err = grow.call(&mut store, &[Value::I32(1)]).unwrap_err();
+    assert!(
+        err.message().contains("pay_for_memory_grow(1)"),
+        "unexpected trap: {err}"
+    );
+}
+
+/// Per-call ink cost for `grow` on fixed memory:
+///   LocalGet(75) + MemoryGrow(8050) + End(1) + header_cost(2450)
+const FIXED_GROW_COST: u64 = 75 + 8050 + 1 + 2450;
+
+/// `(memory N N)` cannot grow, so HeapBound skips the `pay_for_memory_grow`
+/// instrumentation: `memory.grow` fails with -1 and only pays its opcode ink.
+#[test]
+fn fixed_memory_grow_skips_pay_for_memory_grow() {
+    let mut store = make_store();
+    let imports = trapping_pay(&mut store);
+    let instance = instantiate(&grow_wat("(memory 1 1)"), &imports, &mut store);
+    let grow = instance.exports.get_function("grow").unwrap().clone();
+
+    let before = ink_left(&instance, &mut store);
+    let result = grow.call(&mut store, &[Value::I32(1)]).unwrap();
+    let after = ink_left(&instance, &mut store);
+
+    assert_eq!(result[0], Value::I32(-1));
+    assert_eq!(before.0 - after.0, FIXED_GROW_COST);
 }
