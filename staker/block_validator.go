@@ -13,7 +13,6 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
-	"testing"
 	"time"
 
 	"github.com/spf13/pflag"
@@ -132,10 +131,6 @@ type BlockValidator struct {
 	moduleMutex           sync.Mutex
 	currentWasmModuleRoot common.Hash
 	pendingWasmModuleRoot common.Hash
-
-	// for testing only
-	testingProgressMadeChan  chan struct{}
-	testingProgressMadeMutex sync.Mutex
 
 	// For troubleshooting failed validations
 	validationInputsWriter *inputs.Writer
@@ -448,19 +443,10 @@ func (v *BlockValidator) setValidated(count arbutil.MessageIndex) {
 	}
 	atomicStorePos(&v.validatedA, count, validatorMsgCountValidatedGauge)
 	v.validatedFeed.Notify()
-	v.testingProgressMadeMutex.Lock()
-	if v.testingProgressMadeChan != nil {
-		nonBlockingTrigger(v.testingProgressMadeChan)
-	}
-	v.testingProgressMadeMutex.Unlock()
 }
 
 func (v *BlockValidator) lastValidationSent() arbutil.MessageIndex {
 	return atomicLoadPos(&v.lastValidationSentA)
-}
-
-func (v *BlockValidator) Validated(t *testing.T) arbutil.MessageIndex {
-	return v.validated()
 }
 
 func (v *BlockValidator) possiblyFatal(err error) {
@@ -1620,12 +1606,13 @@ func (v *BlockValidator) Start(ctxIn context.Context) error {
 	return nil
 }
 
-// WaitForPos can only be used from One thread
-func (v *BlockValidator) WaitForPos(t *testing.T, ctx context.Context, pos arbutil.MessageIndex, timeout time.Duration) bool {
-	triggerchan := make(chan struct{})
-	v.testingProgressMadeMutex.Lock()
-	v.testingProgressMadeChan = triggerchan
-	v.testingProgressMadeMutex.Unlock()
+// WaitForPos reports whether pos was validated before timeout elapsed or ctx
+// was canceled. Any number of callers can wait at once.
+func (v *BlockValidator) WaitForPos(ctx context.Context, pos arbutil.MessageIndex, timeout time.Duration) bool {
+	// Subscribe before the first read, so a change in between wakes the wait
+	// rather than being missed.
+	validated, unsubscribe := v.SubscribeValidated()
+	defer unsubscribe()
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	lastLoop := false
@@ -1639,7 +1626,7 @@ func (v *BlockValidator) WaitForPos(t *testing.T, ctx context.Context, pos arbut
 		select {
 		case <-timer.C:
 			lastLoop = true
-		case <-triggerchan:
+		case <-validated:
 		case <-ctx.Done():
 			lastLoop = true
 		}

@@ -153,7 +153,7 @@ func TestBlockValidatorTimeoutRetryFlaky(t *testing.T) {
 
 	// Double check that the block has been validated successfully.
 	timeout := getDeadlineTimeout(t, time.Second*10)
-	if !testClientB.ConsensusNode.BlockValidator.WaitForPos(t, ctx, arbutil.MessageIndex(block.Uint64()), timeout) {
+	if !testClientB.ConsensusNode.BlockValidator.WaitForPos(ctx, arbutil.MessageIndex(block.Uint64()), timeout) {
 		Fatal(t, "did not validate the block - timeout errors should have been retried")
 	}
 }

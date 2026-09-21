@@ -5,6 +5,7 @@ package staker
 
 import (
 	"testing"
+	"time"
 
 	"github.com/offchainlabs/nitro/util/changefeed/changefeedtest"
 )
@@ -47,5 +48,47 @@ func TestSubscribeValidatedUnsubscribeStopsDelivery(t *testing.T) {
 	case <-validated:
 		t.Fatal("unsubscribed channel was closed")
 	default:
+	}
+}
+
+// wakeDeadline bounds how long TestWaitForPosWakesOnTheSignal waits to be woken.
+const wakeDeadline = 5 * time.Second
+
+// TestWaitForPosWakesOnTheSignal asserts that a waiter parked on an unvalidated
+// position returns true once a later write validates it.
+func TestWaitForPosWakesOnTheSignal(t *testing.T) {
+	v := &BlockValidator{}
+
+	done := make(chan bool, 1)
+	go func() {
+		// WaitForPos also returns true when its own timeout expires, so that
+		// timeout has to outlast wakeDeadline or the timer would stand in for
+		// the signal and hide a lost wakeup.
+		done <- v.WaitForPos(t.Context(), 2, 10*wakeDeadline)
+	}()
+
+	select {
+	case <-done:
+		t.Fatal("WaitForPos returned before the count reached the position")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	v.setValidated(3)
+	select {
+	case got := <-done:
+		if !got {
+			t.Error("WaitForPos reported a validated position as unvalidated")
+		}
+	case <-time.After(wakeDeadline):
+		t.Fatal("WaitForPos did not wake on the validated-count signal")
+	}
+}
+
+// TestWaitForPosGivesUpAtTheTimeout asserts that WaitForPos reports false when
+// nothing validates the position.
+func TestWaitForPosGivesUpAtTheTimeout(t *testing.T) {
+	v := &BlockValidator{}
+	if v.WaitForPos(t.Context(), 2, time.Millisecond) {
+		t.Error("WaitForPos reported an unvalidated position as validated")
 	}
 }

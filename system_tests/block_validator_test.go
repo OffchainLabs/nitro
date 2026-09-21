@@ -283,7 +283,7 @@ func testBlockValidatorSimple(t *testing.T, opts Options) {
 	t.Log("waiting for block: ", lastBlock.NumberU64())
 	timeout := getDeadlineTimeout(t, time.Minute*10)
 	// messageindex is same as block number here
-	if !testClientB.ConsensusNode.BlockValidator.WaitForPos(t, ctx, arbutil.MessageIndex(lastBlock.NumberU64()), timeout) {
+	if !testClientB.ConsensusNode.BlockValidator.WaitForPos(ctx, arbutil.MessageIndex(lastBlock.NumberU64()), timeout) {
 		Fatal(t, "did not validate all blocks")
 	}
 	switch opts.recorderMode {
