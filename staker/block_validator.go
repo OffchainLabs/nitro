@@ -28,6 +28,7 @@ import (
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/execution"
 	"github.com/offchainlabs/nitro/util"
+	"github.com/offchainlabs/nitro/util/changefeed"
 	"github.com/offchainlabs/nitro/util/containers"
 	"github.com/offchainlabs/nitro/util/rpcclient"
 	"github.com/offchainlabs/nitro/util/stopwaiter"
@@ -114,6 +115,7 @@ type BlockValidator struct {
 	createdA            atomic.Uint64
 	recordSentA         atomic.Uint64
 	validatedA          atomic.Uint64
+	validatedFeed       changefeed.Feed
 	lastValidationSentA atomic.Uint64
 	validations         containers.SyncMap[arbutil.MessageIndex, *validationStatus]
 
@@ -434,6 +436,23 @@ func (v *BlockValidator) recordSent() arbutil.MessageIndex {
 
 func (v *BlockValidator) validated() arbutil.MessageIndex {
 	return atomicLoadPos(&v.validatedA)
+}
+
+// setValidated is the only write to the validated count that subscribers see.
+// The store precedes the signal, so a woken subscriber never reads the count
+// this call replaced.
+func (v *BlockValidator) setValidated(count arbutil.MessageIndex) {
+	// Catch-up and reorg both re-store a count that is often already there.
+	if v.validated() == count {
+		return
+	}
+	atomicStorePos(&v.validatedA, count, validatorMsgCountValidatedGauge)
+	v.validatedFeed.Notify()
+	v.testingProgressMadeMutex.Lock()
+	if v.testingProgressMadeChan != nil {
+		nonBlockingTrigger(v.testingProgressMadeChan)
+	}
+	v.testingProgressMadeMutex.Unlock()
 }
 
 func (v *BlockValidator) lastValidationSent() arbutil.MessageIndex {
@@ -918,16 +937,11 @@ func (v *BlockValidator) advanceValidations(ctx context.Context) (*arbutil.Messa
 		if err != nil {
 			log.Error("failed writing new validated to database", "pos", pos, "err", err)
 		}
-		atomicStorePos(&v.validatedA, pos+1, validatorMsgCountValidatedGauge)
+		v.setValidated(pos + 1)
 		v.validations.Delete(pos)
 		nonBlockingTrigger(v.createNodesChan)
 		nonBlockingTrigger(v.sendRecordChan)
 		nonBlockingTrigger(v.sendValidationsChan)
-		v.testingProgressMadeMutex.Lock()
-		if v.testingProgressMadeChan != nil {
-			nonBlockingTrigger(v.testingProgressMadeChan)
-		}
-		v.testingProgressMadeMutex.Unlock()
 
 		log.Trace("result validated", "count", v.validated(), "blockHash", v.lastValidGS.BlockHash)
 	}
@@ -1212,10 +1226,7 @@ func (v *BlockValidator) UpdateLatestStaked(count arbutil.MessageIndex, globalSt
 	if v.lastValidationSentA.Load() < countUint64 {
 		v.lastValidationSentA.Store(countUint64)
 	}
-	// #nosec G115
-	v.validatedA.Store(countUint64)
-	// #nosec G115
-	validatorMsgCountValidatedGauge.Update(int64(countUint64))
+	v.setValidated(count)
 	err = v.writeLastValidated(globalState, nil) // we don't know which wasm roots were validated
 	if err != nil {
 		log.Error("failed writing valid state after reorg", "err", err)
@@ -1285,9 +1296,7 @@ func (v *BlockValidator) Reorg(ctx context.Context, count arbutil.MessageIndex) 
 		validatorMsgCountLastValidationSentGauge.Update(int64(countUint64))
 	}
 	if v.validatedA.Load() > countUint64 {
-		v.validatedA.Store(countUint64)
-		// #nosec G115
-		validatorMsgCountValidatedGauge.Update(int64(countUint64))
+		v.setValidated(count)
 		err := v.writeLastValidated(v.nextCreateStartGS, nil) // we don't know which wasm roots were validated
 		if err != nil {
 			log.Error("failed writing valid state after reorg", "err", err)
@@ -1558,10 +1567,8 @@ func (v *BlockValidator) checkValidatedGSCaughtUp(ctx context.Context) (bool, er
 	v.nextCreatePrevDelayed = msg.DelayedMessagesRead
 	atomicStorePos(&v.createdA, count, validatorMsgCountCreatedGauge)
 	atomicStorePos(&v.recordSentA, count, validatorMsgCountRecordSentGauge)
-	atomicStorePos(&v.validatedA, count, validatorMsgCountValidatedGauge)
+	v.setValidated(count)
 	atomicStorePos(&v.lastValidationSentA, count, validatorMsgCountLastValidationSentGauge)
-	// #nosec G115
-	validatorMsgCountValidatedGauge.Update(int64(count))
 	v.chainCaughtUp = true
 	return true, nil
 }
@@ -1643,4 +1650,10 @@ func (v *BlockValidator) GetValidated() arbutil.MessageIndex {
 	v.reorgMutex.RLock()
 	defer v.reorgMutex.RUnlock()
 	return v.validated()
+}
+
+// SubscribeValidated signals every change to the validated count, including a
+// reorg decrease. Subscribing after a read loses a change made in between.
+func (v *BlockValidator) SubscribeValidated() (<-chan struct{}, func()) {
+	return v.validatedFeed.Subscribe()
 }
