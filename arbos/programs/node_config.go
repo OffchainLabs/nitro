@@ -26,7 +26,11 @@ const MinNativeStackSize = 8 * 1024 // 8 KB
 const MaxNativeStackSize = 100 * 1024 * 1024 // 100 MB
 
 const DefaultTargetDescriptionArm = "arm64-linux-unknown+neon"
-const DefaultTargetDescriptionX86 = "x86_64-linux-unknown+sse4.2+lzcnt+bmi"
+
+// popcnt is listed explicitly even though every SSE4.2 CPU has it: Singlepass
+// emits the instruction ungated, so declaring it lets the native-target check
+// reject unsupported hosts at startup and lets Cranelift's fallback use it.
+const DefaultTargetDescriptionX86 = "x86_64-linux-unknown+sse4.2+lzcnt+bmi+popcnt"
 
 // StylusTargetConfig carries the node-level Stylus configuration through the
 // geth state database boundary.
