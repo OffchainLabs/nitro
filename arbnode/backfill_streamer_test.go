@@ -3,7 +3,9 @@
 package arbnode
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"reflect"
 	"testing"
 
@@ -11,6 +13,7 @@ import (
 
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
 	"github.com/offchainlabs/nitro/arbutil"
+	"github.com/offchainlabs/nitro/broadcastclient"
 	"github.com/offchainlabs/nitro/broadcaster/message"
 )
 
@@ -167,6 +170,42 @@ func TestAddBroadcastBackfillMessagesPreservesQueueAboveWrite(t *testing.T) {
 	}
 }
 
+// TestAddBroadcastBackfillMessagesLiveFeedWinsOverlap pins that where a chunk overlaps the queued
+// live feed, the live copies are the ones written: the write stops at the queue and releases it.
+func TestAddBroadcastBackfillMessagesLiveFeedWinsOverlap(t *testing.T) {
+	ownerAddress := common.HexToAddress("0x1111111111111111111111111111111111111111")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	exec, streamer, _, _ := NewTransactionStreamerForTest(t, ctx, ownerAddress)
+	Require(t, streamer.Start(ctx))
+	defer streamer.StopAndWait()
+	Require(t, exec.Start(ctx))
+	defer exec.StopAndWait()
+	head := messageCount(t, streamer)
+
+	// The live feed has parked head+2 and head+3 with content the archive's chunk does not carry.
+	live := divergentFeedMessages(head+2, 2)
+	Require(t, streamer.AddBroadcastMessages(live))
+
+	// The chunk covers head..head+3, so it overlaps both queued messages.
+	backfill(t, streamer, backfillFeedMessages(head, 4), 2)
+
+	if got := messageCount(t, streamer); got != head+4 {
+		t.Fatalf("message count is %v, expected %v", got, head+4)
+	}
+	if pending := streamer.FeedPendingMessageCount(); pending != 0 {
+		t.Fatalf("feed pending count is %v, expected the queue to be consumed", pending)
+	}
+	for i, msg := range live {
+		stored, err := streamer.GetMessage(head + 2 + arbutil.MessageIndex(i)) // #nosec G115
+		Require(t, err)
+		if !bytes.Equal(stored.Message.L2msg, msg.Message.Message.L2msg) {
+			t.Fatalf("message %v holds the archive's copy, expected the live feed's", head+2+arbutil.MessageIndex(i)) // #nosec G115
+		}
+	}
+}
+
 // TestAddBroadcastBackfillMessagesRefusesDivergentChunk pins that a chunk disagreeing with a stored
 // message is dropped whole, without error and without touching the database.
 func TestAddBroadcastBackfillMessagesRefusesDivergentChunk(t *testing.T) {
@@ -189,7 +228,9 @@ func TestAddBroadcastBackfillMessagesRefusesDivergentChunk(t *testing.T) {
 	// An aligned chunk that matches below head+2, differs there, and carries new messages above.
 	chunk := backfillFeedMessages(head, 8)
 	chunk[2] = divergentFeedMessages(head+2, 1)[0]
-	backfill(t, streamer, chunk, 0)
+	if _, err := streamer.AddBroadcastBackfillMessages(chunk); !errors.Is(err, broadcastclient.ErrBackfillDiverged) {
+		t.Fatalf("got %v, expected the divergent chunk to be reported as such", err)
+	}
 
 	if got := messageCount(t, streamer); got != stored {
 		t.Fatalf("message count is %v, expected %v: a divergent chunk must not be written", got, stored)
@@ -244,7 +285,9 @@ func TestAddBroadcastBackfillMessagesHoldsDuringFeedReorg(t *testing.T) {
 	pending := streamer.FeedPendingMessageCount()
 
 	// An archive chunk aligned below the reorg point still carries the old history.
-	backfill(t, streamer, backfillFeedMessages(head, 8), 0)
+	if _, err := streamer.AddBroadcastBackfillMessages(backfillFeedMessages(head, 8)); !errors.Is(err, broadcastclient.ErrBackfillFeedReorgPending) {
+		t.Fatalf("got %v, expected the pending feed reorg to be reported", err)
+	}
 
 	if got := messageCount(t, streamer); got != stored {
 		t.Fatalf("message count is %v, expected %v: the backfill must not write during a feed reorg", got, stored)

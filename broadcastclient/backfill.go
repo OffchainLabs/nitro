@@ -31,9 +31,9 @@ var (
 	backfillRunsCounter           = metrics.NewRegisteredCounter("arb/feed/backfill/runs", nil)
 	backfillChunksCounter         = metrics.NewRegisteredCounter("arb/feed/backfill/chunks", nil)
 	backfillMessagesCounter       = metrics.NewRegisteredCounter("arb/feed/backfill/messages", nil)
-	backfillChunksMissingCounter  = metrics.NewRegisteredCounter("arb/feed/backfill/chunks-missing", nil)
+	backfillChunksMissingCounter  = metrics.NewRegisteredCounter("arb/feed/backfill/chunks_missing", nil)
 	backfillErrorsCounter         = metrics.NewRegisteredCounter("arb/feed/backfill/errors", nil)
-	backfillContractErrorsCounter = metrics.NewRegisteredCounter("arb/feed/backfill/contract-errors", nil)
+	backfillContractErrorsCounter = metrics.NewRegisteredCounter("arb/feed/backfill/contract_errors", nil)
 )
 
 const (
@@ -50,7 +50,7 @@ const (
 	backfillRetryDelay      = 500 * time.Millisecond
 	backfillPollInterval    = time.Second
 	backfillMaxBackoff      = 64 * time.Second
-	// Guards against spinning when chunks apply but the head refuses to advance.
+	// Guards against refetching a chunk that keeps landing nothing.
 	backfillMaxNoProgress = 3
 )
 
@@ -127,8 +127,16 @@ type feedInfo struct {
 	ChunkSize   uint64 `json:"chunkSize"`
 }
 
+// Returned by AddBroadcastBackfillMessages when a chunk cannot be written and refetching it will
+// not help until something else changes.
+var (
+	ErrBackfillFeedReorgPending = errors.New("the live feed is reorging and the parent chain has to settle it")
+	ErrBackfillDiverged         = errors.New("backfilled chunk disagrees with a stored message")
+)
+
 // BackfillTransactionStreamerInterface is the streamer as the backfiller needs it: the head to
-// fill from, and a path that writes REST-fetched messages without disturbing the queued live feed.
+// fill from, and a write path for REST-fetched messages that leaves the queued live feed in place
+// until it is reached. written counts only the given messages that were newly stored.
 type BackfillTransactionStreamerInterface interface {
 	GetMessageCount() (arbutil.MessageIndex, error)
 	AddBroadcastBackfillMessages(feedMessages []*message.BroadcastFeedMessage) (written int, err error)
@@ -291,13 +299,26 @@ func (b *Backfiller) runBackfill(ctx context.Context) (filled bool, progressed b
 		}
 
 		written, err := b.streamer.AddBroadcastBackfillMessages(messages)
-		if err != nil {
+		switch {
+		case errors.Is(err, TransactionStreamerBlockCreationStopped):
+			// The node will not sync past its configured block, so there is nothing left to fill.
+			log.Info("feed backfill stopping, the node has all the messages it will sync", "head", head)
+			return true, applied > 0
+		case errors.Is(err, ErrBackfillDiverged):
+			backfillContractErrorsCounter.Inc(1)
+			log.Error("feed backfill stopping, the archive serves a different history than the database",
+				"start", start, "head", head, "err", err)
+			return false, applied > 0
+		case errors.Is(err, ErrBackfillFeedReorgPending):
+			log.Info("feed backfill waiting for the parent chain to settle a feed reorg", "head", head)
+			return false, applied > 0
+		case err != nil:
 			log.Error("feed backfill could not add messages", "start", start, "head", head, "err", err)
 			backfillErrorsCounter.Inc(1)
 			return false, applied > 0
 		}
 		if written == 0 {
-			// The streamer refused the chunk, so fetching it again cannot help for long.
+			// The head moved under us, or the streamer declined without saying why.
 			noProgress++
 			if noProgress >= backfillMaxNoProgress {
 				log.Warn("feed backfill is not advancing the message head, giving up this run",

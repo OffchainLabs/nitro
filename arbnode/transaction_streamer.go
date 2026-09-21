@@ -764,8 +764,7 @@ func (s *TransactionStreamer) AddBroadcastBackfillMessages(feedMessages []*messa
 	defer s.insertionMutex.Unlock()
 
 	if s.broadcasterQueuedMessagesActiveReorg {
-		// The live feed disagrees with the database; only the parent chain can settle that.
-		return 0, nil
+		return 0, broadcastclient.ErrBackfillFeedReorgPending
 	}
 
 	msgCount, err := s.GetMessageCount()
@@ -777,8 +776,29 @@ func (s *TransactionStreamer) AddBroadcastBackfillMessages(feedMessages []*messa
 		return 0, nil
 	}
 
-	// addMessagesAndEndBatchImpl skips what the database already holds, refuses a feed reorg, and
-	// splices in the queued live messages once this write reaches them.
+	// Skip what the database already holds, and refuse a chunk that disagrees with it.
+	numberOfDuplicates, diverged, _, err := s.countDuplicateMessages(firstMsgIdx, messages, nil)
+	if err != nil {
+		return 0, err
+	}
+	if diverged {
+		return 0, fmt.Errorf("%w at message %v", broadcastclient.ErrBackfillDiverged, firstMsgIdx+arbutil.MessageIndex(numberOfDuplicates))
+	}
+	messages = messages[numberOfDuplicates:]
+	firstMsgIdx += arbutil.MessageIndex(numberOfDuplicates)
+	if len(messages) == 0 {
+		return 0, nil
+	}
+
+	// Where the chunk overlaps the queued live feed, the live feed wins: the write stops at the
+	// queue, and addMessagesAndEndBatchImpl splices the queue in from there.
+	if len(s.broadcasterQueuedMessages) > 0 {
+		queueStart := arbutil.MessageIndex(s.broadcasterQueuedMessagesFirstMsgIdx.Load())
+		if queueStart > firstMsgIdx && queueStart < firstMsgIdx+arbutil.MessageIndex(len(messages)) {
+			messages = messages[:queueStart-firstMsgIdx]
+		}
+	}
+
 	oldMessages, err := s.addMessagesAndEndBatchImpl(firstMsgIdx, false, messages, nil)
 	if err != nil {
 		return 0, fmt.Errorf("error adding backfilled broadcaster messages: %w", err)
@@ -794,11 +814,11 @@ func (s *TransactionStreamer) AddBroadcastBackfillMessages(feedMessages []*messa
 	if end := firstMsgIdx + arbutil.MessageIndex(len(messages)); newCount > end {
 		newCount = end
 	}
-	if newCount <= msgCount {
+	if newCount <= firstMsgIdx {
 		return 0, nil
 	}
 	// #nosec G115
-	return int(newCount - msgCount), nil
+	return int(newCount - firstMsgIdx), nil
 }
 
 func (s *TransactionStreamer) AddBroadcastMessages(feedMessages []*message.BroadcastFeedMessage) error {

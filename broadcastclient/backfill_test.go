@@ -123,6 +123,12 @@ func (a *mockArchive) setBadInfoBody(body []byte) {
 	a.badInfoBody = body
 }
 
+func (a *mockArchive) setBadChunkBody(body []byte) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.badChunkBody = body
+}
+
 func (a *mockArchive) serve(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	chainId, badInfoBody, badChunkBody := a.chainId, a.badInfoBody, a.badChunkBody
@@ -203,9 +209,9 @@ type backfillStreamer struct {
 	mu       sync.Mutex
 	messages []*message.BroadcastFeedMessage
 	head     arbutil.MessageIndex
-	// refuse makes every backfill write a no-op, standing in for chunks the streamer rejects
-	// because they disagree with what it already has.
-	refuse bool
+	// refuse makes every backfill write a silent no-op; failWith makes it fail with that error.
+	refuse   bool
+	failWith error
 }
 
 func (s *backfillStreamer) GetMessageCount() (arbutil.MessageIndex, error) {
@@ -217,6 +223,9 @@ func (s *backfillStreamer) GetMessageCount() (arbutil.MessageIndex, error) {
 func (s *backfillStreamer) AddBroadcastBackfillMessages(feedMessages []*message.BroadcastFeedMessage) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.failWith != nil {
+		return 0, s.failWith
+	}
 	if s.refuse {
 		return 0, nil
 	}
@@ -268,6 +277,8 @@ func signedMessages(t *testing.T, chainId uint64, count int) ([]*message.Broadca
 	for i := 0; i < count; i++ {
 		msg, err := b.NewBroadcastFeedMessage(arbostypes.MessageWithMetadataAndBlockInfo{
 			MessageWithMeta: arbostypes.EmptyTestMessageWithMetadata,
+			BlockHash:       nil,
+			BlockMetadata:   nil,
 		}, arbutil.MessageIndex(i)) // #nosec G115
 		Require(t, err)
 		messages = append(messages, msg)
@@ -289,6 +300,19 @@ func newTestBackfiller(t *testing.T, chainId uint64, archiveURL string, verify *
 	backfiller, err := NewBackfiller(func() *Config { return &config }, chainId, streamer, nil, target)
 	Require(t, err)
 	return backfiller
+}
+
+// runOnce runs a single pass outside the poll loop and checks what it reported and how many chunk
+// requests it cost, so a run that should end is proven to end rather than assumed from a sleep.
+func runOnce(t *testing.T, ctx context.Context, backfiller *Backfiller, archive *mockArchive, wantFilled, wantProgressed bool, wantChunkRequests int) {
+	t.Helper()
+	filled, progressed := backfiller.runBackfill(ctx)
+	if filled != wantFilled || progressed != wantProgressed {
+		t.Fatalf("run reported filled=%v progressed=%v, expected filled=%v progressed=%v", filled, progressed, wantFilled, wantProgressed)
+	}
+	if got := archive.chunkRequestCount(); got != wantChunkRequests {
+		t.Fatalf("archive served %v chunk requests, expected %v", got, wantChunkRequests)
+	}
 }
 
 func TestBackfillerFillsGap(t *testing.T) {
@@ -333,18 +357,17 @@ func TestBackfillerStopsOnMissingChunk(t *testing.T) {
 	backfiller := newTestBackfiller(t, chainId, archive.url(), verify, streamer, func() arbutil.MessageIndex {
 		return arbutil.MessageIndex(len(messages) - 1)
 	})
-	backfiller.Start(ctx)
-	defer backfiller.StopAndWait()
-	backfiller.Trigger()
 
-	// What was published is applied, and the run stops there rather than failing.
-	awaitHead(t, streamer, 10, 5*time.Second)
-	time.Sleep(200 * time.Millisecond)
+	// Two chunks land, the third is a 404, and the run ends there having made progress.
+	runOnce(t, ctx, backfiller, archive, false, true, 3)
 	if head, _ := streamer.GetMessageCount(); head != 10 {
 		t.Fatalf("head is %v, expected the run to stop at the archive's frontier", head)
 	}
 
 	// Once the archive publishes more, the pending run picks it up without a fresh trigger.
+	backfiller.Start(ctx)
+	defer backfiller.StopAndWait()
+	backfiller.Trigger()
 	archive.publish(messages)
 	awaitHead(t, streamer, arbutil.MessageIndex(len(messages)), 10*time.Second)
 }
@@ -365,18 +388,18 @@ func TestBackfillerEvictedChunkEndsRun(t *testing.T) {
 	backfiller := newTestBackfiller(t, chainId, archive.url(), verify, streamer, func() arbutil.MessageIndex {
 		return arbutil.MessageIndex(len(messages) - 1)
 	})
-	backfiller.Start(ctx)
-	defer backfiller.StopAndWait()
-	backfiller.Trigger()
 
-	// Nothing can be applied: the messages the node needs next are gone, so L1 has to catch up.
-	time.Sleep(500 * time.Millisecond)
+	// The first chunk the node needs is gone, so the run ends after one request with nothing applied.
+	runOnce(t, ctx, backfiller, archive, false, false, 1)
 	if head, _ := streamer.GetMessageCount(); head != 0 {
 		t.Fatalf("head is %v, expected no messages from an evicted range", head)
 	}
 
 	// When the node catches up into the retained window, backfill resumes.
 	streamer.setHead(10)
+	backfiller.Start(ctx)
+	defer backfiller.StopAndWait()
+	backfiller.Trigger()
 	awaitHead(t, streamer, arbutil.MessageIndex(len(messages)), 10*time.Second)
 }
 
@@ -425,11 +448,9 @@ func TestBackfillerRejectsBadArchive(t *testing.T) {
 			backfiller := newTestBackfiller(t, chainId, archive.url(), verify, streamer, func() arbutil.MessageIndex {
 				return arbutil.MessageIndex(len(messages) - 1)
 			})
-			backfiller.Start(ctx)
-			defer backfiller.StopAndWait()
-			backfiller.Trigger()
 
-			time.Sleep(300 * time.Millisecond)
+			// The info check fails, so the run ends before asking for any chunk.
+			runOnce(t, ctx, backfiller, archive, false, false, 0)
 			if head, _ := streamer.GetMessageCount(); head != 0 {
 				t.Fatalf("head is %v, expected nothing to be applied from an unusable archive", head)
 			}
@@ -646,18 +667,15 @@ func TestBackfillerRejectsBadChunk(t *testing.T) {
 
 			archive := newMockArchive(t, chainId, 5)
 			archive.publish(messages)
-			archive.badChunkBody = tc.body(t)
+			archive.setBadChunkBody(tc.body(t))
 
 			streamer := &backfillStreamer{}
 			backfiller := newTestBackfiller(t, chainId, archive.url(), verify, streamer, func() arbutil.MessageIndex {
 				return arbutil.MessageIndex(len(messages) - 1)
 			})
-			backfiller.Start(ctx)
-			defer backfiller.StopAndWait()
-			backfiller.Trigger()
 
-			// A malformed chunk is dropped rather than applied, and must not panic the reader.
-			time.Sleep(300 * time.Millisecond)
+			// A malformed chunk ends the run after one request, is not applied, and must not panic.
+			runOnce(t, ctx, backfiller, archive, false, false, 1)
 			if head, _ := streamer.GetMessageCount(); head != 0 {
 				t.Fatalf("head is %v, expected a malformed chunk to be rejected", head)
 			}
@@ -683,13 +701,7 @@ func TestBackfillerGivesUpWhenNothingLands(t *testing.T) {
 		return arbutil.MessageIndex(len(messages) - 1)
 	})
 
-	filled, progressed := backfiller.runBackfill(ctx)
-	if filled || progressed {
-		t.Fatalf("run reported filled=%v progressed=%v, expected neither when nothing lands", filled, progressed)
-	}
-	if got := archive.chunkRequestCount(); got != backfillMaxNoProgress {
-		t.Fatalf("archive served %v chunk requests, expected the run to give up after %v", got, backfillMaxNoProgress)
-	}
+	runOnce(t, ctx, backfiller, archive, false, false, backfillMaxNoProgress)
 	if head, _ := streamer.GetMessageCount(); head != 0 {
 		t.Fatalf("head is %v, expected the refusing streamer to store nothing", head)
 	}
@@ -700,6 +712,39 @@ func TestBackfillerGivesUpWhenNothingLands(t *testing.T) {
 	defer backfiller.StopAndWait()
 	backfiller.Trigger()
 	awaitHead(t, streamer, arbutil.MessageIndex(len(messages)), 10*time.Second)
+}
+
+// TestBackfillerEndsRunOnStreamerVerdict pins that a typed refusal from the streamer ends the run
+// after a single fetch, and that a node which will not sync further treats the gap as closed.
+func TestBackfillerEndsRunOnStreamerVerdict(t *testing.T) {
+	t.Parallel()
+	const chainId = uint64(9742)
+	messages, verify := signedMessages(t, chainId, 10)
+
+	for _, tc := range []struct {
+		name       string
+		err        error
+		wantFilled bool
+	}{
+		{name: "sync target reached", err: TransactionStreamerBlockCreationStopped, wantFilled: true},
+		{name: "archive diverged", err: ErrBackfillDiverged},
+		{name: "feed reorg pending", err: ErrBackfillFeedReorgPending},
+		{name: "other error", err: errors.New("database closed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			archive := newMockArchive(t, chainId, 5)
+			archive.publish(messages)
+			streamer := &backfillStreamer{failWith: tc.err}
+			backfiller := newTestBackfiller(t, chainId, archive.url(), verify, streamer, func() arbutil.MessageIndex {
+				return arbutil.MessageIndex(len(messages) - 1)
+			})
+			runOnce(t, ctx, backfiller, archive, tc.wantFilled, false, 1)
+		})
+	}
 }
 
 func TestBackfillerRequiresGzip(t *testing.T) {
