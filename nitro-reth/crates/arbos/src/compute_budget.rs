@@ -37,7 +37,7 @@ impl ComputeBudget {
     }
 
     /// For ArbOS < 50: rejects a user tx whose compute gas (gas limit minus poster gas, floored at
-    /// [`TX_GAS`]) exceeds the remaining budget — except the block's first user tx.
+    /// [`TX_MIN_GAS`]) exceeds the remaining budget — except the block's first user tx.
     /// ArbOS >= 50 clamps per-tx gas in the gas charging hook instead.
     pub fn rejects_compute_gas(
         &self,

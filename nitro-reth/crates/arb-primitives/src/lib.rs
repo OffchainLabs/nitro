@@ -8,18 +8,19 @@
 extern crate alloc;
 
 pub mod arbos_versions;
-pub mod gas;
 pub mod multigas;
 pub mod receipt;
 pub mod signed_tx;
 pub mod tx_types;
 
-pub use gas::TX_MIN_GAS;
 pub use receipt::{ArbDepositReceipt, ArbReceipt, ArbReceiptKind, SetArbReceiptFields};
 pub use signed_tx::{
     ArbTransactionExt, ArbTransactionSigned, ArbTxTypeLocal, ArbTypedTransaction, RetryTxInfo,
     SubmitRetryableInfo,
 };
+
+/// Minimum gas charged for every transaction.
+pub const TX_MIN_GAS: u64 = 21_000;
 
 /// Arbitrum node primitives for use with reth's `NodePrimitives` trait.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
