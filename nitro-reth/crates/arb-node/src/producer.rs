@@ -28,17 +28,14 @@ use arb_evm::{
         delete_empty_accounts, execute_and_commit_tx, filter_unchanged_storage,
     },
     build::is_block_gas_limit_reached,
-    config::{
-        ArbEvmConfig, arbos_version_from_mix_hash, monotonic_l1_block_number,
-        recorded_l1_block_number,
-    },
+    config::{ArbEvmConfig, arbos_version_from_mix_hash, monotonic_l1_block_number},
     multi_gas::MultiGasInspector,
 };
 use arb_primitives::{ArbPrimitives, signed_tx::ArbTransactionSigned};
 use arb_rpc::block_producer::BlockProducer;
 use arbos::{
     header::{ArbHeaderInfo, compute_arbos_mixhash, derive_arb_header_info},
-    internal_tx,
+    internal_tx::{self, recorded_l1_block_number},
     parse_l2::{ParsedTransaction, parse_l2_transactions, parsed_tx_to_signed},
     types::{MessageWithMetadata, parse_init_message},
 };

@@ -113,6 +113,15 @@ impl L1Info {
     }
 }
 
+/// Returns the L1 block number recorded by ArbOS for the given version.
+pub fn recorded_l1_block_number(reported: u64, arbos_version: u64) -> u64 {
+    if arbos_version < arbos_version::ARBOS_VERSION_8 {
+        reported.saturating_add(1)
+    } else {
+        reported
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Event IDs
 // ---------------------------------------------------------------------------
@@ -390,15 +399,11 @@ where
 {
     let arbos_version = state.arbos_version();
 
-    let mut l1_block_number = inputs.l1_block_number;
+    let l1_block_number = recorded_l1_block_number(inputs.l1_block_number, arbos_version);
     let mut time_passed = inputs.time_passed;
 
     if arbos_version < arbos_version::ARBOS_VERSION_3 {
         time_passed = inputs.l2_block_number;
-    }
-
-    if arbos_version < arbos_version::ARBOS_VERSION_8 {
-        l1_block_number = l1_block_number.saturating_add(1);
     }
 
     let old_l1_block_number = state.blockhashes.l1_block_number(backend)?;
