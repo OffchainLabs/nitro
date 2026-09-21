@@ -3827,14 +3827,15 @@ mod global_state_hash_tests {
 mod mel_config_address_tests {
     use std::path::Path;
 
-    use super::*;
     use arbutil::Bytes20;
+
+    use super::*;
 
     /// 32-byte aligned guest pointer the test module hands to `wavm_get_mel_config_address`.
     const ALIGNED_PTR: u32 = 64;
 
-    /// A minimal module that imports wavm_get_mel_config_address, calls it once with `ptr`, then halts.
-    /// The data segment fills the target leaf with a known value so the
+    /// A minimal module that imports wavm_get_mel_config_address, calls it once with `ptr`, then
+    /// halts. The data segment fills the target leaf with a known value so the
     /// test can tell "written" apart from "left untouched".
     fn wat(ptr: u32) -> String {
         format!(
