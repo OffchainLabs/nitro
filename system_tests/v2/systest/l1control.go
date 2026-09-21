@@ -4,7 +4,10 @@
 package systest
 
 import (
+	"fmt"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/txpool"
@@ -119,4 +122,55 @@ func (m *l1Miner) sealPending() {
 		}
 		m.beacon.Commit()
 	}
+}
+
+// advanceTime seals one block at least d past the head's timestamp. It returns
+// the beacon's refusal to move time while transactions are pending. The caller
+// retries on that.
+func (m *l1Miner) advanceTime(d time.Duration) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.beacon.AdjustTime(d)
+}
+
+// AdvanceTime seals one L1 block at least d past the current head's timestamp,
+// rounding d down to whole seconds. The jump holds. Later blocks advance a
+// second at a time instead of returning to wall clock.
+//
+// AdvanceTime blocks until the L1 mempool drains because the beacon refuses to
+// move time while transactions are pending.
+func (h *L1Handle) AdvanceTime(d time.Duration) {
+	h.e.t.Helper()
+	err := h.retryUntilPoolAllows("the L1 mempool to drain so the clock can move", func() error {
+		return h.miner.advanceTime(d)
+	})
+	h.e.Require(err, "%s AdvanceTime %v", h.name, d)
+}
+
+// retryUntilPoolAllows runs op until it succeeds or the scenario's context
+// expires. The beacon refuses to move time while the pool holds a transaction.
+// One attempt would race whatever the nitro node is submitting.
+// Any other failure is permanent and comes back on the first try.
+func (h *L1Handle) retryUntilPoolAllows(what string, op func() error) error {
+	err := defaultBackoff.until(h.e.Ctx, func() (bool, error) {
+		err := op()
+		if poolNotEmpty(err) {
+			return false, nil
+		}
+		return err == nil, err
+	})
+	if err != nil {
+		return fmt.Errorf("waiting for %s: %w", what, err)
+	}
+	return nil
+}
+
+// poolNotEmpty reports whether err is the beacon declining to act over a
+// non-empty mempool, which waiting clears. The beacon builds the refusal with
+// errors.New, leaving the message as the only thing to match on.
+func poolNotEmpty(err error) bool {
+	if err == nil {
+		return false
+	}
+	return strings.Contains(err.Error(), "could not adjust time on non-empty block")
 }
