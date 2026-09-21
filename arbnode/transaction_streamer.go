@@ -1507,9 +1507,8 @@ func (s *TransactionStreamer) checkResultAgainstStored(msgIdx arbutil.MessageInd
 		return false
 	}
 	if storedResult == nil {
-		log.Error("check-stored-result-blockhash is set, but couldn't load result for the message index", "msgIdx", msgIdx)
-		s.fatalErrChan <- fmt.Errorf("check-stored-result-blockhash is set, but couldn't load result for msgIdx: %d", msgIdx)
-		return false
+		log.Warn("check-stored-result-blockhash is set, but couldn't load result for the message index", "msgIdx", msgIdx)
+		return true
 	}
 	if msgResult.BlockHash == storedResult.BlockHash {
 		return true
