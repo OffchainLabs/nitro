@@ -166,32 +166,32 @@ func (m *ArbitratorMachine) SetGlobalState(globalState validator.GoGlobalState) 
 	return nil
 }
 
-// SetMelMetaHash sets the MEL metadata hash that get_mel_meta_hash returns to the replay machine
-func (m *ArbitratorMachine) SetMelMetaHash(hash common.Hash) error {
+// SetMelConfigAddress sets the MEL config address that get_mel_config_address returns to the replay machine
+func (m *ArbitratorMachine) SetMelConfigAddress(address common.Address) error {
 	defer runtime.KeepAlive(m)
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
 	if m.frozen {
 		return errors.New("machine frozen")
 	}
-	hashBytes := [32]u8{}
-	for index, b := range hash.Bytes() {
-		hashBytes[index] = u8(b)
+	addressBytes := [20]u8{}
+	for index, b := range address.Bytes() {
+		addressBytes[index] = u8(b)
 	}
-	C.arbitrator_set_mel_meta_hash(m.ptr, &C.struct_Bytes32{hashBytes})
+	C.arbitrator_set_mel_config_address(m.ptr, &C.struct_Bytes20{addressBytes})
 	return nil
 }
 
-func (m *ArbitratorMachine) GetMelMetaHash() common.Hash {
+func (m *ArbitratorMachine) GetMelConfigAddress() common.Address {
 	defer runtime.KeepAlive(m)
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
-	cHash := C.arbitrator_get_mel_meta_hash(m.ptr)
-	var hash common.Hash
-	for i := range hash {
-		hash[i] = byte(cHash.bytes[i])
+	cAddress := C.arbitrator_get_mel_config_address(m.ptr)
+	var address common.Address
+	for i := range address {
+		address[i] = byte(cAddress.bytes[i])
 	}
-	return hash
+	return address
 }
 
 func (m *ArbitratorMachine) GetGlobalState() validator.GoGlobalState {

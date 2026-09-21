@@ -14,7 +14,7 @@ use std::{
     sync::Arc,
 };
 
-use arbutil::{Bytes32, Color, DebugColor, PreimageType, crypto, math};
+use arbutil::{Bytes20, Bytes32, Color, DebugColor, PreimageType, crypto, math};
 use brotli::Dictionary;
 use eyre::{Result, WrapErr, bail, ensure, eyre};
 use fnv::FnvHashMap as HashMap;
@@ -1181,6 +1181,15 @@ impl PreimageResolverWrapper {
     }
 }
 
+/// The MEL config address left-padded with zeros to a full 32-byte memory leaf, matching
+/// Solidity's `bytes32(uint256(uint160(address)))`. `GetMelConfigAddress` writes this whole
+/// leaf so the one-step prover replaces a leaf rather than merging 20 bytes into an existing one.
+fn mel_config_address_leaf(address: Bytes20) -> Bytes32 {
+    let mut leaf = Bytes32::default();
+    leaf[Memory::LEAF_SIZE - address.len()..].copy_from_slice(&*address);
+    leaf
+}
+
 #[derive(Clone, Debug)]
 pub struct Machine {
     steps: u64, // Not part of machine hash
@@ -1198,7 +1207,7 @@ pub struct Machine {
     first_too_far: u64, // Not part of machine hash
     preimage_resolver: PreimageResolverWrapper,
     end_parent_chain_block_hash: Bytes32, // Used for MEL proving.
-    mel_meta_hash: Bytes32,
+    mel_config_address: Bytes20,          // Used for MEL proving. Not part of machine hash.
     /// Linkable Stylus modules in compressed form. Not part of the machine hash.
     pub(crate) stylus_modules: HashMap<Bytes32, Vec<u8>>,
     initial_hash: Bytes32,
@@ -1809,7 +1818,7 @@ impl Machine {
             stylus_modules: HashMap::default(),
             initial_hash: Bytes32::default(),
             end_parent_chain_block_hash: Bytes32::default(),
-            mel_meta_hash: Bytes32::default(),
+            mel_config_address: Bytes20::default(),
             context: 0,
             debug_info,
         };
@@ -1844,7 +1853,7 @@ impl Machine {
             initial_hash: Default::default(),
             context: Default::default(),
             end_parent_chain_block_hash: Default::default(),
-            mel_meta_hash: Default::default(),
+            mel_config_address: Default::default(),
             debug_info: Default::default(),
         }
     }
@@ -1883,7 +1892,7 @@ impl Machine {
             stylus_modules: HashMap::default(),
             initial_hash: Bytes32::default(),
             end_parent_chain_block_hash: Bytes32::default(),
-            mel_meta_hash: Bytes32::default(),
+            mel_config_address: Bytes20::default(),
             context: 0,
             debug_info: false,
         };
@@ -2722,12 +2731,12 @@ impl Machine {
                         error!();
                     }
                 }
-                Opcode::GetMelMetaHash => {
+                Opcode::GetMelConfigAddress => {
                     let ptr = value_stack.pop().unwrap().assume_u32();
-                    if !module
-                        .memory
-                        .store_slice_aligned(ptr.into(), &*self.mel_meta_hash)
-                    {
+                    if !module.memory.store_slice_aligned(
+                        ptr.into(),
+                        &*mel_config_address_leaf(self.mel_config_address),
+                    ) {
                         error!();
                     }
                 }
@@ -3386,7 +3395,7 @@ impl Machine {
                     out!(mem_merkle.prove(idx).unwrap_or_default());
                 }
             }
-            GetMelMetaHash => {
+            GetMelConfigAddress => {
                 // No global_state.serialize(): the value is execution context, not global
                 // state. The one-step prover reads the leaf contents followed by the
                 // memory merkle proof, starting at proof offset zero. Do not reorder.
@@ -3592,12 +3601,12 @@ impl Machine {
         self.end_parent_chain_block_hash = hash;
     }
 
-    pub fn set_mel_meta_hash(&mut self, hash: Bytes32) {
-        self.mel_meta_hash = hash;
+    pub fn set_mel_config_address(&mut self, address: Bytes20) {
+        self.mel_config_address = address;
     }
 
-    pub fn get_mel_meta_hash(&self) -> Bytes32 {
-        self.mel_meta_hash
+    pub fn get_mel_config_address(&self) -> Bytes20 {
+        self.mel_config_address
     }
 
     pub fn set_preimage_resolver(&mut self, resolver: PreimageResolver) {
@@ -3814,26 +3823,27 @@ mod global_state_hash_tests {
 }
 
 #[cfg(all(test, feature = "native"))]
-mod mel_meta_hash_tests {
+mod mel_config_address_tests {
     use std::path::Path;
 
     use super::*;
+    use arbutil::Bytes20;
 
-    /// 32-byte aligned guest pointer the test module hands to `wavm_get_mel_meta_hash`.
+    /// 32-byte aligned guest pointer the test module hands to `wavm_get_mel_config_address`.
     const ALIGNED_PTR: u32 = 64;
 
-    /// A minimal module that imports wavm_get_mel_meta_hash, calls it once with `ptr`, then halts.
+    /// A minimal module that imports wavm_get_mel_config_address, calls it once with `ptr`, then halts.
     /// The data segment fills the target leaf with a known value so the
     /// test can tell "written" apart from "left untouched".
     fn wat(ptr: u32) -> String {
         format!(
             r#"(module
-                (import "env" "wavm_get_mel_meta_hash" (func $get_mel_meta_hash (param i32)))
+                (import "env" "wavm_get_mel_config_address" (func $get_mel_config_address (param i32)))
                 (import "env" "wavm_halt_and_set_finished" (func $halt))
                 (memory 1)
                 (data (i32.const {ALIGNED_PTR}) "{value}")
                 (func $entry
-                    (call $get_mel_meta_hash (i32.const {ptr}))
+                    (call $get_mel_config_address (i32.const {ptr}))
                     (call $halt))
                 (start $entry))"#,
             value = "\\ee".repeat(Memory::LEAF_SIZE),
@@ -3871,8 +3881,16 @@ mod mel_meta_hash_tests {
         }
     }
 
-    fn context_hash() -> Bytes32 {
-        Bytes32(core::array::from_fn(|i| 0x40 + i as u8))
+    fn config_address() -> Bytes20 {
+        Bytes20(core::array::from_fn(|i| 0x40 + i as u8))
+    }
+
+    /// The leaf the opcode is expected to write: the address left-padded with
+    /// zeros to a full 32-byte leaf, i.e. `bytes32(uint256(uint160(addr)))`.
+    fn expected_leaf() -> [u8; Memory::LEAF_SIZE] {
+        let mut leaf = [0u8; Memory::LEAF_SIZE];
+        leaf[Memory::LEAF_SIZE - 20..].copy_from_slice(&config_address().0);
+        leaf
     }
 
     fn run_to_completion(mach: &mut Machine) {
@@ -3886,35 +3904,35 @@ mod mel_meta_hash_tests {
     }
 
     /// Steps through the entrypoint into the main module's start function until
-    /// the next instruction to execute is `GetMelMetaHash`. Panics if the machine
+    /// the next instruction to execute is `GetMelConfigAddress`. Panics if the machine
     /// halts first, i.e. the import did not lower to the opcode.
-    fn step_to_get_mel_meta_hash(mach: &mut Machine) {
+    fn step_to_get_mel_config_address(mach: &mut Machine) {
         for _ in 0..1_000 {
             if mach.is_halted() {
                 break;
             }
             if let Some(inst) = mach.get_next_instruction()
-                && inst.opcode == Opcode::GetMelMetaHash
+                && inst.opcode == Opcode::GetMelConfigAddress
             {
                 return;
             }
             mach.step_n(1).unwrap();
         }
-        panic!("wavm_get_mel_meta_hash import did not lower to Opcode::GetMelMetaHash");
+        panic!("wavm_get_mel_config_address import did not lower to Opcode::GetMelConfigAddress");
     }
 
     #[test]
     fn host_import_maps_to_the_opcode() {
         let mut mach = build_machine(ALIGNED_PTR);
-        step_to_get_mel_meta_hash(&mut mach);
+        step_to_get_mel_config_address(&mut mach);
         assert!(
             mach.next_instruction_is_host_io(),
-            "GetMelMetaHash must be classified as host io"
+            "GetMelConfigAddress must be classified as host io"
         );
     }
 
     #[test]
-    fn execute_writes_context_hash_to_guest_pointer() {
+    fn execute_writes_padded_address_to_guest_pointer() {
         let mut mach = build_machine(ALIGNED_PTR);
         assert_eq!(
             leaf_at(&mach, ALIGNED_PTR),
@@ -3922,15 +3940,34 @@ mod mel_meta_hash_tests {
             "data segment known value must be in place before execution"
         );
 
-        mach.set_mel_meta_hash(context_hash());
+        mach.set_mel_config_address(config_address());
         run_to_completion(&mut mach);
 
         assert_eq!(mach.get_status(), MachineStatus::Finished);
-        assert_eq!(leaf_at(&mach, ALIGNED_PTR), context_hash().0);
+        assert_eq!(leaf_at(&mach, ALIGNED_PTR), expected_leaf());
         // Neighbouring leaves must be untouched.
         assert_eq!(
             leaf_at(&mach, ALIGNED_PTR + Memory::LEAF_SIZE as u32),
             [0u8; Memory::LEAF_SIZE]
+        );
+    }
+
+    #[test]
+    fn leaf_left_pads_the_address() {
+        let mut mach = build_machine(ALIGNED_PTR);
+        mach.set_mel_config_address(config_address());
+        run_to_completion(&mut mach);
+
+        let leaf = leaf_at(&mach, ALIGNED_PTR);
+        assert_eq!(
+            &leaf[..12],
+            &[0u8; 12],
+            "the first 12 bytes must be zero padding"
+        );
+        assert_eq!(
+            &leaf[12..],
+            &config_address().0[..],
+            "the address occupies the last 20 bytes"
         );
     }
 
@@ -3945,23 +3982,23 @@ mod mel_meta_hash_tests {
     #[test]
     fn context_is_preserved_across_clone() {
         let mut original = build_machine(ALIGNED_PTR);
-        original.set_mel_meta_hash(context_hash());
+        original.set_mel_config_address(config_address());
 
         let mut cloned = original.clone();
-        assert_eq!(cloned.mel_meta_hash, context_hash());
+        assert_eq!(cloned.mel_config_address, config_address());
 
         // The clone must execute against the same context, independently of the
         // original being mutated afterwards.
-        original.set_mel_meta_hash(Bytes32::default());
+        original.set_mel_config_address(Bytes20::default());
         run_to_completion(&mut cloned);
         assert_eq!(cloned.get_status(), MachineStatus::Finished);
-        assert_eq!(leaf_at(&cloned, ALIGNED_PTR), context_hash().0);
+        assert_eq!(leaf_at(&cloned, ALIGNED_PTR), expected_leaf());
     }
 
     #[test]
     fn misaligned_pointer_errors_the_machine() {
         let mut mach = build_machine(ALIGNED_PTR + 1);
-        mach.set_mel_meta_hash(context_hash());
+        mach.set_mel_config_address(config_address());
         mach.step_n(1_000).expect("step_n");
         assert_eq!(mach.get_status(), MachineStatus::Errored);
         assert_eq!(
@@ -3976,7 +4013,7 @@ mod mel_meta_hash_tests {
         // One past the end of the single declared page; aligned, so only the
         // bounds check can reject it.
         let mut mach = build_machine(Memory::PAGE_SIZE as u32);
-        mach.set_mel_meta_hash(context_hash());
+        mach.set_mel_config_address(config_address());
         mach.step_n(1_000).expect("step_n");
         assert_eq!(mach.get_status(), MachineStatus::Errored);
     }
@@ -3984,8 +4021,8 @@ mod mel_meta_hash_tests {
     #[test]
     fn proof_carries_the_target_leaf_then_its_merkle_proof() {
         let mut mach = build_machine(ALIGNED_PTR);
-        mach.set_mel_meta_hash(context_hash());
-        step_to_get_mel_meta_hash(&mut mach);
+        mach.set_mel_config_address(config_address());
+        step_to_get_mel_config_address(&mut mach);
         let proof = mach.serialize_proof();
 
         // The one-step prover reads the leaf contents followed by the memory
@@ -4007,12 +4044,12 @@ mod mel_meta_hash_tests {
         // differ only in the opcode-specific section: the aligned one carries
         // the leaf and its merkle proof, the misaligned one carries nothing.
         let mut aligned = build_machine(ALIGNED_PTR);
-        aligned.set_mel_meta_hash(context_hash());
-        step_to_get_mel_meta_hash(&mut aligned);
+        aligned.set_mel_config_address(config_address());
+        step_to_get_mel_config_address(&mut aligned);
 
         let mut misaligned = build_machine(ALIGNED_PTR + 1);
-        misaligned.set_mel_meta_hash(context_hash());
-        step_to_get_mel_meta_hash(&mut misaligned);
+        misaligned.set_mel_config_address(config_address());
+        step_to_get_mel_config_address(&mut misaligned);
 
         let idx = ALIGNED_PTR as usize / Memory::LEAF_SIZE;
         let mem = aligned.main_module_memory();
@@ -4026,11 +4063,11 @@ mod mel_meta_hash_tests {
     #[test]
     fn proof_omits_the_global_state() {
         let mut mach = build_machine(ALIGNED_PTR);
-        mach.set_mel_meta_hash(context_hash());
-        step_to_get_mel_meta_hash(&mut mach);
+        mach.set_mel_config_address(config_address());
+        step_to_get_mel_config_address(&mut mach);
         let proof = mach.serialize_proof();
 
-        // The MEL meta hash is execution context, not global state, so the
+        // The MEL config address is execution context, not global state, so the
         // serialized global state must appear nowhere in the proof. Only its
         // hash, written by the machine-state prefix, may.
         let serialized = global_state().serialize();

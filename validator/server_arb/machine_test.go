@@ -96,7 +96,7 @@ func TestEntriesAreDeletedFromPreimageResolversGlobalMap(t *testing.T) {
 	checkKeys([]int64{}, "after machine2 is destroyed")
 }
 
-func TestSetMelMetaHashRejectsFrozenMachine(t *testing.T) {
+func TestSetMelConfigAddressRejectsFrozenMachine(t *testing.T) {
 	_, filename, _, _ := runtime.Caller(0)
 	wasmDir := path.Join(path.Dir(filename), "../../crates/prover/test-cases/")
 	wasmPath := path.Join(wasmDir, "global-state.wasm")
@@ -106,39 +106,39 @@ func TestSetMelMetaHashRejectsFrozenMachine(t *testing.T) {
 	testhelpers.RequireImpl(t, err)
 	defer machine.Destroy()
 
-	if got := machine.GetMelMetaHash(); got != (common.Hash{}) {
-		t.Fatalf("fresh machine must report a zero MEL meta hash, got %v", got)
+	if got := machine.GetMelConfigAddress(); got != (common.Address{}) {
+		t.Fatalf("fresh machine must report a zero MEL config address, got %v", got)
 	}
-	hash := common.HexToHash("0x579154ab07094bb990478a43b2e47967e3f749ee2baac2aaada1a2bae57532c9")
-	if err := machine.SetMelMetaHash(hash); err != nil {
-		t.Fatalf("SetMelMetaHash on a live machine must succeed, got %v", err)
+	address := common.HexToAddress("0x579154ab07094bb990478a43b2e47967e3f749ee")
+	if err := machine.SetMelConfigAddress(address); err != nil {
+		t.Fatalf("SetMelConfigAddress on a live machine must succeed, got %v", err)
 	}
-	if got := machine.GetMelMetaHash(); got != hash {
-		t.Fatalf("GetMelMetaHash returned %v, want %v", got, hash)
+	if got := machine.GetMelConfigAddress(); got != address {
+		t.Fatalf("GetMelConfigAddress returned %v, want %v", got, address)
 	}
 	// Setting execution context must not perturb the machine hash.
 	before := machine.Hash()
-	if err := machine.SetMelMetaHash(common.HexToHash("0x01")); err != nil {
+	if err := machine.SetMelConfigAddress(common.HexToAddress("0x01")); err != nil {
 		t.Fatal(err)
 	}
 	if after := machine.Hash(); after != before {
-		t.Fatalf("SetMelMetaHash changed the machine hash: %v -> %v", before, after)
+		t.Fatalf("SetMelConfigAddress changed the machine hash: %v -> %v", before, after)
 	}
 
 	machine.Freeze()
-	if err := machine.SetMelMetaHash(hash); err == nil || err.Error() != "machine frozen" {
-		t.Fatalf("SetMelMetaHash on a frozen machine must fail with \"machine frozen\", got %v", err)
+	if err := machine.SetMelConfigAddress(address); err == nil || err.Error() != "machine frozen" {
+		t.Fatalf("SetMelConfigAddress on a frozen machine must fail with \"machine frozen\", got %v", err)
 	}
 
 	// Clones of a frozen machine are not frozen and must accept the setter.
 	clone := machine.Clone()
 	defer clone.Destroy()
-	if err := clone.SetMelMetaHash(hash); err != nil {
-		t.Fatalf("SetMelMetaHash on a clone of a frozen machine must succeed, got %v", err)
+	if err := clone.SetMelConfigAddress(address); err != nil {
+		t.Fatalf("SetMelConfigAddress on a clone of a frozen machine must succeed, got %v", err)
 	}
 }
 
-func TestCloneCarriesMelMetaHash(t *testing.T) {
+func TestCloneCarriesMelConfigAddress(t *testing.T) {
 	_, filename, _, _ := runtime.Caller(0)
 	wasmDir := path.Join(path.Dir(filename), "../../crates/prover/test-cases/")
 	wasmPath := path.Join(wasmDir, "global-state.wasm")
@@ -148,26 +148,26 @@ func TestCloneCarriesMelMetaHash(t *testing.T) {
 	testhelpers.RequireImpl(t, err)
 	defer original.Destroy()
 
-	hash := common.HexToHash("0x579154ab07094bb990478a43b2e47967e3f749ee2baac2aaada1a2bae57532c9")
-	testhelpers.RequireImpl(t, original.SetMelMetaHash(hash))
+	address := common.HexToAddress("0x579154ab07094bb990478a43b2e47967e3f749ee")
+	testhelpers.RequireImpl(t, original.SetMelConfigAddress(address))
 
 	clone := original.Clone()
 	defer clone.Destroy()
-	if got := clone.GetMelMetaHash(); got != hash {
-		t.Fatalf("clone must carry the MEL meta hash: got %v, want %v", got, hash)
+	if got := clone.GetMelConfigAddress(); got != address {
+		t.Fatalf("clone must carry the MEL config address: got %v, want %v", got, address)
 	}
 	if clone.Hash() != original.Hash() {
 		t.Fatal("clone must have the same machine hash as the original")
 	}
 
 	// The clone owns its copy: changing either side must not leak to the other.
-	other := common.HexToHash("0x01")
-	testhelpers.RequireImpl(t, original.SetMelMetaHash(other))
-	if got := clone.GetMelMetaHash(); got != hash {
+	other := common.HexToAddress("0x01")
+	testhelpers.RequireImpl(t, original.SetMelConfigAddress(other))
+	if got := clone.GetMelConfigAddress(); got != address {
 		t.Fatalf("setting the original changed the clone: got %v", got)
 	}
-	testhelpers.RequireImpl(t, clone.SetMelMetaHash(common.Hash{}))
-	if got := original.GetMelMetaHash(); got != other {
+	testhelpers.RequireImpl(t, clone.SetMelConfigAddress(common.Address{}))
+	if got := original.GetMelConfigAddress(); got != other {
 		t.Fatalf("setting the clone changed the original: got %v", got)
 	}
 }

@@ -8,7 +8,7 @@ use std::{
     sync::{atomic, atomic::AtomicU8},
 };
 
-use arbutil::Bytes32;
+use arbutil::{Bytes20, Bytes32};
 use prover::{
     Machine,
     machine::{GlobalState, MachineStatus, argument_data_to_inbox, get_empty_preimage_resolver},
@@ -297,27 +297,30 @@ pub unsafe extern "C" fn arbitrator_set_end_parent_chain_block_hash(
     }
 }
 
-/// Sets the MEL metadata hash (`keccak256(MEL_META)`) that the `get_mel_meta_hash` host-io
-/// returns to the replay machine. This is execution context, not global state.
+/// Sets the MEL config address that the `get_mel_config_address` host-io returns to the
+/// replay machine (left-padded to 32 bytes). This is execution context, not global state.
 ///
 /// # Safety
-/// `mach` must point to a valid, non-null `Machine`. `hash` must point to a readable,
-/// 32-byte-aligned `Bytes32`; the callee dereferences and copies it. Passing a null or unaligned
-/// `hash` is undefined behavior.
+/// `mach` must point to a valid, non-null `Machine`. `address` must point to a readable
+/// `Bytes20`; the callee dereferences and copies it. Passing a null `address` is undefined
+/// behavior.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn arbitrator_set_mel_meta_hash(mach: *mut Machine, hash: *const Bytes32) {
+pub unsafe extern "C" fn arbitrator_set_mel_config_address(
+    mach: *mut Machine,
+    address: *const Bytes20,
+) {
     unsafe {
-        (*mach).set_mel_meta_hash(*hash);
+        (*mach).set_mel_config_address(*address);
     }
 }
 
-/// Returns the MEL metadata hash currently installed on the machine (zero if none was set).
+/// Returns the MEL config address currently installed on the machine (zero if none was set).
 ///
 /// # Safety
 /// `mach` must point to a valid, non-null `Machine`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn arbitrator_get_mel_meta_hash(mach: *const Machine) -> Bytes32 {
-    unsafe { (*mach).get_mel_meta_hash() }
+pub unsafe extern "C" fn arbitrator_get_mel_config_address(mach: *const Machine) -> Bytes20 {
+    unsafe { (*mach).get_mel_config_address() }
 }
 
 #[unsafe(no_mangle)]
