@@ -1184,6 +1184,7 @@ impl PreimageResolverWrapper {
 /// The MEL config address left-padded with zeros to a full 32-byte memory leaf, matching
 /// Solidity's `bytes32(uint256(uint160(address)))`. `GetMelConfigAddress` writes this whole
 /// leaf so the one-step prover replaces a leaf rather than merging 20 bytes into an existing one.
+#[cfg(feature = "native")]
 fn mel_config_address_leaf(address: Bytes20) -> Bytes32 {
     let mut leaf = Bytes32::default();
     leaf[Memory::LEAF_SIZE - address.len()..].copy_from_slice(&*address);
@@ -3853,7 +3854,7 @@ mod mel_config_address_tests {
     fn build_machine(ptr: u32) -> Machine {
         let wat = wat(ptr);
         let wasm = wasmer::wat2wasm(wat.as_bytes()).expect("wat2wasm");
-        let bin = binary::parse(&wasm, Path::new("mel-meta-hash-test")).expect("parse");
+        let bin = binary::parse(&wasm, Path::new("mel-config-address-test")).expect("parse");
         Machine::from_binaries(
             &[],
             bin,
