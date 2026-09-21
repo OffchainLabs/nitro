@@ -9,8 +9,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/txpool"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/eth/catalyst"
 	"github.com/ethereum/go-ethereum/event"
 )
@@ -148,8 +150,8 @@ func (h *L1Handle) AdvanceTime(d time.Duration) {
 }
 
 // retryUntilPoolAllows runs op until it succeeds or the scenario's context
-// expires. The beacon refuses to move time while the pool holds a transaction.
-// One attempt would race whatever the nitro node is submitting.
+// expires. The beacon refuses to move time or rewind while the pool holds a
+// transaction. One attempt would race whatever the nitro node is submitting.
 // Any other failure is permanent and comes back on the first try.
 func (h *L1Handle) retryUntilPoolAllows(what string, op func() error) error {
 	err := defaultBackoff.until(h.e.Ctx, func() (bool, error) {
@@ -166,11 +168,68 @@ func (h *L1Handle) retryUntilPoolAllows(what string, op func() error) error {
 }
 
 // poolNotEmpty reports whether err is the beacon declining to act over a
-// non-empty mempool, which waiting clears. The beacon builds the refusal with
-// errors.New, leaving the message as the only thing to match on.
+// non-empty mempool, which waiting clears. The beacon builds both refusals with
+// errors.New, leaving the message as the only thing to match on. A target that
+// is not on the chain refuses through the same call and never clears.
 func poolNotEmpty(err error) bool {
 	if err == nil {
 		return false
 	}
-	return strings.Contains(err.Error(), "could not adjust time on non-empty block")
+	msg := err.Error()
+	return strings.Contains(msg, "pending block dirty") ||
+		strings.Contains(msg, "could not adjust time on non-empty block")
+}
+
+// reorgTo rewinds the chain to hash and leaves the pool empty. Sealing is held
+// off throughout. The transactions the pool reinjects for the abandoned blocks
+// are therefore cleared before anything can mine them.
+func (m *l1Miner) reorgTo(hash common.Hash) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	// Fork refuses while anything is pending.
+	m.beacon.Rollback()
+	if err := m.beacon.Fork(hash); err != nil {
+		return fmt.Errorf("fork to %s: %w", hash, err)
+	}
+	// Sync is the barrier. The pool's reset for the new head, and the reinject
+	// inside it, have both run once it returns.
+	if err := m.pool.Sync(); err != nil {
+		return fmt.Errorf("sync pool after fork to %s: %w", hash, err)
+	}
+	m.beacon.Rollback()
+	return nil
+}
+
+// ReorgTo rewinds the parent chain to target and empties the L1 mempool, which
+// is the point: geth's pool otherwise reinjects the transactions the abandoned
+// blocks carried and the dev L1 mines them straight back.
+//
+// On return target is canonical and the test info's nonce counters match the
+// chain. Emptying is indiscriminate. Anything a live node had in flight is
+// dropped and has to be resubmitted. The miner may seal an empty block on top
+// of target. Whether the node has noticed is a separate wait.
+func (h *L1Handle) ReorgTo(target *types.Header) {
+	h.e.t.Helper()
+	err := h.retryUntilPoolAllows("the L1 mempool to settle so the chain can rewind", func() error {
+		return h.miner.reorgTo(target.Hash())
+	})
+	h.e.Require(err, "%s ReorgTo block %d", h.name, target.Number)
+	h.e.Require(h.recalibrateNonces(), "%s ReorgTo recalibrate nonces", h.name)
+}
+
+// recalibrateNonces resets the test info's nonce counters to the chain's. The
+// counters only ever climb. After a rewind PrepareTx would hand out a nonce
+// past the account's own state. That transaction would never mine.
+func (h *L1Handle) recalibrateNonces() error {
+	for name, account := range h.Info.Accounts {
+		if account.PrivateKey == nil {
+			continue
+		}
+		nonce, err := h.Client.PendingNonceAt(h.e.Ctx, account.Address)
+		if err != nil {
+			return fmt.Errorf("PendingNonceAt %s: %w", name, err)
+		}
+		account.Nonce.Store(nonce)
+	}
+	return nil
 }
