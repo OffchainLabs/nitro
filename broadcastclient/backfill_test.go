@@ -302,6 +302,12 @@ func newTestBackfiller(t *testing.T, chainId uint64, archiveURL string, verify *
 	return backfiller
 }
 
+// lastSeqNum is the feed head every test sits at: the sequence number of the last published message.
+func lastSeqNum(messages []*message.BroadcastFeedMessage) func() arbutil.MessageIndex {
+	last := messages[len(messages)-1].SequenceNumber
+	return func() arbutil.MessageIndex { return last }
+}
+
 // runOnce runs a single pass outside the poll loop and checks what it reported and how many chunk
 // requests it cost, so a run that should end is proven to end rather than assumed from a sleep.
 func runOnce(t *testing.T, ctx context.Context, backfiller *Backfiller, archive *mockArchive, wantFilled, wantProgressed bool, wantChunkRequests int) {
@@ -327,16 +333,14 @@ func TestBackfillerFillsGap(t *testing.T) {
 
 	streamer := &backfillStreamer{}
 	// The feed head sits at the last message, so everything below it is a gap.
-	backfiller := newTestBackfiller(t, chainId, archive.url(), verify, streamer, func() arbutil.MessageIndex {
-		return arbutil.MessageIndex(len(messages) - 1)
-	})
+	backfiller := newTestBackfiller(t, chainId, archive.url(), verify, streamer, lastSeqNum(messages))
 	backfiller.Start(ctx)
 	defer backfiller.StopAndWait()
 	backfiller.Trigger()
 
 	awaitHead(t, streamer, arbutil.MessageIndex(len(messages)), 5*time.Second)
 	for i, msg := range streamer.getMessages() {
-		if uint64(msg.SequenceNumber) != uint64(i) { // #nosec G115
+		if msg.SequenceNumber != messages[i].SequenceNumber {
 			t.Fatalf("message %v has sequence number %v", i, msg.SequenceNumber)
 		}
 	}
@@ -354,9 +358,7 @@ func TestBackfillerStopsOnMissingChunk(t *testing.T) {
 	archive.publish(messages[:10])
 
 	streamer := &backfillStreamer{}
-	backfiller := newTestBackfiller(t, chainId, archive.url(), verify, streamer, func() arbutil.MessageIndex {
-		return arbutil.MessageIndex(len(messages) - 1)
-	})
+	backfiller := newTestBackfiller(t, chainId, archive.url(), verify, streamer, lastSeqNum(messages))
 
 	// Two chunks land, the third is a 404, and the run ends there having made progress.
 	runOnce(t, ctx, backfiller, archive, false, true, 3)
@@ -385,9 +387,7 @@ func TestBackfillerEvictedChunkEndsRun(t *testing.T) {
 	archive.evictBelow(10)
 
 	streamer := &backfillStreamer{}
-	backfiller := newTestBackfiller(t, chainId, archive.url(), verify, streamer, func() arbutil.MessageIndex {
-		return arbutil.MessageIndex(len(messages) - 1)
-	})
+	backfiller := newTestBackfiller(t, chainId, archive.url(), verify, streamer, lastSeqNum(messages))
 
 	// The first chunk the node needs is gone, so the run ends after one request with nothing applied.
 	runOnce(t, ctx, backfiller, archive, false, false, 1)
@@ -445,9 +445,7 @@ func TestBackfillerRejectsBadArchive(t *testing.T) {
 			tc.setup(archive)
 
 			streamer := &backfillStreamer{}
-			backfiller := newTestBackfiller(t, chainId, archive.url(), verify, streamer, func() arbutil.MessageIndex {
-				return arbutil.MessageIndex(len(messages) - 1)
-			})
+			backfiller := newTestBackfiller(t, chainId, archive.url(), verify, streamer, lastSeqNum(messages))
 
 			// The info check fails, so the run ends before asking for any chunk.
 			runOnce(t, ctx, backfiller, archive, false, false, 0)
@@ -471,9 +469,7 @@ func TestBackfillerJoinsBasePath(t *testing.T) {
 	archive := newMockArchive(t, chainId, 5)
 	archive.publish(messages)
 
-	backfiller := newTestBackfiller(t, chainId, archive.url()+"/", verify, &backfillStreamer{}, func() arbutil.MessageIndex {
-		return arbutil.MessageIndex(len(messages) - 1)
-	})
+	backfiller := newTestBackfiller(t, chainId, archive.url()+"/", verify, &backfillStreamer{}, lastSeqNum(messages))
 	_, err := backfiller.fetchInfo(ctx)
 	Require(t, err)
 }
@@ -490,9 +486,7 @@ func TestBackfillerReportsInfoNotFound(t *testing.T) {
 	archive := newMockArchive(t, chainId, 5)
 	archive.publish(messages)
 
-	backfiller := newTestBackfiller(t, chainId, archive.url()+"/relay", verify, &backfillStreamer{}, func() arbutil.MessageIndex {
-		return arbutil.MessageIndex(len(messages) - 1)
-	})
+	backfiller := newTestBackfiller(t, chainId, archive.url()+"/relay", verify, &backfillStreamer{}, lastSeqNum(messages))
 	_, err := backfiller.fetchInfo(ctx)
 	if err == nil {
 		t.Fatal("expected the misplaced info path to fail")
@@ -521,9 +515,7 @@ func TestBackfillerClassifiesContractErrors(t *testing.T) {
 		archive := newMockArchive(t, chainId, 5)
 		archive.publish(messages)
 		setup(archive)
-		backfiller := newTestBackfiller(t, chainId, archive.url(), verify, &backfillStreamer{}, func() arbutil.MessageIndex {
-			return arbutil.MessageIndex(len(messages) - 1)
-		})
+		backfiller := newTestBackfiller(t, chainId, archive.url(), verify, &backfillStreamer{}, lastSeqNum(messages))
 		_, err := backfiller.fetchInfo(ctx)
 		if err == nil {
 			t.Fatal("expected the info fetch to fail")
@@ -670,9 +662,7 @@ func TestBackfillerRejectsBadChunk(t *testing.T) {
 			archive.setBadChunkBody(tc.body(t))
 
 			streamer := &backfillStreamer{}
-			backfiller := newTestBackfiller(t, chainId, archive.url(), verify, streamer, func() arbutil.MessageIndex {
-				return arbutil.MessageIndex(len(messages) - 1)
-			})
+			backfiller := newTestBackfiller(t, chainId, archive.url(), verify, streamer, lastSeqNum(messages))
 
 			// A malformed chunk ends the run after one request, is not applied, and must not panic.
 			runOnce(t, ctx, backfiller, archive, false, false, 1)
@@ -697,9 +687,7 @@ func TestBackfillerGivesUpWhenNothingLands(t *testing.T) {
 	archive.publish(messages)
 
 	streamer := &backfillStreamer{refuse: true}
-	backfiller := newTestBackfiller(t, chainId, archive.url(), verify, streamer, func() arbutil.MessageIndex {
-		return arbutil.MessageIndex(len(messages) - 1)
-	})
+	backfiller := newTestBackfiller(t, chainId, archive.url(), verify, streamer, lastSeqNum(messages))
 
 	runOnce(t, ctx, backfiller, archive, false, false, backfillMaxNoProgress)
 	if head, _ := streamer.GetMessageCount(); head != 0 {
@@ -739,9 +727,7 @@ func TestBackfillerEndsRunOnStreamerVerdict(t *testing.T) {
 			archive := newMockArchive(t, chainId, 5)
 			archive.publish(messages)
 			streamer := &backfillStreamer{failWith: tc.err}
-			backfiller := newTestBackfiller(t, chainId, archive.url(), verify, streamer, func() arbutil.MessageIndex {
-				return arbutil.MessageIndex(len(messages) - 1)
-			})
+			backfiller := newTestBackfiller(t, chainId, archive.url(), verify, streamer, lastSeqNum(messages))
 			runOnce(t, ctx, backfiller, archive, tc.wantFilled, false, 1)
 		})
 	}
@@ -758,9 +744,7 @@ func TestBackfillerRequiresGzip(t *testing.T) {
 	archive.publish(messages)
 
 	streamer := &backfillStreamer{}
-	backfiller := newTestBackfiller(t, chainId, archive.url(), verify, streamer, func() arbutil.MessageIndex {
-		return arbutil.MessageIndex(len(messages) - 1)
-	})
+	backfiller := newTestBackfiller(t, chainId, archive.url(), verify, streamer, lastSeqNum(messages))
 	backfiller.Start(ctx)
 	defer backfiller.StopAndWait()
 	backfiller.Trigger()
