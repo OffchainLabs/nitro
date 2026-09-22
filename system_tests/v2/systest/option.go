@@ -368,6 +368,19 @@ func WithStakingValidation() TestOption {
 	}
 }
 
+// WithFastConfirmation makes the staking follower's own validator the rollup's
+// AnyTrustFastConfirmer and puts the confirmation period out of reach. Only
+// fast confirmation can then advance the confirmed assertion. Requires
+// WithStakingValidation.
+func WithFastConfirmation() TestOption {
+	return func(b *builder) {
+		if b.fastConfirm {
+			panic("systest: WithFastConfirmation applied twice")
+		}
+		b.fastConfirm = true
+	}
+}
+
 // setTopology pins the node layout, rejecting a second topology option.
 func setTopology(b *builder, topo Topology, name string) {
 	if b.topology == topo {
