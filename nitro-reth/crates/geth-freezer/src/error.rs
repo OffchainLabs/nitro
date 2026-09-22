@@ -3,6 +3,8 @@
 
 use std::path::PathBuf;
 
+use alloy_primitives::B256;
+
 #[derive(Debug, thiserror::Error)]
 pub enum FreezerError {
     #[error("{action} {}: {source}", path.display())]
@@ -14,12 +16,12 @@ pub enum FreezerError {
     },
     #[error("freezer index {} has an invalid size {size}", path.display())]
     InvalidIndexSize { path: PathBuf, size: u64 },
-    #[error("freezer table {table} has no item {number} (tail {tail}, items {len})")]
+    #[error("freezer table {table} has no item {number} (tail {tail}, items {item_count})")]
     MissingItem {
         table: &'static str,
         number: u64,
         tail: u64,
-        len: u64,
+        item_count: u64,
     },
     #[error("freezer table {table} has a corrupt index for item {number}")]
     CorruptIndex { table: &'static str, number: u64 },
@@ -40,4 +42,10 @@ pub enum FreezerError {
     HeaderNumber { number: u64, header_number: u64 },
     #[error("freezer hash {number} has {len} bytes")]
     HashLength { number: u64, len: usize },
+    #[error("freezer header {number} hash mismatch: expected {expected}, got {got}")]
+    HeaderHashMismatch {
+        number: u64,
+        expected: B256,
+        got: B256,
+    },
 }
