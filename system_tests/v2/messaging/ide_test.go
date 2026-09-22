@@ -14,4 +14,4 @@ func TestMain(m *testing.M) {
 	systest.RunTestMain(m)
 }
 
-func TestDelayedInbox(t *testing.T) { systest.RunGroup(t, delayedInboxTests) }
+func TestDelayedInbox(t *testing.T) { systest.RunScenarios(t, delayedInboxTests) }

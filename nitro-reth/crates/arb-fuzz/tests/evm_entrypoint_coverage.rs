@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Differential coverage of every entry point in geth's `core/vm/evm.go`.
 //!
 //! Each `#[test]` exercises one entry point through Stylus dispatch and

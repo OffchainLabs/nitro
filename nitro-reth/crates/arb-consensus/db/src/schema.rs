@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! The consensus DB schema: key prefixes, fixed keys, and the typed value stored under
 //! each prefix, byte-compatible with Nitro's `arbnode/db/schema`.
 //!

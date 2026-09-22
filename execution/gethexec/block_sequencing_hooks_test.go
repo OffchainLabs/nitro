@@ -36,7 +36,7 @@ func parseL2Message(t *testing.T, l2Message []byte) types.Transactions {
 	}
 	chainId := big.NewInt(412346)
 	const arbosVersion = 0
-	parsed, err := arbos.ParseL2Transactions(msg, chainId, arbosVersion)
+	parsed, _, err := arbos.ParseL2Transactions(msg, chainId, arbosVersion)
 	if err != nil {
 		t.Fatalf("failed to parse L2 message: %v", err)
 	}

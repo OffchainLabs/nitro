@@ -1,9 +1,12 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use std::sync::Arc;
 
 use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
 use alloy_primitives::{Address, B256, Log, U256, keccak256};
 use alloy_sol_types::{SolError, SolEvent, SolInterface};
 use arb_context::ArbPrecompileCtx;
+use arb_primitives::TX_MIN_GAS;
 use arb_storage::ARBOS_STATE_ADDRESS;
 use arbos::retryables::{
     CancelOutcome, LookupOutcome, RETRYABLE_LIFETIME_SECONDS, RETRYABLE_REAP_PRICE, RetryableError,
@@ -23,7 +26,6 @@ const SSTORE_GAS: u64 = 20_000;
 const SSTORE_ZERO_GAS: u64 = 5_000;
 const SSTORE_RESET_GAS: u64 = 5_000;
 const COPY_GAS: u64 = 3;
-const TX_GAS: u64 = 21_000;
 const LOG_GAS: u64 = 375;
 const LOG_TOPIC_GAS: u64 = 375;
 const LOG_DATA_GAS: u64 = 8;
@@ -329,7 +331,7 @@ fn handle_redeem(
         return Err(ArbPrecompileError::empty_revert(*gas_used).into());
     }
     let gas_to_donate = gas_remaining - future_gas_costs;
-    if gas_to_donate < TX_GAS {
+    if gas_to_donate < TX_MIN_GAS {
         return Err(ArbPrecompileError::empty_revert(*gas_used).into());
     }
 

@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Custom engine node launcher for Arbitrum.
 //!
 //! Extends reth's standard `EngineNodeLauncher` by capturing the engine tree

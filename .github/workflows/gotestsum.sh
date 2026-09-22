@@ -1,7 +1,8 @@
 #!/bin/bash
 
+# $4="dashes-ok" allows a dash-prefixed value; without it, a leading dash means the value was omitted.
 check_missing_value() {
-    if [[ $1 -eq 0 || $2 == -* ]]; then
+    if [[ $1 -eq 0 || ( $2 == -* && ${4-} != dashes-ok ) ]]; then
         echo "missing $3 argument value"
         exit 1
     fi
@@ -23,7 +24,9 @@ coverprofile=""
 consensus_execution_in_same_process_use_rpc=false
 test_mel=false
 flaky=false
+no_rerun=false
 reduce_parallelism=false
+systest_args=""
 while [[ $# -gt 0 ]]; do
   case $1 in
     --timeout)
@@ -110,8 +113,18 @@ while [[ $# -gt 0 ]]; do
       flaky=true
       shift
       ;;
+    --no-rerun)
+      no_rerun=true
+      shift
+      ;;
     --reduce-parallelism)
       reduce_parallelism=true
+      shift
+      ;;
+    --systest-args)
+      shift
+      check_missing_value $# "$1" "--systest-args" dashes-ok
+      systest_args=$1
       shift
       ;;
     *)
@@ -130,7 +143,15 @@ if [ "$flaky" == true ]; then
 fi
 
 # Add the gotestsum flags first
-cmd="stdbuf -oL gotestsum --format short-verbose --packages=\"$packages\" --rerun-fails=1 --rerun-fails-max-failures=30 --no-color=false"
+cmd="stdbuf -oL gotestsum --format short-verbose --packages=\"$packages\""
+
+if [ "$no_rerun" == true ]; then
+  cmd="$cmd --rerun-fails=0"
+else
+  cmd="$cmd --rerun-fails=1 --rerun-fails-max-failures=30"
+fi
+
+cmd="$cmd --no-color=false"
 
 if [ "$junitfile" != "" ]; then
   cmd="$cmd --junitfile \"$junitfile\""
@@ -179,10 +200,18 @@ elif [ "$test_redis" != "" ]; then
   cmd="$cmd -p 1"
 fi
 
+cmd="$cmd -args"
+
+if [ "$systest_args" != "" ]; then
+    cmd="$cmd $systest_args"
+fi
+
+cmd="$cmd --"
+
 if [ "$test_state_scheme" != "" ]; then
-    cmd="$cmd -args -- --test_state_scheme=$test_state_scheme --test_loglevel=8"
+    cmd="$cmd --test_state_scheme=$test_state_scheme --test_loglevel=8"
 else
-    cmd="$cmd -args -- --test_loglevel=8" # Use error log level, which is the value 8 in the slog level enum for tests.
+    cmd="$cmd --test_loglevel=8" # Use error log level, which is the value 8 in the slog level enum for tests.
 fi
 
 if [ "$consensus_execution_in_same_process_use_rpc" == true ]; then

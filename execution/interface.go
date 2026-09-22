@@ -119,8 +119,8 @@ type ExecutionRecorder interface {
 type ExecutionSequencer interface {
 	ExecutionClient
 
-	// Pause stops this node from acting as the active sequencer: it drops any
-	// forwarder and marks the node inactive. Idempotent.
+	// Pause drops any forwarder, marks the node inactive, and waits out a running turn, so
+	// nothing queued after Pause returns is sequenced before Activate. Idempotent.
 	Pause()
 	// Activate makes this node the active sequencer: it drops any forwarder and
 	// marks the node active. Idempotent.

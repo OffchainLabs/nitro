@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Differential test: Stylus contract sub-calls a 7702-delegated EOA.
 //!
 //! This is the exact failure pattern of Sepolia tx 0x2bd2b083 at block

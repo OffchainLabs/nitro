@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 pub const KIND_UNSIGNED_USER_TX: u8 = 0;
 pub const KIND_CONTRACT_TX: u8 = 1;
 pub const KIND_NONMUTATING: u8 = 2;

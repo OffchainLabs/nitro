@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! A minimal byte-oriented key-value store abstraction and its in-memory implementation.
 //!
 //! [`KvStore`] is the backend seam under [`crate::ConsensusDb`]: any engine that can

@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Installing the multi-gas inspector switches block execution to revm's
 //! inspect path. This verifies that path is consensus-equivalent to the plain
 //! path: the same contract-call block must produce identical post-state whether

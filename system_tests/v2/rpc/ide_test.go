@@ -14,6 +14,8 @@ func TestMain(m *testing.M) {
 	systest.RunTestMain(m)
 }
 
-func TestSimulate(t *testing.T) { systest.RunGroup(t, simulateTests) }
+func TestSimulate(t *testing.T) { systest.RunScenarios(t, simulateTests) }
 
-func TestRecreateState(t *testing.T) { systest.RunGroup(t, recreateStateTests) }
+func TestRecreateState(t *testing.T) { systest.RunScenarios(t, recreateStateTests) }
+
+func TestNodeInterface(t *testing.T) { systest.RunScenarios(t, nodeInterfaceTests) }

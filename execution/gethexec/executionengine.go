@@ -730,7 +730,7 @@ func (s *ExecutionEngine) ResequenceReorgedMessage(msg *arbostypes.MessageWithMe
 		return nil, nil
 	}
 	lastArbosVersion := types.DeserializeHeaderExtraInformation(lastBlockHeader).ArbOSFormatVersion
-	txes, err := arbos.ParseL2Transactions(msg.Message, s.bc.Config().ChainID, lastArbosVersion)
+	txes, _, err := arbos.ParseL2Transactions(msg.Message, s.bc.Config().ChainID, lastArbosVersion)
 	if err != nil {
 		log.Warn("failed to parse sequencer message found from reorg", "err", err)
 		return nil, nil
@@ -1202,8 +1202,11 @@ func (s *ExecutionEngine) createBlockFromNextMessage(msg *arbostypes.MessageWith
 	if !s.disableDelayedSequencingFilter && isDelayedSequencing {
 		chainConfig := s.bc.Config()
 		currentArbosVersion := types.DeserializeHeaderExtraInformation(currentHeader).ArbOSFormatVersion
-		txes, err := arbos.ParseL2Transactions(msg.Message, chainConfig.ChainID, currentArbosVersion)
+		txes, buildBlockOnError, err := arbos.ParseL2Transactions(msg.Message, chainConfig.ChainID, currentArbosVersion)
 		if err != nil {
+			if !buildBlockOnError {
+				return nil, nil, nil, fmt.Errorf("error parsing transactions, not building block: %w", err)
+			}
 			log.Warn("error parsing incoming message for filtering", "err", err)
 			txes = types.Transactions{}
 		}
@@ -1454,22 +1457,30 @@ func (s *ExecutionEngine) updateL1GasPriceEstimateMetric() {
 	l1GasPriceEstimateGauge.Update(l2EstimateL1GasPrice.Int64())
 }
 
-func (s *ExecutionEngine) getL1PricingSurplus() (int64, error) {
+// getL1PricingSurplusAndUnitsSinceUpdate reads surplus and unitsSinceUpdate from a
+// single snapshot: they move together on-chain, so reading both at once keeps
+// expectedSurplus consistent (two snapshots could straddle a block and drift).
+func (s *ExecutionEngine) getL1PricingSurplusAndUnitsSinceUpdate() (surplus int64, unitsSinceUpdate uint64, err error) {
 	bc := s.bc
 	latestHeader := bc.CurrentBlock()
 	latestState, err := bc.StateAt(latestHeader)
 	if err != nil {
-		return 0, errors.New("error getting latest statedb while fetching current L1 pricing surplus")
+		return 0, 0, fmt.Errorf("error getting latest statedb while fetching current L1 pricing surplus: %w", err)
 	}
 	arbState, err := arbosState.OpenSystemArbosState(latestState, nil, true)
 	if err != nil {
-		return 0, errors.New("error opening system arbos state while fetching current L1 pricing surplus")
+		return 0, 0, fmt.Errorf("error opening system arbos state while fetching current L1 pricing surplus: %w", err)
 	}
-	surplus, err := arbState.L1PricingState().GetL1PricingSurplus()
+	l1PricingState := arbState.L1PricingState()
+	surplusBig, err := l1PricingState.GetL1PricingSurplus()
 	if err != nil {
-		return 0, errors.New("error fetching current L1 pricing surplus")
+		return 0, 0, fmt.Errorf("error fetching current L1 pricing surplus: %w", err)
 	}
-	return surplus.Int64(), nil
+	unitsSinceUpdate, err = l1PricingState.UnitsSinceUpdate()
+	if err != nil {
+		return 0, 0, fmt.Errorf("error fetching L1 pricing units since update: %w", err)
+	}
+	return surplusBig.Int64(), unitsSinceUpdate, nil
 }
 
 func (s *ExecutionEngine) cacheL1PriceDataOfMsg(msgIdx arbutil.MessageIndex, block *types.Block, blockBuiltUsingDelayedMessage bool) {

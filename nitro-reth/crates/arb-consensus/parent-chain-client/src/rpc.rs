@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_eips::BlockNumberOrTag;
 use alloy_primitives::B256;
 use alloy_provider::{Provider, RootProvider};
@@ -20,10 +22,12 @@ impl From<RootProvider> for RpcParentChainReader {
 
 #[async_trait::async_trait]
 impl ParentChainReader for RpcParentChainReader {
-    // NOTE: Implemented using get_header_by_number() so only works with geth/reth upstream.
     async fn header_by_number(&self, num: BlockNumberOrTag) -> Result<Option<Header>> {
-        let header = self.provider.get_header_by_number(num).await?;
-        Ok(header)
+        Ok(self
+            .provider
+            .get_block_by_number(num)
+            .await?
+            .map(|block| block.header))
     }
 
     async fn headers_by_number_range(&self, from: u64, to: u64) -> Result<Vec<Option<Header>>> {
@@ -50,10 +54,12 @@ impl ParentChainReader for RpcParentChainReader {
         Ok(headers)
     }
 
-    // NOTE: Implemented using get_header_by_hash() so only works with geth/reth upstream.
     async fn header_by_hash(&self, hash: B256) -> Result<Option<Header>> {
-        let header = self.provider.get_header_by_hash(hash).await?;
-        Ok(header)
+        Ok(self
+            .provider
+            .get_block_by_hash(hash)
+            .await?
+            .map(|block| block.header))
     }
 
     async fn block_by_number(&self, num: BlockNumberOrTag) -> Result<Option<Block>> {
@@ -111,7 +117,7 @@ mod tests {
     async fn header_by_number_deserializes_response() {
         let h = header(7, B256::repeat_byte(7));
         let asserter = Asserter::new();
-        asserter.push_success(&h);
+        asserter.push_success(&block(7, h.hash, BlockTransactions::Hashes(Vec::new())));
 
         let got = reader(asserter)
             .header_by_number(BlockNumberOrTag::Number(7))
@@ -124,7 +130,7 @@ mod tests {
     async fn header_by_hash_deserializes_response() {
         let h = header(7, B256::repeat_byte(7));
         let asserter = Asserter::new();
-        asserter.push_success(&h);
+        asserter.push_success(&block(7, h.hash, BlockTransactions::Hashes(Vec::new())));
 
         let got = reader(asserter).header_by_hash(h.hash).await.unwrap();
         assert_eq!(got, Some(h));

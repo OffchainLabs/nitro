@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use arb_chainspec::{
     ARBITRUM_ONE_CHAIN_ID, ARBITRUM_SEPOLIA_CANCUN_TIMESTAMP, ARBITRUM_SEPOLIA_PRAGUE_TIMESTAMP,
     ARBITRUM_SEPOLIA_SHANGHAI_TIMESTAMP, ArbChainSpec, ArbitrumChainSpec,

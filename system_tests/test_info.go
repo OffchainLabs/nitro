@@ -73,15 +73,18 @@ type BlockchainTestInfo struct {
 	GasPrice    *big.Int
 	// The amount of gas needed for a simple transfer tx.
 	TransferGas uint64
+	// The exact gas consumed by a value transfer that creates its recipient.
+	NewAccountTransferGas uint64
 }
 
 func NewBlockChainTestInfo(t *testing.T, signer types.Signer, gasPrice *big.Int, transferGas uint64) *BlockchainTestInfo {
 	return &BlockchainTestInfo{
-		T:           t,
-		Signer:      signer,
-		Accounts:    make(map[string]*AccountInfo),
-		GasPrice:    new(big.Int).Set(gasPrice),
-		TransferGas: transferGas,
+		T:                     t,
+		Signer:                signer,
+		Accounts:              make(map[string]*AccountInfo),
+		GasPrice:              new(big.Int).Set(gasPrice),
+		TransferGas:           transferGas,
+		NewAccountTransferGas: transferGas,
 	}
 }
 

@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Arbitrum engine API payload and attribute validators.
 
 use std::sync::Arc;
@@ -5,7 +7,6 @@ use std::sync::Arc;
 use alloy_rpc_types_engine::ExecutionData;
 use arb_payload::{ArbBlock, ArbPayloadAttributes};
 use arb_primitives::ArbTransactionSigned;
-use reth_chainspec::ChainSpec;
 use reth_engine_primitives::{EngineApiValidator, PayloadValidator};
 use reth_payload_primitives::{
     EngineApiMessageVersion, EngineObjectValidationError, NewPayloadError, PayloadOrAttributes,
@@ -13,18 +14,20 @@ use reth_payload_primitives::{
 };
 use reth_primitives_traits::{Block as _, SealedBlock};
 
+use crate::chainspec::ArbChainSpec;
+
 /// Arbitrum engine API validator.
 ///
 /// Validates execution payloads and attributes for the engine API,
 /// converting raw payloads to sealed blocks with Arbitrum transaction types.
 #[derive(Debug, Clone)]
 pub struct ArbPayloadValidator {
-    chain_spec: Arc<ChainSpec>,
+    chain_spec: Arc<ArbChainSpec>,
 }
 
 impl ArbPayloadValidator {
     /// Create a new validator with the given chain spec.
-    pub fn new(chain_spec: Arc<ChainSpec>) -> Self {
+    pub fn new(chain_spec: Arc<ArbChainSpec>) -> Self {
         Self { chain_spec }
     }
 }

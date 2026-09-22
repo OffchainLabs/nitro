@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! End-to-end test for the read-only `create1`/`create2` halt.
 //!
 //! A read-only `CreateResponse::Fail` returns `Err` before `buy_gas`, halting

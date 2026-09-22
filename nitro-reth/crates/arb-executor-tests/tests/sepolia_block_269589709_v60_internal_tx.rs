@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Regression: ArbInternalTx `startBlock` at Sepolia block 269,589,709 (v60).
 //!
 //! Replays the canonical tx[0] (`startBlock(0, 10880719, 269589709, 1)`)

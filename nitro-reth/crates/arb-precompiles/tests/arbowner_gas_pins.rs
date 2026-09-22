@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Per-selector gas pins for ArbOwner (0x70).
 //!
 //! ArbOwner is owner-gated: every selector first runs `verify_owner`, which

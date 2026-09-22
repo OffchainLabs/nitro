@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Hardcoded per-tx gas overrides for previously-reverted transactions.
 //!
 //! When a tx hash appears in this table, `RevertedTxHook` short-circuits

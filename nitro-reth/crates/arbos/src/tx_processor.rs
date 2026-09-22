@@ -1,7 +1,10 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use std::collections::HashMap;
 
 use alloy_primitives::{Address, B256, U256};
 use arb_chainspec::arbos_version as arb_ver;
+use arb_primitives::TX_MIN_GAS;
 
 use crate::{l1_pricing, retryables, util::BalanceError};
 
@@ -205,7 +208,7 @@ impl TxProcessor {
 
         let l2_gas_used = pre_recorded_gas.or_else(|| crate::reverted_tx_gas::lookup(hash));
         if let Some(g) = l2_gas_used {
-            let adjusted_gas = g.saturating_sub(TX_GAS);
+            let adjusted_gas = g.saturating_sub(TX_MIN_GAS);
             return RevertedTxAction::PreRecordedRevert {
                 gas_to_consume: adjusted_gas,
             };
@@ -644,9 +647,6 @@ pub struct SubmitRetryableFees {
     pub error: Option<String>,
 }
 
-/// Standard Ethereum base transaction gas.
-pub const TX_GAS: u64 = 21_000;
-
 // =====================================================================
 // Helper functions
 // =====================================================================
@@ -839,7 +839,7 @@ pub fn compute_submit_retryable_fees(params: &SubmitRetryableParams) -> SubmitRe
     }
 
     let can_pay_for_gas =
-        !fee_cap_too_low && params.gas >= TX_GAS && balance_after_deductions >= max_gas_cost;
+        !fee_cap_too_low && params.gas >= TX_MIN_GAS && balance_after_deductions >= max_gas_cost;
 
     // Compute gas cost split.
     let (infra_cost, network_cost) = compute_retryable_gas_split(

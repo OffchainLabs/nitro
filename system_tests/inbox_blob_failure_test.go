@@ -254,7 +254,7 @@ func (b *NodeBuilder) Build2ndNodeWithBlobReader(t *testing.T, params *SecondNod
 	// Use WaitAndRun (weight 2, matching BuildL1) so a full second L2 node build
 	// participates in the weighted semaphore instead of being forced through regardless
 	// of runner load.
-	if err := WaitAndRun(b.ctx, 2, t.Name()); err != nil {
+	if err := WaitAndRun(t, b.ctx, 2); err != nil {
 		t.Fatal(err)
 	}
 	if b.L2 == nil {

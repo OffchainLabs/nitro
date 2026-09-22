@@ -5,6 +5,7 @@ package systest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/big"
 	"time"
@@ -45,6 +46,13 @@ func (c *ChainHandle) BalanceAt(addr common.Address) *big.Int {
 	c.e.t.Helper()
 	bal, err := c.Client.BalanceAt(c.e.Ctx, addr, nil)
 	c.e.Require(err, "%s BalanceAt %v", c.name, addr)
+	return bal
+}
+
+func (c *ChainHandle) BalanceAtBlock(addr common.Address, blockNumber *big.Int) *big.Int {
+	c.e.t.Helper()
+	bal, err := c.Client.BalanceAt(c.e.Ctx, addr, blockNumber)
+	c.e.Require(err, "%s BalanceAt %v block %v", c.name, addr, blockNumber)
 	return bal
 }
 
@@ -119,6 +127,17 @@ func (c *ChainHandle) EnsureTxFailed(tx *types.Transaction) *types.Receipt {
 // WaitForTx waits for tx's receipt with no success checks.
 func (c *ChainHandle) WaitForTx(tx *types.Transaction, timeout time.Duration) (*types.Receipt, error) {
 	return waitForTxWithTimeout(c.e.Ctx, c.Client, tx.Hash(), timeout)
+}
+
+// RequireNoReceipt waits for tx indexing to settle, then fails the test if tx has a receipt.
+func (c *ChainHandle) RequireNoReceipt(tx *types.Transaction) {
+	c.e.t.Helper()
+	var err error
+	c.e.WaitFor("tx indexing to settle", func() bool {
+		_, err = c.Client.TransactionReceipt(c.e.Ctx, tx.Hash())
+		return !IsTxIndexing(err)
+	})
+	c.e.True(errors.Is(err, ethereum.NotFound), "%s tx %s has a receipt (err %v)", c.name, tx.Hash(), err)
 }
 
 // AdvanceBlocks emits n no-op Faucet self-transfers, waiting each to mine.

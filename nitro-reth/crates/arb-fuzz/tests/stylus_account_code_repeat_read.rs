@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Regression test for the Stylus `account_code` repeat-read gas charge.
 //!
 //! A Stylus program that reads a large data contract's code in many

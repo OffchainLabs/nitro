@@ -555,10 +555,10 @@ func TestDelayedMessageFilterBypass(t *testing.T) {
 	require.True(t, senderBalanceAfter.Cmp(senderBalanceBefore) < 0, "sender balance should decrease due to gas consumption")
 }
 
-// TestDelayedMessageFilterResumeNotBlockedByLaterUnfinalizedMessageFlaky asserts that the filtered
+// TestDelayedMessageFilterResumeNotBlockedByLaterUnfinalizedMessage asserts that the filtered
 // message processing resumes as soon as its onchain-filter condition is met, regardless of a later
 // message's finality.
-func TestDelayedMessageFilterResumeNotBlockedByLaterUnfinalizedMessageFlaky(t *testing.T) {
+func TestDelayedMessageFilterResumeNotBlockedByLaterUnfinalizedMessage(t *testing.T) {
 	if *testflag.MelFlag {
 		// Under message extraction the delayed sequencer never records
 		// waitingForFinalizedBlock for the later message while halted on the
@@ -640,14 +640,19 @@ func TestDelayedMessageFilterResumeNotBlockedByLaterUnfinalizedMessageFlaky(t *t
 	count := getDelayedCount(t, builder.L2.ConsensusNode)
 	require.Equal(t, delayedCountBefore+numDelayedMessages, count, "both delayed messages must be read into the delayed DB before crossing the filtered message's finality")
 
-	// Phase B: advance L1 so the finalized block (L1 head minus finalizeDistance) equals
+	// Phase B: advance L1 so the finalized block (L1 head minus finalizeDistance) reaches
 	// filteredDelayedMsgL1Block: the filtered message is finalized, the later message (at a higher
-	// block) is not. Stopping at filteredDelayedMsgL1Block + finalizeDistance (rather than the tightest
-	// laterDelayedMsgL1Block + finalizeDistance - 1) leaves a margin of
-	// (laterDelayedMsgL1Block - filteredDelayedMsgL1Block) blocks before the later message would
-	// finalize, so background noise can't accidentally finalize it. Because the later message is already
-	// read, the halt pass deterministically records waitingForFinalizedBlock = laterDelayedMsgL1Block.
+	// block) is not. That precondition is a range, not a point. Every head below
+	// laterDelayedMsgL1Block + finalizeDistance holds it, leaving a margin of
+	// (laterDelayedMsgL1Block - filteredDelayedMsgL1Block) blocks. The harness seals one block per
+	// transaction the test sends, so the head stops at the bottom of that range. Because the later
+	// message is already read, the halt pass deterministically records waitingForFinalizedBlock =
+	// laterDelayedMsgL1Block.
 	advanceL1To(t, ctx, builder, filteredDelayedMsgL1Block+finalizeDistance)
+	l1Head, err := builder.L1.Client.BlockNumber(ctx)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, l1Head, filteredDelayedMsgL1Block+finalizeDistance, "the filtered message must be finalized")
+	require.Less(t, l1Head, laterDelayedMsgL1Block+finalizeDistance, "the later message must not be finalized yet")
 
 	// The sequencer halts on the filtered message and, on the same pass, records that it is waiting
 	// for the later message's finality.
@@ -1612,7 +1617,7 @@ func lookupRetryableSubmissionTx(t *testing.T, p *retryableFilterTestParams, l1R
 		if message.Message.Header.Kind != arbostypes.L1MessageType_SubmitRetryable {
 			continue
 		}
-		txs, err := arbos.ParseL2Transactions(message.Message, chaininfo.ArbitrumDevTestChainConfig().ChainID, params.MaxDebugArbosVersionSupported)
+		txs, _, err := arbos.ParseL2Transactions(message.Message, chaininfo.ArbitrumDevTestChainConfig().ChainID, params.MaxDebugArbosVersionSupported)
 		require.NoError(t, err)
 		for _, tx := range txs {
 			if tx.Type() == types.ArbitrumSubmitRetryableTxType {
