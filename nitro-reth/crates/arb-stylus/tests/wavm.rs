@@ -522,6 +522,22 @@ fn growable_memory_grow_calls_pay_for_memory_grow() {
     );
 }
 
+/// Growable memory without the `pay_for_memory_grow` import fails to compile.
+#[test]
+fn growable_memory_without_pay_import_is_rejected() {
+    let store = make_store();
+    let wat = grow_wat("(memory 1)").replace(
+        r#"(import "vm_hooks" "pay_for_memory_grow" (func $pay (param i32)))"#,
+        "",
+    );
+    let wasm = wat::parse_bytes(wat.as_bytes()).expect("wat2wasm");
+    let err = Module::new(&store, &wasm).unwrap_err();
+    assert!(
+        err.to_string().contains("pay_for_memory_grow"),
+        "unexpected error: {err}"
+    );
+}
+
 /// Per-call ink cost for `grow` on fixed memory:
 ///   LocalGet(75) + MemoryGrow(8050) + End(1) + header_cost(2450)
 const FIXED_GROW_COST: u64 = 75 + 8050 + 1 + 2450;

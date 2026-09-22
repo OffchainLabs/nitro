@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use alloy_primitives::B256;
 use parking_lot::Mutex;
-use wasmer::{Engine, Module, Store};
+use wasmer::{Engine, Module, Store, sys::Target};
 
 use crate::{
     config::{CompileConfig, compile_config},
@@ -126,7 +126,7 @@ pub fn deserialize_module(
     debug: bool,
 ) -> Result<(Module, Engine, usize), StylusError> {
     let compile = compile_config(version, debug)?;
-    let engine = new_engine(&compile);
+    let engine = compile.engine(Target::default());
     // SAFETY: wasmer's `Module::deserialize_unchecked` requires that the
     // bytes were produced by `Module::serialize` of a module compiled
     // with a compatible engine. Inputs reach this path only after
@@ -145,22 +145,9 @@ pub fn deserialize_module(
     Ok((module, engine, entry_size_estimate_bytes))
 }
 
-/// Create a wasmer Engine with the configured middleware.
-fn new_engine(compile: &CompileConfig) -> Engine {
-    // wasmer 7: Cranelift + CraneliftOptLevel moved under `sys`.
-    use wasmer::sys::{Cranelift, CraneliftOptLevel, EngineBuilder};
-
-    let mut cranelift = Cranelift::new();
-    cranelift.opt_level(CraneliftOptLevel::Speed);
-    cranelift.canonicalize_nans(true);
-    compile.push_stylus_middlewares(&mut cranelift);
-
-    EngineBuilder::new(cranelift).into()
-}
-
 /// Create a wasmer Store from this config.
 pub fn new_store(compile: &CompileConfig) -> Store {
-    Store::new(new_engine(compile))
+    Store::new(compile.engine(Target::default()))
 }
 
 impl InitCache {
