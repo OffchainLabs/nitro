@@ -19,7 +19,7 @@ use alloy_primitives::{Address, U256};
 use arb_stylus::{
     Ink, StylusEvmApi,
     config::{CompileConfig, StylusConfig},
-    evm_api_impl::JournalAccess,
+    evm_api_impl::{JournalAccess, StylusFrame},
     native::NativeInstance,
     run::RunProgram,
 };
@@ -105,12 +105,14 @@ fn run(wat: &str, slots: usize, limit: u32, journal: &mut MockJournal) -> UserOu
     let evm_api = unsafe {
         StylusEvmApi::from_journal(
             journal as &mut dyn JournalAccess,
-            Address::ZERO,
-            Address::ZERO,
-            U256::ZERO,
-            false,
-            ARBOS_VERSION,
-            limit,
+            StylusFrame {
+                address: Address::ZERO,
+                caller: Address::ZERO,
+                call_value: U256::ZERO,
+                read_only: false,
+                arbos_version: ARBOS_VERSION,
+                storage_cache_limit: limit,
+            },
             std::ptr::null_mut(),
             std::ptr::null(),
             None,

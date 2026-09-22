@@ -9,7 +9,7 @@ use alloy_primitives::{Address, B256, Bytes, U256};
 use arb_precompiles::register_arb_precompiles;
 #[cfg(not(target_family = "wasm"))]
 use arb_stylus::{Gas as StylusGas, meter::MeteredMachine, run::RunProgram};
-use arb_stylus::{StylusEvmApi, config::StylusConfig};
+use arb_stylus::{StylusEvmApi, StylusFrame, config::StylusConfig};
 use arbos::programs::types::EvmData;
 use revm::{
     ExecuteEvm, InspectEvm, Inspector, SystemCallEvm,
@@ -1467,12 +1467,14 @@ where
     let evm_api = unsafe {
         StylusEvmApi::new(
             journal_ptr,
-            target_addr,
-            caller,
-            call_value,
-            is_static,
-            arbos_version,
-            evm_data.storage_cache_limit,
+            StylusFrame {
+                address: target_addr,
+                caller,
+                call_value,
+                read_only: is_static,
+                arbos_version,
+                storage_cache_limit: evm_data.storage_cache_limit,
+            },
             ctx_ptr,
             precompile_ctx_ptr,
             Some(stylus_call_trampoline::<BlockEnv, TxEnv, CfgEnv, DB, Chain>),

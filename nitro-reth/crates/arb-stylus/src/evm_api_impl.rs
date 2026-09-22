@@ -266,6 +266,22 @@ pub struct StylusEvmApi {
 // from any thread other than the one that constructed them.
 unsafe impl Send for StylusEvmApi {}
 
+/// The per-frame values a Stylus call runs against.
+pub struct StylusFrame {
+    /// The contract address being executed.
+    pub address: Address,
+    /// The caller (msg.sender) of the current contract.
+    pub caller: Address,
+    /// Value of the current call (needed for DELEGATECALL forwarding).
+    pub call_value: U256,
+    /// Whether the current execution context is read-only (STATICCALL).
+    pub read_only: bool,
+    /// ArbOS version — flush semantics are version-gated at v50.
+    pub arbos_version: u64,
+    /// Max distinct slots the per-call storage cache may hold; 0 disables the cap.
+    pub storage_cache_limit: u32,
+}
+
 impl StylusEvmApi {
     /// Create a new StylusEvmApi from a raw pointer to a revm Journal.
     ///
@@ -274,15 +290,9 @@ impl StylusEvmApi {
     /// The `journal` pointer must remain valid for the lifetime of this struct.
     /// The caller must ensure exclusive mutable access through this pointer.
     /// If `ctx_ptr` is provided, it must also remain valid.
-    #[allow(clippy::too_many_arguments)]
     pub unsafe fn new<DB: Database>(
         journal: *mut revm::Journal<DB>,
-        address: Address,
-        caller: Address,
-        call_value: U256,
-        read_only: bool,
-        arbos_version: u64,
-        storage_cache_limit: u32,
+        frame: StylusFrame,
         ctx_ptr: *mut (),
         precompile_ctx_ptr: *const (),
         do_call: Option<DoCallFn>,
@@ -302,12 +312,7 @@ impl StylusEvmApi {
             };
             Self::from_journal(
                 journal,
-                address,
-                caller,
-                call_value,
-                read_only,
-                arbos_version,
-                storage_cache_limit,
+                frame,
                 ctx_ptr,
                 precompile_ctx_ptr,
                 do_call,
@@ -322,20 +327,22 @@ impl StylusEvmApi {
     /// # Safety
     ///
     /// Same contract as [`Self::new`].
-    #[allow(clippy::too_many_arguments)]
     pub unsafe fn from_journal(
         journal: *mut dyn JournalAccess,
-        address: Address,
-        caller: Address,
-        call_value: U256,
-        read_only: bool,
-        arbos_version: u64,
-        storage_cache_limit: u32,
+        frame: StylusFrame,
         ctx_ptr: *mut (),
         precompile_ctx_ptr: *const (),
         do_call: Option<DoCallFn>,
         do_create: Option<DoCreateFn>,
     ) -> Self {
+        let StylusFrame {
+            address,
+            caller,
+            call_value,
+            read_only,
+            arbos_version,
+            storage_cache_limit,
+        } = frame;
         Self {
             journal,
             address,
