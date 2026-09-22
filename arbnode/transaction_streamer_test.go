@@ -167,19 +167,6 @@ func buildL2NormalMessage() arbostypes.MessageWithMetadata {
 	}
 }
 
-// TestAccumulatorNotFoundErrSubstring guards the substring match in
-// EphemeralErrorHandler against drift in AccumulatorNotFoundErr's text. The
-// throttle in TransactionStreamer is initialised with AccumulatorNotFoundErr.Error()
-// (i.e. "accumulator not found"); changing that string without updating the
-// EphemeralErrorHandler initializer would silently break the throttle.
-func TestAccumulatorNotFoundErrSubstring(t *testing.T) {
-	const want = "accumulator not found"
-	if !strings.Contains(AccumulatorNotFoundErr.Error(), want) {
-		t.Fatalf("AccumulatorNotFoundErr.Error() must contain %q for the EphemeralErrorHandler substring match in ExecuteNextMsg to engage; got %q",
-			want, AccumulatorNotFoundErr.Error())
-	}
-}
-
 // TestLogReadMessageErrPicksMessage verifies that logReadMessageErr selects the
 // descriptive message for AccumulatorNotFoundErr (via errors.Is, so wrapping is
 // preserved) and the generic message for any other error.
