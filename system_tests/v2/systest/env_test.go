@@ -525,3 +525,39 @@ func TestL1HelperOnL2OnlyEnvFails(t *testing.T) {
 		t.Fatalf("failure must point at WithL1, got %q", tb.errors[0])
 	}
 }
+
+// TestWaitForL1StateSatisfied pins the check-then-mine order. A condition that
+// already holds returns before any parent-chain call.
+func TestWaitForL1StateSatisfied(t *testing.T) {
+	tb := &recordingT{}
+	e := &Env{t: tb, Ctx: context.Background(), L1: &L1Handle{}}
+	calls := 0
+	e.WaitForL1State("condition already true", func() bool {
+		calls++
+		return true
+	})
+	if tb.errCount() != 0 {
+		t.Fatalf("satisfied condition must not record errors, got %d", tb.errCount())
+	}
+	if calls != 1 {
+		t.Fatalf("satisfied condition must be evaluated once, got %d", calls)
+	}
+}
+
+// TestWaitForL1StateOnL2OnlyEnvFails pins the requireL1 guard on the wait.
+func TestWaitForL1StateOnL2OnlyEnvFails(t *testing.T) {
+	tb := &recordingT{}
+	e := &Env{t: tb, Ctx: context.Background()}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		e.WaitForL1State("never reached", func() bool { return true })
+	}()
+	<-done
+	if tb.errCount() != 1 {
+		t.Fatalf("L1 wait on an L2-only env must record exactly 1 error, got %d", tb.errCount())
+	}
+	if !strings.Contains(tb.errors[0], "systest.WithL1()") {
+		t.Fatalf("failure must point at WithL1, got %q", tb.errors[0])
+	}
+}
