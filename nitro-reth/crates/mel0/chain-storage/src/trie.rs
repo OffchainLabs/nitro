@@ -41,41 +41,43 @@ pub enum TrieWalkError {
     OversizedPath { hash: B256 },
 }
 
-/// Resolves `hashed_key` under `root` from nodes `resolver` serves by hash.
+/// Reads `hashed_key` under `trie_root` from nodes `resolver` serves by hash.
 ///
 /// `Some(rlp value)` if present, `None` if the trie proves it absent, an error
 /// if the nodes are too incomplete or malformed to tell.
-pub fn resolve<R: PreimageResolver>(
+pub fn read_trie_value<R: PreimageResolver>(
     resolver: &R,
-    root: B256,
+    trie_root: B256,
     hashed_key: B256,
 ) -> Result<Option<Vec<u8>>, TrieWalkError> {
-    if root == EMPTY_ROOT_HASH {
+    if trie_root == EMPTY_ROOT_HASH {
         return Ok(None);
     }
 
     let key = Nibbles::unpack(hashed_key);
     let mut walked = Nibbles::new();
-    // Children are referenced by hash or inlined in their parent; `source_hash`
-    // names the recorded node the bytes came from, for errors.
-    let mut next = Child::Hash(root);
+    let mut next = TrieNodeRef::Hash(trie_root);
 
     loop {
+        // A node is referenced by hash, or inlined in its parent and so nothing
+        // to look up; either way `source_hash` names the recorded node the bytes
+        // came from, for errors.
         let (node, source_hash) = match next {
-            Child::Hash(hash) => {
-                // Either way the walk cannot fetch this node.
+            TrieNodeRef::Hash(hash) => {
+                // However the resolver failed, the walk cannot fetch this node.
                 let raw = resolver
                     .resolve_typed_preimage(PreimageType::Keccak256, hash)
                     .map_err(|_| TrieWalkError::MissingNode { hash })?;
                 (decode_node(&raw, hash)?, hash)
             }
-            Child::Inline { bytes, source_hash } => {
+            TrieNodeRef::Inline { bytes, source_hash } => {
                 (decode_node(&bytes, source_hash)?, source_hash)
             }
         };
 
         match node {
-            // Only the root of an empty trie may be empty, and `root` ruled that out.
+            // Only an empty trie's root may be empty, and `trie_root` ruled
+            // that out.
             TrieNode::EmptyRoot => {
                 return Err(TrieWalkError::UndecodableNode {
                     hash: source_hash,
@@ -95,7 +97,7 @@ pub fn resolve<R: PreimageResolver>(
                 if !key.starts_with(&walked) {
                     return Ok(None); // diverges: absent
                 }
-                next = child_of(extension.child, source_hash);
+                next = to_trie_node_ref(extension.child, source_hash);
             }
 
             TrieNode::Branch(branch) => {
@@ -115,21 +117,21 @@ pub fn resolve<R: PreimageResolver>(
                     });
                 };
                 walked.push(nibble);
-                next = child_of(child.clone(), source_hash);
+                next = to_trie_node_ref(child.clone(), source_hash);
             }
         }
     }
 }
 
-enum Child {
+enum TrieNodeRef {
     Hash(B256),
     Inline { bytes: Vec<u8>, source_hash: B256 },
 }
 
-fn child_of(node: alloy_trie::nodes::RlpNode, source_hash: B256) -> Child {
+fn to_trie_node_ref(node: alloy_trie::nodes::RlpNode, source_hash: B256) -> TrieNodeRef {
     match node.as_hash() {
-        Some(hash) => Child::Hash(hash),
-        None => Child::Inline {
+        Some(hash) => TrieNodeRef::Hash(hash),
+        None => TrieNodeRef::Inline {
             bytes: node.to_vec(),
             source_hash,
         },
@@ -161,24 +163,9 @@ fn decode_node(raw: &[u8], hash: B256) -> Result<TrieNode, TrieWalkError> {
 /// `join`, which assert on over-long input. Anything unparseable here is
 /// `false`, leaving the decoder to reject it properly.
 fn has_oversized_path(raw: &[u8]) -> bool {
-    // A node is an RLP list; anything else is the decoder's problem.
-    let mut buf = raw;
-    let Ok(header) = alloy_rlp::Header::decode(&mut buf) else {
+    let Some(packed) = extract_packed_path(raw) else {
         return false;
     };
-    if !header.list {
-        return false;
-    }
-
-    // Only a two-item (leaf/extension) node's first item — the packed path — is
-    // dangerous; a branch's first item is a child reference.
-    let Ok(item) = alloy_rlp::Header::decode(&mut buf) else {
-        return false;
-    };
-    if item.list || item.payload_length == 0 || item.payload_length > buf.len() {
-        return false;
-    }
-    let packed = &buf[..item.payload_length];
 
     // Compact encoding: a flag byte (odd flags carry the first nibble), then two
     // nibbles per byte.
@@ -191,6 +178,28 @@ fn has_oversized_path(raw: &[u8]) -> bool {
 
     // `Nibbles::unpack` asserts at 32 packed bytes; `join` at 64 nibbles.
     packed_nibble_bytes > B256::len_bytes() || path_nibbles > PATH_NIBBLES
+}
+
+/// The first item of a node's RLP, which for a leaf or extension is its packed
+/// path. `None` for any shape that cannot be one, leaving the bytes to the
+/// decoder to reject with an accurate error.
+fn extract_packed_path(raw: &[u8]) -> Option<&[u8]> {
+    // A node is always a list.
+    let mut buf = raw;
+    let header = alloy_rlp::Header::decode(&mut buf).ok()?;
+    if !header.list {
+        return None;
+    }
+
+    // A branch's nibble-0 child sits where a path would: a list when inlined,
+    // the empty string when absent, and otherwise a hash, which is short
+    // enough never to measure as over-long.
+    let item = alloy_rlp::Header::decode(&mut buf).ok()?;
+    if item.list || item.payload_length == 0 {
+        return None;
+    }
+
+    buf.get(..item.payload_length)
 }
 
 #[cfg(test)]
@@ -247,7 +256,7 @@ mod tests {
     #[test]
     fn an_empty_root_resolves_to_absent_without_any_nodes() {
         assert_eq!(
-            resolve(
+            read_trie_value(
                 &HashMap::<B256, Vec<u8>>::new(),
                 EMPTY_ROOT_HASH,
                 B256::repeat_byte(1)
@@ -260,7 +269,7 @@ mod tests {
     fn a_missing_root_is_an_error_not_an_absence() {
         let root = B256::repeat_byte(0xaa);
         assert_eq!(
-            resolve(&HashMap::<B256, Vec<u8>>::new(), root, B256::repeat_byte(1)),
+            read_trie_value(&HashMap::<B256, Vec<u8>>::new(), root, B256::repeat_byte(1)),
             Err(TrieWalkError::MissingNode { hash: root })
         );
     }
@@ -272,7 +281,10 @@ mod tests {
             (B256::repeat_byte(0x11), vec![1]),
             (B256::repeat_byte(0x22), vec![2]),
         ]);
-        assert_eq!(resolve(&nodes, root, B256::repeat_byte(0x99)), Ok(None));
+        assert_eq!(
+            read_trie_value(&nodes, root, B256::repeat_byte(0x99)),
+            Ok(None)
+        );
     }
 
     /// Distinct from the branch case: this decides whether a neighbour's value
@@ -282,11 +294,11 @@ mod tests {
         // One leaf only, so the root *is* that leaf and any key reaches it.
         let present = B256::repeat_byte(0x11);
         let (root, nodes) = trie_of(&[(present, vec![0xaa])]);
-        assert_eq!(resolve(&nodes, root, present), Ok(Some(vec![0xaa])));
+        assert_eq!(read_trie_value(&nodes, root, present), Ok(Some(vec![0xaa])));
 
         let absent = B256::repeat_byte(0x22);
         assert_eq!(
-            resolve(&nodes, root, absent),
+            read_trie_value(&nodes, root, absent),
             Ok(None),
             "a different leaf must not be read as this key's value"
         );
@@ -304,7 +316,7 @@ mod tests {
         ]);
 
         // `near` shares its leading nibbles with the 0x11 leaf.
-        assert_eq!(resolve(&nodes, root, near), Ok(None));
+        assert_eq!(read_trie_value(&nodes, root, near), Ok(None));
     }
 
     /// Only built when keys share a long prefix.
@@ -324,7 +336,7 @@ mod tests {
 
         for (key, value) in &trie.leaves {
             assert_eq!(
-                resolve(&trie.nodes, trie.root, *key),
+                read_trie_value(&trie.nodes, trie.root, *key),
                 Ok(Some(value.clone()))
             );
         }
@@ -337,7 +349,7 @@ mod tests {
         let mut elsewhere = [0xab; 32];
         elsewhere[0] = 0xcd; // leaves the shared prefix immediately
         assert_eq!(
-            resolve(&trie.nodes, trie.root, B256::from(elsewhere)),
+            read_trie_value(&trie.nodes, trie.root, B256::from(elsewhere)),
             Ok(None)
         );
     }
@@ -359,7 +371,7 @@ mod tests {
 
         for (key, value) in &trie.leaves {
             assert_eq!(
-                resolve(&without_leaves, trie.root, *key),
+                read_trie_value(&without_leaves, trie.root, *key),
                 Ok(Some(value.clone()))
             );
         }
@@ -374,7 +386,10 @@ mod tests {
         let (root, nodes) = trie_of(&leaves);
 
         let (target, expected) = &leaves[0];
-        assert_eq!(resolve(&nodes, root, *target), Ok(Some(expected.clone())));
+        assert_eq!(
+            read_trie_value(&nodes, root, *target),
+            Ok(Some(expected.clone()))
+        );
 
         let leaf_hash = *nodes
             .iter()
@@ -391,7 +406,7 @@ mod tests {
         let mut pruned = nodes.clone();
         pruned.remove(&leaf_hash);
         assert_eq!(
-            resolve(&pruned, root, *target),
+            read_trie_value(&pruned, root, *target),
             Err(TrieWalkError::MissingNode { hash: leaf_hash })
         );
     }
@@ -423,7 +438,7 @@ mod tests {
 
         let nodes = HashMap::from([(hash, node)]);
         assert_eq!(
-            resolve(&nodes, hash, B256::repeat_byte(0xaa)),
+            read_trie_value(&nodes, hash, B256::repeat_byte(0xaa)),
             Err(TrieWalkError::OversizedPath { hash })
         );
     }
@@ -436,7 +451,7 @@ mod tests {
 
         let nodes = HashMap::from([(hash, node)]);
         assert_eq!(
-            resolve(&nodes, hash, B256::repeat_byte(0xbb)),
+            read_trie_value(&nodes, hash, B256::repeat_byte(0xbb)),
             Err(TrieWalkError::OversizedPath { hash })
         );
     }
@@ -448,7 +463,7 @@ mod tests {
         let nodes = HashMap::from([(hash, raw)]);
 
         assert!(matches!(
-            resolve(&nodes, hash, B256::repeat_byte(1)),
+            read_trie_value(&nodes, hash, B256::repeat_byte(1)),
             Err(TrieWalkError::UndecodableNode { .. })
         ));
     }
@@ -458,6 +473,146 @@ mod tests {
         // A root leaf carries the full 64-nibble key: the longest legitimate path.
         let key = keccak256(B256::repeat_byte(7));
         let (root, nodes) = trie_of(&[(key, vec![0x42])]);
-        assert_eq!(resolve(&nodes, root, key), Ok(Some(vec![0x42])));
+        assert_eq!(read_trie_value(&nodes, root, key), Ok(Some(vec![0x42])));
+    }
+
+    /// A 17-item branch whose only child sits at nibble 0, referenced by hash.
+    fn branch_with_first_child(child: B256) -> Vec<u8> {
+        let mut out = vec![0xf1, 0xa0];
+        out.extend_from_slice(child.as_slice());
+        // The 15 remaining children and the value slot, all empty.
+        out.extend(std::iter::repeat_n(0x80, 16));
+        out
+    }
+
+    /// With the whole key walked there is no nibble left to pick a child by, so
+    /// descending anyway would read another subtree and report our key missing.
+    #[test]
+    fn a_branch_reached_with_the_path_exhausted_is_an_error() {
+        let target = B256::repeat_byte(0xab);
+        let branch = branch_with_first_child(B256::repeat_byte(0x11));
+        let branch_hash = keccak256(&branch);
+        // An extension carrying all 64 nibbles, so the branch below it is
+        // reached with the path spent.
+        let extension = two_item_node(
+            &packed_path(ExtensionNode::EVEN_FLAG, target.as_slice()),
+            branch_hash.as_slice(),
+        );
+        let extension_hash = keccak256(&extension);
+
+        let nodes = HashMap::from([(extension_hash, extension), (branch_hash, branch)]);
+        assert_eq!(
+            read_trie_value(&nodes, extension_hash, target),
+            Err(TrieWalkError::OversizedPath { hash: branch_hash })
+        );
+    }
+
+    /// A node can point a child at `EMPTY_ROOT_HASH` and supply its one-byte
+    /// preimage. Read as an absence that would turn a malformed proof into a
+    /// slot that reads as zero.
+    #[test]
+    fn an_empty_root_reached_mid_walk_is_an_error_not_an_absence() {
+        let target = B256::repeat_byte(0xab);
+        let extension = two_item_node(
+            &packed_path(ExtensionNode::EVEN_FLAG, &[0xab]),
+            EMPTY_ROOT_HASH.as_slice(),
+        );
+        let extension_hash = keccak256(&extension);
+
+        let nodes = HashMap::from([(extension_hash, extension), (EMPTY_ROOT_HASH, vec![0x80])]);
+        assert!(matches!(
+            read_trie_value(&nodes, extension_hash, target),
+            Err(TrieWalkError::UndecodableNode { .. })
+        ));
+    }
+
+    /// A child's position in `stack` is a popcount of the mask bits below our
+    /// nibble, so it only means anything where a branch has children on both
+    /// sides of the one we take. A branch holding all sixteen exercises every
+    /// nibble and every index, including the widest shift.
+    #[test]
+    fn every_nibble_of_a_full_branch_reaches_its_own_child() {
+        let leaves: Vec<(B256, Vec<u8>)> = (0u8..16)
+            .map(|nibble| {
+                let mut key = [0xcc; 32];
+                key[0] = (nibble << 4) | 0x0b;
+                (B256::from(key), vec![nibble + 1])
+            })
+            .collect();
+        let (root, nodes) = trie_of(&leaves);
+
+        for (key, value) in &leaves {
+            assert_eq!(
+                read_trie_value(&nodes, root, *key),
+                Ok(Some(value.clone())),
+                "the child at nibble {} was not reached",
+                key[0] >> 4
+            );
+        }
+    }
+
+    /// Stopping at a diverging extension is only visibly different from
+    /// following it when the child is named by a hash: here, one nothing
+    /// recorded, so following it would be an error rather than an absence.
+    #[test]
+    fn a_diverging_extension_proves_absence_without_following_its_child() {
+        let target = B256::repeat_byte(0xab);
+        let extension = two_item_node(
+            &packed_path(ExtensionNode::EVEN_FLAG, &[0xcd]),
+            B256::repeat_byte(0x11).as_slice(),
+        );
+        let extension_hash = keccak256(&extension);
+
+        let nodes = HashMap::from([(extension_hash, extension)]);
+        assert_eq!(read_trie_value(&nodes, extension_hash, target), Ok(None));
+    }
+
+    /// Bytes that fail even the first RLP header, which an RPC can serve.
+    #[test]
+    fn empty_node_bytes_are_an_error_not_a_panic() {
+        let raw = Vec::new();
+        let hash = keccak256(&raw);
+        let nodes = HashMap::from([(hash, raw)]);
+
+        assert!(matches!(
+            read_trie_value(&nodes, hash, B256::repeat_byte(1)),
+            Err(TrieWalkError::UndecodableNode { .. })
+        ));
+    }
+
+    /// A branch's nibble-0 child sits where a path would and is a list when
+    /// inlined, so a long first item must not be measured as a path.
+    #[test]
+    fn a_node_whose_first_item_is_a_long_list_is_undecodable_not_oversized() {
+        // [[0x11 x40], 0x02]: a first item long enough to measure as an
+        // over-long path if it were mistaken for one.
+        let mut raw = vec![0xea, 0xe8];
+        raw.extend_from_slice(&[0x11; 40]);
+        raw.push(0x02);
+        let hash = keccak256(&raw);
+        let nodes = HashMap::from([(hash, raw)]);
+
+        assert!(matches!(
+            read_trie_value(&nodes, hash, B256::repeat_byte(1)),
+            Err(TrieWalkError::UndecodableNode { .. })
+        ));
+    }
+
+    /// A node is always a list, so a string's contents must not be read as one.
+    #[test]
+    fn a_string_whose_contents_resemble_a_long_path_is_undecodable_not_oversized() {
+        // A 40-byte string whose contents, read as a node's would be, parse as
+        // a 33-byte odd-flagged path: 65 nibbles. The short form `0xa8` is
+        // deliberate — `0xb8 0x28` is non-canonical RLP, which alloy rejects at
+        // the outer header, so the walk would never reach the check.
+        let mut raw = vec![0xa8, 0xa1, ExtensionNode::ODD_FLAG];
+        raw.extend_from_slice(&[0x00; 38]);
+        let hash = keccak256(&raw);
+        let nodes = HashMap::from([(hash, raw)]);
+
+        assert!(matches!(
+            read_trie_value(&nodes, hash, B256::repeat_byte(1)),
+            Err(TrieWalkError::UndecodableNode { .. })
+        ));
     }
 }

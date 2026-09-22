@@ -7,8 +7,8 @@
 //! what the node serves before recording it. The layout and the walk itself
 //! live in [`mel0_chain_storage`] (no IO, wasm), which the replay links too.
 //!
-//! [`record_accumulator_access`] records one block's accumulator access —
-//! header, lengths, requested elements — in a single `eth_getProof`.
+//! [`read_and_record_bridge_accumulators`] records one block's accumulator
+//! access — header, lengths, requested elements — in a single `eth_getProof`.
 
 #![cfg_attr(not(test), warn(unused_crate_dependencies))]
 
@@ -27,8 +27,8 @@ pub use mel0_chain_storage::AccumulatorReads;
 #[cfg(any(test, feature = "test-utils"))]
 pub use mock::{MockProofReader, ProofCall};
 pub use parent_chain::{ParentChainError, ParentChainProofReader, RpcProofReader};
-pub use proof::{ProofError, record_header_preimage, verify_and_record_proof};
-pub use recorder::record_accumulator_access;
+pub use proof::{ProofError, record_header, record_trie_storage_proof};
+pub use recorder::read_and_record_bridge_accumulators;
 
 /// Something went wrong while recording.
 #[derive(Debug, thiserror::Error)]

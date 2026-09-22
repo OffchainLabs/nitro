@@ -15,7 +15,7 @@ pub const BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT: u64 = 7;
 pub const BRIDGE_ROLLUP_ADDR_SLOT: u64 = 8;
 
 /// The 32-byte storage key of a top-level slot.
-pub fn slot_key(slot: u64) -> B256 {
+pub fn slot(slot: u64) -> B256 {
     B256::from(U256::from(slot))
 }
 
@@ -25,13 +25,13 @@ pub fn slot_key(slot: u64) -> B256 {
 /// This is the *slot*; its trie path is one more keccak. Confusing the two
 /// reads the array's length in place of element 0.
 pub fn array_element_slot(array_slot: u64, index: u64) -> B256 {
-    let base = U256::from_be_bytes(keccak256(slot_key(array_slot)).0);
+    let base = U256::from_be_bytes(keccak256(slot(array_slot)).0);
     // Wrapping matches EVM slot arithmetic.
     B256::from(base.wrapping_add(U256::from(index)))
 }
 
 /// The low 64 bits of a counter slot; truncates like Go's `big.Int.Uint64`.
-pub fn slot_value_to_u64(value: B256) -> u64 {
+pub fn slot_to_u64(value: B256) -> u64 {
     u64::from_be_bytes(
         value[24..]
             .try_into()
@@ -47,12 +47,12 @@ mod tests {
     fn slot_key_is_the_big_endian_slot_number() {
         let mut expected = [0u8; 32];
         expected[31] = 7;
-        assert_eq!(slot_key(7), B256::from(expected));
+        assert_eq!(slot(7), B256::from(expected));
     }
 
     #[test]
     fn array_element_slot_walks_up_from_the_hashed_array_slot() {
-        let base = keccak256(slot_key(7));
+        let base = keccak256(slot(7));
         assert_eq!(array_element_slot(7, 0), base);
 
         let mut expected = U256::from_be_bytes(base.0);
@@ -70,8 +70,8 @@ mod tests {
 
     #[test]
     fn slot_value_reads_the_low_eight_bytes() {
-        assert_eq!(slot_value_to_u64(B256::ZERO), 0);
-        assert_eq!(slot_value_to_u64(slot_key(u64::MAX)), u64::MAX);
-        assert_eq!(slot_value_to_u64(slot_key(1234)), 1234);
+        assert_eq!(slot_to_u64(B256::ZERO), 0);
+        assert_eq!(slot_to_u64(slot(u64::MAX)), u64::MAX);
+        assert_eq!(slot_to_u64(slot(1234)), 1234);
     }
 }

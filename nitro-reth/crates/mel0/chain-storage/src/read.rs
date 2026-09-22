@@ -21,9 +21,9 @@ use crate::{
     preimage::{PreimageError, PreimageResolver},
     slots::{
         BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT,
-        array_element_slot, slot_key, slot_value_to_u64,
+        array_element_slot, slot, slot_to_u64,
     },
-    trie::{TrieWalkError, resolve},
+    trie::{TrieWalkError, read_trie_value},
 };
 
 /// The preimages do not settle a read: an incomplete or malformed proof when
@@ -42,14 +42,16 @@ pub enum StorageReadError {
     #[error("the header preimage for block {block_hash} is not a valid header: {message}")]
     MalformedHeader { block_hash: B256, message: String },
 
-    #[error("cannot resolve account {address} under state root {state_root}: {source}")]
+    #[error("cannot read_trie_value account {address} under state root {state_root}: {source}")]
     AccountUnresolved {
         address: Address,
         state_root: B256,
         source: Box<TrieWalkError>,
     },
 
-    #[error("cannot resolve {address} slot {slot} under storage root {storage_root}: {source}")]
+    #[error(
+        "cannot read_trie_value {address} slot {slot} under storage root {storage_root}: {source}"
+    )]
     SlotUnresolved {
         address: Address,
         slot: B256,
@@ -75,7 +77,7 @@ pub fn storage_root_of<R: PreimageResolver>(
     state_root: B256,
     account: Address,
 ) -> Result<B256, StorageReadError> {
-    let leaf = resolve(resolver, state_root, keccak256(account)).map_err(|source| {
+    let leaf = read_trie_value(resolver, state_root, keccak256(account)).map_err(|source| {
         StorageReadError::AccountUnresolved {
             address: account,
             state_root,
@@ -101,7 +103,7 @@ pub fn storage_word<R: PreimageResolver>(
     storage_root: B256,
     slot: B256,
 ) -> Result<U256, StorageReadError> {
-    let leaf = resolve(resolver, storage_root, keccak256(slot)).map_err(|source| {
+    let leaf = read_trie_value(resolver, storage_root, keccak256(slot)).map_err(|source| {
         StorageReadError::SlotUnresolved {
             address: account,
             slot,
@@ -194,14 +196,14 @@ impl<R: PreimageResolver> AccumulatorReader<R> {
 
     /// `delayedInboxAccs.length`.
     pub fn delayed_count(&self) -> Result<u64, StorageReadError> {
-        self.word(slot_key(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT))
-            .map(slot_value_to_u64)
+        self.word(slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT))
+            .map(slot_to_u64)
     }
 
     /// `sequencerInboxAccs.length`.
     pub fn batch_count(&self) -> Result<u64, StorageReadError> {
-        self.word(slot_key(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT))
-            .map(slot_value_to_u64)
+        self.word(slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT))
+            .map(slot_to_u64)
     }
 
     /// `delayedInboxAccs[index]`; zero past the end, if that exclusion was recorded.
@@ -253,23 +255,23 @@ mod tests {
     use super::*;
     use crate::test_utils::{
         BRIDGE, DELAYED_ACCS, MISSING, SEQUENCER_ACCS, StateFixture, assert_proven, bridge_fixture,
-        header_at, keccak_bucket, record_header, record_proof_nodes,
+        file_header, file_proof_nodes, header_at, keccak_bucket,
     };
 
     /// The oracle a recording of `slots` for `account` leaves behind, with the
     /// block hash a replay would be given.
     fn record_slots(fixture: &StateFixture, account: Address, slots: &[B256]) -> (Preimages, B256) {
         let mut preimages = Preimages::new();
-        let block_hash = record_header(&mut preimages, &header_at(42, fixture.state_root()));
-        record_proof_nodes(&mut preimages, &fixture.eip1186_response(account, slots));
+        let block_hash = file_header(&mut preimages, &header_at(42, fixture.state_root()));
+        file_proof_nodes(&mut preimages, &fixture.eip1186_response(account, slots));
         (preimages, block_hash)
     }
 
     /// The recorder's slot order.
     fn bridge_slots(sequencer: &[u64], delayed: &[u64]) -> Vec<B256> {
         let mut slots = vec![
-            slot_key(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
-            slot_key(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
+            slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
+            slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
         ];
         slots.extend(
             delayed
@@ -319,11 +321,11 @@ mod tests {
         let storage_root = fixture.storage_root(BRIDGE);
         for (slot, value) in [
             (
-                slot_key(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
+                slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
                 word(SEQUENCER_ACCS.len() as u64),
             ),
             (
-                slot_key(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
+                slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
                 word(DELAYED_ACCS.len() as u64),
             ),
             (
@@ -546,7 +548,7 @@ mod tests {
     fn preimages_with_state_leaf(state_leaf: Vec<u8>) -> (Preimages, B256) {
         let state_root = keccak256(&state_leaf);
         let mut preimages = Preimages::new();
-        let block_hash = record_header(&mut preimages, &header_at(42, state_root));
+        let block_hash = file_header(&mut preimages, &header_at(42, state_root));
         record_preimage(
             &mut preimages,
             PreimageType::Keccak256,
@@ -590,7 +592,7 @@ mod tests {
 
     #[test]
     fn a_malformed_storage_leaf_is_an_error() {
-        let length_slot = slot_key(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT);
+        let length_slot = slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT);
         // A list is not a word.
         let (preimages, block_hash) =
             preimages_with_storage_leaf(leaf_node(keccak256(length_slot), vec![0xc0]));
@@ -608,7 +610,7 @@ mod tests {
     /// storage root.
     #[test]
     fn the_storage_root_is_the_one_in_the_account_leaf() {
-        let length_slot = slot_key(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT);
+        let length_slot = slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT);
         let (preimages, block_hash) = preimages_with_storage_leaf(leaf_node(
             keccak256(length_slot),
             alloy_rlp::encode(U256::from(9)),

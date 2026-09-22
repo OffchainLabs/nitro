@@ -6,9 +6,9 @@
 //! the `eth_getProof` responses a node would return for it; [`assert_proven`]
 //! checks that recorded preimages reach a value by hash lookups alone.
 //!
-//! [`walk_recorded`] deliberately duplicates [`crate::resolve`]: checking a
-//! recording with the code that produced it would let one bug hide another, so
-//! this walk is separate and leans on `alloy_trie`'s verifier.
+//! [`walk_recorded`] deliberately duplicates [`crate::read_trie_value`]:
+//! checking a recording with the code that produced it would let one bug hide
+//! another, so this walk is separate and leans on `alloy_trie`.s verifier.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -24,7 +24,7 @@ use arb_da_provider::{PreimageType, Preimages, record_preimage};
 
 use crate::slots::{
     BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, array_element_slot,
-    slot_key,
+    slot,
 };
 
 /// The Bridge in [`bridge_fixture`].
@@ -42,11 +42,11 @@ pub const DELAYED_ACCS: [u64; 1] = [0xd1];
 pub fn bridge_fixture() -> StateFixture {
     let mut storage = vec![
         (
-            slot_key(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
+            slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
             U256::from(DELAYED_ACCS.len()),
         ),
         (
-            slot_key(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
+            slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
             U256::from(SEQUENCER_ACCS.len()),
         ),
     ];
@@ -115,6 +115,7 @@ impl AccountFixture {
     }
 }
 
+#[derive(Debug)]
 struct BuiltTrie {
     root: B256,
     nodes: ProofNodes,
@@ -158,6 +159,7 @@ impl BuiltTrie {
 
 /// A parent-chain state that answers `eth_getProof` for any account and slot,
 /// present or not.
+#[derive(Debug)]
 pub struct StateFixture {
     state_root: B256,
     state: BuiltTrie,
@@ -264,7 +266,10 @@ pub fn keccak_bucket(preimages: &Preimages) -> HashMap<B256, Vec<u8>> {
 }
 
 /// Files `header`'s RLP under the hash of that encoding, and returns the hash.
-pub fn record_header(preimages: &mut Preimages, header: &Header) -> B256 {
+///
+/// Unlike `mel0_recording`'s `record_header`, nothing is checked: this is what
+/// a correct recording leaves behind, for the read side to be tested against.
+pub fn file_header(preimages: &mut Preimages, header: &Header) -> B256 {
     let encoded = alloy_rlp::encode(&header.inner);
     let hash = keccak256(&encoded);
     record_preimage(preimages, PreimageType::Keccak256, hash, encoded);
@@ -275,7 +280,7 @@ pub fn record_header(preimages: &mut Preimages, header: &Header) -> B256 {
 ///
 /// The read tests build their oracle with this rather than with the real
 /// recorder, which lives in a crate that depends on this one.
-pub fn record_proof_nodes(preimages: &mut Preimages, resp: &EIP1186AccountProofResponse) {
+pub fn file_proof_nodes(preimages: &mut Preimages, resp: &EIP1186AccountProofResponse) {
     for node in resp
         .account_proof
         .iter()
@@ -386,7 +391,7 @@ mod tests {
 
     fn record_all(resp: &EIP1186AccountProofResponse) -> HashMap<B256, Vec<u8>> {
         let mut preimages = Preimages::new();
-        record_proof_nodes(&mut preimages, resp);
+        file_proof_nodes(&mut preimages, resp);
         keccak_bucket(&preimages)
     }
 

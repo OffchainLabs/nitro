@@ -84,7 +84,7 @@ mod tests {
     use arb_da_provider::record_preimage;
 
     use super::*;
-    use crate::{TrieWalkError, resolve};
+    use crate::{TrieWalkError, read_trie_value};
 
     const HASH: B256 = B256::repeat_byte(0x11);
 
@@ -176,7 +176,7 @@ mod tests {
     fn resolve_over_a_preimage_map_reports_a_missing_node_the_same_way() {
         let root = B256::repeat_byte(0xaa);
         assert_eq!(
-            resolve(&Preimages::new(), root, HASH),
+            read_trie_value(&Preimages::new(), root, HASH),
             Err(TrieWalkError::MissingNode { hash: root })
         );
     }

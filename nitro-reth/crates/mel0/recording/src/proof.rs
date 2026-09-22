@@ -64,10 +64,7 @@ pub enum ProofError {
 ///
 /// The key is recomputed from the encoding, not taken from the RPC: an entry
 /// filed under an unverified hash would never be found by a replay.
-pub fn record_header_preimage(
-    preimages: &mut Preimages,
-    header: &Header,
-) -> Result<B256, ProofError> {
+pub fn record_header(preimages: &mut Preimages, header: &Header) -> Result<B256, ProofError> {
     let encoded = alloy_rlp::encode(&header.inner);
     let computed_hash = keccak256(&encoded);
     if computed_hash != header.hash {
@@ -89,7 +86,7 @@ pub fn record_header_preimage(
 /// what a replay depends on — these nodes reach these values — and rejects a
 /// truncated proof instead of reading it as an empty slot. Nothing is recorded
 /// unless all of it checks out.
-pub fn verify_and_record_proof(
+pub fn record_trie_storage_proof(
     preimages: &mut Preimages,
     state_root: B256,
     account: Address,
@@ -172,7 +169,7 @@ mod tests {
     use alloy_trie::{Nibbles, TrieAccount, proof::verify_proof};
     use mel0_chain_storage::{
         BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT,
-        array_element_slot, slot_key, slot_value_to_u64,
+        array_element_slot, slot, slot_to_u64,
         test_utils::{
             BRIDGE, DELAYED_ACCS, MISSING, OTHER, SEQUENCER_ACCS, assert_proven, bridge_fixture,
             header_at, keccak_bucket,
@@ -186,7 +183,7 @@ mod tests {
     #[test]
     fn array_length_and_first_element_are_distinct_leaves() {
         let fixture = bridge_fixture();
-        let length_slot = slot_key(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT);
+        let length_slot = slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT);
         let element_slot = array_element_slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, 0);
 
         // The element's *slot* is the hash of the length slot ...
@@ -198,11 +195,11 @@ mod tests {
         let resp = fixture.eip1186_response(BRIDGE, &slots);
         let mut preimages = Preimages::new();
         let values =
-            verify_and_record_proof(&mut preimages, fixture.state_root(), BRIDGE, &slots, &resp)
+            record_trie_storage_proof(&mut preimages, fixture.state_root(), BRIDGE, &slots, &resp)
                 .unwrap();
 
-        assert_eq!(slot_value_to_u64(values[0]), SEQUENCER_ACCS.len() as u64);
-        assert_eq!(slot_value_to_u64(values[1]), SEQUENCER_ACCS[0]);
+        assert_eq!(slot_to_u64(values[0]), SEQUENCER_ACCS.len() as u64);
+        assert_eq!(slot_to_u64(values[1]), SEQUENCER_ACCS[0]);
 
         let nodes = keccak_bucket(&preimages);
         let storage_root = fixture.storage_root(BRIDGE);
@@ -222,11 +219,11 @@ mod tests {
 
     #[test]
     fn recorded_nodes_are_keyed_by_their_own_hash() {
-        let slots = [slot_key(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT)];
+        let slots = [slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT)];
         let fixture = bridge_fixture();
         let resp = fixture.eip1186_response(BRIDGE, &slots);
         let mut preimages = Preimages::new();
-        verify_and_record_proof(&mut preimages, fixture.state_root(), BRIDGE, &slots, &resp)
+        record_trie_storage_proof(&mut preimages, fixture.state_root(), BRIDGE, &slots, &resp)
             .unwrap();
 
         let nodes = keccak_bucket(&preimages);
@@ -246,23 +243,23 @@ mod tests {
     #[test]
     fn recording_twice_changes_nothing() {
         let slots = [
-            slot_key(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
-            slot_key(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
+            slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
+            slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
         ];
         let fixture = bridge_fixture();
         let resp = fixture.eip1186_response(BRIDGE, &slots);
 
         let mut once = Preimages::new();
-        verify_and_record_proof(&mut once, fixture.state_root(), BRIDGE, &slots, &resp).unwrap();
+        record_trie_storage_proof(&mut once, fixture.state_root(), BRIDGE, &slots, &resp).unwrap();
         let mut twice = once.clone();
-        verify_and_record_proof(&mut twice, fixture.state_root(), BRIDGE, &slots, &resp).unwrap();
+        record_trie_storage_proof(&mut twice, fixture.state_root(), BRIDGE, &slots, &resp).unwrap();
 
         assert_eq!(keccak_bucket(&once), keccak_bucket(&twice));
     }
 
     #[test]
     fn recording_leaves_other_preimage_buckets_alone() {
-        let slots = [slot_key(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT)];
+        let slots = [slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT)];
         let fixture = bridge_fixture();
         let resp = fixture.eip1186_response(BRIDGE, &slots);
 
@@ -271,7 +268,7 @@ mod tests {
             PreimageType::Sha2_256,
             HashMap::from([(B256::repeat_byte(0xee), vec![1, 2, 3])]),
         );
-        verify_and_record_proof(&mut preimages, fixture.state_root(), BRIDGE, &slots, &resp)
+        record_trie_storage_proof(&mut preimages, fixture.state_root(), BRIDGE, &slots, &resp)
             .unwrap();
 
         assert_eq!(
@@ -287,8 +284,8 @@ mod tests {
     fn recorded_set_carries_a_replay_from_state_root_to_values() {
         let fixture = bridge_fixture();
         let slots = [
-            slot_key(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
-            slot_key(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
+            slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
+            slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
             array_element_slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, 0),
             array_element_slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, 1),
         ];
@@ -296,7 +293,7 @@ mod tests {
 
         let mut preimages = Preimages::new();
         let values =
-            verify_and_record_proof(&mut preimages, fixture.state_root(), BRIDGE, &slots, &resp)
+            record_trie_storage_proof(&mut preimages, fixture.state_root(), BRIDGE, &slots, &resp)
                 .unwrap();
         let nodes = keccak_bucket(&preimages);
 
@@ -321,21 +318,21 @@ mod tests {
                 Some(alloy_rlp::encode(U256::from_be_bytes(value.0))),
             );
         }
-        assert_eq!(slot_value_to_u64(values[0]), DELAYED_ACCS.len() as u64);
-        assert_eq!(slot_value_to_u64(values[1]), SEQUENCER_ACCS.len() as u64);
-        assert_eq!(slot_value_to_u64(values[2]), SEQUENCER_ACCS[0]);
-        assert_eq!(slot_value_to_u64(values[3]), SEQUENCER_ACCS[1]);
+        assert_eq!(slot_to_u64(values[0]), DELAYED_ACCS.len() as u64);
+        assert_eq!(slot_to_u64(values[1]), SEQUENCER_ACCS.len() as u64);
+        assert_eq!(slot_to_u64(values[2]), SEQUENCER_ACCS[0]);
+        assert_eq!(slot_to_u64(values[3]), SEQUENCER_ACCS[1]);
     }
 
     #[test]
     fn absent_slots_and_accounts_record_their_exclusion_proofs() {
         let fixture = bridge_fixture();
-        let unset = [slot_key(99)];
+        let unset = [slot(99)];
         let resp = fixture.eip1186_response(BRIDGE, &unset);
 
         let mut preimages = Preimages::new();
         let values =
-            verify_and_record_proof(&mut preimages, fixture.state_root(), BRIDGE, &unset, &resp)
+            record_trie_storage_proof(&mut preimages, fixture.state_root(), BRIDGE, &unset, &resp)
                 .unwrap();
         assert_eq!(values, vec![B256::ZERO]);
         assert_proven(
@@ -347,7 +344,8 @@ mod tests {
 
         let resp = fixture.eip1186_response(MISSING, &[]);
         let mut preimages = Preimages::new();
-        verify_and_record_proof(&mut preimages, fixture.state_root(), MISSING, &[], &resp).unwrap();
+        record_trie_storage_proof(&mut preimages, fixture.state_root(), MISSING, &[], &resp)
+            .unwrap();
         assert_proven(
             &keccak_bucket(&preimages),
             fixture.state_root(),
@@ -361,7 +359,7 @@ mod tests {
     #[test]
     fn slots_of_an_absent_account_are_zero_whatever_the_node_reports() {
         let fixture = bridge_fixture();
-        let slots = [slot_key(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT)];
+        let slots = [slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT)];
         let mut resp = fixture.eip1186_response(MISSING, &slots);
         // None of these are read.
         resp.nonce = 42;
@@ -371,7 +369,7 @@ mod tests {
 
         let mut preimages = Preimages::new();
         let values =
-            verify_and_record_proof(&mut preimages, fixture.state_root(), MISSING, &slots, &resp)
+            record_trie_storage_proof(&mut preimages, fixture.state_root(), MISSING, &slots, &resp)
                 .unwrap();
 
         assert_eq!(values, vec![B256::ZERO]);
@@ -382,7 +380,7 @@ mod tests {
     #[test]
     fn the_storage_root_comes_from_the_account_leaf_not_the_reported_field() {
         let fixture = bridge_fixture();
-        let slots = [slot_key(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT)];
+        let slots = [slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT)];
         let mut resp = fixture.eip1186_response(BRIDGE, &slots);
         assert_eq!(resp.storage_hash, fixture.storage_root(BRIDGE));
         // The account exists, so the leaf decides; the reported field is a lie.
@@ -390,10 +388,10 @@ mod tests {
 
         let mut preimages = Preimages::new();
         let values =
-            verify_and_record_proof(&mut preimages, fixture.state_root(), BRIDGE, &slots, &resp)
+            record_trie_storage_proof(&mut preimages, fixture.state_root(), BRIDGE, &slots, &resp)
                 .unwrap();
 
-        assert_eq!(slot_value_to_u64(values[0]), SEQUENCER_ACCS.len() as u64);
+        assert_eq!(slot_to_u64(values[0]), SEQUENCER_ACCS.len() as u64);
     }
 
     /// `verify_proof` accepts exactly this, so the test also pins that we no
@@ -401,7 +399,7 @@ mod tests {
     #[test]
     fn a_truncated_proof_is_not_read_as_an_empty_slot() {
         let fixture = bridge_fixture();
-        let slots = [slot_key(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT)];
+        let slots = [slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT)];
         let mut resp = fixture.eip1186_response(BRIDGE, &slots);
 
         let honest = resp.storage_proof[0].proof.clone();
@@ -420,7 +418,7 @@ mod tests {
 
         let mut preimages = Preimages::new();
         let err =
-            verify_and_record_proof(&mut preimages, fixture.state_root(), BRIDGE, &slots, &resp)
+            record_trie_storage_proof(&mut preimages, fixture.state_root(), BRIDGE, &slots, &resp)
                 .unwrap_err();
 
         assert!(matches!(
@@ -439,8 +437,9 @@ mod tests {
         resp.account_proof = honest[..honest.len() - 1].to_vec();
 
         let mut preimages = Preimages::new();
-        let err = verify_and_record_proof(&mut preimages, fixture.state_root(), BRIDGE, &[], &resp)
-            .unwrap_err();
+        let err =
+            record_trie_storage_proof(&mut preimages, fixture.state_root(), BRIDGE, &[], &resp)
+                .unwrap_err();
 
         assert!(matches!(
             err,
@@ -453,11 +452,11 @@ mod tests {
     #[test]
     fn a_proof_for_another_account_is_refused() {
         let fixture = bridge_fixture();
-        let slots = [slot_key(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT)];
+        let slots = [slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT)];
         let impostor = fixture.eip1186_response(OTHER, &slots);
 
         let mut preimages = Preimages::new();
-        let err = verify_and_record_proof(
+        let err = record_trie_storage_proof(
             &mut preimages,
             fixture.state_root(),
             BRIDGE,
@@ -479,7 +478,7 @@ mod tests {
     #[test]
     fn a_tampered_proof_node_is_rejected_and_records_nothing() {
         let fixture = bridge_fixture();
-        let slots = [slot_key(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT)];
+        let slots = [slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT)];
         let mut resp = fixture.eip1186_response(BRIDGE, &slots);
         let mut root_node = resp.account_proof[0].to_vec();
         let last = root_node.len() - 1;
@@ -488,7 +487,7 @@ mod tests {
 
         let mut preimages = Preimages::new();
         let err =
-            verify_and_record_proof(&mut preimages, fixture.state_root(), BRIDGE, &slots, &resp)
+            record_trie_storage_proof(&mut preimages, fixture.state_root(), BRIDGE, &slots, &resp)
                 .unwrap_err();
 
         // Content addressing makes forgery indistinguishable from omission.
@@ -502,13 +501,13 @@ mod tests {
     #[test]
     fn a_claimed_value_the_proof_does_not_support_is_rejected() {
         let fixture = bridge_fixture();
-        let slots = [slot_key(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT)];
+        let slots = [slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT)];
         let mut resp = fixture.eip1186_response(BRIDGE, &slots);
         resp.storage_proof[0].value = U256::from(999);
 
         let mut preimages = Preimages::new();
         let err =
-            verify_and_record_proof(&mut preimages, fixture.state_root(), BRIDGE, &slots, &resp)
+            record_trie_storage_proof(&mut preimages, fixture.state_root(), BRIDGE, &slots, &resp)
                 .unwrap_err();
 
         assert!(matches!(
@@ -528,7 +527,7 @@ mod tests {
         let header = header_at(42, fixture.state_root());
 
         let mut preimages = Preimages::new();
-        let hash = record_header_preimage(&mut preimages, &header).unwrap();
+        let hash = record_header(&mut preimages, &header).unwrap();
 
         // Exactly one entry, under the hash the chain knows the header by.
         let recorded = keccak_bucket(&preimages);
@@ -548,7 +547,7 @@ mod tests {
         header.hash = B256::repeat_byte(0x66);
 
         let mut preimages = Preimages::new();
-        let err = record_header_preimage(&mut preimages, &header).unwrap_err();
+        let err = record_header(&mut preimages, &header).unwrap_err();
 
         assert!(matches!(
             err,
@@ -561,14 +560,14 @@ mod tests {
     fn storage_proofs_must_line_up_with_the_request() {
         let fixture = bridge_fixture();
         let slots = [
-            slot_key(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
-            slot_key(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
+            slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
+            slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
         ];
         let resp = fixture.eip1186_response(BRIDGE, &slots);
         let state_root = fixture.state_root();
 
         let mut preimages = Preimages::new();
-        let err = verify_and_record_proof(&mut preimages, state_root, BRIDGE, &slots[..1], &resp)
+        let err = record_trie_storage_proof(&mut preimages, state_root, BRIDGE, &slots[..1], &resp)
             .unwrap_err();
         assert!(matches!(
             err,
@@ -580,14 +579,91 @@ mod tests {
         ));
 
         let swapped = [
-            slot_key(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
-            slot_key(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
+            slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
+            slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
         ];
-        let err = verify_and_record_proof(&mut preimages, state_root, BRIDGE, &swapped, &resp)
+        let err = record_trie_storage_proof(&mut preimages, state_root, BRIDGE, &swapped, &resp)
             .unwrap_err();
         assert!(matches!(
             err,
             ProofError::StorageProofKeyMismatch { index: 0, .. }
         ));
+    }
+
+    /// A one-leaf trie holding `value` at `hashed_key`; the leaf is its own
+    /// root, so a malformed value is the only thing a walk can reach.
+    fn leaf_trie(hashed_key: B256, value: Vec<u8>) -> (B256, Vec<u8>) {
+        let node = alloy_rlp::encode(alloy_trie::nodes::LeafNode::new(
+            Nibbles::unpack(hashed_key),
+            value,
+        ));
+        (keccak256(&node), node)
+    }
+
+    /// Weakened to `.unwrap_or(EMPTY_ROOT_HASH)` this is a soundness hole, not
+    /// merely an untested arm: an undecodable account leaf would mean "empty
+    /// storage", and every slot would then read as zero.
+    #[test]
+    fn an_account_leaf_that_is_not_an_account_is_rejected() {
+        // One leaf at the Bridge's path, holding something that is not a
+        // `TrieAccount`, so no storage root can be taken from it.
+        let (state_root, account_leaf) = leaf_trie(keccak256(BRIDGE), vec![0x01]);
+        let resp = EIP1186AccountProofResponse {
+            address: BRIDGE,
+            account_proof: vec![account_leaf.into()],
+            ..Default::default()
+        };
+
+        let mut preimages = Preimages::new();
+        let err =
+            record_trie_storage_proof(&mut preimages, state_root, BRIDGE, &[], &resp).unwrap_err();
+
+        assert!(matches!(
+            err,
+            ProofError::Read(StorageReadError::MalformedAccountLeaf { address, .. })
+                if address == BRIDGE
+        ));
+        assert!(preimages.is_empty());
+    }
+
+    /// The same for a storage word: weakened to `.unwrap_or(U256::ZERO)` a
+    /// malformed leaf would read as an empty slot.
+    #[test]
+    fn a_storage_leaf_that_is_not_a_word_is_rejected() {
+        let length_slot = slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT);
+        // 33 bytes: one more than a word, so `U256::decode` refuses it.
+        let (storage_root, storage_leaf) =
+            leaf_trie(keccak256(length_slot), alloy_rlp::encode(&[0xffu8; 33][..]));
+        let account = alloy_trie::TrieAccount {
+            nonce: 1,
+            balance: U256::ZERO,
+            storage_root,
+            code_hash: alloy_trie::KECCAK_EMPTY,
+        };
+        let (state_root, account_leaf) = leaf_trie(keccak256(BRIDGE), alloy_rlp::encode(account));
+
+        let resp = EIP1186AccountProofResponse {
+            address: BRIDGE,
+            storage_hash: storage_root,
+            account_proof: vec![account_leaf.into()],
+            storage_proof: vec![alloy_rpc_types_eth::EIP1186StorageProof {
+                key: length_slot.into(),
+                value: U256::ZERO,
+                proof: vec![storage_leaf.into()],
+            }],
+            ..Default::default()
+        };
+
+        let mut preimages = Preimages::new();
+        let err =
+            record_trie_storage_proof(&mut preimages, state_root, BRIDGE, &[length_slot], &resp)
+                .unwrap_err();
+
+        assert!(matches!(
+            err,
+            ProofError::Read(StorageReadError::MalformedStorageLeaf { address, slot, .. })
+                if address == BRIDGE && slot == length_slot
+        ));
+        assert!(preimages.is_empty());
     }
 }
