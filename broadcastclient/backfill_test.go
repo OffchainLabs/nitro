@@ -51,8 +51,8 @@ func TestRestConfigValidate(t *testing.T) {
 }
 
 // mockArchive serves the feed's REST backlog API the way arb-relay does, so the client is tested
-// against the real contract: gzipped bodies, gzip required, and cacheable 404s that never say
-// whether a chunk is unsettled or evicted.
+// against the real thing: gzipped bodies, gzip required, and cacheable 404s for both unsettled and
+// evicted chunks.
 type mockArchive struct {
 	server *httptest.Server
 	// chunks[start] holds the messages of a published chunk.
@@ -174,8 +174,8 @@ func (a *mockArchive) serve(w http.ResponseWriter, r *http.Request) {
 	firstPublished := a.firstPublished
 	a.mu.Unlock()
 	if !published {
-		// Both classes are cacheable 404s; only the max-age differs, which is why the client
-		// must not read it.
+		// The two classes differ only in cache max-age, as on arb-relay; the client never reads it
+		// and the contract does not promise it.
 		if start < firstPublished {
 			w.Header().Set("Cache-Control", "public, max-age=2")
 		} else {
@@ -404,47 +404,47 @@ func TestBackfillerEvictedChunkEndsRun(t *testing.T) {
 }
 
 // TestBackfillerRejectsBadArchive pins that an unusable info body fails the run before any chunk is
-// asked for, and which of those failures are permanent contract violations rather than transient.
+// asked for, and which of those failures are permanent rather than transient.
 func TestBackfillerRejectsBadArchive(t *testing.T) {
 	t.Parallel()
 	const chainId = uint64(9742)
 	messages, verify := signedMessages(t, chainId, 10)
 
 	for _, tc := range []struct {
-		name     string
-		setup    func(a *mockArchive)
-		contract bool
+		name      string
+		setup     func(a *mockArchive)
+		permanent bool
 	}{
 		{
-			name:     "wrong chain id",
-			setup:    func(a *mockArchive) { a.setChainId(chainId + 1) },
-			contract: true,
+			name:      "wrong chain id",
+			setup:     func(a *mockArchive) { a.setChainId(chainId + 1) },
+			permanent: true,
 		},
 		{
 			name: "wrong feed version",
 			setup: func(a *mockArchive) {
 				a.setBadInfoBody([]byte(fmt.Sprintf(`{"chainId":%d,"feedVersion":2,"chunkSize":5}`, chainId)))
 			},
-			contract: true,
+			permanent: true,
 		},
 		{
 			name: "zero chunk size",
 			setup: func(a *mockArchive) {
 				a.setBadInfoBody([]byte(fmt.Sprintf(`{"chainId":%d,"feedVersion":1,"chunkSize":0}`, chainId)))
 			},
-			contract: true,
+			permanent: true,
 		},
 		{
 			name: "absurd chunk size",
 			setup: func(a *mockArchive) {
 				a.setBadInfoBody([]byte(fmt.Sprintf(`{"chainId":%d,"feedVersion":1,"chunkSize":100000000}`, chainId)))
 			},
-			contract: true,
+			permanent: true,
 		},
 		{
-			name:     "unparsable info body",
-			setup:    func(a *mockArchive) { a.setBadInfoBody([]byte("not json")) },
-			contract: false,
+			name:      "unparsable info body",
+			setup:     func(a *mockArchive) { a.setBadInfoBody([]byte("not json")) },
+			permanent: false,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -463,8 +463,8 @@ func TestBackfillerRejectsBadArchive(t *testing.T) {
 			if err == nil {
 				t.Fatal("expected the info fetch to fail")
 			}
-			if got := isContractError(err); got != tc.contract {
-				t.Fatalf("isContractError = %v, expected %v (err: %v)", got, tc.contract, err)
+			if got := isPermanentError(err); got != tc.permanent {
+				t.Fatalf("isPermanentError = %v, expected %v (err: %v)", got, tc.permanent, err)
 			}
 
 			// The info check fails, so the run ends before asking for any chunk.
@@ -518,34 +518,33 @@ func TestBackfillerBaseURL(t *testing.T) {
 }
 
 // TestHTTPStatusPolicy pins how each status is handled: whether a request is retried, and whether a
-// final answer is a permanent contract violation. Only the archive's own final answers skip the
-// retry budget, and of those only a refused gzip contract is permanent.
+// final answer is permanent. Only the archive's own final answers skip the retry budget, and of
+// those only a refused gzip encoding is permanent.
 func TestHTTPStatusPolicy(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		code      int
 		retryable bool
-		contract  bool
+		permanent bool
 	}{
-		{code: http.StatusNotFound, retryable: false, contract: false},
-		{code: http.StatusBadRequest, retryable: false, contract: false},
-		{code: http.StatusNotAcceptable, retryable: false, contract: true},
-		{code: http.StatusForbidden, retryable: true, contract: false},
-		{code: http.StatusRequestTimeout, retryable: true, contract: false},
-		{code: http.StatusTooManyRequests, retryable: true, contract: false},
-		{code: http.StatusInternalServerError, retryable: true, contract: false},
-		{code: http.StatusBadGateway, retryable: true, contract: false},
+		{code: http.StatusNotFound, retryable: false, permanent: false},
+		{code: http.StatusBadRequest, retryable: false, permanent: false},
+		{code: http.StatusNotAcceptable, retryable: false, permanent: true},
+		{code: http.StatusForbidden, retryable: true, permanent: false},
+		{code: http.StatusRequestTimeout, retryable: true, permanent: false},
+		{code: http.StatusTooManyRequests, retryable: true, permanent: false},
+		{code: http.StatusInternalServerError, retryable: true, permanent: false},
+		{code: http.StatusBadGateway, retryable: true, permanent: false},
 	} {
-		status := &httperror.HTTPError{StatusCode: tc.code}
-		if got := retryableStatus(status); got != tc.retryable {
+		if got := retryableStatus(tc.code); got != tc.retryable {
 			t.Errorf("status %v: retryable = %v, expected %v", tc.code, got, tc.retryable)
 		}
-		if got := isContractError(status); got != tc.contract {
-			t.Errorf("status %v: isContractError = %v, expected %v", tc.code, got, tc.contract)
+		if got := isPermanentError(&httperror.HTTPError{StatusCode: tc.code}); got != tc.permanent {
+			t.Errorf("status %v: isPermanentError = %v, expected %v", tc.code, got, tc.permanent)
 		}
 	}
-	if isContractError(errChunkMissing) {
-		t.Error("a missing chunk must not count as a contract violation")
+	if isPermanentError(errChunkMissing) {
+		t.Error("a missing chunk must not count as permanent")
 	}
 }
 
@@ -563,38 +562,44 @@ func TestBackfillerRejectsBadChunk(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name string
-		body func(t *testing.T) []byte
+		name    string
+		body    func(t *testing.T) []byte
+		wantErr string
 	}{
 		{
 			name: "wrong version",
 			body: func(t *testing.T) []byte {
 				return marshal(t, message.BroadcastMessage{Version: 2, Messages: messages[:5]})
 			},
+			wantErr: "has version 2, expected 1",
 		},
 		{
 			name: "short chunk",
 			body: func(t *testing.T) []byte {
 				return marshal(t, message.BroadcastMessage{Version: message.V1, Messages: messages[:3]})
 			},
+			wantErr: "has 3 messages, expected 5",
 		},
 		{
-			name: "non-contiguous sequence numbers",
+			name: "chunk shifted from the requested start",
 			body: func(t *testing.T) []byte {
 				return marshal(t, message.BroadcastMessage{Version: message.V1, Messages: messages[1:6]})
 			},
+			wantErr: "has sequence number 1 at offset 0, expected 0",
 		},
 		{
 			name: "signed by someone else",
 			body: func(t *testing.T) []byte {
 				return marshal(t, message.BroadcastMessage{Version: message.V1, Messages: otherMessages[:5]})
 			},
+			wantErr: "invalid signature at sequence number 0",
 		},
 		{
 			name: "nil message",
 			body: func(t *testing.T) []byte {
 				return []byte(`{"version":1,"messages":[null,null,null,null,null]}`)
 			},
+			wantErr: "has a nil message at offset 0",
 		},
 		{
 			name: "nil inner message",
@@ -606,6 +611,7 @@ func TestBackfillerRejectsBadChunk(t *testing.T) {
 				}
 				return []byte(`{"version":1,"messages":[` + strings.Join(parts, ",") + `]}`)
 			},
+			wantErr: "has an incomplete message at offset 0",
 		},
 		{
 			name: "nil header",
@@ -617,6 +623,7 @@ func TestBackfillerRejectsBadChunk(t *testing.T) {
 				}
 				return []byte(`{"version":1,"messages":[` + strings.Join(parts, ",") + `]}`)
 			},
+			wantErr: "has an incomplete message at offset 0",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -636,13 +643,17 @@ func TestBackfillerRejectsBadChunk(t *testing.T) {
 			if head, _ := streamer.GetMessageCount(); head != 0 {
 				t.Fatalf("head is %v, expected a malformed chunk to be rejected", head)
 			}
+			// And it is rejected for the reason the row describes.
+			if _, err := backfiller.fetchChunk(ctx, 5, 0); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("got %v, expected an error containing %q", err, tc.wantErr)
+			}
 		})
 	}
 }
 
-// TestBackfillerGivesUpWhenNothingLands covers the no-progress guard: if the streamer keeps
-// accepting chunks without the head moving, the run has to stop rather than fetch the same chunk
-// forever. The run is called directly so the chunk count is exact and no timer is involved.
+// TestBackfillerGivesUpWhenNothingLands covers the no-progress guard: if a chunk lands nothing and
+// the head has not moved, the run ends rather than refetching the same chunk. The run is called
+// directly so the chunk count is exact and no timer is involved.
 func TestBackfillerGivesUpWhenNothingLands(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -656,7 +667,7 @@ func TestBackfillerGivesUpWhenNothingLands(t *testing.T) {
 	streamer := &backfillStreamer{refuse: true}
 	backfiller := newTestBackfiller(t, chainId, archive.url(), verify, streamer, lastSeqNum(messages))
 
-	runOnce(t, ctx, backfiller, archive, false, false, backfillMaxNoProgress)
+	runOnce(t, ctx, backfiller, archive, false, false, 1)
 	if head, _ := streamer.GetMessageCount(); head != 0 {
 		t.Fatalf("head is %v, expected the refusing streamer to store nothing", head)
 	}
@@ -700,35 +711,15 @@ func TestBackfillerEndsRunOnStreamerVerdict(t *testing.T) {
 	}
 }
 
-func TestBackfillerRequiresGzip(t *testing.T) {
-	t.Parallel()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	const chainId = uint64(9742)
-	messages, verify := signedMessages(t, chainId, 10)
-	archive := newMockArchive(t, chainId, 5)
-	archive.publish(messages)
-
-	streamer := &backfillStreamer{}
-	backfiller := newTestBackfiller(t, chainId, archive.url(), verify, streamer, lastSeqNum(messages))
-	backfiller.Start(ctx)
-	defer backfiller.StopAndWait()
-	backfiller.Trigger()
-
-	// The archive answers 406 unless the request accepts gzip, so getting anything at all proves
-	// the client left Accept-Encoding to the transport.
-	awaitHead(t, streamer, arbutil.MessageIndex(len(messages)), 5*time.Second)
-}
-
-// TestNewBackfillerRequiresURL pins the config contract: backfill is opt-in, and opting in without
-// an archive to read from is a configuration error rather than a silently disabled feature.
+// TestNewBackfillerRequiresURL pins that backfill is opt-in, and that opting in without an archive
+// to read from is the configuration error Validate reports rather than a silently disabled feature.
 func TestNewBackfillerRequiresURL(t *testing.T) {
 	t.Parallel()
 	config := DefaultTestConfig
 	config.Rest.Enable = true
-	if _, err := NewBackfiller(func() *Config { return &config }, 9742, &backfillStreamer{}, nil, func() arbutil.MessageIndex { return 0 }); err == nil {
-		t.Error("expected an error when no archive url is configured")
+	_, err := NewBackfiller(func() *Config { return &config }, 9742, &backfillStreamer{}, nil, func() arbutil.MessageIndex { return 0 })
+	if err == nil || !strings.Contains(err.Error(), "no url is set") {
+		t.Errorf("got %v, expected the missing url to be reported", err)
 	}
 }
 

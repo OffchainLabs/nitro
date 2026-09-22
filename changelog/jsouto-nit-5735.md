@@ -5,7 +5,7 @@
 - Add `arb/feed/backfill/messages`.
 - Add `arb/feed/backfill/chunks_missing`.
 - Add `arb/feed/backfill/errors`.
-- Add `arb/feed/backfill/contract_errors`.
+- Add `arb/feed/backfill/permanent_errors`.
 
 ### Configuration
 - Add `node.feed.input.rest.enable` (default false).
