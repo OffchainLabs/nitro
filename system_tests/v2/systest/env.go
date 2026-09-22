@@ -161,8 +161,8 @@ func (e *Env) requireFollower() {
 }
 
 // waitFollowersSynced blocks until every follower executes the sequencer's
-// reachable message count, mining an L1 block while behind so batches post and
-// heads advance.
+// reachable message count and agrees on the header at that height, mining an
+// L1 block while behind so batches post and heads advance.
 func (e *Env) waitFollowersSynced() error {
 	target, err := e.L2.Consensus.TxStreamer.GetMessageCount()
 	if err != nil {
@@ -209,12 +209,38 @@ func (e *Env) waitFollowersSynced() error {
 			return fmt.Errorf("%s: advance L1: %w (at %d, want %d)", f.name, sendErr, lastGot, uint64(target))
 		}
 		if werr == nil {
+			if err := e.checkHeaderAtTarget(f, target); err != nil {
+				return err
+			}
 			continue
 		}
 		if lastErr != nil {
 			return fmt.Errorf("%s: %w (last poll error: %w)", f.name, werr, lastErr)
 		}
 		return fmt.Errorf("%s: %w (at %d, want %d)", f.name, werr, lastGot, uint64(target))
+	}
+	return nil
+}
+
+// checkHeaderAtTarget returns an error unless the follower's header at the
+// target height has the sequencer's hash. Equal counts show the same height,
+// not the same state.
+func (e *Env) checkHeaderAtTarget(f *L2Handle, target arbutil.MessageIndex) error {
+	if target == 0 {
+		return nil
+	}
+	lastMsgIdx := target - 1
+	blockNum := new(big.Int).SetUint64(e.L2.ExecNode.ExecEngine.MessageIndexToBlockNumber(lastMsgIdx))
+	seqHeader, err := e.L2.Client.HeaderByNumber(e.Ctx, blockNum)
+	if err != nil {
+		return fmt.Errorf("sequencer header at block %v: %w", blockNum, err)
+	}
+	followerHeader, err := f.Client.HeaderByNumber(e.Ctx, blockNum)
+	if err != nil {
+		return fmt.Errorf("%s: header at block %v: %w", f.name, blockNum, err)
+	}
+	if seqHeader.Hash() != followerHeader.Hash() {
+		return fmt.Errorf("%s: block %v hash %v, sequencer has %v", f.name, blockNum, followerHeader.Hash(), seqHeader.Hash())
 	}
 	return nil
 }
