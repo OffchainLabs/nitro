@@ -346,6 +346,30 @@ func TestBackfillerFillsGap(t *testing.T) {
 	}
 }
 
+// TestBackfillerAlignsMidChunkHead pins the chunk alignment: a head inside a chunk fetches that
+// chunk from its start, and the part already stored is skipped rather than rewritten.
+func TestBackfillerAlignsMidChunkHead(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	const chainId = uint64(9742)
+	messages, verify := signedMessages(t, chainId, 20)
+	archive := newMockArchive(t, chainId, 5)
+	archive.publish(messages)
+
+	// The node holds messages 0 to 5, so the first chunk it needs starts below its head.
+	streamer := &backfillStreamer{head: 6}
+	backfiller := newTestBackfiller(t, chainId, archive.url(), verify, streamer, lastSeqNum(messages))
+
+	// Chunks 5, 10, and 15 close the gap; chunk 0 is never asked for.
+	runOnce(t, ctx, backfiller, archive, true, true, 3)
+	stored := streamer.getMessages()
+	if len(stored) != 14 || stored[0].SequenceNumber != 6 {
+		t.Fatalf("stored %v messages starting at %v, expected 14 starting at 6", len(stored), stored[0].SequenceNumber)
+	}
+}
+
 func TestBackfillerStopsOnMissingChunk(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())

@@ -588,8 +588,8 @@ func createDummyBatchPostingReportTransaction() ([]byte, error) {
 	)
 }
 
-// restBackfillArchive serves the feed's REST backlog API the way arb-relay does, over the chunks
-// it is given.
+// restBackfillArchive is a minimal stand-in for arb-relay's REST backlog API, serving the chunks it
+// is given.
 type restBackfillArchive struct {
 	server    *httptest.Server
 	chainId   uint64
@@ -663,7 +663,7 @@ func TestSequencerFeedRestBackfill(t *testing.T) {
 	defer cancel()
 
 	const chainId = uint64(412346)
-	const chunkSize = uint64(4)
+	const chunkSize = 4
 
 	backlogConfigFetcher := func() *backlog.Config { return &backlog.DefaultTestConfig }
 	wsBroadcastServer := wsbroadcastserver.NewWSBroadcastServer(
@@ -688,6 +688,8 @@ func TestSequencerFeedRestBackfill(t *testing.T) {
 		URL:     archive.server.URL,
 		Timeout: 5 * time.Second,
 	}
+	// A backfilled message below carries a wrong block hash; the node must log it, not stop.
+	builder.nodeConfig.TransactionStreamer.ShutdownOnBlockhashMismatch = false
 	cleanup := builder.Build(t)
 	defer cleanup()
 	testClient := builder.L2
@@ -695,11 +697,12 @@ func TestSequencerFeedRestBackfill(t *testing.T) {
 	userAccount := "User2"
 	builder.L2Info.GenerateAccount(userAccount)
 
-	// One transfer per feed message, starting just above the init message the node already has.
+	// One transfer per feed message, indexed by sequence number; index 0 is the init message the
+	// node already has.
 	const transfer = int64(1e12)
-	const lastMsgIdx = 8
-	txs := make(map[int]*types.Transaction)
-	feedMessages := make(map[int]*message.BroadcastFeedMessage)
+	const lastMsgIdx = 2 * chunkSize
+	txs := make([]*types.Transaction, lastMsgIdx+1)
+	feedMessages := make([]*message.BroadcastFeedMessage, lastMsgIdx+1)
 	for msgIdx := 1; msgIdx <= lastMsgIdx; msgIdx++ {
 		tx := builder.L2Info.PrepareTx("Owner", userAccount, builder.L2Info.TransferGas, big.NewInt(transfer), nil)
 		header := arbostypes.L1IncomingMessageHeader{
@@ -720,22 +723,25 @@ func TestSequencerFeedRestBackfill(t *testing.T) {
 		}
 	}
 
-	// Messages 1 to 3 arrive over the feed as usual, leaving the node's head at 4.
-	for msgIdx := 1; msgIdx <= 3; msgIdx++ {
+	// The rest of the first chunk arrives over the feed as usual, leaving the node's head at the
+	// start of the second.
+	for _, msg := range feedMessages[1:chunkSize] {
 		wsBroadcastServer.Broadcast(&message.BroadcastMessage{
 			Version:  1,
-			Messages: []*message.BroadcastFeedMessage{feedMessages[msgIdx]},
+			Messages: []*message.BroadcastFeedMessage{msg},
 		})
 	}
-	_, err := WaitForTx(ctx, testClient.Client, txs[3].Hash(), time.Second*15)
+	_, err := WaitForTx(ctx, testClient.Client, txs[chunkSize-1].Hash(), time.Second*15)
 	Require(t, err)
 
-	// Messages 4 to 7 are only in the REST backlog, as they would be once the feed has moved on.
-	archive.publish(4, []*message.BroadcastFeedMessage{
-		feedMessages[4], feedMessages[5], feedMessages[6], feedMessages[7],
-	})
+	// The second chunk is only in the REST backlog, as it would be once the feed has moved on. Its
+	// first message carries a wrong block hash, so backfilled messages must reach the same block
+	// hash check as live ones.
+	wrongHash := common.Hash{1}
+	feedMessages[chunkSize].BlockHash = &wrongHash
+	archive.publish(chunkSize, feedMessages[chunkSize:2*chunkSize])
 
-	// Message 8 over the feed opens the gap the backfill has to close.
+	// The message after it over the feed opens the gap the backfill has to close.
 	wsBroadcastServer.Broadcast(&message.BroadcastMessage{
 		Version:  1,
 		Messages: []*message.BroadcastFeedMessage{feedMessages[lastMsgIdx]},
@@ -752,9 +758,9 @@ func TestSequencerFeedRestBackfill(t *testing.T) {
 	}
 
 	if !logHandler.WasLogged(broadcastclients.FeedGapLogMsg) {
-		t.Fatal("the feed gap was not filled from the REST backlog")
+		t.Fatal("the feed gap was not detected")
 	}
-	if logHandler.WasLogged(arbnode.BlockHashFromFeedMismatchLogMsg) {
-		t.Fatal("BlockHashFromFeedMismatchLogMsg was logged unexpectedly")
+	if !logHandler.WasLogged(arbnode.BlockHashFromFeedMismatchLogMsg) {
+		t.Fatal("the wrong block hash on a backfilled message was not checked")
 	}
 }
