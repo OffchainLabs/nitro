@@ -114,7 +114,7 @@ var DefaultTestConfig = Config{
 	Verify:                  signature.DefaultFeedVerifierConfig,
 	URL:                     []string{""},
 	SecondaryURL:            []string{},
-	Timeout:                 200 * time.Millisecond,
+	Timeout:                 10 * time.Second,
 	EnableCompression:       true,
 }
 

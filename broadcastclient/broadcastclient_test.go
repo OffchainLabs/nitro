@@ -763,8 +763,10 @@ func TestBroadcastClientReconnectsOnServerDisconnect(t *testing.T) {
 	Require(t, b1.Start(ctx))
 	defer b1.StopAndWait()
 
+	clientConfig := DefaultTestConfig
+	clientConfig.Timeout = 200 * time.Millisecond
 	broadcastClient, err := newTestBroadcastClient(
-		DefaultTestConfig,
+		clientConfig,
 		b1.ListenerAddr(),
 		chainId,
 		0,
