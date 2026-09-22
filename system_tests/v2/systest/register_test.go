@@ -112,6 +112,27 @@ func TestScheduleSortsLightestFirst(t *testing.T) {
 	}
 }
 
+func TestScheduleSortsExclusiveLast(t *testing.T) {
+	exclusive := newBuilder()
+	exclusive.name = "Exclusive"
+	WithExclusive()(exclusive)
+	stakingValidation := newBuilder()
+	stakingValidation.name = "Max"
+	WithStakingValidation()(stakingValidation)
+	light := newBuilder()
+	light.name = "Light"
+	stubRegistry(t, exclusive, stakingValidation, light)
+
+	out := schedule(scheduleParams{})
+	var got []string
+	for _, it := range out {
+		got = append(got, it.Spec.Name)
+	}
+	if len(got) != 3 || got[0] != "Light" || got[1] != "Max" || got[2] != "Exclusive" {
+		t.Fatalf("got order %v, want [Light Max Exclusive]", got)
+	}
+}
+
 func TestNamedResolvesBeforeDerivation(t *testing.T) {
 	stubRegistry(t)
 
