@@ -2,9 +2,9 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Where a walk gets its preimages from.
 //!
-//! Mirrors Go's `PreimageResolver` / `wavmio.ResolveTypedPreimage`. Natively
-//! it is the recorded [`Preimages`] map; in the machine, the `ReadPreImage`
-//! host-io — hence a trait, not the map.
+//! Mirrors Go's `PreimageResolver` / `wavmio.ResolveTypedPreimage`: the
+//! recorded [`Preimages`] map natively, the `ReadPreImage` host-io in the
+//! machine — hence a trait.
 
 use std::collections::HashMap;
 
@@ -13,7 +13,6 @@ use arb_da_provider::{PreimageType, Preimages};
 
 /// Serves preimages by hash, per hashing scheme.
 pub trait PreimageResolver {
-    /// Returns the bytes whose `ty`-hash is `hash`.
     fn resolve_typed_preimage(
         &self,
         ty: PreimageType,
@@ -49,8 +48,7 @@ impl PreimageResolver for Preimages {
     }
 }
 
-/// A plain keccak bucket, which is all a storage walk needs. It cannot answer
-/// for any other hashing scheme.
+/// A plain keccak bucket, all a storage walk needs; no other scheme.
 impl PreimageResolver for HashMap<B256, Vec<u8>> {
     fn resolve_typed_preimage(
         &self,
@@ -128,7 +126,6 @@ mod tests {
         );
     }
 
-    /// Another scheme is unsupported, not unrecorded: no lookup happened.
     #[test]
     fn a_flat_map_serves_keccak_preimages_only() {
         let bucket = HashMap::from([(HASH, vec![7u8])]);
@@ -171,7 +168,6 @@ mod tests {
         );
     }
 
-    /// Recorder and reader fail the same way whichever resolver is behind them.
     #[test]
     fn resolve_over_a_preimage_map_reports_a_missing_node_the_same_way() {
         let root = B256::repeat_byte(0xaa);

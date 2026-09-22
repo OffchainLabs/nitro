@@ -1,7 +1,6 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-//! Reading the parent chain for recording: a pinned header and the proofs
-//! rooted in it, nothing else.
+//! Reading the parent chain: a pinned header and the proofs rooted in it.
 
 use alloy_primitives::{Address, B256};
 use alloy_provider::{Provider, RootProvider};
@@ -11,7 +10,6 @@ use alloy_transport::{RpcError, TransportErrorKind};
 /// Something went wrong while reading the parent chain.
 #[derive(Debug, thiserror::Error)]
 pub enum ParentChainError {
-    /// RPC call failure.
     #[error(transparent)]
     Transport(#[from] RpcError<TransportErrorKind>),
 }
@@ -19,21 +17,17 @@ pub enum ParentChainError {
 /// Return type for [`ParentChainProofReader`].
 pub type Result<T, E = ParentChainError> = std::result::Result<T, E>;
 
-/// Reads headers and EIP-1186 proofs from the parent chain.
+/// Reads headers and EIP-1186 proofs.
 ///
-/// A lookup that finds nothing returns `Ok(None)`; an `Err(_)` means the
-/// request itself failed.
+/// Nothing found is `Ok(None)`; `Err(_)` means the request itself failed.
 #[async_trait::async_trait]
 pub trait ParentChainProofReader: Send + Sync {
-    /// Returns the header of the block with the given hash.
     async fn header_by_hash(&self, hash: B256) -> Result<Option<Header>>;
 
-    /// Returns the account and storage proofs for `address` as of `block_hash`,
-    /// one storage proof per entry of `keys`.
+    /// One storage proof per entry of `keys`, as of `block_hash`.
     ///
-    /// Blocks are named by hash because a replay names them so, and because a
-    /// height is ambiguous across a reorg: proofs could come from a different
-    /// block than the header they are checked against.
+    /// Named by hash because a replay names blocks so, and because a height is
+    /// ambiguous across a reorg: the proofs could come from another block.
     async fn account_proof(
         &self,
         address: Address,
@@ -166,8 +160,8 @@ mod tests {
         assert!(got.is_none());
     }
 
-    /// An unpinned `get_proof` silently defaults to `latest`, so assert the wire
-    /// form — [`Asserter`] only replays responses and never sees the request.
+    /// An unpinned `get_proof` defaults to `latest`, so assert the wire form:
+    /// [`Asserter`] replays responses and never sees the request.
     #[tokio::test]
     async fn account_proof_asks_for_the_pinned_block_hash_and_slots() {
         use std::sync::{Arc, Mutex};

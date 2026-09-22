@@ -14,13 +14,13 @@ use crate::{
     proof::{record_header, record_trie_storage_proof},
 };
 
-/// Records everything a replay needs to read the Bridge accumulators as of
-/// `block_hash`: the header, the Bridge account, both array lengths, and the
-/// requested elements — in a single `eth_getProof`.
+/// Records what a replay needs to read the Bridge accumulators at
+/// `block_hash`: the header, the account, both lengths, and the requested
+/// elements — in a single `eth_getProof`.
 ///
-/// The lengths are always read, since a replay consults them on every block.
-/// Indices past the end are not rejected: they record an exclusion proof and
-/// read as zero, which is how a replay learns the array ended.
+/// The lengths are always read, since a replay consults them every block.
+/// Indices past the end record an exclusion proof and read as zero, which is
+/// how a replay learns the array ended.
 pub async fn read_and_record_bridge_accumulators<P: ParentChainProofReader>(
     reader: &P,
     block_hash: B256,
@@ -87,10 +87,8 @@ mod tests {
     const BRIDGE: Address = Address::repeat_byte(0xb0);
     const BLOCK_NUMBER: u64 = 1234;
 
-    /// What the fixture Bridge holds: both array lengths, and one entry in each
-    /// array, at the index it sits at. The arrays are deliberately longer than
-    /// the entries recorded in them, so an index in range and one past the end
-    /// are both reachable.
+    /// What the fixture Bridge holds. The arrays are longer than the entries
+    /// in them, so both an in-range and a past-the-end index are reachable.
     const BATCH_COUNT: u64 = 5;
     const BATCH_INDEX: u64 = 4;
     const BATCH_ACC: u64 = 0xacc4;
@@ -132,7 +130,7 @@ mod tests {
         ])
     }
 
-    /// A header pinned to the fixture's state, with a hash matching its encoding.
+    /// A header pinned to the fixture's state, hashing to its own encoding.
     fn header(fixture: &StateFixture) -> Header {
         let inner = alloy_consensus::Header {
             number: BLOCK_NUMBER,
@@ -195,7 +193,6 @@ mod tests {
         );
     }
 
-    /// A replay reaches every value from the recorded preimages alone.
     #[tokio::test]
     async fn recorded_preimages_carry_a_replay_to_every_value() {
         let fixture = fixture();
@@ -307,8 +304,8 @@ mod tests {
         );
     }
 
-    /// A reader answering any slot from the fixture, so a test can ask for one
-    /// the Bridge does not hold and get the exclusion proof a node would serve.
+    /// Answers any slot from the fixture, so a slot the Bridge does not hold
+    /// comes back as the exclusion proof a node would serve.
     fn fixture_reader(state: &StateFixture) -> MockProofReader {
         let mut mock = MockProofReader::new();
         // `fixture()` is deterministic, so the reader's copy is the same state.
@@ -317,8 +314,8 @@ mod tests {
         mock
     }
 
-    /// How a replay learns an accumulator array has ended: the index reads as
-    /// zero, backed by a recorded exclusion proof rather than a missing node.
+    /// How a replay learns an array has ended: zero, backed by a recorded
+    /// exclusion proof rather than a missing node.
     #[tokio::test]
     async fn an_index_past_the_end_reads_as_zero_with_an_exclusion_proof() {
         let fixture = fixture(); // sequencerInboxAccs.length == 5
@@ -346,8 +343,7 @@ mod tests {
         );
     }
 
-    /// The shape a replay actually asks for: the last live index and the one
-    /// past it, in a single request.
+    /// The shape a replay asks for: the last live index and the one past it.
     #[tokio::test]
     async fn a_request_straddling_the_end_of_the_array_reads_both() {
         let fixture = fixture();
@@ -436,15 +432,14 @@ mod tests {
         assert!(preimages.is_empty());
     }
 
-    /// A header that does not hash to the hash it claims is a fault of its own,
-    /// distinct from the wrong-block case below: the node answered for the block
-    /// asked for, but the bytes it served are not that block's.
+    /// Distinct from the wrong-block case below: the node answered for the
+    /// block asked for, but its bytes are not that block's.
     #[tokio::test]
     async fn a_header_that_does_not_match_its_hash_is_refused_before_any_read() {
         let fixture = fixture();
         let claimed = B256::repeat_byte(0x66);
-        // Registered under the claimed hash, so the identity check passes and
-        // the header's own consistency check must catch it.
+        // Registered under the claimed hash, so only the header's own
+        // consistency check can catch it.
         let mut liar = header(&fixture);
         liar.hash = claimed;
         let mut reader = MockProofReader::new();
@@ -467,8 +462,7 @@ mod tests {
         assert!(reader.proof_calls().is_empty());
     }
 
-    /// A valid block that is not the one asked for must be refused before
-    /// anything is read against its state.
+    /// A valid block, just not the one asked for; refused before any read.
     #[tokio::test]
     async fn a_header_for_another_block_is_refused() {
         /// Answers every header lookup with its one block; counts proof fetches.
@@ -525,8 +519,8 @@ mod tests {
         );
     }
 
-    /// The split-boundary fixture: arrays whose recorded entries start at
-    /// index 0, so an uneven request pins where one array ends.
+    /// The split-boundary fixture: entries from index 0, so an uneven request
+    /// pins where one array ends.
     const SPLIT_BATCH_COUNT: u64 = 7;
     const SPLIT_BATCH_ACCS: [u64; 3] = [0x50, 0x51, 0x52];
     const SPLIT_DELAYED_COUNT: u64 = 9;
@@ -654,7 +648,6 @@ mod tests {
         }
     }
 
-    /// An index the recorder was never asked for is an error, not a zero.
     #[tokio::test]
     async fn reading_an_index_the_recorder_was_not_asked_for_is_incomplete() {
         let fixture = fixture();

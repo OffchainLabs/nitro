@@ -4,14 +4,10 @@
 
 use alloy_primitives::{B256, U256, keccak256};
 
-/// Storage slot holding the length of `AbsBridge.delayedInboxAccs`.
-///
-/// Compiled `AbsBridge` layout (`forge inspect`), identical on ERC20 chains.
-/// Consensus once a module root ships; keep in sync with the contracts.
+/// The compiled `AbsBridge` layout (`forge inspect`), identical on ERC20
+/// chains. Consensus once a module root ships; keep in sync with the contracts.
 pub const BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT: u64 = 6;
-/// Storage slot holding the length of `AbsBridge.sequencerInboxAccs`.
 pub const BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT: u64 = 7;
-/// Storage slot holding `AbsBridge.rollup`.
 pub const BRIDGE_ROLLUP_ADDR_SLOT: u64 = 8;
 
 /// The 32-byte storage key of a top-level slot.
@@ -19,11 +15,10 @@ pub fn slot(slot: u64) -> B256 {
     B256::from(U256::from(slot))
 }
 
-/// The slot of `array[index]` for a dynamic array whose length lives at
-/// `array_slot`: `keccak256(pad32(array_slot)) + index`.
+/// The slot of `array[index]`: `keccak256(pad32(array_slot)) + index`.
 ///
-/// This is the *slot*; its trie path is one more keccak. Confusing the two
-/// reads the array's length in place of element 0.
+/// A *slot*; its trie path is one more keccak. Confusing the two reads the
+/// array's length in place of element 0.
 pub fn array_element_slot(array_slot: u64, index: u64) -> B256 {
     let base = U256::from_be_bytes(keccak256(slot(array_slot)).0);
     // Wrapping matches EVM slot arithmetic.

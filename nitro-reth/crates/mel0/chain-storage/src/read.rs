@@ -2,14 +2,12 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Reading the inbox accumulators back out of recorded preimages.
 //!
-//! The replay side of the walk recording exists for: block hash → header →
-//! state root → Bridge account leaf → storage root → accumulator words, via
-//! hash lookups into a [`PreimageResolver`] alone (Go `cmd/replay`'s
-//! `getBlockHeaderByHash` followed by the storage reads).
+//! Block hash → header → state root → Bridge account leaf → storage root →
+//! accumulator words, by hash lookups into a [`PreimageResolver`] alone.
+//! Mirrors Go `cmd/replay`'s `getBlockHeaderByHash` and the reads after it.
 //!
-//! The header is the one preimage whose hash comes from outside the walk, so
-//! its bytes are hashed before they are decoded. Everything below it is
-//! content-addressed by construction.
+//! The header's hash is the one that comes from outside the walk, so its bytes
+//! are hashed before decoding; everything below is content-addressed.
 
 use alloy_consensus::Header;
 use alloy_primitives::{Address, B256, U256, keccak256};
@@ -26,8 +24,7 @@ use crate::{
     trie::{TrieWalkError, read_trie_value},
 };
 
-/// The preimages do not settle a read: an incomplete or malformed proof when
-/// recording, an unreachable value in replay.
+/// The preimages do not settle a read: an incomplete or malformed proof.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum StorageReadError {
     #[error("no header preimage for block {block_hash}: {source}")]
@@ -70,8 +67,7 @@ pub enum StorageReadError {
     },
 }
 
-/// The storage root of `account` under `state_root`; the empty trie's root if
-/// the account is proven absent.
+/// `account`'s storage root under `state_root`; the empty root if absent.
 pub fn storage_root_of<R: PreimageResolver>(
     resolver: &R,
     state_root: B256,
@@ -95,8 +91,7 @@ pub fn storage_root_of<R: PreimageResolver>(
     }
 }
 
-/// The word at `slot` under `storage_root`: `RLP(U256)` in the leaf, zero if
-/// proven absent.
+/// The word at `slot` under `storage_root`; zero if proven absent.
 pub fn storage_word<R: PreimageResolver>(
     resolver: &R,
     account: Address,
@@ -126,19 +121,19 @@ pub fn storage_word<R: PreimageResolver>(
 /// One accumulator access off the Bridge, as recorded and as read back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccumulatorReads {
-    /// `delayedInboxAccs.length` — how many delayed messages the bridge holds.
+    /// `delayedInboxAccs.length`.
     pub delayed_count: u64,
-    /// `sequencerInboxAccs.length` — how many batches have been posted.
+    /// `sequencerInboxAccs.length`.
     pub batch_count: u64,
-    /// The delayed accumulators asked for, in the order they were requested.
+    /// The delayed accumulators asked for, in request order.
     pub delayed_accs: Vec<B256>,
-    /// The sequencer accumulators asked for, in the order they were requested.
+    /// The sequencer accumulators asked for, in request order.
     pub sequencer_accs: Vec<B256>,
 }
 
-/// Reads the Bridge's accumulators as of one block from preimages alone.
+/// Reads the Bridge's accumulators as of one block, from preimages alone.
 ///
-/// Open over `&preimages` natively, or a host-io resolver by value in the machine.
+/// Open over `&preimages` natively, or a host-io resolver in the machine.
 #[derive(Debug)]
 pub struct AccumulatorReader<R> {
     resolver: R,
@@ -148,7 +143,7 @@ pub struct AccumulatorReader<R> {
 }
 
 impl<R: PreimageResolver> AccumulatorReader<R> {
-    /// Resolves the block's header and the Bridge's storage root, ready to read.
+    /// Resolves the header and the Bridge's storage root, ready to read.
     pub fn open(resolver: R, block_hash: B256, bridge: Address) -> Result<Self, StorageReadError> {
         let bytes = resolver
             .resolve_typed_preimage(PreimageType::Keccak256, block_hash)
@@ -176,7 +171,7 @@ impl<R: PreimageResolver> AccumulatorReader<R> {
         })
     }
 
-    /// The pinned block's header, as decoded from its preimage.
+    /// The pinned block's header.
     pub fn header(&self) -> &Header {
         &self.header
     }
@@ -206,7 +201,7 @@ impl<R: PreimageResolver> AccumulatorReader<R> {
             .map(slot_to_u64)
     }
 
-    /// `delayedInboxAccs[index]`; zero past the end, if that exclusion was recorded.
+    /// `delayedInboxAccs[index]`; zero past the end, given its exclusion proof.
     pub fn delayed_acc(&self, index: u64) -> Result<B256, StorageReadError> {
         self.word(array_element_slot(
             BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT,
@@ -214,7 +209,7 @@ impl<R: PreimageResolver> AccumulatorReader<R> {
         ))
     }
 
-    /// `sequencerInboxAccs[index]`; zero past the end, if that exclusion was recorded.
+    /// `sequencerInboxAccs[index]`; zero past the end, given its exclusion proof.
     pub fn sequencer_acc(&self, index: u64) -> Result<B256, StorageReadError> {
         self.word(array_element_slot(
             BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT,
@@ -222,7 +217,7 @@ impl<R: PreimageResolver> AccumulatorReader<R> {
         ))
     }
 
-    /// Both lengths and the requested elements, in the shape the recorder returns.
+    /// Both lengths and the requested elements, as the recorder returns them.
     pub fn read(
         &self,
         sequencer_indices: &[u64],
@@ -258,8 +253,7 @@ mod tests {
         file_header, file_proof_nodes, header_at, keccak_bucket,
     };
 
-    /// The oracle a recording of `slots` for `account` leaves behind, with the
-    /// block hash a replay would be given.
+    /// The oracle a recording of `slots` leaves behind, and its block hash.
     fn record_slots(fixture: &StateFixture, account: Address, slots: &[B256]) -> (Preimages, B256) {
         let mut preimages = Preimages::new();
         let block_hash = file_header(&mut preimages, &header_at(42, fixture.state_root()));
@@ -317,7 +311,7 @@ mod tests {
         assert_eq!(reader.sequencer_acc(1).unwrap(), word(SEQUENCER_ACCS[1]));
         assert_eq!(reader.delayed_acc(0).unwrap(), word(DELAYED_ACCS[0]));
 
-        // Independent oracle, against the fixture's root rather than the reader's.
+        // Independent oracle, against the fixture's root not the reader's.
         let storage_root = fixture.storage_root(BRIDGE);
         for (slot, value) in [
             (
@@ -413,7 +407,6 @@ mod tests {
         assert_eq!(reader.delayed_acc(0).unwrap(), B256::ZERO);
     }
 
-    /// A bare keccak bucket works as well as the typed map.
     #[test]
     fn the_reader_accepts_a_flat_keccak_map() {
         let fixture = bridge_fixture();
@@ -493,7 +486,6 @@ mod tests {
         ));
     }
 
-    /// A node the replay cannot reach is an error, never a zero.
     #[test]
     fn a_missing_storage_node_is_an_error_not_a_zero() {
         let fixture = bridge_fixture();
@@ -544,7 +536,7 @@ mod tests {
         ));
     }
 
-    /// Hand-built one-leaf tries: the answer can come only from the decoded leaf.
+    /// One-leaf tries: the answer can only come from the decoded leaf.
     fn preimages_with_state_leaf(state_leaf: Vec<u8>) -> (Preimages, B256) {
         let state_root = keccak256(&state_leaf);
         let mut preimages = Preimages::new();
@@ -606,8 +598,7 @@ mod tests {
         ));
     }
 
-    /// No fixture root in play: 9 is reachable only through the account leaf's
-    /// storage root.
+    /// No fixture root in play: 9 is reachable only via the account leaf.
     #[test]
     fn the_storage_root_is_the_one_in_the_account_leaf() {
         let length_slot = slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT);

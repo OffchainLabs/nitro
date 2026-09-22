@@ -2,15 +2,10 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Reading the inbox accumulators out of parent-chain contract storage.
 //!
-//! A MEL0 replay reads the Bridge's `sequencerInboxAccs` and `delayedInboxAccs`
-//! out of the state trie at a pinned block, resolving every node from a keccak
-//! preimage oracle that a node populated ahead of time via `eth_getProof`.
-//!
-//! This crate is the replay's half: where the accumulators sit in storage, and
-//! how to read them from oracle contents through a [`PreimageResolver`], which
-//! is a map natively and the `ReadPreImage` host-io in the machine. No IO;
-//! compiles to wasm. Turning a node's `eth_getProof` answers into oracle
-//! contents is the recording side's job, in `mel0-recording`.
+//! The replay's half: where the Bridge's `sequencerInboxAccs` and
+//! `delayedInboxAccs` sit, and how to reach them from a [`PreimageResolver`] —
+//! a map natively, the `ReadPreImage` host-io in the machine. No IO, so it
+//! compiles to wasm. Filling that oracle is `mel0-recording`'s job.
 //!
 //! ```text
 //! header.state_root -> account leaf at keccak256(address) -> TrieAccount.storage_root
@@ -24,7 +19,7 @@ mod read;
 mod slots;
 mod trie;
 
-/// Trie builders and assertion helpers for tests, here and downstream.
+/// Trie builders and assertions, for tests here and downstream.
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test_utils;
 

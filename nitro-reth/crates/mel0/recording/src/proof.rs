@@ -1,10 +1,10 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-//! Turning a node's answers — a header, and an `eth_getProof` response — into
+//! Turning a node's answers — a header and an `eth_getProof` response — into
 //! oracle contents a replay can use.
 //!
-//! Verification reads the values back out of the nodes being recorded, using
-//! the same chain-storage walk the replay runs.
+//! Verification reads the values back out of the nodes being recorded, through
+//! the same walk the replay runs.
 
 use std::collections::HashMap;
 
@@ -78,13 +78,13 @@ pub fn record_header(preimages: &mut Preimages, header: &Header) -> Result<B256,
     Ok(computed_hash)
 }
 
-/// Records the trie nodes of an `eth_getProof` response for `account` and
-/// `slots`, and returns each slot's value in request order.
+/// Records an `eth_getProof` response's trie nodes, returning each slot's
+/// value in request order.
 ///
-/// Values are read *out of the proof* by walking the very nodes being recorded;
-/// the node's reported values are only checked against them. That establishes
-/// what a replay depends on — these nodes reach these values — and rejects a
-/// truncated proof instead of reading it as an empty slot. Nothing is recorded
+/// Values are read *out of the proof*, by walking the nodes being recorded; the
+/// node's own reported values are only checked against them. That establishes
+/// what a replay needs — these nodes reach these values — and rejects a
+/// truncated proof rather than reading it as an empty slot. Nothing is recorded
 /// unless all of it checks out.
 pub fn record_trie_storage_proof(
     preimages: &mut Preimages,
@@ -278,8 +278,8 @@ mod tests {
     }
 
     /// The contract recording exists for: from the state root, hash lookups
-    /// alone reach the account, its storage root, and every value. Asserted with
-    /// alloy-trie's verifier, independent of the walk used while recording.
+    /// alone reach the account, its storage root, and every value. Checked with
+    /// alloy-trie's verifier, independent of the walk that recorded them.
     #[test]
     fn recorded_set_carries_a_replay_from_state_root_to_values() {
         let fixture = bridge_fixture();
@@ -394,8 +394,7 @@ mod tests {
         assert_eq!(slot_to_u64(values[0]), SEQUENCER_ACCS.len() as u64);
     }
 
-    /// `verify_proof` accepts exactly this, so the test also pins that we no
-    /// longer rely on it.
+    /// `verify_proof` accepts exactly this, which is why we do not use it.
     #[test]
     fn a_truncated_proof_is_not_read_as_an_empty_slot() {
         let fixture = bridge_fixture();
@@ -590,8 +589,8 @@ mod tests {
         ));
     }
 
-    /// A one-leaf trie holding `value` at `hashed_key`; the leaf is its own
-    /// root, so a malformed value is the only thing a walk can reach.
+    /// A one-leaf trie: the leaf is its own root, so its value is all a walk
+    /// can reach.
     fn leaf_trie(hashed_key: B256, value: Vec<u8>) -> (B256, Vec<u8>) {
         let node = alloy_rlp::encode(alloy_trie::nodes::LeafNode::new(
             Nibbles::unpack(hashed_key),
@@ -604,8 +603,7 @@ mod tests {
     /// make every slot of the account read as zero.
     #[test]
     fn an_account_leaf_that_is_not_an_account_is_rejected() {
-        // One leaf at the Bridge's path, holding something that is not a
-        // `TrieAccount`, so no storage root can be taken from it.
+        // A leaf at the Bridge's path holding something that is not an account.
         let (state_root, account_leaf) = leaf_trie(keccak256(BRIDGE), vec![0x01]);
         let resp = EIP1186AccountProofResponse {
             address: BRIDGE,
@@ -625,7 +623,6 @@ mod tests {
         assert!(preimages.is_empty());
     }
 
-    /// The same for a storage word: a malformed leaf must not read as zero.
     #[test]
     fn a_storage_leaf_that_is_not_a_word_is_rejected() {
         let length_slot = slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT);
