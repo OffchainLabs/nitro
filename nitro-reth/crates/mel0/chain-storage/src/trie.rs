@@ -65,14 +65,15 @@ pub fn read_trie_value<R: PreimageResolver>(
         let (node, source_hash) = match next {
             TrieNodeRef::Hash(hash) => {
                 // However the resolver failed, the walk cannot fetch this node.
-                let raw = resolver
+                let node_rlp = resolver
                     .resolve_typed_preimage(PreimageType::Keccak256, hash)
                     .map_err(|_| TrieWalkError::MissingNode { hash })?;
-                (decode_node(&raw, hash)?, hash)
+                (decode_node(&node_rlp, hash)?, hash)
             }
-            TrieNodeRef::Inline { bytes, source_hash } => {
-                (decode_node(&bytes, source_hash)?, source_hash)
-            }
+            TrieNodeRef::Inline {
+                node_rlp,
+                source_hash,
+            } => (decode_node(&node_rlp, source_hash)?, source_hash),
         };
 
         match node {
@@ -125,14 +126,17 @@ pub fn read_trie_value<R: PreimageResolver>(
 
 enum TrieNodeRef {
     Hash(B256),
-    Inline { bytes: Vec<u8>, source_hash: B256 },
+    Inline {
+        node_rlp: Vec<u8>,
+        source_hash: B256,
+    },
 }
 
 fn to_trie_node_ref(node: alloy_trie::nodes::RlpNode, source_hash: B256) -> TrieNodeRef {
     match node.as_hash() {
         Some(hash) => TrieNodeRef::Hash(hash),
         None => TrieNodeRef::Inline {
-            bytes: node.to_vec(),
+            node_rlp: node.to_vec(),
             source_hash,
         },
     }
@@ -411,11 +415,27 @@ mod tests {
         );
     }
 
+    /// Wraps already-encoded `items` in an RLP list header.
+    fn rlp_list(items: &[&[u8]]) -> Vec<u8> {
+        let payload = items.concat();
+        let mut out = Vec::new();
+        alloy_rlp::Header {
+            list: true,
+            payload_length: payload.len(),
+        }
+        .encode(&mut out);
+        out.extend_from_slice(&payload);
+        out
+    }
+
+    /// Encodes `bytes` as an RLP string.
+    fn rlp_string(bytes: &[u8]) -> Vec<u8> {
+        alloy_rlp::encode(bytes)
+    }
+
     /// A two-item `[packed_path, value]` list — the shape of a leaf or extension.
     fn two_item_node(packed_path: &[u8], value: &[u8]) -> Vec<u8> {
-        let mut out = Vec::new();
-        alloy_rlp::encode_list::<&[u8], [u8]>(&[packed_path, value], &mut out);
-        out
+        rlp_list(&[&rlp_string(packed_path), &rlp_string(value)])
     }
 
     /// Compact path: a flag byte (odd flags carry the first nibble), then packed
@@ -478,11 +498,10 @@ mod tests {
 
     /// A 17-item branch whose only child sits at nibble 0, referenced by hash.
     fn branch_with_first_child(child: B256) -> Vec<u8> {
-        let mut out = vec![0xf1, 0xa0];
-        out.extend_from_slice(child.as_slice());
+        let mut items = vec![rlp_string(child.as_slice())];
         // The 15 remaining children and the value slot, all empty.
-        out.extend(std::iter::repeat_n(0x80, 16));
-        out
+        items.extend(std::iter::repeat_n(rlp_string(&[]), 16));
+        rlp_list(&items.iter().map(Vec::as_slice).collect::<Vec<_>>())
     }
 
     /// With the whole key walked there is no nibble left to pick a child by, so
@@ -508,8 +527,8 @@ mod tests {
     }
 
     /// A node can point a child at `EMPTY_ROOT_HASH` and supply its one-byte
-    /// preimage. Read as an absence that would turn a malformed proof into a
-    /// slot that reads as zero.
+    /// preimage. Reading that as an absence would make a malformed proof look
+    /// like a slot holding zero.
     #[test]
     fn an_empty_root_reached_mid_walk_is_an_error_not_an_absence() {
         let target = B256::repeat_byte(0xab);
@@ -527,9 +546,8 @@ mod tests {
     }
 
     /// A child's position in `stack` is a popcount of the mask bits below our
-    /// nibble, so it only means anything where a branch has children on both
-    /// sides of the one we take. A branch holding all sixteen exercises every
-    /// nibble and every index, including the widest shift.
+    /// nibble, so it only means anything on a branch with children either side
+    /// of ours. One holding all sixteen covers every nibble and every index.
     #[test]
     fn every_nibble_of_a_full_branch_reaches_its_own_child() {
         let leaves: Vec<(B256, Vec<u8>)> = (0u8..16)
@@ -551,9 +569,9 @@ mod tests {
         }
     }
 
-    /// Stopping at a diverging extension is only visibly different from
-    /// following it when the child is named by a hash: here, one nothing
-    /// recorded, so following it would be an error rather than an absence.
+    /// Stopping at a diverging extension differs from following it only when
+    /// the child is named by a hash. This one names a hash nothing recorded, so
+    /// following it would be an error rather than an absence.
     #[test]
     fn a_diverging_extension_proves_absence_without_following_its_child() {
         let target = B256::repeat_byte(0xab);
@@ -584,11 +602,10 @@ mod tests {
     /// inlined, so a long first item must not be measured as a path.
     #[test]
     fn a_node_whose_first_item_is_a_long_list_is_undecodable_not_oversized() {
-        // [[0x11 x40], 0x02]: a first item long enough to measure as an
-        // over-long path if it were mistaken for one.
-        let mut raw = vec![0xea, 0xe8];
-        raw.extend_from_slice(&[0x11; 40]);
-        raw.push(0x02);
+        // A first item long enough to measure as an over-long path, were it
+        // mistaken for one.
+        let long_list = rlp_list(&[&[0x11u8; 40][..]]);
+        let raw = rlp_list(&[&long_list, &[0x02][..]]);
         let hash = keccak256(&raw);
         let nodes = HashMap::from([(hash, raw)]);
 
@@ -601,12 +618,10 @@ mod tests {
     /// A node is always a list, so a string's contents must not be read as one.
     #[test]
     fn a_string_whose_contents_resemble_a_long_path_is_undecodable_not_oversized() {
-        // A 40-byte string whose contents, read as a node's would be, parse as
-        // a 33-byte odd-flagged path: 65 nibbles. The short form `0xa8` is
-        // deliberate — `0xb8 0x28` is non-canonical RLP, which alloy rejects at
-        // the outer header, so the walk would never reach the check.
-        let mut raw = vec![0xa8, 0xa1, ExtensionNode::ODD_FLAG];
-        raw.extend_from_slice(&[0x00; 38]);
+        // A string whose contents, read as a node's would be, parse as a
+        // 33-byte odd-flagged path: 65 nibbles.
+        let path = rlp_string(&packed_path(ExtensionNode::ODD_FLAG, &[0x00; 32]));
+        let raw = rlp_string(&[&path[..], &[0x00; 6][..]].concat());
         let hash = keccak256(&raw);
         let nodes = HashMap::from([(hash, raw)]);
 

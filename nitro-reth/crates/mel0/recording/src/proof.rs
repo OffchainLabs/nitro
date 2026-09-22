@@ -600,9 +600,8 @@ mod tests {
         (keccak256(&node), node)
     }
 
-    /// Weakened to `.unwrap_or(EMPTY_ROOT_HASH)` this is a soundness hole, not
-    /// merely an untested arm: an undecodable account leaf would mean "empty
-    /// storage", and every slot would then read as zero.
+    /// An undecodable account leaf must not read as empty storage, which would
+    /// make every slot of the account read as zero.
     #[test]
     fn an_account_leaf_that_is_not_an_account_is_rejected() {
         // One leaf at the Bridge's path, holding something that is not a
@@ -626,8 +625,7 @@ mod tests {
         assert!(preimages.is_empty());
     }
 
-    /// The same for a storage word: weakened to `.unwrap_or(U256::ZERO)` a
-    /// malformed leaf would read as an empty slot.
+    /// The same for a storage word: a malformed leaf must not read as zero.
     #[test]
     fn a_storage_leaf_that_is_not_a_word_is_rejected() {
         let length_slot = slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT);
