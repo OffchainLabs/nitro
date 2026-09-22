@@ -2381,7 +2381,7 @@ func setupProgramTestWithScheme(t *testing.T, jit bool, stateScheme string, buil
 ) {
 	ctx, cancel := context.WithCancel(context.Background())
 
-	builder := NewNodeBuilder(ctx).DefaultConfig(t, true).WithPreBoldDeployment()
+	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
 
 	for _, opt := range builderOpts {
 		opt(builder)

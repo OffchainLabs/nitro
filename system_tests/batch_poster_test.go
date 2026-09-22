@@ -23,6 +23,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/log"
+	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/params/forks"
 
 	"github.com/offchainlabs/nitro/arbnode"
@@ -816,11 +817,17 @@ func TestBatchPosterL1SurplusMatchesBatchGasFlaky(t *testing.T) {
 	builder.nodeConfig.DelayedSequencer.FinalizeDistance = 1
 	cleanup := builder.Build(t)
 	defer cleanup()
-	// Set chain params: GasFloorPerToken for fusaka, but dont charge L1 to make pricing easier
+	// Set chain params, but dont charge L1 to make pricing easier
+	gasFloorPerToken := params.TxCostFloorPerToken
+	if resolveExternalL1Fork(t) >= forks.Amsterdam {
+		// ArbOS still counts a zero byte as one token where EIP-7976 counts four,
+		// so this only matches while the batch below stays near-incompressible.
+		gasFloorPerToken = params.TxCostFloorPerToken7976
+	}
 	ownerAuth := builder.L2Info.GetDefaultTransactOpts("Owner", ctx)
 	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, builder.L2.Client)
 	Require(t, err)
-	tx, err := arbOwner.SetParentGasFloorPerToken(&ownerAuth, uint64(10))
+	tx, err := arbOwner.SetParentGasFloorPerToken(&ownerAuth, gasFloorPerToken)
 	Require(t, err)
 	_, err = EnsureTxSucceeded(ctx, builder.L2.Client, tx)
 	Require(t, err)
@@ -1062,7 +1069,6 @@ func TestBatchPosterPostsReportOnlyBatchAfterMaxEmptyBatchDelay(t *testing.T) {
 
 	builder := NewNodeBuilder(ctx).
 		DefaultConfig(t, true).
-		WithPreBoldDeployment().
 		TakeOwnership()
 
 	// Enable delayed sequencer and set fast finalization so reports appear quickly on L2

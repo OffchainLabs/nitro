@@ -6,9 +6,11 @@
 //! sees it; it is classified here from the transaction fields and added to the
 //! per-tx accumulator.
 
-use arb_primitives::multigas::{MultiGas, ResourceKind};
+use arb_primitives::{
+    TX_MIN_GAS,
+    multigas::{MultiGas, ResourceKind},
+};
 
-const TX_GAS: u64 = 21_000;
 const TX_GAS_CREATE: u64 = 53_000;
 const TX_DATA_NONZERO: u64 = 16; // TxDataNonZeroGasEIP2028
 const TX_DATA_ZERO: u64 = 4; // TxDataZeroGas
@@ -36,7 +38,7 @@ pub fn intrinsic_multigas(input: IntrinsicInput) -> MultiGas {
     let base = if input.is_create {
         TX_GAS_CREATE
     } else {
-        TX_GAS
+        TX_MIN_GAS
     };
     let init_code = if input.is_create {
         input.init_code_words * INIT_CODE_WORD
