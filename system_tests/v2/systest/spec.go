@@ -120,6 +120,12 @@ type Spec struct {
 	// AnyTrustFastConfirmer, and stretches the confirmation period out of reach
 	// so only fast confirmation can advance the confirmed assertion.
 	FastConfirm bool
+	// SafeFastConfirm points AnyTrustFastConfirmer at a Safe owned by both
+	// staking followers' validators, so neither confirms without the other.
+	SafeFastConfirm bool
+	// SafeQuorumUnmet builds the same Safe but only the first staker, leaving
+	// the Safe's threshold out of reach however long a scenario waits.
+	SafeQuorumUnmet bool
 	// FollowerExec is the external exec client binary the follower runs on,
 	// attached over RPC. Empty = in-process geth.
 	FollowerExec string

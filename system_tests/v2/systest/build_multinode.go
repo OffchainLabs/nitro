@@ -32,19 +32,51 @@ func buildMultiNodeStack(t *testing.T, ctx context.Context, spec Spec, overrides
 	rb.stage(seqCleanup)
 	defer rb.run()
 
-	follower, followerCleanup := buildFollowerNode(t, ctx, spec, overrides, env)
-	env.L2Followers = append(env.L2Followers, follower)
+	var cleanups []func()
+	teardown := func() {
+		for i := len(cleanups) - 1; i >= 0; i-- {
+			cleanups[i]()
+		}
+		seqCleanup()
+	}
+	for _, fp := range followersFor(spec) {
+		follower, followerCleanup := buildFollowerNode(t, ctx, spec, overrides, env, fp)
+		cleanups = append(cleanups, followerCleanup)
+		// rollbackGuard holds one function, so re-stage the whole teardown
+		// rather than this follower's alone.
+		rb.stage(teardown)
+		env.L2Followers = append(env.L2Followers, follower)
+	}
 
 	rb.commit()
-	return env, func() {
-		followerCleanup()
-		seqCleanup()
+	return env, teardown
+}
+
+// followerParams names one staking follower: its node name, its L1 validator
+// account, and its strategy. A Safe fast-confirmer has to own that account.
+type followerParams struct {
+	name             string
+	validatorAccount string
+	strategy         string
+}
+
+// followersFor lists the followers a topology builds. Only the Safe variant
+// needs a second staker. Its ResolveNodes strategy confirms assertions without
+// posting any of its own.
+func followersFor(spec Spec) []followerParams {
+	primary := followerParams{name: "follower", validatorAccount: "Validator", strategy: "MakeNodes"}
+	if !spec.SafeFastConfirm {
+		return []followerParams{primary}
+	}
+	return []followerParams{
+		primary,
+		{name: "follower-2", validatorAccount: "Validator2", strategy: "ResolveNodes"},
 	}
 }
 
 // buildFollowerNode spins a non-sequencer L2 reusing the sequencer's L1 setup.
 // Under TopologyStakingValidation it also runs block validation and a staker.
-func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides, env *Env) (*L2Handle, func()) {
+func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides, env *Env, fp followerParams) (*L2Handle, func()) {
 	t.Helper()
 
 	if spec.FollowerExec != "" {
@@ -61,9 +93,9 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 	if spec.Topology == TopologyStakingValidation {
 		mustEnableValidation(t, execCfg, nodeConfig, "staker requires wasm machines")
 		nodeConfig.Staker.Enable = true
-		nodeConfig.Staker.Strategy = "MakeNodes"
-		tuneBoldStakerForSimulatedL1(nodeConfig, spec)
-		opts := env.L1.Info.GetDefaultTransactOpts("Validator", ctx)
+		nodeConfig.Staker.Strategy = fp.strategy
+		tuneBoldStakerForSimulatedL1(nodeConfig, spec, fp)
+		opts := env.L1.Info.GetDefaultTransactOpts(fp.validatorAccount, ctx)
 		validatorTxOpts = &opts
 	}
 
@@ -72,14 +104,14 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 
 	_, stack, executionDB, consensusDB, blockchain := createBlockChain(
 		t, chainConfig, stackCfg, execCfg, env.L1.initMsg, spec.arbOSInit, overrides.InitData)
-	rb.stage(func() { blockchain.Stop(); closeStack("follower", stack) })
+	rb.stage(func() { blockchain.Stop(); closeStack(fp.name, stack) })
 
-	execNode, fatalCh := newExecNode(t, ctx, "follower", stack, executionDB, blockchain, execCfg, env.L1.Client, env.L2.Consensus.ParentChain)
+	execNode, fatalCh := newExecNode(t, ctx, fp.name, stack, executionDB, blockchain, execCfg, env.L1.Client, env.L2.Consensus.ParentChain)
 	seqTxOpts, dataSigner := sequencerCredentials(ctx, env.L1.Info)
-	consensusNode := newConsensusNode(t, ctx, "follower", stack, execNode, consensusDB, nodeConfig, blockchain.Config(),
+	consensusNode := newConsensusNode(t, ctx, fp.name, stack, execNode, consensusDB, nodeConfig, blockchain.Config(),
 		env.L1.Client, env.L2.Consensus.DeployInfo, validatorTxOpts, seqTxOpts, dataSigner, fatalCh, env.L1.blobReader, env.L1.wasmRoot, env.L2.Consensus.ParentChain)
 
-	handle, fullCleanup := startNode(t, ctx, &rb, env, "follower", env.L2.Info, stack, execNode, consensusNode, fatalCh, nil)
+	handle, fullCleanup := startNode(t, ctx, &rb, env, fp.name, env.L2.Info, stack, execNode, consensusNode, fatalCh, nil)
 
 	rb.commit()
 	return handle, fullCleanup
@@ -87,16 +119,17 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 
 // tuneBoldStakerForSimulatedL1 keeps the staker responsive on the devnet parent chain,
 // which finalizes in 32-block epochs and holds no batch yet when the follower starts.
-func tuneBoldStakerForSimulatedL1(nodeConfig *arbnode.Config, spec Spec) {
+func tuneBoldStakerForSimulatedL1(nodeConfig *arbnode.Config, spec Spec, fp followerParams) {
 	nodeConfig.Bold.AssertionPostingInterval = time.Second
 	nodeConfig.Bold.AssertionScanningInterval = time.Second
 	nodeConfig.Bold.RPCBlockNumber = "latest"
 	nodeConfig.Bold.StateProviderConfig.CheckBatchFinality = false
-	nodeConfig.Bold.StateProviderConfig.ValidatorName = "follower"
-	if spec.FastConfirm {
+	nodeConfig.Bold.StateProviderConfig.ValidatorName = fp.name
+	if spec.FastConfirm || spec.SafeFastConfirm || spec.SafeQuorumUnmet {
 		nodeConfig.Bold.EnableFastConfirmation = true
-		// The confirmation loop retries on this interval, a minute by default,
-		// which a scenario would otherwise spend waiting.
+		// Lowering this pays off only for fast confirmation. Under ordinary
+		// confirmation a per-second retry on every posted assertion starves the
+		// parent chain a scenario is mining, turning a 70s wait into a timeout.
 		nodeConfig.Bold.AssertionConfirmingInterval = time.Second
 	}
 }

@@ -381,6 +381,31 @@ func WithFastConfirmation() TestOption {
 	}
 }
 
+// WithSafeFastConfirmation points the rollup's AnyTrustFastConfirmer at a Safe
+// that both staking followers' validators own, so neither confirms alone. This
+// option builds the second follower. Requires WithStakingValidation.
+func WithSafeFastConfirmation() TestOption {
+	return func(b *builder) {
+		if b.safeConfirm {
+			panic("systest: WithSafeFastConfirmation applied twice")
+		}
+		b.safeConfirm = true
+	}
+}
+
+// WithSafeFastConfirmationWithoutQuorum deploys the same Safe as
+// WithSafeFastConfirmation but starts only the first staker. The threshold then
+// stays out of reach for as long as a scenario watches. Requires
+// WithStakingValidation.
+func WithSafeFastConfirmationWithoutQuorum() TestOption {
+	return func(b *builder) {
+		if b.safeUnmet {
+			panic("systest: WithSafeFastConfirmationWithoutQuorum applied twice")
+		}
+		b.safeUnmet = true
+	}
+}
+
 // setTopology pins the node layout, rejecting a second topology option.
 func setTopology(b *builder, topo Topology, name string) {
 	if b.topology == topo {

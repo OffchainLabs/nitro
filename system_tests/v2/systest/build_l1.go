@@ -46,8 +46,8 @@ import (
 
 // defaultL1Accounts are funded at L1 genesis: RollupOwner deploys the rollup,
 // Sequencer is batch poster + data signer, User drives the delayed inbox.
-// Validator stakes in the staking-validation topology.
-var defaultL1Accounts = []string{"RollupOwner", "Sequencer", "Validator", "User"}
+// Validator and Validator2 stake in the staking-validation topology.
+var defaultL1Accounts = []string{"RollupOwner", "Sequencer", "Validator", "Validator2", "User"}
 
 const (
 	blockChallengeLeafHeight     = uint64(1 << 5)
@@ -99,7 +99,14 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 		t.Fatalf("no wasm module root found under target/machines; run `make build-replay-env`")
 	}
 
-	addresses, initMsg := deployRollup(t, ctx, l1.info, l1.client, chainConfig, wasmModuleRoot, rollupDeployParamsFor(spec, l1.info))
+	deployParams := rollupDeployParamsFor(spec, l1.info)
+	if spec.SafeFastConfirm || spec.SafeQuorumUnmet {
+		safe := deployFastConfirmSafe(t, ctx, l1.info, l1.client,
+			[]common.Address{l1.info.GetAddress("Validator"), l1.info.GetAddress("Validator2")})
+		l1.info.SetContract("FastConfirmSafe", safe)
+		deployParams.AnyTrustFastConfirmer = safe
+	}
+	addresses, initMsg := deployRollup(t, ctx, l1.info, l1.client, chainConfig, wasmModuleRoot, deployParams)
 
 	nodeFetcher := newConfigFetcher(nodeConfig)
 	// l1Reader's poll loop is never started here; the consensus node builds and
@@ -300,12 +307,18 @@ type rollupDeployParams struct {
 }
 
 func rollupDeployParamsFor(spec Spec, parentInfo *arbtest.BlockchainTestInfo) rollupDeployParams {
-	if !spec.FastConfirm {
+	switch {
+	case spec.FastConfirm:
+		return rollupDeployParams{
+			ConfirmPeriodBlocks:   fastConfirmPeriodBlocks,
+			AnyTrustFastConfirmer: parentInfo.GetAddress("Validator"),
+		}
+	case spec.SafeFastConfirm, spec.SafeQuorumUnmet:
+		// The confirmer is the Safe, which buildL1L2Node deploys once the
+		// owners exist.
+		return rollupDeployParams{ConfirmPeriodBlocks: fastConfirmPeriodBlocks}
+	default:
 		return rollupDeployParams{ConfirmPeriodBlocks: defaultConfirmPeriodBlocks}
-	}
-	return rollupDeployParams{
-		ConfirmPeriodBlocks:   fastConfirmPeriodBlocks,
-		AnyTrustFastConfirmer: parentInfo.GetAddress("Validator"),
 	}
 }
 
