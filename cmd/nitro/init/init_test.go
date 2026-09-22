@@ -13,12 +13,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/big"
 	"net"
 	"net/http"
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -39,12 +41,10 @@ import (
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbos/programs"
-	"github.com/offchainlabs/nitro/bold/protocol"
 	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/cmd/conf"
 	"github.com/offchainlabs/nitro/cmd/nitro/config"
 	"github.com/offchainlabs/nitro/execution/gethexec"
-	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
 	"github.com/offchainlabs/nitro/statetransfer"
 	"github.com/offchainlabs/nitro/util/dbutil"
 	"github.com/offchainlabs/nitro/util/testhelpers"
@@ -2615,41 +2615,51 @@ func TestShouldValidateGenesisAssertion(t *testing.T) {
 }
 
 func TestValidateGenesisAssertion(t *testing.T) {
+	logHandler := testhelpers.InitTestLog(t, slog.LevelInfo)
+	validatedPattern := regexp.QuoteMeta("Genesis assertion validated")
+
 	genesisHash := common.HexToHash("0xaa")
-	otherHash := common.HexToHash("0xbb")
-	zeroState := rollupgen.AssertionState{GlobalState: rollupgen.GlobalState{}}
-	nonNullMatching := rollupgen.AssertionState{GlobalState: rollupgen.GlobalState{
-		Bytes32Vals: [2][32]byte{genesisHash, {}},
-		U64Vals:     [2]uint64{1, 0},
-	}}
-	nonNullMismatching := rollupgen.AssertionState{GlobalState: rollupgen.GlobalState{
-		Bytes32Vals: [2][32]byte{otherHash, {}},
-		U64Vals:     [2]uint64{1, 0},
-	}}
+	sendRoot := common.HexToHash("0xbb")
+	assertionHash := common.HexToHash("0xcc")
+	rollupAddrs := &chaininfo.RollupAddresses{
+		Rollup: common.HexToAddress("0x042b2e6c5e99d4c521bd49beed5e99651d9b0cf4"),
+		Bridge: common.HexToAddress("0x38f918d0e9f1b721edaa41302e399fa1b79333a9"),
+	}
 
 	for _, tc := range []struct {
-		name        string
-		before      rollupgen.AssertionState
-		after       rollupgen.AssertionState
-		hasAccounts bool
-		wantErrSub  string
+		name          string
+		kind          genesisAssertionKind
+		hasAccounts   bool
+		wantErrSub    string
+		wantValidated bool
 	}{
-		{"null assertion without accounts is allowed", zeroState, zeroState, false, ""},
-		{"null assertion with accounts is rejected", zeroState, zeroState, true, "accounts in the init data"},
-		{"non-null assertion with matching block hash is allowed", zeroState, nonNullMatching, false, ""},
-		{"non-null assertion with matching block hash and accounts is allowed", zeroState, nonNullMatching, true, ""},
-		{"non-null assertion with mismatching block hash is rejected", zeroState, nonNullMismatching, false, "doesn't match the genesis blockHash"},
+		{name: "null assertion without accounts is allowed", kind: genesisNull, hasAccounts: false, wantValidated: true},
+		{name: "null assertion with accounts is rejected", kind: genesisNull, hasAccounts: true, wantErrSub: "accounts in the init data"},
+		{name: "assertion matching the local genesis is allowed", kind: genesisMatchesLocal, hasAccounts: false, wantValidated: true},
+		{name: "assertion matching the local genesis is allowed with accounts", kind: genesisMatchesLocal, hasAccounts: true, wantValidated: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			info := &protocol.AssertionCreatedInfo{BeforeState: tc.before, AfterState: tc.after}
-			err := validateGenesisAssertion(info, [32]byte{}, genesisHash, common.Hash{}, tc.hasAccounts)
+			logHandler.Clear()
+			// None of these kinds reach the parent chain, so a nil userLogic is
+			// enough. genesisAnchored does, and is covered by
+			// TestGenesisAssertionMigratedChain and friends in system_tests.
+			err := validateGenesisAssertion(context.Background(), tc.kind, assertionHash, genesisHash, sendRoot, tc.hasAccounts, nil, rollupAddrs, big.NewInt(412346))
 			if tc.wantErrSub == "" {
 				require.NoError(t, err)
 			} else {
 				require.ErrorContains(t, err, tc.wantErrSub)
 			}
+			require.Equal(t, tc.wantValidated, logHandler.WasLoggedAtLevel(validatedPattern, slog.LevelInfo))
 		})
 	}
+}
+
+func TestAssertionExistsShortCircuitsOnZeroHash(t *testing.T) {
+	// getAssertionStorage reverts on the zero hash, so it must never be asked.
+	// A nil userLogic proves we didn't.
+	exists, err := assertionExists(context.Background(), nil, [32]byte{})
+	require.NoError(t, err)
+	require.False(t, exists)
 }
 
 func Require(t *testing.T, err error, text ...interface{}) {

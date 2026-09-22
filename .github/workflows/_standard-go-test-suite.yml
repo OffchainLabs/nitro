@@ -20,6 +20,12 @@ jobs:
     uses: ./.github/workflows/_go-tests.yml
     secrets: inherit
     with:
+      # Both callers run a shorter job on the same commit that saves the Go
+      # build cache: `fast`, ungated in merge.yml and sharing go-tests'
+      # `code_changed` gate in ci.yml, plus `validation-tests` and
+      # zk-proving.yml on the PR path. So these legs restore without racing to
+      # save it. nightly-ci.yml runs none of them and keeps the default.
+      cache-save: false
       # The fork stays in run-name (it names artifacts, which must be unique
       # across forks) but not in the job label — the caller's matrix shows it.
       run-name: ${{ matrix.test-mode }}-${{ inputs.l1-fork }}

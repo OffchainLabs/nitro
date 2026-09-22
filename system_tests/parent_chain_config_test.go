@@ -62,7 +62,8 @@ func TestParentChainEthConfigPolling(t *testing.T) {
 		t.Fatal("ParentChain did not fetch blob config from L1 eth_config within timeout")
 	}
 
-	// The test L1 uses AllDevChainProtocolChanges which has the Osaka blob config
+	// Osaka blob parameters are what the external L1 reports under every preset
+	// in l1-forks.json, so this expectation needs no fork guard.
 	expectedBlobConfig := params.DefaultOsakaBlobConfig
 	if blobConfig.Target != expectedBlobConfig.Target {
 		t.Errorf("blob config target mismatch: got %d, want %d", blobConfig.Target, expectedBlobConfig.Target)

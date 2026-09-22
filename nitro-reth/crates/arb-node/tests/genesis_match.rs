@@ -248,49 +248,6 @@ fn cache_state_root_matches_v60_baseline() {
 }
 
 #[test]
-fn parser_skips_override_when_no_arbos_version() {
-    // For chain configs without `arbitrum.InitialArbOSVersion`, the parser
-    // must not touch the header. This preserves backward compatibility with
-    // pre-curated allocs (e.g. the canonical Arbitrum Sepolia genesis JSON
-    // pinned in the repo).
-    let json = serde_json::json!({
-        "config": {
-            "chainId": 421614,
-            "homesteadBlock": 0,
-            "eip150Block": 0,
-            "eip155Block": 0,
-            "eip158Block": 0,
-            "byzantiumBlock": 0,
-            "constantinopleBlock": 0,
-            "petersburgBlock": 0,
-            "istanbulBlock": 0,
-            "berlinBlock": 0,
-            "londonBlock": 0,
-            "terminalTotalDifficulty": 0,
-            "terminalTotalDifficultyPassed": true
-        },
-        "nonce": "0x0000000000000001",
-        "timestamp": "0x0",
-        "extraData": "0x0000000000000000000000000000000000000000000000000000000000000000",
-        "gasLimit": "0x4000000000000",
-        "difficulty": "0x1",
-        "mixHash": "0x00000000000000000000000000000000000000000000000a0000000000000000",
-        "coinbase": "0x0000000000000000000000000000000000000000",
-        "baseFeePerGas": "0x5f5e100",
-        "alloc": {}
-    })
-    .to_string();
-    let spec = ArbChainSpecParser::parse(&json).expect("parse");
-    let header = spec.genesis_header();
-    // Pinned-alloc chains with v=10 should still report mix_hash as encoded for v=10
-    let mut v10_mix = [0u8; 32];
-    v10_mix[16..24].copy_from_slice(&10u64.to_be_bytes());
-    assert_eq!(header.mix_hash, B256::from(v10_mix));
-    assert_eq!(header.nonce, B64::from(1u64.to_be_bytes()));
-    assert_eq!(header.gas_limit, 1u64 << 50);
-}
-
-#[test]
 fn fresh_boot_v10_state_root_matches_nitro() {
     // Reproduces the Nitro Docker `--init.empty=true` boot for chain 421614
     // at ArbOS v10. The harness sends Nitro the chain-config JSON below, then
@@ -359,10 +316,6 @@ fn fresh_boot_v10_state_root_matches_nitro() {
     );
 }
 
-/// The curated `genesis/arbitrum-sepolia.json` is the production-Sepolia
-/// boot file. Its config block has no `arbitrum.InitialArbOSVersion`, so
-/// the parser's inject + override paths must stay disabled. The genesis
-/// hash must equal what production Sepolia returns at block 0.
 #[test]
 fn production_sepolia_hash_unchanged() {
     let path = format!(

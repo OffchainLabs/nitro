@@ -17,6 +17,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"reflect"
 	"strconv"
@@ -52,12 +53,14 @@ import (
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/params/forks"
+	"github.com/ethereum/go-ethereum/rlp"
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbnode/parent"
 	"github.com/offchainlabs/nitro/arbos"
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
 	arbosutil "github.com/offchainlabs/nitro/arbos/util"
+	"github.com/offchainlabs/nitro/arbstate"
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/blsSignatures"
 	"github.com/offchainlabs/nitro/bold/testing/setup"
@@ -352,6 +355,15 @@ type DeployConfig struct {
 	DeployBold                 bool
 	DeployReferenceDAContracts bool
 	DelayBufferThreshold       uint64
+	// GenesisAssertionState, when set, replaces the empty genesis assertion the
+	// rollup is normally deployed with. Setting it to a state past the chain's
+	// genesis block reproduces a chain migrated to BoLD by BOLDUpgradeAction,
+	// which seeds genesisAssertionState from the legacy rollup's latestConfirmed.
+	// RollupAdminLogic.initialize places no constraints on it, and runs the same
+	// code either way, so the resulting rollup state is indistinguishable.
+	// GenesisInboxCount must be set alongside it.
+	GenesisAssertionState *rollupgen.AssertionState
+	GenesisInboxCount     *big.Int
 }
 
 type NodeBuilder struct {
@@ -383,6 +395,8 @@ type NodeBuilder struct {
 	l3InitMessage               *arbostypes.ParsedInitMessage
 	withProdConfirmPeriodBlocks bool
 	delayBufferThreshold        uint64
+	genesisAssertionState       *rollupgen.AssertionState
+	genesisInboxCount           *big.Int
 	withL1ClientWrapper         bool
 	deployReferenceDAContracts  bool
 	withReferenceDAProvider     bool
@@ -597,6 +611,15 @@ func (b *NodeBuilder) WithDelayBuffer(threshold uint64) *NodeBuilder {
 	return b
 }
 
+// WithAnchoredGenesisAssertion deploys the rollup with a genesis assertion that
+// sits past the chain's genesis block, the way a chain migrated to BoLD by
+// BOLDUpgradeAction looks. See DeployConfig.GenesisAssertionState.
+func (b *NodeBuilder) WithAnchoredGenesisAssertion(state rollupgen.AssertionState, inboxCount *big.Int) *NodeBuilder {
+	b.genesisAssertionState = &state
+	b.genesisInboxCount = inboxCount
+	return b
+}
+
 // WithReferenceDAContractsOnly deploys the ReferenceDA proof validator contract on L1
 // but does not create a provider server. Use this when you need manual server setup
 // (e.g., multi-writer tests that combine ReferenceDA with other DA backends).
@@ -677,6 +700,9 @@ func (b *NodeBuilder) WithTakeOwnership(takeOwnership bool) *NodeBuilder {
 
 func (b *NodeBuilder) waitForMelToReadInitMsg(t *testing.T, tc *TestClient) {
 	t.Helper()
+	if tc.ConsensusNode.MessageExtractor == nil {
+		return
+	}
 	timeout := time.NewTimer(time.Minute)
 	defer timeout.Stop()
 	tick := time.NewTicker(100 * time.Millisecond)
@@ -975,6 +1001,8 @@ func (b *NodeBuilder) BuildL1(t *testing.T) {
 		DeployBold:                 b.deployBold,
 		DeployReferenceDAContracts: b.deployReferenceDAContracts,
 		DelayBufferThreshold:       b.delayBufferThreshold,
+		GenesisAssertionState:      b.genesisAssertionState,
+		GenesisInboxCount:          b.genesisInboxCount,
 	}
 	t.Logf("BuildL1 deployConfig: DeployBold=%v, DeployReferenceDAContracts=%v", deployConfig.DeployBold, deployConfig.DeployReferenceDAContracts)
 	b.addresses, b.initMessage = deployOnParentChain(
@@ -1129,6 +1157,8 @@ func (b *NodeBuilder) BuildL3OnL2(t *testing.T) func() {
 		DeployBold:                 b.deployBold,
 		DeployReferenceDAContracts: false, // L3 doesn't need ReferenceDA
 		DelayBufferThreshold:       0,
+		GenesisAssertionState:      b.genesisAssertionState,
+		GenesisInboxCount:          b.genesisInboxCount,
 	}
 	b.l3Addresses, b.l3InitMessage = deployOnParentChain(
 		t,
@@ -1172,6 +1202,8 @@ func (b *NodeBuilder) BuildL3OnL2(t *testing.T) func() {
 		b.NoHistoryIndexDelay,
 	)
 
+	b.waitForMelToReadInitMsg(t, b.L3)
+
 	return func() {
 		b.L3.cleanup()
 	}
@@ -1207,9 +1239,7 @@ func (b *NodeBuilder) BuildL2OnL1(t *testing.T) func() {
 		b.NoHistoryIndexDelay,
 	)
 
-	if b.nodeConfig.MessageExtraction.Enable {
-		b.waitForMelToReadInitMsg(t, b.L2)
-	}
+	b.waitForMelToReadInitMsg(t, b.L2)
 
 	b.waitForNodeToCatchUpWithParentChain(t)
 
@@ -1348,9 +1378,7 @@ func (b *NodeBuilder) BuildL2(t *testing.T) func() {
 
 	b.L2.ExecNode = execNode
 	b.L2.cleanup = cleanup
-	if b.nodeConfig.MessageExtraction.Enable {
-		b.waitForMelToReadInitMsg(t, b.L2)
-	}
+	b.waitForMelToReadInitMsg(t, b.L2)
 	return func() {
 		if b.WithPrestateTracerChecks {
 			AutomatedPrestateTracerTest(t, b.L2)
@@ -2003,6 +2031,9 @@ var (
 	smallStepChallengeLeafHeight = uint64(1 << 10)
 )
 
+// deployOnParentChainTimeout has to exceed bold/retry's 30-second sleep between attempts.
+const deployOnParentChainTimeout = 2 * time.Minute
+
 // deployCustomDAOSP deploys the OneStepProver contracts configured for custom DA.
 // Returns the address of the custom OneStepProofEntry contract.
 func deployCustomDAOSP(
@@ -2055,6 +2086,11 @@ func deployOnParentChain(
 	chainSupportsBlobs bool,
 	deployConfig DeployConfig,
 ) (*chaininfo.RollupAddresses, *arbostypes.ParsedInitMessage) {
+	// Must precede the transact opts below, which carry this ctx into bind's
+	// nonce, gas and send calls.
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(float64(deployOnParentChainTimeout)*getTestTimeoutScale()))
+	defer cancel()
+
 	var fundingTxs []*types.Transaction
 	for _, acct := range DefaultChainAccounts {
 		if !parentChainInfo.HasAccount(acct) {
@@ -2114,6 +2150,11 @@ func deployOnParentChain(
 			MachineStatus:  1, // Finished
 			EndHistoryRoot: [32]byte{},
 		}
+		genesisInboxCount := common.Big0
+		if deployConfig.GenesisAssertionState != nil {
+			genesisExecutionState = *deployConfig.GenesisAssertionState
+			genesisInboxCount = deployConfig.GenesisInboxCount
+		}
 		bufferConfig := rollupgen.BufferConfig{
 			Threshold:            deployConfig.DelayBufferThreshold, // number of blocks
 			Max:                  14400,                             // 2 days of blocks
@@ -2141,7 +2182,7 @@ func deployOnParentChain(
 			LayerZeroBigStepEdgeHeight:   new(big.Int).SetUint64(bigStepChallengeLeafHeight),
 			LayerZeroSmallStepEdgeHeight: new(big.Int).SetUint64(smallStepChallengeLeafHeight),
 			GenesisAssertionState:        genesisExecutionState,
-			GenesisInboxCount:            common.Big0,
+			GenesisInboxCount:            genesisInboxCount,
 			AnyTrustFastConfirmer:        common.Address{},
 			NumBigStepLevel:              3,
 			ChallengeGracePeriodBlocks:   3,
@@ -3012,6 +3053,7 @@ func initDefaultTestLog() {
 
 func TestMain(m *testing.M) {
 	initDefaultTestLog()
+	testhelpers.StartHangDump()
 	initTestCollection()
 	code := m.Run()
 	os.Exit(code)
@@ -3061,31 +3103,37 @@ func recordBlock(t *testing.T, block uint64, builder *NodeBuilder, targets ...ra
 }
 
 func populateMachineDir(t *testing.T, cr *github.ConsensusRelease) string {
+	assets, err := cr.RequiredAssets()
+	Require(t, err)
 	baseDir := t.TempDir()
 	machineDir := baseDir + "/machines"
-	err := os.Mkdir(machineDir, 0755)
+	err = os.Mkdir(machineDir, 0755)
 	Require(t, err)
-	err = os.Mkdir(machineDir+"/latest", 0755)
+	latestDir := machineDir + "/latest"
+	err = os.Mkdir(latestDir, 0755)
 	Require(t, err)
 	mrFile, err := os.Create(machineDir + "/latest/module-root.txt")
 	Require(t, err)
 	_, err = mrFile.WriteString(cr.WavmModuleRoot)
 	Require(t, err)
-	machResp, err := http.Get(cr.MachineWavmURL.String())
-	Require(t, err)
-	defer machResp.Body.Close()
-	machineFile, err := os.Create(machineDir + "/latest/machine.v2.wavm.br")
-	Require(t, err)
-	_, err = io.Copy(machineFile, machResp.Body)
-	Require(t, err)
-	replayResp, err := http.Get(cr.ReplayWasmURL.String())
-	Require(t, err)
-	defer replayResp.Body.Close()
-	replayFile, err := os.Create(machineDir + "/latest/replay.wasm")
-	Require(t, err)
-	_, err = io.Copy(replayFile, replayResp.Body)
-	Require(t, err)
+	for name, assetURL := range assets {
+		downloadFile(t, assetURL, latestDir+"/"+name)
+	}
 	return machineDir
+}
+
+func downloadFile(t *testing.T, source url.URL, path string) {
+	resp, err := http.Get(source.String())
+	Require(t, err)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		Fatal(t, "failed to download", source.String(), resp.Status)
+	}
+	file, err := os.Create(path)
+	Require(t, err)
+	defer file.Close()
+	_, err = io.Copy(file, resp.Body)
+	Require(t, err)
 }
 func sequenceTransactions(
 	t *testing.T,
@@ -3169,5 +3217,30 @@ func keepChainMoving(t *testing.T, delay time.Duration, ctx context.Context, l1I
 				continue
 			}
 		}
+	}
+}
+
+func writeTxToBatch(writer io.Writer, tx *types.Transaction) error {
+	txData, err := tx.MarshalBinary()
+	if err != nil {
+		return err
+	}
+	var segment []byte
+	segment = append(segment, arbstate.BatchSegmentKindL2Message)
+	segment = append(segment, arbos.L2MessageKind_SignedTx)
+	segment = append(segment, txData...)
+	err = rlp.Encode(writer, segment)
+	return err
+}
+
+func confirmLatestBlock(ctx context.Context, t *testing.T, l1Info *BlockchainTestInfo, backend *ethclient.Client) {
+	t.Helper()
+	// With the test L1's on-demand block production, the finalized block is
+	// considered to be the nearest multiple of 32 less than or equal to the
+	// block number.
+	for i := 0; i < 32; i++ {
+		SendWaitTestTransactions(t, ctx, backend, []*types.Transaction{
+			l1Info.PrepareTx("Faucet", "Faucet", 30000, big.NewInt(1e12), nil),
+		})
 	}
 }
