@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"sync"
 	"time"
 
 	ethereum "github.com/ethereum/go-ethereum"
@@ -200,6 +201,23 @@ type L2Handle struct {
 	// Consensus is the L2 consensus node. Exposed so scenarios can reach the
 	// parent-chain data source (batch counts/metadata) on L1 topologies.
 	Consensus *arbnode.Node
+
+	stopMu sync.Mutex
+	// stop is nil once the node is stopped.
+	stop func()
+}
+
+// Stop shuts the node down and leaves its data directory and the parent chain in
+// place. Stop does nothing on a stopped node. A goroutine still using the node's
+// clients gets errors that fail the scenario.
+func (h *L2Handle) Stop() {
+	h.stopMu.Lock()
+	stop := h.stop
+	h.stop = nil
+	h.stopMu.Unlock()
+	if stop != nil {
+		stop()
+	}
 }
 
 // L1Handle is the live parent-chain client plus low-level escape hatches for

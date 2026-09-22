@@ -92,12 +92,12 @@ func buildL2Node(t *testing.T, ctx context.Context, spec Spec, overrides overrid
 	}
 
 	e := newEnv(t, ctx, spec)
-	handle, fullCleanup := startNode(t, ctx, &rb, e, "l2", l2Info, stack, execNode, consensusNode, fatalCh, nil)
+	handle := startNode(t, ctx, &rb, e, "l2", l2Info, stack, execNode, consensusNode, fatalCh, nil)
 	becomeChainOwner(t, ctx, spec, handle.Client, l2Info)
 	e.L2 = handle
 
 	rb.commit()
-	return e, fullCleanup
+	return e, handle.Stop
 }
 
 // chainConfigForSpec returns the dev-test chain config with the spec's ArbOS
@@ -275,10 +275,10 @@ func latestWasmModuleRoot(t *testing.T) common.Hash {
 	return locator.LatestWasmModuleRoot()
 }
 
-// startNode wires the built pieces into an L2Handle, starts its nodes with the
-// fatal watcher and clients, and returns the handle plus the full cleanup;
-// closeL1 (nil = none) runs last.
-func startNode(t *testing.T, ctx context.Context, rb *rollbackGuard, e *Env, name string, info *arbtest.BlockchainTestInfo, stack *node.Node, execNode *gethexec.ExecutionNode, consensusNode *arbnode.Node, fatalCh chan error, closeL1 func()) (*L2Handle, func()) {
+// startNode wires the built pieces into an L2Handle and starts its nodes with
+// the fatal watcher and clients. closeL1 (nil = none) runs last on rollback
+// only, because the handle's Stop leaves the parent chain running.
+func startNode(t *testing.T, ctx context.Context, rb *rollbackGuard, e *Env, name string, info *arbtest.BlockchainTestInfo, stack *node.Node, execNode *gethexec.ExecutionNode, consensusNode *arbnode.Node, fatalCh chan error, closeL1 func()) *L2Handle {
 	t.Helper()
 	if closeL1 == nil {
 		closeL1 = func() {}
@@ -304,15 +304,14 @@ func startNode(t *testing.T, ctx context.Context, rb *rollbackGuard, e *Env, nam
 
 	var closeClients func()
 	h.Client, h.HTTPClient, h.WSClient, closeClients = nodeClients(t, h.Stack, h.e.Spec.ExposeRPC)
-	// Stop nodes (joins fatalCh senders) → drain watcher → close clients → close L1.
-	fullCleanup := func() {
+	// Stop nodes (joins fatalCh senders) → drain watcher → close clients.
+	h.stop = func() {
 		cleanup()
 		stopWatcher()
 		closeClients()
-		closeL1()
 	}
-	rb.stage(fullCleanup)
-	return h, fullCleanup
+	rb.stage(func() { h.Stop(); closeL1() })
+	return h
 }
 
 // nodeClients attaches the in-process stack client plus dials the HTTP/WS

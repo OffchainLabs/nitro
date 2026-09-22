@@ -32,19 +32,19 @@ func buildMultiNodeStack(t *testing.T, ctx context.Context, spec Spec, overrides
 	rb.stage(seqCleanup)
 	defer rb.run()
 
-	follower, followerCleanup := buildFollowerNode(t, ctx, spec, overrides, env)
+	follower := buildFollowerNode(t, ctx, spec, overrides, env)
 	env.L2Followers = append(env.L2Followers, follower)
 
 	rb.commit()
 	return env, func() {
-		followerCleanup()
+		follower.Stop()
 		seqCleanup()
 	}
 }
 
 // buildFollowerNode spins a non-sequencer L2 reusing the sequencer's L1 setup.
 // Under TopologyStakingValidation it also runs block validation and a staker.
-func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides, env *Env) (*L2Handle, func()) {
+func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides, env *Env) *L2Handle {
 	t.Helper()
 
 	if spec.FollowerExec != "" {
@@ -79,10 +79,10 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 	consensusNode := newConsensusNode(t, ctx, "follower", stack, execNode, consensusDB, nodeConfig, blockchain.Config(),
 		env.L1.Client, env.L2.Consensus.DeployInfo, validatorTxOpts, seqTxOpts, dataSigner, fatalCh, env.L1.blobReader, env.L1.wasmRoot, env.L2.Consensus.ParentChain)
 
-	handle, fullCleanup := startNode(t, ctx, &rb, env, "follower", env.L2.Info, stack, execNode, consensusNode, fatalCh, nil)
+	handle := startNode(t, ctx, &rb, env, "follower", env.L2.Info, stack, execNode, consensusNode, fatalCh, nil)
 
 	rb.commit()
-	return handle, fullCleanup
+	return handle
 }
 
 // tuneBoldStakerForSimulatedL1 keeps the staker responsive on the devnet parent chain,
@@ -97,7 +97,7 @@ func tuneBoldStakerForSimulatedL1(nodeConfig *arbnode.Config) {
 
 // buildExternalFollowerNode attaches the shared external exec client as the
 // follower: consensus runs in-process and drives it over the execution RPC.
-func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides, env *Env) (*L2Handle, func()) {
+func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides, env *Env) *L2Handle {
 	t.Helper()
 
 	// Message 0 is the init message; consensus digests from message 1, so the
@@ -165,13 +165,13 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 	}
 	h.Client = client
 
-	fullCleanup := func() {
+	h.stop = func() {
 		cleanup()
 		stopWatcher()
 		client.Close()
 		release()
 	}
-	rb.stage(fullCleanup)
+	rb.stage(h.Stop)
 	rb.commit()
-	return h, fullCleanup
+	return h
 }

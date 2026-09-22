@@ -120,7 +120,7 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 		l1.client, addresses, nil, seqTxOpts, dataSigner, fatalCh, l1.blobReader, wasmModuleRoot, parentChain)
 
 	e := newEnv(t, ctx, spec)
-	l2Handle, fullCleanup := startNode(t, ctx, &rb, e, "l2", l2Info, stack, execNode, consensusNode, fatalCh, closeL1Chain)
+	l2Handle := startNode(t, ctx, &rb, e, "l2", l2Info, stack, execNode, consensusNode, fatalCh, closeL1Chain)
 	becomeChainOwner(t, ctx, spec, l2Handle.Client, l2Info)
 
 	l1Handle := &L1Handle{
@@ -137,7 +137,10 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 	e.L1 = l1Handle
 
 	rb.commit()
-	return e, fullCleanup
+	return e, func() {
+		l2Handle.Stop()
+		closeL1Chain()
+	}
 }
 
 // newL1Reader builds a parent-chain header reader over l1Client.

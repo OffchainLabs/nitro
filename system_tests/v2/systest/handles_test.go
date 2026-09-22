@@ -165,3 +165,13 @@ func TestHandleSendWaitTestTransactions(t *testing.T) {
 		}
 	}
 }
+
+func TestL2HandleStopRunsOnce(t *testing.T) {
+	var calls int
+	h := &L2Handle{stop: func() { calls++ }}
+	h.Stop()
+	h.Stop()
+	if calls != 1 {
+		t.Fatalf("stop ran %d times, want 1", calls)
+	}
+}
