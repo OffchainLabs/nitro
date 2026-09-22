@@ -66,10 +66,19 @@ func (s *Submitter) Start(ctx context.Context) {
 				filterQueueDepthGauge.Update(int64(len(s.FilterQueue)))
 				s.filter(ctx, h)
 			case h := <-s.UnfilterQueue:
+				s.drainFilterQueue(ctx)
 				s.unfilter(ctx, h)
 			}
 		}
 	})
+}
+
+func (s *Submitter) drainFilterQueue(ctx context.Context) {
+	for len(s.FilterQueue) > 0 {
+		h := <-s.FilterQueue
+		filterQueueDepthGauge.Update(int64(len(s.FilterQueue)))
+		s.filter(ctx, h)
+	}
 }
 
 func (s *Submitter) filter(ctx context.Context, h common.Hash) {

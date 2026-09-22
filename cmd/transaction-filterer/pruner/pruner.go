@@ -243,6 +243,26 @@ func isInternalDelayedMsgKind(kind uint8) bool {
 	return false
 }
 
+func delayedTxHashes(msg *arbostypes.L1IncomingMessage, chainId *big.Int) ([]common.Hash, error) {
+	// Skip internal kinds: no user-filterable txs.
+	if isInternalDelayedMsgKind(msg.Header.Kind) {
+		return nil, nil
+	}
+	txs, buildBlockOnError, err := arbos.ParseL2Transactions(msg, chainId, params.MaxDebugArbosVersionSupported)
+	if err != nil {
+		if !buildBlockOnError {
+			return nil, err
+		}
+		log.Warn("error parsing incoming delayed message, sequencer produced an empty block", "kind", msg.Header.Kind, "err", err)
+		return nil, nil
+	}
+	hashes := make([]common.Hash, 0, len(txs))
+	for _, tx := range txs {
+		hashes = append(hashes, tx.Hash())
+	}
+	return hashes, nil
+}
+
 type msgGroup struct {
 	DelayedMsgIdx          uint64
 	DelayedTxHashes        []common.Hash
@@ -251,7 +271,6 @@ type msgGroup struct {
 
 type scanResult struct {
 	Groups                 []msgGroup
-	FinalizedChildNumber   *big.Int
 	LastScannedParentBlock uint64
 	Stopped                bool
 	StopParentBlock        uint64
@@ -289,10 +308,7 @@ func (p *Pruner) scan(ctx context.Context) (*scanResult, error) {
 		return nil, fmt.Errorf("lookup delayed messages: %w", err)
 	}
 
-	res := &scanResult{
-		FinalizedChildNumber:   finalizedChild.Number,
-		LastScannedParentBlock: toBlock,
-	}
+	res := &scanResult{LastScannedParentBlock: toBlock}
 	expectedNextMsgIdx := p.nextDelayedMsgIdx
 	for _, msg := range msgs {
 		delayedMsgIdx, err := msg.Message.Header.SeqNum()
@@ -317,23 +333,16 @@ func (p *Pruner) scan(ctx context.Context) (*scanResult, error) {
 			res.StopParentBlock = msg.ParentChainBlockNumber
 			return res, nil
 		}
-		var delayedTxHashes []common.Hash
-		// Skip internal kinds: no user-filterable txs.
-		if !isInternalDelayedMsgKind(msg.Message.Header.Kind) {
-			txs, _, err := arbos.ParseL2Transactions(msg.Message, p.chainId, params.MaxDebugArbosVersionSupported)
-			if err != nil {
-				log.Error("error parsing incoming delayed message", "delayedMsgIdx", delayedMsgIdx, "kind", msg.Message.Header.Kind, "err", err)
-				res.Stopped = true
-				res.StopParentBlock = msg.ParentChainBlockNumber
-				return res, nil
-			}
-			for _, tx := range txs {
-				delayedTxHashes = append(delayedTxHashes, tx.Hash())
-			}
+		hashes, err := delayedTxHashes(msg.Message, p.chainId)
+		if err != nil {
+			log.Error("error parsing incoming delayed message", "delayedMsgIdx", delayedMsgIdx, "kind", msg.Message.Header.Kind, "err", err)
+			res.Stopped = true
+			res.StopParentBlock = msg.ParentChainBlockNumber
+			return res, nil
 		}
 		res.Groups = append(res.Groups, msgGroup{
 			DelayedMsgIdx:          delayedMsgIdx,
-			DelayedTxHashes:        delayedTxHashes,
+			DelayedTxHashes:        hashes,
 			ParentChainBlockNumber: msg.ParentChainBlockNumber,
 		})
 		expectedNextMsgIdx = delayedMsgIdx + 1
@@ -350,12 +359,8 @@ func (p *Pruner) scanAndEnqueueUnfilters(ctx context.Context) error {
 	if res == nil {
 		return nil
 	}
-	callOpts := &bind.CallOpts{
-		Context:     ctx,
-		BlockNumber: res.FinalizedChildNumber,
-	}
 	for _, g := range res.Groups {
-		if !p.processGroup(ctx, callOpts, g) {
+		if !p.processGroup(ctx, g) {
 			return nil
 		}
 		p.nextDelayedMsgIdx = g.DelayedMsgIdx + 1
@@ -368,17 +373,16 @@ func (p *Pruner) scanAndEnqueueUnfilters(ctx context.Context) error {
 	return nil
 }
 
-// processGroup returns false on ctx cancellation; the caller must not advance state past g.
-func (p *Pruner) processGroup(ctx context.Context, callOpts *bind.CallOpts, g msgGroup) bool {
+// processGroup returns false when a check fails or ctx is cancelled; the caller must not advance state past g.
+func (p *Pruner) processGroup(ctx context.Context, g msgGroup) bool {
+	callOpts := &bind.CallOpts{Context: ctx}
 	for _, h := range g.DelayedTxHashes {
 		filtered, err := p.manager.IsTransactionFiltered(callOpts, h)
 		if err != nil {
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				return false
-			}
-			// Fail-open: check is a gas optimization; DeleteFilteredTransaction is idempotent on-chain.
-			log.Warn("IsTransactionFiltered check failed; enqueueing unfilter optimistically", "txHash", h.Hex(), "err", err)
-		} else if !filtered {
+			log.Warn("IsTransactionFiltered check failed", "txHash", h.Hex(), "err", err)
+			return false
+		}
+		if !filtered {
 			continue
 		}
 		select {

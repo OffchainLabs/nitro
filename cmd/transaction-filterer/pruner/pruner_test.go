@@ -9,9 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/ethclient"
 
 	"github.com/offchainlabs/nitro/arbnode"
+	"github.com/offchainlabs/nitro/arbos/arbostypes"
 )
 
 func TestNewOptions(t *testing.T) {
@@ -99,6 +101,40 @@ func TestCanProcessDelayedMsg(t *testing.T) {
 			got := canProcessDelayedMsg(tc.delayedMsgIdx, tc.sequencedDelayedCount)
 			if got != tc.want {
 				t.Fatalf("canProcessDelayedMsg(%d, %d) = %v, want %v", tc.delayedMsgIdx, tc.sequencedDelayedCount, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDelayedTxHashes(t *testing.T) {
+	requestId := common.BigToHash(big.NewInt(3))
+	cases := []struct {
+		name    string
+		msg     *arbostypes.L1IncomingMessage
+		wantErr bool
+	}{
+		{"junk l2 message yields empty block", &arbostypes.L1IncomingMessage{
+			Header: &arbostypes.L1IncomingMessageHeader{Kind: arbostypes.L1MessageType_L2Message, RequestId: &requestId, L1BaseFee: big.NewInt(0)},
+			L2msg:  []byte{0xff, 1, 2, 3},
+		}, false},
+		{"end of block", &arbostypes.L1IncomingMessage{
+			Header: &arbostypes.L1IncomingMessageHeader{Kind: arbostypes.L1MessageType_EndOfBlock, RequestId: &requestId},
+		}, false},
+		{"internal kind skipped", &arbostypes.L1IncomingMessage{
+			Header: &arbostypes.L1IncomingMessageHeader{Kind: arbostypes.L1MessageType_BatchPostingReport},
+		}, false},
+		{"retryable without request id cannot advance", &arbostypes.L1IncomingMessage{
+			Header: &arbostypes.L1IncomingMessageHeader{Kind: arbostypes.L1MessageType_SubmitRetryable},
+		}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hashes, err := delayedTxHashes(tc.msg, big.NewInt(1))
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("delayedTxHashes() error = %v, wantErr %v", err, tc.wantErr)
+			}
+			if len(hashes) != 0 {
+				t.Fatalf("expected no hashes, got %d", len(hashes))
 			}
 		})
 	}
