@@ -4,6 +4,7 @@
 package server_arb
 
 import (
+	"context"
 	"path"
 	"reflect"
 	"runtime"
@@ -11,9 +12,11 @@ import (
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
 
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/util/testhelpers"
+	"github.com/offchainlabs/nitro/validator"
 )
 
 func TestEntriesAreDeletedFromPreimageResolversGlobalMap(t *testing.T) {
@@ -91,4 +94,31 @@ func TestEntriesAreDeletedFromPreimageResolversGlobalMap(t *testing.T) {
 
 	machine2.Destroy()
 	checkKeys([]int64{}, "after machine2 is destroyed")
+}
+
+func TestErroredMachineHashCommitsToGlobalState(t *testing.T) {
+
+	globalState := validator.GoGlobalState{
+		BlockHash:  common.HexToHash("0x1111"),
+		SendRoot:   common.HexToHash("0x2222"),
+		Batch:      3,
+		PosInBatch: 4,
+	}
+
+	_, filename, _, _ := runtime.Caller(0)
+	wasmPath := path.Join(path.Dir(filename), "../../crates/prover/test-cases/errored.wasm")
+	machine, err := LoadSimpleMachine(wasmPath, nil, false)
+	testhelpers.RequireImpl(t, err)
+	defer machine.Destroy()
+	testhelpers.RequireImpl(t, machine.SetGlobalState(globalState))
+
+	testhelpers.RequireImpl(t, machine.Step(context.Background(), ^uint64(0)))
+	if !machine.IsErrored() {
+		t.Fatal("machine did not error, status", machine.Status())
+	}
+
+	expected := crypto.Keccak256Hash([]byte("Machine errored:"), globalState.Hash().Bytes())
+	if machine.Hash() != expected {
+		t.Fatal("got errored machine hash", machine.Hash(), "expected", expected)
+	}
 }

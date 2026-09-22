@@ -235,8 +235,8 @@ func sendTxWithTip(env *systest.Env, baseFee, tip *big.Int) (*big.Int, *types.Re
 	return revenue, receipt
 }
 
-// expectedRevenue returns the expected network fee account revenue for a receipt
-// given the effective gas price: gasPrice * l2GasUsed.
+// expectedRevenue returns the expected fee account revenue for a receipt given
+// the per-gas price routed to that account: gasPrice * l2GasUsed.
 func expectedRevenue(gasPrice *big.Int, receipt *types.Receipt) *big.Int {
 	l2GasUsed := receipt.GasUsed - receipt.GasUsedForL1
 	return arbmath.BigMulByUint(gasPrice, l2GasUsed)

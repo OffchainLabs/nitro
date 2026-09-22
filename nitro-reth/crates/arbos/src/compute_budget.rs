@@ -4,9 +4,7 @@
 //! (`arbos/block_processor.go`).
 
 use arb_chainspec::arbos_version::{ARBOS_VERSION_50, ARBOS_VERSION_FIX_REDEEM_GAS};
-
-/// Standard Ethereum transaction gas; the compute-charging floor.
-pub const TX_GAS: u64 = 21_000;
+use arb_primitives::TX_MIN_GAS;
 
 /// Per-block compute budget for block gas rate limiting. Caps the compute portion of gas: total
 /// minus the L1 poster component. Distinct from the header gas limit.
@@ -35,11 +33,11 @@ impl ComputeBudget {
 
     /// Whether the block is out of compute gas for user transactions.
     pub fn exhausted_for_user_tx(&self) -> bool {
-        self.gas_left < TX_GAS
+        self.gas_left < TX_MIN_GAS
     }
 
     /// For ArbOS < 50: rejects a user tx whose compute gas (gas limit minus poster gas, floored at
-    /// [`TX_GAS`]) exceeds the remaining budget — except the block's first user tx.
+    /// [`TX_MIN_GAS`]) exceeds the remaining budget — except the block's first user tx.
     /// ArbOS >= 50 clamps per-tx gas in the gas charging hook instead.
     pub fn rejects_compute_gas(
         &self,
@@ -51,7 +49,7 @@ impl ComputeBudget {
         if arbos_version >= ARBOS_VERSION_50 || !is_user_tx || self.user_txs_processed == 0 {
             return false;
         }
-        let compute_gas = tx_gas_limit.saturating_sub(poster_gas).max(TX_GAS);
+        let compute_gas = tx_gas_limit.saturating_sub(poster_gas).max(TX_MIN_GAS);
         compute_gas > self.gas_left
     }
 
@@ -81,7 +79,7 @@ impl ComputeBudget {
 
     /// Charges a failed transaction ([`TX_GAS`]) and counts it.
     pub fn charge_failed_tx(&mut self, is_user_tx: bool) {
-        self.gas_left = self.gas_left.saturating_sub(TX_GAS);
+        self.gas_left = self.gas_left.saturating_sub(TX_MIN_GAS);
         if is_user_tx {
             self.user_txs_processed += 1;
         }
@@ -111,7 +109,7 @@ fn compute_used(gas_used: u64, poster_gas: u64) -> u64 {
             "tx used less gas than its poster component"
         );
     }
-    gas_used.saturating_sub(poster_gas).max(TX_GAS)
+    gas_used.saturating_sub(poster_gas).max(TX_MIN_GAS)
 }
 
 #[cfg(test)]
@@ -128,8 +126,8 @@ mod tests {
 
     #[test]
     fn exhaustion_threshold_is_tx_gas() {
-        assert!(!ComputeBudget::new(TX_GAS).exhausted_for_user_tx());
-        assert!(ComputeBudget::new(TX_GAS - 1).exhausted_for_user_tx());
+        assert!(!ComputeBudget::new(TX_MIN_GAS).exhausted_for_user_tx());
+        assert!(ComputeBudget::new(TX_MIN_GAS - 1).exhausted_for_user_tx());
     }
 
     #[test]
@@ -221,7 +219,10 @@ mod tests {
             (25_000, 10_000, false),
             (25_000, 30_000, true),
         ] {
-            assert_eq!(budget.charge(0, gas_used, poster_gas, &[], user_tx), TX_GAS);
+            assert_eq!(
+                budget.charge(0, gas_used, poster_gas, &[], user_tx),
+                TX_MIN_GAS
+            );
         }
     }
 
@@ -254,7 +255,7 @@ mod tests {
         // applies.
         let mut budget = ComputeBudget::new(1_000_000);
         let charged = budget.charge(ARBOS_VERSION_FIX_REDEEM_GAS, 100_000, 0, &[150_000], true);
-        assert_eq!(charged, TX_GAS);
+        assert_eq!(charged, TX_MIN_GAS);
     }
 
     #[test]
@@ -269,11 +270,11 @@ mod tests {
     fn failed_tx_charges_tx_gas_and_counts_user_txs() {
         let mut budget = ComputeBudget::new(100_000);
         budget.charge_failed_tx(true);
-        assert_eq!(budget.gas_left(), 100_000 - TX_GAS);
+        assert_eq!(budget.gas_left(), 100_000 - TX_MIN_GAS);
         assert_eq!(budget.user_txs_processed(), 1);
 
         budget.charge_failed_tx(false);
-        assert_eq!(budget.gas_left(), 100_000 - 2 * TX_GAS);
+        assert_eq!(budget.gas_left(), 100_000 - 2 * TX_MIN_GAS);
         assert_eq!(budget.user_txs_processed(), 1);
     }
 }

@@ -74,7 +74,7 @@ jobs:
         run: make -C crates/sp1 stylus-compiler-prove
 
       # The recording tests boot an external geth binary as the L1
-      # (see externalL1Binary in system_tests/common_test.go).
+      # (see resolveExternalL1GethBinary in system_tests/external_l1.go).
       - name: Build external L1 geth
         run: make -j8 build-upstream-geth
 
@@ -118,6 +118,11 @@ jobs:
           # Keep in sync with the number of TestRecordBlock* tests in
           # system_tests/block_recording_test.go — catches a skipped or
           # silently dropped recording, which a zero-check would miss.
+          #
+          # Only that file's tests count: crates/sp1's record-blocks target
+          # builds with `-tags block_recording` alone, which deliberately
+          # leaves out the far larger block_recording_stylus corpus in
+          # system_tests/block_recording_stylus_test.go.
           EXPECTED_BLOCKS=8
           INPUTS=(target/sp1/block-inputs/*.json)
           if [ ${#INPUTS[@]} -ne "$EXPECTED_BLOCKS" ]; then
@@ -131,7 +136,7 @@ jobs:
             echo "--- Running JIT validation ($BLOCK) ---"
             if ! ./target/bin/jit \
               --debug --cranelift \
-              --binary target/machines/latest/replay.wasm \
+              --machine-dir target/machines/latest \
               --require-success \
               json --inputs="$INPUT" >"$LOG" 2>&1; then
               echo "::error::JIT validation failed for $BLOCK"

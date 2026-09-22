@@ -635,7 +635,6 @@ fn build_genesis_json(
                 "InitialArbOSVersion": arbos_version,
                 "InitialChainOwner": format!("{chain_owner:#x}"),
                 "GenesisBlockNum": 0u64,
-                "SkipGenesisInjection": true,
             }
         },
         "alloc": alloc,

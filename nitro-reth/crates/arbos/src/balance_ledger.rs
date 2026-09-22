@@ -8,25 +8,25 @@ use std::cmp::Ordering;
 use alloy_primitives::{U256, U512, aliases::I512};
 
 /// Mismatch between the balance delta observed in state and the delta implied by the block's
-/// deposits and withdrawals.
+/// expected mints and burns.
 #[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
 #[error("unexpected balance delta {actual} (expected {expected})")]
 pub struct BalanceDeltaError {
     /// Delta observed in state.
     pub actual: I512,
-    /// Delta implied by tracked deposits/withdrawals.
+    /// Delta implied by tracked mints/burns.
     pub expected: I512,
 }
 
-/// Ledger of expected balance changes: L1 deposits add, L2→L1 withdrawals subtract. At block end
-/// the state's actual delta must match.
+/// Ledger of expected balance changes: mints add, burns subtract. At block end the state's
+/// actual delta must match.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BalanceLedger {
     expected_delta: I512,
 }
 
 /// Widens a [`U256`] value losslessly; the result is non-negative and cannot overflow [`I512`].
-fn to_i512(value: U256) -> I512 {
+pub fn to_i512(value: U256) -> I512 {
     I512::from_raw(value.to::<U512>())
 }
 
@@ -35,19 +35,24 @@ impl BalanceLedger {
         Self::default()
     }
 
-    /// The delta implied by tracked deposits and withdrawals.
+    /// The delta implied by tracked mints and burns.
     pub fn expected_delta(&self) -> I512 {
         self.expected_delta
     }
 
-    /// Tracks an L1 deposit (mints funds on L2).
-    pub fn track_deposit(&mut self, value: U256) {
+    /// Tracks an expected mint (L1 deposit, native token mint).
+    pub fn expect_mint(&mut self, value: U256) {
         self.expected_delta = self.expected_delta.saturating_add(to_i512(value));
     }
 
-    /// Tracks an L2→L1 withdrawal (burns funds on L2).
-    pub fn track_withdrawal(&mut self, value: U256) {
+    /// Tracks an expected burn (L2→L1 withdrawal, native token burn, selfdestruct to self).
+    pub fn expect_burn(&mut self, value: U256) {
         self.expected_delta = self.expected_delta.saturating_sub(to_i512(value));
+    }
+
+    /// Tracks a signed delta already present in the state's transitions before the block runs.
+    pub fn expect_delta(&mut self, delta: I512) {
+        self.expected_delta = self.expected_delta.saturating_add(delta);
     }
 
     /// Verifies the post-block balance delta: minted funds (`actual > expected`) are a hard error,
@@ -77,18 +82,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tracks_deposits_and_withdrawals() {
+    fn tracks_mints_burns_and_signed_deltas() {
         let mut ledger = BalanceLedger::new();
-        ledger.track_deposit(U256::from(1_000));
-        ledger.track_deposit(U256::from(500));
-        ledger.track_withdrawal(U256::from(300));
+        ledger.expect_mint(U256::from(1_000));
+        ledger.expect_mint(U256::from(500));
+        ledger.expect_burn(U256::from(300));
         assert_eq!(ledger.expected_delta(), I512::try_from(1_200).unwrap());
+        ledger.expect_delta(I512::try_from(-200).unwrap());
+        assert_eq!(ledger.expected_delta(), I512::try_from(1_000).unwrap());
     }
 
     #[test]
     fn verify_accepts_exact_match() {
         let mut ledger = BalanceLedger::new();
-        ledger.track_deposit(U256::from(42));
+        ledger.expect_mint(U256::from(42));
         let actual = I512::try_from(42).unwrap();
         assert!(ledger.verify(actual, false).is_ok());
         assert!(ledger.verify(actual, true).is_ok());
@@ -107,7 +114,7 @@ mod tests {
     #[test]
     fn verify_tolerates_burnt_funds_except_in_debug_mode() {
         let mut ledger = BalanceLedger::new();
-        ledger.track_deposit(U256::from(100));
+        ledger.expect_mint(U256::from(100));
         let actual = I512::try_from(50).unwrap();
         // Burn (actual below expected): log-only.
         assert!(ledger.verify(actual, false).is_ok());
@@ -120,14 +127,14 @@ mod tests {
         let max = to_i512(U256::MAX);
 
         let mut ledger = BalanceLedger::new();
-        ledger.track_deposit(U256::MAX);
+        ledger.expect_mint(U256::MAX);
         assert_eq!(ledger.expected_delta(), max);
-        ledger.track_deposit(U256::from(1u64));
+        ledger.expect_mint(U256::from(1u64));
         assert_eq!(ledger.expected_delta(), max + I512::ONE);
 
         let mut ledger = BalanceLedger::new();
-        ledger.track_withdrawal(U256::MAX);
-        ledger.track_withdrawal(U256::MAX);
+        ledger.expect_burn(U256::MAX);
+        ledger.expect_burn(U256::MAX);
         assert_eq!(ledger.expected_delta(), -(max + max));
     }
 }
