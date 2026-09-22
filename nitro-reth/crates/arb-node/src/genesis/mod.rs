@@ -23,14 +23,14 @@ use revm_database::states::bundle_state::BundleRetention;
 
 use crate::{
     args::RollupArgs,
-    chainspec::{ArbChainSpec, ArbitrumChainConfig},
+    chainspec::{ArbChainSpec, ArbitrumChainConfig, ensure_resolved},
 };
 
 const NITRO_GENESIS_GAS_LIMIT: u64 = 1 << 50;
 const NITRO_GENESIS_BASE_FEE: u128 = 100_000_000;
 
 pub fn resolve_chain_spec(
-    chain_spec: &ArbChainSpec,
+    chain_spec: &Arc<ArbChainSpec>,
     rollup_args: &RollupArgs,
 ) -> eyre::Result<Arc<ArbChainSpec>> {
     if let Some(genesis_path) = &rollup_args.genesis {
@@ -40,11 +40,8 @@ pub fn resolve_chain_spec(
         );
         return resolve_chain_spec_from_genesis_file(chain_spec, genesis_path);
     }
-    ensure!(
-        !chain_spec.is_pending(),
-        "chain-info without embedded genesis requires --genesis"
-    );
-    Ok(Arc::new(chain_spec.clone()))
+    ensure_resolved(chain_spec, "requires --genesis")?;
+    Ok(Arc::clone(chain_spec))
 }
 
 pub(crate) fn build_genesis(
@@ -413,8 +410,10 @@ mod tests {
     #[test]
     fn resolves_pending_chain_info_from_genesis_file() {
         let serialized_chain_config = serialized_chain_config(0);
-        let pending = ArbChainSpec::pending(genesis(&serialized_chain_config).config)
-            .expect("pending chain spec");
+        let pending = Arc::new(
+            ArbChainSpec::pending(genesis(&serialized_chain_config).config)
+                .expect("pending chain spec"),
+        );
         let path = std::env::temp_dir().join(format!(
             "arb-node-genesis-{}-{}.json",
             std::process::id(),
@@ -445,13 +444,19 @@ mod tests {
     #[test]
     fn validates_explicit_genesis_source() {
         let serialized_chain_config = serialized_chain_config(0);
-        let resolved = ArbChainSpec::from_nitro_genesis(
-            genesis(&serialized_chain_config),
-            serialized_chain_config.into_bytes(),
-            U256::from(1),
-            ArbOSInit::default(),
-        )
-        .expect("resolved chain spec");
+        let resolved = Arc::new(
+            ArbChainSpec::from_nitro_genesis(
+                genesis(&serialized_chain_config),
+                serialized_chain_config.into_bytes(),
+                U256::from(1),
+                ArbOSInit::default(),
+            )
+            .expect("resolved chain spec"),
+        );
+        let unchanged = resolve_chain_spec(&resolved, &RollupArgs::default())
+            .expect("reuse resolved chain spec");
+        assert!(Arc::ptr_eq(&resolved, &unchanged));
+
         let error = resolve_chain_spec(
             &resolved,
             &RollupArgs {
@@ -466,7 +471,8 @@ mod tests {
                 .contains("can only be used with chain-info")
         );
 
-        let pending = ArbChainSpec::pending(resolved.chain_config().clone()).expect("pending spec");
+        let pending =
+            Arc::new(ArbChainSpec::pending(resolved.chain_config().clone()).expect("pending spec"));
         let error = resolve_chain_spec(&pending, &RollupArgs::default())
             .expect_err("pending chain spec must require external genesis");
         assert!(error.to_string().contains("requires --genesis"));

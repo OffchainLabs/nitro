@@ -11,7 +11,6 @@ use crate::chainspec::{ArbChainSpec, ArbitrumChainConfig};
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NitroGenesis {
-    #[serde(skip_serializing_if = "Option::is_none")]
     config: Option<ChainConfig>,
     #[serde(flatten)]
     genesis: Genesis,

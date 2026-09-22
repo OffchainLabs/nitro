@@ -16,8 +16,12 @@ pub unsafe extern "C" fn __rust_probestack() {}
 mod commands;
 
 use arb_node::{
-    ArbNode, args::RollupArgs, chainspec::ArbChainSpecParser, cli_components,
-    genesis::resolve_chain_spec, launcher::ArbEngineLauncher,
+    ArbNode,
+    args::RollupArgs,
+    chainspec::{ArbChainSpecParser, ensure_resolved},
+    cli_components,
+    genesis::resolve_chain_spec,
+    launcher::ArbEngineLauncher,
 };
 use clap::Parser;
 use reth::{
@@ -72,12 +76,12 @@ fn run() -> eyre::Result<()> {
 fn ensure_non_node_chain_is_resolved(
     cli: &Cli<ArbChainSpecParser, RollupArgs>,
 ) -> eyre::Result<()> {
-    eyre::ensure!(
-        !cli.command
-            .chain_spec()
-            .is_some_and(|spec| spec.is_pending()),
-        "chain-info without embedded genesis can only be used by the node command with --genesis"
-    );
+    if let Some(chain_spec) = cli.command.chain_spec() {
+        ensure_resolved(
+            chain_spec,
+            "can only be used by the node command with --genesis",
+        )?;
+    }
     Ok(())
 }
 
@@ -112,11 +116,10 @@ fn ensure_offline_chain_is_resolved(
     chain_spec: &arb_node::chainspec::ArbChainSpec,
     command: &str,
 ) -> eyre::Result<()> {
-    eyre::ensure!(
-        !chain_spec.is_pending(),
-        "chain-info without embedded genesis cannot be used by {command}; provide embedded genesis"
-    );
-    Ok(())
+    ensure_resolved(
+        chain_spec,
+        &format!("cannot be used by {command}; provide embedded genesis"),
+    )
 }
 
 #[cfg(test)]

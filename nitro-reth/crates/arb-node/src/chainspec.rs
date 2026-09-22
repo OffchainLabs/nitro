@@ -65,6 +65,14 @@ impl ArbitrumChainConfig {
     }
 }
 
+pub fn ensure_resolved(chain_spec: &ArbChainSpec, what: &str) -> eyre::Result<()> {
+    ensure!(
+        !chain_spec.is_pending(),
+        "chain-info without embedded genesis {what}"
+    );
+    Ok(())
+}
+
 impl ArbChainSpec {
     fn from_chain_spec(chain_spec: ChainSpec) -> eyre::Result<Self> {
         let arbitrum = ArbitrumChainConfig::from_chain_config(&chain_spec.genesis.config)?;
@@ -248,7 +256,7 @@ impl ArbitrumChainSpec for ArbChainSpec {
 #[non_exhaustive]
 pub struct ArbChainSpecParser;
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct ChainInfo {
     #[serde(default)]
@@ -269,13 +277,8 @@ pub struct ChainInfo {
 impl ChainInfo {
     pub fn new(chain_config: ChainConfig) -> Self {
         Self {
-            parent_chain_id: 0,
-            parent_chain_is_arbitrum: None,
-            chain_name: String::new(),
-            has_genesis_state: false,
             chain_config,
-            rollup: RollupAddresses::default(),
-            genesis: None,
+            ..Default::default()
         }
     }
 }
