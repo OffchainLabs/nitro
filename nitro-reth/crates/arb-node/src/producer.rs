@@ -53,7 +53,7 @@ use reth_revm::database::StateProviderDatabase;
 use reth_storage_api::{StateProvider, StateProviderBox};
 use reth_trie_common::{HashedPostState, TrieInputSorted};
 use revm::database::{BundleState, StateBuilder};
-use revm_database::{State, states::bundle_state::BundleRetention};
+use revm_database::{CacheState, State, states::bundle_state::BundleRetention};
 use tracing::{debug, info, warn};
 
 use crate::{
@@ -505,17 +505,16 @@ where
             .evm_env(&provisional_header)
             .map_err(|_| BlockProducerError::Execution("evm_env construction failed".into()))?;
 
-        // Collect bytecodes from in-memory blocks that might not be flushed to DB yet.
-        // When a Stylus contract is deployed in a recent block and the flush hasn't
-        // persisted it yet, the DB's Bytecodes table won't have the code. The
-        // State<DB>'s `code_by_hash` with `use_preloaded_bundle` will check the
-        // bundle_state.contracts before falling back to the DB, ensuring all
-        // bytecodes from recent blocks are available during execution.
+        // Bytecodes of contracts deployed in blocks that are executed but not yet
+        // flushed; the DB has no code for them, so a call into one would execute
+        // against empty code. They go in the cache rather than the bundle:
+        // `code_by_hash` checks `cache.contracts` before the database, and the
+        // cache is not part of this block's output.
         let prestate = {
             let head_state_opt = self.in_memory_state.state_by_hash(parent_header.hash());
             let contracts =
                 self.get_or_build_prestate(parent_header.hash(), head_state_opt.as_deref());
-            BundleState {
+            CacheState {
                 contracts: (*contracts).clone(),
                 ..Default::default()
             }
@@ -523,7 +522,7 @@ where
 
         let mut db = StateBuilder::new()
             .with_database(StateProviderDatabase::new(state_provider.as_ref()))
-            .with_bundle_prestate(prestate)
+            .with_cached_prestate(prestate)
             .with_bundle_update()
             .build();
 
@@ -1363,5 +1362,76 @@ fn drain_scheduled_txs<'a>(
         if !retry_records.is_empty() {
             arb_rpc::stylus_tracer::cache_trace(retry_hash, retry_records);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloy_primitives::map::B256Map;
+    use revm::{Database, bytecode::Bytecode, database::EmptyDB};
+
+    use super::*;
+
+    fn unflushed_contract() -> (B256Map<Bytecode>, Bytecode, B256) {
+        let code = Bytecode::new_raw(Bytes::from_static(&[0x60, 0x00, 0x60, 0x00, 0xf3]));
+        let hash = code.hash_slow();
+        let mut contracts = B256Map::default();
+        contracts.insert(hash, code.clone());
+        (contracts, code, hash)
+    }
+
+    #[test]
+    fn cache_seeding_answers_the_lookup_without_entering_the_output_bundle() {
+        let (contracts, code, hash) = unflushed_contract();
+        let mut db = StateBuilder::new()
+            .with_database(EmptyDB::default())
+            .with_cached_prestate(CacheState {
+                contracts,
+                ..Default::default()
+            })
+            .with_bundle_update()
+            .build();
+
+        assert_eq!(db.code_by_hash(hash).expect("code_by_hash"), code);
+        db.merge_transitions(BundleRetention::Reverts);
+        assert!(db.take_bundle().contracts.is_empty());
+    }
+
+    #[test]
+    fn bundle_seeding_leaks_the_seed_into_the_output_bundle() {
+        let (contracts, code, hash) = unflushed_contract();
+        let mut db = StateBuilder::new()
+            .with_database(EmptyDB::default())
+            .with_bundle_prestate(BundleState {
+                contracts,
+                ..Default::default()
+            })
+            .with_bundle_update()
+            .build();
+
+        assert_eq!(db.code_by_hash(hash).expect("code_by_hash"), code);
+        db.merge_transitions(BundleRetention::Reverts);
+        assert_eq!(db.take_bundle().contracts.len(), 1);
+    }
+
+    #[test]
+    fn a_cache_prestate_overrides_a_bundle_prestate() {
+        let (contracts, code, hash) = unflushed_contract();
+        let mut db = StateBuilder::new()
+            .with_database(EmptyDB::default())
+            .with_bundle_prestate(BundleState {
+                contracts: contracts.clone(),
+                ..Default::default()
+            })
+            .with_cached_prestate(CacheState {
+                contracts,
+                ..Default::default()
+            })
+            .with_bundle_update()
+            .build();
+
+        assert_eq!(db.code_by_hash(hash).expect("code_by_hash"), code);
+        db.merge_transitions(BundleRetention::Reverts);
+        assert!(db.take_bundle().contracts.is_empty());
     }
 }
