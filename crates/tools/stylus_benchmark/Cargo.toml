@@ -5,7 +5,6 @@ edition = "2024"
 
 [dependencies]
 eyre = "0.6.12"
-jit = { path = "../../jit/" }
 wasmer = { path = "../wasmer/lib/api/" }
 wasmer-compiler-cranelift = { path = "../wasmer/lib/compiler-cranelift/" }
 arbutil = { path = "../../arbutil/" }

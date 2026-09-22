@@ -38,8 +38,10 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 
 	"github.com/offchainlabs/nitro/arbnode"
+	"github.com/offchainlabs/nitro/arbnode/mel"
 	"github.com/offchainlabs/nitro/arbos/arbosState"
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
+	"github.com/offchainlabs/nitro/arbos/programs"
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/bold/protocol"
 	"github.com/offchainlabs/nitro/cmd/chaininfo"
@@ -50,7 +52,6 @@ import (
 	cmd_util "github.com/offchainlabs/nitro/cmd/util"
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
-	"github.com/offchainlabs/nitro/staker/bold"
 	"github.com/offchainlabs/nitro/statetransfer"
 	"github.com/offchainlabs/nitro/util"
 	"github.com/offchainlabs/nitro/util/arbmath"
@@ -60,9 +61,17 @@ import (
 
 var errNotFound = errors.New("file not found")
 
-// taken from wasmer's lib/types/src/serialize.rs: MetadataHeader::CURRENT_VERSION
-const WasmerSerializeVersion = 16
+// mirrors wasmer's MetadataHeader::CURRENT_VERSION (lib/types/src/serialize.rs)
+const WasmerSerializeVersion = 17
 const InitialWasmerSerializeVersion = 8
+
+// Version of the WAVM module wire format used for activated Stylus programs under
+// the activatedAsmWavm prefix in wasmdb. Bump together with the on-disk format in
+// crates/prover/src/wavm_serialize.rs. Old or missing entries are purged on startup.
+const WavmSerializeVersion uint32 = 1
+
+// Seam over the Rust FFI so tests can inject a mismatched version.
+var readRustWavmFormatVersion = programs.RustWavmFormatVersion
 
 func initializeAndDownloadInit(ctx context.Context, initConfig *conf.InitConfig, stack *node.Node) (string, func(), error) {
 	cleanUpTmp := func() {}
@@ -312,7 +321,7 @@ func joinArchive(parts []string, archivePath string) (string, error) {
 }
 
 // setLatestSnapshotUrl sets the Url in initConfig to the latest one available on the mirror.
-func setLatestSnapshotUrl(ctx context.Context, initConfig *conf.InitConfig, chain string) error {
+func setLatestSnapshotUrl(ctx context.Context, initConfig *conf.InitConfig, chain string, stateScheme string) error {
 	if initConfig.Latest == "" {
 		return nil
 	}
@@ -323,7 +332,11 @@ func setLatestSnapshotUrl(ctx context.Context, initConfig *conf.InitConfig, chai
 	if err != nil {
 		return fmt.Errorf("failed to parse latest mirror \"%s\": %w", initConfig.LatestBase, err)
 	}
-	latestFileUrl := baseUrl.JoinPath(chain, "latest-"+initConfig.Latest+".txt").String()
+	snapshotKind, err := latestSnapshotKind(initConfig.Latest, stateScheme)
+	if err != nil {
+		return err
+	}
+	latestFileUrl := baseUrl.JoinPath(chain, "latest-"+snapshotKind+".txt").String()
 	latestFileUrl = strings.ToLower(latestFileUrl)
 	latestFileBytes, err := httpGet(ctx, latestFileUrl)
 	if err != nil {
@@ -338,6 +351,31 @@ func setLatestSnapshotUrl(ctx context.Context, initConfig *conf.InitConfig, chai
 	}
 	initConfig.Url = strings.ToLower(initConfig.Url)
 	log.Info("Set latest snapshot url", "url", initConfig.Url)
+	return nil
+}
+
+func latestSnapshotKind(snapshotKind string, stateScheme string) (string, error) {
+	if stateScheme != rawdb.PathScheme {
+		return snapshotKind, nil
+	}
+	switch snapshotKind {
+	case conf.SnapshotKindArchive:
+		return conf.SnapshotKindArchivePath, nil
+	case conf.SnapshotKindPruned:
+		return conf.SnapshotKindFullPath, nil
+	case conf.SnapshotKindGenesis:
+		return "", errors.New("genesis snapshots are not available for the path state scheme")
+	default:
+		return "", fmt.Errorf("snapshot kind %q is not supported for the path state scheme", snapshotKind)
+	}
+}
+
+// validateConfiguredChainId errors when the chain config the database was
+// opened or initialized with does not target the configured chain.id.
+func validateConfiguredChainId(chainConfig *params.ChainConfig, chainId *big.Int) error {
+	if chainConfig.ChainID == nil || !arbmath.BigEquals(chainConfig.ChainID, chainId) {
+		return fmt.Errorf("database contains chain ID %v but configured chain ID is %v; if the database was just initialized from a mismatched init source (genesis document or snapshot), delete the data directory and initialize again", chainConfig.ChainID, chainId)
+	}
 	return nil
 }
 
@@ -392,7 +430,7 @@ func ValidateBlockChain(blockChain *core.BlockChain, chainConfig *params.ChainCo
 
 func dirExists(path string) bool {
 	info, err := os.Stat(path)
-	if os.IsNotExist(err) {
+	if err != nil {
 		return false
 	}
 	return info.IsDir()
@@ -416,16 +454,45 @@ func checkEmptyDatabaseDir(dir string, force bool) error {
 		if force {
 			return fmt.Errorf("trying to overwrite old database directory '%s' (delete the database directory and try again)", dir)
 		}
-		firstThreeFilenames := strings.Join(unexpectedFiles[:min(len(unexpectedFiles), 3)], ", ")
-		return fmt.Errorf("found %d unexpected files in database directory, including: %s", len(unexpectedFiles), firstThreeFilenames)
+		const maxListed = 10
+		listed := strings.Join(unexpectedFiles[:min(len(unexpectedFiles), maxListed)], ", ")
+		if len(unexpectedFiles) > maxListed {
+			listed += ", ..."
+		}
+		return fmt.Errorf("found %d unexpected files in database directory %s, including: %s", len(unexpectedFiles), dir, listed)
 	}
 	return nil
 }
 
-func databaseIsEmpty(db ethdb.Database) bool {
+// A transient I/O failure must not be misread as "no entries" by a caller about to
+// initialize a fresh chain over the database.
+func databaseIsEmpty(db ethdb.Database) (bool, error) {
 	it := db.NewIterator(nil, nil)
 	defer it.Release()
-	return !it.Next()
+	hasNext := it.Next()
+	if err := it.Error(); err != nil {
+		return false, err
+	}
+	return !hasNext, nil
+}
+
+// wavmPrefixHasEntries reports whether any WAVM-prefixed key exists.
+func wavmPrefixHasEntries(db ethdb.Database) (bool, error) {
+	for _, prefix := range rawdb.WavmPrefixes() {
+		it := db.NewIterator(prefix, nil)
+		hasNext := it.Next()
+		err := it.Error()
+		it.Release()
+		// A transient I/O failure during the probe must not be misread as "no entries",
+		// which would skip the purge and leave stale entries in place for the decoder
+		if err != nil {
+			return false, fmt.Errorf("probe prefix %x: %w", prefix, err)
+		}
+		if hasNext {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func isWasmDB(path string) bool {
@@ -497,9 +564,20 @@ func deleteWasmEntries(db ethdb.Database, prefixes [][]byte, checkKeyLength bool
 						return fmt.Errorf("failed to write batch: %w", err)
 					}
 					batch.Reset()
+					// Without this, a transient storage error on the first batch
+					// would be silently dropped when the iterator is recreated,
+					// leaving the purge half-complete but the version key written.
+					if err := it.Error(); err != nil {
+						return fmt.Errorf("iterator error while purging prefix %v: %w", prefix, err)
+					}
 					it.Release()
 					it = db.NewIterator(prefix, key)
 				}
+			}
+			// Surface iterator I/O errors so a mid-traversal failure does not
+			// leave the DB in a half-purged state with the version key written.
+			if err := it.Error(); err != nil {
+				return fmt.Errorf("iterator error while purging prefix %v: %w", prefix, err)
 			}
 			return nil
 		}(); err != nil {
@@ -516,7 +594,11 @@ func deleteWasmEntries(db ethdb.Database, prefixes [][]byte, checkKeyLength bool
 }
 
 func validateOrUpgradeWasmerSerializeVersion(db ethdb.Database) error {
-	if !databaseIsEmpty(db) {
+	empty, err := databaseIsEmpty(db)
+	if err != nil {
+		return fmt.Errorf("failed to check whether wasm database is empty: %w", err)
+	}
+	if !empty {
 		versionInDB, err := rawdb.ReadWasmerSerializeVersion(db)
 		if err != nil {
 			if rawdb.IsDbErrNotFound(err) {
@@ -541,10 +623,83 @@ func validateOrUpgradeWasmerSerializeVersion(db ethdb.Database) error {
 	return nil
 }
 
+// reconcileWavmSerializeVersion makes the wasmdb's cached WAVM modules agree
+// with the current on-disk format version. It does not migrate data in place:
+//   - no wavm entries:       stamp the version key, no purge.
+//   - version key matches:   no-op.
+//   - key missing/mismatched (entries present): purge them, reset the rebuild
+//     marker, then stamp the current version.
+//
+// A missing key alongside existing entries means legacy bincode bytes, so it
+// counts as incompatible. Probing only wavm prefixes avoids a misleading purge
+// on nodes that carry only wasmer entries.
+//
+// purged is true when entries were deleted. A caller that stamps
+// RebuildingPositionKey=RebuildingDone after open MUST gate on it, or the
+// rebuild that recovers the purged entries is short-circuited on the same boot.
+func reconcileWavmSerializeVersion(db ethdb.Database) (purged bool, err error) {
+	// Fail fast on a Go/Rust build mismatch before touching the wasmdb: Go would
+	// purge on its own version while Rust rejects every new entry at LinkModule.
+	if rustVersion := readRustWavmFormatVersion(); rustVersion != WavmSerializeVersion {
+		return false, fmt.Errorf(
+			"WavmSerializeVersion mismatch between Go (%d) and Rust (%d); "+
+				"this is a build inconsistency. Rebuild both sides from the same revision",
+			WavmSerializeVersion, rustVersion,
+		)
+	}
+	hasEntries, err := wavmPrefixHasEntries(db)
+	if err != nil {
+		return false, fmt.Errorf("failed to probe wavm prefixes: %w", err)
+	}
+	if !hasEntries {
+		// Stamp the version so a later non-empty boot doesn't read the absence
+		// as legacy bincode and purge valid entries.
+		if err := rawdb.WriteWavmSerializeVersion(db, WavmSerializeVersion); err != nil {
+			return false, fmt.Errorf("failed to write wavm serialize version on wasmdb with no wavm entries: %w", err)
+		}
+		return false, nil
+	}
+	versionInDB, err := rawdb.ReadWavmSerializeVersion(db)
+	missing := false
+	if err != nil {
+		if rawdb.IsDbErrNotFound(err) {
+			missing = true
+		} else {
+			return false, fmt.Errorf("failed to retrieve wavm serialize version: %w", err)
+		}
+	}
+	if !missing && versionInDB == WavmSerializeVersion {
+		return false, nil
+	}
+	if missing {
+		log.Warn("No WavmSerializeVersion key found, removing old WAVM stylus module entries", "expected", WavmSerializeVersion)
+	} else {
+		log.Warn("Detected wavm serialize version mismatch, removing old WAVM stylus module entries", "found", versionInDB, "expected", WavmSerializeVersion)
+	}
+	prefixes := rawdb.WavmPrefixes()
+	if err := deleteWasmEntries(db, prefixes, false, 0); err != nil {
+		return false, fmt.Errorf("failed to purge wavm entries: %w", err)
+	}
+	log.Info("WAVM stylus module entries successfully removed.")
+	// Reset the rebuild marker so rebuildLocalWasm doesn't see a prior
+	// "done" and skip recovery of the entries we just purged.
+	if err := db.Delete(gethexec.RebuildingPositionKey); err != nil {
+		return false, fmt.Errorf("failed to reset rebuilding position after wavm purge: %w", err)
+	}
+	if err := rawdb.WriteWavmSerializeVersion(db, WavmSerializeVersion); err != nil {
+		return false, fmt.Errorf("failed to write wavm serialize version: %w", err)
+	}
+	return true, nil
+}
+
 // if db is not empty, validates if wasm database schema version matches current version
 // otherwise persists current version
 func validateOrUpgradeWasmStoreSchemaVersion(db ethdb.Database) error {
-	if !databaseIsEmpty(db) {
+	empty, err := databaseIsEmpty(db)
+	if err != nil {
+		return fmt.Errorf("failed to check whether wasm database is empty: %w", err)
+	}
+	if !empty {
 		version, err := rawdb.ReadWasmSchemaVersion(db)
 		if err != nil {
 			if rawdb.IsDbErrNotFound(err) {
@@ -618,7 +773,7 @@ func rebuildLocalWasm(ctx context.Context, config *gethexec.Config, l2BlockChain
 // Opens the execution DB, falling back to download+genesis initialization when no existing
 // DB is found. The returned bool reports whether the DB was freshly created on this call.
 func OpenInitializeExecutionDB(ctx context.Context, stack *node.Node, config *config.NodeConfig, chainId *big.Int, cacheConfig *core.BlockChainConfig, tracer *tracing.Hooks, persistentConfig *conf.PersistentConfig, l1Client *ethclient.Client, rollupAddrs chaininfo.RollupAddresses) (ethdb.Database, statetransfer.InitDataReader, *core.BlockChain, bool, error) {
-	executionDB, wasmDB, l2BlockChain, chainConfig, err := OpenExistingExecutionDB(stack, config, chainId, cacheConfig, tracer, persistentConfig)
+	executionDB, wasmDB, l2BlockChain, chainConfig, err := OpenExistingExecutionDB(stack, config, cacheConfig, tracer, persistentConfig)
 	if err != nil {
 		return nil, nil, nil, false, err
 	}
@@ -658,6 +813,10 @@ func OpenInitializeExecutionDB(ctx context.Context, stack *node.Node, config *co
 		}
 	}
 
+	if err := validateConfiguredChainId(chainConfig, chainId); err != nil {
+		return executionDB, nil, l2BlockChain, false, err
+	}
+
 	err = pruneExecutionDB(ctx, executionDB, stack, config, cacheConfig, persistentConfig, l1Client, rollupAddrs)
 	if err != nil {
 		return executionDB, nil, nil, false, fmt.Errorf("error pruning: %w", err)
@@ -668,7 +827,7 @@ func OpenInitializeExecutionDB(ctx context.Context, stack *node.Node, config *co
 		return executionDB, nil, l2BlockChain, false, err
 	}
 
-	err = recreateMissingStates(config, executionDB, l2BlockChain, cacheConfig)
+	err = recreateMissingStates(ctx, config, executionDB, l2BlockChain, cacheConfig)
 	if err != nil {
 		return executionDB, nil, l2BlockChain, false, fmt.Errorf("failed to recreate missing states: %w", err)
 	}
@@ -678,9 +837,9 @@ func OpenInitializeExecutionDB(ctx context.Context, stack *node.Node, config *co
 	return executionDB, initDataReader, l2BlockChain, dbFreshlyCreated, err
 }
 
-func recreateMissingStates(config *config.NodeConfig, executionDB ethdb.Database, l2BlockChain *core.BlockChain, cacheConfig *core.BlockChainConfig) error {
+func recreateMissingStates(ctx context.Context, config *config.NodeConfig, executionDB ethdb.Database, l2BlockChain *core.BlockChain, cacheConfig *core.BlockChainConfig) error {
 	if config.Init.RecreateMissingStateFrom > 0 {
-		err := staterecovery.RecreateMissingStates(executionDB, l2BlockChain, cacheConfig, config.Init.RecreateMissingStateFrom)
+		err := staterecovery.RecreateMissingStates(ctx, executionDB, l2BlockChain, cacheConfig, config.Init.RecreateMissingStateFrom)
 		if err != nil {
 			return fmt.Errorf("failed to recreate missing states: %w", err)
 		}
@@ -738,46 +897,19 @@ func GetInit(config *config.NodeConfig, executionDB ethdb.Database) (statetransf
 		initDataReader = statetransfer.NewMemoryInitDataReader(&initData)
 	}
 
-	genesisJsonFile := config.Init.GenesisJsonFile
-	if genesisJsonFile == "" && initDataReader != nil {
-		genesisJsonFile, err = GetGenesisFileNameFromDirectory(config.Init.GenesisJsonFileDirectory, config.Chain.ID)
-		if err != nil {
-			log.Error("error getting genesis json file from directory", "err", err)
-		}
+	gen, err := resolveGenesisDocument(&config.Init, config.Chain.ID, initDataReader != nil)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 
-	if genesisJsonFile != "" {
+	if gen != nil {
 		if initDataReader != nil {
 			return nil, nil, nil, errors.New("multiple init methods supplied")
 		}
-		genesisJson, err := os.ReadFile(genesisJsonFile)
+		initDataReader, chainConfig, genesisArbOSInit, err = initDataFromGenesis(gen)
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		var gen core.Genesis
-		if err := json.Unmarshal(genesisJson, &gen); err != nil {
-			return nil, nil, nil, err
-		}
-		var accounts []statetransfer.AccountInitializationInfo
-		for address, account := range gen.Alloc {
-			accounts = append(accounts, statetransfer.AccountInitializationInfo{
-				Addr:       address,
-				EthBalance: account.Balance,
-				Nonce:      account.Nonce,
-				ContractInfo: &statetransfer.AccountInitContractInfo{
-					Code:            account.Code,
-					ContractStorage: account.Storage,
-				},
-			})
-		}
-		initDataReader = statetransfer.NewMemoryInitDataReader(&statetransfer.ArbosInitializationInfo{
-			Accounts: accounts,
-		})
-		chainConfig, err = gen.GetConfig()
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		genesisArbOSInit = gen.ArbOSInit
 	} else {
 		if initDataReader == nil {
 			chainConfig = gethexec.TryReadStoredChainConfig(executionDB)
@@ -803,6 +935,93 @@ func GetInit(config *config.NodeConfig, executionDB ethdb.Database) (statetransf
 	}
 
 	return initDataReader, chainConfig, genesisArbOSInit, nil
+}
+
+// resolveGenesisDocument picks the genesis document to init from, honoring
+// init.genesis-mode. With the default (empty) mode the first configured
+// source wins, in the order: genesis-json (inline), genesis-json-file,
+// genesis-json-file-directory. Returns nil when no document is configured.
+func resolveGenesisDocument(initConfig *conf.InitConfig, chainId uint64, otherInitMethodSupplied bool) (*core.Genesis, error) {
+	parseGenesis := func(genesisJson []byte) (*core.Genesis, error) {
+		var gen core.Genesis
+		if err := json.Unmarshal(genesisJson, &gen); err != nil {
+			return nil, err
+		}
+		return &gen, nil
+	}
+	readGenesisFile := func(genesisJsonFile string) (*core.Genesis, error) {
+		genesisJson, err := os.ReadFile(genesisJsonFile)
+		if err != nil {
+			return nil, err
+		}
+		return parseGenesis(genesisJson)
+	}
+	switch initConfig.GenesisMode {
+	case conf.GenesisModeInline:
+		return parseGenesis([]byte(initConfig.GenesisJson))
+	case conf.GenesisModeFile:
+		return readGenesisFile(initConfig.GenesisJsonFile)
+	case conf.GenesisModeDirectory:
+		// normally already resolved at config parse time; the lookup below
+		// serves callers that build the config directly
+		genesisJsonFile := initConfig.ResolvedGenesisJsonFile()
+		if genesisJsonFile == "" {
+			var err error
+			genesisJsonFile, err = GetGenesisFileNameFromDirectory(initConfig.GenesisJsonFileDirectory, chainId)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return readGenesisFile(genesisJsonFile)
+	}
+	if initConfig.GenesisJson != "" {
+		if initConfig.GenesisJsonFile != "" {
+			log.Warn("both init.genesis-json and init.genesis-json-file are configured, using init.genesis-json; set init.genesis-mode to choose explicitly", "ignoredFile", initConfig.GenesisJsonFile)
+		}
+		return parseGenesis([]byte(initConfig.GenesisJson))
+	}
+	if initConfig.GenesisJsonFile != "" {
+		return readGenesisFile(initConfig.GenesisJsonFile)
+	}
+	if resolvedGenesisJsonFile := initConfig.ResolvedGenesisJsonFile(); resolvedGenesisJsonFile != "" {
+		return readGenesisFile(resolvedGenesisJsonFile)
+	}
+	if otherInitMethodSupplied && initConfig.GenesisJsonFileDirectory != "" {
+		// lookup kept so that a directory match while another init method is
+		// supplied is reported as "multiple init methods supplied"
+		genesisJsonFile, err := GetGenesisFileNameFromDirectory(initConfig.GenesisJsonFileDirectory, chainId)
+		if err != nil {
+			log.Error("error getting genesis json file from directory", "err", err)
+			return nil, nil
+		}
+		return readGenesisFile(genesisJsonFile)
+	}
+	return nil, nil
+}
+
+// initDataFromGenesis converts a genesis document into init data and the
+// chain config it carries.
+func initDataFromGenesis(gen *core.Genesis) (statetransfer.InitDataReader, *params.ChainConfig, *params.ArbOSInit, error) {
+	chainConfig, _, err := cmd_util.ReadChainConfig(gen)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	var accounts []statetransfer.AccountInitializationInfo
+	for address, account := range gen.Alloc {
+		accounts = append(accounts, statetransfer.AccountInitializationInfo{
+			Addr:       address,
+			EthBalance: account.Balance,
+			Nonce:      account.Nonce,
+			ContractInfo: &statetransfer.AccountInitContractInfo{
+				Code:            account.Code,
+				ContractStorage: account.Storage,
+			},
+		})
+	}
+	initDataReader := statetransfer.NewMemoryInitDataReader(&statetransfer.ArbosInitializationInfo{
+		Accounts: accounts,
+	})
+	return initDataReader, chainConfig, gen.ArbOSInit, nil
 }
 
 func GetGenesisFileNameFromDirectory(genesisFileDirectory string, chainId uint64) (string, error) {
@@ -932,7 +1151,7 @@ func checkDBDir(stack *node.Node, config *config.NodeConfig) error {
 }
 
 func downloadDB(ctx context.Context, stack *node.Node, config *config.NodeConfig) (bool, error) {
-	if err := setLatestSnapshotUrl(ctx, &config.Init, config.Chain.Name); err != nil {
+	if err := setLatestSnapshotUrl(ctx, &config.Init, config.Chain.Name, config.Execution.Caching.StateScheme); err != nil {
 		return false, err
 	}
 
@@ -952,19 +1171,26 @@ func downloadDB(ctx context.Context, stack *node.Node, config *config.NodeConfig
 }
 
 func openDownloadedExecutionDB(stack *node.Node, config *config.NodeConfig, cacheConfig *core.BlockChainConfig, persistentConfig *conf.PersistentConfig) (ethdb.Database, ethdb.Database, error) {
-	executionDB, wasmDB, err := openExecutionDB(stack, config, cacheConfig, persistentConfig)
+	opened, err := openExecutionDB(stack, config, cacheConfig, persistentConfig)
 	if err != nil {
 		return nil, nil, fmt.Errorf("unable to open executionDB: %w", err)
 	}
 
+	if opened.wavmPurged {
+		// Leave RebuildingPositionKey unset so rebuildLocalWasm runs the
+		// recovery on this boot; stamping done here would short-circuit it.
+		log.Info("WAVM entries were purged during open; rebuild will run instead of stamping done")
+		return opened.executionDB, opened.wasmDB, nil
+	}
+
 	// Rebuilding wasm store is not required when just starting out
-	err = gethexec.WriteToKeyValueStore(wasmDB, gethexec.RebuildingPositionKey, gethexec.RebuildingDone)
+	err = gethexec.WriteToKeyValueStore(opened.wasmDB, gethexec.RebuildingPositionKey, gethexec.RebuildingDone)
 	log.Info("Setting codehash position in rebuilding of wasm store to done")
 	if err != nil {
 		return nil, nil, fmt.Errorf("unable to set codehash position in rebuilding of wasm store to done: %w", err)
 	}
 
-	return executionDB, wasmDB, nil
+	return opened.executionDB, opened.wasmDB, nil
 }
 
 func OpenConsensusDB(stack *node.Node, config *config.NodeConfig) (ethdb.Database, error) {
@@ -982,65 +1208,103 @@ func OpenConsensusDB(stack *node.Node, config *config.NodeConfig) (ethdb.Databas
 	return consensusDB, nil
 }
 
-func openExecutionDB(stack *node.Node, config *config.NodeConfig, cacheConfig *core.BlockChainConfig, persistentConfig *conf.PersistentConfig) (ethdb.Database, ethdb.Database, error) {
+// openedExecutionDB bundles the outputs of openExecutionDB so callers can't
+// mix up the bool with another return value at the call site.
+type openedExecutionDB struct {
+	executionDB ethdb.Database
+	wasmDB      ethdb.Database
+	// wavmPurged is true when reconcileWavmSerializeVersion deleted
+	// entries on this open. Callers that stamp RebuildingPositionKey must
+	// gate on it, or the rebuild that recovers the purged entries is
+	// short-circuited on the same boot.
+	wavmPurged bool
+}
+
+// Opens l2chaindata + wasm DBs and runs schema/version validators.
+func openExecutionDB(stack *node.Node, config *config.NodeConfig, cacheConfig *core.BlockChainConfig, persistentConfig *conf.PersistentConfig) (*openedExecutionDB, error) {
 	chainData, err := stack.OpenDatabaseWithOptions("l2chaindata", node.DatabaseOptions{AncientsDirectory: config.Persistent.Ancient, MetricsNamespace: "l2chaindata/", Cache: config.Execution.Caching.DatabaseCache, Handles: config.Persistent.Handles, PebbleExtraOptions: persistentConfig.Pebble.ExtraOptions("l2chaindata")})
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if err := dbutil.UnfinishedConversionCheck(chainData); err != nil {
-		return nil, nil, fmt.Errorf("l2chaindata unfinished database conversion check error: %w", err)
+		return nil, fmt.Errorf("l2chaindata unfinished database conversion check error: %w", err)
 	}
 
 	wasmDB, err := stack.OpenDatabaseWithOptions("wasm", node.DatabaseOptions{Cache: config.Execution.Caching.DatabaseCache, Handles: config.Persistent.Handles, MetricsNamespace: "wasm/", PebbleExtraOptions: persistentConfig.Pebble.ExtraOptions("wasm"), NoFreezer: true})
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if err := validateOrUpgradeWasmStoreSchemaVersion(wasmDB); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if err := validateOrUpgradeWasmerSerializeVersion(wasmDB); err != nil {
-		return nil, nil, err
+		return nil, err
+	}
+	wavmPurged, err := reconcileWavmSerializeVersion(wasmDB)
+	if err != nil {
+		return nil, err
 	}
 	if err := dbutil.UnfinishedConversionCheck(wasmDB); err != nil {
-		return nil, nil, fmt.Errorf("wasm unfinished database conversion check error: %w", err)
+		return nil, fmt.Errorf("wasm unfinished database conversion check error: %w", err)
 	}
 	executionDB := rawdb.WrapDatabaseWithWasm(chainData, wasmDB)
 	_, err = rawdb.ParseStateScheme(cacheConfig.StateScheme, executionDB)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
-	return executionDB, wasmDB, nil
+	return &openedExecutionDB{executionDB: executionDB, wasmDB: wasmDB, wavmPurged: wavmPurged}, nil
 }
 
-func OpenExistingExecutionDB(stack *node.Node, config *config.NodeConfig, chainId *big.Int, cacheConfig *core.BlockChainConfig, tracer *tracing.Hooks, persistentConfig *conf.PersistentConfig) (ethdb.Database, ethdb.Database, *core.BlockChain, *params.ChainConfig, error) {
+func OpenExistingExecutionDB(stack *node.Node, config *config.NodeConfig, cacheConfig *core.BlockChainConfig, tracer *tracing.Hooks, persistentConfig *conf.PersistentConfig) (ethdb.Database, ethdb.Database, *core.BlockChain, *params.ChainConfig, error) {
 	if !config.Init.Force {
-		if readOnlyDb, err := stack.OpenDatabaseWithOptions("l2chaindata", node.DatabaseOptions{AncientsDirectory: config.Persistent.Ancient, MetricsNamespace: "l2chaindata/", ReadOnly: true, PebbleExtraOptions: persistentConfig.Pebble.ExtraOptions("l2chaindata")}); err == nil {
-			if chainConfig := gethexec.TryReadStoredChainConfig(readOnlyDb); chainConfig != nil {
-				readOnlyDb.Close()
-				if !arbmath.BigEquals(chainConfig.ChainID, chainId) {
-					return nil, nil, nil, chainConfig, fmt.Errorf("database has chain ID %v but config has chain ID %v (are you sure this database is for the right chain?)", chainConfig.ChainID, chainId)
-				}
-
-				executionDB, wasmDB, err := openExecutionDB(stack, config, cacheConfig, persistentConfig)
-				if err != nil {
-					return nil, nil, nil, chainConfig, err
-				}
-
-				l2BlockChain, err := gethexec.GetBlockChain(executionDB, cacheConfig, chainConfig, tracer, &config.Execution.TxIndexer, config.Execution.ExposeMultiGas)
-				if err != nil {
-					return nil, nil, nil, chainConfig, err
-				}
-
-				return executionDB, wasmDB, l2BlockChain, chainConfig, nil
+		dbPath := filepath.Join(stack.InstanceDir(), "l2chaindata")
+		// A read-only open with the freezer attached fails when any chain freezer table's
+		// files are missing, which is how a store written before a table was added upstream
+		// looks. This probe only has to answer whether a key-value store is there, so it
+		// skips the freezer; the chain config is read further down, from the read-write
+		// handle, because ReadCanonicalHash(0) needs the ancients on a chain whose genesis
+		// block number is not 0.
+		readOnlyDb, err := stack.OpenDatabaseWithOptions("l2chaindata", node.DatabaseOptions{MetricsNamespace: "l2chaindata/", ReadOnly: true, NoFreezer: true, PebbleExtraOptions: persistentConfig.Pebble.ExtraOptions("l2chaindata")})
+		if err != nil {
+			if !dbutil.IsNotExistError(err) {
+				return nil, nil, nil, nil, fmt.Errorf("failed to open database: %w", err)
 			}
-			readOnlyDb.Close()
-		} else if !dbutil.IsNotExistError(err) {
-			// we only want to continue if the database does not exist
-			return nil, nil, nil, nil, fmt.Errorf("failed to open database: %w", err)
-		} else {
-			log.Debug("failed to open l2chaindata", "err", err)
+			log.Info("no existing l2chaindata database found, a new one will be initialized", "path", dbPath, "err", err)
+			return nil, nil, nil, nil, nil
 		}
+		// Decided before the read-write open below, which creates freezer tables, stamps wasm
+		// versions and can purge WAVM entries: a database this function goes on to decline
+		// must not be mutated on the way to declining it.
+		empty, err := databaseIsEmpty(readOnlyDb)
+		readOnlyDb.Close()
+		if err != nil {
+			return nil, nil, nil, nil, fmt.Errorf("cannot tell whether l2chaindata at %s holds data, refusing to initialize a fresh chain over it: %w", dbPath, err)
+		}
+		if empty {
+			log.Info("existing l2chaindata is empty, a new database will be initialized", "path", dbPath)
+			return nil, nil, nil, nil, nil
+		}
+
+		// Reopening read-write creates a freezer table the store predates, and attaches the
+		// ancients that the chain config read below needs.
+		opened, err := openExecutionDB(stack, config, cacheConfig, persistentConfig)
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
+
+		chainConfig := gethexec.TryReadStoredChainConfig(opened.executionDB)
+		if chainConfig == nil {
+			opened.executionDB.Close()
+			return nil, nil, nil, nil, fmt.Errorf("l2chaindata at %s holds data but no stored chain config, refusing to initialize a fresh chain over it (restore it from a backup or a complete snapshot, or delete the directory to discard it and start over)", dbPath)
+		}
+
+		l2BlockChain, err := gethexec.GetBlockChain(opened.executionDB, cacheConfig, chainConfig, tracer, &config.Execution.TxIndexer, config.Execution.ExposeMultiGas)
+		if err != nil {
+			opened.executionDB.Close()
+			return nil, nil, nil, chainConfig, err
+		}
+		return opened.executionDB, opened.wasmDB, l2BlockChain, chainConfig, nil
 	}
 
 	return nil, nil, nil, nil, nil
@@ -1098,60 +1362,122 @@ func GetConsensusParsedInitMsg(ctx context.Context, parentChainReaderEnabled boo
 	return parsedInitMessage, nil
 }
 
-func getGenesisAssertionCreationInfo(ctx context.Context, rollupAddress common.Address, l1Client *ethclient.Client, genesisHash common.Hash, sendRoot common.Hash) (*protocol.AssertionCreatedInfo, [32]byte, bool, error) {
-	var assertionHash [32]byte
+// genesisAssertionKind describes how the rollup's on-chain genesis assertion
+// relates to this node's local genesis block.
+type genesisAssertionKind int
 
-	if l1Client == nil {
-		return nil, assertionHash, false, fmt.Errorf("no l1 client")
+const (
+	// The rollup isn't a BoLD rollup, so there is no genesis assertion to check.
+	genesisNotBold genesisAssertionKind = iota
+	// The genesis assertion is the null assertion over the empty global state.
+	genesisNull
+	// The genesis assertion commits to exactly this node's genesis block at Batch 1.
+	genesisMatchesLocal
+	// The genesis assertion is anchored past this node's genesis block. That's
+	// what BOLDUpgradeAction produces when a pre-BoLD chain is migrated: it seeds
+	// genesisAssertionState from the legacy rollup's latestConfirmed execution
+	// state, so the "genesis" assertion sits at an arbitrary batch.
+	genesisAnchored
+)
+
+func (k genesisAssertionKind) String() string {
+	switch k {
+	case genesisNotBold:
+		return "not-bold"
+	case genesisNull:
+		return "null"
+	case genesisMatchesLocal:
+		return "matches-local-genesis"
+	case genesisAnchored:
+		return "anchored-past-local-genesis"
 	}
-
-	userLogic, err := rollupgen.NewRollupUserLogic(rollupAddress, l1Client)
-	if err != nil {
-		return nil, assertionHash, false, err
-	}
-	_, err = userLogic.ChallengeGracePeriodBlocks(&bind.CallOpts{Context: ctx})
-	if err != nil {
-		if !headerreader.IsExecutionReverted(err) {
-			return nil, assertionHash, false, err
-		}
-		log.Warn("Genesis Assertion is not tested") // not a bold chain
-		return nil, assertionHash, false, nil
-	}
-
-	assertionHash, err = userLogic.GenesisAssertionHash(&bind.CallOpts{Context: context.Background()})
-	if err != nil {
-		return nil, assertionHash, false, err
-	}
-
-	genesisAssertionCreationInfo, err := bold.ReadBoldAssertionCreationInfo(ctx, userLogic, l1Client, rollupAddress, assertionHash)
-
-	if err != nil {
-		// If we can't find the empty genesis assertion, try to compute the assertion for non-empty genesis
-		genesisGlobalState := protocol.GoGlobalState{
-			BlockHash:  genesisHash,
-			SendRoot:   sendRoot,
-			Batch:      1,
-			PosInBatch: 0,
-		}
-		genesisAssertionState := rollupgen.AssertionState{
-			GlobalState: rollupgen.GlobalState{
-				Bytes32Vals: genesisGlobalState.AsSolidityStruct().Bytes32Vals,
-				U64Vals:     genesisGlobalState.AsSolidityStruct().U64Vals,
-			},
-			MachineStatus:  1,
-			EndHistoryRoot: [32]byte{},
-		}
-
-		assertionHash, err = userLogic.ComputeAssertionHash(&bind.CallOpts{Context: ctx}, common.Hash{}, genesisAssertionState, common.Hash{})
-		if err != nil {
-			return nil, assertionHash, false, err
-		}
-
-		genesisAssertionCreationInfo, err = bold.ReadBoldAssertionCreationInfo(ctx, userLogic, l1Client, rollupAddress, assertionHash)
-	}
-
-	return genesisAssertionCreationInfo, assertionHash, true, err
+	return "unknown"
 }
+
+// classifyGenesisAssertion works out which of the kinds above applies, using
+// only pure/view calls.
+//
+// Both candidates are derived locally and then tested for existence on chain.
+// computeAssertionHash is the same RollupLib.assertionHash that
+// RollupAdminLogic.initialize uses to derive the genesis hash, so a candidate
+// existing on chain proves the on-chain genesis assertion state equals ours in
+// full -- not just its block hash. And since only initialize creates an
+// assertion whose parent is the zero hash, a hash derived with a zero parent
+// can't collide with a later assertion.
+//
+// This deliberately avoids eth_getLogs. Looking the assertion up by its
+// creation event needs a parent-chain block number, and rollupDeploymentBlock
+// is an L1 block number even when the parent chain is an Arbitrum chain
+// indexing its logs by ArbSys block number. Existence checks have no such
+// ambiguity and cost one eth_call each.
+func classifyGenesisAssertion(ctx context.Context, userLogic *rollupgen.RollupUserLogic, genesisHash common.Hash, sendRoot common.Hash) (genesisAssertionKind, common.Hash, error) {
+	if _, err := userLogic.ChallengeGracePeriodBlocks(&bind.CallOpts{Context: ctx}); err != nil {
+		if !headerreader.IsExecutionReverted(err) {
+			return genesisNotBold, common.Hash{}, err
+		}
+		return genesisNotBold, common.Hash{}, nil
+	}
+
+	nullHash, err := userLogic.GenesisAssertionHash(&bind.CallOpts{Context: ctx})
+	if err != nil {
+		return genesisNotBold, common.Hash{}, fmt.Errorf("reading genesisAssertionHash: %w", err)
+	}
+	exists, err := assertionExists(ctx, userLogic, nullHash)
+	if err != nil {
+		return genesisNotBold, common.Hash{}, err
+	}
+	if exists {
+		return genesisNull, nullHash, nil
+	}
+
+	// Not the null assertion, so try the assertion a chain whose genesis block
+	// carries state would have been deployed with.
+	genesisGlobalState := protocol.GoGlobalState{
+		BlockHash:  genesisHash,
+		SendRoot:   sendRoot,
+		Batch:      1,
+		PosInBatch: 0,
+	}
+	genesisAssertionState := rollupgen.AssertionState{
+		GlobalState: rollupgen.GlobalState{
+			Bytes32Vals: genesisGlobalState.AsSolidityStruct().Bytes32Vals,
+			U64Vals:     genesisGlobalState.AsSolidityStruct().U64Vals,
+		},
+		MachineStatus:  1, // Finished
+		EndHistoryRoot: [32]byte{},
+	}
+	localHash, err := userLogic.ComputeAssertionHash(&bind.CallOpts{Context: ctx}, common.Hash{}, genesisAssertionState, common.Hash{})
+	if err != nil {
+		return genesisNotBold, common.Hash{}, fmt.Errorf("computing the assertion hash for the local genesis block: %w", err)
+	}
+	exists, err = assertionExists(ctx, userLogic, localHash)
+	if err != nil {
+		return genesisNotBold, common.Hash{}, err
+	}
+	if exists {
+		return genesisMatchesLocal, localHash, nil
+	}
+
+	return genesisAnchored, common.Hash{}, nil
+}
+
+// assertionExists reports whether the rollup has an assertion stored under the
+// given hash. getAssertion never reverts for a non-zero hash; it returns a
+// zeroed AssertionNode, whose Status is AssertionStatus.NoAssertion.
+func assertionExists(ctx context.Context, userLogic *rollupgen.RollupUserLogic, assertionHash [32]byte) (bool, error) {
+	if assertionHash == ([32]byte{}) {
+		// getAssertionStorage reverts on the zero hash.
+		return false, nil
+	}
+	assertion, err := userLogic.GetAssertion(&bind.CallOpts{Context: ctx}, assertionHash)
+	if err != nil {
+		return false, fmt.Errorf("reading assertion %v: %w", common.Hash(assertionHash), err)
+	}
+	return assertion.Status != uint8(assertionStatusNoAssertion), nil
+}
+
+// Mirrors AssertionStatus.NoAssertion in contracts/src/rollup/Assertion.sol.
+const assertionStatusNoAssertion = 0
 
 // Only meaningful while head is at genesis.
 func ShouldValidateGenesisAssertion(currentBlock *types.Header, genesisHash common.Hash, cfg *conf.InitConfig) (bool, error) {
@@ -1162,52 +1488,98 @@ func ShouldValidateGenesisAssertion(currentBlock *types.Header, genesisHash comm
 }
 
 func GetAndValidateGenesisAssertion(ctx context.Context, l2BlockChain *core.BlockChain, initDataReader statetransfer.InitDataReader, rollupAddrs *chaininfo.RollupAddresses, l1Client *ethclient.Client, dbFreshlyCreated bool) error {
-	genesisBlock := l2BlockChain.Genesis()
-	sendRoot := types.DeserializeHeaderExtraInformation(genesisBlock.Header()).SendRoot
-	genesisAssertionCreationInfo, genesisAssertionHash, isBoldChain, err := getGenesisAssertionCreationInfo(ctx, rollupAddrs.Rollup, l1Client, genesisBlock.Hash(), sendRoot)
+	if l1Client == nil {
+		return errors.New("no l1 client")
+	}
+	userLogic, err := rollupgen.NewRollupUserLogic(rollupAddrs.Rollup, l1Client)
 	if err != nil {
 		return err
 	}
 
-	if isBoldChain {
-		hasAccounts := false
-		if initDataReader != nil {
-			accountsReader, err := initDataReader.GetAccountDataReader()
-			if err != nil {
-				return err
-			}
-			hasAccounts = accountsReader.More()
-		} else if !dbFreshlyCreated && isNullGenesisAssertion(genesisAssertionCreationInfo) {
-			// Warm restart of an existing DB whose original init data is no
-			// longer in memory. The init-time check ran when the DB was first
-			// created; without the original initDataReader we can't re-verify
-			// the null-assertion / has-accounts consistency. The BlockHash
-			// mismatch check below still runs.
-			log.Warn("genesis assertion is null and init data unavailable on this restart; cannot verify init-time account consistency",
-				"genesisAssertionHash", genesisAssertionHash, "genesisBlockHash", genesisBlock.Hash())
-		}
-		return validateGenesisAssertion(genesisAssertionCreationInfo, genesisAssertionHash, genesisBlock.Hash(), sendRoot, hasAccounts)
+	genesisBlock := l2BlockChain.Genesis()
+	genesisHash := genesisBlock.Hash()
+	sendRoot := types.DeserializeHeaderExtraInformation(genesisBlock.Header()).SendRoot
+	kind, genesisAssertionHash, err := classifyGenesisAssertion(ctx, userLogic, genesisHash, sendRoot)
+	if err != nil {
+		return err
+	}
+	if kind == genesisNotBold {
+		log.Warn("Genesis Assertion is not tested") // not a bold chain
+		return nil
 	}
 
+	hasAccounts := false
+	if initDataReader != nil {
+		accountsReader, err := initDataReader.GetAccountDataReader()
+		if err != nil {
+			return err
+		}
+		hasAccounts = accountsReader.More()
+	} else if !dbFreshlyCreated && kind == genesisNull {
+		// Warm restart of an existing DB whose original init data is no
+		// longer in memory. The init-time check ran when the DB was first
+		// created; without the original initDataReader we can't re-verify
+		// the null-assertion / has-accounts consistency.
+		log.Warn("genesis assertion is null and init data unavailable on this restart; cannot verify init-time account consistency",
+			"genesisAssertionHash", genesisAssertionHash, "genesisBlockHash", genesisHash)
+	}
+	return validateGenesisAssertion(ctx, kind, genesisAssertionHash, genesisHash, sendRoot, hasAccounts, userLogic, rollupAddrs, l2BlockChain.Config().ChainID)
+}
+
+func validateGenesisAssertion(ctx context.Context, kind genesisAssertionKind, genesisAssertionHash common.Hash, genesisHash common.Hash, sendRoot common.Hash, initDataReaderHasAccounts bool, userLogic *rollupgen.RollupUserLogic, rollupAddrs *chaininfo.RollupAddresses, localChainID *big.Int) error {
+	switch kind {
+	case genesisNull:
+		if initDataReaderHasAccounts {
+			return errors.New("genesis assertion is null but there are accounts in the init data")
+		}
+	case genesisMatchesLocal:
+		// The assertion hash covers the whole genesis assertion state, so
+		// finding it on chain already proved the block hash, the send root and
+		// the batch position all agree with ours.
+	case genesisAnchored:
+		return checkAnchoredGenesisAssertion(ctx, userLogic, rollupAddrs, localChainID, genesisHash, sendRoot)
+	default:
+		return fmt.Errorf("unexpected genesis assertion kind %v", kind)
+	}
+	log.Info("Genesis assertion validated", "genesisAssertionKind", kind, "genesisAssertionHash", genesisAssertionHash, "genesisBlockHash", genesisHash, "genesisSendRoot", sendRoot)
 	return nil
 }
 
-func isNullGenesisAssertion(info *protocol.AssertionCreatedInfo) bool {
-	before := protocol.GoGlobalStateFromSolidity(info.BeforeState.GlobalState)
-	after := protocol.GoGlobalStateFromSolidity(info.AfterState.GlobalState)
-	return before.Batch == after.Batch && before.PosInBatch == after.PosInBatch
-}
+// checkAnchoredGenesisAssertion handles a rollup whose genesis assertion sits
+// past our genesis block. That's expected of a chain migrated to BoLD by
+// BOLDUpgradeAction, and there is nothing left to compare against: the anchor
+// commits to a block we won't have until we've synced up to it.
+//
+// It's also what a misconfigured node looks like, so before waving it through
+// we confirm the rollup really is the one this chain config describes. Without
+// this the genesis check would silently pass for any wrong rollup address on a
+// chain that has been running long enough.
+func checkAnchoredGenesisAssertion(ctx context.Context, userLogic *rollupgen.RollupUserLogic, rollupAddrs *chaininfo.RollupAddresses, localChainID *big.Int, genesisHash common.Hash, sendRoot common.Hash) error {
+	const optOut = "set --init.validate-genesis-assertion=false to skip this check"
 
-func validateGenesisAssertion(genesisAssertionCreationInfo *protocol.AssertionCreatedInfo, genesisAssertionHash [32]byte, genesisHash common.Hash, sendRoot common.Hash, initDataReaderHasAccounts bool) error {
-	afterGlobalState := protocol.GoGlobalStateFromSolidity(genesisAssertionCreationInfo.AfterState.GlobalState)
-	isNullAssertion := isNullGenesisAssertion(genesisAssertionCreationInfo)
-	if isNullAssertion && initDataReaderHasAccounts {
-		return errors.New("genesis assertion is null but there are accounts in the init data")
+	rollupChainID, err := userLogic.ChainId(&bind.CallOpts{Context: ctx})
+	if err != nil {
+		return fmt.Errorf("reading chainId of rollup %v: %w", rollupAddrs.Rollup, err)
 	}
-	if !isNullAssertion && afterGlobalState.BlockHash != genesisHash {
-		return errors.New("genesis assertion is non null and its afterGlobalState.BlockHash doesn't match the genesis blockHash")
+	if localChainID == nil || rollupChainID.Cmp(localChainID) != 0 {
+		return fmt.Errorf("rollup %v reports chainId %v but the local chain config has %v; wrong rollup address or wrong chain (%s)",
+			rollupAddrs.Rollup, rollupChainID, localChainID, optOut)
 	}
-	log.Info("Genesis assertion validated", "genesisAssertionHash", genesisAssertionHash, "genesisBlockHash", genesisHash, "genesisSendRoot", sendRoot)
+
+	rollupBridge, err := userLogic.Bridge(&bind.CallOpts{Context: ctx})
+	if err != nil {
+		return fmt.Errorf("reading bridge of rollup %v: %w", rollupAddrs.Rollup, err)
+	}
+	if rollupAddrs.Bridge == (common.Address{}) {
+		log.Warn("chain info has no bridge address; skipping the rollup/bridge cross-check",
+			"rollup", rollupAddrs.Rollup, "rollupBridge", rollupBridge)
+	} else if rollupBridge != rollupAddrs.Bridge {
+		return fmt.Errorf("rollup %v reports bridge %v but chain info has %v; wrong rollup address (%s)",
+			rollupAddrs.Rollup, rollupBridge, rollupAddrs.Bridge, optOut)
+	}
+
+	log.Warn("Genesis assertion is anchored past the local genesis block, which is what a pre-BoLD chain migrated to BoLD looks like; skipping the genesis comparison",
+		"rollup", rollupAddrs.Rollup, "chainId", rollupChainID, "localGenesisHash", genesisHash, "localSendRoot", sendRoot)
 	return nil
 }
 
@@ -1318,7 +1690,12 @@ func testUpdateTxIndex(executionDB ethdb.Database, chainConfig *params.ChainConf
 	}()
 }
 
-func InitReorg(initConfig conf.InitConfig, chainConfig *params.ChainConfig, inboxTracker *arbnode.InboxTracker) error {
+// InitReorg rewinds the node to the batch requested by --init.reorg-to-*. Under MEL the inbox
+// tracker is nil, so the rewind goes through the message extractor and the transaction streamer.
+func InitReorg(initConfig conf.InitConfig, chainConfig *params.ChainConfig, inboxTracker *arbnode.InboxTracker, txStreamer *arbnode.TransactionStreamer, msgExtractor mel.MELNative) error {
+	if inboxTracker == nil && msgExtractor == nil {
+		return errors.New("init reorg requested, but node has neither an inbox tracker nor a message extractor")
+	}
 	var batchCount uint64
 	if initConfig.ReorgToBatch >= 0 {
 		// #nosec G115
@@ -1343,7 +1720,11 @@ func InitReorg(initConfig conf.InitConfig, chainConfig *params.ChainConfig, inbo
 		// Reorg out the batch containing the next message
 		var found bool
 		var err error
-		batchCount, found, err = inboxTracker.FindInboxBatchContainingMessage(messageIndex + 1)
+		if msgExtractor != nil {
+			batchCount, found, err = msgExtractor.FindInboxBatchContainingMessage(messageIndex + 1)
+		} else {
+			batchCount, found, err = inboxTracker.FindInboxBatchContainingMessage(messageIndex + 1)
+		}
 		if err != nil {
 			return err
 		}
@@ -1352,5 +1733,28 @@ func InitReorg(initConfig conf.InitConfig, chainConfig *params.ChainConfig, inbo
 			return nil
 		}
 	}
+	if msgExtractor != nil {
+		return melReorgBatchesTo(batchCount, txStreamer, msgExtractor)
+	}
 	return inboxTracker.ReorgBatchesTo(batchCount)
+}
+
+// melReorgBatchesTo is the MEL counterpart of InboxTracker.ReorgBatchesTo: it rewinds the extractor
+// to the parent chain block holding the last batch kept and truncates the streamer at that batch's
+// message count. The extractor goes first, so the block validator is rewound (via the reorg
+// notifier the node drains) before the streamer starts handing out messages again.
+func melReorgBatchesTo(batchCount uint64, txStreamer *arbnode.TransactionStreamer, msgExtractor mel.MELNative) error {
+	if batchCount == 0 {
+		// MEL keeps no state before the one it was initialized with, so it cannot rewind past
+		// the first batch the way the inbox tracker can.
+		return errors.New("cannot reorg to zero batches when running with MEL")
+	}
+	prevBatchMeta, err := msgExtractor.GetBatchMetadata(batchCount - 1)
+	if err != nil {
+		return err
+	}
+	if err := msgExtractor.ReorgTo(prevBatchMeta.ParentChainBlock); err != nil {
+		return err
+	}
+	return txStreamer.ReorgAt(prevBatchMeta.MessageCount)
 }

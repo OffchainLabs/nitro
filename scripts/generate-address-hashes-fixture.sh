@@ -6,11 +6,15 @@
 # of arbitrary size for dev/test-net / load testing.
 #
 # Real hashes (20 hardcoded addresses + any from --addresses) are computed
-# with the production algorithm:
-#   sha256(salt_uuid_string + "::0x" + lowercase_addr_hex)
-# (mirrors execution/gethexec/addressfilter/hash_store.go: HashWithPrefix /
-# GetHashInputPrefix). The remainder is filler: zero-padded sequential
-# counters formatted as 64-hex strings ("0x000...001", "0x000...002", ...),
+# with the production algorithm, selected by --hashing-scheme:
+#   sha256-rawbytesinput (default): sha256(salt_16_raw_bytes || addr_20_raw_bytes)
+#   sha256-stringinput            : sha256(salt_uuid_string + "::0x" + lowercase_addr_hex)
+#   plaintext                     : the lowercase address hex itself, unhashed
+#                                   (the salt is written but ignored by the node)
+# (mirrors execution/gethexec/addressfilter/hash_store.go: HashStringInputWithPrefix /
+# GetHashStringInputPrefix / HashRawBytesInput). The remainder is filler: zero-padded sequential
+# counters formatted as hex strings of the scheme's entry width — 64 hex chars
+# for the sha256 schemes, 40 for plaintext ("0x000...001", "0x000...002", ...),
 # emitted in parallel by 8 awk workers writing to per-chunk temp files,
 # then concatenated.
 #
@@ -27,6 +31,7 @@ EXTRA_ADDRESSES=""
 SEED=""
 SALT_OVERRIDE=""
 JOBS=8
+HASHING_SCHEME="sha256-rawbytesinput"
 
 # 20 hardcoded test addresses: 0x00...01 through 0x00...14.
 readonly HARDCODED_ADDRESSES=(
@@ -72,6 +77,10 @@ Options:
       --seed STRING       Derive UUIDs deterministically from this seed (for
                           reproducible fixtures). Filler is always
                           counter-based and reproducible regardless.
+      --hashing-scheme S  Hashing scheme for real hashes: sha256-rawbytesinput
+                          (default), sha256-stringinput or plaintext (entries
+                          are unhashed addresses; the salt is ignored by the
+                          node). Written to the file's hashing_scheme field.
       --jobs N            Number of parallel filler workers. Default: 8.
   -h, --help              Show this help.
 EOF
@@ -121,6 +130,19 @@ sha256_hex() {
     fi
 }
 
+# Raw-bytes scheme: sha256(16 salt bytes || 20 addr bytes), mirrors HashRawBytesInput.
+hash_raw_bytes() {
+    local salt_uuid="$1" addr_hex="$2"
+    local salt_hex hex esc i
+    salt_hex=$(printf '%s' "$salt_uuid" | tr -d '-')
+    hex="${salt_hex}${addr_hex}"
+    esc=""
+    for (( i=0; i<${#hex}; i+=2 )); do
+        esc+="\\x${hex:i:2}"
+    done
+    printf '%b' "$esc" | sha256_hex
+}
+
 file_size() {
     case "$STAT_FLAVOR" in
         gnu) stat -c%s "$1" ;;
@@ -156,6 +178,7 @@ while [[ $# -gt 0 ]]; do
         --addresses)      [[ $# -ge 2 ]] || die "$1 requires a value"; EXTRA_ADDRESSES="$2"; shift 2 ;;
         --salt)           [[ $# -ge 2 ]] || die "$1 requires a value"; SALT_OVERRIDE="$2"; shift 2 ;;
         --seed)           [[ $# -ge 2 ]] || die "$1 requires a value"; SEED="$2"; shift 2 ;;
+        --hashing-scheme) [[ $# -ge 2 ]] || die "$1 requires a value"; HASHING_SCHEME="$2"; shift 2 ;;
         --jobs)           [[ $# -ge 2 ]] || die "$1 requires a value"
                           [[ "$2" =~ ^[1-9][0-9]*$ ]] || die "invalid --jobs: $2 (expected a positive integer)"
                           JOBS="$2"; shift 2 ;;
@@ -163,6 +186,12 @@ while [[ $# -gt 0 ]]; do
         *)                die "unknown argument: $1 (use --help)" ;;
     esac
 done
+
+case "$HASHING_SCHEME" in
+    sha256-stringinput|sha256-rawbytesinput) HEX_WIDTH=64 ;;
+    plaintext) HEX_WIDTH=40 ;;
+    *) die "invalid --hashing-scheme: $HASHING_SCHEME (expected sha256-stringinput, sha256-rawbytesinput or plaintext)" ;;
+esac
 
 detect_tools
 
@@ -240,32 +269,39 @@ else
     ISSUED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 fi
 
-HASHING_SCHEME="sha256-stringinput"
-
 HASH_PREFIX="${SALT}::0x"
 
 # ---------------------------------------------------------------------------
-# Compute real hashes (mirrors HashWithPrefix in hash_store.go)
+# Compute real hashes (mirrors hashAddress in hash_store.go: string-input,
+# raw-bytes or plaintext path, selected by --hashing-scheme)
 # ---------------------------------------------------------------------------
 REAL_HASHES=()
 for addr in "${REAL_ADDRESSES[@]}"; do
     addr_hex="${addr:2}"
-    h=$(printf '%s%s' "$HASH_PREFIX" "$addr_hex" | sha256_hex)
+    case "$HASHING_SCHEME" in
+        sha256-rawbytesinput) h=$(hash_raw_bytes "$SALT" "$addr_hex") ;;
+        plaintext)            h="$addr_hex" ;;
+        *)                    h=$(printf '%s%s' "$HASH_PREFIX" "$addr_hex" | sha256_hex) ;;
+    esac
     REAL_HASHES+=("$h")
 done
 
 # ---------------------------------------------------------------------------
 # Filler count from byte arithmetic.
 #
-# Layout (no whitespace between entries):
-#   header               228 bytes  ({"id":"<36>","extract_uuid":"<36>","salt":"<36>","issued_at":"<20>","hashing_scheme":"sha256-stringinput","hashes":[)
-#   each non-final hash   69 bytes  ("0x<64hex>",)
-#   final hash            68 bytes  ("0x<64hex>")
-#   footer                 2 bytes  (]})
+# Layout (no whitespace between entries; W = HEX_WIDTH, 64 or 40):
+#   header        210 + len(scheme) bytes  ({"id":"<36>","extract_uuid":"<36>","salt":"<36>","issued_at":"<20>","hashing_scheme":"<scheme>","hashes":[)
+#   each non-final entry  W+5 bytes  ("0x<Whex>",)
+#   final entry           W+4 bytes  ("0x<Whex>")
+#   footer                  2 bytes  (]})
 #
-#   total = 228 + 69*(N-1) + 68 + 2 = 229 + 69*N
+#   total = HEADER_BYTES + (W+5)*(N-1) + (W+4) + 2 = (HEADER_BYTES + 1) + (W+5)*N
+# (HEADER_BYTES is 228 for sha256-stringinput, 230 for sha256-rawbytesinput,
+# 219 for plaintext.)
 # ---------------------------------------------------------------------------
-TOTAL_HASHES=$(( (TARGET_BYTES - 229) / 69 ))
+HEADER_BYTES=$(( 210 + ${#HASHING_SCHEME} ))
+ENTRY_BYTES=$(( HEX_WIDTH + 5 ))
+TOTAL_HASHES=$(( (TARGET_BYTES - (HEADER_BYTES + 1)) / ENTRY_BYTES ))
 FILLER_COUNT=$(( TOTAL_HASHES - REAL_COUNT ))
 
 if (( FILLER_COUNT < 1 )); then
@@ -304,8 +340,8 @@ for (( k=0; k<JOBS; k++ )); do
         count=$PER_CHUNK
     fi
     chunk_file=$(printf '%s/chunk.%03d' "$TMPDIR_RUN" "$k")
-    awk -v start="$next_start" -v n="$count" '
-        BEGIN { for (i = 0; i < n; i++) printf "\"0x%064x\",", start + i }
+    awk -v start="$next_start" -v n="$count" -v w="$HEX_WIDTH" '
+        BEGIN { fmt = "\"0x%0" w "x\","; for (i = 0; i < n; i++) printf fmt, start + i }
     ' > "$chunk_file" &
     PIDS+=("$!")
     next_start=$(( next_start + count ))
@@ -345,7 +381,7 @@ mkdir -p "$(dirname "$OUT_PATH")"
         cat "$chunk_file"
     done
 
-    printf '"0x%064x"' "$LAST_COUNTER"
+    printf '"0x%0'"$HEX_WIDTH"'x"' "$LAST_COUNTER"
     printf ']}'
 } > "$OUT_PATH"
 
@@ -353,7 +389,7 @@ mkdir -p "$(dirname "$OUT_PATH")"
 # Summary
 # ---------------------------------------------------------------------------
 ACTUAL_SIZE=$(file_size "$OUT_PATH")
-EXPECTED_SIZE=$(( 229 + 69 * TOTAL_HASHES ))
+EXPECTED_SIZE=$(( (HEADER_BYTES + 1) + ENTRY_BYTES * TOTAL_HASHES ))
 
 printf '\n'
 printf 'wrote: %s\n' "$OUT_PATH"

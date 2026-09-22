@@ -31,10 +31,8 @@ func TestLatestConsensusRelease(t *testing.T) {
 	if rel.WavmModuleRoot == "" {
 		t.Error("Unexpected empty WAVM module root.")
 	}
-	if rel.MachineWavmURL.String() == "" {
-		t.Error("Unexpected empty machine WAVM URL.")
-	}
-	if rel.ReplayWasmURL.String() == "" {
-		t.Error("Unexpected empty replay WASM URL.")
+	_, err = rel.RequiredAssets()
+	if err != nil {
+		t.Fatal(err)
 	}
 }

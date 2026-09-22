@@ -6,7 +6,6 @@ package arbtest
 import (
 	"bytes"
 	"context"
-	"io"
 	"math/big"
 	"strings"
 	"testing"
@@ -19,12 +18,9 @@ import (
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
-	"github.com/ethereum/go-ethereum/rlp"
 
 	"github.com/offchainlabs/nitro/arbcompress"
 	"github.com/offchainlabs/nitro/arbnode"
-	"github.com/offchainlabs/nitro/arbos"
-	"github.com/offchainlabs/nitro/arbstate"
 	"github.com/offchainlabs/nitro/solgen/go/challenge_legacy_gen"
 	"github.com/offchainlabs/nitro/solgen/go/mocks_legacy_gen"
 	"github.com/offchainlabs/nitro/solgen/go/osp_legacy_gen"
@@ -125,19 +121,6 @@ func CreateChallenge(
 	return resultReceiver, challengeManagerAddr
 }
 
-func writeTxToBatch(writer io.Writer, tx *types.Transaction) error {
-	txData, err := tx.MarshalBinary()
-	if err != nil {
-		return err
-	}
-	var segment []byte
-	segment = append(segment, arbstate.BatchSegmentKindL2Message)
-	segment = append(segment, arbos.L2MessageKind_SignedTx)
-	segment = append(segment, txData...)
-	err = rlp.Encode(writer, segment)
-	return err
-}
-
 const makeBatch_MsgsPerBatch = int64(5)
 
 func makeBatch(t *testing.T, l2Node *arbnode.Node, l2Info *BlockchainTestInfo, backend *ethclient.Client, sequencer *bind.TransactOpts, seqInbox *mocks_legacy_gen.SequencerInboxStub, seqInboxAddr common.Address, modStep int64) {
@@ -174,18 +157,6 @@ func makeBatch(t *testing.T, l2Node *arbnode.Node, l2Info *BlockchainTestInfo, b
 	Require(t, err)
 	_, err = l2Node.GetParentChainDataSource().GetBatchMetadata(0)
 	Require(t, err, "failed to get batch metadata after adding batch:")
-}
-
-func confirmLatestBlock(ctx context.Context, t *testing.T, l1Info *BlockchainTestInfo, backend *ethclient.Client) {
-	t.Helper()
-	// With SimulatedBeacon running in on-demand block production mode, the
-	// finalized block is considered to be be the nearest multiple of 32 less
-	// than or equal to the block number.
-	for i := 0; i < 32; i++ {
-		SendWaitTestTransactions(t, ctx, backend, []*types.Transaction{
-			l1Info.PrepareTx("Faucet", "Faucet", 30000, big.NewInt(1e12), nil),
-		})
-	}
 }
 
 func setupSequencerInboxStub(ctx context.Context, t *testing.T, l1Info *BlockchainTestInfo, l1Client *ethclient.Client, chainConfig *params.ChainConfig) (common.Address, *mocks_legacy_gen.SequencerInboxStub, common.Address) {
@@ -238,7 +209,9 @@ func RunChallengeTest(t *testing.T, asserterIsCorrect bool, useStubs bool, chall
 
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true).WithPreBoldDeployment().DontParalellise().WithTakeOwnership(false)
 	builder.nodeConfig.MessageExtraction.Enable = false
-	initialBalance := new(big.Int).Lsh(big.NewInt(1), 200)
+	// Large, but small enough that the external L1's dev faucet (~10^45 wei)
+	// can fund four such accounts.
+	initialBalance := new(big.Int).Lsh(big.NewInt(1), 130)
 	l1Info := builder.L1Info
 	l1Info.GenerateGenesisAccount("deployer", initialBalance)
 	l1Info.GenerateGenesisAccount("asserter", initialBalance)
@@ -343,6 +316,18 @@ func RunChallengeTest(t *testing.T, asserterIsCorrect bool, useStubs bool, chall
 	if asserterGenesis.Hash() != challengerGenesis.Hash() {
 		Fatal(t, "asserter and challenger have different genesis hashes")
 	}
+	// makeBatch only feeds the consensus-side inbox tracker; execution digests
+	// the messages asynchronously (over JSON-RPC in some test configs). The
+	// challenge below is defined by each chain's head block, so both execution
+	// nodes must fully catch up first or the challenge covers a truncated range
+	// on which both parties genuinely agree.
+	expectedBlockNum := asserterGenesis.NumberU64() + uint64(makeBatch_MsgsPerBatch)*3
+	pollUntil(t, ctx, time.Minute, 100*time.Millisecond, "asserter execution to catch up to batches", func() bool {
+		return asserterExec.ArbInterface.BlockChain().CurrentBlock().Number.Uint64() >= expectedBlockNum
+	})
+	pollUntil(t, ctx, time.Minute, 100*time.Millisecond, "challenger execution to catch up to batches", func() bool {
+		return challengerExec.ArbInterface.BlockChain().CurrentBlock().Number.Uint64() >= expectedBlockNum
+	})
 	asserterLatestBlock := asserterExec.ArbInterface.BlockChain().CurrentBlock()
 	challengerLatestBlock := challengerExec.ArbInterface.BlockChain().CurrentBlock()
 	if asserterLatestBlock.Hash() == challengerLatestBlock.Hash() {

@@ -1,4 +1,4 @@
-// Copyright 2023-2025, Offchain Labs, Inc.
+// Copyright 2023-2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package koanf
@@ -205,7 +205,7 @@ func tagFromField(f *ast.Field) string {
 }
 
 // checkStruct returns violations where koanf tag name doesn't match field names.
-func checkStruct(pass *analysis.Pass, s *ast.StructType) Result {
+func checkStruct(_pass *analysis.Pass, s *ast.StructType) Result {
 	var res Result
 	for _, f := range s.Fields.List {
 		tag := tagFromField(f)

@@ -1,7 +1,8 @@
 #!/bin/bash
 
+# $4="dashes-ok" allows a dash-prefixed value; without it, a leading dash means the value was omitted.
 check_missing_value() {
-    if [[ $1 -eq 0 || $2 == -* ]]; then
+    if [[ $1 -eq 0 || ( $2 == -* && ${4-} != dashes-ok ) ]]; then
         echo "missing $3 argument value"
         exit 1
     fi
@@ -11,8 +12,10 @@ timeout=""
 tags=""
 run=""
 skip=""
+packages="./..."
 test_state_scheme=""
 test_database_engine=""
+test_redis=""
 junitfile=""
 log=true
 race=false
@@ -21,7 +24,9 @@ coverprofile=""
 consensus_execution_in_same_process_use_rpc=false
 test_mel=false
 flaky=false
+no_rerun=false
 reduce_parallelism=false
+systest_args=""
 while [[ $# -gt 0 ]]; do
   case $1 in
     --timeout)
@@ -48,6 +53,12 @@ while [[ $# -gt 0 ]]; do
       skip=$1
       shift
       ;;
+    --packages)
+      shift
+      check_missing_value $# "$1" "--packages"
+      packages=$1
+      shift
+      ;;
     --test_state_scheme)
       shift
       check_missing_value $# "$1" "--test_state_scheme"
@@ -58,6 +69,12 @@ while [[ $# -gt 0 ]]; do
       shift
       check_missing_value $# "$1" "--test_database_engine"
       test_database_engine=$1
+      shift
+      ;;
+    --test_redis)
+      shift
+      check_missing_value $# "$1" "--test_redis"
+      test_redis=$1
       shift
       ;;
     --race)
@@ -96,8 +113,18 @@ while [[ $# -gt 0 ]]; do
       flaky=true
       shift
       ;;
+    --no-rerun)
+      no_rerun=true
+      shift
+      ;;
     --reduce-parallelism)
       reduce_parallelism=true
+      shift
+      ;;
+    --systest-args)
+      shift
+      check_missing_value $# "$1" "--systest-args" dashes-ok
+      systest_args=$1
       shift
       ;;
     *)
@@ -109,14 +136,22 @@ done
 
 if [ "$flaky" == true ]; then
   if [ "$run" != "" ]; then
-    run="Flaky/$run"
+    run="($run).*Flaky"
   else
     run="Flaky"
   fi
 fi
 
 # Add the gotestsum flags first
-cmd="stdbuf -oL gotestsum --format short-verbose --packages=\"./...\" --rerun-fails=1 --rerun-fails-max-failures=30 --no-color=false"
+cmd="stdbuf -oL gotestsum --format short-verbose --packages=\"$packages\""
+
+if [ "$no_rerun" == true ]; then
+  cmd="$cmd --rerun-fails=0"
+else
+  cmd="$cmd --rerun-fails=1 --rerun-fails-max-failures=30"
+fi
+
+cmd="$cmd --no-color=false"
 
 if [ "$junitfile" != "" ]; then
   cmd="$cmd --junitfile \"$junitfile\""
@@ -158,13 +193,25 @@ if [ "$cover" == true ]; then
 fi
 
 if [ "$reduce_parallelism" == true ]; then
-  cmd="$cmd -p 1 -parallel $(( $(nproc) > 4 ? $(nproc) / 4 : 1 ))"
+  jobs=${BUILD_JOBS:-$(nproc)}
+  cmd="$cmd -p 1 -parallel $(( jobs > 4 ? jobs / 4 : 1 ))"
+elif [ "$test_redis" != "" ]; then
+  # Tests share a single external redis instance, so run packages serially.
+  cmd="$cmd -p 1"
 fi
 
+cmd="$cmd -args"
+
+if [ "$systest_args" != "" ]; then
+    cmd="$cmd $systest_args"
+fi
+
+cmd="$cmd --"
+
 if [ "$test_state_scheme" != "" ]; then
-    cmd="$cmd -args -- --test_state_scheme=$test_state_scheme --test_loglevel=8"
+    cmd="$cmd --test_state_scheme=$test_state_scheme --test_loglevel=8"
 else
-    cmd="$cmd -args -- --test_loglevel=8" # Use error log level, which is the value 8 in the slog level enum for tests.
+    cmd="$cmd --test_loglevel=8" # Use error log level, which is the value 8 in the slog level enum for tests.
 fi
 
 if [ "$consensus_execution_in_same_process_use_rpc" == true ]; then
@@ -177,6 +224,10 @@ fi
 
 if [ "$test_database_engine" != "" ]; then
     cmd="$cmd --test_database_engine=$test_database_engine"
+fi
+
+if [ "$test_redis" != "" ]; then
+    cmd="$cmd --test_redis=$test_redis"
 fi
 
 if [ "$log" == true ]; then

@@ -4,11 +4,14 @@ package arbtest
 
 import (
 	"context"
+	"fmt"
 	"math/big"
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/params/forks"
 
 	"github.com/offchainlabs/nitro/arbnode/parent"
 	"github.com/offchainlabs/nitro/util/headerreader"
@@ -59,7 +62,8 @@ func TestParentChainEthConfigPolling(t *testing.T) {
 		t.Fatal("ParentChain did not fetch blob config from L1 eth_config within timeout")
 	}
 
-	// The test L1 uses AllDevChainProtocolChanges which has the Osaka blob config
+	// Osaka blob parameters are what the external L1 reports under every preset
+	// in l1-forks.json, so this expectation needs no fork guard.
 	expectedBlobConfig := params.DefaultOsakaBlobConfig
 	if blobConfig.Target != expectedBlobConfig.Target {
 		t.Errorf("blob config target mismatch: got %d, want %d", blobConfig.Target, expectedBlobConfig.Target)
@@ -85,25 +89,26 @@ func TestParentChainEthConfigPolling(t *testing.T) {
 // detects when the parent chain transitions through a fork that changes the
 // blob schedule (e.g., Osaka -> BPO1).
 func TestParentChainEthConfigForkTransition(t *testing.T) {
+	if fork := resolveExternalL1Fork(t); fork != forks.Osaka {
+		t.Skipf("tests the Osaka-to-BPO1 transition and requires NITRO_TEST_L1_FORK=osaka, got %v", fork)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// Pick a BPO1 activation far enough in the future that Build()'s setup
-	// blocks won't already cross it, and drive L1 past it explicitly later.
-	// The pointer is set once before Build() and never mutated again, so we
-	// don't depend on geth retaining the same struct pointer we passed in.
-	// #nosec G115
-	bpo1Time := uint64(time.Now().Unix()) + 600
-	l1ChainConfig := *params.AllDevChainProtocolChanges
-	l1ChainConfig.BPO1Time = &bpo1Time
-	l1ChainConfig.BlobScheduleConfig = &params.BlobScheduleConfig{
+	// Pick an activation far enough in the future that setup cannot cross it,
+	// then advance the external L1 explicitly after observing Osaka.
+	// #nosec G115 -- current Unix time is non-negative
+	bpo1Time := uint64(time.Now().Unix()) + 30000
+	blobSchedule := &params.BlobScheduleConfig{
 		Cancun: params.DefaultCancunBlobConfig,
 		Prague: params.DefaultPragueBlobConfig,
 		Osaka:  params.DefaultOsakaBlobConfig,
 		BPO1:   params.DefaultBPO1BlobConfig,
 	}
-
-	builder := NewNodeBuilder(ctx).DefaultConfig(t, true).WithL1ChainConfig(&l1ChainConfig)
+	builder := NewNodeBuilder(ctx).DefaultConfig(t, true).WithExternalL1GenesisOverrides(map[string]interface{}{
+		"bpo1Time":     bpo1Time,
+		"blobSchedule": blobSchedule,
+	})
 	cleanup := builder.Build(t)
 	defer cleanup()
 
@@ -117,10 +122,12 @@ func TestParentChainEthConfigForkTransition(t *testing.T) {
 	l1HeaderReader.Start(ctx)
 	defer l1HeaderReader.StopAndWait()
 
+	l1ChainID, err := builder.L1.Client.ChainID(ctx)
+	Require(t, err)
 	testConfig := parent.Config{ConfigPollInterval: 200 * time.Millisecond}
 	pc := parent.NewParentChainWithConfig(
 		ctx,
-		l1ChainConfig.ChainID,
+		l1ChainID,
 		l1HeaderReader,
 		func() *parent.Config { return &testConfig },
 	)
@@ -147,17 +154,28 @@ func TestParentChainEthConfigForkTransition(t *testing.T) {
 			lastPhase1Cfg.Max == params.DefaultOsakaBlobConfig.Max
 	})
 
-	pollUntil(t, ctx, 60*time.Second, 100*time.Millisecond, "L1 timestamp past BPO1Time", func() bool {
-		head, err := builder.L1.Client.BlockByNumber(ctx, nil)
+	var postBPO1Header *types.Header
+	pollUntilNoError(t, ctx, 60*time.Second, 100*time.Millisecond, "L1 timestamp past BPO1Time", func() error {
+		readCtx, cancelRead := externalL1CallCtx(ctx)
+		defer cancelRead()
+		head, err := builder.L1.Client.HeaderByNumber(readCtx, nil)
 		if err != nil {
-			t.Logf("BlockByNumber failed: %v", err)
-			return false
+			t.Logf("HeaderByNumber failed (will retry): %v", err)
+			return fmt.Errorf("HeaderByNumber: %w", err)
 		}
-		if head.Time() >= bpo1Time {
-			return true
+		if head.Time >= bpo1Time {
+			postBPO1Header = head
+			return nil
 		}
-		AdvanceL1(t, ctx, builder.L1.Client, builder.L1Info, 1)
-		return false
+		advanceCtx, cancelAdvance := externalL1CallCtx(ctx)
+		defer cancelAdvance()
+		// Retry if another L1 submission happens to be in flight.
+		// #nosec G115 -- the subtraction is guarded by the comparison above
+		if err := builder.L1.AdvanceL1Time(advanceCtx, time.Duration(bpo1Time-head.Time+1)*time.Second); err != nil {
+			t.Logf("AdvanceL1Time failed (will retry): %v", err)
+			return fmt.Errorf("AdvanceL1Time: %w", err)
+		}
+		return fmt.Errorf("head timestamp %d has not reached bpo1Time %d", head.Time, bpo1Time)
 	})
 
 	var lastPhase2Cfg *params.BlobConfig
@@ -171,7 +189,7 @@ func TestParentChainEthConfigForkTransition(t *testing.T) {
 			lastPhase2Cfg.Max == params.DefaultBPO1BlobConfig.Max
 	})
 
-	maxBlobGas, err := pc.MaxBlobGasPerBlock(ctx, nil)
+	maxBlobGas, err := pc.MaxBlobGasPerBlock(ctx, postBPO1Header)
 	Require(t, err)
 	// #nosec G115
 	expectedMaxBlobGas := uint64(params.DefaultBPO1BlobConfig.Max) * params.BlobTxBlobGasPerBlob

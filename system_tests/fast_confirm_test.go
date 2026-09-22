@@ -24,7 +24,7 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 
 	"github.com/offchainlabs/nitro/arbnode"
-	"github.com/offchainlabs/nitro/arbnode/dataposter"
+	dataposterconfig "github.com/offchainlabs/nitro/arbnode/dataposter/config"
 	"github.com/offchainlabs/nitro/arbnode/dataposter/externalsignertest"
 	"github.com/offchainlabs/nitro/arbnode/dataposter/storage"
 	"github.com/offchainlabs/nitro/arbnode/parent"
@@ -47,7 +47,7 @@ import (
 func TestFastConfirmationWithdrawal(t *testing.T) {
 	ctx, cancelCtx := context.WithCancel(context.Background())
 	defer cancelCtx()
-	builder, stakerA, cleanupBuilder, cleanupBackgroundTx := setupFastConfirmation(ctx, t)
+	builder, stakerA, cleanupBuilder, cleanupBackgroundTx := setupLegacyStaker(ctx, t, true)
 	defer cleanupBuilder()
 	defer cleanupBackgroundTx()
 
@@ -144,7 +144,7 @@ func TestFastConfirmationWithdrawal(t *testing.T) {
 func TestFastConfirmation(t *testing.T) {
 	ctx, cancelCtx := context.WithCancel(context.Background())
 	defer cancelCtx()
-	builder, stakerA, cleanupBuilder, cleanupBackgroundTx := setupFastConfirmation(ctx, t)
+	builder, stakerA, cleanupBuilder, cleanupBackgroundTx := setupLegacyStaker(ctx, t, true)
 	defer cleanupBuilder()
 	defer cleanupBackgroundTx()
 
@@ -165,7 +165,10 @@ func TestFastConfirmation(t *testing.T) {
 	}
 }
 
-func setupFastConfirmation(ctx context.Context, t *testing.T) (*NodeBuilder, *legacystaker.Staker, func(), func()) {
+// setupLegacyStaker builds a legacy-staker environment. With fastConfirm the
+// rollup uses the production confirmation period; otherwise the short test
+// period lets the staker confirm assertions through the ordinary path.
+func setupLegacyStaker(ctx context.Context, t *testing.T, fastConfirm bool) (*NodeBuilder, *legacystaker.Staker, func(), func()) {
 	srv := externalsignertest.NewServer(t)
 	go func() {
 		if err := srv.Start(); err != nil {
@@ -175,7 +178,10 @@ func setupFastConfirmation(ctx context.Context, t *testing.T) (*NodeBuilder, *le
 	}()
 	var transferGas = util.NormalizeL2GasForL1GasInitial(800_000, params.GWei) // include room for aggregator L1 costs
 
-	builder := NewNodeBuilder(ctx).DefaultConfig(t, true).WithPreBoldDeployment().WithProdConfirmPeriodBlocks().DontParalellise()
+	builder := NewNodeBuilder(ctx).DefaultConfig(t, true).WithPreBoldDeployment().DontParalellise()
+	if fastConfirm {
+		builder = builder.WithProdConfirmPeriodBlocks()
+	}
 	builder.nodeConfig.MessageExtraction.Enable = false
 	builder.L2Info = NewBlockChainTestInfo(
 		t,
@@ -189,8 +195,7 @@ func setupFastConfirmation(ctx context.Context, t *testing.T) (*NodeBuilder, *le
 
 	addNewBatchPoster(ctx, t, builder, srv.Address)
 
-	builder.L1.SendWaitTestTransactions(t, []*types.Transaction{
-		builder.L1Info.PrepareTxTo("Faucet", &srv.Address, 30000, big.NewInt(1).Mul(big.NewInt(1e18), big.NewInt(1e18)), nil)})
+	builder.L1.FundNewAccount(t, builder.L1Info, "Faucet", srv.Address, big.NewInt(1).Mul(big.NewInt(1e18), big.NewInt(1e18)))
 
 	l2node := builder.L2.ConsensusNode
 	execNode := builder.L2.ExecNode
@@ -219,7 +224,7 @@ func setupFastConfirmation(ctx context.Context, t *testing.T) (*NodeBuilder, *le
 	Require(t, err)
 
 	valConfig := legacystaker.TestL1ValidatorConfig
-	valConfig.EnableFastConfirmation = true
+	valConfig.EnableFastConfirmation = fastConfirm
 	parentChainID, err := builder.L1.Client.ChainID(ctx)
 	if err != nil {
 		t.Fatalf("Failed to get parent chain id: %v", err)
@@ -255,12 +260,14 @@ func setupFastConfirmation(ctx context.Context, t *testing.T) (*NodeBuilder, *le
 	_, err = builder.L1.EnsureTxSucceeded(tx)
 	Require(t, err)
 
-	setAnyTrustFastConfirmerCalldata, err := rollupABI.Pack("setAnyTrustFastConfirmer", valWalletAddr)
-	Require(t, err, "unable to generate setAnyTrustFastConfirmer calldata")
-	tx, err = upgradeExecutor.ExecuteCall(&deployAuth, l2node.DeployInfo.Rollup, setAnyTrustFastConfirmerCalldata)
-	Require(t, err, "unable to set anytrust fast confirmer")
-	_, err = builder.L1.EnsureTxSucceeded(tx)
-	Require(t, err)
+	if fastConfirm {
+		setAnyTrustFastConfirmerCalldata, err := rollupABI.Pack("setAnyTrustFastConfirmer", valWalletAddr)
+		Require(t, err, "unable to generate setAnyTrustFastConfirmer calldata")
+		tx, err = upgradeExecutor.ExecuteCall(&deployAuth, l2node.DeployInfo.Rollup, setAnyTrustFastConfirmerCalldata)
+		Require(t, err, "unable to set anytrust fast confirmer")
+		_, err = builder.L1.EnsureTxSucceeded(tx)
+		Require(t, err)
+	}
 
 	_, valStack := createTestValidationNode(t, ctx, &valnode.TestValidationConfig)
 	blockValidatorConfig := staker.TestBlockValidatorConfig
@@ -304,7 +311,7 @@ func setupFastConfirmation(ctx context.Context, t *testing.T) (*NodeBuilder, *le
 	err = stakerA.Initialize(ctx)
 	Require(t, err)
 	cfg := arbnode.ConfigDefaultL1NonSequencerTest()
-	signerCfg, err := dataposter.ExternalSignerTestCfg(srv.Address, srv.URL())
+	signerCfg, err := dataposterconfig.ExternalSignerTestConfig(srv.Address, srv.URL())
 	if err != nil {
 		t.Fatalf("Error getting external signer config: %v", err)
 	}
@@ -361,8 +368,7 @@ func TestFastConfirmationWithSafe(t *testing.T) {
 
 	addNewBatchPoster(ctx, t, builder, srv.Address)
 
-	builder.L1.SendWaitTestTransactions(t, []*types.Transaction{
-		builder.L1Info.PrepareTxTo("Faucet", &srv.Address, 30000, big.NewInt(1).Mul(big.NewInt(1e18), big.NewInt(1e18)), nil)})
+	builder.L1.FundNewAccount(t, builder.L1Info, "Faucet", srv.Address, big.NewInt(1).Mul(big.NewInt(1e18), big.NewInt(1e18)))
 
 	l2nodeA := builder.L2.ConsensusNode
 	execNodeA := builder.L2.ExecNode
@@ -501,7 +507,7 @@ func TestFastConfirmationWithSafe(t *testing.T) {
 	err = stakerA.Initialize(ctx)
 	Require(t, err)
 	cfg := arbnode.ConfigDefaultL1NonSequencerTest()
-	signerCfg, err := dataposter.ExternalSignerTestCfg(srv.Address, srv.URL())
+	signerCfg, err := dataposterconfig.ExternalSignerTestConfig(srv.Address, srv.URL())
 	if err != nil {
 		t.Fatalf("Error getting external signer config: %v", err)
 	}
@@ -517,11 +523,11 @@ func TestFastConfirmationWithSafe(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Error creating validator dataposter: %v", err)
 	}
-	valWalletB, err := validatorwallet.NewEOA(dpB, l2nodeB.L1Reader.Client(), func() uint64 { return 0 })
-	Require(t, err)
 	valConfigB := legacystaker.TestL1ValidatorConfig
 	valConfigB.EnableFastConfirmation = true
 	valConfigB.Strategy = "watchtower"
+	valWalletB, err := validatorwallet.NewEOA(dpB, l2nodeB.L1Reader.Client(), func() uint64 { return valConfigB.ExtraGas })
+	Require(t, err)
 	pcdsB := l2nodeB.GetParentChainDataSource()
 	statelessB, err := staker.NewStatelessBlockValidator(
 		pcdsB,

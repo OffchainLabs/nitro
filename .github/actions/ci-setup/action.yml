@@ -2,15 +2,36 @@
 name: Nitro CI Setup
 description: Common setup for Nitro CI jobs
 
+inputs:
+  cache-save:
+    description: >-
+      Whether this job saves the Go build cache. Pass "false" when a cheaper
+      job on the same commit already saves it.
+    required: false
+    default: "true"
+  foundry-version:
+    description: Foundry release to install, passed to foundryup.
+    required: false
+    default: v1.0.0
+
 runs:
   using: composite
 
   steps:
     - name: Install dependencies
-      run: sudo apt update && sudo apt install -y wabt gotestsum
+      run: sudo apt update && sudo apt install -y build-essential cmake clang wabt gotestsum protobuf-compiler python3 jq curl wget uuid-runtime lld-14
       shell: bash
 
     - name: Setup Node.js
+      uses: actions/setup-node@v6
+      with:
+        node-version: "24"
+
+    - name: Enable corepack (provides yarn)
+      run: corepack enable
+      shell: bash
+
+    - name: Setup Node.js with yarn cache
       uses: actions/setup-node@v6
       with:
         node-version: "24"
@@ -21,44 +42,100 @@ runs:
       uses: actions/setup-go@v6
       with:
         go-version-file: "go.mod"
+        # The Go caches are managed by the explicit cache steps below.
+        cache: false
+
+    # "|" falls back to direct fetching on any proxy error; the default ","
+    # only falls back on 404/410, so a transient proxy error fails the build.
+    - name: Fall back to direct module fetching on Go proxy errors
+      run: echo "GOPROXY=https://proxy.golang.org|direct" >> "$GITHUB_ENV"
+      shell: bash
 
     - name: Install wasm-ld
-      run: |
-        sudo apt-get update && sudo apt-get install -y lld-14
-        sudo ln -s /usr/bin/wasm-ld-14 /usr/local/bin/wasm-ld
+      run: sudo ln -s /usr/bin/wasm-ld-14 /usr/local/bin/wasm-ld
       shell: bash
 
     - name: Install rust
       id: install-rust
       uses: ./.github/actions/install-rust
 
-    - name: Setup Foundry
-      uses: foundry-rs/foundry-toolchain@8789b3e21e6c11b2697f5eb56eddae542f746c10  # v1
+    # foundryup unpacks the binaries under ~/.foundry/versions and symlinks them
+    # into ~/.foundry/bin. Caching bin alone restores dangling symlinks.
+    - name: Cache Foundry
+      id: cache-foundry
+      uses: actions/cache@v5
       with:
-        cache: false
-        version: v1.0.0
+        path: ~/.foundry
+        # A restore key would match an entry built for a different Foundry
+        # version. This key has to hit exactly.
+        key: ${{ runner.os }}-${{ runner.arch }}-foundry-home-${{ inputs.foundry-version }}
 
-    - name: Install cbindgen
-      run: cargo install --force cbindgen
+    - name: Setup Foundry
+      if: steps.cache-foundry.outputs.cache-hit != 'true'
+      uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09  # v1.9.1
+      with:
+        # This action's own cache covers ~/.foundry/cache, anvil's fork RPC
+        # cache, which nothing here writes.
+        cache: false
+        version: ${{ inputs.foundry-version }}
+
+    # A cache hit skips foundry-toolchain, which is what would otherwise set PATH.
+    - name: Put Foundry on PATH
+      run: echo "$HOME/.foundry/bin" >> "$GITHUB_PATH"
       shell: bash
 
+    # A restore that cannot run would otherwise fail much later, inside make build-solidity.
+    - name: Check Foundry runs
+      run: forge --version
+      shell: bash
+
+    - name: Install cbindgen
+      uses: taiki-e/install-action@0abfcd587b70a713fdaa7fb502c885e2112acb15  # v2
+      with:
+        tool: cbindgen@0.29
+
+    # github.sha makes the key unique per commit, so a restore-keys hit is the
+    # normal case here rather than a bug, and each commit saves a fresh entry.
+    # Exactly one of the next two steps runs; their keys must stay in sync.
     - name: Cache Go build
+      if: inputs.cache-save != 'false'
       uses: actions/cache@v5
       with:
         path: ~/.cache/go-build
-        key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
+        key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+        # Stale restores are safe: the build cache is content-addressed.
+        restore-keys: |
+          ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}-
+          ${{ runner.os }}-go-
 
-    - name: Cache Rust build
+    - name: Restore Go build cache
+      if: inputs.cache-save == 'false'
+      uses: actions/cache/restore@v5
+      with:
+        path: ~/.cache/go-build
+        key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+        restore-keys: |
+          ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}-
+          ${{ runner.os }}-go-
+
+    - name: Cache Go modules
+      uses: actions/cache@v5
+      with:
+        path: ~/go/pkg/mod
+        # The module cache is determined by go.sum, so an exact key suffices.
+        key: ${{ runner.os }}-go-mod-${{ hashFiles('**/go.sum') }}
+        restore-keys: ${{ runner.os }}-go-mod-
+
+    # Crate sources are immutable, so stale restores are safe.
+    - name: Cache Cargo registry
       uses: actions/cache@v5
       with:
         path: |
-          ~/.cargo/
-          target/
-          crates/wasm-libraries/target/
-          crates/wasm-libraries/soft-float/
-          target/etc/initial-machine-cache/
-          /home/runner/.rustup/toolchains/
-        key: ${{ runner.os }}-cargo-${{ steps.install-rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+          ~/.cargo/registry/index/
+          ~/.cargo/registry/cache/
+          ~/.cargo/git/db/
+        key: ${{ runner.os }}-cargo-registry-${{ hashFiles('Cargo.lock') }}
+        restore-keys: ${{ runner.os }}-cargo-registry-
 
     - name: Cache cbrotli
       id: cache-cbrotli

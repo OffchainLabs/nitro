@@ -22,6 +22,12 @@
 
 set -eu
 
+# Git sets GIT_DIR (+ sometimes GIT_WORK_TREE) for hooks; it overrides repo
+# discovery, making `git -C <submodule>` read the parent repo instead — which
+# breaks submodule-scope checks when pushing from a worktree (absolute GIT_DIR).
+# Safe to unset: all git calls here locate their repo via -C / cwd.
+unset GIT_DIR GIT_WORK_TREE
+
 # shellcheck source=scripts/lib-private-submodules.sh
 # shellcheck disable=SC1091  # CI runs shellcheck without -x, so it cannot follow the source.
 . "$(dirname "$0")/lib-private-submodules.sh"
@@ -56,9 +62,9 @@ super_is_nitro_private=0
 # only inspects the push target, not the commit payload. The check catches
 # the "I deleted arbitrator/tools/wasmer and replaced it with the public
 # one" class of mistake: the push target is still nitro-private (so the
-# URL check would allow it) but the submodule's local config has lost
-# pushurl / insteadOf / the pre-push hook, and the strict check sees those
-# gaps. CI still enforces the pinned-SHA check (submodule-pin-check), but
+# URL check would allow it) but the submodule's local config has lost its
+# pushurl / insteadOf routing, and the strict check sees those gaps. CI
+# still enforces the pinned-SHA check (submodule-pin-check), but
 # this gives a local block that fails fast and doesn't cost a round trip.
 if [ "$at_superproject" = "1" ] && [ "$super_is_nitro_private" = "1" ]; then
   if [ -x "${super}/scripts/check-submodules.sh" ]; then

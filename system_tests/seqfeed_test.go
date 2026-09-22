@@ -13,7 +13,6 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/rawdb"
-	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/rlp"
@@ -92,8 +91,8 @@ func TestSequencerFeed(t *testing.T) {
 		t.Fatal("Unexpected balance:", l2balance)
 	}
 
-	if logHandler.WasLogged(arbnode.BlockHashMismatchLogMsg) {
-		t.Fatal("BlockHashMismatchLogMsg was logged unexpectedly")
+	if logHandler.WasLogged(arbnode.BlockHashFromFeedMismatchLogMsg) {
+		t.Fatal("BlockHashFromFeedMismatchLogMsg was logged unexpectedly")
 	}
 }
 
@@ -385,11 +384,7 @@ func testBlockHashComparison(t *testing.T, blockHash *common.Hash, mustMismatch 
 		RequestId:   nil,
 		L1BaseFee:   nil,
 	}
-	hooks := gethexec.MakeZeroTxSizeSequencingHooksForTesting(types.Transactions{tx}, nil, nil, nil)
-	_, _, err = hooks.NextTxToSequence()
-	Require(t, err)
-	hooks.TxSucceeded()
-	l1IncomingMsg, err := hooks.MessageFromTxes(&l1IncomingMsgHeader)
+	l1IncomingMsg, err := gethexec.MessageFromTxes(&l1IncomingMsgHeader, []gethexec.TxResult{{Tx: tx}})
 	Require(t, err)
 
 	broadcastMessage := message.BroadcastMessage{
@@ -420,11 +415,11 @@ func testBlockHashComparison(t *testing.T, blockHash *common.Hash, mustMismatch 
 		t.Fatal("Unexpected balance:", l2balance)
 	}
 
-	mismatched := logHandler.WasLogged(arbnode.BlockHashMismatchLogMsg)
+	mismatched := logHandler.WasLogged(arbnode.BlockHashFromFeedMismatchLogMsg)
 	if mustMismatch && !mismatched {
-		t.Fatal("Failed to log BlockHashMismatchLogMsg")
+		t.Fatal("Failed to log BlockHashFromFeedMismatchLogMsg")
 	} else if !mustMismatch && mismatched {
-		t.Fatal("BlockHashMismatchLogMsg was logged unexpectedly")
+		t.Fatal("BlockHashFromFeedMismatchLogMsg was logged unexpectedly")
 	}
 }
 
@@ -491,8 +486,8 @@ func TestPopulateFeedBacklog(t *testing.T) {
 		t.Fatal("Unexpected balance:", balance)
 	}
 
-	if logHandler.WasLogged(arbnode.BlockHashMismatchLogMsg) {
-		t.Fatal("BlockHashMismatchLogMsg was logged unexpectedly")
+	if logHandler.WasLogged(arbnode.BlockHashFromFeedMismatchLogMsg) {
+		t.Fatal("BlockHashFromFeedMismatchLogMsg was logged unexpectedly")
 	}
 }
 

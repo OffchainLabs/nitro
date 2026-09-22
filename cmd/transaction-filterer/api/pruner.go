@@ -310,7 +310,7 @@ func (p *pruner) scan(ctx context.Context) (*scanResult, error) {
 		var delayedTxHashes []common.Hash
 		// Skip internal kinds: no user-filterable txs.
 		if !isInternalDelayedMsgKind(msg.Message.Header.Kind) {
-			txs, err := arbos.ParseL2Transactions(msg.Message, p.chainId, params.MaxDebugArbosVersionSupported)
+			txs, _, err := arbos.ParseL2Transactions(msg.Message, p.chainId, params.MaxDebugArbosVersionSupported)
 			if err != nil {
 				log.Error("error parsing incoming delayed message", "delayedMsgIdx", delayedMsgIdx, "kind", msg.Message.Header.Kind, "err", err)
 				res.Stopped = true

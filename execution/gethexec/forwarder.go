@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"regexp"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -83,10 +82,9 @@ type TxForwarder struct {
 	healthErr     error
 	healthChecked time.Time
 
-	targets               []string
-	rpcClients            []*rpc.Client
-	ethClients            []*ethclient.Client
-	tryNewForwarderErrors *regexp.Regexp
+	targets    []string
+	rpcClients []*rpc.Client
+	ethClients []*ethclient.Client
 }
 
 func NewForwarder(targets []string, config *ForwarderConfig) *TxForwarder {
@@ -109,10 +107,9 @@ func NewForwarder(targets []string, config *ForwarderConfig) *TxForwarder {
 		ExpectContinueTimeout: 1 * time.Second,
 	}
 	return &TxForwarder{
-		targets:               targets,
-		timeout:               config.ConnectionTimeout,
-		transport:             transport,
-		tryNewForwarderErrors: regexp.MustCompile(`(?i)(^http:|^json:|^i/0|timeout exceeded|no such host)`),
+		targets:   targets,
+		timeout:   config.ConnectionTimeout,
+		transport: transport,
 	}
 }
 
@@ -136,16 +133,14 @@ func (f *TxForwarder) PublishTransaction(inctx context.Context, tx *types.Transa
 		} else {
 			err = arbitrum.SendConditionalTransactionRPC(ctx, rpcClient, tx, options)
 		}
-		if err != nil {
-			if pos == 0 {
-				log.Warn("error forwarding transaction trying different target", "current target", f.targets[pos], "err", err)
-			} else {
-				log.Warn("error forwarding transaction to a backup target", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err)
-			}
+		if err == nil {
+			return nil
 		}
-		if err == nil || !f.tryNewForwarderErrors.MatchString(err.Error()) {
-			return err
+		if done, returnErr := shouldReturnEarly(ctx, err); done {
+			log.Warn("error forwarding transaction, returning error to client without trying other targets", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err, "returning", returnErr)
+			return returnErr
 		}
+		log.Warn("error forwarding transaction, trying next target if available", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err)
 	}
 	log.Error("Failed to publish transaction to any of the forwarding targets", "numTargets", len(f.rpcClients))
 	return errors.New("failed to publish transaction to any of the forwarding targets")
@@ -159,12 +154,14 @@ func (f *TxForwarder) PublishExpressLaneTransaction(inctx context.Context, msg *
 	defer cancelFunc()
 	for pos, rpcClient := range f.rpcClients {
 		err := sendExpressLaneTransactionRPC(ctx, rpcClient, msg)
-		if err != nil {
-			log.Warn("error forwarding express lane transaction to a backup target", "target", f.targets[pos], "err", err)
+		if err == nil {
+			return nil
 		}
-		if err == nil || !f.tryNewForwarderErrors.MatchString(err.Error()) {
-			return err
+		if done, returnErr := shouldReturnEarly(ctx, err); done {
+			log.Warn("error forwarding express lane transaction, returning error to client without trying other targets", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err, "returning", returnErr)
+			return returnErr
 		}
+		log.Warn("error forwarding express lane transaction, trying next target if available", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err)
 	}
 	log.Error("Failed to publish transaction to any of the forwarding targets", "numTargets", len(f.rpcClients))
 	return errors.New("failed to publish transaction to any of the forwarding targets")
@@ -186,12 +183,14 @@ func (f *TxForwarder) PublishAuctionResolutionTransaction(inctx context.Context,
 	defer cancelFunc()
 	for pos, rpcClient := range f.rpcClients {
 		err := sendAuctionResolutionTransactionRPC(ctx, rpcClient, tx)
-		if err != nil {
-			log.Warn("error forwarding auction resolution transaction to a backup target", "target", f.targets[pos], "err", err)
+		if err == nil {
+			return nil
 		}
-		if err == nil || !f.tryNewForwarderErrors.MatchString(err.Error()) {
-			return err
+		if done, returnErr := shouldReturnEarly(ctx, err); done {
+			log.Warn("error forwarding auction resolution transaction, returning error to client without trying other targets", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err, "returning", returnErr)
+			return returnErr
 		}
+		log.Warn("error forwarding auction resolution transaction, trying next target if available", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err)
 	}
 	log.Error("Failed to publish transaction to any of the forwarding targets", "numTargets", len(f.rpcClients))
 	return errors.New("failed to publish transaction to any of the forwarding targets")
@@ -283,6 +282,24 @@ func (f *TxForwarder) PrimaryTarget() string {
 		return ""
 	}
 	return f.targets[0]
+}
+
+// shouldReturnEarly reports whether forwarding should stop at the failing target, along with the
+// error to give the submitter. A peer's JSON-RPC error answers the request itself, and a finished
+// context leaves no time to reach anyone else; anything else is a transport failure worth retrying
+// against the next target.
+func shouldReturnEarly(ctx context.Context, err error) (bool, error) {
+	var answer rpc.Error
+	if errors.As(err, &answer) {
+		return true, err
+	}
+
+	// The transport error names the target, so the context's own error is returned instead
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return true, ctxErr
+	}
+
+	return false, nil
 }
 
 type TxDropper struct{}

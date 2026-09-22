@@ -379,8 +379,8 @@ func testCoordinatorMessageSync(t *testing.T, successCase bool) {
 			t.Fatal("Unexpected balance:", l2balance)
 		}
 
-		if logHandler.WasLogged(arbnode.BlockHashMismatchLogMsg) {
-			t.Fatal("BlockHashMismatchLogMsg was logged unexpectedly")
+		if logHandler.WasLogged(arbnode.BlockHashFromFeedMismatchLogMsg) {
+			t.Fatal("BlockHashFromFeedMismatchLogMsg was logged unexpectedly")
 		}
 	} else {
 		_, err = WaitForTx(ctx, testClientB.Client, tx.Hash(), time.Second)
