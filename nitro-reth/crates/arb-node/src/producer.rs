@@ -35,7 +35,7 @@ use arb_primitives::{ArbPrimitives, signed_tx::ArbTransactionSigned};
 use arb_rpc::block_producer::BlockProducer;
 use arbos::{
     header::{ArbHeaderInfo, compute_arbos_mixhash, derive_arb_header_info},
-    internal_tx,
+    internal_tx::{self, recorded_l1_block_number},
     parse_l2::{ParsedTransaction, parse_l2_transactions, parsed_tx_to_signed},
     types::{MessageWithMetadata, parse_init_message},
 };
@@ -439,7 +439,10 @@ where
         // The StartBlock tx carries the reported value verbatim; the EVM sees
         // the monotonic one.
         let l1_block_number = input.message.header.block_number;
-        let block_l1_block_number = monotonic_l1_block_number(l1_block_number, &parent_mix_hash);
+        let block_l1_block_number = monotonic_l1_block_number(
+            recorded_l1_block_number(l1_block_number, parent_arbos_version),
+            &parent_mix_hash,
+        );
         let arbos_version = parent_arbos_version; // May upgrade during StartBlock
 
         // Construct a provisional mix_hash for the EVM environment.
