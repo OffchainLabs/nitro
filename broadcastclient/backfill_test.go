@@ -403,36 +403,48 @@ func TestBackfillerEvictedChunkEndsRun(t *testing.T) {
 	awaitHead(t, streamer, arbutil.MessageIndex(len(messages)), 10*time.Second)
 }
 
+// TestBackfillerRejectsBadArchive pins that an unusable info body fails the run before any chunk is
+// asked for, and which of those failures are permanent contract violations rather than transient.
 func TestBackfillerRejectsBadArchive(t *testing.T) {
 	t.Parallel()
 	const chainId = uint64(9742)
 	messages, verify := signedMessages(t, chainId, 10)
 
 	for _, tc := range []struct {
-		name  string
-		setup func(a *mockArchive)
+		name     string
+		setup    func(a *mockArchive)
+		contract bool
 	}{
 		{
-			name:  "wrong chain id",
-			setup: func(a *mockArchive) { a.setChainId(chainId + 1) },
+			name:     "wrong chain id",
+			setup:    func(a *mockArchive) { a.setChainId(chainId + 1) },
+			contract: true,
 		},
 		{
 			name: "wrong feed version",
 			setup: func(a *mockArchive) {
 				a.setBadInfoBody([]byte(fmt.Sprintf(`{"chainId":%d,"feedVersion":2,"chunkSize":5}`, chainId)))
 			},
+			contract: true,
 		},
 		{
 			name: "zero chunk size",
 			setup: func(a *mockArchive) {
 				a.setBadInfoBody([]byte(fmt.Sprintf(`{"chainId":%d,"feedVersion":1,"chunkSize":0}`, chainId)))
 			},
+			contract: true,
 		},
 		{
 			name: "absurd chunk size",
 			setup: func(a *mockArchive) {
 				a.setBadInfoBody([]byte(fmt.Sprintf(`{"chainId":%d,"feedVersion":1,"chunkSize":100000000}`, chainId)))
 			},
+			contract: true,
+		},
+		{
+			name:     "unparsable info body",
+			setup:    func(a *mockArchive) { a.setBadInfoBody([]byte("not json")) },
+			contract: false,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -447,6 +459,14 @@ func TestBackfillerRejectsBadArchive(t *testing.T) {
 			streamer := &backfillStreamer{}
 			backfiller := newTestBackfiller(t, chainId, archive.url(), verify, streamer, lastSeqNum(messages))
 
+			_, err := backfiller.fetchInfo(ctx)
+			if err == nil {
+				t.Fatal("expected the info fetch to fail")
+			}
+			if got := isContractError(err); got != tc.contract {
+				t.Fatalf("isContractError = %v, expected %v (err: %v)", got, tc.contract, err)
+			}
+
 			// The info check fails, so the run ends before asking for any chunk.
 			runOnce(t, ctx, backfiller, archive, false, false, 0)
 			if head, _ := streamer.GetMessageCount(); head != 0 {
@@ -456,129 +476,76 @@ func TestBackfillerRejectsBadArchive(t *testing.T) {
 	}
 }
 
-// TestBackfillerJoinsBasePath pins that request paths are joined onto the configured base rather
-// than concatenated: a trailing slash or a path prefix must not produce a double slash, which the
-// archive would answer with a permanent 404.
-func TestBackfillerJoinsBasePath(t *testing.T) {
+// TestBackfillerBaseURL pins how the configured base URL is used: paths are joined onto it, so a
+// trailing slash does not become a double slash, and a 404 on the info path is reported as the
+// status it is rather than as a missing chunk, so a wrong prefix reads as a wrong url.
+func TestBackfillerBaseURL(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
 	const chainId = uint64(9742)
 	messages, verify := signedMessages(t, chainId, 10)
-	archive := newMockArchive(t, chainId, 5)
-	archive.publish(messages)
-
-	backfiller := newTestBackfiller(t, chainId, archive.url()+"/", verify, &backfillStreamer{}, lastSeqNum(messages))
-	_, err := backfiller.fetchInfo(ctx)
-	Require(t, err)
-}
-
-// TestBackfillerReportsInfoNotFound pins that a 404 on the info path is reported as the status it
-// is, not as a missing chunk: a wrong url prefix has to read as a wrong url.
-func TestBackfillerReportsInfoNotFound(t *testing.T) {
-	t.Parallel()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	const chainId = uint64(9742)
-	messages, verify := signedMessages(t, chainId, 10)
-	archive := newMockArchive(t, chainId, 5)
-	archive.publish(messages)
-
-	backfiller := newTestBackfiller(t, chainId, archive.url()+"/relay", verify, &backfillStreamer{}, lastSeqNum(messages))
-	_, err := backfiller.fetchInfo(ctx)
-	if err == nil {
-		t.Fatal("expected the misplaced info path to fail")
-	}
-	if errors.Is(err, errChunkMissing) {
-		t.Fatalf("info 404 was reported as a missing chunk: %v", err)
-	}
-	var status *httperror.HTTPError
-	if !errors.As(err, &status) || status.StatusCode != http.StatusNotFound {
-		t.Fatalf("expected a 404 status error, got %v", err)
-	}
-}
-
-// TestBackfillerClassifiesContractErrors pins which failures count as permanent: the info checks
-// and a refused gzip contract, but not a transient read failure or a plain server error.
-func TestBackfillerClassifiesContractErrors(t *testing.T) {
-	t.Parallel()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	const chainId = uint64(9742)
-	messages, verify := signedMessages(t, chainId, 10)
-
-	fetchInfoErr := func(t *testing.T, setup func(a *mockArchive)) error {
-		t.Helper()
-		archive := newMockArchive(t, chainId, 5)
-		archive.publish(messages)
-		setup(archive)
-		backfiller := newTestBackfiller(t, chainId, archive.url(), verify, &backfillStreamer{}, lastSeqNum(messages))
-		_, err := backfiller.fetchInfo(ctx)
-		if err == nil {
-			t.Fatal("expected the info fetch to fail")
-		}
-		return err
-	}
 
 	for _, tc := range []struct {
-		name     string
-		err      error
-		contract bool
+		name       string
+		suffix     string
+		wantStatus int // 0 expects success
 	}{
-		{
-			name:     "wrong chain id",
-			err:      fetchInfoErr(t, func(a *mockArchive) { a.setChainId(chainId + 1) }),
-			contract: true,
-		},
-		{
-			name: "wrong feed version",
-			err: fetchInfoErr(t, func(a *mockArchive) {
-				a.setBadInfoBody([]byte(fmt.Sprintf(`{"chainId":%d,"feedVersion":2,"chunkSize":5}`, chainId)))
-			}),
-			contract: true,
-		},
-		{
-			name: "zero chunk size",
-			err: fetchInfoErr(t, func(a *mockArchive) {
-				a.setBadInfoBody([]byte(fmt.Sprintf(`{"chainId":%d,"feedVersion":1,"chunkSize":0}`, chainId)))
-			}),
-			contract: true,
-		},
-		{
-			name:     "unparsable info body",
-			err:      fetchInfoErr(t, func(a *mockArchive) { a.setBadInfoBody([]byte("not json")) }),
-			contract: false,
-		},
-		{name: "gzip refused", err: &httperror.HTTPError{StatusCode: http.StatusNotAcceptable}, contract: true},
-		{name: "server error", err: &httperror.HTTPError{StatusCode: http.StatusBadGateway}, contract: false},
-		{name: "misaligned start", err: &httperror.HTTPError{StatusCode: http.StatusBadRequest}, contract: false},
-		{name: "missing chunk", err: errChunkMissing, contract: false},
+		{name: "a trailing slash is joined", suffix: "/"},
+		{name: "a wrong path prefix is a 404, not a missing chunk", suffix: "/relay", wantStatus: http.StatusNotFound},
 	} {
-		if got := isContractError(tc.err); got != tc.contract {
-			t.Errorf("%v: isContractError = %v, expected %v (err: %v)", tc.name, got, tc.contract, tc.err)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			archive := newMockArchive(t, chainId, 5)
+			archive.publish(messages)
+			backfiller := newTestBackfiller(t, chainId, archive.url()+tc.suffix, verify, &backfillStreamer{}, lastSeqNum(messages))
+
+			_, err := backfiller.fetchInfo(ctx)
+			if tc.wantStatus == 0 {
+				Require(t, err)
+				return
+			}
+			if errors.Is(err, errChunkMissing) {
+				t.Fatalf("info 404 was reported as a missing chunk: %v", err)
+			}
+			var status *httperror.HTTPError
+			if !errors.As(err, &status) || status.StatusCode != tc.wantStatus {
+				t.Fatalf("expected a %v status error, got %v", tc.wantStatus, err)
+			}
+		})
 	}
 }
 
-// TestHTTPStatusRetryable pins the retry rule: only the archive's own final answers skip the budget.
-func TestHTTPStatusRetryable(t *testing.T) {
+// TestHTTPStatusPolicy pins how each status is handled: whether a request is retried, and whether a
+// final answer is a permanent contract violation. Only the archive's own final answers skip the
+// retry budget, and of those only a refused gzip contract is permanent.
+func TestHTTPStatusPolicy(t *testing.T) {
 	t.Parallel()
-	for code, retryable := range map[int]bool{
-		http.StatusNotFound:            false,
-		http.StatusBadRequest:          false,
-		http.StatusNotAcceptable:       false,
-		http.StatusForbidden:           true,
-		http.StatusRequestTimeout:      true,
-		http.StatusTooManyRequests:     true,
-		http.StatusInternalServerError: true,
-		http.StatusBadGateway:          true,
+	for _, tc := range []struct {
+		code      int
+		retryable bool
+		contract  bool
+	}{
+		{code: http.StatusNotFound, retryable: false, contract: false},
+		{code: http.StatusBadRequest, retryable: false, contract: false},
+		{code: http.StatusNotAcceptable, retryable: false, contract: true},
+		{code: http.StatusForbidden, retryable: true, contract: false},
+		{code: http.StatusRequestTimeout, retryable: true, contract: false},
+		{code: http.StatusTooManyRequests, retryable: true, contract: false},
+		{code: http.StatusInternalServerError, retryable: true, contract: false},
+		{code: http.StatusBadGateway, retryable: true, contract: false},
 	} {
-		if got := retryableStatus(&httperror.HTTPError{StatusCode: code}); got != retryable {
-			t.Errorf("status %v: retryable = %v, expected %v", code, got, retryable)
+		status := &httperror.HTTPError{StatusCode: tc.code}
+		if got := retryableStatus(status); got != tc.retryable {
+			t.Errorf("status %v: retryable = %v, expected %v", tc.code, got, tc.retryable)
 		}
+		if got := isContractError(status); got != tc.contract {
+			t.Errorf("status %v: isContractError = %v, expected %v", tc.code, got, tc.contract)
+		}
+	}
+	if isContractError(errChunkMissing) {
+		t.Error("a missing chunk must not count as a contract violation")
 	}
 }
 
