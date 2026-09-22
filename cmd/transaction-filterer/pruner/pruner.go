@@ -373,9 +373,11 @@ func (p *Pruner) scanAndEnqueueUnfilters(ctx context.Context) error {
 	return nil
 }
 
-// processGroup returns false when a check fails or ctx is cancelled; the caller must not advance state past g.
+// processGroup reports whether every hash in g already reads unfiltered; the caller must not advance past g otherwise.
+// Enqueued and failed hashes are re-checked next tick, which is the only retry an unfilter gets.
 func (p *Pruner) processGroup(ctx context.Context, g msgGroup) bool {
 	callOpts := &bind.CallOpts{Context: ctx}
+	done := true
 	for _, h := range g.DelayedTxHashes {
 		filtered, err := p.manager.IsTransactionFiltered(callOpts, h)
 		if err != nil {
@@ -388,9 +390,10 @@ func (p *Pruner) processGroup(ctx context.Context, g msgGroup) bool {
 		select {
 		case p.unfilterQueue <- h:
 			log.Info("enqueued unfilter", "txHash", h.Hex())
+			done = false
 		case <-ctx.Done():
 			return false
 		}
 	}
-	return true
+	return done
 }

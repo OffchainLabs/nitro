@@ -63,7 +63,6 @@ func (s *Submitter) Start(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case h := <-s.FilterQueue:
-				filterQueueDepthGauge.Update(int64(len(s.FilterQueue)))
 				s.filter(ctx, h)
 			case h := <-s.UnfilterQueue:
 				s.drainFilterQueue(ctx)
@@ -75,13 +74,12 @@ func (s *Submitter) Start(ctx context.Context) {
 
 func (s *Submitter) drainFilterQueue(ctx context.Context) {
 	for len(s.FilterQueue) > 0 {
-		h := <-s.FilterQueue
-		filterQueueDepthGauge.Update(int64(len(s.FilterQueue)))
-		s.filter(ctx, h)
+		s.filter(ctx, <-s.FilterQueue)
 	}
 }
 
 func (s *Submitter) filter(ctx context.Context, h common.Hash) {
+	filterQueueDepthGauge.Update(int64(len(s.FilterQueue)))
 	s.submit(ctx, "filter", h, func(m *precompilesgen.ArbFilteredTransactionsManager, o *bind.TransactOpts) (*types.Transaction, error) {
 		return m.AddFilteredTransaction(o, h)
 	}, addFilteredTransactionSuccessCounter, addFilteredTransactionFailureCounter)
