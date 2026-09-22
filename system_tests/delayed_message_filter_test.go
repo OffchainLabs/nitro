@@ -34,6 +34,8 @@ import (
 	"github.com/offchainlabs/nitro/cmd/filtering-report/signer/signertest"
 	"github.com/offchainlabs/nitro/cmd/genericconf"
 	"github.com/offchainlabs/nitro/cmd/transaction-filterer/api"
+	"github.com/offchainlabs/nitro/cmd/transaction-filterer/pruner"
+	"github.com/offchainlabs/nitro/cmd/transaction-filterer/submitter"
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/execution/gethexec/addressfilter"
 	"github.com/offchainlabs/nitro/execution/gethexec/eventfilter"
@@ -191,7 +193,7 @@ func waitForDelayedSequencerResume(t *testing.T, _ctx context.Context, builder *
 	t.Fatal("timeout waiting for delayed sequencer to resume")
 }
 
-func createTransactionFiltererService(t *testing.T, ctx context.Context, builder *NodeBuilder, filtererName string) *api.Service {
+func createTransactionFiltererService(t *testing.T, ctx context.Context, builder *NodeBuilder, filtererName string) *submitter.Submitter {
 	t.Helper()
 
 	filtererTxOpts := builder.L2Info.GetDefaultTransactOpts(filtererName, ctx)
@@ -202,11 +204,12 @@ func createTransactionFiltererService(t *testing.T, ctx context.Context, builder
 	transactionFiltererStackConf.HTTPPort = 0
 	transactionFiltererStackConf.WSPort = 0
 	transactionFiltererStackConf.AuthPort = 0
-	transactionFiltererStack, transactionFiltererAPI, err := api.NewStack(&transactionFiltererStackConf, &filtererTxOpts, nil, nil)
+	txSubmitter := submitter.New(&filtererTxOpts, nil)
+	transactionFiltererStack, err := api.NewStack(&transactionFiltererStackConf, txSubmitter.FilterQueue)
 	require.NoError(t, err)
 
-	transactionFiltererAPI.Start(ctx)
-	t.Cleanup(func() { transactionFiltererAPI.StopAndWait() })
+	txSubmitter.Start(ctx)
+	t.Cleanup(txSubmitter.StopAndWait)
 
 	err = transactionFiltererStack.Start()
 	require.NoError(t, err)
@@ -214,7 +217,7 @@ func createTransactionFiltererService(t *testing.T, ctx context.Context, builder
 
 	builder.execConfig.TransactionFiltering.TransactionFiltererRPCClient.URL = transactionFiltererStack.HTTPEndpoint()
 
-	return transactionFiltererAPI
+	return txSubmitter
 }
 
 func SetupFilteringReport(t *testing.T) (*node.Node, *forwarder.MockExternalEndpoint) {
@@ -3272,8 +3275,8 @@ func TestTransactionFiltererPruner(t *testing.T) {
 	delayedBridge, err := arbnode.NewDelayedBridge(builder.L1.Client, bridgeAddr, 0)
 	require.NoError(t, err)
 
-	pruneOpts, err := api.NewPruneOptions(
-		api.PruneConfig{
+	pruneOpts, err := pruner.NewOptions(
+		pruner.Config{
 			Enable:               true,
 			StartParentBlock:     0,
 			StartDelayedMsgIdx:   0,
@@ -3291,10 +3294,14 @@ func TestTransactionFiltererPruner(t *testing.T) {
 	filtererStackConf.HTTPPort = 0
 	filtererStackConf.WSPort = 0
 	filtererStackConf.AuthPort = 0
-	filtererStack, filtererAPI, err := api.NewStack(&filtererStackConf, &filtererTxOpts, builder.L2.Client, pruneOpts)
+	txSubmitter := submitter.New(&filtererTxOpts, arbFilteredTxs)
+	filterPruner := pruner.New(pruneOpts, txSubmitter.UnfilterQueue)
+	filtererStack, err := api.NewStack(&filtererStackConf, txSubmitter.FilterQueue)
 	require.NoError(t, err)
-	filtererAPI.Start(ctx)
-	t.Cleanup(filtererAPI.StopAndWait)
+	txSubmitter.Start(ctx)
+	t.Cleanup(txSubmitter.StopAndWait)
+	filterPruner.Start(ctx)
+	t.Cleanup(filterPruner.StopAndWait)
 	require.NoError(t, filtererStack.Start())
 	t.Cleanup(func() { filtererStack.Close() })
 

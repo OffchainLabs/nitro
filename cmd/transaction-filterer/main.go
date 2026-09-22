@@ -14,14 +14,18 @@ import (
 	"github.com/knadh/koanf/parsers/json"
 	"github.com/spf13/pflag"
 
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
 
 	"github.com/offchainlabs/nitro/cmd/conf"
 	"github.com/offchainlabs/nitro/cmd/genericconf"
 	"github.com/offchainlabs/nitro/cmd/transaction-filterer/api"
+	"github.com/offchainlabs/nitro/cmd/transaction-filterer/pruner"
+	"github.com/offchainlabs/nitro/cmd/transaction-filterer/submitter"
 	"github.com/offchainlabs/nitro/cmd/util"
 	"github.com/offchainlabs/nitro/cmd/util/confighelpers"
 	"github.com/offchainlabs/nitro/nitroversion"
+	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/util/rpcclient"
 )
 
@@ -44,25 +48,10 @@ type TransactionFiltererConfig struct {
 	IPC  genericconf.IPCConfig     `koanf:"ipc"`
 	Auth genericconf.AuthRPCConfig `koanf:"auth"`
 
-	ChainId     int64                    `koanf:"chain-id"`
-	Wallet      genericconf.WalletConfig `koanf:"wallet"`
-	Sequencer   rpcclient.ClientConfig   `koanf:"sequencer"`
-	ParentChain ParentChainConfig        `koanf:"parent-chain"`
-	Pruning     api.PruneConfig          `koanf:"pruning"`
-}
-
-type ParentChainConfig struct {
-	Connection rpcclient.ClientConfig `koanf:"connection"`
-	Bridge     string                 `koanf:"bridge"`
-}
-
-var DefaultParentChainConfig = ParentChainConfig{
-	Connection: rpcclient.DefaultClientConfig,
-}
-
-func ParentChainConfigAddOptions(prefix string, f *pflag.FlagSet) {
-	rpcclient.RPCClientAddOptions(prefix+".connection", f, &DefaultParentChainConfig.Connection)
-	f.String(prefix+".bridge", DefaultParentChainConfig.Bridge, "parent chain bridge contract address (hex); required when pruning is enabled")
+	ChainId   int64                    `koanf:"chain-id"`
+	Wallet    genericconf.WalletConfig `koanf:"wallet"`
+	Sequencer rpcclient.ClientConfig   `koanf:"sequencer"`
+	Pruning   pruner.Config            `koanf:"pruning"`
 }
 
 var HTTPConfigDefault = genericconf.HTTPConfig{
@@ -103,8 +92,7 @@ var DefaultTransactionFiltererConfig = TransactionFiltererConfig{
 	Auth:          genericconf.AuthRPCConfigDefault,
 	ChainId:       412346, // nitro-testnode chainid
 	Sequencer:     rpcclient.DefaultClientConfig,
-	ParentChain:   DefaultParentChainConfig,
-	Pruning:       api.DefaultPruneConfig,
+	Pruning:       pruner.DefaultConfig,
 }
 
 func addFlags(f *pflag.FlagSet) {
@@ -129,8 +117,7 @@ func addFlags(f *pflag.FlagSet) {
 	genericconf.WalletConfigAddOptions("wallet", f, "")
 	rpcclient.RPCClientAddOptions("sequencer", f, &DefaultTransactionFiltererConfig.Sequencer)
 
-	ParentChainConfigAddOptions("parent-chain", f)
-	api.PruneConfigAddOptions("pruning", f)
+	pruner.ConfigAddOptions("pruning", f)
 }
 
 func parseConfig(args []string) (*TransactionFiltererConfig, error) {
@@ -227,20 +214,29 @@ func mainImpl() int {
 		return 1
 	}
 
-	pruneOpts, prunerCleanup, err := api.SetupPruning(ctx, config.Pruning, config.ChainId, config.ParentChain.Connection, config.ParentChain.Bridge, sequencerClient)
+	arbFilteredTransactionsManager, err := precompilesgen.NewArbFilteredTransactionsManager(types.ArbFilteredTransactionsManagerAddress, sequencerClient)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error creating filtered transactions manager: %v\n", err)
+		return 1
+	}
+	txSubmitter := submitter.New(txOpts, arbFilteredTransactionsManager)
+
+	filterPruner, prunerCleanup, err := pruner.Setup(ctx, config.Pruning, config.ChainId, sequencerClient, txSubmitter.UnfilterQueue)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error setting up pruning: %v\n", err)
 		return 1
 	}
 	defer prunerCleanup()
 
-	stack, service, err := api.NewStack(&stackConf, txOpts, sequencerClient, pruneOpts)
+	stack, err := api.NewStack(&stackConf, txSubmitter.FilterQueue)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error creating stack: %v\n", err)
 		return 1
 	}
-	service.Start(ctx)
-	defer service.StopAndWait()
+	txSubmitter.Start(ctx)
+	defer txSubmitter.StopAndWait()
+	filterPruner.Start(ctx)
+	defer filterPruner.StopAndWait()
 
 	err = stack.Start()
 	if err != nil {
