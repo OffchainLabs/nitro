@@ -164,6 +164,9 @@ func (e *Env) requireFollower() {
 // reachable message count and agrees on the header at that height, mining an
 // L1 block while behind so batches post and heads advance.
 func (e *Env) waitFollowersSynced() error {
+	if err := e.requireRunning(); err != nil {
+		return err
+	}
 	target, err := e.L2.Consensus.TxStreamer.GetMessageCount()
 	if err != nil {
 		return err

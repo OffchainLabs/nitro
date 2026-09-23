@@ -215,12 +215,17 @@ type L2Handle struct {
 // clients gets errors that fail the scenario.
 func (h *L2Handle) Stop() {
 	h.stopMu.Lock()
-	stop := h.stop
-	h.stop = nil
-	h.stopMu.Unlock()
-	if stop != nil {
-		stop()
+	defer h.stopMu.Unlock()
+	if h.stop != nil {
+		h.stop()
+		h.stop = nil
 	}
+}
+
+func (h *L2Handle) stopped() bool {
+	h.stopMu.Lock()
+	defer h.stopMu.Unlock()
+	return h.stop == nil
 }
 
 // L1Handle is the live parent-chain client plus low-level escape hatches for

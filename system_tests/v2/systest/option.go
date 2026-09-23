@@ -313,6 +313,12 @@ func WithFollowerExecConfigOverride(f func(*gethexec.Config)) TestOption {
 	return func(b *builder) { b.followerExecOverrides = append(b.followerExecOverrides, f) }
 }
 
+// WithGethFollower keeps the scenario's follower an in-process geth node under
+// -systest.follower-exec, as a scenario that stops or restarts a node needs.
+func WithGethFollower() TestOption {
+	return func(b *builder) { b.gethFollower = true }
+}
+
 // WithNodeConfigOverride mutates the consensus (arbnode) config of every L2
 // node built. Same contract as WithExecConfigOverride.
 func WithNodeConfigOverride(f func(*arbnode.Config)) TestOption {

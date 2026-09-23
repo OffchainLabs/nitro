@@ -369,12 +369,14 @@ func startNode(t *testing.T, ctx context.Context, cancel context.CancelFunc, rb 
 	var closeClients func()
 	h.Client, h.HTTPClient, h.WSClient, closeClients = nodeClients(t, h.Stack, h.e.Spec.ExposeRPC)
 	// Stop nodes (joins fatalCh senders) → drain watcher → close clients.
+	h.stopMu.Lock()
 	h.stop = func() {
 		cancel()
 		cleanup()
 		stopWatcher()
 		closeClients()
 	}
+	h.stopMu.Unlock()
 	rb.stage(func() { h.Stop(); closeL1() })
 }
 

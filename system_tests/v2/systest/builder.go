@@ -49,6 +49,7 @@ type builder struct {
 
 	validation   bool
 	followerExec string
+	gethFollower bool
 
 	postHooks []Hook
 	dims      map[axis][]axisVariant
