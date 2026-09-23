@@ -19,7 +19,7 @@ pub unsafe extern "C" fn __rust_probestack() {}
 use alloy_primitives::{Address, B256};
 use arb_stylus::{
     Gas, Ink,
-    config::{CompileConfig, StylusConfig},
+    config::{StylusConfig, compile_config},
     meter::{MachineMeter, MeteredMachine, STYLUS_INK_LEFT, STYLUS_INK_STATUS, STYLUS_STACK_LEFT},
     native::NativeInstance,
     pages::PageTracker,
@@ -75,7 +75,7 @@ enum Outcome {
 fn run(operand: u32, arbos_version: u64) -> Outcome {
     // Version 1 installs the metering middleware so the ink globals exist and
     // the host charges land on the same path the runtime uses.
-    let compile = CompileConfig::version(1, true).expect("compile config v1");
+    let compile = compile_config(1, true).expect("compile config v1");
     let config = StylusConfig::default();
     let wasm = wat::parse_bytes(wat_grow(operand).as_bytes())
         .expect("wat compiles")
@@ -173,7 +173,7 @@ fn grow_65536_succeeds_at_v58() {
 
 #[test]
 fn grow_65536_at_v58_barely_consumes_ink() {
-    let compile = CompileConfig::version(1, true).expect("compile config v1");
+    let compile = compile_config(1, true).expect("compile config v1");
     let wasm = wat::parse_bytes(wat_grow(65_536).as_bytes())
         .expect("wat compiles")
         .into_owned();
