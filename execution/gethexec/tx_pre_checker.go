@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/holiman/uint256"
 	"github.com/spf13/pflag"
 
 	"github.com/ethereum/go-ethereum/arbitrum/retryables"
@@ -170,11 +171,15 @@ func PreCheckTx(bc *core.BlockChain, chainConfig *params.ChainConfig, header *ty
 	// carry Difficulty = 1, so a difficulty-based check would wrongly disable
 	// the timestamp-gated fork rules (Shanghai and later).
 	rules := chainConfig.Rules(header.Number, true, header.Time, extraInfo.ArbOSFormatVersion)
-	intrinsic, err := core.IntrinsicGas(tx.Data(), tx.AccessList(), tx.SetCodeAuthorizations(), tx.To() == nil, rules, params.CostPerStateByte)
+	value, overflow := uint256.FromBig(tx.Value())
+	if overflow {
+		return core.ErrInsufficientFunds
+	}
+	intrinsic, err := core.IntrinsicGas(tx.Data(), tx.AccessList(), tx.SetCodeAuthorizations(), sender, tx.To(), value, rules)
 	if err != nil {
 		return err
 	}
-	if tx.Gas() < intrinsic.Sum() {
+	if tx.Gas() < intrinsic {
 		return core.ErrIntrinsicGas
 	}
 	if config.Strictness < TxPreCheckerStrictnessLikelyCompatible {
@@ -230,7 +235,7 @@ func PreCheckTx(bc *core.BlockChain, chainConfig *params.ChainConfig, header *ty
 	}
 	dataCost, _ := arbos.L1PricingState().GetPosterInfo(tx, l1pricing.BatchPosterAddress, brotliCompressionLevel)
 	dataGas := arbmath.BigDiv(dataCost, header.BaseFee)
-	if tx.Gas() < intrinsic.Sum()+dataGas.Uint64() {
+	if tx.Gas() < intrinsic+dataGas.Uint64() {
 		return core.ErrIntrinsicGas
 	}
 	return nil
