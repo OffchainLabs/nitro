@@ -7,9 +7,9 @@ use alloy_evm::{
 };
 use alloy_primitives::{Address, B256, Bytes, U256};
 use arb_precompiles::register_arb_precompiles;
-use arb_stylus::{
-    Gas as StylusGas, StylusEvmApi, config::StylusConfig, meter::MeteredMachine, run::RunProgram,
-};
+#[cfg(not(target_family = "wasm"))]
+use arb_stylus::{Gas as StylusGas, meter::MeteredMachine, run::RunProgram};
+use arb_stylus::{StylusEvmApi, config::StylusConfig};
 use arbos::programs::types::EvmData;
 use revm::{
     ExecuteEvm, InspectEvm, Inspector, SystemCallEvm,
@@ -1309,6 +1309,24 @@ impl Drop for StylusFrameGuard<'_> {
     }
 }
 
+/// Everything the target-agnostic tail of [`execute_stylus_program`] needs
+/// from a completed program run.
+struct StylusRunOutput {
+    outcome: arbos::programs::types::UserOutcome,
+    output: Bytes,
+    gas_left: u64,
+    sstore_refund: i64,
+    multi_gas: arb_primitives::multigas::MultiGas,
+    sub_call_gas: u64,
+}
+
+/// How a program run aborted before producing an outcome.
+enum StylusRunAbort {
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    Revert,
+    Fatal,
+}
+
 /// Execute a Stylus WASM program by creating a NativeInstance and running it.
 ///
 /// Validates the program, computes upfront gas costs (memory pages + init/cached
@@ -1423,7 +1441,16 @@ where
     evm_data.module_hash = module_hash;
 
     let start_open = parent_open.saturating_add(program.footprint);
-    let start_ever = parent_ever.max(start_open);
+    let pages = arb_stylus::pages::PageTracker {
+        open: start_open,
+        ever: parent_ever.max(start_open),
+        free_pages: params.free_pages,
+        page_gas: params.page_gas,
+        page_limit: params.page_limit,
+    };
+
+    let calldata_owned: Bytes = inputs.input.bytes(context);
+    let calldata: &[u8] = &calldata_owned;
 
     let journal_ptr = &mut context.journaled_state as *mut revm::Journal<DB>;
     let is_static = inputs.is_static || matches!(inputs.scheme, CallScheme::StaticCall);
@@ -1452,193 +1479,121 @@ where
         )
     };
 
-    // Reuse the program's compiled module from the process-wide cache, compiling
-    // and inserting it on a miss. Keyed by module hash, independent of block/tx state.
-    let long_term_tag = if program.cached { 1u32 } else { 0u32 };
-    let (module, store) = match arb_stylus::cache::InitCache::get(
+    // Resolves a fragment's code for root-WASM reconstruction. Reads straight
+    // from the database so the account is not warmed (execution does not charge
+    // for these reads; the activation path does).
+    let fragment_reader = |addr: Address| -> Result<Vec<u8>, arb_stylus::StylusError> {
+        let db = &mut context.journaled_state.database;
+        let info = db
+            .basic(addr)
+            .map_err(|e| arb_stylus::StylusError::Backend(format!("{e:?}")))?
+            .unwrap_or_default();
+        let code = match info.code {
+            Some(c) => c,
+            None => db
+                .code_by_hash(info.code_hash)
+                .map_err(|e| arb_stylus::StylusError::Backend(format!("{e:?}")))?,
+        };
+        Ok(code.original_bytes().to_vec())
+    };
+
+    #[cfg(not(target_family = "wasm"))]
+    let run = match load_module(
         module_hash,
-        params.version,
-        long_term_tag,
-        false,
+        code_hash,
+        bytecode,
+        &params,
+        program.cached,
+        fragment_reader,
     ) {
-        Some(loaded) => loaded,
-        None => {
-            // A root program's WASM is reconstructed from its fragments; execution
-            // does not charge for the reads (the activation path does) and reads
-            // fragment code straight from the database so it is not warmed.
-            let decompressed_result = if arb_stylus::is_stylus_root(bytecode) {
-                arb_stylus::get_wasm_from_root(
-                    bytecode,
-                    params.max_wasm_size,
-                    params.max_fragment_count,
-                    false,
-                    |addr| {
-                        let db = &mut context.journaled_state.database;
-                        let info = db
-                            .basic(addr)
-                            .map_err(|e| arb_stylus::StylusError::Backend(format!("{e:?}")))?
-                            .unwrap_or_default();
-                        let code = match info.code {
-                            Some(c) => c,
-                            None => db
-                                .code_by_hash(info.code_hash)
-                                .map_err(|e| arb_stylus::StylusError::Backend(format!("{e:?}")))?,
-                        };
-                        Ok(code.original_bytes().to_vec())
-                    },
-                )
-            } else {
-                arb_stylus::decompress_wasm(bytecode)
-            };
-            let decompressed = match decompressed_result {
-                Ok(w) => w,
-                // A backing-store failure is an infrastructure error: abort rather
-                // than revert, so a transient read error can't pass as a bad program.
-                Err(arb_stylus::StylusError::Backend(e)) => {
-                    tracing::error!(target: "stylus", codehash = %code_hash, err = %e, "fragment read failed");
-                    write_pages(parent_open, start_ever);
-                    return InterpreterResult::new(
-                        InstructionResult::FatalExternalError,
-                        Bytes::new(),
-                        zero_gas(),
-                    );
-                }
-                Err(e) => {
-                    tracing::warn!(target: "stylus", codehash = %code_hash, err = %e, "WASM decompression failed");
-                    write_pages(parent_open, start_ever);
-                    return InterpreterResult::new(
-                        InstructionResult::Revert,
-                        Bytes::new(),
-                        zero_gas(),
-                    );
-                }
-            };
-            let serialized = match arb_stylus::compile_module(&decompressed, params.version, false)
-            {
-                Ok(s) => s,
-                Err(e) => {
-                    tracing::warn!(target: "stylus", codehash = %code_hash, err = %e, "failed to compile WASM");
-                    write_pages(parent_open, start_ever);
-                    return InterpreterResult::new(
-                        InstructionResult::Revert,
-                        Bytes::new(),
-                        zero_gas(),
-                    );
-                }
-            };
-            match arb_stylus::cache::InitCache::insert(
-                module_hash,
-                &serialized,
-                params.version,
-                long_term_tag,
-                false,
-            ) {
-                Ok(loaded) => loaded,
-                Err(e) => {
-                    tracing::warn!(target: "stylus", codehash = %code_hash, err = %e, "failed to load compiled module");
-                    write_pages(parent_open, start_ever);
-                    return InterpreterResult::new(
-                        InstructionResult::Revert,
-                        Bytes::new(),
-                        zero_gas(),
-                    );
-                }
-            }
+        Ok((module, store)) => run_program(
+            module,
+            store,
+            code_hash,
+            calldata,
+            stylus_config,
+            evm_api,
+            evm_data,
+            gas_for_wasm,
+            parent_open,
+            pages,
+            write_pages,
+        ),
+        Err(abort) => {
+            write_pages(parent_open, pages.ever);
+            Err(abort)
         }
     };
-
-    let compile = match arb_stylus::CompileConfig::version(params.version, false) {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::warn!(target: "stylus", codehash = %code_hash, err = %e, "unsupported Stylus version");
-            write_pages(parent_open, start_ever);
+    // Stylus execution needs the native wasmer runtime; the wasm-side path
+    // arrives with the `programs` request loop (NIT-5603). Abort the block —
+    // executing a Stylus frame any other way would diverge.
+    #[cfg(target_family = "wasm")]
+    let run: Result<StylusRunOutput, StylusRunAbort> = {
+        // Consumed by the native arm.
+        let _ = (
+            calldata,
+            &fragment_reader,
+            evm_api,
+            evm_data,
+            stylus_config,
+            gas_for_wasm,
+        );
+        tracing::error!(target: "stylus", codehash = %code_hash, "Stylus execution unavailable on wasm");
+        write_pages(parent_open, pages.ever);
+        Err(StylusRunAbort::Fatal)
+    };
+    let run = match run {
+        Ok(run) => run,
+        Err(StylusRunAbort::Revert) => {
             return InterpreterResult::new(InstructionResult::Revert, Bytes::new(), zero_gas());
         }
-    };
-    let mut evm_api = evm_api;
-    evm_api.set_pages(arb_stylus::pages::PageTracker {
-        open: start_open,
-        ever: start_ever,
-        free_pages: params.free_pages,
-        page_gas: params.page_gas,
-        page_limit: params.page_limit,
-    });
-    let env = arb_stylus::env::WasmEnv::new(compile, Some(stylus_config), evm_api, evm_data);
-    let mut instance = match arb_stylus::NativeInstance::from_module(module, store, env) {
-        Ok(inst) => inst,
-        Err(e) => {
-            tracing::warn!(target: "stylus", codehash = %code_hash, err = %e, "failed to build instance");
-            write_pages(parent_open, start_ever);
-            return InterpreterResult::new(InstructionResult::Revert, Bytes::new(), zero_gas());
+        Err(StylusRunAbort::Fatal) => {
+            return InterpreterResult::new(
+                InstructionResult::FatalExternalError,
+                Bytes::new(),
+                zero_gas(),
+            );
         }
     };
 
-    write_pages(start_open, start_ever);
-
-    let ink = stylus_config.pricing.gas_to_ink(StylusGas(gas_for_wasm));
-
-    let calldata_owned: Bytes = inputs.input.bytes(context);
-    let calldata: &[u8] = &calldata_owned;
-    let outcome = match instance.run_main(calldata, stylus_config, ink) {
-        Ok(outcome) => outcome,
-        Err(e) => {
-            tracing::warn!(target: "stylus", codehash = %code_hash, err = %e, "WASM execution failed");
-            let final_ever = instance.env().evm_api.pages_ever().max(start_ever);
-            write_pages(parent_open, final_ever);
-            return InterpreterResult::new(InstructionResult::Revert, Bytes::new(), zero_gas());
-        }
-    };
-
-    let final_ever = instance.env().evm_api.pages_ever().max(start_ever);
-    write_pages(parent_open, final_ever);
-
-    let ink_left = match instance.ink_left() {
-        arb_stylus::MachineMeter::Ready(ink_val) => ink_val,
-        arb_stylus::MachineMeter::Exhausted => arb_stylus::Ink(0),
-    };
-    let gas_left = stylus_config.pricing.ink_to_gas(ink_left).0;
-
-    let output: Bytes = instance.env().outs.clone().into();
-    let gas_left = if !output.is_empty()
+    let gas_left = if !run.output.is_empty()
         && arbos_version >= arb_chainspec::arbos_version::ARBOS_VERSION_STYLUS_FIXES
     {
-        let evm_cost = arbos::programs::types::evm_memory_cost(output.len() as u64);
+        let evm_cost = arbos::programs::types::evm_memory_cost(run.output.len() as u64);
         if total_gas < evm_cost {
             0
         } else {
-            gas_left.min(total_gas - evm_cost)
+            run.gas_left.min(total_gas - evm_cost)
         }
     } else {
-        gas_left
+        run.gas_left
     };
 
     let mut gas_result = EvmGas::new(gas_left);
-    let sstore_refund = instance.env().evm_api.sstore_refund();
-    if sstore_refund != 0 {
-        gas_result.record_refund(sstore_refund);
+    if run.sstore_refund != 0 {
+        gas_result.record_refund(run.sstore_refund);
     }
 
-    let consumed_gas_left = match outcome {
+    let consumed_gas_left = match run.outcome {
         UserOutcome::OutOfInk | UserOutcome::OutOfStack => 0,
         _ => gas_left,
     };
     // Gas forwarded to sub-calls is attributed by the callee frame, so exclude
     // it from this frame's WasmComputation residual.
-    let sub_call_gas = instance.env().evm_api.sub_call_gas();
-    let mut program_multi_gas = instance.env().evm_api.multi_gas();
+    let mut program_multi_gas = run.multi_gas;
     arbos::programs::attribute_wasm_computation(
         &mut program_multi_gas,
-        total_gas.saturating_sub(sub_call_gas),
+        total_gas.saturating_sub(run.sub_call_gas),
         consumed_gas_left,
     );
     ctx.add_stylus_multi_gas(program_multi_gas);
 
-    match outcome {
+    match run.outcome {
         UserOutcome::Success => {
-            InterpreterResult::new(InstructionResult::Return, output, gas_result)
+            InterpreterResult::new(InstructionResult::Return, run.output, gas_result)
         }
         UserOutcome::Revert => {
-            InterpreterResult::new(InstructionResult::Revert, output, gas_result)
+            InterpreterResult::new(InstructionResult::Revert, run.output, gas_result)
         }
         UserOutcome::OutOfInk => {
             InterpreterResult::new(InstructionResult::OutOfGas, Bytes::new(), zero_gas())
@@ -1650,6 +1605,142 @@ where
             InterpreterResult::new(InstructionResult::Revert, Bytes::new(), gas_result)
         }
     }
+}
+
+#[cfg(not(target_family = "wasm"))]
+/// Fetches the program's compiled module from the process-wide cache,
+/// compiling and inserting it on a miss. Keyed by module hash, independent of
+/// block/tx state. `code_hash` is diagnostics-only. The caller owns the page
+/// write-back on abort.
+fn load_module(
+    module_hash: B256,
+    code_hash: B256,
+    bytecode: &[u8],
+    params: &StylusParams,
+    program_cached: bool,
+    fragment_reader: impl FnMut(Address) -> Result<Vec<u8>, arb_stylus::StylusError>,
+) -> Result<(arb_stylus::Module, arb_stylus::Store), StylusRunAbort> {
+    let long_term_tag = if program_cached { 1u32 } else { 0u32 };
+    if let Some(loaded) =
+        arb_stylus::cache::InitCache::get(module_hash, params.version, long_term_tag, false)
+    {
+        return Ok(loaded);
+    }
+
+    // A root program's WASM is reconstructed from its fragments.
+    let decompressed_result = if arb_stylus::is_stylus_root(bytecode) {
+        arb_stylus::get_wasm_from_root(
+            bytecode,
+            params.max_wasm_size,
+            params.max_fragment_count,
+            false,
+            fragment_reader,
+        )
+    } else {
+        arb_stylus::decompress_wasm(bytecode)
+    };
+    let decompressed = match decompressed_result {
+        Ok(w) => w,
+        // A backing-store failure is an infrastructure error: abort rather
+        // than revert, so a transient read error can't pass as a bad program.
+        Err(arb_stylus::StylusError::Backend(e)) => {
+            tracing::error!(target: "stylus", codehash = %code_hash, err = %e, "fragment read failed");
+            return Err(StylusRunAbort::Fatal);
+        }
+        Err(e) => {
+            tracing::warn!(target: "stylus", codehash = %code_hash, err = %e, "WASM decompression failed");
+            return Err(StylusRunAbort::Revert);
+        }
+    };
+    let serialized = match arb_stylus::compile_module(&decompressed, params.version, false) {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::warn!(target: "stylus", codehash = %code_hash, err = %e, "failed to compile WASM");
+            return Err(StylusRunAbort::Revert);
+        }
+    };
+    match arb_stylus::cache::InitCache::insert(
+        module_hash,
+        &serialized,
+        params.version,
+        long_term_tag,
+        false,
+    ) {
+        Ok(loaded) => Ok(loaded),
+        Err(e) => {
+            tracing::warn!(target: "stylus", codehash = %code_hash, err = %e, "failed to load compiled module");
+            Err(StylusRunAbort::Revert)
+        }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+/// Instantiates the compiled module and runs it against the EVM state behind
+/// `evm_api`, reporting page counters through `write_pages`. `code_hash` is
+/// diagnostics-only.
+#[allow(clippy::too_many_arguments)]
+fn run_program(
+    module: arb_stylus::Module,
+    store: arb_stylus::Store,
+    code_hash: B256,
+    calldata: &[u8],
+    stylus_config: StylusConfig,
+    evm_api: StylusEvmApi,
+    evm_data: EvmData,
+    gas_for_wasm: u64,
+    parent_open: u16,
+    pages: arb_stylus::pages::PageTracker,
+    write_pages: impl Fn(u16, u16),
+) -> Result<StylusRunOutput, StylusRunAbort> {
+    let compile = match arb_stylus::CompileConfig::version(stylus_config.version, false) {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!(target: "stylus", codehash = %code_hash, err = %e, "unsupported Stylus version");
+            write_pages(parent_open, pages.ever);
+            return Err(StylusRunAbort::Revert);
+        }
+    };
+    let mut evm_api = evm_api;
+    evm_api.set_pages(pages);
+    let env = arb_stylus::env::WasmEnv::new(compile, Some(stylus_config), evm_api, evm_data);
+    let mut instance = match arb_stylus::NativeInstance::from_module(module, store, env) {
+        Ok(inst) => inst,
+        Err(e) => {
+            tracing::warn!(target: "stylus", codehash = %code_hash, err = %e, "failed to build instance");
+            write_pages(parent_open, pages.ever);
+            return Err(StylusRunAbort::Revert);
+        }
+    };
+
+    write_pages(pages.open, pages.ever);
+
+    let ink = stylus_config.pricing.gas_to_ink(StylusGas(gas_for_wasm));
+
+    let outcome = match instance.run_main(calldata, stylus_config, ink) {
+        Ok(outcome) => outcome,
+        Err(e) => {
+            tracing::warn!(target: "stylus", codehash = %code_hash, err = %e, "WASM execution failed");
+            let final_ever = instance.env().evm_api.pages_ever().max(pages.ever);
+            write_pages(parent_open, final_ever);
+            return Err(StylusRunAbort::Revert);
+        }
+    };
+
+    let final_ever = instance.env().evm_api.pages_ever().max(pages.ever);
+    write_pages(parent_open, final_ever);
+
+    let ink_left = match instance.ink_left() {
+        arb_stylus::MachineMeter::Ready(ink_val) => ink_val,
+        arb_stylus::MachineMeter::Exhausted => arb_stylus::Ink(0),
+    };
+    Ok(StylusRunOutput {
+        outcome,
+        output: instance.env().outs.clone().into(),
+        gas_left: stylus_config.pricing.ink_to_gas(ink_left).0,
+        sstore_refund: instance.env().evm_api.sstore_refund(),
+        multi_gas: instance.env().evm_api.multi_gas(),
+        sub_call_gas: instance.env().evm_api.sub_call_gas(),
+    })
 }
 
 /// Build [`EvmData`] from the current execution context.
@@ -2115,7 +2206,28 @@ where
                 }
             }
         }
-        self.inner.frame_return_result(result)
+        let result = self.inner.frame_return_result(result)?;
+        if result.is_some() {
+            let burn = self
+                .inner
+                .ctx
+                .journal()
+                .inner
+                .journal
+                .iter()
+                .filter_map(|entry| match entry {
+                    revm::JournalEntry::AccountDestroyed {
+                        address,
+                        target,
+                        had_balance,
+                        ..
+                    } if address == target => Some(*had_balance),
+                    _ => None,
+                })
+                .fold(U256::ZERO, U256::saturating_add);
+            self.inner.precompiles.ctx.tx.lock().selfdestruct_burn = burn;
+        }
+        Ok(result)
     }
 }
 

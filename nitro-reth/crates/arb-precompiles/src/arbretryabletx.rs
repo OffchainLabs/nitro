@@ -6,6 +6,7 @@ use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
 use alloy_primitives::{Address, B256, Log, U256, keccak256};
 use alloy_sol_types::{SolError, SolEvent, SolInterface};
 use arb_context::ArbPrecompileCtx;
+use arb_primitives::TX_MIN_GAS;
 use arb_storage::{
     ARBOS_STATE_ADDRESS, STORAGE_READ_GAS, STORAGE_WRITE_GAS, STORAGE_WRITE_ZERO_GAS,
 };
@@ -24,7 +25,6 @@ pub const ARBRETRYABLETX_ADDRESS: Address = Address::new([
 ]);
 
 const COPY_WORD_GAS: u64 = evm_gas::COPY_WORD_GAS.0;
-const TX_GAS: u64 = 21_000;
 /// `params.LogGas`, equal to the per-topic charge.
 const LOG_GAS: u64 = evm_gas::LOG_TOPIC_GAS.0;
 const LOG_TOPIC_GAS: u64 = evm_gas::LOG_TOPIC_GAS.0;
@@ -331,7 +331,7 @@ fn handle_redeem(
         return Err(ArbPrecompileError::empty_revert(*gas_used).into());
     }
     let gas_to_donate = gas_remaining - future_gas_costs;
-    if gas_to_donate < TX_GAS {
+    if gas_to_donate < TX_MIN_GAS {
         return Err(ArbPrecompileError::empty_revert(*gas_used).into());
     }
 

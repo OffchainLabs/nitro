@@ -4,7 +4,7 @@ use alloy_primitives::{U256, address};
 use arbos::internal_tx::{
     INTERNAL_TX_BATCH_POSTING_REPORT_METHOD_ID, INTERNAL_TX_BATCH_POSTING_REPORT_V2_METHOD_ID,
     INTERNAL_TX_START_BLOCK_METHOD_ID, decode_start_block_data, encode_batch_posting_report,
-    encode_batch_posting_report_v2, encode_start_block,
+    encode_batch_posting_report_v2, encode_start_block, recorded_l1_block_number,
 };
 use proptest::prelude::*;
 
@@ -58,6 +58,14 @@ fn decode_start_block_rejects_short_input() {
     assert!(decode_start_block_data(&[]).is_err());
     assert!(decode_start_block_data(&[0u8; 4]).is_err());
     assert!(decode_start_block_data(&[0u8; 100]).is_err());
+}
+
+#[test]
+fn pre_arbos_8_records_one_block_too_high() {
+    assert_eq!(recorded_l1_block_number(15_447_604, 6), 15_447_605);
+    assert_eq!(recorded_l1_block_number(15_447_604, 7), 15_447_605);
+    assert_eq!(recorded_l1_block_number(15_447_604, 8), 15_447_604);
+    assert_eq!(recorded_l1_block_number(15_447_604, 32), 15_447_604);
 }
 
 proptest! {

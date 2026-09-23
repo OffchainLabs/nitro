@@ -18,6 +18,14 @@ pub const ARBNATIVETOKENMANAGER_ADDRESS: Address = Address::new([
     0x00, 0x00, 0x00, 0x73,
 ]);
 
+pub fn native_token_minted_topic() -> B256 {
+    IArbNativeTokenManager::NativeTokenMinted::SIGNATURE_HASH
+}
+
+pub fn native_token_burned_topic() -> B256 {
+    IArbNativeTokenManager::NativeTokenBurned::SIGNATURE_HASH
+}
+
 /// Gas cost for mint/burn: WarmStorageReadCost + CallValueTransferGas.
 const MINT_BURN_GAS: u64 = evm_gas::WARM_SLOAD_GAS.0 + CALL_VALUE_TRANSFER_GAS;
 /// `params.CallValueTransferGas` (no arbutil counterpart).

@@ -11,7 +11,7 @@ version.workspace = true
 alloy-eips = { workspace = true }
 alloy-primitives = { workspace = true, features = ["std"] }
 alloy-rlp = { workspace = true, features = ["derive"] }
-alloy-rpc-types-engine = { workspace = true }
+alloy-rpc-types-engine = { workspace = true, features = ["std", "serde"] }
 arb-primitives = { workspace = true }
 reth-engine-primitives = { workspace = true }
 reth-payload-primitives = { workspace = true }

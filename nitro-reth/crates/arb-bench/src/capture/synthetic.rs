@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use alloy_primitives::{Address, Bytes, TxKind, U256};
 use arb_executor_tests::helpers::{ONE_ETH, ONE_GWEI, derive_address, sign_1559, sign_legacy};
+use arb_primitives::TX_MIN_GAS;
 use rand::{RngCore, SeedableRng, rngs::StdRng};
 use rand_chacha::ChaCha20Rng;
 use serde::Deserialize;
@@ -152,7 +153,7 @@ fn transfer_train(
                 chain_id,
                 nonce,
                 ONE_GWEI,
-                21_000,
+                TX_MIN_GAS,
                 TxKind::Call(RECIPIENT),
                 U256::from(1_000u64),
                 Bytes::new(),
@@ -209,7 +210,7 @@ fn thousand_tx_block(
                 chain_id,
                 nonce,
                 ONE_GWEI,
-                21_000,
+                TX_MIN_GAS,
                 TxKind::Call(RECIPIENT),
                 U256::from(1u64),
                 Bytes::new(),
@@ -285,7 +286,7 @@ fn max_calldata(
             *nonces.get_mut(&addr).unwrap() = nonce + 1;
             // Generous gas limit covers L2 execution + ArbOS v60+ poster-gas
             // deduction, which scales with calldata size and L1 base fee.
-            let intrinsic = 21_000 + 16 * p.calldata_bytes as u64;
+            let intrinsic = TX_MIN_GAS + 16 * p.calldata_bytes as u64;
             let gas = intrinsic.saturating_mul(8).max(5_000_000);
             txs.push(sign_1559(
                 chain_id,

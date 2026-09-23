@@ -1,153 +1,320 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-//! Chain spec parser that pre-populates the genesis `alloc` with
-//! ArbOS state when the spec declares `config.arbitrum.InitialArbOSVersion`
-//! but does not include the ArbOS state account in the alloc.
+//! Chain spec parser that constructs Nitro genesis state for Arbitrum specs.
 
-use std::{path::Path, str::FromStr, sync::Arc};
+use std::{fmt::Display, ops::Deref, sync::Arc};
 
-use alloy_genesis::GenesisAccount;
-use alloy_primitives::{Address, B256, U256, hex};
-use arbos::types::ParsedInitMessage;
-use eyre::eyre;
-use reth_chainspec::ChainSpec;
+use alloy_consensus::Header;
+use alloy_eips::{eip1559::BaseFeeParams, eip7840::BlobParams};
+use alloy_evm::eth::spec::EthExecutorSpec;
+use alloy_genesis::{ChainConfig, Genesis};
+use alloy_primitives::{Address, B256, U256};
+use arb_chainspec::ArbitrumChainSpec;
+use eyre::{bail, ensure, eyre};
+use reth_chainspec::{
+    ChainSpec, DepositContract, EthChainSpec, EthereumHardfork, EthereumHardforks, ForkCondition,
+    ForkFilter, ForkId, Hardfork, Hardforks, Head,
+};
 use reth_cli::chainspec::ChainSpecParser;
-use reth_ethereum_cli::chainspec::EthereumChainSpecParser;
-use revm::database::{EmptyDB, State, StateBuilder};
-use revm_database::states::bundle_state::BundleRetention;
+use reth_network_peers::NodeRecord;
+use serde::Deserialize;
 use serde_json::Value;
 
-use crate::genesis;
+use crate::genesis::{self, NitroGenesis, build_genesis, chain_spec_from_nitro_genesis};
 
-/// Block gas limit at genesis (`l2pricing.GethBlockGasLimit = 1 << 50`).
-const NITRO_GENESIS_GAS_LIMIT: u64 = 1 << 50;
-/// Initial L2 base fee in wei at genesis (0.1 gwei).
-const NITRO_GENESIS_BASE_FEE: u64 = 100_000_000;
-/// JSON pointer for the flag that suppresses ArbOS alloc injection (used when the genesis already
-/// carries a complete pre-seeded alloc).
-const SKIP_GENESIS_INJECTION_POINTER: &str = "/config/arbitrum/SkipGenesisInjection";
 /// Default initial L1 base fee when no override is provided (50 gwei).
 const DEFAULT_INITIAL_L1_BASE_FEE_WEI: u64 = 50_000_000_000;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArbChainSpec {
+    chain_spec: ChainSpec,
+    arbitrum: ArbitrumChainConfig,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "PascalCase")]
+pub struct ArbitrumChainConfig {
+    #[serde(rename = "EnableArbOS")]
+    pub enable_arbos: bool,
+    #[serde(rename = "InitialArbOSVersion")]
+    pub initial_arbos_version: u64,
+    pub initial_chain_owner: Address,
+    #[serde(default)]
+    pub genesis_block_num: u64,
+    #[serde(default)]
+    pub allow_debug_precompiles: bool,
+}
+
+impl ArbitrumChainConfig {
+    pub(crate) fn from_chain_config(config: &ChainConfig) -> eyre::Result<Self> {
+        let config = config
+            .extra_fields
+            .get_deserialized::<Self>("arbitrum")
+            .transpose()
+            .map_err(|err| eyre!("invalid arbitrum chain config: {err}"))?
+            .ok_or_else(|| eyre!("chain config has no arbitrum settings"))?;
+        ensure!(config.enable_arbos, "arbitrum EnableArbOS must be true");
+        ensure!(
+            config.initial_arbos_version != 0,
+            "arbitrum InitialArbOSVersion must be greater than zero"
+        );
+        Ok(config)
+    }
+}
+
+impl ArbChainSpec {
+    pub(crate) fn from_nitro_genesis(
+        genesis: Genesis,
+        serialized_chain_config: Vec<u8>,
+        initial_l1_base_fee: U256,
+        arbos_init: genesis::ArbOSInit,
+    ) -> eyre::Result<Self> {
+        let arbitrum = ArbitrumChainConfig::from_chain_config(&genesis.config)?;
+        Ok(Self {
+            chain_spec: ChainSpec::from_genesis(build_genesis(
+                genesis,
+                &arbitrum,
+                serialized_chain_config,
+                initial_l1_base_fee,
+                arbos_init,
+            )?),
+            arbitrum,
+        })
+    }
+
+    pub(crate) fn allow_debug_precompiles(&self) -> bool {
+        self.arbitrum.allow_debug_precompiles
+    }
+}
+
+impl TryFrom<ChainSpec> for ArbChainSpec {
+    type Error = eyre::Report;
+
+    fn try_from(chain_spec: ChainSpec) -> Result<Self, Self::Error> {
+        Ok(Self {
+            arbitrum: ArbitrumChainConfig::from_chain_config(&chain_spec.genesis.config)?,
+            chain_spec,
+        })
+    }
+}
+
+impl Deref for ArbChainSpec {
+    type Target = ChainSpec;
+
+    fn deref(&self) -> &Self::Target {
+        &self.chain_spec
+    }
+}
+
+impl EthChainSpec for ArbChainSpec {
+    type Header = Header;
+
+    fn chain(&self) -> reth_chainspec::Chain {
+        EthChainSpec::chain(&self.chain_spec)
+    }
+
+    fn base_fee_params_at_timestamp(&self, timestamp: u64) -> BaseFeeParams {
+        EthChainSpec::base_fee_params_at_timestamp(&self.chain_spec, timestamp)
+    }
+
+    fn blob_params_at_timestamp(&self, timestamp: u64) -> Option<BlobParams> {
+        EthChainSpec::blob_params_at_timestamp(&self.chain_spec, timestamp)
+    }
+
+    fn deposit_contract(&self) -> Option<&DepositContract> {
+        EthChainSpec::deposit_contract(&self.chain_spec)
+    }
+
+    fn genesis_hash(&self) -> B256 {
+        EthChainSpec::genesis_hash(&self.chain_spec)
+    }
+
+    fn prune_delete_limit(&self) -> usize {
+        EthChainSpec::prune_delete_limit(&self.chain_spec)
+    }
+
+    fn display_hardforks(&self) -> Box<dyn Display> {
+        EthChainSpec::display_hardforks(&self.chain_spec)
+    }
+
+    fn genesis_header(&self) -> &Header {
+        EthChainSpec::genesis_header(&self.chain_spec)
+    }
+
+    fn genesis(&self) -> &Genesis {
+        EthChainSpec::genesis(&self.chain_spec)
+    }
+
+    fn bootnodes(&self) -> Option<Vec<NodeRecord>> {
+        EthChainSpec::bootnodes(&self.chain_spec)
+    }
+
+    fn is_optimism(&self) -> bool {
+        EthChainSpec::is_optimism(&self.chain_spec)
+    }
+
+    fn final_paris_total_difficulty(&self) -> Option<U256> {
+        EthChainSpec::final_paris_total_difficulty(&self.chain_spec)
+    }
+}
+
+impl Hardforks for ArbChainSpec {
+    fn fork<H: Hardfork>(&self, fork: H) -> ForkCondition {
+        Hardforks::fork(&self.chain_spec, fork)
+    }
+
+    fn forks_iter(&self) -> impl Iterator<Item = (&dyn Hardfork, ForkCondition)> {
+        Hardforks::forks_iter(&self.chain_spec)
+    }
+
+    fn fork_id(&self, head: &Head) -> ForkId {
+        Hardforks::fork_id(&self.chain_spec, head)
+    }
+
+    fn latest_fork_id(&self) -> ForkId {
+        Hardforks::latest_fork_id(&self.chain_spec)
+    }
+
+    fn fork_filter(&self, head: Head) -> ForkFilter {
+        Hardforks::fork_filter(&self.chain_spec, head)
+    }
+}
+
+impl EthereumHardforks for ArbChainSpec {
+    fn ethereum_fork_activation(&self, fork: EthereumHardfork) -> ForkCondition {
+        EthereumHardforks::ethereum_fork_activation(&self.chain_spec, fork)
+    }
+}
+
+impl EthExecutorSpec for ArbChainSpec {
+    fn deposit_contract_address(&self) -> Option<Address> {
+        self.chain_spec
+            .deposit_contract
+            .map(|deposit_contract| deposit_contract.address)
+    }
+}
+
+impl ArbitrumChainSpec for ArbChainSpec {
+    fn chain_id(&self) -> u64 {
+        ArbitrumChainSpec::chain_id(&self.chain_spec)
+    }
+
+    fn spec_id_by_timestamp(&self, timestamp: u64) -> revm::primitives::hardfork::SpecId {
+        ArbitrumChainSpec::spec_id_by_timestamp(&self.chain_spec, timestamp)
+    }
+
+    fn spec_id_by_arbos_version(&self, arbos_version: u64) -> revm::primitives::hardfork::SpecId {
+        ArbitrumChainSpec::spec_id_by_arbos_version(&self.chain_spec, arbos_version)
+    }
+}
 
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct ArbChainSpecParser;
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct ChainInfo {
+    #[serde(default)]
+    pub parent_chain_id: u64,
+    #[serde(default)]
+    pub parent_chain_is_arbitrum: Option<bool>,
+    #[serde(default)]
+    pub chain_name: String,
+    #[serde(default)]
+    pub has_genesis_state: bool,
+    pub chain_config: ChainConfig,
+    #[serde(default)]
+    pub rollup: RollupAddresses,
+    #[serde(default)]
+    pub genesis: Option<NitroGenesis>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct RollupAddresses {
+    pub bridge: Address,
+    pub inbox: Address,
+    pub sequencer_inbox: Address,
+    pub rollup: Address,
+    pub native_token: Address,
+    pub upgrade_executor: Address,
+    pub validator_utils: Address,
+    pub validator_wallet_creator: Address,
+    pub stake_token: Address,
+    pub deployed_at: u64,
+}
+
 impl ChainSpecParser for ArbChainSpecParser {
-    type ChainSpec = ChainSpec;
+    type ChainSpec = ArbChainSpec;
 
-    const SUPPORTED_CHAINS: &'static [&'static str] = EthereumChainSpecParser::SUPPORTED_CHAINS;
+    // TODO(NIT-5780): add builtin chain specs (arb1, sepolia, etc).
+    const SUPPORTED_CHAINS: &'static [&'static str] = &[];
 
-    fn parse(s: &str) -> eyre::Result<Arc<ChainSpec>> {
-        if EthereumChainSpecParser::SUPPORTED_CHAINS.contains(&s) {
-            return EthereumChainSpecParser::parse(s);
+    fn parse(s: &str) -> eyre::Result<Arc<ArbChainSpec>> {
+        // TODO(NIT-5779): support `--dev`, which clap passes through as `--chain dev`.
+        if s == "dev" {
+            bail!("--dev is not supported yet, pass an Arbitrum chain spec file with --chain");
         }
-
-        let raw = if Path::new(s).exists() {
-            std::fs::read_to_string(s).map_err(|e| eyre!("read chain spec {s}: {e}"))?
+        let raw = if matches!(s.trim_start().as_bytes().first(), Some(b'{' | b'[')) {
+            s.to_owned()
         } else {
-            s.to_string()
+            std::fs::read_to_string(s).map_err(|err| eyre!("read chain spec {s}: {err}"))?
         };
 
-        let mut value: Value =
-            serde_json::from_str(&raw).map_err(|e| eyre!("parse chain spec JSON: {e}"))?;
+        let value: Value = serde_json::from_str(&raw)
+            .map_err(|err| eyre!("parse chain specification JSON: {err}"))?;
 
-        let initial_arbos = value
-            .pointer("/config/arbitrum/InitialArbOSVersion")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let chain_id = value
-            .pointer("/config/chainId")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let initial_owner = value
-            .pointer("/config/arbitrum/InitialChainOwner")
-            .and_then(Value::as_str)
-            .and_then(|s| Address::from_str(s.trim_start_matches("0x")).ok())
-            .unwrap_or(Address::ZERO);
-        let arbos_init = parse_arbos_init(&value);
+        let chain_info = match &value {
+            Value::Array(_) => {
+                let mut entries: Vec<ChainInfo> = serde_json::from_str(&raw)
+                    .map_err(|err| eyre!("parse chain info JSON: {err}"))?;
+                ensure!(
+                    entries.len() == 1,
+                    "--chain must contain exactly one chain info entry"
+                );
+                Some(entries.pop().expect("length checked above"))
+            }
+            Value::Object(fields) if fields.contains_key("chain-config") => Some(
+                serde_json::from_str(&raw).map_err(|err| eyre!("parse chain info JSON: {err}"))?,
+            ),
+            Value::Object(fields) if fields.contains_key("config") => None,
+            Value::Object(_) => {
+                bail!(
+                    "unknown --chain document: expected a chain-info object with `chain-config` or a genesis object with `config`"
+                )
+            }
+            _ => bail!("--chain document must be a JSON object or array"),
+        };
 
-        let skip_injection = value
-            .pointer(SKIP_GENESIS_INJECTION_POINTER)
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-
-        if initial_arbos > 0 && chain_id > 0 {
-            // SkipGenesisInjection used to gate this call, but captured cache
-            // files miss accounts (FilteredTransactionsState) and never carry
-            // ArbOS-state-account storage. The injection helper merges per-
-            // account (user-supplied fields and explicit slots win), so it is
-            // safe to run unconditionally.
-            let _ = skip_injection;
-            inject_arbos_alloc(
-                &mut value,
-                chain_id,
-                initial_arbos,
-                initial_owner,
-                arbos_init,
-            )?;
-            override_arbos_genesis_header(&mut value, initial_arbos)?;
+        if let Some(chain_info) = chain_info {
+            let genesis = chain_info.genesis.ok_or_else(|| {
+                eyre!("chain-info must contain embedded genesis in this configuration")
+            })?;
+            return chain_spec_from_nitro_genesis(chain_info.chain_config, genesis);
         }
 
-        let augmented = serde_json::to_string(&value)?;
-        EthereumChainSpecParser::parse(&augmented)
+        let config = value
+            .pointer("/config")
+            .filter(|config| config.get("arbitrum").is_some())
+            .ok_or_else(|| {
+                eyre!(
+                    "chain spec has no config.arbitrum section; Nitro chains require \
+                     EnableArbOS, InitialArbOSVersion, and InitialChainOwner"
+                )
+            })?;
+        let serialized_chain_config = serialize_chain_config_go_style(config);
+        let arbos_init = parse_arbos_init(&value);
+        let genesis: Genesis = serde_json::from_value(value)
+            .map_err(|err| eyre!("parse chain spec genesis: {err}"))?;
+        ArbChainSpec::from_nitro_genesis(
+            genesis,
+            serialized_chain_config,
+            U256::from(DEFAULT_INITIAL_L1_BASE_FEE_WEI),
+            arbos_init,
+        )
+        .map(Arc::new)
     }
-}
-
-/// Returns the `AllowDebugPrecompiles` flag declared in the chain spec's
-/// `config.arbitrum` section, defaulting to `false`.
-pub fn allow_debug_precompiles(chain_spec: &ChainSpec) -> bool {
-    chain_spec
-        .genesis()
-        .config
-        .extra_fields
-        .get_deserialized::<serde_json::Value>("arbitrum")
-        .and_then(|v| v.ok())
-        .and_then(|arb| arb.get("AllowDebugPrecompiles").and_then(Value::as_bool))
-        .unwrap_or(false)
-}
-
-/// Force the genesis header fields that the ArbOS init path hardcodes.
-/// reth's `make_genesis_header` reads these directly from JSON, so we
-/// rewrite them here before parsing.
-fn override_arbos_genesis_header(value: &mut Value, arbos_version: u64) -> eyre::Result<()> {
-    let obj = value
-        .as_object_mut()
-        .ok_or_else(|| eyre!("chain spec is not a JSON object"))?;
-
-    // Genesis header reads the L1 init message → nonce field is set to 1.
-    obj.insert("nonce".into(), Value::String("0x1".into()));
-
-    // `extraData` carries `SendRoot` (32 zero bytes at genesis).
-    obj.insert(
-        "extraData".into(),
-        Value::String(format!("0x{}", hex::encode([0u8; 32]))),
-    );
-
-    // `mixHash` packs `[SendCount(8) | L1BlockNumber(8) | ArbOSFormatVersion(8) | flags(8)]`
-    // big-endian. At genesis only `ArbOSFormatVersion` is non-zero.
-    let mut mix_hash = [0u8; 32];
-    mix_hash[16..24].copy_from_slice(&arbos_version.to_be_bytes());
-    obj.insert(
-        "mixHash".into(),
-        Value::String(format!("0x{}", hex::encode(mix_hash))),
-    );
-
-    obj.insert("difficulty".into(), Value::String("0x1".into()));
-    obj.insert(
-        "gasLimit".into(),
-        Value::String(format!("{NITRO_GENESIS_GAS_LIMIT:#x}")),
-    );
-    obj.insert(
-        "baseFeePerGas".into(),
-        Value::String(format!("{NITRO_GENESIS_BASE_FEE:#x}")),
-    );
-    obj.insert(
-        "coinbase".into(),
-        Value::String(format!("0x{}", hex::encode([0u8; 20]))),
-    );
-
-    Ok(())
 }
 
 fn parse_arbos_init(value: &Value) -> genesis::ArbOSInit {
@@ -165,203 +332,6 @@ fn parse_arbos_init(value: &Value) -> genesis::ArbOSInit {
         native_token_supply_management_enabled: native,
         transaction_filtering_enabled: filtering,
     }
-}
-
-fn inject_arbos_alloc(
-    value: &mut Value,
-    chain_id: u64,
-    arbos_version: u64,
-    chain_owner: Address,
-    arbos_init: genesis::ArbOSInit,
-) -> eyre::Result<()> {
-    // Pre-compute the Go-canonical chain config bytes so the resulting
-    // `chain_config` subspace slot layout matches a Go-style
-    // `json.Unmarshal` + `json.Marshal` of the same chain spec.
-    let serialized_chain_config = value
-        .get("config")
-        .map(serialize_chain_config_go_style)
-        .unwrap_or_default();
-
-    let alloc_obj = value
-        .as_object_mut()
-        .ok_or_else(|| eyre!("chain spec is not a JSON object"))?
-        .entry("alloc")
-        .or_insert_with(|| Value::Object(serde_json::Map::new()))
-        .as_object_mut()
-        .ok_or_else(|| eyre!("alloc is not a JSON object"))?;
-
-    let entries = compute_arbos_alloc_with_config(
-        chain_id,
-        arbos_version,
-        chain_owner,
-        arbos_init,
-        serialized_chain_config,
-        U256::from(DEFAULT_INITIAL_L1_BASE_FEE_WEI),
-    )?;
-    for (addr, account) in entries {
-        let key = address_lower_no_prefix(addr);
-        let prefixed = format!("0x{key}");
-        let existing_key = if alloc_obj.contains_key(&key) {
-            Some(key.clone())
-        } else if alloc_obj.contains_key(&prefixed) {
-            Some(prefixed.clone())
-        } else {
-            None
-        };
-        let injected = serde_json::to_value(&account)?;
-        match existing_key {
-            None => {
-                alloc_obj.insert(prefixed, injected);
-            }
-            Some(k) => {
-                // Merge injected entry into the user-supplied one. User-set
-                // fields (balance, nonce, code, individual storage slots)
-                // win on conflict so fixture overrides replace bootstrap
-                // values; injected fields fill in anything the user didn't
-                // specify.
-                let user = alloc_obj
-                    .get_mut(&k)
-                    .ok_or_else(|| eyre!("alloc[{k}] disappeared while merging ArbOS state"))?;
-                let user_obj = user
-                    .as_object_mut()
-                    .ok_or_else(|| eyre!("alloc[{k}] is not an object"))?;
-                let injected_obj = injected
-                    .as_object()
-                    .ok_or_else(|| eyre!("generated ArbOS alloc[{k}] is not an object"))?;
-                for (field, val) in injected_obj {
-                    if field == "storage" {
-                        continue;
-                    }
-                    user_obj.entry(field.clone()).or_insert(val.clone());
-                }
-                let injected_storage = injected
-                    .get("storage")
-                    .and_then(|s| s.as_object())
-                    .cloned()
-                    .unwrap_or_default();
-                let storage = user_obj
-                    .entry("storage")
-                    .or_insert_with(|| Value::Object(serde_json::Map::new()))
-                    .as_object_mut()
-                    .ok_or_else(|| eyre!("alloc[{k}].storage is not an object"))?;
-                for (slot, val) in injected_storage {
-                    storage.entry(slot).or_insert(val);
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-fn address_lower_no_prefix(addr: Address) -> String {
-    let s = format!("{addr:x}");
-    let mut padded = String::with_capacity(40);
-    for _ in 0..(40 - s.len()) {
-        padded.push('0');
-    }
-    padded.push_str(&s);
-    padded
-}
-
-/// Run [`genesis::initialize_arbos_state`] in a scratch in-memory state
-/// and dump the resulting account/storage map. Returns one entry per
-/// account touched (the ArbOS state address plus all genesis precompile
-/// markers).
-///
-/// Equivalent to [`compute_arbos_alloc_with_config`] called with an empty
-/// chain config and a zero initial L1 base fee.
-pub fn compute_arbos_alloc(
-    chain_id: u64,
-    arbos_version: u64,
-    chain_owner: Address,
-    arbos_init: genesis::ArbOSInit,
-) -> eyre::Result<Vec<(Address, GenesisAccount)>> {
-    compute_arbos_alloc_with_config(
-        chain_id,
-        arbos_version,
-        chain_owner,
-        arbos_init,
-        Vec::new(),
-        U256::ZERO,
-    )
-}
-
-/// Run [`genesis::initialize_arbos_state`] in a scratch in-memory state
-/// using a caller-supplied serialized chain config and initial L1 base fee.
-///
-/// Use this overload when reproducing the slot set written for a given
-/// chain spec; pass `serialize_chain_config_go_style(value["config"])`
-/// for the bytes and `DEFAULT_INITIAL_L1_BASE_FEE_WEI` for the base fee.
-pub fn compute_arbos_alloc_with_config(
-    chain_id: u64,
-    arbos_version: u64,
-    chain_owner: Address,
-    arbos_init: genesis::ArbOSInit,
-    serialized_chain_config: Vec<u8>,
-    initial_l1_base_fee: U256,
-) -> eyre::Result<Vec<(Address, GenesisAccount)>> {
-    let mut state: State<EmptyDB> = StateBuilder::new()
-        .with_database(EmptyDB::default())
-        .with_bundle_update()
-        .build();
-
-    let init_msg = ParsedInitMessage {
-        chain_id: U256::from(chain_id),
-        initial_l1_base_fee,
-        serialized_chain_config,
-    };
-
-    genesis::initialize_arbos_state(
-        &mut state,
-        &init_msg,
-        chain_id,
-        arbos_version,
-        chain_owner,
-        arbos_init,
-    )
-    .map_err(|e| eyre!("initialize_arbos_state: {e}"))?;
-
-    state.merge_transitions(BundleRetention::PlainState);
-    let bundle = state.take_bundle();
-
-    let mut out = Vec::new();
-    for (addr, account) in bundle.state.iter() {
-        let info = match &account.info {
-            Some(info) => info,
-            None => continue,
-        };
-
-        let mut storage = std::collections::BTreeMap::new();
-        for (slot, slot_value) in account.storage.iter() {
-            if slot_value.present_value.is_zero() {
-                continue;
-            }
-            storage.insert(
-                B256::from(slot.to_be_bytes::<32>()),
-                B256::from(slot_value.present_value.to_be_bytes::<32>()),
-            );
-        }
-
-        let code = match &info.code {
-            Some(c) if !c.original_bytes().is_empty() => Some(c.original_bytes()),
-            _ => None,
-        };
-
-        let entry = GenesisAccount {
-            balance: info.balance,
-            nonce: Some(info.nonce),
-            code,
-            storage: if storage.is_empty() {
-                None
-            } else {
-                Some(storage)
-            },
-            private_key: None,
-        };
-        out.push((*addr, entry));
-    }
-    out.sort_by_key(|(a, _)| *a);
-    Ok(out)
 }
 
 /// Serialize a chain-config JSON object the way Go's `json.Marshal` of
@@ -710,26 +680,192 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn inject_arbos_alloc_rejects_non_object_account() {
-        let key = address_lower_no_prefix(arb_storage::ARBOS_STATE_ADDRESS);
-        let mut alloc = serde_json::Map::new();
-        alloc.insert(key.clone(), Value::String("malformed".into()));
-        let mut chain_spec = json!({
-            "config": { "chainId": 421614 },
-            "alloc": alloc,
+    fn embedded_chain_info() -> Value {
+        let chain_config = json!({
+            "chainId": 4663,
+            "arbitrum": {
+                "EnableArbOS": true,
+                "InitialArbOSVersion": 32,
+                "InitialChainOwner": Address::ZERO
+            }
         });
+        json!({
+            "parent-chain-id": 1,
+            "parent-chain-is-arbitrum": false,
+            "chain-name": "Test Chain",
+            "chain-config": chain_config,
+            "rollup": {
+                "bridge": "0x1111111111111111111111111111111111111111",
+                "deployed-at": 1
+            },
+            "genesis": {
+                "serializedChainConfig": chain_config.to_string(),
+                "arbOSInit": { "initialL1BaseFee": 1 },
+                "alloc": {}
+            }
+        })
+    }
 
-        let error = inject_arbos_alloc(
-            &mut chain_spec,
-            421614,
-            10,
-            Address::ZERO,
-            genesis::ArbOSInit::default(),
+    #[test]
+    fn parses_embedded_chain_info_object_and_array() {
+        let chain_info = embedded_chain_info();
+        let object = ArbChainSpecParser::parse(&chain_info.to_string())
+            .expect("parse object-form chain-info");
+        let array = ArbChainSpecParser::parse(&json!([chain_info]).to_string())
+            .expect("parse array-form chain-info");
+
+        assert_eq!(object.chain(), 4663);
+        assert_eq!(object.genesis_hash(), array.genesis_hash());
+        assert_ne!(object.genesis_header().state_root, B256::ZERO);
+    }
+
+    #[test]
+    fn chain_info_array_requires_exactly_one_entry() {
+        for entries in [
+            json!([]),
+            json!([embedded_chain_info(), embedded_chain_info()]),
+        ] {
+            let error = ArbChainSpecParser::parse(&entries.to_string())
+                .expect_err("invalid chain-info array length must be rejected");
+            assert!(error.to_string().contains("exactly one"));
+        }
+    }
+
+    #[test]
+    fn malformed_chain_info_does_not_fall_back_to_genesis() {
+        let error = ArbChainSpecParser::parse(
+            &json!({ "chain-config": { "chainId": "wrong" } }).to_string(),
         )
-        .expect_err("a non-object alloc entry must be rejected");
+        .expect_err("malformed chain-info must be rejected");
+        assert!(error.to_string().contains("parse chain info JSON"));
 
-        assert_eq!(error.to_string(), format!("alloc[{key}] is not an object"));
+        let error =
+            ArbChainSpecParser::parse(&json!({ "chain-confg": { "chainId": 4663 } }).to_string())
+                .expect_err("unknown document must be rejected");
+        assert!(error.to_string().contains("unknown --chain document"));
+    }
+
+    #[test]
+    fn chain_info_requires_embedded_genesis() {
+        let mut chain_info = embedded_chain_info();
+        chain_info
+            .as_object_mut()
+            .expect("chain-info object")
+            .remove("genesis");
+
+        let error = ArbChainSpecParser::parse(&chain_info.to_string())
+            .expect_err("chain-info without embedded genesis must be rejected");
+        assert!(error.to_string().contains("must contain embedded genesis"));
+    }
+
+    #[test]
+    fn embedded_genesis_rejects_deprecated_config() {
+        let mut chain_info = embedded_chain_info();
+        chain_info["genesis"]["config"] = chain_info["chain-config"].clone();
+
+        let error = ArbChainSpecParser::parse(&chain_info.to_string())
+            .expect_err("deprecated genesis config must be rejected");
+        assert!(error.to_string().contains("`config` field is deprecated"));
+    }
+
+    #[test]
+    fn embedded_genesis_chain_config_must_match_chain_info() {
+        let mut chain_info = embedded_chain_info();
+        let serialized_config = json!({
+            "chainId": 4664,
+            "arbitrum": {
+                "EnableArbOS": true,
+                "InitialArbOSVersion": 32,
+                "InitialChainOwner": Address::ZERO
+            }
+        });
+        chain_info["genesis"]["serializedChainConfig"] = serialized_config.to_string().into();
+
+        let error = ArbChainSpecParser::parse(&chain_info.to_string())
+            .expect_err("mismatched chain ids must be rejected");
+        assert!(error.to_string().contains("does not match"));
+    }
+
+    #[test]
+    fn rejects_invalid_arbitrum_config() {
+        let raw = json!({
+            "config": {
+                "chainId": 421614,
+                "arbitrum": {
+                    "EnableArbOS": true,
+                    "InitialArbOSVersion": 0,
+                    "InitialChainOwner": "0x0000000000000000000000000000000000000000"
+                }
+            },
+            "alloc": {}
+        })
+        .to_string();
+
+        let error = ArbChainSpecParser::parse(&raw)
+            .expect_err("invalid Arbitrum config must not fall back to Ethereum parsing");
+        assert!(
+            error
+                .to_string()
+                .contains("InitialArbOSVersion must be greater than zero")
+        );
+    }
+
+    #[test]
+    fn chain_spec_deserializes_arbitrum_settings() {
+        let spec = ArbChainSpecParser::parse(
+            &json!({
+                "config": {
+                    "chainId": 421614,
+                    "arbitrum": {
+                        "EnableArbOS": true,
+                        "InitialArbOSVersion": 32,
+                        "InitialChainOwner": Address::ZERO,
+                        "AllowDebugPrecompiles": true
+                    }
+                },
+                "alloc": {}
+            })
+            .to_string(),
+        )
+        .expect("parse Arbitrum chain spec");
+
+        assert!(spec.allow_debug_precompiles());
+        assert_eq!(spec.arbitrum.initial_arbos_version, 32);
+    }
+
+    #[test]
+    fn rejects_ethereum_chain_spec() {
+        let error = ArbChainSpecParser::parse(
+            &json!({
+                "config": { "chainId": 1 },
+                "alloc": {}
+            })
+            .to_string(),
+        )
+        .expect_err("Ethereum chain spec must be rejected");
+
+        assert!(error.to_string().contains("no config.arbitrum section"));
+    }
+
+    #[test]
+    fn allow_debug_precompiles_defaults_to_false() {
+        let spec = ArbChainSpecParser::parse(
+            &json!({
+                "config": {
+                    "chainId": 421614,
+                    "arbitrum": {
+                        "EnableArbOS": true,
+                        "InitialArbOSVersion": 32,
+                        "InitialChainOwner": Address::ZERO
+                    }
+                },
+                "alloc": {}
+            })
+            .to_string(),
+        )
+        .expect("parse Arbitrum chain spec");
+
+        assert!(!spec.allow_debug_precompiles());
     }
 
     #[test]

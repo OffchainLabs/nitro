@@ -2,6 +2,11 @@
 name: bold-legacy
 on:
   workflow_call:
+    inputs:
+      l1-fork:
+        required: true
+        type: string
+        description: "The external L1 fork preset. Callers matrix over this so the fork branches the job tree."
 
 permissions:
   contents: read
@@ -11,5 +16,7 @@ jobs:
     uses: ./.github/workflows/_go-tests.yml
     secrets: inherit
     with:
-      run-name: bold-legacy
+      run-name: bold-legacy-${{ inputs.l1-fork }}
+      display-name: bold-legacy
+      l1-fork: ${{ inputs.l1-fork }}
       run-legacy-challenge: true
