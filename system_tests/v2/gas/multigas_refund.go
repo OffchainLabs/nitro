@@ -92,7 +92,7 @@ func runMultiGasRefundDrain(env *systest.Env, initialSetup, triggerDrain pricing
 
 	// The header base fee is set before the start tx updates the pricing state. The block after
 	// the trigger is therefore priced pre-drain while the state has already fallen, and that is
-	// the only block where the refund can fire.
+	// the only block where an over-refund could appear.
 	inWindow := receipts[pumpTxs].EffectiveGasPrice
 	final := receipts[len(receipts)-1].EffectiveGasPrice
 	env.True(inWindow.Cmp(final) > 0, "drain window not exercised: in-window %v final %v", inWindow, final)
