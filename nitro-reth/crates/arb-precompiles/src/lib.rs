@@ -184,7 +184,7 @@ pub fn charge_params_read(gas_used: &mut u64, ctx: &arb_context::ArbPrecompileCt
 }
 
 /// Initialize gas tracking for a precompile call: charge `argsCost` as
-/// `L2Calldata` and the `OpenArbosState` read (1 SLOAD = 800) as
+/// `L2Calldata` and the `OpenArbosState` read (1 SLOAD) as
 /// `StorageAccessRead`, mirroring the reference framework's per-call
 /// dimensioned framework gas.
 pub fn init_precompile_gas(
@@ -192,9 +192,9 @@ pub fn init_precompile_gas(
     ctx: &arb_context::ArbPrecompileCtx,
     input_len: usize,
 ) {
-    let args_cost = 3u64 * (input_len as u64).saturating_sub(4).div_ceil(32);
+    let args_cost = gas::COPY_WORD_GAS * (input_len as u64).saturating_sub(4).div_ceil(32);
     charge_l2_calldata(gas_used, ctx, args_cost);
-    charge_storage_read(gas_used, ctx, 800);
+    charge_storage_read(gas_used, ctx, arb_storage::STORAGE_READ_GAS);
 }
 
 /// Initialize gas tracking for a `pure` precompile method: like
@@ -205,7 +205,7 @@ pub fn init_precompile_gas_pure(
     ctx: &arb_context::ArbPrecompileCtx,
     input_len: usize,
 ) {
-    let args_cost = 3u64 * (input_len as u64).saturating_sub(4).div_ceil(32);
+    let args_cost = gas::COPY_WORD_GAS * (input_len as u64).saturating_sub(4).div_ceil(32);
     charge_l2_calldata(gas_used, ctx, args_cost);
 }
 
@@ -318,7 +318,7 @@ pub fn sol_error_revert(
     payload: Vec<u8>,
     gas_limit: u64,
 ) -> PrecompileResult {
-    let result_cost = 3u64 * (payload.len() as u64).div_ceil(32); // CopyGas * words
+    let result_cost = gas::COPY_WORD_GAS * (payload.len() as u64).div_ceil(32);
     charge_computation(gas_used, ctx, result_cost);
     Ok(PrecompileOutput::new_reverted(
         (*gas_used).min(gas_limit),

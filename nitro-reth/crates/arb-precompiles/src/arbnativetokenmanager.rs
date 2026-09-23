@@ -29,10 +29,11 @@ pub fn native_token_burned_topic() -> B256 {
     IArbNativeTokenManager::NativeTokenBurned::SIGNATURE_HASH
 }
 
-/// Gas cost for mint/burn: WarmStorageReadCost + CallValueTransferGas.
-const MINT_BURN_GAS: u64 = WARM_SLOAD_GAS + CALL_VALUE_TRANSFER_GAS;
 /// `params.CallValueTransferGas` (no arbutil counterpart).
 const CALL_VALUE_TRANSFER_GAS: u64 = 9_000;
+
+/// Gas cost for mint/burn: WarmStorageReadCost + CallValueTransferGas.
+const MINT_BURN_GAS: u64 = WARM_SLOAD_GAS + CALL_VALUE_TRANSFER_GAS;
 
 /// LOG2 with one 32-byte data word: base + 2 topics + data.
 const EVENT_GAS: u64 = 3 * LOG_TOPIC_GAS + 32 * LOG_DATA_GAS;

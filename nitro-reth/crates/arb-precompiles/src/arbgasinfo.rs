@@ -7,6 +7,7 @@ use alloy_primitives::{Address, U256};
 use alloy_sol_types::SolInterface;
 use arb_context::ArbPrecompileCtx;
 use arb_storage::{ARBOS_STATE_ADDRESS, STORAGE_READ_GAS, STORAGE_WRITE_GAS};
+use arbos::l1_pricing::TX_DATA_NON_ZERO_GAS_EIP2028;
 use revm::{
     context_interface::block::Block,
     precompile::{PrecompileId, PrecompileOutput, PrecompileResult},
@@ -20,7 +21,6 @@ pub const ARBGASINFO_ADDRESS: Address = Address::new([
     0x00, 0x00, 0x00, 0x6c,
 ]);
 
-const TX_DATA_NON_ZERO_GAS: u64 = arbos::l1_pricing::TX_DATA_NON_ZERO_GAS_EIP2028;
 const ASSUMED_SIMPLE_TX_SIZE: u64 = 140;
 
 use arbos::l1_pricing::L1_PRICER_FUNDS_POOL_ADDRESS;
@@ -656,7 +656,7 @@ fn handle_prices_in_wei(
         block_basefee
     };
 
-    let wei_for_l1_calldata = l1_price.saturating_mul(U256::from(TX_DATA_NON_ZERO_GAS));
+    let wei_for_l1_calldata = l1_price.saturating_mul(U256::from(TX_DATA_NON_ZERO_GAS_EIP2028));
     let per_l2_tx = wei_for_l1_calldata.saturating_mul(U256::from(ASSUMED_SIMPLE_TX_SIZE));
     let (per_arbgas_base, per_arbgas_congestion) = if read_min_base {
         let base = l2_gas_price.min(l2_min);
@@ -753,7 +753,7 @@ fn handle_prices_in_arbgas(
     };
 
     let arbos_version = ctx.block.arbos_version;
-    let wei_for_l1_calldata = l1_price.saturating_mul(U256::from(TX_DATA_NON_ZERO_GAS));
+    let wei_for_l1_calldata = l1_price.saturating_mul(U256::from(TX_DATA_NON_ZERO_GAS_EIP2028));
 
     let gas_for_l1_calldata = if l2_gas_price > U256::ZERO {
         wei_for_l1_calldata / l2_gas_price

@@ -16,11 +16,12 @@ use revm::Database;
 
 use crate::{Gas, multi_gas, pages::PageTracker};
 
-/// EIP-2929 gas costs for storage operations.
-const COLD_SLOAD_COST: u64 = 2100;
-const WARM_STORAGE_READ_COST: u64 = 100;
-const COLD_ACCOUNT_ACCESS_COST: u64 = 2600;
-const WARM_ACCOUNT_ACCESS_COST: u64 = 100;
+/// EIP-2929 gas costs for storage operations, as plain `u64` (arbutil types
+/// them as `Gas`; this crate's gas accounting is `u64`).
+const COLD_SLOAD_COST: u64 = nitro_arbutil::evm::COLD_SLOAD_GAS.0;
+const WARM_STORAGE_READ_COST: u64 = nitro_arbutil::evm::WARM_SLOAD_GAS.0;
+const COLD_ACCOUNT_ACCESS_COST: u64 = nitro_arbutil::evm::COLD_ACCOUNT_GAS.0;
+const WARM_ACCOUNT_ACCESS_COST: u64 = nitro_arbutil::evm::WARM_SLOAD_GAS.0;
 
 /// Extra gas charged when loading account code in Stylus.
 /// Matches Go: `cfg.MaxCodeSize() / params.DefaultMaxCodeSize * params.ExtcodeSizeGasEIP150`

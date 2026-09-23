@@ -1530,7 +1530,7 @@ fn handle_release_l1_pricer_surplus_funds(
         .map_err(ArbPrecompileError::fatal)?;
 
     if pool_balance <= recognized {
-        crate::charge_precompile_gas(gas_used, STORAGE_READ_GAS + COPY_WORD_GAS + 100);
+        crate::charge_precompile_gas(gas_used, STORAGE_READ_GAS + COPY_WORD_GAS + WARM_SLOAD_GAS);
         return Ok(PrecompileOutput::new(
             (*gas_used).min(gas_limit),
             U256::ZERO.to_be_bytes::<32>().to_vec().into(),
@@ -1550,7 +1550,7 @@ fn handle_release_l1_pricer_surplus_funds(
 
     crate::charge_precompile_gas(
         gas_used,
-        STORAGE_READ_GAS + STORAGE_WRITE_GAS + COPY_WORD_GAS + 100,
+        STORAGE_READ_GAS + STORAGE_WRITE_GAS + COPY_WORD_GAS + WARM_SLOAD_GAS,
     );
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),

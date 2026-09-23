@@ -645,10 +645,13 @@ fn handle_rectify_chain_owner(
             addr_hash.0.to_vec().into(),
         ));
 
-    const SSTORE_ZERO_GAS: u64 = STORAGE_WRITE_ZERO_GAS;
     const RECTIFY_EVENT_GAS: u64 = 1_006;
     crate::charge_storage_read(gas_used, ctx, 7 * STORAGE_READ_GAS);
-    crate::charge_storage_write(gas_used, ctx, SSTORE_ZERO_GAS + 3 * STORAGE_WRITE_GAS);
+    crate::charge_storage_write(
+        gas_used,
+        ctx,
+        STORAGE_WRITE_ZERO_GAS + 3 * STORAGE_WRITE_GAS,
+    );
     crate::charge_history_growth(gas_used, ctx, RECTIFY_EVENT_GAS);
     // No return value: result cost covers zero words.
     Ok(PrecompileOutput::new(

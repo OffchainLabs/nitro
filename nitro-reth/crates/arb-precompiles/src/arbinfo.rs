@@ -8,13 +8,21 @@ use alloy_sol_types::SolInterface;
 use arb_context::ArbPrecompileCtx;
 use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
 
-use crate::{ArbPrecompileError, gas::COPY_WORD_GAS, interfaces::IArbInfo};
+use crate::{
+    ArbPrecompileError,
+    gas::{COLD_SLOAD_GAS, COPY_WORD_GAS},
+    interfaces::IArbInfo,
+};
 
 /// ArbInfo precompile address (0x65).
 pub const ARBINFO_ADDRESS: Address = Address::new([
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x65,
 ]);
+
+/// `params.BalanceGasEIP1884` — the pre-2929 balance-read cost the reference
+/// framework charges here. No arbutil counterpart.
+const BALANCE_GAS_EIP1884: u64 = 700;
 
 pub fn create_arbinfo_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
     DynPrecompile::new_stateful(PrecompileId::custom("arbinfo"), move |input| {
@@ -66,7 +74,7 @@ fn handle_get_balance(
             .map(|acct| acct.data.info.balance)
             .map_err(ArbPrecompileError::fatal)
     })?;
-    crate::charge_computation(gas_used, ctx, 700);
+    crate::charge_computation(gas_used, ctx, BALANCE_GAS_EIP1884);
     crate::charge_computation(gas_used, ctx, COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
@@ -102,7 +110,7 @@ fn handle_get_code(
 
     let code_words = (code.len() as u64).div_ceil(32);
     let result_words = (out.len() as u64).div_ceil(32);
-    crate::charge_storage_read(gas_used, ctx, 2100 + COPY_WORD_GAS * code_words);
+    crate::charge_storage_read(gas_used, ctx, COLD_SLOAD_GAS + COPY_WORD_GAS * code_words);
     crate::charge_computation(gas_used, ctx, COPY_WORD_GAS * result_words);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),

@@ -49,13 +49,11 @@ type SignersForRpc<Provider, Rpc> = parking_lot::RwLock<
 
 use arbos::{
     l1_pricing::{
-        PRICE_PER_UNIT_OFFSET as L1_PRICE_PER_UNIT, UNITS_SINCE_OFFSET as L1_UNITS_SINCE_UPDATE,
+        PRICE_PER_UNIT_OFFSET as L1_PRICE_PER_UNIT, TX_DATA_NON_ZERO_GAS_EIP2028,
+        UNITS_SINCE_OFFSET as L1_UNITS_SINCE_UPDATE,
     },
     l2_pricing::{BASE_FEE_WEI_OFFSET as L2_BASE_FEE, MIN_BASE_FEE_WEI_OFFSET as L2_MIN_BASE_FEE},
 };
-
-/// Non-zero calldata gas cost per byte (EIP-2028).
-const TX_DATA_NON_ZERO_GAS: u64 = arbos::l1_pricing::TX_DATA_NON_ZERO_GAS_EIP2028;
 
 /// Padding applied to L1 fee estimates (110% = 11000 bips).
 const GAS_ESTIMATION_L1_PRICE_PADDING: u64 = 11000;
@@ -153,9 +151,9 @@ where
             return Ok(0);
         }
 
-        // L1 fee = l1_price * calldata_bytes * TX_DATA_NON_ZERO_GAS
+        // L1 fee = l1_price * calldata_bytes * TX_DATA_NON_ZERO_GAS_EIP2028
         let l1_fee = l1_price
-            .saturating_mul(U256::from(TX_DATA_NON_ZERO_GAS))
+            .saturating_mul(U256::from(TX_DATA_NON_ZERO_GAS_EIP2028))
             .saturating_mul(U256::from(calldata_len));
 
         // Apply 110% padding for L1 price volatility.

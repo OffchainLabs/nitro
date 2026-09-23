@@ -38,10 +38,6 @@ pub const GETH_BLOCK_GAS_LIMIT: u64 = 1 << 50;
 pub const GAS_CONSTRAINTS_MAX_NUM: u64 = 20;
 pub const MAX_PRICING_EXPONENT_BIPS: u64 = 85_000;
 
-// ArbOS flat storage-access prices.
-pub const STORAGE_READ_COST: u64 = arb_storage::STORAGE_READ_GAS;
-pub const STORAGE_WRITE_COST: u64 = arb_storage::STORAGE_WRITE_GAS;
-
 // Initial values.
 pub const INITIAL_SPEED_LIMIT_PER_SECOND_V0: u64 = 1_000_000;
 pub const INITIAL_SPEED_LIMIT_PER_SECOND_V6: u64 = 7_000_000;

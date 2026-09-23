@@ -391,7 +391,7 @@ impl<D: Database> L2PricingState<'_, D> {
         &self,
         backend: &mut B,
     ) -> Result<u64, L2PricingError> {
-        use super::{STORAGE_READ_COST, STORAGE_WRITE_COST};
+        use arb_storage::{STORAGE_READ_GAS, STORAGE_WRITE_GAS};
 
         if self.arbos_version >= version::ARBOS_VERSION_60 {
             return Ok(MULTI_CONSTRAINT_STATIC_BACKLOG_UPDATE_COST);
@@ -400,19 +400,19 @@ impl<D: Database> L2PricingState<'_, D> {
         let mut result = 0u64;
 
         if self.arbos_version >= version::ARBOS_VERSION_50 {
-            result += STORAGE_READ_COST;
+            result += STORAGE_READ_GAS;
         }
 
         if self.arbos_version >= version::ARBOS_VERSION_MULTI_CONSTRAINT_FIX {
             let constraints_length = self.gas_constraints_length(backend)?;
             if constraints_length > 0 {
-                result += STORAGE_READ_COST;
-                result += constraints_length * (STORAGE_READ_COST + STORAGE_WRITE_COST);
+                result += STORAGE_READ_GAS;
+                result += constraints_length * (STORAGE_READ_GAS + STORAGE_WRITE_GAS);
                 return Ok(result);
             }
         }
 
-        result += STORAGE_READ_COST + STORAGE_WRITE_COST;
+        result += STORAGE_READ_GAS + STORAGE_WRITE_GAS;
 
         Ok(result)
     }
