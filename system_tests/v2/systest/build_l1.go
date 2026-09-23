@@ -58,6 +58,8 @@ const (
 // simulatedParentChainID matches geth's DeveloperGenesisBlock chain id (1337).
 var simulatedParentChainID = big.NewInt(1337)
 
+const l1GasLimit = 150_000_000
+
 // sequencerCredentials derives the batch-poster transactor and feed data signer
 // from the funded Sequencer account on the parent chain.
 func sequencerCredentials(ctx context.Context, parentInfo *arbtest.BlockchainTestInfo) (*bind.TransactOpts, signature.DataSignerFunc) {
@@ -178,7 +180,12 @@ func createL1Chain(t *testing.T) (*arbtest.BlockchainTestInfo, *ethclient.Client
 	nodeConf := ethconfig.Defaults
 	nodeConf.NetworkId = simulatedParentChainID.Uint64()
 	faucetAddr := l1Info.GetAddress("Faucet")
-	l1Genesis := core.DeveloperGenesisBlock(15_000_000, &faucetAddr)
+	l1Genesis := core.DeveloperGenesisBlock(l1GasLimit, &faucetAddr)
+	// The dev config activates the Bogota placeholder at genesis, which uses
+	// Amsterdam gas costs while the txpool still enforces the Osaka tx gas cap.
+	// The rollup creation tx does not fit under that combination, so run plain
+	// Osaka, as the l1-forks.json presets do.
+	l1Genesis.Config.BogotaTime = nil //nolint:staticcheck
 
 	bigBalance := new(big.Int).SetUint64(math.MaxInt64)
 	for _, acct := range defaultL1Accounts {
@@ -193,6 +200,7 @@ func createL1Chain(t *testing.T) (*arbtest.BlockchainTestInfo, *ethclient.Client
 	nodeConf.Genesis = l1Genesis
 	nodeConf.Miner.Etherbase = faucetAddr
 	nodeConf.Miner.PendingFeeRecipient = faucetAddr
+	nodeConf.Miner.GasCeil = l1GasLimit
 	nodeConf.SyncMode = ethconfig.FullSync
 
 	l1Backend, err := eth.New(stack, &nodeConf)
