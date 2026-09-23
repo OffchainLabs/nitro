@@ -857,10 +857,9 @@ func releaseRoom(name string, weight int64) {
 }
 
 // runningLocked records an admitted slot and schedules its return, unlocking
-// cond.L. Both triggers are load-bearing: cancellation returns each node's
-// weight as a multi-node test like TestMockChallengeManagerAsserterIncorrect
-// tears them down, and cleanup covers a t.Fatal inside Build, which leaves the
-// caller's cancel closure unbuilt.
+// cond.L. Both triggers are load-bearing. Cancellation returns each node's
+// weight as a multi-node test tears them down. Cleanup covers a t.Fatal inside
+// Build, which aborts the test before the caller builds its cancel closure.
 func runningLocked(t testing.TB, ctx context.Context, weight int64) {
 	name := t.Name()
 	current := globalCollection.running[name]
