@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -113,15 +114,25 @@ func (b *builder) validate() {
 	if b.validates() && b.stateScheme.IsSome() && b.stateScheme.Unwrap() != validationScheme {
 		panic(fmt.Sprintf("systest: validation requires %s state scheme; conflicts with WithStateScheme(%s)", validationScheme, b.stateScheme.Unwrap()))
 	}
+	for _, f := range b.followers {
+		if f.validates && f.execClientOnly {
+			panic("systest: FollowerValidates conflicts with FollowerExecutionClientOnly, whose consensus has no execution recorder")
+		}
+	}
 	if len(b.followerExecOverrides) > 0 && b.topology != TopologyMultiNode && b.topology != TopologyStakingValidation {
 		panic("systest: WithFollowerExecConfigOverride requires a topology with a follower node")
 	}
 }
 
-// validates reports whether any node in this test runs block validation:
-// requested via WithValidation, or TopologyStakingValidation's staker follower (buildFollowerNode).
+// validates reports whether any node in this test runs block validation: requested via
+// WithValidation or FollowerValidates, or TopologyStakingValidation's staker follower
+// (buildFollowerNode).
 func (b *builder) validates() bool {
-	return b.validation || b.topology == TopologyStakingValidation
+	return b.validation || b.topology == TopologyStakingValidation || b.followerValidates()
+}
+
+func (b *builder) followerValidates() bool {
+	return slices.ContainsFunc(b.followers, func(f followerSpec) bool { return f.validates })
 }
 
 func (b *builder) shouldSkip(sp scheduleParams) string {

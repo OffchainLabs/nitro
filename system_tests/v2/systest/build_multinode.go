@@ -78,6 +78,9 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 		opts := env.L1.Info.GetDefaultTransactOpts("Validator", ctx)
 		validatorTxOpts = &opts
 	}
+	if fs.validates {
+		mustEnableValidation(t, execCfg, nodeConfig, "follower validation requires wasm machines")
+	}
 	for _, f := range fs.node {
 		f(nodeConfig, env)
 	}

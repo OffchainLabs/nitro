@@ -18,6 +18,15 @@ import (
 var blockValidatorTests = []systest.Scenario{
 	systest.Test(testRunBlockValidatorSimple, systest.WithL1(), systest.WithValidation()),
 	systest.Test(testRunStakingValidation, systest.WithStakingValidation()),
+	systest.Test(testRunFollowerValidates, systest.WithFollower(systest.FollowerValidates())),
+}
+
+func testRunFollowerValidates(env *systest.Env) {
+	env.True(env.L2.Consensus.BlockValidator == nil, "sequencer runs a block validator")
+	env.NotNil(env.Follower().Consensus.BlockValidator, "follower block validator")
+	env.L2.Info.GenerateAccount("User2")
+	env.L2.TransferBalance("Owner", "User2", big.NewInt(1e12))
+	env.WaitForFollowersSync()
 }
 
 func testRunBlockValidatorSimple(env *systest.Env) {

@@ -288,6 +288,7 @@ func WithRPCEndpoints() TestOption {
 
 // WithPostHook appends a hook run after the scenario completes without a fatal
 // assertion. Hook errors fail the test via t.Errorf so all hooks attempt before exit.
+// A validating test runs validateToHead before every WithPostHook hook.
 func WithPostHook(h Hook) TestOption {
 	return func(b *builder) { b.postHooks = append(b.postHooks, h) }
 }
@@ -385,6 +386,7 @@ type followerSpec struct {
 	stack []func(*node.Config)
 
 	execClientOnly bool
+	validates      bool
 }
 
 // FollowerNodeConfig mutates this follower's consensus config. The Env holds the built
@@ -409,6 +411,12 @@ func FollowerExecutionClientOnly() FollowerOption {
 	return func(s *followerSpec) { s.execClientOnly = true }
 }
 
+// FollowerValidates runs block validation (JIT) on this follower. WithValidation
+// validates on the sequencer only.
+func FollowerValidates() FollowerOption {
+	return func(s *followerSpec) { s.validates = true }
+}
+
 // WithValidation enables block validation (JIT) for this test. Requires a
 // topology with a parent chain.
 func WithValidation() TestOption {
@@ -417,7 +425,6 @@ func WithValidation() TestOption {
 			panic("systest: WithValidation applied twice")
 		}
 		b.validation = true
-		b.postHooks = append(b.postHooks, validateToHead)
 	}
 }
 
@@ -426,7 +433,7 @@ func WithValidation() TestOption {
 func WithStakingValidation() TestOption {
 	return func(b *builder) {
 		setTopology(b, TopologyStakingValidation, "WithStakingValidation")
-		b.postHooks = append(b.postHooks, validateToHead, verifyStaked)
+		b.postHooks = append(b.postHooks, verifyStaked)
 	}
 }
 
