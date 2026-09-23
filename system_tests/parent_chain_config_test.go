@@ -62,9 +62,10 @@ func TestParentChainEthConfigPolling(t *testing.T) {
 		t.Fatal("ParentChain did not fetch blob config from L1 eth_config within timeout")
 	}
 
-	// Osaka blob parameters are what the external L1 reports under every preset
-	// in l1-forks.json, so this expectation needs no fork guard.
-	expectedBlobConfig := params.DefaultOsakaBlobConfig
+	// Osaka carries no blob schedule entry of its own, so the Prague blob config
+	// is what the external L1 reports under every preset in l1-forks.json and
+	// this expectation needs no fork guard.
+	expectedBlobConfig := params.DefaultPragueBlobConfig
 	if blobConfig.Target != expectedBlobConfig.Target {
 		t.Errorf("blob config target mismatch: got %d, want %d", blobConfig.Target, expectedBlobConfig.Target)
 	}
@@ -102,7 +103,6 @@ func TestParentChainEthConfigForkTransition(t *testing.T) {
 	blobSchedule := &params.BlobScheduleConfig{
 		Cancun: params.DefaultCancunBlobConfig,
 		Prague: params.DefaultPragueBlobConfig,
-		Osaka:  params.DefaultOsakaBlobConfig,
 		BPO1:   params.DefaultBPO1BlobConfig,
 	}
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true).WithExternalL1GenesisOverrides(map[string]interface{}{
@@ -145,13 +145,13 @@ func TestParentChainEthConfigForkTransition(t *testing.T) {
 
 	var lastPhase1Cfg *params.BlobConfig
 	defer func() {
-		logBlobConfig("Phase 1 (Osaka)", lastPhase1Cfg, params.DefaultOsakaBlobConfig)
+		logBlobConfig("Phase 1 (Osaka)", lastPhase1Cfg, params.DefaultPragueBlobConfig)
 	}()
 	pollUntil(t, ctx, 15*time.Second, 200*time.Millisecond, "initial Osaka blob config", func() bool {
 		lastPhase1Cfg = pc.CachedBlobConfig()
 		return lastPhase1Cfg != nil &&
-			lastPhase1Cfg.Target == params.DefaultOsakaBlobConfig.Target &&
-			lastPhase1Cfg.Max == params.DefaultOsakaBlobConfig.Max
+			lastPhase1Cfg.Target == params.DefaultPragueBlobConfig.Target &&
+			lastPhase1Cfg.Max == params.DefaultPragueBlobConfig.Max
 	})
 
 	var postBPO1Header *types.Header
