@@ -99,7 +99,7 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 			nodeCfg: nodeConfig, execCfg: execCfg, stackCfg: stackCfg, chainCfg: chainConfig, arbOSInit: spec.arbOSInit,
 			initData: env.L2.boot.initData, initMsg: env.L1.initMsg, l1Client: env.L1.Client, addresses: env.L2.boot.addresses,
 			validatorTxOpts: validatorTxOpts, posterTxOpts: seqTxOpts, dataSigner: dataSigner,
-			blobReader: env.L1.blobReader, wasmRoot: env.L1.wasmRoot,
+			blobReader: env.L1.blobReader, wasmRoot: env.L1.wasmRoot, execClientOnly: fs.execClientOnly,
 		},
 	}
 	bootNode(&rb, h, nil)
@@ -165,7 +165,7 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 	fatalCh := make(chan error, 10)
 	consensusNode := newConsensusNode(t, ctx, "follower", stack, nil, consensusDB, nodeConfig, chainConfig,
 		env.L1.Client, env.L2.Consensus.DeployInfo, nil, nil, nil, fatalCh, env.L1.blobReader, env.L1.wasmRoot,
-		newParentChain(t, ctx, env.L1.Client, nodeConfig))
+		newParentChain(t, ctx, env.L1.Client, nodeConfig), false)
 
 	h := &L2Handle{
 		ChainHandle: ChainHandle{Info: env.L2.Info, e: env, name: "follower"},

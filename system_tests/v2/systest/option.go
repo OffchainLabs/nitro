@@ -383,6 +383,8 @@ type followerSpec struct {
 	node  []func(*arbnode.Config, *Env)
 	exec  []func(*gethexec.Config, *Env)
 	stack []func(*node.Config)
+
+	execClientOnly bool
 }
 
 // FollowerNodeConfig mutates this follower's consensus config. The Env holds the built
@@ -399,6 +401,12 @@ func FollowerExecConfig(f func(*gethexec.Config, *Env)) FollowerOption {
 // FollowerStackConfig mutates this follower's geth stack config.
 func FollowerStackConfig(f func(*node.Config)) FollowerOption {
 	return func(s *followerSpec) { s.stack = append(s.stack, f) }
+}
+
+// FollowerExecutionClientOnly connects this follower's consensus to its execution
+// node through the plain ExecutionClient interface, with no recorder or sequencer.
+func FollowerExecutionClientOnly() FollowerOption {
+	return func(s *followerSpec) { s.execClientOnly = true }
 }
 
 // WithValidation enables block validation (JIT) for this test. Requires a

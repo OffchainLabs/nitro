@@ -18,3 +18,5 @@ func TestNonces(t *testing.T) { systest.RunScenarios(t, nonceTests) }
 func TestPGAOrdering(t *testing.T) { systest.RunScenarios(t, pgaOrderingTests) }
 
 func TestPGAHandling(t *testing.T) { systest.RunScenarios(t, pgaHandlingTests) }
+
+func TestExecutionClientOnly(t *testing.T) { systest.RunScenarios(t, executionClientOnlyTests) }

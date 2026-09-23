@@ -124,6 +124,7 @@ type nodeBoot struct {
 	dataSigner      signature.DataSignerFunc
 	blobReader      containers.Option[daprovider.BlobReader]
 	wasmRoot        common.Hash
+	execClientOnly  bool
 }
 
 // bootNode opens h's databases and starts its nodes from h.boot. closeL1 (nil =
@@ -150,7 +151,7 @@ func bootNode(rb *rollbackGuard, h *L2Handle, closeL1 func()) {
 	}
 	execNode, fatalCh := newExecNode(t, ctx, h.name, stack, executionDB, blockchain, b.execCfg, b.l1Client, parentChain)
 	consensusNode := newConsensusNode(t, ctx, h.name, stack, execNode, consensusDB, b.nodeCfg, blockchain.Config(),
-		b.l1Client, b.addresses, b.validatorTxOpts, b.posterTxOpts, b.dataSigner, fatalCh, b.blobReader, b.wasmRoot, parentChain)
+		b.l1Client, b.addresses, b.validatorTxOpts, b.posterTxOpts, b.dataSigner, fatalCh, b.blobReader, b.wasmRoot, parentChain, b.execClientOnly)
 
 	if b.initMsg == nil {
 		count, err := consensusNode.TxStreamer.GetMessageCount()
@@ -327,11 +328,19 @@ func newExecNode(t *testing.T, ctx context.Context, name string, stack *node.Nod
 
 // newConsensusNode creates the consensus node with the given parent-chain
 // wiring and signing identities. Fails the test on error.
-func newConsensusNode(t *testing.T, ctx context.Context, name string, stack *node.Node, execNode *gethexec.ExecutionNode, consensusDB ethdb.Database, nodeConfig *arbnode.Config, chainConfig *params.ChainConfig, parentClient *ethclient.Client, addresses *chaininfo.RollupAddresses, txOptsValidator *bind.TransactOpts, txOptsBatchPoster *bind.TransactOpts, dataSigner signature.DataSignerFunc, fatalCh chan error, blobReader containers.Option[daprovider.BlobReader], wasmRoot common.Hash, parentChain *parent.ParentChain) *arbnode.Node {
+func newConsensusNode(t *testing.T, ctx context.Context, name string, stack *node.Node, execNode *gethexec.ExecutionNode, consensusDB ethdb.Database, nodeConfig *arbnode.Config, chainConfig *params.ChainConfig, parentClient *ethclient.Client, addresses *chaininfo.RollupAddresses, txOptsValidator *bind.TransactOpts, txOptsBatchPoster *bind.TransactOpts, dataSigner signature.DataSignerFunc, fatalCh chan error, blobReader containers.Option[daprovider.BlobReader], wasmRoot common.Hash, parentChain *parent.ParentChain, execClientOnly bool) *arbnode.Node {
 	t.Helper()
-	consensusNode, err := arbnode.CreateConsensusNode(
-		ctx, stack, execNode, consensusDB, newConfigFetcher(nodeConfig), chainConfig, parentClient,
-		addresses, txOptsValidator, txOptsBatchPoster, dataSigner, fatalCh, blobReader, wasmRoot, parentChain)
+	var consensusNode *arbnode.Node
+	var err error
+	if execClientOnly {
+		consensusNode, err = arbnode.CreateConsensusNodeConnectedWithSimpleExecutionClient(
+			ctx, stack, execNode, consensusDB, newConfigFetcher(nodeConfig), chainConfig, parentClient,
+			addresses, txOptsValidator, txOptsBatchPoster, dataSigner, fatalCh, blobReader, wasmRoot, parentChain)
+	} else {
+		consensusNode, err = arbnode.CreateConsensusNode(
+			ctx, stack, execNode, consensusDB, newConfigFetcher(nodeConfig), chainConfig, parentClient,
+			addresses, txOptsValidator, txOptsBatchPoster, dataSigner, fatalCh, blobReader, wasmRoot, parentChain)
+	}
 	if err != nil {
 		t.Fatalf("%s CreateConsensusNode: %v", name, err)
 	}
