@@ -8,10 +8,13 @@ use alloy_sol_types::{SolError, SolEvent, SolInterface};
 use arb_context::ArbPrecompileCtx;
 use arb_storage::{ARBOS_STATE_ADDRESS, STORAGE_READ_GAS, STORAGE_WRITE_GAS};
 use arbos::programs::{Program, hours_since_arbitrum, hours_to_age, params::StylusParams};
-use nitro_arbutil::evm as evm_gas;
 use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
 
-use crate::{ArbPrecompileError, interfaces::IArbWasm};
+use crate::{
+    ArbPrecompileError,
+    gas::{COLD_ACCOUNT_GAS, COPY_WORD_GAS, LOG_DATA_GAS, LOG_TOPIC_GAS, WARM_SLOAD_GAS},
+    interfaces::IArbWasm,
+};
 
 /// ArbWasm precompile address (0x71).
 pub const ARBWASM_ADDRESS: Address = Address::new([
@@ -19,11 +22,9 @@ pub const ARBWASM_ADDRESS: Address = Address::new([
     0x00, 0x00, 0x00, 0x71,
 ]);
 
-const COPY_WORD_GAS: u64 = evm_gas::COPY_WORD_GAS.0;
-const WARM_SLOAD_GAS: u64 = evm_gas::WARM_SLOAD_GAS.0;
 const FRAMEWORK_GAS_PROGRAM_ADDR: u64 = COPY_WORD_GAS + 800;
 const PROGRAM_LOOKUP_GAS: u64 =
-    FRAMEWORK_GAS_PROGRAM_ADDR + WARM_SLOAD_GAS + evm_gas::COLD_ACCOUNT_GAS.0 + STORAGE_READ_GAS;
+    FRAMEWORK_GAS_PROGRAM_ADDR + WARM_SLOAD_GAS + COLD_ACCOUNT_GAS + STORAGE_READ_GAS;
 
 const MIN_INIT_GAS_UNITS: u64 = 128;
 const MIN_CACHED_GAS_UNITS: u64 = 32;
@@ -394,7 +395,7 @@ fn get_account_codehash(
                 .code_hash,
         )
     })?;
-    crate::charge_storage_read(gas_used, ctx, evm_gas::COLD_ACCOUNT_GAS.0);
+    crate::charge_storage_read(gas_used, ctx, COLD_ACCOUNT_GAS);
     Ok(codehash)
 }
 
@@ -799,8 +800,7 @@ fn handle_activate_program(
     let mut ver = [0u8; 32];
     ver[30..32].copy_from_slice(&params.version.to_be_bytes());
     event_data.extend_from_slice(&ver);
-    let event_gas =
-        3 * evm_gas::LOG_TOPIC_GAS.0 + evm_gas::LOG_DATA_GAS.0 * event_data.len() as u64;
+    let event_gas = 3 * LOG_TOPIC_GAS + LOG_DATA_GAS * event_data.len() as u64;
     crate::charge_history_growth(&mut gas_used, ctx, event_gas);
     input.internals_mut().log(Log::new_unchecked(
         ARBWASM_ADDRESS,
@@ -977,8 +977,7 @@ fn handle_codehash_keepalive(
     let event_topic = IArbWasm::ProgramLifetimeExtended::SIGNATURE_HASH;
     let mut event_data = Vec::with_capacity(32);
     event_data.extend_from_slice(&data_fee.to_be_bytes::<32>());
-    let event_gas =
-        3 * evm_gas::LOG_TOPIC_GAS.0 + evm_gas::LOG_DATA_GAS.0 * event_data.len() as u64;
+    let event_gas = 3 * LOG_TOPIC_GAS + LOG_DATA_GAS * event_data.len() as u64;
     crate::charge_history_growth(&mut gas_used, ctx, event_gas);
     input.internals_mut().log(Log::new_unchecked(
         ARBWASM_ADDRESS,

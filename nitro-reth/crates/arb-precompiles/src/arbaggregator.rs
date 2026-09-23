@@ -10,18 +10,15 @@ use arb_storage::{
     ARBOS_STATE_ADDRESS, STORAGE_READ_GAS, STORAGE_WRITE_GAS, STORAGE_WRITE_ZERO_GAS, write_cost,
 };
 use arbos::types::BATCH_POSTER_ADDRESS;
-use nitro_arbutil::evm as evm_gas;
 use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
 
-use crate::{ArbPrecompileError, interfaces::IArbAggregator};
+use crate::{ArbPrecompileError, gas::COPY_WORD_GAS, interfaces::IArbAggregator};
 
 /// ArbAggregator precompile address (0x6d).
 pub const ARBAGGREGATOR_ADDRESS: Address = Address::new([
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x6d,
 ]);
-
-const COPY_WORD_GAS: u64 = evm_gas::COPY_WORD_GAS.0;
 
 pub fn create_arbaggregator_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
     DynPrecompile::new_stateful(PrecompileId::custom("arbaggregator"), move |input| {

@@ -8,18 +8,15 @@ use alloy_sol_types::SolInterface;
 use arb_context::ArbPrecompileCtx;
 use arb_storage::{ARBOS_STATE_ADDRESS, STORAGE_READ_GAS, STORAGE_WRITE_GAS, write_cost};
 use arbos::address_table::AddressTableError;
-use nitro_arbutil::evm as evm_gas;
 use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
 
-use crate::{ArbPrecompileError, interfaces::IArbAddressTable};
+use crate::{ArbPrecompileError, gas::COPY_WORD_GAS, interfaces::IArbAddressTable};
 
 /// ArbAddressTable precompile address (0x66).
 pub const ARBADDRESSTABLE_ADDRESS: Address = Address::new([
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x66,
 ]);
-
-const COPY_WORD_GAS: u64 = evm_gas::COPY_WORD_GAS.0;
 
 pub fn create_arbaddresstable_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
     DynPrecompile::new_stateful(PrecompileId::custom("arbaddresstable"), move |input| {

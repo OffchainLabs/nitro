@@ -13,22 +13,19 @@ use arb_storage::{
 use arbos::retryables::{
     CancelOutcome, LookupOutcome, RETRYABLE_LIFETIME_SECONDS, RETRYABLE_REAP_PRICE, RetryableError,
 };
-use nitro_arbutil::evm as evm_gas;
 use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
 
-use crate::{ArbPrecompileError, interfaces::IArbRetryableTx};
+use crate::{
+    ArbPrecompileError,
+    gas::{COPY_WORD_GAS, LOG_DATA_GAS, LOG_GAS, LOG_TOPIC_GAS},
+    interfaces::IArbRetryableTx,
+};
 
 /// ArbRetryableTx precompile address (0x6e).
 pub const ARBRETRYABLETX_ADDRESS: Address = Address::new([
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x6e,
 ]);
-
-const COPY_WORD_GAS: u64 = evm_gas::COPY_WORD_GAS.0;
-/// `params.LogGas`, equal to the per-topic charge.
-const LOG_GAS: u64 = evm_gas::LOG_TOPIC_GAS.0;
-const LOG_TOPIC_GAS: u64 = evm_gas::LOG_TOPIC_GAS.0;
-const LOG_DATA_GAS: u64 = evm_gas::LOG_DATA_GAS.0;
 
 /// ABI-encoded data size for RedeemScheduled: 4 non-indexed params × 32 bytes.
 const REDEEM_SCHEDULED_DATA_BYTES: u64 = 128;

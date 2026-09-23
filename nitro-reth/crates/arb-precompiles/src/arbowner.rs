@@ -16,13 +16,16 @@ use arbos::{
         COST_SCALAR_PERCENT, MIN_CACHED_GAS_UNITS, MIN_INIT_GAS_UNITS, StylusParams,
     },
 };
-use nitro_arbutil::evm as evm_gas;
 use revm::{
     precompile::{PrecompileId, PrecompileOutput, PrecompileResult},
     primitives::Log,
 };
 
-use crate::{ArbPrecompileError, interfaces::IArbOwner};
+use crate::{
+    ArbPrecompileError,
+    gas::{COPY_WORD_GAS, WARM_SLOAD_GAS},
+    interfaces::IArbOwner,
+};
 
 /// ArbOwner precompile address (0x70).
 pub const ARBOWNER_ADDRESS: Address = Address::new([
@@ -33,10 +36,6 @@ pub const ARBOWNER_ADDRESS: Address = Address::new([
 const ARBOS_VERSION_60: u64 = 60;
 
 use arbos::l1_pricing::L1_PRICER_FUNDS_POOL_ADDRESS;
-
-const COPY_WORD_GAS: u64 = evm_gas::COPY_WORD_GAS.0;
-/// StylusParams is read as a warm access, not a cold SLOAD.
-const WARM_SLOAD_GAS: u64 = evm_gas::WARM_SLOAD_GAS.0;
 
 pub fn create_arbowner_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
     DynPrecompile::new_stateful(PrecompileId::custom("arbowner"), move |input| {

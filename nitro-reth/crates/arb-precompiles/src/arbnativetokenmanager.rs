@@ -7,10 +7,13 @@ use alloy_primitives::{Address, B256, Log, U256};
 use alloy_sol_types::{SolEvent, SolInterface};
 use arb_context::ArbPrecompileCtx;
 use arb_storage::{ARBOS_STATE_ADDRESS, STORAGE_READ_GAS};
-use nitro_arbutil::evm as evm_gas;
 use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
 
-use crate::{ArbPrecompileError, interfaces::IArbNativeTokenManager};
+use crate::{
+    ArbPrecompileError,
+    gas::{LOG_DATA_GAS, LOG_TOPIC_GAS, WARM_SLOAD_GAS},
+    interfaces::IArbNativeTokenManager,
+};
 
 /// ArbNativeTokenManager precompile address (0x73).
 pub const ARBNATIVETOKENMANAGER_ADDRESS: Address = Address::new([
@@ -27,12 +30,12 @@ pub fn native_token_burned_topic() -> B256 {
 }
 
 /// Gas cost for mint/burn: WarmStorageReadCost + CallValueTransferGas.
-const MINT_BURN_GAS: u64 = evm_gas::WARM_SLOAD_GAS.0 + CALL_VALUE_TRANSFER_GAS;
+const MINT_BURN_GAS: u64 = WARM_SLOAD_GAS + CALL_VALUE_TRANSFER_GAS;
 /// `params.CallValueTransferGas` (no arbutil counterpart).
 const CALL_VALUE_TRANSFER_GAS: u64 = 9_000;
 
 /// LOG2 with one 32-byte data word: base + 2 topics + data.
-const EVENT_GAS: u64 = 3 * evm_gas::LOG_TOPIC_GAS.0 + 32 * evm_gas::LOG_DATA_GAS.0;
+const EVENT_GAS: u64 = 3 * LOG_TOPIC_GAS + 32 * LOG_DATA_GAS;
 
 pub fn create_arbnativetokenmanager_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
     DynPrecompile::new_stateful(

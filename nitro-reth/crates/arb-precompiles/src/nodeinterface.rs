@@ -8,18 +8,15 @@ use alloy_primitives::{Address, Bytes, ChainId, Signature, U256, keccak256};
 use alloy_sol_types::SolInterface;
 use arb_context::ArbPrecompileCtx;
 use arb_storage::{ARBOS_STATE_ADDRESS, STORAGE_READ_GAS};
-use nitro_arbutil::evm as evm_gas;
 use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
 
-use crate::{ArbPrecompileError, interfaces::INodeInterface};
+use crate::{ArbPrecompileError, gas::COPY_WORD_GAS, interfaces::INodeInterface};
 
 /// NodeInterface virtual contract address (0xc8).
 pub const NODE_INTERFACE_ADDRESS: Address = Address::new([
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0xc8,
 ]);
-
-const COPY_WORD_GAS: u64 = evm_gas::COPY_WORD_GAS.0;
 
 pub fn create_nodeinterface_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
     DynPrecompile::new_stateful(PrecompileId::custom("nodeinterface"), move |input| {

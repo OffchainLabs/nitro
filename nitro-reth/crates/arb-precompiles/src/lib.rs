@@ -7,6 +7,7 @@
 //! Stylus WASM management, and node interface queries.
 
 mod error;
+pub mod gas;
 mod interfaces;
 
 mod arbaddresstable;
@@ -64,7 +65,6 @@ pub use arbsys::{ARBSYS_ADDRESS, create_arbsys_precompile};
 pub use arbwasm::{ARBWASM_ADDRESS, create_arbwasm_precompile};
 pub use arbwasmcache::{ARBWASMCACHE_ADDRESS, create_arbwasmcache_precompile};
 pub use error::ArbPrecompileError;
-use nitro_arbutil::evm as evm_gas;
 pub use nodeinterface::{
     NODE_INTERFACE_ADDRESS, build_fake_tx_bytes, compute_l1_gas_for_estimate,
     create_nodeinterface_precompile, decode_estimate_args,
@@ -73,6 +73,8 @@ pub use nodeinterface_debug::{
     NODE_INTERFACE_DEBUG_ADDRESS, create_nodeinterface_debug_precompile,
 };
 use revm::precompile::{PrecompileError, PrecompileId, PrecompileOutput, PrecompileResult};
+
+use crate::gas::WARM_SLOAD_GAS;
 
 /// RIP-7212 P256VERIFY precompile address (ArbOS v30+).
 pub const P256VERIFY_ADDRESS: alloy_primitives::Address =
@@ -178,7 +180,7 @@ pub fn charge_computation(gas_used: &mut u64, ctx: &arb_context::ArbPrecompileCt
 /// frequently and billed to `Computation`, not as a storage read; centralized so every reader
 /// attributes it to the same resource.
 pub fn charge_params_read(gas_used: &mut u64, ctx: &arb_context::ArbPrecompileCtx) {
-    charge_computation(gas_used, ctx, evm_gas::WARM_SLOAD_GAS.0);
+    charge_computation(gas_used, ctx, WARM_SLOAD_GAS);
 }
 
 /// Initialize gas tracking for a precompile call: charge `argsCost` as

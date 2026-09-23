@@ -6,18 +6,15 @@ use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
 use alloy_primitives::{Address, U256};
 use alloy_sol_types::SolInterface;
 use arb_context::ArbPrecompileCtx;
-use nitro_arbutil::evm as evm_gas;
 use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
 
-use crate::{ArbPrecompileError, interfaces::IArbFunctionTable};
+use crate::{ArbPrecompileError, gas::COPY_WORD_GAS, interfaces::IArbFunctionTable};
 
 /// ArbFunctionTable precompile address (0x68).
 pub const ARBFUNCTIONTABLE_ADDRESS: Address = Address::new([
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x68,
 ]);
-
-const COPY_WORD_GAS: u64 = evm_gas::COPY_WORD_GAS.0;
 
 pub fn create_arbfunctiontable_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
     DynPrecompile::new_stateful(PrecompileId::custom("arbfunctiontable"), move |input| {

@@ -10,10 +10,13 @@ use arb_storage::{
     ARBOS_STATE_ADDRESS, FILTERED_TX_STATE_ADDRESS, STORAGE_READ_GAS, STORAGE_WRITE_GAS,
     STORAGE_WRITE_ZERO_GAS,
 };
-use nitro_arbutil::evm as evm_gas;
 use revm::precompile::{PrecompileError, PrecompileId, PrecompileOutput, PrecompileResult};
 
-use crate::{ArbPrecompileError, interfaces::IArbFilteredTxManager};
+use crate::{
+    ArbPrecompileError,
+    gas::{COPY_WORD_GAS, LOG_TOPIC_GAS},
+    interfaces::IArbFilteredTxManager,
+};
 
 /// ArbFilteredTransactionsManager precompile address (0x74).
 pub const ARBFILTEREDTXMANAGER_ADDRESS: Address = Address::new([
@@ -21,9 +24,8 @@ pub const ARBFILTEREDTXMANAGER_ADDRESS: Address = Address::new([
     0x00, 0x00, 0x00, 0x74,
 ]);
 
-const COPY_WORD_GAS: u64 = evm_gas::COPY_WORD_GAS.0;
 /// LOG2 event: base charge plus two topics.
-const EVENT_GAS: u64 = 3 * evm_gas::LOG_TOPIC_GAS.0;
+const EVENT_GAS: u64 = 3 * LOG_TOPIC_GAS;
 
 pub fn create_arbfilteredtxmanager_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
     DynPrecompile::new_stateful(PrecompileId::custom("arbfilteredtxmanager"), move |input| {

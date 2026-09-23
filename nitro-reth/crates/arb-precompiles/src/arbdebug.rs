@@ -7,25 +7,22 @@ use alloy_primitives::{Address, B256, Bytes, U256};
 use alloy_sol_types::{SolError, SolEvent, SolInterface};
 use arb_context::ArbPrecompileCtx;
 use arb_storage::{ARBOS_STATE_ADDRESS, STORAGE_READ_GAS, STORAGE_WRITE_GAS};
-use nitro_arbutil::evm as evm_gas;
 use revm::{
     precompile::{PrecompileId, PrecompileOutput, PrecompileResult},
     primitives::Log,
 };
 
-use crate::{ArbPrecompileError, interfaces::IArbDebug};
+use crate::{
+    ArbPrecompileError,
+    gas::{COPY_WORD_GAS, LOG_DATA_GAS, LOG_GAS, LOG_TOPIC_GAS},
+    interfaces::IArbDebug,
+};
 
 /// ArbDebug precompile address (0xff).
 pub const ARBDEBUG_ADDRESS: Address = Address::new([
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0xff,
 ]);
-
-const COPY_WORD_GAS: u64 = evm_gas::COPY_WORD_GAS.0;
-/// `params.LogGas`, equal to the per-topic charge.
-const LOG_GAS: u64 = evm_gas::LOG_TOPIC_GAS.0;
-const LOG_TOPIC_GAS: u64 = evm_gas::LOG_TOPIC_GAS.0;
-const LOG_DATA_GAS: u64 = evm_gas::LOG_DATA_GAS.0;
 
 pub fn create_arbdebug_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
     DynPrecompile::new_stateful(PrecompileId::custom("arbdebug"), move |input| {

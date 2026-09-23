@@ -10,10 +10,13 @@ use arb_storage::{
     ARBOS_STATE_ADDRESS, STORAGE_READ_GAS, STORAGE_WRITE_GAS, STORAGE_WRITE_ZERO_GAS,
 };
 use arbos::merkle_accumulator::calc_num_partials;
-use nitro_arbutil::evm as evm_gas;
 use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
 
-use crate::{ArbPrecompileError, interfaces::IArbSys};
+use crate::{
+    ArbPrecompileError,
+    gas::{COPY_WORD_GAS, LOG_DATA_GAS, LOG_GAS, LOG_TOPIC_GAS},
+    interfaces::IArbSys,
+};
 
 /// ArbSys precompile address (0x64).
 pub const ARBSYS_ADDRESS: Address = Address::new([
@@ -30,11 +33,6 @@ const L1_ALIAS_OFFSET: Address = Address::new([
 // MerkleAccumulator: size at offset 0, partials at offset (2 + level).
 
 // Gas costs from the precompile framework (params package).
-const COPY_WORD_GAS: u64 = evm_gas::COPY_WORD_GAS.0; // per 32-byte word
-/// `params.LogGas`, equal to the per-topic charge.
-const LOG_GAS: u64 = evm_gas::LOG_TOPIC_GAS.0;
-const LOG_TOPIC_GAS: u64 = evm_gas::LOG_TOPIC_GAS.0;
-const LOG_DATA_GAS: u64 = evm_gas::LOG_DATA_GAS.0; // per byte
 
 // Storage gas costs from ArbOS storage accounting.
 

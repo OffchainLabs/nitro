@@ -10,11 +10,11 @@ use arb_storage::{
     ARBOS_STATE_ADDRESS, STORAGE_READ_GAS, STORAGE_WRITE_GAS, STORAGE_WRITE_ZERO_GAS,
 };
 use arbos::programs::{Program, params::StylusParams};
-use nitro_arbutil::evm as evm_gas;
 use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
 
 use crate::{
     ArbPrecompileError,
+    gas::{COLD_ACCOUNT_GAS, COPY_WORD_GAS, LOG_DATA_GAS, LOG_TOPIC_GAS},
     interfaces::{IArbWasm, IArbWasmCache},
 };
 
@@ -24,12 +24,9 @@ pub const ARBWASMCACHE_ADDRESS: Address = Address::new([
     0x00, 0x00, 0x00, 0x72,
 ]);
 
-const COPY_WORD_GAS: u64 = evm_gas::COPY_WORD_GAS.0;
-
 /// LOG3 for UpdateProgramCache(address,bytes32,bool):
 /// base + 3 topics + 32 bytes of data.
-const EMIT_UPDATE_PROGRAM_CACHE_GAS: u64 =
-    4 * evm_gas::LOG_TOPIC_GAS.0 + 32 * evm_gas::LOG_DATA_GAS.0;
+const EMIT_UPDATE_PROGRAM_CACHE_GAS: u64 = 4 * LOG_TOPIC_GAS + 32 * LOG_DATA_GAS;
 
 pub fn create_arbwasmcache_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
     DynPrecompile::new_stateful(PrecompileId::custom("arbwasmcache"), move |input| {
@@ -420,14 +417,7 @@ fn handle_cache_program(
             .map(|acct| acct.data.info.code_hash)
             .map_err(ArbPrecompileError::fatal)
     })?;
-    set_program_cached(
-        input,
-        ctx,
-        gas_used,
-        codehash,
-        true,
-        evm_gas::COLD_ACCOUNT_GAS.0,
-    )
+    set_program_cached(input, ctx, gas_used, codehash, true, COLD_ACCOUNT_GAS)
 }
 
 fn handle_evict_codehash(
