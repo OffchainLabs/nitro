@@ -1,18 +1,13 @@
 [workspace]
 members = [
     "crates/arb-primitives",
-    "crates/arb-consensus/blob-client",
     "crates/arb-chainspec",
-    "crates/arb-consensus/db",
     "crates/arb-context",
     "crates/arb-consensus/da-provider",
-    "crates/arb-consensus/da-provider/rpc-client",
     "crates/arb-math",
     "crates/arb-consensus/mel",
-    "crates/arb-consensus/mel/db",
     "crates/arb-consensus/mel/types",
     "crates/arb-consensus/parent-chain-client",
-    "crates/arb-consensus/mel/runner",
     "crates/arb-storage",
     "crates/arb-storage-errors",
     "crates/arb-errors",
@@ -34,7 +29,6 @@ members = [
     "crates/geth-freezer",
     "crates/mel0/chain-storage",
     "crates/mel0/recording",
-    "bin/arb-mel-node",
     "bin/arb-reth",
     "bin/arb-replay",
     "bin/arb-test",
@@ -52,18 +46,13 @@ version = "0.1.5"
 [workspace.dependencies]
 # Internal crates
 arb-primitives = { path = "crates/arb-primitives" }
-arb-blob-client = { path = "crates/arb-consensus/blob-client" }
 arb-chainspec = { path = "crates/arb-chainspec" }
-arb-consensus-db = { path = "crates/arb-consensus/db" }
 arb-context = { path = "crates/arb-context" }
 arb-da-provider = { path = "crates/arb-consensus/da-provider" }
-arb-da-provider-rpc-client = { path = "crates/arb-consensus/da-provider/rpc-client" }
 arb-math = { path = "crates/arb-math" }
 arb-mel = { path = "crates/arb-consensus/mel" }
-arb-mel-db = { path = "crates/arb-consensus/mel/db" }
 arb-mel-types = { path = "crates/arb-consensus/mel/types" }
 arb-parent-chain-client = { path = "crates/arb-consensus/parent-chain-client" }
-arb-mel-runner = { path = "crates/arb-consensus/mel/runner" }
 arb-storage = { path = "crates/arb-storage" }
 arb-storage-errors = { path = "crates/arb-storage-errors" }
 arb-errors = { path = "crates/arb-errors" }
