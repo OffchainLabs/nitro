@@ -4,7 +4,10 @@ use std::collections::BTreeMap;
 
 use alloy_genesis::{ChainConfig, Genesis};
 use alloy_primitives::{Address, B256, Bytes, U256};
-pub use arb_node::{chainspec::ChainInfo, genesis::NitroGenesis};
+pub use arb_node::{
+    chainspec::ChainInfo,
+    genesis::{ArbOSInit, NitroGenesis},
+};
 use arbos::{header::ARBOS_STATE_ADDRESS, types::DEFAULT_INITIAL_L1_BASE_FEE};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -87,6 +90,17 @@ pub fn genesis_from_fixture(
         )));
     }
 
+    let arbos_init = ArbOSInit {
+        native_token_supply_management_enabled: chain_config
+            .pointer("/arbitrum/ArbOSInit/nativeTokenSupplyManagementEnabled")
+            .and_then(Value::as_bool)
+            .unwrap_or_default(),
+        transaction_filtering_enabled: chain_config
+            .pointer("/arbitrum/ArbOSInit/transactionFilteringEnabled")
+            .and_then(Value::as_bool)
+            .unwrap_or_default(),
+    };
+
     let serialized_chain_config = serde_json::to_string(&chain_config)?;
     let chain_config: ChainConfig = serde_json::from_value(chain_config)?;
     let genesis: Genesis = serde_json::from_value(genesis)?;
@@ -96,7 +110,8 @@ pub fn genesis_from_fixture(
             genesis,
             serialized_chain_config,
             U256::from(DEFAULT_INITIAL_L1_BASE_FEE),
-        ),
+        )
+        .with_arbos_init(arbos_init),
     ))
 }
 
@@ -331,5 +346,23 @@ mod tests {
                 r#""GenesisBlockNum":0}}"#,
             )
         );
+    }
+
+    #[test]
+    fn initialization_documents_preserve_arbos_init_options() {
+        let mut fixture = GenesisBuilder::new(412346, 32).build().unwrap();
+        fixture["config"]["arbitrum"]["ArbOSInit"] = json!({
+            "nativeTokenSupplyManagementEnabled": true,
+            "transactionFilteringEnabled": true,
+        });
+
+        let (_, genesis) = genesis_from_fixture(fixture, 412346).unwrap();
+        let genesis = serde_json::to_value(genesis).unwrap();
+
+        assert_eq!(
+            genesis["arbOSInit"]["nativeTokenSupplyManagementEnabled"],
+            true
+        );
+        assert_eq!(genesis["arbOSInit"]["transactionFilteringEnabled"], true);
     }
 }

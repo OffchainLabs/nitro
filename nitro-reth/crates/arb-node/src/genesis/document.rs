@@ -46,6 +46,13 @@ impl NitroGenesis {
             },
         }
     }
+
+    pub fn with_arbos_init(mut self, arbos_init: ArbOSInit) -> Self {
+        self.arbos_init.native_token_supply_management_enabled =
+            arbos_init.native_token_supply_management_enabled;
+        self.arbos_init.transaction_filtering_enabled = arbos_init.transaction_filtering_enabled;
+        self
+    }
 }
 
 impl Serialize for NitroGenesis {
