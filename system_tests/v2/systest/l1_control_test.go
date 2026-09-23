@@ -81,8 +81,8 @@ func TestL1ReorgResurrectsWithoutTheHelper(t *testing.T) {
 }
 
 // TestL1ReorgToDropsAbandonedTxs asserts ReorgTo makes the target canonical,
-// empties the mempool, and keeps the orphaned transaction unmined past geth's
-// first local resubmit. The closing AdvanceBlocks checks nonce recalibration.
+// empties the mempool, and keeps the orphaned transaction unmined for
+// localTxRecheckWait. The closing AdvanceBlocks checks nonce recalibration.
 func TestL1ReorgToDropsAbandonedTxs(t *testing.T) {
 	h := newTestL1(t)
 	marker, target := mineMarkerTx(t, h)
@@ -98,8 +98,8 @@ func TestL1ReorgToDropsAbandonedTxs(t *testing.T) {
 	}
 	h.RequireNoReceipt(marker)
 
-	// Geth's local transaction tracker first resubmits 10s after the node
-	// starts, which the checks above finish well inside.
+	// Geth's local transaction tracker, if enabled, would first resubmit 10s
+	// after the node starts. The checks above finish well inside that.
 	select {
 	case <-time.After(localTxRecheckWait):
 	case <-h.e.Ctx.Done():
