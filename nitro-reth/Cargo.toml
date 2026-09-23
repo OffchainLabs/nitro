@@ -31,6 +31,7 @@ members = [
     "crates/arb-bench",
     "crates/arbos",
     "crates/arbos-types",
+    "crates/geth-freezer",
     "crates/mel0/chain-storage",
     "crates/mel0/recording",
     "bin/arb-mel-node",
@@ -80,6 +81,7 @@ arb-test-harness = { path = "crates/arb-test-harness" }
 arb-spec-tests = { path = "crates/arb-spec-tests" }
 arbos = { path = "crates/arbos" }
 arbos-types = { path = "crates/arbos-types" }
+arb-geth-freezer = { path = "crates/geth-freezer" }
 mel0-chain-storage = { path = "crates/mel0/chain-storage" }
 mel0-recording = { path = "crates/mel0/recording" }
 
@@ -201,6 +203,7 @@ crossbeam-channel = { version = "0.5" }
 futures = { version = "0.3" }
 c-kzg = { version = "2.1.7" }
 thiserror = { version = "2" }
+snap = { version = "1.1" }
 serde = { version = "1" }
 serde_json = { version = "1" }
 tower = { version = "0.5" }
