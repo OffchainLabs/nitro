@@ -342,7 +342,7 @@ func TestBlockRecordSimple(t *testing.T) {
 	time.Sleep(time.Millisecond * 100)
 }
 
-func TestBlockValidatorSimpleOnchainUpgradeArbOsFlaky(t *testing.T) {
+func TestBlockValidatorSimpleOnchainUpgradeArbOs(t *testing.T) {
 	opts := Options{
 		daModeString:  "onchain",
 		workloadLoops: 1,
@@ -352,7 +352,7 @@ func TestBlockValidatorSimpleOnchainUpgradeArbOsFlaky(t *testing.T) {
 	testBlockValidatorSimple(t, opts)
 }
 
-func TestBlockValidatorSimpleOnchainFlaky(t *testing.T) {
+func TestBlockValidatorSimpleOnchain(t *testing.T) {
 	opts := Options{
 		daModeString:  "onchain",
 		workloadLoops: 1,
@@ -362,7 +362,7 @@ func TestBlockValidatorSimpleOnchainFlaky(t *testing.T) {
 	testBlockValidatorSimple(t, opts)
 }
 
-func TestBlockValidatorSimpleJITOnchainWithPublishedMachineFlaky(t *testing.T) {
+func TestBlockValidatorSimpleJITOnchainWithPublishedMachine(t *testing.T) {
 	cr, err := github.LatestConsensusRelease(context.Background())
 	Require(t, err)
 	machPath := populateMachineDir(t, cr)
@@ -377,7 +377,7 @@ func TestBlockValidatorSimpleJITOnchainWithPublishedMachineFlaky(t *testing.T) {
 	testBlockValidatorSimple(t, opts)
 }
 
-func TestBlockValidatorSimpleOnchainWithPublishedMachineFlaky(t *testing.T) {
+func TestBlockValidatorSimpleOnchainWithPublishedMachine(t *testing.T) {
 	cr, err := github.LatestConsensusRelease(context.Background())
 	Require(t, err)
 	machPath := populateMachineDir(t, cr)
@@ -392,7 +392,7 @@ func TestBlockValidatorSimpleOnchainWithPublishedMachineFlaky(t *testing.T) {
 	testBlockValidatorSimple(t, opts)
 }
 
-func TestBlockValidatorSimpleOnchainWithRedisStreamsFlaky(t *testing.T) {
+func TestBlockValidatorSimpleOnchainWithRedisStreams(t *testing.T) {
 	opts := Options{
 		daModeString:    "onchain",
 		workloadLoops:   1,
@@ -403,7 +403,7 @@ func TestBlockValidatorSimpleOnchainWithRedisStreamsFlaky(t *testing.T) {
 	testBlockValidatorSimple(t, opts)
 }
 
-func TestBlockValidatorSimpleLocalAnyTrustFlaky(t *testing.T) {
+func TestBlockValidatorSimpleLocalAnyTrust(t *testing.T) {
 	opts := Options{
 		daModeString:  "files",
 		workloadLoops: 1,
@@ -413,9 +413,9 @@ func TestBlockValidatorSimpleLocalAnyTrustFlaky(t *testing.T) {
 	testBlockValidatorSimple(t, opts)
 }
 
-// TestBlockValidatorReferenceDAWithProverFlaky tests the block validator with prover
+// TestBlockValidatorReferenceDAWithProver tests the block validator with prover
 // with the embedded reference DA
-func TestBlockValidatorReferenceDAWithProverFlaky(t *testing.T) {
+func TestBlockValidatorReferenceDAWithProver(t *testing.T) {
 	opts := Options{
 		daModeString:  "referenceda",
 		workloadLoops: 1,
@@ -425,9 +425,9 @@ func TestBlockValidatorReferenceDAWithProverFlaky(t *testing.T) {
 	testBlockValidatorSimple(t, opts)
 }
 
-// TestBlockValidatorReferenceDAWithJITFlaky tests the block validator with JIT
+// TestBlockValidatorReferenceDAWithJIT tests the block validator with JIT
 // with the embedded reference DA
-func TestBlockValidatorReferenceDAWithJITFlaky(t *testing.T) {
+func TestBlockValidatorReferenceDAWithJIT(t *testing.T) {
 	opts := Options{
 		daModeString:  "referenceda",
 		workloadLoops: 1,
