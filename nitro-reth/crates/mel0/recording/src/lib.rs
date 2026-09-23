@@ -9,6 +9,7 @@
 #![cfg_attr(not(test), warn(unused_crate_dependencies))]
 
 use alloy_primitives::B256;
+use mel0_chain_storage::StorageReadError;
 
 /// An in-memory parent chain, for tests here and downstream.
 #[cfg(any(test, feature = "test-utils"))]
@@ -35,6 +36,11 @@ pub enum RecordingError {
     /// A proof or header did not check out; nothing was recorded.
     #[error(transparent)]
     Proof(#[from] ProofError),
+
+    /// The recording passed its proof checks but does not answer the request
+    /// when read back as a replay would.
+    #[error("recorded preimages do not read back: {0}")]
+    ReadBack(#[source] StorageReadError),
 
     /// No such block on the parent chain.
     #[error("parent chain has no block {block_hash}")]

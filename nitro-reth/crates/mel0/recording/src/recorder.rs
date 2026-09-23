@@ -3,7 +3,7 @@
 //! Recording the preimages a replay needs to read the inbox accumulators.
 
 use alloy_primitives::{Address, B256};
-use mel0_chain_storage::{AccumulatorReads, AccumulatorRequest, Preimages, slot_to_u64};
+use mel0_chain_storage::{AccumulatorReader, AccumulatorReads, AccumulatorRequest, Preimages};
 
 use crate::{
     RecordingError,
@@ -42,16 +42,12 @@ pub async fn read_and_record_bridge_accumulators<P: ParentChainProofReader>(
     let proof = reader
         .account_proof(bridge, slots.clone(), header.hash)
         .await?;
-    let values =
-        record_trie_storage_proof(preimages, header.inner.state_root, bridge, &slots, &proof)?;
+    record_trie_storage_proof(preimages, header.inner.state_root, bridge, &slots, &proof)?;
 
-    let delayed_end = 2 + request.delayed.len();
-    Ok(AccumulatorReads {
-        delayed_count: slot_to_u64(values[0]),
-        batch_count: slot_to_u64(values[1]),
-        delayed_accs: values[2..delayed_end].to_vec(),
-        sequencer_accs: values[delayed_end..].to_vec(),
-    })
+    // Answer from the recording, as a replay would, so the two cannot disagree.
+    AccumulatorReader::open(&*preimages, block_hash, bridge)
+        .and_then(|replay| replay.read(request))
+        .map_err(RecordingError::ReadBack)
 }
 
 #[cfg(test)]
@@ -59,8 +55,8 @@ mod tests {
     use alloy_primitives::{U256, keccak256};
     use alloy_rpc_types_eth::Header;
     use mel0_chain_storage::{
-        AccumulatorReader, BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT,
-        BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, StorageReadError, array_element_slot, slot,
+        BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, StorageReadError,
+        array_element_slot, slot,
         test_utils::{AccountFixture, StateFixture, assert_proven, keccak_bucket},
     };
 
