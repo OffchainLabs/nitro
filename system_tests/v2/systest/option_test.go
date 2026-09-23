@@ -4,11 +4,14 @@
 package systest
 
 import (
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
 
+	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/statetransfer"
 	"github.com/offchainlabs/nitro/util/containers"
 )
@@ -228,6 +231,10 @@ func TestTopologyConflictPanics(t *testing.T) {
 		{"WithMultiNode twice", []TestOption{WithMultiNode(), WithMultiNode()}, "WithMultiNode applied twice"},
 		{"WithL1 then WithMultiNode", []TestOption{WithL1(), WithMultiNode()}, "conflicts with another topology"},
 		{"WithMultiNode then WithL1", []TestOption{WithMultiNode(), WithL1()}, "conflicts with another topology"},
+		{"WithMultiNode then WithFollower", []TestOption{WithMultiNode(), WithFollower()}, "WithFollower conflicts with WithMultiNode"},
+		{"WithFollower then WithMultiNode", []TestOption{WithFollower(), WithMultiNode()}, "WithMultiNode conflicts with WithFollower"},
+		{"WithL1 then WithFollower", []TestOption{WithL1(), WithFollower()}, "conflicts with another topology"},
+		{"WithFollower then WithStakingValidation", []TestOption{WithFollower(), WithStakingValidation()}, "conflicts with another topology"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -248,6 +255,7 @@ func TestExpandMatrixCarriesTopology(t *testing.T) {
 	}{
 		{WithL1(), TopologyL1L2},
 		{WithMultiNode(), TopologyMultiNode},
+		{WithFollower(), TopologyMultiNode},
 		{WithStakingValidation(), TopologyStakingValidation},
 	} {
 		b := newBuilder()
@@ -263,5 +271,37 @@ func TestExpandMatrixCarriesTopology(t *testing.T) {
 				t.Fatalf("cell %q topology = %v, want %v", e.Spec.Name, e.Spec.Topology, tc.want)
 			}
 		}
+	}
+}
+
+func TestWithFollowerDeclaresEachFollower(t *testing.T) {
+	var calls []string
+	b := newBuilder()
+	b.name = "X"
+	WithFollower(FollowerNodeConfig(func(*arbnode.Config, *Env) { calls = append(calls, "first") }))(b)
+	WithFollower(FollowerStackConfig(func(*node.Config) { calls = append(calls, "second") }))(b)
+	if b.weight() != weightMax {
+		t.Fatalf("two followers weigh %d, want weightMax (%d)", b.weight(), weightMax)
+	}
+	out := expandMatrix(b, scheduleParams{})
+	if len(out) != 1 {
+		t.Fatalf("got %d cells, want 1", len(out))
+	}
+	fs := out[0].overrides.Followers
+	if len(fs) != 2 || len(fs[0].node) != 1 || len(fs[0].stack) != 0 || len(fs[1].stack) != 1 {
+		t.Fatalf("followers not carried in declaration order: %+v", fs)
+	}
+	fs[0].node[0](nil, nil)
+	fs[1].stack[0](nil)
+	if !slices.Equal(calls, []string{"first", "second"}) {
+		t.Fatalf("calls = %v", calls)
+	}
+}
+
+func TestOneFollowerKeepsMultiNodeWeight(t *testing.T) {
+	b := newBuilder()
+	WithFollower()(b)
+	if b.weight() != weightHeavy {
+		t.Fatalf("one follower weighs %d, want weightHeavy (%d)", b.weight(), weightHeavy)
 	}
 }

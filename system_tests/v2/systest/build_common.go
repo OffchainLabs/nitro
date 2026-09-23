@@ -51,6 +51,8 @@ type overrides struct {
 	InitData     []func(*statetransfer.ArbosInitializationInfo)
 	ChainConfig  []func(*params.ChainConfig)
 	FollowerExec []func(*gethexec.Config)
+	// Followers is empty when the topology builds its one default follower.
+	Followers []followerSpec
 }
 
 // buildNode constructs the node layout selected by spec.Topology and returns the

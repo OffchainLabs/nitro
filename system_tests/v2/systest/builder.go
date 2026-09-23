@@ -60,6 +60,7 @@ type builder struct {
 	initDataOverrides     []func(*statetransfer.ArbosInitializationInfo)
 	chainConfigOverrides  []func(*params.ChainConfig)
 	followerExecOverrides []func(*gethexec.Config)
+	followers             []followerSpec
 }
 
 func newBuilder() *builder {
@@ -92,6 +93,9 @@ func (b *builder) clone() *builder {
 	}
 	if len(b.followerExecOverrides) > 0 {
 		out.followerExecOverrides = append([]func(*gethexec.Config){}, b.followerExecOverrides...)
+	}
+	if len(b.followers) > 0 {
+		out.followers = append([]followerSpec{}, b.followers...)
 	}
 	out.dims = map[axis][]axisVariant{}
 	return &out
@@ -199,9 +203,9 @@ func (b *builder) mergeParams(sp scheduleParams) {
 }
 
 // weight is the scheduler-slot cost: topology-derived, floored to weightMax
-// when the run validates (JIT validation saturates a core).
+// when the run validates (JIT validation saturates a core) or has a second follower.
 func (b *builder) weight() weight {
-	if b.validates() {
+	if b.validates() || len(b.followers) > 1 {
 		return weightMax
 	}
 	return specWeight(b.topology)

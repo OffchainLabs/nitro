@@ -21,30 +21,42 @@ import (
 	testenv "github.com/offchainlabs/nitro/util/testhelpers/env"
 )
 
-// buildMultiNodeStack builds a sequencer stack plus a non-sequencer follower.
+// buildMultiNodeStack builds a sequencer stack plus its non-sequencer followers.
 // Under TopologyStakingValidation the follower also runs block validation and a staker.
 func buildMultiNodeStack(t *testing.T, ctx context.Context, spec Spec, overrides overrides) (*Env, func()) {
 	t.Helper()
 
 	env, seqCleanup := buildL1L2Node(t, ctx, spec, overrides)
-	// Tear down the sequencer+L1 if the follower build fails (Goexit).
-	var rb rollbackGuard
-	rb.stage(seqCleanup)
-	defer rb.run()
-
-	follower := buildFollowerNode(t, ctx, spec, overrides, env)
-	env.L2Followers = append(env.L2Followers, follower)
-
-	rb.commit()
-	return env, func() {
-		follower.Stop()
+	cleanup := func() {
+		for _, f := range slices.Backward(env.L2Followers) {
+			f.Stop()
+		}
 		seqCleanup()
 	}
+	// Tear down what was built if a later follower's build fails (Goexit).
+	var rb rollbackGuard
+	rb.stage(cleanup)
+	defer rb.run()
+
+	followers := overrides.Followers
+	if len(followers) == 0 {
+		followers = []followerSpec{{}}
+	}
+	for i, fs := range followers {
+		name := "follower"
+		if i > 0 {
+			name = fmt.Sprintf("follower%d", i+1)
+		}
+		env.L2Followers = append(env.L2Followers, buildFollowerNode(t, ctx, spec, overrides, env, name, fs))
+	}
+
+	rb.commit()
+	return env, cleanup
 }
 
-// buildFollowerNode spins a non-sequencer L2 reusing the sequencer's L1 setup.
+// buildFollowerNode spins a follower L2 reusing the sequencer's L1 setup.
 // Under TopologyStakingValidation it also runs block validation and a staker.
-func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides, env *Env) *L2Handle {
+func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides, env *Env, name string, fs followerSpec) *L2Handle {
 	t.Helper()
 
 	if spec.FollowerExec != "" {
@@ -53,8 +65,8 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 
 	overrides.Exec = slices.Concat(overrides.Exec, overrides.FollowerExec)
 	nodeConfig, chainConfig, execCfg, stackCfg := seedConfigs(t, spec, overrides, arbnode.ConfigDefaultL1NonSequencerTest())
-	// The follower must not sequence its own txs; with ForwardingTarget "null"
-	// sends to it fail loudly instead of silently forking the chain.
+	// A follower sequences only when its own options turn sequencing back on. Otherwise,
+	// ForwardingTarget "null" makes sends to it fail loudly instead of silently forking the chain.
 	execCfg.Sequencer.Enable = false
 
 	var validatorTxOpts *bind.TransactOpts
@@ -66,13 +78,22 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 		opts := env.L1.Info.GetDefaultTransactOpts("Validator", ctx)
 		validatorTxOpts = &opts
 	}
+	for _, f := range fs.node {
+		f(nodeConfig, env)
+	}
+	for _, f := range fs.exec {
+		f(execCfg, env)
+	}
+	for _, f := range fs.stack {
+		f(stackCfg)
+	}
 
 	var rb rollbackGuard
 	defer rb.run()
 
 	seqTxOpts, dataSigner := sequencerCredentials(ctx, env.L1.Info)
 	h := &L2Handle{
-		ChainHandle: ChainHandle{Info: env.L2.Info, e: env, name: "follower"},
+		ChainHandle: ChainHandle{Info: env.L2.Info, e: env, name: name},
 		boot: &nodeBoot{
 			t: t, ctx: ctx,
 			nodeCfg: nodeConfig, execCfg: execCfg, stackCfg: stackCfg, chainCfg: chainConfig, arbOSInit: spec.arbOSInit,

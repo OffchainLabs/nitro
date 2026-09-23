@@ -308,7 +308,7 @@ func WithExecConfigOverride(f func(*gethexec.Config)) TestOption {
 }
 
 // WithFollowerExecConfigOverride mutates the execution config of the follower
-// node only. Same contract as WithExecConfigOverride.
+// nodes only. Same contract as WithExecConfigOverride.
 func WithFollowerExecConfigOverride(f func(*gethexec.Config)) TestOption {
 	return func(b *builder) { b.followerExecOverrides = append(b.followerExecOverrides, f) }
 }
@@ -349,8 +349,56 @@ func WithL1() TestOption {
 // via L1 (env.Followers()).
 func WithMultiNode() TestOption {
 	return func(b *builder) {
+		if len(b.followers) > 0 {
+			panic("systest: WithMultiNode conflicts with WithFollower, which declares every follower itself")
+		}
 		setTopology(b, TopologyMultiNode, "WithMultiNode")
 	}
+}
+
+// WithFollower adds one L2 follower built with opts, in place of
+// WithMultiNode's default follower. Each call adds another follower, in env.L2Followers order.
+func WithFollower(opts ...FollowerOption) TestOption {
+	return func(b *builder) {
+		if len(b.followers) == 0 {
+			if b.topology == TopologyMultiNode {
+				panic("systest: WithFollower conflicts with WithMultiNode, which builds one default follower")
+			}
+			setTopology(b, TopologyMultiNode, "WithFollower")
+		}
+		var f followerSpec
+		for _, o := range opts {
+			o(&f)
+		}
+		b.followers = append(b.followers, f)
+	}
+}
+
+// FollowerOption configures one WithFollower node. Its config mutators run after the
+// harness's follower defaults, which lets a mutator re-enable sequencing.
+type FollowerOption func(*followerSpec)
+
+// followerSpec is one WithFollower declaration.
+type followerSpec struct {
+	node  []func(*arbnode.Config, *Env)
+	exec  []func(*gethexec.Config, *Env)
+	stack []func(*node.Config)
+}
+
+// FollowerNodeConfig mutates this follower's consensus config. The Env holds the built
+// L1, the sequencer, and earlier followers, whose endpoints exist only after build.
+func FollowerNodeConfig(f func(*arbnode.Config, *Env)) FollowerOption {
+	return func(s *followerSpec) { s.node = append(s.node, f) }
+}
+
+// FollowerExecConfig mutates this follower's execution config. Its Env is FollowerNodeConfig's.
+func FollowerExecConfig(f func(*gethexec.Config, *Env)) FollowerOption {
+	return func(s *followerSpec) { s.exec = append(s.exec, f) }
+}
+
+// FollowerStackConfig mutates this follower's geth stack config.
+func FollowerStackConfig(f func(*node.Config)) FollowerOption {
+	return func(s *followerSpec) { s.stack = append(s.stack, f) }
 }
 
 // WithValidation enables block validation (JIT) for this test. Requires a
