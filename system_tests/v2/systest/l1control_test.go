@@ -17,6 +17,8 @@ import (
 // takes well under a second.
 const l1ControlTestTimeout = 2 * time.Minute
 
+const localTxRecheckWait = 15 * time.Second
+
 // newTestL1 returns a handle over a parent chain with no rollup and no L2 on
 // it, which is all the L1 control helpers touch.
 func newTestL1(t *testing.T) *L1Handle {
@@ -79,8 +81,8 @@ func TestL1ReorgResurrectsWithoutTheHelper(t *testing.T) {
 }
 
 // TestL1ReorgToDropsAbandonedTxs asserts ReorgTo makes the target canonical,
-// leaves the orphaned transaction unmined, and empties the mempool. The
-// closing AdvanceBlocks proves the nonce counters were recalibrated.
+// empties the mempool, and keeps the orphaned transaction unmined past geth's
+// first local resubmit. The closing AdvanceBlocks checks nonce recalibration.
 func TestL1ReorgToDropsAbandonedTxs(t *testing.T) {
 	h := newTestL1(t)
 	marker, target := mineMarkerTx(t, h)
@@ -95,6 +97,17 @@ func TestL1ReorgToDropsAbandonedTxs(t *testing.T) {
 		t.Fatalf("mempool holds %d pending and %d queued, want none", pending, queued)
 	}
 	h.RequireNoReceipt(marker)
+
+	// Geth's local transaction tracker first resubmits 10s after the node
+	// starts, which the checks above finish well inside.
+	select {
+	case <-time.After(localTxRecheckWait):
+	case <-h.e.Ctx.Done():
+		t.Fatalf("context done before the tracker's first recheck: %v", h.e.Ctx.Err())
+	}
+	h.RequireNoReceipt(marker)
+
+	// Last because its first transfer can be byte-identical to the marker.
 	h.AdvanceBlocks(3)
 }
 

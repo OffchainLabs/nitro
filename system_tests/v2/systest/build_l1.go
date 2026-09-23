@@ -207,6 +207,9 @@ func createL1Chain(t *testing.T) l1Chain {
 	nodeConf.Miner.Etherbase = faucetAddr
 	nodeConf.Miner.PendingFeeRecipient = faucetAddr
 	nodeConf.SyncMode = ethconfig.FullSync
+	// The local tracker re-adds RPC-sent transactions a rewind orphaned, 10s
+	// after start and then every minute. ethclient/simulated disables it too.
+	nodeConf.TxPool.NoLocals = true
 
 	l1Backend, err := eth.New(stack, &nodeConf)
 	if err != nil {
