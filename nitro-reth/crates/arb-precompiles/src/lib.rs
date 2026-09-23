@@ -38,6 +38,7 @@ use alloy_evm::{
     precompiles::{DynPrecompile, PrecompileInput, PrecompilesMap},
 };
 use arb_context::ArbPrecompileCtx;
+use arb_storage::STORAGE_READ_GAS;
 pub use arbaddresstable::{ARBADDRESSTABLE_ADDRESS, create_arbaddresstable_precompile};
 pub use arbaggregator::{ARBAGGREGATOR_ADDRESS, create_arbaggregator_precompile};
 pub use arbbls::{ARBBLS_ADDRESS, create_arbbls_precompile};
@@ -74,7 +75,7 @@ pub use nodeinterface_debug::{
 };
 use revm::precompile::{PrecompileError, PrecompileId, PrecompileOutput, PrecompileResult};
 
-use crate::gas::WARM_SLOAD_GAS;
+use crate::gas::{COPY_WORD_GAS, WARM_SLOAD_GAS};
 
 /// RIP-7212 P256VERIFY precompile address (ArbOS v30+).
 pub const P256VERIFY_ADDRESS: alloy_primitives::Address =
@@ -192,9 +193,9 @@ pub fn init_precompile_gas(
     ctx: &arb_context::ArbPrecompileCtx,
     input_len: usize,
 ) {
-    let args_cost = gas::COPY_WORD_GAS * (input_len as u64).saturating_sub(4).div_ceil(32);
+    let args_cost = COPY_WORD_GAS * (input_len as u64).saturating_sub(4).div_ceil(32);
     charge_l2_calldata(gas_used, ctx, args_cost);
-    charge_storage_read(gas_used, ctx, arb_storage::STORAGE_READ_GAS);
+    charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
 }
 
 /// Initialize gas tracking for a `pure` precompile method: like
@@ -205,7 +206,7 @@ pub fn init_precompile_gas_pure(
     ctx: &arb_context::ArbPrecompileCtx,
     input_len: usize,
 ) {
-    let args_cost = gas::COPY_WORD_GAS * (input_len as u64).saturating_sub(4).div_ceil(32);
+    let args_cost = COPY_WORD_GAS * (input_len as u64).saturating_sub(4).div_ceil(32);
     charge_l2_calldata(gas_used, ctx, args_cost);
 }
 
@@ -318,7 +319,7 @@ pub fn sol_error_revert(
     payload: Vec<u8>,
     gas_limit: u64,
 ) -> PrecompileResult {
-    let result_cost = gas::COPY_WORD_GAS * (payload.len() as u64).div_ceil(32);
+    let result_cost = COPY_WORD_GAS * (payload.len() as u64).div_ceil(32);
     charge_computation(gas_used, ctx, result_cost);
     Ok(PrecompileOutput::new_reverted(
         (*gas_used).min(gas_limit),

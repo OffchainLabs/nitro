@@ -47,6 +47,7 @@ type SignersForRpc<Provider, Rpc> = parking_lot::RwLock<
     Vec<Box<dyn EthSigner<<Provider as TransactionsProvider>::Transaction, RpcTxReq<Rpc>>>>,
 >;
 
+use arb_primitives::TX_MIN_GAS;
 use arbos::{
     l1_pricing::{
         PRICE_PER_UNIT_OFFSET as L1_PRICE_PER_UNIT, TX_DATA_NON_ZERO_GAS_EIP2028,
@@ -453,7 +454,7 @@ where
         let calldata_gas = zeros
             .saturating_mul(4)
             .saturating_add(non_zeros.saturating_mul(16));
-        let submit_intrinsic = arb_primitives::TX_MIN_GAS.saturating_add(calldata_gas);
+        let submit_intrinsic = TX_MIN_GAS.saturating_add(calldata_gas);
 
         Ok(redeem_gas.saturating_add(U256::from(submit_intrinsic)))
     }
