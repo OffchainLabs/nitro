@@ -254,17 +254,15 @@ fn build_custom_genesis(base_genesis: &Path, dest: &Path, workload: &Workload) -
         .map_err(|e| eyre::eyre!("read base genesis {}: {e}", base_genesis.display()))?;
     let mut json: serde_json::Value = serde_json::from_slice(&bytes)?;
 
-    if let Some(config) = json.get_mut("config")
-        && let Some(obj) = config.as_object_mut()
-    {
-        obj.insert(
-            "chainId".into(),
-            serde_json::Value::Number(workload.chain_id.into()),
-        );
-    }
+    let config = json
+        .get_mut("chain-config")
+        .ok_or_else(|| eyre::eyre!("base chain info has no chain-config"))?;
+    config["chainId"] = serde_json::Value::Number(workload.chain_id.into());
+    let serialized_config = serde_json::to_string(config)?;
 
     let alloc = json
-        .get_mut("alloc")
+        .get_mut("genesis")
+        .and_then(|genesis| genesis.get_mut("alloc"))
         .and_then(|v| v.as_object_mut())
         .ok_or_else(|| eyre::eyre!("base genesis has no alloc object"))?;
 
@@ -308,19 +306,8 @@ fn build_custom_genesis(base_genesis: &Path, dest: &Path, workload: &Workload) -
         );
     }
 
-    let config = json
-        .as_object_mut()
-        .and_then(|genesis| genesis.shift_remove("config"))
-        .ok_or_else(|| eyre::eyre!("base genesis has no config object"))?;
-    json["serializedChainConfig"] = serde_json::to_string(&config)?.into();
-    json["arbOSInit"] = serde_json::json!({ "initialL1BaseFee": 50_000_000_000u64 });
-    std::fs::write(
-        dest,
-        serde_json::to_vec(&serde_json::json!({
-            "chain-config": config,
-            "genesis": json,
-        }))?,
-    )?;
+    json["genesis"]["serializedChainConfig"] = serialized_config.into();
+    std::fs::write(dest, serde_json::to_vec(&json)?)?;
     Ok(())
 }
 

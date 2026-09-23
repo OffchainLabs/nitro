@@ -347,10 +347,8 @@ fn production_sepolia_hash_unchanged() {
         "{}/../../genesis/arbitrum-sepolia.json",
         env!("CARGO_MANIFEST_DIR"),
     );
-    let genesis = std::fs::read_to_string(path).expect("read production sepolia");
-    let genesis = serde_json::from_str(genesis.as_str()).expect("parse production sepolia JSON");
-    let spec =
-        ArbChainSpecParser::parse(&nitro_chain_json(genesis)).expect("parse production sepolia");
+    let chain_info = std::fs::read_to_string(path).expect("read production Sepolia chain info");
+    let spec = ArbChainSpecParser::parse(&chain_info).expect("parse production Sepolia chain info");
     let expected_hash: B256 =
         hex!("77194da4010e549a7028a9c3c51c3e277823be6ac7d138d0bb8a70197b5c004c").into();
     let expected_state_root: B256 =
