@@ -15,10 +15,6 @@ import (
 // RPCNamespace is where a MEL provider serves the read/query side of MELNative.
 const RPCNamespace = "meldataprovider"
 
-// ConsumerRPCNamespace is where a node serves the provider->node side: the provider connects as
-// the client and pushes extracted messages and reorg notifications, as in consensus->execution.
-const ConsumerRPCNamespace = "nitromelconsumer"
-
 // SequencerMessageResult carries a Go multi-return, which JSON-RPC cannot.
 type SequencerMessageResult struct {
 	Data      []byte      `json:"data"`
@@ -54,7 +50,6 @@ type MELNative interface {
 	Started() bool
 	CaughtUp() chan struct{}
 	ReorgTo(parentChainBlockNumber uint64) error
-	// GetL1Reader cannot go over RPC, so the RPC client returns the local node's reader.
 	GetL1Reader() *headerreader.HeaderReader
 
 	// Batch / delayed-message queries.

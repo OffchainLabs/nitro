@@ -4,12 +4,11 @@
 
 use arb_payload::ArbEngineTypes;
 use arb_primitives::ArbPrimitives;
-use reth_chainspec::ChainSpec;
 use reth_node_builder::{
     AddOnsContext, FullNodeComponents, NodeTypes, rpc::PayloadValidatorBuilder,
 };
 
-use crate::validator::ArbPayloadValidator;
+use crate::{chainspec::ArbChainSpec, validator::ArbPayloadValidator};
 
 /// Builder for the Arbitrum payload validator.
 #[derive(Debug, Default, Clone, Copy)]
@@ -19,7 +18,7 @@ impl<N> PayloadValidatorBuilder<N> for ArbPayloadValidatorBuilder
 where
     N: FullNodeComponents<
         Types: NodeTypes<
-            ChainSpec = ChainSpec,
+            ChainSpec = ArbChainSpec,
             Primitives = ArbPrimitives,
             Payload = ArbEngineTypes,
         >,

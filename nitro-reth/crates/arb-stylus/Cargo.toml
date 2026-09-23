@@ -19,14 +19,14 @@ parking_lot = { workspace = true }
 revm = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
-wasmparser = { workspace = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 nitro-brotli = { workspace = true, features = ["link"] }
-nitro-prover = { workspace = true }
+nitro-prover = { workspace = true, features = ["native"] }
 wasmer = { workspace = true, features = ["sys", "cranelift"] }
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 wasmer-compiler = { workspace = true }
-wasmer-types = { workspace = true }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 nitro-brotli = { workspace = true }

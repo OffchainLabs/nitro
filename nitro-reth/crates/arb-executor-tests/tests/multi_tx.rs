@@ -15,9 +15,8 @@ use arb_executor_tests::helpers::{
     ExecutorScaffold, ONE_ETH, ONE_GWEI, RECIPIENT, alice, alice_key, balance_of, bob, bob_key,
     charlie, charlie_key, deploy_contract, fund_account, nonce_of, recover, sign_legacy,
 };
-use arb_primitives::{ArbTransactionSigned, signed_tx::ArbTypedTransaction};
+use arb_primitives::{ArbTransactionSigned, TX_MIN_GAS, signed_tx::ArbTypedTransaction};
 use arb_test_utils::{ArbosHarness, EmptyDb};
-use arbos::compute_budget::TX_GAS;
 use reth_chainspec::ChainSpec;
 use reth_evm::{ConfigureEvm, EvmEnv};
 use revm::{database::State, primitives::hardfork::SpecId};
@@ -346,7 +345,7 @@ fn set_per_block_gas_limit(state: &mut State<EmptyDb>, limit: u64) {
 #[test]
 fn block_gas_budget_exhaustion_rejects_deposits_and_submit_retryables_too() {
     // A budget that fits exactly two TX_GAS transfers.
-    let per_block_gas_limit = 3 * TX_GAS - 1;
+    let per_block_gas_limit = 3 * TX_MIN_GAS - 1;
 
     let mut s = ExecutorScaffold::new().with_funded(&[(alice(), U256::from(10u128 * ONE_ETH))]);
     set_per_block_gas_limit(s.harness.state(), per_block_gas_limit);
@@ -376,7 +375,7 @@ fn block_gas_budget_exhaustion_rejects_deposits_and_submit_retryables_too() {
             s.chain_id,
             nonce,
             ONE_GWEI,
-            TX_GAS,
+            TX_MIN_GAS,
             TxKind::Call(RECIPIENT),
             send,
             Bytes::new(),

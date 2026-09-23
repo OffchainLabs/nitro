@@ -50,9 +50,6 @@ on:
       run-l3challenge:
         required: false
         type: boolean
-      run-legacy-challenge:
-        required: false
-        type: boolean
       run-race:
         required: false
         type: boolean
@@ -128,8 +125,8 @@ jobs:
       COVER: ${{ github.event_name != 'merge_group' && '--cover' || '' }}
     # Hard cap so a hung job is killed at 1.5h instead of GitHub's 6h default.
     # Kept above every per-step Go `--timeout` (<=70m) plus the ~15m build, so on
-    # a hung test the Go timeout fires first and prints a goroutine stack trace
-    # before the job cap terminates the runner.
+    # a hung test StartHangDump writes the hang-dumps artifact and the Go timeout
+    # fires, both before the job cap terminates the runner.
     # execution-spec-tests is the one mode that legitimately needs longer: it also
     # builds the nitro-node-dev image (~15m) and then walks ~4.5k spec tests
     # serially at ~1.6s each, for ~2.4h total (NIT-5479).
@@ -171,6 +168,9 @@ jobs:
           # Consumed by system_tests helpers (see getTestTimeoutScale in common_test.go).
           echo "NITRO_TEST_TIMEOUT_SCALE=2.0" >> "$GITHUB_ENV"
           echo "NITRO_TEST_L1_FORK=$L1_FORK" >> "$GITHUB_ENV"
+          # Where a test binary dumps goroutines ahead of its -test.timeout
+          # (see StartHangDump), collected by the hang-dumps artifact below.
+          echo "NITRO_TEST_HANG_DUMP_DIR=$(pwd)/hang-dumps" >> "$GITHUB_ENV"
 
       # npm intermittently hangs forever after a successful install (NIT-5420),
       # so bound each attempt (successful builds take at most ~7 min) and retry;
@@ -421,13 +421,6 @@ jobs:
           --tags challengetest --run TestL3Challenge --timeout 70m $COVER
           --junitfile test-results/junit-l3challenge.xml
 
-      - name: run legacy challenge tests
-        if: inputs.run-legacy-challenge
-        run: >-
-          ${{ github.workspace }}/.github/workflows/gotestsum.sh --tags legacychallengetest
-          --run TestChallenge --timeout 60m $COVER
-          --junitfile test-results/junit-legacy-challenge.xml
-
       # --------------------- STYLUS MODE ---------------------
 
       - name: run stylus tests
@@ -538,6 +531,14 @@ jobs:
         with:
           name: ${{ inputs.run-name }}-full.log
           path: full.log
+
+      - name: Archive goroutine dumps from timed-out test binaries
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ inputs.run-name }}-hang-dumps
+          path: hang-dumps/
+          if-no-files-found: ignore
 
       - name: Upload npm hang diagnostics
         if: always()
