@@ -4,6 +4,8 @@ use super::Gas;
 use crate::Ink;
 #[cfg(not(target_family = "wasm"))]
 use crate::error::StylusError;
+#[cfg(not(target_family = "wasm"))]
+pub use nitro_prover::programs::config::CompileConfig;
 
 /// Runtime configuration for a Stylus program execution.
 #[derive(Clone, Copy, Debug)]
@@ -64,9 +66,6 @@ impl PricingParams {
         Gas(ink.0 / self.ink_price as u64)
     }
 }
-
-#[cfg(not(target_family = "wasm"))]
-pub use nitro_prover::programs::config::CompileConfig;
 
 /// Create a versioned compile config.
 ///
