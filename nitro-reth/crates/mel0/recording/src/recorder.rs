@@ -3,10 +3,7 @@
 //! Recording the preimages a replay needs to read the inbox accumulators.
 
 use alloy_primitives::{Address, B256};
-use mel0_chain_storage::{
-    AccumulatorReads, BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT,
-    Preimages, array_element_slot, slot, slot_to_u64,
-};
+use mel0_chain_storage::{AccumulatorReads, AccumulatorRequest, Preimages, slot_to_u64};
 
 use crate::{
     RecordingError,
@@ -25,8 +22,7 @@ pub async fn read_and_record_bridge_accumulators<P: ParentChainProofReader>(
     reader: &P,
     block_hash: B256,
     bridge: Address,
-    sequencer_indices: &[u64],
-    delayed_indices: &[u64],
+    request: AccumulatorRequest<'_>,
     preimages: &mut Preimages,
 ) -> Result<AccumulatorReads, RecordingError> {
     let header = reader
@@ -42,28 +38,14 @@ pub async fn read_and_record_bridge_accumulators<P: ParentChainProofReader>(
     }
     record_header(preimages, &header)?;
 
-    let mut slots = vec![
-        slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
-        slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
-    ];
-    slots.extend(
-        delayed_indices
-            .iter()
-            .map(|i| array_element_slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, *i)),
-    );
-    slots.extend(
-        sequencer_indices
-            .iter()
-            .map(|i| array_element_slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, *i)),
-    );
-
+    let slots = request.slots();
     let proof = reader
         .account_proof(bridge, slots.clone(), header.hash)
         .await?;
     let values =
         record_trie_storage_proof(preimages, header.inner.state_root, bridge, &slots, &proof)?;
 
-    let delayed_end = 2 + delayed_indices.len();
+    let delayed_end = 2 + request.delayed.len();
     Ok(AccumulatorReads {
         delayed_count: slot_to_u64(values[0]),
         batch_count: slot_to_u64(values[1]),
@@ -77,7 +59,8 @@ mod tests {
     use alloy_primitives::{U256, keccak256};
     use alloy_rpc_types_eth::Header;
     use mel0_chain_storage::{
-        AccumulatorReader, StorageReadError,
+        AccumulatorReader, BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT,
+        BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, StorageReadError, array_element_slot, slot,
         test_utils::{AccountFixture, StateFixture, assert_proven, keccak_bucket},
     };
 
@@ -175,8 +158,10 @@ mod tests {
             &reader,
             block_hash(&fixture),
             BRIDGE,
-            &[BATCH_INDEX],
-            &[DELAYED_INDEX],
+            AccumulatorRequest {
+                delayed: &[DELAYED_INDEX],
+                sequencer: &[BATCH_INDEX],
+            },
             &mut preimages,
         )
         .await
@@ -203,8 +188,10 @@ mod tests {
             &reader,
             block_hash(&fixture),
             BRIDGE,
-            &[BATCH_INDEX],
-            &[DELAYED_INDEX],
+            AccumulatorRequest {
+                delayed: &[DELAYED_INDEX],
+                sequencer: &[BATCH_INDEX],
+            },
             &mut preimages,
         )
         .await
@@ -253,8 +240,10 @@ mod tests {
             &reader,
             block_hash(&fixture),
             BRIDGE,
-            &[BATCH_INDEX],
-            &[DELAYED_INDEX],
+            AccumulatorRequest {
+                delayed: &[DELAYED_INDEX],
+                sequencer: &[BATCH_INDEX],
+            },
             &mut preimages,
         )
         .await
@@ -285,8 +274,7 @@ mod tests {
             &reader,
             block_hash(&fixture),
             BRIDGE,
-            &[],
-            &[],
+            AccumulatorRequest::default(),
             &mut preimages,
         )
         .await
@@ -326,8 +314,10 @@ mod tests {
             &reader,
             block_hash(&fixture),
             BRIDGE,
-            &[9],
-            &[],
+            AccumulatorRequest {
+                delayed: &[],
+                sequencer: &[9],
+            },
             &mut preimages,
         )
         .await
@@ -354,8 +344,10 @@ mod tests {
             &reader,
             block_hash(&fixture),
             BRIDGE,
-            &[BATCH_INDEX, BATCH_COUNT],
-            &[],
+            AccumulatorRequest {
+                delayed: &[],
+                sequencer: &[BATCH_INDEX, BATCH_COUNT],
+            },
             &mut preimages,
         )
         .await
@@ -395,8 +387,10 @@ mod tests {
             &reader,
             block_hash(&fixture),
             BRIDGE,
-            &[BATCH_INDEX],
-            &[DELAYED_INDEX],
+            AccumulatorRequest {
+                delayed: &[DELAYED_INDEX],
+                sequencer: &[BATCH_INDEX],
+            },
             &mut preimages,
         )
         .await
@@ -418,8 +412,7 @@ mod tests {
             &reader,
             B256::repeat_byte(0xef),
             BRIDGE,
-            &[],
-            &[],
+            AccumulatorRequest::default(),
             &mut preimages,
         )
         .await
@@ -446,10 +439,15 @@ mod tests {
         reader.with_header(liar);
         let mut preimages = Preimages::new();
 
-        let err =
-            read_and_record_bridge_accumulators(&reader, claimed, BRIDGE, &[], &[], &mut preimages)
-                .await
-                .unwrap_err();
+        let err = read_and_record_bridge_accumulators(
+            &reader,
+            claimed,
+            BRIDGE,
+            AccumulatorRequest::default(),
+            &mut preimages,
+        )
+        .await
+        .unwrap_err();
 
         assert!(matches!(
             err,
@@ -499,10 +497,15 @@ mod tests {
         let wanted = B256::repeat_byte(0x5a);
 
         let mut preimages = Preimages::new();
-        let err =
-            read_and_record_bridge_accumulators(&reader, wanted, BRIDGE, &[], &[], &mut preimages)
-                .await
-                .unwrap_err();
+        let err = read_and_record_bridge_accumulators(
+            &reader,
+            wanted,
+            BRIDGE,
+            AccumulatorRequest::default(),
+            &mut preimages,
+        )
+        .await
+        .unwrap_err();
 
         assert!(matches!(
             err,
@@ -578,8 +581,10 @@ mod tests {
             &reader,
             block_hash(&fixture),
             BRIDGE,
-            &[0, 1, 2],
-            &[0],
+            AccumulatorRequest {
+                delayed: &[0],
+                sequencer: &[0, 1, 2],
+            },
             &mut preimages,
         )
         .await
@@ -606,8 +611,10 @@ mod tests {
             &reader,
             block_hash(&fixture),
             BRIDGE,
-            &[4],
-            &[2],
+            AccumulatorRequest {
+                delayed: &[2],
+                sequencer: &[4],
+            },
             &mut preimages,
         )
         .await
@@ -615,7 +622,10 @@ mod tests {
 
         let replayed = AccumulatorReader::open(&preimages, block_hash(&fixture), BRIDGE)
             .unwrap()
-            .read(&[4], &[2])
+            .read(AccumulatorRequest {
+                delayed: &[2],
+                sequencer: &[4],
+            })
             .unwrap();
         assert_eq!(replayed, recorded);
 
@@ -657,8 +667,7 @@ mod tests {
             &reader,
             block_hash(&fixture),
             BRIDGE,
-            &[],
-            &[],
+            AccumulatorRequest::default(),
             &mut preimages,
         )
         .await
@@ -672,7 +681,10 @@ mod tests {
             Err(StorageReadError::SlotUnresolved { .. })
         ));
         assert!(matches!(
-            replay.read(&[4], &[]),
+            replay.read(AccumulatorRequest {
+                delayed: &[],
+                sequencer: &[4]
+            }),
             Err(StorageReadError::SlotUnresolved { .. })
         ));
     }
@@ -689,8 +701,7 @@ mod tests {
                 &reader,
                 block_hash(&fixture),
                 BRIDGE,
-                sequencer,
-                delayed,
+                AccumulatorRequest { delayed, sequencer },
                 &mut preimages,
             )
             .await
@@ -698,7 +709,7 @@ mod tests {
 
             let replayed = AccumulatorReader::open(&preimages, block_hash(&fixture), BRIDGE)
                 .unwrap()
-                .read(sequencer, delayed)
+                .read(AccumulatorRequest { delayed, sequencer })
                 .unwrap();
 
             assert_eq!(replayed, recorded);
