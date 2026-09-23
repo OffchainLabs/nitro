@@ -11,16 +11,12 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/rawdb"
-	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/rpc"
 
-	"github.com/offchainlabs/nitro/arbnode"
-	"github.com/offchainlabs/nitro/arbos/arbostypes"
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/daprovider"
-	"github.com/offchainlabs/nitro/execution"
 	"github.com/offchainlabs/nitro/staker"
 	"github.com/offchainlabs/nitro/util/containers"
 	"github.com/offchainlabs/nitro/util/redisutil"
@@ -575,49 +571,4 @@ func TestExecutionKeepAlive(t *testing.T) {
 	if err == nil {
 		t.Error("getStep should have timed out but didn't")
 	}
-}
-
-type mockBlockRecorder struct {
-	validator *staker.StatelessBlockValidator
-	streamer  *arbnode.TransactionStreamer
-}
-
-func (m *mockBlockRecorder) RecordBlockCreation(
-	pos arbutil.MessageIndex,
-	msg *arbostypes.MessageWithMetadata,
-	wasmTargets []rawdb.WasmTarget,
-) containers.PromiseInterface[*execution.RecordResult] {
-	_, globalpos, err := m.validator.GlobalStatePositionsAtCount(pos + 1)
-	if err != nil {
-		return containers.NewReadyPromise[*execution.RecordResult](nil, err)
-	}
-	res, err := m.streamer.ResultAtMessageIndex(pos)
-	if err != nil {
-		return containers.NewReadyPromise[*execution.RecordResult](nil, err)
-	}
-	globalState := validator.GoGlobalState{
-		Batch:      globalpos.BatchNumber,
-		PosInBatch: globalpos.PosInBatch,
-		BlockHash:  res.BlockHash,
-		SendRoot:   res.SendRoot,
-	}
-	r := execution.RecordResult{
-		Pos:       pos,
-		BlockHash: res.BlockHash,
-		Preimages: globalstateToTestPreimages(globalState),
-		UserWasms: make(state.UserWasms),
-	}
-	return containers.NewReadyPromise(&r, err)
-}
-
-func (m *mockBlockRecorder) PrepareForRecord(start, end arbutil.MessageIndex) containers.PromiseInterface[struct{}] {
-	return containers.NewReadyPromise[struct{}](struct{}{}, nil)
-}
-
-func (m *mockBlockRecorder) PruneBlockRecordings(before arbutil.MessageIndex) containers.PromiseInterface[struct{}] {
-	return containers.NewReadyPromise[struct{}](struct{}{}, nil)
-}
-
-func newMockRecorder(validator *staker.StatelessBlockValidator, streamer *arbnode.TransactionStreamer) *mockBlockRecorder {
-	return &mockBlockRecorder{validator, streamer}
 }
