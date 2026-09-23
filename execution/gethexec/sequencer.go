@@ -1802,6 +1802,11 @@ func (s *Sequencer) startFilterSetReporting() {
 	})
 }
 
+// NonceFailureCount returns the number of nonce-too-high transactions parked for their predecessor.
+func (s *Sequencer) NonceFailureCount() int {
+	return s.nonceFailures.Len()
+}
+
 // QueuedTxCount returns the length of the incoming tx queue. It excludes the retry queue, parked
 // nonce failures, and the auction resolution queue.
 func (s *Sequencer) QueuedTxCount() int {
