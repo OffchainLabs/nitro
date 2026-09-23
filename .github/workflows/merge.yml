@@ -4,34 +4,44 @@ run-name: Merge CI triggered from @${{ github.actor }} of ${{ github.head_ref }}
 
 on:
   merge_group:
+    types: [checks_requested, destroyed]
+
+concurrency:
+  # The run for a destroyed event only cancels the stale run with the same head_sha.
+  # A merged group isn't canceled, because codecov may still be uploading.
+  group: ${{ github.workflow }}-${{ github.event.merge_group.head_sha }}
+  cancel-in-progress: ${{ github.event.reason != 'merged' }}
 
 jobs:
   # --- Determine which files have changed ---
   changes:
+    if: github.event.action != 'destroyed'
     uses: ./.github/workflows/_detect-changes.yml
     secrets: inherit
 
   # --- Read the tested external L1 forks (single source: l1-forks.json) ---
   l1-forks:
+    if: github.event.action != 'destroyed'
     uses: ./.github/workflows/_l1-forks.yml
     secrets: inherit
 
   # --- Fast: Build + Lint only ---
   fast:
+    if: github.event.action != 'destroyed'
     uses: ./.github/workflows/_fast.yml
     secrets: inherit
 
   # --- Run Rust tests ---
   rust-tests:
     needs: changes
-    if: needs.changes.outputs.rust_changed == 'true'
+    if: github.event.action != 'destroyed' && needs.changes.outputs.rust_changed == 'true'
     uses: ./.github/workflows/_rust-tests.yml
     secrets: inherit
 
   # --- Check Cargo.lock files are in sync ---
   cargo-lock-check:
     needs: changes
-    if: needs.changes.outputs.rust_changed == 'true' || needs.changes.outputs.nitro_reth_changed == 'true'
+    if: github.event.action != 'destroyed' && (needs.changes.outputs.rust_changed == 'true' || needs.changes.outputs.nitro_reth_changed == 'true')
     uses: ./.github/workflows/_cargo-lock-check.yml
     secrets: inherit
 
@@ -39,7 +49,7 @@ jobs:
   bold-legacy:
     name: bold-legacy (l1-fork=${{ matrix.l1-fork }})
     needs: [changes, l1-forks]
-    if: needs.changes.outputs.bold_legacy_changed == 'true'
+    if: github.event.action != 'destroyed' && needs.changes.outputs.bold_legacy_changed == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -52,12 +62,13 @@ jobs:
   # --- Run Nitro Reth tests ---
   nitro-reth-tests:
     needs: changes
-    if: needs.changes.outputs.nitro_reth_changed == 'true'
+    if: github.event.action != 'destroyed' && needs.changes.outputs.nitro_reth_changed == 'true'
     uses: ./.github/workflows/_nitro-reth-tests.yml
     secrets: inherit
 
   # --- Skip the Go suite if this exact tree already passed PR CI ---
   tested-tree:
+    if: github.event.action != 'destroyed'
     runs-on: ubuntu-4
     timeout-minutes: 10
     permissions:
@@ -95,7 +106,7 @@ jobs:
     needs: [changes, tested-tree, l1-forks]
     # !cancelled() so a failed marker lookup falls back to running the suite;
     # l1-forks must have succeeded or the matrix has nothing to expand from
-    if: ${{ !cancelled() && needs.l1-forks.result == 'success' && needs.changes.outputs.code_changed == 'true' && needs.tested-tree.outputs.already-tested != 'true' }}
+    if: ${{ !cancelled() && github.event.action != 'destroyed' && needs.l1-forks.result == 'success' && needs.changes.outputs.code_changed == 'true' && needs.tested-tree.outputs.already-tested != 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -108,7 +119,7 @@ jobs:
   # --- Summarize test results ---
   codecov:
     needs: [go-tests, rust-tests]
-    if: '!cancelled() && (needs.go-tests.result != ''skipped'' || needs.rust-tests.result != ''skipped'')'
+    if: '!cancelled() && github.event.action != ''destroyed'' && (needs.go-tests.result != ''skipped'' || needs.rust-tests.result != ''skipped'')'
     uses: ./.github/workflows/_codecov.yml
     secrets: inherit
     permissions:
@@ -121,7 +132,7 @@ jobs:
     runs-on: ubuntu-4
     timeout-minutes: 5
     needs: [changes, fast, rust-tests, cargo-lock-check, bold-legacy, nitro-reth-tests, go-tests, tested-tree, l1-forks]
-    if: always()
+    if: always() && github.event.action != 'destroyed'
     steps:
       - name: Aggregate results
         run: |
@@ -179,7 +190,8 @@ jobs:
   can_see_status:
     # This job is just to make sure that the "can_proceed" job's status is visible
     # on the pull request page, even if it is skipped due to all its dependencies being
-    # skipped. It does not depend on any other jobs, so it always runs.
+    # skipped. It does not depend on any other jobs, so it runs even when they're all skipped.
+    if: github.event.action != 'destroyed'
     runs-on: ubuntu-4
     timeout-minutes: 5
     steps:
