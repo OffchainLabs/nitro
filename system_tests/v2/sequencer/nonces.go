@@ -18,8 +18,8 @@ import (
 )
 
 const (
-	nonceFailureExpiry = 3 * time.Second
-	rejectionDeadline  = 2 * nonceFailureExpiry
+	nonceFailureExpiry = time.Second
+	rejectionDeadline  = nonceFailureExpiry + 5*time.Second
 	queueFullCacheSize = 5
 )
 
