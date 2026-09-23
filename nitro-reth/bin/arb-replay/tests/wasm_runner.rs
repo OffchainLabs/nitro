@@ -239,6 +239,8 @@ struct WavmioState {
     delayed_reads: Vec<(u64, u32)>,
     preimage_reads: Vec<(u32, [u8; 32], u32)>,
     cert_checks: Vec<(u32, [u8; 32])>,
+    hook_fires: u32,
+    hook_fired_first: bool,
 }
 
 impl Default for WavmioState {
@@ -253,6 +255,8 @@ impl Default for WavmioState {
             delayed_reads: vec![],
             preimage_reads: vec![],
             cert_checks: vec![],
+            hook_fires: 0,
+            hook_fired_first: false,
         }
     }
 }
@@ -348,6 +352,20 @@ fn mock_validate_certificate(
     CERT_RESPONSE
 }
 
+fn mock_before_first_io(mut ctx: FunctionEnvMut<RunnerEnv>) {
+    let w = &mut ctx.data_mut().wavmio;
+    if w.hook_fires == 0 {
+        w.hook_fired_first = w.bytes32_reads.is_empty()
+            && w.bytes32_writes.is_empty()
+            && w.u64_ops.is_empty()
+            && w.seq_reads.is_empty()
+            && w.delayed_reads.is_empty()
+            && w.preimage_reads.is_empty()
+            && w.cert_checks.is_empty();
+    }
+    w.hook_fires += 1;
+}
+
 /// Serves up to 32 bytes of `data` at `offset`; the short chunk ends the guest's read loop.
 fn write_chunk(mem: &mut WasmerMem, data: &[u8], offset: u32, out_ptr: GuestPtr) -> u32 {
     let offset = offset as usize;
@@ -405,6 +423,9 @@ fn build_imports(store: &mut Store, func_env: &FunctionEnv<RunnerEnv>) -> Import
         },
         "programs" => {
             "activate_v2" => func!(mock_activate_v2),
+        },
+        "hooks" => {
+            "beforeFirstIO" => func!(mock_before_first_io),
         },
         "wavmio" => {
             "getGlobalStateBytes32" => func!(mock_get_bytes32),
@@ -527,6 +548,11 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
     // that the served bytes survived the trip into the guest.
     let p = arb_replay::WAVMIO_PARAMS;
     let w = &env.wavmio;
+    assert_eq!(w.hook_fires, 1, "beforeFirstIO must fire exactly once");
+    assert!(
+        w.hook_fired_first,
+        "beforeFirstIO must precede all wavmio traffic"
+    );
     assert_eq!(
         w.bytes32_reads,
         vec![0],
