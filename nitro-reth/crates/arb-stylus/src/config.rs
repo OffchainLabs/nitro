@@ -1,11 +1,12 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+#[cfg(not(target_family = "wasm"))]
+pub use nitro_prover::programs::config::CompileConfig;
+
 use super::Gas;
 use crate::Ink;
 #[cfg(not(target_family = "wasm"))]
 use crate::error::StylusError;
-#[cfg(not(target_family = "wasm"))]
-pub use nitro_prover::programs::config::CompileConfig;
 
 /// Runtime configuration for a Stylus program execution.
 #[derive(Clone, Copy, Debug)]
