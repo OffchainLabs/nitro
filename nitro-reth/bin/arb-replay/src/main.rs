@@ -3,8 +3,8 @@
 //! Seed of the classic replay entrypoint (replay.wasm design doc, P3).
 //!
 //! For now it only proves the wasm build works end to end: brotli round-trips through
-//! the `arbcompress` host imports, and Stylus activation reaches the `programs` host
-//! module — both resolved by whichever runner instantiates the module.
+//! the `arbcompress` host imports, Stylus activation reaches the `programs` host
+//! module, and the replay driver's inputs flow through the `wavmio` imports.
 
 use std::mem::MaybeUninit;
 

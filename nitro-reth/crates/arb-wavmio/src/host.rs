@@ -98,6 +98,7 @@ fn read_buffer(mut read: impl FnMut(u32, *mut u8) -> u32) -> Vec<u8> {
     loop {
         buf.resize(offset + QUERY_SIZE, 0);
         let count = read(offset as u32, buf[offset..].as_mut_ptr()) as usize;
+        debug_assert!(count <= QUERY_SIZE, "host wrote past the requested chunk");
         offset += count;
         if count < QUERY_SIZE {
             buf.truncate(offset);

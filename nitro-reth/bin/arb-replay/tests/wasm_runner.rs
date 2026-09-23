@@ -353,7 +353,7 @@ fn write_chunk(mem: &mut WasmerMem, data: &[u8], offset: u32, out_ptr: GuestPtr)
     let offset = offset as usize;
     let chunk = data
         .get(offset..data.len().min(offset + 32))
-        .unwrap_or_default();
+        .expect("guest read past served data");
     mem.write_slice(out_ptr, chunk);
     chunk.len() as u32
 }
