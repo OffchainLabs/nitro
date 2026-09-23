@@ -176,11 +176,11 @@ func NewTransactionStreamer(
 		broadcastServer:    broadcastServer,
 		fatalErrChan:       fatalErrChan,
 		config:             config,
-		accNotFoundErrHandler: util.NewEphemeralErrorHandler(
-			5*time.Minute, AccumulatorNotFoundErr.Error(), time.Minute,
+		accNotFoundErrHandler: util.NewEphemeralErrorHandlerWithSentinel(
+			5*time.Minute, AccumulatorNotFoundErr, time.Minute,
 		),
-		emptyConsensusHandler: util.NewEphemeralErrorHandler(
-			emptyConsensusErrorAfter, errConsensusEmpty.Error(), emptyConsensusWarnAfter,
+		emptyConsensusHandler: util.NewEphemeralErrorHandlerWithSentinel(
+			emptyConsensusErrorAfter, errConsensusEmpty, emptyConsensusWarnAfter,
 		),
 	}
 	err := streamer.cleanupInconsistentState()
