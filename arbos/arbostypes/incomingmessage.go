@@ -145,6 +145,30 @@ func (msg *L1IncomingMessage) Serialize() ([]byte, error) {
 	return wr.Bytes(), nil
 }
 
+// kind 1 + sender 20 + blockNumber 8 + timestamp 8 + inboxSeqNum 32 + baseFeeL1 32 + dataHash 32.
+const bridgeMessageHashPreimageLength = 133
+
+// BridgeMessageHashPreimage returns the preimage of Messages.messageHash, which delayedInboxAccs
+// commits to. Unlike Serialize, the poster is 20 bytes and the body is replaced by keccak256(L2msg).
+func (msg *L1IncomingMessage) BridgeMessageHashPreimage() ([]byte, error) {
+	if msg.Header.RequestId == nil {
+		return nil, errors.New("cannot hash L1IncomingMessage without RequestId")
+	}
+	if msg.Header.L1BaseFee == nil {
+		return nil, errors.New("cannot hash L1IncomingMessage without L1BaseFee")
+	}
+	preimage := make([]byte, 0, bridgeMessageHashPreimageLength)
+	preimage = append(preimage, msg.Header.Kind)
+	preimage = append(preimage, msg.Header.Poster.Bytes()...)
+	preimage = append(preimage, arbmath.UintToBytes(msg.Header.BlockNumber)...)
+	preimage = append(preimage, arbmath.UintToBytes(msg.Header.Timestamp)...)
+	// The Bridge's inboxSeqNum is what nitro carries as the RequestId.
+	preimage = append(preimage, msg.Header.RequestId.Bytes()...)
+	preimage = append(preimage, arbmath.U256Bytes(msg.Header.L1BaseFee)...)
+	preimage = append(preimage, crypto.Keccak256(msg.L2msg)...)
+	return preimage, nil
+}
+
 func (msg *L1IncomingMessage) Equals(other *L1IncomingMessage) bool {
 	return msg.Header.Equals(other.Header) && bytes.Equal(msg.L2msg, other.L2msg)
 }
