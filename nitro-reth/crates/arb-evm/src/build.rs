@@ -19,6 +19,7 @@ use alloy_evm::{
 use alloy_primitives::{Address, B256, Log, TxKind, U256, aliases::I512, keccak256};
 use arb_chainspec;
 use arb_primitives::{
+    TX_MIN_GAS,
     multigas::{MultiGas, NUM_RESOURCE_KIND},
     signed_tx::ArbTransactionExt,
     tx_types::ArbTxType,
@@ -3346,7 +3347,6 @@ fn apply_fee_distribution<DB: Database>(
 /// access list cost + EIP-3860 initcode cost (Shanghai+).
 /// Must be spec-aware to avoid charging initcode cost at pre-Shanghai specs.
 fn estimate_intrinsic_gas(tx: &impl Transaction, spec: revm::primitives::hardfork::SpecId) -> u64 {
-    const TX_GAS: u64 = 21_000;
     const TX_CREATE_GAS: u64 = 32_000;
     const TX_DATA_ZERO_GAS: u64 = 4;
     const TX_DATA_NON_ZERO_GAS: u64 = 16;
@@ -3356,7 +3356,7 @@ fn estimate_intrinsic_gas(tx: &impl Transaction, spec: revm::primitives::hardfor
 
     let is_create = tx.to().is_none();
 
-    let mut gas = TX_GAS;
+    let mut gas = TX_MIN_GAS;
     if is_create {
         gas += TX_CREATE_GAS;
     }
@@ -3442,7 +3442,6 @@ fn tx_intrinsic_multi_gas(
 /// data byte is four tokens and each zero byte one. Applied only when the
 /// calldata-price increase feature is enabled.
 fn tx_floor_data_gas(tx: &impl Transaction) -> u64 {
-    const TX_GAS: u64 = 21_000;
     const TX_TOKEN_PER_NONZERO_BYTE: u64 = 4;
     const TX_COST_FLOOR_PER_TOKEN: u64 = 10;
     let data = tx.input();
@@ -3451,7 +3450,7 @@ fn tx_floor_data_gas(tx: &impl Transaction) -> u64 {
     let tokens = nonzero
         .saturating_mul(TX_TOKEN_PER_NONZERO_BYTE)
         .saturating_add(zero);
-    TX_GAS.saturating_add(tokens.saturating_mul(TX_COST_FLOOR_PER_TOKEN))
+    TX_MIN_GAS.saturating_add(tokens.saturating_mul(TX_COST_FLOOR_PER_TOKEN))
 }
 
 /// Decode delayed_messages_read (bytes 32-39) and L2 block number (bytes 40-47)
