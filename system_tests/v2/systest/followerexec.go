@@ -265,19 +265,17 @@ func followerExecChainSpec(t *testing.T, initMsg *arbostypes.ParsedInitMessage) 
 	// Header values mirror the harness genesis; the exec client force-overrides
 	// them anyway when config.arbitrum.InitialArbOSVersion is set.
 	gen := &core.Genesis{
-		Config:     chainConfig,
-		Alloc:      alloc,
-		Nonce:      1,
-		Difficulty: big.NewInt(1),
-		GasLimit:   l2pricing.GethBlockGasLimit,
-		BaseFee:    big.NewInt(l2pricing.InitialBaseFeeWei),
+		Alloc:                 alloc,
+		Nonce:                 1,
+		Difficulty:            big.NewInt(1),
+		GasLimit:              l2pricing.GethBlockGasLimit,
+		BaseFee:               big.NewInt(l2pricing.InitialBaseFeeWei),
+		SerializedChainConfig: string(serializedChainConfig),
 	}
 	initialL1BaseFee := initMsg.InitialL1BaseFee
 	if initialL1BaseFee == nil {
 		initialL1BaseFee = arbostypes.DefaultInitialL1BaseFee
 	}
-	gen.Config = nil
-	gen.SerializedChainConfig = string(serializedChainConfig)
 	gen.ArbOSInit = &params.ArbOSInit{InitialL1BaseFee: initialL1BaseFee}
 	genesisJSON, err := gen.MarshalJSON()
 	if err != nil {
