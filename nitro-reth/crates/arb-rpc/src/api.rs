@@ -455,7 +455,7 @@ where
         let calldata_gas = zeros
             .saturating_mul(4)
             .saturating_add(non_zeros.saturating_mul(16));
-        let submit_intrinsic = 21_000u64.saturating_add(calldata_gas);
+        let submit_intrinsic = arb_primitives::TX_MIN_GAS.saturating_add(calldata_gas);
 
         Ok(redeem_gas.saturating_add(U256::from(submit_intrinsic)))
     }
