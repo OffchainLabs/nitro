@@ -202,6 +202,9 @@ type L2Handle struct {
 	// parent-chain data source (batch counts/metadata) on L1 topologies.
 	Consensus *arbnode.Node
 
+	// boot is nil on the external follower.
+	boot *nodeBoot
+
 	stopMu sync.Mutex
 	// stop is nil once the node is stopped.
 	stop func()

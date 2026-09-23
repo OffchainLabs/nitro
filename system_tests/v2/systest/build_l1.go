@@ -101,27 +101,20 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 
 	addresses, initMsg := deployRollup(t, ctx, l1.info, l1.client, chainConfig, wasmModuleRoot)
 
-	nodeFetcher := newConfigFetcher(nodeConfig)
-	// l1Reader's poll loop is never started here; the consensus node builds and
-	// owns its own started reader.
-	l1Reader := newL1Reader(t, ctx, l1.client, func() *headerreader.Config {
-		return &nodeFetcher.Get().ParentChainReader
-	})
-	parentChain := parent.NewParentChainWithConfig(ctx, simulatedParentChainID, l1Reader,
-		func() *parent.Config { return &parent.TestConfig })
-
-	l2Info, stack, executionDB, consensusDB, blockchain := createBlockChain(
-		t, chainConfig, stackCfg, execCfg, initMsg, spec.arbOSInit, overrides.InitData)
-	rb.stage(func() { blockchain.Stop(); closeStack("l2", stack); closeL1Chain() })
-
-	execNode, fatalCh := newExecNode(t, ctx, "l2", stack, executionDB, blockchain, execCfg, l1.client, parentChain)
 	seqTxOpts, dataSigner := sequencerCredentials(ctx, l1.info)
-	consensusNode := newConsensusNode(t, ctx, "l2", stack, execNode, consensusDB, nodeConfig, blockchain.Config(),
-		l1.client, addresses, nil, seqTxOpts, dataSigner, fatalCh, l1.blobReader, wasmModuleRoot, parentChain)
-
 	e := newEnv(t, ctx, spec)
-	l2Handle := startNode(t, ctx, &rb, e, "l2", l2Info, stack, execNode, consensusNode, fatalCh, closeL1Chain)
-	becomeChainOwner(t, ctx, spec, l2Handle.Client, l2Info)
+	l2Info := newL2Info(t, chainConfig, overrides.InitData)
+	l2Handle := &L2Handle{
+		ChainHandle: ChainHandle{Info: l2Info, e: e, name: "l2"},
+		boot: &nodeBoot{
+			t: t, ctx: ctx,
+			nodeCfg: nodeConfig, execCfg: execCfg, stackCfg: stackCfg, chainCfg: chainConfig, arbOSInit: spec.arbOSInit,
+			initData: l2Info.ArbInitData, initMsg: initMsg, l1Client: l1.client, addresses: addresses,
+			posterTxOpts: seqTxOpts, dataSigner: dataSigner, blobReader: l1.blobReader, wasmRoot: wasmModuleRoot,
+		},
+	}
+	bootNode(&rb, l2Handle, closeL1Chain)
+	becomeChainOwner(t, ctx, spec, l2Handle.Client, l2Handle.Info)
 
 	l1Handle := &L1Handle{
 		ChainHandle: ChainHandle{Client: l1.client, Info: l1.info, e: e, name: "l1"},
@@ -141,6 +134,19 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 		l2Handle.Stop()
 		closeL1Chain()
 	}
+}
+
+// newParentChain builds the parent chain an L2 node's exec and consensus nodes
+// share. Its l1Reader's poll loop never starts, because the consensus node
+// builds and owns its own started reader.
+func newParentChain(t *testing.T, ctx context.Context, l1Client *ethclient.Client, nodeConfig *arbnode.Config) *parent.ParentChain {
+	t.Helper()
+	nodeFetcher := newConfigFetcher(nodeConfig)
+	l1Reader := newL1Reader(t, ctx, l1Client, func() *headerreader.Config {
+		return &nodeFetcher.Get().ParentChainReader
+	})
+	return parent.NewParentChainWithConfig(ctx, simulatedParentChainID, l1Reader,
+		func() *parent.Config { return &parent.TestConfig })
 }
 
 // newL1Reader builds a parent-chain header reader over l1Client.
