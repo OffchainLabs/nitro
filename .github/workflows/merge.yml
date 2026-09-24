@@ -8,9 +8,8 @@ on:
 
 concurrency:
   # The run for a destroyed event only cancels the stale run with the same head_sha.
-  # A merged group isn't canceled, because codecov may still be uploading.
   group: ${{ github.workflow }}-${{ github.event.merge_group.head_sha }}
-  cancel-in-progress: ${{ github.event.reason != 'merged' }}
+  cancel-in-progress: true
 
 jobs:
   # --- Determine which files have changed ---
@@ -131,7 +130,9 @@ jobs:
   can_proceed:
     runs-on: ubuntu-4
     timeout-minutes: 5
-    needs: [changes, fast, rust-tests, cargo-lock-check, bold-legacy, nitro-reth-tests, go-tests, tested-tree, l1-forks]
+    # can_proceed waits for codecov without checking its result. Otherwise the
+    # destroyed run for a merged group could cancel the upload.
+    needs: [changes, fast, rust-tests, cargo-lock-check, bold-legacy, nitro-reth-tests, go-tests, tested-tree, l1-forks, codecov]
     if: always() && github.event.action != 'destroyed'
     steps:
       - name: Aggregate results
