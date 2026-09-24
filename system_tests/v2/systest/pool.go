@@ -42,7 +42,7 @@ func runPool(t *testing.T, capacity int, items []scheduledTest, run func(*testin
 		t.Run(fmt.Sprintf("worker-%d", i), func(t *testing.T) {
 			t.Parallel()
 			for item := range queue {
-				runPoolItem(t, t.Context(), sema, item, run)
+				runPoolItem(t, t.Context(), sema, capacity, item, run)
 			}
 		})
 	}
@@ -61,15 +61,15 @@ func planPool(capacity int, items []scheduledTest) (workers int, err error) {
 
 // runPoolItem acquires the weighted slot, runs the item in a subtest, and
 // always releases — even on panic. Skipped items run without acquiring.
-func runPoolItem(t *testing.T, ctx context.Context, sema *semaphore.Weighted, item scheduledTest, run func(*testing.T, scheduledTest)) {
+func runPoolItem(t *testing.T, ctx context.Context, sema *semaphore.Weighted, capacity int, item scheduledTest, run func(*testing.T, scheduledTest)) {
 	if item.SkipReason != "" {
 		t.Run(item.Spec.Name, func(t *testing.T) {
 			run(t, item)
 		})
 		return
 	}
-	w := int64(item.Spec.Weight)
-	if !acquireOrReport(t, ctx, sema, item) {
+	w := slots(item, capacity)
+	if !acquireOrReport(t, ctx, sema, item, w) {
 		return
 	}
 	defer sema.Release(w)
@@ -78,11 +78,20 @@ func runPoolItem(t *testing.T, ctx context.Context, sema *semaphore.Weighted, it
 	})
 }
 
-// acquireOrReport acquires the item's weighted slot. A failed Acquire (ctx
+// slots is the semaphore weight an item holds. An exclusive item takes the whole
+// capacity, which the in-order semaphore grants only when nothing else is running.
+func slots(item scheduledTest, capacity int) int64 {
+	if item.Spec.Exclusive {
+		return int64(capacity)
+	}
+	return int64(item.Spec.Weight)
+}
+
+// acquireOrReport acquires n slots for the item. A failed Acquire (ctx
 // cancelled mid-drain) is reported as an error and returns false instead of
 // silently dropping the item, so a partial run can't be reported as PASS.
-func acquireOrReport(t testing.TB, ctx context.Context, sema *semaphore.Weighted, item scheduledTest) bool {
-	if err := sema.Acquire(ctx, int64(item.Spec.Weight)); err != nil {
+func acquireOrReport(t testing.TB, ctx context.Context, sema *semaphore.Weighted, item scheduledTest, n int64) bool {
+	if err := sema.Acquire(ctx, n); err != nil {
 		t.Errorf("scheduled test %q dropped before running: %v", item.Spec.Name, err)
 		return false
 	}

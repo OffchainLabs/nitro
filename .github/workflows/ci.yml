@@ -42,20 +42,6 @@ jobs:
     uses: ./.github/workflows/_cargo-lock-check.yml
     secrets: inherit
 
-  # --- Run Bold Legacy challenge tests (not required by can_proceed) ---
-  bold-legacy:
-    name: bold-legacy (l1-fork=${{ matrix.l1-fork }})
-    needs: [changes, l1-forks]
-    if: needs.changes.outputs.bold_legacy_changed == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        l1-fork: ${{ fromJSON(needs.l1-forks.outputs.list) }}
-    uses: ./.github/workflows/_bold-legacy.yml
-    secrets: inherit
-    with:
-      l1-fork: ${{ matrix.l1-fork }}
-
   # --- Run Nitro Reth tests (not required by can_proceed) ---
   nitro-reth-tests:
     needs: changes

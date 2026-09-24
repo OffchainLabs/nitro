@@ -136,6 +136,8 @@ func printDryRun(items []scheduledTest) {
 		note := ""
 		if it.SkipReason != "" {
 			note = "SKIP: " + it.SkipReason
+		} else if it.Spec.Exclusive {
+			note = "exclusive"
 		}
 		fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\t%s\t%s\n",
 			it.Spec.Name, it.Spec.Weight, dashIfNone(it.Spec.ArbOSVersion),

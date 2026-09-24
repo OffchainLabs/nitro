@@ -25,7 +25,7 @@ pub unsafe extern "C" fn __rust_probestack() {}
 use alloy_primitives::{Address, address};
 use arb_stylus::{
     Gas, Ink,
-    config::{CompileConfig, StylusConfig},
+    config::{StylusConfig, compile_config},
     meter::{MachineMeter, MeteredMachine, STYLUS_INK_LEFT, STYLUS_INK_STATUS, STYLUS_STACK_LEFT},
     native::NativeInstance,
 };
@@ -63,7 +63,7 @@ const WAT_CREATE1: &str = r#"
 (module
     (import "vm_hooks" "create1"
         (func $create1 (param i32 i32 i32 i32 i32)))
-    (memory (export "memory") 1)
+    (memory (export "memory") 1 1)
     (func (export "user_entrypoint") (param $args_len i32) (result i32)
         (call $create1
             (i32.const 0)   ;; code_ptr
@@ -81,7 +81,7 @@ const WAT_CREATE2: &str = r#"
 (module
     (import "vm_hooks" "create2"
         (func $create2 (param i32 i32 i32 i32 i32 i32)))
-    (memory (export "memory") 1)
+    (memory (export "memory") 1 1)
     (func (export "user_entrypoint") (param $args_len i32) (result i32)
         (call $create2
             (i32.const 0)    ;; code_ptr
@@ -108,7 +108,7 @@ enum Outcome {
 }
 
 fn run(wat: &str, outcome: CreateOutcome) -> Outcome {
-    let compile = CompileConfig::version(1, true).expect("compile config v1");
+    let compile = compile_config(1, true).expect("compile config v1");
     let config = StylusConfig::default();
     let wasm = wat::parse_bytes(wat.as_bytes())
         .expect("wat compiles")
