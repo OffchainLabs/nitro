@@ -36,6 +36,7 @@ struct RunnerEnv {
     activation: Option<ActivationCall>,
     fail_activation: bool,
     new_program: Option<NewProgramCall>,
+    start_program: Option<u32>,
     wavmio: WavmioState,
 }
 
@@ -71,6 +72,7 @@ const MOCK_CACHED_INIT_GAS: u16 = 0x0567;
 const MOCK_ACTIVATION_GAS_COST: u64 = 12_345;
 const MOCK_ACTIVATION_ERROR: &[u8] = b"mock activation rejection";
 const MOCK_MODULE_INDEX: u32 = 7;
+const MOCK_REQUEST_ID: u32 = 0x10001;
 
 /// Mock `programs.activate_v2`: records every argument and writes distinctive
 /// values through each out-pointer, so the guest's echo pins the whole ABI.
@@ -149,6 +151,12 @@ fn mock_new_program(
         gas,
     });
     MOCK_MODULE_INDEX
+}
+
+/// Mock `programs.start_program`: records the module and hands back a fixed request id.
+fn mock_start_program(mut ctx: FunctionEnvMut<RunnerEnv>, module: u32) -> u32 {
+    ctx.data_mut().start_program = Some(module);
+    MOCK_REQUEST_ID
 }
 
 impl HasMemory for RunnerEnv {
@@ -440,6 +448,7 @@ fn build_imports(store: &mut Store, func_env: &FunctionEnv<RunnerEnv>) -> Import
         "programs" => {
             "activate_v2" => func!(mock_activate_v2),
             "new_program" => func!(mock_new_program),
+            "start_program" => func!(mock_start_program),
         },
         "wavmio" => {
             "getGlobalStateBytes32" => func!(mock_get_bytes32),
@@ -557,8 +566,8 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
         "activation echo mismatch: {stdout:?}"
     );
 
-    // The link section pins the `programs.new_program` ABI: every argument,
-    // including both opaque handles, must arrive untouched.
+    // The lifecycle section pins the `programs.new_program` and `programs.start_program`
+    // ABI: every argument arrives untouched, and the module index flows from link to start.
     let p = arb_replay::NEW_PROGRAM_PARAMS;
     assert_eq!(
         env.new_program,
@@ -571,11 +580,16 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
         }),
         "guest passed unexpected new_program arguments"
     );
+    assert_eq!(
+        env.start_program,
+        Some(MOCK_MODULE_INDEX),
+        "guest started a module other than the one new_program returned"
+    );
     assert!(
         stdout.contains(&format!(
-            "arb-replay stylus new_program: ok (module {MOCK_MODULE_INDEX})"
+            "arb-replay stylus lifecycle: ok (module {MOCK_MODULE_INDEX}, req {MOCK_REQUEST_ID})"
         )),
-        "new_program echo mismatch: {stdout:?}"
+        "lifecycle echo mismatch: {stdout:?}"
     );
 
     // The wavmio section: the recorder pins the wire ABI — argument routing, the

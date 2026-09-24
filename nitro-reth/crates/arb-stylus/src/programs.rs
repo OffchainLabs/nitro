@@ -40,6 +40,9 @@ unsafe extern "C" {
         evm_data: u64,
         gas: u64,
     ) -> u32;
+
+    /// Runs the linked program up to its first request; returns the request id.
+    pub fn start_program(module: u32) -> u32;
 }
 
 /// Activate a Stylus program through the runner.
