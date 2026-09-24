@@ -35,6 +35,7 @@ struct RunnerEnv {
     decompress_dictionary: Option<Dictionary>,
     activation: Option<ActivationCall>,
     fail_activation: bool,
+    new_program: Option<NewProgramCall>,
     wavmio: WavmioState,
 }
 
@@ -51,6 +52,16 @@ struct ActivationCall {
     err_buf_len: u32,
 }
 
+/// Everything the guest passed to `programs.new_program`, for ABI pinning.
+#[derive(Debug, PartialEq)]
+struct NewProgramCall {
+    module_hash: [u8; 32],
+    calldata: Vec<u8>,
+    config: u64,
+    evm_data: u64,
+    gas: u64,
+}
+
 /// Canned results the mock runner reports back through the out-pointers.
 const MOCK_MODULE_HASH: [u8; 32] = [0x42; 32];
 const MOCK_FOOTPRINT: u16 = 77;
@@ -59,6 +70,7 @@ const MOCK_INIT_GAS: u16 = 0x1234;
 const MOCK_CACHED_INIT_GAS: u16 = 0x0567;
 const MOCK_ACTIVATION_GAS_COST: u64 = 12_345;
 const MOCK_ACTIVATION_ERROR: &[u8] = b"mock activation rejection";
+const MOCK_MODULE_INDEX: u32 = 7;
 
 /// Mock `programs.activate_v2`: records every argument and writes distinctive
 /// values through each out-pointer, so the guest's echo pins the whole ABI.
@@ -115,6 +127,28 @@ fn mock_activate_v2(
     mem.write_slice(module_hash_ptr, &MOCK_MODULE_HASH);
     mem.write_u64(gas_ptr, gas - MOCK_ACTIVATION_GAS_COST);
     0 // success
+}
+
+/// Mock `programs.new_program`: records every argument and hands back a fixed module index.
+fn mock_new_program(
+    mut ctx: FunctionEnvMut<RunnerEnv>,
+    module_hash_ptr: GuestPtr,
+    calldata_ptr: GuestPtr,
+    calldata_len: u32,
+    config: u64,
+    evm_data: u64,
+    gas: u64,
+) -> u32 {
+    let (data, store) = ctx.data_and_store_mut();
+    let mem = WasmerMem::new(data.memory(), store);
+    data.new_program = Some(NewProgramCall {
+        module_hash: mem.read_fixed(module_hash_ptr),
+        calldata: mem.read_slice(calldata_ptr, calldata_len as usize),
+        config,
+        evm_data,
+        gas,
+    });
+    MOCK_MODULE_INDEX
 }
 
 impl HasMemory for RunnerEnv {
@@ -405,6 +439,7 @@ fn build_imports(store: &mut Store, func_env: &FunctionEnv<RunnerEnv>) -> Import
         },
         "programs" => {
             "activate_v2" => func!(mock_activate_v2),
+            "new_program" => func!(mock_new_program),
         },
         "wavmio" => {
             "getGlobalStateBytes32" => func!(mock_get_bytes32),
@@ -520,6 +555,27 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
     assert!(
         stdout.contains(&expected),
         "activation echo mismatch: {stdout:?}"
+    );
+
+    // The link section pins the `programs.new_program` ABI: every argument,
+    // including both opaque handles, must arrive untouched.
+    let p = arb_replay::NEW_PROGRAM_PARAMS;
+    assert_eq!(
+        env.new_program,
+        Some(NewProgramCall {
+            module_hash: p.module_hash,
+            calldata: p.calldata.to_vec(),
+            config: p.config,
+            evm_data: p.evm_data,
+            gas: p.gas,
+        }),
+        "guest passed unexpected new_program arguments"
+    );
+    assert!(
+        stdout.contains(&format!(
+            "arb-replay stylus new_program: ok (module {MOCK_MODULE_INDEX})"
+        )),
+        "new_program echo mismatch: {stdout:?}"
     );
 
     // The wavmio section: the recorder pins the wire ABI — argument routing, the
