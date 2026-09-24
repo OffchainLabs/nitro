@@ -58,6 +58,7 @@ import (
 	"github.com/offchainlabs/nitro/execution/gethexec/eventfilter"
 	"github.com/offchainlabs/nitro/transactionfeed"
 	"github.com/offchainlabs/nitro/util/arbmath"
+	"github.com/offchainlabs/nitro/util/changefeed"
 	"github.com/offchainlabs/nitro/util/containers"
 	"github.com/offchainlabs/nitro/util/sharedmetrics"
 	"github.com/offchainlabs/nitro/util/stopwaiter"
@@ -340,6 +341,7 @@ type ExecutionEngine struct {
 	disableDelayedSequencingFilter bool
 	filteredTxFullRetryInterval    time.Duration
 	waitingForFilteredTx           *FilteredTxWaitState
+	waitingForFilteredTxFeed       changefeed.Feed
 
 	transactionBroadcaster transactionBroadcaster
 }
@@ -1038,10 +1040,12 @@ func (s *ExecutionEngine) handleFilteredDelayedMessage(filteredErr *ErrFilteredD
 			LastLogTime:   now,
 			LastFullRetry: now,
 		}
+		s.waitingForFilteredTxFeed.Notify()
 		return
 	}
 	s.waitingForFilteredTx.TxHashes = filteredErr.TxHashes
 	s.waitingForFilteredTx.LastFullRetry = now
+	s.waitingForFilteredTxFeed.Notify()
 }
 
 func (s *ExecutionEngine) clearFilteredTxWaitState() {
@@ -1053,6 +1057,7 @@ func (s *ExecutionEngine) clearFilteredTxWaitState() {
 		"delayedMsgIdx", s.waitingForFilteredTx.DelayedMsgIdx,
 		"waitedFor", time.Since(s.waitingForFilteredTx.FirstSeen))
 	s.waitingForFilteredTx = nil
+	s.waitingForFilteredTxFeed.Notify()
 	delayedSequencerFilteredTxWaitSeconds.Update(0)
 }
 
@@ -1784,6 +1789,12 @@ func (s *ExecutionEngine) isTxHashInOnchainFilter(txHash common.Hash) (bool, err
 	}
 
 	return arbState.FilteredTransactions().IsFiltered(txHash)
+}
+
+// SubscribeWaitingForFilteredTx signals a halt, a hash refresh, and the resume in
+// clearFilteredTxWaitState, no other clear. The testing.T marks the method test-only.
+func (s *ExecutionEngine) SubscribeWaitingForFilteredTx(t *testing.T) (<-chan struct{}, func()) {
+	return s.waitingForFilteredTxFeed.Subscribe()
 }
 
 // WaitingForFilteredTx returns the tx hashes being waited on, or nil and false if not halted.
