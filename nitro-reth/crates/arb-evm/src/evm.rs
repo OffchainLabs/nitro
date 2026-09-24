@@ -1692,7 +1692,7 @@ fn run_program(
     pages: arb_stylus::pages::PageTracker,
     write_pages: impl Fn(u16, u16),
 ) -> Result<StylusRunOutput, StylusRunAbort> {
-    let compile = match arb_stylus::CompileConfig::version(stylus_config.version, false) {
+    let compile = match arb_stylus::compile_config(stylus_config.version, false) {
         Ok(c) => c,
         Err(e) => {
             tracing::warn!(target: "stylus", codehash = %code_hash, err = %e, "unsupported Stylus version");

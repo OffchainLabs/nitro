@@ -44,20 +44,6 @@ jobs:
     uses: ./.github/workflows/_cargo-lock-check.yml
     secrets: inherit
 
-  # --- Run Bold Legacy challenge tests ---
-  bold-legacy:
-    name: bold-legacy (l1-fork=${{ matrix.l1-fork }})
-    needs: [changes, l1-forks]
-    if: github.event.action != 'destroyed' && needs.changes.outputs.bold_legacy_changed == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        l1-fork: ${{ fromJSON(needs.l1-forks.outputs.list) }}
-    uses: ./.github/workflows/_bold-legacy.yml
-    secrets: inherit
-    with:
-      l1-fork: ${{ matrix.l1-fork }}
-
   # --- Run Nitro Reth tests ---
   nitro-reth-tests:
     needs: changes
@@ -132,7 +118,7 @@ jobs:
     timeout-minutes: 5
     # can_proceed waits for codecov without checking its result. Otherwise the
     # destroyed run for a merged group could cancel the upload.
-    needs: [changes, fast, rust-tests, cargo-lock-check, bold-legacy, nitro-reth-tests, go-tests, tested-tree, l1-forks, codecov]
+    needs: [changes, fast, rust-tests, cargo-lock-check, nitro-reth-tests, go-tests, tested-tree, l1-forks, codecov]
     if: always() && github.event.action != 'destroyed'
     steps:
       - name: Aggregate results
@@ -141,7 +127,6 @@ jobs:
           l1_forks_result="${{ needs['l1-forks'].result }}"
           go_tests_result="${{ needs['go-tests'].result }}"
           rust_tests_result="${{ needs['rust-tests'].result }}"
-          bold_legacy_result="${{ needs['bold-legacy'].result }}"
           nitro_reth_result="${{ needs['nitro-reth-tests'].result }}"
           cargo_lock_result="${{ needs['cargo-lock-check'].result }}"
           already_tested="${{ needs['tested-tree'].outputs.already-tested }}"
@@ -151,8 +136,8 @@ jobs:
             ok=0
             echo "Fast job failed or was skipped"
           fi
-          # Always runs, so anything but success means the fork-matrixed
-          # jobs (go-tests, bold-legacy) were skipped without testing.
+          # The l1-forks job always runs. Anything but success there means
+          # go-tests never ran over the fork matrix.
           if [ "$l1_forks_result" != "success" ]; then
             ok=0
             echo "L1 forks job failed or was skipped"
@@ -166,10 +151,6 @@ jobs:
           if [ "$rust_tests_result" != "success" ] && [ "$rust_tests_result" != "skipped" ]; then
             ok=0
             echo "Rust job failed"
-          fi
-          if [ "$bold_legacy_result" != "success" ] && [ "$bold_legacy_result" != "skipped" ]; then
-            ok=0
-            echo "Bold Legacy job failed"
           fi
           if [ "$nitro_reth_result" != "success" ] && [ "$nitro_reth_result" != "skipped" ]; then
             ok=0

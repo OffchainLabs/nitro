@@ -1,18 +1,13 @@
 [workspace]
 members = [
     "crates/arb-primitives",
-    "crates/arb-consensus/blob-client",
     "crates/arb-chainspec",
-    "crates/arb-consensus/db",
     "crates/arb-context",
     "crates/arb-consensus/da-provider",
-    "crates/arb-consensus/da-provider/rpc-client",
     "crates/arb-math",
     "crates/arb-consensus/mel",
-    "crates/arb-consensus/mel/db",
     "crates/arb-consensus/mel/types",
     "crates/arb-consensus/parent-chain-client",
-    "crates/arb-consensus/mel/runner",
     "crates/arb-storage",
     "crates/arb-storage-errors",
     "crates/arb-errors",
@@ -22,6 +17,7 @@ members = [
     "crates/arb-payload",
     "crates/arb-rpc",
     "crates/arb-txpool",
+    "crates/arb-wavmio",
     "crates/arb-executor-tests",
     "crates/arb-spec-tests",
     "crates/arb-stylus",
@@ -31,9 +27,9 @@ members = [
     "crates/arb-bench",
     "crates/arbos",
     "crates/arbos-types",
+    "crates/geth-freezer",
     "crates/mel0/chain-storage",
     "crates/mel0/recording",
-    "bin/arb-mel-node",
     "bin/arb-reth",
     "bin/arb-replay",
     "bin/arb-test",
@@ -51,18 +47,13 @@ version = "0.1.5"
 [workspace.dependencies]
 # Internal crates
 arb-primitives = { path = "crates/arb-primitives" }
-arb-blob-client = { path = "crates/arb-consensus/blob-client" }
 arb-chainspec = { path = "crates/arb-chainspec" }
-arb-consensus-db = { path = "crates/arb-consensus/db" }
 arb-context = { path = "crates/arb-context" }
 arb-da-provider = { path = "crates/arb-consensus/da-provider" }
-arb-da-provider-rpc-client = { path = "crates/arb-consensus/da-provider/rpc-client" }
 arb-math = { path = "crates/arb-math" }
 arb-mel = { path = "crates/arb-consensus/mel" }
-arb-mel-db = { path = "crates/arb-consensus/mel/db" }
 arb-mel-types = { path = "crates/arb-consensus/mel/types" }
 arb-parent-chain-client = { path = "crates/arb-consensus/parent-chain-client" }
-arb-mel-runner = { path = "crates/arb-consensus/mel/runner" }
 arb-storage = { path = "crates/arb-storage" }
 arb-storage-errors = { path = "crates/arb-storage-errors" }
 arb-errors = { path = "crates/arb-errors" }
@@ -72,6 +63,7 @@ arb-node = { path = "crates/arb-node" }
 arb-payload = { path = "crates/arb-payload" }
 arb-rpc = { path = "crates/arb-rpc" }
 arb-txpool = { path = "crates/arb-txpool" }
+arb-wavmio = { path = "crates/arb-wavmio" }
 
 arb-stylus = { path = "crates/arb-stylus" }
 arb-executor-tests = { path = "crates/arb-executor-tests" }
@@ -80,6 +72,7 @@ arb-test-harness = { path = "crates/arb-test-harness" }
 arb-spec-tests = { path = "crates/arb-spec-tests" }
 arbos = { path = "crates/arbos" }
 arbos-types = { path = "crates/arbos-types" }
+arb-geth-freezer = { path = "crates/geth-freezer" }
 mel0-chain-storage = { path = "crates/mel0/chain-storage" }
 mel0-recording = { path = "crates/mel0/recording" }
 
@@ -201,6 +194,7 @@ crossbeam-channel = { version = "0.5" }
 futures = { version = "0.3" }
 c-kzg = { version = "2.1.7" }
 thiserror = { version = "2" }
+snap = { version = "1.1" }
 serde = { version = "1" }
 serde_json = { version = "1" }
 tower = { version = "0.5" }
@@ -247,11 +241,9 @@ nitro-prover = { package = "prover", path = "../crates/prover", default-features
 caller-env = { path = "../crates/caller-env", default-features = false }
 wasmer = { path = "../crates/tools/wasmer/lib/api", default-features = false }
 wasmer-compiler = { path = "../crates/tools/wasmer/lib/compiler" }
-wasmer-types = { path = "../crates/tools/wasmer/lib/types" }
 
 # Transitive deps for Nitro crates
 tiny-keccak = { version = "2.0.2" }
-wasmparser = { version = "0.121" }
 
 # Test deps
 rstest = { version = "0.26" }

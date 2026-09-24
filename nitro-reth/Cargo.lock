@@ -1038,47 +1038,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "arb-blob-client"
-version = "0.1.5"
-dependencies = [
- "alloy-eips",
- "alloy-primitives",
- "alloy-rlp",
- "alloy-rpc-types-beacon",
- "alloy-rpc-types-eth",
- "arb-da-provider",
- "arb-parent-chain-client",
- "async-trait",
- "c-kzg",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "sha2 0.11.0",
- "thiserror 2.0.18",
- "tokio",
- "tracing",
- "wiremock",
-]
-
-[[package]]
 name = "arb-chainspec"
 version = "0.1.5"
 dependencies = [
  "reth-chainspec",
  "revm",
-]
-
-[[package]]
-name = "arb-consensus-db"
-version = "0.1.5"
-dependencies = [
- "alloy-primitives",
- "alloy-rlp",
- "arb-mel-types",
- "arbos-types",
- "reth-libmdbx",
- "tempfile",
- "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -1100,21 +1064,6 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "thiserror 2.0.18",
- "tokio",
-]
-
-[[package]]
-name = "arb-da-provider-rpc-client"
-version = "0.1.5"
-dependencies = [
- "alloy-primitives",
- "alloy-provider",
- "alloy-rpc-client",
- "arb-da-provider",
- "async-trait",
- "base64 0.22.1",
- "serde",
- "serde_json",
  "tokio",
 ]
 
@@ -1210,6 +1159,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "arb-geth-freezer"
+version = "0.1.5"
+dependencies = [
+ "alloy-consensus",
+ "alloy-primitives",
+ "alloy-rlp",
+ "reth-primitives-traits",
+ "snap",
+ "tempfile",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "arb-math"
 version = "0.1.5"
 
@@ -1217,71 +1179,10 @@ version = "0.1.5"
 name = "arb-mel"
 version = "0.1.5"
 dependencies = [
- "alloy-consensus",
  "alloy-primitives",
  "alloy-rlp",
- "alloy-rpc-types-eth",
- "alloy-sol-types",
  "arb-da-provider",
- "arb-mel-types",
- "arb-storage-errors",
- "arbos-types",
- "async-trait",
  "brotli 0.1.0",
- "thiserror 2.0.18",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "arb-mel-db"
-version = "0.1.5"
-dependencies = [
- "alloy-primitives",
- "alloy-rlp",
- "arb-consensus-db",
- "arb-mel-types",
- "arbos-types",
- "thiserror 2.0.18",
-]
-
-[[package]]
-name = "arb-mel-node"
-version = "0.1.5"
-dependencies = [
- "alloy-eips",
- "alloy-primitives",
- "alloy-provider",
- "arb-consensus-db",
- "arb-da-provider",
- "arb-mel-db",
- "arb-mel-runner",
- "arb-mel-types",
- "arb-parent-chain-client",
- "arbos-types",
- "async-trait",
- "clap",
- "eyre",
- "humantime",
- "tokio",
- "tracing",
- "tracing-subscriber 0.3.23",
-]
-
-[[package]]
-name = "arb-mel-runner"
-version = "0.1.5"
-dependencies = [
- "alloy-consensus",
- "alloy-eips",
- "alloy-primitives",
- "alloy-rpc-types-eth",
- "alloy-sol-types",
- "arb-da-provider",
- "arb-mel",
- "arb-parent-chain-client",
- "arbos",
- "async-trait",
  "thiserror 2.0.18",
  "tokio",
  "tracing",
@@ -1430,6 +1331,7 @@ dependencies = [
  "arb-storage-errors",
  "arb-stylus",
  "arbos",
+ "arbutil",
  "parking_lot",
  "revm",
  "thiserror 2.0.18",
@@ -1458,7 +1360,9 @@ dependencies = [
 name = "arb-replay"
 version = "0.1.5"
 dependencies = [
+ "alloy-primitives",
  "arb-stylus",
+ "arb-wavmio",
  "brotli 0.1.0",
  "caller-env",
  "wasmer",
@@ -1605,8 +1509,6 @@ dependencies = [
  "tracing",
  "wasmer",
  "wasmer-compiler",
- "wasmer-types",
- "wasmparser 0.121.2",
  "wat",
 ]
 
@@ -1669,6 +1571,14 @@ dependencies = [
  "derive_more 2.1.1",
  "reth-primitives-traits",
  "reth-transaction-pool",
+]
+
+[[package]]
+name = "arb-wavmio"
+version = "0.1.5"
+dependencies = [
+ "alloy-primitives",
+ "arbutil",
 ]
 
 [[package]]
@@ -2113,16 +2023,6 @@ name = "asn1_der"
 version = "0.7.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4858a9d740c5007a9069007c3b4e91152d0506f13c1b31dd49051fd537656156"
-
-[[package]]
-name = "assert-json-diff"
-version = "2.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47e4f2b81832e72834d7518d8487a0396a28cc408186a2e8854c0f98011faf12"
-dependencies = [
- "serde",
- "serde_json",
-]
 
 [[package]]
 name = "async-compression"
@@ -3785,24 +3685,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "deadpool"
-version = "0.12.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0be2b1d1d6ec8d846f05e137292d0b89133caf95ef33695424c09568bdd39b1b"
-dependencies = [
- "deadpool-runtime",
- "lazy_static",
- "num_cpus",
- "tokio",
-]
-
-[[package]]
-name = "deadpool-runtime"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "092966b41edc516079bdf31ec78a2e0588d1d0c08f78b91d8307215928642b2b"
-
-[[package]]
 name = "debug-helper"
 version = "0.3.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4068,6 +3950,33 @@ name = "dyn-clone"
 version = "1.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
+
+[[package]]
+name = "dynasm"
+version = "5.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd358e74d2f8d71a11b7a2c51c67ad5df3de06003b0596875e47bc09126c894e"
+dependencies = [
+ "bitflags 2.11.0",
+ "byteorder",
+ "lazy_static",
+ "proc-macro-error3",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.117",
+]
+
+[[package]]
+name = "dynasmrt"
+version = "5.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6efe03f6bd356ae85eeea7ee14c2bf54e664a949d089d238364b5a99afbc4116"
+dependencies = [
+ "byteorder",
+ "dynasm",
+ "fnv",
+ "memmap2 0.9.11",
+]
 
 [[package]]
 name = "dynify"
@@ -7300,6 +7209,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "proc-macro-error-attr3"
+version = "3.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e564d14133360e1ae169ffde5da25881b5fa47261665b8e5713c212c27799da"
+dependencies = [
+ "proc-macro2",
+ "quote",
+]
+
+[[package]]
 name = "proc-macro-error2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7309,6 +7228,18 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.117",
+]
+
+[[package]]
+name = "proc-macro-error3"
+version = "3.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8f0d4471b3436c22106b21913b1dda531558918ae9b7ec55d58aa84b43552233"
+dependencies = [
+ "proc-macro-error-attr3",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.3",
 ]
 
 [[package]]
@@ -7426,6 +7357,8 @@ dependencies = [
  "smallvec",
  "tiny-keccak",
  "validation",
+ "wasmer",
+ "wasmer-compiler-singlepass",
  "wasmer-types",
  "wasmparser 0.245.1",
  "wat",
@@ -13112,6 +13045,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmer-compiler-singlepass"
+version = "7.1.0"
+dependencies = [
+ "byteorder",
+ "dynasm",
+ "dynasmrt",
+ "enumset",
+ "gimli 0.33.0",
+ "itertools 0.14.0",
+ "more-asserts",
+ "smallvec",
+ "target-lexicon",
+ "tempfile",
+ "wasmer-compiler",
+ "wasmer-types",
+]
+
+[[package]]
 name = "wasmer-derive"
 version = "7.1.0"
 dependencies = [
@@ -13166,17 +13117,6 @@ dependencies = [
  "thiserror 2.0.18",
  "wasmer-types",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "wasmparser"
-version = "0.121.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9dbe55c8f9d0dbd25d9447a5a889ff90c0cc3feaa7395310d3d826b2c703eaab"
-dependencies = [
- "bitflags 2.11.0",
- "indexmap 2.13.0",
- "semver 1.0.27",
 ]
 
 [[package]]
@@ -13938,29 +13878,6 @@ checksum = "524e57b2c537c0f9b1e69f1965311ec12182b4122e45035b1508cd24d2adadb1"
 dependencies = [
  "cfg-if",
  "windows-sys 0.48.0",
-]
-
-[[package]]
-name = "wiremock"
-version = "0.6.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "08db1edfb05d9b3c1542e521aea074442088292f00b5f28e435c714a98f85031"
-dependencies = [
- "assert-json-diff",
- "base64 0.22.1",
- "deadpool",
- "futures",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "log",
- "once_cell",
- "regex",
- "serde",
- "serde_json",
- "tokio",
- "url",
 ]
 
 [[package]]

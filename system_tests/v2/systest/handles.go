@@ -211,6 +211,11 @@ type L1Handle struct {
 	Backend *eth.Ethereum
 	Stack   *node.Node
 
+	// miner seals this chain's blocks. Unexported: AdvanceTime and ReorgTo are
+	// the supported ways to drive it, and both need sealing held off while they
+	// run.
+	miner *l1Miner
+
 	// Shared artifacts a second L2 node needs to follow this chain.
 	blobReader containers.Option[daprovider.BlobReader]
 	initMsg    *arbostypes.ParsedInitMessage
