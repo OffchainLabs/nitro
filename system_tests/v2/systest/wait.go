@@ -26,6 +26,11 @@ var defaultBackoff = backoff{
 // treated as permanent and returned immediately. done=false + err=nil means
 // "not ready yet; keep polling".
 func (b backoff) until(ctx context.Context, fn func() (done bool, err error)) error {
+	return b.untilNotified(ctx, nil, fn)
+}
+
+// untilNotified is until, with signal as an extra wake-up that resets the backoff.
+func (b backoff) untilNotified(ctx context.Context, signal <-chan struct{}, fn func() (done bool, err error)) error {
 	delay := b.initial
 	for {
 		done, err := fn()
@@ -38,6 +43,9 @@ func (b backoff) until(ctx context.Context, fn func() (done bool, err error)) er
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-signal:
+			delay = b.initial
+			continue
 		case <-time.After(delay):
 		}
 		delay = time.Duration(float64(delay) * b.factor)
@@ -50,7 +58,12 @@ func (b backoff) until(ctx context.Context, fn func() (done bool, err error)) er
 // waitFor polls fn until true or ctx cancels. desc names the condition for
 // the failure message.
 func waitFor(ctx context.Context, desc string, fn func() bool) error {
-	err := defaultBackoff.until(ctx, func() (bool, error) {
+	return waitForNotified(ctx, desc, nil, fn)
+}
+
+// waitForNotified is waitFor, woken early by signal.
+func waitForNotified(ctx context.Context, desc string, signal <-chan struct{}, fn func() bool) error {
+	err := defaultBackoff.untilNotified(ctx, signal, func() (bool, error) {
 		return fn(), nil
 	})
 	if err != nil {
