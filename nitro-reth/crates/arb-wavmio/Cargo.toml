@@ -1,0 +1,15 @@
+[package]
+name = "arb-wavmio"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+alloy-primitives = { workspace = true }
+nitro-arbutil = { workspace = true }
+
+[lints]
+workspace = true

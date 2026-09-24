@@ -11,6 +11,8 @@ pub enum UserOutcome {
     Failure = 2,
     OutOfInk = 3,
     OutOfStack = 4,
+    /// `5` is reserved for Go's `userNativeStackOverflow`, not produced here yet.
+    StorageCacheLimitExceeded = 6,
 }
 
 impl UserOutcome {
@@ -22,6 +24,7 @@ impl UserOutcome {
             2 => Some(Self::Failure),
             3 => Some(Self::OutOfInk),
             4 => Some(Self::OutOfStack),
+            6 => Some(Self::StorageCacheLimitExceeded),
             _ => None,
         }
     }
@@ -44,6 +47,7 @@ pub struct EvmData {
     pub tx_gas_price: B256,
     pub tx_origin: Address,
     pub reentrant: u32,
+    pub storage_cache_limit: u32,
     pub cached: bool,
     pub tracing: bool,
 }

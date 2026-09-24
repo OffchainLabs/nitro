@@ -7,9 +7,6 @@ on:
       rust_changed:
         description: 'True if Rust files changed.'
         value: ${{ jobs.changes.outputs.rust_changed }}
-      bold_legacy_changed:
-        description: 'True if Bold Legacy or related files changed.'
-        value: ${{ jobs.changes.outputs.bold_legacy_changed }}
       changelog_added:
         description: 'New changelog fragments.'
         value: ${{ jobs.changes.outputs.changelog_added }}
@@ -33,7 +30,6 @@ jobs:
     timeout-minutes: 10
     outputs:
       rust_changed: ${{ steps.changed.outputs.rust_any_changed == 'true' || steps.gitlinks.outputs.rust_changed == 'true' }}
-      bold_legacy_changed: ${{ steps.changed.outputs.bold_legacy_any_changed }}
       changelog_added: ${{ steps.changed.outputs.changelog_added_files }}
       code_changed: ${{ steps.changed.outputs.code_any_changed == 'true' || steps.gitlinks.outputs.any_changed == 'true' }}
       nitro_reth_changed: ${{ steps.changed.outputs.nitro_reth_any_changed }}
@@ -62,9 +58,6 @@ jobs:
               - '!nitro-reth/**'
               - '.github/workflows/_rust-tests.yml'
               - '.github/workflows/_detect-changes.yml'
-            bold_legacy:
-              - 'bold/legacy/**'
-              - '.github/workflows/_bold-legacy.yml'
             nitro_reth:
               - 'nitro-reth/**'
               - '.github/workflows/_nitro-reth*.yml'

@@ -24,25 +24,22 @@ var multiGasRefundTests = []systest.Scenario{
 // pricingStep configures the pricing pressure a drain scenario runs against.
 type pricingStep func(env *systest.Env, arbOwner *precompilesgen.ArbOwner, auth *bind.TransactOpts)
 
-// testRunMultiGasRefundWithoutConstraints exercises the legacy pricing model. The v61
-// workaround (skip refund when GasModelToUse() != GasModelMultiGasConstraints) prevents the
-// bug; this scenario verifies that.
+// testRunMultiGasRefundWithoutConstraints exercises the legacy pricing model, where the v61 gate
+// skips the refund because GasModelToUse() != GasModelMultiGasConstraints. No refund should fire.
 func testRunMultiGasRefundWithoutConstraints(env *systest.Env) {
 	runMultiGasRefundDrain(env, setSpeedLimit(5_000), setSpeedLimit(7_000_000))
 }
 
-// testRunMultiGasRefundDuringDrainWithConstraints exercises the root cause the v61 workaround
-// does not address: in MultiDimensionalPriceForRefund the SingleDim per-kind fee is overridden
-// with BaseFeeWei() (post-update), while EndTxHook's totalCost uses header.BaseFee
-// (pre-update). With a uniform-weight constraint there is no legitimate per-kind refund, so any
-// drift from balance_lost == Σ(EffGasPrice × GasUsed) is the SingleDim bug.
+// testRunMultiGasRefundDuringDrainWithConstraints runs the live refund path, which v61 reaches
+// only with constraints set. A uniform-weight constraint makes no per-kind refund legitimate, so
+// any drift from balance_lost == Σ(EffGasPrice × GasUsed) is a refund bug.
 func testRunMultiGasRefundDuringDrainWithConstraints(env *systest.Env) {
 	runMultiGasRefundDrain(env, setUniformConstraint(5_000), setUniformConstraint(7_000_000))
 }
 
 // runMultiGasRefundDrain runs a pump-and-drain scenario and asserts that the sender's balance
 // delta equals Σ(EffectiveGasPrice × GasUsed). initialSetup creates the pricing pressure,
-// triggerDrain releases it so the next block's base fee crashes.
+// triggerDrain releases it so the base fee crashes.
 func runMultiGasRefundDrain(env *systest.Env, initialSetup, triggerDrain pricingStep) {
 	// Raise the fee cap so the pump burst isn't rejected when base fee spikes.
 	env.L2.Info.GasPrice = big.NewInt(100 * params.GWei)
@@ -83,9 +80,8 @@ func runMultiGasRefundDrain(env *systest.Env, initialSetup, triggerDrain pricing
 		receipts = append(receipts, sendUserTx(common.Big0))
 	}
 
-	// Release pressure. The next block's internal tx drains the backlog and BaseFeeWei()
-	// crashes, while header.BaseFee still holds the pumped value — opening the drain window
-	// where the bug fires.
+	// Release pressure. The balance check below only means something if the base fee falls
+	// across the measured transactions.
 	triggerDrain(env, arbOwner, &ownerAuth)
 
 	for range measurementTxs {
@@ -94,15 +90,12 @@ func runMultiGasRefundDrain(env *systest.Env, initialSetup, triggerDrain pricing
 
 	endBalance := env.L2.BalanceAt(userAddr)
 
-	// Confirm a drain actually happened; otherwise the bug can't reproduce.
-	peak := receipts[0].EffectiveGasPrice
-	for _, r := range receipts {
-		if r.EffectiveGasPrice.Cmp(peak) > 0 {
-			peak = r.EffectiveGasPrice
-		}
-	}
+	// The header base fee is set before the start tx updates the pricing state. The block after
+	// the trigger is therefore priced pre-drain while the state has already fallen, and that is
+	// the only block where an over-refund could appear.
+	inWindow := receipts[pumpTxs].EffectiveGasPrice
 	final := receipts[len(receipts)-1].EffectiveGasPrice
-	env.True(peak.Cmp(final) > 0, "base fee did not fall during the run; bug cannot reproduce: peak %v final %v", peak, final)
+	env.True(inWindow.Cmp(final) > 0, "drain window not exercised: in-window %v final %v", inWindow, final)
 
 	expectedPaid := new(big.Int)
 	for _, r := range receipts {

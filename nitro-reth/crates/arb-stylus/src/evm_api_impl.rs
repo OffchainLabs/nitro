@@ -1,6 +1,5 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-use std::collections::HashMap;
 
 use alloy_primitives::{Address, B256, Log, U256};
 use arb_chainspec::arbos_version::ARBOS_VERSION_STYLUS_LAST_CODE_CACHE_FIX;
@@ -9,6 +8,7 @@ use nitro_arbutil::{
     Bytes20, Bytes32,
     evm::{
         api::{CreateResponse, EvmApi, VecReader},
+        storage::StorageCache,
         user::UserOutcomeKind,
     },
 };
@@ -16,11 +16,12 @@ use revm::Database;
 
 use crate::{Gas, multi_gas, pages::PageTracker};
 
-/// EIP-2929 gas costs for storage operations.
-const COLD_SLOAD_COST: u64 = 2100;
-const WARM_STORAGE_READ_COST: u64 = 100;
-const COLD_ACCOUNT_ACCESS_COST: u64 = 2600;
-const WARM_ACCOUNT_ACCESS_COST: u64 = 100;
+/// EIP-2929 gas costs for storage operations, as plain `u64` (arbutil types
+/// them as `Gas`; this crate's gas accounting is `u64`).
+const COLD_SLOAD_COST: u64 = nitro_arbutil::evm::COLD_SLOAD_GAS.0;
+const WARM_STORAGE_READ_COST: u64 = nitro_arbutil::evm::WARM_SLOAD_GAS.0;
+const COLD_ACCOUNT_ACCESS_COST: u64 = nitro_arbutil::evm::COLD_ACCOUNT_GAS.0;
+const WARM_ACCOUNT_ACCESS_COST: u64 = nitro_arbutil::evm::WARM_SLOAD_GAS.0;
 
 /// Extra gas charged when loading account code in Stylus.
 /// Matches Go: `cfg.MaxCodeSize() / params.DefaultMaxCodeSize * params.ExtcodeSizeGasEIP150`
@@ -205,67 +206,6 @@ pub type DoCallFn = fn(
 pub type DoCreateFn =
     fn(*mut (), *const (), Address, &[u8], u64, U256, Option<B256>, (u16, u16)) -> SubCreateResult;
 
-/// Per-call storage cache entry.
-struct StorageCacheEntry {
-    /// Current value (may be dirty from a write).
-    value: B256,
-    /// Original value from the journal (None = written before first read).
-    known: Option<B256>,
-}
-
-impl StorageCacheEntry {
-    fn known(value: B256) -> Self {
-        Self {
-            value,
-            known: Some(value),
-        }
-    }
-
-    fn unknown(value: B256) -> Self {
-        Self { value, known: None }
-    }
-
-    fn dirty(&self) -> bool {
-        self.known != Some(self.value)
-    }
-}
-
-/// Per-call storage cache: avoids repeat journal hits and charges the
-/// `evm_api_gas` surcharge only on the first miss per slot.
-struct StorageCache {
-    slots: HashMap<B256, StorageCacheEntry>,
-    reads: u32,
-    writes: u32,
-}
-
-impl StorageCache {
-    fn new() -> Self {
-        Self {
-            slots: HashMap::new(),
-            reads: 0,
-            writes: 0,
-        }
-    }
-
-    fn read_gas(&mut self) -> Gas {
-        self.reads += 1;
-        match self.reads {
-            0..=32 => Gas(0),
-            33..=128 => Gas(2),
-            _ => Gas(10),
-        }
-    }
-
-    fn write_gas(&mut self) -> Gas {
-        self.writes += 1;
-        match self.writes {
-            0..=8 => Gas(0),
-            9..=64 => Gas(7),
-            _ => Gas(10),
-        }
-    }
-}
-
 /// Concrete [`EvmApi`] bridging WASM host function calls to revm's journaled state.
 ///
 /// Uses a type-erased raw pointer to [`JournalAccess`] so that the `DB` generic
@@ -327,6 +267,22 @@ pub struct StylusEvmApi {
 // from any thread other than the one that constructed them.
 unsafe impl Send for StylusEvmApi {}
 
+/// The per-frame values a Stylus call runs against.
+pub struct StylusFrame {
+    /// The contract address being executed.
+    pub address: Address,
+    /// The caller (msg.sender) of the current contract.
+    pub caller: Address,
+    /// Value of the current call (needed for DELEGATECALL forwarding).
+    pub call_value: U256,
+    /// Whether the current execution context is read-only (STATICCALL).
+    pub read_only: bool,
+    /// ArbOS version — flush semantics are version-gated at v50.
+    pub arbos_version: u64,
+    /// Max distinct slots the per-call storage cache may hold; 0 disables the cap.
+    pub storage_cache_limit: u32,
+}
+
 impl StylusEvmApi {
     /// Create a new StylusEvmApi from a raw pointer to a revm Journal.
     ///
@@ -335,14 +291,9 @@ impl StylusEvmApi {
     /// The `journal` pointer must remain valid for the lifetime of this struct.
     /// The caller must ensure exclusive mutable access through this pointer.
     /// If `ctx_ptr` is provided, it must also remain valid.
-    #[allow(clippy::too_many_arguments)]
     pub unsafe fn new<DB: Database>(
         journal: *mut revm::Journal<DB>,
-        address: Address,
-        caller: Address,
-        call_value: U256,
-        read_only: bool,
-        arbos_version: u64,
+        frame: StylusFrame,
         ctx_ptr: *mut (),
         precompile_ctx_ptr: *const (),
         do_call: Option<DoCallFn>,
@@ -360,25 +311,57 @@ impl StylusEvmApi {
                 let r: &mut dyn JournalAccess = &mut *journal;
                 core::mem::transmute(r)
             };
-            Self {
+            Self::from_journal(
                 journal,
-                address,
-                caller,
-                call_value,
-                storage_cache: StorageCache::new(),
-                sstore_refund: 0,
-                return_data: Vec::new(),
-                read_only,
-                arbos_version,
+                frame,
                 ctx_ptr,
                 precompile_ctx_ptr,
                 do_call,
                 do_create,
-                last_code: None,
-                multi_gas: MultiGas::zero(),
-                sub_call_gas: 0,
-                pages: PageTracker::default(),
-            }
+            )
+        }
+    }
+
+    /// [`Self::new`] with the `DB` type already erased. Tests use it to run
+    /// against a mock [`JournalAccess`] instead of a revm journal.
+    ///
+    /// # Safety
+    ///
+    /// Same contract as [`Self::new`].
+    pub unsafe fn from_journal(
+        journal: *mut dyn JournalAccess,
+        frame: StylusFrame,
+        ctx_ptr: *mut (),
+        precompile_ctx_ptr: *const (),
+        do_call: Option<DoCallFn>,
+        do_create: Option<DoCreateFn>,
+    ) -> Self {
+        let StylusFrame {
+            address,
+            caller,
+            call_value,
+            read_only,
+            arbos_version,
+            storage_cache_limit,
+        } = frame;
+        Self {
+            journal,
+            address,
+            caller,
+            call_value,
+            storage_cache: StorageCache::new(storage_cache_limit),
+            sstore_refund: 0,
+            return_data: Vec::new(),
+            read_only,
+            arbos_version,
+            ctx_ptr,
+            precompile_ctx_ptr,
+            do_call,
+            do_create,
+            last_code: None,
+            multi_gas: MultiGas::zero(),
+            sub_call_gas: 0,
+            pages: PageTracker::default(),
         }
     }
 
@@ -433,7 +416,6 @@ impl std::fmt::Debug for StylusEvmApi {
         f.debug_struct("StylusEvmApi")
             .field("address", &self.address)
             .field("read_only", &self.read_only)
-            .field("cache_size", &self.storage_cache.slots.len())
             .finish()
     }
 }
@@ -444,16 +426,16 @@ impl EvmApi<VecReader> for StylusEvmApi {
         key: Bytes32,
         evm_api_gas_to_use: Gas,
     ) -> eyre::Result<(Bytes32, Gas)> {
-        let key = B256::from(key.0);
         let mut cost = self.storage_cache.read_gas();
 
-        let value = if let Some(entry) = self.storage_cache.slots.get(&key) {
-            entry.value
+        let value = if let Some(value) = self.storage_cache.get(&key) {
+            value
         } else {
+            self.storage_cache.ensure_capacity()?;
             let storage_key = U256::from_be_bytes(key.0);
             let addr = self.address;
             let (value_u256, is_cold) = self.journal().sload(addr, storage_key)?;
-            let value = B256::from(value_u256.to_be_bytes());
+            let value = Bytes32::from(value_u256.to_be_bytes());
 
             let sload_cost = if is_cold {
                 COLD_SLOAD_COST
@@ -466,26 +448,16 @@ impl EvmApi<VecReader> for StylusEvmApi {
                 .saturating_add(evm_api_gas_to_use.0));
             self.add_multi_gas(multi_gas::state_load(is_cold));
 
-            self.storage_cache
-                .slots
-                .insert(key, StorageCacheEntry::known(value));
+            self.storage_cache.insert_known(key, value)?;
             value
         };
 
-        Ok((Bytes32::from(value.0), cost))
+        Ok((value, cost))
     }
 
     fn cache_bytes32(&mut self, key: Bytes32, value: Bytes32) -> eyre::Result<Gas> {
-        let (key, value) = (B256::from(key.0), B256::from(value.0));
         let cost = self.storage_cache.write_gas();
-        match self.storage_cache.slots.get_mut(&key) {
-            Some(entry) => entry.value = value,
-            None => {
-                self.storage_cache
-                    .slots
-                    .insert(key, StorageCacheEntry::unknown(value));
-            }
-        }
+        self.storage_cache.cache(key, value)?;
         Ok(cost)
     }
 
@@ -494,23 +466,7 @@ impl EvmApi<VecReader> for StylusEvmApi {
         clear: bool,
         gas_left: Gas,
     ) -> eyre::Result<(Gas, UserOutcomeKind)> {
-        // Collect dirty entries
-        let dirty: Vec<(B256, B256)> = self
-            .storage_cache
-            .slots
-            .iter()
-            .filter(|(_, v)| v.dirty())
-            .map(|(k, v)| (*k, v.value))
-            .collect();
-
-        if clear {
-            self.storage_cache.slots.clear();
-        } else {
-            // Mark all entries as known (clean)
-            for entry in self.storage_cache.slots.values_mut() {
-                entry.known = Some(entry.value);
-            }
-        }
+        let dirty = self.storage_cache.flush(clear);
 
         if dirty.is_empty() {
             return Ok((Gas(0), UserOutcomeKind::Success));
@@ -853,7 +809,7 @@ impl EvmApi<VecReader> for StylusEvmApi {
         };
 
         let keccak_words = (code.len() as u64).div_ceil(32);
-        let keccak_cost = keccak_words.saturating_mul(6);
+        let keccak_cost = keccak_words.saturating_mul(nitro_arbutil::evm::KECCAK_WORD_GAS.0);
         let base_cost = 32000u64.saturating_add(keccak_cost);
         if gas.0 < base_cost {
             self.return_data = Vec::new();

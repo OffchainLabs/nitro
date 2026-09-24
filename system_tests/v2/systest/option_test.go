@@ -23,6 +23,7 @@ func TestDoublePinPanics(t *testing.T) {
 		{"WithStateScheme twice", []TestOption{WithStateScheme(StateSchemeHash), WithStateScheme(StateSchemePath)}, "WithStateScheme applied twice"},
 		{"WithDBEngine twice", []TestOption{WithDBEngine(DBEnginePebble), WithDBEngine(DBEngineLevelDB)}, "WithDBEngine applied twice"},
 		{"Named twice", []TestOption{Named("A"), Named("B")}, "Named applied twice"},
+		{"WithExclusive twice", []TestOption{WithExclusive(), WithExclusive()}, "WithExclusive applied twice"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -106,6 +107,17 @@ func TestSkipOnStateSchemesSkipsMatchingPin(t *testing.T) {
 	}
 	if got := b.shouldSkip(scheduleParams{StateScheme: containers.Some(StateSchemeHash)}); got != "" {
 		t.Fatalf("non-matching scheme pin must not skip, got %q", got)
+	}
+}
+
+func TestWithExclusiveReachesSpec(t *testing.T) {
+	b := newBuilder()
+	if b.freeze("").Exclusive {
+		t.Fatal("a test without WithExclusive must not be exclusive")
+	}
+	WithExclusive()(b)
+	if !b.freeze("").Exclusive {
+		t.Fatal("WithExclusive must reach Spec.Exclusive")
 	}
 }
 
