@@ -51,7 +51,7 @@ func TestSubscribeValidatedUnsubscribeStopsDelivery(t *testing.T) {
 	}
 }
 
-// wakeDeadline bounds how long TestWaitForPosWakesOnTheSignal waits to be woken.
+// wakeDeadline bounds how long a WaitForPos test waits for a waiter to wake.
 const wakeDeadline = 5 * time.Second
 
 // TestWaitForPosWakesOnTheSignal asserts that a waiter parked on an unvalidated
@@ -81,6 +81,36 @@ func TestWaitForPosWakesOnTheSignal(t *testing.T) {
 		}
 	case <-time.After(wakeDeadline):
 		t.Fatal("WaitForPos did not wake on the validated-count signal")
+	}
+}
+
+// TestWaitForPosWakesEveryWaiter asserts that two callers parked on the same
+// unvalidated position both return true once a later write validates it.
+func TestWaitForPosWakesEveryWaiter(t *testing.T) {
+	v := &BlockValidator{}
+
+	const waiters = 2
+	done := make(chan bool, waiters)
+	for range waiters {
+		go func() { done <- v.WaitForPos(t.Context(), 2, 10*wakeDeadline) }()
+	}
+
+	select {
+	case <-done:
+		t.Fatal("WaitForPos returned before the count reached the position")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	v.setValidated(3)
+	for woken := 0; woken < waiters; woken++ {
+		select {
+		case got := <-done:
+			if !got {
+				t.Error("WaitForPos reported a validated position as unvalidated")
+			}
+		case <-time.After(wakeDeadline):
+			t.Fatalf("only %d of %d waiters woke on the validated-count signal", woken, waiters)
+		}
 	}
 }
 
