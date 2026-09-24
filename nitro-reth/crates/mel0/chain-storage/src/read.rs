@@ -39,16 +39,14 @@ pub enum StorageReadError {
     #[error("the header preimage for block {block_hash} is not a valid header: {message}")]
     MalformedHeader { block_hash: B256, message: String },
 
-    #[error("cannot read_trie_value account {address} under state root {state_root}: {source}")]
+    #[error("cannot resolve account {address} under state root {state_root}: {source}")]
     AccountUnresolved {
         address: Address,
         state_root: B256,
         source: Box<TrieWalkError>,
     },
 
-    #[error(
-        "cannot read_trie_value {address} slot {slot} under storage root {storage_root}: {source}"
-    )]
+    #[error("cannot resolve {address} slot {slot} under storage root {storage_root}: {source}")]
     SlotUnresolved {
         address: Address,
         slot: B256,
