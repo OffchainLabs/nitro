@@ -155,7 +155,14 @@ func schedule(sp scheduleParams) []scheduledTest {
 	}
 	// Lightest-first: heaviest-first measured slower than unweighted on today's
 	// wait-dominated scenarios. Revisit if CPU-bound ones land.
-	sort.SliceStable(out, func(i, j int) bool { return out[i].Spec.Weight < out[j].Spec.Weight })
+	// Exclusive tests go last. The pool then drains once rather than before each one.
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i].Spec, out[j].Spec
+		if a.Exclusive != b.Exclusive {
+			return b.Exclusive
+		}
+		return a.Weight < b.Weight
+	})
 	return out
 }
 

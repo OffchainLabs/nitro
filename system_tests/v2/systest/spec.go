@@ -105,6 +105,8 @@ type Spec struct {
 	Topology     Topology
 	// Timeout is the per-scenario wall-clock backstop. 0 = use the runner default.
 	Timeout time.Duration
+	// Exclusive runs the test with no other scheduled test running.
+	Exclusive bool
 	// SkipChainOwner skips making the Owner account a chain owner during setup.
 	SkipChainOwner bool
 	// ExposeRPC exposes HTTP+WS on the L2 stack, populating L2Handle.HTTPClient/WSClient
