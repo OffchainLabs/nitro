@@ -37,6 +37,7 @@ struct RunnerEnv {
     fail_activation: bool,
     new_program: Option<NewProgramCall>,
     start_program: Option<u32>,
+    pops: u32,
     wavmio: WavmioState,
 }
 
@@ -157,6 +158,11 @@ fn mock_new_program(
 fn mock_start_program(mut ctx: FunctionEnvMut<RunnerEnv>, module: u32) -> u32 {
     ctx.data_mut().start_program = Some(module);
     MOCK_REQUEST_ID
+}
+
+/// Mock `programs.pop`: counts calls.
+fn mock_pop(mut ctx: FunctionEnvMut<RunnerEnv>) {
+    ctx.data_mut().pops += 1;
 }
 
 impl HasMemory for RunnerEnv {
@@ -449,6 +455,7 @@ fn build_imports(store: &mut Store, func_env: &FunctionEnv<RunnerEnv>) -> Import
             "activate_v2" => func!(mock_activate_v2),
             "new_program" => func!(mock_new_program),
             "start_program" => func!(mock_start_program),
+            "pop" => func!(mock_pop),
         },
         "wavmio" => {
             "getGlobalStateBytes32" => func!(mock_get_bytes32),
@@ -566,8 +573,9 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
         "activation echo mismatch: {stdout:?}"
     );
 
-    // The lifecycle section pins the `programs.new_program` and `programs.start_program`
-    // ABI: every argument arrives untouched, and the module index flows from link to start.
+    // The lifecycle section pins the `programs.new_program`, `programs.start_program` and
+    // `programs.pop` ABI: every argument arrives untouched, and the module index flows from
+    // link to start.
     let p = arb_replay::NEW_PROGRAM_PARAMS;
     assert_eq!(
         env.new_program,
@@ -585,6 +593,7 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
         Some(MOCK_MODULE_INDEX),
         "guest started a module other than the one new_program returned"
     );
+    assert_eq!(env.pops, 1, "guest must pop exactly once");
     assert!(
         stdout.contains(&format!(
             "arb-replay stylus lifecycle: ok (module {MOCK_MODULE_INDEX}, req {MOCK_REQUEST_ID})"

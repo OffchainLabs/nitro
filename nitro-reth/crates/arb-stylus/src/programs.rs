@@ -43,6 +43,9 @@ unsafe extern "C" {
 
     /// Runs the linked program up to its first request; returns the request id.
     pub fn start_program(module: u32) -> u32;
+
+    /// Unlinks the current program.
+    pub fn pop();
 }
 
 /// Activate a Stylus program through the runner.

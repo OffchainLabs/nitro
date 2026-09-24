@@ -69,10 +69,10 @@ fn stylus_activation() {
     );
 }
 
-/// Links and starts the fixture program; echoes the module index and request id.
+/// Links, starts and pops the fixture program; echoes the module index and request id.
 #[cfg(target_family = "wasm")]
 fn stylus_program_lifecycle() {
-    use arb_stylus::programs::{new_program, start_program};
+    use arb_stylus::programs::{new_program, pop, start_program};
 
     let p = arb_replay::NEW_PROGRAM_PARAMS;
     let (module, req_id) = unsafe {
@@ -85,6 +85,7 @@ fn stylus_program_lifecycle() {
             p.gas,
         );
         let req_id = start_program(module);
+        pop();
         (module, req_id)
     };
     println!("arb-replay stylus lifecycle: ok (module {module}, req {req_id})");
