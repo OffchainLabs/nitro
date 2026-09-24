@@ -12,7 +12,7 @@ use lazy_static::lazy_static;
 use crate::{
     binary,
     internal_func::InternalFunc,
-    machine::{Function, InboxIdentifier},
+    machine::{Function, InboxIdentifier, ParentChainInput},
     programs::{StylusData, config::FIXED_MEMORY_FILL_VERSION},
     utils,
     value::{ArbValueType, FunctionType},
@@ -247,11 +247,11 @@ impl Hostio {
             }
             WavmGetEndParentChainBlockHash => {
                 opcode!(LocalGet, 0);
-                opcode!(GetEndParentChainBlockHash);
+                opcode!(GetParentChainInput, ParentChainInput::TargetBlockHash);
             }
             WavmGetMelConfigAddress => {
                 opcode!(LocalGet, 0);
-                opcode!(GetMelConfigAddress);
+                opcode!(GetParentChainInput, ParentChainInput::MelConfigAddress);
             }
             WavmValidateCertificate => {
                 opcode!(LocalGet, 0); // hash

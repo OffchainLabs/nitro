@@ -8,10 +8,13 @@ use std::{
     sync::{atomic, atomic::AtomicU8},
 };
 
-use arbutil::{Bytes20, Bytes32};
+use arbutil::Bytes32;
 use prover::{
     Machine,
-    machine::{GlobalState, MachineStatus, argument_data_to_inbox, get_empty_preimage_resolver},
+    machine::{
+        GlobalState, MachineStatus, ParentChainInput, argument_data_to_inbox,
+        get_empty_preimage_resolver,
+    },
 };
 use static_assertions::const_assert_eq;
 
@@ -280,8 +283,8 @@ pub unsafe extern "C" fn arbitrator_set_global_state(mach: *mut Machine, gs: Glo
     }
 }
 
-/// Sets the inclusive ending parent-chain block hash for the range of parent-chain blocks over
-/// which MEL message extraction will execute.
+/// Installs the target parent-chain block hash that the `get_end_parent_chain_block_hash`
+/// host-io returns to the replay machine. Execution context, not global state.
 ///
 /// # Safety
 /// `mach` must point to a valid, non-null `Machine`. `block_hash` must point to a readable,
@@ -293,34 +296,26 @@ pub unsafe extern "C" fn arbitrator_set_end_parent_chain_block_hash(
     block_hash: *const Bytes32,
 ) {
     unsafe {
-        (*mach).set_end_parent_chain_block_hash(*block_hash);
+        (*mach).set_parent_chain_input(ParentChainInput::TargetBlockHash, *block_hash);
     }
 }
 
-/// Sets the MEL config address that the `get_mel_config_address` host-io returns to the
-/// replay machine (left-padded to 32 bytes). This is execution context, not global state.
+/// Installs the MEL config address that the `get_mel_config_address` host-io returns to the
+/// replay machine, already left-padded to 32 bytes by the caller. Execution context, not
+/// global state.
 ///
 /// # Safety
-/// `mach` must point to a valid, non-null `Machine`. `address` must point to a readable
-/// `Bytes20`; the callee dereferences and copies it. Passing a null `address` is undefined
-/// behavior.
+/// `mach` must point to a valid, non-null `Machine`. `address` must point to a readable,
+/// 32-byte-aligned `Bytes32`; the callee dereferences and copies it. Passing a null or unaligned
+/// `address` is undefined behavior.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arbitrator_set_mel_config_address(
     mach: *mut Machine,
-    address: *const Bytes20,
+    address: *const Bytes32,
 ) {
     unsafe {
-        (*mach).set_mel_config_address(*address);
+        (*mach).set_parent_chain_input(ParentChainInput::MelConfigAddress, *address);
     }
-}
-
-/// Returns the MEL config address currently installed on the machine (zero if none was set).
-///
-/// # Safety
-/// `mach` must point to a valid, non-null `Machine`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn arbitrator_get_mel_config_address(mach: *const Machine) -> Bytes20 {
-    unsafe { (*mach).get_mel_config_address() }
 }
 
 #[unsafe(no_mangle)]

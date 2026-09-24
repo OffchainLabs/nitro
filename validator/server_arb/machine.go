@@ -166,7 +166,27 @@ func (m *ArbitratorMachine) SetGlobalState(globalState validator.GoGlobalState) 
 	return nil
 }
 
-// SetMelConfigAddress sets the MEL config address that get_mel_config_address returns to the replay machine
+// SetEndParentChainBlockHash installs the target parent-chain block hash that the
+// get_end_parent_chain_block_hash host-io returns to the replay machine. Execution
+// context, not global state: it does not change the machine hash.
+func (m *ArbitratorMachine) SetEndParentChainBlockHash(hash common.Hash) error {
+	defer runtime.KeepAlive(m)
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	if m.frozen {
+		return errors.New("machine frozen")
+	}
+	hashBytes := [32]u8{}
+	for index, b := range hash {
+		hashBytes[index] = u8(b)
+	}
+	C.arbitrator_set_end_parent_chain_block_hash(m.ptr, &C.struct_Bytes32{hashBytes})
+	return nil
+}
+
+// SetMelConfigAddress installs the MEL config address that the get_mel_config_address
+// host-io returns to the replay machine, left-padded to the 32-byte leaf the machine
+// serves, i.e. bytes32(uint256(uint160(address))). Execution context, not global state.
 func (m *ArbitratorMachine) SetMelConfigAddress(address common.Address) error {
 	defer runtime.KeepAlive(m)
 	m.mutex.Lock()
@@ -174,24 +194,13 @@ func (m *ArbitratorMachine) SetMelConfigAddress(address common.Address) error {
 	if m.frozen {
 		return errors.New("machine frozen")
 	}
-	addressBytes := [20]u8{}
-	for index, b := range address.Bytes() {
-		addressBytes[index] = u8(b)
+	// The address occupies the low 20 bytes of the leaf; the high 12 stay zero.
+	leaf := [32]u8{}
+	for index, b := range address {
+		leaf[32-len(address)+index] = u8(b)
 	}
-	C.arbitrator_set_mel_config_address(m.ptr, &C.struct_Bytes20{addressBytes})
+	C.arbitrator_set_mel_config_address(m.ptr, &C.struct_Bytes32{leaf})
 	return nil
-}
-
-func (m *ArbitratorMachine) GetMelConfigAddress() common.Address {
-	defer runtime.KeepAlive(m)
-	m.mutex.Lock()
-	defer m.mutex.Unlock()
-	cAddress := C.arbitrator_get_mel_config_address(m.ptr)
-	var address common.Address
-	for i := range address {
-		address[i] = byte(cAddress.bytes[i])
-	}
-	return address
 }
 
 func (m *ArbitratorMachine) GetGlobalState() validator.GoGlobalState {

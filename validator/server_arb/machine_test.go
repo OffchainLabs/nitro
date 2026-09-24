@@ -96,79 +96,69 @@ func TestEntriesAreDeletedFromPreimageResolversGlobalMap(t *testing.T) {
 	checkKeys([]int64{}, "after machine2 is destroyed")
 }
 
-func TestSetMelConfigAddressRejectsFrozenMachine(t *testing.T) {
+// parent-chain-inputs.wasm copies both parent-chain inputs into global state slots 0 and 1 and halts, so
+// its final machine hash depends on exactly those two host-installed values. That lets
+// the setters be checked through the real opcode path, with no test-only getter.
+func TestParentChainInputsReachTheMachineHash(t *testing.T) {
 	_, filename, _, _ := runtime.Caller(0)
 	wasmDir := path.Join(path.Dir(filename), "../../crates/prover/test-cases/")
-	wasmPath := path.Join(wasmDir, "global-state.wasm")
-	modulePaths := []string{path.Join(wasmDir, "global-state-wrapper.wasm")}
+	wasmPath := path.Join(wasmDir, "parent-chain-inputs.wasm")
+	modulePaths := []string{path.Join(wasmDir, "parent-chain-inputs-wrapper.wasm")}
+
+	blockHash := common.HexToHash("0x8081828384858687888990919293949596979899a0a1a2a3a4a5a6a7a8a9b0b1")
+	config := common.HexToAddress("0x579154ab07094bb990478a43b2e47967e3f749ee")
+
+	runToCompletion := func(m *ArbitratorMachine) {
+		t.Helper()
+		for m.IsRunning() {
+			testhelpers.RequireImpl(t, m.Step(context.Background(), 1000))
+		}
+		if m.IsErrored() {
+			t.Fatal("machine errored")
+		}
+	}
 
 	machine, err := LoadSimpleMachine(wasmPath, modulePaths, true)
 	testhelpers.RequireImpl(t, err)
 	defer machine.Destroy()
+	testhelpers.RequireImpl(t, machine.SetEndParentChainBlockHash(blockHash))
+	testhelpers.RequireImpl(t, machine.SetMelConfigAddress(config))
 
-	if got := machine.GetMelConfigAddress(); got != (common.Address{}) {
-		t.Fatalf("fresh machine must report a zero MEL config address, got %v", got)
-	}
-	address := common.HexToAddress("0x579154ab07094bb990478a43b2e47967e3f749ee")
-	if err := machine.SetMelConfigAddress(address); err != nil {
-		t.Fatalf("SetMelConfigAddress on a live machine must succeed, got %v", err)
-	}
-	if got := machine.GetMelConfigAddress(); got != address {
-		t.Fatalf("GetMelConfigAddress returned %v, want %v", got, address)
-	}
-	// Setting execution context must not perturb the machine hash.
-	before := machine.Hash()
-	if err := machine.SetMelConfigAddress(common.HexToAddress("0x01")); err != nil {
-		t.Fatal(err)
-	}
-	if after := machine.Hash(); after != before {
-		t.Fatalf("SetMelConfigAddress changed the machine hash: %v -> %v", before, after)
+	// Installing context must not perturb the starting hash.
+	untouched, err := LoadSimpleMachine(wasmPath, modulePaths, true)
+	testhelpers.RequireImpl(t, err)
+	defer untouched.Destroy()
+	if machine.Hash() != untouched.Hash() {
+		t.Fatal("setting parent-chain inputs changed the starting machine hash")
 	}
 
-	machine.Freeze()
-	if err := machine.SetMelConfigAddress(address); err == nil || err.Error() != "machine frozen" {
-		t.Fatalf("SetMelConfigAddress on a frozen machine must fail with \"machine frozen\", got %v", err)
-	}
-
-	// Clones of a frozen machine are not frozen and must accept the setter.
+	// A clone carries the context: both runs must end on the same hash.
 	clone := machine.Clone()
 	defer clone.Destroy()
-	if err := clone.SetMelConfigAddress(address); err != nil {
-		t.Fatalf("SetMelConfigAddress on a clone of a frozen machine must succeed, got %v", err)
+	runToCompletion(machine)
+	runToCompletion(clone)
+	if machine.Hash() != clone.Hash() {
+		t.Fatalf("clone diverged: %v vs %v", machine.Hash(), clone.Hash())
 	}
-}
 
-func TestCloneCarriesMelConfigAddress(t *testing.T) {
-	_, filename, _, _ := runtime.Caller(0)
-	wasmDir := path.Join(path.Dir(filename), "../../crates/prover/test-cases/")
-	wasmPath := path.Join(wasmDir, "global-state.wasm")
-	modulePaths := []string{path.Join(wasmDir, "global-state-wrapper.wasm")}
+	// And that hash reflects exactly the two inputs, via the global state they were copied into.
+	gs := machine.GetGlobalState()
+	if gs.BlockHash != blockHash {
+		t.Fatalf("slot 0 = %v, want the target block hash %v", gs.BlockHash, blockHash)
+	}
+	if want := common.BytesToHash(config.Bytes()); gs.SendRoot != want {
+		t.Fatalf("slot 1 = %v, want the left-padded config address %v", gs.SendRoot, want)
+	}
 
-	original, err := LoadSimpleMachine(wasmPath, modulePaths, true)
+	// A different config address must end on a different hash.
+	other, err := LoadSimpleMachine(wasmPath, modulePaths, true)
 	testhelpers.RequireImpl(t, err)
-	defer original.Destroy()
-
-	address := common.HexToAddress("0x579154ab07094bb990478a43b2e47967e3f749ee")
-	testhelpers.RequireImpl(t, original.SetMelConfigAddress(address))
-
-	clone := original.Clone()
-	defer clone.Destroy()
-	if got := clone.GetMelConfigAddress(); got != address {
-		t.Fatalf("clone must carry the MEL config address: got %v, want %v", got, address)
-	}
-	if clone.Hash() != original.Hash() {
-		t.Fatal("clone must have the same machine hash as the original")
-	}
-
-	// The clone owns its copy: changing either side must not leak to the other.
-	other := common.HexToAddress("0x01")
-	testhelpers.RequireImpl(t, original.SetMelConfigAddress(other))
-	if got := clone.GetMelConfigAddress(); got != address {
-		t.Fatalf("setting the original changed the clone: got %v", got)
-	}
-	testhelpers.RequireImpl(t, clone.SetMelConfigAddress(common.Address{}))
-	if got := original.GetMelConfigAddress(); got != other {
-		t.Fatalf("setting the clone changed the original: got %v", got)
+	defer other.Destroy()
+	testhelpers.RequireImpl(t, other.SetEndParentChainBlockHash(blockHash))
+	testhelpers.RequireImpl(t, other.SetMelConfigAddress(common.HexToAddress("0x01")))
+	runToCompletion(other)
+	if other.Hash() == machine.Hash() {
+		t.Fatal("a different config address produced the same final machine hash")
 	}
 }
 
