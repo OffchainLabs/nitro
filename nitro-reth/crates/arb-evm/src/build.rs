@@ -344,10 +344,9 @@ impl<'a, Evm, Spec, R: ReceiptBuilder> ArbBlockExecutor<'a, Evm, Spec, R> {
         &self.finalise_deleted
     }
 
-    /// Deduct TX_GAS from block gas budget for a failed/invalid transaction.
-    /// Call this when a user transaction fails execution so the block budget
-    /// and user-tx counter stay in sync (TX_GAS is charged for invalid txs
-    /// and userTxsProcessed is incremented).
+    /// Deduct TX_GAS from the block gas budget for a tx rejected before reaching
+    /// `execute_transaction_without_commit` (e.g. sender recovery failure); failures
+    /// inside the executor are charged automatically.
     pub fn deduct_failed_tx_gas(&mut self, is_user_tx: bool) {
         self.compute_budget.charge_failed_tx(is_user_tx);
     }
@@ -1003,7 +1002,7 @@ where
     }
 }
 
-impl<'db, DB, E, Spec, R> BlockExecutor for ArbBlockExecutor<'_, E, Spec, R>
+impl<'db, DB, E, Spec, R> ArbBlockExecutor<'_, E, Spec, R>
 where
     DB: Database + 'db,
     E: Evm<
@@ -1019,125 +1018,16 @@ where
         >,
     R::Transaction: TransactionEnvelope,
 {
-    type Transaction = R::Transaction;
-    type Receipt = R::Receipt;
-    type Evm = E;
-    type Result = EthTxResult<E::HaltReason, <R::Transaction as TransactionEnvelope>::TxType>;
-
-    fn apply_pre_execution_changes(&mut self) -> Result<(), BlockExecutionError> {
-        self.balance_ledger
-            .expect_delta(state_balance_delta(self.inner.evm().db()).unwrap_or_default());
-        self.inner.apply_pre_execution_changes()?;
-
-        // Populate header-derived fields from the EVM block/cfg environment.
-        {
-            let block = self.inner.evm().block();
-            let timestamp = revm::context::Block::timestamp(block).to::<u64>();
-            if self.arb_ctx.block_timestamp == 0 {
-                self.arb_ctx.block_timestamp = timestamp;
-            }
-            self.arb_ctx.coinbase = revm::context::Block::beneficiary(block);
-            self.arb_ctx.basefee = U256::from(revm::context::Block::basefee(block));
-            // The block env carries no chain id, so the generic execution path
-            // (e.g. re-execute) leaves it defaulted; the producer sets it via
-            // with_arb_ctx. Source it from the EVM cfg when unset so retryable
-            // auto-redeem tx hashes are correct.
-            if self.arb_ctx.chain_id == 0 {
-                self.arb_ctx.chain_id = self.inner.evm().chain_id();
-            }
-            if let Some(prevrandao) = revm::context::Block::prevrandao(block)
-                && self.arb_ctx.l1_block_number == 0
-            {
-                self.arb_ctx.l1_block_number =
-                    crate::config::l1_block_number_from_mix_hash(&prevrandao);
-            }
-        }
-
-        // Ensure L2 block number is set for precompile access.
-        // block_env.number holds L1 block number; L2 comes from the sealed header
-        // (set via arb_context_for_block or with_arb_ctx). If still 0, we're in a
-        // path where it wasn't explicitly set — this shouldn't happen in production.
-        if self.arb_ctx.l2_block_number > 0 {
-            self.precompile_ctx
-                .block
-                .cache_l1_block_number(self.arb_ctx.l2_block_number, self.arb_ctx.l1_block_number);
-        }
-
-        // Load ArbOS state parameters from the EVM database.
-        // Block-start operations (pricing model update, retryable reaping, etc.)
-        // are triggered by the startBlock internal tx, NOT here.
-        let db: &mut State<DB> = self.inner.evm_mut().db_mut();
-        let arb_state = ArbosState::open(db, SystemBurner::new(None, false))
-            .map_err(BlockExecutionError::other)?;
-        // SAFETY: see `Storage::state_mut()` invariant. The returned reference
-        // inherits the storage handle's `'a` lifetime, decoupled from `&arb_state`.
-        let state_ref = unsafe { arb_state.backing_storage.state_mut() };
-
-        let _ = arb_state.l2_pricing_state.commit_multi_gas_fees(state_ref);
-
-        if let Ok(base_fee) = arb_state.l2_pricing_state.base_fee_wei(state_ref) {
-            self.arb_ctx.basefee = base_fee;
-        }
-
-        load_state_params(
-            &mut self.arb_ctx,
-            &mut self.precompile_ctx,
-            &mut self.arb_hooks,
-            state_ref,
-            &arb_state,
-        );
-
-        self.compute_budget = ComputeBudget::new(
-            arb_state
-                .l2_pricing_state
-                .per_block_gas_limit(state_ref)
-                .unwrap_or(0),
-        );
-
-        if let Ok(l1_block_number) = arb_state.blockhashes.l1_block_number(state_ref) {
-            let lower = l1_block_number.saturating_sub(256);
-            for n in lower..l1_block_number {
-                // Reborrow `state_ref` for the read; the borrow ends before
-                // the subsequent `block_hashes.insert` writes to the cache.
-                if let Ok(Some(hash)) = arb_state.blockhashes.block_hash(state_ref, n) {
-                    state_ref.block_hashes.insert(n, hash);
-                }
-            }
-        }
-
-        // L2 block hashes for arbBlockHash(): parent from the header, deeper
-        // committed ancestors from the state provider. The producer additionally
-        // surfaces unflushed in-memory ancestors via its own header-chain walk.
-        {
-            let parent_hash = self.arb_ctx.parent_hash;
-            let current_l2 = self.arb_ctx.l2_block_number;
-            let block = std::sync::Arc::clone(&self.precompile_ctx.block);
-            populate_l2_block_hash_window(&block, current_l2, parent_hash, |n| {
-                match state_ref.database.block_hash(n) {
-                    Ok(hash) if hash != B256::ZERO => Some(hash),
-                    _ => None,
-                }
-            });
-        }
-
-        tracing::trace!(
-            target: "arb::executor",
-            l1_block = self.arb_ctx.l1_block_number,
-            delayed_msgs = self.arb_ctx.delayed_messages_read,
-            chain_id = self.arb_ctx.chain_id,
-            basefee = %self.arb_ctx.basefee,
-            arbos_version = self.arb_ctx.arbos_version,
-            has_hooks = self.arb_hooks.is_some(),
-            "starting block execution"
-        );
-
-        Ok(())
-    }
-
-    fn execute_transaction_without_commit(
+    /// Executes `tx` without committing it. Called only by
+    /// [`BlockExecutor::execute_transaction_without_commit`], which charges the block budget on
+    /// failure.
+    fn execute_transaction_impl(
         &mut self,
         tx: impl ExecutableTx<Self>,
-    ) -> Result<Self::Result, BlockExecutionError> {
+    ) -> Result<
+        EthTxResult<E::HaltReason, <R::Transaction as TransactionEnvelope>::TxType>,
+        BlockExecutionError,
+    > {
         // Decompose the transaction to extract sender, type, and gas limit.
         let (tx_env, recovered) = tx.into_parts();
         let sender = *recovered.signer();
@@ -2370,6 +2260,151 @@ where
         });
 
         Ok(output)
+    }
+}
+
+impl<'db, DB, E, Spec, R> BlockExecutor for ArbBlockExecutor<'_, E, Spec, R>
+where
+    DB: Database + 'db,
+    E: Evm<
+            DB = &'db mut State<DB>,
+            Tx: FromRecoveredTx<R::Transaction>
+                    + FromTxWithEncoded<R::Transaction>
+                    + ArbTransactionEnv,
+        >,
+    Spec: EthExecutorSpec,
+    R: ReceiptBuilder<
+            Transaction: Transaction + Encodable2718 + ArbTransactionExt,
+            Receipt: TxReceipt<Log = Log> + arb_primitives::SetArbReceiptFields,
+        >,
+    R::Transaction: TransactionEnvelope,
+{
+    type Transaction = R::Transaction;
+    type Receipt = R::Receipt;
+    type Evm = E;
+    type Result = EthTxResult<E::HaltReason, <R::Transaction as TransactionEnvelope>::TxType>;
+
+    fn apply_pre_execution_changes(&mut self) -> Result<(), BlockExecutionError> {
+        self.balance_ledger
+            .expect_delta(state_balance_delta(self.inner.evm().db()).unwrap_or_default());
+        self.inner.apply_pre_execution_changes()?;
+
+        // Populate header-derived fields from the EVM block/cfg environment.
+        {
+            let block = self.inner.evm().block();
+            let timestamp = revm::context::Block::timestamp(block).to::<u64>();
+            if self.arb_ctx.block_timestamp == 0 {
+                self.arb_ctx.block_timestamp = timestamp;
+            }
+            self.arb_ctx.coinbase = revm::context::Block::beneficiary(block);
+            self.arb_ctx.basefee = U256::from(revm::context::Block::basefee(block));
+            // The block env carries no chain id, so the generic execution path
+            // (e.g. re-execute) leaves it defaulted; the producer sets it via
+            // with_arb_ctx. Source it from the EVM cfg when unset so retryable
+            // auto-redeem tx hashes are correct.
+            if self.arb_ctx.chain_id == 0 {
+                self.arb_ctx.chain_id = self.inner.evm().chain_id();
+            }
+            if let Some(prevrandao) = revm::context::Block::prevrandao(block)
+                && self.arb_ctx.l1_block_number == 0
+            {
+                self.arb_ctx.l1_block_number =
+                    crate::config::l1_block_number_from_mix_hash(&prevrandao);
+            }
+        }
+
+        // Ensure L2 block number is set for precompile access.
+        // block_env.number holds L1 block number; L2 comes from the sealed header
+        // (set via arb_context_for_block or with_arb_ctx). If still 0, we're in a
+        // path where it wasn't explicitly set — this shouldn't happen in production.
+        if self.arb_ctx.l2_block_number > 0 {
+            self.precompile_ctx
+                .block
+                .cache_l1_block_number(self.arb_ctx.l2_block_number, self.arb_ctx.l1_block_number);
+        }
+
+        // Load ArbOS state parameters from the EVM database.
+        // Block-start operations (pricing model update, retryable reaping, etc.)
+        // are triggered by the startBlock internal tx, NOT here.
+        let db: &mut State<DB> = self.inner.evm_mut().db_mut();
+        let arb_state = ArbosState::open(db, SystemBurner::new(None, false))
+            .map_err(BlockExecutionError::other)?;
+        // SAFETY: see `Storage::state_mut()` invariant. The returned reference
+        // inherits the storage handle's `'a` lifetime, decoupled from `&arb_state`.
+        let state_ref = unsafe { arb_state.backing_storage.state_mut() };
+
+        let _ = arb_state.l2_pricing_state.commit_multi_gas_fees(state_ref);
+
+        if let Ok(base_fee) = arb_state.l2_pricing_state.base_fee_wei(state_ref) {
+            self.arb_ctx.basefee = base_fee;
+        }
+
+        load_state_params(
+            &mut self.arb_ctx,
+            &mut self.precompile_ctx,
+            &mut self.arb_hooks,
+            state_ref,
+            &arb_state,
+        );
+
+        self.compute_budget = ComputeBudget::new(
+            arb_state
+                .l2_pricing_state
+                .per_block_gas_limit(state_ref)
+                .unwrap_or(0),
+        );
+
+        if let Ok(l1_block_number) = arb_state.blockhashes.l1_block_number(state_ref) {
+            let lower = l1_block_number.saturating_sub(256);
+            for n in lower..l1_block_number {
+                // Reborrow `state_ref` for the read; the borrow ends before
+                // the subsequent `block_hashes.insert` writes to the cache.
+                if let Ok(Some(hash)) = arb_state.blockhashes.block_hash(state_ref, n) {
+                    state_ref.block_hashes.insert(n, hash);
+                }
+            }
+        }
+
+        // L2 block hashes for arbBlockHash(): parent from the header, deeper
+        // committed ancestors from the state provider. The producer additionally
+        // surfaces unflushed in-memory ancestors via its own header-chain walk.
+        {
+            let parent_hash = self.arb_ctx.parent_hash;
+            let current_l2 = self.arb_ctx.l2_block_number;
+            let block = std::sync::Arc::clone(&self.precompile_ctx.block);
+            populate_l2_block_hash_window(&block, current_l2, parent_hash, |n| {
+                match state_ref.database.block_hash(n) {
+                    Ok(hash) if hash != B256::ZERO => Some(hash),
+                    _ => None,
+                }
+            });
+        }
+
+        tracing::trace!(
+            target: "arb::executor",
+            l1_block = self.arb_ctx.l1_block_number,
+            delayed_msgs = self.arb_ctx.delayed_messages_read,
+            chain_id = self.arb_ctx.chain_id,
+            basefee = %self.arb_ctx.basefee,
+            arbos_version = self.arb_ctx.arbos_version,
+            has_hooks = self.arb_hooks.is_some(),
+            "starting block execution"
+        );
+
+        Ok(())
+    }
+
+    fn execute_transaction_without_commit(
+        &mut self,
+        tx: impl ExecutableTx<Self>,
+    ) -> Result<Self::Result, BlockExecutionError> {
+        let (tx_env, recovered) = tx.into_parts();
+        let is_user_tx = is_user_tx_type(ArbTxType::from_u8(recovered.tx().ty()).ok());
+        let result = self.execute_transaction_impl((tx_env, recovered));
+        if result.is_err() {
+            self.compute_budget.charge_failed_tx(is_user_tx);
+        }
+        result
     }
 
     fn commit_transaction(&mut self, output: Self::Result) -> Result<u64, BlockExecutionError> {

@@ -716,6 +716,8 @@ where
                 Ok(r) => r,
                 Err(e) => {
                     warn!(target: "block_producer", error = %e, "Failed to recover tx sender, skipping");
+                    // Go charges TX_GAS when types.Sender fails.
+                    executor.deduct_failed_tx_gas(true);
                     continue;
                 }
             };

@@ -12,8 +12,8 @@ use alloy_primitives::{Address, B256, Bytes, Signature, TxKind, U256};
 use arb_alloy_consensus::tx::{ArbDepositTx, ArbSubmitRetryableTx};
 use arb_evm::config::ArbEvmConfig;
 use arb_executor_tests::helpers::{
-    ExecutorScaffold, ONE_ETH, ONE_GWEI, RECIPIENT, alice, alice_key, balance_of, bob, bob_key,
-    charlie, charlie_key, deploy_contract, fund_account, nonce_of, recover, sign_legacy,
+    CHAIN_ID, ExecutorScaffold, ONE_ETH, ONE_GWEI, RECIPIENT, alice, alice_key, balance_of, bob,
+    bob_key, charlie, charlie_key, deploy_contract, fund_account, nonce_of, recover, sign_legacy,
 };
 use arb_primitives::{ArbTransactionSigned, TX_MIN_GAS, signed_tx::ArbTypedTransaction};
 use arb_test_utils::{ArbosHarness, EmptyDb};
@@ -491,4 +491,136 @@ fn deposit_counts_as_user_tx_for_pre_arbos_50_compute_gas_rejection() {
     assert_eq!(results, [true, false]);
     assert_eq!(balance_of(s.harness.state(), RECIPIENT), U256::ZERO);
     assert_eq!(balance_of(s.harness.state(), charlie()), send);
+}
+
+#[test]
+fn failed_user_tx_is_charged_tx_gas_against_the_block_budget() {
+    // Room for one TX_GAS charge, not two.
+    let per_block_gas_limit = 2 * TX_MIN_GAS - 1;
+
+    let mut s = ExecutorScaffold::new().with_funded(&[(alice(), U256::from(10u128 * ONE_ETH))]);
+    set_per_block_gas_limit(s.harness.state(), per_block_gas_limit);
+
+    let cfg = s.evm_config();
+    let env = s.evm_env();
+    let evm = cfg
+        .block_executor_factory()
+        .evm_factory()
+        .create_evm(s.harness.state(), env);
+    let exec_ctx = EthBlockExecutionCtx {
+        tx_count_hint: Some(2),
+        parent_hash: B256::ZERO,
+        parent_beacon_block_root: None,
+        ommers: &[],
+        withdrawals: None,
+        extra_data: vec![0u8; 32].into(),
+    };
+    let mut executor = cfg
+        .block_executor_factory()
+        .create_arb_executor(evm, exec_ctx, s.chain_id);
+    executor.apply_pre_execution_changes().expect("pre-exec");
+
+    let send = U256::from(ONE_ETH);
+    let transfer = |nonce: u64| {
+        sign_legacy(
+            s.chain_id,
+            nonce,
+            ONE_GWEI,
+            TX_MIN_GAS,
+            TxKind::Call(RECIPIENT),
+            send,
+            Bytes::new(),
+            alice_key(),
+        )
+    };
+
+    // Go charges TX_GAS to the block budget even for a tx that fails validation.
+    let err = executor
+        .execute_transaction_without_commit(recover(transfer(5)))
+        .expect_err("wrong-nonce transfer must be rejected");
+    assert!(
+        err.to_string().contains("nonce mismatch"),
+        "unexpected error: {err}"
+    );
+
+    let err = executor
+        .execute_transaction_without_commit(recover(transfer(0)))
+        .expect_err("transfer after a charged failure must be rejected");
+    assert!(
+        err.to_string().contains("block gas limit reached"),
+        "unexpected error: {err}"
+    );
+    let _ = executor.finish().expect("finish");
+
+    assert_eq!(balance_of(s.harness.state(), RECIPIENT), U256::ZERO);
+    assert_eq!(nonce_of(s.harness.state(), alice()), 0);
+}
+
+#[test]
+fn failed_user_tx_consumes_the_pre_arbos_50_first_user_tx_bypass() {
+    const ARBOS_VERSION: u64 = 30;
+    let per_block_gas_limit = 1_000_000;
+
+    let mut s = ExecutorScaffold::new();
+    s.harness = ArbosHarness::new()
+        .with_arbos_version(ARBOS_VERSION)
+        .with_chain_id(CHAIN_ID)
+        .initialize();
+    s = s.with_funded(&[(alice(), U256::from(10u128 * ONE_ETH))]);
+    set_per_block_gas_limit(s.harness.state(), per_block_gas_limit);
+
+    let cfg = s.evm_config();
+    let env = s.evm_env();
+    let evm = cfg
+        .block_executor_factory()
+        .evm_factory()
+        .create_evm(s.harness.state(), env);
+    let exec_ctx = EthBlockExecutionCtx {
+        tx_count_hint: Some(2),
+        parent_hash: B256::ZERO,
+        parent_beacon_block_root: None,
+        ommers: &[],
+        withdrawals: None,
+        extra_data: vec![0u8; 32].into(),
+    };
+    let mut executor = cfg
+        .block_executor_factory()
+        .create_arb_executor(evm, exec_ctx, s.chain_id);
+    executor.apply_pre_execution_changes().expect("pre-exec");
+
+    let send = U256::from(ONE_ETH);
+    let transfer = |nonce: u64, gas_limit: u64| {
+        sign_legacy(
+            s.chain_id,
+            nonce,
+            ONE_GWEI,
+            gas_limit,
+            TxKind::Call(RECIPIENT),
+            send,
+            Bytes::new(),
+            alice_key(),
+        )
+    };
+
+    let err = executor
+        .execute_transaction_without_commit(recover(transfer(5, TX_MIN_GAS)))
+        .expect_err("wrong-nonce transfer must be rejected");
+    assert!(
+        err.to_string().contains("nonce mismatch"),
+        "unexpected error: {err}"
+    );
+
+    // The failed tx still increments Go's processed user-tx count, so before ArbOS 50 the next
+    // tx doesn't get the first-user-tx exemption from the compute-gas check.
+    let err = executor
+        .execute_transaction_without_commit(recover(transfer(0, per_block_gas_limit)))
+        .expect_err("oversized transfer after a counted failure must be rejected");
+    assert!(
+        err.to_string().contains("block gas limit reached"),
+        "unexpected error: {err}"
+    );
+    let _ = executor.finish().expect("finish");
+
+    assert_eq!(balance_of(s.harness.state(), RECIPIENT), U256::ZERO);
+    assert_eq!(nonce_of(s.harness.state(), alice()), 0);
 }
