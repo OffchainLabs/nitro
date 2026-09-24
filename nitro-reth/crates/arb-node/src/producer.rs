@@ -119,6 +119,8 @@ struct ArbBlockProducerMetrics {
     backpressure_stall_seconds: Histogram,
     /// Time spent parsing a Nitro message into transactions.
     message_parse_duration_seconds: Histogram,
+    /// Time spent preparing state and the EVM before block execution.
+    preparation_duration_seconds: Histogram,
     /// Time spent recovering transaction senders in parallel.
     sender_recovery_duration_seconds: Histogram,
     /// Time spent merging, augmenting, and cleaning the execution bundle.
@@ -127,6 +129,8 @@ struct ArbBlockProducerMetrics {
     state_hashing_duration_seconds: Histogram,
     /// State-root time outside the root calculation itself, primarily overlay preparation.
     state_root_overlay_duration_seconds: Histogram,
+    /// Time spent advancing the execution and prestate caches.
+    cache_update_duration_seconds: Histogram,
     /// Time spent deriving the header, calculating body roots, and publishing canonical state.
     post_processing_duration_seconds: Histogram,
 }
@@ -440,6 +444,7 @@ where
     ) -> Result<ProducedBlock, BlockProducerError> {
         let block_start = Instant::now();
         self.drain_completed_flush();
+        let preparation_start = Instant::now();
 
         let head_num = self.head_block_number()?;
         let l2_block_number = head_num + 1;
@@ -628,9 +633,9 @@ where
             entries
         };
 
-        self.engine_metrics
-            .block_validation
-            .record_payload_validation(block_start.elapsed().as_secs_f64());
+        self.metrics
+            .preparation_duration_seconds
+            .record(preparation_start.elapsed().as_secs_f64());
         let execution_start = Instant::now();
 
         // Apply pre-execution changes (loads ArbOS state, fee accounts, block hashes).
@@ -663,9 +668,9 @@ where
         let transaction_start = Instant::now();
         let start_block_result =
             execute_and_commit_tx(&mut executor, &start_block_tx, "StartBlock");
+        start_block_result?;
         self.engine_metrics
             .record_transaction_execution(transaction_start.elapsed());
-        start_block_result?;
         all_txs.push(start_block_tx);
 
         // Warm sender caches in parallel; kinds with an embedded `from` are skipped.
@@ -736,9 +741,9 @@ where
                     let transaction_start = Instant::now();
                     let report_result =
                         execute_and_commit_tx(&mut executor, &report_tx, "BatchPostingReport");
+                    report_result?;
                     self.engine_metrics
                         .record_transaction_execution(transaction_start.elapsed());
-                    report_result?;
                     all_txs.push(report_tx);
                     continue;
                 }
@@ -768,10 +773,10 @@ where
             match exec_outcome {
                 Ok(result) => {
                     let commit_result = executor.commit_transaction(result);
-                    self.engine_metrics
-                        .record_transaction_execution(transaction_start.elapsed());
                     match commit_result {
                         Ok(_) => {
+                            self.engine_metrics
+                                .record_transaction_execution(transaction_start.elapsed());
                             all_txs.push(signed_tx);
                             if !hostio_records.is_empty() {
                                 arb_rpc::stylus_tracer::cache_trace(tx_hash, hostio_records);
@@ -783,14 +788,8 @@ where
                         }
                     }
                 }
-                Err(ref err) if is_block_gas_limit_reached(err) => {
-                    self.engine_metrics
-                        .record_transaction_execution(transaction_start.elapsed());
-                    break;
-                }
+                Err(ref err) if is_block_gas_limit_reached(err) => break,
                 Err(err) => {
-                    self.engine_metrics
-                        .record_transaction_execution(transaction_start.elapsed());
                     warn!(target: "block_producer", error = %err, "Transaction execution failed, skipping");
                 }
             }
@@ -956,21 +955,6 @@ where
             .record_state_root(&trie_updates, state_root_duration.as_secs_f64());
         self.engine_metrics
             .record_state_root_gas_bucket(gas_used, state_root_duration.as_secs_f64());
-        self.engine_metrics
-            .block_validation
-            .trie_updates_sorted_size
-            .record(
-                (trie_updates.account_nodes_ref().len()
-                    + trie_updates.removed_nodes_ref().len()
-                    + trie_updates
-                        .storage_tries_ref()
-                        .values()
-                        .map(|updates| {
-                            updates.storage_nodes_ref().len() + updates.removed_nodes_ref().len()
-                        })
-                        .sum::<usize>()) as f64,
-            );
-
         let post_processing_start = Instant::now();
         // Derive header info (send_root, send_count, etc.) from post-execution state.
         let arb_info = derive_header_info_from_state(
@@ -1056,8 +1040,13 @@ where
         let sealed = reth_primitives_traits::SealedBlock::seal_slow(block);
         let block_hash = sealed.hash();
 
+        let cache_update_start = Instant::now();
         self.advance_execution_cache(block_hash, &bundle);
         self.extend_cached_prestate(block_hash, &bundle);
+        let cache_update_duration = cache_update_start.elapsed();
+        self.metrics
+            .cache_update_duration_seconds
+            .record(cache_update_duration.as_secs_f64());
 
         // Buffer block in memory for batched persistence.
         {
@@ -1085,6 +1074,10 @@ where
                 trie_updates: Arc::new(trie_updates.into_sorted()),
                 anchored_trie_input: None,
             };
+            self.engine_metrics
+                .block_validation
+                .trie_updates_sorted_size
+                .record(computed.trie_updates.total_len() as f64);
             let executed = ExecutedBlock::new(recovered, Arc::new(exec_output), computed);
 
             self.in_memory_state
@@ -1095,7 +1088,9 @@ where
             let sealed_header = SealedHeader::new(sealed.header().clone(), sealed.hash());
             self.in_memory_state.set_canonical_head(sealed_header);
         }
-        let post_processing_duration = post_processing_start.elapsed();
+        let post_processing_duration = post_processing_start
+            .elapsed()
+            .saturating_sub(cache_update_duration);
         self.metrics
             .post_processing_duration_seconds
             .record(post_processing_duration.as_secs_f64());
@@ -1465,7 +1460,6 @@ fn drain_scheduled_txs<'a>(
         let retry_result = match retry_outcome {
             Ok(result) => result,
             Err(err) => {
-                metrics.record_transaction_execution(transaction_start.elapsed());
                 warn!(
                     target: "block_producer",
                     error = %err,
@@ -1476,7 +1470,6 @@ fn drain_scheduled_txs<'a>(
         };
 
         let commit_result = executor.commit_transaction(retry_result);
-        metrics.record_transaction_execution(transaction_start.elapsed());
         if let Err(err) = commit_result {
             warn!(
                 target: "block_producer",
@@ -1486,6 +1479,7 @@ fn drain_scheduled_txs<'a>(
             continue;
         }
 
+        metrics.record_transaction_execution(transaction_start.elapsed());
         all_txs.push(retry_signed);
         if !retry_records.is_empty() {
             arb_rpc::stylus_tracer::cache_trace(retry_hash, retry_records);
