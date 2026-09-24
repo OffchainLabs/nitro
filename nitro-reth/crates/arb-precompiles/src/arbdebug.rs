@@ -6,26 +6,23 @@ use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
 use alloy_primitives::{Address, B256, Bytes, U256};
 use alloy_sol_types::{SolError, SolEvent, SolInterface};
 use arb_context::ArbPrecompileCtx;
-use arb_storage::ARBOS_STATE_ADDRESS;
+use arb_storage::{ARBOS_STATE_ADDRESS, STORAGE_READ_GAS, STORAGE_WRITE_GAS};
 use revm::{
     precompile::{PrecompileId, PrecompileOutput, PrecompileResult},
     primitives::Log,
 };
 
-use crate::{ArbPrecompileError, interfaces::IArbDebug};
+use crate::{
+    ArbPrecompileError,
+    gas::{COPY_WORD_GAS, LOG_DATA_GAS, LOG_GAS, LOG_TOPIC_GAS},
+    interfaces::IArbDebug,
+};
 
 /// ArbDebug precompile address (0xff).
 pub const ARBDEBUG_ADDRESS: Address = Address::new([
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0xff,
 ]);
-
-const SLOAD_GAS: u64 = 800;
-const SSTORE_GAS: u64 = 20_000;
-const COPY_GAS: u64 = 3;
-const LOG_GAS: u64 = 375;
-const LOG_TOPIC_GAS: u64 = 375;
-const LOG_DATA_GAS: u64 = 8;
 
 pub fn create_arbdebug_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
     DynPrecompile::new_stateful(PrecompileId::custom("arbdebug"), move |input| {
@@ -106,15 +103,15 @@ fn handle_become_chain_owner(
         .chain_owners
         .is_member(internals, caller)
         .map_err(ArbPrecompileError::fatal)?;
-    crate::charge_storage_read(gas_used, ctx, SLOAD_GAS);
+    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
 
     if !was_member {
         arb_state
             .chain_owners
             .add(internals, caller)
             .map_err(ArbPrecompileError::fatal)?;
-        crate::charge_storage_read(gas_used, ctx, 2 * SLOAD_GAS);
-        crate::charge_storage_write(gas_used, ctx, 3 * SSTORE_GAS);
+        crate::charge_storage_read(gas_used, ctx, 2 * STORAGE_READ_GAS);
+        crate::charge_storage_write(gas_used, ctx, 3 * STORAGE_WRITE_GAS);
     }
 
     Ok(PrecompileOutput::new(
@@ -150,7 +147,7 @@ fn handle_events(
     let basic_log_gas = LOG_GAS + LOG_TOPIC_GAS * 2 + LOG_DATA_GAS * 32;
     let mixed_log_gas = LOG_GAS + LOG_TOPIC_GAS * 4 + LOG_DATA_GAS * 64;
     crate::charge_history_growth(gas_used, ctx, basic_log_gas + mixed_log_gas);
-    crate::charge_computation(gas_used, ctx, COPY_GAS * result_words);
+    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS * result_words);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),
@@ -256,7 +253,7 @@ fn handle_overwrite_contract_code(
     out.resize(64 + padded_len, 0);
 
     let result_words = (out.len() as u64).div_ceil(32);
-    crate::charge_computation(gas_used, ctx, COPY_GAS.saturating_mul(result_words));
+    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS.saturating_mul(result_words));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),

@@ -325,7 +325,6 @@ dependencies = [
  "k256",
  "rand",
  "rand_pcg",
- "sha2 0.10.9",
  "spin",
  "tiny-keccak",
  "validation",
@@ -1300,28 +1299,6 @@ name = "itoa"
 version = "1.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "49f1f14873335454500d59611f1cf4a4b0f786f9ac11f4312a78e4cf2566695b"
-
-[[package]]
-name = "jit"
-version = "0.1.0"
-dependencies = [
- "arbutil",
- "brotli",
- "caller-env",
- "clap",
- "eyre",
- "hex",
- "libc",
- "prover",
- "rand",
- "serde",
- "serde_json",
- "stylus",
- "thiserror 1.0.69",
- "validation",
- "wasmer",
- "wasmer-compiler-cranelift",
-]
 
 [[package]]
 name = "js-sys"
@@ -2408,7 +2385,6 @@ dependencies = [
  "arbutil",
  "clap",
  "eyre",
- "jit",
  "prover",
  "rand",
  "strum",

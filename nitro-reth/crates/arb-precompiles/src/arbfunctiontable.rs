@@ -8,15 +8,13 @@ use alloy_sol_types::SolInterface;
 use arb_context::ArbPrecompileCtx;
 use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
 
-use crate::{ArbPrecompileError, interfaces::IArbFunctionTable};
+use crate::{ArbPrecompileError, gas::COPY_WORD_GAS, interfaces::IArbFunctionTable};
 
 /// ArbFunctionTable precompile address (0x68).
 pub const ARBFUNCTIONTABLE_ADDRESS: Address = Address::new([
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x68,
 ]);
-
-const COPY_GAS: u64 = 3;
 
 pub fn create_arbfunctiontable_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
     DynPrecompile::new_stateful(PrecompileId::custom("arbfunctiontable"), move |input| {
@@ -62,7 +60,7 @@ fn handler(input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResu
         )),
         // Size: no-op returning 0. Cost = OpenArbosState + argsCost + 1-word resultCost.
         ArbFunctionTableCalls::size(_) => {
-            crate::charge_computation(&mut gas_used, ctx, COPY_GAS);
+            crate::charge_computation(&mut gas_used, ctx, COPY_WORD_GAS);
             Ok(PrecompileOutput::new(
                 gas_used.min(gas_limit),
                 U256::ZERO.to_be_bytes::<32>().to_vec().into(),

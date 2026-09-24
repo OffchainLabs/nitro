@@ -19,6 +19,9 @@ pub use signed_tx::{
     SubmitRetryableInfo,
 };
 
+/// Minimum gas charged for every transaction.
+pub const TX_MIN_GAS: u64 = 21_000;
+
 /// Arbitrum node primitives for use with reth's `NodePrimitives` trait.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ArbPrimitives;

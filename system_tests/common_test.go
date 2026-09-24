@@ -17,6 +17,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"reflect"
 	"strconv"
@@ -856,10 +857,9 @@ func releaseRoom(name string, weight int64) {
 }
 
 // runningLocked records an admitted slot and schedules its return, unlocking
-// cond.L. Both triggers are load-bearing: cancellation returns each node's
-// weight as a multi-node test like TestMockChallengeManagerAsserterIncorrect
-// tears them down, and cleanup covers a t.Fatal inside Build, which leaves the
-// caller's cancel closure unbuilt.
+// cond.L. Both triggers are load-bearing. Cancellation returns each node's
+// weight as a multi-node test tears them down. Cleanup covers a t.Fatal inside
+// Build, which aborts the test before the caller builds its cancel closure.
 func runningLocked(t testing.TB, ctx context.Context, weight int64) {
 	name := t.Name()
 	current := globalCollection.running[name]
@@ -3102,31 +3102,37 @@ func recordBlock(t *testing.T, block uint64, builder *NodeBuilder, targets ...ra
 }
 
 func populateMachineDir(t *testing.T, cr *github.ConsensusRelease) string {
+	assets, err := cr.RequiredAssets()
+	Require(t, err)
 	baseDir := t.TempDir()
 	machineDir := baseDir + "/machines"
-	err := os.Mkdir(machineDir, 0755)
+	err = os.Mkdir(machineDir, 0755)
 	Require(t, err)
-	err = os.Mkdir(machineDir+"/latest", 0755)
+	latestDir := machineDir + "/latest"
+	err = os.Mkdir(latestDir, 0755)
 	Require(t, err)
 	mrFile, err := os.Create(machineDir + "/latest/module-root.txt")
 	Require(t, err)
 	_, err = mrFile.WriteString(cr.WavmModuleRoot)
 	Require(t, err)
-	machResp, err := http.Get(cr.MachineWavmURL.String())
-	Require(t, err)
-	defer machResp.Body.Close()
-	machineFile, err := os.Create(machineDir + "/latest/machine.v2.wavm.br")
-	Require(t, err)
-	_, err = io.Copy(machineFile, machResp.Body)
-	Require(t, err)
-	replayResp, err := http.Get(cr.ReplayWasmURL.String())
-	Require(t, err)
-	defer replayResp.Body.Close()
-	replayFile, err := os.Create(machineDir + "/latest/replay.wasm")
-	Require(t, err)
-	_, err = io.Copy(replayFile, replayResp.Body)
-	Require(t, err)
+	for name, assetURL := range assets {
+		downloadFile(t, assetURL, latestDir+"/"+name)
+	}
 	return machineDir
+}
+
+func downloadFile(t *testing.T, source url.URL, path string) {
+	resp, err := http.Get(source.String())
+	Require(t, err)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		Fatal(t, "failed to download", source.String(), resp.Status)
+	}
+	file, err := os.Create(path)
+	Require(t, err)
+	defer file.Close()
+	_, err = io.Copy(file, resp.Body)
+	Require(t, err)
 }
 func sequenceTransactions(
 	t *testing.T,

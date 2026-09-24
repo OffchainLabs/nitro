@@ -50,9 +50,6 @@ on:
       run-l3challenge:
         required: false
         type: boolean
-      run-legacy-challenge:
-        required: false
-        type: boolean
       run-race:
         required: false
         type: boolean
@@ -423,13 +420,6 @@ jobs:
           ${{ github.workspace }}/.github/workflows/gotestsum.sh
           --tags challengetest --run TestL3Challenge --timeout 70m $COVER
           --junitfile test-results/junit-l3challenge.xml
-
-      - name: run legacy challenge tests
-        if: inputs.run-legacy-challenge
-        run: >-
-          ${{ github.workspace }}/.github/workflows/gotestsum.sh --tags legacychallengetest
-          --run TestChallenge --timeout 60m $COVER
-          --junitfile test-results/junit-legacy-challenge.xml
 
       # --------------------- STYLUS MODE ---------------------
 

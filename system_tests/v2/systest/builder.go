@@ -45,6 +45,7 @@ type builder struct {
 	skipOnRace       bool
 	skipChainOwner   bool
 	exposeRPC        bool
+	exclusive        bool
 
 	validation   bool
 	followerExec string
@@ -219,6 +220,7 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		Category:       b.category,
 		Topology:       b.topology,
 		Timeout:        b.timeout,
+		Exclusive:      b.exclusive,
 		SkipChainOwner: b.skipChainOwner,
 		ExposeRPC:      b.exposeRPC,
 		arbOSInit:      b.arbOSInit,

@@ -20,7 +20,7 @@ func TestAcquireOrReportDropReportsError(t *testing.T) {
 	sema := semaphore.NewWeighted(int64(weightMax))
 	rt := &recordingT{}
 	item := scheduledTest{Spec: Spec{Name: "X", Weight: weightLight}}
-	if acquireOrReport(rt, ctx, sema, item) {
+	if acquireOrReport(rt, ctx, sema, item, int64(item.Spec.Weight)) {
 		t.Fatal("acquire on a cancelled context must return false")
 	}
 	if rt.errCount() != 1 {
@@ -32,7 +32,7 @@ func TestAcquireOrReportSucceeds(t *testing.T) {
 	sema := semaphore.NewWeighted(int64(weightMax))
 	rt := &recordingT{}
 	item := scheduledTest{Spec: Spec{Name: "X", Weight: weightLight}}
-	if !acquireOrReport(rt, context.Background(), sema, item) {
+	if !acquireOrReport(rt, context.Background(), sema, item, int64(item.Spec.Weight)) {
 		t.Fatal("acquire with available capacity must return true")
 	}
 	if rt.errCount() != 0 {
@@ -164,6 +164,50 @@ func TestRunPoolRespectsWeightCapacity(t *testing.T) {
 	}
 	if peak == 0 {
 		t.Fatal("no items ran")
+	}
+}
+
+// TestRunPoolExclusiveRunsAlone asserts that an exclusive item never overlaps
+// another. The exclusive items sit mid-queue to keep schedule's sort out of the check.
+func TestRunPoolExclusiveRunsAlone(t *testing.T) {
+	const capacity = 4
+	var items []scheduledTest
+	items = append(items, poolItems("light", 6, weightLight)...)
+	for _, name := range []string{"exclusive0", "exclusive1"} {
+		items = append(items, scheduledTest{Spec: Spec{Name: name, Weight: weightLight, Exclusive: true}})
+	}
+	items = append(items, poolItems("after", 6, weightLight)...)
+
+	var mu sync.Mutex
+	var cur int
+	var exclusiveRunning string
+	ran := map[string]bool{}
+	t.Run("pool", func(t *testing.T) {
+		runPool(t, capacity, items, func(t *testing.T, item scheduledTest) {
+			mu.Lock()
+			if exclusiveRunning != "" {
+				t.Errorf("%s started while %s was running", item.Spec.Name, exclusiveRunning)
+			}
+			if item.Spec.Exclusive {
+				if cur != 0 {
+					t.Errorf("%s started with %d items running, want it alone", item.Spec.Name, cur)
+				}
+				exclusiveRunning = item.Spec.Name
+			}
+			cur++
+			ran[item.Spec.Name] = true
+			mu.Unlock()
+			time.Sleep(time.Millisecond) // hold the slot so overlaps surface
+			mu.Lock()
+			if item.Spec.Exclusive {
+				exclusiveRunning = ""
+			}
+			cur--
+			mu.Unlock()
+		})
+	})
+	if len(ran) != len(items) {
+		t.Fatalf("ran %d items, want %d", len(ran), len(items))
 	}
 }
 
