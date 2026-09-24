@@ -21,6 +21,8 @@ use eyre::{Result, WrapErr, bail, ensure, eyre};
 use fnv::FnvHashMap as HashMap;
 use lazy_static::lazy_static;
 use num_derive::FromPrimitive;
+// Only the native step loop decodes argument data; wasm builds of the prover never do.
+#[cfg(feature = "native")]
 use num_traits::FromPrimitive as _;
 #[cfg(feature = "rayon")]
 use rayon::prelude::*;
