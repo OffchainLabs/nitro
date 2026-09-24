@@ -10,9 +10,9 @@ use arb_primitives::{
     TX_MIN_GAS,
     multigas::{MultiGas, ResourceKind},
 };
+use arbos::l1_pricing::TX_DATA_NON_ZERO_GAS_EIP2028;
 
 const TX_GAS_CREATE: u64 = 53_000;
-const TX_DATA_NONZERO: u64 = 16; // TxDataNonZeroGasEIP2028
 const TX_DATA_ZERO: u64 = 4; // TxDataZeroGas
 const INIT_CODE_WORD: u64 = 2; // InitCodeWordGas
 const ACCESS_LIST_ADDRESS: u64 = 2_400; // TxAccessListAddressGas
@@ -45,7 +45,8 @@ pub fn intrinsic_multigas(input: IntrinsicInput) -> MultiGas {
     } else {
         0
     };
-    let calldata = input.nonzero_bytes * TX_DATA_NONZERO + input.zero_bytes * TX_DATA_ZERO;
+    let calldata =
+        input.nonzero_bytes * TX_DATA_NON_ZERO_GAS_EIP2028 + input.zero_bytes * TX_DATA_ZERO;
     let access = input.access_list_addresses * ACCESS_LIST_ADDRESS
         + input.access_list_keys * ACCESS_LIST_KEY;
     let auth = input.auth_list_len * AUTH_ACCOUNT;

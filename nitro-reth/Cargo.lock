@@ -1331,6 +1331,7 @@ dependencies = [
  "arb-storage-errors",
  "arb-stylus",
  "arbos",
+ "arbutil",
  "parking_lot",
  "revm",
  "thiserror 2.0.18",
