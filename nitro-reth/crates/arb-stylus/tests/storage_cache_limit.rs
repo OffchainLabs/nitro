@@ -18,7 +18,7 @@ mod common;
 use alloy_primitives::{Address, U256};
 use arb_stylus::{
     Ink, StylusEvmApi,
-    config::{CompileConfig, StylusConfig},
+    config::{StylusConfig, compile_config},
     evm_api_impl::{JournalAccess, StylusFrame},
     native::NativeInstance,
     run::RunProgram,
@@ -96,7 +96,7 @@ const WAT_CACHE_THEN_FLUSH: &str = r#"
 /// Run `wat` touching `slots` distinct storage slots against a fresh
 /// `StylusEvmApi` capped at `limit` over `journal`.
 fn run(wat: &str, slots: usize, limit: u32, journal: &mut MockJournal) -> UserOutcome {
-    let compile = CompileConfig::version(1, true).expect("compile config v1");
+    let compile = compile_config(1, true).expect("compile config v1");
     let config = StylusConfig::default();
     let wasm = wat::parse_str(wat).expect("wat compiles");
 
