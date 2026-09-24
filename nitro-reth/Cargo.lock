@@ -1359,7 +1359,9 @@ dependencies = [
 name = "arb-replay"
 version = "0.1.5"
 dependencies = [
+ "alloy-primitives",
  "arb-stylus",
+ "arb-wavmio",
  "brotli 0.1.0",
  "caller-env",
  "wasmer",
@@ -1568,6 +1570,14 @@ dependencies = [
  "derive_more 2.1.1",
  "reth-primitives-traits",
  "reth-transaction-pool",
+]
+
+[[package]]
+name = "arb-wavmio"
+version = "0.1.5"
+dependencies = [
+ "alloy-primitives",
+ "arbutil",
 ]
 
 [[package]]
