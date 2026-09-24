@@ -1,2 +1,2 @@
 ### Configuration
-- Require Nitro genesis to be provided through chain-info or `--genesis`
+- **Breaking:** legacy Arbitrum genesis rejected by `--chain`; use chain-info or `--genesis`.
