@@ -214,7 +214,7 @@ func activateProgram(
 ) (*activationInfo, error) {
 	nodeConfig := GetStylusConfig(db)
 	if !runCtx.IsExecutedOnChain() && !nodeConfig.AllowRpcActivation {
-		return nil, ErrRpcActivationNotAllowed
+		return nil, fmt.Errorf("%w: %w", ErrProgramActivation, ErrRpcActivationNotAllowed)
 	}
 
 	moduleActivationMandatory := true
