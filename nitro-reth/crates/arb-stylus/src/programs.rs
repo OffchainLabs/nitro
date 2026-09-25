@@ -47,6 +47,9 @@ unsafe extern "C" {
     /// Returns the type of request `id`; writes its payload length through `len_ptr`.
     pub fn get_request(id: u32, len_ptr: *mut u32) -> u32;
 
+    /// Copies the payload of request `id` into `data_ptr`; one-shot.
+    pub fn get_request_data(id: u32, data_ptr: *mut u8);
+
     /// Unlinks the current program.
     pub fn pop();
 }

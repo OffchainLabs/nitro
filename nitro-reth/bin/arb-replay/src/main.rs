@@ -72,11 +72,12 @@ fn stylus_activation() {
 /// Links and starts the fixture program, reads its first request and pops it; echoes each result.
 #[cfg(target_family = "wasm")]
 fn stylus_program_lifecycle() {
-    use arb_stylus::programs::{get_request, new_program, pop, start_program};
+    use alloy_primitives::hex;
+    use arb_stylus::programs::{get_request, get_request_data, new_program, pop, start_program};
 
     let p = arb_replay::NEW_PROGRAM_PARAMS;
     let mut req_len = 0u32;
-    let (module, req_id, req_type) = unsafe {
+    let (module, req_id, req_type, req_data) = unsafe {
         let module = new_program(
             p.module_hash.as_ptr(),
             p.calldata.as_ptr(),
@@ -87,11 +88,14 @@ fn stylus_program_lifecycle() {
         );
         let req_id = start_program(module);
         let req_type = get_request(req_id, &mut req_len);
+        let mut req_data = vec![0u8; req_len as usize];
+        get_request_data(req_id, req_data.as_mut_ptr());
         pop();
-        (module, req_id, req_type)
+        (module, req_id, req_type, req_data)
     };
     println!(
-        "arb-replay stylus lifecycle: ok (module {module}, req {req_id}, type {req_type}, len {req_len})"
+        "arb-replay stylus lifecycle: ok (module {module}, req {req_id}, type {req_type}, len {req_len}, data {})",
+        hex::encode(&req_data),
     );
 }
 
