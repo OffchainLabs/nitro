@@ -9,7 +9,6 @@ import (
 	"math/big"
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
-	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
 
@@ -17,6 +16,7 @@ import (
 	"github.com/offchainlabs/nitro/solgen/go/localgen"
 	"github.com/offchainlabs/nitro/solgen/go/node_interfacegen"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
+	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
@@ -159,14 +159,17 @@ func depositEth(env *systest.Env, amount *big.Int) {
 	env.L2.EnsureTxSucceeded(env.LookupL2Tx(receipt))
 }
 
-// bindOutbox binds the rollup's outbox, which the harness records nowhere.
-// The bridge's allowed-outbox list is the only way to reach its address.
 func bindOutbox(env *systest.Env) *bridgegen.Outbox {
-	bridge, err := bridgegen.NewBridge(env.L1.Info.GetAddress("Bridge"), env.L1.Client)
-	env.Require(err, "NewBridge")
-	addr, err := bridge.AllowedOutboxList(&bind.CallOpts{Context: env.Ctx}, common.Big0)
-	env.Require(err, "AllowedOutboxList")
+	addr, err := bindRollup(env).Outbox(&bind.CallOpts{Context: env.Ctx})
+	env.Require(err, "Outbox")
 	outbox, err := bridgegen.NewOutbox(addr, env.L1.Client)
 	env.Require(err, "NewOutbox")
 	return outbox
+}
+
+// bindRollup binds the rollup the staking follower posts assertions to.
+func bindRollup(env *systest.Env) *rollupgen.RollupUserLogic {
+	rollup, err := rollupgen.NewRollupUserLogic(env.L2.Consensus.DeployInfo.Rollup, env.L1.Client)
+	env.Require(err, "NewRollupUserLogic")
+	return rollup
 }
