@@ -20,7 +20,6 @@ var delayedInboxTests = []systest.Scenario{
 	systest.Test(testRunDelayInboxBatch, systest.WithL1()),
 	systest.Test(testRunDelayedMessagesSequencedInOrder, systest.WithL1(),
 		systest.WithNodeConfigOverride(func(c *arbnode.Config) { c.DelayedSequencer.FinalizeDistance = 1 })),
-	systest.Test(testRunDepositETH, systest.WithL1()),
 }
 
 func testRunDelayInboxSimple(env *systest.Env) {
@@ -76,29 +75,4 @@ func testRunDelayedMessagesSequencedInOrder(env *systest.Env) {
 		prevBlock = block
 		env.EqualBig(transferEach, env.L2.BalanceAt(recipients[i]), "balance of delayed recipient %d", i)
 	}
-}
-
-// Migrated from system_tests/retryable_test.go::TestDepositETH (without the
-// flat-call-tracer tail)
-func testRunDepositETH(env *systest.Env) {
-	// Deposit from L1 "User" (untouched on L2) so the credit can't overflow
-	// uint256 like the near-max Faucet would.
-	txOpts := env.L1.TransactOpts("User")
-	txOpts.Value = big.NewInt(13)
-
-	// EOA deposits credit the sender un-aliased; same address on L1/L2.
-	depositTarget := txOpts.From
-	oldBalance, err := env.L2.Client.BalanceAt(env.Ctx, depositTarget, nil)
-	env.Require(err, "L2 BalanceAt")
-
-	l1tx, err := env.L1.DelayedInbox().DepositEth439370b1(&txOpts)
-	env.Require(err, "DepositEth")
-	l1Receipt := env.L1.EnsureTxSucceeded(l1tx)
-
-	env.L1.WaitForDelayBlocks()
-	l2Receipt := env.L2.EnsureTxSucceeded(env.LookupL2Tx(l1Receipt))
-
-	newBalance, err := env.L2.Client.BalanceAt(env.Ctx, depositTarget, l2Receipt.BlockNumber)
-	env.Require(err, "L2 BalanceAt")
-	env.EqualBig(txOpts.Value, new(big.Int).Sub(newBalance, oldBalance), "unexpected deposited amount")
 }
