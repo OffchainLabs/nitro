@@ -33,6 +33,23 @@ proc_alive() {
     [[ -n $state && $state != Z* ]]
 }
 
+# A hung npm's main thread sits in a futex wait. The other threads' state and
+# kernel stacks are what show what it waits on.
+dump_threads() {
+    local pid task
+    [[ -d /proc/$1 ]] || return 0
+    [[ -n ${GITHUB_ACTIONS:-} ]] && echo "::group::Threads of the hung npm ci"
+    for pid in $(pgrep -g "$1"); do
+        echo "### pid $pid: $(tr '\0' ' ' <"/proc/$pid/cmdline")"
+        for task in /proc/"$pid"/task/*; do
+            echo "thread ${task##*/} $(cat "$task/comm"): $(sed 's/.*) //' "$task/stat" | cut -d' ' -f1) $(cat "$task/wchan")"
+            sudo -n cat "$task/stack" 2>/dev/null
+        done
+        ls -l "/proc/$pid/fd"
+    done
+    [[ -n ${GITHUB_ACTIONS:-} ]] && echo "::endgroup::"
+}
+
 for attempt in $(seq 1 "$attempts"); do
     npm "$@" ci &
     pid=$!
@@ -48,6 +65,7 @@ for attempt in $(seq 1 "$attempts"); do
     fi
 
     warn "npm ci attempt $attempt of $attempts hung after ${timeout_secs}s"
+    dump_threads "$pid" >&2
     kill -TERM -- "-$pid" 2>/dev/null
     for _ in {1..10}; do
         proc_alive "$pid" || break
