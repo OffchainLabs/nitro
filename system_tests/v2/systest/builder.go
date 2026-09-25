@@ -48,9 +48,7 @@ type builder struct {
 	exclusive        bool
 
 	validation   bool
-	fastConfirm  bool
-	safeConfirm  bool
-	safeUnmet    bool
+	fastConfirm  FastConfirmMode
 	followerExec string
 
 	postHooks []Hook
@@ -114,19 +112,10 @@ func (b *builder) validate() {
 	if len(b.followerExecOverrides) > 0 && b.topology != TopologyMultiNode && b.topology != TopologyStakingValidation {
 		panic("systest: WithFollowerExecConfigOverride requires a topology with a follower node")
 	}
-	if b.fastConfirm && (b.safeConfirm || b.safeUnmet) {
-		panic("systest: WithFastConfirmation conflicts with the Safe fast-confirmation options")
-	}
-	if b.safeConfirm && b.safeUnmet {
-		panic("systest: WithSafeFastConfirmation conflicts with WithSafeFastConfirmationWithoutQuorum")
-	}
-	if b.anyFastConfirm() && b.topology != TopologyStakingValidation {
+	if b.fastConfirm != FastConfirmOff && b.topology != TopologyStakingValidation {
 		panic("systest: fast confirmation requires WithStakingValidation")
 	}
 }
-
-// anyFastConfirm reports whether any fast-confirmation option is set.
-func (b *builder) anyFastConfirm() bool { return b.fastConfirm || b.safeConfirm || b.safeUnmet }
 
 // validates reports whether any node in this test runs block validation:
 // requested via WithValidation, or TopologyStakingValidation's staker follower (buildFollowerNode).
@@ -227,23 +216,21 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		name = name + "/" + nameSuffix
 	}
 	return Spec{
-		Name:            name,
-		Weight:          b.weight(),
-		ArbOSVersion:    b.arbOS,
-		StateScheme:     b.stateScheme,
-		DBEngine:        b.dbEngine,
-		Category:        b.category,
-		Topology:        b.topology,
-		Timeout:         b.timeout,
-		Exclusive:       b.exclusive,
-		SkipChainOwner:  b.skipChainOwner,
-		ExposeRPC:       b.exposeRPC,
-		arbOSInit:       b.arbOSInit,
-		Validate:        b.validation,
-		FastConfirm:     b.fastConfirm,
-		SafeFastConfirm: b.safeConfirm,
-		SafeQuorumUnmet: b.safeUnmet,
-		FollowerExec:    b.followerExec,
+		Name:           name,
+		Weight:         b.weight(),
+		ArbOSVersion:   b.arbOS,
+		StateScheme:    b.stateScheme,
+		DBEngine:       b.dbEngine,
+		Category:       b.category,
+		Topology:       b.topology,
+		Timeout:        b.timeout,
+		Exclusive:      b.exclusive,
+		SkipChainOwner: b.skipChainOwner,
+		ExposeRPC:      b.exposeRPC,
+		arbOSInit:      b.arbOSInit,
+		Validate:       b.validation,
+		FastConfirm:    b.fastConfirm,
+		FollowerExec:   b.followerExec,
 	}
 }
 

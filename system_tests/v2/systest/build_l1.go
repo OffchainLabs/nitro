@@ -100,7 +100,7 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 	}
 
 	deployParams := rollupDeployParamsFor(spec, l1.info)
-	if spec.SafeFastConfirm || spec.SafeQuorumUnmet {
+	if spec.FastConfirm == FastConfirmSafe || spec.FastConfirm == FastConfirmSafeWithoutQuorum {
 		safe := deployFastConfirmSafe(t, ctx, l1.info, l1.client,
 			[]common.Address{l1.info.GetAddress("Validator"), l1.info.GetAddress("Validator2")})
 		l1.info.SetContract("FastConfirmSafe", safe)
@@ -307,13 +307,13 @@ type rollupDeployParams struct {
 }
 
 func rollupDeployParamsFor(spec Spec, parentInfo *arbtest.BlockchainTestInfo) rollupDeployParams {
-	switch {
-	case spec.FastConfirm:
+	switch spec.FastConfirm {
+	case FastConfirmValidator:
 		return rollupDeployParams{
 			ConfirmPeriodBlocks:   fastConfirmPeriodBlocks,
 			AnyTrustFastConfirmer: parentInfo.GetAddress("Validator"),
 		}
-	case spec.SafeFastConfirm, spec.SafeQuorumUnmet:
+	case FastConfirmSafe, FastConfirmSafeWithoutQuorum:
 		// The confirmer is the Safe, which buildL1L2Node deploys once the
 		// owners exist.
 		return rollupDeployParams{ConfirmPeriodBlocks: fastConfirmPeriodBlocks}

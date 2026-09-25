@@ -65,7 +65,7 @@ type followerParams struct {
 // posting any of its own.
 func followersFor(spec Spec) []followerParams {
 	primary := followerParams{name: "follower", validatorAccount: "Validator", strategy: "MakeNodes"}
-	if !spec.SafeFastConfirm {
+	if spec.FastConfirm != FastConfirmSafe {
 		return []followerParams{primary}
 	}
 	return []followerParams{
@@ -125,7 +125,7 @@ func tuneBoldStakerForSimulatedL1(nodeConfig *arbnode.Config, spec Spec, fp foll
 	nodeConfig.Bold.RPCBlockNumber = "latest"
 	nodeConfig.Bold.StateProviderConfig.CheckBatchFinality = false
 	nodeConfig.Bold.StateProviderConfig.ValidatorName = fp.name
-	if spec.FastConfirm || spec.SafeFastConfirm || spec.SafeQuorumUnmet {
+	if spec.FastConfirm != FastConfirmOff {
 		nodeConfig.Bold.EnableFastConfirmation = true
 		// Lowering this pays off only for fast confirmation. Under ordinary
 		// confirmation a per-second retry on every posted assertion starves the

@@ -93,6 +93,16 @@ const (
 	TopologyStakingValidation                 // L1 + sequencer L2 + follower L2 running block validation + staker
 )
 
+// FastConfirmMode selects the rollup's AnyTrustFastConfirmer, if any.
+type FastConfirmMode int
+
+const (
+	FastConfirmOff               FastConfirmMode = iota // no fast confirmer
+	FastConfirmValidator                                // the staking follower's own validator
+	FastConfirmSafe                                     // a Safe both staking followers' validators own, so neither confirms alone
+	FastConfirmSafeWithoutQuorum                        // the same Safe with only the first staker, so its threshold stays out of reach
+)
+
 // Spec is the resolved per-variant config. Scenarios receive it by value on
 // Env.Spec, so any mutation is local to that scenario and affects nothing else.
 type Spec struct {
@@ -116,16 +126,10 @@ type Spec struct {
 	arbOSInit *params.ArbOSInit
 	// Validate requests block validation (JIT) for this node.
 	Validate bool
-	// FastConfirm makes the staking follower's validator the rollup's
-	// AnyTrustFastConfirmer, and stretches the confirmation period out of reach
-	// so only fast confirmation can advance the confirmed assertion.
-	FastConfirm bool
-	// SafeFastConfirm points AnyTrustFastConfirmer at a Safe owned by both
-	// staking followers' validators, so neither confirms without the other.
-	SafeFastConfirm bool
-	// SafeQuorumUnmet builds the same Safe but only the first staker, leaving
-	// the Safe's threshold out of reach however long a scenario waits.
-	SafeQuorumUnmet bool
+	// FastConfirm picks the rollup's AnyTrustFastConfirmer. Any mode but
+	// FastConfirmOff stretches the confirmation period out of reach, so only
+	// fast confirmation can advance the confirmed assertion.
+	FastConfirm FastConfirmMode
 	// FollowerExec is the external exec client binary the follower runs on,
 	// attached over RPC. Empty = in-process geth.
 	FollowerExec string

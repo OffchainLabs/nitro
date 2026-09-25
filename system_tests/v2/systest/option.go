@@ -374,10 +374,7 @@ func WithStakingValidation() TestOption {
 // WithStakingValidation.
 func WithFastConfirmation() TestOption {
 	return func(b *builder) {
-		if b.fastConfirm {
-			panic("systest: WithFastConfirmation applied twice")
-		}
-		b.fastConfirm = true
+		setFastConfirm(b, FastConfirmValidator)
 	}
 }
 
@@ -386,10 +383,7 @@ func WithFastConfirmation() TestOption {
 // option builds the second follower. Requires WithStakingValidation.
 func WithSafeFastConfirmation() TestOption {
 	return func(b *builder) {
-		if b.safeConfirm {
-			panic("systest: WithSafeFastConfirmation applied twice")
-		}
-		b.safeConfirm = true
+		setFastConfirm(b, FastConfirmSafe)
 	}
 }
 
@@ -399,10 +393,7 @@ func WithSafeFastConfirmation() TestOption {
 // WithStakingValidation.
 func WithSafeFastConfirmationWithoutQuorum() TestOption {
 	return func(b *builder) {
-		if b.safeUnmet {
-			panic("systest: WithSafeFastConfirmationWithoutQuorum applied twice")
-		}
-		b.safeUnmet = true
+		setFastConfirm(b, FastConfirmSafeWithoutQuorum)
 	}
 }
 
@@ -415,6 +406,32 @@ func setTopology(b *builder, topo Topology, name string) {
 		panic(fmt.Sprintf("systest: %s conflicts with another topology option", name))
 	}
 	b.topology = topo
+}
+
+// setFastConfirm picks the fast confirmer, rejecting a second fast-confirmation
+// option.
+func setFastConfirm(b *builder, mode FastConfirmMode) {
+	if b.fastConfirm == mode {
+		panic(fmt.Sprintf("systest: %s applied twice", mode.option()))
+	}
+	if b.fastConfirm != FastConfirmOff {
+		panic(fmt.Sprintf("systest: %s conflicts with %s", mode.option(), b.fastConfirm.option()))
+	}
+	b.fastConfirm = mode
+}
+
+// option names the TestOption that selects m.
+func (m FastConfirmMode) option() string {
+	switch m {
+	case FastConfirmValidator:
+		return "WithFastConfirmation"
+	case FastConfirmSafe:
+		return "WithSafeFastConfirmation"
+	case FastConfirmSafeWithoutQuorum:
+		return "WithSafeFastConfirmationWithoutQuorum"
+	default:
+		return fmt.Sprintf("FastConfirmMode(%d)", int(m))
+	}
 }
 
 // Compose collapses multiple TestOptions into one — used to define presets:
