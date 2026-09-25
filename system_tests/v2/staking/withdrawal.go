@@ -29,9 +29,6 @@ var withdrawalTests = []systest.Scenario{
 // reaches the receiver once the containing assertion confirms and the proof is
 // executed on the outbox.
 func testRunWithdrawalNormalConfirmation(env *systest.Env) {
-	stopBackgroundTxs := startBackgroundTxs(env)
-	defer stopBackgroundTxs()
-
 	// The outbox pays a withdrawal out of the bridge's balance, which only
 	// deposits put there. On a chain that has never bridged, execution reverts
 	// with BridgeCallFailed however sound the proof is.
@@ -59,9 +56,6 @@ func testRunWithdrawalNormalConfirmation(env *systest.Env) {
 // calldata calls its L1 target when the outbox executes it. The L1 gas rules
 // Amsterdam reprices (EIP-8037, EIP-8038, EIP-2780) apply to that call.
 func testRunWithdrawalExecutesL1Calldata(env *systest.Env) {
-	stopBackgroundTxs := startBackgroundTxs(env)
-	defer stopBackgroundTxs()
-
 	l1Auth := env.L1.TransactOpts("User")
 	simpleAddr, deployTx, simple, err := localgen.DeploySimple(&l1Auth, env.L1.Client)
 	env.Require(err, "DeploySimple")
