@@ -67,6 +67,13 @@ mod tests {
         );
     }
 
+    /// Parity with Go's `big.Int.Uint64` on a counter too large for 64 bits.
+    #[test]
+    fn slot_to_u64_truncates_the_high_bits() {
+        let value = B256::from(U256::from(u64::MAX) + U256::from(1) + U256::from(7));
+        assert_eq!(slot_to_u64(value), 7);
+    }
+
     #[test]
     fn slot_value_reads_the_low_eight_bytes() {
         assert_eq!(slot_to_u64(B256::ZERO), 0);

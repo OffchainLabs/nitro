@@ -455,6 +455,29 @@ mod tests {
         out
     }
 
+    /// The per-node screen passes both of these, and the branch check never
+    /// fires; only the cumulative guard in `extend` stops the walk, where
+    /// `Nibbles::extend` would otherwise panic.
+    #[test]
+    fn a_path_that_overruns_only_once_accumulated_is_an_error() {
+        let target = B256::repeat_byte(0xab);
+        // A leaf holding a single nibble, legal on its own.
+        let leaf = two_item_node(&packed_path(LeafNode::ODD_FLAG | 0x0c, &[]), &[0x01]);
+        let leaf_hash = keccak256(&leaf);
+        // An extension carrying all 64, also legal on its own.
+        let extension = two_item_node(
+            &packed_path(ExtensionNode::EVEN_FLAG, target.as_slice()),
+            leaf_hash.as_slice(),
+        );
+        let extension_hash = keccak256(&extension);
+
+        let nodes = HashMap::from([(extension_hash, extension), (leaf_hash, leaf)]);
+        assert_eq!(
+            read_trie_value(&nodes, extension_hash, target),
+            Err(TrieWalkError::OversizedPath { hash: leaf_hash })
+        );
+    }
+
     /// A resolver that refuses for a reason other than not holding the node
     /// keeps its cause, rather than reading as an incomplete proof.
     #[test]
