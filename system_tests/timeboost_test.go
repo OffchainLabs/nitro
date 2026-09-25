@@ -1811,12 +1811,13 @@ func setupExpressLaneAuction(
 	bidValidator.Start(ctx)
 
 	auctioneerCfg := &timeboost.AuctioneerServerConfig{
-		SequencerEndpoint:      fmt.Sprintf("http://localhost:%d", seqPort),
-		AuctionContractAddress: proxyAddr.Hex(),
-		RedisURL:               redisURL,
-		ConsumerConfig:         pubsub.TestConsumerConfig,
-		DbDirectory:            dbDirPath,
-		StreamTimeout:          time.Minute,
+		SequencerEndpoint:         fmt.Sprintf("http://localhost:%d", seqPort),
+		AuctionContractAddress:    proxyAddr.Hex(),
+		RedisURL:                  redisURL,
+		ConsumerConfig:            pubsub.TestConsumerConfig,
+		DbDirectory:               dbDirPath,
+		StreamTimeout:             time.Minute,
+		AuctionResolutionWaitTime: timeboost.TestAuctioneerServerConfig.AuctionResolutionWaitTime,
 		Wallet: genericconf.WalletConfig{
 			PrivateKey: testhelpers.PrivateKeyToHex(seqInfo.Accounts["AuctionContract"].PrivateKey),
 		},
