@@ -9,6 +9,8 @@
 //! The header's hash is the one that comes from outside the walk, so its bytes
 //! are hashed before decoding; everything below is content-addressed.
 
+use std::collections::BTreeMap;
+
 use alloy_consensus::Header;
 use alloy_primitives::{Address, B256, U256, keccak256};
 use alloy_trie::{EMPTY_ROOT_HASH, TrieAccount};
@@ -157,16 +159,20 @@ impl AccumulatorRequest<'_> {
 }
 
 /// One accumulator access off the Bridge, as recorded and as read back.
+///
+/// The accumulators are keyed by array index, so a consumer looks up the index
+/// it wants rather than tracking where it sat in the request. A duplicated
+/// index collapses, and the order the request happened to use is not carried.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccumulatorReads {
     /// `delayedInboxAccs.length`.
     pub delayed_count: u64,
     /// `sequencerInboxAccs.length`.
     pub batch_count: u64,
-    /// The delayed accumulators asked for, in request order.
-    pub delayed_accs: Vec<B256>,
-    /// The sequencer accumulators asked for, in request order.
-    pub sequencer_accs: Vec<B256>,
+    /// `delayedInboxAccs[index]` for each index asked for.
+    pub delayed_accs: BTreeMap<u64, B256>,
+    /// `sequencerInboxAccs[index]` for each index asked for.
+    pub sequencer_accs: BTreeMap<u64, B256>,
 }
 
 /// Reads the Bridge's accumulators as of one block, from preimages alone.
@@ -266,12 +272,12 @@ impl<R: PreimageResolver> AccumulatorReader<R> {
             delayed_accs: request
                 .delayed
                 .iter()
-                .map(|i| self.delayed_acc(*i))
+                .map(|i| Ok((*i, self.delayed_acc(*i)?)))
                 .collect::<Result<_, _>>()?,
             sequencer_accs: request
                 .sequencer
                 .iter()
-                .map(|n| self.sequencer_acc(*n))
+                .map(|n| Ok((*n, self.sequencer_acc(*n)?)))
                 .collect::<Result<_, _>>()?,
         })
     }
@@ -373,8 +379,10 @@ mod tests {
         );
     }
 
+    /// Requested back to front, so the map is keyed by index rather than
+    /// carrying wherever an index happened to sit in the request.
     #[test]
-    fn read_returns_the_requested_indices_in_request_order() {
+    fn read_keys_by_index_whatever_order_was_requested() {
         let fixture = bridge_fixture();
         let delayed: Vec<u64> = (0..DELAYED_ACCS.len() as u64).rev().collect();
         let sequencer: Vec<u64> = (0..SEQUENCER_ACCS.len() as u64).rev().collect();
@@ -394,8 +402,16 @@ mod tests {
             AccumulatorReads {
                 delayed_count: DELAYED_ACCS.len() as u64,
                 batch_count: SEQUENCER_ACCS.len() as u64,
-                delayed_accs: DELAYED_ACCS.iter().rev().map(|a| word(*a)).collect(),
-                sequencer_accs: SEQUENCER_ACCS.iter().rev().map(|a| word(*a)).collect(),
+                delayed_accs: DELAYED_ACCS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, a)| (i as u64, word(*a)))
+                    .collect(),
+                sequencer_accs: SEQUENCER_ACCS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, a)| (i as u64, word(*a)))
+                    .collect(),
             }
         );
     }

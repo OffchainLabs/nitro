@@ -181,8 +181,8 @@ mod tests {
             AccumulatorReads {
                 delayed_count: DELAYED_COUNT,
                 batch_count: BATCH_COUNT,
-                delayed_accs: vec![word(DELAYED_ACC)],
-                sequencer_accs: vec![word(BATCH_ACC)],
+                delayed_accs: [(DELAYED_INDEX, word(DELAYED_ACC))].into(),
+                sequencer_accs: [(BATCH_INDEX, word(BATCH_ACC))].into(),
             }
         );
     }
@@ -328,7 +328,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(reads.batch_count, BATCH_COUNT);
-        assert_eq!(reads.sequencer_accs, vec![B256::ZERO]);
+        assert_eq!(reads.sequencer_accs, [(9, B256::ZERO)].into());
         assert_proven(
             &keccak_bucket(&preimages),
             fixture.storage_root(BRIDGE),
@@ -355,11 +355,11 @@ mod tests {
     async fn a_replay_reads_back_every_request_shape() {
         // One past the last live index, where a replay learns the array ended.
         const PAST_END: u64 = BATCH_COUNT;
-        let reads = |delayed: Vec<B256>, sequencer: Vec<B256>| AccumulatorReads {
+        let reads = |delayed: &[(u64, B256)], sequencer: &[(u64, B256)]| AccumulatorReads {
             delayed_count: DELAYED_COUNT,
             batch_count: BATCH_COUNT,
-            delayed_accs: delayed,
-            sequencer_accs: sequencer,
+            delayed_accs: delayed.iter().copied().collect(),
+            sequencer_accs: sequencer.iter().copied().collect(),
         };
 
         let cases = [
@@ -368,42 +368,52 @@ mod tests {
                 bridge: BRIDGE,
                 delayed: &[],
                 sequencer: &[],
-                want: reads(vec![], vec![]),
+                want: reads(&[], &[]),
             },
             RoundTrip {
                 name: "in range",
                 bridge: BRIDGE,
                 delayed: &[DELAYED_INDEX],
                 sequencer: &[BATCH_INDEX],
-                want: reads(vec![word(DELAYED_ACC)], vec![word(BATCH_ACC)]),
+                want: reads(
+                    &[(DELAYED_INDEX, word(DELAYED_ACC))],
+                    &[(BATCH_INDEX, word(BATCH_ACC))],
+                ),
             },
             RoundTrip {
                 name: "past the end",
                 bridge: BRIDGE,
                 delayed: &[],
                 sequencer: &[PAST_END],
-                want: reads(vec![], vec![B256::ZERO]),
+                want: reads(&[], &[(PAST_END, B256::ZERO)]),
             },
             RoundTrip {
                 name: "straddling the end",
                 bridge: BRIDGE,
                 delayed: &[],
                 sequencer: &[BATCH_INDEX, PAST_END],
-                want: reads(vec![], vec![word(BATCH_ACC), B256::ZERO]),
+                want: reads(
+                    &[],
+                    &[(BATCH_INDEX, word(BATCH_ACC)), (PAST_END, B256::ZERO)],
+                ),
             },
             RoundTrip {
+                // A duplicate collapses: the map is keyed by index.
                 name: "duplicate indices",
                 bridge: BRIDGE,
                 delayed: &[],
                 sequencer: &[BATCH_INDEX, BATCH_INDEX],
-                want: reads(vec![], vec![word(BATCH_ACC), word(BATCH_ACC)]),
+                want: reads(&[], &[(BATCH_INDEX, word(BATCH_ACC))]),
             },
             RoundTrip {
                 name: "uneven lists",
                 bridge: BRIDGE,
                 delayed: &[DELAYED_INDEX],
                 sequencer: &[BATCH_INDEX, PAST_END],
-                want: reads(vec![word(DELAYED_ACC)], vec![word(BATCH_ACC), B256::ZERO]),
+                want: reads(
+                    &[(DELAYED_INDEX, word(DELAYED_ACC))],
+                    &[(BATCH_INDEX, word(BATCH_ACC)), (PAST_END, B256::ZERO)],
+                ),
             },
             RoundTrip {
                 name: "absent bridge",
@@ -413,8 +423,8 @@ mod tests {
                 want: AccumulatorReads {
                     delayed_count: 0,
                     batch_count: 0,
-                    delayed_accs: vec![B256::ZERO],
-                    sequencer_accs: vec![B256::ZERO],
+                    delayed_accs: [(0, B256::ZERO)].into(),
+                    sequencer_accs: [(0, B256::ZERO)].into(),
                 },
             },
         ];
@@ -499,20 +509,25 @@ mod tests {
 
         assert_eq!(replayed.batch_count, DEEP_ACCS);
         assert_eq!(replayed.delayed_count, DEEP_ACCS);
-        for (slot_index, (sequencer, delayed)) in indices
-            .iter()
-            .zip(replayed.sequencer_accs.iter().zip(&replayed.delayed_accs))
-        {
-            let (want_sequencer, want_delayed) = if *slot_index < DEEP_ACCS {
+        for index in &indices {
+            let (want_sequencer, want_delayed) = if *index < DEEP_ACCS {
                 (
-                    B256::from(deep_sequencer_acc(*slot_index)),
-                    B256::from(deep_delayed_acc(*slot_index)),
+                    B256::from(deep_sequencer_acc(*index)),
+                    B256::from(deep_delayed_acc(*index)),
                 )
             } else {
                 (B256::ZERO, B256::ZERO)
             };
-            assert_eq!(*sequencer, want_sequencer, "sequencer[{slot_index}]");
-            assert_eq!(*delayed, want_delayed, "delayed[{slot_index}]");
+            assert_eq!(
+                replayed.sequencer_accs.get(index),
+                Some(&want_sequencer),
+                "sequencer[{index}]"
+            );
+            assert_eq!(
+                replayed.delayed_accs.get(index),
+                Some(&want_delayed),
+                "delayed[{index}]"
+            );
         }
     }
 
@@ -755,8 +770,12 @@ mod tests {
             AccumulatorReads {
                 delayed_count: SPLIT_DELAYED_COUNT,
                 batch_count: SPLIT_BATCH_COUNT,
-                delayed_accs: vec![word(SPLIT_DELAYED_ACCS[0])],
-                sequencer_accs: SPLIT_BATCH_ACCS.iter().copied().map(word).collect(),
+                delayed_accs: [(0, word(SPLIT_DELAYED_ACCS[0]))].into(),
+                sequencer_accs: SPLIT_BATCH_ACCS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, a)| (i as u64, word(*a)))
+                    .collect(),
             }
         );
     }
@@ -802,11 +821,11 @@ mod tests {
             ),
             (
                 array_element_slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, 4),
-                replayed.sequencer_accs[0],
+                replayed.sequencer_accs[&4],
             ),
             (
                 array_element_slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, 2),
-                replayed.delayed_accs[0],
+                replayed.delayed_accs[&2],
             ),
         ] {
             assert_slot_proven(
