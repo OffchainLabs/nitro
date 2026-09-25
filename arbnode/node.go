@@ -359,7 +359,6 @@ type Node struct {
 	configFetcher            ConfigFetcher
 	ctx                      context.Context
 	ConsensusExecutionSyncer *ConsensusExecutionSyncer
-	sequencerInbox           *SequencerInbox
 }
 
 type ConfigFetcher interface {
@@ -1343,7 +1342,6 @@ func createNodeImpl(
 		configFetcher:            configFetcher,
 		ctx:                      ctx,
 		ConsensusExecutionSyncer: consensusExecutionSyncer,
-		sequencerInbox:           sequencerInbox,
 	}, nil
 }
 
@@ -1516,7 +1514,7 @@ func (n *Node) Start(ctx context.Context) error {
 	}
 	// Even if the sequencer coordinator will populate this backlog,
 	// we want to make sure it's populated before any clients connect.
-	if err = n.TxStreamer.PopulateFeedBacklog(ctx); err != nil {
+	if err = n.TxStreamer.PopulateFeedBacklog(); err != nil {
 		return fmt.Errorf("error populating feed backlog on startup: %w", err)
 	}
 	if n.MELRPCClient != nil {

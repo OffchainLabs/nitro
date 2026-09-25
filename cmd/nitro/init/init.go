@@ -1690,7 +1690,7 @@ func testUpdateTxIndex(executionDB ethdb.Database, chainConfig *params.ChainConf
 }
 
 // InitReorg rewinds the node to the batch requested by --init.reorg-to-*.
-func InitReorg(initConfig conf.InitConfig, chainConfig *params.ChainConfig, inboxTracker *arbnode.InboxTracker, txStreamer *arbnode.TransactionStreamer) error {
+func InitReorg(initConfig conf.InitConfig, chainConfig *params.ChainConfig, inboxTracker *arbnode.InboxTracker) error {
 	if inboxTracker == nil {
 		return errors.New("init reorg requested, but node has no inbox tracker")
 	}
