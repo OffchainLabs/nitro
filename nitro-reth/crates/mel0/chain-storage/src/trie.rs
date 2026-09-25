@@ -21,7 +21,7 @@ use alloy_trie::{
 };
 use arb_da_provider::PreimageType;
 
-use crate::preimage::PreimageResolver;
+use crate::preimage::{PreimageError, PreimageResolver};
 
 /// How many nibbles a key has: 32 bytes, two nibbles each.
 const PATH_NIBBLES: usize = 64;
@@ -31,6 +31,10 @@ const PATH_NIBBLES: usize = 64;
 pub enum TrieWalkError {
     #[error("trie node {hash} is missing, so the key cannot be resolved")]
     MissingNode { hash: B256 },
+
+    /// The resolver refused for a reason other than not holding the node.
+    #[error("cannot fetch trie node {hash}: {source}")]
+    Unresolved { hash: B256, source: PreimageError },
 
     #[error("trie node {hash} is not valid RLP: {message}")]
     UndecodableNode { hash: B256, message: String },
@@ -66,10 +70,14 @@ pub(crate) fn read_trie_value<R: PreimageResolver>(
         // look up; `source_hash` names the recorded node it came from.
         let (node, source_hash) = match next {
             TrieNodeRef::Hash(hash) => {
-                // However it failed, the walk cannot fetch this node.
+                // An unrecorded node is the ordinary case and stays
+                // MissingNode; anything else keeps its cause.
                 let node_rlp = resolver
                     .resolve_typed_preimage(PreimageType::Keccak256, hash)
-                    .map_err(|_| TrieWalkError::MissingNode { hash })?;
+                    .map_err(|source| match source {
+                        PreimageError::NotFound { .. } => TrieWalkError::MissingNode { hash },
+                        source => TrieWalkError::Unresolved { hash, source },
+                    })?;
                 (decode_node(&node_rlp, hash)?, hash)
             }
             TrieNodeRef::Inline {
@@ -437,6 +445,37 @@ mod tests {
         let mut out = vec![flag_byte];
         out.extend_from_slice(packed_nibbles);
         out
+    }
+
+    /// A resolver that refuses for a reason other than not holding the node
+    /// keeps its cause, rather than reading as an incomplete proof.
+    #[test]
+    fn a_resolver_that_refuses_is_distinct_from_a_missing_node() {
+        struct WrongScheme;
+        impl PreimageResolver for WrongScheme {
+            fn resolve_typed_preimage(
+                &self,
+                ty: PreimageType,
+                _hash: B256,
+            ) -> Result<Vec<u8>, PreimageError> {
+                Err(PreimageError::UnsupportedType {
+                    ty,
+                    want: PreimageType::Sha2_256,
+                })
+            }
+        }
+
+        let root = B256::repeat_byte(0xaa);
+        assert_eq!(
+            read_trie_value(&WrongScheme, root, B256::repeat_byte(1)),
+            Err(TrieWalkError::Unresolved {
+                hash: root,
+                source: PreimageError::UnsupportedType {
+                    ty: PreimageType::Keccak256,
+                    want: PreimageType::Sha2_256,
+                },
+            })
+        );
     }
 
     /// The decoder would assert on this path if it were not screened first.
