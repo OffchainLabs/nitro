@@ -50,6 +50,17 @@ unsafe extern "C" {
     /// Copies the payload of request `id` into `data_ptr`; one-shot.
     pub fn get_request_data(id: u32, data_ptr: *mut u8);
 
+    /// Stores the reply to request `id`: gas cost, result and raw data. Must precede
+    /// `send_response`.
+    pub fn set_response(
+        id: u32,
+        gas: u64,
+        result_ptr: *const u8,
+        result_len: u32,
+        raw_data_ptr: *const u8,
+        raw_data_len: u32,
+    );
+
     /// Unlinks the current program.
     pub fn pop();
 }

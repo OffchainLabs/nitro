@@ -69,28 +69,37 @@ fn stylus_activation() {
     );
 }
 
-/// Links and starts the fixture program, reads its first request and pops it; echoes each result.
+/// Links and starts the fixture program, answers its first request, pops it; echoes each result.
 #[cfg(target_family = "wasm")]
 fn stylus_program_lifecycle() {
     use alloy_primitives::hex;
-    use arb_stylus::programs::{get_request, get_request_data, new_program, pop, start_program};
+    use arb_stylus::programs;
 
-    let p = arb_replay::NEW_PROGRAM_PARAMS;
+    let params = arb_replay::NEW_PROGRAM_PARAMS;
+    let response = arb_replay::SET_RESPONSE_PARAMS;
     let mut req_len = 0u32;
     let (module, req_id, req_type, req_data) = unsafe {
-        let module = new_program(
-            p.module_hash.as_ptr(),
-            p.calldata.as_ptr(),
-            p.calldata.len() as u32,
-            p.config,
-            p.evm_data,
-            p.gas,
+        let module = programs::new_program(
+            params.module_hash.as_ptr(),
+            params.calldata.as_ptr(),
+            params.calldata.len() as u32,
+            params.config,
+            params.evm_data,
+            params.gas,
         );
-        let req_id = start_program(module);
-        let req_type = get_request(req_id, &mut req_len);
+        let req_id = programs::start_program(module);
+        let req_type = programs::get_request(req_id, &mut req_len);
         let mut req_data = vec![0u8; req_len as usize];
-        get_request_data(req_id, req_data.as_mut_ptr());
-        pop();
+        programs::get_request_data(req_id, req_data.as_mut_ptr());
+        programs::set_response(
+            req_id,
+            response.gas,
+            response.result.as_ptr(),
+            response.result.len() as u32,
+            response.raw_data.as_ptr(),
+            response.raw_data.len() as u32,
+        );
+        programs::pop();
         (module, req_id, req_type, req_data)
     };
     println!(
