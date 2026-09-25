@@ -25,9 +25,6 @@ var withdrawalTests = []systest.Scenario{
 	systest.Test(testRunWithdrawalExecutesL1Calldata, systest.WithStakingValidation()),
 }
 
-// testRunWithdrawalNormalConfirmation asserts that ETH sent to L1 through ArbSys
-// reaches the receiver once the containing assertion confirms and the proof is
-// executed on the outbox.
 func testRunWithdrawalNormalConfirmation(env *systest.Env) {
 	// The outbox pays a withdrawal out of the bridge's balance, which only
 	// deposits put there. On a chain that has never bridged, execution reverts
@@ -52,9 +49,8 @@ func testRunWithdrawalNormalConfirmation(env *systest.Env) {
 	env.EqualBig(withdrawAmount, env.L1.BalanceAt(receiver), "receiver balance on L1")
 }
 
-// testRunWithdrawalExecutesL1Calldata asserts that an L2-to-L1 message carrying
-// calldata calls its L1 target when the outbox executes it. The L1 gas rules
-// Amsterdam reprices (EIP-8037, EIP-8038, EIP-2780) apply to that call.
+// testRunWithdrawalExecutesL1Calldata covers the outbox's L1 call under the gas
+// rules Amsterdam reprices (EIP-8037, EIP-8038, EIP-2780).
 func testRunWithdrawalExecutesL1Calldata(env *systest.Env) {
 	l1Auth := env.L1.TransactOpts("User")
 	simpleAddr, deployTx, simple, err := localgen.DeploySimple(&l1Auth, env.L1.Client)
