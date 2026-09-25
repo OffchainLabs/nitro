@@ -74,7 +74,7 @@ func TestTimeboostTxsTimeoutByBlock(t *testing.T) {
 	Require(t, err)
 
 	placeBidsAndDecideWinner(t, ctx, seqClient, seqInfo, auctionContract, "Bob", "Alice", bobBidderClient, aliceBidderClient, roundDuration)
-	time.Sleep(roundTimingInfo.TimeTilNextRound())
+	sleepUntilNextRound(roundTimingInfo)
 
 	chainId, err := seqClient.ChainID(ctx)
 	Require(t, err)
@@ -239,7 +239,7 @@ func testAuctionResolutionDuringATie(t *testing.T, multiRuns bool) {
 		if aliceHasWon && bobHasWon {
 			break
 		}
-		time.Sleep(roundTimingInfo.TimeTilNextRound())
+		sleepUntilNextRound(roundTimingInfo)
 	}
 }
 
@@ -273,7 +273,7 @@ func testTxsHandlingDuringSequencerSwap(t *testing.T, dueToCrash bool) {
 	Require(t, err)
 
 	placeBidsAndDecideWinner(t, ctx, seqClientB, seqInfo, auctionContract, "Bob", "Alice", bobBidderClient, aliceBidderClient, roundDuration)
-	time.Sleep(roundTimingInfo.TimeTilNextRound())
+	sleepUntilNextRound(roundTimingInfo)
 
 	// Prepare a client that can submit txs to the sequencer via the express lane.
 	chainId, err := seqClientB.ChainID(ctx)
@@ -401,7 +401,7 @@ func TestTimeboostForwardingExpressLaneTxsFlaky(t *testing.T) {
 	Require(t, err)
 
 	placeBidsAndDecideWinner(t, ctx, seqClient, seqInfo, auctionContract, "Bob", "Alice", bobBidderClient, aliceBidderClient, roundDuration)
-	time.Sleep(roundTimingInfo.TimeTilNextRound())
+	sleepUntilNextRound(roundTimingInfo)
 
 	chainId, err := seqClient.ChainID(ctx)
 	Require(t, err)
@@ -463,7 +463,7 @@ func TestTimeboostExpressLaneTransactionHandlingComplexFlaky(t *testing.T) {
 
 	// Bob will win the auction and become controller for next round = x
 	placeBidsAndDecideWinner(t, ctx, seqClient, seqInfo, auctionContract, "Bob", "Alice", bobBidderClient, aliceBidderClient, roundDuration)
-	time.Sleep(roundTimingInfo.TimeTilNextRound())
+	sleepUntilNextRound(roundTimingInfo)
 
 	// Check that Bob's tx gets priority since he's the controller
 	verifyControllerAdvantage(t, ctx, seqClient, bobExpressLaneClient, seqInfo, "Bob", "Alice")
@@ -540,7 +540,7 @@ func TestTimeboostExpressLaneTransactionHandling(t *testing.T) {
 	Require(t, err)
 
 	placeBidsAndDecideWinner(t, ctx, seqClient, seqInfo, auctionContract, "Bob", "Alice", bobBidderClient, aliceBidderClient, roundDuration)
-	time.Sleep(roundTimingInfo.TimeTilNextRound())
+	sleepUntilNextRound(roundTimingInfo)
 
 	chainId, err := seqClient.ChainID(ctx)
 	Require(t, err)
@@ -1158,7 +1158,7 @@ func TestTimeboostSequencerFeed_ExpressLaneAuction_ExpressLaneTxsHaveAdvantageFl
 	Require(t, err)
 
 	placeBidsAndDecideWinner(t, ctx, seqClient, seqInfo, auctionContract, "Bob", "Alice", bobBidderClient, aliceBidderClient, roundDuration)
-	time.Sleep(roundTimingInfo.TimeTilNextRound())
+	sleepUntilNextRound(roundTimingInfo)
 
 	chainId, err := seqClient.ChainID(ctx)
 	Require(t, err)
@@ -1204,7 +1204,7 @@ func TestTimeboostSequencerFeed_ExpressLaneAuction_InnerPayloadNoncesAreRespecte
 	Require(t, err)
 
 	placeBidsAndDecideWinner(t, ctx, seqClient, seqInfo, auctionContract, "Bob", "Alice", bobBidderClient, aliceBidderClient, roundDuration)
-	time.Sleep(roundTimingInfo.TimeTilNextRound())
+	sleepUntilNextRound(roundTimingInfo)
 
 	// Prepare a client that can submit txs to the sequencer via the express lane.
 	bobPriv := seqInfo.Accounts["Bob"].PrivateKey
@@ -1880,9 +1880,20 @@ func setupExpressLaneAuction(
 
 	// Wait until the next timeboost round + a few milliseconds.
 	t.Logf("Alice and Bob are now deposited into the autonomous auction contract, waiting %v for bidding round..., timestamp %v", waitTime, time.Now())
-	time.Sleep(roundTimingInfo.TimeTilNextRound())
+	sleepUntilNextRound(roundTimingInfo)
 	t.Logf("Reached the bidding round at %v", time.Now())
 	return proxyAddr, alice, bob, roundDuration, builderSeq, cleanupSeq, extraNode, cleanupExtraNode, bidValidator
+}
+
+// sleepUntilNextRound returns once RoundNumber has moved past the round current at the call.
+// The sleep runs on the monotonic clock and can end before the wall clock reaches the boundary.
+func sleepUntilNextRound(roundTimingInfo *timeboost.RoundTimingInfo) {
+	now := time.Now()
+	nextRound := roundTimingInfo.RoundNumberAt(now) + 1
+	time.Sleep(roundTimingInfo.TimeTilNextRoundAt(now))
+	for roundTimingInfo.RoundNumber() < nextRound {
+		time.Sleep(time.Millisecond)
+	}
 }
 
 func awaitAuctionResolved(
