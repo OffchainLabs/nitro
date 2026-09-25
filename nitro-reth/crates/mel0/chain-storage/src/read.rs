@@ -672,6 +672,88 @@ mod tests {
         ));
     }
 
+    /// These strings reach logs through `ProofError::Read`, and every other
+    /// error test matches the variant only, so a garbled message would pass.
+    #[test]
+    fn every_storage_read_error_reads_as_intended() {
+        let hash = B256::repeat_byte(0x11);
+        let root = B256::repeat_byte(0x22);
+        let slot_key = B256::repeat_byte(0x33);
+        let missing = || TrieWalkError::MissingNode { hash };
+        let missing_text = missing().to_string();
+
+        let cases = [
+            (
+                StorageReadError::HeaderUnresolved {
+                    block_hash: hash,
+                    source: PreimageError::NotFound {
+                        ty: PreimageType::Keccak256,
+                        hash,
+                    },
+                },
+                format!(
+                    "no header preimage for block {hash}: no Keccak256 preimage recorded for {hash}"
+                ),
+            ),
+            (
+                StorageReadError::HeaderPreimageMismatch {
+                    block_hash: hash,
+                    computed: root,
+                },
+                format!("the bytes served for block {hash} hash to {root}"),
+            ),
+            (
+                StorageReadError::MalformedHeader {
+                    block_hash: hash,
+                    source: alloy_rlp::Error::InputTooShort,
+                },
+                format!(
+                    "the header preimage for block {hash} is not a valid header: input too short"
+                ),
+            ),
+            (
+                StorageReadError::AccountUnresolved {
+                    address: BRIDGE,
+                    state_root: root,
+                    source: Box::new(missing()),
+                },
+                format!("cannot resolve account {BRIDGE} under state root {root}: {missing_text}"),
+            ),
+            (
+                StorageReadError::SlotUnresolved {
+                    address: BRIDGE,
+                    slot: slot_key,
+                    storage_root: root,
+                    source: Box::new(missing()),
+                },
+                format!(
+                    "cannot resolve {BRIDGE} slot {slot_key} under storage root {root}: {missing_text}"
+                ),
+            ),
+            (
+                StorageReadError::MalformedAccountLeaf {
+                    address: BRIDGE,
+                    source: alloy_rlp::Error::UnexpectedString,
+                },
+                format!("account leaf for {BRIDGE} is not a valid account: unexpected string"),
+            ),
+            (
+                StorageReadError::MalformedStorageLeaf {
+                    address: BRIDGE,
+                    slot: slot_key,
+                    source: alloy_rlp::Error::UnexpectedList,
+                },
+                format!(
+                    "storage leaf for {BRIDGE} slot {slot_key} is not a valid word: unexpected list"
+                ),
+            ),
+        ];
+
+        for (err, want) in cases {
+            assert_eq!(err.to_string(), want);
+        }
+    }
+
     /// Trailing bytes after a valid word are a place two replay implementations
     /// could disagree, so the decode consumes the leaf exactly.
     #[test]
