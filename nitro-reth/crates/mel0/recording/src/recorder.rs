@@ -14,12 +14,12 @@ use crate::{
 };
 
 /// Records what a replay needs to read the Bridge accumulators at
-/// `block_hash`: the header, the account, both lengths, and the requested
-/// elements — in a single `eth_getProof`.
+/// `block_hash`: the header, then the account, both lengths and the requested
+/// elements in a single `eth_getProof`.
 ///
 /// The lengths are always read, since a replay consults them every block.
-/// Indices past the end record an exclusion proof and read as zero, which is
-/// how a replay learns the array ended.
+/// Indices past the end record an exclusion proof and read as zero, so a
+/// replay can ask for them without a missing-node error.
 ///
 /// On error, nothing is recorded.
 pub async fn read_and_record_bridge_accumulators<P: ParentChainProofReader>(

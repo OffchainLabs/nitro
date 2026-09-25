@@ -175,7 +175,7 @@ fn has_oversized_path(raw: &[u8]) -> bool {
     );
     let path_nibbles = packed_nibble_bytes * 2 + usize::from(odd);
 
-    // `Nibbles::unpack` asserts at 32 packed bytes; `join` at 64 nibbles.
+    // `Nibbles::unpack` asserts past 32 packed bytes; `join` past 64 nibbles.
     packed_nibble_bytes > B256::len_bytes() || path_nibbles > PATH_NIBBLES
 }
 

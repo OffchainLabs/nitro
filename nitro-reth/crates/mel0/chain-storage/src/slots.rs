@@ -4,10 +4,14 @@
 
 use alloy_primitives::{B256, U256, keccak256};
 
-/// The compiled `AbsBridge` layout (`forge inspect`), identical on ERC20
-/// chains. Consensus once a module root ships; keep in sync with the contracts.
+// The compiled `AbsBridge` layout (`forge inspect`), identical on ERC20
+// chains. Consensus once a module root ships; keep in sync with the contracts.
+
+/// `delayedInboxAccs`: its length, and the base its elements hash from.
 pub const BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT: u64 = 6;
+/// `sequencerInboxAccs`: its length, and the base its elements hash from.
 pub const BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT: u64 = 7;
+/// `rollup`.
 pub const BRIDGE_ROLLUP_ADDR_SLOT: u64 = 8;
 
 /// The 32-byte storage key of a top-level slot.
