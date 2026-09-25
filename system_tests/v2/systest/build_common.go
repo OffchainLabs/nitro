@@ -207,7 +207,7 @@ func createBlockChain(
 	initReader := statetransfer.NewMemoryInitDataReader(&l2Info.ArbInitData)
 	coreCacheConfig := gethexec.DefaultCacheConfigWithExtraFor(&execCfg.Caching, false, false)
 	blockchain, err := gethexec.WriteOrTestBlockChain(
-		executionDB, coreCacheConfig, initReader, chainConfig, arbOSInit, nil, initMsg,
+		executionDB, coreCacheConfig, initReader, chainConfig, arbOSInit, liveTracer(t, execCfg), initMsg,
 		&gethexec.ConfigDefault.TxIndexer, 0, execCfg.ExposeMultiGas)
 	if err != nil {
 		t.Fatalf("WriteOrTestBlockChain: %v", err)
