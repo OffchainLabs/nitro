@@ -16,9 +16,8 @@ var fastConfirmTests = []systest.Scenario{
 		systest.WithStakingValidation(), systest.WithFastConfirmation()),
 }
 
-// testRunFastConfirmation asserts that the staker confirms an assertion through
-// the fast-confirmation path. The rollup's confirmation period is far out of
-// reach here. Nothing else could have moved the confirmed assertion.
+// testRunFastConfirmation runs with the rollup's confirmation period out of
+// reach, so nothing but fast confirmation could move the confirmed assertion.
 func testRunFastConfirmation(env *systest.Env) {
 	rollup := bindRollup(env)
 	genesis := latestConfirmed(env, rollup)
