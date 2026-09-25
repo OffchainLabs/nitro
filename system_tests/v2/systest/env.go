@@ -133,7 +133,7 @@ func (e *Env) WaitFor(desc string, fn func() bool) {
 }
 
 // l1BlocksPerPoll is how many parent-chain blocks WaitForL1State mines per
-// iteration. The devnet L1 mints on demand. A confirmation period elapses only
+// iteration. The devnet L1 mines on demand. A confirmation period elapses only
 // as fast as the wait mines through it.
 const l1BlocksPerPoll = 5
 
