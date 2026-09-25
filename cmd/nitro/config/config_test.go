@@ -63,20 +63,13 @@ func TestSeqConfig(t *testing.T) {
 // A dev chain deploys Stylus programs over RPC, so --dev has to turn on the
 // activations a production node refuses by default.
 func TestDevEnablesRpcStylusActivation(t *testing.T) {
-	plain, _, err := ParseNode(context.Background(), []string{
-		"--chain.id", "412346",
-		"--execution.forwarding-target", "null",
-		"--persistent.chain", t.TempDir(),
-	})
+	plain, _, err := ParseNode(context.Background(), strings.Split("--chain.id 412346 --execution.forwarding-target null", " "))
 	Require(t, err)
 	if plain.Execution.StylusTarget.AllowRpcActivation {
 		t.Error("a node that was not told otherwise should refuse RPC activation")
 	}
 
-	dev, _, err := ParseNode(context.Background(), []string{
-		"--dev",
-		"--persistent.chain", t.TempDir(),
-	})
+	dev, _, err := ParseNode(context.Background(), []string{"--dev"})
 	Require(t, err)
 	if !dev.Execution.StylusTarget.AllowRpcActivation {
 		t.Error("--dev should allow RPC activation")

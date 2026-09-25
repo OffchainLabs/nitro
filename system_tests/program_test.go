@@ -1014,6 +1014,9 @@ func TestProgramCreate(t *testing.T) {
 }
 
 func testCreate(t *testing.T, jit bool, builderOpts ...func(*NodeBuilder)) {
+	builderOpts = append(builderOpts, func(b *NodeBuilder) {
+		b.execConfig.StylusTarget.AllowRpcActivation = true
+	})
 	builder, auth, cleanup := setupProgramTest(t, jit, builderOpts...)
 	ctx := builder.ctx
 	l2info := builder.L2Info
@@ -1863,6 +1866,7 @@ func TestProgramActivateFails(t *testing.T) {
 func testActivateFails(t *testing.T, jit bool, builderOpts ...func(*NodeBuilder)) {
 	builderOpts = append(builderOpts, func(b *NodeBuilder) {
 		b.WithDatabase(rawdb.DBPebble)
+		b.execConfig.StylusTarget.AllowRpcActivation = true
 	})
 	builder, auth, cleanup := setupProgramTest(t, jit, builderOpts...)
 	ctx := builder.ctx
