@@ -351,6 +351,11 @@ impl<'a, Evm, Spec, R: ReceiptBuilder> ArbBlockExecutor<'a, Evm, Spec, R> {
         self.compute_budget.charge_failed_tx(is_user_tx);
     }
 
+    /// The block's compute budget, as charged so far.
+    pub fn compute_budget(&self) -> &ComputeBudget {
+        &self.compute_budget
+    }
+
     /// Pops the next scheduled retry tx (e.g. an auto-redeem) pending execution, in FIFO order.
     pub fn next_scheduled_tx(&mut self) -> Option<Vec<u8>> {
         self.redeem_queue.pop_front()

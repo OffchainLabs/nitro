@@ -1378,10 +1378,21 @@ fn drain_scheduled_txs<'a>(
 
 #[cfg(test)]
 mod tests {
-    use alloy_primitives::map::B256Map;
+    use alloy_eips::eip2718::Encodable2718;
+    use alloy_primitives::{Signature, map::B256Map};
+    use arb_primitives::tx_types::ArbRetryTx;
+    use arbos::{
+        arbos_state::initialize::bootstrap, burn::SystemBurner,
+        retryables::RETRYABLE_LIFETIME_SECONDS,
+    };
+    use reth_cli::chainspec::ChainSpecParser;
+    use reth_evm::EvmEnv;
+    use reth_storage_api::noop::NoopProvider;
     use revm::{Database, bytecode::Bytecode, database::EmptyDB};
+    use serde_json::json;
 
     use super::*;
+    use crate::chainspec::ArbChainSpecParser;
 
     fn unflushed_contract() -> (B256Map<Bytecode>, Bytecode, B256) {
         let code = Bytecode::new_raw(Bytes::from_static(&[0x60, 0x00, 0x60, 0x00, 0xf3]));
@@ -1444,5 +1455,128 @@ mod tests {
         assert_eq!(db.code_by_hash(hash).expect("code_by_hash"), code);
         db.merge_transitions(BundleRetention::Reverts);
         assert!(db.take_bundle().contracts.is_empty());
+    }
+
+    #[test]
+    fn drain_skips_retry_for_deleted_ticket_without_charging_budget() {
+        const ARBOS_VERSION: u64 = 30;
+        let chain_spec = ArbChainSpecParser::parse(
+            &json!({
+                "config": {
+                    "chainId": 412346,
+                    "arbitrum": {
+                        "EnableArbOS": true,
+                        "InitialArbOSVersion": ARBOS_VERSION,
+                        "InitialChainOwner": Address::ZERO
+                    }
+                },
+                "alloc": {}
+            })
+            .to_string(),
+        )
+        .expect("chain spec");
+        let chain_id = chain_spec.chain().id();
+        let evm_config = ArbEvmConfig::new(chain_spec);
+
+        let provider = NoopProvider::default();
+        let mut db = StateBuilder::new()
+            .with_database(StateProviderDatabase::new(&provider as &(dyn StateProvider + Send)))
+            .with_bundle_update()
+            .build();
+        let ticket = B256::repeat_byte(0x01);
+        let sender = Address::repeat_byte(0x0a);
+        {
+            let arb_state = bootstrap(
+                &mut db,
+                chain_id,
+                Address::ZERO,
+                Address::ZERO,
+                U256::from(1),
+                ARBOS_VERSION,
+                SystemBurner::new(None, false),
+            )
+            .expect("bootstrap ArbOS");
+            // SAFETY: see `Storage::state_mut()` invariant.
+            let state = unsafe { arb_state.backing_storage.state_mut() };
+            arb_state
+                .retryable_state
+                .create_retryable(
+                    state,
+                    ticket,
+                    RETRYABLE_LIFETIME_SECONDS,
+                    sender,
+                    Some(sender),
+                    U256::ZERO,
+                    sender,
+                    &[],
+                )
+                .expect("create retryable");
+        }
+
+        let mut env: EvmEnv = EvmEnv::default();
+        env.cfg_env.chain_id = chain_id;
+        let evm = evm_config
+            .block_executor_factory()
+            .evm_factory()
+            .create_evm_with_inspector(&mut db, env, MultiGasInspector::default());
+        let exec_ctx = alloy_evm::eth::EthBlockExecutionCtx {
+            tx_count_hint: None,
+            parent_hash: B256::ZERO,
+            parent_beacon_block_root: None,
+            ommers: &[],
+            withdrawals: None,
+            extra_data: vec![0u8; 32].into(),
+        };
+        let mut executor = evm_config
+            .block_executor_factory()
+            .create_arb_executor(evm, exec_ctx, chain_id);
+        executor.apply_pre_execution_changes().expect("pre-exec");
+
+        let retry = |nonce| {
+            ArbTransactionSigned::new_unhashed(
+                ArbTypedTransaction::Retry(ArbRetryTx {
+                    chain_id: U256::from(chain_id),
+                    nonce,
+                    from: sender,
+                    gas_fee_cap: U256::from(1_000_000_000u64),
+                    gas: 100_000,
+                    to: Some(sender),
+                    value: U256::ZERO,
+                    data: Bytes::new(),
+                    ticket_id: ticket,
+                    refund_to: sender,
+                    max_refund: U256::ZERO,
+                    submission_fee_refund: U256::ZERO,
+                }),
+                Signature::new(U256::ZERO, U256::ZERO, false),
+            )
+            .encoded_2718()
+        };
+        let mut all_txs = Vec::new();
+
+        // The first retry runs, deletes the ticket, and is charged.
+        let initial_gas_left = executor.compute_budget().gas_left();
+        executor.redeem_queue.push_back(retry(0));
+        drain_scheduled_txs(&mut executor, &mut all_txs);
+        assert_eq!(all_txs.len(), 1);
+        assert!(
+            !executor.retryable_exists(ticket),
+            "first retry must delete the ticket"
+        );
+        let gas_left = executor.compute_budget().gas_left();
+        assert!(gas_left < initial_gas_left, "first retry must be charged");
+
+        executor.redeem_queue.push_back(retry(1));
+        drain_scheduled_txs(&mut executor, &mut all_txs);
+        assert_eq!(
+            all_txs.len(),
+            1,
+            "retry for a deleted ticket must not be included"
+        );
+        assert_eq!(
+            executor.compute_budget().gas_left(),
+            gas_left,
+            "skipped retry must not be charged"
+        );
     }
 }
