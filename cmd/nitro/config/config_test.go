@@ -60,6 +60,22 @@ func TestSeqConfig(t *testing.T) {
 	Require(t, err)
 }
 
+// A dev chain deploys Stylus programs over RPC, so --dev has to turn on the
+// activations a production node refuses by default.
+func TestDevEnablesRpcStylusActivation(t *testing.T) {
+	plain, _, err := ParseNode(context.Background(), strings.Split("--chain.id 412346 --execution.forwarding-target null", " "))
+	Require(t, err)
+	if plain.Execution.StylusTarget.AllowRpcActivation {
+		t.Error("a node that was not told otherwise should refuse RPC activation")
+	}
+
+	dev, _, err := ParseNode(context.Background(), []string{"--dev"})
+	Require(t, err)
+	if !dev.Execution.StylusTarget.AllowRpcActivation {
+		t.Error("--dev should allow RPC activation")
+	}
+}
+
 func TestUnsafeStakerConfig(t *testing.T) {
 	args := strings.Split("--persistent.chain /tmp/data --init.dev-init --node.parent-chain-reader.enable=false --parent-chain.id 5 --chain.id 421613 --node.staker.parent-chain-wallet.pathname /l1keystore --node.staker.parent-chain-wallet.password passphrase --http.addr 0.0.0.0 --ws.addr 0.0.0.0 --node.staker.enable --node.staker.strategy MakeNodes --node.staker.staker-interval 10s --execution.forwarding-target null --node.staker.dangerous.without-block-validator", " ")
 	_, _, err := ParseNode(context.Background(), args)
