@@ -1582,17 +1582,22 @@ mod tests {
     #[test]
     fn drain_skips_retry_for_deleted_ticket_without_charging_budget() {
         const ARBOS_VERSION: u64 = 30;
+        let chain_config = json!({
+            "chainId": 412346,
+            "arbitrum": {
+                "EnableArbOS": true,
+                "InitialArbOSVersion": ARBOS_VERSION,
+                "InitialChainOwner": Address::ZERO
+            }
+        });
         let chain_spec = ArbChainSpecParser::parse(
             &json!({
-                "config": {
-                    "chainId": 412346,
-                    "arbitrum": {
-                        "EnableArbOS": true,
-                        "InitialArbOSVersion": ARBOS_VERSION,
-                        "InitialChainOwner": Address::ZERO
-                    }
-                },
-                "alloc": {}
+                "chain-config": chain_config,
+                "genesis": {
+                    "serializedChainConfig": chain_config.to_string(),
+                    "arbOSInit": { "initialL1BaseFee": 1 },
+                    "alloc": {}
+                }
             })
             .to_string(),
         )
@@ -1602,7 +1607,9 @@ mod tests {
 
         let provider = NoopProvider::default();
         let mut db = StateBuilder::new()
-            .with_database(StateProviderDatabase::new(&provider as &(dyn StateProvider + Send)))
+            .with_database(StateProviderDatabase::new(
+                &provider as &(dyn StateProvider + Send),
+            ))
             .with_bundle_update()
             .build();
         let ticket = B256::repeat_byte(0x01);
@@ -1674,12 +1681,13 @@ mod tests {
             )
             .encoded_2718()
         };
+        let metrics = EngineApiMetrics::default();
         let mut all_txs = Vec::new();
 
         // The first retry runs, deletes the ticket, and is charged.
         let initial_gas_left = executor.compute_budget().gas_left();
         executor.redeem_queue.push_back(retry(0));
-        drain_scheduled_txs(&mut executor, &mut all_txs);
+        drain_scheduled_txs(&mut executor, &mut all_txs, &metrics);
         assert_eq!(all_txs.len(), 1);
         assert!(
             !executor.retryable_exists(ticket),
@@ -1689,7 +1697,7 @@ mod tests {
         assert!(gas_left < initial_gas_left, "first retry must be charged");
 
         executor.redeem_queue.push_back(retry(1));
-        drain_scheduled_txs(&mut executor, &mut all_txs);
+        drain_scheduled_txs(&mut executor, &mut all_txs, &metrics);
         assert_eq!(
             all_txs.len(),
             1,
