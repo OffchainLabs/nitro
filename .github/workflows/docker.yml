@@ -3,12 +3,14 @@ name: Docker build CI
 run-name: Docker build CI triggered from @${{ github.actor }} of ${{ github.head_ref }}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}-${{ github.ref }}
+  # The run for a destroyed event only cancels the stale run with the same head_sha.
+  group: ${{ github.workflow }}-${{ github.event.merge_group.head_sha || github.head_ref || github.run_id }}-${{ github.ref }}
   cancel-in-progress: true
 
 on:
   workflow_dispatch:
   merge_group:
+    types: [checks_requested, destroyed]
   pull_request:
     types: [opened, synchronize, reopened]
 
@@ -20,6 +22,7 @@ jobs:
   # "any file other than CHANGELOG.md or changelog/**", so a changelog-only PR
   # leaves it false and skips the build below.
   changes:
+    if: github.event.action != 'destroyed'
     uses: ./.github/workflows/_detect-changes.yml
     secrets: inherit
 
@@ -30,7 +33,7 @@ jobs:
     needs: changes
     # Skip the build for changelog-only PRs. merge_group and manual runs always
     # build, since detect-changes has no PR diff base for those events.
-    if: github.event_name != 'pull_request' || needs.changes.outputs.code_changed == 'true'
+    if: github.event.action != 'destroyed' && (github.event_name != 'pull_request' || needs.changes.outputs.code_changed == 'true')
 
     steps:
       - name: Checkout
