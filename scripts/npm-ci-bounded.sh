@@ -17,6 +17,16 @@ else
     timeout_secs=${NPM_CI_TIMEOUT_SECS:-900}
 fi
 
+# Node 24 can hang in process.exit() when a V8 background task waits for a
+# GC (nodejs/node#64274). V8 starts no such task under --single-threaded,
+# which NODE_OPTIONS rejects.
+npm_cli=$(readlink -f "$(command -v npm)" 2>/dev/null)
+if [[ $npm_cli == *.js ]]; then
+    npm=(node --single-threaded "$npm_cli")
+else
+    npm=(npm)
+fi
+
 warn() {
     if [[ -n ${GITHUB_ACTIONS:-} ]]; then
         echo "::warning::$*" >&2
@@ -51,7 +61,7 @@ dump_threads() {
 }
 
 for attempt in $(seq 1 "$attempts"); do
-    npm "$@" ci &
+    "${npm[@]}" "$@" ci &
     pid=$!
 
     deadline=$((SECONDS + timeout_secs))
