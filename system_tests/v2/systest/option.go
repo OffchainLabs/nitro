@@ -319,6 +319,12 @@ func WithoutExternalFollower() TestOption {
 	return func(b *builder) { b.skipExternalFollower = true }
 }
 
+// WithRestartableNode pins an on-disk engine and opts out of the external follower,
+// as Restart needs. Combining the option with WithDBEngine or MatrixDBEngine panics at init.
+func WithRestartableNode() TestOption {
+	return Compose(WithDBEngine(DBEnginePebble), WithoutExternalFollower())
+}
+
 // WithNodeConfigOverride mutates the consensus (arbnode) config of every L2
 // node built. Same contract as WithExecConfigOverride.
 func WithNodeConfigOverride(f func(*arbnode.Config)) TestOption {

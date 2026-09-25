@@ -52,10 +52,10 @@ func (h *L2Handle) restartable() error {
 		return fmt.Errorf("systest: Restart does not support %s, which runs on an external execution client", h.name)
 	}
 	if h.e.Spec.FollowerExec != "" {
-		return errors.New("systest: Restart does not support a scenario with an external follower, whose feed URL would go stale")
+		return errors.New("systest: Restart does not support a scenario with an external follower, whose feed URL would go stale; register the scenario with WithRestartableNode()")
 	}
 	if h.boot.stackCfg.DBEngine == env.MemoryDB {
-		return fmt.Errorf("systest: Restart would lose %s's in-memory databases; register the scenario with WithDBEngine(DBEnginePebble)", h.name)
+		return fmt.Errorf("systest: Restart would lose %s's in-memory databases; register the scenario with WithRestartableNode()", h.name)
 	}
 	return nil
 }
