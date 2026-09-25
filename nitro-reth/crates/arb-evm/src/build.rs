@@ -491,6 +491,26 @@ where
         >,
     R::Transaction: TransactionEnvelope,
 {
+    /// Whether retryable exists and hasn't expired
+    pub fn retryable_exists(&mut self, ticket_id: B256) -> bool {
+        let current_time = {
+            let block = self.inner.evm().block();
+            revm::context::Block::timestamp(block).to::<u64>()
+        };
+        let db: &mut State<DB> = self.inner.evm_mut().db_mut();
+        let Ok(arb_state) = ArbosState::open(db, SystemBurner::new(None, false)) else {
+            return false;
+        };
+        // SAFETY: see `Storage::state_mut()` invariant.
+        let state_ref = unsafe { arb_state.backing_storage.state_mut() };
+        matches!(
+            arb_state
+                .retryable_state
+                .open_retryable(state_ref, ticket_id, current_time),
+            Ok(Some(_))
+        )
+    }
+
     /// Re-read the per-tx ArbOS state parameters from committed state into the
     /// cached context and hooks: the fee collectors, minimum base fee, brotli
     /// compression level, and calldata-pricing feature.

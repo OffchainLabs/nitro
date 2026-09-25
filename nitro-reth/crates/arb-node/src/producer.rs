@@ -31,7 +31,10 @@ use arb_evm::{
     config::{ArbEvmConfig, arbos_version_from_mix_hash, monotonic_l1_block_number},
     multi_gas::MultiGasInspector,
 };
-use arb_primitives::{ArbPrimitives, signed_tx::ArbTransactionSigned};
+use arb_primitives::{
+    ArbPrimitives,
+    signed_tx::{ArbTransactionSigned, ArbTypedTransaction},
+};
 use arb_rpc::block_producer::BlockProducer;
 use arbos::{
     header::{ArbHeaderInfo, compute_arbos_mixhash, derive_arb_header_info},
@@ -1320,6 +1323,12 @@ fn drain_scheduled_txs<'a>(
         let Ok(retry_tx) = ArbTransactionSigned::decode_2718(&mut &encoded[..]) else {
             continue;
         };
+        // Go skips RetryTx whose ticket was deleted earlier in the block, without charging gas.
+        if let ArbTypedTransaction::Retry(inner) = retry_tx.inner()
+            && !executor.retryable_exists(inner.ticket_id)
+        {
+            continue;
+        }
 
         let retry_signed = retry_tx.clone();
         let retry_hash = *retry_signed.tx_hash();
