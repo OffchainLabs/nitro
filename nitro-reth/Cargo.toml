@@ -295,5 +295,5 @@ incremental = true
 
 [profile.profiling]
 inherits = "release"
-debug = "line-tables-only"
+debug = "full"
 strip = "none"
