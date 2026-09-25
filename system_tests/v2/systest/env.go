@@ -133,7 +133,7 @@ func (e *Env) WaitFor(desc string, fn func() bool) {
 }
 
 // l1BlocksPerPoll is how many parent-chain blocks WaitForL1State mines per
-// iteration. The devnet L1 mints on demand. A confirmation period elapses only
+// iteration. The devnet L1 mines on demand. A confirmation period elapses only
 // as fast as the wait mines through it.
 const l1BlocksPerPoll = 5
 
@@ -143,12 +143,14 @@ const l1BlocksPerPoll = 5
 func (e *Env) WaitForL1State(desc string, fn func() bool) {
 	e.t.Helper()
 	e.requireL1()
-	e.Require(defaultBackoff.until(e.Ctx, func() (bool, error) {
+	ctx, cancel := context.WithTimeout(e.Ctx, validationBackstop)
+	defer cancel()
+	e.Require(defaultBackoff.until(ctx, func() (bool, error) {
 		if fn() {
 			return true, nil
 		}
 		for range l1BlocksPerPoll {
-			if err := e.advanceL1ForPoll(e.Ctx); err != nil {
+			if err := e.advanceL1ForPoll(ctx); err != nil {
 				return false, err
 			}
 		}

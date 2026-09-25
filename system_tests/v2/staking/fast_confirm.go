@@ -24,9 +24,6 @@ var fastConfirmTests = []systest.Scenario{
 // the fast-confirmation path. The rollup's confirmation period is far out of
 // reach here. Nothing else could have moved the confirmed assertion.
 func testRunFastConfirmation(env *systest.Env) {
-	stopBackgroundTxs := startBackgroundTxs(env)
-	defer stopBackgroundTxs()
-
 	rollup := bindRollup(env)
 	genesis := latestConfirmed(env, rollup)
 	env.WaitForL1State("an assertion to be fast-confirmed", func() bool {
@@ -38,9 +35,6 @@ func testRunFastConfirmation(env *systest.Env) {
 // fast confirmation has confirmed the assertion holding it, and that both the
 // receiver's and the sender's balances move by the withdrawn amount.
 func testRunFastConfirmationWithdrawal(env *systest.Env) {
-	stopBackgroundTxs := startBackgroundTxs(env)
-	defer stopBackgroundTxs()
-
 	depositEth(env, big.NewInt(params.Ether))
 
 	arbSys, err := precompilesgen.NewArbSys(types.ArbSysAddress, env.L2.Client)
@@ -64,13 +58,6 @@ func testRunFastConfirmationWithdrawal(env *systest.Env) {
 	gasSpent := new(big.Int).Mul(new(big.Int).SetUint64(receipt.GasUsed), receipt.EffectiveGasPrice)
 	spent := new(big.Int).Add(withdrawAmount, gasSpent)
 	env.EqualBig(new(big.Int).Sub(senderBefore, spent), env.L2.BalanceAt(sender), "sender balance on L2")
-}
-
-// bindRollup binds the rollup the staking follower posts assertions to.
-func bindRollup(env *systest.Env) *rollupgen.RollupUserLogic {
-	rollup, err := rollupgen.NewRollupUserLogic(env.L2.Consensus.DeployInfo.Rollup, env.L1.Client)
-	env.Require(err, "NewRollupUserLogic")
-	return rollup
 }
 
 // latestConfirmed reads the confirmed assertion's hash. BOLD identifies an
