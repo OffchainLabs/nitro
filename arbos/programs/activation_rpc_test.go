@@ -46,8 +46,8 @@ func TestActivationRejectedOffChainByDefault(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// nil config means the node published none, so the defaults apply.
-			require.ErrorIs(t, tryActivate(t, nil, tc.runCtx), ErrRpcActivationNotAllowed)
-			require.ErrorIs(t, tryActivate(t, &StylusTargetConfig{AllowRpcActivation: false}, tc.runCtx), ErrRpcActivationNotAllowed)
+			require.ErrorIs(t, tryActivate(t, nil, tc.runCtx), ErrOffchainActivationNotAllowed)
+			require.ErrorIs(t, tryActivate(t, &StylusTargetConfig{AllowOffchainActivation: false}, tc.runCtx), ErrOffchainActivationNotAllowed)
 		})
 	}
 }
@@ -61,8 +61,8 @@ func TestActivationAllowedOffChainWhenConfigured(t *testing.T) {
 		{"ethcall", core.NewMessageEthcallContext()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := tryActivate(t, &StylusTargetConfig{AllowRpcActivation: true}, tc.runCtx)
-			require.NotErrorIs(t, err, ErrRpcActivationNotAllowed)
+			err := tryActivate(t, &StylusTargetConfig{AllowOffchainActivation: true}, tc.runCtx)
+			require.NotErrorIs(t, err, ErrOffchainActivationNotAllowed)
 		})
 	}
 }
@@ -82,8 +82,8 @@ func TestActivationNeverRejectedOnChain(t *testing.T) {
 		{"prefetch", core.NewMessagePrefetchContext()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := tryActivate(t, &StylusTargetConfig{AllowRpcActivation: false}, tc.runCtx)
-			require.NotErrorIs(t, err, ErrRpcActivationNotAllowed)
+			err := tryActivate(t, &StylusTargetConfig{AllowOffchainActivation: false}, tc.runCtx)
+			require.NotErrorIs(t, err, ErrOffchainActivationNotAllowed)
 		})
 	}
 }

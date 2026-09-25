@@ -23,7 +23,7 @@ func compareArbNodeConfig(t *testing.T, want *StylusTargetConfig, got *StylusTar
 	require.Equal(t, want.Host, got.Host)
 	require.Equal(t, want.ExtraArchs, got.ExtraArchs)
 	require.Equal(t, want.AllowFallback, got.AllowFallback)
-	require.Equal(t, want.AllowRpcActivation, got.AllowRpcActivation)
+	require.Equal(t, want.AllowOffchainActivation, got.AllowOffchainActivation)
 	require.Equal(t, want.MaxOpenPages, got.MaxOpenPages)
 	require.Equal(t, want.MaxStylusCallDepth, got.MaxStylusCallDepth)
 	require.Equal(t, want.MaxStorageCacheSlots, got.MaxStorageCacheSlots)
@@ -54,14 +54,14 @@ func TestMaxSinglepassOutputSizeFlag(t *testing.T) {
 	require.Equal(t, limit, got)
 }
 
-func TestAllowRpcActivationFlag(t *testing.T) {
+func TestAllowOffchainActivationFlag(t *testing.T) {
 	// Off by default, so every node refuses offchain activation until it opts in.
-	require.False(t, DefaultStylusTargetConfig.AllowRpcActivation)
+	require.False(t, DefaultStylusTargetConfig.AllowOffchainActivation)
 
 	flags := pflag.NewFlagSet(t.Name(), pflag.ContinueOnError)
 	StylusTargetConfigAddOptions("stylus-target", flags)
-	require.NoError(t, flags.Parse([]string{"--stylus-target.allow-rpc-activation"}))
-	got, err := flags.GetBool("stylus-target.allow-rpc-activation")
+	require.NoError(t, flags.Parse([]string{"--stylus-target.allow-offchain-activation"}))
+	got, err := flags.GetBool("stylus-target.allow-offchain-activation")
 	require.NoError(t, err)
 	require.True(t, got)
 }

@@ -27,8 +27,8 @@ func TestStylusActivationRefusedOverRpc(t *testing.T) {
 	if err == nil {
 		Fatal(t, "estimated activation should have been refused")
 	}
-	if !strings.Contains(err.Error(), programs.ErrRpcActivationNotAllowed.Error()) {
-		Fatal(t, "estimated activation failed with", err, "want", programs.ErrRpcActivationNotAllowed)
+	if !strings.Contains(err.Error(), programs.ErrOffchainActivationNotAllowed.Error()) {
+		Fatal(t, "estimated activation failed with", err, "want", programs.ErrOffchainActivationNotAllowed)
 	}
 
 	// The same activation still succeeds as a transaction.
@@ -40,7 +40,7 @@ func TestStylusActivationRefusedOverRpc(t *testing.T) {
 // serves the estimate, so the ordinary deploy flow works again.
 func TestStylusActivationAllowedOverRpcWhenConfigured(t *testing.T) {
 	env := setupActivationGasTest(t, func(b *NodeBuilder) {
-		b.execConfig.StylusTarget.AllowRpcActivation = true
+		b.execConfig.StylusTarget.AllowOffchainActivation = true
 	})
 	defer env.cleanup()
 

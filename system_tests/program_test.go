@@ -1015,7 +1015,7 @@ func TestProgramCreate(t *testing.T) {
 
 func testCreate(t *testing.T, jit bool, builderOpts ...func(*NodeBuilder)) {
 	builderOpts = append(builderOpts, func(b *NodeBuilder) {
-		b.execConfig.StylusTarget.AllowRpcActivation = true
+		b.execConfig.StylusTarget.AllowOffchainActivation = true
 	})
 	builder, auth, cleanup := setupProgramTest(t, jit, builderOpts...)
 	ctx := builder.ctx
@@ -1866,7 +1866,7 @@ func TestProgramActivateFails(t *testing.T) {
 func testActivateFails(t *testing.T, jit bool, builderOpts ...func(*NodeBuilder)) {
 	builderOpts = append(builderOpts, func(b *NodeBuilder) {
 		b.WithDatabase(rawdb.DBPebble)
-		b.execConfig.StylusTarget.AllowRpcActivation = true
+		b.execConfig.StylusTarget.AllowOffchainActivation = true
 	})
 	builder, auth, cleanup := setupProgramTest(t, jit, builderOpts...)
 	ctx := builder.ctx
@@ -2497,7 +2497,7 @@ func activateWasm(
 	timed(t, "activate "+name, func() {
 		auth.Value = oneEth
 		// Explicit gas limit skips estimation, which a node only serves with
-		// execution.stylus-target.allow-rpc-activation.
+		// execution.stylus-target.allow-offchain-activation.
 		auth.GasLimit = 32_000_000
 		tx, err := arbWasm.ActivateProgram(&auth, program)
 		Require(t, err)
