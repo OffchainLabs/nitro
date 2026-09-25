@@ -1240,9 +1240,8 @@ func TestTimeboostSequencerFeed_ExpressLaneAuction_InnerPayloadNoncesAreRespecte
 	aliceTx := seqInfo.SignTxAs("Alice", aliceData)
 	go func(w *sync.WaitGroup) {
 		defer w.Done()
-		err = seqClient.SendTransaction(ctx, aliceTx)
-		Require(t, err)
-		_, err = EnsureTxSucceeded(ctx, seqClient, aliceTx)
+		Require(t, seqClient.SendTransaction(ctx, aliceTx))
+		_, err := EnsureTxSucceeded(ctx, seqClient, aliceTx)
 		Require(t, err)
 	}(&wg)
 
@@ -1435,7 +1434,7 @@ func verifyControllerAdvantage(t *testing.T, ctx context.Context, seqClient *eth
 	go func(w *sync.WaitGroup) {
 		defer w.Done()
 		Require(t, seqClient.SendTransaction(ctx, otherUserTx))
-		_, err = EnsureTxSucceeded(ctx, seqClient, otherUserTx)
+		_, err := EnsureTxSucceeded(ctx, seqClient, otherUserTx)
 		Require(t, err)
 	}(&wg)
 
