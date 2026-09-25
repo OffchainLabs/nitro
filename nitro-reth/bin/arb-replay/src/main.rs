@@ -78,7 +78,7 @@ fn stylus_program_lifecycle() {
     let params = arb_replay::NEW_PROGRAM_PARAMS;
     let response = arb_replay::SET_RESPONSE_PARAMS;
     let mut req_len = 0u32;
-    let (module, req_id, req_type, req_data) = unsafe {
+    let (module, req_id, req_type, req_data, next_id) = unsafe {
         let module = programs::new_program(
             params.module_hash.as_ptr(),
             params.calldata.as_ptr(),
@@ -99,11 +99,12 @@ fn stylus_program_lifecycle() {
             response.raw_data.as_ptr(),
             response.raw_data.len() as u32,
         );
+        let next_id = programs::send_response(req_id);
         programs::pop();
-        (module, req_id, req_type, req_data)
+        (module, req_id, req_type, req_data, next_id)
     };
     println!(
-        "arb-replay stylus lifecycle: ok (module {module}, req {req_id}, type {req_type}, len {req_len}, data {})",
+        "arb-replay stylus lifecycle: ok (module {module}, req {req_id}, type {req_type}, len {req_len}, data {}, next {next_id})",
         hex::encode(&req_data),
     );
 }

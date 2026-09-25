@@ -40,6 +40,7 @@ struct RunnerEnv {
     get_request: Option<u32>,
     get_request_data: Option<u32>,
     set_response: Option<SetResponseCall>,
+    send_response: Option<u32>,
     pops: u32,
     wavmio: WavmioState,
 }
@@ -86,6 +87,7 @@ const MOCK_ACTIVATION_GAS_COST: u64 = 12_345;
 const MOCK_ACTIVATION_ERROR: &[u8] = b"mock activation rejection";
 const MOCK_MODULE_INDEX: u32 = 7;
 const MOCK_REQUEST_ID: u32 = 0x10001;
+const MOCK_NEXT_REQUEST_ID: u32 = 0x10002;
 const MOCK_REQUEST_TYPE: u32 = 0x1000_0003;
 const MOCK_REQUEST_LEN: u32 = 96;
 const MOCK_REQUEST_DATA: [u8; MOCK_REQUEST_LEN as usize] = [0x5a; MOCK_REQUEST_LEN as usize];
@@ -210,6 +212,12 @@ fn mock_set_response(
         result: mem.read_slice(result_ptr, result_len as usize),
         raw_data: mem.read_slice(raw_data_ptr, raw_data_len as usize),
     });
+}
+
+/// Mock `programs.send_response`: records the id and hands back a fixed next request id.
+fn mock_send_response(mut ctx: FunctionEnvMut<RunnerEnv>, id: u32) -> u32 {
+    ctx.data_mut().send_response = Some(id);
+    MOCK_NEXT_REQUEST_ID
 }
 
 /// Mock `programs.pop`: counts calls.
@@ -510,6 +518,7 @@ fn build_imports(store: &mut Store, func_env: &FunctionEnv<RunnerEnv>) -> Import
             "get_request" => func!(mock_get_request),
             "get_request_data" => func!(mock_get_request_data),
             "set_response" => func!(mock_set_response),
+            "send_response" => func!(mock_send_response),
             "pop" => func!(mock_pop),
         },
         "wavmio" => {
@@ -629,9 +638,10 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
     );
 
     // The programs section pins the `programs.new_program`, `programs.start_program`,
-    // `programs.get_request`, `programs.get_request_data`, `programs.set_response` and
-    // `programs.pop` ABI: every argument arrives untouched, the module index flows from link
-    // to start, and the request id from start into both request reads and the response.
+    // `programs.get_request`, `programs.get_request_data`, `programs.set_response`,
+    // `programs.send_response` and `programs.pop` ABI: every argument arrives untouched, the
+    // module index flows from link to start, and the request id from start into both request
+    // reads, the response and its send.
     let params = arb_replay::NEW_PROGRAM_PARAMS;
     assert_eq!(
         env.new_program,
@@ -670,10 +680,15 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
         }),
         "guest passed unexpected set_response arguments"
     );
+    assert_eq!(
+        env.send_response,
+        Some(MOCK_REQUEST_ID),
+        "guest sent a response for a request other than the one it answered"
+    );
     assert_eq!(env.pops, 1, "guest must pop exactly once");
     assert!(
         stdout.contains(&format!(
-            "arb-replay stylus lifecycle: ok (module {MOCK_MODULE_INDEX}, req {MOCK_REQUEST_ID}, type {MOCK_REQUEST_TYPE}, len {MOCK_REQUEST_LEN}, data {})",
+            "arb-replay stylus lifecycle: ok (module {MOCK_MODULE_INDEX}, req {MOCK_REQUEST_ID}, type {MOCK_REQUEST_TYPE}, len {MOCK_REQUEST_LEN}, data {}, next {MOCK_NEXT_REQUEST_ID})",
             hex::encode(MOCK_REQUEST_DATA),
         )),
         "lifecycle echo mismatch: {stdout:?}"

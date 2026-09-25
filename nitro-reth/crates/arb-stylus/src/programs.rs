@@ -61,6 +61,9 @@ unsafe extern "C" {
         raw_data_len: u32,
     );
 
+    /// Sends the stored reply to request `id` and resumes the program; returns the next request id.
+    pub fn send_response(id: u32) -> u32;
+
     /// Unlinks the current program.
     pub fn pop();
 }
