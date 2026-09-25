@@ -181,17 +181,6 @@ func testGetL1Confirmations(
 	}
 }
 
-func TestGetL1ConfirmationsForL2(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
-	cleanup := builder.Build(t)
-	defer cleanup()
-
-	testGetL1Confirmations(t, ctx, builder.L2, builder.L1, nil, builder.L1Info)
-}
-
 func TestGetL1ConfirmationsForL3(t *testing.T) {
 	logHandler := testhelpers.InitTestLog(t, log.LvlDebug)
 
