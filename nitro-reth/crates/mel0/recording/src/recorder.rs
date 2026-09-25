@@ -351,27 +351,112 @@ mod tests {
         );
     }
 
-    /// The shape a replay asks for: the last live index and the one past it.
+    /// An address the fixture does not hold.
+    const ABSENT: Address = Address::repeat_byte(0xde);
+
+    struct RoundTrip {
+        name: &'static str,
+        bridge: Address,
+        delayed: &'static [u64],
+        sequencer: &'static [u64],
+        want: AccumulatorReads,
+    }
+
+    /// Every request shape a replay can ask for, recorded and then read back
+    /// through the reader. The recorder answers from its own recording, so
+    /// these assert the values rather than that the two agree.
     #[tokio::test]
-    async fn a_request_straddling_the_end_of_the_array_reads_both() {
+    async fn a_replay_reads_back_every_request_shape() {
+        // One past the last live index, where a replay learns the array ended.
+        const PAST_END: u64 = BATCH_COUNT;
+        let reads = |delayed: Vec<B256>, sequencer: Vec<B256>| AccumulatorReads {
+            delayed_count: DELAYED_COUNT,
+            batch_count: BATCH_COUNT,
+            delayed_accs: delayed,
+            sequencer_accs: sequencer,
+        };
+
+        let cases = [
+            RoundTrip {
+                name: "both lists empty",
+                bridge: BRIDGE,
+                delayed: &[],
+                sequencer: &[],
+                want: reads(vec![], vec![]),
+            },
+            RoundTrip {
+                name: "in range",
+                bridge: BRIDGE,
+                delayed: &[DELAYED_INDEX],
+                sequencer: &[BATCH_INDEX],
+                want: reads(vec![word(DELAYED_ACC)], vec![word(BATCH_ACC)]),
+            },
+            RoundTrip {
+                name: "past the end",
+                bridge: BRIDGE,
+                delayed: &[],
+                sequencer: &[PAST_END],
+                want: reads(vec![], vec![B256::ZERO]),
+            },
+            RoundTrip {
+                name: "straddling the end",
+                bridge: BRIDGE,
+                delayed: &[],
+                sequencer: &[BATCH_INDEX, PAST_END],
+                want: reads(vec![], vec![word(BATCH_ACC), B256::ZERO]),
+            },
+            RoundTrip {
+                name: "duplicate indices",
+                bridge: BRIDGE,
+                delayed: &[],
+                sequencer: &[BATCH_INDEX, BATCH_INDEX],
+                want: reads(vec![], vec![word(BATCH_ACC), word(BATCH_ACC)]),
+            },
+            RoundTrip {
+                name: "uneven lists",
+                bridge: BRIDGE,
+                delayed: &[DELAYED_INDEX],
+                sequencer: &[BATCH_INDEX, PAST_END],
+                want: reads(vec![word(DELAYED_ACC)], vec![word(BATCH_ACC), B256::ZERO]),
+            },
+            RoundTrip {
+                name: "absent bridge",
+                bridge: ABSENT,
+                delayed: &[0],
+                sequencer: &[0],
+                want: AccumulatorReads {
+                    delayed_count: 0,
+                    batch_count: 0,
+                    delayed_accs: vec![B256::ZERO],
+                    sequencer_accs: vec![B256::ZERO],
+                },
+            },
+        ];
+
         let fixture = fixture();
         let reader = fixture_reader(&fixture);
-        let mut preimages = Preimages::new();
+        for case in cases {
+            let request = AccumulatorRequest {
+                delayed: case.delayed,
+                sequencer: case.sequencer,
+            };
+            let mut preimages = Preimages::new();
+            read_and_record_bridge_accumulators(
+                &reader,
+                block_hash(&fixture),
+                case.bridge,
+                request,
+                &mut preimages,
+            )
+            .await
+            .unwrap_or_else(|err| panic!("{}: recording failed: {err}", case.name));
 
-        let reads = read_and_record_bridge_accumulators(
-            &reader,
-            block_hash(&fixture),
-            BRIDGE,
-            AccumulatorRequest {
-                delayed: &[],
-                sequencer: &[BATCH_INDEX, BATCH_COUNT],
-            },
-            &mut preimages,
-        )
-        .await
-        .unwrap();
+            let replayed = AccumulatorReader::open(&preimages, block_hash(&fixture), case.bridge)
+                .and_then(|replay| replay.read(request))
+                .unwrap_or_else(|err| panic!("{}: replay failed: {err}", case.name));
 
-        assert_eq!(reads.sequencer_accs, vec![word(BATCH_ACC), B256::ZERO]);
+            assert_eq!(replayed, case.want, "{}", case.name);
+        }
     }
 
     #[tokio::test]
@@ -705,34 +790,5 @@ mod tests {
             }),
             Err(StorageReadError::SlotUnresolved { .. })
         ));
-    }
-
-    /// Uneven requests pin the array boundary on the read side too.
-    #[tokio::test]
-    async fn a_replay_reads_uneven_requests_back() {
-        let fixture = fixture();
-        let reader = reader(&fixture);
-
-        for (sequencer, delayed) in [(&[4u64][..], &[][..]), (&[][..], &[2u64][..])] {
-            let mut preimages = Preimages::new();
-            let recorded = read_and_record_bridge_accumulators(
-                &reader,
-                block_hash(&fixture),
-                BRIDGE,
-                AccumulatorRequest { delayed, sequencer },
-                &mut preimages,
-            )
-            .await
-            .unwrap();
-
-            let replayed = AccumulatorReader::open(&preimages, block_hash(&fixture), BRIDGE)
-                .unwrap()
-                .read(AccumulatorRequest { delayed, sequencer })
-                .unwrap();
-
-            assert_eq!(replayed, recorded);
-            assert_eq!(replayed.sequencer_accs.len(), sequencer.len());
-            assert_eq!(replayed.delayed_accs.len(), delayed.len());
-        }
     }
 }
