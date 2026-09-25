@@ -42,6 +42,15 @@ pub enum TrieWalkError {
     /// A path longer than a key; rejected before the decoder would assert on it.
     #[error("trie node {hash} has a path longer than the {PATH_NIBBLES}-nibble key")]
     OversizedPath { hash: B256 },
+
+    /// Valid RLP, but not a node this trie can hold.
+    #[error("trie node {hash} is not a valid trie node: {message}")]
+    MalformedNode { hash: B256, message: &'static str },
+
+    /// Ethereum tries hold no value at a branch, so this is neither an
+    /// inclusion nor a proof of absence.
+    #[error("trie node {hash} is a branch reached with the whole key walked")]
+    PathExhaustedAtBranch { hash: B256 },
 }
 
 /// Reads `hashed_key` under `trie_root` from nodes `resolver` serves by hash.
@@ -89,9 +98,9 @@ pub(crate) fn read_trie_value<R: PreimageResolver>(
         match node {
             // Only a root may be empty, and `trie_root` ruled that out.
             TrieNode::EmptyRoot => {
-                return Err(TrieWalkError::UndecodableNode {
+                return Err(TrieWalkError::MalformedNode {
                     hash: source_hash,
-                    message: "empty-root node reached mid-walk".into(),
+                    message: "empty-root node reached mid-walk",
                 });
             }
 
@@ -111,8 +120,7 @@ pub(crate) fn read_trie_value<R: PreimageResolver>(
 
             TrieNode::Branch(branch) => {
                 let Some(nibble) = key.get(walked.len()) else {
-                    // Path spent at a branch: no value, and no proof of absence.
-                    return Err(TrieWalkError::OversizedPath { hash: source_hash });
+                    return Err(TrieWalkError::PathExhaustedAtBranch { hash: source_hash });
                 };
                 if !branch.state_mask.is_bit_set(nibble) {
                     return Ok(None); // no child that way: absent
@@ -120,9 +128,9 @@ pub(crate) fn read_trie_value<R: PreimageResolver>(
                 // `stack` holds only the children that exist, in nibble order.
                 let index = (branch.state_mask.get() & ((1u16 << nibble) - 1)).count_ones();
                 let Some(child) = branch.stack.get(index as usize) else {
-                    return Err(TrieWalkError::UndecodableNode {
+                    return Err(TrieWalkError::MalformedNode {
                         hash: source_hash,
-                        message: "branch mask names more children than it carries".into(),
+                        message: "branch mask names more children than it carries",
                     });
                 };
                 walked.push(nibble);
@@ -553,7 +561,7 @@ mod tests {
         let nodes = HashMap::from([(extension_hash, extension), (branch_hash, branch)]);
         assert_eq!(
             read_trie_value(&nodes, extension_hash, target),
-            Err(TrieWalkError::OversizedPath { hash: branch_hash })
+            Err(TrieWalkError::PathExhaustedAtBranch { hash: branch_hash })
         );
     }
 
@@ -569,10 +577,13 @@ mod tests {
         let extension_hash = keccak256(&extension);
 
         let nodes = HashMap::from([(extension_hash, extension), (EMPTY_ROOT_HASH, vec![0x80])]);
-        assert!(matches!(
+        assert_eq!(
             read_trie_value(&nodes, extension_hash, target),
-            Err(TrieWalkError::UndecodableNode { .. })
-        ));
+            Err(TrieWalkError::MalformedNode {
+                hash: EMPTY_ROOT_HASH,
+                message: "empty-root node reached mid-walk",
+            })
+        );
     }
 
     /// A child's `stack` position is a popcount of the mask bits below our
