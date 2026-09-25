@@ -397,8 +397,9 @@ func NewBlockValidator(
 		}
 	}
 	ret.streamer = streamer
-	streamer.SetBlockValidator(ret)
 	ret.inboxTracker = inbox
+	streamer.SetBlockValidator(ret)
+	inbox.SetBlockValidator(ret)
 	if config().MemoryFreeLimit != "" {
 		limitchecker, err := resourcemanager.NewCgroupsMemoryLimitCheckerIfSupported(config().memoryFreeLimit)
 		if err != nil {

@@ -54,9 +54,8 @@ type BlockValidatorRegistrer interface {
 	SetBlockValidator(*BlockValidator)
 }
 
-// InboxTrackerInterface is the inbox surface the block validator needs. It deliberately omits
-// BlockValidatorRegistrer; the block validator is registered by the caller instead.
 type InboxTrackerInterface interface {
+	BlockValidatorRegistrer
 	GetDelayedMessageBytes(context.Context, uint64) ([]byte, error)
 	GetBatchMessageCount(seqNum uint64) (arbutil.MessageIndex, error)
 	GetBatchAcc(seqNum uint64) (common.Hash, error)

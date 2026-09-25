@@ -1287,7 +1287,6 @@ func createNodeImpl(
 	if err != nil {
 		return nil, err
 	}
-	inboxTracker.SetBlockValidator(blockValidator)
 
 	batchMetaFetcher := BatchMetadataFetcher(inboxTracker)
 
