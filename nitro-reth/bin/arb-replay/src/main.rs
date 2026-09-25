@@ -69,13 +69,14 @@ fn stylus_activation() {
     );
 }
 
-/// Links, starts and pops the fixture program; echoes the module index and request id.
+/// Links and starts the fixture program, reads its first request and pops it; echoes each result.
 #[cfg(target_family = "wasm")]
 fn stylus_program_lifecycle() {
-    use arb_stylus::programs::{new_program, pop, start_program};
+    use arb_stylus::programs::{get_request, new_program, pop, start_program};
 
     let p = arb_replay::NEW_PROGRAM_PARAMS;
-    let (module, req_id) = unsafe {
+    let mut req_len = 0u32;
+    let (module, req_id, req_type) = unsafe {
         let module = new_program(
             p.module_hash.as_ptr(),
             p.calldata.as_ptr(),
@@ -85,10 +86,13 @@ fn stylus_program_lifecycle() {
             p.gas,
         );
         let req_id = start_program(module);
+        let req_type = get_request(req_id, &mut req_len);
         pop();
-        (module, req_id)
+        (module, req_id, req_type)
     };
-    println!("arb-replay stylus lifecycle: ok (module {module}, req {req_id})");
+    println!(
+        "arb-replay stylus lifecycle: ok (module {module}, req {req_id}, type {req_type}, len {req_len})"
+    );
 }
 
 /// Exercises every `wavmio` import through the oracle trait. Reads are echoed

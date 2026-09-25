@@ -44,6 +44,9 @@ unsafe extern "C" {
     /// Runs the linked program up to its first request; returns the request id.
     pub fn start_program(module: u32) -> u32;
 
+    /// Returns the type of request `id`; writes its payload length through `len_ptr`.
+    pub fn get_request(id: u32, len_ptr: *mut u32) -> u32;
+
     /// Unlinks the current program.
     pub fn pop();
 }

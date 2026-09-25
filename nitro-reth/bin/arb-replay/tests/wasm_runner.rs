@@ -37,6 +37,7 @@ struct RunnerEnv {
     fail_activation: bool,
     new_program: Option<NewProgramCall>,
     start_program: Option<u32>,
+    get_request: Option<u32>,
     pops: u32,
     wavmio: WavmioState,
 }
@@ -74,6 +75,8 @@ const MOCK_ACTIVATION_GAS_COST: u64 = 12_345;
 const MOCK_ACTIVATION_ERROR: &[u8] = b"mock activation rejection";
 const MOCK_MODULE_INDEX: u32 = 7;
 const MOCK_REQUEST_ID: u32 = 0x10001;
+const MOCK_REQUEST_TYPE: u32 = 0x1000_0003;
+const MOCK_REQUEST_LEN: u32 = 96;
 
 /// Mock `programs.activate_v2`: records every argument and writes distinctive
 /// values through each out-pointer, so the guest's echo pins the whole ABI.
@@ -158,6 +161,15 @@ fn mock_new_program(
 fn mock_start_program(mut ctx: FunctionEnvMut<RunnerEnv>, module: u32) -> u32 {
     ctx.data_mut().start_program = Some(module);
     MOCK_REQUEST_ID
+}
+
+/// Mock `programs.get_request`: records the id, writes a fixed length and hands back a fixed type.
+fn mock_get_request(mut ctx: FunctionEnvMut<RunnerEnv>, id: u32, len_ptr: GuestPtr) -> u32 {
+    let (data, store) = ctx.data_and_store_mut();
+    let mut mem = WasmerMem::new(data.memory(), store);
+    data.get_request = Some(id);
+    mem.write_u32(len_ptr, MOCK_REQUEST_LEN);
+    MOCK_REQUEST_TYPE
 }
 
 /// Mock `programs.pop`: counts calls.
@@ -455,6 +467,7 @@ fn build_imports(store: &mut Store, func_env: &FunctionEnv<RunnerEnv>) -> Import
             "activate_v2" => func!(mock_activate_v2),
             "new_program" => func!(mock_new_program),
             "start_program" => func!(mock_start_program),
+            "get_request" => func!(mock_get_request),
             "pop" => func!(mock_pop),
         },
         "wavmio" => {
@@ -573,9 +586,9 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
         "activation echo mismatch: {stdout:?}"
     );
 
-    // The lifecycle section pins the `programs.new_program`, `programs.start_program` and
-    // `programs.pop` ABI: every argument arrives untouched, and the module index flows from
-    // link to start.
+    // The programs section pins the `programs.new_program`, `programs.start_program`,
+    // `programs.get_request` and `programs.pop` ABI: every argument arrives untouched, the
+    // module index flows from link to start, and the request id from start to get_request.
     let p = arb_replay::NEW_PROGRAM_PARAMS;
     assert_eq!(
         env.new_program,
@@ -593,10 +606,15 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
         Some(MOCK_MODULE_INDEX),
         "guest started a module other than the one new_program returned"
     );
+    assert_eq!(
+        env.get_request,
+        Some(MOCK_REQUEST_ID),
+        "guest read a request other than the one start_program returned"
+    );
     assert_eq!(env.pops, 1, "guest must pop exactly once");
     assert!(
         stdout.contains(&format!(
-            "arb-replay stylus lifecycle: ok (module {MOCK_MODULE_INDEX}, req {MOCK_REQUEST_ID})"
+            "arb-replay stylus lifecycle: ok (module {MOCK_MODULE_INDEX}, req {MOCK_REQUEST_ID}, type {MOCK_REQUEST_TYPE}, len {MOCK_REQUEST_LEN})"
         )),
         "lifecycle echo mismatch: {stdout:?}"
     );
