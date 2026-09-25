@@ -3,7 +3,9 @@
 //! Recording the preimages a replay needs to read the inbox accumulators.
 
 use alloy_primitives::{Address, B256};
-use mel0_chain_storage::{AccumulatorReader, AccumulatorReads, AccumulatorRequest, Preimages};
+use mel0_chain_storage::{
+    AccumulatorReader, AccumulatorReads, AccumulatorRequest, Preimages, record_preimage,
+};
 
 use crate::{
     RecordingError,
@@ -18,6 +20,8 @@ use crate::{
 /// The lengths are always read, since a replay consults them every block.
 /// Indices past the end record an exclusion proof and read as zero, which is
 /// how a replay learns the array ended.
+///
+/// On error, nothing is recorded.
 pub async fn read_and_record_bridge_accumulators<P: ParentChainProofReader>(
     reader: &P,
     block_hash: B256,
@@ -36,18 +40,36 @@ pub async fn read_and_record_bridge_accumulators<P: ParentChainProofReader>(
             returned: header.hash,
         });
     }
-    record_header(preimages, &header)?;
+
+    // Into a scratch map, merged only once every step has passed: each step is
+    // all-or-nothing on its own, but a caller collecting many requests into one
+    // map needs their composition to be too.
+    let mut recorded = Preimages::new();
+    record_header(&mut recorded, &header)?;
 
     let slots = request.slots();
     let proof = reader
         .account_proof(bridge, slots.clone(), header.hash)
         .await?;
-    record_trie_storage_proof(preimages, header.inner.state_root, bridge, &slots, &proof)?;
+    record_trie_storage_proof(
+        &mut recorded,
+        header.inner.state_root,
+        bridge,
+        &slots,
+        &proof,
+    )?;
 
     // Answer from the recording, as a replay would, so the two cannot disagree.
-    AccumulatorReader::open(&*preimages, block_hash, bridge)
+    let reads = AccumulatorReader::open(&recorded, block_hash, bridge)
         .and_then(|replay| replay.read(request))
-        .map_err(RecordingError::ReadBack)
+        .map_err(RecordingError::ReadBack)?;
+
+    for (ty, bucket) in recorded {
+        for (hash, value) in bucket {
+            record_preimage(preimages, ty, hash, value);
+        }
+    }
+    Ok(reads)
 }
 
 #[cfg(test)]
@@ -394,8 +416,8 @@ mod tests {
 
         assert!(matches!(err, RecordingError::ParentChain(_)));
         assert!(err.to_string().contains("boom"));
-        // The header is recorded before the read; nothing from the read itself.
-        assert_eq!(keccak_bucket(&preimages).len(), 1);
+        // Not even the header, which is recorded before the proof is fetched.
+        assert!(preimages.is_empty());
     }
 
     #[tokio::test]
