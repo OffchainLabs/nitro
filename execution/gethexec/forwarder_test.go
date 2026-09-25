@@ -118,7 +118,7 @@ func TestTerminalError(t *testing.T) {
 		{
 			name:       "target rejection wrapped by a caller",
 			newContext: liveContext,
-			err:        fmt.Errorf("forwarding to target: %w", rejection),
+			err:        fmt.Errorf("forwarding to target %v: %w", targetURL, rejection),
 			wantErr:    rejection,
 		},
 		{
