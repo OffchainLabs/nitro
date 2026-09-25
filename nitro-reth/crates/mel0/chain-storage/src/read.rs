@@ -11,7 +11,6 @@
 
 use alloy_consensus::Header;
 use alloy_primitives::{Address, B256, U256, keccak256};
-use alloy_rlp::Decodable;
 use alloy_trie::{EMPTY_ROOT_HASH, TrieAccount};
 use arb_da_provider::PreimageType;
 
@@ -36,8 +35,12 @@ pub enum StorageReadError {
     #[error("the bytes served for block {block_hash} hash to {computed}")]
     HeaderPreimageMismatch { block_hash: B256, computed: B256 },
 
-    #[error("the header preimage for block {block_hash} is not a valid header: {message}")]
-    MalformedHeader { block_hash: B256, message: String },
+    #[error("the header preimage for block {block_hash} is not a valid header: {source}")]
+    MalformedHeader {
+        block_hash: B256,
+        #[source]
+        source: alloy_rlp::Error,
+    },
 
     #[error("cannot resolve account {address} under state root {state_root}: {source}")]
     AccountUnresolved {
@@ -54,14 +57,19 @@ pub enum StorageReadError {
         source: Box<TrieWalkError>,
     },
 
-    #[error("account leaf for {address} is not a valid account: {message}")]
-    MalformedAccountLeaf { address: Address, message: String },
+    #[error("account leaf for {address} is not a valid account: {source}")]
+    MalformedAccountLeaf {
+        address: Address,
+        #[source]
+        source: alloy_rlp::Error,
+    },
 
-    #[error("storage leaf for {address} slot {slot} is not a valid word: {message}")]
+    #[error("storage leaf for {address} slot {slot} is not a valid word: {source}")]
     MalformedStorageLeaf {
         address: Address,
         slot: B256,
-        message: String,
+        #[source]
+        source: alloy_rlp::Error,
     },
 }
 
@@ -79,10 +87,10 @@ pub fn storage_root_of<R: PreimageResolver>(
         }
     })?;
     match leaf {
-        Some(bytes) => Ok(TrieAccount::decode(&mut bytes.as_slice())
+        Some(bytes) => Ok(alloy_rlp::decode_exact::<TrieAccount>(&bytes)
             .map_err(|err| StorageReadError::MalformedAccountLeaf {
                 address: account,
-                message: err.to_string(),
+                source: err,
             })?
             .storage_root),
         None => Ok(EMPTY_ROOT_HASH),
@@ -105,11 +113,11 @@ pub fn storage_word<R: PreimageResolver>(
         }
     })?;
     match leaf {
-        Some(bytes) => U256::decode(&mut bytes.as_slice()).map_err(|err| {
+        Some(bytes) => alloy_rlp::decode_exact::<U256>(&bytes).map_err(|err| {
             StorageReadError::MalformedStorageLeaf {
                 address: account,
                 slot,
-                message: err.to_string(),
+                source: err,
             }
         }),
         None => Ok(U256::ZERO),
@@ -186,10 +194,10 @@ impl<R: PreimageResolver> AccumulatorReader<R> {
                 computed,
             });
         }
-        let header = Header::decode(&mut bytes.as_slice()).map_err(|err| {
+        let header = alloy_rlp::decode_exact::<Header>(&bytes).map_err(|err| {
             StorageReadError::MalformedHeader {
                 block_hash,
-                message: err.to_string(),
+                source: err,
             }
         })?;
         let storage_root = storage_root_of(&resolver, header.state_root, bridge)?;
@@ -660,6 +668,24 @@ mod tests {
 
         assert!(matches!(
             err,
+            StorageReadError::MalformedStorageLeaf { slot, .. } if slot == length_slot
+        ));
+    }
+
+    /// Trailing bytes after a valid word are a place two replay implementations
+    /// could disagree, so the decode consumes the leaf exactly.
+    #[test]
+    fn a_storage_leaf_with_trailing_bytes_is_rejected() {
+        let length_slot = slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT);
+        let mut value = alloy_rlp::encode(U256::from(5));
+        value.push(0xff);
+        let (preimages, block_hash) =
+            preimages_with_storage_leaf(leaf_node(keccak256(length_slot), value));
+
+        let reader = AccumulatorReader::open(&preimages, block_hash, BRIDGE).unwrap();
+
+        assert!(matches!(
+            reader.batch_count().unwrap_err(),
             StorageReadError::MalformedStorageLeaf { slot, .. } if slot == length_slot
         ));
     }
