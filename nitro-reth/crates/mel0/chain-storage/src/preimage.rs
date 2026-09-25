@@ -15,7 +15,7 @@ use arb_da_provider::{PreimageType, Preimages};
 pub trait PreimageResolver {
     fn resolve_typed_preimage(
         &self,
-        ty: PreimageType,
+        preimage_type: PreimageType,
         hash: B256,
     ) -> Result<Vec<u8>, PreimageError>;
 }
@@ -24,13 +24,16 @@ pub trait PreimageResolver {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PreimageError {
     /// Nothing is recorded under that hash.
-    #[error("no {ty:?} preimage recorded for {hash}")]
-    NotFound { ty: PreimageType, hash: B256 },
+    #[error("no {preimage_type:?} preimage recorded for {hash}")]
+    NotFound {
+        preimage_type: PreimageType,
+        hash: B256,
+    },
 
     /// The resolver serves a different hashing scheme, so nothing was looked up.
-    #[error("resolver serves {want:?} preimages only, not {ty:?}")]
+    #[error("resolver serves {want:?} preimages only, not {preimage_type:?}")]
     UnsupportedType {
-        ty: PreimageType,
+        preimage_type: PreimageType,
         want: PreimageType,
     },
 }
@@ -38,13 +41,16 @@ pub enum PreimageError {
 impl PreimageResolver for Preimages {
     fn resolve_typed_preimage(
         &self,
-        ty: PreimageType,
+        preimage_type: PreimageType,
         hash: B256,
     ) -> Result<Vec<u8>, PreimageError> {
-        self.get(&ty)
+        self.get(&preimage_type)
             .and_then(|bucket| bucket.get(&hash))
             .cloned()
-            .ok_or(PreimageError::NotFound { ty, hash })
+            .ok_or(PreimageError::NotFound {
+                preimage_type,
+                hash,
+            })
     }
 }
 
@@ -52,28 +58,29 @@ impl PreimageResolver for Preimages {
 impl PreimageResolver for HashMap<B256, Vec<u8>> {
     fn resolve_typed_preimage(
         &self,
-        ty: PreimageType,
+        preimage_type: PreimageType,
         hash: B256,
     ) -> Result<Vec<u8>, PreimageError> {
-        if ty != PreimageType::Keccak256 {
+        if preimage_type != PreimageType::Keccak256 {
             return Err(PreimageError::UnsupportedType {
-                ty,
+                preimage_type,
                 want: PreimageType::Keccak256,
             });
         }
-        self.get(&hash)
-            .cloned()
-            .ok_or(PreimageError::NotFound { ty, hash })
+        self.get(&hash).cloned().ok_or(PreimageError::NotFound {
+            preimage_type,
+            hash,
+        })
     }
 }
 
 impl<R: PreimageResolver> PreimageResolver for &R {
     fn resolve_typed_preimage(
         &self,
-        ty: PreimageType,
+        preimage_type: PreimageType,
         hash: B256,
     ) -> Result<Vec<u8>, PreimageError> {
-        (**self).resolve_typed_preimage(ty, hash)
+        (**self).resolve_typed_preimage(preimage_type, hash)
     }
 }
 
@@ -82,7 +89,6 @@ mod tests {
     use arb_da_provider::record_preimage;
 
     use super::*;
-    use crate::{TrieWalkError, trie::read_trie_value};
 
     const HASH: B256 = B256::repeat_byte(0x11);
 
@@ -105,7 +111,7 @@ mod tests {
         assert_eq!(
             preimages.resolve_typed_preimage(PreimageType::Keccak256, HASH),
             Err(PreimageError::NotFound {
-                ty: PreimageType::Keccak256,
+                preimage_type: PreimageType::Keccak256,
                 hash: HASH
             })
         );
@@ -120,7 +126,7 @@ mod tests {
         assert_eq!(
             Preimages::new().resolve_typed_preimage(PreimageType::Keccak256, HASH),
             Err(PreimageError::NotFound {
-                ty: PreimageType::Keccak256,
+                preimage_type: PreimageType::Keccak256,
                 hash: HASH
             })
         );
@@ -134,15 +140,15 @@ mod tests {
             bucket.resolve_typed_preimage(PreimageType::Keccak256, HASH),
             Ok(vec![7])
         );
-        for ty in [
+        for preimage_type in [
             PreimageType::Sha2_256,
             PreimageType::EthVersionedHash,
             PreimageType::DaCertificate,
         ] {
             assert_eq!(
-                bucket.resolve_typed_preimage(ty, HASH),
+                bucket.resolve_typed_preimage(preimage_type, HASH),
                 Err(PreimageError::UnsupportedType {
-                    ty,
+                    preimage_type,
                     want: PreimageType::Keccak256
                 })
             );
@@ -165,15 +171,6 @@ mod tests {
                 "no Keccak256 preimage recorded for {}",
                 B256::repeat_byte(0x22)
             )
-        );
-    }
-
-    #[test]
-    fn resolve_over_a_preimage_map_reports_a_missing_node_the_same_way() {
-        let root = B256::repeat_byte(0xaa);
-        assert_eq!(
-            read_trie_value(&Preimages::new(), root, HASH),
-            Err(TrieWalkError::MissingNode { hash: root })
         );
     }
 }

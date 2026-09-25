@@ -291,16 +291,17 @@ mod tests {
         TrieWalkError,
         test_utils::{
             BRIDGE, DELAYED_ACCS, MISSING, SEQUENCER_ACCS, StateFixture, assert_proven,
-            assert_slot_proven, bridge_fixture, file_header, file_proof_nodes, header_at,
-            keccak_bucket, leaf_trie, word,
+            assert_slot_proven, bridge_fixture, header_at, keccak_bucket, leaf_trie,
+            record_header_preimage, record_proof_node_preimages, word,
         },
     };
 
     /// The oracle a recording of `slots` leaves behind, and its block hash.
     fn record_slots(fixture: &StateFixture, account: Address, slots: &[B256]) -> (Preimages, B256) {
         let mut preimages = Preimages::new();
-        let block_hash = file_header(&mut preimages, &header_at(42, fixture.state_root()));
-        file_proof_nodes(&mut preimages, &fixture.eip1186_response(account, slots));
+        let block_hash =
+            record_header_preimage(&mut preimages, &header_at(42, fixture.state_root()));
+        record_proof_node_preimages(&mut preimages, &fixture.eip1186_response(account, slots));
         (preimages, block_hash)
     }
 
@@ -615,7 +616,7 @@ mod tests {
     fn preimages_with_state_leaf(state_leaf: Vec<u8>) -> (Preimages, B256) {
         let state_root = keccak256(&state_leaf);
         let mut preimages = Preimages::new();
-        let block_hash = file_header(&mut preimages, &header_at(42, state_root));
+        let block_hash = record_header_preimage(&mut preimages, &header_at(42, state_root));
         record_preimage(
             &mut preimages,
             PreimageType::Keccak256,
@@ -690,7 +691,7 @@ mod tests {
                 StorageReadError::HeaderUnresolved {
                     block_hash: hash,
                     source: PreimageError::NotFound {
-                        ty: PreimageType::Keccak256,
+                        preimage_type: PreimageType::Keccak256,
                         hash,
                     },
                 },

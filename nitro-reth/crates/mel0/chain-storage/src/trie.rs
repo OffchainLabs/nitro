@@ -227,6 +227,7 @@ mod tests {
 
     use alloy_primitives::{Bytes, hex, keccak256};
     use alloy_trie::{HashBuilder, proof::ProofRetainer};
+    use arb_da_provider::Preimages;
 
     use super::*;
 
@@ -478,6 +479,16 @@ mod tests {
         );
     }
 
+    /// The recorded map and a bare keccak bucket fail a walk the same way.
+    #[test]
+    fn a_preimage_map_reports_a_missing_node_the_same_way() {
+        let root = B256::repeat_byte(0xaa);
+        assert_eq!(
+            read_trie_value(&Preimages::new(), root, B256::repeat_byte(0x11)),
+            Err(TrieWalkError::MissingNode { hash: root })
+        );
+    }
+
     /// A resolver that refuses for a reason other than not holding the node
     /// keeps its cause, rather than reading as an incomplete proof.
     #[test]
@@ -486,11 +497,11 @@ mod tests {
         impl PreimageResolver for WrongScheme {
             fn resolve_typed_preimage(
                 &self,
-                ty: PreimageType,
+                preimage_type: PreimageType,
                 _hash: B256,
             ) -> Result<Vec<u8>, PreimageError> {
                 Err(PreimageError::UnsupportedType {
-                    ty,
+                    preimage_type,
                     want: PreimageType::Sha2_256,
                 })
             }
@@ -502,7 +513,7 @@ mod tests {
             Err(TrieWalkError::Unresolved {
                 hash: root,
                 source: PreimageError::UnsupportedType {
-                    ty: PreimageType::Keccak256,
+                    preimage_type: PreimageType::Keccak256,
                     want: PreimageType::Sha2_256,
                 },
             })

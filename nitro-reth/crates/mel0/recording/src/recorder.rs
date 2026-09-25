@@ -64,9 +64,9 @@ pub async fn read_and_record_bridge_accumulators<P: ParentChainProofReader>(
         .and_then(|replay| replay.read(request))
         .map_err(RecordingError::ReadBack)?;
 
-    for (ty, bucket) in recorded {
+    for (preimage_type, bucket) in recorded {
         for (hash, value) in bucket {
-            record_preimage(preimages, ty, hash, value);
+            record_preimage(preimages, preimage_type, hash, value);
         }
     }
     Ok(reads)
