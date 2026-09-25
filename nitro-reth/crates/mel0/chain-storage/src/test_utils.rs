@@ -67,6 +67,51 @@ pub fn bridge_fixture() -> StateFixture {
     ])
 }
 
+/// How many entries [`deep_bridge_fixture`] puts in each accumulator array.
+pub const DEEP_ACCS: u64 = 256;
+
+/// The sequencer accumulator [`deep_bridge_fixture`] holds at `index`.
+pub fn deep_sequencer_acc(index: u64) -> U256 {
+    U256::from(0x5e00_0000u64 + index)
+}
+
+/// The delayed accumulator [`deep_bridge_fixture`] holds at `index`.
+pub fn deep_delayed_acc(index: u64) -> U256 {
+    U256::from(0xde00_0000u64 + index)
+}
+
+/// A Bridge with [`DEEP_ACCS`] entries in each array.
+///
+/// [`bridge_fixture`]'s five slots all sit near the storage root, so proofs
+/// over it never cross a branch or an extension. This one is deep enough that
+/// they do, and that an absent index ends at a diverging leaf.
+pub fn deep_bridge_fixture() -> StateFixture {
+    let mut storage = vec![
+        (
+            slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
+            U256::from(DEEP_ACCS),
+        ),
+        (
+            slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
+            U256::from(DEEP_ACCS),
+        ),
+    ];
+    for index in 0..DEEP_ACCS {
+        storage.push((
+            array_element_slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, index),
+            deep_sequencer_acc(index),
+        ));
+        storage.push((
+            array_element_slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, index),
+            deep_delayed_acc(index),
+        ));
+    }
+    StateFixture::build([
+        AccountFixture::with_storage(BRIDGE, storage),
+        AccountFixture::with_storage(OTHER, [(B256::repeat_byte(0x01), U256::from(5))]),
+    ])
+}
+
 /// A header pinned to `state_root`, with a hash that matches its encoding.
 pub fn header_at(number: u64, state_root: B256) -> Header {
     let inner = alloy_consensus::Header {

@@ -75,11 +75,15 @@ pub async fn read_and_record_bridge_accumulators<P: ParentChainProofReader>(
 #[cfg(test)]
 mod tests {
     use alloy_primitives::{U256, keccak256};
+    use alloy_rlp::Decodable;
     use alloy_rpc_types_eth::Header;
     use mel0_chain_storage::{
         BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, StorageReadError,
         array_element_slot, slot,
-        test_utils::{AccountFixture, StateFixture, assert_proven, keccak_bucket},
+        test_utils::{
+            AccountFixture, DEEP_ACCS, StateFixture, assert_proven, deep_bridge_fixture,
+            deep_delayed_acc, deep_sequencer_acc, keccak_bucket,
+        },
     };
 
     use super::*;
@@ -456,6 +460,77 @@ mod tests {
                 .unwrap_or_else(|err| panic!("{}: replay failed: {err}", case.name));
 
             assert_eq!(replayed, case.want, "{}", case.name);
+        }
+    }
+
+    /// A round trip over a Bridge deep enough that proofs cross branch and
+    /// extension nodes, and an absent index ends at a diverging leaf. The
+    /// shallow fixture's five slots all sit near the storage root.
+    #[tokio::test]
+    async fn a_replay_reads_back_from_a_deep_bridge() {
+        let fixture = deep_bridge_fixture();
+        let mut mock = MockProofReader::new();
+        mock.with_header(header(&fixture))
+            .with_state_fixture(block_hash(&fixture), deep_bridge_fixture());
+
+        // A spread across the arrays, plus two past the end.
+        let present: Vec<u64> = [0, 1, 2, DEEP_ACCS / 2, DEEP_ACCS - 2, DEEP_ACCS - 1].into();
+        let indices: Vec<u64> = present
+            .iter()
+            .copied()
+            .chain([DEEP_ACCS, DEEP_ACCS + 7])
+            .collect();
+        let request = AccumulatorRequest {
+            delayed: &indices,
+            sequencer: &indices,
+        };
+
+        let mut preimages = Preimages::new();
+        read_and_record_bridge_accumulators(
+            &mock,
+            block_hash(&fixture),
+            BRIDGE,
+            request,
+            &mut preimages,
+        )
+        .await
+        .unwrap();
+
+        let replayed = AccumulatorReader::open(&preimages, block_hash(&fixture), BRIDGE)
+            .and_then(|replay| replay.read(request))
+            .unwrap();
+
+        // The premise: this trie has interior structure the shallow one lacks.
+        let kinds: Vec<_> = keccak_bucket(&preimages)
+            .values()
+            .filter_map(|raw| alloy_trie::nodes::TrieNode::decode(&mut &raw[..]).ok())
+            .collect();
+        assert!(
+            kinds
+                .iter()
+                .any(|n| matches!(n, alloy_trie::nodes::TrieNode::Branch(_)))
+                && kinds
+                    .iter()
+                    .any(|n| matches!(n, alloy_trie::nodes::TrieNode::Extension(_))),
+            "recorded proofs should cross branch and extension nodes"
+        );
+
+        assert_eq!(replayed.batch_count, DEEP_ACCS);
+        assert_eq!(replayed.delayed_count, DEEP_ACCS);
+        for (slot_index, (sequencer, delayed)) in indices
+            .iter()
+            .zip(replayed.sequencer_accs.iter().zip(&replayed.delayed_accs))
+        {
+            let (want_sequencer, want_delayed) = if *slot_index < DEEP_ACCS {
+                (
+                    B256::from(deep_sequencer_acc(*slot_index)),
+                    B256::from(deep_delayed_acc(*slot_index)),
+                )
+            } else {
+                (B256::ZERO, B256::ZERO)
+            };
+            assert_eq!(*sequencer, want_sequencer, "sequencer[{slot_index}]");
+            assert_eq!(*delayed, want_delayed, "delayed[{slot_index}]");
         }
     }
 
