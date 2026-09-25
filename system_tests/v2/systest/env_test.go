@@ -526,8 +526,7 @@ func TestL1HelperOnL2OnlyEnvFails(t *testing.T) {
 	}
 }
 
-// TestWaitForL1StateSatisfied pins the check-then-mine order. A condition that
-// already holds returns before any parent-chain call.
+// TestWaitForL1StateSatisfied asserts the wait returns before any parent-chain call.
 func TestWaitForL1StateSatisfied(t *testing.T) {
 	tb := &recordingT{}
 	e := &Env{t: tb, Ctx: context.Background(), L1: &L1Handle{}}
@@ -544,7 +543,6 @@ func TestWaitForL1StateSatisfied(t *testing.T) {
 	}
 }
 
-// TestWaitForL1StateOnL2OnlyEnvFails pins the requireL1 guard on the wait.
 func TestWaitForL1StateOnL2OnlyEnvFails(t *testing.T) {
 	tb := &recordingT{}
 	e := &Env{t: tb, Ctx: context.Background()}
