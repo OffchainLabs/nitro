@@ -81,8 +81,9 @@ mod tests {
         BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, StorageReadError,
         TrieWalkError, array_element_slot, slot,
         test_utils::{
-            AccountFixture, DEEP_ACCS, StateFixture, assert_proven, deep_bridge_fixture,
-            deep_delayed_acc, deep_sequencer_acc, keccak_bucket,
+            AccountFixture, DEEP_ACCS, StateFixture, assert_proven, assert_slot_proven,
+            deep_bridge_fixture, deep_delayed_acc, deep_sequencer_acc, header_at, keccak_bucket,
+            word,
         },
     };
 
@@ -100,10 +101,6 @@ mod tests {
     const DELAYED_COUNT: u64 = 3;
     const DELAYED_INDEX: u64 = 2;
     const DELAYED_ACC: u64 = 0xde2;
-
-    fn word(value: u64) -> B256 {
-        B256::from(U256::from(value).to_be_bytes::<32>())
-    }
 
     fn fixture() -> StateFixture {
         StateFixture::build([
@@ -135,18 +132,8 @@ mod tests {
         ])
     }
 
-    /// A header pinned to the fixture's state, hashing to its own encoding.
     fn header(fixture: &StateFixture) -> Header {
-        let inner = alloy_consensus::Header {
-            number: BLOCK_NUMBER,
-            state_root: fixture.state_root(),
-            ..Default::default()
-        };
-        Header {
-            hash: inner.hash_slow(),
-            inner,
-            ..Default::default()
-        }
+        header_at(BLOCK_NUMBER, fixture.state_root())
     }
 
     /// What a replay would be given.
@@ -243,12 +230,7 @@ mod tests {
                 DELAYED_ACC,
             ),
         ] {
-            assert_proven(
-                &nodes,
-                storage_root,
-                keccak256(slot),
-                Some(alloy_rlp::encode(U256::from(value))),
-            );
+            assert_slot_proven(&nodes, storage_root, slot, Some(U256::from(value)));
         }
     }
 
@@ -306,11 +288,11 @@ mod tests {
         assert_eq!(reads.batch_count, BATCH_COUNT);
         assert!(reads.delayed_accs.is_empty());
         assert!(reads.sequencer_accs.is_empty());
-        assert_proven(
+        assert_slot_proven(
             &keccak_bucket(&preimages),
             fixture.storage_root(BRIDGE),
-            keccak256(slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT)),
-            Some(alloy_rlp::encode(U256::from(BATCH_COUNT))),
+            slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
+            Some(U256::from(BATCH_COUNT)),
         );
     }
 
@@ -827,11 +809,11 @@ mod tests {
                 replayed.delayed_accs[0],
             ),
         ] {
-            assert_proven(
+            assert_slot_proven(
                 &nodes,
                 storage_root,
-                keccak256(slot),
-                Some(alloy_rlp::encode(U256::from_be_bytes(value.0))),
+                slot,
+                Some(U256::from_be_bytes(value.0)),
             );
         }
     }

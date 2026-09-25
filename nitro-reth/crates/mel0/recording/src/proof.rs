@@ -171,8 +171,8 @@ mod tests {
         BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, TrieWalkError,
         array_element_slot, slot, slot_to_u64,
         test_utils::{
-            BRIDGE, DELAYED_ACCS, MISSING, OTHER, SEQUENCER_ACCS, assert_proven, bridge_fixture,
-            header_at, keccak_bucket,
+            BRIDGE, DELAYED_ACCS, MISSING, OTHER, SEQUENCER_ACCS, assert_proven,
+            assert_slot_proven, bridge_fixture, header_at, keccak_bucket, leaf_trie,
         },
     };
 
@@ -203,17 +203,17 @@ mod tests {
 
         let nodes = keccak_bucket(&preimages);
         let storage_root = fixture.storage_root(BRIDGE);
-        assert_proven(
+        assert_slot_proven(
             &nodes,
             storage_root,
-            keccak256(length_slot),
-            Some(alloy_rlp::encode(U256::from(SEQUENCER_ACCS.len()))),
+            length_slot,
+            Some(U256::from(SEQUENCER_ACCS.len())),
         );
-        assert_proven(
+        assert_slot_proven(
             &nodes,
             storage_root,
-            keccak256(element_slot),
-            Some(alloy_rlp::encode(U256::from(SEQUENCER_ACCS[0]))),
+            element_slot,
+            Some(U256::from(SEQUENCER_ACCS[0])),
         );
     }
 
@@ -638,16 +638,6 @@ mod tests {
             preimages.is_empty(),
             "the two slots that checked out must not be left behind"
         );
-    }
-
-    /// A one-leaf trie: the leaf is its own root, so its value is all a walk
-    /// can reach.
-    fn leaf_trie(hashed_key: B256, value: Vec<u8>) -> (B256, Vec<u8>) {
-        let node = alloy_rlp::encode(alloy_trie::nodes::LeafNode::new(
-            Nibbles::unpack(hashed_key),
-            value,
-        ));
-        (keccak256(&node), node)
     }
 
     /// An undecodable account leaf must not read as empty storage, which would

@@ -283,7 +283,7 @@ impl<R: PreimageResolver> AccumulatorReader<R> {
 
 #[cfg(test)]
 mod tests {
-    use alloy_trie::{KECCAK_EMPTY, Nibbles, nodes::LeafNode};
+    use alloy_trie::KECCAK_EMPTY;
     use arb_da_provider::{Preimages, record_preimage};
 
     use super::*;
@@ -291,7 +291,8 @@ mod tests {
         TrieWalkError,
         test_utils::{
             BRIDGE, DELAYED_ACCS, MISSING, SEQUENCER_ACCS, StateFixture, assert_proven,
-            bridge_fixture, file_header, file_proof_nodes, header_at, keccak_bucket,
+            bridge_fixture, file_header, file_proof_nodes, header_at, keccak_bucket, leaf_trie,
+            word,
         },
     };
 
@@ -301,15 +302,6 @@ mod tests {
         let block_hash = file_header(&mut preimages, &header_at(42, fixture.state_root()));
         file_proof_nodes(&mut preimages, &fixture.eip1186_response(account, slots));
         (preimages, block_hash)
-    }
-
-    /// A one-leaf trie: the node is the root.
-    fn leaf_node(hashed_key: B256, value: Vec<u8>) -> Vec<u8> {
-        alloy_rlp::encode(LeafNode::new(Nibbles::unpack(hashed_key), value))
-    }
-
-    fn word(value: u64) -> B256 {
-        B256::from(U256::from(value))
     }
 
     fn assert_word_proven(preimages: &Preimages, storage_root: B256, slot: B256, value: B256) {
@@ -617,6 +609,11 @@ mod tests {
         ));
     }
 
+    /// The node half of a one-leaf trie; the wrappers below hash it again.
+    fn leaf_trie_node_of(hashed_key: B256, value: Vec<u8>) -> Vec<u8> {
+        leaf_trie(hashed_key, value).1
+    }
+
     /// One-leaf tries: the answer can only come from the decoded leaf.
     fn preimages_with_state_leaf(state_leaf: Vec<u8>) -> (Preimages, B256) {
         let state_root = keccak256(&state_leaf);
@@ -635,7 +632,7 @@ mod tests {
     fn a_malformed_account_leaf_is_an_error() {
         // An empty list is not an account.
         let (preimages, block_hash) =
-            preimages_with_state_leaf(leaf_node(keccak256(BRIDGE), vec![0xc0]));
+            preimages_with_state_leaf(leaf_trie_node_of(keccak256(BRIDGE), vec![0xc0]));
 
         let err = AccumulatorReader::open(&preimages, block_hash, BRIDGE).unwrap_err();
 
@@ -652,8 +649,10 @@ mod tests {
             storage_root: keccak256(&storage_leaf),
             code_hash: KECCAK_EMPTY,
         };
-        let (mut preimages, block_hash) =
-            preimages_with_state_leaf(leaf_node(keccak256(BRIDGE), alloy_rlp::encode(account)));
+        let (mut preimages, block_hash) = preimages_with_state_leaf(leaf_trie_node_of(
+            keccak256(BRIDGE),
+            alloy_rlp::encode(account),
+        ));
         record_preimage(
             &mut preimages,
             PreimageType::Keccak256,
@@ -668,7 +667,7 @@ mod tests {
         let length_slot = slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT);
         // A list is not a word.
         let (preimages, block_hash) =
-            preimages_with_storage_leaf(leaf_node(keccak256(length_slot), vec![0xc0]));
+            preimages_with_storage_leaf(leaf_trie_node_of(keccak256(length_slot), vec![0xc0]));
 
         let reader = AccumulatorReader::open(&preimages, block_hash, BRIDGE).unwrap();
         let err = reader.batch_count().unwrap_err();
@@ -769,7 +768,7 @@ mod tests {
         let mut value = alloy_rlp::encode(U256::from(5));
         value.push(0xff);
         let (preimages, block_hash) =
-            preimages_with_storage_leaf(leaf_node(keccak256(length_slot), value));
+            preimages_with_storage_leaf(leaf_trie_node_of(keccak256(length_slot), value));
 
         let reader = AccumulatorReader::open(&preimages, block_hash, BRIDGE).unwrap();
 
@@ -783,7 +782,7 @@ mod tests {
     #[test]
     fn the_storage_root_is_the_one_in_the_account_leaf() {
         let length_slot = slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT);
-        let (preimages, block_hash) = preimages_with_storage_leaf(leaf_node(
+        let (preimages, block_hash) = preimages_with_storage_leaf(leaf_trie_node_of(
             keccak256(length_slot),
             alloy_rlp::encode(U256::from(9)),
         ));

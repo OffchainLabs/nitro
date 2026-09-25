@@ -334,6 +334,36 @@ pub fn file_proof_nodes(preimages: &mut Preimages, resp: &EIP1186AccountProofRes
     }
 }
 
+/// The storage word `value` as the reader returns it.
+pub fn word(value: u64) -> B256 {
+    B256::from(U256::from(value))
+}
+
+/// A one-leaf trie: its root hash, and the leaf node that is that root.
+pub fn leaf_trie(hashed_key: B256, value: Vec<u8>) -> (B256, Vec<u8>) {
+    let node = alloy_rlp::encode(alloy_trie::nodes::LeafNode::new(
+        Nibbles::unpack(hashed_key),
+        value,
+    ));
+    (keccak256(&node), node)
+}
+
+/// Asserts `nodes` proves `slot` under `storage_root` holds `value`
+/// (`None`: absent), in the `RLP(U256)` a storage leaf carries.
+pub fn assert_slot_proven(
+    nodes: &HashMap<B256, Vec<u8>>,
+    storage_root: B256,
+    slot_key: B256,
+    value: Option<U256>,
+) {
+    assert_proven(
+        nodes,
+        storage_root,
+        keccak256(slot_key),
+        value.map(alloy_rlp::encode),
+    );
+}
+
 /// Walks towards `hashed_key` by hash alone, returning the nodes visited
 /// root-first, or `Err(hash)` for the first one missing. Stopping early is
 /// fine: an exclusion proof ends where absence is proven.
