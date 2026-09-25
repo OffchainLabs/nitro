@@ -79,7 +79,7 @@ mod tests {
     use alloy_rpc_types_eth::Header;
     use mel0_chain_storage::{
         BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, StorageReadError,
-        array_element_slot, slot,
+        TrieWalkError, array_element_slot, slot,
         test_utils::{
             AccountFixture, DEEP_ACCS, StateFixture, assert_proven, deep_bridge_fixture,
             deep_delayed_acc, deep_sequencer_acc, keccak_bucket,
@@ -853,17 +853,27 @@ mod tests {
 
         let replay = AccumulatorReader::open(&preimages, block_hash(&fixture), BRIDGE).unwrap();
 
-        assert_eq!(replay.batch_count().unwrap(), 5);
-        assert!(matches!(
-            replay.sequencer_acc(4),
-            Err(StorageReadError::SlotUnresolved { .. })
-        ));
-        assert!(matches!(
-            replay.read(AccumulatorRequest {
-                delayed: &[],
-                sequencer: &[4]
-            }),
-            Err(StorageReadError::SlotUnresolved { .. })
+        assert_eq!(replay.batch_count().unwrap(), BATCH_COUNT);
+        // The element's own leaf is what was never recorded, not some earlier
+        // node: the walk reaches the storage root and stops below it.
+        let unrecorded = |result| {
+            matches!(
+                &result,
+                Err(StorageReadError::SlotUnresolved { slot, source, .. })
+                    if *slot == array_element_slot(
+                        BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT,
+                        BATCH_INDEX,
+                    ) && matches!(**source, TrieWalkError::MissingNode { .. })
+            )
+        };
+        assert!(unrecorded(replay.sequencer_acc(BATCH_INDEX).map(|_| ())));
+        assert!(unrecorded(
+            replay
+                .read(AccumulatorRequest {
+                    delayed: &[],
+                    sequencer: &[BATCH_INDEX],
+                })
+                .map(|_| ())
         ));
     }
 }

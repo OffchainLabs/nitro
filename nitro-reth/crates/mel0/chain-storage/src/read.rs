@@ -287,9 +287,12 @@ mod tests {
     use arb_da_provider::{Preimages, record_preimage};
 
     use super::*;
-    use crate::test_utils::{
-        BRIDGE, DELAYED_ACCS, MISSING, SEQUENCER_ACCS, StateFixture, assert_proven, bridge_fixture,
-        file_header, file_proof_nodes, header_at, keccak_bucket,
+    use crate::{
+        TrieWalkError,
+        test_utils::{
+            BRIDGE, DELAYED_ACCS, MISSING, SEQUENCER_ACCS, StateFixture, assert_proven,
+            bridge_fixture, file_header, file_proof_nodes, header_at, keccak_bucket,
+        },
     };
 
     /// The oracle a recording of `slots` leaves behind, and its block hash.
@@ -581,8 +584,10 @@ mod tests {
             reader.sequencer_acc(0).map(|_| ()),
         ] {
             assert!(matches!(
-                result,
-                Err(StorageReadError::SlotUnresolved { storage_root: r, .. }) if r == storage_root
+                &result,
+                Err(StorageReadError::SlotUnresolved { storage_root: r, source, .. })
+                    if *r == storage_root
+                        && **source == TrieWalkError::MissingNode { hash: storage_root }
             ));
         }
     }
@@ -604,9 +609,11 @@ mod tests {
         let err = AccumulatorReader::open(&preimages, block_hash, BRIDGE).unwrap_err();
 
         assert!(matches!(
-            err,
-            StorageReadError::AccountUnresolved { address, state_root, .. }
-                if address == BRIDGE && state_root == fixture.state_root()
+            &err,
+            StorageReadError::AccountUnresolved { address, state_root, source }
+                if *address == BRIDGE
+                    && *state_root == fixture.state_root()
+                    && **source == TrieWalkError::MissingNode { hash: fixture.state_root() }
         ));
     }
 

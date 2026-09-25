@@ -168,7 +168,7 @@ mod tests {
     use alloy_rlp::Decodable;
     use alloy_trie::{Nibbles, TrieAccount, proof::verify_proof};
     use mel0_chain_storage::{
-        BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT,
+        BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, TrieWalkError,
         array_element_slot, slot, slot_to_u64,
         test_utils::{
             BRIDGE, DELAYED_ACCS, MISSING, OTHER, SEQUENCER_ACCS, assert_proven, bridge_fixture,
@@ -420,10 +420,15 @@ mod tests {
             record_trie_storage_proof(&mut preimages, fixture.state_root(), BRIDGE, &slots, &resp)
                 .unwrap_err();
 
-        assert!(matches!(
-            err,
-            ProofError::Read(StorageReadError::SlotUnresolved { .. })
-        ));
+        let dropped = keccak256(&honest[honest.len() - 1]);
+        assert!(
+            matches!(
+                &err,
+                ProofError::Read(StorageReadError::SlotUnresolved { source, .. })
+                    if **source == TrieWalkError::MissingNode { hash: dropped }
+            ),
+            "the dropped node should be what stopped the read, got {err}"
+        );
         assert!(preimages.is_empty());
     }
 
@@ -440,10 +445,15 @@ mod tests {
             record_trie_storage_proof(&mut preimages, fixture.state_root(), BRIDGE, &[], &resp)
                 .unwrap_err();
 
-        assert!(matches!(
-            err,
-            ProofError::Read(StorageReadError::AccountUnresolved { .. })
-        ));
+        let dropped = keccak256(&honest[honest.len() - 1]);
+        assert!(
+            matches!(
+                &err,
+                ProofError::Read(StorageReadError::AccountUnresolved { source, .. })
+                    if **source == TrieWalkError::MissingNode { hash: dropped }
+            ),
+            "the dropped node should be what stopped the read, got {err}"
+        );
         assert!(preimages.is_empty());
     }
 
@@ -489,11 +499,16 @@ mod tests {
             record_trie_storage_proof(&mut preimages, fixture.state_root(), BRIDGE, &slots, &resp)
                 .unwrap_err();
 
-        // Content addressing makes forgery indistinguishable from omission.
-        assert!(matches!(
-            err,
-            ProofError::Read(StorageReadError::AccountUnresolved { .. })
-        ));
+        // Content addressing makes forgery indistinguishable from omission:
+        // the tampered node no longer hashes to the root the walk asks for.
+        assert!(
+            matches!(
+                &err,
+                ProofError::Read(StorageReadError::AccountUnresolved { source, .. })
+                    if **source == TrieWalkError::MissingNode { hash: fixture.state_root() }
+            ),
+            "the state root should be what goes missing, got {err}"
+        );
         assert!(preimages.is_empty(), "a rejected proof must record nothing");
     }
 
@@ -585,7 +600,8 @@ mod tests {
             .unwrap_err();
         assert!(matches!(
             err,
-            ProofError::StorageProofKeyMismatch { index: 0, .. }
+            ProofError::StorageProofKeyMismatch { index: 0, expected, got, .. }
+                if expected == swapped[0] && got == slots[0]
         ));
     }
 
