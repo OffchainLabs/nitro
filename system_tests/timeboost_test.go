@@ -1896,12 +1896,16 @@ func sleepUntilNextRound(roundTimingInfo *timeboost.RoundTimingInfo) {
 	}
 }
 
+const auctionResolutionTimeout = time.Minute
+
 func awaitAuctionResolved(
 	t *testing.T,
 	ctx context.Context,
 	client *ethclient.Client,
 	contract *express_lane_auctiongen.ExpressLaneAuction,
 ) (common.Address, uint64) {
+	ctx, cancel := context.WithTimeout(ctx, auctionResolutionTimeout)
+	defer cancel()
 	fromBlock, err := client.BlockNumber(ctx)
 	Require(t, err)
 	ticker := time.NewTicker(time.Millisecond * 100)
@@ -1909,7 +1913,7 @@ func awaitAuctionResolved(
 	for {
 		select {
 		case <-ctx.Done():
-			return common.Address{}, 0
+			t.Fatalf("no AuctionResolved event within %v: %v", auctionResolutionTimeout, ctx.Err())
 		case <-ticker.C:
 			latestBlock, err := client.HeaderByNumber(ctx, nil)
 			if err != nil {
