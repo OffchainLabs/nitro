@@ -4,20 +4,16 @@
 package staking
 
 import (
-	"math/big"
-
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
-	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/params"
 
-	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
 var fastConfirmTests = []systest.Scenario{
 	systest.Test(testRunFastConfirmation, systest.WithStakingValidation(), systest.WithFastConfirmation()),
-	systest.Test(testRunFastConfirmationWithdrawal, systest.WithStakingValidation(), systest.WithFastConfirmation()),
+	systest.Test(testRunWithdrawalNormalConfirmation, systest.Named("FastConfirmationWithdrawal"),
+		systest.WithStakingValidation(), systest.WithFastConfirmation()),
 }
 
 // testRunFastConfirmation asserts that the staker confirms an assertion through
@@ -29,35 +25,6 @@ func testRunFastConfirmation(env *systest.Env) {
 	env.WaitForL1State("an assertion to be fast-confirmed", func() bool {
 		return latestConfirmed(env, rollup) != genesis
 	})
-}
-
-// testRunFastConfirmationWithdrawal asserts that an outbox message executes once
-// fast confirmation has confirmed the assertion holding it, and that both the
-// receiver's and the sender's balances move by the withdrawn amount.
-func testRunFastConfirmationWithdrawal(env *systest.Env) {
-	depositEth(env, big.NewInt(params.Ether))
-
-	arbSys, err := precompilesgen.NewArbSys(types.ArbSysAddress, env.L2.Client)
-	env.Require(err, "NewArbSys")
-
-	env.L1.Info.GenerateAccount("Receiver")
-	receiver := env.L1.Info.GetAddress("Receiver")
-	sender := env.L2.Info.GetAddress("Owner")
-	senderBefore := env.L2.BalanceAt(sender)
-	withdrawAmount := big.NewInt(1000)
-
-	auth := env.L2.TransactOpts("Owner")
-	auth.Value = withdrawAmount
-	tx, err := arbSys.WithdrawEth(&auth, receiver)
-	env.Require(err, "WithdrawEth")
-	receipt := env.L2.EnsureTxSucceeded(tx)
-
-	executeWithdrawalWhenConfirmed(env, receipt)
-
-	env.EqualBig(withdrawAmount, env.L1.BalanceAt(receiver), "receiver balance on L1")
-	gasSpent := new(big.Int).Mul(new(big.Int).SetUint64(receipt.GasUsed), receipt.EffectiveGasPrice)
-	spent := new(big.Int).Add(withdrawAmount, gasSpent)
-	env.EqualBig(new(big.Int).Sub(senderBefore, spent), env.L2.BalanceAt(sender), "sender balance on L2")
 }
 
 // latestConfirmed reads the confirmed assertion's hash. BOLD identifies an
