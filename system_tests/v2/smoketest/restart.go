@@ -14,22 +14,16 @@ import (
 )
 
 var restartTests = []systest.Scenario{
-	systest.Test(testRunStopSequencer, systest.WithL1(), systest.WithGethFollower()),
-	systest.Test(testRunStopFollower, systest.WithMultiNode(), systest.WithGethFollower()),
-	systest.Test(testRunRestartL2Only, onDisk()...),
-	systest.Test(testRunRestartSequencer, append(onDisk(), systest.WithMultiNode(), systest.WithGethFollower())...),
-	systest.Test(testRunRestartFollower, append(onDisk(), systest.WithMultiNode(), systest.WithGethFollower())...),
-	systest.Test(testRunRestartWithExecConfig, onDisk()...),
+	systest.Test(testRunStopSequencer, systest.WithL1(), systest.WithoutExternalFollower()),
+	systest.Test(testRunStopFollower, systest.WithMultiNode(), systest.WithoutExternalFollower()),
+	systest.Test(testRunRestartL2Only, systest.WithRestartableNode(), noLogIndex),
+	systest.Test(testRunRestartSequencer, systest.WithRestartableNode(), noLogIndex, systest.WithMultiNode()),
+	systest.Test(testRunRestartFollower, systest.WithRestartableNode(), noLogIndex, systest.WithMultiNode()),
+	systest.Test(testRunRestartWithExecConfig, systest.WithRestartableNode(), noLogIndex),
 }
 
-// onDisk keeps a node's databases on disk so a restart can reopen them. It
-// also turns off geth's log index, whose reload is most of a -race restart.
-func onDisk() []systest.TestOption {
-	return []systest.TestOption{
-		systest.WithDBEngine(systest.DBEnginePebble),
-		systest.WithExecConfigOverride(func(c *gethexec.Config) { c.RPC.LogNoHistory = true }),
-	}
-}
+// noLogIndex turns off geth's log index, whose reload is most of a -race restart.
+var noLogIndex = systest.WithExecConfigOverride(func(c *gethexec.Config) { c.RPC.LogNoHistory = true })
 
 func testRunStopSequencer(env *systest.Env) {
 	env.L2.Info.GenerateAccount("User2")

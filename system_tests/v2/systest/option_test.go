@@ -177,6 +177,36 @@ func TestComposeAppliesAllOptions(t *testing.T) {
 	}
 }
 
+func TestWithRestartableNode(t *testing.T) {
+	t.Run("alone", func(t *testing.T) {
+		b := newBuilder()
+		WithRestartableNode()(b)
+		if b.dbEngine.IsNone() || b.dbEngine.Unwrap() != DBEnginePebble {
+			t.Fatalf("dbEngine = %v, want %q", b.dbEngine, DBEnginePebble)
+		}
+		if !b.skipExternalFollower {
+			t.Fatal("WithRestartableNode did not set skipExternalFollower")
+		}
+	})
+	cases := []struct {
+		name  string
+		first TestOption
+		want  string
+	}{
+		{"after WithDBEngine", WithDBEngine(DBEnginePebble), "WithDBEngine applied twice"},
+		{"after MatrixDBEngine", MatrixDBEngine(DBEnginePebble, DBEngineLevelDB), "conflicts with MatrixDBEngine"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			mustPanic(t, c.want, func() {
+				b := newBuilder()
+				c.first(b)
+				WithRestartableNode()(b)
+			})
+		})
+	}
+}
+
 func TestOptionValueValidation(t *testing.T) {
 	cases := []struct {
 		name string

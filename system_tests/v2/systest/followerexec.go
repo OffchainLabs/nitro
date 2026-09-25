@@ -427,8 +427,8 @@ func (b *builder) followerExecEligible(sp scheduleParams) string {
 		return "follower exec-config overrides only apply to the in-process geth follower"
 	case len(b.followers) > 0:
 		return "WithFollower followers run in-process"
-	case b.gethFollower:
-		return "the scenario needs an in-process geth follower"
+	case b.skipExternalFollower:
+		return "the scenario needs an in-process follower"
 	}
 	return ""
 }
