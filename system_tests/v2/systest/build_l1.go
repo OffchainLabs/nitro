@@ -99,14 +99,8 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 		t.Fatalf("no wasm module root found under target/machines; run `make build-replay-env`")
 	}
 
-	deployParams := rollupDeployParamsFor(spec, l1.info)
-	if spec.FastConfirm == FastConfirmSafe || spec.FastConfirm == FastConfirmSafeWithoutQuorum {
-		safe := deployFastConfirmSafe(t, ctx, l1.info, l1.client,
-			[]common.Address{l1.info.GetAddress("Validator"), l1.info.GetAddress("Validator2")})
-		l1.info.SetContract("FastConfirmSafe", safe)
-		deployParams.AnyTrustFastConfirmer = safe
-	}
-	addresses, initMsg := deployRollup(t, ctx, l1.info, l1.client, chainConfig, wasmModuleRoot, deployParams)
+	confirmer := fastConfirmerFor(t, ctx, spec, l1.info, l1.client)
+	addresses, initMsg := deployRollup(t, ctx, l1.info, l1.client, chainConfig, wasmModuleRoot, rollupDeployParamsFor(spec, confirmer))
 
 	nodeFetcher := newConfigFetcher(nodeConfig)
 	// l1Reader's poll loop is never started here; the consensus node builds and
@@ -299,26 +293,41 @@ const (
 	fastConfirmPeriodBlocks = 45818
 )
 
-// rollupDeployParams are the two deploy fields WithFastConfirmation sets. A
+// rollupDeployParams are the two deploy fields fast confirmation sets. A
 // general hatch over rollupgen.Config is NIT-5795.
 type rollupDeployParams struct {
 	ConfirmPeriodBlocks   uint64
 	AnyTrustFastConfirmer common.Address
 }
 
-func rollupDeployParamsFor(spec Spec, parentInfo *arbtest.BlockchainTestInfo) rollupDeployParams {
+func rollupDeployParamsFor(spec Spec, confirmer common.Address) rollupDeployParams {
+	if spec.FastConfirm == FastConfirmOff {
+		return rollupDeployParams{ConfirmPeriodBlocks: defaultConfirmPeriodBlocks}
+	}
+	return rollupDeployParams{ConfirmPeriodBlocks: fastConfirmPeriodBlocks, AnyTrustFastConfirmer: confirmer}
+}
+
+// fastConfirmerFor returns the AnyTrustFastConfirmer spec asks for, deploying
+// the Safe in the Safe modes. FastConfirmOff gets the zero address.
+func fastConfirmerFor(
+	t *testing.T,
+	ctx context.Context,
+	spec Spec,
+	parentInfo *arbtest.BlockchainTestInfo,
+	parentClient *ethclient.Client,
+) common.Address {
+	t.Helper()
+
 	switch spec.FastConfirm {
 	case FastConfirmValidator:
-		return rollupDeployParams{
-			ConfirmPeriodBlocks:   fastConfirmPeriodBlocks,
-			AnyTrustFastConfirmer: parentInfo.GetAddress("Validator"),
-		}
+		return parentInfo.GetAddress("Validator")
 	case FastConfirmSafe, FastConfirmSafeWithoutQuorum:
-		// The confirmer is the Safe, which buildL1L2Node deploys once the
-		// owners exist.
-		return rollupDeployParams{ConfirmPeriodBlocks: fastConfirmPeriodBlocks}
+		safe := deployFastConfirmSafe(t, ctx, parentInfo, parentClient,
+			[]common.Address{parentInfo.GetAddress("Validator"), parentInfo.GetAddress("Validator2")})
+		parentInfo.SetContract("FastConfirmSafe", safe)
+		return safe
 	default:
-		return rollupDeployParams{ConfirmPeriodBlocks: defaultConfirmPeriodBlocks}
+		return common.Address{}
 	}
 }
 
