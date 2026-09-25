@@ -146,7 +146,9 @@ func (d *DelayedSequencer) enqueueWithoutLockout(ctx context.Context, lastBlockH
 	}
 
 	// Reset what block we're waiting for if we've caught up
-	d.waitingForFinalizedBlock.Store(nil)
+	if d.waitingForFinalizedBlock.Swap(nil) != nil {
+		d.waitingForFinalizedBlockFeed.Notify()
+	}
 
 	dbDelayedCount, err := d.delayedMessageFetcher.GetDelayedCount()
 	if err != nil {
@@ -247,7 +249,8 @@ func (d *DelayedSequencer) Start(ctxIn context.Context) {
 }
 
 // SubscribeWaitingForFinalizedBlock signals each block the delayed sequencer
-// starts waiting on. The testing.T marks the method test-only.
+// starts waiting on, and again when the wait ends. The testing.T marks the
+// method test-only.
 func (d *DelayedSequencer) SubscribeWaitingForFinalizedBlock(t *testing.T) (<-chan struct{}, func()) {
 	return d.waitingForFinalizedBlockFeed.Subscribe()
 }

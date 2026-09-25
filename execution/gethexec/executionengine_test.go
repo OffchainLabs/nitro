@@ -112,6 +112,12 @@ func resumeFilteredTx(engine *ExecutionEngine) {
 	engine.clearFilteredTxWaitState()
 }
 
+func dropFilteredTx(engine *ExecutionEngine) {
+	engine.delayedMsgsMutex.Lock()
+	defer engine.delayedMsgsMutex.Unlock()
+	engine.dropFilteredTxWaitState()
+}
+
 func TestFilteredTxWaitSignalsOnHaltAndResume(t *testing.T) {
 	engine := &ExecutionEngine{}
 	first := common.Hash{1}
@@ -150,4 +156,22 @@ func TestFilteredTxWaitDoesNotSignalWhenAlreadyClear(t *testing.T) {
 
 	resumeFilteredTx(engine)
 	changefeedtest.RequireNoSignal(t, changed, "resume with nothing halted")
+}
+
+func TestFilteredTxWaitSignalsOnDrop(t *testing.T) {
+	engine := &ExecutionEngine{}
+
+	changed, unsubscribe := engine.SubscribeWaitingForFilteredTx(t)
+	defer unsubscribe()
+
+	dropFilteredTx(engine)
+	changefeedtest.RequireNoSignal(t, changed, "drop with nothing halted")
+
+	haltFilteredTx(engine, []common.Hash{{1}})
+	changefeedtest.RequireSignal(t, changed, "halt")
+	dropFilteredTx(engine)
+	changefeedtest.RequireSignal(t, changed, "drop")
+	if hashes, waiting := engine.WaitingForFilteredTx(t); waiting {
+		t.Fatalf("after drop: hashes=%v waiting=%v", hashes, waiting)
+	}
 }
