@@ -38,9 +38,8 @@ func latestConfirmed(env *systest.Env, rollup *rollupgen.RollupUserLogic) [32]by
 	return hash
 }
 
-// testRunSafeFastConfirmation asserts that two stakers sharing a Safe confirm an
-// assertion through it, each having approved. The rollup's confirmation period
-// is out of reach, leaving the Safe the only route to a confirmed assertion.
+// testRunSafeFastConfirmation runs with the rollup's confirmation period out of
+// reach, so only the Safe could confirm an assertion.
 func testRunSafeFastConfirmation(env *systest.Env) {
 	rollup := bindRollup(env)
 	genesis := latestConfirmed(env, rollup)
@@ -54,9 +53,8 @@ func testRunSafeFastConfirmation(env *systest.Env) {
 	}
 }
 
-// testRunSafeFastConfirmationWithoutQuorum asserts that one owner's approval
-// leaves the assertion unconfirmed. Only the first staker runs. The Safe's
-// threshold is unreachable rather than just slow.
+// testRunSafeFastConfirmationWithoutQuorum runs with the Safe's threshold
+// unreachable rather than slow.
 func testRunSafeFastConfirmationWithoutQuorum(env *systest.Env) {
 	rollup := bindRollup(env)
 	genesis := latestConfirmed(env, rollup)

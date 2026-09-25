@@ -124,7 +124,7 @@ func tuneBoldStakerForSimulatedL1(nodeConfig *arbnode.Config, spec Spec, fp foll
 	nodeConfig.Bold.StateProviderConfig.ValidatorName = fp.name
 	if spec.FastConfirm != FastConfirmOff {
 		nodeConfig.Bold.EnableFastConfirmation = true
-		// Lowering this pays off only for fast confirmation. Under ordinary
+		// The confirmation loop retries every minute by default. Under ordinary
 		// confirmation a per-second retry on every posted assertion starves the
 		// parent chain a scenario is mining, turning a 70s wait into a timeout.
 		nodeConfig.Bold.AssertionConfirmingInterval = time.Second
