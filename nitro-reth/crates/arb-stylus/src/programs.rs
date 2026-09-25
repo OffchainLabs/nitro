@@ -30,6 +30,22 @@ unsafe extern "C" {
         err_buf: *mut u8,
         err_buf_len: u32,
     ) -> u32;
+
+    /// Links an activated program in the runner; consumes both handles, returns the module index.
+    pub fn new_program(
+        module_hash_ptr: *const u8,
+        calldata_ptr: *const u8,
+        calldata_size: u32,
+        config: u64,
+        evm_data: u64,
+        gas: u64,
+    ) -> u32;
+
+    /// Runs the linked program up to its first request; returns the request id.
+    pub fn start_program(module: u32) -> u32;
+
+    /// Unlinks the current program.
+    pub fn pop();
 }
 
 /// Activate a Stylus program through the runner.
