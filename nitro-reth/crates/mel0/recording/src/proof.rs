@@ -591,6 +591,7 @@ mod tests {
                 ..
             }
         ));
+        assert!(preimages.is_empty());
 
         let swapped = [
             slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
@@ -603,6 +604,40 @@ mod tests {
             ProofError::StorageProofKeyMismatch { index: 0, expected, got, .. }
                 if expected == swapped[0] && got == slots[0]
         ));
+        assert!(preimages.is_empty());
+    }
+
+    /// Every other rejection test fails on the first or only slot, so
+    /// recording slot by slot would still pass them. Here the first two slots
+    /// prove fine and the third is truncated.
+    #[test]
+    fn a_rejection_on_the_last_slot_still_records_nothing() {
+        let fixture = bridge_fixture();
+        let slots = [
+            slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
+            slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
+            array_element_slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, 0),
+        ];
+        let mut resp = fixture.eip1186_response(BRIDGE, &slots);
+        let last = resp.storage_proof.len() - 1;
+        let honest = resp.storage_proof[last].proof.clone();
+        assert!(honest.len() > 1, "need a node below the root to drop");
+        resp.storage_proof[last].value = U256::ZERO;
+        resp.storage_proof[last].proof = honest[..honest.len() - 1].to_vec();
+
+        let mut preimages = Preimages::new();
+        let err =
+            record_trie_storage_proof(&mut preimages, fixture.state_root(), BRIDGE, &slots, &resp)
+                .unwrap_err();
+
+        assert!(matches!(
+            err,
+            ProofError::Read(StorageReadError::SlotUnresolved { slot, .. }) if slot == slots[last]
+        ));
+        assert!(
+            preimages.is_empty(),
+            "the two slots that checked out must not be left behind"
+        );
     }
 
     /// A one-leaf trie: the leaf is its own root, so its value is all a walk
