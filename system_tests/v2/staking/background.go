@@ -50,12 +50,6 @@ func startBackgroundTxs(env *systest.Env) (stop func()) {
 			tx := env.L2.Info.PrepareTx(sender, sender, env.L2.Info.TransferGas, common.Big0, nil)
 			if err := env.L2.Client.SendTransaction(env.Ctx, tx); err != nil {
 				env.Logf("background tx %d: %v", nonce, err)
-				continue
-			}
-			// A transaction that does not land says the chain is busy rather
-			// than that the scenario is wrong. The loop keeps going either way.
-			if _, err := env.L2.WaitForTx(tx, systest.DefaultTxWaitTimeout); err != nil {
-				env.Logf("background tx %d: %v", nonce, err)
 			}
 		}
 	})
