@@ -289,7 +289,7 @@ func (f *TxForwarder) PrimaryTarget() string {
 func terminalError(ctx context.Context, err error) error {
 	var answer rpc.Error
 	if errors.As(err, &answer) {
-		return err
+		return answer
 	}
 
 	// Nothing reachable in time, and err may embed the target URL and its credentials.
