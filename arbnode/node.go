@@ -804,7 +804,7 @@ func getBlockValidator(
 	config *Config,
 	configFetcher ConfigFetcher,
 	statelessBlockValidator *staker.StatelessBlockValidator,
-	inboxTracker staker.InboxTrackerInterface,
+	inboxTracker *InboxTracker,
 	txStreamer *TransactionStreamer,
 	fatalErrChan chan error,
 ) (*staker.BlockValidator, error) {
@@ -837,9 +837,8 @@ func getStaker(
 	l1client *ethclient.Client,
 	deployInfo *chaininfo.RollupAddresses,
 	txStreamer *TransactionStreamer,
-	inboxReader staker.InboxReaderInterface,
-	inboxTracker staker.InboxTrackerInterface,
-	batchMetaFetcher BatchMetadataFetcher,
+	inboxReader *InboxReader,
+	inboxTracker *InboxTracker,
 	stack *node.Node,
 	fatalErrChan chan error,
 	statelessBlockValidator *staker.StatelessBlockValidator,
@@ -898,10 +897,7 @@ func getStaker(
 
 		var confirmedNotifiers []legacystaker.LatestConfirmedNotifier
 		if config.MessagePruner.Enable {
-			if batchMetaFetcher == nil {
-				return nil, nil, nil, common.Address{}, errors.New("MessagePruner requires an inbox tracker")
-			}
-			messagePruner = NewMessagePruner(consensusDB, txStreamer, batchMetaFetcher, func() *MessagePrunerConfig { return &configFetcher.Get().MessagePruner })
+			messagePruner = NewMessagePruner(consensusDB, txStreamer, inboxTracker, func() *MessagePrunerConfig { return &configFetcher.Get().MessagePruner })
 			confirmedNotifiers = append(confirmedNotifiers, messagePruner)
 		}
 		if config.BlockRecordingsPruner.Enable && executionRecorder != nil {
@@ -913,9 +909,6 @@ func getStaker(
 			confirmedNotifiers = append(confirmedNotifiers, blockRecordingsPruner)
 		}
 
-		if inboxTracker == nil || inboxReader == nil {
-			return nil, nil, nil, common.Address{}, errors.New("staker requires an inbox tracker and inbox reader")
-		}
 		stakerObj, err = multiprotocolstaker.NewMultiProtocolStaker(stack, l1Reader, wallet, bind.CallOpts{}, func() *legacystaker.L1ValidatorConfig { return &configFetcher.Get().Staker }, &configFetcher.Get().Bold, blockValidator, statelessBlockValidator, nil, deployInfo.StakeToken, deployInfo.Rollup, confirmedNotifiers, deployInfo.ValidatorUtils, deployInfo.Bridge, txStreamer, inboxTracker, inboxReader, dapRegistry, fatalErrChan)
 		if err != nil {
 			return nil, nil, nil, common.Address{}, err
@@ -985,8 +978,8 @@ func getSeqCoordinator(
 func getStatelessBlockValidator(
 	config *Config,
 	configFetcher ConfigFetcher,
-	inboxReader staker.InboxReaderInterface,
-	inboxTracker staker.InboxTrackerInterface,
+	inboxReader *InboxReader,
+	inboxTracker *InboxTracker,
 	txStreamer *TransactionStreamer,
 	exec execution.ExecutionRecorder,
 	consensusDB ethdb.Database,
@@ -1034,7 +1027,7 @@ func getBatchPoster(
 	txOptsBatchPoster *bind.TransactOpts,
 	dapWriters []daprovider.Writer,
 	l1Reader *headerreader.HeaderReader,
-	batchMetaFetcher BatchMetadataFetcher,
+	inboxTracker *InboxTracker,
 	txStreamer *TransactionStreamer,
 	arbOSVersionGetter execution.ArbOSVersionGetter,
 	consensusDB ethdb.Database,
@@ -1046,9 +1039,6 @@ func getBatchPoster(
 ) (*BatchPoster, error) {
 	var batchPoster *BatchPoster
 	if config.BatchPoster.Enable {
-		if batchMetaFetcher == nil {
-			return nil, errors.New("batch poster requires an inbox tracker")
-		}
 		if arbOSVersionGetter == nil {
 			return nil, errors.New("batch poster requires ArbOS version getter")
 		}
@@ -1063,7 +1053,7 @@ func getBatchPoster(
 		batchPoster, err = NewBatchPoster(ctx, &BatchPosterOpts{
 			DataPosterDB:         rawdb.NewTable(consensusDB, storage.BatchPosterPrefix),
 			L1Reader:             l1Reader,
-			BatchMetadataFetcher: batchMetaFetcher,
+			BatchMetadataFetcher: inboxTracker,
 			Streamer:             txStreamer,
 			VersionGetter:        arbOSVersionGetter,
 			SyncMonitor:          syncMonitor,
@@ -1090,7 +1080,7 @@ func getBatchPoster(
 
 func getDelayedSequencer(
 	l1Reader *headerreader.HeaderReader,
-	delayedMessageFetcher DelayedMessageFetcher,
+	inboxTracker *InboxTracker,
 	delayedBridge *DelayedBridge,
 	exec containers.Option[execution.ExecutionSequencer],
 	configFetcher ConfigFetcher,
@@ -1100,11 +1090,8 @@ func getDelayedSequencer(
 		// No ExecutionSequencer means delayed messages cannot be sequenced.
 		return nil, nil
 	}
-	if delayedMessageFetcher == nil {
-		return nil, errors.New("delayed sequencer requires an inbox tracker")
-	}
 	// always create DelayedSequencer if exec is non nil, it won't do anything if it is disabled
-	return NewDelayedSequencer(l1Reader, delayedMessageFetcher, delayedBridge, exec.Unwrap(), coordinator, func() *DelayedSequencerConfig { return &configFetcher.Get().DelayedSequencer })
+	return NewDelayedSequencer(l1Reader, inboxTracker, delayedBridge, exec.Unwrap(), coordinator, func() *DelayedSequencerConfig { return &configFetcher.Get().DelayedSequencer })
 }
 
 func getNodeParentChainReaderDisabled(
@@ -1273,34 +1260,27 @@ func createNodeImpl(
 		return nil, err
 	}
 
-	// TODO: rename staker.InboxReaderInterface and staker.InboxTrackerInterface to a better name
-	validatorInboxReader := staker.InboxReaderInterface(inboxReader)
-	validatorInboxTracker := staker.InboxTrackerInterface(inboxTracker)
-
-	statelessBlockValidator, err := getStatelessBlockValidator(config, configFetcher, validatorInboxReader, validatorInboxTracker, txStreamer, executionRecorder, consensusDB, dapRegistry, stack, latestWasmModuleRoot)
+	statelessBlockValidator, err := getStatelessBlockValidator(config, configFetcher, inboxReader, inboxTracker, txStreamer, executionRecorder, consensusDB, dapRegistry, stack, latestWasmModuleRoot)
 	if err != nil {
 		return nil, err
 	}
 
-	blockValidator, err := getBlockValidator(config, configFetcher, statelessBlockValidator, validatorInboxTracker, txStreamer, fatalErrChan)
+	blockValidator, err := getBlockValidator(config, configFetcher, statelessBlockValidator, inboxTracker, txStreamer, fatalErrChan)
 	if err != nil {
 		return nil, err
 	}
 
-	batchMetaFetcher := BatchMetadataFetcher(inboxTracker)
-
-	stakerObj, messagePruner, blockRecordingsPruner, stakerAddr, err := getStaker(ctx, config, configFetcher, consensusDB, l1Reader, txOptsValidator, syncMonitor, parentChain, l1client, deployInfo, txStreamer, validatorInboxReader, validatorInboxTracker, batchMetaFetcher, stack, fatalErrChan, statelessBlockValidator, blockValidator, dapRegistry, executionRecorder)
+	stakerObj, messagePruner, blockRecordingsPruner, stakerAddr, err := getStaker(ctx, config, configFetcher, consensusDB, l1Reader, txOptsValidator, syncMonitor, parentChain, l1client, deployInfo, txStreamer, inboxReader, inboxTracker, stack, fatalErrChan, statelessBlockValidator, blockValidator, dapRegistry, executionRecorder)
 	if err != nil {
 		return nil, err
 	}
 
-	batchPoster, err := getBatchPoster(ctx, config, configFetcher, l2Config, txOptsBatchPoster, dapWriters, l1Reader, batchMetaFetcher, txStreamer, arbOSVersionGetter, consensusDB, syncMonitor, deployInfo, parentChain, dapRegistry, stakerAddr)
+	batchPoster, err := getBatchPoster(ctx, config, configFetcher, l2Config, txOptsBatchPoster, dapWriters, l1Reader, inboxTracker, txStreamer, arbOSVersionGetter, consensusDB, syncMonitor, deployInfo, parentChain, dapRegistry, stakerAddr)
 	if err != nil {
 		return nil, err
 	}
 
-	delayedMessageFetcher := DelayedMessageFetcher(inboxTracker)
-	delayedSequencer, err := getDelayedSequencer(l1Reader, delayedMessageFetcher, delayedBridge, executionSequencer, configFetcher, coordinator)
+	delayedSequencer, err := getDelayedSequencer(l1Reader, inboxTracker, delayedBridge, executionSequencer, configFetcher, coordinator)
 	if err != nil {
 		return nil, err
 	}
