@@ -27,11 +27,6 @@ func buildMultiNodeStack(t *testing.T, ctx context.Context, spec Spec, overrides
 	t.Helper()
 
 	env, seqCleanup := buildL1L2Node(t, ctx, spec, overrides)
-	// Tear down the sequencer+L1 if the follower build fails (Goexit).
-	var rb rollbackGuard
-	rb.stage(seqCleanup)
-	defer rb.run()
-
 	var cleanups []func()
 	teardown := func() {
 		for i := len(cleanups) - 1; i >= 0; i-- {
@@ -39,12 +34,14 @@ func buildMultiNodeStack(t *testing.T, ctx context.Context, spec Spec, overrides
 		}
 		seqCleanup()
 	}
+	// Tear down the sequencer+L1 if the follower build fails (Goexit).
+	var rb rollbackGuard
+	rb.stage(teardown)
+	defer rb.run()
+
 	for _, fp := range followersFor(spec) {
 		follower, followerCleanup := buildFollowerNode(t, ctx, spec, overrides, env, fp)
 		cleanups = append(cleanups, followerCleanup)
-		// rollbackGuard holds one function, so re-stage the whole teardown
-		// rather than this follower's alone.
-		rb.stage(teardown)
 		env.L2Followers = append(env.L2Followers, follower)
 	}
 
