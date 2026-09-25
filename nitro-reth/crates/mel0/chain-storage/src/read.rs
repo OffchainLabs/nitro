@@ -291,8 +291,8 @@ mod tests {
         TrieWalkError,
         test_utils::{
             BRIDGE, DELAYED_ACCS, MISSING, SEQUENCER_ACCS, StateFixture, assert_proven,
-            bridge_fixture, file_header, file_proof_nodes, header_at, keccak_bucket, leaf_trie,
-            word,
+            assert_slot_proven, bridge_fixture, file_header, file_proof_nodes, header_at,
+            keccak_bucket, leaf_trie, word,
         },
     };
 
@@ -304,57 +304,52 @@ mod tests {
         (preimages, block_hash)
     }
 
-    fn assert_word_proven(preimages: &Preimages, storage_root: B256, slot: B256, value: B256) {
-        assert_proven(
-            &keccak_bucket(preimages),
-            storage_root,
-            keccak256(slot),
-            Some(alloy_rlp::encode(U256::from_be_bytes(value.0))),
-        );
-    }
-
     #[test]
     fn reads_the_counts_and_accumulators_the_fixture_holds() {
         let fixture = bridge_fixture();
-        let (preimages, block_hash) = record_slots(
-            &fixture,
-            BRIDGE,
-            &AccumulatorRequest {
-                delayed: &[0],
-                sequencer: &[0, 1],
-            }
-            .slots(),
-        );
+        // Derived, so growing either fixture array is covered rather than
+        // silently adding entries nothing reads back.
+        let delayed: Vec<u64> = (0..DELAYED_ACCS.len() as u64).collect();
+        let sequencer: Vec<u64> = (0..SEQUENCER_ACCS.len() as u64).collect();
+        let request = AccumulatorRequest {
+            delayed: &delayed,
+            sequencer: &sequencer,
+        };
+        let (preimages, block_hash) = record_slots(&fixture, BRIDGE, &request.slots());
 
         let reader = AccumulatorReader::open(&preimages, block_hash, BRIDGE).unwrap();
 
         assert_eq!(reader.batch_count().unwrap(), SEQUENCER_ACCS.len() as u64);
         assert_eq!(reader.delayed_count().unwrap(), DELAYED_ACCS.len() as u64);
-        assert_eq!(reader.sequencer_acc(0).unwrap(), word(SEQUENCER_ACCS[0]));
-        assert_eq!(reader.sequencer_acc(1).unwrap(), word(SEQUENCER_ACCS[1]));
-        assert_eq!(reader.delayed_acc(0).unwrap(), word(DELAYED_ACCS[0]));
+        for (i, acc) in SEQUENCER_ACCS.iter().enumerate() {
+            assert_eq!(reader.sequencer_acc(i as u64).unwrap(), word(*acc));
+        }
+        for (i, acc) in DELAYED_ACCS.iter().enumerate() {
+            assert_eq!(reader.delayed_acc(i as u64).unwrap(), word(*acc));
+        }
 
         // Independent oracle, against the fixture's root not the reader's.
+        let nodes = keccak_bucket(&preimages);
         let storage_root = fixture.storage_root(BRIDGE);
-        for (slot, value) in [
-            (
-                slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
-                word(SEQUENCER_ACCS.len() as u64),
-            ),
-            (
-                slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
-                word(DELAYED_ACCS.len() as u64),
-            ),
-            (
-                array_element_slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, 0),
-                reader.sequencer_acc(0).unwrap(),
-            ),
-            (
-                array_element_slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, 0),
-                reader.delayed_acc(0).unwrap(),
-            ),
-        ] {
-            assert_word_proven(&preimages, storage_root, slot, value);
+        assert_slot_proven(
+            &nodes,
+            storage_root,
+            slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
+            Some(U256::from(SEQUENCER_ACCS.len())),
+        );
+        assert_slot_proven(
+            &nodes,
+            storage_root,
+            slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
+            Some(U256::from(DELAYED_ACCS.len())),
+        );
+        for (i, acc) in SEQUENCER_ACCS.iter().enumerate() {
+            let element = array_element_slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, i as u64);
+            assert_slot_proven(&nodes, storage_root, element, Some(U256::from(*acc)));
+        }
+        for (i, acc) in DELAYED_ACCS.iter().enumerate() {
+            let element = array_element_slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, i as u64);
+            assert_slot_proven(&nodes, storage_root, element, Some(U256::from(*acc)));
         }
     }
 
@@ -380,9 +375,11 @@ mod tests {
     #[test]
     fn read_returns_the_requested_indices_in_request_order() {
         let fixture = bridge_fixture();
+        let delayed: Vec<u64> = (0..DELAYED_ACCS.len() as u64).rev().collect();
+        let sequencer: Vec<u64> = (0..SEQUENCER_ACCS.len() as u64).rev().collect();
         let request = AccumulatorRequest {
-            delayed: &[0],
-            sequencer: &[1, 0],
+            delayed: &delayed,
+            sequencer: &sequencer,
         };
         let (preimages, block_hash) = record_slots(&fixture, BRIDGE, &request.slots());
 
@@ -396,8 +393,8 @@ mod tests {
             AccumulatorReads {
                 delayed_count: DELAYED_ACCS.len() as u64,
                 batch_count: SEQUENCER_ACCS.len() as u64,
-                delayed_accs: vec![word(DELAYED_ACCS[0])],
-                sequencer_accs: vec![word(SEQUENCER_ACCS[1]), word(SEQUENCER_ACCS[0])],
+                delayed_accs: DELAYED_ACCS.iter().rev().map(|a| word(*a)).collect(),
+                sequencer_accs: SEQUENCER_ACCS.iter().rev().map(|a| word(*a)).collect(),
             }
         );
     }

@@ -320,8 +320,9 @@ mod tests {
         }
         assert_eq!(slot_to_u64(values[0]), DELAYED_ACCS.len() as u64);
         assert_eq!(slot_to_u64(values[1]), SEQUENCER_ACCS.len() as u64);
-        assert_eq!(slot_to_u64(values[2]), SEQUENCER_ACCS[0]);
-        assert_eq!(slot_to_u64(values[3]), SEQUENCER_ACCS[1]);
+        for (value, acc) in values[2..].iter().zip(&SEQUENCER_ACCS) {
+            assert_eq!(slot_to_u64(*value), *acc);
+        }
     }
 
     #[test]
