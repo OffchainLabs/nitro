@@ -309,7 +309,6 @@ func verifyCascadingRedeemFiltered(t *testing.T, ctx context.Context, builder *N
 	return submissionReceipt
 }
 
-// setupFilteredTxTestBuilder creates a NodeBuilder configured for delayed message filtering tests.
 func getDelayedCount(t *testing.T, node *arbnode.Node) uint64 {
 	t.Helper()
 	count, err := node.InboxTracker.GetDelayedCount()
@@ -317,6 +316,7 @@ func getDelayedCount(t *testing.T, node *arbnode.Node) uint64 {
 	return count
 }
 
+// setupFilteredTxTestBuilder creates a NodeBuilder configured for delayed message filtering tests.
 func setupFilteredTxTestBuilder(t *testing.T, ctx context.Context) *NodeBuilder {
 	t.Helper()
 

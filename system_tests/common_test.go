@@ -705,10 +705,7 @@ func (b *NodeBuilder) WithTakeOwnership(takeOwnership bool) *NodeBuilder {
 func (b *NodeBuilder) waitForNodeToCatchUpWithParentChain(t *testing.T) {
 	t.Helper()
 	node := b.L2.ConsensusNode
-	if node == nil || b.L1 == nil || b.addresses == nil {
-		return
-	}
-	if node.InboxTracker == nil {
+	if node == nil || node.InboxTracker == nil || b.L1 == nil || b.addresses == nil {
 		return
 	}
 	// The target has to come from the parent chain; the node's own batch count
@@ -766,11 +763,9 @@ func (b *NodeBuilder) Build(t *testing.T) func() {
 		if b.withReferenceDAProvider {
 			b.setupReferenceDAServer(t)
 		}
-		cleanup := b.BuildL2OnL1(t)
-		return cleanup
+		return b.BuildL2OnL1(t)
 	}
-	cleanup := b.BuildL2(t)
-	return cleanup
+	return b.BuildL2(t)
 }
 
 type testCollection struct {
