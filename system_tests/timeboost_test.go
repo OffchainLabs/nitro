@@ -498,12 +498,14 @@ func TestTimeboostExpressLaneTransactionHandlingComplex(t *testing.T) {
 	// Alice will win the auction for next round = x+1
 	placeBidsAndDecideWinner(t, ctx, seqClient, seqInfo, auctionContract, "Alice", "Bob", aliceBidderClient, bobBidderClient, roundDuration)
 
+	aliceRound := roundTimingInfo.RoundNumber() + 1
 	time.Sleep(roundTimingInfo.TimeTilNextRound() - endFloodingDuration/2) // we'll wait till the endFloodingDuration/2 duration to the next round and then send the unblocking tx
 	wg.Wait()
 
 	Require(t, bobExpressLaneClient.SendTransactionWithSequence(ctx, unblockingTx, currSeq)) // the unblockingTx itself should ideally pass, but the released 1000 txs shouldn't affect the round for which alice has won the bid for
 
 	time.Sleep(endFloodingDuration / 2) // Wait for controller change after the current round's end
+	sleepUntilRound(roundTimingInfo, aliceRound)
 
 	// Check that Alice's tx gets priority since she's the controller
 	verifyControllerAdvantage(t, ctx, seqClient, aliceExpressLaneClient, seqInfo, "Alice", "Bob")
@@ -1886,12 +1888,16 @@ func setupExpressLaneAuction(
 }
 
 // sleepUntilNextRound returns once RoundNumber has moved past the round current at the call.
-// The sleep runs on the monotonic clock and can end before the wall clock reaches the boundary.
 func sleepUntilNextRound(roundTimingInfo *timeboost.RoundTimingInfo) {
-	now := time.Now()
-	nextRound := roundTimingInfo.RoundNumberAt(now) + 1
-	time.Sleep(roundTimingInfo.TimeTilNextRoundAt(now))
-	for roundTimingInfo.RoundNumber() < nextRound {
+	sleepUntilRound(roundTimingInfo, roundTimingInfo.RoundNumber()+1)
+}
+
+// sleepUntilRound returns once RoundNumber is at least round, at once if it already is.
+// The sleep runs on the monotonic clock and can end before the wall clock reaches the boundary.
+func sleepUntilRound(roundTimingInfo *timeboost.RoundTimingInfo, round uint64) {
+	roundStart := roundTimingInfo.Offset.Add(roundTimingInfo.Round * arbmath.SaturatingCast[time.Duration](round))
+	time.Sleep(time.Until(roundStart))
+	for roundTimingInfo.RoundNumber() < round {
 		time.Sleep(time.Millisecond)
 	}
 }
