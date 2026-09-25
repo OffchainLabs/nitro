@@ -313,13 +313,14 @@ func testRunNativeTokenManagementNotAvailableBeforeArbos41(env *systest.Env) {
 	env.NotNil(err, "expected adding native token owner to fail")
 	env.Equal("execution reverted", err.Error(), "unexpected AddNativeTokenOwner error")
 
-	balanceBeforeMinting := env.L2.BalanceAt(accountAddr)
+	ownerAddr := env.L2.Info.GetAddress("Owner")
+	balanceBeforeMinting := env.L2.BalanceAt(ownerAddr)
 	arbNativeTokenManager, err := precompilesgen.NewArbNativeTokenManager(types.ArbNativeTokenManagerAddress, env.L2.Client)
 	env.Require(err)
 	tx, err := arbNativeTokenManager.MintNativeToken(&auth, big.NewInt(100))
 	// Before ArbOS 41 the precompile doesn't exist, so the call succeeds and mints nothing.
 	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
-	balanceAfterMinting := env.L2.BalanceAt(accountAddr)
-	env.EqualBig(balanceBeforeMinting, balanceAfterMinting, "expected balance to be the same before and after minting")
+	receipt := env.L2.EnsureTxSucceeded(tx)
+	expectedBalance := new(big.Int).Sub(balanceBeforeMinting, arbmath.BigMulByUint(receipt.EffectiveGasPrice, receipt.GasUsed))
+	env.EqualBig(expectedBalance, env.L2.BalanceAt(ownerAddr), "expected minting to change the caller's balance only by gas")
 }
