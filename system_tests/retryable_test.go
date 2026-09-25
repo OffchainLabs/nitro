@@ -11,8 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/require"
-
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
@@ -25,15 +23,9 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rpc"
 
-	"github.com/offchainlabs/nitro/arbnode"
-	"github.com/offchainlabs/nitro/arbos"
-	"github.com/offchainlabs/nitro/arbos/arbostypes"
-	"github.com/offchainlabs/nitro/arbos/l1pricing"
 	"github.com/offchainlabs/nitro/arbos/l2pricing"
 	"github.com/offchainlabs/nitro/arbos/retryables"
 	"github.com/offchainlabs/nitro/arbos/util"
-	"github.com/offchainlabs/nitro/cmd/chaininfo"
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/bridgegen"
 	"github.com/offchainlabs/nitro/solgen/go/localgen"
 	"github.com/offchainlabs/nitro/solgen/go/node_interfacegen"
@@ -41,112 +33,7 @@ import (
 	"github.com/offchainlabs/nitro/util/arbmath"
 	"github.com/offchainlabs/nitro/util/colors"
 	"github.com/offchainlabs/nitro/util/testhelpers"
-	"github.com/offchainlabs/nitro/validator/valnode"
 )
-
-func getLookupL2Tx(t *testing.T, ctx context.Context, delayedBridge *arbnode.DelayedBridge) func(*types.Receipt) *types.Transaction {
-	return func(l1Receipt *types.Receipt) *types.Transaction {
-		messages, err := delayedBridge.LookupMessagesInRange(ctx, l1Receipt.BlockNumber, l1Receipt.BlockNumber, nil)
-		Require(t, err)
-		if len(messages) == 0 {
-			Fatal(t, "didn't find message for submission")
-		}
-		var submissionTxs []*types.Transaction
-		msgTypes := map[uint8]bool{
-			arbostypes.L1MessageType_SubmitRetryable: true,
-			arbostypes.L1MessageType_EthDeposit:      true,
-			arbostypes.L1MessageType_L2Message:       true,
-		}
-		txTypes := map[uint8]bool{
-			types.ArbitrumSubmitRetryableTxType: true,
-			types.ArbitrumDepositTxType:         true,
-			types.ArbitrumContractTxType:        true,
-		}
-		for _, message := range messages {
-			if !msgTypes[message.Message.Header.Kind] {
-				continue
-			}
-			txs, buildOnError, err := arbos.ParseL2Transactions(message.Message, chaininfo.ArbitrumDevTestChainConfig().ChainID, params.MaxDebugArbosVersionSupported)
-			Require(t, err)
-			require.True(t, buildOnError)
-			for _, tx := range txs {
-				if txTypes[tx.Type()] {
-					submissionTxs = append(submissionTxs, tx)
-				}
-			}
-		}
-		if len(submissionTxs) != 1 {
-			Fatal(t, "expected 1 tx from submission, found", len(submissionTxs))
-		}
-		return submissionTxs[0]
-	}
-}
-
-func retryableSetup(t *testing.T, modifyNodeConfig ...func(*NodeBuilder)) (
-	*NodeBuilder,
-	*bridgegen.Inbox,
-	func(*types.Receipt) *types.Transaction,
-	context.Context,
-	func(),
-) {
-	ctx, cancel := context.WithCancel(context.Background())
-	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
-	for _, f := range modifyNodeConfig {
-		f(builder)
-	}
-
-	// retryableSetup is being called by tests that validate blocks.
-	// For now validation only works with HashScheme set.
-	builder.RequireScheme(t, rawdb.HashScheme)
-	builder.nodeConfig.MessageExtraction.Enable = false
-	builder.nodeConfig.BlockValidator.Enable = false
-	builder.nodeConfig.Staker.Enable = true
-	builder.nodeConfig.BatchPoster.Enable = true
-	builder.nodeConfig.ParentChainReader.Enable = true
-	builder.nodeConfig.ParentChainReader.OldHeaderTimeout = 10 * time.Minute
-
-	valConf := valnode.TestValidationConfig
-	valConf.UseJit = true
-	_, valStack := createTestValidationNode(t, ctx, &valConf)
-	configByValidationNode(builder.nodeConfig, valStack)
-
-	builder.execConfig.Sequencer.MaxRevertGasReject = 0
-
-	cleanup := builder.Build(t)
-
-	builder.L2Info.GenerateAccount("User2")
-	builder.L2Info.GenerateAccount("Beneficiary")
-	builder.L2Info.GenerateAccount("Burn")
-
-	delayedInbox, err := bridgegen.NewInbox(builder.L1Info.GetAddress("Inbox"), builder.L1.Client)
-	Require(t, err)
-	delayedBridge, err := arbnode.NewDelayedBridge(builder.L1.Client, builder.L1Info.GetAddress("Bridge"), 0)
-	Require(t, err)
-
-	lookupL2Tx := getLookupL2Tx(t, ctx, delayedBridge)
-	// burn some gas so that the faucet's Callvalue + Balance never exceeds a uint256
-	discard := arbmath.BigMul(big.NewInt(1e12), big.NewInt(1e12))
-	builder.L2.TransferBalance(t, "Faucet", "Burn", discard, builder.L2Info)
-
-	teardown := func() {
-
-		// check the integrity of the RPC
-		blockNum, err := builder.L2.Client.BlockNumber(ctx)
-		Require(t, err, "failed to get L2 block number")
-		for number := uint64(0); number < blockNum; number++ {
-			block, err := builder.L2.Client.BlockByNumber(ctx, arbmath.UintToBig(number))
-			Require(t, err, "failed to get L2 block", number, "of", blockNum)
-			if block.Number().Uint64() != number {
-				Fatal(t, "block number mismatch", number, block.Number().Uint64())
-			}
-		}
-
-		cancel()
-
-		cleanup()
-	}
-	return builder, delayedInbox, lookupL2Tx, ctx, teardown
-}
 
 func TestRetryableNoExist(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -762,28 +649,6 @@ func TestGetLifetime(t *testing.T) {
 	}
 }
 
-func warpL1Time(t *testing.T, builder *NodeBuilder, ctx context.Context, currentL1time, advanceTime uint64) uint64 {
-	t.Log("Warping L1 time...")
-	l1LatestHeader, err := builder.L1.Client.HeaderByNumber(ctx, big.NewInt(int64(rpc.LatestBlockNumber)))
-	Require(t, err)
-	if currentL1time == 0 {
-		currentL1time = l1LatestHeader.Time
-	}
-	newL1Timestamp := currentL1time + advanceTime
-	timeWarpHeader := &arbostypes.L1IncomingMessageHeader{
-		Kind:        arbostypes.L1MessageType_L2Message,
-		Poster:      l1pricing.BatchPosterAddress,
-		BlockNumber: l1LatestHeader.Number.Uint64(),
-		Timestamp:   newL1Timestamp,
-		RequestId:   nil,
-		L1BaseFee:   nil,
-	}
-	tx := builder.L2Info.PrepareTx("Faucet", "User2", 300000, big.NewInt(1), nil)
-	hooks := gethexec.MakeZeroTxSizeSequencingHooksForTesting(types.Transactions{tx}, nil, nil)
-	sequenceTransactions(t, builder, timeWarpHeader, hooks)
-	return newL1Timestamp
-}
-
 func TestRetryableExpiry(t *testing.T) {
 	builder, delayedInbox, lookupL2Tx, ctx, teardown := retryableSetup(t)
 	defer teardown()
@@ -1193,15 +1058,6 @@ func TestSubmissionGasCosts(t *testing.T) {
 	}
 }
 
-func waitForL1DelayBlocks(t *testing.T, builder *NodeBuilder) {
-	// sending l1 messages creates l1 blocks.. make enough to get that delayed inbox message in
-	for i := 0; i < 30; i++ {
-		builder.L1.SendWaitTestTransactions(t, []*types.Transaction{
-			builder.L1Info.PrepareTx("Faucet", "User", 30000, big.NewInt(1e12), nil),
-		})
-	}
-}
-
 func TestDepositETH(t *testing.T) {
 	builder, delayedInbox, lookupL2Tx, ctx, teardown := retryableSetup(t)
 	defer teardown()
@@ -1211,40 +1067,6 @@ func TestDepositETH(t *testing.T) {
 
 	testDepositETH(t, ctx, builder, delayedInbox, lookupL2Tx, txOpts)
 	testFlatCallTracer(t, ctx, builder.L2.Client.Client())
-}
-
-func testDepositETH(t *testing.T, ctx context.Context, builder *NodeBuilder, delayedInbox *bridgegen.Inbox, lookupL2Tx func(*types.Receipt) *types.Transaction, txOpts bind.TransactOpts) *types.Receipt {
-	oldBalance, err := builder.L2.Client.BalanceAt(ctx, txOpts.From, nil)
-	if err != nil {
-		t.Fatalf("BalanceAt(%v) unexpected error: %v", txOpts.From, err)
-	}
-
-	l1tx, err := delayedInbox.DepositEth439370b1(&txOpts)
-	if err != nil {
-		t.Fatalf("DepositEth0() unexected error: %v", err)
-	}
-
-	l1Receipt, err := builder.L1.EnsureTxSucceeded(l1tx)
-	if err != nil {
-		t.Fatalf("EnsureTxSucceeded() unexpected error: %v", err)
-	}
-	if l1Receipt.Status != types.ReceiptStatusSuccessful {
-		t.Errorf("Got transaction status: %v, want: %v", l1Receipt.Status, types.ReceiptStatusSuccessful)
-	}
-	waitForL1DelayBlocks(t, builder)
-
-	l2Receipt, err := builder.L2.EnsureTxSucceeded(lookupL2Tx(l1Receipt))
-	if err != nil {
-		t.Fatalf("EnsureTxSucceeded unexpected error: %v", err)
-	}
-	newBalance, err := builder.L2.Client.BalanceAt(ctx, txOpts.From, l2Receipt.BlockNumber)
-	if err != nil {
-		t.Fatalf("BalanceAt(%v) unexpected error: %v", txOpts.From, err)
-	}
-	if got := new(big.Int); got.Sub(newBalance, oldBalance).Cmp(txOpts.Value) != 0 {
-		t.Errorf("Got transferred: %v, want: %v", got, txOpts.Value)
-	}
-	return l2Receipt
 }
 
 func TestArbitrumContractTx(t *testing.T) {
@@ -1638,68 +1460,6 @@ func TestRetryableRedeemBlockGasUsage(t *testing.T) {
 	if !arbmath.BigEquals(burnReceipt.BlockNumber, redeemReceipt.BlockNumber) {
 		Fatal(t, "Failed to fit a tx to the same block as redeem and retry")
 	}
-}
-
-// elevateL2Basefee by burning gas exceeding speed limit
-func elevateL2Basefee(t *testing.T, ctx context.Context, builder *NodeBuilder) {
-	baseFeeBefore := builder.L2.GetBaseFee(t)
-	colors.PrintBlue("Elevating base fee...")
-	arbosTestAbi, err := precompilesgen.ArbosTestMetaData.GetAbi()
-	Require(t, err)
-	_, err = precompilesgen.NewArbosTest(common.HexToAddress("0x69"), builder.L2.Client)
-	Require(t, err, "failed to deploy ArbosTest")
-
-	burnAmount := gethexec.ConfigDefault.RPC.RPCGasCap
-	burnTarget := uint64(5 * l2pricing.InitialSpeedLimitPerSecondV6 * l2pricing.InitialBacklogTolerance)
-	for i := uint64(0); i < (burnTarget+burnAmount)/burnAmount; i++ {
-		burnArbGas := arbosTestAbi.Methods["burnArbGas"]
-		input, err := burnArbGas.Inputs.Pack(arbmath.UintToBig(burnAmount - builder.L2Info.TransferGas))
-		Require(t, err)
-		data := append([]byte{}, burnArbGas.ID...)
-		data = append(data, input...)
-		to := common.HexToAddress("0x69")
-		tx := builder.L2Info.PrepareTxTo("Faucet", &to, burnAmount, big.NewInt(0), data)
-		Require(t, builder.L2.Client.SendTransaction(ctx, tx))
-		_, err = builder.L2.EnsureTxSucceeded(tx)
-		Require(t, err)
-	}
-	baseFee := builder.L2.GetBaseFee(t)
-	colors.PrintBlue("New base fee: ", baseFee, " diff:", baseFee.Uint64()-baseFeeBefore.Uint64())
-}
-
-func setupFeeAddresses(t *testing.T, ctx context.Context, builder *NodeBuilder) (common.Address, common.Address) {
-	ownerTxOpts := builder.L2Info.GetDefaultTransactOpts("Owner", ctx)
-	ownerCallOpts := builder.L2Info.GetDefaultCallOpts("Owner", ctx)
-	// make "Owner" a chain owner
-	arbdebug, err := precompilesgen.NewArbDebug(common.HexToAddress("0xff"), builder.L2.Client)
-	Require(t, err, "failed to bind ArbDebug precompile")
-	tx, err := arbdebug.BecomeChainOwner(&ownerTxOpts)
-	Require(t, err, "failed to send BecomeChainOwner tx")
-	_, err = builder.L2.EnsureTxSucceeded(tx)
-	Require(t, err)
-	arbowner, err := precompilesgen.NewArbOwner(common.HexToAddress("70"), builder.L2.Client)
-	Require(t, err)
-	arbownerPublic, err := precompilesgen.NewArbOwnerPublic(common.HexToAddress("6b"), builder.L2.Client)
-	Require(t, err)
-	builder.L2Info.GenerateAccount("InfraFee")
-	builder.L2Info.GenerateAccount("NetworkFee")
-	networkFeeAddr := builder.L2Info.GetAddress("NetworkFee")
-	infraFeeAddr := builder.L2Info.GetAddress("InfraFee")
-	tx, err = arbowner.SetNetworkFeeAccount(&ownerTxOpts, networkFeeAddr)
-	Require(t, err)
-	_, err = builder.L2.EnsureTxSucceeded(tx)
-	Require(t, err)
-	networkFeeAccount, err := arbownerPublic.GetNetworkFeeAccount(ownerCallOpts)
-	Require(t, err)
-	tx, err = arbowner.SetInfraFeeAccount(&ownerTxOpts, infraFeeAddr)
-	Require(t, err)
-	_, err = builder.L2.EnsureTxSucceeded(tx)
-	Require(t, err)
-	infraFeeAccount, err := arbownerPublic.GetInfraFeeAccount(ownerCallOpts)
-	Require(t, err)
-	t.Log("Infra fee account: ", infraFeeAccount)
-	t.Log("Network fee account: ", networkFeeAccount)
-	return infraFeeAddr, networkFeeAddr
 }
 
 func testFlatCallTracer(t *testing.T, ctx context.Context, client rpc.ClientInterface) {
