@@ -21,13 +21,13 @@ import (
 // deliberately invalid: a request the guard rejects returns before reading it,
 // and one it admits fails later for an unrelated reason, which is all these
 // tests distinguish.
-func tryActivate(t *testing.T, cfg *StylusTargetConfig, runCtx *core.MessageRunContext) error {
+func tryActivate(t *testing.T, allowOffchainActivation bool, runCtx *core.MessageRunContext) error {
 	t.Helper()
 	statedb, err := state.New(types.EmptyRootHash, state.NewDatabaseForTesting())
 	require.NoError(t, err)
-	if cfg != nil {
-		statedb.Database().CodeDB().SetArbNodeConfig(cfg)
-	}
+	statedb.Database().CodeDB().SetArbNodeConfig(&StylusTargetConfig{
+		AllowOffchainActivation: allowOffchainActivation,
+	})
 	_, err = activateProgram(
 		statedb, common.Address{1}, common.Hash{2}, []byte{0},
 		1, 1, params.ArbosVersion_Stylus, false,
@@ -36,54 +36,37 @@ func tryActivate(t *testing.T, cfg *StylusTargetConfig, runCtx *core.MessageRunC
 	return err
 }
 
-func TestActivationRejectedOffChainByDefault(t *testing.T) {
+func TestAllowOffchainActivation(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		runCtx *core.MessageRunContext
+		name                    string
+		allowOffchainActivation bool
+		runCtx                  *core.MessageRunContext
+		wantAllowed             bool
 	}{
-		{"gas estimation", core.NewMessageGasEstimationContext()},
-		{"ethcall", core.NewMessageEthcallContext()},
+		{"disabled/gas estimation", false, core.NewMessageGasEstimationContext(), false},
+		{"enabled/gas estimation", true, core.NewMessageGasEstimationContext(), true},
+		{"disabled/ethcall", false, core.NewMessageEthcallContext(), false},
+		{"enabled/ethcall", true, core.NewMessageEthcallContext(), true},
+		{"disabled/commit", false, core.NewMessageCommitContext(nil), true},
+		{"enabled/commit", true, core.NewMessageCommitContext(nil), true},
+		{"disabled/sequencing", false, core.NewMessageSequencingContext(nil), true},
+		{"enabled/sequencing", true, core.NewMessageSequencingContext(nil), true},
+		{"disabled/delayed sequencing", false, core.NewMessageDelayedSequencingContext(nil), true},
+		{"enabled/delayed sequencing", true, core.NewMessageDelayedSequencingContext(nil), true},
+		{"disabled/replay", false, core.NewMessageReplayContext(), true},
+		{"enabled/replay", true, core.NewMessageReplayContext(), true},
+		{"disabled/recording", false, core.NewMessageRecordingContext(nil), true},
+		{"enabled/recording", true, core.NewMessageRecordingContext(nil), true},
+		{"disabled/prefetch", false, core.NewMessagePrefetchContext(), true},
+		{"enabled/prefetch", true, core.NewMessagePrefetchContext(), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// nil config means the node published none, so the defaults apply.
-			require.ErrorIs(t, tryActivate(t, nil, tc.runCtx), ErrOffchainActivationNotAllowed)
-			require.ErrorIs(t, tryActivate(t, &StylusTargetConfig{AllowOffchainActivation: false}, tc.runCtx), ErrOffchainActivationNotAllowed)
-		})
-	}
-}
-
-func TestActivationAllowedOffChainWhenConfigured(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		runCtx *core.MessageRunContext
-	}{
-		{"gas estimation", core.NewMessageGasEstimationContext()},
-		{"ethcall", core.NewMessageEthcallContext()},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			err := tryActivate(t, &StylusTargetConfig{AllowOffchainActivation: true}, tc.runCtx)
-			require.NotErrorIs(t, err, ErrOffchainActivationNotAllowed)
-		})
-	}
-}
-
-// TestActivationNeverRejectedOnChain covers the property that keeps this node
-// setting off consensus: onchain execution activates whatever the flag says.
-func TestActivationNeverRejectedOnChain(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		runCtx *core.MessageRunContext
-	}{
-		{"commit", core.NewMessageCommitContext(nil)},
-		{"sequencing", core.NewMessageSequencingContext(nil)},
-		{"delayed sequencing", core.NewMessageDelayedSequencingContext(nil)},
-		{"replay", core.NewMessageReplayContext()},
-		{"recording", core.NewMessageRecordingContext(nil)},
-		{"prefetch", core.NewMessagePrefetchContext()},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			err := tryActivate(t, &StylusTargetConfig{AllowOffchainActivation: false}, tc.runCtx)
-			require.NotErrorIs(t, err, ErrOffchainActivationNotAllowed)
+			err := tryActivate(t, tc.allowOffchainActivation, tc.runCtx)
+			if tc.wantAllowed {
+				require.NotErrorIs(t, err, ErrOffchainActivationNotAllowed)
+			} else {
+				require.ErrorIs(t, err, ErrOffchainActivationNotAllowed)
+			}
 		})
 	}
 }

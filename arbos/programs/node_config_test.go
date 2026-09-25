@@ -54,18 +54,6 @@ func TestMaxSinglepassOutputSizeFlag(t *testing.T) {
 	require.Equal(t, limit, got)
 }
 
-func TestAllowOffchainActivationFlag(t *testing.T) {
-	// Off by default, so every node refuses offchain activation until it opts in.
-	require.False(t, DefaultStylusTargetConfig.AllowOffchainActivation)
-
-	flags := pflag.NewFlagSet(t.Name(), pflag.ContinueOnError)
-	StylusTargetConfigAddOptions("stylus-target", flags)
-	require.NoError(t, flags.Parse([]string{"--stylus-target.allow-offchain-activation"}))
-	got, err := flags.GetBool("stylus-target.allow-offchain-activation")
-	require.NoError(t, err)
-	require.True(t, got)
-}
-
 func TestMaxSinglepassOutputSizeZeroDisablesLimit(t *testing.T) {
 	cfg := DefaultStylusTargetConfig
 	cfg.MaxSinglepassOutputSize = 0

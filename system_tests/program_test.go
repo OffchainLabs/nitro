@@ -1014,9 +1014,6 @@ func TestProgramCreate(t *testing.T) {
 }
 
 func testCreate(t *testing.T, jit bool, builderOpts ...func(*NodeBuilder)) {
-	builderOpts = append(builderOpts, func(b *NodeBuilder) {
-		b.execConfig.StylusTarget.AllowOffchainActivation = true
-	})
 	builder, auth, cleanup := setupProgramTest(t, jit, builderOpts...)
 	ctx := builder.ctx
 	l2info := builder.L2Info
@@ -1866,7 +1863,6 @@ func TestProgramActivateFails(t *testing.T) {
 func testActivateFails(t *testing.T, jit bool, builderOpts ...func(*NodeBuilder)) {
 	builderOpts = append(builderOpts, func(b *NodeBuilder) {
 		b.WithDatabase(rawdb.DBPebble)
-		b.execConfig.StylusTarget.AllowOffchainActivation = true
 	})
 	builder, auth, cleanup := setupProgramTest(t, jit, builderOpts...)
 	ctx := builder.ctx
@@ -1995,7 +1991,6 @@ func TestStylusPrecompileMethodsSimple(t *testing.T) {
 
 	activateAuth := ownerAuth
 	activateAuth.Value = oneEth
-	activateAuth.GasLimit = 32000000 // skip gas estimation
 	ensure(arbWasm.ActivateProgram(&activateAuth, programAddress))
 
 	expectedExpiryDays := uint16(1)
@@ -2121,7 +2116,6 @@ func testProgramActivationLogs(t *testing.T, builderOpts ...func(*NodeBuilder)) 
 	programAddress := deployContract(t, ctx, nolimitAuth, l2client, wasm)
 
 	auth.Value = oneEth
-	auth.GasLimit = 32000000 // skip gas estimation
 	tx, err := arbWasm.ActivateProgram(&auth, programAddress)
 	Require(t, err)
 	receipt, err := EnsureTxSucceeded(ctx, l2client, tx)
@@ -2496,9 +2490,6 @@ func activateWasm(
 
 	timed(t, "activate "+name, func() {
 		auth.Value = oneEth
-		// Explicit gas limit skips estimation, which a node only serves with
-		// execution.stylus-target.allow-offchain-activation.
-		auth.GasLimit = 32_000_000
 		tx, err := arbWasm.ActivateProgram(&auth, program)
 		Require(t, err)
 		_, err = EnsureTxSucceeded(ctx, l2client, tx)

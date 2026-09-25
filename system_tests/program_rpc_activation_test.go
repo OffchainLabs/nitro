@@ -14,7 +14,9 @@ import (
 // a default node refuses the activation that gas estimation drives, while the
 // transaction that activates onchain is untouched.
 func TestStylusActivationRefusedOverRpc(t *testing.T) {
-	env := setupActivationGasTest(t)
+	env := setupActivationGasTest(t, func(b *NodeBuilder) {
+		b.execConfig.StylusTarget.AllowOffchainActivation = false
+	})
 	defer env.cleanup()
 
 	program := deployUnactivatedWasm(t, env, rustFile("keccak"))
