@@ -47,9 +47,9 @@ type builder struct {
 	exposeRPC        bool
 	exclusive        bool
 
-	validation   bool
-	followerExec string
-	gethFollower bool
+	validation           bool
+	followerExec         string
+	skipExternalFollower bool
 
 	postHooks []Hook
 	dims      map[axis][]axisVariant

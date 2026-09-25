@@ -14,11 +14,11 @@ import (
 )
 
 var restartTests = []systest.Scenario{
-	systest.Test(testRunStopSequencer, systest.WithL1(), systest.WithGethFollower()),
-	systest.Test(testRunStopFollower, systest.WithMultiNode(), systest.WithGethFollower()),
+	systest.Test(testRunStopSequencer, systest.WithL1(), systest.WithoutExternalFollower()),
+	systest.Test(testRunStopFollower, systest.WithMultiNode(), systest.WithoutExternalFollower()),
 	systest.Test(testRunRestartL2Only, onDisk()...),
-	systest.Test(testRunRestartSequencer, append(onDisk(), systest.WithMultiNode(), systest.WithGethFollower())...),
-	systest.Test(testRunRestartFollower, append(onDisk(), systest.WithMultiNode(), systest.WithGethFollower())...),
+	systest.Test(testRunRestartSequencer, append(onDisk(), systest.WithMultiNode(), systest.WithoutExternalFollower())...),
+	systest.Test(testRunRestartFollower, append(onDisk(), systest.WithMultiNode(), systest.WithoutExternalFollower())...),
 	systest.Test(testRunRestartWithExecConfig, onDisk()...),
 }
 
