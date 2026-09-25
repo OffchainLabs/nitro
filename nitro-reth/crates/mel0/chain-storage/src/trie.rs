@@ -44,7 +44,11 @@ pub enum TrieWalkError {
 ///
 /// `Some(rlp value)` if present, `None` if the trie proves it absent, an error
 /// if the nodes are too incomplete or malformed to tell.
-pub fn read_trie_value<R: PreimageResolver>(
+///
+/// Crate-private: the key must already be hashed, and a raw slot walks the
+/// wrong path and reads as a proven zero. [`crate::storage_root_of`] and
+/// [`crate::storage_word`] hash it for you.
+pub(crate) fn read_trie_value<R: PreimageResolver>(
     resolver: &R,
     trie_root: B256,
     hashed_key: B256,

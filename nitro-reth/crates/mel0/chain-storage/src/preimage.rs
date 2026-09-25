@@ -82,7 +82,7 @@ mod tests {
     use arb_da_provider::record_preimage;
 
     use super::*;
-    use crate::{TrieWalkError, read_trie_value};
+    use crate::{TrieWalkError, trie::read_trie_value};
 
     const HASH: B256 = B256::repeat_byte(0x11);
 

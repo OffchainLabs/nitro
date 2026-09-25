@@ -34,4 +34,4 @@ pub use slots::{
     BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_ROLLUP_ADDR_SLOT,
     BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, array_element_slot, slot, slot_to_u64,
 };
-pub use trie::{TrieWalkError, read_trie_value};
+pub use trie::TrieWalkError;
