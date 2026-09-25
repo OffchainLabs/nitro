@@ -9,7 +9,6 @@ import (
 	"math/big"
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
-	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
 
@@ -17,6 +16,7 @@ import (
 	"github.com/offchainlabs/nitro/solgen/go/localgen"
 	"github.com/offchainlabs/nitro/solgen/go/node_interfacegen"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
+	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
@@ -25,13 +25,7 @@ var withdrawalTests = []systest.Scenario{
 	systest.Test(testRunWithdrawalExecutesL1Calldata, systest.WithStakingValidation()),
 }
 
-// testRunWithdrawalNormalConfirmation asserts that ETH sent to L1 through ArbSys
-// reaches the receiver once the containing assertion confirms and the proof is
-// executed on the outbox.
 func testRunWithdrawalNormalConfirmation(env *systest.Env) {
-	stopBackgroundTxs := startBackgroundTxs(env)
-	defer stopBackgroundTxs()
-
 	// The outbox pays a withdrawal out of the bridge's balance, which only
 	// deposits put there. On a chain that has never bridged, execution reverts
 	// with BridgeCallFailed however sound the proof is.
@@ -42,6 +36,8 @@ func testRunWithdrawalNormalConfirmation(env *systest.Env) {
 
 	env.L1.Info.GenerateAccount("Receiver")
 	receiver := env.L1.Info.GetAddress("Receiver")
+	sender := env.L2.Info.GetAddress("Owner")
+	senderBefore := env.L2.BalanceAt(sender)
 	withdrawAmount := big.NewInt(1000)
 
 	auth := env.L2.TransactOpts("Owner")
@@ -53,15 +49,14 @@ func testRunWithdrawalNormalConfirmation(env *systest.Env) {
 	executeWithdrawalWhenConfirmed(env, receipt)
 
 	env.EqualBig(withdrawAmount, env.L1.BalanceAt(receiver), "receiver balance on L1")
+	gasSpent := new(big.Int).Mul(new(big.Int).SetUint64(receipt.GasUsed), receipt.EffectiveGasPrice)
+	spent := new(big.Int).Add(withdrawAmount, gasSpent)
+	env.EqualBig(new(big.Int).Sub(senderBefore, spent), env.L2.BalanceAt(sender), "sender balance on L2")
 }
 
-// testRunWithdrawalExecutesL1Calldata asserts that an L2-to-L1 message carrying
-// calldata calls its L1 target when the outbox executes it. The L1 gas rules
-// Amsterdam reprices (EIP-8037, EIP-8038, EIP-2780) apply to that call.
+// testRunWithdrawalExecutesL1Calldata covers the outbox's L1 call under the gas
+// rules Amsterdam reprices (EIP-8037, EIP-8038, EIP-2780).
 func testRunWithdrawalExecutesL1Calldata(env *systest.Env) {
-	stopBackgroundTxs := startBackgroundTxs(env)
-	defer stopBackgroundTxs()
-
 	l1Auth := env.L1.TransactOpts("User")
 	simpleAddr, deployTx, simple, err := localgen.DeploySimple(&l1Auth, env.L1.Client)
 	env.Require(err, "DeploySimple")
@@ -159,14 +154,17 @@ func depositEth(env *systest.Env, amount *big.Int) {
 	env.L2.EnsureTxSucceeded(env.LookupL2Tx(receipt))
 }
 
-// bindOutbox binds the rollup's outbox, which the harness records nowhere.
-// The bridge's allowed-outbox list is the only way to reach its address.
 func bindOutbox(env *systest.Env) *bridgegen.Outbox {
-	bridge, err := bridgegen.NewBridge(env.L1.Info.GetAddress("Bridge"), env.L1.Client)
-	env.Require(err, "NewBridge")
-	addr, err := bridge.AllowedOutboxList(&bind.CallOpts{Context: env.Ctx}, common.Big0)
-	env.Require(err, "AllowedOutboxList")
+	addr, err := bindRollup(env).Outbox(&bind.CallOpts{Context: env.Ctx})
+	env.Require(err, "Outbox")
 	outbox, err := bridgegen.NewOutbox(addr, env.L1.Client)
 	env.Require(err, "NewOutbox")
 	return outbox
+}
+
+// bindRollup binds the rollup the staking follower posts assertions to.
+func bindRollup(env *systest.Env) *rollupgen.RollupUserLogic {
+	rollup, err := rollupgen.NewRollupUserLogic(env.L2.Consensus.DeployInfo.Rollup, env.L1.Client)
+	env.Require(err, "NewRollupUserLogic")
+	return rollup
 }
