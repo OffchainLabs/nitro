@@ -35,6 +35,9 @@ struct RunnerEnv {
     decompress_dictionary: Option<Dictionary>,
     activation: Option<ActivationCall>,
     fail_activation: bool,
+    new_program: Option<NewProgramCall>,
+    start_program: Option<u32>,
+    pops: u32,
     wavmio: WavmioState,
 }
 
@@ -51,6 +54,16 @@ struct ActivationCall {
     err_buf_len: u32,
 }
 
+/// Everything the guest passed to `programs.new_program`, for ABI pinning.
+#[derive(Debug, PartialEq)]
+struct NewProgramCall {
+    module_hash: [u8; 32],
+    calldata: Vec<u8>,
+    config: u64,
+    evm_data: u64,
+    gas: u64,
+}
+
 /// Canned results the mock runner reports back through the out-pointers.
 const MOCK_MODULE_HASH: [u8; 32] = [0x42; 32];
 const MOCK_FOOTPRINT: u16 = 77;
@@ -59,6 +72,8 @@ const MOCK_INIT_GAS: u16 = 0x1234;
 const MOCK_CACHED_INIT_GAS: u16 = 0x0567;
 const MOCK_ACTIVATION_GAS_COST: u64 = 12_345;
 const MOCK_ACTIVATION_ERROR: &[u8] = b"mock activation rejection";
+const MOCK_MODULE_INDEX: u32 = 7;
+const MOCK_REQUEST_ID: u32 = 0x10001;
 
 /// Mock `programs.activate_v2`: records every argument and writes distinctive
 /// values through each out-pointer, so the guest's echo pins the whole ABI.
@@ -115,6 +130,39 @@ fn mock_activate_v2(
     mem.write_slice(module_hash_ptr, &MOCK_MODULE_HASH);
     mem.write_u64(gas_ptr, gas - MOCK_ACTIVATION_GAS_COST);
     0 // success
+}
+
+/// Mock `programs.new_program`: records every argument and hands back a fixed module index.
+fn mock_new_program(
+    mut ctx: FunctionEnvMut<RunnerEnv>,
+    module_hash_ptr: GuestPtr,
+    calldata_ptr: GuestPtr,
+    calldata_len: u32,
+    config: u64,
+    evm_data: u64,
+    gas: u64,
+) -> u32 {
+    let (data, store) = ctx.data_and_store_mut();
+    let mem = WasmerMem::new(data.memory(), store);
+    data.new_program = Some(NewProgramCall {
+        module_hash: mem.read_fixed(module_hash_ptr),
+        calldata: mem.read_slice(calldata_ptr, calldata_len as usize),
+        config,
+        evm_data,
+        gas,
+    });
+    MOCK_MODULE_INDEX
+}
+
+/// Mock `programs.start_program`: records the module and hands back a fixed request id.
+fn mock_start_program(mut ctx: FunctionEnvMut<RunnerEnv>, module: u32) -> u32 {
+    ctx.data_mut().start_program = Some(module);
+    MOCK_REQUEST_ID
+}
+
+/// Mock `programs.pop`: counts calls.
+fn mock_pop(mut ctx: FunctionEnvMut<RunnerEnv>) {
+    ctx.data_mut().pops += 1;
 }
 
 impl HasMemory for RunnerEnv {
@@ -405,6 +453,9 @@ fn build_imports(store: &mut Store, func_env: &FunctionEnv<RunnerEnv>) -> Import
         },
         "programs" => {
             "activate_v2" => func!(mock_activate_v2),
+            "new_program" => func!(mock_new_program),
+            "start_program" => func!(mock_start_program),
+            "pop" => func!(mock_pop),
         },
         "wavmio" => {
             "getGlobalStateBytes32" => func!(mock_get_bytes32),
@@ -520,6 +571,34 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
     assert!(
         stdout.contains(&expected),
         "activation echo mismatch: {stdout:?}"
+    );
+
+    // The lifecycle section pins the `programs.new_program`, `programs.start_program` and
+    // `programs.pop` ABI: every argument arrives untouched, and the module index flows from
+    // link to start.
+    let p = arb_replay::NEW_PROGRAM_PARAMS;
+    assert_eq!(
+        env.new_program,
+        Some(NewProgramCall {
+            module_hash: p.module_hash,
+            calldata: p.calldata.to_vec(),
+            config: p.config,
+            evm_data: p.evm_data,
+            gas: p.gas,
+        }),
+        "guest passed unexpected new_program arguments"
+    );
+    assert_eq!(
+        env.start_program,
+        Some(MOCK_MODULE_INDEX),
+        "guest started a module other than the one new_program returned"
+    );
+    assert_eq!(env.pops, 1, "guest must pop exactly once");
+    assert!(
+        stdout.contains(&format!(
+            "arb-replay stylus lifecycle: ok (module {MOCK_MODULE_INDEX}, req {MOCK_REQUEST_ID})"
+        )),
+        "lifecycle echo mismatch: {stdout:?}"
     );
 
     // The wavmio section: the recorder pins the wire ABI — argument routing, the

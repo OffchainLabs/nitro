@@ -107,14 +107,14 @@ func createProxyValidationNode(t *testing.T, ctx context.Context, spawner *proxy
 	return stack
 }
 
-// TestBlockValidatorTimeoutRetryFlaky verifies that timeout errors during validation
+// TestBlockValidatorTimeoutRetry verifies that timeout errors during validation
 // do not crash the node. With FailureIsFatal=true (the default), validation
 // failures normally crash the node. But timeout errors should be retried.
 //
 // Architecture: The test creates a proxy validation node that sits between the
 // block validator and a real validation node. The proxy returns timeout errors
 // for the first N requests, then forwards to the real node for correct results.
-func TestBlockValidatorTimeoutRetryFlaky(t *testing.T) {
+func TestBlockValidatorTimeoutRetry(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -153,7 +153,7 @@ func TestBlockValidatorTimeoutRetryFlaky(t *testing.T) {
 
 	// Double check that the block has been validated successfully.
 	timeout := getDeadlineTimeout(t, time.Second*10)
-	if !testClientB.ConsensusNode.BlockValidator.WaitForPos(t, ctx, arbutil.MessageIndex(block.Uint64()), timeout) {
+	if !testClientB.ConsensusNode.BlockValidator.WaitForPos(ctx, arbutil.MessageIndex(block.Uint64()), timeout) {
 		Fatal(t, "did not validate the block - timeout errors should have been retried")
 	}
 }

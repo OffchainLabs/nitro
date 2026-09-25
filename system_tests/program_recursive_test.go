@@ -176,7 +176,7 @@ func testProgramRecursiveCalls(t *testing.T, tests [][]multiCallRecurse, jit boo
 
 	// wait for validation
 	for {
-		got := valClient.ConsensusNode.BlockValidator.WaitForPos(t, ctx, arbutil.MessageIndex(blockNum), time.Second*10)
+		got := valClient.ConsensusNode.BlockValidator.WaitForPos(ctx, arbutil.MessageIndex(blockNum), time.Second*10)
 		if got {
 			break
 		}
