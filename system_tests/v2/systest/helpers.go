@@ -37,11 +37,6 @@ func ensureTxSucceededWithin(ctx context.Context, client *ethclient.Client, tx *
 	if err != nil {
 		return nil, fmt.Errorf("wait tx %s: %w", tx.Hash(), err)
 	}
-	// Single-gas projection of multi-dimensional gas must match gas used; skipped
-	// when multigas is disabled and reports zero.
-	if !receipt.MultiGasUsed.IsZero() && receipt.GasUsed != receipt.MultiGasUsed.SingleGas() {
-		return nil, fmt.Errorf("tx %s: gas used %d != multigas single gas %d", tx.Hash(), receipt.GasUsed, receipt.MultiGasUsed.SingleGas())
-	}
 	// nil on success; on revert, re-runs the tx as a call to surface the reason.
 	if err := arbutil.DetailTxError(ctx, client, tx, receipt); err != nil {
 		return nil, fmt.Errorf("transaction %s: %w", tx.Hash(), err)

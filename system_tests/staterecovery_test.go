@@ -62,7 +62,7 @@ func TestRecreateMissingStates(t *testing.T) {
 		// For now Archive node should use HashScheme
 		cachingConfig.StateScheme = rawdb.HashScheme
 		cacheConfig := gethexec.DefaultCacheConfigFor(&cachingConfig)
-		bc, err := gethexec.GetBlockChain(executionDB, cacheConfig, builder.chainConfig, nil, &builder.execConfig.TxIndexer, builder.execConfig.ExposeMultiGas)
+		bc, err := gethexec.GetBlockChain(executionDB, cacheConfig, builder.chainConfig, nil, &builder.execConfig.TxIndexer)
 		Require(t, err)
 		err = staterecovery.RecreateMissingStates(ctx, executionDB, bc, cacheConfig, 1)
 		Require(t, err)

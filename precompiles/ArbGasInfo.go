@@ -4,7 +4,6 @@
 package precompiles
 
 import (
-	"fmt"
 	"math/big"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -323,61 +322,29 @@ func (con ArbGasInfo) GetGasPricingConstraints(c ctx, evm mech) ([][3]uint64, er
 	return constraints, nil
 }
 
-// GetMultiGasPricingConstraints returns the current configuration of multi-gas pricing constraints
+// multiGasResourceKinds is the number of resource kinds of the multi-gas pricing
+// model, and so the width of GetMultiGasBaseFee's result.
+const multiGasResourceKinds = 8
+
+// GetMultiGasPricingConstraints returns the current configuration of multi-gas pricing
+// constraints. No chain ever configured any, so the answer is always empty. The method
+// and its gas cost (one storage read for the constraint count) are kept so ArbOS 60 and
+// 61 blocks replay identically.
 func (con ArbGasInfo) GetMultiGasPricingConstraints(
 	c ctx,
 	evm mech,
 ) ([]MultiGasConstraint, error) {
-	length, err := c.State.L2PricingState().MultiGasConstraintsLength()
-	if err != nil {
-		return nil, fmt.Errorf("failed to get multi-gas constraint count: %w", err)
+	if err := c.Burn(storage.StorageReadCost); err != nil {
+		return nil, err
 	}
-
-	result := make([]MultiGasConstraint, 0, length)
-
-	for i := range length {
-		constraint := c.State.L2PricingState().OpenMultiGasConstraintAt(i)
-
-		target, err := constraint.Target()
-		if err != nil {
-			return nil, fmt.Errorf("failed to read target for constraint %d: %w", i, err)
-		}
-		window, err := constraint.AdjustmentWindow()
-		if err != nil {
-			return nil, fmt.Errorf("failed to read adjustment window for constraint %d: %w", i, err)
-		}
-		backlog, err := constraint.Backlog()
-		if err != nil {
-			return nil, fmt.Errorf("failed to read backlog for constraint %d: %w", i, err)
-		}
-
-		weights, err := constraint.GetResourceWeights()
-		if err != nil {
-			return nil, fmt.Errorf("failed to read resource weights for constraint %d: %w", i, err)
-		}
-		var resources []WeightedResource
-		for kind, weight := range weights {
-			if weight != 0 {
-				// #nosec G115 safe: kind < NumResourceKind
-				resources = append(resources, WeightedResource{
-					Resource: uint8(kind),
-					Weight:   weight,
-				})
-			}
-		}
-
-		result = append(result, MultiGasConstraint{
-			Resources:            resources,
-			AdjustmentWindowSecs: window,
-			TargetPerSec:         target,
-			Backlog:              backlog,
-		})
-	}
-
-	return result, nil
+	return []MultiGasConstraint{}, nil
 }
 
-// GetMultiGasBaseFee gets the current base fee for each resource type used by the Multi-Constraint Pricer
+// GetMultiGasBaseFee gets the current base fee for each resource kind of the multi-gas
+// pricing model. With no constraints configured every resource uses the fallback base
+// fee: the state base fee below ArbOS 61 and the block base fee from ArbOS 61 on. The
+// method and its gas cost (one storage read per resource kind) are kept so ArbOS 60 and
+// 61 blocks replay identically.
 func (con ArbGasInfo) GetMultiGasBaseFee(
 	c ctx,
 	evm mech,
@@ -386,5 +353,19 @@ func (con ArbGasInfo) GetMultiGasBaseFee(
 	if basefee == nil {
 		basefee = evm.Context.BaseFee
 	}
-	return c.State.L2PricingState().GetMultiGasBaseFeePerResource(basefee)
+	if c.State.ArbOSVersion() < params.ArbosVersion_61 {
+		var err error
+		basefee, err = c.State.L2PricingState().BaseFeeWei()
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := c.Burn(multiGasResourceKinds * storage.StorageReadCost); err != nil {
+		return nil, err
+	}
+	fees := make([]*big.Int, multiGasResourceKinds)
+	for i := range fees {
+		fees[i] = basefee
+	}
+	return fees, nil
 }

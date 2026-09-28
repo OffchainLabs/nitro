@@ -1070,7 +1070,7 @@ func getNewBlockchain(parsedInitMessage *arbostypes.ParsedInitMessage, config *c
 	txIndexWg := sync.WaitGroup{}
 
 	if initDataReader == nil {
-		l2BlockChain, err := gethexec.GetBlockChain(executionDB, cacheConfig, chainConfig, tracer, &config.Execution.TxIndexer, config.Execution.ExposeMultiGas)
+		l2BlockChain, err := gethexec.GetBlockChain(executionDB, cacheConfig, chainConfig, tracer, &config.Execution.TxIndexer)
 		if err != nil {
 			return nil, err
 		}
@@ -1113,7 +1113,7 @@ func getNewBlockchain(parsedInitMessage *arbostypes.ParsedInitMessage, config *c
 		if !emptyBlockChain && (cacheConfig.StateScheme == rawdb.PathScheme) && config.Init.Force {
 			return nil, errors.New("it is not possible to force init with non-empty blockchain when using path scheme")
 		}
-		l2BlockChain, err = gethexec.WriteOrTestBlockChain(executionDB, cacheConfig, initDataReader, chainConfig, genesisArbOSInit, tracer, parsedInitMessage, &config.Execution.TxIndexer, config.Init.AccountsPerSync, config.Execution.ExposeMultiGas)
+		l2BlockChain, err = gethexec.WriteOrTestBlockChain(executionDB, cacheConfig, initDataReader, chainConfig, genesisArbOSInit, tracer, parsedInitMessage, &config.Execution.TxIndexer, config.Init.AccountsPerSync)
 		if err != nil {
 			return nil, err
 		}
@@ -1299,7 +1299,7 @@ func OpenExistingExecutionDB(stack *node.Node, config *config.NodeConfig, cacheC
 			return nil, nil, nil, nil, fmt.Errorf("l2chaindata at %s holds data but no stored chain config, refusing to initialize a fresh chain over it (restore it from a backup or a complete snapshot, or delete the directory to discard it and start over)", dbPath)
 		}
 
-		l2BlockChain, err := gethexec.GetBlockChain(opened.executionDB, cacheConfig, chainConfig, tracer, &config.Execution.TxIndexer, config.Execution.ExposeMultiGas)
+		l2BlockChain, err := gethexec.GetBlockChain(opened.executionDB, cacheConfig, chainConfig, tracer, &config.Execution.TxIndexer)
 		if err != nil {
 			opened.executionDB.Close()
 			return nil, nil, nil, chainConfig, err

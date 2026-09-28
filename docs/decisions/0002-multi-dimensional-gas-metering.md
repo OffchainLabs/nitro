@@ -1,5 +1,7 @@
 # Multi-Dimensional (MultiGas) Gas Metering with Resource Kinds
 
+**Status:** Superseded. Multi-dimensional gas metering has been removed from Nitro and go-ethereum. Only the ArbOS 60 multi-gas refund and the ArbOS 60/61 precompile methods remain, as stubs, so that existing blocks keep replaying identically.
+
 ## Context and Problem Statement
 
 As part of the implementation of a constraint-based gas pricing model, Ethereum’s traditional single-dimensional gas accounting (`uint64`) is being replaced by a multi-dimensional system in which gas is tracked separately for distinct resource categories. The objective is to isolate and measure consumption across orthogonal resource axes, such as computation, state access, state growth, and historical data appendage. This separation enables fine-grained pricing adjustments per resource in response to network load or policy considerations.

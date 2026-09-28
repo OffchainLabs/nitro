@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
-	"github.com/ethereum/go-ethereum/arbitrum/multigas"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
@@ -268,13 +267,11 @@ func TestFilteredTransactionsManagerFreeOps(t *testing.T) {
 	// Filterer acts (should be free for StorageAccess)
 	tx, err = arbFilteredTxs.AddFilteredTransaction(&filtererTxOpts, txHash)
 	require.NoError(t, err)
-	receipt, err := builder.L2.EnsureTxSucceeded(tx)
+	_, err = builder.L2.EnsureTxSucceeded(tx)
 	require.NoError(t, err)
-	require.Equal(t, uint64(0), receipt.MultiGasUsed.Get(multigas.ResourceKindStorageAccessWrite))
 
 	tx, err = arbFilteredTxs.DeleteFilteredTransaction(&filtererTxOpts, txHash)
 	require.NoError(t, err)
-	receipt, err = builder.L2.EnsureTxSucceeded(tx)
+	_, err = builder.L2.EnsureTxSucceeded(tx)
 	require.NoError(t, err)
-	require.Equal(t, uint64(0), receipt.MultiGasUsed.Get(multigas.ResourceKindStorageAccessWrite))
 }

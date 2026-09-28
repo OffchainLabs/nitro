@@ -1,5 +1,7 @@
 # Multi-Dimensional Gas (MultiGas) Refunds
 
+**Status:** Superseded. Multi-dimensional gas metering has been removed from Nitro and go-ethereum. Only the ArbOS 60 multi-gas refund and the ArbOS 60/61 precompile methods remain, as stubs, so that existing blocks keep replaying identically.
+
 ## Context and Problem Statement
 
 As part of the multi-dimensional constraint-based pricing, Arbitrum can price different resources according to their network usage. This allows charging more for transactions that use constrained resources and less for transactions that use available resources. However, Arbitrum still uses the L1-Ethereum transaction types, which don't provide a way for users to specify multi-dimensional gas and base-fees. Instead, the existing transaction type only has a single-dimensional gas amount (GasLimit) and a single-dimensional base-fee (MaxFeePerGas).
