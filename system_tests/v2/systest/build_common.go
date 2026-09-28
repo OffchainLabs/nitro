@@ -367,7 +367,7 @@ func startNode(t *testing.T, ctx context.Context, cancel context.CancelFunc, rb 
 	// Start the fatal watcher as soon as the nodes run, so a fatal during client
 	// setup or becomeChainOwner is reported rather than buffered then possibly lost.
 	stopWatcher := startFatalWatcher(ctx, t, fatalCh)
-	rb.stage(func() { cleanup(); stopWatcher() })
+	rb.stage(func() { cancel(); cleanup(); stopWatcher() })
 
 	var closeClients func()
 	h.Client, h.HTTPClient, h.WSClient, closeClients = nodeClients(t, h.Stack, h.e.Spec.ExposeRPC)
