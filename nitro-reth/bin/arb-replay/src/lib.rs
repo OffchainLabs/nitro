@@ -50,6 +50,19 @@ pub const NEW_PROGRAM_PARAMS: NewProgramParams = NewProgramParams {
     gas: 654_321,
 };
 
+/// Fixture arguments for `programs.set_response`.
+pub struct SetResponseParams {
+    pub gas: u64,
+    pub result: &'static [u8],
+    pub raw_data: &'static [u8],
+}
+
+pub const SET_RESPONSE_PARAMS: SetResponseParams = SetResponseParams {
+    gas: 4_242,
+    result: b"arb-replay set_response result",
+    raw_data: b"arb-replay set_response raw data",
+};
+
 /// The arguments the guest drives the wavmio smoke test with; the runner test
 /// asserts exactly these arrive on the host side.
 pub struct WavmioParams {
