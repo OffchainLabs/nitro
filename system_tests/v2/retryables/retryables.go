@@ -6,7 +6,6 @@
 package retryables
 
 import (
-	"errors"
 	"fmt"
 	"math/big"
 
@@ -87,20 +86,6 @@ func checkBlocksByNumber(env *systest.Env) error {
 	return nil
 }
 
-// waitForReceipt waits for the receipt of a transaction known only by its hash,
-// such as a retry transaction named in a log. Any error other than a missing or
-// still-indexing receipt fails the scenario at once.
-func waitForReceipt(env *systest.Env, hash common.Hash) *types.Receipt {
-	var receipt *types.Receipt
-	var err error
-	env.WaitFor(fmt.Sprintf("receipt for %s", hash), func() bool {
-		receipt, err = env.L2.Client.TransactionReceipt(env.Ctx, hash)
-		return !errors.Is(err, ethereum.NotFound) && !systest.IsTxIndexing(err)
-	})
-	env.Require(err, "receipt for %s", hash)
-	return receipt
-}
-
 func deploySimple(env *systest.Env, auth bind.TransactOpts) (common.Address, *localgen.Simple) {
 	addr, tx, simple, err := localgen.DeploySimple(&auth, env.L2.Client)
 	env.Require(err, "DeploySimple")
@@ -137,7 +122,7 @@ func submitFailingRetryable(env *systest.Env, simpleAddr common.Address) common.
 
 	receipt := env.L2.EnsureTxSucceeded(env.LookupL2Tx(l1Receipt))
 	env.Len(receipt.Logs, 2, "submission logs")
-	autoRedeem := waitForReceipt(env, receipt.Logs[1].Topics[2])
+	autoRedeem := env.L2.WaitForReceipt(receipt.Logs[1].Topics[2])
 	env.Equal(types.ReceiptStatusFailed, autoRedeem.Status, "auto-redeem status")
 	return receipt.Logs[0].Topics[1]
 }
@@ -377,7 +362,7 @@ func testRunSubmitRetryableFailThenRetry(env *systest.Env) {
 	redemptionL2Gas := receipt.GasUsed - receipt.GasUsedForL1
 	env.True(redemptionL2Gas <= 1_000_000, "manual retryable redemption used %d L2 gas", redemptionL2Gas)
 
-	retryReceipt := waitForReceipt(env, receipt.Logs[0].Topics[2])
+	retryReceipt := env.L2.WaitForReceipt(receipt.Logs[0].Topics[2])
 	env.Equal(types.ReceiptStatusSuccessful, retryReceipt.Status, "retry status")
 
 	counter, err := simple.Counter(&bind.CallOpts{Context: env.Ctx})
@@ -480,7 +465,7 @@ func testRunRetryableRedeemBlockGasUsage(env *systest.Env) {
 	receipts := env.SendSignedTxBatchViaL1(types.Transactions{redeemTx, burnTx})
 	redeemReceipt, burnReceipt := receipts[0], receipts[1]
 	env.Len(redeemReceipt.Logs, 1, "redeem logs")
-	retryReceipt := waitForReceipt(env, redeemReceipt.Logs[0].Topics[2])
+	retryReceipt := env.L2.WaitForReceipt(redeemReceipt.Logs[0].Topics[2])
 	env.Equal(types.ReceiptStatusSuccessful, retryReceipt.Status, "retry status")
 	env.EqualBig(redeemReceipt.BlockNumber, burnReceipt.BlockNumber, "burn tx block against the redeem's")
 }

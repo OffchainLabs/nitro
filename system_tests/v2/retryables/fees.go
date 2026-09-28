@@ -122,7 +122,7 @@ func testRunSubmissionGasCosts(env *systest.Env) {
 
 	submissionReceipt := env.L2.EnsureTxSucceeded(env.LookupL2Tx(l1Receipt))
 	env.Len(submissionReceipt.Logs, 2, "submission logs")
-	redeemReceipt := waitForReceipt(env, submissionReceipt.Logs[1].Topics[2])
+	redeemReceipt := env.L2.WaitForReceipt(submissionReceipt.Logs[1].Topics[2])
 	env.Equal(types.ReceiptStatusSuccessful, redeemReceipt.Status, "auto-redeem status")
 
 	l2BaseFee := env.L2.HeaderByNumber(redeemReceipt.BlockNumber).BaseFee
@@ -251,7 +251,7 @@ func testRunRetryableSubmissionAndRedeemFees(env *systest.Env) {
 	submissionReceipt := env.L2.EnsureTxSucceeded(submissionTxOuter)
 	env.Len(submissionReceipt.Logs, 2, "submission logs")
 	ticketID := submissionReceipt.Logs[0].Topics[1]
-	autoRedeemReceipt := waitForReceipt(env, submissionReceipt.Logs[1].Topics[2])
+	autoRedeemReceipt := env.L2.WaitForReceipt(submissionReceipt.Logs[1].Topics[2])
 	env.Equal(types.ReceiptStatusFailed, autoRedeemReceipt.Status, "auto-redeem status")
 
 	faucetOpts := env.L2.TransactOpts("Faucet")
@@ -261,7 +261,7 @@ func testRunRetryableSubmissionAndRedeemFees(env *systest.Env) {
 	env.Require(err, "Redeem")
 	redeemReceipt := env.L2.EnsureTxSucceeded(tx)
 	retryTxID := redeemReceipt.Logs[0].Topics[2]
-	retryReceipt := waitForReceipt(env, retryTxID)
+	retryReceipt := env.L2.WaitForReceipt(retryTxID)
 	env.Equal(types.ReceiptStatusSuccessful, retryReceipt.Status, "retry status")
 
 	counter, err := simple.Counter(&bind.CallOpts{Context: env.Ctx})
