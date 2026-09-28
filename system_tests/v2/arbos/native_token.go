@@ -259,7 +259,7 @@ func testRunNativeTokenManagementDisabledByDefault(env *systest.Env) {
 	env.L2.EnsureTxSucceeded(tx)
 
 	// Wait for block time to advance past the 2s margin
-	time.Sleep(3 * time.Second)
+	time.Sleep(3 * time.Second) //nolint:forbidigo // block timestamps come from the sequencer's wall clock
 
 	// Setting a new value later than stored should succeed
 	shortenedForward := barelyOverDelay + 1
