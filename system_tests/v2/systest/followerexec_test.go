@@ -47,6 +47,8 @@ func TestFollowerExecEligibility(t *testing.T) {
 		{"configured follower", func(b *builder) {
 			WithMultiNode(FollowerExecConfig(func(*gethexec.Config, *Env) {}))(b)
 		}, scheduleParams{}, "configured or extra followers run in-process"},
+		{"sequencing follower", func(b *builder) { WithMultiNode(FollowerSequences())(b) }, scheduleParams{}, "configured or extra followers run in-process"},
+		{"execution-client-only follower", func(b *builder) { WithMultiNode(FollowerExecutionClientOnly())(b) }, scheduleParams{}, "configured or extra followers run in-process"},
 		{"two followers", func(b *builder) { WithMultiNode()(b); WithMultiNode()(b) }, scheduleParams{}, "configured or extra followers run in-process"},
 		{"without external follower", func(b *builder) { WithMultiNode()(b); WithoutExternalFollower()(b) }, scheduleParams{}, "the scenario needs an in-process follower"},
 	}
