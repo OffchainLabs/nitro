@@ -99,8 +99,8 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 		t.Fatalf("no wasm module root found under target/machines; run `make build-replay-env`")
 	}
 
-	confirmer := fastConfirmerFor(t, ctx, spec, l1.info, l1.client)
-	addresses, initMsg := deployRollup(t, ctx, l1.info, l1.client, chainConfig, wasmModuleRoot, rollupDeployParamsFor(spec, confirmer))
+	deployParams := rollupDeployParamsFor(t, ctx, spec, l1.info, l1.client)
+	addresses, initMsg := deployRollup(t, ctx, l1.info, l1.client, chainConfig, wasmModuleRoot, deployParams)
 
 	nodeFetcher := newConfigFetcher(nodeConfig)
 	// l1Reader's poll loop is never started here; the consensus node builds and
@@ -300,34 +300,27 @@ type rollupDeployParams struct {
 	AnyTrustFastConfirmer common.Address
 }
 
-func rollupDeployParamsFor(spec Spec, confirmer common.Address) rollupDeployParams {
-	if spec.FastConfirm == FastConfirmOff {
-		return rollupDeployParams{ConfirmPeriodBlocks: defaultConfirmPeriodBlocks}
-	}
-	return rollupDeployParams{ConfirmPeriodBlocks: fastConfirmPeriodBlocks, AnyTrustFastConfirmer: confirmer}
-}
-
-// fastConfirmerFor returns the AnyTrustFastConfirmer spec asks for, deploying
-// the Safe in the Safe modes. FastConfirmOff gets the zero address.
-func fastConfirmerFor(
+// rollupDeployParamsFor returns the deploy params spec asks for, deploying the
+// Safe in the Safe modes.
+func rollupDeployParamsFor(
 	t *testing.T,
 	ctx context.Context,
 	spec Spec,
 	parentInfo *arbtest.BlockchainTestInfo,
 	parentClient *ethclient.Client,
-) common.Address {
+) rollupDeployParams {
 	t.Helper()
 
 	switch spec.FastConfirm {
 	case FastConfirmValidator:
-		return parentInfo.GetAddress("Validator")
+		return rollupDeployParams{ConfirmPeriodBlocks: fastConfirmPeriodBlocks, AnyTrustFastConfirmer: parentInfo.GetAddress("Validator")}
 	case FastConfirmSafe, FastConfirmSafeWithoutQuorum:
 		safe := deployFastConfirmSafe(t, ctx, parentInfo, parentClient,
 			[]common.Address{parentInfo.GetAddress("Validator"), parentInfo.GetAddress("Validator2")})
 		parentInfo.SetContract("FastConfirmSafe", safe)
-		return safe
+		return rollupDeployParams{ConfirmPeriodBlocks: fastConfirmPeriodBlocks, AnyTrustFastConfirmer: safe}
 	default:
-		return common.Address{}
+		return rollupDeployParams{ConfirmPeriodBlocks: defaultConfirmPeriodBlocks}
 	}
 }
 
