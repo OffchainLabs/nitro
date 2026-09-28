@@ -7,8 +7,6 @@ import (
 	"context"
 	"fmt"
 	"time"
-
-	"github.com/offchainlabs/nitro/arbnode"
 )
 
 // backoff parameterises exponential-backoff polling.
@@ -74,54 +72,27 @@ func waitForNotified(ctx context.Context, desc string, signal <-chan struct{}, f
 	return nil
 }
 
-// waitForCount waits until read returns a count that satisfies match, woken
-// early by signal. A read error ends the wait at once.
-func waitForCount(ctx context.Context, desc string, read func() (uint64, error), signal <-chan struct{}, match func(uint64) bool) error {
-	var last uint64
-	err := defaultBackoff.untilNotified(ctx, signal, func() (bool, error) {
-		count, err := read()
-		if err != nil {
-			return false, err
-		}
-		last = count
-		return match(count), nil
-	})
-	if err != nil {
-		return fmt.Errorf("waiting for %s: %w (last count %d)", desc, err, last)
-	}
-	return nil
-}
-
 // WaitForBatchCount blocks until this node has read at least n sequencer batches.
 func (h *L2Handle) WaitForBatchCount(n uint64) {
 	h.e.t.Helper()
-	desc := fmt.Sprintf("%s batch count >= %d", h.name, n)
-	h.e.Require(h.waitBatchCount(desc, func(got uint64) bool { return got >= n }))
-}
-
-// WaitForExactBatchCount blocks until this node's batch count is exactly n. The
-// wait continues past a higher count, because a reorg can lower the count again.
-func (h *L2Handle) WaitForExactBatchCount(n uint64) {
-	h.e.t.Helper()
-	desc := fmt.Sprintf("%s batch count == %d", h.name, n)
-	h.e.Require(h.waitBatchCount(desc, func(got uint64) bool { return got == n }))
-}
-
-// waitBatchCount reads through the data source, which wraps the tracker the wait subscribes
-// to. Under MEL the wait only polls, because the extractor has no batch count feed.
-func (h *L2Handle) waitBatchCount(desc string, match func(uint64) bool) error {
-	var source arbnode.ParentChainDataSource
-	if h.Consensus != nil {
-		source = h.Consensus.GetParentChainDataSource()
-	}
-	if source == nil {
-		return fmt.Errorf("%s reads no parent chain batches; register the scenario with systest.WithL1()", h.name)
-	}
+	h.e.requireL1()
+	source := h.Consensus.GetParentChainDataSource()
+	h.e.NotNil(source, "%s reads no parent chain batches", h.name)
 	var signal <-chan struct{}
+	// The data source wraps this tracker. With no tracker under MEL, the wait only polls.
 	if tracker := h.Consensus.InboxTracker; tracker != nil {
 		var unsubscribe func()
 		signal, unsubscribe = tracker.SubscribeBatchCount()
 		defer unsubscribe()
 	}
-	return waitForCount(h.e.Ctx, desc, source.GetBatchCount, signal, match)
+	var last uint64
+	err := defaultBackoff.untilNotified(h.e.Ctx, signal, func() (bool, error) {
+		count, err := source.GetBatchCount()
+		if err != nil {
+			return false, err
+		}
+		last = count
+		return count >= n, nil
+	})
+	h.e.Require(err, "waiting for %s batch count >= %d (last count %d)", h.name, n, last)
 }

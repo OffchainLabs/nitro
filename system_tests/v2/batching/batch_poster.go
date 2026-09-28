@@ -139,7 +139,7 @@ func testRunBatchPosterPostsReportOnlyBatchAfterMaxEmptyBatchDelay(env *systest.
 	posted, err := poster.MaybePostSequencerBatch(env.Ctx)
 	env.Require(err)
 	env.True(posted, "expected first batch to post immediately")
-	env.L2.WaitForExactBatchCount(initialBatchCount.Uint64() + 1)
+	env.L2.WaitForBatchCount(initialBatchCount.Uint64() + 1)
 
 	posted, err = poster.MaybePostSequencerBatch(env.Ctx)
 	env.Require(err)

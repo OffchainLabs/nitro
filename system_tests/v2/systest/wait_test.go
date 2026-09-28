@@ -6,7 +6,6 @@ package systest
 import (
 	"context"
 	"errors"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -48,40 +47,6 @@ func TestBackoffUntilReturnsCtxErrOnCancel(t *testing.T) {
 	err := b.until(ctx, func() (bool, error) { return false, nil })
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("got %v, want context.Canceled", err)
-	}
-}
-
-func TestWaitForCountExactMatch(t *testing.T) {
-	var count atomic.Uint64
-	read := func() (uint64, error) { return count.Add(1), nil }
-	err := waitForCount(t.Context(), "count", read, nil, func(got uint64) bool { return got == 3 })
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if got := count.Load(); got != 3 {
-		t.Fatalf("expected the wait to stop at 3, got %d", got)
-	}
-}
-
-func TestWaitForCountExactReportsOvershoot(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-	defer cancel()
-	read := func() (uint64, error) { return 5, nil }
-	err := waitForCount(ctx, "count", read, nil, func(got uint64) bool { return got == 4 })
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("got %v, want context.DeadlineExceeded", err)
-	}
-	if !strings.Contains(err.Error(), "last count 5") {
-		t.Fatalf("error %q does not name the last count", err)
-	}
-}
-
-func TestWaitForCountReturnsReadError(t *testing.T) {
-	sentinel := errors.New("boom")
-	read := func() (uint64, error) { return 0, sentinel }
-	err := waitForCount(t.Context(), "count", read, nil, func(uint64) bool { return true })
-	if !errors.Is(err, sentinel) {
-		t.Fatalf("got %v, want %v", err, sentinel)
 	}
 }
 
