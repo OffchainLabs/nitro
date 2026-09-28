@@ -62,6 +62,8 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 	baseNodeConfig := arbnode.ConfigDefaultL1NonSequencerTest()
 	if fs.sequences {
 		baseNodeConfig = arbnode.ConfigDefaultL1Test()
+		// The sequencer's batch poster already signs with the same L1 key.
+		baseNodeConfig.BatchPoster.Enable = false
 	}
 	nodeConfig, chainConfig, execCfg, stackCfg := seedConfigs(t, spec, overrides, baseNodeConfig)
 	if !fs.sequences {
