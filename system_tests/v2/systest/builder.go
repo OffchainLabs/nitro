@@ -115,6 +115,9 @@ func (b *builder) validate() {
 		if f.validates && f.execClientOnly {
 			panic("systest: FollowerValidates conflicts with FollowerExecutionClientOnly, whose consensus has no execution recorder")
 		}
+		if f.sequences && f.execClientOnly {
+			panic("systest: FollowerSequences conflicts with FollowerExecutionClientOnly, whose consensus has no sequencer")
+		}
 	}
 }
 

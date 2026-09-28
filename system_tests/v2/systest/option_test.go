@@ -321,3 +321,11 @@ func TestWithMultiNodeDeclaresEachFollower(t *testing.T) {
 		t.Fatalf("followers not carried in declaration order: %+v", fs)
 	}
 }
+
+func TestFollowerSequencesRejectsExecutionClientOnly(t *testing.T) {
+	mustPanic(t, "FollowerSequences conflicts with FollowerExecutionClientOnly", func() {
+		b := newBuilder()
+		WithMultiNode(FollowerSequences(), FollowerExecutionClientOnly())(b)
+		b.validate()
+	})
+}
