@@ -54,7 +54,7 @@ var apiTests = []systest.Scenario{
 				panic(fmt.Sprintf("classic redirect listener: %v", err))
 			}
 			cfg.RPC.ClassicRedirect = "http://" + listener.Addr().String()
-			cfg.RPC.ClassicRedirectTimeout = time.Second
+			cfg.RPC.ClassicRedirectTimeout = 100 * time.Millisecond
 		})),
 	systest.Test(testRunEthConfig, systest.WithArbOS(params.ArbosVersion_59)),
 	systest.Test(testRunEthSyncing, systest.WithMultiNode(),
