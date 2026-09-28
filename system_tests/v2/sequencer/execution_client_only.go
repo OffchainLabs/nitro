@@ -18,7 +18,7 @@ func testRunExecutionClientOnly(env *systest.Env) {
 	env.L2.Info.GenerateAccount("User2")
 	for range 3 {
 		env.L2.TransferBalance("Owner", "User2", big.NewInt(1e12))
+		env.WaitForFollowersSync()
 	}
-	env.WaitForFollowersSync()
 	env.EqualBig(big.NewInt(3e12), env.Follower().BalanceAt(env.L2.Info.GetAddress("User2")), "replica balance")
 }
