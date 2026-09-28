@@ -4,8 +4,12 @@
 
 use std::collections::HashMap;
 
-use alloy_primitives::{Address, B256};
-use mel0_chain_storage::{PreimageResolver, resolve_header};
+use alloy_primitives::{Address, B256, U256};
+use mel0_chain_storage::{PreimageResolver, resolve_header, trie_account_of};
+use revm::{
+    Database,
+    state::{AccountInfo, Bytecode},
+};
 
 use crate::error::BlockStateError;
 
@@ -57,10 +61,39 @@ impl<R: PreimageResolver> BlockStateDb<R> {
     }
 }
 
+impl<R: PreimageResolver> Database for BlockStateDb<R> {
+    type Error = BlockStateError;
+
+    /// The account leaf, without its code: revm asks for that by hash.
+    fn basic(&mut self, address: Address) -> Result<Option<AccountInfo>, Self::Error> {
+        let leaf = trie_account_of(&self.resolver, self.state_root, address)?;
+        Ok(leaf.map(|account| AccountInfo {
+            balance: account.balance,
+            nonce: account.nonce,
+            code_hash: account.code_hash,
+            code: None,
+            account_id: None,
+        }))
+    }
+
+    fn code_by_hash(&mut self, _code_hash: B256) -> Result<Bytecode, Self::Error> {
+        todo!("Task 5")
+    }
+
+    fn storage(&mut self, _address: Address, _index: U256) -> Result<U256, Self::Error> {
+        todo!("Task 4")
+    }
+
+    fn block_hash(&mut self, _number: u64) -> Result<B256, Self::Error> {
+        todo!("Task 6")
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use alloy_primitives::B256;
+    use alloy_primitives::{B256, U256};
     use mel0_chain_storage::{PreimageError, PreimageType, Preimages, StorageReadError};
+    use revm::{Database, primitives::KECCAK_EMPTY};
 
     use super::*;
     use crate::test_support::*;
@@ -87,5 +120,38 @@ mod tests {
                 },
             })
         );
+    }
+
+    #[test]
+    fn basic_returns_the_account_leaf_without_code() {
+        let (preimages, last) = recorded(9);
+        let mut db = BlockStateDb::open(preimages, last).unwrap();
+        let alice = db.basic(ALICE).unwrap().expect("alice is in the trie");
+        assert_eq!(alice.balance, U256::from(ALICE_BALANCE));
+        assert_eq!(alice.nonce, ALICE_NONCE);
+        assert_eq!(alice.code_hash, KECCAK_EMPTY);
+        assert_eq!(alice.code, None, "code is fetched separately by hash");
+        assert_eq!(alice.account_id, None);
+    }
+
+    #[test]
+    fn basic_returns_none_for_a_proven_absent_account() {
+        let (preimages, last) = recorded(9);
+        let mut db = BlockStateDb::open(preimages, last).unwrap();
+        assert_eq!(db.basic(NOBODY).unwrap(), None);
+    }
+
+    #[test]
+    fn basic_fails_when_the_walk_runs_out_of_nodes() {
+        let fixture = fixture();
+        let mut preimages = Preimages::default();
+        // Only Bob's proof is recorded; Alice's path leaves the recorded set.
+        record_reads(&mut preimages, &fixture, &[(BOB, &[])]);
+        let last = file_header(&mut preimages, 9, B256::ZERO, fixture.state_root());
+        let mut db = BlockStateDb::open(preimages, last).unwrap();
+        assert!(matches!(
+            db.basic(ALICE),
+            Err(BlockStateError::Read(StorageReadError::AccountUnresolved { address, .. })) if address == ALICE
+        ));
     }
 }
