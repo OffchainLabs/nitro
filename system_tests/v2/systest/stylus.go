@@ -11,11 +11,9 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/core/vm/program"
 	"github.com/ethereum/go-ethereum/params"
 
 	"github.com/offchainlabs/nitro/arbcompress"
@@ -60,17 +58,6 @@ func readWasm(file string) ([]byte, error) {
 		return nil, err
 	}
 	return append(state.NewStylusPrefix(byte(dict)), compressed...), nil
-}
-
-// DeployCode deploys code as a contract's runtime code and returns its address.
-func (c *ChainHandle) DeployCode(from string, code []byte) common.Address {
-	c.e.t.Helper()
-	initCode := program.New().ReturnViaCodeCopy(code).Bytes()
-	gas := c.EstimateGas(ethereum.CallMsg{From: c.Info.GetAddress(from), Data: initCode})
-	// The padding absorbs a parent-chain price update between estimate and inclusion.
-	tx := c.Info.PrepareTxTo(from, nil, gas+gas/5, nil, initCode)
-	c.SendTx(tx)
-	return c.EnsureTxSucceeded(tx).ContractAddress
 }
 
 // DeployWasm deploys and activates the Stylus program in a .wasm or .wat file.
