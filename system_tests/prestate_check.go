@@ -52,6 +52,17 @@ type stateDump map[common.Hash]*accountDump
 
 var bigIntComparer = cmp.Comparer(func(x, y *big.Int) bool { return x.Cmp(y) == 0 })
 
+var prestateDiffConfig = map[string]any{
+	"tracer":       "prestateTracer",
+	"tracerConfig": map[string]any{"diffMode": true},
+}
+
+func TracePrestateDiff(ctx context.Context, client rpc.ClientInterface, txHash common.Hash) (PrestateTrace, error) {
+	var result PrestateTrace
+	err := client.CallContext(ctx, &result, "debug_traceTransaction", txHash, prestateDiffConfig)
+	return result, err
+}
+
 // CheckPrestateTracer returns an error unless applying each block's prestateTracer
 // diffs to the state after block 1 reproduces the state after every later block.
 func CheckPrestateTracer(ctx context.Context, bc *core.BlockChain, client rpc.ClientInterface) error {
@@ -60,14 +71,10 @@ func CheckPrestateTracer(ctx context.Context, bc *core.BlockChain, client rpc.Cl
 	if err != nil {
 		return err
 	}
-	diffConfig := map[string]any{
-		"tracer":       "prestateTracer",
-		"tracerConfig": map[string]any{"diffMode": true},
-	}
 	for block := uint64(2); block <= head; block++ {
 		var traces []blockTraceResult
 		// #nosec G115
-		if err := client.CallContext(ctx, &traces, "debug_traceBlockByNumber", rpc.BlockNumber(block), diffConfig); err != nil {
+		if err := client.CallContext(ctx, &traces, "debug_traceBlockByNumber", rpc.BlockNumber(block), prestateDiffConfig); err != nil {
 			return fmt.Errorf("trace block %d: %w", block, err)
 		}
 		for i, trace := range traces {

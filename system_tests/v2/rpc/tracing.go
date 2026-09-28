@@ -50,11 +50,6 @@ var tracingTests = []systest.Scenario{
 	systest.Test(testRunReproTraceTimeoutEmptyCallstackPanic),
 }
 
-var prestateDiffConfig = map[string]any{
-	"tracer":       "prestateTracer",
-	"tracerConfig": map[string]any{"diffMode": true},
-}
-
 func testRunDebugTraceCallForRecentBlock(env *systest.Env) {
 	env.L2.Info.GenerateAccount("User2")
 	env.L2.Info.GenerateAccount("User3")
@@ -209,8 +204,7 @@ func testRunPrestateTracingSimple(env *systest.Env) {
 	value := big.NewInt(1e6)
 	tx, receipt := env.L2.TransferBalance("Owner", "User2", value)
 
-	var result arbtest.PrestateTrace
-	env.Require(env.L2.Client.Client().CallContext(env.Ctx, &result, "debug_traceTransaction", tx.Hash(), prestateDiffConfig))
+	result := tracePrestateDiff(env, tx.Hash())
 
 	env.EqualBig(ownerOldBalance, result.Pre[sender].Balance.ToInt(), "initial balance of sender")
 	_, ok := result.Pre[receiver]
@@ -230,7 +224,6 @@ func testRunArbTxTypesTracingPrestateTracerAndCallTracer(env *systest.Env) {
 	// A deposit could otherwise push the L2 Faucet's balance past a uint256.
 	env.L2.TransferBalance("Faucet", "Burn", arbmath.BigMul(big.NewInt(1e12), big.NewInt(1e12)))
 	delayedInbox := env.L1.DelayedInbox()
-	l2rpc := env.L2.Client.Client()
 
 	// Test prestate tracing of a ArbitrumDepositTx type tx
 	faucetAddr := env.L1.Info.GetAddress("Faucet")
@@ -247,8 +240,7 @@ func testRunArbTxTypesTracingPrestateTracerAndCallTracer(env *systest.Env) {
 	newBalance := env.L2.BalanceAtBlock(faucetAddr, l2Receipt.BlockNumber)
 	env.EqualBig(txOpts.Value, arbmath.BigSub(newBalance, oldBalance), "deposited amount")
 
-	var result arbtest.PrestateTrace
-	env.Require(l2rpc.CallContext(env.Ctx, &result, "debug_traceTransaction", l2Tx.Hash(), prestateDiffConfig))
+	result := tracePrestateDiff(env, l2Tx.Hash())
 	_, ok := result.Pre[faucetAddr]
 	env.True(ok, "Faucet account not found in the result of prestate tracer")
 	// Nonce shouldn't exist in the Post map of the trace in DiffMode
@@ -292,8 +284,7 @@ func testRunArbTxTypesTracingPrestateTracerAndCallTracer(env *systest.Env) {
 	firstRetryTxID := receipt.Logs[1].Topics[2]
 
 	// Trace ArbitrumSubmitRetryableTx
-	result = arbtest.PrestateTrace{}
-	env.Require(l2rpc.CallContext(env.Ctx, &result, "debug_traceTransaction", l2Tx.Hash(), prestateDiffConfig))
+	result = tracePrestateDiff(env, l2Tx.Hash())
 	escrowAddr := retryables.RetryableEscrowAddress(ticketID)
 	_, ok = result.Pre[escrowAddr]
 	env.True(!ok, "Escrow account found in the result of prestate tracer for a ArbitrumSubmitRetryableTx transaction, its initial balance is zero so it shouldn't have been")
@@ -301,11 +292,16 @@ func testRunArbTxTypesTracingPrestateTracerAndCallTracer(env *systest.Env) {
 	traceBlockWithCallTracer(env, receipt.BlockNumber)
 
 	// Trace ArbitrumRetryTx
-	result = arbtest.PrestateTrace{}
-	env.Require(l2rpc.CallContext(env.Ctx, &result, "debug_traceTransaction", firstRetryTxID, prestateDiffConfig))
+	result = tracePrestateDiff(env, firstRetryTxID)
 	_, ok = result.Pre[user2Address]
 	env.True(!ok, "User2 account found in the result of prestate tracer, its initial balance is zero so it shouldn't have been")
 	env.EqualBig(callValue, result.Post[user2Address].Balance.ToInt(), "final balance of User2")
+}
+
+func tracePrestateDiff(env *systest.Env, txHash common.Hash) arbtest.PrestateTrace {
+	result, err := arbtest.TracePrestateDiff(env.Ctx, env.L2.Client.Client(), txHash)
+	env.Require(err)
+	return result
 }
 
 func traceBlockWithCallTracer(env *systest.Env, number *big.Int) {
@@ -333,8 +329,7 @@ func testRunPrestateTracerRegistersArbitrumStorage(env *systest.Env) {
 	env.Require(err)
 
 	var result map[common.Address]*arbtest.PrestateAccount
-	prestateTracer := "prestateTracer"
-	env.Require(env.L2.Client.Client().CallContext(env.Ctx, &result, "debug_traceTransaction", tx.Hash(), &tracers.TraceConfig{Tracer: &prestateTracer}))
+	env.Require(env.L2.Client.Client().CallContext(env.Ctx, &result, "debug_traceTransaction", tx.Hash(), map[string]any{"tracer": "prestateTracer"}))
 
 	// ArbOSVersion and BrotliCompressionLevel storage slots should be accessed by arbos so we check if the current values of these appear in the prestateTrace
 	arbOSVersionHash := common.BigToHash(new(big.Int).SetUint64(arbosSt.ArbOSVersion()))
