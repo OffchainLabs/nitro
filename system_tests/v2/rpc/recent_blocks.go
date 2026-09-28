@@ -47,7 +47,6 @@ func probeRecentBlocks(env *systest.Env, probe func(ctx context.Context, blockHa
 			if receipt.Status != types.ReceiptStatusSuccessful {
 				return fmt.Errorf("transfer %s failed", tx.Hash())
 			}
-			time.Sleep(10 * time.Millisecond)
 		}
 		return nil
 	})
