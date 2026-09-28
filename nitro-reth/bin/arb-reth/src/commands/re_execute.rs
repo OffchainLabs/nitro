@@ -70,6 +70,12 @@ pub struct Command<C: ChainSpecParser> {
     skip_invalid_blocks: bool,
 }
 
+impl<C: ChainSpecParser> Command<C> {
+    pub(crate) fn chain_spec(&self) -> &C::ChainSpec {
+        &self.env.chain
+    }
+}
+
 impl<C: ChainSpecParser<ChainSpec: EthChainSpec + Hardforks + EthereumHardforks>> Command<C> {
     pub async fn execute<N>(
         self,

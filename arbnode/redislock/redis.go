@@ -27,7 +27,7 @@ type Simple struct {
 	config      SimpleCfgFetcher
 	lockedUntil atomic.Int64
 	mutex       sync.Mutex
-	stopping    bool
+	stopping    atomic.Bool
 	readyToLock func() bool
 	myId        string
 }
@@ -84,7 +84,7 @@ var TestCfg = SimpleCfg{
 func (l *Simple) attemptLock(ctx context.Context) (bool, error) {
 	l.mutex.Lock()
 	defer l.mutex.Unlock()
-	if l.stopping || l.client == nil {
+	if l.stopping.Load() || l.client == nil {
 		return false, nil
 	}
 	if !l.readyToLock() {
@@ -206,7 +206,7 @@ func (l *Simple) CouldAcquireLock(ctx context.Context) (bool, error) {
 	if l.Locked() {
 		return true, nil
 	}
-	if l.stopping || !l.readyToLock() {
+	if l.stopping.Load() || !l.readyToLock() {
 		return false, nil
 	}
 	// l.client shouldn't be nil here because Locked would've returned true
@@ -275,9 +275,7 @@ func (l *Simple) Start(ctxin context.Context) {
 }
 
 func (l *Simple) StopAndWait() {
-	l.mutex.Lock()
-	l.stopping = true
-	l.mutex.Unlock()
+	l.stopping.Store(true)
 	l.Release(l.GetContext())
 	l.StopWaiter.StopAndWait()
 }

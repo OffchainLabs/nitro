@@ -87,7 +87,7 @@ func waitValidateUpToCollected(t *testing.T, ctx context.Context, valClient *Tes
 	}
 
 	timeout := getDeadlineTimeout(t, time.Minute*10)
-	if !valClient.ConsensusNode.BlockValidator.WaitForPos(t, ctx, arbutil.MessageIndex(maxBlock), timeout) {
+	if !valClient.ConsensusNode.BlockValidator.WaitForPos(ctx, arbutil.MessageIndex(maxBlock), timeout) {
 		Fatal(t, "did not validate all blocks up to", "block", maxBlock)
 	}
 }

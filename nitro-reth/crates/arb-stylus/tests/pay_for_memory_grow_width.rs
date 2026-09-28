@@ -16,15 +16,13 @@
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn __rust_probestack() {}
 
-use alloy_primitives::{Address, B256};
 use arb_stylus::{
     Gas, Ink,
-    config::{CompileConfig, StylusConfig},
+    config::{StylusConfig, compile_config},
     meter::{MachineMeter, MeteredMachine, STYLUS_INK_LEFT, STYLUS_INK_STATUS, STYLUS_STACK_LEFT},
     native::NativeInstance,
     pages::PageTracker,
 };
-use arbos::programs::types::EvmData;
 use nitro_arbutil::{
     Bytes20, Bytes32,
     evm::{
@@ -33,6 +31,8 @@ use nitro_arbutil::{
     },
 };
 use wasmer::{TypedFunction, Value};
+
+mod common;
 
 const ARBOS_60: u64 = 60;
 const ARBOS_58: u64 = 58;
@@ -75,7 +75,7 @@ enum Outcome {
 fn run(operand: u32, arbos_version: u64) -> Outcome {
     // Version 1 installs the metering middleware so the ink globals exist and
     // the host charges land on the same path the runtime uses.
-    let compile = CompileConfig::version(1, true).expect("compile config v1");
+    let compile = compile_config(1, true).expect("compile config v1");
     let config = StylusConfig::default();
     let wasm = wat::parse_bytes(wat_grow(operand).as_bytes())
         .expect("wat compiles")
@@ -84,7 +84,7 @@ fn run(operand: u32, arbos_version: u64) -> Outcome {
     let mut native = NativeInstance::from_bytes(
         &wasm,
         NoopEvmApi::new(arbos_version),
-        evm_data_stub(arbos_version),
+        common::evm_data_stub(arbos_version),
         &compile,
         config,
     )
@@ -173,14 +173,14 @@ fn grow_65536_succeeds_at_v58() {
 
 #[test]
 fn grow_65536_at_v58_barely_consumes_ink() {
-    let compile = CompileConfig::version(1, true).expect("compile config v1");
+    let compile = compile_config(1, true).expect("compile config v1");
     let wasm = wat::parse_bytes(wat_grow(65_536).as_bytes())
         .expect("wat compiles")
         .into_owned();
     let mut native = NativeInstance::from_bytes(
         &wasm,
         NoopEvmApi::new(ARBOS_58),
-        evm_data_stub(ARBOS_58),
+        common::evm_data_stub(ARBOS_58),
         &compile,
         StylusConfig::default(),
     )
@@ -209,27 +209,6 @@ fn grow_16_succeeds_on_both_versions() {
 }
 
 // ── Test fixtures ───────────────────────────────────────────────────
-
-fn evm_data_stub(arbos_version: u64) -> EvmData {
-    EvmData {
-        arbos_version,
-        block_basefee: B256::ZERO,
-        chain_id: 0,
-        block_coinbase: Address::ZERO,
-        block_gas_limit: 0,
-        block_number: 0,
-        block_timestamp: 0,
-        contract_address: Address::ZERO,
-        module_hash: B256::ZERO,
-        msg_sender: Address::ZERO,
-        msg_value: B256::ZERO,
-        tx_gas_price: B256::ZERO,
-        tx_origin: Address::ZERO,
-        reentrant: 0,
-        cached: false,
-        tracing: false,
-    }
-}
 
 #[derive(Debug)]
 struct NoopEvmApi {
