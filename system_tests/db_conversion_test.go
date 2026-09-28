@@ -26,10 +26,7 @@ func TestDatabaseConversion(t *testing.T) {
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, false)
 	builder.l2StackConfig.DBEngine = "leveldb"
 	builder.l2StackConfig.Name = "db-conversion-test-l2"
-	// currently only HashScheme supports archive mode
-	if builder.execConfig.Caching.StateScheme == rawdb.HashScheme {
-		builder.execConfig.Caching.Archive = true
-	}
+	builder.execConfig.Caching.Archive = true
 	cleanup := builder.Build(t)
 	dataDir := builder.dataDir
 	defer cleanup()
