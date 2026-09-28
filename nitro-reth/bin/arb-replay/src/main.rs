@@ -69,17 +69,18 @@ fn stylus_activation() {
     );
 }
 
-/// Prepares, configures, links and starts the fixture program, answers its first request, pops
-/// it; echoes each result.
+/// Prepares the fixture program and runs it through the request loop; echoes each request while
+/// answering it with the fixture response, then the outcome.
 #[cfg(target_family = "wasm")]
 fn stylus_program_lifecycle() {
-    use alloy_primitives::hex;
-    use arb_stylus::programs;
+    use alloy_primitives::{Address, B256, hex};
+    use arb_stylus::Gas;
+    use arbos::programs::types::{EvmData, ProgParams};
 
     let activation = arb_replay::ACTIVATION_PARAMS;
     let prepare = arb_replay::PREPARE_PARAMS;
     let config = arb_replay::STYLUS_CONFIG_PARAMS;
-    let evm_data = arb_replay::EVM_DATA_PARAMS;
+    let evm_data_params = arb_replay::EVM_DATA_PARAMS;
     let params = arb_replay::NEW_PROGRAM_PARAMS;
     let response = arb_replay::SET_RESPONSE_PARAMS;
     arb_stylus::prepare_program(
@@ -91,59 +92,54 @@ fn stylus_program_lifecycle() {
         activation.stylus_version,
         || wat::parse_str(arb_replay::ACTIVATE_FIXTURE_WAT).expect("compile activation fixture"),
     );
-    let mut req_len = 0u32;
-    let (module, req_id, req_type, req_data, next_id) = unsafe {
-        let config_handle = programs::create_stylus_config(
-            u32::from(config.version),
-            config.max_depth,
-            config.ink_price,
-            u32::from(config.debug),
-        );
-        let evm_data_handle = programs::create_evm_data_v3(
-            evm_data.arbos_version,
-            evm_data.block_basefee.as_ptr(),
-            evm_data.chain_id,
-            evm_data.block_coinbase.as_ptr(),
-            evm_data.block_gas_limit,
-            evm_data.block_number,
-            evm_data.block_timestamp,
-            evm_data.contract_address.as_ptr(),
-            params.module_hash.as_ptr(),
-            evm_data.msg_sender.as_ptr(),
-            evm_data.msg_value.as_ptr(),
-            evm_data.tx_gas_price.as_ptr(),
-            evm_data.tx_origin.as_ptr(),
-            u32::from(evm_data.cached),
-            evm_data.reentrant,
-            0,
-        );
-        let module = programs::new_program(
-            params.module_hash.as_ptr(),
-            params.calldata.as_ptr(),
-            params.calldata.len() as u32,
-            config_handle,
-            evm_data_handle,
-            params.gas,
-        );
-        let req_id = programs::start_program(module);
-        let req_type = programs::get_request(req_id, &mut req_len);
-        let mut req_data = vec![0u8; req_len as usize];
-        programs::get_request_data(req_id, req_data.as_mut_ptr());
-        programs::set_response(
-            req_id,
-            response.gas,
-            response.result.as_ptr(),
-            response.result.len() as u32,
-            response.raw_data.as_ptr(),
-            response.raw_data.len() as u32,
-        );
-        let next_id = programs::send_response(req_id);
-        programs::pop();
-        (module, req_id, req_type, req_data, next_id)
+    let prog_params = ProgParams {
+        version: config.version,
+        max_depth: config.max_depth,
+        ink_price: config.ink_price,
+        debug_mode: activation.debug,
     };
+    let evm_data = EvmData {
+        arbos_version: evm_data_params.arbos_version,
+        block_basefee: B256::from(evm_data_params.block_basefee),
+        chain_id: evm_data_params.chain_id,
+        block_coinbase: Address::from(evm_data_params.block_coinbase),
+        block_gas_limit: evm_data_params.block_gas_limit,
+        block_number: evm_data_params.block_number,
+        block_timestamp: evm_data_params.block_timestamp,
+        contract_address: Address::from(evm_data_params.contract_address),
+        module_hash: B256::from(params.module_hash),
+        msg_sender: Address::from(evm_data_params.msg_sender),
+        msg_value: B256::from(evm_data_params.msg_value),
+        tx_gas_price: B256::from(evm_data_params.tx_gas_price),
+        tx_origin: Address::from(evm_data_params.tx_origin),
+        reentrant: evm_data_params.reentrant,
+        cached: evm_data_params.cached,
+        tracing: false,
+        storage_cache_limit: 0,
+    };
+    let (gas_left, status, output) = arb_stylus::call_program_loop(
+        &params.module_hash,
+        params.calldata,
+        params.gas,
+        &evm_data,
+        &prog_params,
+        |method, payload| {
+            println!(
+                "arb-replay stylus request: {method:?} {}",
+                hex::encode(payload)
+            );
+            (
+                response.result.to_vec(),
+                response.raw_data.to_vec(),
+                Gas(response.gas),
+            )
+        },
+    );
     println!(
-        "arb-replay stylus lifecycle: ok (module {module}, req {req_id}, type {req_type}, len {req_len}, data {}, next {next_id})",
-        hex::encode(&req_data),
+        "arb-replay stylus program: ok (gas left {}, status {}, output {})",
+        gas_left.0,
+        status as u8,
+        hex::encode(&output),
     );
 }
 

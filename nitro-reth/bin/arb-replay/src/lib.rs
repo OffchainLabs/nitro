@@ -29,7 +29,7 @@ pub const ACTIVATION_PARAMS: ActivationParams = ActivationParams {
     stylus_version: 2,
     arbos_version: 60,
     page_limit: 128,
-    debug: false,
+    debug: true,
     gas: 1_000_000,
 };
 
@@ -47,14 +47,12 @@ pub struct StylusConfigParams {
     pub version: u16,
     pub max_depth: u32,
     pub ink_price: u32,
-    pub debug: bool,
 }
 
 pub const STYLUS_CONFIG_PARAMS: StylusConfigParams = StylusConfigParams {
     version: 2,
     max_depth: 65_536,
     ink_price: 10_000,
-    debug: true,
 };
 
 /// Fixture arguments for `programs.create_evm_data_v3`; the module hash comes from

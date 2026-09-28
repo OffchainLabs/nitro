@@ -18,6 +18,7 @@ wat = { workspace = true }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 alloy-primitives = { workspace = true }
+arbos = { workspace = true }
 arb-wavmio = { workspace = true }
 nitro-brotli = { workspace = true }
 

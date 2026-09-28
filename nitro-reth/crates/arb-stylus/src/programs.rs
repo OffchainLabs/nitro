@@ -1,5 +1,9 @@
 use alloy_primitives::B256;
-use arbos::programs::types::ActivationResult;
+use arbos::programs::types::{ActivationResult, EvmData, ProgParams};
+use nitro_arbutil::evm::{
+    api::{EVM_API_METHOD_REQ_OFFSET, EvmApiMethod, Gas},
+    user::UserOutcomeKind,
+};
 
 use crate::error::StylusError;
 
@@ -185,5 +189,82 @@ pub fn prepare_program(
             u32::from(debug),
             u32::from(stylus_version),
         )
+    }
+}
+
+/// Port of `CallProgramLoop`: runs a linked program, answering its requests through `handler`.
+/// Returns the gas left, the program status and its output.
+pub fn call_program_loop(
+    module_hash: &[u8; 32],
+    calldata: &[u8],
+    gas: u64,
+    evm_data: &EvmData,
+    params: &ProgParams,
+    mut handler: impl FnMut(EvmApiMethod, &[u8]) -> (Vec<u8>, Vec<u8>, Gas),
+) -> (Gas, UserOutcomeKind, Vec<u8>) {
+    let config_handle = unsafe {
+        create_stylus_config(
+            u32::from(params.version),
+            params.max_depth,
+            params.ink_price,
+            u32::from(params.debug_mode),
+        )
+    };
+    let evm_data_handle = unsafe {
+        create_evm_data_v3(
+            evm_data.arbos_version,
+            evm_data.block_basefee.as_ptr(),
+            evm_data.chain_id,
+            evm_data.block_coinbase.as_ptr(),
+            evm_data.block_gas_limit,
+            evm_data.block_number,
+            evm_data.block_timestamp,
+            evm_data.contract_address.as_ptr(),
+            evm_data.module_hash.as_ptr(),
+            evm_data.msg_sender.as_ptr(),
+            evm_data.msg_value.as_ptr(),
+            evm_data.tx_gas_price.as_ptr(),
+            evm_data.tx_origin.as_ptr(),
+            u32::from(evm_data.cached),
+            evm_data.reentrant,
+            evm_data.storage_cache_limit,
+        )
+    };
+    let module = unsafe {
+        new_program(
+            module_hash.as_ptr(),
+            calldata.as_ptr(),
+            calldata.len() as u32,
+            config_handle,
+            evm_data_handle,
+            gas,
+        )
+    };
+    let mut req_id = unsafe { start_program(module) };
+    loop {
+        let mut req_len = 0u32;
+        let req_type = unsafe { get_request(req_id, &mut req_len) };
+        let mut req_data = vec![0u8; req_len as usize];
+        unsafe { get_request_data(req_id, req_data.as_mut_ptr()) };
+        if req_type < EVM_API_METHOD_REQ_OFFSET {
+            unsafe { pop() };
+            let status = UserOutcomeKind::try_from(req_type as u8).expect("bad program status");
+            let gas_left = u64::from_be_bytes(req_data[..8].try_into().expect("short done frame"));
+            return (Gas(gas_left), status, req_data[8..].to_vec());
+        }
+        let method = EvmApiMethod::try_from(req_type - EVM_API_METHOD_REQ_OFFSET)
+            .expect("unsupported request type");
+        let (result, raw_data, cost) = handler(method, &req_data);
+        unsafe {
+            set_response(
+                req_id,
+                cost.0,
+                result.as_ptr(),
+                result.len() as u32,
+                raw_data.as_ptr(),
+                raw_data.len() as u32,
+            );
+            req_id = send_response(req_id);
+        }
     }
 }
