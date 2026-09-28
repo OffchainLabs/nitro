@@ -23,6 +23,7 @@ import (
 	_ "github.com/offchainlabs/nitro/system_tests/v2/rpc"
 	_ "github.com/offchainlabs/nitro/system_tests/v2/sequencer"
 	_ "github.com/offchainlabs/nitro/system_tests/v2/smoketest"
+	_ "github.com/offchainlabs/nitro/system_tests/v2/staking"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 	_ "github.com/offchainlabs/nitro/system_tests/v2/validation"
 )
