@@ -54,6 +54,23 @@ func TestDatabaseConversion(t *testing.T) {
 			t.Fatal("deadline exceeded while waiting for last block")
 		}
 	}
+	finalizedBlockNumber := lastBlockNumber / 2
+	finalizedBlock := builder.L2.ExecNode.Backend.BlockChain().GetBlockByNumber(finalizedBlockNumber)
+	if finalizedBlock == nil {
+		t.Fatalf("unable to get block by number")
+	}
+	builder.L2.ExecNode.Backend.BlockChain().SetFinalized(finalizedBlock.Header())
+
+	// Poll for the background freezer to move finalized blocks to ancients.
+	// The freezer runs on a 1-minute interval; allow up to 90 seconds.
+	pollUntil(t, ctx, 90*time.Second, time.Second, "freezer to move finalized blocks to ancients", func() bool {
+		ancients, err := builder.L2.ExecNode.ExecutionDB.Ancients()
+		if err != nil {
+			t.Logf("Ancients() error (will retry): %v", err)
+			return false
+		}
+		return ancients == finalizedBlockNumber+1
+	})
 	user2Balance, err := builder.L2.Client.BalanceAt(ctx, builder.L2Info.GetAddress("User2"), block.Number())
 	Require(t, err, "could not get balance for last block")
 	ownerBalance, err := builder.L2.Client.BalanceAt(ctx, builder.L2Info.GetAddress("Owner"), block.Number())
