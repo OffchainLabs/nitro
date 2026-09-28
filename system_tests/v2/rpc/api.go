@@ -62,7 +62,7 @@ var apiTests = []systest.Scenario{
 		systest.WithFollowerExecConfigOverride(func(cfg *gethexec.Config) {
 			cfg.SyncMonitor.MsgLag = arbnode.TestSyncMonitorConfig.MsgLag
 		})),
-	systest.Test(testRunLogSubscription, systest.WithPostHook(checkPrestateTracer)),
+	systest.Test(testRunLogSubscription, systest.WithPrestateTracerChecks()),
 	// One cell, because every cell in the process would listen on ipcPath.
 	systest.Test(testRunIpcRpc, systest.WithStateScheme(systest.StateSchemeHash),
 		systest.WithStackConfigOverride(func(cfg *node.Config) { cfg.IPCPath = ipcPath })),

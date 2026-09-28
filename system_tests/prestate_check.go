@@ -1,10 +1,11 @@
 // Copyright 2022-2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
-package rpc
+package arbtest
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"math/big"
 
@@ -12,30 +13,30 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/ethereum/go-ethereum/trie"
 
-	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 	"github.com/offchainlabs/nitro/util/arbmath"
 )
 
-type account struct {
+type PrestateAccount struct {
 	Balance *hexutil.Big                `json:"balance,omitempty"`
 	Code    hexutil.Bytes               `json:"code,omitempty"`
 	Nonce   *uint64                     `json:"nonce,omitempty"`
 	Storage map[common.Hash]common.Hash `json:"storage,omitempty"`
 }
 
-type prestateTrace struct {
-	Post map[common.Address]*account `json:"post"`
-	Pre  map[common.Address]*account `json:"pre"`
+type PrestateTrace struct {
+	Post map[common.Address]*PrestateAccount `json:"post"`
+	Pre  map[common.Address]*PrestateAccount `json:"pre"`
 }
 
 type blockTraceResult struct {
-	Result prestateTrace `json:"result"`
+	Result PrestateTrace `json:"result"`
 	TxHash common.Hash   `json:"txHash"`
 	Error  string        `json:"error"`
 }
@@ -49,28 +50,24 @@ type accountDump struct {
 
 type stateDump map[common.Hash]*accountDump
 
-var prestateDiffConfig = map[string]any{
-	"tracer":       "prestateTracer",
-	"tracerConfig": map[string]any{"diffMode": true},
-}
-
 var bigIntComparer = cmp.Comparer(func(x, y *big.Int) bool { return x.Cmp(y) == 0 })
 
-// checkPrestateTracer fails unless applying each block's prestateTracer diffs
-// to the state after block 1 reproduces the state after every later block.
-func checkPrestateTracer(env *systest.Env) error {
-	head, err := env.L2.Client.BlockNumber(env.Ctx)
+// CheckPrestateTracer returns an error unless applying each block's prestateTracer
+// diffs to the state after block 1 reproduces the state after every later block.
+func CheckPrestateTracer(ctx context.Context, bc *core.BlockChain, client rpc.ClientInterface) error {
+	head := bc.CurrentBlock().Number.Uint64()
+	running, err := dumpState(bc, 1)
 	if err != nil {
 		return err
 	}
-	running, err := dumpState(env, 1)
-	if err != nil {
-		return err
+	diffConfig := map[string]any{
+		"tracer":       "prestateTracer",
+		"tracerConfig": map[string]any{"diffMode": true},
 	}
 	for block := uint64(2); block <= head; block++ {
 		var traces []blockTraceResult
 		// #nosec G115
-		if err := env.L2.Client.Client().CallContext(env.Ctx, &traces, "debug_traceBlockByNumber", rpc.BlockNumber(block), prestateDiffConfig); err != nil {
+		if err := client.CallContext(ctx, &traces, "debug_traceBlockByNumber", rpc.BlockNumber(block), diffConfig); err != nil {
 			return fmt.Errorf("trace block %d: %w", block, err)
 		}
 		for i, trace := range traces {
@@ -78,7 +75,7 @@ func checkPrestateTracer(env *systest.Env) error {
 				return fmt.Errorf("block %d: %w", block, err)
 			}
 		}
-		expected, err := dumpState(env, block)
+		expected, err := dumpState(bc, block)
 		if err != nil {
 			return err
 		}
@@ -174,8 +171,7 @@ func applyPrestateTrace(running stateDump, i int, trace blockTraceResult) error 
 // This uses the trie iterator to dump the state at a given block number.
 // Ideally we'd use debug_dumpBlock, but it has a limit of 256 accounts,
 // and we don't support configuring preimage storage which is necessary for it.
-func dumpState(env *systest.Env, blockNumber uint64) (stateDump, error) {
-	bc := env.L2.ExecNode.Backend.BlockChain()
+func dumpState(bc *core.BlockChain, blockNumber uint64) (stateDump, error) {
 	block := bc.GetBlockByNumber(blockNumber)
 	sdb, err := bc.StateAt(block.Header())
 	if err != nil {

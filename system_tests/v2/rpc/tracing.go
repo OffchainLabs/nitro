@@ -29,6 +29,7 @@ import (
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/node_interfacegen"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
+	arbtest "github.com/offchainlabs/nitro/system_tests"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 	"github.com/offchainlabs/nitro/util/arbmath"
 )
@@ -44,9 +45,14 @@ var tracingTests = []systest.Scenario{
 	systest.Test(testRunPrestateTracingSimple),
 	systest.Test(testRunArbTxTypesTracingPrestateTracerAndCallTracer, systest.WithL1()),
 	// Below ArbOS 20 the brotli level is 0, which matches every zero-valued slot the check reads.
-	systest.Test(testRunPrestateTracerRegistersArbitrumStorage, systest.WithPostHook(checkPrestateTracer),
+	systest.Test(testRunPrestateTracerRegistersArbitrumStorage, systest.WithPrestateTracerChecks(),
 		systest.MinArbOS(params.ArbosVersion_20)),
 	systest.Test(testRunReproTraceTimeoutEmptyCallstackPanic),
+}
+
+var prestateDiffConfig = map[string]any{
+	"tracer":       "prestateTracer",
+	"tracerConfig": map[string]any{"diffMode": true},
 }
 
 func testRunDebugTraceCallForRecentBlock(env *systest.Env) {
@@ -203,7 +209,7 @@ func testRunPrestateTracingSimple(env *systest.Env) {
 	value := big.NewInt(1e6)
 	tx, receipt := env.L2.TransferBalance("Owner", "User2", value)
 
-	var result prestateTrace
+	var result arbtest.PrestateTrace
 	env.Require(env.L2.Client.Client().CallContext(env.Ctx, &result, "debug_traceTransaction", tx.Hash(), prestateDiffConfig))
 
 	env.EqualBig(ownerOldBalance, result.Pre[sender].Balance.ToInt(), "initial balance of sender")
@@ -241,7 +247,7 @@ func testRunArbTxTypesTracingPrestateTracerAndCallTracer(env *systest.Env) {
 	newBalance := env.L2.BalanceAtBlock(faucetAddr, l2Receipt.BlockNumber)
 	env.EqualBig(txOpts.Value, arbmath.BigSub(newBalance, oldBalance), "deposited amount")
 
-	var result prestateTrace
+	var result arbtest.PrestateTrace
 	env.Require(l2rpc.CallContext(env.Ctx, &result, "debug_traceTransaction", l2Tx.Hash(), prestateDiffConfig))
 	_, ok := result.Pre[faucetAddr]
 	env.True(ok, "Faucet account not found in the result of prestate tracer")
@@ -286,7 +292,7 @@ func testRunArbTxTypesTracingPrestateTracerAndCallTracer(env *systest.Env) {
 	firstRetryTxID := receipt.Logs[1].Topics[2]
 
 	// Trace ArbitrumSubmitRetryableTx
-	result = prestateTrace{}
+	result = arbtest.PrestateTrace{}
 	env.Require(l2rpc.CallContext(env.Ctx, &result, "debug_traceTransaction", l2Tx.Hash(), prestateDiffConfig))
 	escrowAddr := retryables.RetryableEscrowAddress(ticketID)
 	_, ok = result.Pre[escrowAddr]
@@ -295,7 +301,7 @@ func testRunArbTxTypesTracingPrestateTracerAndCallTracer(env *systest.Env) {
 	traceBlockWithCallTracer(env, receipt.BlockNumber)
 
 	// Trace ArbitrumRetryTx
-	result = prestateTrace{}
+	result = arbtest.PrestateTrace{}
 	env.Require(l2rpc.CallContext(env.Ctx, &result, "debug_traceTransaction", firstRetryTxID, prestateDiffConfig))
 	_, ok = result.Pre[user2Address]
 	env.True(!ok, "User2 account found in the result of prestate tracer, its initial balance is zero so it shouldn't have been")
@@ -326,7 +332,7 @@ func testRunPrestateTracerRegistersArbitrumStorage(env *systest.Env) {
 	arbosSt, err := arbosState.OpenArbosState(statedb, burn.NewSystemBurner(nil, false))
 	env.Require(err)
 
-	var result map[common.Address]*account
+	var result map[common.Address]*arbtest.PrestateAccount
 	prestateTracer := "prestateTracer"
 	env.Require(env.L2.Client.Client().CallContext(env.Ctx, &result, "debug_traceTransaction", tx.Hash(), &tracers.TraceConfig{Tracer: &prestateTracer}))
 
