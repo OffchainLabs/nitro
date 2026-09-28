@@ -166,8 +166,7 @@ func testRunEthSyncing(env *systest.Env) {
 	for range numTxs {
 		env.L2.TransferBalance("Owner", "User2", big.NewInt(1e12))
 	}
-	env.WaitFor("follower to store the new messages", func() bool {
-		env.L1.AdvanceBlocks(1)
+	env.WaitForL1State("follower to store the new messages", func() bool {
 		count, err := streamer.GetMessageCount()
 		env.Require(err)
 		return count >= countBefore+arbutil.MessageIndex(numTxs)
