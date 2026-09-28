@@ -31,6 +31,9 @@ unsafe extern "C" {
         err_buf_len: u32,
     ) -> u32;
 
+    /// Builds the runner-side `StylusConfig`; returns the handle `new_program` consumes.
+    pub fn create_stylus_config(version: u32, max_depth: u32, ink_price: u32, debug: u32) -> u64;
+
     /// Links an activated program in the runner; consumes both handles, returns the module index.
     pub fn new_program(
         module_hash_ptr: *const u8,

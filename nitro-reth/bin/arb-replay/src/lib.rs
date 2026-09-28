@@ -33,11 +33,25 @@ pub const ACTIVATION_PARAMS: ActivationParams = ActivationParams {
     gas: 1_000_000,
 };
 
+/// Fixture arguments for `programs.create_stylus_config`.
+pub struct StylusConfigParams {
+    pub version: u16,
+    pub max_depth: u32,
+    pub ink_price: u32,
+    pub debug: bool,
+}
+
+pub const STYLUS_CONFIG_PARAMS: StylusConfigParams = StylusConfigParams {
+    version: 2,
+    max_depth: 65_536,
+    ink_price: 10_000,
+    debug: true,
+};
+
 /// Fixture arguments for `programs.new_program`.
 pub struct NewProgramParams {
     pub module_hash: [u8; 32],
     pub calldata: &'static [u8],
-    pub config: u64,
     pub evm_data: u64,
     pub gas: u64,
 }
@@ -45,7 +59,6 @@ pub struct NewProgramParams {
 pub const NEW_PROGRAM_PARAMS: NewProgramParams = NewProgramParams {
     module_hash: [0x42; 32],
     calldata: b"arb-replay new_program calldata",
-    config: 0x1111_2222_3333_4444,
     evm_data: 0x5555_6666_7777_8888,
     gas: 654_321,
 };
