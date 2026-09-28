@@ -40,7 +40,8 @@ func buildMultiNodeStack(t *testing.T, ctx context.Context, spec Spec, overrides
 
 	followers := overrides.Followers
 	if len(followers) == 0 {
-		followers = []followerSpec{{}}
+		// Only TopologyStakingValidation declares no follower, and its staker validates.
+		followers = []followerSpec{{validates: true}}
 	}
 	for i, fs := range followers {
 		name := "follower"
@@ -68,17 +69,16 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 	// ForwardingTarget "null" makes sends to it fail loudly instead of silently forking the chain.
 	execCfg.Sequencer.Enable = false
 
+	if fs.validates {
+		mustEnableValidation(t, execCfg, nodeConfig, "follower validation requires wasm machines")
+	}
 	var validatorTxOpts *bind.TransactOpts
 	if spec.Topology == TopologyStakingValidation {
-		mustEnableValidation(t, execCfg, nodeConfig, "staker requires wasm machines")
 		nodeConfig.Staker.Enable = true
 		nodeConfig.Staker.Strategy = "MakeNodes"
 		tuneBoldStakerForSimulatedL1(nodeConfig)
 		opts := env.L1.Info.GetDefaultTransactOpts("Validator", ctx)
 		validatorTxOpts = &opts
-	}
-	if fs.validates {
-		mustEnableValidation(t, execCfg, nodeConfig, "follower validation requires wasm machines")
 	}
 	for _, f := range fs.node {
 		f(nodeConfig, env)
