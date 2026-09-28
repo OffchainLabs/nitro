@@ -6,7 +6,6 @@ package systest
 import (
 	"context"
 	"math/big"
-	"slices"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -18,8 +17,7 @@ import (
 )
 
 // deployFastConfirmSafe deploys a Safe requiring every owner's approval, for use
-// as the rollup's AnyTrustFastConfirmer. Owners go in ascending order to match
-// what the Safe stores, though BOLD sorts them again before it signs.
+// as the rollup's AnyTrustFastConfirmer.
 func deployFastConfirmSafe(
 	t *testing.T,
 	ctx context.Context,
@@ -51,9 +49,7 @@ func deployFastConfirmSafe(
 	if err != nil {
 		t.Fatalf("NewSafe: %v", err)
 	}
-	sorted := slices.Clone(owners)
-	slices.SortFunc(sorted, func(a, b common.Address) int { return a.Cmp(b) })
-	tx, err = safe.Setup(&deployAuth, sorted, big.NewInt(int64(len(sorted))),
+	tx, err = safe.Setup(&deployAuth, owners, big.NewInt(int64(len(owners))),
 		common.Address{}, nil, common.Address{}, common.Address{}, big.NewInt(0), common.Address{})
 	if err != nil {
 		t.Fatalf("Safe Setup: %v", err)
