@@ -283,8 +283,7 @@ pub unsafe extern "C" fn arbitrator_set_global_state(mach: *mut Machine, gs: Glo
     }
 }
 
-/// Installs the target parent-chain block hash that the `get_end_parent_chain_block_hash`
-/// host-io returns to the replay machine. Execution context, not global state.
+/// Sets the target parent-chain block hash served by `wavm_get_end_parent_chain_block_hash`.
 ///
 /// # Safety
 /// `mach` must point to a valid, non-null `Machine`. `block_hash` must point to a readable,
@@ -300,9 +299,7 @@ pub unsafe extern "C" fn arbitrator_set_end_parent_chain_block_hash(
     }
 }
 
-/// Installs the MEL config address that the `get_mel_config_address` host-io returns to the
-/// replay machine, already left-padded to 32 bytes by the caller. Execution context, not
-/// global state.
+/// Sets the MEL config address served by `wavm_get_mel_config_address`, left-padded to 32 bytes.
 ///
 /// # Safety
 /// `mach` must point to a valid, non-null `Machine`. `address` must point to a readable,

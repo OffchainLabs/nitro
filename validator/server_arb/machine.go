@@ -166,9 +166,8 @@ func (m *ArbitratorMachine) SetGlobalState(globalState validator.GoGlobalState) 
 	return nil
 }
 
-// SetEndParentChainBlockHash installs the target parent-chain block hash that the
-// get_end_parent_chain_block_hash host-io returns to the replay machine. Execution
-// context, not global state: it does not change the machine hash.
+// SetEndParentChainBlockHash sets the target parent-chain block hash served to the replay
+// machine. It does not change the machine hash.
 func (m *ArbitratorMachine) SetEndParentChainBlockHash(hash common.Hash) error {
 	defer runtime.KeepAlive(m)
 	m.mutex.Lock()
@@ -184,9 +183,8 @@ func (m *ArbitratorMachine) SetEndParentChainBlockHash(hash common.Hash) error {
 	return nil
 }
 
-// SetMelConfigAddress installs the MEL config address that the get_mel_config_address
-// host-io returns to the replay machine, left-padded to the 32-byte leaf the machine
-// serves, i.e. bytes32(uint256(uint160(address))). Execution context, not global state.
+// SetMelConfigAddress sets the MEL config address served to the replay machine, left-padded
+// to 32 bytes. It does not change the machine hash.
 func (m *ArbitratorMachine) SetMelConfigAddress(address common.Address) error {
 	defer runtime.KeepAlive(m)
 	m.mutex.Lock()
@@ -194,7 +192,6 @@ func (m *ArbitratorMachine) SetMelConfigAddress(address common.Address) error {
 	if m.frozen {
 		return errors.New("machine frozen")
 	}
-	// The address occupies the low 20 bytes of the leaf; the high 12 stay zero.
 	leaf := [32]u8{}
 	for index, b := range address {
 		leaf[32-len(address)+index] = u8(b)

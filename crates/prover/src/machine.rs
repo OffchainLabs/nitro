@@ -21,7 +21,6 @@ use eyre::{Result, WrapErr, bail, ensure, eyre};
 use fnv::FnvHashMap as HashMap;
 use lazy_static::lazy_static;
 use num_derive::FromPrimitive;
-// Only the native step loop decodes argument data; wasm builds of the prover never do.
 #[cfg(feature = "native")]
 use num_traits::FromPrimitive as _;
 #[cfg(feature = "rayon")]
@@ -105,23 +104,17 @@ pub fn argument_data_to_inbox(argument_data: u64) -> Option<InboxIdentifier> {
     }
 }
 
-/// A parent-chain value the Rollup commits for this assertion and hands to the machine as
-/// execution context: a root the parent-chain preimage walk starts from. Carried as
-/// `GetParentChainInput`'s argument data, so the selector is part of the instruction hash
-/// rather than the proof. Append-only: the values are baked into compiled replay binaries
-/// and mirrored by the one-step prover.
+/// Selects the value `GetParentChainInput` copies out, via its argument data.
+/// Append-only: the numbering is baked into compiled replay binaries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Sequence, FromPrimitive)]
 pub enum ParentChainInput {
-    /// The parent-chain block whose state the run may read, as the Rollup's assertion
-    /// config commits it.
     TargetBlockHash = 0,
-    /// The MEL config contract's address, left-padded to 32 bytes.
+    /// Left-padded to 32 bytes.
     MelConfigAddress = 1,
 }
 
 impl ParentChainInput {
-    /// One slot per variant, indexed by the variant's value, so variants must stay
-    /// numbered `0..COUNT` with no gaps.
+    /// Variants index a slot array, so they must stay numbered `0..COUNT`.
     pub const COUNT: usize = <Self as Sequence>::CARDINALITY;
 }
 
@@ -1222,8 +1215,7 @@ pub struct Machine {
     inbox_contents: HashMap<(InboxIdentifier, u64), Vec<u8>>,
     first_too_far: u64, // Not part of machine hash
     preimage_resolver: PreimageResolverWrapper,
-    /// Values `GetParentChainInput` serves, indexed by `ParentChainInput`. Execution context:
-    /// not part of the machine hash, installed by the host before execution.
+    /// Indexed by `ParentChainInput`. Not part of the machine hash.
     parent_chain_inputs: [Bytes32; ParentChainInput::COUNT],
     /// Linkable Stylus modules in compressed form. Not part of the machine hash.
     pub(crate) stylus_modules: HashMap<Bytes32, Vec<u8>>,
@@ -3404,10 +3396,7 @@ impl Machine {
                 }
             }
             GetParentChainInput => {
-                // No global_state.serialize(): the value is execution context, not global
-                // state, and the selector rides in the instruction's argument data. The
-                // one-step prover reads the leaf contents followed by the memory merkle
-                // proof, starting at proof offset zero. Do not reorder.
+                // Leaf contents then its merkle proof; no global state.
                 let ptr = value_stack.last().unwrap().assume_u32();
                 if let Some(mut idx) = usize::try_from(ptr).ok().filter(|x| x % 32 == 0) {
                     // Prove the leaf this index is in
@@ -3606,8 +3595,7 @@ impl Machine {
         self.global_state = gs;
     }
 
-    /// Installs the value `GetParentChainInput` serves for `input`. An address is passed already
-    /// left-padded to 32 bytes, i.e. `bytes32(uint256(uint160(addr)))`.
+    /// Addresses are passed already left-padded to 32 bytes.
     pub fn set_parent_chain_input(&mut self, input: ParentChainInput, value: Bytes32) {
         self.parent_chain_inputs[input as usize] = value;
     }
@@ -3831,14 +3819,11 @@ mod parent_chain_input_tests {
 
     use super::*;
 
-    /// 32-byte aligned guest pointers the test module hands to each import.
     const BLOCK_HASH_PTR: u32 = 64;
     const CONFIG_PTR: u32 = 128;
 
-    /// A minimal module that imports both parent-chain input host functions, calls each
-    /// once with its pointer, then halts. The data segments fill both target
-    /// leaves with a known value so the test can tell "written" apart from
-    /// "left untouched".
+    /// Calls each import once with its pointer, then halts. Both target leaves are
+    /// prefilled so an untouched leaf is distinguishable from a written one.
     fn wat(block_hash_ptr: u32, config_ptr: u32) -> String {
         format!(
             r#"(module
@@ -3877,8 +3862,7 @@ mod parent_chain_input_tests {
         .expect("from_binaries")
     }
 
-    /// Every slot non-zero, so `GlobalState::serialize` yields a byte pattern
-    /// that cannot occur by chance elsewhere in a proof.
+    /// Every slot non-zero, so its serialization cannot occur by chance in a proof.
     fn global_state() -> GlobalState {
         GlobalState {
             bytes32_vals: core::array::from_fn(|i| {
@@ -3892,8 +3876,7 @@ mod parent_chain_input_tests {
         Bytes32(core::array::from_fn(|i| 0x80 + i as u8))
     }
 
-    /// A config address as the host installs it: left-padded with zeros to a
-    /// full 32-byte leaf, i.e. `bytes32(uint256(uint160(addr)))`.
+    /// An address left-padded to a 32-byte leaf, as the host installs it.
     fn config_leaf() -> Bytes32 {
         let mut leaf = Bytes32::default();
         for (i, byte) in leaf.0[12..].iter_mut().enumerate() {
@@ -3917,8 +3900,7 @@ mod parent_chain_input_tests {
             .get_leaf_data(ptr as usize / Memory::LEAF_SIZE)
     }
 
-    /// Steps until the next instruction is `GetParentChainInput` carrying `input` as
-    /// its argument data. Panics if the machine halts first.
+    /// Steps until the next instruction is `GetParentChainInput` for `input`.
     fn step_to_get_parent_chain_input(mach: &mut Machine, input: ParentChainInput) {
         for _ in 0..1_000 {
             if mach.is_halted() {
@@ -3992,8 +3974,6 @@ mod parent_chain_input_tests {
         set_both(&mut original);
 
         let mut cloned = original.clone();
-        // The clone must execute against the same context, independently of
-        // the original being mutated afterwards.
         original.set_parent_chain_input(ParentChainInput::TargetBlockHash, Bytes32::default());
         original.set_parent_chain_input(ParentChainInput::MelConfigAddress, Bytes32::default());
         run_to_completion(&mut cloned);
@@ -4018,8 +3998,7 @@ mod parent_chain_input_tests {
 
     #[test]
     fn out_of_range_pointer_errors_the_machine() {
-        // One past the end of the single declared page; aligned, so only the
-        // bounds check can reject it.
+        // Aligned but one past the end of the single page.
         let mut mach = build_machine(BLOCK_HASH_PTR, Memory::PAGE_SIZE as u32);
         set_both(&mut mach);
         mach.step_n(1_000).expect("step_n");
@@ -4037,8 +4016,6 @@ mod parent_chain_input_tests {
             step_to_get_parent_chain_input(&mut mach, input);
             let proof = mach.serialize_proof();
 
-            // The one-step prover reads the leaf contents followed by the memory
-            // merkle proof, and nothing else (no global state) for this opcode.
             let idx = ptr as usize / Memory::LEAF_SIZE;
             let mem = mach.main_module_memory();
             let mut expected = Vec::new();
@@ -4053,9 +4030,7 @@ mod parent_chain_input_tests {
 
     #[test]
     fn proof_for_misaligned_pointer_emits_no_leaf() {
-        // The two machines differ only in the pointer argument, so their proofs
-        // differ only in the opcode-specific section: the aligned one carries
-        // the leaf and its merkle proof, the misaligned one carries nothing.
+        // The proofs differ only in the opcode-specific section.
         let mut aligned = build_machine(BLOCK_HASH_PTR, CONFIG_PTR);
         set_both(&mut aligned);
         step_to_get_parent_chain_input(&mut aligned, ParentChainInput::TargetBlockHash);
@@ -4080,9 +4055,7 @@ mod parent_chain_input_tests {
         step_to_get_parent_chain_input(&mut mach, ParentChainInput::MelConfigAddress);
         let proof = mach.serialize_proof();
 
-        // parent-chain inputs are execution context, not global state, so the serialized
-        // global state must appear nowhere in the proof. Only its hash, written
-        // by the machine-state prefix, may.
+        // Only the global state hash, in the machine-state prefix, may appear.
         let serialized = global_state().serialize();
         assert!(
             !proof
@@ -4094,8 +4067,7 @@ mod parent_chain_input_tests {
             proof
                 .windows(32)
                 .any(|window| window == global_state().hash().as_ref()),
-            "the global state hash is expected in the machine-state prefix, \
-             so its absence would make this test vacuous"
+            "global state hash missing from the machine-state prefix; test is vacuous"
         );
     }
 }

@@ -209,8 +209,7 @@ pub enum Opcode {
     SwitchThread,
     /// Validates the DACertificate certificate before allowing ReadPreImage to access it
     ValidateCertificate,
-    /// Copies one parent-chain input, selected by argument data (see `ParentChainInput`), to
-    /// the pointer on the stack as a full 32-byte leaf. Execution context, not machine state.
+    /// Copies the `ParentChainInput` selected by argument data to the pointer on the stack
     GetParentChainInput,
 }
 

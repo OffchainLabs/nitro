@@ -96,9 +96,8 @@ func TestEntriesAreDeletedFromPreimageResolversGlobalMap(t *testing.T) {
 	checkKeys([]int64{}, "after machine2 is destroyed")
 }
 
-// parent-chain-inputs.wasm copies both parent-chain inputs into global state slots 0 and 1 and halts, so
-// its final machine hash depends on exactly those two host-installed values. That lets
-// the setters be checked through the real opcode path, with no test-only getter.
+// parent-chain-inputs.wasm copies both inputs into global state and halts, so its final
+// machine hash depends on exactly the two values the setters installed.
 func TestParentChainInputsReachTheMachineHash(t *testing.T) {
 	_, filename, _, _ := runtime.Caller(0)
 	wasmDir := path.Join(path.Dir(filename), "../../crates/prover/test-cases/")
@@ -124,7 +123,7 @@ func TestParentChainInputsReachTheMachineHash(t *testing.T) {
 	testhelpers.RequireImpl(t, machine.SetEndParentChainBlockHash(blockHash))
 	testhelpers.RequireImpl(t, machine.SetMelConfigAddress(config))
 
-	// Installing context must not perturb the starting hash.
+	// Setting the inputs must not change the starting hash.
 	untouched, err := LoadSimpleMachine(wasmPath, modulePaths, true)
 	testhelpers.RequireImpl(t, err)
 	defer untouched.Destroy()
@@ -132,7 +131,7 @@ func TestParentChainInputsReachTheMachineHash(t *testing.T) {
 		t.Fatal("setting parent-chain inputs changed the starting machine hash")
 	}
 
-	// A clone carries the context: both runs must end on the same hash.
+	// A clone carries the inputs.
 	clone := machine.Clone()
 	defer clone.Destroy()
 	runToCompletion(machine)
@@ -141,7 +140,6 @@ func TestParentChainInputsReachTheMachineHash(t *testing.T) {
 		t.Fatalf("clone diverged: %v vs %v", machine.Hash(), clone.Hash())
 	}
 
-	// And that hash reflects exactly the two inputs, via the global state they were copied into.
 	gs := machine.GetGlobalState()
 	if gs.BlockHash != blockHash {
 		t.Fatalf("slot 0 = %v, want the target block hash %v", gs.BlockHash, blockHash)

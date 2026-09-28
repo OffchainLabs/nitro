@@ -1,6 +1,5 @@
-;; Copies both parent-chain inputs into global state slots 0 and 1, then halts. The final machine
-;; hash therefore depends on exactly the two values the host installed. The pointers are
-;; offsets into the wrapper's memory, where the host IO actually executes.
+;; Copies both parent-chain inputs into global state slots 0 and 1, then halts,
+;; so the final machine hash depends on exactly the two values the host installed.
 
 (import "wrapper" "get_end_parent_chain_block_hash" (func $block_hash (param i32)))
 (import "wrapper" "get_mel_config_address" (func $config (param i32)))

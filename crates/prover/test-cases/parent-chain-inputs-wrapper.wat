@@ -1,7 +1,6 @@
 ;; By default, arbitrator doesn't allow host IO use directly from the main module.
-;; This wraps the parent-chain input host IO (and what parent-chain-inputs.wat needs around it), reexporting it with the same name.
-;; Host IO reads and writes the memory of the module it executes in, i.e. this one, so the memory lives here
-;; and parent-chain-inputs.wat passes offsets into it.
+;; This fixes that by wrapping the host IO in this library, which then reexports it with the same name.
+;; Host IO writes into the memory of this module, so parent-chain-inputs.wat passes offsets into it.
 
 (import "env" "wavm_get_end_parent_chain_block_hash" (func $block_hash (param i32)))
 (import "env" "wavm_get_mel_config_address" (func $config (param i32)))

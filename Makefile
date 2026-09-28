@@ -727,7 +727,7 @@ contracts/test/prover/proofs/read-inboxmsg-10.json:
 contracts/test/prover/proofs/global-state.json:
 	echo "[]" > $@
 
-# GetParentChainInput (0x8033) is not in the one-step prover yet (BLK-435); keep it out of the corpus.
+# 0x8033 is not in the one-step prover yet (BLK-435).
 contracts/test/prover/proofs/parent-chain-inputs.json:
 	echo "[]" > $@
 
