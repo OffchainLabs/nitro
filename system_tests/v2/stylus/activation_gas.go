@@ -29,19 +29,14 @@ var activationGasTests = []systest.Scenario{
 // the activation gas to zero allows activation again.
 func testRunStylusActivationGasBlocking(env *systest.Env) {
 	arbOwner, arbWasm := bindActivationGas(env)
-	auth := env.L2.TransactOpts("Owner")
 	program := env.L2.DeployUnactivatedWasm("Owner", systest.RustProgram("keccak"))
 	requireActivationGas(env, arbWasm, 0)
 
-	tx, err := arbOwner.SetWasmActivationGas(&auth, math.MaxUint64)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	setActivationGas(env, arbOwner, math.MaxUint64)
 	requireActivationGas(env, arbWasm, math.MaxUint64)
 	env.L2.EnsureTxFailed(env.L2.ActivateWasmTx("Owner", program))
 
-	tx, err = arbOwner.SetWasmActivationGas(&auth, 0)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	setActivationGas(env, arbOwner, 0)
 	env.L2.ActivateWasm("Owner", program)
 }
 
@@ -69,10 +64,7 @@ func testRunStylusActivationGasCharge(env *systest.Env) {
 		fixedActivationCost = uint64(1_659_168)
 	)
 	arbOwner, arbWasm := bindActivationGas(env)
-	auth := env.L2.TransactOpts("Owner")
-	tx, err := arbOwner.SetWasmActivationGas(&auth, extraGas)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	setActivationGas(env, arbOwner, extraGas)
 	requireActivationGas(env, arbWasm, extraGas)
 
 	program := env.L2.DeployUnactivatedWasm("Owner", systest.RustProgram("keccak"))
@@ -87,6 +79,13 @@ func bindActivationGas(env *systest.Env) (*precompilesgen.ArbOwner, *precompiles
 	arbWasm, err := precompilesgen.NewArbWasm(types.ArbWasmAddress, env.L2.Client)
 	env.Require(err)
 	return arbOwner, arbWasm
+}
+
+func setActivationGas(env *systest.Env, arbOwner *precompilesgen.ArbOwner, gas uint64) {
+	auth := env.L2.TransactOpts("Owner")
+	tx, err := arbOwner.SetWasmActivationGas(&auth, gas)
+	env.Require(err)
+	env.L2.EnsureTxSucceeded(tx)
 }
 
 func requireActivationGas(env *systest.Env, arbWasm *precompilesgen.ArbWasm, want uint64) {
