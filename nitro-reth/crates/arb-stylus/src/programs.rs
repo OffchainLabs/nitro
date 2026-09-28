@@ -34,6 +34,26 @@ unsafe extern "C" {
     /// Builds the runner-side `StylusConfig`; returns the handle `new_program` consumes.
     pub fn create_stylus_config(version: u32, max_depth: u32, ink_price: u32, debug: u32) -> u64;
 
+    /// Builds the runner-side `EvmData`; returns the handle `new_program` consumes.
+    pub fn create_evm_data_v3(
+        arbos_version: u64,
+        block_basefee_ptr: *const u8,
+        chainid: u64,
+        block_coinbase_ptr: *const u8,
+        block_gas_limit: u64,
+        block_number: u64,
+        block_timestamp: u64,
+        contract_address_ptr: *const u8,
+        module_hash_ptr: *const u8,
+        msg_sender_ptr: *const u8,
+        msg_value_ptr: *const u8,
+        tx_gas_price_ptr: *const u8,
+        tx_origin_ptr: *const u8,
+        cached: u32,
+        reentrant: u32,
+        storage_cache_limit: u32,
+    ) -> u64;
+
     /// Links an activated program in the runner; consumes both handles, returns the module index.
     pub fn new_program(
         module_hash_ptr: *const u8,

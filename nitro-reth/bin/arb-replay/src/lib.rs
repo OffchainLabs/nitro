@@ -48,18 +48,52 @@ pub const STYLUS_CONFIG_PARAMS: StylusConfigParams = StylusConfigParams {
     debug: true,
 };
 
+/// Fixture arguments for `programs.create_evm_data_v3`; the module hash comes from
+/// `NEW_PROGRAM_PARAMS`, as in Go.
+pub struct EvmDataParams {
+    pub arbos_version: u64,
+    pub block_basefee: [u8; 32],
+    pub chain_id: u64,
+    pub block_coinbase: [u8; 20],
+    pub block_gas_limit: u64,
+    pub block_number: u64,
+    pub block_timestamp: u64,
+    pub contract_address: [u8; 20],
+    pub msg_sender: [u8; 20],
+    pub msg_value: [u8; 32],
+    pub tx_gas_price: [u8; 32],
+    pub tx_origin: [u8; 20],
+    pub cached: bool,
+    pub reentrant: u32,
+}
+
+pub const EVM_DATA_PARAMS: EvmDataParams = EvmDataParams {
+    arbos_version: 61,
+    block_basefee: [0x60; 32],
+    chain_id: 421_614,
+    block_coinbase: [0x61; 20],
+    block_gas_limit: 0x4000_0000,
+    block_number: 12_345_678,
+    block_timestamp: 1_700_000_000,
+    contract_address: [0x62; 20],
+    msg_sender: [0x63; 20],
+    msg_value: [0x64; 32],
+    tx_gas_price: [0x65; 32],
+    tx_origin: [0x66; 20],
+    cached: false,
+    reentrant: 1,
+};
+
 /// Fixture arguments for `programs.new_program`.
 pub struct NewProgramParams {
     pub module_hash: [u8; 32],
     pub calldata: &'static [u8],
-    pub evm_data: u64,
     pub gas: u64,
 }
 
 pub const NEW_PROGRAM_PARAMS: NewProgramParams = NewProgramParams {
     module_hash: [0x42; 32],
     calldata: b"arb-replay new_program calldata",
-    evm_data: 0x5555_6666_7777_8888,
     gas: 654_321,
 };
 

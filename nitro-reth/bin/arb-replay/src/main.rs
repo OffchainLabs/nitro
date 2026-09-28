@@ -77,6 +77,7 @@ fn stylus_program_lifecycle() {
     use arb_stylus::programs;
 
     let config = arb_replay::STYLUS_CONFIG_PARAMS;
+    let evm_data = arb_replay::EVM_DATA_PARAMS;
     let params = arb_replay::NEW_PROGRAM_PARAMS;
     let response = arb_replay::SET_RESPONSE_PARAMS;
     let mut req_len = 0u32;
@@ -87,12 +88,30 @@ fn stylus_program_lifecycle() {
             config.ink_price,
             u32::from(config.debug),
         );
+        let evm_data_handle = programs::create_evm_data_v3(
+            evm_data.arbos_version,
+            evm_data.block_basefee.as_ptr(),
+            evm_data.chain_id,
+            evm_data.block_coinbase.as_ptr(),
+            evm_data.block_gas_limit,
+            evm_data.block_number,
+            evm_data.block_timestamp,
+            evm_data.contract_address.as_ptr(),
+            params.module_hash.as_ptr(),
+            evm_data.msg_sender.as_ptr(),
+            evm_data.msg_value.as_ptr(),
+            evm_data.tx_gas_price.as_ptr(),
+            evm_data.tx_origin.as_ptr(),
+            u32::from(evm_data.cached),
+            evm_data.reentrant,
+            0,
+        );
         let module = programs::new_program(
             params.module_hash.as_ptr(),
             params.calldata.as_ptr(),
             params.calldata.len() as u32,
             config_handle,
-            params.evm_data,
+            evm_data_handle,
             params.gas,
         );
         let req_id = programs::start_program(module);
