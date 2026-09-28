@@ -353,7 +353,7 @@ func (con ArbGasInfo) GetMultiGasBaseFee(
 	if basefee == nil {
 		basefee = evm.Context.BaseFee
 	}
-	if c.State.ArbOSVersion() < params.ArbosVersion_61 {
+	if c.State.ArbOSVersion() < params.ArbosVersion_MultiGasRefundFix {
 		var err error
 		basefee, err = c.State.L2PricingState().BaseFeeWei()
 		if err != nil {

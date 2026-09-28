@@ -255,9 +255,9 @@ func (p Programs) CallProgram(
 	callCost = arbmath.SaturatingUAdd(callCost, penalty)
 
 	if err := contract.BurnGas(callCost); err != nil {
-		if p.ArbosVersion == gethParams.ArbosVersion_60 {
-			if recorder, ok := evm.ProcessingHook.(legacyUnattributedGasRecorder); ok {
-				recorder.RecordLegacyUnattributedGas(startingGas)
+		if p.ArbosVersion >= gethParams.ArbosVersion_MultiGasConstraintsVersion && p.ArbosVersion < gethParams.ArbosVersion_MultiGasRefundFix {
+			if recorder, ok := evm.ProcessingHook.(MultiGasUnattributedGasRecorder); ok {
+				recorder.RecordMultiGasUnattributedGas(startingGas)
 			}
 		}
 		return nil, err
@@ -315,12 +315,13 @@ func (p Programs) CallProgram(
 	return ret, err
 }
 
-// legacyUnattributedGasRecorder is implemented by the ArbOS tx processor.
-// ArbOS 60 priced a per-transaction refund from the gas attributed to each
-// call frame, and a Stylus frame that ran out of gas before its WASM started
-// had nothing attributed. Replaying those blocks needs the size of that gap.
-type legacyUnattributedGasRecorder interface {
-	RecordLegacyUnattributedGas(amount uint64)
+// MultiGasUnattributedGasRecorder is implemented by the ArbOS tx processor.
+// The ArbOS 60 multi-gas refund is priced from the multi-dimensional gas
+// attributed to each call frame, and a Stylus frame that runs out of gas
+// before its WASM starts has nothing attributed. Replaying those blocks
+// needs the size of that gap.
+type MultiGasUnattributedGasRecorder interface {
+	RecordMultiGasUnattributedGas(amount uint64)
 }
 
 // toWordSize returns the ceiled word size required for memory expansion.

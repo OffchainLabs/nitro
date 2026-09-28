@@ -27,6 +27,8 @@ import (
 
 var arbosAddress = types.ArbosAddress
 
+var _ programs.MultiGasUnattributedGasRecorder = (*TxProcessor)(nil)
+
 const GasEstimationL1PricePadding arbmath.Bips = 11000 // pad estimates by 10%
 
 // A TxProcessor is created and freed for every L2 transaction.
@@ -721,7 +723,8 @@ func (p *TxProcessor) EndTxHook(gasLeft uint64, gasUsedBeforeRefund uint64, gasR
 	// next block's value. Only that case is kept, so the refund reduces to
 	// single-gas quantities.
 	var multiGasRefundCost *big.Int
-	if p.state.L2PricingState().ArbosVersion == params.ArbosVersion_60 {
+	arbosVersion := p.state.L2PricingState().ArbosVersion
+	if arbosVersion >= params.ArbosVersion_MultiGasConstraintsVersion && arbosVersion < params.ArbosVersion_MultiGasRefundFix {
 		multiGasRefundCost = p.multiGasRefundCost(gasUsed, gasUsedBeforeRefund, gasRefund)
 	}
 
