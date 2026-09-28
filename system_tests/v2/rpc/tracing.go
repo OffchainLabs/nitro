@@ -81,13 +81,16 @@ const liveTracerName = "systestLiveTracer"
 var liveTraced struct {
 	sync.Mutex
 	txs    map[common.Hash]struct{}
-	blocks uint64
+	blocks map[uint64]struct{}
 }
 
 // LiveDirectory is an unsynchronized map, so the tracer registers before any node starts.
 func init() {
-	liveTraced.txs = make(map[common.Hash]struct{})
 	tracers.LiveDirectory.Register(liveTracerName, func(json.RawMessage) (*tracing.Hooks, error) {
+		liveTraced.Lock()
+		liveTraced.txs = make(map[common.Hash]struct{})
+		liveTraced.blocks = make(map[uint64]struct{})
+		liveTraced.Unlock()
 		return &tracing.Hooks{
 			OnTxStart: func(_ *tracing.VMContext, tx *types.Transaction, from common.Address) {
 				if from == types.ArbosAddress {
@@ -97,21 +100,16 @@ func init() {
 				defer liveTraced.Unlock()
 				liveTraced.txs[tx.Hash()] = struct{}{}
 			},
-			OnBlockStart: func(tracing.BlockEvent) {
+			OnBlockStart: func(ev tracing.BlockEvent) {
 				liveTraced.Lock()
 				defer liveTraced.Unlock()
-				liveTraced.blocks++
+				liveTraced.blocks[ev.Block.NumberU64()] = struct{}{}
 			},
 		}, nil
 	})
 }
 
 func testRunLiveTracingInNode(env *systest.Env) {
-	liveTraced.Lock()
-	liveTraced.txs = make(map[common.Hash]struct{})
-	liveTraced.blocks = 0
-	liveTraced.Unlock()
-
 	env.L2.Info.GenerateAccount("User")
 	const numTxs = 20
 	sent := make(map[common.Hash]struct{}, numTxs)
@@ -127,7 +125,14 @@ func testRunLiveTracingInNode(env *systest.Env) {
 	liveTraced.Lock()
 	defer liveTraced.Unlock()
 	env.Equal(sent, liveTraced.txs, "transactions seen by the live tracer")
-	env.Equal(totalBlocks, liveTraced.blocks, "blocks seen by the live tracer")
+	// The delayed sequencer can start another block after the head is read.
+	var traced uint64
+	for number := range liveTraced.blocks {
+		if number <= totalBlocks {
+			traced++
+		}
+	}
+	env.Equal(totalBlocks, traced, "blocks up to the follower's head seen by the live tracer")
 }
 
 func testRunDebugAPI(env *systest.Env) {
