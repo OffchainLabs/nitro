@@ -53,17 +53,21 @@ func testRunSetForwardToWhilePaused(env *systest.Env) {
 	sequencer := env.L2.ExecNode.Sequencer
 	queuedBefore := sequencer.QueuedTxCount()
 	var sent atomic.Bool
+	var sendErr error
 	g := env.Group()
 	g.Go(func(ctx context.Context) error {
 		defer sent.Store(true)
-		return env.L2.Client.SendTransaction(ctx, tx)
+		sendErr = env.L2.Client.SendTransaction(ctx, tx)
+		return sendErr
 	})
 	// A resend that reaches the sequencer after ForwardTo skips the queue this scenario drains.
 	// queuedBefore counts the tx that the timed-out send above left in the queue.
 	env.WaitFor("the resent tx in the sequencer queue", func() bool {
 		return sent.Load() || sequencer.QueuedTxCount() > queuedBefore
 	})
-	env.True(!sent.Load(), "the resent tx left the paused sequencer instead of staying in the queue")
+	if sent.Load() {
+		env.True(false, "the resent tx left the paused sequencer with result %v instead of staying in the queue", sendErr)
+	}
 	env.Require(env.L2.ExecNode.ForwardTo(env.Follower().Stack.HTTPEndpoint()), "ForwardTo")
 	g.Wait()
 
