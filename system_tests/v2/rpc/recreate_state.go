@@ -166,7 +166,6 @@ func testGettingState(blockCount uint64) systest.Scenario {
 // regression test for issue caused by accessing block state that has just been committed to TrieDB but not yet referenced in core.BlockChain.writeBlockWithState (here called state of "recent" block)
 // before the corresponding fix, access to the recent block state caused premature garbage collection of the head block state
 func testRunStateAndHeaderForRecentBlock(env *systest.Env) {
-	env.L2.Info.GenerateAccount("User2")
 	api := env.L2.ExecNode.Backend.APIBackend()
 	probeRecentBlocks(env, func(ctx context.Context, blockHash common.Hash) (bool, error) {
 		_, _, err := api.StateAndHeaderByNumberOrHash(ctx, rpc.BlockNumberOrHash{BlockHash: &blockHash})

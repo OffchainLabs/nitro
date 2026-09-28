@@ -27,6 +27,9 @@ const (
 // before it is canonical, while Owner keeps sending User2 transfers. probe returns false to be
 // retried, and a block still refused after recentBlockTimeout fails the scenario.
 func probeRecentBlocks(env *systest.Env, probe func(ctx context.Context, blockHash common.Hash) (bool, error)) {
+	if !env.L2.Info.HasAccount("User2") {
+		env.L2.Info.GenerateAccount("User2")
+	}
 	db := env.L2.ExecNode.Backend.ChainDb()
 	var next atomic.Uint64
 	next.Store(1)
