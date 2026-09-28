@@ -386,13 +386,17 @@ where
             })
     }
 
-    fn drain_completed_flush(&self) -> bool {
-        if !self.pending_flush.load(Ordering::SeqCst) {
-            return false;
+    fn complete_flush(
+        &self,
+        result: crate::launcher::FlushResult,
+    ) -> Result<(), BlockProducerError> {
+        if result.count == 0 {
+            self.pending_flush.store(false, Ordering::SeqCst);
+            *self.flushing_trie_input.lock() = None;
+            return Err(BlockProducerError::Storage(
+                "background block flush failed".into(),
+            ));
         }
-        let Some(result) = crate::launcher::try_flush_result() else {
-            return false;
-        };
         self.in_memory_state
             .remove_persisted_blocks(result.last_num_hash);
         *self.flushing_trie_input.lock() = None;
@@ -431,7 +435,45 @@ where
             flush_interval_current,
             chain_len_unflushed,
         );
-        true
+        Ok(())
+    }
+
+    fn drain_completed_flush(&self) -> bool {
+        if !self.pending_flush.load(Ordering::SeqCst) {
+            return false;
+        }
+        let Some(result) = crate::launcher::try_flush_result() else {
+            return false;
+        };
+        match self.complete_flush(result) {
+            Ok(()) => true,
+            Err(err) => {
+                tracing::error!(target: "block_producer", %err, "Block flush failed");
+                false
+            }
+        }
+    }
+
+    pub(crate) fn flush_for_shutdown(&self) -> Result<(), BlockProducerError> {
+        loop {
+            if self.pending_flush.load(Ordering::SeqCst) {
+                let result = crate::launcher::wait_flush_result().ok_or_else(|| {
+                    BlockProducerError::Storage("persistence worker stopped before flush".into())
+                })?;
+                self.complete_flush(result)?;
+                continue;
+            }
+
+            let has_buffered_blocks = self
+                .in_memory_state
+                .head_state()
+                .is_some_and(|state| state.chain().next().is_some());
+            if !has_buffered_blocks {
+                return Ok(());
+            }
+
+            self.start_async_flush();
+        }
     }
 
     async fn apply_backpressure(&self) {

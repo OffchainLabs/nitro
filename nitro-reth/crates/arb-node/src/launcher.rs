@@ -13,7 +13,7 @@
 use std::{
     future::Future,
     pin::Pin,
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use alloy_consensus::BlockHeader;
@@ -67,6 +67,8 @@ static TREE_SENDER: OnceLock<TreeSender<ArbEngineTypes, ArbPrimitives>> = OnceLo
 static ENGINE_HANDLE: OnceLock<ConsensusEngineHandle<ArbEngineTypes>> = OnceLock::new();
 static FLUSH_HANDLE: OnceLock<FlushHandle> = OnceLock::new();
 static PARALLEL_STATE_ROOT_FN: OnceLock<ParallelStateRootFn> = OnceLock::new();
+static SHUTDOWN_FLUSH: OnceLock<Arc<dyn Fn() -> Result<(), String> + Send + Sync>> =
+    OnceLock::new();
 
 /// Request sent to the background persistence thread.
 pub enum PersistenceRequest {
@@ -74,6 +76,9 @@ pub enum PersistenceRequest {
     Unwind {
         target: u64,
         done: crossbeam_channel::Sender<Result<(), LauncherError>>,
+    },
+    Shutdown {
+        done: crossbeam_channel::Sender<()>,
     },
 }
 
@@ -95,6 +100,7 @@ struct FlushHandle {
     sender: std::sync::mpsc::Sender<PersistenceRequest>,
     result_rx: crossbeam_channel::Receiver<FlushResult>,
     flush_done: Arc<tokio::sync::Notify>,
+    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 /// Type-erased parallel state root function.
@@ -152,6 +158,58 @@ pub fn try_flush_result() -> Option<FlushResult> {
 /// Returns the notifier signalled after each successful flush commit.
 pub fn flush_notifier() -> Option<Arc<tokio::sync::Notify>> {
     FLUSH_HANDLE.get().map(|handle| handle.flush_done.clone())
+}
+
+pub fn wait_flush_result() -> Option<FlushResult> {
+    FLUSH_HANDLE
+        .get()
+        .and_then(|handle| handle.result_rx.recv().ok())
+}
+
+fn shutdown_persistence_worker() -> Result<(), String> {
+    let handle = FLUSH_HANDLE
+        .get()
+        .ok_or_else(|| "persistence worker is not initialized".to_string())?;
+    shutdown_persistence_handle(handle)
+}
+
+fn shutdown_persistence_handle(handle: &FlushHandle) -> Result<(), String> {
+    let (done_tx, done_rx) = crossbeam_channel::bounded(1);
+
+    let send_result = handle
+        .sender
+        .send(PersistenceRequest::Shutdown { done: done_tx })
+        .map_err(|err| format!("failed to stop persistence worker: {err}"));
+
+    let stop_result = match send_result {
+        Ok(()) => done_rx
+            .recv()
+            .map_err(|err| format!("persistence worker stopped without acknowledgement: {err}")),
+        Err(err) => Err(err),
+    };
+
+    let thread = handle
+        .thread
+        .lock()
+        .map_err(|_| "persistence worker thread lock is poisoned".to_string())?
+        .take();
+    let join_result = thread
+        .map(|thread| {
+            thread
+                .join()
+                .map_err(|_| "persistence worker panicked".to_string())
+        })
+        .unwrap_or(Ok(()));
+
+    stop_result.and(join_result)
+}
+
+pub(crate) fn register_shutdown_flush(
+    flush: Arc<dyn Fn() -> Result<(), String> + Send + Sync>,
+) -> Result<(), &'static str> {
+    SHUTDOWN_FLUSH
+        .set(flush)
+        .map_err(|_| "shutdown flush already registered")
 }
 
 pub fn compute_parallel_state_root(
@@ -372,7 +430,7 @@ impl ArbEngineLauncher {
             let flush_done = Arc::new(tokio::sync::Notify::new());
             let flush_done_thread = flush_done.clone();
 
-            std::thread::Builder::new()
+            let thread = std::thread::Builder::new()
                 .name("arb-persistence".into())
                 .spawn(move || {
                     while let Ok(req) = req_rx.recv() {
@@ -432,6 +490,12 @@ impl ArbEngineLauncher {
                                 }
                                 let _ = done.send(result);
                             }
+                            PersistenceRequest::Shutdown { done } => {
+                                if let Err(err) = done.send(()) {
+                                    error!(target: "reth::cli", %err, "Failed to acknowledge persistence worker shutdown");
+                                }
+                                break;
+                            }
                         }
                     }
                 })
@@ -441,6 +505,7 @@ impl ArbEngineLauncher {
                 sender: req_tx,
                 result_rx: res_rx,
                 flush_done,
+                thread: Mutex::new(Some(thread)),
             });
         }
 
@@ -635,6 +700,20 @@ impl ArbEngineLauncher {
                 }
             }
 
+            if let Some(flush) = SHUTDOWN_FLUSH.get()
+                && let Err(err) = flush()
+            {
+                error!(target: "reth::cli", %err, "Failed to flush buffered blocks on shutdown");
+                res = Err(eyre::eyre!(
+                    "failed to flush buffered blocks on shutdown: {err}"
+                ));
+            }
+
+            if let Err(err) = shutdown_persistence_worker() {
+                error!(target: "reth::cli", %err, "Failed to stop persistence worker");
+                res = Err(eyre::eyre!("failed to stop persistence worker: {err}"));
+            }
+
             let _ = exit.send(res);
         };
         ctx.task_executor()
@@ -690,5 +769,51 @@ where
 
     fn launch_node(self, target: NodeBuilderWithComponents<T, CB, AO>) -> Self::Future {
         Box::pin(self.launch_node(target))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    use super::*;
+
+    struct DropProbe(Arc<AtomicBool>);
+
+    impl Drop for DropProbe {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn persistence_shutdown_joins_worker_before_returning() {
+        let (request_tx, request_rx) = std::sync::mpsc::channel();
+        let (_result_tx, result_rx) = crossbeam_channel::bounded(1);
+        let resource_dropped = Arc::new(AtomicBool::new(false));
+        let drop_probe = DropProbe(Arc::clone(&resource_dropped));
+        let thread = std::thread::spawn(move || {
+            let _drop_probe = drop_probe;
+            while let Ok(request) = request_rx.recv() {
+                if let PersistenceRequest::Shutdown { done } = request {
+                    done.send(()).expect("shutdown receiver should remain open");
+                    break;
+                }
+            }
+        });
+        let handle = FlushHandle {
+            sender: request_tx,
+            result_rx,
+            flush_done: Arc::new(tokio::sync::Notify::new()),
+            thread: Mutex::new(Some(thread)),
+        };
+
+        shutdown_persistence_handle(&handle).unwrap();
+
+        assert!(resource_dropped.load(Ordering::SeqCst));
+        assert!(handle.thread.lock().unwrap().is_none());
     }
 }
