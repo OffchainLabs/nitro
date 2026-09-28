@@ -36,7 +36,7 @@ import (
 var retryableTests = []systest.Scenario{
 	systest.Test(testRunRetryableNoExist),
 	systest.Test(testRunGetLifetime),
-	systest.Test(testRunEstimateRetryableTicketWithNoFundsAndZeroGasPrice, withSetup()...),
+	systest.Test(testRunEstimateRetryableTicketWithNoFundsAndZeroGasPrice, systest.WithPostHook(checkBlocksByNumber)),
 	systest.Test(testRunSubmitRetryableImmediateSuccess, withSetup()...),
 	systest.Test(testRunSubmitRetryableProcessResultGasUsed, withSetup()...),
 	systest.Test(testRunSubmitRetryableEmptyEscrow, withSetup(
@@ -53,7 +53,8 @@ var retryableTests = []systest.Scenario{
 
 const noTicketErr = "execution reverted: error NoTicketWithID(): NoTicketWithID()"
 
-// withSetup returns the options for a scenario that calls setup, followed by extra.
+// withSetup's options don't run setup, because a Spec has no pre-scenario
+// hook. Each scenario registered with them calls setup first.
 func withSetup(extra ...systest.TestOption) []systest.TestOption {
 	return append([]systest.TestOption{systest.WithL1(), systest.WithPostHook(checkBlocksByNumber)}, extra...)
 }
@@ -231,9 +232,8 @@ func testRunSubmitRetryableImmediateSuccess(env *systest.Env) {
 	tx, err := nodeInterface.EstimateRetryableTicket(&l2Opts, l2Opts.From, deposit, user2, callValue, beneficiary, beneficiary, data)
 	env.Require(err, "EstimateRetryableTicket")
 	estimate := tx.Gas()
-	expected := params.TxGas + params.TxDataNonZeroGasEIP2028*4
-	env.True(float64(estimate) <= float64(expected)*(1+gasestimator.EstimateGasErrorRatio),
-		"estimated retryable ticket at %d gas, expected %d within an error ratio of %v", estimate, expected, gasestimator.EstimateGasErrorRatio)
+	env.True(float64(estimate) <= float64(retryableGasNoCompute)*(1+gasestimator.EstimateGasErrorRatio),
+		"estimated retryable ticket at %d gas, expected %d within an error ratio of %v", estimate, retryableGasNoCompute, gasestimator.EstimateGasErrorRatio)
 
 	l1Opts := env.L1.TransactOpts("Faucet")
 	l1Opts.Value = deposit
@@ -362,6 +362,7 @@ func testRunSubmitRetryableFailThenRetry(env *systest.Env) {
 	redemptionL2Gas := receipt.GasUsed - receipt.GasUsedForL1
 	env.True(redemptionL2Gas <= 1_000_000, "manual retryable redemption used %d L2 gas", redemptionL2Gas)
 
+	env.Len(receipt.Logs, 1, "redeem logs")
 	retryReceipt := env.L2.WaitForReceipt(receipt.Logs[0].Topics[2])
 	env.Equal(types.ReceiptStatusSuccessful, retryReceipt.Status, "retry status")
 

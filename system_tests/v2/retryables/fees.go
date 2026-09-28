@@ -73,7 +73,6 @@ func elevateBaseFee(env *systest.Env) {
 	}
 }
 
-// balanceChangeAt returns how much addr's balance moved in the given block.
 func balanceChangeAt(env *systest.Env, addr common.Address, block *big.Int) *big.Int {
 	before := env.L2.BalanceAtBlock(addr, arbmath.BigSub(block, common.Big1))
 	return arbmath.BigSub(env.L2.BalanceAtBlock(addr, block), before)
@@ -260,6 +259,7 @@ func testRunRetryableSubmissionAndRedeemFees(env *systest.Env) {
 	tx, err := arbRetryableTx.Redeem(&faucetOpts, ticketID)
 	env.Require(err, "Redeem")
 	redeemReceipt := env.L2.EnsureTxSucceeded(tx)
+	env.Len(redeemReceipt.Logs, 1, "redeem logs")
 	retryTxID := redeemReceipt.Logs[0].Topics[2]
 	retryReceipt := env.L2.WaitForReceipt(retryTxID)
 	env.Equal(types.ReceiptStatusSuccessful, retryReceipt.Status, "retry status")
