@@ -283,13 +283,10 @@ func TestFilteredTransactionsManagerFreeOps(t *testing.T) {
 	require.Equal(t, uint64(0), receipt.MultiGasUsed.Get(multigas.ResourceKindStorageAccessWrite))
 }
 
-func warpL1Time(t *testing.T, builder *NodeBuilder, ctx context.Context, currentL1time, advanceTime uint64) uint64 {
+func warpL1Time(t *testing.T, builder *NodeBuilder, ctx context.Context, currentL1time, advanceTime uint64) {
 	t.Log("Warping L1 time...")
 	l1LatestHeader, err := builder.L1.Client.HeaderByNumber(ctx, big.NewInt(int64(rpc.LatestBlockNumber)))
 	Require(t, err)
-	if currentL1time == 0 {
-		currentL1time = l1LatestHeader.Time
-	}
 	newL1Timestamp := currentL1time + advanceTime
 	timeWarpHeader := &arbostypes.L1IncomingMessageHeader{
 		Kind:        arbostypes.L1MessageType_L2Message,
@@ -302,5 +299,4 @@ func warpL1Time(t *testing.T, builder *NodeBuilder, ctx context.Context, current
 	tx := builder.L2Info.PrepareTx("Faucet", "User2", 300000, big.NewInt(1), nil)
 	hooks := gethexec.MakeZeroTxSizeSequencingHooksForTesting(types.Transactions{tx}, nil, nil)
 	sequenceTransactions(t, builder, timeWarpHeader, hooks)
-	return newL1Timestamp
 }
