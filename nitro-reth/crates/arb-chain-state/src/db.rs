@@ -59,6 +59,7 @@ impl<R: PreimageResolver> BlockStateDb<R> {
         self.last_number
     }
 
+    /// The oracle every read goes through.
     pub fn resolver(&self) -> &R {
         &self.resolver
     }
@@ -99,7 +100,10 @@ impl<R: PreimageResolver> Database for BlockStateDb<R> {
             .resolver
             .resolve_typed_preimage(PreimageType::Keccak256, code_hash)
             .map_err(|source| BlockStateError::CodeUnresolved { code_hash, source })?;
-        Ok(Bytecode::new_raw(Bytes::from(code)))
+        Bytecode::new_raw_checked(Bytes::from(code)).map_err(|err| BlockStateError::MalformedCode {
+            code_hash,
+            message: err.to_string(),
+        })
     }
 
     /// The word at `index`, zero when the slot or the whole account is proven
@@ -116,10 +120,15 @@ impl<R: PreimageResolver> Database for BlockStateDb<R> {
 
     /// Ancestor hashes, by following `parentHash` back from the last block.
     ///
-    /// Lazy on purpose: the walk is paid only when `BLOCKHASH` runs, and
-    /// only as far as it asks. Each header resolved yields the next hash, so
-    /// `number` costs `last_number - number` header preimages the first time
-    /// and none after.
+    /// Resolved on demand and remembered: each header resolved yields the
+    /// next hash, so `number` costs `last_number - number` header preimages
+    /// the first time and none after. The callers are `ArbBlockExecutor`'s
+    /// pre-execution step, which fills the `arbBlockHash` window from
+    /// `last_number - 1` down to `last_number - 255` and stops at the first
+    /// error, and a `BLOCKHASH` whose L1 number missed the cache ArbOS state
+    /// pre-fills. On the wasm host a missing header preimage traps before an
+    /// error can be returned, so a recording has to hold every ancestor header
+    /// that window will reach for.
     fn block_hash(&mut self, number: u64) -> Result<B256, Self::Error> {
         let last_number = self.last_number;
         let Some(steps) = last_number.checked_sub(number) else {
@@ -253,25 +262,26 @@ mod tests {
     #[test]
     fn storage_walks_the_state_trie_once_per_account() {
         let (preimages, last) = recorded(9);
+        // What the state-trie walk to Alice's leaf costs on its own.
+        let probe = CountingResolver::new(&preimages);
+        let mut probe_db = BlockStateDb::open(probe, last).unwrap();
+        let opened = probe_db.resolver().calls.get();
+        probe_db.basic(ALICE).unwrap();
+        let state_walk = probe_db.resolver().calls.get() - opened;
+        assert!(state_walk > 0);
+
         let resolver = CountingResolver::new(&preimages);
         let mut db = BlockStateDb::open(resolver, last).unwrap();
-
+        let opened = db.resolver().calls.get();
         db.storage(ALICE, SLOT_1.into()).unwrap();
-        let after_first = db.resolver().calls.get();
+        let first = db.resolver().calls.get() - opened;
         db.storage(ALICE, SLOT_2.into()).unwrap();
-        let after_second = db.resolver().calls.get();
+        let second = db.resolver().calls.get() - opened - first;
 
-        // The state-trie walk is at least the root plus one leaf. The second
-        // read pays only for the storage-trie walk, which for a two-leaf trie
-        // is at most a root branch and a leaf.
-        let second_read_cost = after_second - after_first;
-        assert!(
-            second_read_cost <= 2,
-            "second read resolved {second_read_cost} nodes"
-        );
-        assert!(
-            after_first > second_read_cost,
-            "first read should have walked the state trie too"
+        assert_eq!(
+            first,
+            state_walk + second,
+            "the first read walks the state trie, the second only the storage trie"
         );
     }
 
@@ -318,6 +328,21 @@ mod tests {
                 },
             }
         );
+    }
+
+    #[test]
+    fn code_by_hash_rejects_code_it_cannot_decode_instead_of_panicking() {
+        let (mut preimages, last) = recorded(9);
+        // The EIP-7702 delegation magic with the wrong length: revm's raw
+        // constructor would panic on it.
+        let code = vec![0xef, 0x01, 0x00, 0xaa];
+        let code_hash = keccak256(&code);
+        record_preimage(&mut preimages, PreimageType::Keccak256, code_hash, code);
+        let mut db = BlockStateDb::open(preimages, last).unwrap();
+        assert!(matches!(
+            db.code_by_hash(code_hash),
+            Err(BlockStateError::MalformedCode { code_hash: hash, .. }) if hash == code_hash
+        ));
     }
 
     /// A three-header chain: 7 <- 8 <- 9, with 9 the last block.
@@ -398,27 +423,35 @@ mod tests {
     }
 
     #[test]
-    fn block_hash_rejects_blocks_outside_the_blockhash_window() {
+    fn block_hash_serves_the_whole_blockhash_window_and_nothing_older() {
+        // Headers 45..=300 recorded, 300 the last block, so the executing
+        // block is 301 and BLOCKHASH reaches back exactly to 45.
         let fixture = fixture();
         let mut preimages = Preimages::default();
-        let last = file_header(
-            &mut preimages,
-            1_000,
-            B256::repeat_byte(0x66),
-            fixture.state_root(),
-        );
+        let root = fixture.state_root();
+        let mut parent = B256::repeat_byte(0x66);
+        let mut hash_of_45 = B256::ZERO;
+        for number in 45..=300u64 {
+            parent = file_header(&mut preimages, number, parent, root);
+            if number == 45 {
+                hash_of_45 = parent;
+            }
+        }
+        let last = parent;
         let resolver = CountingResolver::new(&preimages);
         let mut db = BlockStateDb::open(resolver, last).unwrap();
-        let before = db.resolver().calls.get();
-        // 1000 - 744 = 256 steps: the executing block is 1001, and 744 is the
-        // first number BLOCKHASH answers with zero without asking us.
+
+        assert_eq!(db.block_hash(45).unwrap(), hash_of_45);
+        let walked = db.resolver().calls.get();
+        // Block 44's hash is right there in header 45, but nothing asks for
+        // it, so it is refused rather than walked to.
         assert_eq!(
-            db.block_hash(744).unwrap_err(),
+            db.block_hash(44).unwrap_err(),
             BlockStateError::BeyondHistory {
-                number: 744,
-                last_number: 1_000
+                number: 44,
+                last_number: 300
             }
         );
-        assert_eq!(db.resolver().calls.get(), before, "rejected before walking");
+        assert_eq!(db.resolver().calls.get(), walked, "rejected before walking");
     }
 }

@@ -1047,7 +1047,6 @@ dependencies = [
  "arb-wavmio",
  "mel0-chain-storage",
  "revm",
- "revm-database-interface",
  "thiserror 2.0.18",
 ]
 

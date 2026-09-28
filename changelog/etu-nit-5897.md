@@ -1,2 +1,2 @@
 ### Internal
-- `replay.wasm` reads state, code and ancestor hashes through a revm `Database` over preimages.
+- Add a preimage-backed revm `Database` for `replay.wasm` state reads.

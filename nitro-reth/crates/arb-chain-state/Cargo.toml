@@ -15,7 +15,6 @@ arb-wavmio = { workspace = true }
 # The content-addressed trie walk and header resolution.
 mel0-chain-storage = { workspace = true }
 revm = { workspace = true }
-revm-database-interface = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
