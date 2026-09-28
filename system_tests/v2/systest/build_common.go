@@ -75,6 +75,7 @@ func buildL2Node(t *testing.T, ctx context.Context, spec Spec, overrides overrid
 	t.Helper()
 
 	nodeConfig, chainConfig, execCfg, stackCfg := seedConfigs(t, spec, overrides, arbnode.ConfigDefaultL2Test())
+	addressFilter := newAddressFilter(t, spec, execCfg)
 
 	var rb rollbackGuard
 	defer rb.run()
@@ -94,6 +95,7 @@ func buildL2Node(t *testing.T, ctx context.Context, spec Spec, overrides overrid
 	e := newEnv(t, ctx, spec)
 	handle, fullCleanup := startNode(t, ctx, &rb, e, "l2", l2Info, stack, execNode, consensusNode, fatalCh, nil)
 	becomeChainOwner(t, ctx, spec, handle.Client, l2Info)
+	handle.addressFilter = addressFilter
 	e.L2 = handle
 
 	rb.commit()
@@ -291,8 +293,7 @@ func startNode(t *testing.T, ctx context.Context, rb *rollbackGuard, e *Env, nam
 	}
 	cleanup, err := execution_consensus.InitAndStartExecutionAndConsensusNodes(ctx, h.Stack, h.ExecNode, h.Consensus)
 	if err != nil {
-		h.Consensus.StopAndWait()
-		h.ExecNode.StopAndWait()
+		rb.stage(closeL1)
 		for len(fatalCh) > 0 {
 			t.Logf("%s fatal during InitAndStart: %v", h.name, <-fatalCh)
 		}

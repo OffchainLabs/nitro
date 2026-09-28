@@ -36,12 +36,16 @@ var defaultForwarderConfig = gethexec.ForwarderConfig{
 	RetryInterval:         3 * time.Millisecond,
 }
 
+// l1ClockLeadAllowed is how far L1 time may run ahead of the wall clock before
+// the sequencer refuses to sequence. An AdvanceTime warp keeps L1 ahead for good.
+const l1ClockLeadAllowed = 365 * 24 * time.Hour
+
 var defaultSequencerConfig = gethexec.SequencerConfig{
 	Enable:                       true,
 	MaxBlockSpeed:                10 * time.Millisecond,
 	PollInterval:                 10 * time.Millisecond,
 	MaxRevertGasReject:           params.TxGas + 10000,
-	MaxAcceptableTimestampDelta:  time.Hour,
+	MaxAcceptableTimestampDelta:  l1ClockLeadAllowed,
 	SenderWhitelist:              []string{},
 	Forwarder:                    defaultForwarderConfig,
 	QueueSize:                    128,

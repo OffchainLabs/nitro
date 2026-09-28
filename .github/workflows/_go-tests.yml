@@ -50,9 +50,6 @@ on:
       run-l3challenge:
         required: false
         type: boolean
-      run-legacy-challenge:
-        required: false
-        type: boolean
       run-race:
         required: false
         type: boolean
@@ -175,17 +172,9 @@ jobs:
           # (see StartHangDump), collected by the hang-dumps artifact below.
           echo "NITRO_TEST_HANG_DUMP_DIR=$(pwd)/hang-dumps" >> "$GITHUB_ENV"
 
-      # npm intermittently hangs forever after a successful install (NIT-5420),
-      # so bound each attempt (successful builds take at most ~7 min) and retry;
-      # make is incremental, so retries resume where the killed attempt left off.
-      # The script also captures diagnostics from the hung processes before
-      # killing them (see the hang-reports artifact) to report the bug upstream.
       - name: Build
         timeout-minutes: 35
-        env:
-          HANG_REPORT_DIR: ${{ github.workspace }}/hang-reports
-          NODE_OPTIONS: --report-on-signal --report-signal=SIGUSR2 --report-directory=${{ github.workspace }}/hang-reports
-        run: ${{ github.workspace }}/.github/workflows/buildWithRetry.sh
+        run: make -j "$BUILD_JOBS" build test-go-deps
 
       - name: Cache nitro-reth build
         if: inputs.run-systest-reth
@@ -424,13 +413,6 @@ jobs:
           --tags challengetest --run TestL3Challenge --timeout 70m $COVER
           --junitfile test-results/junit-l3challenge.xml
 
-      - name: run legacy challenge tests
-        if: inputs.run-legacy-challenge
-        run: >-
-          ${{ github.workspace }}/.github/workflows/gotestsum.sh --tags legacychallengetest
-          --run TestChallenge --timeout 60m $COVER
-          --junitfile test-results/junit-legacy-challenge.xml
-
       # --------------------- STYLUS MODE ---------------------
 
       - name: run stylus tests
@@ -548,12 +530,4 @@ jobs:
         with:
           name: ${{ inputs.run-name }}-hang-dumps
           path: hang-dumps/
-          if-no-files-found: ignore
-
-      - name: Upload npm hang diagnostics
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: hang-reports-${{ inputs.run-name }}
-          path: hang-reports/
           if-no-files-found: ignore

@@ -23,6 +23,7 @@ func TestDoublePinPanics(t *testing.T) {
 		{"WithStateScheme twice", []TestOption{WithStateScheme(StateSchemeHash), WithStateScheme(StateSchemePath)}, "WithStateScheme applied twice"},
 		{"WithDBEngine twice", []TestOption{WithDBEngine(DBEnginePebble), WithDBEngine(DBEngineLevelDB)}, "WithDBEngine applied twice"},
 		{"Named twice", []TestOption{Named("A"), Named("B")}, "Named applied twice"},
+		{"WithExclusive twice", []TestOption{WithExclusive(), WithExclusive()}, "WithExclusive applied twice"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -109,6 +110,17 @@ func TestSkipOnStateSchemesSkipsMatchingPin(t *testing.T) {
 	}
 }
 
+func TestWithExclusiveReachesSpec(t *testing.T) {
+	b := newBuilder()
+	if b.freeze("").Exclusive {
+		t.Fatal("a test without WithExclusive must not be exclusive")
+	}
+	WithExclusive()(b)
+	if !b.freeze("").Exclusive {
+		t.Fatal("WithExclusive must reach Spec.Exclusive")
+	}
+}
+
 func TestSkipOnRace(t *testing.T) {
 	b := newBuilder()
 	SkipOnRace()(b)
@@ -129,6 +141,7 @@ func TestOptionsCarryToSpec(t *testing.T) {
 	WithArbOSInit(params.ArbOSInit{TransactionFilteringEnabled: true})(b)
 	WithoutChainOwner()(b)
 	WithRPCEndpoints()(b)
+	WithAddressFilter()(b)
 	spec := b.freeze("")
 	if spec.arbOSInit == nil || !spec.arbOSInit.TransactionFilteringEnabled {
 		t.Fatalf("Spec.arbOSInit = %+v, want WithArbOSInit's value", spec.arbOSInit)
@@ -138,6 +151,9 @@ func TestOptionsCarryToSpec(t *testing.T) {
 	}
 	if !spec.ExposeRPC {
 		t.Fatal("WithRPCEndpoints did not set Spec.ExposeRPC")
+	}
+	if !spec.AddressFilter {
+		t.Fatal("WithAddressFilter did not set Spec.AddressFilter")
 	}
 }
 

@@ -32,3 +32,59 @@ pub const ACTIVATION_PARAMS: ActivationParams = ActivationParams {
     debug: false,
     gas: 1_000_000,
 };
+
+/// Fixture arguments for `programs.new_program`.
+pub struct NewProgramParams {
+    pub module_hash: [u8; 32],
+    pub calldata: &'static [u8],
+    pub config: u64,
+    pub evm_data: u64,
+    pub gas: u64,
+}
+
+pub const NEW_PROGRAM_PARAMS: NewProgramParams = NewProgramParams {
+    module_hash: [0x42; 32],
+    calldata: b"arb-replay new_program calldata",
+    config: 0x1111_2222_3333_4444,
+    evm_data: 0x5555_6666_7777_8888,
+    gas: 654_321,
+};
+
+/// Fixture arguments for `programs.set_response`.
+pub struct SetResponseParams {
+    pub gas: u64,
+    pub result: &'static [u8],
+    pub raw_data: &'static [u8],
+}
+
+pub const SET_RESPONSE_PARAMS: SetResponseParams = SetResponseParams {
+    gas: 4_242,
+    result: b"arb-replay set_response result",
+    raw_data: b"arb-replay set_response raw data",
+};
+
+/// The arguments the guest drives the wavmio smoke test with; the runner test
+/// asserts exactly these arrive on the host side.
+pub struct WavmioParams {
+    /// Sequence number for the delayed-message read.
+    pub delayed_seq_num: u64,
+    /// Keccak preimage hash the guest resolves; the mock serves bytes under
+    /// this key.
+    pub preimage_hash: [u8; 32],
+    /// DA certificate hash the guest validates.
+    pub cert_hash: [u8; 32],
+    /// Block hash the guest writes back at the end.
+    pub next_block_hash: [u8; 32],
+    /// Send root the guest writes back at the end.
+    pub send_root: [u8; 32],
+}
+
+/// The canonical wavmio smoke-test arguments, each with a distinctive fill so
+/// the runner can tell them apart when they land in the wrong place.
+pub const WAVMIO_PARAMS: WavmioParams = WavmioParams {
+    delayed_seq_num: 7,
+    preimage_hash: [0x50; 32],
+    cert_hash: [0x51; 32],
+    next_block_hash: [0x52; 32],
+    send_root: [0x53; 32],
+};

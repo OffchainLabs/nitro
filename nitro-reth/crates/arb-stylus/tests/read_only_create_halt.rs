@@ -22,14 +22,13 @@
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn __rust_probestack() {}
 
-use alloy_primitives::{Address, B256, address};
+use alloy_primitives::{Address, address};
 use arb_stylus::{
     Gas, Ink,
-    config::{CompileConfig, StylusConfig},
+    config::{StylusConfig, compile_config},
     meter::{MachineMeter, MeteredMachine, STYLUS_INK_LEFT, STYLUS_INK_STATUS, STYLUS_STACK_LEFT},
     native::NativeInstance,
 };
-use arbos::programs::types::EvmData;
 use nitro_arbutil::{
     Bytes20, Bytes32,
     evm::{
@@ -38,6 +37,8 @@ use nitro_arbutil::{
     },
 };
 use wasmer::{TypedFunction, Value};
+
+mod common;
 
 const SEED_INK: i64 = i64::MAX;
 const DEPLOYED: Address = address!("00000000000000000000000000000000deadbeef");
@@ -62,7 +63,7 @@ const WAT_CREATE1: &str = r#"
 (module
     (import "vm_hooks" "create1"
         (func $create1 (param i32 i32 i32 i32 i32)))
-    (memory (export "memory") 1)
+    (memory (export "memory") 1 1)
     (func (export "user_entrypoint") (param $args_len i32) (result i32)
         (call $create1
             (i32.const 0)   ;; code_ptr
@@ -80,7 +81,7 @@ const WAT_CREATE2: &str = r#"
 (module
     (import "vm_hooks" "create2"
         (func $create2 (param i32 i32 i32 i32 i32 i32)))
-    (memory (export "memory") 1)
+    (memory (export "memory") 1 1)
     (func (export "user_entrypoint") (param $args_len i32) (result i32)
         (call $create2
             (i32.const 0)    ;; code_ptr
@@ -107,7 +108,7 @@ enum Outcome {
 }
 
 fn run(wat: &str, outcome: CreateOutcome) -> Outcome {
-    let compile = CompileConfig::version(1, true).expect("compile config v1");
+    let compile = compile_config(1, true).expect("compile config v1");
     let config = StylusConfig::default();
     let wasm = wat::parse_bytes(wat.as_bytes())
         .expect("wat compiles")
@@ -116,7 +117,7 @@ fn run(wat: &str, outcome: CreateOutcome) -> Outcome {
     let mut native = NativeInstance::from_bytes(
         &wasm,
         ProbeEvmApi { outcome },
-        evm_data_stub(),
+        common::evm_data_stub(0),
         &compile,
         config,
     )
@@ -219,27 +220,6 @@ fn create2_success_continues() {
 }
 
 // ── Test fixtures ───────────────────────────────────────────────────
-
-fn evm_data_stub() -> EvmData {
-    EvmData {
-        arbos_version: 0,
-        block_basefee: B256::ZERO,
-        chain_id: 0,
-        block_coinbase: Address::ZERO,
-        block_gas_limit: 0,
-        block_number: 0,
-        block_timestamp: 0,
-        contract_address: Address::ZERO,
-        module_hash: B256::ZERO,
-        msg_sender: Address::ZERO,
-        msg_value: B256::ZERO,
-        tx_gas_price: B256::ZERO,
-        tx_origin: Address::ZERO,
-        reentrant: 0,
-        cached: false,
-        tracing: false,
-    }
-}
 
 #[derive(Debug)]
 struct ProbeEvmApi {

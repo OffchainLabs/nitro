@@ -105,11 +105,15 @@ type Spec struct {
 	Topology     Topology
 	// Timeout is the per-scenario wall-clock backstop. 0 = use the runner default.
 	Timeout time.Duration
+	// Exclusive runs the test with no other scheduled test running.
+	Exclusive bool
 	// SkipChainOwner skips making the Owner account a chain owner during setup.
 	SkipChainOwner bool
 	// ExposeRPC exposes HTTP+WS on the L2 stack, populating L2Handle.HTTPClient/WSClient
 	// (Off by default — tests use the in-process Client).
 	ExposeRPC bool
+	// AddressFilter enables transaction filtering on the sequencer, backed by a fake S3 list.
+	AddressFilter bool
 	// arbOSInit seeds ArbOS init params into the L2 genesis. Nil = defaults.
 	arbOSInit *params.ArbOSInit
 	// Validate requests block validation (JIT) for this node.

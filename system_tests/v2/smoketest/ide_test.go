@@ -21,3 +21,5 @@ func TestDeployment(t *testing.T) { systest.RunScenarios(t, deploymentTests) }
 func TestP256Verify(t *testing.T) { systest.RunScenarios(t, p256VerifyTests) }
 
 func TestMultiNode(t *testing.T) { systest.RunScenarios(t, multiNodeTests) }
+
+func TestRetryables(t *testing.T) { systest.RunScenarios(t, retryableTests) }

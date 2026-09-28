@@ -269,10 +269,27 @@ func WithoutChainOwner() TestOption {
 	}
 }
 
+// WithExclusive runs the test alone, for a test that changes process-wide
+// state other tests read. Panics if applied twice.
+func WithExclusive() TestOption {
+	return func(b *builder) {
+		if b.exclusive {
+			panic("systest: WithExclusive applied twice")
+		}
+		b.exclusive = true
+	}
+}
+
 // WithRPCEndpoints exposes HTTP+WS on the L2 stack so tests can dial
 // L2Handle.HTTPClient / WSClient. Off by default — tests use the in-process Client.
 func WithRPCEndpoints() TestOption {
 	return func(b *builder) { b.exposeRPC = true }
+}
+
+// WithAddressFilter enables transaction filtering on the sequencer, starting
+// from an empty list that L2Handle.SetFilteredAddresses replaces.
+func WithAddressFilter() TestOption {
+	return func(b *builder) { b.addressFilter = true }
 }
 
 // WithPostHook appends a hook run after the scenario completes without a fatal

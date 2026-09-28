@@ -16,7 +16,11 @@
 pub unsafe extern "C" fn __rust_probestack() {}
 
 use alloy_primitives::B256;
-use arb_stylus::{cache::InitCache, compile_module, config::CompileConfig};
+use arb_stylus::{
+    cache::{InitCache, new_store},
+    compile_module,
+    config::compile_config,
+};
 use wasmer::{Instance, Module, Store, Value, imports};
 
 const VERSION: u16 = 1;
@@ -26,7 +30,7 @@ const DEBUG: bool = false;
 // have non-trivial work to account for.
 const WAT: &str = r#"
 (module
-  (memory (export "memory") 1)
+  (memory (export "memory") 1 1)
   (func (export "user_entrypoint") (param $args_len i32) (result i32)
     (i32.store (i32.const 0) (local.get $args_len))
     local.get $args_len
@@ -86,8 +90,8 @@ fn cached_module_executes_identically_to_fresh_compile() {
     let key = B256::repeat_byte(0xab);
 
     // Fresh compile — the artifact a dispatch would build with no cache present.
-    let compile = CompileConfig::version(VERSION, DEBUG).expect("supported version");
-    let mut fresh_store = compile.store();
+    let compile = compile_config(VERSION, DEBUG).expect("supported version");
+    let mut fresh_store = new_store(&compile);
     let fresh_module = Module::new(&fresh_store, &wasm).expect("compile");
     let fresh = run(&fresh_module, &mut fresh_store);
 

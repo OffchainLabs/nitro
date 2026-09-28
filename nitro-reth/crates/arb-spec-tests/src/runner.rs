@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use arb_test_harness::genesis::genesis_from_fixture;
 use walkdir::WalkDir;
 
 use crate::{
@@ -198,7 +199,8 @@ impl SpawnedNode {
             .as_ref()
             .ok_or_else(|| SpecError::Action("internal: spawn called without genesis".into()))?;
         let cache_path = ensure_genesis_cache(genesis)?;
-        let chain_path = layer_fixture_alloc(&cache_path, genesis, &workdir)?;
+        let layered_path = layer_fixture_alloc(&cache_path, genesis, &workdir)?;
+        let (chain_path, genesis_path) = write_initialization_documents(&layered_path, &workdir)?;
 
         let jwt_path = workdir.join("jwt.hex");
         std::fs::write(&jwt_path, hex::encode([0u8; 32]))
@@ -221,9 +223,10 @@ impl SpawnedNode {
                 cmd.env(var, v);
             }
         }
-        let child = cmd
+        let mut child = cmd
             .arg("node")
             .arg(format!("--chain={}", chain_path.display()))
+            .arg(format!("--genesis={}", genesis_path.display()))
             .arg(format!("--datadir={}", workdir.join("db").display()))
             .arg("--http")
             .arg("--http.addr=127.0.0.1")
@@ -232,6 +235,7 @@ impl SpawnedNode {
             .arg("--authrpc.addr=127.0.0.1")
             .arg(format!("--authrpc.port={auth_port}"))
             .arg(format!("--authrpc.jwtsecret={}", jwt_path.display()))
+            .arg("--port=0")
             .arg("--disable-discovery")
             .arg("--db.exclusive=true")
             .stdout(Stdio::from(log_file))
@@ -248,9 +252,21 @@ impl SpawnedNode {
             .unwrap_or(90);
         let deadline = Instant::now() + Duration::from_secs(timeout_secs);
         loop {
-            if Instant::now() > deadline {
+            if let Some(status) = child
+                .try_wait()
+                .map_err(|err| SpecError::Action(format!("poll arb-reth process: {err}")))?
+            {
+                let log = std::fs::read_to_string(&log_path).unwrap_or_default();
                 return Err(SpecError::Action(format!(
-                    "arbreth at {rpc_url} did not respond within {timeout_secs}s"
+                    "arb-reth exited before RPC startup with {status}; node log:\n{}",
+                    log_tail(&log, 4096)
+                )));
+            }
+            if Instant::now() > deadline {
+                let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+                return Err(SpecError::Action(format!(
+                    "arbreth at {rpc_url} did not respond within {timeout_secs}s; node log:\n{}",
+                    log_tail(&log, 4096)
                 )));
             }
             let probe = ureq::post(&rpc_url)
@@ -268,6 +284,39 @@ impl SpawnedNode {
             workdir,
         })
     }
+}
+
+fn write_initialization_documents(
+    layered_path: &Path,
+    workdir: &Path,
+) -> Result<(PathBuf, PathBuf), SpecError> {
+    let bytes = std::fs::read(layered_path)
+        .map_err(|err| SpecError::Action(format!("read {}: {err}", layered_path.display())))?;
+    let legacy_genesis: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|err| SpecError::Action(format!("parse {}: {err}", layered_path.display())))?;
+    let chain_id = legacy_genesis
+        .pointer("/config/chainId")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| SpecError::Action("genesis missing config.chainId".into()))?;
+    let (chain_info, nitro_genesis) = genesis_from_fixture(legacy_genesis, chain_id)
+        .map_err(|err| SpecError::Action(format!("build initialization documents: {err}")))?;
+
+    let chain_path = workdir.join("chain-info.json");
+    let genesis_path = workdir.join("genesis.json");
+    std::fs::write(&chain_path, serde_json::to_vec_pretty(&chain_info)?)?;
+    std::fs::write(&genesis_path, serde_json::to_vec_pretty(&nitro_genesis)?)?;
+    Ok((chain_path, genesis_path))
+}
+
+fn log_tail(log: &str, max_bytes: usize) -> &str {
+    if log.len() <= max_bytes {
+        return log;
+    }
+    let mut start = log.len() - max_bytes;
+    while !log.is_char_boundary(start) {
+        start += 1;
+    }
+    &log[start..]
 }
 
 impl Drop for SpawnedNode {

@@ -31,12 +31,12 @@ pub unsafe extern "C" fn __rust_probestack() {}
 use std::{path::PathBuf, sync::Arc};
 
 use alloy_primitives::{Address, B256, U256};
-use arb_node::chainspec::ArbChainSpec;
+use arb_node::chainspec::{ArbChainSpec, ArbChainSpecParser};
 use arb_storage::{StorageBackend, StorageError, SystemStateBackend};
 use arbos::{arbos_state::arbos_from_input, burn::SystemBurner, programs::Programs};
 use clap::Parser;
 use eyre::Context;
-use reth_chainspec::ChainSpec;
+use reth_cli::chainspec::ChainSpecParser;
 use reth_provider::providers::{ProviderFactoryBuilder, ReadOnlyConfig};
 use reth_storage_api::StateProvider;
 
@@ -84,8 +84,7 @@ fn hex_decode(s: &str) -> eyre::Result<Vec<u8>> {
 fn load_chainspec(path: &PathBuf) -> eyre::Result<Arc<ArbChainSpec>> {
     let raw = std::fs::read_to_string(path)
         .wrap_err_with(|| format!("read chainspec from {}", path.display()))?;
-    let genesis: alloy_genesis::Genesis = serde_json::from_str(&raw).wrap_err("parse genesis")?;
-    ArbChainSpec::try_from(ChainSpec::from_genesis(genesis)).map(Arc::new)
+    ArbChainSpecParser::parse(&raw).wrap_err("parse chain info")
 }
 
 struct StateProviderBackend<'a> {
