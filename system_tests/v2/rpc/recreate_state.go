@@ -30,12 +30,18 @@ import (
 // #nosec G115
 var depthGasLimit = int64(256 * util.NormalizeL2GasForL1GasInitial(800_000, params.GWei))
 
-var recreateStateOpts = systest.Compose(
+var hashSmallBlocksOpts = systest.Compose(
 	systest.WithStateScheme(systest.StateSchemeHash),
 	systest.WithoutChainOwner(),
 	systest.WithExecConfigOverride(func(cfg *gethexec.Config) {
 		cfg.Sequencer.MaxBlockSpeed = 5 * time.Millisecond
 		cfg.Sequencer.MaxTxDataSize = 150 // 1 test tx ~= 110
+	}),
+)
+
+var recreateStateOpts = systest.Compose(
+	hashSmallBlocksOpts,
+	systest.WithExecConfigOverride(func(cfg *gethexec.Config) {
 		cfg.Caching.Archive = true
 		// disable trie/Database.cleans cache, so as states removed from ChainDb won't be cached there
 		cfg.Caching.TrieCleanCache = 0
@@ -79,14 +85,11 @@ var recreateStateTests = []systest.Scenario{
 }
 
 var gettingStateOpts = systest.Compose(
+	hashSmallBlocksOpts,
 	systest.WithL1(),
-	systest.WithStateScheme(systest.StateSchemeHash),
-	systest.WithoutChainOwner(),
 	systest.WithExecConfigOverride(func(cfg *gethexec.Config) {
 		cfg.Caching.SnapshotCache = 0 // disable snapshots
 		cfg.Caching.BlockAge = 0      // use only Caching.BlockCount to keep only last N blocks in dirties cache, no matter how new they are
-		cfg.Sequencer.MaxBlockSpeed = 5 * time.Millisecond
-		cfg.Sequencer.MaxTxDataSize = 150 // 1 test tx ~= 110
 	}),
 )
 
