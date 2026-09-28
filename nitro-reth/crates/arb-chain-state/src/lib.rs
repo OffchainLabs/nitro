@@ -13,6 +13,7 @@
 
 mod db;
 mod error;
+mod oracle;
 #[cfg(test)]
 mod test_support;
 
@@ -20,3 +21,4 @@ pub use db::BlockStateDb;
 pub use error::BlockStateError;
 // The traits a caller needs to build or implement a resolver.
 pub use mel0_chain_storage::{PreimageError, PreimageResolver, PreimageType, Preimages};
+pub use oracle::OracleResolver;
