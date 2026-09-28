@@ -2,7 +2,7 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_consensus::{
     Transaction,
-    crypto::{SECP256K1N_HALF, secp256k1::recover_signer_unchecked},
+    crypto::secp256k1::recover_signer,
 };
 use alloy_eips::{
     eip2930::AccessList,
@@ -258,8 +258,7 @@ fn recover_authorization(auth: &SignedAuthorization) -> RecoveredAuthorization {
     let authority = auth
         .signature()
         .ok()
-        .filter(|sig| sig.s() <= SECP256K1N_HALF)
-        .and_then(|sig| recover_signer_unchecked(&sig, auth.signature_hash()).ok());
+        .and_then(|sig| recover_signer(&sig, auth.signature_hash()).ok());
     let authority = authority.map_or(RecoveredAuthority::Invalid, RecoveredAuthority::Valid);
     RecoveredAuthorization::new_unchecked((**auth).clone(), authority)
 }

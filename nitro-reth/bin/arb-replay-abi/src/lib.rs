@@ -16,9 +16,7 @@ const ALLOWED_MODULES: [&str; 4] = [
     "wasi_snapshot_preview1",
 ];
 
-/// Imports that must be present after the rewrite. A missing keccak means
-/// feature unification silently disabled `native-keccak` (e.g. someone enabled
-/// `tiny-keccak` somewhere in the wasm tree).
+/// Imports that must be present after the rewrite.
 const REQUIRED_IMPORTS: [(&str, &str); 2] =
     [("arbcrypto", "keccak256"), ("arbcrypto", "ecrecovery")];
 
