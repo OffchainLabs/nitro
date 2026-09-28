@@ -410,7 +410,7 @@ func FollowerExecutionClientOnly() FollowerOption {
 }
 
 // FollowerSequences makes this follower a second sequencer, built from
-// arbnode.ConfigDefaultL1Test instead of the non-sequencer default.
+// arbnode.ConfigDefaultL1Test with its batch poster off.
 func FollowerSequences() FollowerOption {
 	return func(s *followerSpec) { s.sequences = true }
 }
