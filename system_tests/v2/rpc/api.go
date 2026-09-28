@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
@@ -39,9 +40,9 @@ import (
 	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
-// ipcPath is fixed per process, because a socket under a node's own data
-// directory can pass macOS's 104-byte limit on socket paths.
-var ipcPath = filepath.Join(os.TempDir(), fmt.Sprintf("systest-ipc-%d.ipc", os.Getpid()))
+// ipcSockets numbers the IPC sockets under os.TempDir, because a socket under a
+// node's own data directory can pass macOS's 104-byte limit on socket paths.
+var ipcSockets atomic.Uint64
 
 // hungListener queues connections and never answers them, so a classic
 // redirect to it fails on ClassicRedirectTimeout rather than on a refusal.
@@ -63,9 +64,9 @@ var apiTests = []systest.Scenario{
 			cfg.SyncMonitor.MsgLag = arbnode.TestSyncMonitorConfig.MsgLag
 		})),
 	systest.Test(testRunLogSubscription, systest.WithPrestateTracerChecks()),
-	// One cell, because every cell in the process would listen on ipcPath.
-	systest.Test(testRunIpcRpc, systest.WithStateScheme(systest.StateSchemeHash),
-		systest.WithStackConfigOverride(func(cfg *node.Config) { cfg.IPCPath = ipcPath })),
+	systest.Test(testRunIpcRpc, systest.WithStackConfigOverride(func(cfg *node.Config) {
+		cfg.IPCPath = filepath.Join(os.TempDir(), fmt.Sprintf("systest-ipc-%d-%d.ipc", os.Getpid(), ipcSockets.Add(1)))
+	})),
 	systest.Test(testRunGetL1ConfirmationsForL2, systest.WithL1()),
 	systest.Test(testRunParentChainEthConfigPolling, systest.WithL1()),
 	systest.Test(testRunTimeboostedFieldInReceiptsObject,

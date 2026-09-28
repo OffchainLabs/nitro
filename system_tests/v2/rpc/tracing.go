@@ -37,9 +37,8 @@ import (
 var tracingTests = []systest.Scenario{
 	systest.Test(testRunDebugTraceCallForRecentBlock, systest.WithL1(), systest.WithoutChainOwner(),
 		systest.WithExecConfigOverride(func(cfg *gethexec.Config) { cfg.Caching.Archive = true })),
-	// One cell under CI's state-scheme matrix, because every live tracer in the process records into liveTraced.
-	systest.Test(testRunLiveTracingInNode, systest.WithMultiNode(), systest.WithoutChainOwner(),
-		systest.WithStateScheme(systest.StateSchemeHash),
+	// Exclusive, because every live tracer in the process records into liveTraced.
+	systest.Test(testRunLiveTracingInNode, systest.WithMultiNode(), systest.WithoutChainOwner(), systest.WithExclusive(),
 		systest.WithFollowerExecConfigOverride(func(cfg *gethexec.Config) { cfg.VmTrace.TracerName = liveTracerName })),
 	systest.Test(testRunDebugAPI),
 	systest.Test(testRunPrestateTracingSimple),
