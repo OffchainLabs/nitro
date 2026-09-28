@@ -69,8 +69,8 @@ fn stylus_activation() {
     );
 }
 
-/// Configures, links and starts the fixture program, answers its first request, pops it; echoes
-/// each result.
+/// Checks, configures, links and starts the fixture program, answers its first request, pops it;
+/// echoes each result.
 #[cfg(target_family = "wasm")]
 fn stylus_program_lifecycle() {
     use alloy_primitives::hex;
@@ -81,7 +81,8 @@ fn stylus_program_lifecycle() {
     let params = arb_replay::NEW_PROGRAM_PARAMS;
     let response = arb_replay::SET_RESPONSE_PARAMS;
     let mut req_len = 0u32;
-    let (module, req_id, req_type, req_data, next_id) = unsafe {
+    let (requires_prepare, module, req_id, req_type, req_data, next_id) = unsafe {
+        let requires_prepare = programs::program_requires_prepare(params.module_hash.as_ptr());
         let config_handle = programs::create_stylus_config(
             u32::from(config.version),
             config.max_depth,
@@ -128,10 +129,17 @@ fn stylus_program_lifecycle() {
         );
         let next_id = programs::send_response(req_id);
         programs::pop();
-        (module, req_id, req_type, req_data, next_id)
+        (
+            requires_prepare,
+            module,
+            req_id,
+            req_type,
+            req_data,
+            next_id,
+        )
     };
     println!(
-        "arb-replay stylus lifecycle: ok (module {module}, req {req_id}, type {req_type}, len {req_len}, data {}, next {next_id})",
+        "arb-replay stylus lifecycle: ok (prepare {requires_prepare}, module {module}, req {req_id}, type {req_type}, len {req_len}, data {}, next {next_id})",
         hex::encode(&req_data),
     );
 }

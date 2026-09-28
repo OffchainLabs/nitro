@@ -31,6 +31,9 @@ unsafe extern "C" {
         err_buf_len: u32,
     ) -> u32;
 
+    /// Asks the runner whether `program_prepare` is needed for this module; nonzero means yes.
+    pub fn program_requires_prepare(module_hash_ptr: *const u8) -> u32;
+
     /// Builds the runner-side `StylusConfig`; returns the handle `new_program` consumes.
     pub fn create_stylus_config(version: u32, max_depth: u32, ink_price: u32, debug: u32) -> u64;
 

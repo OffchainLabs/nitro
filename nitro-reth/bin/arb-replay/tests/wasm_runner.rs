@@ -34,6 +34,7 @@ struct RunnerEnv {
     compress_params: Option<(u32, u32, Dictionary)>,
     decompress_dictionary: Option<Dictionary>,
     activation: Option<ActivationCall>,
+    program_requires_prepare: Option<[u8; 32]>,
     fail_activation: bool,
     create_stylus_config: Option<StylusConfigCall>,
     create_evm_data: Option<EvmDataCall>,
@@ -119,6 +120,7 @@ const MOCK_ACTIVATION_GAS_COST: u64 = 12_345;
 const MOCK_ACTIVATION_ERROR: &[u8] = b"mock activation rejection";
 const MOCK_CONFIG_HANDLE: u64 = 0x1111_2222_3333_4444;
 const MOCK_EVM_DATA_HANDLE: u64 = 0x5555_6666_7777_8888;
+const MOCK_REQUIRES_PREPARE: u32 = 0;
 const MOCK_MODULE_INDEX: u32 = 7;
 const MOCK_REQUEST_ID: u32 = 0x10001;
 const MOCK_NEXT_REQUEST_ID: u32 = 0x10002;
@@ -181,6 +183,17 @@ fn mock_activate_v2(
     mem.write_slice(module_hash_ptr, &MOCK_MODULE_HASH);
     mem.write_u64(gas_ptr, gas - MOCK_ACTIVATION_GAS_COST);
     0 // success
+}
+
+/// Mock `programs.program_requires_prepare`: records the module hash and answers no.
+fn mock_program_requires_prepare(
+    mut ctx: FunctionEnvMut<RunnerEnv>,
+    module_hash_ptr: GuestPtr,
+) -> u32 {
+    let (data, store) = ctx.data_and_store_mut();
+    let mem = WasmerMem::new(data.memory(), store);
+    data.program_requires_prepare = Some(mem.read_fixed(module_hash_ptr));
+    MOCK_REQUIRES_PREPARE
 }
 
 /// Mock `programs.create_stylus_config`: records every argument and hands back a fixed handle.
@@ -608,6 +621,7 @@ fn build_imports(store: &mut Store, func_env: &FunctionEnv<RunnerEnv>) -> Import
         },
         "programs" => {
             "activate_v2" => func!(mock_activate_v2),
+            "program_requires_prepare" => func!(mock_program_requires_prepare),
             "create_stylus_config" => func!(mock_create_stylus_config),
             "create_evm_data_v3" => func!(mock_create_evm_data_v3),
             "new_program" => func!(mock_new_program),
@@ -734,12 +748,18 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
         "activation echo mismatch: {stdout:?}"
     );
 
-    // The programs section pins the `programs.create_stylus_config`,
-    // `programs.create_evm_data_v3`, `programs.new_program`, `programs.start_program`,
-    // `programs.get_request`, `programs.get_request_data`, `programs.set_response`,
-    // `programs.send_response` and `programs.pop` ABI: every argument arrives untouched, both
-    // handles flow from create into link, the module index from link to start, and the request
-    // id from start into both request reads, the response and its send.
+    // The programs section pins the `programs.program_requires_prepare`,
+    // `programs.create_stylus_config`, `programs.create_evm_data_v3`, `programs.new_program`,
+    // `programs.start_program`, `programs.get_request`, `programs.get_request_data`,
+    // `programs.set_response`, `programs.send_response` and `programs.pop` ABI: every argument
+    // arrives untouched, both handles flow from create into link, the module index from link to
+    // start, and the request id from start into both request reads, the response and its send.
+    let params = arb_replay::NEW_PROGRAM_PARAMS;
+    assert_eq!(
+        env.program_requires_prepare,
+        Some(params.module_hash),
+        "guest asked about preparing a module other than the fixture"
+    );
     let config = arb_replay::STYLUS_CONFIG_PARAMS;
     assert_eq!(
         env.create_stylus_config,
@@ -752,7 +772,6 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
         "guest passed unexpected create_stylus_config arguments"
     );
     let evm_data = arb_replay::EVM_DATA_PARAMS;
-    let params = arb_replay::NEW_PROGRAM_PARAMS;
     assert_eq!(
         env.create_evm_data,
         Some(EvmDataCall {
@@ -820,7 +839,7 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
     assert_eq!(env.pops, 1, "guest must pop exactly once");
     assert!(
         stdout.contains(&format!(
-            "arb-replay stylus lifecycle: ok (module {MOCK_MODULE_INDEX}, req {MOCK_REQUEST_ID}, type {MOCK_REQUEST_TYPE}, len {MOCK_REQUEST_LEN}, data {}, next {MOCK_NEXT_REQUEST_ID})",
+            "arb-replay stylus lifecycle: ok (prepare {MOCK_REQUIRES_PREPARE}, module {MOCK_MODULE_INDEX}, req {MOCK_REQUEST_ID}, type {MOCK_REQUEST_TYPE}, len {MOCK_REQUEST_LEN}, data {}, next {MOCK_NEXT_REQUEST_ID})",
             hex::encode(MOCK_REQUEST_DATA),
         )),
         "lifecycle echo mismatch: {stdout:?}"
