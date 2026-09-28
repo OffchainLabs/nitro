@@ -16,10 +16,18 @@ pub unsafe extern "C" fn __rust_probestack() {}
 mod commands;
 
 use arb_node::{
-    ArbNode, chainspec::ArbChainSpecParser, cli_components, launcher::ArbEngineLauncher,
+    ArbNode,
+    args::RollupArgs,
+    chainspec::{ArbChainSpecParser, ensure_resolved},
+    cli_components,
+    genesis::resolve_chain_spec,
+    launcher::ArbEngineLauncher,
 };
 use clap::Parser;
-use reth::{CliRunner, cli::Cli};
+use reth::{
+    CliRunner,
+    cli::{Cli, Commands},
+};
 use reth_tracing::{RethTracer, Tracer};
 use tracing::info;
 
@@ -33,34 +41,48 @@ fn main() {
         unsafe { std::env::set_var("RUST_BACKTRACE", "1") };
     }
 
-    // These offline commands run through Arbitrum-aware paths (see `commands`).
-    // Every other subcommand is dispatched by reth.
-    if let Some(sub @ ("re-execute" | "repair")) = std::env::args().nth(1).as_deref() {
-        if let Err(err) = run_offline(sub) {
-            eprintln!("Error: {err:?}");
-            std::process::exit(1);
-        }
-        return;
-    }
-
-    if let Err(err) = Cli::<ArbChainSpecParser>::parse().run_with_components::<ArbNode>(
-        cli_components,
-        async move |builder, _| {
-            info!(target: "reth::cli", "Launching arb-reth node");
-            let node = builder.node(ArbNode::default());
-            let engine_tree_config = node.config().engine.tree_config();
-            let launcher = ArbEngineLauncher::new(
-                node.task_executor().clone(),
-                node.config().datadir(),
-                engine_tree_config,
-            );
-            let handle = node.launch_with(launcher).await?;
-            handle.wait_for_node_exit().await
-        },
-    ) {
+    if let Err(err) = run() {
         eprintln!("Error: {err:?}");
         std::process::exit(1);
     }
+}
+
+fn run() -> eyre::Result<()> {
+    if let Some(sub @ ("re-execute" | "repair")) = std::env::args().nth(1).as_deref() {
+        return run_offline(sub);
+    }
+
+    let mut cli = Cli::<ArbChainSpecParser, RollupArgs>::parse();
+    if let Commands::Node(command) = &mut cli.command {
+        command.chain = resolve_chain_spec(&command.chain, &command.ext)?;
+    } else {
+        ensure_non_node_chain_is_resolved(&cli)?;
+    }
+
+    cli.run_with_components::<ArbNode>(cli_components, async move |builder, rollup_args| {
+        info!(target: "reth::cli", "Launching arb-reth node");
+        let node = builder.node(ArbNode::new(rollup_args));
+        let engine_tree_config = node.config().engine.tree_config();
+        let launcher = ArbEngineLauncher::new(
+            node.task_executor().clone(),
+            node.config().datadir(),
+            engine_tree_config,
+        );
+        let handle = node.launch_with(launcher).await?;
+        handle.wait_for_node_exit().await
+    })
+}
+
+fn ensure_non_node_chain_is_resolved(
+    cli: &Cli<ArbChainSpecParser, RollupArgs>,
+) -> eyre::Result<()> {
+    if let Some(chain_spec) = cli.command.chain_spec() {
+        ensure_resolved(
+            chain_spec,
+            "can only be used by the node command with --genesis",
+        )?;
+    }
+    Ok(())
 }
 
 fn run_offline(sub: &str) -> eyre::Result<()> {
@@ -78,12 +100,45 @@ fn run_offline(sub: &str) -> eyre::Result<()> {
     match sub {
         "re-execute" => {
             let cmd = commands::re_execute::Command::<ArbChainSpecParser>::parse_from(argv);
+            ensure_offline_chain_is_resolved(cmd.chain_spec(), "re-execute")?;
             runner.run_until_ctrl_c(cmd.execute::<ArbNode>(cli_components, runtime))
         }
         "repair" => {
             let cmd = commands::repair::Command::<ArbChainSpecParser>::parse_from(argv);
+            ensure_offline_chain_is_resolved(cmd.chain_spec(), "repair")?;
             runner.run_until_ctrl_c(cmd.execute::<ArbNode>(cli_components, runtime))
         }
         _ => unreachable!("dispatched only for known offline subcommands"),
+    }
+}
+
+fn ensure_offline_chain_is_resolved(
+    chain_spec: &arb_node::chainspec::ArbChainSpec,
+    command: &str,
+) -> eyre::Result<()> {
+    ensure_resolved(
+        chain_spec,
+        &format!("cannot be used by {command}; provide embedded genesis"),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unresolved_chain_info_is_rejected_before_non_node_commands_run() {
+        let chain_info = r#"{"chain-config":{"chainId":4663,"arbitrum":{"EnableArbOS":true,"InitialArbOSVersion":32,"InitialChainOwner":"0x0000000000000000000000000000000000000000"}}}"#;
+        let cli = Cli::<ArbChainSpecParser, RollupArgs>::try_parse_from([
+            "arb-reth",
+            "dump-genesis",
+            "--chain",
+            chain_info,
+        ])
+        .expect("parse CLI");
+
+        let error = ensure_non_node_chain_is_resolved(&cli)
+            .expect_err("unresolved chain-info must not reach reth");
+        assert!(error.to_string().contains("without embedded genesis"));
     }
 }

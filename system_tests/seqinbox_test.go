@@ -450,7 +450,7 @@ func testSequencerInboxReaderImpl(t *testing.T, validator bool) {
 			for i := 0; ; i++ {
 				expectedPos, err := builder.L2.ExecNode.ExecEngine.BlockNumberToMessageIndex(expectedBlockNumber)
 				Require(t, err)
-				lastValidated := builder.L2.ConsensusNode.BlockValidator.Validated(t)
+				lastValidated := builder.L2.ConsensusNode.BlockValidator.GetValidated()
 				if lastValidated == expectedPos+1 {
 					break
 				} else if i >= 1000 {
