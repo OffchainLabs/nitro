@@ -46,13 +46,9 @@ func latestConfirmed(env *systest.Env, rollup *rollupgen.RollupUserLogic) [32]by
 // testRunSafeFastConfirmation runs with the rollup's confirmation period out of
 // reach, so only the Safe could confirm an assertion.
 func testRunSafeFastConfirmation(env *systest.Env) {
-	rollup := bindRollup(env)
-	safe := bindSafe(env, rollup)
-	genesis := latestConfirmed(env, rollup)
-	env.WaitForL1State("the Safe to fast-confirm an assertion", func() bool {
-		return latestConfirmed(env, rollup) != genesis
-	})
+	testRunFastConfirmation(env)
 
+	safe := bindSafe(env, bindRollup(env))
 	for _, owner := range []string{"Validator", "Validator2"} {
 		env.True(safeApprovedBy(env, safe, env.L1.Info.GetAddress(owner)),
 			"confirmation happened without %s approving", owner)
