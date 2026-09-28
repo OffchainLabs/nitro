@@ -339,13 +339,13 @@ func testRunPrestateTracerRegistersArbitrumStorage(env *systest.Env) {
 
 	arbosStorage, ok := result[types.ArbosStateAddress]
 	env.True(ok, "ArbosStateAddress storage accesses not logged in the prestateTracer's trace")
-	found := 0
+	var foundVersion, foundBCL bool
 	for _, val := range arbosStorage.Storage {
-		if val == arbOSVersionHash || val == bclHash {
-			found++
-		}
+		foundVersion = foundVersion || val == arbOSVersionHash
+		foundBCL = foundBCL || val == bclHash
 	}
-	env.Equal(2, found, "ArbosStateAddress storage accesses for ArbOSVersion and BrotliCompressionLevel logged in the prestateTracer's trace")
+	env.True(foundVersion, "ArbOSVersion storage access not logged in the prestateTracer's trace")
+	env.True(foundBCL, "BrotliCompressionLevel storage access not logged in the prestateTracer's trace")
 }
 
 // testRunReproTraceTimeoutEmptyCallstackPanic ensures a trace that times out before its
