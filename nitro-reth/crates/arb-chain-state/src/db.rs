@@ -4,12 +4,13 @@
 
 use std::collections::HashMap;
 
-use alloy_primitives::{Address, B256, U256};
+use alloy_primitives::{Address, B256, Bytes, U256};
 use mel0_chain_storage::{
-    PreimageResolver, resolve_header, storage_root_of, storage_word, trie_account_of,
+    PreimageResolver, PreimageType, resolve_header, storage_root_of, storage_word, trie_account_of,
 };
 use revm::{
     Database,
+    primitives::KECCAK_EMPTY,
     state::{AccountInfo, Bytecode},
 };
 
@@ -88,8 +89,17 @@ impl<R: PreimageResolver> Database for BlockStateDb<R> {
         }))
     }
 
-    fn code_by_hash(&mut self, _code_hash: B256) -> Result<Bytecode, Self::Error> {
-        todo!("Task 5")
+    /// Code is stored by its keccak, so this is a single oracle lookup. Empty
+    /// code is never recorded: every account without code shares the hash.
+    fn code_by_hash(&mut self, code_hash: B256) -> Result<Bytecode, Self::Error> {
+        if code_hash == KECCAK_EMPTY {
+            return Ok(Bytecode::new());
+        }
+        let code = self
+            .resolver
+            .resolve_typed_preimage(PreimageType::Keccak256, code_hash)
+            .map_err(|source| BlockStateError::CodeUnresolved { code_hash, source })?;
+        Ok(Bytecode::new_raw(Bytes::from(code)))
     }
 
     /// The word at `index`, zero when the slot or the whole account is proven
@@ -111,8 +121,10 @@ impl<R: PreimageResolver> Database for BlockStateDb<R> {
 
 #[cfg(test)]
 mod tests {
-    use alloy_primitives::{B256, U256};
-    use mel0_chain_storage::{PreimageError, PreimageType, Preimages, StorageReadError};
+    use alloy_primitives::{B256, Bytes, U256, keccak256};
+    use mel0_chain_storage::{
+        PreimageError, PreimageType, Preimages, StorageReadError, record_preimage,
+    };
     use revm::{Database, primitives::KECCAK_EMPTY};
 
     use super::*;
@@ -232,6 +244,51 @@ mod tests {
         assert!(
             after_first > second_read_cost,
             "first read should have walked the state trie too"
+        );
+    }
+
+    #[test]
+    fn code_by_hash_returns_the_recorded_bytes() {
+        let (mut preimages, last) = recorded(9);
+        let code = vec![0x60, 0x00, 0x60, 0x00, 0xf3]; // PUSH1 0 PUSH1 0 RETURN
+        let code_hash = keccak256(&code);
+        record_preimage(
+            &mut preimages,
+            PreimageType::Keccak256,
+            code_hash,
+            code.clone(),
+        );
+        let mut db = BlockStateDb::open(preimages, last).unwrap();
+        assert_eq!(
+            db.code_by_hash(code_hash).unwrap().original_bytes(),
+            Bytes::from(code)
+        );
+    }
+
+    #[test]
+    fn code_by_hash_serves_empty_code_without_resolving() {
+        let (preimages, last) = recorded(9);
+        let resolver = CountingResolver::new(&preimages);
+        let mut db = BlockStateDb::open(resolver, last).unwrap();
+        let before = db.resolver().calls.get();
+        assert_eq!(db.code_by_hash(KECCAK_EMPTY).unwrap(), Bytecode::new());
+        assert_eq!(db.resolver().calls.get(), before);
+    }
+
+    #[test]
+    fn code_by_hash_fails_when_the_code_is_not_recorded() {
+        let (preimages, last) = recorded(9);
+        let mut db = BlockStateDb::open(preimages, last).unwrap();
+        let unknown = B256::repeat_byte(0x42);
+        assert_eq!(
+            db.code_by_hash(unknown).unwrap_err(),
+            BlockStateError::CodeUnresolved {
+                code_hash: unknown,
+                source: PreimageError::NotFound {
+                    preimage_type: PreimageType::Keccak256,
+                    hash: unknown,
+                },
+            }
         );
     }
 }
