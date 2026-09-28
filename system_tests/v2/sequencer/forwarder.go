@@ -5,11 +5,8 @@ package sequencer
 
 import (
 	"context"
-	"errors"
 	"math/big"
 	"time"
-
-	"github.com/ethereum/go-ethereum/core/types"
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/execution/gethexec"
@@ -45,7 +42,7 @@ func testRunStaticForwarder(env *systest.Env) {
 
 	env.L2.EnsureTxSucceeded(tx)
 	env.EqualBig(amount, env.L2.BalanceAt(user2), "sequencer balance")
-	requireNotIncluded(env, env.Follower(), tx)
+	env.Follower().RequireNoReceipt(tx)
 	env.EqualBig(big.NewInt(0), env.Follower().BalanceAt(user2), "forwarder balance")
 }
 
@@ -65,15 +62,8 @@ func testRunSetForwardToWhilePaused(env *systest.Env) {
 	env.Require(env.L2.ExecNode.ForwardTo(env.Follower().Stack.HTTPEndpoint()), "ForwardTo")
 	g.Wait()
 
-	requireNotIncluded(env, env.L2, tx)
+	env.L2.RequireNoReceipt(tx)
 	env.EqualBig(big.NewInt(0), env.L2.BalanceAt(user2), "paused sequencer balance")
 	env.Follower().EnsureTxSucceeded(tx)
 	env.EqualBig(big.NewInt(1e12), env.Follower().BalanceAt(user2), "second sequencer balance")
-}
-
-// requireNotIncluded fails if h returns a receipt for tx within a few seconds.
-// RequireNoReceipt waits on tx indexing, which a node still at genesis never finishes.
-func requireNotIncluded(env *systest.Env, h *systest.L2Handle, tx *types.Transaction) {
-	_, err := h.WaitForTx(tx, 3*time.Second)
-	env.True(errors.Is(err, context.DeadlineExceeded), "tx %s included (err %v)", tx.Hash(), err)
 }
