@@ -65,14 +65,11 @@ var recreateStateTests = []systest.Scenario{
 		recreateStateOpts, maxRecreateDepth(arbitrum.InfiniteMaxRecreateStateDepth)),
 	systest.Test(testRunRecreateStateForRPCBlockNotFoundWhileRecreating,
 		recreateStateOpts, maxRecreateDepth(arbitrum.InfiniteMaxRecreateStateDepth)),
-	systest.Test(testGettingState(gethexec.DefaultCachingConfig.BlockCount),
-		systest.Named("GettingStateFullNode"), gettingStateOpts),
-	systest.Test(testGettingState(sparseArchiveBlockCount),
-		systest.Named("GettingStateSparseArchiveNode"), gettingStateOpts,
+	systest.Test(testGettingState, systest.Named("GettingStateFullNode"), gettingStateOpts),
+	systest.Test(testGettingState, systest.Named("GettingStateSparseArchiveNode"), gettingStateOpts,
 		systest.WithExecConfigOverride(func(cfg *gethexec.Config) {
 			cfg.Caching.Archive = true
-			cfg.Caching.MaxNumberOfBlocksToSkipStateSaving = sparseArchiveBlockCount
-			cfg.Caching.BlockCount = sparseArchiveBlockCount
+			cfg.Caching.MaxNumberOfBlocksToSkipStateSaving = 128
 		})),
 	systest.Test(testRunStateAndHeaderForRecentBlock, systest.WithL1(),
 		systest.WithExecConfigOverride(func(cfg *gethexec.Config) {
@@ -80,8 +77,6 @@ var recreateStateTests = []systest.Scenario{
 			cfg.RPC.MaxRecreateStateDepth = 0
 		})),
 }
-
-const sparseArchiveBlockCount = 128
 
 var gettingStateOpts = systest.Compose(
 	systest.WithL1(),
@@ -124,43 +119,41 @@ func testRecreateStateForRPC(wantErr error) systest.Scenario {
 	}
 }
 
-// testGettingState checks that a state read at the head outlives the blockCount
+// testGettingState checks that a state read at the head outlives the Caching.BlockCount
 // blocks that flush it from the dirties cache, and is pruned once dropped.
-func testGettingState(blockCount uint64) systest.Scenario {
-	return func(env *systest.Env) {
-		bc, _ := makeSomeTransfers(env, 16)
-		api := env.L2.ExecNode.Backend.APIBackend()
-		header := bc.CurrentBlock()
-		env.NotNil(header, "failed to get current block header")
-		addr := env.L2.Info.GetAddress("User2")
-		// #nosec G115
-		headNumber := rpc.BlockNumber(header.Number.Uint64())
+func testGettingState(env *systest.Env) {
+	bc, _ := makeSomeTransfers(env, 16)
+	api := env.L2.ExecNode.Backend.APIBackend()
+	header := bc.CurrentBlock()
+	env.NotNil(header, "failed to get current block header")
+	addr := env.L2.Info.GetAddress("User2")
+	// #nosec G115
+	headNumber := rpc.BlockNumber(header.Number.Uint64())
 
-		state, _, err := api.StateAndHeaderByNumber(env.Ctx, headNumber)
-		env.Require(err)
-		env.True(state.Exist(addr), "User2 address does not exist in the state")
-		env.Require(state.Error())
-		// Get the state again to avoid caching
-		state, _, err = api.StateAndHeaderByNumber(env.Ctx, headNumber)
-		env.Require(err)
+	state, _, err := api.StateAndHeaderByNumber(env.Ctx, headNumber)
+	env.Require(err)
+	env.True(state.Exist(addr), "User2 address does not exist in the state")
+	env.Require(state.Error())
+	// Get the state again to avoid caching
+	state, _, err = api.StateAndHeaderByNumber(env.Ctx, headNumber)
+	env.Require(err)
 
-		makeSomeTransfers(env, blockCount)
-		// force garbage collection to check if it won't break anything
+	makeSomeTransfers(env, gethexec.DefaultCachingConfig.BlockCount)
+	// force garbage collection to check if it won't break anything
+	runtime.GC()
+	env.True(state.Exist(addr), "User2 address does not exist in the state")
+	env.Require(state.Error())
+
+	// force garbage collection of StateDB object, what should cause the state finalizer to run
+	state = nil
+	// The finalizer runs after a collection rather than during it, so one runtime.GC isn't enough.
+	env.WaitFor("head state to be released", func() bool {
 		runtime.GC()
-		env.True(state.Exist(addr), "User2 address does not exist in the state")
-		env.Require(state.Error())
-
-		// force garbage collection of StateDB object, what should cause the state finalizer to run
-		state = nil
-		// The finalizer runs after a collection rather than during it, so one runtime.GC isn't enough.
-		env.WaitFor("head state to be released", func() bool {
-			runtime.GC()
-			_, err = bc.StateAt(header)
-			return err != nil
-		})
-		expectedErr := &trie.MissingNodeError{}
-		env.True(errors.As(err, &expectedErr), "StateAt failed with unexpected error: %v", err)
-	}
+		_, err = bc.StateAt(header)
+		return err != nil
+	})
+	expectedErr := &trie.MissingNodeError{}
+	env.True(errors.As(err, &expectedErr), "StateAt failed with unexpected error: %v", err)
 }
 
 // regression test for issue caused by accessing block state that has just been committed to TrieDB but not yet referenced in core.BlockChain.writeBlockWithState (here called state of "recent" block)
