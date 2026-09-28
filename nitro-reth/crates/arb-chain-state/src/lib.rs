@@ -10,3 +10,13 @@
 //! itself is `mel0-chain-storage`'s.
 
 #![cfg_attr(not(test), warn(unused_crate_dependencies))]
+
+mod db;
+mod error;
+#[cfg(test)]
+mod test_support;
+
+pub use db::BlockStateDb;
+pub use error::BlockStateError;
+// The traits a caller needs to build or implement a resolver.
+pub use mel0_chain_storage::{PreimageError, PreimageResolver, PreimageType, Preimages};
