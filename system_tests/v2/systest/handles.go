@@ -10,6 +10,8 @@ import (
 	"math/big"
 	"time"
 
+	"github.com/johannesboyne/gofakes3"
+
 	ethereum "github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
@@ -200,6 +202,8 @@ type L2Handle struct {
 	// Consensus is the L2 consensus node. Exposed so scenarios can reach the
 	// parent-chain data source (batch counts/metadata) on L1 topologies.
 	Consensus *arbnode.Node
+
+	addressFilter gofakes3.Backend
 }
 
 // L1Handle is the live parent-chain client plus low-level escape hatches for
