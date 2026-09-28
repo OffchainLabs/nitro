@@ -20,8 +20,8 @@ var multiNodeTests = []systest.Scenario{
 			c.Feed.Output = wsbroadcastserver.DefaultTestBroadcasterConfig
 			c.Feed.Output.Enable = true
 		}),
-		systest.WithFollower(),
-		systest.WithFollower(systest.FollowerNodeConfig(func(c *arbnode.Config, env *systest.Env) {
+		systest.WithMultiNode(),
+		systest.WithMultiNode(systest.FollowerNodeConfig(func(c *arbnode.Config, env *systest.Env) {
 			c.Feed.Input = broadcastclient.DefaultTestConfig
 			c.Feed.Input.URL = []string{fmt.Sprintf("ws://%s/feed", env.L2.Consensus.BroadcastServer.ListenerAddr())}
 		}))),

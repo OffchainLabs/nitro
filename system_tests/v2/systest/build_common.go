@@ -45,13 +45,12 @@ import (
 // the L2 node is built. Populated by WithExecConfigOverride etc. and carried
 // schedule→buildNode. Each slice runs in registration order.
 type overrides struct {
-	Node         []func(*arbnode.Config)
-	Exec         []func(*gethexec.Config)
-	Stack        []func(*node.Config)
-	InitData     []func(*statetransfer.ArbosInitializationInfo)
-	ChainConfig  []func(*params.ChainConfig)
-	FollowerExec []func(*gethexec.Config)
-	// Followers is empty when the topology builds its one default follower.
+	Node        []func(*arbnode.Config)
+	Exec        []func(*gethexec.Config)
+	Stack       []func(*node.Config)
+	InitData    []func(*statetransfer.ArbosInitializationInfo)
+	ChainConfig []func(*params.ChainConfig)
+	// Followers is empty under TopologyStakingValidation, which builds its one staker follower.
 	Followers []followerSpec
 }
 

@@ -258,13 +258,8 @@ func TestTopologyConflictPanics(t *testing.T) {
 		want string
 	}{
 		{"WithL1 twice", []TestOption{WithL1(), WithL1()}, "WithL1 applied twice"},
-		{"WithMultiNode twice", []TestOption{WithMultiNode(), WithMultiNode()}, "WithMultiNode applied twice"},
 		{"WithL1 then WithMultiNode", []TestOption{WithL1(), WithMultiNode()}, "conflicts with another topology"},
 		{"WithMultiNode then WithL1", []TestOption{WithMultiNode(), WithL1()}, "conflicts with another topology"},
-		{"WithMultiNode then WithFollower", []TestOption{WithMultiNode(), WithFollower()}, "WithFollower conflicts with WithMultiNode"},
-		{"WithFollower then WithMultiNode", []TestOption{WithFollower(), WithMultiNode()}, "WithMultiNode conflicts with WithFollower"},
-		{"WithL1 then WithFollower", []TestOption{WithL1(), WithFollower()}, "conflicts with another topology"},
-		{"WithFollower then WithStakingValidation", []TestOption{WithFollower(), WithStakingValidation()}, "conflicts with another topology"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -285,7 +280,6 @@ func TestExpandMatrixCarriesTopology(t *testing.T) {
 	}{
 		{WithL1(), TopologyL1L2},
 		{WithMultiNode(), TopologyMultiNode},
-		{WithFollower(), TopologyMultiNode},
 		{WithStakingValidation(), TopologyStakingValidation},
 	} {
 		b := newBuilder()
@@ -304,12 +298,12 @@ func TestExpandMatrixCarriesTopology(t *testing.T) {
 	}
 }
 
-func TestWithFollowerDeclaresEachFollower(t *testing.T) {
+func TestWithMultiNodeDeclaresEachFollower(t *testing.T) {
 	var calls []string
 	b := newBuilder()
 	b.name = "X"
-	WithFollower(FollowerNodeConfig(func(*arbnode.Config, *Env) { calls = append(calls, "first") }))(b)
-	WithFollower(FollowerStackConfig(func(*node.Config) { calls = append(calls, "second") }))(b)
+	WithMultiNode(FollowerNodeConfig(func(*arbnode.Config, *Env) { calls = append(calls, "first") }))(b)
+	WithMultiNode(FollowerStackConfig(func(*node.Config) { calls = append(calls, "second") }))(b)
 	if b.weight() != weightMax {
 		t.Fatalf("two followers weigh %d, want weightMax (%d)", b.weight(), weightMax)
 	}
@@ -330,7 +324,7 @@ func TestWithFollowerDeclaresEachFollower(t *testing.T) {
 
 func TestOneFollowerKeepsMultiNodeWeight(t *testing.T) {
 	b := newBuilder()
-	WithFollower()(b)
+	WithMultiNode()(b)
 	if b.weight() != weightHeavy {
 		t.Fatalf("one follower weighs %d, want weightHeavy (%d)", b.weight(), weightHeavy)
 	}

@@ -63,7 +63,6 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 		return buildExternalFollowerNode(t, ctx, spec, overrides, env)
 	}
 
-	overrides.Exec = slices.Concat(overrides.Exec, overrides.FollowerExec)
 	nodeConfig, chainConfig, execCfg, stackCfg := seedConfigs(t, spec, overrides, arbnode.ConfigDefaultL1NonSequencerTest())
 	// A follower sequences only when its own options turn sequencing back on. Otherwise,
 	// ForwardingTarget "null" makes sends to it fail loudly instead of silently forking the chain.

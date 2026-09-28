@@ -18,11 +18,11 @@ import (
 
 var forwarderTests = []systest.Scenario{
 	systest.Test(testRunStaticForwarder, noBatchPoster, systest.WithRPCEndpoints(),
-		systest.WithFollower(systest.FollowerExecConfig(func(c *gethexec.Config, env *systest.Env) {
+		systest.WithMultiNode(systest.FollowerExecConfig(func(c *gethexec.Config, env *systest.Env) {
 			c.ForwardingTarget = env.L2.Stack.HTTPEndpoint()
 		}))),
 	systest.Test(testRunSetForwardToWhilePaused, noBatchPoster, systest.WithRPCEndpoints(), systest.WithoutChainOwner(),
-		systest.WithFollower(
+		systest.WithMultiNode(
 			systest.FollowerNodeConfig(func(c *arbnode.Config, _ *systest.Env) {
 				c.Sequencer = true
 				c.Dangerous.NoSequencerCoordinator = true

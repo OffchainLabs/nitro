@@ -56,10 +56,10 @@ func TestValidateToHead(t *testing.T) {
 
 func TestFollowerValidatesAddsOneHook(t *testing.T) {
 	for name, opts := range map[string][]TestOption{
-		"follower only":            {WithFollower(FollowerValidates())},
-		"two validating followers": {WithFollower(FollowerValidates()), WithFollower(FollowerValidates())},
-		"WithValidation first":     {WithValidation(), WithFollower(FollowerValidates())},
-		"WithValidation last":      {WithFollower(FollowerValidates()), WithValidation()},
+		"follower only":            {WithMultiNode(FollowerValidates())},
+		"two validating followers": {WithMultiNode(FollowerValidates()), WithMultiNode(FollowerValidates())},
+		"WithValidation first":     {WithValidation(), WithMultiNode(FollowerValidates())},
+		"WithValidation last":      {WithMultiNode(FollowerValidates()), WithValidation()},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := newBuilder()
@@ -298,7 +298,7 @@ func TestStakingValidationTopology(t *testing.T) {
 func TestFollowerValidatesRejectsExecutionClientOnly(t *testing.T) {
 	mustPanic(t, "FollowerValidates conflicts with FollowerExecutionClientOnly", func() {
 		b := newBuilder()
-		WithFollower(FollowerValidates(), FollowerExecutionClientOnly())(b)
+		WithMultiNode(FollowerValidates(), FollowerExecutionClientOnly())(b)
 		b.validate()
 	})
 }
@@ -311,6 +311,7 @@ func TestStakingValidationTopologyConflicts(t *testing.T) {
 	}{
 		{"WithStakingValidation twice", []TestOption{WithStakingValidation(), WithStakingValidation()}, "WithStakingValidation applied twice"},
 		{"WithMultiNode then WithStakingValidation", []TestOption{WithMultiNode(), WithStakingValidation()}, "conflicts with another topology"},
+		{"WithStakingValidation then WithMultiNode", []TestOption{WithStakingValidation(), WithMultiNode()}, "conflicts with another topology"},
 		{"WithStakingValidation then WithL1", []TestOption{WithStakingValidation(), WithL1()}, "conflicts with another topology"},
 		{"WithL1 then WithStakingValidation", []TestOption{WithL1(), WithStakingValidation()}, "conflicts with another topology"},
 	}

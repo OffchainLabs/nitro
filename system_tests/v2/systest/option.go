@@ -308,12 +308,6 @@ func WithExecConfigOverride(f func(*gethexec.Config)) TestOption {
 	return func(b *builder) { b.execOverrides = append(b.execOverrides, f) }
 }
 
-// WithFollowerExecConfigOverride mutates the execution config of the follower
-// nodes only. Same contract as WithExecConfigOverride.
-func WithFollowerExecConfigOverride(f func(*gethexec.Config)) TestOption {
-	return func(b *builder) { b.followerExecOverrides = append(b.followerExecOverrides, f) }
-}
-
 // WithoutExternalFollower opts the scenario out of -systest.follower-exec, as a
 // scenario that stops or restarts a node needs.
 func WithoutExternalFollower() TestOption {
@@ -353,25 +347,12 @@ func WithL1() TestOption {
 }
 
 // WithMultiNode builds an L1 + sequencer L2 plus a non-sequencer L2 syncing
-// via L1 (env.Followers()).
-func WithMultiNode() TestOption {
-	return func(b *builder) {
-		if len(b.followers) > 0 {
-			panic("systest: WithMultiNode conflicts with WithFollower, which declares every follower itself")
-		}
-		setTopology(b, TopologyMultiNode, "WithMultiNode")
-	}
-}
-
-// WithFollower adds one L2 follower built with opts, in place of
-// WithMultiNode's default follower. Each call adds another follower, in env.L2Followers order.
-func WithFollower(opts ...FollowerOption) TestOption {
+// via L1 (env.Followers()), configured by opts. Each call adds another follower,
+// in env.L2Followers order.
+func WithMultiNode(opts ...FollowerOption) TestOption {
 	return func(b *builder) {
 		if len(b.followers) == 0 {
-			if b.topology == TopologyMultiNode {
-				panic("systest: WithFollower conflicts with WithMultiNode, which builds one default follower")
-			}
-			setTopology(b, TopologyMultiNode, "WithFollower")
+			setTopology(b, TopologyMultiNode, "WithMultiNode")
 		}
 		var f followerSpec
 		for _, o := range opts {
@@ -381,11 +362,11 @@ func WithFollower(opts ...FollowerOption) TestOption {
 	}
 }
 
-// FollowerOption configures one WithFollower node. Its config mutators run after the
+// FollowerOption configures one WithMultiNode follower. Its config mutators run after the
 // harness's follower defaults, which lets a mutator re-enable sequencing.
 type FollowerOption func(*followerSpec)
 
-// followerSpec is one WithFollower declaration.
+// followerSpec is one WithMultiNode follower.
 type followerSpec struct {
 	node  []func(*arbnode.Config, *Env)
 	exec  []func(*gethexec.Config, *Env)
@@ -393,6 +374,10 @@ type followerSpec struct {
 
 	execClientOnly bool
 	validates      bool
+}
+
+func (f followerSpec) configured() bool {
+	return len(f.node) > 0 || len(f.exec) > 0 || len(f.stack) > 0 || f.execClientOnly || f.validates
 }
 
 // FollowerNodeConfig mutates this follower's consensus config. The Env holds the built

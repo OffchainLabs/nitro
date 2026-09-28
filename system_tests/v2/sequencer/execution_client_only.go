@@ -10,7 +10,7 @@ import (
 )
 
 var executionClientOnlyTests = []systest.Scenario{
-	systest.Test(testRunExecutionClientOnly, systest.WithFollower(systest.FollowerExecutionClientOnly())),
+	systest.Test(testRunExecutionClientOnly, systest.WithMultiNode(systest.FollowerExecutionClientOnly())),
 }
 
 func testRunExecutionClientOnly(env *systest.Env) {

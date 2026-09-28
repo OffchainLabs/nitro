@@ -18,7 +18,7 @@ import (
 var blockValidatorTests = []systest.Scenario{
 	systest.Test(testRunBlockValidatorSimple, systest.WithL1(), systest.WithValidation()),
 	systest.Test(testRunStakingValidation, systest.WithStakingValidation()),
-	systest.Test(testRunFollowerValidates, systest.WithFollower(systest.FollowerValidates())),
+	systest.Test(testRunFollowerValidates, systest.WithMultiNode(systest.FollowerValidates())),
 }
 
 func testRunFollowerValidates(env *systest.Env) {
