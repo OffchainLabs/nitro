@@ -293,6 +293,11 @@ func (tc *TestClient) ReorgToOldBlock(block *types.Block) error {
 // reinjects the abandoned blocks' transactions for reorgs of 64 blocks or less.
 func (tc *TestClient) InvalidateReorgedOutTx(t *testing.T, lInfo info, from string, staleTx *types.Transaction) {
 	t.Helper()
+	sender, err := types.Sender(types.LatestSignerForChainID(staleTx.ChainId()), staleTx)
+	Require(t, err)
+	if sender != lInfo.GetAddress(from) {
+		Fatal(t, "InvalidateReorgedOutTx: stale transaction was sent by", sender, "not", from, lInfo.GetAddress(from))
+	}
 	// Both fee caps have to clear the pool's replacement bump, otherwise a copy
 	// that is already pooled is kept instead of this one.
 	bump := func(fee *big.Int) *big.Int {
@@ -308,7 +313,7 @@ func (tc *TestClient) InvalidateReorgedOutTx(t *testing.T, lInfo info, from stri
 		Nonce:     staleTx.Nonce(),
 	})
 	Require(t, tc.Client.SendTransaction(tc.ctx, noop))
-	_, err := tc.EnsureTxSucceeded(noop)
+	_, err = tc.EnsureTxSucceeded(noop)
 	Require(t, err)
 }
 

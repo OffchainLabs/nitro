@@ -181,6 +181,17 @@ func testSequencerInboxReaderImpl(t *testing.T, validator bool) {
 		return fmt.Sprintf("Account%v", x)
 	}
 
+	var accounts []string
+	for i := 1; i <= (seqInboxTestIters-1)/10; i++ {
+		accounts = append(accounts, fmt.Sprintf("ReorgSacrifice%v", i))
+	}
+	var faucetTxs []*types.Transaction
+	for _, acct := range accounts {
+		builder.L1Info.GenerateAccount(acct)
+		faucetTxs = append(faucetTxs, builder.L1Info.PrepareTx("Faucet", acct, max(uint64(30000), builder.L1Info.NewAccountTransferGas), big.NewInt(1e16), nil))
+	}
+	builder.L1.SendWaitTestTransactions(t, faucetTxs)
+
 	seqABI, err := bridgegen.SequencerInboxMetaData.GetAbi()
 	if err != nil {
 		t.Fatalf("Error getting sequencer inbox abi: %v", err)
@@ -217,6 +228,15 @@ func testSequencerInboxReaderImpl(t *testing.T, validator bool) {
 			err = builder.L1.ReorgToOldBlock(reorgTarget)
 			Require(t, err)
 			blockStates = blockStates[:(reorgTo + 1)]
+
+			// Geth's miner's mempool might not immediately process the reorg.
+			// Sometimes, this causes it to drop the next tx.
+			// To work around this, we create a sacrificial tx, which may or may not succeed.
+			// Whichever happens, by the end of this block, the miner will have processed the reorg.
+			tx := builder.L1Info.PrepareTx(fmt.Sprintf("ReorgSacrifice%v", i/10), "Faucet", 30000, big.NewInt(0), nil)
+			err = builder.L1.Client.SendTransaction(ctx, tx)
+			Require(t, err)
+			_, _ = WaitForTx(ctx, builder.L1.Client, tx.Hash(), time.Second)
 
 			// Advance L1 to currentHeader+1 block so that MEL can detect reorg
 			builder.L1.RecalibrateNonce(t, builder.L1Info)

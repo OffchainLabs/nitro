@@ -78,17 +78,17 @@ func TestMeaninglessBatchReorg(t *testing.T) {
 	for i := 0; i < int(currHead-parentBlock.NumberU64()+5); i++ {
 		builder.L1.TransferBalance(t, "ReorgAdvancer", "ReorgAdvancer", common.Big1, builder.L1Info)
 	}
-	// Don't rest on that cutoff: retire the original batch transaction, so a
-	// copy of it back in the mempool cannot post batch 1 again and make the
-	// re-post below revert with BadSequencerNumber.
-	builder.L1.InvalidateReorgedOutTx(t, builder.L1Info, "Sequencer", batchTx)
-	builder.L1.RecalibrateNonce(t, builder.L1Info)
-
 	batchCount, err := seqInbox.BatchCount(&bind.CallOpts{Context: ctx})
 	Require(t, err)
 	if batchCount.Cmp(common.Big1) != 0 {
 		Fatal(t, "Expected the reorg to leave only the init batch, but the sequencer inbox holds", batchCount, "batches")
 	}
+
+	// Don't rest on that cutoff: retire the original batch transaction, so a
+	// copy of it back in the mempool cannot post batch 1 again and make the
+	// re-post below revert with BadSequencerNumber.
+	builder.L1.InvalidateReorgedOutTx(t, builder.L1Info, "Sequencer", batchTx)
+	builder.L1.RecalibrateNonce(t, builder.L1Info)
 
 	newBatchTx, err := seqInbox.AddSequencerL2BatchFromOrigin8f111f3c(&seqOpts, big.NewInt(1), nil, big.NewInt(1), common.Address{}, common.Big0, common.Big0)
 	Require(t, err)
