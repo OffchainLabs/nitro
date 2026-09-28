@@ -105,6 +105,6 @@ mod c_allocator_shims {
     /// void exit(int status)
     #[unsafe(no_mangle)]
     pub extern "C" fn exit(status: i32) -> ! {
-        std::process::exit(status);
+        panic!("C code called exit({status})");
     }
 }
