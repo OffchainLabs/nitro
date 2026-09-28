@@ -244,6 +244,14 @@ func (h *L1Handle) DelayedInbox() *bridgegen.Inbox {
 	return inbox
 }
 
+// SequencerInbox binds the deployed SequencerInbox contract on this chain.
+func (h *L1Handle) SequencerInbox() *bridgegen.SequencerInbox {
+	h.e.t.Helper()
+	seqInbox, err := bridgegen.NewSequencerInbox(h.Info.GetAddress("SequencerInbox"), h.Client)
+	h.e.Require(err, "NewSequencerInbox")
+	return seqInbox
+}
+
 // WaitForDelayBlocks mines enough blocks to release pending delayed-inbox
 // messages.
 func (h *L1Handle) WaitForDelayBlocks() {

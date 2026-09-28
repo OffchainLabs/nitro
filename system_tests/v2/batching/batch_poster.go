@@ -5,7 +5,6 @@
 package batching
 
 import (
-	"crypto/rand"
 	"math/big"
 	"time"
 
@@ -16,9 +15,9 @@ import (
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbutil"
-	"github.com/offchainlabs/nitro/solgen/go/bridgegen"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
+	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
 const maxEmptyBatchDelay = time.Second
@@ -59,9 +58,7 @@ func testRunBatchPosterL1SurplusMatchesBatchGas(env *systest.Env) {
 	env.Require(err)
 	env.L2.EnsureTxSucceeded(tx)
 
-	data := make([]byte, 70000)
-	_, err = rand.Read(data)
-	env.Require(err)
+	data := testhelpers.RandomSlice(70000)
 	to := env.L2.Info.GetAddress("Faucet")
 	gas := env.L2.Info.TransferGas + 20000*uint64(len(data))
 	tx = env.L2.Info.PrepareTxTo("Owner", &to, gas, common.Big0, data)
@@ -80,8 +77,7 @@ func testRunBatchPosterL1SurplusMatchesBatchGas(env *systest.Env) {
 
 	batchBlock, err := source.GetBatchParentChainBlock(batchNum)
 	env.Require(err)
-	seqInbox, err := bridgegen.NewSequencerInbox(env.L1.Info.GetAddress("SequencerInbox"), env.L1.Client)
-	env.Require(err)
+	seqInbox := env.L1.SequencerInbox()
 	// One query is enough, because the node found the batch by reading this log.
 	it, err := seqInbox.FilterSequencerBatchDelivered(&bind.FilterOpts{Context: env.Ctx, Start: batchBlock, End: &batchBlock}, []*big.Int{new(big.Int).SetUint64(batchNum)}, nil, nil)
 	env.Require(err)
@@ -90,8 +86,7 @@ func testRunBatchPosterL1SurplusMatchesBatchGas(env *systest.Env) {
 	env.Require(it.Close())
 	batchReceipt, err := env.L1.Client.TransactionReceipt(env.Ctx, batchTxHash)
 	env.Require(err)
-	batchL1Block, err := env.L1.Client.HeaderByHash(env.Ctx, batchReceipt.BlockHash)
-	env.Require(err)
+	batchL1Block := env.L1.HeaderByNumber(batchReceipt.BlockNumber)
 	postCost, _ := new(big.Int).Mul(batchL1Block.BaseFee, new(big.Int).SetUint64(batchReceipt.GasUsed)).Float64()
 
 	// The delayed sequencer reads the batch posting report only once L1 finalizes it.
@@ -131,9 +126,7 @@ func testRunBatchPosterPostsReportOnlyBatchAfterMaxEmptyBatchDelay(env *systest.
 	poster.StopAndWait()
 
 	// The node's own count can lag the contract when the scenario starts.
-	seqInbox, err := bridgegen.NewSequencerInboxCaller(env.L1.Info.GetAddress("SequencerInbox"), env.L1.Client)
-	env.Require(err)
-	initialBatchCount, err := seqInbox.BatchCount(&bind.CallOpts{Context: env.Ctx})
+	initialBatchCount, err := env.L1.SequencerInbox().BatchCount(&bind.CallOpts{Context: env.Ctx})
 	env.Require(err)
 
 	posted, err := poster.MaybePostSequencerBatch(env.Ctx)
