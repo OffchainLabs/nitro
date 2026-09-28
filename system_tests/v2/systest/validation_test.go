@@ -48,9 +48,9 @@ func expandedHooks(t *testing.T, b *builder) []Hook {
 }
 
 func TestValidateToHead(t *testing.T) {
-	// Requested but the block validator isn't wired → hard error, never a silent pass.
-	if err := validateToHead(&Env{Spec: Spec{Validate: true}}); err == nil {
-		t.Error("Validate=true with nil validator: want error, got nil")
+	// An unwired block validator is a hard error, never a silent pass.
+	if err := validateToHead(&Env{}); err == nil {
+		t.Error("nil validator: want error, got nil")
 	}
 }
 

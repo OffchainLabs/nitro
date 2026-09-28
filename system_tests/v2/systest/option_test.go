@@ -307,6 +307,9 @@ func TestWithMultiNodeDeclaresEachFollower(t *testing.T) {
 	b := newBuilder()
 	b.name = "X"
 	WithMultiNode(FollowerNodeConfig(func(*arbnode.Config, *Env) { calls = append(calls, "first") }))(b)
+	if b.weight() != weightHeavy {
+		t.Fatalf("one follower weighs %d, want weightHeavy (%d)", b.weight(), weightHeavy)
+	}
 	WithMultiNode(FollowerStackConfig(func(*node.Config) { calls = append(calls, "second") }))(b)
 	if b.weight() != weightMax {
 		t.Fatalf("two followers weigh %d, want weightMax (%d)", b.weight(), weightMax)
@@ -323,13 +326,5 @@ func TestWithMultiNodeDeclaresEachFollower(t *testing.T) {
 	fs[1].stack[0](nil)
 	if !slices.Equal(calls, []string{"first", "second"}) {
 		t.Fatalf("calls = %v", calls)
-	}
-}
-
-func TestOneFollowerKeepsMultiNodeWeight(t *testing.T) {
-	b := newBuilder()
-	WithMultiNode()(b)
-	if b.weight() != weightHeavy {
-		t.Fatalf("one follower weighs %d, want weightHeavy (%d)", b.weight(), weightHeavy)
 	}
 }

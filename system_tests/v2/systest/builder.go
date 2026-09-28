@@ -121,11 +121,7 @@ func (b *builder) validate() {
 // validates reports whether any node in this test runs block validation: requested via
 // WithValidation, FollowerValidates, or WithStakingValidation's staker follower.
 func (b *builder) validates() bool {
-	return b.validation || b.followerValidates()
-}
-
-func (b *builder) followerValidates() bool {
-	return slices.ContainsFunc(b.followers, func(f followerSpec) bool { return f.validates })
+	return b.validation || slices.ContainsFunc(b.followers, func(f followerSpec) bool { return f.validates })
 }
 
 func (b *builder) shouldSkip(sp scheduleParams) string {
