@@ -328,7 +328,6 @@ func rollupDeployParamsFor(
 	case FastConfirmSafe, FastConfirmSafeWithoutQuorum:
 		safe := deployFastConfirmSafe(t, ctx, parentInfo, parentClient,
 			[]common.Address{parentInfo.GetAddress("Validator"), parentInfo.GetAddress("Validator2")})
-		parentInfo.SetContract("FastConfirmSafe", safe)
 		return rollupDeployParams{ConfirmPeriodBlocks: fastConfirmPeriodBlocks, AnyTrustFastConfirmer: safe}
 	default:
 		return rollupDeployParams{ConfirmPeriodBlocks: defaultConfirmPeriodBlocks}

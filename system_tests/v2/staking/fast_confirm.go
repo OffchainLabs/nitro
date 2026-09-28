@@ -53,7 +53,7 @@ func testRunSafeFastConfirmation(env *systest.Env) {
 	})
 
 	for _, owner := range []string{"Validator", "Validator2"} {
-		env.True(safeApprovedBy(env, env.L1.Info.GetAddress(owner)),
+		env.True(safeApprovedBy(env, rollup, env.L1.Info.GetAddress(owner)),
 			"confirmation happened without %s approving", owner)
 	}
 }
@@ -64,7 +64,7 @@ func testRunSafeFastConfirmationWithoutQuorum(env *systest.Env) {
 	rollup := bindRollup(env)
 	genesis := latestConfirmed(env, rollup)
 	env.WaitForL1State("the sole staker to approve a fast confirmation", func() bool {
-		return safeApprovedBy(env, env.L1.Info.GetAddress("Validator"))
+		return safeApprovedBy(env, rollup, env.L1.Info.GetAddress("Validator"))
 	})
 
 	env.L1.AdvanceBlocks(quorumHoldBlocks)
@@ -77,8 +77,10 @@ const quorumHoldBlocks = 10
 
 // safeApprovedBy reports whether owner has approved any fast-confirmation hash
 // on the rollup's Safe.
-func safeApprovedBy(env *systest.Env, owner common.Address) bool {
-	safe, err := contractsgen.NewSafeFilterer(env.L1.Info.GetAddress("FastConfirmSafe"), env.L1.Client)
+func safeApprovedBy(env *systest.Env, rollup *rollupgen.RollupUserLogic, owner common.Address) bool {
+	safeAddress, err := rollup.AnyTrustFastConfirmer(&bind.CallOpts{Context: env.Ctx})
+	env.Require(err, "AnyTrustFastConfirmer")
+	safe, err := contractsgen.NewSafeFilterer(safeAddress, env.L1.Client)
 	env.Require(err, "NewSafeFilterer")
 	it, err := safe.FilterApproveHash(&bind.FilterOpts{Context: env.Ctx}, nil, []common.Address{owner})
 	env.Require(err, "FilterApproveHash")
