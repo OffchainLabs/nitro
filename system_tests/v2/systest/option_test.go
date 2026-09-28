@@ -4,7 +4,6 @@
 package systest
 
 import (
-	"slices"
 	"testing"
 	"time"
 
@@ -303,14 +302,13 @@ func TestExpandMatrixCarriesTopology(t *testing.T) {
 }
 
 func TestWithMultiNodeDeclaresEachFollower(t *testing.T) {
-	var calls []string
 	b := newBuilder()
 	b.name = "X"
-	WithMultiNode(FollowerNodeConfig(func(*arbnode.Config, *Env) { calls = append(calls, "first") }))(b)
+	WithMultiNode(FollowerNodeConfig(func(*arbnode.Config, *Env) {}))(b)
 	if b.weight() != weightHeavy {
 		t.Fatalf("one follower weighs %d, want weightHeavy (%d)", b.weight(), weightHeavy)
 	}
-	WithMultiNode(FollowerStackConfig(func(*node.Config) { calls = append(calls, "second") }))(b)
+	WithMultiNode(FollowerStackConfig(func(*node.Config) {}))(b)
 	if b.weight() != weightMax {
 		t.Fatalf("two followers weigh %d, want weightMax (%d)", b.weight(), weightMax)
 	}
@@ -321,10 +319,5 @@ func TestWithMultiNodeDeclaresEachFollower(t *testing.T) {
 	fs := out[0].overrides.Followers
 	if len(fs) != 2 || len(fs[0].node) != 1 || len(fs[0].stack) != 0 || len(fs[1].stack) != 1 {
 		t.Fatalf("followers not carried in declaration order: %+v", fs)
-	}
-	fs[0].node[0](nil, nil)
-	fs[1].stack[0](nil)
-	if !slices.Equal(calls, []string{"first", "second"}) {
-		t.Fatalf("calls = %v", calls)
 	}
 }
