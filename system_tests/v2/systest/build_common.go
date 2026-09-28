@@ -78,6 +78,7 @@ func buildL2Node(t *testing.T, ctx context.Context, spec Spec, overrides overrid
 	t.Helper()
 
 	nodeConfig, chainConfig, execCfg, stackCfg := seedConfigs(t, spec, overrides, arbnode.ConfigDefaultL2Test())
+	addressFilter := newAddressFilter(t, spec, execCfg)
 
 	var rb rollbackGuard
 	defer rb.run()
@@ -97,6 +98,7 @@ func buildL2Node(t *testing.T, ctx context.Context, spec Spec, overrides overrid
 	e := newEnv(t, ctx, spec)
 	handle, fullCleanup := startNode(t, ctx, &rb, e, "l2", l2Info, stack, execNode, consensusNode, fatalCh, nil)
 	becomeChainOwner(t, ctx, spec, handle.Client, l2Info)
+	handle.addressFilter = addressFilter
 	e.L2 = handle
 
 	rb.commit()
