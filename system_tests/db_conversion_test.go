@@ -105,6 +105,12 @@ func TestDatabaseConversion(t *testing.T) {
 	builder.RestartL2Node(t)
 	t.Log("restarted the node")
 
+	ancientsAfterRestart, err := builder.L2.ExecNode.ExecutionDB.Ancients()
+	Require(t, err)
+	if ancientsAfterRestart != finalizedBlockNumber+1 {
+		t.Fatal("unexpected ancients count after restart, have:", ancientsAfterRestart, "want:", finalizedBlockNumber+1)
+	}
+
 	blockAfterRestart, err := builder.L2.Client.BlockByNumber(ctx, nil)
 	Require(t, err)
 	user2BalanceAfterRestart := builder.L2.GetBalance(t, builder.L2Info.GetAddress("User2"))
