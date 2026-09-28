@@ -47,13 +47,14 @@ func latestConfirmed(env *systest.Env, rollup *rollupgen.RollupUserLogic) [32]by
 // reach, so only the Safe could confirm an assertion.
 func testRunSafeFastConfirmation(env *systest.Env) {
 	rollup := bindRollup(env)
+	safe := bindSafe(env, rollup)
 	genesis := latestConfirmed(env, rollup)
 	env.WaitForL1State("the Safe to fast-confirm an assertion", func() bool {
 		return latestConfirmed(env, rollup) != genesis
 	})
 
 	for _, owner := range []string{"Validator", "Validator2"} {
-		env.True(safeApprovedBy(env, rollup, env.L1.Info.GetAddress(owner)),
+		env.True(safeApprovedBy(env, safe, env.L1.Info.GetAddress(owner)),
 			"confirmation happened without %s approving", owner)
 	}
 }
@@ -62,9 +63,10 @@ func testRunSafeFastConfirmation(env *systest.Env) {
 // unreachable rather than slow.
 func testRunSafeFastConfirmationWithoutQuorum(env *systest.Env) {
 	rollup := bindRollup(env)
+	safe := bindSafe(env, rollup)
 	genesis := latestConfirmed(env, rollup)
 	env.WaitForL1State("the sole staker to approve a fast confirmation", func() bool {
-		return safeApprovedBy(env, rollup, env.L1.Info.GetAddress("Validator"))
+		return safeApprovedBy(env, safe, env.L1.Info.GetAddress("Validator"))
 	})
 
 	env.L1.AdvanceBlocks(quorumHoldBlocks)
@@ -77,15 +79,19 @@ const quorumHoldBlocks = 10
 
 // safeApprovedBy reports whether owner has approved any fast-confirmation hash
 // on the rollup's Safe.
-func safeApprovedBy(env *systest.Env, rollup *rollupgen.RollupUserLogic, owner common.Address) bool {
-	safeAddress, err := rollup.AnyTrustFastConfirmer(&bind.CallOpts{Context: env.Ctx})
-	env.Require(err, "AnyTrustFastConfirmer")
-	safe, err := contractsgen.NewSafeFilterer(safeAddress, env.L1.Client)
-	env.Require(err, "NewSafeFilterer")
+func safeApprovedBy(env *systest.Env, safe *contractsgen.SafeFilterer, owner common.Address) bool {
 	it, err := safe.FilterApproveHash(&bind.FilterOpts{Context: env.Ctx}, nil, []common.Address{owner})
 	env.Require(err, "FilterApproveHash")
 	defer it.Close()
 	found := it.Next()
 	env.Require(it.Error(), "ApproveHash logs")
 	return found
+}
+
+func bindSafe(env *systest.Env, rollup *rollupgen.RollupUserLogic) *contractsgen.SafeFilterer {
+	address, err := rollup.AnyTrustFastConfirmer(&bind.CallOpts{Context: env.Ctx})
+	env.Require(err, "AnyTrustFastConfirmer")
+	safe, err := contractsgen.NewSafeFilterer(address, env.L1.Client)
+	env.Require(err, "NewSafeFilterer")
+	return safe
 }
