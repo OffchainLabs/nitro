@@ -5,7 +5,7 @@ use std::sync::Arc;
 use alloy_consensus::transaction::{Recovered, SignerRecoverable};
 use alloy_eips::eip2718::Decodable2718;
 use alloy_evm::{
-    EvmFactory,
+    Evm, EvmFactory,
     block::{BlockExecutor, BlockExecutorFactory},
     eth::EthBlockExecutionCtx,
 };
@@ -14,7 +14,7 @@ use arb_alloy_consensus::tx::ArbRetryTx;
 use arb_evm::config::ArbEvmConfig;
 use arb_executor_tests::helpers::{
     ExecutorScaffold, ONE_ETH, ONE_GWEI, RECIPIENT, alice, alice_key, balance_of, fund_account,
-    recover, sign_legacy,
+    nonce_of, recover, sign_legacy,
 };
 use arb_primitives::{ArbTransactionSigned, signed_tx::ArbTypedTransaction};
 use arb_test_utils::ArbosHarness;
@@ -88,6 +88,10 @@ fn zero_sig() -> Signature {
 #[test]
 fn retry_tx_redeems_existing_retryable() {
     let mut s = ExecutorScaffold::new();
+    s.harness = ArbosHarness::new()
+        .with_arbos_version(11)
+        .with_chain_id(s.chain_id)
+        .initialize();
     let chain_id = s.chain_id;
     let sender = alice();
     let refund_to = address!("0000000000000000000000000000000000000B0B");
@@ -133,6 +137,8 @@ fn retry_tx_redeems_existing_retryable() {
     let tx = ArbTransactionSigned::new_unhashed(ArbTypedTransaction::Retry(retry_tx), zero_sig());
 
     let recipient_before = balance_of(s.harness.state(), recipient);
+    let sender_before = balance_of(s.harness.state(), sender);
+    let nonce_before = nonce_of(s.harness.state(), sender);
     let success = run_tx(&mut s.harness, s.base_fee, chain_id, tx, sender).expect("exec");
     assert!(success, "retry tx should succeed");
 
@@ -141,6 +147,16 @@ fn retry_tx_redeems_existing_retryable() {
         recipient_after - recipient_before,
         retry_value,
         "recipient should receive the retry value"
+    );
+    assert_eq!(
+        balance_of(s.harness.state(), sender),
+        sender_before,
+        "retry gas is prepaid and must not charge the redeemer"
+    );
+    assert_eq!(
+        nonce_of(s.harness.state(), sender),
+        nonce_before + 1,
+        "successful retry should increment the redeemer nonce once"
     );
 
     let state_ptr = s.harness.state_ptr();
@@ -216,6 +232,109 @@ fn retry_tx_failure_keeps_retryable_alive() {
             .is_some(),
         "failed retry must keep the retryable in state"
     );
+}
+
+#[test]
+fn rejected_retry_tx_rolls_back_prepaid_gas_transition() {
+    let mut s = ExecutorScaffold::new();
+    let chain_id = s.chain_id;
+    let sender = alice();
+    let refund_to = address!("0000000000000000000000000000000000000B0B");
+    let recipient = address!("00000000000000000000000000000000DEC0DEDA");
+    let ticket_id = B256::repeat_byte(0xEE);
+
+    let state_ptr = s.harness.state_ptr();
+    s.harness
+        .retryable_state()
+        .create_retryable(
+            unsafe { &mut *state_ptr },
+            ticket_id,
+            1_700_000_000 + 604_800,
+            sender,
+            Some(recipient),
+            U256::ZERO,
+            refund_to,
+            &[1, 1],
+        )
+        .unwrap();
+
+    let retry_tx = ArbRetryTx {
+        chain_id: U256::from(chain_id),
+        nonce: 0,
+        from: sender,
+        gas_fee_cap: U256::from(ONE_GWEI),
+        gas: 21_000,
+        to: Some(recipient),
+        value: U256::ZERO,
+        data: Bytes::from(vec![1, 1]),
+        ticket_id,
+        refund_to,
+        max_refund: U256::ZERO,
+        submission_fee_refund: U256::ZERO,
+    };
+    let tx = ArbTransactionSigned::new_unhashed(ArbTypedTransaction::Retry(retry_tx), zero_sig());
+    let balance_before = balance_of(s.harness.state(), sender);
+
+    let chain_spec: Arc<ChainSpec> = Arc::new(ChainSpec::default());
+    let cfg = ArbEvmConfig::new(chain_spec);
+    let mut env: EvmEnv<SpecId> = EvmEnv {
+        cfg_env: revm::context::CfgEnv::default(),
+        block_env: revm::context::BlockEnv::default(),
+    };
+    env.cfg_env.chain_id = chain_id;
+    env.cfg_env.disable_base_fee = true;
+    env.block_env.timestamp = U256::from(1_700_000_000u64);
+    env.block_env.basefee = s.base_fee;
+    env.block_env.gas_limit = 30_000_000;
+    env.block_env.number = U256::from(1u64);
+    env.block_env.prevrandao = Some(B256::from(U256::from(1u64)));
+    env.block_env.difficulty = U256::from(1u64);
+
+    let evm = cfg
+        .block_executor_factory()
+        .evm_factory()
+        .create_evm(s.harness.state(), env);
+    let exec_ctx = EthBlockExecutionCtx {
+        tx_count_hint: Some(1),
+        parent_hash: B256::ZERO,
+        parent_beacon_block_root: None,
+        ommers: &[],
+        withdrawals: None,
+        extra_data: vec![0u8; 32].into(),
+    };
+    let mut executor = cfg
+        .block_executor_factory()
+        .create_arb_executor(evm, exec_ctx, chain_id);
+    executor.arb_ctx.block_timestamp = 1_700_000_000;
+    executor.arb_ctx.basefee = U256::from(s.base_fee);
+    executor.arb_ctx.l2_block_number = 1;
+    executor.apply_pre_execution_changes().expect("pre-exec");
+    let cache_before = executor.inner.evm().db().cache.clone();
+    let transitions_before = executor.inner.evm().db().transition_state.clone();
+    let bundle_before = executor.inner.evm().db().bundle_state.clone();
+    let block_hashes_before = executor.inner.evm().db().block_hashes.clone();
+    let bal_before = executor.inner.evm().db().bal_state.clone();
+
+    let err = executor
+        .execute_transaction_without_commit(Recovered::new_unchecked(tx, sender))
+        .expect_err("intrinsic gas must reject the retry");
+    assert!(
+        err.to_string().contains("21032") && err.to_string().contains("21000"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(executor.inner.evm().db().cache, cache_before);
+    assert_eq!(
+        executor.inner.evm().db().transition_state,
+        transitions_before
+    );
+    assert_eq!(executor.inner.evm().db().bundle_state, bundle_before);
+    assert_eq!(executor.inner.evm().db().block_hashes, block_hashes_before);
+    assert_eq!(executor.inner.evm().db().bal_state, bal_before);
+    executor
+        .finish()
+        .expect("rejected retry must leave no balance delta");
+
+    assert_eq!(balance_of(s.harness.state(), sender), balance_before);
 }
 
 /// ArbRetryableTx precompile address (0x6e).

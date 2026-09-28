@@ -43,6 +43,7 @@ use revm::{
     database::State,
     inspector::Inspector,
 };
+use revm_database::{TransitionAccount, states::CacheAccount};
 
 use crate::{
     context::ArbBlockExecutionCtx,
@@ -251,6 +252,98 @@ struct PendingRetryContext {
     submission_fee_refund: U256,
     /// Call value transferred from escrow; returned to escrow on failure.
     call_value: U256,
+}
+
+/// Snapshots retry pre-processing mutations made before revm validation,
+/// matching nitro-geth's per-transaction rollback boundary.
+struct RetryStateCheckpoint {
+    accounts: Vec<(Address, Option<CacheAccount>)>,
+    transitions: Option<Vec<(Address, Option<TransitionAccount>)>>,
+    touched: Vec<(Address, bool)>,
+    zombies: Vec<(Address, bool)>,
+}
+
+impl RetryStateCheckpoint {
+    fn capture<DB: Database>(
+        state: &State<DB>,
+        addresses: impl IntoIterator<Item = Address>,
+        touched_accounts: &rustc_hash::FxHashSet<Address>,
+        zombie_accounts: &rustc_hash::FxHashSet<Address>,
+    ) -> Self {
+        let mut addresses = addresses.into_iter().collect::<Vec<_>>();
+        addresses.sort_unstable();
+        addresses.dedup();
+
+        let accounts = addresses
+            .iter()
+            .map(|address| (*address, state.cache.accounts.get(address).cloned()))
+            .collect();
+        let transitions = state.transition_state.as_ref().map(|transition_state| {
+            addresses
+                .iter()
+                .map(|address| (*address, transition_state.transitions.get(address).cloned()))
+                .collect()
+        });
+        let touched = addresses
+            .iter()
+            .map(|address| (*address, touched_accounts.contains(address)))
+            .collect();
+        let zombies = addresses
+            .iter()
+            .map(|address| (*address, zombie_accounts.contains(address)))
+            .collect();
+
+        Self {
+            accounts,
+            transitions,
+            touched,
+            zombies,
+        }
+    }
+
+    fn restore<DB: Database>(
+        self,
+        state: &mut State<DB>,
+        touched_accounts: &mut rustc_hash::FxHashSet<Address>,
+        zombie_accounts: &mut rustc_hash::FxHashSet<Address>,
+    ) {
+        for (address, account) in self.accounts {
+            if let Some(account) = account {
+                state.cache.accounts.insert(address, account);
+            } else {
+                state.cache.accounts.remove(&address);
+            }
+        }
+
+        match self.transitions {
+            Some(transitions) => {
+                let transition_state = state.transition_state.get_or_insert_default();
+                for (address, transition) in transitions {
+                    if let Some(transition) = transition {
+                        transition_state.transitions.insert(address, transition);
+                    } else {
+                        transition_state.transitions.remove(&address);
+                    }
+                }
+            }
+            None => state.transition_state = None,
+        }
+
+        for (address, was_present) in self.touched {
+            if was_present {
+                touched_accounts.insert(address);
+            } else {
+                touched_accounts.remove(&address);
+            }
+        }
+        for (address, was_present) in self.zombies {
+            if was_present {
+                zombie_accounts.insert(address);
+            } else {
+                zombie_accounts.remove(&address);
+            }
+        }
+    }
 }
 
 /// Arbitrum block executor wrapping `EthBlockExecutor`.
@@ -1501,9 +1594,7 @@ where
         }
 
         // --- RetryTx pre-processing: escrow transfer and prepaid gas ---
-        // Track retry pre-exec state so we can undo it if the inner execution
-        // errors out before the outer state_transition can revert.
-        let mut retry_pre_exec_undo: Option<(Address, U256, Address, U256)> = None;
+        let mut retry_state_checkpoint = None;
         let mut retry_context = None;
         if is_retry_tx && let Some(info) = recovered.tx().retry_tx_info() {
             let current_time = {
@@ -1512,6 +1603,13 @@ where
             };
             let overlay = &mut self.state_overlay;
             let db: &mut State<DB> = self.inner.evm_mut().db_mut();
+            let escrow = retryables::retryable_escrow_address(info.ticket_id);
+            retry_state_checkpoint = Some(RetryStateCheckpoint::capture(
+                db,
+                [sender, escrow, arb_storage::ARBOS_STATE_ADDRESS],
+                &self.touched_accounts,
+                &self.zombie_accounts,
+            ));
 
             // Open the retryable ticket. Scoped so `arb_state`'s borrow of
             // `db` is released before the balance-op closures below reborrow it.
@@ -1529,7 +1627,6 @@ where
             match retryable {
                 Ok(Some(_)) => {
                     // Transfer call value from escrow to sender.
-                    let escrow = retryables::retryable_escrow_address(info.ticket_id);
                     let value = recovered.tx().value();
 
                     // Go's TransferBalance calls CreateZombieIfDeleted(from)
@@ -1605,8 +1702,6 @@ where
                     let _ = arb_util::mint_balance(&sender, prepaid, |f, t, a| {
                         apply_balance_op(db, overlay, f, t, a)
                     });
-                    retry_pre_exec_undo = Some((sender, prepaid, escrow, value));
-
                     // Record the pre-exec synthetic credits (escrow value +
                     // prepaid gas) as transitions now. The EVM's own commit
                     // would otherwise capture the transient prepaid mint as
@@ -2002,13 +2097,14 @@ where
             self.precompile_ctx.set_redeemer(redeemer);
         }
 
-        let retry_undo = retry_pre_exec_undo;
-        let rollback_pre_exec_state =
+        let mut rollback_pre_exec_state =
             |this: &mut Self, units: u64| -> Result<(), BlockExecutionError> {
                 this.precompile_ctx.reset_tx();
-                let overlay = &mut this.state_overlay;
                 let db: &mut State<DB> = this.inner.evm_mut().db_mut();
-                if units > 0 {
+                if let Some(checkpoint) = retry_state_checkpoint.take() {
+                    checkpoint.restore(db, &mut this.touched_accounts, &mut this.zombie_accounts);
+                    this.state_overlay.reset_tx();
+                } else if units > 0 {
                     let arb_state = ArbosState::open(db, SystemBurner::new(None, false))
                         .map_err(BlockExecutionError::other)?;
                     // SAFETY: see `Storage::state_mut()` invariant.
@@ -2016,25 +2112,6 @@ where
                     let _ = arb_state
                         .l1_pricing_state
                         .subtract_from_units_since_update(state_ref, units);
-                }
-                if let Some((retry_sender, prepaid, escrow, escrow_value)) = retry_undo {
-                    if !prepaid.is_zero() {
-                        let _ = arb_util::burn_balance(&retry_sender, prepaid, |f, t, a| {
-                            apply_balance_op(db, overlay, f, t, a)
-                        });
-                    }
-                    if !escrow_value.is_zero() {
-                        // Rollback path: best-effort return of the value we just
-                        // transferred from escrow. If the retry tx fails its
-                        // pre-checks, simply discarding the typed shortfall keeps
-                        // the rollback idempotent with the historic behavior.
-                        let _ = arb_util::transfer_balance(
-                            Some(&retry_sender),
-                            Some(&escrow),
-                            escrow_value,
-                            |f, t, a| apply_balance_op(db, overlay, f, t, a),
-                        );
-                    }
                 }
                 Ok(())
             };
