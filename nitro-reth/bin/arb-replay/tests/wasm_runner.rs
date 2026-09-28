@@ -42,9 +42,8 @@ struct RunnerEnv {
     create_evm_data: Option<EvmDataCall>,
     new_program: Option<NewProgramCall>,
     start_program: Option<u32>,
-    next_request: usize,
-    calls: Vec<String>,
-    responses: Vec<SetResponseCall>,
+    next_request: u32,
+    calls: Vec<Call>,
     wavmio: WavmioState,
 }
 
@@ -120,6 +119,16 @@ struct SetResponseCall {
     gas: u64,
     result: Vec<u8>,
     raw_data: Vec<u8>,
+}
+
+/// One request-loop call as the guest made it, in order.
+#[derive(Debug, PartialEq)]
+enum Call {
+    GetRequest(u32),
+    GetRequestData(u32),
+    SetResponse(SetResponseCall),
+    SendResponse(u32),
+    Pop,
 }
 
 /// Canned results the mock runner reports back through the out-pointers.
@@ -333,14 +342,18 @@ fn mock_new_program(
     MOCK_MODULE_INDEX
 }
 
-/// The scripted session: one `SetTransientBytes32` request, then a successful done frame. Ids
-/// count up from `MOCK_REQUEST_ID`; a wrong id panics like the runner.
-fn scripted_request(data: &RunnerEnv, id: u32) -> (u32, Vec<u8>) {
-    let issued = MOCK_REQUEST_ID + data.next_request as u32;
+/// Panics like the runner when `id` is not the request it issued last.
+fn expect_id(data: &RunnerEnv, id: u32) {
+    let issued = MOCK_REQUEST_ID + data.next_request;
     assert_eq!(
         id, issued,
         "guest used request id {id}, runner issued {issued}"
     );
+}
+
+/// The scripted session: one `SetTransientBytes32` request, then a successful done frame.
+fn scripted_request(data: &RunnerEnv, id: u32) -> (u32, Vec<u8>) {
+    expect_id(data, id);
     match data.next_request {
         0 => (MOCK_REQUEST_TYPE, MOCK_REQUEST_DATA.to_vec()),
         1 => (
@@ -360,7 +373,7 @@ fn mock_start_program(mut ctx: FunctionEnvMut<RunnerEnv>, module: u32) -> u32 {
 /// Mock `programs.get_request`: logs the call, writes the scripted length, hands back the type.
 fn mock_get_request(mut ctx: FunctionEnvMut<RunnerEnv>, id: u32, len_ptr: GuestPtr) -> u32 {
     let (data, store) = ctx.data_and_store_mut();
-    data.calls.push(format!("get_request({id})"));
+    data.calls.push(Call::GetRequest(id));
     let (req_type, payload) = scripted_request(data, id);
     let mut mem = WasmerMem::new(data.memory(), store);
     mem.write_u32(len_ptr, payload.len() as u32);
@@ -370,13 +383,13 @@ fn mock_get_request(mut ctx: FunctionEnvMut<RunnerEnv>, id: u32, len_ptr: GuestP
 /// Mock `programs.get_request_data`: logs the call and writes the scripted payload.
 fn mock_get_request_data(mut ctx: FunctionEnvMut<RunnerEnv>, id: u32, data_ptr: GuestPtr) {
     let (data, store) = ctx.data_and_store_mut();
-    data.calls.push(format!("get_request_data({id})"));
+    data.calls.push(Call::GetRequestData(id));
     let (_, payload) = scripted_request(data, id);
     let mut mem = WasmerMem::new(data.memory(), store);
     mem.write_slice(data_ptr, &payload);
 }
 
-/// Mock `programs.set_response`: logs the call and records every argument.
+/// Mock `programs.set_response`: logs the call with every argument.
 fn mock_set_response(
     mut ctx: FunctionEnvMut<RunnerEnv>,
     id: u32,
@@ -387,28 +400,27 @@ fn mock_set_response(
     raw_data_len: u32,
 ) {
     let (data, store) = ctx.data_and_store_mut();
-    data.calls.push(format!("set_response({id})"));
     let mem = WasmerMem::new(data.memory(), store);
-    data.responses.push(SetResponseCall {
+    data.calls.push(Call::SetResponse(SetResponseCall {
         id,
         gas,
         result: mem.read_slice(result_ptr, result_len as usize),
         raw_data: mem.read_slice(raw_data_ptr, raw_data_len as usize),
-    });
+    }));
 }
 
 /// Mock `programs.send_response`: logs the call, advances the script, hands back the next id.
 fn mock_send_response(mut ctx: FunctionEnvMut<RunnerEnv>, id: u32) -> u32 {
     let data = ctx.data_mut();
-    data.calls.push(format!("send_response({id})"));
-    scripted_request(data, id);
+    data.calls.push(Call::SendResponse(id));
+    expect_id(data, id);
     data.next_request += 1;
-    MOCK_REQUEST_ID + data.next_request as u32
+    MOCK_REQUEST_ID + data.next_request
 }
 
 /// Mock `programs.pop`: logs the call.
 fn mock_pop(mut ctx: FunctionEnvMut<RunnerEnv>) {
-    ctx.data_mut().calls.push("pop".into());
+    ctx.data_mut().calls.push(Call::Pop);
 }
 
 impl HasMemory for RunnerEnv {
@@ -838,37 +850,37 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
         env.program_prepare.is_none(),
         "guest prepared although the runner said no"
     );
-    let config = arb_replay::STYLUS_CONFIG_PARAMS;
+    let prog_params = arb_replay::PROG_PARAMS;
     assert_eq!(
         env.create_stylus_config,
         Some(StylusConfigCall {
-            version: u32::from(config.version),
-            max_depth: config.max_depth,
-            ink_price: config.ink_price,
-            debug: u32::from(arb_replay::ACTIVATION_PARAMS.debug),
+            version: u32::from(prog_params.version),
+            max_depth: prog_params.max_depth,
+            ink_price: prog_params.ink_price,
+            debug: u32::from(prog_params.debug_mode),
         }),
         "guest passed unexpected create_stylus_config arguments"
     );
-    let evm_data = arb_replay::EVM_DATA_PARAMS;
+    let evm_data = arb_replay::EVM_DATA;
     assert_eq!(
         env.create_evm_data,
         Some(EvmDataCall {
             arbos_version: evm_data.arbos_version,
-            block_basefee: evm_data.block_basefee,
+            block_basefee: evm_data.block_basefee.0,
             chain_id: evm_data.chain_id,
-            block_coinbase: evm_data.block_coinbase,
+            block_coinbase: evm_data.block_coinbase.into_array(),
             block_gas_limit: evm_data.block_gas_limit,
             block_number: evm_data.block_number,
             block_timestamp: evm_data.block_timestamp,
-            contract_address: evm_data.contract_address,
-            module_hash: params.module_hash,
-            msg_sender: evm_data.msg_sender,
-            msg_value: evm_data.msg_value,
-            tx_gas_price: evm_data.tx_gas_price,
-            tx_origin: evm_data.tx_origin,
+            contract_address: evm_data.contract_address.into_array(),
+            module_hash: evm_data.module_hash.0,
+            msg_sender: evm_data.msg_sender.into_array(),
+            msg_value: evm_data.msg_value.0,
+            tx_gas_price: evm_data.tx_gas_price.0,
+            tx_origin: evm_data.tx_origin.into_array(),
             cached: u32::from(evm_data.cached),
             reentrant: evm_data.reentrant,
-            storage_cache_limit: 0,
+            storage_cache_limit: evm_data.storage_cache_limit,
         }),
         "guest passed unexpected create_evm_data_v3 arguments"
     );
@@ -890,29 +902,24 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
     );
     let first = MOCK_REQUEST_ID;
     let done = MOCK_REQUEST_ID + 1;
+    let response = arb_replay::SET_RESPONSE_PARAMS;
     assert_eq!(
         env.calls,
         [
-            format!("get_request({first})"),
-            format!("get_request_data({first})"),
-            format!("set_response({first})"),
-            format!("send_response({first})"),
-            format!("get_request({done})"),
-            format!("get_request_data({done})"),
-            "pop".to_owned(),
+            Call::GetRequest(first),
+            Call::GetRequestData(first),
+            Call::SetResponse(SetResponseCall {
+                id: first,
+                gas: response.gas,
+                result: response.result.to_vec(),
+                raw_data: response.raw_data.to_vec(),
+            }),
+            Call::SendResponse(first),
+            Call::GetRequest(done),
+            Call::GetRequestData(done),
+            Call::Pop,
         ],
         "guest's request loop deviates from CallProgramLoop"
-    );
-    let response = arb_replay::SET_RESPONSE_PARAMS;
-    assert_eq!(
-        env.responses,
-        [SetResponseCall {
-            id: first,
-            gas: response.gas,
-            result: response.result.to_vec(),
-            raw_data: response.raw_data.to_vec(),
-        }],
-        "guest passed unexpected set_response arguments"
     );
     assert!(
         stdout.contains(&format!(
@@ -1032,14 +1039,13 @@ fn replay_wasm_prepares_when_the_runner_asks() {
     run_guest(&mut store, &instance).expect("guest must succeed when the runner asks to prepare");
 
     let activation = arb_replay::ACTIVATION_PARAMS;
-    let prepare = arb_replay::PREPARE_PARAMS;
     assert_eq!(
         func_env.as_ref(&store).program_prepare,
         Some(PrepareCall {
             wasm: wat::parse_str(arb_replay::ACTIVATE_FIXTURE_WAT).expect("compile fixture wat"),
             module_hash: arb_replay::NEW_PROGRAM_PARAMS.module_hash,
             codehash: activation.codehash,
-            max_wasm_size: prepare.max_wasm_size,
+            max_wasm_size: arb_replay::PREPARE_MAX_WASM_SIZE,
             page_limit: u32::from(activation.page_limit),
             debug: u32::from(activation.debug),
             stylus_version: u32::from(activation.stylus_version),

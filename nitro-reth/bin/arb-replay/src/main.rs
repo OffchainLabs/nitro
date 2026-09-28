@@ -3,8 +3,8 @@
 //! Seed of the classic replay entrypoint (replay.wasm design doc, P3).
 //!
 //! For now it only proves the wasm build works end to end: brotli round-trips through
-//! the `arbcompress` host imports, Stylus activation reaches the `programs` host
-//! module, and the replay driver's inputs flow through the `wavmio` imports.
+//! the `arbcompress` host imports, a Stylus program activates and runs through the
+//! `programs` host module, and the replay driver's inputs flow through the `wavmio` imports.
 
 use std::mem::MaybeUninit;
 
@@ -73,56 +73,27 @@ fn stylus_activation() {
 /// answering it with the fixture response, then the outcome.
 #[cfg(target_family = "wasm")]
 fn stylus_program_lifecycle() {
-    use alloy_primitives::{Address, B256, hex};
+    use alloy_primitives::hex;
     use arb_stylus::Gas;
-    use arbos::programs::types::{EvmData, ProgParams};
 
     let activation = arb_replay::ACTIVATION_PARAMS;
-    let prepare = arb_replay::PREPARE_PARAMS;
-    let config = arb_replay::STYLUS_CONFIG_PARAMS;
-    let evm_data_params = arb_replay::EVM_DATA_PARAMS;
     let params = arb_replay::NEW_PROGRAM_PARAMS;
     let response = arb_replay::SET_RESPONSE_PARAMS;
     arb_stylus::prepare_program(
         &params.module_hash,
         &activation.codehash,
-        prepare.max_wasm_size,
+        arb_replay::PREPARE_MAX_WASM_SIZE,
         activation.page_limit,
         activation.debug,
         activation.stylus_version,
         || wat::parse_str(arb_replay::ACTIVATE_FIXTURE_WAT).expect("compile activation fixture"),
     );
-    let prog_params = ProgParams {
-        version: config.version,
-        max_depth: config.max_depth,
-        ink_price: config.ink_price,
-        debug_mode: activation.debug,
-    };
-    let evm_data = EvmData {
-        arbos_version: evm_data_params.arbos_version,
-        block_basefee: B256::from(evm_data_params.block_basefee),
-        chain_id: evm_data_params.chain_id,
-        block_coinbase: Address::from(evm_data_params.block_coinbase),
-        block_gas_limit: evm_data_params.block_gas_limit,
-        block_number: evm_data_params.block_number,
-        block_timestamp: evm_data_params.block_timestamp,
-        contract_address: Address::from(evm_data_params.contract_address),
-        module_hash: B256::from(params.module_hash),
-        msg_sender: Address::from(evm_data_params.msg_sender),
-        msg_value: B256::from(evm_data_params.msg_value),
-        tx_gas_price: B256::from(evm_data_params.tx_gas_price),
-        tx_origin: Address::from(evm_data_params.tx_origin),
-        reentrant: evm_data_params.reentrant,
-        cached: evm_data_params.cached,
-        tracing: false,
-        storage_cache_limit: 0,
-    };
     let (gas_left, status, output) = arb_stylus::call_program_loop(
         &params.module_hash,
         params.calldata,
         params.gas,
-        &evm_data,
-        &prog_params,
+        &arb_replay::EVM_DATA,
+        &arb_replay::PROG_PARAMS,
         |method, payload| {
             println!(
                 "arb-replay stylus request: {method:?} {}",
@@ -138,7 +109,7 @@ fn stylus_program_lifecycle() {
     println!(
         "arb-replay stylus program: ok (gas left {}, status {}, output {})",
         gas_left.0,
-        status as u8,
+        u8::from(status),
         hex::encode(&output),
     );
 }

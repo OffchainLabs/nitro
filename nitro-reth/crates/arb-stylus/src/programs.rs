@@ -192,8 +192,8 @@ pub fn prepare_program(
     }
 }
 
-/// Port of `CallProgramLoop`: runs a linked program, answering its requests through `handler`.
-/// Returns the gas left, the program status and its output.
+/// Port of `CallProgramLoop`: links and runs an activated program, answering its requests
+/// through `handler`. Returns the gas left, the program status and its output.
 pub fn call_program_loop(
     module_hash: &[u8; 32],
     calldata: &[u8],
@@ -249,8 +249,8 @@ pub fn call_program_loop(
         if req_type < EVM_API_METHOD_REQ_OFFSET {
             unsafe { pop() };
             let status = UserOutcomeKind::try_from(req_type as u8).expect("bad program status");
-            let gas_left = u64::from_be_bytes(req_data[..8].try_into().expect("short done frame"));
-            return (Gas(gas_left), status, req_data[8..].to_vec());
+            let (gas_left, outs) = req_data.split_first_chunk::<8>().expect("short done frame");
+            return (Gas(u64::from_be_bytes(*gas_left)), status, outs.to_vec());
         }
         let method = EvmApiMethod::try_from(req_type - EVM_API_METHOD_REQ_OFFSET)
             .expect("unsupported request type");
