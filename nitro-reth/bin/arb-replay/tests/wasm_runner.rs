@@ -35,6 +35,8 @@ struct RunnerEnv {
     decompress_dictionary: Option<Dictionary>,
     activation: Option<ActivationCall>,
     fail_activation: bool,
+    create_stylus_config: Option<StylusConfigCall>,
+    create_evm_data: Option<EvmDataCall>,
     new_program: Option<NewProgramCall>,
     start_program: Option<u32>,
     get_request: Option<u32>,
@@ -56,6 +58,36 @@ struct ActivationCall {
     page_limit: u16,
     gas: u64,
     err_buf_len: u32,
+}
+
+/// `programs.create_stylus_config` arguments as recorded.
+#[derive(Debug, PartialEq)]
+struct StylusConfigCall {
+    version: u32,
+    max_depth: u32,
+    ink_price: u32,
+    debug: u32,
+}
+
+/// `programs.create_evm_data_v3` arguments as recorded; pointed-to bytes copied out.
+#[derive(Debug, PartialEq)]
+struct EvmDataCall {
+    arbos_version: u64,
+    block_basefee: [u8; 32],
+    chain_id: u64,
+    block_coinbase: [u8; 20],
+    block_gas_limit: u64,
+    block_number: u64,
+    block_timestamp: u64,
+    contract_address: [u8; 20],
+    module_hash: [u8; 32],
+    msg_sender: [u8; 20],
+    msg_value: [u8; 32],
+    tx_gas_price: [u8; 32],
+    tx_origin: [u8; 20],
+    cached: u32,
+    reentrant: u32,
+    storage_cache_limit: u32,
 }
 
 /// `programs.new_program` arguments as recorded; pointed-to bytes copied out.
@@ -85,6 +117,8 @@ const MOCK_INIT_GAS: u16 = 0x1234;
 const MOCK_CACHED_INIT_GAS: u16 = 0x0567;
 const MOCK_ACTIVATION_GAS_COST: u64 = 12_345;
 const MOCK_ACTIVATION_ERROR: &[u8] = b"mock activation rejection";
+const MOCK_CONFIG_HANDLE: u64 = 0x1111_2222_3333_4444;
+const MOCK_EVM_DATA_HANDLE: u64 = 0x5555_6666_7777_8888;
 const MOCK_MODULE_INDEX: u32 = 7;
 const MOCK_REQUEST_ID: u32 = 0x10001;
 const MOCK_NEXT_REQUEST_ID: u32 = 0x10002;
@@ -147,6 +181,67 @@ fn mock_activate_v2(
     mem.write_slice(module_hash_ptr, &MOCK_MODULE_HASH);
     mem.write_u64(gas_ptr, gas - MOCK_ACTIVATION_GAS_COST);
     0 // success
+}
+
+/// Mock `programs.create_stylus_config`: records every argument and hands back a fixed handle.
+fn mock_create_stylus_config(
+    mut ctx: FunctionEnvMut<RunnerEnv>,
+    version: u32,
+    max_depth: u32,
+    ink_price: u32,
+    debug: u32,
+) -> u64 {
+    ctx.data_mut().create_stylus_config = Some(StylusConfigCall {
+        version,
+        max_depth,
+        ink_price,
+        debug,
+    });
+    MOCK_CONFIG_HANDLE
+}
+
+/// Mock `programs.create_evm_data_v3`: records every argument and hands back a fixed handle.
+#[allow(clippy::too_many_arguments)]
+fn mock_create_evm_data_v3(
+    mut ctx: FunctionEnvMut<RunnerEnv>,
+    arbos_version: u64,
+    block_basefee_ptr: GuestPtr,
+    chain_id: u64,
+    block_coinbase_ptr: GuestPtr,
+    block_gas_limit: u64,
+    block_number: u64,
+    block_timestamp: u64,
+    contract_address_ptr: GuestPtr,
+    module_hash_ptr: GuestPtr,
+    msg_sender_ptr: GuestPtr,
+    msg_value_ptr: GuestPtr,
+    tx_gas_price_ptr: GuestPtr,
+    tx_origin_ptr: GuestPtr,
+    cached: u32,
+    reentrant: u32,
+    storage_cache_limit: u32,
+) -> u64 {
+    let (data, store) = ctx.data_and_store_mut();
+    let mem = WasmerMem::new(data.memory(), store);
+    data.create_evm_data = Some(EvmDataCall {
+        arbos_version,
+        block_basefee: mem.read_fixed(block_basefee_ptr),
+        chain_id,
+        block_coinbase: mem.read_fixed(block_coinbase_ptr),
+        block_gas_limit,
+        block_number,
+        block_timestamp,
+        contract_address: mem.read_fixed(contract_address_ptr),
+        module_hash: mem.read_fixed(module_hash_ptr),
+        msg_sender: mem.read_fixed(msg_sender_ptr),
+        msg_value: mem.read_fixed(msg_value_ptr),
+        tx_gas_price: mem.read_fixed(tx_gas_price_ptr),
+        tx_origin: mem.read_fixed(tx_origin_ptr),
+        cached,
+        reentrant,
+        storage_cache_limit,
+    });
+    MOCK_EVM_DATA_HANDLE
 }
 
 /// Mock `programs.new_program`: records every argument and hands back a fixed module index.
@@ -513,6 +608,8 @@ fn build_imports(store: &mut Store, func_env: &FunctionEnv<RunnerEnv>) -> Import
         },
         "programs" => {
             "activate_v2" => func!(mock_activate_v2),
+            "create_stylus_config" => func!(mock_create_stylus_config),
+            "create_evm_data_v3" => func!(mock_create_evm_data_v3),
             "new_program" => func!(mock_new_program),
             "start_program" => func!(mock_start_program),
             "get_request" => func!(mock_get_request),
@@ -637,19 +734,54 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
         "activation echo mismatch: {stdout:?}"
     );
 
-    // The programs section pins the `programs.new_program`, `programs.start_program`,
+    // The programs section pins the `programs.create_stylus_config`,
+    // `programs.create_evm_data_v3`, `programs.new_program`, `programs.start_program`,
     // `programs.get_request`, `programs.get_request_data`, `programs.set_response`,
-    // `programs.send_response` and `programs.pop` ABI: every argument arrives untouched, the
-    // module index flows from link to start, and the request id from start into both request
-    // reads, the response and its send.
+    // `programs.send_response` and `programs.pop` ABI: every argument arrives untouched, both
+    // handles flow from create into link, the module index from link to start, and the request
+    // id from start into both request reads, the response and its send.
+    let config = arb_replay::STYLUS_CONFIG_PARAMS;
+    assert_eq!(
+        env.create_stylus_config,
+        Some(StylusConfigCall {
+            version: u32::from(config.version),
+            max_depth: config.max_depth,
+            ink_price: config.ink_price,
+            debug: u32::from(config.debug),
+        }),
+        "guest passed unexpected create_stylus_config arguments"
+    );
+    let evm_data = arb_replay::EVM_DATA_PARAMS;
     let params = arb_replay::NEW_PROGRAM_PARAMS;
+    assert_eq!(
+        env.create_evm_data,
+        Some(EvmDataCall {
+            arbos_version: evm_data.arbos_version,
+            block_basefee: evm_data.block_basefee,
+            chain_id: evm_data.chain_id,
+            block_coinbase: evm_data.block_coinbase,
+            block_gas_limit: evm_data.block_gas_limit,
+            block_number: evm_data.block_number,
+            block_timestamp: evm_data.block_timestamp,
+            contract_address: evm_data.contract_address,
+            module_hash: params.module_hash,
+            msg_sender: evm_data.msg_sender,
+            msg_value: evm_data.msg_value,
+            tx_gas_price: evm_data.tx_gas_price,
+            tx_origin: evm_data.tx_origin,
+            cached: u32::from(evm_data.cached),
+            reentrant: evm_data.reentrant,
+            storage_cache_limit: 0,
+        }),
+        "guest passed unexpected create_evm_data_v3 arguments"
+    );
     assert_eq!(
         env.new_program,
         Some(NewProgramCall {
             module_hash: params.module_hash,
             calldata: params.calldata.to_vec(),
-            config: params.config,
-            evm_data: params.evm_data,
+            config: MOCK_CONFIG_HANDLE,
+            evm_data: MOCK_EVM_DATA_HANDLE,
             gas: params.gas,
         }),
         "guest passed unexpected new_program arguments"
