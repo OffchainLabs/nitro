@@ -12,7 +12,7 @@ rust-version.workspace = true
 
 [dependencies]
 bytes = { workspace = true }
-caller-env = { workspace = true, features = ["wasmer_traits"] }
+caller-env = { workspace = true, features = ["brotli", "wasmer_traits"] }
 hex = { workspace = true, features = ["alloc"] }
 rand = { workspace = true }
 replay-io = { workspace = true }
