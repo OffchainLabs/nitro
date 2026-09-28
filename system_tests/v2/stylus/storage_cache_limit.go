@@ -50,6 +50,10 @@ func testRunStylusStorageCacheLimit(env *systest.Env) {
 	_, err = env.L2.Client.CallContract(env.Ctx, ethereum.CallMsg{To: &multicall, Gas: 1e9, Data: storeArgs}, nil)
 	env.ErrorContains(err, programs.ErrStorageCacheLimitExceeded.Error())
 
-	limitTx := env.L2.Info.PrepareTxTo("Owner", &multicall, 1e9, nil, storeArgs)
+	// A refused tx still takes a nonce from the local counter, so it comes from
+	// an account nothing else sends from.
+	env.L2.Info.GenerateAccount("Refused")
+	limitTx := env.L2.Info.PrepareTxTo("Refused", &multicall, 1e9, nil, storeArgs)
+	env.L2.TransferBalance("Faucet", "Refused", limitTx.Cost())
 	env.ErrorContains(env.L2.Client.SendTransaction(env.Ctx, limitTx), state.ErrSeqFilter.Error())
 }
