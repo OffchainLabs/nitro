@@ -14,8 +14,7 @@ import (
 
 var fastConfirmTests = []systest.Scenario{
 	systest.Test(testRunFastConfirmation, systest.WithStakingValidation(), systest.WithFastConfirmation()),
-	systest.Test(testRunWithdrawalNormalConfirmation, systest.Named("FastConfirmationWithdrawal"),
-		systest.WithStakingValidation(), systest.WithFastConfirmation()),
+	systest.Test(testRunFastConfirmationWithdrawal, systest.WithStakingValidation(), systest.WithFastConfirmation()),
 	systest.Test(testRunSafeFastConfirmation, systest.WithStakingValidation(), systest.WithSafeFastConfirmation()),
 	systest.Test(testRunSafeFastConfirmationWithoutQuorum, systest.WithStakingValidation(), systest.WithSafeFastConfirmationWithoutQuorum()),
 }
@@ -28,6 +27,12 @@ func testRunFastConfirmation(env *systest.Env) {
 	env.WaitForL1State("an assertion to be fast-confirmed", func() bool {
 		return latestConfirmed(env, rollup) != genesis
 	})
+}
+
+// testRunFastConfirmationWithdrawal is a separate func because RunScenarios
+// matches by func pointer. A func shared with TestWithdrawal would run in both.
+func testRunFastConfirmationWithdrawal(env *systest.Env) {
+	testRunWithdrawalNormalConfirmation(env)
 }
 
 // latestConfirmed reads the confirmed assertion's hash. BOLD identifies an
