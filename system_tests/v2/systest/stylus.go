@@ -92,7 +92,8 @@ func (h *L2Handle) ActivateWasmTx(from string, program common.Address) *types.Tr
 	auth := h.TransactOpts(from)
 	// ArbWasm refunds whatever the data fee leaves of the value.
 	auth.Value = big.NewInt(params.Ether)
-	// The limit is fixed because estimation fails on an activation set up to fail.
+	// The limit is fixed because a node refuses activation under gas estimation by
+	// default. An activation set up to fail would fail estimation too.
 	auth.GasLimit = 32_000_000
 	tx, err := arbWasm.ActivateProgram(&auth, program)
 	h.e.Require(err, "activate Stylus program %v", program)
