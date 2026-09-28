@@ -1,0 +1,27 @@
+[package]
+name = "arb-chain-state"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+description = "revm Database answering from a preimage oracle: the replay binary's state reads."
+
+[dependencies]
+alloy-primitives = { workspace = true, features = ["std"] }
+# The host-side oracle `OracleResolver` adapts.
+arb-wavmio = { workspace = true }
+# The content-addressed trie walk and header resolution.
+mel0-chain-storage = { workspace = true }
+revm = { workspace = true }
+revm-database-interface = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+alloy-consensus = { workspace = true }
+alloy-rlp = { workspace = true }
+mel0-chain-storage = { workspace = true, features = ["test-utils"] }
+
+[lints]
+workspace = true

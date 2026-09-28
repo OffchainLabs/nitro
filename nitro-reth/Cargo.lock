@@ -1038,6 +1038,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "arb-chain-state"
+version = "0.1.5"
+dependencies = [
+ "alloy-consensus",
+ "alloy-primitives",
+ "alloy-rlp",
+ "arb-wavmio",
+ "mel0-chain-storage",
+ "revm",
+ "revm-database-interface",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "arb-chainspec"
 version = "0.1.5"
 dependencies = [
