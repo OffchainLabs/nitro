@@ -97,10 +97,10 @@ const (
 type FastConfirmMode int
 
 const (
-	FastConfirmOff               FastConfirmMode = iota // no fast confirmer
-	FastConfirmValidator                                // the staking follower's own validator
-	FastConfirmSafe                                     // a Safe both staking followers' validators own, so neither confirms alone
-	FastConfirmSafeWithoutQuorum                        // the same Safe with only the first staker, so its threshold stays out of reach
+	FastConfirmOff               FastConfirmMode = iota
+	FastConfirmValidator                         // the staking follower's own validator
+	FastConfirmSafe                              // a Safe both staking followers' validators own, so neither confirms alone
+	FastConfirmSafeWithoutQuorum                 // the same Safe with only the first staker, so its threshold stays out of reach
 )
 
 // Spec is the resolved per-variant config. Scenarios receive it by value on
