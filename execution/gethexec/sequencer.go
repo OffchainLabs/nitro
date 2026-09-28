@@ -740,10 +740,11 @@ func (s *Sequencer) publishTransactionToQueue(queueCtx context.Context, tx *type
 	// And hard threshold was enabled, this prevents spamming of read locks when not needed
 	if s.l1Reader != nil && config.ExpectedSurplusHardThreshold != "default" {
 		s.expectedSurplusMutex.RLock()
-		if s.expectedSurplusUpdated && s.expectedSurplus < int64(config.expectedSurplusHardThreshold) {
+		belowThreshold := s.expectedSurplusUpdated && s.expectedSurplus < int64(config.expectedSurplusHardThreshold)
+		s.expectedSurplusMutex.RUnlock()
+		if belowThreshold {
 			return errors.New("currently not accepting transactions due to expected surplus being below threshold")
 		}
-		s.expectedSurplusMutex.RUnlock()
 	}
 
 	sequencerBacklogGauge.Inc(1)
@@ -1604,9 +1605,19 @@ func (s *Sequencer) updateExpectedSurplus(ctx context.Context) (int64, error) {
 	}
 	l1GasPrice := header.BaseFee.Int64()
 
+	// The locally cached backlog now only feeds its gauge, not expectedSurplus.
 	// #nosec G115
-	backlogCallDataUnits := int64(s.execEngine.backlogCallDataUnits())
-	var backlogCost int64 // tx's cached calldata units are already scaled by TxDataNonZeroGasEIP2028 = 16, so we divide them by 16 while calculating cost for blobs and for EIP7623 pricing accordingly
+	cachedBacklogCallDataUnits := int64(s.execEngine.backlogCallDataUnits())
+
+	// Use unitsSinceUpdate (not the cache) as the backlog term: it resets in the same
+	// transition that debits the surplus, so the two terms stay aligned (no saw-tooth).
+	surplus, unsettledUnits, err := s.execEngine.getL1PricingSurplusAndUnitsSinceUpdate()
+	if err != nil {
+		return 0, fmt.Errorf("error encountered getting l1 pricing surplus while updating expectedSurplus: %w", err)
+	}
+	// #nosec G115
+	backlogCallDataUnits := int64(unsettledUnits)
+	var backlogCost int64 // backlog units are already scaled by TxDataNonZeroGasEIP2028 = 16, so we divide them by 16 while calculating cost for blobs and for EIP7623 pricing accordingly
 	switch s.config().ExpectedSurplusGasPriceMode {
 	case "CalldataPrice":
 		backlogCost = backlogCallDataUnits * header.BaseFee.Int64()
@@ -1657,15 +1668,11 @@ func (s *Sequencer) updateExpectedSurplus(ctx context.Context) (int64, error) {
 		return 0, fmt.Errorf("unrecognized ExpectedSurplusGasPriceMode: %s", s.config().ExpectedSurplusGasPriceMode)
 	}
 
-	surplus, err := s.execEngine.getL1PricingSurplus()
-	if err != nil {
-		return 0, fmt.Errorf("error encountered getting l1 pricing surplus while updating expectedSurplus: %w", err)
-	}
 	expectedSurplus := surplus - backlogCost
 
 	// update metrics
 	l1GasPriceGauge.Update(l1GasPrice)
-	callDataUnitsBacklogGauge.Update(backlogCallDataUnits)
+	callDataUnitsBacklogGauge.Update(cachedBacklogCallDataUnits)
 	currentSurplusGauge.Update(surplus)
 	expectedSurplusGauge.Update(expectedSurplus)
 	config := s.config()
@@ -1805,6 +1812,11 @@ func (s *Sequencer) startFilterSetReporting() {
 		}
 		return interval
 	})
+}
+
+// NonceFailureCount returns the number of nonce-too-high transactions parked for their predecessor.
+func (s *Sequencer) NonceFailureCount() int {
+	return s.nonceFailures.Len()
 }
 
 // QueuedTxCount returns the length of the incoming tx queue. It excludes the retry queue, parked

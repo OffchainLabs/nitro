@@ -13,7 +13,7 @@
 
 use std::{env, path::PathBuf, process::Command};
 
-use alloy_primitives::{Address, B256};
+use alloy_primitives::{Address, B256, hex};
 use caller_env::{
     ExecEnv, GuestPtr, MemAccess,
     wasip1_stub::host as wasi,
@@ -41,9 +41,19 @@ struct RunnerEnv {
     keccak_preimages: Vec<Vec<u8>>,
     ecrecover_calls: Vec<([u8; 32], [u8; 65])>,
     fail_ecrecovery: bool,
+    create_stylus_config: Option<StylusConfigCall>,
+    create_evm_data: Option<EvmDataCall>,
+    new_program: Option<NewProgramCall>,
+    start_program: Option<u32>,
+    get_request: Option<u32>,
+    get_request_data: Option<u32>,
+    set_response: Option<SetResponseCall>,
+    send_response: Option<u32>,
+    pops: u32,
+    wavmio: WavmioState,
 }
 
-/// Everything the guest passed to `programs.activate_v2`, for ABI pinning.
+/// `programs.activate_v2` arguments as recorded; in/out pointers by their inbound value.
 #[derive(Debug, PartialEq)]
 struct ActivationCall {
     wasm: Vec<u8>,
@@ -56,6 +66,55 @@ struct ActivationCall {
     err_buf_len: u32,
 }
 
+/// `programs.create_stylus_config` arguments as recorded.
+#[derive(Debug, PartialEq)]
+struct StylusConfigCall {
+    version: u32,
+    max_depth: u32,
+    ink_price: u32,
+    debug: u32,
+}
+
+/// `programs.create_evm_data_v3` arguments as recorded; pointed-to bytes copied out.
+#[derive(Debug, PartialEq)]
+struct EvmDataCall {
+    arbos_version: u64,
+    block_basefee: [u8; 32],
+    chain_id: u64,
+    block_coinbase: [u8; 20],
+    block_gas_limit: u64,
+    block_number: u64,
+    block_timestamp: u64,
+    contract_address: [u8; 20],
+    module_hash: [u8; 32],
+    msg_sender: [u8; 20],
+    msg_value: [u8; 32],
+    tx_gas_price: [u8; 32],
+    tx_origin: [u8; 20],
+    cached: u32,
+    reentrant: u32,
+    storage_cache_limit: u32,
+}
+
+/// `programs.new_program` arguments as recorded; pointed-to bytes copied out.
+#[derive(Debug, PartialEq)]
+struct NewProgramCall {
+    module_hash: [u8; 32],
+    calldata: Vec<u8>,
+    config: u64,
+    evm_data: u64,
+    gas: u64,
+}
+
+/// `programs.set_response` arguments as recorded; both slices copied out.
+#[derive(Debug, PartialEq)]
+struct SetResponseCall {
+    id: u32,
+    gas: u64,
+    result: Vec<u8>,
+    raw_data: Vec<u8>,
+}
+
 /// Canned results the mock runner reports back through the out-pointers.
 const MOCK_MODULE_HASH: [u8; 32] = [0x42; 32];
 const MOCK_FOOTPRINT: u16 = 77;
@@ -64,6 +123,14 @@ const MOCK_INIT_GAS: u16 = 0x1234;
 const MOCK_CACHED_INIT_GAS: u16 = 0x0567;
 const MOCK_ACTIVATION_GAS_COST: u64 = 12_345;
 const MOCK_ACTIVATION_ERROR: &[u8] = b"mock activation rejection";
+const MOCK_CONFIG_HANDLE: u64 = 0x1111_2222_3333_4444;
+const MOCK_EVM_DATA_HANDLE: u64 = 0x5555_6666_7777_8888;
+const MOCK_MODULE_INDEX: u32 = 7;
+const MOCK_REQUEST_ID: u32 = 0x10001;
+const MOCK_NEXT_REQUEST_ID: u32 = 0x10002;
+const MOCK_REQUEST_TYPE: u32 = 0x1000_0003;
+const MOCK_REQUEST_LEN: u32 = 96;
+const MOCK_REQUEST_DATA: [u8; MOCK_REQUEST_LEN as usize] = [0x5a; MOCK_REQUEST_LEN as usize];
 
 /// The canned public key the ecrecovery mock always answers with.
 fn mock_pubkey() -> [u8; 65] {
@@ -173,6 +240,143 @@ fn mock_activate_v2(
     0 // success
 }
 
+/// Mock `programs.create_stylus_config`: records every argument and hands back a fixed handle.
+fn mock_create_stylus_config(
+    mut ctx: FunctionEnvMut<RunnerEnv>,
+    version: u32,
+    max_depth: u32,
+    ink_price: u32,
+    debug: u32,
+) -> u64 {
+    ctx.data_mut().create_stylus_config = Some(StylusConfigCall {
+        version,
+        max_depth,
+        ink_price,
+        debug,
+    });
+    MOCK_CONFIG_HANDLE
+}
+
+/// Mock `programs.create_evm_data_v3`: records every argument and hands back a fixed handle.
+#[allow(clippy::too_many_arguments)]
+fn mock_create_evm_data_v3(
+    mut ctx: FunctionEnvMut<RunnerEnv>,
+    arbos_version: u64,
+    block_basefee_ptr: GuestPtr,
+    chain_id: u64,
+    block_coinbase_ptr: GuestPtr,
+    block_gas_limit: u64,
+    block_number: u64,
+    block_timestamp: u64,
+    contract_address_ptr: GuestPtr,
+    module_hash_ptr: GuestPtr,
+    msg_sender_ptr: GuestPtr,
+    msg_value_ptr: GuestPtr,
+    tx_gas_price_ptr: GuestPtr,
+    tx_origin_ptr: GuestPtr,
+    cached: u32,
+    reentrant: u32,
+    storage_cache_limit: u32,
+) -> u64 {
+    let (data, store) = ctx.data_and_store_mut();
+    let mem = WasmerMem::new(data.memory(), store);
+    data.create_evm_data = Some(EvmDataCall {
+        arbos_version,
+        block_basefee: mem.read_fixed(block_basefee_ptr),
+        chain_id,
+        block_coinbase: mem.read_fixed(block_coinbase_ptr),
+        block_gas_limit,
+        block_number,
+        block_timestamp,
+        contract_address: mem.read_fixed(contract_address_ptr),
+        module_hash: mem.read_fixed(module_hash_ptr),
+        msg_sender: mem.read_fixed(msg_sender_ptr),
+        msg_value: mem.read_fixed(msg_value_ptr),
+        tx_gas_price: mem.read_fixed(tx_gas_price_ptr),
+        tx_origin: mem.read_fixed(tx_origin_ptr),
+        cached,
+        reentrant,
+        storage_cache_limit,
+    });
+    MOCK_EVM_DATA_HANDLE
+}
+
+/// Mock `programs.new_program`: records every argument and hands back a fixed module index.
+fn mock_new_program(
+    mut ctx: FunctionEnvMut<RunnerEnv>,
+    module_hash_ptr: GuestPtr,
+    calldata_ptr: GuestPtr,
+    calldata_len: u32,
+    config: u64,
+    evm_data: u64,
+    gas: u64,
+) -> u32 {
+    let (data, store) = ctx.data_and_store_mut();
+    let mem = WasmerMem::new(data.memory(), store);
+    data.new_program = Some(NewProgramCall {
+        module_hash: mem.read_fixed(module_hash_ptr),
+        calldata: mem.read_slice(calldata_ptr, calldata_len as usize),
+        config,
+        evm_data,
+        gas,
+    });
+    MOCK_MODULE_INDEX
+}
+
+/// Mock `programs.start_program`: records the module and hands back a fixed request id.
+fn mock_start_program(mut ctx: FunctionEnvMut<RunnerEnv>, module: u32) -> u32 {
+    ctx.data_mut().start_program = Some(module);
+    MOCK_REQUEST_ID
+}
+
+/// Mock `programs.get_request`: records the id, writes a fixed length and hands back a fixed type.
+fn mock_get_request(mut ctx: FunctionEnvMut<RunnerEnv>, id: u32, len_ptr: GuestPtr) -> u32 {
+    let (data, store) = ctx.data_and_store_mut();
+    let mut mem = WasmerMem::new(data.memory(), store);
+    data.get_request = Some(id);
+    mem.write_u32(len_ptr, MOCK_REQUEST_LEN);
+    MOCK_REQUEST_TYPE
+}
+
+/// Mock `programs.get_request_data`: records the id and writes the fixed payload.
+fn mock_get_request_data(mut ctx: FunctionEnvMut<RunnerEnv>, id: u32, data_ptr: GuestPtr) {
+    let (data, store) = ctx.data_and_store_mut();
+    let mut mem = WasmerMem::new(data.memory(), store);
+    data.get_request_data = Some(id);
+    mem.write_slice(data_ptr, &MOCK_REQUEST_DATA);
+}
+
+/// Mock `programs.set_response`: records every argument.
+fn mock_set_response(
+    mut ctx: FunctionEnvMut<RunnerEnv>,
+    id: u32,
+    gas: u64,
+    result_ptr: GuestPtr,
+    result_len: u32,
+    raw_data_ptr: GuestPtr,
+    raw_data_len: u32,
+) {
+    let (data, store) = ctx.data_and_store_mut();
+    let mem = WasmerMem::new(data.memory(), store);
+    data.set_response = Some(SetResponseCall {
+        id,
+        gas,
+        result: mem.read_slice(result_ptr, result_len as usize),
+        raw_data: mem.read_slice(raw_data_ptr, raw_data_len as usize),
+    });
+}
+
+/// Mock `programs.send_response`: records the id and hands back a fixed next request id.
+fn mock_send_response(mut ctx: FunctionEnvMut<RunnerEnv>, id: u32) -> u32 {
+    ctx.data_mut().send_response = Some(id);
+    MOCK_NEXT_REQUEST_ID
+}
+
+/// Mock `programs.pop`: counts calls.
+fn mock_pop(mut ctx: FunctionEnvMut<RunnerEnv>) {
+    ctx.data_mut().pops += 1;
+}
+
 impl HasMemory for RunnerEnv {
     fn memory(&self) -> Memory {
         self.memory.clone().expect("memory not set in RunnerEnv")
@@ -253,6 +457,167 @@ fn mock_decompress(
     BrotliStatus::Success
 }
 
+/// State the wavmio mocks serve, with distinctive values (disjoint from the
+/// guest's `WAVMIO_PARAMS` fills) so misrouted registers can't false-pass.
+const SERVED_LAST_BLOCK: [u8; 32] = [0x60; 32];
+const SERVED_INBOX_POS: u64 = 13;
+const SERVED_POS_WITHIN: u64 = 100;
+/// Truthy but not 1: pins the guest's `!= 0` decode.
+const CERT_RESPONSE: u32 = 2;
+
+/// 70 bytes: two full chunks and a short third (32 + 32 + 6) — pins the loop.
+fn served_seq_msg() -> Vec<u8> {
+    (0..70).map(|i| i as u8).collect()
+}
+
+/// 64 bytes: the final chunk is empty, pinning the exact-boundary case.
+fn served_delayed_msg() -> Vec<u8> {
+    (0..64).map(|i| 0xFF - i as u8).collect()
+}
+
+/// 33 bytes: one full chunk plus one byte.
+fn served_preimage() -> Vec<u8> {
+    (0..33).map(|i| 0x80 + i as u8).collect()
+}
+
+/// A u64 global-state access, in call order — the guest's `advance_inbox_message`
+/// must show up as Get(0) immediately followed by Set(0, n + 1).
+#[derive(Debug, PartialEq)]
+enum U64Op {
+    Get(u32),
+    Set(u32, u64),
+}
+
+/// Everything the guest did to the `wavmio` namespace, for ABI pinning.
+struct WavmioState {
+    inbox_pos: u64,
+    pos_within: u64,
+    bytes32_reads: Vec<u32>,
+    bytes32_writes: Vec<(u32, [u8; 32])>,
+    u64_ops: Vec<U64Op>,
+    seq_reads: Vec<(u64, u32)>,
+    delayed_reads: Vec<(u64, u32)>,
+    preimage_reads: Vec<(u32, [u8; 32], u32)>,
+    cert_checks: Vec<(u32, [u8; 32])>,
+}
+
+impl Default for WavmioState {
+    fn default() -> Self {
+        Self {
+            inbox_pos: SERVED_INBOX_POS,
+            pos_within: SERVED_POS_WITHIN,
+            bytes32_reads: vec![],
+            bytes32_writes: vec![],
+            u64_ops: vec![],
+            seq_reads: vec![],
+            delayed_reads: vec![],
+            preimage_reads: vec![],
+            cert_checks: vec![],
+        }
+    }
+}
+
+fn mock_get_bytes32(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32, out_ptr: GuestPtr) {
+    let (data, store) = ctx.data_and_store_mut();
+    data.wavmio.bytes32_reads.push(idx);
+    assert_eq!(idx, 0, "guest read an unexpected bytes32 register");
+    let mut mem = WasmerMem::new(data.memory(), store);
+    mem.write_slice(out_ptr, &SERVED_LAST_BLOCK);
+}
+
+fn mock_set_bytes32(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32, src_ptr: GuestPtr) {
+    let (data, store) = ctx.data_and_store_mut();
+    let val = WasmerMem::new(data.memory(), store).read_fixed(src_ptr);
+    data.wavmio.bytes32_writes.push((idx, val));
+}
+
+fn mock_get_u64(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32) -> u64 {
+    let w = &mut ctx.data_mut().wavmio;
+    w.u64_ops.push(U64Op::Get(idx));
+    match idx {
+        0 => w.inbox_pos,
+        1 => w.pos_within,
+        _ => panic!("guest read unknown u64 register {idx}"),
+    }
+}
+
+fn mock_set_u64(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32, val: u64) {
+    let w = &mut ctx.data_mut().wavmio;
+    w.u64_ops.push(U64Op::Set(idx, val));
+    match idx {
+        0 => w.inbox_pos = val,
+        1 => w.pos_within = val,
+        _ => panic!("guest wrote unknown u64 register {idx}"),
+    }
+}
+
+fn mock_read_inbox(
+    mut ctx: FunctionEnvMut<RunnerEnv>,
+    msg_num: u64,
+    offset: u32,
+    out_ptr: GuestPtr,
+) -> u32 {
+    let (data, store) = ctx.data_and_store_mut();
+    data.wavmio.seq_reads.push((msg_num, offset));
+    write_chunk(
+        &mut WasmerMem::new(data.memory(), store),
+        &served_seq_msg(),
+        offset,
+        out_ptr,
+    )
+}
+
+fn mock_read_delayed(
+    mut ctx: FunctionEnvMut<RunnerEnv>,
+    seq_num: u64,
+    offset: u32,
+    out_ptr: GuestPtr,
+) -> u32 {
+    let (data, store) = ctx.data_and_store_mut();
+    data.wavmio.delayed_reads.push((seq_num, offset));
+    write_chunk(
+        &mut WasmerMem::new(data.memory(), store),
+        &served_delayed_msg(),
+        offset,
+        out_ptr,
+    )
+}
+
+fn mock_resolve_preimage(
+    mut ctx: FunctionEnvMut<RunnerEnv>,
+    ty: u32,
+    hash_ptr: GuestPtr,
+    offset: u32,
+    out_ptr: GuestPtr,
+) -> u32 {
+    let (data, store) = ctx.data_and_store_mut();
+    let mut mem = WasmerMem::new(data.memory(), store);
+    let hash = mem.read_fixed(hash_ptr);
+    data.wavmio.preimage_reads.push((ty, hash, offset));
+    write_chunk(&mut mem, &served_preimage(), offset, out_ptr)
+}
+
+fn mock_validate_certificate(
+    mut ctx: FunctionEnvMut<RunnerEnv>,
+    ty: u32,
+    hash_ptr: GuestPtr,
+) -> u32 {
+    let (data, store) = ctx.data_and_store_mut();
+    let hash = WasmerMem::new(data.memory(), store).read_fixed(hash_ptr);
+    data.wavmio.cert_checks.push((ty, hash));
+    CERT_RESPONSE
+}
+
+/// Serves up to 32 bytes of `data` at `offset`; the short chunk ends the guest's read loop.
+fn write_chunk(mem: &mut WasmerMem, data: &[u8], offset: u32, out_ptr: GuestPtr) -> u32 {
+    let offset = offset as usize;
+    let chunk = data
+        .get(offset..data.len().min(offset + 32))
+        .expect("guest read past served data");
+    mem.write_slice(out_ptr, chunk);
+    chunk.len() as u32
+}
+
 /// Extracts `(in, out)` from the guest's "(<in> -> <out> bytes)" report.
 fn parse_sizes(stdout: &str) -> (usize, usize) {
     let (_, tail) = stdout.split_once('(').expect("no sizes in guest output");
@@ -312,6 +677,25 @@ fn build_imports(store: &mut Store, func_env: &FunctionEnv<RunnerEnv>) -> Import
         },
         "programs" => {
             "activate_v2" => func!(mock_activate_v2),
+            "create_stylus_config" => func!(mock_create_stylus_config),
+            "create_evm_data_v3" => func!(mock_create_evm_data_v3),
+            "new_program" => func!(mock_new_program),
+            "start_program" => func!(mock_start_program),
+            "get_request" => func!(mock_get_request),
+            "get_request_data" => func!(mock_get_request_data),
+            "set_response" => func!(mock_set_response),
+            "send_response" => func!(mock_send_response),
+            "pop" => func!(mock_pop),
+        },
+        "wavmio" => {
+            "getGlobalStateBytes32" => func!(mock_get_bytes32),
+            "setGlobalStateBytes32" => func!(mock_set_bytes32),
+            "getGlobalStateU64" => func!(mock_get_u64),
+            "setGlobalStateU64" => func!(mock_set_u64),
+            "readInboxMessage" => func!(mock_read_inbox),
+            "readDelayedInboxMessage" => func!(mock_read_delayed),
+            "resolveTypedPreimage" => func!(mock_resolve_preimage),
+            "validateCertificate" => func!(mock_validate_certificate),
         },
     };
     let mut wasi_ns = wasi::exports(store, func_env);
@@ -461,6 +845,165 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
             "arb-replay ecrecovery: ok (signer {expected_signer})"
         )),
         "ecrecovery signer mismatch: {stdout:?}"
+    );
+
+    // The programs section pins the `programs.create_stylus_config`,
+    // `programs.create_evm_data_v3`, `programs.new_program`, `programs.start_program`,
+    // `programs.get_request`, `programs.get_request_data`, `programs.set_response`,
+    // `programs.send_response` and `programs.pop` ABI: every argument arrives untouched, both
+    // handles flow from create into link, the module index from link to start, and the request
+    // id from start into both request reads, the response and its send.
+    let config = arb_replay::STYLUS_CONFIG_PARAMS;
+    assert_eq!(
+        env.create_stylus_config,
+        Some(StylusConfigCall {
+            version: u32::from(config.version),
+            max_depth: config.max_depth,
+            ink_price: config.ink_price,
+            debug: u32::from(config.debug),
+        }),
+        "guest passed unexpected create_stylus_config arguments"
+    );
+    let evm_data = arb_replay::EVM_DATA_PARAMS;
+    let params = arb_replay::NEW_PROGRAM_PARAMS;
+    assert_eq!(
+        env.create_evm_data,
+        Some(EvmDataCall {
+            arbos_version: evm_data.arbos_version,
+            block_basefee: evm_data.block_basefee,
+            chain_id: evm_data.chain_id,
+            block_coinbase: evm_data.block_coinbase,
+            block_gas_limit: evm_data.block_gas_limit,
+            block_number: evm_data.block_number,
+            block_timestamp: evm_data.block_timestamp,
+            contract_address: evm_data.contract_address,
+            module_hash: params.module_hash,
+            msg_sender: evm_data.msg_sender,
+            msg_value: evm_data.msg_value,
+            tx_gas_price: evm_data.tx_gas_price,
+            tx_origin: evm_data.tx_origin,
+            cached: u32::from(evm_data.cached),
+            reentrant: evm_data.reentrant,
+            storage_cache_limit: 0,
+        }),
+        "guest passed unexpected create_evm_data_v3 arguments"
+    );
+    assert_eq!(
+        env.new_program,
+        Some(NewProgramCall {
+            module_hash: params.module_hash,
+            calldata: params.calldata.to_vec(),
+            config: MOCK_CONFIG_HANDLE,
+            evm_data: MOCK_EVM_DATA_HANDLE,
+            gas: params.gas,
+        }),
+        "guest passed unexpected new_program arguments"
+    );
+    assert_eq!(
+        env.start_program,
+        Some(MOCK_MODULE_INDEX),
+        "guest started a module other than the one new_program returned"
+    );
+    assert_eq!(
+        env.get_request,
+        Some(MOCK_REQUEST_ID),
+        "guest read a request other than the one start_program returned"
+    );
+    assert_eq!(
+        env.get_request_data,
+        Some(MOCK_REQUEST_ID),
+        "guest read request data other than the one start_program returned"
+    );
+    let response = arb_replay::SET_RESPONSE_PARAMS;
+    assert_eq!(
+        env.set_response,
+        Some(SetResponseCall {
+            id: MOCK_REQUEST_ID,
+            gas: response.gas,
+            result: response.result.to_vec(),
+            raw_data: response.raw_data.to_vec(),
+        }),
+        "guest passed unexpected set_response arguments"
+    );
+    assert_eq!(
+        env.send_response,
+        Some(MOCK_REQUEST_ID),
+        "guest sent a response for a request other than the one it answered"
+    );
+    assert_eq!(env.pops, 1, "guest must pop exactly once");
+    assert!(
+        stdout.contains(&format!(
+            "arb-replay stylus lifecycle: ok (module {MOCK_MODULE_INDEX}, req {MOCK_REQUEST_ID}, type {MOCK_REQUEST_TYPE}, len {MOCK_REQUEST_LEN}, data {}, next {MOCK_NEXT_REQUEST_ID})",
+            hex::encode(MOCK_REQUEST_DATA),
+        )),
+        "lifecycle echo mismatch: {stdout:?}"
+    );
+
+    // The wavmio section: the recorder pins the wire ABI — argument routing, the
+    // 32-byte chunk protocol, and register indices — while the echoed report pins
+    // that the served bytes survived the trip into the guest.
+    let p = arb_replay::WAVMIO_PARAMS;
+    let w = &env.wavmio;
+    assert_eq!(
+        w.bytes32_reads,
+        vec![0],
+        "unexpected bytes32 register reads"
+    );
+    assert_eq!(
+        w.u64_ops,
+        vec![
+            U64Op::Get(0), // inbox_position, echoed and reused as the msg_num
+            U64Op::Get(1), // position_within_message
+            U64Op::Set(1, SERVED_POS_WITHIN + 1),
+            U64Op::Get(0), // advance_inbox_message must be get-then-set
+            U64Op::Set(0, SERVED_INBOX_POS + 1),
+        ],
+        "unexpected u64 register traffic"
+    );
+    assert_eq!(
+        w.seq_reads,
+        vec![
+            (SERVED_INBOX_POS, 0),
+            (SERVED_INBOX_POS, 32),
+            (SERVED_INBOX_POS, 64)
+        ],
+        "sequencer read did not follow the 32-byte chunk protocol"
+    );
+    assert_eq!(
+        w.delayed_reads,
+        vec![
+            (p.delayed_seq_num, 0),
+            (p.delayed_seq_num, 32),
+            (p.delayed_seq_num, 64)
+        ],
+        "delayed read did not follow the 32-byte chunk protocol"
+    );
+    assert_eq!(
+        w.preimage_reads,
+        vec![(0, p.preimage_hash, 0), (0, p.preimage_hash, 32)], // 0 = Keccak256
+        "unexpected preimage resolution calls"
+    );
+    assert_eq!(
+        w.cert_checks,
+        vec![(3, p.cert_hash)], // 3 = DACertificate
+        "unexpected certificate checks"
+    );
+    assert_eq!(
+        w.bytes32_writes,
+        vec![(0, p.next_block_hash), (1, p.send_root)],
+        "unexpected bytes32 register writes"
+    );
+
+    let expected = format!(
+        "arb-replay wavmio: ok (block 0x{}, inbox {SERVED_INBOX_POS}, pos {SERVED_POS_WITHIN}, seq {}, delayed {}, preimage {}, cert true)",
+        "60".repeat(32),
+        hex::encode(served_seq_msg()),
+        hex::encode(served_delayed_msg()),
+        hex::encode(served_preimage()),
+    );
+    assert!(
+        stdout.contains(&expected),
+        "wavmio echo mismatch: {stdout:?}"
     );
 }
 

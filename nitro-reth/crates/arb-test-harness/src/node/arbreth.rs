@@ -2,7 +2,6 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use std::{
     collections::BTreeMap,
-    io::Write,
     path::PathBuf,
     process::{Child, Command, Stdio},
     sync::atomic::{AtomicU16, Ordering},
@@ -19,6 +18,7 @@ use super::common::{
 use crate::{
     Result,
     error::HarnessError,
+    genesis::genesis_from_fixture,
     messaging::L1Message,
     node::{
         ArbReceiptFields, Block, BlockId, ExecutionNode, NodeKind, NodeStartCtx, TxReceipt,
@@ -63,11 +63,11 @@ impl ArbrethProcess {
         }
         std::fs::create_dir_all(&workdir).map_err(HarnessError::Io)?;
 
-        let chain_path = workdir.join("chain.json");
-        let chain_bytes = serde_json::to_vec_pretty(&ctx.genesis)?;
-        std::fs::File::create(&chain_path)
-            .and_then(|mut f| f.write_all(&chain_bytes))
-            .map_err(HarnessError::Io)?;
+        let (chain_info, genesis) = genesis_from_fixture(ctx.genesis.clone(), ctx.l2_chain_id)?;
+        let chain_path = workdir.join("chain-info.json");
+        let genesis_path = workdir.join("genesis.json");
+        std::fs::write(&chain_path, serde_json::to_vec_pretty(&chain_info)?)?;
+        std::fs::write(&genesis_path, serde_json::to_vec_pretty(&genesis)?)?;
 
         let jwt_path = workdir.join("jwt.hex");
         let jwt_hex = if ctx.jwt_hex.is_empty() {
@@ -103,6 +103,7 @@ impl ArbrethProcess {
             )
             .arg("node")
             .arg(format!("--chain={}", chain_path.display()))
+            .arg(format!("--genesis={}", genesis_path.display()))
             .arg(format!("--datadir={}", datadir.display()))
             .arg("--http")
             .arg("--http.addr=127.0.0.1")

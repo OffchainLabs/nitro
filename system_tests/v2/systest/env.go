@@ -132,6 +132,32 @@ func (e *Env) WaitFor(desc string, fn func() bool) {
 	e.Require(waitFor(e.Ctx, desc, fn))
 }
 
+// l1BlocksPerPoll is how many parent-chain blocks WaitForL1State mines per
+// iteration. The devnet L1 mines on demand. A confirmation period elapses only
+// as fast as the wait mines through it.
+const l1BlocksPerPoll = 5
+
+// WaitForL1State polls fn until it reports true, mining parent-chain blocks
+// each iteration so the condition can be reached at all. Fails the test on
+// timeout, or if the scenario has no parent chain.
+func (e *Env) WaitForL1State(desc string, fn func() bool) {
+	e.t.Helper()
+	e.requireL1()
+	ctx, cancel := context.WithTimeout(e.Ctx, validationBackstop)
+	defer cancel()
+	e.Require(defaultBackoff.until(ctx, func() (bool, error) {
+		if fn() {
+			return true, nil
+		}
+		for range l1BlocksPerPoll {
+			if err := e.advanceL1ForPoll(ctx); err != nil {
+				return false, err
+			}
+		}
+		return false, nil
+	}), "waiting for %s", desc)
+}
+
 // Follower returns the first non-sequencer follower handle.
 func (e *Env) Follower() *L2Handle {
 	e.t.Helper()
@@ -161,9 +187,12 @@ func (e *Env) requireFollower() {
 }
 
 // waitFollowersSynced blocks until every follower executes the sequencer's
-// reachable message count, mining an L1 block while behind so batches post and
-// heads advance.
+// reachable message count and agrees on the header at that height, mining an
+// L1 block while behind so batches post and heads advance.
 func (e *Env) waitFollowersSynced() error {
+	if err := e.requireRunning(); err != nil {
+		return err
+	}
 	target, err := e.L2.Consensus.TxStreamer.GetMessageCount()
 	if err != nil {
 		return err
@@ -175,7 +204,10 @@ func (e *Env) waitFollowersSynced() error {
 	for _, f := range e.L2Followers {
 		var lastErr, sendErr error
 		var lastGot uint64
-		werr := waitFor(e.Ctx, "follower to execute sequencer message count", func() bool {
+		// Subscribe before the first read, so a change in between wakes the
+		// wait rather than being missed.
+		ingested, unsubscribe := f.Consensus.TxStreamer.SubscribeMessageCount()
+		werr := waitForNotified(e.Ctx, "follower to execute sequencer message count", ingested, func() bool {
 			got, err := f.Consensus.TxStreamer.GetProcessedMessageCount(e.Ctx)
 			lastErr = err
 			lastGot = uint64(got)
@@ -185,8 +217,14 @@ func (e *Env) waitFollowersSynced() error {
 			if got >= target {
 				return true
 			}
-			// The follower has no feed: it syncs from the L1 inbox, and the
-			// simulated L1 only mines on demand.
+			ingestedCount, err := f.Consensus.TxStreamer.GetMessageCount()
+			lastErr = err
+			if err != nil || ingestedCount >= target {
+				// Execution catches up on its own once the follower holds the messages.
+				return false
+			}
+			// The follower has no sequencer feed: it syncs from the L1 inbox,
+			// and the simulated L1 only mines on demand.
 			tx := e.L1.Info.PrepareTx("Faucet", "Faucet", e.L1.Info.TransferGas, common.Big1, nil)
 			if err := e.L1.Client.SendTransaction(e.Ctx, tx); err != nil {
 				sendErr = err
@@ -195,16 +233,43 @@ func (e *Env) waitFollowersSynced() error {
 			_, _ = ensureTxSucceededWithin(e.Ctx, e.L1.Client, tx, DefaultTxWaitTimeout)
 			return false
 		})
+		unsubscribe()
 		if sendErr != nil {
 			return fmt.Errorf("%s: advance L1: %w (at %d, want %d)", f.name, sendErr, lastGot, uint64(target))
 		}
 		if werr == nil {
+			if err := e.checkHeaderAtTarget(f, target); err != nil {
+				return err
+			}
 			continue
 		}
 		if lastErr != nil {
 			return fmt.Errorf("%s: %w (last poll error: %w)", f.name, werr, lastErr)
 		}
 		return fmt.Errorf("%s: %w (at %d, want %d)", f.name, werr, lastGot, uint64(target))
+	}
+	return nil
+}
+
+// checkHeaderAtTarget returns an error unless the follower's header at the
+// target height has the sequencer's hash. Equal counts show the same height,
+// not the same state.
+func (e *Env) checkHeaderAtTarget(f *L2Handle, target arbutil.MessageIndex) error {
+	if target == 0 {
+		return nil
+	}
+	lastMsgIdx := target - 1
+	blockNum := new(big.Int).SetUint64(e.L2.ExecNode.ExecEngine.MessageIndexToBlockNumber(lastMsgIdx))
+	seqHeader, err := e.L2.Client.HeaderByNumber(e.Ctx, blockNum)
+	if err != nil {
+		return fmt.Errorf("sequencer header at block %v: %w", blockNum, err)
+	}
+	followerHeader, err := f.Client.HeaderByNumber(e.Ctx, blockNum)
+	if err != nil {
+		return fmt.Errorf("%s: header at block %v: %w", f.name, blockNum, err)
+	}
+	if seqHeader.Hash() != followerHeader.Hash() {
+		return fmt.Errorf("%s: block %v hash %v, sequencer has %v", f.name, blockNum, followerHeader.Hash(), seqHeader.Hash())
 	}
 	return nil
 }

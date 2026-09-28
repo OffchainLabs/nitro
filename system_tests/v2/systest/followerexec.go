@@ -6,6 +6,7 @@ package systest
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -28,6 +29,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
+	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/ethereum/go-ethereum/triedb"
 
@@ -195,12 +197,23 @@ func spawnFollowerExec(t *testing.T, ctx context.Context, binPath string, initMs
 	return proc, nil
 }
 
-// followerExecChainSpec rebuilds the harness's L2 genesis from the init message on a
-// preimage-recording trie and dumps it into a geth-genesis chain spec for the exec client.
+// followerExecChainSpec rebuilds the harness's L2 genesis from the init message and
+// embeds it in the chain-info document expected by arb-reth.
 func followerExecChainSpec(t *testing.T, initMsg *arbostypes.ParsedInitMessage) ([]byte, error) {
 	chainConfig := initMsg.ChainConfig
 	if chainConfig == nil {
 		return nil, errors.New("init message carries no chain config")
+	}
+	serializedChainConfig := initMsg.SerializedChainConfig
+	if len(serializedChainConfig) == 0 {
+		var err error
+		serializedChainConfig, err = json.Marshal(chainConfig)
+		if err != nil {
+			return nil, fmt.Errorf("marshal chain config: %w", err)
+		}
+	}
+	if !json.Valid(serializedChainConfig) {
+		return nil, errors.New("init message carries invalid serialized chain config")
 	}
 	info := arbtest.NewArbTestInfo(t, chainConfig.ChainID)
 
@@ -252,18 +265,30 @@ func followerExecChainSpec(t *testing.T, initMsg *arbostypes.ParsedInitMessage) 
 	// Header values mirror the harness genesis; the exec client force-overrides
 	// them anyway when config.arbitrum.InitialArbOSVersion is set.
 	gen := &core.Genesis{
-		Config:     chainConfig,
-		Alloc:      alloc,
-		Nonce:      1,
-		Difficulty: big.NewInt(1),
-		GasLimit:   l2pricing.GethBlockGasLimit,
-		BaseFee:    big.NewInt(l2pricing.InitialBaseFeeWei),
+		Alloc:                 alloc,
+		Nonce:                 1,
+		Difficulty:            big.NewInt(1),
+		GasLimit:              l2pricing.GethBlockGasLimit,
+		BaseFee:               big.NewInt(l2pricing.InitialBaseFeeWei),
+		SerializedChainConfig: string(serializedChainConfig),
 	}
-	out, err := gen.MarshalJSON()
+	initialL1BaseFee := initMsg.InitialL1BaseFee
+	if initialL1BaseFee == nil {
+		initialL1BaseFee = arbostypes.DefaultInitialL1BaseFee
+	}
+	gen.ArbOSInit = &params.ArbOSInit{InitialL1BaseFee: initialL1BaseFee}
+	genesisJSON, err := gen.MarshalJSON()
 	if err != nil {
-		return nil, fmt.Errorf("marshal chain spec: %w", err)
+		return nil, fmt.Errorf("marshal Nitro genesis: %w", err)
 	}
-	return out, nil
+	chainInfoJSON, err := json.Marshal(map[string]json.RawMessage{
+		"chain-config": serializedChainConfig,
+		"genesis":      genesisJSON,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal chain info: %w", err)
+	}
+	return chainInfoJSON, nil
 }
 
 // awaitReady polls until the node answers eth_chainId, keeping the connection.
@@ -425,6 +450,8 @@ func (b *builder) followerExecEligible(sp scheduleParams) string {
 		return "chain config override changes the genesis"
 	case len(b.followerExecOverrides) > 0:
 		return "follower exec-config overrides only apply to the in-process geth follower"
+	case b.skipExternalFollower:
+		return "the scenario needs an in-process follower"
 	}
 	return ""
 }

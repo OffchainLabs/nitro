@@ -269,10 +269,27 @@ func WithoutChainOwner() TestOption {
 	}
 }
 
+// WithExclusive runs the test alone, for a test that changes process-wide
+// state other tests read. Panics if applied twice.
+func WithExclusive() TestOption {
+	return func(b *builder) {
+		if b.exclusive {
+			panic("systest: WithExclusive applied twice")
+		}
+		b.exclusive = true
+	}
+}
+
 // WithRPCEndpoints exposes HTTP+WS on the L2 stack so tests can dial
 // L2Handle.HTTPClient / WSClient. Off by default — tests use the in-process Client.
 func WithRPCEndpoints() TestOption {
 	return func(b *builder) { b.exposeRPC = true }
+}
+
+// WithAddressFilter enables transaction filtering on the sequencer, starting
+// from an empty list that L2Handle.SetFilteredAddresses replaces.
+func WithAddressFilter() TestOption {
+	return func(b *builder) { b.addressFilter = true }
 }
 
 // WithPostHook appends a hook run after the scenario completes without a fatal
@@ -300,6 +317,18 @@ func WithExecConfigOverride(f func(*gethexec.Config)) TestOption {
 // node only. Same contract as WithExecConfigOverride.
 func WithFollowerExecConfigOverride(f func(*gethexec.Config)) TestOption {
 	return func(b *builder) { b.followerExecOverrides = append(b.followerExecOverrides, f) }
+}
+
+// WithoutExternalFollower opts the scenario out of -systest.follower-exec, as a
+// scenario that stops or restarts a node needs.
+func WithoutExternalFollower() TestOption {
+	return func(b *builder) { b.skipExternalFollower = true }
+}
+
+// WithRestartableNode pins an on-disk engine and opts out of the external follower,
+// as Restart needs. Combining the option with WithDBEngine or MatrixDBEngine panics at init.
+func WithRestartableNode() TestOption {
+	return Compose(WithDBEngine(DBEnginePebble), WithoutExternalFollower())
 }
 
 // WithNodeConfigOverride mutates the consensus (arbnode) config of every L2

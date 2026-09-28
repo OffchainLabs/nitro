@@ -8,7 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"sync"
 	"time"
+
+	"github.com/johannesboyne/gofakes3"
 
 	ethereum "github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
@@ -200,6 +203,33 @@ type L2Handle struct {
 	// Consensus is the L2 consensus node. Exposed so scenarios can reach the
 	// parent-chain data source (batch counts/metadata) on L1 topologies.
 	Consensus *arbnode.Node
+
+	addressFilter gofakes3.Backend
+
+	// boot is nil on the external follower.
+	boot *nodeBoot
+
+	stopMu sync.Mutex
+	// stop is nil once the node is stopped.
+	stop func()
+}
+
+// Stop shuts the node down and leaves its data directory and the parent chain in
+// place. Stop does nothing on a stopped node. A goroutine still using the node's
+// clients gets errors that fail the scenario.
+func (h *L2Handle) Stop() {
+	h.stopMu.Lock()
+	defer h.stopMu.Unlock()
+	if h.stop != nil {
+		h.stop()
+		h.stop = nil
+	}
+}
+
+func (h *L2Handle) stopped() bool {
+	h.stopMu.Lock()
+	defer h.stopMu.Unlock()
+	return h.stop == nil
 }
 
 // L1Handle is the live parent-chain client plus low-level escape hatches for
@@ -210,6 +240,11 @@ type L1Handle struct {
 	// Low-level escape hatches: Backend for forced reorgs, Stack for endpoints.
 	Backend *eth.Ethereum
 	Stack   *node.Node
+
+	// miner seals this chain's blocks. Unexported: AdvanceTime and ReorgTo are
+	// the supported ways to drive it, and both need sealing held off while they
+	// run.
+	miner *l1Miner
 
 	// Shared artifacts a second L2 node needs to follow this chain.
 	blobReader containers.Option[daprovider.BlobReader]

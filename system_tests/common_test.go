@@ -17,6 +17,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"reflect"
 	"strconv"
@@ -328,6 +329,7 @@ func ExecConfigDefaultNonSequencerTest(t *testing.T, stateScheme string) *gethex
 	config.Forwarder = DefaultTestForwarderConfig
 	config.ForwardingTarget = "null"
 	config.TxPreChecker.Strictness = gethexec.TxPreCheckerStrictnessNone
+	config.StylusTarget.AllowOffchainActivation = true
 
 	Require(t, config.Validate())
 
@@ -343,6 +345,7 @@ func ExecConfigDefaultTest(t *testing.T, stateScheme string) *gethexec.Config {
 	config.TxPreChecker.Strictness = gethexec.TxPreCheckerStrictnessNone
 	config.ExposeMultiGas = true
 	config.TransactionFiltering = gethexec.TestTransactionFilteringConfig
+	config.StylusTarget.AllowOffchainActivation = true
 
 	Require(t, config.Validate())
 
@@ -856,10 +859,9 @@ func releaseRoom(name string, weight int64) {
 }
 
 // runningLocked records an admitted slot and schedules its return, unlocking
-// cond.L. Both triggers are load-bearing: cancellation returns each node's
-// weight as a multi-node test like TestMockChallengeManagerAsserterIncorrect
-// tears them down, and cleanup covers a t.Fatal inside Build, which leaves the
-// caller's cancel closure unbuilt.
+// cond.L. Both triggers are load-bearing. Cancellation returns each node's
+// weight as a multi-node test tears them down. Cleanup covers a t.Fatal inside
+// Build, which aborts the test before the caller builds its cancel closure.
 func runningLocked(t testing.TB, ctx context.Context, weight int64) {
 	name := t.Name()
 	current := globalCollection.running[name]
@@ -2030,6 +2032,9 @@ var (
 	smallStepChallengeLeafHeight = uint64(1 << 10)
 )
 
+// deployOnParentChainTimeout has to exceed bold/retry's 30-second sleep between attempts.
+const deployOnParentChainTimeout = 2 * time.Minute
+
 // deployCustomDAOSP deploys the OneStepProver contracts configured for custom DA.
 // Returns the address of the custom OneStepProofEntry contract.
 func deployCustomDAOSP(
@@ -2082,6 +2087,11 @@ func deployOnParentChain(
 	chainSupportsBlobs bool,
 	deployConfig DeployConfig,
 ) (*chaininfo.RollupAddresses, *arbostypes.ParsedInitMessage) {
+	// Must precede the transact opts below, which carry this ctx into bind's
+	// nonce, gas and send calls.
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(float64(deployOnParentChainTimeout)*getTestTimeoutScale()))
+	defer cancel()
+
 	var fundingTxs []*types.Transaction
 	for _, acct := range DefaultChainAccounts {
 		if !parentChainInfo.HasAccount(acct) {
@@ -3044,6 +3054,7 @@ func initDefaultTestLog() {
 
 func TestMain(m *testing.M) {
 	initDefaultTestLog()
+	testhelpers.StartHangDump()
 	initTestCollection()
 	code := m.Run()
 	os.Exit(code)
@@ -3093,31 +3104,37 @@ func recordBlock(t *testing.T, block uint64, builder *NodeBuilder, targets ...ra
 }
 
 func populateMachineDir(t *testing.T, cr *github.ConsensusRelease) string {
+	assets, err := cr.RequiredAssets()
+	Require(t, err)
 	baseDir := t.TempDir()
 	machineDir := baseDir + "/machines"
-	err := os.Mkdir(machineDir, 0755)
+	err = os.Mkdir(machineDir, 0755)
 	Require(t, err)
-	err = os.Mkdir(machineDir+"/latest", 0755)
+	latestDir := machineDir + "/latest"
+	err = os.Mkdir(latestDir, 0755)
 	Require(t, err)
 	mrFile, err := os.Create(machineDir + "/latest/module-root.txt")
 	Require(t, err)
 	_, err = mrFile.WriteString(cr.WavmModuleRoot)
 	Require(t, err)
-	machResp, err := http.Get(cr.MachineWavmURL.String())
-	Require(t, err)
-	defer machResp.Body.Close()
-	machineFile, err := os.Create(machineDir + "/latest/machine.v2.wavm.br")
-	Require(t, err)
-	_, err = io.Copy(machineFile, machResp.Body)
-	Require(t, err)
-	replayResp, err := http.Get(cr.ReplayWasmURL.String())
-	Require(t, err)
-	defer replayResp.Body.Close()
-	replayFile, err := os.Create(machineDir + "/latest/replay.wasm")
-	Require(t, err)
-	_, err = io.Copy(replayFile, replayResp.Body)
-	Require(t, err)
+	for name, assetURL := range assets {
+		downloadFile(t, assetURL, latestDir+"/"+name)
+	}
 	return machineDir
+}
+
+func downloadFile(t *testing.T, source url.URL, path string) {
+	resp, err := http.Get(source.String())
+	Require(t, err)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		Fatal(t, "failed to download", source.String(), resp.Status)
+	}
+	file, err := os.Create(path)
+	Require(t, err)
+	defer file.Close()
+	_, err = io.Copy(file, resp.Body)
+	Require(t, err)
 }
 func sequenceTransactions(
 	t *testing.T,

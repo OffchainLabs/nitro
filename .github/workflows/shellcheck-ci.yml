@@ -37,3 +37,24 @@ jobs:
 
       - name: Run CI version selector smoke tests
         run: ./scripts/test-ci-version-select.sh
+
+  gotestsum-smoke:
+    name: Run gotestsum.sh smoke tests
+    runs-on: ubuntu-4
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: "go.mod"
+          cache: false
+
+      - name: Install gotestsum
+        run: sudo apt update && sudo apt install -y gotestsum
+
+      - name: Run gotestsum.sh smoke tests
+        run: ./scripts/test-gotestsum.sh

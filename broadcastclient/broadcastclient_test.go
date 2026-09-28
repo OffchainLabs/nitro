@@ -163,7 +163,7 @@ func newTestBroadcastClient(config Config, listenerAddress net.Addr, chainId uin
 	} else {
 		config.Verify.AcceptSequencer = false
 	}
-	return NewBroadcastClient(func() *Config { return &config }, fmt.Sprintf("ws://127.0.0.1:%d/", port), chainId, currentMessageCount, txStreamer, confirmedSequenceNumberListener, feedErrChan, av, func(_ int32) {})
+	return NewBroadcastClient(func() *Config { return &config }, fmt.Sprintf("ws://127.0.0.1:%d/", port), chainId, currentMessageCount, txStreamer, confirmedSequenceNumberListener, feedErrChan, av, func(_ int32) {}, false)
 }
 
 func startMakeBroadcastClient(ctx context.Context, t *testing.T, clientConfig Config, addr net.Addr, index int, expectedCount int, chainId uint64, wg *sync.WaitGroup, sequencerAddr *common.Address) {
@@ -308,7 +308,7 @@ func TestServerClientDisconnect(t *testing.T) {
 	}
 }
 
-func TestBroadcastClientConfirmedMessageFlaky(t *testing.T) {
+func TestBroadcastClientConfirmedMessage(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -361,6 +361,8 @@ func TestBroadcastClientConfirmedMessageFlaky(t *testing.T) {
 		t.Fatal("Client did not receive batch item")
 	}
 
+	// A confirm isn't in the backlog, so only a registered client receives it.
+	awaitClientCount(t, b, 1, 10*time.Second)
 	confirmNumber := arbutil.MessageIndex(42)
 	b.Confirm(42)
 
@@ -763,8 +765,10 @@ func TestBroadcastClientReconnectsOnServerDisconnect(t *testing.T) {
 	Require(t, b1.Start(ctx))
 	defer b1.StopAndWait()
 
+	clientConfig := DefaultTestConfig
+	clientConfig.Timeout = 200 * time.Millisecond
 	broadcastClient, err := newTestBroadcastClient(
-		DefaultTestConfig,
+		clientConfig,
 		b1.ListenerAddr(),
 		chainId,
 		0,

@@ -45,9 +45,12 @@ type builder struct {
 	skipOnRace       bool
 	skipChainOwner   bool
 	exposeRPC        bool
+	exclusive        bool
+	addressFilter    bool
 
-	validation   bool
-	followerExec string
+	validation           bool
+	followerExec         string
+	skipExternalFollower bool
 
 	postHooks []Hook
 	dims      map[axis][]axisVariant
@@ -219,8 +222,10 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		Category:       b.category,
 		Topology:       b.topology,
 		Timeout:        b.timeout,
+		Exclusive:      b.exclusive,
 		SkipChainOwner: b.skipChainOwner,
 		ExposeRPC:      b.exposeRPC,
+		AddressFilter:  b.addressFilter,
 		arbOSInit:      b.arbOSInit,
 		Validate:       b.validation,
 		FollowerExec:   b.followerExec,
