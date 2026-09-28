@@ -132,7 +132,7 @@ func TestFollowerCallAllowed(t *testing.T) {
 	}
 }
 
-func TestFollowerExecChainSpecRoot(t *testing.T) {
+func TestFollowerExecChainSpec(t *testing.T) {
 	chainConfig := chaininfo.ArbitrumDevTestChainConfig()
 	serialized, err := json.Marshal(chainConfig)
 	if err != nil {
@@ -144,14 +144,28 @@ func TestFollowerExecChainSpecRoot(t *testing.T) {
 		ChainConfig:           chainConfig,
 		SerializedChainConfig: serialized,
 	}
-	spec, err := followerExecChainSpec(t, initMsg)
+	chainSpec, err := followerExecChainSpec(t, initMsg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var gen core.Genesis
-	if err := json.Unmarshal(spec, &gen); err != nil {
+	var chainInfo struct {
+		ChainConfig *params.ChainConfig `json:"chain-config"`
+		Genesis     json.RawMessage     `json:"genesis"`
+	}
+	if err := json.Unmarshal(chainSpec, &chainInfo); err != nil {
 		t.Fatal(err)
 	}
+	if chainInfo.ChainConfig == nil || chainInfo.ChainConfig.ChainID.Cmp(chainConfig.ChainID) != 0 {
+		t.Fatalf("chain-info has wrong chain config: %+v", chainInfo.ChainConfig)
+	}
+	var gen core.Genesis
+	if err := json.Unmarshal(chainInfo.Genesis, &gen); err != nil {
+		t.Fatal(err)
+	}
+	if gen.Config != nil || gen.SerializedChainConfig == "" || gen.ArbOSInit == nil {
+		t.Fatalf("invalid embedded Nitro genesis: %+v", gen)
+	}
+	gen.Config = chainInfo.ChainConfig
 
 	info := arbtest.NewArbTestInfo(t, chainConfig.ChainID)
 	initReader := statetransfer.NewMemoryInitDataReader(&info.ArbInitData)

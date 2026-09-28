@@ -141,6 +141,7 @@ func TestOptionsCarryToSpec(t *testing.T) {
 	WithArbOSInit(params.ArbOSInit{TransactionFilteringEnabled: true})(b)
 	WithoutChainOwner()(b)
 	WithRPCEndpoints()(b)
+	WithAddressFilter()(b)
 	spec := b.freeze("")
 	if spec.arbOSInit == nil || !spec.arbOSInit.TransactionFilteringEnabled {
 		t.Fatalf("Spec.arbOSInit = %+v, want WithArbOSInit's value", spec.arbOSInit)
@@ -150,6 +151,9 @@ func TestOptionsCarryToSpec(t *testing.T) {
 	}
 	if !spec.ExposeRPC {
 		t.Fatal("WithRPCEndpoints did not set Spec.ExposeRPC")
+	}
+	if !spec.AddressFilter {
+		t.Fatal("WithAddressFilter did not set Spec.AddressFilter")
 	}
 }
 

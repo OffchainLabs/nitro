@@ -33,6 +33,36 @@ pub const ACTIVATION_PARAMS: ActivationParams = ActivationParams {
     gas: 1_000_000,
 };
 
+/// Fixture arguments for `programs.new_program`.
+pub struct NewProgramParams {
+    pub module_hash: [u8; 32],
+    pub calldata: &'static [u8],
+    pub config: u64,
+    pub evm_data: u64,
+    pub gas: u64,
+}
+
+pub const NEW_PROGRAM_PARAMS: NewProgramParams = NewProgramParams {
+    module_hash: [0x42; 32],
+    calldata: b"arb-replay new_program calldata",
+    config: 0x1111_2222_3333_4444,
+    evm_data: 0x5555_6666_7777_8888,
+    gas: 654_321,
+};
+
+/// Fixture arguments for `programs.set_response`.
+pub struct SetResponseParams {
+    pub gas: u64,
+    pub result: &'static [u8],
+    pub raw_data: &'static [u8],
+}
+
+pub const SET_RESPONSE_PARAMS: SetResponseParams = SetResponseParams {
+    gas: 4_242,
+    result: b"arb-replay set_response result",
+    raw_data: b"arb-replay set_response raw data",
+};
+
 /// The arguments the guest drives the wavmio smoke test with; the runner test
 /// asserts exactly these arrive on the host side.
 pub struct WavmioParams {

@@ -30,6 +30,42 @@ unsafe extern "C" {
         err_buf: *mut u8,
         err_buf_len: u32,
     ) -> u32;
+
+    /// Links an activated program in the runner; consumes both handles, returns the module index.
+    pub fn new_program(
+        module_hash_ptr: *const u8,
+        calldata_ptr: *const u8,
+        calldata_size: u32,
+        config: u64,
+        evm_data: u64,
+        gas: u64,
+    ) -> u32;
+
+    /// Runs the linked program up to its first request; returns the request id.
+    pub fn start_program(module: u32) -> u32;
+
+    /// Returns the type of request `id`; writes its payload length through `len_ptr`.
+    pub fn get_request(id: u32, len_ptr: *mut u32) -> u32;
+
+    /// Copies the payload of request `id` into `data_ptr`; one-shot.
+    pub fn get_request_data(id: u32, data_ptr: *mut u8);
+
+    /// Stores the reply to request `id`: gas cost, result and raw data. Must precede
+    /// `send_response`.
+    pub fn set_response(
+        id: u32,
+        gas: u64,
+        result_ptr: *const u8,
+        result_len: u32,
+        raw_data_ptr: *const u8,
+        raw_data_len: u32,
+    );
+
+    /// Sends the stored reply to request `id` and resumes the program; returns the next request id.
+    pub fn send_response(id: u32) -> u32;
+
+    /// Unlinks the current program.
+    pub fn pop();
 }
 
 /// Activate a Stylus program through the runner.

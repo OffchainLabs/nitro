@@ -192,26 +192,76 @@ func validateToHead(e *Env) error {
 	}
 	// Block number equals message index on these chains (genesis = message 0).
 	pos := arbutil.MessageIndex(block.NumberU64())
-	if werr := defaultBackoff.until(ctx, func() (bool, error) {
-		// Followers validate only what they sync from the L1 inbox, and the
-		// simulated L1 only mines on demand.
-		if err := e.advanceL1ForPoll(ctx); err != nil {
-			return false, err
+	// Subscribe before the first read, so a change in between wakes the wait
+	// rather than being missed.
+	validated, unsubscribe := subscribeValidatedAll(bvs)
+	defer unsubscribe()
+	// Every validator has to be past pos in the same round, because a reorg
+	// can drop one back below it while another is still catching up.
+	last, started := arbutil.MessageIndex(0), false
+	if werr := defaultBackoff.untilNotified(ctx, validated, func() (bool, error) {
+		lowest := lowestValidated(bvs)
+		progressed := started && lowest != last
+		last, started = lowest, true
+		if lowest > pos {
+			return true, nil
 		}
-		for _, bv := range bvs {
-			if bv.GetValidated() <= pos {
-				return false, nil
+		// Followers validate only what they sync from the L1 inbox, and the
+		// simulated L1 only mines on demand. A round that moved needs no nudge.
+		if !progressed {
+			if err := e.advanceL1ForPoll(ctx); err != nil {
+				return false, err
 			}
 		}
-		return true, nil
+		return false, nil
 	}); werr != nil {
-		stalled := bvs[0].GetValidated()
-		for _, bv := range bvs[1:] {
-			stalled = min(stalled, bv.GetValidated())
-		}
-		return fmt.Errorf("block validation stalled at %d, want %d: %w", stalled, pos, werr)
+		return fmt.Errorf("block validation stalled at %d, want %d: %w", lowestValidated(bvs), pos, werr)
 	}
 	return nil
+}
+
+// subscribeValidatedAll merges every validator's signal into one channel, so
+// one wait can watch them all.
+func subscribeValidatedAll(bvs []*staker.BlockValidator) (<-chan struct{}, func()) {
+	merged := make(chan struct{}, 1)
+	done := make(chan struct{})
+	var forwarders sync.WaitGroup
+	stops := make([]func(), 0, len(bvs))
+	for _, bv := range bvs {
+		validated, unsubscribe := bv.SubscribeValidated()
+		stops = append(stops, unsubscribe)
+		forwarders.Add(1)
+		go func() {
+			defer forwarders.Done()
+			for {
+				select {
+				case <-validated:
+					select {
+					case merged <- struct{}{}:
+					default:
+					}
+				case <-done:
+					return
+				}
+			}
+		}()
+	}
+	return merged, func() {
+		close(done)
+		forwarders.Wait()
+		for _, stop := range stops {
+			stop()
+		}
+	}
+}
+
+// lowestValidated reports the count of the validator furthest behind.
+func lowestValidated(bvs []*staker.BlockValidator) arbutil.MessageIndex {
+	lowest := bvs[0].GetValidated()
+	for _, bv := range bvs[1:] {
+		lowest = min(lowest, bv.GetValidated())
+	}
+	return lowest
 }
 
 // verifyStaked is the WithStakingValidation post-hook: it waits until a
