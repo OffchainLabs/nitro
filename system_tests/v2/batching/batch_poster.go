@@ -22,6 +22,9 @@ import (
 
 const maxEmptyBatchDelay = time.Second
 
+// reportPostSlack covers the delayed sequencer reading the report and the wait's poll interval.
+const reportPostSlack = 10 * time.Second
+
 var batchPosterTests = []systest.Scenario{
 	systest.Test(testRunBatchPosterL1SurplusMatchesBatchGas, systest.WithL1(),
 		systest.MinArbOS(params.ArbosVersion_50),
@@ -144,12 +147,12 @@ func testRunBatchPosterPostsReportOnlyBatchAfterMaxEmptyBatchDelay(env *systest.
 	// The report carries its L1 block's timestamp. On-demand mining puts that timestamp ahead
 	// of wall clock, because a block mined within a second of the last gets its time plus one.
 	// The poster posts only once wall clock passes the timestamp plus MaxEmptyBatchDelay.
-	latestHeader := env.L1.HeaderByNumber(nil)
-	l1AheadBy := time.Until(time.Unix(int64(latestHeader.Time), 0)) // #nosec G115 -- block timestamps fit in int64
-	time.Sleep(l1AheadBy)
-	time.Sleep(maxEmptyBatchDelay)
-
-	posted, err = poster.MaybePostSequencerBatch(env.Ctx)
-	env.Require(err)
-	env.True(posted, "expected MaxEmptyBatchDelay to post a report-only batch")
+	l1Head := time.Unix(int64(env.L1.HeaderByNumber(nil).Time), 0) // #nosec G115 -- block timestamps fit in int64
+	deadline := l1Head.Add(maxEmptyBatchDelay + reportPostSlack)
+	env.WaitFor("MaxEmptyBatchDelay to post a report-only batch", func() bool {
+		env.True(time.Now().Before(deadline), "no report-only batch by %v", deadline)
+		ok, err := poster.MaybePostSequencerBatch(env.Ctx)
+		env.Require(err)
+		return ok
+	})
 }
