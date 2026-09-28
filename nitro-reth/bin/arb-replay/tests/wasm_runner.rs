@@ -34,7 +34,9 @@ struct RunnerEnv {
     compress_params: Option<(u32, u32, Dictionary)>,
     decompress_dictionary: Option<Dictionary>,
     activation: Option<ActivationCall>,
+    requires_prepare: bool,
     program_requires_prepare: Option<[u8; 32]>,
+    program_prepare: Option<PrepareCall>,
     fail_activation: bool,
     create_stylus_config: Option<StylusConfigCall>,
     create_evm_data: Option<EvmDataCall>,
@@ -59,6 +61,18 @@ struct ActivationCall {
     page_limit: u16,
     gas: u64,
     err_buf_len: u32,
+}
+
+/// `programs.program_prepare` arguments as recorded; wasm and both hashes copied out.
+#[derive(Debug, PartialEq)]
+struct PrepareCall {
+    wasm: Vec<u8>,
+    module_hash: [u8; 32],
+    codehash: [u8; 32],
+    max_wasm_size: u32,
+    page_limit: u32,
+    debug: u32,
+    stylus_version: u32,
 }
 
 /// `programs.create_stylus_config` arguments as recorded.
@@ -120,7 +134,6 @@ const MOCK_ACTIVATION_GAS_COST: u64 = 12_345;
 const MOCK_ACTIVATION_ERROR: &[u8] = b"mock activation rejection";
 const MOCK_CONFIG_HANDLE: u64 = 0x1111_2222_3333_4444;
 const MOCK_EVM_DATA_HANDLE: u64 = 0x5555_6666_7777_8888;
-const MOCK_REQUIRES_PREPARE: u32 = 0;
 const MOCK_MODULE_INDEX: u32 = 7;
 const MOCK_REQUEST_ID: u32 = 0x10001;
 const MOCK_NEXT_REQUEST_ID: u32 = 0x10002;
@@ -185,7 +198,7 @@ fn mock_activate_v2(
     0 // success
 }
 
-/// Mock `programs.program_requires_prepare`: records the module hash and answers no.
+/// Mock `programs.program_requires_prepare`: records the module hash, answers per scenario.
 fn mock_program_requires_prepare(
     mut ctx: FunctionEnvMut<RunnerEnv>,
     module_hash_ptr: GuestPtr,
@@ -193,7 +206,33 @@ fn mock_program_requires_prepare(
     let (data, store) = ctx.data_and_store_mut();
     let mem = WasmerMem::new(data.memory(), store);
     data.program_requires_prepare = Some(mem.read_fixed(module_hash_ptr));
-    MOCK_REQUIRES_PREPARE
+    u32::from(data.requires_prepare)
+}
+
+/// Mock `programs.program_prepare`: records every argument.
+#[allow(clippy::too_many_arguments)]
+fn mock_program_prepare(
+    mut ctx: FunctionEnvMut<RunnerEnv>,
+    wasm_ptr: GuestPtr,
+    wasm_len: u64,
+    module_hash_ptr: GuestPtr,
+    codehash_ptr: GuestPtr,
+    max_wasm_size: u32,
+    page_limit: u32,
+    debug: u32,
+    stylus_version: u32,
+) {
+    let (data, store) = ctx.data_and_store_mut();
+    let mem = WasmerMem::new(data.memory(), store);
+    data.program_prepare = Some(PrepareCall {
+        wasm: mem.read_slice(wasm_ptr, wasm_len as usize),
+        module_hash: mem.read_fixed(module_hash_ptr),
+        codehash: mem.read_fixed(codehash_ptr),
+        max_wasm_size,
+        page_limit,
+        debug,
+        stylus_version,
+    });
 }
 
 /// Mock `programs.create_stylus_config`: records every argument and hands back a fixed handle.
@@ -622,6 +661,7 @@ fn build_imports(store: &mut Store, func_env: &FunctionEnv<RunnerEnv>) -> Import
         "programs" => {
             "activate_v2" => func!(mock_activate_v2),
             "program_requires_prepare" => func!(mock_program_requires_prepare),
+            "program_prepare" => func!(mock_program_prepare),
             "create_stylus_config" => func!(mock_create_stylus_config),
             "create_evm_data_v3" => func!(mock_create_evm_data_v3),
             "new_program" => func!(mock_new_program),
@@ -754,11 +794,16 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
     // `programs.set_response`, `programs.send_response` and `programs.pop` ABI: every argument
     // arrives untouched, both handles flow from create into link, the module index from link to
     // start, and the request id from start into both request reads, the response and its send.
+    // `programs.program_prepare` is pinned by `replay_wasm_prepares_when_the_runner_asks`.
     let params = arb_replay::NEW_PROGRAM_PARAMS;
     assert_eq!(
         env.program_requires_prepare,
         Some(params.module_hash),
         "guest asked about preparing a module other than the fixture"
+    );
+    assert!(
+        env.program_prepare.is_none(),
+        "guest prepared although the runner said no"
     );
     let config = arb_replay::STYLUS_CONFIG_PARAMS;
     assert_eq!(
@@ -839,7 +884,7 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
     assert_eq!(env.pops, 1, "guest must pop exactly once");
     assert!(
         stdout.contains(&format!(
-            "arb-replay stylus lifecycle: ok (prepare {MOCK_REQUIRES_PREPARE}, module {MOCK_MODULE_INDEX}, req {MOCK_REQUEST_ID}, type {MOCK_REQUEST_TYPE}, len {MOCK_REQUEST_LEN}, data {}, next {MOCK_NEXT_REQUEST_ID})",
+            "arb-replay stylus lifecycle: ok (module {MOCK_MODULE_INDEX}, req {MOCK_REQUEST_ID}, type {MOCK_REQUEST_TYPE}, len {MOCK_REQUEST_LEN}, data {}, next {MOCK_NEXT_REQUEST_ID})",
             hex::encode(MOCK_REQUEST_DATA),
         )),
         "lifecycle echo mismatch: {stdout:?}"
@@ -910,6 +955,39 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
     assert!(
         stdout.contains(&expected),
         "wavmio echo mismatch: {stdout:?}"
+    );
+}
+
+#[test]
+#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
+fn replay_wasm_prepares_when_the_runner_asks() {
+    let wasm = std::fs::read(build_wasm()).expect("read arb-replay.wasm");
+    let mut store = Store::default();
+    let func_env = FunctionEnv::new(
+        &mut store,
+        RunnerEnv {
+            requires_prepare: true,
+            ..RunnerEnv::default()
+        },
+    );
+
+    let instance = instantiate_guest(&mut store, &wasm, &func_env);
+    run_guest(&mut store, &instance).expect("guest must succeed when the runner asks to prepare");
+
+    let activation = arb_replay::ACTIVATION_PARAMS;
+    let prepare = arb_replay::PREPARE_PARAMS;
+    assert_eq!(
+        func_env.as_ref(&store).program_prepare,
+        Some(PrepareCall {
+            wasm: wat::parse_str(arb_replay::ACTIVATE_FIXTURE_WAT).expect("compile fixture wat"),
+            module_hash: arb_replay::NEW_PROGRAM_PARAMS.module_hash,
+            codehash: activation.codehash,
+            max_wasm_size: prepare.max_wasm_size,
+            page_limit: u32::from(activation.page_limit),
+            debug: u32::from(activation.debug),
+            stylus_version: u32::from(activation.stylus_version),
+        }),
+        "guest passed unexpected program_prepare arguments"
     );
 }
 
