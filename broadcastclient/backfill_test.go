@@ -36,10 +36,7 @@ func TestRestConfigValidate(t *testing.T) {
 	if err := enabled("http://archive.example", 0).Validate(); err == nil {
 		t.Error("a non-positive timeout should be rejected when backfill is enabled")
 	}
-	// The point of requiring the url: backfill cannot be on without somewhere to read from.
-	if err := enabled("", time.Second).Validate(); err == nil {
-		t.Error("an empty url should be rejected when backfill is enabled")
-	}
+	Require(t, enabled("", time.Second).Validate())
 	if err := enabled("ws://archive.example", time.Second).Validate(); err == nil {
 		t.Error("a websocket url should be rejected")
 	}
@@ -735,15 +732,35 @@ func TestBackfillerEndsRunOnStreamerVerdict(t *testing.T) {
 	}
 }
 
-// TestNewBackfillerRequiresURL pins that backfill is opt-in, and that opting in without an archive
-// to read from is the configuration error Validate reports rather than a silently disabled feature.
-func TestNewBackfillerRequiresURL(t *testing.T) {
+func TestRestBaseURL(t *testing.T) {
 	t.Parallel()
 	config := DefaultTestConfig
-	config.Rest.Enable = true
-	_, err := NewBackfiller(func() *Config { return &config }, 9742, &backfillStreamer{}, nil, func() arbutil.MessageIndex { return 0 })
-	if err == nil || !strings.Contains(err.Error(), "no url is set") {
-		t.Errorf("got %v, expected the missing url to be reported", err)
+	for feedURL, want := range map[string]string{
+		"wss://feed.example:9642/feed":   "https://feed.example:9642",
+		"ws://feed.example:9642":         "http://feed.example:9642",
+		"http://feed.example/feed?x=1#y": "http://feed.example",
+	} {
+		config.URL = []string{feedURL, "wss://secondary.example/feed"}
+		got, err := restBaseURL(&config)
+		Require(t, err)
+		if got.String() != want {
+			t.Errorf("derived %v from %v, expected %v", got, feedURL, want)
+		}
+	}
+
+	config.Rest.URL = "https://archive.example"
+	got, err := restBaseURL(&config)
+	Require(t, err)
+	if got.String() != config.Rest.URL {
+		t.Errorf("got %v, expected the rest url", got)
+	}
+
+	config.Rest.URL = ""
+	for _, feedURLs := range [][]string{{"tcp://feed.example"}, {""}, nil} {
+		config.URL = feedURLs
+		if _, err := restBaseURL(&config); err == nil {
+			t.Errorf("expected feed urls %v to give no backfill url", feedURLs)
+		}
 	}
 }
 

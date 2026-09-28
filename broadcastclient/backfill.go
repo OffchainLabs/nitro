@@ -102,14 +102,14 @@ type RestConfig struct {
 }
 
 var DefaultRestConfig = RestConfig{
-	Enable:  false,
+	Enable:  true,
 	URL:     "",
 	Timeout: 10 * time.Second,
 }
 
 func RestConfigAddOptions(prefix string, f *pflag.FlagSet) {
-	f.Bool(prefix+".enable", DefaultRestConfig.Enable, "backfill feed gaps from the feed's REST chunk API, and advertise that capability when connecting to the feed; requires "+prefix+".url")
-	f.String(prefix+".url", DefaultRestConfig.URL, "base URL of the REST API serving the feed backlog, e.g. https://archive.example:9642")
+	f.Bool(prefix+".enable", DefaultRestConfig.Enable, "backfill feed gaps from the feed's REST chunk API, and advertise that capability when connecting to the feed")
+	f.String(prefix+".url", DefaultRestConfig.URL, "base URL of the REST API serving the feed backlog, e.g. https://archive.example:9643; defaults to the host of the first feed url, with ws and wss mapped to http and https")
 	f.Duration(prefix+".timeout", DefaultRestConfig.Timeout, "per-request timeout for feed backfill requests")
 }
 
@@ -121,7 +121,7 @@ func (c *RestConfig) Validate() error {
 		return fmt.Errorf("invalid feed backfill timeout %v, must be positive", c.Timeout)
 	}
 	if c.URL == "" {
-		return errors.New("feed backfill is enabled but no url is set; point it at the REST API serving the feed backlog")
+		return nil
 	}
 	parsed, err := url.Parse(c.URL)
 	if err != nil {
@@ -131,6 +131,33 @@ func (c *RestConfig) Validate() error {
 		return fmt.Errorf("invalid feed backfill url %v: scheme must be http or https", c.URL)
 	}
 	return nil
+}
+
+func restBaseURL(config *Config) (*url.URL, error) {
+	if config.Rest.URL != "" {
+		return url.Parse(config.Rest.URL)
+	}
+	if !config.Enable() {
+		return nil, errors.New("feed backfill has no url: no rest url or feed url is set")
+	}
+	baseURL, err := url.Parse(config.URL[0])
+	if err != nil {
+		return nil, err
+	}
+	switch baseURL.Scheme {
+	case "ws":
+		baseURL.Scheme = "http"
+	case "wss":
+		baseURL.Scheme = "https"
+	case "http", "https":
+	default:
+		return nil, fmt.Errorf("cannot derive a feed backfill url from feed url %v: unknown scheme", config.URL[0])
+	}
+	baseURL.Path = ""
+	baseURL.RawPath = ""
+	baseURL.RawQuery = ""
+	baseURL.Fragment = ""
+	return baseURL, nil
 }
 
 // feedInfo is the /feed/v1/info body. It is static per process and advertises no range, so which
@@ -175,7 +202,7 @@ func NewBackfiller(
 	if err := config().Rest.Validate(); err != nil {
 		return nil, err
 	}
-	baseURL, err := url.Parse(config().Rest.URL)
+	baseURL, err := restBaseURL(config())
 	if err != nil {
 		return nil, err
 	}

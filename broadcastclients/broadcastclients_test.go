@@ -468,3 +468,40 @@ func Require(t *testing.T, err error, printables ...interface{}) {
 	t.Helper()
 	testhelpers.RequireImpl(t, err, printables...)
 }
+
+type nopBackfillStreamer struct{}
+
+func (nopBackfillStreamer) GetMessageCount() (arbutil.MessageIndex, error) { return 0, nil }
+
+func (nopBackfillStreamer) AddBroadcastBackfillMessages([]*message.BroadcastFeedMessage) (int, error) {
+	return 0, nil
+}
+
+func TestDefaultConfigEnablesBackfill(t *testing.T) {
+	t.Parallel()
+	const chainId = uint64(1234)
+	for _, enable := range []bool{true, false} {
+		config := broadcastclient.DefaultConfig
+		config.URL = []string{"wss://feed.example/feed"}
+		if !enable {
+			config.Rest.Enable = false
+		}
+		clients, err := NewBroadcastClients(
+			func() *broadcastclient.Config { return &config },
+			chainId,
+			0,
+			NewMockTransactionStreamer(chainId, nil),
+			nopBackfillStreamer{},
+			nil,
+			make(chan error, 1),
+			contracts.NewMockAddressVerifier(common.Address{}),
+		)
+		Require(t, err)
+		if clients == nil {
+			t.Fatal("no broadcast clients were built")
+		}
+		if got := clients.backfiller != nil; got != enable {
+			t.Errorf("rest.enable=%v built a backfiller: %v", enable, got)
+		}
+	}
+}
