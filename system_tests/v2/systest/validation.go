@@ -25,7 +25,8 @@ import (
 	"github.com/offchainlabs/nitro/validator/valnode"
 )
 
-// validationBackstop bounds validateToHead's wait when e.Ctx has no deadline.
+// validationBackstop bounds a harness wait on validation or parent-chain state
+// when e.Ctx has no deadline.
 const validationBackstop = time.Hour
 
 // configureValidation enables block validation on a node against the shared
