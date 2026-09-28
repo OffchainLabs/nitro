@@ -5,7 +5,9 @@
 use std::collections::HashMap;
 
 use alloy_primitives::{Address, B256, U256};
-use mel0_chain_storage::{PreimageResolver, resolve_header, trie_account_of};
+use mel0_chain_storage::{
+    PreimageResolver, resolve_header, storage_root_of, storage_word, trie_account_of,
+};
 use revm::{
     Database,
     state::{AccountInfo, Bytecode},
@@ -59,6 +61,16 @@ impl<R: PreimageResolver> BlockStateDb<R> {
     pub fn resolver(&self) -> &R {
         &self.resolver
     }
+
+    /// `address`'s storage root, walked once and remembered.
+    fn storage_root(&mut self, address: Address) -> Result<B256, BlockStateError> {
+        if let Some(root) = self.storage_roots.get(&address) {
+            return Ok(*root);
+        }
+        let root = storage_root_of(&self.resolver, self.state_root, address)?;
+        self.storage_roots.insert(address, root);
+        Ok(root)
+    }
 }
 
 impl<R: PreimageResolver> Database for BlockStateDb<R> {
@@ -80,8 +92,16 @@ impl<R: PreimageResolver> Database for BlockStateDb<R> {
         todo!("Task 5")
     }
 
-    fn storage(&mut self, _address: Address, _index: U256) -> Result<U256, Self::Error> {
-        todo!("Task 4")
+    /// The word at `index`, zero when the slot or the whole account is proven
+    /// absent.
+    fn storage(&mut self, address: Address, index: U256) -> Result<U256, Self::Error> {
+        let storage_root = self.storage_root(address)?;
+        Ok(storage_word(
+            &self.resolver,
+            address,
+            storage_root,
+            B256::from(index),
+        )?)
     }
 
     fn block_hash(&mut self, _number: u64) -> Result<B256, Self::Error> {
@@ -153,5 +173,65 @@ mod tests {
             db.basic(ALICE),
             Err(BlockStateError::Read(StorageReadError::AccountUnresolved { address, .. })) if address == ALICE
         ));
+    }
+
+    #[test]
+    fn storage_returns_the_recorded_word() {
+        let (preimages, last) = recorded(9);
+        let mut db = BlockStateDb::open(preimages, last).unwrap();
+        assert_eq!(
+            db.storage(ALICE, SLOT_1.into()).unwrap(),
+            U256::from(SLOT_1_VALUE)
+        );
+        assert_eq!(
+            db.storage(ALICE, SLOT_2.into()).unwrap(),
+            U256::from(SLOT_2_VALUE)
+        );
+    }
+
+    #[test]
+    fn storage_returns_zero_for_a_proven_absent_slot() {
+        let (preimages, last) = recorded(9);
+        let mut db = BlockStateDb::open(preimages, last).unwrap();
+        assert_eq!(db.storage(ALICE, SLOT_EMPTY.into()).unwrap(), U256::ZERO);
+    }
+
+    #[test]
+    fn storage_returns_zero_for_an_account_with_no_storage() {
+        let (preimages, last) = recorded(9);
+        let mut db = BlockStateDb::open(preimages, last).unwrap();
+        assert_eq!(db.storage(BOB, SLOT_1.into()).unwrap(), U256::ZERO);
+    }
+
+    #[test]
+    fn storage_returns_zero_for_a_proven_absent_account() {
+        let (preimages, last) = recorded(9);
+        let mut db = BlockStateDb::open(preimages, last).unwrap();
+        assert_eq!(db.storage(NOBODY, SLOT_1.into()).unwrap(), U256::ZERO);
+    }
+
+    #[test]
+    fn storage_walks_the_state_trie_once_per_account() {
+        let (preimages, last) = recorded(9);
+        let resolver = CountingResolver::new(&preimages);
+        let mut db = BlockStateDb::open(resolver, last).unwrap();
+
+        db.storage(ALICE, SLOT_1.into()).unwrap();
+        let after_first = db.resolver().calls.get();
+        db.storage(ALICE, SLOT_2.into()).unwrap();
+        let after_second = db.resolver().calls.get();
+
+        // The state-trie walk is at least the root plus one leaf. The second
+        // read pays only for the storage-trie walk, which for a two-leaf trie
+        // is at most a root branch and a leaf.
+        let second_read_cost = after_second - after_first;
+        assert!(
+            second_read_cost <= 2,
+            "second read resolved {second_read_cost} nodes"
+        );
+        assert!(
+            after_first > second_read_cost,
+            "first read should have walked the state trie too"
+        );
     }
 }
