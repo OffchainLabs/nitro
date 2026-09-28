@@ -48,8 +48,9 @@ type builder struct {
 	exclusive        bool
 	addressFilter    bool
 
-	validation   bool
-	followerExec string
+	validation           bool
+	followerExec         string
+	skipExternalFollower bool
 
 	postHooks []Hook
 	dims      map[axis][]axisVariant
