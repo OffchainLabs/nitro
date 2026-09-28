@@ -77,7 +77,7 @@ pub struct EvmDataParams {
 }
 
 pub const EVM_DATA_PARAMS: EvmDataParams = EvmDataParams {
-    arbos_version: 61,
+    arbos_version: 60,
     block_basefee: [0x60; 32],
     chain_id: 421_614,
     block_coinbase: [0x61; 20],
