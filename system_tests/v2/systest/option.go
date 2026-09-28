@@ -376,7 +376,7 @@ type FollowerOption func(*followerSpec)
 type followerSpec struct {
 	node  []func(*arbnode.Config, *Env)
 	exec  []func(*gethexec.Config, *Env)
-	stack []func(*node.Config)
+	stack []func(*node.Config, *Env)
 
 	execClientOnly bool
 	validates      bool
@@ -398,8 +398,8 @@ func FollowerExecConfig(f func(*gethexec.Config, *Env)) FollowerOption {
 	return func(s *followerSpec) { s.exec = append(s.exec, f) }
 }
 
-// FollowerStackConfig mutates this follower's geth stack config.
-func FollowerStackConfig(f func(*node.Config)) FollowerOption {
+// FollowerStackConfig mutates this follower's geth stack config. Its Env is FollowerNodeConfig's.
+func FollowerStackConfig(f func(*node.Config, *Env)) FollowerOption {
 	return func(s *followerSpec) { s.stack = append(s.stack, f) }
 }
 

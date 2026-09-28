@@ -308,7 +308,7 @@ func TestWithMultiNodeDeclaresEachFollower(t *testing.T) {
 	if b.weight() != weightHeavy {
 		t.Fatalf("one follower weighs %d, want weightHeavy (%d)", b.weight(), weightHeavy)
 	}
-	WithMultiNode(FollowerStackConfig(func(*node.Config) {}))(b)
+	WithMultiNode(FollowerStackConfig(func(*node.Config, *Env) {}))(b)
 	if b.weight() != weightMax {
 		t.Fatalf("two followers weigh %d, want weightMax (%d)", b.weight(), weightMax)
 	}

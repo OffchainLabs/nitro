@@ -88,7 +88,7 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 		f(execCfg, env)
 	}
 	for _, f := range fs.stack {
-		f(stackCfg)
+		f(stackCfg, env)
 	}
 
 	var rb rollbackGuard
