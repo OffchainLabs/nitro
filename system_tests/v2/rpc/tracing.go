@@ -25,7 +25,6 @@ import (
 	"github.com/offchainlabs/nitro/arbos/burn"
 	"github.com/offchainlabs/nitro/arbos/l2pricing"
 	"github.com/offchainlabs/nitro/arbos/retryables"
-	"github.com/offchainlabs/nitro/arbos/util"
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/node_interfacegen"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
@@ -114,13 +113,10 @@ func testRunLiveTracingInNode(env *systest.Env) {
 	liveTraced.Unlock()
 
 	env.L2.Info.GenerateAccount("User")
-	recipient := util.RemapL1Address(env.L2.Info.GetAddress("User"))
 	const numTxs = 20
 	sent := make(map[common.Hash]struct{}, numTxs)
 	for range numTxs {
-		tx := env.L2.Info.PrepareTxTo("Owner", &recipient, env.L2.Info.TransferGas, big.NewInt(1e18), nil)
-		env.L2.SendTx(tx)
-		env.L2.EnsureTxSucceeded(tx)
+		tx, _ := env.L2.TransferBalance("Owner", "User", big.NewInt(1e18))
 		sent[tx.Hash()] = struct{}{}
 	}
 

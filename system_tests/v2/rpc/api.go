@@ -30,7 +30,6 @@ import (
 	"github.com/offchainlabs/nitro/arbnode/db/read"
 	"github.com/offchainlabs/nitro/arbnode/db/schema"
 	"github.com/offchainlabs/nitro/arbnode/parent"
-	"github.com/offchainlabs/nitro/arbos/util"
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/node_interfacegen"
@@ -303,10 +302,8 @@ func testRunTimeboostedFieldInReceiptsObject(env *systest.Env) {
 		return receipt.Timeboosted
 	}
 	transfer := func() *types.Receipt {
-		recipient := util.RemapL1Address(env.L2.Info.GetAddress("User"))
-		tx := env.L2.Info.PrepareTxTo("Owner", &recipient, env.L2.Info.TransferGas, big.NewInt(1e18), nil)
-		env.L2.SendTx(tx)
-		return env.L2.EnsureTxSucceeded(tx)
+		_, receipt := env.L2.TransferBalance("Owner", "User", big.NewInt(1e18))
+		return receipt
 	}
 
 	const blockNum = uint64(2)
