@@ -232,22 +232,8 @@ func testRunArbTxTypesTracingPrestateTracerAndCallTracer(env *systest.Env) {
 	txOpts.Value = big.NewInt(13)
 	l1tx, err := delayedInbox.DepositEth439370b1(&txOpts)
 	env.Require(err)
-	l1Receipt := env.L1.EnsureTxSucceeded(l1tx)
-	env.L1.WaitForDelayBlocks()
-
-	l2Tx := env.LookupL2Tx(l1Receipt)
-	l2Receipt := env.L2.EnsureTxSucceeded(l2Tx)
-	newBalance := env.L2.BalanceAtBlock(faucetAddr, l2Receipt.BlockNumber)
-	env.EqualBig(txOpts.Value, arbmath.BigSub(newBalance, oldBalance), "deposited amount")
-
-	result := tracePrestateDiff(env, l2Tx.Hash())
-	_, ok := result.Pre[faucetAddr]
-	env.True(ok, "Faucet account not found in the result of prestate tracer")
-	// Nonce shouldn't exist in the Post map of the trace in DiffMode
-	env.True(!l2Tx.SkipNonceChecks() || result.Post[faucetAddr].Nonce == nil, "Faucet account's nonce should remain unchanged")
-	env.EqualBig(oldBalance, result.Pre[faucetAddr].Balance.ToInt(), "initial balance of Faucet")
-	env.EqualBig(arbmath.BigAdd(oldBalance, txOpts.Value), result.Post[faucetAddr].Balance.ToInt(), "final balance of Faucet")
-	traceBlockWithCallTracer(env, l2Receipt.BlockNumber)
+	// Mined before the retryable is sent, because LookupL2Tx expects one submission per L1 block.
+	depositReceipt := env.L1.EnsureTxSucceeded(l1tx)
 
 	// Test prestate tracing of a ArbitrumSubmitRetryableTx type tx
 	user2Address := env.L2.Info.GetAddress("User2")
@@ -274,10 +260,24 @@ func testRunArbTxTypesTracingPrestateTracerAndCallTracer(env *systest.Env) {
 	l1tx, err = delayedInbox.CreateRetryableTicket(&usertxoptsL1, user2Address, callValue, big.NewInt(1e16),
 		beneficiaryAddress, beneficiaryAddress, arbmath.UintToBig(estimate), big.NewInt(l2pricing.InitialBaseFeeWei*2), callData)
 	env.Require(err)
-	l1Receipt = env.L1.EnsureTxSucceeded(l1tx)
+	retryableReceipt := env.L1.EnsureTxSucceeded(l1tx)
 	env.L1.WaitForDelayBlocks()
 
-	l2Tx = env.LookupL2Tx(l1Receipt)
+	l2Tx := env.LookupL2Tx(depositReceipt)
+	l2Receipt := env.L2.EnsureTxSucceeded(l2Tx)
+	newBalance := env.L2.BalanceAtBlock(faucetAddr, l2Receipt.BlockNumber)
+	env.EqualBig(txOpts.Value, arbmath.BigSub(newBalance, oldBalance), "deposited amount")
+
+	result := tracePrestateDiff(env, l2Tx.Hash())
+	_, ok := result.Pre[faucetAddr]
+	env.True(ok, "Faucet account not found in the result of prestate tracer")
+	// Nonce shouldn't exist in the Post map of the trace in DiffMode
+	env.True(!l2Tx.SkipNonceChecks() || result.Post[faucetAddr].Nonce == nil, "Faucet account's nonce should remain unchanged")
+	env.EqualBig(oldBalance, result.Pre[faucetAddr].Balance.ToInt(), "initial balance of Faucet")
+	env.EqualBig(arbmath.BigAdd(oldBalance, txOpts.Value), result.Post[faucetAddr].Balance.ToInt(), "final balance of Faucet")
+	traceBlockWithCallTracer(env, l2Receipt.BlockNumber)
+
+	l2Tx = env.LookupL2Tx(retryableReceipt)
 	receipt := env.L2.EnsureTxSucceeded(l2Tx)
 	env.EqualBig(callValue, env.L2.BalanceAt(user2Address), "User2 balance")
 	ticketID := receipt.Logs[0].Topics[1]
