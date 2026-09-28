@@ -90,6 +90,7 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 	for _, f := range fs.stack {
 		f(stackCfg, env)
 	}
+	applyRPCFlag(execCfg, nodeConfig, stackCfg)
 
 	var rb rollbackGuard
 	defer rb.run()
@@ -151,7 +152,8 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 		t.Fatalf("systest: genesis mismatch: sequencer %s, external follower %s; the follower chain spec no longer reproduces the harness genesis", seqGenesis.Hash(), followerGenesis.Hash())
 	}
 
-	nodeConfig, chainConfig, _, stackCfg := seedConfigs(t, spec, overrides, arbnode.ConfigDefaultL1NonSequencerTest())
+	nodeConfig, chainConfig, execCfg, stackCfg := seedConfigs(t, spec, overrides, arbnode.ConfigDefaultL1NonSequencerTest())
+	applyRPCFlag(execCfg, nodeConfig, stackCfg)
 	nodeConfig.ExecutionRPCClient.URL = reth.httpURL
 	// The sequencer's feed carries its block hash per message; the follower's
 	// consensus verifies each digest against it and fatals on mismatch.

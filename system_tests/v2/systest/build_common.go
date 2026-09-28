@@ -75,6 +75,7 @@ func buildL2Node(t *testing.T, ctx context.Context, spec Spec, overrides overrid
 	t.Helper()
 
 	nodeConfig, chainConfig, execCfg, stackCfg := seedConfigs(t, spec, overrides, arbnode.ConfigDefaultL2Test())
+	applyRPCFlag(execCfg, nodeConfig, stackCfg)
 	addressFilter := newAddressFilter(t, spec, execCfg)
 
 	var rb rollbackGuard
@@ -203,10 +204,15 @@ func seedConfigs(t *testing.T, spec Spec, o overrides, defaultNodeConfig *arbnod
 	execCfg := defaultExecConfig(t, spec.StateScheme)
 	stackCfg := stackConfigForSpec(t, spec)
 	applyOverrides(o, nodeConfig, execCfg, stackCfg)
-	if *testflag.ConsensusExecutionInSameProcessUseRPC {
-		configureConsensusExecutionOverRPC(execCfg, nodeConfig, stackCfg)
-	}
 	return nodeConfig, chainConfig, execCfg, stackCfg
+}
+
+// applyRPCFlag connects consensus and execution over JSON-RPC when the test flag asks for it.
+// Call it after the scenario's config mutators, which could otherwise undo the "self" wiring.
+func applyRPCFlag(execCfg *gethexec.Config, nodeCfg *arbnode.Config, stackCfg *node.Config) {
+	if *testflag.ConsensusExecutionInSameProcessUseRPC {
+		configureConsensusExecutionOverRPC(execCfg, nodeCfg, stackCfg)
+	}
 }
 
 // applyOverrides runs the registered config mutators in order.
