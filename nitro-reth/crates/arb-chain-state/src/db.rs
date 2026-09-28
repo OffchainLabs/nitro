@@ -10,7 +10,7 @@ use mel0_chain_storage::{
 };
 use revm::{
     Database,
-    primitives::KECCAK_EMPTY,
+    primitives::{BLOCK_HASH_HISTORY, KECCAK_EMPTY},
     state::{AccountInfo, Bytecode},
 };
 
@@ -114,8 +114,36 @@ impl<R: PreimageResolver> Database for BlockStateDb<R> {
         )?)
     }
 
-    fn block_hash(&mut self, _number: u64) -> Result<B256, Self::Error> {
-        todo!("Task 6")
+    /// Ancestor hashes, by following `parentHash` back from the last block.
+    ///
+    /// Lazy on purpose: the walk is paid only when `BLOCKHASH` runs, and
+    /// only as far as it asks. Each header resolved yields the next hash, so
+    /// `number` costs `last_number - number` header preimages the first time
+    /// and none after.
+    fn block_hash(&mut self, number: u64) -> Result<B256, Self::Error> {
+        let last_number = self.last_number;
+        let Some(steps) = last_number.checked_sub(number) else {
+            return Err(BlockStateError::NotAnAncestor {
+                number,
+                last_number,
+            });
+        };
+        if steps >= BLOCK_HASH_HISTORY {
+            return Err(BlockStateError::BeyondHistory {
+                number,
+                last_number,
+            });
+        }
+        let steps = steps as usize;
+        while self.ancestors.len() <= steps {
+            let oldest_known = *self
+                .ancestors
+                .last()
+                .expect("open seeds the last block's hash");
+            let header = resolve_header(&self.resolver, oldest_known)?;
+            self.ancestors.push(header.parent_hash);
+        }
+        Ok(self.ancestors[steps])
     }
 }
 
@@ -290,5 +318,107 @@ mod tests {
                 },
             }
         );
+    }
+
+    /// A three-header chain: 7 <- 8 <- 9, with 9 the last block.
+    fn recorded_chain() -> (Preimages, [B256; 3]) {
+        let fixture = fixture();
+        let mut preimages = Preimages::default();
+        let root = fixture.state_root();
+        let h7 = file_header(&mut preimages, 7, B256::repeat_byte(0x66), root);
+        let h8 = file_header(&mut preimages, 8, h7, root);
+        let h9 = file_header(&mut preimages, 9, h8, root);
+        (preimages, [h7, h8, h9])
+    }
+
+    #[test]
+    fn block_hash_of_the_last_block_needs_no_walk() {
+        let (preimages, [_, _, h9]) = recorded_chain();
+        let resolver = CountingResolver::new(&preimages);
+        let mut db = BlockStateDb::open(resolver, h9).unwrap();
+        let before = db.resolver().calls.get();
+        assert_eq!(db.block_hash(9).unwrap(), h9);
+        assert_eq!(db.resolver().calls.get(), before);
+    }
+
+    #[test]
+    fn block_hash_walks_parent_hashes_back_to_the_requested_block() {
+        let (preimages, [h7, h8, h9]) = recorded_chain();
+        let mut db = BlockStateDb::open(preimages, h9).unwrap();
+        assert_eq!(db.block_hash(7).unwrap(), h7);
+        assert_eq!(db.block_hash(8).unwrap(), h8);
+    }
+
+    #[test]
+    fn block_hash_resolves_each_header_at_most_once() {
+        let (preimages, [_, _, h9]) = recorded_chain();
+        let resolver = CountingResolver::new(&preimages);
+        let mut db = BlockStateDb::open(resolver, h9).unwrap();
+        let before = db.resolver().calls.get();
+        db.block_hash(7).unwrap();
+        assert_eq!(
+            db.resolver().calls.get(),
+            before + 2,
+            "headers 9 and 8 give hashes 8 and 7"
+        );
+        db.block_hash(8).unwrap();
+        db.block_hash(7).unwrap();
+        assert_eq!(
+            db.resolver().calls.get(),
+            before + 2,
+            "served from the walked chain"
+        );
+    }
+
+    #[test]
+    fn block_hash_beyond_the_recorded_chain_fails() {
+        let (preimages, [_, _, h9]) = recorded_chain();
+        let mut db = BlockStateDb::open(preimages, h9).unwrap();
+        // Block 6's hash is header 7's parent hash, which is recorded; block
+        // 5's needs header 6, which no one recorded.
+        assert!(matches!(
+            db.block_hash(5),
+            Err(BlockStateError::Read(
+                StorageReadError::HeaderUnresolved { .. }
+            ))
+        ));
+    }
+
+    #[test]
+    fn block_hash_rejects_blocks_after_the_last_one() {
+        let (preimages, [_, _, h9]) = recorded_chain();
+        let mut db = BlockStateDb::open(preimages, h9).unwrap();
+        assert_eq!(
+            db.block_hash(10).unwrap_err(),
+            BlockStateError::NotAnAncestor {
+                number: 10,
+                last_number: 9
+            }
+        );
+    }
+
+    #[test]
+    fn block_hash_rejects_blocks_outside_the_blockhash_window() {
+        let fixture = fixture();
+        let mut preimages = Preimages::default();
+        let last = file_header(
+            &mut preimages,
+            1_000,
+            B256::repeat_byte(0x66),
+            fixture.state_root(),
+        );
+        let resolver = CountingResolver::new(&preimages);
+        let mut db = BlockStateDb::open(resolver, last).unwrap();
+        let before = db.resolver().calls.get();
+        // 1000 - 744 = 256 steps: the executing block is 1001, and 744 is the
+        // first number BLOCKHASH answers with zero without asking us.
+        assert_eq!(
+            db.block_hash(744).unwrap_err(),
+            BlockStateError::BeyondHistory {
+                number: 744,
+                last_number: 1_000
+            }
+        );
+        assert_eq!(db.resolver().calls.get(), before, "rejected before walking");
     }
 }
