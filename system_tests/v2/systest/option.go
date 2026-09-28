@@ -360,7 +360,7 @@ func WithMultiNode(opts ...FollowerOption) TestOption {
 		if b.topology != TopologyMultiNode {
 			setTopology(b, TopologyMultiNode, "WithMultiNode")
 		}
-		f := followerSpec{configured: len(opts) > 0}
+		var f followerSpec
 		for _, o := range opts {
 			o(&f)
 		}
@@ -380,7 +380,10 @@ type followerSpec struct {
 
 	execClientOnly bool
 	validates      bool
-	configured     bool
+}
+
+func (f followerSpec) customized() bool {
+	return len(f.node)+len(f.exec)+len(f.stack) > 0 || f.execClientOnly || f.validates
 }
 
 // FollowerNodeConfig mutates this follower's consensus config. The Env holds the built

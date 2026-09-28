@@ -449,7 +449,7 @@ func (b *builder) followerExecEligible(sp scheduleParams) string {
 		return "init data override changes the genesis"
 	case len(b.chainConfigOverrides) > 0:
 		return "chain config override changes the genesis"
-	case len(b.followers) > 1 || slices.ContainsFunc(b.followers, func(f followerSpec) bool { return f.configured }):
+	case len(b.followers) > 1 || slices.ContainsFunc(b.followers, followerSpec.customized):
 		return "configured or extra followers run in-process"
 	case b.skipExternalFollower:
 		return "the scenario needs an in-process follower"
