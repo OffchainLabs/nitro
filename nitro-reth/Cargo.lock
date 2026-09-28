@@ -1533,6 +1533,7 @@ version = "0.1.5"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
+ "alloy-genesis",
  "alloy-primitives",
  "arb-node",
  "arb-primitives",
