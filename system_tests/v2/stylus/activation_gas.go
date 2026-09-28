@@ -5,10 +5,14 @@ package stylus
 
 import (
 	"math"
+	"os"
 
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
 
+	"github.com/offchainlabs/nitro/arbcompress"
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
@@ -55,22 +59,29 @@ func testRunStylusActivationGasVersionGating(env *systest.Env) {
 	env.True(err != nil, "ActivationGas succeeded before ArbOS 59")
 }
 
-// testRunStylusActivationGasCharge asserts that activation charges a nonzero activation
-// gas on top of the fixed activation cost.
+// testRunStylusActivationGasCharge asserts that activation charges exactly the
+// configured activation gas on top of what activating the same module costs without it.
 func testRunStylusActivationGasCharge(env *systest.Env) {
-	const (
-		extraGas = uint64(1_000_000)
-		// Keep in sync with the fixed burn in ArbWasm.ActivateProgram.
-		fixedActivationCost = uint64(1_659_168)
-	)
+	const extraGas = uint64(1_000_000)
 	arbOwner, arbWasm := bindActivationGas(env)
+	wasm := systest.RustProgram("keccak")
+	requireActivationGas(env, arbWasm, 0)
+	baseline := env.L2.ActivateWasm("Owner", deployUnactivatedWithDictionary(env, wasm, arbcompress.EmptyDictionary))
+
 	setActivationGas(env, arbOwner, extraGas)
 	requireActivationGas(env, arbWasm, extraGas)
+	charged := env.L2.ActivateWasm("Owner", deployUnactivatedWithDictionary(env, wasm, arbcompress.StylusProgramDictionary))
+	env.Equal(baseline.GasUsedForL2()+extraGas, charged.GasUsedForL2(), "activation gas used")
+}
 
-	program := env.L2.DeployUnactivatedWasm("Owner", systest.RustProgram("keccak"))
-	receipt := env.L2.ActivateWasm("Owner", program)
-	env.True(receipt.GasUsedForL2() >= extraGas+fixedActivationCost,
-		"activation used %d gas, want at least %d", receipt.GasUsedForL2(), extraGas+fixedActivationCost)
+// deployUnactivatedWithDictionary deploys a .wasm file compressed with dict.
+// Each dictionary gives the same module its own code hash to activate.
+func deployUnactivatedWithDictionary(env *systest.Env, file string, dict arbcompress.Dictionary) common.Address {
+	wasm, err := os.ReadFile(file)
+	env.Require(err)
+	compressed, err := arbcompress.Compress(wasm, arbcompress.LEVEL_WELL, dict)
+	env.Require(err)
+	return env.L2.DeployCode("Owner", append(state.NewStylusPrefix(byte(dict)), compressed...))
 }
 
 func bindActivationGas(env *systest.Env) (*precompilesgen.ArbOwner, *precompilesgen.ArbWasm) {
