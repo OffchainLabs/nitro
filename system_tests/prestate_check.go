@@ -180,6 +180,9 @@ func applyPrestateTrace(running stateDump, i int, trace blockTraceResult) error 
 // and we don't support configuring preimage storage which is necessary for it.
 func dumpState(bc *core.BlockChain, blockNumber uint64) (stateDump, error) {
 	block := bc.GetBlockByNumber(blockNumber)
+	if block == nil {
+		return nil, fmt.Errorf("block %d not found", blockNumber)
+	}
 	sdb, err := bc.StateAt(block.Header())
 	if err != nil {
 		return nil, err
@@ -231,6 +234,12 @@ func dumpState(bc *core.BlockChain, blockNumber uint64) (stateDump, error) {
 			}
 			acct.HashedStorage[common.BytesToHash(storageIt.Key)] = common.BytesToHash(value)
 		}
+		if storageIt.Err != nil {
+			return nil, fmt.Errorf("storage of account %s at block %d: %w", addrHash, blockNumber, storageIt.Err)
+		}
+	}
+	if it.Err != nil {
+		return nil, fmt.Errorf("accounts at block %d: %w", blockNumber, it.Err)
 	}
 	return dump, nil
 }
