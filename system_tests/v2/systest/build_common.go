@@ -75,6 +75,7 @@ func buildL2Node(t *testing.T, ctx context.Context, spec Spec, overrides overrid
 	t.Helper()
 
 	nodeConfig, chainConfig, execCfg, stackCfg := seedConfigs(t, spec, overrides, arbnode.ConfigDefaultL2Test())
+	addressFilter := newAddressFilter(t, spec, execCfg)
 
 	var rb rollbackGuard
 	defer rb.run()
@@ -82,7 +83,8 @@ func buildL2Node(t *testing.T, ctx context.Context, spec Spec, overrides overrid
 	e := newEnv(t, ctx, spec)
 	l2Info := newL2Info(t, chainConfig, overrides.InitData)
 	h := &L2Handle{
-		ChainHandle: ChainHandle{Info: l2Info, e: e, name: "l2"},
+		ChainHandle:   ChainHandle{Info: l2Info, e: e, name: "l2"},
+		addressFilter: addressFilter,
 		boot: &nodeBoot{
 			t: t, ctx: ctx,
 			nodeCfg: nodeConfig, execCfg: execCfg, stackCfg: stackCfg, chainCfg: chainConfig, arbOSInit: spec.arbOSInit,

@@ -14,6 +14,8 @@ fn main() {
     brotli_round_trip();
     stylus_activation();
     #[cfg(target_family = "wasm")]
+    stylus_program_lifecycle();
+    #[cfg(target_family = "wasm")]
     wavmio_smoke_test();
 }
 
@@ -64,6 +66,46 @@ fn stylus_activation() {
         result.cached_init_gas,
         result.asm_estimate,
         gas
+    );
+}
+
+/// Links and starts the fixture program, answers its first request, pops it; echoes each result.
+#[cfg(target_family = "wasm")]
+fn stylus_program_lifecycle() {
+    use alloy_primitives::hex;
+    use arb_stylus::programs;
+
+    let params = arb_replay::NEW_PROGRAM_PARAMS;
+    let response = arb_replay::SET_RESPONSE_PARAMS;
+    let mut req_len = 0u32;
+    let (module, req_id, req_type, req_data, next_id) = unsafe {
+        let module = programs::new_program(
+            params.module_hash.as_ptr(),
+            params.calldata.as_ptr(),
+            params.calldata.len() as u32,
+            params.config,
+            params.evm_data,
+            params.gas,
+        );
+        let req_id = programs::start_program(module);
+        let req_type = programs::get_request(req_id, &mut req_len);
+        let mut req_data = vec![0u8; req_len as usize];
+        programs::get_request_data(req_id, req_data.as_mut_ptr());
+        programs::set_response(
+            req_id,
+            response.gas,
+            response.result.as_ptr(),
+            response.result.len() as u32,
+            response.raw_data.as_ptr(),
+            response.raw_data.len() as u32,
+        );
+        let next_id = programs::send_response(req_id);
+        programs::pop();
+        (module, req_id, req_type, req_data, next_id)
+    };
+    println!(
+        "arb-replay stylus lifecycle: ok (module {module}, req {req_id}, type {req_type}, len {req_len}, data {}, next {next_id})",
+        hex::encode(&req_data),
     );
 }
 

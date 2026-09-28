@@ -73,6 +73,7 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 	t.Helper()
 
 	nodeConfig, chainConfig, execCfg, stackCfg := seedConfigs(t, spec, overrides, arbnode.ConfigDefaultL1Test())
+	addressFilter := newAddressFilter(t, spec, execCfg)
 
 	if spec.Validate {
 		mustEnableValidation(t, execCfg, nodeConfig, "validation requested but no wasm machines found")
@@ -105,7 +106,8 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 	e := newEnv(t, ctx, spec)
 	l2Info := newL2Info(t, chainConfig, overrides.InitData)
 	l2Handle := &L2Handle{
-		ChainHandle: ChainHandle{Info: l2Info, e: e, name: "l2"},
+		ChainHandle:   ChainHandle{Info: l2Info, e: e, name: "l2"},
+		addressFilter: addressFilter,
 		boot: &nodeBoot{
 			t: t, ctx: ctx,
 			nodeCfg: nodeConfig, execCfg: execCfg, stackCfg: stackCfg, chainCfg: chainConfig, arbOSInit: spec.arbOSInit,

@@ -292,3 +292,8 @@ inherits = "release"
 lto = false
 codegen-units = 256
 incremental = true
+
+[profile.profiling]
+inherits = "release"
+debug = "full"
+strip = "none"

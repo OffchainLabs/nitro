@@ -286,6 +286,12 @@ func WithRPCEndpoints() TestOption {
 	return func(b *builder) { b.exposeRPC = true }
 }
 
+// WithAddressFilter enables transaction filtering on the sequencer, starting
+// from an empty list that L2Handle.SetFilteredAddresses replaces.
+func WithAddressFilter() TestOption {
+	return func(b *builder) { b.addressFilter = true }
+}
+
 // WithPostHook appends a hook run after the scenario completes without a fatal
 // assertion. Hook errors fail the test via t.Errorf so all hooks attempt before exit.
 // A validating test runs validateToHead before every WithPostHook hook.
