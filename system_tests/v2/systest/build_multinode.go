@@ -38,12 +38,7 @@ func buildMultiNodeStack(t *testing.T, ctx context.Context, spec Spec, overrides
 	rb.stage(cleanup)
 	defer rb.run()
 
-	followers := overrides.Followers
-	if len(followers) == 0 {
-		// Only TopologyStakingValidation declares no follower, and its staker validates.
-		followers = []followerSpec{{validates: true}}
-	}
-	for i, fs := range followers {
+	for i, fs := range overrides.Followers {
 		name := "follower"
 		if i > 0 {
 			name = fmt.Sprintf("follower%d", i+1)

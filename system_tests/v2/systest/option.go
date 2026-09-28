@@ -351,7 +351,7 @@ func WithL1() TestOption {
 // in env.L2Followers order.
 func WithMultiNode(opts ...FollowerOption) TestOption {
 	return func(b *builder) {
-		if len(b.followers) == 0 {
+		if b.topology != TopologyMultiNode {
 			setTopology(b, TopologyMultiNode, "WithMultiNode")
 		}
 		var f followerSpec
@@ -424,6 +424,7 @@ func WithValidation() TestOption {
 func WithStakingValidation() TestOption {
 	return func(b *builder) {
 		setTopology(b, TopologyStakingValidation, "WithStakingValidation")
+		b.followers = append(b.followers, followerSpec{validates: true})
 		b.postHooks = append(b.postHooks, verifyStaked)
 	}
 }

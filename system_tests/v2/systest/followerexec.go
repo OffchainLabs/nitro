@@ -445,6 +445,7 @@ func applyFollowerExec(b *builder, sp scheduleParams) {
 	b.followerExec = sp.FollowerExec
 	if b.topology == TopologyL1L2 {
 		b.topology = TopologyMultiNode
+		b.followers = append(b.followers, followerSpec{})
 	}
 	b.postHooks = append(b.postHooks, (*Env).waitFollowersSynced)
 }

@@ -118,10 +118,9 @@ func (b *builder) validate() {
 }
 
 // validates reports whether any node in this test runs block validation: requested via
-// WithValidation or FollowerValidates, or TopologyStakingValidation's staker follower
-// (buildFollowerNode).
+// WithValidation, FollowerValidates, or WithStakingValidation's staker follower.
 func (b *builder) validates() bool {
-	return b.validation || b.topology == TopologyStakingValidation || b.followerValidates()
+	return b.validation || b.followerValidates()
 }
 
 func (b *builder) followerValidates() bool {

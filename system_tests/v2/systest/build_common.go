@@ -50,8 +50,7 @@ type overrides struct {
 	Stack       []func(*node.Config)
 	InitData    []func(*statetransfer.ArbosInitializationInfo)
 	ChainConfig []func(*params.ChainConfig)
-	// Followers is empty under TopologyStakingValidation, which builds its one staker follower.
-	Followers []followerSpec
+	Followers   []followerSpec
 }
 
 // buildNode constructs the node layout selected by spec.Topology and returns the
