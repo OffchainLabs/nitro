@@ -352,7 +352,7 @@ func WithL1() TestOption {
 	}
 }
 
-// WithMultiNode builds an L1 + sequencer L2 plus a non-sequencer L2 syncing
+// WithMultiNode builds an L1 + sequencer L2 plus a follower L2 syncing
 // via L1 (env.Followers()), configured by opts. Each call adds another follower,
 // in env.L2Followers order.
 func WithMultiNode(opts ...FollowerOption) TestOption {
@@ -369,7 +369,7 @@ func WithMultiNode(opts ...FollowerOption) TestOption {
 }
 
 // FollowerOption configures one WithMultiNode follower. Its config mutators run after the
-// harness's follower defaults, which lets a mutator re-enable sequencing.
+// harness's follower defaults.
 type FollowerOption func(*followerSpec)
 
 // followerSpec is one WithMultiNode follower.
@@ -380,10 +380,11 @@ type followerSpec struct {
 
 	execClientOnly bool
 	validates      bool
+	sequences      bool
 }
 
 func (f followerSpec) customized() bool {
-	return len(f.node)+len(f.exec)+len(f.stack) > 0 || f.execClientOnly || f.validates
+	return len(f.node)+len(f.exec)+len(f.stack) > 0 || f.execClientOnly || f.validates || f.sequences
 }
 
 // FollowerNodeConfig mutates this follower's consensus config. The Env holds the built
@@ -406,6 +407,12 @@ func FollowerStackConfig(f func(*node.Config)) FollowerOption {
 // node through the plain ExecutionClient interface, with no recorder or sequencer.
 func FollowerExecutionClientOnly() FollowerOption {
 	return func(s *followerSpec) { s.execClientOnly = true }
+}
+
+// FollowerSequences makes this follower a second sequencer, built from
+// arbnode.ConfigDefaultL1Test instead of the non-sequencer default.
+func FollowerSequences() FollowerOption {
+	return func(s *followerSpec) { s.sequences = true }
 }
 
 // FollowerValidates runs block validation (JIT) on this follower. WithValidation

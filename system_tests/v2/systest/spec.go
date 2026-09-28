@@ -89,7 +89,7 @@ type Topology int
 const (
 	TopologyL2Only            Topology = iota // L2-only sequencer, no parent chain
 	TopologyL1L2                              // L1 + sequencer L2 (batch posting + inbox reading)
-	TopologyMultiNode                         // L1 + sequencer L2 + non-sequencer follower L2
+	TopologyMultiNode                         // L1 + sequencer L2 + follower L2
 	TopologyStakingValidation                 // L1 + sequencer L2 + follower L2 running block validation + staker
 )
 

@@ -21,7 +21,7 @@ import (
 	testenv "github.com/offchainlabs/nitro/util/testhelpers/env"
 )
 
-// buildMultiNodeStack builds a sequencer stack plus its non-sequencer followers.
+// buildMultiNodeStack builds a sequencer stack plus its followers.
 // Under TopologyStakingValidation the follower also runs block validation and a staker.
 func buildMultiNodeStack(t *testing.T, ctx context.Context, spec Spec, overrides overrides) (*Env, func()) {
 	t.Helper()
@@ -59,10 +59,16 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 		return buildExternalFollowerNode(t, ctx, spec, overrides, env)
 	}
 
-	nodeConfig, chainConfig, execCfg, stackCfg := seedConfigs(t, spec, overrides, arbnode.ConfigDefaultL1NonSequencerTest())
-	// A follower sequences only when its own options turn sequencing back on. Otherwise,
-	// ForwardingTarget "null" makes sends to it fail loudly instead of silently forking the chain.
-	execCfg.Sequencer.Enable = false
+	baseNodeConfig := arbnode.ConfigDefaultL1NonSequencerTest()
+	if fs.sequences {
+		baseNodeConfig = arbnode.ConfigDefaultL1Test()
+	}
+	nodeConfig, chainConfig, execCfg, stackCfg := seedConfigs(t, spec, overrides, baseNodeConfig)
+	if !fs.sequences {
+		// ForwardingTarget "null" makes sends to a non-sequencing follower fail loudly instead of
+		// silently forking the chain.
+		execCfg.Sequencer.Enable = false
+	}
 
 	if fs.validates {
 		mustEnableValidation(t, execCfg, nodeConfig, "follower validation requires wasm machines")

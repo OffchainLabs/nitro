@@ -44,7 +44,7 @@ type Env struct {
 	cancel context.CancelFunc
 	// L2 is the sequencer handle. Always populated.
 	L2 *L2Handle
-	// L2Followers are the non-sequencer follower handles. Empty unless
+	// L2Followers are the follower handles. Empty unless
 	// TopologyMultiNode or TopologyStakingValidation.
 	L2Followers []*L2Handle
 	// L1 is the parent chain handle. Nil for TopologyL2Only scenarios.
@@ -132,14 +132,14 @@ func (e *Env) WaitFor(desc string, fn func() bool) {
 	e.Require(waitFor(e.Ctx, desc, fn))
 }
 
-// Follower returns the first non-sequencer follower handle.
+// Follower returns the first follower handle.
 func (e *Env) Follower() *L2Handle {
 	e.t.Helper()
 	e.requireFollower()
 	return e.L2Followers[0]
 }
 
-// Followers returns all non-sequencer follower handles.
+// Followers returns all follower handles.
 func (e *Env) Followers() []*L2Handle {
 	e.t.Helper()
 	e.requireFollower()

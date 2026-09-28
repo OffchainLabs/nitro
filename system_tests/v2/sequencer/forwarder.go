@@ -20,14 +20,8 @@ var forwarderTests = []systest.Scenario{
 			c.ForwardingTarget = env.L2.Stack.HTTPEndpoint()
 		}))),
 	systest.Test(testRunSetForwardToWhilePaused, noBatchPoster, systest.WithRPCEndpoints(), systest.WithoutChainOwner(),
-		systest.WithMultiNode(
-			systest.FollowerNodeConfig(func(c *arbnode.Config, _ *systest.Env) {
-				c.Sequencer = true
-				c.Dangerous.NoSequencerCoordinator = true
-				c.DelayedSequencer = arbnode.TestDelayedSequencerConfig
-			}),
+		systest.WithMultiNode(systest.FollowerSequences(),
 			systest.FollowerExecConfig(func(c *gethexec.Config, _ *systest.Env) {
-				c.Sequencer.Enable = true
 				c.Sequencer.MaxBlockSpeed = 100 * time.Millisecond
 			}))),
 }
