@@ -374,7 +374,7 @@ func WithStakingValidation() TestOption {
 // WithStakingValidation.
 func WithFastConfirmation() TestOption {
 	return func(b *builder) {
-		setFastConfirm(b, FastConfirmValidator)
+		setFastConfirm(b, FastConfirmValidator, "WithFastConfirmation")
 	}
 }
 
@@ -383,7 +383,7 @@ func WithFastConfirmation() TestOption {
 // option builds the second follower. Requires WithStakingValidation.
 func WithSafeFastConfirmation() TestOption {
 	return func(b *builder) {
-		setFastConfirm(b, FastConfirmSafe)
+		setFastConfirm(b, FastConfirmSafe, "WithSafeFastConfirmation")
 	}
 }
 
@@ -393,7 +393,7 @@ func WithSafeFastConfirmation() TestOption {
 // WithStakingValidation.
 func WithSafeFastConfirmationWithoutQuorum() TestOption {
 	return func(b *builder) {
-		setFastConfirm(b, FastConfirmSafeWithoutQuorum)
+		setFastConfirm(b, FastConfirmSafeWithoutQuorum, "WithSafeFastConfirmationWithoutQuorum")
 	}
 }
 
@@ -410,28 +410,14 @@ func setTopology(b *builder, topo Topology, name string) {
 
 // setFastConfirm picks the fast confirmer, rejecting a second fast-confirmation
 // option.
-func setFastConfirm(b *builder, mode FastConfirmMode) {
+func setFastConfirm(b *builder, mode FastConfirmMode, name string) {
 	if b.fastConfirm == mode {
-		panic(fmt.Sprintf("systest: %s applied twice", mode.option()))
+		panic(fmt.Sprintf("systest: %s applied twice", name))
 	}
 	if b.fastConfirm != FastConfirmOff {
-		panic(fmt.Sprintf("systest: %s conflicts with %s", mode.option(), b.fastConfirm.option()))
+		panic(fmt.Sprintf("systest: %s conflicts with another fast-confirmation option", name))
 	}
 	b.fastConfirm = mode
-}
-
-// option names the TestOption that selects m.
-func (m FastConfirmMode) option() string {
-	switch m {
-	case FastConfirmValidator:
-		return "WithFastConfirmation"
-	case FastConfirmSafe:
-		return "WithSafeFastConfirmation"
-	case FastConfirmSafeWithoutQuorum:
-		return "WithSafeFastConfirmationWithoutQuorum"
-	default:
-		return fmt.Sprintf("FastConfirmMode(%d)", int(m))
-	}
 }
 
 // Compose collapses multiple TestOptions into one — used to define presets:
