@@ -9,9 +9,10 @@ use wasm_encoder::{EntityType, ImportSection, Module, RawSection};
 use wasmparser::{Parser, Payload, TypeRef};
 
 /// Host modules a replay binary may import from.
-const ALLOWED_MODULES: [&str; 5] = [
+const ALLOWED_MODULES: [&str; 6] = [
     "arbcompress",
     "arbcrypto",
+    "hooks",
     "programs",
     "wasi_snapshot_preview1",
     "wavmio",
