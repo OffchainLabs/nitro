@@ -81,7 +81,10 @@ fn build_imports(store: &mut Store, module: &Module) -> (Imports, FunctionEnv<Ho
             "validateCertificate" => func!(wavmio::validate_certificate::<HostEnv>),
         },
     };
-    imports.register_namespace("wasi_snapshot_preview1", wasi::exports(store, &func_env));
+    // `proc_exit` is runner policy (see below), so it is not part of the shared namespace.
+    let mut wasi_ns = wasi::exports(store, &func_env);
+    wasi_ns.insert("proc_exit", func!(proc_exit));
+    imports.register_namespace("wasi_snapshot_preview1", wasi_ns);
 
     for import in module.imports() {
         if imports.exists(import.module(), import.name()) {
