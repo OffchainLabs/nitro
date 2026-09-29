@@ -1172,11 +1172,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "arb-math"
-version = "0.1.5"
-
-[[package]]
-name = "arb-mel"
+name = "arb-inbox"
 version = "0.1.5"
 dependencies = [
  "alloy-primitives",
@@ -1187,6 +1183,10 @@ dependencies = [
  "tokio",
  "tracing",
 ]
+
+[[package]]
+name = "arb-math"
+version = "0.1.5"
 
 [[package]]
 name = "arb-mel-types"
