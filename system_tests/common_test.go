@@ -3296,20 +3296,12 @@ func retryableSetup(t *testing.T, modifyNodeConfig ...func(*NodeBuilder)) (
 		f(builder)
 	}
 
-	// retryableSetup is being called by tests that validate blocks.
-	// For now validation only works with HashScheme set.
-	builder.RequireScheme(t, rawdb.HashScheme)
 	builder.nodeConfig.MessageExtraction.Enable = false
 	builder.nodeConfig.BlockValidator.Enable = false
 	builder.nodeConfig.Staker.Enable = true
 	builder.nodeConfig.BatchPoster.Enable = true
 	builder.nodeConfig.ParentChainReader.Enable = true
 	builder.nodeConfig.ParentChainReader.OldHeaderTimeout = 10 * time.Minute
-
-	valConf := valnode.TestValidationConfig
-	valConf.UseJit = true
-	_, valStack := createTestValidationNode(t, ctx, &valConf)
-	configByValidationNode(builder.nodeConfig, valStack)
 
 	builder.execConfig.Sequencer.MaxRevertGasReject = 0
 
