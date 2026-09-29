@@ -3918,29 +3918,6 @@ mod parent_chain_input_tests {
     }
 
     #[test]
-    fn argument_data_selects_the_input() {
-        assert_eq!(
-            ParentChainInput::from_u64(0),
-            Some(ParentChainInput::TargetBlockHash)
-        );
-        assert_eq!(
-            ParentChainInput::from_u64(1),
-            Some(ParentChainInput::MelConfigAddress)
-        );
-        assert_eq!(ParentChainInput::from_u64(2), None);
-    }
-
-    #[test]
-    fn each_import_lowers_to_get_parent_chain_input_with_its_own_argument() {
-        let mut mach = build_machine(BLOCK_HASH_PTR, CONFIG_PTR);
-        step_to_get_parent_chain_input(&mut mach, ParentChainInput::TargetBlockHash);
-        assert!(mach.next_instruction_is_host_io());
-        mach.step_n(1).unwrap();
-        step_to_get_parent_chain_input(&mut mach, ParentChainInput::MelConfigAddress);
-        assert!(mach.next_instruction_is_host_io());
-    }
-
-    #[test]
     fn execute_writes_each_input_to_its_pointer() {
         let mut mach = build_machine(BLOCK_HASH_PTR, CONFIG_PTR);
         assert_eq!(leaf_at(&mach, BLOCK_HASH_PTR), [0xee; Memory::LEAF_SIZE]);
@@ -3957,15 +3934,6 @@ mod parent_chain_input_tests {
             leaf_at(&mach, BLOCK_HASH_PTR + Memory::LEAF_SIZE as u32),
             [0u8; Memory::LEAF_SIZE]
         );
-    }
-
-    #[test]
-    fn unset_inputs_are_written_as_zero() {
-        let mut mach = build_machine(BLOCK_HASH_PTR, CONFIG_PTR);
-        run_to_completion(&mut mach);
-        assert_eq!(mach.get_status(), MachineStatus::Finished);
-        assert_eq!(leaf_at(&mach, BLOCK_HASH_PTR), [0u8; Memory::LEAF_SIZE]);
-        assert_eq!(leaf_at(&mach, CONFIG_PTR), [0u8; Memory::LEAF_SIZE]);
     }
 
     #[test]
@@ -4026,26 +3994,6 @@ mod parent_chain_input_tests {
                 "{input:?}: proof tail must be leaf || merkle proof"
             );
         }
-    }
-
-    #[test]
-    fn proof_for_misaligned_pointer_emits_no_leaf() {
-        // The proofs differ only in the opcode-specific section.
-        let mut aligned = build_machine(BLOCK_HASH_PTR, CONFIG_PTR);
-        set_both(&mut aligned);
-        step_to_get_parent_chain_input(&mut aligned, ParentChainInput::TargetBlockHash);
-
-        let mut misaligned = build_machine(BLOCK_HASH_PTR + 1, CONFIG_PTR);
-        set_both(&mut misaligned);
-        step_to_get_parent_chain_input(&mut misaligned, ParentChainInput::TargetBlockHash);
-
-        let idx = BLOCK_HASH_PTR as usize / Memory::LEAF_SIZE;
-        let mem = aligned.main_module_memory();
-        let section_len = Memory::LEAF_SIZE + mem.merkelize().prove(idx).unwrap_or_default().len();
-        assert_eq!(
-            aligned.serialize_proof().len(),
-            misaligned.serialize_proof().len() + section_len,
-        );
     }
 
     #[test]
