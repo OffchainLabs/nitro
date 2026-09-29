@@ -3948,9 +3948,11 @@ dependencies = [
  "bytes",
  "caller-env",
  "hex",
+ "once_cell",
  "rand 0.10.2",
  "replay-io",
  "sp1-zkvm",
+ "thiserror 1.0.63",
  "validation",
  "wasmer",
 ]
