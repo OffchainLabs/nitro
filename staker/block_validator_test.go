@@ -8,6 +8,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/ethereum/go-ethereum/node"
+
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/validator"
 )
@@ -64,4 +66,53 @@ func TestCheckValidatedGSCaughtUpPropagatesDiagnosticCancellation(t *testing.T) 
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context cancellation, got %v", err)
 	}
+}
+
+func TestNewBlockValidator_RegistersWithInboxTrackerAndStreamer(t *testing.T) {
+	stack, err := node.New(&node.Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stack.Close()
+
+	config := DefaultBlockValidatorConfig
+	config.MemoryFreeLimit = ""
+	config.Dangerous.ResetBlockValidation = true
+	tracker := &registrationRecordingTracker{}
+	streamer := &registrationRecordingStreamer{}
+
+	blockValidator, err := NewBlockValidator(
+		&StatelessBlockValidator{stack: stack},
+		tracker,
+		streamer,
+		func() *BlockValidatorConfig { return &config },
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tracker.registered != blockValidator {
+		t.Error("block validator did not register with the inbox tracker")
+	}
+	if streamer.registered != blockValidator {
+		t.Error("block validator did not register with the transaction streamer")
+	}
+}
+
+type registrationRecordingTracker struct {
+	InboxTrackerInterface
+	registered *BlockValidator
+}
+
+func (t *registrationRecordingTracker) SetBlockValidator(v *BlockValidator) {
+	t.registered = v
+}
+
+type registrationRecordingStreamer struct {
+	TransactionStreamerInterface
+	registered *BlockValidator
+}
+
+func (s *registrationRecordingStreamer) SetBlockValidator(v *BlockValidator) {
+	s.registered = v
 }
