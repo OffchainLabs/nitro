@@ -16,7 +16,10 @@ use clap::Parser;
 use eyre::{Context, Result, eyre};
 use fnv::{FnvHashMap as HashMap, FnvHashSet as HashSet};
 use prover::{
-    machine::{GlobalState, InboxIdentifier, Machine, MachineStatus, PreimageResolver, ProofInfo},
+    machine::{
+        GlobalState, InboxIdentifier, Machine, MachineStatus, ParentChainInput, PreimageResolver,
+        ProofInfo,
+    },
     prepare::prepare_machine,
     utils::{CBytes, file_bytes, hash_preimage},
     wavm::Opcode,
@@ -76,6 +79,12 @@ struct Opts {
     mel_state_root: Option<String>,
     #[arg(long)]
     mel_msg_hash: Option<String>,
+    /// Parent-chain inputs served through `GetParentChainInput` (MEL): 32-byte hex,
+    /// or a 20-byte address for the config address, left-padded to 32 bytes.
+    #[arg(long)]
+    end_parent_chain_block_hash: Option<String>,
+    #[arg(long)]
+    mel_config_address: Option<String>,
     #[arg(long)]
     inbox: Vec<PathBuf>,
     #[arg(long)]
@@ -132,6 +141,21 @@ fn decode_hex_arg(arg: &Option<String>, name: &str) -> Result<Bytes32> {
     }
 }
 
+/// Like `decode_hex_arg`, but also takes a 20-byte address and left-pads it.
+fn decode_left_padded_hex_arg(arg: &Option<String>, name: &str) -> Result<Bytes32> {
+    let Some(arg) = arg else {
+        return Ok(Bytes32::default());
+    };
+    let bytes = hex::decode(arg.trim_start_matches("0x"))
+        .wrap_err_with(|| format!("failed to parse {name} contents"))?;
+    if bytes.len() != 20 && bytes.len() != 32 {
+        return Err(eyre!("{name} must be 20 or 32 bytes, got {}", bytes.len()));
+    }
+    let mut bytes32 = Bytes32::default();
+    bytes32.0[32 - bytes.len()..].copy_from_slice(&bytes);
+    Ok(bytes32)
+}
+
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
 struct SimpleProfile {
     count: u64,
@@ -161,6 +185,19 @@ fn main() -> Result<()> {
     }
 
     let mut mach = initialize_machine(&opts)?;
+
+    // Neither input is part of the machine hash, so setting them is always safe.
+    mach.set_parent_chain_input(
+        ParentChainInput::TargetBlockHash,
+        decode_hex_arg(
+            &opts.end_parent_chain_block_hash,
+            "--end-parent-chain-block-hash",
+        )?,
+    );
+    mach.set_parent_chain_input(
+        ParentChainInput::MelConfigAddress,
+        decode_left_padded_hex_arg(&opts.mel_config_address, "--mel-config-address")?,
+    );
 
     for path in &opts.stylus_modules {
         let err = || eyre!("failed to read module at {}", path.to_string_lossy().red());

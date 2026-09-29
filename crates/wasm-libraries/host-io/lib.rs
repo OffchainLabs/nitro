@@ -17,6 +17,7 @@ unsafe extern "C" {
     pub fn wavm_get_globalstate_u64(idx: u32) -> u64;
     pub fn wavm_set_globalstate_u64(idx: u32, val: u64);
     pub fn wavm_get_end_parent_chain_block_hash(ptr: *mut u8);
+    pub fn wavm_get_mel_config_address(ptr: *mut u8);
     pub fn wavm_read_keccak_256_preimage(ptr: *mut u8, offset: usize) -> usize;
     pub fn wavm_read_sha2_256_preimage(ptr: *mut u8, offset: usize) -> usize;
     pub fn wavm_read_eth_versioned_hash_preimage(ptr: *mut u8, offset: usize) -> usize;
@@ -98,6 +99,19 @@ pub unsafe extern "C" fn wavmio__getEndParentChainBlockHash(out_ptr: GuestPtr) {
     assert_eq!(our_ptr as usize % 32, 0);
     unsafe {
         wavm_get_end_parent_chain_block_hash(our_ptr);
+    }
+    StaticMem.write_slice(out_ptr, &our_buf[..32]);
+}
+
+/// Reads the 32-byte MEL config address input verbatim (the address is
+/// left-padded); the replay binary narrows it to an address itself.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wavmio__getMelConfigAddress(out_ptr: GuestPtr) {
+    let mut our_buf = MemoryLeaf([0u8; 32]);
+    let our_ptr = our_buf.as_mut_ptr();
+    assert_eq!(our_ptr as usize % 32, 0);
+    unsafe {
+        wavm_get_mel_config_address(our_ptr);
     }
     StaticMem.write_slice(out_ptr, &our_buf[..32]);
 }
