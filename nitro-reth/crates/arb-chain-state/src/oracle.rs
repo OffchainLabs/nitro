@@ -2,12 +2,9 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Letting the database read through the `wavmio` host.
 //!
-//! The host oracle cannot fail — a preimage it does not have traps the
-//! machine — and it mutates, since it is a handle on host state. The
-//! resolver trait the trie walk is written against is fallible and shared.
-//! This adapter bridges the two, so `BlockStateDb<OracleResolver<HostOracle>>`
-//! is the wasm build and `BlockStateDb<Preimages>` the native tests, over the
-//! same walk.
+//! The host oracle is infallible (a missing preimage traps the machine) and
+//! `&mut self`; the resolver trait is fallible and `&self`. This adapter
+//! bridges the two.
 
 use std::cell::RefCell;
 

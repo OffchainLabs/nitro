@@ -2,14 +2,10 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Not asking the host twice for the same preimage.
 //!
-//! Every walk starts at a trie's root, so the nodes near the top are on the
-//! path of every account and every slot, and each fetch costs the host one
-//! call per 32 bytes. Preimages are content-addressed, so what a hash serves
-//! can never change and remembering it needs no invalidation: the cache lives
-//! as long as its resolver, one block, and is dropped with it.
-//!
-//! Sits at the resolver boundary so every walk shares it and the walk itself
-//! stays a pure function of its resolver.
+//! The nodes near a trie's root are on every walk's path, and each host
+//! fetch costs one call per 32 bytes. Preimages are content-addressed, so
+//! the cache never invalidates; it lives as long as its resolver, one block.
+//! It wraps the resolver so every walk shares it.
 
 use std::cell::RefCell;
 
@@ -42,8 +38,7 @@ impl<R> CachingResolver<R> {
 }
 
 impl<R: PreimageResolver> PreimageResolver for CachingResolver<R> {
-    /// Misses are not remembered: on the host one traps, and natively a
-    /// resolver may be filled between calls.
+    /// Misses are not remembered; on the host one traps anyway.
     fn resolve_typed_preimage(
         &self,
         preimage_type: PreimageType,

@@ -15,12 +15,10 @@ use revm::{
 
 use crate::error::BlockStateError;
 
-/// A revm `Database` over the preimages of one block's state.
+/// A revm `Database` over one block's state, walked from preimages.
 ///
-/// Opened on the last executed block's hash, it serves that block's state:
-/// the execution of the next block reads from here and writes into revm's
-/// cache above. Nothing is written back; the database is discarded with the
-/// block.
+/// Opened on the last executed block's hash. The next block reads from here
+/// and writes into revm's cache above; nothing is written back.
 #[derive(Debug)]
 pub struct BlockStateDb<R> {
     resolver: R,
@@ -30,8 +28,8 @@ pub struct BlockStateDb<R> {
     /// hash of block `last_number - i`. Grown on demand by `block_hash`.
     ancestors: Vec<B256>,
     /// Storage roots already walked to, so a second slot of the same account
-    /// skips the state-trie walk. Sound for the life of the database because
-    /// the state root never changes.
+    /// skips the state-trie walk. The state root never changes, so nothing
+    /// invalidates.
     storage_roots: AddressMap<B256>,
 }
 
@@ -80,9 +78,8 @@ impl<R: PreimageResolver> Database for BlockStateDb<R> {
     /// The account leaf, without its code: revm asks for that by hash.
     fn basic(&mut self, address: Address) -> Result<Option<AccountInfo>, Self::Error> {
         let leaf = trie_account_of(&self.resolver, self.state_root, address)?;
-        // revm asks for an account's storage only after `basic`, and the leaf
-        // just walked to names the storage root, so `storage` need not walk
-        // the state trie again for it.
+        // The leaf names the storage root; keep it so `storage` skips the
+        // state-trie walk revm would otherwise trigger right after `basic`.
         self.storage_roots.insert(
             address,
             leaf.as_ref()
@@ -131,15 +128,10 @@ impl<R: PreimageResolver> Database for BlockStateDb<R> {
 
     /// Ancestor hashes, by following `parentHash` back from the last block.
     ///
-    /// Resolved on demand and remembered: each header resolved yields the
-    /// next hash, so `number` costs `last_number - number` header preimages
-    /// the first time and none after. The callers are `ArbBlockExecutor`'s
-    /// pre-execution step, which fills the `arbBlockHash` window from
-    /// `last_number - 1` down to `last_number - 255` and stops at the first
-    /// error, and a `BLOCKHASH` whose L1 number missed the cache ArbOS state
-    /// pre-fills. On the wasm host a missing header preimage traps before an
-    /// error can be returned, so a recording has to hold every ancestor header
-    /// that window will reach for.
+    /// Lazy and remembered: `number` costs `last_number - number` header
+    /// preimages the first time and none after. The executor's pre-execution
+    /// step asks for the whole 255-block window, and the wasm host traps on a
+    /// missing header, so a recording must hold every header in that window.
     fn block_hash(&mut self, number: u64) -> Result<B256, Self::Error> {
         let last_number = self.last_number;
         let Some(steps) = last_number.checked_sub(number) else {
@@ -377,8 +369,7 @@ mod tests {
 
         assert_eq!(db.block_hash(45).unwrap(), hash_of_45);
         let walked = db.resolver().calls.get();
-        // Block 44's hash is right there in header 45, but nothing asks for
-        // it, so it is refused rather than walked to.
+        // Block 44's hash is in header 45, but it is outside the window.
         assert_eq!(
             db.block_hash(44).unwrap_err(),
             BlockStateError::BeyondHistory {
