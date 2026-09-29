@@ -116,8 +116,9 @@ type Spec struct {
 	AddressFilter bool
 	// arbOSInit seeds ArbOS init params into the L2 genesis. Nil = defaults.
 	arbOSInit *params.ArbOSInit
-	// Validate requests block validation (JIT) for this node.
-	Validate bool
+	// Validate requests block validation for this node.
+	Validate  bool
+	validator validatorKind
 	// FollowerExec is the external exec client binary the follower runs on,
 	// attached over RPC. Empty = in-process geth.
 	FollowerExec string

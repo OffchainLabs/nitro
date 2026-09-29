@@ -158,6 +158,43 @@ func TestValidationOptionPanics(t *testing.T) {
 	})
 }
 
+func TestArbitratorValidationStampsSpec(t *testing.T) {
+	b := newBuilder()
+	WithArbitratorValidation()(b)
+	WithL1()(b)
+	WithValidation()(b)
+	b.validate()
+	if got := b.freeze("").validator; got != validatorArbitrator {
+		t.Errorf("validator = %v, want arbitrator", got)
+	}
+	jit := newBuilder()
+	WithL1()(jit)
+	WithValidation()(jit)
+	if got := jit.freeze("").validator; got != validatorJIT {
+		t.Errorf("default validator = %v, want jit", got)
+	}
+}
+
+func TestArbitratorValidationOptionPanics(t *testing.T) {
+	mustPanic(t, "WithArbitratorValidation applied twice", func() {
+		b := newBuilder()
+		WithArbitratorValidation()(b)
+		WithArbitratorValidation()(b)
+	})
+	mustPanic(t, "WithArbitratorValidation requires WithValidation", func() {
+		b := newBuilder()
+		WithL1()(b)
+		WithArbitratorValidation()(b)
+		b.validate()
+	})
+	mustPanic(t, "conflicts with WithStakingValidation", func() {
+		b := newBuilder()
+		WithStakingValidation()(b)
+		WithArbitratorValidation()(b)
+		b.validate()
+	})
+}
+
 func TestValidationTopologyOrderIndependent(t *testing.T) {
 	for name, opts := range map[string][]TestOption{
 		"validation first": {WithValidation(), WithMultiNode()},

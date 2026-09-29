@@ -365,8 +365,8 @@ func WithMultiNode() TestOption {
 	}
 }
 
-// WithValidation enables block validation (JIT) for this test. Requires a
-// topology with a parent chain.
+// WithValidation enables block validation for this test, with JIT unless
+// WithArbitratorValidation is also set. Requires a topology with a parent chain.
 func WithValidation() TestOption {
 	return func(b *builder) {
 		if b.validation {
@@ -374,6 +374,17 @@ func WithValidation() TestOption {
 		}
 		b.validation = true
 		b.postHooks = append(b.postHooks, validateToHead)
+	}
+}
+
+// WithArbitratorValidation makes WithValidation's validator run the arbitrator
+// instead of JIT. It conflicts with WithStakingValidation, whose staker stays on JIT.
+func WithArbitratorValidation() TestOption {
+	return func(b *builder) {
+		if b.validator == validatorArbitrator {
+			panic("systest: WithArbitratorValidation applied twice")
+		}
+		b.validator = validatorArbitrator
 	}
 }
 

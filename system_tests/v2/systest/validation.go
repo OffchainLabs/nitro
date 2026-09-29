@@ -119,7 +119,13 @@ func machinesAvailable() (bool, error) {
 	return len(locator.ModuleRoots()) > 0, nil
 }
 
+// mustEnableValidation enables JIT validation, which the staking follower always uses.
 func mustEnableValidation(t *testing.T, execCfg *gethexec.Config, nodeCfg *arbnode.Config, missingMsg string) {
+	t.Helper()
+	mustEnableValidationWith(t, validatorJIT, execCfg, nodeCfg, missingMsg)
+}
+
+func mustEnableValidationWith(t *testing.T, kind validatorKind, execCfg *gethexec.Config, nodeCfg *arbnode.Config, missingMsg string) {
 	t.Helper()
 	ok, err := machinesAvailable()
 	if err != nil {
@@ -128,9 +134,9 @@ func mustEnableValidation(t *testing.T, execCfg *gethexec.Config, nodeCfg *arbno
 	if !ok {
 		t.Fatalf("systest: %s; run `make build-replay-env`", missingMsg)
 	}
-	url, err := validators.endpoint(validatorJIT)
+	url, err := validators.endpoint(kind)
 	if err != nil {
-		t.Fatalf("systest: start valnode: %v", err)
+		t.Fatalf("systest: start %s valnode: %v", kind, err)
 	}
 	if err := configureValidation(execCfg, nodeCfg, url); err != nil {
 		t.Fatal(err)

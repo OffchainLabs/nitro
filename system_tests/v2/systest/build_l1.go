@@ -76,7 +76,7 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 	addressFilter := newAddressFilter(t, spec, execCfg)
 
 	if spec.Validate {
-		mustEnableValidation(t, execCfg, nodeConfig, "validation requested but no wasm machines found")
+		mustEnableValidationWith(t, spec.validator, execCfg, nodeConfig, "validation requested but no wasm machines found")
 	}
 	if spec.FollowerExec != "" {
 		// The external follower verifies block hashes against this feed.

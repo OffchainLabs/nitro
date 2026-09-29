@@ -49,6 +49,7 @@ type builder struct {
 	addressFilter    bool
 
 	validation           bool
+	validator            validatorKind
 	followerExec         string
 	skipExternalFollower bool
 
@@ -106,6 +107,12 @@ func (b *builder) validate() {
 	}
 	if b.validation && b.topology == TopologyL2Only {
 		panic("systest: WithValidation requires a parent chain")
+	}
+	if b.validator == validatorArbitrator && b.topology == TopologyStakingValidation {
+		panic("systest: WithArbitratorValidation covers the sequencer only and conflicts with WithStakingValidation")
+	}
+	if b.validator == validatorArbitrator && !b.validation {
+		panic("systest: WithArbitratorValidation requires WithValidation")
 	}
 	if b.validates() && b.stateScheme.IsSome() && b.stateScheme.Unwrap() != validationScheme {
 		panic(fmt.Sprintf("systest: validation requires %s state scheme; conflicts with WithStateScheme(%s)", validationScheme, b.stateScheme.Unwrap()))
@@ -200,7 +207,7 @@ func (b *builder) mergeParams(sp scheduleParams) {
 }
 
 // weight is the scheduler-slot cost: topology-derived, floored to weightMax
-// when the run validates (JIT validation saturates a core).
+// when the run validates (validation saturates cores).
 func (b *builder) weight() weight {
 	if b.validates() {
 		return weightMax
@@ -228,6 +235,7 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		AddressFilter:  b.addressFilter,
 		arbOSInit:      b.arbOSInit,
 		Validate:       b.validation,
+		validator:      b.validator,
 		FollowerExec:   b.followerExec,
 	}
 }
