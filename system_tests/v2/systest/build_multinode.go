@@ -62,7 +62,7 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 		mustEnableValidation(t, execCfg, nodeConfig, "staker requires wasm machines")
 		nodeConfig.Staker.Enable = true
 		nodeConfig.Staker.Strategy = "MakeNodes"
-		tuneBoldStakerForSimulatedL1(nodeConfig, spec)
+		tuneBoldStakerForSimulatedL1(nodeConfig, spec.FastConfirm)
 		opts := env.L1.Info.GetDefaultTransactOpts("Validator", ctx)
 		validatorTxOpts = &opts
 	}
@@ -87,13 +87,13 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 
 // tuneBoldStakerForSimulatedL1 keeps the staker responsive on the devnet parent chain,
 // which finalizes in 32-block epochs and holds no batch yet when the follower starts.
-func tuneBoldStakerForSimulatedL1(nodeConfig *arbnode.Config, spec Spec) {
+func tuneBoldStakerForSimulatedL1(nodeConfig *arbnode.Config, fastConfirm bool) {
 	nodeConfig.Bold.AssertionPostingInterval = time.Second
 	nodeConfig.Bold.AssertionScanningInterval = time.Second
 	nodeConfig.Bold.RPCBlockNumber = "latest"
 	nodeConfig.Bold.StateProviderConfig.CheckBatchFinality = false
 	nodeConfig.Bold.StateProviderConfig.ValidatorName = "follower"
-	if spec.FastConfirm {
+	if fastConfirm {
 		nodeConfig.Bold.EnableFastConfirmation = true
 		// The confirmation loop retries on this interval, a minute by default,
 		// which a scenario would otherwise spend waiting.
