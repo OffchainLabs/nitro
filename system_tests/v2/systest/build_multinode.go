@@ -159,7 +159,7 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 		}
 		t.Fatalf("follower InitAndStart: %v", err)
 	}
-	stopWatcher := startFatalWatcher(ctx, t, fatalCh)
+	stopWatcher := startFatalWatcher(ctx, t, fatalCh, env.cancel)
 	rb.stage(func() { cleanup(); stopWatcher(); release() })
 
 	client, err := reth.dialClient(ctx)
