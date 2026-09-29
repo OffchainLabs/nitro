@@ -20,7 +20,7 @@ use reth_evm::{ConfigureEvm, EvmEnv};
 use revm::{
     Database,
     database::{State, StateBuilder},
-    primitives::hardfork::SpecId,
+    primitives::{StorageKey, StorageValue, hardfork::SpecId},
 };
 
 const ALICE: Address = Address::repeat_byte(0xaa);
@@ -91,7 +91,10 @@ fn revm_state_reads_through_the_block_state_db() {
 
     let alice = state.basic(ALICE).unwrap().expect("alice is in the trie");
     assert_eq!(alice.balance, U256::from(1_000));
-    assert_eq!(state.storage(ALICE, U256::from(1)).unwrap(), U256::from(42));
+    assert_eq!(
+        state.storage(ALICE, StorageKey::from(1)).unwrap(),
+        StorageValue::from(42)
+    );
     assert_eq!(state.block_hash(LAST_NUMBER).unwrap(), last_hash);
     // The executor's pre-execution step asks for these: one header walked.
     assert_eq!(state.block_hash(LAST_NUMBER - 1).unwrap(), parent_hash);

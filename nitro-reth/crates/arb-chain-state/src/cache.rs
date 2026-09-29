@@ -11,9 +11,9 @@
 //! Sits at the resolver boundary so every walk shares it and the walk itself
 //! stays a pure function of its resolver.
 
-use std::{cell::RefCell, collections::HashMap};
+use std::cell::RefCell;
 
-use alloy_primitives::B256;
+use alloy_primitives::{B256, map::HashMap};
 use mel0_chain_storage::{PreimageError, PreimageResolver, PreimageType};
 
 /// A [`PreimageResolver`] that remembers every preimage it has served.
@@ -27,7 +27,7 @@ impl<R> CachingResolver<R> {
     pub fn new(inner: R) -> Self {
         Self {
             inner,
-            seen: RefCell::new(HashMap::new()),
+            seen: RefCell::new(HashMap::default()),
         }
     }
 

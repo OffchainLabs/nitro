@@ -2,16 +2,14 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! The database itself: a pinned state root, and every read a walk from it.
 
-use std::collections::HashMap;
-
-use alloy_primitives::{Address, B256, Bytes, U256};
+use alloy_primitives::{Address, B256, Bytes};
 use alloy_trie::EMPTY_ROOT_HASH;
 use mel0_chain_storage::{
     PreimageResolver, PreimageType, resolve_header, storage_root_of, storage_word, trie_account_of,
 };
 use revm::{
     Database,
-    primitives::{BLOCK_HASH_HISTORY, KECCAK_EMPTY},
+    primitives::{AddressMap, BLOCK_HASH_HISTORY, KECCAK_EMPTY, StorageKey, StorageValue},
     state::{AccountInfo, Bytecode},
 };
 
@@ -34,7 +32,7 @@ pub struct BlockStateDb<R> {
     /// Storage roots already walked to, so a second slot of the same account
     /// skips the state-trie walk. Sound for the life of the database because
     /// the state root never changes.
-    storage_roots: HashMap<Address, B256>,
+    storage_roots: AddressMap<B256>,
 }
 
 impl<R: PreimageResolver> BlockStateDb<R> {
@@ -46,7 +44,7 @@ impl<R: PreimageResolver> BlockStateDb<R> {
             state_root: last.state_root,
             last_number: last.number,
             ancestors: vec![last_block_hash],
-            storage_roots: HashMap::new(),
+            storage_roots: AddressMap::default(),
         })
     }
 
@@ -117,7 +115,11 @@ impl<R: PreimageResolver> Database for BlockStateDb<R> {
 
     /// The word at `index`, zero when the slot or the whole account is proven
     /// absent.
-    fn storage(&mut self, address: Address, index: U256) -> Result<U256, Self::Error> {
+    fn storage(
+        &mut self,
+        address: Address,
+        index: StorageKey,
+    ) -> Result<StorageValue, Self::Error> {
         let storage_root = self.storage_root(address)?;
         Ok(storage_word(
             &self.resolver,
@@ -171,7 +173,10 @@ mod tests {
     use mel0_chain_storage::{
         PreimageError, PreimageType, Preimages, StorageReadError, record_preimage,
     };
-    use revm::{Database, primitives::KECCAK_EMPTY};
+    use revm::{
+        Database,
+        primitives::{KECCAK_EMPTY, StorageValue},
+    };
 
     use super::*;
     use crate::test_support::*;
@@ -239,11 +244,11 @@ mod tests {
         let mut db = BlockStateDb::open(preimages, last).unwrap();
         assert_eq!(
             db.storage(ALICE, SLOT_1.into()).unwrap(),
-            U256::from(SLOT_1_VALUE)
+            StorageValue::from(SLOT_1_VALUE)
         );
         assert_eq!(
             db.storage(ALICE, SLOT_2.into()).unwrap(),
-            U256::from(SLOT_2_VALUE)
+            StorageValue::from(SLOT_2_VALUE)
         );
     }
 
