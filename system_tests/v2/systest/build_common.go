@@ -75,7 +75,6 @@ func buildL2Node(t *testing.T, ctx context.Context, spec Spec, overrides overrid
 	t.Helper()
 
 	nodeConfig, chainConfig, execCfg, stackCfg := seedConfigs(t, spec, overrides, arbnode.ConfigDefaultL2Test())
-	applyRPCFlag(execCfg, nodeConfig, stackCfg)
 	addressFilter := newAddressFilter(t, spec, execCfg)
 
 	var rb rollbackGuard
@@ -137,6 +136,7 @@ func bootNode(rb *rollbackGuard, h *L2Handle, closeL1 func()) {
 	if closeL1 == nil {
 		closeL1 = func() {}
 	}
+	applyRPCFlag(b.execCfg, b.nodeCfg, b.stackCfg)
 
 	// Stop cancels this ctx before shutting the node down, which lets the fatal
 	// watcher suppress shutdown's context errors as it does at teardown.

@@ -73,7 +73,6 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 	t.Helper()
 
 	nodeConfig, chainConfig, execCfg, stackCfg := seedConfigs(t, spec, overrides, arbnode.ConfigDefaultL1Test())
-	applyRPCFlag(execCfg, nodeConfig, stackCfg)
 	addressFilter := newAddressFilter(t, spec, execCfg)
 
 	if spec.Validate {

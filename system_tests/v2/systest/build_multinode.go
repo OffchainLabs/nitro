@@ -93,7 +93,6 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 	for _, f := range fs.stack {
 		f(stackCfg, env)
 	}
-	applyRPCFlag(execCfg, nodeConfig, stackCfg)
 
 	var rb rollbackGuard
 	defer rb.run()
