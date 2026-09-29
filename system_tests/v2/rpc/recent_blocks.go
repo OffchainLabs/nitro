@@ -54,6 +54,8 @@ func probeRecentBlocks(env *systest.Env, probe func(ctx context.Context, blockHa
 	for range recentBlockProbers {
 		g.Go(func(ctx context.Context) error {
 			for number := next.Load(); number < recentBlockLimit && ctx.Err() == nil; number = next.Load() {
+				// core.BlockChain.writeBlockWithState stores the header before it references the block's state.
+				// writeHeadBlock makes the block canonical only afterward, and the probes race that window.
 				hashes := rawdb.ReadAllHashes(db, number)
 				if len(hashes) == 0 {
 					// Retrying at once is on purpose, because the reads slow the block write the probes race.
