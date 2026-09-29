@@ -41,7 +41,6 @@ var retryableTests = []systest.Scenario{
 	systest.Test(testRunSubmitRetryableProcessResultGasUsed, withSetup()...),
 	systest.Test(testRunSubmitRetryableEmptyEscrow, withSetup(
 		systest.MatrixArbOS(params.ArbosVersion_20, params.ArbosVersion_30),
-		systest.WithDBEngine(systest.DBEnginePebble),
 	)...),
 	systest.Test(testRunSubmitRetryableFailThenRetry, withSetup()...),
 	systest.Test(testRunRetryableExpiry, withSetup()...),
