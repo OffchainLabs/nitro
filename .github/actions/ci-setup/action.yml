@@ -57,7 +57,9 @@ runs:
 
     - name: Read tool versions
       id: versions
-      run: . "$GITHUB_WORKSPACE/versions.env" && echo "foundry=${FOUNDRY_VERSION:?versions.env must set FOUNDRY_VERSION}" >> "$GITHUB_OUTPUT"
+      run: |
+        foundry=$("$GITHUB_WORKSPACE/scripts/read-version.sh" FOUNDRY_VERSION)
+        echo "foundry=$foundry" >> "$GITHUB_OUTPUT"
       shell: bash
 
     # foundryup unpacks the binaries under ~/.foundry/versions and symlinks them

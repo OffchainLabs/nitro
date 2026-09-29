@@ -12,12 +12,7 @@ node_version_needed="v24"
 rust_version_needed="1.93.0"
 golangci_lint_version_needed="2.5.0"
 
-versions_file="$(dirname "${BASH_SOURCE[0]}")/../versions.env"
-forge_version_needed=$(sed -n 's/^FOUNDRY_VERSION=//p' "$versions_file" 2>/dev/null)
-if [[ -z "$forge_version_needed" ]]; then
-    echo -e "${RED}Cannot read FOUNDRY_VERSION from $versions_file.${NC}"
-    exit 1
-fi
+forge_version_needed=$("$(dirname "${BASH_SOURCE[0]}")/read-version.sh" FOUNDRY_VERSION) || exit 1
 
 if [[ -f go.mod ]]; then
     go_version_needed=$(grep "^go " go.mod | awk '{print $2}')

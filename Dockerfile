@@ -30,8 +30,9 @@ RUN apt-get update && \
     apt-get install -y git python3 make g++ curl
 # foundryup-init no longer adds ~/.foundry/bin to the shell profile, so put it on PATH explicitly
 ENV PATH="/root/.foundry/bin:${PATH}"
-COPY versions.env /versions.env
-RUN . /versions.env && curl --proto '=https' --tlsv1.2 -fsSL --retry 3 https://foundry.paradigm.xyz | bash && foundryup -i "${FOUNDRY_VERSION:?versions.env must set FOUNDRY_VERSION}"
+COPY versions.env /versions/
+COPY scripts/read-version.sh /versions/scripts/
+RUN FOUNDRY_VERSION=$(/versions/scripts/read-version.sh FOUNDRY_VERSION) && curl --proto '=https' --tlsv1.2 -fsSL --retry 3 https://foundry.paradigm.xyz | bash && foundryup -i "$FOUNDRY_VERSION"
 WORKDIR /workspace
 COPY contracts-legacy/package.json contracts-legacy/yarn.lock contracts-legacy/
 RUN cd contracts-legacy && yarn install
