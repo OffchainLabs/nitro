@@ -89,6 +89,7 @@ tracing = { workspace = true }
 revm = { workspace = true, features = ["secp256k1", "c-kzg", "blst", "portable"] }
 
 [dev-dependencies]
+reth-db-common = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 

@@ -171,6 +171,8 @@ pub(crate) fn ensure_chain_config_compatible(
     let new_ubt = extra_fork_time(new, "ubtTime")?;
     let existing_amsterdam = extra_fork_time(existing, "amsterdamTime")?;
     let new_amsterdam = extra_fork_time(new, "amsterdamTime")?;
+    let existing_bogota = extra_fork_time(existing, "bogotaTime")?;
+    let new_bogota = extra_fork_time(new, "bogotaTime")?;
     for (name, existing_fork, new_fork) in [
         ("Shanghai", existing.shanghai_time, new.shanghai_time),
         ("Cancun", existing.cancun_time, new.cancun_time),
@@ -183,6 +185,7 @@ pub(crate) fn ensure_chain_config_compatible(
         ("BPO4", existing.bpo4_time, new.bpo4_time),
         ("BPO5", existing.bpo5_time, new.bpo5_time),
         ("Amsterdam", existing_amsterdam, new_amsterdam),
+        ("Bogota", existing_bogota, new_bogota),
     ] {
         ensure_fork_compatible(name, existing_fork, new_fork, head_timestamp)?;
     }
@@ -786,7 +789,11 @@ mod tests {
         let existing =
             ArbChainSpecParser::parse(&embedded_chain_info().to_string()).expect("chain-info");
 
-        for (field, name) in [("ubtTime", "UBT"), ("amsterdamTime", "Amsterdam")] {
+        for (field, name) in [
+            ("ubtTime", "UBT"),
+            ("amsterdamTime", "Amsterdam"),
+            ("bogotaTime", "Bogota"),
+        ] {
             let mut new = existing.chain_config().clone();
             new.extra_fields
                 .insert_value(field.to_owned(), 100u64)

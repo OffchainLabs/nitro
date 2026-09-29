@@ -7,12 +7,13 @@ use arb_storage::{
     DatabaseError, StorageBackedBytes, StorageError, SystemStateBackend,
     layout::CHAIN_CONFIG_SUBSPACE,
 };
-use eyre::{WrapErr, eyre};
+use eyre::{WrapErr, ensure, eyre};
 use reth_db::{Database, mdbx::DatabaseArguments, open_db_read_only, tables, transaction::DbTx};
 use reth_node_core::dirs::{ChainPath, DataDirPath};
+use reth_node_types::NodeTypesWithDBAdapter;
 use reth_provider::{
     HeaderProvider,
-    providers::{ProviderFactoryBuilder, ReadOnlyConfig, StaticFileProvider},
+    providers::{ProviderFactory, RocksDBBuilder, StaticFileProvider},
 };
 use reth_stages_api::StageId;
 use reth_storage_api::{BlockNumReader, StateProvider};
@@ -51,29 +52,37 @@ pub(super) fn resolve_chain_spec(
         return Ok(None);
     }
 
-    let database = open_db_read_only(&db_path, database_args.clone())?;
-    let transaction = database.tx()?;
-    let initialized = transaction
+    let database = open_db_read_only(&db_path, database_args)?;
+    if database
+        .tx()?
         .get::<tables::StageCheckpoints>(StageId::Headers.to_string())?
-        .is_some();
-    drop(transaction);
-    drop(database);
-    if !initialized {
+        .is_none()
+    {
         return Ok(None);
     }
 
-    let header = StaticFileProvider::<ArbPrimitives>::read_only(data_dir.static_files())?
+    let static_files_path = data_dir.static_files();
+    ensure!(
+        static_files_path.try_exists()?,
+        "initialized database has no genesis header"
+    );
+    let static_files = StaticFileProvider::<ArbPrimitives>::read_only(static_files_path)?;
+    let header = static_files
         .sealed_header(0)?
         .ok_or_else(|| eyre!("initialized database has no genesis header"))?;
     let provisional =
         ArbChainSpec::from_stored_genesis(chain_spec.chain_config().clone(), header.clone())?;
-    let provider = ProviderFactoryBuilder::<ArbNode>::default().open_read_only(
+    let provider = ProviderFactory::<NodeTypesWithDBAdapter<ArbNode, _>>::new(
+        database,
         provisional,
-        ReadOnlyConfig::from_dirs(data_dir.db(), data_dir.static_files(), data_dir.rocksdb())
-            .with_db_args(database_args)
-            .no_watch(),
+        static_files,
+        RocksDBBuilder::new(data_dir.rocksdb())
+            .with_default_tables()
+            .with_read_only(true)
+            .build()?,
         runtime,
-    )?;
+    )?
+    .with_read_only_sync(false);
     let state = provider.latest()?;
     let serialized = StorageBackedBytes::new(keccak256(CHAIN_CONFIG_SUBSPACE))
         .get(&mut StateProviderBackend(state.as_ref()))?;
@@ -94,19 +103,23 @@ pub(super) fn resolve_chain_spec(
     )
     .wrap_err("--chain config is incompatible with the chain config stored in the database")?;
 
-    ArbChainSpec::from_stored_genesis(chain_config, header).map(Some)
+    ArbChainSpec::from_stored_genesis(chain_spec.chain_config().clone(), header).map(Some)
 }
 
 #[cfg(test)]
 mod tests {
     use std::str::FromStr;
 
+    use alloy_genesis::Genesis;
     use reth_chainspec::Chain;
+    use reth_db::transaction::DbTxMut;
+    use reth_db_common::init::init_genesis;
     use reth_node_core::{args::DatadirArgs, dirs::PlatformPath};
     use reth_tasks::{RuntimeBuilder, RuntimeConfig};
     use serde_json::json;
 
     use super::*;
+    use crate::genesis::ArbOSInit;
 
     fn chain_config(max_uncompressed_batch_size: u64) -> ChainConfig {
         serde_json::from_value(json!({
@@ -153,5 +166,130 @@ mod tests {
         let error = ensure_chain_config_compatible(&stored, &chain_config(1), 0, 0)
             .expect_err("same chain id with different settings must be rejected");
         assert!(error.to_string().contains("MaxUncompressedBatchSize"));
+    }
+
+    #[test]
+    fn missing_genesis_header_requires_uninitialized_database() {
+        let runtime = RuntimeBuilder::new(RuntimeConfig::default())
+            .build()
+            .expect("runtime");
+        let chain_spec = ArbChainSpec::pending(chain_config(0)).expect("pending chain spec");
+        for has_static_files_directory in [false, true] {
+            for is_genesis_initialized in [false, true] {
+                let temp = tempfile::tempdir().expect("temporary directory");
+                let path = PlatformPath::<DataDirPath>::from_str(
+                    temp.path().to_str().expect("UTF-8 temporary path"),
+                )
+                .expect("data directory");
+                let data_dir = ChainPath::new(path, Chain::from(421614), DatadirArgs::default());
+                if has_static_files_directory {
+                    std::fs::create_dir_all(data_dir.static_files())
+                        .expect("static files directory");
+                }
+                let database_args = DatabaseArguments::default();
+                let database =
+                    reth_db::init_db(data_dir.db(), database_args.clone()).expect("database");
+                if is_genesis_initialized {
+                    let transaction = database.tx_mut().expect("write transaction");
+                    transaction
+                        .put::<tables::StageCheckpoints>(
+                            StageId::Headers.to_string(),
+                            Default::default(),
+                        )
+                        .expect("header stage checkpoint");
+                    transaction.commit().expect("commit checkpoint");
+                }
+                drop(database);
+
+                let result =
+                    resolve_chain_spec(&chain_spec, &data_dir, database_args, runtime.clone());
+                if is_genesis_initialized {
+                    assert!(
+                        result
+                            .expect_err("missing genesis header must be rejected")
+                            .to_string()
+                            .contains("initialized database has no genesis header")
+                    );
+                } else {
+                    assert!(result.expect("uninitialized database").is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn resolves_chain_spec_from_initialized_database() {
+        let temp = tempfile::tempdir().expect("temporary directory");
+        let path = PlatformPath::<DataDirPath>::from_str(
+            temp.path().to_str().expect("UTF-8 temporary path"),
+        )
+        .expect("data directory");
+        let data_dir = ChainPath::new(path, Chain::from(421614), DatadirArgs::default());
+        std::fs::create_dir_all(data_dir.db()).expect("database directory");
+        std::fs::create_dir_all(data_dir.static_files()).expect("static files directory");
+
+        let stored_config = chain_config(24_576);
+        let stored_spec = Arc::new(
+            ArbChainSpec::from_nitro_genesis(
+                Genesis {
+                    config: stored_config.clone(),
+                    ..Default::default()
+                },
+                serde_json::to_vec(&stored_config).expect("serialize chain config"),
+                U256::from(50_000_000_000u64),
+                ArbOSInit::default(),
+            )
+            .expect("stored chain spec"),
+        );
+        let runtime = RuntimeBuilder::new(RuntimeConfig::default())
+            .build()
+            .expect("runtime");
+        let database_args = DatabaseArguments::default();
+        let provider_factory = ProviderFactory::<
+            NodeTypesWithDBAdapter<ArbNode, reth_db::DatabaseEnv>,
+        >::new(
+            reth_db::init_db(data_dir.db(), database_args.clone()).expect("database"),
+            stored_spec.clone(),
+            StaticFileProvider::read_write(data_dir.static_files()).expect("static file provider"),
+            RocksDBBuilder::new(data_dir.rocksdb())
+                .with_default_tables()
+                .build()
+                .expect("RocksDB provider"),
+            runtime.clone(),
+        )
+        .expect("provider factory");
+        init_genesis(&provider_factory).expect("initialize genesis");
+        drop(provider_factory);
+
+        let mut supplied_config = stored_config;
+        supplied_config.prague_time = Some(1);
+        let supplied_spec = ArbChainSpec::pending(supplied_config).expect("pending chain spec");
+        let resolved = resolve_chain_spec(
+            &supplied_spec,
+            &data_dir,
+            database_args.clone(),
+            runtime.clone(),
+        )
+        .expect("resolve initialized database")
+        .expect("resolved chain spec");
+
+        assert_eq!(resolved.genesis_header(), stored_spec.genesis_header());
+        assert_eq!(resolved.chain_config().prague_time, Some(1));
+
+        let database = reth_db::init_db(data_dir.db(), database_args.clone()).expect("database");
+        let transaction = database.tx_mut().expect("write transaction");
+        assert!(
+            transaction
+                .delete::<tables::StageCheckpoints>(StageId::Headers.to_string(), None)
+                .expect("delete header stage checkpoint")
+        );
+        transaction.commit().expect("commit checkpoint deletion");
+        drop(database);
+
+        assert!(
+            resolve_chain_spec(&supplied_spec, &data_dir, database_args, runtime)
+                .expect("static files without initialization checkpoint")
+                .is_none()
+        );
     }
 }
