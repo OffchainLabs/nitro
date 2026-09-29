@@ -8,6 +8,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+
 	"github.com/ethereum/go-ethereum/node"
 
 	"github.com/offchainlabs/nitro/arbutil"
@@ -91,12 +93,8 @@ func TestNewBlockValidator_RegistersWithInboxTrackerAndStreamer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tracker.registered != blockValidator {
-		t.Error("block validator did not register with the inbox tracker")
-	}
-	if streamer.registered != blockValidator {
-		t.Error("block validator did not register with the transaction streamer")
-	}
+	assert.Same(t, blockValidator, tracker.registered, "block validator did not register with the inbox tracker")
+	assert.Same(t, blockValidator, streamer.registered, "block validator did not register with the transaction streamer")
 }
 
 type registrationRecordingTracker struct {
