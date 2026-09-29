@@ -68,7 +68,7 @@ pub enum StorageReadError {
 
 /// The header whose hash is `block_hash`, hashed before it is decoded.
 pub fn resolve_header<R: PreimageResolver>(
-    resolver: &R,
+    resolver: &mut R,
     block_hash: B256,
 ) -> Result<Header, StorageReadError> {
     let bytes = resolver
@@ -89,7 +89,7 @@ pub fn resolve_header<R: PreimageResolver>(
 
 /// `account`'s leaf under `state_root`; `None` if proven absent.
 pub fn trie_account_of<R: PreimageResolver>(
-    resolver: &R,
+    resolver: &mut R,
     state_root: B256,
     account: Address,
 ) -> Result<Option<TrieAccount>, StorageReadError> {
@@ -113,7 +113,7 @@ pub fn trie_account_of<R: PreimageResolver>(
 
 /// `account`'s storage root under `state_root`; the empty root if absent.
 pub fn storage_root_of<R: PreimageResolver>(
-    resolver: &R,
+    resolver: &mut R,
     state_root: B256,
     account: Address,
 ) -> Result<B256, StorageReadError> {
@@ -123,7 +123,7 @@ pub fn storage_root_of<R: PreimageResolver>(
 
 /// The word at `slot` under `storage_root`; zero if proven absent.
 pub fn storage_word<R: PreimageResolver>(
-    resolver: &R,
+    resolver: &mut R,
     account: Address,
     storage_root: B256,
     slot: B256,
@@ -164,7 +164,7 @@ mod tests {
         let block_hash = record_header_preimage(&mut preimages, &header);
 
         assert_eq!(
-            resolve_header(&preimages, block_hash).unwrap(),
+            resolve_header(&mut preimages, block_hash).unwrap(),
             header.inner
         );
     }
@@ -173,7 +173,7 @@ mod tests {
     fn a_missing_header_preimage_is_reported_not_guessed() {
         let block_hash = B256::repeat_byte(0x42);
 
-        let err = resolve_header(&Preimages::new(), block_hash).unwrap_err();
+        let err = resolve_header(&mut Preimages::new(), block_hash).unwrap_err();
 
         assert!(matches!(
             err,
@@ -193,7 +193,7 @@ mod tests {
             .unwrap()
             .insert(block_hash, alloy_rlp::encode(&other.inner));
 
-        let err = resolve_header(&preimages, block_hash).unwrap_err();
+        let err = resolve_header(&mut preimages, block_hash).unwrap_err();
 
         assert!(matches!(
             err,
@@ -214,7 +214,7 @@ mod tests {
             vec![0xff; 7],
         );
 
-        let err = resolve_header(&preimages, block_hash).unwrap_err();
+        let err = resolve_header(&mut preimages, block_hash).unwrap_err();
 
         assert!(matches!(
             err,
@@ -229,7 +229,7 @@ mod tests {
         let mut preimages = Preimages::new();
         record_preimage(&mut preimages, PreimageType::Keccak256, block_hash, garbage);
 
-        let err = resolve_header(&preimages, block_hash).unwrap_err();
+        let err = resolve_header(&mut preimages, block_hash).unwrap_err();
 
         assert!(matches!(
             err,

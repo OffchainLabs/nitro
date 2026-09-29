@@ -3,10 +3,8 @@
 //! Letting the database read through the `wavmio` host.
 //!
 //! The host oracle is infallible (a missing preimage traps the machine) and
-//! `&mut self`; the resolver trait is fallible and `&self`. This adapter
-//! bridges the two.
-
-use std::cell::RefCell;
+//! speaks the host's own preimage-type enum. This adapter bridges it to the
+//! fallible resolver trait.
 
 use alloy_primitives::B256;
 use arb_wavmio::WavmioOracle;
@@ -15,27 +13,26 @@ use crate::{PreimageError, PreimageResolver, PreimageType};
 
 /// A `WavmioOracle` seen as a `PreimageResolver`.
 #[derive(Debug)]
-pub struct OracleResolver<O>(RefCell<O>);
+pub struct OracleResolver<O>(O);
 
 impl<O> OracleResolver<O> {
     pub fn new(oracle: O) -> Self {
-        Self(RefCell::new(oracle))
+        Self(oracle)
     }
 
     pub fn into_inner(self) -> O {
-        self.0.into_inner()
+        self.0
     }
 }
 
 impl<O: WavmioOracle> PreimageResolver for OracleResolver<O> {
     fn resolve_typed_preimage(
-        &self,
+        &mut self,
         preimage_type: PreimageType,
         hash: B256,
     ) -> Result<Vec<u8>, PreimageError> {
         Ok(self
             .0
-            .borrow_mut()
             .resolve_typed_preimage(host_type(preimage_type), hash))
     }
 }
@@ -105,7 +102,7 @@ mod tests {
 
     #[test]
     fn maps_every_preimage_type_onto_the_host_discriminant() {
-        let resolver = OracleResolver::new(MockOracle::default());
+        let mut resolver = OracleResolver::new(MockOracle::default());
         let hash = B256::ZERO;
         for ty in [
             PreimageType::Keccak256,

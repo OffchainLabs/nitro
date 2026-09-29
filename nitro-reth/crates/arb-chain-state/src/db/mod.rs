@@ -39,8 +39,8 @@ pub struct BlockStateDb<R> {
 
 impl<R: PreimageResolver> BlockStateDb<R> {
     /// Resolves the last block's header and pins its state root.
-    pub fn open(resolver: R, last_block_hash: B256) -> Result<Self, BlockStateError> {
-        let last = resolve_header(&resolver, last_block_hash)?;
+    pub fn open(mut resolver: R, last_block_hash: B256) -> Result<Self, BlockStateError> {
+        let last = resolve_header(&mut resolver, last_block_hash)?;
         Ok(Self {
             resolver,
             state_root: last.state_root,
@@ -70,7 +70,7 @@ impl<R: PreimageResolver> BlockStateDb<R> {
         if let Some(root) = self.storage_roots.get(&address) {
             return Ok(*root);
         }
-        let root = storage_root_of(&self.resolver, self.state_root, address)?;
+        let root = storage_root_of(&mut self.resolver, self.state_root, address)?;
         self.storage_roots.insert(address, root);
         Ok(root)
     }
@@ -81,7 +81,7 @@ impl<R: PreimageResolver> Database for BlockStateDb<R> {
 
     /// The account leaf, without its code: revm asks for that by hash.
     fn basic(&mut self, address: Address) -> Result<Option<AccountInfo>, Self::Error> {
-        let leaf = trie_account_of(&self.resolver, self.state_root, address)?;
+        let leaf = trie_account_of(&mut self.resolver, self.state_root, address)?;
         // The leaf names the storage root; keep it so `storage` skips the
         // state-trie walk revm would otherwise trigger right after `basic`.
         self.storage_roots.insert(
@@ -123,7 +123,7 @@ impl<R: PreimageResolver> Database for BlockStateDb<R> {
     ) -> Result<StorageValue, Self::Error> {
         let storage_root = self.storage_root(address)?;
         Ok(storage_word(
-            &self.resolver,
+            &mut self.resolver,
             address,
             storage_root,
             B256::from(index),
@@ -156,7 +156,7 @@ impl<R: PreimageResolver> Database for BlockStateDb<R> {
                 .ancestors
                 .last()
                 .expect("open seeds the last block's hash");
-            let header = resolve_header(&self.resolver, oldest_known)?;
+            let header = resolve_header(&mut self.resolver, oldest_known)?;
             self.ancestors.push(header.parent_hash);
         }
         Ok(self.ancestors[steps])
@@ -238,20 +238,20 @@ mod tests {
     fn basic_remembers_the_storage_root_so_storage_skips_the_state_trie() {
         let (preimages, last) = recorded(9);
         // The storage-trie walk alone, measured where the root is already known.
-        let probe = CountingResolver::new(&preimages);
+        let probe = CountingResolver::new(preimages.clone());
         let mut probe_db = BlockStateDb::open(probe, last).unwrap();
         probe_db.storage(ALICE, SLOT_1.into()).unwrap();
-        let before = probe_db.resolver().calls.get();
+        let before = probe_db.resolver().calls;
         probe_db.storage(ALICE, SLOT_2.into()).unwrap();
-        let storage_walk = probe_db.resolver().calls.get() - before;
+        let storage_walk = probe_db.resolver().calls - before;
 
-        let resolver = CountingResolver::new(&preimages);
+        let resolver = CountingResolver::new(preimages.clone());
         let mut db = BlockStateDb::open(resolver, last).unwrap();
         db.basic(ALICE).unwrap();
-        let before = db.resolver().calls.get();
+        let before = db.resolver().calls;
         db.storage(ALICE, SLOT_1.into()).unwrap();
         assert_eq!(
-            db.resolver().calls.get() - before,
+            db.resolver().calls - before,
             storage_walk,
             "storage after basic should walk only the storage trie"
         );
@@ -278,11 +278,11 @@ mod tests {
     #[test]
     fn code_by_hash_serves_empty_code_without_resolving() {
         let (preimages, last) = recorded(9);
-        let resolver = CountingResolver::new(&preimages);
+        let resolver = CountingResolver::new(preimages.clone());
         let mut db = BlockStateDb::open(resolver, last).unwrap();
-        let before = db.resolver().calls.get();
+        let before = db.resolver().calls;
         assert_eq!(db.code_by_hash(KECCAK_EMPTY).unwrap(), Bytecode::new());
-        assert_eq!(db.resolver().calls.get(), before);
+        assert_eq!(db.resolver().calls, before);
     }
 
     #[test]
@@ -322,19 +322,19 @@ mod tests {
     #[test]
     fn block_hash_resolves_each_header_at_most_once() {
         let (preimages, [_, _, h9]) = recorded_chain();
-        let resolver = CountingResolver::new(&preimages);
+        let resolver = CountingResolver::new(preimages.clone());
         let mut db = BlockStateDb::open(resolver, h9).unwrap();
-        let before = db.resolver().calls.get();
+        let before = db.resolver().calls;
         db.block_hash(7).unwrap();
         assert_eq!(
-            db.resolver().calls.get(),
+            db.resolver().calls,
             before + 2,
             "headers 9 and 8 give hashes 8 and 7"
         );
         db.block_hash(8).unwrap();
         db.block_hash(7).unwrap();
         assert_eq!(
-            db.resolver().calls.get(),
+            db.resolver().calls,
             before + 2,
             "served from the walked chain"
         );
@@ -370,11 +370,11 @@ mod tests {
             }
         }
         let last = parent;
-        let resolver = CountingResolver::new(&preimages);
+        let resolver = CountingResolver::new(preimages.clone());
         let mut db = BlockStateDb::open(resolver, last).unwrap();
 
         assert_eq!(db.block_hash(45).unwrap(), hash_of_45);
-        let walked = db.resolver().calls.get();
+        let walked = db.resolver().calls;
         // Block 44's hash is in header 45, but it is outside the window.
         assert_eq!(
             db.block_hash(44).unwrap_err(),
@@ -383,6 +383,6 @@ mod tests {
                 last_number: 300
             }
         );
-        assert_eq!(db.resolver().calls.get(), walked, "rejected before walking");
+        assert_eq!(db.resolver().calls, walked, "rejected before walking");
     }
 }

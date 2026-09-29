@@ -108,12 +108,12 @@ pub fn record_trie_storage_proof(
         collect(&mut nodes, &sp.proof);
     }
 
-    let storage_root = storage_root_of(&nodes, state_root, account)?;
+    let storage_root = storage_root_of(&mut nodes, state_root, account)?;
 
     let mut values = Vec::with_capacity(proof.storage_proof.len());
     for sp in &proof.storage_proof {
         let slot = sp.key.as_b256();
-        let proven = storage_word(&nodes, account, storage_root, slot)?;
+        let proven = storage_word(&mut nodes, account, storage_root, slot)?;
         if proven != sp.value {
             return Err(ProofError::StorageValueMismatch {
                 address: account,

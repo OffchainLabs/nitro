@@ -7,8 +7,6 @@
 //! the cache never invalidates; it lives as long as its resolver, one block.
 //! It wraps the resolver so every walk shares it.
 
-use std::cell::RefCell;
-
 use alloy_primitives::{B256, map::HashMap};
 
 use crate::{PreimageError, PreimageResolver, PreimageType};
@@ -17,14 +15,14 @@ use crate::{PreimageError, PreimageResolver, PreimageType};
 #[derive(Debug)]
 pub struct CachingResolver<R> {
     inner: R,
-    seen: RefCell<HashMap<(PreimageType, B256), Vec<u8>>>,
+    seen: HashMap<(PreimageType, B256), Vec<u8>>,
 }
 
 impl<R> CachingResolver<R> {
     pub fn new(inner: R) -> Self {
         Self {
             inner,
-            seen: RefCell::new(HashMap::default()),
+            seen: HashMap::default(),
         }
     }
 
@@ -41,17 +39,15 @@ impl<R> CachingResolver<R> {
 impl<R: PreimageResolver> PreimageResolver for CachingResolver<R> {
     /// Misses are not remembered; on the host one traps anyway.
     fn resolve_typed_preimage(
-        &self,
+        &mut self,
         preimage_type: PreimageType,
         hash: B256,
     ) -> Result<Vec<u8>, PreimageError> {
-        if let Some(bytes) = self.seen.borrow().get(&(preimage_type, hash)) {
+        if let Some(bytes) = self.seen.get(&(preimage_type, hash)) {
             return Ok(bytes.clone());
         }
         let bytes = self.inner.resolve_typed_preimage(preimage_type, hash)?;
-        self.seen
-            .borrow_mut()
-            .insert((preimage_type, hash), bytes.clone());
+        self.seen.insert((preimage_type, hash), bytes.clone());
         Ok(bytes)
     }
 }
@@ -83,7 +79,7 @@ mod tests {
     #[test]
     fn the_cache_is_keyed_by_hashing_scheme_as_well_as_hash() {
         let preimages = one_preimage();
-        let cache = CachingResolver::new(CountingResolver::new(&preimages));
+        let mut cache = CachingResolver::new(CountingResolver::new(preimages.clone()));
 
         assert_eq!(
             cache
@@ -97,7 +93,7 @@ mod tests {
                 .unwrap(),
             vec![4, 5, 6]
         );
-        assert_eq!(cache.inner().calls.get(), 2);
+        assert_eq!(cache.inner().calls, 2);
     }
 
     /// Two accounts share the top of the state trie. Through the cache, the
@@ -115,14 +111,14 @@ mod tests {
             .map(|node| keccak256(&node))
             .collect();
 
-        let cache = CachingResolver::new(CountingResolver::new(&preimages));
+        let cache = CachingResolver::new(CountingResolver::new(preimages.clone()));
         let mut db = BlockStateDb::open(cache, last).unwrap();
-        let opened = db.resolver().inner().calls.get();
+        let opened = db.resolver().inner().calls;
         db.basic(ALICE).unwrap();
         db.basic(BOB).unwrap();
 
         assert_eq!(
-            db.resolver().inner().calls.get() - opened,
+            db.resolver().inner().calls - opened,
             distinct.len(),
             "one host fetch per distinct node on the two paths"
         );

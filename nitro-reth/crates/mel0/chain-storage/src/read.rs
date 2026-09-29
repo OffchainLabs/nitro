@@ -80,9 +80,13 @@ pub struct AccumulatorReader<R> {
 
 impl<R: PreimageResolver> AccumulatorReader<R> {
     /// Resolves the header and the Bridge's storage root, ready to read.
-    pub fn open(resolver: R, block_hash: B256, bridge: Address) -> Result<Self, StorageReadError> {
-        let header = resolve_header(&resolver, block_hash)?;
-        let storage_root = storage_root_of(&resolver, header.state_root, bridge)?;
+    pub fn open(
+        mut resolver: R,
+        block_hash: B256,
+        bridge: Address,
+    ) -> Result<Self, StorageReadError> {
+        let header = resolve_header(&mut resolver, block_hash)?;
+        let storage_root = storage_root_of(&mut resolver, header.state_root, bridge)?;
         Ok(Self {
             resolver,
             header,
@@ -110,19 +114,19 @@ impl<R: PreimageResolver> AccumulatorReader<R> {
     }
 
     /// `delayedInboxAccs.length`.
-    pub fn delayed_count(&self) -> Result<u64, StorageReadError> {
+    pub fn delayed_count(&mut self) -> Result<u64, StorageReadError> {
         self.word(slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT))
             .map(slot_to_u64)
     }
 
     /// `sequencerInboxAccs.length`.
-    pub fn batch_count(&self) -> Result<u64, StorageReadError> {
+    pub fn batch_count(&mut self) -> Result<u64, StorageReadError> {
         self.word(slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT))
             .map(slot_to_u64)
     }
 
     /// `delayedInboxAccs[index]`; zero past the end, given its exclusion proof.
-    pub fn delayed_acc(&self, index: u64) -> Result<B256, StorageReadError> {
+    pub fn delayed_acc(&mut self, index: u64) -> Result<B256, StorageReadError> {
         self.word(array_element_slot(
             BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT,
             index,
@@ -130,7 +134,7 @@ impl<R: PreimageResolver> AccumulatorReader<R> {
     }
 
     /// `sequencerInboxAccs[index]`; zero past the end, given its exclusion proof.
-    pub fn sequencer_acc(&self, index: u64) -> Result<B256, StorageReadError> {
+    pub fn sequencer_acc(&mut self, index: u64) -> Result<B256, StorageReadError> {
         self.word(array_element_slot(
             BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT,
             index,
@@ -139,7 +143,7 @@ impl<R: PreimageResolver> AccumulatorReader<R> {
 
     /// Both lengths and the requested elements, as the recorder returns them.
     pub fn read(
-        &self,
+        &mut self,
         request: AccumulatorRequest<'_>,
     ) -> Result<AccumulatorReads, StorageReadError> {
         Ok(AccumulatorReads {
@@ -158,8 +162,8 @@ impl<R: PreimageResolver> AccumulatorReader<R> {
         })
     }
 
-    fn word(&self, slot: B256) -> Result<B256, StorageReadError> {
-        storage_word(&self.resolver, self.bridge, self.storage_root, slot).map(B256::from)
+    fn word(&mut self, slot: B256) -> Result<B256, StorageReadError> {
+        storage_word(&mut self.resolver, self.bridge, self.storage_root, slot).map(B256::from)
     }
 }
 
@@ -197,9 +201,9 @@ mod tests {
             delayed: &delayed,
             sequencer: &sequencer,
         };
-        let (preimages, block_hash) = record_slots(&fixture, BRIDGE, &request.slots());
+        let (mut preimages, block_hash) = record_slots(&fixture, BRIDGE, &request.slots());
 
-        let reader = AccumulatorReader::open(&preimages, block_hash, BRIDGE).unwrap();
+        let mut reader = AccumulatorReader::open(&mut preimages, block_hash, BRIDGE).unwrap();
 
         assert_eq!(reader.batch_count().unwrap(), SEQUENCER_ACCS.len() as u64);
         assert_eq!(reader.delayed_count().unwrap(), DELAYED_ACCS.len() as u64);
@@ -265,9 +269,9 @@ mod tests {
             delayed: &delayed,
             sequencer: &sequencer,
         };
-        let (preimages, block_hash) = record_slots(&fixture, BRIDGE, &request.slots());
+        let (mut preimages, block_hash) = record_slots(&fixture, BRIDGE, &request.slots());
 
-        let reads = AccumulatorReader::open(&preimages, block_hash, BRIDGE)
+        let reads = AccumulatorReader::open(&mut preimages, block_hash, BRIDGE)
             .unwrap()
             .read(request)
             .unwrap();
@@ -296,7 +300,7 @@ mod tests {
         let fixture = bridge_fixture();
         let past_seq = SEQUENCER_ACCS.len() as u64;
         let past_delayed = DELAYED_ACCS.len() as u64;
-        let (preimages, block_hash) = record_slots(
+        let (mut preimages, block_hash) = record_slots(
             &fixture,
             BRIDGE,
             &AccumulatorRequest {
@@ -306,7 +310,7 @@ mod tests {
             .slots(),
         );
 
-        let reader = AccumulatorReader::open(&preimages, block_hash, BRIDGE).unwrap();
+        let mut reader = AccumulatorReader::open(&mut preimages, block_hash, BRIDGE).unwrap();
 
         assert_eq!(reader.sequencer_acc(past_seq).unwrap(), B256::ZERO);
         assert_eq!(reader.delayed_acc(past_delayed).unwrap(), B256::ZERO);
@@ -335,7 +339,7 @@ mod tests {
     #[test]
     fn an_absent_bridge_reads_as_empty_arrays() {
         let fixture = bridge_fixture();
-        let (preimages, block_hash) = record_slots(
+        let (mut preimages, block_hash) = record_slots(
             &fixture,
             MISSING,
             &AccumulatorRequest {
@@ -345,7 +349,7 @@ mod tests {
             .slots(),
         );
 
-        let reader = AccumulatorReader::open(&preimages, block_hash, MISSING).unwrap();
+        let mut reader = AccumulatorReader::open(&mut preimages, block_hash, MISSING).unwrap();
 
         assert_eq!(reader.storage_root(), EMPTY_ROOT_HASH);
         assert_eq!(reader.batch_count().unwrap(), 0);
@@ -359,9 +363,9 @@ mod tests {
         let fixture = bridge_fixture();
         let (preimages, block_hash) =
             record_slots(&fixture, BRIDGE, &AccumulatorRequest::default().slots());
-        let bucket = keccak_bucket(&preimages);
+        let mut bucket = keccak_bucket(&preimages);
 
-        let reader = AccumulatorReader::open(&bucket, block_hash, BRIDGE).unwrap();
+        let mut reader = AccumulatorReader::open(&mut bucket, block_hash, BRIDGE).unwrap();
 
         assert_eq!(reader.batch_count().unwrap(), SEQUENCER_ACCS.len() as u64);
         assert_eq!(reader.state_root(), fixture.state_root());
@@ -390,7 +394,7 @@ mod tests {
         );
 
         // The account proof is intact, so the reader opens ...
-        let reader = AccumulatorReader::open(&preimages, block_hash, BRIDGE).unwrap();
+        let mut reader = AccumulatorReader::open(&mut preimages, block_hash, BRIDGE).unwrap();
         // ... but nothing under the storage root can be settled.
         for result in [
             reader.batch_count().map(|_| ()),
@@ -419,7 +423,7 @@ mod tests {
             "the state trie's root node was recorded"
         );
 
-        let err = AccumulatorReader::open(&preimages, block_hash, BRIDGE).unwrap_err();
+        let err = AccumulatorReader::open(&mut preimages, block_hash, BRIDGE).unwrap_err();
 
         assert!(matches!(
             &err,
@@ -452,10 +456,10 @@ mod tests {
     #[test]
     fn a_malformed_account_leaf_is_an_error() {
         // An empty list is not an account.
-        let (preimages, block_hash) =
+        let (mut preimages, block_hash) =
             preimages_with_state_leaf(leaf_trie_node_of(keccak256(BRIDGE), vec![0xc0]));
 
-        let err = AccumulatorReader::open(&preimages, block_hash, BRIDGE).unwrap_err();
+        let err = AccumulatorReader::open(&mut preimages, block_hash, BRIDGE).unwrap_err();
 
         assert!(matches!(
             err,
@@ -487,10 +491,10 @@ mod tests {
     fn a_malformed_storage_leaf_is_an_error() {
         let length_slot = slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT);
         // A list is not a word.
-        let (preimages, block_hash) =
+        let (mut preimages, block_hash) =
             preimages_with_storage_leaf(leaf_trie_node_of(keccak256(length_slot), vec![0xc0]));
 
-        let reader = AccumulatorReader::open(&preimages, block_hash, BRIDGE).unwrap();
+        let mut reader = AccumulatorReader::open(&mut preimages, block_hash, BRIDGE).unwrap();
         let err = reader.batch_count().unwrap_err();
 
         assert!(matches!(
@@ -506,10 +510,10 @@ mod tests {
         let length_slot = slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT);
         let mut value = alloy_rlp::encode(U256::from(5));
         value.push(0xff);
-        let (preimages, block_hash) =
+        let (mut preimages, block_hash) =
             preimages_with_storage_leaf(leaf_trie_node_of(keccak256(length_slot), value));
 
-        let reader = AccumulatorReader::open(&preimages, block_hash, BRIDGE).unwrap();
+        let mut reader = AccumulatorReader::open(&mut preimages, block_hash, BRIDGE).unwrap();
 
         assert!(matches!(
             reader.batch_count().unwrap_err(),
@@ -521,12 +525,12 @@ mod tests {
     #[test]
     fn the_storage_root_is_the_one_in_the_account_leaf() {
         let length_slot = slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT);
-        let (preimages, block_hash) = preimages_with_storage_leaf(leaf_trie_node_of(
+        let (mut preimages, block_hash) = preimages_with_storage_leaf(leaf_trie_node_of(
             keccak256(length_slot),
             alloy_rlp::encode(U256::from(9)),
         ));
 
-        let reader = AccumulatorReader::open(&preimages, block_hash, BRIDGE).unwrap();
+        let mut reader = AccumulatorReader::open(&mut preimages, block_hash, BRIDGE).unwrap();
 
         assert_eq!(reader.batch_count().unwrap(), 9);
     }
