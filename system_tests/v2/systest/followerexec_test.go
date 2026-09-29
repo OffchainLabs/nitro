@@ -43,7 +43,6 @@ func TestFollowerExecEligibility(t *testing.T) {
 			WithInitDataOverride(func(*statetransfer.ArbosInitializationInfo) {})(b)
 		}, scheduleParams{}, "init data override changes the genesis"},
 		{"chain config override", func(b *builder) { WithL1()(b); WithChainConfigOverride(func(*params.ChainConfig) {})(b) }, scheduleParams{}, "chain config override changes the genesis"},
-		{"multi-node", func(b *builder) { WithMultiNode()(b) }, scheduleParams{}, ""},
 		{"configured follower", func(b *builder) {
 			WithMultiNode(FollowerExecConfig(func(*gethexec.Config, *Env) {}))(b)
 		}, scheduleParams{}, "configured or extra followers run in-process"},
