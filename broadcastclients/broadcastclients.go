@@ -108,7 +108,7 @@ func NewBroadcastClients(
 			return arbutil.MessageIndex(clients.latestSequenceNum.Load())
 		})
 		if err != nil {
-			log.Debug("feed backfill disabled", "err", err)
+			log.Warn("feed backfill disabled", "err", err)
 		} else {
 			clients.backfiller = backfiller
 		}

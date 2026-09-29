@@ -166,8 +166,7 @@ var NodeConfigDefault = NodeConfig{
 }
 
 func NodeConfigAddOptions(prefix string, f *pflag.FlagSet) {
-	broadcastclient.ConfigAddOptions(prefix+".feed.input", f)
-	wsbroadcastserver.BroadcasterConfigAddOptions(prefix+".feed.output", f)
+	broadcastclient.FeedConfigAddOptions(prefix+".feed", f, true, true)
 }
 
 type L2Config struct {

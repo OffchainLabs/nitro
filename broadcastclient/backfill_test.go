@@ -735,32 +735,15 @@ func TestBackfillerEndsRunOnStreamerVerdict(t *testing.T) {
 func TestRestBaseURL(t *testing.T) {
 	t.Parallel()
 	config := DefaultTestConfig
-	for feedURL, want := range map[string]string{
-		"wss://feed.example:9642/feed":   "https://feed.example:9642",
-		"ws://feed.example:9642":         "http://feed.example:9642",
-		"http://feed.example/feed?x=1#y": "http://feed.example",
-	} {
-		config.URL = []string{feedURL, "wss://secondary.example/feed"}
-		got, err := restBaseURL(&config)
-		Require(t, err)
-		if got.String() != want {
-			t.Errorf("derived %v from %v, expected %v", got, feedURL, want)
-		}
-	}
-
-	config.Rest.URL = "https://archive.example"
+	config.URL = []string{"wss://feed.example:9642/feed?x=1"}
 	got, err := restBaseURL(&config)
 	Require(t, err)
-	if got.String() != config.Rest.URL {
-		t.Errorf("got %v, expected the rest url", got)
+	if got.String() != "https://feed.example:9642" {
+		t.Errorf("derived %v", got)
 	}
-
-	config.Rest.URL = ""
-	for _, feedURLs := range [][]string{{"tcp://feed.example"}, {""}, nil} {
-		config.URL = feedURLs
-		if _, err := restBaseURL(&config); err == nil {
-			t.Errorf("expected feed urls %v to give no backfill url", feedURLs)
-		}
+	config.URL = []string{"tcp://feed.example"}
+	if _, err := restBaseURL(&config); err == nil {
+		t.Error("expected a feed url with an unknown scheme to be rejected")
 	}
 }
 

@@ -102,14 +102,14 @@ type RestConfig struct {
 }
 
 var DefaultRestConfig = RestConfig{
-	Enable:  true,
+	Enable:  false,
 	URL:     "",
 	Timeout: 10 * time.Second,
 }
 
 func RestConfigAddOptions(prefix string, f *pflag.FlagSet) {
 	f.Bool(prefix+".enable", DefaultRestConfig.Enable, "backfill feed gaps from the feed's REST chunk API, and advertise that capability when connecting to the feed")
-	f.String(prefix+".url", DefaultRestConfig.URL, "base URL of the REST API serving the feed backlog, e.g. https://archive.example:9643; defaults to the host of the first feed url, with ws and wss mapped to http and https")
+	f.String(prefix+".url", DefaultRestConfig.URL, "base URL of the REST API serving the feed backlog, e.g. https://archive.example:9642; defaults to the host of the first feed url")
 	f.Duration(prefix+".timeout", DefaultRestConfig.Timeout, "per-request timeout for feed backfill requests")
 }
 
@@ -138,26 +138,17 @@ func restBaseURL(config *Config) (*url.URL, error) {
 		return url.Parse(config.Rest.URL)
 	}
 	if !config.Enable() {
-		return nil, errors.New("feed backfill has no url: no rest url or feed url is set")
+		return nil, errors.New("feed backfill needs a rest url or a feed url")
 	}
-	baseURL, err := url.Parse(config.URL[0])
+	feedURL, err := url.Parse(config.URL[0])
 	if err != nil {
 		return nil, err
 	}
-	switch baseURL.Scheme {
-	case "ws":
-		baseURL.Scheme = "http"
-	case "wss":
-		baseURL.Scheme = "https"
-	case "http", "https":
-	default:
-		return nil, fmt.Errorf("cannot derive a feed backfill url from feed url %v: unknown scheme", config.URL[0])
+	scheme, ok := map[string]string{"ws": "http", "wss": "https", "http": "http", "https": "https"}[feedURL.Scheme]
+	if !ok {
+		return nil, fmt.Errorf("cannot derive a feed backfill url from feed url %v", config.URL[0])
 	}
-	baseURL.Path = ""
-	baseURL.RawPath = ""
-	baseURL.RawQuery = ""
-	baseURL.Fragment = ""
-	return baseURL, nil
+	return &url.URL{Scheme: scheme, Host: feedURL.Host}, nil
 }
 
 // feedInfo is the /feed/v1/info body. It is static per process and advertises no range, so which

@@ -16,4 +16,7 @@ func TestParseRelayRejectsFeedBackfill(t *testing.T) {
 	if _, err := ParseRelay(ctx, []string{"--node.feed.input.rest.enable"}); err == nil {
 		t.Fatal("expected the relay to refuse feed backfill")
 	}
+	if _, err := ParseRelay(ctx, []string{"--node.feed.input.rest.url=http://archive.example"}); err != nil {
+		t.Fatalf("a rest url without enable should parse: %v", err)
+	}
 }

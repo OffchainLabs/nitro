@@ -56,7 +56,6 @@ func (fc *FeedConfig) Validate() error {
 func FeedConfigAddOptions(prefix string, f *pflag.FlagSet, feedInputEnable bool, feedOutputEnable bool) {
 	if feedInputEnable {
 		ConfigAddOptions(prefix+".input", f)
-		RestConfigAddOptions(prefix+".input.rest", f)
 	}
 	if feedOutputEnable {
 		wsbroadcastserver.BroadcasterConfigAddOptions(prefix+".output", f)
@@ -101,6 +100,7 @@ func ConfigAddOptions(prefix string, f *pflag.FlagSet) {
 	f.StringSlice(prefix+".secondary-url", DefaultConfig.SecondaryURL, "list of secondary URLs of sequencer feed source. Would be started in the order they appear in the list when primary feeds fails")
 	signature.FeedVerifierConfigAddOptions(prefix+".verify", f)
 	f.Bool(prefix+".enable-compression", DefaultConfig.EnableCompression, "enable per message deflate compression support")
+	RestConfigAddOptions(prefix+".rest", f)
 }
 
 var DefaultConfig = Config{
