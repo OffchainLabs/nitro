@@ -12,15 +12,6 @@ use wasmer::Memory;
 
 use crate::{Escape, platform};
 
-fn read_input() -> ValidationInput {
-    match replay_io::recv::validation_payload() {
-        ValidationPayload::Bootload => platform::exit(0),
-        ValidationPayload::Input(bytes) => {
-            ValidationInput::from_bytes(bytes).expect("parse input file")
-        }
-    }
-}
-
 /// Data attached to the wasmer `FunctionEnv`, shared by all host functions.
 pub struct HostEnv {
     /// `None` until instantiation: it has to be set later.
@@ -35,6 +26,15 @@ impl Default for HostEnv {
             memory: None,
             go_state: GoRuntimeState::default(),
             input: Lazy::new(read_input),
+        }
+    }
+}
+
+fn read_input() -> ValidationInput {
+    match replay_io::recv::validation_payload() {
+        ValidationPayload::Bootload => platform::exit(0),
+        ValidationPayload::Input(bytes) => {
+            ValidationInput::from_bytes(bytes).expect("parse input file")
         }
     }
 }
