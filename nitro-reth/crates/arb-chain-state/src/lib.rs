@@ -11,12 +11,14 @@
 
 #![cfg_attr(not(test), warn(unused_crate_dependencies))]
 
+mod cache;
 mod db;
 mod error;
 mod oracle;
 #[cfg(test)]
 mod test_support;
 
+pub use cache::CachingResolver;
 pub use db::BlockStateDb;
 pub use error::BlockStateError;
 // The traits a caller needs to build or implement a resolver.
