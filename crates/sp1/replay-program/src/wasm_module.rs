@@ -4,14 +4,12 @@
 use caller_env::{
     GuestPtr, arbcrypto::host as arbcrypto, brotli::host as arbcompress, wasip1_stub::host as wasi,
 };
-use replay_io::recv::ValidationPayload;
-use validation::ValidationInput;
 use wasmer::{
     Engine, ExternType, Function, FunctionEnv, FunctionEnvMut, Imports, Instance, Module,
     RuntimeError, Store, imports, sys::NativeEngineExt,
 };
 
-use crate::host_env::HostEnv;
+use crate::{host_env::HostEnv, platform};
 
 /// The instantiated replay.wasm, ready to run against the host API.
 pub struct WasmModule {
@@ -68,7 +66,7 @@ fn build_imports(store: &mut Store, module: &Module) -> (Imports, FunctionEnv<Ho
             "keccak256" => func!(arbcrypto::keccak256::<HostEnv>),
         },
         "hooks" => {
-            "beforeFirstIO" => func!(|_: FunctionEnvMut<HostEnv>| sp1_zkvm::syscalls::syscall_dump_elf()),
+            "beforeFirstIO" => func!(dump_elf),
         },
         "wavmio" => {
             "getGlobalStateBytes32" => func!(get_global_state_bytes32),
@@ -95,18 +93,21 @@ fn build_imports(store: &mut Store, module: &Module) -> (Imports, FunctionEnv<Ho
     (imports, func_env)
 }
 
-/// Temporary stand-in for the first wavmio read: consumes the validation payload and halts.
-/// Bootload ends here by design; validation is still mocked.
-fn get_global_state_bytes32(_ctx: FunctionEnvMut<HostEnv>, _idx: u32, _out_ptr: GuestPtr) {
-    match replay_io::recv::validation_payload() {
-        ValidationPayload::Bootload => sp1_zkvm::syscalls::syscall_halt(0),
-        ValidationPayload::Input(payload) => {
-            let input = ValidationInput::from_bytes(payload).expect("parse validation input");
-            println!(
-                "Validation MOCKED with hash 0x{}",
-                hex::encode(input.large_globals[0])
-            );
-            sp1_zkvm::syscalls::syscall_halt(0);
-        }
-    }
+/// Dumps the initialized guest as an ELF; replay.wasm calls this hook right before its first IO,
+/// i.e. once all input-independent work is done. The dump must precede any input read: the input
+/// region is excluded from the dump.
+fn dump_elf(ctx: FunctionEnvMut<HostEnv>) {
+    assert!(!ctx.data().input_initialized());
+    platform::dump_elf();
+}
+
+/// Temporary stand-in for the first wavmio read: forces the validation payload (halting the
+/// bootload run on its sentinel) and halts. Validation is still mocked.
+fn get_global_state_bytes32(mut ctx: FunctionEnvMut<HostEnv>, _idx: u32, _out_ptr: GuestPtr) {
+    let input = ctx.data_mut().input_mut();
+    println!(
+        "Validation MOCKED with hash 0x{}",
+        hex::encode(input.large_globals[0])
+    );
+    platform::exit(0);
 }
