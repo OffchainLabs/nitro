@@ -1,7 +1,9 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
-use caller_env::{GuestPtr, arbcrypto::host as arbcrypto, wasip1_stub::host as wasi};
+use caller_env::{
+    GuestPtr, arbcrypto::host as arbcrypto, brotli::host as arbcompress, wasip1_stub::host as wasi,
+};
 use replay_io::recv::ValidationPayload;
 use validation::ValidationInput;
 use wasmer::{
@@ -57,6 +59,10 @@ fn build_imports(store: &mut Store, module: &Module) -> (Imports, FunctionEnv<Ho
     }
 
     let mut imports = imports! {
+        "arbcompress" => {
+            "brotli_compress" => func!(arbcompress::brotli_compress::<HostEnv>),
+            "brotli_decompress" => func!(arbcompress::brotli_decompress::<HostEnv>),
+        },
         "arbcrypto" => {
             "ecrecovery" => func!(arbcrypto::ecrecovery::<HostEnv>),
             "keccak256" => func!(arbcrypto::keccak256::<HostEnv>),

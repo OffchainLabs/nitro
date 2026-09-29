@@ -450,6 +450,8 @@ func (b *builder) followerExecEligible(sp scheduleParams) string {
 		return "chain config override changes the genesis"
 	case len(b.followerExecOverrides) > 0:
 		return "follower exec-config overrides only apply to the in-process geth follower"
+	case b.skipExternalFollower:
+		return "the scenario needs an in-process follower"
 	}
 	return ""
 }

@@ -48,9 +48,10 @@ type builder struct {
 	exclusive        bool
 	addressFilter    bool
 
-	validation   bool
-	fastConfirm  FastConfirmMode
-	followerExec string
+	validation           bool
+	fastConfirm          FastConfirmMode
+	followerExec         string
+	skipExternalFollower bool
 
 	postHooks []Hook
 	dims      map[axis][]axisVariant

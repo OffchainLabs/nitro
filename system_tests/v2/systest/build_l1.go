@@ -114,28 +114,21 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 	deployParams := rollupDeployParamsFor(t, ctx, spec, l1.info, l1.client)
 	addresses, initMsg := deployRollup(t, ctx, l1.info, l1.client, chainConfig, wasmModuleRoot, deployParams)
 
-	nodeFetcher := newConfigFetcher(nodeConfig)
-	// l1Reader's poll loop is never started here; the consensus node builds and
-	// owns its own started reader.
-	l1Reader := newL1Reader(t, ctx, l1.client, func() *headerreader.Config {
-		return &nodeFetcher.Get().ParentChainReader
-	})
-	parentChain := parent.NewParentChainWithConfig(ctx, simulatedParentChainID, l1Reader,
-		func() *parent.Config { return &parent.TestConfig })
-
-	l2Info, stack, executionDB, consensusDB, blockchain := createBlockChain(
-		t, chainConfig, stackCfg, execCfg, initMsg, spec.arbOSInit, overrides.InitData)
-	rb.stage(func() { blockchain.Stop(); closeStack("l2", stack); closeL1Chain() })
-
-	execNode, fatalCh := newExecNode(t, ctx, "l2", stack, executionDB, blockchain, execCfg, l1.client, parentChain)
 	seqTxOpts, dataSigner := sequencerCredentials(ctx, l1.info)
-	consensusNode := newConsensusNode(t, ctx, "l2", stack, execNode, consensusDB, nodeConfig, blockchain.Config(),
-		l1.client, addresses, nil, seqTxOpts, dataSigner, fatalCh, l1.blobReader, wasmModuleRoot, parentChain)
-
 	e := newEnv(t, ctx, spec)
-	l2Handle, fullCleanup := startNode(t, ctx, &rb, e, "l2", l2Info, stack, execNode, consensusNode, fatalCh, closeL1Chain)
-	becomeChainOwner(t, ctx, spec, l2Handle.Client, l2Info)
-	l2Handle.addressFilter = addressFilter
+	l2Info := newL2Info(t, chainConfig, overrides.InitData)
+	l2Handle := &L2Handle{
+		ChainHandle:   ChainHandle{Info: l2Info, e: e, name: "l2"},
+		addressFilter: addressFilter,
+		boot: &nodeBoot{
+			t: t, ctx: ctx,
+			nodeCfg: nodeConfig, execCfg: execCfg, stackCfg: stackCfg, chainCfg: chainConfig, arbOSInit: spec.arbOSInit,
+			initData: l2Info.ArbInitData, initMsg: initMsg, l1Client: l1.client, addresses: addresses,
+			posterTxOpts: seqTxOpts, dataSigner: dataSigner, blobReader: l1.blobReader, wasmRoot: wasmModuleRoot,
+		},
+	}
+	bootNode(&rb, l2Handle, closeL1Chain)
+	becomeChainOwner(t, ctx, spec, l2Handle.Client, l2Handle.Info)
 
 	l1Handle := &L1Handle{
 		ChainHandle: ChainHandle{Client: l1.client, Info: l1.info, e: e, name: "l1"},
@@ -151,7 +144,23 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 	e.L1 = l1Handle
 
 	rb.commit()
-	return e, fullCleanup
+	return e, func() {
+		l2Handle.Stop()
+		closeL1Chain()
+	}
+}
+
+// newParentChain builds the parent chain an L2 node's exec and consensus nodes
+// share. Its l1Reader's poll loop never starts, because the consensus node
+// builds and owns its own started reader.
+func newParentChain(t *testing.T, ctx context.Context, l1Client *ethclient.Client, nodeConfig *arbnode.Config) *parent.ParentChain {
+	t.Helper()
+	nodeFetcher := newConfigFetcher(nodeConfig)
+	l1Reader := newL1Reader(t, ctx, l1Client, func() *headerreader.Config {
+		return &nodeFetcher.Get().ParentChainReader
+	})
+	return parent.NewParentChainWithConfig(ctx, simulatedParentChainID, l1Reader,
+		func() *parent.Config { return &parent.TestConfig })
 }
 
 // newL1Reader builds a parent-chain header reader over l1Client.
@@ -208,11 +217,12 @@ func createL1Chain(t *testing.T, accounts []string) l1Chain {
 	nodeConf.NetworkId = simulatedParentChainID.Uint64()
 	faucetAddr := l1Info.GetAddress("Faucet")
 	l1Genesis := core.DeveloperGenesisBlock(l1GasLimit, &faucetAddr)
-	// The dev config activates the Bogota placeholder at genesis, which uses
-	// Amsterdam gas costs while the txpool still enforces the Osaka tx gas cap.
-	// The rollup creation tx does not fit under that combination, so run plain
-	// Osaka, as the l1-forks.json presets do.
-	l1Genesis.Config.BogotaTime = nil //nolint:staticcheck
+	// The dev config activates Bogota, a placeholder for the fork after
+	// Amsterdam, at genesis. Clearing BogotaTime keeps the L1 on Amsterdam, as
+	// the l1-forks.json amsterdam preset does. Bogota alone pairs Amsterdam gas
+	// costs with the Osaka tx gas cap, which the rollup creation tx exceeds.
+	l1Genesis.Config.BogotaTime = nil            //nolint:staticcheck
+	l1Genesis.Config.AmsterdamTime = new(uint64) //nolint:staticcheck
 
 	bigBalance := new(big.Int).SetUint64(math.MaxInt64)
 	for _, acct := range accounts {
@@ -223,12 +233,18 @@ func createL1Chain(t *testing.T, accounts []string) l1Chain {
 			l1Genesis.Alloc[addr].Balance.Add(l1Genesis.Alloc[addr].Balance, bigBalance)
 		}
 	}
+	// The dev genesis funds the Faucet with 2^256-9 wei, so the priority fees it
+	// collects as Etherbase would wrap its balance to near zero.
+	l1Genesis.Alloc[faucetAddr] = types.Account{Balance: new(big.Int).Lsh(common.Big1, 255)}
 	l1Genesis.BaseFee = big.NewInt(50 * params.GWei)
 	nodeConf.Genesis = l1Genesis
 	nodeConf.Miner.Etherbase = faucetAddr
 	nodeConf.Miner.PendingFeeRecipient = faucetAddr
 	nodeConf.Miner.GasCeil = l1GasLimit
 	nodeConf.SyncMode = ethconfig.FullSync
+	// Amsterdam's gas schedule puts one rollup deploy tx's fee over the default
+	// 1 ether cap. v1's external geth also runs with --rpc.txfeecap 0.
+	nodeConf.RPCTxFeeCap = 0
 	// The local tracker re-adds RPC-sent transactions a rewind orphaned, 10s
 	// after start and then every minute. ethclient/simulated disables it too.
 	nodeConf.TxPool.NoLocals = true
