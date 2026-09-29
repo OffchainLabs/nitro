@@ -32,19 +32,19 @@ func buildMultiNodeStack(t *testing.T, ctx context.Context, spec Spec, overrides
 	rb.stage(seqCleanup)
 	defer rb.run()
 
-	follower, followerCleanup := buildFollowerNode(t, ctx, spec, overrides, env)
+	follower := buildFollowerNode(t, ctx, spec, overrides, env)
 	env.L2Followers = append(env.L2Followers, follower)
 
 	rb.commit()
 	return env, func() {
-		followerCleanup()
+		follower.Stop()
 		seqCleanup()
 	}
 }
 
 // buildFollowerNode spins a non-sequencer L2 reusing the sequencer's L1 setup.
 // Under TopologyStakingValidation it also runs block validation and a staker.
-func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides, env *Env) (*L2Handle, func()) {
+func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides, env *Env) *L2Handle {
 	t.Helper()
 
 	if spec.FollowerExec != "" {
@@ -70,19 +70,21 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 	var rb rollbackGuard
 	defer rb.run()
 
-	_, stack, executionDB, consensusDB, blockchain := createBlockChain(
-		t, chainConfig, stackCfg, execCfg, env.L1.initMsg, spec.arbOSInit, overrides.InitData)
-	rb.stage(func() { blockchain.Stop(); closeStack("follower", stack) })
-
-	execNode, fatalCh := newExecNode(t, ctx, "follower", stack, executionDB, blockchain, execCfg, env.L1.Client, env.L2.Consensus.ParentChain)
 	seqTxOpts, dataSigner := sequencerCredentials(ctx, env.L1.Info)
-	consensusNode := newConsensusNode(t, ctx, "follower", stack, execNode, consensusDB, nodeConfig, blockchain.Config(),
-		env.L1.Client, env.L2.Consensus.DeployInfo, validatorTxOpts, seqTxOpts, dataSigner, fatalCh, env.L1.blobReader, env.L1.wasmRoot, env.L2.Consensus.ParentChain)
-
-	handle, fullCleanup := startNode(t, ctx, &rb, env, "follower", env.L2.Info, stack, execNode, consensusNode, fatalCh, nil)
+	h := &L2Handle{
+		ChainHandle: ChainHandle{Info: env.L2.Info, e: env, name: "follower"},
+		boot: &nodeBoot{
+			t: t, ctx: ctx,
+			nodeCfg: nodeConfig, execCfg: execCfg, stackCfg: stackCfg, chainCfg: chainConfig, arbOSInit: spec.arbOSInit,
+			initData: env.L2.boot.initData, initMsg: env.L1.initMsg, l1Client: env.L1.Client, addresses: env.L2.boot.addresses,
+			validatorTxOpts: validatorTxOpts, posterTxOpts: seqTxOpts, dataSigner: dataSigner,
+			blobReader: env.L1.blobReader, wasmRoot: env.L1.wasmRoot,
+		},
+	}
+	bootNode(&rb, h, nil)
 
 	rb.commit()
-	return handle, fullCleanup
+	return h
 }
 
 // tuneBoldStakerForSimulatedL1 keeps the staker responsive on the devnet parent chain,
@@ -103,7 +105,7 @@ func tuneBoldStakerForSimulatedL1(nodeConfig *arbnode.Config, fastConfirm bool) 
 
 // buildExternalFollowerNode attaches the shared external exec client as the
 // follower: consensus runs in-process and drives it over the execution RPC.
-func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides, env *Env) (*L2Handle, func()) {
+func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides, env *Env) *L2Handle {
 	t.Helper()
 
 	// Message 0 is the init message; consensus digests from message 1, so the
@@ -147,7 +149,8 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 
 	fatalCh := make(chan error, 10)
 	consensusNode := newConsensusNode(t, ctx, "follower", stack, nil, consensusDB, nodeConfig, chainConfig,
-		env.L1.Client, env.L2.Consensus.DeployInfo, nil, nil, nil, fatalCh, env.L1.blobReader, env.L1.wasmRoot, env.L2.Consensus.ParentChain)
+		env.L1.Client, env.L2.Consensus.DeployInfo, nil, nil, nil, fatalCh, env.L1.blobReader, env.L1.wasmRoot,
+		newParentChain(t, ctx, env.L1.Client, nodeConfig))
 
 	h := &L2Handle{
 		ChainHandle: ChainHandle{Info: env.L2.Info, e: env, name: "follower"},
@@ -171,13 +174,13 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 	}
 	h.Client = client
 
-	fullCleanup := func() {
+	h.stop = func() {
 		cleanup()
 		stopWatcher()
 		client.Close()
 		release()
 	}
-	rb.stage(fullCleanup)
+	rb.stage(h.Stop)
 	rb.commit()
-	return h, fullCleanup
+	return h
 }

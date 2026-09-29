@@ -69,17 +69,28 @@ fn stylus_activation() {
     );
 }
 
-/// Configures, links and starts the fixture program, answers its first request, pops it; echoes
-/// each result.
+/// Prepares, configures, links and starts the fixture program, answers its first request, pops
+/// it; echoes each result.
 #[cfg(target_family = "wasm")]
 fn stylus_program_lifecycle() {
     use alloy_primitives::hex;
     use arb_stylus::programs;
 
+    let activation = arb_replay::ACTIVATION_PARAMS;
+    let prepare = arb_replay::PREPARE_PARAMS;
     let config = arb_replay::STYLUS_CONFIG_PARAMS;
     let evm_data = arb_replay::EVM_DATA_PARAMS;
     let params = arb_replay::NEW_PROGRAM_PARAMS;
     let response = arb_replay::SET_RESPONSE_PARAMS;
+    arb_stylus::prepare_program(
+        &params.module_hash,
+        &activation.codehash,
+        prepare.max_wasm_size,
+        activation.page_limit,
+        activation.debug,
+        activation.stylus_version,
+        || wat::parse_str(arb_replay::ACTIVATE_FIXTURE_WAT).expect("compile activation fixture"),
+    );
     let mut req_len = 0u32;
     let (module, req_id, req_type, req_data, next_id) = unsafe {
         let config_handle = programs::create_stylus_config(
