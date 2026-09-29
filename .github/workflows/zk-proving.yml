@@ -75,24 +75,60 @@ jobs:
           trap 'rm -f "$LOG"' EXIT
           for INPUT in "${INPUTS[@]}"; do
             BLOCK=$(basename "$INPUT" .json)
-            echo "--- Running JIT validation ($BLOCK) ---"
-            if ! ./target/bin/jit \
-              --debug --cranelift \
-              --machine-dir target/machines/latest \
-              --require-success \
-              json --inputs="$INPUT" >"$LOG" 2>&1; then
-              echo "::error::JIT validation failed for $BLOCK"
-              cat "$LOG"
-              exit 1
-            fi
-            JIT_HASH=$(grep "Completed in .* with hash" "$LOG" | awk '{print $NF}' | sed 's/\.$//' || true)
-            if [ -z "$JIT_HASH" ]; then
-              echo "::error::Failed to capture JIT hash for $BLOCK"
-              cat "$LOG"
-              exit 1
-            fi
-            echo "$BLOCK JIT hash: $JIT_HASH"
+            case "$BLOCK" in
+              transfer|solidity|signatures)
+                echo "--- Running SP1 vs JIT validation ($BLOCK) ---"
+                if ! make -C crates/sp1 run BLOCK="$BLOCK" >"$LOG" 2>&1; then
+                  echo "::error::SP1 validation failed for $BLOCK"
+                  cat "$LOG"
+                  exit 1
+                fi
+                SP1_HASH=$(grep "Validation succeeds with hash" "$LOG" | awk '{print $NF}' || true)
+                if [ -z "$SP1_HASH" ]; then
+                  echo "::error::Failed to capture SP1 hash for $BLOCK"
+                  cat "$LOG"
+                  exit 1
+                fi
+                JIT_HASH=$(./target/bin/jit \
+                  --debug --cranelift \
+                  --machine-dir target/machines/latest \
+                  --require-success \
+                  json --inputs="$INPUT" 2>&1 \
+                  | grep "Completed in .* with hash" \
+                  | awk '{print $NF}' \
+                  | sed 's/\.$//')
+                if [ -z "$JIT_HASH" ]; then
+                  echo "::error::Failed to capture JIT hash for $BLOCK"
+                  exit 1
+                fi
+                echo "$BLOCK SP1 hash: $SP1_HASH"
+                echo "$BLOCK JIT hash: $JIT_HASH"
+                if [ "$SP1_HASH" != "$JIT_HASH" ]; then
+                  echo "::error::Hash mismatch for $BLOCK"
+                  exit 1
+                fi
+                ;;
+              *)
+                echo "--- Running SP1 validation to the stylus boundary ($BLOCK) ---"
+                if make -C crates/sp1 run BLOCK="$BLOCK" >"$LOG" 2>&1; then
+                  echo "::error::$BLOCK validated, but stylus is not ported yet — move it to the compared list"
+                  cat "$LOG"
+                  exit 1
+                fi
+                if ! grep -q "stub import programs::" "$LOG"; then
+                  echo "::error::$BLOCK failed before the stylus boundary"
+                  cat "$LOG"
+                  exit 1
+                fi
+                ;;
+            esac
           done
+
+      - name: Prove SP1 validation of a block
+        run: |
+          set -o pipefail
+          RUST_LOG=info make -C crates/sp1 run BLOCK=transfer MODE=prove 2>&1 | tee prove.log
+          grep -q "proof generated and verified successfully" prove.log
 
   # Cycle-regression check: build the runner artifacts for the PR branch and its base in parallel,
   # then measure both sides on one shared set of block inputs (recorded alongside the PR build)
