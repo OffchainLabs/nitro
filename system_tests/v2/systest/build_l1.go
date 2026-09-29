@@ -221,6 +221,9 @@ func createL1Chain(t *testing.T) l1Chain {
 			l1Genesis.Alloc[addr].Balance.Add(l1Genesis.Alloc[addr].Balance, bigBalance)
 		}
 	}
+	// The dev genesis funds the Faucet with 2^256-9 wei, so the priority fees it
+	// collects as Etherbase would wrap its balance to near zero.
+	l1Genesis.Alloc[faucetAddr] = types.Account{Balance: new(big.Int).Lsh(common.Big1, 255)}
 	l1Genesis.BaseFee = big.NewInt(50 * params.GWei)
 	nodeConf.Genesis = l1Genesis
 	nodeConf.Miner.Etherbase = faucetAddr
