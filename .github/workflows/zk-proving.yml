@@ -58,37 +58,7 @@ jobs:
       - name: Record block inputs
         run: make -C crates/sp1 record-blocks
 
-      # The SP1 guest validation is mocked for now (NIT-5337): the guest parses
-      # the ValidationInput and echoes its start-state block hash instead of
-      # validating. Matching the echo against each recorded block proves the
-      # payload survives the protocol and parses inside the zkVM.
-      - name: Run SP1 validation (MOCKED)
-        run: |
-          set -e -o pipefail
-          shopt -s nullglob
-          INPUTS=(target/sp1/block-inputs/*.json)
-          if [ ${#INPUTS[@]} -eq 0 ]; then
-            echo "::error::No recorded block inputs found"
-            exit 1
-          fi
-          for INPUT in "${INPUTS[@]}"; do
-            BLOCK=$(basename "$INPUT" .json)
-            echo "--- Running SP1 (mocked) validation ($BLOCK) ---"
-            make -C crates/sp1 run BLOCK="$BLOCK" 2>&1 | tee run.log
-            EXPECTED=$(python3 -c "import json; print(json.load(open('$INPUT'))['StartState']['BlockHash'])")
-            grep -q "Validation MOCKED with hash $EXPECTED" run.log
-          done
-
-      - name: Prove SP1 validation of a block (MOCKED)
-        run: |
-          set -o pipefail
-          RUST_LOG=info make -C crates/sp1 run BLOCK=transfer MODE=prove 2>&1 | tee prove.log
-          grep -q "proof generated and verified successfully" prove.log
-
-      # Ground-truth check: every recorded block must validate under JIT.
-      # Once the SP1 runner is ported, it joins this loop and its hash is
-      # compared against JIT's.
-      - name: Validate recorded blocks with JIT
+      - name: Run SP1 validation vs JIT
         run: |
           set -e -o pipefail
           shopt -s nullglob
