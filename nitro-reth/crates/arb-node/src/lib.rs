@@ -259,9 +259,13 @@ where
     register_shutdown_flush({
         let block_producer = Arc::clone(&block_producer);
         Arc::new(move || {
-            block_producer
-                .flush_for_shutdown()
-                .map_err(|err| err.to_string())
+            let block_producer = Arc::clone(&block_producer);
+            Box::pin(async move {
+                block_producer
+                    .flush_for_shutdown()
+                    .await
+                    .map_err(|err| err.to_string())
+            })
         })
     })
     .map_err(eyre::Report::msg)?;

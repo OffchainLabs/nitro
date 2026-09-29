@@ -67,8 +67,7 @@ static TREE_SENDER: OnceLock<TreeSender<ArbEngineTypes, ArbPrimitives>> = OnceLo
 static ENGINE_HANDLE: OnceLock<ConsensusEngineHandle<ArbEngineTypes>> = OnceLock::new();
 static FLUSH_HANDLE: OnceLock<FlushHandle> = OnceLock::new();
 static PARALLEL_STATE_ROOT_FN: OnceLock<ParallelStateRootFn> = OnceLock::new();
-static SHUTDOWN_FLUSH: OnceLock<Arc<dyn Fn() -> Result<(), String> + Send + Sync>> =
-    OnceLock::new();
+static SHUTDOWN_FLUSH: OnceLock<ShutdownFlushFn> = OnceLock::new();
 
 /// Request sent to the background persistence thread.
 pub enum PersistenceRequest {
@@ -112,6 +111,10 @@ type ParallelStateRootFn = Box<
             -> Result<(alloy_primitives::B256, reth_trie::updates::TrieUpdates), LauncherError>
         + Send
         + Sync,
+>;
+
+type ShutdownFlushFn = Arc<
+    dyn Fn() -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'static>> + Send + Sync,
 >;
 
 pub fn tree_sender() -> Option<&'static TreeSender<ArbEngineTypes, ArbPrimitives>> {
@@ -160,10 +163,16 @@ pub fn flush_notifier() -> Option<Arc<tokio::sync::Notify>> {
     FLUSH_HANDLE.get().map(|handle| handle.flush_done.clone())
 }
 
-pub fn wait_flush_result() -> Option<FlushResult> {
-    FLUSH_HANDLE
-        .get()
-        .and_then(|handle| handle.result_rx.recv().ok())
+pub async fn wait_flush_result() -> Option<FlushResult> {
+    let handle = FLUSH_HANDLE.get()?;
+    loop {
+        let notified = handle.flush_done.notified();
+        match handle.result_rx.try_recv() {
+            Ok(result) => return Some(result),
+            Err(crossbeam_channel::TryRecvError::Empty) => notified.await,
+            Err(crossbeam_channel::TryRecvError::Disconnected) => return None,
+        }
+    }
 }
 
 fn shutdown_persistence_worker() -> Result<(), String> {
@@ -204,9 +213,7 @@ fn shutdown_persistence_handle(handle: &FlushHandle) -> Result<(), String> {
     stop_result.and(join_result)
 }
 
-pub(crate) fn register_shutdown_flush(
-    flush: Arc<dyn Fn() -> Result<(), String> + Send + Sync>,
-) -> Result<(), &'static str> {
+pub(crate) fn register_shutdown_flush(flush: ShutdownFlushFn) -> Result<(), &'static str> {
     SHUTDOWN_FLUSH
         .set(flush)
         .map_err(|_| "shutdown flush already registered")
@@ -620,7 +627,7 @@ impl ArbEngineLauncher {
                 network_handle.update_sync_state(SyncState::Idle);
             }
 
-            let mut res = Ok(());
+            let mut result = Ok(());
             let mut shutdown_rx = shutdown_rx.fuse();
 
             loop {
@@ -643,7 +650,7 @@ impl ArbEngineLauncher {
                             }
                             ChainEvent::FatalError => {
                                 error!(target: "reth::cli", "Fatal error in consensus engine");
-                                res = Err(eyre::eyre!("Fatal error in consensus engine"));
+                                result = Err(eyre::eyre!("Fatal error in consensus engine"));
                                 break
                             }
                             ChainEvent::Handler(ev) => {
@@ -701,20 +708,20 @@ impl ArbEngineLauncher {
             }
 
             if let Some(flush) = SHUTDOWN_FLUSH.get()
-                && let Err(err) = flush()
+                && let Err(err) = flush().await
             {
                 error!(target: "reth::cli", %err, "Failed to flush buffered blocks on shutdown");
-                res = Err(eyre::eyre!(
+                result = result.and(Err(eyre::eyre!(
                     "failed to flush buffered blocks on shutdown: {err}"
-                ));
+                )));
             }
 
             if let Err(err) = shutdown_persistence_worker() {
                 error!(target: "reth::cli", %err, "Failed to stop persistence worker");
-                res = Err(eyre::eyre!("failed to stop persistence worker: {err}"));
+                result = result.and(Err(eyre::eyre!("failed to stop persistence worker: {err}")));
             }
 
-            let _ = exit.send(res);
+            let _ = exit.send(result);
         };
         ctx.task_executor()
             .spawn_critical_with_graceful_shutdown_signal("consensus engine", consensus_engine);
