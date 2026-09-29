@@ -248,7 +248,7 @@ func (r *DACertificatePreimageReader) RecoverPayloadAndPreimages(
 	sequencerMsg []byte,
 ) containers.PromiseInterface[daprovider.PayloadAndPreimagesResult] {
 	return containers.DoPromise(context.Background(), func(ctx context.Context) (daprovider.PayloadAndPreimagesResult, error) {
-		// Stub implementation: replay already has the payload and preimages
+		// Stub: replay recovers payloads through RecoverPayload and never calls this
 		return daprovider.PayloadAndPreimagesResult{Preimages: make(daprovider.PreimagesMap), Payload: nil}, nil
 	})
 }

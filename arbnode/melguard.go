@@ -13,9 +13,9 @@ import (
 
 var ErrMELStateInDatabase = errors.New("database contains MEL state from a removed message-extraction build")
 
-// checkNoMELState refuses to start the inbox reader and tracker over a database that a
-// message-extraction build wrote. Such a database holds messages the inbox tracker did not
-// record, so reading it as an empty legacy database would silently diverge.
+// checkNoMELState refuses to start the inbox reader and tracker over a database written by a
+// node running with message extraction enabled. Such a database holds messages the inbox tracker
+// never recorded, so the tracker's view would silently diverge from the stored messages.
 func checkNoMELState(db ethdb.KeyValueReader) error {
 	hasHeadMelState, err := db.Has(schema.HeadMelStateBlockNumKey)
 	if err != nil {

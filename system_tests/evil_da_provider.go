@@ -236,7 +236,7 @@ func (e *EvilDAProvider) RecoverPayloadAndPreimages(
 	sequencerMsg []byte,
 ) containers.PromiseInterface[daprovider.PayloadAndPreimagesResult] {
 	return containers.DoPromise(context.Background(), func(ctx context.Context) (daprovider.PayloadAndPreimagesResult, error) {
-		// Stub implementation: no caller gathers preimages from this provider
+		// Stub: nothing calls RecoverPayloadAndPreimages on this provider
 		return daprovider.PayloadAndPreimagesResult{Preimages: make(daprovider.PreimagesMap), Payload: nil}, nil
 	})
 }

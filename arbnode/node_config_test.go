@@ -15,8 +15,8 @@ import (
 
 const melRPCTestURL = "http://localhost:1234"
 
-// TestConfigValidateMEL covers the MEL cross-field assertions in Config.Validate: each case starts
-// from a config that validates cleanly and flips only the fields under test.
+// TestConfigValidateMEL checks that Config.Validate accepts configs with and without a MEL RPC
+// client: each case starts from a config that validates cleanly and flips only the fields under test.
 func TestConfigValidateMEL(t *testing.T) {
 	t.Parallel()
 
@@ -62,8 +62,8 @@ func (f *staticConfigFetcher) Start(context.Context) {}
 func (f *staticConfigFetcher) StopAndWait()          {}
 func (f *staticConfigFetcher) Started() bool         { return true }
 
-// TestGetInboxTrackerAndReader_ConstructsTrackerAndReader pins the wiring decision that the inbox
-// tracker and reader are always the node's message source.
+// TestGetInboxTrackerAndReader_ConstructsTrackerAndReader checks that a default config builds both
+// the inbox tracker and reader.
 func TestGetInboxTrackerAndReader_ConstructsTrackerAndReader(t *testing.T) {
 	t.Parallel()
 

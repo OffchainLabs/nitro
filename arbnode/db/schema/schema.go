@@ -22,7 +22,7 @@ var (
 	SequencerBatchCountKey      []byte = []byte("_sequencerBatchCount")         // contains the current sequencer message count
 	DbSchemaVersion             []byte = []byte("_schemaVersion")               // contains a uint64 representing the database schema version
 	// HeadMelStateBlockNumKey is retained only so checkNoMELState can detect a database written
-	// by a removed message-extraction build. Nothing writes it.
+	// by a node running with message extraction enabled. Nothing writes it.
 	HeadMelStateBlockNumKey []byte = []byte("_headMelStateBlockNum")
 )
 

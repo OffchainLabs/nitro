@@ -1238,8 +1238,6 @@ func createNodeImpl(
 		return nil, err
 	}
 
-	// A database written by a removed message-extraction build holds messages the inbox
-	// tracker never recorded, so refuse to read it as an empty legacy database.
 	if err := checkNoMELState(consensusDB); err != nil {
 		return nil, err
 	}

@@ -13,10 +13,6 @@ import (
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
 )
 
-// These tests pin down the serialization contract the JSON-RPC layer relies on
-// (arbnode/mel/rpc_runner): the exported fields of the shared inbox types survive a
-// JSON round-trip.
-
 func testDelayedMessage() *DelayedInboxMessage {
 	reqID := common.Hash{}
 	return &DelayedInboxMessage{
