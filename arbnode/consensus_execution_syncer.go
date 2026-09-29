@@ -125,18 +125,12 @@ func (c *ConsensusExecutionSyncer) getFinalityData(
 
 func (c *ConsensusExecutionSyncer) pushFinalityDataFromConsensusToExecution(ctx context.Context) time.Duration {
 	safeMsgCount, err := c.msgCountFetcher.GetSafeMsgCount(ctx)
-	if err != nil {
-		return c.config().SyncInterval
-	}
 	safeFinalityData, err := c.getFinalityData(safeMsgCount, err, "safe")
 	if err != nil {
 		return c.config().SyncInterval
 	}
 
 	finalizedMsgCount, err := c.msgCountFetcher.GetFinalizedMsgCount(ctx)
-	if err != nil {
-		return c.config().SyncInterval
-	}
 	finalizedFinalityData, err := c.getFinalityData(finalizedMsgCount, err, "finalized")
 	if err != nil {
 		return c.config().SyncInterval
