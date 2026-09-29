@@ -61,6 +61,12 @@ def measure(args: argparse.Namespace) -> None:
         )
         combined = result.stdout + result.stderr
         if result.returncode != 0:
+            # Blocks reaching beyond the ported host API trap on an import stub (today: the
+            # stylus `programs` namespace). Skip them — they rejoin the table once ported —
+            # and `compare` renders the missing rows as n/a. Any other failure is real.
+            if "stub import" in combined:
+                print(f"  {block}: skipped, trips an import stub")
+                continue
             print(combined, file=sys.stderr)
             sys.exit(f"ERROR: runner failed on {block}")
         cycles = _CYCLES_RE.findall(combined)
