@@ -323,8 +323,10 @@ func (con ArbGasInfo) GetGasPricingConstraints(c ctx, evm mech) ([][3]uint64, er
 }
 
 // multiGasResourceKinds is the number of resource kinds of the multi-gas pricing
-// model, and so the width of GetMultiGasBaseFee's result.
-const multiGasResourceKinds = 8
+// model, and so the width of GetMultiGasBaseFee's result: Unknown, Computation,
+// HistoryGrowth, StorageAccessRead, StorageAccessWrite, StorageGrowth, SingleDim,
+// L2Calldata, and WasmComputation.
+const multiGasResourceKinds = 9
 
 // GetMultiGasPricingConstraints returns the current configuration of multi-gas pricing
 // constraints. No chain ever configured any, so the answer is always empty. The method

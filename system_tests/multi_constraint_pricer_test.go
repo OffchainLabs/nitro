@@ -97,7 +97,7 @@ func TestMultiGasPricingConstraintsStubs(t *testing.T) {
 
 	fees, err := arbGasInfo.GetMultiGasBaseFee(callOpts)
 	require.NoError(t, err)
-	require.Len(t, fees, 8)
+	require.Len(t, fees, 9)
 	baseFee := builder.L2.GetBaseFee(t)
 	for _, fee := range fees {
 		require.Zero(t, fee.Cmp(baseFee))
