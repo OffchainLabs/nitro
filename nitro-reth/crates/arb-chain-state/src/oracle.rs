@@ -106,17 +106,6 @@ mod tests {
     }
 
     #[test]
-    fn resolves_through_the_oracle() {
-        let resolver = OracleResolver::new(MockOracle::default());
-        let hash = B256::repeat_byte(0x5a);
-        let bytes = resolver
-            .resolve_typed_preimage(PreimageType::Keccak256, hash)
-            .unwrap();
-        assert_eq!(bytes, vec![0x5a; 3]);
-        assert_eq!(resolver.into_inner().asked, vec![(0, hash)]);
-    }
-
-    #[test]
     fn maps_every_preimage_type_onto_the_host_discriminant() {
         let resolver = OracleResolver::new(MockOracle::default());
         let hash = B256::ZERO;

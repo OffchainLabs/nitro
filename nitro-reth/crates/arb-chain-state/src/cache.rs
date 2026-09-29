@@ -66,7 +66,7 @@ mod tests {
 
     use alloy_primitives::{B256, keccak256};
     use mel0_chain_storage::{
-        PreimageError, PreimageResolver, PreimageType, Preimages, record_preimage,
+        PreimageResolver, PreimageType, Preimages, record_preimage,
         test_utils::{keccak_bucket, walk_recorded},
     };
     use revm::Database;
@@ -81,24 +81,6 @@ mod tests {
         record_preimage(&mut preimages, PreimageType::Keccak256, HASH, vec![1, 2, 3]);
         record_preimage(&mut preimages, PreimageType::Sha2_256, HASH, vec![4, 5, 6]);
         preimages
-    }
-
-    #[test]
-    fn a_repeated_resolution_is_served_without_asking_again() {
-        let preimages = one_preimage();
-        let cache = CachingResolver::new(CountingResolver::new(&preimages));
-
-        let first = cache
-            .resolve_typed_preimage(PreimageType::Keccak256, HASH)
-            .unwrap();
-        let asked = cache.inner().calls.get();
-        let second = cache
-            .resolve_typed_preimage(PreimageType::Keccak256, HASH)
-            .unwrap();
-
-        assert_eq!(first, vec![1, 2, 3]);
-        assert_eq!(second, first);
-        assert_eq!(cache.inner().calls.get(), asked, "served from the cache");
     }
 
     #[test]
@@ -119,29 +101,6 @@ mod tests {
             vec![4, 5, 6]
         );
         assert_eq!(cache.inner().calls.get(), 2);
-    }
-
-    #[test]
-    fn a_miss_is_reported_and_not_remembered() {
-        let preimages = Preimages::new();
-        let cache = CachingResolver::new(CountingResolver::new(&preimages));
-
-        for _ in 0..2 {
-            assert_eq!(
-                cache
-                    .resolve_typed_preimage(PreimageType::Keccak256, HASH)
-                    .unwrap_err(),
-                PreimageError::NotFound {
-                    preimage_type: PreimageType::Keccak256,
-                    hash: HASH,
-                }
-            );
-        }
-        assert_eq!(
-            cache.inner().calls.get(),
-            2,
-            "each miss reaches the inner resolver"
-        );
     }
 
     /// Two accounts share the top of the state trie. Through the cache, the

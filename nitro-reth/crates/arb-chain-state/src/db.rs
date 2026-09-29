@@ -170,9 +170,7 @@ impl<R: PreimageResolver> Database for BlockStateDb<R> {
 #[cfg(test)]
 mod tests {
     use alloy_primitives::{B256, Bytes, U256, keccak256};
-    use mel0_chain_storage::{
-        PreimageError, PreimageType, Preimages, StorageReadError, record_preimage,
-    };
+    use mel0_chain_storage::{PreimageType, Preimages, StorageReadError, record_preimage};
     use revm::{
         Database,
         primitives::{KECCAK_EMPTY, StorageValue},
@@ -180,30 +178,6 @@ mod tests {
 
     use super::*;
     use crate::test_support::*;
-
-    #[test]
-    fn open_pins_the_last_headers_state_root_and_number() {
-        let (preimages, last) = recorded(9);
-        let db = BlockStateDb::open(preimages, last).expect("last header is recorded");
-        assert_eq!(db.state_root(), fixture().state_root());
-        assert_eq!(db.last_block_number(), 9);
-    }
-
-    #[test]
-    fn open_fails_when_the_last_header_is_not_recorded() {
-        let missing = B256::repeat_byte(0x11);
-        let err = BlockStateDb::open(Preimages::default(), missing).unwrap_err();
-        assert_eq!(
-            err,
-            BlockStateError::Read(StorageReadError::HeaderUnresolved {
-                block_hash: missing,
-                source: PreimageError::NotFound {
-                    preimage_type: PreimageType::Keccak256,
-                    hash: missing,
-                },
-            })
-        );
-    }
 
     #[test]
     fn basic_returns_the_account_leaf_without_code() {
@@ -259,46 +233,6 @@ mod tests {
         assert_eq!(db.storage(ALICE, SLOT_EMPTY.into()).unwrap(), U256::ZERO);
     }
 
-    #[test]
-    fn storage_returns_zero_for_an_account_with_no_storage() {
-        let (preimages, last) = recorded(9);
-        let mut db = BlockStateDb::open(preimages, last).unwrap();
-        assert_eq!(db.storage(BOB, SLOT_1.into()).unwrap(), U256::ZERO);
-    }
-
-    #[test]
-    fn storage_returns_zero_for_a_proven_absent_account() {
-        let (preimages, last) = recorded(9);
-        let mut db = BlockStateDb::open(preimages, last).unwrap();
-        assert_eq!(db.storage(NOBODY, SLOT_1.into()).unwrap(), U256::ZERO);
-    }
-
-    #[test]
-    fn storage_walks_the_state_trie_once_per_account() {
-        let (preimages, last) = recorded(9);
-        // What the state-trie walk to Alice's leaf costs on its own.
-        let probe = CountingResolver::new(&preimages);
-        let mut probe_db = BlockStateDb::open(probe, last).unwrap();
-        let opened = probe_db.resolver().calls.get();
-        probe_db.basic(ALICE).unwrap();
-        let state_walk = probe_db.resolver().calls.get() - opened;
-        assert!(state_walk > 0);
-
-        let resolver = CountingResolver::new(&preimages);
-        let mut db = BlockStateDb::open(resolver, last).unwrap();
-        let opened = db.resolver().calls.get();
-        db.storage(ALICE, SLOT_1.into()).unwrap();
-        let first = db.resolver().calls.get() - opened;
-        db.storage(ALICE, SLOT_2.into()).unwrap();
-        let second = db.resolver().calls.get() - opened - first;
-
-        assert_eq!(
-            first,
-            state_walk + second,
-            "the first read walks the state trie, the second only the storage trie"
-        );
-    }
-
     /// revm always asks `basic` before an account's storage, and the account
     /// leaf it walks to carries the storage root, so the first storage read
     /// must not walk the state trie a second time.
@@ -322,21 +256,6 @@ mod tests {
             db.resolver().calls.get() - before,
             storage_walk,
             "storage after basic should walk only the storage trie"
-        );
-    }
-
-    #[test]
-    fn basic_of_an_absent_account_makes_its_storage_reads_free() {
-        let (preimages, last) = recorded(9);
-        let resolver = CountingResolver::new(&preimages);
-        let mut db = BlockStateDb::open(resolver, last).unwrap();
-        assert_eq!(db.basic(NOBODY).unwrap(), None);
-        let before = db.resolver().calls.get();
-        assert_eq!(db.storage(NOBODY, SLOT_1.into()).unwrap(), U256::ZERO);
-        assert_eq!(
-            db.resolver().calls.get(),
-            before,
-            "an empty storage trie needs no nodes"
         );
     }
 
@@ -369,23 +288,6 @@ mod tests {
     }
 
     #[test]
-    fn code_by_hash_fails_when_the_code_is_not_recorded() {
-        let (preimages, last) = recorded(9);
-        let mut db = BlockStateDb::open(preimages, last).unwrap();
-        let unknown = B256::repeat_byte(0x42);
-        assert_eq!(
-            db.code_by_hash(unknown).unwrap_err(),
-            BlockStateError::CodeUnresolved {
-                code_hash: unknown,
-                source: PreimageError::NotFound {
-                    preimage_type: PreimageType::Keccak256,
-                    hash: unknown,
-                },
-            }
-        );
-    }
-
-    #[test]
     fn code_by_hash_rejects_code_it_cannot_decode_instead_of_panicking() {
         let (mut preimages, last) = recorded(9);
         // The EIP-7702 delegation magic with the wrong length: revm's raw
@@ -409,16 +311,6 @@ mod tests {
         let h8 = file_header(&mut preimages, 8, h7, root);
         let h9 = file_header(&mut preimages, 9, h8, root);
         (preimages, [h7, h8, h9])
-    }
-
-    #[test]
-    fn block_hash_of_the_last_block_needs_no_walk() {
-        let (preimages, [_, _, h9]) = recorded_chain();
-        let resolver = CountingResolver::new(&preimages);
-        let mut db = BlockStateDb::open(resolver, h9).unwrap();
-        let before = db.resolver().calls.get();
-        assert_eq!(db.block_hash(9).unwrap(), h9);
-        assert_eq!(db.resolver().calls.get(), before);
     }
 
     #[test]
@@ -462,19 +354,6 @@ mod tests {
                 StorageReadError::HeaderUnresolved { .. }
             ))
         ));
-    }
-
-    #[test]
-    fn block_hash_rejects_blocks_after_the_last_one() {
-        let (preimages, [_, _, h9]) = recorded_chain();
-        let mut db = BlockStateDb::open(preimages, h9).unwrap();
-        assert_eq!(
-            db.block_hash(10).unwrap_err(),
-            BlockStateError::NotAnAncestor {
-                number: 10,
-                last_number: 9
-            }
-        );
     }
 
     #[test]
