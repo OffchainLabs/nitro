@@ -1,8 +1,12 @@
 use alloy_primitives::B256;
 use arbos::programs::types::{ActivationResult, EvmData, ProgParams};
-use nitro_arbutil::evm::{
-    api::{EVM_API_METHOD_REQ_OFFSET, EvmApiMethod, Gas},
-    user::UserOutcomeKind,
+use eyre::eyre;
+use nitro_arbutil::{
+    evm::{
+        api::{EVM_API_METHOD_REQ_OFFSET, EvmApiMethod, Gas},
+        user::{UserOutcome, UserOutcomeKind},
+    },
+    format::Utf8OrHex,
 };
 
 use crate::error::StylusError;
@@ -192,25 +196,21 @@ pub fn prepare_program(
     }
 }
 
-/// Port of `CallProgramLoop`: links and runs an activated program, answering its requests
-/// through `handler`. Returns the gas left, the program status and its output.
-pub fn call_program_loop(
-    module_hash: &[u8; 32],
-    calldata: &[u8],
-    gas: u64,
-    evm_data: &EvmData,
-    params: &ProgParams,
-    mut handler: impl FnMut(EvmApiMethod, &[u8]) -> (Vec<u8>, Vec<u8>, Gas),
-) -> (Gas, UserOutcomeKind, Vec<u8>) {
-    let config_handle = unsafe {
+/// Port of `ProgParams.createHandler`.
+fn create_config_handler(params: &ProgParams) -> u64 {
+    unsafe {
         create_stylus_config(
             u32::from(params.version),
             params.max_depth,
             params.ink_price,
             u32::from(params.debug_mode),
         )
-    };
-    let evm_data_handle = unsafe {
+    }
+}
+
+/// Port of `EvmData.createHandler`.
+fn create_data_handler(evm_data: &EvmData) -> u64 {
+    unsafe {
         create_evm_data_v3(
             evm_data.arbos_version,
             evm_data.block_basefee.as_ptr(),
@@ -229,14 +229,51 @@ pub fn call_program_loop(
             evm_data.reentrant,
             evm_data.storage_cache_limit,
         )
-    };
+    }
+}
+
+/// Port of `userStatus.toResult`.
+fn to_result(status: UserOutcomeKind, data: &[u8]) -> UserOutcome {
+    match status {
+        UserOutcomeKind::Success => UserOutcome::Success(data.to_vec()),
+        UserOutcomeKind::Revert => UserOutcome::Revert(data.to_vec()),
+        UserOutcomeKind::Failure => UserOutcome::Failure(eyre!(String::from_utf8_or_hex(data))),
+        UserOutcomeKind::OutOfInk => UserOutcome::OutOfInk,
+        UserOutcomeKind::OutOfStack => UserOutcome::OutOfStack,
+        UserOutcomeKind::NativeStackOverflow => UserOutcome::NativeStackOverflow,
+        UserOutcomeKind::StorageCacheLimitExceeded => UserOutcome::StorageCacheLimitExceeded,
+        UserOutcomeKind::SystemError => {
+            UserOutcome::SystemError(eyre!(String::from_utf8_or_hex(data)))
+        }
+    }
+}
+
+/// A request handler's answer: what `set_response` sends back to the program.
+pub struct Response {
+    pub result: Vec<u8>,
+    pub raw_data: Vec<u8>,
+    pub cost: Gas,
+}
+
+/// Port of `CallProgramLoop`: links and runs an activated program, answering its requests
+/// through `handler`. Returns the gas left and the program's outcome.
+pub fn call_program_loop(
+    module_hash: &[u8; 32],
+    calldata: &[u8],
+    gas: u64,
+    evm_data: &EvmData,
+    params: &ProgParams,
+    mut handler: impl FnMut(EvmApiMethod, &[u8]) -> Response,
+) -> (Gas, UserOutcome) {
+    let config_handler = create_config_handler(params);
+    let data_handler = create_data_handler(evm_data);
     let module = unsafe {
         new_program(
             module_hash.as_ptr(),
             calldata.as_ptr(),
             calldata.len() as u32,
-            config_handle,
-            evm_data_handle,
+            config_handler,
+            data_handler,
             gas,
         )
     };
@@ -250,19 +287,36 @@ pub fn call_program_loop(
             unsafe { pop() };
             let status = UserOutcomeKind::try_from(req_type as u8).expect("bad program status");
             let (gas_left, outs) = req_data.split_first_chunk::<8>().expect("short done frame");
-            return (Gas(u64::from_be_bytes(*gas_left)), status, outs.to_vec());
+            let outcome = to_result(status, outs);
+            if let UserOutcome::SystemError(err) = &outcome {
+                panic!(
+                    "Stylus system error not resolved (module={}, status={}): {err}",
+                    B256::from(*module_hash),
+                    u8::from(status)
+                );
+            }
+            if params.debug_mode
+                && let UserOutcome::Failure(err) = &outcome
+            {
+                tracing::warn!(
+                    target: "stylus",
+                    module = %B256::from(*module_hash),
+                    "program failure: {err}"
+                );
+            }
+            return (Gas(u64::from_be_bytes(*gas_left)), outcome);
         }
         let method = EvmApiMethod::try_from(req_type - EVM_API_METHOD_REQ_OFFSET)
             .expect("unsupported request type");
-        let (result, raw_data, cost) = handler(method, &req_data);
+        let response = handler(method, &req_data);
         unsafe {
             set_response(
                 req_id,
-                cost.0,
-                result.as_ptr(),
-                result.len() as u32,
-                raw_data.as_ptr(),
-                raw_data.len() as u32,
+                response.cost.0,
+                response.result.as_ptr(),
+                response.result.len() as u32,
+                response.raw_data.as_ptr(),
+                response.raw_data.len() as u32,
             );
             req_id = send_response(req_id);
         }

@@ -43,6 +43,7 @@ struct RunnerEnv {
     new_program: Option<NewProgramCall>,
     start_program: Option<u32>,
     next_request: u32,
+    done_status: u32,
     calls: Vec<Call>,
     wavmio: WavmioState,
 }
@@ -146,7 +147,7 @@ const MOCK_REQUEST_ID: u32 = 0x10001;
 const MOCK_REQUEST_TYPE: u32 = 0x1000_0003;
 const MOCK_REQUEST_LEN: u32 = 96;
 const MOCK_REQUEST_DATA: [u8; MOCK_REQUEST_LEN as usize] = [0x5a; MOCK_REQUEST_LEN as usize];
-const MOCK_DONE_STATUS: u32 = 0;
+const MOCK_SYSTEM_ERROR_STATUS: u32 = 7;
 const MOCK_GAS_LEFT: u64 = 0x1234_5678;
 const MOCK_OUTS: &[u8] = b"arb-replay program output";
 /// The `programs` imports Go declares (`arbos/programs/wasm.go`, `wasm_api.go`).
@@ -351,13 +352,14 @@ fn expect_id(data: &RunnerEnv, id: u32) {
     );
 }
 
-/// The scripted session: one `SetTransientBytes32` request, then a successful done frame.
+/// The scripted session: one `SetTransientBytes32` request, then the done frame carrying the
+/// scenario's status.
 fn scripted_request(data: &RunnerEnv, id: u32) -> (u32, Vec<u8>) {
     expect_id(data, id);
     match data.next_request {
         0 => (MOCK_REQUEST_TYPE, MOCK_REQUEST_DATA.to_vec()),
         1 => (
-            MOCK_DONE_STATUS,
+            data.done_status,
             [MOCK_GAS_LEFT.to_be_bytes().as_slice(), MOCK_OUTS].concat(),
         ),
         n => panic!("guest asked for request {n} after the program was done"),
@@ -930,7 +932,7 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
     );
     assert!(
         stdout.contains(&format!(
-            "arb-replay stylus program: ok (gas left {MOCK_GAS_LEFT}, status {MOCK_DONE_STATUS}, output {})",
+            "arb-replay stylus program: ok (gas left {MOCK_GAS_LEFT}, status 0, output {})",
             hex::encode(MOCK_OUTS),
         )),
         "program echo mismatch: {stdout:?}"
@@ -1019,6 +1021,33 @@ fn replay_wasm_imports_every_programs_entry_point() {
     assert_eq!(
         imported, GO_PROGRAMS_IMPORTS,
         "arb-replay.wasm's programs imports differ from Go's"
+    );
+}
+
+#[test]
+#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
+fn replay_wasm_panics_on_stylus_system_error() {
+    let wasm = std::fs::read(build_wasm()).expect("read arb-replay.wasm");
+    let mut store = Store::default();
+    let func_env = FunctionEnv::new(
+        &mut store,
+        RunnerEnv {
+            done_status: MOCK_SYSTEM_ERROR_STATUS,
+            ..RunnerEnv::default()
+        },
+    );
+
+    let instance = instantiate_guest(&mut store, &wasm, &func_env);
+    run_guest(&mut store, &instance).expect_err("guest must not report success on a system error");
+
+    let stdout = guest_stdout(&store, &func_env);
+    assert!(
+        stdout.contains(&format!(
+            "Stylus system error not resolved (module=0x{}, status={MOCK_SYSTEM_ERROR_STATUS}): {}",
+            hex::encode(arb_replay::MODULE_HASH),
+            String::from_utf8_lossy(MOCK_OUTS),
+        )),
+        "system error panic missing from guest output: {stdout:?}"
     );
 }
 

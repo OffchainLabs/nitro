@@ -74,7 +74,7 @@ fn stylus_activation() {
 #[cfg(target_family = "wasm")]
 fn stylus_program_lifecycle() {
     use alloy_primitives::hex;
-    use arb_stylus::Gas;
+    use arb_stylus::{Gas, Response};
 
     let activation = arb_replay::ACTIVATION_PARAMS;
     let params = arb_replay::NEW_PROGRAM_PARAMS;
@@ -88,7 +88,7 @@ fn stylus_program_lifecycle() {
         activation.stylus_version,
         || wat::parse_str(arb_replay::ACTIVATE_FIXTURE_WAT).expect("compile activation fixture"),
     );
-    let (gas_left, status, output) = arb_stylus::call_program_loop(
+    let (gas_left, outcome) = arb_stylus::call_program_loop(
         &params.module_hash,
         params.calldata,
         params.gas,
@@ -99,13 +99,14 @@ fn stylus_program_lifecycle() {
                 "arb-replay stylus request: {method:?} {}",
                 hex::encode(payload)
             );
-            (
-                response.result.to_vec(),
-                response.raw_data.to_vec(),
-                Gas(response.gas),
-            )
+            Response {
+                result: response.result.to_vec(),
+                raw_data: response.raw_data.to_vec(),
+                cost: Gas(response.gas),
+            }
         },
     );
+    let (status, output) = outcome.into_data();
     println!(
         "arb-replay stylus program: ok (gas left {}, status {}, output {})",
         gas_left.0,
