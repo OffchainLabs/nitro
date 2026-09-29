@@ -3,14 +3,14 @@ name: Docker build CI
 run-name: Docker build CI triggered from @${{ github.actor }} of ${{ github.head_ref }}
 
 concurrency:
-  # The run for a destroyed event only cancels the stale run with the same head_sha.
-  group: ${{ github.workflow }}-${{ github.event.merge_group.head_sha || github.head_ref || github.run_id }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}-${{ github.ref }}
   cancel-in-progress: true
 
 on:
   workflow_dispatch:
+  # The merge queue waits for the required Docker build check to report.
+  # Every job skips on merge_group. GitHub counts a skipped check as passing.
   merge_group:
-    types: [checks_requested, destroyed]
   pull_request:
     types: [opened, synchronize, reopened]
 
@@ -22,7 +22,7 @@ jobs:
   # "any file other than CHANGELOG.md or changelog/**", so a changelog-only PR
   # leaves it false and skips the build below.
   changes:
-    if: github.event.action != 'destroyed'
+    if: github.event_name != 'merge_group'
     uses: ./.github/workflows/_detect-changes.yml
     secrets: inherit
 
@@ -31,9 +31,10 @@ jobs:
     runs-on: ocl-16cpu-64ram-dind-500gi
     timeout-minutes: 60
     needs: changes
-    # Skip the build for changelog-only PRs. merge_group and manual runs always
-    # build, since detect-changes has no PR diff base for those events.
-    if: github.event.action != 'destroyed' && (github.event_name != 'pull_request' || needs.changes.outputs.code_changed == 'true')
+    # Skip the build for changelog-only PRs. Manual runs always build, since
+    # detect-changes has no PR diff base for them. A failed detection builds
+    # too, because skipping would pass the required check.
+    if: ${{ !cancelled() && github.event_name != 'merge_group' && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.code_changed == 'true') }}
 
     steps:
       - name: Checkout
