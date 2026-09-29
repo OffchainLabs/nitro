@@ -17,6 +17,7 @@ alloy-rlp.workspace = true
 
 # Internal
 arb-da-provider.workspace = true
+arbos-types.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt"] }
