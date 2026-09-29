@@ -8,7 +8,7 @@
 //! bindings (`crates/jit/src/machine.rs`), the Arbitrator with the `host-io`
 //! wasm library. The ABI mirrors `wavmio/raw.go`.
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Once;
 
 use alloy_primitives::B256;
 use nitro_arbutil::PreimageType;
@@ -31,10 +31,8 @@ pub struct HostOracle(());
 impl HostOracle {
     /// Fires the `hooks.beforeFirstIO` checkpoint exactly once per-process.
     pub fn ready() -> Self {
-        static FIRED: AtomicBool = AtomicBool::new(false);
-        if !FIRED.swap(true, Ordering::Relaxed) {
-            unsafe { beforeFirstIO() };
-        }
+        static FIRED: Once = Once::new();
+        FIRED.call_once(|| unsafe { beforeFirstIO() });
         HostOracle(())
     }
 }
