@@ -116,6 +116,9 @@ pub enum ParentChainInput {
 impl ParentChainInput {
     /// Variants index a slot array, so they must stay numbered `0..COUNT`.
     pub const COUNT: usize = <Self as Sequence>::CARDINALITY;
+    /// Served for a selector this machine does not know, and for any input the host never
+    /// set, so a replay binary can tell an absent input apart from a real value.
+    pub const ABSENT: Bytes32 = Bytes32([0xff; 32]);
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1826,7 +1829,7 @@ impl Machine {
             preimage_resolver: PreimageResolverWrapper::new(preimage_resolver),
             stylus_modules: HashMap::default(),
             initial_hash: Bytes32::default(),
-            parent_chain_inputs: Default::default(),
+            parent_chain_inputs: [ParentChainInput::ABSENT; ParentChainInput::COUNT],
             context: 0,
             debug_info,
         };
@@ -1860,7 +1863,7 @@ impl Machine {
             stylus_modules: Default::default(),
             initial_hash: Default::default(),
             context: Default::default(),
-            parent_chain_inputs: Default::default(),
+            parent_chain_inputs: [ParentChainInput::ABSENT; ParentChainInput::COUNT],
             debug_info: Default::default(),
         }
     }
@@ -1898,7 +1901,7 @@ impl Machine {
             preimage_resolver: PreimageResolverWrapper::new(get_empty_preimage_resolver()),
             stylus_modules: HashMap::default(),
             initial_hash: Bytes32::default(),
-            parent_chain_inputs: Default::default(),
+            parent_chain_inputs: [ParentChainInput::ABSENT; ParentChainInput::COUNT],
             context: 0,
             debug_info: false,
         };
@@ -2730,13 +2733,11 @@ impl Machine {
                 }
                 Opcode::GetParentChainInput => {
                     let ptr = value_stack.pop().unwrap().assume_u32();
-                    let Some(input) = ParentChainInput::from_u64(inst.argument_data) else {
-                        error!();
-                    };
-                    if !module
-                        .memory
-                        .store_slice_aligned(ptr.into(), &*self.parent_chain_inputs[input as usize])
-                    {
+                    let value = ParentChainInput::from_u64(inst.argument_data)
+                        .map_or(ParentChainInput::ABSENT, |input| {
+                            self.parent_chain_inputs[input as usize]
+                        });
+                    if !module.memory.store_slice_aligned(ptr.into(), &*value) {
                         error!();
                     }
                 }
@@ -3924,6 +3925,22 @@ mod parent_chain_input_tests {
             leaf_at(&mach, BLOCK_HASH_PTR + Memory::LEAF_SIZE as u32),
             [0u8; Memory::LEAF_SIZE]
         );
+    }
+
+    #[test]
+    fn unknown_selector_serves_absent() {
+        let mut mach = build_machine(BLOCK_HASH_PTR, CONFIG_PTR);
+        set_both(&mut mach);
+        step_to_get_parent_chain_input(&mut mach, ParentChainInput::TargetBlockHash);
+
+        // Patch the instruction to a selector this machine does not know.
+        let pc = mach.pc;
+        let module = &mut mach.modules[pc.module()];
+        Arc::make_mut(&mut module.funcs)[pc.func()].code[pc.inst()].argument_data =
+            ParentChainInput::COUNT as u64;
+        mach.step_n(1).unwrap();
+
+        assert_eq!(leaf_at(&mach, BLOCK_HASH_PTR), ParentChainInput::ABSENT.0);
     }
 
     #[test]
