@@ -4,6 +4,7 @@
 package systest
 
 import (
+	"context"
 	"math/big"
 	"strings"
 	"testing"
@@ -32,6 +33,30 @@ func TestWithValidationStampsBuilder(t *testing.T) {
 	}
 	if len(b.postHooks) != 1 {
 		t.Errorf("postHooks = %d, want 1 (validateToHead)", len(b.postHooks))
+	}
+}
+
+func TestValidatorPoolStartsEachKindOnce(t *testing.T) {
+	started := map[validatorKind]int{}
+	p := &validatorPool{start: func(_ context.Context, kind validatorKind) (*valnodeHandle, error) {
+		started[kind]++
+		return &valnodeHandle{wsURL: "ws://" + kind.String()}, nil
+	}}
+	for range 2 {
+		url, err := p.endpoint(validatorJIT)
+		if err != nil || url != "ws://jit" {
+			t.Fatalf("endpoint(jit) = %q, %v", url, err)
+		}
+	}
+	if started[validatorArbitrator] != 0 {
+		t.Fatal("a JIT-only run started the arbitrator valnode")
+	}
+	url, err := p.endpoint(validatorArbitrator)
+	if err != nil || url != "ws://arbitrator" {
+		t.Fatalf("endpoint(arbitrator) = %q, %v", url, err)
+	}
+	if started[validatorJIT] != 1 || started[validatorArbitrator] != 1 {
+		t.Fatalf("starts = %v, want one per kind", started)
 	}
 }
 
