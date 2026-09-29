@@ -198,6 +198,20 @@ func TestValidateAllowsValidArbOSRange(t *testing.T) {
 	b.validate() // must not panic
 }
 
+func TestValidateRejectsFollowersWithoutFollowerTopology(t *testing.T) {
+	mustPanic(t, "only WithMultiNode and WithStakingValidation declare followers", func() {
+		b := newBuilder()
+		WithL1()(b)
+		b.followers = append(b.followers, followerSpec{})
+		b.validate()
+	})
+	mustPanic(t, "only WithMultiNode and WithStakingValidation declare followers", func() {
+		b := newBuilder()
+		b.topology = TopologyMultiNode
+		b.validate()
+	})
+}
+
 func TestFreezeCarriesNameAndCategory(t *testing.T) {
 	b := newBuilder()
 	b.name = "Carry"

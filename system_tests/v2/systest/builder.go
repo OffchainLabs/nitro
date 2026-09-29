@@ -111,6 +111,10 @@ func (b *builder) validate() {
 	if b.validates() && b.stateScheme.IsSome() && b.stateScheme.Unwrap() != validationScheme {
 		panic(fmt.Sprintf("systest: validation requires %s state scheme; conflicts with WithStateScheme(%s)", validationScheme, b.stateScheme.Unwrap()))
 	}
+	hasFollowerTopology := b.topology == TopologyMultiNode || b.topology == TopologyStakingValidation
+	if hasFollowerTopology != (len(b.followers) > 0) {
+		panic(fmt.Sprintf("systest: topology %d has %d followers; only WithMultiNode and WithStakingValidation declare followers", b.topology, len(b.followers)))
+	}
 	for _, f := range b.followers {
 		if f.validates && f.execClientOnly {
 			panic("systest: FollowerValidates conflicts with FollowerExecutionClientOnly, whose consensus has no execution recorder")
