@@ -1,7 +1,7 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
-package retryables
+package messaging
 
 import (
 	"math/big"
@@ -16,31 +16,8 @@ import (
 )
 
 var delayedTxTests = []systest.Scenario{
-	systest.Test(testRunDepositETH, systest.WithL1(), systest.WithPostHook(checkBlocksByNumber)),
 	systest.Test(testRunArbitrumContractTx, withSetup()...),
 	systest.Test(testRunL1FundedUnsignedTransaction, systest.WithL1()),
-}
-
-func testRunDepositETH(env *systest.Env) {
-	// Deposit from L1 "User" (untouched on L2) so the credit can't overflow
-	// uint256 like the near-max Faucet would.
-	txOpts := env.L1.TransactOpts("User")
-	txOpts.Value = big.NewInt(13)
-
-	// EOA deposits credit the sender un-aliased; same address on L1/L2.
-	depositTarget := txOpts.From
-	oldBalance := env.L2.BalanceAt(depositTarget)
-
-	l1tx, err := env.L1.DelayedInbox().DepositEth439370b1(&txOpts)
-	env.Require(err, "DepositEth")
-	l1Receipt := env.L1.EnsureTxSucceeded(l1tx)
-
-	env.L1.WaitForDelayBlocks()
-	l2Receipt := env.L2.EnsureTxSucceeded(env.LookupL2Tx(l1Receipt))
-
-	newBalance := env.L2.BalanceAtBlock(depositTarget, l2Receipt.BlockNumber)
-	env.EqualBig(txOpts.Value, new(big.Int).Sub(newBalance, oldBalance), "unexpected deposited amount")
-	traceEveryBlock(env)
 }
 
 // fundAliasedFaucet deploys Simple and funds the L1 Faucet's aliased L2

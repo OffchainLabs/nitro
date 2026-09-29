@@ -1,7 +1,7 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
-package retryables
+package messaging
 
 import (
 	"math/big"
@@ -22,7 +22,7 @@ import (
 	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
-var feeTests = []systest.Scenario{
+var retryableFeeTests = []systest.Scenario{
 	// Below ArbOS 11 the infra fee account receives nothing from retryables.
 	systest.Test(testRunSubmissionGasCosts, withSetup(systest.MinArbOS(params.ArbosVersion_11))...),
 	// Below ArbOS 6 elevateBaseFee raises the base fee past the test info's gas price.

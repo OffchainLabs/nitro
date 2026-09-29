@@ -1,9 +1,7 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
-// Package retryables holds retryable ticket tests: submission, redemption,
-// expiry, and the fees each one charges.
-package retryables
+package messaging
 
 import (
 	"fmt"
