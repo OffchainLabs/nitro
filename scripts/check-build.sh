@@ -11,7 +11,7 @@ NC='\033[0m' # No Color
 node_version_needed="v24"
 rust_version_needed="1.93.0"
 golangci_lint_version_needed="2.5.0"
-forge_version_needed="1.0.0"
+forge_version_needed="1.2.3"
 
 if [[ -f go.mod ]]; then
     go_version_needed=$(grep "^go " go.mod | awk '{print $2}')
@@ -204,7 +204,7 @@ else
     elif compare_versions "$forge_version_needed" "$FORGE_INSTALLED_VERSION" "exact"; then
         echo -e "${GREEN}forge version $FORGE_INSTALLED_VERSION is installed.${NC}"
     else
-        echo -e "${RED}forge version $FORGE_INSTALLED_VERSION is not compatible. Version $forge_version_needed is required (newer versions use solar instead of solc for Yul compilation). $forge_install_cmd${NC}"
+        echo -e "${RED}forge version $FORGE_INSTALLED_VERSION is not compatible. Version $forge_version_needed is required. $forge_install_cmd${NC}"
         EXIT_CODE=1
     fi
 fi
