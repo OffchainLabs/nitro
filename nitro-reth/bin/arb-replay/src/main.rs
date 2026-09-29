@@ -157,7 +157,7 @@ fn wavmio_smoke_test() {
     use arb_wavmio::{HostOracle, PreimageType, WavmioOracle};
 
     let p = arb_replay::WAVMIO_PARAMS;
-    let mut oracle = HostOracle;
+    let mut oracle = HostOracle::ready();
 
     let last_block = oracle.last_block_hash();
     let inbox_pos = oracle.inbox_position();
