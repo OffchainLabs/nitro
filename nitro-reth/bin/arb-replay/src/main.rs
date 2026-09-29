@@ -106,8 +106,8 @@ fn signature_recovery() {
     println!("arb-replay ecrecovery: ok (signer {signer})");
 }
 
-/// Prepares, configures, links and starts the fixture program, answers its first request, pops it; echoes
-/// each result.
+/// Prepares, configures, links and starts the fixture program, answers its first request, pops it;
+/// echoes each result.
 #[cfg(target_family = "wasm")]
 fn stylus_program_lifecycle() {
     use alloy_primitives::hex;
