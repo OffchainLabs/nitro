@@ -5,8 +5,10 @@
 
 use sp1_zkvm::syscalls;
 
-pub fn print_string(fd: u32, bytes: &[u8]) {
-    syscalls::syscall_write(fd, bytes.as_ptr(), bytes.len());
+const STDOUT_FD: u32 = 1;
+
+pub fn print_string(bytes: &[u8]) {
+    syscalls::syscall_write(STDOUT_FD, bytes.as_ptr(), bytes.len());
 }
 
 pub fn exit(code: u32) -> ! {

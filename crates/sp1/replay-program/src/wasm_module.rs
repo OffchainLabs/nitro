@@ -119,7 +119,6 @@ fn proc_exit(mut ctx: FunctionEnvMut<HostEnv>, code: u32) {
     if code == 0 {
         let (data, _) = ctx.data_and_store_mut();
         platform::print_string(
-            1,
             format!(
                 "Validation succeeds with hash 0x{}",
                 hex::encode(data.input().large_globals[0])

@@ -78,7 +78,7 @@ impl ExecEnv for HostEnv {
     }
 
     fn print_string(&mut self, bytes: &[u8]) {
-        platform::print_string(1, bytes);
+        platform::print_string(bytes);
     }
 }
 
