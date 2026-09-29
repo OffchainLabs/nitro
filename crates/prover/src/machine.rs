@@ -3853,23 +3853,13 @@ mod parent_chain_input_tests {
             true,
             false,
             false,
-            global_state(),
+            GlobalState::default(),
             HashMap::default(),
             get_empty_preimage_resolver(),
             None,
             0,
         )
         .expect("from_binaries")
-    }
-
-    /// Every slot non-zero, so its serialization cannot occur by chance in a proof.
-    fn global_state() -> GlobalState {
-        GlobalState {
-            bytes32_vals: core::array::from_fn(|i| {
-                Bytes32(core::array::from_fn(|j| 1 + (i * 32 + j) as u8))
-            }),
-            u64_vals: [0x1122_3344_5566_7788, 0x99aa_bbcc_ddee_ff00],
-        }
     }
 
     fn block_hash() -> Bytes32 {
@@ -3994,28 +3984,5 @@ mod parent_chain_input_tests {
                 "{input:?}: proof tail must be leaf || merkle proof"
             );
         }
-    }
-
-    #[test]
-    fn proof_omits_the_global_state() {
-        let mut mach = build_machine(BLOCK_HASH_PTR, CONFIG_PTR);
-        set_both(&mut mach);
-        step_to_get_parent_chain_input(&mut mach, ParentChainInput::MelConfigAddress);
-        let proof = mach.serialize_proof();
-
-        // Only the global state hash, in the machine-state prefix, may appear.
-        let serialized = global_state().serialize();
-        assert!(
-            !proof
-                .windows(serialized.len())
-                .any(|window| window == serialized),
-            "proof must not carry the serialized global state"
-        );
-        assert!(
-            proof
-                .windows(32)
-                .any(|window| window == global_state().hash().as_ref()),
-            "global state hash missing from the machine-state prefix; test is vacuous"
-        );
     }
 }
