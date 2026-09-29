@@ -137,7 +137,7 @@ func restBaseURL(config *Config) (*url.URL, error) {
 	if config.Rest.URL != "" {
 		return url.Parse(config.Rest.URL)
 	}
-	if !config.Enable() {
+	if len(config.URL) == 0 || config.URL[0] == "" {
 		return nil, errors.New("feed backfill needs a rest url or a feed url")
 	}
 	feedURL, err := url.Parse(config.URL[0])
