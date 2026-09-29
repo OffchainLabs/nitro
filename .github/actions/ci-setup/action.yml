@@ -12,7 +12,9 @@ inputs:
   foundry-version:
     description: Foundry release to install, passed to foundryup.
     required: false
-    default: v1.0.0
+    # Keep in sync with the Dockerfile's contracts-builder stage. Release
+    # images are built from the Dockerfile, not from CI.
+    default: v1.2.3
 
 runs:
   using: composite

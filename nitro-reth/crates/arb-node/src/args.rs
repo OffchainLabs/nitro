@@ -1,5 +1,7 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+use std::path::PathBuf;
+
 use clap::Args;
 
 /// Arbitrum rollup-specific CLI arguments.
@@ -9,4 +11,8 @@ pub struct RollupArgs {
     /// Enable sequencer mode.
     #[arg(long = "rollup.sequencer", default_value_t = false)]
     pub sequencer: bool,
+
+    /// Path to a Nitro genesis JSON file used to initialize chain state.
+    #[arg(long = "genesis", value_name = "PATH")]
+    pub genesis: Option<PathBuf>,
 }

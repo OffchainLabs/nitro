@@ -42,6 +42,12 @@ pub struct Command<C: ChainSpecParser> {
     to: Option<u64>,
 }
 
+impl<C: ChainSpecParser> Command<C> {
+    pub(crate) fn chain_spec(&self) -> &C::ChainSpec {
+        &self.env.chain
+    }
+}
+
 impl<C: ChainSpecParser<ChainSpec: EthChainSpec + Hardforks + EthereumHardforks>> Command<C> {
     /// Execute the `repair` command.
     pub async fn execute<N>(
