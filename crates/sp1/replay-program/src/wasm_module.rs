@@ -2,7 +2,8 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 use caller_env::{
-    GuestPtr, arbcrypto::host as arbcrypto, brotli::host as arbcompress, wasip1_stub::host as wasi,
+    arbcrypto::host as arbcrypto, brotli::host as arbcompress, wasip1_stub::host as wasi,
+    wavmio::host as wavmio,
 };
 use wasmer::{
     Engine, ExternType, Function, FunctionEnv, FunctionEnvMut, Imports, Instance, Module,
@@ -69,7 +70,15 @@ fn build_imports(store: &mut Store, module: &Module) -> (Imports, FunctionEnv<Ho
             "beforeFirstIO" => func!(dump_elf),
         },
         "wavmio" => {
-            "getGlobalStateBytes32" => func!(get_global_state_bytes32),
+            "getGlobalStateBytes32" => func!(wavmio::get_global_state_bytes32::<HostEnv>),
+            "setGlobalStateBytes32" => func!(wavmio::set_global_state_bytes32::<HostEnv>),
+            "getGlobalStateU64" => func!(wavmio::get_global_state_u64::<HostEnv>),
+            "setGlobalStateU64" => func!(wavmio::set_global_state_u64::<HostEnv>),
+            "readInboxMessage" => func!(wavmio::read_inbox_message::<HostEnv>),
+            "readDelayedInboxMessage" => func!(wavmio::read_delayed_inbox_message::<HostEnv>),
+            "resolvePreImage" => func!(wavmio::resolve_keccak_preimage::<HostEnv>),
+            "resolveTypedPreimage" => func!(wavmio::resolve_typed_preimage::<HostEnv>),
+            "validateCertificate" => func!(wavmio::validate_certificate::<HostEnv>),
         },
     };
     imports.register_namespace("wasi_snapshot_preview1", wasi::exports(store, &func_env));
