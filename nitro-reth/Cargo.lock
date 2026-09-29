@@ -1198,17 +1198,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "arb-mel-types"
-version = "0.1.5"
-dependencies = [
- "alloy-primitives",
- "alloy-rlp",
- "arbos-types",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "arb-node"
 version = "0.1.5"
 dependencies = [
@@ -1435,7 +1424,6 @@ dependencies = [
  "arb-chainspec",
  "arb-errors",
  "arb-evm",
- "arb-mel-types",
  "arb-precompiles",
  "arb-primitives",
  "arb-storage",
