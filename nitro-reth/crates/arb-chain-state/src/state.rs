@@ -117,22 +117,8 @@ pub fn storage_root_of<R: PreimageResolver>(
     state_root: B256,
     account: Address,
 ) -> Result<B256, StorageReadError> {
-    let leaf = read_trie_value(resolver, state_root, keccak256(account)).map_err(|source| {
-        StorageReadError::AccountUnresolved {
-            address: account,
-            state_root,
-            source: Box::new(source),
-        }
-    })?;
-    match leaf {
-        Some(bytes) => Ok(alloy_rlp::decode_exact::<TrieAccount>(&bytes)
-            .map_err(|err| StorageReadError::MalformedAccountLeaf {
-                address: account,
-                source: err,
-            })?
-            .storage_root),
-        None => Ok(EMPTY_ROOT_HASH),
-    }
+    Ok(trie_account_of(resolver, state_root, account)?
+        .map_or(EMPTY_ROOT_HASH, |account| account.storage_root))
 }
 
 /// The word at `slot` under `storage_root`; zero if proven absent.
