@@ -1,4 +1,8 @@
-//! Fixtures shared between the replay guest binary and its runner test.
+//! Fixtures shared between the replay guest binary and its runner test, plus
+//! the guest logic that wants native unit tests.
+
+// TEMPORARY (NIT-5889): delete once the real MEL0 driver lands; see its header.
+pub mod exit_early;
 
 /// A minimal activatable Stylus program: an exported memory and the entrypoint.
 /// The guest compiles and activates it; the runner test recompiles it to assert

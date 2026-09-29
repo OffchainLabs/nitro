@@ -12,20 +12,24 @@ description = "The classic replay entrypoint: re-executes one block inside the p
 name = "arb-replay"
 path = "src/main.rs"
 
+[features]
+# The MEL0 build of replay. Until the real MEL0 driver lands it runs the
+# temporary exit-early stand-in in `src/exit_early.rs` (NIT-5889).
+mel_0 = []
+
 [dependencies]
+alloy-primitives = { workspace = true }
 arb-stylus = { workspace = true }
+arb-wavmio = { workspace = true }
 wat = { workspace = true }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
-alloy-primitives = { workspace = true }
-arb-wavmio = { workspace = true }
 nitro-brotli = { workspace = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 nitro-brotli = { workspace = true, features = ["link"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
-alloy-primitives = { workspace = true }
 caller-env = { workspace = true, features = ["brotli", "wasmer_traits"] }
 wasmer = { workspace = true, features = ["sys", "cranelift"] }
 

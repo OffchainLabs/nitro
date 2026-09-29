@@ -5,12 +5,19 @@
 //! For now it only proves the wasm build works end to end: brotli round-trips through
 //! the `arbcompress` host imports, Stylus activation reaches the `programs` host
 //! module, and the replay driver's inputs flow through the `wavmio` imports.
+//! Built with a stand-in flag (`--features mel_0`) it runs that stand-in and stops.
 
 use std::mem::MaybeUninit;
 
 use nitro_brotli::{DEFAULT_WINDOW_SIZE, Dictionary};
 
 fn main() {
+    // TEMPORARY (NIT-5889): goes away with `exit_early.rs` once the real MEL0
+    // driver takes over the `mel_0` build.
+    #[cfg(target_family = "wasm")]
+    if arb_replay::exit_early::should_exit_early(arb_wavmio::HostOracle::ready) {
+        return;
+    }
     brotli_round_trip();
     stylus_activation();
     #[cfg(target_family = "wasm")]

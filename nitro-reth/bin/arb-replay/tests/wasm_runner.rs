@@ -8,9 +8,10 @@
 
 #![cfg(not(target_family = "wasm"))]
 
-use std::{env, path::PathBuf, process::Command};
+use std::{collections::HashMap, env, path::PathBuf, process::Command, sync::Mutex};
 
-use alloy_primitives::hex;
+use alloy_primitives::{Address, B256, hex};
+use arb_replay::exit_early::{self, EndState};
 use caller_env::{
     ExecEnv, GuestPtr, MemAccess,
     wasip1_stub::host as wasi,
@@ -496,6 +497,13 @@ struct WavmioState {
     cert_checks: Vec<(u32, [u8; 32])>,
     hook_fires: u32,
     hook_fired_first: bool,
+    /// The two parent-chain inputs, each with how often the guest asked.
+    target_block_hash: [u8; 32],
+    parent_chain_reads: u32,
+    mel_config_address: [u8; 32],
+    mel_config_reads: u32,
+    /// Preimages served by key; once any are set a miss panics, as the host traps.
+    preimages: HashMap<[u8; 32], Vec<u8>>,
 }
 
 impl Default for WavmioState {
@@ -512,6 +520,11 @@ impl Default for WavmioState {
             cert_checks: vec![],
             hook_fires: 0,
             hook_fired_first: false,
+            target_block_hash: [0; 32],
+            parent_chain_reads: 0,
+            mel_config_address: [0; 32],
+            mel_config_reads: 0,
+            preimages: HashMap::new(),
         }
     }
 }
@@ -593,7 +606,21 @@ fn mock_resolve_preimage(
     let mut mem = WasmerMem::new(data.memory(), store);
     let hash = mem.read_fixed(hash_ptr);
     data.wavmio.preimage_reads.push((ty, hash, offset));
-    write_chunk(&mut mem, &served_preimage(), offset, out_ptr)
+    let served = if data.wavmio.preimages.is_empty() {
+        served_preimage()
+    } else {
+        data.wavmio
+            .preimages
+            .get(&hash)
+            .cloned()
+            .unwrap_or_else(|| {
+                panic!(
+                    "guest resolved a preimage the runner does not serve: {}",
+                    hex::encode(hash)
+                )
+            })
+    };
+    write_chunk(&mut mem, &served, offset, out_ptr)
 }
 
 fn mock_validate_certificate(
@@ -607,10 +634,26 @@ fn mock_validate_certificate(
     CERT_RESPONSE
 }
 
+fn mock_get_end_parent_chain_block_hash(mut ctx: FunctionEnvMut<RunnerEnv>, out_ptr: GuestPtr) {
+    let (data, store) = ctx.data_and_store_mut();
+    data.wavmio.parent_chain_reads += 1;
+    let hash = data.wavmio.target_block_hash;
+    WasmerMem::new(data.memory(), store).write_slice(out_ptr, &hash);
+}
+
+fn mock_get_mel_config_address(mut ctx: FunctionEnvMut<RunnerEnv>, out_ptr: GuestPtr) {
+    let (data, store) = ctx.data_and_store_mut();
+    data.wavmio.mel_config_reads += 1;
+    let word = data.wavmio.mel_config_address;
+    WasmerMem::new(data.memory(), store).write_slice(out_ptr, &word);
+}
+
 fn mock_before_first_io(mut ctx: FunctionEnvMut<RunnerEnv>) {
     let w = &mut ctx.data_mut().wavmio;
     if w.hook_fires == 0 {
-        w.hook_fired_first = w.bytes32_reads.is_empty()
+        w.hook_fired_first = w.parent_chain_reads == 0
+            && w.mel_config_reads == 0
+            && w.bytes32_reads.is_empty()
             && w.bytes32_writes.is_empty()
             && w.u64_ops.is_empty()
             && w.seq_reads.is_empty()
@@ -639,19 +682,31 @@ fn parse_sizes(stdout: &str) -> (usize, usize) {
     (in_len.parse().unwrap(), out_len.parse().unwrap())
 }
 
-/// Builds `arb-replay.wasm` in release mode (the profile we ship) and returns its path.
-fn build_wasm() -> PathBuf {
+/// Builds `arb-replay.wasm` in release mode (the profile we ship) with the given
+/// features and returns its bytes. Every feature set lands on the same artifact
+/// path, so build-and-read is serialized across tests.
+fn build_wasm(features: &[&str]) -> Vec<u8> {
+    static BUILD: Mutex<()> = Mutex::new(());
+    let _serialized = BUILD
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let workspace_root = manifest_dir.parent().unwrap().parent().unwrap();
-    let status = Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-        .args([
-            "build",
-            "-p",
-            "arb-replay",
-            "--release",
-            "--target",
-            "wasm32-wasip1",
-        ])
+    let features = features.join(",");
+    let mut cargo = Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+    cargo.args([
+        "build",
+        "-p",
+        "arb-replay",
+        "--release",
+        "--target",
+        "wasm32-wasip1",
+    ]);
+    if !features.is_empty() {
+        cargo.args(["--features", &features]);
+    }
+    let status = cargo
         .current_dir(workspace_root)
         .status()
         .expect("failed to spawn cargo");
@@ -660,7 +715,8 @@ fn build_wasm() -> PathBuf {
     let target_dir = env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| workspace_root.join("target"));
-    target_dir.join("wasm32-wasip1/release/arb-replay.wasm")
+    std::fs::read(target_dir.join("wasm32-wasip1/release/arb-replay.wasm"))
+        .expect("read arb-replay.wasm")
 }
 
 /// Binds everything the module imports: the mocked `arbcompress` pair plus
@@ -698,6 +754,8 @@ fn build_imports(store: &mut Store, func_env: &FunctionEnv<RunnerEnv>) -> Import
             "setGlobalStateBytes32" => func!(mock_set_bytes32),
             "getGlobalStateU64" => func!(mock_get_u64),
             "setGlobalStateU64" => func!(mock_set_u64),
+            "getEndParentChainBlockHash" => func!(mock_get_end_parent_chain_block_hash),
+            "getMelConfigAddress" => func!(mock_get_mel_config_address),
             "readInboxMessage" => func!(mock_read_inbox),
             "readDelayedInboxMessage" => func!(mock_read_delayed),
             "resolveTypedPreimage" => func!(mock_resolve_preimage),
@@ -752,7 +810,7 @@ fn guest_stdout(store: &Store, func_env: &FunctionEnv<RunnerEnv>) -> String {
 #[test]
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
 fn replay_wasm_routes_brotli_through_the_runner_imports() {
-    let wasm = std::fs::read(build_wasm()).expect("read arb-replay.wasm");
+    let wasm = build_wasm(&[]);
     let mut store = Store::default();
     let func_env = FunctionEnv::new(&mut store, RunnerEnv::default());
 
@@ -987,7 +1045,7 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
 #[test]
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
 fn replay_wasm_prepares_when_the_runner_asks() {
-    let wasm = std::fs::read(build_wasm()).expect("read arb-replay.wasm");
+    let wasm = build_wasm(&[]);
     let mut store = Store::default();
     let func_env = FunctionEnv::new(
         &mut store,
@@ -1020,7 +1078,7 @@ fn replay_wasm_prepares_when_the_runner_asks() {
 #[test]
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
 fn replay_wasm_surfaces_activation_errors() {
-    let wasm = std::fs::read(build_wasm()).expect("read arb-replay.wasm");
+    let wasm = build_wasm(&[]);
     let mut store = Store::default();
     let func_env = FunctionEnv::new(
         &mut store,
@@ -1050,5 +1108,139 @@ fn replay_wasm_surfaces_activation_errors() {
     assert!(
         func_env.as_ref(&store).activation.is_some(),
         "activation arguments were not recorded"
+    );
+}
+
+/// The config address and end state the MEL0 stand-in tests commit, with
+/// distinctive fills so a misrouted register shows up; `exit_early::commit` derives
+/// the input and preimages.
+fn mel0_fixture() -> (Address, EndState) {
+    let end = EndState {
+        block_hash: B256::repeat_byte(0x71),
+        send_root: B256::repeat_byte(0x72),
+        batch: 0x7373,
+        pos_in_batch: 0x74,
+    };
+    (Address::repeat_byte(0x70), end)
+}
+
+/// A runner serving exactly the committed chain. The target block hash is a
+/// stand-alone fill: the stand-in must never ask for it.
+fn mel0_env(commitment: &exit_early::Commitment) -> RunnerEnv {
+    RunnerEnv {
+        wavmio: WavmioState {
+            mel_config_address: commitment.input.0,
+            target_block_hash: [0x7f; 32],
+            preimages: commitment
+                .preimages
+                .iter()
+                .map(|(hash, bytes)| (hash.0, bytes.clone()))
+                .collect(),
+            ..WavmioState::default()
+        },
+        ..RunnerEnv::default()
+    }
+}
+
+#[test]
+#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
+fn replay_wasm_mel0_jumps_to_the_recorded_end_state() {
+    let wasm = build_wasm(&["mel_0"]);
+    let (address, end) = mel0_fixture();
+    let commitment = exit_early::commit(address, &end);
+    let mut store = Store::default();
+    let func_env = FunctionEnv::new(&mut store, mel0_env(&commitment));
+
+    let instance = instantiate_guest(&mut store, &wasm, &func_env);
+    run_guest(&mut store, &instance).expect("wasm execution");
+
+    let stdout = guest_stdout(&store, &func_env);
+    let env = func_env.as_ref(&store);
+    let w = &env.wavmio;
+
+    // The stand-in is the driver's first and only I/O: the checkpoint fires once,
+    // before the parent-chain input read, and no smoke section runs after it.
+    assert_eq!(w.hook_fires, 1, "beforeFirstIO must fire exactly once");
+    assert!(
+        w.hook_fired_first,
+        "beforeFirstIO must precede the parent-chain input read"
+    );
+    assert!(
+        env.compress_params.is_none() && env.activation.is_none(),
+        "guest ran past the exit-early point: {stdout:?}"
+    );
+    assert_eq!(w.mel_config_reads, 1, "one MEL-config-address read");
+    assert_eq!(
+        w.parent_chain_reads, 0,
+        "the target block hash must stay untouched"
+    );
+    assert!(
+        w.bytes32_reads.is_empty()
+            && w.seq_reads.is_empty()
+            && w.delayed_reads.is_empty()
+            && w.cert_checks.is_empty(),
+        "the stand-in must not read registers, the inbox, or certificates"
+    );
+
+    // Both hops resolve as Keccak256 under the 32-byte chunk protocol: the
+    // 64-byte commitment ends on an empty chunk, the 80-byte afterGS on a short one.
+    let input = commitment.input.0;
+    let after_gs_hash = commitment.preimages[1].0.0;
+    assert_eq!(
+        w.preimage_reads,
+        vec![
+            (0, input, 0),
+            (0, input, 32),
+            (0, input, 64),
+            (0, after_gs_hash, 0),
+            (0, after_gs_hash, 32),
+            (0, after_gs_hash, 64),
+        ],
+        "unexpected preimage resolution calls"
+    );
+
+    // The four registers receive exactly the committed end state.
+    assert_eq!(
+        w.bytes32_writes,
+        vec![(0, end.block_hash.0), (1, end.send_root.0)],
+        "unexpected bytes32 register writes"
+    );
+    assert_eq!(
+        w.u64_ops,
+        vec![U64Op::Set(0, end.batch), U64Op::Set(1, end.pos_in_batch)],
+        "unexpected u64 register traffic"
+    );
+
+    let expected = format!(
+        "arb-replay mel0 exit-early: ok (input {}, config {address}, {end})",
+        commitment.input
+    );
+    assert!(stdout.contains(&expected), "mel0 echo mismatch: {stdout:?}");
+}
+
+#[test]
+#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
+fn replay_wasm_mel0_traps_on_a_preimage_that_does_not_hash_to_its_key() {
+    let wasm = build_wasm(&["mel_0"]);
+    let (address, end) = mel0_fixture();
+    let mut commitment = exit_early::commit(address, &end);
+    // Served under the honest key, but not the bytes the recorder hashed.
+    commitment.preimages[1].1[0] ^= 0xff;
+    let mut store = Store::default();
+    let func_env = FunctionEnv::new(&mut store, mel0_env(&commitment));
+
+    let instance = instantiate_guest(&mut store, &wasm, &func_env);
+    let trap = run_guest(&mut store, &instance)
+        .expect_err("guest must not report success on a tampered chain");
+
+    let stdout = guest_stdout(&store, &func_env);
+    let w = &func_env.as_ref(&store).wavmio;
+    assert!(
+        stdout.contains("afterGS preimage does not hash to its key"),
+        "integrity failure missing from guest output: {stdout:?} (trap: {trap})"
+    );
+    assert!(
+        w.bytes32_writes.is_empty() && w.u64_ops.is_empty(),
+        "a tampered chain must leave the global state untouched"
     );
 }
