@@ -25,7 +25,8 @@ import (
 	"github.com/offchainlabs/nitro/validator/valnode"
 )
 
-// validationBackstop bounds validateToHead's wait when e.Ctx has no deadline.
+// validationBackstop bounds a harness wait on validation or parent-chain state
+// when e.Ctx has no deadline.
 const validationBackstop = time.Hour
 
 // configureValidation enables block validation on a node against the shared
@@ -161,6 +162,9 @@ func validateToHead(e *Env) error {
 	if !e.Spec.Validate && e.Spec.Topology != TopologyStakingValidation {
 		return nil
 	}
+	if err := e.requireRunning(); err != nil {
+		return err
+	}
 	var bvs []*staker.BlockValidator
 	for _, h := range append([]*L2Handle{e.L2}, e.L2Followers...) {
 		if h != nil && h.Consensus != nil && h.Consensus.BlockValidator != nil {
@@ -266,6 +270,9 @@ func lowestValidated(bvs []*staker.BlockValidator) arbutil.MessageIndex {
 func verifyStaked(e *Env) error {
 	if e.Spec.Topology != TopologyStakingValidation {
 		return nil
+	}
+	if err := e.requireRunning(); err != nil {
+		return err
 	}
 	deployInfo := e.L2.Consensus.DeployInfo
 	rollup, err := rollupgen.NewRollupUserLogic(deployInfo.Rollup, e.L1.Client)

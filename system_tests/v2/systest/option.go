@@ -286,6 +286,12 @@ func WithRPCEndpoints() TestOption {
 	return func(b *builder) { b.exposeRPC = true }
 }
 
+// WithAddressFilter enables transaction filtering on the sequencer, starting
+// from an empty list that L2Handle.SetFilteredAddresses replaces.
+func WithAddressFilter() TestOption {
+	return func(b *builder) { b.addressFilter = true }
+}
+
 // WithPostHook appends a hook run after the scenario completes without a fatal
 // assertion. Hook errors fail the test via t.Errorf so all hooks attempt before exit.
 func WithPostHook(h Hook) TestOption {
@@ -311,6 +317,18 @@ func WithExecConfigOverride(f func(*gethexec.Config)) TestOption {
 // node only. Same contract as WithExecConfigOverride.
 func WithFollowerExecConfigOverride(f func(*gethexec.Config)) TestOption {
 	return func(b *builder) { b.followerExecOverrides = append(b.followerExecOverrides, f) }
+}
+
+// WithoutExternalFollower opts the scenario out of -systest.follower-exec, as a
+// scenario that stops or restarts a node needs.
+func WithoutExternalFollower() TestOption {
+	return func(b *builder) { b.skipExternalFollower = true }
+}
+
+// WithRestartableNode pins an on-disk engine and opts out of the external follower,
+// as Restart needs. Combining the option with WithDBEngine or MatrixDBEngine panics at init.
+func WithRestartableNode() TestOption {
+	return Compose(WithDBEngine(DBEnginePebble), WithoutExternalFollower())
 }
 
 // WithNodeConfigOverride mutates the consensus (arbnode) config of every L2

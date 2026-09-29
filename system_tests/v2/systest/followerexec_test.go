@@ -44,6 +44,7 @@ func TestFollowerExecEligibility(t *testing.T) {
 		}, scheduleParams{}, "init data override changes the genesis"},
 		{"chain config override", func(b *builder) { WithL1()(b); WithChainConfigOverride(func(*params.ChainConfig) {})(b) }, scheduleParams{}, "chain config override changes the genesis"},
 		{"follower exec override", func(b *builder) { WithMultiNode()(b); WithFollowerExecConfigOverride(func(*gethexec.Config) {})(b) }, scheduleParams{}, "follower exec-config overrides only apply to the in-process geth follower"},
+		{"without external follower", func(b *builder) { WithMultiNode()(b); WithoutExternalFollower()(b) }, scheduleParams{}, "the scenario needs an in-process follower"},
 	}
 	for _, c := range tests {
 		t.Run(c.name, func(t *testing.T) {
