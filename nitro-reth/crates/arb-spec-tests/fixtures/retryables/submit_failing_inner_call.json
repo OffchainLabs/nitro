@@ -1,6 +1,6 @@
 {
   "name": "submit_failing_inner_call",
-  "description": "Retryable submit with sufficient gas to auto-redeem, but the inner callee reverts (calldata invokes a function that always reverts). Auto-redeem produces a failed retry receipt; the ticket persists for manual retry. Verifies that revert in the inner call does not delete the ticket and that gas accounting handles the failed sub-execution. Mirrors the failure-then-retry shape from Nitro system_tests/v2/retryables/retryables.go::testRunSubmitRetryableFailThenRetry but with the failure on the callee side rather than gas-too-low.",
+  "description": "Retryable submit with sufficient gas to auto-redeem, but the inner callee reverts (calldata invokes a function that always reverts). Auto-redeem produces a failed retry receipt; the ticket persists for manual retry. Verifies that revert in the inner call does not delete the ticket and that gas accounting handles the failed sub-execution. Mirrors the failure-then-retry shape from Nitro system_tests/v2/messaging/retryables.go::testRunSubmitRetryableFailThenRetry but with the failure on the callee side rather than gas-too-low.",
   "genesis": {
     "config": {
       "chainId": 421614,

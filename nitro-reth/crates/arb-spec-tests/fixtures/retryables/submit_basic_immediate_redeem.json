@@ -1,6 +1,6 @@
 {
   "name": "submit_basic_immediate_redeem",
-  "description": "Retryable submit with sufficient deposit and gas auto-redeems in the same block. Mirrors Nitro system_tests/v2/retryables/retryables.go::testRunSubmitRetryableImmediateSuccess. Exercises the auto-redeem code path: kind=9 carrying maxFeePerGas + gasLimit large enough that submission immediately schedules and runs the inner call.",
+  "description": "Retryable submit with sufficient deposit and gas auto-redeems in the same block. Mirrors Nitro system_tests/v2/messaging/retryables.go::testRunSubmitRetryableImmediateSuccess. Exercises the auto-redeem code path: kind=9 carrying maxFeePerGas + gasLimit large enough that submission immediately schedules and runs the inner call.",
   "genesis": {
     "config": {
       "chainId": 421614,

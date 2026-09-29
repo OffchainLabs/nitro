@@ -1,6 +1,6 @@
 {
   "name": "submit_then_cancel",
-  "description": "Submit a retryable that fails to auto-redeem, then the beneficiary cancels via ArbRetryableTx.cancel(bytes32). The ticket is deleted, the Canceled event is emitted, and the escrowed callValue is returned to the beneficiary. Mirrors Nitro system_tests/v2/retryables/retryables.go::testRunKeepaliveAndCancelRetryable (cancel half). Exercises handle_cancel in arb-precompiles/src/arbretryabletx.rs:556.",
+  "description": "Submit a retryable that fails to auto-redeem, then the beneficiary cancels via ArbRetryableTx.cancel(bytes32). The ticket is deleted, the Canceled event is emitted, and the escrowed callValue is returned to the beneficiary. Mirrors Nitro system_tests/v2/messaging/retryables.go::testRunKeepaliveAndCancelRetryable (cancel half). Exercises handle_cancel in arb-precompiles/src/arbretryabletx.rs:556.",
   "genesis": {
     "config": {
       "chainId": 421614,
