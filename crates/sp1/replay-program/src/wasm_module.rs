@@ -113,13 +113,19 @@ fn dump_elf(ctx: FunctionEnvMut<HostEnv>) {
     platform::dump_elf();
 }
 
-/// Temporary stand-in for the first wavmio read: forces the validation payload (halting the
-/// bootload run on its sentinel) and halts. Validation is still mocked.
-fn get_global_state_bytes32(mut ctx: FunctionEnvMut<HostEnv>, _idx: u32, _out_ptr: GuestPtr) {
-    let input = ctx.data_mut().input_mut();
-    println!(
-        "Validation MOCKED with hash 0x{}",
-        hex::encode(input.large_globals[0])
-    );
-    platform::exit(0);
+/// The runner's exit policy: on success, print the validated end-state block hash — the line the
+/// CI compares against JIT's — then halt with the guest's exit code either way.
+fn proc_exit(mut ctx: FunctionEnvMut<HostEnv>, code: u32) {
+    if code == 0 {
+        let (data, _) = ctx.data_and_store_mut();
+        platform::print_string(
+            1,
+            format!(
+                "Validation succeeds with hash 0x{}",
+                hex::encode(data.input().large_globals[0])
+            )
+            .as_bytes(),
+        );
+    }
+    platform::exit(code);
 }
