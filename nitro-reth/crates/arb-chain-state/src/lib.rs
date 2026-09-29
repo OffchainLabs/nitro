@@ -16,26 +16,18 @@
 
 #![cfg_attr(not(test), warn(unused_crate_dependencies))]
 
-mod cache;
 mod db;
-mod error;
-mod oracle;
-mod preimage;
-mod read;
+mod resolver;
+mod state;
 mod trie;
 
-#[cfg(test)]
-mod test_support;
 /// Trie builders and assertions, for tests here and downstream.
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test_utils;
 
 // Shared with `arb-da-provider`, whose DA readers return the same map.
 pub use arb_da_provider::{PreimageType, Preimages, record_preimage};
-pub use cache::CachingResolver;
-pub use db::BlockStateDb;
-pub use error::BlockStateError;
-pub use oracle::OracleResolver;
-pub use preimage::{PreimageError, PreimageResolver};
-pub use read::{StorageReadError, resolve_header, storage_root_of, storage_word, trie_account_of};
+pub use db::{BlockStateDb, BlockStateError};
+pub use resolver::{CachingResolver, OracleResolver, PreimageError, PreimageResolver};
+pub use state::{StorageReadError, resolve_header, storage_root_of, storage_word, trie_account_of};
 pub use trie::TrieWalkError;

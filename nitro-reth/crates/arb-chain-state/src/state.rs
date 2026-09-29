@@ -12,7 +12,7 @@ use alloy_trie::{EMPTY_ROOT_HASH, TrieAccount};
 use arb_da_provider::PreimageType;
 
 use crate::{
-    preimage::{PreimageError, PreimageResolver},
+    resolver::{PreimageError, PreimageResolver},
     trie::{TrieWalkError, read_trie_value},
 };
 

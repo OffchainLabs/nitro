@@ -65,9 +65,10 @@ mod tests {
 
     use super::*;
     use crate::{
-        BlockStateDb, PreimageResolver, PreimageType, Preimages, record_preimage,
-        test_support::*,
-        test_utils::{keccak_bucket, walk_recorded},
+        BlockStateDb, PreimageResolver, PreimageType, Preimages,
+        db::fixture::*,
+        record_preimage,
+        test_utils::{CountingResolver, keccak_bucket, walk_recorded},
     };
 
     const HASH: B256 = B256::repeat_byte(0x11);

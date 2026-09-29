@@ -21,7 +21,7 @@ use alloy_trie::{
 };
 use arb_da_provider::PreimageType;
 
-use crate::preimage::{PreimageError, PreimageResolver};
+use crate::resolver::{PreimageError, PreimageResolver};
 
 /// How many nibbles a key has: 32 bytes, two nibbles each.
 const PATH_NIBBLES: usize = 64;

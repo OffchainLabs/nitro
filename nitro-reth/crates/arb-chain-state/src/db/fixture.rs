@@ -1,16 +1,14 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! A small recorded state for the database tests: two accounts, one with
-//! storage, under a header chain, all filed by hash the way a recording node
-//! leaves them.
-
-use std::cell::Cell;
+//! storage, under a header, all filed by hash the way a recording node leaves
+//! them.
 
 use alloy_consensus::Header;
 use alloy_primitives::{Address, B256, U256, keccak256};
 
 use crate::{
-    PreimageError, PreimageResolver, PreimageType, Preimages, record_preimage,
+    PreimageType, Preimages, record_preimage,
     test_utils::{AccountFixture, StateFixture, record_proof_node_preimages},
 };
 
@@ -96,30 +94,4 @@ pub fn recorded(last_number: u64) -> (Preimages, B256) {
         fixture.state_root(),
     );
     (preimages, last)
-}
-
-/// Counts resolutions, so a test can show a read was served from cache.
-pub struct CountingResolver<'a> {
-    inner: &'a Preimages,
-    pub calls: Cell<usize>,
-}
-
-impl<'a> CountingResolver<'a> {
-    pub fn new(inner: &'a Preimages) -> Self {
-        Self {
-            inner,
-            calls: Cell::new(0),
-        }
-    }
-}
-
-impl PreimageResolver for CountingResolver<'_> {
-    fn resolve_typed_preimage(
-        &self,
-        preimage_type: PreimageType,
-        hash: B256,
-    ) -> Result<Vec<u8>, PreimageError> {
-        self.calls.set(self.calls.get() + 1);
-        self.inner.resolve_typed_preimage(preimage_type, hash)
-    }
 }

@@ -6,10 +6,15 @@
 //! recorded [`Preimages`] map natively, the `ReadPreImage` host-io in the
 //! machine — hence a trait.
 
+mod cache;
+mod oracle;
+
 use std::collections::HashMap;
 
 use alloy_primitives::B256;
 use arb_da_provider::{PreimageType, Preimages};
+pub use cache::CachingResolver;
+pub use oracle::OracleResolver;
 
 /// Serves preimages by hash, per hashing scheme.
 pub trait PreimageResolver {

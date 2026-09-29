@@ -2,8 +2,13 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! The database itself: a pinned state root, and every read a walk from it.
 
+mod error;
+#[cfg(test)]
+pub(crate) mod fixture;
+
 use alloy_primitives::{Address, B256, Bytes};
 use alloy_trie::EMPTY_ROOT_HASH;
+pub use error::BlockStateError;
 use revm::{
     Database,
     primitives::{AddressMap, BLOCK_HASH_HISTORY, KECCAK_EMPTY, StorageKey, StorageValue},
@@ -11,8 +16,7 @@ use revm::{
 };
 
 use crate::{
-    PreimageResolver, PreimageType, error::BlockStateError, resolve_header, storage_root_of,
-    storage_word, trie_account_of,
+    PreimageResolver, PreimageType, resolve_header, storage_root_of, storage_word, trie_account_of,
 };
 
 /// A revm `Database` over one block's state, walked from preimages.
@@ -168,7 +172,10 @@ mod tests {
     };
 
     use super::*;
-    use crate::{PreimageType, Preimages, StorageReadError, record_preimage, test_support::*};
+    use crate::{
+        PreimageType, Preimages, StorageReadError, db::fixture::*, record_preimage,
+        test_utils::CountingResolver,
+    };
 
     #[test]
     fn basic_returns_the_account_leaf_without_code() {
