@@ -1239,7 +1239,7 @@ func createNodeImpl(
 	}
 
 	if err := checkNoMELState(consensusDB); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w; restore from a snapshot or sync from an empty database", err)
 	}
 
 	inboxTracker, inboxReader, err := getInboxTrackerAndReader(consensusDB, txStreamer, dapRegistry, configFetcher, l1client, l1Reader, deployInfo, delayedBridge, sequencerInbox, fatalErrChan)

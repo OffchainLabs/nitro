@@ -11,7 +11,8 @@ import (
 	"github.com/offchainlabs/nitro/arbnode/db/schema"
 )
 
-var ErrMELStateInDatabase = errors.New("database contains MEL state from a removed message-extraction build")
+var ErrMELStateInDatabase = errors.New(
+	"database was written with --node.message-extraction.enable, which is no longer supported")
 
 // checkNoMELState refuses to start the inbox reader and tracker over a database written by a
 // node running with message extraction enabled. Such a database holds messages the inbox tracker
