@@ -6,10 +6,20 @@ use std::ops::{Deref, DerefMut};
 use caller_env::{ExecEnv, GoRuntimeState, wasmer_traits::HasMemory, wavmio::HasInput};
 use once_cell::unsync::Lazy;
 use rand::Rng;
+use replay_io::recv::ValidationPayload;
 use validation::ValidationInput;
 use wasmer::Memory;
 
 use crate::{Escape, platform};
+
+fn read_input() -> ValidationInput {
+    match replay_io::recv::validation_payload() {
+        ValidationPayload::Bootload => platform::exit(0),
+        ValidationPayload::Input(bytes) => {
+            ValidationInput::from_bytes(bytes).expect("parse input file")
+        }
+    }
+}
 
 /// Data attached to the wasmer `FunctionEnv`, shared by all host functions.
 pub struct HostEnv {
@@ -24,7 +34,7 @@ impl Default for HostEnv {
         Self {
             memory: None,
             go_state: GoRuntimeState::default(),
-            input: Lazy::new(platform::read_input),
+            input: Lazy::new(read_input),
         }
     }
 }
