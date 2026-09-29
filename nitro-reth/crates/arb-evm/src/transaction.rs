@@ -1,9 +1,6 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-use alloy_consensus::{
-    Transaction,
-    crypto::secp256k1::recover_signer,
-};
+use alloy_consensus::{Transaction, crypto::secp256k1::recover_signer};
 use alloy_eips::{
     eip2930::AccessList,
     eip7702::{RecoveredAuthority, RecoveredAuthorization, SignedAuthorization},
