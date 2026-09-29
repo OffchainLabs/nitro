@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 
 use alloy_primitives::{Address, B256, Bytes, U256};
+use alloy_trie::EMPTY_ROOT_HASH;
 use mel0_chain_storage::{
     PreimageResolver, PreimageType, resolve_header, storage_root_of, storage_word, trie_account_of,
 };
@@ -81,6 +82,14 @@ impl<R: PreimageResolver> Database for BlockStateDb<R> {
     /// The account leaf, without its code: revm asks for that by hash.
     fn basic(&mut self, address: Address) -> Result<Option<AccountInfo>, Self::Error> {
         let leaf = trie_account_of(&self.resolver, self.state_root, address)?;
+        // revm asks for an account's storage only after `basic`, and the leaf
+        // just walked to names the storage root, so `storage` need not walk
+        // the state trie again for it.
+        self.storage_roots.insert(
+            address,
+            leaf.as_ref()
+                .map_or(EMPTY_ROOT_HASH, |account| account.storage_root),
+        );
         Ok(leaf.map(|account| AccountInfo {
             balance: account.balance,
             nonce: account.nonce,
@@ -282,6 +291,47 @@ mod tests {
             first,
             state_walk + second,
             "the first read walks the state trie, the second only the storage trie"
+        );
+    }
+
+    /// revm always asks `basic` before an account's storage, and the account
+    /// leaf it walks to carries the storage root, so the first storage read
+    /// must not walk the state trie a second time.
+    #[test]
+    fn basic_remembers_the_storage_root_so_storage_skips_the_state_trie() {
+        let (preimages, last) = recorded(9);
+        // The storage-trie walk alone, measured where the root is already known.
+        let probe = CountingResolver::new(&preimages);
+        let mut probe_db = BlockStateDb::open(probe, last).unwrap();
+        probe_db.storage(ALICE, SLOT_1.into()).unwrap();
+        let before = probe_db.resolver().calls.get();
+        probe_db.storage(ALICE, SLOT_2.into()).unwrap();
+        let storage_walk = probe_db.resolver().calls.get() - before;
+
+        let resolver = CountingResolver::new(&preimages);
+        let mut db = BlockStateDb::open(resolver, last).unwrap();
+        db.basic(ALICE).unwrap();
+        let before = db.resolver().calls.get();
+        db.storage(ALICE, SLOT_1.into()).unwrap();
+        assert_eq!(
+            db.resolver().calls.get() - before,
+            storage_walk,
+            "storage after basic should walk only the storage trie"
+        );
+    }
+
+    #[test]
+    fn basic_of_an_absent_account_makes_its_storage_reads_free() {
+        let (preimages, last) = recorded(9);
+        let resolver = CountingResolver::new(&preimages);
+        let mut db = BlockStateDb::open(resolver, last).unwrap();
+        assert_eq!(db.basic(NOBODY).unwrap(), None);
+        let before = db.resolver().calls.get();
+        assert_eq!(db.storage(NOBODY, SLOT_1.into()).unwrap(), U256::ZERO);
+        assert_eq!(
+            db.resolver().calls.get(),
+            before,
+            "an empty storage trie needs no nodes"
         );
     }
 
