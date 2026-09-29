@@ -1606,7 +1606,7 @@ where
             let escrow = retryables::retryable_escrow_address(info.ticket_id);
             retry_state_checkpoint = Some(RetryStateCheckpoint::capture(
                 db,
-                [sender, escrow, arb_storage::ARBOS_STATE_ADDRESS],
+                [sender, escrow],
                 &self.touched_accounts,
                 &self.zombie_accounts,
             ));

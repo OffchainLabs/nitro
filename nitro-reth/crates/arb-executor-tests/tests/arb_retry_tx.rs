@@ -88,10 +88,6 @@ fn zero_sig() -> Signature {
 #[test]
 fn retry_tx_redeems_existing_retryable() {
     let mut s = ExecutorScaffold::new();
-    s.harness = ArbosHarness::new()
-        .with_arbos_version(11)
-        .with_chain_id(s.chain_id)
-        .initialize();
     let chain_id = s.chain_id;
     let sender = alice();
     let refund_to = address!("0000000000000000000000000000000000000B0B");
