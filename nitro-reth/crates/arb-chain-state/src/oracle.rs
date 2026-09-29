@@ -10,7 +10,8 @@ use std::cell::RefCell;
 
 use alloy_primitives::B256;
 use arb_wavmio::WavmioOracle;
-use mel0_chain_storage::{PreimageError, PreimageResolver, PreimageType};
+
+use crate::{PreimageError, PreimageResolver, PreimageType};
 
 /// A `WavmioOracle` seen as a `PreimageResolver`.
 #[derive(Debug)]
@@ -54,9 +55,9 @@ fn host_type(preimage_type: PreimageType) -> arb_wavmio::PreimageType {
 mod tests {
     use alloy_primitives::B256;
     use arb_wavmio::WavmioOracle;
-    use mel0_chain_storage::{PreimageResolver, PreimageType};
 
     use super::*;
+    use crate::{PreimageResolver, PreimageType};
 
     /// Answers every resolution with the hash's first byte repeated, and
     /// records what it was asked, as the host would see it.

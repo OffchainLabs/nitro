@@ -4,16 +4,16 @@
 
 use alloy_primitives::{Address, B256, Bytes};
 use alloy_trie::EMPTY_ROOT_HASH;
-use mel0_chain_storage::{
-    PreimageResolver, PreimageType, resolve_header, storage_root_of, storage_word, trie_account_of,
-};
 use revm::{
     Database,
     primitives::{AddressMap, BLOCK_HASH_HISTORY, KECCAK_EMPTY, StorageKey, StorageValue},
     state::{AccountInfo, Bytecode},
 };
 
-use crate::error::BlockStateError;
+use crate::{
+    PreimageResolver, PreimageType, error::BlockStateError, resolve_header, storage_root_of,
+    storage_word, trie_account_of,
+};
 
 /// A revm `Database` over one block's state, walked from preimages.
 ///
@@ -162,14 +162,13 @@ impl<R: PreimageResolver> Database for BlockStateDb<R> {
 #[cfg(test)]
 mod tests {
     use alloy_primitives::{B256, Bytes, U256, keccak256};
-    use mel0_chain_storage::{PreimageType, Preimages, StorageReadError, record_preimage};
     use revm::{
         Database,
         primitives::{KECCAK_EMPTY, StorageValue},
     };
 
     use super::*;
-    use crate::test_support::*;
+    use crate::{PreimageType, Preimages, StorageReadError, record_preimage, test_support::*};
 
     #[test]
     fn basic_returns_the_account_leaf_without_code() {

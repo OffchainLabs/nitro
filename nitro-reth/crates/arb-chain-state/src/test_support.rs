@@ -8,7 +8,8 @@ use std::cell::Cell;
 
 use alloy_consensus::Header;
 use alloy_primitives::{Address, B256, U256, keccak256};
-use mel0_chain_storage::{
+
+use crate::{
     PreimageError, PreimageResolver, PreimageType, Preimages, record_preimage,
     test_utils::{AccountFixture, StateFixture, record_proof_node_preimages},
 };

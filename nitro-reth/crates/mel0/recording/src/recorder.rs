@@ -3,9 +3,8 @@
 //! Recording the preimages a replay needs to read the inbox accumulators.
 
 use alloy_primitives::{Address, B256};
-use mel0_chain_storage::{
-    AccumulatorReader, AccumulatorReads, AccumulatorRequest, Preimages, record_preimage,
-};
+use arb_chain_state::{Preimages, record_preimage};
+use mel0_chain_storage::{AccumulatorReader, AccumulatorReads, AccumulatorRequest};
 
 use crate::{
     RecordingError,
@@ -77,9 +76,10 @@ mod tests {
     use alloy_primitives::{U256, keccak256};
     use alloy_rlp::Decodable;
     use alloy_rpc_types_eth::Header;
+    use arb_chain_state::{StorageReadError, TrieWalkError};
     use mel0_chain_storage::{
-        BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, StorageReadError,
-        TrieWalkError, array_element_slot, slot,
+        BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT,
+        array_element_slot, slot,
         test_utils::{
             AccountFixture, DEEP_ACCS, StateFixture, assert_proven, assert_slot_proven,
             deep_bridge_fixture, deep_delayed_acc, deep_sequencer_acc, header_at, keccak_bucket,

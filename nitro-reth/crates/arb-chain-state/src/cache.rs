@@ -10,7 +10,8 @@
 use std::cell::RefCell;
 
 use alloy_primitives::{B256, map::HashMap};
-use mel0_chain_storage::{PreimageError, PreimageResolver, PreimageType};
+
+use crate::{PreimageError, PreimageResolver, PreimageType};
 
 /// A [`PreimageResolver`] that remembers every preimage it has served.
 #[derive(Debug)]
@@ -60,14 +61,14 @@ mod tests {
     use std::collections::HashSet;
 
     use alloy_primitives::{B256, keccak256};
-    use mel0_chain_storage::{
-        PreimageResolver, PreimageType, Preimages, record_preimage,
-        test_utils::{keccak_bucket, walk_recorded},
-    };
     use revm::Database;
 
     use super::*;
-    use crate::{BlockStateDb, test_support::*};
+    use crate::{
+        BlockStateDb, PreimageResolver, PreimageType, Preimages, record_preimage,
+        test_support::*,
+        test_utils::{keccak_bucket, walk_recorded},
+    };
 
     const HASH: B256 = B256::repeat_byte(0x11);
 

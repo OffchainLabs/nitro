@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use alloy_primitives::{Address, B256, Bytes, U256, keccak256};
 use alloy_rpc_types_eth::{EIP1186AccountProofResponse, Header};
-use mel0_chain_storage::{
+use arb_chain_state::{
     PreimageType, Preimages, StorageReadError, record_preimage, storage_root_of, storage_word,
 };
 
@@ -167,8 +167,9 @@ fn collect(nodes: &mut HashMap<B256, Vec<u8>>, list: &[Bytes]) {
 mod tests {
     use alloy_rlp::Decodable;
     use alloy_trie::{Nibbles, TrieAccount, proof::verify_proof};
+    use arb_chain_state::TrieWalkError;
     use mel0_chain_storage::{
-        BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, TrieWalkError,
+        BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT,
         array_element_slot, slot, slot_to_u64,
         test_utils::{
             BRIDGE, DELAYED_ACCS, MISSING, OTHER, SEQUENCER_ACCS, assert_proven,

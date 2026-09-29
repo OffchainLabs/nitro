@@ -3,173 +3,20 @@
 //! Reading the inbox accumulators back out of recorded preimages.
 //!
 //! Block hash → header → state root → Bridge account leaf → storage root →
-//! accumulator words, by hash lookups into a [`PreimageResolver`] alone.
-//! Mirrors Go `cmd/replay`'s `getBlockHeaderByHash` and the reads after it.
-//!
-//! The header's hash is the one that comes from outside the walk, so its bytes
-//! are hashed before decoding; everything below is content-addressed.
+//! accumulator words, every step a hash lookup through `arb-chain-state`.
 
 use std::collections::BTreeMap;
 
 use alloy_consensus::Header;
-use alloy_primitives::{Address, B256, U256, keccak256};
-use alloy_trie::{EMPTY_ROOT_HASH, TrieAccount};
-use arb_da_provider::PreimageType;
-
-use crate::{
-    preimage::{PreimageError, PreimageResolver},
-    slots::{
-        BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT,
-        array_element_slot, slot, slot_to_u64,
-    },
-    trie::{TrieWalkError, read_trie_value},
+use alloy_primitives::{Address, B256};
+use arb_chain_state::{
+    PreimageResolver, StorageReadError, resolve_header, storage_root_of, storage_word,
 };
 
-/// The preimages do not settle a read: an incomplete or malformed proof.
-#[derive(Debug, PartialEq, Eq, thiserror::Error)]
-pub enum StorageReadError {
-    #[error("no header preimage for block {block_hash}: {source}")]
-    HeaderUnresolved {
-        block_hash: B256,
-        source: PreimageError,
-    },
-
-    #[error("the bytes served for block {block_hash} hash to {computed}")]
-    HeaderPreimageMismatch { block_hash: B256, computed: B256 },
-
-    #[error("the header preimage for block {block_hash} is not a valid header: {source}")]
-    MalformedHeader {
-        block_hash: B256,
-        #[source]
-        source: alloy_rlp::Error,
-    },
-
-    #[error("cannot resolve account {address} under state root {state_root}: {source}")]
-    AccountUnresolved {
-        address: Address,
-        state_root: B256,
-        source: Box<TrieWalkError>,
-    },
-
-    #[error("cannot resolve {address} slot {slot} under storage root {storage_root}: {source}")]
-    SlotUnresolved {
-        address: Address,
-        slot: B256,
-        storage_root: B256,
-        source: Box<TrieWalkError>,
-    },
-
-    #[error("account leaf for {address} is not a valid account: {source}")]
-    MalformedAccountLeaf {
-        address: Address,
-        #[source]
-        source: alloy_rlp::Error,
-    },
-
-    #[error("storage leaf for {address} slot {slot} is not a valid word: {source}")]
-    MalformedStorageLeaf {
-        address: Address,
-        slot: B256,
-        #[source]
-        source: alloy_rlp::Error,
-    },
-}
-
-/// The header whose hash is `block_hash`, hashed before it is decoded.
-pub fn resolve_header<R: PreimageResolver>(
-    resolver: &R,
-    block_hash: B256,
-) -> Result<Header, StorageReadError> {
-    let bytes = resolver
-        .resolve_typed_preimage(PreimageType::Keccak256, block_hash)
-        .map_err(|source| StorageReadError::HeaderUnresolved { block_hash, source })?;
-    let computed = keccak256(&bytes);
-    if computed != block_hash {
-        return Err(StorageReadError::HeaderPreimageMismatch {
-            block_hash,
-            computed,
-        });
-    }
-    alloy_rlp::decode_exact::<Header>(&bytes).map_err(|err| StorageReadError::MalformedHeader {
-        block_hash,
-        source: err,
-    })
-}
-
-/// `account`'s leaf under `state_root`; `None` if proven absent.
-pub fn trie_account_of<R: PreimageResolver>(
-    resolver: &R,
-    state_root: B256,
-    account: Address,
-) -> Result<Option<TrieAccount>, StorageReadError> {
-    let leaf = read_trie_value(resolver, state_root, keccak256(account)).map_err(|source| {
-        StorageReadError::AccountUnresolved {
-            address: account,
-            state_root,
-            source: Box::new(source),
-        }
-    })?;
-    leaf.map(|bytes| {
-        alloy_rlp::decode_exact::<TrieAccount>(&bytes).map_err(|err| {
-            StorageReadError::MalformedAccountLeaf {
-                address: account,
-                source: err,
-            }
-        })
-    })
-    .transpose()
-}
-
-/// `account`'s storage root under `state_root`; the empty root if absent.
-pub fn storage_root_of<R: PreimageResolver>(
-    resolver: &R,
-    state_root: B256,
-    account: Address,
-) -> Result<B256, StorageReadError> {
-    let leaf = read_trie_value(resolver, state_root, keccak256(account)).map_err(|source| {
-        StorageReadError::AccountUnresolved {
-            address: account,
-            state_root,
-            source: Box::new(source),
-        }
-    })?;
-    match leaf {
-        Some(bytes) => Ok(alloy_rlp::decode_exact::<TrieAccount>(&bytes)
-            .map_err(|err| StorageReadError::MalformedAccountLeaf {
-                address: account,
-                source: err,
-            })?
-            .storage_root),
-        None => Ok(EMPTY_ROOT_HASH),
-    }
-}
-
-/// The word at `slot` under `storage_root`; zero if proven absent.
-pub fn storage_word<R: PreimageResolver>(
-    resolver: &R,
-    account: Address,
-    storage_root: B256,
-    slot: B256,
-) -> Result<U256, StorageReadError> {
-    let leaf = read_trie_value(resolver, storage_root, keccak256(slot)).map_err(|source| {
-        StorageReadError::SlotUnresolved {
-            address: account,
-            slot,
-            storage_root,
-            source: Box::new(source),
-        }
-    })?;
-    match leaf {
-        Some(bytes) => alloy_rlp::decode_exact::<U256>(&bytes).map_err(|err| {
-            StorageReadError::MalformedStorageLeaf {
-                address: account,
-                slot,
-                source: err,
-            }
-        }),
-        None => Ok(U256::ZERO),
-    }
-}
+use crate::slots::{
+    BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, array_element_slot,
+    slot, slot_to_u64,
+};
 
 /// The accumulator elements to read, by array index. Both lengths are always
 /// read, so an empty request still reads them.
@@ -234,23 +81,7 @@ pub struct AccumulatorReader<R> {
 impl<R: PreimageResolver> AccumulatorReader<R> {
     /// Resolves the header and the Bridge's storage root, ready to read.
     pub fn open(resolver: R, block_hash: B256, bridge: Address) -> Result<Self, StorageReadError> {
-        let bytes = resolver
-            .resolve_typed_preimage(PreimageType::Keccak256, block_hash)
-            .map_err(|source| StorageReadError::HeaderUnresolved { block_hash, source })?;
-        // Hash what was served, before decoding it.
-        let computed = keccak256(&bytes);
-        if computed != block_hash {
-            return Err(StorageReadError::HeaderPreimageMismatch {
-                block_hash,
-                computed,
-            });
-        }
-        let header = alloy_rlp::decode_exact::<Header>(&bytes).map_err(|err| {
-            StorageReadError::MalformedHeader {
-                block_hash,
-                source: err,
-            }
-        })?;
+        let header = resolve_header(&resolver, block_hash)?;
         let storage_root = storage_root_of(&resolver, header.state_root, bridge)?;
         Ok(Self {
             resolver,
@@ -334,17 +165,16 @@ impl<R: PreimageResolver> AccumulatorReader<R> {
 
 #[cfg(test)]
 mod tests {
-    use alloy_trie::KECCAK_EMPTY;
+    use alloy_primitives::{U256, keccak256};
+    use alloy_trie::{EMPTY_ROOT_HASH, KECCAK_EMPTY, TrieAccount};
+    use arb_chain_state::{PreimageType, TrieWalkError};
     use arb_da_provider::{Preimages, record_preimage};
 
     use super::*;
-    use crate::{
-        TrieWalkError,
-        test_utils::{
-            BRIDGE, DELAYED_ACCS, MISSING, SEQUENCER_ACCS, StateFixture, assert_proven,
-            assert_slot_proven, bridge_fixture, header_at, keccak_bucket, leaf_trie,
-            record_header_preimage, record_proof_node_preimages, word,
-        },
+    use crate::test_utils::{
+        BRIDGE, DELAYED_ACCS, MISSING, SEQUENCER_ACCS, StateFixture, assert_proven,
+        assert_slot_proven, bridge_fixture, header_at, keccak_bucket, leaf_trie,
+        record_header_preimage, record_proof_node_preimages, word,
     };
 
     /// The oracle a recording of `slots` leaves behind, and its block hash.
@@ -538,74 +368,6 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_header_preimage_is_reported_not_guessed() {
-        let block_hash = B256::repeat_byte(0x42);
-
-        let err = AccumulatorReader::open(&Preimages::new(), block_hash, BRIDGE).unwrap_err();
-
-        assert!(matches!(
-            err,
-            StorageReadError::HeaderUnresolved { block_hash: h, .. } if h == block_hash
-        ));
-    }
-
-    /// A perfectly valid header — just not the block's — must be refused.
-    #[test]
-    fn a_header_filed_under_another_blocks_hash_is_refused() {
-        let fixture = bridge_fixture();
-        let (mut preimages, block_hash) =
-            record_slots(&fixture, BRIDGE, &AccumulatorRequest::default().slots());
-        let other = header_at(43, B256::repeat_byte(0x33));
-        preimages
-            .get_mut(&PreimageType::Keccak256)
-            .unwrap()
-            .insert(block_hash, alloy_rlp::encode(&other.inner));
-
-        let err = AccumulatorReader::open(&preimages, block_hash, BRIDGE).unwrap_err();
-
-        assert!(matches!(
-            err,
-            StorageReadError::HeaderPreimageMismatch { block_hash: h, computed }
-                if h == block_hash && computed == other.hash
-        ));
-    }
-
-    /// Hash checked before decode: garbage is a mismatch, never a panic.
-    #[test]
-    fn garbage_under_the_block_hash_is_a_hash_mismatch_not_a_decode_error() {
-        let block_hash = B256::repeat_byte(0x42);
-        let mut preimages = Preimages::new();
-        record_preimage(
-            &mut preimages,
-            PreimageType::Keccak256,
-            block_hash,
-            vec![0xff; 7],
-        );
-
-        let err = AccumulatorReader::open(&preimages, block_hash, BRIDGE).unwrap_err();
-
-        assert!(matches!(
-            err,
-            StorageReadError::HeaderPreimageMismatch { .. }
-        ));
-    }
-
-    #[test]
-    fn bytes_that_hash_to_the_block_hash_but_are_not_a_header_are_malformed() {
-        let garbage = vec![0xc0]; // an empty list
-        let block_hash = keccak256(&garbage);
-        let mut preimages = Preimages::new();
-        record_preimage(&mut preimages, PreimageType::Keccak256, block_hash, garbage);
-
-        let err = AccumulatorReader::open(&preimages, block_hash, BRIDGE).unwrap_err();
-
-        assert!(matches!(
-            err,
-            StorageReadError::MalformedHeader { block_hash: h, .. } if h == block_hash
-        ));
-    }
-
-    #[test]
     fn a_missing_storage_node_is_an_error_not_a_zero() {
         let fixture = bridge_fixture();
         let (mut preimages, block_hash) = record_slots(
@@ -735,88 +497,6 @@ mod tests {
             err,
             StorageReadError::MalformedStorageLeaf { slot, .. } if slot == length_slot
         ));
-    }
-
-    /// These strings reach logs through `ProofError::Read`, and every other
-    /// error test matches the variant only, so a garbled message would pass.
-    #[test]
-    fn every_storage_read_error_reads_as_intended() {
-        let hash = B256::repeat_byte(0x11);
-        let root = B256::repeat_byte(0x22);
-        let slot_key = B256::repeat_byte(0x33);
-        let missing = || TrieWalkError::MissingNode { hash };
-        let missing_text = missing().to_string();
-
-        let cases = [
-            (
-                StorageReadError::HeaderUnresolved {
-                    block_hash: hash,
-                    source: PreimageError::NotFound {
-                        preimage_type: PreimageType::Keccak256,
-                        hash,
-                    },
-                },
-                format!(
-                    "no header preimage for block {hash}: no Keccak256 preimage recorded for {hash}"
-                ),
-            ),
-            (
-                StorageReadError::HeaderPreimageMismatch {
-                    block_hash: hash,
-                    computed: root,
-                },
-                format!("the bytes served for block {hash} hash to {root}"),
-            ),
-            (
-                StorageReadError::MalformedHeader {
-                    block_hash: hash,
-                    source: alloy_rlp::Error::InputTooShort,
-                },
-                format!(
-                    "the header preimage for block {hash} is not a valid header: input too short"
-                ),
-            ),
-            (
-                StorageReadError::AccountUnresolved {
-                    address: BRIDGE,
-                    state_root: root,
-                    source: Box::new(missing()),
-                },
-                format!("cannot resolve account {BRIDGE} under state root {root}: {missing_text}"),
-            ),
-            (
-                StorageReadError::SlotUnresolved {
-                    address: BRIDGE,
-                    slot: slot_key,
-                    storage_root: root,
-                    source: Box::new(missing()),
-                },
-                format!(
-                    "cannot resolve {BRIDGE} slot {slot_key} under storage root {root}: {missing_text}"
-                ),
-            ),
-            (
-                StorageReadError::MalformedAccountLeaf {
-                    address: BRIDGE,
-                    source: alloy_rlp::Error::UnexpectedString,
-                },
-                format!("account leaf for {BRIDGE} is not a valid account: unexpected string"),
-            ),
-            (
-                StorageReadError::MalformedStorageLeaf {
-                    address: BRIDGE,
-                    slot: slot_key,
-                    source: alloy_rlp::Error::UnexpectedList,
-                },
-                format!(
-                    "storage leaf for {BRIDGE} slot {slot_key} is not a valid word: unexpected list"
-                ),
-            ),
-        ];
-
-        for (err, want) in cases {
-            assert_eq!(err.to_string(), want);
-        }
     }
 
     /// Trailing bytes after a valid word are a place two replay implementations

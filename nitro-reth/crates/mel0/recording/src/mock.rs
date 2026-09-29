@@ -7,7 +7,7 @@ use std::{collections::HashMap, sync::Mutex};
 use alloy_primitives::{Address, B256};
 use alloy_rpc_types_eth::{EIP1186AccountProofResponse, Header};
 use alloy_transport::RpcError;
-use mel0_chain_storage::test_utils::StateFixture;
+use arb_chain_state::test_utils::StateFixture;
 
 use crate::parent_chain::{ParentChainError, ParentChainProofReader, Result};
 
