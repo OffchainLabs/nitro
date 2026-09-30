@@ -49,3 +49,23 @@ func TestBackoffUntilReturnsCtxErrOnCancel(t *testing.T) {
 		t.Fatalf("got %v, want context.Canceled", err)
 	}
 }
+
+func TestBackoffUntilNotifiedWakesOnSignal(t *testing.T) {
+	signal := make(chan struct{}, 1)
+	// With an hour-long delay, only the signal can cause a second call.
+	b := backoff{initial: time.Hour, max: time.Hour, factor: 1}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	calls := 0
+	err := b.untilNotified(ctx, signal, func() (bool, error) {
+		calls++
+		if calls == 1 {
+			signal <- struct{}{}
+			return false, nil
+		}
+		return true, nil
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}

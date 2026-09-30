@@ -8,6 +8,8 @@
 //! bindings (`crates/jit/src/machine.rs`), the Arbitrator with the `host-io`
 //! wasm library. The ABI mirrors `wavmio/raw.go`.
 
+use std::sync::Once;
+
 use alloy_primitives::B256;
 use nitro_arbutil::PreimageType;
 
@@ -23,8 +25,17 @@ const IDX_POSITION_WITHIN_MESSAGE: u32 = 1; // u64
 const QUERY_SIZE: usize = 32;
 const INITIAL_CAPACITY: usize = 128;
 
-/// The zero-sized oracle wired to the host imports.
-pub struct HostOracle;
+/// Guards wavmio access: an oracle only exists after the pre-IO checkpoint fired.
+pub struct HostOracle(());
+
+impl HostOracle {
+    /// Fires the `hooks.beforeFirstIO` checkpoint exactly once per-process.
+    pub fn ready() -> Self {
+        static FIRED: Once = Once::new();
+        FIRED.call_once(|| unsafe { beforeFirstIO() });
+        HostOracle(())
+    }
+}
 
 impl WavmioOracle for HostOracle {
     fn last_block_hash(&mut self) -> B256 {
@@ -88,6 +99,12 @@ unsafe extern "C" {
     fn readDelayedInboxMessage(seq_num: u64, offset: u32, out_ptr: *mut u8) -> u32;
     fn resolveTypedPreimage(ty: u32, hash_ptr: *const u8, offset: u32, out_ptr: *mut u8) -> u32;
     fn validateCertificate(ty: u32, hash_ptr: *const u8) -> u32;
+}
+
+#[allow(non_snake_case)]
+#[link(wasm_import_module = "hooks")]
+unsafe extern "C" {
+    fn beforeFirstIO();
 }
 
 /// Drains a chunked host read into a vec, requesting `QUERY_SIZE` bytes at a

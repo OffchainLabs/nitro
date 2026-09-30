@@ -38,21 +38,47 @@ func buildMultiNodeStack(t *testing.T, ctx context.Context, spec Spec, overrides
 	rb.stage(cleanup)
 	defer rb.run()
 
-	for i, fs := range overrides.Followers {
-		name := "follower"
-		if i > 0 {
-			name = fmt.Sprintf("follower%d", i+1)
-		}
-		env.L2Followers = append(env.L2Followers, buildFollowerNode(t, ctx, spec, overrides, env, name, fs))
+	for _, fp := range followersFor(spec, overrides.Followers) {
+		env.L2Followers = append(env.L2Followers, buildFollowerNode(t, ctx, spec, overrides, env, fp))
 	}
 
 	rb.commit()
 	return env, cleanup
 }
 
+// followerParams is one follower to build. Its validatorAccount and strategy
+// apply only under TopologyStakingValidation. A Safe fast-confirmer has to own
+// the validatorAccount.
+type followerParams struct {
+	name             string
+	validatorAccount string
+	strategy         string
+	spec             followerSpec
+}
+
+// followersFor lists the declared followers plus, under FastConfirmSafe, a second
+// staker whose ResolveNodes strategy confirms assertions without posting any of
+// its own.
+func followersFor(spec Spec, declared []followerSpec) []followerParams {
+	var out []followerParams
+	for _, fs := range declared {
+		out = append(out, followerParams{validatorAccount: "Validator", strategy: "MakeNodes", spec: fs})
+	}
+	if spec.FastConfirm == FastConfirmSafe {
+		out = append(out, followerParams{validatorAccount: "Validator2", strategy: "ResolveNodes", spec: followerSpec{validates: true}})
+	}
+	for i := range out {
+		out[i].name = "follower"
+		if i > 0 {
+			out[i].name = fmt.Sprintf("follower%d", i+1)
+		}
+	}
+	return out
+}
+
 // buildFollowerNode spins a follower L2 reusing the sequencer's L1 setup.
 // Under TopologyStakingValidation it also runs block validation and a staker.
-func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides, env *Env, name string, fs followerSpec) *L2Handle {
+func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides, env *Env, fp followerParams) *L2Handle {
 	t.Helper()
 
 	if spec.FollowerExec != "" {
@@ -60,11 +86,11 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 	}
 
 	baseNodeConfig := arbnode.ConfigDefaultL1NonSequencerTest()
-	if fs.sequences {
+	if fp.spec.sequences {
 		baseNodeConfig = arbnode.ConfigDefaultL1Test()
 	}
 	nodeConfig, chainConfig, execCfg, stackCfg := seedConfigs(t, spec, overrides, baseNodeConfig)
-	if fs.sequences {
+	if fp.spec.sequences {
 		// The sequencer's batch poster already signs with the same L1 key.
 		nodeConfig.BatchPoster.Enable = false
 	} else {
@@ -73,55 +99,57 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 		execCfg.Sequencer.Enable = false
 	}
 
-	if fs.validates {
+	if fp.spec.validates {
 		mustEnableValidation(t, execCfg, nodeConfig, "follower validation requires wasm machines")
 	}
 	var validatorTxOpts *bind.TransactOpts
 	if spec.Topology == TopologyStakingValidation {
 		nodeConfig.Staker.Enable = true
-		nodeConfig.Staker.Strategy = "MakeNodes"
-		tuneBoldStakerForSimulatedL1(nodeConfig)
-		opts := env.L1.Info.GetDefaultTransactOpts("Validator", ctx)
+		nodeConfig.Staker.Strategy = fp.strategy
+		tuneBoldStakerForSimulatedL1(nodeConfig, spec.FastConfirm != FastConfirmOff, fp.name)
+		opts := env.L1.Info.GetDefaultTransactOpts(fp.validatorAccount, ctx)
 		validatorTxOpts = &opts
 	}
-	for _, f := range fs.node {
+	for _, f := range fp.spec.node {
 		f(nodeConfig, env)
 	}
-	for _, f := range fs.exec {
+	for _, f := range fp.spec.exec {
 		f(execCfg, env)
 	}
-	for _, f := range fs.stack {
+	for _, f := range fp.spec.stack {
 		f(stackCfg, env)
 	}
 
-	var rb rollbackGuard
-	defer rb.run()
-
 	seqTxOpts, dataSigner := sequencerCredentials(ctx, env.L1.Info)
 	h := &L2Handle{
-		ChainHandle: ChainHandle{Info: env.L2.Info, e: env, name: name},
+		ChainHandle: ChainHandle{Info: env.L2.Info, e: env, name: fp.name},
 		boot: &nodeBoot{
 			t: t, ctx: ctx,
 			nodeCfg: nodeConfig, execCfg: execCfg, stackCfg: stackCfg, chainCfg: chainConfig, arbOSInit: spec.arbOSInit,
 			initData: env.L2.boot.initData, initMsg: env.L1.initMsg, l1Client: env.L1.Client, addresses: env.L2.boot.addresses,
 			validatorTxOpts: validatorTxOpts, posterTxOpts: seqTxOpts, dataSigner: dataSigner,
-			blobReader: env.L1.blobReader, wasmRoot: env.L1.wasmRoot, execClientOnly: fs.execClientOnly,
+			blobReader: env.L1.blobReader, wasmRoot: env.L1.wasmRoot, execClientOnly: fp.spec.execClientOnly,
 		},
 	}
-	bootNode(&rb, h, nil)
-
-	rb.commit()
+	bootNode(h)
 	return h
 }
 
 // tuneBoldStakerForSimulatedL1 keeps the staker responsive on the devnet parent chain,
 // which finalizes in 32-block epochs and holds no batch yet when the follower starts.
-func tuneBoldStakerForSimulatedL1(nodeConfig *arbnode.Config) {
+func tuneBoldStakerForSimulatedL1(nodeConfig *arbnode.Config, fastConfirm bool, validatorName string) {
 	nodeConfig.Bold.AssertionPostingInterval = time.Second
 	nodeConfig.Bold.AssertionScanningInterval = time.Second
 	nodeConfig.Bold.RPCBlockNumber = "latest"
 	nodeConfig.Bold.StateProviderConfig.CheckBatchFinality = false
-	nodeConfig.Bold.StateProviderConfig.ValidatorName = "follower"
+	nodeConfig.Bold.StateProviderConfig.ValidatorName = validatorName
+	if fastConfirm {
+		nodeConfig.Bold.EnableFastConfirmation = true
+		// The confirmation loop retries every minute by default. Under ordinary
+		// confirmation a per-second retry on every posted assertion starves the
+		// parent chain a scenario is mining, turning a 70s wait into a timeout.
+		nodeConfig.Bold.AssertionConfirmingInterval = time.Second
+	}
 }
 
 // buildExternalFollowerNode attaches the shared external exec client as the

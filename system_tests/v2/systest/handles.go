@@ -17,6 +17,7 @@ import (
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/core/vm/program"
 	"github.com/ethereum/go-ethereum/eth"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/node"
@@ -114,6 +115,17 @@ func (c *ChainHandle) EnsureTxSucceeded(tx *types.Transaction) *types.Receipt {
 func (c *ChainHandle) SendTx(tx *types.Transaction) {
 	c.e.t.Helper()
 	c.e.Require(c.Client.SendTransaction(c.e.Ctx, tx), "%s send tx", c.name)
+}
+
+// DeployCode deploys code as a contract's runtime code and returns its address.
+func (c *ChainHandle) DeployCode(from string, code []byte) common.Address {
+	c.e.t.Helper()
+	initCode := program.New().ReturnViaCodeCopy(code).Bytes()
+	gas := c.EstimateGas(ethereum.CallMsg{From: c.Info.GetAddress(from), Data: initCode})
+	// The padding absorbs a parent-chain price update between estimate and inclusion.
+	tx := c.Info.PrepareTxTo(from, nil, gas+gas/5, nil, initCode)
+	c.SendTx(tx)
+	return c.EnsureTxSucceeded(tx).ContractAddress
 }
 
 // EnsureTxFailed waits for tx to be mined and fails the test unless it reverted.
@@ -277,6 +289,14 @@ func (h *L1Handle) DelayedInbox() *bridgegen.Inbox {
 	inbox, err := bridgegen.NewInbox(h.Info.GetAddress("Inbox"), h.Client)
 	h.e.Require(err, "NewInbox")
 	return inbox
+}
+
+// SequencerInbox binds the deployed SequencerInbox contract on this chain.
+func (h *L1Handle) SequencerInbox() *bridgegen.SequencerInbox {
+	h.e.t.Helper()
+	seqInbox, err := bridgegen.NewSequencerInbox(h.Info.GetAddress("SequencerInbox"), h.Client)
+	h.e.Require(err, "NewSequencerInbox")
+	return seqInbox
 }
 
 // WaitForDelayBlocks mines enough blocks to release pending delayed-inbox

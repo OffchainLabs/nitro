@@ -163,11 +163,9 @@ func testGetL1Confirmations(
 	var tx *types.Transaction
 	for i := 0; i < numTransactions; i++ {
 		tx, _ = parentChainTestClient.TransferBalance(t, "User", "User", common.Big0, parentChainInfo)
-		if parentChainTestClientSecondNode != nil {
-			// guarantees that each tx will be included in a different batch
-			_, err = WaitForTx(ctx, parentChainTestClientSecondNode.Client, tx.Hash(), time.Second*5)
-			Require(t, err)
-		}
+		// guarantees that each tx will be included in a different batch
+		_, err = WaitForTx(ctx, parentChainTestClientSecondNode.Client, tx.Hash(), time.Second*5)
+		Require(t, err)
 	}
 
 	l1ConfsNodeInterface, l1ConfsRPC, err = getL1Confirmations(ctx, nodeInterface, childChainTestClient.Client, genesisBlock)
@@ -179,17 +177,6 @@ func testGetL1Confirmations(
 		t.Fatalf("L1Confirmations for latest block %v is only l1ConfsNodeInterface=%v, l1ConfsRPC=%v (did not hit expected %v)",
 			genesisBlock.Number(), l1ConfsNodeInterface, l1ConfsRPC, numTransactions)
 	}
-}
-
-func TestGetL1ConfirmationsForL2(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
-	cleanup := builder.Build(t)
-	defer cleanup()
-
-	testGetL1Confirmations(t, ctx, builder.L2, builder.L1, nil, builder.L1Info)
 }
 
 func TestGetL1ConfirmationsForL3(t *testing.T) {

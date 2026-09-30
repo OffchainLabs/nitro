@@ -4,11 +4,8 @@
 
 use alloy_consensus::transaction::SignerRecoverable;
 use alloy_evm::block::BlockExecutor;
-use alloy_primitives::{Address, B256, Bytes, Signature, U256};
-use arb_primitives::{
-    signed_tx::{ArbTransactionSigned, ArbTypedTransaction},
-    tx_types::ArbInternalTx,
-};
+use alloy_primitives::{Address, B256};
+use arb_primitives::signed_tx::ArbTransactionSigned;
 use revm::{Database, database::BundleState};
 use revm_database::{
     AccountStatus, BundleAccount, CacheState, StorageWithOriginalValues,
@@ -39,17 +36,6 @@ pub enum BlockProducerError {
     Parse(String),
     #[error("unexpected: {0}")]
     Unexpected(String),
-}
-
-/// Create an internal transaction (type 0x6A).
-pub fn create_internal_tx(chain_id: u64, data: &[u8]) -> ArbTransactionSigned {
-    ArbTransactionSigned::new_unhashed(
-        ArbTypedTransaction::Internal(ArbInternalTx {
-            chain_id: U256::from(chain_id),
-            data: Bytes::copy_from_slice(data),
-        }),
-        Signature::new(U256::ZERO, U256::ZERO, false),
-    )
 }
 
 /// Execute and commit an internal transaction via the block executor.
