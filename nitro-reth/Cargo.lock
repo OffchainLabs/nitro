@@ -1623,6 +1623,7 @@ version = "0.1.5"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
+ "tracing",
 ]
 
 [[package]]
