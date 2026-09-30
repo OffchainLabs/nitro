@@ -39,7 +39,10 @@ use arb_rpc::block_producer::BlockProducer;
 use arbos::{
     header::{ArbHeaderInfo, compute_arbos_mixhash, derive_arb_header_info},
     internal_tx::{self, recorded_l1_block_number},
-    parse_l2::{ParsedTransaction, parse_l2_transactions, parsed_tx_to_signed},
+    parse_l2::{
+        BatchPostingReportTransaction, ParsedTransaction, parse_l2_transactions,
+        parsed_tx_to_signed,
+    },
     types::{MessageWithMetadata, parse_init_message},
 };
 use parking_lot::{Mutex, RwLock};
@@ -681,7 +684,7 @@ where
                 .par_iter()
                 .map(|parsed| match parsed {
                     ParsedTransaction::InternalStartBlock { .. }
-                    | ParsedTransaction::BatchPostingReport { .. } => None,
+                    | ParsedTransaction::BatchPostingReport(_) => None,
                     other => {
                         let signed = parsed_tx_to_signed(other, chain_id)?;
                         let _ = signed.recover_signer();
@@ -701,14 +704,14 @@ where
                     // StartBlock is handled above, skip.
                     continue;
                 }
-                ParsedTransaction::BatchPostingReport {
+                ParsedTransaction::BatchPostingReport(BatchPostingReportTransaction {
                     batch_timestamp,
                     batch_poster,
                     batch_number,
                     l1_base_fee_estimate,
                     extra_gas,
                     ..
-                } => {
+                }) => {
                     // Delayed message kind=13 contains a batch posting report.
                     // Encode as V1 or V2 based on parent ArbOS version.
                     let report_data =
