@@ -12,7 +12,7 @@ pub fn print_string(bytes: &[u8]) {
 }
 
 pub fn exit(code: u32) -> ! {
-    syscalls::syscall_halt(code as u8)
+    syscalls::syscall_halt(u8::try_from(code).unwrap_or(1))
 }
 
 pub fn dump_elf() {
