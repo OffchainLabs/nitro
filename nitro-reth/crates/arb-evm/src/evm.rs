@@ -8,8 +8,10 @@ use alloy_evm::{
 use alloy_primitives::{Address, B256, Bytes, U256};
 use arb_precompiles::register_arb_precompiles;
 #[cfg(not(target_family = "wasm"))]
+use arb_stylus::config::StylusConfig;
+#[cfg(not(target_family = "wasm"))]
 use arb_stylus::{Gas as StylusGas, meter::MeteredMachine, run::RunProgram};
-use arb_stylus::{StylusEvmApi, StylusFrame, config::StylusConfig};
+use arb_stylus::{StylusEvmApi, StylusFrame};
 use arbos::programs::types::EvmData;
 use revm::{
     ExecuteEvm, InspectEvm, Inspector, SystemCallEvm,
@@ -1427,6 +1429,7 @@ where
     }
     let gas_for_wasm = total_gas - upfront_cost;
 
+    #[cfg(not(target_family = "wasm"))]
     let stylus_config = StylusConfig::new(params.version, params.max_stack_depth, params.ink_price);
 
     let target_addr = inputs.target_address;
@@ -1527,23 +1530,56 @@ where
             Err(abort)
         }
     };
-    // Stylus execution needs the native wasmer runtime; the wasm-side path
-    // arrives with the `programs` request loop (NIT-5603). Abort the block —
-    // executing a Stylus frame any other way would diverge.
     #[cfg(target_family = "wasm")]
     let run: Result<StylusRunOutput, StylusRunAbort> = {
-        // Consumed by the native arm.
-        let _ = (
-            calldata,
-            &fragment_reader,
-            evm_api,
-            evm_data,
-            stylus_config,
-            gas_for_wasm,
+        let program_params = arbos::programs::types::ProgParams {
+            version: params.version,
+            max_depth: params.max_stack_depth,
+            ink_price: params.ink_price,
+            debug_mode: false,
+        };
+        arb_stylus::prepare_program(
+            &module_hash.0,
+            &code_hash.0,
+            params.max_wasm_size,
+            params.page_limit,
+            false,
+            params.version,
+            || {
+                program_wasm(bytecode, &params, fragment_reader).unwrap_or_else(|err| {
+                    panic!(
+                        "failed to get wasm for program, program address: {target_addr}, err: {err}"
+                    )
+                })
+            },
         );
-        tracing::error!(target: "stylus", codehash = %code_hash, "Stylus execution unavailable on wasm");
-        write_pages(parent_open, pages.ever);
-        Err(StylusRunAbort::Fatal)
+        let mut evm_api = evm_api;
+        evm_api.set_pages(pages);
+        write_pages(pages.open, pages.ever);
+        let (gas_left, outcome) = arb_stylus::call_program_loop(
+            &module_hash.0,
+            calldata,
+            gas_for_wasm,
+            &evm_data,
+            &program_params,
+            &mut evm_api,
+        );
+        write_pages(parent_open, evm_api.pages_ever().max(pages.ever));
+        let (kind, output) = outcome.into_data();
+        match UserOutcome::from_u8(u8::from(kind)) {
+            Some(outcome) => Ok(StylusRunOutput {
+                outcome,
+                output: output.into(),
+                gas_left: gas_left.0,
+                sstore_refund: evm_api.sstore_refund(),
+                multi_gas: evm_api.multi_gas(),
+                sub_call_gas: evm_api.sub_call_gas(),
+            }),
+            None => {
+                tracing::error!(target: "stylus", codehash = %code_hash, status = u8::from(kind), "Stylus run aborted");
+                Err(StylusRunAbort::Fatal)
+            }
+        }
     };
     let run = match run {
         Ok(run) => run,
@@ -1619,6 +1655,26 @@ where
     }
 }
 
+/// The program's WASM as activation saw it.
+fn program_wasm(
+    bytecode: &[u8],
+    params: &StylusParams,
+    fragment_reader: impl FnMut(Address) -> Result<Vec<u8>, arb_stylus::StylusError>,
+) -> Result<Vec<u8>, arb_stylus::StylusError> {
+    // A root program's WASM is reconstructed from its fragments.
+    if arb_stylus::is_stylus_root(bytecode) {
+        arb_stylus::get_wasm_from_root(
+            bytecode,
+            params.max_wasm_size,
+            params.max_fragment_count,
+            false,
+            fragment_reader,
+        )
+    } else {
+        arb_stylus::decompress_wasm(bytecode)
+    }
+}
+
 #[cfg(not(target_family = "wasm"))]
 /// Fetches the program's compiled module from the process-wide cache,
 /// compiling and inserting it on a miss. Keyed by module hash, independent of
@@ -1639,19 +1695,7 @@ fn load_module(
         return Ok(loaded);
     }
 
-    // A root program's WASM is reconstructed from its fragments.
-    let decompressed_result = if arb_stylus::is_stylus_root(bytecode) {
-        arb_stylus::get_wasm_from_root(
-            bytecode,
-            params.max_wasm_size,
-            params.max_fragment_count,
-            false,
-            fragment_reader,
-        )
-    } else {
-        arb_stylus::decompress_wasm(bytecode)
-    };
-    let decompressed = match decompressed_result {
+    let decompressed = match program_wasm(bytecode, params, fragment_reader) {
         Ok(w) => w,
         // A backing-store failure is an infrastructure error: abort rather
         // than revert, so a transient read error can't pass as a bad program.
