@@ -169,7 +169,17 @@ func TestFilteredTxWaitSignalsOnDrop(t *testing.T) {
 
 	haltFilteredTx(engine, []common.Hash{{1}})
 	changefeedtest.RequireSignal(t, changed, "halt")
-	delayedSequencerFilteredTxWaitSeconds.Update(30)
+	engine.delayedMsgsMutex.Lock()
+	engine.waitingForFilteredTx.FirstSeen = time.Now().Add(-time.Minute)
+	engine.delayedMsgsMutex.Unlock()
+	engine.updateFilteredTxWaitMetric(false)
+	if got := delayedSequencerFilteredTxWaitSeconds.Snapshot().Value(); got != 0 {
+		t.Fatalf("while halted and not sequencing: filtered_tx_wait_seconds=%d, want 0", got)
+	}
+	engine.updateFilteredTxWaitMetric(true)
+	if got := delayedSequencerFilteredTxWaitSeconds.Snapshot().Value(); got < 60 {
+		t.Fatalf("while halted: filtered_tx_wait_seconds=%d, want at least 60", got)
+	}
 	dropFilteredTx(engine)
 	changefeedtest.RequireSignal(t, changed, "drop")
 	if hashes, waiting := engine.WaitingForFilteredTx(t); waiting {

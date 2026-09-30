@@ -1896,7 +1896,9 @@ func (s *Sequencer) StartSequencing(ctx context.Context) (*execution.SequencedMs
 	s.nonceFailures.Resize(config.NonceFailureCacheSize)
 	s.expireNonceFailures()
 
-	if !s.IsActive() {
+	active := s.IsActive()
+	s.execEngine.updateFilteredTxWaitMetric(active)
+	if !active {
 		return nil, min(config.PollInterval, config.MaxBlockSpeed)
 	}
 
