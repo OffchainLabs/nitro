@@ -66,7 +66,7 @@ func TestRevalidationForSpecifiedRange(t *testing.T) {
 	lastBlock, err := nodeB.Client.BlockByNumber(ctx, nil)
 	Require(t, err)
 	// message index is the same as the block number here
-	if !nodeB.ConsensusNode.BlockValidator.WaitForPos(t, ctx, arbutil.MessageIndex(lastBlock.NumberU64()), 5*time.Minute) {
+	if !nodeB.ConsensusNode.BlockValidator.WaitForPos(ctx, arbutil.MessageIndex(lastBlock.NumberU64()), 5*time.Minute) {
 		Fatal(t, "nodeB did not validate up to the chain head")
 	}
 
@@ -108,7 +108,7 @@ func TestRevalidationStartBatchDoesNotExist(t *testing.T) {
 	lastBlock, err := builder.L2.Client.BlockByNumber(ctx, nil)
 	Require(t, err)
 	// message index is the same as the block number here
-	if !builder.L2.ConsensusNode.BlockValidator.WaitForPos(t, ctx, arbutil.MessageIndex(lastBlock.NumberU64()), time.Minute*2) {
+	if !builder.L2.ConsensusNode.BlockValidator.WaitForPos(ctx, arbutil.MessageIndex(lastBlock.NumberU64()), time.Minute*2) {
 		Fatal(t, "validation did not progress past the bad revalidation start batch")
 	}
 }
@@ -150,7 +150,7 @@ func TestRevalidationDoesNotMoveValidationForward(t *testing.T) {
 	lastBlock, err := nodeC.Client.BlockByNumber(ctx, nil)
 	Require(t, err)
 	// message index is the same as the block number here
-	if !nodeC.ConsensusNode.BlockValidator.WaitForPos(t, ctx, arbutil.MessageIndex(lastBlock.NumberU64()), time.Minute) {
+	if !nodeC.ConsensusNode.BlockValidator.WaitForPos(ctx, arbutil.MessageIndex(lastBlock.NumberU64()), time.Minute) {
 		Fatal(t, "validation did not progress after the refused revalidation range")
 	}
 }

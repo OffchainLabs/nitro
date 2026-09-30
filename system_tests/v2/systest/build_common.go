@@ -75,29 +75,98 @@ func buildL2Node(t *testing.T, ctx context.Context, spec Spec, overrides overrid
 	t.Helper()
 
 	nodeConfig, chainConfig, execCfg, stackCfg := seedConfigs(t, spec, overrides, arbnode.ConfigDefaultL2Test())
+	addressFilter := newAddressFilter(t, spec, execCfg)
 
 	var rb rollbackGuard
 	defer rb.run()
 
-	l2Info, stack, executionDB, consensusDB, blockchain := createBlockChain(
-		t, chainConfig, stackCfg, execCfg, nil, spec.arbOSInit, overrides.InitData)
-	rb.stage(func() { blockchain.Stop(); closeStack("l2", stack) })
-
-	execNode, fatalCh := newExecNode(t, ctx, "l2", stack, executionDB, blockchain, execCfg, nil, nil)
-	consensusNode := newConsensusNode(t, ctx, "l2", stack, execNode, consensusDB, nodeConfig, blockchain.Config(),
-		nil, nil, nil, nil, nil, fatalCh, containers.None[daprovider.BlobReader](), latestWasmModuleRoot(t), nil)
-
-	if err := consensusNode.TxStreamer.AddFakeInitMessage(); err != nil {
-		t.Fatalf("AddFakeInitMessage: %v", err)
-	}
-
 	e := newEnv(t, ctx, spec)
-	handle, fullCleanup := startNode(t, ctx, &rb, e, "l2", l2Info, stack, execNode, consensusNode, fatalCh, nil)
-	becomeChainOwner(t, ctx, spec, handle.Client, l2Info)
-	e.L2 = handle
+	l2Info := newL2Info(t, chainConfig, overrides.InitData)
+	h := &L2Handle{
+		ChainHandle:   ChainHandle{Info: l2Info, e: e, name: "l2"},
+		addressFilter: addressFilter,
+		boot: &nodeBoot{
+			t: t, ctx: ctx,
+			nodeCfg: nodeConfig, execCfg: execCfg, stackCfg: stackCfg, chainCfg: chainConfig, arbOSInit: spec.arbOSInit,
+			initData: l2Info.ArbInitData, wasmRoot: latestWasmModuleRoot(t),
+		},
+	}
+	bootNode(h)
+	rb.stage(h.Stop)
+	becomeChainOwner(t, ctx, spec, h.Client, h.Info)
+	e.L2 = h
 
 	rb.commit()
-	return e, fullCleanup
+	return e, h.Stop
+}
+
+// nodeBoot is everything bootNode needs to start an L2 node, kept on the handle
+// so the node can start again on the same data directory.
+type nodeBoot struct {
+	t   *testing.T
+	ctx context.Context
+
+	nodeCfg   *arbnode.Config
+	execCfg   *gethexec.Config
+	stackCfg  *node.Config
+	chainCfg  *params.ChainConfig
+	arbOSInit *params.ArbOSInit
+	// initData is the genesis allocation as first built, which a later
+	// GenerateGenesisAccount on the handle's Info must not change.
+	initData statetransfer.ArbosInitializationInfo
+
+	// initMsg and l1Client are nil on an L2-only node.
+	initMsg  *arbostypes.ParsedInitMessage
+	l1Client *ethclient.Client
+
+	addresses       *chaininfo.RollupAddresses
+	validatorTxOpts *bind.TransactOpts
+	posterTxOpts    *bind.TransactOpts
+	dataSigner      signature.DataSignerFunc
+	blobReader      containers.Option[daprovider.BlobReader]
+	wasmRoot        common.Hash
+}
+
+// bootNode opens h's databases and starts its nodes from h.boot, closing what it
+// opened if the boot fails.
+func bootNode(h *L2Handle) {
+	b := h.boot
+	t := b.t
+	t.Helper()
+	var rb rollbackGuard
+	defer rb.run()
+
+	// Stop cancels this ctx before shutting the node down, which lets the fatal
+	// watcher suppress shutdown's context errors as it does at teardown.
+	ctx, cancel := context.WithCancel(b.ctx)
+	rb.stage(cancel)
+	stack, executionDB, consensusDB, blockchain := createBlockChain(
+		t, b.chainCfg, b.stackCfg, b.execCfg, b.initMsg, b.arbOSInit, &b.initData)
+	rb.stage(func() { cancel(); blockchain.Stop(); closeStack(h.name, stack) })
+
+	var parentChain *parent.ParentChain
+	if b.l1Client != nil {
+		parentChain = newParentChain(t, ctx, b.l1Client, b.nodeCfg)
+	}
+	execNode, fatalCh := newExecNode(t, ctx, h.name, stack, executionDB, blockchain, b.execCfg, b.l1Client, parentChain)
+	consensusNode := newConsensusNode(t, ctx, h.name, stack, execNode, consensusDB, b.nodeCfg, blockchain.Config(),
+		b.l1Client, b.addresses, b.validatorTxOpts, b.posterTxOpts, b.dataSigner, fatalCh, b.blobReader, b.wasmRoot, parentChain)
+
+	if b.initMsg == nil {
+		count, err := consensusNode.TxStreamer.GetMessageCount()
+		if err != nil {
+			t.Fatalf("%s GetMessageCount: %v", h.name, err)
+		}
+		// A restarted L2-only node already holds its init message as message 0.
+		if count == 0 {
+			if err := consensusNode.TxStreamer.AddFakeInitMessage(); err != nil {
+				t.Fatalf("AddFakeInitMessage: %v", err)
+			}
+		}
+	}
+
+	startNode(t, ctx, cancel, &rb, h, stack, execNode, consensusNode, fatalCh)
+	rb.commit()
 }
 
 // chainConfigForSpec returns the dev-test chain config with the spec's ArbOS
@@ -153,6 +222,16 @@ func applyOverrides(o overrides, nodeCfg *arbnode.Config, execCfg *gethexec.Conf
 	}
 }
 
+// newL2Info returns the L2 accounts with the InitData overrides applied to the
+// genesis allocation.
+func newL2Info(t *testing.T, chainConfig *params.ChainConfig, initData []func(*statetransfer.ArbosInitializationInfo)) *arbtest.BlockchainTestInfo {
+	l2Info := arbtest.NewArbTestInfo(t, chainConfig.ChainID)
+	for _, f := range initData {
+		f(&l2Info.ArbInitData)
+	}
+	return l2Info
+}
+
 // createBlockChain builds the L2 stack, DBs, and blockchain. A nil initMsg
 // synthesizes the L2-only fake message; L1 topologies pass the real one.
 func createBlockChain(
@@ -162,18 +241,13 @@ func createBlockChain(
 	execCfg *gethexec.Config,
 	initMsg *arbostypes.ParsedInitMessage,
 	arbOSInit *params.ArbOSInit,
-	initData []func(*statetransfer.ArbosInitializationInfo),
-) (*arbtest.BlockchainTestInfo, *node.Node, ethdb.Database, ethdb.Database, *core.BlockChain) {
+	initData *statetransfer.ArbosInitializationInfo,
+) (*node.Node, ethdb.Database, ethdb.Database, *core.BlockChain) {
 	t.Helper()
 
 	var stack *node.Node
 	var rb rollbackGuard
 	defer rb.run()
-
-	l2Info := arbtest.NewArbTestInfo(t, chainConfig.ChainID)
-	for _, f := range initData {
-		f(&l2Info.ArbInitData)
-	}
 
 	var err error
 	stack, err = node.New(stackCfg)
@@ -201,10 +275,10 @@ func createBlockChain(
 		}
 	}
 
-	initReader := statetransfer.NewMemoryInitDataReader(&l2Info.ArbInitData)
+	initReader := statetransfer.NewMemoryInitDataReader(initData)
 	coreCacheConfig := gethexec.DefaultCacheConfigWithExtraFor(&execCfg.Caching, false, false)
 	blockchain, err := gethexec.WriteOrTestBlockChain(
-		executionDB, coreCacheConfig, initReader, chainConfig, arbOSInit, nil, initMsg,
+		executionDB, coreCacheConfig, initReader, chainConfig, arbOSInit, liveTracer(t, execCfg), initMsg,
 		&gethexec.ConfigDefault.TxIndexer, 0, execCfg.ExposeMultiGas)
 	if err != nil {
 		t.Fatalf("WriteOrTestBlockChain: %v", err)
@@ -215,7 +289,7 @@ func createBlockChain(
 	}
 
 	rb.commit()
-	return l2Info, stack, executionDB, consensusDB, blockchain
+	return stack, executionDB, consensusDB, blockchain
 }
 
 // openStackDB opens a named stack database, or a fresh in-memory one when memory is set.
@@ -275,23 +349,16 @@ func latestWasmModuleRoot(t *testing.T) common.Hash {
 	return locator.LatestWasmModuleRoot()
 }
 
-// startNode wires the built pieces into an L2Handle, starts its nodes with the
-// fatal watcher and clients, and returns the handle plus the full cleanup;
-// closeL1 (nil = none) runs last.
-func startNode(t *testing.T, ctx context.Context, rb *rollbackGuard, e *Env, name string, info *arbtest.BlockchainTestInfo, stack *node.Node, execNode *gethexec.ExecutionNode, consensusNode *arbnode.Node, fatalCh chan error, closeL1 func()) (*L2Handle, func()) {
+// startNode wires the built pieces into h and starts its nodes with the fatal
+// watcher and clients.
+func startNode(t *testing.T, ctx context.Context, cancel context.CancelFunc, rb *rollbackGuard, h *L2Handle, stack *node.Node, execNode *gethexec.ExecutionNode, consensusNode *arbnode.Node, fatalCh chan error) {
 	t.Helper()
-	if closeL1 == nil {
-		closeL1 = func() {}
-	}
-	h := &L2Handle{
-		ChainHandle: ChainHandle{Info: info, e: e, name: name},
-		Stack:       stack,
-		ExecNode:    execNode,
-		Consensus:   consensusNode,
-	}
+	h.Stack = stack
+	h.ExecNode = execNode
+	h.Consensus = consensusNode
 	cleanup, err := execution_consensus.InitAndStartExecutionAndConsensusNodes(ctx, h.Stack, h.ExecNode, h.Consensus)
 	if err != nil {
-		rb.stage(closeL1)
+		rb.stage(cancel)
 		for len(fatalCh) > 0 {
 			t.Logf("%s fatal during InitAndStart: %v", h.name, <-fatalCh)
 		}
@@ -300,19 +367,19 @@ func startNode(t *testing.T, ctx context.Context, rb *rollbackGuard, e *Env, nam
 	// Start the fatal watcher as soon as the nodes run, so a fatal during client
 	// setup or becomeChainOwner is reported rather than buffered then possibly lost.
 	stopWatcher := startFatalWatcher(ctx, t, fatalCh)
-	rb.stage(func() { cleanup(); stopWatcher(); closeL1() })
+	rb.stage(func() { cancel(); cleanup(); stopWatcher() })
 
 	var closeClients func()
 	h.Client, h.HTTPClient, h.WSClient, closeClients = nodeClients(t, h.Stack, h.e.Spec.ExposeRPC)
-	// Stop nodes (joins fatalCh senders) → drain watcher → close clients → close L1.
-	fullCleanup := func() {
+	// Stop nodes (joins fatalCh senders) → drain watcher → close clients.
+	h.stopMu.Lock()
+	h.stop = func() {
+		cancel()
 		cleanup()
 		stopWatcher()
 		closeClients()
-		closeL1()
 	}
-	rb.stage(fullCleanup)
-	return h, fullCleanup
+	h.stopMu.Unlock()
 }
 
 // nodeClients attaches the in-process stack client plus dials the HTTP/WS

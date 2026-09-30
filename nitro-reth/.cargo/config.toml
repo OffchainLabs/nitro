@@ -30,6 +30,7 @@ wasm-check = [
     "wasm32-wasip1",
     "-p", "arb-chainspec",
     "-p", "arb-context",
+    "-p", "arb-crypto",
     "-p", "arb-da-provider",
     "-p", "arb-errors",
     "-p", "arb-evm",

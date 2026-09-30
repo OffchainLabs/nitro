@@ -157,17 +157,9 @@ jobs:
           # (see StartHangDump), collected by the hang-dumps artifact below.
           echo "NITRO_TEST_HANG_DUMP_DIR=$(pwd)/hang-dumps" >> "$GITHUB_ENV"
 
-      # npm intermittently hangs forever after a successful install (NIT-5420),
-      # so bound each attempt (successful builds take at most ~7 min) and retry;
-      # make is incremental, so retries resume where the killed attempt left off.
-      # The script also captures diagnostics from the hung processes before
-      # killing them (see the hang-reports artifact) to report the bug upstream.
       - name: Build
         timeout-minutes: 35
-        env:
-          HANG_REPORT_DIR: ${{ github.workspace }}/hang-reports
-          NODE_OPTIONS: --report-on-signal --report-signal=SIGUSR2 --report-directory=${{ github.workspace }}/hang-reports
-        run: ${{ github.workspace }}/.github/workflows/buildWithRetry.sh
+        run: make -j "$BUILD_JOBS" build test-go-deps
 
       - name: Cache nitro-reth build
         if: inputs.run-systest-reth
@@ -304,6 +296,17 @@ jobs:
           ${{ github.workspace }}/.github/workflows/gotestsum.sh
           --tags cionly --timeout 25m --test_state_scheme path --flaky
           --junitfile test-results/junit-flaky-path.xml
+
+      # gotestsum.sh --flaky would add -run=Flaky, which never matches TestRunner.
+      - name: run flaky v2 system tests
+        if: inputs.run-flaky
+        continue-on-error: true
+        timeout-minutes: 15
+        run: >-
+          ${{ github.workspace }}/.github/workflows/gotestsum.sh
+          --tags systest --packages './system_tests/v2/systest' --timeout 12m --run '^TestRunner$'
+          --junitfile test-results/junit-flaky-systest.xml
+          --systest-args '-systest.flaky -systest.max-weight=16 -systest.matrix.state-scheme=hash,path'
 
       - name: run flaky redis tests
         if: inputs.run-flaky
@@ -475,12 +478,4 @@ jobs:
         with:
           name: ${{ inputs.run-name }}-hang-dumps
           path: hang-dumps/
-          if-no-files-found: ignore
-
-      - name: Upload npm hang diagnostics
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: hang-reports-${{ inputs.run-name }}
-          path: hang-reports/
           if-no-files-found: ignore

@@ -209,8 +209,8 @@ pub enum Opcode {
     SwitchThread,
     /// Validates the DACertificate certificate before allowing ReadPreImage to access it
     ValidateCertificate,
-    /// Gets the end parent chain block hash for MEL
-    GetEndParentChainBlockHash,
+    /// Copies the `ParentChainInput` selected by argument data to the pointer on the stack
+    GetParentChainInput,
 }
 
 impl Opcode {
@@ -325,7 +325,7 @@ impl Opcode {
             Opcode::NewCoThread => 0x8030,
             Opcode::PopCoThread => 0x8031,
             Opcode::SwitchThread => 0x8032,
-            Opcode::GetEndParentChainBlockHash => 0x8033,
+            Opcode::GetParentChainInput => 0x8033,
         }
     }
 
@@ -339,7 +339,7 @@ impl Opcode {
                 | Opcode::ValidateCertificate
                 | Opcode::ReadPreImage
                 | Opcode::ReadInboxMessage
-                | Opcode::GetEndParentChainBlockHash
+                | Opcode::GetParentChainInput
         )
     }
 
@@ -559,6 +559,7 @@ impl Opcode {
             0x8030 => Opcode::NewCoThread,
             0x8031 => Opcode::PopCoThread,
             0x8032 => Opcode::SwitchThread,
+            0x8033 => Opcode::GetParentChainInput,
 
             other => bail!("wavm decode: unknown opcode repr 0x{other:04X}"),
         })

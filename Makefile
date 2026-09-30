@@ -252,7 +252,7 @@ test-go-deps: \
 	$(stylus_test_wasms) \
 	$(arbitrator_stylus_lib) \
 	$(arbitrator_generated_header) \
-	$(patsubst %,$(arbitrator_cases)/%.wasm, global-state read-inboxmsg-10 global-state-wrapper const errored)
+	$(patsubst %,$(arbitrator_cases)/%.wasm, global-state read-inboxmsg-10 global-state-wrapper const errored parent-chain-inputs parent-chain-inputs-wrapper)
 
 .PHONY: build-upstream-geth ## Install the per-fork upstream geth binaries used to run external L1
 build-upstream-geth: $(upstream_geth_binaries)
@@ -710,6 +710,10 @@ contracts/test/prover/proofs/read-inboxmsg-10.json:
 contracts/test/prover/proofs/global-state.json:
 	echo "[]" > $@
 
+# 0x8033 is not in the one-step prover yet (BLK-435).
+contracts/test/prover/proofs/parent-chain-inputs.json:
+	echo "[]" > $@
+
 contracts/test/prover/proofs/forward-test.json: $(arbitrator_cases)/forward-test.wasm $(arbitrator_tests_forward_deps) $(prover_bin)
 	$(prover_bin) $< -o $@ --allow-hostapi $(patsubst %,-l %, $(arbitrator_tests_forward_deps))
 
@@ -769,7 +773,7 @@ contracts/test/prover/proofs/%.json: $(arbitrator_cases)/%.wasm $(prover_bin)
 	@touch $@
 
 .make/yarndeps: $(DEP_PREDICATE) */package.json */yarn.lock $(ORDER_ONLY_PREDICATE) .make
-	npm --prefix safe-smart-account ci
+	./scripts/npm-ci-bounded.sh --prefix safe-smart-account
 	yarn --cwd contracts install
 	yarn --cwd contracts-legacy install
 	+make -C contracts-local install

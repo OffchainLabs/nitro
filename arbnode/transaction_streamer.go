@@ -1500,7 +1500,7 @@ func (s *TransactionStreamer) ResultAtMessageIndex(msgIdx arbutil.MessageIndex) 
 	if msgResult != nil {
 		return msgResult, nil
 	}
-	log.Info(FailedToGetMsgResultFromDB, "msgIdx", msgIdx)
+	log.Debug(FailedToGetMsgResultFromDB, "msgIdx", msgIdx)
 
 	ctx := context.Background()
 	if s.Started() {

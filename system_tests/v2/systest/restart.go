@@ -1,0 +1,69 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+
+package systest
+
+import (
+	"errors"
+	"fmt"
+
+	"github.com/ethereum/go-ethereum/node"
+
+	"github.com/offchainlabs/nitro/arbnode"
+	"github.com/offchainlabs/nitro/execution/gethexec"
+	"github.com/offchainlabs/nitro/util/testhelpers/env"
+)
+
+// RestartOption changes a node's config before Restart starts it again. The
+// change carries over to later restarts.
+type RestartOption func(*nodeBoot)
+
+func RestartWithNodeConfig(f func(*arbnode.Config)) RestartOption {
+	return func(b *nodeBoot) { f(b.nodeCfg) }
+}
+
+func RestartWithExecConfig(f func(*gethexec.Config)) RestartOption {
+	return func(b *nodeBoot) { f(b.execCfg) }
+}
+
+func RestartWithStackConfig(f func(*node.Config)) RestartOption {
+	return func(b *nodeBoot) { f(b.stackCfg) }
+}
+
+// Restart stops the node if it is running and starts it again on the same data
+// directory, replacing h's clients and nodes in place. Call it from the scenario
+// goroutine only. A contract bound to the old Client stops working.
+func (h *L2Handle) Restart(opts ...RestartOption) {
+	h.e.t.Helper()
+	h.e.Require(h.restartable())
+	h.Stop()
+	for _, o := range opts {
+		o(h.boot)
+	}
+	h.e.Require(h.restartable())
+	bootNode(h)
+}
+
+func (h *L2Handle) restartable() error {
+	if h.boot == nil {
+		return fmt.Errorf("systest: Restart does not support %s, which runs on an external execution client", h.name)
+	}
+	if h.e.Spec.FollowerExec != "" {
+		return errors.New("systest: Restart does not support a scenario with an external follower, whose feed URL would go stale; register the scenario with WithRestartableNode()")
+	}
+	if h.boot.stackCfg.DBEngine == env.MemoryDB {
+		return fmt.Errorf("systest: Restart would lose %s's in-memory databases; register the scenario with WithRestartableNode()", h.name)
+	}
+	return nil
+}
+
+// requireRunning fails a post-hook up front when the scenario left a node
+// stopped, which the hook would otherwise report as a stall or a closed client.
+func (e *Env) requireRunning() error {
+	for _, h := range append([]*L2Handle{e.L2}, e.L2Followers...) {
+		if h != nil && h.stopped() {
+			return fmt.Errorf("systest: the scenario left %s stopped; Restart it before returning", h.name)
+		}
+	}
+	return nil
+}

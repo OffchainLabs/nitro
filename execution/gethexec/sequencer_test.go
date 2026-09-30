@@ -16,6 +16,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 
 	"github.com/offchainlabs/nitro/execution"
+	"github.com/offchainlabs/nitro/util/changefeed/changefeedtest"
 	"github.com/offchainlabs/nitro/util/headerreader"
 )
 
@@ -102,7 +103,10 @@ func TestEndSequencingDelayedCommitOutcome(t *testing.T) {
 
 	t.Run("failed commit leaves message queued", func(t *testing.T) {
 		seq := newSequencerWithPendingDelayedCommit(t)
+		changed, unsubscribe := seq.execEngine.SubscribeWaitingForFilteredTx(t)
+		defer unsubscribe()
 		seq.EndSequencing(context.Background(), errors.New("durable write failed"))
+		changefeedtest.RequireNoSignal(t, changed, "halt state after a failed commit")
 		if seq.pendingDelayedMsgCommit {
 			t.Error("pendingDelayedMsgCommit should be cleared")
 		}
@@ -116,7 +120,10 @@ func TestEndSequencingDelayedCommitOutcome(t *testing.T) {
 
 	t.Run("successful commit pops message", func(t *testing.T) {
 		seq := newSequencerWithPendingDelayedCommit(t)
+		changed, unsubscribe := seq.execEngine.SubscribeWaitingForFilteredTx(t)
+		defer unsubscribe()
 		seq.EndSequencing(context.Background(), nil)
+		changefeedtest.RequireSignal(t, changed, "halt resolved by a successful commit")
 		if seq.pendingDelayedMsgCommit {
 			t.Error("pendingDelayedMsgCommit should be cleared")
 		}

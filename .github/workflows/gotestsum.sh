@@ -292,7 +292,9 @@ echo "$cmd"
 # Straight to a file, not through a process substitution: bash does not wait for
 # one, and the panic-guard message is the last thing gotestsum writes before it
 # exits, so the read below would race the tee that carries it.
-eval "$cmd" 2>"$stderr_log"
+# The subshell keeps the redirect off the EXIT trap, whose cat would otherwise
+# copy $stderr_log onto itself, which BSD cat does until the disk fills.
+( eval "$cmd" ) 2>"$stderr_log"
 status=$?
 flush_stderr_once
 

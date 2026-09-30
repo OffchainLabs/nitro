@@ -93,6 +93,16 @@ const (
 	TopologyStakingValidation                 // L1 + sequencer L2 + follower L2 running block validation + staker
 )
 
+// FastConfirmMode selects the rollup's AnyTrustFastConfirmer, if any.
+type FastConfirmMode int
+
+const (
+	FastConfirmOff               FastConfirmMode = iota
+	FastConfirmValidator                         // the staking follower's own validator
+	FastConfirmSafe                              // a Safe both staking followers' validators own, so neither confirms alone
+	FastConfirmSafeWithoutQuorum                 // the same Safe with only the first staker, so its threshold stays out of reach
+)
+
 // Spec is the resolved per-variant config. Scenarios receive it by value on
 // Env.Spec, so any mutation is local to that scenario and affects nothing else.
 type Spec struct {
@@ -112,10 +122,16 @@ type Spec struct {
 	// ExposeRPC exposes HTTP+WS on the L2 stack, populating L2Handle.HTTPClient/WSClient
 	// (Off by default — tests use the in-process Client).
 	ExposeRPC bool
+	// AddressFilter enables transaction filtering on the sequencer, backed by a fake S3 list.
+	AddressFilter bool
 	// arbOSInit seeds ArbOS init params into the L2 genesis. Nil = defaults.
 	arbOSInit *params.ArbOSInit
 	// Validate requests block validation (JIT) for this node.
 	Validate bool
+	// FastConfirm picks the rollup's AnyTrustFastConfirmer. Any mode but
+	// FastConfirmOff stretches the confirmation period out of reach, so only
+	// fast confirmation can advance the confirmed assertion.
+	FastConfirm FastConfirmMode
 	// FollowerExec is the external exec client binary the follower runs on,
 	// attached over RPC. Empty = in-process geth.
 	FollowerExec string

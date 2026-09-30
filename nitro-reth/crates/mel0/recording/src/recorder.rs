@@ -4,8 +4,7 @@
 
 use alloy_primitives::{Address, B256};
 use mel0_chain_storage::{
-    BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, Preimages,
-    array_element_slot, slot, slot_to_u64,
+    AccumulatorReader, AccumulatorReads, AccumulatorRequest, Preimages, record_preimage,
 };
 
 use crate::{
@@ -14,91 +13,78 @@ use crate::{
     proof::{record_header, record_trie_storage_proof},
 };
 
-/// What one accumulator recording read off the Bridge.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AccumulatorReads {
-    /// `delayedInboxAccs.length` — how many delayed messages the bridge holds.
-    pub delayed_count: u64,
-    /// `sequencerInboxAccs.length` — how many batches have been posted.
-    pub batch_count: u64,
-    /// The delayed accumulators asked for, in the order they were requested.
-    pub delayed_accs: Vec<B256>,
-    /// The sequencer accumulators asked for, in the order they were requested.
-    pub sequencer_accs: Vec<B256>,
-}
-
-/// Records everything a replay needs to read the Bridge accumulators as of the
-/// block with hash `block_hash`: the block header, the Bridge account, both
-/// array lengths, and the requested elements of each array.
+/// Records what a replay needs to read the Bridge accumulators at
+/// `block_hash`: the header, then the account, both lengths and the requested
+/// elements in a single `eth_getProof`.
 ///
-/// The block is named by hash because that is what a replay is given: it
-/// resolves the header from the hash and takes the state root from there.
+/// The lengths are always read, since a replay consults them every block.
+/// Indices past the end record an exclusion proof and read as zero, so a
+/// replay can ask for them without a missing-node error.
 ///
-/// The lengths are always read, because a replay consults them on every block
-/// to know how far each array runs; leaving them out would strand it. Indices
-/// past the end are not rejected — they record an exclusion proof and read as
-/// zero, which is exactly how a replay learns the array ended.
-///
-/// Every slot goes into a single `eth_getProof`, so the account proof is
-/// fetched and recorded once rather than once per slot.
+/// On error, nothing is recorded.
 pub async fn read_and_record_bridge_accumulators<P: ParentChainProofReader>(
     reader: &P,
     block_hash: B256,
     bridge: Address,
-    sequencer_indices: &[u64],
-    delayed_indices: &[u64],
+    request: AccumulatorRequest<'_>,
     preimages: &mut Preimages,
 ) -> Result<AccumulatorReads, RecordingError> {
     let header = reader
         .header_by_hash(block_hash)
         .await?
         .ok_or(RecordingError::MissingHeader { block_hash })?;
-    // Ask the header itself which block it is, rather than trusting that the
-    // node answered with the one requested.
+    // Don't trust that the node answered with the block requested.
     if header.hash != block_hash {
         return Err(RecordingError::WrongHeader {
             requested: block_hash,
             returned: header.hash,
         });
     }
-    record_header(preimages, &header)?;
 
-    let mut slots = vec![
-        slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
-        slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
-    ];
-    slots.extend(
-        delayed_indices
-            .iter()
-            .map(|i| array_element_slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, *i)),
-    );
-    slots.extend(
-        sequencer_indices
-            .iter()
-            .map(|i| array_element_slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, *i)),
-    );
+    // Into a scratch map, merged only once every step has passed: each step is
+    // all-or-nothing on its own, but a caller collecting many requests into one
+    // map needs their composition to be too.
+    let mut recorded = Preimages::new();
+    record_header(&mut recorded, &header)?;
 
+    let slots = request.slots();
     let proof = reader
         .account_proof(bridge, slots.clone(), header.hash)
         .await?;
-    let values =
-        record_trie_storage_proof(preimages, header.inner.state_root, bridge, &slots, &proof)?;
+    record_trie_storage_proof(
+        &mut recorded,
+        header.inner.state_root,
+        bridge,
+        &slots,
+        &proof,
+    )?;
 
-    let delayed_end = 2 + delayed_indices.len();
-    Ok(AccumulatorReads {
-        delayed_count: slot_to_u64(values[0]),
-        batch_count: slot_to_u64(values[1]),
-        delayed_accs: values[2..delayed_end].to_vec(),
-        sequencer_accs: values[delayed_end..].to_vec(),
-    })
+    // Answer from the recording, as a replay would, so the two cannot disagree.
+    let reads = AccumulatorReader::open(&recorded, block_hash, bridge)
+        .and_then(|replay| replay.read(request))
+        .map_err(RecordingError::ReadBack)?;
+
+    for (preimage_type, bucket) in recorded {
+        for (hash, value) in bucket {
+            record_preimage(preimages, preimage_type, hash, value);
+        }
+    }
+    Ok(reads)
 }
 
 #[cfg(test)]
 mod tests {
     use alloy_primitives::{U256, keccak256};
+    use alloy_rlp::Decodable;
     use alloy_rpc_types_eth::Header;
-    use mel0_chain_storage::test_utils::{
-        AccountFixture, StateFixture, assert_proven, keccak_bucket,
+    use mel0_chain_storage::{
+        BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, StorageReadError,
+        TrieWalkError, array_element_slot, slot,
+        test_utils::{
+            AccountFixture, DEEP_ACCS, StateFixture, assert_proven, assert_slot_proven,
+            deep_bridge_fixture, deep_delayed_acc, deep_sequencer_acc, header_at, keccak_bucket,
+            word,
+        },
     };
 
     use super::*;
@@ -107,20 +93,14 @@ mod tests {
     const BRIDGE: Address = Address::repeat_byte(0xb0);
     const BLOCK_NUMBER: u64 = 1234;
 
-    /// What the fixture Bridge holds: both array lengths, and one entry in each
-    /// array, at the index it sits at. The arrays are deliberately longer than
-    /// the entries recorded in them, so an index in range and one past the end
-    /// are both reachable.
+    /// What the fixture Bridge holds. The arrays are longer than the entries
+    /// in them, so both an in-range and a past-the-end index are reachable.
     const BATCH_COUNT: u64 = 5;
     const BATCH_INDEX: u64 = 4;
     const BATCH_ACC: u64 = 0xacc4;
     const DELAYED_COUNT: u64 = 3;
     const DELAYED_INDEX: u64 = 2;
     const DELAYED_ACC: u64 = 0xde2;
-
-    fn word(value: u64) -> B256 {
-        B256::from(U256::from(value).to_be_bytes::<32>())
-    }
 
     fn fixture() -> StateFixture {
         StateFixture::build([
@@ -152,22 +132,11 @@ mod tests {
         ])
     }
 
-    /// A header pinned to the fixture's state, whose hash matches its own
-    /// encoding, as a real one does.
     fn header(fixture: &StateFixture) -> Header {
-        let inner = alloy_consensus::Header {
-            number: BLOCK_NUMBER,
-            state_root: fixture.state_root(),
-            ..Default::default()
-        };
-        Header {
-            hash: inner.hash_slow(),
-            inner,
-            ..Default::default()
-        }
+        header_at(BLOCK_NUMBER, fixture.state_root())
     }
 
-    /// The hash the fixture's block is known by — what a replay would be given.
+    /// What a replay would be given.
     fn block_hash(fixture: &StateFixture) -> B256 {
         header(fixture).hash
     }
@@ -198,8 +167,10 @@ mod tests {
             &reader,
             block_hash(&fixture),
             BRIDGE,
-            &[BATCH_INDEX],
-            &[DELAYED_INDEX],
+            AccumulatorRequest {
+                delayed: &[DELAYED_INDEX],
+                sequencer: &[BATCH_INDEX],
+            },
             &mut preimages,
         )
         .await
@@ -210,14 +181,12 @@ mod tests {
             AccumulatorReads {
                 delayed_count: DELAYED_COUNT,
                 batch_count: BATCH_COUNT,
-                delayed_accs: vec![word(DELAYED_ACC)],
-                sequencer_accs: vec![word(BATCH_ACC)],
+                delayed_accs: [(DELAYED_INDEX, word(DELAYED_ACC))].into(),
+                sequencer_accs: [(BATCH_INDEX, word(BATCH_ACC))].into(),
             }
         );
     }
 
-    /// The point of recording: a replay can get from the pinned header to every
-    /// value using the recorded preimages alone.
     #[tokio::test]
     async fn recorded_preimages_carry_a_replay_to_every_value() {
         let fixture = fixture();
@@ -228,8 +197,10 @@ mod tests {
             &reader,
             block_hash(&fixture),
             BRIDGE,
-            &[BATCH_INDEX],
-            &[DELAYED_INDEX],
+            AccumulatorRequest {
+                delayed: &[DELAYED_INDEX],
+                sequencer: &[BATCH_INDEX],
+            },
             &mut preimages,
         )
         .await
@@ -259,12 +230,7 @@ mod tests {
                 DELAYED_ACC,
             ),
         ] {
-            assert_proven(
-                &nodes,
-                storage_root,
-                keccak256(slot),
-                Some(alloy_rlp::encode(U256::from(value))),
-            );
+            assert_slot_proven(&nodes, storage_root, slot, Some(U256::from(value)));
         }
     }
 
@@ -278,8 +244,10 @@ mod tests {
             &reader,
             block_hash(&fixture),
             BRIDGE,
-            &[BATCH_INDEX],
-            &[DELAYED_INDEX],
+            AccumulatorRequest {
+                delayed: &[DELAYED_INDEX],
+                sequencer: &[BATCH_INDEX],
+            },
             &mut preimages,
         )
         .await
@@ -310,8 +278,7 @@ mod tests {
             &reader,
             block_hash(&fixture),
             BRIDGE,
-            &[],
-            &[],
+            AccumulatorRequest::default(),
             &mut preimages,
         )
         .await
@@ -321,16 +288,16 @@ mod tests {
         assert_eq!(reads.batch_count, BATCH_COUNT);
         assert!(reads.delayed_accs.is_empty());
         assert!(reads.sequencer_accs.is_empty());
-        assert_proven(
+        assert_slot_proven(
             &keccak_bucket(&preimages),
             fixture.storage_root(BRIDGE),
-            keccak256(slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT)),
-            Some(alloy_rlp::encode(U256::from(BATCH_COUNT))),
+            slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
+            Some(U256::from(BATCH_COUNT)),
         );
     }
 
-    /// A reader answering any slot from the fixture, so a test can ask for one
-    /// the Bridge does not hold and get the exclusion proof a node would serve.
+    /// Answers any slot from the fixture, so a slot the Bridge does not hold
+    /// comes back as the exclusion proof a node would serve.
     fn fixture_reader(state: &StateFixture) -> MockProofReader {
         let mut mock = MockProofReader::new();
         // `fixture()` is deterministic, so the reader's copy is the same state.
@@ -339,8 +306,8 @@ mod tests {
         mock
     }
 
-    /// How a replay learns an accumulator array has ended: the index reads as
-    /// zero, backed by a recorded exclusion proof rather than a missing node.
+    /// How a replay learns an array has ended: zero, backed by a recorded
+    /// exclusion proof rather than a missing node.
     #[tokio::test]
     async fn an_index_past_the_end_reads_as_zero_with_an_exclusion_proof() {
         let fixture = fixture(); // sequencerInboxAccs.length == 5
@@ -351,15 +318,17 @@ mod tests {
             &reader,
             block_hash(&fixture),
             BRIDGE,
-            &[9],
-            &[],
+            AccumulatorRequest {
+                delayed: &[],
+                sequencer: &[9],
+            },
             &mut preimages,
         )
         .await
         .unwrap();
 
         assert_eq!(reads.batch_count, BATCH_COUNT);
-        assert_eq!(reads.sequencer_accs, vec![B256::ZERO]);
+        assert_eq!(reads.sequencer_accs, [(9, B256::ZERO)].into());
         assert_proven(
             &keccak_bucket(&preimages),
             fixture.storage_root(BRIDGE),
@@ -368,26 +337,198 @@ mod tests {
         );
     }
 
-    /// The shape a replay actually asks for: the last live index and the one
-    /// past it, in a single request.
+    /// An address the fixture does not hold.
+    const ABSENT: Address = Address::repeat_byte(0xde);
+
+    struct RoundTrip {
+        name: &'static str,
+        bridge: Address,
+        delayed: &'static [u64],
+        sequencer: &'static [u64],
+        want: AccumulatorReads,
+    }
+
+    /// Every request shape a replay can ask for, recorded and then read back
+    /// through the reader. The recorder answers from its own recording, so
+    /// these assert the values rather than that the two agree.
     #[tokio::test]
-    async fn a_request_straddling_the_end_of_the_array_reads_both() {
+    async fn a_replay_reads_back_every_request_shape() {
+        // One past the last live index, where a replay learns the array ended.
+        const PAST_END: u64 = BATCH_COUNT;
+        let reads = |delayed: &[(u64, B256)], sequencer: &[(u64, B256)]| AccumulatorReads {
+            delayed_count: DELAYED_COUNT,
+            batch_count: BATCH_COUNT,
+            delayed_accs: delayed.iter().copied().collect(),
+            sequencer_accs: sequencer.iter().copied().collect(),
+        };
+
+        let cases = [
+            RoundTrip {
+                name: "both lists empty",
+                bridge: BRIDGE,
+                delayed: &[],
+                sequencer: &[],
+                want: reads(&[], &[]),
+            },
+            RoundTrip {
+                name: "in range",
+                bridge: BRIDGE,
+                delayed: &[DELAYED_INDEX],
+                sequencer: &[BATCH_INDEX],
+                want: reads(
+                    &[(DELAYED_INDEX, word(DELAYED_ACC))],
+                    &[(BATCH_INDEX, word(BATCH_ACC))],
+                ),
+            },
+            RoundTrip {
+                name: "past the end",
+                bridge: BRIDGE,
+                delayed: &[],
+                sequencer: &[PAST_END],
+                want: reads(&[], &[(PAST_END, B256::ZERO)]),
+            },
+            RoundTrip {
+                name: "straddling the end",
+                bridge: BRIDGE,
+                delayed: &[],
+                sequencer: &[BATCH_INDEX, PAST_END],
+                want: reads(
+                    &[],
+                    &[(BATCH_INDEX, word(BATCH_ACC)), (PAST_END, B256::ZERO)],
+                ),
+            },
+            RoundTrip {
+                // A duplicate collapses: the map is keyed by index.
+                name: "duplicate indices",
+                bridge: BRIDGE,
+                delayed: &[],
+                sequencer: &[BATCH_INDEX, BATCH_INDEX],
+                want: reads(&[], &[(BATCH_INDEX, word(BATCH_ACC))]),
+            },
+            RoundTrip {
+                name: "uneven lists",
+                bridge: BRIDGE,
+                delayed: &[DELAYED_INDEX],
+                sequencer: &[BATCH_INDEX, PAST_END],
+                want: reads(
+                    &[(DELAYED_INDEX, word(DELAYED_ACC))],
+                    &[(BATCH_INDEX, word(BATCH_ACC)), (PAST_END, B256::ZERO)],
+                ),
+            },
+            RoundTrip {
+                name: "absent bridge",
+                bridge: ABSENT,
+                delayed: &[0],
+                sequencer: &[0],
+                want: AccumulatorReads {
+                    delayed_count: 0,
+                    batch_count: 0,
+                    delayed_accs: [(0, B256::ZERO)].into(),
+                    sequencer_accs: [(0, B256::ZERO)].into(),
+                },
+            },
+        ];
+
         let fixture = fixture();
         let reader = fixture_reader(&fixture);
-        let mut preimages = Preimages::new();
+        for case in cases {
+            let request = AccumulatorRequest {
+                delayed: case.delayed,
+                sequencer: case.sequencer,
+            };
+            let mut preimages = Preimages::new();
+            read_and_record_bridge_accumulators(
+                &reader,
+                block_hash(&fixture),
+                case.bridge,
+                request,
+                &mut preimages,
+            )
+            .await
+            .unwrap_or_else(|err| panic!("{}: recording failed: {err}", case.name));
 
-        let reads = read_and_record_bridge_accumulators(
-            &reader,
+            let replayed = AccumulatorReader::open(&preimages, block_hash(&fixture), case.bridge)
+                .and_then(|replay| replay.read(request))
+                .unwrap_or_else(|err| panic!("{}: replay failed: {err}", case.name));
+
+            assert_eq!(replayed, case.want, "{}", case.name);
+        }
+    }
+
+    /// A round trip over a Bridge deep enough that proofs cross branch and
+    /// extension nodes, and an absent index ends at a diverging leaf. The
+    /// shallow fixture's five slots all sit near the storage root.
+    #[tokio::test]
+    async fn a_replay_reads_back_from_a_deep_bridge() {
+        let fixture = deep_bridge_fixture();
+        let mut mock = MockProofReader::new();
+        mock.with_header(header(&fixture))
+            .with_state_fixture(block_hash(&fixture), deep_bridge_fixture());
+
+        // A spread across the arrays, plus two past the end.
+        let present: Vec<u64> = [0, 1, 2, DEEP_ACCS / 2, DEEP_ACCS - 2, DEEP_ACCS - 1].into();
+        let indices: Vec<u64> = present
+            .iter()
+            .copied()
+            .chain([DEEP_ACCS, DEEP_ACCS + 7])
+            .collect();
+        let request = AccumulatorRequest {
+            delayed: &indices,
+            sequencer: &indices,
+        };
+
+        let mut preimages = Preimages::new();
+        read_and_record_bridge_accumulators(
+            &mock,
             block_hash(&fixture),
             BRIDGE,
-            &[BATCH_INDEX, BATCH_COUNT],
-            &[],
+            request,
             &mut preimages,
         )
         .await
         .unwrap();
 
-        assert_eq!(reads.sequencer_accs, vec![word(BATCH_ACC), B256::ZERO]);
+        let replayed = AccumulatorReader::open(&preimages, block_hash(&fixture), BRIDGE)
+            .and_then(|replay| replay.read(request))
+            .unwrap();
+
+        // The premise: this trie has interior structure the shallow one lacks.
+        let kinds: Vec<_> = keccak_bucket(&preimages)
+            .values()
+            .filter_map(|raw| alloy_trie::nodes::TrieNode::decode(&mut &raw[..]).ok())
+            .collect();
+        assert!(
+            kinds
+                .iter()
+                .any(|n| matches!(n, alloy_trie::nodes::TrieNode::Branch(_)))
+                && kinds
+                    .iter()
+                    .any(|n| matches!(n, alloy_trie::nodes::TrieNode::Extension(_))),
+            "recorded proofs should cross branch and extension nodes"
+        );
+
+        assert_eq!(replayed.batch_count, DEEP_ACCS);
+        assert_eq!(replayed.delayed_count, DEEP_ACCS);
+        for index in &indices {
+            let (want_sequencer, want_delayed) = if *index < DEEP_ACCS {
+                (
+                    B256::from(deep_sequencer_acc(*index)),
+                    B256::from(deep_delayed_acc(*index)),
+                )
+            } else {
+                (B256::ZERO, B256::ZERO)
+            };
+            assert_eq!(
+                replayed.sequencer_accs.get(index),
+                Some(&want_sequencer),
+                "sequencer[{index}]"
+            );
+            assert_eq!(
+                replayed.delayed_accs.get(index),
+                Some(&want_delayed),
+                "delayed[{index}]"
+            );
+        }
     }
 
     #[tokio::test]
@@ -421,8 +562,10 @@ mod tests {
             &reader,
             block_hash(&fixture),
             BRIDGE,
-            &[BATCH_INDEX],
-            &[DELAYED_INDEX],
+            AccumulatorRequest {
+                delayed: &[DELAYED_INDEX],
+                sequencer: &[BATCH_INDEX],
+            },
             &mut preimages,
         )
         .await
@@ -430,8 +573,8 @@ mod tests {
 
         assert!(matches!(err, RecordingError::ParentChain(_)));
         assert!(err.to_string().contains("boom"));
-        // The header is recorded before the read; nothing from the read itself.
-        assert_eq!(keccak_bucket(&preimages).len(), 1);
+        // Not even the header, which is recorded before the proof is fetched.
+        assert!(preimages.is_empty());
     }
 
     #[tokio::test]
@@ -444,8 +587,7 @@ mod tests {
             &reader,
             B256::repeat_byte(0xef),
             BRIDGE,
-            &[],
-            &[],
+            AccumulatorRequest::default(),
             &mut preimages,
         )
         .await
@@ -458,25 +600,29 @@ mod tests {
         assert!(preimages.is_empty());
     }
 
-    /// A header that does not hash to the hash it claims is a fault of its own,
-    /// distinct from the wrong-block case below: the node answered for the block
-    /// asked for, but the bytes it served are not that block's.
+    /// Distinct from the wrong-block case below: the node answered for the
+    /// block asked for, but its bytes are not that block's.
     #[tokio::test]
     async fn a_header_that_does_not_match_its_hash_is_refused_before_any_read() {
         let fixture = fixture();
         let claimed = B256::repeat_byte(0x66);
-        // Registered under the claimed hash, so the block-identity check passes
-        // and the header's own consistency check must catch it.
+        // Registered under the claimed hash, so only the header's own
+        // consistency check can catch it.
         let mut liar = header(&fixture);
         liar.hash = claimed;
         let mut reader = MockProofReader::new();
         reader.with_header(liar);
         let mut preimages = Preimages::new();
 
-        let err =
-            read_and_record_bridge_accumulators(&reader, claimed, BRIDGE, &[], &[], &mut preimages)
-                .await
-                .unwrap_err();
+        let err = read_and_record_bridge_accumulators(
+            &reader,
+            claimed,
+            BRIDGE,
+            AccumulatorRequest::default(),
+            &mut preimages,
+        )
+        .await
+        .unwrap_err();
 
         assert!(matches!(
             err,
@@ -489,13 +635,10 @@ mod tests {
         assert!(reader.proof_calls().is_empty());
     }
 
-    /// The hash identifies the block, so a node answering with a different one
-    /// — a perfectly valid block, just not the one asked for — must be refused
-    /// before anything is read against its state.
+    /// A valid block, just not the one asked for; refused before any read.
     #[tokio::test]
     async fn a_header_for_another_block_is_refused() {
-        /// Answers every header lookup with the one block it holds, and counts
-        /// proof fetches so the test can show none were made.
+        /// Answers every header lookup with its one block; counts proof fetches.
         struct AnotherBlock {
             header: Header,
             proof_fetches: std::sync::atomic::AtomicUsize,
@@ -529,10 +672,15 @@ mod tests {
         let wanted = B256::repeat_byte(0x5a);
 
         let mut preimages = Preimages::new();
-        let err =
-            read_and_record_bridge_accumulators(&reader, wanted, BRIDGE, &[], &[], &mut preimages)
-                .await
-                .unwrap_err();
+        let err = read_and_record_bridge_accumulators(
+            &reader,
+            wanted,
+            BRIDGE,
+            AccumulatorRequest::default(),
+            &mut preimages,
+        )
+        .await
+        .unwrap_err();
 
         assert!(matches!(
             err,
@@ -549,15 +697,14 @@ mod tests {
         );
     }
 
-    /// The split-boundary fixture: arrays whose recorded entries start at
-    /// index 0, so an uneven request pins where one array ends.
+    /// The split-boundary fixture: entries from index 0, so an uneven request
+    /// pins where one array ends.
     const SPLIT_BATCH_COUNT: u64 = 7;
     const SPLIT_BATCH_ACCS: [u64; 3] = [0x50, 0x51, 0x52];
     const SPLIT_DELAYED_COUNT: u64 = 9;
     const SPLIT_DELAYED_ACCS: [u64; 1] = [0xd0];
 
-    /// The two arrays are sliced out of one flat list of values, so their
-    /// boundary is only pinned when the two index lists differ in length.
+    /// The boundary between the two arrays is only pinned by uneven requests.
     #[tokio::test]
     async fn the_two_arrays_are_split_at_the_right_boundary() {
         let fixture = StateFixture::build([AccountFixture::with_storage(
@@ -603,15 +750,16 @@ mod tests {
             .with_header(header.clone())
             .with_proof(header.hash, fixture.eip1186_response(BRIDGE, &slots));
 
-        // One delayed index, three sequencer indices: a boundary that only
-        // lands correctly if it is taken from the delayed list's length.
+        // One delayed, three sequencer: only right if split at the delayed length.
         let mut preimages = Preimages::new();
         let reads = read_and_record_bridge_accumulators(
             &reader,
             block_hash(&fixture),
             BRIDGE,
-            &[0, 1, 2],
-            &[0],
+            AccumulatorRequest {
+                delayed: &[0],
+                sequencer: &[0, 1, 2],
+            },
             &mut preimages,
         )
         .await
@@ -622,9 +770,111 @@ mod tests {
             AccumulatorReads {
                 delayed_count: SPLIT_DELAYED_COUNT,
                 batch_count: SPLIT_BATCH_COUNT,
-                delayed_accs: vec![word(SPLIT_DELAYED_ACCS[0])],
-                sequencer_accs: SPLIT_BATCH_ACCS.iter().copied().map(word).collect(),
+                delayed_accs: [(0, word(SPLIT_DELAYED_ACCS[0]))].into(),
+                sequencer_accs: SPLIT_BATCH_ACCS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, a)| (i as u64, word(*a)))
+                    .collect(),
             }
         );
+    }
+    /// Record, read back, and have an independent oracle agree with both.
+    #[tokio::test]
+    async fn a_replay_reads_back_exactly_what_the_recorder_returned() {
+        let fixture = fixture();
+        let reader = reader(&fixture);
+        let mut preimages = Preimages::new();
+
+        let recorded = read_and_record_bridge_accumulators(
+            &reader,
+            block_hash(&fixture),
+            BRIDGE,
+            AccumulatorRequest {
+                delayed: &[2],
+                sequencer: &[4],
+            },
+            &mut preimages,
+        )
+        .await
+        .unwrap();
+
+        let replayed = AccumulatorReader::open(&preimages, block_hash(&fixture), BRIDGE)
+            .unwrap()
+            .read(AccumulatorRequest {
+                delayed: &[2],
+                sequencer: &[4],
+            })
+            .unwrap();
+        assert_eq!(replayed, recorded);
+
+        let nodes = keccak_bucket(&preimages);
+        let storage_root = fixture.storage_root(BRIDGE);
+        for (slot, value) in [
+            (
+                slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
+                word(replayed.delayed_count),
+            ),
+            (
+                slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
+                word(replayed.batch_count),
+            ),
+            (
+                array_element_slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, 4),
+                replayed.sequencer_accs[&4],
+            ),
+            (
+                array_element_slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, 2),
+                replayed.delayed_accs[&2],
+            ),
+        ] {
+            assert_slot_proven(
+                &nodes,
+                storage_root,
+                slot,
+                Some(U256::from_be_bytes(value.0)),
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn reading_an_index_the_recorder_was_not_asked_for_is_incomplete() {
+        let fixture = fixture();
+        let reader = reader(&fixture);
+        let mut preimages = Preimages::new();
+        read_and_record_bridge_accumulators(
+            &reader,
+            block_hash(&fixture),
+            BRIDGE,
+            AccumulatorRequest::default(),
+            &mut preimages,
+        )
+        .await
+        .unwrap();
+
+        let replay = AccumulatorReader::open(&preimages, block_hash(&fixture), BRIDGE).unwrap();
+
+        assert_eq!(replay.batch_count().unwrap(), BATCH_COUNT);
+        // The element's own leaf is what was never recorded, not some earlier
+        // node: the walk reaches the storage root and stops below it.
+        let unrecorded = |result| {
+            matches!(
+                &result,
+                Err(StorageReadError::SlotUnresolved { slot, source, .. })
+                    if *slot == array_element_slot(
+                        BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT,
+                        BATCH_INDEX,
+                    ) && matches!(**source, TrieWalkError::MissingNode { .. })
+            )
+        };
+        assert!(unrecorded(replay.sequencer_acc(BATCH_INDEX).map(|_| ())));
+        assert!(unrecorded(
+            replay
+                .read(AccumulatorRequest {
+                    delayed: &[],
+                    sequencer: &[BATCH_INDEX],
+                })
+                .map(|_| ())
+        ));
     }
 }

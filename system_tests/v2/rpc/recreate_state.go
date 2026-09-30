@@ -4,9 +4,12 @@
 package rpc
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math/big"
+	"runtime"
+	"strings"
 	"time"
 
 	"github.com/ethereum/go-ethereum/arbitrum"
@@ -16,6 +19,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/ethereum/go-ethereum/trie"
 
 	"github.com/offchainlabs/nitro/execution/gethexec"
@@ -26,12 +30,18 @@ import (
 // #nosec G115
 var depthGasLimit = int64(256 * util.NormalizeL2GasForL1GasInitial(800_000, params.GWei))
 
-var recreateStateOpts = systest.Compose(
+var hashSmallBlocksOpts = systest.Compose(
 	systest.WithStateScheme(systest.StateSchemeHash),
 	systest.WithoutChainOwner(),
 	systest.WithExecConfigOverride(func(cfg *gethexec.Config) {
 		cfg.Sequencer.MaxBlockSpeed = 5 * time.Millisecond
 		cfg.Sequencer.MaxTxDataSize = 150 // 1 test tx ~= 110
+	}),
+)
+
+var recreateStateOpts = systest.Compose(
+	hashSmallBlocksOpts,
+	systest.WithExecConfigOverride(func(cfg *gethexec.Config) {
 		cfg.Caching.Archive = true
 		// disable trie/Database.cleans cache, so as states removed from ChainDb won't be cached there
 		cfg.Caching.TrieCleanCache = 0
@@ -61,7 +71,27 @@ var recreateStateTests = []systest.Scenario{
 		recreateStateOpts, maxRecreateDepth(arbitrum.InfiniteMaxRecreateStateDepth)),
 	systest.Test(testRunRecreateStateForRPCBlockNotFoundWhileRecreating,
 		recreateStateOpts, maxRecreateDepth(arbitrum.InfiniteMaxRecreateStateDepth)),
+	systest.Test(testGettingState, systest.Named("GettingStateFullNode"), gettingStateOpts),
+	systest.Test(testGettingState, systest.Named("GettingStateSparseArchiveNode"), gettingStateOpts,
+		systest.WithExecConfigOverride(func(cfg *gethexec.Config) {
+			cfg.Caching.Archive = true
+			cfg.Caching.MaxNumberOfBlocksToSkipStateSaving = 128
+		})),
+	systest.Test(testRunStateAndHeaderForRecentBlock, systest.WithL1(),
+		systest.WithExecConfigOverride(func(cfg *gethexec.Config) {
+			cfg.Caching.Archive = true
+			cfg.RPC.MaxRecreateStateDepth = 0
+		})),
 }
+
+var gettingStateOpts = systest.Compose(
+	hashSmallBlocksOpts,
+	systest.WithL1(),
+	systest.WithExecConfigOverride(func(cfg *gethexec.Config) {
+		cfg.Caching.SnapshotCache = 0 // disable snapshots
+		cfg.Caching.BlockAge = 0      // use only Caching.BlockCount to keep only last N blocks in dirties cache, no matter how new they are
+	}),
+)
 
 func testRecreateStateForRPC(wantErr error) systest.Scenario {
 	return func(env *systest.Env) {
@@ -90,6 +120,60 @@ func testRecreateStateForRPC(wantErr error) systest.Scenario {
 		env.Require(err)
 		env.EqualBig(expectedBalance, balance, "unexpected balance result for last block")
 	}
+}
+
+// testGettingState checks that a state read at the head outlives the Caching.BlockCount
+// blocks that flush it from the dirties cache, and is pruned once dropped.
+func testGettingState(env *systest.Env) {
+	bc, _ := makeSomeTransfers(env, 16)
+	api := env.L2.ExecNode.Backend.APIBackend()
+	header := bc.CurrentBlock()
+	env.NotNil(header, "failed to get current block header")
+	addr := env.L2.Info.GetAddress("User2")
+	// #nosec G115
+	headNumber := rpc.BlockNumber(header.Number.Uint64())
+
+	state, _, err := api.StateAndHeaderByNumber(env.Ctx, headNumber)
+	env.Require(err)
+	env.True(state.Exist(addr), "User2 address does not exist in the state")
+	env.Require(state.Error())
+	// Get the state again to avoid caching
+	state, _, err = api.StateAndHeaderByNumber(env.Ctx, headNumber)
+	env.Require(err)
+
+	makeSomeTransfers(env, gethexec.DefaultCachingConfig.BlockCount)
+	// force garbage collection to check if it won't break anything
+	runtime.GC()
+	env.True(state.Exist(addr), "User2 address does not exist in the state")
+	env.Require(state.Error())
+
+	// force garbage collection of StateDB object, what should cause the state finalizer to run
+	state = nil
+	// The finalizer runs after a collection rather than during it, so one runtime.GC isn't enough.
+	env.WaitFor("head state to be released", func() bool {
+		runtime.GC()
+		_, err = bc.StateAt(header)
+		return err != nil
+	})
+	expectedErr := &trie.MissingNodeError{}
+	env.True(errors.As(err, &expectedErr), "StateAt failed with unexpected error: %v", err)
+}
+
+// regression test for issue caused by accessing block state that has just been committed to TrieDB but not yet referenced in core.BlockChain.writeBlockWithState (here called state of "recent" block)
+// before the corresponding fix, access to the recent block state caused premature garbage collection of the head block state
+func testRunStateAndHeaderForRecentBlock(env *systest.Env) {
+	api := env.L2.ExecNode.Backend.APIBackend()
+	probeRecentBlocks(env, func(ctx context.Context, blockHash common.Hash) (bool, error) {
+		_, _, err := api.StateAndHeaderByNumberOrHash(ctx, rpc.BlockNumberOrHash{BlockHash: &blockHash})
+		if err == nil {
+			return true, nil
+		}
+		// The block's canonical hash isn't written until writeBlockWithState finishes.
+		if strings.Contains(err.Error(), "ahead of current block") {
+			return false, nil
+		}
+		return false, err
+	})
 }
 
 func testRunRecreateStateForRPCMissingBlockParent(env *systest.Env) {
@@ -160,7 +244,9 @@ func testRunRecreateStateForRPCBlockNotFoundWhileRecreating(env *systest.Env) {
 // makeSomeTransfers seeds User2 and mines txCount transfer blocks, returning
 // the exec node's blockchain and chain database.
 func makeSomeTransfers(env *systest.Env, txCount uint64) (*core.BlockChain, ethdb.Database) {
-	env.L2.Info.GenerateAccount("User2")
+	if !env.L2.Info.HasAccount("User2") {
+		env.L2.Info.GenerateAccount("User2")
+	}
 	txs := make([]*types.Transaction, 0, txCount)
 	for range txCount {
 		txs = append(txs, env.L2.Info.PrepareTx("Owner", "User2", env.L2.Info.TransferGas, common.Big1, nil))

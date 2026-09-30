@@ -68,7 +68,7 @@ func waitForSafeBlock(ctx context.Context, client *ethclient.Client, target *big
 			return nil
 		}
 		select {
-		case <-time.After(headerreader.TestConfig.Dangerous.WaitForTxApprovalSafePoll):
+		case <-time.After(headerreader.TestConfig.Dangerous.WaitForTxApprovalSafePoll): //nolint:forbidigo // the safe tag has no signal yet (NIT-5943)
 		case <-ctx.Done():
 			return ctx.Err()
 		}

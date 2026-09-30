@@ -8,6 +8,7 @@ members = [
     "crates/arb-consensus/mel",
     "crates/arb-consensus/mel/types",
     "crates/arb-consensus/parent-chain-client",
+    "crates/arb-crypto",
     "crates/arb-storage",
     "crates/arb-storage-errors",
     "crates/arb-errors",
@@ -32,6 +33,7 @@ members = [
     "crates/mel0/recording",
     "bin/arb-reth",
     "bin/arb-replay",
+    "bin/arb-replay-abi",
     "bin/arb-test",
 ]
 resolver = "3"
@@ -47,6 +49,8 @@ version = "0.1.5"
 [workspace.dependencies]
 # Internal crates
 arb-primitives = { path = "crates/arb-primitives" }
+arb-crypto = { path = "crates/arb-crypto" }
+arb-replay-abi = { path = "bin/arb-replay-abi" }
 arb-chainspec = { path = "crates/arb-chainspec" }
 arb-context = { path = "crates/arb-context" }
 arb-da-provider = { path = "crates/arb-consensus/da-provider" }
@@ -292,3 +296,8 @@ inherits = "release"
 lto = false
 codegen-units = 256
 incremental = true
+
+[profile.profiling]
+inherits = "release"
+debug = "full"
+strip = "none"

@@ -12,7 +12,7 @@ use lazy_static::lazy_static;
 use crate::{
     binary,
     internal_func::InternalFunc,
-    machine::{Function, InboxIdentifier},
+    machine::{Function, InboxIdentifier, ParentChainInput},
     programs::{StylusData, config::FIXED_MEMORY_FILL_VERSION},
     utils,
     value::{ArbValueType, FunctionType},
@@ -30,6 +30,7 @@ pub enum Hostio {
     WavmGetGlobalStateU64,
     WavmSetGlobalStateU64,
     WavmGetEndParentChainBlockHash,
+    WavmGetMelConfigAddress,
     WavmValidateCertificate,
     WavmReadKeccakPreimage,
     WavmReadSha256Preimage,
@@ -80,6 +81,7 @@ impl FromStr for Hostio {
             ("env", "wavm_get_globalstate_u64") => WavmGetGlobalStateU64,
             ("env", "wavm_set_globalstate_u64") => WavmSetGlobalStateU64,
             ("env", "wavm_get_end_parent_chain_block_hash") => WavmGetEndParentChainBlockHash,
+            ("env", "wavm_get_mel_config_address") => WavmGetMelConfigAddress,
             ("env", "wavm_validate_certificate") => WavmValidateCertificate,
             ("env", "wavm_read_keccak_256_preimage") => WavmReadKeccakPreimage,
             ("env", "wavm_read_sha2_256_preimage") => WavmReadSha256Preimage,
@@ -144,6 +146,7 @@ impl Hostio {
             WavmGetGlobalStateU64            => func!([I32], [I64]),
             WavmSetGlobalStateU64            => func!([I32, I64]),
             WavmGetEndParentChainBlockHash => func!([I32]),
+            WavmGetMelConfigAddress          => func!([I32]),
             WavmValidateCertificate          => func!([I32, I32], [I32]),
             WavmReadKeccakPreimage           => func!([I32, I32], [I32]),
             WavmReadSha256Preimage           => func!([I32, I32], [I32]),
@@ -244,7 +247,11 @@ impl Hostio {
             }
             WavmGetEndParentChainBlockHash => {
                 opcode!(LocalGet, 0);
-                opcode!(GetEndParentChainBlockHash);
+                opcode!(GetParentChainInput, ParentChainInput::TargetBlockHash);
+            }
+            WavmGetMelConfigAddress => {
+                opcode!(LocalGet, 0);
+                opcode!(GetParentChainInput, ParentChainInput::MelConfigAddress);
             }
             WavmValidateCertificate => {
                 opcode!(LocalGet, 0); // hash
