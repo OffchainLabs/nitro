@@ -10,11 +10,8 @@ description = "revm Database answering from a preimage oracle: the replay binary
 
 [dependencies]
 alloy-primitives = { workspace = true, features = ["std"] }
-# `EMPTY_ROOT_HASH`, the storage root of an account that has none.
 alloy-trie = { workspace = true }
-# The host-side oracle `OracleResolver` adapts.
 arb-wavmio = { workspace = true }
-# The content-addressed trie walk and header resolution.
 mel0-chain-storage = { workspace = true }
 revm = { workspace = true }
 thiserror = { workspace = true }
