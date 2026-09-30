@@ -23,3 +23,5 @@ func TestCallDepth(t *testing.T) { systest.RunScenarios(t, callDepthTests) }
 func TestRPCActivation(t *testing.T) { systest.RunScenarios(t, rpcActivationTests) }
 
 func TestStorageCacheLimit(t *testing.T) { systest.RunScenarios(t, storageCacheLimitTests) }
+
+func TestStorageMemory(t *testing.T) { systest.RunScenarios(t, storageMemoryTests) }

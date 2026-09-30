@@ -453,7 +453,7 @@ func TestRecordBlockSdkStorage(t *testing.T) {
 	defer cleanup()
 
 	// sdk-storage mirrors the Solidity SdkStorage contract's ABI, so it is
-	// driven with that contract's calldata (see testSdkStorage).
+	// driven with that contract's calldata, as system_tests/v2/stylus's ProgramSdkStorage is.
 	program := deployWasm(t, builder.ctx, auth, builder.L2.Client, rustFile("sdk-storage"))
 	populate := crypto.Keccak256([]byte("populate()"))[:4]
 	sendRecord(t, builder, prepareTo(builder, program, 1e9, nil, populate))
