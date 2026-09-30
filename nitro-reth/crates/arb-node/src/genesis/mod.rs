@@ -84,15 +84,16 @@ pub fn resolve_chain_spec(
         "--genesis can only be used with chain-info that has no embedded genesis"
     );
 
-    if chain_spec.is_pending()
-        && let Some(resolved) =
-            database::resolve_chain_spec(chain_spec, data_dir, database_args, runtime)
-                .wrap_err_with(|| {
-                    format!(
-                        "resolve genesis from database at {}",
-                        data_dir.db().display()
-                    )
-                })?
+    if let Some(resolved) =
+        database::resolve_chain_spec(chain_spec, data_dir, database_args, runtime).wrap_err_with(
+            || {
+                format!(
+                    "resolve genesis from database at {}",
+                    data_dir.db().display()
+                )
+            },
+        )?
+        && chain_spec.is_pending()
     {
         return Ok(ChainSpecResolution {
             chain_spec: resolved,
