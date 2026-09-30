@@ -20,7 +20,11 @@ func TestCallDepth(t *testing.T) { systest.RunScenarios(t, callDepthTests) }
 
 func TestGasComparison(t *testing.T) { systest.RunScenarios(t, gasComparisonTests) }
 
+func TestHostioTracer(t *testing.T) { systest.RunScenarios(t, hostioTracerTests) }
+
 func TestInk(t *testing.T) { systest.RunScenarios(t, inkTests) }
+
+func TestOpcodeTrace(t *testing.T) { systest.RunScenarios(t, opcodeTraceTests) }
 
 func TestRPCActivation(t *testing.T) { systest.RunScenarios(t, rpcActivationTests) }
 

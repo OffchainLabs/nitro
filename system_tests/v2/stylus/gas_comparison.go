@@ -15,7 +15,6 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/eth/tracers/logger"
-	"github.com/ethereum/go-ethereum/params"
 
 	"github.com/offchainlabs/nitro/solgen/go/localgen"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
@@ -29,7 +28,7 @@ const inkPerGas = 10000
 var gasComparisonTests = []systest.Scenario{
 	systest.Test(testRunProgramSimpleCost, withInkArbOS),
 	systest.Test(testRunProgramPowCost, withInkArbOS),
-	systest.Test(testRunProgramStorageCost, systest.MinArbOS(params.ArbosVersion_StylusChargingFixes)),
+	systest.Test(testRunProgramStorageCost, withStorageMultigasArbOS),
 	systest.Test(testRunProgramLogCost, withInkArbOS),
 	systest.Test(testRunProgramCallCost, withInkArbOS),
 	systest.Test(testRunProgramCreateCost, withInkArbOS),
@@ -149,7 +148,7 @@ func testRunProgramCallCost(env *systest.Env) {
 	stylusCallee := env.L2.DeployWasm("Owner", systest.RustProgram("hostio-test"))
 	evmCallee := deployLocalgen(env, localgen.DeployHostioTest)
 	msgValue := hostioTestCalldata(env, "msgValue")
-	burnData := burnArbGasCalldata(env)
+	burnData := burnArbGasCalldata(env, 0)
 	readReturnData := gasPair{opcode: vm.RETURNDATACOPY, hostio: "read_return_data"}
 
 	for _, pair := range []gasPair{
