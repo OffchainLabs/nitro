@@ -56,10 +56,14 @@ const (
 )
 
 func (k validatorKind) String() string {
-	if k == validatorArbitrator {
+	switch k {
+	case validatorJIT:
+		return "jit"
+	case validatorArbitrator:
 		return "arbitrator"
+	default:
+		return fmt.Sprintf("validatorKind(%d)", int(k))
 	}
-	return "jit"
 }
 
 // validatorPool owns the worker binary's shared valnodes, one per kind.
