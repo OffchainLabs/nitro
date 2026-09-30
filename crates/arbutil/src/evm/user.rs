@@ -6,6 +6,8 @@ use std::fmt::Display;
 use eyre::{ErrReport, eyre};
 use num_enum::{IntoPrimitive, TryFromPrimitive};
 
+use crate::format::Utf8OrHex;
+
 #[derive(Debug)]
 pub enum UserOutcome {
     Success(Vec<u8>),
@@ -36,10 +38,7 @@ pub enum UserOutcomeKind {
 
 impl UserOutcome {
     pub fn from_data(kind: UserOutcomeKind, data: &[u8]) -> Self {
-        let message = || match String::from_utf8(data.to_vec()) {
-            Ok(text) => eyre!(text),
-            Err(error) => eyre!(hex::encode(error.as_bytes())),
-        };
+        let message = || eyre!(String::from_utf8_or_hex(data));
         match kind {
             UserOutcomeKind::Success => Self::Success(data.to_vec()),
             UserOutcomeKind::Revert => Self::Revert(data.to_vec()),
