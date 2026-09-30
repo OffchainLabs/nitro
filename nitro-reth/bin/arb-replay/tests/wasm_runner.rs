@@ -1,16 +1,19 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-//! Executes `arb-replay.wasm` under a JIT-style wasmer runner with *mocked*
-//! `arbcompress` imports. The mocks are only consistent with each other (marker
-//! framing instead of real compression), so the guest's round-trip succeeds only
-//! if both calls crossed the import boundary — silently reaching any real brotli
-//! would trap. The mocks also record the guest's arguments, pinning the ABI.
+//! Executes `arb-replay.wasm` — rewritten to the machine host ABI by
+//! `arb-replay-abi` — under a JIT-style wasmer runner with *mocked*
+//! `arbcompress`, `arbcrypto`, and `programs` imports. The mocks are only
+//! consistent with each other (marker framing instead of real compression,
+//! marker-prefixed keccak digests, a canned recovery pubkey), so the guest's
+//! sections succeed only if every call crossed the import boundary — silently
+//! reaching any real implementation would produce mismatched output. The mocks
+//! also record the guest's arguments, pinning each ABI end to end.
 
 #![cfg(not(target_family = "wasm"))]
 
 use std::{env, path::PathBuf, process::Command};
 
-use alloy_primitives::hex;
+use alloy_primitives::{Address, B256, hex};
 use caller_env::{
     ExecEnv, GuestPtr, MemAccess,
     wasip1_stub::host as wasi,
@@ -38,6 +41,9 @@ struct RunnerEnv {
     program_requires_prepare: Option<[u8; 32]>,
     program_prepare: Option<PrepareCall>,
     fail_activation: bool,
+    keccak_preimages: Vec<Vec<u8>>,
+    ecrecover_calls: Vec<([u8; 32], [u8; 65])>,
+    fail_ecrecovery: bool,
     create_stylus_config: Option<StylusConfigCall>,
     create_evm_data: Option<EvmDataCall>,
     new_program: Option<NewProgramCall>,
@@ -165,6 +171,57 @@ const GO_PROGRAMS_IMPORTS: [&str; 12] = [
     "set_response",
     "start_program",
 ];
+
+/// The canned public key the ecrecovery mock always answers with.
+fn mock_pubkey() -> [u8; 65] {
+    let mut pubkey = [0x42; 65];
+    pubkey[0] = 0x04; // SEC1 uncompressed tag
+    pubkey
+}
+
+/// The keccak mock's answer: deterministically wrong (marker-prefixed), so a
+/// guest digest matching it can only have come from the host.
+fn marked_keccak(preimage: &[u8]) -> B256 {
+    alloy_primitives::keccak256([MOCK_MARKER, preimage].concat())
+}
+
+/// Mock `arbcrypto.keccak256`: records the preimage, answers marked.
+fn mock_keccak256(
+    mut ctx: FunctionEnvMut<RunnerEnv>,
+    in_buf_ptr: GuestPtr,
+    in_buf_len: u32,
+    out_buf_ptr: GuestPtr,
+) {
+    let (data, store) = ctx.data_and_store_mut();
+    let mut mem = WasmerMem::new(data.memory(), store);
+    let preimage = mem.read_slice(in_buf_ptr, in_buf_len as usize);
+    mem.write_slice(out_buf_ptr, marked_keccak(&preimage).as_slice());
+    data.keccak_preimages.push(preimage);
+}
+
+/// Mock `arbcrypto.ecrecovery`: records the arguments (pinning the 32/65-byte
+/// ABI), then answers with the canned pubkey — or the RecoveryFailed status.
+fn mock_ecrecovery(
+    mut ctx: FunctionEnvMut<RunnerEnv>,
+    hash_ptr: GuestPtr,
+    hash_len: u32,
+    sig_ptr: GuestPtr,
+    sig_len: u32,
+    pub_ptr: GuestPtr,
+) -> u32 {
+    let (data, store) = ctx.data_and_store_mut();
+    let fail = data.fail_ecrecovery;
+    let mut mem = WasmerMem::new(data.memory(), store);
+    assert_eq!(hash_len, 32, "guest passed a non-standard hash length");
+    assert_eq!(sig_len, 65, "guest passed a non-standard sig length");
+    data.ecrecover_calls
+        .push((mem.read_fixed(hash_ptr), mem.read_fixed(sig_ptr)));
+    if fail {
+        return 4; // RecoveryFailed
+    }
+    mem.write_slice(pub_ptr, &mock_pubkey());
+    0 // success
+}
 
 /// Mock `programs.activate_v2`: records every argument and writes distinctive
 /// values through each out-pointer, so the guest's echo pins the whole ABI.
@@ -547,6 +604,8 @@ struct WavmioState {
     delayed_reads: Vec<(u64, u32)>,
     preimage_reads: Vec<(u32, [u8; 32], u32)>,
     cert_checks: Vec<(u32, [u8; 32])>,
+    hook_fires: u32,
+    hook_fired_first: bool,
 }
 
 impl Default for WavmioState {
@@ -561,6 +620,8 @@ impl Default for WavmioState {
             delayed_reads: vec![],
             preimage_reads: vec![],
             cert_checks: vec![],
+            hook_fires: 0,
+            hook_fired_first: false,
         }
     }
 }
@@ -656,6 +717,20 @@ fn mock_validate_certificate(
     CERT_RESPONSE
 }
 
+fn mock_before_first_io(mut ctx: FunctionEnvMut<RunnerEnv>) {
+    let w = &mut ctx.data_mut().wavmio;
+    if w.hook_fires == 0 {
+        w.hook_fired_first = w.bytes32_reads.is_empty()
+            && w.bytes32_writes.is_empty()
+            && w.u64_ops.is_empty()
+            && w.seq_reads.is_empty()
+            && w.delayed_reads.is_empty()
+            && w.preimage_reads.is_empty()
+            && w.cert_checks.is_empty();
+    }
+    w.hook_fires += 1;
+}
+
 /// Serves up to 32 bytes of `data` at `offset`; the short chunk ends the guest's read loop.
 fn write_chunk(mem: &mut WasmerMem, data: &[u8], offset: u32, out_ptr: GuestPtr) -> u32 {
     let offset = offset as usize;
@@ -695,7 +770,15 @@ fn build_wasm() -> PathBuf {
     let target_dir = env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| workspace_root.join("target"));
-    target_dir.join("wasm32-wasip1/release/arb-replay.wasm")
+    let built = target_dir.join("wasm32-wasip1/release/arb-replay.wasm");
+
+    // Apply the machine host ABI (vm_hooks rename + import-table validation) —
+    // the same transform the machine build pipeline runs on this artifact.
+    let wasm = std::fs::read(&built).expect("read arb-replay.wasm");
+    let rewritten = arb_replay_abi::apply_host_abi(&wasm).expect("apply host ABI");
+    let out = built.with_extension("machine.wasm");
+    std::fs::write(&out, rewritten).expect("write machine wasm");
+    out
 }
 
 /// Binds everything the module imports: the mocked `arbcompress` pair plus
@@ -711,6 +794,10 @@ fn build_imports(store: &mut Store, func_env: &FunctionEnv<RunnerEnv>) -> Import
             "brotli_compress" => func!(mock_compress),
             "brotli_decompress" => func!(mock_decompress),
         },
+        "arbcrypto" => {
+            "keccak256" => func!(mock_keccak256),
+            "ecrecovery" => func!(mock_ecrecovery),
+        },
         "programs" => {
             "activate_v2" => func!(mock_activate_v2),
             "program_requires_prepare" => func!(mock_program_requires_prepare),
@@ -724,6 +811,9 @@ fn build_imports(store: &mut Store, func_env: &FunctionEnv<RunnerEnv>) -> Import
             "set_response" => func!(mock_set_response),
             "send_response" => func!(mock_send_response),
             "pop" => func!(mock_pop),
+        },
+        "hooks" => {
+            "beforeFirstIO" => func!(mock_before_first_io),
         },
         "wavmio" => {
             "getGlobalStateBytes32" => func!(mock_get_bytes32),
@@ -841,6 +931,50 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
         "activation echo mismatch: {stdout:?}"
     );
 
+    // Keccak: the printed digest must equal the mock's marked answer (proving
+    // the guest surfaced the host's result, not an in-wasm hash), and the
+    // recorded preimage pins the argument bytes.
+    let expected_digest = marked_keccak(arb_replay::KECCAK_PAYLOAD);
+    assert!(
+        stdout.contains(&format!(
+            "arb-replay keccak256: ok (digest {expected_digest})"
+        )),
+        "keccak digest is not the mock's marked answer: {stdout:?}"
+    );
+    assert!(
+        env.keccak_preimages
+            .contains(&arb_replay::KECCAK_PAYLOAD.to_vec()),
+        "keccak payload preimage not recorded: {:?}",
+        env.keccak_preimages
+    );
+
+    // Ecrecovery: the recorded call pins the r ‖ s ‖ parity signature layout,
+    // and the printed signer must be the canned pubkey's address — derived
+    // through the same marked keccak, which also proves the provider's address
+    // derivation used the host.
+    let f = &arb_replay::ECRECOVER_FIXTURE;
+    let mut expected_sig = [0u8; 65];
+    expected_sig[..32].copy_from_slice(f.r.as_slice());
+    expected_sig[32..64].copy_from_slice(f.s.as_slice());
+    expected_sig[64] = f.odd_y_parity as u8;
+    assert_eq!(
+        env.ecrecover_calls,
+        vec![(f.hash.0, expected_sig)],
+        "guest passed unexpected ecrecovery arguments"
+    );
+    assert!(
+        env.keccak_preimages.contains(&mock_pubkey()[1..].to_vec()),
+        "address derivation did not hash the host's pubkey: {:?}",
+        env.keccak_preimages
+    );
+    let expected_signer = Address::from_slice(&marked_keccak(&mock_pubkey()[1..])[12..]);
+    assert!(
+        stdout.contains(&format!(
+            "arb-replay ecrecovery: ok (signer {expected_signer})"
+        )),
+        "ecrecovery signer mismatch: {stdout:?}"
+    );
+
     // The programs section pins every `programs` import's ABI and CallProgramLoop's call sequence.
     let params = arb_replay::NEW_PROGRAM_PARAMS;
     assert_eq!(
@@ -943,6 +1077,11 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
     // that the served bytes survived the trip into the guest.
     let p = arb_replay::WAVMIO_PARAMS;
     let w = &env.wavmio;
+    assert_eq!(w.hook_fires, 1, "beforeFirstIO must fire exactly once");
+    assert!(
+        w.hook_fired_first,
+        "beforeFirstIO must precede all wavmio traffic"
+    );
     assert_eq!(
         w.bytes32_reads,
         vec![0],
@@ -1116,5 +1255,37 @@ fn replay_wasm_surfaces_activation_errors() {
     assert!(
         func_env.as_ref(&store).activation.is_some(),
         "activation arguments were not recorded"
+    );
+}
+
+#[test]
+#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
+fn replay_wasm_surfaces_ecrecovery_errors() {
+    let wasm = std::fs::read(build_wasm()).expect("read arb-replay.wasm");
+    let mut store = Store::default();
+    let func_env = FunctionEnv::new(
+        &mut store,
+        RunnerEnv {
+            fail_ecrecovery: true,
+            ..RunnerEnv::default()
+        },
+    );
+
+    let instance = instantiate_guest(&mut store, &wasm, &func_env);
+    let trap = run_guest(&mut store, &instance)
+        .expect_err("guest must not report success when ecrecovery fails");
+
+    let stdout = guest_stdout(&store, &func_env);
+    assert!(
+        !stdout.contains("ecrecovery: ok"),
+        "guest reported success despite the host failing recovery: {stdout:?}"
+    );
+    assert!(
+        stdout.contains("ecrecovery failed"),
+        "host-driven failure missing from guest output: {stdout:?} (trap: {trap})"
+    );
+    assert!(
+        !func_env.as_ref(&store).ecrecover_calls.is_empty(),
+        "ecrecovery arguments were not recorded"
     );
 }

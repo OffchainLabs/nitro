@@ -13,12 +13,15 @@ name = "arb-replay"
 path = "src/main.rs"
 
 [dependencies]
+alloy-consensus = { workspace = true, features = ["k256"] }
 alloy-primitives = { workspace = true }
 arb-stylus = { workspace = true }
 arbos = { workspace = true }
 wat = { workspace = true }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
+alloy-primitives = { workspace = true, features = ["native-keccak"] }
+arb-crypto = { workspace = true }
 arb-wavmio = { workspace = true }
 nitro-brotli = { workspace = true }
 
@@ -26,6 +29,7 @@ nitro-brotli = { workspace = true }
 nitro-brotli = { workspace = true, features = ["link"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+arb-replay-abi = { workspace = true }
 caller-env = { workspace = true, features = ["brotli", "wasmer_traits"] }
 wasmer = { workspace = true, features = ["sys", "cranelift"] }
 

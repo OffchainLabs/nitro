@@ -9,10 +9,6 @@ inputs:
       job on the same commit already saves it.
     required: false
     default: "true"
-  foundry-version:
-    description: Foundry release to install, passed to foundryup.
-    required: false
-    default: v1.0.0
 
 runs:
   using: composite
@@ -59,6 +55,13 @@ runs:
       id: install-rust
       uses: ./.github/actions/install-rust
 
+    - name: Read tool versions
+      id: versions
+      run: |
+        foundry=$("$GITHUB_WORKSPACE/scripts/read-version.sh" FOUNDRY_VERSION)
+        echo "foundry=$foundry" >> "$GITHUB_OUTPUT"
+      shell: bash
+
     # foundryup unpacks the binaries under ~/.foundry/versions and symlinks them
     # into ~/.foundry/bin. Caching bin alone restores dangling symlinks.
     - name: Cache Foundry
@@ -68,7 +71,7 @@ runs:
         path: ~/.foundry
         # A restore key would match an entry built for a different Foundry
         # version. This key has to hit exactly.
-        key: ${{ runner.os }}-${{ runner.arch }}-foundry-home-${{ inputs.foundry-version }}
+        key: ${{ runner.os }}-${{ runner.arch }}-foundry-home-${{ steps.versions.outputs.foundry }}
 
     - name: Setup Foundry
       if: steps.cache-foundry.outputs.cache-hit != 'true'
@@ -77,7 +80,7 @@ runs:
         # This action's own cache covers ~/.foundry/cache, anvil's fork RPC
         # cache, which nothing here writes.
         cache: false
-        version: ${{ inputs.foundry-version }}
+        version: ${{ steps.versions.outputs.foundry }}
 
     # A cache hit skips foundry-toolchain, which is what would otherwise set PATH.
     - name: Put Foundry on PATH
