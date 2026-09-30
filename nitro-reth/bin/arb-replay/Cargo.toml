@@ -17,6 +17,7 @@ alloy-consensus = { workspace = true, features = ["k256"] }
 alloy-primitives = { workspace = true }
 arb-stylus = { workspace = true }
 arbos = { workspace = true }
+nitro-arbutil = { workspace = true }
 wat = { workspace = true }
 
 [target.'cfg(target_family = "wasm")'.dependencies]

@@ -1376,6 +1376,7 @@ dependencies = [
  "arb-stylus",
  "arb-wavmio",
  "arbos",
+ "arbutil",
  "brotli 0.1.0",
  "caller-env",
  "wasmer",

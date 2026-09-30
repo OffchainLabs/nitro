@@ -115,11 +115,10 @@ fn stylus_program_lifecycle() {
         ACTIVATE_FIXTURE_WAT, ACTIVATION_PARAMS, EVM_DATA, NEW_PROGRAM_PARAMS,
         PREPARE_MAX_WASM_SIZE, PROGRAM_PARAMS, SET_RESPONSE_PARAMS,
     };
-    use arb_stylus::{Gas, Response};
 
     let activation = ACTIVATION_PARAMS;
     let params = NEW_PROGRAM_PARAMS;
-    let response = SET_RESPONSE_PARAMS;
+    let mut response = SET_RESPONSE_PARAMS;
     arb_stylus::prepare_program(
         &params.module_hash,
         &activation.codehash,
@@ -135,17 +134,7 @@ fn stylus_program_lifecycle() {
         params.gas,
         &EVM_DATA,
         &PROGRAM_PARAMS,
-        |method, payload| {
-            println!(
-                "arb-replay stylus request: {method:?} {}",
-                hex::encode(payload)
-            );
-            Response {
-                result: response.result.to_vec(),
-                raw_data: response.raw_data.to_vec(),
-                cost: Gas(response.gas),
-            }
-        },
+        &mut response,
     );
     let (status, output) = outcome.into_data();
     println!(

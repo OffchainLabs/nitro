@@ -332,7 +332,6 @@ pub fn activate_program(
 /// host module.
 #[cfg(target_family = "wasm")]
 pub use programs::{activate_program, call_program_loop, prepare_program};
-pub use request_handler::Response;
 
 #[cfg(test)]
 mod stylus_root_tests {

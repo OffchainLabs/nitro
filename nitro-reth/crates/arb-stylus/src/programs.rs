@@ -3,11 +3,12 @@
 use alloy_primitives::B256;
 use arbos::programs::types::{ActivationResult, EvmData, ProgParams};
 use nitro_arbutil::evm::{
-    api::{EVM_API_METHOD_REQ_OFFSET, EvmApiMethod, Gas},
+    api::{DataReader, EVM_API_METHOD_REQ_OFFSET, EvmApiMethod, Gas, VecReader},
+    req::RequestHandler,
     user::{UserOutcome, UserOutcomeKind},
 };
 
-use crate::{error::StylusError, request_handler::Response};
+use crate::error::StylusError;
 
 /// Error-buffer capacity handed to the host.
 const ERR_BUF_LEN: usize = 1024;
@@ -238,7 +239,7 @@ pub fn call_program_loop(
     gas: u64,
     evm_data: &EvmData,
     params: &ProgParams,
-    mut handler: impl FnMut(EvmApiMethod, &[u8]) -> Response,
+    handler: &mut impl RequestHandler<VecReader>,
 ) -> (Gas, UserOutcome) {
     let config_handler = create_config_handler(params);
     let data_handler = create_data_handler(evm_data);
@@ -285,15 +286,15 @@ pub fn call_program_loop(
         }
         let method = EvmApiMethod::try_from(request_type - EVM_API_METHOD_REQ_OFFSET)
             .expect("unsupported request type");
-        let response = handler(method, &request_data);
+        let (result, raw_data, cost) = handler.request(method, &request_data);
         unsafe {
             set_response(
                 request_id,
-                response.cost.0,
-                response.result.as_ptr(),
-                response.result.len() as u32,
-                response.raw_data.as_ptr(),
-                response.raw_data.len() as u32,
+                cost.0,
+                result.as_ptr(),
+                result.len() as u32,
+                raw_data.slice().as_ptr(),
+                raw_data.slice().len() as u32,
             );
             request_id = send_response(request_id);
         }

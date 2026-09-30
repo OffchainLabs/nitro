@@ -2,8 +2,12 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Fixtures shared between the replay guest binary and its runner test.
 
-use alloy_primitives::{Address, B256, address, b256};
+use alloy_primitives::{Address, B256, address, b256, hex};
 use arbos::programs::types::{EvmData, ProgParams};
+use nitro_arbutil::evm::{
+    api::{EvmApiMethod, Gas, VecReader},
+    req::RequestHandler,
+};
 
 /// Payload hashed by the keccak section; the wasm runner asserts the host saw
 /// exactly these bytes.
@@ -123,6 +127,25 @@ pub const SET_RESPONSE_PARAMS: SetResponseParams = SetResponseParams {
     result: b"arb-replay set_response result",
     raw_data: b"arb-replay set_response raw data",
 };
+
+/// Echoes every request and answers each with the fixture response.
+impl RequestHandler<VecReader> for SetResponseParams {
+    fn request(
+        &mut self,
+        method: EvmApiMethod,
+        data: impl AsRef<[u8]>,
+    ) -> (Vec<u8>, VecReader, Gas) {
+        println!(
+            "arb-replay stylus request: {method:?} {}",
+            hex::encode(data.as_ref())
+        );
+        (
+            self.result.to_vec(),
+            VecReader::new(self.raw_data.to_vec()),
+            Gas(self.gas),
+        )
+    }
+}
 
 /// The arguments the guest drives the wavmio smoke test with; the runner test
 /// asserts exactly these arrive on the host side.
