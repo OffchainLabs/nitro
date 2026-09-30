@@ -45,12 +45,12 @@ import (
 // the L2 node is built. Populated by WithExecConfigOverride etc. and carried
 // schedule→buildNode. Each slice runs in registration order.
 type overrides struct {
-	Node         []func(*arbnode.Config)
-	Exec         []func(*gethexec.Config)
-	Stack        []func(*node.Config)
-	InitData     []func(*statetransfer.ArbosInitializationInfo)
-	ChainConfig  []func(*params.ChainConfig)
-	FollowerExec []func(*gethexec.Config)
+	Node        []func(*arbnode.Config)
+	Exec        []func(*gethexec.Config)
+	Stack       []func(*node.Config)
+	InitData    []func(*statetransfer.ArbosInitializationInfo)
+	ChainConfig []func(*params.ChainConfig)
+	Followers   []followerSpec
 }
 
 // buildNode constructs the node layout selected by spec.Topology and returns the
@@ -125,6 +125,7 @@ type nodeBoot struct {
 	dataSigner      signature.DataSignerFunc
 	blobReader      containers.Option[daprovider.BlobReader]
 	wasmRoot        common.Hash
+	execClientOnly  bool
 }
 
 // bootNode opens h's databases and starts its nodes from h.boot, closing what it
@@ -135,6 +136,7 @@ func bootNode(h *L2Handle) {
 	t.Helper()
 	var rb rollbackGuard
 	defer rb.run()
+	applyRPCFlag(b.execCfg, b.nodeCfg, b.stackCfg)
 
 	// Stop cancels this ctx before shutting the node down, which lets the fatal
 	// watcher suppress shutdown's context errors as it does at teardown.
@@ -150,7 +152,7 @@ func bootNode(h *L2Handle) {
 	}
 	execNode, fatalCh := newExecNode(t, ctx, h.name, stack, executionDB, blockchain, b.execCfg, b.l1Client, parentChain)
 	consensusNode := newConsensusNode(t, ctx, h.name, stack, execNode, consensusDB, b.nodeCfg, blockchain.Config(),
-		b.l1Client, b.addresses, b.validatorTxOpts, b.posterTxOpts, b.dataSigner, fatalCh, b.blobReader, b.wasmRoot, parentChain)
+		b.l1Client, b.addresses, b.validatorTxOpts, b.posterTxOpts, b.dataSigner, fatalCh, b.blobReader, b.wasmRoot, parentChain, b.execClientOnly)
 
 	if b.initMsg == nil {
 		count, err := consensusNode.TxStreamer.GetMessageCount()
@@ -203,10 +205,15 @@ func seedConfigs(t *testing.T, spec Spec, o overrides, defaultNodeConfig *arbnod
 	execCfg := defaultExecConfig(t, spec.StateScheme)
 	stackCfg := stackConfigForSpec(t, spec)
 	applyOverrides(o, nodeConfig, execCfg, stackCfg)
-	if *testflag.ConsensusExecutionInSameProcessUseRPC {
-		configureConsensusExecutionOverRPC(execCfg, nodeConfig, stackCfg)
-	}
 	return nodeConfig, chainConfig, execCfg, stackCfg
+}
+
+// applyRPCFlag connects consensus and execution over JSON-RPC when the test flag asks for it.
+// Call it after the scenario's config mutators, which could otherwise undo the "self" wiring.
+func applyRPCFlag(execCfg *gethexec.Config, nodeCfg *arbnode.Config, stackCfg *node.Config) {
+	if *testflag.ConsensusExecutionInSameProcessUseRPC {
+		configureConsensusExecutionOverRPC(execCfg, nodeCfg, stackCfg)
+	}
 }
 
 // applyOverrides runs the registered config mutators in order.
@@ -328,11 +335,19 @@ func newExecNode(t *testing.T, ctx context.Context, name string, stack *node.Nod
 
 // newConsensusNode creates the consensus node with the given parent-chain
 // wiring and signing identities. Fails the test on error.
-func newConsensusNode(t *testing.T, ctx context.Context, name string, stack *node.Node, execNode *gethexec.ExecutionNode, consensusDB ethdb.Database, nodeConfig *arbnode.Config, chainConfig *params.ChainConfig, parentClient *ethclient.Client, addresses *chaininfo.RollupAddresses, txOptsValidator *bind.TransactOpts, txOptsBatchPoster *bind.TransactOpts, dataSigner signature.DataSignerFunc, fatalCh chan error, blobReader containers.Option[daprovider.BlobReader], wasmRoot common.Hash, parentChain *parent.ParentChain) *arbnode.Node {
+func newConsensusNode(t *testing.T, ctx context.Context, name string, stack *node.Node, execNode *gethexec.ExecutionNode, consensusDB ethdb.Database, nodeConfig *arbnode.Config, chainConfig *params.ChainConfig, parentClient *ethclient.Client, addresses *chaininfo.RollupAddresses, txOptsValidator *bind.TransactOpts, txOptsBatchPoster *bind.TransactOpts, dataSigner signature.DataSignerFunc, fatalCh chan error, blobReader containers.Option[daprovider.BlobReader], wasmRoot common.Hash, parentChain *parent.ParentChain, execClientOnly bool) *arbnode.Node {
 	t.Helper()
-	consensusNode, err := arbnode.CreateConsensusNode(
-		ctx, stack, execNode, consensusDB, newConfigFetcher(nodeConfig), chainConfig, parentClient,
-		addresses, txOptsValidator, txOptsBatchPoster, dataSigner, fatalCh, blobReader, wasmRoot, parentChain)
+	var consensusNode *arbnode.Node
+	var err error
+	if execClientOnly {
+		consensusNode, err = arbnode.CreateConsensusNodeConnectedWithSimpleExecutionClient(
+			ctx, stack, execNode, consensusDB, newConfigFetcher(nodeConfig), chainConfig, parentClient,
+			addresses, txOptsValidator, txOptsBatchPoster, dataSigner, fatalCh, blobReader, wasmRoot, parentChain)
+	} else {
+		consensusNode, err = arbnode.CreateConsensusNode(
+			ctx, stack, execNode, consensusDB, newConfigFetcher(nodeConfig), chainConfig, parentClient,
+			addresses, txOptsValidator, txOptsBatchPoster, dataSigner, fatalCh, blobReader, wasmRoot, parentChain)
+	}
 	if err != nil {
 		t.Fatalf("%s CreateConsensusNode: %v", name, err)
 	}
@@ -366,7 +381,7 @@ func startNode(t *testing.T, ctx context.Context, cancel context.CancelFunc, rb 
 	}
 	// Start the fatal watcher as soon as the nodes run, so a fatal during client
 	// setup or becomeChainOwner is reported rather than buffered then possibly lost.
-	stopWatcher := startFatalWatcher(ctx, t, fatalCh)
+	stopWatcher := startFatalWatcher(ctx, t, fatalCh, h.e.cancel)
 	rb.stage(func() { cancel(); cleanup(); stopWatcher() })
 
 	var closeClients func()
@@ -453,20 +468,20 @@ func closeStack(name string, stack *node.Node) {
 
 // startFatalWatcher drains consensus-node fatals on a goroutine until the
 // returned stopper is called.
-func startFatalWatcher(ctx context.Context, t *testing.T, fatalCh <-chan error) func() {
+func startFatalWatcher(ctx context.Context, t testing.TB, fatalCh <-chan error, cancelEnv context.CancelFunc) func() {
 	done := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Add(1)
-	go watchFatalChan(ctx, t, done, fatalCh, &wg)
+	go watchFatalChan(ctx, t, done, fatalCh, cancelEnv, &wg)
 	return func() {
 		close(done)
 		wg.Wait()
 	}
 }
 
-// watchFatalChan surfaces consensus-node fatals via t.Errorf. Exits after
-// done is closed and ch is drained.
-func watchFatalChan(ctx context.Context, t *testing.T, done <-chan struct{}, ch <-chan error, wg *sync.WaitGroup) {
+// watchFatalChan fails the test on consensus-node fatals and calls cancelEnv
+// so scenario waits stop. Exits after done is closed and ch is drained.
+func watchFatalChan(ctx context.Context, t testing.TB, done <-chan struct{}, ch <-chan error, cancelEnv context.CancelFunc, wg *sync.WaitGroup) {
 	defer wg.Done()
 	report := func(err error) {
 		// Suppress ctx errors only during teardown (ctx done); a fatal wrapping a
@@ -474,7 +489,10 @@ func watchFatalChan(ctx context.Context, t *testing.T, done <-chan struct{}, ch 
 		if suppressedAtShutdown(ctx, err) {
 			return
 		}
+		// Env.guarded would drop a fatal raised during node teardown, which the
+		// runner starts after marking the env dead.
 		t.Errorf("fatal error from consensus node: %v", err)
+		cancelEnv()
 	}
 	for {
 		select {
