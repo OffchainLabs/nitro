@@ -512,10 +512,11 @@ $(unified_replay_wasm): $(DEP_PREDICATE) $(go_source) .make/solgen
 	GOOS=wasip1 GOARCH=wasm go build -o $@ ./cmd/unified-replay/...
 	./scripts/remove_reference_types.sh $@
 
-$(mel0_standin_replay_wasm): $(DEP_PREDICATE) $(wildcard nitro-reth/bin/arb-replay/Cargo.toml nitro-reth/bin/arb-replay/src/*.rs nitro-reth/crates/arb-wavmio/src/*.rs)
+$(mel0_standin_replay_wasm): $(DEP_PREDICATE) $(wildcard nitro-reth/bin/arb-replay/Cargo.toml nitro-reth/bin/arb-replay/src/*.rs nitro-reth/crates/arb-wavmio/src/*.rs nitro-reth/bin/arb-replay-abi/src/*.rs)
 	mkdir -p `dirname $@`
 	cd nitro-reth && cargo build -p arb-replay --release --target wasm32-wasip1 --features mel_0
-	install nitro-reth/$(wasm32_wasi)/arb-replay.wasm $@
+	# --partial: the stand-in never recovers a signature, so it lacks the full binary's required imports.
+	cd nitro-reth && cargo run -q -p arb-replay-abi -- --partial $(wasm32_wasi)/arb-replay.wasm ../$@
 	./scripts/remove_reference_types.sh $@
 
 $(prover_bin): $(DEP_PREDICATE) $(rust_prover_files)
