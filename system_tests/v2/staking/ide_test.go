@@ -14,4 +14,5 @@ func TestMain(m *testing.M) {
 	systest.RunTestMain(m)
 }
 
-func TestWithdrawal(t *testing.T) { systest.RunScenarios(t, withdrawalTests) }
+func TestWithdrawal(t *testing.T)  { systest.RunScenarios(t, withdrawalTests) }
+func TestFastConfirm(t *testing.T) { systest.RunScenarios(t, fastConfirmTests) }

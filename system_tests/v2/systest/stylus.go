@@ -11,11 +11,9 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/core/vm/program"
 	"github.com/ethereum/go-ethereum/params"
 
 	"github.com/offchainlabs/nitro/arbcompress"
@@ -62,17 +60,6 @@ func readWasm(file string) ([]byte, error) {
 	return append(state.NewStylusPrefix(byte(dict)), compressed...), nil
 }
 
-// DeployCode deploys code as a contract's runtime code and returns its address.
-func (c *ChainHandle) DeployCode(from string, code []byte) common.Address {
-	c.e.t.Helper()
-	initCode := program.New().ReturnViaCodeCopy(code).Bytes()
-	gas := c.EstimateGas(ethereum.CallMsg{From: c.Info.GetAddress(from), Data: initCode})
-	// The padding absorbs a parent-chain price update between estimate and inclusion.
-	tx := c.Info.PrepareTxTo(from, nil, gas+gas/5, nil, initCode)
-	c.SendTx(tx)
-	return c.EnsureTxSucceeded(tx).ContractAddress
-}
-
 // DeployWasm deploys and activates the Stylus program in a .wasm or .wat file.
 func (h *L2Handle) DeployWasm(from, file string) common.Address {
 	h.e.t.Helper()
@@ -105,7 +92,8 @@ func (h *L2Handle) ActivateWasmTx(from string, program common.Address) *types.Tr
 	auth := h.TransactOpts(from)
 	// ArbWasm refunds whatever the data fee leaves of the value.
 	auth.Value = big.NewInt(params.Ether)
-	// The limit is fixed because estimation fails on an activation set up to fail.
+	// The limit is fixed because a node refuses activation under gas estimation by
+	// default. An activation set up to fail would fail estimation too.
 	auth.GasLimit = 32_000_000
 	tx, err := arbWasm.ActivateProgram(&auth, program)
 	h.e.Require(err, "activate Stylus program %v", program)

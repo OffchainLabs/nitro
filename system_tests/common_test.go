@@ -405,8 +405,7 @@ type NodeBuilder struct {
 	externalL1GenesisOverrides  map[string]interface{}
 	TrieNoAsyncFlush            bool
 	NoHistoryIndexDelay         bool
-	// If true, calls prestate tracer check AutomatedPrestateTracerTest on L2 cleanup
-	WithPrestateTracerChecks bool
+	WithPrestateTracerChecks    bool
 
 	// ReferenceDA server (created if withReferenceDAProvider is true)
 	referenceDAServer *http.Server
@@ -1286,7 +1285,7 @@ func (b *NodeBuilder) BuildL2OnL1(t *testing.T) func() {
 
 	return func() {
 		if b.WithPrestateTracerChecks {
-			AutomatedPrestateTracerTest(t, b.L2)
+			Require(t, CheckPrestateTracer(b.L2.ctx, b.L2.ExecNode.Backend.BlockChain(), b.L2.Client.Client()))
 		}
 		// Cancel context before stopping nodes so the StartWatchChanErr
 		// goroutine exits cleanly via ctx.Done rather than blocking on
@@ -1382,7 +1381,7 @@ func (b *NodeBuilder) BuildL2(t *testing.T) func() {
 	b.waitForMelToReadInitMsg(t, b.L2)
 	return func() {
 		if b.WithPrestateTracerChecks {
-			AutomatedPrestateTracerTest(t, b.L2)
+			Require(t, CheckPrestateTracer(b.L2.ctx, b.L2.ExecNode.Backend.BlockChain(), b.L2.Client.Client()))
 		}
 		// Cancel context before stopping nodes so the StartWatchChanErr
 		// goroutine exits cleanly via ctx.Done rather than blocking on
