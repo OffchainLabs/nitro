@@ -49,6 +49,7 @@ type builder struct {
 	addressFilter    bool
 
 	validation           bool
+	fastConfirm          bool
 	followerExec         string
 	skipExternalFollower bool
 
@@ -112,6 +113,9 @@ func (b *builder) validate() {
 	}
 	if len(b.followerExecOverrides) > 0 && b.topology != TopologyMultiNode && b.topology != TopologyStakingValidation {
 		panic("systest: WithFollowerExecConfigOverride requires a topology with a follower node")
+	}
+	if b.fastConfirm && b.topology != TopologyStakingValidation {
+		panic("systest: WithFastConfirmation requires WithStakingValidation")
 	}
 }
 
@@ -228,6 +232,7 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		AddressFilter:  b.addressFilter,
 		arbOSInit:      b.arbOSInit,
 		Validate:       b.validation,
+		FastConfirm:    b.fastConfirm,
 		FollowerExec:   b.followerExec,
 	}
 }

@@ -100,7 +100,7 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 		t.Fatalf("no wasm module root found under target/machines; run `make build-replay-env`")
 	}
 
-	addresses, initMsg := deployRollup(t, ctx, l1.info, l1.client, chainConfig, wasmModuleRoot)
+	addresses, initMsg := deployRollup(t, ctx, l1.info, l1.client, chainConfig, wasmModuleRoot, rollupDeployParamsFor(spec, l1.info))
 
 	seqTxOpts, dataSigner := sequencerCredentials(ctx, l1.info)
 	e := newEnv(t, ctx, spec)
@@ -301,6 +301,32 @@ func (r *sharedL1BlobReader) GetBlobs(ctx context.Context, batchBlockHash common
 	return r.beacon.GetBlobs(ctx, batchBlockHash, versionedHashes)
 }
 
+// The confirmation deadline reads the parent assertion's config hash, which
+// genesis freezes. Nothing can stretch the period after the deploy.
+const (
+	defaultConfirmPeriodBlocks = 120
+	// fastConfirmPeriodBlocks is v1's production value, out of reach of any
+	// scenario's own mining inside its budget.
+	fastConfirmPeriodBlocks = 45818
+)
+
+// rollupDeployParams are the two deploy fields WithFastConfirmation sets. A
+// general hatch over rollupgen.Config is NIT-5795.
+type rollupDeployParams struct {
+	ConfirmPeriodBlocks   uint64
+	AnyTrustFastConfirmer common.Address
+}
+
+func rollupDeployParamsFor(spec Spec, parentInfo *arbtest.BlockchainTestInfo) rollupDeployParams {
+	if !spec.FastConfirm {
+		return rollupDeployParams{ConfirmPeriodBlocks: defaultConfirmPeriodBlocks}
+	}
+	return rollupDeployParams{
+		ConfirmPeriodBlocks:   fastConfirmPeriodBlocks,
+		AnyTrustFastConfirmer: parentInfo.GetAddress("Validator"),
+	}
+}
+
 // deployRollup deploys the BOLD rollup contracts and returns the rollup addresses
 // plus the parsed init message read back from the parent chain's inbox.
 func deployRollup(
@@ -310,6 +336,7 @@ func deployRollup(
 	parentClient *ethclient.Client,
 	chainConfig *params.ChainConfig,
 	wasmModuleRoot common.Hash,
+	deployParams rollupDeployParams,
 ) (*chaininfo.RollupAddresses, *arbostypes.ParsedInitMessage) {
 	t.Helper()
 
@@ -329,7 +356,7 @@ func deployRollup(
 
 	cfg := rollupgen.Config{
 		MiniStakeValues:     []*big.Int{big.NewInt(5), big.NewInt(4), big.NewInt(3), big.NewInt(2), big.NewInt(1)},
-		ConfirmPeriodBlocks: 120,
+		ConfirmPeriodBlocks: deployParams.ConfirmPeriodBlocks,
 		StakeToken:          stakeToken,
 		BaseStake:           big.NewInt(1),
 		WasmModuleRoot:      wasmModuleRoot,
@@ -355,7 +382,7 @@ func deployRollup(
 			EndHistoryRoot: [32]byte{},
 		},
 		GenesisInboxCount:          common.Big0,
-		AnyTrustFastConfirmer:      common.Address{},
+		AnyTrustFastConfirmer:      deployParams.AnyTrustFastConfirmer,
 		NumBigStepLevel:            3,
 		ChallengeGracePeriodBlocks: 3,
 		// Threshold 0 leaves the delay buffer off, matching v1's default, so the

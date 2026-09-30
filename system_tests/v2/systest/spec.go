@@ -118,6 +118,10 @@ type Spec struct {
 	arbOSInit *params.ArbOSInit
 	// Validate requests block validation (JIT) for this node.
 	Validate bool
+	// FastConfirm makes the staking follower's validator the rollup's
+	// AnyTrustFastConfirmer, and stretches the confirmation period out of reach
+	// so only fast confirmation can advance the confirmed assertion.
+	FastConfirm bool
 	// FollowerExec is the external exec client binary the follower runs on,
 	// attached over RPC. Empty = in-process geth.
 	FollowerExec string
