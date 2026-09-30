@@ -89,16 +89,19 @@ jobs:
                   cat "$LOG"
                   exit 1
                 fi
-                JIT_HASH=$(./target/bin/jit \
+                if ! ./target/bin/jit \
                   --debug --cranelift \
                   --machine-dir target/machines/latest \
                   --require-success \
-                  json --inputs="$INPUT" 2>&1 \
-                  | grep "Completed in .* with hash" \
-                  | awk '{print $NF}' \
-                  | sed 's/\.$//')
+                  json --inputs="$INPUT" >"$LOG" 2>&1; then
+                  echo "::error::JIT validation failed for $BLOCK"
+                  cat "$LOG"
+                  exit 1
+                fi
+                JIT_HASH=$(grep "Completed in .* with hash" "$LOG" | awk '{print $NF}' | sed 's/\.$//' || true)
                 if [ -z "$JIT_HASH" ]; then
                   echo "::error::Failed to capture JIT hash for $BLOCK"
+                  cat "$LOG"
                   exit 1
                 fi
                 echo "$BLOCK SP1 hash: $SP1_HASH"
