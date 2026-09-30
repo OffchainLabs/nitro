@@ -10,8 +10,8 @@
 
 use std::{collections::HashMap, env, path::PathBuf, process::Command, sync::Mutex};
 
-use alloy_primitives::{Address, B256, hex};
-use arb_replay::exit_early::{self, EndState};
+use alloy_primitives::{Address, B256, hex, keccak256};
+use arb_replay::exit_early::EndState;
 use caller_env::{
     ExecEnv, GuestPtr, MemAccess,
     wasip1_stub::host as wasi,
@@ -1111,9 +1111,27 @@ fn replay_wasm_surfaces_activation_errors() {
     );
 }
 
+/// What the Go recorder (`validator/mel0standin`) hands the validator: the
+/// served MEL-config-address input and the two keccak preimages replay walks.
+struct Commitment {
+    input: B256,
+    preimages: [(B256, Vec<u8>); 2],
+}
+
+fn commit(mel_config_address: Address, end: &EndState) -> Commitment {
+    let after_gs = end.to_bytes().to_vec();
+    let after_gs_hash = keccak256(&after_gs);
+    let address_word = B256::left_padding_from(mel_config_address.as_slice());
+    let commitment = [address_word.as_slice(), after_gs_hash.as_slice()].concat();
+    let input = keccak256(&commitment);
+    Commitment {
+        input,
+        preimages: [(input, commitment), (after_gs_hash, after_gs)],
+    }
+}
+
 /// The config address and end state the MEL0 stand-in tests commit, with
-/// distinctive fills so a misrouted register shows up; `exit_early::commit` derives
-/// the input and preimages.
+/// distinctive fills so a misrouted register shows up.
 fn mel0_fixture() -> (Address, EndState) {
     let end = EndState {
         block_hash: B256::repeat_byte(0x71),
@@ -1126,7 +1144,7 @@ fn mel0_fixture() -> (Address, EndState) {
 
 /// A runner serving exactly the committed chain. The target block hash is a
 /// stand-alone fill: the stand-in must never ask for it.
-fn mel0_env(commitment: &exit_early::Commitment) -> RunnerEnv {
+fn mel0_env(commitment: &Commitment) -> RunnerEnv {
     RunnerEnv {
         wavmio: WavmioState {
             mel_config_address: commitment.input.0,
@@ -1147,7 +1165,7 @@ fn mel0_env(commitment: &exit_early::Commitment) -> RunnerEnv {
 fn replay_wasm_mel0_jumps_to_the_recorded_end_state() {
     let wasm = build_wasm(&["mel_0"]);
     let (address, end) = mel0_fixture();
-    let commitment = exit_early::commit(address, &end);
+    let commitment = commit(address, &end);
     let mut store = Store::default();
     let func_env = FunctionEnv::new(&mut store, mel0_env(&commitment));
 
@@ -1223,7 +1241,7 @@ fn replay_wasm_mel0_jumps_to_the_recorded_end_state() {
 fn replay_wasm_mel0_traps_on_a_preimage_that_does_not_hash_to_its_key() {
     let wasm = build_wasm(&["mel_0"]);
     let (address, end) = mel0_fixture();
-    let mut commitment = exit_early::commit(address, &end);
+    let mut commitment = commit(address, &end);
     // Served under the honest key, but not the bytes the recorder hashed.
     commitment.preimages[1].1[0] ^= 0xff;
     let mut store = Store::default();

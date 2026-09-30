@@ -16,13 +16,14 @@
 //!
 //! Every hop is a genuine keccak preimage, so validator integrity checks hold,
 //! the real address stays recoverable, and the target block hash is never read.
+//! The recorder side lives in Go (`validator/mel0standin`).
 //!
 //! # Retirement
 //!
 //! The `mel_0` feature outlives this file: the real MEL0 driver (parent-chain
 //! inputs, header, Bridge accumulators, batch and delayed bytes, block
 //! production) takes the feature over. Then delete this file, the
-//! `should_exit_early` call in `main.rs`, and the Go recorder's commitment.
+//! `should_exit_early` call in `main.rs`, and the Go recorder package.
 //! Nothing else references them.
 
 use core::fmt;
@@ -35,8 +36,7 @@ use arb_wavmio::{PreimageType, WavmioOracle};
 /// `beforeFirstIO` from this call.
 #[cfg(feature = "mel_0")]
 pub fn should_exit_early<O: WavmioOracle>(oracle: impl FnOnce() -> O) -> bool {
-    let resolved = jump_to_recorded_end_state(&mut oracle());
-    println!("arb-replay mel0 exit-early: ok ({resolved})");
+    jump_to_recorded_end_state(&mut oracle());
     true
 }
 
@@ -98,50 +98,10 @@ impl fmt::Display for EndState {
     }
 }
 
-/// What the recorder adds to a validation entry so replay can reach `end`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Commitment {
-    /// Served as the MEL-config-address input.
-    pub input: B256,
-    /// `(keccak256(bytes), bytes)` pairs for the Keccak256 preimage map.
-    pub preimages: [(B256, Vec<u8>); 2],
-}
-
-/// Recorder side; the Go recorder must produce the same bytes.
-pub fn commit(mel_config_address: Address, end: &EndState) -> Commitment {
-    let after_gs = end.to_bytes().to_vec();
-    let after_gs_hash = keccak256(&after_gs);
-    let address_word = B256::left_padding_from(mel_config_address.as_slice());
-    let commitment = [address_word.as_slice(), after_gs_hash.as_slice()].concat();
-    let input = keccak256(&commitment);
-    Commitment {
-        input,
-        preimages: [(input, commitment), (after_gs_hash, after_gs)],
-    }
-}
-
-/// What replay resolved on its way to the end state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ResolvedEndState {
-    pub input: B256,
-    pub mel_config_address: Address,
-    pub end: EndState,
-}
-
-impl fmt::Display for ResolvedEndState {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "input {}, config {}, {}",
-            self.input, self.mel_config_address, self.end
-        )
-    }
-}
-
-/// Replay side: resolves the chain and writes the four registers. A malformed
-/// chain panics, which traps the machine: inputs the recorder did not make
-/// must never validate.
-pub fn jump_to_recorded_end_state<O: WavmioOracle>(oracle: &mut O) -> ResolvedEndState {
+/// Resolves the chain from the MEL-config-address input, writes the four
+/// registers, and echoes what it found. A malformed chain panics, which traps
+/// the machine: inputs the recorder did not make must never validate.
+pub fn jump_to_recorded_end_state<O: WavmioOracle>(oracle: &mut O) -> EndState {
     let input = oracle.mel_config_address();
     let commitment = resolve_checked(oracle, input, COMMITMENT_LEN, "commitment");
     let (address_word, after_gs_hash) = commitment.split_at(32);
@@ -158,11 +118,8 @@ pub fn jump_to_recorded_end_state<O: WavmioOracle>(oracle: &mut O) -> ResolvedEn
     oracle.set_send_root(end.send_root);
     oracle.set_inbox_position(end.batch);
     oracle.set_position_within_message(end.pos_in_batch);
-    ResolvedEndState {
-        input,
-        mel_config_address,
-        end,
-    }
+    println!("arb-replay mel0 exit-early: ok (input {input}, config {mel_config_address}, {end})");
+    end
 }
 
 /// Resolves a keccak preimage and insists it is one: right length, right hash.
@@ -188,10 +145,18 @@ mod tests {
     use alloy_primitives::{Address, B256, keccak256};
     use arb_wavmio::{PreimageType, WavmioOracle};
 
-    use super::{
-        AFTER_GS_LEN, COMMITMENT_LEN, Commitment, EndState, ResolvedEndState, commit,
-        jump_to_recorded_end_state, should_exit_early,
-    };
+    use super::{AFTER_GS_LEN, EndState, jump_to_recorded_end_state, should_exit_early};
+
+    /// What the Go recorder computes: the served input and the two preimages.
+    fn commit(address: Address, end: &EndState) -> (B256, HashMap<B256, Vec<u8>>) {
+        let after_gs = end.to_bytes().to_vec();
+        let after_gs_hash = keccak256(&after_gs);
+        let word = B256::left_padding_from(address.as_slice());
+        let commitment = [word.as_slice(), after_gs_hash.as_slice()].concat();
+        let input = keccak256(&commitment);
+        let preimages = HashMap::from([(input, commitment), (after_gs_hash, after_gs)]);
+        (input, preimages)
+    }
 
     /// Serves one committed chain and records what replay wrote. Anything the
     /// stand-in must not touch is unreachable, mirroring a host trap.
@@ -207,10 +172,11 @@ mod tests {
     }
 
     impl MockOracle {
-        fn serving(commitment: &Commitment) -> Self {
+        fn serving(address: Address, end: &EndState) -> Self {
+            let (input, preimages) = commit(address, end);
             Self {
-                input: commitment.input,
-                preimages: commitment.preimages.iter().cloned().collect(),
+                input,
+                preimages,
                 ..Self::default()
             }
         }
@@ -291,12 +257,11 @@ mod tests {
     #[test]
     fn exit_early_follows_the_build_flag() {
         let (address, end) = fixture();
-        let commitment = commit(address, &end);
         let mut oracle_built = false;
 
         let exits = should_exit_early(|| {
             oracle_built = true;
-            MockOracle::serving(&commitment)
+            MockOracle::serving(address, &end)
         });
 
         let flagged = cfg!(feature = "mel_0");
@@ -321,41 +286,15 @@ mod tests {
     }
 
     #[test]
-    fn commitment_hashes_every_hop() {
-        let (address, end) = fixture();
-        let c = commit(address, &end);
-        let (input, commitment) = &c.preimages[0];
-        let (after_gs_hash, after_gs) = &c.preimages[1];
-
-        assert_eq!(*input, c.input);
-        assert_eq!(keccak256(commitment), c.input);
-        assert_eq!(commitment.len(), COMMITMENT_LEN);
-        assert_eq!(&commitment[..12], &[0; 12], "address is left-padded");
-        assert_eq!(&commitment[12..32], address.as_slice());
-        assert_eq!(&commitment[32..], after_gs_hash.as_slice());
-        assert_eq!(keccak256(after_gs), *after_gs_hash);
-        assert_eq!(after_gs.as_slice(), &end.to_bytes());
-    }
-
-    #[test]
     fn jump_writes_the_committed_end_state() {
         let (address, end) = fixture();
-        let c = commit(address, &end);
-        let mut oracle = MockOracle::serving(&c);
+        let mut oracle = MockOracle::serving(address, &end);
+        let after_gs_hash = keccak256(end.to_bytes());
 
-        let resolved = jump_to_recorded_end_state(&mut oracle);
-
-        assert_eq!(
-            resolved,
-            ResolvedEndState {
-                input: c.input,
-                mel_config_address: address,
-                end,
-            }
-        );
+        assert_eq!(jump_to_recorded_end_state(&mut oracle), end);
         assert_eq!(
             oracle.resolved,
-            vec![c.input, c.preimages[1].0],
+            vec![oracle.input, after_gs_hash],
             "exactly the two hops, in order"
         );
         assert_eq!(oracle.last_block_hash, Some(end.block_hash));
@@ -373,7 +312,7 @@ mod tests {
         let input = keccak256(word);
         let mut oracle = MockOracle {
             input,
-            preimages: [(input, word.to_vec())].into_iter().collect(),
+            preimages: HashMap::from([(input, word.to_vec())]),
             ..MockOracle::default()
         };
         jump_to_recorded_end_state(&mut oracle);
@@ -383,11 +322,12 @@ mod tests {
     #[should_panic(expected = "not left-padded")]
     fn jump_rejects_an_address_word_that_is_not_left_padded() {
         let (address, end) = fixture();
-        let mut c = commit(address, &end);
-        c.preimages[0].1[0] = 0x01;
-        c.preimages[0].0 = keccak256(&c.preimages[0].1);
-        c.input = c.preimages[0].0;
-        let mut oracle = MockOracle::serving(&c);
+        let mut oracle = MockOracle::serving(address, &end);
+        // Re-key the commitment with a byte in the padding set.
+        let mut commitment = oracle.preimages.remove(&oracle.input).unwrap();
+        commitment[0] = 0x01;
+        oracle.input = keccak256(&commitment);
+        oracle.preimages.insert(oracle.input, commitment);
         jump_to_recorded_end_state(&mut oracle);
     }
 
@@ -395,9 +335,11 @@ mod tests {
     #[should_panic(expected = "afterGS preimage does not hash to its key")]
     fn jump_rejects_a_preimage_that_does_not_hash_to_its_key() {
         let (address, end) = fixture();
-        let mut c = commit(address, &end);
-        c.preimages[1].1[0] ^= 0xff;
-        let mut oracle = MockOracle::serving(&c);
+        let mut oracle = MockOracle::serving(address, &end);
+        oracle
+            .preimages
+            .get_mut(&keccak256(end.to_bytes()))
+            .unwrap()[0] ^= 0xff;
         jump_to_recorded_end_state(&mut oracle);
         assert!(oracle.last_block_hash.is_none(), "nothing may be written");
     }
