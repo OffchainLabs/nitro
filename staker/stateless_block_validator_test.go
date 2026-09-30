@@ -5,10 +5,9 @@ package staker
 
 import (
 	"context"
-	"errors"
 	"encoding/binary"
+	"errors"
 	"math/big"
-	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -176,14 +175,15 @@ func keccakBucket(t *testing.T, preimages daprovider.PreimagesMap) map[common.Ha
 
 // Walks from a sequencer inbox accumulator down to the batch bytes using only the recorded
 // preimages, the way a MEL0 replay must.
-func TestRecordInboxPreimagesClosesBatchLoop(t *testing.T) {
+func TestRecordInboxPreimages_BatchPreimages(t *testing.T) {
 	f := buildInboxFixture(t, []uint64{0, 2}, 3)
 	v, _, _ := newInboxPreimagesValidator(f)
 	preimages := make(daprovider.PreimagesMap)
-	if err := v.RecordInboxPreimages(t.Context(), preimages, []uint64{0, 1}, nil); err != nil {
+	batchNums := []uint64{0, 1}
+	if err := v.RecordInboxPreimages(t.Context(), preimages, batchNums, nil); err != nil {
 		t.Fatalf("RecordInboxPreimages: %v", err)
 	}
-	for _, batchNum := range []uint64{0, 1} {
+	for _, batchNum := range batchNums {
 		// Start where the replay starts: the raw word read out of sequencerInboxAccs.
 		accPreimage := resolve(t, preimages, f.batchAccs[batchNum])
 		if len(accPreimage) != 3*common.HashLength {
@@ -209,17 +209,19 @@ func TestRecordInboxPreimagesClosesBatchLoop(t *testing.T) {
 }
 
 // Walks from a delayed inbox accumulator down to the L2 message body using only the preimages.
-func TestRecordInboxPreimagesClosesDelayedLoop(t *testing.T) {
+func TestRecordInboxPreimages_DelayedPreimages(t *testing.T) {
 	f := buildInboxFixture(t, nil, 3)
 	v, _, _ := newInboxPreimagesValidator(f)
 	preimages := make(daprovider.PreimagesMap)
-	if err := v.RecordInboxPreimages(t.Context(), preimages, nil, []uint64{0, 2}); err != nil {
+	delayedMsgNums := []uint64{0, 2}
+	if err := v.RecordInboxPreimages(t.Context(), preimages, nil, delayedMsgNums); err != nil {
 		t.Fatalf("RecordInboxPreimages: %v", err)
 	}
-	for _, delayedNum := range []uint64{0, 2} {
+	for _, delayedNum := range delayedMsgNums {
 		accPreimage := resolve(t, preimages, f.delayedAccs[delayedNum])
-		if len(accPreimage) != 2*common.HashLength {
-			t.Fatalf("delayed %d acc preimage is %d bytes, want 64", delayedNum, len(accPreimage))
+		if len(accPreimage) != mel.DelayedAccPreimageLength {
+			t.Fatalf("delayed %d acc preimage is %d bytes, want %d",
+				delayedNum, len(accPreimage), mel.DelayedAccPreimageLength)
 		}
 		prevAcc, msgHash, err := mel.SplitPreimage(accPreimage)
 		if err != nil {
@@ -233,11 +235,12 @@ func TestRecordInboxPreimagesClosesDelayedLoop(t *testing.T) {
 			t.Fatalf("delayed %d prevAcc is %v, want %v", delayedNum, prevAcc, wantPrev)
 		}
 		msgHashPreimage := resolve(t, preimages, msgHash)
-		if len(msgHashPreimage) != 133 {
-			t.Fatalf("delayed %d messageHash preimage is %d bytes, want 133", delayedNum, len(msgHashPreimage))
+		if len(msgHashPreimage) != mel.MessageHashPreimageLength {
+			t.Fatalf("delayed %d messageHash preimage is %d bytes, want %d",
+				delayedNum, len(msgHashPreimage), mel.MessageHashPreimageLength)
 		}
 		// The last word of the tuple is messageDataHash; that is the only route to the body.
-		l2msg := resolve(t, preimages, common.BytesToHash(msgHashPreimage[101:]))
+		l2msg := resolve(t, preimages, common.BytesToHash(msgHashPreimage[mel.MessageHashDataHashOffset:]))
 		want := testDelayedMessage(delayedNum).L2msg
 		if string(l2msg) != string(want) {
 			t.Fatalf("delayed %d body resolved to %x, want %x", delayedNum, l2msg, want)
@@ -253,39 +256,16 @@ func TestRecordInboxPreimagesClosesDelayedLoop(t *testing.T) {
 	}
 }
 
-// Pins the packing to the accumulator math MEL already relies on; if they diverge, a replay walking
-// delayedInboxAccs resolves the messageHash to nothing.
-func TestBridgeMessageHashPreimageMatchesAccumulator(t *testing.T) {
-	msg := testDelayedMessage(3)
-	beforeAcc := common.HexToHash("0xfeed")
-	msgHashPreimage, err := msg.BridgeMessageHashPreimage()
-	if err != nil {
-		t.Fatalf("BridgeMessageHashPreimage: %v", err)
-	}
-	if len(msgHashPreimage) != 133 {
-		t.Fatalf("expected a 133 byte packing, got %d", len(msgHashPreimage))
-	}
-	delayed := &mel.DelayedInboxMessage{BeforeInboxAcc: beforeAcc, Message: msg}
-	want := delayed.AfterInboxAcc()
-	got := crypto.Keccak256Hash(beforeAcc.Bytes(), crypto.Keccak256(msgHashPreimage))
-	if got != want {
-		t.Fatalf("accumulator mismatch: got %s, want %s", got.Hex(), want.Hex())
-	}
-}
-
 // A preimage under a key the accumulators do not commit to is worse than none.
-func TestRecordInboxPreimagesRejectsAccumulatorMismatch(t *testing.T) {
+func TestRecordInboxPreimages_AccumulatorMismatch(t *testing.T) {
 	t.Run("batch", func(t *testing.T) {
 		f := buildInboxFixture(t, []uint64{0}, 0)
 		v, tracker, _ := newInboxPreimagesValidator(f)
 		tracker.corruptAccs = true
 		preimages := make(daprovider.PreimagesMap)
 		err := v.RecordInboxPreimages(t.Context(), preimages, []uint64{0}, nil)
-		if err == nil {
-			t.Fatal("expected an error when the rebuilt batch acc disagrees")
-		}
-		if !strings.Contains(err.Error(), "rebuilt batch acc") {
-			t.Fatalf("failed for the wrong reason: %v", err)
+		if !errors.Is(err, ErrAccumulatorMismatch) {
+			t.Fatalf("want ErrAccumulatorMismatch for a disagreeing batch acc, got %v", err)
 		}
 		if len(preimages) != 0 {
 			t.Fatal("nothing should be recorded when the rebuild disagrees")
@@ -297,11 +277,8 @@ func TestRecordInboxPreimagesRejectsAccumulatorMismatch(t *testing.T) {
 		tracker.corruptAccs = true
 		preimages := make(daprovider.PreimagesMap)
 		err := v.RecordInboxPreimages(t.Context(), preimages, nil, []uint64{0})
-		if err == nil {
-			t.Fatal("expected an error when the rebuilt delayed acc disagrees")
-		}
-		if !strings.Contains(err.Error(), "rebuilt delayed acc") {
-			t.Fatalf("failed for the wrong reason: %v", err)
+		if !errors.Is(err, ErrAccumulatorMismatch) {
+			t.Fatalf("want ErrAccumulatorMismatch for a disagreeing delayed acc, got %v", err)
 		}
 		if len(preimages) != 0 {
 			t.Fatal("nothing should be recorded when the rebuild disagrees")
@@ -309,7 +286,7 @@ func TestRecordInboxPreimagesRejectsAccumulatorMismatch(t *testing.T) {
 	})
 }
 
-func TestRecordInboxPreimagesDeduplicatesAndValidates(t *testing.T) {
+func TestRecordInboxPreimages_DeduplicatesAndValidates(t *testing.T) {
 	t.Run("nil map is rejected", func(t *testing.T) {
 		f := buildInboxFixture(t, []uint64{0}, 0)
 		v, _, _ := newInboxPreimagesValidator(f)

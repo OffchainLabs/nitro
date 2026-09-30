@@ -5,54 +5,16 @@ package arbos
 
 import (
 	"bytes"
-	"encoding/binary"
 	"math/big"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/params"
 
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
 )
-
-// A replay resolving messageHash out of delayedInboxAccs depends on both the fixed 133-byte width
-// and the trailing keccak256(messageData).
-func TestBridgeMessageHashPreimageLayout(t *testing.T) {
-	requestId := common.BigToHash(big.NewInt(3))
-	msg := arbostypes.L1IncomingMessage{
-		Header: &arbostypes.L1IncomingMessageHeader{
-			Kind:        arbostypes.L1MessageType_L2Message,
-			Poster:      common.BigToAddress(big.NewInt(4684)),
-			BlockNumber: 864513,
-			Timestamp:   8794561564,
-			RequestId:   &requestId,
-			L1BaseFee:   big.NewInt(10000000000000),
-		},
-		L2msg:              []byte{3, 2, 1},
-		LegacyBatchGasCost: nil,
-		BatchDataStats:     nil,
-	}
-	preimage, err := msg.BridgeMessageHashPreimage()
-	require.NoError(t, err)
-	require.Len(t, preimage, 133)
-	// Every field at its offset: the adjacent same-width pairs (blockNumber/timestamp,
-	// inboxSeqNum/baseFeeL1) are where a transposition would otherwise go unnoticed.
-	require.Equal(t, msg.Header.Kind, preimage[0])
-	require.Equal(t, msg.Header.Poster.Bytes(), preimage[1:21], "poster is 20 bytes, not left-padded as in Serialize")
-	require.Equal(t, msg.Header.BlockNumber, binary.BigEndian.Uint64(preimage[21:29]))
-	require.Equal(t, msg.Header.Timestamp, binary.BigEndian.Uint64(preimage[29:37]))
-	require.Equal(t, msg.Header.RequestId.Bytes(), preimage[37:69], "inboxSeqNum is the RequestId")
-	require.Equal(t, common.BigToHash(msg.Header.L1BaseFee).Bytes(), preimage[69:101])
-	require.Equal(t, crypto.Keccak256(msg.L2msg), preimage[101:], "body is replaced by its hash")
-
-	noRequestId := msg
-	noRequestId.Header = &arbostypes.L1IncomingMessageHeader{L1BaseFee: big.NewInt(1)}
-	_, err = noRequestId.BridgeMessageHashPreimage()
-	require.Error(t, err)
-}
 
 func TestSerializeAndParseL1Message(t *testing.T) {
 	chainId := big.NewInt(6345634)

@@ -20,6 +20,7 @@ import (
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
 
+	"github.com/offchainlabs/nitro/arbnode/mel"
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
 	"github.com/offchainlabs/nitro/arbstate"
 	"github.com/offchainlabs/nitro/arbutil"
@@ -421,6 +422,7 @@ var (
 	ErrNoPreimagesDestination = errors.New("preimages recording destination cannot be nil")
 	ErrBatchNotFound          = errors.New("batch not found")
 	ErrDelayedMessageNotFound = errors.New("delayed message not found")
+	ErrAccumulatorMismatch    = errors.New("rebuilt accumulator disagrees with the inbox")
 )
 
 // RecordInboxPreimages records the keccak256 preimages a replay needs to walk the Bridge's
@@ -514,16 +516,14 @@ func (v *StatelessBlockValidator) recordBatchPreimages(
 			return fmt.Errorf("error while trying to read delayed acc %d for proving: %w", afterDelayedCount-1, err)
 		}
 	}
-	accPreimage := make([]byte, 0, 3*common.HashLength)
-	accPreimage = append(accPreimage, beforeAcc.Bytes()...)
-	accPreimage = append(accPreimage, dataHash.Bytes()...)
-	accPreimage = append(accPreimage, delayedAcc.Bytes()...)
+	accPreimage := mel.BatchAccPreimage(beforeAcc, dataHash, delayedAcc)
 	wantAcc, err := v.inboxTracker.GetBatchAcc(batchNum)
 	if err != nil {
 		return fmt.Errorf("error while trying to read batch acc %d for proving: %w", batchNum, err)
 	}
 	if gotAcc := crypto.Keccak256Hash(accPreimage); gotAcc != wantAcc {
-		return fmt.Errorf("rebuilt batch acc %d as %v, inbox reports %v", batchNum, gotAcc, wantAcc)
+		return fmt.Errorf("%w: rebuilt batch acc %d as %v, inbox reports %v",
+			ErrAccumulatorMismatch, batchNum, gotAcc, wantAcc)
 	}
 	recordPreimage(wantAcc, accPreimage, arbutil.Keccak256PreimageType)
 	recordPreimage(dataHash, postedData, arbutil.Keccak256PreimageType)
@@ -553,10 +553,11 @@ func (v *StatelessBlockValidator) recordDelayedMsgPreimages(
 	if !bytes.Equal(reserialized, delayedBytes) {
 		return fmt.Errorf("delayed msg %d does not round-trip through parsing", delayedMsgNum)
 	}
-	msgHashPreimage, err := msg.BridgeMessageHashPreimage()
+	msgHashPreimage, err := mel.MessageHashPreimage(msg)
 	if err != nil {
 		return fmt.Errorf("error hashing delayed msg %d for proving: %w", delayedMsgNum, err)
 	}
+	msgHash := crypto.Keccak256Hash(msgHashPreimage)
 	var prevAcc common.Hash
 	if delayedMsgNum > 0 {
 		prevAcc, err = v.inboxTracker.GetDelayedAcc(delayedMsgNum - 1)
@@ -564,18 +565,17 @@ func (v *StatelessBlockValidator) recordDelayedMsgPreimages(
 			return fmt.Errorf("error while trying to read delayed acc %d for proving: %w", delayedMsgNum-1, err)
 		}
 	}
-	accPreimage := make([]byte, 0, 2*common.HashLength)
-	accPreimage = append(accPreimage, prevAcc.Bytes()...)
-	accPreimage = append(accPreimage, crypto.Keccak256(msgHashPreimage)...)
+	accPreimage := mel.DelayedAccPreimage(prevAcc, msgHash)
 	wantAcc, err := v.inboxTracker.GetDelayedAcc(delayedMsgNum)
 	if err != nil {
 		return fmt.Errorf("error while trying to read delayed acc %d for proving: %w", delayedMsgNum, err)
 	}
 	if gotAcc := crypto.Keccak256Hash(accPreimage); gotAcc != wantAcc {
-		return fmt.Errorf("rebuilt delayed acc %d as %v, inbox reports %v", delayedMsgNum, gotAcc, wantAcc)
+		return fmt.Errorf("%w: rebuilt delayed acc %d as %v, inbox reports %v",
+			ErrAccumulatorMismatch, delayedMsgNum, gotAcc, wantAcc)
 	}
 	recordPreimage(wantAcc, accPreimage, arbutil.Keccak256PreimageType)
-	recordPreimage(crypto.Keccak256Hash(msgHashPreimage), msgHashPreimage, arbutil.Keccak256PreimageType)
+	recordPreimage(msgHash, msgHashPreimage, arbutil.Keccak256PreimageType)
 	recordPreimage(crypto.Keccak256Hash(msg.L2msg), msg.L2msg, arbutil.Keccak256PreimageType)
 	return nil
 }
