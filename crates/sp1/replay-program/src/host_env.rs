@@ -1,7 +1,7 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
-use std::ops::{Deref, DerefMut};
+use std::ops::Deref;
 
 use caller_env::{ExecEnv, GoRuntimeState, wasmer_traits::HasMemory, wavmio::HasInput};
 use once_cell::unsync::Lazy;
@@ -45,12 +45,8 @@ impl HostEnv {
         self.memory = Some(memory);
     }
 
-    pub fn input(&self) -> &ValidationInput {
+    pub fn validation_input(&self) -> &ValidationInput {
         self.input.deref()
-    }
-
-    pub fn input_mut(&mut self) -> &mut ValidationInput {
-        self.input.deref_mut()
     }
 
     pub fn input_initialized(&self) -> bool {
@@ -86,6 +82,6 @@ impl HasInput for HostEnv {
     type Escape = Escape;
 
     fn input(&mut self) -> Result<&mut ValidationInput, Escape> {
-        Ok(self.input_mut())
+        Ok(&mut *self.input)
     }
 }

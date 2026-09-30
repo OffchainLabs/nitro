@@ -121,7 +121,7 @@ fn proc_exit(mut ctx: FunctionEnvMut<HostEnv>, code: u32) {
         platform::print_string(
             format!(
                 "Validation succeeds with hash 0x{}",
-                hex::encode(data.input().large_globals[0])
+                hex::encode(data.validation_input().large_globals[0])
             )
             .as_bytes(),
         );
