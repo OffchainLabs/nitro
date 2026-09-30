@@ -8,21 +8,35 @@ YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
 NC='\033[0m' # No Color
 
-node_version_needed="v24"
-rust_version_needed="1.93.0"
-golangci_lint_version_needed="2.5.0"
+# A submodule has its own go.mod and git state, so every check reads the Nitro
+# root instead of the directory the script was run from.
+cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 
-forge_version_needed=$("$(dirname "${BASH_SOURCE[0]}")/read-version.sh" FOUNDRY_VERSION) || exit 1
-
-if [[ -f go.mod ]]; then
-    go_version_needed=$(grep "^go " go.mod | awk '{print $2}')
-else
-    if [[ -f ../go.mod ]]; then
-        go_version_needed=$(grep "^go " ../go.mod | awk '{print $2}')
-    else
-        go_version_needed="unknown"
+# read_pin <variable> <repo-relative file> <sed expression yielding the version>
+# Each pin is read from the file that owns it, so this script can't drift from
+# the build. The script exits on an unreadable pin, because every check against
+# it would either fail or pass for the wrong reason.
+read_pin() {
+    local version
+    if [[ ! -f "$2" ]]; then
+        echo -e "${RED}Cannot find $2 in $PWD.${NC}" >&2
+        exit 1
     fi
-fi
+    version=$(sed -n "$3" "$2" | head -n 1)
+    if [[ -z "$version" ]]; then
+        echo -e "${RED}Cannot read the version pinned in $2.${NC}" >&2
+        exit 1
+    fi
+    printf -v "$1" '%s' "$version"
+}
+
+# ShellCheck can't see the assignments read_pin makes through printf -v.
+declare go_version_needed rust_version_needed node_version_needed
+read_pin go_version_needed go.mod 's/^go[[:space:]][[:space:]]*\([0-9][0-9.]*\).*/\1/p'
+read_pin rust_version_needed rust-toolchain.toml 's/^channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p'
+read_pin node_version_needed .nvmrc 's/^[[:space:]]*v\{0,1\}\([0-9][0-9]*\).*/v\1/p'
+golangci_lint_version_needed="2.5.0"
+forge_version_needed=$(scripts/read-version.sh FOUNDRY_VERSION) || exit 1
 
 # Documentation link for installation instructions
 INSTALLATION_DOCS_URL="Refer to https://docs.arbitrum.io/run-arbitrum-node/nitro/build-nitro-locally for installation."
