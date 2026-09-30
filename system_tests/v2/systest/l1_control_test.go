@@ -101,7 +101,7 @@ func TestL1ReorgToDropsAbandonedTxs(t *testing.T) {
 	// Geth's local transaction tracker, if enabled, would first resubmit 10s
 	// after the node starts. The checks above finish well inside that.
 	select {
-	case <-time.After(localTxRecheckWait):
+	case <-time.After(localTxRecheckWait): //nolint:forbidigo // the absence must hold past the tracker's first recheck
 	case <-h.e.Ctx.Done():
 		t.Fatalf("context done before the tracker's first recheck: %v", h.e.Ctx.Err())
 	}

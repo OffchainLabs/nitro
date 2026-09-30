@@ -46,7 +46,7 @@ func (b backoff) untilNotified(ctx context.Context, signal <-chan struct{}, fn f
 		case <-signal:
 			delay = b.initial
 			continue
-		case <-time.After(delay):
+		case <-time.After(delay): //nolint:forbidigo // backoff for conditions with no signal
 		}
 		delay = time.Duration(float64(delay) * b.factor)
 		if delay > b.max {

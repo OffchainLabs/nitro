@@ -14,7 +14,7 @@ linters:
       check-type-assertions: true
     forbidigo:
       forbid:
-        - pattern: ^time\.Sleep$
+        - pattern: ^time\.(After|AfterFunc|NewTicker|NewTimer|Sleep|Tick)$
           msg: wait on the condition with a systest helper such as WaitForTx, WaitForFollowersSync, or WaitForL1State, or with env.WaitFor if none fits
     gocritic:
       disabled-checks:
