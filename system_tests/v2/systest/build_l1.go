@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"math"
 	"math/big"
+	"slices"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
@@ -49,6 +50,16 @@ import (
 // Validator stakes in the staking-validation topology.
 var defaultL1Accounts = []string{"RollupOwner", "Sequencer", "Validator", "User"}
 
+// l1AccountsFor adds Validator2, the Safe's second owner, in the Safe modes.
+func l1AccountsFor(spec Spec) []string {
+	switch spec.FastConfirm {
+	case FastConfirmSafe, FastConfirmSafeWithoutQuorum:
+		return append(slices.Clone(defaultL1Accounts), "Validator2")
+	default:
+		return defaultL1Accounts
+	}
+}
+
 const (
 	blockChallengeLeafHeight     = uint64(1 << 5)
 	bigStepChallengeLeafHeight   = uint64(1 << 10)
@@ -88,7 +99,7 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 	var rb rollbackGuard
 	defer rb.run()
 
-	l1 := createL1Chain(t)
+	l1 := createL1Chain(t, l1AccountsFor(spec))
 	closeL1Chain := func() {
 		l1.client.Close()
 		closeStack("l1", l1.stack)
@@ -100,7 +111,8 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 		t.Fatalf("no wasm module root found under target/machines; run `make build-replay-env`")
 	}
 
-	addresses, initMsg := deployRollup(t, ctx, l1.info, l1.client, chainConfig, wasmModuleRoot, rollupDeployParamsFor(spec, l1.info))
+	deployParams := rollupDeployParamsFor(t, ctx, spec, l1.info, l1.client)
+	addresses, initMsg := deployRollup(t, ctx, l1.info, l1.client, chainConfig, wasmModuleRoot, deployParams)
 
 	seqTxOpts, dataSigner := sequencerCredentials(ctx, l1.info)
 	e := newEnv(t, ctx, spec)
@@ -178,13 +190,13 @@ type l1Chain struct {
 }
 
 // createL1Chain starts a geth devnet (PoS via SimulatedBeacon) funding the
-// rollup accounts at genesis.
-func createL1Chain(t *testing.T) l1Chain {
+// given accounts at genesis.
+func createL1Chain(t *testing.T, accounts []string) l1Chain {
 	t.Helper()
 
 	l1Info := arbtest.NewL1TestInfo(t)
 	l1Info.GenerateAccount("Faucet")
-	for _, acct := range defaultL1Accounts {
+	for _, acct := range accounts {
 		l1Info.GenerateAccount(acct)
 	}
 
@@ -213,7 +225,7 @@ func createL1Chain(t *testing.T) l1Chain {
 	l1Genesis.Config.AmsterdamTime = new(uint64) //nolint:staticcheck
 
 	bigBalance := new(big.Int).SetUint64(math.MaxInt64)
-	for _, acct := range defaultL1Accounts {
+	for _, acct := range accounts {
 		addr := l1Info.GetAddress(acct)
 		if l1Genesis.Alloc[addr].Balance == nil {
 			l1Genesis.Alloc[addr] = types.Account{Balance: new(big.Int).Set(bigBalance)}
@@ -310,20 +322,33 @@ const (
 	fastConfirmPeriodBlocks = 45818
 )
 
-// rollupDeployParams are the two deploy fields WithFastConfirmation sets. A
+// rollupDeployParams are the two deploy fields fast confirmation sets. A
 // general hatch over rollupgen.Config is NIT-5795.
 type rollupDeployParams struct {
 	ConfirmPeriodBlocks   uint64
 	AnyTrustFastConfirmer common.Address
 }
 
-func rollupDeployParamsFor(spec Spec, parentInfo *arbtest.BlockchainTestInfo) rollupDeployParams {
-	if !spec.FastConfirm {
+// rollupDeployParamsFor returns the deploy params spec asks for, deploying the
+// Safe in the Safe modes.
+func rollupDeployParamsFor(
+	t *testing.T,
+	ctx context.Context,
+	spec Spec,
+	parentInfo *arbtest.BlockchainTestInfo,
+	parentClient *ethclient.Client,
+) rollupDeployParams {
+	t.Helper()
+
+	switch spec.FastConfirm {
+	case FastConfirmValidator:
+		return rollupDeployParams{ConfirmPeriodBlocks: fastConfirmPeriodBlocks, AnyTrustFastConfirmer: parentInfo.GetAddress("Validator")}
+	case FastConfirmSafe, FastConfirmSafeWithoutQuorum:
+		safe := deployFastConfirmSafe(t, ctx, parentInfo, parentClient,
+			[]common.Address{parentInfo.GetAddress("Validator"), parentInfo.GetAddress("Validator2")})
+		return rollupDeployParams{ConfirmPeriodBlocks: fastConfirmPeriodBlocks, AnyTrustFastConfirmer: safe}
+	default:
 		return rollupDeployParams{ConfirmPeriodBlocks: defaultConfirmPeriodBlocks}
-	}
-	return rollupDeployParams{
-		ConfirmPeriodBlocks:   fastConfirmPeriodBlocks,
-		AnyTrustFastConfirmer: parentInfo.GetAddress("Validator"),
 	}
 }
 
