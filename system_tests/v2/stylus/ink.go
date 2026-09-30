@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
@@ -191,13 +192,7 @@ func testRunLogInkUsage(env *systest.Env) {
 func testRunReturnDataInkUsage(env *systest.Env) {
 	multicall := env.L2.DeployWasm("Owner", systest.RustProgram("multicall"))
 	writeArgs := env.L2.DeployWasm("Owner", systest.WatProgram("write-args"))
-	// Without an L1 price, 10,000 bytes of calldata fit the tx's gas limit.
-	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)
-	env.Require(err)
-	auth := env.L2.TransactOpts("Owner")
-	tx, err := arbOwner.SetL1PricePerUnit(&auth, common.Big0)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	zeroL1Price(env)
 	for _, tc := range []struct {
 		dataSize    uint64
 		expectedInk uint64
@@ -215,14 +210,9 @@ func testRunReturnDataInkUsage(env *systest.Env) {
 func testRunCallInkUsage(env *systest.Env) {
 	multicall := env.L2.DeployWasm("Owner", systest.RustProgram("multicall"))
 	writeArgs := env.L2.DeployWasm("Owner", systest.WatProgram("write-args"))
-	auth := env.L2.TransactOpts("Owner")
-	evmHostioTest, tx, _, err := localgen.DeployHostioTest(&auth, env.L2.Client)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	evmHostioTest := deployLocalgen(env, localgen.DeployHostioTest)
 	msgValue := hostioTestCalldata(env, "msgValue")
-	burnArbGas, _ := util.NewCallParser(precompilesgen.ArbosTestABI, "burnArbGas")
-	burnData, err := burnArbGas(big.NewInt(0))
-	env.Require(err)
+	burnData := burnArbGasCalldata(env)
 
 	for _, tc := range []struct {
 		hostio string
@@ -315,18 +305,35 @@ func testRunPayForMemoryGrowInkUsage(env *systest.Env) {
 // requireHostioInk sends data to program and asserts the ink each call to hostio
 // costs, in call order, as the stylusTracer reports it.
 func requireHostioInk(env *systest.Env, program common.Address, hostio, name string, data []byte, value *big.Int, expectedInk ...uint64) {
+	traced := traceHostioInk(env, program, data, value)
+	env.Equal(expectedInk, traced[hostio], "%s: ink per %s call, traced %v", name, hostio, traced)
+}
+
+// traceHostioInk sends data to program and returns the ink each hostio call cost.
+func traceHostioInk(env *systest.Env, program common.Address, data []byte, value *big.Int) map[string][]uint64 {
 	tx := env.L2.Info.PrepareTxTo("Owner", &program, 32_000_000, value, data)
 	env.L2.SendTx(tx)
 	env.L2.EnsureTxSucceeded(tx)
+	return hostioInkUsage(env, tx)
+}
 
+// hostioInkUsage returns the ink each hostio call in tx cost, by hostio name and in call order.
+func hostioInkUsage(env *systest.Env, tx *types.Transaction) map[string][]uint64 {
 	var trace []gethexec.HostioTraceInfo
 	err := env.L2.Client.Client().CallContext(env.Ctx, &trace, "debug_traceTransaction", tx.Hash(), map[string]string{"tracer": "stylusTracer"})
-	env.Require(err, "%s: trace", name)
-	traced := map[string][]uint64{}
+	env.Require(err, "stylusTracer trace of %v", tx.Hash())
+	usage := map[string][]uint64{}
 	for _, call := range trace {
-		traced[call.Name] = append(traced[call.Name], call.StartInk-call.EndInk)
+		usage[call.Name] = append(usage[call.Name], call.StartInk-call.EndInk)
 	}
-	env.Equal(expectedInk, traced[hostio], "%s: ink per %s call, traced %v", name, hostio, traced)
+	return usage
+}
+
+func burnArbGasCalldata(env *systest.Env) []byte {
+	burnArbGas, _ := util.NewCallParser(precompilesgen.ArbosTestABI, "burnArbGas")
+	data, err := burnArbGas(big.NewInt(0))
+	env.Require(err)
+	return data
 }
 
 func hostioTestCalldata(env *systest.Env, method string, args ...any) []byte {
@@ -344,4 +351,23 @@ func hostioSelectorCalldata(signature string, args ...uint64) []byte {
 		data = append(data, common.LeftPadBytes(binary.BigEndian.AppendUint64(nil, arg), 32)...)
 	}
 	return data
+}
+
+// zeroL1Price sets the L1 price to zero, so a tx with thousands of bytes of calldata
+// fits a 32M gas limit on the L2-only chain.
+func zeroL1Price(env *systest.Env) {
+	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)
+	env.Require(err)
+	auth := env.L2.TransactOpts("Owner")
+	tx, err := arbOwner.SetL1PricePerUnit(&auth, common.Big0)
+	env.Require(err)
+	env.L2.EnsureTxSucceeded(tx)
+}
+
+func deployLocalgen[C any](env *systest.Env, deploy func(*bind.TransactOpts, bind.ContractBackend) (common.Address, *types.Transaction, C, error)) common.Address {
+	auth := env.L2.TransactOpts("Owner")
+	address, tx, _, err := deploy(&auth, env.L2.Client)
+	env.Require(err)
+	env.L2.EnsureTxSucceeded(tx)
+	return address
 }
