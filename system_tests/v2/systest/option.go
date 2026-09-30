@@ -14,6 +14,7 @@ import (
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/statetransfer"
+	arbtest "github.com/offchainlabs/nitro/system_tests"
 	"github.com/offchainlabs/nitro/util/containers"
 )
 
@@ -296,6 +297,14 @@ func WithAddressFilter() TestOption {
 // assertion. Hook errors fail the test via t.Errorf so all hooks attempt before exit.
 func WithPostHook(h Hook) TestOption {
 	return func(b *builder) { b.postHooks = append(b.postHooks, h) }
+}
+
+// WithPrestateTracerChecks checks the L2's prestateTracer diffs against its
+// state at every block once the scenario completes.
+func WithPrestateTracerChecks() TestOption {
+	return WithPostHook(func(e *Env) error {
+		return arbtest.CheckPrestateTracer(e.Ctx, e.L2.ExecNode.Backend.BlockChain(), e.L2.Client.Client())
+	})
 }
 
 // WithInitDataOverride registers a function that mutates the L2 genesis init data
