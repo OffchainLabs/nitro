@@ -219,6 +219,32 @@ pub(crate) fn register_shutdown_flush(flush: ShutdownFlushFn) -> Result<(), &'st
         .map_err(|_| "shutdown flush already registered")
 }
 
+async fn finish_termination(
+    flush: Option<&ShutdownFlushFn>,
+    engine: &TreeSender<ArbEngineTypes, ArbPrimitives>,
+) -> eyre::Result<()> {
+    let flush_result = if let Some(flush) = flush {
+        flush().await.map_err(|err| {
+            error!(target: "reth::cli", %err, "Failed to flush buffered blocks on shutdown");
+            eyre::eyre!("failed to flush buffered blocks on shutdown: {err}")
+        })
+    } else {
+        Ok(())
+    };
+
+    let (terminated_tx, terminated_rx) = oneshot::channel();
+    let termination_result =
+        match engine.send(FromOrchestrator::Terminate { tx: terminated_tx }.into()) {
+            Ok(()) => terminated_rx.await.map_err(|err| {
+                eyre::eyre!("engine stopped without termination acknowledgement: {err}")
+            }),
+            Err(err) => Err(eyre::eyre!(
+                "failed to send engine termination request: {err}"
+            )),
+        };
+    flush_result.and(termination_result)
+}
+
 pub fn compute_parallel_state_root(
     overlay: Arc<reth_trie_common::TrieInputSorted>,
     prefix_sets: reth_trie_common::prefix_set::TriePrefixSets,
@@ -568,8 +594,12 @@ impl ArbEngineLauncher {
             ctx.task_executor().clone(),
         );
 
-        let _ = TREE_SENDER.set(arb_tree_sender);
-        let _ = ENGINE_HANDLE.set(beacon_engine_handle.clone());
+        TREE_SENDER
+            .set(arb_tree_sender.clone())
+            .map_err(|_| eyre::eyre!("engine tree sender already initialized"))?;
+        ENGINE_HANDLE
+            .set(beacon_engine_handle.clone())
+            .map_err(|_| eyre::eyre!("engine handle already initialized"))?;
         info!(target: "reth::cli", "Arbitrum engine tree sender and handle captured");
 
         info!(target: "reth::cli", "Consensus engine initialized");
@@ -629,6 +659,8 @@ impl ArbEngineLauncher {
 
             let mut result = Ok(());
             let mut shutdown_rx = shutdown_rx.fuse();
+            let mut shutdown_guard = None;
+            let mut shutdown_done = None;
 
             loop {
                 tokio::select! {
@@ -687,41 +719,32 @@ impl ArbEngineLauncher {
                     shutdown_req = &mut shutdown_rx => {
                         if let Ok(req) = shutdown_req {
                             debug!(target: "reth::cli", "received engine shutdown request");
-                            orchestrator.handler_mut().handler_mut().on_event(
-                                FromOrchestrator::Terminate { tx: req.done_tx }.into()
-                            );
+                            shutdown_done = Some(req.done_tx);
+                            break;
                         }
                     }
-                    _guard = &mut on_graceful_shutdown => {
-                        // Shutdown signal received.
-                        // Send Terminate so the engine OS thread can exit cleanly before we
-                        // drop the orchestrator.
+                    guard = &mut on_graceful_shutdown => {
+                        shutdown_guard = Some(guard);
                         debug!(target: "reth::cli", "shutdown signal received, terminating engine");
-                        let (done_tx, done_rx) = oneshot::channel();
-                        orchestrator.handler_mut().handler_mut().on_event(
-                            FromOrchestrator::Terminate { tx: done_tx }.into()
-                        );
-                        let _ = done_rx.await;
                         break;
                     }
                 }
             }
 
-            if let Some(flush) = SHUTDOWN_FLUSH.get()
-                && let Err(err) = flush().await
-            {
-                error!(target: "reth::cli", %err, "Failed to flush buffered blocks on shutdown");
-                result = result.and(Err(eyre::eyre!(
-                    "failed to flush buffered blocks on shutdown: {err}"
-                )));
-            }
+            result = result.and(finish_termination(SHUTDOWN_FLUSH.get(), &arb_tree_sender).await);
 
             if let Err(err) = shutdown_persistence_worker() {
                 error!(target: "reth::cli", %err, "Failed to stop persistence worker");
                 result = result.and(Err(eyre::eyre!("failed to stop persistence worker: {err}")));
             }
 
+            if let Some(done) = shutdown_done
+                && done.send(()).is_err()
+            {
+                debug!(target: "reth::cli", "engine shutdown receiver dropped");
+            }
             let _ = exit.send(result);
+            drop(shutdown_guard);
         };
         ctx.task_executor()
             .spawn_critical_with_graceful_shutdown_signal("consensus engine", consensus_engine);
@@ -786,6 +809,8 @@ mod tests {
         atomic::{AtomicBool, Ordering},
     };
 
+    use reth_engine_tree::engine::FromEngine;
+
     use super::*;
 
     struct DropProbe(Arc<AtomicBool>);
@@ -794,6 +819,81 @@ mod tests {
         fn drop(&mut self) {
             self.0.store(true, Ordering::SeqCst);
         }
+    }
+
+    #[tokio::test]
+    async fn termination_waits_for_flush_and_engine_acknowledgement() {
+        let (flush_tx, flush_rx) = oneshot::channel();
+        let flush_rx = Mutex::new(Some(flush_rx));
+        let flush: ShutdownFlushFn = Arc::new(move || {
+            let rx = flush_rx.lock().unwrap().take().unwrap();
+            Box::pin(async move { rx.await.map_err(|err| err.to_string()) })
+        });
+        let (engine_tx, engine_rx) = crossbeam_channel::unbounded();
+        let mut termination = Box::pin(finish_termination(Some(&flush), &engine_tx));
+
+        assert!(termination.as_mut().now_or_never().is_none());
+        assert!(matches!(
+            engine_rx.try_recv(),
+            Err(crossbeam_channel::TryRecvError::Empty)
+        ));
+
+        flush_tx.send(()).unwrap();
+        assert!(termination.as_mut().now_or_never().is_none());
+        let FromEngine::Event(FromOrchestrator::Terminate { tx }) = engine_rx.try_recv().unwrap()
+        else {
+            panic!("expected engine termination request");
+        };
+        tx.send(()).unwrap();
+        termination.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn flush_failure_still_terminates_engine_and_preserves_error() {
+        let flush: ShutdownFlushFn = Arc::new(|| Box::pin(async { Err("commit failed".into()) }));
+        let (engine_tx, engine_rx) = crossbeam_channel::unbounded();
+        let mut termination = Box::pin(finish_termination(Some(&flush), &engine_tx));
+
+        assert!(termination.as_mut().now_or_never().is_none());
+        let FromEngine::Event(FromOrchestrator::Terminate { tx }) = engine_rx.try_recv().unwrap()
+        else {
+            panic!("expected engine termination request");
+        };
+        drop(tx);
+        assert!(
+            termination
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("commit failed")
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_engine_acknowledgement_is_an_error() {
+        let (engine_tx, engine_rx) = crossbeam_channel::unbounded();
+        let mut termination = Box::pin(finish_termination(None, &engine_tx));
+        assert!(termination.as_mut().now_or_never().is_none());
+        drop(engine_rx.try_recv().unwrap());
+        let result = termination.await;
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("engine stopped without termination acknowledgement")
+        );
+    }
+
+    #[tokio::test]
+    async fn disconnected_engine_does_not_wait_for_acknowledgement() {
+        let (engine_tx, engine_rx) = crossbeam_channel::unbounded();
+        drop(engine_rx);
+        let error = finish_termination(None, &engine_tx).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("failed to send engine termination request")
+        );
     }
 
     #[test]

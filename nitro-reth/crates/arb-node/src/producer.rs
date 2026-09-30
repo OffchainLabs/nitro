@@ -201,6 +201,7 @@ pub struct ArbBlockProducer<Provider> {
     flushing_trie_input: Mutex<Option<Arc<TrieInputSorted>>>,
     pending_flush: AtomicBool,
     persistence_failed: AtomicBool,
+    shutting_down: AtomicBool,
     cached_init: Mutex<Option<arbos::types::ParsedInitMessage>>,
     /// Finality markers propagated by `nitroexecution_setFinalityData`.
     finality: Mutex<FinalityMarkers>,
@@ -260,6 +261,7 @@ where
             flushing_trie_input: Mutex::new(None),
             pending_flush: AtomicBool::new(false),
             persistence_failed: AtomicBool::new(false),
+            shutting_down: AtomicBool::new(false),
             cached_init: Mutex::new(None),
             finality: Mutex::new(FinalityMarkers::default()),
             validated_watcher: Mutex::new(None),
@@ -443,6 +445,15 @@ where
         Ok(())
     }
 
+    fn ensure_running(&self) -> Result<(), BlockProducerError> {
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return Err(BlockProducerError::Unexpected(
+                "node is shutting down".into(),
+            ));
+        }
+        self.ensure_persistence_healthy()
+    }
+
     fn ensure_persistence_healthy(&self) -> Result<(), BlockProducerError> {
         if self.persistence_failed.load(Ordering::SeqCst) {
             return Err(BlockProducerError::Storage(
@@ -470,6 +481,7 @@ where
     }
 
     async fn flush_buffered_blocks(&self) -> Result<(), BlockProducerError> {
+        self.shutting_down.store(true, Ordering::SeqCst);
         self.ensure_persistence_healthy()?;
         loop {
             if self.pending_flush.load(Ordering::SeqCst) {
@@ -480,10 +492,7 @@ where
                 continue;
             }
 
-            let has_buffered_blocks = self
-                .in_memory_state
-                .head_state()
-                .is_some_and(|state| state.chain().next().is_some());
+            let has_buffered_blocks = self.in_memory_state.head_state().is_some();
             if !has_buffered_blocks {
                 return Ok(());
             }
@@ -711,7 +720,7 @@ where
         message: &MessageWithMetadata,
         prefetched: Option<PrefetchedBlock>,
     ) -> Result<ProducedBlock, BlockProducerError> {
-        self.ensure_persistence_healthy()?;
+        self.ensure_running()?;
         self.check_next_message(message_index)?;
         if let Some(prefetched) = prefetched {
             if prefetched.message_index == message_index
@@ -732,7 +741,7 @@ where
     }
 
     async fn reset_head(&self, target_block_number: u64) -> Result<(), BlockProducerError> {
-        self.ensure_persistence_healthy()?;
+        self.ensure_running()?;
         let current = self.head_block_number.load(Ordering::SeqCst);
         if target_block_number > current {
             return Err(BlockProducerError::Unexpected(format!(
