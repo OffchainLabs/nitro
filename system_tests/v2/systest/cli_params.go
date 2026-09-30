@@ -34,6 +34,8 @@ var (
 		"A WithL1 test gains such a follower and weighs 3 instead of 2. Tests run without it when they are L2-only, change the genesis (including any set ArbOS version or ArbOS matrix, from the test or a flag), "+
 		"use WithStakingValidation or WithFollowerExecConfigOverride, or opt out with WithoutExternalFollower. The runner logs the reason")
 
+	flagFlaky = flag.Bool("systest.flaky", false, "run only quarantined tests (name contains Flaky), which are skipped otherwise")
+
 	flagDryRun = flag.Bool("systest.dry-run", false, "print each scheduled run with its weight, settings, and skip reason, then exit without running")
 
 	flagTestTimeout = flag.Duration("systest.test-timeout", defaultTestTimeout, "time limit for each scenario, to stop a hang (0 = none). Keep it below go test's -timeout so a hang fails one test instead of the whole binary")
@@ -51,6 +53,10 @@ func parseCLI() scheduleParams {
 		panic(err.Error())
 	}
 	p.FollowerExec = *flagFollowerExec
+	p.Quarantine = quarantineSkip
+	if *flagFlaky {
+		p.Quarantine = quarantineOnly
+	}
 	p.DefaultStateScheme = envDefaultScheme()
 	return p
 }

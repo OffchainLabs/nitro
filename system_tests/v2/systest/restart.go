@@ -45,10 +45,7 @@ func (h *L2Handle) Restart(opts ...RestartOption) {
 		o(h.boot)
 	}
 	h.e.Require(h.restartable())
-	var rb rollbackGuard
-	defer rb.run()
-	bootNode(&rb, h, nil)
-	rb.commit()
+	bootNode(h)
 }
 
 func (h *L2Handle) restartable() error {

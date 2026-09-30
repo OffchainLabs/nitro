@@ -10,31 +10,12 @@ import (
 	"context"
 	"math/big"
 	"testing"
-	"time"
 
-	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/params"
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/staker/validatorwallet"
 )
-
-func makeBackgroundTxs(ctx context.Context, builder *NodeBuilder) error {
-	for i := uint64(0); ctx.Err() == nil; i++ {
-		time.Sleep(time.Millisecond * 100)
-		builder.L2Info.Accounts["BackgroundUser"].Nonce.Store(i)
-		tx := builder.L2Info.PrepareTx("BackgroundUser", "BackgroundUser", builder.L2Info.TransferGas, common.Big0, nil)
-		err := builder.L2.Client.SendTransaction(ctx, tx)
-		if err != nil {
-			return err
-		}
-		_, err = builder.L2.EnsureTxSucceeded(tx)
-		if err != nil {
-			return err
-		}
-	}
-	return nil
-}
 
 func TestGetValidatorWalletContractWithDataposterOnlyUsedToCreateValidatorWalletContract(t *testing.T) {
 	ctx, cancelCtx := context.WithCancel(context.Background())

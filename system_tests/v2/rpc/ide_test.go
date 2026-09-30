@@ -19,3 +19,7 @@ func TestSimulate(t *testing.T) { systest.RunScenarios(t, simulateTests) }
 func TestRecreateState(t *testing.T) { systest.RunScenarios(t, recreateStateTests) }
 
 func TestNodeInterface(t *testing.T) { systest.RunScenarios(t, nodeInterfaceTests) }
+
+func TestTracing(t *testing.T) { systest.RunScenarios(t, tracingTests) }
+
+func TestAPI(t *testing.T) { systest.RunScenarios(t, apiTests) }
