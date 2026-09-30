@@ -80,19 +80,35 @@ type SequencerMessage struct {
 
 const MaxSegmentsPerSequencerMessage = 100 * 1024
 
-func ParseSequencerMessage(ctx context.Context, batchNum uint64, batchBlockHash common.Hash, data []byte, dapReaders DapReaderSource, keysetValidationMode daprovider.KeysetValidationMode, chainConfig *params.ChainConfig) (*SequencerMessage, error) {
-	if len(data) < 40 {
+// SequencerMessageHeaderSize is the length of the header every sequencer message starts with: five
+// big-endian uint64s, matching SequencerInbox.packHeader's HEADER_LENGTH.
+const SequencerMessageHeaderSize = 40
+
+// ParseSequencerMessageHeader decodes the header a sequencer message starts with, leaving Segments
+// empty. `data` may be the whole posted message; anything past the header is ignored.
+//
+// Split out so that a caller needing one header field — afterDelayedMessages, say — does not have
+// to restate the offsets.
+func ParseSequencerMessageHeader(data []byte) (*SequencerMessage, error) {
+	if len(data) < SequencerMessageHeaderSize {
 		return nil, errors.New("sequencer message missing L1 header")
 	}
-	parsedMsg := &SequencerMessage{
+	return &SequencerMessage{
 		MinTimestamp:         binary.BigEndian.Uint64(data[:8]),
 		MaxTimestamp:         binary.BigEndian.Uint64(data[8:16]),
 		MinL1Block:           binary.BigEndian.Uint64(data[16:24]),
 		MaxL1Block:           binary.BigEndian.Uint64(data[24:32]),
-		AfterDelayedMessages: binary.BigEndian.Uint64(data[32:40]),
+		AfterDelayedMessages: binary.BigEndian.Uint64(data[32:SequencerMessageHeaderSize]),
 		Segments:             [][]byte{},
+	}, nil
+}
+
+func ParseSequencerMessage(ctx context.Context, batchNum uint64, batchBlockHash common.Hash, data []byte, dapReaders DapReaderSource, keysetValidationMode daprovider.KeysetValidationMode, chainConfig *params.ChainConfig) (*SequencerMessage, error) {
+	parsedMsg, err := ParseSequencerMessageHeader(data)
+	if err != nil {
+		return nil, err
 	}
-	payload := data[40:]
+	payload := data[SequencerMessageHeaderSize:]
 
 	// Stage 0: Check if our node is out of date and we don't understand this batch type
 	// If the parent chain sequencer inbox smart contract authenticated this batch,

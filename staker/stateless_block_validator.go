@@ -6,7 +6,6 @@ package staker
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"strings"
@@ -22,6 +21,7 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
+	"github.com/offchainlabs/nitro/arbstate"
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/daprovider"
 	"github.com/offchainlabs/nitro/execution"
@@ -414,9 +414,6 @@ func (v *StatelessBlockValidator) ValidationEntryRecord(ctx context.Context, e *
 	return nil
 }
 
-// Five big-endian uint64s, the last being afterDelayedMessagesRead. See SequencerInbox.packHeader.
-const sequencerMessageHeaderSize = 40
-
 // RecordInboxPreimages records the keccak256 preimages a replay needs to walk the Bridge's
 // accumulators down to the batch and delayed message bytes for the given indices:
 //
@@ -477,8 +474,9 @@ func (v *StatelessBlockValidator) recordBatchPreimages(
 	if err != nil {
 		return fmt.Errorf("error while trying to read batch %d for proving: %w", batchNum, err)
 	}
-	if len(postedData) < sequencerMessageHeaderSize {
-		return fmt.Errorf("batch %d is %d bytes, shorter than the sequencer message header", batchNum, len(postedData))
+	header, err := arbstate.ParseSequencerMessageHeader(postedData)
+	if err != nil {
+		return fmt.Errorf("batch %d: %w", batchNum, err)
 	}
 	dataHash := crypto.Keccak256Hash(postedData)
 	var beforeAcc common.Hash
@@ -489,7 +487,7 @@ func (v *StatelessBlockValidator) recordBatchPreimages(
 		}
 	}
 	// The Bridge reads delayedInboxAccs[afterDelayedMessagesRead-1], zero if the batch reads none.
-	afterDelayedCount := binary.BigEndian.Uint64(postedData[32:sequencerMessageHeaderSize])
+	afterDelayedCount := header.AfterDelayedMessages
 	var delayedAcc common.Hash
 	if afterDelayedCount > 0 {
 		delayedAcc, err = v.inboxTracker.GetDelayedAcc(afterDelayedCount - 1)
