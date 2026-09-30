@@ -1,6 +1,6 @@
 {
   "name": "subcall_wasm_create2_wasm",
-  "description": "Mirrors program_test.go::TestProgramCreate for CREATE2 with deterministic address. Outer Stylus deployer invokes create2 with a fixed salt + init code; asserts the resulting contract address equals keccak256(0xff || sender || salt || keccak256(init_code))[12:]. Subsequent invocation of the new program should succeed. Placeholder l2Msg strings need create-deployer + payload WASM bytes plus signed deploy + signed invoke.",
+  "description": "Mirrors system_tests/v2/stylus/calls.go::ProgramCreate for CREATE2 with deterministic address. Outer Stylus deployer invokes create2 with a fixed salt + init code; asserts the resulting contract address equals keccak256(0xff || sender || salt || keccak256(init_code))[12:]. Subsequent invocation of the new program should succeed. Placeholder l2Msg strings need create-deployer + payload WASM bytes plus signed deploy + signed invoke.",
   "genesis": {
     "config": {
       "chainId": 421614,

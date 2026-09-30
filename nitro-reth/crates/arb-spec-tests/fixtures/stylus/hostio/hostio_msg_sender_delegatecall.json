@@ -1,6 +1,6 @@
 {
   "name": "hostio_msg_sender_delegatecall",
-  "description": "Mirrors program_test.go::TestProgramCalls msg_sender check under DELEGATECALL. The EVM proxy DELEGATECALLs into the WASM program — msg.sender must remain the original EOA, not the proxy address (delegatecall preserves caller context). Source program: fixtures/_wat/hostio_msg_sender.wat plus a minimal DELEGATECALL proxy bytecode. Placeholder l2Msg strings need WAT->WASM compile, EVM proxy bytecode, signed deploy + signed invoke.",
+  "description": "Mirrors system_tests/v2/stylus/calls.go::ProgramCalls msg_sender check under DELEGATECALL. The EVM proxy DELEGATECALLs into the WASM program — msg.sender must remain the original EOA, not the proxy address (delegatecall preserves caller context). Source program: fixtures/_wat/hostio_msg_sender.wat plus a minimal DELEGATECALL proxy bytecode. Placeholder l2Msg strings need WAT->WASM compile, EVM proxy bytecode, signed deploy + signed invoke.",
   "genesis": {
     "config": {
       "chainId": 421614,
