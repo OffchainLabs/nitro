@@ -95,6 +95,9 @@ func deploySimple(env *systest.Env, auth bind.TransactOpts) (common.Address, *lo
 // An auto-redeem given only this much gas fails once the callee executes code.
 const retryableGasNoCompute = params.TxGas + params.TxDataNonZeroGasEIP2028*4
 
+// noComputeCalldata is the four-byte call whose intrinsic cost is retryableGasNoCompute.
+var noComputeCalldata = []byte{0x32, 0x42, 0x32, 0x88}
+
 // submitFailingRetryable submits a retryable from the L1 Faucet that calls
 // simple's incrementRedeem. It returns the ticket id once the auto-redeem fails.
 func submitFailingRetryable(env *systest.Env, simpleAddr common.Address) common.Hash {
@@ -218,8 +221,7 @@ func testRunSubmitRetryableImmediateSuccess(env *systest.Env) {
 	beneficiary := env.L2.Info.GetAddress("Beneficiary")
 	deposit := arbmath.BigMul(big.NewInt(1e12), big.NewInt(1e12))
 	callValue := big.NewInt(1e6)
-	// Four nonzero bytes push the redeem past params.TxGas.
-	data := []byte{0x32, 0x42, 0x32, 0x88}
+	data := noComputeCalldata
 
 	nodeInterface, err := node_interfacegen.NewNodeInterface(types.NodeInterfaceAddress, env.L2.Client)
 	env.Require(err)
@@ -271,7 +273,7 @@ func testRunSubmitRetryableProcessResultGasUsed(env *systest.Env) {
 		beneficiary,
 		arbmath.UintToBig(retryableGasNoCompute),
 		big.NewInt(l2pricing.InitialBaseFeeWei*2),
-		[]byte{0x32, 0x42, 0x32, 0x88},
+		noComputeCalldata,
 	)
 	env.Require(err, "CreateRetryableTicket")
 	l1Receipt := env.L1.EnsureTxSucceeded(l1tx)
@@ -299,7 +301,7 @@ func testRunSubmitRetryableEmptyEscrow(env *systest.Env) {
 	beneficiary := env.L2.Info.GetAddress("Beneficiary")
 	deposit := arbmath.BigMul(big.NewInt(1e12), big.NewInt(1e12))
 	callValue := common.Big0
-	data := []byte{0x32, 0x42, 0x32, 0x88}
+	data := noComputeCalldata
 
 	nodeInterface, err := node_interfacegen.NewNodeInterface(types.NodeInterfaceAddress, env.L2.Client)
 	env.Require(err)
