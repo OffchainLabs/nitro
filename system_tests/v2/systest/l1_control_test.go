@@ -26,7 +26,7 @@ func newTestL1(t *testing.T) *L1Handle {
 	ctx, cancel := context.WithTimeout(context.Background(), l1ControlTestTimeout)
 	t.Cleanup(cancel)
 
-	l1 := createL1Chain(t)
+	l1 := createL1Chain(t, defaultL1Accounts)
 	t.Cleanup(func() {
 		l1.client.Close()
 		closeStack("l1", l1.stack)

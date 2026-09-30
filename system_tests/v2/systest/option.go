@@ -14,6 +14,7 @@ import (
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/statetransfer"
+	arbtest "github.com/offchainlabs/nitro/system_tests"
 	"github.com/offchainlabs/nitro/util/containers"
 )
 
@@ -298,6 +299,14 @@ func WithPostHook(h Hook) TestOption {
 	return func(b *builder) { b.postHooks = append(b.postHooks, h) }
 }
 
+// WithPrestateTracerChecks checks the L2's prestateTracer diffs against its
+// state at every block once the scenario completes.
+func WithPrestateTracerChecks() TestOption {
+	return WithPostHook(func(e *Env) error {
+		return arbtest.CheckPrestateTracer(e.Ctx, e.L2.ExecNode.Backend.BlockChain(), e.L2.Client.Client())
+	})
+}
+
 // WithInitDataOverride registers a function that mutates the L2 genesis init data
 // (accounts, contracts, balances) before the chain is built. Multiple accumulate;
 // each runs once per L2 node per matrix cell, concurrently across cells — keep it stateless.
@@ -386,6 +395,35 @@ func WithStakingValidation() TestOption {
 	}
 }
 
+// WithFastConfirmation makes the staking follower's own validator the rollup's
+// AnyTrustFastConfirmer and puts the confirmation period out of reach. Only
+// fast confirmation can then advance the confirmed assertion. Requires
+// WithStakingValidation.
+func WithFastConfirmation() TestOption {
+	return func(b *builder) {
+		setFastConfirm(b, FastConfirmValidator, "WithFastConfirmation")
+	}
+}
+
+// WithSafeFastConfirmation points the rollup's AnyTrustFastConfirmer at a Safe
+// that both staking followers' validators own, so neither confirms alone. This
+// option builds the second follower. Requires WithStakingValidation.
+func WithSafeFastConfirmation() TestOption {
+	return func(b *builder) {
+		setFastConfirm(b, FastConfirmSafe, "WithSafeFastConfirmation")
+	}
+}
+
+// WithSafeFastConfirmationWithoutQuorum deploys the same Safe as
+// WithSafeFastConfirmation but starts only the first staker. The threshold then
+// stays out of reach for as long as a scenario watches. Requires
+// WithStakingValidation.
+func WithSafeFastConfirmationWithoutQuorum() TestOption {
+	return func(b *builder) {
+		setFastConfirm(b, FastConfirmSafeWithoutQuorum, "WithSafeFastConfirmationWithoutQuorum")
+	}
+}
+
 // setTopology pins the node layout, rejecting a second topology option.
 func setTopology(b *builder, topo Topology, name string) {
 	if b.topology == topo {
@@ -395,6 +433,18 @@ func setTopology(b *builder, topo Topology, name string) {
 		panic(fmt.Sprintf("systest: %s conflicts with another topology option", name))
 	}
 	b.topology = topo
+}
+
+// setFastConfirm picks the fast confirmer, rejecting a second fast-confirmation
+// option.
+func setFastConfirm(b *builder, mode FastConfirmMode, name string) {
+	if b.fastConfirm == mode {
+		panic(fmt.Sprintf("systest: %s applied twice", name))
+	}
+	if b.fastConfirm != FastConfirmOff {
+		panic(fmt.Sprintf("systest: %s conflicts with another fast-confirmation option", name))
+	}
+	b.fastConfirm = mode
 }
 
 // Compose collapses multiple TestOptions into one — used to define presets:

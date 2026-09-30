@@ -11,7 +11,8 @@ NC='\033[0m' # No Color
 node_version_needed="v24"
 rust_version_needed="1.93.0"
 golangci_lint_version_needed="2.5.0"
-forge_version_needed="1.2.3"
+
+forge_version_needed=$("$(dirname "${BASH_SOURCE[0]}")/read-version.sh" FOUNDRY_VERSION) || exit 1
 
 if [[ -f go.mod ]]; then
     go_version_needed=$(grep "^go " go.mod | awk '{print $2}')

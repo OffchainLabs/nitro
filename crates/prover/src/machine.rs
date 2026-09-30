@@ -16,9 +16,13 @@ use std::{
 
 use arbutil::{Bytes32, Color, DebugColor, PreimageType, crypto, math};
 use brotli::Dictionary;
+use enum_iterator::Sequence;
 use eyre::{Result, WrapErr, bail, ensure, eyre};
 use fnv::FnvHashMap as HashMap;
 use lazy_static::lazy_static;
+use num_derive::FromPrimitive;
+#[cfg(feature = "native")]
+use num_traits::FromPrimitive as _;
 #[cfg(feature = "rayon")]
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -98,6 +102,23 @@ pub fn argument_data_to_inbox(argument_data: u64) -> Option<InboxIdentifier> {
         0x1 => Some(InboxIdentifier::Delayed),
         _ => None,
     }
+}
+
+/// Selects the value `GetParentChainInput` copies out, via its argument data.
+/// Append-only: the numbering is baked into compiled replay binaries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Sequence, FromPrimitive)]
+pub enum ParentChainInput {
+    TargetBlockHash = 0,
+    /// Left-padded to 32 bytes.
+    MelConfigAddress = 1,
+}
+
+impl ParentChainInput {
+    /// Variants index a slot array, so they must stay numbered `0..COUNT`.
+    pub const COUNT: usize = <Self as Sequence>::CARDINALITY;
+    /// Served for a selector this machine does not know, and for any input the host never
+    /// set, so a replay binary can tell an absent input apart from a real value.
+    pub const ABSENT: Bytes32 = Bytes32([0xff; 32]);
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1197,7 +1218,8 @@ pub struct Machine {
     inbox_contents: HashMap<(InboxIdentifier, u64), Vec<u8>>,
     first_too_far: u64, // Not part of machine hash
     preimage_resolver: PreimageResolverWrapper,
-    end_parent_chain_block_hash: Bytes32, // Used for MEL proving.
+    /// Indexed by `ParentChainInput`. Not part of the machine hash.
+    parent_chain_inputs: [Bytes32; ParentChainInput::COUNT],
     /// Linkable Stylus modules in compressed form. Not part of the machine hash.
     pub(crate) stylus_modules: HashMap<Bytes32, Vec<u8>>,
     initial_hash: Bytes32,
@@ -1807,7 +1829,7 @@ impl Machine {
             preimage_resolver: PreimageResolverWrapper::new(preimage_resolver),
             stylus_modules: HashMap::default(),
             initial_hash: Bytes32::default(),
-            end_parent_chain_block_hash: Bytes32::default(),
+            parent_chain_inputs: [ParentChainInput::ABSENT; ParentChainInput::COUNT],
             context: 0,
             debug_info,
         };
@@ -1841,7 +1863,7 @@ impl Machine {
             stylus_modules: Default::default(),
             initial_hash: Default::default(),
             context: Default::default(),
-            end_parent_chain_block_hash: Default::default(),
+            parent_chain_inputs: [ParentChainInput::ABSENT; ParentChainInput::COUNT],
             debug_info: Default::default(),
         }
     }
@@ -1879,7 +1901,7 @@ impl Machine {
             preimage_resolver: PreimageResolverWrapper::new(get_empty_preimage_resolver()),
             stylus_modules: HashMap::default(),
             initial_hash: Bytes32::default(),
-            end_parent_chain_block_hash: Bytes32::default(),
+            parent_chain_inputs: [ParentChainInput::ABSENT; ParentChainInput::COUNT],
             context: 0,
             debug_info: false,
         };
@@ -2709,12 +2731,13 @@ impl Machine {
                         self.global_state.u64_vals[idx] = val
                     }
                 }
-                Opcode::GetEndParentChainBlockHash => {
+                Opcode::GetParentChainInput => {
                     let ptr = value_stack.pop().unwrap().assume_u32();
-                    if !module
-                        .memory
-                        .store_slice_aligned(ptr.into(), &*self.end_parent_chain_block_hash)
-                    {
+                    let value = ParentChainInput::from_u64(inst.argument_data)
+                        .map_or(ParentChainInput::ABSENT, |input| {
+                            self.parent_chain_inputs[input as usize]
+                        });
+                    if !module.memory.store_slice_aligned(ptr.into(), &*value) {
                         error!();
                     }
                 }
@@ -3373,6 +3396,16 @@ impl Machine {
                     out!(mem_merkle.prove(idx).unwrap_or_default());
                 }
             }
+            GetParentChainInput => {
+                // Leaf contents then its merkle proof; no global state.
+                let ptr = value_stack.last().unwrap().assume_u32();
+                if let Some(mut idx) = usize::try_from(ptr).ok().filter(|x| x % 32 == 0) {
+                    // Prove the leaf this index is in
+                    idx /= Memory::LEAF_SIZE;
+                    out!(module.memory.get_leaf_data(idx));
+                    out!(mem_merkle.prove(idx).unwrap_or_default());
+                }
+            }
             ReadPreImage | ReadInboxMessage => {
                 let offset = value_stack.last().unwrap().assume_u32();
                 let ptr = value_stack.get(value_stack.len() - 2).unwrap().assume_u32();
@@ -3563,8 +3596,9 @@ impl Machine {
         self.global_state = gs;
     }
 
-    pub fn set_end_parent_chain_block_hash(&mut self, hash: Bytes32) {
-        self.end_parent_chain_block_hash = hash;
+    /// Addresses are passed already left-padded to 32 bytes.
+    pub fn set_parent_chain_input(&mut self, input: ParentChainInput, value: Bytes32) {
+        self.parent_chain_inputs[input as usize] = value;
     }
 
     pub fn set_preimage_resolver(&mut self, resolver: PreimageResolver) {
@@ -3777,5 +3811,195 @@ mod global_state_hash_tests {
             full_four_slot_hash(&global_state).as_ref(),
         ]);
         assert_eq!(mach.hash(), expected);
+    }
+}
+
+#[cfg(all(test, feature = "native"))]
+mod parent_chain_input_tests {
+    use std::path::Path;
+
+    use super::*;
+
+    const BLOCK_HASH_PTR: u32 = 64;
+    const CONFIG_PTR: u32 = 128;
+
+    /// Calls each import once with its pointer, then halts. Both target leaves are
+    /// prefilled so an untouched leaf is distinguishable from a written one.
+    fn wat(block_hash_ptr: u32, config_ptr: u32) -> String {
+        format!(
+            r#"(module
+                (import "env" "wavm_get_end_parent_chain_block_hash" (func $get_block_hash (param i32)))
+                (import "env" "wavm_get_mel_config_address" (func $get_config (param i32)))
+                (import "env" "wavm_halt_and_set_finished" (func $halt))
+                (memory 1)
+                (data (i32.const {BLOCK_HASH_PTR}) "{value}")
+                (data (i32.const {CONFIG_PTR}) "{value}")
+                (func $entry
+                    (call $get_block_hash (i32.const {block_hash_ptr}))
+                    (call $get_config (i32.const {config_ptr}))
+                    (call $halt))
+                (start $entry))"#,
+            value = "\\ee".repeat(Memory::LEAF_SIZE),
+        )
+    }
+
+    fn build_machine(block_hash_ptr: u32, config_ptr: u32) -> Machine {
+        let wat = wat(block_hash_ptr, config_ptr);
+        let wasm = wasmer::wat2wasm(wat.as_bytes()).expect("wat2wasm");
+        let bin = binary::parse(&wasm, Path::new("parent-chain-input-test")).expect("parse");
+        Machine::from_binaries(
+            &[],
+            bin,
+            false,
+            true,
+            false,
+            false,
+            GlobalState::default(),
+            HashMap::default(),
+            get_empty_preimage_resolver(),
+            None,
+            0,
+        )
+        .expect("from_binaries")
+    }
+
+    fn block_hash() -> Bytes32 {
+        Bytes32(core::array::from_fn(|i| 0x80 + i as u8))
+    }
+
+    /// An address left-padded to a 32-byte leaf, as the host installs it.
+    fn config_leaf() -> Bytes32 {
+        let mut leaf = Bytes32::default();
+        for (i, byte) in leaf.0[12..].iter_mut().enumerate() {
+            *byte = 0x40 + i as u8;
+        }
+        leaf
+    }
+
+    fn set_both(mach: &mut Machine) {
+        mach.set_parent_chain_input(ParentChainInput::TargetBlockHash, block_hash());
+        mach.set_parent_chain_input(ParentChainInput::MelConfigAddress, config_leaf());
+    }
+
+    fn run_to_completion(mach: &mut Machine) {
+        mach.step_n(1_000).expect("step_n");
+        assert!(mach.is_halted(), "machine did not halt");
+    }
+
+    fn leaf_at(mach: &Machine, ptr: u32) -> [u8; Memory::LEAF_SIZE] {
+        mach.main_module_memory()
+            .get_leaf_data(ptr as usize / Memory::LEAF_SIZE)
+    }
+
+    /// Steps until the next instruction is `GetParentChainInput` for `input`.
+    fn step_to_get_parent_chain_input(mach: &mut Machine, input: ParentChainInput) {
+        for _ in 0..1_000 {
+            if mach.is_halted() {
+                break;
+            }
+            if let Some(inst) = mach.get_next_instruction()
+                && inst.opcode == Opcode::GetParentChainInput
+                && inst.argument_data == input as u64
+            {
+                return;
+            }
+            mach.step_n(1).unwrap();
+        }
+        panic!("no GetParentChainInput instruction with argument {input:?} was reached");
+    }
+
+    #[test]
+    fn execute_writes_each_input_to_its_pointer() {
+        let mut mach = build_machine(BLOCK_HASH_PTR, CONFIG_PTR);
+        assert_eq!(leaf_at(&mach, BLOCK_HASH_PTR), [0xee; Memory::LEAF_SIZE]);
+        assert_eq!(leaf_at(&mach, CONFIG_PTR), [0xee; Memory::LEAF_SIZE]);
+
+        set_both(&mut mach);
+        run_to_completion(&mut mach);
+
+        assert_eq!(mach.get_status(), MachineStatus::Finished);
+        assert_eq!(leaf_at(&mach, BLOCK_HASH_PTR), block_hash().0);
+        assert_eq!(leaf_at(&mach, CONFIG_PTR), config_leaf().0);
+        // The leaf between the two targets is untouched.
+        assert_eq!(
+            leaf_at(&mach, BLOCK_HASH_PTR + Memory::LEAF_SIZE as u32),
+            [0u8; Memory::LEAF_SIZE]
+        );
+    }
+
+    #[test]
+    fn unknown_selector_serves_absent() {
+        let mut mach = build_machine(BLOCK_HASH_PTR, CONFIG_PTR);
+        set_both(&mut mach);
+        step_to_get_parent_chain_input(&mut mach, ParentChainInput::TargetBlockHash);
+
+        // Patch the instruction to a selector this machine does not know.
+        let pc = mach.pc;
+        let module = &mut mach.modules[pc.module()];
+        Arc::make_mut(&mut module.funcs)[pc.func()].code[pc.inst()].argument_data =
+            ParentChainInput::COUNT as u64;
+        mach.step_n(1).unwrap();
+
+        assert_eq!(leaf_at(&mach, BLOCK_HASH_PTR), ParentChainInput::ABSENT.0);
+    }
+
+    #[test]
+    fn context_is_preserved_across_clone() {
+        let mut original = build_machine(BLOCK_HASH_PTR, CONFIG_PTR);
+        set_both(&mut original);
+
+        let mut cloned = original.clone();
+        original.set_parent_chain_input(ParentChainInput::TargetBlockHash, Bytes32::default());
+        original.set_parent_chain_input(ParentChainInput::MelConfigAddress, Bytes32::default());
+        run_to_completion(&mut cloned);
+
+        assert_eq!(cloned.get_status(), MachineStatus::Finished);
+        assert_eq!(leaf_at(&cloned, BLOCK_HASH_PTR), block_hash().0);
+        assert_eq!(leaf_at(&cloned, CONFIG_PTR), config_leaf().0);
+    }
+
+    #[test]
+    fn misaligned_pointer_errors_the_machine() {
+        let mut mach = build_machine(BLOCK_HASH_PTR + 1, CONFIG_PTR);
+        set_both(&mut mach);
+        mach.step_n(1_000).expect("step_n");
+        assert_eq!(mach.get_status(), MachineStatus::Errored);
+        assert_eq!(
+            leaf_at(&mach, BLOCK_HASH_PTR),
+            [0xee; Memory::LEAF_SIZE],
+            "a rejected store must leave memory untouched"
+        );
+    }
+
+    #[test]
+    fn out_of_range_pointer_errors_the_machine() {
+        // Aligned but one past the end of the single page.
+        let mut mach = build_machine(BLOCK_HASH_PTR, Memory::PAGE_SIZE as u32);
+        set_both(&mut mach);
+        mach.step_n(1_000).expect("step_n");
+        assert_eq!(mach.get_status(), MachineStatus::Errored);
+    }
+
+    #[test]
+    fn proof_carries_the_target_leaf_then_its_merkle_proof() {
+        for (input, ptr) in [
+            (ParentChainInput::TargetBlockHash, BLOCK_HASH_PTR),
+            (ParentChainInput::MelConfigAddress, CONFIG_PTR),
+        ] {
+            let mut mach = build_machine(BLOCK_HASH_PTR, CONFIG_PTR);
+            set_both(&mut mach);
+            step_to_get_parent_chain_input(&mut mach, input);
+            let proof = mach.serialize_proof();
+
+            let idx = ptr as usize / Memory::LEAF_SIZE;
+            let mem = mach.main_module_memory();
+            let mut expected = Vec::new();
+            expected.extend(mem.get_leaf_data(idx));
+            expected.extend(mem.merkelize().prove(idx).unwrap_or_default());
+            assert!(
+                proof.ends_with(&expected),
+                "{input:?}: proof tail must be leaf || merkle proof"
+            );
+        }
     }
 }
