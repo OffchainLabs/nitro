@@ -16,7 +16,7 @@ import (
 )
 
 var delayedTxTests = []systest.Scenario{
-	systest.Test(testRunArbitrumContractTx, withSetup()...),
+	systest.Test(testRunArbitrumContractTx, systest.WithL1(), systest.WithPostHook(checkBlocksByNumber)),
 	systest.Test(testRunL1FundedUnsignedTransaction, systest.WithL1()),
 }
 
@@ -37,7 +37,6 @@ func fundAliasedFaucet(env *systest.Env) (aliased, simpleAddr common.Address, ch
 }
 
 func testRunArbitrumContractTx(env *systest.Env) {
-	setup(env)
 	_, simpleAddr, data := fundAliasedFaucet(env)
 
 	opts := env.L1.TransactOpts("Faucet")
