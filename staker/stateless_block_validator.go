@@ -530,6 +530,32 @@ func (v *StatelessBlockValidator) recordBatchPreimages(
 	return nil
 }
 
+// readDelayedMessage reads and parses delayed message delayedMsgNum.
+//
+// The parse is checked by re-serializing: the fields it yields are what the messageHash preimage
+// is built from, so a bad parse must fail here rather than under a wrong preimage key.
+func (v *StatelessBlockValidator) readDelayedMessage(
+	ctx context.Context,
+	delayedMsgNum uint64,
+) (*arbostypes.L1IncomingMessage, error) {
+	delayedBytes, err := v.inboxTracker.GetDelayedMessageBytes(ctx, delayedMsgNum)
+	if err != nil {
+		return nil, fmt.Errorf("error while trying to read delayed msg %d for proving: %w", delayedMsgNum, err)
+	}
+	msg, err := arbostypes.ParseIncomingL1Message(bytes.NewReader(delayedBytes), nil)
+	if err != nil {
+		return nil, fmt.Errorf("error parsing delayed msg %d for proving: %w", delayedMsgNum, err)
+	}
+	reserialized, err := msg.Serialize()
+	if err != nil {
+		return nil, fmt.Errorf("error re-serializing delayed msg %d for proving: %w", delayedMsgNum, err)
+	}
+	if !bytes.Equal(reserialized, delayedBytes) {
+		return nil, fmt.Errorf("delayed msg %d does not round-trip through parsing", delayedMsgNum)
+	}
+	return msg, nil
+}
+
 // Records delayedInboxAccs[delayedMsgNum]'s preimage, the messageHash preimage it names, and the
 // L2 message body that preimage ends in.
 func (v *StatelessBlockValidator) recordDelayedMsgPreimages(
@@ -537,21 +563,9 @@ func (v *StatelessBlockValidator) recordDelayedMsgPreimages(
 	recordPreimage daprovider.PreimageRecorder,
 	delayedMsgNum uint64,
 ) error {
-	delayedBytes, err := v.inboxTracker.GetDelayedMessageBytes(ctx, delayedMsgNum)
+	msg, err := v.readDelayedMessage(ctx, delayedMsgNum)
 	if err != nil {
-		return fmt.Errorf("error while trying to read delayed msg %d for proving: %w", delayedMsgNum, err)
-	}
-	msg, err := arbostypes.ParseIncomingL1Message(bytes.NewReader(delayedBytes), nil)
-	if err != nil {
-		return fmt.Errorf("error parsing delayed msg %d for proving: %w", delayedMsgNum, err)
-	}
-	// Guards the field extraction below: a bad parse fails here, not under a wrong preimage key.
-	reserialized, err := msg.Serialize()
-	if err != nil {
-		return fmt.Errorf("error re-serializing delayed msg %d for proving: %w", delayedMsgNum, err)
-	}
-	if !bytes.Equal(reserialized, delayedBytes) {
-		return fmt.Errorf("delayed msg %d does not round-trip through parsing", delayedMsgNum)
+		return err
 	}
 	msgHashPreimage, err := mel.MessageHashPreimage(msg)
 	if err != nil {
