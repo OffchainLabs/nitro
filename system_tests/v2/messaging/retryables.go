@@ -56,8 +56,8 @@ func withSetup(extra ...systest.TestOption) []systest.TestOption {
 	return append([]systest.TestOption{systest.WithL1(), systest.WithPostHook(checkBlocksByNumber)}, extra...)
 }
 
-// setup creates the accounts the scenarios name. It also moves most of the L2
-// Faucet's balance away, because a deposit could push that balance past a uint256.
+// setup creates the accounts the scenarios name. It moves 1e24 wei off the L2
+// Faucet, leaving room below the uint256 ceiling for a deposit of that size.
 func setup(env *systest.Env) {
 	env.L2.Info.GenerateAccount("User2")
 	env.L2.Info.GenerateAccount("Beneficiary")
@@ -92,7 +92,7 @@ func deploySimple(env *systest.Env, auth bind.TransactOpts) (common.Address, *lo
 }
 
 // retryableGasNoCompute covers a four-byte call's intrinsic cost and no more.
-// An auto-redeem given only this much gas fails.
+// An auto-redeem given only this much gas fails once the callee executes code.
 const retryableGasNoCompute = params.TxGas + params.TxDataNonZeroGasEIP2028*4
 
 // submitFailingRetryable submits a retryable from the L1 Faucet that calls
@@ -389,8 +389,6 @@ func testRunRetryableExpiry(env *systest.Env) {
 	requireNoTicket(env, arbRetryableTx, ticketID)
 }
 
-// keepAlive checks the ticket's beneficiary, then extends the ticket and checks
-// that its timeout moved by one lifetime.
 func keepAlive(env *systest.Env, arbRetryableTx *precompilesgen.ArbRetryableTx, ticketID common.Hash) {
 	callOpts := &bind.CallOpts{Context: env.Ctx}
 	timeoutBefore, err := arbRetryableTx.GetTimeout(callOpts, ticketID)
