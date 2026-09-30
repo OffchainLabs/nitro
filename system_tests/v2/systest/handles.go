@@ -147,7 +147,12 @@ func (c *ChainHandle) WaitForTx(tx *types.Transaction, timeout time.Duration) (*
 // RequireNoReceipt waits for tx indexing to settle, then fails the test if tx has a receipt.
 func (c *ChainHandle) RequireNoReceipt(tx *types.Transaction) {
 	c.e.t.Helper()
-	var err error
+	head, err := c.Client.BlockNumber(c.e.Ctx)
+	c.e.Require(err, "%s BlockNumber", c.name)
+	// A node at genesis holds no tx, and its tx indexer reports indexing until a later head arrives.
+	if head == 0 {
+		return
+	}
 	c.e.WaitFor("tx indexing to settle", func() bool {
 		_, err = c.Client.TransactionReceipt(c.e.Ctx, tx.Hash())
 		return !IsTxIndexing(err)

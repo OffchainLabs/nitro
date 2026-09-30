@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -448,8 +449,8 @@ func (b *builder) followerExecEligible(sp scheduleParams) string {
 		return "init data override changes the genesis"
 	case len(b.chainConfigOverrides) > 0:
 		return "chain config override changes the genesis"
-	case len(b.followerExecOverrides) > 0:
-		return "follower exec-config overrides only apply to the in-process geth follower"
+	case len(b.followers) > 1 || slices.ContainsFunc(b.followers, followerSpec.customized):
+		return "configured or extra followers run in-process"
 	case b.skipExternalFollower:
 		return "the scenario needs an in-process follower"
 	}
@@ -469,6 +470,7 @@ func applyFollowerExec(b *builder, sp scheduleParams) {
 	b.followerExec = sp.FollowerExec
 	if b.topology == TopologyL1L2 {
 		b.topology = TopologyMultiNode
+		b.followers = append(b.followers, followerSpec{})
 	}
 	b.postHooks = append(b.postHooks, (*Env).waitFollowersSynced)
 }
