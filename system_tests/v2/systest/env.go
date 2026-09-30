@@ -443,7 +443,7 @@ func (e *Env) wait(ctx context.Context) {
 		if n := e.running.Load(); n > 0 {
 			failure = fmt.Sprintf("env.Wait aborted (%v): %d scenario goroutine(s) still running; their pending failures are now suppressed", context.Cause(ctx), n)
 		}
-	case <-time.After(envWaitTimeout):
+	case <-time.After(envWaitTimeout): //nolint:forbidigo // bounds a join on goroutines that may ignore ctx
 		failure = fmt.Sprintf("env.Wait timed out after %v: %d scenario goroutine(s) still running; their pending failures are now suppressed — raise envWaitTimeout and rerun to surface the real error", envWaitTimeout, e.running.Load())
 	}
 
@@ -606,7 +606,7 @@ func (g *Group) Wait() {
 		// teardown allows for exactly that case.
 		select {
 		case err = <-joined:
-		case <-time.After(envWaitTimeout):
+		case <-time.After(envWaitTimeout): //nolint:forbidigo // grace period for workers that ignore ctx
 			g.e.guarded(func() {
 				g.e.t.Errorf("env.Group.Wait aborted (%v): %d worker(s) ignored ctx and are still running",
 					context.Cause(g.parent), g.inFlight.Load())

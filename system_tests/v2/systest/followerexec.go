@@ -421,7 +421,7 @@ func (p *followerExecProc) stop() {
 		if err != nil {
 			log.Printf("systest: external exec client exit: %v", err)
 		}
-	case <-time.After(followerExecShutdownTimeout):
+	case <-time.After(followerExecShutdownTimeout): //nolint:forbidigo // grace period before the kill
 		log.Print("systest: external exec client ignored SIGTERM; killing it")
 		_ = p.cmd.Process.Kill()
 		<-exited
