@@ -7,7 +7,7 @@ use nitro_arbutil::evm::{
     user::{UserOutcome, UserOutcomeKind},
 };
 
-use crate::error::StylusError;
+use crate::{error::StylusError, request_handler::Response};
 
 /// Error-buffer capacity handed to the host.
 const ERR_BUF_LEN: usize = 1024;
@@ -228,13 +228,6 @@ fn create_data_handler(evm_data: &EvmData) -> u64 {
             evm_data.storage_cache_limit,
         )
     }
-}
-
-/// A request handler's answer: what `set_response` sends back to the program.
-pub struct Response {
-    pub result: Vec<u8>,
-    pub raw_data: Vec<u8>,
-    pub cost: Gas,
 }
 
 /// Port of `CallProgramLoop`: links and runs an activated program, answering its requests
