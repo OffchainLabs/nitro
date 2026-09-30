@@ -32,7 +32,7 @@ var (
 
 	flagFollowerExec = flag.String("systest.follower-exec", "", "path to an arb-reth binary. Eligible tests run their follower's execution on arb-reth, with per-block parity checks. "+
 		"A WithL1 test gains such a follower and weighs 3 instead of 2. Tests run without it when they are L2-only, change the genesis (including any set ArbOS version or ArbOS matrix, from the test or a flag), "+
-		"use WithStakingValidation or WithFollowerExecConfigOverride, or opt out with WithoutExternalFollower. The runner logs the reason")
+		"use WithStakingValidation, pass WithMultiNode options or call it twice, or opt out with WithoutExternalFollower. The runner logs the reason")
 
 	flagFlaky = flag.Bool("systest.flaky", false, "run only quarantined tests (name contains Flaky), which are skipped otherwise")
 

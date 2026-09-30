@@ -155,13 +155,9 @@ func startValnode(ctx context.Context) (*valnodeHandle, error) {
 	return &valnodeHandle{stack: stack, valNode: valNode, wsURL: stack.WSEndpoint()}, nil
 }
 
-// validateToHead is the WithValidation/WithStakingValidation post-hook: it waits
-// for every block validator in the topology to validate every message the
-// scenario produced.
+// validateToHead is the first post-hook of every validating test: it waits for every
+// block validator in the topology to validate every message the scenario produced.
 func validateToHead(e *Env) error {
-	if !e.Spec.Validate && e.Spec.Topology != TopologyStakingValidation {
-		return nil
-	}
 	if err := e.requireRunning(); err != nil {
 		return err
 	}

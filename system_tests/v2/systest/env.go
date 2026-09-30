@@ -49,7 +49,7 @@ type Env struct {
 	// Faucet, both funded at genesis. Owner is a chain owner unless the test uses
 	// WithoutChainOwner.
 	L2 *L2Handle
-	// L2Followers are the non-sequencer follower handles. Empty unless
+	// L2Followers are the follower handles. Empty unless
 	// TopologyMultiNode or TopologyStakingValidation.
 	L2Followers []*L2Handle
 	// L1 is the parent chain handle. Nil for TopologyL2Only scenarios. L1.Info
@@ -168,14 +168,14 @@ func (e *Env) WaitForL1State(desc string, fn func() bool) {
 	}), "waiting for %s", desc)
 }
 
-// Follower returns the first non-sequencer follower handle.
+// Follower returns the first follower handle.
 func (e *Env) Follower() *L2Handle {
 	e.t.Helper()
 	e.requireFollower()
 	return e.L2Followers[0]
 }
 
-// Followers returns all non-sequencer follower handles.
+// Followers returns all follower handles.
 func (e *Env) Followers() []*L2Handle {
 	e.t.Helper()
 	e.requireFollower()
@@ -453,7 +453,7 @@ func (e *Env) wait(ctx context.Context) {
 		if n := e.running.Load(); n > 0 {
 			failure = fmt.Sprintf("env.Wait aborted (%v): %d scenario goroutine(s) still running; their pending failures are now suppressed", context.Cause(ctx), n)
 		}
-	case <-time.After(envWaitTimeout):
+	case <-time.After(envWaitTimeout): //nolint:forbidigo // bounds a join on goroutines that may ignore ctx
 		failure = fmt.Sprintf("env.Wait timed out after %v: %d scenario goroutine(s) still running; their pending failures are now suppressed — raise envWaitTimeout and rerun to surface the real error", envWaitTimeout, e.running.Load())
 	}
 
@@ -616,7 +616,7 @@ func (g *Group) Wait() {
 		// teardown allows for exactly that case.
 		select {
 		case err = <-joined:
-		case <-time.After(envWaitTimeout):
+		case <-time.After(envWaitTimeout): //nolint:forbidigo // grace period for workers that ignore ctx
 			g.e.guarded(func() {
 				g.e.t.Errorf("env.Group.Wait aborted (%v): %d worker(s) ignored ctx and are still running",
 					context.Cause(g.parent), g.inFlight.Load())
