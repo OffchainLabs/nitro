@@ -116,7 +116,7 @@ impl Decodable for L1IncomingMessageHeader {
 }
 
 /// Statistics about a batch of data (for L1 cost estimation).
-#[derive(Debug, Clone, Copy, Default, RlpEncodable, RlpDecodable)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, RlpEncodable, RlpDecodable)]
 pub struct BatchDataStats {
     pub length: u64,
     pub non_zeros: u64,

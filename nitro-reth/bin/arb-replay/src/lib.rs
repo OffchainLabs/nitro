@@ -1,5 +1,7 @@
 //! Fixtures shared between the replay guest binary and its runner test.
 
+pub mod wavm_inbox;
+
 use alloy_primitives::{Address, B256, address, b256};
 
 /// Payload hashed by the keccak section; the wasm runner asserts the host saw
