@@ -22,6 +22,7 @@ import (
 	"github.com/offchainlabs/nitro/arbnode/mel"
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
 	"github.com/offchainlabs/nitro/execution"
+	"github.com/offchainlabs/nitro/util/changefeed"
 	"github.com/offchainlabs/nitro/util/headerreader"
 	"github.com/offchainlabs/nitro/util/stopwaiter"
 )
@@ -35,14 +36,15 @@ type DelayedMessageFetcher interface {
 
 type DelayedSequencer struct {
 	stopwaiter.StopWaiter
-	l1Reader                 *headerreader.HeaderReader
-	bridge                   *DelayedBridge
-	delayedMessageFetcher    DelayedMessageFetcher
-	exec                     execution.ExecutionSequencer
-	coordinator              *SeqCoordinator
-	waitingForFinalizedBlock atomic.Pointer[uint64] // short-circuit: skip work until finalized parent chain block advances past this value
-	config                   DelayedSequencerConfigFetcher
-	mutex                    sync.Mutex
+	l1Reader                     *headerreader.HeaderReader
+	bridge                       *DelayedBridge
+	delayedMessageFetcher        DelayedMessageFetcher
+	exec                         execution.ExecutionSequencer
+	coordinator                  *SeqCoordinator
+	waitingForFinalizedBlock     atomic.Pointer[uint64] // short-circuit: skip work until finalized parent chain block advances past this value
+	waitingForFinalizedBlockFeed changefeed.Feed
+	config                       DelayedSequencerConfigFetcher
+	mutex                        sync.Mutex
 }
 
 type DelayedSequencerConfig struct {
@@ -144,7 +146,9 @@ func (d *DelayedSequencer) enqueueWithoutLockout(ctx context.Context, lastBlockH
 	}
 
 	// Reset what block we're waiting for if we've caught up
-	d.waitingForFinalizedBlock.Store(nil)
+	if d.waitingForFinalizedBlock.Swap(nil) != nil {
+		d.waitingForFinalizedBlockFeed.Notify()
+	}
 
 	dbDelayedCount, err := d.delayedMessageFetcher.GetDelayedCount()
 	if err != nil {
@@ -164,6 +168,7 @@ func (d *DelayedSequencer) enqueueWithoutLockout(ctx context.Context, lastBlockH
 		msg, acc, parentChainBlockNumber, err := d.delayedMessageFetcher.FinalizedDelayedMessageAtPosition(ctx, finalized, lastDelayedAcc, pos)
 		if errors.Is(err, mel.ErrDelayedMessageNotYetFinalized) {
 			d.waitingForFinalizedBlock.Store(&parentChainBlockNumber)
+			d.waitingForFinalizedBlockFeed.Notify()
 			break
 		} else if err != nil {
 			return err
@@ -241,6 +246,13 @@ func (d *DelayedSequencer) run(ctx context.Context) {
 func (d *DelayedSequencer) Start(ctxIn context.Context) {
 	d.StopWaiter.Start(ctxIn, d)
 	d.LaunchThread(d.run)
+}
+
+// SubscribeWaitingForFinalizedBlock signals each block the delayed sequencer
+// starts waiting on, and again when the wait ends. The testing.T marks the
+// method test-only.
+func (d *DelayedSequencer) SubscribeWaitingForFinalizedBlock(t *testing.T) (<-chan struct{}, func()) {
+	return d.waitingForFinalizedBlockFeed.Subscribe()
 }
 
 func (d *DelayedSequencer) WaitingForFinalizedBlock(t *testing.T) (uint64, bool) {

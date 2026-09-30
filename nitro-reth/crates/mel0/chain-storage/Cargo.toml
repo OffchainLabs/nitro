@@ -17,6 +17,8 @@ test-utils = ["dep:alloy-rpc-types-eth"]
 # batch payloads are recorded, so the types must be shared, not mirrored.
 arb-da-provider = { workspace = true }
 
+# `Header: Decodable`, to read the pinned header back out of its preimage.
+alloy-consensus = { workspace = true }
 alloy-primitives = { workspace = true, features = ["std", "rlp"] }
 alloy-rlp = { workspace = true }
 # Only the fixtures shape `eth_getProof` responses, so a plain build — the wasm

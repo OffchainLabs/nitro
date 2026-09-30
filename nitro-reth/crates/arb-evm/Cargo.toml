@@ -8,7 +8,7 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
-alloy-consensus = { workspace = true, features = ["std"] }
+alloy-consensus = { workspace = true, features = ["k256", "std"] }
 alloy-eips = { workspace = true }
 alloy-evm = { workspace = true }
 alloy-primitives = { workspace = true, features = ["std"] }

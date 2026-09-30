@@ -342,6 +342,17 @@ jobs:
           --tags cionly --timeout 25m --test_state_scheme path --flaky
           --junitfile test-results/junit-flaky-path.xml
 
+      # gotestsum.sh --flaky would add -run=Flaky, which never matches TestRunner.
+      - name: run flaky v2 system tests
+        if: inputs.run-flaky
+        continue-on-error: true
+        timeout-minutes: 15
+        run: >-
+          ${{ github.workspace }}/.github/workflows/gotestsum.sh
+          --tags systest --packages './system_tests/v2/systest' --timeout 12m --run '^TestRunner$'
+          --junitfile test-results/junit-flaky-systest.xml
+          --systest-args '-systest.flaky -systest.max-weight=16 -systest.matrix.state-scheme=hash,path'
+
       - name: run flaky redis tests
         if: inputs.run-flaky
         continue-on-error: true
