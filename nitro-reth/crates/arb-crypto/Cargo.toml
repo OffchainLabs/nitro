@@ -1,0 +1,17 @@
+[package]
+name = "arb-crypto"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+description = "Guest-side band for the arbcrypto host module: signature recovery via runner-resolved imports."
+
+[dependencies]
+alloy-consensus = { workspace = true, features = ["crypto-backend"] }
+alloy-primitives = { workspace = true }
+revm = { workspace = true }
+
+[lints]
+workspace = true
