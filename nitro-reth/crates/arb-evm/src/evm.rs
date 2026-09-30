@@ -1568,8 +1568,11 @@ where
         let (kind, output) = outcome.into_data();
         match UserOutcome::from_u8(u8::from(kind)) {
             Some(outcome) => Ok(StylusRunOutput {
+                output: match outcome {
+                    UserOutcome::Success | UserOutcome::Revert => output.into(),
+                    _ => Bytes::new(),
+                },
                 outcome,
-                output: output.into(),
                 gas_left: gas_left.0,
                 sstore_refund: evm_api.sstore_refund(),
                 multi_gas: evm_api.multi_gas(),

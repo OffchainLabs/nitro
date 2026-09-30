@@ -158,8 +158,8 @@ mod tests {
     use nitro_arbutil::{
         Bytes20, Bytes32,
         evm::{
-            api::{CreateResponse, DataReader, EvmApi, Gas, VecReader},
-            req::EvmApiRequestor,
+            api::{CreateResponse, DataReader, EvmApi, EvmApiMethod, Gas, VecReader},
+            req::{EvmApiRequestor, RequestHandler},
         },
     };
     use revm::{
@@ -243,7 +243,7 @@ mod tests {
         }
     }
 
-    fn evm_api(journal: &mut Journal<Db>) -> StylusEvmApi {
+    fn evm_api(journal: &mut Journal<Db>, read_only: bool) -> StylusEvmApi {
         // SAFETY: the journal outlives the api; both are locals of the same test.
         unsafe {
             StylusEvmApi::new(
@@ -252,7 +252,7 @@ mod tests {
                     address: CONTRACT,
                     caller: CALLER,
                     call_value: U256::ZERO,
-                    read_only: false,
+                    read_only,
                     arbos_version: ARBOS_VERSION,
                     storage_cache_limit: 0,
                 },
@@ -391,8 +391,8 @@ mod tests {
     fn request_handler_matches_direct_evm_api() {
         let mut journal_direct = journal();
         let mut journal_wire = journal();
-        let mut direct = evm_api(&mut journal_direct);
-        let mut wire = EvmApiRequestor::new(evm_api(&mut journal_wire), 0);
+        let mut direct = evm_api(&mut journal_direct, false);
+        let mut wire = EvmApiRequestor::new(evm_api(&mut journal_wire, false), 0);
 
         assert_eq!(drive(&mut direct), drive(&mut wire));
         let handler = wire.request_handler();
@@ -402,5 +402,50 @@ mod tests {
         assert_eq!(direct.pages_ever(), handler.pages_ever());
 
         assert_eq!(flush_out_of_gas(&mut direct), flush_out_of_gas(&mut wire));
+    }
+
+    #[test]
+    fn read_only_frame_answers_as_go() {
+        let mut journal = journal();
+        let mut api = evm_api(&mut journal, true);
+
+        let request = [KEY_A.0, VALUE_1.0].concat();
+        let (result, raw, cost) = api.request(EvmApiMethod::SetTransientBytes32, request);
+        assert_eq!((result, raw.slice().len(), cost), (vec![3], 0, Gas(0)));
+
+        let mut request = 500u64.to_be_bytes().to_vec();
+        request.extend(VALUE_1.0);
+        request.extend(CODE);
+        let (result, raw, cost) = api.request(EvmApiMethod::Create1, request);
+        let expected = [&[0][..], b"write protection"].concat();
+        assert_eq!((result, raw.slice().len(), cost), (expected, 0, Gas(500)));
+
+        let mut request = 0u32.to_be_bytes().to_vec();
+        request.extend(b"log data");
+        let (result, raw, cost) = api.request(EvmApiMethod::EmitLog, request);
+        assert!(!result.is_empty(), "read-only emit_log answered success");
+        assert_eq!((raw.slice().len(), cost), (0, Gas(0)));
+    }
+
+    #[test]
+    fn partial_out_of_gas_flush_adds_no_multi_gas() {
+        let mut journal = journal();
+        let mut api = evm_api(&mut journal, false);
+        let before = api.multi_gas();
+
+        let gas_left = 22_100u64;
+        let mut request = gas_left.to_be_bytes().to_vec();
+        for (key, value) in [(KEY_A, VALUE_1), (KEY_B, VALUE_2)] {
+            request.extend(key.0);
+            request.extend(value.0);
+        }
+        let (result, raw, cost) = api.request(EvmApiMethod::SetTrieSlots, request);
+        assert_eq!(
+            (result, raw.slice().len(), cost),
+            (vec![2], 0, Gas(gas_left))
+        );
+        assert_eq!(api.multi_gas(), before);
+        let (written, _) = api.get_bytes32_uncached(KEY_A).unwrap();
+        assert_eq!(written, VALUE_1, "first slot fit the budget");
     }
 }
