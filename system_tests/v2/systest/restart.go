@@ -33,6 +33,10 @@ func RestartWithStackConfig(f func(*node.Config)) RestartOption {
 // Restart stops the node if it is running and starts it again on the same data
 // directory, replacing h's clients and nodes in place. Call it from the scenario
 // goroutine only. A contract bound to the old Client stops working.
+//
+// The node needs an on-disk database, which WithRestartableNode provides.
+// Before the scenario returns, restart any node it stopped, or the validation,
+// staking, and follower-sync checks that run afterward fail.
 func (h *L2Handle) Restart(opts ...RestartOption) {
 	h.e.t.Helper()
 	h.e.Require(h.restartable())

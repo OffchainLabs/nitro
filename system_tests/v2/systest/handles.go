@@ -30,7 +30,8 @@ import (
 	"github.com/offchainlabs/nitro/util/containers"
 )
 
-// ChainHandle is the client+info surface shared by every layer (L1, L2).
+// ChainHandle is the client+info surface shared by every layer (L1, L2). Its
+// methods use env.Ctx, so they stop once the scenario fails or times out.
 type ChainHandle struct {
 	// Default in-process client (via stack.Attach). Always populated.
 	Client *ethclient.Client
