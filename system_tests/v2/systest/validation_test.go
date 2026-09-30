@@ -6,6 +6,7 @@ package systest
 import (
 	"context"
 	"math/big"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -31,8 +32,8 @@ func TestWithValidationStampsBuilder(t *testing.T) {
 	if w := b.weight(); w != weightMax {
 		t.Errorf("weight = %d, want weightMax (%d)", w, weightMax)
 	}
-	if len(b.postHooks) != 1 {
-		t.Errorf("postHooks = %d, want 1 (validateToHead)", len(b.postHooks))
+	if hooks := expandedHooks(t, b); len(hooks) != 1 {
+		t.Errorf("postHooks = %d, want 1 (validateToHead)", len(hooks))
 	}
 }
 
@@ -60,18 +61,44 @@ func TestValidatorPoolStartsEachKindOnce(t *testing.T) {
 	}
 }
 
+// expandedHooks returns the post-hooks of b's first matrix cell, failing unless
+// validateToHead runs first.
+func expandedHooks(t *testing.T, b *builder) []Hook {
+	t.Helper()
+	hooks := expandMatrix(b, scheduleParams{})[0].PostHooks
+	if len(hooks) == 0 || reflect.ValueOf(hooks[0]).Pointer() != reflect.ValueOf(validateToHead).Pointer() {
+		t.Fatal("validateToHead is not the first post-hook")
+	}
+	return hooks
+}
+
 func TestValidateToHead(t *testing.T) {
-	// Validation not requested → no-op (no validator needed).
-	if err := validateToHead(&Env{Spec: Spec{Validate: false}}); err != nil {
-		t.Errorf("Validate=false: want nil, got %v", err)
+	// An unwired block validator is a hard error, never a silent pass.
+	if err := validateToHead(&Env{}); err == nil {
+		t.Error("nil validator: want error, got nil")
 	}
-	// Requested but the block validator isn't wired → hard error, never a silent pass.
-	if err := validateToHead(&Env{Spec: Spec{Validate: true}}); err == nil {
-		t.Error("Validate=true with nil validator: want error, got nil")
-	}
-	// Staking-validation topology validates even without Spec.Validate.
-	if err := validateToHead(&Env{Spec: Spec{Topology: TopologyStakingValidation}}); err == nil {
-		t.Error("staking-validation with nil validator: want error, got nil")
+}
+
+func TestFollowerValidatesAddsOneHook(t *testing.T) {
+	for name, opts := range map[string][]TestOption{
+		"follower only":            {WithMultiNode(FollowerValidates())},
+		"two validating followers": {WithMultiNode(FollowerValidates()), WithMultiNode(FollowerValidates())},
+		"WithValidation first":     {WithValidation(), WithMultiNode(FollowerValidates())},
+		"WithValidation last":      {WithMultiNode(FollowerValidates()), WithValidation()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBuilder()
+			for _, o := range opts {
+				o(b)
+			}
+			b.validate()
+			if hooks := expandedHooks(t, b); len(hooks) != 1 {
+				t.Fatalf("postHooks = %d, want 1 (validateToHead)", len(hooks))
+			}
+			if b.weight() != weightMax {
+				t.Fatalf("weight = %d, want weightMax (%d)", b.weight(), weightMax)
+			}
+		})
 	}
 }
 
@@ -316,8 +343,8 @@ func TestStakingValidationTopology(t *testing.T) {
 	if w := b.weight(); w != weightMax {
 		t.Fatalf("weight = %d, want weightMax (%d)", w, weightMax)
 	}
-	if len(b.postHooks) != 2 {
-		t.Fatalf("postHooks = %d, want 2 (validateToHead, verifyStaked)", len(b.postHooks))
+	if hooks := expandedHooks(t, b); len(hooks) != 2 {
+		t.Fatalf("postHooks = %d, want 2 (validateToHead, verifyStaked)", len(hooks))
 	}
 
 	// WithValidation must not downgrade a higher topology.
@@ -325,6 +352,17 @@ func TestStakingValidationTopology(t *testing.T) {
 	if b.topology != TopologyStakingValidation {
 		t.Fatalf("WithValidation downgraded topology to %v", b.topology)
 	}
+	if hooks := expandedHooks(t, b); len(hooks) != 2 {
+		t.Fatalf("postHooks with WithValidation = %d, want 2 (validateToHead, verifyStaked)", len(hooks))
+	}
+}
+
+func TestFollowerValidatesRejectsExecutionClientOnly(t *testing.T) {
+	mustPanic(t, "FollowerValidates conflicts with FollowerExecutionClientOnly", func() {
+		b := newBuilder()
+		WithMultiNode(FollowerValidates(), FollowerExecutionClientOnly())(b)
+		b.validate()
+	})
 }
 
 func TestStakingValidationTopologyConflicts(t *testing.T) {
@@ -335,6 +373,7 @@ func TestStakingValidationTopologyConflicts(t *testing.T) {
 	}{
 		{"WithStakingValidation twice", []TestOption{WithStakingValidation(), WithStakingValidation()}, "WithStakingValidation applied twice"},
 		{"WithMultiNode then WithStakingValidation", []TestOption{WithMultiNode(), WithStakingValidation()}, "conflicts with another topology"},
+		{"WithStakingValidation then WithMultiNode", []TestOption{WithStakingValidation(), WithMultiNode()}, "conflicts with another topology"},
 		{"WithStakingValidation then WithL1", []TestOption{WithStakingValidation(), WithL1()}, "conflicts with another topology"},
 		{"WithL1 then WithStakingValidation", []TestOption{WithL1(), WithStakingValidation()}, "conflicts with another topology"},
 	}

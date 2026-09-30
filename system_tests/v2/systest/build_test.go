@@ -4,6 +4,8 @@
 package systest
 
 import (
+	"context"
+	"errors"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/params"
@@ -53,4 +55,40 @@ func TestRollbackGuard(t *testing.T) {
 	}
 	var empty rollbackGuard
 	empty.run() // no stage → no panic
+}
+
+func TestFatalWatcherCancelsEnv(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		ctxDone    bool
+		err        error
+		wantReport bool
+	}{
+		{"live fatal", false, errors.New("boom"), true},
+		{"ctx error at shutdown", true, context.Canceled, false},
+		{"ctx error while live", false, context.DeadlineExceeded, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancelCtx := context.WithCancel(context.Background())
+			defer cancelCtx()
+			if tc.ctxDone {
+				cancelCtx()
+			}
+			tb := &recordingT{}
+			e := newEnv(tb, context.Background(), Spec{})
+			fatalCh := make(chan error, 1)
+			fatalCh <- tc.err
+			startFatalWatcher(ctx, tb, fatalCh, e.cancel)()
+			if canceled := e.Ctx.Err() != nil; canceled != tc.wantReport {
+				t.Fatalf("env.Ctx canceled = %v, want %v", canceled, tc.wantReport)
+			}
+			wantErrs := 0
+			if tc.wantReport {
+				wantErrs = 1
+			}
+			if tb.errCount() != wantErrs {
+				t.Fatalf("recorded %d errors, want %d", tb.errCount(), wantErrs)
+			}
+		})
+	}
 }

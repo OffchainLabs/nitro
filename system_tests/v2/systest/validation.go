@@ -123,7 +123,7 @@ func machinesAvailable() (bool, error) {
 	return len(locator.ModuleRoots()) > 0, nil
 }
 
-// mustEnableValidation enables JIT validation, which the staking follower always uses.
+// mustEnableValidation enables JIT validation, which every validating follower uses.
 func mustEnableValidation(t *testing.T, execCfg *gethexec.Config, nodeCfg *arbnode.Config, missingMsg string) {
 	t.Helper()
 	mustEnableValidationWith(t, validatorJIT, execCfg, nodeCfg, missingMsg)
@@ -184,13 +184,9 @@ func startValnode(ctx context.Context, kind validatorKind) (*valnodeHandle, erro
 	return &valnodeHandle{stack: stack, valNode: valNode, wsURL: stack.WSEndpoint()}, nil
 }
 
-// validateToHead is the WithValidation/WithStakingValidation post-hook: it waits
-// for every block validator in the topology to validate every message the
-// scenario produced.
+// validateToHead is the first post-hook of every validating test: it waits for every
+// block validator in the topology to validate every message the scenario produced.
 func validateToHead(e *Env) error {
-	if !e.Spec.Validate && e.Spec.Topology != TopologyStakingValidation {
-		return nil
-	}
 	if err := e.requireRunning(); err != nil {
 		return err
 	}

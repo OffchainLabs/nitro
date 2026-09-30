@@ -295,6 +295,7 @@ func WithAddressFilter() TestOption {
 
 // WithPostHook appends a hook run after the scenario completes without a fatal
 // assertion. Hook errors fail the test via t.Errorf so all hooks attempt before exit.
+// A validating test runs validateToHead before every WithPostHook hook.
 func WithPostHook(h Hook) TestOption {
 	return func(b *builder) { b.postHooks = append(b.postHooks, h) }
 }
@@ -320,12 +321,6 @@ func WithInitDataOverride(f func(*statetransfer.ArbosInitializationInfo)) TestOp
 // once per L2 node per matrix cell, concurrently across cells — keep it stateless.
 func WithExecConfigOverride(f func(*gethexec.Config)) TestOption {
 	return func(b *builder) { b.execOverrides = append(b.execOverrides, f) }
-}
-
-// WithFollowerExecConfigOverride mutates the execution config of the follower
-// node only. Same contract as WithExecConfigOverride.
-func WithFollowerExecConfigOverride(f func(*gethexec.Config)) TestOption {
-	return func(b *builder) { b.followerExecOverrides = append(b.followerExecOverrides, f) }
 }
 
 // WithoutExternalFollower opts the scenario out of -systest.follower-exec, as a
@@ -366,12 +361,73 @@ func WithL1() TestOption {
 	}
 }
 
-// WithMultiNode builds an L1 + sequencer L2 plus a non-sequencer L2 syncing
-// via L1 (env.Followers()).
-func WithMultiNode() TestOption {
+// WithMultiNode builds an L1 + sequencer L2 plus a follower L2 syncing
+// via L1 (env.Followers()), configured by opts. Each call adds another follower,
+// in env.L2Followers order.
+func WithMultiNode(opts ...FollowerOption) TestOption {
 	return func(b *builder) {
-		setTopology(b, TopologyMultiNode, "WithMultiNode")
+		if b.topology != TopologyMultiNode {
+			setTopology(b, TopologyMultiNode, "WithMultiNode")
+		}
+		var f followerSpec
+		for _, o := range opts {
+			o(&f)
+		}
+		b.followers = append(b.followers, f)
 	}
+}
+
+// FollowerOption configures one WithMultiNode follower. Its config mutators run after the
+// harness's follower defaults.
+type FollowerOption func(*followerSpec)
+
+// followerSpec is one WithMultiNode follower.
+type followerSpec struct {
+	node  []func(*arbnode.Config, *Env)
+	exec  []func(*gethexec.Config, *Env)
+	stack []func(*node.Config, *Env)
+
+	execClientOnly bool
+	validates      bool
+	sequences      bool
+}
+
+func (f followerSpec) customized() bool {
+	return len(f.node)+len(f.exec)+len(f.stack) > 0 || f.execClientOnly || f.validates || f.sequences
+}
+
+// FollowerNodeConfig mutates this follower's consensus config. The Env holds the built
+// L1, the sequencer, and earlier followers, whose endpoints exist only after build.
+func FollowerNodeConfig(f func(*arbnode.Config, *Env)) FollowerOption {
+	return func(s *followerSpec) { s.node = append(s.node, f) }
+}
+
+// FollowerExecConfig mutates this follower's execution config. Its Env is FollowerNodeConfig's.
+func FollowerExecConfig(f func(*gethexec.Config, *Env)) FollowerOption {
+	return func(s *followerSpec) { s.exec = append(s.exec, f) }
+}
+
+// FollowerStackConfig mutates this follower's geth stack config. Its Env is FollowerNodeConfig's.
+func FollowerStackConfig(f func(*node.Config, *Env)) FollowerOption {
+	return func(s *followerSpec) { s.stack = append(s.stack, f) }
+}
+
+// FollowerExecutionClientOnly connects this follower's consensus to its execution
+// node through the plain ExecutionClient interface, with no recorder or sequencer.
+func FollowerExecutionClientOnly() FollowerOption {
+	return func(s *followerSpec) { s.execClientOnly = true }
+}
+
+// FollowerSequences makes this follower a second sequencer, built from
+// arbnode.ConfigDefaultL1Test with its batch poster off.
+func FollowerSequences() FollowerOption {
+	return func(s *followerSpec) { s.sequences = true }
+}
+
+// FollowerValidates runs block validation (JIT) on this follower. WithValidation
+// validates on the sequencer only.
+func FollowerValidates() FollowerOption {
+	return func(s *followerSpec) { s.validates = true }
 }
 
 // WithValidation enables block validation for this test, with JIT unless
@@ -382,7 +438,6 @@ func WithValidation() TestOption {
 			panic("systest: WithValidation applied twice")
 		}
 		b.validation = true
-		b.postHooks = append(b.postHooks, validateToHead)
 	}
 }
 
@@ -402,7 +457,8 @@ func WithArbitratorValidation() TestOption {
 func WithStakingValidation() TestOption {
 	return func(b *builder) {
 		setTopology(b, TopologyStakingValidation, "WithStakingValidation")
-		b.postHooks = append(b.postHooks, validateToHead, verifyStaked)
+		b.followers = append(b.followers, followerSpec{validates: true})
+		b.postHooks = append(b.postHooks, verifyStaked)
 	}
 }
 

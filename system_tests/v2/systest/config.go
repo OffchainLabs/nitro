@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/gob"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -85,7 +86,11 @@ func configureConsensusExecutionOverRPC(execCfg *gethexec.Config, nodeCfg *arbno
 	if stackCfg.WSHost == "" {
 		stackCfg.WSHost = "localhost"
 	}
-	stackCfg.WSModules = append(stackCfg.WSModules, consensus.RPCNamespace, execution.RPCNamespace)
+	for _, ns := range []string{consensus.RPCNamespace, execution.RPCNamespace} {
+		if !slices.Contains(stackCfg.WSModules, ns) {
+			stackCfg.WSModules = append(stackCfg.WSModules, ns)
+		}
+	}
 	nodeCfg.RPCServer.Enable = true
 	nodeCfg.RPCServer.Public = true
 	nodeCfg.RPCServer.Authenticated = false
