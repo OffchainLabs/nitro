@@ -77,8 +77,17 @@ func elevateBaseFee(env *systest.Env) {
 	burnTarget := uint64(5 * l2pricing.InitialSpeedLimitPerSecondV6 * l2pricing.InitialBacklogTolerance)
 	data, err := arbosTestABI.Pack("burnArbGas", arbmath.UintToBig(burnAmount-env.L2.Info.TransferGas))
 	env.Require(err)
+	faucet := env.L2.Info.GetInfoWithPrivKey("Faucet")
 	for range (burnTarget + burnAmount) / burnAmount {
-		tx := env.L2.Info.PrepareTxTo("Faucet", &types.ArbosTestAddress, burnAmount, big.NewInt(0), data)
+		// PrepareTxTo's fixed fee cap falls below the base fee these burns raise.
+		tx := env.L2.Info.SignTxAs("Faucet", &types.DynamicFeeTx{
+			To:        &types.ArbosTestAddress,
+			Gas:       burnAmount,
+			GasTipCap: new(big.Int).Set(env.L2.Info.GasPrice),
+			GasFeeCap: arbmath.BigMulByUint(env.L2.HeaderByNumber(nil).BaseFee, 2),
+			Nonce:     faucet.Nonce.Add(1) - 1,
+			Data:      data,
+		})
 		env.L2.SendTx(tx)
 		env.L2.EnsureTxSucceeded(tx)
 	}
