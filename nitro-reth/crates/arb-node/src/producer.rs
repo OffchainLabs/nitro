@@ -27,8 +27,8 @@ use alloy_rpc_types_eth::BlockNumberOrTag;
 use arb_evm::{
     ArbBlockExecutor, ArbEvm, ArbReceiptBuilder,
     block_producer::{
-        BlockProducerError, ProducedBlock, augment_bundle_from_cache, create_internal_tx,
-        delete_empty_accounts, execute_and_commit_tx, filter_unchanged_storage,
+        BlockProducerError, ProducedBlock, augment_bundle_from_cache, delete_empty_accounts,
+        execute_and_commit_tx, filter_unchanged_storage,
     },
     build::is_block_gas_limit_reached,
     config::{ArbEvmConfig, arbos_version_from_mix_hash, monotonic_l1_block_number},
@@ -38,11 +38,8 @@ use arb_primitives::{ArbPrimitives, signed_tx::ArbTransactionSigned};
 use arb_rpc::block_producer::BlockProducer;
 use arbos::{
     header::{ArbHeaderInfo, compute_arbos_mixhash, derive_arb_header_info},
-    internal_tx::{self, recorded_l1_block_number},
-    parse_l2::{
-        BatchPostingReportTransaction, ParsedTransaction, parse_l2_transactions,
-        parsed_tx_to_signed,
-    },
+    internal_tx::{self, create_internal_tx, recorded_l1_block_number},
+    parse_l2::{ParsedTransaction, parse_l2_transactions, parsed_tx_to_signed},
     types::{MessageWithMetadata, parse_init_message},
 };
 use parking_lot::{Mutex, RwLock};
@@ -704,47 +701,16 @@ where
                     // StartBlock is handled above, skip.
                     continue;
                 }
-                ParsedTransaction::BatchPostingReport(BatchPostingReportTransaction {
-                    batch_timestamp,
-                    batch_poster,
-                    batch_number,
-                    l1_base_fee_estimate,
-                    extra_gas,
-                    ..
-                }) => {
+                ParsedTransaction::BatchPostingReport(report) => {
                     // Delayed message kind=13 contains a batch posting report.
-                    // Encode as V1 or V2 based on parent ArbOS version.
-                    let report_data =
-                        if parent_arbos_version >= arb_chainspec::arbos_version::ARBOS_VERSION_50 {
-                            // V2: pass raw batch data stats + extra_gas.
-                            let stats = input.message.batch_data_stats.unwrap_or_default();
-                            let (length, non_zeros) = (stats.length, stats.non_zeros);
-                            internal_tx::encode_batch_posting_report_v2(
-                                *batch_timestamp,
-                                *batch_poster,
-                                *batch_number,
-                                length,
-                                non_zeros,
-                                *extra_gas,
-                                *l1_base_fee_estimate,
-                            )
-                        } else {
-                            // V1: combine legacy gas cost + extra_gas into single field.
-                            let legacy_gas = input.message.legacy_batch_gas_cost.unwrap_or(0);
-                            let batch_data_gas = legacy_gas.saturating_add(*extra_gas);
-                            internal_tx::encode_batch_posting_report(
-                                *batch_timestamp,
-                                *batch_poster,
-                                *batch_number,
-                                batch_data_gas,
-                                *l1_base_fee_estimate,
-                            )
-                        };
-                    let report_tx = create_internal_tx(chain_id, &report_data);
+                    let report_tx = internal_tx::build_batch_posting_report_tx(
+                        chain_id,
+                        parent_arbos_version,
+                        report,
+                        &input.message,
+                    );
                     let transaction_start = Instant::now();
-                    let report_result =
-                        execute_and_commit_tx(&mut executor, &report_tx, "BatchPostingReport");
-                    report_result?;
+                    execute_and_commit_tx(&mut executor, &report_tx, "BatchPostingReport")?;
                     self.engine_metrics
                         .record_transaction_execution(transaction_start.elapsed());
                     all_txs.push(report_tx);
