@@ -157,6 +157,9 @@ func (b *builder) shouldSkip(sp scheduleParams) string {
 	if !sp.categoryEnabled(b.category) {
 		return fmt.Sprintf("category %q not enabled", b.category)
 	}
+	if sp.Quarantine == quarantineSkip && isQuarantined(b.name) {
+		return "quarantined as flaky; runs with -systest.flaky"
+	}
 	return ""
 }
 
