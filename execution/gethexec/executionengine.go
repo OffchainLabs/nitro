@@ -1056,9 +1056,7 @@ func (s *ExecutionEngine) clearFilteredTxWaitState() {
 		"txHashes", s.waitingForFilteredTx.TxHashes,
 		"delayedMsgIdx", s.waitingForFilteredTx.DelayedMsgIdx,
 		"waitedFor", time.Since(s.waitingForFilteredTx.FirstSeen))
-	s.waitingForFilteredTx = nil
-	s.waitingForFilteredTxFeed.Notify()
-	delayedSequencerFilteredTxWaitSeconds.Update(0)
+	s.dropFilteredTxWaitState()
 }
 
 // dropFilteredTxWaitState clears the wait without the resume log, since a queue
