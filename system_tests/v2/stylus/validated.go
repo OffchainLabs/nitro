@@ -23,11 +23,12 @@ var withChainTipRecorder = systest.WithExecConfigOverride(func(c *gethexec.Confi
 
 // validatedCells registers run validated under the legacy and chain-tip block recorders on
 // the hash scheme, and unvalidated on the path scheme, which systest's validation doesn't support.
+// Every cell has an L1, because a program reading NUMBER gets the L1 block number.
 func validatedCells(name string, run systest.Scenario, opts ...systest.TestOption) []systest.Scenario {
 	return []systest.Scenario{
 		systest.Test(run, slices.Concat([]systest.TestOption{systest.Named(name), systest.WithL1(), systest.WithValidation()}, opts)...),
 		systest.Test(run, slices.Concat([]systest.TestOption{systest.Named(name + "ChainTip"), systest.WithL1(), systest.WithValidation(), withChainTipRecorder}, opts)...),
-		systest.Test(run, slices.Concat([]systest.TestOption{systest.Named(name + "PathScheme"), systest.WithStateScheme(systest.StateSchemePath)}, opts)...),
+		systest.Test(run, slices.Concat([]systest.TestOption{systest.Named(name + "PathScheme"), systest.WithL1(), systest.WithStateScheme(systest.StateSchemePath)}, opts)...),
 	}
 }
 
