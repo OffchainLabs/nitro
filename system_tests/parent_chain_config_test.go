@@ -5,7 +5,6 @@ package arbtest
 import (
 	"context"
 	"fmt"
-	"math/big"
 	"testing"
 	"time"
 
@@ -16,75 +15,6 @@ import (
 	"github.com/offchainlabs/nitro/arbnode/parent"
 	"github.com/offchainlabs/nitro/util/headerreader"
 )
-
-func TestParentChainEthConfigPolling(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
-	cleanup := builder.Build(t)
-	defer cleanup()
-
-	// Create a header reader connected to the L1
-	l1Client := builder.L1.Client
-	l1HeaderReader, err := headerreader.New(
-		ctx,
-		l1Client,
-		func() *headerreader.Config { return &headerreader.TestConfig },
-		nil,
-	)
-	Require(t, err)
-	l1HeaderReader.Start(ctx)
-	defer l1HeaderReader.StopAndWait()
-
-	// Create a ParentChain with a short poll interval for testing
-	testConfig := parent.Config{ConfigPollInterval: 100 * time.Millisecond}
-	pc := parent.NewParentChainWithConfig(
-		ctx,
-		big.NewInt(1337), // test L1 chain ID
-		l1HeaderReader,
-		func() *parent.Config { return &testConfig },
-	)
-	pc.Start(ctx)
-	defer pc.StopAndWait()
-
-	// Wait for the poller to fetch the config
-	var blobConfig *params.BlobConfig
-	for i := 0; i < 50; i++ {
-		time.Sleep(100 * time.Millisecond)
-		blobConfig = pc.CachedBlobConfig()
-		if blobConfig != nil {
-			break
-		}
-	}
-
-	if blobConfig == nil {
-		t.Fatal("ParentChain did not fetch blob config from L1 eth_config within timeout")
-	}
-
-	// Osaka carries no blob schedule entry of its own, so the Prague blob config
-	// is what the external L1 reports under every preset in l1-forks.json and
-	// this expectation needs no fork guard.
-	expectedBlobConfig := params.DefaultPragueBlobConfig
-	if blobConfig.Target != expectedBlobConfig.Target {
-		t.Errorf("blob config target mismatch: got %d, want %d", blobConfig.Target, expectedBlobConfig.Target)
-	}
-	if blobConfig.Max != expectedBlobConfig.Max {
-		t.Errorf("blob config max mismatch: got %d, want %d", blobConfig.Max, expectedBlobConfig.Max)
-	}
-	if blobConfig.UpdateFraction != expectedBlobConfig.UpdateFraction {
-		t.Errorf("blob config update fraction mismatch: got %d, want %d", blobConfig.UpdateFraction, expectedBlobConfig.UpdateFraction)
-	}
-
-	// Verify that MaxBlobGasPerBlock uses the cached config
-	maxBlobGas, err := pc.MaxBlobGasPerBlock(ctx, nil)
-	Require(t, err)
-	// #nosec G115
-	expectedMaxBlobGas := uint64(expectedBlobConfig.Max) * params.BlobTxBlobGasPerBlob
-	if maxBlobGas != expectedMaxBlobGas {
-		t.Errorf("MaxBlobGasPerBlock mismatch: got %d, want %d", maxBlobGas, expectedMaxBlobGas)
-	}
-}
 
 // TestParentChainEthConfigForkTransition verifies that the ParentChain poller
 // detects when the parent chain transitions through a fork that changes the

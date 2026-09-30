@@ -405,8 +405,7 @@ type NodeBuilder struct {
 	externalL1GenesisOverrides  map[string]interface{}
 	TrieNoAsyncFlush            bool
 	NoHistoryIndexDelay         bool
-	// If true, calls prestate tracer check AutomatedPrestateTracerTest on L2 cleanup
-	WithPrestateTracerChecks bool
+	WithPrestateTracerChecks    bool
 
 	// ReferenceDA server (created if withReferenceDAProvider is true)
 	referenceDAServer *http.Server
@@ -1286,7 +1285,7 @@ func (b *NodeBuilder) BuildL2OnL1(t *testing.T) func() {
 
 	return func() {
 		if b.WithPrestateTracerChecks {
-			AutomatedPrestateTracerTest(t, b.L2)
+			Require(t, CheckPrestateTracer(b.L2.ctx, b.L2.ExecNode.Backend.BlockChain(), b.L2.Client.Client()))
 		}
 		// Cancel context before stopping nodes so the StartWatchChanErr
 		// goroutine exits cleanly via ctx.Done rather than blocking on
@@ -1382,7 +1381,7 @@ func (b *NodeBuilder) BuildL2(t *testing.T) func() {
 	b.waitForMelToReadInitMsg(t, b.L2)
 	return func() {
 		if b.WithPrestateTracerChecks {
-			AutomatedPrestateTracerTest(t, b.L2)
+			Require(t, CheckPrestateTracer(b.L2.ctx, b.L2.ExecNode.Backend.BlockChain(), b.L2.Client.Client()))
 		}
 		// Cancel context before stopping nodes so the StartWatchChanErr
 		// goroutine exits cleanly via ctx.Done rather than blocking on
@@ -2391,6 +2390,13 @@ var errPollAgain = errors.New("condition not met")
 // instead of surfacing as a bare timeout.
 func pollUntilNoError(t *testing.T, ctx context.Context, timeout time.Duration, interval time.Duration, desc string, check func() error) {
 	t.Helper()
+	pollUntilNotified(t, ctx, timeout, interval, desc, nil, check)
+}
+
+// pollUntilNotified is pollUntilNoError woken early by signal, with the
+// interval left as a backstop. A nil signal never fires.
+func pollUntilNotified(t *testing.T, ctx context.Context, timeout time.Duration, interval time.Duration, desc string, signal <-chan struct{}, check func() error) {
+	t.Helper()
 	timeout = time.Duration(float64(timeout) * getTestTimeoutScale())
 	deadline := time.Now().Add(timeout)
 	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
@@ -2410,7 +2416,11 @@ func pollUntilNoError(t *testing.T, ctx context.Context, timeout time.Duration, 
 		if time.Now().After(deadline) {
 			break
 		}
-		time.Sleep(interval)
+		select {
+		case <-signal:
+		case <-time.After(interval):
+		case <-ctx.Done():
+		}
 	}
 	if errors.Is(lastErr, errPollAgain) {
 		t.Fatalf("timed out waiting for %s after %d iterations", desc, iterations)

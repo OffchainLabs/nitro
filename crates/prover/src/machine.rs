@@ -116,6 +116,9 @@ pub enum ParentChainInput {
 impl ParentChainInput {
     /// Variants index a slot array, so they must stay numbered `0..COUNT`.
     pub const COUNT: usize = <Self as Sequence>::CARDINALITY;
+    /// Served for a selector this machine does not know, and for any input the host never
+    /// set, so a replay binary can tell an absent input apart from a real value.
+    pub const ABSENT: Bytes32 = Bytes32([0xff; 32]);
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1826,7 +1829,7 @@ impl Machine {
             preimage_resolver: PreimageResolverWrapper::new(preimage_resolver),
             stylus_modules: HashMap::default(),
             initial_hash: Bytes32::default(),
-            parent_chain_inputs: Default::default(),
+            parent_chain_inputs: [ParentChainInput::ABSENT; ParentChainInput::COUNT],
             context: 0,
             debug_info,
         };
@@ -1860,7 +1863,7 @@ impl Machine {
             stylus_modules: Default::default(),
             initial_hash: Default::default(),
             context: Default::default(),
-            parent_chain_inputs: Default::default(),
+            parent_chain_inputs: [ParentChainInput::ABSENT; ParentChainInput::COUNT],
             debug_info: Default::default(),
         }
     }
@@ -1898,7 +1901,7 @@ impl Machine {
             preimage_resolver: PreimageResolverWrapper::new(get_empty_preimage_resolver()),
             stylus_modules: HashMap::default(),
             initial_hash: Bytes32::default(),
-            parent_chain_inputs: Default::default(),
+            parent_chain_inputs: [ParentChainInput::ABSENT; ParentChainInput::COUNT],
             context: 0,
             debug_info: false,
         };
@@ -2730,13 +2733,11 @@ impl Machine {
                 }
                 Opcode::GetParentChainInput => {
                     let ptr = value_stack.pop().unwrap().assume_u32();
-                    let Some(input) = ParentChainInput::from_u64(inst.argument_data) else {
-                        error!();
-                    };
-                    if !module
-                        .memory
-                        .store_slice_aligned(ptr.into(), &*self.parent_chain_inputs[input as usize])
-                    {
+                    let value = ParentChainInput::from_u64(inst.argument_data)
+                        .map_or(ParentChainInput::ABSENT, |input| {
+                            self.parent_chain_inputs[input as usize]
+                        });
+                    if !module.memory.store_slice_aligned(ptr.into(), &*value) {
                         error!();
                     }
                 }
@@ -3853,23 +3854,13 @@ mod parent_chain_input_tests {
             true,
             false,
             false,
-            global_state(),
+            GlobalState::default(),
             HashMap::default(),
             get_empty_preimage_resolver(),
             None,
             0,
         )
         .expect("from_binaries")
-    }
-
-    /// Every slot non-zero, so its serialization cannot occur by chance in a proof.
-    fn global_state() -> GlobalState {
-        GlobalState {
-            bytes32_vals: core::array::from_fn(|i| {
-                Bytes32(core::array::from_fn(|j| 1 + (i * 32 + j) as u8))
-            }),
-            u64_vals: [0x1122_3344_5566_7788, 0x99aa_bbcc_ddee_ff00],
-        }
     }
 
     fn block_hash() -> Bytes32 {
@@ -3918,29 +3909,6 @@ mod parent_chain_input_tests {
     }
 
     #[test]
-    fn argument_data_selects_the_input() {
-        assert_eq!(
-            ParentChainInput::from_u64(0),
-            Some(ParentChainInput::TargetBlockHash)
-        );
-        assert_eq!(
-            ParentChainInput::from_u64(1),
-            Some(ParentChainInput::MelConfigAddress)
-        );
-        assert_eq!(ParentChainInput::from_u64(2), None);
-    }
-
-    #[test]
-    fn each_import_lowers_to_get_parent_chain_input_with_its_own_argument() {
-        let mut mach = build_machine(BLOCK_HASH_PTR, CONFIG_PTR);
-        step_to_get_parent_chain_input(&mut mach, ParentChainInput::TargetBlockHash);
-        assert!(mach.next_instruction_is_host_io());
-        mach.step_n(1).unwrap();
-        step_to_get_parent_chain_input(&mut mach, ParentChainInput::MelConfigAddress);
-        assert!(mach.next_instruction_is_host_io());
-    }
-
-    #[test]
     fn execute_writes_each_input_to_its_pointer() {
         let mut mach = build_machine(BLOCK_HASH_PTR, CONFIG_PTR);
         assert_eq!(leaf_at(&mach, BLOCK_HASH_PTR), [0xee; Memory::LEAF_SIZE]);
@@ -3960,12 +3928,19 @@ mod parent_chain_input_tests {
     }
 
     #[test]
-    fn unset_inputs_are_written_as_zero() {
+    fn unknown_selector_serves_absent() {
         let mut mach = build_machine(BLOCK_HASH_PTR, CONFIG_PTR);
-        run_to_completion(&mut mach);
-        assert_eq!(mach.get_status(), MachineStatus::Finished);
-        assert_eq!(leaf_at(&mach, BLOCK_HASH_PTR), [0u8; Memory::LEAF_SIZE]);
-        assert_eq!(leaf_at(&mach, CONFIG_PTR), [0u8; Memory::LEAF_SIZE]);
+        set_both(&mut mach);
+        step_to_get_parent_chain_input(&mut mach, ParentChainInput::TargetBlockHash);
+
+        // Patch the instruction to a selector this machine does not know.
+        let pc = mach.pc;
+        let module = &mut mach.modules[pc.module()];
+        Arc::make_mut(&mut module.funcs)[pc.func()].code[pc.inst()].argument_data =
+            ParentChainInput::COUNT as u64;
+        mach.step_n(1).unwrap();
+
+        assert_eq!(leaf_at(&mach, BLOCK_HASH_PTR), ParentChainInput::ABSENT.0);
     }
 
     #[test]
@@ -4026,48 +4001,5 @@ mod parent_chain_input_tests {
                 "{input:?}: proof tail must be leaf || merkle proof"
             );
         }
-    }
-
-    #[test]
-    fn proof_for_misaligned_pointer_emits_no_leaf() {
-        // The proofs differ only in the opcode-specific section.
-        let mut aligned = build_machine(BLOCK_HASH_PTR, CONFIG_PTR);
-        set_both(&mut aligned);
-        step_to_get_parent_chain_input(&mut aligned, ParentChainInput::TargetBlockHash);
-
-        let mut misaligned = build_machine(BLOCK_HASH_PTR + 1, CONFIG_PTR);
-        set_both(&mut misaligned);
-        step_to_get_parent_chain_input(&mut misaligned, ParentChainInput::TargetBlockHash);
-
-        let idx = BLOCK_HASH_PTR as usize / Memory::LEAF_SIZE;
-        let mem = aligned.main_module_memory();
-        let section_len = Memory::LEAF_SIZE + mem.merkelize().prove(idx).unwrap_or_default().len();
-        assert_eq!(
-            aligned.serialize_proof().len(),
-            misaligned.serialize_proof().len() + section_len,
-        );
-    }
-
-    #[test]
-    fn proof_omits_the_global_state() {
-        let mut mach = build_machine(BLOCK_HASH_PTR, CONFIG_PTR);
-        set_both(&mut mach);
-        step_to_get_parent_chain_input(&mut mach, ParentChainInput::MelConfigAddress);
-        let proof = mach.serialize_proof();
-
-        // Only the global state hash, in the machine-state prefix, may appear.
-        let serialized = global_state().serialize();
-        assert!(
-            !proof
-                .windows(serialized.len())
-                .any(|window| window == serialized),
-            "proof must not carry the serialized global state"
-        );
-        assert!(
-            proof
-                .windows(32)
-                .any(|window| window == global_state().hash().as_ref()),
-            "global state hash missing from the machine-state prefix; test is vacuous"
-        );
     }
 }

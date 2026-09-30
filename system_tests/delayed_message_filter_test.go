@@ -5,6 +5,7 @@ package arbtest
 
 import (
 	"context"
+	"fmt"
 	"math/big"
 	"testing"
 	"time"
@@ -141,54 +142,86 @@ func advanceL1ForDelayed(t *testing.T, ctx context.Context, builder *NodeBuilder
 	AdvanceL1(t, ctx, builder.L1.Client, builder.L1Info, 30)
 }
 
+// waitSignalBackstop bounds how long a missed signal delays a wait.
+const waitSignalBackstop = time.Second
+
+// waitForFilteredTxState waits until check accepts the exec node's halt state.
+func waitForFilteredTxState(
+	t *testing.T,
+	ctx context.Context,
+	builder *NodeBuilder,
+	desc string,
+	timeout time.Duration,
+	check func(hashes []common.Hash, waiting bool) bool,
+) {
+	t.Helper()
+	if builder.L2.ConsensusNode.DelayedSequencer == nil {
+		t.Fatal("DelayedSequencer is nil")
+	}
+	changed, unsubscribe := builder.L2.ExecNode.SubscribeWaitingForFilteredTx(t)
+	defer unsubscribe()
+
+	pollUntilNotified(t, ctx, timeout, waitSignalBackstop, desc, changed, func() error {
+		hashes, waiting := builder.L2.ExecNode.WaitingForFilteredTx(t)
+		if check(hashes, waiting) {
+			return nil
+		}
+		return fmt.Errorf("hashes=%v waiting=%v", hashes, waiting)
+	})
+}
+
+// waitForDelayedSequencerFinalizedBlock waits until the sequencer waits on parentChainBlock.
+func waitForDelayedSequencerFinalizedBlock(
+	t *testing.T,
+	ctx context.Context,
+	builder *NodeBuilder,
+	parentChainBlock uint64,
+	desc string,
+	timeout time.Duration,
+) {
+	t.Helper()
+	seq := builder.L2.ConsensusNode.DelayedSequencer
+	if seq == nil {
+		t.Fatal("DelayedSequencer is nil")
+	}
+	changed, unsubscribe := seq.SubscribeWaitingForFinalizedBlock(t)
+	defer unsubscribe()
+
+	pollUntilNotified(t, ctx, timeout, waitSignalBackstop, desc, changed, func() error {
+		got, waiting := seq.WaitingForFinalizedBlock(t)
+		if waiting && got == parentChainBlock {
+			return nil
+		}
+		return fmt.Errorf("block=%d waiting=%v, want %d", got, waiting, parentChainBlock)
+	})
+}
+
 // waitForDelayedSequencerHaltOnHashes waits until the delayed sequencer is halted on exactly the given hashes.
-func waitForDelayedSequencerHaltOnHashes(t *testing.T, _ctx context.Context, builder *NodeBuilder, expectedHashes []common.Hash, timeout time.Duration) {
+func waitForDelayedSequencerHaltOnHashes(t *testing.T, ctx context.Context, builder *NodeBuilder, expectedHashes []common.Hash, timeout time.Duration) {
 	t.Helper()
 	expectedSet := make(map[common.Hash]struct{}, len(expectedHashes))
 	for _, h := range expectedHashes {
 		expectedSet[h] = struct{}{}
 	}
-
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if builder.L2.ConsensusNode.DelayedSequencer == nil {
-			t.Fatal("DelayedSequencer is nil")
+	desc := fmt.Sprintf("delayed sequencer to halt on %v", expectedHashes)
+	waitForFilteredTxState(t, ctx, builder, desc, timeout, func(hashes []common.Hash, waiting bool) bool {
+		if !waiting || len(hashes) != len(expectedHashes) {
+			return false
 		}
-		hashes, waiting := builder.L2.ExecNode.WaitingForFilteredTx(t)
-		if waiting && len(hashes) == len(expectedHashes) {
-			match := true
-			for _, h := range hashes {
-				if _, ok := expectedSet[h]; !ok {
-					match = false
-					break
-				}
-			}
-			if match {
-				return
+		for _, h := range hashes {
+			if _, ok := expectedSet[h]; !ok {
+				return false
 			}
 		}
-		<-time.After(100 * time.Millisecond)
-	}
-	// Get current state for error message
-	hashes, waiting := builder.L2.ExecNode.WaitingForFilteredTx(t)
-	t.Fatalf("timeout waiting for delayed sequencer to halt on expected hashes: expected=%v, got=%v, waiting=%v", expectedHashes, hashes, waiting)
+		return true
+	})
 }
 
 // waitForDelayedSequencerResume waits until the delayed sequencer is no longer halted.
-func waitForDelayedSequencerResume(t *testing.T, _ctx context.Context, builder *NodeBuilder, timeout time.Duration) {
+func waitForDelayedSequencerResume(t *testing.T, ctx context.Context, builder *NodeBuilder, timeout time.Duration) {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if builder.L2.ConsensusNode.DelayedSequencer == nil {
-			t.Fatal("DelayedSequencer is nil")
-		}
-		_, waiting := builder.L2.ExecNode.WaitingForFilteredTx(t)
-		if !waiting {
-			return
-		}
-		<-time.After(100 * time.Millisecond)
-	}
-	t.Fatal("timeout waiting for delayed sequencer to resume")
+	waitForFilteredTxState(t, ctx, builder, "delayed sequencer to resume", timeout,
+		func(_ []common.Hash, waiting bool) bool { return !waiting })
 }
 
 func createTransactionFiltererService(t *testing.T, ctx context.Context, builder *NodeBuilder, filtererName string) *api.TransactionFiltererService {
@@ -657,17 +690,9 @@ func TestDelayedMessageFilterResumeNotBlockedByLaterUnfinalizedMessage(t *testin
 	// The sequencer halts on the filtered message and, on the same pass, records that it is waiting
 	// for the later message's finality.
 	waitForDelayedSequencerHaltOnHashes(t, ctx, builder, []common.Hash{filteredTxHash}, 10*time.Second)
-	var waitingBlock uint64
-	deadline = time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		var ok bool
-		waitingBlock, ok = builder.L2.ConsensusNode.DelayedSequencer.WaitingForFinalizedBlock(t)
-		if ok && waitingBlock == laterDelayedMsgL1Block {
-			break
-		}
-		<-time.After(100 * time.Millisecond)
-	}
-	require.Equal(t, laterDelayedMsgL1Block, waitingBlock, "precondition: sequencer must be waiting on the later message's finality while halted on the filtered one")
+	waitForDelayedSequencerFinalizedBlock(t, ctx, builder, laterDelayedMsgL1Block,
+		"the sequencer to wait on the later message's finality while halted on the filtered one",
+		5*time.Second)
 
 	// Satisfy the filtered message's onchain-filter condition. This adds an L2 tx only - it does NOT
 	// advance L1 (the batch poster is disabled), so the later message stays unfinalized and resume
@@ -676,23 +701,20 @@ func TestDelayedMessageFilterResumeNotBlockedByLaterUnfinalizedMessage(t *testin
 
 	// The filtered message is finalized and now bypassable, so it must resume without waiting for the
 	// later, still-unfinalized message.
-	resumed := false
 	var headAtResume uint64
-	deadline = time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, waiting := builder.L2.ExecNode.WaitingForFilteredTx(t); !waiting {
+	waitForFilteredTxState(t, ctx, builder,
+		"the delayed sequencer to resume the finalized, onchain-filtered message without waiting for the "+
+			"later unfinalized message to finalize; staying halted would mean the waitingForFinalizedBlock "+
+			"gate incorrectly blocks the filtered-tx resume",
+		15*time.Second,
+		func(_ []common.Hash, waiting bool) bool {
+			if waiting {
+				return false
+			}
 			headAtResume, err = builder.L1.Client.BlockNumber(ctx)
 			require.NoError(t, err)
-			resumed = true
-			break
-		}
-		<-time.After(100 * time.Millisecond)
-	}
-
-	require.True(t, resumed,
-		"delayed sequencer must resume the finalized, onchain-filtered message without waiting for the "+
-			"later unfinalized message to finalize; it is still halted, confirming that the "+
-			"waitingForFinalizedBlock gate incorrectly blocks the filtered-tx resume")
+			return true
+		})
 	require.Less(t, headAtResume, laterDelayedMsgL1Block+finalizeDistance, "the filtered message must resume while the later message is still unfinalized")
 
 	// After resuming, the filtered message is sequenced as a bypassed (no-op) tx with a failed receipt status.
@@ -3092,18 +3114,16 @@ func TestFilteredArbitrumDepositTx(t *testing.T) {
 
 	advanceL1ForDelayed(t, ctx, builder)
 
-	// Wait for delayed sequencer to halt on the filtered deposit
 	var depositTxHash common.Hash
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		hashes, waiting := builder.L2.ExecNode.WaitingForFilteredTx(t)
-		if waiting && len(hashes) > 0 {
+	waitForFilteredTxState(t, ctx, builder, "the delayed sequencer to halt on the filtered deposit",
+		10*time.Second,
+		func(hashes []common.Hash, waiting bool) bool {
+			if !waiting || len(hashes) == 0 {
+				return false
+			}
 			depositTxHash = hashes[0]
-			break
-		}
-		<-time.After(100 * time.Millisecond)
-	}
-	require.NotEqual(t, common.Hash{}, depositTxHash, "sequencer should halt on filtered deposit")
+			return true
+		})
 
 	addTxHashToOnChainFilter(t, ctx, builder, depositTxHash, "Filterer")
 
