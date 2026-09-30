@@ -1057,6 +1057,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "arb-crypto"
+version = "0.1.5"
+dependencies = [
+ "alloy-consensus",
+ "alloy-primitives",
+ "revm",
+]
+
+[[package]]
 name = "arb-da-provider"
 version = "0.1.5"
 dependencies = [
@@ -1360,13 +1369,25 @@ dependencies = [
 name = "arb-replay"
 version = "0.1.5"
 dependencies = [
+ "alloy-consensus",
  "alloy-primitives",
+ "arb-crypto",
+ "arb-replay-abi",
  "arb-stylus",
  "arb-wavmio",
  "brotli 0.1.0",
  "caller-env",
  "wasmer",
  "wat",
+]
+
+[[package]]
+name = "arb-replay-abi"
+version = "0.1.5"
+dependencies = [
+ "eyre",
+ "wasm-encoder 0.246.2",
+ "wasmparser 0.246.2",
 ]
 
 [[package]]
@@ -6204,6 +6225,7 @@ checksum = "0e7465ac9959cc2b1404e8e2367b43684a6d13790fe23056cc8c6c5a6b7bcb94"
 name = "mel0-chain-storage"
 version = "0.1.5"
 dependencies = [
+ "alloy-consensus",
  "alloy-primitives",
  "alloy-rlp",
  "alloy-rpc-types-eth",
@@ -13162,8 +13184,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "71cde4757396defafd25417cfb36aa3161027d06d865b0c24baaae229aac005d"
 dependencies = [
  "bitflags 2.11.0",
+ "hashbrown 0.16.1",
  "indexmap 2.13.0",
  "semver 1.0.27",
+ "serde",
 ]
 
 [[package]]

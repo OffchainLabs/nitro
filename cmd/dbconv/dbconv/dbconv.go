@@ -32,14 +32,15 @@ func openDB(config *DBConfig, name string, readonly bool) (ethdb.Database, error
 		DbEngine:  config.DBEngine,
 		Directory: config.Data,
 		DatabaseOptions: node.DatabaseOptions{
-			// we don't open freezer, it doesn't need to be converted as it has format independent of db-engine
-			// note: user needs to handle copying/moving the ancient directory
 			AncientsDirectory:  "",
 			MetricsNamespace:   config.Namespace,
 			Cache:              config.Cache,
 			Handles:            config.Handles,
 			ReadOnly:           readonly,
 			PebbleExtraOptions: config.Pebble.ExtraOptions(name),
+			// we don't open freezer, it doesn't need to be converted as it has format independent of db-engine
+			// note: user needs to handle copying/moving the ancient directory
+			NoFreezer: true,
 		},
 	})
 	if err != nil {
