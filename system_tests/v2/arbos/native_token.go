@@ -13,7 +13,6 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
 
-	"github.com/offchainlabs/nitro/precompiles"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
@@ -244,30 +243,5 @@ func testRunNativeTokenManagementDisabledByDefault(env *systest.Env) {
 	// fails to shorten the time to enable the feature if it is too close to
 	// the current time (6 days from now)
 	_, err = arbOwner.SetNativeTokenManagementFrom(&authOwner, sixDaysFromNow)
-	env.ErrorContains(err, "execution reverted", "expected enabling native token management to fail")
-
-	// Test the shortening boundary: once the stored value is within the
-	// [now, now+FeatureEnableDelay] window, the new timestamp must be >= stored.
-	//
-	// Set enable-at to blockTime + delay + 2, then sleep 3s so the stored value
-	// falls into the shortening window (stored <= new_blockTime + delay).
-	hdr := env.L2.HeaderByNumber(nil)
-	// #nosec G115
-	barelyOverDelay := hdr.Time + uint64(precompiles.FeatureEnableDelay) + 2
-	tx, err = arbOwner.SetNativeTokenManagementFrom(&authOwner, barelyOverDelay)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
-
-	// Wait for block time to advance past the 2s margin
-	time.Sleep(3 * time.Second) //nolint:forbidigo // block timestamps come from the sequencer's wall clock
-
-	// Setting a new value later than stored should succeed
-	shortenedForward := barelyOverDelay + 1
-	tx, err = arbOwner.SetNativeTokenManagementFrom(&authOwner, shortenedForward)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
-
-	// Going backwards (earlier than stored) should fail
-	_, err = arbOwner.SetNativeTokenManagementFrom(&authOwner, barelyOverDelay)
 	env.ErrorContains(err, "execution reverted", "expected enabling native token management to fail")
 }

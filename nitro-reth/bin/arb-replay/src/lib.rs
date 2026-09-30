@@ -33,6 +33,15 @@ pub const ACTIVATION_PARAMS: ActivationParams = ActivationParams {
     gas: 1_000_000,
 };
 
+/// Fixture arguments for `programs.program_prepare` beyond those `ACTIVATION_PARAMS` supplies.
+pub struct PrepareParams {
+    pub max_wasm_size: u32,
+}
+
+pub const PREPARE_PARAMS: PrepareParams = PrepareParams {
+    max_wasm_size: 131_072,
+};
+
 /// Fixture arguments for `programs.create_stylus_config`.
 pub struct StylusConfigParams {
     pub version: u16,
@@ -68,7 +77,7 @@ pub struct EvmDataParams {
 }
 
 pub const EVM_DATA_PARAMS: EvmDataParams = EvmDataParams {
-    arbos_version: 61,
+    arbos_version: 60,
     block_basefee: [0x60; 32],
     chain_id: 421_614,
     block_coinbase: [0x61; 20],

@@ -205,11 +205,12 @@ func createL1Chain(t *testing.T) l1Chain {
 	nodeConf.NetworkId = simulatedParentChainID.Uint64()
 	faucetAddr := l1Info.GetAddress("Faucet")
 	l1Genesis := core.DeveloperGenesisBlock(l1GasLimit, &faucetAddr)
-	// The dev config activates the Bogota placeholder at genesis, which uses
-	// Amsterdam gas costs while the txpool still enforces the Osaka tx gas cap.
-	// The rollup creation tx does not fit under that combination, so run plain
-	// Osaka, as the l1-forks.json presets do.
-	l1Genesis.Config.BogotaTime = nil //nolint:staticcheck
+	// The dev config activates Bogota, a placeholder for the fork after
+	// Amsterdam, at genesis. Clearing BogotaTime keeps the L1 on Amsterdam, as
+	// the l1-forks.json amsterdam preset does. Bogota alone pairs Amsterdam gas
+	// costs with the Osaka tx gas cap, which the rollup creation tx exceeds.
+	l1Genesis.Config.BogotaTime = nil            //nolint:staticcheck
+	l1Genesis.Config.AmsterdamTime = new(uint64) //nolint:staticcheck
 
 	bigBalance := new(big.Int).SetUint64(math.MaxInt64)
 	for _, acct := range defaultL1Accounts {
@@ -220,12 +221,18 @@ func createL1Chain(t *testing.T) l1Chain {
 			l1Genesis.Alloc[addr].Balance.Add(l1Genesis.Alloc[addr].Balance, bigBalance)
 		}
 	}
+	// The dev genesis funds the Faucet with 2^256-9 wei, so the priority fees it
+	// collects as Etherbase would wrap its balance to near zero.
+	l1Genesis.Alloc[faucetAddr] = types.Account{Balance: new(big.Int).Lsh(common.Big1, 255)}
 	l1Genesis.BaseFee = big.NewInt(50 * params.GWei)
 	nodeConf.Genesis = l1Genesis
 	nodeConf.Miner.Etherbase = faucetAddr
 	nodeConf.Miner.PendingFeeRecipient = faucetAddr
 	nodeConf.Miner.GasCeil = l1GasLimit
 	nodeConf.SyncMode = ethconfig.FullSync
+	// Amsterdam's gas schedule puts one rollup deploy tx's fee over the default
+	// 1 ether cap. v1's external geth also runs with --rpc.txfeecap 0.
+	nodeConf.RPCTxFeeCap = 0
 	// The local tracker re-adds RPC-sent transactions a rewind orphaned, 10s
 	// after start and then every minute. ethclient/simulated disables it too.
 	nodeConf.TxPool.NoLocals = true
