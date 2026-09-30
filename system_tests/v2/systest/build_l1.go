@@ -127,7 +127,12 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 			posterTxOpts: seqTxOpts, dataSigner: dataSigner, blobReader: l1.blobReader, wasmRoot: wasmModuleRoot,
 		},
 	}
-	bootNode(&rb, l2Handle, closeL1Chain)
+	bootNode(l2Handle)
+	cleanup := func() {
+		l2Handle.Stop()
+		closeL1Chain()
+	}
+	rb.stage(cleanup)
 	becomeChainOwner(t, ctx, spec, l2Handle.Client, l2Handle.Info)
 
 	l1Handle := &L1Handle{
@@ -144,10 +149,7 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 	e.L1 = l1Handle
 
 	rb.commit()
-	return e, func() {
-		l2Handle.Stop()
-		closeL1Chain()
-	}
+	return e, cleanup
 }
 
 // newParentChain builds the parent chain an L2 node's exec and consensus nodes

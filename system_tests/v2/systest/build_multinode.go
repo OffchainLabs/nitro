@@ -96,9 +96,6 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 		validatorTxOpts = &opts
 	}
 
-	var rb rollbackGuard
-	defer rb.run()
-
 	seqTxOpts, dataSigner := sequencerCredentials(ctx, env.L1.Info)
 	h := &L2Handle{
 		ChainHandle: ChainHandle{Info: env.L2.Info, e: env, name: fp.name},
@@ -110,9 +107,7 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 			blobReader: env.L1.blobReader, wasmRoot: env.L1.wasmRoot,
 		},
 	}
-	bootNode(&rb, h, nil)
-
-	rb.commit()
+	bootNode(h)
 	return h
 }
 
