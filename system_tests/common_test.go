@@ -3070,16 +3070,6 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-func logParser[T any](t *testing.T, source string, name string) func(*types.Log) *T {
-	parser := arbosutil.NewLogParser[T](source, name)
-	return func(log *types.Log) *T {
-		t.Helper()
-		event, err := parser(log)
-		Require(t, err, "failed to parse log")
-		return event
-	}
-}
-
 // recordBlock writes a json file with all of the data needed to validate a block.
 //
 // This can be used as an input to the arbitrator prover to validate a block.
