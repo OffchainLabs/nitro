@@ -852,14 +852,14 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
         env.program_prepare.is_none(),
         "guest prepared although the runner said no"
     );
-    let prog_params = arb_replay::PROG_PARAMS;
+    let program_params = arb_replay::PROGRAM_PARAMS;
     assert_eq!(
         env.create_stylus_config,
         Some(StylusConfigCall {
-            version: u32::from(prog_params.version),
-            max_depth: prog_params.max_depth,
-            ink_price: prog_params.ink_price,
-            debug: u32::from(prog_params.debug_mode),
+            version: u32::from(program_params.version),
+            max_depth: program_params.max_depth,
+            ink_price: program_params.ink_price,
+            debug: u32::from(program_params.debug_mode),
         }),
         "guest passed unexpected create_stylus_config arguments"
     );

@@ -1,12 +1,8 @@
 use alloy_primitives::B256;
 use arbos::programs::types::{ActivationResult, EvmData, ProgParams};
-use eyre::eyre;
-use nitro_arbutil::{
-    evm::{
-        api::{EVM_API_METHOD_REQ_OFFSET, EvmApiMethod, Gas},
-        user::{UserOutcome, UserOutcomeKind},
-    },
-    format::Utf8OrHex,
+use nitro_arbutil::evm::{
+    api::{EVM_API_METHOD_REQ_OFFSET, EvmApiMethod, Gas},
+    user::{UserOutcome, UserOutcomeKind},
 };
 
 use crate::error::StylusError;
@@ -232,22 +228,6 @@ fn create_data_handler(evm_data: &EvmData) -> u64 {
     }
 }
 
-/// Port of `userStatus.toResult`.
-fn to_result(status: UserOutcomeKind, data: &[u8]) -> UserOutcome {
-    match status {
-        UserOutcomeKind::Success => UserOutcome::Success(data.to_vec()),
-        UserOutcomeKind::Revert => UserOutcome::Revert(data.to_vec()),
-        UserOutcomeKind::Failure => UserOutcome::Failure(eyre!(String::from_utf8_or_hex(data))),
-        UserOutcomeKind::OutOfInk => UserOutcome::OutOfInk,
-        UserOutcomeKind::OutOfStack => UserOutcome::OutOfStack,
-        UserOutcomeKind::NativeStackOverflow => UserOutcome::NativeStackOverflow,
-        UserOutcomeKind::StorageCacheLimitExceeded => UserOutcome::StorageCacheLimitExceeded,
-        UserOutcomeKind::SystemError => {
-            UserOutcome::SystemError(eyre!(String::from_utf8_or_hex(data)))
-        }
-    }
-}
-
 /// A request handler's answer: what `set_response` sends back to the program.
 pub struct Response {
     pub result: Vec<u8>,
@@ -277,17 +257,19 @@ pub fn call_program_loop(
             gas,
         )
     };
-    let mut req_id = unsafe { start_program(module) };
+    let mut request_id = unsafe { start_program(module) };
     loop {
-        let mut req_len = 0u32;
-        let req_type = unsafe { get_request(req_id, &mut req_len) };
-        let mut req_data = vec![0u8; req_len as usize];
-        unsafe { get_request_data(req_id, req_data.as_mut_ptr()) };
-        if req_type < EVM_API_METHOD_REQ_OFFSET {
+        let mut request_len = 0u32;
+        let request_type = unsafe { get_request(request_id, &mut request_len) };
+        let mut request_data = vec![0u8; request_len as usize];
+        unsafe { get_request_data(request_id, request_data.as_mut_ptr()) };
+        if request_type < EVM_API_METHOD_REQ_OFFSET {
             unsafe { pop() };
-            let status = UserOutcomeKind::try_from(req_type as u8).expect("bad program status");
-            let (gas_left, outs) = req_data.split_first_chunk::<8>().expect("short done frame");
-            let outcome = to_result(status, outs);
+            let status = UserOutcomeKind::try_from(request_type as u8).expect("bad program status");
+            let (gas_left, outs) = request_data
+                .split_first_chunk::<8>()
+                .expect("short done frame");
+            let outcome = UserOutcome::from_data(status, outs);
             if let UserOutcome::SystemError(err) = &outcome {
                 panic!(
                     "Stylus system error not resolved (module={}, status={}): {err}",
@@ -306,19 +288,19 @@ pub fn call_program_loop(
             }
             return (Gas(u64::from_be_bytes(*gas_left)), outcome);
         }
-        let method = EvmApiMethod::try_from(req_type - EVM_API_METHOD_REQ_OFFSET)
+        let method = EvmApiMethod::try_from(request_type - EVM_API_METHOD_REQ_OFFSET)
             .expect("unsupported request type");
-        let response = handler(method, &req_data);
+        let response = handler(method, &request_data);
         unsafe {
             set_response(
-                req_id,
+                request_id,
                 response.cost.0,
                 response.result.as_ptr(),
                 response.result.len() as u32,
                 response.raw_data.as_ptr(),
                 response.raw_data.len() as u32,
             );
-            req_id = send_response(req_id);
+            request_id = send_response(request_id);
         }
     }
 }

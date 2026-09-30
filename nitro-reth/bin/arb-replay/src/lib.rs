@@ -43,7 +43,7 @@ pub const PREPARE_MAX_WASM_SIZE: u32 = 131_072;
 pub const MODULE_HASH: [u8; 32] = [0x42; 32];
 
 /// Fixture `ProgParams`, sharing `ACTIVATION_PARAMS`'s debug mode as Go does.
-pub const PROG_PARAMS: ProgParams = ProgParams {
+pub const PROGRAM_PARAMS: ProgParams = ProgParams {
     version: 2,
     max_depth: 65_536,
     ink_price: 10_000,

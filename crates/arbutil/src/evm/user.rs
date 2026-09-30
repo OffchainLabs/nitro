@@ -3,7 +3,7 @@
 
 use std::fmt::Display;
 
-use eyre::ErrReport;
+use eyre::{ErrReport, eyre};
 use num_enum::{IntoPrimitive, TryFromPrimitive};
 
 #[derive(Debug)]
@@ -35,6 +35,23 @@ pub enum UserOutcomeKind {
 }
 
 impl UserOutcome {
+    pub fn from_data(kind: UserOutcomeKind, data: &[u8]) -> Self {
+        let message = || match String::from_utf8(data.to_vec()) {
+            Ok(text) => eyre!(text),
+            Err(error) => eyre!(hex::encode(error.as_bytes())),
+        };
+        match kind {
+            UserOutcomeKind::Success => Self::Success(data.to_vec()),
+            UserOutcomeKind::Revert => Self::Revert(data.to_vec()),
+            UserOutcomeKind::Failure => Self::Failure(message()),
+            UserOutcomeKind::OutOfInk => Self::OutOfInk,
+            UserOutcomeKind::OutOfStack => Self::OutOfStack,
+            UserOutcomeKind::NativeStackOverflow => Self::NativeStackOverflow,
+            UserOutcomeKind::StorageCacheLimitExceeded => Self::StorageCacheLimitExceeded,
+            UserOutcomeKind::SystemError => Self::SystemError(message()),
+        }
+    }
+
     pub fn into_data(self) -> (UserOutcomeKind, Vec<u8>) {
         let kind = self.kind();
         let data = match self {

@@ -74,26 +74,30 @@ fn stylus_activation() {
 #[cfg(target_family = "wasm")]
 fn stylus_program_lifecycle() {
     use alloy_primitives::hex;
+    use arb_replay::{
+        ACTIVATE_FIXTURE_WAT, ACTIVATION_PARAMS, EVM_DATA, NEW_PROGRAM_PARAMS,
+        PREPARE_MAX_WASM_SIZE, PROGRAM_PARAMS, SET_RESPONSE_PARAMS,
+    };
     use arb_stylus::{Gas, Response};
 
-    let activation = arb_replay::ACTIVATION_PARAMS;
-    let params = arb_replay::NEW_PROGRAM_PARAMS;
-    let response = arb_replay::SET_RESPONSE_PARAMS;
+    let activation = ACTIVATION_PARAMS;
+    let params = NEW_PROGRAM_PARAMS;
+    let response = SET_RESPONSE_PARAMS;
     arb_stylus::prepare_program(
         &params.module_hash,
         &activation.codehash,
-        arb_replay::PREPARE_MAX_WASM_SIZE,
+        PREPARE_MAX_WASM_SIZE,
         activation.page_limit,
         activation.debug,
         activation.stylus_version,
-        || wat::parse_str(arb_replay::ACTIVATE_FIXTURE_WAT).expect("compile activation fixture"),
+        || wat::parse_str(ACTIVATE_FIXTURE_WAT).expect("compile activation fixture"),
     );
     let (gas_left, outcome) = arb_stylus::call_program_loop(
         &params.module_hash,
         params.calldata,
         params.gas,
-        &arb_replay::EVM_DATA,
-        &arb_replay::PROG_PARAMS,
+        &EVM_DATA,
+        &PROGRAM_PARAMS,
         |method, payload| {
             println!(
                 "arb-replay stylus request: {method:?} {}",
