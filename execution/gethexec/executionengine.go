@@ -1069,6 +1069,7 @@ func (s *ExecutionEngine) dropFilteredTxWaitState() {
 	}
 	s.waitingForFilteredTx = nil
 	s.waitingForFilteredTxFeed.Notify()
+	delayedSequencerFilteredTxWaitSeconds.Update(0)
 }
 
 func (s *ExecutionEngine) sequenceDelayedMessageWithBlockMutex(message *arbostypes.L1IncomingMessage, delayedMsgIdx uint64) (*execution.SequencedMsg, error) {
