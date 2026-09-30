@@ -5,6 +5,7 @@ package systest
 
 import (
 	"math/big"
+	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/core/types"
@@ -284,5 +285,15 @@ func TestStakingValidationTopologyConflicts(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestValidationHooksRejectAStoppedNode(t *testing.T) {
+	stopped := &L2Handle{ChainHandle: ChainHandle{name: "follower"}}
+	e := &Env{Spec: Spec{Topology: TopologyStakingValidation}, L2: &L2Handle{stop: func() {}}, L2Followers: []*L2Handle{stopped}}
+	for name, hook := range map[string]Hook{"validateToHead": validateToHead, "verifyStaked": verifyStaked} {
+		if err := hook(e); err == nil || !strings.Contains(err.Error(), "left follower stopped") {
+			t.Errorf("%s = %v, want the stopped-node error", name, err)
+		}
 	}
 }

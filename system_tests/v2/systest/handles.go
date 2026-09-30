@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"sync"
 	"time"
 
 	"github.com/johannesboyne/gofakes3"
@@ -204,6 +205,31 @@ type L2Handle struct {
 	Consensus *arbnode.Node
 
 	addressFilter gofakes3.Backend
+
+	// boot is nil on the external follower.
+	boot *nodeBoot
+
+	stopMu sync.Mutex
+	// stop is nil once the node is stopped.
+	stop func()
+}
+
+// Stop shuts the node down and leaves its data directory and the parent chain in
+// place. Stop does nothing on a stopped node. A goroutine still using the node's
+// clients gets errors that fail the scenario.
+func (h *L2Handle) Stop() {
+	h.stopMu.Lock()
+	defer h.stopMu.Unlock()
+	if h.stop != nil {
+		h.stop()
+		h.stop = nil
+	}
+}
+
+func (h *L2Handle) stopped() bool {
+	h.stopMu.Lock()
+	defer h.stopMu.Unlock()
+	return h.stop == nil
 }
 
 // L1Handle is the live parent-chain client plus low-level escape hatches for
@@ -246,6 +272,14 @@ func (h *L1Handle) DelayedInbox() *bridgegen.Inbox {
 	inbox, err := bridgegen.NewInbox(h.Info.GetAddress("Inbox"), h.Client)
 	h.e.Require(err, "NewInbox")
 	return inbox
+}
+
+// SequencerInbox binds the deployed SequencerInbox contract on this chain.
+func (h *L1Handle) SequencerInbox() *bridgegen.SequencerInbox {
+	h.e.t.Helper()
+	seqInbox, err := bridgegen.NewSequencerInbox(h.Info.GetAddress("SequencerInbox"), h.Client)
+	h.e.Require(err, "NewSequencerInbox")
+	return seqInbox
 }
 
 // WaitForDelayBlocks mines enough blocks to release pending delayed-inbox

@@ -48,8 +48,10 @@ type builder struct {
 	exclusive        bool
 	addressFilter    bool
 
-	validation   bool
-	followerExec string
+	validation           bool
+	fastConfirm          FastConfirmMode
+	followerExec         string
+	skipExternalFollower bool
 
 	postHooks []Hook
 	dims      map[axis][]axisVariant
@@ -112,6 +114,9 @@ func (b *builder) validate() {
 	if len(b.followerExecOverrides) > 0 && b.topology != TopologyMultiNode && b.topology != TopologyStakingValidation {
 		panic("systest: WithFollowerExecConfigOverride requires a topology with a follower node")
 	}
+	if b.fastConfirm != FastConfirmOff && b.topology != TopologyStakingValidation {
+		panic("systest: fast confirmation requires WithStakingValidation")
+	}
 }
 
 // validates reports whether any node in this test runs block validation:
@@ -151,6 +156,9 @@ func (b *builder) shouldSkip(sp scheduleParams) string {
 	}
 	if !sp.categoryEnabled(b.category) {
 		return fmt.Sprintf("category %q not enabled", b.category)
+	}
+	if sp.Quarantine == quarantineSkip && isQuarantined(b.name) {
+		return "quarantined as flaky; runs with -systest.flaky"
 	}
 	return ""
 }
@@ -227,6 +235,7 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		AddressFilter:  b.addressFilter,
 		arbOSInit:      b.arbOSInit,
 		Validate:       b.validation,
+		FastConfirm:    b.fastConfirm,
 		FollowerExec:   b.followerExec,
 	}
 }
