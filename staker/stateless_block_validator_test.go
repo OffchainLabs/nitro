@@ -5,6 +5,7 @@ package staker
 
 import (
 	"context"
+	"errors"
 	"encoding/binary"
 	"math/big"
 	"strings"
@@ -105,6 +106,10 @@ type inboxPreimagesTracker struct {
 
 func (t *inboxPreimagesTracker) GetBatchCount() (uint64, error) {
 	return uint64(len(t.fixture.batches)), nil
+}
+
+func (t *inboxPreimagesTracker) GetDelayedCount() (uint64, error) {
+	return uint64(len(t.fixture.delayedMsgs)), nil
 }
 
 func (t *inboxPreimagesTracker) GetDelayedMessageBytes(_ context.Context, seqNum uint64) ([]byte, error) {
@@ -308,16 +313,32 @@ func TestRecordInboxPreimagesDeduplicatesAndValidates(t *testing.T) {
 	t.Run("nil map is rejected", func(t *testing.T) {
 		f := buildInboxFixture(t, []uint64{0}, 0)
 		v, _, _ := newInboxPreimagesValidator(f)
-		if err := v.RecordInboxPreimages(t.Context(), nil, []uint64{0}, nil); err == nil {
-			t.Fatal("expected an error for a nil preimages map")
+		err := v.RecordInboxPreimages(t.Context(), nil, []uint64{0}, nil)
+		if !errors.Is(err, ErrNoPreimagesDestination) {
+			t.Fatalf("want ErrNoPreimagesDestination for a nil map, got %v", err)
 		}
 	})
 	t.Run("batch past the end is rejected", func(t *testing.T) {
 		f := buildInboxFixture(t, []uint64{0}, 0)
 		v, _, _ := newInboxPreimagesValidator(f)
 		preimages := make(daprovider.PreimagesMap)
-		if err := v.RecordInboxPreimages(t.Context(), preimages, []uint64{1}, nil); err == nil {
-			t.Fatal("expected an error for an unposted batch")
+		err := v.RecordInboxPreimages(t.Context(), preimages, []uint64{1}, nil)
+		if !errors.Is(err, ErrBatchNotFound) {
+			t.Fatalf("want ErrBatchNotFound for an unposted batch, got %v", err)
+		}
+	})
+	t.Run("delayed message past the end is rejected", func(t *testing.T) {
+		// Without the bound check this reaches the tracker and fails as a storage miss,
+		// naming neither the index nor a cause a caller can match on.
+		f := buildInboxFixture(t, nil, 2)
+		v, _, _ := newInboxPreimagesValidator(f)
+		preimages := make(daprovider.PreimagesMap)
+		err := v.RecordInboxPreimages(t.Context(), preimages, nil, []uint64{2})
+		if !errors.Is(err, ErrDelayedMessageNotFound) {
+			t.Fatalf("want ErrDelayedMessageNotFound for an untracked delayed message, got %v", err)
+		}
+		if len(preimages) != 0 {
+			t.Fatal("a rejected request must record nothing")
 		}
 	})
 	t.Run("repeated batch is fetched once", func(t *testing.T) {

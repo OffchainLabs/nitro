@@ -66,6 +66,7 @@ type InboxTrackerInterface interface {
 	GetBatchAcc(seqNum uint64) (common.Hash, error)
 	GetDelayedAcc(seqNum uint64) (common.Hash, error)
 	GetBatchCount() (uint64, error)
+	GetDelayedCount() (uint64, error)
 	FindInboxBatchContainingMessage(pos arbutil.MessageIndex) (uint64, bool, error)
 }
 
@@ -414,6 +415,14 @@ func (v *StatelessBlockValidator) ValidationEntryRecord(ctx context.Context, e *
 	return nil
 }
 
+// Returned when RecordInboxPreimages is asked for an index the inbox does not hold yet, so a
+// caller can tell "not tracked yet" apart from a corrupt accumulator.
+var (
+	ErrNoPreimagesDestination = errors.New("preimages recording destination cannot be nil")
+	ErrBatchNotFound          = errors.New("batch not found")
+	ErrDelayedMessageNotFound = errors.New("delayed message not found")
+)
+
 // RecordInboxPreimages records the keccak256 preimages a replay needs to walk the Bridge's
 // accumulators down to the batch and delayed message bytes for the given indices:
 //
@@ -429,7 +438,7 @@ func (v *StatelessBlockValidator) RecordInboxPreimages(
 	delayedMsgNums []uint64,
 ) error {
 	if preimages == nil {
-		return errors.New("preimages recording destination cannot be nil")
+		return ErrNoPreimagesDestination
 	}
 	recordPreimage := daprovider.RecordPreimagesTo(preimages)
 	if len(batchNums) > 0 {
@@ -440,7 +449,7 @@ func (v *StatelessBlockValidator) RecordInboxPreimages(
 		seen := make(map[uint64]struct{}, len(batchNums))
 		for _, batchNum := range batchNums {
 			if batchCount <= batchNum {
-				return fmt.Errorf("batch not found: %d", batchNum)
+				return fmt.Errorf("%w: %d", ErrBatchNotFound, batchNum)
 			}
 			if _, ok := seen[batchNum]; ok {
 				continue
@@ -451,8 +460,18 @@ func (v *StatelessBlockValidator) RecordInboxPreimages(
 			}
 		}
 	}
+	if len(delayedMsgNums) == 0 {
+		return nil
+	}
+	delayedCount, err := v.inboxTracker.GetDelayedCount()
+	if err != nil {
+		return err
+	}
 	seenDelayed := make(map[uint64]struct{}, len(delayedMsgNums))
 	for _, delayedMsgNum := range delayedMsgNums {
+		if delayedCount <= delayedMsgNum {
+			return fmt.Errorf("%w: %d", ErrDelayedMessageNotFound, delayedMsgNum)
+		}
 		if _, ok := seenDelayed[delayedMsgNum]; ok {
 			continue
 		}
