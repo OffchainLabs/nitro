@@ -12,7 +12,6 @@ version.workspace = true
 test-utils = ["arb-chain-state/test-utils"]
 
 [dependencies]
-# The preimage walk: headers, account leaves, storage words, slot arithmetic.
 arb-chain-state = { workspace = true }
 
 alloy-consensus = { workspace = true }
