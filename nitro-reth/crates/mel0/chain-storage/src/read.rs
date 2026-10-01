@@ -171,8 +171,7 @@ impl<R: PreimageResolver> AccumulatorReader<R> {
 mod tests {
     use alloy_primitives::{U256, keccak256};
     use alloy_trie::{EMPTY_ROOT_HASH, KECCAK_EMPTY, TrieAccount};
-    use arb_chain_state::{PreimageType, TrieWalkError};
-    use arb_da_provider::{Preimages, record_preimage};
+    use arb_chain_state::{PreimageType, Preimages, TrieWalkError, record_preimage};
 
     use super::*;
     use crate::test_utils::{

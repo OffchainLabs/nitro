@@ -6238,7 +6238,6 @@ dependencies = [
  "alloy-rlp",
  "alloy-trie",
  "arb-chain-state",
- "arb-da-provider",
 ]
 
 [[package]]
