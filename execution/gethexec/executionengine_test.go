@@ -172,11 +172,7 @@ func TestFilteredTxWaitSignalsOnDrop(t *testing.T) {
 	engine.delayedMsgsMutex.Lock()
 	engine.waitingForFilteredTx.FirstSeen = time.Now().Add(-time.Minute)
 	engine.delayedMsgsMutex.Unlock()
-	engine.updateFilteredTxWaitMetric(false)
-	if got := delayedSequencerFilteredTxWaitSeconds.Snapshot().Value(); got != 0 {
-		t.Fatalf("while halted and not sequencing: filtered_tx_wait_seconds=%d, want 0", got)
-	}
-	engine.updateFilteredTxWaitMetric(true)
+	engine.updateFilteredTxWaitMetric()
 	if got := delayedSequencerFilteredTxWaitSeconds.Snapshot().Value(); got < 60 {
 		t.Fatalf("while halted: filtered_tx_wait_seconds=%d, want at least 60", got)
 	}

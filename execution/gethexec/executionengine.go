@@ -1069,12 +1069,10 @@ func (s *ExecutionEngine) dropFilteredTxWaitState() {
 	delayedSequencerFilteredTxWaitSeconds.Update(0)
 }
 
-// updateFilteredTxWaitMetric reports 0 when the node isn't sequencing, because
-// an inactive sequencer isn't enforcing its halt.
-func (s *ExecutionEngine) updateFilteredTxWaitMetric(sequencing bool) {
+func (s *ExecutionEngine) updateFilteredTxWaitMetric() {
 	s.delayedMsgsMutex.Lock()
 	defer s.delayedMsgsMutex.Unlock()
-	if !sequencing || s.waitingForFilteredTx == nil {
+	if s.waitingForFilteredTx == nil {
 		delayedSequencerFilteredTxWaitSeconds.Update(0)
 		return
 	}

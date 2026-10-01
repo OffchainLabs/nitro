@@ -896,6 +896,12 @@ func (s *Sequencer) ForwardTarget() string {
 }
 
 func (s *Sequencer) ForwardTo(url string) error {
+	err := s.setForwardTarget(url)
+	s.resetFilteredTxWaitMetric()
+	return err
+}
+
+func (s *Sequencer) setForwardTarget(url string) error {
 	s.forwarderMutex.Lock()
 	defer s.forwarderMutex.Unlock()
 	if s.forwarder != nil {
@@ -941,7 +947,14 @@ func (s *Sequencer) Pause() {
 	}
 	s.isActive = false
 	s.forwarderMutex.Unlock()
+	s.resetFilteredTxWaitMetric()
+}
+
+// resetFilteredTxWaitMetric reports 0 because an inactive sequencer isn't enforcing its halt.
+// Waiting first stops a turn already past the isActive check from rewriting the 0.
+func (s *Sequencer) resetFilteredTxWaitMetric() {
 	s.waitForInFlightSequencingTurn()
+	delayedSequencerFilteredTxWaitSeconds.Update(0)
 }
 
 // waitForInFlightSequencingTurn returns once no sequencing turn is running. A caller that clears
@@ -1896,11 +1909,10 @@ func (s *Sequencer) StartSequencing(ctx context.Context) (*execution.SequencedMs
 	s.nonceFailures.Resize(config.NonceFailureCacheSize)
 	s.expireNonceFailures()
 
-	active := s.IsActive()
-	s.execEngine.updateFilteredTxWaitMetric(active)
-	if !active {
+	if !s.IsActive() {
 		return nil, min(config.PollInterval, config.MaxBlockSpeed)
 	}
+	s.execEngine.updateFilteredTxWaitMetric()
 
 	now := time.Now()
 	turn, wait := decideSequencingTurn(
