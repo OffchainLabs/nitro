@@ -91,7 +91,8 @@ func buildL2Node(t *testing.T, ctx context.Context, spec Spec, overrides overrid
 			initData: l2Info.ArbInitData, wasmRoot: latestWasmModuleRoot(t),
 		},
 	}
-	bootNode(&rb, h, nil)
+	bootNode(h)
+	rb.stage(h.Stop)
 	becomeChainOwner(t, ctx, spec, h.Client, h.Info)
 	e.L2 = h
 
@@ -126,15 +127,14 @@ type nodeBoot struct {
 	wasmRoot        common.Hash
 }
 
-// bootNode opens h's databases and starts its nodes from h.boot. closeL1 (nil =
-// none) runs last on rollback only.
-func bootNode(rb *rollbackGuard, h *L2Handle, closeL1 func()) {
+// bootNode opens h's databases and starts its nodes from h.boot, closing what it
+// opened if the boot fails.
+func bootNode(h *L2Handle) {
 	b := h.boot
 	t := b.t
 	t.Helper()
-	if closeL1 == nil {
-		closeL1 = func() {}
-	}
+	var rb rollbackGuard
+	defer rb.run()
 
 	// Stop cancels this ctx before shutting the node down, which lets the fatal
 	// watcher suppress shutdown's context errors as it does at teardown.
@@ -142,7 +142,7 @@ func bootNode(rb *rollbackGuard, h *L2Handle, closeL1 func()) {
 	rb.stage(cancel)
 	stack, executionDB, consensusDB, blockchain := createBlockChain(
 		t, b.chainCfg, b.stackCfg, b.execCfg, b.initMsg, b.arbOSInit, &b.initData)
-	rb.stage(func() { cancel(); blockchain.Stop(); closeStack(h.name, stack); closeL1() })
+	rb.stage(func() { cancel(); blockchain.Stop(); closeStack(h.name, stack) })
 
 	var parentChain *parent.ParentChain
 	if b.l1Client != nil {
@@ -165,7 +165,8 @@ func bootNode(rb *rollbackGuard, h *L2Handle, closeL1 func()) {
 		}
 	}
 
-	startNode(t, ctx, cancel, rb, h, stack, execNode, consensusNode, fatalCh, closeL1)
+	startNode(t, ctx, cancel, &rb, h, stack, execNode, consensusNode, fatalCh)
+	rb.commit()
 }
 
 // chainConfigForSpec returns the dev-test chain config with the spec's ArbOS
@@ -349,15 +350,15 @@ func latestWasmModuleRoot(t *testing.T) common.Hash {
 }
 
 // startNode wires the built pieces into h and starts its nodes with the fatal
-// watcher and clients. closeL1 runs last on rollback only.
-func startNode(t *testing.T, ctx context.Context, cancel context.CancelFunc, rb *rollbackGuard, h *L2Handle, stack *node.Node, execNode *gethexec.ExecutionNode, consensusNode *arbnode.Node, fatalCh chan error, closeL1 func()) {
+// watcher and clients.
+func startNode(t *testing.T, ctx context.Context, cancel context.CancelFunc, rb *rollbackGuard, h *L2Handle, stack *node.Node, execNode *gethexec.ExecutionNode, consensusNode *arbnode.Node, fatalCh chan error) {
 	t.Helper()
 	h.Stack = stack
 	h.ExecNode = execNode
 	h.Consensus = consensusNode
 	cleanup, err := execution_consensus.InitAndStartExecutionAndConsensusNodes(ctx, h.Stack, h.ExecNode, h.Consensus)
 	if err != nil {
-		rb.stage(closeL1)
+		rb.stage(cancel)
 		for len(fatalCh) > 0 {
 			t.Logf("%s fatal during InitAndStart: %v", h.name, <-fatalCh)
 		}
@@ -366,7 +367,7 @@ func startNode(t *testing.T, ctx context.Context, cancel context.CancelFunc, rb 
 	// Start the fatal watcher as soon as the nodes run, so a fatal during client
 	// setup or becomeChainOwner is reported rather than buffered then possibly lost.
 	stopWatcher := startFatalWatcher(ctx, t, fatalCh)
-	rb.stage(func() { cleanup(); stopWatcher(); closeL1() })
+	rb.stage(func() { cancel(); cleanup(); stopWatcher() })
 
 	var closeClients func()
 	h.Client, h.HTTPClient, h.WSClient, closeClients = nodeClients(t, h.Stack, h.e.Spec.ExposeRPC)
@@ -379,7 +380,6 @@ func startNode(t *testing.T, ctx context.Context, cancel context.CancelFunc, rb 
 		closeClients()
 	}
 	h.stopMu.Unlock()
-	rb.stage(func() { h.Stop(); closeL1() })
 }
 
 // nodeClients attaches the in-process stack client plus dials the HTTP/WS
