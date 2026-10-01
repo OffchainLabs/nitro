@@ -27,7 +27,7 @@ import (
 
 var (
 	withContractLimitArbOS = systest.WithArbOS(params.ArbosVersion_StylusContractLimit)
-	beforeContractLimit    = systest.MaxArbOS(params.ArbosVersion_StylusContractLimit - 1)
+	beforeContractLimit    = systest.WithArbOS(params.ArbosVersion_StylusContractLimit - 1)
 	withAllWasmTargets     = systest.WithExecConfigOverride(func(c *gethexec.Config) {
 		c.StylusTarget.ExtraArchs = []string{string(rawdb.TargetWavm), string(rawdb.TargetArm64), string(rawdb.TargetAmd64), string(rawdb.TargetHost)}
 	})
