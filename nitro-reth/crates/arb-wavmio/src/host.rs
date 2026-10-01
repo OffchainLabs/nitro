@@ -52,6 +52,18 @@ impl WavmioOracle for HostOracle {
         unsafe { setGlobalStateBytes32(IDX_SEND_ROOT, root.as_ptr()) }
     }
 
+    fn target_block_hash(&mut self) -> B256 {
+        let mut hash = B256::ZERO;
+        unsafe { getEndParentChainBlockHash(hash.as_mut_ptr()) }
+        hash
+    }
+
+    fn mel_config_address(&mut self) -> B256 {
+        let mut word = B256::ZERO;
+        unsafe { getMelConfigAddress(word.as_mut_ptr()) }
+        word
+    }
+
     fn inbox_position(&mut self) -> u64 {
         unsafe { getGlobalStateU64(IDX_INBOX_POSITION) }
     }
@@ -95,6 +107,11 @@ unsafe extern "C" {
     fn setGlobalStateBytes32(idx: u32, src_ptr: *const u8);
     fn getGlobalStateU64(idx: u32) -> u64;
     fn setGlobalStateU64(idx: u32, val: u64);
+    // Served by the `host-io` library (`crates/wasm-libraries/host-io`); the
+    // JIT has no bindings for these two yet. The first keeps the host's older
+    // name for the target block hash (NIT-5941).
+    fn getEndParentChainBlockHash(out_ptr: *mut u8);
+    fn getMelConfigAddress(out_ptr: *mut u8);
     fn readInboxMessage(msg_num: u64, offset: u32, out_ptr: *mut u8) -> u32;
     fn readDelayedInboxMessage(seq_num: u64, offset: u32, out_ptr: *mut u8) -> u32;
     fn resolveTypedPreimage(ty: u32, hash_ptr: *const u8, offset: u32, out_ptr: *mut u8) -> u32;
