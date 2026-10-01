@@ -8,14 +8,11 @@ YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
 NC='\033[0m' # No Color
 
-# A submodule has its own go.mod and git state, so every check reads the Nitro
-# root instead of the directory the script was run from.
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 
 # read_pin <variable> <repo-relative file> <sed expression yielding the version>
 # Each pin is read from the file that owns it, so this script can't drift from
-# the build. The script exits on an unreadable pin, because every check against
-# it would either fail or pass for the wrong reason.
+# the build.
 read_pin() {
     local version
     if [[ ! -f "$2" ]]; then
