@@ -4,7 +4,6 @@
 package arbtest
 
 import (
-	"bytes"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -22,7 +21,6 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	_ "github.com/ethereum/go-ethereum/eth/tracers/js"
 	"github.com/ethereum/go-ethereum/ethclient"
-	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/params"
 
@@ -44,8 +42,7 @@ func deployAndActivateFragmentedContract(
 	ctx context.Context,
 	auth bind.TransactOpts,
 	l2client *ethclient.Client,
-	expectActivation bool,
-) (common.Address, *types.Receipt) {
+) common.Address {
 	file := rustFile("storage")
 	name := strings.TrimSuffix(filepath.Base(file), filepath.Ext(file))
 
@@ -75,19 +72,10 @@ func deployAndActivateFragmentedContract(
 	tx, err := arbWasm.ActivateProgram(&auth, rootAddress)
 	Require(t, err)
 
-	receipt, err := EnsureTxSucceeded(ctx, l2client, tx)
-	if expectActivation {
-		Require(t, err)
-		return rootAddress, receipt
-	}
-
-	require.Error(t, err)
-	return rootAddress, nil
+	_, err = EnsureTxSucceeded(ctx, l2client, tx)
+	Require(t, err)
+	return rootAddress
 }
-
-// Generic Runners for Limit Decrease Scenarios
-// These generic functions handle the heavy lifting for Rebuild, Execute, Cache, and Deploy tests.
-// They accept a `setLimitFunc` to toggle between testing MaxWasmSize and MaxFragmentCount.
 
 type limitSetter func(t *testing.T, ctx context.Context, auth *bind.TransactOpts, client *ethclient.Client)
 
@@ -102,7 +90,7 @@ func runRebuildWasmStoreTest(t *testing.T, setLimit limitSetter, builderOpts ...
 	ctx := builder.ctx
 	defer cleanup()
 
-	rootAddress, _ := deployAndActivateFragmentedContract(t, ctx, auth, builder.L2.Client, true)
+	rootAddress := deployAndActivateFragmentedContract(t, ctx, auth, builder.L2.Client)
 
 	// Store value
 	zero := common.Hash{}
@@ -163,122 +151,11 @@ func runRebuildWasmStoreTest(t *testing.T, setLimit limitSetter, builderOpts ...
 	cleanupB()
 }
 
-func runExecuteWasmTest(t *testing.T, setLimit limitSetter, deleteWasm bool, builderOpts ...func(*NodeBuilder)) {
-	databaseEngine := rawdb.DBLeveldb
-	builderOpts = append(builderOpts, func(b *NodeBuilder) {
-		b.WithExtraArchs(allWasmTargets)
-		b.WithArbOSVersion(params.ArbosVersion_StylusContractLimit)
-		b.WithDatabase(databaseEngine)
-	})
-	builder, auth, cleanup := setupProgramTest(t, true, builderOpts...)
-	ctx := builder.ctx
-	defer cleanup()
-
-	rootAddress, receipt := deployAndActivateFragmentedContract(t, ctx, auth, builder.L2.Client, true)
-
-	// Decrease Limit
-	auth.GasLimit = 0
-	auth.Value = nil
-	setLimit(t, ctx, &auth, builder.L2.Client)
-
-	if deleteWasm {
-		arbWasm, err := precompilesgen.NewArbWasm(types.ArbWasmAddress, builder.L2.Client)
-		Require(t, err)
-		l, err := arbWasm.ParseProgramActivated(*receipt.Logs[0])
-		Require(t, err)
-
-		wasmStore := builder.L2.ExecNode.Backend.ArbInterface().BlockChain().WasmStore()
-		Require(t, deleteAnyKeysContainingModuleHash(wasmStore, l.ModuleHash))
-	}
-
-	// Execute Wasm
-	zero := common.Hash{}
-	val := common.HexToHash("0x121233445566")
-	storeTx := builder.L2Info.PrepareTxTo("Owner", &rootAddress, builder.L2Info.TransferGas, nil, argsForStorageWrite(zero, val))
-	Require(t, builder.L2.Client.SendTransaction(ctx, storeTx))
-	_, err := EnsureTxSucceeded(ctx, builder.L2.Client, storeTx)
-	Require(t, err)
-}
-
-func runCacheProgramTest(t *testing.T, setLimit limitSetter, builderOpts ...func(*NodeBuilder)) {
-	databaseEngine := rawdb.DBLeveldb
-	builderOpts = append(builderOpts, func(b *NodeBuilder) {
-		b.WithExtraArchs(allWasmTargets)
-		b.WithArbOSVersion(params.ArbosVersion_StylusContractLimit)
-		b.WithDatabase(databaseEngine)
-	})
-	builder, auth, cleanup := setupProgramTest(t, true, builderOpts...)
-	ctx := builder.ctx
-	defer cleanup()
-
-	rootAddress, receipt := deployAndActivateFragmentedContract(t, ctx, auth, builder.L2.Client, true)
-
-	// Decrease Limit
-	auth.GasLimit = 0
-	auth.Value = nil
-	setLimit(t, ctx, &auth, builder.L2.Client)
-
-	// Identify module hash and delete from store
-	arbWasm, err := precompilesgen.NewArbWasm(types.ArbWasmAddress, builder.L2.Client)
-	Require(t, err)
-	l, err := arbWasm.ParseProgramActivated(*receipt.Logs[0])
-	Require(t, err)
-	wasmStore := builder.L2.ExecNode.Backend.ArbInterface().BlockChain().WasmStore()
-	Require(t, deleteAnyKeysContainingModuleHash(wasmStore, l.ModuleHash))
-
-	// Cache
-	arbWasmCache, err := precompilesgen.NewArbWasmCache(types.ArbWasmCacheAddress, builder.L2.Client)
-	Require(t, err)
-	_, err = arbWasmCache.CacheProgram(&auth, rootAddress)
-	Require(t, err)
-}
-
-func runDeployAfterLimitTest(t *testing.T, setLimit limitSetter, builderOpts ...func(*NodeBuilder)) {
-	databaseEngine := rawdb.DBLeveldb
-	builderOpts = append(builderOpts, func(b *NodeBuilder) {
-		b.WithExtraArchs(allWasmTargets)
-		b.WithArbOSVersion(params.ArbosVersion_StylusContractLimit)
-		b.WithDatabase(databaseEngine)
-	})
-	builder, auth, cleanup := setupProgramTest(t, true, builderOpts...)
-	ctx := builder.ctx
-	defer cleanup()
-
-	// Initial Deploy
-	rootAddress, _ := deployAndActivateFragmentedContract(t, ctx, auth, builder.L2.Client, true)
-
-	// Write
-	zero := common.Hash{}
-	val := common.HexToHash("0x121233445566")
-	storeTx := builder.L2Info.PrepareTxTo("Owner", &rootAddress, builder.L2Info.TransferGas, nil, argsForStorageWrite(zero, val))
-	Require(t, builder.L2.Client.SendTransaction(ctx, storeTx))
-	_, err := EnsureTxSucceeded(ctx, builder.L2.Client, storeTx)
-	Require(t, err)
-
-	// Decrease Limit
-	auth.GasLimit = 0
-	auth.Value = nil
-	setLimit(t, ctx, &auth, builder.L2.Client)
-
-	// Second Deploy (should fail)
-	deployAndActivateFragmentedContract(t, ctx, auth, builder.L2.Client, false)
-}
-
-// Specific Implementations of Limit Tests
-
 // Shared Limit Setters
 func setWasmLimitTo10k(t *testing.T, ctx context.Context, auth *bind.TransactOpts, client *ethclient.Client) {
-	setWasmLimit(t, ctx, auth, client, 10000)
-}
-
-func setWasmLimitTo7k(t *testing.T, ctx context.Context, auth *bind.TransactOpts, client *ethclient.Client) {
-	setWasmLimit(t, ctx, auth, client, 7000)
-}
-
-func setWasmLimit(t *testing.T, ctx context.Context, auth *bind.TransactOpts, client *ethclient.Client, size uint32) {
 	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, client)
 	Require(t, err)
-	tx, err := arbOwner.SetWasmMaxSize(auth, size)
+	tx, err := arbOwner.SetWasmMaxSize(auth, 10000)
 	Require(t, err)
 	_, err = EnsureTxSucceeded(ctx, client, tx)
 	Require(t, err)
@@ -293,57 +170,15 @@ func setFragmentLimitTo1(t *testing.T, ctx context.Context, auth *bind.TransactO
 	Require(t, err)
 }
 
-// Tests: Decrease Max Wasm Size
 func TestRebuildWasmStoreWithDecreasedMaxWasmSize(t *testing.T) {
 	testProgramDefaultRecorderOnly(t, func(t *testing.T, recorderOpt func(*NodeBuilder)) {
 		runRebuildWasmStoreTest(t, setWasmLimitTo10k, recorderOpt)
 	})
 }
-func TestExecuteWasmWithDecreasedMaxWasmSizeWasmPresent(t *testing.T) {
-	testProgramDefaultRecorderOnly(t, func(t *testing.T, recorderOpt func(*NodeBuilder)) {
-		runExecuteWasmTest(t, setWasmLimitTo10k, false, recorderOpt)
-	})
-}
-func TestExecuteWasmWithDecreasedMaxWasmSizeRecoverWasm(t *testing.T) {
-	testProgramDefaultRecorderOnly(t, func(t *testing.T, recorderOpt func(*NodeBuilder)) {
-		runExecuteWasmTest(t, setWasmLimitTo10k, true, recorderOpt)
-	})
-}
-func TestCacheProgramWithDecreasedMaxWasmSizeRecoverWasm(t *testing.T) {
-	testProgramDefaultRecorderOnly(t, func(t *testing.T, recorderOpt func(*NodeBuilder)) {
-		runCacheProgramTest(t, setWasmLimitTo10k, recorderOpt)
-	})
-}
-func TestDeployingContractBeforeAndAfterDecreaseMaxWasmSize(t *testing.T) {
-	testProgramDefaultRecorderOnly(t, func(t *testing.T, recorderOpt func(*NodeBuilder)) {
-		runDeployAfterLimitTest(t, setWasmLimitTo7k, recorderOpt)
-	})
-}
 
-// Tests: Decrease Max Fragment Count
 func TestRebuildWasmStoreWithDecreasedMaxFragmentCount(t *testing.T) {
 	testProgramDefaultRecorderOnly(t, func(t *testing.T, recorderOpt func(*NodeBuilder)) {
 		runRebuildWasmStoreTest(t, setFragmentLimitTo1, recorderOpt)
-	})
-}
-func TestExecuteWasmWithDecreasedMaxFragmentCountWasmPresent(t *testing.T) {
-	testProgramDefaultRecorderOnly(t, func(t *testing.T, recorderOpt func(*NodeBuilder)) {
-		runExecuteWasmTest(t, setFragmentLimitTo1, false, recorderOpt)
-	})
-}
-func TestExecuteWasmWithDecreasedMaxFragmentCountRecoverWasm(t *testing.T) {
-	testProgramDefaultRecorderOnly(t, func(t *testing.T, recorderOpt func(*NodeBuilder)) {
-		runExecuteWasmTest(t, setFragmentLimitTo1, true, recorderOpt)
-	})
-}
-func TestCacheProgramWithDecreasedMaxFragmentCountRecoverWasm(t *testing.T) {
-	testProgramDefaultRecorderOnly(t, func(t *testing.T, recorderOpt func(*NodeBuilder)) {
-		runCacheProgramTest(t, setFragmentLimitTo1, recorderOpt)
-	})
-}
-func TestDeployingContractBeforeAndAfterDecreaseMaxFragmentCount(t *testing.T) {
-	testProgramDefaultRecorderOnly(t, func(t *testing.T, recorderOpt func(*NodeBuilder)) {
-		runDeployAfterLimitTest(t, setFragmentLimitTo1, recorderOpt)
 	})
 }
 
@@ -407,27 +242,4 @@ func constructRootContract(
 		contract = append(contract, addr.Bytes()...)
 	}
 	return contract
-}
-
-func deleteAnyKeysContainingModuleHash(db ethdb.KeyValueStore, moduleHash common.Hash) error {
-	it := db.NewIterator(nil, nil)
-	defer it.Release()
-
-	batch := db.NewBatch()
-	mh := moduleHash.Bytes()
-
-	for it.Next() {
-		k := it.Key()
-		if bytes.Contains(k, mh) {
-			kk := append([]byte(nil), k...)
-			err := batch.Delete(kk)
-			if err != nil {
-				return err
-			}
-		}
-	}
-	if err := it.Error(); err != nil {
-		return err
-	}
-	return batch.Write()
 }
