@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use alloy_consensus::Header;
-use alloy_primitives::{B256, U256, keccak256};
+use alloy_primitives::{B256, keccak256};
 use alloy_rpc_types_eth::EIP1186AccountProofResponse;
 use alloy_trie::Nibbles;
 use arb_da_provider::{PreimageType, Preimages, record_preimage};
@@ -66,11 +66,6 @@ pub fn record_proof_node_preimages(preimages: &mut Preimages, resp: &EIP1186Acco
             node.to_vec(),
         );
     }
-}
-
-/// The storage word `value` as the reader returns it.
-pub fn word(value: u64) -> B256 {
-    B256::from(U256::from(value))
 }
 
 /// A one-leaf trie: its root hash, and the leaf node that is that root.

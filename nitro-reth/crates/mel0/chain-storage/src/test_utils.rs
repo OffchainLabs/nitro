@@ -23,6 +23,12 @@ pub const MISSING: Address = Address::repeat_byte(0xde);
 pub const SEQUENCER_ACCS: [u64; 2] = [0xa1, 0xa2];
 pub const DELAYED_ACCS: [u64; 1] = [0xd1];
 
+/// The storage word `value` as [`AccumulatorReader`](crate::AccumulatorReader)
+/// returns it.
+pub fn word(value: u64) -> B256 {
+    B256::from(U256::from(value))
+}
+
 /// A bridge-shaped account: both array lengths, and entries of each array.
 pub fn bridge_fixture() -> StateFixture {
     let mut storage = vec![

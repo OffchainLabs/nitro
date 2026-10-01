@@ -24,7 +24,6 @@ pub use counting::CountingResolver;
 pub use proof::{assert_proven, assert_slot_proven, walk_recorded};
 pub use record::{
     file_header, keccak_bucket, leaf_trie, record_header_preimage, record_proof_node_preimages,
-    word,
 };
 
 /// A header pinned to `state_root`, with a hash that matches its encoding.
