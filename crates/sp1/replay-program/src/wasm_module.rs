@@ -115,13 +115,12 @@ fn dump_elf(ctx: FunctionEnvMut<HostEnv>) {
 
 /// The runner's exit policy: on success, print the validated end-state block hash — the line the
 /// CI compares against JIT's — then halt with the guest's exit code either way.
-fn proc_exit(mut ctx: FunctionEnvMut<HostEnv>, code: u32) {
+fn proc_exit(ctx: FunctionEnvMut<HostEnv>, code: u32) {
     if code == 0 {
-        let (data, _) = ctx.data_and_store_mut();
         platform::print_string(
             format!(
                 "Validation succeeds with hash 0x{}",
-                hex::encode(data.validation_input().large_globals[0])
+                hex::encode(ctx.data().validation_input().large_globals[0])
             )
             .as_bytes(),
         );
