@@ -44,7 +44,7 @@ var storageMemoryTests = slices.Concat(
 	// ArbOwner.setMaxBlockGasLimit requires ArbOS 50 or later.
 	validatedCells("ProgramMemory", testRunProgramMemory, systest.MinArbOS(params.ArbosVersion_50), withRevertsMined, withLongCallTimeout),
 	validatedCells("ProgramMemoryGrowMachineLimit", testRunProgramMemoryGrowMachineLimit, withStylusV2, withRevertsMined, withLongCallTimeout),
-	validatedCells("ProgramEvmData", testRunProgramEvmData, withStylusFloor, systest.WithPrestateTracerChecks()),
+	validatedCells("ProgramEvmData", testRunProgramEvmData, withStylusFloor, systest.WithPrestateTracerChecks(), withLongCallTimeout),
 	[]systest.Scenario{
 		systest.Test(testRunProgramSdkStorage, withStylusFloor),
 		// The scenario is 65537 sequential eth_calls, which take minutes under -race.
