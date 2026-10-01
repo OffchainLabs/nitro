@@ -75,9 +75,29 @@ jobs:
           trap 'rm -f "$LOG"' EXIT
           for INPUT in "${INPUTS[@]}"; do
             BLOCK=$(basename "$INPUT" .json)
+
+            # Ground-truth check: every recording must validate under JIT.
+            echo "--- Running JIT validation ($BLOCK) ---"
+            if ! ./target/bin/jit \
+              --debug --cranelift \
+              --machine-dir target/machines/latest \
+              --require-success \
+              json --inputs="$INPUT" >"$LOG" 2>&1; then
+              echo "::error::JIT validation failed for $BLOCK"
+              cat "$LOG"
+              exit 1
+            fi
+            JIT_HASH=$(grep "Completed in .* with hash" "$LOG" | awk '{print $NF}' | sed 's/\.$//' || true)
+            if [ -z "$JIT_HASH" ]; then
+              echo "::error::Failed to capture JIT hash for $BLOCK"
+              cat "$LOG"
+              exit 1
+            fi
+            echo "$BLOCK JIT hash: $JIT_HASH"
+
             case "$BLOCK" in
               transfer|solidity|signatures)
-                echo "--- Running SP1 vs JIT validation ($BLOCK) ---"
+                echo "--- Running SP1 validation ($BLOCK) ---"
                 if ! make -C crates/sp1 run BLOCK="$BLOCK" >"$LOG" 2>&1; then
                   echo "::error::SP1 validation failed for $BLOCK"
                   cat "$LOG"
@@ -89,25 +109,11 @@ jobs:
                   cat "$LOG"
                   exit 1
                 fi
-                if ! ./target/bin/jit \
-                  --debug --cranelift \
-                  --machine-dir target/machines/latest \
-                  --require-success \
-                  json --inputs="$INPUT" >"$LOG" 2>&1; then
-                  echo "::error::JIT validation failed for $BLOCK"
-                  cat "$LOG"
-                  exit 1
-                fi
-                JIT_HASH=$(grep "Completed in .* with hash" "$LOG" | awk '{print $NF}' | sed 's/\.$//' || true)
-                if [ -z "$JIT_HASH" ]; then
-                  echo "::error::Failed to capture JIT hash for $BLOCK"
-                  cat "$LOG"
-                  exit 1
-                fi
                 echo "$BLOCK SP1 hash: $SP1_HASH"
-                echo "$BLOCK JIT hash: $JIT_HASH"
                 if [ "$SP1_HASH" != "$JIT_HASH" ]; then
                   echo "::error::Hash mismatch for $BLOCK"
+                  echo "SP1: $SP1_HASH"
+                  echo "JIT: $JIT_HASH"
                   exit 1
                 fi
                 ;;
