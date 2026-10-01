@@ -8,11 +8,14 @@
 
 use std::mem::MaybeUninit;
 
+use alloy_primitives::{Signature, U256, keccak256};
 use nitro_brotli::{DEFAULT_WINDOW_SIZE, Dictionary};
 
 fn main() {
     brotli_round_trip();
     stylus_activation();
+    keccak_hashing();
+    signature_recovery();
     #[cfg(target_family = "wasm")]
     stylus_program_lifecycle();
     #[cfg(target_family = "wasm")]
@@ -69,17 +72,62 @@ fn stylus_activation() {
     );
 }
 
-/// Configures, links and starts the fixture program, answers its first request, pops it; echoes
-/// each result.
+/// Hashes a fixture payload through `alloy_primitives::keccak256` — the same
+/// funnel revm, alloy-trie, and tx hashing use. On wasm (with `native-keccak`
+/// plus the import rename) the digest comes from the `arbcrypto.keccak256`
+/// host import; natively it is computed in-process.
+fn keccak_hashing() {
+    let digest = keccak256(arb_replay::KECCAK_PAYLOAD);
+    println!("arb-replay keccak256: ok (digest {digest})");
+}
+
+/// Recovers a fixture signature through alloy's provider-aware funnel — the
+/// exact path sender recovery takes in production. On wasm, `arb_crypto`'s
+/// installed provider routes it through `arbcrypto.ecrecovery`.
+fn signature_recovery() {
+    #[cfg(target_family = "wasm")]
+    arb_crypto::install();
+
+    let f = &arb_replay::ECRECOVER_FIXTURE;
+    let sig = Signature::new(
+        U256::from_be_bytes(f.r.0),
+        U256::from_be_bytes(f.s.0),
+        f.odd_y_parity,
+    );
+    let signer = alloy_consensus::crypto::secp256k1::recover_signer_unchecked(&sig, f.hash)
+        .expect("ecrecovery failed");
+
+    // Under the mocked runner the host answers with a canned key and the
+    // harness asserts the derived address; natively (and under real runners)
+    // recovery must reproduce the fixture's signer.
+    #[cfg(not(target_family = "wasm"))]
+    assert_eq!(signer, f.signer, "ecrecovery signer mismatch");
+
+    println!("arb-replay ecrecovery: ok (signer {signer})");
+}
+
+/// Prepares, configures, links and starts the fixture program, answers its first request, pops it;
+/// echoes each result.
 #[cfg(target_family = "wasm")]
 fn stylus_program_lifecycle() {
     use alloy_primitives::hex;
     use arb_stylus::programs;
 
+    let activation = arb_replay::ACTIVATION_PARAMS;
+    let prepare = arb_replay::PREPARE_PARAMS;
     let config = arb_replay::STYLUS_CONFIG_PARAMS;
     let evm_data = arb_replay::EVM_DATA_PARAMS;
     let params = arb_replay::NEW_PROGRAM_PARAMS;
     let response = arb_replay::SET_RESPONSE_PARAMS;
+    arb_stylus::prepare_program(
+        &params.module_hash,
+        &activation.codehash,
+        prepare.max_wasm_size,
+        activation.page_limit,
+        activation.debug,
+        activation.stylus_version,
+        || wat::parse_str(arb_replay::ACTIVATE_FIXTURE_WAT).expect("compile activation fixture"),
+    );
     let mut req_len = 0u32;
     let (module, req_id, req_type, req_data, next_id) = unsafe {
         let config_handle = programs::create_stylus_config(
@@ -146,7 +194,7 @@ fn wavmio_smoke_test() {
     use arb_wavmio::{HostOracle, PreimageType, WavmioOracle};
 
     let p = arb_replay::WAVMIO_PARAMS;
-    let mut oracle = HostOracle;
+    let mut oracle = HostOracle::ready();
 
     let last_block = oracle.last_block_hash();
     let inbox_pos = oracle.inbox_position();

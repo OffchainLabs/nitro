@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_primitives::B256;
 use arbos::programs::types::ActivationResult;
 
@@ -30,6 +32,21 @@ unsafe extern "C" {
         err_buf: *mut u8,
         err_buf_len: u32,
     ) -> u32;
+
+    /// Asks the runner whether `program_prepare` is needed for this module; nonzero means yes.
+    pub fn program_requires_prepare(module_hash_ptr: *const u8) -> u32;
+
+    /// Hands the runner the program's wasm so it can compile it for its targets; a no-op today.
+    pub fn program_prepare(
+        wasm_ptr: *const u8,
+        wasm_size: u64,
+        module_hash_ptr: *const u8,
+        codehash_ptr: *const u8,
+        max_wasm_size: u32,
+        page_limit: u32,
+        debug: u32,
+        stylus_version: u32,
+    );
 
     /// Builds the runner-side `StylusConfig`; returns the handle `new_program` consumes.
     pub fn create_stylus_config(version: u32, max_depth: u32, ink_price: u32, debug: u32) -> u64;
@@ -143,4 +160,32 @@ pub fn activate_program(
         asm_estimate,
         footprint,
     })
+}
+
+/// Port of `handleProgramPrepare`: `wasm` runs only when the runner asks for the program.
+pub fn prepare_program(
+    module_hash: &[u8; 32],
+    codehash: &[u8; 32],
+    max_wasm_size: u32,
+    page_limit: u16,
+    debug: bool,
+    stylus_version: u16,
+    wasm: impl FnOnce() -> Vec<u8>,
+) {
+    if unsafe { program_requires_prepare(module_hash.as_ptr()) } == 0 {
+        return;
+    }
+    let wasm = wasm();
+    unsafe {
+        program_prepare(
+            wasm.as_ptr(),
+            wasm.len() as u64,
+            module_hash.as_ptr(),
+            codehash.as_ptr(),
+            max_wasm_size,
+            u32::from(page_limit),
+            u32::from(debug),
+            u32::from(stylus_version),
+        )
+    }
 }

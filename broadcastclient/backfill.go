@@ -53,9 +53,12 @@ const (
 	backfillMaxBackoff      = 64 * time.Second
 )
 
-// errChunkMissing is a 404: the archive does not have the chunk, because it has not settled yet or
-// because it was evicted. The contract does not distinguish the two, and both end a run.
-var errChunkMissing = errors.New("feed chunk not available from this archive")
+// A chunk the archive does not have ends a run: a 404 has not settled yet, a 410 was evicted (or
+// never built) and this archive will not serve it.
+var (
+	errChunkNotSettled = errors.New("feed chunk not settled yet")
+	errChunkEvicted    = errors.New("feed chunk evicted from this archive")
+)
 
 // errArchiveMismatch wraps failures that repeat on every run until the archive or the
 // configuration changes: another chain or feed version, an unusable chunk size, a history that
@@ -108,8 +111,8 @@ var DefaultRestConfig = RestConfig{
 }
 
 func RestConfigAddOptions(prefix string, f *pflag.FlagSet) {
-	f.Bool(prefix+".enable", DefaultRestConfig.Enable, "backfill feed gaps from the feed's REST chunk API, and advertise that capability when connecting to the feed; requires "+prefix+".url")
-	f.String(prefix+".url", DefaultRestConfig.URL, "base URL of the REST API serving the feed backlog, e.g. https://archive.example:9642")
+	f.Bool(prefix+".enable", DefaultRestConfig.Enable, "backfill feed gaps from the feed's REST chunk API, and advertise that capability when connecting to the feed")
+	f.String(prefix+".url", DefaultRestConfig.URL, "base URL of the REST API serving the feed backlog, e.g. https://archive.example:9642; defaults to the host of the first feed url")
 	f.Duration(prefix+".timeout", DefaultRestConfig.Timeout, "per-request timeout for feed backfill requests")
 }
 
@@ -121,7 +124,7 @@ func (c *RestConfig) Validate() error {
 		return fmt.Errorf("invalid feed backfill timeout %v, must be positive", c.Timeout)
 	}
 	if c.URL == "" {
-		return errors.New("feed backfill is enabled but no url is set; point it at the REST API serving the feed backlog")
+		return nil
 	}
 	parsed, err := url.Parse(c.URL)
 	if err != nil {
@@ -131,6 +134,24 @@ func (c *RestConfig) Validate() error {
 		return fmt.Errorf("invalid feed backfill url %v: scheme must be http or https", c.URL)
 	}
 	return nil
+}
+
+func restBaseURL(config *Config) (*url.URL, error) {
+	if config.Rest.URL != "" {
+		return url.Parse(config.Rest.URL)
+	}
+	if len(config.URL) == 0 || config.URL[0] == "" {
+		return nil, errors.New("feed backfill needs a rest url or a feed url")
+	}
+	feedURL, err := url.Parse(config.URL[0])
+	if err != nil {
+		return nil, err
+	}
+	scheme, ok := map[string]string{"ws": "http", "wss": "https", "http": "http", "https": "https"}[feedURL.Scheme]
+	if !ok {
+		return nil, fmt.Errorf("cannot derive a feed backfill url from feed url %v", config.URL[0])
+	}
+	return &url.URL{Scheme: scheme, Host: feedURL.Host}, nil
 }
 
 // feedInfo is the /feed/v1/info body. It is static per process and advertises no range, so which
@@ -175,7 +196,7 @@ func NewBackfiller(
 	if err := config().Rest.Validate(); err != nil {
 		return nil, err
 	}
-	baseURL, err := url.Parse(config().Rest.URL)
+	baseURL, err := restBaseURL(config())
 	if err != nil {
 		return nil, err
 	}
@@ -286,10 +307,15 @@ func (b *Backfiller) runBackfill(ctx context.Context) (filled bool, progressed b
 		start := uint64(head) - uint64(head)%info.ChunkSize
 		messages, err := b.fetchChunk(ctx, info.ChunkSize, start)
 		if err != nil {
-			if errors.Is(err, errChunkMissing) {
+			if errors.Is(err, errChunkNotSettled) {
 				backfillChunksMissingCounter.Inc(1)
-				// head against feedHead tells an operator whether this is the frontier or eviction.
-				log.Info("feed backfill stopping, the archive does not have the next chunk",
+				log.Info("feed backfill stopping, the archive has not settled the next chunk yet",
+					"start", start, "head", head, "feedHead", target, "chunksApplied", applied)
+				return false, applied > 0
+			}
+			if errors.Is(err, errChunkEvicted) {
+				backfillChunksMissingCounter.Inc(1)
+				log.Info("feed backfill stopping, the archive no longer has the next chunk",
 					"start", start, "head", head, "feedHead", target, "chunksApplied", applied)
 				return false, applied > 0
 			}
@@ -364,8 +390,11 @@ func (b *Backfiller) fetchInfo(ctx context.Context) (*feedInfo, error) {
 func (b *Backfiller) fetchChunk(ctx context.Context, chunkSize, start uint64) ([]*message.BroadcastFeedMessage, error) {
 	body, err := b.get(ctx, b.baseURL.JoinPath(feedChunkPathPrefix+strconv.FormatUint(start, 10)).String())
 	if err != nil {
-		if statusCode(err) == http.StatusNotFound {
-			return nil, errChunkMissing
+		switch statusCode(err) {
+		case http.StatusNotFound:
+			return nil, errChunkNotSettled
+		case http.StatusGone:
+			return nil, errChunkEvicted
 		}
 		return nil, err
 	}
@@ -432,8 +461,12 @@ func (b *Backfiller) get(ctx context.Context, endpoint string) ([]byte, error) {
 }
 
 // retryableStatus is wider than HTTPError.IsRetryable: only the statuses the archive itself
-// defines are final (a chunk it does not have, a misaligned start, a refused gzip contract), and
-// anything else may come from a proxy in front of it, as in arb-relay's own client.
+// defines are final (a chunk not settled or evicted, a misaligned start, a refused gzip contract),
+// and anything else may come from a proxy in front of it, as in arb-relay's own client.
 func retryableStatus(code int) bool {
-	return code != http.StatusNotFound && code != http.StatusBadRequest && code != http.StatusNotAcceptable
+	switch code {
+	case http.StatusNotFound, http.StatusGone, http.StatusBadRequest, http.StatusNotAcceptable:
+		return false
+	}
+	return true
 }

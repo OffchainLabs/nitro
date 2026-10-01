@@ -89,8 +89,18 @@ type Topology int
 const (
 	TopologyL2Only            Topology = iota // L2-only sequencer, no parent chain
 	TopologyL1L2                              // L1 + sequencer L2 (batch posting + inbox reading)
-	TopologyMultiNode                         // L1 + sequencer L2 + non-sequencer follower L2
+	TopologyMultiNode                         // L1 + sequencer L2 + follower L2
 	TopologyStakingValidation                 // L1 + sequencer L2 + follower L2 running block validation + staker
+)
+
+// FastConfirmMode selects the rollup's AnyTrustFastConfirmer, if any.
+type FastConfirmMode int
+
+const (
+	FastConfirmOff               FastConfirmMode = iota
+	FastConfirmValidator                         // the staking follower's own validator
+	FastConfirmSafe                              // a Safe both staking followers' validators own, so neither confirms alone
+	FastConfirmSafeWithoutQuorum                 // the same Safe with only the first staker, so its threshold stays out of reach
 )
 
 // Spec is the resolved per-variant config. Scenarios receive it by value on
@@ -118,6 +128,10 @@ type Spec struct {
 	arbOSInit *params.ArbOSInit
 	// Validate requests block validation (JIT) for this node.
 	Validate bool
+	// FastConfirm picks the rollup's AnyTrustFastConfirmer. Any mode but
+	// FastConfirmOff stretches the confirmation period out of reach, so only
+	// fast confirmation can advance the confirmed assertion.
+	FastConfirm FastConfirmMode
 	// FollowerExec is the external exec client binary the follower runs on,
 	// attached over RPC. Empty = in-process geth.
 	FollowerExec string

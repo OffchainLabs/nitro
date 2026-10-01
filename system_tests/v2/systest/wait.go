@@ -46,7 +46,7 @@ func (b backoff) untilNotified(ctx context.Context, signal <-chan struct{}, fn f
 		case <-signal:
 			delay = b.initial
 			continue
-		case <-time.After(delay):
+		case <-time.After(delay): //nolint:forbidigo // backoff for conditions with no signal
 		}
 		delay = time.Duration(float64(delay) * b.factor)
 		if delay > b.max {
@@ -70,4 +70,29 @@ func waitForNotified(ctx context.Context, desc string, signal <-chan struct{}, f
 		return fmt.Errorf("waiting for %s: %w", desc, err)
 	}
 	return nil
+}
+
+// WaitForBatchCount blocks until this node has read at least n sequencer batches.
+func (h *L2Handle) WaitForBatchCount(n uint64) {
+	h.e.t.Helper()
+	h.e.requireL1()
+	source := h.Consensus.GetParentChainDataSource()
+	h.e.NotNil(source, "%s reads no parent chain batches", h.name)
+	var signal <-chan struct{}
+	// The data source wraps this tracker. With no tracker under MEL, the wait only polls.
+	if tracker := h.Consensus.InboxTracker; tracker != nil {
+		var unsubscribe func()
+		signal, unsubscribe = tracker.SubscribeBatchCount()
+		defer unsubscribe()
+	}
+	var last uint64
+	err := defaultBackoff.untilNotified(h.e.Ctx, signal, func() (bool, error) {
+		count, err := source.GetBatchCount()
+		if err != nil {
+			return false, err
+		}
+		last = count
+		return count >= n, nil
+	})
+	h.e.Require(err, "waiting for %s batch count >= %d (last count %d)", h.name, n, last)
 }

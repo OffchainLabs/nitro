@@ -36,6 +36,8 @@ func testRunWithdrawalNormalConfirmation(env *systest.Env) {
 
 	env.L1.Info.GenerateAccount("Receiver")
 	receiver := env.L1.Info.GetAddress("Receiver")
+	sender := env.L2.Info.GetAddress("Owner")
+	senderBefore := env.L2.BalanceAt(sender)
 	withdrawAmount := big.NewInt(1000)
 
 	auth := env.L2.TransactOpts("Owner")
@@ -47,6 +49,9 @@ func testRunWithdrawalNormalConfirmation(env *systest.Env) {
 	executeWithdrawalWhenConfirmed(env, receipt)
 
 	env.EqualBig(withdrawAmount, env.L1.BalanceAt(receiver), "receiver balance on L1")
+	gasSpent := new(big.Int).Mul(new(big.Int).SetUint64(receipt.GasUsed), receipt.EffectiveGasPrice)
+	spent := new(big.Int).Add(withdrawAmount, gasSpent)
+	env.EqualBig(new(big.Int).Sub(senderBefore, spent), env.L2.BalanceAt(sender), "sender balance on L2")
 }
 
 // testRunWithdrawalExecutesL1Calldata covers the outbox's L1 call under the gas
