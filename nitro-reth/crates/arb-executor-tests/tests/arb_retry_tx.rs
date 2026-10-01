@@ -11,28 +11,26 @@ use alloy_evm::{
 };
 use alloy_primitives::{Address, B256, Bytes, Signature, TxKind, U256, address, keccak256};
 use arb_alloy_consensus::tx::ArbRetryTx;
-use arb_evm::config::ArbEvmConfig;
+use arb_evm::{ArbBlockExecutor, ArbEvm, ArbReceiptBuilder, config::ArbEvmConfig};
 use arb_executor_tests::helpers::{
     ExecutorScaffold, ONE_ETH, ONE_GWEI, RECIPIENT, alice, alice_key, balance_of, fund_account,
     nonce_of, recover, sign_legacy,
 };
 use arb_primitives::{ArbTransactionSigned, signed_tx::ArbTypedTransaction};
-use arb_test_utils::ArbosHarness;
+use arb_test_utils::{ArbosHarness, EmptyDb};
 use arbos::retryables::retryable_escrow_address;
 use reth_chainspec::ChainSpec;
 use reth_evm::{ConfigureEvm, EvmEnv};
-use revm::primitives::hardfork::SpecId;
+use revm::{database::State, inspector::NoOpInspector, primitives::hardfork::SpecId};
 
-fn run_tx(
-    harness: &mut ArbosHarness,
-    base_fee: u64,
-    chain_id: u64,
-    tx: ArbTransactionSigned,
-    sender: Address,
-) -> Result<bool, String> {
-    let chain_spec: Arc<ChainSpec> = Arc::new(ChainSpec::default());
-    let cfg = ArbEvmConfig::new(chain_spec);
+type TestExecutor<'a> = ArbBlockExecutor<
+    'a,
+    ArbEvm<&'a mut State<EmptyDb>, NoOpInspector>,
+    &'a Arc<ChainSpec>,
+    &'a ArbReceiptBuilder,
+>;
 
+fn retry_env(base_fee: u64, chain_id: u64) -> EvmEnv<SpecId> {
     let mut env: EvmEnv<SpecId> = EvmEnv {
         cfg_env: revm::context::CfgEnv::default(),
         block_env: revm::context::BlockEnv::default(),
@@ -45,14 +43,26 @@ fn run_tx(
     env.block_env.number = U256::from(1u64);
     env.block_env.prevrandao = Some(B256::from(U256::from(1u64)));
     env.block_env.difficulty = U256::from(1u64);
+    env
+}
 
+fn build_executor<'a>(
+    harness: &'a mut ArbosHarness,
+    cfg: &'a ArbEvmConfig,
+    env: EvmEnv<SpecId>,
+    tx_count_hint: usize,
+) -> Result<TestExecutor<'a>, String> {
+    let chain_id = env.cfg_env.chain_id;
+    let timestamp = env.block_env.timestamp.to::<u64>();
+    let base_fee = env.block_env.basefee;
+    let block_number = env.block_env.number.to::<u64>();
     let evm = cfg
         .block_executor_factory()
         .evm_factory()
         .create_evm(harness.state(), env);
 
     let exec_ctx = EthBlockExecutionCtx {
-        tx_count_hint: Some(1),
+        tx_count_hint: Some(tx_count_hint),
         parent_hash: B256::ZERO,
         parent_beacon_block_root: None,
         ommers: &[],
@@ -62,13 +72,24 @@ fn run_tx(
     let mut executor = cfg
         .block_executor_factory()
         .create_arb_executor(evm, exec_ctx, chain_id);
-    executor.arb_ctx.block_timestamp = 1_700_000_000;
+    executor.arb_ctx.block_timestamp = timestamp;
     executor.arb_ctx.basefee = U256::from(base_fee);
-    executor.arb_ctx.l2_block_number = 1;
+    executor.arb_ctx.l2_block_number = block_number;
     executor
         .apply_pre_execution_changes()
         .map_err(|e| format!("pre: {e}"))?;
+    Ok(executor)
+}
 
+fn run_tx(
+    harness: &mut ArbosHarness,
+    base_fee: u64,
+    chain_id: u64,
+    tx: ArbTransactionSigned,
+    sender: Address,
+) -> Result<bool, String> {
+    let cfg = ArbEvmConfig::new(Arc::new(ChainSpec::default()));
+    let mut executor = build_executor(harness, &cfg, retry_env(base_fee, chain_id), 1)?;
     let recovered = Recovered::new_unchecked(tx, sender);
     let result = executor
         .execute_transaction_without_commit(recovered)
@@ -271,40 +292,9 @@ fn rejected_retry_tx_rolls_back_prepaid_gas_transition() {
     let tx = ArbTransactionSigned::new_unhashed(ArbTypedTransaction::Retry(retry_tx), zero_sig());
     let balance_before = balance_of(s.harness.state(), sender);
 
-    let chain_spec: Arc<ChainSpec> = Arc::new(ChainSpec::default());
-    let cfg = ArbEvmConfig::new(chain_spec);
-    let mut env: EvmEnv<SpecId> = EvmEnv {
-        cfg_env: revm::context::CfgEnv::default(),
-        block_env: revm::context::BlockEnv::default(),
-    };
-    env.cfg_env.chain_id = chain_id;
-    env.cfg_env.disable_base_fee = true;
-    env.block_env.timestamp = U256::from(1_700_000_000u64);
-    env.block_env.basefee = s.base_fee;
-    env.block_env.gas_limit = 30_000_000;
-    env.block_env.number = U256::from(1u64);
-    env.block_env.prevrandao = Some(B256::from(U256::from(1u64)));
-    env.block_env.difficulty = U256::from(1u64);
-
-    let evm = cfg
-        .block_executor_factory()
-        .evm_factory()
-        .create_evm(s.harness.state(), env);
-    let exec_ctx = EthBlockExecutionCtx {
-        tx_count_hint: Some(1),
-        parent_hash: B256::ZERO,
-        parent_beacon_block_root: None,
-        ommers: &[],
-        withdrawals: None,
-        extra_data: vec![0u8; 32].into(),
-    };
-    let mut executor = cfg
-        .block_executor_factory()
-        .create_arb_executor(evm, exec_ctx, chain_id);
-    executor.arb_ctx.block_timestamp = 1_700_000_000;
-    executor.arb_ctx.basefee = U256::from(s.base_fee);
-    executor.arb_ctx.l2_block_number = 1;
-    executor.apply_pre_execution_changes().expect("pre-exec");
+    let cfg = ArbEvmConfig::new(Arc::new(ChainSpec::default()));
+    let mut executor =
+        build_executor(&mut s.harness, &cfg, retry_env(s.base_fee, chain_id), 1).expect("pre-exec");
     let cache_before = executor.inner.evm().db().cache.clone();
     let transitions_before = executor.inner.evm().db().transition_state.clone();
     let bundle_before = executor.inner.evm().db().bundle_state.clone();
@@ -390,25 +380,7 @@ fn scheduled_redeems_execute_in_fifo_order_across_generations() {
 
     let cfg = s.evm_config();
     let env = s.evm_env();
-    let evm = cfg
-        .block_executor_factory()
-        .evm_factory()
-        .create_evm(s.harness.state(), env);
-    let exec_ctx = EthBlockExecutionCtx {
-        tx_count_hint: Some(5),
-        parent_hash: B256::ZERO,
-        parent_beacon_block_root: None,
-        ommers: &[],
-        withdrawals: None,
-        extra_data: vec![0u8; 32].into(),
-    };
-    let mut executor = cfg
-        .block_executor_factory()
-        .create_arb_executor(evm, exec_ctx, chain_id);
-    executor.arb_ctx.block_timestamp = s.timestamp;
-    executor.arb_ctx.basefee = U256::from(s.base_fee);
-    executor.arb_ctx.l2_block_number = s.block_number;
-    executor.apply_pre_execution_changes().expect("pre-exec");
+    let mut executor = build_executor(&mut s.harness, &cfg, env, 5).expect("pre-exec");
 
     // Two user txs redeem t1 and t2 through the precompile: the queue becomes [r1, r2].
     for (nonce, ticket) in [(0u64, t1), (1, t2)] {
