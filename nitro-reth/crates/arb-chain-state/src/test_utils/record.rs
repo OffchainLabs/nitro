@@ -21,8 +21,8 @@ pub fn keccak_bucket(preimages: &Preimages) -> HashMap<B256, Vec<u8>> {
 
 /// Records `header`'s RLP under the hash of that encoding, and returns it.
 ///
-/// Unlike `mel0_recording`'s `record_header`, nothing is checked: this is just
-/// what a correct recording leaves behind.
+/// Nothing is checked, unlike a real recorder: this is just what a correct
+/// recording leaves behind.
 pub fn record_header_preimage(preimages: &mut Preimages, header: &Header) -> B256 {
     let encoded = alloy_rlp::encode(header);
     let hash = keccak256(&encoded);
