@@ -23,8 +23,8 @@ impl<O: WavmioOracle> InboxBackend for WavmInbox<O> {
     type Error = io::Error;
 
     fn peek_sequencer_inbox(&mut self) -> Result<(Vec<u8>, B256), Self::Error> {
-        let pos = self.oracle.inbox_position();
-        Ok((self.oracle.read_inbox_message(pos), B256::ZERO))
+        let position = self.oracle.inbox_position();
+        Ok((self.oracle.read_inbox_message(position), B256::ZERO))
     }
 
     fn sequencer_inbox_position(&mut self) -> u64 {
@@ -39,12 +39,15 @@ impl<O: WavmioOracle> InboxBackend for WavmInbox<O> {
         self.oracle.position_within_message()
     }
 
-    fn set_position_within_message(&mut self, pos: u64) {
-        self.oracle.set_position_within_message(pos);
+    fn set_position_within_message(&mut self, position: u64) {
+        self.oracle.set_position_within_message(position);
     }
 
-    fn read_delayed_inbox(&mut self, seq_num: u64) -> Result<L1IncomingMessage, Self::Error> {
-        let data = self.oracle.read_delayed_inbox_message(seq_num);
+    fn read_delayed_inbox(
+        &mut self,
+        sequence_number: u64,
+    ) -> Result<L1IncomingMessage, Self::Error> {
+        let data = self.oracle.read_delayed_inbox_message(sequence_number);
         let mut msg = parse_incoming_l1_message(&data)?;
         let oracle = &mut self.oracle;
         msg.fill_in_batch_gas_fields(|batch_num| Ok(oracle.read_inbox_message(batch_num)))?;

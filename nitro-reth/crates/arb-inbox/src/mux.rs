@@ -361,13 +361,16 @@ mod tests {
             self.position_within_message
         }
 
-        fn set_position_within_message(&mut self, pos: u64) {
-            self.position_within_message = pos;
+        fn set_position_within_message(&mut self, position: u64) {
+            self.position_within_message = position;
         }
 
-        fn read_delayed_inbox(&mut self, seq_num: u64) -> Result<L1IncomingMessage, Self::Error> {
+        fn read_delayed_inbox(
+            &mut self,
+            sequence_number: u64,
+        ) -> Result<L1IncomingMessage, Self::Error> {
             self.delayed
-                .get(seq_num as usize)
+                .get(sequence_number as usize)
                 .cloned()
                 .ok_or_else(|| "delayed read past end".into())
         }

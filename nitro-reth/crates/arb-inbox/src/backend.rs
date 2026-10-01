@@ -17,7 +17,10 @@ pub trait InboxBackend {
     fn advance_sequencer_inbox(&mut self);
 
     fn position_within_message(&mut self) -> u64;
-    fn set_position_within_message(&mut self, pos: u64);
+    fn set_position_within_message(&mut self, position: u64);
 
-    fn read_delayed_inbox(&mut self, seq_num: u64) -> Result<L1IncomingMessage, Self::Error>;
+    fn read_delayed_inbox(
+        &mut self,
+        sequence_number: u64,
+    ) -> Result<L1IncomingMessage, Self::Error>;
 }
