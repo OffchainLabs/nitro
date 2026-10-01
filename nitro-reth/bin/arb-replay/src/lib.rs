@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Fixtures shared between the replay guest binary and its runner test.
 
 use alloy_primitives::{Address, B256, address, b256};
