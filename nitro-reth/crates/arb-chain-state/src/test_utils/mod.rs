@@ -8,6 +8,7 @@
 //! [`walk_recorded`] duplicates [`crate::read_trie_value`] on purpose: checking
 //! a recording with the code that produced it would let one bug hide another.
 
+#[cfg(test)]
 mod counting;
 mod proof;
 mod record;
@@ -20,7 +21,8 @@ use alloy_trie::{
     EMPTY_ROOT_HASH, HashBuilder, KECCAK_EMPTY, Nibbles, TrieAccount,
     proof::{ProofNodes, ProofRetainer},
 };
-pub use counting::CountingResolver;
+#[cfg(test)]
+pub(crate) use counting::CountingResolver;
 pub use proof::{assert_proven, assert_slot_proven, walk_recorded};
 pub use record::{
     file_header, keccak_bucket, leaf_trie, record_header_preimage, record_proof_node_preimages,
