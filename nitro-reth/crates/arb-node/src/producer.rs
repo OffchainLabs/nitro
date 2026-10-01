@@ -485,7 +485,10 @@ where
         self.ensure_persistence_healthy()?;
         loop {
             if self.pending_flush.load(Ordering::SeqCst) {
-                let result = crate::launcher::wait_flush_result().await.ok_or_else(|| {
+                let handle = crate::launcher::FLUSH_HANDLE.get().ok_or_else(|| {
+                    BlockProducerError::Storage("persistence worker is not initialized".into())
+                })?;
+                let result = handle.wait_result().await.ok_or_else(|| {
                     BlockProducerError::Storage("persistence worker stopped before flush".into())
                 })?;
                 self.complete_flush(result)?;
@@ -515,33 +518,13 @@ where
             self.start_async_flush();
         }
         let start = std::time::Instant::now();
-        let notifier = crate::launcher::flush_notifier();
-        loop {
-            if let Some(n) = notifier.as_ref() {
-                // Register interest before checking, so notifications fired
-                // between the check and the await are not missed.
-                let notified = n.notified();
-                if self.drain_completed_flush()? {
-                    break;
-                }
-                let waited = tokio::time::timeout(std::time::Duration::from_secs(30), notified)
-                    .await
-                    .is_ok();
-                if !waited {
-                    warn!(
-                        target: "block_producer",
-                        chain_len,
-                        waited_ms = start.elapsed().as_millis() as u64,
-                        "Backpressure: flush notification timed out, polling once"
-                    );
-                }
-            } else {
-                if self.drain_completed_flush()? {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            }
-        }
+        let handle = crate::launcher::FLUSH_HANDLE.get().ok_or_else(|| {
+            BlockProducerError::Storage("persistence worker is not initialized".into())
+        })?;
+        let result = handle.wait_result().await.ok_or_else(|| {
+            BlockProducerError::Storage("persistence worker stopped before flush".into())
+        })?;
+        self.complete_flush(result)?;
         self.metrics
             .backpressure_stall_seconds
             .record(start.elapsed().as_secs_f64());
@@ -763,7 +746,10 @@ where
             })?;
 
         if self.pending_flush.load(Ordering::SeqCst) {
-            let result = crate::launcher::wait_flush_result().await.ok_or_else(|| {
+            let handle = crate::launcher::FLUSH_HANDLE.get().ok_or_else(|| {
+                BlockProducerError::Storage("persistence worker is not initialized".into())
+            })?;
+            let result = handle.wait_result().await.ok_or_else(|| {
                 BlockProducerError::Storage("persistence worker stopped before flush".into())
             })?;
             self.complete_flush(result)?;

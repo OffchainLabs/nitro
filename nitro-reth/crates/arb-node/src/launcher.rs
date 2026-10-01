@@ -65,7 +65,7 @@ use crate::{
 
 static TREE_SENDER: OnceLock<TreeSender<ArbEngineTypes, ArbPrimitives>> = OnceLock::new();
 static ENGINE_HANDLE: OnceLock<ConsensusEngineHandle<ArbEngineTypes>> = OnceLock::new();
-static FLUSH_HANDLE: OnceLock<FlushHandle> = OnceLock::new();
+pub(crate) static FLUSH_HANDLE: OnceLock<FlushHandle> = OnceLock::new();
 static PARALLEL_STATE_ROOT_FN: OnceLock<ParallelStateRootFn> = OnceLock::new();
 static SHUTDOWN_FLUSH: OnceLock<ShutdownFlushFn> = OnceLock::new();
 
@@ -95,11 +95,23 @@ pub struct FlushResult {
 }
 
 /// Handle to the background persistence thread.
-struct FlushHandle {
+pub struct FlushHandle {
     sender: std::sync::mpsc::Sender<PersistenceRequest>,
     result_rx: crossbeam_channel::Receiver<FlushResult>,
-    flush_done: Arc<tokio::sync::Notify>,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl FlushHandle {
+    pub async fn wait_result(&self) -> Option<FlushResult> {
+        let result_rx = self.result_rx.clone();
+        match tokio::task::spawn_blocking(move || result_rx.recv().ok()).await {
+            Ok(result) => result,
+            Err(err) => {
+                error!(target: "reth::cli", %err, "Failed to join flush result waiter");
+                None
+            }
+        }
+    }
 }
 
 /// Type-erased parallel state root function.
@@ -156,23 +168,6 @@ pub fn try_flush_result() -> Option<FlushResult> {
     FLUSH_HANDLE
         .get()
         .and_then(|handle| handle.result_rx.try_recv().ok())
-}
-
-/// Returns the notifier signalled after each successful flush commit.
-pub fn flush_notifier() -> Option<Arc<tokio::sync::Notify>> {
-    FLUSH_HANDLE.get().map(|handle| handle.flush_done.clone())
-}
-
-pub async fn wait_flush_result() -> Option<FlushResult> {
-    let handle = FLUSH_HANDLE.get()?;
-    loop {
-        let notified = handle.flush_done.notified();
-        match handle.result_rx.try_recv() {
-            Ok(result) => return Some(result),
-            Err(crossbeam_channel::TryRecvError::Empty) => notified.await,
-            Err(crossbeam_channel::TryRecvError::Disconnected) => return None,
-        }
-    }
 }
 
 fn shutdown_persistence_worker() -> Result<(), String> {
@@ -460,8 +455,6 @@ impl ArbEngineLauncher {
             let pf = ctx.provider_factory().clone();
             let (req_tx, req_rx) = std::sync::mpsc::channel::<PersistenceRequest>();
             let (res_tx, res_rx) = crossbeam_channel::bounded::<FlushResult>(1);
-            let flush_done = Arc::new(tokio::sync::Notify::new());
-            let flush_done_thread = flush_done.clone();
 
             let thread = std::thread::Builder::new()
                 .name("arb-persistence".into())
@@ -497,7 +490,6 @@ impl ArbEngineLauncher {
                                         });
                                     }
                                 }
-                                flush_done_thread.notify_one();
                             }
                             PersistenceRequest::Unwind { target, done } => {
                                 let start = std::time::Instant::now();
@@ -537,7 +529,6 @@ impl ArbEngineLauncher {
             let _ = FLUSH_HANDLE.set(FlushHandle {
                 sender: req_tx,
                 result_rx: res_rx,
-                flush_done,
                 thread: Mutex::new(Some(thread)),
             });
         }
@@ -808,6 +799,7 @@ mod tests {
         Arc,
         atomic::{AtomicBool, Ordering},
     };
+    use std::time::Duration;
 
     use reth_engine_tree::engine::FromEngine;
 
@@ -819,6 +811,55 @@ mod tests {
         fn drop(&mut self) {
             self.0.store(true, Ordering::SeqCst);
         }
+    }
+
+    #[tokio::test]
+    async fn flush_wait_detects_worker_disconnect_without_notification() {
+        let (result_tx, result_rx) = crossbeam_channel::bounded(1);
+        let handle = FlushHandle {
+            sender: std::sync::mpsc::channel().0,
+            result_rx,
+            thread: Mutex::new(None),
+        };
+        let mut wait = Box::pin(handle.wait_result());
+
+        // Disconnect after the receive has been scheduled.
+        assert!(wait.as_mut().now_or_never().is_none());
+        drop(result_tx);
+
+        let result = tokio::time::timeout(Duration::from_secs(1), wait)
+            .await
+            .expect("worker disconnect should wake the flush waiter");
+        assert!(result.is_none());
+    }
+
+    #[tokio::test]
+    async fn flush_wait_keeps_waiting_for_a_healthy_worker() {
+        let (result_tx, result_rx) = crossbeam_channel::bounded(1);
+        let handle = FlushHandle {
+            sender: std::sync::mpsc::channel().0,
+            result_rx,
+            thread: Mutex::new(None),
+        };
+        let mut wait = Box::pin(handle.wait_result());
+
+        assert!(wait.as_mut().now_or_never().is_none());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(wait.as_mut().now_or_never().is_none());
+
+        result_tx
+            .send(FlushResult {
+                last_num_hash: alloy_eips::BlockNumHash::new(42, alloy_primitives::B256::ZERO),
+                count: 1,
+                duration: Duration::from_millis(20),
+            })
+            .unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(1), wait)
+            .await
+            .expect("result channel should wake the flush waiter")
+            .expect("healthy flush should complete");
+        assert_eq!(result.last_num_hash.number, 42);
+        assert_eq!(result.count, 1);
     }
 
     #[tokio::test]
@@ -914,7 +955,6 @@ mod tests {
         let handle = FlushHandle {
             sender: request_tx,
             result_rx,
-            flush_done: Arc::new(tokio::sync::Notify::new()),
             thread: Mutex::new(Some(thread)),
         };
 
