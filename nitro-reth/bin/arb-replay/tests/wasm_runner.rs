@@ -741,8 +741,10 @@ fn parse_sizes(stdout: &str) -> (usize, usize) {
 
 /// Builds `arb-replay.wasm` in release mode (the profile we ship) with the given
 /// features and returns its bytes. Every feature set lands on the same artifact
-/// path, so build-and-read is serialized across tests.
-fn build_wasm(features: &[&str]) -> Vec<u8> {
+/// path, so build-and-read is serialized across tests. `skip_required_imports`
+/// is only for a build that cannot carry every host import the machines resolve
+/// (the MEL0 stand-in never recovers a signature); the shipped artifact must not.
+fn build_wasm(features: &[&str], skip_required_imports: bool) -> Vec<u8> {
     static BUILD: Mutex<()> = Mutex::new(());
     let _serialized = BUILD
         .lock()
@@ -776,14 +778,8 @@ fn build_wasm(features: &[&str]) -> Vec<u8> {
 
     // Apply the machine host ABI (vm_hooks rename + import-table validation) —
     // the same transform the machine build pipeline runs on this artifact.
-    // Feature builds are partial (the MEL0 stand-in never recovers a
-    // signature), so only the full build must carry every required import.
     let wasm = std::fs::read(&built).expect("read arb-replay.wasm");
-    if features.is_empty() {
-        arb_replay_abi::apply_host_abi(&wasm).expect("apply host ABI")
-    } else {
-        arb_replay_abi::rewrite_host_abi(&wasm).expect("rewrite host ABI")
-    }
+    arb_replay_abi::apply_host_abi(&wasm, skip_required_imports).expect("apply host ABI")
 }
 
 /// Binds everything the module imports: the mocked `arbcompress` pair plus
@@ -881,7 +877,7 @@ fn guest_stdout(store: &Store, func_env: &FunctionEnv<RunnerEnv>) -> String {
 #[test]
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
 fn replay_wasm_routes_brotli_through_the_runner_imports() {
-    let wasm = build_wasm(&[]);
+    let wasm = build_wasm(&[], false);
     let mut store = Store::default();
     let func_env = FunctionEnv::new(&mut store, RunnerEnv::default());
 
@@ -1160,7 +1156,7 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
 #[test]
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
 fn replay_wasm_prepares_when_the_runner_asks() {
-    let wasm = build_wasm(&[]);
+    let wasm = build_wasm(&[], false);
     let mut store = Store::default();
     let func_env = FunctionEnv::new(
         &mut store,
@@ -1193,7 +1189,7 @@ fn replay_wasm_prepares_when_the_runner_asks() {
 #[test]
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
 fn replay_wasm_surfaces_activation_errors() {
-    let wasm = build_wasm(&[]);
+    let wasm = build_wasm(&[], false);
     let mut store = Store::default();
     let func_env = FunctionEnv::new(
         &mut store,
@@ -1280,7 +1276,7 @@ fn mel0_env(commitment: &Commitment) -> RunnerEnv {
 #[test]
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
 fn replay_wasm_mel0_jumps_to_the_recorded_end_state() {
-    let wasm = build_wasm(&["mel_0"]);
+    let wasm = build_wasm(&["mel_0"], true);
     let (address, end) = mel0_fixture();
     let commitment = commit(address, &end);
     let mut store = Store::default();
@@ -1356,7 +1352,7 @@ fn replay_wasm_mel0_jumps_to_the_recorded_end_state() {
 #[test]
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
 fn replay_wasm_mel0_traps_on_a_preimage_that_does_not_hash_to_its_key() {
-    let wasm = build_wasm(&["mel_0"]);
+    let wasm = build_wasm(&["mel_0"], true);
     let (address, end) = mel0_fixture();
     let mut commitment = commit(address, &end);
     // Served under the honest key, but not the bytes the recorder hashed.
@@ -1383,7 +1379,7 @@ fn replay_wasm_mel0_traps_on_a_preimage_that_does_not_hash_to_its_key() {
 #[test]
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
 fn replay_wasm_surfaces_ecrecovery_errors() {
-    let wasm = build_wasm(&[]);
+    let wasm = build_wasm(&[], false);
     let mut store = Store::default();
     let func_env = FunctionEnv::new(
         &mut store,
