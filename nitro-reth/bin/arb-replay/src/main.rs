@@ -45,9 +45,9 @@ fn brotli_round_trip() {
 /// the ABI end to end. On wasm this reaches the runner through `programs.activate_v2`;
 /// natively the same call runs real prover activation on the same bytes.
 fn stylus_activation() {
-    let p = arb_replay::ACTIVATION_PARAMS;
-    let wasm =
-        wat::parse_str(arb_replay::ACTIVATE_FIXTURE_WAT).expect("compile activation fixture");
+    let p = arb_replay::programs::ACTIVATION_PARAMS;
+    let wasm = wat::parse_str(arb_replay::programs::ACTIVATE_FIXTURE_WAT)
+        .expect("compile activation fixture");
     let mut gas = p.gas;
 
     let result = arb_stylus::activate_program(
@@ -77,7 +77,7 @@ fn stylus_activation() {
 /// plus the import rename) the digest comes from the `arbcrypto.keccak256`
 /// host import; natively it is computed in-process.
 fn keccak_hashing() {
-    let digest = keccak256(arb_replay::KECCAK_PAYLOAD);
+    let digest = keccak256(arb_replay::arbcrypto::KECCAK_PAYLOAD);
     println!("arb-replay keccak256: ok (digest {digest})");
 }
 
@@ -88,7 +88,7 @@ fn signature_recovery() {
     #[cfg(target_family = "wasm")]
     arb_crypto::install();
 
-    let f = &arb_replay::ECRECOVER_FIXTURE;
+    let f = &arb_replay::arbcrypto::ECRECOVER_FIXTURE;
     let sig = Signature::new(
         U256::from_be_bytes(f.r.0),
         U256::from_be_bytes(f.s.0),
@@ -113,12 +113,12 @@ fn stylus_program_lifecycle() {
     use alloy_primitives::hex;
     use arb_stylus::programs;
 
-    let activation = arb_replay::ACTIVATION_PARAMS;
-    let prepare = arb_replay::PREPARE_PARAMS;
-    let config = arb_replay::STYLUS_CONFIG_PARAMS;
-    let evm_data = arb_replay::EVM_DATA_PARAMS;
-    let params = arb_replay::NEW_PROGRAM_PARAMS;
-    let response = arb_replay::SET_RESPONSE_PARAMS;
+    let activation = arb_replay::programs::ACTIVATION_PARAMS;
+    let prepare = arb_replay::programs::PREPARE_PARAMS;
+    let config = arb_replay::programs::STYLUS_CONFIG_PARAMS;
+    let evm_data = arb_replay::programs::EVM_DATA_PARAMS;
+    let params = arb_replay::programs::NEW_PROGRAM_PARAMS;
+    let response = arb_replay::programs::SET_RESPONSE_PARAMS;
     arb_stylus::prepare_program(
         &params.module_hash,
         &activation.codehash,
@@ -126,7 +126,10 @@ fn stylus_program_lifecycle() {
         activation.page_limit,
         activation.debug,
         activation.stylus_version,
-        || wat::parse_str(arb_replay::ACTIVATE_FIXTURE_WAT).expect("compile activation fixture"),
+        || {
+            wat::parse_str(arb_replay::programs::ACTIVATE_FIXTURE_WAT)
+                .expect("compile activation fixture")
+        },
     );
     let mut req_len = 0u32;
     let (module, req_id, req_type, req_data, next_id) = unsafe {
@@ -193,7 +196,7 @@ fn wavmio_smoke_test() {
     use alloy_primitives::{B256, hex};
     use arb_wavmio::{HostOracle, PreimageType, WavmioOracle};
 
-    let p = arb_replay::WAVMIO_PARAMS;
+    let p = arb_replay::wavmio::WAVMIO_PARAMS;
     let mut oracle = HostOracle::ready();
 
     let last_block = oracle.last_block_hash();
