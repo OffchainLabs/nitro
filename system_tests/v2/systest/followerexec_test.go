@@ -43,7 +43,12 @@ func TestFollowerExecEligibility(t *testing.T) {
 			WithInitDataOverride(func(*statetransfer.ArbosInitializationInfo) {})(b)
 		}, scheduleParams{}, "init data override changes the genesis"},
 		{"chain config override", func(b *builder) { WithL1()(b); WithChainConfigOverride(func(*params.ChainConfig) {})(b) }, scheduleParams{}, "chain config override changes the genesis"},
-		{"follower exec override", func(b *builder) { WithMultiNode()(b); WithFollowerExecConfigOverride(func(*gethexec.Config) {})(b) }, scheduleParams{}, "follower exec-config overrides only apply to the in-process geth follower"},
+		{"configured follower", func(b *builder) {
+			WithMultiNode(FollowerExecConfig(func(*gethexec.Config, *Env) {}))(b)
+		}, scheduleParams{}, "configured or extra followers run in-process"},
+		{"sequencing follower", func(b *builder) { WithMultiNode(FollowerSequences())(b) }, scheduleParams{}, "configured or extra followers run in-process"},
+		{"execution-client-only follower", func(b *builder) { WithMultiNode(FollowerExecutionClientOnly())(b) }, scheduleParams{}, "configured or extra followers run in-process"},
+		{"two followers", func(b *builder) { WithMultiNode()(b); WithMultiNode()(b) }, scheduleParams{}, "configured or extra followers run in-process"},
 		{"without external follower", func(b *builder) { WithMultiNode()(b); WithoutExternalFollower()(b) }, scheduleParams{}, "the scenario needs an in-process follower"},
 	}
 	for _, c := range tests {

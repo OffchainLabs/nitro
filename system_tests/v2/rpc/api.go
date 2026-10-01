@@ -57,10 +57,10 @@ var apiTests = []systest.Scenario{
 			cfg.RPC.ClassicRedirectTimeout = 100 * time.Millisecond
 		})),
 	systest.Test(testRunEthConfig, systest.WithArbOS(params.ArbosVersion_59)),
-	systest.Test(testRunEthSyncing, systest.WithMultiNode(),
-		systest.WithFollowerExecConfigOverride(func(cfg *gethexec.Config) {
+	systest.Test(testRunEthSyncing,
+		systest.WithMultiNode(systest.FollowerExecConfig(func(cfg *gethexec.Config, _ *systest.Env) {
 			cfg.SyncMonitor.MsgLag = arbnode.TestSyncMonitorConfig.MsgLag
-		})),
+		}))),
 	systest.Test(testRunLogSubscription, systest.WithPrestateTracerChecks()),
 	// Exclusive, because every cell in the process would listen on ipcPath.
 	systest.Test(testRunIpcRpc, systest.WithExclusive(),
