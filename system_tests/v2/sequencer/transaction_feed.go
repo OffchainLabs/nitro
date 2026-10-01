@@ -6,6 +6,7 @@ package sequencer
 import (
 	"math/big"
 	"strings"
+	"time"
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
@@ -38,7 +39,11 @@ var transactionFeedTests = []systest.Scenario{
 	// Another scenario's slow eviction would raise the same process-wide counter and hide a missed one.
 	// Pinning the scheme keeps the exclusive run to one matrix cell.
 	systest.Test(testRunTransactionFeedSlowConsumerEviction, systest.WithExclusive(),
-		systest.WithStateScheme(systest.StateSchemeHash), withTransactionFeed(func(c *transactionfeed.ServerConfig) { c.ClientBuf = 4 })),
+		systest.WithStateScheme(systest.StateSchemeHash), withTransactionFeed(func(c *transactionfeed.ServerConfig) {
+			c.ClientBuf = 4
+			// An hour-long write timeout keeps the stalled client's writer blocked until slow eviction.
+			c.WriteTimeout = time.Hour
+		})),
 	systest.Test(testRunTransactionFeedAbruptDisconnect, withTransactionFeed()),
 	systest.Test(testRunTransactionFeedStopAndWaitWithClients, withTransactionFeed()),
 	systest.Test(testRunTransactionFeedDelayedSequencerBroadcast, withTransactionFeed(), systest.WithL1()),
@@ -320,12 +325,15 @@ func testRunTransactionFeedSlowConsumerEviction(env *systest.Env) {
 			TxHash: "0x" + strings.Repeat("00", 32),
 		},
 	}
-	for range 100 {
-		feedServer(env).BroadcastTransaction(msg)
-	}
-
+	server := feedServer(env)
+	// The socket buffers can absorb a whole burst before the server's writer blocks.
+	env.WaitFor("the slow-client disconnect counter to advance", func() bool {
+		for range 100 {
+			server.BroadcastTransaction(msg)
+		}
+		return slowCounter.Snapshot().Count() > startSlow
+	})
 	waitForFeedClients(env, 0)
-	env.True(slowCounter.Snapshot().Count() > startSlow, "the slow-client disconnect counter did not advance")
 }
 
 func testRunTransactionFeedAbruptDisconnect(env *systest.Env) {
