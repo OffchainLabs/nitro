@@ -168,7 +168,6 @@ func TestOverridesRegisterOnBuilder(t *testing.T) {
 	WithNodeConfigOverride(func(*arbnode.Config) {})(b)
 	WithStackConfigOverride(func(*node.Config) {})(b)
 	WithChainConfigOverride(func(*params.ChainConfig) {})(b)
-	WithFollowerExecConfigOverride(func(*gethexec.Config) {})(b)
 	if got := len(b.execOverrides); got != 1 {
 		t.Errorf("execOverrides: got %d, want 1", got)
 	}
@@ -180,9 +179,6 @@ func TestOverridesRegisterOnBuilder(t *testing.T) {
 	}
 	if got := len(b.chainConfigOverrides); got != 1 {
 		t.Errorf("chainConfigOverrides: got %d, want 1", got)
-	}
-	if got := len(b.followerExecOverrides); got != 1 {
-		t.Errorf("followerExecOverrides: got %d, want 1", got)
 	}
 }
 
@@ -200,6 +196,20 @@ func TestValidateAllowsValidArbOSRange(t *testing.T) {
 	MinArbOS(params.ArbosVersion_30)(b)
 	MaxArbOS(params.ArbosVersion_40)(b)
 	b.validate() // must not panic
+}
+
+func TestValidateRejectsFollowersWithoutFollowerTopology(t *testing.T) {
+	mustPanic(t, "only WithMultiNode and WithStakingValidation declare followers", func() {
+		b := newBuilder()
+		WithL1()(b)
+		b.followers = append(b.followers, followerSpec{})
+		b.validate()
+	})
+	mustPanic(t, "only WithMultiNode and WithStakingValidation declare followers", func() {
+		b := newBuilder()
+		b.topology = TopologyMultiNode
+		b.validate()
+	})
 }
 
 func TestFreezeCarriesNameAndCategory(t *testing.T) {

@@ -21,57 +21,62 @@ import (
 	testenv "github.com/offchainlabs/nitro/util/testhelpers/env"
 )
 
-// buildMultiNodeStack builds a sequencer stack plus a non-sequencer follower.
+// buildMultiNodeStack builds a sequencer stack plus its followers.
 // Under TopologyStakingValidation the follower also runs block validation and a staker.
 func buildMultiNodeStack(t *testing.T, ctx context.Context, spec Spec, overrides overrides) (*Env, func()) {
 	t.Helper()
 
 	env, seqCleanup := buildL1L2Node(t, ctx, spec, overrides)
-	var cleanups []func()
-	teardown := func() {
-		for i := len(cleanups) - 1; i >= 0; i-- {
-			cleanups[i]()
+	cleanup := func() {
+		for _, f := range slices.Backward(env.L2Followers) {
+			f.Stop()
 		}
 		seqCleanup()
 	}
-	// Tear down the sequencer+L1 if the follower build fails (Goexit).
+	// Tear down what was built if a later follower's build fails (Goexit).
 	var rb rollbackGuard
-	rb.stage(teardown)
+	rb.stage(cleanup)
 	defer rb.run()
 
-	for _, fp := range followersFor(spec) {
-		follower := buildFollowerNode(t, ctx, spec, overrides, env, fp)
-		cleanups = append(cleanups, follower.Stop)
-		env.L2Followers = append(env.L2Followers, follower)
+	for _, fp := range followersFor(spec, overrides.Followers) {
+		env.L2Followers = append(env.L2Followers, buildFollowerNode(t, ctx, spec, overrides, env, fp))
 	}
 
 	rb.commit()
-	return env, teardown
+	return env, cleanup
 }
 
-// followerParams names one staking follower: its node name, its L1 validator
-// account, and its strategy. A Safe fast-confirmer has to own that account.
+// followerParams is one follower to build. Its validatorAccount and strategy
+// apply only under TopologyStakingValidation. A Safe fast-confirmer has to own
+// the validatorAccount.
 type followerParams struct {
 	name             string
 	validatorAccount string
 	strategy         string
+	spec             followerSpec
 }
 
-// followersFor lists the followers a topology builds. Only the Safe variant
-// needs a second staker. Its ResolveNodes strategy confirms assertions without
-// posting any of its own.
-func followersFor(spec Spec) []followerParams {
-	primary := followerParams{name: "follower", validatorAccount: "Validator", strategy: "MakeNodes"}
-	if spec.FastConfirm != FastConfirmSafe {
-		return []followerParams{primary}
+// followersFor lists the declared followers plus, under FastConfirmSafe, a second
+// staker whose ResolveNodes strategy confirms assertions without posting any of
+// its own.
+func followersFor(spec Spec, declared []followerSpec) []followerParams {
+	var out []followerParams
+	for _, fs := range declared {
+		out = append(out, followerParams{validatorAccount: "Validator", strategy: "MakeNodes", spec: fs})
 	}
-	return []followerParams{
-		primary,
-		{name: "follower-2", validatorAccount: "Validator2", strategy: "ResolveNodes"},
+	if spec.FastConfirm == FastConfirmSafe {
+		out = append(out, followerParams{validatorAccount: "Validator2", strategy: "ResolveNodes", spec: followerSpec{validates: true}})
 	}
+	for i := range out {
+		out[i].name = "follower"
+		if i > 0 {
+			out[i].name = fmt.Sprintf("follower%d", i+1)
+		}
+	}
+	return out
 }
 
-// buildFollowerNode spins a non-sequencer L2 reusing the sequencer's L1 setup.
+// buildFollowerNode spins a follower L2 reusing the sequencer's L1 setup.
 // Under TopologyStakingValidation it also runs block validation and a staker.
 func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides, env *Env, fp followerParams) *L2Handle {
 	t.Helper()
@@ -80,20 +85,39 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 		return buildExternalFollowerNode(t, ctx, spec, overrides, env)
 	}
 
-	overrides.Exec = slices.Concat(overrides.Exec, overrides.FollowerExec)
-	nodeConfig, chainConfig, execCfg, stackCfg := seedConfigs(t, spec, overrides, arbnode.ConfigDefaultL1NonSequencerTest())
-	// The follower must not sequence its own txs; with ForwardingTarget "null"
-	// sends to it fail loudly instead of silently forking the chain.
-	execCfg.Sequencer.Enable = false
+	baseNodeConfig := arbnode.ConfigDefaultL1NonSequencerTest()
+	if fp.spec.sequences {
+		baseNodeConfig = arbnode.ConfigDefaultL1Test()
+	}
+	nodeConfig, chainConfig, execCfg, stackCfg := seedConfigs(t, spec, overrides, baseNodeConfig)
+	if fp.spec.sequences {
+		// The sequencer's batch poster already signs with the same L1 key.
+		nodeConfig.BatchPoster.Enable = false
+	} else {
+		// ForwardingTarget "null" makes sends to a non-sequencing follower fail loudly instead of
+		// silently forking the chain.
+		execCfg.Sequencer.Enable = false
+	}
 
+	if fp.spec.validates {
+		mustEnableValidation(t, execCfg, nodeConfig, "follower validation requires wasm machines")
+	}
 	var validatorTxOpts *bind.TransactOpts
 	if spec.Topology == TopologyStakingValidation {
-		mustEnableValidation(t, execCfg, nodeConfig, "staker requires wasm machines")
 		nodeConfig.Staker.Enable = true
 		nodeConfig.Staker.Strategy = fp.strategy
 		tuneBoldStakerForSimulatedL1(nodeConfig, spec.FastConfirm != FastConfirmOff, fp.name)
 		opts := env.L1.Info.GetDefaultTransactOpts(fp.validatorAccount, ctx)
 		validatorTxOpts = &opts
+	}
+	for _, f := range fp.spec.node {
+		f(nodeConfig, env)
+	}
+	for _, f := range fp.spec.exec {
+		f(execCfg, env)
+	}
+	for _, f := range fp.spec.stack {
+		f(stackCfg, env)
 	}
 
 	seqTxOpts, dataSigner := sequencerCredentials(ctx, env.L1.Info)
@@ -104,7 +128,7 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 			nodeCfg: nodeConfig, execCfg: execCfg, stackCfg: stackCfg, chainCfg: chainConfig, arbOSInit: spec.arbOSInit,
 			initData: env.L2.boot.initData, initMsg: env.L1.initMsg, l1Client: env.L1.Client, addresses: env.L2.boot.addresses,
 			validatorTxOpts: validatorTxOpts, posterTxOpts: seqTxOpts, dataSigner: dataSigner,
-			blobReader: env.L1.blobReader, wasmRoot: env.L1.wasmRoot,
+			blobReader: env.L1.blobReader, wasmRoot: env.L1.wasmRoot, execClientOnly: fp.spec.execClientOnly,
 		},
 	}
 	bootNode(h)
@@ -158,7 +182,8 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 		t.Fatalf("systest: genesis mismatch: sequencer %s, external follower %s; the follower chain spec no longer reproduces the harness genesis", seqGenesis.Hash(), followerGenesis.Hash())
 	}
 
-	nodeConfig, chainConfig, _, stackCfg := seedConfigs(t, spec, overrides, arbnode.ConfigDefaultL1NonSequencerTest())
+	nodeConfig, chainConfig, execCfg, stackCfg := seedConfigs(t, spec, overrides, arbnode.ConfigDefaultL1NonSequencerTest())
+	applyRPCFlag(execCfg, nodeConfig, stackCfg)
 	nodeConfig.ExecutionRPCClient.URL = reth.httpURL
 	// The sequencer's feed carries its block hash per message; the follower's
 	// consensus verifies each digest against it and fatals on mismatch.
@@ -175,7 +200,7 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 	fatalCh := make(chan error, 10)
 	consensusNode := newConsensusNode(t, ctx, "follower", stack, nil, consensusDB, nodeConfig, chainConfig,
 		env.L1.Client, env.L2.Consensus.DeployInfo, nil, nil, nil, fatalCh, env.L1.blobReader, env.L1.wasmRoot,
-		newParentChain(t, ctx, env.L1.Client, nodeConfig))
+		newParentChain(t, ctx, env.L1.Client, nodeConfig), false)
 
 	h := &L2Handle{
 		ChainHandle: ChainHandle{Info: env.L2.Info, e: env, name: "follower"},
@@ -190,7 +215,7 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 		}
 		t.Fatalf("follower InitAndStart: %v", err)
 	}
-	stopWatcher := startFatalWatcher(ctx, t, fatalCh)
+	stopWatcher := startFatalWatcher(ctx, t, fatalCh, env.cancel)
 	rb.stage(func() { cleanup(); stopWatcher(); release() })
 
 	client, err := reth.dialClient(ctx)

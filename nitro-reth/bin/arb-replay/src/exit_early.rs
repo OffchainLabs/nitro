@@ -23,28 +23,13 @@
 //! The `mel_0` feature outlives this file: the real MEL0 driver (parent-chain
 //! inputs, header, Bridge accumulators, batch and delayed bytes, block
 //! production) takes the feature over. Then delete this file, the
-//! `should_exit_early` call in `main.rs`, and the Go recorder package.
+//! `jump_to_recorded_end_state` call in `main.rs`, and the Go recorder package.
 //! Nothing else references them.
 
 use core::fmt;
 
 use alloy_primitives::{Address, B256, keccak256};
 use arb_wavmio::{PreimageType, WavmioOracle};
-
-/// TEMPORARY (NIT-5889): runs the stand-in and reports whether replay stops
-/// here. The oracle is only built when needed, so a plain build fires no
-/// `beforeFirstIO` from this call.
-#[cfg(feature = "mel_0")]
-pub fn should_exit_early<O: WavmioOracle>(oracle: impl FnOnce() -> O) -> bool {
-    jump_to_recorded_end_state(&mut oracle());
-    true
-}
-
-/// Without the flag replay carries on to the full pipeline.
-#[cfg(not(feature = "mel_0"))]
-pub fn should_exit_early<O: WavmioOracle>(_oracle: impl FnOnce() -> O) -> bool {
-    false
-}
 
 /// Length of `melConfigAddress ‖ keccak256(afterGS)`.
 pub const COMMITMENT_LEN: usize = 64;
@@ -145,7 +130,7 @@ mod tests {
     use alloy_primitives::{Address, B256, keccak256};
     use arb_wavmio::{PreimageType, WavmioOracle};
 
-    use super::{AFTER_GS_LEN, EndState, jump_to_recorded_end_state, should_exit_early};
+    use super::{AFTER_GS_LEN, EndState, jump_to_recorded_end_state};
 
     /// What the Go recorder computes: the served input and the two preimages.
     fn commit(address: Address, end: &EndState) -> (B256, HashMap<B256, Vec<u8>>) {
@@ -255,24 +240,6 @@ mod tests {
     }
 
     #[test]
-    fn exit_early_follows_the_build_flag() {
-        let (address, end) = fixture();
-        let mut oracle_built = false;
-
-        let exits = should_exit_early(|| {
-            oracle_built = true;
-            MockOracle::serving(address, &end)
-        });
-
-        let flagged = cfg!(feature = "mel_0");
-        assert_eq!(exits, flagged, "exit decision must follow the build flag");
-        assert_eq!(
-            oracle_built, flagged,
-            "a plain build must not touch the oracle"
-        );
-    }
-
-    #[test]
     fn end_state_bytes_follow_the_global_state_layout() {
         let (_, end) = fixture();
         let bytes = end.to_bytes();
@@ -341,6 +308,5 @@ mod tests {
             .get_mut(&keccak256(end.to_bytes()))
             .unwrap()[0] ^= 0xff;
         jump_to_recorded_end_state(&mut oracle);
-        assert!(oracle.last_block_hash.is_none(), "nothing may be written");
     }
 }
