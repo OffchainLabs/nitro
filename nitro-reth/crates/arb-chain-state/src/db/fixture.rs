@@ -4,12 +4,11 @@
 //! storage, under a header, all filed by hash the way a recording node leaves
 //! them.
 
-use alloy_consensus::Header;
-use alloy_primitives::{Address, B256, U256, keccak256};
+use alloy_primitives::{Address, B256, U256};
 
 use crate::{
-    PreimageType, Preimages, record_preimage,
-    test_utils::{AccountFixture, StateFixture, record_proof_node_preimages},
+    Preimages,
+    test_utils::{AccountFixture, StateFixture, file_header, record_proof_node_preimages},
 };
 
 pub const ALICE: Address = Address::repeat_byte(0xaa);
@@ -40,25 +39,6 @@ pub fn fixture() -> StateFixture {
     alice.nonce = ALICE_NONCE;
     let bob = AccountFixture::with_storage(BOB, []);
     StateFixture::build([alice, bob])
-}
-
-/// Files a header under the hash of its encoding and returns that hash.
-pub fn file_header(
-    preimages: &mut Preimages,
-    number: u64,
-    parent_hash: B256,
-    state_root: B256,
-) -> B256 {
-    let header = Header {
-        number,
-        parent_hash,
-        state_root,
-        ..Default::default()
-    };
-    let encoded = alloy_rlp::encode(&header);
-    let hash = keccak256(&encoded);
-    record_preimage(preimages, PreimageType::Keccak256, hash, encoded);
-    hash
 }
 
 /// Files every trie node an `eth_getProof` for each read would return.

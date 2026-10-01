@@ -173,8 +173,10 @@ mod tests {
 
     use super::*;
     use crate::{
-        PreimageType, Preimages, StorageReadError, db::fixture::*, record_preimage,
-        test_utils::CountingResolver,
+        PreimageType, Preimages, StorageReadError,
+        db::fixture::*,
+        record_preimage,
+        test_utils::{CountingResolver, file_header},
     };
 
     #[test]

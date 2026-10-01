@@ -1141,7 +1141,6 @@ dependencies = [
  "alloy-eips",
  "alloy-evm",
  "alloy-primitives",
- "alloy-rlp",
  "arb-alloy-consensus",
  "arb-chain-state",
  "arb-context",

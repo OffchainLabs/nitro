@@ -3,11 +3,10 @@
 //! revm's `State`, the executor's database layer, reads through `BlockStateDb`
 //! over recorded preimages instead of a state provider.
 
-use alloy_consensus::Header;
-use alloy_primitives::{Address, B256, U256, keccak256};
+use alloy_primitives::{Address, B256, U256};
 use arb_chain_state::{
-    BlockStateDb, PreimageType, Preimages, record_preimage,
-    test_utils::{AccountFixture, StateFixture, record_proof_node_preimages},
+    BlockStateDb, Preimages,
+    test_utils::{AccountFixture, StateFixture, file_header, record_proof_node_preimages},
 };
 use revm::{
     Database,
@@ -18,25 +17,6 @@ use revm::{
 const ALICE: Address = Address::repeat_byte(0xaa);
 const SLOT: B256 = B256::with_last_byte(1);
 const LAST_NUMBER: u64 = 9;
-
-/// Files a header under the hash of its encoding and returns that hash.
-fn file_header(
-    preimages: &mut Preimages,
-    number: u64,
-    parent_hash: B256,
-    state_root: B256,
-) -> B256 {
-    let header = Header {
-        number,
-        parent_hash,
-        state_root,
-        ..Default::default()
-    };
-    let encoded = alloy_rlp::encode(&header);
-    let hash = keccak256(&encoded);
-    record_preimage(preimages, PreimageType::Keccak256, hash, encoded);
-    hash
-}
 
 /// Alice with one storage word, provable, under a two-header chain; returns
 /// the state and the hashes of the parent and last blocks.

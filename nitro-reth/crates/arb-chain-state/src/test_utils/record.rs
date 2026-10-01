@@ -5,8 +5,9 @@
 
 use std::collections::HashMap;
 
+use alloy_consensus::Header;
 use alloy_primitives::{B256, U256, keccak256};
-use alloy_rpc_types_eth::{EIP1186AccountProofResponse, Header};
+use alloy_rpc_types_eth::EIP1186AccountProofResponse;
 use alloy_trie::Nibbles;
 use arb_da_provider::{PreimageType, Preimages, record_preimage};
 
@@ -23,10 +24,29 @@ pub fn keccak_bucket(preimages: &Preimages) -> HashMap<B256, Vec<u8>> {
 /// Unlike `mel0_recording`'s `record_header`, nothing is checked: this is just
 /// what a correct recording leaves behind.
 pub fn record_header_preimage(preimages: &mut Preimages, header: &Header) -> B256 {
-    let encoded = alloy_rlp::encode(&header.inner);
+    let encoded = alloy_rlp::encode(header);
     let hash = keccak256(&encoded);
     record_preimage(preimages, PreimageType::Keccak256, hash, encoded);
     hash
+}
+
+/// Records a header for block `number` on `parent_hash`, pinned to
+/// `state_root`, and returns its hash.
+pub fn file_header(
+    preimages: &mut Preimages,
+    number: u64,
+    parent_hash: B256,
+    state_root: B256,
+) -> B256 {
+    record_header_preimage(
+        preimages,
+        &Header {
+            number,
+            parent_hash,
+            state_root,
+            ..Default::default()
+        },
+    )
 }
 
 /// Records every trie node of `resp` under its own hash.
