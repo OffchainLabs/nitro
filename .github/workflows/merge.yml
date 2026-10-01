@@ -181,6 +181,19 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh run cancel "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY"
 
+  cancel-after-l1-forks:
+    needs: l1-forks
+    if: ${{ !cancelled() && github.event.action != 'destroyed' && needs['l1-forks'].result == 'failure' }}
+    runs-on: ubuntu-4
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Cancel the run
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh run cancel "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY"
+
   can_proceed:
     runs-on: ubuntu-4
     timeout-minutes: 5
