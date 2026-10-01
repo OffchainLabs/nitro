@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! WASM memory-page accounting for Stylus programs.
 //!
 //! Mirrors Go's `programs.memoryModel` bookkeeping: the EVM side of the API
