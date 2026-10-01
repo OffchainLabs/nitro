@@ -1,8 +1,5 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-
-use std::ops::Deref;
-
 use caller_env::{ExecEnv, GoRuntimeState, wasmer_traits::HasMemory, wavmio::HasInput};
 use once_cell::unsync::Lazy;
 use rand::Rng;
@@ -46,7 +43,7 @@ impl HostEnv {
     }
 
     pub fn validation_input(&self) -> &ValidationInput {
-        self.input.deref()
+        &self.input
     }
 
     pub fn input_initialized(&self) -> bool {
