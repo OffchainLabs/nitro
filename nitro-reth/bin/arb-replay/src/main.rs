@@ -14,9 +14,11 @@ use nitro_brotli::{DEFAULT_WINDOW_SIZE, Dictionary};
 
 fn main() {
     // TEMPORARY (NIT-5889): goes away with `exit_early.rs` once the real MEL0
-    // driver takes over the `mel_0` build.
-    #[cfg(target_family = "wasm")]
-    if arb_replay::exit_early::should_exit_early(arb_wavmio::HostOracle::ready) {
+    // driver takes over the `mel_0` build. `if cfg!` rather than a bare `#[cfg]`
+    // block keeps the sections below reachable to the compiler in that build.
+    if cfg!(all(feature = "mel_0", target_family = "wasm")) {
+        #[cfg(all(feature = "mel_0", target_family = "wasm"))]
+        arb_replay::exit_early::jump_to_recorded_end_state(&mut arb_wavmio::HostOracle::ready());
         return;
     }
     brotli_round_trip();
