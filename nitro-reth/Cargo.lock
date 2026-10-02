@@ -1189,6 +1189,7 @@ dependencies = [
  "arb-da-provider",
  "arbos-types",
  "brotli 0.1.0",
+ "num_enum",
  "thiserror 2.0.18",
  "tokio",
  "tracing",

@@ -8,6 +8,7 @@ use arbos_types::{
     BATCH_POSTER_ADDRESS, L1_MESSAGE_TYPE_L2_MESSAGE, L1IncomingMessage, L1IncomingMessageHeader,
     MAX_L2_MESSAGE_SIZE, MessageWithMetadata, invalid_l1_message,
 };
+use num_enum::TryFromPrimitive;
 use tracing::{error, info, warn};
 
 use crate::{
@@ -16,27 +17,14 @@ use crate::{
 };
 
 /// Byte prefixing each batch segment.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, TryFromPrimitive)]
+#[repr(u8)]
 enum BatchSegmentKind {
-    L2Message,
-    L2MessageBrotli,
-    DelayedMessages,
-    AdvanceTimestamp,
-    AdvanceL1BlockNumber,
-}
-
-impl BatchSegmentKind {
-    /// Parse from u8 or `None` for an unrecognised byte.
-    fn from_byte(b: u8) -> Option<Self> {
-        match b {
-            0 => Some(Self::L2Message),
-            1 => Some(Self::L2MessageBrotli),
-            2 => Some(Self::DelayedMessages),
-            3 => Some(Self::AdvanceTimestamp),
-            4 => Some(Self::AdvanceL1BlockNumber),
-            _ => None,
-        }
-    }
+    L2Message = 0,
+    L2MessageBrotli = 1,
+    DelayedMessages = 2,
+    AdvanceTimestamp = 3,
+    AdvanceL1BlockNumber = 4,
 }
 
 /// Stand-in segment for delayed messages owed past the batch's last real
@@ -116,13 +104,12 @@ impl<'a, B: InboxBackend> InboxMultiplexer<'a, B> {
         } else {
             self.advance_sub_msg();
         }
-        match result {
-            Ok(Some(msg)) => Ok(msg),
-            Ok(None) => Ok(MessageWithMetadata {
+        match result? {
+            Some(msg) => Ok(msg),
+            None => Ok(MessageWithMetadata {
                 message: invalid_l1_message(),
                 delayed_messages_read: self.delayed_messages_read,
             }),
-            Err(e) => Err(e),
         }
     }
 
@@ -150,7 +137,7 @@ impl<'a, B: InboxBackend> InboxMultiplexer<'a, B> {
                 segment_num += 1;
                 continue;
             };
-            let kind = BatchSegmentKind::from_byte(kind_byte);
+            let kind = BatchSegmentKind::try_from(kind_byte).ok();
             if matches!(
                 kind,
                 Some(BatchSegmentKind::AdvanceTimestamp | BatchSegmentKind::AdvanceL1BlockNumber)
@@ -192,7 +179,7 @@ impl<'a, B: InboxBackend> InboxMultiplexer<'a, B> {
             error!("Empty sequencer message segment {segment_num}");
             return Ok(None);
         };
-        match BatchSegmentKind::from_byte(kind_byte) {
+        match BatchSegmentKind::try_from(kind_byte).ok() {
             Some(BatchSegmentKind::L2Message | BatchSegmentKind::L2MessageBrotli) => {
                 let l2_msg = if kind_byte == BatchSegmentKind::L2MessageBrotli as u8 {
                     match decompress_brotli(payload, MAX_L2_MESSAGE_SIZE) {
@@ -274,7 +261,7 @@ impl<'a, B: InboxBackend> InboxMultiplexer<'a, B> {
             .filter_map(|segment| {
                 segment
                     .first()
-                    .and_then(|&b| BatchSegmentKind::from_byte(b))
+                    .and_then(|&b| BatchSegmentKind::try_from(b).ok())
             })
             .any(|kind| {
                 matches!(
@@ -541,6 +528,51 @@ mod tests {
 
         let msg = mux.pop().await.expect("resumed pop");
         assert_eq!(msg.message.l2_msg.as_ref(), b"c");
+    }
+
+    #[tokio::test]
+    async fn pop_crosses_batch_boundary() {
+        let backend = MockBackend {
+            batches: vec![
+                batch([0, 0, 0, 0, 1], &[l2_segment(b"first"), delayed_segment()]),
+                batch([0, 0, 0, 0, 2], &[l2_segment(b"second"), delayed_segment()]),
+            ],
+            delayed: vec![delayed_msg(111), delayed_msg(222)],
+            ..Default::default()
+        };
+        let da = no_da();
+        let mut mux = make_mux(backend, &da);
+
+        let a = mux.pop().await.expect("first batch l2");
+        assert_eq!(a.message.l2_msg.as_ref(), b"first");
+        let d0 = mux.pop().await.expect("first batch delayed");
+        assert_eq!(d0.message.header.timestamp, 111);
+        assert_eq!(d0.delayed_messages_read, 1);
+
+        // First batch is exhausted; this pop must roll over to the second,
+        // with the delayed counter carried across the boundary.
+        let b = mux.pop().await.expect("second batch l2");
+        assert_eq!(b.message.l2_msg.as_ref(), b"second");
+        assert_eq!(b.delayed_messages_read, 1);
+        let d1 = mux.pop().await.expect("second batch delayed");
+        assert_eq!(d1.message.header.timestamp, 222);
+        assert_eq!(d1.delayed_messages_read, 2);
+    }
+
+    #[tokio::test]
+    async fn delayed_counter_starting_above_zero_reads_correct_message() {
+        let backend = MockBackend {
+            batches: vec![batch([0, 0, 0, 0, 3], &[delayed_segment()])],
+            delayed: vec![delayed_msg(111), delayed_msg(222), delayed_msg(333)],
+            ..Default::default()
+        };
+        let da = no_da();
+        let mut mux =
+            InboxMultiplexer::new(backend, 2, &da, DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE);
+
+        let d = mux.pop().await.expect("delayed pop");
+        assert_eq!(d.message.header.timestamp, 333);
+        assert_eq!(d.delayed_messages_read, 3);
     }
 
     #[tokio::test]

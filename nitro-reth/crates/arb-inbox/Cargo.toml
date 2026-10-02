@@ -8,6 +8,7 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
+num_enum.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
