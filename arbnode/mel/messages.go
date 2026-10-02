@@ -52,7 +52,7 @@ type DelayedInboxMessage struct {
 }
 
 func (m *DelayedInboxMessage) AfterInboxAcc() common.Hash {
-	msgHash := crypto.Keccak256Hash(messageHashPreimage(m.Message))
+	msgHash := crypto.Keccak256Hash(delayedMessageHashPreimage(m.Message))
 	return crypto.Keccak256Hash(DelayedAccPreimage(m.BeforeInboxAcc, msgHash))
 }
 

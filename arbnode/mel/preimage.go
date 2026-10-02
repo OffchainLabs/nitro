@@ -17,9 +17,9 @@ import (
 )
 
 const (
-	// MessageHashPreimageLength is the length of Messages.messageHash's preimage: kind 1 +
+	// DelayedMessageHashPreimageLength is the length of Messages.messageHash's preimage: kind 1 +
 	// sender 20 + blockNumber 8 + timestamp 8 + inboxSeqNum 32 + baseFeeL1 32 + dataHash 32.
-	MessageHashPreimageLength = 133
+	DelayedMessageHashPreimageLength = 133
 	// BatchAccPreimageLength is the length of sequencerInboxAccs[n]'s preimage:
 	// beforeAcc || dataHash || delayedAcc.
 	BatchAccPreimageLength = 3 * common.HashLength
@@ -28,27 +28,27 @@ const (
 	DelayedAccPreimageLength = 2 * common.HashLength
 )
 
-// MessageHashDataHashOffset is where keccak256(L2msg) starts in a messageHash preimage. It is the
-// only route from the accumulator chain to a message body.
-const MessageHashDataHashOffset = MessageHashPreimageLength - common.HashLength
+// DelayedMessageHashDataHashOffset is where keccak256(L2msg) starts in a messageHash preimage. It
+// is the only route from the accumulator chain to a message body.
+const DelayedMessageHashDataHashOffset = DelayedMessageHashPreimageLength - common.HashLength
 
-// MessageHashPreimage returns the preimage of Messages.messageHash, which delayedInboxAccs commits
-// to. Unlike L1IncomingMessage.Serialize, the poster is 20 bytes and the body is replaced by
-// keccak256(L2msg).
-func MessageHashPreimage(msg *arbostypes.L1IncomingMessage) ([]byte, error) {
+// DelayedMessageHashPreimage returns the preimage of Messages.messageHash, which delayedInboxAccs
+// commits to. Unlike L1IncomingMessage.Serialize, the poster is 20 bytes and the body is replaced
+// by keccak256(L2msg).
+func DelayedMessageHashPreimage(msg *arbostypes.L1IncomingMessage) ([]byte, error) {
 	if msg.Header.RequestId == nil {
 		return nil, fmt.Errorf("cannot hash L1IncomingMessage without RequestId")
 	}
 	if msg.Header.L1BaseFee == nil {
 		return nil, fmt.Errorf("cannot hash L1IncomingMessage without L1BaseFee")
 	}
-	return messageHashPreimage(msg), nil
+	return delayedMessageHashPreimage(msg), nil
 }
 
-// messageHashPreimage packs without the nil checks, for AfterInboxAcc, which has no error to
-// return and has always assumed a fully populated header.
-func messageHashPreimage(msg *arbostypes.L1IncomingMessage) []byte {
-	preimage := make([]byte, 0, MessageHashPreimageLength)
+// delayedMessageHashPreimage packs without the nil checks, for AfterInboxAcc, which has no error
+// to return and has always assumed a fully populated header.
+func delayedMessageHashPreimage(msg *arbostypes.L1IncomingMessage) []byte {
+	preimage := make([]byte, 0, DelayedMessageHashPreimageLength)
 	preimage = append(preimage, msg.Header.Kind)
 	preimage = append(preimage, msg.Header.Poster.Bytes()...)
 	preimage = append(preimage, arbmath.UintToBytes(msg.Header.BlockNumber)...)
@@ -89,9 +89,8 @@ func DelayedAccPreimage(prevAcc, msgHash common.Hash) []byte {
 	return preimage
 }
 
-// SplitPreimage is DelayedAccPreimage's inverse: it splits a two-hash preimage into its left
-// (previous accumulator) and right (message hash) halves.
-func SplitPreimage(preimage []byte) (left, right common.Hash, err error) {
+// SplitDelayedAccPreimage is DelayedAccPreimage's inverse.
+func SplitDelayedAccPreimage(preimage []byte) (prevAcc, msgHash common.Hash, err error) {
 	if len(preimage) != DelayedAccPreimageLength {
 		return common.Hash{}, common.Hash{}, fmt.Errorf(
 			"invalid preimage length: %d, wanted %d", len(preimage), DelayedAccPreimageLength)

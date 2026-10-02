@@ -34,11 +34,11 @@ func testMessage(seqNum uint64) *arbostypes.L1IncomingMessage {
 
 // A replay resolving messageHash out of delayedInboxAccs depends on both the fixed width and the
 // trailing keccak256(messageData).
-func TestMessageHashPreimage_Layout(t *testing.T) {
+func TestDelayedMessageHashPreimage_Layout(t *testing.T) {
 	msg := testMessage(3)
-	preimage, err := MessageHashPreimage(msg)
+	preimage, err := DelayedMessageHashPreimage(msg)
 	require.NoError(t, err)
-	require.Len(t, preimage, MessageHashPreimageLength)
+	require.Len(t, preimage, DelayedMessageHashPreimageLength)
 	// Every field at its offset: the adjacent same-width pairs (blockNumber/timestamp,
 	// inboxSeqNum/baseFeeL1) are where a transposition would otherwise go unnoticed.
 	require.Equal(t, msg.Header.Kind, preimage[0])
@@ -46,29 +46,29 @@ func TestMessageHashPreimage_Layout(t *testing.T) {
 	require.Equal(t, msg.Header.BlockNumber, binary.BigEndian.Uint64(preimage[21:29]))
 	require.Equal(t, msg.Header.Timestamp, binary.BigEndian.Uint64(preimage[29:37]))
 	require.Equal(t, msg.Header.RequestId.Bytes(), preimage[37:69], "inboxSeqNum is the RequestId")
-	require.Equal(t, common.BigToHash(msg.Header.L1BaseFee).Bytes(), preimage[69:MessageHashDataHashOffset])
-	require.Equal(t, crypto.Keccak256(msg.L2msg), preimage[MessageHashDataHashOffset:], "body is replaced by its hash")
+	require.Equal(t, common.BigToHash(msg.Header.L1BaseFee).Bytes(), preimage[69:DelayedMessageHashDataHashOffset])
+	require.Equal(t, crypto.Keccak256(msg.L2msg), preimage[DelayedMessageHashDataHashOffset:], "body is replaced by its hash")
 }
 
-func TestMessageHashPreimage_RejectsIncompleteHeader(t *testing.T) {
+func TestDelayedMessageHashPreimage_RejectsIncompleteHeader(t *testing.T) {
 	noRequestId := testMessage(3)
 	noRequestId.Header = &arbostypes.L1IncomingMessageHeader{L1BaseFee: big.NewInt(1)}
-	_, err := MessageHashPreimage(noRequestId)
+	_, err := DelayedMessageHashPreimage(noRequestId)
 	require.Error(t, err)
 
 	requestId := common.BigToHash(big.NewInt(1))
 	noBaseFee := testMessage(3)
 	noBaseFee.Header = &arbostypes.L1IncomingMessageHeader{RequestId: &requestId}
-	_, err = MessageHashPreimage(noBaseFee)
+	_, err = DelayedMessageHashPreimage(noBaseFee)
 	require.Error(t, err)
 }
 
 // Pins the packing to the accumulator math the replay relies on; if they diverge, a replay walking
 // delayedInboxAccs resolves the messageHash to nothing.
-func TestMessageHashPreimage_MatchesAccumulator(t *testing.T) {
+func TestDelayedMessageHashPreimage_MatchesAccumulator(t *testing.T) {
 	msg := testMessage(3)
 	beforeAcc := common.HexToHash("0xfeed")
-	preimage, err := MessageHashPreimage(msg)
+	preimage, err := DelayedMessageHashPreimage(msg)
 	require.NoError(t, err)
 
 	delayed := &DelayedInboxMessage{BeforeInboxAcc: beforeAcc, Message: msg}
@@ -82,12 +82,12 @@ func TestDelayedAccPreimage_RoundTrips(t *testing.T) {
 	preimage := DelayedAccPreimage(prevAcc, msgHash)
 	require.Len(t, preimage, DelayedAccPreimageLength)
 
-	gotPrev, gotMsgHash, err := SplitPreimage(preimage)
+	gotPrev, gotMsgHash, err := SplitDelayedAccPreimage(preimage)
 	require.NoError(t, err)
 	require.Equal(t, prevAcc, gotPrev)
 	require.Equal(t, msgHash, gotMsgHash)
 
-	_, _, err = SplitPreimage(preimage[:len(preimage)-1])
+	_, _, err = SplitDelayedAccPreimage(preimage[:len(preimage)-1])
 	require.Error(t, err, "a short preimage must not split")
 }
 

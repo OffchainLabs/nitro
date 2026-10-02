@@ -567,7 +567,7 @@ func (v *StatelessBlockValidator) recordDelayedMsgPreimages(
 	if err != nil {
 		return err
 	}
-	msgHashPreimage, err := mel.MessageHashPreimage(msg)
+	msgHashPreimage, err := mel.DelayedMessageHashPreimage(msg)
 	if err != nil {
 		return fmt.Errorf("error hashing delayed msg %d for proving: %w", delayedMsgNum, err)
 	}

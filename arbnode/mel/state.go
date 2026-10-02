@@ -217,7 +217,7 @@ func (s *State) PourDelayedInboxToOutbox() error {
 		if err != nil {
 			return fmt.Errorf("error resolving inbox preimage during pour at position %d: %w", i, err)
 		}
-		prevAcc, msgHash, err := SplitPreimage(result)
+		prevAcc, msgHash, err := SplitDelayedAccPreimage(result)
 		if err != nil {
 			return fmt.Errorf("inbox preimage at position %d: %w", i, err)
 		}
@@ -254,7 +254,7 @@ func (s *State) PopDelayedOutbox() (common.Hash, error) {
 	if err != nil {
 		return common.Hash{}, fmt.Errorf("error resolving outbox preimage, delayedMsgPreimages of size: %d, seenCount: %d, readCount: %d, err: %w", s.delayedMsgPreimages.Size(), s.DelayedMessagesSeen, s.DelayedMessagesRead, err)
 	}
-	prevOutbox, msgHash, err := SplitPreimage(result)
+	prevOutbox, msgHash, err := SplitDelayedAccPreimage(result)
 	if err != nil {
 		return common.Hash{}, fmt.Errorf("outbox preimage: %w", err)
 	}
