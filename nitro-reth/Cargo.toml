@@ -16,6 +16,7 @@ members = [
     "crates/arb-precompiles",
     "crates/arb-node",
     "crates/arb-payload",
+    "crates/arb-chain-state",
     "crates/arb-rpc",
     "crates/arb-txpool",
     "crates/arb-wavmio",
@@ -65,6 +66,7 @@ arb-evm = { path = "crates/arb-evm" }
 arb-precompiles = { path = "crates/arb-precompiles" }
 arb-node = { path = "crates/arb-node" }
 arb-payload = { path = "crates/arb-payload" }
+arb-chain-state = { path = "crates/arb-chain-state" }
 arb-rpc = { path = "crates/arb-rpc" }
 arb-txpool = { path = "crates/arb-txpool" }
 arb-wavmio = { path = "crates/arb-wavmio" }
