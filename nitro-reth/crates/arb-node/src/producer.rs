@@ -708,7 +708,8 @@ where
                         parent_arbos_version,
                         report,
                         &input.message,
-                    );
+                    )
+                    .map_err(|e| BlockProducerError::Parse(e.to_string()))?;
                     let transaction_start = Instant::now();
                     execute_and_commit_tx(&mut executor, &report_tx, "BatchPostingReport")?;
                     self.engine_metrics
