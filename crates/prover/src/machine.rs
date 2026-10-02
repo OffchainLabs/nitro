@@ -3642,10 +3642,34 @@ impl Machine {
 mod global_state_tests {
     use super::*;
 
-    fn bytes32(byte: u8) -> Bytes32 {
-        let mut b = [0u8; 32];
-        b[0] = byte;
-        b.into()
+    #[test]
+    fn global_state_hash_matches_contract_hash() {
+        // GlobalState.sol computes keccak256(abi.encodePacked("Global state:",
+        // bytes32Vals[0], bytes32Vals[1], u64Vals[0], u64Vals[1])). Reproduce with:
+        //   cast keccak $(cast abi-encode --packed "f(string,bytes32,bytes32,uint64,uint64)" \
+        //     "Global state:" \
+        //     0xde00000000000000000000000000000000000000000000000000000000000000 \
+        //     0xad00000000000000000000000000000000000000000000000000000000000000 \
+        //     0x1234567887654321 0x1122334455667788)
+        let expected: Bytes32 = "13336c3f22b512850d046b0321a68dd4b5358d8b33145a543238fc0c2e9d22b1"
+            .parse()
+            .unwrap();
+        assert_eq!(sample_global_state().hash(), expected);
+    }
+
+    #[cfg(feature = "native")]
+    #[test]
+    fn global_state_serialize_matches_contract_deserialize_layout() {
+        // Deserialize.globalState reads each bytes32 in order, then each u64 as
+        // 8 big-endian bytes.
+        let expected = hex::decode(
+            "de00000000000000000000000000000000000000000000000000000000000000\
+             ad00000000000000000000000000000000000000000000000000000000000000\
+             1234567887654321\
+             1122334455667788",
+        )
+        .unwrap();
+        assert_eq!(sample_global_state().serialize(), expected);
     }
 
     #[test]
@@ -3684,6 +3708,21 @@ mod global_state_tests {
 
         let expected = crypto::keccak_seq(&[b"Machine errored:", global_state.hash().as_ref()]);
         assert_eq!(mach.hash(), expected);
+    }
+
+    // --- Helpers ---
+
+    fn sample_global_state() -> GlobalState {
+        GlobalState {
+            bytes32_vals: [bytes32(0xDE), bytes32(0xAD)],
+            u64_vals: [0x1234_5678_8765_4321, 0x1122_3344_5566_7788],
+        }
+    }
+
+    fn bytes32(byte: u8) -> Bytes32 {
+        let mut b = [0u8; 32];
+        b[0] = byte;
+        b.into()
     }
 }
 
