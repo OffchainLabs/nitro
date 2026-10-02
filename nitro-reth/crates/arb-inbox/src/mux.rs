@@ -567,8 +567,7 @@ mod tests {
             ..Default::default()
         };
         let da = no_da();
-        let mut mux =
-            InboxMultiplexer::new(backend, 2, &da, DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE);
+        let mut mux = InboxMultiplexer::new(backend, 2, &da, DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE);
 
         let d = mux.pop().await.expect("delayed pop");
         assert_eq!(d.message.header.timestamp, 333);

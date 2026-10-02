@@ -293,15 +293,15 @@ pub fn build_batch_posting_report_tx(
     let legacy_gas = match (&message.batch_data_stats, message.legacy_batch_gas_cost) {
         (Some(stats), stored) => {
             let computed = legacy_cost_for_stats(stats);
-            if let Some(stored) = stored {
-                if stored != computed {
-                    tracing::error!(
-                        local = computed,
-                        legacy = stored,
-                        timestamp = report.batch_timestamp,
-                        "legacy gas doesn't fit local compute"
-                    );
-                }
+            if let Some(stored) = stored
+                && stored != computed
+            {
+                tracing::error!(
+                    local = computed,
+                    legacy = stored,
+                    timestamp = report.batch_timestamp,
+                    "legacy gas doesn't fit local compute"
+                );
             }
             computed
         }
