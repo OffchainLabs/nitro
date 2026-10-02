@@ -531,4 +531,20 @@ mod tests {
         assert!(msg.batch_data_stats.is_none());
         assert_eq!(msg.legacy_batch_gas_cost, Some(42));
     }
+
+    #[test]
+    fn fill_overwrites_stale_legacy_cost_on_successful_fetch() {
+        let batch = b"batch".to_vec();
+        let mut msg = report_msg(&batch);
+        msg.legacy_batch_gas_cost = Some(42); // stale: disagrees with the batch
+
+        msg.fill_in_batch_gas_fields(|_| Ok(batch.clone()))
+            .expect("fill");
+
+        let stats = msg.batch_data_stats.expect("stats filled");
+        assert_eq!(stats, get_data_stats(&batch));
+        let recomputed = legacy_cost_for_stats(&stats);
+        assert_ne!(recomputed, 42);
+        assert_eq!(msg.legacy_batch_gas_cost, Some(recomputed));
+    }
 }
