@@ -29,7 +29,9 @@ type SyncMonitor struct {
 	config              func() *SyncMonitorConfig
 	txStreamer          *TransactionStreamer
 	coordinator         *SeqCoordinator
+	feedInputEnabled    bool
 	initialized         bool
+	startedAt           time.Time
 	syncProgressFetcher MessageSyncProgressFetcher
 
 	syncTargetLock sync.Mutex
@@ -44,11 +46,13 @@ func NewSyncMonitor(config func() *SyncMonitorConfig) *SyncMonitor {
 }
 
 type SyncMonitorConfig struct {
-	MsgLag time.Duration `koanf:"msg-lag"`
+	MsgLag          time.Duration `koanf:"msg-lag"`
+	FeedWaitTimeout time.Duration `koanf:"feed-wait-timeout"`
 }
 
 var DefaultSyncMonitorConfig = SyncMonitorConfig{
-	MsgLag: time.Second,
+	MsgLag:          time.Second,
+	FeedWaitTimeout: 5 * time.Minute,
 }
 
 var TestSyncMonitorConfig = SyncMonitorConfig{
@@ -57,13 +61,25 @@ var TestSyncMonitorConfig = SyncMonitorConfig{
 
 func SyncMonitorConfigAddOptions(prefix string, f *pflag.FlagSet) {
 	f.Duration(prefix+".msg-lag", DefaultSyncMonitorConfig.MsgLag, "allowed msg lag while still considered in sync")
+	f.Duration(prefix+".feed-wait-timeout", DefaultSyncMonitorConfig.FeedWaitTimeout, "on a node with a feed input and no sequencer coordinator, how long after startup to report not synced while waiting for the first feed message, since until then the sync target only reflects the local database and L1 (0 disables the wait)")
 }
 
-func (s *SyncMonitor) Initialize(syncProgressFetcher MessageSyncProgressFetcher, txStreamer *TransactionStreamer, coordinator *SeqCoordinator) {
+func (s *SyncMonitor) Initialize(syncProgressFetcher MessageSyncProgressFetcher, txStreamer *TransactionStreamer, coordinator *SeqCoordinator, feedInputEnabled bool) {
 	s.syncProgressFetcher = syncProgressFetcher
 	s.txStreamer = txStreamer
 	s.coordinator = coordinator
+	s.feedInputEnabled = feedInputEnabled
 	s.initialized = true
+}
+
+// waitingForFeed reports whether the node relies on the feed for messages
+// newer than L1 but has not received any yet. A coordinator reads the remote
+// message count from redis on every sync target update, so it never waits.
+func (s *SyncMonitor) waitingForFeed() bool {
+	if !s.feedInputEnabled || s.coordinator != nil || s.txStreamer.ReceivedFeedMessage() {
+		return false
+	}
+	return time.Since(s.startedAt) < s.config().FeedWaitTimeout
 }
 
 func (s *SyncMonitor) updateSyncTarget(ctx context.Context) time.Duration {
@@ -163,6 +179,9 @@ func (s *SyncMonitor) FullSyncProgressMap() map[string]interface{} {
 	res["msgCount"] = msgCount
 
 	res["feedPendingMessageCount"] = s.txStreamer.FeedPendingMessageCount()
+	if s.waitingForFeed() {
+		res["waitingForFirstFeedMessage"] = true
+	}
 
 	if s.syncProgressFetcher != nil {
 		progress, err := s.syncProgressFetcher.GetSyncProgress(s.GetContext())
@@ -211,6 +230,7 @@ func (s *SyncMonitor) SyncProgressMap() map[string]interface{} {
 }
 
 func (s *SyncMonitor) Start(ctx_in context.Context) {
+	s.startedAt = time.Now()
 	s.StopWaiter.Start(ctx_in, s)
 	s.CallIteratively(s.updateSyncTarget)
 }
@@ -220,6 +240,9 @@ func (s *SyncMonitor) Synced() bool {
 		return false
 	}
 	if !s.initialized {
+		return false
+	}
+	if s.waitingForFeed() {
 		return false
 	}
 	syncTarget := s.SyncTargetMessageCount()
