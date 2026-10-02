@@ -13,7 +13,10 @@ use revm::{
     precompile::{PrecompileId, PrecompileOutput, PrecompileResult},
 };
 
-use crate::{ArbPrecompileError, gas::COPY_WORD_GAS, interfaces::IArbGasInfo};
+use crate::{
+    ArbPrecompileError, charge_precompile_gas, gas::COPY_WORD_GAS, init_precompile_gas,
+    interfaces::IArbGasInfo,
+};
 
 /// ArbGasInfo precompile address (0x6c).
 pub const ARBGASINFO_ADDRESS: Address = Address::new([
@@ -34,7 +37,7 @@ pub fn create_arbgasinfo_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile
 fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResult {
     let mut gas_used = 0u64;
     let gas_limit = input.gas;
-    crate::init_precompile_gas(&mut gas_used, ctx, input.data.len());
+    init_precompile_gas(&mut gas_used, input.data.len());
 
     let call = match IArbGasInfo::ArbGasInfoCalls::abi_decode(input.data) {
         Ok(c) => c,
@@ -66,7 +69,7 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
         }
         Calls::getCurrentTxL1GasFees(_) => {
             let fee = U256::from(ctx.tx_snapshot().poster_fee);
-            crate::charge_computation(&mut gas_used, ctx, COPY_WORD_GAS);
+            charge_precompile_gas(&mut gas_used, COPY_WORD_GAS);
             Ok(PrecompileOutput::new(
                 gas_used.min(gas_limit),
                 fee.to_be_bytes::<32>().to_vec().into(),
@@ -158,7 +161,7 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
             if let Some(r) = crate::check_method_version(ctx, gas_limit, 60, 0) {
                 return r;
             }
-            handle_multi_gas_pricing_constraints(&mut input, &mut gas_used, ctx)
+            handle_multi_gas_pricing_constraints(&mut input, &mut gas_used)
         }
         Calls::getMultiGasBaseFee(_) => {
             if let Some(r) = crate::check_method_version(ctx, gas_limit, 60, 0) {
@@ -180,16 +183,11 @@ fn load_arbos(input: &mut PrecompileInput<'_>) -> Result<(), ArbPrecompileError>
     Ok(())
 }
 
-fn field_read_output(
-    gas_used: &mut u64,
-    ctx: &ArbPrecompileCtx,
-    gas_limit: u64,
-    value: U256,
-) -> PrecompileResult {
+fn field_read_output(gas_used: &mut u64, gas_limit: u64, value: U256) -> PrecompileResult {
     // init already charged the OpenArbosState read and L2Calldata; body
     // adds one storage read for the field and the result-copy as computation.
-    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
-    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS);
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         value.to_be_bytes::<32>().to_vec().into(),
@@ -214,7 +212,7 @@ fn read_l1_price_per_unit(
         .l1_pricing_state
         .price_per_unit(internals)
         .map_err(ArbPrecompileError::fatal)?;
-    field_read_output(gas_used, ctx, gas_limit, value)
+    field_read_output(gas_used, gas_limit, value)
 }
 
 fn read_l1_inertia(
@@ -233,7 +231,7 @@ fn read_l1_inertia(
         .l1_pricing_state
         .inertia(internals)
         .map_err(ArbPrecompileError::fatal)?;
-    field_read_output(gas_used, ctx, gas_limit, U256::from(value))
+    field_read_output(gas_used, gas_limit, U256::from(value))
 }
 
 fn read_l1_per_unit_reward(
@@ -252,7 +250,7 @@ fn read_l1_per_unit_reward(
         .l1_pricing_state
         .per_unit_reward(internals)
         .map_err(ArbPrecompileError::fatal)?;
-    field_read_output(gas_used, ctx, gas_limit, U256::from(value))
+    field_read_output(gas_used, gas_limit, U256::from(value))
 }
 
 fn read_l1_pay_rewards_to(
@@ -271,12 +269,7 @@ fn read_l1_pay_rewards_to(
         .l1_pricing_state
         .pay_rewards_to(internals)
         .map_err(ArbPrecompileError::fatal)?;
-    field_read_output(
-        gas_used,
-        ctx,
-        gas_limit,
-        U256::from_be_slice(addr.as_slice()),
-    )
+    field_read_output(gas_used, gas_limit, U256::from_be_slice(addr.as_slice()))
 }
 
 fn read_l1_last_surplus(
@@ -300,7 +293,7 @@ fn read_l1_last_surplus(
     } else {
         magnitude
     };
-    field_read_output(gas_used, ctx, gas_limit, raw)
+    field_read_output(gas_used, gas_limit, raw)
 }
 
 fn read_l1_per_batch_gas_cost(
@@ -319,7 +312,7 @@ fn read_l1_per_batch_gas_cost(
         .l1_pricing_state
         .per_batch_gas_cost(internals)
         .map_err(ArbPrecompileError::fatal)?;
-    field_read_output(gas_used, ctx, gas_limit, U256::from(value as u64))
+    field_read_output(gas_used, gas_limit, U256::from(value as u64))
 }
 
 fn read_l1_amortized_cost_cap_bips(
@@ -338,7 +331,7 @@ fn read_l1_amortized_cost_cap_bips(
         .l1_pricing_state
         .amortized_cost_cap_bips(internals)
         .map_err(ArbPrecompileError::fatal)?;
-    field_read_output(gas_used, ctx, gas_limit, U256::from(value))
+    field_read_output(gas_used, gas_limit, U256::from(value))
 }
 
 fn read_l1_equilibration_units(
@@ -357,7 +350,7 @@ fn read_l1_equilibration_units(
         .l1_pricing_state
         .equilibration_units(internals)
         .map_err(ArbPrecompileError::fatal)?;
-    field_read_output(gas_used, ctx, gas_limit, value)
+    field_read_output(gas_used, gas_limit, value)
 }
 
 fn read_l1_last_update_time(
@@ -376,7 +369,7 @@ fn read_l1_last_update_time(
         .l1_pricing_state
         .last_update_time(internals)
         .map_err(ArbPrecompileError::fatal)?;
-    field_read_output(gas_used, ctx, gas_limit, U256::from(value))
+    field_read_output(gas_used, gas_limit, U256::from(value))
 }
 
 fn read_l1_funds_due_for_rewards(
@@ -395,7 +388,7 @@ fn read_l1_funds_due_for_rewards(
         .l1_pricing_state
         .funds_due_for_rewards(internals)
         .map_err(ArbPrecompileError::fatal)?;
-    field_read_output(gas_used, ctx, gas_limit, value)
+    field_read_output(gas_used, gas_limit, value)
 }
 
 fn read_l1_units_since_update(
@@ -414,7 +407,7 @@ fn read_l1_units_since_update(
         .l1_pricing_state
         .units_since_update(internals)
         .map_err(ArbPrecompileError::fatal)?;
-    field_read_output(gas_used, ctx, gas_limit, U256::from(value))
+    field_read_output(gas_used, gas_limit, U256::from(value))
 }
 
 fn read_l1_fees_available(
@@ -433,7 +426,7 @@ fn read_l1_fees_available(
         .l1_pricing_state
         .l1_fees_available(internals)
         .map_err(ArbPrecompileError::fatal)?;
-    field_read_output(gas_used, ctx, gas_limit, value)
+    field_read_output(gas_used, gas_limit, value)
 }
 
 // ── L2 pricing field readers ────────────────────────────────────────
@@ -454,7 +447,7 @@ fn read_l2_min_base_fee(
         .l2_pricing_state
         .min_base_fee_wei(internals)
         .map_err(ArbPrecompileError::fatal)?;
-    field_read_output(gas_used, ctx, gas_limit, value)
+    field_read_output(gas_used, gas_limit, value)
 }
 
 fn read_l2_gas_backlog(
@@ -473,7 +466,7 @@ fn read_l2_gas_backlog(
         .l2_pricing_state
         .gas_backlog(internals)
         .map_err(ArbPrecompileError::fatal)?;
-    field_read_output(gas_used, ctx, gas_limit, U256::from(value))
+    field_read_output(gas_used, gas_limit, U256::from(value))
 }
 
 fn read_l2_pricing_inertia(
@@ -492,7 +485,7 @@ fn read_l2_pricing_inertia(
         .l2_pricing_state
         .pricing_inertia(internals)
         .map_err(ArbPrecompileError::fatal)?;
-    field_read_output(gas_used, ctx, gas_limit, U256::from(value))
+    field_read_output(gas_used, gas_limit, U256::from(value))
 }
 
 fn read_l2_backlog_tolerance(
@@ -511,7 +504,7 @@ fn read_l2_backlog_tolerance(
         .l2_pricing_state
         .backlog_tolerance(internals)
         .map_err(ArbPrecompileError::fatal)?;
-    field_read_output(gas_used, ctx, gas_limit, U256::from(value))
+    field_read_output(gas_used, gas_limit, U256::from(value))
 }
 
 fn read_l2_per_block_gas_limit(
@@ -530,7 +523,7 @@ fn read_l2_per_block_gas_limit(
         .l2_pricing_state
         .per_block_gas_limit(internals)
         .map_err(ArbPrecompileError::fatal)?;
-    field_read_output(gas_used, ctx, gas_limit, U256::from(value))
+    field_read_output(gas_used, gas_limit, U256::from(value))
 }
 
 fn read_l2_per_tx_gas_limit(
@@ -549,7 +542,7 @@ fn read_l2_per_tx_gas_limit(
         .l2_pricing_state
         .per_tx_gas_limit(internals)
         .map_err(ArbPrecompileError::fatal)?;
-    field_read_output(gas_used, ctx, gas_limit, U256::from(value))
+    field_read_output(gas_used, gas_limit, U256::from(value))
 }
 
 // ── Compound handlers ───────────────────────────────────────────────
@@ -603,8 +596,8 @@ fn handle_l1_pricing_surplus(
 
     // body reads (init covers the OpenArbosState).
     let body_sloads = if arbos_version >= 10 { 3 } else { 2 };
-    crate::charge_storage_read(gas_used, ctx, body_sloads * STORAGE_READ_GAS);
-    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS);
+    charge_precompile_gas(gas_used, body_sloads * STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         surplus.to_be_bytes::<32>().to_vec().into(),
@@ -678,8 +671,8 @@ fn handle_prices_in_wei(
     // body reads (1 pre-v4, 2 v4+); copy for result words (6).
     let _ = data_len;
     let body_sloads = if read_min_base { 2 } else { 1 };
-    crate::charge_storage_read(gas_used, ctx, body_sloads * STORAGE_READ_GAS);
-    crate::charge_computation(gas_used, ctx, 6 * COPY_WORD_GAS);
+    charge_precompile_gas(gas_used, body_sloads * STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, 6 * COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),
@@ -715,8 +708,8 @@ fn handle_gas_accounting_params(
     out.extend_from_slice(&limit_word.to_be_bytes::<32>());
     out.extend_from_slice(&limit_word.to_be_bytes::<32>());
 
-    crate::charge_storage_read(gas_used, ctx, 2 * STORAGE_READ_GAS);
-    crate::charge_computation(gas_used, ctx, 3 * COPY_WORD_GAS);
+    charge_precompile_gas(gas_used, 2 * STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, 3 * COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),
@@ -780,8 +773,8 @@ fn handle_prices_in_arbgas(
 
     // body reads (1 SLOAD for L1 price). l2GasPrice comes from evm.Context.BaseFee (free).
     let _ = data_len;
-    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
-    crate::charge_computation(gas_used, ctx, 3 * COPY_WORD_GAS);
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, 3 * COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),
@@ -790,9 +783,9 @@ fn handle_prices_in_arbgas(
 
 // ── Constraint getters (ArbOS v50+) ─────────────────────────────────
 
-/// Index of `ResourceKindSingleDim` — special-cased to fall back to the
-/// global L2 base fee in `getMultiGasBaseFee`.
-const RESOURCE_KIND_SINGLE_DIM: u64 = 6;
+/// Number of resource kinds in the multi-gas pricing model, and so the width of
+/// `getMultiGasBaseFee`'s result.
+const MULTI_GAS_RESOURCE_KINDS: u64 = 9;
 
 /// Returns `[][3]uint64` — (target, adjustmentWindow, backlog) per constraint.
 fn handle_gas_pricing_constraints(
@@ -841,163 +834,68 @@ fn handle_gas_pricing_constraints(
     let result_words = (out.len() as u64).div_ceil(32);
     // Subtract the OpenArbosState SLOAD already covered by init.
     let body_sloads = sloads.saturating_sub(1);
-    crate::charge_storage_read(gas_used, ctx, body_sloads * STORAGE_READ_GAS);
-    crate::charge_computation(gas_used, ctx, result_words * COPY_WORD_GAS);
+    charge_precompile_gas(gas_used, body_sloads * STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, result_words * COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),
     ))
 }
 
-/// Returns `[]MultiGasConstraint` ABI-encoded.
-///
-/// MultiGasConstraint = (WeightedResource[] resources, uint32 adjustmentWindowSecs,
-///                        uint64 targetPerSec, uint64 backlog)
-/// WeightedResource   = (uint8 resource, uint64 weight)
+/// Returns an empty `[]MultiGasConstraint`. Multi-gas pricing is not supported
+/// and no chain ever configured a constraint. The constraint-count read is still
+/// charged so ArbOS 60 blocks replay identically.
 fn handle_multi_gas_pricing_constraints(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
-    ctx: &ArbPrecompileCtx,
 ) -> PrecompileResult {
-    use arb_primitives::multigas::ResourceKind;
     let gas_limit = input.gas;
     load_arbos(input)?;
 
-    let internals = input.internals_mut();
-    let arb_state = ctx
-        .block
-        .arbos_state(internals)
-        .map_err(ArbPrecompileError::fatal)?;
-
-    let count = arb_state
-        .l2_pricing_state
-        .multi_gas_constraints_length(internals)
-        .map_err(ArbPrecompileError::fatal)?;
-    let mut sloads: u64 = 2; // OAS + vec length
-
-    struct ConstraintData {
-        target: u64,
-        window: u32,
-        backlog: u64,
-        resources: Vec<(u8, u64)>,
-    }
-    let mut constraints = Vec::with_capacity(count as usize);
-
-    for i in 0..count {
-        let constraint = arb_state.l2_pricing_state.open_multi_gas_constraint_at(i);
-        let target = constraint
-            .target(internals)
-            .map_err(ArbPrecompileError::fatal)?;
-        let window = constraint
-            .adjustment_window(internals)
-            .map_err(ArbPrecompileError::fatal)?;
-        let backlog = constraint
-            .backlog(internals)
-            .map_err(ArbPrecompileError::fatal)?;
-        sloads += 3;
-
-        let mut resources = Vec::new();
-        for kind in ResourceKind::ALL {
-            let weight = constraint
-                .resource_weight(internals, kind)
-                .map_err(ArbPrecompileError::fatal)?;
-            sloads += 1;
-            if weight > 0 {
-                resources.push((kind as u8, weight));
-            }
-        }
-        constraints.push(ConstraintData {
-            target,
-            window,
-            backlog,
-            resources,
-        });
-    }
-
-    let n = constraints.len();
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(64);
     out.extend_from_slice(&U256::from(32u64).to_be_bytes::<32>());
-    out.extend_from_slice(&U256::from(n).to_be_bytes::<32>());
-
-    let elem_sizes: Vec<usize> = constraints
-        .iter()
-        .map(|c| 4 * 32 + 32 + c.resources.len() * 64)
-        .collect();
-
-    let mut running_offset = n * 32;
-    for size in &elem_sizes {
-        out.extend_from_slice(&U256::from(running_offset).to_be_bytes::<32>());
-        running_offset += size;
-    }
-
-    for c in &constraints {
-        let m = c.resources.len();
-        out.extend_from_slice(&U256::from(4u64 * 32).to_be_bytes::<32>());
-        out.extend_from_slice(&U256::from(c.window).to_be_bytes::<32>());
-        out.extend_from_slice(&U256::from(c.target).to_be_bytes::<32>());
-        out.extend_from_slice(&U256::from(c.backlog).to_be_bytes::<32>());
-        out.extend_from_slice(&U256::from(m).to_be_bytes::<32>());
-        for &(kind, weight) in &c.resources {
-            out.extend_from_slice(&U256::from(kind).to_be_bytes::<32>());
-            out.extend_from_slice(&U256::from(weight).to_be_bytes::<32>());
-        }
-    }
+    out.extend_from_slice(&U256::ZERO.to_be_bytes::<32>());
 
     let result_words = (out.len() as u64).div_ceil(32);
-    let body_sloads = sloads.saturating_sub(1);
-    crate::charge_storage_read(gas_used, ctx, body_sloads * STORAGE_READ_GAS);
-    crate::charge_computation(gas_used, ctx, result_words * COPY_WORD_GAS);
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, result_words * COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),
     ))
 }
 
-/// Returns `uint256[]` — current-block base fee per resource kind. Reads BaseFeeWei,
-/// then per-kind fees; for `ResourceKindSingleDim` and any zero per-kind fee, falls
-/// back to BaseFeeWei.
+/// Returns `uint256[]` with the state base fee for every multi-gas resource
+/// kind. The per-kind fee reads are still charged so ArbOS 60 blocks replay
+/// identically.
 fn handle_multi_gas_base_fee(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
 ) -> PrecompileResult {
-    use arb_primitives::multigas::{NUM_RESOURCE_KIND, ResourceKind};
     let gas_limit = input.gas;
     load_arbos(input)?;
 
+    let body_sloads = MULTI_GAS_RESOURCE_KINDS + 1;
     let internals = input.internals_mut();
-    let arb_state = ctx
+    let base_fee = ctx
         .block
         .arbos_state(internals)
-        .map_err(ArbPrecompileError::fatal)?;
-
-    let base_fee_wei = arb_state
+        .map_err(ArbPrecompileError::fatal)?
         .l2_pricing_state
         .base_fee_wei(internals)
         .map_err(ArbPrecompileError::fatal)?;
-    let multi_gas_fees = arb_state.l2_pricing_state.multi_gas_fees();
 
-    let mut out = Vec::with_capacity(64 + NUM_RESOURCE_KIND * 32);
+    let mut out = Vec::with_capacity(64 + MULTI_GAS_RESOURCE_KINDS as usize * 32);
     out.extend_from_slice(&U256::from(32u64).to_be_bytes::<32>());
-    out.extend_from_slice(&U256::from(NUM_RESOURCE_KIND).to_be_bytes::<32>());
-
-    for kind in ResourceKind::ALL {
-        let raw = multi_gas_fees
-            .get_current_block_fee(internals, kind)
-            .map_err(ArbPrecompileError::fatal)?;
-        let fee = if kind as u64 == RESOURCE_KIND_SINGLE_DIM || raw == U256::ZERO {
-            base_fee_wei
-        } else {
-            raw
-        };
-        out.extend_from_slice(&fee.to_be_bytes::<32>());
+    out.extend_from_slice(&U256::from(MULTI_GAS_RESOURCE_KINDS).to_be_bytes::<32>());
+    for _ in 0..MULTI_GAS_RESOURCE_KINDS {
+        out.extend_from_slice(&base_fee.to_be_bytes::<32>());
     }
 
     let result_words = (out.len() as u64).div_ceil(32);
-    // body reads: 1 SLOAD for base_fee_wei + NUM_RESOURCE_KIND per-kind fee SLOADs.
-    let body_sloads = 1 + NUM_RESOURCE_KIND as u64;
-    crate::charge_storage_read(gas_used, ctx, body_sloads * STORAGE_READ_GAS);
-    crate::charge_computation(gas_used, ctx, result_words * COPY_WORD_GAS);
+    charge_precompile_gas(gas_used, body_sloads * STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, result_words * COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),

@@ -1,9 +1,10 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-//! A Stylus upfront-abort under a Stylus ancestor must be dimensioned (the
-//! ancestor attributes its gas), so no v60 refund is due. A Stylus caller
-//! forwards through an EVM forwarder into a fresh callee capped below its
-//! upfront cost; the sender's net charge must stay `base_fee * gas_used`.
+//! A Stylus upfront-abort under a Stylus ancestor stays in the v60 refund gas,
+//! because only an outermost Stylus frame's abort is left out, so no v60 refund
+//! is due. A Stylus caller forwards through an EVM forwarder into a fresh callee
+//! capped below its upfront cost, and the sender's net charge must stay
+//! `base_fee * gas_used`.
 
 #[cfg(target_arch = "x86_64")]
 #[unsafe(no_mangle)]
@@ -20,10 +21,7 @@ use alloy_evm::{
 };
 use alloy_primitives::{Address, B256, Bytes, Signature, U256, address, hex};
 use arb_alloy_consensus::tx::ArbInternalTx;
-use arb_evm::{
-    config::ArbEvmConfig,
-    multi_gas::{MultiGasInspector, MultiGasSink},
-};
+use arb_evm::config::ArbEvmConfig;
 use arb_primitives::{ArbTransactionSigned, signed_tx::ArbTypedTransaction};
 use arb_test_utils::{ArbosHarness, EmptyDb};
 use arbos::internal_tx::encode_start_block;
@@ -230,12 +228,7 @@ fn nested_upfront_oog_under_stylus_earns_no_refund() {
         Arc::new(block_ctx),
     )));
 
-    let sink = MultiGasSink::default();
-    let evm = evm_factory.create_evm_with_inspector(
-        harness.state(),
-        env,
-        MultiGasInspector::with_sink(sink.clone()),
-    );
+    let evm = evm_factory.create_evm(harness.state(), env);
     let exec_ctx = EthBlockExecutionCtx {
         tx_count_hint: Some(2),
         parent_hash: PARENT_HASH,
@@ -247,7 +240,6 @@ fn nested_upfront_oog_under_stylus_earns_no_refund() {
     let mut executor = cfg
         .block_executor_factory()
         .create_arb_executor(evm, exec_ctx, CHAIN_ID);
-    executor.set_multi_gas_sink(sink);
     executor.arb_ctx.block_timestamp = BLOCK_TIMESTAMP;
     executor.arb_ctx.basefee = U256::from(BASE_FEE);
     executor.arb_ctx.l2_block_number = BLOCK_NUMBER;

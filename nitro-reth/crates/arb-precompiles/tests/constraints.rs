@@ -123,40 +123,6 @@ fn set_multi_gas_pricing_calldata(
     alloy_primitives::Bytes::from(buf)
 }
 
-/// Decode `MultiGasConstraint[]` as returned by `getMultiGasPricingConstraints()`.
-/// Returns `(resources, window, target, backlog)` per struct in the outer array.
-fn decode_multi_gas_pricing_constraints(out: &[u8]) -> Vec<(Vec<(u8, u64)>, u32, u64, u64)> {
-    // Layout: outer offset(32) | length(32) | offset[](n) | struct bodies
-    assert!(out.len() >= 64);
-    let length = U256::from_be_slice(&out[32..64]).to::<u64>() as usize;
-    let offsets_base = 64;
-    let mut result = Vec::with_capacity(length);
-    for i in 0..length {
-        let offset_pos = offsets_base + i * 32;
-        let offset = U256::from_be_slice(&out[offset_pos..offset_pos + 32]).to::<u64>() as usize;
-        // struct start is relative to the start of the offsets area
-        let struct_start = offsets_base + offset;
-        let window =
-            U256::from_be_slice(&out[struct_start + 32..struct_start + 64]).to::<u64>() as u32;
-        let target = U256::from_be_slice(&out[struct_start + 64..struct_start + 96]).to::<u64>();
-        let backlog = U256::from_be_slice(&out[struct_start + 96..struct_start + 128]).to::<u64>();
-        let resources_offset =
-            U256::from_be_slice(&out[struct_start..struct_start + 32]).to::<u64>() as usize;
-        let resources_start = struct_start + resources_offset;
-        let num_resources =
-            U256::from_be_slice(&out[resources_start..resources_start + 32]).to::<u64>() as usize;
-        let mut resources = Vec::with_capacity(num_resources);
-        for j in 0..num_resources {
-            let r_start = resources_start + 32 + j * 64;
-            let r = U256::from_be_slice(&out[r_start..r_start + 32]).to::<u64>() as u8;
-            let w = U256::from_be_slice(&out[r_start + 32..r_start + 64]).to::<u64>();
-            resources.push((r, w));
-        }
-        result.push((resources, window, target, backlog));
-    }
-    result
-}
-
 /// Decode the `uint64[3][]` return of `getGasPricingConstraints()`.
 fn decode_gas_pricing_constraints(out: &[u8]) -> Vec<[u64; 3]> {
     // layout: offset(32) | length(32) | each elem 3*32
@@ -272,110 +238,36 @@ fn constraints_backlog_update() {
     );
 }
 
-/// A single constraint with backlog high enough to push the pricing exponent
-/// past `MaxPricingExponentBips` must revert.
+/// Multi-gas pricing is not supported, so setting any constraint reverts.
 #[test]
-fn multi_gas_constraints_cant_exceed_limit() {
+fn multi_gas_constraints_are_rejected() {
     let run = owner_fixture(60).call(
         arbowner,
-        &set_multi_gas_pricing_calldata(&[(
-            vec![(0, 1), (1, 2)], // Computation=1, StorageAccess=2
-            1,                    // adjustment window secs
-            30_000_000,           // target per sec
-            800_000_000_000,      // backlog — intentionally huge
-        )]),
+        &set_multi_gas_pricing_calldata(&[(vec![(3, 1), (1, 2)], 1, 30_000_000, 800_000)]),
     );
     let out = run.result.as_ref().expect("should return Ok(reverted)");
-    assert!(
-        out.reverted,
-        "backlog that exceeds MaxPricingExponentBips must revert"
-    );
+    assert!(out.reverted, "setting a multi-gas constraint must revert");
 }
 
-/// `getMultiGasPricingConstraints()` returns each constraint's `Resources`
-/// list sorted ascending by resource-kind id, regardless of the order the
-/// caller supplied them.
+/// Clearing the multi-gas constraints succeeds because they are always empty,
+/// and the getter reports an empty list.
 #[test]
-fn multi_gas_pricing_constraints_order() {
-    // Supply resources in deliberately unsorted order.
-    let constraints = vec![(
-        vec![(3u8, 7u64), (4u8, 5u64), (2u8, 3u64), (1u8, 1u64)],
-        1u32,
-        20_000_000u64,
-        800_000u64,
-    )];
-    let set_run = owner_fixture(60).call(arbowner, &set_multi_gas_pricing_calldata(&constraints));
-    let _ = set_run.assert_ok();
-
-    let getter = set_run.continue_into(owner_fixture(60), ARBOS_STATE_ADDRESS);
-    let run = getter.call(
-        arbgasinfo,
-        &calldata("getMultiGasPricingConstraints()", &[]),
-    );
-    let got = decode_multi_gas_pricing_constraints(run.output());
-
-    assert_eq!(got.len(), 1);
-    let (resources, _, _, _) = &got[0];
-    let kinds: Vec<u8> = resources.iter().map(|(k, _)| *k).collect();
-    for i in 1..kinds.len() {
-        assert!(
-            kinds[i - 1] < kinds[i],
-            "resources must be sorted by resource kind: got {kinds:?}"
-        );
-    }
-}
-
-/// Set two multi-gas constraints with distinct resource weights and verify the
-/// getter returns them field-by-field.
-#[test]
-fn multi_gas_constraints_storage_round_trip() {
-    let constraints = vec![
-        (
-            vec![(3u8, 1u64), (1u8, 2u64)],
-            1u32,
-            30_000_000u64,
-            800_000u64,
-        ),
-        (
-            vec![(3u8, 2u64), (1u8, 3u64)],
-            102u32,
-            15_000_000u64,
-            1_600_000u64,
-        ),
-    ];
-    let set_run = owner_fixture(60).call(arbowner, &set_multi_gas_pricing_calldata(&constraints));
+fn clearing_multi_gas_constraints_succeeds() {
+    let set_run = owner_fixture(60).call(arbowner, &set_multi_gas_pricing_calldata(&[]));
     let out = set_run
         .result
         .as_ref()
         .expect("setter should not hard-error");
-    assert!(!out.reverted, "setter unexpectedly reverted: {:?}", out);
+    assert!(!out.reverted, "clearing unexpectedly reverted: {out:?}");
 
     let getter = set_run.continue_into(owner_fixture(60), ARBOS_STATE_ADDRESS);
     let run = getter.call(
         arbgasinfo,
         &calldata("getMultiGasPricingConstraints()", &[]),
     );
-    let got = decode_multi_gas_pricing_constraints(run.output());
-
-    assert_eq!(got.len(), 2, "two constraints must be returned");
-
-    // Element 0
-    let (resources0, window0, target0, backlog0) = &got[0];
-    assert_eq!(*window0, 1);
-    assert_eq!(*target0, 30_000_000);
-    assert_eq!(*backlog0, 800_000);
-    let mut r0 = resources0.clone();
-    r0.sort_by_key(|x| x.0);
-    assert_eq!(r0, vec![(1, 2), (3, 1)]);
-
-    // Element 1
-    let (resources1, window1, target1, backlog1) = &got[1];
-    assert_eq!(*window1, 102);
-    assert_eq!(*target1, 15_000_000);
-    assert_eq!(*backlog1, 1_600_000);
-    let mut r1 = resources1.clone();
-    r1.sort_by_key(|x| x.0);
-    assert_eq!(r1, vec![(1, 3), (3, 2)]);
+    let output = run.output();
+    assert_eq!(output.len(), 64);
+    assert_eq!(U256::from_be_slice(&output[32..64]), U256::ZERO);
 }
 
 /// Replacing the constraint list must clear the old entries.
