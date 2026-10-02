@@ -16,6 +16,7 @@ path = "src/main.rs"
 alloy-consensus = { workspace = true, features = ["k256"] }
 alloy-primitives = { workspace = true }
 arb-stylus = { workspace = true }
+arbos = { workspace = true }
 wat = { workspace = true }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
@@ -28,7 +29,6 @@ nitro-brotli = { workspace = true }
 nitro-brotli = { workspace = true, features = ["link"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
-alloy-primitives = { workspace = true }
 arb-replay-abi = { workspace = true }
 caller-env = { workspace = true, features = ["brotli", "wasmer_traits"] }
 wasmer = { workspace = true, features = ["sys", "cranelift"] }

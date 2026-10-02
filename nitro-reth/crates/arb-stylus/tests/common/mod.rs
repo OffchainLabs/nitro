@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Shared fixtures for arb-stylus integration tests.
 
 // Each test target compiles its own copy and uses a subset.
