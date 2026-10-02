@@ -1,5 +1,11 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_primitives::B256;
-use arbos::programs::types::ActivationResult;
+use arbos::programs::types::{ActivationResult, EvmData, ProgParams};
+use nitro_arbutil::evm::{
+    api::{EVM_API_METHOD_REQ_OFFSET, EvmApiMethod, Gas},
+    user::{UserOutcome, UserOutcomeKind},
+};
 
 use crate::error::StylusError;
 
@@ -30,6 +36,21 @@ unsafe extern "C" {
         err_buf: *mut u8,
         err_buf_len: u32,
     ) -> u32;
+
+    /// Asks the runner whether `program_prepare` is needed for this module; nonzero means yes.
+    pub fn program_requires_prepare(module_hash_ptr: *const u8) -> u32;
+
+    /// Hands the runner the program's wasm so it can compile it for its targets; a no-op today.
+    pub fn program_prepare(
+        wasm_ptr: *const u8,
+        wasm_size: u64,
+        module_hash_ptr: *const u8,
+        codehash_ptr: *const u8,
+        max_wasm_size: u32,
+        page_limit: u32,
+        debug: u32,
+        stylus_version: u32,
+    );
 
     /// Builds the runner-side `StylusConfig`; returns the handle `new_program` consumes.
     pub fn create_stylus_config(version: u32, max_depth: u32, ink_price: u32, debug: u32) -> u64;
@@ -143,4 +164,145 @@ pub fn activate_program(
         asm_estimate,
         footprint,
     })
+}
+
+/// Port of `handleProgramPrepare`: `wasm` runs only when the runner asks for the program.
+pub fn prepare_program(
+    module_hash: &[u8; 32],
+    codehash: &[u8; 32],
+    max_wasm_size: u32,
+    page_limit: u16,
+    debug: bool,
+    stylus_version: u16,
+    wasm: impl FnOnce() -> Vec<u8>,
+) {
+    if unsafe { program_requires_prepare(module_hash.as_ptr()) } == 0 {
+        return;
+    }
+    let wasm = wasm();
+    unsafe {
+        program_prepare(
+            wasm.as_ptr(),
+            wasm.len() as u64,
+            module_hash.as_ptr(),
+            codehash.as_ptr(),
+            max_wasm_size,
+            u32::from(page_limit),
+            u32::from(debug),
+            u32::from(stylus_version),
+        )
+    }
+}
+
+/// Port of `ProgParams.createHandler`.
+fn create_config_handler(params: &ProgParams) -> u64 {
+    unsafe {
+        create_stylus_config(
+            u32::from(params.version),
+            params.max_depth,
+            params.ink_price,
+            u32::from(params.debug_mode),
+        )
+    }
+}
+
+/// Port of `EvmData.createHandler`.
+fn create_data_handler(evm_data: &EvmData) -> u64 {
+    unsafe {
+        create_evm_data_v3(
+            evm_data.arbos_version,
+            evm_data.block_basefee.as_ptr(),
+            evm_data.chain_id,
+            evm_data.block_coinbase.as_ptr(),
+            evm_data.block_gas_limit,
+            evm_data.block_number,
+            evm_data.block_timestamp,
+            evm_data.contract_address.as_ptr(),
+            evm_data.module_hash.as_ptr(),
+            evm_data.msg_sender.as_ptr(),
+            evm_data.msg_value.as_ptr(),
+            evm_data.tx_gas_price.as_ptr(),
+            evm_data.tx_origin.as_ptr(),
+            u32::from(evm_data.cached),
+            evm_data.reentrant,
+            evm_data.storage_cache_limit,
+        )
+    }
+}
+
+/// A request handler's answer: what `set_response` sends back to the program.
+pub struct Response {
+    pub result: Vec<u8>,
+    pub raw_data: Vec<u8>,
+    pub cost: Gas,
+}
+
+/// Port of `CallProgramLoop`: links and runs an activated program, answering its requests
+/// through `handler`. Returns the gas left and the program's outcome.
+pub fn call_program_loop(
+    module_hash: &[u8; 32],
+    calldata: &[u8],
+    gas: u64,
+    evm_data: &EvmData,
+    params: &ProgParams,
+    mut handler: impl FnMut(EvmApiMethod, &[u8]) -> Response,
+) -> (Gas, UserOutcome) {
+    let config_handler = create_config_handler(params);
+    let data_handler = create_data_handler(evm_data);
+    let module = unsafe {
+        new_program(
+            module_hash.as_ptr(),
+            calldata.as_ptr(),
+            calldata.len() as u32,
+            config_handler,
+            data_handler,
+            gas,
+        )
+    };
+    let mut request_id = unsafe { start_program(module) };
+    loop {
+        let mut request_len = 0u32;
+        let request_type = unsafe { get_request(request_id, &mut request_len) };
+        let mut request_data = vec![0u8; request_len as usize];
+        unsafe { get_request_data(request_id, request_data.as_mut_ptr()) };
+        if request_type < EVM_API_METHOD_REQ_OFFSET {
+            unsafe { pop() };
+            let status = UserOutcomeKind::try_from(request_type as u8).expect("bad program status");
+            let (gas_left, outs) = request_data
+                .split_first_chunk::<8>()
+                .expect("short done frame");
+            let outcome = UserOutcome::from_data(status, outs);
+            if let UserOutcome::SystemError(err) = &outcome {
+                panic!(
+                    "Stylus system error not resolved (module={}, status={}): {err}",
+                    B256::from(*module_hash),
+                    u8::from(status)
+                );
+            }
+            if params.debug_mode
+                && let UserOutcome::Failure(err) = &outcome
+            {
+                tracing::warn!(
+                    target: "stylus",
+                    module = %B256::from(*module_hash),
+                    "program failure: {err}"
+                );
+            }
+            return (Gas(u64::from_be_bytes(*gas_left)), outcome);
+        }
+        let method = EvmApiMethod::try_from(request_type - EVM_API_METHOD_REQ_OFFSET)
+            .expect("unsupported request type");
+        let response = handler(method, &request_data);
+        unsafe {
+            set_response(
+                request_id,
+                response.cost.0,
+                response.result.as_ptr(),
+                response.result.len() as u32,
+                response.raw_data.as_ptr(),
+                response.raw_data.len() as u32,
+            );
+            request_id = send_response(request_id);
+        }
+    }
 }

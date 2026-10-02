@@ -6,6 +6,7 @@ package precompiles
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"testing"
 
@@ -21,6 +22,7 @@ import (
 
 	"github.com/offchainlabs/nitro/arbos/arbosState"
 	"github.com/offchainlabs/nitro/arbos/burn"
+	"github.com/offchainlabs/nitro/arbos/storage"
 	"github.com/offchainlabs/nitro/arbos/util"
 	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/util/testhelpers"
@@ -644,5 +646,45 @@ func TestArbOwnerSettersPersistedOnChain(t *testing.T) {
 	}
 	if after.MaxWasmSize != 256*1024 {
 		Fail(t, "MaxWasmSize not persisted on-chain: got", after.MaxWasmSize)
+	}
+}
+
+func TestSetFeatureFromTime(t *testing.T) {
+	const now = uint64(1_000_000)
+	const enableAt = now + FeatureEnableDelay
+	cases := []struct {
+		name      string
+		stored    uint64
+		timestamp uint64
+		want      error
+	}{
+		{"disabled, under the delay", 0, enableAt - 1, ErrDelay},
+		{"disabled, at the delay", 0, enableAt, nil},
+		{"scheduled past the delay, shortened under it", enableAt + 10, enableAt - 1, ErrDelay},
+		{"scheduled past the delay, shortened to it", enableAt + 10, enableAt, nil},
+		{"scheduled within the delay, moved earlier", enableAt, enableAt - 1, ErrBackward},
+		{"scheduled within the delay, kept", enableAt - 5, enableAt - 5, nil},
+		{"scheduled within the delay, moved later", enableAt - 5, enableAt - 4, nil},
+		{"already enabled, moved later", now - 1, now + 1, nil},
+		{"scheduled, disabled", enableAt, 0, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			field := storage.NewMemoryBacked(burn.NewSystemBurner(nil, false)).OpenStorageBackedUint64(0)
+			Require(t, field.Set(tc.stored))
+			err := setFeatureFromTime(field, now, tc.timestamp)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("got error %v, want %v", err, tc.want)
+			}
+			want := tc.timestamp
+			if tc.want != nil {
+				want = tc.stored
+			}
+			got, err := field.Get()
+			Require(t, err)
+			if got != want {
+				t.Fatalf("stored %d, want %d", got, want)
+			}
+		})
 	}
 }

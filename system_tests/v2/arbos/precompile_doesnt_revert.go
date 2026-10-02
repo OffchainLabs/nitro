@@ -10,7 +10,6 @@ import (
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/params"
 
 	"github.com/offchainlabs/nitro/arbos/l1pricing"
@@ -40,28 +39,26 @@ func testRunArbAddressTableDoesntRevert(env *systest.Env) {
 	arbAddressTable, err := precompilesgen.NewArbAddressTable(types.ArbAddressTableAddress, env.L2.Client)
 	env.Require(err)
 
-	addr := common.BytesToAddress(crypto.Keccak256([]byte{})[:20])
-
-	exists, err := arbAddressTable.AddressExists(callOpts, addr)
+	exists, err := arbAddressTable.AddressExists(callOpts, emptyKeccakAddress)
 	env.Require(err)
 	env.True(!exists, "expected address to not exist")
 
-	tx, err := arbAddressTable.Register(&auth, addr)
+	tx, err := arbAddressTable.Register(&auth, emptyKeccakAddress)
 	env.Require(err)
 	env.L2.EnsureTxSucceeded(tx)
 
-	idx, err := arbAddressTable.Lookup(callOpts, addr)
+	idx, err := arbAddressTable.Lookup(callOpts, emptyKeccakAddress)
 	env.Require(err)
 
 	retrievedAddr, err := arbAddressTable.LookupIndex(callOpts, idx)
 	env.Require(err)
-	env.Equal(addr, retrievedAddr, "unexpected retrieved address")
+	env.Equal(emptyKeccakAddress, retrievedAddr, "unexpected retrieved address")
 
 	size, err := arbAddressTable.Size(callOpts)
 	env.Require(err)
 	env.EqualBig(big.NewInt(1), size, "unexpected address table size")
 
-	tx, err = arbAddressTable.Compress(&auth, addr)
+	tx, err = arbAddressTable.Compress(&auth, emptyKeccakAddress)
 	env.Require(err)
 	env.L2.EnsureTxSucceeded(tx)
 
@@ -101,9 +98,7 @@ func testRunArbSysDoesntRevert(env *systest.Env) {
 	arbSys, err := precompilesgen.NewArbSys(types.ArbSysAddress, env.L2.Client)
 	env.Require(err)
 
-	addr1 := common.BytesToAddress(crypto.Keccak256([]byte{})[:20])
-	addr2 := common.BytesToAddress(crypto.Keccak256([]byte{})[:20])
-	_, err = arbSys.MapL1SenderContractAddressToL2Alias(callOpts, addr1, addr2)
+	_, err = arbSys.MapL1SenderContractAddressToL2Alias(callOpts, emptyKeccakAddress, emptyKeccakAddress)
 	env.Require(err)
 }
 
@@ -136,7 +131,6 @@ func testRunArbOwnerDoesntRevert(env *systest.Env) {
 
 func testRunArbGasInfoDoesntRevert(env *systest.Env) {
 	callOpts := &bind.CallOpts{Context: env.Ctx}
-	addr := common.BytesToAddress(crypto.Keccak256([]byte{})[:20])
 
 	arbGasInfo, err := precompilesgen.NewArbGasInfo(types.ArbGasInfoAddress, env.L2.Client)
 	env.Require(err)
@@ -159,7 +153,7 @@ func testRunArbGasInfoDoesntRevert(env *systest.Env) {
 	_, _, _, err = arbGasInfo.GetPricesInArbGas(callOpts)
 	env.Require(err)
 
-	_, _, _, err = arbGasInfo.GetPricesInArbGasWithAggregator(callOpts, addr)
+	_, _, _, err = arbGasInfo.GetPricesInArbGasWithAggregator(callOpts, emptyKeccakAddress)
 	env.Require(err)
 
 	_, err = arbGasInfo.GetAmortizedCostCapBips(callOpts)
@@ -168,7 +162,7 @@ func testRunArbGasInfoDoesntRevert(env *systest.Env) {
 	_, err = arbGasInfo.GetL1FeesAvailable(callOpts)
 	env.Require(err)
 
-	_, _, _, _, _, _, err = arbGasInfo.GetPricesInWeiWithAggregator(callOpts, addr)
+	_, _, _, _, _, _, err = arbGasInfo.GetPricesInWeiWithAggregator(callOpts, emptyKeccakAddress)
 	env.Require(err)
 }
 

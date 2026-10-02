@@ -44,7 +44,7 @@ type Env struct {
 	cancel context.CancelFunc
 	// L2 is the sequencer handle. Always populated.
 	L2 *L2Handle
-	// L2Followers are the non-sequencer follower handles. Empty unless
+	// L2Followers are the follower handles. Empty unless
 	// TopologyMultiNode or TopologyStakingValidation.
 	L2Followers []*L2Handle
 	// L1 is the parent chain handle. Nil for TopologyL2Only scenarios.
@@ -132,14 +132,40 @@ func (e *Env) WaitFor(desc string, fn func() bool) {
 	e.Require(waitFor(e.Ctx, desc, fn))
 }
 
-// Follower returns the first non-sequencer follower handle.
+// l1BlocksPerPoll is how many parent-chain blocks WaitForL1State mines per
+// iteration. The devnet L1 mines on demand. A confirmation period elapses only
+// as fast as the wait mines through it.
+const l1BlocksPerPoll = 5
+
+// WaitForL1State polls fn until it reports true, mining parent-chain blocks
+// each iteration so the condition can be reached at all. Fails the test on
+// timeout, or if the scenario has no parent chain.
+func (e *Env) WaitForL1State(desc string, fn func() bool) {
+	e.t.Helper()
+	e.requireL1()
+	ctx, cancel := context.WithTimeout(e.Ctx, validationBackstop)
+	defer cancel()
+	e.Require(defaultBackoff.until(ctx, func() (bool, error) {
+		if fn() {
+			return true, nil
+		}
+		for range l1BlocksPerPoll {
+			if err := e.advanceL1ForPoll(ctx); err != nil {
+				return false, err
+			}
+		}
+		return false, nil
+	}), "waiting for %s", desc)
+}
+
+// Follower returns the first follower handle.
 func (e *Env) Follower() *L2Handle {
 	e.t.Helper()
 	e.requireFollower()
 	return e.L2Followers[0]
 }
 
-// Followers returns all non-sequencer follower handles.
+// Followers returns all follower handles.
 func (e *Env) Followers() []*L2Handle {
 	e.t.Helper()
 	e.requireFollower()
@@ -164,6 +190,9 @@ func (e *Env) requireFollower() {
 // reachable message count and agrees on the header at that height, mining an
 // L1 block while behind so batches post and heads advance.
 func (e *Env) waitFollowersSynced() error {
+	if err := e.requireRunning(); err != nil {
+		return err
+	}
 	target, err := e.L2.Consensus.TxStreamer.GetMessageCount()
 	if err != nil {
 		return err
@@ -414,7 +443,7 @@ func (e *Env) wait(ctx context.Context) {
 		if n := e.running.Load(); n > 0 {
 			failure = fmt.Sprintf("env.Wait aborted (%v): %d scenario goroutine(s) still running; their pending failures are now suppressed", context.Cause(ctx), n)
 		}
-	case <-time.After(envWaitTimeout):
+	case <-time.After(envWaitTimeout): //nolint:forbidigo // bounds a join on goroutines that may ignore ctx
 		failure = fmt.Sprintf("env.Wait timed out after %v: %d scenario goroutine(s) still running; their pending failures are now suppressed — raise envWaitTimeout and rerun to surface the real error", envWaitTimeout, e.running.Load())
 	}
 
@@ -577,7 +606,7 @@ func (g *Group) Wait() {
 		// teardown allows for exactly that case.
 		select {
 		case err = <-joined:
-		case <-time.After(envWaitTimeout):
+		case <-time.After(envWaitTimeout): //nolint:forbidigo // grace period for workers that ignore ctx
 			g.e.guarded(func() {
 				g.e.t.Errorf("env.Group.Wait aborted (%v): %d worker(s) ignored ctx and are still running",
 					context.Cause(g.parent), g.inFlight.Load())

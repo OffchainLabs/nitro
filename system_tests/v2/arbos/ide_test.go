@@ -16,6 +16,8 @@ func TestMain(m *testing.M) {
 
 func TestOwnership(t *testing.T) { systest.RunScenarios(t, ownershipTests) }
 
+func TestPrecompileMethods(t *testing.T) { systest.RunScenarios(t, precompileMethodTests) }
+
 func TestPrecompileInclusion(t *testing.T) { systest.RunScenarios(t, precompileInclusionTests) }
 
 func TestPrecompileSanity(t *testing.T) { systest.RunScenarios(t, precompileSanityTests) }

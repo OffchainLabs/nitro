@@ -32,6 +32,17 @@ pub const L2_MESSAGE_KIND_SIGNED_COMPRESSED_TX: u8 = 7;
 /// The ArbOS version at which heartbeat messages were disabled.
 pub const HEARTBEATS_DISABLED_AT: u64 = 6;
 
+/// Fields of a batch posting report delayed message.
+#[derive(Debug, Clone)]
+pub struct BatchPostingReportTransaction {
+    pub batch_timestamp: u64,
+    pub batch_poster: Address,
+    pub data_hash: B256,
+    pub batch_number: u64,
+    pub l1_base_fee_estimate: U256,
+    pub extra_gas: u64,
+}
+
 /// Represents a parsed L2 transaction from an L1 message.
 #[derive(Debug, Clone)]
 pub enum ParsedTransaction {
@@ -80,14 +91,7 @@ pub enum ParsedTransaction {
         data: Vec<u8>,
     },
     /// A batch posting report (internal tx).
-    BatchPostingReport {
-        batch_timestamp: u64,
-        batch_poster: Address,
-        data_hash: B256,
-        batch_number: u64,
-        l1_base_fee_estimate: U256,
-        extra_gas: u64,
-    },
+    BatchPostingReport(BatchPostingReportTransaction),
     /// An internal start-block transaction.
     InternalStartBlock {
         l1_block_number: u64,
@@ -488,14 +492,16 @@ fn parse_batch_posting_report(
         Err(e) => return Err(e),
     };
 
-    Ok(vec![ParsedTransaction::BatchPostingReport {
-        batch_timestamp,
-        batch_poster,
-        data_hash,
-        batch_number,
-        l1_base_fee_estimate,
-        extra_gas,
-    }])
+    Ok(vec![ParsedTransaction::BatchPostingReport(
+        BatchPostingReportTransaction {
+            batch_timestamp,
+            batch_poster,
+            data_hash,
+            batch_number,
+            l1_base_fee_estimate,
+            extra_gas,
+        },
+    )])
 }
 
 // =====================================================================
@@ -597,7 +603,7 @@ pub fn parsed_tx_to_signed(
             fee_refund_addr: *fee_refund_addr,
             retry_data: Bytes::copy_from_slice(data),
         }),
-        ParsedTransaction::BatchPostingReport { .. } => {
+        ParsedTransaction::BatchPostingReport(_) => {
             // Batch posting reports become internal txs with ABI-encoded data.
             // These are constructed by the block producer, not this function.
             return None;

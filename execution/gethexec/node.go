@@ -1002,3 +1002,7 @@ func (n *ExecutionNode) InitializeTimeboost(ctx context.Context, chainConfig *pa
 func (n *ExecutionNode) WaitingForFilteredTx(t *testing.T) ([]common.Hash, bool) {
 	return n.ExecEngine.WaitingForFilteredTx(t)
 }
+
+func (n *ExecutionNode) SubscribeWaitingForFilteredTx(t *testing.T) (<-chan struct{}, func()) {
+	return n.ExecEngine.SubscribeWaitingForFilteredTx(t)
+}

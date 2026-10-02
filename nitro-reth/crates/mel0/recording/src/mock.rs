@@ -19,11 +19,8 @@ pub struct ProofCall {
     pub block_hash: B256,
 }
 
-/// A [`ParentChainProofReader`] serving canned data.
-///
-/// Data goes in through the `with_*` builders and comes back out through the
-/// trait. Every call is logged, so tests can assert what was asked for — above
-/// all which block it was pinned to.
+/// Serves canned data, logging every call so tests can assert what was asked
+/// for — above all which block.
 #[derive(Debug, Default)]
 pub struct MockProofReader {
     headers: HashMap<B256, Header>,
@@ -38,7 +35,6 @@ impl MockProofReader {
         Self::default()
     }
 
-    /// Registers a header, indexed by its hash.
     pub fn with_header(&mut self, header: Header) -> &mut Self {
         self.headers.insert(header.hash, header);
         self
@@ -50,20 +46,16 @@ impl MockProofReader {
         self
     }
 
-    /// Answers proofs for `block_hash` from `fixture`, computed per request.
+    /// Answers proofs for `block_hash` from `fixture`, per request.
     ///
-    /// Unlike [`Self::with_proof`] a test need not enumerate the slots it will
-    /// ask for, and a slot the fixture does not hold comes back as an exclusion
-    /// proof — what a real node does, where [`Self::with_proof`] would error.
+    /// Unlike [`Self::with_proof`], the slots need not be enumerated up front,
+    /// and one the fixture lacks comes back as an exclusion proof, as a node
+    /// would serve it.
     pub fn with_state_fixture(&mut self, block_hash: B256, fixture: StateFixture) -> &mut Self {
         self.fixtures.insert(block_hash, fixture);
         self
     }
 
-    /// The proof calls made so far, in order.
-    ///
-    /// Like [`Self::set_error`] this takes `&self`, so it can be read through a
-    /// shared handle while the reader is in use.
     pub fn proof_calls(&self) -> Vec<ProofCall> {
         self.proof_calls.lock().unwrap().clone()
     }
@@ -111,8 +103,7 @@ impl ParentChainProofReader for MockProofReader {
             )));
         };
 
-        // A real node echoes one storage proof per requested key, in request
-        // order. Reproduce that, so callers' alignment checks are exercised.
+        // One storage proof per requested key, in order, as a node returns.
         let mut storage_proof = Vec::with_capacity(keys.len());
         for key in &keys {
             let Some(sp) = stored

@@ -1,16 +1,19 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-//! Executes `arb-replay.wasm` under a JIT-style wasmer runner with *mocked*
-//! `arbcompress` imports. The mocks are only consistent with each other (marker
-//! framing instead of real compression), so the guest's round-trip succeeds only
-//! if both calls crossed the import boundary — silently reaching any real brotli
-//! would trap. The mocks also record the guest's arguments, pinning the ABI.
+//! Executes `arb-replay.wasm` — rewritten to the machine host ABI by
+//! `arb-replay-abi` — under a JIT-style wasmer runner with *mocked*
+//! `arbcompress`, `arbcrypto`, and `programs` imports. The mocks are only
+//! consistent with each other (marker framing instead of real compression,
+//! marker-prefixed keccak digests, a canned recovery pubkey), so the guest's
+//! sections succeed only if every call crossed the import boundary — silently
+//! reaching any real implementation would produce mismatched output. The mocks
+//! also record the guest's arguments, pinning each ABI end to end.
 
 #![cfg(not(target_family = "wasm"))]
 
 use std::{env, path::PathBuf, process::Command};
 
-use alloy_primitives::hex;
+use alloy_primitives::{Address, B256, hex};
 use caller_env::{
     ExecEnv, GuestPtr, MemAccess,
     wasip1_stub::host as wasi,
@@ -34,16 +37,20 @@ struct RunnerEnv {
     compress_params: Option<(u32, u32, Dictionary)>,
     decompress_dictionary: Option<Dictionary>,
     activation: Option<ActivationCall>,
+    requires_prepare: bool,
+    program_requires_prepare: Option<[u8; 32]>,
+    program_prepare: Option<PrepareCall>,
     fail_activation: bool,
+    keccak_preimages: Vec<Vec<u8>>,
+    ecrecover_calls: Vec<([u8; 32], [u8; 65])>,
+    fail_ecrecovery: bool,
     create_stylus_config: Option<StylusConfigCall>,
     create_evm_data: Option<EvmDataCall>,
     new_program: Option<NewProgramCall>,
     start_program: Option<u32>,
-    get_request: Option<u32>,
-    get_request_data: Option<u32>,
-    set_response: Option<SetResponseCall>,
-    send_response: Option<u32>,
-    pops: u32,
+    next_request: u32,
+    done_status: u32,
+    calls: Vec<Call>,
     wavmio: WavmioState,
 }
 
@@ -58,6 +65,18 @@ struct ActivationCall {
     page_limit: u16,
     gas: u64,
     err_buf_len: u32,
+}
+
+/// `programs.program_prepare` arguments as recorded; wasm and both hashes copied out.
+#[derive(Debug, PartialEq)]
+struct PrepareCall {
+    wasm: Vec<u8>,
+    module_hash: [u8; 32],
+    codehash: [u8; 32],
+    max_wasm_size: u32,
+    page_limit: u32,
+    debug: u32,
+    stylus_version: u32,
 }
 
 /// `programs.create_stylus_config` arguments as recorded.
@@ -109,6 +128,16 @@ struct SetResponseCall {
     raw_data: Vec<u8>,
 }
 
+/// One request-loop call as the guest made it, in order.
+#[derive(Debug, PartialEq)]
+enum Call {
+    GetRequest(u32),
+    GetRequestData(u32),
+    SetResponse(SetResponseCall),
+    SendResponse(u32),
+    Pop,
+}
+
 /// Canned results the mock runner reports back through the out-pointers.
 const MOCK_MODULE_HASH: [u8; 32] = [0x42; 32];
 const MOCK_FOOTPRINT: u16 = 77;
@@ -121,10 +150,78 @@ const MOCK_CONFIG_HANDLE: u64 = 0x1111_2222_3333_4444;
 const MOCK_EVM_DATA_HANDLE: u64 = 0x5555_6666_7777_8888;
 const MOCK_MODULE_INDEX: u32 = 7;
 const MOCK_REQUEST_ID: u32 = 0x10001;
-const MOCK_NEXT_REQUEST_ID: u32 = 0x10002;
 const MOCK_REQUEST_TYPE: u32 = 0x1000_0003;
 const MOCK_REQUEST_LEN: u32 = 96;
 const MOCK_REQUEST_DATA: [u8; MOCK_REQUEST_LEN as usize] = [0x5a; MOCK_REQUEST_LEN as usize];
+const MOCK_SYSTEM_ERROR_STATUS: u32 = 7;
+const MOCK_GAS_LEFT: u64 = 0x1234_5678;
+const MOCK_OUTS: &[u8] = b"arb-replay program output";
+/// The `programs` imports Go declares (`arbos/programs/wasm.go`, `wasm_api.go`).
+const GO_PROGRAMS_IMPORTS: [&str; 12] = [
+    "activate_v2",
+    "create_evm_data_v3",
+    "create_stylus_config",
+    "get_request",
+    "get_request_data",
+    "new_program",
+    "pop",
+    "program_prepare",
+    "program_requires_prepare",
+    "send_response",
+    "set_response",
+    "start_program",
+];
+
+/// The canned public key the ecrecovery mock always answers with.
+fn mock_pubkey() -> [u8; 65] {
+    let mut pubkey = [0x42; 65];
+    pubkey[0] = 0x04; // SEC1 uncompressed tag
+    pubkey
+}
+
+/// The keccak mock's answer: deterministically wrong (marker-prefixed), so a
+/// guest digest matching it can only have come from the host.
+fn marked_keccak(preimage: &[u8]) -> B256 {
+    alloy_primitives::keccak256([MOCK_MARKER, preimage].concat())
+}
+
+/// Mock `arbcrypto.keccak256`: records the preimage, answers marked.
+fn mock_keccak256(
+    mut ctx: FunctionEnvMut<RunnerEnv>,
+    in_buf_ptr: GuestPtr,
+    in_buf_len: u32,
+    out_buf_ptr: GuestPtr,
+) {
+    let (data, store) = ctx.data_and_store_mut();
+    let mut mem = WasmerMem::new(data.memory(), store);
+    let preimage = mem.read_slice(in_buf_ptr, in_buf_len as usize);
+    mem.write_slice(out_buf_ptr, marked_keccak(&preimage).as_slice());
+    data.keccak_preimages.push(preimage);
+}
+
+/// Mock `arbcrypto.ecrecovery`: records the arguments (pinning the 32/65-byte
+/// ABI), then answers with the canned pubkey — or the RecoveryFailed status.
+fn mock_ecrecovery(
+    mut ctx: FunctionEnvMut<RunnerEnv>,
+    hash_ptr: GuestPtr,
+    hash_len: u32,
+    sig_ptr: GuestPtr,
+    sig_len: u32,
+    pub_ptr: GuestPtr,
+) -> u32 {
+    let (data, store) = ctx.data_and_store_mut();
+    let fail = data.fail_ecrecovery;
+    let mut mem = WasmerMem::new(data.memory(), store);
+    assert_eq!(hash_len, 32, "guest passed a non-standard hash length");
+    assert_eq!(sig_len, 65, "guest passed a non-standard sig length");
+    data.ecrecover_calls
+        .push((mem.read_fixed(hash_ptr), mem.read_fixed(sig_ptr)));
+    if fail {
+        return 4; // RecoveryFailed
+    }
+    mem.write_slice(pub_ptr, &mock_pubkey());
+    0 // success
+}
 
 /// Mock `programs.activate_v2`: records every argument and writes distinctive
 /// values through each out-pointer, so the guest's echo pins the whole ABI.
@@ -181,6 +278,43 @@ fn mock_activate_v2(
     mem.write_slice(module_hash_ptr, &MOCK_MODULE_HASH);
     mem.write_u64(gas_ptr, gas - MOCK_ACTIVATION_GAS_COST);
     0 // success
+}
+
+/// Mock `programs.program_requires_prepare`: records the module hash, answers per scenario.
+fn mock_program_requires_prepare(
+    mut ctx: FunctionEnvMut<RunnerEnv>,
+    module_hash_ptr: GuestPtr,
+) -> u32 {
+    let (data, store) = ctx.data_and_store_mut();
+    let mem = WasmerMem::new(data.memory(), store);
+    data.program_requires_prepare = Some(mem.read_fixed(module_hash_ptr));
+    u32::from(data.requires_prepare)
+}
+
+/// Mock `programs.program_prepare`: records every argument.
+#[allow(clippy::too_many_arguments)]
+fn mock_program_prepare(
+    mut ctx: FunctionEnvMut<RunnerEnv>,
+    wasm_ptr: GuestPtr,
+    wasm_len: u64,
+    module_hash_ptr: GuestPtr,
+    codehash_ptr: GuestPtr,
+    max_wasm_size: u32,
+    page_limit: u32,
+    debug: u32,
+    stylus_version: u32,
+) {
+    let (data, store) = ctx.data_and_store_mut();
+    let mem = WasmerMem::new(data.memory(), store);
+    data.program_prepare = Some(PrepareCall {
+        wasm: mem.read_slice(wasm_ptr, wasm_len as usize),
+        module_hash: mem.read_fixed(module_hash_ptr),
+        codehash: mem.read_fixed(codehash_ptr),
+        max_wasm_size,
+        page_limit,
+        debug,
+        stylus_version,
+    });
 }
 
 /// Mock `programs.create_stylus_config`: records every argument and hands back a fixed handle.
@@ -266,30 +400,55 @@ fn mock_new_program(
     MOCK_MODULE_INDEX
 }
 
-/// Mock `programs.start_program`: records the module and hands back a fixed request id.
+/// Panics like the runner when `id` is not the request it issued last.
+fn expect_id(data: &RunnerEnv, id: u32) {
+    let issued = MOCK_REQUEST_ID + data.next_request;
+    assert_eq!(
+        id, issued,
+        "guest used request id {id}, runner issued {issued}"
+    );
+}
+
+/// The scripted session: one `SetTransientBytes32` request, then the done frame carrying the
+/// scenario's status.
+fn scripted_request(data: &RunnerEnv, id: u32) -> (u32, Vec<u8>) {
+    expect_id(data, id);
+    match data.next_request {
+        0 => (MOCK_REQUEST_TYPE, MOCK_REQUEST_DATA.to_vec()),
+        1 => (
+            data.done_status,
+            [MOCK_GAS_LEFT.to_be_bytes().as_slice(), MOCK_OUTS].concat(),
+        ),
+        n => panic!("guest asked for request {n} after the program was done"),
+    }
+}
+
+/// Mock `programs.start_program`: records the module and hands back the first request id.
 fn mock_start_program(mut ctx: FunctionEnvMut<RunnerEnv>, module: u32) -> u32 {
     ctx.data_mut().start_program = Some(module);
     MOCK_REQUEST_ID
 }
 
-/// Mock `programs.get_request`: records the id, writes a fixed length and hands back a fixed type.
+/// Mock `programs.get_request`: logs the call, writes the scripted length, hands back the type.
 fn mock_get_request(mut ctx: FunctionEnvMut<RunnerEnv>, id: u32, len_ptr: GuestPtr) -> u32 {
     let (data, store) = ctx.data_and_store_mut();
+    data.calls.push(Call::GetRequest(id));
+    let (req_type, payload) = scripted_request(data, id);
     let mut mem = WasmerMem::new(data.memory(), store);
-    data.get_request = Some(id);
-    mem.write_u32(len_ptr, MOCK_REQUEST_LEN);
-    MOCK_REQUEST_TYPE
+    mem.write_u32(len_ptr, payload.len() as u32);
+    req_type
 }
 
-/// Mock `programs.get_request_data`: records the id and writes the fixed payload.
+/// Mock `programs.get_request_data`: logs the call and writes the scripted payload.
 fn mock_get_request_data(mut ctx: FunctionEnvMut<RunnerEnv>, id: u32, data_ptr: GuestPtr) {
     let (data, store) = ctx.data_and_store_mut();
+    data.calls.push(Call::GetRequestData(id));
+    let (_, payload) = scripted_request(data, id);
     let mut mem = WasmerMem::new(data.memory(), store);
-    data.get_request_data = Some(id);
-    mem.write_slice(data_ptr, &MOCK_REQUEST_DATA);
+    mem.write_slice(data_ptr, &payload);
 }
 
-/// Mock `programs.set_response`: records every argument.
+/// Mock `programs.set_response`: logs the call with every argument.
 fn mock_set_response(
     mut ctx: FunctionEnvMut<RunnerEnv>,
     id: u32,
@@ -301,23 +460,26 @@ fn mock_set_response(
 ) {
     let (data, store) = ctx.data_and_store_mut();
     let mem = WasmerMem::new(data.memory(), store);
-    data.set_response = Some(SetResponseCall {
+    data.calls.push(Call::SetResponse(SetResponseCall {
         id,
         gas,
         result: mem.read_slice(result_ptr, result_len as usize),
         raw_data: mem.read_slice(raw_data_ptr, raw_data_len as usize),
-    });
+    }));
 }
 
-/// Mock `programs.send_response`: records the id and hands back a fixed next request id.
+/// Mock `programs.send_response`: logs the call, advances the script, hands back the next id.
 fn mock_send_response(mut ctx: FunctionEnvMut<RunnerEnv>, id: u32) -> u32 {
-    ctx.data_mut().send_response = Some(id);
-    MOCK_NEXT_REQUEST_ID
+    let data = ctx.data_mut();
+    data.calls.push(Call::SendResponse(id));
+    expect_id(data, id);
+    data.next_request += 1;
+    MOCK_REQUEST_ID + data.next_request
 }
 
-/// Mock `programs.pop`: counts calls.
+/// Mock `programs.pop`: logs the call.
 fn mock_pop(mut ctx: FunctionEnvMut<RunnerEnv>) {
-    ctx.data_mut().pops += 1;
+    ctx.data_mut().calls.push(Call::Pop);
 }
 
 impl HasMemory for RunnerEnv {
@@ -442,6 +604,8 @@ struct WavmioState {
     delayed_reads: Vec<(u64, u32)>,
     preimage_reads: Vec<(u32, [u8; 32], u32)>,
     cert_checks: Vec<(u32, [u8; 32])>,
+    hook_fires: u32,
+    hook_fired_first: bool,
 }
 
 impl Default for WavmioState {
@@ -456,6 +620,8 @@ impl Default for WavmioState {
             delayed_reads: vec![],
             preimage_reads: vec![],
             cert_checks: vec![],
+            hook_fires: 0,
+            hook_fired_first: false,
         }
     }
 }
@@ -551,6 +717,20 @@ fn mock_validate_certificate(
     CERT_RESPONSE
 }
 
+fn mock_before_first_io(mut ctx: FunctionEnvMut<RunnerEnv>) {
+    let w = &mut ctx.data_mut().wavmio;
+    if w.hook_fires == 0 {
+        w.hook_fired_first = w.bytes32_reads.is_empty()
+            && w.bytes32_writes.is_empty()
+            && w.u64_ops.is_empty()
+            && w.seq_reads.is_empty()
+            && w.delayed_reads.is_empty()
+            && w.preimage_reads.is_empty()
+            && w.cert_checks.is_empty();
+    }
+    w.hook_fires += 1;
+}
+
 /// Serves up to 32 bytes of `data` at `offset`; the short chunk ends the guest's read loop.
 fn write_chunk(mem: &mut WasmerMem, data: &[u8], offset: u32, out_ptr: GuestPtr) -> u32 {
     let offset = offset as usize;
@@ -590,7 +770,15 @@ fn build_wasm() -> PathBuf {
     let target_dir = env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| workspace_root.join("target"));
-    target_dir.join("wasm32-wasip1/release/arb-replay.wasm")
+    let built = target_dir.join("wasm32-wasip1/release/arb-replay.wasm");
+
+    // Apply the machine host ABI (vm_hooks rename + import-table validation) —
+    // the same transform the machine build pipeline runs on this artifact.
+    let wasm = std::fs::read(&built).expect("read arb-replay.wasm");
+    let rewritten = arb_replay_abi::apply_host_abi(&wasm).expect("apply host ABI");
+    let out = built.with_extension("machine.wasm");
+    std::fs::write(&out, rewritten).expect("write machine wasm");
+    out
 }
 
 /// Binds everything the module imports: the mocked `arbcompress` pair plus
@@ -606,8 +794,14 @@ fn build_imports(store: &mut Store, func_env: &FunctionEnv<RunnerEnv>) -> Import
             "brotli_compress" => func!(mock_compress),
             "brotli_decompress" => func!(mock_decompress),
         },
+        "arbcrypto" => {
+            "keccak256" => func!(mock_keccak256),
+            "ecrecovery" => func!(mock_ecrecovery),
+        },
         "programs" => {
             "activate_v2" => func!(mock_activate_v2),
+            "program_requires_prepare" => func!(mock_program_requires_prepare),
+            "program_prepare" => func!(mock_program_prepare),
             "create_stylus_config" => func!(mock_create_stylus_config),
             "create_evm_data_v3" => func!(mock_create_evm_data_v3),
             "new_program" => func!(mock_new_program),
@@ -617,6 +811,9 @@ fn build_imports(store: &mut Store, func_env: &FunctionEnv<RunnerEnv>) -> Import
             "set_response" => func!(mock_set_response),
             "send_response" => func!(mock_send_response),
             "pop" => func!(mock_pop),
+        },
+        "hooks" => {
+            "beforeFirstIO" => func!(mock_before_first_io),
         },
         "wavmio" => {
             "getGlobalStateBytes32" => func!(mock_get_bytes32),
@@ -734,44 +931,92 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
         "activation echo mismatch: {stdout:?}"
     );
 
-    // The programs section pins the `programs.create_stylus_config`,
-    // `programs.create_evm_data_v3`, `programs.new_program`, `programs.start_program`,
-    // `programs.get_request`, `programs.get_request_data`, `programs.set_response`,
-    // `programs.send_response` and `programs.pop` ABI: every argument arrives untouched, both
-    // handles flow from create into link, the module index from link to start, and the request
-    // id from start into both request reads, the response and its send.
-    let config = arb_replay::STYLUS_CONFIG_PARAMS;
+    // Keccak: the printed digest must equal the mock's marked answer (proving
+    // the guest surfaced the host's result, not an in-wasm hash), and the
+    // recorded preimage pins the argument bytes.
+    let expected_digest = marked_keccak(arb_replay::KECCAK_PAYLOAD);
+    assert!(
+        stdout.contains(&format!(
+            "arb-replay keccak256: ok (digest {expected_digest})"
+        )),
+        "keccak digest is not the mock's marked answer: {stdout:?}"
+    );
+    assert!(
+        env.keccak_preimages
+            .contains(&arb_replay::KECCAK_PAYLOAD.to_vec()),
+        "keccak payload preimage not recorded: {:?}",
+        env.keccak_preimages
+    );
+
+    // Ecrecovery: the recorded call pins the r ‖ s ‖ parity signature layout,
+    // and the printed signer must be the canned pubkey's address — derived
+    // through the same marked keccak, which also proves the provider's address
+    // derivation used the host.
+    let f = &arb_replay::ECRECOVER_FIXTURE;
+    let mut expected_sig = [0u8; 65];
+    expected_sig[..32].copy_from_slice(f.r.as_slice());
+    expected_sig[32..64].copy_from_slice(f.s.as_slice());
+    expected_sig[64] = f.odd_y_parity as u8;
+    assert_eq!(
+        env.ecrecover_calls,
+        vec![(f.hash.0, expected_sig)],
+        "guest passed unexpected ecrecovery arguments"
+    );
+    assert!(
+        env.keccak_preimages.contains(&mock_pubkey()[1..].to_vec()),
+        "address derivation did not hash the host's pubkey: {:?}",
+        env.keccak_preimages
+    );
+    let expected_signer = Address::from_slice(&marked_keccak(&mock_pubkey()[1..])[12..]);
+    assert!(
+        stdout.contains(&format!(
+            "arb-replay ecrecovery: ok (signer {expected_signer})"
+        )),
+        "ecrecovery signer mismatch: {stdout:?}"
+    );
+
+    // The programs section pins every `programs` import's ABI and CallProgramLoop's call sequence.
+    let params = arb_replay::NEW_PROGRAM_PARAMS;
+    assert_eq!(
+        env.program_requires_prepare,
+        Some(params.module_hash),
+        "guest asked about preparing a module other than the fixture"
+    );
+    assert!(
+        env.program_prepare.is_none(),
+        "guest prepared although the runner said no"
+    );
+    let program_params = arb_replay::PROGRAM_PARAMS;
     assert_eq!(
         env.create_stylus_config,
         Some(StylusConfigCall {
-            version: u32::from(config.version),
-            max_depth: config.max_depth,
-            ink_price: config.ink_price,
-            debug: u32::from(config.debug),
+            version: u32::from(program_params.version),
+            max_depth: program_params.max_depth,
+            ink_price: program_params.ink_price,
+            debug: u32::from(program_params.debug_mode),
         }),
         "guest passed unexpected create_stylus_config arguments"
     );
-    let evm_data = arb_replay::EVM_DATA_PARAMS;
-    let params = arb_replay::NEW_PROGRAM_PARAMS;
+    let evm_data = arb_replay::EVM_DATA;
     assert_eq!(
         env.create_evm_data,
         Some(EvmDataCall {
             arbos_version: evm_data.arbos_version,
-            block_basefee: evm_data.block_basefee,
+            block_basefee: evm_data.block_basefee.0,
             chain_id: evm_data.chain_id,
-            block_coinbase: evm_data.block_coinbase,
+            block_coinbase: evm_data.block_coinbase.into_array(),
             block_gas_limit: evm_data.block_gas_limit,
             block_number: evm_data.block_number,
             block_timestamp: evm_data.block_timestamp,
-            contract_address: evm_data.contract_address,
-            module_hash: params.module_hash,
-            msg_sender: evm_data.msg_sender,
-            msg_value: evm_data.msg_value,
-            tx_gas_price: evm_data.tx_gas_price,
-            tx_origin: evm_data.tx_origin,
+            contract_address: evm_data.contract_address.into_array(),
+            module_hash: evm_data.module_hash.0,
+            msg_sender: evm_data.msg_sender.into_array(),
+            msg_value: evm_data.msg_value.0,
+            tx_gas_price: evm_data.tx_gas_price.0,
+            tx_origin: evm_data.tx_origin.into_array(),
             cached: u32::from(evm_data.cached),
             reentrant: evm_data.reentrant,
-            storage_cache_limit: 0,
+            storage_cache_limit: evm_data.storage_cache_limit,
         }),
         "guest passed unexpected create_evm_data_v3 arguments"
     );
@@ -791,39 +1036,40 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
         Some(MOCK_MODULE_INDEX),
         "guest started a module other than the one new_program returned"
     );
-    assert_eq!(
-        env.get_request,
-        Some(MOCK_REQUEST_ID),
-        "guest read a request other than the one start_program returned"
-    );
-    assert_eq!(
-        env.get_request_data,
-        Some(MOCK_REQUEST_ID),
-        "guest read request data other than the one start_program returned"
-    );
+    let first = MOCK_REQUEST_ID;
+    let done = MOCK_REQUEST_ID + 1;
     let response = arb_replay::SET_RESPONSE_PARAMS;
     assert_eq!(
-        env.set_response,
-        Some(SetResponseCall {
-            id: MOCK_REQUEST_ID,
-            gas: response.gas,
-            result: response.result.to_vec(),
-            raw_data: response.raw_data.to_vec(),
-        }),
-        "guest passed unexpected set_response arguments"
+        env.calls,
+        [
+            Call::GetRequest(first),
+            Call::GetRequestData(first),
+            Call::SetResponse(SetResponseCall {
+                id: first,
+                gas: response.gas,
+                result: response.result.to_vec(),
+                raw_data: response.raw_data.to_vec(),
+            }),
+            Call::SendResponse(first),
+            Call::GetRequest(done),
+            Call::GetRequestData(done),
+            Call::Pop,
+        ],
+        "guest's request loop deviates from CallProgramLoop"
     );
-    assert_eq!(
-        env.send_response,
-        Some(MOCK_REQUEST_ID),
-        "guest sent a response for a request other than the one it answered"
-    );
-    assert_eq!(env.pops, 1, "guest must pop exactly once");
     assert!(
         stdout.contains(&format!(
-            "arb-replay stylus lifecycle: ok (module {MOCK_MODULE_INDEX}, req {MOCK_REQUEST_ID}, type {MOCK_REQUEST_TYPE}, len {MOCK_REQUEST_LEN}, data {}, next {MOCK_NEXT_REQUEST_ID})",
+            "arb-replay stylus request: SetTransientBytes32 {}",
             hex::encode(MOCK_REQUEST_DATA),
         )),
-        "lifecycle echo mismatch: {stdout:?}"
+        "request echo mismatch: {stdout:?}"
+    );
+    assert!(
+        stdout.contains(&format!(
+            "arb-replay stylus program: ok (gas left {MOCK_GAS_LEFT}, status 0, output {})",
+            hex::encode(MOCK_OUTS),
+        )),
+        "program echo mismatch: {stdout:?}"
     );
 
     // The wavmio section: the recorder pins the wire ABI — argument routing, the
@@ -831,6 +1077,11 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
     // that the served bytes survived the trip into the guest.
     let p = arb_replay::WAVMIO_PARAMS;
     let w = &env.wavmio;
+    assert_eq!(w.hook_fires, 1, "beforeFirstIO must fire exactly once");
+    assert!(
+        w.hook_fired_first,
+        "beforeFirstIO must precede all wavmio traffic"
+    );
     assert_eq!(
         w.bytes32_reads,
         vec![0],
@@ -896,6 +1147,83 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
 
 #[test]
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
+fn replay_wasm_imports_every_programs_entry_point() {
+    let wasm = std::fs::read(build_wasm()).expect("read arb-replay.wasm");
+    let store = Store::default();
+    let module = Module::new(&store, wasm).expect("compile module");
+    let mut imported: Vec<String> = module
+        .imports()
+        .filter(|import| import.module() == "programs")
+        .map(|import| import.name().to_owned())
+        .collect();
+    imported.sort_unstable();
+    assert_eq!(
+        imported, GO_PROGRAMS_IMPORTS,
+        "arb-replay.wasm's programs imports differ from Go's"
+    );
+}
+
+#[test]
+#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
+fn replay_wasm_panics_on_stylus_system_error() {
+    let wasm = std::fs::read(build_wasm()).expect("read arb-replay.wasm");
+    let mut store = Store::default();
+    let func_env = FunctionEnv::new(
+        &mut store,
+        RunnerEnv {
+            done_status: MOCK_SYSTEM_ERROR_STATUS,
+            ..RunnerEnv::default()
+        },
+    );
+
+    let instance = instantiate_guest(&mut store, &wasm, &func_env);
+    run_guest(&mut store, &instance).expect_err("guest must not report success on a system error");
+
+    let stdout = guest_stdout(&store, &func_env);
+    assert!(
+        stdout.contains(&format!(
+            "Stylus system error not resolved (module=0x{}, status={MOCK_SYSTEM_ERROR_STATUS}): {}",
+            hex::encode(arb_replay::MODULE_HASH),
+            String::from_utf8_lossy(MOCK_OUTS),
+        )),
+        "system error panic missing from guest output: {stdout:?}"
+    );
+}
+
+#[test]
+#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
+fn replay_wasm_prepares_when_the_runner_asks() {
+    let wasm = std::fs::read(build_wasm()).expect("read arb-replay.wasm");
+    let mut store = Store::default();
+    let func_env = FunctionEnv::new(
+        &mut store,
+        RunnerEnv {
+            requires_prepare: true,
+            ..RunnerEnv::default()
+        },
+    );
+
+    let instance = instantiate_guest(&mut store, &wasm, &func_env);
+    run_guest(&mut store, &instance).expect("guest must succeed when the runner asks to prepare");
+
+    let activation = arb_replay::ACTIVATION_PARAMS;
+    assert_eq!(
+        func_env.as_ref(&store).program_prepare,
+        Some(PrepareCall {
+            wasm: wat::parse_str(arb_replay::ACTIVATE_FIXTURE_WAT).expect("compile fixture wat"),
+            module_hash: arb_replay::NEW_PROGRAM_PARAMS.module_hash,
+            codehash: activation.codehash,
+            max_wasm_size: arb_replay::PREPARE_MAX_WASM_SIZE,
+            page_limit: u32::from(activation.page_limit),
+            debug: u32::from(activation.debug),
+            stylus_version: u32::from(activation.stylus_version),
+        }),
+        "guest passed unexpected program_prepare arguments"
+    );
+}
+
+#[test]
+#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
 fn replay_wasm_surfaces_activation_errors() {
     let wasm = std::fs::read(build_wasm()).expect("read arb-replay.wasm");
     let mut store = Store::default();
@@ -927,5 +1255,37 @@ fn replay_wasm_surfaces_activation_errors() {
     assert!(
         func_env.as_ref(&store).activation.is_some(),
         "activation arguments were not recorded"
+    );
+}
+
+#[test]
+#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
+fn replay_wasm_surfaces_ecrecovery_errors() {
+    let wasm = std::fs::read(build_wasm()).expect("read arb-replay.wasm");
+    let mut store = Store::default();
+    let func_env = FunctionEnv::new(
+        &mut store,
+        RunnerEnv {
+            fail_ecrecovery: true,
+            ..RunnerEnv::default()
+        },
+    );
+
+    let instance = instantiate_guest(&mut store, &wasm, &func_env);
+    let trap = run_guest(&mut store, &instance)
+        .expect_err("guest must not report success when ecrecovery fails");
+
+    let stdout = guest_stdout(&store, &func_env);
+    assert!(
+        !stdout.contains("ecrecovery: ok"),
+        "guest reported success despite the host failing recovery: {stdout:?}"
+    );
+    assert!(
+        stdout.contains("ecrecovery failed"),
+        "host-driven failure missing from guest output: {stdout:?} (trap: {trap})"
+    );
+    assert!(
+        !func_env.as_ref(&store).ecrecover_calls.is_empty(),
+        "ecrecovery arguments were not recorded"
     );
 }

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"sync"
 	"time"
 
 	"github.com/johannesboyne/gofakes3"
@@ -16,6 +17,7 @@ import (
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/core/vm/program"
 	"github.com/ethereum/go-ethereum/eth"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/node"
@@ -115,6 +117,17 @@ func (c *ChainHandle) SendTx(tx *types.Transaction) {
 	c.e.Require(c.Client.SendTransaction(c.e.Ctx, tx), "%s send tx", c.name)
 }
 
+// DeployCode deploys code as a contract's runtime code and returns its address.
+func (c *ChainHandle) DeployCode(from string, code []byte) common.Address {
+	c.e.t.Helper()
+	initCode := program.New().ReturnViaCodeCopy(code).Bytes()
+	gas := c.EstimateGas(ethereum.CallMsg{From: c.Info.GetAddress(from), Data: initCode})
+	// The padding absorbs a parent-chain price update between estimate and inclusion.
+	tx := c.Info.PrepareTxTo(from, nil, gas+gas/5, nil, initCode)
+	c.SendTx(tx)
+	return c.EnsureTxSucceeded(tx).ContractAddress
+}
+
 // EnsureTxFailed waits for tx to be mined and fails the test unless it reverted.
 func (c *ChainHandle) EnsureTxFailed(tx *types.Transaction) *types.Receipt {
 	c.e.t.Helper()
@@ -134,7 +147,12 @@ func (c *ChainHandle) WaitForTx(tx *types.Transaction, timeout time.Duration) (*
 // RequireNoReceipt waits for tx indexing to settle, then fails the test if tx has a receipt.
 func (c *ChainHandle) RequireNoReceipt(tx *types.Transaction) {
 	c.e.t.Helper()
-	var err error
+	head, err := c.Client.BlockNumber(c.e.Ctx)
+	c.e.Require(err, "%s BlockNumber", c.name)
+	// A node at genesis holds no tx, and its tx indexer reports indexing until a later head arrives.
+	if head == 0 {
+		return
+	}
 	c.e.WaitFor("tx indexing to settle", func() bool {
 		_, err = c.Client.TransactionReceipt(c.e.Ctx, tx.Hash())
 		return !IsTxIndexing(err)
@@ -204,6 +222,31 @@ type L2Handle struct {
 	Consensus *arbnode.Node
 
 	addressFilter gofakes3.Backend
+
+	// boot is nil on the external follower.
+	boot *nodeBoot
+
+	stopMu sync.Mutex
+	// stop is nil once the node is stopped.
+	stop func()
+}
+
+// Stop shuts the node down and leaves its data directory and the parent chain in
+// place. Stop does nothing on a stopped node. A goroutine still using the node's
+// clients gets errors that fail the scenario.
+func (h *L2Handle) Stop() {
+	h.stopMu.Lock()
+	defer h.stopMu.Unlock()
+	if h.stop != nil {
+		h.stop()
+		h.stop = nil
+	}
+}
+
+func (h *L2Handle) stopped() bool {
+	h.stopMu.Lock()
+	defer h.stopMu.Unlock()
+	return h.stop == nil
 }
 
 // L1Handle is the live parent-chain client plus low-level escape hatches for
@@ -246,6 +289,14 @@ func (h *L1Handle) DelayedInbox() *bridgegen.Inbox {
 	inbox, err := bridgegen.NewInbox(h.Info.GetAddress("Inbox"), h.Client)
 	h.e.Require(err, "NewInbox")
 	return inbox
+}
+
+// SequencerInbox binds the deployed SequencerInbox contract on this chain.
+func (h *L1Handle) SequencerInbox() *bridgegen.SequencerInbox {
+	h.e.t.Helper()
+	seqInbox, err := bridgegen.NewSequencerInbox(h.Info.GetAddress("SequencerInbox"), h.Client)
+	h.e.Require(err, "NewSequencerInbox")
+	return seqInbox
 }
 
 // WaitForDelayBlocks mines enough blocks to release pending delayed-inbox

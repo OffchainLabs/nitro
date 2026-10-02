@@ -7,8 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
 
+	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/statetransfer"
 	"github.com/offchainlabs/nitro/util/containers"
 )
@@ -178,6 +180,36 @@ func TestComposeAppliesAllOptions(t *testing.T) {
 	}
 }
 
+func TestWithRestartableNode(t *testing.T) {
+	t.Run("alone", func(t *testing.T) {
+		b := newBuilder()
+		WithRestartableNode()(b)
+		if b.dbEngine.IsNone() || b.dbEngine.Unwrap() != DBEnginePebble {
+			t.Fatalf("dbEngine = %v, want %q", b.dbEngine, DBEnginePebble)
+		}
+		if !b.skipExternalFollower {
+			t.Fatal("WithRestartableNode did not set skipExternalFollower")
+		}
+	})
+	cases := []struct {
+		name  string
+		first TestOption
+		want  string
+	}{
+		{"after WithDBEngine", WithDBEngine(DBEnginePebble), "WithDBEngine applied twice"},
+		{"after MatrixDBEngine", MatrixDBEngine(DBEnginePebble, DBEngineLevelDB), "conflicts with MatrixDBEngine"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			mustPanic(t, c.want, func() {
+				b := newBuilder()
+				c.first(b)
+				WithRestartableNode()(b)
+			})
+		})
+	}
+}
+
 func TestOptionValueValidation(t *testing.T) {
 	cases := []struct {
 		name string
@@ -229,7 +261,6 @@ func TestTopologyConflictPanics(t *testing.T) {
 		want string
 	}{
 		{"WithL1 twice", []TestOption{WithL1(), WithL1()}, "WithL1 applied twice"},
-		{"WithMultiNode twice", []TestOption{WithMultiNode(), WithMultiNode()}, "WithMultiNode applied twice"},
 		{"WithL1 then WithMultiNode", []TestOption{WithL1(), WithMultiNode()}, "conflicts with another topology"},
 		{"WithMultiNode then WithL1", []TestOption{WithMultiNode(), WithL1()}, "conflicts with another topology"},
 	}
@@ -268,4 +299,33 @@ func TestExpandMatrixCarriesTopology(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestWithMultiNodeDeclaresEachFollower(t *testing.T) {
+	b := newBuilder()
+	b.name = "X"
+	WithMultiNode(FollowerNodeConfig(func(*arbnode.Config, *Env) {}))(b)
+	if b.weight() != weightHeavy {
+		t.Fatalf("one follower weighs %d, want weightHeavy (%d)", b.weight(), weightHeavy)
+	}
+	WithMultiNode(FollowerStackConfig(func(*node.Config, *Env) {}))(b)
+	if b.weight() != weightMax {
+		t.Fatalf("two followers weigh %d, want weightMax (%d)", b.weight(), weightMax)
+	}
+	out := expandMatrix(b, scheduleParams{})
+	if len(out) != 1 {
+		t.Fatalf("got %d cells, want 1", len(out))
+	}
+	fs := out[0].overrides.Followers
+	if len(fs) != 2 || len(fs[0].node) != 1 || len(fs[0].stack) != 0 || len(fs[1].stack) != 1 {
+		t.Fatalf("followers not carried in declaration order: %+v", fs)
+	}
+}
+
+func TestFollowerSequencesRejectsExecutionClientOnly(t *testing.T) {
+	mustPanic(t, "FollowerSequences conflicts with FollowerExecutionClientOnly", func() {
+		b := newBuilder()
+		WithMultiNode(FollowerSequences(), FollowerExecutionClientOnly())(b)
+		b.validate()
+	})
 }
