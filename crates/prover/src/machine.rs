@@ -3672,20 +3672,17 @@ mod global_state_tests {
         assert_eq!(sample_global_state().serialize(), expected);
     }
 
-    // Uses four pairwise-distinguishable field values so that transposing any
-    // two of them (e.g. block_hash/send_root or batch/pos_in_batch) fails
-    // the assertions below instead of passing unnoticed.
+    // The sample's field values are pairwise distinct, so transposing any two
+    // of them (e.g. block_hash/send_root or batch/pos_in_batch) fails the
+    // assertions below instead of passing unnoticed.
     #[test]
     fn go_global_state_from_global_state_maps_fields_in_order() {
-        let gs = GlobalState {
-            bytes32_vals: [bytes32(0xAA), bytes32(0xBB)],
-            u64_vals: [111, 222],
-        };
-        let go_gs: validation::GoGlobalState = gs.into();
-        assert_eq!(go_gs.block_hash, bytes32(0xAA));
-        assert_eq!(go_gs.send_root, bytes32(0xBB));
-        assert_eq!(go_gs.batch, 111);
-        assert_eq!(go_gs.pos_in_batch, 222);
+        let gs = sample_global_state();
+        let go_gs: validation::GoGlobalState = gs.clone().into();
+        assert_eq!(go_gs.block_hash, gs.bytes32_vals[0]);
+        assert_eq!(go_gs.send_root, gs.bytes32_vals[1]);
+        assert_eq!(go_gs.batch, gs.u64_vals[0]);
+        assert_eq!(go_gs.pos_in_batch, gs.u64_vals[1]);
     }
 
     #[test]
