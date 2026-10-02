@@ -8,17 +8,25 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"math/big"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/r3labs/diff/v3"
 	"github.com/spf13/pflag"
+	"github.com/stretchr/testify/require"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
@@ -835,6 +843,229 @@ func TestPeriodicReloadOfLiveNodeConfig(t *testing.T) {
 	time.Sleep(80 * time.Millisecond)
 	if reflect.DeepEqual(liveConfig.Get(), expected) {
 		Fail(t, "failed to disable periodic reload")
+	}
+}
+
+type testConfigServer struct {
+	*httptest.Server
+	mutex  sync.Mutex
+	status int
+	body   string
+	hits   atomic.Int64
+}
+
+func newTestConfigServer(t *testing.T, body string) *testConfigServer {
+	t.Helper()
+	s := &testConfigServer{status: http.StatusOK, body: body}
+	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		s.hits.Add(1)
+		s.mutex.Lock()
+		status, body := s.status, s.body
+		s.mutex.Unlock()
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(s.Close)
+	return s
+}
+
+func (s *testConfigServer) set(status int, body string) {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	s.status = status
+	s.body = body
+}
+
+func TestConfigURL(t *testing.T) {
+	ctx := context.Background()
+	baseArgs := []string{"--persistent.chain", "/tmp/data", "--chain.id", "421613"}
+	withURL := func(url string, args ...string) []string {
+		return append(append(slices.Clone(baseArgs), "--conf.url", url), args...)
+	}
+	const urlConfig = `{"node":{"batch-poster":{"max-calldata-batch-size":12345}}}`
+
+	t.Run("loads config", func(t *testing.T) {
+		srv := newTestConfigServer(t, urlConfig)
+		config, _, err := ParseNode(ctx, withURL(srv.URL))
+		Require(t, err)
+		if config.Node.BatchPoster.MaxCalldataBatchSize != 12345 {
+			Fail(t, "config from url not applied", config.Node.BatchPoster.MaxCalldataBatchSize)
+		}
+	})
+
+	t.Run("local config file overrides url", func(t *testing.T) {
+		srv := newTestConfigServer(t, urlConfig)
+		configFile := filepath.Join(t.TempDir(), "config.json")
+		Require(t, WriteToConfigFile(configFile, `{"node":{"batch-poster":{"max-calldata-batch-size":23456}}}`))
+		config, _, err := ParseNode(ctx, withURL(srv.URL, "--conf.file", configFile))
+		Require(t, err)
+		if config.Node.BatchPoster.MaxCalldataBatchSize != 23456 {
+			Fail(t, "local config file should override url", config.Node.BatchPoster.MaxCalldataBatchSize)
+		}
+	})
+
+	t.Run("command line overrides url", func(t *testing.T) {
+		srv := newTestConfigServer(t, urlConfig)
+		config, _, err := ParseNode(ctx, withURL(srv.URL, "--node.batch-poster.max-calldata-batch-size", "34567"))
+		Require(t, err)
+		if config.Node.BatchPoster.MaxCalldataBatchSize != 34567 {
+			Fail(t, "command line should override url", config.Node.BatchPoster.MaxCalldataBatchSize)
+		}
+	})
+
+	t.Run("url overrides chain defaults", func(t *testing.T) {
+		srv := newTestConfigServer(t, `{"node":{"feed":{"input":{"url":["ws://127.0.0.1:1"]}}}}`)
+		config, _, err := ParseNode(ctx, []string{"--persistent.chain", "/tmp/data", "--chain.id", "42170", "--conf.url", srv.URL})
+		Require(t, err)
+		if !reflect.DeepEqual(config.Node.Feed.Input.URL, []string{"ws://127.0.0.1:1"}) {
+			Fail(t, "url should override chain defaults", config.Node.Feed.Input.URL)
+		}
+	})
+
+	t.Run("conf.url in downloaded config is ignored", func(t *testing.T) {
+		other := newTestConfigServer(t, `{}`)
+		srv := newTestConfigServer(t, fmt.Sprintf(`{"conf":{"url":%q}}`, other.URL))
+		config, _, err := ParseNode(ctx, withURL(srv.URL))
+		Require(t, err)
+		if config.Conf.URL != srv.URL || other.hits.Load() != 0 {
+			Fail(t, "conf.url from downloaded config should be ignored", config.Conf.URL, other.hits.Load())
+		}
+	})
+
+	t.Run("conf.url in local config file is rejected", func(t *testing.T) {
+		srv := newTestConfigServer(t, `{}`)
+		configFile := filepath.Join(t.TempDir(), "config.json")
+		Require(t, WriteToConfigFile(configFile, fmt.Sprintf(`{"conf":{"url":%q}}`, srv.URL)))
+		_, _, err := ParseNode(ctx, append(slices.Clone(baseArgs), "--conf.file", configFile))
+		if err == nil || !strings.Contains(err.Error(), "conf.url must be set on the command line") {
+			Fail(t, "expected conf.url in config file to be rejected, got:", err)
+		}
+		if srv.hits.Load() != 0 {
+			Fail(t, "conf.url from config file should not be fetched")
+		}
+	})
+
+	t.Run("version range in url config is enforced", func(t *testing.T) {
+		srv := newTestConfigServer(t, `{"conf":{"max-version":"v3.9.8"}}`)
+		version, err := nitroversion.New(nitroversion.Provenance{Tag: "v3.9.9", Timestamp: "2026-01-02T03:04:05Z"})
+		Require(t, err)
+		_, _, err = ParseNodeWithVersion(ctx, withURL(srv.URL), version)
+		if !errors.Is(err, nitroversion.ErrUnsupportedVersion) {
+			Fail(t, "expected unsupported version error, got:", err)
+		}
+	})
+
+	t.Run("download failure is fatal", func(t *testing.T) {
+		closed := httptest.NewServer(http.NotFoundHandler())
+		closed.Close()
+		failing := newTestConfigServer(t, "")
+		failing.set(http.StatusInternalServerError, "")
+		invalid := newTestConfigServer(t, `{"node":`)
+		for _, url := range []string{closed.URL, failing.URL, invalid.URL} {
+			_, _, err := ParseNode(ctx, withURL(url))
+			if err == nil || !strings.Contains(err.Error(), "error loading config from URL") {
+				Fail(t, "expected error loading config from", url, "got:", err)
+			}
+		}
+	})
+}
+
+func TestConfigURLMatchesConfigFile(t *testing.T) {
+	configFile := filepath.Join(t.TempDir(), "config.json")
+	Require(t, WriteToConfigFile(configFile, testInlineGenesisConfig))
+	fileConfig, _, err := ParseNode(context.Background(), []string{"--conf.file", configFile})
+	Require(t, err)
+
+	srv := newTestConfigServer(t, testInlineGenesisConfig)
+	urlConfig, _, err := ParseNode(context.Background(), []string{"--conf.url", srv.URL})
+	Require(t, err)
+
+	urlConfig.Conf = fileConfig.Conf
+	if !reflect.DeepEqual(fileConfig, urlConfig) {
+		changelog, err := diff.Diff(fileConfig, urlConfig)
+		Require(t, err)
+		Fail(t, "config from url differs from config file", changelog)
+	}
+}
+
+func TestPeriodicReloadOfConfigURL(t *testing.T) {
+	logHandler := testhelpers.InitTestLog(t, slog.LevelInfo)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	batchSizeConfig := func(size int) string {
+		return fmt.Sprintf(`{"node":{"batch-poster":{"max-calldata-batch-size":%d}}}`, size)
+	}
+	srv := newTestConfigServer(t, batchSizeConfig(1000))
+	args := []string{"--persistent.chain", "/tmp/data", "--chain.id", "421613", "--conf.reload-interval", "20ms", "--conf.url", srv.URL}
+	config, _, err := ParseNode(ctx, args)
+	Require(t, err)
+
+	liveConfig := genericconf.NewLiveConfig[*NodeConfig](args, config, func(ctx context.Context, args []string) (*NodeConfig, error) {
+		nodeConfig, _, err := ParseNode(ctx, args)
+		return nodeConfig, err
+	})
+	liveConfig.Start(ctx)
+	t.Cleanup(liveConfig.StopAndWait)
+	batchSizeIs := func(size int) func() bool {
+		return func() bool { return liveConfig.Get().Node.BatchPoster.MaxCalldataBatchSize == size }
+	}
+
+	srv.set(http.StatusOK, batchSizeConfig(2000))
+	require.Eventually(t, batchSizeIs(2000), 5*time.Second, 10*time.Millisecond)
+
+	srv.set(http.StatusInternalServerError, "")
+	hits := srv.hits.Load()
+	require.Eventually(t, func() bool { return srv.hits.Load() >= hits+3 }, 5*time.Second, 10*time.Millisecond)
+	require.True(t, batchSizeIs(2000)(), "failed download should keep the current config")
+	require.True(t, logHandler.WasLoggedWithAttr("error parsing live config", "error", "error loading config from URL"))
+
+	srv.set(http.StatusOK, batchSizeConfig(3000))
+	require.Eventually(t, batchSizeIs(3000), 5*time.Second, 10*time.Millisecond)
+}
+
+func TestConfigURLReloadCancelledOnShutdown(t *testing.T) {
+	logHandler := testhelpers.InitTestLog(t, slog.LevelInfo)
+	var hang atomic.Bool
+	hanging := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hang.Load() {
+			select {
+			case hanging <- struct{}{}:
+			default:
+			}
+			<-r.Context().Done()
+			return
+		}
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	t.Cleanup(func() {
+		srv.CloseClientConnections()
+		srv.Close()
+	})
+
+	args := []string{"--persistent.chain", "/tmp/data", "--chain.id", "421613", "--conf.reload-interval", "20ms", "--conf.url", srv.URL}
+	config, _, err := ParseNode(context.Background(), args)
+	Require(t, err)
+	liveConfig := genericconf.NewLiveConfig[*NodeConfig](args, config, func(ctx context.Context, args []string) (*NodeConfig, error) {
+		nodeConfig, _, err := ParseNode(ctx, args)
+		return nodeConfig, err
+	})
+	liveConfig.Start(context.Background())
+
+	hang.Store(true)
+	select {
+	case <-hanging:
+	case <-time.After(5 * time.Second):
+		Fail(t, "reload did not download the config")
+	}
+	start := time.Now()
+	liveConfig.StopAndWait()
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		Fail(t, "shutdown waited for the config download", elapsed)
+	}
+	if logHandler.WasLogged("error parsing live config") {
+		Fail(t, "cancelled reload should not log a parse error")
 	}
 }
 

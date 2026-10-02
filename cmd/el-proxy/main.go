@@ -387,7 +387,7 @@ func parseExpressLaneProxyArgs(ctx context.Context, args []string) (*ExpressLane
 		return nil, err
 	}
 
-	err = confighelpers.ApplyOverrides(f, k)
+	err = confighelpers.ApplyOverrides(ctx, f, k)
 	if err != nil {
 		return nil, err
 	}

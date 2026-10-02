@@ -4,8 +4,11 @@
 package confighelpers
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"reflect"
 	"strings"
@@ -25,7 +28,7 @@ import (
 	"github.com/offchainlabs/nitro/nitroversion"
 )
 
-func ApplyOverrides(f *pflag.FlagSet, k *koanf.Koanf) error {
+func ApplyOverrides(ctx context.Context, f *pflag.FlagSet, k *koanf.Koanf) error {
 	// Apply command line options and environment variables
 	if err := applyOverrideOverrides(f, k); err != nil {
 		return err
@@ -42,7 +45,19 @@ func ApplyOverrides(f *pflag.FlagSet, k *koanf.Koanf) error {
 		}
 	}
 
-	// Local config file overrides S3 config file
+	// URL config file overrides S3 config file
+	configURL := k.String("conf.url")
+	if len(configURL) > 0 {
+		if err := loadURLConfig(ctx, k, configURL); err != nil {
+			return fmt.Errorf("error loading config from URL: %w", err)
+		}
+
+		if err := applyOverrideOverrides(f, k); err != nil {
+			return err
+		}
+	}
+
+	// Local config file overrides S3 and URL config files
 	configFiles := k.Strings("conf.file")
 	for _, configFile := range configFiles {
 		if len(configFile) > 0 {
@@ -54,6 +69,10 @@ func ApplyOverrides(f *pflag.FlagSet, k *koanf.Koanf) error {
 				return err
 			}
 		}
+	}
+
+	if k.String("conf.url") != configURL {
+		return errors.New("conf.url must be set on the command line, in conf.string or through an environment variable, not in a config file")
 	}
 
 	return nil
@@ -165,6 +184,37 @@ func loadS3Variables(k *koanf.Koanf) error {
 	}), nil)
 }
 
+const (
+	configURLTimeout = 30 * time.Second
+	configURLMaxSize = 64 * 1024 * 1024
+)
+
+// Don't add the URL to returned errors: it may carry a password, which net/http redacts in its own errors.
+func loadURLConfig(ctx context.Context, k *koanf.Koanf, configURL string) error {
+	ctx, cancel := context.WithTimeout(ctx, configURLTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, configURL, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("unexpected status %s", resp.Status)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, configURLMaxSize+1))
+	if err != nil {
+		return err
+	}
+	if len(body) > configURLMaxSize {
+		return fmt.Errorf("config is larger than %d bytes", configURLMaxSize)
+	}
+	return k.Load(rawbytes.Provider(body), json.Parser())
+}
+
 var ErrVersion = errors.New("configuration: version requested")
 
 func PrintErrorAndExit(err error, usage func(string)) {
@@ -208,13 +258,13 @@ func devFlagArgs() []string {
 }
 
 func BeginCommonParse(f *pflag.FlagSet, args []string) (*koanf.Koanf, error) {
-	return BeginCommonParseWithVersion(f, args, nitroversion.Current())
+	return BeginCommonParseWithVersion(context.Background(), f, args, nitroversion.Current())
 }
 
 // BeginCommonParseWithVersion parses common configuration using an explicitly
 // supplied Nitro version. Tests can use this without mutating process-global
 // version state.
-func BeginCommonParseWithVersion(f *pflag.FlagSet, args []string, version nitroversion.Version) (*koanf.Koanf, error) {
+func BeginCommonParseWithVersion(ctx context.Context, f *pflag.FlagSet, args []string, version nitroversion.Version) (*koanf.Koanf, error) {
 	var expandedArgs []string
 	for _, arg := range args {
 		if arg == "--version" || arg == "-v" {
@@ -237,7 +287,7 @@ func BeginCommonParseWithVersion(f *pflag.FlagSet, args []string, version nitrov
 	var k = koanf.New(".")
 
 	// Initial application of command line parameters and environment variables so other methods can be applied
-	if err := ApplyOverrides(f, k); err != nil {
+	if err := ApplyOverrides(ctx, f, k); err != nil {
 		return nil, err
 	}
 

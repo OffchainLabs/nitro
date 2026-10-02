@@ -27,6 +27,7 @@ type ConfConfig struct {
 	MinVersion     string        `koanf:"min-version" reload:"hot"`
 	S3             S3Config      `koanf:"s3"`
 	String         string        `koanf:"string"`
+	URL            string        `koanf:"url"`
 	ReloadInterval time.Duration `koanf:"reload-interval" reload:"hot"`
 }
 
@@ -38,6 +39,7 @@ func ConfConfigAddOptions(prefix string, f *pflag.FlagSet) {
 	f.String(prefix+".min-version", ConfConfigDefault.MinVersion, "lowest nitro version this configuration supports, as a semantic version (e.g. \"v3.9.0\"); a release build older than this exits at startup (empty = no minimum)")
 	S3ConfigAddOptions(prefix+".s3", f)
 	f.String(prefix+".string", ConfConfigDefault.String, "configuration as JSON string")
+	f.String(prefix+".url", ConfConfigDefault.URL, "URL of a JSON configuration file to download; refetched on every reload")
 	f.Duration(prefix+".reload-interval", ConfConfigDefault.ReloadInterval, "how often to reload configuration (0=disable periodic reloading)")
 }
 
@@ -49,6 +51,7 @@ var ConfConfigDefault = ConfConfig{
 	MinVersion:     "",
 	S3:             DefaultS3Config,
 	String:         "",
+	URL:            "",
 	ReloadInterval: 0,
 }
 

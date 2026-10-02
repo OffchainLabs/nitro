@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -45,7 +46,7 @@ func mainImpl() error {
 		return fmt.Errorf("failed to parse flags: %w", err)
 	}
 
-	err = confighelpers.ApplyOverrides(f, k)
+	err = confighelpers.ApplyOverrides(context.Background(), f, k)
 	if err != nil {
 		return fmt.Errorf("failed to apply overrides: %w", err)
 	}

@@ -74,7 +74,7 @@ func mainImpl() error {
 	return errors.New("select one of --deposit-gwei or --bid-gwei")
 }
 
-func parseBidderClientArgs(_ctx context.Context, args []string) (*timeboost.BidderClientConfig, error) {
+func parseBidderClientArgs(ctx context.Context, args []string) (*timeboost.BidderClientConfig, error) {
 	f := pflag.NewFlagSet("", pflag.ContinueOnError)
 
 	timeboost.BidderClientConfigAddOptions(f)
@@ -84,7 +84,7 @@ func parseBidderClientArgs(_ctx context.Context, args []string) (*timeboost.Bidd
 		return nil, err
 	}
 
-	err = confighelpers.ApplyOverrides(f, k)
+	err = confighelpers.ApplyOverrides(ctx, f, k)
 	if err != nil {
 		return nil, err
 	}
