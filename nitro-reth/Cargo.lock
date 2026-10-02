@@ -1375,6 +1375,7 @@ dependencies = [
  "arb-replay-abi",
  "arb-stylus",
  "arb-wavmio",
+ "arbos",
  "brotli 0.1.0",
  "caller-env",
  "wasmer",
