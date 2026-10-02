@@ -1379,6 +1379,7 @@ dependencies = [
  "arb-replay-abi",
  "arb-stylus",
  "arb-wavmio",
+ "arbos",
  "arbos-types",
  "brotli 0.1.0",
  "caller-env",
