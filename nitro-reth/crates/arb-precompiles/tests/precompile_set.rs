@@ -1,115 +1,89 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+use std::{collections::BTreeSet, sync::Arc};
+
 use alloy_evm::{eth::EthEvmContext, precompiles::PrecompilesMap};
-use alloy_primitives::{Address, address};
-use arb_precompiles::register_arb_precompiles;
+use alloy_primitives::Address;
+use arb_chainspec::{
+    arbos_version::{
+        ARBOS_VERSION_30, ARBOS_VERSION_41, ARBOS_VERSION_50, ARBOS_VERSION_TRANSACTION_FILTERING,
+    },
+    spec_id_by_arbos_version,
+};
+use arb_context::{ArbPrecompileCtx, BlockCtx};
+use arb_precompiles::{
+    ARBADDRESSTABLE_ADDRESS, ARBAGGREGATOR_ADDRESS, ARBBLS_ADDRESS, ARBDEBUG_ADDRESS,
+    ARBFILTEREDTXMANAGER_ADDRESS, ARBFUNCTIONTABLE_ADDRESS, ARBGASINFO_ADDRESS, ARBINFO_ADDRESS,
+    ARBNATIVETOKENMANAGER_ADDRESS, ARBOSACTS_ADDRESS, ARBOSTEST_ADDRESS, ARBOWNER_ADDRESS,
+    ARBOWNERPUBLIC_ADDRESS, ARBRETRYABLETX_ADDRESS, ARBSTATISTICS_ADDRESS, ARBSYS_ADDRESS,
+    ARBWASM_ADDRESS, ARBWASMCACHE_ADDRESS, P256VERIFY_ADDRESS, register_arb_precompiles,
+};
 use revm::{
     database::EmptyDB,
     handler::{EthPrecompiles, PrecompileProvider},
-    primitives::hardfork::SpecId,
 };
 
-const ECRECOVER: Address = address!("0000000000000000000000000000000000000001");
-const SHA256: Address = address!("0000000000000000000000000000000000000002");
-const RIPEMD: Address = address!("0000000000000000000000000000000000000003");
-const IDENTITY: Address = address!("0000000000000000000000000000000000000004");
-const MODEXP: Address = address!("0000000000000000000000000000000000000005");
-const BN_ADD: Address = address!("0000000000000000000000000000000000000006");
-const BN_MUL: Address = address!("0000000000000000000000000000000000000007");
-const BN_PAIR: Address = address!("0000000000000000000000000000000000000008");
-const BLAKE2F: Address = address!("0000000000000000000000000000000000000009");
-const KZG: Address = address!("000000000000000000000000000000000000000a");
-const BLS_G1_ADD: Address = address!("000000000000000000000000000000000000000b");
-const BLS_G1_MSM: Address = address!("000000000000000000000000000000000000000c");
-const BLS_G2_ADD: Address = address!("000000000000000000000000000000000000000d");
-const BLS_G2_MSM: Address = address!("000000000000000000000000000000000000000e");
-const BLS_PAIRING: Address = address!("000000000000000000000000000000000000000f");
-const BLS_MAP_FP: Address = address!("0000000000000000000000000000000000000010");
-const BLS_MAP_FP2: Address = address!("0000000000000000000000000000000000000011");
-const P256VERIFY: Address = address!("0000000000000000000000000000000000000100");
+const ARBOS_PRECOMPILES_BEFORE_30: [Address; 14] = [
+    ARBSYS_ADDRESS,
+    ARBINFO_ADDRESS,
+    ARBADDRESSTABLE_ADDRESS,
+    ARBBLS_ADDRESS,
+    ARBFUNCTIONTABLE_ADDRESS,
+    ARBOSTEST_ADDRESS,
+    ARBOWNERPUBLIC_ADDRESS,
+    ARBGASINFO_ADDRESS,
+    ARBAGGREGATOR_ADDRESS,
+    ARBRETRYABLETX_ADDRESS,
+    ARBSTATISTICS_ADDRESS,
+    ARBOWNER_ADDRESS,
+    ARBOSACTS_ADDRESS,
+    ARBDEBUG_ADDRESS,
+];
 
-fn build(spec: SpecId, arbos_version: u64) -> PrecompilesMap {
-    let mut map = PrecompilesMap::from(EthPrecompiles::new(spec));
-    let block = arb_context::BlockCtx::new(arbos_version, 0, 0, 0, false);
-    let ctx = std::sync::Arc::new(arb_context::ArbPrecompileCtx::with_block(
-        std::sync::Arc::new(block),
-    ));
-    register_arb_precompiles(&mut map, ctx);
-    map
+fn registered(arbos_version: u64) -> BTreeSet<Address> {
+    let mut map =
+        PrecompilesMap::from(EthPrecompiles::new(spec_id_by_arbos_version(arbos_version)));
+    let block = BlockCtx::new(arbos_version, 0, 0, 0, false);
+    register_arb_precompiles(
+        &mut map,
+        Arc::new(ArbPrecompileCtx::with_block(Arc::new(block))),
+    );
+    <PrecompilesMap as PrecompileProvider<EthEvmContext<EmptyDB>>>::warm_addresses(&map).collect()
 }
 
-fn contains(map: &PrecompilesMap, addr: &Address) -> bool {
-    <PrecompilesMap as PrecompileProvider<EthEvmContext<EmptyDB>>>::contains(map, addr)
-}
-
-#[test]
-fn arbos_29_excludes_bls_kzg_p256() {
-    let map = build(SpecId::SHANGHAI, 29);
-    for addr in [
-        ECRECOVER, SHA256, RIPEMD, IDENTITY, MODEXP, BN_ADD, BN_MUL, BN_PAIR, BLAKE2F,
-    ] {
-        assert!(contains(&map, &addr), "expected {addr} for ArbOS 29");
+fn nitro_precompiles(arbos_version: u64) -> BTreeSet<Address> {
+    let mut expected: BTreeSet<Address> = ARBOS_PRECOMPILES_BEFORE_30.into_iter().collect();
+    let last_ethereum_precompile = if arbos_version < ARBOS_VERSION_30 {
+        0x09
+    } else if arbos_version < ARBOS_VERSION_50 {
+        0x0a
+    } else {
+        0x11
+    };
+    expected.extend((0x01..=last_ethereum_precompile).map(Address::with_last_byte));
+    if arbos_version >= ARBOS_VERSION_30 {
+        expected.extend([P256VERIFY_ADDRESS, ARBWASM_ADDRESS, ARBWASMCACHE_ADDRESS]);
     }
-    for addr in [
-        KZG,
-        BLS_G1_ADD,
-        BLS_G1_MSM,
-        BLS_G2_ADD,
-        BLS_G2_MSM,
-        BLS_PAIRING,
-        BLS_MAP_FP,
-        BLS_MAP_FP2,
-        P256VERIFY,
-    ] {
-        assert!(!contains(&map, &addr), "did not expect {addr} for ArbOS 29");
+    if arbos_version >= ARBOS_VERSION_41 {
+        expected.insert(ARBNATIVETOKENMANAGER_ADDRESS);
     }
+    if arbos_version >= ARBOS_VERSION_TRANSACTION_FILTERING {
+        expected.insert(ARBFILTEREDTXMANAGER_ADDRESS);
+    }
+    expected
 }
 
 #[test]
-fn arbos_30_includes_p256_and_kzg_excludes_bls() {
-    let map = build(SpecId::CANCUN, 30);
-    for addr in [
-        ECRECOVER, SHA256, RIPEMD, IDENTITY, MODEXP, BN_ADD, BN_MUL, BN_PAIR, BLAKE2F, KZG,
-        P256VERIFY,
-    ] {
-        assert!(contains(&map, &addr), "expected {addr} for ArbOS 30");
-    }
-    for addr in [
-        BLS_G1_ADD,
-        BLS_G1_MSM,
-        BLS_G2_ADD,
-        BLS_G2_MSM,
-        BLS_PAIRING,
-        BLS_MAP_FP,
-        BLS_MAP_FP2,
-    ] {
-        assert!(!contains(&map, &addr), "did not expect {addr} for ArbOS 30");
-    }
-}
-
-#[test]
-fn arbos_50_includes_bls_and_p256() {
-    let map = build(SpecId::OSAKA, 50);
-    for addr in [
-        ECRECOVER,
-        SHA256,
-        RIPEMD,
-        IDENTITY,
-        MODEXP,
-        BN_ADD,
-        BN_MUL,
-        BN_PAIR,
-        BLAKE2F,
-        KZG,
-        BLS_G1_ADD,
-        BLS_G1_MSM,
-        BLS_G2_ADD,
-        BLS_G2_MSM,
-        BLS_PAIRING,
-        BLS_MAP_FP,
-        BLS_MAP_FP2,
-        P256VERIFY,
-    ] {
-        assert!(contains(&map, &addr), "expected {addr} for ArbOS 50");
+fn registered_precompiles_match_nitro_at_every_arbos_version_boundary() {
+    for arbos_version in [11, 20, 29, 30, 31, 40, 41, 49, 50, 59, 60] {
+        let registered = registered(arbos_version);
+        let expected = nitro_precompiles(arbos_version);
+        assert_eq!(
+            registered,
+            expected,
+            "ArbOS {arbos_version}: unexpected {:?}, missing {:?}",
+            registered.difference(&expected).collect::<Vec<_>>(),
+            expected.difference(&registered).collect::<Vec<_>>(),
+        );
     }
 }
