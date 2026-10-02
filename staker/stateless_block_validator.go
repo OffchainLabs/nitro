@@ -495,7 +495,7 @@ func (v *StatelessBlockValidator) recordBatchPreimages(
 	if err != nil {
 		return fmt.Errorf("error while trying to read batch %d for proving: %w", batchNum, err)
 	}
-	header, err := arbstate.ParseSequencerMessageHeader(postedData)
+	header, _, err := arbstate.ParseSequencerMessageHeader(postedData)
 	if err != nil {
 		return fmt.Errorf("batch %d: %w", batchNum, err)
 	}
