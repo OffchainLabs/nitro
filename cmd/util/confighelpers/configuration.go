@@ -48,7 +48,7 @@ func ApplyOverrides(ctx context.Context, f *pflag.FlagSet, k *koanf.Koanf) error
 	// URL config file overrides S3 config file
 	configURL := k.String("conf.url")
 	if len(configURL) > 0 {
-		if err := loadURLConfig(ctx, k, configURL); err != nil {
+		if err := loadURLConfig(ctx, k, configURL, k.Duration("conf.url-timeout"), k.Int("conf.url-max-size")); err != nil {
 			return fmt.Errorf("error loading config from URL: %w", err)
 		}
 
@@ -184,15 +184,13 @@ func loadS3Variables(k *koanf.Koanf) error {
 	}), nil)
 }
 
-const (
-	configURLTimeout = 30 * time.Second
-	configURLMaxSize = 64 * 1024 * 1024
-)
-
 // Don't add the URL to returned errors: it may carry a password, which net/http redacts in its own errors.
-func loadURLConfig(ctx context.Context, k *koanf.Koanf, configURL string) error {
-	ctx, cancel := context.WithTimeout(ctx, configURLTimeout)
-	defer cancel()
+func loadURLConfig(ctx context.Context, k *koanf.Koanf, configURL string, timeout time.Duration, maxSize int) error {
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, configURL, nil)
 	if err != nil {
 		return err
@@ -205,14 +203,18 @@ func loadURLConfig(ctx context.Context, k *koanf.Koanf, configURL string) error 
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("unexpected status %s", resp.Status)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, configURLMaxSize+1))
+	var body io.Reader = resp.Body
+	if maxSize > 0 {
+		body = io.LimitReader(resp.Body, int64(maxSize)+1)
+	}
+	data, err := io.ReadAll(body)
 	if err != nil {
 		return err
 	}
-	if len(body) > configURLMaxSize {
-		return fmt.Errorf("config is larger than %d bytes", configURLMaxSize)
+	if maxSize > 0 && len(data) > maxSize {
+		return fmt.Errorf("config is larger than conf.url-max-size (%d bytes)", maxSize)
 	}
-	return k.Load(rawbytes.Provider(body), json.Parser())
+	return k.Load(rawbytes.Provider(data), json.Parser())
 }
 
 var ErrVersion = errors.New("configuration: version requested")

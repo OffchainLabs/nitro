@@ -28,6 +28,8 @@ type ConfConfig struct {
 	S3             S3Config      `koanf:"s3"`
 	String         string        `koanf:"string"`
 	URL            string        `koanf:"url"`
+	URLMaxSize     int           `koanf:"url-max-size"`
+	URLTimeout     time.Duration `koanf:"url-timeout"`
 	ReloadInterval time.Duration `koanf:"reload-interval" reload:"hot"`
 }
 
@@ -40,6 +42,8 @@ func ConfConfigAddOptions(prefix string, f *pflag.FlagSet) {
 	S3ConfigAddOptions(prefix+".s3", f)
 	f.String(prefix+".string", ConfConfigDefault.String, "configuration as JSON string")
 	f.String(prefix+".url", ConfConfigDefault.URL, "URL of a JSON configuration file to download; refetched on every reload")
+	f.Int(prefix+".url-max-size", ConfConfigDefault.URLMaxSize, "maximum size in bytes of the configuration file downloaded from conf.url (0 = no limit)")
+	f.Duration(prefix+".url-timeout", ConfConfigDefault.URLTimeout, "timeout for downloading the configuration file from conf.url (0 = no timeout)")
 	f.Duration(prefix+".reload-interval", ConfConfigDefault.ReloadInterval, "how often to reload configuration (0=disable periodic reloading)")
 }
 
@@ -52,6 +56,8 @@ var ConfConfigDefault = ConfConfig{
 	S3:             DefaultS3Config,
 	String:         "",
 	URL:            "",
+	URLMaxSize:     64 * 1024 * 1024,
+	URLTimeout:     30 * time.Second,
 	ReloadInterval: 0,
 }
 

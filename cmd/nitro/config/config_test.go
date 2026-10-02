@@ -968,6 +968,30 @@ func TestConfigURL(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("max size is enforced", func(t *testing.T) {
+		srv := newTestConfigServer(t, urlConfig)
+		_, _, err := ParseNode(ctx, withURL(srv.URL, "--conf.url-max-size", "10"))
+		if err == nil || !strings.Contains(err.Error(), "larger than conf.url-max-size") {
+			Fail(t, "expected config to exceed max size, got:", err)
+		}
+		_, _, err = ParseNode(ctx, withURL(srv.URL, "--conf.url-max-size", "0"))
+		Require(t, err)
+	})
+
+	t.Run("timeout is enforced", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			<-r.Context().Done()
+		}))
+		t.Cleanup(func() {
+			srv.CloseClientConnections()
+			srv.Close()
+		})
+		_, _, err := ParseNode(ctx, withURL(srv.URL, "--conf.url-timeout", "50ms"))
+		if err == nil || !strings.Contains(err.Error(), "context deadline exceeded") {
+			Fail(t, "expected download to time out, got:", err)
+		}
+	})
 }
 
 func TestConfigURLMatchesConfigFile(t *testing.T) {
