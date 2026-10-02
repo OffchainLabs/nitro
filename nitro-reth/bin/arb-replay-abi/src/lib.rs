@@ -18,27 +18,21 @@ const ALLOWED_MODULES: [&str; 6] = [
     "wavmio",
 ];
 
-/// Imports the full replay binary must carry after the rewrite. Partial builds
-/// (the MEL0 stand-in, NIT-5889) never recover a signature; they take
-/// [`rewrite_host_abi`] instead.
+/// Imports that must be present after the rewrite.
 const REQUIRED_IMPORTS: [(&str, &str); 2] =
     [("arbcrypto", "keccak256"), ("arbcrypto", "ecrecovery")];
 
-/// Applies the machine host ABI to the full replay binary: [`rewrite_host_abi`]
-/// plus the check that every import the machines resolve is present.
-/// Fail-closed: a binary that would misbind under wavm is never returned.
-pub fn apply_host_abi(wasm: &[u8]) -> Result<Vec<u8>> {
-    let rewritten = rewrite_host_abi(wasm)?;
-    check_required_imports(&rewritten)?;
-    Ok(rewritten)
-}
-
-/// Renames alloy's `vm_hooks.native_keccak256` import (module name hardcoded
-/// upstream; signature identical) to `arbcrypto.keccak256`, then checks the
-/// binary speaks only the replay machine's host modules.
-pub fn rewrite_host_abi(wasm: &[u8]) -> Result<Vec<u8>> {
+/// Applies the machine host ABI: renames alloy's `vm_hooks.native_keccak256`
+/// import (module name hardcoded upstream; signature identical) to
+/// `arbcrypto.keccak256`, then validates the import table. Fail-closed: a
+/// binary that would misbind under wavm is never returned.
+///
+/// `skip_required_imports` is for development builds that cannot carry every
+/// import the machines resolve (the MEL0 stand-in, NIT-5889, never recovers a
+/// signature). The production artifact must never be built with it.
+pub fn apply_host_abi(wasm: &[u8], skip_required_imports: bool) -> Result<Vec<u8>> {
     let rewritten = rename_keccak_import(wasm)?;
-    check_host_modules(&rewritten)?;
+    check_import_table(&rewritten, skip_required_imports)?;
     Ok(rewritten)
 }
 
@@ -78,14 +72,9 @@ fn rename_keccak_import(wasm: &[u8]) -> Result<Vec<u8>> {
     Ok(out.finish())
 }
 
-/// Validates that the binary speaks only the replay machine's host modules and
-/// carries the imports the machines resolve.
-pub fn check_import_table(wasm: &[u8]) -> Result<()> {
-    check_host_modules(wasm)?;
-    check_required_imports(wasm)
-}
-
-fn imports(wasm: &[u8]) -> Result<Vec<(String, String)>> {
+/// Validates that the binary speaks only the replay machine's host modules and,
+/// unless skipped, carries the imports the machines resolve.
+pub fn check_import_table(wasm: &[u8], skip_required_imports: bool) -> Result<()> {
     let mut imports = Vec::new();
     for payload in Parser::new(0).parse_all(wasm) {
         if let Payload::ImportSection(reader) = payload? {
@@ -95,21 +84,15 @@ fn imports(wasm: &[u8]) -> Result<Vec<(String, String)>> {
             }
         }
     }
-    Ok(imports)
-}
-
-fn check_host_modules(wasm: &[u8]) -> Result<()> {
-    for (module, name) in imports(wasm)? {
+    for (module, name) in &imports {
         ensure!(
             ALLOWED_MODULES.contains(&module.as_str()),
             "unexpected host module in import table: {module}.{name}"
         );
     }
-    Ok(())
-}
-
-fn check_required_imports(wasm: &[u8]) -> Result<()> {
-    let imports = imports(wasm)?;
+    if skip_required_imports {
+        return Ok(());
+    }
     for expected in REQUIRED_IMPORTS {
         ensure!(
             imports

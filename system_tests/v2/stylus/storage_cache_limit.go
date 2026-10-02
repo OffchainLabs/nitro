@@ -6,7 +6,6 @@ package stylus
 import (
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/core/vm/program"
 	"github.com/ethereum/go-ethereum/params"
@@ -50,10 +49,5 @@ func testRunStylusStorageCacheLimit(env *systest.Env) {
 	_, err = env.L2.Client.CallContract(env.Ctx, ethereum.CallMsg{To: &multicall, Gas: 1e9, Data: storeArgs}, nil)
 	env.ErrorContains(err, programs.ErrStorageCacheLimitExceeded.Error())
 
-	// A refused tx still takes a nonce from the local counter, so it comes from
-	// an account nothing else sends from.
-	env.L2.Info.GenerateAccount("Refused")
-	limitTx := env.L2.Info.PrepareTxTo("Refused", &multicall, 1e9, nil, storeArgs)
-	env.L2.TransferBalance("Faucet", "Refused", limitTx.Cost())
-	env.ErrorContains(env.L2.Client.SendTransaction(env.Ctx, limitTx), state.ErrSeqFilter.Error())
+	requireSequencerFilters(env, multicall, storeArgs)
 }

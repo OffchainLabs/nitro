@@ -180,7 +180,7 @@ mod tests {
             self.send_root = Some(root);
         }
 
-        fn end_parent_chain_block_hash(&mut self) -> B256 {
+        fn target_block_hash(&mut self) -> B256 {
             unreachable!("the stand-in leaves the target block hash alone")
         }
 
