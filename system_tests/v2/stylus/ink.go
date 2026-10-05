@@ -52,8 +52,9 @@ var inkTests = []systest.Scenario{
 
 var withInkArbOS = systest.MinArbOS(params.ArbosVersion_Stylus)
 
-// Before ArbOS 32 (StylusChargingFixes), a receipt for a tx whose Stylus program writes
-// storage itself has multigas that doesn't sum to its gas used.
+// Receipts record multigas at every ArbOS version, which systest checks against gas used.
+// Before ArbOS 32 (StylusChargingFixes), storage_flush_cache doesn't charge for the trie
+// write, but the receipt's multigas still includes that write's cost.
 var withStorageMultigasArbOS = systest.MinArbOS(params.ArbosVersion_StylusChargingFixes)
 
 func testRunSimpleInkUsage(env *systest.Env) {
