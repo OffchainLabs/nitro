@@ -3323,64 +3323,6 @@ func getLookupL2Tx(t *testing.T, ctx context.Context, delayedBridge *arbnode.Del
 	}
 }
 
-func retryableSetup(t *testing.T, modifyNodeConfig ...func(*NodeBuilder)) (
-	*NodeBuilder,
-	*bridgegen.Inbox,
-	func(*types.Receipt) *types.Transaction,
-	context.Context,
-	func(),
-) {
-	ctx, cancel := context.WithCancel(context.Background())
-	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
-	for _, f := range modifyNodeConfig {
-		f(builder)
-	}
-
-	builder.nodeConfig.MessageExtraction.Enable = false
-	builder.nodeConfig.BlockValidator.Enable = false
-	builder.nodeConfig.Staker.Enable = true
-	builder.nodeConfig.BatchPoster.Enable = true
-	builder.nodeConfig.ParentChainReader.Enable = true
-	builder.nodeConfig.ParentChainReader.OldHeaderTimeout = 10 * time.Minute
-
-	builder.execConfig.Sequencer.MaxRevertGasReject = 0
-
-	cleanup := builder.Build(t)
-
-	builder.L2Info.GenerateAccount("User2")
-	builder.L2Info.GenerateAccount("Beneficiary")
-	builder.L2Info.GenerateAccount("Burn")
-
-	delayedInbox, err := bridgegen.NewInbox(builder.L1Info.GetAddress("Inbox"), builder.L1.Client)
-	Require(t, err)
-	delayedBridge, err := arbnode.NewDelayedBridge(builder.L1.Client, builder.L1Info.GetAddress("Bridge"), 0)
-	Require(t, err)
-
-	lookupL2Tx := getLookupL2Tx(t, ctx, delayedBridge)
-	// burn some gas so that the faucet's Callvalue + Balance never exceeds a uint256
-	discard := arbmath.BigMul(big.NewInt(1e12), big.NewInt(1e12))
-	builder.L2.TransferBalance(t, "Faucet", "Burn", discard, builder.L2Info)
-
-	teardown := func() {
-
-		// check the integrity of the RPC
-		blockNum, err := builder.L2.Client.BlockNumber(ctx)
-		Require(t, err, "failed to get L2 block number")
-		for number := uint64(0); number < blockNum; number++ {
-			block, err := builder.L2.Client.BlockByNumber(ctx, arbmath.UintToBig(number))
-			Require(t, err, "failed to get L2 block", number, "of", blockNum)
-			if block.Number().Uint64() != number {
-				Fatal(t, "block number mismatch", number, block.Number().Uint64())
-			}
-		}
-
-		cancel()
-
-		cleanup()
-	}
-	return builder, delayedInbox, lookupL2Tx, ctx, teardown
-}
-
 func waitForL1DelayBlocks(t *testing.T, builder *NodeBuilder) {
 	// sending l1 messages creates l1 blocks.. make enough to get that delayed inbox message in
 	for i := 0; i < 30; i++ {
