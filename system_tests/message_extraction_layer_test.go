@@ -1240,3 +1240,37 @@ func forceSequencerMessageBatchPosting(
 	err = l2Node.InboxTracker.AddSequencerBatches(ctx, backend, batches)
 	Require(t, err)
 }
+
+func testDepositETH(t *testing.T, ctx context.Context, builder *NodeBuilder, delayedInbox *bridgegen.Inbox, lookupL2Tx func(*types.Receipt) *types.Transaction, txOpts bind.TransactOpts) *types.Receipt {
+	oldBalance, err := builder.L2.Client.BalanceAt(ctx, txOpts.From, nil)
+	if err != nil {
+		t.Fatalf("BalanceAt(%v) unexpected error: %v", txOpts.From, err)
+	}
+
+	l1tx, err := delayedInbox.DepositEth439370b1(&txOpts)
+	if err != nil {
+		t.Fatalf("DepositEth0() unexected error: %v", err)
+	}
+
+	l1Receipt, err := builder.L1.EnsureTxSucceeded(l1tx)
+	if err != nil {
+		t.Fatalf("EnsureTxSucceeded() unexpected error: %v", err)
+	}
+	if l1Receipt.Status != types.ReceiptStatusSuccessful {
+		t.Errorf("Got transaction status: %v, want: %v", l1Receipt.Status, types.ReceiptStatusSuccessful)
+	}
+	waitForL1DelayBlocks(t, builder)
+
+	l2Receipt, err := builder.L2.EnsureTxSucceeded(lookupL2Tx(l1Receipt))
+	if err != nil {
+		t.Fatalf("EnsureTxSucceeded unexpected error: %v", err)
+	}
+	newBalance, err := builder.L2.Client.BalanceAt(ctx, txOpts.From, l2Receipt.BlockNumber)
+	if err != nil {
+		t.Fatalf("BalanceAt(%v) unexpected error: %v", txOpts.From, err)
+	}
+	if got := new(big.Int); got.Sub(newBalance, oldBalance).Cmp(txOpts.Value) != 0 {
+		t.Errorf("Got transferred: %v, want: %v", got, txOpts.Value)
+	}
+	return l2Receipt
+}

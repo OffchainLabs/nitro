@@ -23,6 +23,9 @@ jobs:
       - name: Setup CI
         uses: ./.github/actions/ci-setup
 
+      - name: Check that CI installs what check-build.sh requires
+        run: ./scripts/check-build.sh
+
       - name: Build
         run: make -j8 build test-go-deps
 

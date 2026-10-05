@@ -50,11 +50,9 @@ struct RunnerEnv {
     create_evm_data: Option<EvmDataCall>,
     new_program: Option<NewProgramCall>,
     start_program: Option<u32>,
-    get_request: Option<u32>,
-    get_request_data: Option<u32>,
-    set_response: Option<SetResponseCall>,
-    send_response: Option<u32>,
-    pops: u32,
+    next_request: u32,
+    done_status: u32,
+    calls: Vec<Call>,
     wavmio: WavmioState,
 }
 
@@ -132,6 +130,16 @@ struct SetResponseCall {
     raw_data: Vec<u8>,
 }
 
+/// One request-loop call as the guest made it, in order.
+#[derive(Debug, PartialEq)]
+enum Call {
+    GetRequest(u32),
+    GetRequestData(u32),
+    SetResponse(SetResponseCall),
+    SendResponse(u32),
+    Pop,
+}
+
 /// Canned results the mock runner reports back through the out-pointers.
 const MOCK_MODULE_HASH: [u8; 32] = [0x42; 32];
 const MOCK_FOOTPRINT: u16 = 77;
@@ -144,10 +152,27 @@ const MOCK_CONFIG_HANDLE: u64 = 0x1111_2222_3333_4444;
 const MOCK_EVM_DATA_HANDLE: u64 = 0x5555_6666_7777_8888;
 const MOCK_MODULE_INDEX: u32 = 7;
 const MOCK_REQUEST_ID: u32 = 0x10001;
-const MOCK_NEXT_REQUEST_ID: u32 = 0x10002;
 const MOCK_REQUEST_TYPE: u32 = 0x1000_0003;
 const MOCK_REQUEST_LEN: u32 = 96;
 const MOCK_REQUEST_DATA: [u8; MOCK_REQUEST_LEN as usize] = [0x5a; MOCK_REQUEST_LEN as usize];
+const MOCK_SYSTEM_ERROR_STATUS: u32 = 7;
+const MOCK_GAS_LEFT: u64 = 0x1234_5678;
+const MOCK_OUTS: &[u8] = b"arb-replay program output";
+/// The `programs` imports Go declares (`arbos/programs/wasm.go`, `wasm_api.go`).
+const GO_PROGRAMS_IMPORTS: [&str; 12] = [
+    "activate_v2",
+    "create_evm_data_v3",
+    "create_stylus_config",
+    "get_request",
+    "get_request_data",
+    "new_program",
+    "pop",
+    "program_prepare",
+    "program_requires_prepare",
+    "send_response",
+    "set_response",
+    "start_program",
+];
 
 /// The canned public key the ecrecovery mock always answers with.
 fn mock_pubkey() -> [u8; 65] {
@@ -377,30 +402,55 @@ fn mock_new_program(
     MOCK_MODULE_INDEX
 }
 
-/// Mock `programs.start_program`: records the module and hands back a fixed request id.
+/// Panics like the runner when `id` is not the request it issued last.
+fn expect_id(data: &RunnerEnv, id: u32) {
+    let issued = MOCK_REQUEST_ID + data.next_request;
+    assert_eq!(
+        id, issued,
+        "guest used request id {id}, runner issued {issued}"
+    );
+}
+
+/// The scripted session: one `SetTransientBytes32` request, then the done frame carrying the
+/// scenario's status.
+fn scripted_request(data: &RunnerEnv, id: u32) -> (u32, Vec<u8>) {
+    expect_id(data, id);
+    match data.next_request {
+        0 => (MOCK_REQUEST_TYPE, MOCK_REQUEST_DATA.to_vec()),
+        1 => (
+            data.done_status,
+            [MOCK_GAS_LEFT.to_be_bytes().as_slice(), MOCK_OUTS].concat(),
+        ),
+        n => panic!("guest asked for request {n} after the program was done"),
+    }
+}
+
+/// Mock `programs.start_program`: records the module and hands back the first request id.
 fn mock_start_program(mut ctx: FunctionEnvMut<RunnerEnv>, module: u32) -> u32 {
     ctx.data_mut().start_program = Some(module);
     MOCK_REQUEST_ID
 }
 
-/// Mock `programs.get_request`: records the id, writes a fixed length and hands back a fixed type.
+/// Mock `programs.get_request`: logs the call, writes the scripted length, hands back the type.
 fn mock_get_request(mut ctx: FunctionEnvMut<RunnerEnv>, id: u32, len_ptr: GuestPtr) -> u32 {
     let (data, store) = ctx.data_and_store_mut();
+    data.calls.push(Call::GetRequest(id));
+    let (req_type, payload) = scripted_request(data, id);
     let mut mem = WasmerMem::new(data.memory(), store);
-    data.get_request = Some(id);
-    mem.write_u32(len_ptr, MOCK_REQUEST_LEN);
-    MOCK_REQUEST_TYPE
+    mem.write_u32(len_ptr, payload.len() as u32);
+    req_type
 }
 
-/// Mock `programs.get_request_data`: records the id and writes the fixed payload.
+/// Mock `programs.get_request_data`: logs the call and writes the scripted payload.
 fn mock_get_request_data(mut ctx: FunctionEnvMut<RunnerEnv>, id: u32, data_ptr: GuestPtr) {
     let (data, store) = ctx.data_and_store_mut();
+    data.calls.push(Call::GetRequestData(id));
+    let (_, payload) = scripted_request(data, id);
     let mut mem = WasmerMem::new(data.memory(), store);
-    data.get_request_data = Some(id);
-    mem.write_slice(data_ptr, &MOCK_REQUEST_DATA);
+    mem.write_slice(data_ptr, &payload);
 }
 
-/// Mock `programs.set_response`: records every argument.
+/// Mock `programs.set_response`: logs the call with every argument.
 fn mock_set_response(
     mut ctx: FunctionEnvMut<RunnerEnv>,
     id: u32,
@@ -412,23 +462,26 @@ fn mock_set_response(
 ) {
     let (data, store) = ctx.data_and_store_mut();
     let mem = WasmerMem::new(data.memory(), store);
-    data.set_response = Some(SetResponseCall {
+    data.calls.push(Call::SetResponse(SetResponseCall {
         id,
         gas,
         result: mem.read_slice(result_ptr, result_len as usize),
         raw_data: mem.read_slice(raw_data_ptr, raw_data_len as usize),
-    });
+    }));
 }
 
-/// Mock `programs.send_response`: records the id and hands back a fixed next request id.
+/// Mock `programs.send_response`: logs the call, advances the script, hands back the next id.
 fn mock_send_response(mut ctx: FunctionEnvMut<RunnerEnv>, id: u32) -> u32 {
-    ctx.data_mut().send_response = Some(id);
-    MOCK_NEXT_REQUEST_ID
+    let data = ctx.data_mut();
+    data.calls.push(Call::SendResponse(id));
+    expect_id(data, id);
+    data.next_request += 1;
+    MOCK_REQUEST_ID + data.next_request
 }
 
-/// Mock `programs.pop`: counts calls.
+/// Mock `programs.pop`: logs the call.
 fn mock_pop(mut ctx: FunctionEnvMut<RunnerEnv>) {
-    ctx.data_mut().pops += 1;
+    ctx.data_mut().calls.push(Call::Pop);
 }
 
 impl HasMemory for RunnerEnv {
@@ -978,13 +1031,7 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
         "ecrecovery signer mismatch: {stdout:?}"
     );
 
-    // The programs section pins the `programs.program_requires_prepare`,
-    // `programs.create_stylus_config`, `programs.create_evm_data_v3`, `programs.new_program`,
-    // `programs.start_program`, `programs.get_request`, `programs.get_request_data`,
-    // `programs.set_response`, `programs.send_response` and `programs.pop` ABI: every argument
-    // arrives untouched, both handles flow from create into link, the module index from link to
-    // start, and the request id from start into both request reads, the response and its send.
-    // `programs.program_prepare` is pinned by `replay_wasm_prepares_when_the_runner_asks`.
+    // The programs section pins every `programs` import's ABI and CallProgramLoop's call sequence.
     let params = arb_replay::NEW_PROGRAM_PARAMS;
     assert_eq!(
         env.program_requires_prepare,
@@ -995,37 +1042,37 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
         env.program_prepare.is_none(),
         "guest prepared although the runner said no"
     );
-    let config = arb_replay::STYLUS_CONFIG_PARAMS;
+    let program_params = arb_replay::PROGRAM_PARAMS;
     assert_eq!(
         env.create_stylus_config,
         Some(StylusConfigCall {
-            version: u32::from(config.version),
-            max_depth: config.max_depth,
-            ink_price: config.ink_price,
-            debug: u32::from(config.debug),
+            version: u32::from(program_params.version),
+            max_depth: program_params.max_depth,
+            ink_price: program_params.ink_price,
+            debug: u32::from(program_params.debug_mode),
         }),
         "guest passed unexpected create_stylus_config arguments"
     );
-    let evm_data = arb_replay::EVM_DATA_PARAMS;
+    let evm_data = arb_replay::EVM_DATA;
     assert_eq!(
         env.create_evm_data,
         Some(EvmDataCall {
             arbos_version: evm_data.arbos_version,
-            block_basefee: evm_data.block_basefee,
+            block_basefee: evm_data.block_basefee.0,
             chain_id: evm_data.chain_id,
-            block_coinbase: evm_data.block_coinbase,
+            block_coinbase: evm_data.block_coinbase.into_array(),
             block_gas_limit: evm_data.block_gas_limit,
             block_number: evm_data.block_number,
             block_timestamp: evm_data.block_timestamp,
-            contract_address: evm_data.contract_address,
-            module_hash: params.module_hash,
-            msg_sender: evm_data.msg_sender,
-            msg_value: evm_data.msg_value,
-            tx_gas_price: evm_data.tx_gas_price,
-            tx_origin: evm_data.tx_origin,
+            contract_address: evm_data.contract_address.into_array(),
+            module_hash: evm_data.module_hash.0,
+            msg_sender: evm_data.msg_sender.into_array(),
+            msg_value: evm_data.msg_value.0,
+            tx_gas_price: evm_data.tx_gas_price.0,
+            tx_origin: evm_data.tx_origin.into_array(),
             cached: u32::from(evm_data.cached),
             reentrant: evm_data.reentrant,
-            storage_cache_limit: 0,
+            storage_cache_limit: evm_data.storage_cache_limit,
         }),
         "guest passed unexpected create_evm_data_v3 arguments"
     );
@@ -1045,39 +1092,40 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
         Some(MOCK_MODULE_INDEX),
         "guest started a module other than the one new_program returned"
     );
-    assert_eq!(
-        env.get_request,
-        Some(MOCK_REQUEST_ID),
-        "guest read a request other than the one start_program returned"
-    );
-    assert_eq!(
-        env.get_request_data,
-        Some(MOCK_REQUEST_ID),
-        "guest read request data other than the one start_program returned"
-    );
+    let first = MOCK_REQUEST_ID;
+    let done = MOCK_REQUEST_ID + 1;
     let response = arb_replay::SET_RESPONSE_PARAMS;
     assert_eq!(
-        env.set_response,
-        Some(SetResponseCall {
-            id: MOCK_REQUEST_ID,
-            gas: response.gas,
-            result: response.result.to_vec(),
-            raw_data: response.raw_data.to_vec(),
-        }),
-        "guest passed unexpected set_response arguments"
+        env.calls,
+        [
+            Call::GetRequest(first),
+            Call::GetRequestData(first),
+            Call::SetResponse(SetResponseCall {
+                id: first,
+                gas: response.gas,
+                result: response.result.to_vec(),
+                raw_data: response.raw_data.to_vec(),
+            }),
+            Call::SendResponse(first),
+            Call::GetRequest(done),
+            Call::GetRequestData(done),
+            Call::Pop,
+        ],
+        "guest's request loop deviates from CallProgramLoop"
     );
-    assert_eq!(
-        env.send_response,
-        Some(MOCK_REQUEST_ID),
-        "guest sent a response for a request other than the one it answered"
-    );
-    assert_eq!(env.pops, 1, "guest must pop exactly once");
     assert!(
         stdout.contains(&format!(
-            "arb-replay stylus lifecycle: ok (module {MOCK_MODULE_INDEX}, req {MOCK_REQUEST_ID}, type {MOCK_REQUEST_TYPE}, len {MOCK_REQUEST_LEN}, data {}, next {MOCK_NEXT_REQUEST_ID})",
+            "arb-replay stylus request: SetTransientBytes32 {}",
             hex::encode(MOCK_REQUEST_DATA),
         )),
-        "lifecycle echo mismatch: {stdout:?}"
+        "request echo mismatch: {stdout:?}"
+    );
+    assert!(
+        stdout.contains(&format!(
+            "arb-replay stylus program: ok (gas left {MOCK_GAS_LEFT}, status 0, output {})",
+            hex::encode(MOCK_OUTS),
+        )),
+        "program echo mismatch: {stdout:?}"
     );
 
     // The wavmio section: the recorder pins the wire ABI — argument routing, the
@@ -1155,6 +1203,51 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
 
 #[test]
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
+fn replay_wasm_imports_every_programs_entry_point() {
+    let wasm = build_wasm(&[], false);
+    let store = Store::default();
+    let module = Module::new(&store, wasm).expect("compile module");
+    let mut imported: Vec<String> = module
+        .imports()
+        .filter(|import| import.module() == "programs")
+        .map(|import| import.name().to_owned())
+        .collect();
+    imported.sort_unstable();
+    assert_eq!(
+        imported, GO_PROGRAMS_IMPORTS,
+        "arb-replay.wasm's programs imports differ from Go's"
+    );
+}
+
+#[test]
+#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
+fn replay_wasm_panics_on_stylus_system_error() {
+    let wasm = build_wasm(&[], false);
+    let mut store = Store::default();
+    let func_env = FunctionEnv::new(
+        &mut store,
+        RunnerEnv {
+            done_status: MOCK_SYSTEM_ERROR_STATUS,
+            ..RunnerEnv::default()
+        },
+    );
+
+    let instance = instantiate_guest(&mut store, &wasm, &func_env);
+    run_guest(&mut store, &instance).expect_err("guest must not report success on a system error");
+
+    let stdout = guest_stdout(&store, &func_env);
+    assert!(
+        stdout.contains(&format!(
+            "Stylus system error not resolved (module=0x{}, status={MOCK_SYSTEM_ERROR_STATUS}): {}",
+            hex::encode(arb_replay::MODULE_HASH),
+            String::from_utf8_lossy(MOCK_OUTS),
+        )),
+        "system error panic missing from guest output: {stdout:?}"
+    );
+}
+
+#[test]
+#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
 fn replay_wasm_prepares_when_the_runner_asks() {
     let wasm = build_wasm(&[], false);
     let mut store = Store::default();
@@ -1170,14 +1263,13 @@ fn replay_wasm_prepares_when_the_runner_asks() {
     run_guest(&mut store, &instance).expect("guest must succeed when the runner asks to prepare");
 
     let activation = arb_replay::ACTIVATION_PARAMS;
-    let prepare = arb_replay::PREPARE_PARAMS;
     assert_eq!(
         func_env.as_ref(&store).program_prepare,
         Some(PrepareCall {
             wasm: wat::parse_str(arb_replay::ACTIVATE_FIXTURE_WAT).expect("compile fixture wat"),
             module_hash: arb_replay::NEW_PROGRAM_PARAMS.module_hash,
             codehash: activation.codehash,
-            max_wasm_size: prepare.max_wasm_size,
+            max_wasm_size: arb_replay::PREPARE_MAX_WASM_SIZE,
             page_limit: u32::from(activation.page_limit),
             debug: u32::from(activation.debug),
             stylus_version: u32::from(activation.stylus_version),
