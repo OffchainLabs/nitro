@@ -27,8 +27,8 @@ pub mod test_utils;
 pub use arb_da_provider::{PreimageType, Preimages, record_preimage};
 pub use preimage::{PreimageError, PreimageResolver};
 pub use read::{
-    AccumulatorReader, AccumulatorReads, AccumulatorRequest, StorageReadError, storage_root_of,
-    storage_word,
+    AccumulatorReader, AccumulatorReads, AccumulatorRequest, StorageReadError, resolve_header,
+    storage_root_of, storage_word, trie_account_of,
 };
 pub use slots::{
     BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_ROLLUP_ADDR_SLOT,
