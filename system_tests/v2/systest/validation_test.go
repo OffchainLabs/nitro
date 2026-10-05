@@ -135,9 +135,27 @@ func TestConfigureValidationSetsUpNode(t *testing.T) {
 		wantScheme  StateScheme
 		wantArchive bool
 	}{
-		{"legacy forces hash", "", false, gethexec.BlockRecorderModeLegacy, StateSchemeHash, true},
-		{"chain-tip on hash", StateSchemeHash, true, gethexec.BlockRecorderModeChainTip, StateSchemeHash, true},
-		{"chain-tip on path", StateSchemePath, true, gethexec.BlockRecorderModeChainTip, StateSchemePath, false},
+		{
+			name:        "legacy forces hash",
+			wantMode:    gethexec.BlockRecorderModeLegacy,
+			wantScheme:  StateSchemeHash,
+			wantArchive: true,
+		},
+		{
+			name:        "chain-tip on hash",
+			scheme:      StateSchemeHash,
+			chainTip:    true,
+			wantMode:    gethexec.BlockRecorderModeChainTip,
+			wantScheme:  StateSchemeHash,
+			wantArchive: true,
+		},
+		{
+			name:       "chain-tip on path",
+			scheme:     StateSchemePath,
+			chainTip:   true,
+			wantMode:   gethexec.BlockRecorderModeChainTip,
+			wantScheme: StateSchemePath,
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
