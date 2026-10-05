@@ -288,6 +288,35 @@ func (tc *TestClient) ReorgToOldBlock(block *types.Block) error {
 	return nil
 }
 
+// InvalidateReorgedOutTx spends the nonce of a transaction a reorg rolled back,
+// so a copy of it that returns to the mempool can never execute again. Geth
+// reinjects the abandoned blocks' transactions for reorgs of 64 blocks or less.
+func (tc *TestClient) InvalidateReorgedOutTx(t *testing.T, lInfo info, from string, staleTx *types.Transaction) {
+	t.Helper()
+	sender, err := types.Sender(types.LatestSignerForChainID(staleTx.ChainId()), staleTx)
+	Require(t, err)
+	if sender != lInfo.GetAddress(from) {
+		Fatal(t, "InvalidateReorgedOutTx: stale transaction was sent by", sender, "not", from, lInfo.GetAddress(from))
+	}
+	// Both fee caps have to clear the pool's replacement bump, otherwise a copy
+	// that is already pooled is kept instead of this one.
+	bump := func(fee *big.Int) *big.Int {
+		return arbmath.BigMax(new(big.Int).Mul(fee, common.Big2), lInfo.GasPrice)
+	}
+	to := lInfo.GetAddress(from)
+	noop := lInfo.SignTxAs(from, &types.DynamicFeeTx{
+		To:        &to,
+		Gas:       lInfo.TransferGas,
+		GasTipCap: bump(staleTx.GasTipCap()),
+		GasFeeCap: bump(staleTx.GasFeeCap()),
+		Value:     common.Big0,
+		Nonce:     staleTx.Nonce(),
+	})
+	Require(t, tc.Client.SendTransaction(tc.ctx, noop))
+	_, err = tc.EnsureTxSucceeded(noop)
+	Require(t, err)
+}
+
 var DefaultTestForwarderConfig = gethexec.ForwarderConfig{
 	ConnectionTimeout:     2 * time.Second,
 	IdleConnectionTimeout: 2 * time.Second,

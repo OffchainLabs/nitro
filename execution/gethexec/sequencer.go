@@ -951,7 +951,14 @@ func (s *Sequencer) waitForInFlightSequencingTurn() {
 	defer s.createBlockMutex.Unlock()
 }
 
-var ErrNoSequencer = errors.New("sequencer temporarily not available")
+const noSequencerErrorCode = -32010
+
+type noSequencerError struct{}
+
+func (noSequencerError) Error() string  { return "sequencer temporarily not available" }
+func (noSequencerError) ErrorCode() int { return noSequencerErrorCode }
+
+var ErrNoSequencer error = noSequencerError{}
 
 // ErrNotChosenSequencer reports an active sequencer whose consensus lockout
 // deadline has passed: it is no longer the chosen sequencer and commits would

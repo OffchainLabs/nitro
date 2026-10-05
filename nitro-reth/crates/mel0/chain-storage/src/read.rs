@@ -75,6 +75,51 @@ pub enum StorageReadError {
     },
 }
 
+/// The header whose hash is `block_hash`, hashed before it is decoded.
+pub fn resolve_header<R: PreimageResolver>(
+    resolver: &R,
+    block_hash: B256,
+) -> Result<Header, StorageReadError> {
+    let bytes = resolver
+        .resolve_typed_preimage(PreimageType::Keccak256, block_hash)
+        .map_err(|source| StorageReadError::HeaderUnresolved { block_hash, source })?;
+    let computed = keccak256(&bytes);
+    if computed != block_hash {
+        return Err(StorageReadError::HeaderPreimageMismatch {
+            block_hash,
+            computed,
+        });
+    }
+    alloy_rlp::decode_exact::<Header>(&bytes).map_err(|err| StorageReadError::MalformedHeader {
+        block_hash,
+        source: err,
+    })
+}
+
+/// `account`'s leaf under `state_root`; `None` if proven absent.
+pub fn trie_account_of<R: PreimageResolver>(
+    resolver: &R,
+    state_root: B256,
+    account: Address,
+) -> Result<Option<TrieAccount>, StorageReadError> {
+    let leaf = read_trie_value(resolver, state_root, keccak256(account)).map_err(|source| {
+        StorageReadError::AccountUnresolved {
+            address: account,
+            state_root,
+            source: Box::new(source),
+        }
+    })?;
+    leaf.map(|bytes| {
+        alloy_rlp::decode_exact::<TrieAccount>(&bytes).map_err(|err| {
+            StorageReadError::MalformedAccountLeaf {
+                address: account,
+                source: err,
+            }
+        })
+    })
+    .transpose()
+}
+
 /// `account`'s storage root under `state_root`; the empty root if absent.
 pub fn storage_root_of<R: PreimageResolver>(
     resolver: &R,
