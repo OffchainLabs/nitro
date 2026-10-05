@@ -950,8 +950,8 @@ func (s *Sequencer) Pause() {
 	s.resetFilteredTxWaitMetric()
 }
 
-// resetFilteredTxWaitMetric reports 0 because an inactive sequencer isn't enforcing its halt.
-// Waiting first stops a turn already past the isActive check from rewriting the 0.
+// resetFilteredTxWaitMetric zeroes filtered_tx_wait_seconds once this node stops sequencing.
+// It first waits for any running StartSequencing call so that call can't overwrite the 0.
 func (s *Sequencer) resetFilteredTxWaitMetric() {
 	s.waitForInFlightSequencingTurn()
 	delayedSequencerFilteredTxWaitSeconds.Update(0)
