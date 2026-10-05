@@ -1316,34 +1316,50 @@ fn replay_wasm_surfaces_activation_errors() {
 
 // TEMPORARY (NIT-5968): the MEL0 stand-in helpers and both `replay_wasm_mel0_*` tests.
 
-/// What the Go recorder (`validator/mel0standin`) serves: `keccak256(afterGS)`
-/// as the target block hash, plus afterGS as its preimage. Hashed with the
-/// runner's marked keccak, which is what the guest's `keccak256` reaches
-/// through the mocked `arbcrypto` import.
-fn commit(end: &EndState) -> (B256, Vec<u8>) {
-    let after_gs = end.to_bytes().to_vec();
-    (marked_keccak(&after_gs), after_gs)
+/// What the Go recorder (`validator/mel0standin`) serves as the target block
+/// hash, and the two preimages under it. Hashed with the runner's marked
+/// keccak, which is what the guest's `keccak256` reaches through the mocked
+/// `arbcrypto` import.
+struct Commitment {
+    input: B256,
+    preimages: [(B256, Vec<u8>); 2],
 }
 
-/// The end state the MEL0 stand-in tests commit, with distinctive fills so a
-/// misrouted register shows up.
-fn mel0_fixture() -> EndState {
-    EndState {
+fn commit(target_block_hash: B256, end: &EndState) -> Commitment {
+    let after_gs = end.to_bytes().to_vec();
+    let after_gs_hash = marked_keccak(&after_gs);
+    let commitment = [target_block_hash.as_slice(), after_gs_hash.as_slice()].concat();
+    let input = marked_keccak(&commitment);
+    Commitment {
+        input,
+        preimages: [(input, commitment), (after_gs_hash, after_gs)],
+    }
+}
+
+/// The real target block hash and end state the MEL0 stand-in tests commit,
+/// with distinctive fills so a misrouted register shows up.
+fn mel0_fixture() -> (B256, EndState) {
+    let end = EndState {
         block_hash: B256::repeat_byte(0x71),
         send_root: B256::repeat_byte(0x72),
         batch: 0x7373,
         pos_in_batch: 0x74,
-    }
+    };
+    (B256::repeat_byte(0x70), end)
 }
 
-/// A runner serving exactly the committed preimage. The MEL config address is
-/// a stand-alone fill: the stand-in must never ask for it.
-fn mel0_env(target_block_hash: B256, after_gs: &[u8]) -> RunnerEnv {
+/// A runner serving exactly the committed chain. The MEL config address is a
+/// stand-alone fill: the stand-in must never ask for it.
+fn mel0_env(commitment: &Commitment) -> RunnerEnv {
     RunnerEnv {
         wavmio: WavmioState {
-            target_block_hash: target_block_hash.0,
+            target_block_hash: commitment.input.0,
             mel_config_address: [0x7f; 32],
-            preimages: HashMap::from([(target_block_hash.0, after_gs.to_vec())]),
+            preimages: commitment
+                .preimages
+                .iter()
+                .map(|(hash, bytes)| (hash.0, bytes.clone()))
+                .collect(),
             ..WavmioState::default()
         },
         ..RunnerEnv::default()
@@ -1354,10 +1370,10 @@ fn mel0_env(target_block_hash: B256, after_gs: &[u8]) -> RunnerEnv {
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
 fn replay_wasm_mel0_jumps_to_the_recorded_end_state() {
     let wasm = build_wasm(&["mel_0"], true);
-    let end = mel0_fixture();
-    let (target_block_hash, after_gs) = commit(&end);
+    let (target_block_hash, end) = mel0_fixture();
+    let commitment = commit(target_block_hash, &end);
     let mut store = Store::default();
-    let func_env = FunctionEnv::new(&mut store, mel0_env(target_block_hash, &after_gs));
+    let func_env = FunctionEnv::new(&mut store, mel0_env(&commitment));
 
     let instance = instantiate_guest(&mut store, &wasm, &func_env);
     run_guest(&mut store, &instance).expect("wasm execution");
@@ -1390,12 +1406,20 @@ fn replay_wasm_mel0_jumps_to_the_recorded_end_state() {
         "the stand-in must not read registers, the inbox, or certificates"
     );
 
-    // afterGS resolves as Keccak256 under the 32-byte chunk protocol: 80 bytes
-    // end on a short third chunk.
-    let hash = target_block_hash.0;
+    // Both hops resolve as Keccak256 under the 32-byte chunk protocol: the
+    // 64-byte commitment ends on an empty chunk, the 80-byte afterGS on a short one.
+    let input = commitment.input.0;
+    let after_gs_hash = commitment.preimages[1].0.0;
     assert_eq!(
         w.preimage_reads,
-        vec![(0, hash, 0), (0, hash, 32), (0, hash, 64)],
+        vec![
+            (0, input, 0),
+            (0, input, 32),
+            (0, input, 64),
+            (0, after_gs_hash, 0),
+            (0, after_gs_hash, 32),
+            (0, after_gs_hash, 64),
+        ],
         "unexpected preimage resolution calls"
     );
 
@@ -1411,7 +1435,8 @@ fn replay_wasm_mel0_jumps_to_the_recorded_end_state() {
         "unexpected u64 register traffic"
     );
 
-    let expected = format!("arb-replay mel0 exit-early: ok ({end})");
+    let expected =
+        format!("arb-replay mel0 exit-early: ok (target block {target_block_hash}, {end})");
     assert!(stdout.contains(&expected), "mel0 echo mismatch: {stdout:?}");
 }
 
@@ -1419,11 +1444,12 @@ fn replay_wasm_mel0_jumps_to_the_recorded_end_state() {
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
 fn replay_wasm_mel0_traps_on_a_preimage_that_does_not_hash_to_its_key() {
     let wasm = build_wasm(&["mel_0"], true);
-    let (target_block_hash, mut after_gs) = commit(&mel0_fixture());
+    let (target_block_hash, end) = mel0_fixture();
+    let mut commitment = commit(target_block_hash, &end);
     // Served under the honest key, but not the bytes the recorder hashed.
-    after_gs[0] ^= 0xff;
+    commitment.preimages[1].1[0] ^= 0xff;
     let mut store = Store::default();
-    let func_env = FunctionEnv::new(&mut store, mel0_env(target_block_hash, &after_gs));
+    let func_env = FunctionEnv::new(&mut store, mel0_env(&commitment));
 
     let instance = instantiate_guest(&mut store, &wasm, &func_env);
     let trap = run_guest(&mut store, &instance)
