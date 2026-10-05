@@ -20,7 +20,7 @@ import (
 	"github.com/offchainlabs/nitro/validator/mel0standin"
 )
 
-// TEMPORARY (NIT-5889): runs nitro-reth's MEL0 exit-early replay under the
+// TEMPORARY (NIT-5968): runs nitro-reth's MEL0 exit-early replay under the
 // arbitrator against the Go recorder's commitment. Needs the wasm from
 // `make build-mel0-standin-machine` and the wasm libraries; skips otherwise.
 func TestMel0StandInReplaysTheCommittedEndState(t *testing.T) {
@@ -35,20 +35,19 @@ func TestMel0StandInReplaysTheCommittedEndState(t *testing.T) {
 		libs = append(libs, path.Join(machines, "latest", lib+".wasm"))
 	}
 
-	melConfig := common.HexToAddress("0x7070707070707070707070707070707070707070")
 	end := validator.GoGlobalState{
 		BlockHash:  common.HexToHash("0x7171717171717171717171717171717171717171717171717171717171717171"),
 		SendRoot:   common.HexToHash("0x7272727272727272727272727272727272727272727272727272727272727272"),
 		Batch:      0x7373,
 		PosInBatch: 0x74,
 	}
-	commitment := mel0standin.Commit(melConfig, end)
+	commitment := mel0standin.Commit(end)
 
-	load := func(input common.Hash, preimages map[common.Hash][]byte) *ArbitratorMachine {
+	load := func(targetBlockHash common.Hash, preimages map[common.Hash][]byte) *ArbitratorMachine {
 		machine, err := LoadSimpleMachine(wasm, libs, true)
 		testhelpers.RequireImpl(t, err)
 		t.Cleanup(machine.Destroy)
-		testhelpers.RequireImpl(t, machine.SetMelConfigInput(input))
+		testhelpers.RequireImpl(t, machine.SetEndParentChainBlockHash(targetBlockHash))
 		testhelpers.RequireImpl(t, machine.SetPreimageResolver(func(ty arbutil.PreimageType, hash common.Hash) ([]byte, error) {
 			if preimage, ok := preimages[hash]; ok && ty == arbutil.Keccak256PreimageType {
 				return preimage, nil
@@ -63,23 +62,21 @@ func TestMel0StandInReplaysTheCommittedEndState(t *testing.T) {
 		}
 	}
 
-	machine := load(commitment.Input, commitment.Preimages)
+	machine := load(commitment.TargetBlockHash, commitment.Preimages)
 	run(machine)
 	if machine.IsErrored() {
-		t.Fatal("machine errored on the committed chain")
+		t.Fatal("machine errored on the committed preimage")
 	}
 	if got := machine.GetGlobalState(); got != end {
 		t.Fatalf("end state %v, want %v", got, end)
 	}
 
-	// A genuine chain of the wrong shape: the host serves a 79-byte afterGS
+	// A genuine preimage of the wrong shape: the host serves a 79-byte afterGS
 	// because it hashes right (the FFI resolver aborts on anything that does
 	// not), and the guest must trap on it before writing anything.
 	short := mel0standin.AfterGSBytes(end)[:79]
 	shortHash := crypto.Keccak256Hash(short)
-	shortCommitment := append(common.BytesToHash(melConfig.Bytes()).Bytes(), shortHash.Bytes()...)
-	shortInput := crypto.Keccak256Hash(shortCommitment)
-	trapped := load(shortInput, map[common.Hash][]byte{shortInput: shortCommitment, shortHash: short})
+	trapped := load(shortHash, map[common.Hash][]byte{shortHash: short})
 	run(trapped)
 	if !trapped.IsErrored() {
 		t.Fatal("a malformed afterGS validated")

@@ -1,2 +1,2 @@
 ### Internal
-- `host-io` serves the MEL config address input; the prover CLI can set both parent-chain inputs.
+- Go recorder for the MEL0 stand-in and prover CLI flags for the MEL parent-chain inputs.

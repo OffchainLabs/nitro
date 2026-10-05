@@ -186,12 +186,6 @@ func (m *ArbitratorMachine) SetEndParentChainBlockHash(hash common.Hash) error {
 // SetMelConfigAddress sets the MEL config address served to the replay machine, left-padded
 // to 32 bytes. It does not change the machine hash.
 func (m *ArbitratorMachine) SetMelConfigAddress(address common.Address) error {
-	return m.SetMelConfigInput(common.BytesToHash(address.Bytes()))
-}
-
-// SetMelConfigInput sets the raw 32-byte MEL-config-address slot. The MEL0 stand-in
-// (NIT-5889) serves a commitment there instead of an address.
-func (m *ArbitratorMachine) SetMelConfigInput(word common.Hash) error {
 	defer runtime.KeepAlive(m)
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
@@ -199,8 +193,8 @@ func (m *ArbitratorMachine) SetMelConfigInput(word common.Hash) error {
 		return errors.New("machine frozen")
 	}
 	leaf := [32]u8{}
-	for index, b := range word {
-		leaf[index] = u8(b)
+	for index, b := range address {
+		leaf[32-len(address)+index] = u8(b)
 	}
 	C.arbitrator_set_mel_config_address(m.ptr, &C.struct_Bytes32{leaf})
 	return nil

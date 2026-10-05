@@ -98,7 +98,7 @@ done = "%bdone!%b\n" $(color_pink) $(color_reset)
 
 replay_wasm=$(output_latest)/replay.wasm
 unified_replay_wasm=$(output_latest)/unified_replay.wasm
-# TEMPORARY (NIT-5889): nitro-reth's MEL0 exit-early replay, until the real driver lands.
+# TEMPORARY (NIT-5968): nitro-reth's MEL0 exit-early replay, until the real driver lands.
 mel0_standin_replay_wasm=$(output_root)/machines/mel0-standin/replay.wasm
 
 arb_brotli_files = $(wildcard crates/brotli/src/*.* crates/brotli/src/*/*.* crates/brotli/*.toml crates/brotli/*.rs) .make/cbrotli-lib .make/cbrotli-wasm
@@ -291,7 +291,7 @@ build-wasm-libs: $(arbitrator_wasm_libs)
 .PHONY: build-wasm-bin ## Build the replay WASM binary.
 build-wasm-bin: $(replay_wasm)
 
-.PHONY: build-mel0-standin-machine ## Build nitro-reth's temporary MEL0 exit-early replay wasm and its libraries (NIT-5889).
+.PHONY: build-mel0-standin-machine ## Build nitro-reth's temporary MEL0 exit-early replay wasm and its libraries (NIT-5968).
 build-mel0-standin-machine: $(mel0_standin_replay_wasm) $(arbitrator_wasm_libs)
 
 .PHONY: build-solidity ## Build Solidity contracts.
@@ -515,7 +515,7 @@ $(unified_replay_wasm): $(DEP_PREDICATE) $(go_source) .make/solgen
 $(mel0_standin_replay_wasm): $(DEP_PREDICATE) $(wildcard nitro-reth/bin/arb-replay/Cargo.toml nitro-reth/bin/arb-replay/src/*.rs nitro-reth/crates/arb-wavmio/src/*.rs nitro-reth/bin/arb-replay-abi/src/*.rs)
 	mkdir -p `dirname $@`
 	cd nitro-reth && cargo build -p arb-replay --release --target wasm32-wasip1 --features mel_0
-	# The stand-in never recovers a signature, so it lacks the full binary's required imports.
+	# TEMPORARY (NIT-5968): the stand-in never recovers a signature, so it lacks the required imports.
 	cd nitro-reth && cargo run -q -p arb-replay-abi -- --skip-required-imports $(wasm32_wasi)/arb-replay.wasm ../$@
 	./scripts/remove_reference_types.sh $@
 
