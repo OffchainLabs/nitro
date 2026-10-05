@@ -14,6 +14,7 @@ use std::{
     future::Future,
     pin::Pin,
     sync::{Arc, Mutex, OnceLock},
+    time::Duration,
 };
 
 use alloy_consensus::BlockHeader;
@@ -63,6 +64,8 @@ use crate::{
     error::LauncherError,
 };
 
+const FLUSH_RESULT_POLL_INTERVAL: Duration = Duration::from_millis(5);
+
 static TREE_SENDER: OnceLock<TreeSender<ArbEngineTypes, ArbPrimitives>> = OnceLock::new();
 static ENGINE_HANDLE: OnceLock<ConsensusEngineHandle<ArbEngineTypes>> = OnceLock::new();
 pub(crate) static FLUSH_HANDLE: OnceLock<FlushHandle> = OnceLock::new();
@@ -103,12 +106,13 @@ pub struct FlushHandle {
 
 impl FlushHandle {
     pub async fn wait_result(&self) -> Option<FlushResult> {
-        let result_rx = self.result_rx.clone();
-        match tokio::task::spawn_blocking(move || result_rx.recv().ok()).await {
-            Ok(result) => result,
-            Err(err) => {
-                error!(target: "reth::cli", %err, "Failed to join flush result waiter");
-                None
+        loop {
+            match self.result_rx.try_recv() {
+                Ok(result) => return Some(result),
+                Err(crossbeam_channel::TryRecvError::Disconnected) => return None,
+                Err(crossbeam_channel::TryRecvError::Empty) => {
+                    tokio::time::sleep(FLUSH_RESULT_POLL_INTERVAL).await;
+                }
             }
         }
     }
@@ -795,11 +799,13 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        time::Duration,
     };
-    use std::time::Duration;
 
     use reth_engine_tree::engine::FromEngine;
 
@@ -860,6 +866,32 @@ mod tests {
             .expect("healthy flush should complete");
         assert_eq!(result.last_num_hash.number, 42);
         assert_eq!(result.count, 1);
+    }
+
+    #[tokio::test]
+    async fn cancelled_flush_wait_leaves_the_result_for_the_next_waiter() {
+        let (result_tx, result_rx) = crossbeam_channel::bounded(1);
+        let handle = FlushHandle {
+            sender: std::sync::mpsc::channel().0,
+            result_rx,
+            thread: Mutex::new(None),
+        };
+        let mut cancelled = Box::pin(handle.wait_result());
+        assert!(cancelled.as_mut().now_or_never().is_none());
+        drop(cancelled);
+
+        result_tx
+            .send(FlushResult {
+                last_num_hash: alloy_eips::BlockNumHash::new(7, alloy_primitives::B256::ZERO),
+                count: 1,
+                duration: Duration::from_millis(1),
+            })
+            .unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(1), handle.wait_result())
+            .await
+            .expect("next waiter should receive the result")
+            .expect("healthy flush should complete");
+        assert_eq!(result.last_num_hash.number, 7);
     }
 
     #[tokio::test]
