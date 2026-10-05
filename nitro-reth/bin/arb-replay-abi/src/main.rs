@@ -2,7 +2,7 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 //! CLI: `arb-replay-abi [--skip-required-imports] <input.wasm> <output.wasm>`.
-//! The flag is for development builds only; see `apply_host_abi`.
+//! TEMPORARY (NIT-5968): the flag is for the MEL0 stand-in only; see `apply_host_abi`.
 
 use std::{env, fs};
 

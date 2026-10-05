@@ -14,6 +14,7 @@
 use std::{collections::HashMap, env, path::PathBuf, process::Command, sync::Mutex};
 
 use alloy_primitives::{Address, B256, hex};
+// TEMPORARY (NIT-5968): goes with `exit_early.rs` and the mel0 tests below.
 use arb_replay::exit_early::EndState;
 use caller_env::{
     ExecEnv, GuestPtr, MemAccess,
@@ -741,9 +742,8 @@ fn parse_sizes(stdout: &str) -> (usize, usize) {
 
 /// Builds `arb-replay.wasm` in release mode (the profile we ship) with the given
 /// features and returns its bytes. Every feature set lands on the same artifact
-/// path, so build-and-read is serialized across tests. `skip_required_imports`
-/// is only for a build that cannot carry every host import the machines resolve
-/// (the MEL0 stand-in never recovers a signature); the shipped artifact must not.
+/// path, so build-and-read is serialized across tests.
+/// TEMPORARY (NIT-5968): `skip_required_imports` exists for the stand-in only.
 fn build_wasm(features: &[&str], skip_required_imports: bool) -> Vec<u8> {
     static BUILD: Mutex<()> = Mutex::new(());
     let _serialized = BUILD
@@ -1221,6 +1221,8 @@ fn replay_wasm_surfaces_activation_errors() {
         "activation arguments were not recorded"
     );
 }
+
+// TEMPORARY (NIT-5968): the MEL0 stand-in helpers and both `replay_wasm_mel0_*` tests.
 
 /// What the Go recorder (`validator/mel0standin`) serves: `keccak256(afterGS)`
 /// as the target block hash, plus afterGS as its preimage. Hashed with the

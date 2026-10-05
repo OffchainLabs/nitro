@@ -17,7 +17,6 @@ use core::fmt;
 use alloy_primitives::{B256, keccak256};
 use arb_wavmio::{PreimageType, WavmioOracle};
 
-/// Length of the serialized `afterGS`.
 pub const AFTER_GS_LEN: usize = 80;
 
 /// The global state replay leaves behind, in `GlobalState` field order.
@@ -30,7 +29,6 @@ pub struct EndState {
 }
 
 impl EndState {
-    /// `blockHash ‖ sendRoot ‖ batch ‖ posInBatch`, u64s big-endian.
     pub fn to_bytes(&self) -> [u8; AFTER_GS_LEN] {
         let mut out = [0u8; AFTER_GS_LEN];
         out[..32].copy_from_slice(self.block_hash.as_slice());
