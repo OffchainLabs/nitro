@@ -13,7 +13,6 @@ import (
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/solgen/go/bridgegen"
-	"github.com/offchainlabs/nitro/util/arbmath"
 )
 
 var ErrDelayedMessageNotYetFinalized = errors.New("delayed message not yet finalized")
@@ -53,16 +52,8 @@ type DelayedInboxMessage struct {
 }
 
 func (m *DelayedInboxMessage) AfterInboxAcc() common.Hash {
-	hash := crypto.Keccak256(
-		[]byte{m.Message.Header.Kind},
-		m.Message.Header.Poster.Bytes(),
-		arbmath.UintToBytes(m.Message.Header.BlockNumber),
-		arbmath.UintToBytes(m.Message.Header.Timestamp),
-		m.Message.Header.RequestId.Bytes(),
-		arbmath.U256Bytes(m.Message.Header.L1BaseFee),
-		crypto.Keccak256(m.Message.L2msg),
-	)
-	return crypto.Keccak256Hash(m.BeforeInboxAcc[:], hash)
+	msgHash := crypto.Keccak256Hash(delayedMessageHashPreimage(m.Message))
+	return crypto.Keccak256Hash(DelayedAccPreimage(m.BeforeInboxAcc, msgHash))
 }
 
 func (m *DelayedInboxMessage) Hash() common.Hash {

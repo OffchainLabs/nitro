@@ -36,6 +36,12 @@ func (m *mockInboxTracker) GetBatchMessageCount(seqNum uint64) (arbutil.MessageI
 func (m *mockInboxTracker) GetBatchAcc(seqNum uint64) (common.Hash, error) {
 	return common.Hash{}, nil
 }
+func (m *mockInboxTracker) GetDelayedAcc(seqNum uint64) (common.Hash, error) {
+	return common.Hash{}, nil
+}
+func (m *mockInboxTracker) GetDelayedCount() (uint64, error) {
+	return 0, nil
+}
 func (m *mockInboxTracker) GetBatchCount() (uint64, error) {
 	return 0, nil
 }

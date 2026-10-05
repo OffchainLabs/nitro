@@ -44,7 +44,7 @@ func testRunSequencerParallelNonces(env *systest.Env) {
 			for range 10 {
 				tx := env.L2.Info.PrepareTx("Owner", "Destination", env.L2.Info.TransferGas, common.Big1, nil)
 				// Sleep a random amount of time up to 20 milliseconds
-				time.Sleep(time.Millisecond * time.Duration(rand.Intn(20)))
+				time.Sleep(time.Millisecond * time.Duration(rand.Intn(20))) //nolint:forbidigo // jitter so the senders interleave
 				if err := env.L2.Client.SendTransaction(env.Ctx, tx); err != nil {
 					return err
 				}

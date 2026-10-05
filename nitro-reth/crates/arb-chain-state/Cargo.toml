@@ -1,0 +1,25 @@
+[package]
+name = "arb-chain-state"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+description = "revm Database answering from a preimage oracle: the replay binary's state reads."
+
+[dependencies]
+alloy-primitives = { workspace = true, features = ["std"] }
+alloy-trie = { workspace = true }
+arb-wavmio = { workspace = true }
+mel0-chain-storage = { workspace = true }
+revm = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+alloy-consensus = { workspace = true }
+alloy-rlp = { workspace = true }
+mel0-chain-storage = { workspace = true, features = ["test-utils"] }
+
+[lints]
+workspace = true

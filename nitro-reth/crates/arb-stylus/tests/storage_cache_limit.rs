@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Storage-cache behavior through the full native stack: a real
 //! `StylusEvmApi` over a mock journal, driven by WASM programs through the
 //! real host imports and `run_main`.
