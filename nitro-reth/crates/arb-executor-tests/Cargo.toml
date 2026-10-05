@@ -26,7 +26,10 @@ reth-evm = { workspace = true }
 revm = { workspace = true, features = ["optional_balance_check", "optional_eip3541", "optional_eip3607", "optional_priority_fee_check", "optional_eip7623", "optional_no_base_fee"] }
 
 [dev-dependencies]
+alloy-rlp = { workspace = true }
 arb-context = { workspace = true }
+arb-chain-state = { workspace = true }
+mel0-chain-storage = { workspace = true, features = ["test-utils"] }
 reth-db-api = { workspace = true }
 reth-primitives-traits = { workspace = true }
 revm-database-interface = { workspace = true }

@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/rpc"
 
@@ -122,6 +124,24 @@ func TestTerminalError(t *testing.T) {
 			wantErr:    rejection,
 		},
 		{
+			name:       "target is not sequencing",
+			newContext: liveContext,
+			err:        stubRPCError{code: noSequencerErrorCode, message: ErrNoSequencer.Error()},
+			wantErr:    nil,
+		},
+		{
+			name:       "target is not sequencing once the context is cancelled",
+			newContext: cancelledContext,
+			err:        stubRPCError{code: noSequencerErrorCode, message: ErrNoSequencer.Error()},
+			wantErr:    context.Canceled,
+		},
+		{
+			name:       "target rejection sharing the not-sequencing code",
+			newContext: liveContext,
+			err:        stubRPCError{code: noSequencerErrorCode, message: "transaction rejected"},
+			wantErr:    stubRPCError{code: noSequencerErrorCode, message: "transaction rejected"},
+		},
+		{
 			name:       "http status from a gateway in front of the target",
 			newContext: liveContext,
 			err:        rpc.HTTPError{StatusCode: 503, Status: "503 Service Unavailable"},
@@ -202,6 +222,10 @@ func assertFailsOverToNextTarget(t *testing.T, op publishOp) {
 		{
 			name:          "gateway reports the upstream is unavailable",
 			brokenHandler: respondWith(t, http.StatusServiceUnavailable, "upstream unavailable"),
+		},
+		{
+			name:          "target is not sequencing",
+			brokenHandler: notSequencing(t),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -500,6 +524,33 @@ func respondWith(t *testing.T, status int, body string) http.HandlerFunc {
 			t.Errorf("failed to write response: %v", err)
 		}
 	}
+}
+
+// notSequencing serves every publish method with the ErrNoSequencer of a sequencer that has stopped.
+func notSequencing(t *testing.T) http.HandlerFunc {
+	t.Helper()
+	server := rpc.NewServer()
+	t.Cleanup(server.Stop)
+	for _, namespace := range []string{"eth", "timeboost", "auctioneer"} {
+		if err := server.RegisterName(namespace, stoppedSequencerAPI{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return server.ServeHTTP
+}
+
+type stoppedSequencerAPI struct{}
+
+func (stoppedSequencerAPI) SendRawTransaction(hexutil.Bytes) (common.Hash, error) {
+	return common.Hash{}, ErrNoSequencer
+}
+
+func (stoppedSequencerAPI) SendExpressLaneTransaction(json.RawMessage) error {
+	return ErrNoSequencer
+}
+
+func (stoppedSequencerAPI) SubmitAuctionResolutionTransaction(json.RawMessage) error {
+	return ErrNoSequencer
 }
 
 // closeConnection drops the connection the way an upstream dying mid-request does.
