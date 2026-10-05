@@ -27,9 +27,8 @@ const REQUIRED_IMPORTS: [(&str, &str); 2] =
 /// `arbcrypto.keccak256`, then validates the import table. Fail-closed: a
 /// binary that would misbind under wavm is never returned.
 ///
-/// `skip_required_imports` is for development builds that cannot carry every
-/// import the machines resolve (the MEL0 stand-in, NIT-5889, never recovers a
-/// signature). The production artifact must never be built with it.
+/// TEMPORARY (NIT-5968): `skip_required_imports` is for the MEL0 stand-in only,
+/// which lacks `arbcrypto.ecrecovery`; never build the shipped artifact with it.
 pub fn apply_host_abi(wasm: &[u8], skip_required_imports: bool) -> Result<Vec<u8>> {
     let rewritten = rename_keccak_import(wasm)?;
     check_import_table(&rewritten, skip_required_imports)?;
