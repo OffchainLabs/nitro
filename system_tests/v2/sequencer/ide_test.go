@@ -22,3 +22,5 @@ func TestPGAHandling(t *testing.T) { systest.RunScenarios(t, pgaHandlingTests) }
 func TestExecutionClientOnly(t *testing.T) { systest.RunScenarios(t, executionClientOnlyTests) }
 
 func TestForwarder(t *testing.T) { systest.RunScenarios(t, forwarderTests) }
+
+func TestTransactionFeed(t *testing.T) { systest.RunScenarios(t, transactionFeedTests) }
