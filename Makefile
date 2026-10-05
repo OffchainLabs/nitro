@@ -728,7 +728,7 @@ contracts/test/prover/proofs/global-state.json:
 	echo "[]" > $@
 
 # 0x8033 is not in the one-step prover yet (BLK-435).
-contracts/test/prover/proofs/parent-chain-inputs.json:
+contracts/test/prover/proofs/parent-chain-inputs.json contracts/test/prover/proofs/parent-chain-inputs-wavmio.json:
 	echo "[]" > $@
 
 contracts/test/prover/proofs/forward-test.json: $(arbitrator_cases)/forward-test.wasm $(arbitrator_tests_forward_deps) $(prover_bin)
