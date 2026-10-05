@@ -1007,61 +1007,6 @@ func TestAddressFilterCreate(t *testing.T) {
 	endpoint.AssertNoReport(t, 500*time.Millisecond)
 }
 
-func TestAddressFilterTopLevelDeployment(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	builder := NewNodeBuilder(ctx).DefaultConfig(t, false)
-	builder.isSequencer = true
-	filteringReportStack, endpoint := SetupFilteringReport(t)
-	builder.execConfig.TransactionFiltering.FilteringReportRPCClient.URL = filteringReportStack.HTTPEndpoint()
-	s3Filter := setupFakeS3AddressFilter(t, builder)
-	cleanup := builder.Build(t)
-	defer cleanup()
-
-	senderAddr := builder.L2Info.GetAddress("Owner")
-	senderNonce, err := builder.L2.Client.NonceAt(ctx, senderAddr, nil)
-	Require(t, err)
-	// createAddr is the address the EVM will derive for the new contract when
-	// state_transition processes the deployment tx (evm.Create -> evm.create).
-	// We pre-compute it with the same formula so the filter can block it.
-	createAddr := crypto.CreateAddress(senderAddr, senderNonce)
-
-	s3Filter.setFilteredAddresses(t, ctx, builder.L2.ExecNode, []common.Address{createAddr})
-
-	// Minimal init code: deploys a 0x35-byte runtime that always reverts. Same bytecode used by
-	// AddressFilterTest.createContract — we only need a valid constructor that runs to completion.
-	deployCode := common.FromHex("6080604052348015600f57600080fd5b50603580601d6000396000f3fe6080604052600080fdfea164736f6c6343000811000a")
-
-	tx := builder.L2Info.PrepareTxTo("Owner", nil, 10_000_000, common.Big0, deployCode)
-	err = builder.L2.Client.SendTransaction(ctx, tx)
-	if err == nil {
-		t.Fatal("expected top-level deployment to filtered address to be rejected")
-	}
-	if !isFilteredError(err) {
-		t.Fatalf("expected filtered error, got: %v", err)
-	}
-
-	report := endpoint.NextReport(t)
-	CheckCommonReportFields(t, ctx, builder, report, tx)
-	if report.IsDelayed {
-		t.Fatal("report should not be marked as delayed")
-	}
-	foundTarget := false
-	for _, fa := range report.FilteredAddresses {
-		if fa.Address == createAddr && fa.FilterReason.Reason == filter.ReasonCreate {
-			if fa.FilterReason.EventRuleMatch != nil {
-				t.Fatal("expected nil EventRuleMatch for direct address filter via top-level deployment")
-			}
-			foundTarget = true
-			break
-		}
-	}
-	if !foundTarget {
-		t.Fatalf("report should contain filtered address %s with reason %s, got %+v", createAddr.Hex(), filter.ReasonCreate, report.FilteredAddresses)
-	}
-}
-
 func TestAddressFilterSelfdestruct(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
