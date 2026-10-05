@@ -232,7 +232,7 @@ where
         &self,
         msg_idx: u64,
         message: RpcMessageWithMetadata,
-        _message_for_prefetch: Option<RpcMessageWithMetadata>,
+        message_for_prefetch: Option<RpcMessageWithMetadata>,
     ) -> RpcResult<RpcMessageResult> {
         let block_num = self.message_index_to_block_number(msg_idx);
         let kind = message.message.header.kind;
@@ -277,9 +277,19 @@ where
             warn!(target: "nitroexecution", msg_idx, block_num, kind, %err, "digestMessage failed to decode L2 message");
         })?;
 
+        let next = message_for_prefetch
+            .filter(|next| next.message.header.kind != 11)
+            .and_then(|next| {
+                next.to_message_with_metadata()
+                    .inspect_err(|err| {
+                        debug!(target: "nitroexecution", msg_idx, %err, "not prefetching undecodable next message");
+                    })
+                    .ok()
+            });
+
         let result = self
             .block_producer
-            .produce_block(msg_idx, input)
+            .produce_block(msg_idx, input, next)
             .await
             .map_err(RpcError::from)
             .inspect_err(|err| {
@@ -327,7 +337,7 @@ where
             let input = wrapped.message.to_message_with_metadata()?;
             let produced = self
                 .block_producer
-                .produce_block(msg_idx, input)
+                .produce_block(msg_idx, input, None)
                 .await
                 .map_err(RpcError::from)?;
             results.push(RpcMessageResult {
