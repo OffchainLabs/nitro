@@ -402,6 +402,7 @@ mod tests {
         assert_eq!(direct.pages_ever(), handler.pages_ever());
 
         assert_eq!(flush_out_of_gas(&mut direct), flush_out_of_gas(&mut wire));
+        assert_eq!(direct.multi_gas(), wire.request_handler().multi_gas());
     }
 
     #[test]

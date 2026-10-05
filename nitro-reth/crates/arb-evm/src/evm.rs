@@ -1568,10 +1568,7 @@ where
         let (kind, output) = outcome.into_data();
         match UserOutcome::from_u8(u8::from(kind)) {
             Some(outcome) => Ok(StylusRunOutput {
-                output: match outcome {
-                    UserOutcome::Success | UserOutcome::Revert => output.into(),
-                    _ => Bytes::new(),
-                },
+                output: output.into(),
                 outcome,
                 gas_left: gas_left.0,
                 sstore_refund: evm_api.sstore_refund(),
@@ -1584,7 +1581,7 @@ where
             }
         }
     };
-    let run = match run {
+    let mut run = match run {
         Ok(run) => run,
         Err(StylusRunAbort::Revert) => {
             return InterpreterResult::new(InstructionResult::Revert, Bytes::new(), zero_gas());
@@ -1597,6 +1594,9 @@ where
             );
         }
     };
+    if !matches!(run.outcome, UserOutcome::Success | UserOutcome::Revert) {
+        run.output = Bytes::new();
+    }
 
     let gas_left = if !run.output.is_empty()
         && arbos_version >= arb_chainspec::arbos_version::ARBOS_VERSION_STYLUS_FIXES

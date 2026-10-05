@@ -550,7 +550,9 @@ impl EvmApi<VecReader> for StylusEvmApi {
     ) -> eyre::Result<(Gas, UserOutcomeKind)> {
         let dirty = self.storage_cache.flush(clear);
         let (status, gas, multi_gas) = self.set_trie_slots(&dirty, gas_left)?;
-        self.add_multi_gas(multi_gas);
+        if status == EvmApiStatus::Success {
+            self.add_multi_gas(multi_gas);
+        }
         let outcome = match status {
             EvmApiStatus::Success => UserOutcomeKind::Success,
             EvmApiStatus::Failure | EvmApiStatus::WriteProtection => UserOutcomeKind::Failure,

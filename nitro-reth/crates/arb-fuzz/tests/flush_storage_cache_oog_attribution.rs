@@ -355,7 +355,7 @@ fn build_prefix(owner: Address, idx: &Idx, gas_cap: u16) -> (Vec<ScenarioStep>, 
     (steps, stylus_addr, fwd_addr)
 }
 
-fn run(gas_cap: u16) -> (arb_test_harness::dual_exec::DiffReport, Rig, Address) {
+fn run(gas_cap: u16) -> (arb_test_harness::dual_exec::DiffReport, Rig) {
     let owner = derive_address(owner_key());
     let mut rig = Rig::spawn(owner);
     let idx = Idx::new();
@@ -431,7 +431,7 @@ fn run(gas_cap: u16) -> (arb_test_harness::dual_exec::DiffReport, Rig, Address) 
         .dual
         .run_with_state_checks(&scenario, &checks)
         .expect("dual run");
-    (report, rig, owner)
+    (report, rig)
 }
 
 /// The inner flush OOGs on a late slot, so its pre-OOG slots are attributed to
@@ -442,30 +442,14 @@ fn run(gas_cap: u16) -> (arb_test_harness::dual_exec::DiffReport, Rig, Address) 
 #[ignore]
 fn flush_oog_attributes_pre_oog_slots_to_wasm_computation() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let (report, _rig, owner) = run(TIGHT_FLUSH_BUDGET);
-
-    let dim_diff = report.tx_diffs.iter().any(|d| {
-        d.field == "mg_wasm_computation"
-            || d.field == "mg_storage_growth"
-            || d.field == "mg_storage_access_read"
-            || d.field == "mg_refund"
-    });
-    let balance_diff = report.state_diffs.iter().any(|d| {
-        d.address == owner && matches!(d.field, arb_test_harness::dual_exec::StateField::Balance)
-    });
-    let state_root_diff = report.block_diffs.iter().any(|d| d.field == "state_root");
+    let (report, _rig) = run(TIGHT_FLUSH_BUDGET);
 
     assert!(
-        dim_diff || balance_diff || state_root_diff,
-        "expected the dimensional multi-gas / refund / balance / state_root to reflect the \
-         OOG flush attribution; got block={:?} tx={:?} state={:?}",
+        report.is_clean(),
+        "OOG flush attribution must agree across nodes: block={:?} tx={:?} state={:?}",
         report.block_diffs,
         report.tx_diffs,
         report.state_diffs,
-    );
-    eprintln!(
-        "block={:?}\ntx={:?}\nstate={:?}",
-        report.block_diffs, report.tx_diffs, report.state_diffs
     );
 }
 
@@ -477,7 +461,7 @@ fn flush_completes_control_clean() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     // u16::MAX (65_535) caps the inner CALL well above the full flush cost
     // (~SLOT_COUNT * 22_100), so the flush completes successfully.
-    let (report, _rig, _owner) = run(u16::MAX);
+    let (report, _rig) = run(u16::MAX);
     assert!(
         report.is_clean(),
         "control (no OOG) must be clean: block={:?} tx={:?} state={:?}",
