@@ -6,7 +6,6 @@ members = [
     "crates/arb-consensus/da-provider",
     "crates/arb-math",
     "crates/arb-consensus/mel",
-    "crates/arb-consensus/mel/types",
     "crates/arb-consensus/parent-chain-client",
     "crates/arb-crypto",
     "crates/arb-storage",
@@ -16,6 +15,7 @@ members = [
     "crates/arb-precompiles",
     "crates/arb-node",
     "crates/arb-payload",
+    "crates/arb-chain-state",
     "crates/arb-rpc",
     "crates/arb-txpool",
     "crates/arb-wavmio",
@@ -56,7 +56,6 @@ arb-context = { path = "crates/arb-context" }
 arb-da-provider = { path = "crates/arb-consensus/da-provider" }
 arb-math = { path = "crates/arb-math" }
 arb-mel = { path = "crates/arb-consensus/mel" }
-arb-mel-types = { path = "crates/arb-consensus/mel/types" }
 arb-parent-chain-client = { path = "crates/arb-consensus/parent-chain-client" }
 arb-storage = { path = "crates/arb-storage" }
 arb-storage-errors = { path = "crates/arb-storage-errors" }
@@ -65,6 +64,7 @@ arb-evm = { path = "crates/arb-evm" }
 arb-precompiles = { path = "crates/arb-precompiles" }
 arb-node = { path = "crates/arb-node" }
 arb-payload = { path = "crates/arb-payload" }
+arb-chain-state = { path = "crates/arb-chain-state" }
 arb-rpc = { path = "crates/arb-rpc" }
 arb-txpool = { path = "crates/arb-txpool" }
 arb-wavmio = { path = "crates/arb-wavmio" }

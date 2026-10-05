@@ -3,8 +3,8 @@
 //! Seed of the classic replay entrypoint (replay.wasm design doc, P3).
 //!
 //! For now it only proves the wasm build works end to end: brotli round-trips through
-//! the `arbcompress` host imports, Stylus activation reaches the `programs` host
-//! module, and the replay driver's inputs flow through the `wavmio` imports.
+//! the `arbcompress` host imports, a Stylus program activates and runs through the
+//! `programs` host module, and the replay driver's inputs flow through the `wavmio` imports.
 
 use std::mem::MaybeUninit;
 
@@ -106,81 +106,53 @@ fn signature_recovery() {
     println!("arb-replay ecrecovery: ok (signer {signer})");
 }
 
-/// Prepares, configures, links and starts the fixture program, answers its first request, pops it;
-/// echoes each result.
+/// Prepares the fixture program and runs it through the request loop; echoes each request while
+/// answering it with the fixture response, then the outcome.
 #[cfg(target_family = "wasm")]
 fn stylus_program_lifecycle() {
     use alloy_primitives::hex;
-    use arb_stylus::programs;
+    use arb_replay::{
+        ACTIVATE_FIXTURE_WAT, ACTIVATION_PARAMS, EVM_DATA, NEW_PROGRAM_PARAMS,
+        PREPARE_MAX_WASM_SIZE, PROGRAM_PARAMS, SET_RESPONSE_PARAMS,
+    };
+    use arb_stylus::{Gas, Response};
 
-    let activation = arb_replay::ACTIVATION_PARAMS;
-    let prepare = arb_replay::PREPARE_PARAMS;
-    let config = arb_replay::STYLUS_CONFIG_PARAMS;
-    let evm_data = arb_replay::EVM_DATA_PARAMS;
-    let params = arb_replay::NEW_PROGRAM_PARAMS;
-    let response = arb_replay::SET_RESPONSE_PARAMS;
+    let activation = ACTIVATION_PARAMS;
+    let params = NEW_PROGRAM_PARAMS;
+    let response = SET_RESPONSE_PARAMS;
     arb_stylus::prepare_program(
         &params.module_hash,
         &activation.codehash,
-        prepare.max_wasm_size,
+        PREPARE_MAX_WASM_SIZE,
         activation.page_limit,
         activation.debug,
         activation.stylus_version,
-        || wat::parse_str(arb_replay::ACTIVATE_FIXTURE_WAT).expect("compile activation fixture"),
+        || wat::parse_str(ACTIVATE_FIXTURE_WAT).expect("compile activation fixture"),
     );
-    let mut req_len = 0u32;
-    let (module, req_id, req_type, req_data, next_id) = unsafe {
-        let config_handle = programs::create_stylus_config(
-            u32::from(config.version),
-            config.max_depth,
-            config.ink_price,
-            u32::from(config.debug),
-        );
-        let evm_data_handle = programs::create_evm_data_v3(
-            evm_data.arbos_version,
-            evm_data.block_basefee.as_ptr(),
-            evm_data.chain_id,
-            evm_data.block_coinbase.as_ptr(),
-            evm_data.block_gas_limit,
-            evm_data.block_number,
-            evm_data.block_timestamp,
-            evm_data.contract_address.as_ptr(),
-            params.module_hash.as_ptr(),
-            evm_data.msg_sender.as_ptr(),
-            evm_data.msg_value.as_ptr(),
-            evm_data.tx_gas_price.as_ptr(),
-            evm_data.tx_origin.as_ptr(),
-            u32::from(evm_data.cached),
-            evm_data.reentrant,
-            0,
-        );
-        let module = programs::new_program(
-            params.module_hash.as_ptr(),
-            params.calldata.as_ptr(),
-            params.calldata.len() as u32,
-            config_handle,
-            evm_data_handle,
-            params.gas,
-        );
-        let req_id = programs::start_program(module);
-        let req_type = programs::get_request(req_id, &mut req_len);
-        let mut req_data = vec![0u8; req_len as usize];
-        programs::get_request_data(req_id, req_data.as_mut_ptr());
-        programs::set_response(
-            req_id,
-            response.gas,
-            response.result.as_ptr(),
-            response.result.len() as u32,
-            response.raw_data.as_ptr(),
-            response.raw_data.len() as u32,
-        );
-        let next_id = programs::send_response(req_id);
-        programs::pop();
-        (module, req_id, req_type, req_data, next_id)
-    };
+    let (gas_left, outcome) = arb_stylus::call_program_loop(
+        &params.module_hash,
+        params.calldata,
+        params.gas,
+        &EVM_DATA,
+        &PROGRAM_PARAMS,
+        |method, payload| {
+            println!(
+                "arb-replay stylus request: {method:?} {}",
+                hex::encode(payload)
+            );
+            Response {
+                result: response.result.to_vec(),
+                raw_data: response.raw_data.to_vec(),
+                cost: Gas(response.gas),
+            }
+        },
+    );
+    let (status, output) = outcome.into_data();
     println!(
-        "arb-replay stylus lifecycle: ok (module {module}, req {req_id}, type {req_type}, len {req_len}, data {}, next {next_id})",
-        hex::encode(&req_data),
+        "arb-replay stylus program: ok (gas left {}, status {}, output {})",
+        gas_left.0,
+        u8::from(status),
+        hex::encode(&output),
     );
 }
 

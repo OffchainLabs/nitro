@@ -22,6 +22,8 @@ func TestFragmentLimits(t *testing.T) { systest.RunScenarios(t, fragmentLimitTes
 
 func TestFragments(t *testing.T) { systest.RunScenarios(t, fragmentTests) }
 
+func TestOpenPages(t *testing.T) { systest.RunScenarios(t, openPagesTests) }
+
 func TestRPCActivation(t *testing.T) { systest.RunScenarios(t, rpcActivationTests) }
 
 func TestStorageCacheLimit(t *testing.T) { systest.RunScenarios(t, storageCacheLimitTests) }
