@@ -1,7 +1,8 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
-// Package messaging holds L1-backed tests: delayed inbox, deposits, bridging.
+// Package messaging holds L1-backed tests: delayed inbox, deposits, retryables,
+// and bridging.
 package messaging
 
 import (
@@ -20,7 +21,7 @@ var delayedInboxTests = []systest.Scenario{
 	systest.Test(testRunDelayInboxBatch, systest.WithL1()),
 	systest.Test(testRunDelayedMessagesSequencedInOrder, systest.WithL1(),
 		systest.WithNodeConfigOverride(func(c *arbnode.Config) { c.DelayedSequencer.FinalizeDistance = 1 })),
-	systest.Test(testRunDepositETH, systest.WithL1()),
+	systest.Test(testRunDepositETH, systest.WithL1(), systest.WithPostHook(checkBlocksByNumber)),
 }
 
 func testRunDelayInboxSimple(env *systest.Env) {
@@ -78,8 +79,6 @@ func testRunDelayedMessagesSequencedInOrder(env *systest.Env) {
 	}
 }
 
-// Migrated from system_tests/retryable_test.go::TestDepositETH (without the
-// flat-call-tracer tail)
 func testRunDepositETH(env *systest.Env) {
 	// Deposit from L1 "User" (untouched on L2) so the credit can't overflow
 	// uint256 like the near-max Faucet would.
@@ -88,8 +87,7 @@ func testRunDepositETH(env *systest.Env) {
 
 	// EOA deposits credit the sender un-aliased; same address on L1/L2.
 	depositTarget := txOpts.From
-	oldBalance, err := env.L2.Client.BalanceAt(env.Ctx, depositTarget, nil)
-	env.Require(err, "L2 BalanceAt")
+	oldBalance := env.L2.BalanceAt(depositTarget)
 
 	l1tx, err := env.L1.DelayedInbox().DepositEth439370b1(&txOpts)
 	env.Require(err, "DepositEth")
@@ -98,7 +96,7 @@ func testRunDepositETH(env *systest.Env) {
 	env.L1.WaitForDelayBlocks()
 	l2Receipt := env.L2.EnsureTxSucceeded(env.LookupL2Tx(l1Receipt))
 
-	newBalance, err := env.L2.Client.BalanceAt(env.Ctx, depositTarget, l2Receipt.BlockNumber)
-	env.Require(err, "L2 BalanceAt")
+	newBalance := env.L2.BalanceAtBlock(depositTarget, l2Receipt.BlockNumber)
 	env.EqualBig(txOpts.Value, new(big.Int).Sub(newBalance, oldBalance), "unexpected deposited amount")
+	traceEveryBlock(env)
 }
