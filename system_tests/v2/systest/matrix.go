@@ -106,12 +106,16 @@ func expandMatrix(base *builder, sp scheduleParams) []scheduledTest {
 			parts = append(parts, v.name)
 		}
 		clone.mergeParams(sp)
+		hooks := clone.postHooks
+		if clone.validates() {
+			hooks = append([]Hook{validateToHead}, hooks...)
+		}
 		out = append(out, scheduledTest{
 			Spec:       clone.freeze(strings.Join(parts, "/")),
 			Scenario:   base.scenario,
-			PostHooks:  clone.postHooks,
+			PostHooks:  hooks,
 			SkipReason: clone.shouldSkip(sp),
-			overrides:  overrides{Node: clone.nodeOverrides, Exec: clone.execOverrides, Stack: clone.stackOverrides, InitData: clone.initDataOverrides, ChainConfig: clone.chainConfigOverrides, FollowerExec: clone.followerExecOverrides},
+			overrides:  overrides{Node: clone.nodeOverrides, Exec: clone.execOverrides, Stack: clone.stackOverrides, InitData: clone.initDataOverrides, ChainConfig: clone.chainConfigOverrides, Followers: clone.followers},
 		})
 	}
 	return out

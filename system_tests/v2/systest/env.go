@@ -36,19 +36,27 @@ func newEnv(t testing.TB, ctx context.Context, spec Spec) *Env {
 	return &Env{t: t, Ctx: ctx, cancel: cancel, Spec: spec}
 }
 
-// Env is the runtime handle passed to a Scenario.
+// Env is the runtime handle passed to a Scenario. A failed assertion ends only
+// the goroutine that made it. The scenario's other goroutines stop when they see
+// Ctx canceled.
 type Env struct {
-	t   testing.TB
+	t testing.TB
+	// Ctx is canceled at the first failure or at the scenario's time limit.
 	Ctx context.Context
 	// cancel aborts Ctx on the first recorded failure so sibling goroutines and WaitFor stop.
 	cancel context.CancelFunc
-	// L2 is the sequencer handle. Always populated.
+	// L2 is the sequencer handle. Always populated. L2.Info starts with Owner and
+	// Faucet, both funded at genesis. Owner is a chain owner unless the test uses
+	// WithoutChainOwner.
 	L2 *L2Handle
-	// L2Followers are the non-sequencer follower handles. Empty unless
+	// L2Followers are the follower handles. Empty unless
 	// TopologyMultiNode or TopologyStakingValidation.
 	L2Followers []*L2Handle
-	// L1 is the parent chain handle. Nil for TopologyL2Only scenarios.
-	L1   *L1Handle
+	// L1 is the parent chain handle. Nil for TopologyL2Only scenarios. L1.Info
+	// has funded Faucet, RollupOwner, Sequencer, Validator, and User accounts.
+	L1 *L1Handle
+	// Spec holds the settings this run uses. Its ArbOSVersion and DBEngine are None
+	// unless the test, a flag, or a matrix cell sets them, and None means the default.
 	Spec Spec
 
 	goWG sync.WaitGroup
@@ -80,6 +88,7 @@ func (e *Env) True(value bool, msgAndArgs ...any) {
 	e.guarded(func() { require.True(e.t, value, msgAndArgs...) })
 }
 
+// EqualBig fails the scenario unless both are non-nil and numerically equal.
 func (e *Env) EqualBig(expected, actual *big.Int, msgAndArgs ...any) {
 	e.t.Helper()
 	if expected == nil || actual == nil || expected.Cmp(actual) != 0 {
@@ -126,7 +135,8 @@ func (e *Env) Logf(format string, args ...any) {
 }
 
 // WaitFor polls fn until true or env.Ctx cancels. Fails the test with a
-// descriptive message on timeout.
+// descriptive message on timeout. Use WaitForL1State for a condition that needs
+// new L1 blocks, because the dev L1 mines only on demand and WaitFor times out.
 func (e *Env) WaitFor(desc string, fn func() bool) {
 	e.t.Helper()
 	e.Require(waitFor(e.Ctx, desc, fn))
@@ -158,14 +168,14 @@ func (e *Env) WaitForL1State(desc string, fn func() bool) {
 	}), "waiting for %s", desc)
 }
 
-// Follower returns the first non-sequencer follower handle.
+// Follower returns the first follower handle.
 func (e *Env) Follower() *L2Handle {
 	e.t.Helper()
 	e.requireFollower()
 	return e.L2Followers[0]
 }
 
-// Followers returns all non-sequencer follower handles.
+// Followers returns all follower handles.
 func (e *Env) Followers() []*L2Handle {
 	e.t.Helper()
 	e.requireFollower()
@@ -443,7 +453,7 @@ func (e *Env) wait(ctx context.Context) {
 		if n := e.running.Load(); n > 0 {
 			failure = fmt.Sprintf("env.Wait aborted (%v): %d scenario goroutine(s) still running; their pending failures are now suppressed", context.Cause(ctx), n)
 		}
-	case <-time.After(envWaitTimeout):
+	case <-time.After(envWaitTimeout): //nolint:forbidigo // bounds a join on goroutines that may ignore ctx
 		failure = fmt.Sprintf("env.Wait timed out after %v: %d scenario goroutine(s) still running; their pending failures are now suppressed — raise envWaitTimeout and rerun to surface the real error", envWaitTimeout, e.running.Load())
 	}
 
@@ -606,7 +616,7 @@ func (g *Group) Wait() {
 		// teardown allows for exactly that case.
 		select {
 		case err = <-joined:
-		case <-time.After(envWaitTimeout):
+		case <-time.After(envWaitTimeout): //nolint:forbidigo // grace period for workers that ignore ctx
 			g.e.guarded(func() {
 				g.e.t.Errorf("env.Group.Wait aborted (%v): %d worker(s) ignored ctx and are still running",
 					context.Cause(g.parent), g.inFlight.Load())

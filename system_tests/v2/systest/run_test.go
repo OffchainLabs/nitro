@@ -244,7 +244,7 @@ func TestRunOneCancelsBeforeWait(t *testing.T) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(5 * time.Second): //nolint:forbidigo // deadline for a hang
 		t.Fatal("runOneWith did not return; cancel() likely not called before env.Wait()")
 	}
 	select {
@@ -282,7 +282,7 @@ func TestRunOneAbortedRunCtxStopsWaitFast(t *testing.T) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
+	case <-time.After(2 * time.Second): //nolint:forbidigo // deadline for a hang
 		t.Fatal("runOneWith blocked on env.Wait; cancelled run ctx not wired through")
 	}
 	if rt.errCount() != 1 {
@@ -317,7 +317,7 @@ func TestRunOneGroupFailureFailsFast(t *testing.T) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(time.Second): //nolint:forbidigo // deadline for a hang
 		t.Fatal("runOneWith did not return; the group failure used the scenario deadline")
 	}
 

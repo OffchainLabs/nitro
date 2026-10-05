@@ -26,6 +26,8 @@ func TestInk(t *testing.T) { systest.RunScenarios(t, inkTests) }
 
 func TestOpcodeTrace(t *testing.T) { systest.RunScenarios(t, opcodeTraceTests) }
 
+func TestOpenPages(t *testing.T) { systest.RunScenarios(t, openPagesTests) }
+
 func TestRPCActivation(t *testing.T) { systest.RunScenarios(t, rpcActivationTests) }
 
 func TestStorageCacheLimit(t *testing.T) { systest.RunScenarios(t, storageCacheLimitTests) }

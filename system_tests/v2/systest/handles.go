@@ -31,7 +31,8 @@ import (
 	"github.com/offchainlabs/nitro/util/containers"
 )
 
-// ChainHandle is the client+info surface shared by every layer (L1, L2).
+// ChainHandle is the client+info surface shared by every layer (L1, L2). Its
+// methods use env.Ctx, so they stop once the scenario fails or times out.
 type ChainHandle struct {
 	// Default in-process client (via stack.Attach). Always populated.
 	Client *ethclient.Client
@@ -144,10 +145,24 @@ func (c *ChainHandle) WaitForTx(tx *types.Transaction, timeout time.Duration) (*
 	return waitForTxWithTimeout(c.e.Ctx, c.Client, tx.Hash(), timeout)
 }
 
+// WaitForReceipt waits for the receipt of a tx known only by its hash, failing
+// the test after DefaultTxWaitTimeout. It doesn't check the receipt's status.
+func (c *ChainHandle) WaitForReceipt(hash common.Hash) *types.Receipt {
+	c.e.t.Helper()
+	receipt, err := waitForTxWithTimeout(c.e.Ctx, c.Client, hash, DefaultTxWaitTimeout)
+	c.e.Require(err, "%s WaitForReceipt %s", c.name, hash)
+	return receipt
+}
+
 // RequireNoReceipt waits for tx indexing to settle, then fails the test if tx has a receipt.
 func (c *ChainHandle) RequireNoReceipt(tx *types.Transaction) {
 	c.e.t.Helper()
-	var err error
+	head, err := c.Client.BlockNumber(c.e.Ctx)
+	c.e.Require(err, "%s BlockNumber", c.name)
+	// A node at genesis holds no tx, and its tx indexer reports indexing until a later head arrives.
+	if head == 0 {
+		return
+	}
 	c.e.WaitFor("tx indexing to settle", func() bool {
 		_, err = c.Client.TransactionReceipt(c.e.Ctx, tx.Hash())
 		return !IsTxIndexing(err)
