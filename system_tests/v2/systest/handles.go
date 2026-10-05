@@ -145,6 +145,15 @@ func (c *ChainHandle) WaitForTx(tx *types.Transaction, timeout time.Duration) (*
 	return waitForTxWithTimeout(c.e.Ctx, c.Client, tx.Hash(), timeout)
 }
 
+// WaitForReceipt waits for the receipt of a tx known only by its hash, failing
+// the test after DefaultTxWaitTimeout. It doesn't check the receipt's status.
+func (c *ChainHandle) WaitForReceipt(hash common.Hash) *types.Receipt {
+	c.e.t.Helper()
+	receipt, err := waitForTxWithTimeout(c.e.Ctx, c.Client, hash, DefaultTxWaitTimeout)
+	c.e.Require(err, "%s WaitForReceipt %s", c.name, hash)
+	return receipt
+}
+
 // RequireNoReceipt waits for tx indexing to settle, then fails the test if tx has a receipt.
 func (c *ChainHandle) RequireNoReceipt(tx *types.Transaction) {
 	c.e.t.Helper()
