@@ -153,18 +153,23 @@ pub fn fixtures_root() -> PathBuf {
 
 // ─── Per-fixture arbreth process ────────────────────────────────────
 
-/// Bind to ephemeral port 0, drop the listener, return the port the OS
-/// picked. Used so concurrent test processes (nextest runs every #[test]
-/// in its own process) can't collide on a fixed port range.
-fn pick_free_port() -> Result<u16, SpecError> {
-    let listener = TcpListener::bind(("127.0.0.1", 0))
-        .map_err(|e| SpecError::Action(format!("bind 127.0.0.1:0: {e}")))?;
-    let port = listener
-        .local_addr()
-        .map_err(|e| SpecError::Action(format!("local_addr: {e}")))?
-        .port();
-    drop(listener);
-    Ok(port)
+/// Returns `N` ephemeral ports on 127.0.0.1, so concurrent nextest processes
+/// can't collide on a fixed port range.
+fn pick_distinct_free_ports<const N: usize>() -> Result<[u16; N], SpecError> {
+    let listeners = (0..N)
+        .map(|_| {
+            TcpListener::bind(("127.0.0.1", 0))
+                .map_err(|e| SpecError::Action(format!("bind 127.0.0.1:0: {e}")))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut ports = [0; N];
+    for (port, listener) in ports.iter_mut().zip(&listeners) {
+        *port = listener
+            .local_addr()
+            .map_err(|e| SpecError::Action(format!("local_addr: {e}")))?
+            .port();
+    }
+    Ok(ports)
 }
 
 struct SpawnedNode {
@@ -182,9 +187,6 @@ impl SpawnedNode {
                 binary.display()
             )));
         }
-        let http_port = pick_free_port()?;
-        let auth_port = pick_free_port()?;
-
         let workdir =
             std::env::temp_dir().join(format!("arb-spec-{}-{}", fixture.name, std::process::id(),));
         eprintln!("[arb-spec] spawning arbreth in {}", workdir.display());
@@ -212,6 +214,7 @@ impl SpawnedNode {
         let log_err = log_file
             .try_clone()
             .map_err(|e| SpecError::Action(format!("clone log fd: {e}")))?;
+        let [http_port, auth_port, p2p_port] = pick_distinct_free_ports()?;
         let mut cmd = Command::new(binary);
         cmd.env(
             "RUST_LOG",
@@ -235,7 +238,9 @@ impl SpawnedNode {
             .arg("--authrpc.addr=127.0.0.1")
             .arg(format!("--authrpc.port={auth_port}"))
             .arg(format!("--authrpc.jwtsecret={}", jwt_path.display()))
-            .arg("--port=0")
+            .arg("--addr=127.0.0.1")
+            // `--port=0` would let the OS give P2P the HTTP or auth port picked above.
+            .arg(format!("--port={p2p_port}"))
             .arg("--disable-discovery")
             .arg("--db.exclusive=true")
             .stdout(Stdio::from(log_file))
