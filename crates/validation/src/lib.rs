@@ -13,7 +13,7 @@ use alloc::{format, string::String};
 
 #[cfg(feature = "std")]
 use {
-    arbutil::{Bytes32, PreimageType},
+    arbutil::{Bytes20, Bytes32, PreimageType},
     serde::{Deserialize, Serialize},
     serde_with::{As, DisplayFromStr, base64::Base64},
     std::{
@@ -43,6 +43,10 @@ pub struct ValidationInput {
     pub sequencer_messages: Inbox,
     pub delayed_messages: Inbox,
     pub module_asms: BTreeMap<[u8; 32], Vec<u8>>,
+    /// MEL parent-chain inputs (`GetParentChainInput`): the target block hash,
+    /// and the MEL config address left-padded to 32 bytes.
+    pub target_block_hash: [u8; 32],
+    pub mel_config_address: [u8; 32],
 }
 
 #[cfg(feature = "std")]
@@ -102,6 +106,9 @@ impl ValidationInput {
             }
         }
 
+        let mut mel_config_address = [0u8; 32];
+        mel_config_address[12..].copy_from_slice(&req.mel_config_address.0);
+
         Ok(Self {
             small_globals: [req.start_state.batch, req.start_state.pos_in_batch],
             large_globals: [req.start_state.block_hash.0, req.start_state.send_root.0],
@@ -109,6 +116,8 @@ impl ValidationInput {
             sequencer_messages,
             delayed_messages,
             module_asms,
+            target_block_hash: req.target_block_hash.0,
+            mel_config_address,
         })
     }
 }
@@ -216,6 +225,11 @@ pub struct ValidationRequest {
     pub debug_chain: bool,
     #[serde(rename = "max-user-wasmSize", default)]
     pub max_user_wasm_size: u64,
+    /// MEL parent-chain inputs; requests recorded before MEL carry neither.
+    #[serde(default, with = "As::<DisplayFromStr>")]
+    pub target_block_hash: Bytes32,
+    #[serde(default, with = "As::<DisplayFromStr>")]
+    pub mel_config_address: Bytes20,
 }
 
 #[cfg(feature = "std")]
@@ -276,6 +290,8 @@ mod tests {
             user_wasms,
             debug_chain: false,
             max_user_wasm_size: 0,
+            target_block_hash: Bytes32([3u8; 32]),
+            mel_config_address: Bytes20([4u8; 20]),
         }
     }
 
@@ -287,6 +303,39 @@ mod tests {
         assert_eq!(input.small_globals, [100, 200]);
         assert_eq!(input.large_globals[0], [1u8; 32]);
         assert_eq!(input.large_globals[1], [2u8; 32]);
+    }
+
+    #[test]
+    fn from_request_populates_parent_chain_inputs() {
+        let req = make_request();
+        let input = ValidationInput::from_request(&req, "host").unwrap();
+
+        let mut padded_address = [0u8; 32];
+        padded_address[12..].fill(4);
+        assert_eq!(input.target_block_hash, [3u8; 32]);
+        assert_eq!(input.mel_config_address, padded_address);
+    }
+
+    /// The fields as Go's `InputJSON` emits them, and their absence in requests
+    /// recorded before MEL.
+    #[test]
+    fn parent_chain_inputs_parse_from_json_and_default_when_absent() {
+        let without = r#"{"Id":1,"HasDelayedMsg":false,"DelayedMsgNr":0,"PreimagesB64":{},
+            "BatchInfo":[],"DelayedMsgB64":"","UserWasms":{},"DebugChain":false,
+            "StartState":{"BlockHash":"0x01","SendRoot":"0x02","Batch":0,"PosInBatch":0}}"#;
+        let req = ValidationRequest::from_reader(without.as_bytes()).unwrap();
+        assert_eq!(req.target_block_hash, Bytes32::default());
+        assert_eq!(req.mel_config_address, Bytes20::default());
+
+        let with = without.replacen(
+            "\"Id\":1,",
+            r#""Id":1,"TargetBlockHash":"0x7171717171717171717171717171717171717171717171717171717171717171",
+            "MelConfigAddress":"0x7070707070707070707070707070707070707070","#,
+            1,
+        );
+        let req = ValidationRequest::from_reader(with.as_bytes()).unwrap();
+        assert_eq!(req.target_block_hash, Bytes32([0x71; 32]));
+        assert_eq!(req.mel_config_address, Bytes20([0x70; 20]));
     }
 
     #[test]

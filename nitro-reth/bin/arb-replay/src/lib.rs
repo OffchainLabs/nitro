@@ -6,6 +6,7 @@
 pub mod exit_early;
 
 use alloy_primitives::{Address, B256, address, b256};
+use arbos::programs::types::{EvmData, ProgParams};
 
 /// Payload hashed by the keccak section; the wasm runner asserts the host saw
 /// exactly these bytes.
@@ -61,68 +62,43 @@ pub const ACTIVATION_PARAMS: ActivationParams = ActivationParams {
     stylus_version: 2,
     arbos_version: 60,
     page_limit: 128,
-    debug: false,
+    debug: true,
     gas: 1_000_000,
 };
 
-/// Fixture arguments for `programs.program_prepare` beyond those `ACTIVATION_PARAMS` supplies.
-pub struct PrepareParams {
-    pub max_wasm_size: u32,
-}
+/// The one `program_prepare` argument `ACTIVATION_PARAMS` does not supply.
+pub const PREPARE_MAX_WASM_SIZE: u32 = 131_072;
 
-pub const PREPARE_PARAMS: PrepareParams = PrepareParams {
-    max_wasm_size: 131_072,
-};
+/// Module hash the fixture program is linked under; `EVM_DATA` carries the same hash.
+pub const MODULE_HASH: [u8; 32] = [0x42; 32];
 
-/// Fixture arguments for `programs.create_stylus_config`.
-pub struct StylusConfigParams {
-    pub version: u16,
-    pub max_depth: u32,
-    pub ink_price: u32,
-    pub debug: bool,
-}
-
-pub const STYLUS_CONFIG_PARAMS: StylusConfigParams = StylusConfigParams {
+/// Fixture `ProgParams`, sharing `ACTIVATION_PARAMS`'s debug mode as Go does.
+pub const PROGRAM_PARAMS: ProgParams = ProgParams {
     version: 2,
     max_depth: 65_536,
     ink_price: 10_000,
-    debug: true,
+    debug_mode: ACTIVATION_PARAMS.debug,
 };
 
-/// Fixture arguments for `programs.create_evm_data_v3`; the module hash comes from
-/// `NEW_PROGRAM_PARAMS`, as in Go.
-pub struct EvmDataParams {
-    pub arbos_version: u64,
-    pub block_basefee: [u8; 32],
-    pub chain_id: u64,
-    pub block_coinbase: [u8; 20],
-    pub block_gas_limit: u64,
-    pub block_number: u64,
-    pub block_timestamp: u64,
-    pub contract_address: [u8; 20],
-    pub msg_sender: [u8; 20],
-    pub msg_value: [u8; 32],
-    pub tx_gas_price: [u8; 32],
-    pub tx_origin: [u8; 20],
-    pub cached: bool,
-    pub reentrant: u32,
-}
-
-pub const EVM_DATA_PARAMS: EvmDataParams = EvmDataParams {
+/// Fixture `EvmData`, each pointer-passed field with a distinctive fill.
+pub const EVM_DATA: EvmData = EvmData {
     arbos_version: 60,
-    block_basefee: [0x60; 32],
+    block_basefee: B256::new([0x60; 32]),
     chain_id: 421_614,
-    block_coinbase: [0x61; 20],
+    block_coinbase: Address::new([0x61; 20]),
     block_gas_limit: 0x4000_0000,
     block_number: 12_345_678,
     block_timestamp: 1_700_000_000,
-    contract_address: [0x62; 20],
-    msg_sender: [0x63; 20],
-    msg_value: [0x64; 32],
-    tx_gas_price: [0x65; 32],
-    tx_origin: [0x66; 20],
-    cached: false,
+    contract_address: Address::new([0x62; 20]),
+    module_hash: B256::new(MODULE_HASH),
+    msg_sender: Address::new([0x63; 20]),
+    msg_value: B256::new([0x64; 32]),
+    tx_gas_price: B256::new([0x65; 32]),
+    tx_origin: Address::new([0x66; 20]),
     reentrant: 1,
+    cached: false,
+    tracing: false,
+    storage_cache_limit: 0,
 };
 
 /// Fixture arguments for `programs.new_program`.
@@ -133,7 +109,7 @@ pub struct NewProgramParams {
 }
 
 pub const NEW_PROGRAM_PARAMS: NewProgramParams = NewProgramParams {
-    module_hash: [0x42; 32],
+    module_hash: MODULE_HASH,
     calldata: b"arb-replay new_program calldata",
     gas: 654_321,
 };

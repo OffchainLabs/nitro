@@ -254,7 +254,7 @@ test-go-deps: \
 	$(stylus_test_wasms) \
 	$(arbitrator_stylus_lib) \
 	$(arbitrator_generated_header) \
-	$(patsubst %,$(arbitrator_cases)/%.wasm, global-state read-inboxmsg-10 global-state-wrapper const errored parent-chain-inputs parent-chain-inputs-wrapper)
+	$(patsubst %,$(arbitrator_cases)/%.wasm, global-state read-inboxmsg-10 global-state-wrapper const errored parent-chain-inputs parent-chain-inputs-wrapper parent-chain-inputs-wavmio)
 
 .PHONY: build-upstream-geth ## Install the per-fork upstream geth binaries used to run external L1
 build-upstream-geth: $(upstream_geth_binaries)

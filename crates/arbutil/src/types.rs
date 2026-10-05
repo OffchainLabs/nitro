@@ -290,6 +290,22 @@ impl fmt::Display for Bytes20 {
     }
 }
 
+impl FromStr for Bytes20 {
+    type Err = &'static str;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let s = s.strip_prefix("0x").unwrap_or(s);
+        let padded = format!("{s:0>40}");
+        let decoded = hex::decode(padded).map_err(|_| "Invalid hex string")?;
+        if decoded.len() != 20 {
+            return Err("Hex string must decode to exactly 20 bytes");
+        }
+        let mut b = [0u8; 20];
+        b.copy_from_slice(&decoded);
+        Ok(Bytes20(b))
+    }
+}
+
 impl fmt::Debug for Bytes20 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", hex::encode(self))
