@@ -142,12 +142,11 @@ func TestConfigureValidationSetsUpNode(t *testing.T) {
 			wantArchive: true,
 		},
 		{
-			name:        "chain-tip on hash",
-			scheme:      StateSchemeHash,
-			chainTip:    true,
-			wantMode:    gethexec.BlockRecorderModeChainTip,
-			wantScheme:  StateSchemeHash,
-			wantArchive: true,
+			name:       "chain-tip on hash",
+			scheme:     StateSchemeHash,
+			chainTip:   true,
+			wantMode:   gethexec.BlockRecorderModeChainTip,
+			wantScheme: StateSchemeHash,
 		},
 		{
 			name:       "chain-tip on path",

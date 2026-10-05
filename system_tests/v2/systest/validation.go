@@ -46,9 +46,6 @@ func configureValidation(execCfg *gethexec.Config, nodeCfg *arbnode.Config, valn
 		return fmt.Errorf("systest: the legacy block recorder requires the hash state scheme; remove the conflicting exec-config override (%q)", s)
 	} else {
 		execCfg.Caching.StateScheme = hash
-	}
-	// On path, archive is a separate geth mode that chain-tip validation doesn't need.
-	if execCfg.Caching.StateScheme == hash {
 		execCfg.Caching.Archive = true
 	}
 	nodeCfg.BlockValidator.Enable = true
