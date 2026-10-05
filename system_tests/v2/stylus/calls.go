@@ -31,8 +31,7 @@ var callsTests = slices.Concat(
 	validatedCells("ProgramReturnData", testRunProgramReturnData, withStylusFloor),
 	validatedCells("ProgramErrors", testRunProgramErrors, withStylusFloor, withRevertsMined),
 	validatedCells("ProgramEarlyExit", testRunProgramEarlyExit, withStylusFloor),
-	// A Stylus storage write from a top-level call mismatches its multigas before ArbOS 32.
-	validatedCells("ProgramCreate", testRunProgramCreate, systest.MinArbOS(params.ArbosVersion_StylusChargingFixes)),
+	validatedCells("ProgramCreate", testRunProgramCreate, withStylusFloor),
 	validatedCells("ProgramMath", testRunProgramMath, withStylusFloor),
 	validatedCells("ProgramInfiniteLoopShouldCauseErrOutOfGas", testRunProgramInfiniteLoop, withStylusFloor),
 	[]systest.Scenario{systest.Test(testRunReturnDataCost, withStylusFloor)},
