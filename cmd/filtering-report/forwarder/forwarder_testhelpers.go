@@ -4,7 +4,9 @@
 package forwarder
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -25,7 +27,7 @@ type MockExternalEndpoint struct {
 	requestCount atomic.Int64
 }
 
-func NewMockExternalEndpoint(t *testing.T, verifier *signertest.Verifier) *MockExternalEndpoint {
+func NewMockExternalEndpoint(t testing.TB, verifier *signertest.Verifier) *MockExternalEndpoint {
 	t.Helper()
 	m := &MockExternalEndpoint{
 		reports: make(chan *addressfilter.FilteredTxReport, 100),
@@ -56,12 +58,21 @@ func NewMockExternalEndpoint(t *testing.T, verifier *signertest.Verifier) *MockE
 
 func (m *MockExternalEndpoint) NextReport(t *testing.T) *addressfilter.FilteredTxReport {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	r, err := m.NextReportContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func (m *MockExternalEndpoint) NextReportContext(ctx context.Context) (*addressfilter.FilteredTxReport, error) {
 	select {
 	case r := <-m.reports:
-		return r
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for report")
-		return nil
+		return r, nil
+	case <-ctx.Done():
+		return nil, fmt.Errorf("waiting for report: %w", ctx.Err())
 	}
 }
 
@@ -82,7 +93,7 @@ func (m *MockExternalEndpoint) AssertNoReport(t *testing.T, within time.Duration
 	}
 }
 
-func NewTestForwarder(t *testing.T, queueClient sqsclient.QueueClient, poisonQueueClient sqsclient.QueueClient, endpointURL string, sgn *signer.Signer) *Forwarder {
+func NewTestForwarder(t testing.TB, queueClient sqsclient.QueueClient, poisonQueueClient sqsclient.QueueClient, endpointURL string, sgn *signer.Signer) *Forwarder {
 	t.Helper()
 	config := &Config{
 		Workers:            1,
