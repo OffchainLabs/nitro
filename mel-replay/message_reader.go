@@ -56,7 +56,7 @@ func PeekFromAccumulator[T any](
 		if err != nil {
 			return nil, fmt.Errorf("failed to resolve preimage at lookback position %d: %w", lookbacksForLogging, err)
 		}
-		curr, msgHash, err = mel.SplitPreimage(result)
+		curr, msgHash, err = mel.SplitDelayedAccPreimage(result)
 		if err != nil {
 			return nil, fmt.Errorf("accumulator preimage at lookback %d: %w", lookbacks, err)
 		}
