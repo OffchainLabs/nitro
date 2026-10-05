@@ -15,6 +15,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/vm/program"
 	"github.com/ethereum/go-ethereum/params"
 
+	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 	"github.com/offchainlabs/nitro/util/arbmath"
@@ -24,7 +25,14 @@ var multiGasRefundTests = []systest.Scenario{
 	systest.Test(testRunMultiGasRefundArbOS60Refunds, systest.WithArbOS(params.ArbosVersion_60)),
 	systest.Test(testRunMultiGasRefundArbOS60StylusBurnGasFail, systest.WithArbOS(params.ArbosVersion_60)),
 	systest.Test(testRunMultiGasRefundArbOS60CalldataFloor, systest.WithArbOS(params.ArbosVersion_60)),
-	systest.Test(testRunMultiGasRefundArbOS60Redeem, systest.WithArbOS(params.ArbosVersion_60), systest.WithL1()),
+	// The redeem scenario needs the L1 only to feed the delayed inbox. The batch
+	// poster's posting reports are sequenced as their own L2 blocks, and the
+	// scenario requires no block between the base fee raise and the user
+	// transaction, so the poster stays off.
+	systest.Test(testRunMultiGasRefundArbOS60Redeem,
+		systest.WithArbOS(params.ArbosVersion_60),
+		systest.WithL1(),
+		systest.WithNodeConfigOverride(func(c *arbnode.Config) { c.BatchPoster.Enable = false })),
 	systest.Test(testRunMultiGasRefundArbOS61DoesNotRefund, systest.WithArbOS(params.ArbosVersion_61)),
 }
 
