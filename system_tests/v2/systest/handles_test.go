@@ -132,6 +132,16 @@ func TestHandleWaitForTx(t *testing.T) {
 	}
 }
 
+func TestHandleWaitForReceipt(t *testing.T) {
+	api := &stubEthAPI{}
+	h := newStubHandle(t, api)
+	tx := h.Info.PrepareTx("Faucet", "Faucet", h.Info.TransferGas, common.Big1, nil)
+	api.mint(tx.Hash(), types.ReceiptStatusFailed)
+	if got := h.WaitForReceipt(tx.Hash()).TxHash; got != tx.Hash() {
+		t.Fatalf("receipt hash = %s, want %s", got, tx.Hash())
+	}
+}
+
 func TestHandleEnsureTxFailed(t *testing.T) {
 	api := &stubEthAPI{}
 	h := newStubHandle(t, api)

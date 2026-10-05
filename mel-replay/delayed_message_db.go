@@ -43,7 +43,7 @@ func (d *DelayedMessageDatabase) ReadDelayedMessage(
 	if err != nil {
 		return nil, fmt.Errorf("error resolving outbox preimage for delayed message at index %d: %w", msgIndex, err)
 	}
-	prevOutbox, msgHash, err := mel.SplitPreimage(result)
+	prevOutbox, msgHash, err := mel.SplitDelayedAccPreimage(result)
 	if err != nil {
 		return nil, fmt.Errorf("outbox preimage at index %d: %w", msgIndex, err)
 	}
@@ -74,7 +74,7 @@ func (d *DelayedMessageDatabase) pourInboxToOutbox(state *mel.State) error {
 		if err != nil {
 			return fmt.Errorf("error resolving inbox preimage during pour at position %d: %w", i, err)
 		}
-		prevAcc, msgHash, err := mel.SplitPreimage(result)
+		prevAcc, msgHash, err := mel.SplitDelayedAccPreimage(result)
 		if err != nil {
 			return fmt.Errorf("inbox preimage at position %d: %w", i, err)
 		}

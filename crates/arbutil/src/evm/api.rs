@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use eyre::{Result, eyre};
-use num_enum::IntoPrimitive;
+use num_enum::{IntoPrimitive, TryFromPrimitive};
 
 use crate::{Bytes20, Bytes32, evm::user::UserOutcomeKind};
 
@@ -30,7 +30,7 @@ impl TryFrom<u8> for EvmApiStatus {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, TryFromPrimitive)]
 #[repr(u32)]
 pub enum EvmApiMethod {
     GetBytes32,

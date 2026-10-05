@@ -1,0 +1,166 @@
+# System tests v2
+
+System tests v2 start real Nitro nodes in-process and run scenarios against
+them. A scenario is a Go function that takes a `*systest.Env`, registered from a
+suite package: any directory under `system_tests/v2/` other than `systest`, the
+framework itself.
+
+This file covers running and adding tests. The API, including every option's
+conflicts and skips, is documented in the package: run
+`go doc -all ./system_tests/v2/systest`.
+
+## Prerequisites
+
+```bash
+make init-submodules   # on a fresh clone, before any other target
+make contracts
+make test-go-deps
+```
+
+`make test-go-deps` includes `make build-replay-env`, which block validation
+needs, and the Stylus test programs.
+
+## Running
+
+Run from the repo root:
+
+```bash
+# List every scenario and how it would run, without running anything
+go test -tags systest ./system_tests/v2/systest -run TestRunner -v -args -systest.dry-run
+
+# Run one scenario
+go test -tags systest ./system_tests/v2/systest -run TestRunner -v -timeout 30m \
+  -args -systest.tests=Transfer
+
+# Run every scenario
+go test -tags systest ./system_tests/v2/systest -run TestRunner -count=1 -timeout 30m
+```
+
+`TestRunner` in `systest/runner_test.go` is the single entry point, and that
+file needs `-tags systest`. Without the tag, the package runs only the
+framework's unit tests. The `-systest.*` flags go after `-args`.
+
+Choose scenarios with `-systest.tests`, not `-run`, because subtests are named
+`TestRunner/worker-N/<Name>[/<cell>]` and the worker changes between runs.
+Pass `-timeout 30m` or more. Each scenario has a 10-minute limit, which is
+also `go test`'s default for the whole binary.
+
+To rerun a CI failure such as `TestRunner/worker-3/Transfer/path`, pass the
+name to `-systest.tests` and each suffix as the matching flag:
+`-systest.tests=Transfer -systest.state-scheme=path`. A suffix like `arbos40`
+becomes `-systest.arbos=40`. Some CI jobs add flags of their own, including
+test-binary flags after `--`, and the job's log prints the command it ran.
+
+| Flag | Effect |
+|---|---|
+| `-systest.tests` | Comma-separated glob patterns matched against test names. |
+| `-systest.state-scheme` | Runs every test on `hash` or `path`. |
+| `-systest.matrix.state-scheme` | Runs each test once per listed scheme, e.g. `hash,path`. |
+| `-systest.dry-run` | Prints each scheduled run and why it would be skipped, then exits. |
+
+`-args -h` lists every flag, with its default, its skips, and which tests
+`-systest.follower-exec` applies to.
+
+### Running one group from an IDE
+
+Each suite package's `ide_test.go` has a plain Go test per group of scenarios.
+These need no build tag:
+
+```bash
+go test ./system_tests/v2/smoketest -run TestTransfers -v -count=1
+go test ./system_tests/v2/smoketest -run 'TestTransfers/Transfer$' -v -count=1
+```
+
+A test's registered options, including its matrix and validation, still
+apply. The wrappers ignore `-systest.tests`, `-systest.categories`,
+`-systest.arbos`, `-systest.state-scheme`, `-systest.db-engine`, the
+`-systest.matrix.*` flags, and `-systest.follower-exec`. The wrappers skip themselves when `CI` is set.
+
+## Adding tests
+
+Put the scenario in a plain `.go` file in the suite package that fits, not in
+a `_test.go` file. Register it with `systest.Test` in a package-level slice.
+This example is trimmed from `smoketest/transfers.go`:
+
+```go
+var transferTests = []systest.Scenario{
+	systest.Test(testRunTransfer),
+	systest.Test(testRunSelfDestruct),
+}
+
+func testRunTransfer(env *systest.Env) {
+	env.L2.Info.GenerateAccount("User2")
+
+	tx := env.L2.Info.PrepareTx("Owner", "User2", env.L2.Info.TransferGas, big.NewInt(1e12), nil)
+	env.L2.SendTx(tx)
+	env.L2.EnsureTxSucceeded(tx)
+
+	bal2 := env.L2.BalanceAt(env.L2.Info.GetAddress("User2"))
+	env.EqualBig(big.NewInt(1e12), bal2, "recipient balance")
+}
+```
+
+Options follow the scenario, as in
+`systest.Test(testRunX, systest.WithL1(), systest.MinArbOS(40))`. The test's
+name is the function's name without `testRun`, so the example registers
+`Transfer`. Use `systest.Named("X")` to register one function twice, or to
+register a closure.
+
+Then add the slice to the package's `ide_test.go`:
+
+```go
+func TestTransfers(t *testing.T) { systest.RunScenarios(t, transferTests) }
+```
+
+A new suite package needs its own `ide_test.go`, with a `TestMain` that calls
+`systest.RunTestMain(m)`:
+
+```go
+func TestMain(m *testing.M) { systest.RunTestMain(m) }
+```
+
+It also needs a blank import in `systest/runner_test.go`, or `TestRunner` never
+sees it:
+
+```go
+_ "github.com/offchainlabs/nitro/system_tests/v2/<package>"
+```
+
+`go test -tags systest ./system_tests/v2/systest -run TestSubpackagesAreImported`
+fails when the import is missing.
+
+No CI job passes `-systest.categories`, so a test with `WithCategory` never
+runs in CI.
+
+Add a changelog fragment, as the [root AGENTS.md](../../AGENTS.md#changelog-fragments)
+describes. A new option documents its conflicts, panics, and non-obvious skips in
+its own doc comment, where `go doc` shows them.
+
+### Migrating a v1 test
+
+Delete the v1 test in the commit that adds the scenario, and keep its name:
+`TestX` becomes `testRunX`. Keep every assertion, config value, and
+why-comment. Move helpers the deleted file shares with other v1 tests to where
+they are used.
+
+| v1 | v2 |
+|---|---|
+| `ctx`, `cancel`, `builder.Build(t)`, `cleanup()`, `t.Parallel()` | delete; use `env.Ctx` |
+| `DefaultConfig(t, true)` | `WithL1()` |
+| `builder.Build2ndNode(...)` | `WithMultiNode()`, `env.Follower()` |
+| `builder.WithTakeOwnership(false)`, `builder.takeOwnership = false` | `WithoutChainOwner()` |
+| `builder.execConfig`, `nodeConfig`, `chainConfig`, `l2StackConfig` | `WithExecConfigOverride`, `WithNodeConfigOverride`, `WithChainConfigOverride`, `WithStackConfigOverride` |
+| `WithArbOSVersion`, `RequireScheme`, `WithDatabase` | `WithArbOS`, `WithStateScheme`, `WithDBEngine` |
+| `builder.L2Info`, `builder.L2.Client`, `builder.L1Info`, `builder.L1.Client` | `env.L2.Info`, `env.L2.Client`, `env.L1.Info`, `env.L1.Client` |
+| `builder.L2.ConsensusNode`, `builder.L2.ExecNode` | `env.L2.Consensus`, `env.L2.ExecNode` |
+| `GetDefaultTransactOpts(name, ctx)` | `env.L2.TransactOpts(name)` |
+| `builder.L2.DeploySimple(t, auth)` | `localgen.DeploySimple(&auth, env.L2.Client)`, then `EnsureTxSucceeded(tx)` |
+| `Require(t, err)`, `Fatal(t, ...)` | `env.Require(err)`, `env.True`, `env.ErrorContains`, … |
+| goroutines using `t` | `env.Go`, `env.Group` |
+
+Then verify, in order:
+
+1. `go vet -tags systest ./system_tests/...`
+2. The dry run with `-systest.tests=<Name>`, checking the weight, cells, and skips.
+3. The package's `ide_test.go` wrapper.
+4. `TestRunner` with `-systest.tests=<Name>` under each flag set in `.github/workflows/_go-tests.yml`, then again with `-race`.
