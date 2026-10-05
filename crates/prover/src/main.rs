@@ -79,10 +79,10 @@ struct Opts {
     mel_state_root: Option<String>,
     #[arg(long)]
     mel_msg_hash: Option<String>,
-    /// Parent-chain inputs served through `GetParentChainInput` (MEL): a 32-byte
-    /// hash and a 20-byte address, hex.
+    /// Target block hash served through `GetParentChainInput` (MEL), 32-byte hex.
     #[arg(long)]
     target_block_hash: Option<String>,
+    /// MEL config address served through `GetParentChainInput`, 20-byte hex.
     #[arg(long)]
     mel_config_address: Option<String>,
     #[arg(long)]
@@ -186,15 +186,19 @@ fn main() -> Result<()> {
 
     let mut mach = initialize_machine(&opts)?;
 
-    // Neither input is part of the machine hash, so setting them is always safe.
-    mach.set_parent_chain_input(
-        ParentChainInput::TargetBlockHash,
-        decode_hex_arg(&opts.target_block_hash, "--target-block-hash")?,
-    );
-    mach.set_parent_chain_input(
-        ParentChainInput::MelConfigAddress,
-        decode_address_arg(&opts.mel_config_address, "--mel-config-address")?,
-    );
+    // Neither input is part of the machine hash; one left unset stays ABSENT, as under the Go host.
+    if opts.target_block_hash.is_some() {
+        mach.set_parent_chain_input(
+            ParentChainInput::TargetBlockHash,
+            decode_hex_arg(&opts.target_block_hash, "--target-block-hash")?,
+        );
+    }
+    if opts.mel_config_address.is_some() {
+        mach.set_parent_chain_input(
+            ParentChainInput::MelConfigAddress,
+            decode_address_arg(&opts.mel_config_address, "--mel-config-address")?,
+        );
+    }
 
     for path in &opts.stylus_modules {
         let err = || eyre!("failed to read module at {}", path.to_string_lossy().red());

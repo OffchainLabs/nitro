@@ -21,8 +21,8 @@ import (
 )
 
 // TEMPORARY (NIT-5968): runs nitro-reth's MEL0 exit-early replay under the
-// arbitrator against the Go recorder's commitment. Needs the wasm from
-// `make build-mel0-standin-machine` and the wasm libraries; skips otherwise.
+// arbitrator against the Go recorder's commitment. Skips unless the wasm from
+// `make build-mel0-standin-machine` is present.
 func TestMel0StandInReplaysTheCommittedEndState(t *testing.T) {
 	_, filename, _, _ := runtime.Caller(0)
 	machines := path.Join(path.Dir(filename), "../../target/machines")

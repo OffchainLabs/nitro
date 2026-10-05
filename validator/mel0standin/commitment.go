@@ -21,7 +21,6 @@ import (
 // Commitment is what the recorder adds to a validation entry so replay can
 // reach the committed end state.
 type Commitment struct {
-	// TargetBlockHash is served to replay as the target block hash.
 	TargetBlockHash common.Hash
 	// Preimages go into the entry's Keccak256 preimage map.
 	Preimages map[common.Hash][]byte
@@ -37,8 +36,7 @@ func Commit(end validator.GoGlobalState) Commitment {
 	}
 }
 
-// AfterGSBytes serializes end as blockHash ‖ sendRoot ‖ batch ‖ posInBatch,
-// u64s big-endian: 80 bytes.
+// AfterGSBytes serializes end as the 80-byte afterGS, u64s big-endian.
 func AfterGSBytes(end validator.GoGlobalState) []byte {
 	out := make([]byte, 0, 80)
 	out = append(out, end.BlockHash.Bytes()...)
