@@ -1,14 +1,13 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
-//! The `wavmio` host interface for the replay binary, mirroring Go's `wavmio`
-//! package: global-state registers, parent-chain inputs, inbox reads, and
-//! preimage resolution.
+//! The `wavmio` host interface for the replay binary: global-state registers,
+//! parent-chain inputs, inbox reads, and preimage resolution.
 //!
 //! Only the replay driver consumes the oracle — block-execution functions take
 //! their inputs as arguments and never pull data through it.
 
-use alloy_primitives::B256;
+use alloy_primitives::{Address, B256};
 
 #[cfg(target_family = "wasm")]
 mod host;
@@ -18,8 +17,8 @@ pub use host::HostOracle;
 pub use nitro_arbutil::PreimageType;
 
 /// What the replay driver reads its inputs through and writes its results back
-/// to, mirroring the API of Go's `wavmio` package (`wavmio/higher.go`). On wasm
-/// the implementation is the `wavmio` host-import module; native implementors
+/// to, modeled on Go's `wavmio` package (`wavmio/higher.go`). On wasm the
+/// implementation is the `wavmio` host-import module; native implementors
 /// (tests, the node) back it with their own state.
 pub trait WavmioOracle {
     fn last_block_hash(&mut self) -> B256;
@@ -28,9 +27,9 @@ pub trait WavmioOracle {
 
     /// Parent-chain inputs the validator sets next to the global state
     /// (arbitrator `GetParentChainInput`, opcode 0x8033): the target block MEL
-    /// extracts up to, and the MEL config contract address left-padded to 32 bytes.
+    /// extracts up to, and the MEL config contract address.
     fn target_block_hash(&mut self) -> B256;
-    fn mel_config_address(&mut self) -> B256;
+    fn mel_config_address(&mut self) -> Address;
 
     fn inbox_position(&mut self) -> u64;
     fn set_inbox_position(&mut self, pos: u64);

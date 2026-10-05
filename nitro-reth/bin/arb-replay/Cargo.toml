@@ -13,8 +13,7 @@ name = "arb-replay"
 path = "src/main.rs"
 
 [features]
-# The MEL0 build of replay. Until the real MEL0 driver lands it runs the
-# temporary exit-early stand-in in `src/exit_early.rs` (NIT-5889).
+# The MEL0 build. TEMPORARY (NIT-5968): runs the exit-early stand-in until the real driver lands.
 mel_0 = []
 
 [dependencies]
