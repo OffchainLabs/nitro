@@ -28,7 +28,7 @@ const inkPerGas = 10000
 var gasComparisonTests = []systest.Scenario{
 	systest.Test(testRunProgramSimpleCost, withInkArbOS),
 	systest.Test(testRunProgramPowCost, withInkArbOS),
-	systest.Test(testRunProgramStorageCost, withStorageMultigasArbOS),
+	systest.Test(testRunProgramStorageCost, withStylusChargingFixesArbOS),
 	systest.Test(testRunProgramLogCost, withInkArbOS),
 	systest.Test(testRunProgramCallCost, withInkArbOS),
 	systest.Test(testRunProgramCreateCost, withInkArbOS),

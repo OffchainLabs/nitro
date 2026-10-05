@@ -31,7 +31,7 @@ import (
 // opcodeTraceTests assert that the struct logger shows each hostio as its EVM opcode,
 // with the stack that opcode would have.
 var opcodeTraceTests = []systest.Scenario{
-	systest.Test(testRunStylusOpcodeTraceStorage, withStorageMultigasArbOS),
+	systest.Test(testRunStylusOpcodeTraceStorage, withInkArbOS),
 	systest.Test(testRunStylusOpcodeTraceNativeKeccak, withInkArbOS),
 	systest.Test(testRunStylusOpcodeTraceMath, withInkArbOS),
 	systest.Test(testRunStylusOpcodeTraceExit, withInkArbOS,

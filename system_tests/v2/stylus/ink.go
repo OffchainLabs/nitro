@@ -37,7 +37,7 @@ var inkTests = []systest.Scenario{
 	systest.Test(testRunSimpleInkUsage, withInkArbOS),
 	systest.Test(testRunAccountCodeInkUsage, withInkArbOS),
 	systest.Test(testRunPowInkUsage, withInkArbOS),
-	systest.Test(testRunStorageInkCost, withStorageMultigasArbOS),
+	systest.Test(testRunStorageInkCost, withStylusChargingFixesArbOS),
 	systest.Test(testRunLogInkUsage, withInkArbOS),
 	systest.Test(testRunReturnDataInkUsage, withInkArbOS),
 	systest.Test(testRunCallInkUsage, systest.MinArbOS(params.ArbosVersion_StylusFixes)),
@@ -52,10 +52,7 @@ var inkTests = []systest.Scenario{
 
 var withInkArbOS = systest.MinArbOS(params.ArbosVersion_Stylus)
 
-// Receipts record multigas at every ArbOS version, which systest checks against gas used.
-// Before ArbOS 32 (StylusChargingFixes), storage_flush_cache doesn't charge for the trie
-// write, but the receipt's multigas still includes that write's cost.
-var withStorageMultigasArbOS = systest.MinArbOS(params.ArbosVersion_StylusChargingFixes)
+var withStylusChargingFixesArbOS = systest.MinArbOS(params.ArbosVersion_StylusChargingFixes)
 
 func testRunSimpleInkUsage(env *systest.Env) {
 	hostioTest := env.L2.DeployWasm("Owner", systest.RustProgram("hostio-test"))

@@ -20,7 +20,7 @@ import (
 )
 
 var hostioTracerTests = []systest.Scenario{
-	systest.Test(testRunStylusTracer, withStorageMultigasArbOS),
+	systest.Test(testRunStylusTracer, withInkArbOS),
 }
 
 // testRunStylusTracer asserts the stylusTracer's hostio trace for calls within and across
