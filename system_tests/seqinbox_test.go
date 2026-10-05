@@ -480,6 +480,6 @@ func testSequencerInboxReaderImpl(t *testing.T, validator bool) {
 	}
 }
 
-func TestSequencerInboxReaderFlaky(t *testing.T) {
+func TestSequencerInboxReader(t *testing.T) {
 	testSequencerInboxReaderImpl(t, false)
 }

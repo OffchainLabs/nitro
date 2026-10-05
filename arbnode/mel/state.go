@@ -17,15 +17,6 @@ import (
 	"github.com/offchainlabs/nitro/util/containers"
 )
 
-// SplitPreimage validates that a preimage is exactly 2*common.HashLength bytes
-// and splits it into left (previous accumulator) and right (message hash) halves.
-func SplitPreimage(preimage []byte) (left, right common.Hash, err error) {
-	if len(preimage) != 2*common.HashLength {
-		return common.Hash{}, common.Hash{}, fmt.Errorf("invalid preimage length: %d, wanted %d", len(preimage), 2*common.HashLength)
-	}
-	return common.BytesToHash(preimage[:common.HashLength]), common.BytesToHash(preimage[common.HashLength:]), nil
-}
-
 // State defines the main struct describing the results of processing a single parent
 // chain block at the message extraction layer. It is a versioned consensus type that can
 // be deterministically constructed from any start state and parent chain blocks from
@@ -226,7 +217,7 @@ func (s *State) PourDelayedInboxToOutbox() error {
 		if err != nil {
 			return fmt.Errorf("error resolving inbox preimage during pour at position %d: %w", i, err)
 		}
-		prevAcc, msgHash, err := SplitPreimage(result)
+		prevAcc, msgHash, err := SplitDelayedAccPreimage(result)
 		if err != nil {
 			return fmt.Errorf("inbox preimage at position %d: %w", i, err)
 		}
@@ -263,7 +254,7 @@ func (s *State) PopDelayedOutbox() (common.Hash, error) {
 	if err != nil {
 		return common.Hash{}, fmt.Errorf("error resolving outbox preimage, delayedMsgPreimages of size: %d, seenCount: %d, readCount: %d, err: %w", s.delayedMsgPreimages.Size(), s.DelayedMessagesSeen, s.DelayedMessagesRead, err)
 	}
-	prevOutbox, msgHash, err := SplitPreimage(result)
+	prevOutbox, msgHash, err := SplitDelayedAccPreimage(result)
 	if err != nil {
 		return common.Hash{}, fmt.Errorf("outbox preimage: %w", err)
 	}

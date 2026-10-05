@@ -1,0 +1,48 @@
+# AGENTS.md
+
+Read [README.md](README.md) first for running and adding tests, and `go doc -all ./system_tests/v2/systest` for the API and each option's rules.
+
+## Layout
+
+- `systest/`: the harness. Registry `register.go`, options `option.go`, matrix `matrix.go`, pool `pool.go`, node builds `build_*.go`, `Env` and handles `env.go` and `handles.go`, polling `wait.go`, validation `validation.go`, Stylus helpers `stylus.go`, package doc `doc.go`.
+- Other directories are suite packages: scenarios in plain `.go` files (never `_test.go`) plus one `ide_test.go`.
+- `systest/runner_test.go` (package `systest_test`) defines `TestRunner` and blank-imports every suite package.
+- `system_tests/test_info.go` is v1 code that v2 uses for `Info`. Changes there affect v1.
+
+## Entry points
+
+- `systest.Test`: registers at package init. Panics on conflicting options, duplicate names, or late calls.
+- `Run(t)`: called only by `TestRunner`. Applies `-systest.*` flags, schedules, runs in a weighted parallel pool.
+- `RunScenarios(t, slice)`, `RunScenario(t, fn)`: IDE wrappers. They use the runner's schedule, run sequentially, and skip when `CI` is set. The README says which settings still apply.
+- `RunTestMain(m)`: required `TestMain` body. Shuts down the shared validation node and follower processes.
+
+## Waiting
+
+Never use `time.Sleep` or a hand-rolled retry loop to wait. Every wait stops when `env.Ctx` ends, at the scenario timeout or the first failure.
+
+| Condition | Use |
+|---|---|
+| Tx succeeded / reverted | `EnsureTxSucceeded`, `EnsureTxFailed` (30s) |
+| Receipt without checks | `WaitForTx(tx, timeout)`, returns the error |
+| Tx never included | `RequireNoReceipt` |
+| L2 state | `env.WaitFor(desc, fn)` |
+| Needs L1 blocks (batches, confirmations) | `env.WaitForL1State(desc, fn)`. The dev L1 mines only on demand, so `env.WaitFor` times out here. |
+| A node has read n batches | `WaitForBatchCount(n)` |
+| Followers caught up | `env.WaitForFollowersSync()` |
+| Delayed inbox | `env.SendSignedTxViaL1`, or `env.PostSignedTxToDelayedInbox` then `env.L1.WaitForDelayBlocks()` |
+| L1 timestamp | `env.L1.AdvanceTime(d)` |
+| Concurrent workers | `env.Group()`, then `Wait()` |
+
+`time.Sleep` is allowed only to assert that nothing happens over an interval, with a comment saying so. In harness code, build waits on `waitFor`, `defaultBackoff.until`, or `waitForNotified` in `wait.go`.
+
+## Conventions
+
+- Run `make fmt` and `make lint` before committing.
+- After a harness change, run `go test ./system_tests/v2/systest`, then again with `-race`. The run needs no build tag, but `TestReadWasmRoundTrips` needs the Stylus test programs from `make test-go-deps`.
+- Scenarios must pass under every `TestRunner` flag set in `.github/workflows/_go-tests.yml`.
+- Add a changelog fragment, as the [root AGENTS.md](../../AGENTS.md#changelog-fragments) describes.
+
+## Pitfalls
+
+- Registration panics fail every test binary that imports the package. After changing options, run `go test -tags systest ./system_tests/v2/systest -run TestRunner -v -args -systest.dry-run`.
+- A new `Env` or handle method calls `t.Helper()`, fails through `env` assertions, and guards with `requireL1` or `requireFollower`.
