@@ -41,13 +41,14 @@ func TestMel0StandInReplaysTheCommittedEndState(t *testing.T) {
 		Batch:      0x7373,
 		PosInBatch: 0x74,
 	}
-	commitment := mel0standin.Commit(end)
+	targetBlockHash := common.HexToHash("0x7070707070707070707070707070707070707070707070707070707070707070")
+	commitment := mel0standin.Commit(targetBlockHash, end)
 
-	load := func(targetBlockHash common.Hash, preimages map[common.Hash][]byte) *ArbitratorMachine {
+	load := func(input common.Hash, preimages map[common.Hash][]byte) *ArbitratorMachine {
 		machine, err := LoadSimpleMachine(wasm, libs, true)
 		testhelpers.RequireImpl(t, err)
 		t.Cleanup(machine.Destroy)
-		testhelpers.RequireImpl(t, machine.SetEndParentChainBlockHash(targetBlockHash))
+		testhelpers.RequireImpl(t, machine.SetEndParentChainBlockHash(input))
 		testhelpers.RequireImpl(t, machine.SetPreimageResolver(func(ty arbutil.PreimageType, hash common.Hash) ([]byte, error) {
 			if preimage, ok := preimages[hash]; ok && ty == arbutil.Keccak256PreimageType {
 				return preimage, nil
@@ -62,7 +63,7 @@ func TestMel0StandInReplaysTheCommittedEndState(t *testing.T) {
 		}
 	}
 
-	machine := load(commitment.TargetBlockHash, commitment.Preimages)
+	machine := load(commitment.Input, commitment.Preimages)
 	run(machine)
 	if machine.IsErrored() {
 		t.Fatal("machine errored on the committed preimage")
@@ -76,7 +77,9 @@ func TestMel0StandInReplaysTheCommittedEndState(t *testing.T) {
 	// not), and the guest must trap on it before writing anything.
 	short := mel0standin.AfterGSBytes(end)[:79]
 	shortHash := crypto.Keccak256Hash(short)
-	trapped := load(shortHash, map[common.Hash][]byte{shortHash: short})
+	shortCommitment := append(targetBlockHash.Bytes(), shortHash.Bytes()...)
+	shortInput := crypto.Keccak256Hash(shortCommitment)
+	trapped := load(shortInput, map[common.Hash][]byte{shortInput: shortCommitment, shortHash: short})
 	run(trapped)
 	if !trapped.IsErrored() {
 		t.Fatal("a malformed afterGS validated")

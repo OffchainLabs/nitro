@@ -5,8 +5,8 @@
 // replay. TEMPORARY (NIT-5968): delete it together with
 // nitro-reth/bin/arb-replay/src/exit_early.rs once the real MEL0 driver lands.
 //
-//	targetBlockHash = keccak256(afterGS)
-//	afterGS         = blockHash ‖ sendRoot ‖ batch ‖ posInBatch   // 32 + 32 + 8 + 8 bytes
+//	served target block hash = keccak256(targetBlockHash ‖ keccak256(afterGS))   // 64-byte preimage
+//	afterGS                  = blockHash ‖ sendRoot ‖ batch ‖ posInBatch         // 32 + 32 + 8 + 8 bytes
 package mel0standin
 
 import (
@@ -21,18 +21,26 @@ import (
 // Commitment is what the recorder adds to a validation entry so replay can
 // reach the committed end state.
 type Commitment struct {
-	TargetBlockHash common.Hash
+	// Input is served to replay as the target block hash.
+	Input common.Hash
 	// Preimages go into the entry's Keccak256 preimage map.
 	Preimages map[common.Hash][]byte
 }
 
-// Commit serves end as the preimage of the target block hash.
-func Commit(end validator.GoGlobalState) Commitment {
+// Commit piggybacks end on targetBlockHash.
+func Commit(targetBlockHash common.Hash, end validator.GoGlobalState) Commitment {
 	afterGS := AfterGSBytes(end)
-	hash := crypto.Keccak256Hash(afterGS)
+	afterGSHash := crypto.Keccak256Hash(afterGS)
+	commitment := make([]byte, 0, 64)
+	commitment = append(commitment, targetBlockHash.Bytes()...)
+	commitment = append(commitment, afterGSHash.Bytes()...)
+	input := crypto.Keccak256Hash(commitment)
 	return Commitment{
-		TargetBlockHash: hash,
-		Preimages:       map[common.Hash][]byte{hash: afterGS},
+		Input: input,
+		Preimages: map[common.Hash][]byte{
+			input:       commitment,
+			afterGSHash: afterGS,
+		},
 	}
 }
 
