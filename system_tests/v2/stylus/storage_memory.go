@@ -38,8 +38,7 @@ var withStylusV2 = systest.WithArbOS(params.ArbosVersion_51)
 var withLongCallTimeout = systest.WithExecConfigOverride(func(c *gethexec.Config) { c.RPC.RPCEVMTimeout = 30 * time.Second })
 
 var storageMemoryTests = slices.Concat(
-	// Mixing transient and persistent Stylus storage writes mismatches multigas before ArbOS 32.
-	validatedCells("ProgramTransientStorage", testRunProgramTransientStorage, systest.MinArbOS(params.ArbosVersion_StylusChargingFixes)),
+	validatedCells("ProgramTransientStorage", testRunProgramTransientStorage, withStylusFloor),
 	validatedCells("ProgramLogs", testRunProgramLogs, withStylusFloor, withRevertsMined),
 	// ArbOwner.setMaxBlockGasLimit requires ArbOS 50 or later.
 	validatedCells("ProgramMemory", testRunProgramMemory, systest.MinArbOS(params.ArbosVersion_50), withRevertsMined, withLongCallTimeout),
