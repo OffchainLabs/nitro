@@ -1283,3 +1283,50 @@ fn caller_memory_rejects_use_on_the_capturing_thread() {
     let mut buf = [0u8; 4];
     let _ = window.read(0, &mut buf);
 }
+
+/// The JIT serves both MEL parent-chain inputs through `wavmio`: a module that
+/// copies them into global state ends with exactly the values the input carried.
+#[test]
+fn jit_serves_the_parent_chain_inputs() -> Result<()> {
+    use validation::ValidationInput;
+    use wasmer::FunctionEnv;
+
+    let wat = r#"(module
+        (import "wavmio" "getEndParentChainBlockHash" (func $block_hash (param i32)))
+        (import "wavmio" "getMelConfigAddress" (func $config (param i32)))
+        (import "wavmio" "setGlobalStateBytes32" (func $set (param i32 i32)))
+        (memory (export "memory") 1)
+        (func (export "copy_inputs")
+            (call $block_hash (i32.const 0))
+            (call $set (i32.const 0) (i32.const 0))
+            (call $config (i32.const 32))
+            (call $set (i32.const 1) (i32.const 32))))"#;
+    let wasm = wasmer::wat2wasm(wat.as_bytes())?.to_vec();
+
+    let mut mel_config_address = [0u8; 32];
+    mel_config_address[12..].fill(0x70);
+    let input = ValidationInput {
+        target_block_hash: [0x71; 32],
+        mel_config_address,
+        ..Default::default()
+    };
+    let mut env = crate::machine::WasmEnv::default();
+    crate::machine::load_validation_input(&mut env, input);
+
+    let mut store = make_jit_store();
+    let func_env = FunctionEnv::new(&mut store, env);
+    let imports = crate::machine::imports(&mut store, &func_env);
+    let module = Module::new(&store, &wasm)?;
+    let instance = Instance::new(&mut store, &module, &imports)?;
+    let memory = instance.exports.get_memory("memory")?.clone();
+    func_env.as_mut(&mut store).memory = Some(memory);
+
+    instance
+        .exports
+        .get_function("copy_inputs")?
+        .call(&mut store, &[])?;
+
+    let large_globals = func_env.as_ref(&store).input.large_globals;
+    assert_eq!(large_globals, [[0x71; 32], mel_config_address]);
+    Ok(())
+}

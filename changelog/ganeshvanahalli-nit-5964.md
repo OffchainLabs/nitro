@@ -1,2 +1,2 @@
 ### Internal
-- `arb-wavmio` exposes the MEL parent-chain inputs; `host-io` serves the MEL config address.
+- MEL parent-chain inputs: carried by `ValidationInput`, served by the JIT, `host-io` and `arb-wavmio`.
