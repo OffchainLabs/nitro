@@ -20,9 +20,11 @@ import (
 
 	"github.com/offchainlabs/nitro/arbos/l2pricing"
 	"github.com/offchainlabs/nitro/arbos/util"
+	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/localgen"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/util/arbmath"
+	"github.com/offchainlabs/nitro/util/colors"
 	"github.com/offchainlabs/nitro/util/floatmath"
 )
 
@@ -528,4 +530,66 @@ func TestMultiGasDoesntRefundRetryablesMultipleTimes(t *testing.T) {
 	t.Logf("Final net fee balance:   %v Eth", floatmath.BalancePerEther(finalNetworkFeeBalance))
 	assert.True(t, finalUserBalance.Cmp(initialUserBalance) < 0, "user balance should decrease")
 	assert.True(t, finalNetworkFeeBalance.Cmp(initialNetworkFeeBalance) > 0, "network fee balance should increase")
+}
+
+// elevateL2Basefee by burning gas exceeding speed limit
+func elevateL2Basefee(t *testing.T, ctx context.Context, builder *NodeBuilder) {
+	baseFeeBefore := builder.L2.GetBaseFee(t)
+	colors.PrintBlue("Elevating base fee...")
+	arbosTestAbi, err := precompilesgen.ArbosTestMetaData.GetAbi()
+	Require(t, err)
+	_, err = precompilesgen.NewArbosTest(common.HexToAddress("0x69"), builder.L2.Client)
+	Require(t, err, "failed to deploy ArbosTest")
+
+	burnAmount := gethexec.ConfigDefault.RPC.RPCGasCap
+	burnTarget := uint64(5 * l2pricing.InitialSpeedLimitPerSecondV6 * l2pricing.InitialBacklogTolerance)
+	for i := uint64(0); i < (burnTarget+burnAmount)/burnAmount; i++ {
+		burnArbGas := arbosTestAbi.Methods["burnArbGas"]
+		input, err := burnArbGas.Inputs.Pack(arbmath.UintToBig(burnAmount - builder.L2Info.TransferGas))
+		Require(t, err)
+		data := append([]byte{}, burnArbGas.ID...)
+		data = append(data, input...)
+		to := common.HexToAddress("0x69")
+		tx := builder.L2Info.PrepareTxTo("Faucet", &to, burnAmount, big.NewInt(0), data)
+		Require(t, builder.L2.Client.SendTransaction(ctx, tx))
+		_, err = builder.L2.EnsureTxSucceeded(tx)
+		Require(t, err)
+	}
+	baseFee := builder.L2.GetBaseFee(t)
+	colors.PrintBlue("New base fee: ", baseFee, " diff:", baseFee.Uint64()-baseFeeBefore.Uint64())
+}
+
+func setupFeeAddresses(t *testing.T, ctx context.Context, builder *NodeBuilder) (common.Address, common.Address) {
+	ownerTxOpts := builder.L2Info.GetDefaultTransactOpts("Owner", ctx)
+	ownerCallOpts := builder.L2Info.GetDefaultCallOpts("Owner", ctx)
+	// make "Owner" a chain owner
+	arbdebug, err := precompilesgen.NewArbDebug(common.HexToAddress("0xff"), builder.L2.Client)
+	Require(t, err, "failed to bind ArbDebug precompile")
+	tx, err := arbdebug.BecomeChainOwner(&ownerTxOpts)
+	Require(t, err, "failed to send BecomeChainOwner tx")
+	_, err = builder.L2.EnsureTxSucceeded(tx)
+	Require(t, err)
+	arbowner, err := precompilesgen.NewArbOwner(common.HexToAddress("70"), builder.L2.Client)
+	Require(t, err)
+	arbownerPublic, err := precompilesgen.NewArbOwnerPublic(common.HexToAddress("6b"), builder.L2.Client)
+	Require(t, err)
+	builder.L2Info.GenerateAccount("InfraFee")
+	builder.L2Info.GenerateAccount("NetworkFee")
+	networkFeeAddr := builder.L2Info.GetAddress("NetworkFee")
+	infraFeeAddr := builder.L2Info.GetAddress("InfraFee")
+	tx, err = arbowner.SetNetworkFeeAccount(&ownerTxOpts, networkFeeAddr)
+	Require(t, err)
+	_, err = builder.L2.EnsureTxSucceeded(tx)
+	Require(t, err)
+	networkFeeAccount, err := arbownerPublic.GetNetworkFeeAccount(ownerCallOpts)
+	Require(t, err)
+	tx, err = arbowner.SetInfraFeeAccount(&ownerTxOpts, infraFeeAddr)
+	Require(t, err)
+	_, err = builder.L2.EnsureTxSucceeded(tx)
+	Require(t, err)
+	infraFeeAccount, err := arbownerPublic.GetInfraFeeAccount(ownerCallOpts)
+	Require(t, err)
+	t.Log("Infra fee account: ", infraFeeAccount)
+	t.Log("Network fee account: ", networkFeeAccount)
+	return infraFeeAddr, networkFeeAddr
 }

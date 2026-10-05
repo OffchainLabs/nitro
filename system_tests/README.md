@@ -3,6 +3,8 @@
 End-to-end tests that start real Nitro nodes. Most of them also start a real
 go-ethereum (geth) process as the parent chain (the "external L1").
 
+System tests v2 have their own [README](v2/README.md).
+
 ## Before the first run
 
 ```bash
