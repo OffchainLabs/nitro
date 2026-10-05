@@ -169,9 +169,11 @@ func validateToHead(e *Env) error {
 	if err := e.requireRunning(); err != nil {
 		return err
 	}
+	var validating []*L2Handle
 	var bvs []*staker.BlockValidator
 	for _, h := range append([]*L2Handle{e.L2}, e.L2Followers...) {
 		if h != nil && h.Consensus != nil && h.Consensus.BlockValidator != nil {
+			validating = append(validating, h)
 			bvs = append(bvs, h.Consensus.BlockValidator)
 		}
 	}
@@ -221,6 +223,17 @@ func validateToHead(e *Env) error {
 		return false, nil
 	}); werr != nil {
 		return fmt.Errorf("block validation stalled at %d, want %d: %w", lowestValidated(bvs), pos, werr)
+	}
+	if e.Spec.ChainTipRecorder {
+		for _, h := range validating {
+			recorder, ok := h.ExecNode.Recorder.(*gethexec.ChainTipBlockRecorder)
+			if !ok {
+				return fmt.Errorf("validation used %T, want the chain-tip block recorder", h.ExecNode.Recorder)
+			}
+			if recorder.ServedTipRecordings() == 0 {
+				return fmt.Errorf("the chain-tip block recorder served no recordings")
+			}
+		}
 	}
 	return nil
 }
