@@ -5,6 +5,7 @@ package systest
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -306,6 +307,26 @@ func WithAddressFilter() TestOption {
 // A validating test runs validateToHead before every WithPostHook hook.
 func WithPostHook(h Hook) TestOption {
 	return func(b *builder) { b.postHooks = append(b.postHooks, h) }
+}
+
+// WithPreBuild runs p's start before each run builds its nodes. Every matrix
+// cell and Named registration gets its own resource. The scenario and a
+// follower's Follower*Config mutators read the result with p.Get.
+//
+// Cleanups registered on PreBuildEnv.T run after the nodes stop. A start that
+// fails through T, panics, or returns after the time limit fails the run before
+// the build, and the cleanups registered so far still run. Panics if p is nil or
+// applied twice.
+func WithPreBuild[T any](p *PreBuild[T]) TestOption {
+	if p == nil {
+		panic("systest: WithPreBuild requires a non-nil PreBuild")
+	}
+	return func(b *builder) {
+		if slices.Contains(b.preBuilds, preBuilder(p)) {
+			panic("systest: WithPreBuild applied twice for one PreBuild")
+		}
+		b.preBuilds = append(b.preBuilds, p)
+	}
 }
 
 // WithPrestateTracerChecks checks the L2's prestateTracer diffs against its

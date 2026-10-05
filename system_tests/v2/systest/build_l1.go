@@ -116,6 +116,7 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 
 	seqTxOpts, dataSigner := sequencerCredentials(ctx, l1.info)
 	e := newEnv(t, ctx, spec)
+	e.preBuilt = overrides.preBuilt
 	l2Info := newL2Info(t, chainConfig, overrides.InitData)
 	l2Handle := &L2Handle{
 		ChainHandle:   ChainHandle{Info: l2Info, e: e, name: "l2"},

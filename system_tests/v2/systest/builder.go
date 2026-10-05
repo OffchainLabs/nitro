@@ -64,6 +64,7 @@ type builder struct {
 	initDataOverrides    []func(*statetransfer.ArbosInitializationInfo)
 	chainConfigOverrides []func(*params.ChainConfig)
 	followers            []followerSpec
+	preBuilds            []preBuilder
 }
 
 func newBuilder() *builder {
@@ -96,6 +97,9 @@ func (b *builder) clone() *builder {
 	}
 	if len(b.followers) > 0 {
 		out.followers = append([]followerSpec{}, b.followers...)
+	}
+	if len(b.preBuilds) > 0 {
+		out.preBuilds = append([]preBuilder{}, b.preBuilds...)
 	}
 	out.dims = map[axis][]axisVariant{}
 	return &out

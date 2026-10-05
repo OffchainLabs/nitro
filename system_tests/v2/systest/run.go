@@ -202,7 +202,7 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 	}()
 	defer recoverAndReport(t, "scenario %q", item.Spec.Name)
 
-	env, cleanup = build(ctx, item.Spec, item.overrides)
+	env, cleanup = build(ctx, item.Spec, runPreBuilds(t, ctx, item.Spec, item.overrides))
 	item.Scenario(env)
 
 	// A scenario that ignores ctx can return "passing" after its deadline; fail
