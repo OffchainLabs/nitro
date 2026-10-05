@@ -18,6 +18,10 @@ func TestActivationGas(t *testing.T) { systest.RunScenarios(t, activationGasTest
 
 func TestCallDepth(t *testing.T) { systest.RunScenarios(t, callDepthTests) }
 
+func TestFragmentLimits(t *testing.T) { systest.RunScenarios(t, fragmentLimitTests) }
+
+func TestFragments(t *testing.T) { systest.RunScenarios(t, fragmentTests) }
+
 func TestOpenPages(t *testing.T) { systest.RunScenarios(t, openPagesTests) }
 
 func TestRPCActivation(t *testing.T) { systest.RunScenarios(t, rpcActivationTests) }
