@@ -99,7 +99,7 @@ fn resolve_checked<O: WavmioOracle>(oracle: &mut O, hash: B256, len: usize, what
 mod tests {
     use std::collections::HashMap;
 
-    use alloy_primitives::{Address, B256, keccak256};
+    use alloy_primitives::{Address, B256, b256, keccak256};
     use arb_wavmio::{PreimageType, WavmioOracle};
 
     use super::{AFTER_GS_LEN, EndState, jump_to_recorded_end_state};
@@ -233,6 +233,11 @@ mod tests {
     fn jump_writes_the_committed_end_state() {
         let end = fixture();
         let mut oracle = MockOracle::serving(TARGET_BLOCK_HASH, end.to_bytes().to_vec());
+        // Pinned in Go's `mel0standin` tests too.
+        assert_eq!(
+            oracle.input,
+            b256!("1b2069217d5ca21173b53aca718f5b64e445bc6810b62d13e1b8b981b61ed95d")
+        );
 
         assert_eq!(
             jump_to_recorded_end_state(&mut oracle),
