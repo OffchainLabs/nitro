@@ -10,17 +10,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
-	"log/slog"
 	"math/big"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"reflect"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -3078,22 +3075,8 @@ func doUntil(t *testing.T, delay time.Duration, max int, lambda func() bool) {
 	Fatal(t, "failed to complete after ", delay*time.Duration(max))
 }
 
-func initDefaultTestLog() {
-	flag.Parse()
-	if *testflag.LogLevelFlag != "" {
-		logLevel, err := strconv.ParseInt(*testflag.LogLevelFlag, 10, 32)
-		if err != nil || logLevel > int64(log.LevelCrit) {
-			log.Warn("-test_loglevel exists but out of bound, ignoring", "logLevel", *testflag.LogLevelFlag, "max", log.LvlTrace)
-		}
-		glogger := log.NewGlogHandler(
-			log.NewTerminalHandler(io.Writer(os.Stderr), false))
-		glogger.Verbosity(slog.Level(logLevel))
-		log.SetDefault(log.NewLogger(glogger))
-	}
-}
-
 func TestMain(m *testing.M) {
-	initDefaultTestLog()
+	testhelpers.InitDefaultTestLog()
 	testhelpers.StartHangDump()
 	initTestCollection()
 	code := m.Run()
