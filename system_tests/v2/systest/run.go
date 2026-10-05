@@ -181,8 +181,9 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 	)
 	// Teardown defers, registered before buildNode so a construction panic fails
 	// only this test, not the worker binary. LIFO: scenario-recover -> post-hooks
-	// (ctx live unless a failure cancelled it) -> cancel/env.wait/cleanup; cleanup
-	// runs last so a post-hook Goexit (fatal sugar) can't skip node teardown.
+	// (ctx live unless a failure cancelled it) -> env.Cleanup functions ->
+	// cancel/env.wait/node cleanup; node cleanup runs last so a post-hook or
+	// env.Cleanup Goexit (fatal sugar) can't skip node teardown.
 	defer func() {
 		defer recoverAndReport(t, "teardown for %q", item.Spec.Name)
 		cancel()
@@ -190,6 +191,11 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 			env.wait(runCtx)
 		}
 		cleanup()
+	}()
+	defer func() {
+		if env != nil {
+			env.runCleanups(t)
+		}
 	}()
 	defer func() {
 		defer recoverAndReport(t, "post-hooks for %q", item.Spec.Name)

@@ -157,6 +157,7 @@ they are used.
 | `builder.L2.DeploySimple(t, auth)` | `localgen.DeploySimple(&auth, env.L2.Client)`, then `EnsureTxSucceeded(tx)` |
 | `Require(t, err)`, `Fatal(t, ...)` | `env.Require(err)`, `env.True`, `env.ErrorContains`, … |
 | goroutines using `t` | `env.Go`, `env.Group` |
+| `t.Cleanup(fn)` | `env.Cleanup(fn)`, which runs before the nodes stop |
 
 Then verify, in order:
 
