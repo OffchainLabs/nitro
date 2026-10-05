@@ -14,4 +14,7 @@ func TestMain(m *testing.M) {
 	systest.RunTestMain(m)
 }
 
-func TestDelayedInbox(t *testing.T) { systest.RunScenarios(t, delayedInboxTests) }
+func TestDelayedInbox(t *testing.T)  { systest.RunScenarios(t, delayedInboxTests) }
+func TestRetryables(t *testing.T)    { systest.RunScenarios(t, retryableTests) }
+func TestRetryableFees(t *testing.T) { systest.RunScenarios(t, retryableFeeTests) }
+func TestDelayedTxs(t *testing.T)    { systest.RunScenarios(t, delayedTxTests) }

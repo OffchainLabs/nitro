@@ -86,13 +86,13 @@ func enableCollectTips(env *systest.Env) {
 	setCollectTips(env, true)
 }
 
-func setCollectTips(env *systest.Env, collect bool) {
+func setCollectTips(env *systest.Env, collect bool) *types.Receipt {
 	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)
 	env.Require(err)
 	opts := env.L2.TransactOpts("Owner")
 	tx, err := arbOwner.SetCollectTips(&opts, collect)
 	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	return env.L2.EnsureTxSucceeded(tx)
 }
 
 // pinBaseFee raises the speed limit so the gas backlog never exceeds its tolerance, which

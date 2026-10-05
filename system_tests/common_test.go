@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"github.com/stretchr/testify/require"
 
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi"
@@ -286,6 +287,35 @@ func (tc *TestClient) ReorgToOldBlock(block *types.Block) error {
 		return fmt.Errorf("external L1 head is %s after forkchoice update to block %s", head.Hash(), block.Hash())
 	}
 	return nil
+}
+
+// InvalidateReorgedOutTx spends the nonce of a transaction a reorg rolled back,
+// so a copy of it that returns to the mempool can never execute again. Geth
+// reinjects the abandoned blocks' transactions for reorgs of 64 blocks or less.
+func (tc *TestClient) InvalidateReorgedOutTx(t *testing.T, lInfo info, from string, staleTx *types.Transaction) {
+	t.Helper()
+	sender, err := types.Sender(types.LatestSignerForChainID(staleTx.ChainId()), staleTx)
+	Require(t, err)
+	if sender != lInfo.GetAddress(from) {
+		Fatal(t, "InvalidateReorgedOutTx: stale transaction was sent by", sender, "not", from, lInfo.GetAddress(from))
+	}
+	// Both fee caps have to clear the pool's replacement bump, otherwise a copy
+	// that is already pooled is kept instead of this one.
+	bump := func(fee *big.Int) *big.Int {
+		return arbmath.BigMax(new(big.Int).Mul(fee, common.Big2), lInfo.GasPrice)
+	}
+	to := lInfo.GetAddress(from)
+	noop := lInfo.SignTxAs(from, &types.DynamicFeeTx{
+		To:        &to,
+		Gas:       lInfo.TransferGas,
+		GasTipCap: bump(staleTx.GasTipCap()),
+		GasFeeCap: bump(staleTx.GasFeeCap()),
+		Value:     common.Big0,
+		Nonce:     staleTx.Nonce(),
+	})
+	Require(t, tc.Client.SendTransaction(tc.ctx, noop))
+	_, err = tc.EnsureTxSucceeded(noop)
+	Require(t, err)
 }
 
 var DefaultTestForwarderConfig = gethexec.ForwarderConfig{
@@ -3242,6 +3272,111 @@ func confirmLatestBlock(ctx context.Context, t *testing.T, l1Info *BlockchainTes
 	for i := 0; i < 32; i++ {
 		SendWaitTestTransactions(t, ctx, backend, []*types.Transaction{
 			l1Info.PrepareTx("Faucet", "Faucet", 30000, big.NewInt(1e12), nil),
+		})
+	}
+}
+
+func getLookupL2Tx(t *testing.T, ctx context.Context, delayedBridge *arbnode.DelayedBridge) func(*types.Receipt) *types.Transaction {
+	return func(l1Receipt *types.Receipt) *types.Transaction {
+		messages, err := delayedBridge.LookupMessagesInRange(ctx, l1Receipt.BlockNumber, l1Receipt.BlockNumber, nil)
+		Require(t, err)
+		if len(messages) == 0 {
+			Fatal(t, "didn't find message for submission")
+		}
+		var submissionTxs []*types.Transaction
+		msgTypes := map[uint8]bool{
+			arbostypes.L1MessageType_SubmitRetryable: true,
+			arbostypes.L1MessageType_EthDeposit:      true,
+			arbostypes.L1MessageType_L2Message:       true,
+		}
+		txTypes := map[uint8]bool{
+			types.ArbitrumSubmitRetryableTxType: true,
+			types.ArbitrumDepositTxType:         true,
+			types.ArbitrumContractTxType:        true,
+		}
+		for _, message := range messages {
+			if !msgTypes[message.Message.Header.Kind] {
+				continue
+			}
+			txs, buildOnError, err := arbos.ParseL2Transactions(message.Message, chaininfo.ArbitrumDevTestChainConfig().ChainID, params.MaxDebugArbosVersionSupported)
+			Require(t, err)
+			require.True(t, buildOnError)
+			for _, tx := range txs {
+				if txTypes[tx.Type()] {
+					submissionTxs = append(submissionTxs, tx)
+				}
+			}
+		}
+		if len(submissionTxs) != 1 {
+			Fatal(t, "expected 1 tx from submission, found", len(submissionTxs))
+		}
+		return submissionTxs[0]
+	}
+}
+
+func retryableSetup(t *testing.T, modifyNodeConfig ...func(*NodeBuilder)) (
+	*NodeBuilder,
+	*bridgegen.Inbox,
+	func(*types.Receipt) *types.Transaction,
+	context.Context,
+	func(),
+) {
+	ctx, cancel := context.WithCancel(context.Background())
+	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
+	for _, f := range modifyNodeConfig {
+		f(builder)
+	}
+
+	builder.nodeConfig.MessageExtraction.Enable = false
+	builder.nodeConfig.BlockValidator.Enable = false
+	builder.nodeConfig.Staker.Enable = true
+	builder.nodeConfig.BatchPoster.Enable = true
+	builder.nodeConfig.ParentChainReader.Enable = true
+	builder.nodeConfig.ParentChainReader.OldHeaderTimeout = 10 * time.Minute
+
+	builder.execConfig.Sequencer.MaxRevertGasReject = 0
+
+	cleanup := builder.Build(t)
+
+	builder.L2Info.GenerateAccount("User2")
+	builder.L2Info.GenerateAccount("Beneficiary")
+	builder.L2Info.GenerateAccount("Burn")
+
+	delayedInbox, err := bridgegen.NewInbox(builder.L1Info.GetAddress("Inbox"), builder.L1.Client)
+	Require(t, err)
+	delayedBridge, err := arbnode.NewDelayedBridge(builder.L1.Client, builder.L1Info.GetAddress("Bridge"), 0)
+	Require(t, err)
+
+	lookupL2Tx := getLookupL2Tx(t, ctx, delayedBridge)
+	// burn some gas so that the faucet's Callvalue + Balance never exceeds a uint256
+	discard := arbmath.BigMul(big.NewInt(1e12), big.NewInt(1e12))
+	builder.L2.TransferBalance(t, "Faucet", "Burn", discard, builder.L2Info)
+
+	teardown := func() {
+
+		// check the integrity of the RPC
+		blockNum, err := builder.L2.Client.BlockNumber(ctx)
+		Require(t, err, "failed to get L2 block number")
+		for number := uint64(0); number < blockNum; number++ {
+			block, err := builder.L2.Client.BlockByNumber(ctx, arbmath.UintToBig(number))
+			Require(t, err, "failed to get L2 block", number, "of", blockNum)
+			if block.Number().Uint64() != number {
+				Fatal(t, "block number mismatch", number, block.Number().Uint64())
+			}
+		}
+
+		cancel()
+
+		cleanup()
+	}
+	return builder, delayedInbox, lookupL2Tx, ctx, teardown
+}
+
+func waitForL1DelayBlocks(t *testing.T, builder *NodeBuilder) {
+	// sending l1 messages creates l1 blocks.. make enough to get that delayed inbox message in
+	for i := 0; i < 30; i++ {
+		builder.L1.SendWaitTestTransactions(t, []*types.Transaction{
+			builder.L1Info.PrepareTx("Faucet", "User", 30000, big.NewInt(1e12), nil),
 		})
 	}
 }

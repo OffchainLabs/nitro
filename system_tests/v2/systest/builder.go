@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -56,12 +57,12 @@ type builder struct {
 	postHooks []Hook
 	dims      map[axis][]axisVariant
 
-	nodeOverrides         []func(*arbnode.Config)
-	execOverrides         []func(*gethexec.Config)
-	stackOverrides        []func(*node.Config)
-	initDataOverrides     []func(*statetransfer.ArbosInitializationInfo)
-	chainConfigOverrides  []func(*params.ChainConfig)
-	followerExecOverrides []func(*gethexec.Config)
+	nodeOverrides        []func(*arbnode.Config)
+	execOverrides        []func(*gethexec.Config)
+	stackOverrides       []func(*node.Config)
+	initDataOverrides    []func(*statetransfer.ArbosInitializationInfo)
+	chainConfigOverrides []func(*params.ChainConfig)
+	followers            []followerSpec
 }
 
 func newBuilder() *builder {
@@ -92,8 +93,8 @@ func (b *builder) clone() *builder {
 	if len(b.chainConfigOverrides) > 0 {
 		out.chainConfigOverrides = append([]func(*params.ChainConfig){}, b.chainConfigOverrides...)
 	}
-	if len(b.followerExecOverrides) > 0 {
-		out.followerExecOverrides = append([]func(*gethexec.Config){}, b.followerExecOverrides...)
+	if len(b.followers) > 0 {
+		out.followers = append([]followerSpec{}, b.followers...)
 	}
 	out.dims = map[axis][]axisVariant{}
 	return &out
@@ -111,18 +112,27 @@ func (b *builder) validate() {
 	if b.validates() && b.stateScheme.IsSome() && b.stateScheme.Unwrap() != validationScheme {
 		panic(fmt.Sprintf("systest: validation requires %s state scheme; conflicts with WithStateScheme(%s)", validationScheme, b.stateScheme.Unwrap()))
 	}
-	if len(b.followerExecOverrides) > 0 && b.topology != TopologyMultiNode && b.topology != TopologyStakingValidation {
-		panic("systest: WithFollowerExecConfigOverride requires a topology with a follower node")
+	hasFollowerTopology := b.topology == TopologyMultiNode || b.topology == TopologyStakingValidation
+	if hasFollowerTopology != (len(b.followers) > 0) {
+		panic(fmt.Sprintf("systest: topology %d has %d followers; only WithMultiNode and WithStakingValidation declare followers", b.topology, len(b.followers)))
+	}
+	for _, f := range b.followers {
+		if f.validates && f.execClientOnly {
+			panic("systest: FollowerValidates conflicts with FollowerExecutionClientOnly, whose consensus has no execution recorder")
+		}
+		if f.sequences && f.execClientOnly {
+			panic("systest: FollowerSequences conflicts with FollowerExecutionClientOnly, whose consensus has no sequencer")
+		}
 	}
 	if b.fastConfirm != FastConfirmOff && b.topology != TopologyStakingValidation {
 		panic("systest: fast confirmation requires WithStakingValidation")
 	}
 }
 
-// validates reports whether any node in this test runs block validation:
-// requested via WithValidation, or TopologyStakingValidation's staker follower (buildFollowerNode).
+// validates reports whether any node in this test runs block validation: requested via
+// WithValidation, FollowerValidates, or WithStakingValidation's staker follower.
 func (b *builder) validates() bool {
-	return b.validation || b.topology == TopologyStakingValidation
+	return b.validation || slices.ContainsFunc(b.followers, func(f followerSpec) bool { return f.validates })
 }
 
 func (b *builder) shouldSkip(sp scheduleParams) string {
@@ -207,9 +217,9 @@ func (b *builder) mergeParams(sp scheduleParams) {
 }
 
 // weight is the scheduler-slot cost: topology-derived, floored to weightMax
-// when the run validates (JIT validation saturates a core).
+// when the run validates (JIT validation saturates a core) or has a second follower.
 func (b *builder) weight() weight {
-	if b.validates() {
+	if b.validates() || len(b.followers) > 1 {
 		return weightMax
 	}
 	return specWeight(b.topology)
