@@ -47,6 +47,7 @@ type builder struct {
 	skipChainOwner   bool
 	exposeRPC        bool
 	exclusive        bool
+	logCapture       bool
 	addressFilter    bool
 
 	validation           bool
@@ -243,7 +244,8 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		Category:         b.category,
 		Topology:         b.topology,
 		Timeout:          b.timeout,
-		Exclusive:        b.exclusive,
+		Exclusive:        b.exclusive || b.logCapture,
+		LogCapture:       b.logCapture,
 		SkipChainOwner:   b.skipChainOwner,
 		ExposeRPC:        b.exposeRPC,
 		AddressFilter:    b.addressFilter,

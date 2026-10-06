@@ -26,6 +26,7 @@ func TestDoublePinPanics(t *testing.T) {
 		{"WithDBEngine twice", []TestOption{WithDBEngine(DBEnginePebble), WithDBEngine(DBEngineLevelDB)}, "WithDBEngine applied twice"},
 		{"Named twice", []TestOption{Named("A"), Named("B")}, "Named applied twice"},
 		{"WithExclusive twice", []TestOption{WithExclusive(), WithExclusive()}, "WithExclusive applied twice"},
+		{"WithLogCapture twice", []TestOption{WithLogCapture(), WithLogCapture()}, "WithLogCapture applied twice"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -120,6 +121,19 @@ func TestWithExclusiveReachesSpec(t *testing.T) {
 	WithExclusive()(b)
 	if !b.freeze("").Exclusive {
 		t.Fatal("WithExclusive must reach Spec.Exclusive")
+	}
+}
+
+func TestWithLogCaptureImpliesExclusive(t *testing.T) {
+	for _, opts := range [][]TestOption{{WithLogCapture()}, {WithLogCapture(), WithExclusive()}} {
+		b := newBuilder()
+		for _, o := range opts {
+			o(b)
+		}
+		spec := b.freeze("")
+		if !spec.LogCapture || !spec.Exclusive {
+			t.Errorf("%d options: LogCapture=%v Exclusive=%v, want both true", len(opts), spec.LogCapture, spec.Exclusive)
+		}
 	}
 }
 

@@ -289,6 +289,19 @@ func WithExclusive() TestOption {
 	}
 }
 
+// WithLogCapture records log output at Debug or above from before the node build
+// until after teardown, for Env.WaitForLog and Env.RequireNotLogged, which any
+// goroutine may call. The test runs alone, as with WithExclusive, because a
+// record carries no scenario identity. Panics if applied twice.
+func WithLogCapture() TestOption {
+	return func(b *builder) {
+		if b.logCapture {
+			panic("systest: WithLogCapture applied twice")
+		}
+		b.logCapture = true
+	}
+}
+
 // WithRPCEndpoints exposes HTTP+WS on the L2 stack so tests can dial
 // L2Handle.HTTPClient / WSClient. Off by default — tests use the in-process Client.
 func WithRPCEndpoints() TestOption {

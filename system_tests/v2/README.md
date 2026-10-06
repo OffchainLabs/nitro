@@ -157,6 +157,7 @@ they are used.
 | `builder.L2.DeploySimple(t, auth)` | `localgen.DeploySimple(&auth, env.L2.Client)`, then `EnsureTxSucceeded(tx)` |
 | `Require(t, err)`, `Fatal(t, ...)` | `env.Require(err)`, `env.True`, `env.ErrorContains`, … |
 | goroutines using `t` | `env.Go`, `env.Group` |
+| `testhelpers.InitTestLog`, `logHandler.WasLogged` | `WithLogCapture()`, `env.WaitForLog`, `env.RequireNotLogged`, which see Debug and above. Prefer a state, receipt, or RPC check when one shows the same behavior, because a capturing test runs alone |
 
 Then verify, in order:
 
