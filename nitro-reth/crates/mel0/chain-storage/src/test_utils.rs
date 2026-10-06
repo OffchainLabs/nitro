@@ -4,6 +4,7 @@
 //!
 //! [`StateFixture`] builds a real secure state and serves the `eth_getProof`
 //! responses a node would; [`assert_proven`] checks the other direction.
+//! [`InboxFixture`] adds the messages the accumulators commit to.
 //!
 //! [`walk_recorded`] duplicates [`crate::read_trie_value`] on purpose: checking
 //! a recording with the code that produced it would let one bug hide another.
@@ -20,9 +21,12 @@ use alloy_trie::{
 };
 use arb_da_provider::{PreimageType, Preimages, record_preimage};
 
-use crate::slots::{
-    BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, array_element_slot,
-    slot,
+use crate::{
+    read::AccumulatorRequest,
+    slots::{
+        BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT,
+        array_element_slot, slot,
+    },
 };
 
 /// The Bridge in [`bridge_fixture`].
@@ -38,26 +42,31 @@ pub const DELAYED_ACCS: [u64; 1] = [0xd1];
 
 /// A bridge-shaped account: both array lengths, and entries of each array.
 pub fn bridge_fixture() -> StateFixture {
+    bridge_with_accs(&DELAYED_ACCS.map(word), &SEQUENCER_ACCS.map(word))
+}
+
+/// [`bridge_fixture`] with the given arrays.
+pub fn bridge_with_accs(delayed_accs: &[B256], sequencer_accs: &[B256]) -> StateFixture {
     let mut storage = vec![
         (
             slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
-            U256::from(DELAYED_ACCS.len()),
+            U256::from(delayed_accs.len()),
         ),
         (
             slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
-            U256::from(SEQUENCER_ACCS.len()),
+            U256::from(sequencer_accs.len()),
         ),
     ];
-    for (i, acc) in SEQUENCER_ACCS.iter().enumerate() {
+    for (i, acc) in sequencer_accs.iter().enumerate() {
         storage.push((
             array_element_slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, i as u64),
-            U256::from(*acc),
+            U256::from_be_bytes(acc.0),
         ));
     }
-    for (i, acc) in DELAYED_ACCS.iter().enumerate() {
+    for (i, acc) in delayed_accs.iter().enumerate() {
         storage.push((
             array_element_slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, i as u64),
-            U256::from(*acc),
+            U256::from_be_bytes(acc.0),
         ));
     }
     StateFixture::build([
@@ -337,6 +346,79 @@ pub fn record_proof_node_preimages(preimages: &mut Preimages, resp: &EIP1186Acco
 /// The storage word `value` as the reader returns it.
 pub fn word(value: u64) -> B256 {
     B256::from(U256::from(value))
+}
+
+/// Batches and delayed messages accumulated as `AbsBridge` accumulates them,
+/// with the preimages Go's `RecordInboxPreimages` records for each.
+#[derive(Debug, Default)]
+pub struct InboxFixture {
+    pub batches: Vec<Vec<u8>>,
+    pub sequencer_accs: Vec<B256>,
+    pub delayed_messages: Vec<Vec<u8>>,
+    pub delayed_accs: Vec<B256>,
+    pub message_preimages: Preimages,
+}
+
+impl InboxFixture {
+    /// `msg` is the delayed message as `readDelayedInboxMessage` serves it.
+    pub fn push_delayed_message(&mut self, msg: Vec<u8>) {
+        // `Messages.messageHash`'s preimage: the sender unpadded, the body hashed.
+        let (header, l2_msg) = msg.split_at(113);
+        let fields = [&header[..1], &header[13..], keccak256(l2_msg).as_slice()].concat();
+        let prev_acc = self.delayed_accs.last().copied().unwrap_or_default();
+        let link = [prev_acc.as_slice(), keccak256(&fields).as_slice()].concat();
+        self.delayed_accs.push(keccak256(&link));
+        for preimage in [link, fields, l2_msg.to_vec()] {
+            record_keccak_preimage(&mut self.message_preimages, preimage);
+        }
+        self.delayed_messages.push(msg);
+    }
+
+    /// `data` is the 40-byte header, then the payload; the header ends in the
+    /// `afterDelayedMessagesRead` that picks the delayed accumulator folded in.
+    pub fn push_batch(&mut self, data: Vec<u8>) {
+        let after_delayed = u64::from_be_bytes(data[32..40].try_into().expect("8 bytes"));
+        let delayed_acc = match after_delayed {
+            0 => B256::ZERO,
+            read => self.delayed_accs[read as usize - 1],
+        };
+        let before_acc = self.sequencer_accs.last().copied().unwrap_or_default();
+        let link = [
+            before_acc.as_slice(),
+            keccak256(&data).as_slice(),
+            delayed_acc.as_slice(),
+        ]
+        .concat();
+        self.sequencer_accs.push(keccak256(&link));
+        for preimage in [link, data.clone()] {
+            record_keccak_preimage(&mut self.message_preimages, preimage);
+        }
+        self.batches.push(data);
+    }
+
+    /// A replay's oracle at one block holding this inbox: the header, proofs of
+    /// every accumulator and of the first index past each end, and the message
+    /// preimages. Returns it with the block hash.
+    pub fn record(&self) -> (Preimages, B256) {
+        let fixture = bridge_with_accs(&self.delayed_accs, &self.sequencer_accs);
+        let delayed: Vec<u64> = (0..=self.delayed_accs.len() as u64).collect();
+        let sequencer: Vec<u64> = (0..=self.sequencer_accs.len() as u64).collect();
+        let slots = AccumulatorRequest {
+            delayed: &delayed,
+            sequencer: &sequencer,
+        }
+        .slots();
+
+        let mut preimages = self.message_preimages.clone();
+        let block_hash =
+            record_header_preimage(&mut preimages, &header_at(42, fixture.state_root()));
+        record_proof_node_preimages(&mut preimages, &fixture.eip1186_response(BRIDGE, &slots));
+        (preimages, block_hash)
+    }
+}
+
+fn record_keccak_preimage(preimages: &mut Preimages, value: Vec<u8>) {
+    record_preimage(preimages, PreimageType::Keccak256, keccak256(&value), value);
 }
 
 /// A one-leaf trie: its root hash, and the leaf node that is that root.

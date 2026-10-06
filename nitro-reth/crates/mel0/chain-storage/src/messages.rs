@@ -1,0 +1,427 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+//! Following an accumulator down to the message bytes it commits to, through the
+//! preimages Go's `RecordInboxPreimages` records (layouts in `arbnode/mel/preimage.go`).
+//! The bytes are what `readInboxMessage` and `readDelayedInboxMessage` serve.
+//!
+//! ```text
+//! sequencerInboxAccs[n] -> beforeAcc ‖ dataHash ‖ delayedAcc -> posted batch bytes
+//! delayedInboxAccs[i]   -> prevAcc ‖ messageHash -> messageHash preimage -> l2msg
+//!
+//! messageHash preimage  = kind 1 ‖ sender 20    ‖ blockNumber 8 ‖ timestamp 8
+//!                         ‖ inboxSeqNum 32 ‖ baseFeeL1 32 ‖ keccak256(l2msg) 32
+//! delayed message bytes = kind 1 ‖ sender 32 (left-padded) ‖ the same 80 bytes ‖ l2msg
+//! ```
+
+use alloy_primitives::{B256, U256};
+use arb_da_provider::PreimageType;
+
+use crate::{
+    preimage::{PreimageError, PreimageResolver},
+    read::StorageReadError,
+};
+
+/// A batch or delayed message could not be read from the preimages.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum MessageReadError {
+    #[error(transparent)]
+    Storage(#[from] StorageReadError),
+
+    #[error("batch {index} is not in the Bridge at this block")]
+    BatchNotFound { index: u64 },
+
+    #[error("delayed message {index} is not in the Bridge at this block")]
+    DelayedMessageNotFound { index: u64 },
+
+    #[error("no preimage for {what} {hash}: {source}")]
+    Unresolved {
+        what: &'static str,
+        hash: B256,
+        source: PreimageError,
+    },
+
+    #[error("the {what} preimage under {hash} is {len} bytes, not {want}")]
+    WrongLength {
+        what: &'static str,
+        hash: B256,
+        len: usize,
+        want: usize,
+    },
+
+    #[error("delayed message {index} carries inbox sequence number {seq_num}")]
+    WrongSequenceNumber { index: u64, seq_num: U256 },
+}
+
+/// Batch `index`'s posted bytes, given `sequencerInboxAccs[index]`.
+pub(crate) fn sequencer_message<R: PreimageResolver>(
+    resolver: &R,
+    index: u64,
+    acc: B256,
+) -> Result<Vec<u8>, MessageReadError> {
+    // Zero means the index is past the end: a real accumulator is a keccak hash, never zero.
+    if acc.is_zero() {
+        return Err(MessageReadError::BatchNotFound { index });
+    }
+    let link: [u8; 96] = resolve_exact(resolver, "batch accumulator", acc)?;
+    resolve(resolver, "batch data hash", B256::from_slice(&link[32..64]))
+}
+
+/// Delayed message `index`'s bytes, given `delayedInboxAccs[index]`.
+pub(crate) fn delayed_message<R: PreimageResolver>(
+    resolver: &R,
+    index: u64,
+    acc: B256,
+) -> Result<Vec<u8>, MessageReadError> {
+    if acc.is_zero() {
+        return Err(MessageReadError::DelayedMessageNotFound { index });
+    }
+    let link: [u8; 64] = resolve_exact(resolver, "delayed accumulator", acc)?;
+    let fields: [u8; 133] = resolve_exact(resolver, "message hash", B256::from_slice(&link[32..]))?;
+    let seq_num = U256::from_be_slice(&fields[37..69]);
+    if seq_num != U256::from(index) {
+        return Err(MessageReadError::WrongSequenceNumber { index, seq_num });
+    }
+    let l2_msg = resolve(
+        resolver,
+        "message data hash",
+        B256::from_slice(&fields[101..]),
+    )?;
+
+    Ok([
+        &fields[..1],
+        &[0u8; 12][..],
+        &fields[1..101],
+        l2_msg.as_slice(),
+    ]
+    .concat())
+}
+
+fn resolve<R: PreimageResolver>(
+    resolver: &R,
+    what: &'static str,
+    hash: B256,
+) -> Result<Vec<u8>, MessageReadError> {
+    resolver
+        .resolve_typed_preimage(PreimageType::Keccak256, hash)
+        .map_err(|source| MessageReadError::Unresolved { what, hash, source })
+}
+
+fn resolve_exact<R: PreimageResolver, const N: usize>(
+    resolver: &R,
+    what: &'static str,
+    hash: B256,
+) -> Result<[u8; N], MessageReadError> {
+    let bytes = resolve(resolver, what, hash)?;
+    bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| MessageReadError::WrongLength {
+            what,
+            hash,
+            len: bytes.len(),
+            want: N,
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use alloy_primitives::{Address, b256, hex, keccak256};
+    use arb_da_provider::Preimages;
+
+    use super::*;
+    use crate::{
+        AccumulatorReader,
+        test_utils::{BRIDGE, InboxFixture, keccak_bucket},
+    };
+
+    // Go's `arbnode/mel` packing of its `testMessage(3)`, and the accumulators
+    // over it: delayed from prevAcc 0xfeed, then a batch from beforeAcc 0xaaaa.
+    const GO_MESSAGE_HASH_PREIMAGE: [u8; 133] = hex!(
+        "03000000000000000000000000000000000000124c00000000000d3101000000020c325c1c"
+        "0000000000000000000000000000000000000000000000000000000000000003"
+        "000000000000000000000000000000000000000000000000000009184e72a000"
+        "277fff6f44721d5167de992c25229d56355e6fbe0d36b747ef97835028ed14e9"
+    );
+    const GO_SERIALIZED: [u8; 116] = hex!(
+        "03000000000000000000000000000000000000000000000000000000000000124c"
+        "00000000000d3101000000020c325c1c"
+        "0000000000000000000000000000000000000000000000000000000000000003"
+        "000000000000000000000000000000000000000000000000000009184e72a000"
+        "030201"
+    );
+    const GO_DELAYED_ACC: B256 =
+        b256!("13e2aa9b264adbc6d5c446738617fbce9dd0962ee6c25223347a9c8b9bd9e17b");
+    const GO_BATCH_DATA: [u8; 43] = hex!(
+        "000000000000006400000000000000c8000000000000012c00000000000001900000000000000004"
+        "00abcd"
+    );
+    const GO_BATCH_ACC: B256 =
+        b256!("455ef40182535d3a4c647319ecccef63a8b2166168d8346e81d7e753af160a05");
+
+    /// A delayed message's bytes, every field distinct so a transposed or
+    /// dropped one cannot read back.
+    fn delayed_message_at(seq_num: u64) -> Vec<u8> {
+        [
+            &[3u8][..],
+            B256::left_padding_from(Address::repeat_byte(0x11).as_slice()).as_slice(),
+            &(0x2222 + seq_num).to_be_bytes(),
+            &(0x3333 + seq_num).to_be_bytes(),
+            B256::from(U256::from(seq_num)).as_slice(),
+            B256::from(U256::from(0x4444)).as_slice(),
+            &[seq_num as u8, 0xde, 0xad, 0xbe, 0xef],
+        ]
+        .concat()
+    }
+
+    fn batch_at(index: u64, after_delayed: u64) -> Vec<u8> {
+        let mut data: Vec<u8> = [100, 200, 300, 400]
+            .map(|bound| bound + index)
+            .into_iter()
+            .chain([after_delayed])
+            .flat_map(u64::to_be_bytes)
+            .collect();
+        data.extend([index as u8, 0xab, 0xcd]);
+        data
+    }
+
+    /// Three delayed messages, then batches reading none and two of them.
+    fn inbox() -> InboxFixture {
+        let mut inbox = InboxFixture::default();
+        for i in 0..3 {
+            inbox.push_delayed_message(delayed_message_at(i));
+        }
+        inbox.push_batch(batch_at(0, 0));
+        inbox.push_batch(batch_at(1, 2));
+        inbox
+    }
+
+    type Read = fn(&AccumulatorReader<&Preimages>) -> MessageReadError;
+
+    #[test]
+    fn reads_every_batch_and_delayed_message_back() {
+        let inbox = inbox();
+        let (preimages, block_hash) = inbox.record();
+        let reader = AccumulatorReader::open(&preimages, block_hash, BRIDGE).unwrap();
+
+        for (n, batch) in inbox.batches.iter().enumerate() {
+            assert_eq!(&reader.sequencer_message(n as u64).unwrap(), batch);
+        }
+        for (i, msg) in inbox.delayed_messages.iter().enumerate() {
+            assert_eq!(&reader.delayed_message(i as u64).unwrap(), msg);
+        }
+    }
+
+    #[test]
+    fn follows_the_layouts_go_records() {
+        let prev_acc = B256::left_padding_from(&hex!("feed"));
+        let delayed_link = [
+            prev_acc.as_slice(),
+            keccak256(GO_MESSAGE_HASH_PREIMAGE).as_slice(),
+        ]
+        .concat();
+        assert_eq!(keccak256(&delayed_link), GO_DELAYED_ACC);
+        let batch_link = [
+            B256::left_padding_from(&hex!("aaaa")).as_slice(),
+            keccak256(GO_BATCH_DATA).as_slice(),
+            GO_DELAYED_ACC.as_slice(),
+        ]
+        .concat();
+        assert_eq!(keccak256(&batch_link), GO_BATCH_ACC);
+        let preimages: HashMap<B256, Vec<u8>> = [
+            delayed_link,
+            GO_MESSAGE_HASH_PREIMAGE.to_vec(),
+            vec![3, 2, 1],
+            batch_link,
+            GO_BATCH_DATA.to_vec(),
+        ]
+        .into_iter()
+        .map(|preimage| (keccak256(&preimage), preimage))
+        .collect();
+
+        assert_eq!(
+            sequencer_message(&preimages, 0, GO_BATCH_ACC).unwrap(),
+            GO_BATCH_DATA
+        );
+        assert_eq!(
+            delayed_message(&preimages, 3, GO_DELAYED_ACC).unwrap(),
+            GO_SERIALIZED
+        );
+    }
+
+    #[test]
+    fn an_index_past_the_end_is_not_found() {
+        let inbox = inbox();
+        let (preimages, block_hash) = inbox.record();
+        let reader = AccumulatorReader::open(&preimages, block_hash, BRIDGE).unwrap();
+        let batches = inbox.batches.len() as u64;
+        let delayed = inbox.delayed_messages.len() as u64;
+
+        assert_eq!(
+            reader.sequencer_message(batches).unwrap_err(),
+            MessageReadError::BatchNotFound { index: batches }
+        );
+        assert_eq!(
+            reader.delayed_message(delayed).unwrap_err(),
+            MessageReadError::DelayedMessageNotFound { index: delayed }
+        );
+    }
+
+    #[test]
+    fn a_missing_preimage_is_reported_with_its_hash() {
+        let inbox = inbox();
+        let (preimages, block_hash) = inbox.record();
+        let bucket = keccak_bucket(&preimages);
+        let message_hash = B256::from_slice(&bucket[&inbox.delayed_accs[2]][32..]);
+        let message_data_hash = B256::from_slice(&bucket[&message_hash][101..]);
+        let batch: Read = |reader| reader.sequencer_message(1).unwrap_err();
+        let delayed: Read = |reader| reader.delayed_message(2).unwrap_err();
+
+        for (what, hash, read) in [
+            ("batch accumulator", inbox.sequencer_accs[1], batch),
+            ("batch data hash", keccak256(&inbox.batches[1]), batch),
+            ("delayed accumulator", inbox.delayed_accs[2], delayed),
+            ("message hash", message_hash, delayed),
+            ("message data hash", message_data_hash, delayed),
+        ] {
+            let mut preimages = preimages.clone();
+            let bucket = preimages.get_mut(&PreimageType::Keccak256).unwrap();
+            assert!(bucket.remove(&hash).is_some(), "{what} was recorded");
+            let reader = AccumulatorReader::open(&preimages, block_hash, BRIDGE).unwrap();
+
+            assert_eq!(
+                read(&reader),
+                MessageReadError::Unresolved {
+                    what,
+                    hash,
+                    source: PreimageError::NotFound {
+                        preimage_type: PreimageType::Keccak256,
+                        hash
+                    }
+                }
+            );
+        }
+    }
+
+    /// Lookups are by hash alone, so a truncated preimage is served as is.
+    #[test]
+    fn a_preimage_of_the_wrong_length_is_rejected() {
+        let inbox = inbox();
+        let (preimages, block_hash) = inbox.record();
+        let message_hash =
+            B256::from_slice(&keccak_bucket(&preimages)[&inbox.delayed_accs[0]][32..]);
+        let batch: Read = |reader| reader.sequencer_message(0).unwrap_err();
+        let delayed: Read = |reader| reader.delayed_message(0).unwrap_err();
+
+        for (what, hash, want, read) in [
+            ("batch accumulator", inbox.sequencer_accs[0], 96, batch),
+            ("delayed accumulator", inbox.delayed_accs[0], 64, delayed),
+            ("message hash", message_hash, 133, delayed),
+        ] {
+            let mut preimages = preimages.clone();
+            let bucket = preimages.get_mut(&PreimageType::Keccak256).unwrap();
+            bucket.get_mut(&hash).unwrap().pop();
+            let reader = AccumulatorReader::open(&preimages, block_hash, BRIDGE).unwrap();
+
+            assert_eq!(
+                read(&reader),
+                MessageReadError::WrongLength {
+                    what,
+                    hash,
+                    len: want - 1,
+                    want
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn a_delayed_message_must_carry_its_own_index() {
+        let mut inbox = InboxFixture::default();
+        inbox.push_delayed_message(delayed_message_at(5));
+        let (preimages, block_hash) = inbox.record();
+        let reader = AccumulatorReader::open(&preimages, block_hash, BRIDGE).unwrap();
+
+        assert_eq!(
+            reader.delayed_message(0).unwrap_err(),
+            MessageReadError::WrongSequenceNumber {
+                index: 0,
+                seq_num: U256::from(5)
+            }
+        );
+    }
+
+    /// Only a proven absence is a missing message.
+    #[test]
+    fn an_unprovable_accumulator_is_a_storage_error() {
+        let (mut preimages, block_hash) = inbox().record();
+        let storage_root = AccumulatorReader::open(&preimages, block_hash, BRIDGE)
+            .unwrap()
+            .storage_root();
+        let bucket = preimages.get_mut(&PreimageType::Keccak256).unwrap();
+        assert!(bucket.remove(&storage_root).is_some());
+        let reader = AccumulatorReader::open(&preimages, block_hash, BRIDGE).unwrap();
+
+        assert!(matches!(
+            reader.sequencer_message(0),
+            Err(MessageReadError::Storage(
+                StorageReadError::SlotUnresolved { .. }
+            ))
+        ));
+        assert!(matches!(
+            reader.delayed_message(0),
+            Err(MessageReadError::Storage(
+                StorageReadError::SlotUnresolved { .. }
+            ))
+        ));
+    }
+
+    #[test]
+    fn every_message_read_error_reads_as_intended() {
+        let hash = B256::repeat_byte(0x11);
+        let cases = [
+            (
+                MessageReadError::BatchNotFound { index: 4 },
+                "batch 4 is not in the Bridge at this block".to_string(),
+            ),
+            (
+                MessageReadError::DelayedMessageNotFound { index: 4 },
+                "delayed message 4 is not in the Bridge at this block".to_string(),
+            ),
+            (
+                MessageReadError::Unresolved {
+                    what: "batch data hash",
+                    hash,
+                    source: PreimageError::NotFound {
+                        preimage_type: PreimageType::Keccak256,
+                        hash,
+                    },
+                },
+                format!(
+                    "no preimage for batch data hash {hash}: no Keccak256 preimage recorded for {hash}"
+                ),
+            ),
+            (
+                MessageReadError::WrongLength {
+                    what: "message hash",
+                    hash,
+                    len: 132,
+                    want: 133,
+                },
+                format!("the message hash preimage under {hash} is 132 bytes, not 133"),
+            ),
+            (
+                MessageReadError::WrongSequenceNumber {
+                    index: 0,
+                    seq_num: U256::from(5),
+                },
+                "delayed message 0 carries inbox sequence number 5".to_string(),
+            ),
+        ];
+
+        for (err, want) in cases {
+            assert_eq!(err.to_string(), want);
+        }
+    }
+}

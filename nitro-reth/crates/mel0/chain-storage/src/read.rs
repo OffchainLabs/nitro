@@ -17,6 +17,7 @@ use alloy_trie::{EMPTY_ROOT_HASH, TrieAccount};
 use arb_da_provider::PreimageType;
 
 use crate::{
+    messages::{self, MessageReadError},
     preimage::{PreimageError, PreimageResolver},
     slots::{
         BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT,
@@ -304,6 +305,16 @@ impl<R: PreimageResolver> AccumulatorReader<R> {
             BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT,
             index,
         ))
+    }
+
+    /// Batch `index`'s posted bytes, as `readInboxMessage` serves them.
+    pub fn sequencer_message(&self, index: u64) -> Result<Vec<u8>, MessageReadError> {
+        messages::sequencer_message(&self.resolver, index, self.sequencer_acc(index)?)
+    }
+
+    /// Delayed message `index`'s bytes, as `readDelayedInboxMessage` serves them.
+    pub fn delayed_message(&self, index: u64) -> Result<Vec<u8>, MessageReadError> {
+        messages::delayed_message(&self.resolver, index, self.delayed_acc(index)?)
     }
 
     /// Both lengths and the requested elements, as the recorder returns them.
