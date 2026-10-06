@@ -19,8 +19,8 @@ import (
 
 var chainTipOnHash = []systest.TestOption{systest.WithChainTipBlockRecorder(), systest.WithStateScheme(systest.StateSchemeHash)}
 
-// validatedCells registers run validated on the hash scheme under the legacy and chain-tip block
-// recorders, and on the path scheme under the chain-tip recorder.
+// validatedCells registers run validated on the default block recorder for the cell's state scheme,
+// plus a chain-tip twin pinned to hash, because a path cell already validates on chain-tip.
 func validatedCells(name string, run systest.Scenario, opts ...systest.TestOption) []systest.Scenario {
 	return []systest.Scenario{
 		systest.Test(run, slices.Concat([]systest.TestOption{systest.Named(name), systest.WithL1(), systest.WithValidation()}, opts)...),
