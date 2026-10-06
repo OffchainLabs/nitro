@@ -62,8 +62,13 @@ pub(crate) fn sequencer_message<R: PreimageResolver>(
     if acc.is_zero() {
         return Err(MessageReadError::BatchNotFound { index });
     }
-    let link: [u8; 96] = resolve_exact(resolver, "batch accumulator", acc)?;
-    resolve(resolver, "batch data hash", B256::from_slice(&link[32..64]))
+    let link = resolve(resolver, "batch accumulator", acc, Some(96))?;
+    resolve(
+        resolver,
+        "batch data hash",
+        B256::from_slice(&link[32..64]),
+        None,
+    )
 }
 
 /// Delayed message `index`'s bytes, given `delayedInboxAccs[index]`.
@@ -75,8 +80,13 @@ pub(crate) fn delayed_message<R: PreimageResolver>(
     if acc.is_zero() {
         return Err(MessageReadError::DelayedMessageNotFound { index });
     }
-    let link: [u8; 64] = resolve_exact(resolver, "delayed accumulator", acc)?;
-    let fields: [u8; 133] = resolve_exact(resolver, "message hash", B256::from_slice(&link[32..]))?;
+    let link = resolve(resolver, "delayed accumulator", acc, Some(64))?;
+    let fields = resolve(
+        resolver,
+        "message hash",
+        B256::from_slice(&link[32..]),
+        Some(133),
+    )?;
     let seq_num = U256::from_be_slice(&fields[37..69]);
     if seq_num != U256::from(index) {
         return Err(MessageReadError::WrongSequenceNumber { index, seq_num });
@@ -85,6 +95,7 @@ pub(crate) fn delayed_message<R: PreimageResolver>(
         resolver,
         "message data hash",
         B256::from_slice(&fields[101..]),
+        None,
     )?;
 
     Ok([
@@ -96,31 +107,27 @@ pub(crate) fn delayed_message<R: PreimageResolver>(
     .concat())
 }
 
+/// The keccak preimage of `hash`, checked to be `len` bytes when given.
 fn resolve<R: PreimageResolver>(
     resolver: &R,
     what: &'static str,
     hash: B256,
+    len: Option<usize>,
 ) -> Result<Vec<u8>, MessageReadError> {
-    resolver
+    let bytes = resolver
         .resolve_typed_preimage(PreimageType::Keccak256, hash)
-        .map_err(|source| MessageReadError::Unresolved { what, hash, source })
-}
-
-fn resolve_exact<R: PreimageResolver, const N: usize>(
-    resolver: &R,
-    what: &'static str,
-    hash: B256,
-) -> Result<[u8; N], MessageReadError> {
-    let bytes = resolve(resolver, what, hash)?;
-    bytes
-        .as_slice()
-        .try_into()
-        .map_err(|_| MessageReadError::WrongLength {
+        .map_err(|source| MessageReadError::Unresolved { what, hash, source })?;
+    if let Some(want) = len
+        && bytes.len() != want
+    {
+        return Err(MessageReadError::WrongLength {
             what,
             hash,
             len: bytes.len(),
-            want: N,
-        })
+            want,
+        });
+    }
+    Ok(bytes)
 }
 
 #[cfg(test)]
