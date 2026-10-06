@@ -149,7 +149,11 @@ RUN NITRO_BUILD_IGNORE_TIMESTAMPS=1 make build-jit
 RUN NITRO_BUILD_IGNORE_TIMESTAMPS=1 make build-validation-server
 
 FROM scratch AS prover-export
-COPY --from=prover-builder /workspace/target/ /
+COPY --from=prover-builder /workspace/target/bin/ /bin/
+COPY --from=prover-builder /workspace/target/lib/ /lib/
+COPY --from=prover-builder /workspace/target/include/ /include/
+COPY --from=prover-builder /workspace/target/lib-wasm/ /lib-wasm/
+COPY --from=prover-builder /workspace/target/machines/ /machines/
 
 FROM debian:bookworm-slim AS module-root-calc
 WORKDIR /workspace
@@ -426,7 +430,11 @@ RUN NITRO_BUILD_IGNORE_TIMESTAMPS=1 STRIP=1 make build-prover-bin
 RUN NITRO_BUILD_IGNORE_TIMESTAMPS=1 STRIP=1 make build-jit
 
 FROM scratch AS prover-export-stripped
-COPY --from=prover-builder-stripped /workspace/target/ /
+COPY --from=prover-builder-stripped /workspace/target/bin/ /bin/
+COPY --from=prover-builder-stripped /workspace/target/lib/ /lib/
+COPY --from=prover-builder-stripped /workspace/target/include/ /include/
+COPY --from=prover-builder-stripped /workspace/target/lib-wasm/ /lib-wasm/
+COPY --from=prover-builder-stripped /workspace/target/machines/ /machines/
 
 FROM node-builder-base AS node-builder-stripped
 COPY --from=prover-export-stripped / target/
