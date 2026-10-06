@@ -14,3 +14,4 @@
 
 ### Internal
 - `transaction-filterer` prunes on-chain filter entries once their delayed messages are sequenced.
+- `transaction-filterer` retries sequencer RPC calls matching `sequencer.retry-errors`.

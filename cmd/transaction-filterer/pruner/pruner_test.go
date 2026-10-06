@@ -21,6 +21,8 @@ func TestConfigValidate(t *testing.T) {
 		ParentBlockChunkSize: 100,
 	}
 	valid.ParentChain.Bridge = "0x0000000000000000000000000000000000000001"
+	valid.ParentChain.Connection.URL = "ws://parent"
+	valid.ChildChain.Connection.URL = "ws://child"
 	withMod := func(mod func(*Config)) Config {
 		c := valid
 		mod(&c)
@@ -37,6 +39,8 @@ func TestConfigValidate(t *testing.T) {
 		{"zero chunk size", withMod(func(c *Config) { c.ParentBlockChunkSize = 0 }), "parent-block-chunk-size"},
 		{"missing bridge", withMod(func(c *Config) { c.ParentChain.Bridge = "" }), "bridge"},
 		{"zero bridge", withMod(func(c *Config) { c.ParentChain.Bridge = common.Address{}.Hex() }), "bridge"},
+		{"missing parent url", withMod(func(c *Config) { c.ParentChain.Connection.URL = "" }), "parent-chain.connection.url"},
+		{"self child url", withMod(func(c *Config) { c.ChildChain.Connection.URL = "self-auth" }), "child-chain.connection.url"},
 		{"bad retry regexp", withMod(func(c *Config) { c.ChildChain.Connection.RetryErrors = "(" }), "child-chain.connection"},
 		{"valid", valid, ""},
 	}

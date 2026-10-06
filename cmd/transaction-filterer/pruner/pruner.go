@@ -49,13 +49,31 @@ type Config struct {
 var DefaultConfig = Config{
 	Enable: false,
 	ParentChain: ParentChainConfig{
-		Connection: rpcclient.DefaultClientConfig,
+		Connection: defaultConnection,
 	},
 	ChildChain: ChildChainConfig{
-		Connection: rpcclient.DefaultClientConfig,
+		Connection: defaultConnection,
 	},
 	PollInterval:         time.Minute,
 	ParentBlockChunkSize: 1000,
+}
+
+// defaultConnection drops the "self-auth" default: the pruner runs without a local stack.
+var defaultConnection = func() rpcclient.ClientConfig {
+	c := rpcclient.DefaultClientConfig
+	c.URL = ""
+	return c
+}()
+
+func validateConnection(flag string, c *rpcclient.ClientConfig) error {
+	switch c.URL {
+	case "", "self", "self-auth":
+		return fmt.Errorf("%s.url must be an external endpoint; got %q", flag, c.URL)
+	}
+	if err := c.Validate(); err != nil {
+		return fmt.Errorf("%s: %w", flag, err)
+	}
+	return nil
 }
 
 func (c *Config) Validate() error {
@@ -71,13 +89,10 @@ func (c *Config) Validate() error {
 	if !common.IsHexAddress(c.ParentChain.Bridge) || common.HexToAddress(c.ParentChain.Bridge) == (common.Address{}) {
 		return fmt.Errorf("pruning.parent-chain.bridge must be a non-zero hex address; got %q", c.ParentChain.Bridge)
 	}
-	if err := c.ParentChain.Connection.Validate(); err != nil {
-		return fmt.Errorf("pruning.parent-chain.connection: %w", err)
+	if err := validateConnection("pruning.parent-chain.connection", &c.ParentChain.Connection); err != nil {
+		return err
 	}
-	if err := c.ChildChain.Connection.Validate(); err != nil {
-		return fmt.Errorf("pruning.child-chain.connection: %w", err)
-	}
-	return nil
+	return validateConnection("pruning.child-chain.connection", &c.ChildChain.Connection)
 }
 
 func ParentChainConfigAddOptions(prefix string, f *pflag.FlagSet) {
