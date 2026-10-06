@@ -452,6 +452,17 @@ func WithValidation() TestOption {
 	}
 }
 
+// WithChainTipBlockRecorder validates this test's hash cells on the chain-tip block recorder,
+// which its path cells always use. Without it, hash cells use the legacy recorder.
+func WithChainTipBlockRecorder() TestOption {
+	return func(b *builder) {
+		if b.chainTipRecorder {
+			panic("systest: WithChainTipBlockRecorder applied twice")
+		}
+		b.chainTipRecorder = true
+	}
+}
+
 // WithStakingValidation builds an L1 + sequencer L2 plus a follower L2 (env.L2Followers) that
 // runs block validation and a staker. Requires wasm machines. As with
 // WithValidation, a path scheme from a flag or matrix cell skips the test.
