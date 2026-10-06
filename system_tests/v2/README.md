@@ -29,6 +29,8 @@ upstream geth for one preset in `l1-forks.json`, as v1 system tests do.
 [system_tests/README.md](../README.md) describes. A test with
 `WithInProcessL1()` runs the nitro fork's geth inside the test binary
 instead, on Amsterdam. Only that L1 supports `env.L1.ReorgTo`.
+`WithL1GenesisOverrides` changes the external L1's genesis chain config, such
+as a fork time, and `RequireL1Fork` skips a test on every other preset.
 
 ## Running
 

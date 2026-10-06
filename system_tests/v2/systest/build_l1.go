@@ -240,7 +240,7 @@ func createL1Chain(t *testing.T, ctx context.Context, spec Spec) l1Chain {
 	if spec.InProcessL1 {
 		return createInProcessL1Chain(t, l1Info)
 	}
-	return createExternalL1Chain(t, ctx, l1Info, fork)
+	return createExternalL1Chain(t, ctx, l1Info, fork, spec.l1GenesisOverrides)
 }
 
 func newL1Info(t *testing.T, accounts []string) *arbtest.BlockchainTestInfo {
@@ -255,7 +255,7 @@ func newL1Info(t *testing.T, accounts []string) *arbtest.BlockchainTestInfo {
 
 // createExternalL1Chain starts the pinned upstream geth for the
 // NITRO_TEST_L1_FORK preset, funding l1Info's accounts at genesis.
-func createExternalL1Chain(t *testing.T, ctx context.Context, l1Info *arbtest.BlockchainTestInfo, fork forks.Fork) l1Chain {
+func createExternalL1Chain(t *testing.T, ctx context.Context, l1Info *arbtest.BlockchainTestInfo, fork forks.Fork, genesisOverrides map[string]any) l1Chain {
 	t.Helper()
 	faucet := l1Info.GetAddress("Faucet")
 	if fork >= forks.Amsterdam {
@@ -267,6 +267,8 @@ func createExternalL1Chain(t *testing.T, ctx context.Context, l1Info *arbtest.Bl
 		Alloc:    l1GenesisAlloc(l1Info),
 		BaseFee:  l1GenesisBaseFee,
 		Coinbase: faucet,
+		// A nil map leaves the pin staleness check on for a custom geth binary.
+		GenesisOverrides: genesisOverrides,
 	})
 	return l1Chain{
 		info:       l1Info,

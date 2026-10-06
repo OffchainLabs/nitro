@@ -5,11 +5,13 @@ package systest
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/params/forks"
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/execution/gethexec"
@@ -375,6 +377,27 @@ func WithL1() TestOption {
 // NITRO_TEST_L1_FORK and exists for L1Handle.ReorgTo. Panics on an L2-only test.
 func WithInProcessL1() TestOption {
 	return func(b *builder) { b.inProcessL1 = true }
+}
+
+// WithL1GenesisOverrides merges overrides into the external L1's genesis chain
+// config, on top of the preset's forkScheduleOverrides in l1-forks.json. The
+// test wins per key, and a nil value deletes the key. Later calls win per key
+// too. Panics on an L2-only test or with WithInProcessL1.
+func WithL1GenesisOverrides(overrides map[string]any) TestOption {
+	return func(b *builder) {
+		if b.l1GenesisOverrides == nil {
+			b.l1GenesisOverrides = map[string]any{}
+		}
+		maps.Copy(b.l1GenesisOverrides, overrides)
+	}
+}
+
+// RequireL1Fork skips the test unless the parent chain runs fork's preset:
+// NITRO_TEST_L1_FORK on an external L1, and Amsterdam under WithInProcessL1.
+// Panics on an L2-only test, and at schedule time when NITRO_TEST_L1_FORK
+// names no preset.
+func RequireL1Fork(fork forks.Fork) TestOption {
+	return func(b *builder) { b.requiredL1Fork = containers.Some(fork) }
 }
 
 // WithMultiNode builds an L1 + sequencer L2 plus a follower L2 syncing

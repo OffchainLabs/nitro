@@ -159,35 +159,32 @@ func pinnedGethBinary(fork forks.Fork) string {
 // VerifyHeader checks that the latest L1 header round-trips from JSON to the
 // typed header with the same hash, and that from Amsterdam on it carries the
 // blockAccessListHash and slotNumber fields.
-func VerifyHeader(t testing.TB, ctx context.Context, rpcClient rpc.ClientInterface, fork forks.Fork) {
-	t.Helper()
+func VerifyHeader(ctx context.Context, rpcClient rpc.ClientInterface, fork forks.Fork) error {
 	var block map[string]json.RawMessage
 	if err := rpcClient.CallContext(ctx, &block, "eth_getBlockByNumber", "latest", false); err != nil {
-		t.Fatalf("eth_getBlockByNumber: %v", err)
+		return fmt.Errorf("eth_getBlockByNumber: %w", err)
 	}
 	if fork >= forks.Amsterdam {
 		for _, field := range []string{"blockAccessListHash", "slotNumber"} {
 			value, ok := block[field]
 			if !ok || len(value) == 0 || strings.TrimSpace(string(value)) == "null" {
-				t.Fatalf("External L1 latest block does not contain a non-null %s field", field)
+				return fmt.Errorf("external L1 latest block does not contain a non-null %s field", field)
 			}
 		}
 	}
 	var rpcHash common.Hash
 	if err := json.Unmarshal(block["hash"], &rpcHash); err != nil {
-		t.Fatalf("decoding block hash: %v", err)
+		return fmt.Errorf("decoding block hash: %w", err)
 	}
 	header, err := ethclient.NewClient(rpcClient).HeaderByHash(ctx, rpcHash)
 	if err != nil {
-		t.Fatalf("HeaderByHash: %v", err)
+		return fmt.Errorf("HeaderByHash: %w", err)
 	}
 	if fork >= forks.Amsterdam && header.BlockAccessListHash == nil {
-		t.Fatal("Typed external L1 header does not contain blockAccessListHash")
+		return errors.New("typed external L1 header does not contain blockAccessListHash")
 	}
 	if header.Hash() != rpcHash {
-		t.Fatalf("Typed external L1 header hash mismatch: got %s, want %s", header.Hash(), rpcHash)
+		return fmt.Errorf("typed external L1 header hash mismatch: got %s, want %s", header.Hash(), rpcHash)
 	}
-	if fork >= forks.Amsterdam {
-		t.Log("Verified Amsterdam blockAccessListHash and slotNumber fields on the external L1")
-	}
+	return nil
 }

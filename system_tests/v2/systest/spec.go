@@ -125,6 +125,8 @@ type Spec struct {
 	arbOSInit *params.ArbOSInit
 	// InProcessL1 runs the parent chain in-process instead of as upstream geth.
 	InProcessL1 bool
+	// l1GenesisOverrides merges into the external L1's genesis chain config.
+	l1GenesisOverrides map[string]any
 	// Validate requests block validation (JIT) for this node.
 	Validate bool
 	// ChainTipRecorder puts every validating node on the chain-tip block recorder. A validating
