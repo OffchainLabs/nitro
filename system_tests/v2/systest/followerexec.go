@@ -56,6 +56,9 @@ const (
 type followerExecPool struct {
 	mu   sync.Mutex
 	proc *followerExecProc
+	// abandonedBy names the scenario whose teardown was abandoned while it held
+	// the client. Its leaked follower may still write to the client.
+	abandonedBy string
 }
 
 type followerExecProc struct {
@@ -125,6 +128,10 @@ func (p *followerExecPool) shutdown() {
 		return
 	}
 	defer p.mu.Unlock()
+	if p.abandonedBy != "" {
+		log.Printf("systest: external exec client left running: %q's abandoned teardown may still use it", p.abandonedBy)
+		return
+	}
 	if p.proc == nil {
 		return
 	}

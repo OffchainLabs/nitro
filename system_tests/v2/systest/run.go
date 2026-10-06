@@ -4,13 +4,17 @@
 package systest
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"reflect"
 	"runtime"
 	"runtime/debug"
+	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +24,12 @@ import (
 // defaultTestTimeout is the per-scenario wall-clock backstop when no
 // override is given.
 const defaultTestTimeout = 10 * time.Minute
+
+// teardownTimeout bounds node teardown, so a hung Stop fails its own scenario
+// instead of every scenario still running at go test's -timeout.
+var teardownTimeout = 2 * time.Minute
+
+var abandonedTeardowns atomic.Int64
 
 // Run is the framework entry point: it schedules the registered tests and
 // runs them through the weighted worker pool. Call it
@@ -60,7 +70,13 @@ func Run(t *testing.T) {
 func RunTestMain(m *testing.M) {
 	testhelpers.StartHangDump()
 	code := m.Run()
-	validators.shutdown()
+	// Stopping the shared validation node could hang the exit while an
+	// abandoned teardown's validator still uses it.
+	if n := abandonedTeardowns.Load(); n > 0 {
+		log.Printf("systest: %d teardown(s) abandoned; leaving the shared validation node running", n)
+	} else {
+		validators.shutdown()
+	}
 	followerExecs.shutdown()
 	os.Exit(code)
 }
@@ -149,12 +165,16 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 	if item.Spec.FollowerExec != "" {
 		followerExecs.mu.Lock()
 		defer followerExecs.mu.Unlock()
+		if followerExecs.abandonedBy != "" {
+			t.Errorf("systest: external exec client unusable: %q's teardown was abandoned while holding it", followerExecs.abandonedBy)
+			return
+		}
 	}
 
 	// Backstop for ctx-aware hangs in build/scenario: fail this one item at its
-	// deadline instead of riding the package -timeout; teardown and non-ctx-aware
-	// calls stay unbounded. Spec.Timeout overrides the default; a
-	// zero default disables the backstop.
+	// deadline instead of riding the package -timeout; non-ctx-aware calls stay
+	// unbounded. Spec.Timeout overrides the default; a zero default disables the
+	// backstop and the teardown bound.
 	timeout := testTimeout()
 	if item.Spec.Timeout > 0 {
 		timeout = item.Spec.Timeout
@@ -189,7 +209,12 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 		if env != nil {
 			env.wait(runCtx)
 		}
-		cleanup()
+		if timeout <= 0 {
+			cleanup()
+		} else if !stopWithin(t, env, item.Spec.Name, cleanup) && item.Spec.FollowerExec != "" {
+			// followerExecs.mu is still held, because its Unlock was deferred first.
+			followerExecs.abandonedBy = item.Spec.Name
+		}
 	}()
 	defer func() {
 		defer recoverAndReport(t, "post-hooks for %q", item.Spec.Name)
@@ -212,6 +237,77 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 		return
 	}
 	scenarioOk = true
+}
+
+// stopWithin reports whether cleanup returned within teardownTimeout. A late
+// cleanup keeps running, because a goroutine can't be stopped.
+func stopWithin(t testing.TB, env *Env, name string, cleanup func()) bool {
+	var gid atomic.Uint64
+	// panicked carries the recovered panic and its stack, or "" for a clean return.
+	panicked := make(chan string, 1)
+	go func() {
+		gid.Store(goroutineID())
+		defer func() {
+			if r := recover(); r != nil {
+				panicked <- fmt.Sprintf("%v\n%s", r, debug.Stack())
+				return
+			}
+			panicked <- ""
+		}()
+		cleanup()
+	}()
+	timer := time.NewTimer(teardownTimeout) //nolint:forbidigo // bounds a node Stop that may ignore every ctx
+	defer timer.Stop()
+	select {
+	case p := <-panicked:
+		if p != "" {
+			t.Errorf("teardown for %q panicked: %s", name, p)
+		}
+		return true
+	case <-timer.C:
+	}
+	abandonedAt := time.Now()
+
+	if env != nil {
+		env.abandon()
+	}
+	abandonedTeardowns.Add(1)
+	stacks, path, err := testhelpers.WriteGoroutineDump(fmt.Sprintf("teardown for %q still running after %v", name, teardownTimeout))
+	if err != nil {
+		path = fmt.Sprintf("not written: %v", err)
+	}
+	t.Errorf("teardown for %q did not finish within %v and its nodes are leaked; full goroutine dump: %s\nstuck teardown goroutine:\n%s",
+		name, teardownTimeout, path, goroutineStack(stacks, gid.Load()))
+	go func() {
+		if p := <-panicked; p != "" {
+			log.Printf("systest: %q: abandoned teardown panicked %v after the bound: %s", name, time.Since(abandonedAt), p)
+		} else {
+			log.Printf("systest: %q: abandoned teardown returned %v after the bound", name, time.Since(abandonedAt))
+		}
+	}()
+	return false
+}
+
+func goroutineID() uint64 {
+	buf := make([]byte, 64)
+	// The first line is "goroutine <id> [running]:".
+	fields := bytes.Fields(buf[:runtime.Stack(buf, false)])
+	id, _ := strconv.ParseUint(string(fields[1]), 10, 64)
+	return id
+}
+
+func goroutineStack(stacks []byte, id uint64) string {
+	header := fmt.Appendf(nil, "goroutine %d [", id)
+	start := 0
+	if !bytes.HasPrefix(stacks, header) {
+		i := bytes.Index(stacks, append([]byte("\n\n"), header...))
+		if i < 0 {
+			return fmt.Sprintf("goroutine %d is not in the dump", id)
+		}
+		start = i + 2
+	}
+	block, _, _ := bytes.Cut(stacks[start:], []byte("\n\n"))
+	return string(block)
 }
 
 func runPostHook(t testing.TB, env *Env, h Hook) {

@@ -68,6 +68,9 @@ type Env struct {
 	// finished subtest (which panics the test binary in the worker-pool model).
 	asyncMu sync.Mutex
 	dead    bool
+	// abandoned flips true when the runner stops waiting for node teardown. T
+	// has finished by then, so even a node fatal is logged rather than reported.
+	abandoned bool
 	// groups records every Group handed out, so teardown can report one whose
 	// Wait was never called rather than swallowing its error.
 	groups []*Group
@@ -500,6 +503,25 @@ func (e *Env) guarded(fn func()) {
 	}()
 	fn()
 	completed = true
+}
+
+// reportFatal fails the scenario on a node fatal and cancels Ctx. It ignores
+// dead, because node teardown runs after wait marks the env dead.
+func (e *Env) reportFatal(err error) {
+	e.asyncMu.Lock()
+	defer e.asyncMu.Unlock()
+	if e.abandoned {
+		log.Printf("systest: %q: fatal error from consensus node after its teardown was abandoned: %v", e.Spec.Name, err)
+		return
+	}
+	e.t.Errorf("fatal error from consensus node: %v", err)
+	e.cancel()
+}
+
+func (e *Env) abandon() {
+	e.asyncMu.Lock()
+	defer e.asyncMu.Unlock()
+	e.abandoned = true
 }
 
 // suppressedAtShutdown reports whether err is a ctx error to swallow because

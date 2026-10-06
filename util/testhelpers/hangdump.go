@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"time"
 )
 
@@ -50,19 +51,40 @@ func testTimeout() time.Duration {
 }
 
 func writeHangDump(timeout, lead time.Duration) {
-	out, path, err := createDumpFile()
+	header := fmt.Sprintf("goroutine dump taken %v before the -test.timeout of %v", lead, timeout)
+	stacks, truncated := goroutineStacks()
+	out, path, err := createDumpFile("")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "hang dump: %v, writing to stderr instead\n", err)
-		dumpGoroutines(os.Stderr, timeout, lead)
+		_ = dumpGoroutines(os.Stderr, header, stacks, truncated)
 		return
 	}
 	defer out.Close()
 	// Finish the file before stderr, which is the sink that goes missing.
-	dumpGoroutines(out, timeout, lead)
+	if err := dumpGoroutines(out, header, stacks, truncated); err != nil {
+		fmt.Fprintf(os.Stderr, "hang dump: %v\n", err)
+	}
 	fmt.Fprintf(os.Stderr, "hang dump: %v left of the -test.timeout of %v, goroutine stacks written to %s\n", lead, timeout, path)
 }
 
-func createDumpFile() (*os.File, string, error) {
+var dumpCount atomic.Int64
+
+// WriteGoroutineDump writes header and every goroutine's stack to a new file in
+// StartHangDump's directory. It returns the stacks even when the write fails.
+func WriteGoroutineDump(header string) (stacks []byte, path string, err error) {
+	stacks, truncated := goroutineStacks()
+	out, path, err := createDumpFile(fmt.Sprintf("-%d", dumpCount.Add(1)))
+	if err != nil {
+		return stacks, "", err
+	}
+	defer out.Close()
+	if err := dumpGoroutines(out, header, stacks, truncated); err != nil {
+		return stacks, "", err
+	}
+	return stacks, path, nil
+}
+
+func createDumpFile(suffix string) (*os.File, string, error) {
 	dir := os.Getenv(hangDumpDirVar)
 	if dir == "" {
 		dir = os.TempDir()
@@ -70,21 +92,20 @@ func createDumpFile() (*os.File, string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, "", err
 	}
-	path := filepath.Join(dir, fmt.Sprintf("hang-dump-%s-%d.txt", filepath.Base(os.Args[0]), os.Getpid()))
+	path := filepath.Join(dir, fmt.Sprintf("hang-dump-%s-%d%s.txt", filepath.Base(os.Args[0]), os.Getpid(), suffix))
 	out, err := os.Create(path)
 	return out, path, err
 }
 
-func dumpGoroutines(out io.Writer, timeout, lead time.Duration) {
-	fmt.Fprintf(out, "goroutine dump taken %v before the -test.timeout of %v\n\n", lead, timeout)
-	stacks, truncated := goroutineStacks()
+func dumpGoroutines(out io.Writer, header string, stacks []byte, truncated bool) error {
+	fmt.Fprintf(out, "%s\n\n", header)
 	if _, err := out.Write(stacks); err != nil {
-		fmt.Fprintf(os.Stderr, "hang dump: %v\n", err)
-		return
+		return err
 	}
 	if truncated {
 		fmt.Fprintf(out, "\n[truncated at %d bytes]\n", len(stacks))
 	}
+	return nil
 }
 
 // The same stacks pprof writes at debug level 2, which keep the wait durations

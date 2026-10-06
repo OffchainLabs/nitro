@@ -384,7 +384,7 @@ func startNode(t *testing.T, ctx context.Context, cancel context.CancelFunc, rb 
 	}
 	// Start the fatal watcher as soon as the nodes run, so a fatal during client
 	// setup or becomeChainOwner is reported rather than buffered then possibly lost.
-	stopWatcher := startFatalWatcher(ctx, t, fatalCh, h.e.cancel)
+	stopWatcher := startFatalWatcher(ctx, h.e, fatalCh)
 	rb.stage(func() { cancel(); cleanup(); stopWatcher() })
 
 	var closeClients func()
@@ -471,20 +471,20 @@ func closeStack(name string, stack *node.Node) {
 
 // startFatalWatcher drains consensus-node fatals on a goroutine until the
 // returned stopper is called.
-func startFatalWatcher(ctx context.Context, t testing.TB, fatalCh <-chan error, cancelEnv context.CancelFunc) func() {
+func startFatalWatcher(ctx context.Context, e *Env, fatalCh <-chan error) func() {
 	done := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Add(1)
-	go watchFatalChan(ctx, t, done, fatalCh, cancelEnv, &wg)
+	go watchFatalChan(ctx, e, done, fatalCh, &wg)
 	return func() {
 		close(done)
 		wg.Wait()
 	}
 }
 
-// watchFatalChan fails the test on consensus-node fatals and calls cancelEnv
+// watchFatalChan fails the test on consensus-node fatals and cancels e.Ctx
 // so scenario waits stop. Exits after done is closed and ch is drained.
-func watchFatalChan(ctx context.Context, t testing.TB, done <-chan struct{}, ch <-chan error, cancelEnv context.CancelFunc, wg *sync.WaitGroup) {
+func watchFatalChan(ctx context.Context, e *Env, done <-chan struct{}, ch <-chan error, wg *sync.WaitGroup) {
 	defer wg.Done()
 	report := func(err error) {
 		// Suppress ctx errors only during teardown (ctx done); a fatal wrapping a
@@ -492,10 +492,7 @@ func watchFatalChan(ctx context.Context, t testing.TB, done <-chan struct{}, ch 
 		if suppressedAtShutdown(ctx, err) {
 			return
 		}
-		// Env.guarded would drop a fatal raised during node teardown, which the
-		// runner starts after marking the env dead.
-		t.Errorf("fatal error from consensus node: %v", err)
-		cancelEnv()
+		e.reportFatal(err)
 	}
 	for {
 		select {
