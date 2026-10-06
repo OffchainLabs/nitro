@@ -50,13 +50,7 @@ pub async fn read_and_record_bridge_accumulators<P: ParentChainProofReader>(
     let proof = reader
         .account_proof(bridge, slots.clone(), header.hash)
         .await?;
-    record_trie_storage_proof(
-        &mut recorded,
-        header.inner.state_root,
-        bridge,
-        &slots,
-        &proof,
-    )?;
+    record_trie_storage_proof(&mut recorded, &header, bridge, &slots, &proof)?;
 
     // Answer from the recording, as a replay would, so the two cannot disagree.
     let reads = AccumulatorReader::open(&mut recorded, block_hash, bridge)
