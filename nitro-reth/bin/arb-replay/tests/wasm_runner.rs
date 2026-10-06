@@ -749,8 +749,10 @@ fn parse_sizes(stdout: &str) -> (usize, usize) {
     (in_len.parse().unwrap(), out_len.parse().unwrap())
 }
 
-/// Builds `arb-replay.wasm` in release mode (the profile we ship) and returns its path.
-fn build_wasm() -> PathBuf {
+/// Builds `arb-replay.wasm` in release mode (the profile we ship) and returns its
+/// bytes with the machine host ABI applied. Tests run in parallel, so nothing is
+/// written back to disk for another test to read mid-write.
+fn build_wasm() -> Vec<u8> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let workspace_root = manifest_dir.parent().unwrap().parent().unwrap();
     let status = Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
@@ -775,10 +777,7 @@ fn build_wasm() -> PathBuf {
     // Apply the machine host ABI (vm_hooks rename + import-table validation) —
     // the same transform the machine build pipeline runs on this artifact.
     let wasm = std::fs::read(&built).expect("read arb-replay.wasm");
-    let rewritten = arb_replay_abi::apply_host_abi(&wasm).expect("apply host ABI");
-    let out = built.with_extension("machine.wasm");
-    std::fs::write(&out, rewritten).expect("write machine wasm");
-    out
+    arb_replay_abi::apply_host_abi(&wasm).expect("apply host ABI")
 }
 
 /// Binds everything the module imports: the mocked `arbcompress` pair plus
@@ -874,7 +873,7 @@ fn guest_stdout(store: &Store, func_env: &FunctionEnv<RunnerEnv>) -> String {
 #[test]
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
 fn replay_wasm_routes_brotli_through_the_runner_imports() {
-    let wasm = std::fs::read(build_wasm()).expect("read arb-replay.wasm");
+    let wasm = build_wasm();
     let mut store = Store::default();
     let func_env = FunctionEnv::new(&mut store, RunnerEnv::default());
 
@@ -1148,7 +1147,7 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
 #[test]
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
 fn replay_wasm_imports_every_programs_entry_point() {
-    let wasm = std::fs::read(build_wasm()).expect("read arb-replay.wasm");
+    let wasm = build_wasm();
     let store = Store::default();
     let module = Module::new(&store, wasm).expect("compile module");
     let mut imported: Vec<String> = module
@@ -1166,7 +1165,7 @@ fn replay_wasm_imports_every_programs_entry_point() {
 #[test]
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
 fn replay_wasm_panics_on_stylus_system_error() {
-    let wasm = std::fs::read(build_wasm()).expect("read arb-replay.wasm");
+    let wasm = build_wasm();
     let mut store = Store::default();
     let func_env = FunctionEnv::new(
         &mut store,
@@ -1193,7 +1192,7 @@ fn replay_wasm_panics_on_stylus_system_error() {
 #[test]
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
 fn replay_wasm_prepares_when_the_runner_asks() {
-    let wasm = std::fs::read(build_wasm()).expect("read arb-replay.wasm");
+    let wasm = build_wasm();
     let mut store = Store::default();
     let func_env = FunctionEnv::new(
         &mut store,
@@ -1225,7 +1224,7 @@ fn replay_wasm_prepares_when_the_runner_asks() {
 #[test]
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
 fn replay_wasm_surfaces_activation_errors() {
-    let wasm = std::fs::read(build_wasm()).expect("read arb-replay.wasm");
+    let wasm = build_wasm();
     let mut store = Store::default();
     let func_env = FunctionEnv::new(
         &mut store,
@@ -1261,7 +1260,7 @@ fn replay_wasm_surfaces_activation_errors() {
 #[test]
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
 fn replay_wasm_surfaces_ecrecovery_errors() {
-    let wasm = std::fs::read(build_wasm()).expect("read arb-replay.wasm");
+    let wasm = build_wasm();
     let mut store = Store::default();
     let func_env = FunctionEnv::new(
         &mut store,
