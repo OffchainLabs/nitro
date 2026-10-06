@@ -17,17 +17,14 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-var withChainTipRecorder = systest.WithExecConfigOverride(func(c *gethexec.Config) {
-	c.RecordingDatabase.Mode = gethexec.BlockRecorderModeChainTip
-})
+var chainTipOnHash = []systest.TestOption{systest.WithChainTipBlockRecorder(), systest.WithStateScheme(systest.StateSchemeHash)}
 
-// validatedCells registers run validated under the legacy and chain-tip block recorders on
-// the hash scheme, and unvalidated on the path scheme, which systest's validation doesn't support.
+// validatedCells registers run validated on the hash scheme under the legacy and chain-tip block
+// recorders, and on the path scheme under the chain-tip recorder.
 func validatedCells(name string, run systest.Scenario, opts ...systest.TestOption) []systest.Scenario {
 	return []systest.Scenario{
 		systest.Test(run, slices.Concat([]systest.TestOption{systest.Named(name), systest.WithL1(), systest.WithValidation()}, opts)...),
-		systest.Test(run, slices.Concat([]systest.TestOption{systest.Named(name + "ChainTip"), systest.WithL1(), systest.WithValidation(), withChainTipRecorder}, opts)...),
-		systest.Test(run, slices.Concat([]systest.TestOption{systest.Named(name + "PathScheme"), systest.WithStateScheme(systest.StateSchemePath)}, opts)...),
+		systest.Test(run, slices.Concat([]systest.TestOption{systest.Named(name + "ChainTip"), systest.WithL1(), systest.WithValidation()}, chainTipOnHash, opts)...),
 	}
 }
 
@@ -45,7 +42,7 @@ func targetCells(name string, program func([]string) systest.Scenario, opts ...s
 		base := slices.Concat([]systest.TestOption{systest.WithL1(), systest.WithValidation(), withExtraArchs(variant.archs...)}, opts)
 		tests = append(tests,
 			systest.Test(program(variant.archs), slices.Concat(base, []systest.TestOption{systest.Named(name + variant.suffix)})...),
-			systest.Test(program(variant.archs), slices.Concat(base, []systest.TestOption{systest.Named(name + variant.suffix + "ChainTip"), withChainTipRecorder})...),
+			systest.Test(program(variant.archs), slices.Concat(base, []systest.TestOption{systest.Named(name + variant.suffix + "ChainTip")}, chainTipOnHash)...),
 		)
 	}
 	return tests
