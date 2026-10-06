@@ -10,61 +10,40 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/ethclient"
 
-	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
 )
 
-func TestNewOptions(t *testing.T) {
-	validClient := &ethclient.Client{}
-	validBridge := &arbnode.DelayedBridge{}
-	validConfig := Config{
+func TestConfigValidate(t *testing.T) {
+	valid := Config{
 		Enable:               true,
 		PollInterval:         time.Second,
 		ParentBlockChunkSize: 100,
 	}
-	type args struct {
-		cfg          Config
-		chainId      *big.Int
-		parentClient *ethclient.Client
-		childClient  *ethclient.Client
-		bridge       *arbnode.DelayedBridge
-	}
-	base := args{
-		cfg:          validConfig,
-		chainId:      big.NewInt(1),
-		parentClient: validClient,
-		childClient:  validClient,
-		bridge:       validBridge,
-	}
-	withMod := func(mod func(*args)) args {
-		a := base
-		mod(&a)
-		return a
+	valid.ParentChain.Bridge = "0x0000000000000000000000000000000000000001"
+	withMod := func(mod func(*Config)) Config {
+		c := valid
+		mod(&c)
+		return c
 	}
 
 	cases := []struct {
 		name    string
-		args    args
+		cfg     Config
 		wantErr string
 	}{
-		{"disabled", args{cfg: Config{Enable: false}}, ""},
-		{"zero poll interval", withMod(func(a *args) { a.cfg.PollInterval = 0 }), "poll-interval"},
-		{"zero chunk size", withMod(func(a *args) { a.cfg.ParentBlockChunkSize = 0 }), "parent-block-chunk-size"},
-		{"only start-parent-block set", withMod(func(a *args) { a.cfg.StartParentBlock = 100 }), "must both be zero or both non-zero"},
-		{"only start-delayed-msg-idx set", withMod(func(a *args) { a.cfg.StartDelayedMsgIdx = 5 }), "must both be zero or both non-zero"},
-		{"both start fields set", withMod(func(a *args) { a.cfg.StartParentBlock = 100; a.cfg.StartDelayedMsgIdx = 5 }), ""},
-		{"nil chain id", withMod(func(a *args) { a.chainId = nil }), "chain ID"},
-		{"nil parent client", withMod(func(a *args) { a.parentClient = nil }), "parent chain client"},
-		{"nil child client", withMod(func(a *args) { a.childClient = nil }), "child chain client"},
-		{"nil bridge", withMod(func(a *args) { a.bridge = nil }), "delayed bridge"},
-		{"all valid", base, ""},
+		{"disabled", Config{Enable: false}, ""},
+		{"zero poll interval", withMod(func(c *Config) { c.PollInterval = 0 }), "poll-interval"},
+		{"zero chunk size", withMod(func(c *Config) { c.ParentBlockChunkSize = 0 }), "parent-block-chunk-size"},
+		{"missing bridge", withMod(func(c *Config) { c.ParentChain.Bridge = "" }), "bridge"},
+		{"zero bridge", withMod(func(c *Config) { c.ParentChain.Bridge = common.Address{}.Hex() }), "bridge"},
+		{"bad retry regexp", withMod(func(c *Config) { c.ChildChain.Connection.RetryErrors = "(" }), "child-chain.connection"},
+		{"valid", valid, ""},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := NewOptions(tc.args.cfg, tc.args.chainId, tc.args.parentClient, tc.args.childClient, tc.args.bridge)
+			err := tc.cfg.Validate()
 			if tc.wantErr == "" {
 				if err != nil {
 					t.Fatalf("expected no error, got: %v", err)

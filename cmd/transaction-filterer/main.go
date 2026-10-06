@@ -197,6 +197,10 @@ func mainImpl() int {
 		return 1
 	}
 
+	if err := config.Sequencer.Validate(); err != nil {
+		fmt.Fprintf(os.Stderr, "invalid sequencer config: %v\n", err)
+		return 1
+	}
 	sequencerRPCConfigFetcher := func() *rpcclient.ClientConfig { return &config.Sequencer }
 	sequencerRPCClient := rpcclient.NewRpcClient(sequencerRPCConfigFetcher, nil)
 	err = sequencerRPCClient.Start(ctx)
@@ -221,12 +225,11 @@ func mainImpl() int {
 	}
 	txSubmitter := submitter.New(txOpts, arbFilteredTransactionsManager)
 
-	filterPruner, prunerCleanup, err := pruner.Setup(ctx, config.Pruning, config.ChainId, sequencerClient, txSubmitter.UnfilterQueue)
+	filterPruner, err := pruner.New(ctx, config.Pruning, config.ChainId, txSubmitter.UnfilterQueue)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error setting up pruning: %v\n", err)
+		fmt.Fprintf(os.Stderr, "error creating pruner: %v\n", err)
 		return 1
 	}
-	defer prunerCleanup()
 
 	stack, err := api.NewStack(&stackConf, txSubmitter.FilterQueue)
 	if err != nil {

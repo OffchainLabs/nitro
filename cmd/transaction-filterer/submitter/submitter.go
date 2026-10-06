@@ -32,9 +32,19 @@ var (
 	filterQueueDepthGauge = metrics.NewRegisteredGauge(
 		"arb/tx_filterer/queue_depth", nil,
 	)
+	deleteFilteredTransactionFailureCounter = metrics.NewRegisteredCounter(
+		"arb/tx_filterer/delete_failure_total", nil,
+	)
+	deleteFilteredTransactionSuccessCounter = metrics.NewRegisteredCounter(
+		"arb/tx_filterer/delete_success_total", nil,
+	)
+	unfilterQueueDepthGauge = metrics.NewRegisteredGauge(
+		"arb/tx_filterer/unfilter_queue_depth", nil,
+	)
 )
 
 // Submitter drains FilterQueue / UnfilterQueue via a single goroutine to avoid nonce collisions.
+// FilterQueue takes priority: a halted sequencer waits on it, nothing waits on UnfilterQueue.
 type Submitter struct {
 	stopwaiter.StopWaiter
 
@@ -64,18 +74,18 @@ func (s *Submitter) Start(ctx context.Context) {
 				return
 			case h := <-s.FilterQueue:
 				s.filter(ctx, h)
-			case h := <-s.UnfilterQueue:
-				s.drainFilterQueue(ctx)
-				s.unfilter(ctx, h)
+			default:
+				select {
+				case <-ctx.Done():
+					return
+				case h := <-s.FilterQueue:
+					s.filter(ctx, h)
+				case h := <-s.UnfilterQueue:
+					s.unfilter(ctx, h)
+				}
 			}
 		}
 	})
-}
-
-func (s *Submitter) drainFilterQueue(ctx context.Context) {
-	for len(s.FilterQueue) > 0 {
-		s.filter(ctx, <-s.FilterQueue)
-	}
 }
 
 func (s *Submitter) filter(ctx context.Context, h common.Hash) {
@@ -86,9 +96,10 @@ func (s *Submitter) filter(ctx context.Context, h common.Hash) {
 }
 
 func (s *Submitter) unfilter(ctx context.Context, h common.Hash) {
+	unfilterQueueDepthGauge.Update(int64(len(s.UnfilterQueue)))
 	s.submit(ctx, "unfilter", h, func(m *precompilesgen.ArbFilteredTransactionsManager, o *bind.TransactOpts) (*types.Transaction, error) {
 		return m.DeleteFilteredTransaction(o, h)
-	}, nil, nil)
+	}, deleteFilteredTransactionSuccessCounter, deleteFilteredTransactionFailureCounter)
 }
 
 func (s *Submitter) submit(
@@ -112,15 +123,11 @@ func (s *Submitter) submit(
 	}
 	tx, err := call(manager, &txOpts)
 	if err != nil {
-		if failures != nil {
-			failures.Inc(1)
-		}
+		failures.Inc(1)
 		log.Warn("Failed to "+op+" transaction", "txHash", h.Hex(), "err", err)
 		return
 	}
-	if successes != nil {
-		successes.Inc(1)
-	}
+	successes.Inc(1)
 	log.Info("Submitted "+op+" transaction", "txHash", h.Hex(), "onchainTxHash", tx.Hash().Hex())
 }
 

@@ -3226,14 +3226,16 @@ func TestTransactionFiltererPruner(t *testing.T) {
 	defer cancel()
 
 	builder := setupFilteredTxTestBuilder(t, ctx)
+	builder.L2Info.GenerateAccount("FilteredUser")
+	builder.L2Info.GenerateAccount("Sender")
+	builder.L2Info.GenerateAccount("Filterer")
+	txFilterer := createTransactionFiltererService(t, ctx, builder, "Filterer")
+	s3Filter := setupFakeS3AddressFilter(t, builder)
 	cleanup := builder.Build(t)
 	defer cleanup()
 
-	builder.L2Info.GenerateAccount("Filterer")
-	builder.L2Info.GenerateAccount("Sender")
-	builder.L2Info.GenerateAccount("Recipient")
-	builder.L2.TransferBalance(t, "Owner", "Filterer", big.NewInt(1e18), builder.L2Info)
 	builder.L2.TransferBalance(t, "Owner", "Sender", big.NewInt(1e18), builder.L2Info)
+	builder.L2.TransferBalance(t, "Owner", "Filterer", big.NewInt(1e18), builder.L2Info)
 
 	ownerTxOpts := builder.L2Info.GetDefaultTransactOpts("Owner", ctx)
 	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, builder.L2.Client)
@@ -3243,82 +3245,55 @@ func TestTransactionFiltererPruner(t *testing.T) {
 	_, err = builder.L2.EnsureTxSucceeded(tx)
 	require.NoError(t, err)
 
-	// Send a normal delayed tx; it gets sequenced without being filtered.
-	delayedTx := builder.L2Info.PrepareTx("Sender", "Recipient", builder.L2Info.TransferGas, big.NewInt(1e12), nil)
-	txHash, _ := sendDelayedTx(t, ctx, builder, delayedTx)
+	// A delayed tx to a filtered address halts the delayed sequencer until the
+	// filterer service puts its hash into the on-chain filter.
+	s3Filter.setFilteredAddresses(t, ctx, builder.L2.ExecNode, []common.Address{builder.L2Info.GetAddress("FilteredUser")})
+	delayedTx := builder.L2Info.PrepareTx("Sender", "FilteredUser", builder.L2Info.TransferGas, big.NewInt(1e12), nil)
+	txHash, l1BlockNum := sendDelayedTx(t, ctx, builder, delayedTx)
+	advanceL1ForDelayed(t, ctx, builder)
+	waitForDelayedSequencerHaltOnHashes(t, ctx, builder, []common.Hash{txHash}, 10*time.Second)
+	require.NoError(t, txFilterer.SetSequencerClient(t, builder.L2.Client))
+	waitForDelayedSequencerResume(t, ctx, builder, 10*time.Second)
 	advanceL1ForDelayed(t, ctx, builder)
 	txReceipt, err := WaitForTx(ctx, builder.L2.Client, txHash, 15*time.Second)
 	require.NoError(t, err)
 
-	// Manually add the tx hash to the onchain filter AFTER sequencing so the
-	// in-block auto-cleanup path does not remove it. The pruner must unfilter it.
-	addTxHashToOnChainFilter(t, ctx, builder, txHash, "Filterer")
-
-	arbFilteredTxs, err := precompilesgen.NewArbFilteredTransactionsManager(
-		types.ArbFilteredTransactionsManagerAddress,
-		builder.L2.Client,
-	)
+	arbFilteredTxs, err := precompilesgen.NewArbFilteredTransactionsManager(types.ArbFilteredTransactionsManagerAddress, builder.L2.Client)
 	require.NoError(t, err)
-	filtered, err := arbFilteredTxs.IsTransactionFiltered(&bind.CallOpts{Context: ctx}, txHash)
+	isFiltered := func() bool {
+		filtered, err := arbFilteredTxs.IsTransactionFiltered(&bind.CallOpts{Context: ctx}, txHash)
+		require.NoError(t, err)
+		return filtered
+	}
+	require.True(t, isFiltered(), "tx should be filtered after the sequencer resumed")
+
+	// The external L1 reports finalized as latest rounded down to 32; the child chain
+	// finalized head is set manually, first to just before the delayed tx's block.
+	advanceL1To(t, ctx, builder, l1BlockNum+32)
+	l2Chain := builder.L2.ExecNode.Backend.BlockChain()
+	l2Chain.SetFinalized(l2Chain.GetHeaderByNumber(txReceipt.BlockNumber.Uint64() - 1))
+
+	pruneCfg := pruner.Config{
+		Enable:               true,
+		PollInterval:         200 * time.Millisecond,
+		ParentBlockChunkSize: 10000,
+	}
+	pruneCfg.ParentChain.Bridge = builder.L1Info.GetAddress("Bridge").Hex()
+	// The harness L1 client emulates the finalized tag, so it is injected rather than dialed.
+	filterPruner, err := pruner.NewWithClients(pruneCfg, chaininfo.ArbitrumDevTestChainConfig().ChainID.Int64(), builder.L1.Client, builder.L2.Client, txFilterer.UnfilterQueue)
 	require.NoError(t, err)
-	require.True(t, filtered, "tx should be filtered after manual add")
-
-	// The external L1 reports finalized as latest rounded down to 32, so advance past the
-	// delayed message's block; the child chain tip is marked finalized manually.
-	AdvanceL1(t, ctx, builder.L1.Client, builder.L1Info, 32)
-
-	l2TipBlock := builder.L2.ExecNode.Backend.BlockChain().CurrentBlock()
-	builder.L2.ExecNode.Backend.BlockChain().SetFinalized(l2TipBlock)
-	// Make sure the L2 finalized head is past the block that included the delayed tx.
-	require.True(t, l2TipBlock.Number.Uint64() >= txReceipt.BlockNumber.Uint64(), "finalized L2 block must cover delayed tx block")
-
-	filtererTxOpts := builder.L2Info.GetDefaultTransactOpts("Filterer", ctx)
-	bridgeAddr := builder.L1Info.GetAddress("Bridge")
-	delayedBridge, err := arbnode.NewDelayedBridge(builder.L1.Client, bridgeAddr, 0)
-	require.NoError(t, err)
-
-	pruneOpts, err := pruner.NewOptions(
-		pruner.Config{
-			Enable:               true,
-			StartParentBlock:     0,
-			StartDelayedMsgIdx:   0,
-			PollInterval:         200 * time.Millisecond,
-			ParentBlockChunkSize: 10000,
-		},
-		chaininfo.ArbitrumDevTestChainConfig().ChainID,
-		builder.L1.Client,
-		builder.L2.Client,
-		delayedBridge,
-	)
-	require.NoError(t, err)
-
-	filtererStackConf := api.DefaultStackConfig
-	filtererStackConf.HTTPPort = 0
-	filtererStackConf.WSPort = 0
-	filtererStackConf.AuthPort = 0
-	txSubmitter := submitter.New(&filtererTxOpts, arbFilteredTxs)
-	filterPruner := pruner.New(pruneOpts, txSubmitter.UnfilterQueue)
-	filtererStack, err := api.NewStack(&filtererStackConf, txSubmitter.FilterQueue)
-	require.NoError(t, err)
-	txSubmitter.Start(ctx)
-	t.Cleanup(txSubmitter.StopAndWait)
 	filterPruner.Start(ctx)
 	t.Cleanup(filterPruner.StopAndWait)
-	require.NoError(t, filtererStack.Start())
-	t.Cleanup(func() { filtererStack.Close() })
 
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
-		stillFiltered, err := arbFilteredTxs.IsTransactionFiltered(&bind.CallOpts{Context: ctx}, txHash)
-		require.NoError(t, err)
-		if !stillFiltered {
-			return
-		}
-		// Keep refreshing L2 finalized head so it covers any new blocks produced by the pruner's own txs.
-		builder.L2.ExecNode.Backend.BlockChain().SetFinalized(builder.L2.ExecNode.Backend.BlockChain().CurrentBlock())
-		time.Sleep(250 * time.Millisecond)
-	}
-	t.Fatal("pruner did not unfilter tx within timeout")
+	// The delayed message is not finalized-sequenced yet, so its hash must stay filtered.
+	time.Sleep(5 * pruneCfg.PollInterval)
+	require.True(t, isFiltered(), "tx must stay filtered until its delayed message is finalized-sequenced")
+
+	l2Chain.SetFinalized(l2Chain.CurrentBlock())
+	require.Eventually(t, func() bool {
+		filtered, err := arbFilteredTxs.IsTransactionFiltered(&bind.CallOpts{Context: ctx}, txHash)
+		return err == nil && !filtered
+	}, 30*time.Second, 250*time.Millisecond, "pruner did not unfilter tx")
 }
 
 // An underfunded retryable submission (deposit below the max submission fee)
