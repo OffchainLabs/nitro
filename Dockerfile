@@ -124,7 +124,7 @@ RUN apt-get update && apt-get install -y cmake
 RUN NITRO_BUILD_IGNORE_TIMESTAMPS=1 make build-prover-header
 
 FROM scratch AS prover-header-export
-COPY --from=prover-header-builder /workspace/target/ /
+COPY --from=prover-header-builder /workspace/target/include/ /include/
 
 FROM rust:1.93.0-slim-bookworm AS prover-builder
 WORKDIR /workspace
@@ -159,7 +159,7 @@ RUN export DEBIAN_FRONTEND=noninteractive && \
 COPY --from=prover-export / target/
 COPY --from=wasm-bin-builder /workspace/target/ target/
 COPY --from=wasm-bin-builder /workspace/.make/ .make/
-COPY --from=wasm-libs-builder /workspace/target/ target/
+COPY --from=wasm-libs-builder /workspace/target/machines/ target/machines/
 COPY --from=wasm-libs-builder /workspace/crates/prover/ crates/prover/
 COPY --from=wasm-libs-builder /workspace/crates/tools/wasmer/ crates/tools/wasmer/
 COPY --from=wasm-libs-builder /workspace/crates/wasm-libraries/ crates/wasm-libraries/
