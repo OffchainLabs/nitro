@@ -111,11 +111,8 @@ func (b *builder) validate() {
 	if b.validation && b.topology == TopologyL2Only {
 		panic("systest: WithValidation requires a parent chain")
 	}
-	if b.validator == validatorArbitrator && b.topology == TopologyStakingValidation {
-		panic("systest: WithArbitratorValidation covers the sequencer only and conflicts with WithStakingValidation")
-	}
-	if b.validator == validatorArbitrator && !b.validation {
-		panic("systest: WithArbitratorValidation requires WithValidation")
+	if b.validator == validatorArbitrator && !b.validates() {
+		panic("systest: WithArbitratorValidation requires a validating node")
 	}
 	if b.chainTipRecorder && !b.validates() {
 		panic("systest: WithChainTipBlockRecorder requires a validating node")

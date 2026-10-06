@@ -233,13 +233,20 @@ func TestValidationOptionPanics(t *testing.T) {
 }
 
 func TestArbitratorValidationStampsSpec(t *testing.T) {
-	b := newBuilder()
-	WithArbitratorValidation()(b)
-	WithL1()(b)
-	WithValidation()(b)
-	b.validate()
-	if got := b.freeze("").validator; got != validatorArbitrator {
-		t.Errorf("validator = %v, want arbitrator", got)
+	for name, opts := range map[string][]TestOption{
+		"sequencer": {WithL1(), WithValidation()},
+		"follower":  {WithMultiNode(FollowerValidates())},
+		"staker":    {WithStakingValidation()},
+	} {
+		b := newBuilder()
+		WithArbitratorValidation()(b)
+		for _, o := range opts {
+			o(b)
+		}
+		b.validate()
+		if got := b.freeze("").validator; got != validatorArbitrator {
+			t.Errorf("%s: validator = %v, want arbitrator", name, got)
+		}
 	}
 	jit := newBuilder()
 	WithL1()(jit)
@@ -255,15 +262,9 @@ func TestArbitratorValidationOptionPanics(t *testing.T) {
 		WithArbitratorValidation()(b)
 		WithArbitratorValidation()(b)
 	})
-	mustPanic(t, "WithArbitratorValidation requires WithValidation", func() {
+	mustPanic(t, "WithArbitratorValidation requires a validating node", func() {
 		b := newBuilder()
-		WithL1()(b)
-		WithArbitratorValidation()(b)
-		b.validate()
-	})
-	mustPanic(t, "conflicts with WithStakingValidation", func() {
-		b := newBuilder()
-		WithStakingValidation()(b)
+		WithMultiNode()(b)
 		WithArbitratorValidation()(b)
 		b.validate()
 	})

@@ -131,13 +131,7 @@ func machinesAvailable() (bool, error) {
 	return len(locator.ModuleRoots()) > 0, nil
 }
 
-// mustEnableValidation enables JIT validation, which every validating follower uses.
-func mustEnableValidation(t *testing.T, execCfg *gethexec.Config, nodeCfg *arbnode.Config, chainTipRecorder bool, missingMsg string) {
-	t.Helper()
-	mustEnableValidationWith(t, validatorJIT, execCfg, nodeCfg, chainTipRecorder, missingMsg)
-}
-
-func mustEnableValidationWith(t *testing.T, kind validatorKind, execCfg *gethexec.Config, nodeCfg *arbnode.Config, chainTipRecorder bool, missingMsg string) {
+func mustEnableValidation(t *testing.T, kind validatorKind, execCfg *gethexec.Config, nodeCfg *arbnode.Config, chainTipRecorder bool, missingMsg string) {
 	t.Helper()
 	ok, err := machinesAvailable()
 	if err != nil {

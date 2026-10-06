@@ -433,7 +433,7 @@ func FollowerSequences() FollowerOption {
 	return func(s *followerSpec) { s.sequences = true }
 }
 
-// FollowerValidates runs block validation (JIT) on this follower. WithValidation
+// FollowerValidates runs block validation on this follower. WithValidation
 // validates on the sequencer only.
 func FollowerValidates() FollowerOption {
 	return func(s *followerSpec) { s.validates = true }
@@ -452,8 +452,8 @@ func WithValidation() TestOption {
 	}
 }
 
-// WithArbitratorValidation makes WithValidation's validator run the arbitrator
-// instead of JIT. It conflicts with WithStakingValidation, whose staker stays on JIT.
+// WithArbitratorValidation makes every validating node in this test run the arbitrator
+// instead of JIT. Panics unless the test validates.
 func WithArbitratorValidation() TestOption {
 	return func(b *builder) {
 		if b.validator == validatorArbitrator {
