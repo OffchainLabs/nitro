@@ -17,6 +17,7 @@ use reth_chainspec::{
 };
 use reth_cli::chainspec::ChainSpecParser;
 use reth_network_peers::NodeRecord;
+use reth_primitives_traits::SealedHeader;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -46,6 +47,8 @@ pub struct ArbitrumChainConfig {
     pub genesis_block_num: u64,
     #[serde(default)]
     pub allow_debug_precompiles: bool,
+    #[serde(default)]
+    pub max_uncompressed_batch_size: u64,
 }
 
 impl ArbitrumChainConfig {
@@ -71,6 +74,150 @@ pub fn ensure_resolved(chain_spec: &ArbChainSpec, what: &str) -> eyre::Result<()
         "chain-info without embedded genesis {what}"
     );
     Ok(())
+}
+
+pub(crate) fn ensure_chain_config_compatible(
+    existing: &ChainConfig,
+    new: &ChainConfig,
+    head_block: u64,
+    head_timestamp: u64,
+) -> eyre::Result<()> {
+    ensure!(
+        existing.chain_id == new.chain_id,
+        "chain id {} does not match {}",
+        new.chain_id,
+        existing.chain_id
+    );
+
+    let existing_arbitrum = ArbitrumChainConfig::from_chain_config(existing)?;
+    let new_arbitrum = ArbitrumChainConfig::from_chain_config(new)?;
+    ensure!(
+        existing_arbitrum.genesis_block_num == new_arbitrum.genesis_block_num,
+        "incompatible arbitrum GenesisBlockNum: existing {}, new {}",
+        existing_arbitrum.genesis_block_num,
+        new_arbitrum.genesis_block_num
+    );
+    ensure!(
+        existing_arbitrum.max_uncompressed_batch_size == new_arbitrum.max_uncompressed_batch_size,
+        "incompatible arbitrum MaxUncompressedBatchSize: existing {}, new {}",
+        existing_arbitrum.max_uncompressed_batch_size,
+        new_arbitrum.max_uncompressed_batch_size
+    );
+
+    for (name, existing_fork, new_fork) in [
+        ("Homestead", existing.homestead_block, new.homestead_block),
+        ("DAO", existing.dao_fork_block, new.dao_fork_block),
+        ("EIP-150", existing.eip150_block, new.eip150_block),
+        ("EIP-155", existing.eip155_block, new.eip155_block),
+        ("EIP-158", existing.eip158_block, new.eip158_block),
+        ("Byzantium", existing.byzantium_block, new.byzantium_block),
+        (
+            "Constantinople",
+            existing.constantinople_block,
+            new.constantinople_block,
+        ),
+        ("Istanbul", existing.istanbul_block, new.istanbul_block),
+        (
+            "Muir Glacier",
+            existing.muir_glacier_block,
+            new.muir_glacier_block,
+        ),
+        ("Berlin", existing.berlin_block, new.berlin_block),
+        ("London", existing.london_block, new.london_block),
+        (
+            "Arrow Glacier",
+            existing.arrow_glacier_block,
+            new.arrow_glacier_block,
+        ),
+        (
+            "Gray Glacier",
+            existing.gray_glacier_block,
+            new.gray_glacier_block,
+        ),
+        (
+            "Merge netsplit",
+            existing.merge_netsplit_block,
+            new.merge_netsplit_block,
+        ),
+    ] {
+        ensure_fork_compatible(name, existing_fork, new_fork, head_block)?;
+    }
+
+    if existing
+        .dao_fork_block
+        .is_some_and(|fork| fork <= head_block)
+    {
+        ensure!(
+            existing.dao_fork_support == new.dao_fork_support,
+            "incompatible DAO fork support flag"
+        );
+    }
+
+    if fork_is_incompatible(existing.petersburg_block, new.petersburg_block, head_block)
+        && fork_is_incompatible(
+            existing.constantinople_block,
+            new.petersburg_block,
+            head_block,
+        )
+    {
+        bail!(
+            "incompatible Petersburg fork block: existing {:?}, new {:?}",
+            existing.petersburg_block,
+            new.petersburg_block
+        );
+    }
+
+    let existing_ubt = extra_fork_time(existing, "ubtTime")?;
+    let new_ubt = extra_fork_time(new, "ubtTime")?;
+    let existing_amsterdam = extra_fork_time(existing, "amsterdamTime")?;
+    let new_amsterdam = extra_fork_time(new, "amsterdamTime")?;
+    let existing_bogota = extra_fork_time(existing, "bogotaTime")?;
+    let new_bogota = extra_fork_time(new, "bogotaTime")?;
+    for (name, existing_fork, new_fork) in [
+        ("Shanghai", existing.shanghai_time, new.shanghai_time),
+        ("Cancun", existing.cancun_time, new.cancun_time),
+        ("Prague", existing.prague_time, new.prague_time),
+        ("Osaka", existing.osaka_time, new.osaka_time),
+        ("UBT", existing_ubt, new_ubt),
+        ("BPO1", existing.bpo1_time, new.bpo1_time),
+        ("BPO2", existing.bpo2_time, new.bpo2_time),
+        ("BPO3", existing.bpo3_time, new.bpo3_time),
+        ("BPO4", existing.bpo4_time, new.bpo4_time),
+        ("BPO5", existing.bpo5_time, new.bpo5_time),
+        ("Amsterdam", existing_amsterdam, new_amsterdam),
+        ("Bogota", existing_bogota, new_bogota),
+    ] {
+        ensure_fork_compatible(name, existing_fork, new_fork, head_timestamp)?;
+    }
+
+    Ok(())
+}
+
+fn extra_fork_time(config: &ChainConfig, field: &str) -> eyre::Result<Option<u64>> {
+    config
+        .extra_fields
+        .get_deserialized::<Option<u64>>(field)
+        .transpose()
+        .map(Option::flatten)
+        .map_err(|err| eyre!("invalid {field}: {err}"))
+}
+
+fn ensure_fork_compatible(
+    name: &str,
+    existing: Option<u64>,
+    new: Option<u64>,
+    head: u64,
+) -> eyre::Result<()> {
+    ensure!(
+        !fork_is_incompatible(existing, new, head),
+        "incompatible {name} fork: existing {existing:?}, new {new:?}"
+    );
+    Ok(())
+}
+
+fn fork_is_incompatible(existing: Option<u64>, new: Option<u64>, head: u64) -> bool {
+    (existing.is_some_and(|fork| fork <= head) || new.is_some_and(|fork| fork <= head))
+        && existing != new
 }
 
 impl ArbChainSpec {
@@ -122,6 +269,22 @@ impl ArbChainSpec {
 
     pub(crate) fn allow_debug_precompiles(&self) -> bool {
         self.arbitrum.allow_debug_precompiles
+    }
+
+    pub(crate) fn from_stored_genesis(
+        chain_config: ChainConfig,
+        genesis_header: SealedHeader<Header>,
+    ) -> eyre::Result<Arc<Self>> {
+        let arbitrum = ArbitrumChainConfig::from_chain_config(&chain_config)?;
+        let mut chain_spec = ChainSpec::from_genesis(Genesis {
+            config: chain_config,
+            ..Default::default()
+        });
+        chain_spec.genesis_header = genesis_header;
+        Ok(Arc::new(Self {
+            inner: ArbChainSpecInner::Resolved(Box::new(chain_spec)),
+            arbitrum,
+        }))
     }
 
     fn resolved_chain_spec(&self) -> &ChainSpec {
@@ -359,6 +522,8 @@ impl ChainSpecParser for ArbChainSpecParser {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use serde_json::json;
 
     use super::*;
@@ -561,5 +726,87 @@ mod tests {
         .expect_err("Ethereum chain spec must be rejected");
 
         assert!(error.to_string().contains("no arbitrum settings"));
+    }
+
+    #[test]
+    fn stored_chain_spec_uses_canonical_header() {
+        let chain_config = serde_json::from_value(embedded_chain_info()["chain-config"].clone())
+            .expect("chain config");
+        let header = SealedHeader::seal_slow(Header {
+            state_root: B256::repeat_byte(0x44),
+            ..Default::default()
+        });
+        let expected_hash = header.hash();
+
+        let resolved =
+            ArbChainSpec::from_stored_genesis(chain_config, header).expect("stored chain spec");
+
+        assert_eq!(resolved.genesis_hash(), expected_hash);
+        assert_eq!(
+            resolved.genesis_header().state_root,
+            B256::repeat_byte(0x44)
+        );
+    }
+
+    #[test]
+    fn representational_chain_config_differences_are_compatible() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../cmd/chaininfo/arbitrum_chain_info.json");
+        let raw = std::fs::read_to_string(path).expect("read Go chain-info");
+        let entries: Value = serde_json::from_str(&raw).expect("parse Go chain-info JSON");
+        let official: ChainConfig = serde_json::from_value(entries[0]["chain-config"].clone())
+            .expect("parse official Arb1 chain config");
+
+        let mut go_marshaled = serde_json::to_value(&official).expect("serialize chain config");
+        let fields = go_marshaled.as_object_mut().expect("chain config object");
+        assert!(fields.shift_remove("eip150Hash").is_some());
+        fields.insert(
+            "depositContractAddress".into(),
+            Value::String(Address::ZERO.to_string()),
+        );
+        let go_marshaled = serde_json::from_value(go_marshaled).expect("Go-style chain config");
+
+        ensure_chain_config_compatible(&official, &go_marshaled, u64::MAX, u64::MAX)
+            .expect("representational differences must be ignored");
+    }
+
+    #[test]
+    fn future_fork_changes_are_compatible_until_activation() {
+        let existing =
+            ArbChainSpecParser::parse(&embedded_chain_info().to_string()).expect("chain-info");
+        let mut new = existing.chain_config().clone();
+        new.cancun_time = Some(100);
+
+        ensure_chain_config_compatible(existing.chain_config(), &new, 0, 99)
+            .expect("future fork change");
+        let error = ensure_chain_config_compatible(existing.chain_config(), &new, 0, 100)
+            .expect_err("active fork change must be rejected");
+        assert!(error.to_string().contains("Cancun"));
+    }
+
+    #[test]
+    fn flattened_future_fork_changes_are_compatible_until_activation() {
+        let existing =
+            ArbChainSpecParser::parse(&embedded_chain_info().to_string()).expect("chain-info");
+
+        for (field, name) in [
+            ("ubtTime", "UBT"),
+            ("amsterdamTime", "Amsterdam"),
+            ("bogotaTime", "Bogota"),
+        ] {
+            let mut new = existing.chain_config().clone();
+            new.extra_fields
+                .insert_value(field.to_owned(), 100u64)
+                .expect("insert future fork");
+
+            ensure_chain_config_compatible(existing.chain_config(), &new, 0, 99)
+                .expect("future fork change");
+            let error = ensure_chain_config_compatible(existing.chain_config(), &new, 0, 100)
+                .expect_err("active fork change must be rejected");
+            assert!(
+                error.to_string().contains(name),
+                "expected {name} in error: {error}"
+            );
+        }
     }
 }

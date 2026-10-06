@@ -896,6 +896,12 @@ func (s *Sequencer) ForwardTarget() string {
 }
 
 func (s *Sequencer) ForwardTo(url string) error {
+	err := s.setForwardTarget(url)
+	s.resetFilteredTxWaitMetric()
+	return err
+}
+
+func (s *Sequencer) setForwardTarget(url string) error {
 	s.forwarderMutex.Lock()
 	defer s.forwarderMutex.Unlock()
 	if s.forwarder != nil {
@@ -941,7 +947,14 @@ func (s *Sequencer) Pause() {
 	}
 	s.isActive = false
 	s.forwarderMutex.Unlock()
+	s.resetFilteredTxWaitMetric()
+}
+
+// resetFilteredTxWaitMetric zeroes filtered_tx_wait_seconds once this node stops sequencing.
+// It first waits for any running StartSequencing call so that call can't overwrite the 0.
+func (s *Sequencer) resetFilteredTxWaitMetric() {
 	s.waitForInFlightSequencingTurn()
+	delayedSequencerFilteredTxWaitSeconds.Update(0)
 }
 
 // waitForInFlightSequencingTurn returns once no sequencing turn is running. A caller that clears
@@ -951,7 +964,14 @@ func (s *Sequencer) waitForInFlightSequencingTurn() {
 	defer s.createBlockMutex.Unlock()
 }
 
-var ErrNoSequencer = errors.New("sequencer temporarily not available")
+const noSequencerErrorCode = -32010
+
+type noSequencerError struct{}
+
+func (noSequencerError) Error() string  { return "sequencer temporarily not available" }
+func (noSequencerError) ErrorCode() int { return noSequencerErrorCode }
+
+var ErrNoSequencer error = noSequencerError{}
 
 // ErrNotChosenSequencer reports an active sequencer whose consensus lockout
 // deadline has passed: it is no longer the chosen sequencer and commits would
@@ -1899,6 +1919,7 @@ func (s *Sequencer) StartSequencing(ctx context.Context) (*execution.SequencedMs
 	if !s.IsActive() {
 		return nil, min(config.PollInterval, config.MaxBlockSpeed)
 	}
+	s.execEngine.updateFilteredTxWaitMetric()
 
 	now := time.Now()
 	turn, wait := decideSequencingTurn(

@@ -515,6 +515,9 @@ func CreateExternalL1(t *testing.T, ctx context.Context, params ExternalL1Params
 		// Reorg tests deliberately rewind further than the default 32-block
 		// engine API limit.
 		"--engine.maxreorgdepth", "0",
+		// Otherwise geth's local-transaction tracker resubmits every transaction
+		// a reorg rolled back, on a timer, long after the test sent it.
+		"--txpool.nolocals",
 		"--datadir", dataDir,
 		"--ipcpath", ipcPath,
 		"--verbosity", "4",

@@ -12,6 +12,14 @@ use crate::{GuestPtr, MemAccess};
 #[derive(Debug)]
 pub struct WavmioError(pub String);
 
+impl core::fmt::Display for WavmioError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl core::error::Error for WavmioError {}
+
 impl From<String> for WavmioError {
     fn from(s: String) -> Self {
         Self(s)

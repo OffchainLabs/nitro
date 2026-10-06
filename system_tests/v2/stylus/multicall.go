@@ -58,3 +58,20 @@ func multicallAppendStore(args []byte, key, value common.Hash, emitLog bool, not
 	args = append(args, key.Bytes()...)
 	return append(args, value.Bytes()...)
 }
+
+func multicallAppendLoad(args []byte, key common.Hash, emitLog bool) []byte {
+	var action byte = 0x11
+	if emitLog {
+		action |= 0x08
+	}
+	args[0] += 1
+	args = binary.BigEndian.AppendUint32(args, 1+32) // length
+	args = append(args, action)
+	return append(args, key.Bytes()...)
+}
+
+func multicallAppendClearCache(args []byte) []byte {
+	args[0] += 1
+	args = binary.BigEndian.AppendUint32(args, 1) // length
+	return append(args, 0x20)
+}
