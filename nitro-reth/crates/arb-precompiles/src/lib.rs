@@ -314,14 +314,6 @@ pub fn init_precompile_gas_pure(
     charge_l2_calldata(gas_used, ctx, args_cost);
 }
 
-fn check_precompile_version(ctx: &ArbPrecompileCtx, min_version: u64) -> Option<PrecompileResult> {
-    if ctx.block.arbos_version < min_version {
-        Some(Ok(PrecompileOutput::new(0, Default::default())))
-    } else {
-        None
-    }
-}
-
 /// Pre-dispatch error: consumes all supplied gas and reverts.
 fn burn_all_revert(gas_limit: u64) -> PrecompileResult {
     Ok(PrecompileOutput::new_reverted(
