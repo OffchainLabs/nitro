@@ -43,7 +43,6 @@ import (
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/util/arbmath"
 	"github.com/offchainlabs/nitro/util/sqsclient"
-	testflag "github.com/offchainlabs/nitro/util/testhelpers/flag"
 )
 
 // CheckCommonReportFields asserts FilteredTxReport fields common to every reporter (prechecker, delayed sequencer, regular sequencer).
@@ -343,23 +342,14 @@ func verifyCascadingRedeemFiltered(t *testing.T, ctx context.Context, builder *N
 	return submissionReceipt
 }
 
-// setupFilteredTxTestBuilder creates a NodeBuilder configured for delayed message filtering tests.
-// getDelayedCount reads the delayed message count from whichever inbox-tracking
-// component the node runs: when message extraction is enabled the node has a
-// MessageExtractor and no InboxTracker (see createNodeImpl), and vice versa.
 func getDelayedCount(t *testing.T, node *arbnode.Node) uint64 {
 	t.Helper()
-	var count uint64
-	var err error
-	if node.MessageExtractor != nil {
-		count, err = node.MessageExtractor.GetDelayedCount()
-	} else {
-		count, err = node.InboxTracker.GetDelayedCount()
-	}
+	count, err := node.InboxTracker.GetDelayedCount()
 	require.NoError(t, err)
 	return count
 }
 
+// setupFilteredTxTestBuilder creates a NodeBuilder configured for delayed message filtering tests.
 func setupFilteredTxTestBuilder(t *testing.T, ctx context.Context) *NodeBuilder {
 	t.Helper()
 
@@ -592,14 +582,6 @@ func TestDelayedMessageFilterBypass(t *testing.T) {
 // message processing resumes as soon as its onchain-filter condition is met, regardless of a later
 // message's finality.
 func TestDelayedMessageFilterResumeNotBlockedByLaterUnfinalizedMessage(t *testing.T) {
-	if *testflag.MelFlag {
-		// Under message extraction the delayed sequencer never records
-		// waitingForFinalizedBlock for the later message while halted on the
-		// filtered one, so this test's phase-B precondition fails. Whether that
-		// is a MEL finality-tracking gap or expected behavior needs a separate
-		// investigation; until then this test only covers the InboxTracker path.
-		t.Skip("delayed-sequencer finality tracking under message extraction needs investigation")
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 

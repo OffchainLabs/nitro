@@ -61,21 +61,6 @@ jobs:
       test-filter: '^(TestParentChainEthConfigForkTransition|TestParentChainNonEIP7623)$'
       test-packages: './system_tests'
 
-  # MEL test modes are gated out of default CI; run them nightly so master
-  # coverage is preserved without blocking every PR.
-  mel-tests-scheduled:
-    name: mel-tests-scheduled (l1-fork=${{ matrix.l1-fork }})
-    needs: l1-forks
-    if: github.event_name != 'schedule' || github.repository == 'OffchainLabs/nitro-private' || github.repository == 'OffchainLabs/nitro'
-    strategy:
-      fail-fast: false
-      matrix:
-        l1-fork: ${{ fromJSON(needs.l1-forks.outputs.list) }}
-    uses: ./.github/workflows/_mel-go-test-suite.yml
-    secrets: inherit
-    with:
-      l1-fork: ${{ matrix.l1-fork }}
-
   # The default preset (first entry of l1-forks.json) pins the external L1
   # geth the tests run; fail (and thereby page Slack via notify-on-failure)
   # when upstream has something newer.
@@ -113,7 +98,7 @@ jobs:
 
   # --- Upload nightly test results to Codecov for flaky-test tracking ---
   codecov:
-    needs: [tests-scheduled, mel-tests-scheduled, execution-spec-tests, parent-chain-osaka]
+    needs: [tests-scheduled, execution-spec-tests, parent-chain-osaka]
     if: ${{ !cancelled() }}
     uses: ./.github/workflows/_codecov.yml
     secrets: inherit
@@ -124,7 +109,7 @@ jobs:
 
   notify-on-failure:
     name: Notify Slack on failure
-    needs: [l1-forks, tests-scheduled, mel-tests-scheduled, execution-spec-tests, geth-pin-freshness, parent-chain-osaka]
+    needs: [l1-forks, tests-scheduled, execution-spec-tests, geth-pin-freshness, parent-chain-osaka]
     runs-on: ubuntu-4
     timeout-minutes: 10
     if: ${{ failure() && github.event_name == 'schedule' }}

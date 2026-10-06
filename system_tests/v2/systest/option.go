@@ -278,8 +278,8 @@ func WithoutChainOwner() TestOption {
 	}
 }
 
-// WithExclusive runs the test alone, for a test that changes process-wide
-// state other tests read. Panics if applied twice.
+// WithExclusive runs the test alone, for a test that measures wall-clock timing
+// or changes process-wide state other tests read. Panics if applied twice.
 func WithExclusive() TestOption {
 	return func(b *builder) {
 		if b.exclusive {
