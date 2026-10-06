@@ -6,6 +6,7 @@ mod error;
 #[cfg(test)]
 pub(crate) mod fixture;
 
+use alloy_consensus::Header;
 use alloy_primitives::{Address, B256, Bytes};
 use alloy_trie::EMPTY_ROOT_HASH;
 pub use error::BlockStateError;
@@ -27,10 +28,10 @@ use crate::{
 #[derive(Debug)]
 pub struct BlockStateDb<R> {
     resolver: R,
-    state_root: B256,
-    last_number: u64,
+    /// The last block's header, whose state root every read walks from.
+    last: Header,
     /// Block hashes walking back from the last block: `ancestors[i]` is the
-    /// hash of block `last_number - i`. Grown on demand by `block_hash`.
+    /// hash of block `last.number - i`. Grown on demand by `block_hash`.
     ancestors: Vec<B256>,
     /// Storage roots already walked to, so a second slot of the same account
     /// skips the state-trie walk. The state root never changes, so nothing
@@ -47,21 +48,25 @@ impl<R: PreimageResolver> BlockStateDb<R> {
         let last = resolve_header(&mut resolver, last_block_hash)?;
         Ok(Self {
             resolver,
-            state_root: last.state_root,
-            last_number: last.number,
+            last,
             ancestors: vec![last_block_hash],
             storage_roots: AddressMap::default(),
         })
     }
 
+    /// The header of the block whose state this is.
+    pub fn header(&self) -> &Header {
+        &self.last
+    }
+
     /// The state root every read is walked from.
     pub fn state_root(&self) -> B256 {
-        self.state_root
+        self.last.state_root
     }
 
     /// The number of the block whose state this is.
     pub fn last_block_number(&self) -> u64 {
-        self.last_number
+        self.last.number
     }
 
     /// The oracle every read goes through.
@@ -84,7 +89,7 @@ impl<R: PreimageResolver> BlockStateDb<R> {
         if let Some(root) = self.storage_roots.get(&address) {
             return Ok(*root);
         }
-        let root = storage_root_of(&mut self.resolver, self.state_root, address)?;
+        let root = storage_root_of(&mut self.resolver, self.last.state_root, address)?;
         self.storage_roots.insert(address, root);
         Ok(root)
     }
@@ -95,7 +100,7 @@ impl<R: PreimageResolver> Database for BlockStateDb<R> {
 
     /// The account leaf, without its code: revm asks for that by hash.
     fn basic(&mut self, address: Address) -> Result<Option<AccountInfo>, Self::Error> {
-        let leaf = trie_account_of(&mut self.resolver, self.state_root, address)?;
+        let leaf = trie_account_of(&mut self.resolver, self.last.state_root, address)?;
         // The leaf names the storage root; keep it so `storage` skips the
         // state-trie walk revm would otherwise trigger right after `basic`.
         self.storage_roots.insert(
@@ -151,7 +156,7 @@ impl<R: PreimageResolver> Database for BlockStateDb<R> {
     /// step asks for the whole 255-block window, and the wasm host traps on a
     /// missing header, so a recording must hold every header in that window.
     fn block_hash(&mut self, number: u64) -> Result<B256, Self::Error> {
-        let last_number = self.last_number;
+        let last_number = self.last.number;
         let Some(steps) = last_number.checked_sub(number) else {
             return Err(BlockStateError::NotAnAncestor {
                 number,
@@ -192,6 +197,17 @@ mod tests {
         record_preimage,
         test_utils::{CountingResolver, file_header},
     };
+
+    /// MEL reads more than the state root off the pinned header, so the
+    /// database keeps the whole of it.
+    #[test]
+    fn open_keeps_the_header_it_pinned() {
+        let (preimages, last) = recorded(9);
+        let db = BlockStateDb::open(preimages, last).unwrap();
+        assert_eq!(db.header().hash_slow(), last);
+        assert_eq!(db.header().number, 9);
+        assert_eq!(db.header().state_root, db.state_root());
+    }
 
     #[test]
     fn basic_returns_the_account_leaf_without_code() {
