@@ -7,8 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"sync"
 	"testing"
@@ -1124,4 +1126,54 @@ func TestBroadcasterRequestedSequenceNumber(t *testing.T) {
 func Require(t *testing.T, err error, printables ...interface{}) {
 	t.Helper()
 	testhelpers.RequireImpl(t, err, printables...)
+}
+
+func TestConnectReportsRateLimit(t *testing.T) {
+	logHandler := testhelpers.InitTestLog(t, slog.LevelDebug)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "3600")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer server.Close()
+
+	broadcastClient, err := newTestBroadcastClient(DefaultTestConfig, server.Listener.Addr(), 0, 0, nil, nil, make(chan error, 10), nil, t)
+	Require(t, err)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_, err = broadcastClient.connect(ctx, 0)
+	if err == nil {
+		t.Fatal("expected connect to fail against a 429 handshake")
+	}
+	var statusErr ws.StatusError
+	if !errors.As(err, &statusErr) {
+		t.Fatalf("rejected handshake is not a ws.StatusError: %T %v", err, err)
+	}
+	if int(statusErr) != http.StatusTooManyRequests {
+		t.Errorf("got status %d, want %d", int(statusErr), http.StatusTooManyRequests)
+	}
+	if !logHandler.WasLoggedAtLevel("rate limit exceeded", slog.LevelError) {
+		t.Error("rate limit was not reported to the operator")
+	}
+}
+func TestConnectDoesNotReportRateLimitForOtherRejections(t *testing.T) {
+	logHandler := testhelpers.InitTestLog(t, slog.LevelDebug)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+
+	broadcastClient, err := newTestBroadcastClient(DefaultTestConfig, server.Listener.Addr(), 0, 0, nil, nil, make(chan error, 10), nil, t)
+	Require(t, err)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err = broadcastClient.connect(ctx, 0); err == nil {
+		t.Fatal("expected connect to fail against a 503 handshake")
+	}
+	if logHandler.WasLoggedAtLevel("rate limit exceeded", slog.LevelError) {
+		t.Error("a 503 was misreported as a rate limit, telling operators to run a local relay")
+	}
 }

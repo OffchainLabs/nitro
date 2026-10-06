@@ -326,9 +326,10 @@ func (bc *BroadcastClient) connect(ctx context.Context, nextSeqNum arbutil.Messa
 		return nil, err
 	}
 	if err != nil {
-		connectionRejectedError := &ws.ConnectionRejectedError{}
-		if errors.As(err, &connectionRejectedError) && connectionRejectedError.StatusCode() == 429 {
-			log.Error("rate limit exceeded, please run own local relay because too many nodes are connecting to feed from same IP address", "err", err)
+		var statusErr ws.StatusError
+		if errors.As(err, &statusErr) && int(statusErr) == http.StatusTooManyRequests {
+			log.Error("rate limit exceeded, please run own local relay because too many nodes are connecting to feed from same IP address",
+				"url", bc.websocketUrl, "err", err)
 		}
 		return nil, fmt.Errorf("broadcast client unable to connect: %w", err)
 	}
