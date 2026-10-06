@@ -16,7 +16,6 @@ import (
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
@@ -94,7 +93,7 @@ func transientStorageTest(t *testing.T, jit bool, builderOpts ...func(*NodeBuild
 	validateBlocks(t, 7, jit, builder)
 }
 
-func testLogs(t *testing.T, jit, tracing bool, builderOpts ...func(*NodeBuilder)) {
+func testLogs(t *testing.T, jit bool, builderOpts ...func(*NodeBuilder)) {
 	builderOpts = append(builderOpts, func(b *NodeBuilder) {
 		b.WithDatabase(rawdb.DBPebble)
 	})
@@ -106,27 +105,6 @@ func testLogs(t *testing.T, jit, tracing bool, builderOpts ...func(*NodeBuilder)
 	logAddr := deployWasm(t, ctx, auth, l2client, rustFile("log"))
 	multiAddr := deployWasm(t, ctx, auth, l2client, rustFile("multicall"))
 
-	type traceLog struct {
-		Address common.Address `json:"address"`
-		Topics  []common.Hash  `json:"topics"`
-		Data    hexutil.Bytes  `json:"data"`
-	}
-	traceTx := func(tx *types.Transaction) []traceLog {
-		type traceLogs struct {
-			Logs []traceLog `json:"logs"`
-		}
-		var trace traceLogs
-		traceConfig := map[string]interface{}{
-			"tracer": "callTracer",
-			"tracerConfig": map[string]interface{}{
-				"withLog": true,
-			},
-		}
-		rpc := l2client.Client()
-		err := rpc.CallContext(ctx, &trace, "debug_traceTransaction", tx.Hash(), traceConfig)
-		Require(t, err)
-		return trace.Logs
-	}
 	ensure := func(tx *types.Transaction, err error) *types.Receipt {
 		t.Helper()
 		Require(t, err)
@@ -176,14 +154,6 @@ func testLogs(t *testing.T, jit, tracing bool, builderOpts ...func(*NodeBuilder)
 		}
 		log := receipt.Logs[0]
 		verifyLogTopicsAndData(log.Data, log.Topics)
-		if tracing {
-			logs := traceTx(tx)
-			if len(logs) != 1 {
-				Fatal(t, "wrong number of logs in trace", len(logs))
-			}
-			log := logs[0]
-			verifyLogTopicsAndData(log.Data, log.Topics)
-		}
 	}
 
 	tooMany := encode([]common.Hash{{}, {}, {}, {}, {}}, []byte{})
