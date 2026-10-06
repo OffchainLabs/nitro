@@ -28,7 +28,6 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
-	"github.com/stretchr/testify/require"
 
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi"
@@ -3231,53 +3230,6 @@ func confirmLatestBlock(ctx context.Context, t *testing.T, l1Info *BlockchainTes
 	for i := 0; i < 32; i++ {
 		SendWaitTestTransactions(t, ctx, backend, []*types.Transaction{
 			l1Info.PrepareTx("Faucet", "Faucet", 30000, big.NewInt(1e12), nil),
-		})
-	}
-}
-
-func getLookupL2Tx(t *testing.T, ctx context.Context, delayedBridge *arbnode.DelayedBridge) func(*types.Receipt) *types.Transaction {
-	return func(l1Receipt *types.Receipt) *types.Transaction {
-		messages, err := delayedBridge.LookupMessagesInRange(ctx, l1Receipt.BlockNumber, l1Receipt.BlockNumber, nil)
-		Require(t, err)
-		if len(messages) == 0 {
-			Fatal(t, "didn't find message for submission")
-		}
-		var submissionTxs []*types.Transaction
-		msgTypes := map[uint8]bool{
-			arbostypes.L1MessageType_SubmitRetryable: true,
-			arbostypes.L1MessageType_EthDeposit:      true,
-			arbostypes.L1MessageType_L2Message:       true,
-		}
-		txTypes := map[uint8]bool{
-			types.ArbitrumSubmitRetryableTxType: true,
-			types.ArbitrumDepositTxType:         true,
-			types.ArbitrumContractTxType:        true,
-		}
-		for _, message := range messages {
-			if !msgTypes[message.Message.Header.Kind] {
-				continue
-			}
-			txs, buildOnError, err := arbos.ParseL2Transactions(message.Message, chaininfo.ArbitrumDevTestChainConfig().ChainID, params.MaxDebugArbosVersionSupported)
-			Require(t, err)
-			require.True(t, buildOnError)
-			for _, tx := range txs {
-				if txTypes[tx.Type()] {
-					submissionTxs = append(submissionTxs, tx)
-				}
-			}
-		}
-		if len(submissionTxs) != 1 {
-			Fatal(t, "expected 1 tx from submission, found", len(submissionTxs))
-		}
-		return submissionTxs[0]
-	}
-}
-
-func waitForL1DelayBlocks(t *testing.T, builder *NodeBuilder) {
-	// sending l1 messages creates l1 blocks.. make enough to get that delayed inbox message in
-	for i := 0; i < 30; i++ {
-		builder.L1.SendWaitTestTransactions(t, []*types.Transaction{
-			builder.L1Info.PrepareTx("Faucet", "User", 30000, big.NewInt(1e12), nil),
 		})
 	}
 }
