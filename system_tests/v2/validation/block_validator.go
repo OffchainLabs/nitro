@@ -18,6 +18,8 @@ import (
 var blockValidatorTests = []systest.Scenario{
 	systest.Test(testRunBlockValidatorSimple, systest.WithL1(), systest.WithValidation()),
 	systest.Test(testRunBlockValidatorSimple, systest.Named("BlockValidatorSimpleArbitrator"), systest.WithL1(), systest.WithValidation(), systest.WithArbitratorValidation()),
+	systest.Test(testRunBlockValidatorSimple, systest.Named("BlockValidatorSimpleChainTip"), systest.WithL1(), systest.WithValidation(),
+		systest.WithChainTipBlockRecorder(), systest.WithStateScheme(systest.StateSchemeHash)),
 	systest.Test(testRunStakingValidation, systest.WithStakingValidation()),
 	systest.Test(testRunFollowerValidates, systest.WithMultiNode(systest.FollowerValidates())),
 }

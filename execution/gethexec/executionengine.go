@@ -987,7 +987,6 @@ func (s *ExecutionEngine) shouldAttemptWhileWaitingForFilteredTx() bool {
 
 	now := time.Now()
 	waitDuration := now.Sub(s.waitingForFilteredTx.FirstSeen)
-	delayedSequencerFilteredTxWaitSeconds.Update(int64(waitDuration.Seconds()))
 	if now.Sub(s.waitingForFilteredTx.LastLogTime) >= filteredTxLogInterval {
 		logLevel := log.Warn
 		if waitDuration > 1*time.Hour {
@@ -1056,9 +1055,7 @@ func (s *ExecutionEngine) clearFilteredTxWaitState() {
 		"txHashes", s.waitingForFilteredTx.TxHashes,
 		"delayedMsgIdx", s.waitingForFilteredTx.DelayedMsgIdx,
 		"waitedFor", time.Since(s.waitingForFilteredTx.FirstSeen))
-	s.waitingForFilteredTx = nil
-	s.waitingForFilteredTxFeed.Notify()
-	delayedSequencerFilteredTxWaitSeconds.Update(0)
+	s.dropFilteredTxWaitState()
 }
 
 // dropFilteredTxWaitState clears the wait without the resume log, since a queue
@@ -1069,6 +1066,17 @@ func (s *ExecutionEngine) dropFilteredTxWaitState() {
 	}
 	s.waitingForFilteredTx = nil
 	s.waitingForFilteredTxFeed.Notify()
+	delayedSequencerFilteredTxWaitSeconds.Update(0)
+}
+
+func (s *ExecutionEngine) updateFilteredTxWaitMetric() {
+	s.delayedMsgsMutex.Lock()
+	defer s.delayedMsgsMutex.Unlock()
+	if s.waitingForFilteredTx == nil {
+		delayedSequencerFilteredTxWaitSeconds.Update(0)
+		return
+	}
+	delayedSequencerFilteredTxWaitSeconds.Update(int64(time.Since(s.waitingForFilteredTx.FirstSeen).Seconds()))
 }
 
 func (s *ExecutionEngine) sequenceDelayedMessageWithBlockMutex(message *arbostypes.L1IncomingMessage, delayedMsgIdx uint64) (*execution.SequencedMsg, error) {
