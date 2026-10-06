@@ -6237,6 +6237,7 @@ dependencies = [
  "alloy-rlp",
  "alloy-trie",
  "arb-chain-state",
+ "thiserror 2.0.18",
 ]
 
 [[package]]

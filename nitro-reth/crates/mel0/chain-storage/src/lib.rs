@@ -9,6 +9,7 @@
 
 #![cfg_attr(not(test), warn(unused_crate_dependencies))]
 
+mod config;
 mod read;
 mod slots;
 
@@ -16,6 +17,7 @@ mod slots;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test_utils;
 
+pub use config::{ConfigReadError, bridge_address};
 pub use read::{AccumulatorReader, AccumulatorReads, AccumulatorRequest};
 pub use slots::{
     BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_ROLLUP_ADDR_SLOT,
