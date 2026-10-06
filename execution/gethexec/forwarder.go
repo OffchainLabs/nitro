@@ -285,10 +285,11 @@ func (f *TxForwarder) PrimaryTarget() string {
 }
 
 // terminalError returns nil when the next target should be tried. An rpc.Error is the peer's answer
-// to the request, not a failure to reach it, so no other target should be offered the submission.
+// to the request, not a failure to reach it, so no other target should be offered the submission,
+// unless the peer answered that it isn't sequencing.
 func terminalError(ctx context.Context, err error) error {
 	var answer rpc.Error
-	if errors.As(err, &answer) {
+	if errors.As(err, &answer) && !isNoSequencerAnswer(answer) {
 		return answer
 	}
 
@@ -298,6 +299,10 @@ func terminalError(ctx context.Context, err error) error {
 	}
 
 	return nil
+}
+
+func isNoSequencerAnswer(answer rpc.Error) bool {
+	return answer.ErrorCode() == noSequencerErrorCode && answer.Error() == ErrNoSequencer.Error()
 }
 
 type TxDropper struct{}

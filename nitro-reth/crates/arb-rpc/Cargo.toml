@@ -20,7 +20,6 @@ arb-alloy-consensus = { workspace = true }
 arb-chainspec = { workspace = true }
 arb-errors = { workspace = true }
 arb-evm = { workspace = true }
-arb-mel-types = { workspace = true }
 arb-precompiles = { workspace = true }
 arb-primitives = { workspace = true }
 arb-storage = { workspace = true }

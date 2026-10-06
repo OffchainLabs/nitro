@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
 
@@ -543,5 +544,43 @@ func TestSequencerDoesntBlockWithoutTransactions(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("StartSequencing blocked without transactions")
+	}
+}
+
+func TestDeactivationResetsFilteredTxWaitMetric(t *testing.T) {
+	for name, deactivate := range map[string]func(*Sequencer){
+		"Pause": func(seq *Sequencer) { seq.Pause() },
+		"ForwardTo": func(seq *Sequencer) {
+			if err := seq.ForwardTo("http://127.0.0.1:1"); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			engine := &ExecutionEngine{}
+			configFetcher := func() *SequencerConfig { c := DefaultSequencerConfig; return &c }
+			seq, err := NewSequencer(engine, nil, configFetcher, nil, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seq.StopWaiter.Start(context.Background(), seq)
+			defer seq.StopWaiter.StopOnly()
+			seq.Activate()
+			haltFilteredTx(engine, []common.Hash{{1}})
+			engine.delayedMsgsMutex.Lock()
+			engine.waitingForFilteredTx.FirstSeen = time.Now().Add(-time.Minute)
+			engine.delayedMsgsMutex.Unlock()
+			engine.updateFilteredTxWaitMetric()
+			if got := delayedSequencerFilteredTxWaitSeconds.Snapshot().Value(); got < 60 {
+				t.Fatalf("while halted: filtered_tx_wait_seconds=%d, want at least 60", got)
+			}
+			deactivate(seq)
+			if seq.IsActive() {
+				t.Fatal("sequencer still active")
+			}
+			if got := delayedSequencerFilteredTxWaitSeconds.Snapshot().Value(); got != 0 {
+				t.Fatalf("after %s: filtered_tx_wait_seconds=%d, want 0", name, got)
+			}
+		})
 	}
 }

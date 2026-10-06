@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/ethereum/go-ethereum/arbitrum/filter"
-	"github.com/ethereum/go-ethereum/arbitrum/multigas"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/tracing"
@@ -121,7 +120,7 @@ func TestEndTxHookTouchesRefundTo(t *testing.T) {
 				tracing.BalanceIncreaseNetworkFee,
 			)
 
-			txProcessor.EndTxHook(gasLeft, multigas.ZeroGas(), tc.success)
+			txProcessor.EndTxHook(gasLeft, gasLimit-gasLeft, 0, tc.success)
 
 			require.Equal(t, tc.expectTouches, checker.CountTouches(refundTo, filter.ReasonRetryableRefundTo),
 				"unexpected number of RefundTo touches")

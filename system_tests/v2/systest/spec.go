@@ -62,9 +62,6 @@ func (s StateScheme) Valid() bool {
 	return false
 }
 
-// validationScheme is the only state scheme block validation supports.
-const validationScheme = StateSchemeHash
-
 // DBEngine is the geth chain-data persistence backend.
 type DBEngine string
 
@@ -128,6 +125,9 @@ type Spec struct {
 	arbOSInit *params.ArbOSInit
 	// Validate requests block validation (JIT) for this node.
 	Validate bool
+	// ChainTipRecorder puts every validating node on the chain-tip block recorder. A validating
+	// path cell always has it, because the legacy recorder requires hash.
+	ChainTipRecorder bool
 	// FastConfirm picks the rollup's AnyTrustFastConfirmer. Any mode but
 	// FastConfirmOff stretches the confirmation period out of reach, so only
 	// fast confirmation can advance the confirmed assertion.
