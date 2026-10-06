@@ -11,8 +11,7 @@ use replay_program::wasm_module::WasmModule;
 fn main() {
     let inputs = replay_io::recv::bootload_inputs();
     WasmModule::instantiate(inputs.wasmu).run();
-
-    unreachable!("replay.wasm halts inside its first wavmio call");
+    unreachable!("replay.wasm halts inside proc_exit, or inside the bootload sentinel read");
 }
 
 // Soft-float negation intrinsics, required to link but never invoked.

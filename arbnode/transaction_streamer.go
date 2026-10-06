@@ -29,7 +29,6 @@ import (
 	"github.com/ethereum/go-ethereum/rlp"
 
 	"github.com/offchainlabs/nitro/arbnode/db/schema"
-	"github.com/offchainlabs/nitro/arbnode/mel"
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/broadcastclient"
@@ -606,11 +605,7 @@ func (s *TransactionStreamer) GetMessage(msgIdx arbutil.MessageIndex) (*arbostyp
 		if message.DelayedMessagesRead != 0 && s.batchDataProvider != nil {
 			localParentChainBlockNumber, err := s.batchDataProvider.FindParentChainBlockContainingDelayed(ctx, message.DelayedMessagesRead-1)
 			if err != nil {
-				if errors.Is(err, mel.ErrFindDelayedNotImplementedByMEL) {
-					log.Debug("MEL: using BatchMetadata fallback for parent chain block number", "idx", message.DelayedMessagesRead-1)
-				} else {
-					log.Warn("Failed to fetch parent chain block number for delayed message. Will fall back to BatchMetadata", "idx", message.DelayedMessagesRead-1, "err", err)
-				}
+				log.Warn("Failed to fetch parent chain block number for delayed message. Will fall back to BatchMetadata", "idx", message.DelayedMessagesRead-1, "err", err)
 			} else {
 				parentChainBlockNumber = &localParentChainBlockNumber
 			}
@@ -961,14 +956,6 @@ func endBatch(batch ethdb.Batch) error {
 		return nil
 	}
 	return batch.Write()
-}
-
-func (s *TransactionStreamer) PushMessages(_ context.Context, firstMsgIdx uint64, msgs []*arbostypes.MessageWithMetadata) error {
-	var messages []arbostypes.MessageWithMetadata
-	for _, msg := range msgs {
-		messages = append(messages, *msg)
-	}
-	return s.AddMessagesAndEndBatch(arbutil.MessageIndex(firstMsgIdx), true, messages, nil, nil)
 }
 
 func (s *TransactionStreamer) AddMessagesAndEndBatch(firstMsgIdx arbutil.MessageIndex, messagesAreConfirmed bool, messages []arbostypes.MessageWithMetadata, blockMetadataArr []common.BlockMetadata, batch ethdb.Batch) error {
@@ -1330,7 +1317,7 @@ func (s *TransactionStreamer) ResumeReorgs() {
 	s.reorgMutex.RUnlock()
 }
 
-func (s *TransactionStreamer) PopulateFeedBacklog(ctx context.Context) error {
+func (s *TransactionStreamer) PopulateFeedBacklog() error {
 	if s.broadcastServer == nil || s.batchDataProvider == nil {
 		return nil
 	}
