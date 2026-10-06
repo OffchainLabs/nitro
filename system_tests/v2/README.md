@@ -119,18 +119,22 @@ A new suite package needs its own `ide_test.go`, with a `TestMain` that calls
 func TestMain(m *testing.M) { systest.RunTestMain(m) }
 ```
 
-It also needs a blank import in `systest/runner_test.go`, or `TestRunner` never
+It also needs a blank import in `systest/suites_test.go`, or `TestRunner` never
 sees it:
 
 ```go
 _ "github.com/offchainlabs/nitro/system_tests/v2/<package>"
 ```
 
-`go test -tags systest ./system_tests/v2/systest -run TestSubpackagesAreImported`
-fails when the import is missing.
+`go test ./system_tests/v2/systest -run TestSubpackagesAreImported` fails when
+the import is missing.
 
-No CI job passes `-systest.categories`, so a test with `WithCategory` never
-runs in CI.
+`TestCIRunsEveryScenario` reads `.github/workflows` and fails when no CI job
+runs a scenario, or runs it on one of the state schemes, DB engines, or ArbOS
+versions some job asks for. A test's own pins and `SkipOn*` options don't
+count. A test a job names for `-systest.follower-exec` must be able to take an
+external follower. No CI job passes `-systest.categories`, so a test with
+`WithCategory` fails it.
 
 Add a changelog fragment, as the [root AGENTS.md](../../AGENTS.md#changelog-fragments)
 describes. A new option documents its conflicts, panics, and non-obvious skips in
