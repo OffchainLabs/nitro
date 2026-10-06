@@ -79,7 +79,7 @@ revm = { workspace = true }
 revm-database = { workspace = true }
 rustc-hash = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["preserve_order"] }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["macros", "sync", "time"] }
 tokio-stream = { workspace = true }
@@ -89,6 +89,8 @@ tracing = { workspace = true }
 revm = { workspace = true, features = ["secp256k1", "c-kzg", "blst", "portable"] }
 
 [dev-dependencies]
+reth-db-common = { workspace = true }
+tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

@@ -29,17 +29,17 @@ pub mod env;
 #[allow(unused_mut)]
 pub mod host;
 #[cfg(not(target_family = "wasm"))]
-pub mod middleware;
-#[cfg(not(target_family = "wasm"))]
 pub mod native;
 #[cfg(not(target_family = "wasm"))]
 pub mod run;
 
 #[cfg(not(target_family = "wasm"))]
 pub use cache::InitCache;
-pub use config::{CompileConfig, StylusConfig};
+pub use config::StylusConfig;
+#[cfg(not(target_family = "wasm"))]
+pub use config::{CompileConfig, compile_config};
 pub use error::{MaybeEscape, StylusError};
-pub use evm_api_impl::StylusEvmApi;
+pub use evm_api_impl::{StylusEvmApi, StylusFrame};
 
 /// `arbutil`'s [`EvmApi`](nitro_arbutil::evm::api::EvmApi) instantiated with
 /// in-process, vec-backed return data — the only reader nitro-reth needs.
@@ -330,7 +330,7 @@ pub fn activate_program(
 /// Under wasm, activation is the runner's job, reached through the `programs`
 /// host module.
 #[cfg(target_family = "wasm")]
-pub use programs::activate_program;
+pub use programs::{Response, activate_program, call_program_loop, prepare_program};
 
 #[cfg(test)]
 mod stylus_root_tests {

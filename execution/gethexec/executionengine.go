@@ -58,6 +58,7 @@ import (
 	"github.com/offchainlabs/nitro/execution/gethexec/eventfilter"
 	"github.com/offchainlabs/nitro/transactionfeed"
 	"github.com/offchainlabs/nitro/util/arbmath"
+	"github.com/offchainlabs/nitro/util/changefeed"
 	"github.com/offchainlabs/nitro/util/containers"
 	"github.com/offchainlabs/nitro/util/sharedmetrics"
 	"github.com/offchainlabs/nitro/util/stopwaiter"
@@ -340,6 +341,7 @@ type ExecutionEngine struct {
 	disableDelayedSequencingFilter bool
 	filteredTxFullRetryInterval    time.Duration
 	waitingForFilteredTx           *FilteredTxWaitState
+	waitingForFilteredTxFeed       changefeed.Feed
 
 	transactionBroadcaster transactionBroadcaster
 }
@@ -587,7 +589,7 @@ func (s *ExecutionEngine) Reorg(msgIdxOfFirstMsgToAdd arbutil.MessageIndex, newM
 	s.delayedMsgs = containers.Queue[*delayedMsg]{}
 	// Drop any filtered-tx wait tied to the discarded queue so a stale halt
 	// cannot gate an unrelated new head message.
-	s.waitingForFilteredTx = nil
+	s.dropFilteredTxWaitState()
 
 	s.createBlocksMutex.Lock()
 	defer s.createBlocksMutex.Unlock()
@@ -971,7 +973,7 @@ func (s *ExecutionEngine) SequenceDelayedMessage() (*execution.SequencedMsg, err
 		s.delayedMsgs = containers.Queue[*delayedMsg]{}
 		// Drop any filtered-tx wait tied to the discarded queue so a stale halt
 		// cannot gate an unrelated new head message.
-		s.waitingForFilteredTx = nil
+		s.dropFilteredTxWaitState()
 		return nil, err
 	}
 
@@ -985,7 +987,6 @@ func (s *ExecutionEngine) shouldAttemptWhileWaitingForFilteredTx() bool {
 
 	now := time.Now()
 	waitDuration := now.Sub(s.waitingForFilteredTx.FirstSeen)
-	delayedSequencerFilteredTxWaitSeconds.Update(int64(waitDuration.Seconds()))
 	if now.Sub(s.waitingForFilteredTx.LastLogTime) >= filteredTxLogInterval {
 		logLevel := log.Warn
 		if waitDuration > 1*time.Hour {
@@ -1038,10 +1039,12 @@ func (s *ExecutionEngine) handleFilteredDelayedMessage(filteredErr *ErrFilteredD
 			LastLogTime:   now,
 			LastFullRetry: now,
 		}
+		s.waitingForFilteredTxFeed.Notify()
 		return
 	}
 	s.waitingForFilteredTx.TxHashes = filteredErr.TxHashes
 	s.waitingForFilteredTx.LastFullRetry = now
+	s.waitingForFilteredTxFeed.Notify()
 }
 
 func (s *ExecutionEngine) clearFilteredTxWaitState() {
@@ -1052,8 +1055,28 @@ func (s *ExecutionEngine) clearFilteredTxWaitState() {
 		"txHashes", s.waitingForFilteredTx.TxHashes,
 		"delayedMsgIdx", s.waitingForFilteredTx.DelayedMsgIdx,
 		"waitedFor", time.Since(s.waitingForFilteredTx.FirstSeen))
+	s.dropFilteredTxWaitState()
+}
+
+// dropFilteredTxWaitState clears the wait without the resume log, since a queue
+// reset discards the halted message rather than resolving it.
+func (s *ExecutionEngine) dropFilteredTxWaitState() {
+	if s.waitingForFilteredTx == nil {
+		return
+	}
 	s.waitingForFilteredTx = nil
+	s.waitingForFilteredTxFeed.Notify()
 	delayedSequencerFilteredTxWaitSeconds.Update(0)
+}
+
+func (s *ExecutionEngine) updateFilteredTxWaitMetric() {
+	s.delayedMsgsMutex.Lock()
+	defer s.delayedMsgsMutex.Unlock()
+	if s.waitingForFilteredTx == nil {
+		delayedSequencerFilteredTxWaitSeconds.Update(0)
+		return
+	}
+	delayedSequencerFilteredTxWaitSeconds.Update(int64(time.Since(s.waitingForFilteredTx.FirstSeen).Seconds()))
 }
 
 func (s *ExecutionEngine) sequenceDelayedMessageWithBlockMutex(message *arbostypes.L1IncomingMessage, delayedMsgIdx uint64) (*execution.SequencedMsg, error) {
@@ -1784,6 +1807,12 @@ func (s *ExecutionEngine) isTxHashInOnchainFilter(txHash common.Hash) (bool, err
 	}
 
 	return arbState.FilteredTransactions().IsFiltered(txHash)
+}
+
+// SubscribeWaitingForFilteredTx signals a halt, a hash refresh, and each time a
+// halt is cleared. The testing.T marks the method test-only.
+func (s *ExecutionEngine) SubscribeWaitingForFilteredTx(t *testing.T) (<-chan struct{}, func()) {
+	return s.waitingForFilteredTxFeed.Subscribe()
 }
 
 // WaitingForFilteredTx returns the tx hashes being waited on, or nil and false if not halted.

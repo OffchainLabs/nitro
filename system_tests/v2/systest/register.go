@@ -8,6 +8,7 @@ import (
 	"maps"
 	"path"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -17,6 +18,18 @@ import (
 
 // defaultCategory is the implicit category of tests without WithCategory.
 const defaultCategory = "default"
+
+// quarantineMode selects how schedule treats a quarantined test, one whose
+// name contains "Flaky" as in v1.
+type quarantineMode int
+
+const (
+	quarantineRun quarantineMode = iota
+	quarantineSkip
+	quarantineOnly
+)
+
+func isQuarantined(name string) bool { return strings.Contains(name, "Flaky") }
 
 // scheduleParams is schedule's input: filters, axis pins, matrix axes, and
 // feature toggles. The zero value schedules everything with test defaults.
@@ -37,6 +50,7 @@ type scheduleParams struct {
 	// FollowerExec is the external exec client binary eligible tests run their
 	// follower on. Empty = in-process geth followers only.
 	FollowerExec string
+	Quarantine   quarantineMode
 }
 
 // resolvedScheme returns the explicit StateScheme pin, else the ambient default.
@@ -71,7 +85,8 @@ func envDefaultScheme() containers.Option[StateScheme] {
 // Naming convention: name the scenario func "testRunX"; the framework strips
 // the prefix to produce the test name ("Transfer"). Override with Named("X")
 // when the same scenario is registered under multiple configs or when the
-// func name doesn't follow the convention.
+// func name doesn't follow the convention. A name containing "Flaky"
+// quarantines the test: TestRunner skips it unless -systest.flaky is set.
 //
 // Panics on duplicate names or on registration after schedule() — i.e.
 // after the TestRunner has started.
@@ -141,6 +156,9 @@ func schedule(sp scheduleParams) []scheduledTest {
 		if !match {
 			continue
 		}
+		if sp.Quarantine == quarantineOnly && !isQuarantined(orig.name) {
+			continue
+		}
 		// Mutate a copy, not the shared registry builder; clone() drops dims, restore for expansion.
 		b := orig.clone()
 		b.dims = orig.dims
@@ -155,7 +173,14 @@ func schedule(sp scheduleParams) []scheduledTest {
 	}
 	// Lightest-first: heaviest-first measured slower than unweighted on today's
 	// wait-dominated scenarios. Revisit if CPU-bound ones land.
-	sort.SliceStable(out, func(i, j int) bool { return out[i].Spec.Weight < out[j].Spec.Weight })
+	// Exclusive tests go last. The pool then drains once rather than before each one.
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i].Spec, out[j].Spec
+		if a.Exclusive != b.Exclusive {
+			return b.Exclusive
+		}
+		return a.Weight < b.Weight
+	})
 	return out
 }
 

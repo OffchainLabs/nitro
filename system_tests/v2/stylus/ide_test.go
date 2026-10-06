@@ -1,0 +1,33 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+
+// IDE entry points: one Test wrapper per scenario group.
+package stylus
+
+import (
+	"testing"
+
+	"github.com/offchainlabs/nitro/system_tests/v2/systest"
+)
+
+func TestMain(m *testing.M) {
+	systest.RunTestMain(m)
+}
+
+func TestActivationGas(t *testing.T) { systest.RunScenarios(t, activationGasTests) }
+
+func TestCallDepth(t *testing.T) { systest.RunScenarios(t, callDepthTests) }
+
+func TestFragmentLimits(t *testing.T) { systest.RunScenarios(t, fragmentLimitTests) }
+
+func TestFragments(t *testing.T) { systest.RunScenarios(t, fragmentTests) }
+
+func TestGasComparison(t *testing.T) { systest.RunScenarios(t, gasComparisonTests) }
+
+func TestInk(t *testing.T) { systest.RunScenarios(t, inkTests) }
+
+func TestOpenPages(t *testing.T) { systest.RunScenarios(t, openPagesTests) }
+
+func TestRPCActivation(t *testing.T) { systest.RunScenarios(t, rpcActivationTests) }
+
+func TestStorageCacheLimit(t *testing.T) { systest.RunScenarios(t, storageCacheLimitTests) }

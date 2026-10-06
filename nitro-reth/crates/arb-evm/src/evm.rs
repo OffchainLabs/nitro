@@ -9,7 +9,7 @@ use alloy_primitives::{Address, B256, Bytes, U256};
 use arb_precompiles::register_arb_precompiles;
 #[cfg(not(target_family = "wasm"))]
 use arb_stylus::{Gas as StylusGas, meter::MeteredMachine, run::RunProgram};
-use arb_stylus::{StylusEvmApi, config::StylusConfig};
+use arb_stylus::{StylusEvmApi, StylusFrame, config::StylusConfig};
 use arbos::programs::types::EvmData;
 use revm::{
     ExecuteEvm, InspectEvm, Inspector, SystemCallEvm,
@@ -1467,11 +1467,14 @@ where
     let evm_api = unsafe {
         StylusEvmApi::new(
             journal_ptr,
-            target_addr,
-            caller,
-            call_value,
-            is_static,
-            arbos_version,
+            StylusFrame {
+                address: target_addr,
+                caller,
+                call_value,
+                read_only: is_static,
+                arbos_version,
+                storage_cache_limit: evm_data.storage_cache_limit,
+            },
             ctx_ptr,
             precompile_ctx_ptr,
             Some(stylus_call_trampoline::<BlockEnv, TxEnv, CfgEnv, DB, Chain>),
@@ -1604,6 +1607,15 @@ where
         UserOutcome::Failure => {
             InterpreterResult::new(InstructionResult::Revert, Bytes::new(), gas_result)
         }
+        UserOutcome::StorageCacheLimitExceeded => {
+            // Go returns `ErrStorageCacheLimitExceeded`: a VM error, not a
+            // revert — the frame consumes all forwarded gas. revm has no
+            // bespoke code for it, so use its generic error halt. Go also
+            // marks the tx for sequencer filtering (`FilterTx`); unreachable
+            // on-chain while `storage_cache_limit` is hardwired to 0, a
+            // future producer/RPC path must add the filtering side.
+            InterpreterResult::new(InstructionResult::PrecompileError, Bytes::new(), zero_gas())
+        }
     }
 }
 
@@ -1692,7 +1704,7 @@ fn run_program(
     pages: arb_stylus::pages::PageTracker,
     write_pages: impl Fn(u16, u16),
 ) -> Result<StylusRunOutput, StylusRunAbort> {
-    let compile = match arb_stylus::CompileConfig::version(stylus_config.version, false) {
+    let compile = match arb_stylus::compile_config(stylus_config.version, false) {
         Ok(c) => c,
         Err(e) => {
             tracing::warn!(target: "stylus", codehash = %code_hash, err = %e, "unsupported Stylus version");
@@ -1781,6 +1793,7 @@ where
         tx_gas_price: B256::from(gas_price.to_be_bytes()),
         tx_origin: context.tx.caller(),
         reentrant: 0,
+        storage_cache_limit: 0,
         cached: false,
         tracing: false,
     }

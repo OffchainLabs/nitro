@@ -1,4 +1,4 @@
-// Copyright 2026, Offchain Labs, Inc.
+// Copyright 2025-2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package arbos
@@ -15,13 +15,11 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-// SkipOnRace: geth precompiles (p256Verify, …) hold a process-global ArbOS
-// version via SetArbosVersion. Running these version-pinned chains concurrently
-// makes their eth_calls race on that global, so they are excluded under -race
-// until the harness gains exclusive-run scheduling.
+// geth's p256Verify precompile keeps one process-wide ArbOS version, set on every
+// call, which cells at ArbOS 30 or later here and in P256Verify would race on.
 var precompileInclusionTests = []systest.Scenario{
 	systest.Test(testRunPrecompileInclusion,
-		systest.SkipOnRace(),
+		systest.WithExclusive(),
 		systest.MatrixArbOS(params.ArbosVersion_11, params.ArbosVersion_30, params.ArbosVersion_40, params.ArbosVersion_50, params.ArbosVersion_60),
 		systest.WithExecConfigOverride(precompileInclusionOverride)),
 }

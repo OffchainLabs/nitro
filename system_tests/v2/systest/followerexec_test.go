@@ -43,7 +43,13 @@ func TestFollowerExecEligibility(t *testing.T) {
 			WithInitDataOverride(func(*statetransfer.ArbosInitializationInfo) {})(b)
 		}, scheduleParams{}, "init data override changes the genesis"},
 		{"chain config override", func(b *builder) { WithL1()(b); WithChainConfigOverride(func(*params.ChainConfig) {})(b) }, scheduleParams{}, "chain config override changes the genesis"},
-		{"follower exec override", func(b *builder) { WithMultiNode()(b); WithFollowerExecConfigOverride(func(*gethexec.Config) {})(b) }, scheduleParams{}, "follower exec-config overrides only apply to the in-process geth follower"},
+		{"configured follower", func(b *builder) {
+			WithMultiNode(FollowerExecConfig(func(*gethexec.Config, *Env) {}))(b)
+		}, scheduleParams{}, "configured or extra followers run in-process"},
+		{"sequencing follower", func(b *builder) { WithMultiNode(FollowerSequences())(b) }, scheduleParams{}, "configured or extra followers run in-process"},
+		{"execution-client-only follower", func(b *builder) { WithMultiNode(FollowerExecutionClientOnly())(b) }, scheduleParams{}, "configured or extra followers run in-process"},
+		{"two followers", func(b *builder) { WithMultiNode()(b); WithMultiNode()(b) }, scheduleParams{}, "configured or extra followers run in-process"},
+		{"without external follower", func(b *builder) { WithMultiNode()(b); WithoutExternalFollower()(b) }, scheduleParams{}, "the scenario needs an in-process follower"},
 	}
 	for _, c := range tests {
 		t.Run(c.name, func(t *testing.T) {
@@ -131,7 +137,7 @@ func TestFollowerCallAllowed(t *testing.T) {
 	}
 }
 
-func TestFollowerExecChainSpecRoot(t *testing.T) {
+func TestFollowerExecChainSpec(t *testing.T) {
 	chainConfig := chaininfo.ArbitrumDevTestChainConfig()
 	serialized, err := json.Marshal(chainConfig)
 	if err != nil {
@@ -143,14 +149,28 @@ func TestFollowerExecChainSpecRoot(t *testing.T) {
 		ChainConfig:           chainConfig,
 		SerializedChainConfig: serialized,
 	}
-	spec, err := followerExecChainSpec(t, initMsg)
+	chainSpec, err := followerExecChainSpec(t, initMsg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var gen core.Genesis
-	if err := json.Unmarshal(spec, &gen); err != nil {
+	var chainInfo struct {
+		ChainConfig *params.ChainConfig `json:"chain-config"`
+		Genesis     json.RawMessage     `json:"genesis"`
+	}
+	if err := json.Unmarshal(chainSpec, &chainInfo); err != nil {
 		t.Fatal(err)
 	}
+	if chainInfo.ChainConfig == nil || chainInfo.ChainConfig.ChainID.Cmp(chainConfig.ChainID) != 0 {
+		t.Fatalf("chain-info has wrong chain config: %+v", chainInfo.ChainConfig)
+	}
+	var gen core.Genesis
+	if err := json.Unmarshal(chainInfo.Genesis, &gen); err != nil {
+		t.Fatal(err)
+	}
+	if gen.Config != nil || gen.SerializedChainConfig == "" || gen.ArbOSInit == nil {
+		t.Fatalf("invalid embedded Nitro genesis: %+v", gen)
+	}
+	gen.Config = chainInfo.ChainConfig
 
 	info := arbtest.NewArbTestInfo(t, chainConfig.ChainID)
 	initReader := statetransfer.NewMemoryInitDataReader(&info.ArbInitData)

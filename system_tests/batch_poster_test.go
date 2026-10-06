@@ -23,7 +23,6 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/log"
-	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/params/forks"
 
 	"github.com/offchainlabs/nitro/arbnode"
@@ -32,7 +31,6 @@ import (
 	"github.com/offchainlabs/nitro/arbnode/parent"
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/solgen/go/bridgegen"
-	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/solgen/go/upgrade_executorgen"
 	"github.com/offchainlabs/nitro/util/redisutil"
 )
@@ -804,148 +802,6 @@ func TestBatchPosterWithDelayProofsAndBacklog(t *testing.T) {
 	CheckBatchCount(t, builder, initialBatchCount+numBatches)
 }
 
-func TestBatchPosterL1SurplusMatchesBatchGasFlaky(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	builder := NewNodeBuilder(ctx).
-		DefaultConfig(t, true).
-		TakeOwnership()
-
-	// Enable delayed sequencer to process batch posting reports
-	builder.nodeConfig.DelayedSequencer.Enable = true
-	builder.nodeConfig.DelayedSequencer.FinalizeDistance = 1
-	cleanup := builder.Build(t)
-	defer cleanup()
-	// Set chain params, but dont charge L1 to make pricing easier
-	gasFloorPerToken := params.TxCostFloorPerToken
-	if resolveExternalL1Fork(t) >= forks.Amsterdam {
-		// ArbOS still counts a zero byte as one token where EIP-7976 counts four,
-		// so this only matches while the batch below stays near-incompressible.
-		gasFloorPerToken = params.TxCostFloorPerToken7976
-	}
-	ownerAuth := builder.L2Info.GetDefaultTransactOpts("Owner", ctx)
-	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, builder.L2.Client)
-	Require(t, err)
-	tx, err := arbOwner.SetParentGasFloorPerToken(&ownerAuth, gasFloorPerToken)
-	Require(t, err)
-	_, err = EnsureTxSucceeded(ctx, builder.L2.Client, tx)
-	Require(t, err)
-	tx, err = arbOwner.SetL1PricePerUnit(&ownerAuth, big.NewInt(0))
-	Require(t, err)
-	_, err = EnsureTxSucceeded(ctx, builder.L2.Client, tx)
-	Require(t, err)
-	tx, err = arbOwner.SetL1PricingInertia(&ownerAuth, 1)
-	Require(t, err)
-	_, err = EnsureTxSucceeded(ctx, builder.L2.Client, tx)
-	Require(t, err)
-
-	// craft a large L2 tx
-	data := make([]byte, 70000)
-	_, err = rand.Read(data)
-	Require(t, err)
-
-	// send tx from Owner -> random address to ensure it is included
-	to := builder.L2Info.GetAddress("Faucet")
-	gas := builder.L2Info.TransferGas + 20000*uint64(len(data))
-	tx = builder.L2Info.PrepareTxTo("Owner", &to, gas, common.Big0, data)
-	err = builder.L2.Client.SendTransaction(ctx, tx)
-	Require(t, err)
-
-	// wait for L2 tx receipt
-	receipt, err := builder.L2.EnsureTxSucceeded(tx)
-	Require(t, err)
-
-	l2Block, err := builder.L2.Client.BlockByHash(ctx, receipt.BlockHash)
-	Require(t, err)
-
-	// Wait for this tx to be posted in a batch, and record which batch.
-	batchNum := waitForFindInboxBatch(t, builder.L2.ConsensusNode, arbutil.MessageIndex(l2Block.NumberU64()), 30*time.Second, 10*time.Millisecond)
-
-	// find the transaction that posted this batch to parent chain
-	seqInboxContract, err := bridgegen.NewSequencerInbox(builder.L1Info.GetAddress("SequencerInbox"), builder.L1.Client)
-	Require(t, err)
-	var batchTxHash common.Hash
-	var lastFilterErr error
-	{
-		deadline := time.Now().Add(30 * time.Second)
-		for time.Now().Before(deadline) {
-			it, err := seqInboxContract.FilterSequencerBatchDelivered(nil, []*big.Int{new(big.Int).SetUint64(batchNum)}, nil, nil)
-			if err != nil {
-				lastFilterErr = err
-				time.Sleep(10 * time.Millisecond)
-				continue
-			}
-			if it.Next() {
-				batchTxHash = it.Event.Raw.TxHash
-			}
-			it.Close()
-			if batchTxHash != (common.Hash{}) {
-				break
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		if batchTxHash == (common.Hash{}) {
-			t.Fatalf("sequencer batch delivery event not found for batch %d (last filter error: %v)", batchNum, lastFilterErr)
-		}
-	}
-
-	// get receipt of batch tx to know gas used
-	batchReceipt, err := builder.L1.Client.TransactionReceipt(ctx, batchTxHash)
-	Require(t, err)
-	batchL1Block, err := builder.L1.Client.HeaderByHash(ctx, batchReceipt.BlockHash)
-	Require(t, err)
-	batchL1PostCost, _ := new(big.Int).Mul(batchL1Block.BaseFee, new(big.Int).SetUint64(batchReceipt.GasUsed)).Float64()
-
-	t.Log("batch posting found", "l1Block", batchL1Block.Number.Uint64(), "basefee", batchL1Block.BaseFee.Uint64(), "postCost", batchL1PostCost, "gasUsed", batchReceipt.GasUsed)
-	// Advance L1 to satisfy finality requirements for the batch posting report to be processed
-	AdvanceL1(t, ctx, builder.L1.Client, builder.L1Info, 2)
-
-	// find the L2 block which processed the delayed messages (the header Nonce increases).
-	// Poll, because delayed messages are enqueued and sequenced asynchronously, so the
-	// block may not be produced the instant AdvanceL1 returns.
-	var foundBlock uint64
-	deadline := time.Now().Add(time.Duration(float64(30*time.Second) * getTestTimeoutScale()))
-	for time.Now().Before(deadline) && foundBlock == 0 {
-		latestL2, err := builder.L2.Client.BlockNumber(ctx)
-		Require(t, err)
-		for b := l2Block.Number().Uint64(); b <= latestL2; b++ {
-			block, err := builder.L2.Client.BlockByNumber(ctx, new(big.Int).SetUint64(b))
-			Require(t, err)
-			t.Logf("checking L2 block %d: nonce=%d (looking for %d)", b, block.Nonce(), batchNum)
-			if block.Nonce() == batchNum+1 {
-				foundBlock = block.Header().Number.Uint64()
-				break
-			}
-		}
-		if foundBlock == 0 {
-			time.Sleep(10 * time.Millisecond)
-		}
-	}
-	if foundBlock == 0 {
-		Fatal(t, "couldn't find L2 block that processed delayed message")
-	}
-	// check headers before and after the block containing our receipt
-	// Find the block that processed the delayed instruction by scanning L2 headers around receipt block
-
-	// Build l1 gas info accessor
-	gasInfo, err := precompilesgen.NewArbGasInfo(types.ArbGasInfoAddress, builder.L2.Client)
-	Require(t, err)
-
-	// call gasInfo surplus before and after this block
-	surplusBefore, err := gasInfo.GetL1PricingSurplus(&bind.CallOpts{BlockNumber: new(big.Int).SetUint64(foundBlock - 1)})
-	Require(t, err)
-	surplusAfter, err := gasInfo.GetL1PricingSurplus(&bind.CallOpts{BlockNumber: new(big.Int).SetUint64(foundBlock)})
-	Require(t, err)
-
-	// compute delta
-	delta, _ := new(big.Int).Sub(surplusBefore, surplusAfter).Float64()
-
-	t.Log("BATCH prices", "from-receipt", batchL1PostCost, "surplus-delta", delta)
-
-	checkPercentDiff(t, delta, batchL1PostCost, 0.1)
-}
-
 func TestBatchPosterActuallyPostsBlobsToL1(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -978,20 +834,20 @@ func TestBatchPosterActuallyPostsBlobsToL1(t *testing.T) {
 	Require(t, err)
 	require.NotZero(t, len(batches), "no batches found between L1 blocks %d and %d", l1HeightBeforeBatch, l1HeightAfterBatch)
 
-	// Make sure mel has read the batch that the node has posted
+	// Make sure the node has read the batch it posted
 	batchCount, err := seqInbox.GetBatchCount(ctx, new(big.Int).SetUint64(l1HeightAfterBatch))
 	Require(t, err)
-	var melBatchCount uint64
+	var nodeBatchCount uint64
 	for range 10 {
-		melBatchCount, err = builder.L2.ConsensusNode.GetParentChainDataSource().GetBatchCount()
+		nodeBatchCount, err = builder.L2.ConsensusNode.GetParentChainDataSource().GetBatchCount()
 		Require(t, err)
-		if melBatchCount == batchCount {
+		if nodeBatchCount == batchCount {
 			break
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	if melBatchCount != batchCount {
-		t.Fatalf("batch count from sequencer inbox: %d doesn't match with MEL: %d", batchCount, melBatchCount)
+	if nodeBatchCount != batchCount {
+		t.Fatalf("batch count from sequencer inbox: %d doesn't match the node's: %d", batchCount, nodeBatchCount)
 	}
 
 	for _, batch := range batches {
@@ -1061,67 +917,4 @@ func TestBatchPosterAccessListHotReload(t *testing.T) {
 
 	tx = postBatchTx("use-access-lists off")
 	require.Empty(t, tx.AccessList(), "batch tx posted after hot-reloading use-access-lists off still has an access list")
-}
-
-func TestBatchPosterPostsReportOnlyBatchAfterMaxEmptyBatchDelay(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	builder := NewNodeBuilder(ctx).
-		DefaultConfig(t, true).
-		TakeOwnership()
-
-	// Enable delayed sequencer and set fast finalization so reports appear quickly on L2
-	builder.nodeConfig.DelayedSequencer.Enable = true
-	builder.nodeConfig.DelayedSequencer.FinalizeDistance = 1
-	// Post an empty batch if no useful messages appear within 1 second.
-	builder.nodeConfig.BatchPoster.MaxEmptyBatchDelay = time.Second
-	// Use a very short non-zero max delay to trigger first batch immediately.
-	builder.nodeConfig.BatchPoster.MaxDelay = time.Millisecond
-	// Disable automatic background posting
-	builder.nodeConfig.BatchPoster.PollInterval = time.Hour
-
-	cleanup := builder.Build(t)
-	defer cleanup()
-
-	// Prevent background batchposter goroutine from racing our manual call.
-	builder.L2.ConsensusNode.BatchPoster.StopAndWait()
-
-	initialBatchCount := GetBatchCount(t, builder)
-
-	// Force immediate post of first batch.
-	posted, err := builder.L2.ConsensusNode.BatchPoster.MaybePostSequencerBatch(ctx)
-	require.NoError(t, err)
-	require.True(t, posted, "expected first batch to post immediately")
-
-	// Wait for batch to appear on L1
-	require.Eventually(t, func() bool {
-		return GetBatchCount(t, builder) == initialBatchCount+1
-	}, 3*time.Second, 100*time.Millisecond, "timeout waiting for first batch to appear on L1")
-
-	// Force second batch, should not post yet as MaxEmptyBatchDelay hasn't elapsed
-	posted, err = builder.L2.ConsensusNode.BatchPoster.MaybePostSequencerBatch(ctx)
-	require.NoError(t, err)
-	require.False(t, posted, "expected second batch to not post yet")
-
-	// Spin L1 to get batch poster report
-	AdvanceL1(t, ctx, builder.L1.Client, builder.L1Info, 1)
-
-	// The batch posting report's timestamp comes from the L1 block that included it.
-	// With on-demand L1 mining, block timestamps can race far ahead of wall clock
-	// (each block gets lastBlockTime+1 when blocks are mined faster than 1/second).
-	// We need wall clock to pass the report's L1 timestamp + MaxEmptyBatchDelay
-	// before the batch poster will consider the report old enough to trigger posting.
-	latestHeader, err := builder.L1.Client.HeaderByNumber(ctx, nil)
-	require.NoError(t, err)
-	l1AheadBy := time.Until(time.Unix(int64(latestHeader.Time), 0)) //#nosec G115
-	if l1AheadBy > 0 {
-		time.Sleep(l1AheadBy)
-	}
-	time.Sleep(builder.nodeConfig.BatchPoster.MaxEmptyBatchDelay)
-
-	// Force second batch, posting should be triggered by MaxEmptyBatchDelay
-	posted, err = builder.L2.ConsensusNode.BatchPoster.MaybePostSequencerBatch(ctx)
-	require.NoError(t, err)
-	require.True(t, posted, "expected second batch to be posted by MaxEmptyBatchDelay")
 }

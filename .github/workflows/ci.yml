@@ -42,20 +42,6 @@ jobs:
     uses: ./.github/workflows/_cargo-lock-check.yml
     secrets: inherit
 
-  # --- Run Bold Legacy challenge tests (not required by can_proceed) ---
-  bold-legacy:
-    name: bold-legacy (l1-fork=${{ matrix.l1-fork }})
-    needs: [changes, l1-forks]
-    if: needs.changes.outputs.bold_legacy_changed == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        l1-fork: ${{ fromJSON(needs.l1-forks.outputs.list) }}
-    uses: ./.github/workflows/_bold-legacy.yml
-    secrets: inherit
-    with:
-      l1-fork: ${{ matrix.l1-fork }}
-
   # --- Run Nitro Reth tests (not required by can_proceed) ---
   nitro-reth-tests:
     needs: changes
@@ -99,21 +85,6 @@ jobs:
         with:
           name: go-tests-passed-tree-${{ steps.tree.outputs.tree }}
           path: go-tests-passed
-
-  # --- MEL test modes across configured L1 forks: opt-in per-PR via the `test-mel` label. ---
-  # The 10-job matrix adds substantial contention to the go-tests runner pool.
-  mel-tests:
-    name: mel-tests (l1-fork=${{ matrix.l1-fork }})
-    needs: l1-forks
-    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'test-mel')
-    strategy:
-      fail-fast: false
-      matrix:
-        l1-fork: ${{ fromJSON(needs.l1-forks.outputs.list) }}
-    uses: ./.github/workflows/_mel-go-test-suite.yml
-    secrets: inherit
-    with:
-      l1-fork: ${{ matrix.l1-fork }}
 
   # --- Validation tests (not required by can_proceed) ---
   validation-tests:

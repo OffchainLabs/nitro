@@ -13,8 +13,8 @@
 //! ```
 //!
 //! The payload's first byte selects an encoding / data-availability strategy.
-// The parser and its header-byte helpers are a complete, tested port that is not
-// yet wired into a caller; allow dead code until the MEL pipeline consumes it.
+// The parser and its header-byte helpers are a complete, tested port not yet wired
+// to a caller; the proof-data provider (NIT-5724) will consume them.
 #![allow(dead_code)]
 use std::mem::MaybeUninit;
 

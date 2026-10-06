@@ -62,9 +62,6 @@ func (s StateScheme) Valid() bool {
 	return false
 }
 
-// validationScheme is the only state scheme block validation supports.
-const validationScheme = StateSchemeHash
-
 // DBEngine is the geth chain-data persistence backend.
 type DBEngine string
 
@@ -89,8 +86,18 @@ type Topology int
 const (
 	TopologyL2Only            Topology = iota // L2-only sequencer, no parent chain
 	TopologyL1L2                              // L1 + sequencer L2 (batch posting + inbox reading)
-	TopologyMultiNode                         // L1 + sequencer L2 + non-sequencer follower L2
+	TopologyMultiNode                         // L1 + sequencer L2 + follower L2
 	TopologyStakingValidation                 // L1 + sequencer L2 + follower L2 running block validation + staker
+)
+
+// FastConfirmMode selects the rollup's AnyTrustFastConfirmer, if any.
+type FastConfirmMode int
+
+const (
+	FastConfirmOff               FastConfirmMode = iota
+	FastConfirmValidator                         // the staking follower's own validator
+	FastConfirmSafe                              // a Safe both staking followers' validators own, so neither confirms alone
+	FastConfirmSafeWithoutQuorum                 // the same Safe with only the first staker, so its threshold stays out of reach
 )
 
 // Spec is the resolved per-variant config. Scenarios receive it by value on
@@ -105,15 +112,26 @@ type Spec struct {
 	Topology     Topology
 	// Timeout is the per-scenario wall-clock backstop. 0 = use the runner default.
 	Timeout time.Duration
+	// Exclusive runs the test with no other scheduled test running.
+	Exclusive bool
 	// SkipChainOwner skips making the Owner account a chain owner during setup.
 	SkipChainOwner bool
 	// ExposeRPC exposes HTTP+WS on the L2 stack, populating L2Handle.HTTPClient/WSClient
 	// (Off by default — tests use the in-process Client).
 	ExposeRPC bool
+	// AddressFilter enables transaction filtering on the sequencer, backed by a fake S3 list.
+	AddressFilter bool
 	// arbOSInit seeds ArbOS init params into the L2 genesis. Nil = defaults.
 	arbOSInit *params.ArbOSInit
 	// Validate requests block validation (JIT) for this node.
 	Validate bool
+	// ChainTipRecorder puts every validating node on the chain-tip block recorder. A validating
+	// path cell always has it, because the legacy recorder requires hash.
+	ChainTipRecorder bool
+	// FastConfirm picks the rollup's AnyTrustFastConfirmer. Any mode but
+	// FastConfirmOff stretches the confirmation period out of reach, so only
+	// fast confirmation can advance the confirmed assertion.
+	FastConfirm FastConfirmMode
 	// FollowerExec is the external exec client binary the follower runs on,
 	// attached over RPC. Empty = in-process geth.
 	FollowerExec string

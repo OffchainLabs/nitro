@@ -1,15 +1,20 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-use alloy_primitives::{Address, B256, U256};
+use alloy_primitives::{Address, B256, Bytes, Signature, U256};
 use arb_chainspec::arbos_version;
-use arb_primitives::TX_MIN_GAS;
+use arb_primitives::{
+    TX_MIN_GAS,
+    signed_tx::{ArbTransactionSigned, ArbTypedTransaction},
+    tx_types::ArbInternalTx,
+};
 use arb_storage::{StorageBackend, StorageError};
 
 use crate::{
     arbos_state::{ArbosState, ArbosStateError},
     blockhash::BlockhashesError,
     burn::Burner,
-    types::{BatchDataStats, legacy_cost_for_stats},
+    parse_l2::BatchPostingReportTransaction,
+    types::{BatchDataStats, L1IncomingMessage, legacy_cost_for_stats},
     util::BalanceError,
 };
 
@@ -246,6 +251,55 @@ pub fn encode_batch_posting_report_v2(
     data.extend_from_slice(&B256::left_padding_from(&batch_extra_gas.to_be_bytes()).0);
     data.extend_from_slice(&l1_base_fee.to_be_bytes::<32>());
     data
+}
+
+// ---------------------------------------------------------------------------
+// Transaction construction
+// ---------------------------------------------------------------------------
+
+/// Create an internal transaction (type 0x6A).
+pub fn create_internal_tx(chain_id: u64, data: &[u8]) -> ArbTransactionSigned {
+    ArbTransactionSigned::new_unhashed(
+        ArbTypedTransaction::Internal(ArbInternalTx {
+            chain_id: U256::from(chain_id),
+            data: Bytes::copy_from_slice(data),
+        }),
+        Signature::new(U256::ZERO, U256::ZERO, false),
+    )
+}
+
+/// Builds the batch posting report internal tx, choosing the V1 or V2 ABI by
+/// ArbOS version. V2 (ArbOS 50+) carries raw batch data stats and extra gas
+/// separately; V1 folds legacy gas cost and extra gas into one field.
+pub fn build_batch_posting_report_tx(
+    chain_id: u64,
+    arbos_version: u64,
+    report: &BatchPostingReportTransaction,
+    message: &L1IncomingMessage,
+) -> ArbTransactionSigned {
+    let data = if arbos_version >= arbos_version::ARBOS_VERSION_50 {
+        let stats = message.batch_data_stats.unwrap_or_default();
+        encode_batch_posting_report_v2(
+            report.batch_timestamp,
+            report.batch_poster,
+            report.batch_number,
+            stats.length,
+            stats.non_zeros,
+            report.extra_gas,
+            report.l1_base_fee_estimate,
+        )
+    } else {
+        let legacy_gas = message.legacy_batch_gas_cost.unwrap_or(0);
+        let batch_data_gas = legacy_gas.saturating_add(report.extra_gas);
+        encode_batch_posting_report(
+            report.batch_timestamp,
+            report.batch_poster,
+            report.batch_number,
+            batch_data_gas,
+            report.l1_base_fee_estimate,
+        )
+    };
+    create_internal_tx(chain_id, &data)
 }
 
 // ---------------------------------------------------------------------------

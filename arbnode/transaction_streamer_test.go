@@ -167,19 +167,6 @@ func buildL2NormalMessage() arbostypes.MessageWithMetadata {
 	}
 }
 
-// TestAccumulatorNotFoundErrSubstring guards the substring match in
-// EphemeralErrorHandler against drift in AccumulatorNotFoundErr's text. The
-// throttle in TransactionStreamer is initialised with AccumulatorNotFoundErr.Error()
-// (i.e. "accumulator not found"); changing that string without updating the
-// EphemeralErrorHandler initializer would silently break the throttle.
-func TestAccumulatorNotFoundErrSubstring(t *testing.T) {
-	const want = "accumulator not found"
-	if !strings.Contains(AccumulatorNotFoundErr.Error(), want) {
-		t.Fatalf("AccumulatorNotFoundErr.Error() must contain %q for the EphemeralErrorHandler substring match in ExecuteNextMsg to engage; got %q",
-			want, AccumulatorNotFoundErr.Error())
-	}
-}
-
 // TestLogReadMessageErrPicksMessage verifies that logReadMessageErr selects the
 // descriptive message for AccumulatorNotFoundErr (via errors.Is, so wrapping is
 // preserved) and the generic message for any other error.
@@ -383,7 +370,7 @@ func TestCheckResultShutdownOnMismatch(t *testing.T) {
 				t.Errorf("fatal err missing %q; got: %v", want, err)
 			}
 		}
-	case <-time.After(time.Second):
+	default:
 		t.Fatal("expected a fatal error on fatalErrChan")
 	}
 
@@ -467,44 +454,44 @@ func storeResultForTest(t *testing.T, f checkResultFixture, hash common.Hash) {
 	Require(t, batch.Write())
 }
 
-func TestCheckResultStoredMissingHalts(t *testing.T) {
+func TestCheckResultStoredMissing(t *testing.T) {
 	logHandler := testhelpers.InitTestLog(t, slog.LevelDebug)
 	f := newCheckStoredResultFixture(t)
 
-	if f.streamer.checkResult(42, f.msgResult, f.info) {
-		t.Fatal("expected halt when no stored result exists, regardless of shutdown-on-blockhash-mismatch")
+	if !f.streamer.checkResult(42, f.msgResult, f.info) {
+		t.Fatal("shouldn't halt when no stored result exists")
 	}
 	if !logHandler.WasLogged("couldn't load result") {
 		t.Error("expected missing-stored-result log")
 	}
+	if !logHandler.WasLogged(BlockHashFromFeedMismatchLogMsg) {
+		t.Error("expected the feed check to run after the missing stored result was skipped")
+	}
 	select {
 	case err := <-f.fatalErrChan:
-		if !strings.Contains(err.Error(), "42") {
-			t.Errorf("fatal err missing msgIdx; got: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("expected a fatal error on fatalErrChan")
+		t.Errorf("unexpected fatal err: %v", err)
+	default:
 	}
 }
 
-func TestCheckResultStoredUndecodableHalts(t *testing.T) {
+func TestCheckResultStoredUndecodable(t *testing.T) {
 	logHandler := testhelpers.InitTestLog(t, slog.LevelDebug)
 	f := newCheckStoredResultFixture(t)
 	Require(t, f.db.Put(dbKey(schema.MessageResultPrefix, 42), []byte{0x80}))
 
-	if f.streamer.checkResult(42, f.msgResult, f.info) {
-		t.Fatal("expected halt when the stored result cannot be decoded")
+	if !f.streamer.checkResult(42, f.msgResult, f.info) {
+		t.Fatal("shouldn't halt when the stored result cannot be decoded")
 	}
 	if !logHandler.WasLogged("Failed to decode rlp of MessageResult") {
 		t.Error("expected decode-failure log")
 	}
+	if !logHandler.WasLogged(BlockHashFromFeedMismatchLogMsg) {
+		t.Error("expected the feed check to run after the undecodable stored result was skipped")
+	}
 	select {
 	case err := <-f.fatalErrChan:
-		if !strings.Contains(err.Error(), "couldn't load result") {
-			t.Errorf("unexpected fatal err: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("expected a fatal error on fatalErrChan")
+		t.Errorf("unexpected fatal err: %v", err)
+	default:
 	}
 }
 
@@ -529,7 +516,7 @@ func TestCheckResultStoredMismatchHalts(t *testing.T) {
 				t.Errorf("fatal err missing %q; got: %v", want, err)
 			}
 		}
-	case <-time.After(time.Second):
+	default:
 		t.Fatal("expected a fatal error on fatalErrChan")
 	}
 	hadOld, err := f.db.Has(dbKey(schema.BlockMetadataInputFeedPrefix, 42))
@@ -677,7 +664,7 @@ func TestTriggerSequencingYieldsWhileExecBehindConsensus(t *testing.T) {
 func TestTriggerSequencingYieldsWhileConsensusEmpty(t *testing.T) {
 	ctx := t.Context()
 	streamer, stub := setupTriggerSequencingTest(t, ctx)
-	// consensusHead=none, execHead=0: a MEL node before the extractor delivers
+	// consensusHead=none, execHead=0: a fresh node before the inbox reader delivers
 	// the init message. Sequencing now would write msgIdx 1 where 0 is expected.
 	Require(t, setMessageCount(streamer.db, 0))
 

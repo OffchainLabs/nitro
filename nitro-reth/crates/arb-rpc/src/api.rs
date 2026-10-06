@@ -47,15 +47,14 @@ type SignersForRpc<Provider, Rpc> = parking_lot::RwLock<
     Vec<Box<dyn EthSigner<<Provider as TransactionsProvider>::Transaction, RpcTxReq<Rpc>>>>,
 >;
 
+use arb_primitives::TX_MIN_GAS;
 use arbos::{
     l1_pricing::{
-        PRICE_PER_UNIT_OFFSET as L1_PRICE_PER_UNIT, UNITS_SINCE_OFFSET as L1_UNITS_SINCE_UPDATE,
+        PRICE_PER_UNIT_OFFSET as L1_PRICE_PER_UNIT, TX_DATA_NON_ZERO_GAS_EIP2028,
+        UNITS_SINCE_OFFSET as L1_UNITS_SINCE_UPDATE,
     },
     l2_pricing::{BASE_FEE_WEI_OFFSET as L2_BASE_FEE, MIN_BASE_FEE_WEI_OFFSET as L2_MIN_BASE_FEE},
 };
-
-/// Non-zero calldata gas cost per byte (EIP-2028).
-const TX_DATA_NON_ZERO_GAS: u64 = 16;
 
 /// Padding applied to L1 fee estimates (110% = 11000 bips).
 const GAS_ESTIMATION_L1_PRICE_PADDING: u64 = 11000;
@@ -153,9 +152,9 @@ where
             return Ok(0);
         }
 
-        // L1 fee = l1_price * calldata_bytes * TX_DATA_NON_ZERO_GAS
+        // L1 fee = l1_price * calldata_bytes * TX_DATA_NON_ZERO_GAS_EIP2028
         let l1_fee = l1_price
-            .saturating_mul(U256::from(TX_DATA_NON_ZERO_GAS))
+            .saturating_mul(U256::from(TX_DATA_NON_ZERO_GAS_EIP2028))
             .saturating_mul(U256::from(calldata_len));
 
         // Apply 110% padding for L1 price volatility.
@@ -455,7 +454,7 @@ where
         let calldata_gas = zeros
             .saturating_mul(4)
             .saturating_add(non_zeros.saturating_mul(16));
-        let submit_intrinsic = 21_000u64.saturating_add(calldata_gas);
+        let submit_intrinsic = TX_MIN_GAS.saturating_add(calldata_gas);
 
         Ok(redeem_gas.saturating_add(U256::from(submit_intrinsic)))
     }

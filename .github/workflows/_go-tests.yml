@@ -50,9 +50,6 @@ on:
       run-l3challenge:
         required: false
         type: boolean
-      run-legacy-challenge:
-        required: false
-        type: boolean
       run-race:
         required: false
         type: boolean
@@ -66,21 +63,6 @@ on:
         required: false
         type: boolean
       run-pebble-b:
-        required: false
-        type: boolean
-      run-defaults-a-mel:
-        required: false
-        type: boolean
-      run-defaults-b-mel:
-        required: false
-        type: boolean
-      run-pathdb-a-mel:
-        required: false
-        type: boolean
-      run-pathdb-b-mel:
-        required: false
-        type: boolean
-      run-flaky-mel:
         required: false
         type: boolean
       run-consensus-execution-rpc-a:
@@ -175,17 +157,9 @@ jobs:
           # (see StartHangDump), collected by the hang-dumps artifact below.
           echo "NITRO_TEST_HANG_DUMP_DIR=$(pwd)/hang-dumps" >> "$GITHUB_ENV"
 
-      # npm intermittently hangs forever after a successful install (NIT-5420),
-      # so bound each attempt (successful builds take at most ~7 min) and retry;
-      # make is incremental, so retries resume where the killed attempt left off.
-      # The script also captures diagnostics from the hung processes before
-      # killing them (see the hang-reports artifact) to report the bug upstream.
       - name: Build
         timeout-minutes: 35
-        env:
-          HANG_REPORT_DIR: ${{ github.workspace }}/hang-reports
-          NODE_OPTIONS: --report-on-signal --report-signal=SIGUSR2 --report-directory=${{ github.workspace }}/hang-reports
-        run: ${{ github.workspace }}/.github/workflows/buildWithRetry.sh
+        run: make -j "$BUILD_JOBS" build test-go-deps
 
       - name: Cache nitro-reth build
         if: inputs.run-systest-reth
@@ -294,36 +268,6 @@ jobs:
           --junitfile test-results/junit-systest-race.xml
           --systest-args '-systest.max-weight=4'
 
-      # --------------------- PATHDB MEL MODE ---------------------
-
-      - name: run tests without race detection and path state scheme (A-batch, MEL)
-        if: inputs.run-pathdb-a-mel
-        run: >-
-          ${{ github.workspace }}/.github/workflows/gotestsum.sh
-          --tags cionly --timeout 70m $COVER --test_state_scheme path
-          --junitfile test-results/junit-pathdb-a-mel.xml --run '^Test[A-L]' --reduce-parallelism --test_mel
-
-      - name: run tests without race detection and path state scheme (B-batch, MEL)
-        if: inputs.run-pathdb-b-mel
-        run: >-
-          ${{ github.workspace }}/.github/workflows/gotestsum.sh
-          --tags cionly --timeout 70m $COVER --test_state_scheme path
-          --junitfile test-results/junit-pathdb-b-mel.xml --skip '^Test[A-L]' --reduce-parallelism --test_mel
-
-      # --------------------- DEFAULTS MEL MODE ---------------------
-
-      - name: run tests without race detection and hash state scheme (A-batch, MEL)
-        if: inputs.run-defaults-a-mel
-        run: >-
-          ${{ github.workspace }}/.github/workflows/gotestsum.sh
-          --tags cionly --timeout 60m --test_state_scheme hash
-          --junitfile test-results/junit-defaults-a-mel.xml --run '^Test[A-L]' --test_mel
-      - name: run tests without race detection and hash state scheme (B-batch, MEL)
-        if: inputs.run-defaults-b-mel
-        run: >-
-          ${{ github.workspace }}/.github/workflows/gotestsum.sh
-          --tags cionly --timeout 60m --test_state_scheme hash
-          --junitfile test-results/junit-defaults-b-mel.xml --skip '^Test[A-L]' --test_mel
       - name: run redis tests
         if: inputs.run-defaults-a
         run: >-
@@ -353,6 +297,17 @@ jobs:
           --tags cionly --timeout 25m --test_state_scheme path --flaky
           --junitfile test-results/junit-flaky-path.xml
 
+      # gotestsum.sh --flaky would add -run=Flaky, which never matches TestRunner.
+      - name: run flaky v2 system tests
+        if: inputs.run-flaky
+        continue-on-error: true
+        timeout-minutes: 15
+        run: >-
+          ${{ github.workspace }}/.github/workflows/gotestsum.sh
+          --tags systest --packages './system_tests/v2/systest' --timeout 12m --run '^TestRunner$'
+          --junitfile test-results/junit-flaky-systest.xml
+          --systest-args '-systest.flaky -systest.max-weight=16 -systest.matrix.state-scheme=hash,path'
+
       - name: run flaky redis tests
         if: inputs.run-flaky
         continue-on-error: true
@@ -363,24 +318,6 @@ jobs:
           --run TestRedis --packages './arbnode/... ./pubsub/... ./system_tests/...'
           --test_redis redis://localhost:6379/0
           --junitfile test-results/junit-flaky-redis.xml
-
-      - name: run flaky tests (hash state scheme, MEL)
-        if: inputs.run-flaky-mel
-        continue-on-error: true
-        timeout-minutes: 30
-        run: >-
-          ${{ github.workspace }}/.github/workflows/gotestsum.sh
-          --tags cionly --timeout 25m --test_state_scheme hash --flaky --test_mel
-          --junitfile test-results/junit-flaky-mel-hash.xml
-
-      - name: run flaky tests (path state scheme, MEL)
-        if: inputs.run-flaky-mel
-        continue-on-error: true
-        timeout-minutes: 30
-        run: >-
-          ${{ github.workspace }}/.github/workflows/gotestsum.sh
-          --tags cionly --timeout 25m --test_state_scheme path --flaky --test_mel
-          --junitfile test-results/junit-flaky-mel-path.xml
 
       # --------------------- CHALLENGE MODES ---------------------
 
@@ -423,13 +360,6 @@ jobs:
           ${{ github.workspace }}/.github/workflows/gotestsum.sh
           --tags challengetest --run TestL3Challenge --timeout 70m $COVER
           --junitfile test-results/junit-l3challenge.xml
-
-      - name: run legacy challenge tests
-        if: inputs.run-legacy-challenge
-        run: >-
-          ${{ github.workspace }}/.github/workflows/gotestsum.sh --tags legacychallengetest
-          --run TestChallenge --timeout 60m $COVER
-          --junitfile test-results/junit-legacy-challenge.xml
 
       # --------------------- STYLUS MODE ---------------------
 
@@ -548,12 +478,4 @@ jobs:
         with:
           name: ${{ inputs.run-name }}-hang-dumps
           path: hang-dumps/
-          if-no-files-found: ignore
-
-      - name: Upload npm hang diagnostics
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: hang-reports-${{ inputs.run-name }}
-          path: hang-reports/
           if-no-files-found: ignore

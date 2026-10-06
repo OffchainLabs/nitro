@@ -1,3 +1,6 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+
 package gethexec
 
 import (
@@ -14,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/rpc"
 
@@ -68,7 +73,7 @@ func TestTxForwarder_PublishAuctionResolutionTransaction_ReturnsErrorWhenContext
 	assertReturnsErrorWhenContextEnds(t, publishAuctionResolutionTransaction())
 }
 
-func TestShouldReturnEarly(t *testing.T) {
+func TestTerminalError(t *testing.T) {
 	const targetURL = "http://sequencer.example:8547/v3/deadbeefsecretkey"
 	rejection := stubRPCError{code: -32000, message: "nonce too low"}
 	transportFailure := func(cause error) error {
@@ -79,14 +84,12 @@ func TestShouldReturnEarly(t *testing.T) {
 		name       string
 		newContext func(t *testing.T) context.Context
 		err        error
-		wantDone   bool
 		wantErr    error
 	}{
 		{
 			name:       "target rejection",
 			newContext: liveContext,
 			err:        rejection,
-			wantDone:   true,
 			wantErr:    rejection,
 		},
 		{
@@ -94,36 +97,59 @@ func TestShouldReturnEarly(t *testing.T) {
 			name:       "target rejection once the context is cancelled",
 			newContext: cancelledContext,
 			err:        rejection,
-			wantDone:   true,
 			wantErr:    rejection,
 		},
 		{
 			name:       "transport failure once the context is cancelled",
 			newContext: cancelledContext,
 			err:        transportFailure(context.Canceled),
-			wantDone:   true,
 			wantErr:    context.Canceled,
 		},
 		{
 			name:       "transport failure once the deadline has passed",
 			newContext: expiredContext,
 			err:        transportFailure(context.DeadlineExceeded),
-			wantDone:   true,
 			wantErr:    context.DeadlineExceeded,
 		},
 		{
 			name:       "transport failure with time left to try another target",
 			newContext: liveContext,
 			err:        transportFailure(errors.New("connection refused")),
-			wantDone:   false,
+			wantErr:    nil,
+		},
+		{
+			name:       "target rejection wrapped by a caller",
+			newContext: liveContext,
+			err:        fmt.Errorf("forwarding to target %v: %w", targetURL, rejection),
+			wantErr:    rejection,
+		},
+		{
+			name:       "target is not sequencing",
+			newContext: liveContext,
+			err:        stubRPCError{code: noSequencerErrorCode, message: ErrNoSequencer.Error()},
+			wantErr:    nil,
+		},
+		{
+			name:       "target is not sequencing once the context is cancelled",
+			newContext: cancelledContext,
+			err:        stubRPCError{code: noSequencerErrorCode, message: ErrNoSequencer.Error()},
+			wantErr:    context.Canceled,
+		},
+		{
+			name:       "target rejection sharing the not-sequencing code",
+			newContext: liveContext,
+			err:        stubRPCError{code: noSequencerErrorCode, message: "transaction rejected"},
+			wantErr:    stubRPCError{code: noSequencerErrorCode, message: "transaction rejected"},
+		},
+		{
+			name:       "http status from a gateway in front of the target",
+			newContext: liveContext,
+			err:        rpc.HTTPError{StatusCode: 503, Status: "503 Service Unavailable"},
 			wantErr:    nil,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			done, err := shouldReturnEarly(tc.newContext(t), tc.err)
-			if done != tc.wantDone {
-				t.Fatalf("expected done %v, got %v with error %v", tc.wantDone, done, err)
-			}
+			err := terminalError(tc.newContext(t), tc.err)
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("expected error %v, got %v", tc.wantErr, err)
 			}
@@ -193,6 +219,14 @@ func assertFailsOverToNextTarget(t *testing.T, op publishOp) {
 			name:          "response is truncated",
 			brokenHandler: respondWith(t, http.StatusOK, `{"jsonrpc":"2.0","id":1,"res`),
 		},
+		{
+			name:          "gateway reports the upstream is unavailable",
+			brokenHandler: respondWith(t, http.StatusServiceUnavailable, "upstream unavailable"),
+		},
+		{
+			name:          "target is not sequencing",
+			brokenHandler: notSequencing(t),
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
@@ -205,6 +239,9 @@ func assertFailsOverToNextTarget(t *testing.T, op publishOp) {
 			healthy := newSequencerStub(t, sequencerAccepts)
 
 			forwarder := newTestForwarder(t, ctx, brokenTarget, healthy.URL())
+			if len(forwarder.targets) != 2 || forwarder.targets[0] == healthy.URL() {
+				t.Fatalf("expected a distinct broken target ahead of the healthy one, got %v", forwarder.targets)
+			}
 
 			if err := op.publish(ctx, forwarder); err != nil {
 				t.Fatalf("expected the submission to reach the healthy target, got: %v", err)
@@ -406,8 +443,6 @@ func testExpressLaneSubmission() *timeboost.ExpressLaneSubmission {
 	}
 }
 
-// Servers must be created before the forwarder that talks to them: cleanups run in reverse,
-// so the forwarder closes its connections before the server waits for them.
 func newTestServer(t *testing.T, handler http.HandlerFunc) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(handler)
@@ -489,6 +524,33 @@ func respondWith(t *testing.T, status int, body string) http.HandlerFunc {
 			t.Errorf("failed to write response: %v", err)
 		}
 	}
+}
+
+// notSequencing serves every publish method with the ErrNoSequencer of a sequencer that has stopped.
+func notSequencing(t *testing.T) http.HandlerFunc {
+	t.Helper()
+	server := rpc.NewServer()
+	t.Cleanup(server.Stop)
+	for _, namespace := range []string{"eth", "timeboost", "auctioneer"} {
+		if err := server.RegisterName(namespace, stoppedSequencerAPI{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return server.ServeHTTP
+}
+
+type stoppedSequencerAPI struct{}
+
+func (stoppedSequencerAPI) SendRawTransaction(hexutil.Bytes) (common.Hash, error) {
+	return common.Hash{}, ErrNoSequencer
+}
+
+func (stoppedSequencerAPI) SendExpressLaneTransaction(json.RawMessage) error {
+	return ErrNoSequencer
+}
+
+func (stoppedSequencerAPI) SubmitAuctionResolutionTransaction(json.RawMessage) error {
+	return ErrNoSequencer
 }
 
 // closeConnection drops the connection the way an upstream dying mid-request does.

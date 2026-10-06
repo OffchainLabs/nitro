@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"math"
 	"math/big"
+	"slices"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
@@ -49,6 +50,16 @@ import (
 // Validator stakes in the staking-validation topology.
 var defaultL1Accounts = []string{"RollupOwner", "Sequencer", "Validator", "User"}
 
+// l1AccountsFor adds Validator2, the Safe's second owner, in the Safe modes.
+func l1AccountsFor(spec Spec) []string {
+	switch spec.FastConfirm {
+	case FastConfirmSafe, FastConfirmSafeWithoutQuorum:
+		return append(slices.Clone(defaultL1Accounts), "Validator2")
+	default:
+		return defaultL1Accounts
+	}
+}
+
 const (
 	blockChallengeLeafHeight     = uint64(1 << 5)
 	bigStepChallengeLeafHeight   = uint64(1 << 10)
@@ -57,6 +68,8 @@ const (
 
 // simulatedParentChainID matches geth's DeveloperGenesisBlock chain id (1337).
 var simulatedParentChainID = big.NewInt(1337)
+
+const l1GasLimit = 150_000_000
 
 // sequencerCredentials derives the batch-poster transactor and feed data signer
 // from the funded Sequencer account on the parent chain.
@@ -71,9 +84,10 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 	t.Helper()
 
 	nodeConfig, chainConfig, execCfg, stackCfg := seedConfigs(t, spec, overrides, arbnode.ConfigDefaultL1Test())
+	addressFilter := newAddressFilter(t, spec, execCfg)
 
 	if spec.Validate {
-		mustEnableValidation(t, execCfg, nodeConfig, "validation requested but no wasm machines found")
+		mustEnableValidation(t, execCfg, nodeConfig, spec.ChainTipRecorder, "validation requested but no wasm machines found")
 	}
 	if spec.FollowerExec != "" {
 		// The external follower verifies block hashes against this feed.
@@ -85,10 +99,10 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 	var rb rollbackGuard
 	defer rb.run()
 
-	l1Info, l1Client, l1Backend, l1Stack, l1BlobReader := createL1Chain(t)
+	l1 := createL1Chain(t, l1AccountsFor(spec))
 	closeL1Chain := func() {
-		l1Client.Close()
-		closeStack("l1", l1Stack)
+		l1.client.Close()
+		closeStack("l1", l1.stack)
 	}
 	rb.stage(closeL1Chain)
 
@@ -97,35 +111,36 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 		t.Fatalf("no wasm module root found under target/machines; run `make build-replay-env`")
 	}
 
-	addresses, initMsg := deployRollup(t, ctx, l1Info, l1Client, chainConfig, wasmModuleRoot)
+	deployParams := rollupDeployParamsFor(t, ctx, spec, l1.info, l1.client)
+	addresses, initMsg := deployRollup(t, ctx, l1.info, l1.client, chainConfig, wasmModuleRoot, deployParams)
 
-	nodeFetcher := newConfigFetcher(nodeConfig)
-	// l1Reader's poll loop is never started here; the consensus node builds and
-	// owns its own started reader.
-	l1Reader := newL1Reader(t, ctx, l1Client, func() *headerreader.Config {
-		return &nodeFetcher.Get().ParentChainReader
-	})
-	parentChain := parent.NewParentChainWithConfig(ctx, simulatedParentChainID, l1Reader,
-		func() *parent.Config { return &parent.TestConfig })
-
-	l2Info, stack, executionDB, consensusDB, blockchain := createBlockChain(
-		t, chainConfig, stackCfg, execCfg, initMsg, spec.arbOSInit, overrides.InitData)
-	rb.stage(func() { blockchain.Stop(); closeStack("l2", stack); closeL1Chain() })
-
-	execNode, fatalCh := newExecNode(t, ctx, "l2", stack, executionDB, blockchain, execCfg, l1Client, parentChain)
-	seqTxOpts, dataSigner := sequencerCredentials(ctx, l1Info)
-	consensusNode := newConsensusNode(t, ctx, "l2", stack, execNode, consensusDB, nodeConfig, blockchain.Config(),
-		l1Client, addresses, nil, seqTxOpts, dataSigner, fatalCh, l1BlobReader, wasmModuleRoot, parentChain)
-
+	seqTxOpts, dataSigner := sequencerCredentials(ctx, l1.info)
 	e := newEnv(t, ctx, spec)
-	l2Handle, fullCleanup := startNode(t, ctx, &rb, e, "l2", l2Info, stack, execNode, consensusNode, fatalCh, closeL1Chain)
-	becomeChainOwner(t, ctx, spec, l2Handle.Client, l2Info)
+	l2Info := newL2Info(t, chainConfig, overrides.InitData)
+	l2Handle := &L2Handle{
+		ChainHandle:   ChainHandle{Info: l2Info, e: e, name: "l2"},
+		addressFilter: addressFilter,
+		boot: &nodeBoot{
+			t: t, ctx: ctx,
+			nodeCfg: nodeConfig, execCfg: execCfg, stackCfg: stackCfg, chainCfg: chainConfig, arbOSInit: spec.arbOSInit,
+			initData: l2Info.ArbInitData, initMsg: initMsg, l1Client: l1.client, addresses: addresses,
+			posterTxOpts: seqTxOpts, dataSigner: dataSigner, blobReader: l1.blobReader, wasmRoot: wasmModuleRoot,
+		},
+	}
+	bootNode(l2Handle)
+	cleanup := func() {
+		l2Handle.Stop()
+		closeL1Chain()
+	}
+	rb.stage(cleanup)
+	becomeChainOwner(t, ctx, spec, l2Handle.Client, l2Handle.Info)
 
 	l1Handle := &L1Handle{
-		ChainHandle: ChainHandle{Client: l1Client, Info: l1Info, e: e, name: "l1"},
-		Backend:     l1Backend,
-		Stack:       l1Stack,
-		blobReader:  l1BlobReader,
+		ChainHandle: ChainHandle{Client: l1.client, Info: l1.info, e: e, name: "l1"},
+		Backend:     l1.backend,
+		Stack:       l1.stack,
+		miner:       l1.miner,
+		blobReader:  l1.blobReader,
 		initMsg:     initMsg,
 		wasmRoot:    wasmModuleRoot,
 	}
@@ -134,7 +149,20 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 	e.L1 = l1Handle
 
 	rb.commit()
-	return e, fullCleanup
+	return e, cleanup
+}
+
+// newParentChain builds the parent chain an L2 node's exec and consensus nodes
+// share. Its l1Reader's poll loop never starts, because the consensus node
+// builds and owns its own started reader.
+func newParentChain(t *testing.T, ctx context.Context, l1Client *ethclient.Client, nodeConfig *arbnode.Config) *parent.ParentChain {
+	t.Helper()
+	nodeFetcher := newConfigFetcher(nodeConfig)
+	l1Reader := newL1Reader(t, ctx, l1Client, func() *headerreader.Config {
+		return &nodeFetcher.Get().ParentChainReader
+	})
+	return parent.NewParentChainWithConfig(ctx, simulatedParentChainID, l1Reader,
+		func() *parent.Config { return &parent.TestConfig })
 }
 
 // newL1Reader builds a parent-chain header reader over l1Client.
@@ -151,14 +179,26 @@ func newL1Reader(t *testing.T, ctx context.Context, l1Client *ethclient.Client, 
 	return l1Reader
 }
 
+// l1Chain is a started parent chain and the pieces callers drive it through.
+type l1Chain struct {
+	info    *arbtest.BlockchainTestInfo
+	client  *ethclient.Client
+	backend *eth.Ethereum
+	stack   *node.Node
+	// miner seals this chain's blocks, and is how a scenario moves L1 time or
+	// rewinds the head.
+	miner      *l1Miner
+	blobReader containers.Option[daprovider.BlobReader]
+}
+
 // createL1Chain starts a geth devnet (PoS via SimulatedBeacon) funding the
-// rollup accounts at genesis.
-func createL1Chain(t *testing.T) (*arbtest.BlockchainTestInfo, *ethclient.Client, *eth.Ethereum, *node.Node, containers.Option[daprovider.BlobReader]) {
+// given accounts at genesis.
+func createL1Chain(t *testing.T, accounts []string) l1Chain {
 	t.Helper()
 
 	l1Info := arbtest.NewL1TestInfo(t)
 	l1Info.GenerateAccount("Faucet")
-	for _, acct := range defaultL1Accounts {
+	for _, acct := range accounts {
 		l1Info.GenerateAccount(acct)
 	}
 
@@ -178,10 +218,16 @@ func createL1Chain(t *testing.T) (*arbtest.BlockchainTestInfo, *ethclient.Client
 	nodeConf := ethconfig.Defaults
 	nodeConf.NetworkId = simulatedParentChainID.Uint64()
 	faucetAddr := l1Info.GetAddress("Faucet")
-	l1Genesis := core.DeveloperGenesisBlock(15_000_000, &faucetAddr)
+	l1Genesis := core.DeveloperGenesisBlock(l1GasLimit, &faucetAddr)
+	// The dev config activates Bogota, a placeholder for the fork after
+	// Amsterdam, at genesis. Clearing BogotaTime keeps the L1 on Amsterdam, as
+	// the l1-forks.json amsterdam preset does. Bogota alone pairs Amsterdam gas
+	// costs with the Osaka tx gas cap, which the rollup creation tx exceeds.
+	l1Genesis.Config.BogotaTime = nil            //nolint:staticcheck
+	l1Genesis.Config.AmsterdamTime = new(uint64) //nolint:staticcheck
 
 	bigBalance := new(big.Int).SetUint64(math.MaxInt64)
-	for _, acct := range defaultL1Accounts {
+	for _, acct := range accounts {
 		addr := l1Info.GetAddress(acct)
 		if l1Genesis.Alloc[addr].Balance == nil {
 			l1Genesis.Alloc[addr] = types.Account{Balance: new(big.Int).Set(bigBalance)}
@@ -189,11 +235,21 @@ func createL1Chain(t *testing.T) (*arbtest.BlockchainTestInfo, *ethclient.Client
 			l1Genesis.Alloc[addr].Balance.Add(l1Genesis.Alloc[addr].Balance, bigBalance)
 		}
 	}
+	// The dev genesis funds the Faucet with 2^256-9 wei, so the priority fees it
+	// collects as Etherbase would wrap its balance to near zero.
+	l1Genesis.Alloc[faucetAddr] = types.Account{Balance: new(big.Int).Lsh(common.Big1, 255)}
 	l1Genesis.BaseFee = big.NewInt(50 * params.GWei)
 	nodeConf.Genesis = l1Genesis
 	nodeConf.Miner.Etherbase = faucetAddr
 	nodeConf.Miner.PendingFeeRecipient = faucetAddr
+	nodeConf.Miner.GasCeil = l1GasLimit
 	nodeConf.SyncMode = ethconfig.FullSync
+	// Amsterdam's gas schedule puts one rollup deploy tx's fee over the default
+	// 1 ether cap. v1's external geth also runs with --rpc.txfeecap 0.
+	nodeConf.RPCTxFeeCap = 0
+	// The local tracker re-adds RPC-sent transactions a rewind orphaned, 10s
+	// after start and then every minute. ethclient/simulated disables it too.
+	nodeConf.TxPool.NoLocals = true
 
 	l1Backend, err := eth.New(stack, &nodeConf)
 	if err != nil {
@@ -207,8 +263,12 @@ func createL1Chain(t *testing.T) (*arbtest.BlockchainTestInfo, *ethclient.Client
 	if err := simBeacon.Initialize(context.Background()); err != nil {
 		t.Fatalf("SimulatedBeacon.Initialize: %v", err)
 	}
-	catalyst.RegisterSimulatedBeaconAPIs(stack, simBeacon)
 	stack.RegisterLifecycle(simBeacon)
+	// Registered after the beacon so it stops first. Replacing
+	// catalyst.RegisterSimulatedBeaconAPIs also drops the dev and testing RPC
+	// namespaces, which nothing in v2 calls.
+	l1Miner := newL1Miner(simBeacon, l1Backend.TxPool())
+	stack.RegisterLifecycle(l1Miner)
 
 	tempKeyStore := keystore.NewKeyStore(t.TempDir(), keystore.LightScryptN, keystore.LightScryptP)
 	faucetAccount, err := tempKeyStore.ImportECDSA(l1Info.Accounts["Faucet"].PrivateKey, "passphrase")
@@ -233,8 +293,14 @@ func createL1Chain(t *testing.T) (*arbtest.BlockchainTestInfo, *ethclient.Client
 	}
 
 	started = true
-	l1Client := ethclient.NewClient(stack.Attach())
-	return l1Info, l1Client, l1Backend, stack, containers.Some[daprovider.BlobReader](&sharedL1BlobReader{beacon: simBeacon})
+	return l1Chain{
+		info:       l1Info,
+		client:     ethclient.NewClient(stack.Attach()),
+		backend:    l1Backend,
+		stack:      stack,
+		miner:      l1Miner,
+		blobReader: containers.Some[daprovider.BlobReader](&sharedL1BlobReader{beacon: simBeacon}),
+	}
 }
 
 type sharedL1BlobReader struct {
@@ -249,6 +315,45 @@ func (r *sharedL1BlobReader) GetBlobs(ctx context.Context, batchBlockHash common
 	return r.beacon.GetBlobs(ctx, batchBlockHash, versionedHashes)
 }
 
+// The confirmation deadline reads the parent assertion's config hash, which
+// genesis freezes. Nothing can stretch the period after the deploy.
+const (
+	defaultConfirmPeriodBlocks = 120
+	// fastConfirmPeriodBlocks is v1's production value, out of reach of any
+	// scenario's own mining inside its budget.
+	fastConfirmPeriodBlocks = 45818
+)
+
+// rollupDeployParams are the two deploy fields fast confirmation sets. A
+// general hatch over rollupgen.Config is NIT-5795.
+type rollupDeployParams struct {
+	ConfirmPeriodBlocks   uint64
+	AnyTrustFastConfirmer common.Address
+}
+
+// rollupDeployParamsFor returns the deploy params spec asks for, deploying the
+// Safe in the Safe modes.
+func rollupDeployParamsFor(
+	t *testing.T,
+	ctx context.Context,
+	spec Spec,
+	parentInfo *arbtest.BlockchainTestInfo,
+	parentClient *ethclient.Client,
+) rollupDeployParams {
+	t.Helper()
+
+	switch spec.FastConfirm {
+	case FastConfirmValidator:
+		return rollupDeployParams{ConfirmPeriodBlocks: fastConfirmPeriodBlocks, AnyTrustFastConfirmer: parentInfo.GetAddress("Validator")}
+	case FastConfirmSafe, FastConfirmSafeWithoutQuorum:
+		safe := deployFastConfirmSafe(t, ctx, parentInfo, parentClient,
+			[]common.Address{parentInfo.GetAddress("Validator"), parentInfo.GetAddress("Validator2")})
+		return rollupDeployParams{ConfirmPeriodBlocks: fastConfirmPeriodBlocks, AnyTrustFastConfirmer: safe}
+	default:
+		return rollupDeployParams{ConfirmPeriodBlocks: defaultConfirmPeriodBlocks}
+	}
+}
+
 // deployRollup deploys the BOLD rollup contracts and returns the rollup addresses
 // plus the parsed init message read back from the parent chain's inbox.
 func deployRollup(
@@ -258,6 +363,7 @@ func deployRollup(
 	parentClient *ethclient.Client,
 	chainConfig *params.ChainConfig,
 	wasmModuleRoot common.Hash,
+	deployParams rollupDeployParams,
 ) (*chaininfo.RollupAddresses, *arbostypes.ParsedInitMessage) {
 	t.Helper()
 
@@ -277,7 +383,7 @@ func deployRollup(
 
 	cfg := rollupgen.Config{
 		MiniStakeValues:     []*big.Int{big.NewInt(5), big.NewInt(4), big.NewInt(3), big.NewInt(2), big.NewInt(1)},
-		ConfirmPeriodBlocks: 120,
+		ConfirmPeriodBlocks: deployParams.ConfirmPeriodBlocks,
 		StakeToken:          stakeToken,
 		BaseStake:           big.NewInt(1),
 		WasmModuleRoot:      wasmModuleRoot,
@@ -303,7 +409,7 @@ func deployRollup(
 			EndHistoryRoot: [32]byte{},
 		},
 		GenesisInboxCount:          common.Big0,
-		AnyTrustFastConfirmer:      common.Address{},
+		AnyTrustFastConfirmer:      deployParams.AnyTrustFastConfirmer,
 		NumBigStepLevel:            3,
 		ChallengeGracePeriodBlocks: 3,
 		// Threshold 0 leaves the delay buffer off, matching v1's default, so the

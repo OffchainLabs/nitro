@@ -25,6 +25,8 @@ bytes = { version = "1" }
 clap = { version = "4.4.8" }
 corosensei = { version = "=0.3.3" }
 hex = { version = "0.4.3", default-features = false }
+once_cell = { version = "1.19.0" }
+rand = { version = "0.10.1", default-features = false }
 rkyv = { version = "0.8.8" }
 serde = { version = "1.0.130" }
 serde_json = { version = "1.0.67" }
@@ -32,11 +34,13 @@ sp1-build = { version = "6.2.1" }
 sp1-core-executor = { version = "6.2.1" }
 sp1-sdk = { version = "6.2.1" }
 sp1-zkvm = { version = "6.2.1" }
+thiserror = { version = "1.0.33" }
 tracing = { version = "0.1.44" }
 wasm-encoder = { version = "0.245.0" }
 wasmparser = { version = "0.245.0" }
 
 arbutil = { path = "../arbutil" }
+caller-env = { path = "../caller-env", default-features = false }
 prover = { path = "../prover", default-features = false }
 replay-io = { path = "replay-io" }
 validation = { path = "../validation", default-features = false }
