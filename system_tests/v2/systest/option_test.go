@@ -366,6 +366,7 @@ func TestRequireL1ForkSkipsOtherPresets(t *testing.T) {
 		{"matching preset", "amsterdam", nil, false},
 		{"other preset", "osaka", nil, true},
 		{"in-process is Amsterdam", "osaka", []TestOption{WithInProcessL1()}, false},
+		{"unknown preset", "bogus", nil, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

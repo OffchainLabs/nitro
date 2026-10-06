@@ -394,8 +394,8 @@ func WithL1GenesisOverrides(overrides map[string]any) TestOption {
 
 // RequireL1Fork skips the test unless the parent chain runs fork's preset:
 // NITRO_TEST_L1_FORK on an external L1, and Amsterdam under WithInProcessL1.
-// Panics on an L2-only test, and at schedule time when NITRO_TEST_L1_FORK
-// names no preset.
+// Panics on an L2-only test. When the L1 fork can't be resolved, the test
+// runs and fails when it builds the L1.
 func RequireL1Fork(fork forks.Fork) TestOption {
 	return func(b *builder) { b.requiredL1Fork = containers.Some(fork) }
 }

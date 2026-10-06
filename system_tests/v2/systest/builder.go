@@ -184,11 +184,9 @@ func (b *builder) shouldSkip(sp scheduleParams) string {
 	}
 	if b.requiredL1Fork.IsSome() {
 		want := b.requiredL1Fork.Unwrap()
-		got, err := l1ForkFor(b.inProcessL1)
-		if err != nil {
-			panic(fmt.Sprintf("systest: %v", err))
-		}
-		if got != want {
+		// An unresolvable L1 fork fails the test in createL1Chain. A skip would hide the bad
+		// value. A panic here would stop every test in the binary.
+		if got, err := l1ForkFor(b.inProcessL1); err == nil && got != want {
 			return fmt.Sprintf("requires the %s L1 preset, got %s", externall1.ForkName(want), externall1.ForkName(got))
 		}
 	}
