@@ -16,7 +16,8 @@ use revm::{
 };
 
 use crate::{
-    PreimageResolver, PreimageType, resolve_header, storage_root_of, storage_word, trie_account_of,
+    PreimageResolver, PreimageType, StorageReadError, resolve_header, storage_root_of,
+    storage_word, trie_account_of,
 };
 
 /// A revm `Database` over one block's state, walked from preimages.
@@ -39,7 +40,10 @@ pub struct BlockStateDb<R> {
 
 impl<R: PreimageResolver> BlockStateDb<R> {
     /// Resolves the last block's header and pins its state root.
-    pub fn open(mut resolver: R, last_block_hash: B256) -> Result<Self, BlockStateError> {
+    ///
+    /// Only the header is resolved: an account missing from the preimages
+    /// fails the first read that needs it, not the open.
+    pub fn open(mut resolver: R, last_block_hash: B256) -> Result<Self, StorageReadError> {
         let last = resolve_header(&mut resolver, last_block_hash)?;
         Ok(Self {
             resolver,
