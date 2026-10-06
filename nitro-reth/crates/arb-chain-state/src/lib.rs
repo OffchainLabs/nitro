@@ -10,9 +10,10 @@
 //! Every step is a hash lookup into a [`PreimageResolver`]: a recorded map
 //! natively, the `ReadPreImage` host-io in the machine. Nothing here knows
 //! which chain the state belongs to, and nothing does IO, so it compiles to
-//! wasm. [`BlockStateDb`] is the revm [`Database`](revm::Database) view on top,
-//! after Go's `cmd/replay/db.go`; [`CachingResolver`] and [`OracleResolver`]
-//! wrap the resolver for the host.
+//! wasm. [`BlockStateDb`] is the one way in: plain account and slot reads for
+//! MEL's parent-chain contracts, and the revm [`Database`](revm::Database) view
+//! for execution, after Go's `cmd/replay/db.go`. [`CachingResolver`] and
+//! [`OracleResolver`] wrap the resolver for the host.
 
 #![cfg_attr(not(test), warn(unused_crate_dependencies))]
 
@@ -29,5 +30,6 @@ pub mod test_utils;
 pub use arb_da_provider::{PreimageType, Preimages, record_preimage};
 pub use db::{BlockStateDb, BlockStateError};
 pub use resolver::{CachingResolver, OracleResolver, PreimageError, PreimageResolver};
-pub use state::{StorageReadError, resolve_header, storage_root_of, storage_word, trie_account_of};
+pub use state::StorageReadError;
+pub(crate) use state::{resolve_header, storage_root_of, storage_word, trie_account_of};
 pub use trie::TrieWalkError;

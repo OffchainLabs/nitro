@@ -67,7 +67,7 @@ pub enum StorageReadError {
 }
 
 /// The header whose hash is `block_hash`, hashed before it is decoded.
-pub fn resolve_header<R: PreimageResolver>(
+pub(crate) fn resolve_header<R: PreimageResolver>(
     resolver: &mut R,
     block_hash: B256,
 ) -> Result<Header, StorageReadError> {
@@ -88,7 +88,7 @@ pub fn resolve_header<R: PreimageResolver>(
 }
 
 /// `account`'s leaf under `state_root`; `None` if proven absent.
-pub fn trie_account_of<R: PreimageResolver>(
+pub(crate) fn trie_account_of<R: PreimageResolver>(
     resolver: &mut R,
     state_root: B256,
     account: Address,
@@ -112,7 +112,7 @@ pub fn trie_account_of<R: PreimageResolver>(
 }
 
 /// `account`'s storage root under `state_root`; the empty root if absent.
-pub fn storage_root_of<R: PreimageResolver>(
+pub(crate) fn storage_root_of<R: PreimageResolver>(
     resolver: &mut R,
     state_root: B256,
     account: Address,
@@ -122,7 +122,7 @@ pub fn storage_root_of<R: PreimageResolver>(
 }
 
 /// The word at `slot` under `storage_root`; zero if proven absent.
-pub fn storage_word<R: PreimageResolver>(
+pub(crate) fn storage_word<R: PreimageResolver>(
     resolver: &mut R,
     account: Address,
     storage_root: B256,
