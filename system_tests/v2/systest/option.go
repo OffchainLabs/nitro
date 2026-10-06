@@ -278,8 +278,8 @@ func WithoutChainOwner() TestOption {
 	}
 }
 
-// WithExclusive runs the test alone, for a test that changes process-wide
-// state other tests read. Panics if applied twice.
+// WithExclusive runs the test alone, for a test that measures wall-clock timing
+// or changes process-wide state other tests read. Panics if applied twice.
 func WithExclusive() TestOption {
 	return func(b *builder) {
 		if b.exclusive {
@@ -449,6 +449,17 @@ func WithValidation() TestOption {
 			panic("systest: WithValidation applied twice")
 		}
 		b.validation = true
+	}
+}
+
+// WithChainTipBlockRecorder validates this test's hash cells on the chain-tip block recorder,
+// which its path cells always use. Without it, hash cells use the legacy recorder.
+func WithChainTipBlockRecorder() TestOption {
+	return func(b *builder) {
+		if b.chainTipRecorder {
+			panic("systest: WithChainTipBlockRecorder applied twice")
+		}
+		b.chainTipRecorder = true
 	}
 }
 

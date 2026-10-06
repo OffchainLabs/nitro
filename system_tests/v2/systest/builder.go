@@ -50,6 +50,7 @@ type builder struct {
 	addressFilter    bool
 
 	validation           bool
+	chainTipRecorder     bool
 	fastConfirm          FastConfirmMode
 	followerExec         string
 	skipExternalFollower bool
@@ -109,8 +110,8 @@ func (b *builder) validate() {
 	if b.validation && b.topology == TopologyL2Only {
 		panic("systest: WithValidation requires a parent chain")
 	}
-	if b.validates() && b.stateScheme.IsSome() && b.stateScheme.Unwrap() != validationScheme {
-		panic(fmt.Sprintf("systest: validation requires %s state scheme; conflicts with WithStateScheme(%s)", validationScheme, b.stateScheme.Unwrap()))
+	if b.chainTipRecorder && !b.validates() {
+		panic("systest: WithChainTipBlockRecorder requires a validating node")
 	}
 	hasFollowerTopology := b.topology == TopologyMultiNode || b.topology == TopologyStakingValidation
 	if hasFollowerTopology != (len(b.followers) > 0) {
@@ -133,6 +134,12 @@ func (b *builder) validate() {
 // WithValidation, FollowerValidates, or WithStakingValidation's staker follower.
 func (b *builder) validates() bool {
 	return b.validation || slices.ContainsFunc(b.followers, func(f followerSpec) bool { return f.validates })
+}
+
+// usesChainTipRecorder reports whether this cell validates on the chain-tip block recorder. Call
+// it after mergeParams, so an unpinned scheme has resolved to the cell's.
+func (b *builder) usesChainTipRecorder() bool {
+	return b.validates() && (b.chainTipRecorder || b.stateScheme.UnwrapOr("") == StateSchemePath)
 }
 
 func (b *builder) shouldSkip(sp scheduleParams) string {
@@ -160,9 +167,6 @@ func (b *builder) shouldSkip(sp scheduleParams) string {
 		if scheme.IsSome() && scheme.Unwrap() == s {
 			return fmt.Sprintf("incompatible with state scheme %q", s)
 		}
-	}
-	if b.validates() && scheme.IsSome() && scheme.Unwrap() != validationScheme {
-		return fmt.Sprintf("validation requires %s state scheme", validationScheme)
 	}
 	if !sp.categoryEnabled(b.category) {
 		return fmt.Sprintf("category %q not enabled", b.category)
@@ -231,22 +235,23 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		name = name + "/" + nameSuffix
 	}
 	return Spec{
-		Name:           name,
-		Weight:         b.weight(),
-		ArbOSVersion:   b.arbOS,
-		StateScheme:    b.stateScheme,
-		DBEngine:       b.dbEngine,
-		Category:       b.category,
-		Topology:       b.topology,
-		Timeout:        b.timeout,
-		Exclusive:      b.exclusive,
-		SkipChainOwner: b.skipChainOwner,
-		ExposeRPC:      b.exposeRPC,
-		AddressFilter:  b.addressFilter,
-		arbOSInit:      b.arbOSInit,
-		Validate:       b.validation,
-		FastConfirm:    b.fastConfirm,
-		FollowerExec:   b.followerExec,
+		Name:             name,
+		Weight:           b.weight(),
+		ArbOSVersion:     b.arbOS,
+		StateScheme:      b.stateScheme,
+		DBEngine:         b.dbEngine,
+		Category:         b.category,
+		Topology:         b.topology,
+		Timeout:          b.timeout,
+		Exclusive:        b.exclusive,
+		SkipChainOwner:   b.skipChainOwner,
+		ExposeRPC:        b.exposeRPC,
+		AddressFilter:    b.addressFilter,
+		arbOSInit:        b.arbOSInit,
+		Validate:         b.validation,
+		ChainTipRecorder: b.usesChainTipRecorder(),
+		FastConfirm:      b.fastConfirm,
+		FollowerExec:     b.followerExec,
 	}
 }
 

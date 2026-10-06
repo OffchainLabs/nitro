@@ -1,6 +1,6 @@
 {
   "name": "contract_limit_v59_max_size",
-  "description": "Mirrors stylus_contract_limit_increase_test.go::TestDeployStylusRootContractGreaterThanMaxCodeSize at the pre-v60 boundary. Boots ArbOS v59, attempts to deploy a Stylus contract whose compressed activated code exceeds the legacy MAX_CODE_SIZE (24,576 bytes). The signed deploy tx must revert with ContractCodeTooLarge / equivalent. Sibling fixture covers v60 where the same payload succeeds. Placeholder l2Msg string needs an oversized (>24KB) WASM payload + signed deploy.",
+  "description": "Mirrors system_tests/v2/stylus/fragments.go::DeployStylusRootContractGreaterThanMaxCodeSize at the pre-v60 boundary. Boots ArbOS v59, attempts to deploy a Stylus contract whose compressed activated code exceeds the legacy MAX_CODE_SIZE (24,576 bytes). The signed deploy tx must revert with ContractCodeTooLarge / equivalent. Sibling fixture covers v60 where the same payload succeeds. Placeholder l2Msg string needs an oversized (>24KB) WASM payload + signed deploy.",
   "genesis": {
     "config": {
       "chainId": 421614,
