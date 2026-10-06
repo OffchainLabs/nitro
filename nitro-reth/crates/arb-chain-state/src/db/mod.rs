@@ -7,8 +7,8 @@ mod error;
 pub(crate) mod fixture;
 
 use alloy_consensus::Header;
-use alloy_primitives::{Address, B256, Bytes};
-use alloy_trie::EMPTY_ROOT_HASH;
+use alloy_primitives::{Address, B256, Bytes, U256};
+use alloy_trie::{EMPTY_ROOT_HASH, TrieAccount};
 pub use error::BlockStateError;
 use revm::{
     Database,
@@ -84,14 +84,36 @@ impl<R: PreimageResolver> BlockStateDb<R> {
         self.resolver
     }
 
-    /// `address`'s storage root, walked once and remembered.
-    fn storage_root(&mut self, address: Address) -> Result<B256, BlockStateError> {
+    /// `address`'s account leaf; `None` if the state proves it absent.
+    ///
+    /// The plain-types twin of [`Database::basic`], for readers that are not
+    /// revm. Remembers the storage root the leaf names.
+    pub fn account(&mut self, address: Address) -> Result<Option<TrieAccount>, StorageReadError> {
+        let leaf = trie_account_of(&mut self.resolver, self.last.state_root, address)?;
+        self.storage_roots.insert(
+            address,
+            leaf.as_ref()
+                .map_or(EMPTY_ROOT_HASH, |account| account.storage_root),
+        );
+        Ok(leaf)
+    }
+
+    /// `address`'s storage root, walked once and remembered; the empty root
+    /// if the account is absent.
+    pub fn storage_root(&mut self, address: Address) -> Result<B256, StorageReadError> {
         if let Some(root) = self.storage_roots.get(&address) {
             return Ok(*root);
         }
         let root = storage_root_of(&mut self.resolver, self.last.state_root, address)?;
         self.storage_roots.insert(address, root);
         Ok(root)
+    }
+
+    /// The word at `slot`, zero when the slot or the whole account is proven
+    /// absent. The plain-types twin of [`Database::storage`].
+    pub fn storage_at(&mut self, address: Address, slot: B256) -> Result<U256, StorageReadError> {
+        let storage_root = self.storage_root(address)?;
+        storage_word(&mut self.resolver, address, storage_root, slot)
     }
 }
 
@@ -100,15 +122,9 @@ impl<R: PreimageResolver> Database for BlockStateDb<R> {
 
     /// The account leaf, without its code: revm asks for that by hash.
     fn basic(&mut self, address: Address) -> Result<Option<AccountInfo>, Self::Error> {
-        let leaf = trie_account_of(&mut self.resolver, self.last.state_root, address)?;
-        // The leaf names the storage root; keep it so `storage` skips the
-        // state-trie walk revm would otherwise trigger right after `basic`.
-        self.storage_roots.insert(
-            address,
-            leaf.as_ref()
-                .map_or(EMPTY_ROOT_HASH, |account| account.storage_root),
-        );
-        Ok(leaf.map(|account| AccountInfo {
+        // `account` keeps the storage root the leaf names, so `storage` skips
+        // the state-trie walk revm would otherwise trigger right after `basic`.
+        Ok(self.account(address)?.map(|account| AccountInfo {
             balance: account.balance,
             nonce: account.nonce,
             code_hash: account.code_hash,
@@ -140,13 +156,7 @@ impl<R: PreimageResolver> Database for BlockStateDb<R> {
         address: Address,
         index: StorageKey,
     ) -> Result<StorageValue, Self::Error> {
-        let storage_root = self.storage_root(address)?;
-        Ok(storage_word(
-            &mut self.resolver,
-            address,
-            storage_root,
-            B256::from(index),
-        )?)
+        Ok(self.storage_at(address, B256::from(index))?)
     }
 
     /// Ancestor hashes, by following `parentHash` back from the last block.
@@ -287,6 +297,31 @@ mod tests {
             storage_walk,
             "storage after basic should walk only the storage trie"
         );
+    }
+
+    /// The inherent reads answer exactly what the `Database` ones do, in the
+    /// types MEL's slot arithmetic uses.
+    #[test]
+    fn the_plain_reads_agree_with_the_database_reads() {
+        let (preimages, last) = recorded(9);
+        let fixture = fixture();
+        let mut db = BlockStateDb::open(preimages, last).unwrap();
+
+        assert_eq!(db.account(ALICE).unwrap(), fixture.trie_account(ALICE));
+        assert_eq!(db.account(NOBODY).unwrap(), None);
+        assert_eq!(db.storage_root(ALICE).unwrap(), fixture.storage_root(ALICE));
+        assert_eq!(db.storage_root(NOBODY).unwrap(), EMPTY_ROOT_HASH);
+        for slot in [SLOT_1, SLOT_2, SLOT_EMPTY] {
+            assert_eq!(
+                db.storage_at(ALICE, slot).unwrap(),
+                db.storage(ALICE, slot.into()).unwrap()
+            );
+        }
+        assert_eq!(
+            db.storage_at(ALICE, SLOT_1).unwrap(),
+            U256::from(SLOT_1_VALUE)
+        );
+        assert_eq!(db.storage_at(NOBODY, SLOT_1).unwrap(), U256::ZERO);
     }
 
     #[test]
