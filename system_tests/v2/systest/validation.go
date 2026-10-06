@@ -203,6 +203,15 @@ func validateToHead(e *Env) error {
 	if len(bvs) == 0 {
 		return fmt.Errorf("validation requested but block validator not configured")
 	}
+	if e.Spec.validator == validatorArbitrator {
+		for _, bv := range bvs {
+			for _, s := range bv.ExecutionSpawners() {
+				if s.Name() != "arbitrator" {
+					return fmt.Errorf("validation used the %q spawner, want the arbitrator", s.Name())
+				}
+			}
+		}
+	}
 	ctx, cancel := context.WithTimeout(e.Ctx, validationBackstop)
 	defer cancel()
 	// Trailing internal-tx-only blocks are never validated on their own; wait
