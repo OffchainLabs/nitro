@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -155,6 +156,22 @@ func (ts *dummyTransactionStreamer) AddBroadcastMessages(feedMessages []*message
 	return nil
 }
 
+// StopAndWait alone can hang while the reader blocks on messageReceiver.
+func stopClientDraining(broadcastClient *BroadcastClient, ts *dummyTransactionStreamer) {
+	drained := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-ts.messageReceiver:
+			case <-drained:
+				return
+			}
+		}
+	}()
+	broadcastClient.StopAndWait()
+	close(drained)
+}
+
 func newTestBroadcastClient(config Config, listenerAddress net.Addr, chainId uint64, currentMessageCount arbutil.MessageIndex, txStreamer TransactionStreamerInterface, confirmedSequenceNumberListener chan arbutil.MessageIndex, feedErrChan chan error, validAddr *common.Address, t *testing.T) (*BroadcastClient, error) {
 	t.Helper()
 	port := testhelpers.AddrTCPPort(listenerAddress, t)
@@ -190,21 +207,7 @@ func startMakeBroadcastClient(ctx context.Context, t *testing.T, clientConfig Co
 
 	go func() {
 		defer wg.Done()
-		// drain messages so messages could be sent on ts.messageReceiver
-		defer func() {
-			clientDone := make(chan struct{})
-			go func() {
-				for {
-					select {
-					case <-ts.messageReceiver:
-					case <-clientDone:
-						return
-					}
-				}
-			}()
-			broadcastClient.StopAndWait()
-			close(clientDone)
-		}()
+		defer stopClientDraining(broadcastClient, ts)
 		var timeout time.Duration
 		if expectedCount == 0 {
 			timeout = 1 * time.Second
@@ -290,7 +293,7 @@ func TestServerClientDisconnect(t *testing.T) {
 		t.Fatal("Client did not receive batch item")
 	}
 
-	broadcastClient.StopAndWait()
+	stopClientDraining(broadcastClient, ts)
 
 	disconnectTimer := time.NewTimer(5 * time.Second)
 	defer disconnectTimer.Stop()
@@ -900,7 +903,7 @@ func connectAndGetCachedMessages(ctx context.Context, addr net.Addr, chainId uin
 
 	go func() {
 		defer wg.Done()
-		defer broadcastClient.StopAndWait()
+		defer stopClientDraining(broadcastClient, ts)
 
 		gotMsg := false
 		// Wait for client to receive first item
@@ -1128,6 +1131,277 @@ func Require(t *testing.T, err error, printables ...interface{}) {
 	testhelpers.RequireImpl(t, err, printables...)
 }
 
+func startSwitchableProxy(t *testing.T, upstream net.Addr) (net.Addr, func(net.Addr)) {
+	t.Helper()
+	hostPort := func(addr net.Addr) string {
+		return fmt.Sprintf("127.0.0.1:%d", testhelpers.AddrTCPPort(addr, t))
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	Require(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+
+	var mu sync.Mutex
+	target := hostPort(upstream)
+	go func() {
+		for {
+			downstream, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			addr := target
+			mu.Unlock()
+			up, err := net.Dial("tcp", addr)
+			if err != nil {
+				_ = downstream.Close()
+				continue
+			}
+			go func() { _, _ = io.Copy(up, downstream); _ = up.Close() }()
+			go func() { _, _ = io.Copy(downstream, up); _ = downstream.Close() }()
+		}
+	}()
+
+	return listener.Addr(), func(addr net.Addr) {
+		mu.Lock()
+		defer mu.Unlock()
+		target = hostPort(addr)
+	}
+}
+
+func TestReaderBacksOffBetweenReconnects(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	config := wsbroadcastserver.DefaultTestBroadcasterConfig
+	config.Ping = 50 * time.Second
+	config.ClientTimeout = 150 * time.Second
+
+	privateKey, err := crypto.GenerateKey()
+	Require(t, err)
+	sequencerAddr := crypto.PubkeyToAddress(privateKey.PublicKey)
+	dataSigner := signature.DataSignerFromPrivateKey(privateKey)
+
+	feedErrChan := make(chan error, 10)
+	chainId := uint64(8742)
+	b := broadcaster.NewBroadcaster(func() *wsbroadcastserver.BroadcasterConfig { return &config }, chainId, feedErrChan, dataSigner)
+	Require(t, b.Initialize())
+	Require(t, b.Start(ctx))
+	defer b.StopAndWait()
+
+	clientConfig := DefaultTestConfig
+	clientConfig.Timeout = 200 * time.Millisecond
+	broadcastClient, err := newTestBroadcastClient(clientConfig, b.ListenerAddr(), chainId, 0, nil, nil, feedErrChan, &sequencerAddr, t)
+	Require(t, err)
+	broadcastClient.Start(ctx)
+	defer broadcastClient.StopAndWait()
+
+	// Without backoff, 200ms read timeouts would reconnect about 15 times.
+	time.Sleep(3 * time.Second)
+	select {
+	case err := <-feedErrChan:
+		t.Fatalf("Broadcaster error: %s", err.Error())
+	default:
+	}
+	if dials := broadcastClient.GetRetryCount(); dials < 1 || dials >= 10 {
+		t.Errorf("reader reconnected %d times in 3s, want between 1 and 9", dials)
+	}
+}
+
+func TestRetryConnectPacesDialsWhileFeedIsDown(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	config := wsbroadcastserver.DefaultTestBroadcasterConfig
+	config.Ping = 100 * time.Millisecond
+	config.ClientTimeout = 150 * time.Second
+
+	privateKey, err := crypto.GenerateKey()
+	Require(t, err)
+	sequencerAddr := crypto.PubkeyToAddress(privateKey.PublicKey)
+	dataSigner := signature.DataSignerFromPrivateKey(privateKey)
+
+	feedErrChan := make(chan error, 10)
+	chainId := uint64(8742)
+	b := broadcaster.NewBroadcaster(func() *wsbroadcastserver.BroadcasterConfig { return &config }, chainId, feedErrChan, dataSigner)
+	Require(t, b.Initialize())
+	Require(t, b.Start(ctx))
+	stopBroadcaster := sync.OnceFunc(b.StopAndWait)
+	defer stopBroadcaster()
+
+	clientConfig := DefaultTestConfig
+	clientConfig.ReconnectInitialBackoff = 200 * time.Millisecond
+	clientConfig.ReconnectMaximumBackoff = 8 * time.Second
+	clientConfig.Timeout = time.Second
+	broadcastClient, err := newTestBroadcastClient(clientConfig, b.ListenerAddr(), chainId, 0, nil, nil, feedErrChan, &sequencerAddr, t)
+	Require(t, err)
+	broadcastClient.Start(ctx)
+	defer broadcastClient.StopAndWait()
+
+	// Only reconnects are counted, so the feed must go down after connecting.
+	registered := time.NewTimer(10 * time.Second)
+	defer registered.Stop()
+	for b.ClientCount() < 1 {
+		select {
+		case <-registered.C:
+			t.Fatal("Client did not connect to the feed")
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	stopBroadcaster()
+
+	dialsBefore := broadcastClient.GetRetryCount()
+	time.Sleep(3 * time.Second)
+	if dials := broadcastClient.GetRetryCount() - dialsBefore; dials < 1 || dials > 15 {
+		t.Errorf("retryConnect dialled %d times in 3s against a down feed, want between 1 and 15", dials)
+	}
+}
+
+func TestFatalErrorOnReconnectStopsReader(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	privateKey, err := crypto.GenerateKey()
+	Require(t, err)
+	sequencerAddr := crypto.PubkeyToAddress(privateKey.PublicKey)
+	dataSigner := signature.DataSignerFromPrivateKey(privateKey)
+
+	chainId := uint64(8742)
+	serverErrChan := make(chan error, 10)
+
+	goodConfig := wsbroadcastserver.DefaultTestBroadcasterConfig
+	good := broadcaster.NewBroadcaster(func() *wsbroadcastserver.BroadcasterConfig { return &goodConfig }, chainId, serverErrChan, dataSigner)
+	Require(t, good.Initialize())
+	Require(t, good.Start(ctx))
+	stopGood := sync.OnceFunc(good.StopAndWait)
+	defer stopGood()
+	proxyAddr, setUpstream := startSwitchableProxy(t, good.ListenerAddr())
+
+	clientConfig := DefaultTestConfig
+	clientConfig.RequireChainId = true
+	clientConfig.Timeout = 200 * time.Millisecond
+	ts := newDummyTransactionStreamer(chainId, nil)
+	clientErrChan := make(chan error, 10)
+	broadcastClient, err := newTestBroadcastClient(clientConfig, proxyAddr, chainId, 0, ts, nil, clientErrChan, &sequencerAddr, t)
+	Require(t, err)
+	broadcastClient.Start(ctx)
+	defer stopClientDraining(broadcastClient, ts)
+
+	Require(t, good.BroadcastFeedMessages(feedMessage(t, good, 0)))
+	connectTimer := time.NewTimer(5 * time.Second)
+	defer connectTimer.Stop()
+	select {
+	case err := <-serverErrChan:
+		t.Fatalf("Broadcaster error: %s", err.Error())
+	case <-ts.messageReceiver:
+	case <-connectTimer.C:
+		t.Fatal("client never connected to the good broadcaster")
+	}
+	// A resent backlog would otherwise block the reader before the bad feed.
+	go func() {
+		for {
+			select {
+			case <-ts.messageReceiver:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+
+	badConfig := wsbroadcastserver.DefaultTestBroadcasterConfig
+	bad := broadcaster.NewBroadcaster(func() *wsbroadcastserver.BroadcasterConfig { return &badConfig }, chainId, serverErrChan, dataSigner)
+	Require(t, bad.Initialize())
+	Require(t, bad.StartWithHeader(ctx, ws.HandshakeHeaderHTTP(http.Header{
+		wsbroadcastserver.HTTPHeaderFeedServerVersion: []string{strconv.Itoa(wsbroadcastserver.FeedServerVersion)},
+	})))
+	defer bad.StopAndWait()
+
+	setUpstream(bad.ListenerAddr())
+	stopGood()
+
+	fatalTimer := time.NewTimer(15 * time.Second)
+	defer fatalTimer.Stop()
+	select {
+	case err := <-clientErrChan:
+		if !errors.Is(err, ErrMissingChainId) {
+			t.Fatalf("Unexpected error %v", err)
+		}
+	case <-fatalTimer.C:
+		t.Fatal("client did not report the fatal reconnect error")
+	}
+
+	retriesAtFatal := broadcastClient.GetRetryCount()
+	time.Sleep(2 * time.Second)
+	if extra := len(clientErrChan); extra != 0 {
+		t.Errorf("fatal error reported %d more times; reader loop did not stop", extra)
+	}
+	if retries := broadcastClient.GetRetryCount(); retries != retriesAtFatal {
+		t.Errorf("retries went %d -> %d after the fatal error; reader loop did not stop", retriesAtFatal, retries)
+	}
+}
+
+func TestNextReconnectBackoff(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		initial  time.Duration
+		maximum  time.Duration
+		current  time.Duration
+		expected time.Duration
+	}{
+		{"first attempt uses initial", time.Second, 64 * time.Second, 0, time.Second},
+		{"doubles", time.Second, 64 * time.Second, 8 * time.Second, 16 * time.Second},
+		{"caps at maximum", time.Second, 64 * time.Second, 64 * time.Second, 64 * time.Second},
+		{"clamps down when maximum lowered", time.Second, 5 * time.Second, 100 * time.Second, 5 * time.Second},
+		{"non-positive config does not spin", 0, 0, 0, 500 * time.Millisecond},
+		{"zero maximum pins to initial", 200 * time.Millisecond, 0, 200 * time.Millisecond, 200 * time.Millisecond},
+		{"initial below the fallback is honored", 100 * time.Millisecond, 5 * time.Second, 0, 100 * time.Millisecond},
+		{"initial above maximum", 10 * time.Second, 5 * time.Second, 0, 10 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := DefaultConfig
+			config.ReconnectInitialBackoff = tc.initial
+			config.ReconnectMaximumBackoff = tc.maximum
+			if got := nextReconnectBackoff(tc.current, &config); got != tc.expected {
+				t.Errorf("nextReconnectBackoff(%v) = %v, want %v", tc.current, got, tc.expected)
+			}
+		})
+	}
+}
+
+func TestReconnectBackoff(t *testing.T) {
+	t.Parallel()
+	const reset = -1
+	config := DefaultConfig
+	config.ReconnectInitialBackoff = time.Second
+	config.ReconnectMaximumBackoff = 4 * time.Second
+	for _, tc := range []struct {
+		name  string
+		start reconnectBackoff
+		steps []time.Duration
+	}{
+		{"backs off from the first retry", reconnectBackoff{}, []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 4 * time.Second}},
+		{"skips only the first wait", reconnectBackoff{skipNext: true}, []time.Duration{0, time.Second, 2 * time.Second, 4 * time.Second}},
+		{"reset skips again and restarts doubling", reconnectBackoff{skipNext: true}, []time.Duration{0, time.Second, 2 * time.Second, reset, 0, time.Second}},
+		{"reset before any wait", reconnectBackoff{}, []time.Duration{reset, 0, time.Second}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := tc.start
+			for i, want := range tc.steps {
+				if want == reset {
+					b.reset()
+					continue
+				}
+				if got := b.next(&config); got != want {
+					t.Fatalf("step %d: next() = %v, want %v", i, got, want)
+				}
+			}
+		})
+	}
+}
+
 func TestConnectReportsRateLimit(t *testing.T) {
 	logHandler := testhelpers.InitTestLog(t, slog.LevelDebug)
 
@@ -1146,6 +1420,9 @@ func TestConnectReportsRateLimit(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected connect to fail against a 429 handshake")
 	}
+	if isFatalConnectError(err) {
+		t.Error("a rate-limited connection must back off, not shut the node down")
+	}
 	var statusErr ws.StatusError
 	if !errors.As(err, &statusErr) {
 		t.Fatalf("rejected handshake is not a ws.StatusError: %T %v", err, err)
@@ -1157,6 +1434,7 @@ func TestConnectReportsRateLimit(t *testing.T) {
 		t.Error("rate limit was not reported to the operator")
 	}
 }
+
 func TestConnectDoesNotReportRateLimitForOtherRejections(t *testing.T) {
 	logHandler := testhelpers.InitTestLog(t, slog.LevelDebug)
 
