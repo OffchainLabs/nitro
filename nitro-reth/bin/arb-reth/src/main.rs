@@ -28,8 +28,10 @@ use reth::{
     CliRunner,
     cli::{Cli, Commands},
 };
+use reth_chainspec::EthChainSpec;
+use reth_tasks::{RayonConfig, RuntimeConfig};
 use reth_tracing::{RethTracer, Tracer};
-use tracing::info;
+use tracing::{info, warn};
 
 fn main() {
     reth_cli_util::sigsegv_handler::install();
@@ -53,13 +55,44 @@ fn run() -> eyre::Result<()> {
     }
 
     let mut cli = Cli::<ArbChainSpecParser, RollupArgs>::parse();
-    if let Commands::Node(command) = &mut cli.command {
-        command.chain = resolve_chain_spec(&command.chain, &command.ext)?;
+    let (runner, resolution) = if let Commands::Node(command) = &mut cli.command {
+        let runner =
+            CliRunner::try_with_runtime_config(RuntimeConfig::default().with_rayon(RayonConfig {
+                reserved_cpu_cores: command.engine.reserved_cpu_cores,
+                proof_storage_worker_threads: command.engine.storage_worker_count,
+                proof_account_worker_threads: command.engine.account_worker_count,
+                prewarming_threads: command.engine.prewarming_threads,
+                ..Default::default()
+            }))?;
+        let data_dir = command
+            .datadir
+            .clone()
+            .resolve_datadir(command.chain.chain());
+        let resolution = resolve_chain_spec(
+            &command.chain,
+            &command.ext,
+            &data_dir,
+            command.db.database_args(),
+            runner.runtime(),
+        )?;
+        command.chain = resolution.chain_spec.clone();
+        (Some(runner), Some(resolution))
     } else {
         ensure_non_node_chain_is_resolved(&cli)?;
-    }
+        (None, None)
+    };
 
-    cli.run_with_components::<ArbNode>(cli_components, async move |builder, rollup_args| {
+    let mut app = cli.configure();
+    if let Some(runner) = runner {
+        app.set_runner(runner);
+    }
+    app.run_with_components::<ArbNode>(cli_components, async move |builder, rollup_args| {
+        if let Some(resolution) = resolution {
+            info!(target: "reth::cli", source = %resolution.source, "Resolved chain genesis");
+            if resolution.ignored_genesis_file {
+                warn!(target: "reth::cli", "Ignoring --genesis because the database is already initialized");
+            }
+        }
         info!(target: "reth::cli", "Launching arb-reth node");
         let node = builder.node(ArbNode::new(rollup_args));
         let engine_tree_config = node.config().engine.tree_config();
