@@ -221,7 +221,7 @@ func (h *L1Handle) ReorgTo(target *types.Header) {
 // counters only ever climb. After a rewind PrepareTx would hand out a nonce
 // past the account's own state. That transaction would never mine.
 func (h *L1Handle) recalibrateNonces() error {
-	for name, account := range h.Info.Accounts {
+	for name, account := range h.Info.CopyAccounts() {
 		if account.PrivateKey == nil {
 			continue
 		}

@@ -87,3 +87,19 @@ func TestInfoFailureAfterTeardownDoesNotPanic(t *testing.T) {
 		t.Fatalf("a late Info failure must not panic the test binary; child output:\n%s", out)
 	}
 }
+
+func TestInfoAccountsConcurrentAccess(t *testing.T) {
+	e := newEnv(t, context.Background(), Spec{})
+	info := arbtest.NewL1TestInfo(t)
+	info.GenerateAccount("Shared")
+	for i := range 8 {
+		e.Go(func() error {
+			name := fmt.Sprintf("Worker%d", i)
+			info.GenerateAccount(name)
+			info.GetAddress(name)
+			info.GetAddress("Shared")
+			return nil
+		})
+	}
+	e.wait(context.Background())
+}
