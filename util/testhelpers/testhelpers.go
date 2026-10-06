@@ -200,6 +200,7 @@ func InitDefaultTestLog() {
 		logLevel, err := strconv.ParseInt(*testflag.LogLevelFlag, 10, 32)
 		if err != nil || logLevel > int64(log.LevelCrit) {
 			log.Warn("-test_loglevel exists but out of bound, ignoring", "logLevel", *testflag.LogLevelFlag, "max", log.LvlTrace)
+			return
 		}
 		glogger := log.NewGlogHandler(log.NewTerminalHandler(os.Stderr, false))
 		glogger.Verbosity(slog.Level(logLevel))
