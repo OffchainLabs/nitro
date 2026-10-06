@@ -15,7 +15,10 @@
 use alloy_primitives::{Address, B256};
 use arb_chain_state::{BlockStateDb, PreimageResolver, StorageReadError};
 
-use crate::slots::{MEL_CONFIG_BRIDGE_SLOT, slot};
+use crate::{
+    read::AccumulatorReader,
+    slots::{MEL_CONFIG_BRIDGE_SLOT, slot},
+};
 
 /// The config contract does not settle a Bridge address.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -60,6 +63,22 @@ pub fn bridge_address<R: PreimageResolver>(
         });
     }
     Ok(Address::from_word(B256::from(word)))
+}
+
+impl<R: PreimageResolver> AccumulatorReader<R> {
+    /// [`open`](Self::open), with the Bridge proven out of the MEL config
+    /// contract at `config` rather than handed in: the shape a replay uses,
+    /// given only the host's block hash and config address. One database
+    /// serves both reads.
+    pub fn open_via_config(
+        resolver: R,
+        block_hash: B256,
+        config: Address,
+    ) -> Result<Self, ConfigReadError> {
+        let mut db = BlockStateDb::open(resolver, block_hash)?;
+        let bridge = bridge_address(&mut db, config)?;
+        Ok(Self::from_db(db, bridge)?)
+    }
 }
 
 #[cfg(test)]

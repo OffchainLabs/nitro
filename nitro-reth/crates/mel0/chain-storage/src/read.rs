@@ -181,10 +181,13 @@ mod tests {
     use arb_chain_state::{PreimageType, Preimages, TrieWalkError, record_preimage};
 
     use super::*;
-    use crate::test_utils::{
-        BRIDGE, DELAYED_ACCS, MISSING, SEQUENCER_ACCS, StateFixture, assert_proven,
-        assert_slot_proven, bridge_fixture, header_at, keccak_bucket, leaf_trie,
-        record_header_preimage, record_proof_node_preimages, word,
+    use crate::{
+        slots::MEL_CONFIG_BRIDGE_SLOT,
+        test_utils::{
+            BRIDGE, DELAYED_ACCS, MEL_CONFIG, MISSING, SEQUENCER_ACCS, StateFixture, assert_proven,
+            assert_slot_proven, bridge_fixture, config_fixture, header_at, keccak_bucket,
+            leaf_trie, record_header_preimage, record_proof_node_preimages, word,
+        },
     };
 
     /// The oracle a recording of `slots` leaves behind, and its block hash.
@@ -243,6 +246,32 @@ mod tests {
             let element = array_element_slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, i as u64);
             assert_slot_proven(&nodes, storage_root, element, Some(U256::from(*acc)));
         }
+    }
+
+    /// Starting from the config address alone lands on the same Bridge, and
+    /// reads the same accumulators, as being handed the Bridge directly.
+    #[test]
+    fn opening_via_the_config_reads_the_bridge_it_names() {
+        let fixture = config_fixture();
+        let request = AccumulatorRequest {
+            delayed: &[0],
+            sequencer: &[0, 1],
+        };
+        let (mut preimages, block_hash) = record_slots(&fixture, BRIDGE, &request.slots());
+        record_proof_node_preimages(
+            &mut preimages,
+            &fixture.eip1186_response(MEL_CONFIG, &[slot(MEL_CONFIG_BRIDGE_SLOT)]),
+        );
+
+        let mut via_config =
+            AccumulatorReader::open_via_config(&mut preimages, block_hash, MEL_CONFIG).unwrap();
+        let (bridge, storage_root) = (via_config.bridge(), via_config.storage_root());
+        let reads = via_config.read(request).unwrap();
+        let mut direct = AccumulatorReader::open(&mut preimages, block_hash, BRIDGE).unwrap();
+
+        assert_eq!(bridge, BRIDGE);
+        assert_eq!(storage_root, direct.storage_root());
+        assert_eq!(reads, direct.read(request).unwrap());
     }
 
     #[test]
