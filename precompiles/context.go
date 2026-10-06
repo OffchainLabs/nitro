@@ -6,7 +6,6 @@ package precompiles
 import (
 	"math/big"
 
-	"github.com/ethereum/go-ethereum/arbitrum/multigas"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
@@ -30,7 +29,7 @@ type ctx = *Context
 type Context struct {
 	caller      addr
 	gasSupplied uint64
-	gasUsed     multigas.MultiGas
+	gasUsed     uint64
 	txProcessor *arbos.TxProcessor
 	State       *arbosState.ArbosState
 	tracingInfo *util.TracingInfo
@@ -38,40 +37,29 @@ type Context struct {
 	free        bool
 }
 
-func (c *Context) Burn(kind multigas.ResourceKind, amount uint64) error {
+func (c *Context) Burn(amount uint64) error {
 	if c.free {
 		return nil
 	}
 	if c.GasLeft() < amount {
 		return c.BurnOut()
 	}
-	c.gasUsed.SaturatingIncrementInto(kind, amount)
-	return nil
-}
-
-func (c *Context) BurnMultiGas(amount multigas.MultiGas) error {
-	if c.free {
-		return nil
-	}
-	if c.GasLeft() < amount.SingleGas() {
-		return c.BurnOut()
-	}
-	c.gasUsed.SaturatingAddInto(amount)
+	c.gasUsed += amount
 	return nil
 }
 
 //nolint:unused
 func (c *Context) Burned() uint64 {
-	return c.gasUsed.SingleGas()
+	return c.gasUsed
 }
 
 func (c *Context) BurnOut() error {
-	c.gasUsed.SaturatingIncrementInto(multigas.ResourceKindComputation, c.GasLeft())
+	c.gasUsed = c.gasSupplied
 	return vm.ErrOutOfGas
 }
 
 func (c *Context) GasLeft() uint64 {
-	return c.gasSupplied - c.gasUsed.SingleGas()
+	return c.gasSupplied - c.gasUsed
 }
 
 func (c *Context) Restrict(err error) {
@@ -107,7 +95,6 @@ func testContext(caller addr, evm mech) *Context {
 	ctx := &Context{
 		caller:      caller,
 		gasSupplied: ^uint64(0),
-		gasUsed:     multigas.ZeroGas(),
 		tracingInfo: tracingInfo,
 		readOnly:    false,
 	}
@@ -147,7 +134,6 @@ func makeContext(p *Precompile, method *PrecompileMethod, caller common.Address,
 	callerCtx := &Context{
 		caller:      caller,
 		gasSupplied: gas,
-		gasUsed:     multigas.ZeroGas(),
 		readOnly:    readOnly,
 		txProcessor: txProcessor,
 		tracingInfo: util.NewTracingInfo(evm, caller, p.address, util.TracingDuringEVM),
@@ -166,7 +152,7 @@ func makeContext(p *Precompile, method *PrecompileMethod, caller common.Address,
 		if err != nil {
 			return nil, err
 		}
-		err = callerCtx.Burn(multigas.ResourceKindComputation, toBurn)
+		err = callerCtx.Burn(toBurn)
 		if err != nil {
 			return nil, err
 		}

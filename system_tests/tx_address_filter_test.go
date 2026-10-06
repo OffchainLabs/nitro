@@ -24,7 +24,6 @@ import (
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/arbitrum/filter"
-	"github.com/ethereum/go-ethereum/arbitrum/multigas"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
@@ -778,19 +777,14 @@ func TestAddressFilterStylusCacheNoLeak(t *testing.T) {
 }
 
 // assertStylusInitGasDelta asserts that two receipts for byte-identical Stylus
-// calls match in every multi-gas dimension except WasmComputation, where `cold`
-// exceeds `cached` by wantDelta
+// calls differ in L2 gas by exactly wantDelta, with `cold` exceeding `cached`.
+// The L1 poster component is excluded because it depends on block contents.
 func assertStylusInitGasDelta(t *testing.T, cold, cached *types.Receipt, wantDelta uint64) {
 	t.Helper()
-	for k := multigas.ResourceKindUnknown; k < multigas.NumResourceKind; k++ {
-		coldGas, cachedGas := cold.MultiGasUsed.Get(k), cached.MultiGasUsed.Get(k)
-		if k == multigas.ResourceKindWasmComputation {
-			require.Equalf(t, wantDelta, coldGas-cachedGas,
-				"WasmComputation must differ by the init discount (cold=%d cached=%d)", coldGas, cachedGas)
-		} else {
-			require.Equalf(t, cachedGas, coldGas, "dimension %v must match between the two calls", k)
-		}
-	}
+	coldGas := cold.GasUsed - cold.GasUsedForL1
+	cachedGas := cached.GasUsed - cached.GasUsedForL1
+	require.Equalf(t, wantDelta, coldGas-cachedGas,
+		"L2 gas must differ by the init discount (cold=%d cached=%d)", coldGas, cachedGas)
 }
 
 // TestStylusWarmStartCacheSurvivesRevert is the complement to
