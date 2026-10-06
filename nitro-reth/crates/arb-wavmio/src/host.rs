@@ -113,9 +113,7 @@ unsafe extern "C" {
     fn setGlobalStateBytes32(idx: u32, src_ptr: *const u8);
     fn getGlobalStateU64(idx: u32) -> u64;
     fn setGlobalStateU64(idx: u32, val: u64);
-    // Served by the `host-io` library (`crates/wasm-libraries/host-io`); the
-    // JIT has no bindings for these two yet. The first keeps the host's older
-    // name for the target block hash (NIT-5941).
+    // The first keeps the host's older name for the target block hash (NIT-5941).
     fn getEndParentChainBlockHash(out_ptr: *mut u8);
     fn getMelConfigAddress(out_ptr: *mut u8);
     fn readInboxMessage(msg_num: u64, offset: u32, out_ptr: *mut u8) -> u32;
