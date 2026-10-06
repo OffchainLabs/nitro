@@ -5,6 +5,7 @@ use std::sync::Arc;
 use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
 use alloy_primitives::{Address, U256};
 use alloy_sol_types::SolInterface;
+use arb_chainspec::arbos_version::{ARBOS_VERSION_4, ARBOS_VERSION_60};
 use arb_context::ArbPrecompileCtx;
 use arb_storage::{ARBOS_STATE_ADDRESS, STORAGE_READ_GAS, STORAGE_WRITE_GAS};
 use arbos::l1_pricing::TX_DATA_NON_ZERO_GAS_EIP2028;
@@ -14,8 +15,9 @@ use revm::{
 };
 
 use crate::{
-    ArbPrecompileError, charge_precompile_gas, gas::COPY_WORD_GAS, init_precompile_gas,
-    interfaces::IArbGasInfo,
+    ArbPrecompileError, burn_all_revert, charge_precompile_gas, check_method_version,
+    gas::COPY_WORD_GAS, init_precompile_gas, interfaces::IArbGasInfo, reject_delegate_nonpure,
+    reject_nonpayable_value,
 };
 
 /// ArbGasInfo precompile address (0x6c).
@@ -41,18 +43,20 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
 
     let call = match IArbGasInfo::ArbGasInfoCalls::abi_decode(input.data) {
         Ok(c) => c,
-        Err(_) => return crate::burn_all_revert(gas_limit),
+        Err(_) => return burn_all_revert(gas_limit),
     };
-    if let Some(r) = crate::reject_nonpayable_value(input.value, input.data, gas_limit, &[]) {
-        return r;
+    if let Some(nonpayable_value_revert) =
+        reject_nonpayable_value(input.value, input.data, gas_limit, &[])
+    {
+        return nonpayable_value_revert;
     }
-    if let Some(r) = crate::reject_delegate_nonpure(
+    if let Some(delegate_call_revert) = reject_delegate_nonpure(
         input.target_address != input.bytecode_address,
         input.data,
         gas_limit,
         &[],
     ) {
-        return r;
+        return delegate_call_revert;
     }
 
     use IArbGasInfo::ArbGasInfoCalls as Calls;
@@ -92,80 +96,84 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
             read_l1_amortized_cost_cap_bips(&mut input, &mut gas_used, ctx)
         }
         Calls::getL1FeesAvailable(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 10, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 10, 0) {
+                return method_not_active_revert;
             }
             read_l1_fees_available(&mut input, &mut gas_used, ctx)
         }
         Calls::getL1RewardRate(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 11, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 11, 0) {
+                return method_not_active_revert;
             }
             read_l1_per_unit_reward(&mut input, &mut gas_used, ctx)
         }
         Calls::getL1RewardRecipient(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 11, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 11, 0) {
+                return method_not_active_revert;
             }
             read_l1_pay_rewards_to(&mut input, &mut gas_used, ctx)
         }
         Calls::getL1PricingEquilibrationUnits(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 20, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 20, 0) {
+                return method_not_active_revert;
             }
             read_l1_equilibration_units(&mut input, &mut gas_used, ctx)
         }
         Calls::getLastL1PricingUpdateTime(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 20, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 20, 0) {
+                return method_not_active_revert;
             }
             read_l1_last_update_time(&mut input, &mut gas_used, ctx)
         }
         Calls::getL1PricingFundsDueForRewards(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 20, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 20, 0) {
+                return method_not_active_revert;
             }
             read_l1_funds_due_for_rewards(&mut input, &mut gas_used, ctx)
         }
         Calls::getL1PricingUnitsSinceUpdate(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 20, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 20, 0) {
+                return method_not_active_revert;
             }
             read_l1_units_since_update(&mut input, &mut gas_used, ctx)
         }
         Calls::getLastL1PricingSurplus(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 20, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 20, 0) {
+                return method_not_active_revert;
             }
             read_l1_last_surplus(&mut input, &mut gas_used, ctx)
         }
         Calls::getMaxBlockGasLimit(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 50, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 50, 0) {
+                return method_not_active_revert;
             }
             read_l2_per_block_gas_limit(&mut input, &mut gas_used, ctx)
         }
         Calls::getMaxTxGasLimit(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 50, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 50, 0) {
+                return method_not_active_revert;
             }
             read_l2_per_tx_gas_limit(&mut input, &mut gas_used, ctx)
         }
         Calls::getGasPricingConstraints(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 50, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 50, 0) {
+                return method_not_active_revert;
             }
             handle_gas_pricing_constraints(&mut input, &mut gas_used, ctx)
         }
         Calls::getMultiGasPricingConstraints(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 60, 0) {
-                return r;
+            if let Some(method_not_active_revert) =
+                check_method_version(ctx, gas_limit, ARBOS_VERSION_60, 0)
+            {
+                return method_not_active_revert;
             }
             handle_multi_gas_pricing_constraints(&mut input, &mut gas_used)
         }
         Calls::getMultiGasBaseFee(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 60, 0) {
-                return r;
+            if let Some(method_not_active_revert) =
+                check_method_version(ctx, gas_limit, ARBOS_VERSION_60, 0)
+            {
+                return method_not_active_revert;
             }
             handle_multi_gas_base_fee(&mut input, &mut gas_used, ctx)
         }
@@ -631,7 +639,7 @@ fn handle_prices_in_wei(
         .map_err(ArbPrecompileError::fatal)?;
 
     // Pre-v4: no MinBaseFeeWei read; perArbGasBase = l2GasPrice, congestion = 0.
-    let read_min_base = arbos_version >= arb_chainspec::arbos_version::ARBOS_VERSION_4;
+    let read_min_base = arbos_version >= ARBOS_VERSION_4;
     let l2_min = if read_min_base {
         arb_state
             .l2_pricing_state
@@ -755,7 +763,7 @@ fn handle_prices_in_arbgas(
     };
     // Pre-v4: gasPerL2Tx = AssumedSimpleTxSize (constant).
     // v4+: gasPerL2Tx = wei_per_l2_tx / l2_gas_price.
-    let gas_per_l2_tx = if arbos_version >= arb_chainspec::arbos_version::ARBOS_VERSION_4 {
+    let gas_per_l2_tx = if arbos_version >= ARBOS_VERSION_4 {
         let wei_per_l2_tx = wei_for_l1_calldata.saturating_mul(U256::from(ASSUMED_SIMPLE_TX_SIZE));
         if l2_gas_price > U256::ZERO {
             wei_per_l2_tx / l2_gas_price

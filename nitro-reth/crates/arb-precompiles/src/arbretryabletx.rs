@@ -5,18 +5,25 @@ use std::sync::Arc;
 use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
 use alloy_primitives::{Address, B256, Log, U256, keccak256};
 use alloy_sol_types::{SolError, SolEvent, SolInterface};
+use arb_chainspec::arbos_version::{
+    ARBOS_VERSION_3, ARBOS_VERSION_50, ARBOS_VERSION_60, ARBOS_VERSION_MULTI_CONSTRAINT_FIX,
+};
 use arb_context::ArbPrecompileCtx;
 use arb_primitives::TX_MIN_GAS;
 use arb_storage::{
     ARBOS_STATE_ADDRESS, STORAGE_READ_GAS, STORAGE_WRITE_GAS, STORAGE_WRITE_ZERO_GAS,
 };
-use arbos::retryables::{
-    CancelOutcome, LookupOutcome, RETRYABLE_LIFETIME_SECONDS, RETRYABLE_REAP_PRICE, RetryableError,
+use arbos::{
+    l2_pricing::MULTI_CONSTRAINT_STATIC_BACKLOG_UPDATE_COST,
+    retryables::{
+        CancelOutcome, LookupOutcome, RETRYABLE_LIFETIME_SECONDS, RETRYABLE_REAP_PRICE,
+        RetryableError,
+    },
 };
 use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
 
 use crate::{
-    ArbPrecompileError, charge_precompile_gas,
+    ArbPrecompileError, burn_all_revert, charge_precompile_gas,
     gas::{COPY_WORD_GAS, LOG_DATA_GAS, LOG_GAS, LOG_TOPIC_GAS},
     init_precompile_gas,
     interfaces::IArbRetryableTx,
@@ -64,7 +71,7 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
 
     let call = match IArbRetryableTx::ArbRetryableTxCalls::abi_decode(input.data) {
         Ok(c) => c,
-        Err(_) => return crate::burn_all_revert(gas_limit),
+        Err(_) => return burn_all_revert(gas_limit),
     };
     if let Some(r) = crate::reject_nonpayable_value(input.value, input.data, gas_limit, &[]) {
         return r;
@@ -157,8 +164,8 @@ fn not_found_revert(
     gas_used: &mut u64,
     gas_limit: u64,
 ) -> PrecompileResult {
-    if ctx.block.arbos_version < arb_chainspec::arbos_version::ARBOS_VERSION_3 {
-        return crate::burn_all_revert(gas_limit);
+    if ctx.block.arbos_version < ARBOS_VERSION_3 {
+        return burn_all_revert(gas_limit);
     }
     let data = IArbRetryableTx::NoTicketWithID {}.abi_encode();
     crate::sol_error_revert(gas_used, data, gas_limit)
@@ -513,17 +520,16 @@ fn compute_backlog_update_cost(
     ctx: &ArbPrecompileCtx,
     gas_used: &mut u64,
 ) -> Result<u64, ArbPrecompileError> {
-    use arb_chainspec::arbos_version as arb_ver;
     let arbos_version = ctx.block.arbos_version;
-    if arbos_version >= arb_ver::ARBOS_VERSION_MULTI_GAS_CONSTRAINTS {
-        return Ok(arbos::l2_pricing::MULTI_CONSTRAINT_STATIC_BACKLOG_UPDATE_COST);
+    if arbos_version >= ARBOS_VERSION_60 {
+        return Ok(MULTI_CONSTRAINT_STATIC_BACKLOG_UPDATE_COST);
     }
 
     let mut result = 0u64;
-    if arbos_version >= arb_ver::ARBOS_VERSION_50 {
+    if arbos_version >= ARBOS_VERSION_50 {
         result += STORAGE_READ_GAS;
     }
-    if arbos_version >= arb_ver::ARBOS_VERSION_MULTI_CONSTRAINT_FIX {
+    if arbos_version >= ARBOS_VERSION_MULTI_CONSTRAINT_FIX {
         let len = read_gas_constraints_length(input, ctx)?;
         charge_precompile_gas(gas_used, STORAGE_READ_GAS);
         if len > 0 {
@@ -541,12 +547,11 @@ fn compute_actual_backlog_cost(
     ctx: &ArbPrecompileCtx,
     gas_to_donate: u64,
 ) -> Result<u64, ArbPrecompileError> {
-    use arb_chainspec::arbos_version as arb_ver;
     let arbos_version = ctx.block.arbos_version;
-    if arbos_version >= arb_ver::ARBOS_VERSION_MULTI_GAS_CONSTRAINTS {
-        return Ok(arbos::l2_pricing::MULTI_CONSTRAINT_STATIC_BACKLOG_UPDATE_COST);
+    if arbos_version >= ARBOS_VERSION_60 {
+        return Ok(MULTI_CONSTRAINT_STATIC_BACKLOG_UPDATE_COST);
     }
-    if arbos_version >= arb_ver::ARBOS_VERSION_MULTI_CONSTRAINT_FIX {
+    if arbos_version >= ARBOS_VERSION_MULTI_CONSTRAINT_FIX {
         let internals = input.internals_mut();
         let arb_state = ctx
             .block
@@ -569,7 +574,7 @@ fn compute_actual_backlog_cost(
         }
     }
     let mut cost = legacy_actual_backlog_cost(ctx.block.current_gas_backlog(), gas_to_donate);
-    if arbos_version >= arb_ver::ARBOS_VERSION_50 {
+    if arbos_version >= ARBOS_VERSION_50 {
         // Matches the constraints-length read reserved in compute_backlog_update_cost.
         cost += STORAGE_READ_GAS;
     }
