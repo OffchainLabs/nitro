@@ -158,6 +158,8 @@ they are used.
 | `Require(t, err)`, `Fatal(t, ...)` | `env.Require(err)`, `env.True`, `env.ErrorContains`, … |
 | goroutines using `t` | `env.Go`, `env.Group` |
 | a server started before `builder.Build(t)` and set in its config | `NewPreBuild`, then `WithPreBuild` and `Get` |
+| `redisutil.CreateTestRedis` | `NewRedis`, or `StartRedis` inside a pre-build that sets the URL |
+| `SeqCoordinator.Enable`, `initRedisForTest`, then `Build2ndNode` with its own `MyUrl` | `WithMultiNode(FollowerSequences())` and `WithSeqCoordinator` |
 
 Then verify, in order:
 

@@ -56,7 +56,8 @@ type overrides struct {
 	Followers   []followerSpec
 	preBuilds   []preBuilder
 	// preBuilt holds what each of preBuilds returned.
-	preBuilt map[any]any
+	preBuilt    map[any]any
+	coordinator *coordinatorSpec
 }
 
 // buildNode constructs the node layout selected by spec.Topology and returns the

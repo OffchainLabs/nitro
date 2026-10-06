@@ -29,6 +29,7 @@ Never use `time.Sleep` or a hand-rolled retry loop to wait. Every wait stops whe
 | Needs L1 blocks (batches, confirmations) | `env.WaitForL1State(desc, fn)`. The dev L1 mines only on demand, so `env.WaitFor` times out here. |
 | A node has read n batches | `WaitForBatchCount(n)` |
 | Followers caught up | `env.WaitForFollowersSync()` |
+| A sequencer holds the coordinator's lockout | `env.WaitForChosenSequencer(h)` |
 | Delayed inbox | `env.SendSignedTxViaL1`, or `env.PostSignedTxToDelayedInbox` then `env.L1.WaitForDelayBlocks()` |
 | L1 timestamp | `env.L1.AdvanceTime(d)` |
 | Concurrent workers | `env.Group()`, then `Wait()` |
