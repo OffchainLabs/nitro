@@ -27,7 +27,6 @@ import (
 type ciJob struct {
 	name   string
 	params scheduleParams
-	race   bool
 }
 
 func newCIJob(name string, systestArgs []string, scheme StateScheme, race bool) (ciJob, error) {
@@ -44,7 +43,8 @@ func newCIJob(name string, systestArgs []string, scheme StateScheme, race bool) 
 	if err != nil {
 		return ciJob{}, fmt.Errorf("%s: %w", name, err)
 	}
-	return ciJob{name: name, params: p, race: race}, nil
+	p.RaceBuild = containers.Some(race)
+	return ciJob{name: name, params: p}, nil
 }
 
 type workflow struct {
@@ -223,10 +223,8 @@ func shellFields(s string) ([]string, error) {
 // scheduleJob schedules the registry as job's TestRunner would, and returns a schedule panic as an
 // error.
 func scheduleJob(job ciJob) (items []scheduledTest, err error) {
-	savedRace, savedFrozen := raceEnabled, registry.frozen.Load()
-	raceEnabled = job.race
+	savedFrozen := registry.frozen.Load()
 	defer func() {
-		raceEnabled = savedRace
 		registry.frozen.Store(savedFrozen)
 		if r := recover(); r != nil {
 			err = fmt.Errorf("schedule panicked: %v", r)
@@ -282,12 +280,7 @@ func ciCoverageFindings(jobs []ciJob) []string {
 			}
 			reason := job.name + ": " + it.SkipReason
 			skips[name] = append(skips[name], reason)
-			// Keep in sync with shouldSkip: a new test-level opt-out there needs a branch here, or the
-			// check reports its skips as gaps.
-			optedOut := (job.race && b.skipOnRace) ||
-				slices.Contains(b.skipStateSchemes, it.Spec.StateScheme.UnwrapOr("")) ||
-				(isQuarantined(name) && job.params.Quarantine == quarantineSkip)
-			if optedOut {
+			if it.OptedOut {
 				continue
 			}
 			if askFollower {
@@ -396,7 +389,7 @@ jobs:
 	if !slices.Equal(jobs[0].params.MatrixStates, []StateScheme{StateSchemeHash, StateSchemePath}) {
 		t.Errorf("main matrix %v", jobs[0].params.MatrixStates)
 	}
-	if !jobs[1].race || jobs[1].params.DefaultStateScheme.UnwrapOr("") != StateSchemePath {
+	if !jobs[1].params.RaceBuild.UnwrapOr(false) || jobs[1].params.DefaultStateScheme.UnwrapOr("") != StateSchemePath {
 		t.Errorf("race job %+v", jobs[1])
 	}
 	if jobs[2].params.FollowerExec != "GITHUB_EXPR/arb-reth" {
@@ -491,10 +484,6 @@ func TestCICoverageFindings(t *testing.T) {
 			want:  []string{`reth: schedule panicked: systest: tests pattern "Reth*" matched no registered test`},
 		},
 	}
-	// Set so the SkipOnRace case fails if scheduleJob stops setting raceEnabled per job.
-	saved := raceEnabled
-	raceEnabled = true
-	t.Cleanup(func() { raceEnabled = saved })
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			stubRegistry(t, c.tests...)

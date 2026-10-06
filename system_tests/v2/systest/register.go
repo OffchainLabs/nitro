@@ -51,7 +51,11 @@ type scheduleParams struct {
 	// follower on. Empty = in-process geth followers only.
 	FollowerExec string
 	Quarantine   quarantineMode
+	// RaceBuild, when set, replaces this binary's -race setting for a simulated CI job.
+	RaceBuild containers.Option[bool]
 }
+
+func (p scheduleParams) raceBuild() bool { return p.RaceBuild.UnwrapOr(raceEnabled) }
 
 // resolvedScheme returns the explicit StateScheme pin, else the ambient default.
 func (p scheduleParams) resolvedScheme() containers.Option[StateScheme] {
@@ -191,7 +195,10 @@ type scheduledTest struct {
 	Scenario   Scenario
 	PostHooks  []Hook
 	SkipReason string
-	overrides  overrides
+	// OptedOut means the test's own SkipOnRace, SkipOnStateSchemes, or Flaky name skips this run,
+	// even when SkipReason names a conflict.
+	OptedOut  bool
+	overrides overrides
 }
 
 // maxWeight returns the heaviest weight among runnable scheduled tests, or 0

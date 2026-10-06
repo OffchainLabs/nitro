@@ -104,10 +104,10 @@ func TestDoubleAppliedSilentOptionsNowPanic(t *testing.T) {
 func TestSkipOnStateSchemesSkipsMatchingPin(t *testing.T) {
 	b := newBuilder()
 	SkipOnStateSchemes(StateSchemePath)(b)
-	if got := b.shouldSkip(scheduleParams{StateScheme: containers.Some(StateSchemePath)}); got != `incompatible with state scheme "path"` {
-		t.Fatalf("matching scheme pin: got %q, want skip reason", got)
+	if got, optedOut := b.shouldSkip(scheduleParams{StateScheme: containers.Some(StateSchemePath)}); got != `incompatible with state scheme "path"` || !optedOut {
+		t.Fatalf("matching scheme pin: got %q, opted out %v, want an opted-out skip", got, optedOut)
 	}
-	if got := b.shouldSkip(scheduleParams{StateScheme: containers.Some(StateSchemeHash)}); got != "" {
+	if got, _ := b.shouldSkip(scheduleParams{StateScheme: containers.Some(StateSchemeHash)}); got != "" {
 		t.Fatalf("non-matching scheme pin must not skip, got %q", got)
 	}
 }
@@ -126,15 +126,17 @@ func TestWithExclusiveReachesSpec(t *testing.T) {
 func TestSkipOnRace(t *testing.T) {
 	b := newBuilder()
 	SkipOnRace()(b)
+	if got, optedOut := b.shouldSkip(scheduleParams{RaceBuild: containers.Some(true)}); got != "skipped under -race" || !optedOut {
+		t.Fatalf("race build: got %q, opted out %v, want an opted-out race skip", got, optedOut)
+	}
+	if got, _ := b.shouldSkip(scheduleParams{RaceBuild: containers.Some(false)}); got != "" {
+		t.Fatalf("non-race build must not skip, got %q", got)
+	}
 	saved := raceEnabled
 	defer func() { raceEnabled = saved }()
 	raceEnabled = true
-	if got := b.shouldSkip(scheduleParams{}); got != "skipped under -race" {
-		t.Fatalf("race build: got %q, want race skip reason", got)
-	}
-	raceEnabled = false
-	if got := b.shouldSkip(scheduleParams{}); got != "" {
-		t.Fatalf("non-race build must not skip, got %q", got)
+	if got, _ := b.shouldSkip(scheduleParams{}); got != "skipped under -race" {
+		t.Fatalf("unset RaceBuild in a race binary: got %q, want race skip reason", got)
 	}
 }
 
