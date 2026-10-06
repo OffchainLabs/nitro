@@ -3,15 +3,14 @@
 //! Reading the inbox accumulators back out of recorded preimages.
 //!
 //! Block hash → header → state root → Bridge account leaf → storage root →
-//! accumulator words, every step a hash lookup through `arb-chain-state`.
+//! accumulator words, every step a hash lookup through `arb-chain-state`'s
+//! [`BlockStateDb`].
 
 use std::collections::BTreeMap;
 
 use alloy_consensus::Header;
 use alloy_primitives::{Address, B256};
-use arb_chain_state::{
-    PreimageResolver, StorageReadError, resolve_header, storage_root_of, storage_word,
-};
+use arb_chain_state::{BlockStateDb, PreimageResolver, StorageReadError};
 
 use crate::slots::{
     BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, array_element_slot,
@@ -72,36 +71,44 @@ pub struct AccumulatorReads {
 /// Open over `&preimages` natively, or a host-io resolver in the machine.
 #[derive(Debug)]
 pub struct AccumulatorReader<R> {
-    resolver: R,
-    header: Header,
+    db: BlockStateDb<R>,
     bridge: Address,
     storage_root: B256,
 }
 
 impl<R: PreimageResolver> AccumulatorReader<R> {
     /// Resolves the header and the Bridge's storage root, ready to read.
-    pub fn open(
-        mut resolver: R,
-        block_hash: B256,
-        bridge: Address,
-    ) -> Result<Self, StorageReadError> {
-        let header = resolve_header(&mut resolver, block_hash)?;
-        let storage_root = storage_root_of(&mut resolver, header.state_root, bridge)?;
+    pub fn open(resolver: R, block_hash: B256, bridge: Address) -> Result<Self, StorageReadError> {
+        Self::from_db(BlockStateDb::open(resolver, block_hash)?, bridge)
+    }
+
+    /// Reads the Bridge out of a database already open on the block, so
+    /// other reads of that block share its oracle and walked roots.
+    ///
+    /// The Bridge's account is walked here rather than on the first read, so
+    /// a recording without its account proof fails to open.
+    pub fn from_db(mut db: BlockStateDb<R>, bridge: Address) -> Result<Self, StorageReadError> {
+        let storage_root = db.storage_root(bridge)?;
         Ok(Self {
-            resolver,
-            header,
+            db,
             bridge,
             storage_root,
         })
     }
 
+    /// Gives the database back, the inverse of [`from_db`](Self::from_db),
+    /// so its oracle and walked roots outlive the accumulator reads.
+    pub fn into_db(self) -> BlockStateDb<R> {
+        self.db
+    }
+
     /// The pinned block's header.
     pub fn header(&self) -> &Header {
-        &self.header
+        self.db.header()
     }
 
     pub fn state_root(&self) -> B256 {
-        self.header.state_root
+        self.db.state_root()
     }
 
     pub fn bridge(&self) -> Address {
@@ -163,7 +170,7 @@ impl<R: PreimageResolver> AccumulatorReader<R> {
     }
 
     fn word(&mut self, slot: B256) -> Result<B256, StorageReadError> {
-        storage_word(&mut self.resolver, self.bridge, self.storage_root, slot).map(B256::from)
+        self.db.storage_at(self.bridge, slot).map(B256::from)
     }
 }
 
