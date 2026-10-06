@@ -137,7 +137,7 @@ struct ArbBlockProducerMetrics {
     post_processing_duration_seconds: Histogram,
     /// Time spent making an executed block canonical and advancing producer caches.
     commit_duration_seconds: Histogram,
-    /// Time the producer waited between finishing one step of block work and starting the next.
+    /// Time the producer task waited for the next job after finishing the previous one.
     idle_duration_seconds: Histogram,
     /// Prefetched blocks committed without re-execution.
     prefetched_blocks_committed_total: Counter,
@@ -208,7 +208,6 @@ pub struct ArbBlockProducer<Provider> {
     cached_prestate: Mutex<Option<CachedPrestate>>,
     progress_counters: Arc<ProgressCounters>,
     producer_job_sender: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<ProducerJob>>,
-    last_work_completed_at: Mutex<Option<Instant>>,
     metrics: ArbBlockProducerMetrics,
     engine_metrics: EngineApiMetrics,
 }
@@ -263,7 +262,6 @@ where
             cached_execution: Mutex::new(None),
             cached_prestate: Mutex::new(None),
             producer_job_sender: std::sync::OnceLock::new(),
-            last_work_completed_at: Mutex::new(None),
             metrics: ArbBlockProducerMetrics::default(),
             engine_metrics: EngineApiMetrics::default(),
         };
@@ -545,7 +543,7 @@ where
         })?;
         task_executor.spawn_critical_blocking_task(
             "block producer",
-            Self::run_producer_jobs(Arc::downgrade(self), receiver),
+            Self::run_producer_jobs(Arc::clone(self), receiver),
         );
         Ok(())
     }
@@ -559,15 +557,20 @@ where
     }
 
     async fn run_producer_jobs(
-        producer: std::sync::Weak<Self>,
+        producer: Arc<Self>,
         mut jobs: tokio::sync::mpsc::UnboundedReceiver<ProducerJob>,
     ) {
         let mut prefetched = None;
+        let mut last_job_finished: Option<Instant> = None;
         while let Some(job) = jobs.recv().await {
-            let Some(producer) = producer.upgrade() else {
-                break;
-            };
+            if let Some(finished) = last_job_finished {
+                producer
+                    .metrics
+                    .idle_duration_seconds
+                    .record(finished.elapsed().as_secs_f64());
+            }
             prefetched = producer.run_job(job, prefetched.take()).await;
+            last_job_finished = Some(Instant::now());
         }
     }
 
@@ -738,24 +741,11 @@ where
         Ok(())
     }
 
-    fn record_idle(&self) {
-        if let Some(end) = self.last_work_completed_at.lock().take() {
-            self.metrics
-                .idle_duration_seconds
-                .record(end.elapsed().as_secs_f64());
-        }
-    }
-
-    fn record_work_end(&self) {
-        *self.last_work_completed_at.lock() = Some(Instant::now());
-    }
-
     fn execute_block(
         &self,
         input: &MessageWithMetadata,
         parsed_txs: Vec<ParsedTransaction>,
     ) -> Result<PendingBlock, BlockProducerError> {
-        self.record_idle();
         let block_start = Instant::now();
         self.drain_completed_flush();
         let preparation_start = Instant::now();
@@ -1329,12 +1319,10 @@ where
             state_root,
             block_build_duration: block_start.elapsed(),
         };
-        self.record_work_end();
         Ok(pending)
     }
 
     fn commit_block(&self, pending: PendingBlock) -> Result<ProducedBlock, BlockProducerError> {
-        self.record_idle();
         let commit_start = Instant::now();
         let PendingBlock {
             sealed_block: sealed,
@@ -1444,7 +1432,6 @@ where
             .block_validation
             .total_duration
             .record((block_build_duration + commit_duration).as_secs_f64());
-        self.record_work_end();
 
         Ok(ProducedBlock {
             block_hash,

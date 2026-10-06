@@ -11,7 +11,8 @@ use alloy_consensus::BlockHeader;
 use alloy_primitives::B256;
 use alloy_rpc_types_eth::BlockNumberOrTag;
 use arbos::types::{
-    BatchDataStats, L1IncomingMessage, L1IncomingMessageHeader, MessageWithMetadata,
+    BatchDataStats, L1_MESSAGE_TYPE_INITIALIZE, L1IncomingMessage, L1IncomingMessageHeader,
+    MessageWithMetadata,
 };
 use base64::{
     Engine as _, alphabet,
@@ -241,7 +242,7 @@ where
         // Handle init message (Kind=11) — cache params, return genesis block.
         // The Init message does NOT produce a block. Its params are applied
         // during the first real block's execution.
-        if kind == 11 {
+        if kind == L1_MESSAGE_TYPE_INITIALIZE {
             let l2_msg = decode_l2_msg(&message.message.l2_msg).inspect_err(|err| {
                 warn!(target: "nitroexecution", msg_idx, block_num, kind, %err, "digestMessage failed to decode init message");
             })?;
@@ -278,7 +279,7 @@ where
         })?;
 
         let next = message_for_prefetch
-            .filter(|next| next.message.header.kind != 11)
+            .filter(|next| next.message.header.kind != L1_MESSAGE_TYPE_INITIALIZE)
             .and_then(|next| {
                 next.to_message_with_metadata()
                     .inspect_err(|err| {
