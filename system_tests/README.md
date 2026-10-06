@@ -49,9 +49,8 @@ NITRO_TEST_L1_FORK=amsterdam go test ./system_tests -run '^TestExternalL1Amsterd
 That test asserts on Amsterdam-only header fields, so it skips under any other
 preset, and a skip still prints `ok` and exits 0.
 
-System tests v2 (`system_tests/v2`) has no equivalent yet: its `WithL1()` helper
-builds an in-process L1 and does not honor `NITRO_TEST_L1_FORK`, so there is
-currently no way to run a v2 scenario against a specific L1 fork preset.
+System tests v2 (`system_tests/v2`) honor `NITRO_TEST_L1_FORK` and
+`NITRO_TEST_L1_GETH` the same way, except in a test with `WithInProcessL1()`.
 
 Each test that starts an external L1 logs which preset and binary it used:
 

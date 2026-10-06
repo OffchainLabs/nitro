@@ -370,6 +370,13 @@ func WithL1() TestOption {
 	}
 }
 
+// WithInProcessL1 runs the parent chain as the nitro fork's geth inside the
+// test binary, on Amsterdam, instead of the pinned upstream geth. It ignores
+// NITRO_TEST_L1_FORK and exists for L1Handle.ReorgTo. Panics on an L2-only test.
+func WithInProcessL1() TestOption {
+	return func(b *builder) { b.inProcessL1 = true }
+}
+
 // WithMultiNode builds an L1 + sequencer L2 plus a follower L2 syncing
 // via L1 (env.Followers()), configured by opts. Each call adds another follower,
 // in env.L2Followers order. Panics if combined with another topology option.

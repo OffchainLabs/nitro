@@ -136,13 +136,18 @@ func (m *l1Miner) advanceTime(d time.Duration) error {
 }
 
 // AdvanceTime seals one L1 block at least d past the current head's timestamp,
-// rounding d down to whole seconds. The jump holds. Later blocks advance a
-// second at a time instead of returning to wall clock.
+// rounding d down to whole seconds. The jump holds. Later blocks keep the
+// offset from wall clock on an external L1, and advance a second at a time
+// under WithInProcessL1.
 //
-// AdvanceTime blocks until the L1 mempool drains because the beacon refuses to
-// move time while transactions are pending.
+// Under WithInProcessL1, AdvanceTime blocks until the L1 mempool drains
+// because the beacon refuses to move time while transactions are pending.
 func (h *L1Handle) AdvanceTime(d time.Duration) {
 	h.e.t.Helper()
+	if h.miner == nil {
+		h.e.Require(h.external.AdvanceTime(h.e.Ctx, d), "%s AdvanceTime %v", h.name, d)
+		return
+	}
 	err := h.retryUntilPoolAllows("the L1 mempool to drain so the clock can move", func() error {
 		return h.miner.advanceTime(d)
 	})
@@ -208,8 +213,12 @@ func (m *l1Miner) reorgTo(hash common.Hash) error {
 // chain. Emptying is indiscriminate. Anything a live node had in flight is
 // dropped and has to be resubmitted. The miner may seal an empty block on top
 // of target. Whether the node has noticed is a separate wait.
+//
+// ReorgTo fails the scenario unless it has WithInProcessL1, because upstream
+// geth offers no way to empty its mempool.
 func (h *L1Handle) ReorgTo(target *types.Header) {
 	h.e.t.Helper()
+	h.e.True(h.miner != nil, "%s ReorgTo needs WithInProcessL1, because an external L1 cannot empty its mempool", h.name)
 	err := h.retryUntilPoolAllows("the L1 mempool to settle so the chain can rewind", func() error {
 		return h.miner.reorgTo(target.Hash())
 	})

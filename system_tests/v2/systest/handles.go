@@ -29,6 +29,7 @@ import (
 	"github.com/offchainlabs/nitro/solgen/go/bridgegen"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
 	"github.com/offchainlabs/nitro/util/containers"
+	"github.com/offchainlabs/nitro/util/testhelpers/externall1"
 )
 
 // ChainHandle is the client+info surface shared by every layer (L1, L2). Its
@@ -265,6 +266,7 @@ type L1Handle struct {
 	ChainHandle
 
 	// Low-level escape hatches: Backend for forced reorgs, Stack for endpoints.
+	// Both are nil unless the test has WithInProcessL1.
 	Backend *eth.Ethereum
 	Stack   *node.Node
 
@@ -272,6 +274,8 @@ type L1Handle struct {
 	// the supported ways to drive it, and both need sealing held off while they
 	// run.
 	miner *l1Miner
+	// external seals the blocks of an external L1, which has no miner.
+	external *externall1.MiningClient
 
 	// Shared artifacts a second L2 node needs to follow this chain.
 	blobReader containers.Option[daprovider.BlobReader]

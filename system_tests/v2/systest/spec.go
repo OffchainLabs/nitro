@@ -123,6 +123,8 @@ type Spec struct {
 	AddressFilter bool
 	// arbOSInit seeds ArbOS init params into the L2 genesis. Nil = defaults.
 	arbOSInit *params.ArbOSInit
+	// InProcessL1 runs the parent chain in-process instead of as upstream geth.
+	InProcessL1 bool
 	// Validate requests block validation (JIT) for this node.
 	Validate bool
 	// ChainTipRecorder puts every validating node on the chain-tip block recorder. A validating

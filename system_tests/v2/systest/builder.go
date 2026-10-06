@@ -49,6 +49,7 @@ type builder struct {
 	exclusive        bool
 	addressFilter    bool
 
+	inProcessL1          bool
 	validation           bool
 	chainTipRecorder     bool
 	fastConfirm          FastConfirmMode
@@ -112,6 +113,9 @@ func (b *builder) validate() {
 	}
 	if b.chainTipRecorder && !b.validates() {
 		panic("systest: WithChainTipBlockRecorder requires a validating node")
+	}
+	if b.inProcessL1 && b.topology == TopologyL2Only {
+		panic("systest: WithInProcessL1 requires a parent chain")
 	}
 	hasFollowerTopology := b.topology == TopologyMultiNode || b.topology == TopologyStakingValidation
 	if hasFollowerTopology != (len(b.followers) > 0) {
@@ -248,6 +252,7 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		ExposeRPC:        b.exposeRPC,
 		AddressFilter:    b.addressFilter,
 		arbOSInit:        b.arbOSInit,
+		InProcessL1:      b.inProcessL1,
 		Validate:         b.validation,
 		ChainTipRecorder: b.usesChainTipRecorder(),
 		FastConfirm:      b.fastConfirm,

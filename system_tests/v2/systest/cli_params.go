@@ -139,7 +139,7 @@ func baseCapacity() int {
 
 func printDryRun(items []scheduledTest) {
 	w := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(w, "NAME\tWEIGHT\tARBOS\tSTATE\tDB\tCATEGORY\tNOTE")
+	fmt.Fprintln(w, "NAME\tWEIGHT\tARBOS\tSTATE\tDB\tL1\tCATEGORY\tNOTE")
 	for _, it := range items {
 		note := ""
 		if it.SkipReason != "" {
@@ -147,12 +147,23 @@ func printDryRun(items []scheduledTest) {
 		} else if it.Spec.Exclusive {
 			note = "exclusive"
 		}
-		fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\t%s\t%s\n",
+		fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			it.Spec.Name, it.Spec.Weight, dashIfNone(it.Spec.ArbOSVersion),
 			dashIfNone(it.Spec.StateScheme), dashIfNone(it.Spec.DBEngine),
-			it.Spec.Category, note)
+			l1Kind(it.Spec), it.Spec.Category, note)
 	}
 	w.Flush()
+}
+
+func l1Kind(spec Spec) string {
+	switch {
+	case spec.Topology == TopologyL2Only:
+		return "-"
+	case spec.InProcessL1:
+		return "in-process"
+	default:
+		return "external"
+	}
 }
 
 func dashIfNone[T any](o containers.Option[T]) string {

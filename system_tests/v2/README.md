@@ -20,6 +20,16 @@ make test-go-deps
 `make test-go-deps` includes `make build-replay-env`, which block validation
 needs, and the Stylus test programs.
 
+## The parent chain
+
+Every test with a parent chain runs it as a separate process: the pinned
+upstream geth for one preset in `l1-forks.json`, as v1 system tests do.
+`make test-go-deps` builds it. `NITRO_TEST_L1_FORK` picks the preset and
+`NITRO_TEST_L1_GETH` a binary of your own, as
+[system_tests/README.md](../README.md) describes. A test with
+`WithInProcessL1()` runs the nitro fork's geth inside the test binary
+instead, on Amsterdam. Only that L1 supports `env.L1.ReorgTo`.
+
 ## Running
 
 Run from the repo root:

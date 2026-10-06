@@ -25,6 +25,7 @@ import (
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/params/forks"
 	"github.com/ethereum/go-ethereum/rpc"
 
 	"github.com/offchainlabs/nitro/arbnode"
@@ -42,6 +43,7 @@ import (
 	"github.com/offchainlabs/nitro/util/headerreader"
 	"github.com/offchainlabs/nitro/util/signature"
 	"github.com/offchainlabs/nitro/util/testhelpers"
+	"github.com/offchainlabs/nitro/util/testhelpers/externall1"
 	"github.com/offchainlabs/nitro/wsbroadcastserver"
 )
 
@@ -66,10 +68,8 @@ const (
 	smallStepChallengeLeafHeight = uint64(1 << 10)
 )
 
-// simulatedParentChainID matches geth's DeveloperGenesisBlock chain id (1337).
-var simulatedParentChainID = big.NewInt(1337)
-
-const l1GasLimit = 150_000_000
+// inProcessL1Fork is the fork createInProcessL1Chain activates at genesis.
+const inProcessL1Fork = forks.Amsterdam
 
 // sequencerCredentials derives the batch-poster transactor and feed data signer
 // from the funded Sequencer account on the parent chain.
@@ -99,12 +99,14 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 	var rb rollbackGuard
 	defer rb.run()
 
-	l1 := createL1Chain(t, l1AccountsFor(spec))
-	closeL1Chain := func() {
-		l1.client.Close()
-		closeStack("l1", l1.stack)
-	}
+	l1 := createL1Chain(t, ctx, spec)
+	closeL1Chain := l1.close
 	rb.stage(closeL1Chain)
+	// v1's BuildL1 sets this too. The batch poster's gas-delta probe is
+	// unreliable on Amsterdam.
+	if l1.fork >= forks.Amsterdam && nodeConfig.BatchPoster.ParentChainEip7623 == "auto" {
+		nodeConfig.BatchPoster.ParentChainEip7623 = "yes"
+	}
 
 	wasmModuleRoot := latestWasmModuleRoot(t)
 	if wasmModuleRoot == (common.Hash{}) {
@@ -135,15 +137,9 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 	rb.stage(cleanup)
 	becomeChainOwner(t, ctx, spec, l2Handle.Client, l2Handle.Info)
 
-	l1Handle := &L1Handle{
-		ChainHandle: ChainHandle{Client: l1.client, Info: l1.info, e: e, name: "l1"},
-		Backend:     l1.backend,
-		Stack:       l1.stack,
-		miner:       l1.miner,
-		blobReader:  l1.blobReader,
-		initMsg:     initMsg,
-		wasmRoot:    wasmModuleRoot,
-	}
+	l1Handle := l1.handle(e)
+	l1Handle.initMsg = initMsg
+	l1Handle.wasmRoot = wasmModuleRoot
 
 	e.L2 = l2Handle
 	e.L1 = l1Handle
@@ -161,7 +157,7 @@ func newParentChain(t *testing.T, ctx context.Context, l1Client *ethclient.Clien
 	l1Reader := newL1Reader(t, ctx, l1Client, func() *headerreader.Config {
 		return &nodeFetcher.Get().ParentChainReader
 	})
-	return parent.NewParentChainWithConfig(ctx, simulatedParentChainID, l1Reader,
+	return parent.NewParentChainWithConfig(ctx, externall1.ChainID, l1Reader,
 		func() *parent.Config { return &parent.TestConfig })
 }
 
@@ -180,6 +176,8 @@ func newL1Reader(t *testing.T, ctx context.Context, l1Client *ethclient.Client, 
 }
 
 // l1Chain is a started parent chain and the pieces callers drive it through.
+// backend, stack, and miner are nil on an external L1, and external is nil on
+// an in-process one.
 type l1Chain struct {
 	info    *arbtest.BlockchainTestInfo
 	client  *ethclient.Client
@@ -188,19 +186,102 @@ type l1Chain struct {
 	// miner seals this chain's blocks, and is how a scenario moves L1 time or
 	// rewinds the head.
 	miner      *l1Miner
+	external   *externall1.MiningClient
+	fork       forks.Fork
 	blobReader containers.Option[daprovider.BlobReader]
+	close      func()
 }
 
-// createL1Chain starts a geth devnet (PoS via SimulatedBeacon) funding the
-// given accounts at genesis.
-func createL1Chain(t *testing.T, accounts []string) l1Chain {
-	t.Helper()
+func (c l1Chain) handle(e *Env) *L1Handle {
+	return &L1Handle{
+		ChainHandle: ChainHandle{Client: c.client, Info: c.info, e: e, name: "l1"},
+		Backend:     c.backend,
+		Stack:       c.stack,
+		miner:       c.miner,
+		external:    c.external,
+		blobReader:  c.blobReader,
+	}
+}
 
+// l1GenesisBaseFee is the in-process L1's genesis base fee, which the external
+// L1 copies so a scenario sees the same parent chain on both.
+var l1GenesisBaseFee = big.NewInt(50 * params.GWei)
+
+// l1GenesisAlloc is both L1s' genesis funding for l1Info's accounts.
+func l1GenesisAlloc(l1Info *arbtest.BlockchainTestInfo) map[common.Address]*big.Int {
+	alloc := make(map[common.Address]*big.Int, len(l1Info.Accounts))
+	for name, account := range l1Info.Accounts {
+		alloc[account.Address] = new(big.Int).SetUint64(math.MaxInt64)
+		if name == "Faucet" {
+			// The dev genesis funds the Faucet with 2^256-9 wei, so the priority
+			// fees it collects as coinbase would wrap its balance to near zero.
+			alloc[account.Address] = new(big.Int).Lsh(common.Big1, 255)
+		}
+	}
+	return alloc
+}
+
+// l1ForkFor returns the fork the parent chain runs: inProcessL1Fork under
+// WithInProcessL1, and the NITRO_TEST_L1_FORK preset otherwise.
+func l1ForkFor(inProcess bool) (forks.Fork, error) {
+	if inProcess {
+		return inProcessL1Fork, nil
+	}
+	return externall1.ForkFromEnv()
+}
+
+func createL1Chain(t *testing.T, ctx context.Context, spec Spec) l1Chain {
+	t.Helper()
+	fork, err := l1ForkFor(spec.InProcessL1)
+	if err != nil {
+		t.Fatalf("resolving the L1 fork: %v", err)
+	}
+	l1Info := newL1Info(t, l1AccountsFor(spec))
+	if spec.InProcessL1 {
+		return createInProcessL1Chain(t, l1Info)
+	}
+	return createExternalL1Chain(t, ctx, l1Info, fork)
+}
+
+func newL1Info(t *testing.T, accounts []string) *arbtest.BlockchainTestInfo {
+	t.Helper()
 	l1Info := arbtest.NewL1TestInfo(t)
 	l1Info.GenerateAccount("Faucet")
 	for _, acct := range accounts {
 		l1Info.GenerateAccount(acct)
 	}
+	return l1Info
+}
+
+// createExternalL1Chain starts the pinned upstream geth for the
+// NITRO_TEST_L1_FORK preset, funding l1Info's accounts at genesis.
+func createExternalL1Chain(t *testing.T, ctx context.Context, l1Info *arbtest.BlockchainTestInfo, fork forks.Fork) l1Chain {
+	t.Helper()
+	faucet := l1Info.GetAddress("Faucet")
+	if fork >= forks.Amsterdam {
+		l1Info.TransferGas = max(l1Info.TransferGas, externall1.AmsterdamNewAccountTransferGas)
+		l1Info.NewAccountTransferGas = externall1.AmsterdamNewAccountTransferGas
+	}
+	l1 := externall1.Start(t, ctx, externall1.Params{
+		Fork:     fork,
+		Alloc:    l1GenesisAlloc(l1Info),
+		BaseFee:  l1GenesisBaseFee,
+		Coinbase: faucet,
+	})
+	return l1Chain{
+		info:       l1Info,
+		client:     l1.Client,
+		external:   l1.MiningClient,
+		fork:       fork,
+		blobReader: containers.Some[daprovider.BlobReader](l1.BlobReader),
+		close:      l1.Close,
+	}
+}
+
+// createInProcessL1Chain starts a geth devnet (PoS via SimulatedBeacon) on
+// Amsterdam, funding l1Info's accounts at genesis.
+func createInProcessL1Chain(t *testing.T, l1Info *arbtest.BlockchainTestInfo) l1Chain {
+	t.Helper()
 
 	stackCfg := testhelpers.CreateStackConfigForTest(t.TempDir())
 	stackCfg.DataDir = ""
@@ -216,9 +297,9 @@ func createL1Chain(t *testing.T, accounts []string) l1Chain {
 	}()
 
 	nodeConf := ethconfig.Defaults
-	nodeConf.NetworkId = simulatedParentChainID.Uint64()
+	nodeConf.NetworkId = externall1.ChainID.Uint64()
 	faucetAddr := l1Info.GetAddress("Faucet")
-	l1Genesis := core.DeveloperGenesisBlock(l1GasLimit, &faucetAddr)
+	l1Genesis := core.DeveloperGenesisBlock(externall1.GasLimit, &faucetAddr)
 	// The dev config activates Bogota, a placeholder for the fork after
 	// Amsterdam, at genesis. Clearing BogotaTime keeps the L1 on Amsterdam, as
 	// the l1-forks.json amsterdam preset does. Bogota alone pairs Amsterdam gas
@@ -226,23 +307,19 @@ func createL1Chain(t *testing.T, accounts []string) l1Chain {
 	l1Genesis.Config.BogotaTime = nil            //nolint:staticcheck
 	l1Genesis.Config.AmsterdamTime = new(uint64) //nolint:staticcheck
 
-	bigBalance := new(big.Int).SetUint64(math.MaxInt64)
-	for _, acct := range accounts {
-		addr := l1Info.GetAddress(acct)
-		if l1Genesis.Alloc[addr].Balance == nil {
-			l1Genesis.Alloc[addr] = types.Account{Balance: new(big.Int).Set(bigBalance)}
-		} else {
-			l1Genesis.Alloc[addr].Balance.Add(l1Genesis.Alloc[addr].Balance, bigBalance)
+	for addr, balance := range l1GenesisAlloc(l1Info) {
+		account := l1Genesis.Alloc[addr]
+		if account.Balance != nil && addr != faucetAddr {
+			balance.Add(balance, account.Balance)
 		}
+		account.Balance = balance
+		l1Genesis.Alloc[addr] = account
 	}
-	// The dev genesis funds the Faucet with 2^256-9 wei, so the priority fees it
-	// collects as Etherbase would wrap its balance to near zero.
-	l1Genesis.Alloc[faucetAddr] = types.Account{Balance: new(big.Int).Lsh(common.Big1, 255)}
-	l1Genesis.BaseFee = big.NewInt(50 * params.GWei)
+	l1Genesis.BaseFee = new(big.Int).Set(l1GenesisBaseFee)
 	nodeConf.Genesis = l1Genesis
 	nodeConf.Miner.Etherbase = faucetAddr
 	nodeConf.Miner.PendingFeeRecipient = faucetAddr
-	nodeConf.Miner.GasCeil = l1GasLimit
+	nodeConf.Miner.GasCeil = externall1.GasLimit
 	nodeConf.SyncMode = ethconfig.FullSync
 	// Amsterdam's gas schedule puts one rollup deploy tx's fee over the default
 	// 1 ether cap. v1's external geth also runs with --rpc.txfeecap 0.
@@ -293,13 +370,19 @@ func createL1Chain(t *testing.T, accounts []string) l1Chain {
 	}
 
 	started = true
+	client := ethclient.NewClient(stack.Attach())
 	return l1Chain{
 		info:       l1Info,
-		client:     ethclient.NewClient(stack.Attach()),
+		client:     client,
 		backend:    l1Backend,
 		stack:      stack,
 		miner:      l1Miner,
+		fork:       inProcessL1Fork,
 		blobReader: containers.Some[daprovider.BlobReader](&sharedL1BlobReader{beacon: simBeacon}),
+		close: func() {
+			client.Close()
+			closeStack("l1", stack)
+		},
 	}
 }
 
