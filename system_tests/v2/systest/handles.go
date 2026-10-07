@@ -259,8 +259,8 @@ func (h *L2Handle) stopped() bool {
 	return h.stop == nil
 }
 
-// L1Handle is the live parent-chain client plus low-level escape hatches for
-// tests that drive L1 directly (delayed inbox, deposits, reorgs).
+// L1Handle is the live parent-chain client for tests that drive L1 directly
+// (delayed inbox, deposits, reorgs).
 type L1Handle struct {
 	ChainHandle
 

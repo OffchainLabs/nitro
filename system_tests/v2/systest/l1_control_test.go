@@ -89,8 +89,7 @@ func TestL1AdvanceTimeHolds(t *testing.T) {
 }
 
 // TestL1AdvanceTimeWithPendingTx asserts the clock moves and the transaction
-// still lands when a send races the advance. The retry path is only sometimes
-// exercised because the send may mine first.
+// still lands when a send races the advance.
 func TestL1AdvanceTimeWithPendingTx(t *testing.T) {
 	h := newTestL1(t)
 	before := h.HeaderByNumber(nil)
