@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use std::ops::{Deref, DerefMut};
 
 use arbos::programs::types::EvmData;
@@ -6,13 +8,12 @@ use wasmer::{
 };
 
 use crate::{
-    cache::InitCache,
-    config::{CompileConfig, PricingParams, StylusConfig},
+    EvmApi, Ink,
+    cache::{InitCache, new_store},
+    config::{CompileConfig, PricingParams, StylusConfig, compile_config},
     env::{MeterData, WasmEnv},
     error::StylusError,
-    evm_api::EvmApi,
     host,
-    ink::Ink,
     meter::{
         DepthCheckedMachine, GasMeteredMachine, MachineMeter, MeteredMachine, STYLUS_INK_LEFT,
         STYLUS_INK_STATUS, STYLUS_STACK_LEFT,
@@ -73,7 +74,7 @@ impl<E: EvmApi> NativeInstance<E> {
         mut long_term_tag: u32,
         debug: bool,
     ) -> Result<Self, StylusError> {
-        let compile = CompileConfig::version(version, debug)?;
+        let compile = compile_config(version, debug)?;
         let env = WasmEnv::new(compile, None, evm, evm_data);
         let module_hash = env.evm_data.module_hash;
         if !env.evm_data.cached {
@@ -96,36 +97,7 @@ impl<E: EvmApi> NativeInstance<E> {
         config: StylusConfig,
     ) -> Result<Self, StylusError> {
         let env = WasmEnv::new(compile.clone(), Some(config), evm_api, evm_data);
-        let store = env.compile.store();
-        let module = Module::new(&store, bytes).map_err(|e| StylusError::Compile(e.to_string()))?;
-        Self::from_module(module, store, env)
-    }
-
-    /// Create from WASM bytes with initial page counters and memory pricing.
-    #[allow(clippy::too_many_arguments)]
-    pub fn from_bytes_with_pages(
-        bytes: impl AsRef<[u8]>,
-        evm_api: E,
-        evm_data: EvmData,
-        compile: &CompileConfig,
-        config: StylusConfig,
-        pages_open: u16,
-        pages_ever: u16,
-        free_pages: u16,
-        page_gas: u16,
-        page_limit: u16,
-        arbos_version: u64,
-    ) -> Result<Self, StylusError> {
-        let mut env = WasmEnv::new(compile.clone(), Some(config), evm_api, evm_data);
-        env.set_pages(
-            pages_open,
-            pages_ever,
-            free_pages,
-            page_gas,
-            page_limit,
-            arbos_version,
-        );
-        let store = env.compile.store();
+        let store = new_store(&env.compile);
         let module = Module::new(&store, bytes).map_err(|e| StylusError::Compile(e.to_string()))?;
         Self::from_module(module, store, env)
     }
@@ -370,8 +342,8 @@ impl<E: EvmApi> DepthCheckedMachine for NativeInstance<E> {
 
 /// Compile WASM bytes into a serialized module.
 pub fn compile_module(wasm: &[u8], version: u16, debug: bool) -> Result<Vec<u8>, StylusError> {
-    let compile = CompileConfig::version(version, debug)?;
-    let store = compile.store();
+    let compile = compile_config(version, debug)?;
+    let store = new_store(&compile);
     let module = Module::new(&store, wasm).map_err(|e| StylusError::Compile(e.to_string()))?;
     let serialized = module
         .serialize()

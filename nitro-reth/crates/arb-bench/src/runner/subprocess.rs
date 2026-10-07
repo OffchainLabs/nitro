@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Drives a real `arb-reth` subprocess via the `nitroexecution_digestMessage` RPC.
 
 use std::{
@@ -252,17 +254,15 @@ fn build_custom_genesis(base_genesis: &Path, dest: &Path, workload: &Workload) -
         .map_err(|e| eyre::eyre!("read base genesis {}: {e}", base_genesis.display()))?;
     let mut json: serde_json::Value = serde_json::from_slice(&bytes)?;
 
-    if let Some(config) = json.get_mut("config")
-        && let Some(obj) = config.as_object_mut()
-    {
-        obj.insert(
-            "chainId".into(),
-            serde_json::Value::Number(workload.chain_id.into()),
-        );
-    }
+    let config = json
+        .get_mut("chain-config")
+        .ok_or_else(|| eyre::eyre!("base chain info has no chain-config"))?;
+    config["chainId"] = serde_json::Value::Number(workload.chain_id.into());
+    let serialized_config = serde_json::to_string(config)?;
 
     let alloc = json
-        .get_mut("alloc")
+        .get_mut("genesis")
+        .and_then(|genesis| genesis.get_mut("alloc"))
         .and_then(|v| v.as_object_mut())
         .ok_or_else(|| eyre::eyre!("base genesis has no alloc object"))?;
 
@@ -306,6 +306,7 @@ fn build_custom_genesis(base_genesis: &Path, dest: &Path, workload: &Workload) -
         );
     }
 
+    json["genesis"]["serializedChainConfig"] = serialized_config.into();
     std::fs::write(dest, serde_json::to_vec(&json)?)?;
     Ok(())
 }

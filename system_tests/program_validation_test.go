@@ -1,10 +1,11 @@
-// Copyright 2025, Offchain Labs, Inc.
+// Copyright 2025-2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package arbtest
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -12,9 +13,11 @@ import (
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/rpc"
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbutil"
+	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/util/testhelpers/github"
 	"github.com/offchainlabs/nitro/validator/client/redis"
 )
@@ -87,7 +90,7 @@ func waitValidateUpToCollected(t *testing.T, ctx context.Context, valClient *Tes
 	}
 
 	timeout := getDeadlineTimeout(t, time.Minute*10)
-	if !valClient.ConsensusNode.BlockValidator.WaitForPos(t, ctx, arbutil.MessageIndex(maxBlock), timeout) {
+	if !valClient.ConsensusNode.BlockValidator.WaitForPos(ctx, arbutil.MessageIndex(maxBlock), timeout) {
 		Fatal(t, "did not validate all blocks up to", "block", maxBlock)
 	}
 }
@@ -174,4 +177,26 @@ func runStylusStorageFlushAndCollectBlocks(t *testing.T, builder *NodeBuilder) [
 		})
 	}
 	return blocks
+}
+
+func stylusHostiosInkUsage(ctx context.Context, rpcClient rpc.ClientInterface, tx *types.Transaction) (
+	map[string][]uint64, error) {
+
+	traceOpts := struct {
+		Tracer string `json:"tracer"`
+	}{
+		Tracer: "stylusTracer",
+	}
+	var result []gethexec.HostioTraceInfo
+	err := rpcClient.CallContext(ctx, &result, "debug_traceTransaction", tx.Hash(), traceOpts)
+	if err != nil {
+		return nil, fmt.Errorf("failed to trace stylus call: %w", err)
+	}
+
+	inkUsage := map[string][]uint64{}
+	for _, hostioLog := range result {
+		inkCost := hostioLog.StartInk - hostioLog.EndInk
+		inkUsage[hostioLog.Name] = append(inkUsage[hostioLog.Name], inkCost)
+	}
+	return inkUsage, nil
 }

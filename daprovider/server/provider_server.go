@@ -1,4 +1,4 @@
-// Copyright 2024-2025, Offchain Labs, Inc.
+// Copyright 2024-2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package dapserver
@@ -144,7 +144,7 @@ func NewServerWithDAPProvider(ctx context.Context, config *ServerConfig, reader 
 		if err != nil {
 			return nil, fmt.Errorf("failed creating new provider server: %w", err)
 		}
-		handler = node.NewHTTPHandlerStack(rpcServer, nil, nil, jwt)
+		handler = node.NewHTTPHandlerStack(rpcServer, nil, nil, jwt, false)
 	} else {
 		handler = rpcServer
 	}

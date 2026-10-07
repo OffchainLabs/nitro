@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Differential tests for ArbSys call-context handling (value transfer and
 //! read-only enforcement) vs the Nitro reference.
 

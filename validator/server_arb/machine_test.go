@@ -4,6 +4,7 @@
 package server_arb
 
 import (
+	"context"
 	"path"
 	"reflect"
 	"runtime"
@@ -11,9 +12,11 @@ import (
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
 
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/util/testhelpers"
+	"github.com/offchainlabs/nitro/validator"
 )
 
 func TestEntriesAreDeletedFromPreimageResolversGlobalMap(t *testing.T) {
@@ -91,4 +94,94 @@ func TestEntriesAreDeletedFromPreimageResolversGlobalMap(t *testing.T) {
 
 	machine2.Destroy()
 	checkKeys([]int64{}, "after machine2 is destroyed")
+}
+
+// parent-chain-inputs.wasm copies both inputs into global state and halts, so its final
+// machine hash depends on exactly the two values the setters installed.
+func TestParentChainInputsReachTheMachineHash(t *testing.T) {
+	_, filename, _, _ := runtime.Caller(0)
+	wasmDir := path.Join(path.Dir(filename), "../../crates/prover/test-cases/")
+	wasmPath := path.Join(wasmDir, "parent-chain-inputs.wasm")
+	modulePaths := []string{path.Join(wasmDir, "parent-chain-inputs-wrapper.wasm")}
+
+	blockHash := common.HexToHash("0x8081828384858687888990919293949596979899a0a1a2a3a4a5a6a7a8a9b0b1")
+	config := common.HexToAddress("0x579154ab07094bb990478a43b2e47967e3f749ee")
+
+	runToCompletion := func(m *ArbitratorMachine) {
+		t.Helper()
+		for m.IsRunning() {
+			testhelpers.RequireImpl(t, m.Step(context.Background(), 1000))
+		}
+		if m.IsErrored() {
+			t.Fatal("machine errored")
+		}
+	}
+
+	machine, err := LoadSimpleMachine(wasmPath, modulePaths, true)
+	testhelpers.RequireImpl(t, err)
+	defer machine.Destroy()
+	testhelpers.RequireImpl(t, machine.SetEndParentChainBlockHash(blockHash))
+	testhelpers.RequireImpl(t, machine.SetMelConfigAddress(config))
+
+	// Setting the inputs must not change the starting hash.
+	untouched, err := LoadSimpleMachine(wasmPath, modulePaths, true)
+	testhelpers.RequireImpl(t, err)
+	defer untouched.Destroy()
+	if machine.Hash() != untouched.Hash() {
+		t.Fatal("setting parent-chain inputs changed the starting machine hash")
+	}
+
+	// A clone carries the inputs.
+	clone := machine.Clone()
+	defer clone.Destroy()
+	runToCompletion(machine)
+	runToCompletion(clone)
+	if machine.Hash() != clone.Hash() {
+		t.Fatalf("clone diverged: %v vs %v", machine.Hash(), clone.Hash())
+	}
+
+	gs := machine.GetGlobalState()
+	if gs.BlockHash != blockHash {
+		t.Fatalf("slot 0 = %v, want the target block hash %v", gs.BlockHash, blockHash)
+	}
+	if want := common.BytesToHash(config.Bytes()); gs.SendRoot != want {
+		t.Fatalf("slot 1 = %v, want the left-padded config address %v", gs.SendRoot, want)
+	}
+
+	// A different config address must end on a different hash.
+	other, err := LoadSimpleMachine(wasmPath, modulePaths, true)
+	testhelpers.RequireImpl(t, err)
+	defer other.Destroy()
+	testhelpers.RequireImpl(t, other.SetEndParentChainBlockHash(blockHash))
+	testhelpers.RequireImpl(t, other.SetMelConfigAddress(common.HexToAddress("0x01")))
+	runToCompletion(other)
+	if other.Hash() == machine.Hash() {
+		t.Fatal("a different config address produced the same final machine hash")
+	}
+}
+
+func TestErroredMachineHashCommitsToGlobalState(t *testing.T) {
+	globalState := validator.GoGlobalState{
+		BlockHash:  common.HexToHash("0x1111"),
+		SendRoot:   common.HexToHash("0x2222"),
+		Batch:      3,
+		PosInBatch: 4,
+	}
+
+	_, filename, _, _ := runtime.Caller(0)
+	wasmPath := path.Join(path.Dir(filename), "../../crates/prover/test-cases/errored.wasm")
+	machine, err := LoadSimpleMachine(wasmPath, nil, false)
+	testhelpers.RequireImpl(t, err)
+	defer machine.Destroy()
+	testhelpers.RequireImpl(t, machine.SetGlobalState(globalState))
+
+	testhelpers.RequireImpl(t, machine.Step(context.Background(), ^uint64(0)))
+	if !machine.IsErrored() {
+		t.Fatal("machine did not error, status", machine.Status())
+	}
+
+	expected := crypto.Keccak256Hash([]byte("Machine errored:"), globalState.Hash().Bytes())
+	if machine.Hash() != expected {
+		t.Fatal("got errored machine hash", machine.Hash(), "expected", expected)
+	}
 }

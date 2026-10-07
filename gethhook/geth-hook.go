@@ -7,7 +7,6 @@ import (
 	"errors"
 
 	"github.com/ethereum/go-ethereum/accounts/abi"
-	"github.com/ethereum/go-ethereum/arbitrum/multigas"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -47,18 +46,25 @@ func (p ArbosPrecompileWrapper) RunAdvanced(
 	input []byte,
 	gasSupplied uint64,
 	info *vm.AdvancedPrecompileCall,
-) (ret []byte, remaining vm.GasBudget, usedMultiGas multigas.MultiGas, err error) {
+) (ret []byte, remaining vm.GasBudget, err error) {
 
 	// Precompiles don't actually enter evm execution like normal calls do,
 	// so we need to increment the depth here to simulate the callstack change.
 	info.Evm.IncrementDepth()
 	defer info.Evm.DecrementDepth()
 
-	ret, gasLeft, usedMultiGas, err := p.inner.Call(
+	ret, gasLeft, err := p.inner.Call(
 		input, info.ActingAsAddress,
 		info.Caller, info.Value, info.ReadOnly, gasSupplied, info.Evm,
 	)
-	return ret, vm.NewGasBudget(gasLeft), usedMultiGas, err
+	// The zero EIP-8037 state-gas reservoir returned here reaches the caller
+	// verbatim: vm.RunPrecompiledContract hands advanced precompiles only
+	// gas.RegularGas and returns their leftover budget as-is, so a CALL into
+	// an ArbOS precompile zeroes the caller's StateGas. This is only valid
+	// below ArbOS params.ArbosVersion_Amsterdam, where state gas is never
+	// charged; supporting Amsterdam requires the geth-side RunAdvanced
+	// interface to carry the full GasBudget.
+	return ret, vm.NewGasBudget(gasLeft, 0), err
 }
 
 func init() {

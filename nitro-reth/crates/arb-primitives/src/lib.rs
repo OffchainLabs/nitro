@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Arbitrum primitive types.
 //!
 //! Transaction types, receipts, gas accounting, and signed transaction
@@ -16,6 +18,9 @@ pub use signed_tx::{
     ArbTransactionExt, ArbTransactionSigned, ArbTxTypeLocal, ArbTypedTransaction, RetryTxInfo,
     SubmitRetryableInfo,
 };
+
+/// Minimum gas charged for every transaction.
+pub const TX_MIN_GAS: u64 = 21_000;
 
 /// Arbitrum node primitives for use with reth's `NodePrimitives` trait.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

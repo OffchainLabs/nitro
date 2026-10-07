@@ -20,7 +20,7 @@ import (
 	"github.com/offchainlabs/nitro/util/arbmath"
 )
 
-func TestApiClosuresMultiGas_GetBytes32(t *testing.T) {
+func TestApiClosures_GetBytes32(t *testing.T) {
 	// EVM + state setup
 	statedb, _ := state.New(types.EmptyRootHash, state.NewDatabaseForTesting())
 	evm := vm.NewEVM(vm.BlockContext{}, statedb, params.TestChainConfig, vm.Config{})
@@ -30,22 +30,16 @@ func TestApiClosuresMultiGas_GetBytes32(t *testing.T) {
 	acting := common.Address{1}
 	var key common.Hash // dummy hash
 	contractGas := uint64(1_000_000)
-	contract := vm.NewContract(caller, acting, new(uint256.Int), vm.NewGasBudget(contractGas), nil)
+	contract := vm.NewContract(caller, acting, new(uint256.Int), vm.NewGasBudget(contractGas, 0), nil)
 	scope := &vm.ScopeContext{Contract: contract}
 
-	// Execute handler to update contract multi-gas usage
 	handler := newApiClosures(evm, nil, scope, &MemoryModel{}, nil, nil)
-	_, _, expectedCost := handler(GetBytes32, key[:])
+	_, _, gotCost := handler(GetBytes32, key[:])
 
 	statedb_testing, _ := state.New(types.EmptyRootHash, state.NewDatabaseForTesting())
 	storageAccessGas := vm.WasmStateLoadCost(statedb_testing, acting, key)
 
-	require.Equal(t, expectedCost, storageAccessGas.SingleGas(), "storage-access single gas mismatch")
-	require.Equal(t, storageAccessGas, scope.Contract.UsedMultiGas, "contract used multigas mismatch")
-
-	if gotTotal := scope.Contract.UsedMultiGas.SingleGas(); gotTotal != expectedCost {
-		t.Fatalf("total multigas mismatch: got %d, want %d", gotTotal, expectedCost)
-	}
+	require.Equal(t, storageAccessGas, gotCost, "storage-access gas mismatch")
 }
 
 // buildAddPagesTestHandler is the shared setup used by newTestHandler (exercises
@@ -61,7 +55,7 @@ func buildAddPagesTestHandler(t *testing.T, coinbase common.Address, runCtx *cor
 	evm := vm.NewEVM(vm.BlockContext{Coinbase: coinbase, ArbOSVersion: arbosVersion}, statedb, params.TestChainConfig, vm.Config{})
 	caller := common.Address{}
 	acting := common.Address{1}
-	contract := vm.NewContract(caller, acting, new(uint256.Int), vm.NewGasBudget(1_000_000), nil)
+	contract := vm.NewContract(caller, acting, new(uint256.Int), vm.NewGasBudget(1_000_000, 0), nil)
 	scope := &vm.ScopeContext{Contract: contract}
 	model := NewMemoryModel(InitialFreePages, InitialPageGas)
 	stylusParams := &StylusParams{PageLimit: pageLimit}
@@ -268,7 +262,7 @@ func TestAddPages_WrongConfigTypeFailsOpen(t *testing.T) {
 	evm := vm.NewEVM(vm.BlockContext{}, statedb, params.TestChainConfig, vm.Config{})
 	caller := common.Address{}
 	acting := common.Address{1}
-	contract := vm.NewContract(caller, acting, new(uint256.Int), vm.NewGasBudget(1_000_000), nil)
+	contract := vm.NewContract(caller, acting, new(uint256.Int), vm.NewGasBudget(1_000_000, 0), nil)
 	scope := &vm.ScopeContext{Contract: contract}
 	model := NewMemoryModel(InitialFreePages, InitialPageGas)
 	// Use an eth_call runCtx so that if the limit *were* enforced, we'd expect

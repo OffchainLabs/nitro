@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Rebuild derived state from the canonical blocks already in the database.
 //!
 //! Re-executes every block forward from genesis over the stored headers and
@@ -38,6 +40,12 @@ pub struct Command<C: ChainSpecParser> {
     /// range before committing to a full rebuild.
     #[arg(long)]
     to: Option<u64>,
+}
+
+impl<C: ChainSpecParser> Command<C> {
+    pub(crate) fn chain_spec(&self) -> &C::ChainSpec {
+        &self.env.chain
+    }
 }
 
 impl<C: ChainSpecParser<ChainSpec: EthChainSpec + Hardforks + EthereumHardforks>> Command<C> {

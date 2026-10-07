@@ -1,21 +1,27 @@
-use std::collections::HashMap;
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 use alloy_primitives::{Address, B256, Log, U256};
 use arb_chainspec::arbos_version::ARBOS_VERSION_STYLUS_LAST_CODE_CACHE_FIX;
 use arb_primitives::multigas::MultiGas;
+use nitro_arbutil::{
+    Bytes20, Bytes32,
+    evm::{
+        api::{CreateResponse, EvmApi, VecReader},
+        storage::StorageCache,
+        user::UserOutcomeKind,
+    },
+};
 use revm::Database;
 
-use crate::{
-    evm_api::{CreateResponse, EvmApi, UserOutcomeKind},
-    ink::Gas,
-    multi_gas,
-};
+use crate::{Gas, multi_gas, pages::PageTracker};
 
-/// EIP-2929 gas costs for storage operations.
-const COLD_SLOAD_COST: u64 = 2100;
-const WARM_STORAGE_READ_COST: u64 = 100;
-const COLD_ACCOUNT_ACCESS_COST: u64 = 2600;
-const WARM_ACCOUNT_ACCESS_COST: u64 = 100;
+/// EIP-2929 gas costs for storage operations, as plain `u64` (arbutil types
+/// them as `Gas`; this crate's gas accounting is `u64`).
+const COLD_SLOAD_COST: u64 = nitro_arbutil::evm::COLD_SLOAD_GAS.0;
+const WARM_STORAGE_READ_COST: u64 = nitro_arbutil::evm::WARM_SLOAD_GAS.0;
+const COLD_ACCOUNT_ACCESS_COST: u64 = nitro_arbutil::evm::COLD_ACCOUNT_GAS.0;
+const WARM_ACCOUNT_ACCESS_COST: u64 = nitro_arbutil::evm::WARM_SLOAD_GAS.0;
 
 /// Extra gas charged when loading account code in Stylus.
 /// Matches Go: `cfg.MaxCodeSize() / params.DefaultMaxCodeSize * params.ExtcodeSizeGasEIP150`
@@ -200,67 +206,6 @@ pub type DoCallFn = fn(
 pub type DoCreateFn =
     fn(*mut (), *const (), Address, &[u8], u64, U256, Option<B256>, (u16, u16)) -> SubCreateResult;
 
-/// Per-call storage cache entry.
-struct StorageCacheEntry {
-    /// Current value (may be dirty from a write).
-    value: B256,
-    /// Original value from the journal (None = written before first read).
-    known: Option<B256>,
-}
-
-impl StorageCacheEntry {
-    fn known(value: B256) -> Self {
-        Self {
-            value,
-            known: Some(value),
-        }
-    }
-
-    fn unknown(value: B256) -> Self {
-        Self { value, known: None }
-    }
-
-    fn dirty(&self) -> bool {
-        self.known != Some(self.value)
-    }
-}
-
-/// Per-call storage cache: avoids repeat journal hits and charges the
-/// `evm_api_gas` surcharge only on the first miss per slot.
-struct StorageCache {
-    slots: HashMap<B256, StorageCacheEntry>,
-    reads: u32,
-    writes: u32,
-}
-
-impl StorageCache {
-    fn new() -> Self {
-        Self {
-            slots: HashMap::new(),
-            reads: 0,
-            writes: 0,
-        }
-    }
-
-    fn read_gas(&mut self) -> Gas {
-        self.reads += 1;
-        match self.reads {
-            0..=32 => Gas(0),
-            33..=128 => Gas(2),
-            _ => Gas(10),
-        }
-    }
-
-    fn write_gas(&mut self) -> Gas {
-        self.writes += 1;
-        match self.writes {
-            0..=8 => Gas(0),
-            9..=64 => Gas(7),
-            _ => Gas(10),
-        }
-    }
-}
-
 /// Concrete [`EvmApi`] bridging WASM host function calls to revm's journaled state.
 ///
 /// Uses a type-erased raw pointer to [`JournalAccess`] so that the `DB` generic
@@ -307,6 +252,8 @@ pub struct StylusEvmApi {
     /// Gas forwarded to and consumed by sub-calls. Excluded from this frame's
     /// residual because the callee frame attributes its own dimensions.
     sub_call_gas: u64,
+    /// WASM memory-page accounting for this program run.
+    pages: PageTracker,
 }
 
 // SAFETY: `wasmer::FunctionEnv::new<T>` requires `T: Send + 'static`, so
@@ -320,6 +267,22 @@ pub struct StylusEvmApi {
 // from any thread other than the one that constructed them.
 unsafe impl Send for StylusEvmApi {}
 
+/// The per-frame values a Stylus call runs against.
+pub struct StylusFrame {
+    /// The contract address being executed.
+    pub address: Address,
+    /// The caller (msg.sender) of the current contract.
+    pub caller: Address,
+    /// Value of the current call (needed for DELEGATECALL forwarding).
+    pub call_value: U256,
+    /// Whether the current execution context is read-only (STATICCALL).
+    pub read_only: bool,
+    /// ArbOS version — flush semantics are version-gated at v50.
+    pub arbos_version: u64,
+    /// Max distinct slots the per-call storage cache may hold; 0 disables the cap.
+    pub storage_cache_limit: u32,
+}
+
 impl StylusEvmApi {
     /// Create a new StylusEvmApi from a raw pointer to a revm Journal.
     ///
@@ -328,14 +291,9 @@ impl StylusEvmApi {
     /// The `journal` pointer must remain valid for the lifetime of this struct.
     /// The caller must ensure exclusive mutable access through this pointer.
     /// If `ctx_ptr` is provided, it must also remain valid.
-    #[allow(clippy::too_many_arguments)]
     pub unsafe fn new<DB: Database>(
         journal: *mut revm::Journal<DB>,
-        address: Address,
-        caller: Address,
-        call_value: U256,
-        read_only: bool,
-        arbos_version: u64,
+        frame: StylusFrame,
         ctx_ptr: *mut (),
         precompile_ctx_ptr: *const (),
         do_call: Option<DoCallFn>,
@@ -353,25 +311,68 @@ impl StylusEvmApi {
                 let r: &mut dyn JournalAccess = &mut *journal;
                 core::mem::transmute(r)
             };
-            Self {
+            Self::from_journal(
                 journal,
-                address,
-                caller,
-                call_value,
-                storage_cache: StorageCache::new(),
-                sstore_refund: 0,
-                return_data: Vec::new(),
-                read_only,
-                arbos_version,
+                frame,
                 ctx_ptr,
                 precompile_ctx_ptr,
                 do_call,
                 do_create,
-                last_code: None,
-                multi_gas: MultiGas::zero(),
-                sub_call_gas: 0,
-            }
+            )
         }
+    }
+
+    /// [`Self::new`] with the `DB` type already erased. Tests use it to run
+    /// against a mock [`JournalAccess`] instead of a revm journal.
+    ///
+    /// # Safety
+    ///
+    /// Same contract as [`Self::new`].
+    pub unsafe fn from_journal(
+        journal: *mut dyn JournalAccess,
+        frame: StylusFrame,
+        ctx_ptr: *mut (),
+        precompile_ctx_ptr: *const (),
+        do_call: Option<DoCallFn>,
+        do_create: Option<DoCreateFn>,
+    ) -> Self {
+        let StylusFrame {
+            address,
+            caller,
+            call_value,
+            read_only,
+            arbos_version,
+            storage_cache_limit,
+        } = frame;
+        Self {
+            journal,
+            address,
+            caller,
+            call_value,
+            storage_cache: StorageCache::new(storage_cache_limit),
+            sstore_refund: 0,
+            return_data: Vec::new(),
+            read_only,
+            arbos_version,
+            ctx_ptr,
+            precompile_ctx_ptr,
+            do_call,
+            do_create,
+            last_code: None,
+            multi_gas: MultiGas::zero(),
+            sub_call_gas: 0,
+            pages: PageTracker::default(),
+        }
+    }
+
+    /// Seed the page counters and memory-model parameters for this run.
+    pub fn set_pages(&mut self, pages: PageTracker) {
+        self.pages = pages;
+    }
+
+    /// High-water mark of open pages over this run.
+    pub fn pages_ever(&self) -> u16 {
+        self.pages.ever
     }
 
     /// Per-dimension gas attributed across this program's host calls.
@@ -415,22 +416,26 @@ impl std::fmt::Debug for StylusEvmApi {
         f.debug_struct("StylusEvmApi")
             .field("address", &self.address)
             .field("read_only", &self.read_only)
-            .field("cache_size", &self.storage_cache.slots.len())
             .finish()
     }
 }
 
-impl EvmApi for StylusEvmApi {
-    fn get_bytes32(&mut self, key: B256, evm_api_gas_to_use: Gas) -> eyre::Result<(B256, Gas)> {
+impl EvmApi<VecReader> for StylusEvmApi {
+    fn get_bytes32(
+        &mut self,
+        key: Bytes32,
+        evm_api_gas_to_use: Gas,
+    ) -> eyre::Result<(Bytes32, Gas)> {
         let mut cost = self.storage_cache.read_gas();
 
-        let value = if let Some(entry) = self.storage_cache.slots.get(&key) {
-            entry.value
+        let value = if let Some(value) = self.storage_cache.get(&key) {
+            value
         } else {
+            self.storage_cache.ensure_capacity()?;
             let storage_key = U256::from_be_bytes(key.0);
             let addr = self.address;
             let (value_u256, is_cold) = self.journal().sload(addr, storage_key)?;
-            let value = B256::from(value_u256.to_be_bytes());
+            let value = Bytes32::from(value_u256.to_be_bytes());
 
             let sload_cost = if is_cold {
                 COLD_SLOAD_COST
@@ -443,25 +448,16 @@ impl EvmApi for StylusEvmApi {
                 .saturating_add(evm_api_gas_to_use.0));
             self.add_multi_gas(multi_gas::state_load(is_cold));
 
-            self.storage_cache
-                .slots
-                .insert(key, StorageCacheEntry::known(value));
+            self.storage_cache.insert_known(key, value)?;
             value
         };
 
         Ok((value, cost))
     }
 
-    fn cache_bytes32(&mut self, key: B256, value: B256) -> eyre::Result<Gas> {
+    fn cache_bytes32(&mut self, key: Bytes32, value: Bytes32) -> eyre::Result<Gas> {
         let cost = self.storage_cache.write_gas();
-        match self.storage_cache.slots.get_mut(&key) {
-            Some(entry) => entry.value = value,
-            None => {
-                self.storage_cache
-                    .slots
-                    .insert(key, StorageCacheEntry::unknown(value));
-            }
-        }
+        self.storage_cache.cache(key, value)?;
         Ok(cost)
     }
 
@@ -470,23 +466,7 @@ impl EvmApi for StylusEvmApi {
         clear: bool,
         gas_left: Gas,
     ) -> eyre::Result<(Gas, UserOutcomeKind)> {
-        // Collect dirty entries
-        let dirty: Vec<(B256, B256)> = self
-            .storage_cache
-            .slots
-            .iter()
-            .filter(|(_, v)| v.dirty())
-            .map(|(k, v)| (*k, v.value))
-            .collect();
-
-        if clear {
-            self.storage_cache.slots.clear();
-        } else {
-            // Mark all entries as known (clean)
-            for entry in self.storage_cache.slots.values_mut() {
-                entry.known = Some(entry.value);
-            }
-        }
+        let dirty = self.storage_cache.flush(clear);
 
         if dirty.is_empty() {
             return Ok((Gas(0), UserOutcomeKind::Success));
@@ -539,14 +519,18 @@ impl EvmApi for StylusEvmApi {
         Ok((Gas(total_gas), UserOutcomeKind::Success))
     }
 
-    fn get_transient_bytes32(&mut self, key: B256) -> eyre::Result<B256> {
+    fn get_transient_bytes32(&mut self, key: Bytes32) -> eyre::Result<Bytes32> {
         let storage_key = U256::from_be_bytes(key.0);
         let addr = self.address;
         let value = self.journal().tload(addr, storage_key);
-        Ok(B256::from(value.to_be_bytes()))
+        Ok(Bytes32::from(value.to_be_bytes()))
     }
 
-    fn set_transient_bytes32(&mut self, key: B256, value: B256) -> eyre::Result<UserOutcomeKind> {
+    fn set_transient_bytes32(
+        &mut self,
+        key: Bytes32,
+        value: Bytes32,
+    ) -> eyre::Result<UserOutcomeKind> {
         if self.read_only {
             return Ok(UserOutcomeKind::Failure);
         }
@@ -559,16 +543,17 @@ impl EvmApi for StylusEvmApi {
 
     fn contract_call(
         &mut self,
-        contract: Address,
+        contract: Bytes20,
         calldata: &[u8],
         gas_left: Gas,
         gas_req: Gas,
-        value: U256,
-        pages: (u16, u16),
-    ) -> eyre::Result<(u32, Gas, UserOutcomeKind, (u16, u16))> {
+        value: Bytes32,
+    ) -> eyre::Result<(u32, Gas, UserOutcomeKind)> {
+        let contract = Address::from(contract.0);
+        let value = U256::from_be_bytes(value.0);
         if self.read_only && !value.is_zero() {
             self.return_data = Vec::new();
-            return Ok((0, Gas(0), UserOutcomeKind::Failure, pages));
+            return Ok((0, Gas(0), UserOutcomeKind::Failure));
         }
 
         let do_call = match self.do_call {
@@ -579,7 +564,6 @@ impl EvmApi for StylusEvmApi {
                     self.return_data.len() as u32,
                     Gas(0),
                     UserOutcomeKind::Failure,
-                    pages,
                 ));
             }
         };
@@ -588,7 +572,7 @@ impl EvmApi for StylusEvmApi {
             wasm_call_cost(self.journal(), contract, &value, gas_left.0);
         if oog {
             self.return_data = Vec::new();
-            return Ok((0, Gas(gas_left.0), UserOutcomeKind::Failure, pages));
+            return Ok((0, Gas(gas_left.0), UserOutcomeKind::Failure));
         }
 
         let start_gas = gas_left.0.saturating_sub(base_cost) * 63 / 64;
@@ -610,9 +594,10 @@ impl EvmApi for StylusEvmApi {
             calldata,
             gas,
             value,
-            pages,
+            (self.pages.open, self.pages.ever),
         );
 
+        (self.pages.open, self.pages.ever) = result.pages;
         self.return_data = result.output;
         let cost = base_cost.saturating_add(result.gas_cost);
         self.record_sub_call(call_mg, result.gas_cost);
@@ -623,22 +608,17 @@ impl EvmApi for StylusEvmApi {
         } else {
             UserOutcomeKind::Failure
         };
-        Ok((
-            self.return_data.len() as u32,
-            Gas(cost),
-            outcome,
-            result.pages,
-        ))
+        Ok((self.return_data.len() as u32, Gas(cost), outcome))
     }
 
     fn delegate_call(
         &mut self,
-        contract: Address,
+        contract: Bytes20,
         calldata: &[u8],
         gas_left: Gas,
         gas_req: Gas,
-        pages: (u16, u16),
-    ) -> eyre::Result<(u32, Gas, UserOutcomeKind, (u16, u16))> {
+    ) -> eyre::Result<(u32, Gas, UserOutcomeKind)> {
+        let contract = Address::from(contract.0);
         let do_call = match self.do_call {
             Some(f) => f,
             None => {
@@ -647,7 +627,6 @@ impl EvmApi for StylusEvmApi {
                     self.return_data.len() as u32,
                     Gas(0),
                     UserOutcomeKind::Failure,
-                    pages,
                 ));
             }
         };
@@ -656,7 +635,7 @@ impl EvmApi for StylusEvmApi {
             wasm_call_cost(self.journal(), contract, &U256::ZERO, gas_left.0);
         if oog {
             self.return_data = Vec::new();
-            return Ok((0, Gas(gas_left.0), UserOutcomeKind::Failure, pages));
+            return Ok((0, Gas(gas_left.0), UserOutcomeKind::Failure));
         }
 
         let start_gas = gas_left.0.saturating_sub(base_cost) * 63 / 64;
@@ -672,9 +651,10 @@ impl EvmApi for StylusEvmApi {
             calldata,
             gas,
             self.call_value,
-            pages,
+            (self.pages.open, self.pages.ever),
         );
 
+        (self.pages.open, self.pages.ever) = result.pages;
         self.return_data = result.output;
         let cost = base_cost.saturating_add(result.gas_cost);
         self.record_sub_call(call_mg, result.gas_cost);
@@ -685,22 +665,17 @@ impl EvmApi for StylusEvmApi {
         } else {
             UserOutcomeKind::Failure
         };
-        Ok((
-            self.return_data.len() as u32,
-            Gas(cost),
-            outcome,
-            result.pages,
-        ))
+        Ok((self.return_data.len() as u32, Gas(cost), outcome))
     }
 
     fn static_call(
         &mut self,
-        contract: Address,
+        contract: Bytes20,
         calldata: &[u8],
         gas_left: Gas,
         gas_req: Gas,
-        pages: (u16, u16),
-    ) -> eyre::Result<(u32, Gas, UserOutcomeKind, (u16, u16))> {
+    ) -> eyre::Result<(u32, Gas, UserOutcomeKind)> {
+        let contract = Address::from(contract.0);
         let do_call = match self.do_call {
             Some(f) => f,
             None => {
@@ -709,7 +684,6 @@ impl EvmApi for StylusEvmApi {
                     self.return_data.len() as u32,
                     Gas(0),
                     UserOutcomeKind::Failure,
-                    pages,
                 ));
             }
         };
@@ -718,7 +692,7 @@ impl EvmApi for StylusEvmApi {
             wasm_call_cost(self.journal(), contract, &U256::ZERO, gas_left.0);
         if oog {
             self.return_data = Vec::new();
-            return Ok((0, Gas(gas_left.0), UserOutcomeKind::Failure, pages));
+            return Ok((0, Gas(gas_left.0), UserOutcomeKind::Failure));
         }
 
         let start_gas = gas_left.0.saturating_sub(base_cost) * 63 / 64;
@@ -734,9 +708,10 @@ impl EvmApi for StylusEvmApi {
             calldata,
             gas,
             U256::ZERO,
-            pages,
+            (self.pages.open, self.pages.ever),
         );
 
+        (self.pages.open, self.pages.ever) = result.pages;
         self.return_data = result.output;
         let cost = base_cost.saturating_add(result.gas_cost);
         self.record_sub_call(call_mg, result.gas_cost);
@@ -747,29 +722,19 @@ impl EvmApi for StylusEvmApi {
         } else {
             UserOutcomeKind::Failure
         };
-        Ok((
-            self.return_data.len() as u32,
-            Gas(cost),
-            outcome,
-            result.pages,
-        ))
+        Ok((self.return_data.len() as u32, Gas(cost), outcome))
     }
 
     fn create1(
         &mut self,
         code: Vec<u8>,
-        endowment: U256,
+        endowment: Bytes32,
         gas: Gas,
-        pages: (u16, u16),
-    ) -> eyre::Result<(CreateResponse, u32, Gas, (u16, u16))> {
+    ) -> eyre::Result<(CreateResponse, u32, Gas)> {
+        let endowment = U256::from_be_bytes(endowment.0);
         if self.read_only {
             self.return_data = Vec::new();
-            return Ok((
-                CreateResponse::Fail("write protection".into()),
-                0,
-                Gas(0),
-                pages,
-            ));
+            return Ok((CreateResponse::Fail("write protection".into()), 0, Gas(0)));
         }
 
         let do_create = match self.do_create {
@@ -780,7 +745,6 @@ impl EvmApi for StylusEvmApi {
                     CreateResponse::Fail("not available".into()),
                     self.return_data.len() as u32,
                     Gas(0),
-                    pages,
                 ));
             }
         };
@@ -788,12 +752,7 @@ impl EvmApi for StylusEvmApi {
         let base_cost: u64 = 32000;
         if gas.0 < base_cost {
             self.return_data = Vec::new();
-            return Ok((
-                CreateResponse::Fail("out of gas".into()),
-                0,
-                Gas(gas.0),
-                pages,
-            ));
+            return Ok((CreateResponse::Fail("out of gas".into()), 0, Gas(gas.0)));
         }
         let remaining = gas.0 - base_cost;
         let one_64th = remaining / 64;
@@ -807,42 +766,34 @@ impl EvmApi for StylusEvmApi {
             call_gas,
             endowment,
             None,
-            pages,
+            (self.pages.open, self.pages.ever),
         );
 
+        (self.pages.open, self.pages.ever) = result.pages;
         self.return_data = result.output.clone();
         let cost = base_cost.saturating_add(result.gas_cost);
         self.record_sub_call(MultiGas::computation_gas(base_cost), result.gas_cost);
 
         let response = match result.address {
-            Some(addr) => CreateResponse::Success(addr),
-            None => CreateResponse::Success(Address::ZERO),
+            Some(addr) => CreateResponse::Success(Bytes20::from(addr.into_array())),
+            None => CreateResponse::Success(Bytes20::default()),
         };
 
-        Ok((
-            response,
-            self.return_data.len() as u32,
-            Gas(cost),
-            result.pages,
-        ))
+        Ok((response, self.return_data.len() as u32, Gas(cost)))
     }
 
     fn create2(
         &mut self,
         code: Vec<u8>,
-        endowment: U256,
-        salt: B256,
+        endowment: Bytes32,
+        salt: Bytes32,
         gas: Gas,
-        pages: (u16, u16),
-    ) -> eyre::Result<(CreateResponse, u32, Gas, (u16, u16))> {
+    ) -> eyre::Result<(CreateResponse, u32, Gas)> {
+        let endowment = U256::from_be_bytes(endowment.0);
+        let salt = B256::from(salt.0);
         if self.read_only {
             self.return_data = Vec::new();
-            return Ok((
-                CreateResponse::Fail("write protection".into()),
-                0,
-                Gas(0),
-                pages,
-            ));
+            return Ok((CreateResponse::Fail("write protection".into()), 0, Gas(0)));
         }
 
         let do_create = match self.do_create {
@@ -853,22 +804,16 @@ impl EvmApi for StylusEvmApi {
                     CreateResponse::Fail("not available".into()),
                     self.return_data.len() as u32,
                     Gas(0),
-                    pages,
                 ));
             }
         };
 
         let keccak_words = (code.len() as u64).div_ceil(32);
-        let keccak_cost = keccak_words.saturating_mul(6);
+        let keccak_cost = keccak_words.saturating_mul(nitro_arbutil::evm::KECCAK_WORD_GAS.0);
         let base_cost = 32000u64.saturating_add(keccak_cost);
         if gas.0 < base_cost {
             self.return_data = Vec::new();
-            return Ok((
-                CreateResponse::Fail("out of gas".into()),
-                0,
-                Gas(gas.0),
-                pages,
-            ));
+            return Ok((CreateResponse::Fail("out of gas".into()), 0, Gas(gas.0)));
         }
         let remaining = gas.0 - base_cost;
         let one_64th = remaining / 64;
@@ -882,28 +827,24 @@ impl EvmApi for StylusEvmApi {
             call_gas,
             endowment,
             Some(salt),
-            pages,
+            (self.pages.open, self.pages.ever),
         );
 
+        (self.pages.open, self.pages.ever) = result.pages;
         self.return_data = result.output.clone();
         let cost = base_cost.saturating_add(result.gas_cost);
         self.record_sub_call(MultiGas::computation_gas(base_cost), result.gas_cost);
 
         let response = match result.address {
-            Some(addr) => CreateResponse::Success(addr),
-            None => CreateResponse::Success(Address::ZERO),
+            Some(addr) => CreateResponse::Success(Bytes20::from(addr.into_array())),
+            None => CreateResponse::Success(Bytes20::default()),
         };
 
-        Ok((
-            response,
-            self.return_data.len() as u32,
-            Gas(cost),
-            result.pages,
-        ))
+        Ok((response, self.return_data.len() as u32, Gas(cost)))
     }
 
-    fn get_return_data(&self) -> Vec<u8> {
-        self.return_data.clone()
+    fn get_return_data(&self) -> VecReader {
+        VecReader::new(self.return_data.clone())
     }
 
     fn emit_log(&mut self, data: Vec<u8>, topics: u32) -> eyre::Result<()> {
@@ -934,7 +875,8 @@ impl EvmApi for StylusEvmApi {
         Ok(())
     }
 
-    fn account_balance(&mut self, address: Address) -> eyre::Result<(U256, Gas)> {
+    fn account_balance(&mut self, address: Bytes20) -> eyre::Result<(Bytes32, Gas)> {
+        let address = Address::from(address.0);
         let (balance, is_cold) = self.journal().account_balance(address)?;
         // WasmAccountTouchCost(withCode=false): cold/warm access cost
         let gas_cost = if is_cold {
@@ -943,19 +885,20 @@ impl EvmApi for StylusEvmApi {
             WARM_ACCOUNT_ACCESS_COST
         };
         self.add_multi_gas(multi_gas::account_touch(is_cold, 0));
-        Ok((balance, Gas(gas_cost)))
+        Ok((Bytes32::from(balance.to_be_bytes()), Gas(gas_cost)))
     }
 
     fn account_code(
         &mut self,
         _arbos_version: u64,
-        address: Address,
+        address: Bytes20,
         gas_left: Gas,
-    ) -> eyre::Result<(Vec<u8>, Gas)> {
+    ) -> eyre::Result<(VecReader, Gas)> {
+        let address = Address::from(address.0);
         if let Some((stored, data)) = self.last_code.as_ref()
             && *stored == address
         {
-            return Ok((data.clone(), Gas(0)));
+            return Ok((VecReader::new(data.clone()), Gas(0)));
         }
         let (code, is_cold) = self.journal().account_code(address)?;
         // WasmAccountTouchCost(withCode=true): extCodeCost + cold/warm access cost
@@ -968,15 +911,16 @@ impl EvmApi for StylusEvmApi {
         self.add_multi_gas(multi_gas::account_touch(is_cold, WASM_EXT_CODE_COST));
         // If insufficient gas, return empty code but still charge
         if gas_left.0 < gas_cost {
-            return Ok((Vec::new(), Gas(gas_cost)));
+            return Ok((VecReader::new(Vec::new()), Gas(gas_cost)));
         }
         if !code.is_empty() || self.arbos_version < ARBOS_VERSION_STYLUS_LAST_CODE_CACHE_FIX {
             self.last_code = Some((address, code.clone()));
         }
-        Ok((code, Gas(gas_cost)))
+        Ok((VecReader::new(code), Gas(gas_cost)))
     }
 
-    fn account_codehash(&mut self, address: Address) -> eyre::Result<(B256, Gas)> {
+    fn account_codehash(&mut self, address: Bytes20) -> eyre::Result<(Bytes32, Gas)> {
+        let address = Address::from(address.0);
         let (hash, is_cold) = self.journal().account_codehash(address)?;
         // WasmAccountTouchCost(withCode=false)
         let gas_cost = if is_cold {
@@ -985,7 +929,11 @@ impl EvmApi for StylusEvmApi {
             WARM_ACCOUNT_ACCESS_COST
         };
         self.add_multi_gas(multi_gas::account_touch(is_cold, 0));
-        Ok((hash, Gas(gas_cost)))
+        Ok((Bytes32::from(hash.0), Gas(gas_cost)))
+    }
+
+    fn add_pages(&mut self, pages: u16) -> eyre::Result<Gas> {
+        Ok(Gas(self.pages.charge(pages, self.arbos_version)))
     }
 
     fn capture_hostio(
@@ -993,8 +941,8 @@ impl EvmApi for StylusEvmApi {
         _name: &str,
         _args: &[u8],
         _outs: &[u8],
-        _start_ink: crate::ink::Ink,
-        _end_ink: crate::ink::Ink,
+        _start_ink: crate::Ink,
+        _end_ink: crate::Ink,
     ) {
         // Debug tracing — no-op in production.
     }

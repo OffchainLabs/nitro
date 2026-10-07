@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Re-execute blocks from the local archive in parallel.
 //!
 //! Mirrors `reth re-execute` (CLI, defaults, work-stealing, validation,
@@ -66,6 +68,12 @@ pub struct Command<C: ChainSpecParser> {
     /// Continues with execution when an invalid block is encountered and collects these blocks.
     #[arg(long)]
     skip_invalid_blocks: bool,
+}
+
+impl<C: ChainSpecParser> Command<C> {
+    pub(crate) fn chain_spec(&self) -> &C::ChainSpec {
+        &self.env.chain
+    }
 }
 
 impl<C: ChainSpecParser<ChainSpec: EthChainSpec + Hardforks + EthereumHardforks>> Command<C> {

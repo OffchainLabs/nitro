@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Targeted parity tests pinning specific failure modes to the matching
 //! [`StylusError`] variant.
 
@@ -11,7 +13,7 @@
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn __rust_probestack() {}
 
-use arb_stylus::{CompileConfig, StylusError, decompress_wasm, strip_stylus_prefix};
+use arb_stylus::{StylusError, compile_config, decompress_wasm, strip_stylus_prefix};
 
 #[test]
 fn strip_stylus_prefix_rejects_short_bytecode() {
@@ -68,7 +70,7 @@ fn internal_constructor_carries_message() {
 
 #[test]
 fn compile_config_rejects_unsupported_version() {
-    let err = CompileConfig::version(255, false).expect_err("v255 must be unsupported");
+    let err = compile_config(255, false).expect_err("v255 must be unsupported");
     assert!(
         matches!(err, StylusError::UnsupportedDictionaryVersion(255)),
         "expected UnsupportedDictionaryVersion(255), got {err:?}",

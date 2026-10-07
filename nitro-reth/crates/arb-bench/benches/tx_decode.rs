@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_eips::eip2718::{Decodable2718, Encodable2718};
 use arb_bench::capture::synthetic::generate;
 use arb_primitives::ArbTransactionSigned;

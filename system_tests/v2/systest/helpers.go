@@ -37,11 +37,6 @@ func ensureTxSucceededWithin(ctx context.Context, client *ethclient.Client, tx *
 	if err != nil {
 		return nil, fmt.Errorf("wait tx %s: %w", tx.Hash(), err)
 	}
-	// Single-gas projection of multi-dimensional gas must match gas used; skipped
-	// when multigas is disabled and reports zero.
-	if !receipt.MultiGasUsed.IsZero() && receipt.GasUsed != receipt.MultiGasUsed.SingleGas() {
-		return nil, fmt.Errorf("tx %s: gas used %d != multigas single gas %d", tx.Hash(), receipt.GasUsed, receipt.MultiGasUsed.SingleGas())
-	}
 	// nil on success; on revert, re-runs the tx as a call to surface the reason.
 	if err := arbutil.DetailTxError(ctx, client, tx, receipt); err != nil {
 		return nil, fmt.Errorf("transaction %s: %w", tx.Hash(), err)
@@ -49,7 +44,8 @@ func ensureTxSucceededWithin(ctx context.Context, client *ethclient.Client, tx *
 	return receipt, nil
 }
 
-func isTxIndexing(err error) bool {
+// IsTxIndexing reports whether err is the RPC error returned while the tx index is still catching up.
+func IsTxIndexing(err error) bool {
 	return err != nil && strings.Contains(strings.ToLower(err.Error()), "indexing is in progress")
 }
 
@@ -67,7 +63,7 @@ func waitForSafeBlock(ctx context.Context, client *ethclient.Client, target *big
 			return nil
 		}
 		select {
-		case <-time.After(headerreader.TestConfig.Dangerous.WaitForTxApprovalSafePoll):
+		case <-time.After(headerreader.TestConfig.Dangerous.WaitForTxApprovalSafePoll): //nolint:forbidigo // the safe tag has no signal yet (NIT-5943)
 		case <-ctx.Done():
 			return ctx.Err()
 		}
@@ -93,7 +89,7 @@ func waitForTxWithTimeout(ctx context.Context, client *ethclient.Client, hash co
 	var receipt *types.Receipt
 	err := defaultBackoff.until(ctx, func() (bool, error) {
 		r, err := client.TransactionReceipt(ctx, hash)
-		if errors.Is(err, ethereum.NotFound) || isTxIndexing(err) {
+		if errors.Is(err, ethereum.NotFound) || IsTxIndexing(err) {
 			return false, nil
 		}
 		if err != nil {

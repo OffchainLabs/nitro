@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Real Nitro storage slot keys (extracted from `testing/genesis-from-nitro.json`)
 //! must round-trip through our `storage_key_map`. If our slot derivation drifts,
 //! every dual-exec block-replay test would fail; this is the cheap pre-flight.

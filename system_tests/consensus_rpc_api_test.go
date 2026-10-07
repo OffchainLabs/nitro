@@ -5,6 +5,7 @@
 package arbtest
 
 import (
+	"bytes"
 	"context"
 	"math/big"
 	"testing"
@@ -15,11 +16,97 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/log"
+	"github.com/ethereum/go-ethereum/params"
 
+	"github.com/offchainlabs/nitro/arbcompress"
 	"github.com/offchainlabs/nitro/arbnode"
+	"github.com/offchainlabs/nitro/solgen/go/mocks_legacy_gen"
 	"github.com/offchainlabs/nitro/solgen/go/node_interfacegen"
+	"github.com/offchainlabs/nitro/solgen/go/yulgen"
 	"github.com/offchainlabs/nitro/util/testhelpers"
 )
+
+const makeBatch_MsgsPerBatch = int64(5)
+
+func makeBatch(t *testing.T, l2Node *arbnode.Node, l2Info *BlockchainTestInfo, backend *ethclient.Client, sequencer *bind.TransactOpts, seqInbox *mocks_legacy_gen.SequencerInboxStub, seqInboxAddr common.Address, modStep int64) {
+	ctx := context.Background()
+
+	batchBuffer := bytes.NewBuffer([]byte{})
+	for i := int64(0); i < makeBatch_MsgsPerBatch; i++ {
+		value := i
+		if i == modStep {
+			value++
+		}
+		err := writeTxToBatch(batchBuffer, l2Info.PrepareTx("Owner", "Destination", 1000000, big.NewInt(value), []byte{}))
+		Require(t, err)
+	}
+	compressed, err := arbcompress.CompressWell(batchBuffer.Bytes())
+	Require(t, err)
+	message := append([]byte{0}, compressed...)
+
+	seqNum := new(big.Int).Lsh(common.Big1, 256)
+	seqNum.Sub(seqNum, common.Big1)
+	tx, err := seqInbox.AddSequencerL2BatchFromOrigin8f111f3c(sequencer, seqNum, message, big.NewInt(1), common.Address{}, big.NewInt(0), big.NewInt(0))
+	Require(t, err)
+	receipt, err := EnsureTxSucceeded(ctx, backend, tx)
+	Require(t, err)
+
+	nodeSeqInbox, err := arbnode.NewSequencerInbox(backend, seqInboxAddr, 0)
+	Require(t, err)
+	batches, err := nodeSeqInbox.LookupBatchesInRange(ctx, receipt.BlockNumber, receipt.BlockNumber)
+	Require(t, err)
+	if len(batches) == 0 {
+		Fatal(t, "batch not found after AddSequencerL2BatchFromOrigin")
+	}
+	err = l2Node.InboxTracker.AddSequencerBatches(ctx, backend, batches)
+	Require(t, err)
+	_, err = l2Node.GetParentChainDataSource().GetBatchMetadata(0)
+	Require(t, err, "failed to get batch metadata after adding batch:")
+}
+
+func setupSequencerInboxStub(ctx context.Context, t *testing.T, l1Info *BlockchainTestInfo, l1Client *ethclient.Client, chainConfig *params.ChainConfig) (common.Address, *mocks_legacy_gen.SequencerInboxStub, common.Address) {
+	txOpts := l1Info.GetDefaultTransactOpts("deployer", ctx)
+	bridgeAddr, tx, bridge, err := mocks_legacy_gen.DeployBridgeUnproxied(&txOpts, l1Client)
+	Require(t, err)
+	_, err = EnsureTxSucceeded(ctx, l1Client, tx)
+	Require(t, err)
+	reader4844, tx, _, err := yulgen.DeployReader4844(&txOpts, l1Client)
+	Require(t, err)
+	_, err = EnsureTxSucceeded(ctx, l1Client, tx)
+	Require(t, err)
+	timeBounds := mocks_legacy_gen.ISequencerInboxMaxTimeVariation{
+		DelayBlocks:   big.NewInt(10000),
+		FutureBlocks:  big.NewInt(10000),
+		DelaySeconds:  big.NewInt(10000),
+		FutureSeconds: big.NewInt(10000),
+	}
+	seqInboxAddr, tx, seqInbox, err := mocks_legacy_gen.DeploySequencerInboxStub(
+		&txOpts,
+		l1Client,
+		bridgeAddr,
+		l1Info.GetAddress("sequencer"),
+		timeBounds,
+		big.NewInt(117964),
+		reader4844,
+		false,
+	)
+	Require(t, err)
+	_, err = EnsureTxSucceeded(ctx, l1Client, tx)
+	Require(t, err)
+	tx, err = bridge.SetSequencerInbox(&txOpts, seqInboxAddr)
+	Require(t, err)
+	_, err = EnsureTxSucceeded(ctx, l1Client, tx)
+	Require(t, err)
+	tx, err = bridge.SetDelayedInbox(&txOpts, seqInboxAddr, true)
+	Require(t, err)
+	_, err = EnsureTxSucceeded(ctx, l1Client, tx)
+	Require(t, err)
+	tx, err = seqInbox.AddInitMessage(&txOpts, chainConfig.ChainID)
+	Require(t, err)
+	_, err = EnsureTxSucceeded(ctx, l1Client, tx)
+	Require(t, err)
+	return bridgeAddr, seqInbox, seqInboxAddr
+}
 
 func getL1Confirmations(
 	ctx context.Context,
@@ -76,11 +163,9 @@ func testGetL1Confirmations(
 	var tx *types.Transaction
 	for i := 0; i < numTransactions; i++ {
 		tx, _ = parentChainTestClient.TransferBalance(t, "User", "User", common.Big0, parentChainInfo)
-		if parentChainTestClientSecondNode != nil {
-			// guarantees that each tx will be included in a different batch
-			_, err = WaitForTx(ctx, parentChainTestClientSecondNode.Client, tx.Hash(), time.Second*5)
-			Require(t, err)
-		}
+		// guarantees that each tx will be included in a different batch
+		_, err = WaitForTx(ctx, parentChainTestClientSecondNode.Client, tx.Hash(), time.Second*5)
+		Require(t, err)
 	}
 
 	l1ConfsNodeInterface, l1ConfsRPC, err = getL1Confirmations(ctx, nodeInterface, childChainTestClient.Client, genesisBlock)
@@ -92,17 +177,6 @@ func testGetL1Confirmations(
 		t.Fatalf("L1Confirmations for latest block %v is only l1ConfsNodeInterface=%v, l1ConfsRPC=%v (did not hit expected %v)",
 			genesisBlock.Number(), l1ConfsNodeInterface, l1ConfsRPC, numTransactions)
 	}
-}
-
-func TestGetL1ConfirmationsForL2(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
-	cleanup := builder.Build(t)
-	defer cleanup()
-
-	testGetL1Confirmations(t, ctx, builder.L2, builder.L1, nil, builder.L1Info)
 }
 
 func TestGetL1ConfirmationsForL3(t *testing.T) {
@@ -176,7 +250,6 @@ func TestFindBatch(t *testing.T) {
 	defer cancel()
 
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true).DontParalellise()
-	builder.nodeConfig.MessageExtraction.Enable = false
 	l1Info := builder.L1Info
 	// Large, but small enough that the external L1's dev faucet (~10^45 wei)
 	// can fund four such accounts.

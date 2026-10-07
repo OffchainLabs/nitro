@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use std::sync::Arc;
 
 use alloy_consensus::Header;
@@ -17,6 +19,7 @@ struct TestCli {
 fn rollup_args_defaults_to_non_sequencer() {
     let args: RollupArgs = RollupArgs::default();
     assert!(!args.sequencer);
+    assert!(args.genesis.is_none());
 }
 
 #[test]
@@ -34,6 +37,15 @@ fn rollup_args_omit_sequencer_stays_false() {
 #[test]
 fn rollup_args_invalid_flag_errors() {
     assert!(TestCli::try_parse_from(["test", "--rollup.unknown"]).is_err());
+}
+
+#[test]
+fn rollup_args_parses_genesis_path() {
+    let cli = TestCli::try_parse_from(["test", "--genesis", "genesis.json"]).expect("parse");
+    assert_eq!(
+        cli.rollup.genesis.as_deref(),
+        Some(std::path::Path::new("genesis.json"))
+    );
 }
 
 // ==== ArbConsensus (no-op, always Ok) ====

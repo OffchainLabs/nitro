@@ -1,12 +1,14 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Pins the canonical genesis header constants the parser must produce.
 
-use alloy_primitives::{Address, B64, B256, Bytes, U256, address, hex};
+use alloy_primitives::{Address, B64, B256, Bytes, address, hex};
 use arb_node::chainspec::ArbChainSpecParser;
 use reth_chainspec::EthChainSpec;
 use reth_cli::chainspec::ChainSpecParser;
 
 fn build_chain_json(arbos_version: u64) -> String {
-    serde_json::json!({
+    nitro_chain_json(serde_json::json!({
         "config": {
             "chainId": 421614,
             "homesteadBlock": 0,
@@ -19,6 +21,7 @@ fn build_chain_json(arbos_version: u64) -> String {
             "istanbulBlock": 0,
             "berlinBlock": 0,
             "londonBlock": 0,
+            "depositContractAddress": "0x0000000000000000000000000000000000000000",
             "arbitrum": {
                 "EnableArbOS": true,
                 "AllowDebugPrecompiles": true,
@@ -39,6 +42,28 @@ fn build_chain_json(arbos_version: u64) -> String {
         "coinbase": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "baseFeePerGas": "0xabc",
         "alloc": {},
+    }))
+}
+
+fn nitro_chain_json(mut genesis: serde_json::Value) -> String {
+    let config = genesis
+        .as_object_mut()
+        .expect("genesis object")
+        .shift_remove("config")
+        .expect("chain config");
+    let serialized_chain_config = config.to_string();
+    let genesis = genesis.as_object_mut().expect("genesis object");
+    genesis.insert(
+        "serializedChainConfig".into(),
+        serialized_chain_config.into(),
+    );
+    genesis.insert(
+        "arbOSInit".into(),
+        serde_json::json!({ "initialL1BaseFee": 50_000_000_000u64 }),
+    );
+    serde_json::json!({
+        "chain-config": config,
+        "genesis": genesis,
     })
     .to_string()
 }
@@ -142,10 +167,10 @@ fn parser_overrides_garbage_header_fields() {
     // header fields wrong.
     let mut json = serde_json::from_str::<serde_json::Value>(&build_chain_json(50)).unwrap();
     // Make the fields even more obviously wrong.
-    json["nonce"] = serde_json::json!("0xffffffff");
-    json["mixHash"] =
+    json["genesis"]["nonce"] = serde_json::json!("0xffffffff");
+    json["genesis"]["mixHash"] =
         serde_json::json!("0xabababababababababababababababababababababababababababababababab");
-    json["gasLimit"] = serde_json::json!("0x1");
+    json["genesis"]["gasLimit"] = serde_json::json!("0x1");
 
     let spec = ArbChainSpecParser::parse(&json.to_string()).expect("parse");
     let header = spec.genesis_header();
@@ -170,93 +195,15 @@ fn genesis_state_root_is_non_empty_with_arbos_alloc() {
 }
 
 #[test]
-fn parser_injects_sentinels_without_skip_flag() {
+fn parser_injects_arbos_sentinels() {
     let json = build_chain_json(50);
     let spec = ArbChainSpecParser::parse(&json).expect("parse");
 
     let arbsys = address!("0000000000000000000000000000000000000064");
     assert!(
         spec.genesis().alloc.contains_key(&arbsys),
-        "alloc should contain the ArbSys sentinel without SkipGenesisInjection"
+        "alloc should contain the ArbSys sentinel"
     );
-}
-
-#[test]
-fn parser_with_skip_genesis_injection_still_injects_arbos_state() {
-    // SkipGenesisInjection used to disable the alloc-injection step entirely,
-    // but the cache files produced by `arb-test genesis-capture` set the flag
-    // and are missing both `FilteredTransactionsState` and the storage trie of
-    // the ArbOS state account, so honoring the flag verbatim breaks the
-    // genesis state root. The parser now always merges the injection table:
-    // user-supplied accounts/fields/slots win on conflict, anything missing
-    // gets filled in.
-    let user_addr: Address = address!("00000000000000000000000000000000deadbeef");
-    let user_balance = U256::from(0x1234u64);
-
-    let json = serde_json::json!({
-        "config": {
-            "chainId": 421614,
-            "homesteadBlock": 0,
-            "eip150Block": 0,
-            "eip155Block": 0,
-            "eip158Block": 0,
-            "byzantiumBlock": 0,
-            "constantinopleBlock": 0,
-            "petersburgBlock": 0,
-            "istanbulBlock": 0,
-            "berlinBlock": 0,
-            "londonBlock": 0,
-            "arbitrum": {
-                "EnableArbOS": true,
-                "InitialArbOSVersion": 50u64,
-                "InitialChainOwner": "0x0000000000000000000000000000000000000000",
-                "GenesisBlockNum": 0u64,
-                "SkipGenesisInjection": true,
-            },
-        },
-        "nonce": "0x1",
-        "timestamp": "0x0",
-        "extraData": "0x0000000000000000000000000000000000000000000000000000000000000000",
-        "gasLimit": "0x4000000000000",
-        "difficulty": "0x1",
-        "mixHash": "0x00000000000000000000000000000000000000000000003200000000000000000",
-        "coinbase": "0x0000000000000000000000000000000000000000",
-        "baseFeePerGas": "0x5f5e100",
-        "alloc": {
-            "00000000000000000000000000000000deadbeef": {
-                "balance": "0x1234"
-            }
-        }
-    })
-    .to_string();
-
-    let spec = ArbChainSpecParser::parse(&json).expect("parse");
-    let alloc = &spec.genesis().alloc;
-
-    let entry = alloc
-        .get(&user_addr)
-        .expect("user-supplied entry preserved");
-    assert_eq!(entry.balance, user_balance);
-
-    let arbsys = address!("0000000000000000000000000000000000000064");
-    let arb_owner = address!("0000000000000000000000000000000000000070");
-    let arbos_state = address!("a4b05fffffffffffffffffffffffffffffffffff");
-    assert!(
-        alloc.contains_key(&arbsys),
-        "ArbSys sentinel must be injected"
-    );
-    assert!(
-        alloc.contains_key(&arb_owner),
-        "ArbOwner sentinel must be injected"
-    );
-    let state_account = alloc
-        .get(&arbos_state)
-        .expect("ArbOS state account must be injected");
-    let storage = state_account
-        .storage
-        .as_ref()
-        .expect("ArbOS state account must carry storage slots");
-    assert!(!storage.is_empty(), "ArbOS storage must be populated");
 }
 
 /// Pinning tests: parsing each captured Nitro genesis cache file plus the
@@ -269,7 +216,9 @@ fn assert_cache_state_root_matches(version: u64, expected_state_root: B256, expe
         "{}/../arb-spec-tests/fixtures/_genesis_cache/chain412346_v{version}.json",
         env!("CARGO_MANIFEST_DIR")
     );
-    let spec = ArbChainSpecParser::parse(&cache_path).expect("parse cache");
+    let cache = std::fs::read_to_string(&cache_path).expect("read cache");
+    let cache: serde_json::Value = serde_json::from_str(&cache).expect("parse cache JSON");
+    let spec = ArbChainSpecParser::parse(&nitro_chain_json(cache)).expect("parse cache");
     let header = spec.genesis_header();
     assert_eq!(
         header.state_root, expected_state_root,
@@ -324,49 +273,6 @@ fn cache_state_root_matches_v60_baseline() {
 }
 
 #[test]
-fn parser_skips_override_when_no_arbos_version() {
-    // For chain configs without `arbitrum.InitialArbOSVersion`, the parser
-    // must not touch the header. This preserves backward compatibility with
-    // pre-curated allocs (e.g. the canonical Arbitrum Sepolia genesis JSON
-    // pinned in the repo).
-    let json = serde_json::json!({
-        "config": {
-            "chainId": 421614,
-            "homesteadBlock": 0,
-            "eip150Block": 0,
-            "eip155Block": 0,
-            "eip158Block": 0,
-            "byzantiumBlock": 0,
-            "constantinopleBlock": 0,
-            "petersburgBlock": 0,
-            "istanbulBlock": 0,
-            "berlinBlock": 0,
-            "londonBlock": 0,
-            "terminalTotalDifficulty": 0,
-            "terminalTotalDifficultyPassed": true
-        },
-        "nonce": "0x0000000000000001",
-        "timestamp": "0x0",
-        "extraData": "0x0000000000000000000000000000000000000000000000000000000000000000",
-        "gasLimit": "0x4000000000000",
-        "difficulty": "0x1",
-        "mixHash": "0x00000000000000000000000000000000000000000000000a0000000000000000",
-        "coinbase": "0x0000000000000000000000000000000000000000",
-        "baseFeePerGas": "0x5f5e100",
-        "alloc": {}
-    })
-    .to_string();
-    let spec = ArbChainSpecParser::parse(&json).expect("parse");
-    let header = spec.genesis_header();
-    // Pinned-alloc chains with v=10 should still report mix_hash as encoded for v=10
-    let mut v10_mix = [0u8; 32];
-    v10_mix[16..24].copy_from_slice(&10u64.to_be_bytes());
-    assert_eq!(header.mix_hash, B256::from(v10_mix));
-    assert_eq!(header.nonce, B64::from(1u64.to_be_bytes()));
-    assert_eq!(header.gas_limit, 1u64 << 50);
-}
-
-#[test]
 fn fresh_boot_v10_state_root_matches_nitro() {
     // Reproduces the Nitro Docker `--init.empty=true` boot for chain 421614
     // at ArbOS v10. The harness sends Nitro the chain-config JSON below, then
@@ -401,13 +307,13 @@ fn fresh_boot_v10_state_root_matches_nitro() {
                 "AllowDebugPrecompiles": false,
                 "DataAvailabilityCommittee": false,
                 "InitialArbOSVersion": 10,
-                "InitialChainOwner": "0x71B61c2E250AFa05dFc36304D6c91501bE0965D8",
+                "InitialChainOwner": "0x71b61c2e250afa05dfc36304d6c91501be0965d8",
                 "GenesisBlockNum": 0u64,
             }
         },
         "alloc": {}
     });
-    let spec = ArbChainSpecParser::parse(&cfg.to_string()).expect("parse");
+    let spec = ArbChainSpecParser::parse(&nitro_chain_json(cfg)).expect("parse");
     let header = spec.genesis_header();
     let hash = spec.genesis_hash();
 
@@ -435,17 +341,14 @@ fn fresh_boot_v10_state_root_matches_nitro() {
     );
 }
 
-/// The curated `genesis/arbitrum-sepolia.json` is the production-Sepolia
-/// boot file. Its config block has no `arbitrum.InitialArbOSVersion`, so
-/// the parser's inject + override paths must stay disabled. The genesis
-/// hash must equal what production Sepolia returns at block 0.
 #[test]
 fn production_sepolia_hash_unchanged() {
     let path = format!(
         "{}/../../genesis/arbitrum-sepolia.json",
         env!("CARGO_MANIFEST_DIR"),
     );
-    let spec = ArbChainSpecParser::parse(&path).expect("parse production sepolia");
+    let chain_info = std::fs::read_to_string(path).expect("read production Sepolia chain info");
+    let spec = ArbChainSpecParser::parse(&chain_info).expect("parse production Sepolia chain info");
     let expected_hash: B256 =
         hex!("77194da4010e549a7028a9c3c51c3e277823be6ac7d138d0bb8a70197b5c004c").into();
     let expected_state_root: B256 =

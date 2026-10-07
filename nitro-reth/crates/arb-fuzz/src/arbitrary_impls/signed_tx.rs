@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Differential fuzz scenario covering signed Ethereum tx envelopes
 //! (Legacy / EIP-2930 / EIP-1559 / EIP-7702) wrapped in a kind=4 L2
 //! `SignedTx` sub-message. Mirrors the [`super::DiffTxScenario`] pattern
@@ -5,6 +7,7 @@
 //! ArbOS-internal-type fuzzer never touches.
 
 use alloy_primitives::{Address, B256, Bytes, U256};
+use arb_primitives::TX_MIN_GAS;
 use arb_test_harness::{
     messaging::{
         DepositBuilder,
@@ -92,7 +95,7 @@ impl<'a> Arbitrary<'a> for DiffSignedTxScenario {
         };
         let data = BoundedBytes::<512>::arbitrary(u)?;
         let value_low = u.int_in_range::<u64>(0..=1_000_000_000)?;
-        let gas = u.int_in_range::<u64>(21_000..=FUZZ_GAS_CAP)?;
+        let gas = u.int_in_range::<u64>(TX_MIN_GAS..=FUZZ_GAS_CAP)?;
         let max_fee = u.int_in_range::<u64>(1..=2_000_000_000)?;
         let max_priority_fee = u.int_in_range::<u64>(0..=max_fee)?;
         let auth_count = if kind == SignedTxKind::Eip7702 {

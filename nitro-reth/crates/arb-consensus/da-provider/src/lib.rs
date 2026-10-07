@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! The Arbitrum data availability (DA) provider abstraction.
 //!
 //! Provides [`DaReader`], a small trait for recovering batch payloads and
@@ -8,10 +10,9 @@
 //! deterministic, no-IO processing is expected to pull what it needs through
 //! this reader first and then work on the results.
 //!
-//! Dependency-light and wasm-compatible so `arb-mel`'s message extraction can
-//! depend on it. The live JSON-RPC reader lives in the sibling
-//! `arb-da-provider-rpc-client` crate, keeping the networking stack out of the
-//! wasm build.
+//! Dependency-light and wasm-compatible so `arb-mel`'s batch decoding can depend
+//! on it inside the replay machine. Implementations live with their callers, and
+//! keep their networking out of the wasm build.
 
 use std::{collections::HashMap, error::Error};
 
@@ -93,6 +94,14 @@ impl TryFrom<u8> for PreimageType {
 
 pub type Payload = Vec<u8>;
 pub type Preimages = HashMap<PreimageType, HashMap<B256, Vec<u8>>>;
+
+/// Files `value` under the hash a replay will ask for it by.
+///
+/// The caller supplies the hash because it is usually already computed; it
+/// must be the hash *of* `value` under `ty`, or the replay will never find it.
+pub fn record_preimage(preimages: &mut Preimages, ty: PreimageType, hash: B256, value: Vec<u8>) {
+    preimages.entry(ty).or_default().insert(hash, value);
+}
 
 /// Read payloads and preimages from the DA provider.
 ///

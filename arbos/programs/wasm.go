@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"unsafe"
 
-	"github.com/ethereum/go-ethereum/arbitrum/multigas"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/vm"
@@ -94,7 +93,7 @@ func activateProgram(
 		arbutil.SliceToUnsafePointer(errBuf),
 		uint32(len(errBuf)),
 	)
-	burner.Burn(multigas.ResourceKindComputation, gasSupplied-gasLeft)
+	burner.Burn(gasSupplied - gasLeft)
 	if errLen != 0 {
 		err := errors.New(string(errBuf[:errLen]))
 		return nil, err
@@ -239,6 +238,9 @@ func CallProgramLoop(
 			status := userStatus(reqTypeId)
 			gasLeft := arbmath.BytesToUint(reqData[:8])
 			data, msg, err := status.toResult(reqData[8:], debug)
+			if status == userSystemError {
+				panic(fmt.Sprintf("Stylus system error not resolved (module=%v, status=%d): %s", moduleHash, status, msg))
+			}
 			if status == userFailure && debug {
 				log.Warn("program failure", "err", err, "msg", msg, "moduleHash", moduleHash)
 			}

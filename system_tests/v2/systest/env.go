@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -26,34 +27,50 @@ import (
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbos"
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
+	"github.com/offchainlabs/nitro/arbutil"
 )
 
 // newEnv seeds the runtime Env for a node build.
 func newEnv(t testing.TB, ctx context.Context, spec Spec) *Env {
-	return &Env{t: t, Ctx: ctx, Spec: spec}
+	ctx, cancel := context.WithCancel(ctx)
+	return &Env{t: t, Ctx: ctx, cancel: cancel, Spec: spec}
 }
 
-// Env is the runtime handle passed to a Scenario.
+// Env is the runtime handle passed to a Scenario. A failed assertion ends only
+// the goroutine that made it. The scenario's other goroutines stop when they see
+// Ctx canceled.
 type Env struct {
-	t   testing.TB
+	t testing.TB
+	// Ctx is canceled at the first failure or at the scenario's time limit.
 	Ctx context.Context
-	// L2 is the sequencer handle. Always populated.
+	// cancel aborts Ctx on the first recorded failure so sibling goroutines and WaitFor stop.
+	cancel context.CancelFunc
+	// L2 is the sequencer handle. Always populated. L2.Info starts with Owner and
+	// Faucet, both funded at genesis. Owner is a chain owner unless the test uses
+	// WithoutChainOwner.
 	L2 *L2Handle
-	// L2Followers are the non-sequencer follower handles. Empty unless
+	// L2Followers are the follower handles. Empty unless
 	// TopologyMultiNode or TopologyStakingValidation.
 	L2Followers []*L2Handle
-	// L1 is the parent chain handle. Nil for TopologyL2Only scenarios.
-	L1   *L1Handle
+	// L1 is the parent chain handle. Nil for TopologyL2Only scenarios. L1.Info
+	// has funded Faucet, RollupOwner, Sequencer, Validator, and User accounts.
+	L1 *L1Handle
+	// Spec holds the settings this run uses. Its ArbOSVersion and DBEngine are None
+	// unless the test, a flag, or a matrix cell sets them, and None means the default.
 	Spec Spec
 
 	goWG sync.WaitGroup
-	// running counts in-flight env.Go goroutines, reported on a Wait timeout.
+	// running counts in-flight goroutines from env.Go and env.Group alike,
+	// reported on a Wait timeout.
 	running atomic.Int64
-	// asyncMu guards writes to T. dead flips true after Wait returns; later
-	// writes are dropped so a leaked goroutine can't hit a finished subtest
-	// (which panics the test binary in the worker-pool model).
+	// asyncMu guards writes to T and the groups slice. dead flips true after
+	// Wait returns; later writes are dropped so a leaked goroutine can't hit a
+	// finished subtest (which panics the test binary in the worker-pool model).
 	asyncMu sync.Mutex
 	dead    bool
+	// groups records every Group handed out, so teardown can report one whose
+	// Wait was never called rather than swallowing its error.
+	groups []*Group
 }
 
 func (e *Env) Require(err error, msgAndArgs ...any) {
@@ -71,6 +88,7 @@ func (e *Env) True(value bool, msgAndArgs ...any) {
 	e.guarded(func() { require.True(e.t, value, msgAndArgs...) })
 }
 
+// EqualBig fails the scenario unless both are non-nil and numerically equal.
 func (e *Env) EqualBig(expected, actual *big.Int, msgAndArgs ...any) {
 	e.t.Helper()
 	if expected == nil || actual == nil || expected.Cmp(actual) != 0 {
@@ -117,20 +135,47 @@ func (e *Env) Logf(format string, args ...any) {
 }
 
 // WaitFor polls fn until true or env.Ctx cancels. Fails the test with a
-// descriptive message on timeout.
+// descriptive message on timeout. Use WaitForL1State for a condition that needs
+// new L1 blocks, because the dev L1 mines only on demand and WaitFor times out.
 func (e *Env) WaitFor(desc string, fn func() bool) {
 	e.t.Helper()
 	e.Require(waitFor(e.Ctx, desc, fn))
 }
 
-// Follower returns the first non-sequencer follower handle.
+// l1BlocksPerPoll is how many parent-chain blocks WaitForL1State mines per
+// iteration. The devnet L1 mines on demand. A confirmation period elapses only
+// as fast as the wait mines through it.
+const l1BlocksPerPoll = 5
+
+// WaitForL1State polls fn until it reports true, mining parent-chain blocks
+// each iteration so the condition can be reached at all. Fails the test on
+// timeout, or if the scenario has no parent chain.
+func (e *Env) WaitForL1State(desc string, fn func() bool) {
+	e.t.Helper()
+	e.requireL1()
+	ctx, cancel := context.WithTimeout(e.Ctx, validationBackstop)
+	defer cancel()
+	e.Require(defaultBackoff.until(ctx, func() (bool, error) {
+		if fn() {
+			return true, nil
+		}
+		for range l1BlocksPerPoll {
+			if err := e.advanceL1ForPoll(ctx); err != nil {
+				return false, err
+			}
+		}
+		return false, nil
+	}), "waiting for %s", desc)
+}
+
+// Follower returns the first follower handle.
 func (e *Env) Follower() *L2Handle {
 	e.t.Helper()
 	e.requireFollower()
 	return e.L2Followers[0]
 }
 
-// Followers returns all non-sequencer follower handles.
+// Followers returns all follower handles.
 func (e *Env) Followers() []*L2Handle {
 	e.t.Helper()
 	e.requireFollower()
@@ -152,17 +197,28 @@ func (e *Env) requireFollower() {
 }
 
 // waitFollowersSynced blocks until every follower executes the sequencer's
-// message count, mining an L1 block while behind so batches post and heads advance.
+// reachable message count and agrees on the header at that height, mining an
+// L1 block while behind so batches post and heads advance.
 func (e *Env) waitFollowersSynced() error {
+	if err := e.requireRunning(); err != nil {
+		return err
+	}
 	target, err := e.L2.Consensus.TxStreamer.GetMessageCount()
+	if err != nil {
+		return err
+	}
+	target, err = e.reachableTarget(target)
 	if err != nil {
 		return err
 	}
 	for _, f := range e.L2Followers {
 		var lastErr, sendErr error
 		var lastGot uint64
-		werr := waitFor(e.Ctx, "follower to execute sequencer message count", func() bool {
-			got, err := f.Consensus.TxStreamer.GetProcessedMessageCount()
+		// Subscribe before the first read, so a change in between wakes the
+		// wait rather than being missed.
+		ingested, unsubscribe := f.Consensus.TxStreamer.SubscribeMessageCount()
+		werr := waitForNotified(e.Ctx, "follower to execute sequencer message count", ingested, func() bool {
+			got, err := f.Consensus.TxStreamer.GetProcessedMessageCount(e.Ctx)
 			lastErr = err
 			lastGot = uint64(got)
 			if err != nil {
@@ -171,8 +227,14 @@ func (e *Env) waitFollowersSynced() error {
 			if got >= target {
 				return true
 			}
-			// The follower has no feed: it syncs from the L1 inbox, and the
-			// simulated L1 only mines on demand.
+			ingestedCount, err := f.Consensus.TxStreamer.GetMessageCount()
+			lastErr = err
+			if err != nil || ingestedCount >= target {
+				// Execution catches up on its own once the follower holds the messages.
+				return false
+			}
+			// The follower has no sequencer feed: it syncs from the L1 inbox,
+			// and the simulated L1 only mines on demand.
 			tx := e.L1.Info.PrepareTx("Faucet", "Faucet", e.L1.Info.TransferGas, common.Big1, nil)
 			if err := e.L1.Client.SendTransaction(e.Ctx, tx); err != nil {
 				sendErr = err
@@ -181,10 +243,14 @@ func (e *Env) waitFollowersSynced() error {
 			_, _ = ensureTxSucceededWithin(e.Ctx, e.L1.Client, tx, DefaultTxWaitTimeout)
 			return false
 		})
+		unsubscribe()
 		if sendErr != nil {
 			return fmt.Errorf("%s: advance L1: %w (at %d, want %d)", f.name, sendErr, lastGot, uint64(target))
 		}
 		if werr == nil {
+			if err := e.checkHeaderAtTarget(f, target); err != nil {
+				return err
+			}
 			continue
 		}
 		if lastErr != nil {
@@ -195,9 +261,51 @@ func (e *Env) waitFollowersSynced() error {
 	return nil
 }
 
-// SendSignedTxViaL1 posts a signed L2 tx through the L1 delayed inbox, advances
-// L1 past the delay, and waits for it to land on L2. Returns the L2 receipt.
-func (e *Env) SendSignedTxViaL1(delayedTx *types.Transaction) *types.Receipt {
+// checkHeaderAtTarget returns an error unless the follower's header at the
+// target height has the sequencer's hash. Equal counts show the same height,
+// not the same state.
+func (e *Env) checkHeaderAtTarget(f *L2Handle, target arbutil.MessageIndex) error {
+	if target == 0 {
+		return nil
+	}
+	lastMsgIdx := target - 1
+	blockNum := new(big.Int).SetUint64(e.L2.ExecNode.ExecEngine.MessageIndexToBlockNumber(lastMsgIdx))
+	seqHeader, err := e.L2.Client.HeaderByNumber(e.Ctx, blockNum)
+	if err != nil {
+		return fmt.Errorf("sequencer header at block %v: %w", blockNum, err)
+	}
+	followerHeader, err := f.Client.HeaderByNumber(e.Ctx, blockNum)
+	if err != nil {
+		return fmt.Errorf("%s: header at block %v: %w", f.name, blockNum, err)
+	}
+	if seqHeader.Hash() != followerHeader.Hash() {
+		return fmt.Errorf("%s: block %v hash %v, sequencer has %v", f.name, blockNum, followerHeader.Hash(), seqHeader.Hash())
+	}
+	return nil
+}
+
+// reachableTarget drops trailing batch-posting reports, which the poster leaves
+// unbatched by default. The wait polls for got >= target, so a low target only
+// ever finishes early, while one the poster never reaches hangs.
+func (e *Env) reachableTarget(target arbutil.MessageIndex) (arbutil.MessageIndex, error) {
+	for target > 0 {
+		msg, err := e.L2.Consensus.TxStreamer.GetMessage(target - 1)
+		if err != nil {
+			return 0, err
+		}
+		if msg.Message.Header.Kind != arbostypes.L1MessageType_BatchPostingReport {
+			break
+		}
+		target--
+	}
+	return target, nil
+}
+
+// PostSignedTxToDelayedInbox posts a signed L2 tx into the L1 delayed inbox and
+// returns the L1 receipt, not the L2 one. It leaves the message queued, so a
+// scenario that needs several released together posts each one and then
+// advances L1 itself.
+func (e *Env) PostSignedTxToDelayedInbox(delayedTx *types.Transaction) *types.Receipt {
 	e.t.Helper()
 	e.requireL1()
 	opts := e.L1.Info.GetDefaultTransactOpts("User", e.Ctx)
@@ -206,7 +314,14 @@ func (e *Env) SendSignedTxViaL1(delayedTx *types.Transaction) *types.Receipt {
 	wrapped := append([]byte{arbos.L2MessageKind_SignedTx}, txbytes...)
 	l1tx, err := e.L1.DelayedInbox().SendL2Message(&opts, wrapped)
 	e.Require(err, "SendL2Message")
-	e.L1.EnsureTxSucceeded(l1tx)
+	return e.L1.EnsureTxSucceeded(l1tx)
+}
+
+// SendSignedTxViaL1 posts a signed L2 tx through the L1 delayed inbox, advances
+// L1 past the delay, and waits for it to land on L2. Returns the L2 receipt.
+func (e *Env) SendSignedTxViaL1(delayedTx *types.Transaction) *types.Receipt {
+	e.t.Helper()
+	e.PostSignedTxToDelayedInbox(delayedTx)
 	e.L1.WaitForDelayBlocks()
 	return e.L2.EnsureTxSucceeded(delayedTx)
 }
@@ -254,7 +369,7 @@ func (e *Env) LookupL2Tx(l1Receipt *types.Receipt) *types.Transaction {
 		if !msgTypes[message.Message.Header.Kind] {
 			continue
 		}
-		txs, err := arbos.ParseL2Transactions(message.Message, chainID, params.MaxDebugArbosVersionSupported)
+		txs, _, err := arbos.ParseL2Transactions(message.Message, chainID, params.MaxDebugArbosVersionSupported)
 		e.Require(err, "ParseL2Transactions")
 		for _, tx := range txs {
 			if txTypes[tx.Type()] {
@@ -287,9 +402,11 @@ func (e *Env) l2MessageBatchData(txes types.Transactions) []byte {
 	return l2Message
 }
 
-// Go spawns fn in a goroutine. Errors and panics surface via t.Errorf;
+// Go spawns fn in a goroutine. Errors and panics surface via t.Errorf and cancel env.Ctx;
 // context.Canceled / DeadlineExceeded are ignored once env.Ctx is done. Joined
 // by the runner via wait() after env.Ctx is cancelled, so fn must observe ctx to exit.
+//
+// Use env.Group instead when the scenario waits for the work before asserting.
 func (e *Env) Go(fn func() error) {
 	e.running.Add(1)
 	e.goWG.Go(func() {
@@ -297,6 +414,9 @@ func (e *Env) Go(fn func() error) {
 		defer func() {
 			if r := recover(); r != nil {
 				e.guarded(func() { e.t.Errorf("env.Go panic: %v\n%s", r, debug.Stack()) })
+				if e.cancel != nil {
+					e.cancel()
+				}
 			}
 		}()
 		err := fn()
@@ -309,6 +429,9 @@ func (e *Env) Go(fn func() error) {
 			return
 		}
 		e.guarded(func() { e.t.Errorf("env.Go: %v", err) })
+		if e.cancel != nil {
+			e.cancel()
+		}
 	})
 }
 
@@ -328,10 +451,10 @@ func (e *Env) wait(ctx context.Context) {
 	case <-done:
 	case <-ctx.Done():
 		if n := e.running.Load(); n > 0 {
-			failure = fmt.Sprintf("env.Wait aborted (%v): %d env.Go goroutine(s) still running; their pending failures are now suppressed", context.Cause(ctx), n)
+			failure = fmt.Sprintf("env.Wait aborted (%v): %d scenario goroutine(s) still running; their pending failures are now suppressed", context.Cause(ctx), n)
 		}
-	case <-time.After(envWaitTimeout):
-		failure = fmt.Sprintf("env.Wait timed out after %v: %d env.Go goroutine(s) still running; their pending failures are now suppressed — raise envWaitTimeout and rerun to surface the real error", envWaitTimeout, e.running.Load())
+	case <-time.After(envWaitTimeout): //nolint:forbidigo // bounds a join on goroutines that may ignore ctx
+		failure = fmt.Sprintf("env.Wait timed out after %v: %d scenario goroutine(s) still running; their pending failures are now suppressed — raise envWaitTimeout and rerun to surface the real error", envWaitTimeout, e.running.Load())
 	}
 
 	e.asyncMu.Lock()
@@ -339,7 +462,23 @@ func (e *Env) wait(ctx context.Context) {
 	if failure != "" {
 		e.t.Errorf("%s", failure)
 	}
+	e.reportUnreportedGroupErrors()
 	e.dead = true
+}
+
+// Group errors live inside the group until something reports them. Callers hold asyncMu.
+func (e *Env) reportUnreportedGroupErrors() {
+	for i, g := range e.groups {
+		err, waited := g.unreportedError()
+		if err == nil || suppressedAtShutdown(e.Ctx, err) {
+			continue
+		}
+		if waited {
+			e.t.Errorf("env.Group %d: %v (recorded after Wait returned)", i, err)
+			continue
+		}
+		e.t.Errorf("env.Group %d: %v (Wait was never called)", i, err)
+	}
 }
 
 // guarded runs fn under the dead guard: once wait has marked the env dead, fn
@@ -353,7 +492,14 @@ func (e *Env) guarded(fn func()) {
 		}
 		runtime.Goexit()
 	}
+	completed := false
+	defer func() {
+		if !completed && e.cancel != nil {
+			e.cancel()
+		}
+	}()
 	fn()
+	completed = true
 }
 
 // suppressedAtShutdown reports whether err is a ctx error to swallow because
@@ -361,4 +507,160 @@ func (e *Env) guarded(fn func()) {
 func suppressedAtShutdown(ctx context.Context, err error) bool {
 	return ctx != nil && ctx.Err() != nil &&
 		(errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
+}
+
+// Group returns a set of goroutines the scenario waits on, for the "start N
+// workers, then assert on their combined result" shape.
+//
+// A Group is single use. Go registers workers, Wait joins them once.
+func (e *Env) Group() *Group {
+	if e.Ctx == nil {
+		// Substituting Background here would leave Wait unbounded, quietly
+		// breaking the one guarantee it makes.
+		panic("systest: env.Group requires env.Ctx, which bounds Wait")
+	}
+	eg, ctx := errgroup.WithContext(e.Ctx)
+	g := &Group{e: e, eg: eg, ctx: ctx, parent: e.Ctx}
+
+	e.asyncMu.Lock()
+	defer e.asyncMu.Unlock()
+	if e.dead {
+		// Same guard as guarded(), inlined because we already hold asyncMu.
+		// Registering now would append past reportUnreportedGroupErrors and let Go
+		// call Add on a goWG whose Wait has already returned.
+		log.Printf("systest: %q: dropped an env.Group created after teardown (leaked goroutine)", e.Spec.Name)
+		runtime.Goexit()
+	}
+	e.groups = append(e.groups, g)
+	return g
+}
+
+// Group is a set of scenario goroutines joined by Wait. The first worker error
+// cancels the group's context so the rest stop instead of running to
+// completion, and Wait fails the scenario with that error.
+type Group struct {
+	e  *Env
+	eg *errgroup.Group
+	// ctx is the workers' context, canceled on the first error. parent is what
+	// it derives from, which is what bounds Wait: ctx would abort Wait as soon
+	// as a worker failed, before its siblings had been joined.
+	ctx    context.Context
+	parent context.Context
+	// inFlight counts this group's unfinished workers, named when Wait aborts.
+	inFlight atomic.Int64
+
+	// mu covers all three together. waited has to be checked and acted on
+	// atomically: a plain load would let a Go racing Wait reach eg.Go after
+	// eg.Wait started, turning a clear panic into errgroup's "WaitGroup
+	// misuse", which takes down the whole worker binary.
+	mu       sync.Mutex
+	waited   bool
+	reported bool
+	firstErr error
+}
+
+// Go starts fn as a worker in the group. Returning an error cancels ctx for the
+// other workers, and Wait reports the first error received.
+//
+// Cancellation only reaches calls fn threads ctx through. The env.L2 and env.L1
+// helpers are bound to env.Ctx, not to this ctx, so a worker built from them
+// will not stop early. Pass ctx to the client calls that should observe the
+// group, as in env.L2.Client.SendTransaction(ctx, tx).
+func (g *Group) Go(fn func(context.Context) error) {
+	// Held across eg.Go so Wait cannot start joining between the check and the
+	// spawn. Workers block briefly in record() if they finish that fast.
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.waited {
+		panic("systest: env.Group.Go called after Wait")
+	}
+	g.e.running.Add(1)
+	g.inFlight.Add(1)
+	g.e.goWG.Add(1)
+	g.eg.Go(func() (err error) {
+		// LIFO: recover runs first so a panic becomes the returned error, and
+		// record lands before goWG.Done releases teardown's join.
+		defer g.e.goWG.Done()
+		defer g.e.running.Add(-1)
+		defer g.inFlight.Add(-1)
+		defer func() {
+			if r := recover(); r != nil {
+				err = fmt.Errorf("panic: %v\n%s", r, debug.Stack())
+			}
+			g.record(err)
+		}()
+		return fn(g.ctx)
+	})
+}
+
+// Wait joins the group's workers and fails the scenario on the first error.
+// It is bounded by env.Ctx, because errgroup.Wait alone would block forever on
+// a worker that ignores its context and the runner only checks the deadline
+// once the scenario returns.
+func (g *Group) Wait() {
+	g.e.t.Helper()
+	g.mu.Lock()
+	g.waited = true
+	g.mu.Unlock()
+
+	joined := make(chan error, 1)
+	go func() { joined <- g.eg.Wait() }()
+
+	var err error
+	select {
+	case err = <-joined:
+	case <-g.parent.Done():
+		// A canceled ctx is not itself a failure: workers observe it and
+		// exit, and their errors are the ones worth reporting. Only a worker
+		// that ignores ctx gets called out, after the same grace period
+		// teardown allows for exactly that case.
+		select {
+		case err = <-joined:
+		case <-time.After(envWaitTimeout): //nolint:forbidigo // grace period for workers that ignore ctx
+			g.e.guarded(func() {
+				g.e.t.Errorf("env.Group.Wait aborted (%v): %d worker(s) ignored ctx and are still running",
+					context.Cause(g.parent), g.inFlight.Load())
+			})
+			// joined will never deliver, so fall through on what was captured.
+			err = g.firstError()
+		}
+	}
+	if err == nil || suppressedAtShutdown(g.parent, err) {
+		return
+	}
+	// Before Require, which Goexits the scenario on failure.
+	g.markReported()
+	g.e.Require(err, "env.Group")
+}
+
+func (g *Group) record(err error) {
+	if err == nil {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.firstErr == nil {
+		g.firstErr = err
+	}
+}
+
+func (g *Group) firstError() error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.firstErr
+}
+
+func (g *Group) markReported() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.reported = true
+}
+
+func (g *Group) unreportedError() (err error, waited bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.reported {
+		return nil, g.waited
+	}
+	return g.firstErr, g.waited
 }

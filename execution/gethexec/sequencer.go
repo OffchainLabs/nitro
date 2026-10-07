@@ -529,6 +529,11 @@ type Sequencer struct {
 	blockTxOrderer containers.Option[txOrderer]
 
 	loggedOrderingStrategy string
+
+	// blockThrottlesForTesting, when non-nil, records the throttle chosen after each produced
+	// block, letting tests assert the block pacing without timing block arrivals. Keyed by
+	// block hash; guarded by createBlockMutex.
+	blockThrottlesForTesting map[common.Hash]time.Duration
 }
 
 func NewSequencer(
@@ -735,10 +740,11 @@ func (s *Sequencer) publishTransactionToQueue(queueCtx context.Context, tx *type
 	// And hard threshold was enabled, this prevents spamming of read locks when not needed
 	if s.l1Reader != nil && config.ExpectedSurplusHardThreshold != "default" {
 		s.expectedSurplusMutex.RLock()
-		if s.expectedSurplusUpdated && s.expectedSurplus < int64(config.expectedSurplusHardThreshold) {
+		belowThreshold := s.expectedSurplusUpdated && s.expectedSurplus < int64(config.expectedSurplusHardThreshold)
+		s.expectedSurplusMutex.RUnlock()
+		if belowThreshold {
 			return errors.New("currently not accepting transactions due to expected surplus being below threshold")
 		}
-		s.expectedSurplusMutex.RUnlock()
 	}
 
 	sequencerBacklogGauge.Inc(1)
@@ -890,6 +896,12 @@ func (s *Sequencer) ForwardTarget() string {
 }
 
 func (s *Sequencer) ForwardTo(url string) error {
+	err := s.setForwardTarget(url)
+	s.resetFilteredTxWaitMetric()
+	return err
+}
+
+func (s *Sequencer) setForwardTarget(url string) error {
 	s.forwarderMutex.Lock()
 	defer s.forwarderMutex.Unlock()
 	if s.forwarder != nil {
@@ -929,15 +941,37 @@ func (s *Sequencer) Activate() {
 
 func (s *Sequencer) Pause() {
 	s.forwarderMutex.Lock()
-	defer s.forwarderMutex.Unlock()
 	if s.forwarder != nil {
 		s.forwarder.Disable()
 		s.forwarder = nil
 	}
 	s.isActive = false
+	s.forwarderMutex.Unlock()
+	s.resetFilteredTxWaitMetric()
 }
 
-var ErrNoSequencer = errors.New("sequencer temporarily not available")
+// resetFilteredTxWaitMetric zeroes filtered_tx_wait_seconds once this node stops sequencing.
+// It first waits for any running StartSequencing call so that call can't overwrite the 0.
+func (s *Sequencer) resetFilteredTxWaitMetric() {
+	s.waitForInFlightSequencingTurn()
+	delayedSequencerFilteredTxWaitSeconds.Update(0)
+}
+
+// waitForInFlightSequencingTurn returns once no sequencing turn is running. A caller that clears
+// isActive first also stops the next turn, which re-reads the flag under this mutex.
+func (s *Sequencer) waitForInFlightSequencingTurn() {
+	s.createBlockMutex.Lock()
+	defer s.createBlockMutex.Unlock()
+}
+
+const noSequencerErrorCode = -32010
+
+type noSequencerError struct{}
+
+func (noSequencerError) Error() string  { return "sequencer temporarily not available" }
+func (noSequencerError) ErrorCode() int { return noSequencerErrorCode }
+
+var ErrNoSequencer error = noSequencerError{}
 
 // ErrNotChosenSequencer reports an active sequencer whose consensus lockout
 // deadline has passed: it is no longer the chosen sequencer and commits would
@@ -1213,9 +1247,6 @@ func readBaseFeeAndCollectTips(statedb *state.StateDB) (*big.Int, bool, error) {
 }
 
 func (s *Sequencer) createBlockWithRegularTxs(ctx context.Context) (*execution.SequencedMsg, time.Duration) {
-	s.createBlockMutex.Lock()
-	defer s.createBlockMutex.Unlock()
-
 	config := s.config()
 	latestHeader := s.execEngine.bc.CurrentBlock()
 	statedb, err := s.execEngine.bc.StateAt(latestHeader)
@@ -1253,7 +1284,14 @@ func (s *Sequencer) createBlockWithRegularTxs(ctx context.Context) (*execution.S
 		s.blockTxOrderer = containers.None[txOrderer]()
 	}()
 
-	return s.createBlockWithTxOrderer(ctx, orderer, statedb)
+	sequencedMsg, throttle := s.createBlockWithTxOrderer(ctx, orderer, statedb)
+
+	// For testing, record the throttle duration for this block hash so tests can assert on it.
+	if s.blockThrottlesForTesting != nil {
+		s.blockThrottlesForTesting[sequencedMsg.MsgResult.BlockHash] = throttle
+	}
+
+	return sequencedMsg, throttle
 }
 
 // createBlockWithTxOrderer creates one block from the txs yielded by the orderer; split from
@@ -1587,9 +1625,19 @@ func (s *Sequencer) updateExpectedSurplus(ctx context.Context) (int64, error) {
 	}
 	l1GasPrice := header.BaseFee.Int64()
 
+	// The locally cached backlog now only feeds its gauge, not expectedSurplus.
 	// #nosec G115
-	backlogCallDataUnits := int64(s.execEngine.backlogCallDataUnits())
-	var backlogCost int64 // tx's cached calldata units are already scaled by TxDataNonZeroGasEIP2028 = 16, so we divide them by 16 while calculating cost for blobs and for EIP7623 pricing accordingly
+	cachedBacklogCallDataUnits := int64(s.execEngine.backlogCallDataUnits())
+
+	// Use unitsSinceUpdate (not the cache) as the backlog term: it resets in the same
+	// transition that debits the surplus, so the two terms stay aligned (no saw-tooth).
+	surplus, unsettledUnits, err := s.execEngine.getL1PricingSurplusAndUnitsSinceUpdate()
+	if err != nil {
+		return 0, fmt.Errorf("error encountered getting l1 pricing surplus while updating expectedSurplus: %w", err)
+	}
+	// #nosec G115
+	backlogCallDataUnits := int64(unsettledUnits)
+	var backlogCost int64 // backlog units are already scaled by TxDataNonZeroGasEIP2028 = 16, so we divide them by 16 while calculating cost for blobs and for EIP7623 pricing accordingly
 	switch s.config().ExpectedSurplusGasPriceMode {
 	case "CalldataPrice":
 		backlogCost = backlogCallDataUnits * header.BaseFee.Int64()
@@ -1640,15 +1688,11 @@ func (s *Sequencer) updateExpectedSurplus(ctx context.Context) (int64, error) {
 		return 0, fmt.Errorf("unrecognized ExpectedSurplusGasPriceMode: %s", s.config().ExpectedSurplusGasPriceMode)
 	}
 
-	surplus, err := s.execEngine.getL1PricingSurplus()
-	if err != nil {
-		return 0, fmt.Errorf("error encountered getting l1 pricing surplus while updating expectedSurplus: %w", err)
-	}
 	expectedSurplus := surplus - backlogCost
 
 	// update metrics
 	l1GasPriceGauge.Update(l1GasPrice)
-	callDataUnitsBacklogGauge.Update(backlogCallDataUnits)
+	callDataUnitsBacklogGauge.Update(cachedBacklogCallDataUnits)
 	currentSurplusGauge.Update(surplus)
 	expectedSurplusGauge.Update(expectedSurplus)
 	config := s.config()
@@ -1790,6 +1834,40 @@ func (s *Sequencer) startFilterSetReporting() {
 	})
 }
 
+// NonceFailureCount returns the number of nonce-too-high transactions parked for their predecessor.
+func (s *Sequencer) NonceFailureCount() int {
+	return s.nonceFailures.Len()
+}
+
+// QueuedTxCount returns the length of the incoming tx queue. It excludes the retry queue, parked
+// nonce failures, and the auction resolution queue.
+func (s *Sequencer) QueuedTxCount() int {
+	return len(s.txQueue)
+}
+
+// WaitForSequencingPassForTesting blocks until any in-flight sequencing turn has finished, so a
+// test can assert on what that turn did. Tests do not need it after Pause, which waits already.
+func (s *Sequencer) WaitForSequencingPassForTesting() {
+	s.waitForInFlightSequencingTurn()
+}
+
+// RecordBlockThrottlesForTesting makes the sequencer record the throttle it chooses after each
+// produced block, read back through BlockThrottleForTesting.
+func (s *Sequencer) RecordBlockThrottlesForTesting() {
+	s.createBlockMutex.Lock()
+	defer s.createBlockMutex.Unlock()
+	s.blockThrottlesForTesting = make(map[common.Hash]time.Duration)
+}
+
+// TakeBlockThrottlesForTesting returns the recorded throttles and stops recording.
+func (s *Sequencer) TakeBlockThrottlesForTesting() map[common.Hash]time.Duration {
+	s.createBlockMutex.Lock()
+	defer s.createBlockMutex.Unlock()
+	throttles := s.blockThrottlesForTesting
+	s.blockThrottlesForTesting = nil
+	return throttles
+}
+
 func (s *Sequencer) hasPendingRegularTxs() bool {
 	return s.txRetryQueue.Len() > 0 ||
 		len(s.txQueue) > 0 ||
@@ -1825,16 +1903,23 @@ func (s *Sequencer) AppendLastSequencedBlock() error {
 }
 
 func (s *Sequencer) StartSequencing(ctx context.Context) (*execution.SequencedMsg, time.Duration) {
+	// Held for the whole turn so Pause can wait out one already running.
+	s.createBlockMutex.Lock()
+	defer s.createBlockMutex.Unlock()
+
 	s.pendingDelayedMsgCommit = false
 	config := s.config()
 
 	// Service the nonceFailures cache every turn, regardless of which turn is
 	// taken (or none), so stuck entries are expired even when there are no other
 	// pending regular txs.
-	s.createBlockMutex.Lock()
 	s.nonceFailures.Resize(config.NonceFailureCacheSize)
 	s.expireNonceFailures()
-	s.createBlockMutex.Unlock()
+
+	if !s.IsActive() {
+		return nil, min(config.PollInterval, config.MaxBlockSpeed)
+	}
+	s.execEngine.updateFilteredTxWaitMetric()
 
 	now := time.Now()
 	turn, wait := decideSequencingTurn(

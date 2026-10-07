@@ -533,7 +533,7 @@ func (s *Staker) getLatestStakedState(ctx context.Context, stakerAddress common.
 	}
 
 	globalState := stakedInfo.AfterState().GlobalState
-	caughtUp, count, err := staker.GlobalStateToMsgCount(s.inboxTracker, s.txStreamer, globalState)
+	caughtUp, count, err := staker.GlobalStateToMsgCount(ctx, s.inboxTracker, s.txStreamer, globalState)
 	if err != nil {
 		if errors.Is(err, staker.ErrGlobalStateNotInChain) && s.fatalErr != nil {
 			fatal := fmt.Errorf("latest assertion of %v (%v) not in chain: %w", stakerAddress, latestStaked, err)
@@ -547,7 +547,7 @@ func (s *Staker) getLatestStakedState(ctx context.Context, stakerAddress common.
 		return latestStaked, 0, nil, nil
 	}
 
-	processedCount, err := s.txStreamer.GetProcessedMessageCount()
+	processedCount, err := s.txStreamer.GetProcessedMessageCount(ctx)
 	if err != nil {
 		return 0, 0, nil, err
 	}
@@ -564,7 +564,7 @@ func (s *Staker) Start(ctxIn context.Context) {
 	s.StopWaiter.Start(ctxIn, s)
 	backoff := time.Second
 	isAheadOfOnChainNonceEphemeralErrorHandler := util.NewEphemeralErrorHandler(10*time.Minute, "is ahead of on-chain nonce", 0)
-	exceedsMaxMempoolSizeEphemeralErrorHandler := util.NewEphemeralErrorHandler(10*time.Minute, dataposter.ErrExceedsMaxMempoolSize.Error(), 0)
+	exceedsMaxMempoolSizeEphemeralErrorHandler := util.NewEphemeralErrorHandlerWithSentinel(10*time.Minute, dataposter.ErrExceedsMaxMempoolSize, 0)
 	blockValidationPendingEphemeralErrorHandler := util.NewEphemeralErrorHandler(10*time.Minute, "block validation is still pending", 0)
 	s.CallIteratively(func(ctx context.Context) (returningWait time.Duration) {
 		defer func() {

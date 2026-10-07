@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! End-to-end differential test for the Sepolia block 169,854,826 bug:
 //! a Solidity factory makes a nested CALL into ArbWasm.activateProgram
 //! with non-zero `value`. Pre-fix arbreth reverts the call with

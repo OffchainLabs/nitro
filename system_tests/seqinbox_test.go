@@ -188,7 +188,7 @@ func testSequencerInboxReaderImpl(t *testing.T, validator bool) {
 	var faucetTxs []*types.Transaction
 	for _, acct := range accounts {
 		builder.L1Info.GenerateAccount(acct)
-		faucetTxs = append(faucetTxs, builder.L1Info.PrepareTx("Faucet", acct, 30000, big.NewInt(1e16), nil))
+		faucetTxs = append(faucetTxs, builder.L1Info.PrepareTx("Faucet", acct, max(uint64(30000), builder.L1Info.NewAccountTransferGas), big.NewInt(1e16), nil))
 	}
 	builder.L1.SendWaitTestTransactions(t, faucetTxs)
 
@@ -238,7 +238,7 @@ func testSequencerInboxReaderImpl(t *testing.T, validator bool) {
 			Require(t, err)
 			_, _ = WaitForTx(ctx, builder.L1.Client, tx.Hash(), time.Second)
 
-			// Advance L1 to currentHeader+1 block so that MEL can detect reorg
+			// Advance L1 to currentHeader+1 block so that the node can detect the reorg
 			builder.L1.RecalibrateNonce(t, builder.L1Info)
 			// #nosec G115
 			builder.L1.AdvanceBlocks(t, int(currentHeader.Number.Uint64()-reorgTargetNumber+1), builder.L1Info)
@@ -422,13 +422,7 @@ func testSequencerInboxReaderImpl(t *testing.T, validator bool) {
 			// execution head to land exactly on the expected block (messages map
 			// 1:1 to blocks, so the head never legitimately exceeds it).
 			pollUntil(t, ctx, 60*time.Second, 20*time.Millisecond, "consensus node to ingest posted batches", func() bool {
-				var batchCount uint64
-				var err error
-				if builder.L2.ConsensusNode.InboxTracker != nil {
-					batchCount, err = builder.L2.ConsensusNode.InboxTracker.GetBatchCount()
-				} else {
-					batchCount, err = builder.L2.ConsensusNode.MessageExtractor.GetBatchCount()
-				}
+				batchCount, err := builder.L2.ConsensusNode.InboxTracker.GetBatchCount()
 				if err != nil {
 					t.Logf("error getting consensus batch count: %v", err)
 					return false
@@ -450,7 +444,7 @@ func testSequencerInboxReaderImpl(t *testing.T, validator bool) {
 			for i := 0; ; i++ {
 				expectedPos, err := builder.L2.ExecNode.ExecEngine.BlockNumberToMessageIndex(expectedBlockNumber)
 				Require(t, err)
-				lastValidated := builder.L2.ConsensusNode.BlockValidator.Validated(t)
+				lastValidated := builder.L2.ConsensusNode.BlockValidator.GetValidated()
 				if lastValidated == expectedPos+1 {
 					break
 				} else if i >= 1000 {
@@ -480,6 +474,6 @@ func testSequencerInboxReaderImpl(t *testing.T, validator bool) {
 	}
 }
 
-func TestSequencerInboxReaderFlaky(t *testing.T) {
+func TestSequencerInboxReader(t *testing.T) {
 	testSequencerInboxReaderImpl(t, false)
 }

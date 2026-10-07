@@ -13,7 +13,6 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
-	"testing"
 	"time"
 
 	"github.com/spf13/pflag"
@@ -28,6 +27,7 @@ import (
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/execution"
 	"github.com/offchainlabs/nitro/util"
+	"github.com/offchainlabs/nitro/util/changefeed"
 	"github.com/offchainlabs/nitro/util/containers"
 	"github.com/offchainlabs/nitro/util/rpcclient"
 	"github.com/offchainlabs/nitro/util/stopwaiter"
@@ -114,6 +114,7 @@ type BlockValidator struct {
 	createdA            atomic.Uint64
 	recordSentA         atomic.Uint64
 	validatedA          atomic.Uint64
+	validatedFeed       changefeed.Feed
 	lastValidationSentA atomic.Uint64
 	validations         containers.SyncMap[arbutil.MessageIndex, *validationStatus]
 
@@ -130,10 +131,6 @@ type BlockValidator struct {
 	moduleMutex           sync.Mutex
 	currentWasmModuleRoot common.Hash
 	pendingWasmModuleRoot common.Hash
-
-	// for testing only
-	testingProgressMadeChan  chan struct{}
-	testingProgressMadeMutex sync.Mutex
 
 	// For troubleshooting failed validations
 	validationInputsWriter *inputs.Writer
@@ -397,8 +394,9 @@ func NewBlockValidator(
 		}
 	}
 	ret.streamer = streamer
-	streamer.SetBlockValidator(ret)
 	ret.inboxTracker = inbox
+	streamer.SetBlockValidator(ret)
+	inbox.SetBlockValidator(ret)
 	if config().MemoryFreeLimit != "" {
 		limitchecker, err := resourcemanager.NewCgroupsMemoryLimitCheckerIfSupported(config().memoryFreeLimit)
 		if err != nil {
@@ -436,12 +434,20 @@ func (v *BlockValidator) validated() arbutil.MessageIndex {
 	return atomicLoadPos(&v.validatedA)
 }
 
-func (v *BlockValidator) lastValidationSent() arbutil.MessageIndex {
-	return atomicLoadPos(&v.lastValidationSentA)
+// setValidated is the only write to the validated count that subscribers see.
+// The store precedes the signal, so a woken subscriber never reads the count
+// this call replaced.
+func (v *BlockValidator) setValidated(count arbutil.MessageIndex) {
+	// Catch-up and reorg both re-store a count that is often already there.
+	if v.validated() == count {
+		return
+	}
+	atomicStorePos(&v.validatedA, count, validatorMsgCountValidatedGauge)
+	v.validatedFeed.Notify()
 }
 
-func (v *BlockValidator) Validated(t *testing.T) arbutil.MessageIndex {
-	return v.validated()
+func (v *BlockValidator) lastValidationSent() arbutil.MessageIndex {
+	return atomicLoadPos(&v.lastValidationSentA)
 }
 
 func (v *BlockValidator) possiblyFatal(err error) {
@@ -527,7 +533,7 @@ var ErrGlobalStateNotInChain = errors.New("globalstate not in chain")
 
 // false if chain not caught up to globalstate
 // error is ErrGlobalStateNotInChain if globalstate not in chain (and chain caught up)
-func GlobalStateToMsgCount(tracker InboxTrackerInterface, streamer TransactionStreamerInterface, gs validator.GoGlobalState) (bool, arbutil.MessageIndex, error) {
+func GlobalStateToMsgCount(ctx context.Context, tracker InboxTrackerInterface, streamer TransactionStreamerInterface, gs validator.GoGlobalState) (bool, arbutil.MessageIndex, error) {
 	batchCount, err := tracker.GetBatchCount()
 	if err != nil {
 		return false, 0, err
@@ -557,7 +563,7 @@ func GlobalStateToMsgCount(tracker InboxTrackerInterface, streamer TransactionSt
 			return false, 0, fmt.Errorf("%w: batch %d posInBatch %d, maxPosInBatch %d", ErrGlobalStateNotInChain, gs.Batch, gs.PosInBatch, curBatchMsgCount-prevBatchMsgCount)
 		}
 	}
-	processed, err := streamer.GetProcessedMessageCount()
+	processed, err := streamer.GetProcessedMessageCount(ctx)
 	if err != nil {
 		return false, 0, err
 	}
@@ -642,7 +648,7 @@ func (v *BlockValidator) createNextValidationEntry(ctx context.Context) (bool, e
 		log.Trace("create validation entry: nothing to do", "pos", pos, "validated", v.validated())
 		return false, nil
 	}
-	streamerMsgCount, err := v.streamer.GetProcessedMessageCount()
+	streamerMsgCount, err := v.streamer.GetProcessedMessageCount(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -736,8 +742,8 @@ func (v *BlockValidator) createNextValidationEntry(ctx context.Context) (bool, e
 
 func (v *BlockValidator) iterativeValidationEntryCreator(ctx context.Context, ignored struct{}) time.Duration {
 	moreWork, err := v.createNextValidationEntry(ctx)
-	if err != nil {
-		processed, processedErr := v.streamer.GetProcessedMessageCount()
+	if err != nil && ctx.Err() == nil {
+		processed, processedErr := v.streamer.GetProcessedMessageCount(ctx)
 		log.Error("error trying to create validation node", "err", err, "created", v.created()+1, "processed", processed, "processedErr", processedErr)
 	}
 	if moreWork {
@@ -918,16 +924,11 @@ func (v *BlockValidator) advanceValidations(ctx context.Context) (*arbutil.Messa
 		if err != nil {
 			log.Error("failed writing new validated to database", "pos", pos, "err", err)
 		}
-		atomicStorePos(&v.validatedA, pos+1, validatorMsgCountValidatedGauge)
+		v.setValidated(pos + 1)
 		v.validations.Delete(pos)
 		nonBlockingTrigger(v.createNodesChan)
 		nonBlockingTrigger(v.sendRecordChan)
 		nonBlockingTrigger(v.sendValidationsChan)
-		v.testingProgressMadeMutex.Lock()
-		if v.testingProgressMadeChan != nil {
-			nonBlockingTrigger(v.testingProgressMadeChan)
-		}
-		v.testingProgressMadeMutex.Unlock()
 
 		log.Trace("result validated", "count", v.validated(), "blockHash", v.lastValidGS.BlockHash)
 	}
@@ -1212,10 +1213,7 @@ func (v *BlockValidator) UpdateLatestStaked(count arbutil.MessageIndex, globalSt
 	if v.lastValidationSentA.Load() < countUint64 {
 		v.lastValidationSentA.Store(countUint64)
 	}
-	// #nosec G115
-	v.validatedA.Store(countUint64)
-	// #nosec G115
-	validatorMsgCountValidatedGauge.Update(int64(countUint64))
+	v.setValidated(count)
 	err = v.writeLastValidated(globalState, nil) // we don't know which wasm roots were validated
 	if err != nil {
 		log.Error("failed writing valid state after reorg", "err", err)
@@ -1285,9 +1283,7 @@ func (v *BlockValidator) Reorg(ctx context.Context, count arbutil.MessageIndex) 
 		validatorMsgCountLastValidationSentGauge.Update(int64(countUint64))
 	}
 	if v.validatedA.Load() > countUint64 {
-		v.validatedA.Store(countUint64)
-		// #nosec G115
-		validatorMsgCountValidatedGauge.Update(int64(countUint64))
+		v.setValidated(count)
 		err := v.writeLastValidated(v.nextCreateStartGS, nil) // we don't know which wasm roots were validated
 		if err != nil {
 			log.Error("failed writing valid state after reorg", "err", err)
@@ -1436,7 +1432,7 @@ func (v *BlockValidator) Initialize(ctx context.Context) error {
 	return nil
 }
 
-func (v *BlockValidator) checkLegacyValid() error {
+func (v *BlockValidator) checkLegacyValid(ctx context.Context) error {
 	v.reorgMutex.Lock()
 	defer v.reorgMutex.Unlock()
 	if v.legacyValidInfo == nil {
@@ -1462,7 +1458,7 @@ func (v *BlockValidator) checkLegacyValid() error {
 		}
 	}
 	msgCount += arbutil.MessageIndex(v.legacyValidInfo.AfterPosition.PosInBatch)
-	processedCount, err := v.streamer.GetProcessedMessageCount()
+	processedCount, err := v.streamer.GetProcessedMessageCount(ctx)
 	if err != nil {
 		return err
 	}
@@ -1506,7 +1502,7 @@ func (v *BlockValidator) checkLegacyValid() error {
 }
 
 // checks that the chain caught up to lastValidGS, used in startup
-func (v *BlockValidator) checkValidatedGSCaughtUp() (bool, error) {
+func (v *BlockValidator) checkValidatedGSCaughtUp(ctx context.Context) (bool, error) {
 	v.reorgMutex.Lock()
 	defer v.reorgMutex.Unlock()
 	if v.chainCaughtUp {
@@ -1518,7 +1514,7 @@ func (v *BlockValidator) checkValidatedGSCaughtUp() (bool, error) {
 	if v.lastValidGS.Batch == 0 {
 		return false, errors.New("lastValid not initialized. cannot validate genesis")
 	}
-	caughtUp, count, err := GlobalStateToMsgCount(v.inboxTracker, v.streamer, v.lastValidGS)
+	caughtUp, count, err := GlobalStateToMsgCount(ctx, v.inboxTracker, v.streamer, v.lastValidGS)
 	if err != nil {
 		return false, err
 	}
@@ -1538,8 +1534,11 @@ func (v *BlockValidator) checkValidatedGSCaughtUp() (bool, error) {
 				batchMsgCount = 0
 			}
 		}
-		processedMsgCount, err := v.streamer.GetProcessedMessageCount()
+		processedMsgCount, err := v.streamer.GetProcessedMessageCount(ctx)
 		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return false, ctxErr
+			}
 			log.Error("failed reading processedMsgCount", "err", err)
 			processedMsgCount = 0
 		}
@@ -1555,22 +1554,20 @@ func (v *BlockValidator) checkValidatedGSCaughtUp() (bool, error) {
 	v.nextCreatePrevDelayed = msg.DelayedMessagesRead
 	atomicStorePos(&v.createdA, count, validatorMsgCountCreatedGauge)
 	atomicStorePos(&v.recordSentA, count, validatorMsgCountRecordSentGauge)
-	atomicStorePos(&v.validatedA, count, validatorMsgCountValidatedGauge)
+	v.setValidated(count)
 	atomicStorePos(&v.lastValidationSentA, count, validatorMsgCountLastValidationSentGauge)
-	// #nosec G115
-	validatorMsgCountValidatedGauge.Update(int64(count))
 	v.chainCaughtUp = true
 	return true, nil
 }
 
 func (v *BlockValidator) LaunchWorkthreadsWhenCaughtUp(ctx context.Context) {
 	for {
-		err := v.checkLegacyValid()
-		if err != nil {
+		err := v.checkLegacyValid(ctx)
+		if err != nil && ctx.Err() == nil {
 			log.Error("validator got error updating legacy validated info. Consider restarting with dangerous.reset-block-validation", "err", err)
 		}
-		caughtUp, err := v.checkValidatedGSCaughtUp()
-		if err != nil {
+		caughtUp, err := v.checkValidatedGSCaughtUp(ctx)
+		if err != nil && ctx.Err() == nil {
 			log.Error("validator got error waiting for chain to catch up. Consider restarting with dangerous.reset-block-validation", "err", err)
 		}
 		if caughtUp {
@@ -1610,12 +1607,13 @@ func (v *BlockValidator) Start(ctxIn context.Context) error {
 	return nil
 }
 
-// WaitForPos can only be used from One thread
-func (v *BlockValidator) WaitForPos(t *testing.T, ctx context.Context, pos arbutil.MessageIndex, timeout time.Duration) bool {
-	triggerchan := make(chan struct{})
-	v.testingProgressMadeMutex.Lock()
-	v.testingProgressMadeChan = triggerchan
-	v.testingProgressMadeMutex.Unlock()
+// WaitForPos reports whether pos was validated before timeout elapsed or ctx
+// was canceled. Any number of callers can wait at once.
+func (v *BlockValidator) WaitForPos(ctx context.Context, pos arbutil.MessageIndex, timeout time.Duration) bool {
+	// Subscribe before the first read, so a change in between wakes the wait
+	// rather than being missed.
+	validated, unsubscribe := v.SubscribeValidated()
+	defer unsubscribe()
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	lastLoop := false
@@ -1629,7 +1627,7 @@ func (v *BlockValidator) WaitForPos(t *testing.T, ctx context.Context, pos arbut
 		select {
 		case <-timer.C:
 			lastLoop = true
-		case <-triggerchan:
+		case <-validated:
 		case <-ctx.Done():
 			lastLoop = true
 		}
@@ -1640,4 +1638,10 @@ func (v *BlockValidator) GetValidated() arbutil.MessageIndex {
 	v.reorgMutex.RLock()
 	defer v.reorgMutex.RUnlock()
 	return v.validated()
+}
+
+// SubscribeValidated signals every change to the validated count, including a
+// reorg decrease. Subscribing after a read loses a change made in between.
+func (v *BlockValidator) SubscribeValidated() (<-chan struct{}, func()) {
+	return v.validatedFeed.Subscribe()
 }

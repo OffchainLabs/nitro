@@ -11,7 +11,6 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/rawdb"
-	"github.com/ethereum/go-ethereum/trie"
 
 	blocksreexecutor "github.com/offchainlabs/nitro/blocks_reexecutor"
 )
@@ -59,7 +58,6 @@ func testBlocksReExecutorModes(t *testing.T, onMultipleRanges bool) {
 
 	// Set Blocks config field if running blocks reexecution on multiple ranges
 	c := blocksreexecutor.TestConfig
-	c.ValidateMultiGas = true
 	if onMultipleRanges {
 		c.Blocks = `[[0, 29], [30, 59], [60, 99]]`
 	}
@@ -133,42 +131,33 @@ func TestBlocksReExecutorContextCancellation(t *testing.T) {
 	executor.StopAndWait()
 }
 
-func assertStateExistForBlockRange(t *testing.T, bc *core.BlockChain, from, offset uint64) {
+func assertStateOnDiskForBlockRange(t *testing.T, bc *core.BlockChain, from, offset uint64) {
 	t.Helper()
 	for i := from; i <= from+offset; i++ {
 		header := bc.GetHeaderByNumber(i)
-		_, err := bc.StateAt(header)
-		Require(t, err)
+		if !rawdb.HasLegacyTrieNode(bc.TrieDB().Disk(), header.Root) {
+			Fatal(t, "expected state on disk for blockNumber:", header.Number, "root:", header.Root)
+		}
 	}
 }
 
-func assertMissingStateForBlockRange(t *testing.T, bc *core.BlockChain, from, offset uint64) {
+func assertNoStateOnDiskForBlockRange(t *testing.T, bc *core.BlockChain, from, offset uint64) {
 	t.Helper()
-	expectedErr := &trie.MissingNodeError{}
 	for blockNum := from; blockNum <= from+offset; blockNum++ {
 		header := bc.GetHeaderByNumber(blockNum)
-		_, err := bc.StateAt(header)
-		if err == nil {
-			Fatal(t, "expeted StateAt to fail for blockNumber:", header.Number)
-		}
-		if !errors.As(err, &expectedErr) {
-			Fatal(t, "getting state failed with unexpected error, root:", header.Root, "blockNumber:", header.Number, "err:", err)
+		if rawdb.HasLegacyTrieNode(bc.TrieDB().Disk(), header.Root) {
+			Fatal(t, "expected no state on disk for blockNumber:", header.Number, "root:", header.Root)
 		}
 	}
 }
 
-func TestBlocksReExecutorCommitStateFlaky(t *testing.T) {
+func TestBlocksReExecutorCommitState(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, false).WithDatabase(rawdb.DBPebble)
 	// For now PathDB is not supported
 	builder.RequireScheme(t, rawdb.HashScheme)
-	// This test asserts that intermediate state has been garbage-collected from
-	// the trie dirty cache (blocks between sparse-archive commit points should
-	// have no state). Under concurrent test load the assertions fail at
-	// non-deterministic blocks yet the test passes reliably in isolation.
-	builder.DontParalellise()
 
 	maxNumberOfBlocksToSkipStateSaving := uint32(150)
 
@@ -209,18 +198,17 @@ func TestBlocksReExecutorCommitStateFlaky(t *testing.T) {
 
 	bc := builder.L2.ExecNode.Backend.ArbInterface().BlockChain()
 
-	// 3. Assert that some blocks are missing in 140 block windows
+	// 3. Assert that sparse archive left no state on disk in 140 block windows
 	offset := uint64(maxNumberOfBlocksToSkipStateSaving - 10)
-	assertMissingStateForBlockRange(t, bc, 2, offset)
-	assertMissingStateForBlockRange(t, bc, 160, offset)
-	assertMissingStateForBlockRange(t, bc, 310, offset)
-	assertMissingStateForBlockRange(t, bc, 460, offset)
-	assertMissingStateForBlockRange(t, bc, 610, offset)
+	assertNoStateOnDiskForBlockRange(t, bc, 2, offset)
+	assertNoStateOnDiskForBlockRange(t, bc, 160, offset)
+	assertNoStateOnDiskForBlockRange(t, bc, 310, offset)
+	assertNoStateOnDiskForBlockRange(t, bc, 460, offset)
+	assertNoStateOnDiskForBlockRange(t, bc, 610, offset)
 
 	// 4. We first run BlocksReExecutor with CommitStateToDisk set to false to make sure
 	// BlocksReExecutor does not commit state to disk
 	c := blocksreexecutor.TestConfig
-	c.ValidateMultiGas = true
 	c.Blocks = `[[0, 42], [110, 160], [180, 200], [480, 580]]`
 	// We don't need to explicit set it to false since default is false, but we want to be explicit
 	c.CommitStateToDisk = false
@@ -235,12 +223,12 @@ func TestBlocksReExecutorCommitStateFlaky(t *testing.T) {
 	Require(t, err)
 
 	// 5. Now that we have run Block Re-executor CommitStateToDisk set to false
-	// we should expect state to NOT be present for those same blocks
-	assertMissingStateForBlockRange(t, bc, 2, offset)
-	assertMissingStateForBlockRange(t, bc, 160, offset)
-	assertMissingStateForBlockRange(t, bc, 310, offset)
-	assertMissingStateForBlockRange(t, bc, 460, offset)
-	assertMissingStateForBlockRange(t, bc, 610, offset)
+	// we should expect state to NOT be present on disk for those same blocks
+	assertNoStateOnDiskForBlockRange(t, bc, 2, offset)
+	assertNoStateOnDiskForBlockRange(t, bc, 160, offset)
+	assertNoStateOnDiskForBlockRange(t, bc, 310, offset)
+	assertNoStateOnDiskForBlockRange(t, bc, 460, offset)
+	assertNoStateOnDiskForBlockRange(t, bc, 610, offset)
 
 	// 6. Now we run BlocksReExecutor with CommitStateToDisk set to true to make sure
 	// BlocksReExecutor does indeed commit state of c.Blocks to disk.
@@ -254,12 +242,12 @@ func TestBlocksReExecutorCommitStateFlaky(t *testing.T) {
 	Require(t, err)
 
 	// 6. Now that we have run Block Re-executor with CommitStateToDisk set to true
-	// we should expect state to be present for the ranges we set for c.Blocks
-	assertStateExistForBlockRange(t, bc, 2, 190)
-	assertStateExistForBlockRange(t, bc, 460, 120)
+	// we should expect state to be present on disk for the ranges we set for c.Blocks
+	assertStateOnDiskForBlockRange(t, bc, 2, 190)
+	assertStateOnDiskForBlockRange(t, bc, 460, 120)
 
 	// 7. Finally, make sure we haven't committed state for blocks not specified in c.Blocks range
-	assertMissingStateForBlockRange(t, bc, 310, offset)
-	assertMissingStateForBlockRange(t, bc, 581, 20)
-	assertMissingStateForBlockRange(t, bc, 610, offset)
+	assertNoStateOnDiskForBlockRange(t, bc, 310, offset)
+	assertNoStateOnDiskForBlockRange(t, bc, 581, 20)
+	assertNoStateOnDiskForBlockRange(t, bc, 610, offset)
 }

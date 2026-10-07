@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Replays Sepolia block 269,589,702 (v60) from captured canonical pre-state:
 //! the StartBlock InternalTx followed by the user EIP-1559 transaction, and
 //! asserts the sender's net balance matches canonical. The block charges the

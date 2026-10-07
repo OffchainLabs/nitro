@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/gob"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -36,12 +37,16 @@ var defaultForwarderConfig = gethexec.ForwarderConfig{
 	RetryInterval:         3 * time.Millisecond,
 }
 
+// l1ClockLeadAllowed is how far L1 time may run ahead of the wall clock before
+// the sequencer refuses to sequence. An AdvanceTime warp keeps L1 ahead for good.
+const l1ClockLeadAllowed = 365 * 24 * time.Hour
+
 var defaultSequencerConfig = gethexec.SequencerConfig{
 	Enable:                       true,
 	MaxBlockSpeed:                10 * time.Millisecond,
 	PollInterval:                 10 * time.Millisecond,
 	MaxRevertGasReject:           params.TxGas + 10000,
-	MaxAcceptableTimestampDelta:  time.Hour,
+	MaxAcceptableTimestampDelta:  l1ClockLeadAllowed,
 	SenderWhitelist:              []string{},
 	Forwarder:                    defaultForwarderConfig,
 	QueueSize:                    128,
@@ -69,7 +74,6 @@ func defaultExecConfig(t *testing.T, stateScheme containers.Option[StateScheme])
 	cfg.ParentChainReader = headerreader.TestConfig
 	cfg.ForwardingTarget = "null"
 	cfg.TxPreChecker.Strictness = gethexec.TxPreCheckerStrictnessNone
-	cfg.ExposeMultiGas = true
 	cfg.TransactionFiltering.EnableETHCallFilter = false // v1 parity
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("invalid exec config: %v", err)
@@ -81,7 +85,11 @@ func configureConsensusExecutionOverRPC(execCfg *gethexec.Config, nodeCfg *arbno
 	if stackCfg.WSHost == "" {
 		stackCfg.WSHost = "localhost"
 	}
-	stackCfg.WSModules = append(stackCfg.WSModules, consensus.RPCNamespace, execution.RPCNamespace)
+	for _, ns := range []string{consensus.RPCNamespace, execution.RPCNamespace} {
+		if !slices.Contains(stackCfg.WSModules, ns) {
+			stackCfg.WSModules = append(stackCfg.WSModules, ns)
+		}
+	}
 	nodeCfg.RPCServer.Enable = true
 	nodeCfg.RPCServer.Public = true
 	nodeCfg.RPCServer.Authenticated = false

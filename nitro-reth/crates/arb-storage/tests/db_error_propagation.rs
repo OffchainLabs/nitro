@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Regression coverage for the live consensus bug fix: ensure a database read
 //! failure surfaces as `StorageError::Database` instead of being silently
 //! converted to a zero value.

@@ -16,6 +16,11 @@ jobs:
     uses: ./.github/workflows/_detect-changes.yml
     secrets: inherit
 
+  # --- Read the tested external L1 forks (single source: l1-forks.json) ---
+  l1-forks:
+    uses: ./.github/workflows/_l1-forks.yml
+    secrets: inherit
+
   # --- Fast: Build + Lint only (required by can_proceed) ---
   fast:
     needs: changes
@@ -37,13 +42,6 @@ jobs:
     uses: ./.github/workflows/_cargo-lock-check.yml
     secrets: inherit
 
-  # --- Run Bold Legacy challenge tests (not required by can_proceed) ---
-  bold-legacy:
-    needs: changes
-    if: needs.changes.outputs.bold_legacy_changed == 'true'
-    uses: ./.github/workflows/_bold-legacy.yml
-    secrets: inherit
-
   # --- Run Nitro Reth tests (not required by can_proceed) ---
   nitro-reth-tests:
     needs: changes
@@ -53,10 +51,17 @@ jobs:
 
   # --- Full GO tests (not required by can_proceed) ---
   go-tests:
-    needs: changes
+    name: go-tests (l1-fork=${{ matrix.l1-fork }})
+    needs: [changes, l1-forks]
     if: needs.changes.outputs.code_changed == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        l1-fork: ${{ fromJSON(needs.l1-forks.outputs.list) }}
     uses: ./.github/workflows/_standard-go-test-suite.yml
     secrets: inherit
+    with:
+      l1-fork: ${{ matrix.l1-fork }}
 
   # --- Record the tested tree so the merge queue can skip an identical re-run ---
   record-tested-tree:
@@ -80,13 +85,6 @@ jobs:
         with:
           name: go-tests-passed-tree-${{ steps.tree.outputs.tree }}
           path: go-tests-passed
-
-  # --- MEL test modes: opt-in per-PR via the `test-mel` label. ---
-  # MEL triples runner contention on the go-tests runner pool; see _mel-go-test-suite.yml.
-  mel-tests:
-    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'test-mel')
-    uses: ./.github/workflows/_mel-go-test-suite.yml
-    secrets: inherit
 
   # --- Validation tests (not required by can_proceed) ---
   validation-tests:

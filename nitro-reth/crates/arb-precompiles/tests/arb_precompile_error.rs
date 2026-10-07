@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_primitives::Bytes;
 use arb_precompiles::ArbPrecompileError;
 use arb_storage_errors::{DatabaseError, StorageError};

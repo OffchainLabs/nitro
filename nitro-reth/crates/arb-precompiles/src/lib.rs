@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Arbitrum precompile contracts.
 //!
 //! Implements the system contracts at addresses `0x64`+ that provide
@@ -5,6 +7,7 @@
 //! Stylus WASM management, and node interface queries.
 
 mod error;
+pub mod gas;
 mod interfaces;
 
 mod arbaddresstable;
@@ -35,6 +38,7 @@ use alloy_evm::{
     precompiles::{DynPrecompile, PrecompileInput, PrecompilesMap},
 };
 use arb_context::ArbPrecompileCtx;
+use arb_storage::STORAGE_READ_GAS;
 pub use arbaddresstable::{ARBADDRESSTABLE_ADDRESS, create_arbaddresstable_precompile};
 pub use arbaggregator::{ARBAGGREGATOR_ADDRESS, create_arbaggregator_precompile};
 pub use arbbls::{ARBBLS_ADDRESS, create_arbbls_precompile};
@@ -47,6 +51,7 @@ pub use arbgasinfo::{ARBGASINFO_ADDRESS, create_arbgasinfo_precompile};
 pub use arbinfo::{ARBINFO_ADDRESS, create_arbinfo_precompile};
 pub use arbnativetokenmanager::{
     ARBNATIVETOKENMANAGER_ADDRESS, create_arbnativetokenmanager_precompile,
+    native_token_burned_topic, native_token_minted_topic,
 };
 pub use arbosacts::{ARBOSACTS_ADDRESS, create_arbosacts_precompile};
 pub use arbostest::{ARBOSTEST_ADDRESS, create_arbostest_precompile};
@@ -69,6 +74,8 @@ pub use nodeinterface_debug::{
     NODE_INTERFACE_DEBUG_ADDRESS, create_nodeinterface_debug_precompile,
 };
 use revm::precompile::{PrecompileError, PrecompileId, PrecompileOutput, PrecompileResult};
+
+use crate::gas::{COPY_WORD_GAS, WARM_SLOAD_GAS};
 
 /// RIP-7212 P256VERIFY precompile address (ArbOS v30+).
 pub const P256VERIFY_ADDRESS: alloy_primitives::Address =
@@ -170,18 +177,15 @@ pub fn charge_computation(gas_used: &mut u64, ctx: &arb_context::ArbPrecompileCt
     ctx.add_precompile_multi_gas(arb_primitives::multigas::ResourceKind::Computation, gas);
 }
 
-/// `WarmStorageReadCostEIP2929` — the cost of the warm StylusParams slot read.
-const PARAMS_WARM_READ_GAS: u64 = 100;
-
-/// Charge the warm StylusParams read. The params slot is read frequently and
-/// billed to `Computation`, not as a storage read; centralized so every reader
+/// Charge the warm StylusParams read (`WarmStorageReadCostEIP2929`). The params slot is read
+/// frequently and billed to `Computation`, not as a storage read; centralized so every reader
 /// attributes it to the same resource.
 pub fn charge_params_read(gas_used: &mut u64, ctx: &arb_context::ArbPrecompileCtx) {
-    charge_computation(gas_used, ctx, PARAMS_WARM_READ_GAS);
+    charge_computation(gas_used, ctx, WARM_SLOAD_GAS);
 }
 
 /// Initialize gas tracking for a precompile call: charge `argsCost` as
-/// `L2Calldata` and the `OpenArbosState` read (1 SLOAD = 800) as
+/// `L2Calldata` and the `OpenArbosState` read (1 SLOAD) as
 /// `StorageAccessRead`, mirroring the reference framework's per-call
 /// dimensioned framework gas.
 pub fn init_precompile_gas(
@@ -189,9 +193,9 @@ pub fn init_precompile_gas(
     ctx: &arb_context::ArbPrecompileCtx,
     input_len: usize,
 ) {
-    let args_cost = 3u64 * (input_len as u64).saturating_sub(4).div_ceil(32);
+    let args_cost = COPY_WORD_GAS * (input_len as u64).saturating_sub(4).div_ceil(32);
     charge_l2_calldata(gas_used, ctx, args_cost);
-    charge_storage_read(gas_used, ctx, 800);
+    charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
 }
 
 /// Initialize gas tracking for a `pure` precompile method: like
@@ -202,7 +206,7 @@ pub fn init_precompile_gas_pure(
     ctx: &arb_context::ArbPrecompileCtx,
     input_len: usize,
 ) {
-    let args_cost = 3u64 * (input_len as u64).saturating_sub(4).div_ceil(32);
+    let args_cost = COPY_WORD_GAS * (input_len as u64).saturating_sub(4).div_ceil(32);
     charge_l2_calldata(gas_used, ctx, args_cost);
 }
 
@@ -315,7 +319,7 @@ pub fn sol_error_revert(
     payload: Vec<u8>,
     gas_limit: u64,
 ) -> PrecompileResult {
-    let result_cost = 3u64 * (payload.len() as u64).div_ceil(32); // CopyGas * words
+    let result_cost = COPY_WORD_GAS * (payload.len() as u64).div_ceil(32);
     charge_computation(gas_used, ctx, result_cost);
     Ok(PrecompileOutput::new_reverted(
         (*gas_used).min(gas_limit),

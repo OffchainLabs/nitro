@@ -4,6 +4,7 @@
 package systest
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/params"
@@ -29,10 +30,14 @@ func stubRegistry(t *testing.T, bs ...*builder) {
 func TestScheduleDoesNotMutateRegistry(t *testing.T) {
 	b := newBuilder()
 	b.name = "X"
+	WithL1()(b)
 	stubRegistry(t, b)
 
-	_ = schedule(scheduleParams{})
-	if b.validation || len(b.postHooks) != 0 || b.topology != TopologyL2Only {
+	out := schedule(scheduleParams{FollowerExec: "arb-reth"})
+	if len(out) != 1 || out[0].Spec.FollowerExec != "arb-reth" || out[0].Spec.Topology != TopologyMultiNode {
+		t.Fatalf("scheduled copy not upgraded: %+v", out)
+	}
+	if b.validation || b.followerExec != "" || len(b.postHooks) != 0 || b.topology != TopologyL1L2 {
 		t.Fatalf("schedule mutated the shared registry builder: %+v", b)
 	}
 }
@@ -78,7 +83,42 @@ func TestScheduleRejectsDeadCategory(t *testing.T) {
 	schedule(scheduleParams{Categories: map[string]bool{"ghost": true}})
 }
 
-func TestScheduleSortsHeaviestFirst(t *testing.T) {
+func TestScheduleQuarantine(t *testing.T) {
+	cases := []struct {
+		name        string
+		p           scheduleParams
+		wantRun     []string
+		wantSkipped []string
+	}{
+		{"run schedules both", scheduleParams{Quarantine: quarantineRun}, []string{"Stable", "SyncFlaky"}, nil},
+		{"skip keeps the quarantined test as a skip", scheduleParams{Quarantine: quarantineSkip}, []string{"Stable"}, []string{"SyncFlaky"}},
+		{"only drops the rest", scheduleParams{Quarantine: quarantineOnly}, []string{"SyncFlaky"}, nil},
+		{"only with a tests pattern for a stable test", scheduleParams{Quarantine: quarantineOnly, Tests: map[string]bool{"Stable": true}}, nil, nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			stable := newBuilder()
+			stable.name = "Stable"
+			flaky := newBuilder()
+			flaky.name = "SyncFlaky"
+			stubRegistry(t, stable, flaky)
+
+			var run, skipped []string
+			for _, it := range schedule(c.p) {
+				if it.SkipReason != "" {
+					skipped = append(skipped, it.Spec.Name)
+				} else {
+					run = append(run, it.Spec.Name)
+				}
+			}
+			if !slices.Equal(run, c.wantRun) || !slices.Equal(skipped, c.wantSkipped) {
+				t.Fatalf("run %v, skipped %v; want run %v, skipped %v", run, skipped, c.wantRun, c.wantSkipped)
+			}
+		})
+	}
+}
+
+func TestScheduleSortsLightestFirst(t *testing.T) {
 	light1 := newBuilder()
 	light1.name = "Light1"
 	heavy := newBuilder()
@@ -96,15 +136,36 @@ func TestScheduleSortsHeaviestFirst(t *testing.T) {
 		t.Fatalf("got %d scheduled tests, want 4", len(out))
 	}
 	for i := 1; i < len(out); i++ {
-		if out[i-1].Spec.Weight < out[i].Spec.Weight {
-			t.Fatalf("not heaviest-first at index %d", i)
+		if out[i-1].Spec.Weight > out[i].Spec.Weight {
+			t.Fatalf("not lightest-first at index %d", i)
 		}
 	}
-	if out[0].Spec.Name != "Max" {
-		t.Fatalf("want Max first, got %q", out[0].Spec.Name)
+	if out[3].Spec.Name != "Max" {
+		t.Fatalf("want Max last, got %q", out[3].Spec.Name)
 	}
-	if out[2].Spec.Name != "Light1" || out[3].Spec.Name != "Light2" {
-		t.Fatalf("equal-weight tests not stable: got %q, %q", out[2].Spec.Name, out[3].Spec.Name)
+	if out[0].Spec.Name != "Light1" || out[1].Spec.Name != "Light2" {
+		t.Fatalf("equal-weight tests not stable: got %q, %q", out[0].Spec.Name, out[1].Spec.Name)
+	}
+}
+
+func TestScheduleSortsExclusiveLast(t *testing.T) {
+	exclusive := newBuilder()
+	exclusive.name = "Exclusive"
+	WithExclusive()(exclusive)
+	stakingValidation := newBuilder()
+	stakingValidation.name = "Max"
+	WithStakingValidation()(stakingValidation)
+	light := newBuilder()
+	light.name = "Light"
+	stubRegistry(t, exclusive, stakingValidation, light)
+
+	out := schedule(scheduleParams{})
+	var got []string
+	for _, it := range out {
+		got = append(got, it.Spec.Name)
+	}
+	if len(got) != 3 || got[0] != "Light" || got[1] != "Max" || got[2] != "Exclusive" {
+		t.Fatalf("got order %v, want [Light Max Exclusive]", got)
 	}
 }
 

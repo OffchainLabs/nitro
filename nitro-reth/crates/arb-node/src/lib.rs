@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Arbitrum node builder.
 //!
 //! Provides the node type definition and component builders
@@ -9,6 +11,7 @@ pub mod chainspec;
 pub mod consensus;
 pub mod engine;
 pub mod error;
+pub mod flush;
 pub mod genesis;
 pub mod launcher;
 pub mod network;
@@ -31,7 +34,6 @@ use arb_rpc::{
 };
 pub use error::{GenesisError, LauncherError};
 use reth_chain_state::CanonicalInMemoryState;
-use reth_chainspec::ChainSpec;
 use reth_node_builder::{
     BuilderContext, FullNodeComponents, FullNodeTypes, Node, NodeAdapter, NodeTypes,
     components::{ComponentsBuilder, ConsensusBuilder, ExecutorBuilder},
@@ -43,6 +45,7 @@ use reth_storage_api::{CanonChainTracker, EthStorage};
 use crate::{
     addons::ArbPayloadValidatorBuilder,
     args::RollupArgs,
+    chainspec::ArbChainSpec,
     consensus::ArbConsensus,
     network::ArbNetworkBuilder,
     payload::ArbPayloadServiceBuilder,
@@ -86,7 +89,7 @@ impl ArbNode {
         ArbConsensusBuilder,
     >
     where
-        N: FullNodeTypes<Types: NodeTypes<ChainSpec = ChainSpec, Primitives = ArbPrimitives>>,
+        N: FullNodeTypes<Types: NodeTypes<ChainSpec = ArbChainSpec, Primitives = ArbPrimitives>>,
     {
         ComponentsBuilder::default()
             .node_types::<N>()
@@ -100,7 +103,7 @@ impl ArbNode {
 
 impl NodeTypes for ArbNode {
     type Primitives = ArbPrimitives;
-    type ChainSpec = ChainSpec;
+    type ChainSpec = ArbChainSpec;
     type Storage = ArbStorage;
     type Payload = ArbEngineTypes;
 }
@@ -148,8 +151,10 @@ where
 
 /// EVM config and consensus for reth's offline commands (`re-execute`,
 /// `import`, `stage`), so they run the node's ArbOS logic, not stock Ethereum.
-pub fn cli_components(chain_spec: Arc<ChainSpec>) -> (ArbEvmConfig, Arc<ArbConsensus<ChainSpec>>) {
-    let allow_debug = chainspec::allow_debug_precompiles(&chain_spec);
+pub fn cli_components(
+    chain_spec: Arc<ArbChainSpec>,
+) -> (ArbEvmConfig<ArbChainSpec>, Arc<ArbConsensus<ArbChainSpec>>) {
+    let allow_debug = chain_spec.allow_debug_precompiles();
     (
         ArbEvmConfig::for_offline_execution(chain_spec.clone(), allow_debug),
         Arc::new(ArbConsensus::new_verifying(chain_spec)),
@@ -162,13 +167,13 @@ pub struct ArbExecutorBuilder;
 
 impl<N> ExecutorBuilder<N> for ArbExecutorBuilder
 where
-    N: FullNodeTypes<Types: NodeTypes<ChainSpec = ChainSpec, Primitives = ArbPrimitives>>,
+    N: FullNodeTypes<Types: NodeTypes<ChainSpec = ArbChainSpec, Primitives = ArbPrimitives>>,
 {
-    type EVM = ArbEvmConfig;
+    type EVM = ArbEvmConfig<ArbChainSpec>;
 
     async fn build_evm(self, ctx: &BuilderContext<N>) -> eyre::Result<Self::EVM> {
         let chain_spec = ctx.chain_spec();
-        let allow_debug = chainspec::allow_debug_precompiles(&chain_spec);
+        let allow_debug = chain_spec.allow_debug_precompiles();
         Ok(ArbEvmConfig::with_allow_debug_precompiles(
             chain_spec,
             allow_debug,
@@ -180,7 +185,7 @@ where
 fn register_arb_rpc<N, EthApi>(ctx: RpcContext<'_, N, EthApi>) -> eyre::Result<()>
 where
     N: FullNodeComponents<
-            Types: NodeTypes<ChainSpec = ChainSpec, Primitives = ArbPrimitives>,
+            Types: NodeTypes<ChainSpec = ArbChainSpec, Primitives = ArbPrimitives>,
             Provider: BlockNumReader
                           + BlockReaderIdExt
                           + HeaderProvider
@@ -217,8 +222,8 @@ where
             .add_or_replace_configured(stylus_debug.into_rpc())?;
     }
 
-    let chain_spec: Arc<ChainSpec> = ctx.config().chain.clone();
-    let allow_debug = chainspec::allow_debug_precompiles(&chain_spec);
+    let chain_spec: Arc<ArbChainSpec> = ctx.config().chain.clone();
+    let allow_debug = chain_spec.allow_debug_precompiles();
     let evm_config = ArbEvmConfig::with_allow_debug_precompiles(chain_spec.clone(), allow_debug);
 
     let in_memory_state: CanonicalInMemoryState<ArbPrimitives> =
@@ -229,7 +234,7 @@ where
     let flush_interval = std::env::var("ARB_FLUSH_INTERVAL")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(producer::DEFAULT_FLUSH_INTERVAL);
+        .unwrap_or(flush::DEFAULT_FLUSH_INTERVAL);
     let cross_block_cache_size = ctx.config().engine.tree_config().cross_block_cache_size();
 
     let head_block = ctx.provider().last_block_number()?;
@@ -259,7 +264,7 @@ where
 
     // MEL data-provider RPC (`meldataprovider_*`), served on both the public and auth
     // modules like `nitroexecution`.
-    // TODO(NIT-5198): wire the real MelProvider backing; None = no-op.
+    // TODO(NIT-5724): wire the real MelProvider backing; None = no-op.
     let mel_provider: Option<Arc<dyn MelProvider>> = None;
     if let Some(provider) = mel_provider {
         let mel_rpc = MelApiHandler::new(provider).into_rpc();
@@ -276,9 +281,9 @@ pub struct ArbConsensusBuilder;
 
 impl<N> ConsensusBuilder<N> for ArbConsensusBuilder
 where
-    N: FullNodeTypes<Types: NodeTypes<ChainSpec = ChainSpec, Primitives = ArbPrimitives>>,
+    N: FullNodeTypes<Types: NodeTypes<ChainSpec = ArbChainSpec, Primitives = ArbPrimitives>>,
 {
-    type Consensus = Arc<ArbConsensus<ChainSpec>>;
+    type Consensus = Arc<ArbConsensus<ArbChainSpec>>;
 
     async fn build_consensus(self, ctx: &BuilderContext<N>) -> eyre::Result<Self::Consensus> {
         Ok(Arc::new(ArbConsensus::new(ctx.chain_spec())))

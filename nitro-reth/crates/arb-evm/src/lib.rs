@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Arbitrum EVM execution layer.
 //!
 //! Block executor, custom opcode handlers, EVM configuration, and receipt
@@ -6,6 +8,7 @@
 extern crate alloc;
 
 pub mod assembler;
+pub mod block_producer;
 pub mod build;
 pub mod config;
 pub mod context;
@@ -18,6 +21,7 @@ pub mod state_overlay;
 pub mod transaction;
 
 pub use assembler::ArbBlockAssembler;
+pub use block_producer::{BlockProducerError, ProducedBlock};
 pub use build::{ArbBlockExecutor, ArbBlockExecutorFactory, ArbTransactionEnv};
 pub use config::ArbEvmConfig;
 pub use context::{

@@ -1,17 +1,22 @@
-use alloy_primitives::{Address, B256, U256};
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+use alloy_primitives::{Address, B256, Bytes, Signature, U256};
 use arb_chainspec::arbos_version;
+use arb_primitives::{
+    TX_MIN_GAS,
+    signed_tx::{ArbTransactionSigned, ArbTypedTransaction},
+    tx_types::ArbInternalTx,
+};
 use arb_storage::{StorageBackend, StorageError};
 
 use crate::{
     arbos_state::{ArbosState, ArbosStateError},
     blockhash::BlockhashesError,
     burn::Burner,
-    types::{BatchDataStats, legacy_cost_for_stats},
+    parse_l2::BatchPostingReportTransaction,
+    types::{BatchDataStats, L1IncomingMessage, legacy_cost_for_stats},
     util::BalanceError,
 };
-
-/// Standard Ethereum base transaction gas.
-const TX_GAS: u64 = 21_000;
 
 /// Errors raised while decoding or applying an ArbOS internal transaction.
 #[derive(thiserror::Error, Debug)]
@@ -108,6 +113,15 @@ impl L1Info {
             l1_block_number,
             l1_timestamp,
         }
+    }
+}
+
+/// Returns the L1 block number recorded by ArbOS for the given version.
+pub fn recorded_l1_block_number(reported: u64, arbos_version: u64) -> u64 {
+    if arbos_version < arbos_version::ARBOS_VERSION_8 {
+        reported.saturating_add(1)
+    } else {
+        reported
     }
 }
 
@@ -240,6 +254,55 @@ pub fn encode_batch_posting_report_v2(
 }
 
 // ---------------------------------------------------------------------------
+// Transaction construction
+// ---------------------------------------------------------------------------
+
+/// Create an internal transaction (type 0x6A).
+pub fn create_internal_tx(chain_id: u64, data: &[u8]) -> ArbTransactionSigned {
+    ArbTransactionSigned::new_unhashed(
+        ArbTypedTransaction::Internal(ArbInternalTx {
+            chain_id: U256::from(chain_id),
+            data: Bytes::copy_from_slice(data),
+        }),
+        Signature::new(U256::ZERO, U256::ZERO, false),
+    )
+}
+
+/// Builds the batch posting report internal tx, choosing the V1 or V2 ABI by
+/// ArbOS version. V2 (ArbOS 50+) carries raw batch data stats and extra gas
+/// separately; V1 folds legacy gas cost and extra gas into one field.
+pub fn build_batch_posting_report_tx(
+    chain_id: u64,
+    arbos_version: u64,
+    report: &BatchPostingReportTransaction,
+    message: &L1IncomingMessage,
+) -> ArbTransactionSigned {
+    let data = if arbos_version >= arbos_version::ARBOS_VERSION_50 {
+        let stats = message.batch_data_stats.unwrap_or_default();
+        encode_batch_posting_report_v2(
+            report.batch_timestamp,
+            report.batch_poster,
+            report.batch_number,
+            stats.length,
+            stats.non_zeros,
+            report.extra_gas,
+            report.l1_base_fee_estimate,
+        )
+    } else {
+        let legacy_gas = message.legacy_batch_gas_cost.unwrap_or(0);
+        let batch_data_gas = legacy_gas.saturating_add(report.extra_gas);
+        encode_batch_posting_report(
+            report.batch_timestamp,
+            report.batch_poster,
+            report.batch_number,
+            batch_data_gas,
+            report.l1_base_fee_estimate,
+        )
+    };
+    create_internal_tx(chain_id, &data)
+}
+
+// ---------------------------------------------------------------------------
 // ABI decoding
 // ---------------------------------------------------------------------------
 
@@ -363,11 +426,25 @@ where
         }
         INTERNAL_TX_BATCH_POSTING_REPORT_METHOD_ID => {
             let inputs = decode_batch_posting_report(data)?;
-            apply_batch_posting_report(backend, inputs, state, ctx, &mut transfer_fn)
+            apply_batch_posting_report(
+                backend,
+                inputs,
+                state,
+                ctx,
+                &mut transfer_fn,
+                &mut balance_of,
+            )
         }
         INTERNAL_TX_BATCH_POSTING_REPORT_V2_METHOD_ID => {
             let inputs = decode_batch_posting_report_v2(data)?;
-            apply_batch_posting_report_v2(backend, inputs, state, ctx, &mut transfer_fn)
+            apply_batch_posting_report_v2(
+                backend,
+                inputs,
+                state,
+                ctx,
+                &mut transfer_fn,
+                &mut balance_of,
+            )
         }
         _ => Err(InternalTxDecodeError::UnknownSelector { selector }),
     }
@@ -388,15 +465,11 @@ where
 {
     let arbos_version = state.arbos_version();
 
-    let mut l1_block_number = inputs.l1_block_number;
+    let l1_block_number = recorded_l1_block_number(inputs.l1_block_number, arbos_version);
     let mut time_passed = inputs.time_passed;
 
     if arbos_version < arbos_version::ARBOS_VERSION_3 {
         time_passed = inputs.l2_block_number;
-    }
-
-    if arbos_version < arbos_version::ARBOS_VERSION_8 {
-        l1_block_number = l1_block_number.saturating_add(1);
     }
 
     let old_l1_block_number = state.blockhashes.l1_block_number(backend)?;
@@ -432,15 +505,17 @@ where
     Ok(())
 }
 
-fn apply_batch_posting_report<D: revm::Database, B: Burner, F, C>(
+fn apply_batch_posting_report<D: revm::Database, B: Burner, F, G, C>(
     backend: &mut C,
     inputs: BatchPostingReportData,
     state: &mut ArbosState<'_, D, B>,
     ctx: &InternalTxContext,
     transfer_fn: &mut F,
+    balance_of: &mut G,
 ) -> Result<(), InternalTxDecodeError>
 where
     F: FnMut(Address, Address, U256) -> Result<(), BalanceError>,
+    G: FnMut(Address) -> U256,
     C: StorageBackend,
 {
     let per_batch_gas = state
@@ -461,6 +536,7 @@ where
         wei_spent,
         inputs.l1_base_fee,
         &mut *transfer_fn,
+        &mut *balance_of,
     ) {
         tracing::warn!(error = ?e, "L1 pricing update failed for batch posting report");
     }
@@ -468,15 +544,17 @@ where
     Ok(())
 }
 
-fn apply_batch_posting_report_v2<D: revm::Database, B: Burner, F, C>(
+fn apply_batch_posting_report_v2<D: revm::Database, B: Burner, F, G, C>(
     backend: &mut C,
     inputs: BatchPostingReportV2Data,
     state: &mut ArbosState<'_, D, B>,
     ctx: &InternalTxContext,
     transfer_fn: &mut F,
+    balance_of: &mut G,
 ) -> Result<(), InternalTxDecodeError>
 where
     F: FnMut(Address, Address, U256) -> Result<(), BalanceError>,
+    G: FnMut(Address) -> U256,
     C: StorageBackend,
 {
     let arbos_version = state.arbos_version();
@@ -508,7 +586,7 @@ where
 
         let floor_gas_spent = gas_floor_per_token
             .saturating_mul(total_tokens)
-            .saturating_add(TX_GAS);
+            .saturating_add(TX_MIN_GAS);
 
         if floor_gas_spent > gas_spent {
             gas_spent = floor_gas_spent;
@@ -525,6 +603,7 @@ where
         wei_spent,
         inputs.l1_base_fee,
         &mut *transfer_fn,
+        &mut *balance_of,
     ) {
         tracing::warn!(error = ?e, "L1 pricing update failed for batch posting report v2");
     }

@@ -8,7 +8,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/rand"
 	"encoding/binary"
-	"encoding/json"
 	"fmt"
 	"math/big"
 	"net"
@@ -46,7 +45,6 @@ import (
 	"github.com/offchainlabs/nitro/timeboost"
 	"github.com/offchainlabs/nitro/timeboost/bindings"
 	"github.com/offchainlabs/nitro/util/arbmath"
-	"github.com/offchainlabs/nitro/util/colors"
 	"github.com/offchainlabs/nitro/util/containers"
 	"github.com/offchainlabs/nitro/util/redisutil"
 	"github.com/offchainlabs/nitro/util/rpcclient"
@@ -74,7 +72,7 @@ func TestTimeboostTxsTimeoutByBlock(t *testing.T) {
 	Require(t, err)
 
 	placeBidsAndDecideWinner(t, ctx, seqClient, seqInfo, auctionContract, "Bob", "Alice", bobBidderClient, aliceBidderClient, roundDuration)
-	time.Sleep(roundTimingInfo.TimeTilNextRound())
+	sleepUntilNextRound(roundTimingInfo)
 
 	chainId, err := seqClient.ChainID(ctx)
 	Require(t, err)
@@ -239,15 +237,15 @@ func testAuctionResolutionDuringATie(t *testing.T, multiRuns bool) {
 		if aliceHasWon && bobHasWon {
 			break
 		}
-		time.Sleep(roundTimingInfo.TimeTilNextRound())
+		sleepUntilNextRound(roundTimingInfo)
 	}
 }
 
-func TestTimeboostExpressLaneTxsHandlingDuringSequencerSwapDueToPrioritiesFlaky(t *testing.T) {
+func TestTimeboostExpressLaneTxsHandlingDuringSequencerSwapDueToPriorities(t *testing.T) {
 	testTxsHandlingDuringSequencerSwap(t, false)
 }
 
-func TestTimeboostExpressLaneTxsHandlingDuringSequencerSwapDueToActiveSequencerCrashingFlaky(t *testing.T) {
+func TestTimeboostExpressLaneTxsHandlingDuringSequencerSwapDueToActiveSequencerCrashing(t *testing.T) {
 	testTxsHandlingDuringSequencerSwap(t, true)
 }
 
@@ -273,7 +271,7 @@ func testTxsHandlingDuringSequencerSwap(t *testing.T, dueToCrash bool) {
 	Require(t, err)
 
 	placeBidsAndDecideWinner(t, ctx, seqClientB, seqInfo, auctionContract, "Bob", "Alice", bobBidderClient, aliceBidderClient, roundDuration)
-	time.Sleep(roundTimingInfo.TimeTilNextRound())
+	sleepUntilNextRound(roundTimingInfo)
 
 	// Prepare a client that can submit txs to the sequencer via the express lane.
 	chainId, err := seqClientB.ChainID(ctx)
@@ -382,7 +380,7 @@ func testTxsHandlingDuringSequencerSwap(t *testing.T, dueToCrash bool) {
 	}
 }
 
-func TestTimeboostForwardingExpressLaneTxsFlaky(t *testing.T) {
+func TestTimeboostForwardingExpressLaneTxs(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -401,7 +399,7 @@ func TestTimeboostForwardingExpressLaneTxsFlaky(t *testing.T) {
 	Require(t, err)
 
 	placeBidsAndDecideWinner(t, ctx, seqClient, seqInfo, auctionContract, "Bob", "Alice", bobBidderClient, aliceBidderClient, roundDuration)
-	time.Sleep(roundTimingInfo.TimeTilNextRound())
+	sleepUntilNextRound(roundTimingInfo)
 
 	chainId, err := seqClient.ChainID(ctx)
 	Require(t, err)
@@ -422,7 +420,7 @@ func TestTimeboostForwardingExpressLaneTxsFlaky(t *testing.T) {
 	verifyControllerAdvantage(t, ctx, seqClient, expressLaneClient, seqInfo, "Bob", "Alice")
 }
 
-func TestTimeboostExpressLaneTransactionHandlingComplexFlaky(t *testing.T) {
+func TestTimeboostExpressLaneTransactionHandlingComplex(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -463,7 +461,7 @@ func TestTimeboostExpressLaneTransactionHandlingComplexFlaky(t *testing.T) {
 
 	// Bob will win the auction and become controller for next round = x
 	placeBidsAndDecideWinner(t, ctx, seqClient, seqInfo, auctionContract, "Bob", "Alice", bobBidderClient, aliceBidderClient, roundDuration)
-	time.Sleep(roundTimingInfo.TimeTilNextRound())
+	sleepUntilNextRound(roundTimingInfo)
 
 	// Check that Bob's tx gets priority since he's the controller
 	verifyControllerAdvantage(t, ctx, seqClient, bobExpressLaneClient, seqInfo, "Bob", "Alice")
@@ -498,12 +496,14 @@ func TestTimeboostExpressLaneTransactionHandlingComplexFlaky(t *testing.T) {
 	// Alice will win the auction for next round = x+1
 	placeBidsAndDecideWinner(t, ctx, seqClient, seqInfo, auctionContract, "Alice", "Bob", aliceBidderClient, bobBidderClient, roundDuration)
 
+	aliceRound := roundTimingInfo.RoundNumber() + 1
 	time.Sleep(roundTimingInfo.TimeTilNextRound() - endFloodingDuration/2) // we'll wait till the endFloodingDuration/2 duration to the next round and then send the unblocking tx
 	wg.Wait()
 
 	Require(t, bobExpressLaneClient.SendTransactionWithSequence(ctx, unblockingTx, currSeq)) // the unblockingTx itself should ideally pass, but the released 1000 txs shouldn't affect the round for which alice has won the bid for
 
 	time.Sleep(endFloodingDuration / 2) // Wait for controller change after the current round's end
+	sleepUntilRound(roundTimingInfo, aliceRound)
 
 	// Check that Alice's tx gets priority since she's the controller
 	verifyControllerAdvantage(t, ctx, seqClient, aliceExpressLaneClient, seqInfo, "Alice", "Bob")
@@ -540,7 +540,7 @@ func TestTimeboostExpressLaneTransactionHandling(t *testing.T) {
 	Require(t, err)
 
 	placeBidsAndDecideWinner(t, ctx, seqClient, seqInfo, auctionContract, "Bob", "Alice", bobBidderClient, aliceBidderClient, roundDuration)
-	time.Sleep(roundTimingInfo.TimeTilNextRound())
+	sleepUntilNextRound(roundTimingInfo)
 
 	chainId, err := seqClient.ChainID(ctx)
 	Require(t, err)
@@ -796,131 +796,6 @@ func TestTimeboostBulkBlockMetadataFetcher(t *testing.T) {
 	iter.Release()
 }
 
-func TestTimeboostedFieldInReceiptsObject(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	builder := NewNodeBuilder(ctx).DefaultConfig(t, false)
-	builder.nodeConfig.TransactionStreamer.TrackBlockMetadataFrom = 1
-	builder.execConfig.BlockMetadataApiCacheSize = 0 // Caching is disabled
-	cleanup := builder.Build(t)
-	defer cleanup()
-
-	// Generate blocks until current block is totalBlocks
-	consensusDB := builder.L2.ConsensusNode.ConsensusDB
-	blockNum := big.NewInt(2)
-	builder.L2Info.GenerateAccount("User")
-	user := builder.L2Info.GetDefaultTransactOpts("User", ctx)
-	var latestL2 uint64
-	var err error
-	for i := 0; ; i++ {
-		builder.L2.TransferBalanceTo(t, "Owner", util.RemapL1Address(user.From), big.NewInt(1e18), builder.L2Info)
-		latestL2, err = builder.L2.Client.BlockNumber(ctx)
-		Require(t, err)
-		if latestL2 >= blockNum.Uint64() {
-			break
-		}
-	}
-
-	for i := uint64(1); i < latestL2; i++ {
-		// Clean BlockMetadata from consensusDB so that we can modify it at will
-		Require(t, consensusDB.Delete(dbKey([]byte("t"), i)))
-	}
-
-	block, err := builder.L2.Client.BlockByNumber(ctx, blockNum)
-	Require(t, err)
-	if len(block.Transactions()) != 2 {
-		t.Fatalf("expecting two txs in the second block, but found: %d txs", len(block.Transactions()))
-	}
-
-	// Set first tx (internal tx anyway) to not timeboosted and Second one to timeboosted- BlockMetadata (in bits)-> 00000000 00000010
-	Require(t, consensusDB.Put(dbKey([]byte("t"), blockNum.Uint64()), []byte{0, 2}))
-	l2rpc := builder.L2.Stack.Attach()
-	// Extra timeboosted field in pointer form to check for its existence
-	type timeboostedFromReceipt struct {
-		Timeboosted *bool `json:"timeboosted"`
-	}
-	var receiptResult []timeboostedFromReceipt
-	err = l2rpc.CallContext(ctx, &receiptResult, "eth_getBlockReceipts", rpc.BlockNumber(blockNum.Int64()))
-	Require(t, err)
-	if receiptResult[0].Timeboosted == nil || receiptResult[1].Timeboosted == nil {
-		t.Fatal("timeboosted field should exist in the receipt object of both- first and second txs")
-	}
-	if *receiptResult[0].Timeboosted != false {
-		t.Fatal("first tx was not timeboosted, but the field indicates otherwise")
-	}
-	if *receiptResult[1].Timeboosted != true {
-		t.Fatal("second tx was timeboosted, but the field indicates otherwise")
-	}
-
-	// Check that timeboosted is accurate for eth_getTransactionReceipt as well
-	var txReceipt timeboostedFromReceipt
-	err = l2rpc.CallContext(ctx, &txReceipt, "eth_getTransactionReceipt", block.Transactions()[0].Hash())
-	Require(t, err)
-	if txReceipt.Timeboosted == nil {
-		t.Fatal("timeboosted field should exist in the receipt object of first tx")
-	}
-	if *txReceipt.Timeboosted != false {
-		t.Fatal("first tx was not timeboosted, but the field indicates otherwise")
-	}
-	err = l2rpc.CallContext(ctx, &txReceipt, "eth_getTransactionReceipt", block.Transactions()[1].Hash())
-	Require(t, err)
-	if txReceipt.Timeboosted == nil {
-		t.Fatal("timeboosted field should exist in the receipt object of second tx")
-	}
-	if *txReceipt.Timeboosted != true {
-		t.Fatal("second tx was timeboosted, but the field indicates otherwise")
-	}
-
-	// Check that timeboosted field shouldn't exist for any txs of block=1, as this block doesn't have blockMetadata
-	block, err = builder.L2.Client.BlockByNumber(ctx, common.Big1)
-	Require(t, err)
-	if len(block.Transactions()) != 2 {
-		t.Fatalf("expecting two txs in the first block, but found: %d txs", len(block.Transactions()))
-	}
-	var receiptResult2 []timeboostedFromReceipt
-	err = l2rpc.CallContext(ctx, &receiptResult2, "eth_getBlockReceipts", rpc.BlockNumber(1))
-	Require(t, err)
-	if receiptResult2[0].Timeboosted != nil || receiptResult2[1].Timeboosted != nil {
-		t.Fatal("timeboosted field shouldn't exist in the receipt object of all the txs")
-	}
-	var txReceipt2 timeboostedFromReceipt
-	err = l2rpc.CallContext(ctx, &txReceipt2, "eth_getTransactionReceipt", block.Transactions()[0].Hash())
-	Require(t, err)
-	if txReceipt2.Timeboosted != nil {
-		t.Fatal("timeboosted field shouldn't exist in the receipt object of all the txs")
-	}
-	var txReceipt3 timeboostedFromReceipt
-	err = l2rpc.CallContext(ctx, &txReceipt3, "eth_getTransactionReceipt", block.Transactions()[1].Hash())
-	Require(t, err)
-	if txReceipt3.Timeboosted != nil {
-		t.Fatal("timeboosted field shouldn't exist in the receipt object of all the txs")
-	}
-
-	// Print the receipt object for reference
-	var receiptResultRaw json.RawMessage
-	err = l2rpc.CallContext(ctx, &receiptResultRaw, "eth_getBlockReceipts", rpc.BlockNumber(blockNum.Int64()))
-	Require(t, err)
-	colors.PrintGrey("receipt object- ", string(receiptResultRaw))
-
-	builder.L2.TransferBalanceTo(t, "Owner", util.RemapL1Address(user.From), big.NewInt(1e18), builder.L2Info)
-	latestL2, err = builder.L2.Client.BlockNumber(ctx)
-	Require(t, err)
-	var receiptWithoutTimeboostEnabled []timeboostedFromReceipt
-	// #nosec G115
-	err = l2rpc.CallContext(ctx, &receiptWithoutTimeboostEnabled, "eth_getBlockReceipts", rpc.BlockNumber(latestL2))
-	Require(t, err)
-	if len(receiptWithoutTimeboostEnabled) != 2 {
-		t.Fatalf("expecting two tx receipts got: %d", len(receiptWithoutTimeboostEnabled))
-	}
-	if receiptWithoutTimeboostEnabled[0].Timeboosted == nil || *receiptWithoutTimeboostEnabled[0].Timeboosted {
-		t.Fatal("timeboosted field should exist in the receipt object of all the txs and it should be false")
-	}
-	if receiptWithoutTimeboostEnabled[1].Timeboosted == nil || *receiptWithoutTimeboostEnabled[1].Timeboosted {
-		t.Fatal("timeboosted field should exist in the receipt object of all the txs and it should be false")
-	}
-}
-
 func TestTimeboostBulkBlockMetadataAPI(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -1140,7 +1015,7 @@ func TestTimeboostBulkBlockMetadataAPI(t *testing.T) {
 // 	verifyControllerChange(winnerRound, aliceOpts.From, bobOpts.From)     // Alice transfers control to Bob before the round begins
 // }
 
-func TestTimeboostSequencerFeed_ExpressLaneAuction_ExpressLaneTxsHaveAdvantageFlaky(t *testing.T) {
+func TestTimeboostSequencerFeed_ExpressLaneAuction_ExpressLaneTxsHaveAdvantage(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -1158,7 +1033,7 @@ func TestTimeboostSequencerFeed_ExpressLaneAuction_ExpressLaneTxsHaveAdvantageFl
 	Require(t, err)
 
 	placeBidsAndDecideWinner(t, ctx, seqClient, seqInfo, auctionContract, "Bob", "Alice", bobBidderClient, aliceBidderClient, roundDuration)
-	time.Sleep(roundTimingInfo.TimeTilNextRound())
+	sleepUntilNextRound(roundTimingInfo)
 
 	chainId, err := seqClient.ChainID(ctx)
 	Require(t, err)
@@ -1179,7 +1054,7 @@ func TestTimeboostSequencerFeed_ExpressLaneAuction_ExpressLaneTxsHaveAdvantageFl
 	verifyControllerAdvantage(t, ctx, seqClient, expressLaneClient, seqInfo, "Bob", "Alice")
 }
 
-func TestTimeboostSequencerFeed_ExpressLaneAuction_InnerPayloadNoncesAreRespected_TimeboostedFieldIsCorrectFlaky(t *testing.T) {
+func TestTimeboostSequencerFeed_ExpressLaneAuction_InnerPayloadNoncesAreRespected_TimeboostedFieldIsCorrect(t *testing.T) {
 	logHandler := testhelpers.InitTestLog(t, log.LevelInfo)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -1204,7 +1079,7 @@ func TestTimeboostSequencerFeed_ExpressLaneAuction_InnerPayloadNoncesAreRespecte
 	Require(t, err)
 
 	placeBidsAndDecideWinner(t, ctx, seqClient, seqInfo, auctionContract, "Bob", "Alice", bobBidderClient, aliceBidderClient, roundDuration)
-	time.Sleep(roundTimingInfo.TimeTilNextRound())
+	sleepUntilNextRound(roundTimingInfo)
 
 	// Prepare a client that can submit txs to the sequencer via the express lane.
 	bobPriv := seqInfo.Accounts["Bob"].PrivateKey
@@ -1240,9 +1115,8 @@ func TestTimeboostSequencerFeed_ExpressLaneAuction_InnerPayloadNoncesAreRespecte
 	aliceTx := seqInfo.SignTxAs("Alice", aliceData)
 	go func(w *sync.WaitGroup) {
 		defer w.Done()
-		err = seqClient.SendTransaction(ctx, aliceTx)
-		Require(t, err)
-		_, err = EnsureTxSucceeded(ctx, seqClient, aliceTx)
+		Require(t, seqClient.SendTransaction(ctx, aliceTx))
+		_, err := EnsureTxSucceeded(ctx, seqClient, aliceTx)
 		Require(t, err)
 	}(&wg)
 
@@ -1311,8 +1185,8 @@ func TestTimeboostSequencerFeed_ExpressLaneAuction_InnerPayloadNoncesAreRespecte
 	verifyTimeboostedCorrectness(t, ctx, "Alice", feedListener.ConsensusNode, feedListener.Client, false, aliceTx, aliceBlock)
 	verifyTimeboostedCorrectness(t, ctx, "Charlie", feedListener.ConsensusNode, feedListener.Client, true, charlie0, charlieBlock)
 
-	if logHandler.WasLogged(arbnode.BlockHashMismatchLogMsg) {
-		t.Fatal("BlockHashMismatchLogMsg was logged unexpectedly")
+	if logHandler.WasLogged(arbnode.BlockHashFromFeedMismatchLogMsg) {
+		t.Fatal("BlockHashFromFeedMismatchLogMsg was logged unexpectedly")
 	}
 }
 
@@ -1435,7 +1309,7 @@ func verifyControllerAdvantage(t *testing.T, ctx context.Context, seqClient *eth
 	go func(w *sync.WaitGroup) {
 		defer w.Done()
 		Require(t, seqClient.SendTransaction(ctx, otherUserTx))
-		_, err = EnsureTxSucceeded(ctx, seqClient, otherUserTx)
+		_, err := EnsureTxSucceeded(ctx, seqClient, otherUserTx)
 		Require(t, err)
 	}(&wg)
 
@@ -1811,12 +1685,13 @@ func setupExpressLaneAuction(
 	bidValidator.Start(ctx)
 
 	auctioneerCfg := &timeboost.AuctioneerServerConfig{
-		SequencerEndpoint:      fmt.Sprintf("http://localhost:%d", seqPort),
-		AuctionContractAddress: proxyAddr.Hex(),
-		RedisURL:               redisURL,
-		ConsumerConfig:         pubsub.TestConsumerConfig,
-		DbDirectory:            dbDirPath,
-		StreamTimeout:          time.Minute,
+		SequencerEndpoint:         fmt.Sprintf("http://localhost:%d", seqPort),
+		AuctionContractAddress:    proxyAddr.Hex(),
+		RedisURL:                  redisURL,
+		ConsumerConfig:            pubsub.TestConsumerConfig,
+		DbDirectory:               dbDirPath,
+		StreamTimeout:             time.Minute,
+		AuctionResolutionWaitTime: timeboost.TestAuctioneerServerConfig.AuctionResolutionWaitTime,
 		Wallet: genericconf.WalletConfig{
 			PrivateKey: testhelpers.PrivateKeyToHex(seqInfo.Accounts["AuctionContract"].PrivateKey),
 		},
@@ -1880,10 +1755,27 @@ func setupExpressLaneAuction(
 
 	// Wait until the next timeboost round + a few milliseconds.
 	t.Logf("Alice and Bob are now deposited into the autonomous auction contract, waiting %v for bidding round..., timestamp %v", waitTime, time.Now())
-	time.Sleep(roundTimingInfo.TimeTilNextRound())
+	sleepUntilNextRound(roundTimingInfo)
 	t.Logf("Reached the bidding round at %v", time.Now())
 	return proxyAddr, alice, bob, roundDuration, builderSeq, cleanupSeq, extraNode, cleanupExtraNode, bidValidator
 }
+
+// sleepUntilNextRound returns once RoundNumber has moved past the round current at the call.
+func sleepUntilNextRound(roundTimingInfo *timeboost.RoundTimingInfo) {
+	sleepUntilRound(roundTimingInfo, roundTimingInfo.RoundNumber()+1)
+}
+
+// sleepUntilRound returns once RoundNumber is at least round, at once if it already is.
+// The sleep runs on the monotonic clock and can end before the wall clock reaches the boundary.
+func sleepUntilRound(roundTimingInfo *timeboost.RoundTimingInfo, round uint64) {
+	roundStart := roundTimingInfo.Offset.Add(roundTimingInfo.Round * arbmath.SaturatingCast[time.Duration](round))
+	time.Sleep(time.Until(roundStart))
+	for roundTimingInfo.RoundNumber() < round {
+		time.Sleep(time.Millisecond)
+	}
+}
+
+const auctionResolutionTimeout = time.Minute
 
 func awaitAuctionResolved(
 	t *testing.T,
@@ -1891,6 +1783,8 @@ func awaitAuctionResolved(
 	client *ethclient.Client,
 	contract *express_lane_auctiongen.ExpressLaneAuction,
 ) (common.Address, uint64) {
+	ctx, cancel := context.WithTimeout(ctx, auctionResolutionTimeout)
+	defer cancel()
 	fromBlock, err := client.BlockNumber(ctx)
 	Require(t, err)
 	ticker := time.NewTicker(time.Millisecond * 100)
@@ -1898,7 +1792,7 @@ func awaitAuctionResolved(
 	for {
 		select {
 		case <-ctx.Done():
-			return common.Address{}, 0
+			t.Fatalf("no AuctionResolved event within %v: %v", auctionResolutionTimeout, ctx.Err())
 		case <-ticker.C:
 			latestBlock, err := client.HeaderByNumber(ctx, nil)
 			if err != nil {

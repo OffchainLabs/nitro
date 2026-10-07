@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Flat EIP-2200 storage-access gas for ArbOS state: a single read/write price
 //! per slot, with no EVM cold/warm distinction or refunds.
 

@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Codegen / module-construction parity tests.
 //!
 //! These exercise corners of the WASM compilation pipeline that the
@@ -22,41 +24,17 @@
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn __rust_probestack() {}
 
-use std::sync::Arc;
-
-use arb_stylus::config::CompileConfig;
-use wasmer::{
-    Imports, Instance, Module, Store, Value, imports,
-    sys::{Cranelift, CraneliftOptLevel, EngineBuilder},
-};
-use wasmer_compiler::CompilerConfig;
+use arb_stylus::{cache::new_store, config::compile_config};
+use wasmer::{Imports, Instance, Module, Store, Value, imports};
 
 // ── Shared helpers (kept identical to wavm.rs on purpose) ──────────
 
 fn make_store() -> Store {
-    let mut compile = CompileConfig::version(1, true).expect("version 1 is supported");
+    let mut compile = compile_config(1, true).expect("version 1 is supported");
     compile.debug.debug_funcs = true;
     compile.debug.debug_info = true;
 
-    let mut cranelift = Cranelift::new();
-    cranelift.opt_level(CraneliftOptLevel::Speed);
-    cranelift.canonicalize_nans(true);
-    cranelift.push_middleware(Arc::new(arb_stylus::middleware::StartMover::new(true)));
-    cranelift.push_middleware(Arc::new(arb_stylus::middleware::InkMeter::new(
-        compile.pricing.ink_header_cost,
-    )));
-    cranelift.push_middleware(Arc::new(arb_stylus::middleware::DynamicMeter::new(
-        compile.pricing.memory_fill_ink,
-        compile.pricing.memory_copy_ink,
-    )));
-    cranelift.push_middleware(Arc::new(arb_stylus::middleware::DepthChecker::new(
-        compile.bounds.max_frame_size,
-        compile.bounds.max_frame_contention,
-    )));
-    cranelift.push_middleware(Arc::new(arb_stylus::middleware::HeapBound::new()));
-
-    let engine: wasmer::Engine = EngineBuilder::new(cranelift).into();
-    Store::new(engine)
+    new_store(&compile)
 }
 
 fn instantiate(wat: &str, imports: &Imports, store: &mut Store) -> Instance {

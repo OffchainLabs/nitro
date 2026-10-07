@@ -30,7 +30,9 @@ RUN apt-get update && \
     apt-get install -y git python3 make g++ curl
 # foundryup-init no longer adds ~/.foundry/bin to the shell profile, so put it on PATH explicitly
 ENV PATH="/root/.foundry/bin:${PATH}"
-RUN curl --proto '=https' --tlsv1.2 -fsSL --retry 3 https://foundry.paradigm.xyz | bash && foundryup -i 1.2.3
+COPY versions.env /versions/
+COPY scripts/read-version.sh /versions/scripts/
+RUN FOUNDRY_VERSION=$(/versions/scripts/read-version.sh FOUNDRY_VERSION) && curl --proto '=https' --tlsv1.2 -fsSL --retry 3 https://foundry.paradigm.xyz | bash && foundryup -i "$FOUNDRY_VERSION"
 WORKDIR /workspace
 COPY contracts-legacy/package.json contracts-legacy/yarn.lock contracts-legacy/
 RUN cd contracts-legacy && yarn install
@@ -41,6 +43,7 @@ COPY contracts-local contracts-local/
 COPY contracts contracts/
 COPY safe-smart-account safe-smart-account/
 RUN cd safe-smart-account && npm install
+COPY scripts/npm-ci-bounded.sh scripts/
 COPY Makefile .
 RUN NITRO_BUILD_IGNORE_TIMESTAMPS=1 make build-solidity
 
@@ -374,6 +377,14 @@ COPY --from=module-root-calc /workspace/target/machines/latest/machine.v2.wavm.b
 COPY --from=module-root-calc /workspace/target/machines/latest/until-host-io-state.bin /home/user/target/machines/latest/
 COPY --from=module-root-calc /workspace/target/machines/latest/module-root.txt /home/user/target/machines/latest/
 COPY --from=module-root-calc /workspace/target/machines/latest/replay.wasm /home/user/target/machines/latest/
+COPY --from=module-root-calc /workspace/target/machines/latest/arbcompress.wasm /home/user/target/machines/latest/
+COPY --from=module-root-calc /workspace/target/machines/latest/arbcrypto.wasm /home/user/target/machines/latest/
+COPY --from=module-root-calc /workspace/target/machines/latest/forward.wasm /home/user/target/machines/latest/
+COPY --from=module-root-calc /workspace/target/machines/latest/host_io.wasm /home/user/target/machines/latest/
+COPY --from=module-root-calc /workspace/target/machines/latest/program_exec.wasm /home/user/target/machines/latest/
+COPY --from=module-root-calc /workspace/target/machines/latest/soft-float.wasm /home/user/target/machines/latest/
+COPY --from=module-root-calc /workspace/target/machines/latest/user_host.wasm /home/user/target/machines/latest/
+COPY --from=module-root-calc /workspace/target/machines/latest/wasi_stub.wasm /home/user/target/machines/latest/
 RUN export DEBIAN_FRONTEND=noninteractive && \
     apt-get update && \
     apt-get install -y \

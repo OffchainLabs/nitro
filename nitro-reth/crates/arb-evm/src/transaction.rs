@@ -1,5 +1,10 @@
-use alloy_consensus::Transaction;
-use alloy_eips::eip2930::AccessList;
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+use alloy_consensus::{Transaction, crypto::secp256k1::recover_signer};
+use alloy_eips::{
+    eip2930::AccessList,
+    eip7702::{RecoveredAuthority, RecoveredAuthorization, SignedAuthorization},
+};
 use alloy_evm::tx::{FromRecoveredTx, FromTxWithEncoded, IntoTxEnv};
 use alloy_primitives::{Address, Bytes, U256};
 use arb_primitives::{ArbTransactionSigned, tx_types::ArbTxType};
@@ -229,15 +234,30 @@ fn arb_tx_to_tx_env(tx: &ArbTransactionSigned, sender: Address) -> TxEnv {
         env.access_list = al.clone();
     }
 
-    // EIP-7702: propagate signed authorization list so revm processes
-    // delegations. Without this, 7702 txs execute with an empty list and
-    // revm rejects them with "empty authorization list".
+    // EIP-7702: recover authorities eagerly so recovery goes through the
+    // crypto provider (the arbcrypto host import on wasm). revm's lazy
+    // `Either::Left` path uses its baked-in k256 instead.
     if let Some(auths) = tx.authorization_list() {
         use alloy_consensus::transaction::Either;
-        env.authorization_list = auths.iter().map(|a| Either::Left(a.clone())).collect();
+        env.authorization_list = auths
+            .iter()
+            .map(|a| Either::Right(recover_authorization(a)))
+            .collect();
     }
 
     env
+}
+
+/// Like `SignedAuthorization::into_recovered`, but recovery goes through the
+/// provider-aware funnel. Same result semantics: bad signature, high S, or
+/// failed recovery all mean `RecoveredAuthority::Invalid`.
+fn recover_authorization(auth: &SignedAuthorization) -> RecoveredAuthorization {
+    let authority = auth
+        .signature()
+        .ok()
+        .and_then(|sig| recover_signer(&sig, auth.signature_hash()).ok());
+    let authority = authority.map_or(RecoveredAuthority::Invalid, RecoveredAuthority::Valid);
+    RecoveredAuthorization::new_unchecked((**auth).clone(), authority)
 }
 
 impl FromRecoveredTx<ArbTransactionSigned> for ArbTransaction {

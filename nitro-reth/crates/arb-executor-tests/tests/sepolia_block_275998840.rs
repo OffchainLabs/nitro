@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Replays Sepolia block 275,998,840 (v60) — a StartBlock InternalTx then a
 //! Stylus program call that runs fully out of gas — and asserts the sender's net
 //! charge and the network fee account both match canonical. The header base fee

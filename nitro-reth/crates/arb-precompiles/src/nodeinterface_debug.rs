@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use std::sync::Arc;
 
 use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
@@ -6,15 +8,13 @@ use alloy_sol_types::SolInterface;
 use arb_context::ArbPrecompileCtx;
 use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
 
-use crate::interfaces::INodeInterfaceDebug;
+use crate::{gas::COPY_WORD_GAS, interfaces::INodeInterfaceDebug};
 
 /// NodeInterfaceDebug virtual contract address (0xc9).
 pub const NODE_INTERFACE_DEBUG_ADDRESS: Address = Address::new([
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0xc9,
 ]);
-
-const COPY_GAS: u64 = 3;
 
 pub fn create_nodeinterface_debug_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
     DynPrecompile::new_stateful(PrecompileId::custom("nodeinterfacedebug"), move |input| {
@@ -48,5 +48,8 @@ fn handle_get_retryable(input: &PrecompileInput<'_>) -> PrecompileResult {
         .iter()
         .enumerate()
         .for_each(|(i, b)| out[6 * 32 + i] = *b);
-    Ok(PrecompileOutput::new(COPY_GAS.min(input.gas), out.into()))
+    Ok(PrecompileOutput::new(
+        COPY_WORD_GAS.min(input.gas),
+        out.into(),
+    ))
 }

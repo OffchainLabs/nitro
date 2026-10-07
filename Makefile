@@ -59,8 +59,18 @@ endif
 export GOTOOLCHAIN := go1.25.12
 GOLANGCI_LINT_VERSION := v2.5.0
 golangci_lint := target/bin/golangci-lint
-upstream_geth_version ?= glamsterdam-devnet-8
+# External L1 fork presets, read from l1-forks.json — the single source
+# also feeding CI's fork matrix, the nightly pin-freshness check, and the
+# system-test harness. The file is an ordered list; its first entry is the
+# default preset. Each entry's geth pin is looked up by name in the
+# $(output_root)/bin/l1-%/geth pattern rule below. Amsterdam is the fork under
+# development and the preset CI runs; osaka stays for the parent-chain tests
+# that skip once the parent chain reaches Amsterdam.
 upstream_geth_toolchain ?= auto
+# Only the preset under test is built, following the variable the tests read.
+upstream_geth_fork ?= $(or $(NITRO_TEST_L1_FORK),$(shell jq -r '.[0].name' l1-forks.json))
+# Recursively expanded: output_root is defined further down.
+upstream_geth_binaries = $(output_root)/bin/l1-$(upstream_geth_fork)/geth
 
 UNAME_S := $(shell uname -s)
 
@@ -87,7 +97,6 @@ color_reset = "\e[0;0m"
 done = "%bdone!%b\n" $(color_pink) $(color_reset)
 
 replay_wasm=$(output_latest)/replay.wasm
-unified_replay_wasm=$(output_latest)/unified_replay.wasm
 
 arb_brotli_files = $(wildcard crates/brotli/src/*.* crates/brotli/src/*/*.* crates/brotli/*.toml crates/brotli/*.rs) .make/cbrotli-lib .make/cbrotli-wasm
 
@@ -229,7 +238,7 @@ all: build build-replay-env test-gen-proofs
 	@touch .make/all
 
 .PHONY: build ## Build Nitro binaries.
-build: $(patsubst %,$(output_root)/bin/%, nitro deploy relay daprovider anytrustserver autonomous-auctioneer bidder-client anytrusttool blobtool el-proxy mockexternalsigner seq-coordinator-invalidate nitro-val seq-coordinator-manager dbconv genesis-generator transaction-filterer filtering-report stylus-raw-deploycode)
+build: $(patsubst %,$(output_root)/bin/%, nitro deploy relay daprovider anytrustserver autonomous-auctioneer bidder-client anytrusttool blobtool el-proxy mockexternalsigner seq-coordinator-invalidate nitro-val seq-coordinator-manager dbconv genesis-generator transaction-filterer filtering-report stylus-raw-deploycode transaction-feed-client)
 	@printf $(done)
 
 .PHONY: build-node-deps ## Build dependencies needed by Nitro node binaries.
@@ -238,17 +247,15 @@ build-node-deps: $(go_source) build-prover-header build-prover-lib build-jit .ma
 .PHONY: test-go-deps ## Build dependencies required by Go tests.
 test-go-deps: \
 	build-replay-env \
-	build-unified-replay-env \
 	build-validation-server \
+	$(upstream_geth_binaries) \
 	$(stylus_test_wasms) \
 	$(arbitrator_stylus_lib) \
 	$(arbitrator_generated_header) \
-	$(patsubst %,$(arbitrator_cases)/%.wasm, global-state read-inboxmsg-10 global-state-wrapper const)
+	$(patsubst %,$(arbitrator_cases)/%.wasm, global-state read-inboxmsg-10 global-state-wrapper const errored parent-chain-inputs parent-chain-inputs-wrapper)
 
-.PHONY: build-upstream-geth ## Install the configured upstream geth used to run external L1
-build-upstream-geth:
-	GOTOOLCHAIN=$(upstream_geth_toolchain) GOBIN=$(abspath target/bin) \
-		go install github.com/ethereum/go-ethereum/cmd/geth@$(upstream_geth_version)
+.PHONY: build-upstream-geth ## Install the per-fork upstream geth binaries used to run external L1
+build-upstream-geth: $(upstream_geth_binaries)
 
 .PHONY: build-prover-header ## Build the prover generated header.
 build-prover-header: $(arbitrator_generated_header)
@@ -267,12 +274,6 @@ build-validation-server: $(validation_server)
 
 .PHONY: build-replay-env ## Build the replay environment.
 build-replay-env: $(prover_bin) $(arbitrator_jit) $(arbitrator_wasm_libs) $(replay_wasm) $(output_latest)/machine.v2.wavm.br
-
-.PHONY: build-unified-replay-env ## Build the unified replay environment.
-build-unified-replay-env: $(unified_replay_wasm) $(output_latest)/unified_machine.wavm.br
-
-.PHONY: build-unified-wasm-bin ## Build the unified replay WASM binary.
-build-unified-wasm-bin: $(unified_replay_wasm)
 
 .PHONY: build-wasm-libs ## Build arbitrator WASM libraries.
 build-wasm-libs: $(arbitrator_wasm_libs)
@@ -416,6 +417,17 @@ check-license-headers:
 
 # regular build rules
 
+# One pinned upstream geth per fork preset, installed into its own directory so
+# system_tests can pick the binary matching the fork under test. Rebuilt only
+# when a pin moves in l1-forks.json, so this can sit in test-go-deps without
+# re-running `go install` on every test invocation.
+$(output_root)/bin/l1-%/geth: $(DEP_PREDICATE) l1-forks.json
+	pin=$$(jq -re --arg name '$*' 'first(.[] | select(.name == $$name)) | .gethPin' l1-forks.json) \
+		|| { echo "l1-forks.json has no entry named '$*' with a gethPin" >&2; exit 1; }; \
+	mkdir -p $(dir $@) && \
+	GOTOOLCHAIN=$(upstream_geth_toolchain) GOBIN=$(abspath $(dir $@)) \
+		go install github.com/ethereum/go-ethereum/cmd/geth@$$pin
+
 $(output_root)/bin/nitro: $(DEP_PREDICATE) build-node-deps
 	go build $(GOLANG_PARAMS) -o $@ "$(CURDIR)/cmd/nitro"
 
@@ -445,6 +457,9 @@ $(output_root)/bin/anytrusttool: $(DEP_PREDICATE) build-node-deps
 
 $(output_root)/bin/blobtool: $(DEP_PREDICATE) build-node-deps
 	go build $(GOLANG_PARAMS) -o $@ "$(CURDIR)/cmd/blobtool"
+
+$(output_root)/bin/transaction-feed-client: $(DEP_PREDICATE) build-node-deps
+	go build $(GOLANG_PARAMS) -o $@ "$(CURDIR)/cmd/transaction-feed-client"
 
 $(output_root)/bin/genesis-generator: $(DEP_PREDICATE) build-node-deps
 	go build $(GOLANG_PARAMS) -o $@ "$(CURDIR)/cmd/genesis-generator"
@@ -477,11 +492,6 @@ $(output_root)/bin/stylus-raw-deploycode: $(DEP_PREDICATE) build-node-deps
 $(replay_wasm): $(DEP_PREDICATE) $(go_source) .make/solgen
 	mkdir -p `dirname $(replay_wasm)`
 	GOOS=wasip1 GOARCH=wasm go build -o $@ ./cmd/replay/...
-	./scripts/remove_reference_types.sh $@
-
-$(unified_replay_wasm): $(DEP_PREDICATE) $(go_source) .make/solgen
-	mkdir -p `dirname $(unified_replay_wasm)`
-	GOOS=wasip1 GOARCH=wasm go build -o $@ ./cmd/unified-replay/...
 	./scripts/remove_reference_types.sh $@
 
 $(prover_bin): $(DEP_PREDICATE) $(rust_prover_files)
@@ -602,10 +612,6 @@ $(output_latest)/machine.v2.wavm.br: $(DEP_PREDICATE) $(prover_bin) $(arbitrator
 	$(prover_bin) $(replay_wasm) --generate-binaries $(output_latest) \
 	$(patsubst %,-l $(output_latest)/%.wasm, forward soft-float wasi_stub host_io user_host arbcompress arbcrypto program_exec)
 
-$(output_latest)/unified_machine.wavm.br: $(DEP_PREDICATE) $(prover_bin) $(arbitrator_wasm_libs) $(unified_replay_wasm)
-	$(prover_bin) $(unified_replay_wasm) --generate-binaries $(output_latest) --until-hostio-bin-filename="unified-until-host-io-state.bin" --brotli-wavm-machine-filename="unified_machine.wavm.br" --module-root-filename="unified-module-root.txt" \
-	$(patsubst %,-l $(output_latest)/%.wasm, forward soft-float wasi_stub host_io user_host arbcompress arbcrypto program_exec)
-
 $(arbitrator_cases)/%.wasm: $(arbitrator_cases)/%.wat
 	wat2wasm $< -o $@
 
@@ -704,6 +710,10 @@ contracts/test/prover/proofs/read-inboxmsg-10.json:
 contracts/test/prover/proofs/global-state.json:
 	echo "[]" > $@
 
+# 0x8033 is not in the one-step prover yet (BLK-435).
+contracts/test/prover/proofs/parent-chain-inputs.json:
+	echo "[]" > $@
+
 contracts/test/prover/proofs/forward-test.json: $(arbitrator_cases)/forward-test.wasm $(arbitrator_tests_forward_deps) $(prover_bin)
 	$(prover_bin) $< -o $@ --allow-hostapi $(patsubst %,-l %, $(arbitrator_tests_forward_deps))
 
@@ -763,7 +773,7 @@ contracts/test/prover/proofs/%.json: $(arbitrator_cases)/%.wasm $(prover_bin)
 	@touch $@
 
 .make/yarndeps: $(DEP_PREDICATE) */package.json */yarn.lock $(ORDER_ONLY_PREDICATE) .make
-	npm --prefix safe-smart-account ci
+	./scripts/npm-ci-bounded.sh --prefix safe-smart-account
 	yarn --cwd contracts install
 	yarn --cwd contracts-legacy install
 	+make -C contracts-local install

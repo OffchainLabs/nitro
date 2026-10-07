@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Multi-message-per-iteration scenario covering arbitrary mixes of L1
 //! message kinds (Deposit, SubmitRetryable, SignedL2Tx, UnsignedUserTx,
 //! ContractTx) in a single iteration.

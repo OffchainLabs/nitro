@@ -1,18 +1,13 @@
 [workspace]
 members = [
     "crates/arb-primitives",
-    "crates/arb-consensus/blob-client",
     "crates/arb-chainspec",
-    "crates/arb-consensus/db",
     "crates/arb-context",
     "crates/arb-consensus/da-provider",
-    "crates/arb-consensus/da-provider/rpc-client",
     "crates/arb-math",
     "crates/arb-consensus/mel",
-    "crates/arb-consensus/mel/db",
-    "crates/arb-consensus/mel/types",
     "crates/arb-consensus/parent-chain-client",
-    "crates/arb-consensus/mel/runner",
+    "crates/arb-crypto",
     "crates/arb-storage",
     "crates/arb-storage-errors",
     "crates/arb-errors",
@@ -20,8 +15,10 @@ members = [
     "crates/arb-precompiles",
     "crates/arb-node",
     "crates/arb-payload",
+    "crates/arb-chain-state",
     "crates/arb-rpc",
     "crates/arb-txpool",
+    "crates/arb-wavmio",
     "crates/arb-executor-tests",
     "crates/arb-spec-tests",
     "crates/arb-stylus",
@@ -31,8 +28,12 @@ members = [
     "crates/arb-bench",
     "crates/arbos",
     "crates/arbos-types",
-    "bin/arb-mel-node",
+    "crates/geth-freezer",
+    "crates/mel0/chain-storage",
+    "crates/mel0/recording",
     "bin/arb-reth",
+    "bin/arb-replay",
+    "bin/arb-replay-abi",
     "bin/arb-test",
 ]
 resolver = "3"
@@ -48,18 +49,14 @@ version = "0.1.5"
 [workspace.dependencies]
 # Internal crates
 arb-primitives = { path = "crates/arb-primitives" }
-arb-blob-client = { path = "crates/arb-consensus/blob-client" }
+arb-crypto = { path = "crates/arb-crypto" }
+arb-replay-abi = { path = "bin/arb-replay-abi" }
 arb-chainspec = { path = "crates/arb-chainspec" }
-arb-consensus-db = { path = "crates/arb-consensus/db" }
 arb-context = { path = "crates/arb-context" }
 arb-da-provider = { path = "crates/arb-consensus/da-provider" }
-arb-da-provider-rpc-client = { path = "crates/arb-consensus/da-provider/rpc-client" }
 arb-math = { path = "crates/arb-math" }
 arb-mel = { path = "crates/arb-consensus/mel" }
-arb-mel-db = { path = "crates/arb-consensus/mel/db" }
-arb-mel-types = { path = "crates/arb-consensus/mel/types" }
 arb-parent-chain-client = { path = "crates/arb-consensus/parent-chain-client" }
-arb-mel-runner = { path = "crates/arb-consensus/mel/runner" }
 arb-storage = { path = "crates/arb-storage" }
 arb-storage-errors = { path = "crates/arb-storage-errors" }
 arb-errors = { path = "crates/arb-errors" }
@@ -67,8 +64,10 @@ arb-evm = { path = "crates/arb-evm" }
 arb-precompiles = { path = "crates/arb-precompiles" }
 arb-node = { path = "crates/arb-node" }
 arb-payload = { path = "crates/arb-payload" }
+arb-chain-state = { path = "crates/arb-chain-state" }
 arb-rpc = { path = "crates/arb-rpc" }
 arb-txpool = { path = "crates/arb-txpool" }
+arb-wavmio = { path = "crates/arb-wavmio" }
 
 arb-stylus = { path = "crates/arb-stylus" }
 arb-executor-tests = { path = "crates/arb-executor-tests" }
@@ -77,6 +76,9 @@ arb-test-harness = { path = "crates/arb-test-harness" }
 arb-spec-tests = { path = "crates/arb-spec-tests" }
 arbos = { path = "crates/arbos" }
 arbos-types = { path = "crates/arbos-types" }
+arb-geth-freezer = { path = "crates/geth-freezer" }
+mel0-chain-storage = { path = "crates/mel0/chain-storage" }
+mel0-recording = { path = "crates/mel0/recording" }
 
 # Reth SDK (official)
 reth = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
@@ -88,6 +90,7 @@ reth-execution-errors = { git = "https://github.com/paradigmxyz/reth.git", tag =
 reth-execution-types = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-libmdbx = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-network = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
+reth-network-peers = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-node-api = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-node-builder = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-node-core = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
@@ -105,6 +108,7 @@ reth-trie = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-trie-common = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-db = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-db-api = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
+reth-db-common = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-rpc = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-rpc-api = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-rpc-builder = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
@@ -123,7 +127,6 @@ reth-tracing = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0"
 reth-ethereum = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-ethereum-primitives = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-node-ethereum = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
-reth-ethereum-cli = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-codecs = { version = "0.1.0", default-features = false }
 reth-rpc-convert = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-rpc-server-types = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
@@ -159,9 +162,10 @@ alloy-rlp = { version = "0.3", features = ["derive"] }
 alloy-rpc-client = { version = "1.8.2" }
 alloy-rpc-types = { version = "1.8.2" }
 alloy-rpc-types-beacon = { version = "1.8.2" }
-alloy-rpc-types-engine = { version = "1.8.2" }
+alloy-rpc-types-engine = { version = "1.8.2", default-features = false }
 alloy-rpc-types-trace = { version = "1.8.2" }
 alloy-serde = { version = "1.8.2" }
+alloy-json-rpc = { version = "1.8.2" }
 alloy-transport = { version = "1.8.2" }
 alloy-sol-types = { version = "1.5.6" }
 alloy-trie = { version = "0.9.4" }
@@ -195,8 +199,10 @@ crossbeam-channel = { version = "0.5" }
 futures = { version = "0.3" }
 c-kzg = { version = "2.1.7" }
 thiserror = { version = "2" }
+snap = { version = "1.1" }
 serde = { version = "1" }
 serde_json = { version = "1" }
+tower = { version = "0.5" }
 tokio = { version = "1" }
 tracing = { version = "0.1" }
 rustc-hash = { version = "2.1" }
@@ -235,15 +241,14 @@ wiremock = { version = "0.6" }
 
 # Nitro repo dependencies
 nitro-arbutil = { package = "arbutil", path = "../crates/arbutil" }
-nitro-brotli = { package = "brotli", path = "../crates/brotli" }
-nitro-prover = { package = "prover", path = "../crates/prover", default-features = false, features = ["cc_brotli"] }
+nitro-brotli = { package = "brotli", path = "../crates/brotli", default-features = false }
+nitro-prover = { package = "prover", path = "../crates/prover", default-features = false }
+caller-env = { path = "../crates/caller-env", default-features = false }
 wasmer = { path = "../crates/tools/wasmer/lib/api", default-features = false }
 wasmer-compiler = { path = "../crates/tools/wasmer/lib/compiler" }
-wasmer-types = { path = "../crates/tools/wasmer/lib/types" }
 
 # Transitive deps for Nitro crates
 tiny-keccak = { version = "2.0.2" }
-wasmparser = { version = "0.121" }
 
 # Test deps
 rstest = { version = "0.26" }
@@ -292,3 +297,8 @@ inherits = "release"
 lto = false
 codegen-units = 256
 incremental = true
+
+[profile.profiling]
+inherits = "release"
+debug = "full"
+strip = "none"

@@ -834,7 +834,7 @@ func (c *SeqCoordinator) update(ctx context.Context) (time.Duration, error) {
 			log.Error("myurl main sequencer, but no sequencer exists")
 			return c.noRedisError(), nil
 		}
-		processedMessages, err := c.streamer.GetProcessedMessageCount()
+		processedMessages, err := c.streamer.GetProcessedMessageCount(ctx)
 		if err != nil {
 			log.Warn("coordinator: failed to read processed message count", "err", err)
 			processedMessages = 0
@@ -863,7 +863,7 @@ func (c *SeqCoordinator) update(ctx context.Context) (time.Duration, error) {
 			}
 			// This should be redundant now that even non-primary sequencers broadcast over the feed,
 			// but the backlog efficiently deduplicates messages, so better safe than sorry.
-			err = c.streamer.PopulateFeedBacklog(ctx)
+			err = c.streamer.PopulateFeedBacklog()
 			if err != nil {
 				log.Warn("failed to populate the feed backlog on lockout acquisition", "err", err)
 			}

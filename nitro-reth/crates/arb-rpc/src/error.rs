@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! RPC error types for the arb-rpc handlers.
 //!
 //! Mirrors reth's `reth-engine-api/src/error.rs` pattern: every variant
@@ -77,19 +79,13 @@ impl RpcError {
 impl From<MelProviderError> for RpcError {
     fn from(err: MelProviderError) -> Self {
         match err {
-            // Nitro sentinels: the message MUST reach the wire verbatim so the
-            // client's `strings.Contains(err.Error(), sentinel)` can re-inflate the
-            // typed error, and BOLD's state provider can match "not found" in the
-            // batch-metadata bounds message. Route through an on-wire (non-redacted)
-            // variant that adds no prefix.
-            MelProviderError::AccumulatorMismatch
-            | MelProviderError::FindDelayedNotImplemented
-            | MelProviderError::DelayedMessageOutOfBounds { .. }
-            | MelProviderError::BatchMetadataNotFound { .. }
-            | MelProviderError::MessageOriginNotFound => RpcError::InvalidParams(err.to_string()),
             MelProviderError::NotFound(msg) => RpcError::NotFound(msg),
-            // Internal backing failures (DB read, L1 fetch, extraction): redacted.
+            // Genuine backing failures (DB read, L1 fetch, extraction) may carry
+            // sensitive detail, so they stay redacted like any other internal error.
             MelProviderError::Backing(msg) => RpcError::Internal(msg),
+            // Unlike `Backing`, this variant's message is a Go/Rust wire contract
+            // clients match on, so it must reach the wire verbatim.
+            MelProviderError::Unsupported(msg) => RpcError::InvalidParams(msg),
         }
     }
 }
@@ -172,21 +168,13 @@ mod tests {
     }
 
     #[test]
-    fn accumulator_mismatch_reaches_wire_verbatim() {
-        let obj = into_obj(MelProviderError::AccumulatorMismatch.into());
-        assert!(
-            obj.message()
-                .contains("delayed message accumulator mismatch")
-        );
-    }
-
-    #[test]
-    fn find_delayed_not_implemented_reaches_wire_verbatim() {
-        let obj = into_obj(MelProviderError::FindDelayedNotImplemented.into());
-        assert!(
-            obj.message()
-                .contains("FindParentChainBlockContainingDelayed is not implemented by MEL")
-        );
+    fn mel_unsupported_reaches_wire_verbatim() {
+        // The stub's message is the Go/Rust wire contract (see error.rs's
+        // `From<MelProviderError> for RpcError`), so it must not be redacted.
+        let obj =
+            into_obj(MelProviderError::Unsupported("getProofData not yet supported".into()).into());
+        assert_eq!(obj.code(), INVALID_PARAMS_CODE);
+        assert!(obj.message().contains("getProofData not yet supported"));
     }
 
     #[test]

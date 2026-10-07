@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use arb_storage::StorageError;
 
 use crate::address_set::AddressSetError;
@@ -32,4 +34,26 @@ pub enum L1PricingError {
     /// monotonic window `[last_update_time, current_time]`.
     #[error("invalid update time")]
     InvalidUpdateTime,
+
+    /// The batch posting report update is not ported for ArbOS 0 and 1.
+    #[error("L1 pricing update is not supported on ArbOS version {0}")]
+    UnsupportedArbosVersion(u64),
+
+    /// The adjusted price per unit does not fit in 256 bits. Go's
+    /// `StorageBackedBigUint.SetChecked` rejects this too.
+    #[error("overflow setting L1 pricing price per unit")]
+    PricePerUnitOverflow,
+
+    /// `adjust_price_per_unit` divides by inertia and equilibration units,
+    /// which Go panics on when zero.
+    #[error("division by zero in L1 pricing update")]
+    DivisionByZero,
+
+    /// A payout exceeded the tracked `l1_fees_available`.
+    #[error("insufficient L1 fees available")]
+    InsufficientL1FeesAvailable,
+
+    /// A payment from the L1 pricer funds pool failed.
+    #[error(transparent)]
+    Balance(#[from] crate::util::BalanceError),
 }

@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 mod error;
 mod gas_constraint;
 mod model;
@@ -35,10 +37,6 @@ const MULTI_GAS_BASE_FEES_KEY: &[u8] = &[2];
 pub const GETH_BLOCK_GAS_LIMIT: u64 = 1 << 50;
 pub const GAS_CONSTRAINTS_MAX_NUM: u64 = 20;
 pub const MAX_PRICING_EXPONENT_BIPS: u64 = 85_000;
-
-// EIP-2200 storage costs.
-pub const STORAGE_READ_COST: u64 = 800; // SloadGasEIP2200
-pub const STORAGE_WRITE_COST: u64 = 20_000; // SstoreSetGasEIP2200
 
 // Initial values.
 pub const INITIAL_SPEED_LIMIT_PER_SECOND_V0: u64 = 1_000_000;

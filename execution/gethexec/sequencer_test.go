@@ -12,10 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
 
 	"github.com/offchainlabs/nitro/execution"
+	"github.com/offchainlabs/nitro/util/changefeed/changefeedtest"
 	"github.com/offchainlabs/nitro/util/headerreader"
 )
 
@@ -102,7 +104,10 @@ func TestEndSequencingDelayedCommitOutcome(t *testing.T) {
 
 	t.Run("failed commit leaves message queued", func(t *testing.T) {
 		seq := newSequencerWithPendingDelayedCommit(t)
+		changed, unsubscribe := seq.execEngine.SubscribeWaitingForFilteredTx(t)
+		defer unsubscribe()
 		seq.EndSequencing(context.Background(), errors.New("durable write failed"))
+		changefeedtest.RequireNoSignal(t, changed, "halt state after a failed commit")
 		if seq.pendingDelayedMsgCommit {
 			t.Error("pendingDelayedMsgCommit should be cleared")
 		}
@@ -116,7 +121,10 @@ func TestEndSequencingDelayedCommitOutcome(t *testing.T) {
 
 	t.Run("successful commit pops message", func(t *testing.T) {
 		seq := newSequencerWithPendingDelayedCommit(t)
+		changed, unsubscribe := seq.execEngine.SubscribeWaitingForFilteredTx(t)
+		defer unsubscribe()
 		seq.EndSequencing(context.Background(), nil)
+		changefeedtest.RequireSignal(t, changed, "halt resolved by a successful commit")
 		if seq.pendingDelayedMsgCommit {
 			t.Error("pendingDelayedMsgCommit should be cleared")
 		}
@@ -485,6 +493,35 @@ func TestFailQueuedItemsResolvesAllQueues(t *testing.T) {
 	}
 }
 
+// TestPausedSequencerTakesNoDelayedTurn fails loudly if the check regresses: the engine has no
+// chain, so a delayed turn panics instead of returning.
+func TestPausedSequencerTakesNoDelayedTurn(t *testing.T) {
+	engine := &ExecutionEngine{}
+	engine.delayedMsgs.Push(&delayedMsg{msgIdx: 7})
+	configFetcher := func() *SequencerConfig { c := DefaultSequencerConfig; return &c }
+	seq, err := NewSequencer(engine, nil, configFetcher, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seq.IsActive() {
+		t.Fatal("a freshly constructed sequencer should be paused")
+	}
+
+	sequencedMsg, wait := seq.StartSequencing(context.Background())
+	if sequencedMsg != nil {
+		t.Error("paused sequencer sequenced a delayed message")
+	}
+	if wait == 0 {
+		t.Error("paused sequencer returned a zero wait, which hot-spins the sequencing loop")
+	}
+	if seq.execEngine.delayedMsgs.Len() != 1 {
+		t.Error("delayed message should stay queued while paused")
+	}
+	if seq.sequencingState.lastTurn != noSequencingTurn {
+		t.Errorf("lastTurn = %v, want noSequencingTurn", seq.sequencingState.lastTurn)
+	}
+}
+
 func TestSequencerDoesntBlockWithoutTransactions(t *testing.T) {
 	engine := &ExecutionEngine{}
 	configFetcher := func() *SequencerConfig { c := DefaultSequencerConfig; return &c }
@@ -492,6 +529,7 @@ func TestSequencerDoesntBlockWithoutTransactions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	seq.Activate() // without this the paused sequencer returns before the turn decision
 
 	done := make(chan time.Duration, 1)
 	go func() {
@@ -506,5 +544,43 @@ func TestSequencerDoesntBlockWithoutTransactions(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("StartSequencing blocked without transactions")
+	}
+}
+
+func TestDeactivationResetsFilteredTxWaitMetric(t *testing.T) {
+	for name, deactivate := range map[string]func(*Sequencer){
+		"Pause": func(seq *Sequencer) { seq.Pause() },
+		"ForwardTo": func(seq *Sequencer) {
+			if err := seq.ForwardTo("http://127.0.0.1:1"); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			engine := &ExecutionEngine{}
+			configFetcher := func() *SequencerConfig { c := DefaultSequencerConfig; return &c }
+			seq, err := NewSequencer(engine, nil, configFetcher, nil, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seq.StopWaiter.Start(context.Background(), seq)
+			defer seq.StopWaiter.StopOnly()
+			seq.Activate()
+			haltFilteredTx(engine, []common.Hash{{1}})
+			engine.delayedMsgsMutex.Lock()
+			engine.waitingForFilteredTx.FirstSeen = time.Now().Add(-time.Minute)
+			engine.delayedMsgsMutex.Unlock()
+			engine.updateFilteredTxWaitMetric()
+			if got := delayedSequencerFilteredTxWaitSeconds.Snapshot().Value(); got < 60 {
+				t.Fatalf("while halted: filtered_tx_wait_seconds=%d, want at least 60", got)
+			}
+			deactivate(seq)
+			if seq.IsActive() {
+				t.Fatal("sequencer still active")
+			}
+			if got := delayedSequencerFilteredTxWaitSeconds.Snapshot().Value(); got != 0 {
+				t.Fatalf("after %s: filtered_tx_wait_seconds=%d, want 0", name, got)
+			}
+		})
 	}
 }

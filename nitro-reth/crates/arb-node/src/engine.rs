@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Custom engine orchestrator builder that exposes the tree sender.
 //!
 //! This is a thin wrapper around reth's `build_engine_orchestrator` pattern

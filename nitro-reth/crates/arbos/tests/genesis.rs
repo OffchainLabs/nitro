@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_primitives::{B256, U256, address};
 use arb_test_utils::ArbosHarness;
 use arbos::{
@@ -94,9 +96,9 @@ fn sepolia_genesis_file_parses() {
         .join("arbitrum-sepolia.json");
     let bytes = std::fs::read(&path).expect("read genesis file");
     let json: serde_json::Value = serde_json::from_slice(&bytes).expect("parse JSON");
-    assert_eq!(json["config"]["chainId"], 421614);
-    assert!(json["alloc"].is_object());
-    let alloc = json["alloc"].as_object().unwrap();
+    assert_eq!(json["chain-config"]["chainId"], 421614);
+    assert!(json["genesis"]["alloc"].is_object());
+    let alloc = json["genesis"]["alloc"].as_object().unwrap();
     let arb_state = alloc
         .get("a4b05fffffffffffffffffffffffffffffffffff")
         .expect("ArbOS state account present");

@@ -1,13 +1,19 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use std::sync::Arc;
 
 use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
 use alloy_primitives::{Address, B256, Log, U256};
 use alloy_sol_types::{SolEvent, SolInterface};
 use arb_context::ArbPrecompileCtx;
-use arb_storage::ARBOS_STATE_ADDRESS;
+use arb_storage::{ARBOS_STATE_ADDRESS, STORAGE_READ_GAS};
 use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
 
-use crate::{ArbPrecompileError, interfaces::IArbNativeTokenManager};
+use crate::{
+    ArbPrecompileError,
+    gas::{LOG_DATA_GAS, LOG_TOPIC_GAS, WARM_SLOAD_GAS},
+    interfaces::IArbNativeTokenManager,
+};
 
 /// ArbNativeTokenManager precompile address (0x73).
 pub const ARBNATIVETOKENMANAGER_ADDRESS: Address = Address::new([
@@ -15,13 +21,22 @@ pub const ARBNATIVETOKENMANAGER_ADDRESS: Address = Address::new([
     0x00, 0x00, 0x00, 0x73,
 ]);
 
-const SLOAD_GAS: u64 = 800;
+pub fn native_token_minted_topic() -> B256 {
+    IArbNativeTokenManager::NativeTokenMinted::SIGNATURE_HASH
+}
+
+pub fn native_token_burned_topic() -> B256 {
+    IArbNativeTokenManager::NativeTokenBurned::SIGNATURE_HASH
+}
+
+/// `params.CallValueTransferGas` (no arbutil counterpart).
+const CALL_VALUE_TRANSFER_GAS: u64 = 9_000;
 
 /// Gas cost for mint/burn: WarmStorageReadCost + CallValueTransferGas.
-const MINT_BURN_GAS: u64 = 100 + 9000;
+const MINT_BURN_GAS: u64 = WARM_SLOAD_GAS + CALL_VALUE_TRANSFER_GAS;
 
 /// LOG2 with one 32-byte data word: base + 2 topics + data.
-const EVENT_GAS: u64 = 375 + 2 * 375 + 8 * 32;
+const EVENT_GAS: u64 = 3 * LOG_TOPIC_GAS + 32 * LOG_DATA_GAS;
 
 pub fn create_arbnativetokenmanager_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
     DynPrecompile::new_stateful(
@@ -134,7 +149,7 @@ fn handle_mint(
         event_data.into(),
     ));
 
-    crate::charge_storage_read(gas_used, ctx, SLOAD_GAS);
+    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
     crate::charge_computation(gas_used, ctx, MINT_BURN_GAS);
     crate::charge_history_growth(gas_used, ctx, EVENT_GAS);
     Ok(PrecompileOutput::new(
@@ -164,7 +179,7 @@ fn handle_burn(
     let current_balance = acct.data.info.balance;
 
     if current_balance < amount {
-        crate::charge_storage_read(gas_used, ctx, SLOAD_GAS);
+        crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
         crate::charge_computation(gas_used, ctx, MINT_BURN_GAS);
         return Ok(PrecompileOutput::new_reverted(
             (*gas_used).min(gas_limit),
@@ -189,7 +204,7 @@ fn handle_burn(
         event_data.into(),
     ));
 
-    crate::charge_storage_read(gas_used, ctx, SLOAD_GAS);
+    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
     crate::charge_computation(gas_used, ctx, MINT_BURN_GAS);
     crate::charge_history_growth(gas_used, ctx, EVENT_GAS);
     Ok(PrecompileOutput::new(

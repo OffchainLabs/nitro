@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"regexp"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -83,10 +82,9 @@ type TxForwarder struct {
 	healthErr     error
 	healthChecked time.Time
 
-	targets               []string
-	rpcClients            []*rpc.Client
-	ethClients            []*ethclient.Client
-	tryNewForwarderErrors *regexp.Regexp
+	targets    []string
+	rpcClients []*rpc.Client
+	ethClients []*ethclient.Client
 }
 
 func NewForwarder(targets []string, config *ForwarderConfig) *TxForwarder {
@@ -109,10 +107,9 @@ func NewForwarder(targets []string, config *ForwarderConfig) *TxForwarder {
 		ExpectContinueTimeout: 1 * time.Second,
 	}
 	return &TxForwarder{
-		targets:               targets,
-		timeout:               config.ConnectionTimeout,
-		transport:             transport,
-		tryNewForwarderErrors: regexp.MustCompile(`(?i)(^http:|^json:|^i/0|timeout exceeded|no such host)`),
+		targets:   targets,
+		timeout:   config.ConnectionTimeout,
+		transport: transport,
 	}
 }
 
@@ -139,9 +136,9 @@ func (f *TxForwarder) PublishTransaction(inctx context.Context, tx *types.Transa
 		if err == nil {
 			return nil
 		}
-		if !f.tryNewForwarderErrors.MatchString(err.Error()) {
-			log.Warn("error forwarding transaction, returning error to client without trying other targets", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err)
-			return err
+		if returnErr := terminalError(ctx, err); returnErr != nil {
+			log.Warn("error forwarding transaction, returning error to client without trying other targets", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err, "returning", returnErr)
+			return returnErr
 		}
 		log.Warn("error forwarding transaction, trying next target if available", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err)
 	}
@@ -160,9 +157,9 @@ func (f *TxForwarder) PublishExpressLaneTransaction(inctx context.Context, msg *
 		if err == nil {
 			return nil
 		}
-		if !f.tryNewForwarderErrors.MatchString(err.Error()) {
-			log.Warn("error forwarding express lane transaction, returning error to client without trying other targets", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err)
-			return err
+		if returnErr := terminalError(ctx, err); returnErr != nil {
+			log.Warn("error forwarding express lane transaction, returning error to client without trying other targets", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err, "returning", returnErr)
+			return returnErr
 		}
 		log.Warn("error forwarding express lane transaction, trying next target if available", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err)
 	}
@@ -189,9 +186,9 @@ func (f *TxForwarder) PublishAuctionResolutionTransaction(inctx context.Context,
 		if err == nil {
 			return nil
 		}
-		if !f.tryNewForwarderErrors.MatchString(err.Error()) {
-			log.Warn("error forwarding auction resolution transaction, returning error to client without trying other targets", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err)
-			return err
+		if returnErr := terminalError(ctx, err); returnErr != nil {
+			log.Warn("error forwarding auction resolution transaction, returning error to client without trying other targets", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err, "returning", returnErr)
+			return returnErr
 		}
 		log.Warn("error forwarding auction resolution transaction, trying next target if available", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err)
 	}
@@ -285,6 +282,27 @@ func (f *TxForwarder) PrimaryTarget() string {
 		return ""
 	}
 	return f.targets[0]
+}
+
+// terminalError returns nil when the next target should be tried. An rpc.Error is the peer's answer
+// to the request, not a failure to reach it, so no other target should be offered the submission,
+// unless the peer answered that it isn't sequencing.
+func terminalError(ctx context.Context, err error) error {
+	var answer rpc.Error
+	if errors.As(err, &answer) && !isNoSequencerAnswer(answer) {
+		return answer
+	}
+
+	// Nothing reachable in time, and err may embed the target URL and its credentials.
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+
+	return nil
+}
+
+func isNoSequencerAnswer(answer rpc.Error) bool {
+	return answer.ErrorCode() == noSequencerErrorCode && answer.Error() == ErrNoSequencer.Error()
 }
 
 type TxDropper struct{}

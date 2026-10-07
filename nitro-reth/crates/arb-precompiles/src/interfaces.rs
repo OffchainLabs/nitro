@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Compile-time ABI for the Arbitrum precompiles, generated from the pinned
 //! `nitro-precompile-interfaces` and `nitro-contracts` submodules via `sol!`.
 

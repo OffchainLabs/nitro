@@ -6,8 +6,8 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/broadcaster/message"
@@ -554,10 +554,46 @@ func TestBacklogSizeInBytesReleasesLockOnError(t *testing.T) {
 	})
 }
 
-// TestBacklogRaceConditionFlaky performs read & write operations in separate
-// goroutines to ensure that the backlog does not have race conditions. The
-// `go test -race` command can be used to test this.
-func TestBacklogRaceConditionFlaky(t *testing.T) {
+// Get clamps start up to head.Start(), which can leave start past an end read from an empty
+// tail. Without the bounds check, backlogSegment.Get's index math underflows into a panic.
+func TestBacklogGetEmptyTailAfterHeadPruned(t *testing.T) {
+	b := &backlog{config: func() *Config { return &DefaultTestConfig }}
+	b.lookupByIndex = containers.SyncMap[uint64, *backlogSegment]{}
+
+	head := newBacklogSegment()
+	head.messages = message.CreateDummyBroadcastMessages([]arbutil.MessageIndex{2})
+	tail := newBacklogSegment()
+	head.nextSegment.Store(tail)
+	b.head.Store(head)
+	b.tail.Store(tail)
+
+	_, err := b.Get(0, 0)
+	if !errors.Is(err, errOutOfBounds) {
+		t.Fatalf("expected errOutOfBounds, got %v", err)
+	}
+}
+
+// TestBacklogRaceCondition performs read, write and delete operations in
+// separate goroutines to ensure that the backlog does not have race
+// conditions. The `go test -race` command can be used to test this.
+//
+// The goroutines are not synchronised with each other, so a read can run
+// before, during or after the appends and deletes that overlap its range. Each
+// read is therefore checked against the progress the writer and deleter have
+// published, see checkConcurrentGet, instead of against a fixed schedule. A
+// single pass only samples a few interleavings and the rarest known race shows
+// up about once in a few thousand, so the scenario is repeated. A pass takes
+// well under a millisecond.
+func TestBacklogRaceCondition(t *testing.T) {
+	for range 10_000 {
+		if t.Failed() {
+			return
+		}
+		testBacklogRaceCondition(t)
+	}
+}
+
+func testBacklogRaceCondition(t *testing.T) {
 	indexes := []arbutil.MessageIndex{40, 41, 42, 43, 44, 45, 46}
 	b, err := createDummyBacklog(indexes)
 	if err != nil {
@@ -565,61 +601,98 @@ func TestBacklogRaceConditionFlaky(t *testing.T) {
 	}
 
 	wg := sync.WaitGroup{}
-	newIndexes := []arbutil.MessageIndex{47, 48, 49, 50, 51, 52, 53, 54, 55}
+
+	// The writer and deleter publish their progress so readers can tell which
+	// messages must be readable and which may already be gone.
+	var lastAppended, lastConfirmed atomic.Uint64
+	lastAppended.Store(uint64(indexes[len(indexes)-1]))
 
 	// Write to backlog in goroutine
 	wg.Add(1)
-	errs := make(chan error, 15)
-	go func(_t *testing.T, b *backlog) {
+	go func() {
 		defer wg.Done()
-		for _, i := range newIndexes {
-			bm := message.CreateDummyBroadcastMessage([]arbutil.MessageIndex{i})
-			err := b.Append(bm)
-			errs <- err
-			if err != nil {
+		for _, i := range []uint64{47, 48, 49, 50, 51, 52, 53, 54, 55} {
+			bm := message.CreateDummyBroadcastMessage([]arbutil.MessageIndex{arbutil.MessageIndex(i)})
+			if err := b.Append(bm); err != nil {
+				t.Errorf("error appending message %d: %s", i, err)
 				return
 			}
-			time.Sleep(time.Millisecond)
+			lastAppended.Store(i)
 		}
-	}(t, b)
+	}()
 
-	// Read from backlog in goroutine
-	wg.Add(1)
-	go func(t *testing.T, b *backlog) {
-		defer wg.Done()
-		for _, i := range []uint64{42, 43, 44, 45, 46, 47} {
-			bm, err := b.Get(i, i+1)
-			errs <- err
-			if err != nil {
-				return
-			} else {
-				validateBroadcastMessage(t, bm, 2, i, i+1)
+	// Read from backlog in goroutines, like several feed clients catching up
+	// at the same time.
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := uint64(40); i < 55; i++ {
+				checkConcurrentGet(t, b, &lastAppended, &lastConfirmed, i, i+1)
 			}
-			time.Sleep(2 * time.Millisecond)
-		}
-	}(t, b)
+		}()
+	}
 
 	// Delete from backlog in goroutine. This is normally done via Append with
 	// a confirmed sequence number, using delete method for simplicity in test.
+	// Only preloaded messages are confirmed, so every delete is valid however
+	// far the writer has got, and 46 is never deleted.
 	wg.Add(1)
-	go func(_t *testing.T, b *backlog) {
+	go func() {
 		defer wg.Done()
-		for _, i := range []uint64{40, 43, 47} {
+		for _, i := range []uint64{40, 43, 45} {
+			lastConfirmed.Store(i)
 			b.delete(i)
-			time.Sleep(10 * time.Millisecond)
 		}
-	}(t, b)
+	}()
 
-	// Wait for all goroutines to finish or return errors
 	wg.Wait()
-	close(errs)
-	for err = range errs {
+	// Messages up to 45 were deleted, 46 onwards remain.
+	validateBacklog(t, b, 10, 46, 55, []arbutil.MessageIndex{46, 47, 48, 49, 50, 51, 52, 53, 54, 55})
+}
 
-		if err != nil {
-			t.Fatalf("unexpected error: %s", err)
+// checkConcurrentGet reads start to end while other goroutines append and
+// delete, and checks the result against the progress they published around
+// the call:
+//   - The only acceptable error is errOutOfBounds, and only if end had not been
+//     appended before the call or a delete of start or a later message had
+//     begun by the time the call returned. Otherwise the messages were there
+//     for the whole call and must have been returned.
+//   - A successful read must return the consecutive messages up to end. It
+//     starts at start, or later only if such a delete had begun, in which case
+//     it starts at the head the call saw, which is at most confirmed+1.
+func checkConcurrentGet(t *testing.T, b *backlog, lastAppended, lastConfirmed *atomic.Uint64, start, end uint64) {
+	t.Helper()
+	appended := lastAppended.Load()
+	bm, err := b.Get(start, end)
+	confirmed := lastConfirmed.Load()
+
+	if err != nil {
+		if !errors.Is(err, errOutOfBounds) {
+			t.Errorf("Get(%d, %d): unexpected error: %s", start, end, err)
+		} else if end <= appended && confirmed < start {
+			t.Errorf("Get(%d, %d): out of bounds although the messages were present (last appended %d, last confirmed %d)", start, end, appended, confirmed)
 		}
+		return
 	}
-	// Messages up to 47 were deleted. However the segment that 47 was in is
-	// kept, which is why the backlog starts at 46.
-	validateBacklog(t, b, 8, 48, 55, newIndexes[1:])
+	if len(bm.Messages) == 0 {
+		t.Errorf("Get(%d, %d): no messages returned", start, end)
+		return
+	}
+	first := uint64(bm.Messages[0].SequenceNumber)
+	if first < start || first > arbmath.MaxInt(start, confirmed+1) {
+		t.Errorf("Get(%d, %d): first message %d is neither start nor the head left by a delete (last confirmed %d)", start, end, first, confirmed)
+		return
+	}
+	if uint64(len(bm.Messages)) != end-first+1 {
+		t.Errorf("Get(%d, %d): got %d messages from %d, expected %d", start, end, len(bm.Messages), first, end-first+1)
+		return
+	}
+	want := first
+	for _, msg := range bm.Messages {
+		if uint64(msg.SequenceNumber) != want {
+			t.Errorf("Get(%d, %d): expected message %d, got %d", start, end, want, msg.SequenceNumber)
+		}
+		want++
+	}
 }

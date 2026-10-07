@@ -8,12 +8,12 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
-alloy-consensus = { workspace = true, features = ["std"] }
+alloy-consensus = { workspace = true, features = ["k256", "std"] }
 alloy-eips = { workspace = true }
 alloy-evm = { workspace = true }
 alloy-primitives = { workspace = true, features = ["std"] }
 alloy-rlp = { workspace = true, features = ["derive"] }
-alloy-rpc-types-engine = { workspace = true }
+alloy-rpc-types-engine = { workspace = true, features = ["std", "serde"] }
 arb-alloy-consensus = { workspace = true }
 arb-chainspec = { workspace = true }
 arb-context = { workspace = true }

@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Differential test for multi-gas pricing under ACTIVE constraints.
 //!
 //! Boots a fresh `NitroDocker` + `ArbrethProcess` pair (NOT shared, because the

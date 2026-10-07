@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Error types raised by the Stylus runtime.
 //!
 //! All public APIs return [`StylusError`]. Host-function failures and
@@ -6,6 +8,7 @@
 //! frame) and callers benefit from a single match site.
 
 use thiserror::Error;
+#[cfg(not(target_family = "wasm"))]
 use wasmer::MemoryAccessError;
 
 /// All failure modes raised by the Stylus runtime.
@@ -13,6 +16,8 @@ use wasmer::MemoryAccessError;
 pub enum StylusError {
     /// WASM linear-memory access (read/write) failed, typically because a
     /// host function received an out-of-bounds pointer from the program.
+    /// Only raised by the native (wasmer-backed) engine.
+    #[cfg(not(target_family = "wasm"))]
     #[error("memory access failed: {0}")]
     Memory(#[from] MemoryAccessError),
 
@@ -37,6 +42,12 @@ pub enum StylusError {
     /// `UserOutcome::OutOfInk`.
     #[error("out of ink")]
     OutOfInk,
+
+    /// The per-call storage cache would exceed its slot cap
+    /// (`EvmData::storage_cache_limit`, a node-side limit). Surfaces as
+    /// `UserOutcome::StorageCacheLimitExceeded`.
+    #[error("storage cache limit exceeded")]
+    StorageCacheLimitExceeded,
 
     /// The program returned voluntarily via `exit_early(status)`. A
     /// non-zero status is reported as `UserOutcome::Revert`.

@@ -29,7 +29,6 @@ import (
 	"github.com/ethereum/go-ethereum/rlp"
 
 	"github.com/offchainlabs/nitro/arbnode/db/schema"
-	"github.com/offchainlabs/nitro/arbnode/mel"
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/broadcastclient"
@@ -39,6 +38,7 @@ import (
 	"github.com/offchainlabs/nitro/staker"
 	"github.com/offchainlabs/nitro/util"
 	"github.com/offchainlabs/nitro/util/arbmath"
+	"github.com/offchainlabs/nitro/util/changefeed"
 	"github.com/offchainlabs/nitro/util/containers"
 	"github.com/offchainlabs/nitro/util/sharedmetrics"
 	"github.com/offchainlabs/nitro/util/stopwaiter"
@@ -80,6 +80,7 @@ type TransactionStreamer struct {
 	blockProductionMutex sync.Mutex
 	reorgMutex           sync.RWMutex
 	newMessageNotifier   chan struct{}
+	messageCountFeed     changefeed.Feed
 
 	nextAllowedFeedReorgLog time.Time
 
@@ -99,15 +100,18 @@ type TransactionStreamer struct {
 	// (e.g. during sync, broadcast-feed lead, or inbox reorg windows). Single-goroutine
 	// access via the executeMessages loop, so no lock is needed.
 	accNotFoundErrHandler *util.EphemeralErrorHandler
+	// Keeps a node whose init message never arrives from holding silently.
+	emptyConsensusHandler *util.EphemeralErrorHandler
 }
 
 type TransactionStreamerConfig struct {
-	MaxBroadcasterQueueSize     int           `koanf:"max-broadcaster-queue-size"`
-	MaxReorgResequenceDepth     int64         `koanf:"max-reorg-resequence-depth" reload:"hot"`
-	ExecuteMessageLoopDelay     time.Duration `koanf:"execute-message-loop-delay" reload:"hot"`
-	SyncTillBlock               uint64        `koanf:"sync-till-block"`
-	TrackBlockMetadataFrom      uint64        `koanf:"track-block-metadata-from"`
-	ShutdownOnBlockhashMismatch bool          `koanf:"shutdown-on-blockhash-mismatch"`
+	MaxBroadcasterQueueSize     int                                `koanf:"max-broadcaster-queue-size"`
+	MaxReorgResequenceDepth     int64                              `koanf:"max-reorg-resequence-depth" reload:"hot"`
+	ExecuteMessageLoopDelay     time.Duration                      `koanf:"execute-message-loop-delay" reload:"hot"`
+	SyncTillBlock               uint64                             `koanf:"sync-till-block"`
+	TrackBlockMetadataFrom      uint64                             `koanf:"track-block-metadata-from"`
+	ShutdownOnBlockhashMismatch bool                               `koanf:"shutdown-on-blockhash-mismatch"`
+	Dangerous                   TransactionStreamerDangerousConfig `koanf:"dangerous"`
 }
 
 type TransactionStreamerConfigFetcher func() *TransactionStreamerConfig
@@ -119,6 +123,7 @@ var DefaultTransactionStreamerConfig = TransactionStreamerConfig{
 	SyncTillBlock:               0,
 	TrackBlockMetadataFrom:      0,
 	ShutdownOnBlockhashMismatch: true,
+	Dangerous:                   DefaultTransactionStreamerDangerousConfig,
 }
 
 var TestTransactionStreamerConfig = TransactionStreamerConfig{
@@ -128,6 +133,7 @@ var TestTransactionStreamerConfig = TransactionStreamerConfig{
 	SyncTillBlock:               0,
 	TrackBlockMetadataFrom:      0,
 	ShutdownOnBlockhashMismatch: false,
+	Dangerous:                   DefaultTransactionStreamerDangerousConfig,
 }
 
 func TransactionStreamerConfigAddOptions(prefix string, f *pflag.FlagSet) {
@@ -137,6 +143,19 @@ func TransactionStreamerConfigAddOptions(prefix string, f *pflag.FlagSet) {
 	f.Uint64(prefix+".sync-till-block", DefaultTransactionStreamerConfig.SyncTillBlock, "node will not sync past this block")
 	f.Uint64(prefix+".track-block-metadata-from", DefaultTransactionStreamerConfig.TrackBlockMetadataFrom, "block number to start saving blockmetadata, 0 to disable")
 	f.Bool(prefix+".shutdown-on-blockhash-mismatch", DefaultTransactionStreamerConfig.ShutdownOnBlockhashMismatch, "when true (default), on a feed-vs-local block hash mismatch the node refuses to process further messages and shuts down gracefully; set to false only if you trust local execution over the feed and want to keep processing")
+	TransactionStreamerDangerousConfigAddOptions(prefix+".dangerous", f)
+}
+
+type TransactionStreamerDangerousConfig struct {
+	CheckStoredResultBlockhash bool `koanf:"check-stored-result-blockhash"`
+}
+
+var DefaultTransactionStreamerDangerousConfig = TransactionStreamerDangerousConfig{
+	CheckStoredResultBlockhash: false,
+}
+
+func TransactionStreamerDangerousConfigAddOptions(prefix string, f *pflag.FlagSet) {
+	f.Bool(prefix+".check-stored-result-blockhash", DefaultTransactionStreamerDangerousConfig.CheckStoredResultBlockhash, "check block hash against the previously stored message result and stop processing messages in case of mismatch; if the stored result is not available only a warning is logged; dangerous, intended only for debugging")
 }
 
 func NewTransactionStreamer(
@@ -158,8 +177,11 @@ func NewTransactionStreamer(
 		broadcastServer:    broadcastServer,
 		fatalErrChan:       fatalErrChan,
 		config:             config,
-		accNotFoundErrHandler: util.NewEphemeralErrorHandler(
-			5*time.Minute, AccumulatorNotFoundErr.Error(), time.Minute,
+		accNotFoundErrHandler: util.NewEphemeralErrorHandlerWithSentinel(
+			5*time.Minute, AccumulatorNotFoundErr, time.Minute,
+		),
+		emptyConsensusHandler: util.NewEphemeralErrorHandlerWithSentinel(
+			emptyConsensusErrorAfter, errConsensusEmpty, emptyConsensusWarnAfter,
 		),
 	}
 	err := streamer.cleanupInconsistentState()
@@ -176,12 +198,19 @@ type blockHashDBValue struct {
 }
 
 const (
-	BlockHashMismatchLogMsg    = "BlockHash from feed doesn't match locally computed hash. Check feed source."
-	FailedToGetMsgResultFromDB = "Reading message result remotely."
+	BlockHashFromFeedMismatchLogMsg         = "BlockHash from feed doesn't match locally computed hash. Check feed source."
+	BlockHashFromStoredResultMismatchLogMsg = "BlockHash from stored result doesn't match locally computed hash. Refusing to process further messages."
+	FailedToGetMsgResultFromDB              = "Reading message result remotely."
 )
 
 var (
-	ErrNoMessages = errors.New("No messages stored in the database.")
+	ErrNoMessages     = errors.New("No messages stored in the database.")
+	errConsensusEmpty = errors.New("consensus DB has not received the init message")
+)
+
+const (
+	emptyConsensusWarnAfter  = 30 * time.Second
+	emptyConsensusErrorAfter = 5 * time.Minute
 )
 
 // Encodes a uint64 as bytes in a lexically sortable manner for database iteration.
@@ -308,11 +337,20 @@ func (s *TransactionStreamer) ReorgAtAndEndBatch(batch ethdb.Batch, firstMsgIdxR
 	if err != nil {
 		return err
 	}
-	err = batch.Write()
-	if err != nil {
+	if err := s.commitMessageCount(batch); err != nil {
 		return err
 	}
 	s.resequenceReorgedMessages(oldMessages)
+	return nil
+}
+
+// commitMessageCount writes batch and signals the message count subscribers.
+// Every batch that changes the count must commit through commitMessageCount.
+func (s *TransactionStreamer) commitMessageCount(batch ethdb.Batch) error {
+	if err := batch.Write(); err != nil {
+		return err
+	}
+	s.messageCountFeed.Notify()
 	return nil
 }
 
@@ -567,11 +605,7 @@ func (s *TransactionStreamer) GetMessage(msgIdx arbutil.MessageIndex) (*arbostyp
 		if message.DelayedMessagesRead != 0 && s.batchDataProvider != nil {
 			localParentChainBlockNumber, err := s.batchDataProvider.FindParentChainBlockContainingDelayed(ctx, message.DelayedMessagesRead-1)
 			if err != nil {
-				if errors.Is(err, mel.ErrFindDelayedNotImplementedByMEL) {
-					log.Debug("MEL: using BatchMetadata fallback for parent chain block number", "idx", message.DelayedMessagesRead-1)
-				} else {
-					log.Warn("Failed to fetch parent chain block number for delayed message. Will fall back to BatchMetadata", "idx", message.DelayedMessagesRead-1, "err", err)
-				}
+				log.Warn("Failed to fetch parent chain block number for delayed message. Will fall back to BatchMetadata", "idx", message.DelayedMessagesRead-1, "err", err)
 			} else {
 				parentChainBlockNumber = &localParentChainBlockNumber
 			}
@@ -640,6 +674,12 @@ func (s *TransactionStreamer) getMessageWithMetadataAndBlockInfo(msgIdx arbutil.
 	return &msgWithBlockInfo, nil
 }
 
+// SubscribeMessageCount signals every change to the persisted message count,
+// reorgs included, and returns a function that stops delivery.
+func (s *TransactionStreamer) SubscribeMessageCount() (<-chan struct{}, func()) {
+	return s.messageCountFeed.Subscribe()
+}
+
 // Note: if changed to acquire the mutex, some internal users may need to be updated to a non-locking version.
 func (s *TransactionStreamer) GetMessageCount() (arbutil.MessageIndex, error) {
 	countBytes, err := s.db.Get(schema.MessageCountKey)
@@ -665,12 +705,12 @@ func (s *TransactionStreamer) GetHeadMessageIndex() (arbutil.MessageIndex, error
 	return msgCount - 1, nil
 }
 
-func (s *TransactionStreamer) GetProcessedMessageCount() (arbutil.MessageIndex, error) {
+func (s *TransactionStreamer) GetProcessedMessageCount(ctx context.Context) (arbutil.MessageIndex, error) {
 	msgCount, err := s.GetMessageCount()
 	if err != nil {
 		return 0, err
 	}
-	digestedHead, err := s.execClient.HeadMessageIndex().Await(s.GetContext())
+	digestedHead, err := s.execClient.HeadMessageIndex().Await(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -699,20 +739,19 @@ func (s *TransactionStreamer) FeedPendingMessageCount() arbutil.MessageIndex {
 	return arbutil.MessageIndex(firstMsgIdx + uint64(len(s.broadcasterQueuedMessages)))
 }
 
-func (s *TransactionStreamer) AddBroadcastMessages(feedMessages []*message.BroadcastFeedMessage) error {
-	if len(feedMessages) == 0 {
-		return nil
-	}
+func parseBroadcastFeedMessages(feedMessages []*message.BroadcastFeedMessage) (arbutil.MessageIndex, []arbostypes.MessageWithMetadataAndBlockInfo, error) {
 	broadcastFirstMsgIdx := feedMessages[0].SequenceNumber
 	messages := make([]arbostypes.MessageWithMetadataAndBlockInfo, 0, len(feedMessages))
 	expectedMsgIdx := broadcastFirstMsgIdx
 	for _, feedMessage := range feedMessages {
 		if expectedMsgIdx != feedMessage.SequenceNumber {
-			return fmt.Errorf("invalid sequence number %v, expected %v", feedMessage.SequenceNumber, expectedMsgIdx)
+			return 0, nil, fmt.Errorf("invalid sequence number %v, expected %v", feedMessage.SequenceNumber, expectedMsgIdx)
 		}
 		if feedMessage.Message.Message == nil || feedMessage.Message.Message.Header == nil {
-			return fmt.Errorf("invalid feed message at sequence number %v", feedMessage.SequenceNumber)
+			return 0, nil, fmt.Errorf("invalid feed message at sequence number %v", feedMessage.SequenceNumber)
 		}
+		// don't read LegacyBatchGasCost from feed
+		feedMessage.Message.Message.ResetLegacyCostFromBatchStats()
 		msgWithBlockInfo := arbostypes.MessageWithMetadataAndBlockInfo{
 			MessageWithMeta: feedMessage.Message,
 			BlockHash:       feedMessage.BlockHash,
@@ -721,12 +760,91 @@ func (s *TransactionStreamer) AddBroadcastMessages(feedMessages []*message.Broad
 		messages = append(messages, msgWithBlockInfo)
 		expectedMsgIdx++
 	}
+	return broadcastFirstMsgIdx, messages, nil
+}
+
+func (s *TransactionStreamer) AddBroadcastBackfillMessages(feedMessages []*message.BroadcastFeedMessage) (int, error) {
+	if len(feedMessages) == 0 {
+		return 0, nil
+	}
+	firstMsgIdx, messages, err := parseBroadcastFeedMessages(feedMessages)
+	if err != nil {
+		return 0, err
+	}
 
 	s.insertionMutex.Lock()
 	defer s.insertionMutex.Unlock()
 
-	var feedReorg bool
-	var err error
+	if s.broadcasterQueuedMessagesActiveReorg {
+		return 0, broadcastclient.ErrBackfillFeedReorgPending
+	}
+
+	msgCount, err := s.GetMessageCount()
+	if err != nil {
+		return 0, err
+	}
+	if firstMsgIdx > msgCount {
+		// Not contiguous with the database; the backfiller realigns from the message count.
+		return 0, nil
+	}
+
+	// Skip what the database already holds, and refuse a chunk that disagrees with it.
+	numberOfDuplicates, diverged, _, err := s.countDuplicateMessages(firstMsgIdx, messages, nil)
+	if err != nil {
+		return 0, err
+	}
+	if diverged {
+		return 0, fmt.Errorf("%w at message %v", broadcastclient.ErrBackfillDiverged, firstMsgIdx+arbutil.MessageIndex(numberOfDuplicates))
+	}
+	messages = messages[numberOfDuplicates:]
+	firstMsgIdx += arbutil.MessageIndex(numberOfDuplicates)
+	if len(messages) == 0 {
+		return 0, nil
+	}
+
+	// Where the chunk overlaps the queued live feed, the live feed wins: the write stops at the
+	// queue, and addMessagesAndEndBatchImpl splices the queue in from there.
+	if len(s.broadcasterQueuedMessages) > 0 {
+		queueStart := arbutil.MessageIndex(s.broadcasterQueuedMessagesFirstMsgIdx.Load())
+		if queueStart > firstMsgIdx && queueStart < firstMsgIdx+arbutil.MessageIndex(len(messages)) {
+			messages = messages[:queueStart-firstMsgIdx]
+		}
+	}
+
+	oldMessages, err := s.addMessagesAndEndBatchImpl(firstMsgIdx, false, messages, nil)
+	if err != nil {
+		return 0, fmt.Errorf("error adding backfilled broadcaster messages: %w", err)
+	}
+
+	s.resequenceReorgedMessages(oldMessages)
+
+	// Count only the given messages; the write may also have released queued live messages.
+	newCount, err := s.GetMessageCount()
+	if err != nil {
+		return 0, err
+	}
+	if end := firstMsgIdx + arbutil.MessageIndex(len(messages)); newCount > end {
+		newCount = end
+	}
+	if newCount <= firstMsgIdx {
+		return 0, nil
+	}
+	// #nosec G115
+	return int(newCount - firstMsgIdx), nil
+}
+
+func (s *TransactionStreamer) AddBroadcastMessages(feedMessages []*message.BroadcastFeedMessage) error {
+	if len(feedMessages) == 0 {
+		return nil
+	}
+	broadcastFirstMsgIdx, messages, err := parseBroadcastFeedMessages(feedMessages)
+	if err != nil {
+		return err
+	}
+
+	s.insertionMutex.Lock()
+	defer s.insertionMutex.Unlock()
+
 	// Skip any messages already in the database
 	// prevDelayedRead set to 0 because it's only used to compute the output prevDelayedRead which is not used here
 	// Messages from feed are not confirmed, so confirmedMessageCount is 0 and confirmedReorg can be ignored
@@ -840,14 +958,6 @@ func endBatch(batch ethdb.Batch) error {
 	return batch.Write()
 }
 
-func (s *TransactionStreamer) PushMessages(_ context.Context, firstMsgIdx uint64, msgs []*arbostypes.MessageWithMetadata) error {
-	var messages []arbostypes.MessageWithMetadata
-	for _, msg := range msgs {
-		messages = append(messages, *msg)
-	}
-	return s.AddMessagesAndEndBatch(arbutil.MessageIndex(firstMsgIdx), true, messages, nil, nil)
-}
-
 func (s *TransactionStreamer) AddMessagesAndEndBatch(firstMsgIdx arbutil.MessageIndex, messagesAreConfirmed bool, messages []arbostypes.MessageWithMetadata, blockMetadataArr []common.BlockMetadata, batch ethdb.Batch) error {
 	messagesWithBlockInfo := make([]arbostypes.MessageWithMetadataAndBlockInfo, 0, len(messages))
 	for _, message := range messages {
@@ -913,6 +1023,41 @@ func (s *TransactionStreamer) getPrevPrevDelayedRead(msgIdx arbutil.MessageIndex
 	return prevDelayedRead, nil
 }
 
+// messages are considered identical, the only difference is one has other gas fields but they dont disagree
+func consideredIdentical(incoming, current *arbostypes.MessageWithMetadata) bool {
+	if current.Message == nil {
+		return false
+	}
+	if !(incoming.Message.IsBatchGasFieldsMissing() || current.Message.IsBatchGasFieldsMissing()) {
+		return false
+	}
+
+	// compare gas fields if they exist
+	if current.Message.BatchDataStats != nil && incoming.Message.BatchDataStats != nil {
+		if current.Message.BatchDataStats.Length != incoming.Message.BatchDataStats.Length {
+			return false
+		}
+		if current.Message.BatchDataStats.NonZeros != incoming.Message.BatchDataStats.NonZeros {
+			return false
+		}
+	}
+	if current.Message.LegacyBatchGasCost != nil && incoming.Message.LegacyBatchGasCost != nil {
+		if *current.Message.LegacyBatchGasCost != *incoming.Message.LegacyBatchGasCost {
+			return false
+		}
+	}
+
+	statsBkup := current.Message.BatchDataStats
+	legacyBkup := current.Message.LegacyBatchGasCost
+	defer func() {
+		current.Message.BatchDataStats = statsBkup
+		current.Message.LegacyBatchGasCost = legacyBkup
+	}()
+	current.Message.BatchDataStats = incoming.Message.BatchDataStats
+	current.Message.LegacyBatchGasCost = incoming.Message.LegacyBatchGasCost
+	return reflect.DeepEqual(current, incoming)
+}
+
 func (s *TransactionStreamer) countDuplicateMessages(
 	msgIdx arbutil.MessageIndex,
 	messages []arbostypes.MessageWithMetadataAndBlockInfo,
@@ -936,6 +1081,10 @@ func (s *TransactionStreamer) countDuplicateMessages(
 			return 0, false, nil, err
 		}
 		nextMessage := messages[curMsg]
+		if nextMessage.MessageWithMeta.Message == nil || nextMessage.MessageWithMeta.Message.Header == nil {
+			return 0, false, nil, fmt.Errorf("nil message or header at index %v", msgIdx)
+		}
+		nextMessage.MessageWithMeta.Message.ResetLegacyCostFromBatchStats()
 		wantMessage, err := rlp.EncodeToBytes(nextMessage.MessageWithMeta)
 		if err != nil {
 			return 0, false, nil, err
@@ -951,38 +1100,17 @@ func (s *TransactionStreamer) countDuplicateMessages(
 				)
 				return curMsg, true, nil, nil
 			}
-			var duplicateMessage bool
-			if nextMessage.MessageWithMeta.Message != nil {
-				if dbMessageParsed.Message.BatchDataStats == nil || nextMessage.MessageWithMeta.Message.BatchDataStats == nil {
-					// Remove both of the batch gas costs and see if the messages still differ
-					nextMessageCopy := nextMessage.MessageWithMeta
-					nextMessageCopy.Message = new(arbostypes.L1IncomingMessage)
-					*nextMessageCopy.Message = *nextMessage.MessageWithMeta.Message
-					batchGasCostBkup := dbMessageParsed.Message.LegacyBatchGasCost
-					statsBkup := dbMessageParsed.Message.BatchDataStats
-					dbMessageParsed.Message.LegacyBatchGasCost = nil
-					nextMessageCopy.Message.LegacyBatchGasCost = nil
-					dbMessageParsed.Message.BatchDataStats = nil
-					nextMessageCopy.Message.BatchDataStats = nil
-					if reflect.DeepEqual(dbMessageParsed, nextMessageCopy) {
-						// Actually this isn't a reorg; only the batch gas costs differed
-						duplicateMessage = true
-						// If possible - update the message in the database to add the gas cost cache.
-						if batch != nil && nextMessage.MessageWithMeta.Message.BatchDataStats != nil {
-							if *batch == nil {
-								*batch = s.db.NewBatch()
-							}
-							if err := s.writeMessage(msgIdx, nextMessage, *batch); err != nil {
-								return 0, false, nil, err
-							}
-						}
-					}
-					dbMessageParsed.Message.LegacyBatchGasCost = batchGasCostBkup
-					dbMessageParsed.Message.BatchDataStats = statsBkup
-				}
-			}
 
-			if !duplicateMessage {
+			if consideredIdentical(&nextMessage.MessageWithMeta, &dbMessageParsed) {
+				if batch != nil && nextMessage.MessageWithMeta.Message.BatchDataStats != nil {
+					if *batch == nil {
+						*batch = s.db.NewBatch()
+					}
+					if err := s.writeMessage(msgIdx, nextMessage, *batch); err != nil {
+						return 0, false, nil, err
+					}
+				}
+			} else {
 				return curMsg, true, &dbMessageParsed, nil
 			}
 		}
@@ -1115,8 +1243,7 @@ func (s *TransactionStreamer) addMessagesAndEndBatchImpl(firstMsgIdx arbutil.Mes
 		if err != nil {
 			return nil, err
 		}
-		err = reorgBatch.Write()
-		if err != nil {
+		if err := s.commitMessageCount(reorgBatch); err != nil {
 			return nil, err
 		}
 	}
@@ -1190,7 +1317,7 @@ func (s *TransactionStreamer) ResumeReorgs() {
 	s.reorgMutex.RUnlock()
 }
 
-func (s *TransactionStreamer) PopulateFeedBacklog(ctx context.Context) error {
+func (s *TransactionStreamer) PopulateFeedBacklog() error {
 	if s.broadcastServer == nil || s.batchDataProvider == nil {
 		return nil
 	}
@@ -1337,8 +1464,7 @@ func (s *TransactionStreamer) writeMessages(firstMsgIdx arbutil.MessageIndex, me
 	if err != nil {
 		return err
 	}
-	err = batch.Write()
-	if err != nil {
+	if err := s.commitMessageCount(batch); err != nil {
 		return err
 	}
 
@@ -1367,24 +1493,20 @@ func (s *TransactionStreamer) BlockMetadataAtMessageIndex(msgIdx arbutil.Message
 }
 
 func (s *TransactionStreamer) ResultAtMessageIndex(msgIdx arbutil.MessageIndex) (*execution.MessageResult, error) {
-	key := dbKey(schema.MessageResultPrefix, uint64(msgIdx))
-	data, err := s.db.Get(key)
-	if err == nil {
-		var msgResult execution.MessageResult
-		err = rlp.DecodeBytes(data, &msgResult)
-		if err == nil {
-			return &msgResult, nil
-		}
-	} else if !rawdb.IsDbErrNotFound(err) {
+	msgResult, err := s.loadResult(msgIdx)
+	if err != nil {
 		return nil, err
 	}
-	log.Info(FailedToGetMsgResultFromDB, "msgIdx", msgIdx)
+	if msgResult != nil {
+		return msgResult, nil
+	}
+	log.Debug(FailedToGetMsgResultFromDB, "msgIdx", msgIdx)
 
 	ctx := context.Background()
 	if s.Started() {
 		ctx = s.GetContext()
 	}
-	msgResult, err := s.execClient.ResultAtMessageIndex(msgIdx).Await(ctx)
+	msgResult, err = s.execClient.ResultAtMessageIndex(msgIdx).Await(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1404,9 +1526,35 @@ func (s *TransactionStreamer) ResultAtMessageIndex(msgIdx arbutil.MessageIndex) 
 	return msgResult, nil
 }
 
+// note: if rlp decoding of the loaded result fails, the error is ignored and nil result is returned
+func (s *TransactionStreamer) loadResult(msgIdx arbutil.MessageIndex) (*execution.MessageResult, error) {
+	key := dbKey(schema.MessageResultPrefix, uint64(msgIdx))
+	data, err := s.db.Get(key)
+	if err == nil {
+		var msgResult execution.MessageResult
+		err = rlp.DecodeBytes(data, &msgResult)
+		if err == nil {
+			return &msgResult, nil
+		}
+		log.Error("Failed to decode rlp of MessageResult loaded from database", "msgIdx", msgIdx, "err", err)
+		return nil, nil
+	} else if !rawdb.IsDbErrNotFound(err) {
+		return nil, err
+	}
+	return nil, nil
+}
+
 // Returns false to halt processing of this message when the feed's block
 // hash disagrees with ours and ShutdownOnBlockhashMismatch is set.
+// With Dangerous.CheckStoredResultBlockhash set, also halts on a mismatching stored result.
 func (s *TransactionStreamer) checkResult(msgIdx arbutil.MessageIndex, msgResult *execution.MessageResult, msgAndBlockInfo *arbostypes.MessageWithMetadataAndBlockInfo) bool {
+	if s.config().Dangerous.CheckStoredResultBlockhash && !s.checkResultAgainstStored(msgIdx, msgResult) {
+		return false
+	}
+	return s.checkResultAgainstFeed(msgIdx, msgResult, msgAndBlockInfo)
+}
+
+func (s *TransactionStreamer) checkResultAgainstFeed(msgIdx arbutil.MessageIndex, msgResult *execution.MessageResult, msgAndBlockInfo *arbostypes.MessageWithMetadataAndBlockInfo) bool {
 	if msgAndBlockInfo.BlockHash == nil {
 		return true
 	}
@@ -1414,18 +1562,43 @@ func (s *TransactionStreamer) checkResult(msgIdx arbutil.MessageIndex, msgResult
 		return true
 	}
 	log.Error(
-		BlockHashMismatchLogMsg,
+		BlockHashFromFeedMismatchLogMsg,
 		"msgIdx", msgIdx,
 		"expected", msgAndBlockInfo.BlockHash,
 		"actual", msgResult.BlockHash,
 	)
 	if s.config().ShutdownOnBlockhashMismatch {
 		log.Error("refusing to process further messages due to block hash mismatch with feed; to override (only if you trust local execution over the feed), set --node.transaction-streamer.shutdown-on-blockhash-mismatch=false")
-		s.fatalErrChan <- fmt.Errorf("%s: msgIdx: %d, expectedHash: %v actualHash: %v", BlockHashMismatchLogMsg, msgIdx, msgAndBlockInfo.BlockHash, msgResult.BlockHash)
+		s.fatalErrChan <- fmt.Errorf("%s: msgIdx: %d, expectedHash: %v actualHash: %v", BlockHashFromFeedMismatchLogMsg, msgIdx, msgAndBlockInfo.BlockHash, msgResult.BlockHash)
 		return false
 	}
 	s.markMismatchedBlockMetadataMissing(msgIdx, msgAndBlockInfo)
 	return true
+}
+
+// note: missing stored result is considered fatal error
+func (s *TransactionStreamer) checkResultAgainstStored(msgIdx arbutil.MessageIndex, msgResult *execution.MessageResult) bool {
+	storedResult, err := s.loadResult(msgIdx)
+	if err != nil {
+		log.Error("Error when loading stored result", "err", err)
+		s.fatalErrChan <- fmt.Errorf("Error when loading stored result: %w", err)
+		return false
+	}
+	if storedResult == nil {
+		log.Warn("check-stored-result-blockhash is set, but couldn't load result for the message index", "msgIdx", msgIdx)
+		return true
+	}
+	if msgResult.BlockHash == storedResult.BlockHash {
+		return true
+	}
+	log.Error(
+		BlockHashFromStoredResultMismatchLogMsg,
+		"msgIdx", msgIdx,
+		"expected", storedResult.BlockHash,
+		"actual", msgResult.BlockHash,
+	)
+	s.fatalErrChan <- fmt.Errorf("%s: msgIdx: %d, expectedHash: %v actualHash: %v", BlockHashFromStoredResultMismatchLogMsg, msgIdx, storedResult.BlockHash, msgResult.BlockHash)
+	return false
 }
 
 // Best-effort: failures are swallowed because the caller is on the override
@@ -1701,19 +1874,26 @@ func (s *TransactionStreamer) triggerSequencing(ctx context.Context) time.Durati
 }
 
 func (s *TransactionStreamer) execHeadMatchesConsensusHead(ctx context.Context) bool {
-	consensusHeadMsgIdx, err := s.GetHeadMessageIndex()
-	if errors.Is(err, ErrNoMessages) {
-		// Empty consensus DB; nothing for exec to catch up on.
-		return true
-	} else if err != nil {
-		log.Error("triggerSequencing failed to get consensus head msg index", "err", err)
-		return false
-	}
 	execHeadMsgIdx, err := s.execClient.HeadMessageIndex().Await(ctx)
 	if err != nil {
 		log.Error("triggerSequencing failed to get exec engine head message index", "err", err)
 		return false
 	}
+	consensusHeadMsgIdx, err := s.GetHeadMessageIndex()
+	if errors.Is(err, ErrNoMessages) {
+		if execHeadMsgIdx > 0 {
+			log.Error("exec engine head is ahead of an empty consensus DB, not sequencing", "execHeadMsgIdx", execHeadMsgIdx)
+			return false
+		}
+		// Exec already holds genesis, so a block sequenced now would have
+		// msgIdx 1 while the empty consensus DB expects 0.
+		s.emptyConsensusHandler.LogLevel(errConsensusEmpty, log.Error)("triggerSequencing waiting for the init message to reach the consensus DB")
+		return false
+	} else if err != nil {
+		log.Error("triggerSequencing failed to get consensus head msg index", "err", err)
+		return false
+	}
+	s.emptyConsensusHandler.Reset()
 	if execHeadMsgIdx < consensusHeadMsgIdx {
 		log.Debug("triggerSequencing waiting for exec engine to catch up to consensus head", "execHeadMsgIdx", execHeadMsgIdx, "consensusHeadMsgIdx", consensusHeadMsgIdx)
 		return false

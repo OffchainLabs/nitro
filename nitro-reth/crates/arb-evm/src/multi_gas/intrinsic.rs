@@ -1,14 +1,18 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Transaction-level intrinsic gas split, mirroring Nitro's `IntrinsicMultiGas`.
 //!
 //! The intrinsic cost is charged before any opcode runs, so the inspector never
 //! sees it; it is classified here from the transaction fields and added to the
 //! per-tx accumulator.
 
-use arb_primitives::multigas::{MultiGas, ResourceKind};
+use arb_primitives::{
+    TX_MIN_GAS,
+    multigas::{MultiGas, ResourceKind},
+};
+use arbos::l1_pricing::TX_DATA_NON_ZERO_GAS_EIP2028;
 
-const TX_GAS: u64 = 21_000;
 const TX_GAS_CREATE: u64 = 53_000;
-const TX_DATA_NONZERO: u64 = 16; // TxDataNonZeroGasEIP2028
 const TX_DATA_ZERO: u64 = 4; // TxDataZeroGas
 const INIT_CODE_WORD: u64 = 2; // InitCodeWordGas
 const ACCESS_LIST_ADDRESS: u64 = 2_400; // TxAccessListAddressGas
@@ -34,14 +38,15 @@ pub fn intrinsic_multigas(input: IntrinsicInput) -> MultiGas {
     let base = if input.is_create {
         TX_GAS_CREATE
     } else {
-        TX_GAS
+        TX_MIN_GAS
     };
     let init_code = if input.is_create {
         input.init_code_words * INIT_CODE_WORD
     } else {
         0
     };
-    let calldata = input.nonzero_bytes * TX_DATA_NONZERO + input.zero_bytes * TX_DATA_ZERO;
+    let calldata =
+        input.nonzero_bytes * TX_DATA_NON_ZERO_GAS_EIP2028 + input.zero_bytes * TX_DATA_ZERO;
     let access = input.access_list_addresses * ACCESS_LIST_ADDRESS
         + input.access_list_keys * ACCESS_LIST_KEY;
     let auth = input.auth_list_len * AUTH_ACCOUNT;

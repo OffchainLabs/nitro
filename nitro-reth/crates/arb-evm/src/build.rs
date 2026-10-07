@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use std::collections::VecDeque;
 
 use alloy_consensus::{Transaction, TransactionEnvelope, TxReceipt};
@@ -14,16 +16,17 @@ use alloy_evm::{
     },
     tx::{FromRecoveredTx, FromTxWithEncoded},
 };
-use alloy_primitives::{Address, B256, Log, TxKind, U256, keccak256};
+use alloy_primitives::{Address, B256, Log, TxKind, U256, aliases::I512, keccak256};
 use arb_chainspec;
 use arb_primitives::{
+    TX_MIN_GAS,
     multigas::{MultiGas, NUM_RESOURCE_KIND},
     signed_tx::ArbTransactionExt,
     tx_types::ArbTxType,
 };
 use arbos::{
     arbos_state::ArbosState,
-    balance_ledger::BalanceLedger,
+    balance_ledger::{BalanceLedger, to_i512},
     burn::SystemBurner,
     compute_budget::ComputeBudget,
     internal_tx::{self, InternalTxContext},
@@ -40,6 +43,7 @@ use revm::{
     database::State,
     inspector::Inspector,
 };
+use revm_database::{TransitionAccount, states::CacheAccount};
 
 use crate::{
     context::ArbBlockExecutionCtx,
@@ -47,6 +51,17 @@ use crate::{
     hooks::{ArbOsHooks, EndTxContext},
     state_overlay::StateOverlay,
 };
+
+/// The executor's block-gas-limit rejection.
+#[derive(thiserror::Error, Debug)]
+#[error("block gas limit reached")]
+pub struct BlockGasLimitReached;
+
+/// True if the error is the executor's block-gas-limit rejection.
+pub fn is_block_gas_limit_reached(err: &BlockExecutionError) -> bool {
+    err.as_internal()
+        .is_some_and(|internal| internal.is_other::<BlockGasLimitReached>())
+}
 
 /// Extension trait for transaction environments that support gas price mutation.
 ///
@@ -239,6 +254,98 @@ struct PendingRetryContext {
     call_value: U256,
 }
 
+/// Snapshots retry pre-processing mutations made before revm validation,
+/// matching nitro-geth's per-transaction rollback boundary.
+struct RetryStateCheckpoint {
+    accounts: Vec<(Address, Option<CacheAccount>)>,
+    transitions: Option<Vec<(Address, Option<TransitionAccount>)>>,
+    touched: Vec<(Address, bool)>,
+    zombies: Vec<(Address, bool)>,
+}
+
+impl RetryStateCheckpoint {
+    fn capture<DB: Database>(
+        state: &State<DB>,
+        addresses: impl IntoIterator<Item = Address>,
+        touched_accounts: &rustc_hash::FxHashSet<Address>,
+        zombie_accounts: &rustc_hash::FxHashSet<Address>,
+    ) -> Self {
+        let mut addresses = addresses.into_iter().collect::<Vec<_>>();
+        addresses.sort_unstable();
+        addresses.dedup();
+
+        let accounts = addresses
+            .iter()
+            .map(|address| (*address, state.cache.accounts.get(address).cloned()))
+            .collect();
+        let transitions = state.transition_state.as_ref().map(|transition_state| {
+            addresses
+                .iter()
+                .map(|address| (*address, transition_state.transitions.get(address).cloned()))
+                .collect()
+        });
+        let touched = addresses
+            .iter()
+            .map(|address| (*address, touched_accounts.contains(address)))
+            .collect();
+        let zombies = addresses
+            .iter()
+            .map(|address| (*address, zombie_accounts.contains(address)))
+            .collect();
+
+        Self {
+            accounts,
+            transitions,
+            touched,
+            zombies,
+        }
+    }
+
+    fn restore<DB: Database>(
+        self,
+        state: &mut State<DB>,
+        touched_accounts: &mut rustc_hash::FxHashSet<Address>,
+        zombie_accounts: &mut rustc_hash::FxHashSet<Address>,
+    ) {
+        for (address, account) in self.accounts {
+            if let Some(account) = account {
+                state.cache.accounts.insert(address, account);
+            } else {
+                state.cache.accounts.remove(&address);
+            }
+        }
+
+        match self.transitions {
+            Some(transitions) => {
+                let transition_state = state.transition_state.get_or_insert_default();
+                for (address, transition) in transitions {
+                    if let Some(transition) = transition {
+                        transition_state.transitions.insert(address, transition);
+                    } else {
+                        transition_state.transitions.remove(&address);
+                    }
+                }
+            }
+            None => state.transition_state = None,
+        }
+
+        for (address, was_present) in self.touched {
+            if was_present {
+                touched_accounts.insert(address);
+            } else {
+                touched_accounts.remove(&address);
+            }
+        }
+        for (address, was_present) in self.zombies {
+            if was_present {
+                zombie_accounts.insert(address);
+            } else {
+                zombie_accounts.remove(&address);
+            }
+        }
+    }
+}
+
 /// Arbitrum block executor wrapping `EthBlockExecutor`.
 ///
 /// Adds ArbOS-specific pre/post execution logic:
@@ -264,7 +371,8 @@ pub struct ArbBlockExecutor<'a, Evm, Spec, R: ReceiptBuilder> {
     pub gas_used_for_l1: Vec<u64>,
     /// Per-receipt multi-dimensional gas, parallel to the receipts vector.
     pub multi_gas_used: Vec<MultiGas>,
-    /// Ledger of expected balance changes from deposits and L2→L1 withdrawals.
+    /// Ledger of expected balance changes (deposits, withdrawals, native token mints/burns,
+    /// `selfdestruct(this)`); `finish` verifies the state's delta against it.
     balance_ledger: BalanceLedger,
     /// Block-scoped FIFO of scheduled retry txs pending execution, fed from the per-tx
     /// `scheduled_txs` staging on commit.
@@ -578,7 +686,7 @@ where
         self.touched_accounts.insert(sender);
 
         // Track retryable deposit for balance delta verification.
-        self.balance_ledger.track_deposit(info.deposit_value);
+        self.balance_ledger.expect_mint(info.deposit_value);
 
         // Get sender balance after minting.
         let _ = db.load_cache_account(sender);
@@ -1010,6 +1118,8 @@ where
     type Result = EthTxResult<E::HaltReason, <R::Transaction as TransactionEnvelope>::TxType>;
 
     fn apply_pre_execution_changes(&mut self) -> Result<(), BlockExecutionError> {
+        self.balance_ledger
+            .expect_delta(state_balance_delta(self.inner.evm().db()).unwrap_or_default());
         self.inner.apply_pre_execution_changes()?;
 
         // Populate header-derived fields from the EVM block/cfg environment.
@@ -1154,13 +1264,10 @@ where
         let is_contract_tx = arb_tx_type == Some(ArbTxType::ArbitrumContractTx);
         let has_poster_costs = tx_type_has_poster_costs(tx_type_raw);
 
-        // Block gas rate limit: reject user txs when block gas budget is
-        // exhausted. Internal, deposit, and submit retryable txs always proceed
-        // (they are block-critical or come from the delayed inbox).
-        let is_user_tx =
-            !is_arb_internal && !is_arb_deposit && !is_submit_retryable && !is_retry_tx;
+        // Block gas rate limit: reject user txs when block gas budget is exhausted.
+        let is_user_tx = is_user_tx_type(arb_tx_type);
         if is_user_tx && self.compute_budget.exhausted_for_user_tx() {
-            return Err(BlockExecutionError::msg("block gas limit reached"));
+            return Err(BlockExecutionError::other(BlockGasLimitReached));
         }
 
         // Reset per-tx processor state.
@@ -1273,7 +1380,10 @@ where
                 let arbos_ver = self.arb_ctx.arbos_version;
                 let transfer_storage = closure_storage.clone();
                 let balance_storage = closure_storage.clone();
-                let mut do_transfer = move |from: Address, to: Address, amount: U256| {
+                let mut do_transfer = move |from: Address,
+                                            to: Address,
+                                            amount: U256|
+                      -> Result<(), BalanceError> {
                     // SAFETY: see `Storage::state_mut()` invariant.
                     unsafe {
                         let state = transfer_storage.state_mut();
@@ -1289,19 +1399,7 @@ where
                                 &mut *touched_ptr,
                             );
                         }
-                        // Internal-tx transfers move funds between system accounts
-                        // (L1 pricer pool, fee accounts, retryable escrow). Their
-                        // bookkeeping keeps the source funded by construction; a
-                        // shortfall here would indicate consensus-state drift and
-                        // must not abort the internal tx — match the historic
-                        // best-effort behavior by swallowing the typed error.
-                        let _ = apply_balance_op(
-                            state,
-                            &mut *overlay_ptr,
-                            Some(&from),
-                            Some(&to),
-                            amount,
-                        );
+                        apply_balance_op(state, &mut *overlay_ptr, Some(&from), Some(&to), amount)?;
                         if !amount.is_zero() {
                             (*zombie_ptr).remove(&from);
                         }
@@ -1442,7 +1540,7 @@ where
             self.touched_accounts.insert(to);
 
             // Track deposit for balance delta verification.
-            self.balance_ledger.track_deposit(value);
+            self.balance_ledger.expect_mint(value);
 
             self.pending_tx = Some(PendingArbTx {
                 sender,
@@ -1496,9 +1594,7 @@ where
         }
 
         // --- RetryTx pre-processing: escrow transfer and prepaid gas ---
-        // Track retry pre-exec state so we can undo it if the inner execution
-        // errors out before the outer state_transition can revert.
-        let mut retry_pre_exec_undo: Option<(Address, U256, Address, U256)> = None;
+        let mut retry_state_checkpoint = None;
         let mut retry_context = None;
         if is_retry_tx && let Some(info) = recovered.tx().retry_tx_info() {
             let current_time = {
@@ -1507,6 +1603,13 @@ where
             };
             let overlay = &mut self.state_overlay;
             let db: &mut State<DB> = self.inner.evm_mut().db_mut();
+            let escrow = retryables::retryable_escrow_address(info.ticket_id);
+            retry_state_checkpoint = Some(RetryStateCheckpoint::capture(
+                db,
+                [sender, escrow],
+                &self.touched_accounts,
+                &self.zombie_accounts,
+            ));
 
             // Open the retryable ticket. Scoped so `arb_state`'s borrow of
             // `db` is released before the balance-op closures below reborrow it.
@@ -1524,7 +1627,6 @@ where
             match retryable {
                 Ok(Some(_)) => {
                     // Transfer call value from escrow to sender.
-                    let escrow = retryables::retryable_escrow_address(info.ticket_id);
                     let value = recovered.tx().value();
 
                     // Go's TransferBalance calls CreateZombieIfDeleted(from)
@@ -1600,8 +1702,6 @@ where
                     let _ = arb_util::mint_balance(&sender, prepaid, |f, t, a| {
                         apply_balance_op(db, overlay, f, t, a)
                     });
-                    retry_pre_exec_undo = Some((sender, prepaid, escrow, value));
-
                     // Record the pre-exec synthetic credits (escrow value +
                     // prepaid gas) as transitions now. The EVM's own commit
                     // would otherwise capture the transient prepaid mint as
@@ -1762,7 +1862,7 @@ where
             poster_gas,
             is_user_tx,
         ) {
-            return Err(BlockExecutionError::msg("block gas limit reached"));
+            return Err(BlockExecutionError::other(BlockGasLimitReached));
         }
 
         // Add calldata units to L1 pricing state before EVM execution, and
@@ -1997,13 +2097,14 @@ where
             self.precompile_ctx.set_redeemer(redeemer);
         }
 
-        let retry_undo = retry_pre_exec_undo;
-        let rollback_pre_exec_state =
+        let mut rollback_pre_exec_state =
             |this: &mut Self, units: u64| -> Result<(), BlockExecutionError> {
                 this.precompile_ctx.reset_tx();
-                let overlay = &mut this.state_overlay;
                 let db: &mut State<DB> = this.inner.evm_mut().db_mut();
-                if units > 0 {
+                if let Some(checkpoint) = retry_state_checkpoint.take() {
+                    checkpoint.restore(db, &mut this.touched_accounts, &mut this.zombie_accounts);
+                    this.state_overlay.reset_tx();
+                } else if units > 0 {
                     let arb_state = ArbosState::open(db, SystemBurner::new(None, false))
                         .map_err(BlockExecutionError::other)?;
                     // SAFETY: see `Storage::state_mut()` invariant.
@@ -2012,31 +2113,14 @@ where
                         .l1_pricing_state
                         .subtract_from_units_since_update(state_ref, units);
                 }
-                if let Some((retry_sender, prepaid, escrow, escrow_value)) = retry_undo {
-                    if !prepaid.is_zero() {
-                        let _ = arb_util::burn_balance(&retry_sender, prepaid, |f, t, a| {
-                            apply_balance_op(db, overlay, f, t, a)
-                        });
-                    }
-                    if !escrow_value.is_zero() {
-                        // Rollback path: best-effort return of the value we just
-                        // transferred from escrow. If the retry tx fails its
-                        // pre-checks, simply discarding the typed shortfall keeps
-                        // the rollback idempotent with the historic behavior.
-                        let _ = arb_util::transfer_balance(
-                            Some(&retry_sender),
-                            Some(&escrow),
-                            escrow_value,
-                            |f, t, a| apply_balance_op(db, overlay, f, t, a),
-                        );
-                    }
-                }
                 Ok(())
             };
 
-        // Manual balance and nonce validation for user txs. ContractTx
-        // (0x66) and RetryTx (0x68) skip nonce checks.
-        if is_user_tx {
+        // Manual balance and nonce validation. ContractTx (0x66) and RetryTx
+        // (0x68) skip nonce checks.
+        let needs_precheck =
+            !is_arb_internal && !is_arb_deposit && !is_submit_retryable && !is_retry_tx;
+        if needs_precheck {
             let db: &mut State<DB> = self.inner.evm_mut().db_mut();
             let account = db
                 .load_cache_account(sender)
@@ -2063,9 +2147,8 @@ where
             // intent (ArbitrumDepositTx, ArbitrumInternalTx). Every other user tx,
             // including ArbitrumUnsignedTx (0x65), ArbitrumContractTx (0x66),
             // ArbitrumRetryTx (0x68), and ArbitrumSubmitRetryableTx (0x69), has a
-            // non-zero GasFeeCap and gets the check applied. is_user_tx already
-            // excludes deposit and internal, and retry/submit-retryable are not
-            // user txs in this branch.
+            // non-zero GasFeeCap and gets the check applied. needs_precheck already
+            // excludes deposit and internal, as well as retry/submit-retryable.
             let base_fee = self.arb_ctx.basefee;
             if U256::from(upfront_gas_price) < base_fee {
                 rollback_pre_exec_state(self, calldata_units)?;
@@ -2381,7 +2464,26 @@ where
             let l2_to_l1_tx_topic = keccak256(
                 b"L2ToL1Tx(address,address,uint256,uint256,uint256,uint256,uint256,uint256,bytes)",
             );
+            let native_token_minted_topic = arb_precompiles::native_token_minted_topic();
+            let native_token_burned_topic = arb_precompiles::native_token_burned_topic();
             for log in logs {
+                if log.address == arb_precompiles::ARBNATIVETOKENMANAGER_ADDRESS
+                    && let Some(topic) = log.data.topics().first()
+                    && (*topic == native_token_minted_topic || *topic == native_token_burned_topic)
+                {
+                    if log.data.data.len() != 32 {
+                        return Err(BlockExecutionError::msg(format!(
+                            "malformed native token event data length {}",
+                            log.data.data.len()
+                        )));
+                    }
+                    let amount = U256::from_be_slice(&log.data.data);
+                    if *topic == native_token_minted_topic {
+                        self.balance_ledger.expect_mint(amount);
+                    } else {
+                        self.balance_ledger.expect_burn(amount);
+                    }
+                }
                 if log.address == arbsys_addr
                     && !log.data.topics().is_empty()
                     && log.data.topics()[0] == l2_to_l1_tx_topic
@@ -2391,7 +2493,7 @@ where
                     if log.data.data.len() >= 160 {
                         let callvalue = U256::from_be_slice(&log.data.data[128..160]);
                         withdrawal_value = withdrawal_value.saturating_add(callvalue);
-                        self.balance_ledger.track_withdrawal(callvalue);
+                        self.balance_ledger.expect_burn(callvalue);
                     }
                 }
             }
@@ -2400,6 +2502,8 @@ where
         for addr in output.result.state.keys() {
             self.touched_accounts.insert(*addr);
         }
+        self.balance_ledger
+            .expect_burn(self.precompile_ctx.tx.lock().selfdestruct_burn);
 
         let gas_used = self.inner.commit_transaction(output)?;
 
@@ -2944,13 +3048,7 @@ where
             };
 
             // Track user txs for the ArbOS < 50 first-tx bypass.
-            let is_user_tx = !matches!(
-                pending.arb_tx_type,
-                Some(ArbTxType::ArbitrumInternalTx)
-                    | Some(ArbTxType::ArbitrumDepositTx)
-                    | Some(ArbTxType::ArbitrumSubmitRetryableTx)
-                    | Some(ArbTxType::ArbitrumRetryTx)
-            );
+            let is_user_tx = is_user_tx_type(pending.arb_tx_type);
 
             // Block gas rate limiting: deduct compute gas from block budget.
             self.compute_budget.charge(
@@ -3032,13 +3130,10 @@ where
     }
 
     fn finish(self) -> Result<(Self::Evm, BlockExecutionResult<R::Receipt>), BlockExecutionError> {
-        // Log if expected balance delta is non-zero (deposits/withdrawals occurred).
-        if !self.balance_ledger.expected_delta().is_zero() {
-            tracing::trace!(
-                target: "arb::executor",
-                delta = %self.balance_ledger.expected_delta(),
-                "expected balance delta from deposits/withdrawals"
-            );
+        if let Some(delta) = state_balance_delta(self.inner.evm.db()) {
+            self.balance_ledger
+                .verify(delta, self.precompile_ctx.block.allow_debug_precompiles)
+                .map_err(BlockExecutionError::other)?;
         }
         // Skip inner.finish() to avoid Ethereum block rewards.
         // Arbitrum has no block rewards (no PoW/PoS mining).
@@ -3208,6 +3303,24 @@ fn apply_balance_op<DB: Database>(
     Ok(())
 }
 
+/// Net balance change across all accounts in the state's pending transitions; `None` without
+/// transition tracking.
+fn state_balance_delta<DB: Database>(state: &State<DB>) -> Option<I512> {
+    let balance = |info: &Option<revm_state::AccountInfo>| {
+        to_i512(info.as_ref().map_or(U256::ZERO, |i| i.balance))
+    };
+    let delta = state
+        .transition_state
+        .as_ref()?
+        .transitions
+        .values()
+        .fold(I512::ZERO, |acc, t| {
+            acc.saturating_add(balance(&t.info))
+                .saturating_sub(balance(&t.previous_info))
+        });
+    Some(delta)
+}
+
 /// Increment the nonce of an account.
 fn increment_nonce<DB: Database>(
     state: &mut State<DB>,
@@ -3311,7 +3424,6 @@ fn apply_fee_distribution<DB: Database>(
 /// access list cost + EIP-3860 initcode cost (Shanghai+).
 /// Must be spec-aware to avoid charging initcode cost at pre-Shanghai specs.
 fn estimate_intrinsic_gas(tx: &impl Transaction, spec: revm::primitives::hardfork::SpecId) -> u64 {
-    const TX_GAS: u64 = 21_000;
     const TX_CREATE_GAS: u64 = 32_000;
     const TX_DATA_ZERO_GAS: u64 = 4;
     const TX_DATA_NON_ZERO_GAS: u64 = 16;
@@ -3321,7 +3433,7 @@ fn estimate_intrinsic_gas(tx: &impl Transaction, spec: revm::primitives::hardfor
 
     let is_create = tx.to().is_none();
 
-    let mut gas = TX_GAS;
+    let mut gas = TX_MIN_GAS;
     if is_create {
         gas += TX_CREATE_GAS;
     }
@@ -3407,7 +3519,6 @@ fn tx_intrinsic_multi_gas(
 /// data byte is four tokens and each zero byte one. Applied only when the
 /// calldata-price increase feature is enabled.
 fn tx_floor_data_gas(tx: &impl Transaction) -> u64 {
-    const TX_GAS: u64 = 21_000;
     const TX_TOKEN_PER_NONZERO_BYTE: u64 = 4;
     const TX_COST_FLOOR_PER_TOKEN: u64 = 10;
     let data = tx.input();
@@ -3416,7 +3527,7 @@ fn tx_floor_data_gas(tx: &impl Transaction) -> u64 {
     let tokens = nonzero
         .saturating_mul(TX_TOKEN_PER_NONZERO_BYTE)
         .saturating_add(zero);
-    TX_GAS.saturating_add(tokens.saturating_mul(TX_COST_FLOOR_PER_TOKEN))
+    TX_MIN_GAS.saturating_add(tokens.saturating_mul(TX_COST_FLOOR_PER_TOKEN))
 }
 
 /// Decode delayed_messages_read (bytes 32-39) and L2 block number (bytes 40-47)
@@ -3461,6 +3572,15 @@ fn process_parent_block_hash<DB: Database>(
 
     arb_storage::write_storage_at(state, HISTORY_STORAGE_ADDRESS, slot, value)
         .expect("HISTORY_STORAGE write must succeed: in-memory state writes are infallible");
+}
+
+/// Go's `isUserTx`: everything the sequencing hooks hand over except the internal tx.
+/// Retries never come from the hooks, only from the block's redeem queue.
+fn is_user_tx_type(arb_tx_type: Option<ArbTxType>) -> bool {
+    !matches!(
+        arb_tx_type,
+        Some(ArbTxType::ArbitrumInternalTx) | Some(ArbTxType::ArbitrumRetryTx)
+    )
 }
 
 /// Extract the gas field from a scheduled retry tx's encoded bytes.

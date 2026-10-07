@@ -1,18 +1,30 @@
 // Copyright 2022-2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
+//! The **replay store**: `replay.wasm` and `program_exec.wasm`, on the main
+//! thread.
+//!
+//! [`instantiate`] builds it, [`WasmEnv`] is its host state, and the `imports`
+//! table below is what `replay.wasm` asks for. The one namespace not built here
+//! is `programs`, which comes from `crate::programs` because answering it means
+//! reaching across to the Stylus host store.
+//!
+//! This module also owns the process lifecycle that surrounds a validation:
+//! [`CompiledModule`] and its cache, [`Escape`], and the fork in
+//! `WasmEnv::acquire_input` that every child validation descends from.
+
 use std::{
     collections::HashMap,
     fs::File,
     io::{self, BufReader, BufWriter, ErrorKind, Read},
     net::TcpStream,
-    sync::Arc,
+    sync::{Arc, Mutex, MutexGuard},
     time::Instant,
 };
 
 use arbutil::{Bytes32, Color, PreimageType, crypto};
 use caller_env::{
-    GoRuntimeState,
+    ExecEnv, GoRuntimeState,
     arbcrypto::host::{ecrecovery, keccak256},
     brotli::host::{brotli_compress, brotli_decompress},
     wasip1_stub::host as wasi,
@@ -20,6 +32,7 @@ use caller_env::{
     wavmio::{HasInput, host as wavmio},
 };
 use eyre::{ErrReport, Report, Result, bail};
+use rand::Rng;
 use thiserror::Error;
 use validation::{ValidationInput, local_target, transfer::receive_validation_input};
 use wasmer::{
@@ -28,11 +41,17 @@ use wasmer::{
 };
 use wasmer_compiler_cranelift::Cranelift;
 
-use crate::{InputMode, LocalInput, Opts, ValidatorOpts, program, stylus_backend::CothreadHandler};
+use crate::{InputMode, LocalInput, Opts, ValidatorOpts};
 
-/// A pre-compiled WASM module bundled with the Engine that produced it.
+/// One machine directory, compiled: `replay.wasm`, the library modules the
+/// Stylus host runs, and the engine that produced all four.
 ///
-/// Cheap to clone (both `Module` and `Engine` are Arc-based internally).
+/// The directory is the unit — see [`ValidatorOpts::machine_dir`] — and holding
+/// the libraries here keeps that true of a cached module: only one path is ever
+/// read, so the replay binary and the `user_host.wasm` it links against cannot
+/// come from two directories.
+///
+/// Cheap to clone (`Module`, `Engine` and the libraries are all behind Arcs).
 /// Safe to share across threads (`Send + Sync`).
 ///
 /// Use [`compile_module`] to create one, then [`instantiate`] to create
@@ -41,24 +60,33 @@ use crate::{InputMode, LocalInput, Opts, ValidatorOpts, program, stylus_backend:
 pub struct CompiledModule {
     module: Module,
     engine: Engine,
+    libraries: Arc<crate::link::CompiledLibraries>,
 }
 
-/// Compiles a WASM binary into a reusable [`CompiledModule`].
+/// Compiles a machine directory into a reusable [`CompiledModule`].
 ///
-/// This is the expensive operation that should be done once and cached.
-/// The resulting `CompiledModule` can be passed to [`instantiate`] to create
-/// per-request instances without re-compiling.
+/// This is the expensive half, and worth caching per module root.
+///
+/// Everything is compiled here, before `_start` and therefore before the fork
+/// in `acquire_input`; see `CompiledLibraries` for why the libraries in
+/// particular cannot wait.
 pub fn compile_module(validator: &ValidatorOpts) -> Result<CompiledModule> {
     let engine = make_engine(validator.cranelift);
-    let wasm = std::fs::read(&validator.binary)?;
+    let wasm = std::fs::read(validator.machine_dir.join(crate::link::REPLAY_WASM))?;
     let module = Module::new(&engine, wasm)?;
-    Ok(CompiledModule { module, engine })
+    let libraries = Arc::new(crate::link::CompiledLibraries::compile(
+        &validator.machine_dir,
+        engine.clone(),
+    )?);
+    Ok(CompiledModule {
+        module,
+        engine,
+        libraries,
+    })
 }
 
-/// Creates a new WASM instance from a pre-compiled module and per-request options.
-///
-/// This is the cheap, per-request operation. It creates a fresh `Store` from the
-/// compiled module's `Engine`, builds the `WasmEnv`, and instantiates the module.
+/// Creates a new WASM instance from a pre-compiled module and per-request
+/// options. The cheap half, run once per validation.
 pub fn instantiate(
     compiled: &CompiledModule,
     opts: &Opts,
@@ -68,7 +96,18 @@ pub fn instantiate(
     let env = WasmEnv::try_from(opts)?;
     let func_env = FunctionEnv::new(&mut store, env);
 
-    let imports = imports(&mut store, &func_env);
+    let mut imports = imports(&mut store, &func_env);
+
+    // The Stylus host comes from the machine's own library modules, compiled
+    // alongside `replay.wasm` from the one directory `compiled` was built from.
+    let libraries = compiled.libraries.clone();
+    let program_exec =
+        crate::programs::instantiate_program_exec(&mut store, &func_env, &libraries)?;
+    let programs =
+        crate::programs::programs_namespace(&mut store, &func_env, &compiled.module, program_exec)?;
+    imports.register_namespace("programs", programs);
+    func_env.as_mut(&mut store).libraries = Some(libraries);
+
     let instance = Instance::new(&mut store, &compiled.module, &imports)?;
 
     let memory = instance.exports.get_memory("memory")?.clone();
@@ -77,11 +116,9 @@ pub fn instantiate(
     Ok((instance, func_env, store))
 }
 
-/// Creates a WASM instance by compiling the binary and instantiating it.
-///
-/// This is a convenience function that combines [`compile_module`] and [`instantiate`].
-/// For repeated executions with the same binary, prefer caching the result of
-/// `compile_module()` and calling `instantiate()` directly.
+/// Creates a WASM instance by compiling the machine directory and
+/// instantiating it. For repeated validations against one directory, cache a
+/// [`CompiledModule`] and call [`instantiate`] instead.
 pub fn create(opts: &Opts) -> Result<(Instance, FunctionEnv<WasmEnv>, Store)> {
     let compiled = compile_module(&opts.validator)?;
     instantiate(&compiled, opts)
@@ -94,7 +131,10 @@ fn make_engine(cranelift: bool) -> Engine {
     }
 }
 
-fn make_cranelift_engine() -> Engine {
+/// The Cranelift engine every module jit compiles itself runs on, tests
+/// included, so nothing is ever compiled under a configuration the binary does
+/// not use.
+pub(crate) fn make_cranelift_engine() -> Engine {
     let mut compiler = Cranelift::new();
     compiler.canonicalize_nans(true);
     compiler.enable_verifier();
@@ -121,7 +161,7 @@ fn imports(store: &mut Store, func_env: &FunctionEnv<WasmEnv>) -> wasmer::Import
             Function::new_typed_with_env(store, func_env, $func)
         };
     }
-    imports! {
+    let mut imports = imports! {
         "arbcompress" => {
             "brotli_compress" => func!(brotli_compress::<WasmEnv>),
             "brotli_decompress" => func!(brotli_decompress::<WasmEnv>),
@@ -144,59 +184,14 @@ fn imports(store: &mut Store, func_env: &FunctionEnv<WasmEnv>) -> wasmer::Import
             "resolveTypedPreimage" => func!(wavmio::resolve_typed_preimage::<WasmEnv>),
             "validateCertificate" => func!(wavmio::validate_certificate::<WasmEnv>),
         },
-        "wasi_snapshot_preview1" => {
-            "proc_exit" => func!(|_: WasmEnvMut, code: u32|Err::<(), Escape>(Escape::Exit(code))),
-            "environ_sizes_get" => func!(wasi::environ_sizes_get::<WasmEnv>),
-            "fd_write" => func!(wasi::fd_write::<WasmEnv>),
-            "environ_get" => func!(wasi::environ_get::<WasmEnv>),
-            "fd_close" => func!(wasi::fd_close::<WasmEnv>),
-            "fd_read" => func!(wasi::fd_read::<WasmEnv>),
-            "fd_readdir" => func!(wasi::fd_readdir::<WasmEnv>),
-            "fd_sync" => func!(wasi::fd_sync::<WasmEnv>),
-            "fd_seek" => func!(wasi::fd_seek::<WasmEnv>),
-            "fd_datasync" => func!(wasi::fd_datasync::<WasmEnv>),
-            "path_open" => func!(wasi::path_open::<WasmEnv>),
-            "path_create_directory" => func!(wasi::path_create_directory::<WasmEnv>),
-            "path_remove_directory" => func!(wasi::path_remove_directory::<WasmEnv>),
-            "path_readlink" => func!(wasi::path_readlink::<WasmEnv>),
-            "path_rename" => func!(wasi::path_rename::<WasmEnv>),
-            "path_filestat_get" => func!(wasi::path_filestat_get::<WasmEnv>),
-            "path_unlink_file" => func!(wasi::path_unlink_file::<WasmEnv>),
-            "fd_prestat_get" => func!(wasi::fd_prestat_get::<WasmEnv>),
-            "fd_prestat_dir_name" => func!(wasi::fd_prestat_dir_name::<WasmEnv>),
-            "fd_filestat_get" => func!(wasi::fd_filestat_get::<WasmEnv>),
-            "fd_filestat_set_size" => func!(wasi::fd_filestat_set_size::<WasmEnv>),
-            "fd_pread" => func!(wasi::fd_pread::<WasmEnv>),
-            "fd_pwrite" => func!(wasi::fd_pwrite::<WasmEnv>),
-            "sock_accept" => func!(wasi::sock_accept::<WasmEnv>),
-            "sock_shutdown" => func!(wasi::sock_shutdown::<WasmEnv>),
-            "sched_yield" => func!(wasi::sched_yield::<WasmEnv>),
-            "clock_time_get" => func!(wasi::clock_time_get::<WasmEnv>),
-            "random_get" => func!(wasi::random_get::<WasmEnv>),
-            "args_sizes_get" => func!(wasi::args_sizes_get::<WasmEnv>),
-            "args_get" => func!(wasi::args_get::<WasmEnv>),
-            "poll_oneoff" => func!(wasi::poll_oneoff::<WasmEnv>),
-            "fd_fdstat_get" => func!(wasi::fd_fdstat_get::<WasmEnv>),
-            "fd_fdstat_set_flags" => func!(wasi::fd_fdstat_set_flags::<WasmEnv>),
-        },
-        "programs" => {
-            "program_prepare" => func!(program::program_prepare),
-            "program_requires_prepare" => func!(program::program_requires_prepare),
-            "new_program" => func!(program::new_program),
-            "pop" => func!(program::pop),
-            "set_response" => func!(program::set_response),
-            "get_request" => func!(program::get_request),
-            "get_request_data" => func!(program::get_request_data),
-            "start_program" => func!(program::start_program),
-            "send_response" => func!(program::send_response),
-            "create_stylus_config" => func!(program::create_stylus_config),
-            "create_evm_data" => func!(program::create_evm_data),
-            "create_evm_data_v2" => func!(program::create_evm_data_v2),
-            "create_evm_data_v3" => func!(program::create_evm_data_v3),
-            "activate" => func!(program::activate),
-            "activate_v2" => func!(program::activate_v2),
-        },
-    }
+    };
+    let mut wasi_ns = wasi::exports(store, func_env);
+    wasi_ns.insert(
+        "proc_exit",
+        func!(|_: WasmEnvMut, code: u32| Err::<(), Escape>(Escape::Exit(code))),
+    );
+    imports.register_namespace("wasi_snapshot_preview1", wasi_ns);
+    imports
 }
 
 #[derive(Error, Debug)]
@@ -248,21 +243,34 @@ pub type ModuleAsm = Arc<[u8]>;
 pub struct WasmEnv {
     /// Mechanism for reading and writing the module's memory
     pub memory: Option<Memory>,
-    /// Go's general runtime state
-    pub go_state: GoRuntimeState,
+    /// Go's general runtime state.
+    ///
+    /// Shared with the store holding `user_host.wasm`: the proof machine
+    /// serves both modules from one `wasi_stub.wasm` instance, so a single
+    /// monotonic clock and PRNG stream covers them both. Two independent
+    /// copies would diverge the moment user_host drew from its own.
+    pub go_state: Arc<Mutex<GoRuntimeState>>,
     /// Validation input (globals, inbox, preimages). Note: module_asms is drained
     /// into the `module_asms` field below during loading, so it will be empty at runtime.
     pub input: ValidationInput,
-    /// Arc-wrapped module assemblies, drained from `input.module_asms` to allow
-    /// cheap cloning when passing modules to stylus program threads.
+    /// Activated Stylus programs, drained from `input.module_asms` at load and
+    /// copied into the Stylus host store when its cothread starts.
     pub module_asms: HashMap<Bytes32, ModuleAsm>,
     /// The purpose and connections of this process
     pub process: ProcessEnv,
-    // threads
-    pub threads: Vec<CothreadHandler>,
+    /// The machine's library modules, compiled before any fork and shared with
+    /// every child through copy-on-write.
+    pub libraries: Option<Arc<crate::link::CompiledLibraries>>,
+    /// Handle on the cothread the library modules park on, started on first use.
+    pub bridge: Option<Arc<crate::bridge::StylusHostBridge>>,
 }
 
 impl WasmEnv {
+    /// The clock and PRNG shared with the store holding `user_host.wasm`.
+    pub(crate) fn go_state(&self) -> MutexGuard<'_, GoRuntimeState> {
+        self.go_state.lock().expect("go runtime state poisoned")
+    }
+
     /// Ensures the [`ValidationInput`] is loaded and returns a mutable reference to it.
     ///
     /// On the first wavmio call: reads a validator address from stdin, forks, connects to
@@ -343,6 +351,34 @@ impl HasInput for WasmEnv {
 
     fn input(&mut self) -> Result<&mut ValidationInput, Escape> {
         self.acquire_input()
+    }
+}
+
+// The wasi surface `replay.wasm` pulls in through Go. Its counterpart for the
+// Stylus host store is `stylus_host`'s impl of the same trait, and the two draw
+// from the one `go_state` — see [`WasmEnv::go_state`].
+impl ExecEnv for WasmEnv {
+    fn advance_time(&mut self, ns: u64) {
+        self.go_state().time += ns;
+    }
+
+    fn get_time(&self) -> u64 {
+        self.go_state().time
+    }
+
+    fn next_rand_u32(&mut self) -> u32 {
+        self.go_state().rng.next_u32()
+    }
+
+    fn print_string(&mut self, bytes: &[u8]) {
+        match String::from_utf8(bytes.to_vec()) {
+            Ok(s) => eprintln!("JIT: WASM says: {s}"), // TODO: this adds too many newlines
+            // since go calls this in chunks
+            Err(e) => {
+                let bytes = e.as_bytes();
+                eprintln!("Go string {} is not valid utf8: {e:?}", hex::encode(bytes));
+            }
+        }
     }
 }
 

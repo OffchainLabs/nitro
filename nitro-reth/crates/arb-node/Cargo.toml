@@ -13,7 +13,7 @@ alloy-eips = { workspace = true }
 alloy-evm = { workspace = true }
 alloy-genesis = { workspace = true }
 alloy-primitives = { workspace = true, features = ["map-foldhash"] }
-alloy-rpc-types-engine = { workspace = true }
+alloy-rpc-types-engine = { workspace = true, features = ["std", "serde"] }
 alloy-rpc-types-eth = { workspace = true }
 arb-chainspec = { workspace = true }
 arb-errors = { workspace = true }
@@ -43,7 +43,6 @@ reth-engine-primitives = { workspace = true }
 reth-engine-tree = { workspace = true }
 reth-execution-cache = { workspace = true }
 reth-engine-util = { workspace = true }
-reth-ethereum-cli = { workspace = true }
 reth-evm = { workspace = true }
 reth-execution-types = { workspace = true }
 reth-exex = { workspace = true }
@@ -51,6 +50,7 @@ reth-metrics = { workspace = true }
 reth-network = { workspace = true }
 reth-network-api = { workspace = true }
 reth-network-p2p = { workspace = true }
+reth-network-peers = { workspace = true }
 reth-node-api = { workspace = true }
 reth-node-builder = { workspace = true }
 reth-node-core = { workspace = true }
@@ -78,7 +78,8 @@ reth-trie-parallel = { workspace = true }
 revm = { workspace = true }
 revm-database = { workspace = true }
 rustc-hash = { workspace = true }
-serde_json = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["preserve_order"] }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["macros", "sync", "time"] }
 tokio-stream = { workspace = true }
@@ -88,6 +89,8 @@ tracing = { workspace = true }
 revm = { workspace = true, features = ["secp256k1", "c-kzg", "blst", "portable"] }
 
 [dev-dependencies]
+reth-db-common = { workspace = true }
+tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

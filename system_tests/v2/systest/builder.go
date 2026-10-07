@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -45,8 +46,14 @@ type builder struct {
 	skipOnRace       bool
 	skipChainOwner   bool
 	exposeRPC        bool
+	exclusive        bool
+	addressFilter    bool
 
-	validation bool
+	validation           bool
+	chainTipRecorder     bool
+	fastConfirm          FastConfirmMode
+	followerExec         string
+	skipExternalFollower bool
 
 	postHooks []Hook
 	dims      map[axis][]axisVariant
@@ -56,6 +63,7 @@ type builder struct {
 	stackOverrides       []func(*node.Config)
 	initDataOverrides    []func(*statetransfer.ArbosInitializationInfo)
 	chainConfigOverrides []func(*params.ChainConfig)
+	followers            []followerSpec
 }
 
 func newBuilder() *builder {
@@ -86,6 +94,9 @@ func (b *builder) clone() *builder {
 	if len(b.chainConfigOverrides) > 0 {
 		out.chainConfigOverrides = append([]func(*params.ChainConfig){}, b.chainConfigOverrides...)
 	}
+	if len(b.followers) > 0 {
+		out.followers = append([]followerSpec{}, b.followers...)
+	}
 	out.dims = map[axis][]axisVariant{}
 	return &out
 }
@@ -99,15 +110,36 @@ func (b *builder) validate() {
 	if b.validation && b.topology == TopologyL2Only {
 		panic("systest: WithValidation requires a parent chain")
 	}
-	if b.validates() && b.stateScheme.IsSome() && b.stateScheme.Unwrap() != validationScheme {
-		panic(fmt.Sprintf("systest: validation requires %s state scheme; conflicts with WithStateScheme(%s)", validationScheme, b.stateScheme.Unwrap()))
+	if b.chainTipRecorder && !b.validates() {
+		panic("systest: WithChainTipBlockRecorder requires a validating node")
+	}
+	hasFollowerTopology := b.topology == TopologyMultiNode || b.topology == TopologyStakingValidation
+	if hasFollowerTopology != (len(b.followers) > 0) {
+		panic(fmt.Sprintf("systest: topology %d has %d followers; only WithMultiNode and WithStakingValidation declare followers", b.topology, len(b.followers)))
+	}
+	for _, f := range b.followers {
+		if f.validates && f.execClientOnly {
+			panic("systest: FollowerValidates conflicts with FollowerExecutionClientOnly, whose consensus has no execution recorder")
+		}
+		if f.sequences && f.execClientOnly {
+			panic("systest: FollowerSequences conflicts with FollowerExecutionClientOnly, whose consensus has no sequencer")
+		}
+	}
+	if b.fastConfirm != FastConfirmOff && b.topology != TopologyStakingValidation {
+		panic("systest: fast confirmation requires WithStakingValidation")
 	}
 }
 
-// validates reports whether any node in this test runs block validation:
-// requested via WithValidation, or TopologyStakingValidation's staker follower (buildFollowerNode).
+// validates reports whether any node in this test runs block validation: requested via
+// WithValidation, FollowerValidates, or WithStakingValidation's staker follower.
 func (b *builder) validates() bool {
-	return b.validation || b.topology == TopologyStakingValidation
+	return b.validation || slices.ContainsFunc(b.followers, func(f followerSpec) bool { return f.validates })
+}
+
+// usesChainTipRecorder reports whether this cell validates on the chain-tip block recorder. Call
+// it after mergeParams, so an unpinned scheme has resolved to the cell's.
+func (b *builder) usesChainTipRecorder() bool {
+	return b.validates() && (b.chainTipRecorder || b.stateScheme.UnwrapOr("") == StateSchemePath)
 }
 
 func (b *builder) shouldSkip(sp scheduleParams) string {
@@ -136,11 +168,11 @@ func (b *builder) shouldSkip(sp scheduleParams) string {
 			return fmt.Sprintf("incompatible with state scheme %q", s)
 		}
 	}
-	if b.validates() && scheme.IsSome() && scheme.Unwrap() != validationScheme {
-		return fmt.Sprintf("validation requires %s state scheme", validationScheme)
-	}
 	if !sp.categoryEnabled(b.category) {
 		return fmt.Sprintf("category %q not enabled", b.category)
+	}
+	if sp.Quarantine == quarantineSkip && isQuarantined(b.name) {
+		return "quarantined as flaky; runs with -systest.flaky"
 	}
 	return ""
 }
@@ -189,9 +221,9 @@ func (b *builder) mergeParams(sp scheduleParams) {
 }
 
 // weight is the scheduler-slot cost: topology-derived, floored to weightMax
-// when the run validates (JIT validation saturates a core).
+// when the run validates (JIT validation saturates a core) or has a second follower.
 func (b *builder) weight() weight {
-	if b.validates() {
+	if b.validates() || len(b.followers) > 1 {
 		return weightMax
 	}
 	return specWeight(b.topology)
@@ -203,18 +235,23 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		name = name + "/" + nameSuffix
 	}
 	return Spec{
-		Name:           name,
-		Weight:         b.weight(),
-		ArbOSVersion:   b.arbOS,
-		StateScheme:    b.stateScheme,
-		DBEngine:       b.dbEngine,
-		Category:       b.category,
-		Topology:       b.topology,
-		Timeout:        b.timeout,
-		SkipChainOwner: b.skipChainOwner,
-		ExposeRPC:      b.exposeRPC,
-		arbOSInit:      b.arbOSInit,
-		Validate:       b.validation,
+		Name:             name,
+		Weight:           b.weight(),
+		ArbOSVersion:     b.arbOS,
+		StateScheme:      b.stateScheme,
+		DBEngine:         b.dbEngine,
+		Category:         b.category,
+		Topology:         b.topology,
+		Timeout:          b.timeout,
+		Exclusive:        b.exclusive,
+		SkipChainOwner:   b.skipChainOwner,
+		ExposeRPC:        b.exposeRPC,
+		AddressFilter:    b.addressFilter,
+		arbOSInit:        b.arbOSInit,
+		Validate:         b.validation,
+		ChainTipRecorder: b.usesChainTipRecorder(),
+		FastConfirm:      b.fastConfirm,
+		FollowerExec:     b.followerExec,
 	}
 }
 

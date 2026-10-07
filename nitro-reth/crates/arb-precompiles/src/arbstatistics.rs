@@ -1,3 +1,5 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use std::sync::Arc;
 
 use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
@@ -6,15 +8,13 @@ use alloy_sol_types::SolInterface;
 use arb_context::ArbPrecompileCtx;
 use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
 
-use crate::interfaces::IArbStatistics;
+use crate::{gas::COPY_WORD_GAS, interfaces::IArbStatistics};
 
 /// ArbStatistics precompile address (0x6f).
 pub const ARBSTATISTICS_ADDRESS: Address = Address::new([
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x6f,
 ]);
-
-const COPY_GAS: u64 = 3;
 
 pub fn create_arbstatistics_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
     DynPrecompile::new_stateful(PrecompileId::custom("arbstatistics"), move |input| {
@@ -62,7 +62,7 @@ fn handle_get_stats(
     for _ in 0..5 {
         out.extend_from_slice(&U256::ZERO.to_be_bytes::<32>());
     }
-    crate::charge_computation(gas_used, ctx, 6 * COPY_GAS);
+    crate::charge_computation(gas_used, ctx, 6 * COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(input.gas),
         out.into(),
