@@ -1946,7 +1946,7 @@ where
                             arb_tx_type,
                             poster_gas,
                             evm_gas_used: 0,
-                            arbos60_refund_gas: gas_used,
+                            arbos60_refund_gas: tx_gas_limit.saturating_sub(compute_hold_gas),
                             gas_price_positive: self.arb_ctx.basefee > U256::ZERO,
                             stylus_data_fee: U256::ZERO,
                             retry_context,

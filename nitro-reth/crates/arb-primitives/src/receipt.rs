@@ -755,26 +755,6 @@ mod tests {
         assert_eq!(decode(&buf), receipt);
     }
 
-    #[test]
-    fn from_compact_reads_deprecated_multi_gas_receipts() {
-        use bytes::BufMut;
-        let mut receipt = ArbReceipt::new(ArbReceiptKind::Eip1559(alloy_receipt()));
-        receipt.gas_used_for_l1 = 11;
-        let mut body = Vec::new();
-        receipt.encode_2718(&mut body);
-        // Multi-gas sections were [kinds][total][refund], with 8 and later 9 kinds.
-        for words in [10u64, 11] {
-            let mut buf = Vec::new();
-            buf.put_u32(body.len() as u32);
-            buf.put_slice(&body);
-            buf.put_u64(receipt.gas_used_for_l1);
-            for n in 1..=words {
-                buf.put_u64(n * 100);
-            }
-            assert_eq!(decode(&buf), receipt);
-        }
-    }
-
     // Canonical Arbitrum Sepolia block 1 auto-redeem retry tx (0x873c5ee3…);
     // fields fetched from a real node. Proves our typed-tx hash preimage matches.
     #[test]

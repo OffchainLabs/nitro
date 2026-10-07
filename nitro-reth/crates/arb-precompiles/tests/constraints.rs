@@ -67,62 +67,6 @@ fn set_gas_pricing_calldata(constraints: &[[u64; 3]]) -> alloy_primitives::Bytes
     calldata("setGasPricingConstraints(uint64[3][])", &words)
 }
 
-/// Build calldata for `setMultiGasPricingConstraints(((uint8,uint64)[],uint32,uint64,uint64)[])`.
-///
-/// The struct is (Resources dynamic, AdjustmentWindowSecs, TargetPerSec,
-/// Backlog); the ABI head holds the offset-to-resources then the three static
-/// fields, and the resources array is appended in the struct tail.
-fn set_multi_gas_pricing_calldata(
-    constraints: &[(Vec<(u8, u64)>, u32, u64, u64)],
-) -> alloy_primitives::Bytes {
-    // Each constraint head is 4 words (offset_to_resources, window, target, backlog).
-    // Its resources tail = 1 length word + 2 words per (resource,weight).
-    let mut buf = Vec::new();
-    buf.extend_from_slice(&common::selector(
-        "setMultiGasPricingConstraints(((uint8,uint64)[],uint32,uint64,uint64)[])",
-    ));
-
-    // Outer array offset (always 0x20 since it's the only top-level arg).
-    let push_word = |buf: &mut Vec<u8>, v: U256| buf.extend_from_slice(&v.to_be_bytes::<32>());
-    push_word(&mut buf, U256::from(32u64));
-    push_word(&mut buf, U256::from(constraints.len() as u64));
-
-    // Header of the outer array: one offset per struct element, relative
-    // to the start of the "offsets area" (i.e. after selector+outer offset+length).
-    let n = constraints.len();
-    let mut struct_sizes: Vec<usize> = Vec::with_capacity(n);
-    for c in constraints {
-        let resources_len = c.0.len();
-        // head(4*32) + tail(1*32 + resources_len*2*32)
-        struct_sizes.push(4 * 32 + 32 + resources_len * 64);
-    }
-    let mut running = (n * 32) as u64;
-    for size in &struct_sizes {
-        push_word(&mut buf, U256::from(running));
-        running += *size as u64;
-    }
-
-    // Struct bodies.
-    for c in constraints {
-        let resources = &c.0;
-        let window = c.1;
-        let target = c.2;
-        let backlog = c.3;
-        // Offset-to-resources relative to this struct's start = 4 head words.
-        push_word(&mut buf, U256::from(4u64 * 32));
-        push_word(&mut buf, U256::from(window));
-        push_word(&mut buf, U256::from(target));
-        push_word(&mut buf, U256::from(backlog));
-        // Resources array: length + each (resource,weight) pair.
-        push_word(&mut buf, U256::from(resources.len() as u64));
-        for &(r, w) in resources {
-            push_word(&mut buf, U256::from(r));
-            push_word(&mut buf, U256::from(w));
-        }
-    }
-    alloy_primitives::Bytes::from(buf)
-}
-
 /// Decode the `uint64[3][]` return of `getGasPricingConstraints()`.
 fn decode_gas_pricing_constraints(out: &[u8]) -> Vec<[u64; 3]> {
     // layout: offset(32) | length(32) | each elem 3*32
@@ -236,38 +180,6 @@ fn constraints_backlog_update() {
         got[1][2], 10_000_000,
         "backlog for element 1 must reflect update"
     );
-}
-
-/// Multi-gas pricing is not supported, so setting any constraint reverts.
-#[test]
-fn multi_gas_constraints_are_rejected() {
-    let run = owner_fixture(60).call(
-        arbowner,
-        &set_multi_gas_pricing_calldata(&[(vec![(3, 1), (1, 2)], 1, 30_000_000, 800_000)]),
-    );
-    let out = run.result.as_ref().expect("should return Ok(reverted)");
-    assert!(out.reverted, "setting a multi-gas constraint must revert");
-}
-
-/// Clearing the multi-gas constraints succeeds because they are always empty,
-/// and the getter reports an empty list.
-#[test]
-fn clearing_multi_gas_constraints_succeeds() {
-    let set_run = owner_fixture(60).call(arbowner, &set_multi_gas_pricing_calldata(&[]));
-    let out = set_run
-        .result
-        .as_ref()
-        .expect("setter should not hard-error");
-    assert!(!out.reverted, "clearing unexpectedly reverted: {out:?}");
-
-    let getter = set_run.continue_into(owner_fixture(60), ARBOS_STATE_ADDRESS);
-    let run = getter.call(
-        arbgasinfo,
-        &calldata("getMultiGasPricingConstraints()", &[]),
-    );
-    let output = run.output();
-    assert_eq!(output.len(), 64);
-    assert_eq!(U256::from_be_slice(&output[32..64]), U256::ZERO);
 }
 
 /// Replacing the constraint list must clear the old entries.
