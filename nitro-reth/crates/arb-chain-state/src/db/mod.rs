@@ -29,9 +29,9 @@ use crate::{
 pub struct BlockStateDb<R> {
     resolver: R,
     /// The last block's header, whose state root every read walks from.
-    last: Header,
+    last_header: Header,
     /// Block hashes walking back from the last block: `ancestors[i]` is the
-    /// hash of block `last.number - i`. Grown on demand by `block_hash`.
+    /// hash of block `last_header.number - i`. Grown on demand by `block_hash`.
     ancestors: Vec<B256>,
     /// Storage roots already walked to, so a second slot of the same account
     /// skips the state-trie walk. The state root never changes, so nothing
@@ -45,10 +45,10 @@ impl<R: PreimageResolver> BlockStateDb<R> {
     /// Only the header is resolved: an account missing from the preimages
     /// fails the first read that needs it, not the open.
     pub fn open(mut resolver: R, last_block_hash: B256) -> Result<Self, StorageReadError> {
-        let last = resolve_header(&mut resolver, last_block_hash)?;
+        let last_header = resolve_header(&mut resolver, last_block_hash)?;
         Ok(Self {
             resolver,
-            last,
+            last_header,
             ancestors: vec![last_block_hash],
             storage_roots: AddressMap::default(),
         })
@@ -56,17 +56,17 @@ impl<R: PreimageResolver> BlockStateDb<R> {
 
     /// The header of the block whose state this is.
     pub fn header(&self) -> &Header {
-        &self.last
+        &self.last_header
     }
 
     /// The state root every read is walked from.
     pub fn state_root(&self) -> B256 {
-        self.last.state_root
+        self.last_header.state_root
     }
 
     /// The number of the block whose state this is.
     pub fn last_block_number(&self) -> u64 {
-        self.last.number
+        self.last_header.number
     }
 
     /// The oracle every read goes through.
@@ -89,7 +89,7 @@ impl<R: PreimageResolver> BlockStateDb<R> {
     /// The plain-types twin of [`Database::basic`], for readers that are not
     /// revm. Remembers the storage root the leaf names.
     pub fn account(&mut self, address: Address) -> Result<Option<TrieAccount>, StorageReadError> {
-        let leaf = trie_account_of(&mut self.resolver, self.last.state_root, address)?;
+        let leaf = trie_account_of(&mut self.resolver, self.last_header.state_root, address)?;
         self.storage_roots.insert(
             address,
             leaf.as_ref()
@@ -104,7 +104,7 @@ impl<R: PreimageResolver> BlockStateDb<R> {
         if let Some(root) = self.storage_roots.get(&address) {
             return Ok(*root);
         }
-        let root = storage_root_of(&mut self.resolver, self.last.state_root, address)?;
+        let root = storage_root_of(&mut self.resolver, self.last_header.state_root, address)?;
         self.storage_roots.insert(address, root);
         Ok(root)
     }
@@ -166,7 +166,7 @@ impl<R: PreimageResolver> Database for BlockStateDb<R> {
     /// step asks for the whole 255-block window, and the wasm host traps on a
     /// missing header, so a recording must hold every header in that window.
     fn block_hash(&mut self, number: u64) -> Result<B256, Self::Error> {
-        let last_number = self.last.number;
+        let last_number = self.last_header.number;
         let Some(steps) = last_number.checked_sub(number) else {
             return Err(BlockStateError::NotAnAncestor {
                 number,
