@@ -6,6 +6,7 @@ package systest
 import (
 	"context"
 	"math/big"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -14,9 +15,11 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
+	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/rpc"
 
 	arbtest "github.com/offchainlabs/nitro/system_tests"
+	"github.com/offchainlabs/nitro/util/testhelpers/env"
 )
 
 // stubEthAPI backs an in-proc eth namespace so handle methods run against a
@@ -129,6 +132,16 @@ func TestHandleWaitForTx(t *testing.T) {
 	}
 }
 
+func TestHandleWaitForReceipt(t *testing.T) {
+	api := &stubEthAPI{}
+	h := newStubHandle(t, api)
+	tx := h.Info.PrepareTx("Faucet", "Faucet", h.Info.TransferGas, common.Big1, nil)
+	api.mint(tx.Hash(), types.ReceiptStatusFailed)
+	if got := h.WaitForReceipt(tx.Hash()).TxHash; got != tx.Hash() {
+		t.Fatalf("receipt hash = %s, want %s", got, tx.Hash())
+	}
+}
+
 func TestHandleEnsureTxFailed(t *testing.T) {
 	api := &stubEthAPI{}
 	h := newStubHandle(t, api)
@@ -163,5 +176,25 @@ func TestHandleSendWaitTestTransactions(t *testing.T) {
 		if r.TxHash != txs[i].Hash() {
 			t.Fatalf("receipt %d hash = %s, want %s", i, r.TxHash, txs[i].Hash())
 		}
+	}
+}
+
+func TestL2HandleStopRunsOnce(t *testing.T) {
+	var calls int
+	h := &L2Handle{stop: func() { calls++ }}
+	h.Stop()
+	h.Stop()
+	if calls != 1 {
+		t.Fatalf("stop ran %d times, want 1", calls)
+	}
+}
+
+func TestRestartRejectsInMemoryDatabases(t *testing.T) {
+	h := &L2Handle{
+		ChainHandle: ChainHandle{e: &Env{}, name: "l2"},
+		boot:        &nodeBoot{stackCfg: &node.Config{DBEngine: env.MemoryDB}},
+	}
+	if err := h.restartable(); err == nil || !strings.Contains(err.Error(), "in-memory") {
+		t.Fatalf("restartable = %v, want the in-memory error", err)
 	}
 }

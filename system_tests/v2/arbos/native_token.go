@@ -13,9 +13,10 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
 
-	"github.com/offchainlabs/nitro/precompiles"
+	"github.com/offchainlabs/nitro/solgen/go/localgen"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
+	"github.com/offchainlabs/nitro/util/arbmath"
 )
 
 var nativeTokenTests = []systest.Scenario{
@@ -24,6 +25,10 @@ var nativeTokenTests = []systest.Scenario{
 		systest.WithArbOSInit(params.ArbOSInit{NativeTokenSupplyManagementEnabled: true})),
 	systest.Test(testRunNativeTokenManagementDisabledByDefault,
 		systest.WithArbOS(params.ArbosVersion_50)),
+	systest.Test(testRunArbNativeTokenManagerThroughSolidityContract,
+		systest.WithArbOS(params.ArbosVersion_50),
+		systest.WithArbOSInit(params.ArbOSInit{NativeTokenSupplyManagementEnabled: true})),
+	systest.Test(testRunNativeTokenManagementNotAvailableBeforeArbos41, systest.WithArbOS(params.ArbosVersion_40)),
 }
 
 func testRunArbNativeTokenManager(env *systest.Env) {
@@ -104,11 +109,6 @@ func testRunArbNativeTokenManager(env *systest.Env) {
 
 	// tests minting and burning native tokens
 
-	nativeTokenOwnerABI, err := precompilesgen.ArbNativeTokenManagerMetaData.GetAbi()
-	env.Require(err)
-	mintTopic := nativeTokenOwnerABI.Events["NativeTokenMinted"].ID
-	burnTopic := nativeTokenOwnerABI.Events["NativeTokenBurned"].ID
-
 	arbNativeTokenManager, err := precompilesgen.NewArbNativeTokenManager(types.ArbNativeTokenManagerAddress, env.L2.Client)
 	env.Require(err)
 
@@ -126,32 +126,15 @@ func testRunArbNativeTokenManager(env *systest.Env) {
 	authNativeTokenOwner := env.L2.TransactOpts(nativeTokenOwnerName)
 	authNativeTokenOwner.GasLimit = 32000000
 
-	getGasUsed := func(receipt *types.Receipt) *big.Int {
-		gasUsed := new(big.Int).SetUint64(receipt.GasUsed)
-		gasUsed.Mul(gasUsed, receipt.EffectiveGasPrice)
-		return gasUsed
-	}
-
 	// checks minting
 	toMint := big.NewInt(100)
 	balanceBeforeMinting := env.L2.BalanceAt(nativeTokenOwnerAddr)
 	tx, err = arbNativeTokenManager.MintNativeToken(&authNativeTokenOwner, toMint)
 	env.Require(err)
 	receipt := env.L2.EnsureTxSucceeded(tx)
-	mintLogged := false
-	for _, log := range receipt.Logs {
-		if log.Topics[0] == mintTopic {
-			mintLogged = true
-			parsedLog, err := arbNativeTokenManager.ParseNativeTokenMinted(*log)
-			env.Require(err)
-			env.Equal(nativeTokenOwnerAddr, parsedLog.To, "unexpected mint recipient")
-			env.EqualBig(toMint, parsedLog.Amount, "unexpected mint amount")
-		}
-	}
-	env.True(mintLogged, "expected mint event to be logged")
+	requireNativeTokenMinted(env, arbNativeTokenManager, receipt, nativeTokenOwnerAddr, toMint)
 	balanceAfterMinting := env.L2.BalanceAt(nativeTokenOwnerAddr)
-	gasUsed := getGasUsed(receipt)
-	expectedBalance := new(big.Int).Sub(balanceBeforeMinting, gasUsed)
+	expectedBalance := new(big.Int).Sub(balanceBeforeMinting, arbmath.BigMulByUint(receipt.EffectiveGasPrice, receipt.GasUsed))
 	expectedBalance = expectedBalance.Add(expectedBalance, toMint)
 	env.EqualBig(expectedBalance, balanceAfterMinting, "unexpected balance after minting")
 
@@ -160,20 +143,9 @@ func testRunArbNativeTokenManager(env *systest.Env) {
 	tx, err = arbNativeTokenManager.BurnNativeToken(&authNativeTokenOwner, toBurn)
 	env.Require(err)
 	receipt = env.L2.EnsureTxSucceeded(tx)
-	burnLogged := false
-	for _, log := range receipt.Logs {
-		if log.Topics[0] == burnTopic {
-			burnLogged = true
-			parsedLog, err := arbNativeTokenManager.ParseNativeTokenBurned(*log)
-			env.Require(err)
-			env.Equal(nativeTokenOwnerAddr, parsedLog.From, "unexpected burn sender")
-			env.EqualBig(toBurn, parsedLog.Amount, "unexpected burn amount")
-		}
-	}
-	env.True(burnLogged, "expected burn event to be logged")
+	requireNativeTokenBurned(env, arbNativeTokenManager, receipt, nativeTokenOwnerAddr, toBurn)
 	balanceAfterBurning := env.L2.BalanceAt(nativeTokenOwnerAddr)
-	gasUsed = getGasUsed(receipt)
-	expectedBalance = new(big.Int).Sub(balanceAfterMinting, gasUsed)
+	expectedBalance = new(big.Int).Sub(balanceAfterMinting, arbmath.BigMulByUint(receipt.EffectiveGasPrice, receipt.GasUsed))
 	expectedBalance = expectedBalance.Sub(expectedBalance, toBurn)
 	env.EqualBig(expectedBalance, balanceAfterBurning, "unexpected balance after burning")
 
@@ -245,29 +217,84 @@ func testRunNativeTokenManagementDisabledByDefault(env *systest.Env) {
 	// the current time (6 days from now)
 	_, err = arbOwner.SetNativeTokenManagementFrom(&authOwner, sixDaysFromNow)
 	env.ErrorContains(err, "execution reverted", "expected enabling native token management to fail")
+}
 
-	// Test the shortening boundary: once the stored value is within the
-	// [now, now+FeatureEnableDelay] window, the new timestamp must be >= stored.
-	//
-	// Set enable-at to blockTime + delay + 2, then sleep 3s so the stored value
-	// falls into the shortening window (stored <= new_blockTime + delay).
-	hdr := env.L2.HeaderByNumber(nil)
-	// #nosec G115
-	barelyOverDelay := hdr.Time + uint64(precompiles.FeatureEnableDelay) + 2
-	tx, err = arbOwner.SetNativeTokenManagementFrom(&authOwner, barelyOverDelay)
+func testRunArbNativeTokenManagerThroughSolidityContract(env *systest.Env) {
+	authOwner := env.L2.TransactOpts("Owner")
+	authOwner.GasLimit = 32000000
+
+	contractAddr, tx, contract, err := localgen.DeployArbNativeTokenManagerTest(&authOwner, env.L2.Client)
 	env.Require(err)
 	env.L2.EnsureTxSucceeded(tx)
 
-	// Wait for block time to advance past the 2s margin
-	time.Sleep(3 * time.Second)
-
-	// Setting a new value later than stored should succeed
-	shortenedForward := barelyOverDelay + 1
-	tx, err = arbOwner.SetNativeTokenManagementFrom(&authOwner, shortenedForward)
+	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)
+	env.Require(err)
+	tx, err = arbOwner.AddNativeTokenOwner(&authOwner, contractAddr)
 	env.Require(err)
 	env.L2.EnsureTxSucceeded(tx)
 
-	// Going backwards (earlier than stored) should fail
-	_, err = arbOwner.SetNativeTokenManagementFrom(&authOwner, barelyOverDelay)
-	env.ErrorContains(err, "execution reverted", "expected enabling native token management to fail")
+	toMint := big.NewInt(100)
+	balanceBeforeMinting := env.L2.BalanceAt(contractAddr)
+	tx, err = contract.Mint(&authOwner, toMint)
+	env.Require(err)
+	receipt := env.L2.EnsureTxSucceeded(tx)
+
+	arbNativeTokenManager, err := precompilesgen.NewArbNativeTokenManager(types.ArbNativeTokenManagerAddress, env.L2.Client)
+	env.Require(err)
+	requireNativeTokenMinted(env, arbNativeTokenManager, receipt, contractAddr, toMint)
+	expectedBalance := new(big.Int).Add(balanceBeforeMinting, toMint)
+	env.EqualBig(expectedBalance, env.L2.BalanceAt(contractAddr), "unexpected contract balance after minting")
+}
+
+func requireNativeTokenMinted(env *systest.Env, arbNativeTokenManager *precompilesgen.ArbNativeTokenManager, receipt *types.Receipt, to common.Address, amount *big.Int) {
+	log := requireOneNativeTokenManagerEvent(env, receipt, "NativeTokenMinted")
+	parsedLog, err := arbNativeTokenManager.ParseNativeTokenMinted(log)
+	env.Require(err)
+	env.Equal(to, parsedLog.To, "unexpected mint recipient")
+	env.EqualBig(amount, parsedLog.Amount, "unexpected mint amount")
+}
+
+func requireNativeTokenBurned(env *systest.Env, arbNativeTokenManager *precompilesgen.ArbNativeTokenManager, receipt *types.Receipt, from common.Address, amount *big.Int) {
+	log := requireOneNativeTokenManagerEvent(env, receipt, "NativeTokenBurned")
+	parsedLog, err := arbNativeTokenManager.ParseNativeTokenBurned(log)
+	env.Require(err)
+	env.Equal(from, parsedLog.From, "unexpected burn sender")
+	env.EqualBig(amount, parsedLog.Amount, "unexpected burn amount")
+}
+
+func requireOneNativeTokenManagerEvent(env *systest.Env, receipt *types.Receipt, event string) types.Log {
+	arbNativeTokenManagerABI, err := precompilesgen.ArbNativeTokenManagerMetaData.GetAbi()
+	env.Require(err)
+	topic := arbNativeTokenManagerABI.Events[event].ID
+	var matches []types.Log
+	for _, log := range receipt.Logs {
+		if log.Address == types.ArbNativeTokenManagerAddress && len(log.Topics) > 0 && log.Topics[0] == topic {
+			matches = append(matches, *log)
+		}
+	}
+	env.Len(matches, 1, "expected exactly one %s event from ArbNativeTokenManager", event)
+	return matches[0]
+}
+
+func testRunNativeTokenManagementNotAvailableBeforeArbos41(env *systest.Env) {
+	auth := env.L2.TransactOpts("Owner")
+
+	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)
+	env.Require(err)
+	env.L2.Info.GenerateAccount("User2")
+	accountAddr := env.L2.Info.GetAddress("User2")
+	_, err = arbOwner.AddNativeTokenOwner(&auth, accountAddr)
+	env.NotNil(err, "expected adding native token owner to fail")
+	env.Equal("execution reverted", err.Error(), "unexpected AddNativeTokenOwner error")
+
+	ownerAddr := env.L2.Info.GetAddress("Owner")
+	balanceBeforeMinting := env.L2.BalanceAt(ownerAddr)
+	arbNativeTokenManager, err := precompilesgen.NewArbNativeTokenManager(types.ArbNativeTokenManagerAddress, env.L2.Client)
+	env.Require(err)
+	tx, err := arbNativeTokenManager.MintNativeToken(&auth, big.NewInt(100))
+	// Before ArbOS 41 the precompile doesn't exist, so the call succeeds and mints nothing.
+	env.Require(err)
+	receipt := env.L2.EnsureTxSucceeded(tx)
+	expectedBalance := new(big.Int).Sub(balanceBeforeMinting, arbmath.BigMulByUint(receipt.EffectiveGasPrice, receipt.GasUsed))
+	env.EqualBig(expectedBalance, env.L2.BalanceAt(ownerAddr), "expected minting to change the caller's balance only by gas")
 }

@@ -109,7 +109,6 @@ func TestInboxReaderBlobFailureWithDelayedMessage(t *testing.T) {
 	}
 
 	nodeConfigB := arbnode.ConfigDefaultL1NonSequencerTest()
-	nodeConfigB.MessageExtraction.Enable = true
 	testClientB, cleanupB := builder.Build2ndNodeWithBlobReader(t, &SecondNodeParams{
 		nodeConfig: nodeConfigB,
 	}, containers.Some[daprovider.BlobReader](wrappedBlobReader))
@@ -137,21 +136,10 @@ func TestInboxReaderBlobFailureWithDelayedMessage(t *testing.T) {
 	if follDelayed > 0 && follBatch < seqBatch {
 		// Investigate all delayed messages to understand the corruption
 		for i := uint64(0); i < follDelayed; i++ {
-			var msg *arbostypes.L1IncomingMessage
-			if testClientB.ConsensusNode.MessageExtractor != nil {
-				delayed, err := testClientB.ConsensusNode.MessageExtractor.GetDelayedMessage(i)
-				if err != nil {
-					t.Fatalf("Delayed message %d: Failed to read - %v", i, err)
-					continue
-				}
-				msg = delayed.Message
-			} else {
-				var err error
-				msg, err = testClientB.ConsensusNode.InboxTracker.GetDelayedMessage(ctx, i)
-				if err != nil {
-					t.Fatalf("Delayed message %d: Failed to read - %v", i, err)
-					continue
-				}
+			msg, err := testClientB.ConsensusNode.InboxTracker.GetDelayedMessage(ctx, i)
+			if err != nil {
+				t.Fatalf("Delayed message %d: Failed to read - %v", i, err)
+				continue
 			}
 			t.Logf("Delayed message %d: Kind=%v, BlockNumber=%v", i, msg.Header.Kind, msg.Header.BlockNumber)
 

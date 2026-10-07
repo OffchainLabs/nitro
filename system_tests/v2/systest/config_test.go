@@ -135,6 +135,10 @@ func TestConfigureConsensusExecutionOverRPC(t *testing.T) {
 	if nodeCfg.ExecutionRPCClient.URL != "self" || execCfg.ConsensusRPCClient.URL != "self" {
 		t.Errorf("client URLs = %q / %q, want self / self", nodeCfg.ExecutionRPCClient.URL, execCfg.ConsensusRPCClient.URL)
 	}
+	configureConsensusExecutionOverRPC(execCfg, nodeCfg, stackCfg)
+	if len(stackCfg.WSModules) != 2 {
+		t.Errorf("WSModules after a second call = %v, want each namespace once", stackCfg.WSModules)
+	}
 
 	preset := &node.Config{WSHost: "127.0.0.1"}
 	configureConsensusExecutionOverRPC(&gethexec.Config{}, &arbnode.Config{}, preset)

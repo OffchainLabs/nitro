@@ -664,7 +664,7 @@ func TestTriggerSequencingYieldsWhileExecBehindConsensus(t *testing.T) {
 func TestTriggerSequencingYieldsWhileConsensusEmpty(t *testing.T) {
 	ctx := t.Context()
 	streamer, stub := setupTriggerSequencingTest(t, ctx)
-	// consensusHead=none, execHead=0: a MEL node before the extractor delivers
+	// consensusHead=none, execHead=0: a fresh node before the inbox reader delivers
 	// the init message. Sequencing now would write msgIdx 1 where 0 is expected.
 	Require(t, setMessageCount(streamer.db, 0))
 

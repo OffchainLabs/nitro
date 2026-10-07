@@ -142,7 +142,6 @@ func TestRevalidationDoesNotMoveValidationForward(t *testing.T) {
 	// Restart on the same database, asking to start from a batch that exists but is
 	// ahead of the last validated state.
 	nodeConfig := arbnode.ConfigDefaultL1NonSequencerTest()
-	nodeConfig.MessageExtraction.Enable = builder.nodeConfig.MessageExtraction.Enable
 	nodeConfig.BlockValidator.Enable = true
 	nodeConfig.BlockValidator.Dangerous.Revalidation.StartBatch = 2
 	nodeC, cleanupC := builder.Build2ndNode(t, &SecondNodeParams{stackConfig: nodeBStack, nodeConfig: nodeConfig})

@@ -7,6 +7,8 @@ import (
 	"context"
 	"fmt"
 	"time"
+
+	"github.com/ethereum/go-ethereum/common"
 )
 
 // backoff parameterises exponential-backoff polling.
@@ -46,7 +48,7 @@ func (b backoff) untilNotified(ctx context.Context, signal <-chan struct{}, fn f
 		case <-signal:
 			delay = b.initial
 			continue
-		case <-time.After(delay):
+		case <-time.After(delay): //nolint:forbidigo // backoff for conditions with no signal
 		}
 		delay = time.Duration(float64(delay) * b.factor)
 		if delay > b.max {
@@ -70,4 +72,74 @@ func waitForNotified(ctx context.Context, desc string, signal <-chan struct{}, f
 		return fmt.Errorf("waiting for %s: %w", desc, err)
 	}
 	return nil
+}
+
+// WaitForBatchCount blocks until this node has read at least n sequencer batches.
+func (h *L2Handle) WaitForBatchCount(n uint64) {
+	h.e.t.Helper()
+	h.e.requireL1()
+	source := h.Consensus.GetParentChainDataSource()
+	h.e.NotNil(source, "%s reads no parent chain batches", h.name)
+	var signal <-chan struct{}
+	// The data source wraps this tracker. With no tracker under MEL, the wait only polls.
+	if tracker := h.Consensus.InboxTracker; tracker != nil {
+		var unsubscribe func()
+		signal, unsubscribe = tracker.SubscribeBatchCount()
+		defer unsubscribe()
+	}
+	var last uint64
+	err := defaultBackoff.untilNotified(h.e.Ctx, signal, func() (bool, error) {
+		count, err := source.GetBatchCount()
+		if err != nil {
+			return false, err
+		}
+		last = count
+		return count >= n, nil
+	})
+	h.e.Require(err, "waiting for %s batch count >= %d (last count %d)", h.name, n, last)
+}
+
+// WaitForDelayedSequencerHalt blocks until this node's delayed sequencer is halted
+// on exactly hashes. The sequencer stays halted until each hash is in the onchain filter.
+func (h *L2Handle) WaitForDelayedSequencerHalt(hashes []common.Hash) {
+	h.e.t.Helper()
+	expected := make(map[common.Hash]struct{}, len(hashes))
+	for _, hash := range hashes {
+		expected[hash] = struct{}{}
+	}
+	h.waitForFilteredTxState(fmt.Sprintf("halt on %v", hashes), func(halted []common.Hash, waiting bool) bool {
+		if !waiting || len(halted) != len(expected) {
+			return false
+		}
+		for _, hash := range halted {
+			if _, ok := expected[hash]; !ok {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+// WaitForDelayedSequencerResume blocks until this node's delayed sequencer is no
+// longer halted on a filtered transaction.
+func (h *L2Handle) WaitForDelayedSequencerResume() {
+	h.e.t.Helper()
+	h.waitForFilteredTxState("resume", func(_ []common.Hash, waiting bool) bool { return !waiting })
+}
+
+func (h *L2Handle) waitForFilteredTxState(desc string, accept func(hashes []common.Hash, waiting bool) bool) {
+	h.e.t.Helper()
+	h.e.requireL1()
+	h.e.NotNil(h.Consensus.DelayedSequencer, "%s runs no delayed sequencer", h.name)
+	// Subscribe before the first read, so a change in between wakes the wait
+	// rather than being missed.
+	changed, unsubscribe := h.ExecNode.SubscribeWaitingForFilteredTx(nil)
+	defer unsubscribe()
+	var lastHashes []common.Hash
+	var lastWaiting bool
+	err := waitForNotified(h.e.Ctx, h.name+" delayed sequencer to "+desc, changed, func() bool {
+		lastHashes, lastWaiting = h.ExecNode.WaitingForFilteredTx(nil)
+		return accept(lastHashes, lastWaiting)
+	})
+	h.e.Require(err, "last halted %v on %v", lastWaiting, lastHashes)
 }

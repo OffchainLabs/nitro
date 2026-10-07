@@ -36,10 +36,7 @@ func TestRestConfigValidate(t *testing.T) {
 	if err := enabled("http://archive.example", 0).Validate(); err == nil {
 		t.Error("a non-positive timeout should be rejected when backfill is enabled")
 	}
-	// The point of requiring the url: backfill cannot be on without somewhere to read from.
-	if err := enabled("", time.Second).Validate(); err == nil {
-		t.Error("an empty url should be rejected when backfill is enabled")
-	}
+	Require(t, enabled("", time.Second).Validate())
 	if err := enabled("ws://archive.example", time.Second).Validate(); err == nil {
 		t.Error("a websocket url should be rejected")
 	}
@@ -51,8 +48,8 @@ func TestRestConfigValidate(t *testing.T) {
 }
 
 // mockArchive serves the feed's REST backlog API the way arb-relay does, so the client is tested
-// against the real thing: gzipped bodies, gzip required, and cacheable 404s for both unsettled and
-// evicted chunks.
+// against the real thing: gzipped bodies, gzip required, a cacheable 404 for an unsettled chunk and a
+// cacheable 410 for an evicted one.
 type mockArchive struct {
 	server *httptest.Server
 	// chunks[start] holds the messages of a published chunk.
@@ -174,14 +171,13 @@ func (a *mockArchive) serve(w http.ResponseWriter, r *http.Request) {
 	firstPublished := a.firstPublished
 	a.mu.Unlock()
 	if !published {
-		// The two classes differ only in cache max-age, as on arb-relay; the client never reads it
-		// and the contract does not promise it.
 		if start < firstPublished {
 			w.Header().Set("Cache-Control", "public, max-age=2")
+			w.WriteHeader(http.StatusGone)
 		} else {
 			w.Header().Set("Cache-Control", "public, max-age=1")
+			w.WriteHeader(http.StatusNotFound)
 		}
-		w.WriteHeader(http.StatusNotFound)
 		return
 	}
 
@@ -530,8 +526,8 @@ func TestBackfillerBaseURL(t *testing.T) {
 				Require(t, err)
 				return
 			}
-			if errors.Is(err, errChunkMissing) {
-				t.Fatalf("info 404 was reported as a missing chunk: %v", err)
+			if errors.Is(err, errChunkNotSettled) {
+				t.Fatalf("info 404 was reported as an unsettled chunk: %v", err)
 			}
 			var status *httperror.HTTPError
 			if !errors.As(err, &status) || status.StatusCode != tc.wantStatus {
@@ -552,6 +548,7 @@ func TestHTTPStatusPolicy(t *testing.T) {
 		permanent bool
 	}{
 		{code: http.StatusNotFound, retryable: false, permanent: false},
+		{code: http.StatusGone, retryable: false, permanent: false},
 		{code: http.StatusBadRequest, retryable: false, permanent: false},
 		{code: http.StatusNotAcceptable, retryable: false, permanent: true},
 		{code: http.StatusForbidden, retryable: true, permanent: false},
@@ -567,7 +564,7 @@ func TestHTTPStatusPolicy(t *testing.T) {
 			t.Errorf("status %v: isPermanentError = %v, expected %v", tc.code, got, tc.permanent)
 		}
 	}
-	if isPermanentError(errChunkMissing) {
+	if isPermanentError(errChunkNotSettled) || isPermanentError(errChunkEvicted) {
 		t.Error("a missing chunk must not count as permanent")
 	}
 }
@@ -735,15 +732,18 @@ func TestBackfillerEndsRunOnStreamerVerdict(t *testing.T) {
 	}
 }
 
-// TestNewBackfillerRequiresURL pins that backfill is opt-in, and that opting in without an archive
-// to read from is the configuration error Validate reports rather than a silently disabled feature.
-func TestNewBackfillerRequiresURL(t *testing.T) {
+func TestRestBaseURL(t *testing.T) {
 	t.Parallel()
 	config := DefaultTestConfig
-	config.Rest.Enable = true
-	_, err := NewBackfiller(func() *Config { return &config }, 9742, &backfillStreamer{}, nil, func() arbutil.MessageIndex { return 0 })
-	if err == nil || !strings.Contains(err.Error(), "no url is set") {
-		t.Errorf("got %v, expected the missing url to be reported", err)
+	config.URL = []string{"wss://feed.example:9642/feed?x=1"}
+	got, err := restBaseURL(&config)
+	Require(t, err)
+	if got.String() != "https://feed.example:9642" {
+		t.Errorf("derived %v", got)
+	}
+	config.URL = []string{"tcp://feed.example"}
+	if _, err := restBaseURL(&config); err == nil {
+		t.Error("expected a feed url with an unknown scheme to be rejected")
 	}
 }
 

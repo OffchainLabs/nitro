@@ -7,7 +7,6 @@ import (
 	"errors"
 	"math/big"
 
-	"github.com/ethereum/go-ethereum/arbitrum/multigas"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/log"
@@ -39,7 +38,7 @@ func (wrapper *DebugPrecompile) Call(
 	readOnly bool,
 	gasSupplied uint64,
 	evm *vm.EVM,
-) ([]byte, uint64, multigas.MultiGas, error) {
+) ([]byte, uint64, error) {
 
 	debugMode := evm.ChainConfig().DebugMode()
 
@@ -48,7 +47,7 @@ func (wrapper *DebugPrecompile) Call(
 		return con.Call(input, actingAsAddress, caller, value, readOnly, gasSupplied, evm)
 	}
 	// Take all gas.
-	return nil, 0, multigas.ComputationGas(gasSupplied), errors.New("debug precompiles are disabled")
+	return nil, 0, errors.New("debug precompiles are disabled")
 }
 
 func (wrapper *DebugPrecompile) Precompile() *Precompile {
@@ -89,37 +88,36 @@ func (wrapper *OwnerPrecompile) Call(
 	readOnly bool,
 	gasSupplied uint64,
 	evm *vm.EVM,
-) ([]byte, uint64, multigas.MultiGas, error) {
+) ([]byte, uint64, error) {
 	if wrapper.disableEthCall && evm.ProcessingHook.MsgIsNonMutating() {
-		return nil, gasSupplied, multigas.ZeroGas(), errors.New("ArbOwner precompile is disabled outside on-chain execution")
+		return nil, gasSupplied, errors.New("ArbOwner precompile is disabled outside on-chain execution")
 	}
 
 	con := wrapper.precompile
 
 	burner := &Context{
 		gasSupplied: gasSupplied,
-		gasUsed:     multigas.ZeroGas(),
 		tracingInfo: util.NewTracingInfo(evm, caller, wrapper.precompile.Address(), util.TracingDuringEVM),
 	}
 	state, err := arbosState.OpenArbosState(evm.StateDB, burner)
 	if err != nil {
-		return nil, burner.GasLeft(), burner.gasUsed, err
+		return nil, burner.GasLeft(), err
 	}
 
 	owners := state.ChainOwners()
 	isOwner, err := owners.IsMember(caller)
 	if err != nil {
-		return nil, burner.GasLeft(), burner.gasUsed, err
+		return nil, burner.GasLeft(), err
 	}
 
 	if !isOwner {
-		return nil, burner.GasLeft(), burner.gasUsed, errors.New("unauthorized caller to access-controlled method")
+		return nil, burner.GasLeft(), errors.New("unauthorized caller to access-controlled method")
 	}
 
-	output, _, _, err := con.Call(input, actingAsAddress, caller, value, readOnly, gasSupplied, evm)
+	output, _, err := con.Call(input, actingAsAddress, caller, value, readOnly, gasSupplied, evm)
 
 	if err != nil {
-		return output, gasSupplied, multigas.ZeroGas(), err // we don't deduct gas since we don't want to charge the owner
+		return output, gasSupplied, err // we don't deduct gas since we don't want to charge the owner
 	}
 
 	version := arbosState.ArbOSVersion(evm.StateDB)
@@ -130,7 +128,7 @@ func (wrapper *OwnerPrecompile) Call(
 		}
 	}
 
-	return output, gasSupplied, multigas.ZeroGas(), err // we don't deduct gas since we don't want to charge the owner
+	return output, gasSupplied, err // we don't deduct gas since we don't want to charge the owner
 }
 
 func (wrapper *OwnerPrecompile) Precompile() *Precompile {
@@ -165,26 +163,25 @@ func (wrapper *FreeAccessPrecompile) Call(
 	readOnly bool,
 	gasSupplied uint64,
 	evm *vm.EVM,
-) ([]byte, uint64, multigas.MultiGas, error) {
+) ([]byte, uint64, error) {
 	con := wrapper.precompile
 
 	burner := &Context{
 		gasSupplied: gasSupplied,
-		gasUsed:     multigas.ZeroGas(),
 		tracingInfo: util.NewTracingInfo(evm, caller, wrapper.precompile.Address(), util.TracingDuringEVM),
 	}
 	state, err := arbosState.OpenArbosState(evm.StateDB, burner)
 	if err != nil {
-		return nil, burner.GasLeft(), burner.gasUsed, err
+		return nil, burner.GasLeft(), err
 	}
 
 	filterers := state.TransactionFilterers()
 	isFilterer, err := filterers.IsMember(caller)
 	if err != nil {
-		return nil, burner.GasLeft(), burner.gasUsed, err
+		return nil, burner.GasLeft(), err
 	}
 
-	output, _, _, err := con.Call(
+	output, _, err := con.Call(
 		input,
 		actingAsAddress,
 		caller,
@@ -194,9 +191,9 @@ func (wrapper *FreeAccessPrecompile) Call(
 		evm,
 	)
 	if isFilterer {
-		return output, gasSupplied, multigas.ZeroGas(), err
+		return output, gasSupplied, err
 	}
-	return output, burner.GasLeft(), burner.gasUsed, err
+	return output, burner.GasLeft(), err
 }
 
 func (wrapper *FreeAccessPrecompile) Precompile() *Precompile {

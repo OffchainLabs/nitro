@@ -4,6 +4,7 @@
 package systest
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/params"
@@ -80,6 +81,41 @@ func TestScheduleRejectsDeadCategory(t *testing.T) {
 		}
 	}()
 	schedule(scheduleParams{Categories: map[string]bool{"ghost": true}})
+}
+
+func TestScheduleQuarantine(t *testing.T) {
+	cases := []struct {
+		name        string
+		p           scheduleParams
+		wantRun     []string
+		wantSkipped []string
+	}{
+		{"run schedules both", scheduleParams{Quarantine: quarantineRun}, []string{"Stable", "SyncFlaky"}, nil},
+		{"skip keeps the quarantined test as a skip", scheduleParams{Quarantine: quarantineSkip}, []string{"Stable"}, []string{"SyncFlaky"}},
+		{"only drops the rest", scheduleParams{Quarantine: quarantineOnly}, []string{"SyncFlaky"}, nil},
+		{"only with a tests pattern for a stable test", scheduleParams{Quarantine: quarantineOnly, Tests: map[string]bool{"Stable": true}}, nil, nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			stable := newBuilder()
+			stable.name = "Stable"
+			flaky := newBuilder()
+			flaky.name = "SyncFlaky"
+			stubRegistry(t, stable, flaky)
+
+			var run, skipped []string
+			for _, it := range schedule(c.p) {
+				if it.SkipReason != "" {
+					skipped = append(skipped, it.Spec.Name)
+				} else {
+					run = append(run, it.Spec.Name)
+				}
+			}
+			if !slices.Equal(run, c.wantRun) || !slices.Equal(skipped, c.wantSkipped) {
+				t.Fatalf("run %v, skipped %v; want run %v, skipped %v", run, skipped, c.wantRun, c.wantSkipped)
+			}
+		})
+	}
 }
 
 func TestScheduleSortsLightestFirst(t *testing.T) {

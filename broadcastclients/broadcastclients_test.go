@@ -197,7 +197,7 @@ func createBroadcaster(t *testing.T, name string, chainId uint64, privateKey *ec
 }
 
 // Test the failover from primary to secondary broadcaster
-func TestPrimaryToSecondaryFailoverFlaky(t *testing.T) {
+func TestPrimaryToSecondaryFailover(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -338,20 +338,13 @@ func TestPrimaryToSecondaryFailoverFlaky(t *testing.T) {
 	}
 
 	// Wait for messages to be received
-	receivedFromSecondary := 0
 	for i := 0; i < secondaryMessageCount; i++ {
 		select {
 		case <-receivedChan:
-			receivedFromSecondary++
+			// Message received
 		case <-time.After(5 * time.Second):
-			t.Errorf("Timed out waiting for message %d/%d from secondary", i+1, secondaryMessageCount)
-			break
+			t.Fatalf("Timed out waiting for message %d/%d from secondary", i+1, secondaryMessageCount)
 		}
-	}
-
-	if receivedFromSecondary != secondaryMessageCount {
-		t.Errorf("Only received %d/%d messages from secondary feed",
-			receivedFromSecondary, secondaryMessageCount)
 	}
 
 	// Verify sequence numbers were updated correctly

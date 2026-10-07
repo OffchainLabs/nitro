@@ -1038,6 +1038,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "arb-chain-state"
+version = "0.1.5"
+dependencies = [
+ "alloy-consensus",
+ "alloy-primitives",
+ "alloy-rlp",
+ "alloy-trie",
+ "arb-wavmio",
+ "mel0-chain-storage",
+ "revm",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "arb-chainspec"
 version = "0.1.5"
 dependencies = [
@@ -1054,6 +1068,15 @@ dependencies = [
  "arb-storage",
  "arbos",
  "parking_lot",
+]
+
+[[package]]
+name = "arb-crypto"
+version = "0.1.5"
+dependencies = [
+ "alloy-consensus",
+ "alloy-primitives",
+ "revm",
 ]
 
 [[package]]
@@ -1117,7 +1140,9 @@ dependencies = [
  "alloy-eips",
  "alloy-evm",
  "alloy-primitives",
+ "alloy-rlp",
  "arb-alloy-consensus",
+ "arb-chain-state",
  "arb-context",
  "arb-evm",
  "arb-primitives",
@@ -1126,6 +1151,7 @@ dependencies = [
  "arb-test-utils",
  "arbos",
  "k256",
+ "mel0-chain-storage",
  "reth-chainspec",
  "reth-db-api",
  "reth-evm",
@@ -1189,17 +1215,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "arb-mel-types"
-version = "0.1.5"
-dependencies = [
- "alloy-primitives",
- "alloy-rlp",
- "arbos-types",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "arb-node"
 version = "0.1.5"
 dependencies = [
@@ -1234,6 +1249,7 @@ dependencies = [
  "reth-cli",
  "reth-consensus",
  "reth-db",
+ "reth-db-common",
  "reth-engine-primitives",
  "reth-engine-tree",
  "reth-engine-util",
@@ -1275,6 +1291,7 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.18",
  "tokio",
  "tokio-stream",
@@ -1360,13 +1377,26 @@ dependencies = [
 name = "arb-replay"
 version = "0.1.5"
 dependencies = [
+ "alloy-consensus",
  "alloy-primitives",
+ "arb-crypto",
+ "arb-replay-abi",
  "arb-stylus",
  "arb-wavmio",
+ "arbos",
  "brotli 0.1.0",
  "caller-env",
  "wasmer",
  "wat",
+]
+
+[[package]]
+name = "arb-replay-abi"
+version = "0.1.5"
+dependencies = [
+ "eyre",
+ "wasm-encoder 0.246.2",
+ "wasmparser 0.246.2",
 ]
 
 [[package]]
@@ -1414,7 +1444,6 @@ dependencies = [
  "arb-chainspec",
  "arb-errors",
  "arb-evm",
- "arb-mel-types",
  "arb-precompiles",
  "arb-primitives",
  "arb-storage",
@@ -6204,6 +6233,7 @@ checksum = "0e7465ac9959cc2b1404e8e2367b43684a6d13790fe23056cc8c6c5a6b7bcb94"
 name = "mel0-chain-storage"
 version = "0.1.5"
 dependencies = [
+ "alloy-consensus",
  "alloy-primitives",
  "alloy-rlp",
  "alloy-rpc-types-eth",
@@ -13162,8 +13192,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "71cde4757396defafd25417cfb36aa3161027d06d865b0c24baaae229aac005d"
 dependencies = [
  "bitflags 2.11.0",
+ "hashbrown 0.16.1",
  "indexmap 2.13.0",
  "semver 1.0.27",
+ "serde",
 ]
 
 [[package]]

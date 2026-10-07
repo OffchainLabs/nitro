@@ -7,7 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
+
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
+	"github.com/offchainlabs/nitro/util/changefeed/changefeedtest"
 )
 
 func TestSequenceTransactionsMutexReleasedOnPanic(t *testing.T) {
@@ -93,5 +96,92 @@ func TestPrefetchNextBlockRecoversFromPanic(t *testing.T) {
 
 	if recovered != nil {
 		t.Fatalf("panic sneaked out: %v", recovered)
+	}
+}
+
+// haltFilteredTx holds delayedMsgsMutex because handleFilteredDelayedMessage expects it held.
+func haltFilteredTx(engine *ExecutionEngine, hashes []common.Hash) {
+	engine.delayedMsgsMutex.Lock()
+	defer engine.delayedMsgsMutex.Unlock()
+	engine.handleFilteredDelayedMessage(&ErrFilteredDelayedMessage{TxHashes: hashes, DelayedMsgIdx: 7})
+}
+
+func resumeFilteredTx(engine *ExecutionEngine) {
+	engine.delayedMsgsMutex.Lock()
+	defer engine.delayedMsgsMutex.Unlock()
+	engine.clearFilteredTxWaitState()
+}
+
+func dropFilteredTx(engine *ExecutionEngine) {
+	engine.delayedMsgsMutex.Lock()
+	defer engine.delayedMsgsMutex.Unlock()
+	engine.dropFilteredTxWaitState()
+}
+
+func TestFilteredTxWaitSignalsOnHaltAndResume(t *testing.T) {
+	engine := &ExecutionEngine{}
+	first := common.Hash{1}
+	second := common.Hash{2}
+
+	changed, unsubscribe := engine.SubscribeWaitingForFilteredTx(t)
+	defer unsubscribe()
+
+	haltFilteredTx(engine, []common.Hash{first})
+	changefeedtest.RequireSignal(t, changed, "halt")
+	hashes, waiting := engine.WaitingForFilteredTx(t)
+	if !waiting || len(hashes) != 1 || hashes[0] != first {
+		t.Fatalf("after halt: hashes=%v waiting=%v", hashes, waiting)
+	}
+
+	// A waiter matching an exact hash set needs the refresh signaled.
+	haltFilteredTx(engine, []common.Hash{second})
+	changefeedtest.RequireSignal(t, changed, "hash refresh")
+	hashes, waiting = engine.WaitingForFilteredTx(t)
+	if !waiting || len(hashes) != 1 || hashes[0] != second {
+		t.Fatalf("after refresh: hashes=%v waiting=%v", hashes, waiting)
+	}
+
+	resumeFilteredTx(engine)
+	changefeedtest.RequireSignal(t, changed, "resume")
+	if hashes, waiting = engine.WaitingForFilteredTx(t); waiting {
+		t.Fatalf("after resume: hashes=%v waiting=%v", hashes, waiting)
+	}
+}
+
+func TestFilteredTxWaitDoesNotSignalWhenAlreadyClear(t *testing.T) {
+	engine := &ExecutionEngine{}
+
+	changed, unsubscribe := engine.SubscribeWaitingForFilteredTx(t)
+	defer unsubscribe()
+
+	resumeFilteredTx(engine)
+	changefeedtest.RequireNoSignal(t, changed, "resume with nothing halted")
+}
+
+func TestFilteredTxWaitSignalsOnDrop(t *testing.T) {
+	engine := &ExecutionEngine{}
+
+	changed, unsubscribe := engine.SubscribeWaitingForFilteredTx(t)
+	defer unsubscribe()
+
+	dropFilteredTx(engine)
+	changefeedtest.RequireNoSignal(t, changed, "drop with nothing halted")
+
+	haltFilteredTx(engine, []common.Hash{{1}})
+	changefeedtest.RequireSignal(t, changed, "halt")
+	engine.delayedMsgsMutex.Lock()
+	engine.waitingForFilteredTx.FirstSeen = time.Now().Add(-time.Minute)
+	engine.delayedMsgsMutex.Unlock()
+	engine.updateFilteredTxWaitMetric()
+	if got := delayedSequencerFilteredTxWaitSeconds.Snapshot().Value(); got < 60 {
+		t.Fatalf("while halted: filtered_tx_wait_seconds=%d, want at least 60", got)
+	}
+	dropFilteredTx(engine)
+	changefeedtest.RequireSignal(t, changed, "drop")
+	if hashes, waiting := engine.WaitingForFilteredTx(t); waiting {
+		t.Fatalf("after drop: hashes=%v waiting=%v", hashes, waiting)
+	}
+	if got := delayedSequencerFilteredTxWaitSeconds.Snapshot().Value(); got != 0 {
+		t.Fatalf("after drop: filtered_tx_wait_seconds=%d, want 0", got)
 	}
 }

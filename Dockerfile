@@ -30,7 +30,9 @@ RUN apt-get update && \
     apt-get install -y git python3 make g++ curl
 # foundryup-init no longer adds ~/.foundry/bin to the shell profile, so put it on PATH explicitly
 ENV PATH="/root/.foundry/bin:${PATH}"
-RUN curl --proto '=https' --tlsv1.2 -fsSL --retry 3 https://foundry.paradigm.xyz | bash && foundryup -i 1.2.3
+COPY versions.env /versions/
+COPY scripts/read-version.sh /versions/scripts/
+RUN FOUNDRY_VERSION=$(/versions/scripts/read-version.sh FOUNDRY_VERSION) && curl --proto '=https' --tlsv1.2 -fsSL --retry 3 https://foundry.paradigm.xyz | bash && foundryup -i "$FOUNDRY_VERSION"
 WORKDIR /workspace
 COPY contracts-legacy/package.json contracts-legacy/yarn.lock contracts-legacy/
 RUN cd contracts-legacy && yarn install
@@ -122,7 +124,7 @@ RUN apt-get update && apt-get install -y cmake
 RUN NITRO_BUILD_IGNORE_TIMESTAMPS=1 make build-prover-header
 
 FROM scratch AS prover-header-export
-COPY --from=prover-header-builder /workspace/target/ /
+COPY --from=prover-header-builder /workspace/target/include/ /include/
 
 FROM rust:1.93.0-slim-bookworm AS prover-builder
 WORKDIR /workspace
@@ -147,7 +149,11 @@ RUN NITRO_BUILD_IGNORE_TIMESTAMPS=1 make build-jit
 RUN NITRO_BUILD_IGNORE_TIMESTAMPS=1 make build-validation-server
 
 FROM scratch AS prover-export
-COPY --from=prover-builder /workspace/target/ /
+COPY --from=prover-builder /workspace/target/bin/ /bin/
+COPY --from=prover-builder /workspace/target/lib/ /lib/
+COPY --from=prover-builder /workspace/target/include/ /include/
+COPY --from=prover-builder /workspace/target/lib-wasm/ /lib-wasm/
+COPY --from=prover-builder /workspace/target/machines/ /machines/
 
 FROM debian:bookworm-slim AS module-root-calc
 WORKDIR /workspace
@@ -157,7 +163,7 @@ RUN export DEBIAN_FRONTEND=noninteractive && \
 COPY --from=prover-export / target/
 COPY --from=wasm-bin-builder /workspace/target/ target/
 COPY --from=wasm-bin-builder /workspace/.make/ .make/
-COPY --from=wasm-libs-builder /workspace/target/ target/
+COPY --from=wasm-libs-builder /workspace/target/machines/ target/machines/
 COPY --from=wasm-libs-builder /workspace/crates/prover/ crates/prover/
 COPY --from=wasm-libs-builder /workspace/crates/tools/wasmer/ crates/tools/wasmer/
 COPY --from=wasm-libs-builder /workspace/crates/wasm-libraries/ crates/wasm-libraries/
@@ -424,7 +430,11 @@ RUN NITRO_BUILD_IGNORE_TIMESTAMPS=1 STRIP=1 make build-prover-bin
 RUN NITRO_BUILD_IGNORE_TIMESTAMPS=1 STRIP=1 make build-jit
 
 FROM scratch AS prover-export-stripped
-COPY --from=prover-builder-stripped /workspace/target/ /
+COPY --from=prover-builder-stripped /workspace/target/bin/ /bin/
+COPY --from=prover-builder-stripped /workspace/target/lib/ /lib/
+COPY --from=prover-builder-stripped /workspace/target/include/ /include/
+COPY --from=prover-builder-stripped /workspace/target/lib-wasm/ /lib-wasm/
+COPY --from=prover-builder-stripped /workspace/target/machines/ /machines/
 
 FROM node-builder-base AS node-builder-stripped
 COPY --from=prover-export-stripped / target/

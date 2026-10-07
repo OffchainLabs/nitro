@@ -308,7 +308,7 @@ func TestServerClientDisconnect(t *testing.T) {
 	}
 }
 
-func TestBroadcastClientConfirmedMessageFlaky(t *testing.T) {
+func TestBroadcastClientConfirmedMessage(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -361,6 +361,8 @@ func TestBroadcastClientConfirmedMessageFlaky(t *testing.T) {
 		t.Fatal("Client did not receive batch item")
 	}
 
+	// A confirm isn't in the backlog, so only a registered client receives it.
+	awaitClientCount(t, b, 1, 10*time.Second)
 	confirmNumber := arbutil.MessageIndex(42)
 	b.Confirm(42)
 
@@ -763,8 +765,10 @@ func TestBroadcastClientReconnectsOnServerDisconnect(t *testing.T) {
 	Require(t, b1.Start(ctx))
 	defer b1.StopAndWait()
 
+	clientConfig := DefaultTestConfig
+	clientConfig.Timeout = 200 * time.Millisecond
 	broadcastClient, err := newTestBroadcastClient(
-		DefaultTestConfig,
+		clientConfig,
 		b1.ListenerAddr(),
 		chainId,
 		0,

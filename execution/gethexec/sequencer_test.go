@@ -12,10 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
 
 	"github.com/offchainlabs/nitro/execution"
+	"github.com/offchainlabs/nitro/util/changefeed/changefeedtest"
 	"github.com/offchainlabs/nitro/util/headerreader"
 )
 
@@ -50,6 +52,18 @@ func TestSequencerConfigValidate(t *testing.T) {
 			c.MaxBlockSpeed = 250 * time.Millisecond
 			c.PGA.RoundsPerBlock = 6
 		}, false},
+		{"size penalty disabled", func(c *SequencerConfig) {
+			c.PGA.SizePenaltyExponent = 0
+		}, false},
+		{"cubic size penalty", func(c *SequencerConfig) {
+			c.PGA.SizePenaltyExponent = 3
+		}, false},
+		{"max size penalty exponent", func(c *SequencerConfig) {
+			c.PGA.SizePenaltyExponent = MaxPGASizePenaltyExponent
+		}, false},
+		{"size penalty exponent above max", func(c *SequencerConfig) {
+			c.PGA.SizePenaltyExponent = MaxPGASizePenaltyExponent + 1
+		}, true},
 		{"round length below 5ms", func(c *SequencerConfig) {
 			c.MaxBlockSpeed = 10 * time.Millisecond
 			c.PGA.RoundsPerBlock = 6
@@ -102,7 +116,10 @@ func TestEndSequencingDelayedCommitOutcome(t *testing.T) {
 
 	t.Run("failed commit leaves message queued", func(t *testing.T) {
 		seq := newSequencerWithPendingDelayedCommit(t)
+		changed, unsubscribe := seq.execEngine.SubscribeWaitingForFilteredTx(t)
+		defer unsubscribe()
 		seq.EndSequencing(context.Background(), errors.New("durable write failed"))
+		changefeedtest.RequireNoSignal(t, changed, "halt state after a failed commit")
 		if seq.pendingDelayedMsgCommit {
 			t.Error("pendingDelayedMsgCommit should be cleared")
 		}
@@ -116,7 +133,10 @@ func TestEndSequencingDelayedCommitOutcome(t *testing.T) {
 
 	t.Run("successful commit pops message", func(t *testing.T) {
 		seq := newSequencerWithPendingDelayedCommit(t)
+		changed, unsubscribe := seq.execEngine.SubscribeWaitingForFilteredTx(t)
+		defer unsubscribe()
 		seq.EndSequencing(context.Background(), nil)
+		changefeedtest.RequireSignal(t, changed, "halt resolved by a successful commit")
 		if seq.pendingDelayedMsgCommit {
 			t.Error("pendingDelayedMsgCommit should be cleared")
 		}
@@ -536,5 +556,43 @@ func TestSequencerDoesntBlockWithoutTransactions(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("StartSequencing blocked without transactions")
+	}
+}
+
+func TestDeactivationResetsFilteredTxWaitMetric(t *testing.T) {
+	for name, deactivate := range map[string]func(*Sequencer){
+		"Pause": func(seq *Sequencer) { seq.Pause() },
+		"ForwardTo": func(seq *Sequencer) {
+			if err := seq.ForwardTo("http://127.0.0.1:1"); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			engine := &ExecutionEngine{}
+			configFetcher := func() *SequencerConfig { c := DefaultSequencerConfig; return &c }
+			seq, err := NewSequencer(engine, nil, configFetcher, nil, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seq.StopWaiter.Start(context.Background(), seq)
+			defer seq.StopWaiter.StopOnly()
+			seq.Activate()
+			haltFilteredTx(engine, []common.Hash{{1}})
+			engine.delayedMsgsMutex.Lock()
+			engine.waitingForFilteredTx.FirstSeen = time.Now().Add(-time.Minute)
+			engine.delayedMsgsMutex.Unlock()
+			engine.updateFilteredTxWaitMetric()
+			if got := delayedSequencerFilteredTxWaitSeconds.Snapshot().Value(); got < 60 {
+				t.Fatalf("while halted: filtered_tx_wait_seconds=%d, want at least 60", got)
+			}
+			deactivate(seq)
+			if seq.IsActive() {
+				t.Fatal("sequencer still active")
+			}
+			if got := delayedSequencerFilteredTxWaitSeconds.Snapshot().Value(); got != 0 {
+				t.Fatalf("after %s: filtered_tx_wait_seconds=%d, want 0", name, got)
+			}
+		})
 	}
 }

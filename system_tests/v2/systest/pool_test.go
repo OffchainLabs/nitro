@@ -153,7 +153,7 @@ func TestRunPoolRespectsWeightCapacity(t *testing.T) {
 				peak = cur
 			}
 			mu.Unlock()
-			time.Sleep(time.Millisecond) // hold the slot so overlaps surface
+			time.Sleep(time.Millisecond) //nolint:forbidigo // hold the slot so overlaps surface
 			mu.Lock()
 			cur -= int(item.Spec.Weight)
 			mu.Unlock()
@@ -197,7 +197,7 @@ func TestRunPoolExclusiveRunsAlone(t *testing.T) {
 			cur++
 			ran[item.Spec.Name] = true
 			mu.Unlock()
-			time.Sleep(time.Millisecond) // hold the slot so overlaps surface
+			time.Sleep(time.Millisecond) //nolint:forbidigo // hold the slot so overlaps surface
 			mu.Lock()
 			if item.Spec.Exclusive {
 				exclusiveRunning = ""

@@ -1,15 +1,16 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
-use caller_env::{GuestPtr, arbcrypto::host as arbcrypto, wasip1_stub::host as wasi};
-use replay_io::recv::ValidationPayload;
-use validation::ValidationInput;
+use caller_env::{
+    arbcrypto::host as arbcrypto, brotli::host as arbcompress, wasip1_stub::host as wasi,
+    wavmio::host as wavmio,
+};
 use wasmer::{
     Engine, ExternType, Function, FunctionEnv, FunctionEnvMut, Imports, Instance, Module,
     RuntimeError, Store, imports, sys::NativeEngineExt,
 };
 
-use crate::host_env::HostEnv;
+use crate::{host_env::HostEnv, platform};
 
 /// The instantiated replay.wasm, ready to run against the host API.
 pub struct WasmModule {
@@ -57,18 +58,33 @@ fn build_imports(store: &mut Store, module: &Module) -> (Imports, FunctionEnv<Ho
     }
 
     let mut imports = imports! {
+        "arbcompress" => {
+            "brotli_compress" => func!(arbcompress::brotli_compress::<HostEnv>),
+            "brotli_decompress" => func!(arbcompress::brotli_decompress::<HostEnv>),
+        },
         "arbcrypto" => {
             "ecrecovery" => func!(arbcrypto::ecrecovery::<HostEnv>),
             "keccak256" => func!(arbcrypto::keccak256::<HostEnv>),
         },
         "hooks" => {
-            "beforeFirstIO" => func!(|_: FunctionEnvMut<HostEnv>| sp1_zkvm::syscalls::syscall_dump_elf()),
+            "beforeFirstIO" => func!(dump_elf),
         },
         "wavmio" => {
-            "getGlobalStateBytes32" => func!(get_global_state_bytes32),
+            "getGlobalStateBytes32" => func!(wavmio::get_global_state_bytes32::<HostEnv>),
+            "setGlobalStateBytes32" => func!(wavmio::set_global_state_bytes32::<HostEnv>),
+            "getGlobalStateU64" => func!(wavmio::get_global_state_u64::<HostEnv>),
+            "setGlobalStateU64" => func!(wavmio::set_global_state_u64::<HostEnv>),
+            "readInboxMessage" => func!(wavmio::read_inbox_message::<HostEnv>),
+            "readDelayedInboxMessage" => func!(wavmio::read_delayed_inbox_message::<HostEnv>),
+            "resolvePreImage" => func!(wavmio::resolve_keccak_preimage::<HostEnv>),
+            "resolveTypedPreimage" => func!(wavmio::resolve_typed_preimage::<HostEnv>),
+            "validateCertificate" => func!(wavmio::validate_certificate::<HostEnv>),
         },
     };
-    imports.register_namespace("wasi_snapshot_preview1", wasi::exports(store, &func_env));
+    // `proc_exit` is runner policy (see below), so it is not part of the shared namespace.
+    let mut wasi_ns = wasi::exports(store, &func_env);
+    wasi_ns.insert("proc_exit", func!(proc_exit));
+    imports.register_namespace("wasi_snapshot_preview1", wasi_ns);
 
     for import in module.imports() {
         if imports.exists(import.module(), import.name()) {
@@ -89,18 +105,25 @@ fn build_imports(store: &mut Store, module: &Module) -> (Imports, FunctionEnv<Ho
     (imports, func_env)
 }
 
-/// Temporary stand-in for the first wavmio read: consumes the validation payload and halts.
-/// Bootload ends here by design; validation is still mocked.
-fn get_global_state_bytes32(_ctx: FunctionEnvMut<HostEnv>, _idx: u32, _out_ptr: GuestPtr) {
-    match replay_io::recv::validation_payload() {
-        ValidationPayload::Bootload => sp1_zkvm::syscalls::syscall_halt(0),
-        ValidationPayload::Input(payload) => {
-            let input = ValidationInput::from_bytes(payload).expect("parse validation input");
-            println!(
-                "Validation MOCKED with hash 0x{}",
-                hex::encode(input.large_globals[0])
-            );
-            sp1_zkvm::syscalls::syscall_halt(0);
-        }
+/// Dumps the initialized guest as an ELF; replay.wasm calls this hook right before its first IO,
+/// i.e. once all input-independent work is done. The dump must precede any input read: the input
+/// region is excluded from the dump.
+fn dump_elf(ctx: FunctionEnvMut<HostEnv>) {
+    assert!(!ctx.data().input_initialized());
+    platform::dump_elf();
+}
+
+/// The runner's exit policy: on success, print the validated end-state block hash — the line the
+/// CI compares against JIT's — then halt with the guest's exit code either way.
+fn proc_exit(ctx: FunctionEnvMut<HostEnv>, code: u32) {
+    if code == 0 {
+        platform::print_string(
+            format!(
+                "Validation succeeds with hash 0x{}",
+                hex::encode(ctx.data().validation_input().large_globals[0])
+            )
+            .as_bytes(),
+        );
     }
+    platform::exit(code);
 }

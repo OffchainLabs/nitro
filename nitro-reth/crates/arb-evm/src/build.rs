@@ -17,7 +17,13 @@ use alloy_evm::{
     tx::{FromRecoveredTx, FromTxWithEncoded},
 };
 use alloy_primitives::{Address, B256, Log, TxKind, U256, aliases::I512, keccak256};
-use arb_chainspec;
+use arb_chainspec::{
+    self,
+    arbos_version::{
+        ARBOS_VERSION_40, ARBOS_VERSION_50, ARBOS_VERSION_60, ARBOS_VERSION_FIX_REDEEM_GAS,
+        ARBOS_VERSION_MULTI_GAS_CONSTRAINTS, ARBOS_VERSION_STYLUS,
+    },
+};
 use arb_primitives::{
     TX_MIN_GAS,
     multigas::{MultiGas, NUM_RESOURCE_KIND},
@@ -43,6 +49,7 @@ use revm::{
     database::State,
     inspector::Inspector,
 };
+use revm_database::{TransitionAccount, states::CacheAccount};
 
 use crate::{
     context::ArbBlockExecutionCtx,
@@ -253,6 +260,98 @@ struct PendingRetryContext {
     call_value: U256,
 }
 
+/// Snapshots retry pre-processing mutations made before revm validation,
+/// matching nitro-geth's per-transaction rollback boundary.
+struct RetryStateCheckpoint {
+    accounts: Vec<(Address, Option<CacheAccount>)>,
+    transitions: Option<Vec<(Address, Option<TransitionAccount>)>>,
+    touched: Vec<(Address, bool)>,
+    zombies: Vec<(Address, bool)>,
+}
+
+impl RetryStateCheckpoint {
+    fn capture<DB: Database>(
+        state: &State<DB>,
+        addresses: impl IntoIterator<Item = Address>,
+        touched_accounts: &rustc_hash::FxHashSet<Address>,
+        zombie_accounts: &rustc_hash::FxHashSet<Address>,
+    ) -> Self {
+        let mut addresses = addresses.into_iter().collect::<Vec<_>>();
+        addresses.sort_unstable();
+        addresses.dedup();
+
+        let accounts = addresses
+            .iter()
+            .map(|address| (*address, state.cache.accounts.get(address).cloned()))
+            .collect();
+        let transitions = state.transition_state.as_ref().map(|transition_state| {
+            addresses
+                .iter()
+                .map(|address| (*address, transition_state.transitions.get(address).cloned()))
+                .collect()
+        });
+        let touched = addresses
+            .iter()
+            .map(|address| (*address, touched_accounts.contains(address)))
+            .collect();
+        let zombies = addresses
+            .iter()
+            .map(|address| (*address, zombie_accounts.contains(address)))
+            .collect();
+
+        Self {
+            accounts,
+            transitions,
+            touched,
+            zombies,
+        }
+    }
+
+    fn restore<DB: Database>(
+        self,
+        state: &mut State<DB>,
+        touched_accounts: &mut rustc_hash::FxHashSet<Address>,
+        zombie_accounts: &mut rustc_hash::FxHashSet<Address>,
+    ) {
+        for (address, account) in self.accounts {
+            if let Some(account) = account {
+                state.cache.accounts.insert(address, account);
+            } else {
+                state.cache.accounts.remove(&address);
+            }
+        }
+
+        match self.transitions {
+            Some(transitions) => {
+                let transition_state = state.transition_state.get_or_insert_default();
+                for (address, transition) in transitions {
+                    if let Some(transition) = transition {
+                        transition_state.transitions.insert(address, transition);
+                    } else {
+                        transition_state.transitions.remove(&address);
+                    }
+                }
+            }
+            None => state.transition_state = None,
+        }
+
+        for (address, was_present) in self.touched {
+            if was_present {
+                touched_accounts.insert(address);
+            } else {
+                touched_accounts.remove(&address);
+            }
+        }
+        for (address, was_present) in self.zombies {
+            if was_present {
+                zombie_accounts.insert(address);
+            } else {
+                zombie_accounts.remove(&address);
+            }
+        }
+    }
+}
+
 /// Arbitrum block executor wrapping `EthBlockExecutor`.
 ///
 /// Adds ArbOS-specific pre/post execution logic:
@@ -378,7 +477,7 @@ fn load_state_params<D: Database>(
         .block
         .cache_l1_block_number(arb_ctx.l2_block_number, arb_ctx.l1_block_number);
 
-    if arbos_version >= arb_chainspec::arbos_version::ARBOS_VERSION_60 {
+    if arbos_version >= ARBOS_VERSION_60 {
         let cap = arb_state
             .programs
             .params(state)
@@ -418,8 +517,7 @@ fn load_state_params<D: Database>(
         .per_tx_gas_limit(state)
         .unwrap_or(0);
 
-    let calldata_pricing_increase_enabled = arbos_version
-        >= arb_chainspec::arbos_version::ARBOS_VERSION_40
+    let calldata_pricing_increase_enabled = arbos_version >= ARBOS_VERSION_40
         && arb_state
             .features
             .is_increased_calldata_price_enabled(state)
@@ -549,8 +647,7 @@ where
             if let Ok(level) = arb_state.brotli_compression_level(state_ref) {
                 self.arb_ctx.brotli_compression_level = level;
             }
-            calldata_pricing_increase_enabled = arbos_version
-                >= arb_chainspec::arbos_version::ARBOS_VERSION_40
+            calldata_pricing_increase_enabled = arbos_version >= ARBOS_VERSION_40
                 && arb_state
                     .features
                     .is_increased_calldata_price_enabled(state_ref)
@@ -1188,9 +1285,7 @@ where
                 };
 
                 // EIP-2935: Store parent block hash for ArbOS >= 40.
-                if is_start_block
-                    && arb_state.arbos_version() >= arb_chainspec::arbos_version::ARBOS_VERSION_40
-                {
+                if is_start_block && arb_state.arbos_version() >= ARBOS_VERSION_40 {
                     // SAFETY: see `Storage::state_mut()` invariant.
                     process_parent_block_hash(
                         unsafe { closure_storage.state_mut() },
@@ -1213,9 +1308,7 @@ where
                     // SAFETY: see `Storage::state_mut()` invariant.
                     unsafe {
                         let state = transfer_storage.state_mut();
-                        if amount.is_zero()
-                            && arbos_ver < arb_chainspec::arbos_version::ARBOS_VERSION_STYLUS
-                        {
+                        if amount.is_zero() && arbos_ver < ARBOS_VERSION_STYLUS {
                             create_zombie_if_deleted(
                                 state,
                                 &mut *overlay_ptr,
@@ -1420,9 +1513,7 @@ where
         }
 
         // --- RetryTx pre-processing: escrow transfer and prepaid gas ---
-        // Track retry pre-exec state so we can undo it if the inner execution
-        // errors out before the outer state_transition can revert.
-        let mut retry_pre_exec_undo: Option<(Address, U256, Address, U256)> = None;
+        let mut retry_state_checkpoint = None;
         let mut retry_context = None;
         if is_retry_tx && let Some(info) = recovered.tx().retry_tx_info() {
             let current_time = {
@@ -1431,6 +1522,13 @@ where
             };
             let overlay = &mut self.state_overlay;
             let db: &mut State<DB> = self.inner.evm_mut().db_mut();
+            let escrow = retryables::retryable_escrow_address(info.ticket_id);
+            retry_state_checkpoint = Some(RetryStateCheckpoint::capture(
+                db,
+                [sender, escrow],
+                &self.touched_accounts,
+                &self.zombie_accounts,
+            ));
 
             // Open the retryable ticket. Scoped so `arb_state`'s borrow of
             // `db` is released before the balance-op closures below reborrow it.
@@ -1448,15 +1546,11 @@ where
             match retryable {
                 Ok(Some(_)) => {
                     // Transfer call value from escrow to sender.
-                    let escrow = retryables::retryable_escrow_address(info.ticket_id);
                     let value = recovered.tx().value();
 
                     // Go's TransferBalance calls CreateZombieIfDeleted(from)
                     // when amount == 0 on pre-Stylus ArbOS.
-                    if value.is_zero()
-                        && self.arb_ctx.arbos_version
-                            < arb_chainspec::arbos_version::ARBOS_VERSION_STYLUS
-                    {
+                    if value.is_zero() && self.arb_ctx.arbos_version < ARBOS_VERSION_STYLUS {
                         create_zombie_if_deleted(
                             db,
                             overlay,
@@ -1524,8 +1618,6 @@ where
                     let _ = arb_util::mint_balance(&sender, prepaid, |f, t, a| {
                         apply_balance_op(db, overlay, f, t, a)
                     });
-                    retry_pre_exec_undo = Some((sender, prepaid, escrow, value));
-
                     // Record the pre-exec synthetic credits (escrow value +
                     // prepaid gas) as transitions now. The EVM's own commit
                     // would otherwise capture the transient prepaid mint as
@@ -1667,12 +1759,11 @@ where
             let gas_after_intrinsic = tx_gas_limit.saturating_sub(intrinsic_estimate);
             let gas_after_poster = gas_after_intrinsic.saturating_sub(poster_gas);
 
-            let max_compute =
-                if hooks.arbos_version < arb_chainspec::arbos_version::ARBOS_VERSION_50 {
-                    hooks.per_block_gas_limit
-                } else {
-                    hooks.per_tx_gas_limit.saturating_sub(intrinsic_estimate)
-                };
+            let max_compute = if hooks.arbos_version < ARBOS_VERSION_50 {
+                hooks.per_block_gas_limit
+            } else {
+                hooks.per_tx_gas_limit.saturating_sub(intrinsic_estimate)
+            };
 
             if max_compute > 0 && gas_after_poster > max_compute {
                 compute_hold_gas = gas_after_poster - max_compute;
@@ -1921,13 +2012,14 @@ where
             self.precompile_ctx.set_redeemer(redeemer);
         }
 
-        let retry_undo = retry_pre_exec_undo;
-        let rollback_pre_exec_state =
+        let mut rollback_pre_exec_state =
             |this: &mut Self, units: u64| -> Result<(), BlockExecutionError> {
                 this.precompile_ctx.reset_tx();
-                let overlay = &mut this.state_overlay;
                 let db: &mut State<DB> = this.inner.evm_mut().db_mut();
-                if units > 0 {
+                if let Some(checkpoint) = retry_state_checkpoint.take() {
+                    checkpoint.restore(db, &mut this.touched_accounts, &mut this.zombie_accounts);
+                    this.state_overlay.reset_tx();
+                } else if units > 0 {
                     let arb_state = ArbosState::open(db, SystemBurner::new(None, false))
                         .map_err(BlockExecutionError::other)?;
                     // SAFETY: see `Storage::state_mut()` invariant.
@@ -1935,25 +2027,6 @@ where
                     let _ = arb_state
                         .l1_pricing_state
                         .subtract_from_units_since_update(state_ref, units);
-                }
-                if let Some((retry_sender, prepaid, escrow, escrow_value)) = retry_undo {
-                    if !prepaid.is_zero() {
-                        let _ = arb_util::burn_balance(&retry_sender, prepaid, |f, t, a| {
-                            apply_balance_op(db, overlay, f, t, a)
-                        });
-                    }
-                    if !escrow_value.is_zero() {
-                        // Rollback path: best-effort return of the value we just
-                        // transferred from escrow. If the retry tx fails its
-                        // pre-checks, simply discarding the typed shortfall keeps
-                        // the rollback idempotent with the historic behavior.
-                        let _ = arb_util::transfer_balance(
-                            Some(&retry_sender),
-                            Some(&escrow),
-                            escrow_value,
-                            |f, t, a| apply_balance_op(db, overlay, f, t, a),
-                        );
-                    }
                 }
                 Ok(())
             };
@@ -2036,7 +2109,9 @@ where
                 TxKind::Call(a) => Some(a),
                 _ => None,
             };
-            if to_addr == Some(arb_precompiles::ARBWASM_ADDRESS) {
+            if to_addr == Some(arb_precompiles::ARBWASM_ADDRESS)
+                && self.precompile_ctx.block.arbos_version >= ARBOS_VERSION_STYLUS
+            {
                 self.precompile_ctx.set_stylus_call_value(tx_value);
                 if tx_value > U256::ZERO {
                     tx_env.set_value(U256::ZERO);
@@ -2573,9 +2648,7 @@ where
             // `finalise_deleted`, `state_overlay`); `db` borrows `self.inner`. No
             // two of these alias within this block.
             unsafe {
-                if amount.is_zero()
-                    && arbos_ver < arb_chainspec::arbos_version::ARBOS_VERSION_STYLUS
-                {
+                if amount.is_zero() && arbos_ver < ARBOS_VERSION_STYLUS {
                     create_zombie_if_deleted(
                         db,
                         &mut *overlay_ptr,
@@ -2673,30 +2746,29 @@ where
                 let escrow_storage = arb_state_retry.backing_storage.clone();
 
                 // Compute multi-dimensional cost for refund (ArbOS v60+).
-                let multi_dimensional_cost = if self.arb_ctx.arbos_version
-                    >= arb_chainspec::arbos_version::ARBOS_VERSION_MULTI_GAS_CONSTRAINTS
-                {
-                    let cached = self.multi_gas_current_fees.get_or_init(|| {
+                let multi_dimensional_cost =
+                    if self.arb_ctx.arbos_version >= ARBOS_VERSION_MULTI_GAS_CONSTRAINTS {
+                        let cached = self.multi_gas_current_fees.get_or_init(|| {
+                            // SAFETY: see `Storage::state_mut()` invariant.
+                            let state_ref = unsafe { arb_state_retry.backing_storage.state_mut() };
+                            arb_state_retry
+                                .l2_pricing_state
+                                .get_current_multi_gas_fees(state_ref)
+                                .unwrap_or([U256::ZERO; NUM_RESOURCE_KIND])
+                        });
                         // SAFETY: see `Storage::state_mut()` invariant.
                         let state_ref = unsafe { arb_state_retry.backing_storage.state_mut() };
                         arb_state_retry
                             .l2_pricing_state
-                            .get_current_multi_gas_fees(state_ref)
-                            .unwrap_or([U256::ZERO; NUM_RESOURCE_KIND])
-                    });
-                    // SAFETY: see `Storage::state_mut()` invariant.
-                    let state_ref = unsafe { arb_state_retry.backing_storage.state_mut() };
-                    arb_state_retry
-                        .l2_pricing_state
-                        .multi_dimensional_price_for_refund_with_fees(
-                            state_ref,
-                            pending.charged_multi_gas,
-                            cached,
-                        )
-                        .ok()
-                } else {
-                    None
-                };
+                            .multi_dimensional_price_for_refund_with_fees(
+                                state_ref,
+                                pending.charged_multi_gas,
+                                cached,
+                            )
+                            .ok()
+                    } else {
+                        None
+                    };
 
                 let result = self.arb_hooks.as_ref().map(|hooks| {
                     hooks.tx_proc.end_tx_retryable(
@@ -2734,10 +2806,7 @@ where
                             // SAFETY: see `Storage::state_mut()` invariant.
                             unsafe {
                                 let state = transfer_storage.state_mut();
-                                if amount.is_zero()
-                                    && arbos_ver
-                                        < arb_chainspec::arbos_version::ARBOS_VERSION_STYLUS
-                                {
+                                if amount.is_zero() && arbos_ver < ARBOS_VERSION_STYLUS {
                                     create_zombie_if_deleted(
                                         state,
                                         &mut *overlay_ptr,
@@ -2784,10 +2853,7 @@ where
                                 // SAFETY: see `Storage::state_mut()` invariant.
                                 unsafe {
                                     let state = delete_transfer_storage.state_mut();
-                                    if amount.is_zero()
-                                        && arbos_ver
-                                            < arb_chainspec::arbos_version::ARBOS_VERSION_STYLUS
-                                    {
+                                    if amount.is_zero() && arbos_ver < ARBOS_VERSION_STYLUS {
                                         create_zombie_if_deleted(
                                             state,
                                             &mut *overlay_ptr,
@@ -2829,9 +2895,7 @@ where
                         // SAFETY: see `Storage::state_mut()` invariant.
                         unsafe {
                             let state = escrow_storage.state_mut();
-                            if retry_ctx.call_value.is_zero()
-                                && arbos_ver < arb_chainspec::arbos_version::ARBOS_VERSION_STYLUS
-                            {
+                            if retry_ctx.call_value.is_zero() && arbos_ver < ARBOS_VERSION_STYLUS {
                                 create_zombie_if_deleted(
                                     state,
                                     &mut *overlay_ptr,
@@ -2933,9 +2997,7 @@ where
                         let overlay_ptr = &mut self.state_overlay as *mut StateOverlay;
 
                         let mut refund_done = false;
-                        if arbos_version_active
-                            >= arb_chainspec::arbos_version::ARBOS_VERSION_MULTI_GAS_CONSTRAINTS
-                        {
+                        if arbos_version_active >= ARBOS_VERSION_MULTI_GAS_CONSTRAINTS {
                             let total_cost =
                                 basefee_active.saturating_mul(U256::from(gas_used_total));
                             let cached = self.multi_gas_current_fees.get_or_init(|| {
@@ -3022,18 +3084,17 @@ where
 
             // `charge` gates internally too; gating here skips the decode (and
             // its warn) pre-FixRedeemGas, matching Go.
-            let scheduled_retry_gas: Vec<u64> = if self.arb_ctx.arbos_version
-                >= arb_chainspec::arbos_version::ARBOS_VERSION_FIX_REDEEM_GAS
-            {
-                self.arb_hooks
-                    .iter()
-                    .flat_map(|hooks| &hooks.tx_proc.scheduled_txs)
-                    .filter_map(|scheduled| decode_retry_tx(scheduled))
-                    .map(|retry| retry.gas)
-                    .collect()
-            } else {
-                Vec::new()
-            };
+            let scheduled_retry_gas: Vec<u64> =
+                if self.arb_ctx.arbos_version >= ARBOS_VERSION_FIX_REDEEM_GAS {
+                    self.arb_hooks
+                        .iter()
+                        .flat_map(|hooks| &hooks.tx_proc.scheduled_txs)
+                        .filter_map(|scheduled| decode_retry_tx(scheduled))
+                        .map(|retry| retry.gas)
+                        .collect()
+                } else {
+                    Vec::new()
+                };
 
             // Track user txs for the ArbOS < 50 first-tx bypass.
             let is_user_tx = is_user_tx_type(pending.arb_tx_type);

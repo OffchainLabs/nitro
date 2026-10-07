@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/gob"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -73,7 +74,6 @@ func defaultExecConfig(t *testing.T, stateScheme containers.Option[StateScheme])
 	cfg.ParentChainReader = headerreader.TestConfig
 	cfg.ForwardingTarget = "null"
 	cfg.TxPreChecker.Strictness = gethexec.TxPreCheckerStrictnessNone
-	cfg.ExposeMultiGas = true
 	cfg.TransactionFiltering.EnableETHCallFilter = false // v1 parity
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("invalid exec config: %v", err)
@@ -85,7 +85,11 @@ func configureConsensusExecutionOverRPC(execCfg *gethexec.Config, nodeCfg *arbno
 	if stackCfg.WSHost == "" {
 		stackCfg.WSHost = "localhost"
 	}
-	stackCfg.WSModules = append(stackCfg.WSModules, consensus.RPCNamespace, execution.RPCNamespace)
+	for _, ns := range []string{consensus.RPCNamespace, execution.RPCNamespace} {
+		if !slices.Contains(stackCfg.WSModules, ns) {
+			stackCfg.WSModules = append(stackCfg.WSModules, ns)
+		}
+	}
 	nodeCfg.RPCServer.Enable = true
 	nodeCfg.RPCServer.Public = true
 	nodeCfg.RPCServer.Authenticated = false
