@@ -5,6 +5,7 @@ package systest
 
 import (
 	"context"
+	"runtime/debug"
 	"slices"
 	"testing"
 
@@ -79,6 +80,11 @@ func runPreBuilds(t testing.TB, ctx context.Context, spec Spec, ov overrides) ov
 	ov.Node, ov.Exec, ov.Stack = slices.Clip(ov.Node), slices.Clip(ov.Exec), slices.Clip(ov.Stack)
 	ov.preBuilt = make(map[any]any, len(ov.preBuilds))
 	s := &PreBuildEnv{T: t, Ctx: ctx, Spec: spec, ov: &ov}
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("pre-build for %q panicked: %v\n%s", spec.Name, r, debug.Stack())
+		}
+	}()
 	for _, p := range ov.preBuilds {
 		ov.preBuilt[p] = p.run(s)
 		if ctx.Err() != nil {

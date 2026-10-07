@@ -6,6 +6,7 @@ package systest
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -100,13 +101,14 @@ func TestPreBuildCleanupRunsAfterNodesStop(t *testing.T) {
 
 func TestPreBuildFailureSkipsBuildAndCleansUp(t *testing.T) {
 	cases := []struct {
-		name  string
-		start func(*PreBuildEnv)
+		name    string
+		start   func(*PreBuildEnv)
+		wantErr string
 	}{
-		{"fatal", func(s *PreBuildEnv) { s.T.Fatalf("server failed to start") }},
-		{"errorf", func(s *PreBuildEnv) { s.T.Errorf("server failed to start") }},
-		{"panic", func(*PreBuildEnv) { panic("server boom") }},
-		{"deadline", func(s *PreBuildEnv) { <-s.Ctx.Done() }},
+		{"fatal", func(s *PreBuildEnv) { s.T.Fatalf("server failed to start") }, "server failed to start"},
+		{"errorf", func(s *PreBuildEnv) { s.T.Errorf("server failed to start") }, "server failed to start"},
+		{"panic", func(*PreBuildEnv) { panic("server boom") }, `pre-build for "X" panicked: server boom`},
+		{"deadline", func(s *PreBuildEnv) { <-s.Ctx.Done() }, `pre-build for "X"`},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -132,8 +134,8 @@ func TestPreBuildFailureSkipsBuildAndCleansUp(t *testing.T) {
 			if want := []string{"first stopped"}; !slices.Equal(order, want) {
 				t.Errorf("order %v, want %v", order, want)
 			}
-			if rt.errCount() != 1 {
-				t.Errorf("want one error, got %d: %v", rt.errCount(), rt.errors)
+			if rt.errCount() != 1 || !strings.Contains(rt.errors[0], c.wantErr) {
+				t.Errorf("want one error containing %q, got %v", c.wantErr, rt.errors)
 			}
 		})
 	}
