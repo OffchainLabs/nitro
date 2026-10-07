@@ -1275,10 +1275,11 @@ func (s *Sequencer) createBlockWithRegularTxs(ctx context.Context) (*execution.S
 		maxTxDataSize:        config.MaxTxDataSize,
 	}
 	strategy := "FIFO"
-	var orderer txOrderer = newFIFOTxOrderer(s, ordererConfig, config.PollInterval)
+	broadcaster := s.execEngine.transactionBroadcaster
+	var orderer txOrderer = newFIFOTxOrderer(s, ordererConfig, config.PollInterval, broadcaster)
 	if collectTips && !config.PGA.DangerousForceFIFO {
 		strategy = "PGA"
-		orderer = NewPGATxOrderer(ctx, s, ordererConfig, config.PGA)
+		orderer = NewPGATxOrderer(ctx, s, ordererConfig, config.PGA, broadcaster)
 		pgaOrderingCounter.Inc(1)
 	} else {
 		fifoOrderingCounter.Inc(1)

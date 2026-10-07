@@ -18,17 +18,57 @@ import (
 
 var messageBuildFailedCounter = metrics.NewRegisteredCounter("arb/transactionfeed/message/buildfailed", nil)
 
-type TransactionFeedMessageVersion uint32
+type MessageVersion uint32
 
 const (
-	TransactionFeedV1 TransactionFeedMessageVersion = 1
+	MessageV2 MessageVersion = 2
 )
 
+// Consumers should ignore messages whose MessageKind they don't know.
+type MessageKind string
+
+const (
+	MessageKindTransaction MessageKind = "Transaction"
+	MessageKindRoundEnd    MessageKind = "RoundEnd"
+)
+
+// Envelope holds the fields every feed message starts with.
+type Envelope struct {
+	Version     MessageVersion `json:"version"`
+	Kind        MessageKind    `json:"kind"`
+	TimestampMs uint64         `json:"timestamp_ms"`
+	PGARound    uint64         `json:"pga_round,omitzero"`
+}
+
+func newEnvelope(kind MessageKind, pgaRound uint64) Envelope {
+	return Envelope{
+		Version:     MessageV2,
+		Kind:        kind,
+		TimestampMs: arbmath.SaturatingUCast[uint64](time.Now().UnixMilli()),
+		PGARound:    pgaRound,
+	}
+}
+
 type TransactionFeedMessage struct {
-	Version     TransactionFeedMessageVersion `json:"version"`
-	TimestampMs uint64                        `json:"timestamp_ms"`
-	PGARound    uint64                        `json:"pga_round,omitzero"`
-	Transaction IncludedTransaction           `json:"transaction"`
+	Envelope
+	Transaction IncludedTransaction `json:"transaction"`
+}
+
+// RoundEndMessage marks the end of a group of transactions whose order was decided together.
+// The group is a PGA round, or the whole block under other ordering modes, which omit pga_round.
+// A group can be empty. The feed sends the group's transactions and its RoundEnd while the
+// block is still being built, so a block attempt that fails or is retried repeats them under the
+// same block_number. Consumers must treat every message as delivered at least once.
+type RoundEndMessage struct {
+	Envelope
+	BlockNumber uint64 `json:"block_number"`
+}
+
+func BuildRoundEndMessage(blockNumber uint64, pgaRound uint64) *RoundEndMessage {
+	return &RoundEndMessage{
+		Envelope:    newEnvelope(MessageKindRoundEnd, pgaRound),
+		BlockNumber: blockNumber,
+	}
 }
 
 type IncludedTransaction struct {
@@ -106,9 +146,7 @@ func buildFeedMessage(header *types.Header, tx *types.Transaction, receipt *type
 	}
 
 	return &TransactionFeedMessage{
-		Version:     TransactionFeedV1,
-		PGARound:    pgaRound,
-		TimestampMs: arbmath.SaturatingUCast[uint64](time.Now().UnixMilli()),
+		Envelope: newEnvelope(MessageKindTransaction, pgaRound),
 		Transaction: IncludedTransaction{
 			BlockNumber: header.Number.Uint64(),
 			TxIndex:     arbmath.SaturatingUUCast[uint32](receipt.TransactionIndex),

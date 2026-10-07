@@ -38,8 +38,9 @@ var (
 // pgaTxOrderer is the priority-gas-auction TxOrderer.
 type pgaTxOrderer struct {
 	txOrdererConfig
-	seq txOrdererSequencer
-	ctx context.Context // bounds the round-boundary waits
+	seq         txOrdererSequencer
+	ctx         context.Context // bounds the round-boundary waits
+	broadcaster transactionBroadcaster
 
 	mempool  *pga.Mempool[txQueueItem]
 	schedule *pga.Schedule
@@ -50,11 +51,12 @@ type pgaTxOrderer struct {
 
 var _ txOrderer = (*pgaTxOrderer)(nil)
 
-func NewPGATxOrderer(ctx context.Context, seq txOrdererSequencer, config txOrdererConfig, pgaConfig PGAConfig) *pgaTxOrderer {
+func NewPGATxOrderer(ctx context.Context, seq txOrdererSequencer, config txOrdererConfig, pgaConfig PGAConfig, broadcaster transactionBroadcaster) *pgaTxOrderer {
 	return &pgaTxOrderer{
 		txOrdererConfig:     config,
 		seq:                 seq,
 		ctx:                 ctx,
+		broadcaster:         broadcaster,
 		roundsPerBlock:      pgaConfig.RoundsPerBlock,
 		sizePenaltyExponent: pgaConfig.SizePenaltyExponent,
 	}
@@ -122,11 +124,11 @@ func (p *pgaTxOrderer) endSizeLimitedRound() {
 	p.mempool.ApplySizeLimitedRoundBoost()
 }
 
-// recordRoundEnd counts a round ending for the given reason and records its execute-phase duration.
 func (p *pgaTxOrderer) recordRoundEnd(reason *metrics.Counter) {
 	pgaRoundsCompletedCounter.Inc(1)
 	reason.Inc(1)
 	pgaRoundExecutionDurationHistogram.Update(p.schedule.RoundElapsed().Microseconds())
+	broadcastRoundEnd(p.broadcaster, p.blockNumber(), p.schedule.Round())
 }
 
 // promote pushes the drained txs into the priority queue and records the dwell-time metrics.

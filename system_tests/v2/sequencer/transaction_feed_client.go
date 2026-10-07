@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -72,12 +73,33 @@ func waitForServerClients(env *systest.Env, server *transactionfeed.Server, want
 
 // feedClient records every message a transaction feed server sends it.
 type feedClient struct {
-	env      *systest.Env
-	server   *transactionfeed.Server
-	conn     net.Conn
-	mu       sync.Mutex
-	received []*transactionfeed.TransactionFeedMessage
-	err      error
+	env       *systest.Env
+	server    *transactionfeed.Server
+	conn      net.Conn
+	mu        sync.Mutex
+	received  []*transactionfeed.TransactionFeedMessage
+	roundEnds []*transactionfeed.RoundEndMessage
+	order     []any
+	err       error
+}
+
+func decodeFeedMessage(data []byte) (any, error) {
+	var envelope struct {
+		Kind transactionfeed.MessageKind `json:"kind"`
+	}
+	if err := json.Unmarshal(data, &envelope); err != nil {
+		return nil, err
+	}
+	var msg any
+	switch envelope.Kind {
+	case transactionfeed.MessageKindTransaction:
+		msg = &transactionfeed.TransactionFeedMessage{}
+	case transactionfeed.MessageKindRoundEnd:
+		msg = &transactionfeed.RoundEndMessage{}
+	default:
+		return nil, fmt.Errorf("unknown transaction feed message kind %q", envelope.Kind)
+	}
+	return msg, json.Unmarshal(data, msg)
 }
 
 func openFeedClient(env *systest.Env) *feedClient {
@@ -92,9 +114,9 @@ func openServerFeedClient(env *systest.Env, server *transactionfeed.Server) *fee
 	go func() {
 		for {
 			data, err := wsutil.ReadServerBinary(c.conn)
-			var msg transactionfeed.TransactionFeedMessage
+			var msg any
 			if err == nil {
-				err = json.Unmarshal(data, &msg)
+				msg, err = decodeFeedMessage(data)
 			}
 			c.mu.Lock()
 			if err != nil {
@@ -102,7 +124,13 @@ func openServerFeedClient(env *systest.Env, server *transactionfeed.Server) *fee
 				c.mu.Unlock()
 				return
 			}
-			c.received = append(c.received, &msg)
+			switch m := msg.(type) {
+			case *transactionfeed.TransactionFeedMessage:
+				c.received = append(c.received, m)
+			case *transactionfeed.RoundEndMessage:
+				c.roundEnds = append(c.roundEnds, m)
+			}
+			c.order = append(c.order, msg)
 			c.mu.Unlock()
 		}
 	}()
@@ -154,6 +182,68 @@ func (c *feedClient) awaitOne(txHash common.Hash) *transactionfeed.TransactionFe
 	return c.await(txHash, 1)[0]
 }
 
+func (c *feedClient) awaitRoundEnd(blockNumber uint64) *transactionfeed.RoundEndMessage {
+	return c.awaitRoundEnds(blockNumber, 1)[0]
+}
+
+// awaitRoundEnds returns the RoundEnds recorded for blockNumber, in arrival order, once there
+// are at least count.
+func (c *feedClient) awaitRoundEnds(blockNumber uint64, count int) []*transactionfeed.RoundEndMessage {
+	var msgs []*transactionfeed.RoundEndMessage
+	c.env.WaitFor(fmt.Sprintf("%d RoundEnd(s) for block %d", count, blockNumber), func() bool {
+		c.requireNoError()
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		msgs = nil
+		for _, m := range c.roundEnds {
+			if m.BlockNumber == blockNumber {
+				msgs = append(msgs, m)
+			}
+		}
+		return len(msgs) >= count
+	})
+	return msgs
+}
+
+// requireBlockRounds fails unless the block's RoundEnds carry wantRounds as their pga_round, in
+// that order, with every tx of the block attributed to the RoundEnd that follows it. The feed
+// allows an empty group, but the scenarios only check blocks they filled, so the helper expects
+// at least one tx before each RoundEnd with pga_round 0. Call it after the block's last RoundEnd
+// arrived.
+func (c *feedClient) requireBlockRounds(blockNumber uint64, wantRounds ...uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var seen []string
+	var gotRounds []uint64
+	var openTxRounds []uint64
+	wellFormed := true
+	for _, m := range c.order {
+		switch m := m.(type) {
+		case *transactionfeed.TransactionFeedMessage:
+			if m.Transaction.BlockNumber != blockNumber {
+				continue
+			}
+			seen = append(seen, fmt.Sprintf("tx(%d)", m.PGARound))
+			openTxRounds = append(openTxRounds, m.PGARound)
+		case *transactionfeed.RoundEndMessage:
+			if m.BlockNumber != blockNumber {
+				continue
+			}
+			seen = append(seen, fmt.Sprintf("end(%d)", m.PGARound))
+			gotRounds = append(gotRounds, m.PGARound)
+			if m.PGARound == 0 && len(openTxRounds) == 0 {
+				wellFormed = false
+			}
+			for _, round := range openTxRounds {
+				wellFormed = wellFormed && round == m.PGARound
+			}
+			openTxRounds = nil
+		}
+	}
+	wellFormed = wellFormed && len(openTxRounds) == 0 && slices.Equal(gotRounds, wantRounds)
+	c.env.True(wellFormed, "block %d feed sequence %v does not match rounds %v", blockNumber, seen, wantRounds)
+}
+
 // requireExactly fails unless the feed delivered each hash in want exactly that many times and
 // delivered nothing else apart from ArbOS internal transactions. Call it once per client.
 func (c *feedClient) requireExactly(want map[common.Hash]int) {
@@ -183,13 +273,16 @@ func (c *feedClient) requireExactly(want map[common.Hash]int) {
 func (c *feedClient) requireNone() {
 	sentinel := common.HexToHash("0x5e")
 	c.server.BroadcastTransaction(&transactionfeed.TransactionFeedMessage{
-		Version:     transactionfeed.TransactionFeedV1,
+		Envelope: transactionfeed.Envelope{
+			Version: transactionfeed.MessageV2,
+			Kind:    transactionfeed.MessageKindTransaction,
+		},
 		Transaction: transactionfeed.IncludedTransaction{TxHash: sentinel.Hex()},
 	})
 	c.awaitOne(sentinel)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.env.Len(c.received, 1, "transaction feed messages besides the sentinel")
+	c.env.Len(c.order, 1, "transaction feed messages besides the sentinel")
 }
 
 func isInternalTx(m *transactionfeed.TransactionFeedMessage) bool {

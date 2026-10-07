@@ -16,13 +16,30 @@ import (
 	"github.com/offchainlabs/nitro/transactionfeed"
 )
 
-// recordingBroadcaster records the feed messages broadcast through TxAccepted.
 type recordingBroadcaster struct {
-	msgs []*transactionfeed.TransactionFeedMessage
+	msgs      []*transactionfeed.TransactionFeedMessage
+	roundEnds []*transactionfeed.RoundEndMessage
 }
 
 func (r *recordingBroadcaster) BroadcastTransaction(msg *transactionfeed.TransactionFeedMessage) {
 	r.msgs = append(r.msgs, msg)
+}
+
+func (r *recordingBroadcaster) BroadcastRoundEnd(msg *transactionfeed.RoundEndMessage) {
+	r.roundEnds = append(r.roundEnds, msg)
+}
+
+func (r *recordingBroadcaster) requireRoundEnds(t *testing.T, blockNumber uint64, pgaRounds ...uint64) {
+	t.Helper()
+	if len(r.roundEnds) != len(pgaRounds) {
+		t.Fatalf("broadcast %d RoundEnds, want %d", len(r.roundEnds), len(pgaRounds))
+	}
+	for i, msg := range r.roundEnds {
+		if msg.PGARound != pgaRounds[i] || msg.BlockNumber != blockNumber {
+			t.Errorf("RoundEnd %d = (round %d, block %d), want (round %d, block %d)",
+				i, msg.PGARound, msg.BlockNumber, pgaRounds[i], blockNumber)
+		}
+	}
 }
 
 // TestFullSequencingHooksTxAcceptedReportsPGARound covers the feed's round attribution
