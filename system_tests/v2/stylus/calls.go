@@ -27,9 +27,9 @@ import (
 )
 
 var callsTests = slices.Concat(
-	validatedCells("ProgramCalls", testRunProgramCalls, withStylusFloor, withRevertsMined),
+	validatedCells("ProgramCalls", testRunProgramCalls, withStylusFloor, withMinedReverts),
 	validatedCells("ProgramReturnData", testRunProgramReturnData, withStylusFloor),
-	validatedCells("ProgramErrors", testRunProgramErrors, withStylusFloor, withRevertsMined),
+	validatedCells("ProgramErrors", testRunProgramErrors, withStylusFloor, withMinedReverts),
 	validatedCells("ProgramEarlyExit", testRunProgramEarlyExit, withStylusFloor),
 	validatedCells("ProgramCreate", testRunProgramCreate, withStylusFloor),
 	validatedCells("ProgramMath", testRunProgramMath, withStylusFloor),

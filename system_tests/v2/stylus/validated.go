@@ -26,24 +26,14 @@ func validatedCells(name string, run systest.Scenario, opts ...systest.TestOptio
 	}
 }
 
-// targetCells registers the program built for each extra-arch set in both validated cells,
-// because the recorder recompiles whatever targets the wasm store lacks.
+// targetCells registers program without validation for all wasm targets and for the local target alone.
+// JIT validation requests only the local target, so the arch set can't change the validation result.
 func targetCells(name string, program func([]string) systest.Scenario, opts ...systest.TestOption) []systest.Scenario {
-	var tests []systest.Scenario
-	for _, variant := range []struct {
-		suffix string
-		archs  []string
-	}{
-		{"AllWasmTargets", allArchs},
-		{"OnlyLocalTarget", localArch},
-	} {
-		tests = append(tests, validatedCells(name+variant.suffix, program(variant.archs), slices.Concat([]systest.TestOption{withExtraArchs(variant.archs...)}, opts)...)...)
+	return []systest.Scenario{
+		systest.Test(program(allArchs), slices.Concat([]systest.TestOption{systest.Named(name + "AllWasmTargets"), withExtraArchs(allArchs...)}, opts)...),
+		systest.Test(program(localArch), slices.Concat([]systest.TestOption{systest.Named(name + "OnlyLocalTarget"), withExtraArchs(localArch...)}, opts)...),
 	}
-	return tests
 }
-
-// withRevertsMined lets the sequencer mine a cheap revert instead of refusing it.
-var withRevertsMined = systest.WithExecConfigOverride(func(c *gethexec.Config) { c.Sequencer.MaxRevertGasReject = 0 })
 
 // withExtraArchs compiles activated programs for archs as well as the local target.
 func withExtraArchs(archs ...string) systest.TestOption {
