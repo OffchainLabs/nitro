@@ -17,7 +17,13 @@ use alloy_evm::{
     tx::{FromRecoveredTx, FromTxWithEncoded},
 };
 use alloy_primitives::{Address, B256, Log, TxKind, U256, aliases::I512, keccak256};
-use arb_chainspec;
+use arb_chainspec::{
+    self,
+    arbos_version::{
+        ARBOS_VERSION_40, ARBOS_VERSION_50, ARBOS_VERSION_60, ARBOS_VERSION_FIX_REDEEM_GAS,
+        ARBOS_VERSION_MULTI_GAS_CONSTRAINTS, ARBOS_VERSION_STYLUS,
+    },
+};
 use arb_primitives::{
     TX_MIN_GAS,
     multigas::{MultiGas, NUM_RESOURCE_KIND},
@@ -477,7 +483,7 @@ fn load_state_params<D: Database>(
         .block
         .cache_l1_block_number(arb_ctx.l2_block_number, arb_ctx.l1_block_number);
 
-    if arbos_version >= arb_chainspec::arbos_version::ARBOS_VERSION_60 {
+    if arbos_version >= ARBOS_VERSION_60 {
         let cap = arb_state
             .programs
             .params(state)
@@ -517,8 +523,7 @@ fn load_state_params<D: Database>(
         .per_tx_gas_limit(state)
         .unwrap_or(0);
 
-    let calldata_pricing_increase_enabled = arbos_version
-        >= arb_chainspec::arbos_version::ARBOS_VERSION_40
+    let calldata_pricing_increase_enabled = arbos_version >= ARBOS_VERSION_40
         && arb_state
             .features
             .is_increased_calldata_price_enabled(state)
@@ -614,8 +619,7 @@ where
             if let Ok(level) = arb_state.brotli_compression_level(state_ref) {
                 self.arb_ctx.brotli_compression_level = level;
             }
-            calldata_pricing_increase_enabled = arbos_version
-                >= arb_chainspec::arbos_version::ARBOS_VERSION_40
+            calldata_pricing_increase_enabled = arbos_version >= ARBOS_VERSION_40
                 && arb_state
                     .features
                     .is_increased_calldata_price_enabled(state_ref)
@@ -1362,9 +1366,7 @@ where
                 };
 
                 // EIP-2935: Store parent block hash for ArbOS >= 40.
-                if is_start_block
-                    && arb_state.arbos_version() >= arb_chainspec::arbos_version::ARBOS_VERSION_40
-                {
+                if is_start_block && arb_state.arbos_version() >= ARBOS_VERSION_40 {
                     // SAFETY: see `Storage::state_mut()` invariant.
                     process_parent_block_hash(
                         unsafe { closure_storage.state_mut() },
@@ -1387,9 +1389,7 @@ where
                     // SAFETY: see `Storage::state_mut()` invariant.
                     unsafe {
                         let state = transfer_storage.state_mut();
-                        if amount.is_zero()
-                            && arbos_ver < arb_chainspec::arbos_version::ARBOS_VERSION_STYLUS
-                        {
+                        if amount.is_zero() && arbos_ver < ARBOS_VERSION_STYLUS {
                             create_zombie_if_deleted(
                                 state,
                                 &mut *overlay_ptr,
@@ -1631,10 +1631,7 @@ where
 
                     // Go's TransferBalance calls CreateZombieIfDeleted(from)
                     // when amount == 0 on pre-Stylus ArbOS.
-                    if value.is_zero()
-                        && self.arb_ctx.arbos_version
-                            < arb_chainspec::arbos_version::ARBOS_VERSION_STYLUS
-                    {
+                    if value.is_zero() && self.arb_ctx.arbos_version < ARBOS_VERSION_STYLUS {
                         create_zombie_if_deleted(
                             db,
                             overlay,
@@ -1843,12 +1840,11 @@ where
             let gas_after_intrinsic = tx_gas_limit.saturating_sub(intrinsic_estimate);
             let gas_after_poster = gas_after_intrinsic.saturating_sub(poster_gas);
 
-            let max_compute =
-                if hooks.arbos_version < arb_chainspec::arbos_version::ARBOS_VERSION_50 {
-                    hooks.per_block_gas_limit
-                } else {
-                    hooks.per_tx_gas_limit.saturating_sub(intrinsic_estimate)
-                };
+            let max_compute = if hooks.arbos_version < ARBOS_VERSION_50 {
+                hooks.per_block_gas_limit
+            } else {
+                hooks.per_tx_gas_limit.saturating_sub(intrinsic_estimate)
+            };
 
             if max_compute > 0 && gas_after_poster > max_compute {
                 compute_hold_gas = gas_after_poster - max_compute;
@@ -2194,7 +2190,9 @@ where
                 TxKind::Call(a) => Some(a),
                 _ => None,
             };
-            if to_addr == Some(arb_precompiles::ARBWASM_ADDRESS) {
+            if to_addr == Some(arb_precompiles::ARBWASM_ADDRESS)
+                && self.precompile_ctx.block.arbos_version >= ARBOS_VERSION_STYLUS
+            {
                 self.precompile_ctx.set_stylus_call_value(tx_value);
                 if tx_value > U256::ZERO {
                     tx_env.set_value(U256::ZERO);
@@ -2586,9 +2584,7 @@ where
             // `finalise_deleted`, `state_overlay`); `db` borrows `self.inner`. No
             // two of these alias within this block.
             unsafe {
-                if amount.is_zero()
-                    && arbos_ver < arb_chainspec::arbos_version::ARBOS_VERSION_STYLUS
-                {
+                if amount.is_zero() && arbos_ver < ARBOS_VERSION_STYLUS {
                     create_zombie_if_deleted(
                         db,
                         &mut *overlay_ptr,
@@ -2686,30 +2682,29 @@ where
                 let escrow_storage = arb_state_retry.backing_storage.clone();
 
                 // Compute multi-dimensional cost for refund (ArbOS v60+).
-                let multi_dimensional_cost = if self.arb_ctx.arbos_version
-                    >= arb_chainspec::arbos_version::ARBOS_VERSION_MULTI_GAS_CONSTRAINTS
-                {
-                    let cached = self.multi_gas_current_fees.get_or_init(|| {
+                let multi_dimensional_cost =
+                    if self.arb_ctx.arbos_version >= ARBOS_VERSION_MULTI_GAS_CONSTRAINTS {
+                        let cached = self.multi_gas_current_fees.get_or_init(|| {
+                            // SAFETY: see `Storage::state_mut()` invariant.
+                            let state_ref = unsafe { arb_state_retry.backing_storage.state_mut() };
+                            arb_state_retry
+                                .l2_pricing_state
+                                .get_current_multi_gas_fees(state_ref)
+                                .unwrap_or([U256::ZERO; NUM_RESOURCE_KIND])
+                        });
                         // SAFETY: see `Storage::state_mut()` invariant.
                         let state_ref = unsafe { arb_state_retry.backing_storage.state_mut() };
                         arb_state_retry
                             .l2_pricing_state
-                            .get_current_multi_gas_fees(state_ref)
-                            .unwrap_or([U256::ZERO; NUM_RESOURCE_KIND])
-                    });
-                    // SAFETY: see `Storage::state_mut()` invariant.
-                    let state_ref = unsafe { arb_state_retry.backing_storage.state_mut() };
-                    arb_state_retry
-                        .l2_pricing_state
-                        .multi_dimensional_price_for_refund_with_fees(
-                            state_ref,
-                            pending.charged_multi_gas,
-                            cached,
-                        )
-                        .ok()
-                } else {
-                    None
-                };
+                            .multi_dimensional_price_for_refund_with_fees(
+                                state_ref,
+                                pending.charged_multi_gas,
+                                cached,
+                            )
+                            .ok()
+                    } else {
+                        None
+                    };
 
                 let result = self.arb_hooks.as_ref().map(|hooks| {
                     hooks.tx_proc.end_tx_retryable(
@@ -2747,10 +2742,7 @@ where
                             // SAFETY: see `Storage::state_mut()` invariant.
                             unsafe {
                                 let state = transfer_storage.state_mut();
-                                if amount.is_zero()
-                                    && arbos_ver
-                                        < arb_chainspec::arbos_version::ARBOS_VERSION_STYLUS
-                                {
+                                if amount.is_zero() && arbos_ver < ARBOS_VERSION_STYLUS {
                                     create_zombie_if_deleted(
                                         state,
                                         &mut *overlay_ptr,
@@ -2797,10 +2789,7 @@ where
                                 // SAFETY: see `Storage::state_mut()` invariant.
                                 unsafe {
                                     let state = delete_transfer_storage.state_mut();
-                                    if amount.is_zero()
-                                        && arbos_ver
-                                            < arb_chainspec::arbos_version::ARBOS_VERSION_STYLUS
-                                    {
+                                    if amount.is_zero() && arbos_ver < ARBOS_VERSION_STYLUS {
                                         create_zombie_if_deleted(
                                             state,
                                             &mut *overlay_ptr,
@@ -2842,9 +2831,7 @@ where
                         // SAFETY: see `Storage::state_mut()` invariant.
                         unsafe {
                             let state = escrow_storage.state_mut();
-                            if retry_ctx.call_value.is_zero()
-                                && arbos_ver < arb_chainspec::arbos_version::ARBOS_VERSION_STYLUS
-                            {
+                            if retry_ctx.call_value.is_zero() && arbos_ver < ARBOS_VERSION_STYLUS {
                                 create_zombie_if_deleted(
                                     state,
                                     &mut *overlay_ptr,
@@ -2946,9 +2933,7 @@ where
                         let overlay_ptr = &mut self.state_overlay as *mut StateOverlay;
 
                         let mut refund_done = false;
-                        if arbos_version_active
-                            >= arb_chainspec::arbos_version::ARBOS_VERSION_MULTI_GAS_CONSTRAINTS
-                        {
+                        if arbos_version_active >= ARBOS_VERSION_MULTI_GAS_CONSTRAINTS {
                             let total_cost =
                                 basefee_active.saturating_mul(U256::from(gas_used_total));
                             let cached = self.multi_gas_current_fees.get_or_init(|| {
@@ -3035,17 +3020,16 @@ where
 
             // `charge` gates internally too; gating here skips the decode (and
             // its warn) pre-FixRedeemGas, matching Go.
-            let scheduled_retry_gas: Vec<u64> = if self.arb_ctx.arbos_version
-                >= arb_chainspec::arbos_version::ARBOS_VERSION_FIX_REDEEM_GAS
-            {
-                self.arb_hooks
-                    .iter()
-                    .flat_map(|hooks| &hooks.tx_proc.scheduled_txs)
-                    .filter_map(|scheduled| decode_retry_tx_gas(scheduled))
-                    .collect()
-            } else {
-                Vec::new()
-            };
+            let scheduled_retry_gas: Vec<u64> =
+                if self.arb_ctx.arbos_version >= ARBOS_VERSION_FIX_REDEEM_GAS {
+                    self.arb_hooks
+                        .iter()
+                        .flat_map(|hooks| &hooks.tx_proc.scheduled_txs)
+                        .filter_map(|scheduled| decode_retry_tx_gas(scheduled))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
 
             // Track user txs for the ArbOS < 50 first-tx bypass.
             let is_user_tx = is_user_tx_type(pending.arb_tx_type);
