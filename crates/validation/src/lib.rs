@@ -106,9 +106,6 @@ impl ValidationInput {
             }
         }
 
-        let mut mel_config_address = [0u8; 32];
-        mel_config_address[12..].copy_from_slice(&req.mel_config_address.0);
-
         Ok(Self {
             small_globals: [req.start_state.batch, req.start_state.pos_in_batch],
             large_globals: [req.start_state.block_hash.0, req.start_state.send_root.0],
@@ -117,7 +114,7 @@ impl ValidationInput {
             delayed_messages,
             module_asms,
             target_block_hash: req.target_block_hash.0,
-            mel_config_address,
+            mel_config_address: Bytes32::from(req.mel_config_address).0,
         })
     }
 }

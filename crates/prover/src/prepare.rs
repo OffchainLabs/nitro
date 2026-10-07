@@ -58,10 +58,11 @@ pub fn prepare_machine(preimages: PathBuf, machines: PathBuf) -> eyre::Result<Ma
 
     mach.set_global_state(start_state);
 
-    let mut mel_config_address = Bytes32::default();
-    mel_config_address.0[12..].copy_from_slice(&data.mel_config_address.0);
     mach.set_parent_chain_input(ParentChainInput::TargetBlockHash, data.target_block_hash);
-    mach.set_parent_chain_input(ParentChainInput::MelConfigAddress, mel_config_address);
+    mach.set_parent_chain_input(
+        ParentChainInput::MelConfigAddress,
+        data.mel_config_address.into(),
+    );
 
     mach.set_preimage_resolver(preimage_resolver);
 
