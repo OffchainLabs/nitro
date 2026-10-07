@@ -32,7 +32,6 @@ use arb_evm::{
     },
     build::is_block_gas_limit_reached,
     config::{ArbEvmConfig, arbos_version_from_mix_hash, monotonic_l1_block_number},
-    multi_gas::MultiGasInspector,
 };
 use arb_primitives::{ArbPrimitives, signed_tx::ArbTransactionSigned};
 use arb_rpc::block_producer::BlockProducer;
@@ -56,7 +55,10 @@ use reth_provider::{BlockNumReader, BlockReaderIdExt, HeaderProvider, StateProvi
 use reth_revm::database::StateProviderDatabase;
 use reth_storage_api::{StateProvider, StateProviderBox};
 use reth_trie_common::{HashedPostState, TrieInputSorted};
-use revm::database::{BundleState, StateBuilder};
+use revm::{
+    database::{BundleState, StateBuilder},
+    inspector::NoOpInspector,
+};
 use revm_database::{CacheState, State, states::bundle_state::BundleRetention};
 use tracing::{debug, info, warn};
 
@@ -577,25 +579,16 @@ where
             extra_data: exec_extra.into(),
         };
 
-        // Create the block executor via the factory. A multi-gas inspector is
-        // installed so the v60 multi-dimensional pricing backlog is driven by
-        // per-opcode resource attribution; it publishes each tx's multi-gas to
-        // the shared sink the executor reads.
-        let multi_gas_sink = arb_evm::multi_gas::MultiGasSink::default();
+        // Create the block executor via the factory.
         let evm = self
             .evm_config
             .block_executor_factory()
             .evm_factory()
-            .create_evm_with_inspector(
-                &mut db,
-                evm_env.clone(),
-                MultiGasInspector::with_sink(multi_gas_sink.clone()),
-            );
+            .create_evm(&mut db, evm_env.clone());
         let mut executor = self
             .evm_config
             .block_executor_factory()
             .create_arb_executor(evm, exec_ctx, chain_id);
-        executor.set_multi_gas_sink(multi_gas_sink);
         executor.arb_ctx.l2_block_number = l2_block_number;
         executor.arb_ctx.l1_block_number = block_l1_block_number;
 
@@ -1396,7 +1389,7 @@ fn derive_header_info_from_state(
 fn drain_scheduled_txs<'a>(
     executor: &mut ArbBlockExecutor<
         'a,
-        ArbEvm<&mut State<StateProviderDatabase<&(dyn StateProvider + Send)>>, MultiGasInspector>,
+        ArbEvm<&mut State<StateProviderDatabase<&(dyn StateProvider + Send)>>, NoOpInspector>,
         &'a Arc<ArbChainSpec>,
         &'a ArbReceiptBuilder,
     >,

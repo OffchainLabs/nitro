@@ -6,6 +6,7 @@ package gethexec
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"math/big"
 	"slices"
@@ -60,8 +61,14 @@ func testPGAOrdererConfig() txOrdererConfig {
 	}
 }
 
+func testPGAConfig(rounds uint) PGAConfig {
+	config := DefaultPGAConfig
+	config.RoundsPerBlock = rounds
+	return config
+}
+
 func newTestPGATxOrderer(seq txOrdererSequencer) *pgaTxOrderer {
-	return NewPGATxOrderer(context.Background(), seq, testPGAOrdererConfig(), 2)
+	return NewPGATxOrderer(context.Background(), seq, testPGAOrdererConfig(), testPGAConfig(2))
 }
 
 // newTestPGATxOrdererWithRounds builds an orderer for a 300ms block split into the given number
@@ -69,7 +76,7 @@ func newTestPGATxOrderer(seq txOrdererSequencer) *pgaTxOrderer {
 func newTestPGATxOrdererWithRounds(seq txOrdererSequencer, rounds uint) *pgaTxOrderer {
 	config := testPGAOrdererConfig()
 	config.maxBlockSpeed = 300 * time.Millisecond
-	return NewPGATxOrderer(context.Background(), seq, config, rounds)
+	return NewPGATxOrderer(context.Background(), seq, config, testPGAConfig(rounds))
 }
 
 // TakeRemaining runs in a deferred cleanup that can fire before StartBlock arms the mempool; it
@@ -171,6 +178,111 @@ func TestPGATxOrdererOversizedTxKeepsBoost(t *testing.T) {
 	}
 }
 
+// A block sealed for data size boosts the leftovers by their size. The small tx earns nearly the
+// full round boost while the tx filling the block earns none, so the small one leads the next auction.
+func TestPGATxOrdererSizeSealedBlockBoostsBySize(t *testing.T) {
+	const maxTxDataSize = 1000
+	included := makePGAQueueItem(t, 0, 100)
+	included.txSize = 100
+	big := makePGAQueueItem(t, 1, 10)
+	big.txSize = maxTxDataSize
+	small := makePGAQueueItem(t, 2, 0)
+	small.txSize = 10
+	config := testPGAOrdererConfig()
+	config.maxTxDataSize = maxTxDataSize
+	o := NewPGATxOrderer(context.Background(), newStubOrdererSequencer(included, big, small), config, testPGAConfig(2))
+
+	if !o.StartBlock(nil) {
+		t.Fatal("StartBlock = false, want true")
+	}
+	item, reason := o.NextQueueItem(nil, maxTxDataSize, math.MaxUint64)
+	if reason != fetchedTx || item.tx.Nonce() != 0 {
+		t.Fatalf("first yield = (nonce %d, %v), want the high-tip tx", item.tx.Nonce(), reason)
+	}
+	o.OnTxInclusion(item)
+
+	// The big tx no longer fits, so the block ends and the round boost 100 / 4 = 25 is scaled by size.
+	if _, reason := o.NextQueueItem(nil, maxTxDataSize-included.txSize, math.MaxUint64); reason != blockSizeLimitReached {
+		t.Fatalf("finish reason = %d, want blockSizeLimitReached", reason)
+	}
+	remaining := o.TakeRemaining()
+	if got := queueItemNonces(remaining); !slices.Equal(got, []uint64{2, 1}) {
+		t.Fatalf("TakeRemaining nonces = %v, want [2 1] (the small tx now outranks the big one)", got)
+	}
+	if got := remaining[0].GetPriority(); got != 24 {
+		t.Fatalf("small tx priority = %d, want 24 (tip 0 + 25 * 9900 bips)", got)
+	}
+	if got := remaining[1].GetPriority(); got != 10 {
+		t.Fatalf("big tx priority = %d, want 10 (tip 10 + no boost)", got)
+	}
+}
+
+// The configured exponent reaches the mempool: a half-size leftover gets the whole round boost 25
+// with the penalty disabled, half of it with a linear penalty, and a quarter with a quadratic one.
+func TestPGATxOrdererSizePenaltyExponentFromConfig(t *testing.T) {
+	const maxTxDataSize = 1000
+	tests := []struct {
+		exponent uint
+		want     uint64
+	}{{0, 25}, {1, 12}, {2, 6}}
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("exponent %d", tt.exponent), func(t *testing.T) {
+			included := makePGAQueueItem(t, 0, 100)
+			included.txSize = maxTxDataSize / 2
+			half := makePGAQueueItem(t, 1, 0)
+			half.txSize = maxTxDataSize / 2
+			config := testPGAOrdererConfig()
+			config.maxTxDataSize = maxTxDataSize
+			pgaConfig := testPGAConfig(2)
+			pgaConfig.SizePenaltyExponent = tt.exponent
+			o := NewPGATxOrderer(context.Background(), newStubOrdererSequencer(included, half), config, pgaConfig)
+
+			if !o.StartBlock(nil) {
+				t.Fatal("StartBlock = false, want true")
+			}
+			item, reason := o.NextQueueItem(nil, maxTxDataSize, math.MaxUint64)
+			if reason != fetchedTx || item.tx.Nonce() != 0 {
+				t.Fatalf("first yield = (nonce %d, %v), want the high-tip tx", item.tx.Nonce(), reason)
+			}
+			o.OnTxInclusion(item)
+			if _, reason := o.NextQueueItem(nil, maxTxDataSize/2-1, math.MaxUint64); reason != blockSizeLimitReached {
+				t.Fatalf("finish reason = %d, want blockSizeLimitReached", reason)
+			}
+			remaining := o.TakeRemaining()
+			if len(remaining) != 1 || remaining[0].GetPriority() != tt.want {
+				t.Fatalf("leftover = %v with priority %d, want priority %d", queueItemNonces(remaining), remaining[0].GetPriority(), tt.want)
+			}
+		})
+	}
+}
+
+func TestPGATxOrdererGasSealedBlockBoostsFlat(t *testing.T) {
+	const maxTxDataSize = 1000
+	included := makePGAQueueItem(t, 0, 100)
+	big := makePGAQueueItem(t, 1, 0)
+	big.txSize = maxTxDataSize
+	config := testPGAOrdererConfig()
+	config.maxTxDataSize = maxTxDataSize
+	o := NewPGATxOrderer(context.Background(), newStubOrdererSequencer(included, big), config, testPGAConfig(2))
+
+	if !o.StartBlock(nil) {
+		t.Fatal("StartBlock = false, want true")
+	}
+	item, reason := o.NextQueueItem(nil, math.MaxInt, math.MaxUint64)
+	if reason != fetchedTx || item.tx.Nonce() != 0 {
+		t.Fatalf("first yield = (nonce %d, %v), want the high-tip tx", item.tx.Nonce(), reason)
+	}
+	o.OnTxInclusion(item)
+
+	if _, reason := o.NextQueueItem(nil, math.MaxInt, params.TxGas-1); reason != blockGasLimitReached {
+		t.Fatalf("finish reason = %d, want blockGasLimitReached", reason)
+	}
+	remaining := o.TakeRemaining()
+	if len(remaining) != 1 || remaining[0].GetPriority() != 25 {
+		t.Fatalf("leftover = %v with priority %d, want the big tx at 25 (tip 0 + flat 100 / 4)", queueItemNonces(remaining), remaining[0].GetPriority())
+	}
+}
+
 // A tx that exactly fills the remaining block space is yielded: only a strictly bigger tx ends
 // the block.
 func TestPGATxOrdererExactFitTxYielded(t *testing.T) {
@@ -240,7 +352,7 @@ func TestPGATxOrdererDrainBoundSubtractsMempool(t *testing.T) {
 		)
 		config := testPGAOrdererConfig()
 		config.maxBlockTxCandidates = 5
-		o := NewPGATxOrderer(context.Background(), seq, config, 2)
+		o := NewPGATxOrderer(context.Background(), seq, config, testPGAConfig(2))
 
 		if !o.StartBlock(nil) {
 			t.Fatal("StartBlock = false, want true")
@@ -371,7 +483,7 @@ func TestPGATxOrdererCtxCancelEndsBlock(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		seq := newStubOrdererSequencer(makePGAQueueItem(t, 0, 10))
-		o := NewPGATxOrderer(ctx, seq, testPGAOrdererConfig(), 2)
+		o := NewPGATxOrderer(ctx, seq, testPGAOrdererConfig(), testPGAConfig(2))
 
 		if !o.StartBlock(nil) {
 			t.Fatal("StartBlock = false, want true")

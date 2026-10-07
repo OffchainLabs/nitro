@@ -1044,9 +1044,10 @@ dependencies = [
  "alloy-consensus",
  "alloy-primitives",
  "alloy-rlp",
+ "alloy-rpc-types-eth",
  "alloy-trie",
+ "arb-da-provider",
  "arb-wavmio",
- "mel0-chain-storage",
  "revm",
  "thiserror 2.0.18",
 ]
@@ -1140,7 +1141,6 @@ dependencies = [
  "alloy-eips",
  "alloy-evm",
  "alloy-primitives",
- "alloy-rlp",
  "arb-alloy-consensus",
  "arb-chain-state",
  "arb-context",
@@ -1151,7 +1151,6 @@ dependencies = [
  "arb-test-utils",
  "arbos",
  "k256",
- "mel0-chain-storage",
  "reth-chainspec",
  "reth-db-api",
  "reth-evm",
@@ -6243,10 +6242,8 @@ dependencies = [
  "alloy-consensus",
  "alloy-primitives",
  "alloy-rlp",
- "alloy-rpc-types-eth",
  "alloy-trie",
- "arb-da-provider",
- "thiserror 2.0.18",
+ "arb-chain-state",
 ]
 
 [[package]]
@@ -6262,6 +6259,7 @@ dependencies = [
  "alloy-rpc-types-eth",
  "alloy-transport",
  "alloy-trie",
+ "arb-chain-state",
  "async-trait",
  "mel0-chain-storage",
  "serde_json",

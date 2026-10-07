@@ -1,10 +1,10 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-//! Replays Sepolia block 269,737,870 (v60) through the multi-gas inspector
-//! path — a StartBlock InternalTx then an ArbWasm.activateProgram call for a
-//! classic Stylus program — and asserts the sender's net balance matches
-//! canonical. The base fee sits at the floor, so there is no refund path; this
-//! pins ArbWasm.activateProgram's cached-program re-activation gas.
+//! Replays Sepolia block 269,737,870 at ArbOS 60, a StartBlock InternalTx then an
+//! ArbWasm.activateProgram call for a classic Stylus program, and asserts the
+//! sender's net balance matches canonical. The base fee sits at the floor, so
+//! there is no refund. This pins ArbWasm.activateProgram's cached-program
+//! re-activation gas.
 
 #[cfg(target_arch = "x86_64")]
 #[unsafe(no_mangle)]
@@ -22,10 +22,7 @@ use alloy_evm::{
 };
 use alloy_primitives::{Address, B256, Bytes, Signature, U256, address, b256, hex};
 use arb_alloy_consensus::tx::ArbInternalTx;
-use arb_evm::{
-    config::ArbEvmConfig,
-    multi_gas::{MultiGasInspector, MultiGasSink},
-};
+use arb_evm::config::ArbEvmConfig;
 use arb_primitives::{ArbTransactionSigned, signed_tx::ArbTypedTransaction};
 use arb_storage::{set_account_code, set_account_nonce, write_storage_at};
 use arb_test_utils::{ArbosHarness, EmptyDb};
@@ -224,12 +221,7 @@ fn sepolia_269737870_sender_net_charge_matches_canonical() {
         Arc::new(block_ctx),
     )));
 
-    let sink = MultiGasSink::default();
-    let evm = evm_factory.create_evm_with_inspector(
-        harness.state(),
-        env,
-        MultiGasInspector::with_sink(sink.clone()),
-    );
+    let evm = evm_factory.create_evm(harness.state(), env);
     let exec_ctx = EthBlockExecutionCtx {
         tx_count_hint: Some(2),
         parent_hash: PARENT_HASH,
@@ -241,7 +233,6 @@ fn sepolia_269737870_sender_net_charge_matches_canonical() {
     let mut executor = cfg
         .block_executor_factory()
         .create_arb_executor(evm, exec_ctx, CHAIN_ID);
-    executor.set_multi_gas_sink(sink);
     executor.arb_ctx.block_timestamp = BLOCK_TIMESTAMP;
     executor.arb_ctx.basefee = U256::from(HEADER_BASE_FEE);
     executor.arb_ctx.l2_block_number = BLOCK_NUMBER;

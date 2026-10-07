@@ -2,8 +2,9 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 use alloy_primitives::B256;
-use mel0_chain_storage::{PreimageError, StorageReadError};
 use revm::{database_interface::DBErrorMarker, primitives::BLOCK_HASH_HISTORY};
+
+use crate::{PreimageError, StorageReadError};
 
 /// The preimages do not settle a read, or the read asks for something the
 /// database cannot have. In replay every variant is fatal.

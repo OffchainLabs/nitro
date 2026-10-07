@@ -2,10 +2,8 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Per-selector gas pins for ArbFilteredTransactionsManager (0x74).
 //!
-//! Precompile-level gated to ArbOS v60+. Below that, dispatch returns the
-//! "no-op" Ok(empty, 0). The dispatcher itself wraps the inner method in a
-//! FreeAccessPrecompile that overrides gas to either 0 (caller is a
-//! transaction filterer) or 1600 (the wrapper's 2-SLOAD overhead).
+//! The dispatcher wraps the inner method in a FreeAccessPrecompile that overrides gas to either 0
+//! (caller is a transaction filterer) or 1600 (the wrapper's 2-SLOAD overhead).
 
 mod common;
 
@@ -29,17 +27,6 @@ fn b32_calldata(name: &str, hash: B256) -> alloy_primitives::Bytes {
     buf.extend_from_slice(&common::selector(name));
     buf.extend_from_slice(hash.as_slice());
     alloy_primitives::Bytes::from(buf)
-}
-
-#[test]
-fn below_v60_dispatch_returns_noop_zero_gas() {
-    let run = fixture(59).gas(50_000).call(
-        arbftm,
-        &b32_calldata("isTransactionFiltered(bytes32)", B256::ZERO),
-    );
-    let out = run.assert_ok();
-    assert!(!out.reverted);
-    assert_eq!(out.gas_used, 0);
 }
 
 #[test]

@@ -109,6 +109,7 @@ type txOrdererConfig struct {
 	baseFee              *big.Int
 	maxBlockTxCandidates int
 	maxBlockSpeed        time.Duration
+	maxTxDataSize        int
 }
 
 // txOrdererSequencer is the sequencer functionality the tx orderers depend on.
