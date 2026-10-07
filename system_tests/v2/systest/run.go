@@ -194,7 +194,7 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 	}()
 	defer func() {
 		if env != nil {
-			env.runCleanups(t)
+			env.runCleanups()
 		}
 	}()
 	defer func() {

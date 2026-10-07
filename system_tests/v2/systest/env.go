@@ -544,13 +544,13 @@ func (e *Env) Cleanup(fn func()) {
 
 // runCleanups runs the registered cleanups newest first, including any they
 // register. Deferring the rest before each call keeps a Goexit from skipping them.
-func (e *Env) runCleanups(t testing.TB) {
+func (e *Env) runCleanups() {
 	fn, ok := e.popCleanup()
 	if !ok {
 		return
 	}
-	defer e.runCleanups(t)
-	defer recoverAndReport(t, "env.Cleanup for %q", e.Spec.Name)
+	defer e.runCleanups()
+	defer recoverAndReport(e.t, "env.Cleanup for %q", e.Spec.Name)
 	e.cancelIfAborted(fn)
 }
 
