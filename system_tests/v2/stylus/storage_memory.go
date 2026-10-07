@@ -39,10 +39,10 @@ var withLongCallTimeout = systest.WithExecConfigOverride(func(c *gethexec.Config
 
 var storageMemoryTests = slices.Concat(
 	validatedCells("ProgramTransientStorage", testRunProgramTransientStorage, withStylusFloor),
-	validatedCells("ProgramLogs", testRunProgramLogs, withStylusFloor, withRevertsMined),
+	validatedCells("ProgramLogs", testRunProgramLogs, withStylusFloor, withMinedReverts),
 	// ArbOwner.setMaxBlockGasLimit requires ArbOS 50 or later.
-	validatedCells("ProgramMemory", testRunProgramMemory, systest.MinArbOS(params.ArbosVersion_50), withRevertsMined, withLongCallTimeout),
-	validatedCells("ProgramMemoryGrowMachineLimit", testRunProgramMemoryGrowMachineLimit, withStylusV2, withRevertsMined, withLongCallTimeout),
+	validatedCells("ProgramMemory", testRunProgramMemory, systest.MinArbOS(params.ArbosVersion_50), withMinedReverts, withLongCallTimeout),
+	validatedCells("ProgramMemoryGrowMachineLimit", testRunProgramMemoryGrowMachineLimit, withStylusV2, withMinedReverts, withLongCallTimeout),
 	validatedCells("ProgramEvmData", testRunProgramEvmData, withStylusFloor, systest.WithPrestateTracerChecks(), withLongCallTimeout),
 	[]systest.Scenario{
 		systest.Test(testRunProgramSdkStorage, withStylusFloor),
