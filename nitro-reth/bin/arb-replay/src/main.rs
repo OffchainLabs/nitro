@@ -15,7 +15,11 @@ fn main() {
     // TEMPORARY (NIT-5968): remove once the real MEL0 driver takes over the `mel_0` build.
     if cfg!(all(feature = "mel_0", target_family = "wasm")) {
         #[cfg(all(feature = "mel_0", target_family = "wasm"))]
-        arb_replay::exit_early::jump_to_recorded_end_state(&mut arb_wavmio::HostOracle::ready());
+        {
+            // Same host imports as the full build.
+            arb_crypto::install();
+            arb_replay::exit_early::jump_to_recorded_end_state(&mut arb_wavmio::HostOracle::ready());
+        }
         return;
     }
     brotli_round_trip();
