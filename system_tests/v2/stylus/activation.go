@@ -55,6 +55,8 @@ var (
 	withStylusFloor = systest.MinArbOS(params.ArbosVersion_Stylus)
 )
 
+// programKeccak checks that a second copy of activated code is already active, computes the same
+// keccak, and adds no module to the wasm store.
 func programKeccak(archs []string) systest.Scenario {
 	return func(env *systest.Env) {
 		program := env.L2.DeployWasm("Owner", systest.RustProgram("keccak"))
@@ -99,6 +101,8 @@ func programKeccak(archs []string) systest.Scenario {
 	}
 }
 
+// programActivateTwice checks that a reverted activation leaves the program inactive, and that
+// activating one program activates every program with the same codehash.
 func programActivateTwice(archs []string) systest.Scenario {
 	return func(env *systest.Env) {
 		setInkPrice(env, 1)
@@ -139,6 +143,8 @@ func programActivateTwice(archs []string) systest.Scenario {
 	}
 }
 
+// testRunStylusUpgrade checks that each ArbOS upgrade raising the Stylus version leaves an activated
+// program needing reactivation.
 func testRunStylusUpgrade(env *systest.Env) {
 	setInkPrice(env, 1)
 	arbWasm, err := precompilesgen.NewArbWasm(types.ArbWasmAddress, env.L2.Client)
@@ -175,6 +181,8 @@ func testRunStylusUpgrade(env *systest.Env) {
 	}
 }
 
+// testRunProgramActivateFails checks that activating a program with a reserved export fails, and
+// that the failure names the reason.
 func testRunProgramActivateFails(env *systest.Env) {
 	badExport := env.L2.DeployUnactivatedWasm("Owner", systest.WatProgram("bad-mods/bad-export"))
 	tx := env.L2.ActivateWasmTx("Owner", badExport)
@@ -182,6 +190,7 @@ func testRunProgramActivateFails(env *systest.Env) {
 	env.ErrorContains(arbutil.DetailTxError(env.Ctx, env.L2.Client, tx, receipt), "reserved symbol")
 }
 
+// testRunStylusPrecompileMethodsSimple checks that each ArbOwner Wasm setter reads back through ArbWasm.
 func testRunStylusPrecompileMethodsSimple(env *systest.Env) {
 	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)
 	env.Require(err)
@@ -236,6 +245,7 @@ func testRunStylusPrecompileMethodsSimple(env *systest.Env) {
 	ensure(arbWasm.CodehashKeepalive(&keepaliveAuth, codehash))
 }
 
+// testRunProgramActivationLogs checks that activation emits one ProgramActivated log naming the program.
 func testRunProgramActivationLogs(env *systest.Env) {
 	program := env.L2.DeployUnactivatedWasm("Owner", systest.WatProgram("memory"))
 	receipt := env.L2.ActivateWasm("Owner", program)
@@ -250,6 +260,8 @@ func testRunProgramActivationLogs(env *systest.Env) {
 	env.Equal(crypto.Keccak256Hash(env.L2.CodeAt(program, nil)), common.Hash(activated.Codehash), "activated codehash")
 }
 
+// testRunProgramCacheManager checks that only a cache manager or a chain owner can cache or evict a
+// program, and that a cached call charges the cached init gas.
 func testRunProgramCacheManager(env *systest.Env) {
 	arbWasm, err := precompilesgen.NewArbWasm(types.ArbWasmAddress, env.L2.Client)
 	env.Require(err)
