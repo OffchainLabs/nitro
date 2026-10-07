@@ -1192,7 +1192,7 @@ fn replay_wasm_panics_on_stylus_system_error() {
 #[test]
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
 fn replay_wasm_maps_unknown_status_to_failure() {
-    let wasm = std::fs::read(build_wasm()).expect("read arb-replay.wasm");
+    let wasm = build_wasm();
     let mut store = Store::default();
     let func_env = FunctionEnv::new(
         &mut store,
