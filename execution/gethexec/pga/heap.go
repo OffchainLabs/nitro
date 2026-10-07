@@ -85,6 +85,16 @@ func (h txHeap[T]) applyRoundBoundary(delta uint64) {
 	}
 }
 
+// applySizeScaledRoundBoundary marks a round boundary on every entry with delta scaled down by the entry's size.
+// Unequal deltas can reorder keys, so unlike applyRoundBoundary it must rebuild the heap.
+func (h *txHeap[T]) applySizeScaledRoundBoundary(delta uint64, maxTxDataSize int, exponent uint) {
+	for i := range *h {
+		entry := (*h)[i]
+		entry.ApplyRoundBoundary(scaleBoostBySize(delta, entry.GetTxSize(), maxTxDataSize, exponent))
+	}
+	heap.Init(h)
+}
+
 // takeRemaining returns all remaining transactions in the heap.
 func (h *txHeap[T]) takeRemaining() []T {
 	remaining := *h

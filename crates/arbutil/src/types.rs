@@ -320,6 +320,28 @@ impl From<GenericBytes20> for Bytes20 {
     }
 }
 
+/// An address as a 32-byte word, left-padded with zeros.
+impl From<Bytes20> for Bytes32 {
+    fn from(address: Bytes20) -> Self {
+        let mut word = [0u8; 32];
+        word[12..].copy_from_slice(&address.0);
+        Self(word)
+    }
+}
+
+/// The address in a left-padded 32-byte word.
+impl TryFrom<Bytes32> for Bytes20 {
+    type Error = &'static str;
+
+    fn try_from(word: Bytes32) -> Result<Self, Self::Error> {
+        let (padding, address) = word.0.split_at(12);
+        if padding.iter().any(|b| *b != 0) {
+            return Err("word is not a left-padded address");
+        }
+        Ok(Self(address.try_into().expect("20 bytes")))
+    }
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
@@ -402,5 +424,21 @@ mod test {
         let s =
             "0123456789ABCDEF0123456789ABCDEF01234567890123456789ABCDEF01234567890123456789ABCDEF0"; // 65 characters
         assert!(Bytes32::from_str(s).is_err());
+    }
+
+    #[test]
+    fn test_address_word_round_trip() {
+        let mut address = [0x70u8; 20];
+        address[0] = 0; // a leading zero in the address is not padding
+        let word = Bytes32::from(Bytes20(address));
+        assert_eq!(word.0[..12], [0u8; 12]);
+        assert_eq!(word.0[12..], address);
+        assert_eq!(Bytes20::try_from(word), Ok(Bytes20(address)));
+
+        for i in 0..12 {
+            let mut dirty = word;
+            dirty.0[i] = 1;
+            assert!(Bytes20::try_from(dirty).is_err(), "padding byte {i}");
+        }
     }
 }

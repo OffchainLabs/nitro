@@ -25,7 +25,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/ethereum/go-ethereum/arbitrum/multigas"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/rawdb"
@@ -57,33 +56,30 @@ type rustSlice = C.RustSlice
 // with cranelift (at the original or doubled stack size, depending on whether
 // this is the first overflow).
 type savedState struct {
-	gas          vm.GasBudget
-	usedMultiGas multigas.MultiGas
-	openPages    uint16
-	everPages    uint16
-	snapshot     int
+	gas       vm.GasBudget
+	openPages uint16
+	everPages uint16
+	snapshot  int
 }
 
-// saveState captures a checkpoint of the contract gas, multi-gas, Stylus page
-// counters, and a StateDB snapshot. Call restore() to revert to this checkpoint.
+// saveState captures a checkpoint of the contract gas, Stylus page counters,
+// and a StateDB snapshot. Call restore() to revert to this checkpoint.
 func saveState(scope *vm.ScopeContext, db vm.StateDB) savedState {
 	openPages, everPages := db.GetStylusPages()
 	return savedState{
-		gas:          scope.Contract.Gas,
-		usedMultiGas: scope.Contract.UsedMultiGas,
-		openPages:    openPages,
-		everPages:    everPages,
-		snapshot:     db.Snapshot(),
+		gas:       scope.Contract.Gas,
+		openPages: openPages,
+		everPages: everPages,
+		snapshot:  db.Snapshot(),
 	}
 }
 
 // restore reverts the StateDB to the saved snapshot and restores the contract
-// gas, multi-gas, and Stylus page counters. openWasmPages/everWasmPages are
-// not journaled, so RevertToSnapshot alone does not restore them.
+// gas and Stylus page counters. openWasmPages/everWasmPages are not journaled,
+// so RevertToSnapshot alone does not restore them.
 func (s *savedState) restore(scope *vm.ScopeContext, db vm.StateDB) {
 	db.RevertToSnapshot(s.snapshot)
 	scope.Contract.Gas = s.gas
-	scope.Contract.UsedMultiGas = s.usedMultiGas
 	db.SetStylusPages(s.openPages, s.everPages)
 }
 
@@ -225,7 +221,7 @@ func activateProgram(
 	info, asmMap, err := activateProgramInternal(program, codehash, wasm, page_limit, stylusVersion, arbosVersionForGas, debug, &gasLeft, runCtx.WasmTargets(), moduleActivationMandatory, shouldAllowFallback, nodeConfig, runCtx)
 	if gasLeft < suppliedGas {
 		// Ignore the out-of-gas error because we want to return the error above
-		burner.Burn(multigas.ResourceKindComputation, suppliedGas-gasLeft) //nolint:errcheck
+		burner.Burn(suppliedGas - gasLeft) //nolint:errcheck
 	}
 	if err != nil {
 		return nil, err

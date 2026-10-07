@@ -13,18 +13,13 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 
 	"github.com/offchainlabs/nitro/arbcompress"
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
 var activationGasTests = []systest.Scenario{
 	systest.Test(testRunStylusActivationGasBlocking, systest.MinArbOS(params.ArbosVersion_59)),
-	systest.Test(testRunStylusActivationGasVersionGating,
-		systest.WithArbOS(params.ArbosVersion_51),
-		// The sequencer would otherwise refuse the gated call's cheap revert instead of mining it.
-		systest.WithExecConfigOverride(func(c *gethexec.Config) { c.Sequencer.MaxRevertGasReject = 0 }),
-	),
+	systest.Test(testRunStylusActivationGasVersionGating, systest.WithArbOS(params.ArbosVersion_51), withMinedReverts),
 	systest.Test(testRunStylusActivationGasCharge, systest.MinArbOS(params.ArbosVersion_59)),
 }
 

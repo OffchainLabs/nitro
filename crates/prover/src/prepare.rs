@@ -40,14 +40,7 @@ pub fn prepare_machine(preimages: PathBuf, machines: PathBuf) -> eyre::Result<Ma
     let block_hash: Bytes32 = block_hash.into();
     let send_root: [u8; 32] = data.start_state.send_root.0;
     let send_root: Bytes32 = send_root.into();
-    // This tool is only used to benchmark bold proving of block execution,
-    // so the final two MEL fields are left as default.
-    let bytes32_vals: [Bytes32; 4] = [
-        block_hash,
-        send_root,
-        Bytes32::default(),
-        Bytes32::default(),
-    ];
+    let bytes32_vals: [Bytes32; 2] = [block_hash, send_root];
     let u64_vals: [u64; 2] = [data.start_state.batch, data.start_state.pos_in_batch];
     let start_state = GlobalState {
         bytes32_vals,
@@ -65,10 +58,11 @@ pub fn prepare_machine(preimages: PathBuf, machines: PathBuf) -> eyre::Result<Ma
 
     mach.set_global_state(start_state);
 
-    let mut mel_config_address = Bytes32::default();
-    mel_config_address.0[12..].copy_from_slice(&data.mel_config_address.0);
     mach.set_parent_chain_input(ParentChainInput::TargetBlockHash, data.target_block_hash);
-    mach.set_parent_chain_input(ParentChainInput::MelConfigAddress, mel_config_address);
+    mach.set_parent_chain_input(
+        ParentChainInput::MelConfigAddress,
+        data.mel_config_address.into(),
+    );
 
     mach.set_preimage_resolver(preimage_resolver);
 
