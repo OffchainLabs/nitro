@@ -5,15 +5,11 @@
 //! The bytes are what `readInboxMessage` and `readDelayedInboxMessage` serve.
 //!
 //! ```text
-//! sequencerInboxAccs[n] -> beforeAcc ‖ dataHash ‖ delayedAcc -> posted batch bytes
-//! delayedInboxAccs[i]   -> prevAcc ‖ messageHash -> messageHash preimage -> l2msg
-//!
-//! messageHash preimage  = kind 1 ‖ sender 20    ‖ blockNumber 8 ‖ timestamp 8
-//!                         ‖ inboxSeqNum 32 ‖ baseFeeL1 32 ‖ keccak256(l2msg) 32
-//! delayed message bytes = kind 1 ‖ sender 32 (left-padded) ‖ the same 80 bytes ‖ l2msg
+//! sequencerInboxAccs[n] -> BatchAccPreimage   -> posted batch bytes
+//! delayedInboxAccs[i]   -> DelayedAccPreimage -> DelayedMessageHashPreimage -> l2msg
 //! ```
 
-use alloy_primitives::{B256, U256};
+use alloy_primitives::{Address, B256, U256};
 use arb_da_provider::PreimageType;
 
 use crate::{
@@ -62,13 +58,8 @@ pub(crate) fn sequencer_message<R: PreimageResolver>(
     if acc.is_zero() {
         return Err(MessageReadError::BatchNotFound { index });
     }
-    let link = resolve(resolver, "batch accumulator", acc, Some(96))?;
-    resolve(
-        resolver,
-        "batch data hash",
-        B256::from_slice(&link[32..64]),
-        None,
-    )
+    let link: BatchAccPreimage = resolve_as(resolver, "batch accumulator", acc)?;
+    resolve(resolver, "batch data hash", link.data_hash)
 }
 
 /// Delayed message `index`'s bytes, given `delayedInboxAccs[index]`.
@@ -80,61 +71,155 @@ pub(crate) fn delayed_message<R: PreimageResolver>(
     if acc.is_zero() {
         return Err(MessageReadError::DelayedMessageNotFound { index });
     }
-    let link = resolve(resolver, "delayed accumulator", acc, Some(64))?;
-    let fields = resolve(
-        resolver,
-        "message hash",
-        B256::from_slice(&link[32..]),
-        Some(133),
-    )?;
-    let seq_num = U256::from_be_slice(&fields[37..69]);
-    if seq_num != U256::from(index) {
-        return Err(MessageReadError::WrongSequenceNumber { index, seq_num });
+    let link: DelayedAccPreimage = resolve_as(resolver, "delayed accumulator", acc)?;
+    let message: DelayedMessageHashPreimage =
+        resolve_as(resolver, "message hash", link.message_hash)?;
+    if message.inbox_seq_num != U256::from(index) {
+        return Err(MessageReadError::WrongSequenceNumber {
+            index,
+            seq_num: message.inbox_seq_num,
+        });
     }
-    let l2_msg = resolve(
-        resolver,
-        "message data hash",
-        B256::from_slice(&fields[101..]),
-        None,
-    )?;
-
-    Ok([
-        &fields[..1],
-        &[0u8; 12][..],
-        &fields[1..101],
-        l2_msg.as_slice(),
-    ]
-    .concat())
+    let l2_msg = resolve(resolver, "message data hash", message.data_hash)?;
+    Ok(message.serialize(&l2_msg))
 }
 
-/// The keccak preimage of `hash`, checked to be `len` bytes when given.
+/// The keccak preimage of `hash`.
 fn resolve<R: PreimageResolver>(
     resolver: &R,
     what: &'static str,
     hash: B256,
-    len: Option<usize>,
 ) -> Result<Vec<u8>, MessageReadError> {
-    let bytes = resolver
+    resolver
         .resolve_typed_preimage(PreimageType::Keccak256, hash)
-        .map_err(|source| MessageReadError::Unresolved { what, hash, source })?;
-    if let Some(want) = len
-        && bytes.len() != want
-    {
-        return Err(MessageReadError::WrongLength {
-            what,
-            hash,
-            len: bytes.len(),
-            want,
-        });
+        .map_err(|source| MessageReadError::Unresolved { what, hash, source })
+}
+
+/// The keccak preimage of `hash`, decoded as `T`.
+fn resolve_as<T: Layout, R: PreimageResolver>(
+    resolver: &R,
+    what: &'static str,
+    hash: B256,
+) -> Result<T, MessageReadError> {
+    let bytes = resolve(resolver, what, hash)?;
+    T::decode(&bytes).ok_or(MessageReadError::WrongLength {
+        what,
+        hash,
+        len: bytes.len(),
+        want: T::LEN,
+    })
+}
+
+/// A fixed-length preimage, as `arbnode/mel/preimage.go` packs it.
+trait Layout: Sized {
+    const LEN: usize;
+
+    /// `None` unless `bytes` is [`Self::LEN`] long.
+    fn decode(bytes: &[u8]) -> Option<Self>;
+}
+
+/// `sequencerInboxAccs[n]`'s preimage, as `AbsBridge` accumulates it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BatchAccPreimage {
+    before_acc: B256,
+    /// `keccak256` of the posted batch bytes.
+    data_hash: B256,
+    delayed_acc: B256,
+}
+
+impl Layout for BatchAccPreimage {
+    const LEN: usize = 3 * 32;
+
+    fn decode(mut bytes: &[u8]) -> Option<Self> {
+        let link = Self {
+            before_acc: B256::new(take(&mut bytes)?),
+            data_hash: B256::new(take(&mut bytes)?),
+            delayed_acc: B256::new(take(&mut bytes)?),
+        };
+        bytes.is_empty().then_some(link)
     }
-    Ok(bytes)
+}
+
+/// `delayedInboxAccs[i]`'s preimage, as `AbsBridge` accumulates it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DelayedAccPreimage {
+    prev_acc: B256,
+    message_hash: B256,
+}
+
+impl Layout for DelayedAccPreimage {
+    const LEN: usize = 2 * 32;
+
+    fn decode(mut bytes: &[u8]) -> Option<Self> {
+        let link = Self {
+            prev_acc: B256::new(take(&mut bytes)?),
+            message_hash: B256::new(take(&mut bytes)?),
+        };
+        bytes.is_empty().then_some(link)
+    }
+}
+
+/// `Messages.messageHash`'s preimage: a delayed message with its sender
+/// unpadded and its body hashed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DelayedMessageHashPreimage {
+    kind: u8,
+    sender: Address,
+    block_number: u64,
+    timestamp: u64,
+    /// The message's index in the Bridge, which nitro carries as the request ID.
+    inbox_seq_num: U256,
+    base_fee_l1: U256,
+    /// `keccak256(l2msg)`.
+    data_hash: B256,
+}
+
+impl DelayedMessageHashPreimage {
+    /// The message as Go's `L1IncomingMessage.Serialize` lays it out: the sender
+    /// left-padded, then `l2_msg` in place of `data_hash`.
+    fn serialize(&self, l2_msg: &[u8]) -> Vec<u8> {
+        [
+            &[self.kind][..],
+            self.sender.into_word().as_slice(),
+            &self.block_number.to_be_bytes(),
+            &self.timestamp.to_be_bytes(),
+            &self.inbox_seq_num.to_be_bytes::<32>(),
+            &self.base_fee_l1.to_be_bytes::<32>(),
+            l2_msg,
+        ]
+        .concat()
+    }
+}
+
+impl Layout for DelayedMessageHashPreimage {
+    const LEN: usize = 1 + 20 + 8 + 8 + 32 + 32 + 32;
+
+    fn decode(mut bytes: &[u8]) -> Option<Self> {
+        let message = Self {
+            kind: u8::from_be_bytes(take(&mut bytes)?),
+            sender: Address::new(take(&mut bytes)?),
+            block_number: u64::from_be_bytes(take(&mut bytes)?),
+            timestamp: u64::from_be_bytes(take(&mut bytes)?),
+            inbox_seq_num: U256::from_be_bytes::<32>(take(&mut bytes)?),
+            base_fee_l1: U256::from_be_bytes::<32>(take(&mut bytes)?),
+            data_hash: B256::new(take(&mut bytes)?),
+        };
+        bytes.is_empty().then_some(message)
+    }
+}
+
+/// Splits the next `N` bytes off the front of `bytes`.
+fn take<const N: usize>(bytes: &mut &[u8]) -> Option<[u8; N]> {
+    let (field, rest) = bytes.split_first_chunk()?;
+    *bytes = rest;
+    Some(*field)
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
 
-    use alloy_primitives::{Address, b256, hex, keccak256};
+    use alloy_primitives::{address, b256, hex, keccak256};
     use arb_da_provider::Preimages;
 
     use super::*;
@@ -257,6 +342,23 @@ mod tests {
         );
     }
 
+    /// Field by field, so a label swapped in both decode and serialize cannot hide.
+    #[test]
+    fn decodes_each_field_go_packs() {
+        assert_eq!(
+            DelayedMessageHashPreimage::decode(&GO_MESSAGE_HASH_PREIMAGE),
+            Some(DelayedMessageHashPreimage {
+                kind: 3,
+                sender: address!("0x000000000000000000000000000000000000124c"),
+                block_number: 864513,
+                timestamp: 8794561564,
+                inbox_seq_num: U256::from(3),
+                base_fee_l1: U256::from(10_000_000_000_000u64),
+                data_hash: keccak256([3, 2, 1]),
+            })
+        );
+    }
+
     #[test]
     fn an_index_past_the_end_is_not_found() {
         let inbox = inbox();
@@ -280,8 +382,12 @@ mod tests {
         let inbox = inbox();
         let (preimages, block_hash) = inbox.record();
         let bucket = keccak_bucket(&preimages);
-        let message_hash = B256::from_slice(&bucket[&inbox.delayed_accs[2]][32..]);
-        let message_data_hash = B256::from_slice(&bucket[&message_hash][101..]);
+        let message_hash = DelayedAccPreimage::decode(&bucket[&inbox.delayed_accs[2]])
+            .unwrap()
+            .message_hash;
+        let message_data_hash = DelayedMessageHashPreimage::decode(&bucket[&message_hash])
+            .unwrap()
+            .data_hash;
         let batch: Read = |reader| reader.sequencer_message(1).unwrap_err();
         let delayed: Read = |reader| reader.delayed_message(2).unwrap_err();
 
@@ -311,13 +417,15 @@ mod tests {
         }
     }
 
-    /// Lookups are by hash alone, so a truncated preimage is served as is.
+    /// Lookups are by hash alone, so a short or long preimage is served as is.
     #[test]
     fn a_preimage_of_the_wrong_length_is_rejected() {
         let inbox = inbox();
         let (preimages, block_hash) = inbox.record();
         let message_hash =
-            B256::from_slice(&keccak_bucket(&preimages)[&inbox.delayed_accs[0]][32..]);
+            DelayedAccPreimage::decode(&keccak_bucket(&preimages)[&inbox.delayed_accs[0]])
+                .unwrap()
+                .message_hash;
         let batch: Read = |reader| reader.sequencer_message(0).unwrap_err();
         let delayed: Read = |reader| reader.delayed_message(0).unwrap_err();
 
@@ -326,20 +434,22 @@ mod tests {
             ("delayed accumulator", inbox.delayed_accs[0], 64, delayed),
             ("message hash", message_hash, 133, delayed),
         ] {
-            let mut preimages = preimages.clone();
-            let bucket = preimages.get_mut(&PreimageType::Keccak256).unwrap();
-            bucket.get_mut(&hash).unwrap().pop();
-            let reader = AccumulatorReader::open(&preimages, block_hash, BRIDGE).unwrap();
+            for len in [want - 1, want + 1] {
+                let mut preimages = preimages.clone();
+                let bucket = preimages.get_mut(&PreimageType::Keccak256).unwrap();
+                bucket.get_mut(&hash).unwrap().resize(len, 0);
+                let reader = AccumulatorReader::open(&preimages, block_hash, BRIDGE).unwrap();
 
-            assert_eq!(
-                read(&reader),
-                MessageReadError::WrongLength {
-                    what,
-                    hash,
-                    len: want - 1,
-                    want
-                }
-            );
+                assert_eq!(
+                    read(&reader),
+                    MessageReadError::WrongLength {
+                        what,
+                        hash,
+                        len,
+                        want
+                    }
+                );
+            }
         }
     }
 
