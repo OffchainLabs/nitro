@@ -24,6 +24,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/crypto"
 
+	"github.com/offchainlabs/nitro/arbos/util"
 	"github.com/offchainlabs/nitro/solgen/go/localgen"
 )
 
@@ -503,4 +504,19 @@ func recordTxBlock(t *testing.T, builder *NodeBuilder, tx *types.Transaction) {
 	t.Helper()
 	receipt := requireTxSucceeded(t, builder, tx)
 	recordBlockInputs(t, receipt.BlockNumber.Uint64(), builder)
+}
+
+func encodeHostioTestCalldata(t *testing.T, solFunc string, args []any) []byte {
+	packer, _ := util.NewCallParser(localgen.HostioTestABI, solFunc)
+	data, err := packer(args...)
+	Require(t, err)
+	return data
+}
+
+func multicallAppendClearCache(args []byte) []byte {
+	var action byte = 0x20
+	args[0] += 1
+	args = binary.BigEndian.AppendUint32(args, 1) // length
+	args = append(args, action)
+	return args
 }

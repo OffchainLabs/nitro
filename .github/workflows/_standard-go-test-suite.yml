@@ -14,7 +14,9 @@ jobs:
     # already carries the mode.
     name: main
     strategy:
-      fail-fast: false
+      # Once one shard fails, the queue ejects the group whatever the rest
+      # report. PR CI runs every shard so the author sees every failure.
+      fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
         test-mode: [defaults-A, defaults-B, flaky, pathdb-A, pathdb-B, consensus-execution-rpc-A, consensus-execution-rpc-B, challenge-A, challenge-B, challenge-C, stylus, l3challenge, systest, systest-race, systest-reth]
     uses: ./.github/workflows/_go-tests.yml

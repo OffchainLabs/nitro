@@ -30,16 +30,24 @@ import (
 const validationBackstop = time.Hour
 
 // configureValidation enables block validation on a node against the shared
-// valnode. Errors if execCfg already pins an incompatible state scheme.
-func configureValidation(execCfg *gethexec.Config, nodeCfg *arbnode.Config, valnodeURL string) error {
-	if s := execCfg.Caching.StateScheme; s != "" && s != string(validationScheme) {
-		return fmt.Errorf("systest: validation requires %s state scheme; remove the conflicting exec-config override (%q)", validationScheme, s)
+// valnode. Errors if execCfg already pins a recorder, or a state scheme the
+// legacy recorder can't use.
+func configureValidation(execCfg *gethexec.Config, nodeCfg *arbnode.Config, valnodeURL string, chainTipRecorder bool) error {
+	if m := execCfg.RecordingDatabase.Mode; m != "" && m != gethexec.BlockRecorderModeLegacy {
+		return fmt.Errorf("systest: pick the block recorder with WithChainTipBlockRecorder; remove the exec-config override (%q)", m)
 	}
 	if len(nodeCfg.BlockValidator.ValidationServerConfigs) == 0 {
 		return fmt.Errorf("systest: validation requires a ValidationServerConfigs entry")
 	}
-	execCfg.Caching.Archive = true
-	execCfg.Caching.StateScheme = string(validationScheme)
+	hash := string(StateSchemeHash)
+	if chainTipRecorder {
+		execCfg.RecordingDatabase.Mode = gethexec.BlockRecorderModeChainTip
+	} else if s := execCfg.Caching.StateScheme; s != "" && s != hash {
+		return fmt.Errorf("systest: the legacy block recorder requires the hash state scheme; remove the conflicting exec-config override (%q)", s)
+	} else {
+		execCfg.Caching.StateScheme = hash
+		execCfg.Caching.Archive = true
+	}
 	nodeCfg.BlockValidator.Enable = true
 	nodeCfg.BlockValidator.ValidationServerConfigs[0].URL = valnodeURL
 	return nil
@@ -100,7 +108,7 @@ func machinesAvailable() (bool, error) {
 	return len(locator.ModuleRoots()) > 0, nil
 }
 
-func mustEnableValidation(t *testing.T, execCfg *gethexec.Config, nodeCfg *arbnode.Config, missingMsg string) {
+func mustEnableValidation(t *testing.T, execCfg *gethexec.Config, nodeCfg *arbnode.Config, chainTipRecorder bool, missingMsg string) {
 	t.Helper()
 	ok, err := machinesAvailable()
 	if err != nil {
@@ -113,7 +121,7 @@ func mustEnableValidation(t *testing.T, execCfg *gethexec.Config, nodeCfg *arbno
 	if err != nil {
 		t.Fatalf("systest: start valnode: %v", err)
 	}
-	if err := configureValidation(execCfg, nodeCfg, url); err != nil {
+	if err := configureValidation(execCfg, nodeCfg, url, chainTipRecorder); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -161,9 +169,11 @@ func validateToHead(e *Env) error {
 	if err := e.requireRunning(); err != nil {
 		return err
 	}
+	var validating []*L2Handle
 	var bvs []*staker.BlockValidator
 	for _, h := range append([]*L2Handle{e.L2}, e.L2Followers...) {
 		if h != nil && h.Consensus != nil && h.Consensus.BlockValidator != nil {
+			validating = append(validating, h)
 			bvs = append(bvs, h.Consensus.BlockValidator)
 		}
 	}
@@ -213,6 +223,17 @@ func validateToHead(e *Env) error {
 		return false, nil
 	}); werr != nil {
 		return fmt.Errorf("block validation stalled at %d, want %d: %w", lowestValidated(bvs), pos, werr)
+	}
+	if e.Spec.ChainTipRecorder {
+		for _, h := range validating {
+			recorder, ok := h.ExecNode.Recorder.(*gethexec.ChainTipBlockRecorder)
+			if !ok {
+				return fmt.Errorf("validation used %T, want the chain-tip block recorder", h.ExecNode.Recorder)
+			}
+			if recorder.ServedTipRecordings() == 0 {
+				return fmt.Errorf("the chain-tip block recorder served no recordings")
+			}
+		}
 	}
 	return nil
 }

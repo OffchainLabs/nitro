@@ -4,6 +4,7 @@
 package staker
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -13,12 +14,15 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/state"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
 
+	"github.com/offchainlabs/nitro/arbnode/mel"
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
+	"github.com/offchainlabs/nitro/arbstate"
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/daprovider"
 	"github.com/offchainlabs/nitro/execution"
@@ -54,14 +58,14 @@ type BlockValidatorRegistrer interface {
 	SetBlockValidator(*BlockValidator)
 }
 
-// InboxTrackerInterface is implemented by the legacy InboxTracker and by MEL. It deliberately
-// omits BlockValidatorRegistrer, since arbnode/mel must not depend on staker; the block validator
-// is registered by the caller instead.
 type InboxTrackerInterface interface {
+	BlockValidatorRegistrer
 	GetDelayedMessageBytes(context.Context, uint64) ([]byte, error)
 	GetBatchMessageCount(seqNum uint64) (arbutil.MessageIndex, error)
 	GetBatchAcc(seqNum uint64) (common.Hash, error)
+	GetDelayedAcc(seqNum uint64) (common.Hash, error)
 	GetBatchCount() (uint64, error)
+	GetDelayedCount() (uint64, error)
 	FindInboxBatchContainingMessage(pos arbutil.MessageIndex) (uint64, bool, error)
 }
 
@@ -407,6 +411,184 @@ func (v *StatelessBlockValidator) ValidationEntryRecord(ctx context.Context, e *
 	}
 	e.msg = nil // no longer needed
 	e.Stage = Ready
+	return nil
+}
+
+// Returned when RecordInboxPreimages is asked for an index the inbox does not hold yet, so a
+// caller can tell "not tracked yet" apart from a corrupt accumulator.
+var (
+	ErrNoPreimagesDestination = errors.New("preimages recording destination cannot be nil")
+	ErrBatchNotFound          = errors.New("batch not found")
+	ErrDelayedMessageNotFound = errors.New("delayed message not found")
+	ErrAccumulatorMismatch    = errors.New("rebuilt accumulator disagrees with the inbox")
+)
+
+// RecordInboxPreimages records the keccak256 preimages a replay needs to walk the Bridge's
+// accumulators down to the batch and delayed message bytes for the given indices:
+//
+//	sequencerInboxAccs[n] -> beforeAcc || dataHash || delayedAcc -> postedData
+//	delayedInboxAccs[i]   -> prevAcc || messageHash -> messageHash preimage -> L2 message
+//
+// Each rebuilt accumulator is checked against the inbox, so a wrong preimage fails here rather than
+// in the machine. Additive: entries built by this package keep sending both as host-ios.
+func (v *StatelessBlockValidator) RecordInboxPreimages(
+	ctx context.Context,
+	preimages daprovider.PreimagesMap,
+	batchNums []uint64,
+	delayedMsgNums []uint64,
+) error {
+	if preimages == nil {
+		return ErrNoPreimagesDestination
+	}
+	recordPreimage := daprovider.RecordPreimagesTo(preimages)
+	if len(batchNums) > 0 {
+		batchCount, err := v.inboxTracker.GetBatchCount()
+		if err != nil {
+			return err
+		}
+		seen := make(map[uint64]struct{}, len(batchNums))
+		for _, batchNum := range batchNums {
+			if batchCount <= batchNum {
+				return fmt.Errorf("%w: %d", ErrBatchNotFound, batchNum)
+			}
+			if _, ok := seen[batchNum]; ok {
+				continue
+			}
+			seen[batchNum] = struct{}{}
+			if err := v.recordBatchPreimages(ctx, recordPreimage, batchNum); err != nil {
+				return err
+			}
+		}
+	}
+	if len(delayedMsgNums) == 0 {
+		return nil
+	}
+	delayedCount, err := v.inboxTracker.GetDelayedCount()
+	if err != nil {
+		return err
+	}
+	seenDelayed := make(map[uint64]struct{}, len(delayedMsgNums))
+	for _, delayedMsgNum := range delayedMsgNums {
+		if delayedCount <= delayedMsgNum {
+			return fmt.Errorf("%w: %d", ErrDelayedMessageNotFound, delayedMsgNum)
+		}
+		if _, ok := seenDelayed[delayedMsgNum]; ok {
+			continue
+		}
+		seenDelayed[delayedMsgNum] = struct{}{}
+		if err := v.recordDelayedMsgPreimages(ctx, recordPreimage, delayedMsgNum); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Records sequencerInboxAccs[batchNum]'s preimage and the batch bytes its dataHash commits to.
+func (v *StatelessBlockValidator) recordBatchPreimages(
+	ctx context.Context,
+	recordPreimage daprovider.PreimageRecorder,
+	batchNum uint64,
+) error {
+	postedData, _, err := v.inboxReader.GetSequencerMessageBytes(ctx, batchNum)
+	if err != nil {
+		return fmt.Errorf("error while trying to read batch %d for proving: %w", batchNum, err)
+	}
+	header, _, err := arbstate.ParseSequencerMessageHeader(postedData)
+	if err != nil {
+		return fmt.Errorf("batch %d: %w", batchNum, err)
+	}
+	dataHash := crypto.Keccak256Hash(postedData)
+	var beforeAcc common.Hash
+	if batchNum > 0 {
+		beforeAcc, err = v.inboxTracker.GetBatchAcc(batchNum - 1)
+		if err != nil {
+			return fmt.Errorf("error while trying to read batch acc %d for proving: %w", batchNum-1, err)
+		}
+	}
+	// The Bridge reads delayedInboxAccs[afterDelayedMessagesRead-1], zero if the batch reads none.
+	afterDelayedCount := header.AfterDelayedMessages
+	var delayedAcc common.Hash
+	if afterDelayedCount > 0 {
+		delayedAcc, err = v.inboxTracker.GetDelayedAcc(afterDelayedCount - 1)
+		if err != nil {
+			return fmt.Errorf("error while trying to read delayed acc %d for proving: %w", afterDelayedCount-1, err)
+		}
+	}
+	accPreimage := mel.BatchAccPreimage(beforeAcc, dataHash, delayedAcc)
+	wantAcc, err := v.inboxTracker.GetBatchAcc(batchNum)
+	if err != nil {
+		return fmt.Errorf("error while trying to read batch acc %d for proving: %w", batchNum, err)
+	}
+	if gotAcc := crypto.Keccak256Hash(accPreimage); gotAcc != wantAcc {
+		return fmt.Errorf("%w: rebuilt batch acc %d as %v, inbox reports %v",
+			ErrAccumulatorMismatch, batchNum, gotAcc, wantAcc)
+	}
+	recordPreimage(wantAcc, accPreimage, arbutil.Keccak256PreimageType)
+	recordPreimage(dataHash, postedData, arbutil.Keccak256PreimageType)
+	return nil
+}
+
+// readDelayedMessage reads and parses delayed message delayedMsgNum.
+//
+// The parse is checked by re-serializing: the fields it yields are what the messageHash preimage
+// is built from, so a bad parse must fail here rather than under a wrong preimage key.
+func (v *StatelessBlockValidator) readDelayedMessage(
+	ctx context.Context,
+	delayedMsgNum uint64,
+) (*arbostypes.L1IncomingMessage, error) {
+	delayedBytes, err := v.inboxTracker.GetDelayedMessageBytes(ctx, delayedMsgNum)
+	if err != nil {
+		return nil, fmt.Errorf("error while trying to read delayed msg %d for proving: %w", delayedMsgNum, err)
+	}
+	msg, err := arbostypes.ParseIncomingL1Message(bytes.NewReader(delayedBytes), nil)
+	if err != nil {
+		return nil, fmt.Errorf("error parsing delayed msg %d for proving: %w", delayedMsgNum, err)
+	}
+	reserialized, err := msg.Serialize()
+	if err != nil {
+		return nil, fmt.Errorf("error re-serializing delayed msg %d for proving: %w", delayedMsgNum, err)
+	}
+	if !bytes.Equal(reserialized, delayedBytes) {
+		return nil, fmt.Errorf("delayed msg %d does not round-trip through parsing", delayedMsgNum)
+	}
+	return msg, nil
+}
+
+// Records delayedInboxAccs[delayedMsgNum]'s preimage, the messageHash preimage it names, and the
+// L2 message body that preimage ends in.
+func (v *StatelessBlockValidator) recordDelayedMsgPreimages(
+	ctx context.Context,
+	recordPreimage daprovider.PreimageRecorder,
+	delayedMsgNum uint64,
+) error {
+	msg, err := v.readDelayedMessage(ctx, delayedMsgNum)
+	if err != nil {
+		return err
+	}
+	msgHashPreimage, err := mel.DelayedMessageHashPreimage(msg)
+	if err != nil {
+		return fmt.Errorf("error hashing delayed msg %d for proving: %w", delayedMsgNum, err)
+	}
+	msgHash := crypto.Keccak256Hash(msgHashPreimage)
+	var prevAcc common.Hash
+	if delayedMsgNum > 0 {
+		prevAcc, err = v.inboxTracker.GetDelayedAcc(delayedMsgNum - 1)
+		if err != nil {
+			return fmt.Errorf("error while trying to read delayed acc %d for proving: %w", delayedMsgNum-1, err)
+		}
+	}
+	accPreimage := mel.DelayedAccPreimage(prevAcc, msgHash)
+	wantAcc, err := v.inboxTracker.GetDelayedAcc(delayedMsgNum)
+	if err != nil {
+		return fmt.Errorf("error while trying to read delayed acc %d for proving: %w", delayedMsgNum, err)
+	}
+	if gotAcc := crypto.Keccak256Hash(accPreimage); gotAcc != wantAcc {
+		return fmt.Errorf("%w: rebuilt delayed acc %d as %v, inbox reports %v",
+			ErrAccumulatorMismatch, delayedMsgNum, gotAcc, wantAcc)
+	}
+	recordPreimage(wantAcc, accPreimage, arbutil.Keccak256PreimageType)
+	recordPreimage(msgHash, msgHashPreimage, arbutil.Keccak256PreimageType)
+	recordPreimage(crypto.Keccak256Hash(msg.L2msg), msg.L2msg, arbutil.Keccak256PreimageType)
 	return nil
 }
 

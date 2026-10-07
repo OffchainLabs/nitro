@@ -23,8 +23,8 @@ import (
 type TestOption func(*builder)
 
 // Named overrides the reflection-derived test name. Use when the same scenario
-// is registered with multiple configurations. Panics if called twice on the
-// same builder.
+// is registered with multiple configurations, or for a closure, whose name
+// can't be derived. Panics if called twice or if name is empty or contains "/".
 func Named(name string) TestOption {
 	return func(b *builder) {
 		if name == "" || strings.Contains(name, "/") {
@@ -37,8 +37,8 @@ func Named(name string) TestOption {
 	}
 }
 
-// WithArbOS pins ArbOS version. Conflicts with a scheduleParams ArbOS pin cause skip. Panics
-// if applied twice or if combined with MatrixArbOS on the same axis.
+// WithArbOS declares the ArbOS version this test runs on. Panics if applied
+// twice or if combined with MatrixArbOS.
 func WithArbOS(v uint64) TestOption {
 	return func(b *builder) {
 		if v == 0 {
@@ -54,7 +54,9 @@ func WithArbOS(v uint64) TestOption {
 	}
 }
 
-// WithStateScheme pins this test to a specific state scheme.
+// WithStateScheme declares the state scheme this test runs on. Panics if
+// applied twice, if combined with MatrixStateScheme, or if the test validates
+// and s is not hash.
 func WithStateScheme(s StateScheme) TestOption {
 	return func(b *builder) {
 		if !s.Valid() {
@@ -70,7 +72,8 @@ func WithStateScheme(s StateScheme) TestOption {
 	}
 }
 
-// WithDBEngine pins this test to a specific db engine.
+// WithDBEngine declares the db engine this test runs on. Panics if applied
+// twice or if combined with MatrixDBEngine.
 func WithDBEngine(e DBEngine) TestOption {
 	return func(b *builder) {
 		if !e.Valid() {
@@ -86,9 +89,9 @@ func WithDBEngine(e DBEngine) TestOption {
 	}
 }
 
-// MatrixArbOS declares a matrix axis over ArbOS versions. The runner expands
-// one scheduled test per supplied value. Panics if no values are given, if
-// combined with WithArbOS pin, or if applied twice.
+// MatrixArbOS declares a matrix axis over ArbOS versions, so the test runs once
+// per value. Panics if no values are given, if combined with WithArbOS, or if
+// applied twice.
 func MatrixArbOS(vs ...uint64) TestOption {
 	if len(vs) == 0 {
 		panic("systest: MatrixArbOS requires at least one value")
@@ -115,8 +118,9 @@ func MatrixArbOS(vs ...uint64) TestOption {
 	}
 }
 
-// MatrixStateScheme declares a matrix axis over state schemes.
-// Panics if no values are given, if combined with WithStateScheme pin, or if
+// MatrixStateScheme declares a matrix axis over state schemes. A test that
+// validates skips its path cell.
+// Panics if no values are given, if combined with WithStateScheme, or if
 // applied twice.
 func MatrixStateScheme(ss ...StateScheme) TestOption {
 	if len(ss) == 0 {
@@ -144,9 +148,8 @@ func MatrixStateScheme(ss ...StateScheme) TestOption {
 	}
 }
 
-// MatrixDBEngine declares a matrix axis over db engines.
-// Panics if no values are given, if combined with WithDBEngine pin, or if
-// applied twice.
+// MatrixDBEngine declares a matrix axis over db engines. Panics if no values
+// are given, if combined with WithDBEngine, or if applied twice.
 func MatrixDBEngine(es ...DBEngine) TestOption {
 	if len(es) == 0 {
 		panic("systest: MatrixDBEngine requires at least one value")
@@ -188,8 +191,10 @@ func WithCategory(c string) TestOption {
 	}
 }
 
-// MinArbOS sets the minimum ArbOS version this test supports. Panics if zero
-// or applied twice.
+// MinArbOS sets the minimum ArbOS version this test supports. The default
+// version counts, so a minimum above it skips the test unless the test or a flag
+// sets a version that meets it. Panics if zero, if applied twice, or if above
+// MaxArbOS.
 func MinArbOS(v uint64) TestOption {
 	return func(b *builder) {
 		if v == 0 {
@@ -202,8 +207,10 @@ func MinArbOS(v uint64) TestOption {
 	}
 }
 
-// MaxArbOS sets the maximum ArbOS version this test supports. Panics if zero
-// or applied twice.
+// MaxArbOS sets the maximum ArbOS version this test supports. The default
+// version counts, so a maximum below it skips the test unless the test or a flag
+// sets a version that meets it. Panics if zero, if applied twice, or if below
+// MinArbOS.
 func MaxArbOS(v uint64) TestOption {
 	return func(b *builder) {
 		if v == 0 {
@@ -217,7 +224,7 @@ func MaxArbOS(v uint64) TestOption {
 }
 
 // WithTimeout overrides the per-scenario wall-clock backstop
-// for this test. Panics if non-positive or applied twice.
+// (-systest.test-timeout) for this test. Panics if non-positive or applied twice.
 func WithTimeout(d time.Duration) TestOption {
 	return func(b *builder) {
 		if d <= 0 {
@@ -249,7 +256,8 @@ func SkipOnRace() TestOption {
 	return func(b *builder) { b.skipOnRace = true }
 }
 
-// WithArbOSInit seeds ArbOS init params into the L2 genesis.
+// WithArbOSInit seeds ArbOS init params into the L2 genesis. Panics if applied
+// twice.
 func WithArbOSInit(init params.ArbOSInit) TestOption {
 	return func(b *builder) {
 		if b.arbOSInit != nil {
@@ -270,8 +278,8 @@ func WithoutChainOwner() TestOption {
 	}
 }
 
-// WithExclusive runs the test alone, for a test that changes process-wide
-// state other tests read. Panics if applied twice.
+// WithExclusive runs the test alone, for a test that measures wall-clock timing
+// or changes process-wide state other tests read. Panics if applied twice.
 func WithExclusive() TestOption {
 	return func(b *builder) {
 		if b.exclusive {
@@ -354,7 +362,8 @@ func WithChainConfigOverride(f func(*params.ChainConfig)) TestOption {
 }
 
 // WithL1 builds the test on a real parent chain (L1 + sequencer L2 with batch
-// posting and inbox reading) instead of the default L2-only node.
+// posting and inbox reading) instead of the default L2-only node. Panics
+// if combined with another topology option.
 func WithL1() TestOption {
 	return func(b *builder) {
 		setTopology(b, TopologyL1L2, "WithL1")
@@ -363,7 +372,7 @@ func WithL1() TestOption {
 
 // WithMultiNode builds an L1 + sequencer L2 plus a follower L2 syncing
 // via L1 (env.Followers()), configured by opts. Each call adds another follower,
-// in env.L2Followers order.
+// in env.L2Followers order. Panics if combined with another topology option.
 func WithMultiNode(opts ...FollowerOption) TestOption {
 	return func(b *builder) {
 		if b.topology != TopologyMultiNode {
@@ -431,7 +440,9 @@ func FollowerValidates() FollowerOption {
 }
 
 // WithValidation enables block validation (JIT) for this test. Requires a
-// topology with a parent chain.
+// topology with a parent chain, and panics without one. Validation runs after
+// the scenario returns and needs the hash state scheme, so a path scheme from a
+// flag or matrix cell skips the test.
 func WithValidation() TestOption {
 	return func(b *builder) {
 		if b.validation {
@@ -441,8 +452,21 @@ func WithValidation() TestOption {
 	}
 }
 
+// WithChainTipBlockRecorder validates this test's hash cells on the chain-tip block recorder,
+// which its path cells always use. Without it, hash cells use the legacy recorder.
+func WithChainTipBlockRecorder() TestOption {
+	return func(b *builder) {
+		if b.chainTipRecorder {
+			panic("systest: WithChainTipBlockRecorder applied twice")
+		}
+		b.chainTipRecorder = true
+	}
+}
+
 // WithStakingValidation builds an L1 + sequencer L2 plus a follower L2 (env.L2Followers) that
-// runs block validation and a staker. Requires wasm machines.
+// runs block validation and a staker. Requires wasm machines. As with
+// WithValidation, a path scheme from a flag or matrix cell skips the test.
+// Panics if combined with another topology option.
 func WithStakingValidation() TestOption {
 	return func(b *builder) {
 		setTopology(b, TopologyStakingValidation, "WithStakingValidation")

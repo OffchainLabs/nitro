@@ -1038,6 +1038,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "arb-chain-state"
+version = "0.1.5"
+dependencies = [
+ "alloy-consensus",
+ "alloy-primitives",
+ "alloy-rlp",
+ "alloy-trie",
+ "arb-wavmio",
+ "mel0-chain-storage",
+ "revm",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "arb-chainspec"
 version = "0.1.5"
 dependencies = [
@@ -1126,7 +1140,9 @@ dependencies = [
  "alloy-eips",
  "alloy-evm",
  "alloy-primitives",
+ "alloy-rlp",
  "arb-alloy-consensus",
+ "arb-chain-state",
  "arb-context",
  "arb-evm",
  "arb-primitives",
@@ -1135,6 +1151,7 @@ dependencies = [
  "arb-test-utils",
  "arbos",
  "k256",
+ "mel0-chain-storage",
  "reth-chainspec",
  "reth-db-api",
  "reth-evm",
@@ -1200,17 +1217,6 @@ name = "arb-math"
 version = "0.1.5"
 
 [[package]]
-name = "arb-mel-types"
-version = "0.1.5"
-dependencies = [
- "alloy-primitives",
- "alloy-rlp",
- "arbos-types",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "arb-node"
 version = "0.1.5"
 dependencies = [
@@ -1245,6 +1251,7 @@ dependencies = [
  "reth-cli",
  "reth-consensus",
  "reth-db",
+ "reth-db-common",
  "reth-engine-primitives",
  "reth-engine-tree",
  "reth-engine-util",
@@ -1286,6 +1293,7 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.18",
  "tokio",
  "tokio-stream",
@@ -1442,7 +1450,6 @@ dependencies = [
  "arb-chainspec",
  "arb-errors",
  "arb-evm",
- "arb-mel-types",
  "arb-precompiles",
  "arb-primitives",
  "arb-storage",
