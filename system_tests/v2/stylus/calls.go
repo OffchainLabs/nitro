@@ -37,6 +37,8 @@ var callsTests = slices.Concat(
 	[]systest.Scenario{systest.Test(testRunReturnDataCost, withStylusFloor)},
 )
 
+// testRunProgramCalls checks that a Stylus program's calls, delegate calls, and static calls into
+// programs, precompiles, and EOAs behave as an EVM contract's would.
 func testRunProgramCalls(env *systest.Env) {
 	multicall := env.L2.DeployWasm("Owner", systest.RustProgram("multicall"))
 	arbInfo, err := precompilesgen.NewArbInfo(types.ArbInfoAddress, env.L2.Client)
@@ -145,6 +147,8 @@ func testRunProgramCalls(env *systest.Env) {
 	env.EqualBig(value, balance, "ArbInfo.GetBalance")
 }
 
+// testRunProgramReturnData checks that a program reads slices of its last call's return data, clamped
+// to the data's length.
 func testRunProgramReturnData(env *systest.Env) {
 	readReturnData := env.L2.DeployWasm("Owner", systest.RustProgram("read-return-data"))
 	for _, tc := range []struct{ callType, offset, size, expectedSize, count uint32 }{
@@ -159,6 +163,7 @@ func testRunProgramReturnData(env *systest.Env) {
 	}
 }
 
+// testRunProgramErrors checks that a program's failure reverts its transaction, even 32 calls deep.
 func testRunProgramErrors(env *systest.Env) {
 	fallible := env.L2.DeployWasm("Owner", systest.RustProgram("fallible"))
 	multicall := env.L2.DeployWasm("Owner", systest.RustProgram("multicall"))
@@ -180,6 +185,8 @@ func testRunProgramErrors(env *systest.Env) {
 	env.L2.EnsureTxFailed(tx)
 }
 
+// testRunProgramEarlyExit checks that a program exiting early returns its revert data, and that a
+// panic returns none.
 func testRunProgramEarlyExit(env *systest.Env) {
 	early := env.L2.DeployWasm("Owner", systest.WatProgram("exit-early/exit-early"))
 	panicking := env.L2.DeployWasm("Owner", systest.WatProgram("exit-early/panic-after-write"))
@@ -194,6 +201,8 @@ func testRunProgramEarlyExit(env *systest.Env) {
 	ensure(env, tx, err)
 }
 
+// testRunProgramCreate checks that a program's CREATE and CREATE2 deploy a funded program at the
+// expected address, and that a reverting constructor's data reaches the caller.
 func testRunProgramCreate(env *systest.Env) {
 	factory := env.L2.DeployWasm("Owner", systest.RustProgram("create"))
 	storageCode := env.L2.CodeAt(env.L2.DeployUnactivatedWasm("Owner", systest.RustProgram("storage")), nil)
@@ -234,6 +243,7 @@ func testRunProgramCreate(env *systest.Env) {
 	ensure(env, tx, err)
 }
 
+// testRunProgramMath checks that the math program's results match what the EVM computes.
 func testRunProgramMath(env *systest.Env) {
 	math := env.L2.DeployWasm("Owner", systest.RustProgram("math"))
 	_, mock := deployProgramTest(env)
@@ -242,6 +252,7 @@ func testRunProgramMath(env *systest.Env) {
 	ensure(env, tx, err)
 }
 
+// testRunProgramInfiniteLoop checks that a program looping forever runs out of gas.
 func testRunProgramInfiniteLoop(env *systest.Env) {
 	user := env.L2.DeployWasm("Owner", systest.WatProgram("../../prover/test-cases/user"))
 	// Four bytes of input select the program's infinite loop.
