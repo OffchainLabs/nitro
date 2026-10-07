@@ -56,7 +56,7 @@ func NewMockExternalEndpoint(t testing.TB, verifier *signertest.Verifier) *MockE
 	return m
 }
 
-func (m *MockExternalEndpoint) NextReport(t *testing.T) *addressfilter.FilteredTxReport {
+func (m *MockExternalEndpoint) NextReport(t testing.TB) *addressfilter.FilteredTxReport {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -84,7 +84,7 @@ func (m *MockExternalEndpoint) ReceivedCount() int {
 	return int(m.requestCount.Load())
 }
 
-func (m *MockExternalEndpoint) AssertNoReport(t *testing.T, within time.Duration) {
+func (m *MockExternalEndpoint) AssertNoReport(t testing.TB, within time.Duration) {
 	t.Helper()
 	select {
 	case r := <-m.reports:
