@@ -34,9 +34,9 @@ var (
 var activationTests = slices.Concat(
 	validatedCells("ProgramKeccak", programKeccak(defaultArchs), withStylusFloor),
 	targetCells("ProgramKeccak", programKeccak, withStylusFloor),
-	validatedCells("ProgramActivateTwice", programActivateTwice(defaultArchs), withStylusFloor, withRevertsMined),
-	targetCells("ProgramActivateTwice", programActivateTwice, withStylusFloor, withRevertsMined),
-	validatedCells("StylusUpgrade", testRunStylusUpgrade, systest.WithArbOS(params.ArbosVersion_Stylus), withRevertsMined),
+	validatedCells("ProgramActivateTwice", programActivateTwice(defaultArchs), withStylusFloor, withMinedReverts),
+	targetCells("ProgramActivateTwice", programActivateTwice, withStylusFloor, withMinedReverts),
+	validatedCells("StylusUpgrade", testRunStylusUpgrade, systest.WithArbOS(params.ArbosVersion_Stylus), withMinedReverts),
 	validatedCells("ProgramActivateFails", testRunProgramActivateFails, withStylusFloor,
 		// The failure's reason is read by replaying the activation as an eth_call.
 		systest.WithExecConfigOverride(func(c *gethexec.Config) { c.StylusTarget.AllowOffchainActivation = true }),
@@ -46,7 +46,7 @@ var activationTests = slices.Concat(
 		systest.Test(testRunStylusPrecompileMethodsSimple, systest.MinArbOS(params.ArbosVersion_StylusChargingFixes)),
 		systest.Test(testRunProgramActivationLogs, withStylusFloor),
 		// ArbWasmCache.CacheProgram requires ArbOS 31.
-		systest.Test(testRunProgramCacheManager, systest.MinArbOS(params.ArbosVersion_StylusFixes), withRevertsMined),
+		systest.Test(testRunProgramCacheManager, systest.MinArbOS(params.ArbosVersion_StylusFixes), withMinedReverts),
 	},
 )
 

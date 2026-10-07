@@ -42,9 +42,6 @@ func targetCells(name string, program func([]string) systest.Scenario, opts ...s
 	return tests
 }
 
-// withRevertsMined lets the sequencer mine a cheap revert instead of refusing it.
-var withRevertsMined = systest.WithExecConfigOverride(func(c *gethexec.Config) { c.Sequencer.MaxRevertGasReject = 0 })
-
 // withExtraArchs compiles activated programs for archs as well as the local target.
 func withExtraArchs(archs ...string) systest.TestOption {
 	return systest.WithExecConfigOverride(func(c *gethexec.Config) { c.StylusTarget.ExtraArchs = slices.Clone(archs) })
