@@ -350,16 +350,6 @@ impl<'a, Evm, Spec, R: ReceiptBuilder> ArbBlockExecutor<'a, Evm, Spec, R> {
     pub fn deduct_failed_tx_gas(&mut self, is_user_tx: bool) {
         self.compute_budget.charge_failed_tx(is_user_tx);
     }
-
-    /// The block's compute budget, as charged so far.
-    pub fn compute_budget(&self) -> &ComputeBudget {
-        &self.compute_budget
-    }
-
-    /// Pops the next scheduled retry tx (e.g. an auto-redeem) pending execution, in FIFO order.
-    pub fn next_scheduled_tx(&mut self) -> Option<Vec<u8>> {
-        self.redeem_queue.pop_front()
-    }
 }
 
 /// Read state parameters from ArbOS state into the execution context
@@ -496,8 +486,22 @@ where
         >,
     R::Transaction: TransactionEnvelope,
 {
+    /// Pops the next scheduled retry tx (e.g. an auto-redeem) pending execution, in FIFO order.
+    pub fn next_scheduled_tx(&mut self) -> Option<Vec<u8>> {
+        while let Some(next) = self.redeem_queue.pop_front() {
+            if let Some(ticket_id) = decode_retry_tx(&next).map(|retry| retry.ticket_id)
+                && !self.retryable_exists(ticket_id)
+            {
+                // Go skips RetryTx whose ticket was deleted earlier in the block, without charging gas.
+                continue;
+            }
+            return Some(next);
+        }
+        None
+    }
+
     /// Whether retryable exists and hasn't expired
-    pub fn retryable_exists(&mut self, ticket_id: B256) -> bool {
+    fn retryable_exists(&mut self, ticket_id: B256) -> bool {
         let current_time = {
             let block = self.inner.evm().block();
             revm::context::Block::timestamp(block).to::<u64>()
@@ -3024,7 +3028,8 @@ where
                 self.arb_hooks
                     .iter()
                     .flat_map(|hooks| &hooks.tx_proc.scheduled_txs)
-                    .filter_map(|scheduled| decode_retry_tx_gas(scheduled))
+                    .filter_map(|scheduled| decode_retry_tx(scheduled))
+                    .map(|retry| retry.gas)
                     .collect()
             } else {
                 Vec::new()
@@ -3566,10 +3571,8 @@ fn is_user_tx_type(arb_tx_type: Option<ArbTxType>) -> bool {
     )
 }
 
-/// Extract the gas field from a scheduled retry tx's encoded bytes.
-///
 /// The encoded format is `[type_byte][RLP(ArbRetryTx)]`.
-fn decode_retry_tx_gas(encoded: &[u8]) -> Option<u64> {
+fn decode_retry_tx(encoded: &[u8]) -> Option<arb_alloy_consensus::tx::ArbRetryTx> {
     if encoded.is_empty() {
         return None;
     }
@@ -3585,7 +3588,7 @@ fn decode_retry_tx_gas(encoded: &[u8]) -> Option<u64> {
     let retry =
         <arb_alloy_consensus::tx::ArbRetryTx as alloy_rlp::Decodable>::decode(&mut &rlp_data[..])
             .ok()?;
-    Some(retry.gas)
+    Some(retry)
 }
 
 #[cfg(test)]
