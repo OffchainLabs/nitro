@@ -9,21 +9,15 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
-	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 	"github.com/offchainlabs/nitro/util/redisutil"
-	"github.com/offchainlabs/nitro/wsbroadcastserver"
 )
 
 var oldCoordinatorRedis, newCoordinatorRedis = systest.NewRedis(), systest.NewRedis()
 
 var coordinatorTests = []systest.Scenario{
 	systest.Test(testRunRedisSwitchover, noBatchPoster,
-		systest.WithMultiNode(systest.FollowerSequences(),
-			systest.FollowerNodeConfig(func(c *arbnode.Config, _ *systest.Env) {
-				c.Feed.Output = wsbroadcastserver.DefaultTestBroadcasterConfig
-				c.Feed.Output.Enable = true
-			})),
+		systest.WithMultiNode(systest.FollowerSequences()),
 		systest.WithSeqCoordinator(oldCoordinatorRedis, systest.CoordinatorSwitchTo(newCoordinatorRedis))),
 }
 
