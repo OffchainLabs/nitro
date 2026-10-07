@@ -8,7 +8,6 @@
 extern crate alloc;
 
 pub mod arbos_versions;
-pub mod multigas;
 pub mod receipt;
 pub mod signed_tx;
 pub mod tx_types;

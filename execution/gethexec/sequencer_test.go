@@ -52,6 +52,18 @@ func TestSequencerConfigValidate(t *testing.T) {
 			c.MaxBlockSpeed = 250 * time.Millisecond
 			c.PGA.RoundsPerBlock = 6
 		}, false},
+		{"size penalty disabled", func(c *SequencerConfig) {
+			c.PGA.SizePenaltyExponent = 0
+		}, false},
+		{"cubic size penalty", func(c *SequencerConfig) {
+			c.PGA.SizePenaltyExponent = 3
+		}, false},
+		{"max size penalty exponent", func(c *SequencerConfig) {
+			c.PGA.SizePenaltyExponent = MaxPGASizePenaltyExponent
+		}, false},
+		{"size penalty exponent above max", func(c *SequencerConfig) {
+			c.PGA.SizePenaltyExponent = MaxPGASizePenaltyExponent + 1
+		}, true},
 		{"round length below 5ms", func(c *SequencerConfig) {
 			c.MaxBlockSpeed = 10 * time.Millisecond
 			c.PGA.RoundsPerBlock = 6

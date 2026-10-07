@@ -58,6 +58,7 @@ func Run(t *testing.T) {
 
 // RunTestMain is the shared TestMain body.
 func RunTestMain(m *testing.M) {
+	testhelpers.InitDefaultTestLog()
 	testhelpers.StartHangDump()
 	code := m.Run()
 	validators.shutdown()

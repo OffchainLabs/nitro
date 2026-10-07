@@ -123,8 +123,9 @@ type Spec struct {
 	AddressFilter bool
 	// arbOSInit seeds ArbOS init params into the L2 genesis. Nil = defaults.
 	arbOSInit *params.ArbOSInit
-	// Validate requests block validation (JIT) for this node.
-	Validate bool
+	// Validate requests block validation for this node.
+	Validate  bool
+	validator validatorKind
 	// ChainTipRecorder puts every validating node on the chain-tip block recorder. A validating
 	// path cell always has it, because the legacy recorder requires hash.
 	ChainTipRecorder bool

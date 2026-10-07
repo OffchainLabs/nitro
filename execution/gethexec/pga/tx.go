@@ -26,6 +26,8 @@ type Tx interface {
 	// GetFirstAppearance returns when the transaction first reached the sequencer; it breaks ties between
 	// equal-priority entries.
 	GetFirstAppearance() time.Time
+	// GetTxSize returns the size in bytes the transaction counts against the block data limit.
+	GetTxSize() int
 }
 
 // PGAState should be embedded by the Tx. It provides the GetPriority and ApplyRoundBoundary methods.

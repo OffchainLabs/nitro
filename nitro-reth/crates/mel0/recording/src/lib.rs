@@ -4,12 +4,12 @@
 //!
 //! Fills the replay's oracle by making the same reads over `eth_getProof`,
 //! checking what the node serves before recording it. The layout and the walk
-//! live in [`mel0_chain_storage`], which the replay links too.
+//! live in [`mel0_chain_storage`] and `arb_chain_state`, which the replay links too.
 
 #![cfg_attr(not(test), warn(unused_crate_dependencies))]
 
 use alloy_primitives::B256;
-use mel0_chain_storage::StorageReadError;
+use arb_chain_state::StorageReadError;
 
 /// An in-memory parent chain, for tests here and downstream.
 #[cfg(any(test, feature = "test-utils"))]
