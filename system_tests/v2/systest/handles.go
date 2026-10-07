@@ -18,7 +18,6 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm/program"
-	"github.com/ethereum/go-ethereum/eth"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/node"
 
@@ -265,16 +264,7 @@ func (h *L2Handle) stopped() bool {
 type L1Handle struct {
 	ChainHandle
 
-	// Low-level escape hatches: Backend for forced reorgs, Stack for endpoints.
-	// Both are nil unless the test has WithInProcessL1.
-	Backend *eth.Ethereum
-	Stack   *node.Node
-
-	// miner seals this chain's blocks. Unexported: AdvanceTime and ReorgTo are
-	// the supported ways to drive it, and both need sealing held off while they
-	// run.
-	miner *l1Miner
-	// external seals the blocks of an external L1, which has no miner.
+	// external seals this chain's blocks.
 	external *externall1.MiningClient
 
 	// Shared artifacts a second L2 node needs to follow this chain.
