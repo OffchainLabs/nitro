@@ -820,7 +820,10 @@ func FinalizeBlock(header *types.Header, statedb vm.StateDB, chainConfig *params
 	}
 
 	arbitrumHeader.UpdateHeaderWithInfo(header)
-	header.Root = statedb.IntermediateRoot(true)
+	// Mirrors core.BlockValidator.ValidateState so the producer and the
+	// validator derive the same rules, and therefore the same root.
+	rules := chainConfig.Rules(header.Number, header.Difficulty.Sign() == 0, header.Time, arbitrumHeader.ArbOSFormatVersion)
+	header.Root = statedb.IntermediateRoot(rules)
 }
 
 func postGenesisHeaderInfo(statedb vm.StateDB, header *types.Header) *types.HeaderInfo {
