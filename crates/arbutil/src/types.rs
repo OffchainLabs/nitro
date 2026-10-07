@@ -331,16 +331,21 @@ impl From<Bytes20> for Bytes32 {
 
 /// The address in a left-padded 32-byte word.
 impl TryFrom<Bytes32> for Bytes20 {
-    type Error = &'static str;
+    type Error = InvalidPaddingError;
 
     fn try_from(word: Bytes32) -> Result<Self, Self::Error> {
         let (padding, address) = word.0.split_at(12);
         if padding.iter().any(|b| *b != 0) {
-            return Err("word is not a left-padded address");
+            return Err(InvalidPaddingError);
         }
         Ok(Self(address.try_into().expect("20 bytes")))
     }
 }
+
+/// A 32-byte word with a nonzero byte in its 12-byte padding, so it holds no address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("word is not a left-padded address")]
+pub struct InvalidPaddingError;
 
 #[cfg(test)]
 mod test {
@@ -438,7 +443,11 @@ mod test {
         for i in 0..12 {
             let mut dirty = word;
             dirty.0[i] = 1;
-            assert!(Bytes20::try_from(dirty).is_err(), "padding byte {i}");
+            assert_eq!(
+                Bytes20::try_from(dirty),
+                Err(InvalidPaddingError),
+                "padding byte {i}"
+            );
         }
     }
 }
