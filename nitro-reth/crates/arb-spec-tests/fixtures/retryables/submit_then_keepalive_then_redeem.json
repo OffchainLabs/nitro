@@ -1,6 +1,6 @@
 {
   "name": "submit_then_keepalive_then_redeem",
-  "description": "Submit a retryable that fails to auto-redeem, then call ArbRetryableTx.keepalive(bytes32) to extend its timeout by one lifetime period (LifetimeExtended event), then redeem manually. Mirrors Nitro system_tests/retryable_test.go::TestKeepaliveAndRetryableExpiry. Exercises handle_keepalive in arb-precompiles/src/arbretryabletx.rs:467.",
+  "description": "Submit a retryable that fails to auto-redeem, then call ArbRetryableTx.keepalive(bytes32) to extend its timeout by one lifetime period (LifetimeExtended event), then redeem manually. Mirrors Nitro system_tests/v2/messaging/retryables.go::testRunKeepaliveAndRetryableExpiry. Exercises handle_keepalive in arb-precompiles/src/arbretryabletx.rs:467.",
   "genesis": {
     "config": {
       "chainId": 421614,

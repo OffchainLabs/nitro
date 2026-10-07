@@ -24,7 +24,6 @@ import (
 	"runtime/pprof"
 	"runtime/trace"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -34,7 +33,6 @@ import (
 
 	"github.com/ethereum/go-ethereum/arbitrum"
 	"github.com/ethereum/go-ethereum/arbitrum/filter"
-	"github.com/ethereum/go-ethereum/arbitrum/multigas"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/rawdb"
@@ -71,8 +69,6 @@ var (
 	txCountHistogram                      = metrics.NewRegisteredHistogram("arb/block/transactions/count", nil, metrics.NewBoundedHistogramSample())
 	txGasUsedHistogram                    = metrics.NewRegisteredHistogram("arb/block/transactions/gasused", nil, metrics.NewBoundedHistogramSample())
 	gasUsedSinceStartupCounter            = metrics.NewRegisteredCounter("arb/gas_used", nil)
-	multiGasUsedSinceStartupCounters      = make([]*metrics.Counter, multigas.NumResourceKind)
-	totalMultiGasUsedSinceStartupCounter  = metrics.NewRegisteredCounter("arb/multigas_used/total", nil)
 	blockExecutionTimer                   = metrics.NewRegisteredHistogram("arb/block/execution", nil, metrics.NewBoundedHistogramSample())
 	blockWriteToDbTimer                   = metrics.NewRegisteredHistogram("arb/block/writetodb", nil, metrics.NewBoundedHistogramSample())
 	delayedSequencerFilteredTxWaitSeconds = metrics.NewRegisteredGauge("arb/delayedsequencer/filtered_tx_wait_seconds", nil)
@@ -327,8 +323,6 @@ type ExecutionEngine struct {
 
 	syncTillBlock uint64
 
-	exposeMultiGas bool
-
 	runningMaintenance atomic.Bool
 
 	delayedMsgs      containers.Queue[*delayedMsg]
@@ -352,17 +346,9 @@ func NewL1PriceData() *L1PriceData {
 	}
 }
 
-func init() {
-	for dimension := multigas.ResourceKind(0); dimension < multigas.NumResourceKind; dimension++ {
-		metricName := fmt.Sprintf("arb/multigas_used/%v", strings.ToLower(dimension.String()))
-		multiGasUsedSinceStartupCounters[dimension] = metrics.NewRegisteredCounter(metricName, nil)
-	}
-}
-
 func NewExecutionEngine(
 	bc *core.BlockChain,
 	syncTillBlock uint64,
-	exposeMultiGas bool,
 	disableDelayedSequencingFilter bool,
 	addressChecker state.AddressChecker,
 	filteringReportRPCClient *FilteringReportRPCClient,
@@ -372,7 +358,6 @@ func NewExecutionEngine(
 		bc:                             bc,
 		newBlockNotifier:               make(chan struct{}, 1),
 		cachedL1PriceData:              NewL1PriceData(),
-		exposeMultiGas:                 exposeMultiGas,
 		syncTillBlock:                  syncTillBlock,
 		disableDelayedSequencingFilter: disableDelayedSequencingFilter,
 		addressChecker:                 addressChecker,
@@ -852,7 +837,6 @@ func (s *ExecutionEngine) sequenceTransactionsWithBlockMutex(header *arbostypes.
 		hooks,
 		false,
 		session.runCtx,
-		s.exposeMultiGas,
 		s.addressChecker,
 	)
 	if err != nil {
@@ -987,7 +971,6 @@ func (s *ExecutionEngine) shouldAttemptWhileWaitingForFilteredTx() bool {
 
 	now := time.Now()
 	waitDuration := now.Sub(s.waitingForFilteredTx.FirstSeen)
-	delayedSequencerFilteredTxWaitSeconds.Update(int64(waitDuration.Seconds()))
 	if now.Sub(s.waitingForFilteredTx.LastLogTime) >= filteredTxLogInterval {
 		logLevel := log.Warn
 		if waitDuration > 1*time.Hour {
@@ -1056,9 +1039,7 @@ func (s *ExecutionEngine) clearFilteredTxWaitState() {
 		"txHashes", s.waitingForFilteredTx.TxHashes,
 		"delayedMsgIdx", s.waitingForFilteredTx.DelayedMsgIdx,
 		"waitedFor", time.Since(s.waitingForFilteredTx.FirstSeen))
-	s.waitingForFilteredTx = nil
-	s.waitingForFilteredTxFeed.Notify()
-	delayedSequencerFilteredTxWaitSeconds.Update(0)
+	s.dropFilteredTxWaitState()
 }
 
 // dropFilteredTxWaitState clears the wait without the resume log, since a queue
@@ -1069,6 +1050,17 @@ func (s *ExecutionEngine) dropFilteredTxWaitState() {
 	}
 	s.waitingForFilteredTx = nil
 	s.waitingForFilteredTxFeed.Notify()
+	delayedSequencerFilteredTxWaitSeconds.Update(0)
+}
+
+func (s *ExecutionEngine) updateFilteredTxWaitMetric() {
+	s.delayedMsgsMutex.Lock()
+	defer s.delayedMsgsMutex.Unlock()
+	if s.waitingForFilteredTx == nil {
+		delayedSequencerFilteredTxWaitSeconds.Update(0)
+		return
+	}
+	delayedSequencerFilteredTxWaitSeconds.Update(int64(time.Since(s.waitingForFilteredTx.FirstSeen).Seconds()))
 }
 
 func (s *ExecutionEngine) sequenceDelayedMessageWithBlockMutex(message *arbostypes.L1IncomingMessage, delayedMsgIdx uint64) (*execution.SequencedMsg, error) {
@@ -1240,7 +1232,6 @@ func (s *ExecutionEngine) createBlockFromNextMessage(msg *arbostypes.MessageWith
 			filteringHooks,
 			isMsgForPrefetch,
 			runCtx,
-			s.exposeMultiGas,
 			s.addressChecker,
 		)
 		if err != nil {
@@ -1291,7 +1282,6 @@ func (s *ExecutionEngine) createBlockFromNextMessage(msg *arbostypes.MessageWith
 		chainContext,
 		isMsgForPrefetch,
 		runCtx,
-		s.exposeMultiGas,
 	)
 	if err != nil {
 		return nil, nil, nil, err
@@ -1419,16 +1409,6 @@ func (s *ExecutionEngine) appendBlock(block *types.Block, statedb *state.StateDB
 		val := arbmath.SaturatingUSub(receipt.GasUsed, receipt.GasUsedForL1)
 		txGasUsedHistogram.Update(int64(val))
 		blockGasused += val
-
-		if s.exposeMultiGas {
-			for kind := range multiGasUsedSinceStartupCounters {
-				amount := receipt.MultiGasUsed.Get(multigas.ResourceKind(kind))
-				if amount > 0 {
-					multiGasUsedSinceStartupCounters[kind].Inc(int64(amount))
-				}
-			}
-			totalMultiGasUsedSinceStartupCounter.Inc(int64(receipt.MultiGasUsed.SingleGas()))
-		}
 	}
 	blockGasUsedHistogram.Update(int64(blockGasused))
 	gasUsedSinceStartupCounter.Inc(int64(blockGasused))

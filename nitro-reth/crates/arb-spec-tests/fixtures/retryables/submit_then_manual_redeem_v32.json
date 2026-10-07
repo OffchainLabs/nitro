@@ -1,6 +1,6 @@
 {
   "name": "submit_then_manual_redeem_v32",
-  "description": "Retryable submitted with insufficient gas auto-fails; ticket persists; subsequent signed redeem(bytes32) succeeds. ArbOS v32 path uses single-gas backlog accounting. Mirrors Nitro system_tests/retryable_test.go::TestSubmitRetryableFailThenRetry.",
+  "description": "Retryable submitted with insufficient gas auto-fails; ticket persists; subsequent signed redeem(bytes32) succeeds. ArbOS v32 path uses single-gas backlog accounting. Mirrors Nitro system_tests/v2/messaging/retryables.go::testRunSubmitRetryableFailThenRetry.",
   "genesis": {
     "config": {
       "chainId": 421614,

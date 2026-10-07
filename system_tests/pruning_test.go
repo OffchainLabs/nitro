@@ -121,7 +121,7 @@ func runPruningDBSizeReductionTest(t *testing.T, mode string, pruneParallelStora
 		initConfig.Prune = mode
 		initConfig.PruneParallelStorageTraversal = pruneParallelStorageTraversal
 		coreCacheConfig := gethexec.DefaultCacheConfigFor(&builder.execConfig.Caching)
-		err = pruning.PruneExecutionDB(ctx, executionDB, stack, &initConfig, coreCacheConfig, &persistentConfig, builder.L1.Client, *builder.L2.ConsensusNode.DeployInfo, false, builder.nodeConfig.MessageExtraction.Enable)
+		err = pruning.PruneExecutionDB(ctx, executionDB, stack, &initConfig, coreCacheConfig, &persistentConfig, builder.L1.Client, *builder.L2.ConsensusNode.DeployInfo, false)
 		Require(t, err)
 
 		for _, key := range testKeys {
@@ -295,7 +295,7 @@ func runPruningStateAvailabilityTest(t *testing.T, mode string) {
 		initConfig.Prune = mode
 
 		coreCacheConfig := gethexec.DefaultCacheConfigFor(&builder.execConfig.Caching)
-		err = pruning.PruneExecutionDBWithDistance(ctx, executionDB, stack, &initConfig, coreCacheConfig, &persistentConfig, builder.L1.Client, *builder.L2.ConsensusNode.DeployInfo, false, false, 100)
+		err = pruning.PruneExecutionDBWithDistance(ctx, executionDB, stack, &initConfig, coreCacheConfig, &persistentConfig, builder.L1.Client, *builder.L2.ConsensusNode.DeployInfo, false, 100)
 		Require(t, err)
 
 		// Delete the snapshot root so the 2nd node's blockchain initialization doesn't

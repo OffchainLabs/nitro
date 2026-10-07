@@ -58,7 +58,6 @@ func testBlocksReExecutorModes(t *testing.T, onMultipleRanges bool) {
 
 	// Set Blocks config field if running blocks reexecution on multiple ranges
 	c := blocksreexecutor.TestConfig
-	c.ValidateMultiGas = true
 	if onMultipleRanges {
 		c.Blocks = `[[0, 29], [30, 59], [60, 99]]`
 	}
@@ -210,7 +209,6 @@ func TestBlocksReExecutorCommitState(t *testing.T) {
 	// 4. We first run BlocksReExecutor with CommitStateToDisk set to false to make sure
 	// BlocksReExecutor does not commit state to disk
 	c := blocksreexecutor.TestConfig
-	c.ValidateMultiGas = true
 	c.Blocks = `[[0, 42], [110, 160], [180, 200], [480, 580]]`
 	// We don't need to explicit set it to false since default is false, but we want to be explicit
 	c.CommitStateToDisk = false
