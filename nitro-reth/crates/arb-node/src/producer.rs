@@ -67,6 +67,7 @@ use crate::{
     chainspec::ArbChainSpec,
     flush::{FlushScheduler, read_dirty_pages_mb},
     genesis,
+    launcher::FLUSH_HANDLE,
     progress::ProgressCounters,
 };
 
@@ -463,6 +464,20 @@ where
         Ok(())
     }
 
+    async fn await_pending_flush(&self) -> Result<(), BlockProducerError> {
+        let handle = FLUSH_HANDLE.get().ok_or_else(|| {
+            BlockProducerError::Storage("persistence worker is not initialized".into())
+        })?;
+        let Some(result) = handle.wait_result().await else {
+            self.pending_flush.store(false, Ordering::SeqCst);
+            self.persistence_failed.store(true, Ordering::SeqCst);
+            return Err(BlockProducerError::Storage(
+                "persistence worker stopped before flush".into(),
+            ));
+        };
+        self.complete_flush(result)
+    }
+
     fn drain_completed_flush(&self) -> Result<bool, BlockProducerError> {
         if !self.pending_flush.load(Ordering::SeqCst) {
             return Ok(false);
@@ -485,13 +500,7 @@ where
         self.ensure_persistence_healthy()?;
         loop {
             if self.pending_flush.load(Ordering::SeqCst) {
-                let handle = crate::launcher::FLUSH_HANDLE.get().ok_or_else(|| {
-                    BlockProducerError::Storage("persistence worker is not initialized".into())
-                })?;
-                let result = handle.wait_result().await.ok_or_else(|| {
-                    BlockProducerError::Storage("persistence worker stopped before flush".into())
-                })?;
-                self.complete_flush(result)?;
+                self.await_pending_flush().await?;
                 continue;
             }
 
@@ -518,13 +527,7 @@ where
             self.start_async_flush();
         }
         let start = std::time::Instant::now();
-        let handle = crate::launcher::FLUSH_HANDLE.get().ok_or_else(|| {
-            BlockProducerError::Storage("persistence worker is not initialized".into())
-        })?;
-        let result = handle.wait_result().await.ok_or_else(|| {
-            BlockProducerError::Storage("persistence worker stopped before flush".into())
-        })?;
-        self.complete_flush(result)?;
+        self.await_pending_flush().await?;
         self.metrics
             .backpressure_stall_seconds
             .record(start.elapsed().as_secs_f64());
@@ -746,13 +749,7 @@ where
             })?;
 
         if self.pending_flush.load(Ordering::SeqCst) {
-            let handle = crate::launcher::FLUSH_HANDLE.get().ok_or_else(|| {
-                BlockProducerError::Storage("persistence worker is not initialized".into())
-            })?;
-            let result = handle.wait_result().await.ok_or_else(|| {
-                BlockProducerError::Storage("persistence worker stopped before flush".into())
-            })?;
-            self.complete_flush(result)?;
+            self.await_pending_flush().await?;
         }
 
         let mut old_blocks: Vec<ExecutedBlock<ArbPrimitives>> = Vec::new();

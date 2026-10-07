@@ -20,6 +20,7 @@ use std::{
 use alloy_consensus::BlockHeader;
 use arb_payload::ArbEngineTypes;
 use arb_primitives::ArbPrimitives;
+use eyre::eyre;
 use futures::{FutureExt, StreamExt, stream::FusedStream, stream_select};
 use reth_chainspec::{EthChainSpec, EthereumHardforks};
 use reth_engine_tree::{
@@ -225,7 +226,7 @@ async fn finish_termination(
     let flush_result = if let Some(flush) = flush {
         flush().await.map_err(|err| {
             error!(target: "reth::cli", %err, "Failed to flush buffered blocks on shutdown");
-            eyre::eyre!("failed to flush buffered blocks on shutdown: {err}")
+            eyre!("failed to flush buffered blocks on shutdown: {err}")
         })
     } else {
         Ok(())
@@ -234,12 +235,10 @@ async fn finish_termination(
     let (terminated_tx, terminated_rx) = oneshot::channel();
     let termination_result =
         match engine.send(FromOrchestrator::Terminate { tx: terminated_tx }.into()) {
-            Ok(()) => terminated_rx.await.map_err(|err| {
-                eyre::eyre!("engine stopped without termination acknowledgement: {err}")
-            }),
-            Err(err) => Err(eyre::eyre!(
-                "failed to send engine termination request: {err}"
-            )),
+            Ok(()) => terminated_rx
+                .await
+                .map_err(|err| eyre!("engine stopped without termination acknowledgement: {err}")),
+            Err(err) => Err(eyre!("failed to send engine termination request: {err}")),
         };
     flush_result.and(termination_result)
 }
@@ -530,11 +529,13 @@ impl ArbEngineLauncher {
                 })
                 .expect("failed to spawn persistence thread");
 
-            let _ = FLUSH_HANDLE.set(FlushHandle {
-                sender: req_tx,
-                result_rx: res_rx,
-                thread: Mutex::new(Some(thread)),
-            });
+            FLUSH_HANDLE
+                .set(FlushHandle {
+                    sender: req_tx,
+                    result_rx: res_rx,
+                    thread: Mutex::new(Some(thread)),
+                })
+                .map_err(|_| eyre!("persistence thread already initialized"))?;
         }
 
         {
@@ -591,10 +592,10 @@ impl ArbEngineLauncher {
 
         TREE_SENDER
             .set(arb_tree_sender.clone())
-            .map_err(|_| eyre::eyre!("engine tree sender already initialized"))?;
+            .map_err(|_| eyre!("engine tree sender already initialized"))?;
         ENGINE_HANDLE
             .set(beacon_engine_handle.clone())
-            .map_err(|_| eyre::eyre!("engine handle already initialized"))?;
+            .map_err(|_| eyre!("engine handle already initialized"))?;
         info!(target: "reth::cli", "Arbitrum engine tree sender and handle captured");
 
         info!(target: "reth::cli", "Consensus engine initialized");
@@ -633,7 +634,7 @@ impl ArbEngineLauncher {
             .payload_builder_handle()
             .subscribe()
             .await
-            .map_err(|e| eyre::eyre!("Failed to subscribe to payload builder events: {:?}", e))?
+            .map_err(|err| eyre!("Failed to subscribe to payload builder events: {:?}", err))?
             .into_built_payload_stream()
             .fuse();
 
@@ -677,7 +678,7 @@ impl ArbEngineLauncher {
                             }
                             ChainEvent::FatalError => {
                                 error!(target: "reth::cli", "Fatal error in consensus engine");
-                                result = Err(eyre::eyre!("Fatal error in consensus engine"));
+                                result = Err(eyre!("Fatal error in consensus engine"));
                                 break
                             }
                             ChainEvent::Handler(ev) => {
@@ -730,7 +731,7 @@ impl ArbEngineLauncher {
 
             if let Err(err) = shutdown_persistence_worker() {
                 error!(target: "reth::cli", %err, "Failed to stop persistence worker");
-                result = result.and(Err(eyre::eyre!("failed to stop persistence worker: {err}")));
+                result = result.and(Err(eyre!("failed to stop persistence worker: {err}")));
             }
 
             if let Some(done) = shutdown_done
