@@ -9,6 +9,10 @@
 use std::mem::MaybeUninit;
 
 use alloy_primitives::{Signature, U256, keccak256};
+use arb_replay::{
+    arbcrypto::{ECRECOVER_FIXTURE, KECCAK_PAYLOAD},
+    programs::{ACTIVATE_FIXTURE_WAT, ACTIVATION_PARAMS},
+};
 use nitro_brotli::{DEFAULT_WINDOW_SIZE, Dictionary};
 
 fn main() {
@@ -45,9 +49,8 @@ fn brotli_round_trip() {
 /// the ABI end to end. On wasm this reaches the runner through `programs.activate_v2`;
 /// natively the same call runs real prover activation on the same bytes.
 fn stylus_activation() {
-    let p = arb_replay::programs::ACTIVATION_PARAMS;
-    let wasm = wat::parse_str(arb_replay::programs::ACTIVATE_FIXTURE_WAT)
-        .expect("compile activation fixture");
+    let p = ACTIVATION_PARAMS;
+    let wasm = wat::parse_str(ACTIVATE_FIXTURE_WAT).expect("compile activation fixture");
     let mut gas = p.gas;
 
     let result = arb_stylus::activate_program(
@@ -77,7 +80,7 @@ fn stylus_activation() {
 /// plus the import rename) the digest comes from the `arbcrypto.keccak256`
 /// host import; natively it is computed in-process.
 fn keccak_hashing() {
-    let digest = keccak256(arb_replay::arbcrypto::KECCAK_PAYLOAD);
+    let digest = keccak256(KECCAK_PAYLOAD);
     println!("arb-replay keccak256: ok (digest {digest})");
 }
 
@@ -88,7 +91,7 @@ fn signature_recovery() {
     #[cfg(target_family = "wasm")]
     arb_crypto::install();
 
-    let f = &arb_replay::arbcrypto::ECRECOVER_FIXTURE;
+    let f = &ECRECOVER_FIXTURE;
     let sig = Signature::new(
         U256::from_be_bytes(f.r.0),
         U256::from_be_bytes(f.s.0),
@@ -112,8 +115,7 @@ fn signature_recovery() {
 fn stylus_program_lifecycle() {
     use alloy_primitives::hex;
     use arb_replay::programs::{
-        ACTIVATE_FIXTURE_WAT, ACTIVATION_PARAMS, EVM_DATA, NEW_PROGRAM_PARAMS,
-        PREPARE_MAX_WASM_SIZE, PROGRAM_PARAMS, SET_RESPONSE_PARAMS,
+        EVM_DATA, NEW_PROGRAM_PARAMS, PREPARE_MAX_WASM_SIZE, PROGRAM_PARAMS, SET_RESPONSE_PARAMS,
     };
     use arb_stylus::{Gas, Response};
 
@@ -163,9 +165,10 @@ fn stylus_program_lifecycle() {
 #[cfg(target_family = "wasm")]
 fn wavmio_smoke_test() {
     use alloy_primitives::{B256, hex};
+    use arb_replay::wavmio::WAVMIO_PARAMS;
     use arb_wavmio::{HostOracle, PreimageType, WavmioOracle};
 
-    let p = arb_replay::wavmio::WAVMIO_PARAMS;
+    let p = WAVMIO_PARAMS;
     let mut oracle = HostOracle::ready();
 
     let last_block = oracle.last_block_hash();
