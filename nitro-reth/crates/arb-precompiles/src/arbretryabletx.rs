@@ -5,19 +5,27 @@ use std::sync::Arc;
 use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
 use alloy_primitives::{Address, B256, Log, U256, keccak256};
 use alloy_sol_types::{SolError, SolEvent, SolInterface};
+use arb_chainspec::arbos_version::{
+    ARBOS_VERSION_3, ARBOS_VERSION_50, ARBOS_VERSION_60, ARBOS_VERSION_MULTI_CONSTRAINT_FIX,
+};
 use arb_context::ArbPrecompileCtx;
 use arb_primitives::TX_MIN_GAS;
 use arb_storage::{
     ARBOS_STATE_ADDRESS, STORAGE_READ_GAS, STORAGE_WRITE_GAS, STORAGE_WRITE_ZERO_GAS,
 };
-use arbos::retryables::{
-    CancelOutcome, LookupOutcome, RETRYABLE_LIFETIME_SECONDS, RETRYABLE_REAP_PRICE, RetryableError,
+use arbos::{
+    l2_pricing::MULTI_CONSTRAINT_STATIC_BACKLOG_UPDATE_COST,
+    retryables::{
+        CancelOutcome, LookupOutcome, RETRYABLE_LIFETIME_SECONDS, RETRYABLE_REAP_PRICE,
+        RetryableError,
+    },
 };
 use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
 
 use crate::{
-    ArbPrecompileError,
+    ArbPrecompileError, burn_all_revert, charge_precompile_gas,
     gas::{COPY_WORD_GAS, LOG_DATA_GAS, LOG_GAS, LOG_TOPIC_GAS},
+    init_precompile_gas,
     interfaces::IArbRetryableTx,
 };
 
@@ -59,11 +67,11 @@ pub fn create_arbretryabletx_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecom
 fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResult {
     let mut gas_used = 0u64;
     let gas_limit = input.gas;
-    crate::init_precompile_gas(&mut gas_used, ctx, input.data.len());
+    init_precompile_gas(&mut gas_used, input.data.len());
 
     let call = match IArbRetryableTx::ArbRetryableTxCalls::abi_decode(input.data) {
         Ok(c) => c,
-        Err(_) => return crate::burn_all_revert(gas_limit),
+        Err(_) => return burn_all_revert(gas_limit),
     };
     if let Some(r) = crate::reject_nonpayable_value(input.value, input.data, gas_limit, &[]) {
         return r;
@@ -94,7 +102,7 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
     let result = match call {
         Calls::getLifetime(_) => {
             let lifetime = U256::from(RETRYABLE_LIFETIME_SECONDS);
-            crate::charge_computation(&mut gas_used, ctx, COPY_WORD_GAS);
+            charge_precompile_gas(&mut gas_used, COPY_WORD_GAS);
             Ok(PrecompileOutput::new(
                 (gas_used).min(gas_limit),
                 lifetime.to_be_bytes::<32>().to_vec().into(),
@@ -102,7 +110,7 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
         }
         Calls::getCurrentRedeemer(_) => {
             let redeemer = ctx.tx_snapshot().redeemer_word();
-            crate::charge_computation(&mut gas_used, ctx, COPY_WORD_GAS);
+            charge_precompile_gas(&mut gas_used, COPY_WORD_GAS);
             Ok(PrecompileOutput::new(
                 (gas_used).min(gas_limit),
                 redeemer.to_be_bytes::<32>().to_vec().into(),
@@ -110,7 +118,7 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
         }
         Calls::submitRetryable(_) => {
             let data = IArbRetryableTx::NotCallable {}.abi_encode();
-            return crate::sol_error_revert(&mut gas_used, ctx, data, gas_limit);
+            return crate::sol_error_revert(&mut gas_used, data, gas_limit);
         }
         Calls::getTimeout(c) => handle_get_timeout(&mut input, &mut gas_used, c.ticketId, ctx),
         Calls::getBeneficiary(c) => {
@@ -156,11 +164,11 @@ fn not_found_revert(
     gas_used: &mut u64,
     gas_limit: u64,
 ) -> PrecompileResult {
-    if ctx.block.arbos_version < arb_chainspec::arbos_version::ARBOS_VERSION_3 {
-        return crate::burn_all_revert(gas_limit);
+    if ctx.block.arbos_version < ARBOS_VERSION_3 {
+        return burn_all_revert(gas_limit);
     }
     let data = IArbRetryableTx::NoTicketWithID {}.abi_encode();
-    crate::sol_error_revert(gas_used, ctx, data, gas_limit)
+    crate::sol_error_revert(gas_used, data, gas_limit)
 }
 
 fn handle_get_timeout(
@@ -183,18 +191,18 @@ fn handle_get_timeout(
         .retryable_state
         .get_timeout(internals, ticket_id, now)
         .map_err(|e| map_retryable_error(e, *gas_used))?;
-    crate::charge_storage_read(gas_used, ctx, lookup.extra_gas);
+    charge_precompile_gas(gas_used, lookup.extra_gas);
     let effective_timeout = match lookup.outcome {
         LookupOutcome::Found(t) => t,
         LookupOutcome::NoTicket => {
-            crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
+            charge_precompile_gas(gas_used, STORAGE_READ_GAS);
             let data = IArbRetryableTx::NoTicketWithID {}.abi_encode();
-            return crate::sol_error_revert(gas_used, ctx, data, gas_limit);
+            return crate::sol_error_revert(gas_used, data, gas_limit);
         }
     };
 
-    crate::charge_storage_read(gas_used, ctx, 3 * STORAGE_READ_GAS);
-    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS);
+    charge_precompile_gas(gas_used, 3 * STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         U256::from(effective_timeout)
@@ -224,17 +232,17 @@ fn handle_get_beneficiary(
         .retryable_state
         .get_beneficiary(internals, ticket_id, now)
         .map_err(|e| map_retryable_error(e, *gas_used))?;
-    crate::charge_storage_read(gas_used, ctx, lookup.extra_gas);
+    charge_precompile_gas(gas_used, lookup.extra_gas);
     let beneficiary = match lookup.outcome {
         LookupOutcome::Found(addr) => addr,
         LookupOutcome::NoTicket => {
-            crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
+            charge_precompile_gas(gas_used, STORAGE_READ_GAS);
             return not_found_revert(ctx, gas_used, gas_limit);
         }
     };
 
-    crate::charge_storage_read(gas_used, ctx, 2 * STORAGE_READ_GAS);
-    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS);
+    charge_precompile_gas(gas_used, 2 * STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         U256::from_be_slice(beneficiary.as_slice())
@@ -272,14 +280,14 @@ fn handle_redeem(
     let (opened, open_extra) = retryable_state
         .open_retryable_metered(internals, ticket_id, now)
         .map_err(|e| map_retryable_error(e, *gas_used))?;
-    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
-    crate::charge_storage_read(gas_used, ctx, open_extra);
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, open_extra);
 
     let calldata_raw_size = if let Some(ref ret) = opened {
         let size = ret
             .calldata_size(internals)
             .map_err(|e| map_retryable_error(e, *gas_used))?;
-        crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
+        charge_precompile_gas(gas_used, STORAGE_READ_GAS);
         size
     } else {
         0
@@ -294,24 +302,24 @@ fn handle_redeem(
     };
 
     const PARAMS_SLOAD_GAS: u64 = 50;
-    crate::charge_storage_read(gas_used, ctx, PARAMS_SLOAD_GAS.saturating_mul(write_bytes));
+    charge_precompile_gas(gas_used, PARAMS_SLOAD_GAS.saturating_mul(write_bytes));
 
     let inc = retryable_state
         .increment_num_tries_for(internals, ticket_id, now)
         .map_err(|e| map_retryable_error(e, *gas_used))?;
-    crate::charge_storage_read(gas_used, ctx, inc.extra_gas);
+    charge_precompile_gas(gas_used, inc.extra_gas);
     let nonce = match inc.outcome {
         LookupOutcome::Found(n) => n,
         LookupOutcome::NoTicket => {
-            crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
+            charge_precompile_gas(gas_used, STORAGE_READ_GAS);
             return not_found_revert(ctx, gas_used, gas_limit);
         }
     };
-    crate::charge_storage_read(gas_used, ctx, 2 * STORAGE_READ_GAS);
-    crate::charge_storage_write(gas_used, ctx, STORAGE_WRITE_GAS);
+    charge_precompile_gas(gas_used, 2 * STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, STORAGE_WRITE_GAS);
 
     let make_tx_reads = 5 + calldata_raw_size / 32;
-    crate::charge_storage_read(gas_used, ctx, make_tx_reads * STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, make_tx_reads * STORAGE_READ_GAS);
 
     let mut hash_input = [0u8; 64];
     hash_input[..32].copy_from_slice(ticket_id.as_slice());
@@ -356,15 +364,15 @@ fn handle_redeem(
         event_data.into(),
     ));
 
-    crate::charge_history_growth(gas_used, ctx, REDEEM_SCHEDULED_EVENT_COST);
+    charge_precompile_gas(gas_used, REDEEM_SCHEDULED_EVENT_COST);
     // `gas_to_donate` is forwarded to the scheduled retry tx and folds into
     // its execution gas; attribute as Computation at this precompile's
     // receipt to preserve the single-gas total.
-    crate::charge_computation(gas_used, ctx, gas_to_donate);
+    charge_precompile_gas(gas_used, gas_to_donate);
     // `actual_backlog_cost` is the per-constraint SLOAD + SSTORE charge for
     // updating each constraint's backlog when the donation is applied.
-    crate::charge_storage_write(gas_used, ctx, actual_backlog_cost);
-    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS);
+    charge_precompile_gas(gas_used, actual_backlog_cost);
+    charge_precompile_gas(gas_used, COPY_WORD_GAS);
     let _ = gas_used_so_far;
 
     Ok(PrecompileOutput::new(
@@ -393,7 +401,7 @@ fn handle_keepalive(
     let (calldata_size, ka_extra_a) = retryable_state
         .calldata_size_for(internals, ticket_id, now)
         .map_err(|e| map_retryable_error(e, *gas_used))?;
-    crate::charge_storage_read(gas_used, ctx, ka_extra_a);
+    charge_precompile_gas(gas_used, ka_extra_a);
 
     let window_limit = now + RETRYABLE_LIFETIME_SECONDS;
     let lookup = match retryable_state.keepalive(internals, ticket_id, now, window_limit, 0) {
@@ -403,11 +411,11 @@ fn handle_keepalive(
         }
         Err(e) => return Err(map_retryable_error(e, *gas_used).into()),
     };
-    crate::charge_storage_read(gas_used, ctx, lookup.extra_gas);
+    charge_precompile_gas(gas_used, lookup.extra_gas);
     let new_timeout = match lookup.outcome {
         LookupOutcome::Found(t) => t,
         LookupOutcome::NoTicket => {
-            crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
+            charge_precompile_gas(gas_used, STORAGE_READ_GAS);
             return not_found_revert(ctx, gas_used, gas_limit);
         }
     };
@@ -426,10 +434,10 @@ fn handle_keepalive(
     let update_cost = nbytes.div_ceil(32) * (STORAGE_WRITE_GAS / 100);
     let event_cost = LOG_GAS + 2 * LOG_TOPIC_GAS + LOG_DATA_GAS * 32;
 
-    crate::charge_storage_read(gas_used, ctx, 7 * STORAGE_READ_GAS + update_cost);
-    crate::charge_storage_write(gas_used, ctx, 3 * STORAGE_WRITE_GAS);
-    crate::charge_history_growth(gas_used, ctx, event_cost);
-    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS + RETRYABLE_REAP_PRICE);
+    charge_precompile_gas(gas_used, 7 * STORAGE_READ_GAS + update_cost);
+    charge_precompile_gas(gas_used, 3 * STORAGE_WRITE_GAS);
+    charge_precompile_gas(gas_used, event_cost);
+    charge_precompile_gas(gas_used, COPY_WORD_GAS + RETRYABLE_REAP_PRICE);
 
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
@@ -466,7 +474,7 @@ fn handle_cancel(
     let lookup = retryable_state
         .cancel(internals, ticket_id, caller, now)
         .map_err(|e| map_retryable_error(e, *gas_used))?;
-    crate::charge_storage_read(gas_used, ctx, lookup.extra_gas);
+    charge_precompile_gas(gas_used, lookup.extra_gas);
     let calldata_size = match lookup.outcome {
         CancelOutcome::Cleared {
             calldata_size,
@@ -477,11 +485,11 @@ fn handle_cancel(
             calldata_size
         }
         CancelOutcome::NoTicket => {
-            crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
+            charge_precompile_gas(gas_used, STORAGE_READ_GAS);
             return not_found_revert(ctx, gas_used, gas_limit);
         }
         CancelOutcome::NotBeneficiary => {
-            crate::charge_storage_read(gas_used, ctx, 2 * STORAGE_READ_GAS);
+            charge_precompile_gas(gas_used, 2 * STORAGE_READ_GAS);
             return Err(ArbPrecompileError::empty_revert(*gas_used).into());
         }
     };
@@ -497,9 +505,9 @@ fn handle_cancel(
     let clear_bytes_cost = (calldata_words + 1) * STORAGE_WRITE_ZERO_GAS;
     let event_cost = LOG_GAS + 2 * LOG_TOPIC_GAS;
 
-    crate::charge_storage_read(gas_used, ctx, 5 * STORAGE_READ_GAS);
-    crate::charge_storage_write(gas_used, ctx, 7 * STORAGE_WRITE_ZERO_GAS + clear_bytes_cost);
-    crate::charge_history_growth(gas_used, ctx, event_cost);
+    charge_precompile_gas(gas_used, 5 * STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, 7 * STORAGE_WRITE_ZERO_GAS + clear_bytes_cost);
+    charge_precompile_gas(gas_used, event_cost);
 
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
@@ -512,19 +520,18 @@ fn compute_backlog_update_cost(
     ctx: &ArbPrecompileCtx,
     gas_used: &mut u64,
 ) -> Result<u64, ArbPrecompileError> {
-    use arb_chainspec::arbos_version as arb_ver;
     let arbos_version = ctx.block.arbos_version;
-    if arbos_version >= arb_ver::ARBOS_VERSION_MULTI_GAS_CONSTRAINTS {
-        return Ok(arbos::l2_pricing::MULTI_CONSTRAINT_STATIC_BACKLOG_UPDATE_COST);
+    if arbos_version >= ARBOS_VERSION_60 {
+        return Ok(MULTI_CONSTRAINT_STATIC_BACKLOG_UPDATE_COST);
     }
 
     let mut result = 0u64;
-    if arbos_version >= arb_ver::ARBOS_VERSION_50 {
+    if arbos_version >= ARBOS_VERSION_50 {
         result += STORAGE_READ_GAS;
     }
-    if arbos_version >= arb_ver::ARBOS_VERSION_MULTI_CONSTRAINT_FIX {
+    if arbos_version >= ARBOS_VERSION_MULTI_CONSTRAINT_FIX {
         let len = read_gas_constraints_length(input, ctx)?;
-        crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
+        charge_precompile_gas(gas_used, STORAGE_READ_GAS);
         if len > 0 {
             result += STORAGE_READ_GAS;
             result += len.saturating_mul(STORAGE_READ_GAS + STORAGE_WRITE_GAS);
@@ -540,12 +547,11 @@ fn compute_actual_backlog_cost(
     ctx: &ArbPrecompileCtx,
     gas_to_donate: u64,
 ) -> Result<u64, ArbPrecompileError> {
-    use arb_chainspec::arbos_version as arb_ver;
     let arbos_version = ctx.block.arbos_version;
-    if arbos_version >= arb_ver::ARBOS_VERSION_MULTI_GAS_CONSTRAINTS {
-        return Ok(arbos::l2_pricing::MULTI_CONSTRAINT_STATIC_BACKLOG_UPDATE_COST);
+    if arbos_version >= ARBOS_VERSION_60 {
+        return Ok(MULTI_CONSTRAINT_STATIC_BACKLOG_UPDATE_COST);
     }
-    if arbos_version >= arb_ver::ARBOS_VERSION_MULTI_CONSTRAINT_FIX {
+    if arbos_version >= ARBOS_VERSION_MULTI_CONSTRAINT_FIX {
         let internals = input.internals_mut();
         let arb_state = ctx
             .block
@@ -568,7 +574,7 @@ fn compute_actual_backlog_cost(
         }
     }
     let mut cost = legacy_actual_backlog_cost(ctx.block.current_gas_backlog(), gas_to_donate);
-    if arbos_version >= arb_ver::ARBOS_VERSION_50 {
+    if arbos_version >= ARBOS_VERSION_50 {
         // Matches the constraints-length read reserved in compute_backlog_update_cost.
         cost += STORAGE_READ_GAS;
     }

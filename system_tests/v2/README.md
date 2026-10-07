@@ -57,6 +57,7 @@ test-binary flags after `--`, and the job's log prints the command it ran.
 | `-systest.state-scheme` | Runs every test on `hash` or `path`. |
 | `-systest.matrix.state-scheme` | Runs each test once per listed scheme, e.g. `hash,path`. |
 | `-systest.dry-run` | Prints each scheduled run and why it would be skipped, then exits. |
+| `-systest.flaky` | Runs only quarantined tests, which are skipped otherwise. |
 
 `-args -h` lists every flag, with its default, its skips, and which tests
 `-systest.follower-exec` applies to.
@@ -135,6 +136,18 @@ runs in CI.
 Add a changelog fragment, as the [root AGENTS.md](../../AGENTS.md#changelog-fragments)
 describes. A new option documents its conflicts, panics, and non-obvious skips in
 its own doc comment, where `go doc` shows them.
+
+### Quarantining a flaky test
+
+A test whose name contains `Flaky` is quarantined. `TestRunner` skips it
+unless `-systest.flaky` is set. With that flag, `TestRunner` runs only
+quarantined tests. CI runs them in its `flaky` job. A failure there doesn't
+fail the run. The IDE wrappers run quarantined tests like any other.
+
+To quarantine a test, end its name with `Flaky`: rename `testRunX` to
+`testRunXFlaky`, or register it with `systest.Named("XFlaky")`. Remove the
+suffix to take it out of quarantine. To run it locally, pass
+`-args -systest.flaky -systest.tests=XFlaky`.
 
 ### Migrating a v1 test
 

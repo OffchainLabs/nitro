@@ -9,7 +9,6 @@ pub mod config;
 pub mod error;
 pub mod evm_api_impl;
 pub mod meter;
-pub mod multi_gas;
 pub mod pages;
 #[cfg(target_family = "wasm")]
 pub mod programs;

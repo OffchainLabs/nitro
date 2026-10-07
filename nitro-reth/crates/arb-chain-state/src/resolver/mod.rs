@@ -6,15 +6,20 @@
 //! recorded [`Preimages`] map natively, the `ReadPreImage` host-io in the
 //! machine — hence a trait.
 
+mod cache;
+mod oracle;
+
 use std::collections::HashMap;
 
 use alloy_primitives::B256;
 use arb_da_provider::{PreimageType, Preimages};
+pub use cache::CachingResolver;
+pub use oracle::OracleResolver;
 
 /// Serves preimages by hash, per hashing scheme.
 pub trait PreimageResolver {
     fn resolve_typed_preimage(
-        &self,
+        &mut self,
         preimage_type: PreimageType,
         hash: B256,
     ) -> Result<Vec<u8>, PreimageError>;
@@ -38,9 +43,20 @@ pub enum PreimageError {
     },
 }
 
+/// A `&mut R` resolves as `R` does, so a resolver can be lent to a walk.
+impl<R: PreimageResolver + ?Sized> PreimageResolver for &mut R {
+    fn resolve_typed_preimage(
+        &mut self,
+        preimage_type: PreimageType,
+        hash: B256,
+    ) -> Result<Vec<u8>, PreimageError> {
+        (**self).resolve_typed_preimage(preimage_type, hash)
+    }
+}
+
 impl PreimageResolver for Preimages {
     fn resolve_typed_preimage(
-        &self,
+        &mut self,
         preimage_type: PreimageType,
         hash: B256,
     ) -> Result<Vec<u8>, PreimageError> {
@@ -57,7 +73,7 @@ impl PreimageResolver for Preimages {
 /// A plain keccak bucket, all a storage walk needs; no other scheme.
 impl PreimageResolver for HashMap<B256, Vec<u8>> {
     fn resolve_typed_preimage(
-        &self,
+        &mut self,
         preimage_type: PreimageType,
         hash: B256,
     ) -> Result<Vec<u8>, PreimageError> {
@@ -71,16 +87,6 @@ impl PreimageResolver for HashMap<B256, Vec<u8>> {
             preimage_type,
             hash,
         })
-    }
-}
-
-impl<R: PreimageResolver> PreimageResolver for &R {
-    fn resolve_typed_preimage(
-        &self,
-        preimage_type: PreimageType,
-        hash: B256,
-    ) -> Result<Vec<u8>, PreimageError> {
-        (**self).resolve_typed_preimage(preimage_type, hash)
     }
 }
 
@@ -134,7 +140,7 @@ mod tests {
 
     #[test]
     fn a_flat_map_serves_keccak_preimages_only() {
-        let bucket = HashMap::from([(HASH, vec![7u8])]);
+        let mut bucket = HashMap::from([(HASH, vec![7u8])]);
 
         assert_eq!(
             bucket.resolve_typed_preimage(PreimageType::Keccak256, HASH),

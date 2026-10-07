@@ -111,23 +111,6 @@ fn receipt_to_expected_json(
         if let Some(b) = arb.l1_block_number {
             map.insert("l1BlockNumber".into(), json!(b));
         }
-        if let Some(mg) = &arb.multi_gas {
-            map.insert(
-                "multiGas".into(),
-                json!({
-                    "computation": mg.computation,
-                    "historyGrowth": mg.history_growth,
-                    "storageAccessRead": mg.storage_access_read,
-                    "storageAccessWrite": mg.storage_access_write,
-                    "storageGrowth": mg.storage_growth,
-                    "singleDim": mg.single_dim,
-                    "l2Calldata": mg.l2_calldata,
-                    "wasmComputation": mg.wasm_computation,
-                    "refund": mg.refund,
-                    "total": mg.total,
-                }),
-            );
-        }
     }
     if !receipt.logs.is_empty() {
         let logs: Vec<Value> = receipt.logs.iter().map(log_to_expected_json).collect();
