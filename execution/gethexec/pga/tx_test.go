@@ -30,6 +30,7 @@ type mockTx struct {
 	fee             priorityFeeFunc
 	expired         *bool // Validate reports the tx dropped; shared like the submission ctx, so tests can expire an in-heap entry
 	firstAppearance time.Time
+	size            int
 }
 
 var _ Tx = mockTx{}
@@ -46,6 +47,8 @@ func (m mockTx) ComputePgaPriority(baseFee *big.Int) bool {
 func (m mockTx) Validate() bool { return m.expired == nil || !*m.expired }
 
 func (m mockTx) GetFirstAppearance() time.Time { return m.firstAppearance }
+
+func (m mockTx) GetTxSize() int { return m.size }
 
 func TestPgaPriorityGetPriorityFoldsBoost(t *testing.T) {
 	p := &PGAState{}

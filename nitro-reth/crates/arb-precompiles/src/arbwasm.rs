@@ -37,12 +37,6 @@ pub fn create_arbwasm_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
 }
 
 fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResult {
-    if let Some(result) =
-        crate::check_precompile_version(ctx, arb_chainspec::arbos_version::ARBOS_VERSION_STYLUS)
-    {
-        return result;
-    }
-
     let gas_limit = input.gas;
 
     let call = match IArbWasm::ArbWasmCalls::abi_decode(input.data) {

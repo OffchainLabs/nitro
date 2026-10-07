@@ -34,13 +34,6 @@ pub fn create_arbfilteredtxmanager_precompile(ctx: Arc<ArbPrecompileCtx>) -> Dyn
 }
 
 fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResult {
-    if let Some(result) = crate::check_precompile_version(
-        ctx,
-        arb_chainspec::arbos_version::ARBOS_VERSION_TRANSACTION_FILTERING,
-    ) {
-        return result;
-    }
-
     let gas_limit = input.gas;
 
     // Value, read-only and delegate rejections are handled inside the inner

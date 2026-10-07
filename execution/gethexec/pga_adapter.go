@@ -43,3 +43,5 @@ func (i txQueueItem) Validate() bool {
 }
 
 func (i txQueueItem) GetFirstAppearance() time.Time { return i.firstAppearance }
+
+func (i txQueueItem) GetTxSize() int { return i.txSize }

@@ -46,12 +46,6 @@ pub fn create_arbnativetokenmanager_precompile(ctx: Arc<ArbPrecompileCtx>) -> Dy
 }
 
 fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResult {
-    if let Some(result) =
-        crate::check_precompile_version(ctx, arb_chainspec::arbos_version::ARBOS_VERSION_41)
-    {
-        return result;
-    }
-
     let mut gas_used = 0u64;
     let gas_limit = input.gas;
     crate::init_precompile_gas(&mut gas_used, ctx, input.data.len());
