@@ -74,7 +74,6 @@ func defaultExecConfig(t *testing.T, stateScheme containers.Option[StateScheme])
 	cfg.ParentChainReader = headerreader.TestConfig
 	cfg.ForwardingTarget = "null"
 	cfg.TxPreChecker.Strictness = gethexec.TxPreCheckerStrictnessNone
-	cfg.ExposeMultiGas = true
 	cfg.TransactionFiltering.EnableETHCallFilter = false // v1 parity
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("invalid exec config: %v", err)

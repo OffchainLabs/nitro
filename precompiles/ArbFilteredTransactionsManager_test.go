@@ -8,7 +8,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/ethereum/go-ethereum/arbitrum/multigas"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -32,7 +31,7 @@ func setupFilteredTransactionsHandles(
 
 	callCtx := testContext(caller, evm)
 	callCtx.gasSupplied = 100000
-	callCtx.gasUsed = multigas.ZeroGas()
+	callCtx.gasUsed = 0
 
 	state, err := arbosState.OpenArbosState(evm.StateDB, callCtx)
 	require.NoError(t, err)

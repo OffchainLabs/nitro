@@ -749,9 +749,8 @@ fn parse_sizes(stdout: &str) -> (usize, usize) {
     (in_len.parse().unwrap(), out_len.parse().unwrap())
 }
 
-/// Builds `arb-replay.wasm` in release mode (the profile we ship) and returns its
-/// bytes with the machine host ABI applied. Tests run in parallel, so nothing is
-/// written back to disk for another test to read mid-write.
+/// Builds `arb-replay.wasm` in release mode (the profile we ship) and returns
+/// it with the machine host ABI applied.
 fn build_wasm() -> Vec<u8> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let workspace_root = manifest_dir.parent().unwrap().parent().unwrap();

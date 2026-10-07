@@ -41,38 +41,54 @@ func withTransactionFeed(mutate ...func(*transactionfeed.ServerConfig)) systest.
 }
 
 func feedServer(env *systest.Env) *transactionfeed.Server {
-	server := env.L2.ExecNode.TransactionFeedServer
+	return nodeFeedServer(env, env.L2)
+}
+
+func nodeFeedServer(env *systest.Env, node *systest.L2Handle) *transactionfeed.Server {
+	server := node.ExecNode.TransactionFeedServer
 	env.NotNil(server, "TransactionFeedServer was not constructed")
 	return server
 }
 
 func dialTransactionFeed(env *systest.Env) net.Conn {
-	conn, _, _, err := ws.Dialer{}.Dial(env.Ctx, fmt.Sprintf("ws://%s/", feedServer(env).ListenerAddr()))
+	return dialFeedServer(env, feedServer(env))
+}
+
+func dialFeedServer(env *systest.Env, server *transactionfeed.Server) net.Conn {
+	conn, _, _, err := ws.Dialer{}.Dial(env.Ctx, fmt.Sprintf("ws://%s/", server.ListenerAddr()))
 	env.Require(err, "dial transaction feed")
 	return conn
 }
 
 func waitForFeedClients(env *systest.Env, want int32) {
-	server := feedServer(env)
+	waitForServerClients(env, feedServer(env), want)
+}
+
+func waitForServerClients(env *systest.Env, server *transactionfeed.Server, want int32) {
 	env.WaitFor(fmt.Sprintf("transaction feed to have %d client(s)", want), func() bool {
 		return server.ClientCount() == want
 	})
 }
 
-// feedClient records every message the sequencer's transaction feed sends it.
+// feedClient records every message a transaction feed server sends it.
 type feedClient struct {
 	env      *systest.Env
+	server   *transactionfeed.Server
 	conn     net.Conn
 	mu       sync.Mutex
 	received []*transactionfeed.TransactionFeedMessage
 	err      error
 }
 
-// openFeedClient dials the feed and reads it in a plain goroutine until a read fails. env.Go
+func openFeedClient(env *systest.Env) *feedClient {
+	return openServerFeedClient(env, feedServer(env))
+}
+
+// openServerFeedClient dials server and reads it in a plain goroutine until a read fails. env.Go
 // would report the error from closing the conn at the end of a scenario as a failure. The caller
 // closes the client.
-func openFeedClient(env *systest.Env) *feedClient {
-	c := &feedClient{env: env, conn: dialTransactionFeed(env)}
+func openServerFeedClient(env *systest.Env, server *transactionfeed.Server) *feedClient {
+	c := &feedClient{env: env, server: server, conn: dialFeedServer(env, server)}
 	go func() {
 		for {
 			data, err := wsutil.ReadServerBinary(c.conn)
@@ -95,8 +111,13 @@ func openFeedClient(env *systest.Env) *feedClient {
 
 // startFeedClient opens the scenario's only feed client and waits for the server to register it.
 func startFeedClient(env *systest.Env) *feedClient {
-	c := openFeedClient(env)
-	waitForFeedClients(env, 1)
+	return startNodeFeedClient(env, env.L2)
+}
+
+// startNodeFeedClient opens the only client of node's feed and waits for the server to register it.
+func startNodeFeedClient(env *systest.Env, node *systest.L2Handle) *feedClient {
+	c := openServerFeedClient(env, nodeFeedServer(env, node))
+	waitForServerClients(env, c.server, 1)
 	return c
 }
 
@@ -156,6 +177,19 @@ func (c *feedClient) requireExactly(want map[common.Hash]int) {
 	}
 	c.mu.Unlock()
 	env.Equal(expected, got, "transaction feed deliveries per tx hash")
+}
+
+// requireNone fails if the client received anything before a sentinel broadcast straight to its server.
+func (c *feedClient) requireNone() {
+	sentinel := common.HexToHash("0x5e")
+	c.server.BroadcastTransaction(&transactionfeed.TransactionFeedMessage{
+		Version:     transactionfeed.TransactionFeedV1,
+		Transaction: transactionfeed.IncludedTransaction{TxHash: sentinel.Hex()},
+	})
+	c.awaitOne(sentinel)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.env.Len(c.received, 1, "transaction feed messages besides the sentinel")
 }
 
 func isInternalTx(m *transactionfeed.TransactionFeedMessage) bool {
