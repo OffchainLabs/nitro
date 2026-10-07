@@ -49,10 +49,9 @@ pub trait WavmioOracle {
     fn set_last_block_hash(&mut self, hash: B256);
     fn set_send_root(&mut self, root: B256);
 
-    /// Parent-chain inputs the validator sets next to the global state
-    /// (arbitrator `GetParentChainInput`, opcode 0x8033): the target block MEL
-    /// extracts up to, and the MEL config contract address.
+    /// The parent-chain block MEL reads up to, set by the block validator.
     fn target_block_hash(&mut self) -> B256;
+    /// The MEL config contract's address, set by the block validator.
     fn mel_config_address(&mut self) -> Address;
 
     fn inbox_position(&mut self) -> u64;
