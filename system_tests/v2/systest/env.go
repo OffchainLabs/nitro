@@ -539,6 +539,8 @@ func (e *Env) Cleanup(fn func()) {
 		return
 	}
 	e.asyncMu.Unlock()
+	// Unlike a dead write in guarded, fn isn't dropped, because dropping it
+	// would leak whatever it releases.
 	fn()
 }
 
