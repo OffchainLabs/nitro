@@ -46,5 +46,4 @@ Never use `time.Sleep` or a hand-rolled retry loop to wait. Every wait stops whe
 ## Pitfalls
 
 - Registration panics fail every test binary that imports the package. After changing options, run `go test -tags systest ./system_tests/v2/systest -run TestRunner -v -args -systest.dry-run`.
-- The L1 is an upstream geth process, so `env.L1.Backend` and `env.L1.Stack` are nil and `env.L1.ReorgTo` fails unless the test has `WithInProcessL1()`.
 - A new `Env` or handle method calls `t.Helper()`, fails through `env` assertions, and guards with `requireL1` or `requireFollower`.

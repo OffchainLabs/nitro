@@ -50,7 +50,7 @@ That test moves the L1 across Osaka's BPO1 fork, so it skips under any other
 preset, and a skip still prints `ok` and exits 0.
 
 System tests v2 (`system_tests/v2`) honor `NITRO_TEST_L1_FORK` and
-`NITRO_TEST_L1_GETH` the same way, except in a test with `WithInProcessL1()`.
+`NITRO_TEST_L1_GETH` the same way.
 
 Each test that starts an external L1 logs which preset and binary it used:
 

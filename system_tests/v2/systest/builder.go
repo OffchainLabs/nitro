@@ -51,7 +51,6 @@ type builder struct {
 	exclusive        bool
 	addressFilter    bool
 
-	inProcessL1          bool
 	requiredL1Fork       containers.Option[forks.Fork]
 	l1GenesisOverrides   map[string]any
 	validation           bool
@@ -118,14 +117,11 @@ func (b *builder) validate() {
 	if b.chainTipRecorder && !b.validates() {
 		panic("systest: WithChainTipBlockRecorder requires a validating node")
 	}
-	if b.inProcessL1 && b.topology == TopologyL2Only {
-		panic("systest: WithInProcessL1 requires a parent chain")
-	}
 	if b.requiredL1Fork.IsSome() && b.topology == TopologyL2Only {
 		panic("systest: RequireL1Fork requires a parent chain")
 	}
-	if b.l1GenesisOverrides != nil && (b.topology == TopologyL2Only || b.inProcessL1) {
-		panic("systest: WithL1GenesisOverrides requires an external parent chain")
+	if b.l1GenesisOverrides != nil && b.topology == TopologyL2Only {
+		panic("systest: WithL1GenesisOverrides requires a parent chain")
 	}
 	hasFollowerTopology := b.topology == TopologyMultiNode || b.topology == TopologyStakingValidation
 	if hasFollowerTopology != (len(b.followers) > 0) {
@@ -186,7 +182,7 @@ func (b *builder) shouldSkip(sp scheduleParams) string {
 		want := b.requiredL1Fork.Unwrap()
 		// An unresolvable L1 fork fails the test in createL1Chain. A skip would hide the bad
 		// value. A panic here would stop every test in the binary.
-		if got, err := l1ForkFor(b.inProcessL1); err == nil && got != want {
+		if got, err := externall1.ForkFromEnv(); err == nil && got != want {
 			return fmt.Sprintf("requires the %s L1 preset, got %s", externall1.ForkName(want), externall1.ForkName(got))
 		}
 	}
@@ -270,7 +266,6 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		ExposeRPC:          b.exposeRPC,
 		AddressFilter:      b.addressFilter,
 		arbOSInit:          b.arbOSInit,
-		InProcessL1:        b.inProcessL1,
 		l1GenesisOverrides: b.l1GenesisOverrides,
 		Validate:           b.validation,
 		ChainTipRecorder:   b.usesChainTipRecorder(),

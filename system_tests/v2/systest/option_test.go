@@ -338,10 +338,8 @@ func TestParentChainOptionsPanicWithoutOne(t *testing.T) {
 		opts []TestOption
 		want string
 	}{
-		{"WithInProcessL1 on L2-only", []TestOption{WithInProcessL1()}, "WithInProcessL1 requires a parent chain"},
 		{"RequireL1Fork on L2-only", []TestOption{RequireL1Fork(forks.Amsterdam)}, "RequireL1Fork requires a parent chain"},
-		{"WithL1GenesisOverrides on L2-only", []TestOption{overrides}, "requires an external parent chain"},
-		{"WithL1GenesisOverrides in-process", []TestOption{WithL1(), WithInProcessL1(), overrides}, "requires an external parent chain"},
+		{"WithL1GenesisOverrides on L2-only", []TestOption{overrides}, "WithL1GenesisOverrides requires a parent chain"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -360,21 +358,18 @@ func TestRequireL1ForkSkipsOtherPresets(t *testing.T) {
 	cases := []struct {
 		name     string
 		envFork  string
-		opts     []TestOption
 		wantSkip bool
 	}{
-		{"matching preset", "amsterdam", nil, false},
-		{"other preset", "osaka", nil, true},
-		{"in-process is Amsterdam", "osaka", []TestOption{WithInProcessL1()}, false},
-		{"unknown preset", "bogus", nil, false},
+		{"matching preset", "amsterdam", false},
+		{"other preset", "osaka", true},
+		{"unknown preset", "bogus", false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Setenv("NITRO_TEST_L1_FORK", c.envFork)
 			b := newBuilder()
-			for _, o := range append([]TestOption{WithL1(), RequireL1Fork(forks.Amsterdam)}, c.opts...) {
-				o(b)
-			}
+			WithL1()(b)
+			RequireL1Fork(forks.Amsterdam)(b)
 			if got := b.shouldSkip(scheduleParams{AllCategories: true}); (got != "") != c.wantSkip {
 				t.Fatalf("shouldSkip = %q, want a skip: %v", got, c.wantSkip)
 			}

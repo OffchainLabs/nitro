@@ -123,8 +123,6 @@ type Spec struct {
 	AddressFilter bool
 	// arbOSInit seeds ArbOS init params into the L2 genesis. Nil = defaults.
 	arbOSInit *params.ArbOSInit
-	// InProcessL1 runs the parent chain in-process instead of as upstream geth.
-	InProcessL1 bool
 	// l1GenesisOverrides merges into the external L1's genesis chain config.
 	l1GenesisOverrides map[string]any
 	// Validate requests block validation (JIT) for this node.

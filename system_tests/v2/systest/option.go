@@ -372,17 +372,10 @@ func WithL1() TestOption {
 	}
 }
 
-// WithInProcessL1 runs the parent chain as the nitro fork's geth inside the
-// test binary, on Amsterdam, instead of the pinned upstream geth. It ignores
-// NITRO_TEST_L1_FORK and exists for L1Handle.ReorgTo. Panics on an L2-only test.
-func WithInProcessL1() TestOption {
-	return func(b *builder) { b.inProcessL1 = true }
-}
-
 // WithL1GenesisOverrides merges overrides into the external L1's genesis chain
 // config, on top of the preset's forkScheduleOverrides in l1-forks.json. The
 // test wins per key, and a nil value deletes the key. Later calls win per key
-// too. Panics on an L2-only test or with WithInProcessL1.
+// too. Panics on an L2-only test.
 func WithL1GenesisOverrides(overrides map[string]any) TestOption {
 	return func(b *builder) {
 		if b.l1GenesisOverrides == nil {
@@ -392,8 +385,7 @@ func WithL1GenesisOverrides(overrides map[string]any) TestOption {
 	}
 }
 
-// RequireL1Fork skips the test unless the parent chain runs fork's preset:
-// NITRO_TEST_L1_FORK on an external L1, and Amsterdam under WithInProcessL1.
+// RequireL1Fork skips the test unless NITRO_TEST_L1_FORK selects fork's preset.
 // Panics on an L2-only test. When the L1 fork can't be resolved, the test
 // runs and fails when it builds the L1.
 func RequireL1Fork(fork forks.Fork) TestOption {
