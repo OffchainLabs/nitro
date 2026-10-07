@@ -28,7 +28,6 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
-	"github.com/stretchr/testify/require"
 
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi"
@@ -373,7 +372,6 @@ func ExecConfigDefaultTest(t *testing.T, stateScheme string) *gethexec.Config {
 	config.ParentChainReader = headerreader.TestConfig
 	config.ForwardingTarget = "null"
 	config.TxPreChecker.Strictness = gethexec.TxPreCheckerStrictnessNone
-	config.ExposeMultiGas = true
 	config.TransactionFiltering = gethexec.TestTransactionFilteringConfig
 	config.StylusTarget.AllowOffchainActivation = true
 
@@ -509,7 +507,6 @@ func (b *NodeBuilder) DefaultConfig(t *testing.T, withL1 bool) *NodeBuilder {
 	if withL1 {
 		b.isSequencer = true
 		b.nodeConfig = arbnode.ConfigDefaultL1Test()
-		b.nodeConfig.MessageExtraction.Enable = *testflag.MelFlag
 	} else {
 		b.nodeConfig = arbnode.ConfigDefaultL2Test()
 	}
@@ -729,36 +726,6 @@ func (b *NodeBuilder) WithTakeOwnership(takeOwnership bool) *NodeBuilder {
 	return b
 }
 
-func (b *NodeBuilder) waitForMelToReadInitMsg(t *testing.T, tc *TestClient) {
-	t.Helper()
-	if tc.ConsensusNode.MessageExtractor == nil {
-		return
-	}
-	timeout := time.NewTimer(time.Minute)
-	defer timeout.Stop()
-	tick := time.NewTicker(100 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		count, err := tc.ConsensusNode.TxStreamer.GetMessageCount()
-		Require(t, err)
-		if count > 0 {
-			return
-		}
-		select {
-		case <-tick.C:
-		case <-timeout.C:
-			t.Fatal("timed out waiting for MEL to read init message")
-		}
-	}
-}
-
-// batchProgressSource reports how far a node has read the parent chain's posted batches. The
-// legacy InboxTracker and the MEL message extractor both satisfy it.
-type batchProgressSource interface {
-	GetBatchCount() (uint64, error)
-	GetBatchMessageCount(seqNum uint64) (arbutil.MessageIndex, error)
-}
-
 // waitForNodeToCatchUpWithParentChain blocks until the node has executed every
 // message from the batches already posted to the parent chain. A node built on
 // a parent chain that already holds batches starts behind and catches up in the
@@ -767,18 +734,7 @@ type batchProgressSource interface {
 func (b *NodeBuilder) waitForNodeToCatchUpWithParentChain(t *testing.T) {
 	t.Helper()
 	node := b.L2.ConsensusNode
-	if node == nil || b.L1 == nil || b.addresses == nil {
-		return
-	}
-	// Under MEL the message extractor replaces the inbox tracker, so read whichever is wired.
-	// Keying only off InboxTracker silently skipped the wait for every MEL node.
-	var batches batchProgressSource
-	switch {
-	case node.InboxTracker != nil:
-		batches = node.InboxTracker
-	case node.MessageExtractor != nil:
-		batches = node.MessageExtractor
-	default:
+	if node == nil || node.InboxTracker == nil || b.L1 == nil || b.addresses == nil {
 		return
 	}
 	// The target has to come from the parent chain; the node's own batch count
@@ -794,11 +750,11 @@ func (b *NodeBuilder) waitForNodeToCatchUpWithParentChain(t *testing.T) {
 
 	deadline := time.Now().Add(time.Minute)
 	for {
-		trackedBatches, err := batches.GetBatchCount()
+		trackedBatches, err := node.InboxTracker.GetBatchCount()
 		Require(t, err)
 		var targetMessage, executedMessage arbutil.MessageIndex
 		if trackedBatches >= targetBatch {
-			targetMessage, err = batches.GetBatchMessageCount(targetBatch - 1)
+			targetMessage, err = node.InboxTracker.GetBatchMessageCount(targetBatch - 1)
 			Require(t, err)
 			head, err := b.L2.ExecNode.ExecEngine.HeadMessageIndex()
 			Require(t, err)
@@ -836,11 +792,9 @@ func (b *NodeBuilder) Build(t *testing.T) func() {
 		if b.withReferenceDAProvider {
 			b.setupReferenceDAServer(t)
 		}
-		cleanup := b.BuildL2OnL1(t)
-		return cleanup
+		return b.BuildL2OnL1(t)
 	}
-	cleanup := b.BuildL2(t)
-	return cleanup
+	return b.BuildL2(t)
 }
 
 type testCollection struct {
@@ -1232,8 +1186,6 @@ func (b *NodeBuilder) BuildL3OnL2(t *testing.T) func() {
 		b.NoHistoryIndexDelay,
 	)
 
-	b.waitForMelToReadInitMsg(t, b.L3)
-
 	return func() {
 		b.L3.cleanup()
 	}
@@ -1268,8 +1220,6 @@ func (b *NodeBuilder) BuildL2OnL1(t *testing.T) func() {
 		b.TrieNoAsyncFlush,
 		b.NoHistoryIndexDelay,
 	)
-
-	b.waitForMelToReadInitMsg(t, b.L2)
 
 	b.waitForNodeToCatchUpWithParentChain(t)
 
@@ -1408,7 +1358,6 @@ func (b *NodeBuilder) BuildL2(t *testing.T) func() {
 
 	b.L2.ExecNode = execNode
 	b.L2.cleanup = cleanup
-	b.waitForMelToReadInitMsg(t, b.L2)
 	return func() {
 		if b.WithPrestateTracerChecks {
 			Require(t, CheckPrestateTracer(b.L2.ctx, b.L2.ExecNode.Backend.BlockChain(), b.L2.Client.Client()))
@@ -1503,7 +1452,6 @@ func build2ndNode(
 ) (*TestClient, func()) {
 	if params.nodeConfig == nil {
 		params.nodeConfig = arbnode.ConfigDefaultL1NonSequencerTest()
-		params.nodeConfig.MessageExtraction.Enable = firstNodeNodeConfig.MessageExtraction.Enable
 	}
 	if params.anyTrustConfig != nil {
 		params.nodeConfig.DA.AnyTrust = *params.anyTrustConfig
@@ -2339,7 +2287,7 @@ func createNonL1BlockChainWithStackConfig(
 		}
 	}
 	coreCacheConfig := gethexec.DefaultCacheConfigWithExtraFor(&execConfig.Caching, trieNoAsyncFlush, noHistoryIndexDelay)
-	blockchain, err := gethexec.WriteOrTestBlockChain(executionDB, coreCacheConfig, initReader, chainConfig, arbOSInit, nil, initMessage, &gethexec.ConfigDefault.TxIndexer, 0, execConfig.ExposeMultiGas)
+	blockchain, err := gethexec.WriteOrTestBlockChain(executionDB, coreCacheConfig, initReader, chainConfig, arbOSInit, nil, initMessage, &gethexec.ConfigDefault.TxIndexer, 0)
 	Require(t, err)
 
 	return info, stack, executionDB, consensusDB, blockchain
@@ -2642,7 +2590,7 @@ func Create2ndNodeWithConfig(
 		tracer, err = tracers.LiveDirectory.New(execConfig.VmTrace.TracerName, json.RawMessage(execConfig.VmTrace.JSONConfig))
 		Require(t, err)
 	}
-	blockchain, err := gethexec.WriteOrTestBlockChain(executionDB, coreCacheConfig, initReader, chainConfig, nil, tracer, initMessage, &execConfig.TxIndexer, 0, execConfig.ExposeMultiGas)
+	blockchain, err := gethexec.WriteOrTestBlockChain(executionDB, coreCacheConfig, initReader, chainConfig, nil, tracer, initMessage, &execConfig.TxIndexer, 0)
 	Require(t, err)
 
 	AddValNodeIfNeeded(t, ctx, nodeConfig, true, "", valnodeConfig.Wasm.RootPath)
@@ -3282,111 +3230,6 @@ func confirmLatestBlock(ctx context.Context, t *testing.T, l1Info *BlockchainTes
 	for i := 0; i < 32; i++ {
 		SendWaitTestTransactions(t, ctx, backend, []*types.Transaction{
 			l1Info.PrepareTx("Faucet", "Faucet", 30000, big.NewInt(1e12), nil),
-		})
-	}
-}
-
-func getLookupL2Tx(t *testing.T, ctx context.Context, delayedBridge *arbnode.DelayedBridge) func(*types.Receipt) *types.Transaction {
-	return func(l1Receipt *types.Receipt) *types.Transaction {
-		messages, err := delayedBridge.LookupMessagesInRange(ctx, l1Receipt.BlockNumber, l1Receipt.BlockNumber, nil)
-		Require(t, err)
-		if len(messages) == 0 {
-			Fatal(t, "didn't find message for submission")
-		}
-		var submissionTxs []*types.Transaction
-		msgTypes := map[uint8]bool{
-			arbostypes.L1MessageType_SubmitRetryable: true,
-			arbostypes.L1MessageType_EthDeposit:      true,
-			arbostypes.L1MessageType_L2Message:       true,
-		}
-		txTypes := map[uint8]bool{
-			types.ArbitrumSubmitRetryableTxType: true,
-			types.ArbitrumDepositTxType:         true,
-			types.ArbitrumContractTxType:        true,
-		}
-		for _, message := range messages {
-			if !msgTypes[message.Message.Header.Kind] {
-				continue
-			}
-			txs, buildOnError, err := arbos.ParseL2Transactions(message.Message, chaininfo.ArbitrumDevTestChainConfig().ChainID, params.MaxDebugArbosVersionSupported)
-			Require(t, err)
-			require.True(t, buildOnError)
-			for _, tx := range txs {
-				if txTypes[tx.Type()] {
-					submissionTxs = append(submissionTxs, tx)
-				}
-			}
-		}
-		if len(submissionTxs) != 1 {
-			Fatal(t, "expected 1 tx from submission, found", len(submissionTxs))
-		}
-		return submissionTxs[0]
-	}
-}
-
-func retryableSetup(t *testing.T, modifyNodeConfig ...func(*NodeBuilder)) (
-	*NodeBuilder,
-	*bridgegen.Inbox,
-	func(*types.Receipt) *types.Transaction,
-	context.Context,
-	func(),
-) {
-	ctx, cancel := context.WithCancel(context.Background())
-	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
-	for _, f := range modifyNodeConfig {
-		f(builder)
-	}
-
-	builder.nodeConfig.MessageExtraction.Enable = false
-	builder.nodeConfig.BlockValidator.Enable = false
-	builder.nodeConfig.Staker.Enable = true
-	builder.nodeConfig.BatchPoster.Enable = true
-	builder.nodeConfig.ParentChainReader.Enable = true
-	builder.nodeConfig.ParentChainReader.OldHeaderTimeout = 10 * time.Minute
-
-	builder.execConfig.Sequencer.MaxRevertGasReject = 0
-
-	cleanup := builder.Build(t)
-
-	builder.L2Info.GenerateAccount("User2")
-	builder.L2Info.GenerateAccount("Beneficiary")
-	builder.L2Info.GenerateAccount("Burn")
-
-	delayedInbox, err := bridgegen.NewInbox(builder.L1Info.GetAddress("Inbox"), builder.L1.Client)
-	Require(t, err)
-	delayedBridge, err := arbnode.NewDelayedBridge(builder.L1.Client, builder.L1Info.GetAddress("Bridge"), 0)
-	Require(t, err)
-
-	lookupL2Tx := getLookupL2Tx(t, ctx, delayedBridge)
-	// burn some gas so that the faucet's Callvalue + Balance never exceeds a uint256
-	discard := arbmath.BigMul(big.NewInt(1e12), big.NewInt(1e12))
-	builder.L2.TransferBalance(t, "Faucet", "Burn", discard, builder.L2Info)
-
-	teardown := func() {
-
-		// check the integrity of the RPC
-		blockNum, err := builder.L2.Client.BlockNumber(ctx)
-		Require(t, err, "failed to get L2 block number")
-		for number := uint64(0); number < blockNum; number++ {
-			block, err := builder.L2.Client.BlockByNumber(ctx, arbmath.UintToBig(number))
-			Require(t, err, "failed to get L2 block", number, "of", blockNum)
-			if block.Number().Uint64() != number {
-				Fatal(t, "block number mismatch", number, block.Number().Uint64())
-			}
-		}
-
-		cancel()
-
-		cleanup()
-	}
-	return builder, delayedInbox, lookupL2Tx, ctx, teardown
-}
-
-func waitForL1DelayBlocks(t *testing.T, builder *NodeBuilder) {
-	// sending l1 messages creates l1 blocks.. make enough to get that delayed inbox message in
-	for i := 0; i < 30; i++ {
-		builder.L1.SendWaitTestTransactions(t, []*types.Transaction{
-			builder.L1Info.PrepareTx("Faucet", "User", 30000, big.NewInt(1e12), nil),
 		})
 	}
 }

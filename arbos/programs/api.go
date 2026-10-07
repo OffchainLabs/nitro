@@ -10,7 +10,6 @@ import (
 	"github.com/holiman/uint256"
 
 	"github.com/ethereum/go-ethereum/arbitrum/filter"
-	"github.com/ethereum/go-ethereum/arbitrum/multigas"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -75,14 +74,12 @@ func newApiClosures(
 	chainConfig := evm.ChainConfig()
 
 	getBytes32 := func(key common.Hash) (common.Hash, uint64) {
-		mgCost := vm.WasmStateLoadCost(db, actingAddress, key)
-		scope.Contract.UsedMultiGas.SaturatingAddInto(mgCost)
-		return db.GetState(actingAddress, key), mgCost.SingleGas()
+		cost := vm.WasmStateLoadCost(db, actingAddress, key)
+		return db.GetState(actingAddress, key), cost
 	}
 	setTrieSlots := func(data []byte, gasLeft *uint64) apiStatus {
 		isOutOfGas := false
 		recording := db.Recording()
-		multiGas := multigas.ZeroGas()
 		for len(data) > 0 {
 			key := common.BytesToHash(data[:32])
 			value := common.BytesToHash(data[32:64])
@@ -92,8 +89,7 @@ func newApiClosures(
 				return WriteProtection
 			}
 
-			costMultiGas := vm.WasmStateStoreCost(db, actingAddress, key, value)
-			cost := costMultiGas.SingleGas()
+			cost := vm.WasmStateStoreCost(db, actingAddress, key, value)
 			if cost > *gasLeft {
 				*gasLeft = 0
 				isOutOfGas = true
@@ -103,7 +99,6 @@ func newApiClosures(
 				break
 			}
 			*gasLeft -= cost
-			multiGas.SaturatingAddInto(costMultiGas)
 			db.SetState(actingAddress, key, value)
 		}
 		if isOutOfGas || *gasLeft == 0 {
@@ -113,7 +108,6 @@ func newApiClosures(
 				return OutOfGas
 			}
 		}
-		scope.Contract.UsedMultiGas.SaturatingAddInto(multiGas)
 		return Success
 	}
 	getTransientBytes32 := func(key common.Hash) common.Hash {
@@ -145,11 +139,10 @@ func newApiClosures(
 		}
 
 		// computes makeCallVariantGasCallEIP2929 and gasCall/gasDelegateCall/gasStaticCall
-		mgCost, err := vm.WasmCallCost(db, contract, value, gasLeft)
+		baseCost, err := vm.WasmCallCost(db, contract, value, gasLeft)
 		if err != nil {
 			return nil, gasLeft, err
 		}
-		baseCost := mgCost.SingleGas()
 
 		// apply the 63/64ths rule
 		startGas := arbmath.SaturatingUSub(gasLeft, baseCost) * 63 / 64
@@ -166,9 +159,8 @@ func newApiClosures(
 		}
 
 		var (
-			ret            []byte
-			returnGas      vm.GasBudget
-			returnMultiGas multigas.MultiGas
+			ret       []byte
+			returnGas vm.GasBudget
 		)
 
 		db.TouchAddress(&filter.FilteredAddressWithReason{Address: contract, FilterReason: filter.FilterReason{Reason: filter.ReasonCallTarget, EventRuleMatch: nil}})
@@ -183,19 +175,16 @@ func newApiClosures(
 		// activates.
 		switch opcode {
 		case vm.CALL:
-			ret, returnGas, returnMultiGas, err = evm.Call(scope.Contract.Address(), contract, input, vm.NewGasBudget(gas, 0), value)
+			ret, returnGas, err = evm.Call(scope.Contract.Address(), contract, input, vm.NewGasBudget(gas, 0), value)
 		case vm.DELEGATECALL:
-			ret, returnGas, returnMultiGas, err = evm.DelegateCall(scope.Contract.Caller(), scope.Contract.Address(), contract, input, vm.NewGasBudget(gas, 0), scope.Contract.Value())
+			ret, returnGas, err = evm.DelegateCall(scope.Contract.Caller(), scope.Contract.Address(), contract, input, vm.NewGasBudget(gas, 0), scope.Contract.Value())
 		case vm.STATICCALL:
-			ret, returnGas, returnMultiGas, err = evm.StaticCall(scope.Contract.Address(), contract, input, vm.NewGasBudget(gas, 0))
+			ret, returnGas, err = evm.StaticCall(scope.Contract.Address(), contract, input, vm.NewGasBudget(gas, 0))
 		default:
 			panic("unsupported call type: " + opcode.String())
 		}
 
 		evm.SetReturnData(ret)
-
-		mgCost.SaturatingAddInto(returnMultiGas)
-		scope.Contract.UsedMultiGas.SaturatingAddInto(mgCost)
 
 		cost := arbmath.SaturatingUAdd(baseCost, arbmath.SaturatingUSub(gas, returnGas.RegularGas))
 
@@ -233,32 +222,28 @@ func newApiClosures(
 			return zeroAddr, nil, gas, vm.ErrOutOfGas
 		}
 		gas -= baseCost
-		// Charge for contract creation as computation gas
-		scope.Contract.UsedMultiGas.SaturatingAddInto(multigas.ComputationGas(baseCost))
 
 		// apply the 63/64ths rule
 		one64th := gas / 64
 		gas -= one64th
 
 		var (
-			res            []byte
-			addr           common.Address // zero on failure
-			returnGas      vm.GasBudget
-			returnMultiGas multigas.MultiGas
-			suberr         error
+			res       []byte
+			addr      common.Address // zero on failure
+			returnGas vm.GasBudget
+			suberr    error
 		)
 
 		// The zero state-gas reservoir is only valid below ArbOS
 		// params.ArbosVersion_Amsterdam; see the EIP-8037 comment in doCall.
 		if opcode == vm.CREATE {
-			res, addr, returnGas, returnMultiGas, suberr = evm.Create(contract.Address(), code, vm.NewGasBudget(gas, 0), endowment)
+			res, addr, returnGas, suberr = evm.Create(contract.Address(), code, vm.NewGasBudget(gas, 0), endowment)
 		} else {
-			res, addr, returnGas, returnMultiGas, suberr = evm.Create2(contract.Address(), code, vm.NewGasBudget(gas, 0), endowment, salt)
+			res, addr, returnGas, suberr = evm.Create2(contract.Address(), code, vm.NewGasBudget(gas, 0), endowment, salt)
 		}
 		if suberr != nil {
 			addr = zeroAddr
 		}
-		scope.Contract.UsedMultiGas.SaturatingAddInto(returnMultiGas)
 
 		// This matches geth behavior of doing an exact error comparison instead of errors.Is
 		// See e.g. EVM's create method or the opCreate function for references of how geth checks this
@@ -275,11 +260,6 @@ func newApiClosures(
 			return vm.ErrWriteProtection
 		}
 
-		numTopics := uint64(len(topics))
-		dataBytes := uint64(len(data))
-		mgCost := vm.WasmLogCost(numTopics, dataBytes)
-		scope.Contract.UsedMultiGas.SaturatingAddInto(mgCost)
-
 		event := &types.Log{
 			Address:     actingAddress,
 			Topics:      topics,
@@ -292,25 +272,22 @@ func newApiClosures(
 	}
 	accountBalance := func(address common.Address) (common.Hash, uint64) {
 		cost := vm.WasmAccountTouchCost(chainConfig, evm.StateDB, address, false)
-		scope.Contract.UsedMultiGas.SaturatingAddInto(cost)
 		balance := evm.StateDB.GetBalance(address)
-		return balance.Bytes32(), cost.SingleGas()
+		return balance.Bytes32(), cost
 	}
 	accountCode := func(address common.Address, gas uint64) ([]byte, uint64) {
 		// In the future it'll be possible to know the size of a contract before loading it.
 		// For now, require the worst case before doing the load.
 
 		cost := vm.WasmAccountTouchCost(chainConfig, evm.StateDB, address, true)
-		scope.Contract.UsedMultiGas.SaturatingAddInto(cost)
-		if gas < cost.SingleGas() {
-			return []byte{}, cost.SingleGas()
+		if gas < cost {
+			return []byte{}, cost
 		}
-		return evm.StateDB.GetCode(address), cost.SingleGas()
+		return evm.StateDB.GetCode(address), cost
 	}
 	accountCodehash := func(address common.Address) (common.Hash, uint64) {
 		cost := vm.WasmAccountTouchCost(chainConfig, evm.StateDB, address, false)
-		scope.Contract.UsedMultiGas.SaturatingAddInto(cost)
-		return evm.StateDB.GetCodeHash(address), cost.SingleGas()
+		return evm.StateDB.GetCodeHash(address), cost
 	}
 	addPages := func(pages uint16) uint64 {
 		// Pages are added before the limit check. The CallProgram defer in

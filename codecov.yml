@@ -219,14 +219,3 @@ component_management:
         # Autonomous auctioneer binary and bidder client binary
         - cmd/autonomous-auctioneer/**
         - cmd/bidder-client/**
-    - component_id: module_mel
-      name: MEL
-      paths:
-        # Message Execution Layer core types and state on the consensus node
-        - arbnode/mel/**
-        # MEL replay program (delayed-message DB, state derivation under replay)
-        - mel-replay/**
-        # WASM I/O shim for the MEL replay binary
-        - melwavmio/**
-        # MEL replay binary entry point
-        - cmd/mel-replay/**

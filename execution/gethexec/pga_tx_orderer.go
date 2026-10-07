@@ -21,6 +21,7 @@ var (
 	pgaRoundsCompletedCounter          = metrics.NewRegisteredCounter("arb/sequencer/pga/rounds/completed", nil)
 	pgaRoundsTxExhaustedCounter        = metrics.NewRegisteredCounter("arb/sequencer/pga/rounds/txexhausted", nil)
 	pgaRoundsBlockFilledCounter        = metrics.NewRegisteredCounter("arb/sequencer/pga/rounds/blockfilled", nil)
+	pgaRoundsBlockSizeFilledCounter    = metrics.NewRegisteredCounter("arb/sequencer/pga/rounds/blocksizefilled", nil)
 	pgaRoundsDeadlineReachedCounter    = metrics.NewRegisteredCounter("arb/sequencer/pga/rounds/deadlinereached", nil)
 	pgaRoundExecutionDurationHistogram = metrics.NewRegisteredHistogram("arb/sequencer/pga/rounds/executionduration", nil, metrics.NewBoundedHistogramSample())
 	// Transaction Metrics
@@ -43,17 +44,19 @@ type pgaTxOrderer struct {
 	mempool  *pga.Mempool[txQueueItem]
 	schedule *pga.Schedule
 
-	roundsPerBlock uint
+	roundsPerBlock      uint
+	sizePenaltyExponent uint
 }
 
 var _ txOrderer = (*pgaTxOrderer)(nil)
 
-func NewPGATxOrderer(ctx context.Context, seq txOrdererSequencer, config txOrdererConfig, roundsPerBlock uint) *pgaTxOrderer {
+func NewPGATxOrderer(ctx context.Context, seq txOrdererSequencer, config txOrdererConfig, pgaConfig PGAConfig) *pgaTxOrderer {
 	return &pgaTxOrderer{
-		txOrdererConfig: config,
-		seq:             seq,
-		ctx:             ctx,
-		roundsPerBlock:  roundsPerBlock,
+		txOrdererConfig:     config,
+		seq:                 seq,
+		ctx:                 ctx,
+		roundsPerBlock:      pgaConfig.RoundsPerBlock,
+		sizePenaltyExponent: pgaConfig.SizePenaltyExponent,
 	}
 }
 
@@ -97,7 +100,7 @@ func (p *pgaTxOrderer) NextQueueItem(statedb *state.StateDB, remainingBlockSize 
 		// If the next tx is too big to fit in the remaining block space, we leave it in the mempool and stop
 		// sequencing. The sequencer will finalize the block and start a new one, with a fresh mempool and schedule.
 		if item.txSize > remainingBlockSize {
-			p.endRound(pgaRoundsBlockFilledCounter)
+			p.endSizeLimitedRound()
 			return txQueueItem{}, blockSizeLimitReached
 		}
 
@@ -109,12 +112,21 @@ func (p *pgaTxOrderer) NextQueueItem(statedb *state.StateDB, remainingBlockSize 
 	}
 }
 
-// endRound counts a round ending for the given reason and records its execute-phase duration.
 func (p *pgaTxOrderer) endRound(reason *metrics.Counter) {
+	p.recordRoundEnd(reason)
+	p.mempool.ApplyRoundBoost()
+}
+
+func (p *pgaTxOrderer) endSizeLimitedRound() {
+	p.recordRoundEnd(pgaRoundsBlockSizeFilledCounter)
+	p.mempool.ApplySizeLimitedRoundBoost()
+}
+
+// recordRoundEnd counts a round ending for the given reason and records its execute-phase duration.
+func (p *pgaTxOrderer) recordRoundEnd(reason *metrics.Counter) {
 	pgaRoundsCompletedCounter.Inc(1)
 	reason.Inc(1)
 	pgaRoundExecutionDurationHistogram.Update(p.schedule.RoundElapsed().Microseconds())
-	p.mempool.ApplyRoundBoost()
 }
 
 // promote pushes the drained txs into the priority queue and records the dwell-time metrics.
@@ -152,7 +164,7 @@ func recordIncludedPGATx(item txQueueItem) {
 func (p *pgaTxOrderer) StartBlock(statedb *state.StateDB) (hasWork bool) {
 	roundLength := pgaRoundLength(p.maxBlockSpeed, p.roundsPerBlock)
 	p.schedule = pga.NewSchedule(uint64(p.roundsPerBlock), roundLength)
-	p.mempool = pga.NewMempool[txQueueItem](p.roundsPerBlock, p.baseFee)
+	p.mempool = pga.NewMempool[txQueueItem](p.roundsPerBlock, p.baseFee, p.maxTxDataSize, p.sizePenaltyExponent)
 	p.promote(p.seq.drainValidatedTxs(p.latestHeader, statedb, p.baseFee, p.maxBlockTxCandidates))
 	return p.mempool.PriorityQueueLen() > 0
 }
