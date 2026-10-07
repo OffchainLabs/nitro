@@ -278,8 +278,8 @@ func WithoutChainOwner() TestOption {
 	}
 }
 
-// WithExclusive runs the test alone, for a test that changes process-wide
-// state other tests read. Panics if applied twice.
+// WithExclusive runs the test alone, for a test that measures wall-clock timing
+// or changes process-wide state other tests read. Panics if applied twice.
 func WithExclusive() TestOption {
 	return func(b *builder) {
 		if b.exclusive {
@@ -433,22 +433,44 @@ func FollowerSequences() FollowerOption {
 	return func(s *followerSpec) { s.sequences = true }
 }
 
-// FollowerValidates runs block validation (JIT) on this follower. WithValidation
+// FollowerValidates runs block validation on this follower. WithValidation
 // validates on the sequencer only.
 func FollowerValidates() FollowerOption {
 	return func(s *followerSpec) { s.validates = true }
 }
 
-// WithValidation enables block validation (JIT) for this test. Requires a
-// topology with a parent chain, and panics without one. Validation runs after
-// the scenario returns and needs the hash state scheme, so a path scheme from a
-// flag or matrix cell skips the test.
+// WithValidation enables block validation for this test, with JIT unless
+// WithArbitratorValidation is also set. Requires a topology with a parent chain,
+// and panics without one. Validation runs after the scenario returns and needs
+// the hash state scheme, so a path scheme from a flag or matrix cell skips the test.
 func WithValidation() TestOption {
 	return func(b *builder) {
 		if b.validation {
 			panic("systest: WithValidation applied twice")
 		}
 		b.validation = true
+	}
+}
+
+// WithArbitratorValidation makes every validating node in this test run the arbitrator
+// instead of JIT. Panics unless the test validates.
+func WithArbitratorValidation() TestOption {
+	return func(b *builder) {
+		if b.validator == validatorArbitrator {
+			panic("systest: WithArbitratorValidation applied twice")
+		}
+		b.validator = validatorArbitrator
+	}
+}
+
+// WithChainTipBlockRecorder validates this test's hash cells on the chain-tip block recorder,
+// which its path cells always use. Without it, hash cells use the legacy recorder.
+func WithChainTipBlockRecorder() TestOption {
+	return func(b *builder) {
+		if b.chainTipRecorder {
+			panic("systest: WithChainTipBlockRecorder applied twice")
+		}
+		b.chainTipRecorder = true
 	}
 }
 

@@ -103,8 +103,7 @@ pub unsafe extern "C" fn wavmio__getEndParentChainBlockHash(out_ptr: GuestPtr) {
     StaticMem.write_slice(out_ptr, &our_buf[..32]);
 }
 
-/// Reads the 32-byte MEL config address input verbatim (the address is
-/// left-padded); the replay binary narrows it to an address itself.
+/// Reads the MEL config address input: the address left-padded to 32 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn wavmio__getMelConfigAddress(out_ptr: GuestPtr) {
     let mut our_buf = MemoryLeaf([0u8; 32]);

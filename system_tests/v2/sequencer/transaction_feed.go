@@ -48,6 +48,8 @@ var transactionFeedTests = []systest.Scenario{
 	systest.Test(testRunTransactionFeedStopAndWaitWithClients, withTransactionFeed()),
 	systest.Test(testRunTransactionFeedDelayedSequencerBroadcast, withTransactionFeed(), systest.WithL1()),
 	systest.Test(testRunTransactionFeedReorgRebroadcast, withTransactionFeed()),
+	systest.Test(testRunTransactionFeedInactiveSequencer, withTransactionFeed(), systest.WithRPCEndpoints(),
+		systest.WithMultiNode(systest.FollowerSequences())),
 }
 
 func transferToNewAccount(env *systest.Env, name string, amount *big.Int) (*types.Transaction, *types.Receipt) {
@@ -400,4 +402,30 @@ func testRunTransactionFeedReorgRebroadcast(env *systest.Env) {
 		"second broadcast timestamp %d is earlier than the first, %d", second.TimestampMs, first.TimestampMs)
 
 	feed.requireExactly(map[common.Hash]int{tx.Hash(): 2})
+}
+
+func testRunTransactionFeedInactiveSequencer(env *systest.Env) {
+	inactive := env.Follower()
+	env.Require(inactive.ExecNode.ForwardTo(env.L2.Stack.HTTPEndpoint()), "ForwardTo")
+	feed := startFeedClient(env)
+	defer feed.close()
+	inactiveFeed := startNodeFeedClient(env, inactive)
+	defer inactiveFeed.close()
+
+	env.L2.Info.GenerateAccount("User2")
+	tx := env.L2.Info.PrepareTx("Owner", "User2", env.L2.Info.TransferGas, big.NewInt(1e12), nil)
+	inactive.SendTx(tx)
+	env.L2.EnsureTxSucceeded(tx)
+
+	env.L2.Info.GenerateAccount("DelayedDest")
+	submission := createRetryableTicket(env, env.L2.Info.GetAddress("DelayedDest"), big.NewInt(1e6), big.NewInt(1_000_000), nil)
+	retry := scheduledRetry(env, submission)
+
+	feed.requireExactly(map[common.Hash]int{
+		tx.Hash():         1,
+		submission.TxHash: 1,
+		retry.TxHash:      1,
+	})
+	env.WaitForFollowersSync()
+	inactiveFeed.requireNone()
 }

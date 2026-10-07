@@ -1249,6 +1249,7 @@ dependencies = [
  "reth-cli",
  "reth-consensus",
  "reth-db",
+ "reth-db-common",
  "reth-engine-primitives",
  "reth-engine-tree",
  "reth-engine-util",
@@ -1290,6 +1291,7 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.18",
  "tokio",
  "tokio-stream",
@@ -1607,6 +1609,7 @@ version = "0.1.5"
 dependencies = [
  "alloy-primitives",
  "arbutil",
+ "thiserror 2.0.18",
 ]
 
 [[package]]

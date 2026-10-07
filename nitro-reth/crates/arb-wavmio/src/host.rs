@@ -13,7 +13,7 @@ use std::sync::Once;
 use alloy_primitives::{Address, B256};
 use nitro_arbutil::PreimageType;
 
-use crate::WavmioOracle;
+use crate::{WavmioOracle, address_from_word};
 
 // Global-state register indices, from `wavmio/higher.go`.
 const IDX_LAST_BLOCKHASH: u32 = 0; // bytes32
@@ -58,16 +58,11 @@ impl WavmioOracle for HostOracle {
         hash
     }
 
-    /// The host serves the address left-padded to 32 bytes; anything in the
-    /// padding is a malformed input, and the panic traps the machine.
+    /// A missing or malformed address panics, which traps the machine.
     fn mel_config_address(&mut self) -> Address {
         let mut word = B256::ZERO;
         unsafe { getMelConfigAddress(word.as_mut_ptr()) }
-        assert!(
-            word[..12].iter().all(|b| *b == 0),
-            "MEL config address is not left-padded"
-        );
-        Address::from_word(word)
+        address_from_word(word).unwrap_or_else(|err| panic!("{err}"))
     }
 
     fn inbox_position(&mut self) -> u64 {

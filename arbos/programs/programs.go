@@ -9,7 +9,6 @@ import (
 	"math"
 	"math/big"
 
-	"github.com/ethereum/go-ethereum/arbitrum/multigas"
 	"github.com/ethereum/go-ethereum/common"
 	gethMath "github.com/ethereum/go-ethereum/common/math"
 	"github.com/ethereum/go-ethereum/core"
@@ -256,8 +255,10 @@ func (p Programs) CallProgram(
 	callCost = arbmath.SaturatingUAdd(callCost, penalty)
 
 	if err := contract.BurnGas(callCost); err != nil {
-		if p.ArbosVersion >= gethParams.ArbosVersion_MultiGasRefundFix {
-			attributeWasmComputation(contract, startingGas)
+		if p.ArbosVersion >= gethParams.ArbosVersion_MultiGasConstraintsVersion && p.ArbosVersion < gethParams.ArbosVersion_MultiGasRefundFix {
+			if recorder, ok := evm.ProcessingHook.(MultiGasUnattributedGasRecorder); ok {
+				recorder.RecordMultiGasUnattributedGas(startingGas)
+			}
 		}
 		return nil, err
 	}
@@ -300,7 +301,6 @@ func (p Programs) CallProgram(
 			// books the burn under UsedRegularGas (GasBudget.ExitHalt).
 			contract.Gas.RegularGas = 0
 			contract.Gas.StateGas = 0
-			attributeWasmComputation(contract, startingGas)
 			// #nosec G115
 			metrics.GetOrRegisterCounter(fmt.Sprintf("arb/arbos/stylus/gas_used/%s", runCtx.RunModeMetricName()), nil).Inc(int64(startingGas))
 			return nil, vm.ErrOutOfGas
@@ -309,31 +309,19 @@ func (p Programs) CallProgram(
 		maxGasToReturn := startingGas - evmCost
 		contract.Gas.RegularGas = arbmath.MinInt(contract.Gas.RegularGas, maxGasToReturn)
 	}
-	attributeWasmComputation(contract, startingGas)
 
 	// #nosec G115
 	metrics.GetOrRegisterCounter(fmt.Sprintf("arb/arbos/stylus/gas_used/%s", runCtx.RunModeMetricName()), nil).Inc(int64(startingGas - contract.Gas.RegularGas))
 	return ret, err
 }
 
-// attributeWasmComputation attributes the residual WASM computation gas so that
-// UsedMultiGas.SingleGas() matches the gross used gas for this stylus call.
-func attributeWasmComputation(contract *vm.Contract, startingGas uint64) {
-	usedGas := startingGas - contract.Gas.RegularGas
-	accountedGas := contract.UsedMultiGas.SingleGas()
-
-	var residual uint64
-	if accountedGas > usedGas {
-		log.Trace("negative WASM computation residual", "usedGas", usedGas, "accountedGas", accountedGas)
-		residual = 0
-	} else {
-		residual = usedGas - accountedGas
-	}
-
-	var overflow bool
-	if contract.UsedMultiGas, overflow = contract.UsedMultiGas.SafeIncrement(multigas.ResourceKindWasmComputation, residual); overflow {
-		log.Trace("WASM computation gas overflow", "residual", residual)
-	}
+// MultiGasUnattributedGasRecorder is implemented by the ArbOS tx processor.
+// The ArbOS 60 multi-gas refund is priced from the multi-dimensional gas
+// attributed to each call frame, and a Stylus frame that runs out of gas
+// before its WASM starts has nothing attributed. Replaying those blocks
+// needs the size of that gap.
+type MultiGasUnattributedGasRecorder interface {
+	RecordMultiGasUnattributedGas(amount uint64)
 }
 
 // toWordSize returns the ceiled word size required for memory expansion.
@@ -382,7 +370,7 @@ func (charger *fragmentReadCharger) canReadNewFragment(statedb vm.StateDB, addr 
 	if err != nil {
 		return err
 	}
-	if charger.burner.GasLeft() < cost.SingleGas() {
+	if charger.burner.GasLeft() < cost {
 		return charger.burner.BurnOut()
 	}
 	return nil
@@ -401,7 +389,7 @@ func (charger *fragmentReadCharger) chargeForReadingFragment(statedb vm.StateDB,
 		log.Trace("fragment copy gas overflow", "address", addr, "codeSize", codeSize, "err", err)
 		return err
 	}
-	return charger.burner.BurnMultiGas(cost)
+	return charger.burner.Burn(cost)
 }
 
 func getWasm(statedb vm.StateDB, program common.Address, params *StylusParams, charger *fragmentReadCharger) ([]byte, error) {
@@ -508,22 +496,22 @@ func getWasmFromRootStylus(statedb vm.StateDB, data []byte, maxSize uint32, maxF
 	return wasm, nil
 }
 
-func fragmentReadGasCost(warm bool, codeSize uint64) (multigas.MultiGas, error) {
-	var cost multigas.MultiGas
+func fragmentReadGasCost(warm bool, codeSize uint64) (uint64, error) {
+	var cost uint64
 	if warm {
-		cost = multigas.ComputationGas(gethParams.WarmStorageReadCostEIP2929)
+		cost = gethParams.WarmStorageReadCostEIP2929
 	} else {
-		cost = multigas.StorageAccessReadGas(gethParams.ColdAccountAccessCostEIP2929)
+		cost = gethParams.ColdAccountAccessCostEIP2929
 	}
 	words := ToWordSize(codeSize)
 	copyGas, overflow := gethMath.SafeMul(words, gethParams.CopyGas)
 	if overflow {
 		log.Trace("fragment copy gas overflow", "codeSize", codeSize, "words", words, "copyGas", gethParams.CopyGas)
-		return multigas.ZeroGas(), vm.ErrGasUintOverflow
+		return 0, vm.ErrGasUintOverflow
 	}
-	if cost, overflow = cost.SafeIncrement(multigas.ResourceKindStorageAccessRead, copyGas); overflow {
+	if cost, overflow = gethMath.SafeAdd(cost, copyGas); overflow {
 		log.Trace("fragment copy gas overflow", "codeSize", codeSize, "copyGas", copyGas)
-		return multigas.ZeroGas(), vm.ErrGasUintOverflow
+		return 0, vm.ErrGasUintOverflow
 	}
 	return cost, nil
 }
@@ -662,7 +650,7 @@ func (p Programs) SetProgramCached(
 	}
 
 	// pay to cache the program, or to re-cache in case of upcoming revert
-	if err := p.programs.Burner().Burn(multigas.ResourceKindStorageAccessRead, uint64(program.initCost)); err != nil {
+	if err := p.programs.Burner().Burn(uint64(program.initCost)); err != nil {
 		return err
 	}
 	moduleHash, err := p.moduleHashes.Get(codeHash)

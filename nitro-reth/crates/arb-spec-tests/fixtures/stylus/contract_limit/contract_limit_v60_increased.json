@@ -1,6 +1,6 @@
 {
   "name": "contract_limit_v60_increased",
-  "description": "Mirrors stylus_contract_limit_increase_test.go::TestExecuteWasmWithDecreasedMaxWasmSizeRecoverWasm but on the size-up direction. Boots ArbOS v60 where MaxStylusFragmentCount / max-wasm-size is raised. Same oversized payload as the v59 sibling now deploys successfully and the deployed program executes. Asserts deploy receipt status=1 and a follow-up invocation succeeds. Placeholder l2Msg string needs the same oversized WASM payload as the v59 fixture + signed deploy + signed invoke.",
+  "description": "Mirrors system_tests/v2/stylus/fragment_limits.go::ExecuteWasmWithDecreasedMaxWasmSizeRecoverWasm but on the size-up direction. Boots ArbOS v60 where MaxStylusFragmentCount / max-wasm-size is raised. Same oversized payload as the v59 sibling now deploys successfully and the deployed program executes. Asserts deploy receipt status=1 and a follow-up invocation succeeds. Placeholder l2Msg string needs the same oversized WASM payload as the v59 fixture + signed deploy + signed invoke.",
   "genesis": {
     "config": {
       "chainId": 421614,

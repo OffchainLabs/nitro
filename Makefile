@@ -97,7 +97,6 @@ color_reset = "\e[0;0m"
 done = "%bdone!%b\n" $(color_pink) $(color_reset)
 
 replay_wasm=$(output_latest)/replay.wasm
-unified_replay_wasm=$(output_latest)/unified_replay.wasm
 # TEMPORARY (NIT-5968): nitro-reth's MEL0 exit-early replay, until the real driver lands.
 mel0_standin_replay_wasm=$(output_root)/machines/mel0-standin/replay.wasm
 
@@ -250,7 +249,6 @@ build-node-deps: $(go_source) build-prover-header build-prover-lib build-jit .ma
 .PHONY: test-go-deps ## Build dependencies required by Go tests.
 test-go-deps: \
 	build-replay-env \
-	build-unified-replay-env \
 	build-validation-server \
 	$(upstream_geth_binaries) \
 	$(stylus_test_wasms) \
@@ -278,12 +276,6 @@ build-validation-server: $(validation_server)
 
 .PHONY: build-replay-env ## Build the replay environment.
 build-replay-env: $(prover_bin) $(arbitrator_jit) $(arbitrator_wasm_libs) $(replay_wasm) $(output_latest)/machine.v2.wavm.br
-
-.PHONY: build-unified-replay-env ## Build the unified replay environment.
-build-unified-replay-env: $(unified_replay_wasm) $(output_latest)/unified_machine.wavm.br
-
-.PHONY: build-unified-wasm-bin ## Build the unified replay WASM binary.
-build-unified-wasm-bin: $(unified_replay_wasm)
 
 .PHONY: build-wasm-libs ## Build arbitrator WASM libraries.
 build-wasm-libs: $(arbitrator_wasm_libs)
@@ -507,11 +499,6 @@ $(replay_wasm): $(DEP_PREDICATE) $(go_source) .make/solgen
 	GOOS=wasip1 GOARCH=wasm go build -o $@ ./cmd/replay/...
 	./scripts/remove_reference_types.sh $@
 
-$(unified_replay_wasm): $(DEP_PREDICATE) $(go_source) .make/solgen
-	mkdir -p `dirname $(unified_replay_wasm)`
-	GOOS=wasip1 GOARCH=wasm go build -o $@ ./cmd/unified-replay/...
-	./scripts/remove_reference_types.sh $@
-
 # TEMPORARY (NIT-5968): --skip-required-imports because the stand-in never recovers a signature.
 $(mel0_standin_replay_wasm): $(DEP_PREDICATE) $(wildcard nitro-reth/bin/arb-replay/Cargo.toml nitro-reth/bin/arb-replay/src/*.rs nitro-reth/crates/arb-wavmio/src/*.rs nitro-reth/bin/arb-replay-abi/src/*.rs)
 	mkdir -p `dirname $@`
@@ -637,10 +624,6 @@ $(output_latest)/machine.v2.wavm.br: $(DEP_PREDICATE) $(prover_bin) $(arbitrator
 	$(prover_bin) $(replay_wasm) --generate-binaries $(output_latest) \
 	$(patsubst %,-l $(output_latest)/%.wasm, forward soft-float wasi_stub host_io user_host arbcompress arbcrypto program_exec)
 
-$(output_latest)/unified_machine.wavm.br: $(DEP_PREDICATE) $(prover_bin) $(arbitrator_wasm_libs) $(unified_replay_wasm)
-	$(prover_bin) $(unified_replay_wasm) --generate-binaries $(output_latest) --until-hostio-bin-filename="unified-until-host-io-state.bin" --brotli-wavm-machine-filename="unified_machine.wavm.br" --module-root-filename="unified-module-root.txt" \
-	$(patsubst %,-l $(output_latest)/%.wasm, forward soft-float wasi_stub host_io user_host arbcompress arbcrypto program_exec)
-
 $(arbitrator_cases)/%.wasm: $(arbitrator_cases)/%.wat
 	wat2wasm $< -o $@
 
@@ -739,7 +722,8 @@ contracts/test/prover/proofs/read-inboxmsg-10.json:
 contracts/test/prover/proofs/global-state.json:
 	echo "[]" > $@
 
-# 0x8033 is not in the one-step prover yet (BLK-435).
+# TODO(NIT-5831): generate real proofs once the OSP serves 0x8033. The -wavmio
+# case needs wasi_stub and host_io linked, like the rust-%.json rule above.
 contracts/test/prover/proofs/parent-chain-inputs.json contracts/test/prover/proofs/parent-chain-inputs-wavmio.json:
 	echo "[]" > $@
 
