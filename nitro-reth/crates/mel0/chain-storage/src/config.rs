@@ -32,8 +32,8 @@ pub enum ConfigReadError {
     ConfigAbsent { config: Address, state_root: B256 },
 
     /// The Bridge slot is proven zero, which a configured chain never has.
-    #[error("MEL config {config} holds no Bridge address")]
-    BridgeUnset { config: Address },
+    #[error("MEL config {config} holds an empty Bridge address")]
+    BridgeAddressIsEmpty { config: Address },
 
     /// The Bridge slot holds a word wider than an address.
     #[error("MEL config {config} Bridge slot holds {word}, which is not an address")]
@@ -54,7 +54,7 @@ pub fn bridge_address<R: PreimageResolver>(
     }
     let word = db.storage_at(config, slot(MEL_CONFIG_BRIDGE_SLOT))?;
     if word.is_zero() {
-        return Err(ConfigReadError::BridgeUnset { config });
+        return Err(ConfigReadError::BridgeAddressIsEmpty { config });
     }
     if word.bit_len() > 160 {
         return Err(ConfigReadError::NotAnAddress {
@@ -152,28 +152,34 @@ mod tests {
     }
 
     /// A deployed but never-initialized config has an account leaf and an
-    /// empty storage trie. That is an unset Bridge, not a missing contract.
+    /// empty storage trie. That is an empty Bridge address, not a missing contract.
     #[test]
-    fn a_config_account_without_storage_is_unset_not_absent() {
+    fn a_config_account_without_storage_has_an_empty_bridge_not_an_absent_config() {
         let fixture = config_with_storage([]);
         let (mut preimages, block_hash) = record_config(&fixture, MEL_CONFIG);
 
         let err = bridge_at(&mut preimages, block_hash, MEL_CONFIG).unwrap_err();
 
-        assert_eq!(err, ConfigReadError::BridgeUnset { config: MEL_CONFIG });
+        assert_eq!(
+            err,
+            ConfigReadError::BridgeAddressIsEmpty { config: MEL_CONFIG }
+        );
     }
 
     /// Zero is what an exclusion proof reads; for the Bridge slot it means the
     /// contract was never configured, so it is refused rather than returned.
     #[test]
-    fn a_zero_bridge_slot_is_unset_not_the_zero_address() {
+    fn a_zero_bridge_slot_is_empty_not_the_zero_address() {
         // A config account that exists but holds only the slot next to the Bridge's.
         let fixture = config_with_storage([(slot(MEL_CONFIG_BRIDGE_SLOT + 1), U256::from(5))]);
         let (mut preimages, block_hash) = record_config(&fixture, MEL_CONFIG);
 
         let err = bridge_at(&mut preimages, block_hash, MEL_CONFIG).unwrap_err();
 
-        assert_eq!(err, ConfigReadError::BridgeUnset { config: MEL_CONFIG });
+        assert_eq!(
+            err,
+            ConfigReadError::BridgeAddressIsEmpty { config: MEL_CONFIG }
+        );
     }
 
     /// The slot is `address`-typed on chain, so the upper twelve bytes are
@@ -233,7 +239,7 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_slot_node_is_an_error_not_an_unset_bridge() {
+    fn a_missing_slot_node_is_an_error_not_an_empty_bridge() {
         let fixture = config_fixture();
         let (mut preimages, block_hash) = record_config(&fixture, MEL_CONFIG);
         let storage_root = fixture.storage_root(MEL_CONFIG);
