@@ -1284,24 +1284,15 @@ fn caller_memory_rejects_use_on_the_capturing_thread() {
     let _ = window.read(0, &mut buf);
 }
 
-/// The JIT serves both MEL parent-chain inputs through `wavmio`: a module that
-/// copies them into global state ends with exactly the values the input carried.
+/// The JIT runs the arbitrator's parent-chain-inputs test case and ends with
+/// both inputs in global state.
 #[test]
 fn jit_serves_the_parent_chain_inputs() -> Result<()> {
     use validation::ValidationInput;
     use wasmer::FunctionEnv;
 
-    let wat = r#"(module
-        (import "wavmio" "getEndParentChainBlockHash" (func $block_hash (param i32)))
-        (import "wavmio" "getMelConfigAddress" (func $config (param i32)))
-        (import "wavmio" "setGlobalStateBytes32" (func $set (param i32 i32)))
-        (memory (export "memory") 1)
-        (func (export "copy_inputs")
-            (call $block_hash (i32.const 0))
-            (call $set (i32.const 0) (i32.const 0))
-            (call $config (i32.const 32))
-            (call $set (i32.const 1) (i32.const 32))))"#;
-    let wasm = wasmer::wat2wasm(wat.as_bytes())?.to_vec();
+    let wat = std::fs::read("../prover/test-cases/parent-chain-inputs-wavmio.wat")?;
+    let wasm = wasmer::wat2wasm(&wat)?.to_vec();
 
     let mut mel_config_address = [0u8; 32];
     mel_config_address[12..].fill(0x70);
@@ -1323,7 +1314,7 @@ fn jit_serves_the_parent_chain_inputs() -> Result<()> {
 
     instance
         .exports
-        .get_function("copy_inputs")?
+        .get_function("_start")?
         .call(&mut store, &[])?;
 
     let large_globals = func_env.as_ref(&store).input.large_globals;
