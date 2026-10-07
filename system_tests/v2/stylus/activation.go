@@ -88,7 +88,7 @@ func programKeccak(archs []string) systest.Scenario {
 			env.Equal(crypto.Keccak256(preimage), hash, "keccak from %v", address)
 		}
 
-		// The same calls run on-chain too, so validation proves them.
+		// The eth_calls above never enter a block, so these txs are what validation re-executes.
 		_, mock := deployProgramTest(env)
 		for _, address := range []common.Address{program, sameCode} {
 			auth := env.L2.TransactOpts("Owner")
