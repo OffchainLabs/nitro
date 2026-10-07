@@ -26,12 +26,9 @@ const REQUIRED_IMPORTS: [(&str, &str); 2] =
 /// import (module name hardcoded upstream; signature identical) to
 /// `arbcrypto.keccak256`, then validates the import table. Fail-closed: a
 /// binary that would misbind under wavm is never returned.
-///
-/// TEMPORARY (NIT-5968): `skip_required_imports` is for the MEL0 stand-in only,
-/// which lacks `arbcrypto.ecrecovery`; never build the shipped artifact with it.
-pub fn apply_host_abi(wasm: &[u8], skip_required_imports: bool) -> Result<Vec<u8>> {
+pub fn apply_host_abi(wasm: &[u8]) -> Result<Vec<u8>> {
     let rewritten = rename_keccak_import(wasm)?;
-    check_import_table(&rewritten, skip_required_imports)?;
+    check_import_table(&rewritten)?;
     Ok(rewritten)
 }
 
@@ -71,9 +68,9 @@ fn rename_keccak_import(wasm: &[u8]) -> Result<Vec<u8>> {
     Ok(out.finish())
 }
 
-/// Validates that the binary speaks only the replay machine's host modules and,
-/// unless skipped, carries the imports the machines resolve.
-pub fn check_import_table(wasm: &[u8], skip_required_imports: bool) -> Result<()> {
+/// Validates that the binary speaks only the replay machine's host modules and
+/// carries the imports the machines resolve.
+pub fn check_import_table(wasm: &[u8]) -> Result<()> {
     let mut imports = Vec::new();
     for payload in Parser::new(0).parse_all(wasm) {
         if let Payload::ImportSection(reader) = payload? {
@@ -88,9 +85,6 @@ pub fn check_import_table(wasm: &[u8], skip_required_imports: bool) -> Result<()
             ALLOWED_MODULES.contains(&module.as_str()),
             "unexpected host module in import table: {module}.{name}"
         );
-    }
-    if skip_required_imports {
-        return Ok(());
     }
     for expected in REQUIRED_IMPORTS {
         ensure!(
