@@ -22,6 +22,13 @@ type HashedAddressChecker struct {
 	store       *HashStoreSet
 	workChan    chan workItem
 	workerCount int
+
+	// closeMu is held for reading across every send to workChan. Closing the channel under the
+	// write lock therefore can't race a send.
+	closeMu sync.RWMutex
+	// closed starts true so a checker that never started does its lookups inline.
+	closed   bool
+	stopping <-chan struct{}
 }
 
 // HashedAddressCheckerState tracks address filtering for a single transaction.
@@ -30,7 +37,6 @@ type HashedAddressChecker struct {
 type HashedAddressCheckerState struct {
 	checker           *HashedAddressChecker
 	mu                sync.Mutex
-	filtered          bool
 	filteredAddresses []filter.FilteredAddressRecord
 	pending           sync.WaitGroup
 }
@@ -54,6 +60,7 @@ func NewHashedAddressChecker(
 		store:       store,
 		workChan:    make(chan workItem, queueSize),
 		workerCount: workerCount,
+		closed:      true,
 	}
 
 	return c
@@ -61,12 +68,31 @@ func NewHashedAddressChecker(
 
 func (c *HashedAddressChecker) Start(ctx context.Context) {
 	c.StopWaiter.Start(ctx, c)
+	workerCtx := c.GetContext()
+
+	c.closeMu.Lock()
+	c.closed = false
+	c.stopping = workerCtx.Done()
+	c.closeMu.Unlock()
 
 	for i := 0; i < c.workerCount; i++ {
-		c.LaunchThread(func(ctx context.Context) {
-			c.worker(ctx)
+		c.LaunchThread(func(context.Context) {
+			for item := range c.workChan {
+				c.processItem(item)
+			}
 		})
 	}
+	// AfterFunc runs even when Start follows a stop and LaunchThread starts no workers. Its drain
+	// completes anything queued in that case.
+	context.AfterFunc(workerCtx, func() {
+		c.closeMu.Lock()
+		c.closed = true
+		close(c.workChan)
+		c.closeMu.Unlock()
+		for item := range c.workChan {
+			c.processItem(item)
+		}
+	})
 }
 
 func (c *HashedAddressChecker) NewTxState() state.AddressCheckerState {
@@ -79,59 +105,38 @@ func (c *HashedAddressChecker) processItem(item workItem) {
 	defer item.state.pending.Done()
 	restricted, filterSetID := c.store.IsRestricted(item.addr.Address)
 	if restricted {
-		record := filter.FilteredAddressRecord{
+		item.state.report(filter.FilteredAddressRecord{
 			FilterSetID:               filterSetID.String(),
 			FilteredAddressWithReason: *item.addr,
-		}
-		item.state.report(&record)
+		})
 	}
 }
 
-// worker runs for the lifetime of the checker; workChan is never closed.
-func (c *HashedAddressChecker) worker(ctx context.Context) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case item := <-c.workChan:
-			c.processItem(item)
-		}
-	}
-}
-
+// TouchAddress falls back to a lookup on the caller's goroutine when the workers are stopping or
+// were never started. The answer still comes from the store instead of failing closed.
 func (s *HashedAddressCheckerState) TouchAddress(touched *filter.FilteredAddressWithReason) {
 	s.pending.Add(1)
-
-	// If the checker is stopped, conservatively mark filtered
-	if s.checker.Stopped() {
-		s.report(nil)
-		s.pending.Done()
-		return
+	item := workItem{addr: touched, state: s}
+	c := s.checker
+	c.closeMu.RLock()
+	defer c.closeMu.RUnlock()
+	if !c.closed {
+		select {
+		case c.workChan <- item:
+			return
+		case <-c.stopping:
+		}
 	}
-
-	select {
-	case s.checker.workChan <- workItem{addr: touched, state: s}:
-		// ok
-	case <-s.checker.GetContext().Done():
-		// shutting down, conservatively mark filtered
-		s.report(nil)
-		s.pending.Done()
-	}
+	c.processItem(item)
 }
 
-// report records a filtered address. Called when the address is confirmed
-// restricted, or conservatively during shutdown when restriction cannot be verified.
-// record may be nil when the restriction status is unknown (e.g. during shutdown).
-func (s *HashedAddressCheckerState) report(record *filter.FilteredAddressRecord) {
+func (s *HashedAddressCheckerState) report(record filter.FilteredAddressRecord) {
 	s.mu.Lock()
-	s.filtered = true
-	if record != nil {
-		s.filteredAddresses = append(s.filteredAddresses, *record)
-	}
+	s.filteredAddresses = append(s.filteredAddresses, record)
 	s.mu.Unlock()
 }
 
 func (s *HashedAddressCheckerState) IsFiltered() (bool, []filter.FilteredAddressRecord) {
 	s.pending.Wait()
-	return s.filtered, s.filteredAddresses
+	return len(s.filteredAddresses) > 0, s.filteredAddresses
 }

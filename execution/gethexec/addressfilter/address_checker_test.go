@@ -5,8 +5,10 @@ package addressfilter
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -181,4 +183,131 @@ func TestHashedAddressCheckerHeavy(t *testing.T) {
 		0,
 		"expected at least some transactions to be filtered under load",
 	)
+}
+
+func newStoppableChecker(t *testing.T, workerCount, queueSize int) (*HashedAddressChecker, common.Address) {
+	t.Helper()
+	salt := uuid.New()
+	addrFiltered := common.HexToAddress("0xdead000000000000000000000000000000000001")
+	hash := HashStringInputWithPrefix(GetHashStringInputPrefix(salt), addrFiltered)
+	store := NewHashStore(100)
+	storeHashes(t, store, uuid.New(), salt, HashingSchemeStringInput, []common.Hash{hash}, "test")
+	return NewHashedAddressChecker(NewHashStoreSet([]*HashStore{store}), workerCount, queueSize), addrFiltered
+}
+
+func touch(state *HashedAddressCheckerState, addr common.Address) {
+	state.TouchAddress(&filter.FilteredAddressWithReason{Address: addr, FilterReason: filter.FilterReason{Reason: filter.ReasonFrom, EventRuleMatch: nil}})
+}
+
+// isFilteredWithin reports a hang as a test error instead of blocking. It's safe to call off the
+// test goroutine.
+func isFilteredWithin(t *testing.T, state *HashedAddressCheckerState, timeout time.Duration) (bool, []filter.FilteredAddressRecord, bool) {
+	t.Helper()
+	type result struct {
+		filtered bool
+		records  []filter.FilteredAddressRecord
+	}
+	done := make(chan result, 1)
+	go func() {
+		filtered, records := state.IsFiltered()
+		done <- result{filtered, records}
+	}()
+	select {
+	case r := <-done:
+		return r.filtered, r.records, true
+	case <-time.After(timeout):
+		t.Errorf("IsFiltered did not return within %v", timeout)
+		return false, nil, false
+	}
+}
+
+func TestHashedAddressCheckerLooksUpWhenNotRunning(t *testing.T) {
+	addrAllowed := common.HexToAddress("0x000000000000000000000000000000000000beef")
+	for _, tc := range []struct {
+		name  string
+		setup func(context.Context, *HashedAddressChecker)
+	}{
+		{"NeverStarted", func(context.Context, *HashedAddressChecker) {}},
+		{"ContextCanceled", func(ctx context.Context, c *HashedAddressChecker) {
+			ctx, cancel := context.WithCancel(ctx)
+			c.Start(ctx)
+			cancel()
+		}},
+		{"StopAndWait", func(ctx context.Context, c *HashedAddressChecker) {
+			c.Start(ctx)
+			c.StopAndWait()
+		}},
+		{"StartAfterStop", func(ctx context.Context, c *HashedAddressChecker) {
+			c.StopAndWait()
+			c.Start(ctx)
+		}},
+	} {
+		for _, queueSize := range []int{0, 8192} {
+			t.Run(fmt.Sprintf("%s/queue%d", tc.name, queueSize), func(t *testing.T) {
+				checker, addrFiltered := newStoppableChecker(t, 4, queueSize)
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				tc.setup(ctx, checker)
+
+				for _, want := range []struct {
+					addr     common.Address
+					filtered bool
+				}{{addrFiltered, true}, {addrAllowed, false}} {
+					state := mustState(t, checker.NewTxState())
+					touch(state, want.addr)
+					filtered, records, ok := isFilteredWithin(t, state, 10*time.Second)
+					require.True(t, ok)
+					assert.Equal(t, want.filtered, filtered, "%v", want.addr)
+					if want.filtered {
+						require.Len(t, records, 1)
+						assert.Equal(t, want.addr, records[0].Address)
+					} else {
+						assert.Empty(t, records)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestHashedAddressCheckerCancelUnderLoad(t *testing.T) {
+	// One slot for 50 senders means most of them are blocked on the send when cancel arrives.
+	checker, addrFiltered := newStoppableChecker(t, 2, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	checker.Start(ctx)
+
+	const txCount = 50
+	const touchesPerTx = 50
+	states := make([]*HashedAddressCheckerState, txCount)
+	for tx := range states {
+		states[tx] = mustState(t, checker.NewTxState())
+	}
+	var firstTouches, done sync.WaitGroup
+	firstTouches.Add(txCount)
+	done.Add(txCount)
+	for tx, state := range states {
+		go func() {
+			defer done.Done()
+			for i := range touchesPerTx {
+				if tx%2 == 0 && i == touchesPerTx/2 {
+					touch(state, addrFiltered)
+				} else {
+					touch(state, common.BytesToAddress([]byte{0xbe, byte(tx), byte(i)}))
+				}
+				if i == 0 {
+					firstTouches.Done()
+				}
+			}
+			filtered, records, ok := isFilteredWithin(t, state, 10*time.Second)
+			if !ok {
+				return
+			}
+			assert.Equal(t, tx%2 == 0, filtered, "tx %d", tx)
+			assert.Equal(t, filtered, len(records) > 0, "tx %d filtered without a record", tx)
+		}()
+	}
+	firstTouches.Wait()
+	cancel()
+	done.Wait()
 }
