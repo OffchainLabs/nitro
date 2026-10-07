@@ -42,6 +42,7 @@ use arbos::{
     types::{MessageWithMetadata, parse_init_message},
 };
 use parking_lot::{Mutex, RwLock};
+use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use reth_chain_state::{CanonicalInMemoryState, ExecutedBlock, NewCanonicalChain};
 use reth_engine_tree::tree::EngineApiMetrics;
 use reth_evm::ConfigureEvm;
@@ -971,7 +972,6 @@ where
         // Warm sender caches in parallel; kinds with an embedded `from` are skipped.
         let sender_recovery_start = Instant::now();
         let pre_recovered: Vec<Option<ArbTransactionSigned>> = {
-            use rayon::prelude::*;
             parsed_txs
                 .par_iter()
                 .map(|parsed| match parsed {
