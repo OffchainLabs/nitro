@@ -355,7 +355,7 @@ func (s *WSBroadcastServer) StartWithHeader(ctx context.Context, header ws.Hands
 				} else if clientIPHeader != "" && headerName == clientIPHeader {
 					ip, err := parseClientIPHeader(string(value))
 					if err != nil {
-						log.Warn("rejecting feed connection with invalid client IP header", "err", err, "remoteAddr", conn.RemoteAddr())
+						log.Debug("rejecting feed connection with invalid client IP header", "err", err, "remoteAddr", conn.RemoteAddr())
 						return ws.RejectConnectionError(
 							ws.RejectionStatus(http.StatusBadRequest),
 							ws.RejectionReason(fmt.Sprintf("Invalid %s header", headerName)),
