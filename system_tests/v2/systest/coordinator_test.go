@@ -76,7 +76,7 @@ func TestCoordinatorWritesPrioritiesAndJoins(t *testing.T) {
 	c.writePriorities(e, []string{"l2", "follower"})
 	for _, p := range []*PreBuild[*Redis]{r, next} {
 		got, err := p.Get(e).Client.Get(t.Context(), redisutil.PRIORITIES_KEY).Result()
-		if err != nil || got != "invalid://l2,invalid://follower" {
+		if err != nil || got != "http://l2.invalid,http://follower.invalid" {
 			t.Fatalf("priorities = %q, %v", got, err)
 		}
 	}
@@ -84,7 +84,7 @@ func TestCoordinatorWritesPrioritiesAndJoins(t *testing.T) {
 	cfg := arbnode.ConfigDefaultL1Test()
 	c.join(e, cfg, "follower")
 	sc := cfg.SeqCoordinator
-	if !sc.Enable || sc.RedisUrl != r.Get(e).URL || sc.NewRedisUrl != next.Get(e).URL || sc.MyUrl != "invalid://follower" {
+	if !sc.Enable || sc.RedisUrl != r.Get(e).URL || sc.NewRedisUrl != next.Get(e).URL || sc.MyUrl != "http://follower.invalid" {
 		t.Fatalf("SeqCoordinator = %+v", sc)
 	}
 	if err := cfg.Validate(); err != nil {

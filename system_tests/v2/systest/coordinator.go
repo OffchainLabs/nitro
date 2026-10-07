@@ -71,9 +71,9 @@ func (e *Env) WaitForChosenSequencer(h *L2Handle) {
 	e.WaitFor(h.name+" to become the chosen sequencer", h.Consensus.SeqCoordinator.CurrentlyChosen)
 }
 
-// coordinatorURL is the MyUrl of the node named name. Its scheme has no RPC
-// transport, because a stdio:// forward would write to the test binary's stdout.
-func coordinatorURL(name string) string { return "invalid://" + name }
+// coordinatorURL is the MyUrl of the node named name. A standby creates its
+// forwarder once because the HTTP dial is lazy. The .invalid host never resolves.
+func coordinatorURL(name string) string { return "http://" + name + ".invalid" }
 
 // coordinatorMembers names the nodes behind the coordinator, in priority order.
 func coordinatorMembers(spec Spec, ov overrides) []string {
