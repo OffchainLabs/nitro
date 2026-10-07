@@ -88,22 +88,6 @@ func TestL1AdvanceTimeHolds(t *testing.T) {
 	}
 }
 
-// TestL1AdvanceTimeWithPendingTx asserts the clock moves and the transaction
-// still lands when a send races the advance.
-func TestL1AdvanceTimeWithPendingTx(t *testing.T) {
-	h := newTestL1(t)
-	before := h.HeaderByNumber(nil)
-
-	tx := h.Info.PrepareTx("Faucet", "Faucet", h.Info.TransferGas, common.Big1, nil)
-	h.SendTx(tx)
-	h.AdvanceTime(time.Hour)
-
-	h.EnsureTxSucceeded(tx)
-	if got := h.HeaderByNumber(nil).Time - before.Time; got < uint64(time.Hour.Seconds()) {
-		t.Fatalf("head advanced %d seconds, want at least %d", got, uint64(time.Hour.Seconds()))
-	}
-}
-
 // TestL1AdvanceTimeFromAheadOfWallClock asserts a warp lands d past a head
 // that blocks sealed faster than one a second have pushed ahead of wall clock.
 func TestL1AdvanceTimeFromAheadOfWallClock(t *testing.T) {

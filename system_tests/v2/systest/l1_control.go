@@ -8,8 +8,6 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/core/types"
-
-	"github.com/offchainlabs/nitro/util/testhelpers/externall1"
 )
 
 // AdvanceTime seals one L1 block at least d past the current head's timestamp,
@@ -17,18 +15,16 @@ import (
 // clock instead of returning to it.
 func (h *L1Handle) AdvanceTime(d time.Duration) {
 	h.e.t.Helper()
-	h.e.Require(h.external.AdvanceTime(h.e.Ctx, d), "%s AdvanceTime %v", h.name, d)
+	h.e.Require(h.miner.AdvanceTime(h.e.Ctx, d), "%s AdvanceTime %v", h.name, d)
 }
 
-// ReorgTo rewinds the parent chain to target with a forkchoice update. On
-// return target is the head and the test info's nonce counters match the chain.
-//
-// Geth returns the abandoned blocks' transactions to its pool for reorgs of 64
-// blocks or fewer. To keep such a transaction unmined, a scenario spends its
-// nonce.
+// ReorgTo rewinds the parent chain to target. For reorgs of 64 blocks or
+// fewer, geth returns the abandoned blocks' transactions to its pool, where a
+// later block can mine them. The test info's nonce counters follow the pool's
+// pending nonces.
 func (h *L1Handle) ReorgTo(target *types.Header) {
 	h.e.t.Helper()
-	h.e.Require(externall1.ReorgTo(h.e.Ctx, h.Client.Client(), target.Hash()), "%s ReorgTo block %d", h.name, target.Number)
+	h.e.Require(h.miner.ReorgTo(h.e.Ctx, target.Hash()), "%s ReorgTo block %d", h.name, target.Number)
 	h.e.Require(h.recalibrateNonces(), "%s ReorgTo recalibrate nonces", h.name)
 }
 

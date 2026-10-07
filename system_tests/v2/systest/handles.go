@@ -264,8 +264,7 @@ func (h *L2Handle) stopped() bool {
 type L1Handle struct {
 	ChainHandle
 
-	// external seals this chain's blocks.
-	external *externall1.MiningClient
+	miner *externall1.MiningClient
 
 	// Shared artifacts a second L2 node needs to follow this chain.
 	blobReader containers.Option[daprovider.BlobReader]
