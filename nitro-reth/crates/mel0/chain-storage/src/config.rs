@@ -167,8 +167,8 @@ mod tests {
     /// contract was never configured, so it is refused rather than returned.
     #[test]
     fn a_zero_bridge_slot_is_unset_not_the_zero_address() {
-        // A config account that exists but holds a different slot only.
-        let fixture = config_with_storage([(B256::repeat_byte(0x01), U256::from(5))]);
+        // A config account that exists but holds only the slot next to the Bridge's.
+        let fixture = config_with_storage([(slot(MEL_CONFIG_BRIDGE_SLOT + 1), U256::from(5))]);
         let (mut preimages, block_hash) = record_config(&fixture, MEL_CONFIG);
 
         let err = bridge_at(&mut preimages, block_hash, MEL_CONFIG).unwrap_err();
