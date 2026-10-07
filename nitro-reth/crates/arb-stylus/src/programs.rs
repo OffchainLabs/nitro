@@ -261,7 +261,15 @@ pub fn call_program_loop(
         unsafe { get_request_data(request_id, request_data.as_mut_ptr()) };
         if request_type < EVM_API_METHOD_REQ_OFFSET {
             unsafe { pop() };
-            let status = UserOutcomeKind::try_from(request_type as u8).expect("bad program status");
+            let status = UserOutcomeKind::try_from(request_type as u8).unwrap_or_else(|_| {
+                tracing::error!(
+                    target: "stylus",
+                    module = %B256::from(*module_hash),
+                    status = request_type,
+                    "program errored with unknown status"
+                );
+                UserOutcomeKind::Failure
+            });
             let (gas_left, outs) = request_data
                 .split_first_chunk::<8>()
                 .expect("short done frame");

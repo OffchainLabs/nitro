@@ -1646,6 +1646,10 @@ where
         UserOutcome::Failure => {
             InterpreterResult::new(InstructionResult::Revert, Bytes::new(), gas_result)
         }
+        UserOutcome::NativeStackOverflow => {
+            tracing::error!(target: "stylus", codehash = %code_hash, "unexpected native stack overflow");
+            InterpreterResult::new(InstructionResult::PrecompileError, Bytes::new(), zero_gas())
+        }
         UserOutcome::StorageCacheLimitExceeded => {
             // Go returns `ErrStorageCacheLimitExceeded`: a VM error, not a
             // revert — the frame consumes all forwarded gas. revm has no
