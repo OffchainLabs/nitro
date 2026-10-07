@@ -351,10 +351,13 @@ func (s *BlocksReExecutor) dereferenceRoot(root common.Hash) {
 	_ = s.db.TrieDB().Dereference(root)
 }
 
-func (s *BlocksReExecutor) commitStateAndVerify(statedb *state.StateDB, expected common.Hash, blockNumber uint64) (*state.StateDB, arbitrum.StateReleaseFunc, error) {
+func (s *BlocksReExecutor) commitStateAndVerify(statedb *state.StateDB, block *types.Block) (*state.StateDB, arbitrum.StateReleaseFunc, error) {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
-	result, err := statedb.Commit(blockNumber, true, false)
+	expected, blockNumber := block.Root(), block.NumberU64()
+	arbosVersion := types.DeserializeHeaderExtraInformation(block.Header()).ArbOSFormatVersion
+	rules := s.blockchain.Config().Rules(block.Number(), block.Difficulty().Sign() == 0, block.Time(), arbosVersion)
+	result, err := statedb.Commit(rules, blockNumber)
 	if err != nil {
 		return nil, arbitrum.NoopStateRelease, err
 	}
@@ -408,7 +411,7 @@ func (s *BlocksReExecutor) advanceStateUpToBlock(ctx context.Context, state *sta
 		}
 
 		prevHash = block.Hash()
-		state, stateRelease, err = s.commitStateAndVerify(state, block.Root(), block.NumberU64())
+		state, stateRelease, err = s.commitStateAndVerify(state, block)
 		if err != nil {
 			return fmt.Errorf("failed committing state for block %d : %w", blockToRecreate, err)
 		}
