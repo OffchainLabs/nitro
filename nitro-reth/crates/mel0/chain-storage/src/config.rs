@@ -264,4 +264,71 @@ mod tests {
                     && **source == TrieWalkError::MissingNode { hash: storage_root }
         ));
     }
+
+    /// Each misconfiguration stops [`AccumulatorReader::open_via_config`]
+    /// before a Bridge is read, exactly as it stops [`bridge_address`].
+    #[test]
+    fn opening_via_an_absent_config_is_an_error() {
+        let fixture = config_fixture();
+        let (mut preimages, block_hash) = record_config(&fixture, MISSING);
+
+        let err =
+            AccumulatorReader::open_via_config(&mut preimages, block_hash, MISSING).unwrap_err();
+
+        assert_eq!(
+            err,
+            ConfigReadError::ConfigAbsent {
+                config: MISSING,
+                state_root: fixture.state_root(),
+            }
+        );
+    }
+
+    #[test]
+    fn opening_via_a_config_with_an_empty_bridge_is_an_error() {
+        let fixture = config_with_storage([]);
+        let (mut preimages, block_hash) = record_config(&fixture, MEL_CONFIG);
+
+        let err =
+            AccumulatorReader::open_via_config(&mut preimages, block_hash, MEL_CONFIG).unwrap_err();
+
+        assert_eq!(
+            err,
+            ConfigReadError::BridgeAddressIsEmpty { config: MEL_CONFIG }
+        );
+    }
+
+    #[test]
+    fn opening_via_the_config_without_a_header_preimage_is_an_error() {
+        let block_hash = B256::repeat_byte(0x42);
+
+        let err = AccumulatorReader::open_via_config(&mut Preimages::new(), block_hash, MEL_CONFIG)
+            .unwrap_err();
+
+        assert!(matches!(
+            err,
+            ConfigReadError::Storage(StorageReadError::HeaderUnresolved { block_hash: h, .. })
+                if h == block_hash
+        ));
+    }
+
+    /// The config proof alone settles the Bridge address but not the Bridge's
+    /// account, so opening on it fails rather than reading empty arrays.
+    #[test]
+    fn opening_via_the_config_without_the_bridge_account_proof_is_an_error() {
+        let fixture = config_fixture();
+        let (mut preimages, block_hash) = record_config(&fixture, MEL_CONFIG);
+
+        let err =
+            AccumulatorReader::open_via_config(&mut preimages, block_hash, MEL_CONFIG).unwrap_err();
+
+        assert!(matches!(
+            &err,
+            ConfigReadError::Storage(StorageReadError::AccountUnresolved {
+                address,
+                state_root,
+                ..
+            }) if *address == BRIDGE && *state_root == fixture.state_root()
+        ));
+    }
 }
