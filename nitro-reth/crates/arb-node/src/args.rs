@@ -16,7 +16,8 @@ pub struct RollupArgs {
     #[arg(long = "genesis", value_name = "PATH")]
     pub genesis: Option<PathBuf>,
 
-    /// Parent chain RPC URL used to fetch the L1 initialization message.
+    /// Parent chain RPC URL. Also used to fetch the initialization message when the
+    /// chain-info has no genesis.
     #[arg(long = "parent-chain-url", value_name = "URL")]
     pub parent_chain_url: Option<String>,
 }

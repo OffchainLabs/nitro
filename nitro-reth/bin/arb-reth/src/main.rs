@@ -89,8 +89,8 @@ fn run() -> eyre::Result<()> {
     app.run_with_components::<ArbNode>(cli_components, async move |builder, rollup_args| {
         if let Some(resolution) = resolution {
             info!(target: "reth::cli", source = %resolution.source, "Resolved chain genesis");
-            for source in resolution.ignored_sources {
-                warn!(target: "reth::cli", %source, "Ignoring explicit initialization source because the database is already initialized");
+            if resolution.ignored_genesis_file {
+                warn!(target: "reth::cli", "Ignoring --genesis because the database is already initialized");
             }
         }
         info!(target: "reth::cli", "Launching arb-reth node");

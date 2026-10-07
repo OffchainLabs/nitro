@@ -58,7 +58,7 @@ impl fmt::Display for GenesisSource {
 pub struct ChainSpecResolution {
     pub chain_spec: Arc<ArbChainSpec>,
     pub source: GenesisSource,
-    pub ignored_sources: Vec<GenesisSource>,
+    pub ignored_genesis_file: bool,
 }
 
 fn validate_initialization_sources(
@@ -66,16 +66,8 @@ fn validate_initialization_sources(
     rollup_args: &RollupArgs,
 ) -> eyre::Result<()> {
     ensure!(
-        !(rollup_args.genesis.is_some() && rollup_args.parent_chain_url.is_some()),
-        "--genesis and --parent-chain-url are competing initialization sources; provide only one"
-    );
-    ensure!(
         rollup_args.genesis.is_none() || chain_spec.is_pending(),
         "--genesis can only be used with chain-info that has no embedded genesis"
-    );
-    ensure!(
-        rollup_args.parent_chain_url.is_none() || chain_spec.is_pending(),
-        "--parent-chain-url can only initialize unresolved chain-info"
     );
     Ok(())
 }
@@ -103,13 +95,7 @@ pub async fn resolve_chain_spec(
         return Ok(ChainSpecResolution {
             chain_spec: resolved,
             source: GenesisSource::Database,
-            ignored_sources: if rollup_args.genesis.is_some() {
-                vec![GenesisSource::GenesisFile]
-            } else if rollup_args.parent_chain_url.is_some() {
-                vec![GenesisSource::ParentChain]
-            } else {
-                Vec::new()
-            },
+            ignored_genesis_file: rollup_args.genesis.is_some(),
         });
     }
 
@@ -117,7 +103,7 @@ pub async fn resolve_chain_spec(
         return Ok(ChainSpecResolution {
             chain_spec: resolve_chain_spec_from_genesis_file(chain_spec, genesis_path)?,
             source: GenesisSource::GenesisFile,
-            ignored_sources: Vec::new(),
+            ignored_genesis_file: false,
         });
     }
 
@@ -125,7 +111,7 @@ pub async fn resolve_chain_spec(
         return Ok(ChainSpecResolution {
             chain_spec: Arc::clone(chain_spec),
             source: GenesisSource::ChainSpec,
-            ignored_sources: Vec::new(),
+            ignored_genesis_file: false,
         });
     }
 
@@ -136,7 +122,7 @@ pub async fn resolve_chain_spec(
         )
         .await?,
         source: GenesisSource::ParentChain,
-        ignored_sources: Vec::new(),
+        ignored_genesis_file: false,
     })
 }
 
@@ -609,12 +595,12 @@ mod tests {
     }
 
     #[test]
-    fn rejects_conflicting_initialization_sources() {
+    fn accepts_parent_chain_url_with_any_chain_info() {
         let serialized_chain_config = serialized_chain_config(0);
         let pending =
             ArbChainSpec::pending(genesis(&serialized_chain_config).config, Default::default())
                 .expect("pending spec");
-        let error = validate_initialization_sources(
+        validate_initialization_sources(
             &pending,
             &RollupArgs {
                 genesis: Some("genesis.json".into()),
@@ -622,17 +608,8 @@ mod tests {
                 ..Default::default()
             },
         )
-        .expect_err("competing sources must be rejected");
-        assert!(
-            error
-                .to_string()
-                .contains("competing initialization sources")
-        );
-    }
+        .expect("parent-chain URL can accompany a genesis file");
 
-    #[test]
-    fn rejects_parent_chain_url_for_resolved_spec() {
-        let serialized_chain_config = serialized_chain_config(0);
         let resolved = ArbChainSpec::from_nitro_genesis(
             genesis(&serialized_chain_config),
             serialized_chain_config.into_bytes(),
@@ -640,15 +617,14 @@ mod tests {
             ArbOSInit::default(),
         )
         .expect("resolved chain spec");
-        let error = validate_initialization_sources(
+        validate_initialization_sources(
             &resolved,
             &RollupArgs {
                 parent_chain_url: Some("http://localhost:8545".into()),
                 ..Default::default()
             },
         )
-        .expect_err("parent-chain URL must only apply to pending chain-info");
-        assert!(error.to_string().contains("only initialize unresolved"));
+        .expect("parent-chain URL can accompany resolved chain-info");
     }
 
     #[test]
