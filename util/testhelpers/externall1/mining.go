@@ -89,6 +89,16 @@ func (c *MiningClient) AdvanceTime(ctx context.Context, d time.Duration) error {
 	return err
 }
 
+// ReorgTo runs the package ReorgTo with sealing held off, so no concurrent send
+// can build a block on the head being abandoned.
+func (c *MiningClient) ReorgTo(ctx context.Context, hash common.Hash) error {
+	if err := c.acquireSealing(ctx); err != nil {
+		return err
+	}
+	defer c.releaseSealing()
+	return ReorgTo(ctx, c.inner, hash)
+}
+
 // BlobReader serves the blobs of transactions sent through a MiningClient.
 type BlobReader struct {
 	mu sync.RWMutex

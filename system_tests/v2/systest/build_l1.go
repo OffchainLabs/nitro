@@ -165,7 +165,7 @@ func newL1Reader(t *testing.T, ctx context.Context, l1Client *ethclient.Client, 
 type l1Chain struct {
 	info       *arbtest.BlockchainTestInfo
 	client     *ethclient.Client
-	external   *externall1.MiningClient
+	miner      *externall1.MiningClient
 	fork       forks.Fork
 	blobReader containers.Option[daprovider.BlobReader]
 	close      func()
@@ -174,7 +174,7 @@ type l1Chain struct {
 func (c l1Chain) handle(e *Env) *L1Handle {
 	return &L1Handle{
 		ChainHandle: ChainHandle{Client: c.client, Info: c.info, e: e, name: "l1"},
-		external:    c.external,
+		miner:       c.miner,
 		blobReader:  c.blobReader,
 	}
 }
@@ -212,7 +212,7 @@ func createL1Chain(t *testing.T, ctx context.Context, spec Spec) l1Chain {
 	return l1Chain{
 		info:       l1Info,
 		client:     l1.Client,
-		external:   l1.MiningClient,
+		miner:      l1.MiningClient,
 		fork:       fork,
 		blobReader: containers.Some[daprovider.BlobReader](l1.BlobReader),
 		close:      l1.Close,
