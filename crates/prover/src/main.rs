@@ -11,7 +11,7 @@ use std::{
     sync::Arc,
 };
 
-use arbutil::{Bytes32, Color, DebugColor, PreimageType, format};
+use arbutil::{Bytes20, Bytes32, Color, DebugColor, PreimageType, format};
 use clap::Parser;
 use eyre::{Context, Result, eyre};
 use fnv::{FnvHashMap as HashMap, FnvHashSet as HashSet};
@@ -144,12 +144,9 @@ fn decode_address_arg(arg: &Option<String>, name: &str) -> Result<Bytes32> {
     };
     let bytes = hex::decode(arg.trim_start_matches("0x"))
         .wrap_err_with(|| format!("failed to parse {name} contents"))?;
-    if bytes.len() != 20 {
-        return Err(eyre!("{name} must be 20 bytes, got {}", bytes.len()));
-    }
-    let mut bytes32 = Bytes32::default();
-    bytes32.0[12..].copy_from_slice(&bytes);
-    Ok(bytes32)
+    let address = Bytes20::try_from(bytes.as_slice())
+        .map_err(|_| eyre!("{name} must be 20 bytes, got {}", bytes.len()))?;
+    Ok(address.into())
 }
 
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
