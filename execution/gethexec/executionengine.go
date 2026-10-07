@@ -829,6 +829,7 @@ func (s *ExecutionEngine) sequenceTransactionsWithBlockMutex(header *arbostypes.
 
 	startTime := time.Now()
 	block, statedb, receipts, err := arbos.ProduceBlockAdvanced(
+		s.GetContext(),
 		header,
 		delayedMessagesRead,
 		lastBlockHeader,
@@ -1224,6 +1225,7 @@ func (s *ExecutionEngine) createBlockFromNextMessage(msg *arbostypes.MessageWith
 		filteringHooks := NewDelayedFilteringSequencingHooks(txes, s.eventFilter, inboxRequestId, chainConfig.ChainID.Uint64())
 
 		block, statedb, receipts, err := arbos.ProduceBlockAdvanced(
+			s.GetContext(),
 			msg.Message.Header,
 			msg.DelayedMessagesRead,
 			currentHeader,
@@ -1275,6 +1277,7 @@ func (s *ExecutionEngine) createBlockFromNextMessage(msg *arbostypes.MessageWith
 	}
 
 	block, statedb, receipts, err := arbos.ProduceBlock(
+		s.GetContext(),
 		msg.Message,
 		msg.DelayedMessagesRead,
 		currentHeader,

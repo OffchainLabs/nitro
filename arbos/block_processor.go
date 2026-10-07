@@ -4,6 +4,7 @@
 package arbos
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -315,6 +316,7 @@ func NewNoopSequencingHooks(txes types.Transactions) *NoopSequencingHooks {
 }
 
 func ProduceBlock(
+	ctx context.Context,
 	message *arbostypes.L1IncomingMessage,
 	delayedMessagesRead uint64,
 	lastBlockHeader *types.Header,
@@ -336,12 +338,13 @@ func ProduceBlock(
 	hooks := NewNoopSequencingHooks(txes)
 
 	return ProduceBlockAdvanced(
-		message.Header, delayedMessagesRead, lastBlockHeader, statedb, chainContext, hooks, isMsgForPrefetch, runCtx, nil,
+		ctx, message.Header, delayedMessagesRead, lastBlockHeader, statedb, chainContext, hooks, isMsgForPrefetch, runCtx, nil,
 	)
 }
 
 // A bit more flexible than ProduceBlock for use in the sequencer.
 func ProduceBlockAdvanced(
+	ctx context.Context,
 	l1Header *arbostypes.L1IncomingMessageHeader,
 	delayedMessagesRead uint64,
 	lastBlockHeader *types.Header,
@@ -561,6 +564,7 @@ func ProduceBlockAdvanced(
 			blockContext := core.NewEVMBlockContext(header, chainContext, &header.Coinbase)
 			evm := vm.NewEVM(blockContext, buildState.statedb, chainConfig, vm.Config{})
 			receipt, _, result, err := core.ApplyTransactionWithResultFilter(
+				ctx,
 				evm,
 				gethGas,
 				buildState.statedb,
