@@ -16,7 +16,7 @@ use alloy_primitives::{Address, B256};
 use arb_chain_state::{BlockStateDb, PreimageResolver, StorageReadError};
 
 use crate::{
-    read::AccumulatorReader,
+    accumulator::AccumulatorReader,
     slots::{MEL_CONFIG_BRIDGE_SLOT, slot},
 };
 
