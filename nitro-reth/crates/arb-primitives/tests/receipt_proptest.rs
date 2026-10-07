@@ -3,10 +3,7 @@
 use alloy_consensus::{Eip658Value, Receipt as AlloyReceipt, Typed2718};
 use alloy_eips::eip2718::{Decodable2718, Encodable2718};
 use alloy_primitives::{Address, B256, Bytes, Log, LogData};
-use arb_primitives::{
-    multigas::MultiGas,
-    receipt::{ArbDepositReceipt, ArbReceipt, ArbReceiptKind},
-};
+use arb_primitives::receipt::{ArbDepositReceipt, ArbReceipt, ArbReceiptKind};
 use proptest::prelude::*;
 
 fn arb_log() -> impl Strategy<Value = Log> {
@@ -81,7 +78,6 @@ fn arb_receipt_round_trip_with_metadata() {
         logs: vec![],
     }));
     r.gas_used_for_l1 = 12_345;
-    r.multi_gas_used = MultiGas::zero();
 
     let mut buf = Vec::new();
     r.encode_2718(&mut buf);

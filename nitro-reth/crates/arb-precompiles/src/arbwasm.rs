@@ -11,8 +11,9 @@ use arbos::programs::{Program, hours_since_arbitrum, hours_to_age, params::Stylu
 use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
 
 use crate::{
-    ArbPrecompileError,
+    ArbPrecompileError, charge_precompile_gas,
     gas::{COLD_ACCOUNT_GAS, COPY_WORD_GAS, LOG_DATA_GAS, LOG_TOPIC_GAS, WARM_SLOAD_GAS},
+    init_precompile_gas,
     interfaces::IArbWasm,
 };
 
@@ -77,41 +78,36 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
     }
 
     let mut gas_used = 0u64;
-    crate::init_precompile_gas(&mut gas_used, ctx, input.data.len());
+    init_precompile_gas(&mut gas_used, input.data.len());
 
     let result = match call {
         Calls::stylusVersion(_) => {
             let params = load_params(&mut input, &mut gas_used, ctx)?;
-            ok_u256(&mut gas_used, ctx, input.gas, U256::from(params.version))
+            ok_u256(&mut gas_used, input.gas, U256::from(params.version))
         }
         Calls::inkPrice(_) => {
             let params = load_params(&mut input, &mut gas_used, ctx)?;
-            ok_u256(&mut gas_used, ctx, input.gas, U256::from(params.ink_price))
+            ok_u256(&mut gas_used, input.gas, U256::from(params.ink_price))
         }
         Calls::maxStackDepth(_) => {
             let params = load_params(&mut input, &mut gas_used, ctx)?;
-            ok_u256(
-                &mut gas_used,
-                ctx,
-                input.gas,
-                U256::from(params.max_stack_depth),
-            )
+            ok_u256(&mut gas_used, input.gas, U256::from(params.max_stack_depth))
         }
         Calls::freePages(_) => {
             let params = load_params(&mut input, &mut gas_used, ctx)?;
-            ok_u256(&mut gas_used, ctx, input.gas, U256::from(params.free_pages))
+            ok_u256(&mut gas_used, input.gas, U256::from(params.free_pages))
         }
         Calls::pageGas(_) => {
             let params = load_params(&mut input, &mut gas_used, ctx)?;
-            ok_u256(&mut gas_used, ctx, input.gas, U256::from(params.page_gas))
+            ok_u256(&mut gas_used, input.gas, U256::from(params.page_gas))
         }
         Calls::pageRamp(_) => {
             let params = load_params(&mut input, &mut gas_used, ctx)?;
-            ok_u256(&mut gas_used, ctx, input.gas, U256::from(params.page_ramp))
+            ok_u256(&mut gas_used, input.gas, U256::from(params.page_ramp))
         }
         Calls::pageLimit(_) => {
             let params = load_params(&mut input, &mut gas_used, ctx)?;
-            ok_u256(&mut gas_used, ctx, input.gas, U256::from(params.page_limit))
+            ok_u256(&mut gas_used, input.gas, U256::from(params.page_limit))
         }
         Calls::minInitGas(_) => {
             let params = load_params(&mut input, &mut gas_used, ctx)?;
@@ -128,7 +124,6 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
             let cached = (params.min_cached_init_gas as u64).saturating_mul(MIN_CACHED_GAS_UNITS);
             ok_two_u256(
                 &mut gas_used,
-                ctx,
                 input.gas,
                 U256::from(init),
                 U256::from(cached),
@@ -139,34 +134,22 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
             let scalar = params.init_cost_scalar as u64;
             ok_u256(
                 &mut gas_used,
-                ctx,
                 input.gas,
                 U256::from(scalar.saturating_mul(COST_SCALAR_PERCENT)),
             )
         }
         Calls::expiryDays(_) => {
             let params = load_params(&mut input, &mut gas_used, ctx)?;
-            ok_u256(
-                &mut gas_used,
-                ctx,
-                input.gas,
-                U256::from(params.expiry_days),
-            )
+            ok_u256(&mut gas_used, input.gas, U256::from(params.expiry_days))
         }
         Calls::keepaliveDays(_) => {
             let params = load_params(&mut input, &mut gas_used, ctx)?;
-            ok_u256(
-                &mut gas_used,
-                ctx,
-                input.gas,
-                U256::from(params.keepalive_days),
-            )
+            ok_u256(&mut gas_used, input.gas, U256::from(params.keepalive_days))
         }
         Calls::blockCacheSize(_) => {
             let params = load_params(&mut input, &mut gas_used, ctx)?;
             ok_u256(
                 &mut gas_used,
-                ctx,
                 input.gas,
                 U256::from(params.block_cache_size),
             )
@@ -190,8 +173,8 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
                 .programs
                 .activation_gas(internals)
                 .map_err(ArbPrecompileError::fatal)?;
-            crate::charge_storage_read(&mut gas_used, ctx, STORAGE_READ_GAS);
-            ok_u256(&mut gas_used, ctx, input.gas, U256::from(gas))
+            charge_precompile_gas(&mut gas_used, STORAGE_READ_GAS);
+            ok_u256(&mut gas_used, input.gas, U256::from(gas))
         }
         Calls::codehashVersion(c) => {
             const LOOKUP_GAS: u64 =
@@ -208,7 +191,7 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
             ) {
                 return r;
             }
-            ok_u256(&mut gas_used, ctx, input.gas, U256::from(program.version))
+            ok_u256(&mut gas_used, input.gas, U256::from(program.version))
         }
         Calls::codehashAsmSize(c) => {
             const LOOKUP_GAS: u64 =
@@ -225,15 +208,10 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
             ) {
                 return r;
             }
-            ok_u256(
-                &mut gas_used,
-                ctx,
-                input.gas,
-                U256::from(program.asm_size()),
-            )
+            ok_u256(&mut gas_used, input.gas, U256::from(program.asm_size()))
         }
         Calls::programVersion(c) => {
-            let codehash = get_account_codehash(&mut input, ctx, &mut gas_used, c.program)?;
+            let codehash = get_account_codehash(&mut input, &mut gas_used, c.program)?;
             let (params, program) =
                 load_params_and_program(&mut input, ctx, &mut gas_used, codehash)?;
             if let Err(r) = validate_active_program(
@@ -245,10 +223,10 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
             ) {
                 return r;
             }
-            ok_u256(&mut gas_used, ctx, input.gas, U256::from(program.version))
+            ok_u256(&mut gas_used, input.gas, U256::from(program.version))
         }
         Calls::programInitGas(c) => {
-            let codehash = get_account_codehash(&mut input, ctx, &mut gas_used, c.program)?;
+            let codehash = get_account_codehash(&mut input, &mut gas_used, c.program)?;
             let (params, program) =
                 load_params_and_program(&mut input, ctx, &mut gas_used, codehash)?;
             if let Err(r) = validate_active_program(
@@ -269,14 +247,13 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
 
             ok_two_u256(
                 &mut gas_used,
-                ctx,
                 input.gas,
                 U256::from(init_gas),
                 U256::from(cached_gas),
             )
         }
         Calls::programMemoryFootprint(c) => {
-            let codehash = get_account_codehash(&mut input, ctx, &mut gas_used, c.program)?;
+            let codehash = get_account_codehash(&mut input, &mut gas_used, c.program)?;
             let (params, program) =
                 load_params_and_program(&mut input, ctx, &mut gas_used, codehash)?;
             if let Err(r) = validate_active_program(
@@ -288,10 +265,10 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
             ) {
                 return r;
             }
-            ok_u256(&mut gas_used, ctx, input.gas, U256::from(program.footprint))
+            ok_u256(&mut gas_used, input.gas, U256::from(program.footprint))
         }
         Calls::programTimeLeft(c) => {
-            let codehash = get_account_codehash(&mut input, ctx, &mut gas_used, c.program)?;
+            let codehash = get_account_codehash(&mut input, &mut gas_used, c.program)?;
             let (params, program) =
                 load_params_and_program(&mut input, ctx, &mut gas_used, codehash)?;
             if let Err(r) = validate_active_program(
@@ -306,7 +283,7 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
 
             let expiry_seconds = (params.expiry_days as u64) * 24 * 3600;
             let time_left = expiry_seconds.saturating_sub(program.age_seconds);
-            ok_u256(&mut gas_used, ctx, input.gas, U256::from(time_left))
+            ok_u256(&mut gas_used, input.gas, U256::from(time_left))
         }
         Calls::activateProgram(_) | Calls::codehashKeepalive(_) => unreachable!(),
     };
@@ -341,7 +318,7 @@ fn load_params(
         .programs
         .params(internals)
         .map_err(ArbPrecompileError::fatal)?;
-    crate::charge_params_read(gas_used, ctx);
+    charge_precompile_gas(gas_used, crate::gas::WARM_SLOAD_GAS);
     Ok(params)
 }
 
@@ -367,15 +344,14 @@ fn load_params_and_program(
         .get_program(internals, codehash, time)
         .map_err(ArbPrecompileError::fatal)?;
     // params (warm, computation) + program slot (one SLOAD).
-    crate::charge_params_read(gas_used, ctx);
-    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, crate::gas::WARM_SLOAD_GAS);
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS);
     Ok((params, program))
 }
 
 /// Read an account's code hash, charging the per-lookup code-hash storage read.
 fn get_account_codehash(
     input: &mut PrecompileInput<'_>,
-    ctx: &ArbPrecompileCtx,
     gas_used: &mut u64,
     address: Address,
 ) -> Result<B256, ArbPrecompileError> {
@@ -389,7 +365,7 @@ fn get_account_codehash(
                 .code_hash,
         )
     })?;
-    crate::charge_storage_read(gas_used, ctx, COLD_ACCOUNT_GAS);
+    charge_precompile_gas(gas_used, COLD_ACCOUNT_GAS);
     Ok(codehash)
 }
 
@@ -440,30 +416,19 @@ fn revert_with_payload(payload: Vec<u8>, lookup_gas: u64, gas_limit: u64) -> Pre
 
 /// Return a single `uint256` view result. Charges the result-copy as
 /// computation and returns whatever the gas accumulator currently holds.
-fn ok_u256(
-    gas_used: &mut u64,
-    ctx: &ArbPrecompileCtx,
-    gas_limit: u64,
-    value: U256,
-) -> PrecompileResult {
-    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS);
+fn ok_u256(gas_used: &mut u64, gas_limit: u64, value: U256) -> PrecompileResult {
+    charge_precompile_gas(gas_used, COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         value.to_be_bytes::<32>().to_vec().into(),
     ))
 }
 
-fn ok_two_u256(
-    gas_used: &mut u64,
-    ctx: &ArbPrecompileCtx,
-    gas_limit: u64,
-    a: U256,
-    b: U256,
-) -> PrecompileResult {
+fn ok_two_u256(gas_used: &mut u64, gas_limit: u64, a: U256, b: U256) -> PrecompileResult {
     let mut out = Vec::with_capacity(64);
     out.extend_from_slice(&a.to_be_bytes::<32>());
     out.extend_from_slice(&b.to_be_bytes::<32>());
-    crate::charge_computation(gas_used, ctx, 2 * COPY_WORD_GAS);
+    charge_precompile_gas(gas_used, 2 * COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),
@@ -483,8 +448,8 @@ fn handle_activate_program(
 
     let mut gas_used = 0u64;
     let args_cost = COPY_WORD_GAS * (input.data.len() as u64).saturating_sub(4).div_ceil(32);
-    crate::charge_l2_calldata(&mut gas_used, ctx, args_cost);
-    crate::charge_storage_read(&mut gas_used, ctx, STORAGE_READ_GAS);
+    charge_precompile_gas(&mut gas_used, args_cost);
+    charge_precompile_gas(&mut gas_used, STORAGE_READ_GAS);
 
     if ctx.block.arbos_version >= arb_chainspec::arbos_version::ARBOS_VERSION_59 {
         load_arbos(&mut input)?;
@@ -497,12 +462,12 @@ fn handle_activate_program(
             .programs
             .activation_gas(internals)
             .map_err(ArbPrecompileError::fatal)?;
-        crate::charge_storage_read(&mut gas_used, ctx, STORAGE_READ_GAS);
+        charge_precompile_gas(&mut gas_used, STORAGE_READ_GAS);
         // The configurable activation gas is burned up front (default 0).
-        crate::charge_computation(&mut gas_used, ctx, activation_gas);
+        charge_precompile_gas(&mut gas_used, activation_gas);
     }
 
-    crate::charge_computation(&mut gas_used, ctx, ACTIVATION_UPFRONT_GAS);
+    charge_precompile_gas(&mut gas_used, ACTIVATION_UPFRONT_GAS);
 
     let (code_hash, code_bytes) =
         crate::without_access_list_effect(input.internals_mut(), |internals| {
@@ -525,7 +490,7 @@ fn handle_activate_program(
 
     load_arbos(&mut input)?;
     let time = ctx.block.block_timestamp;
-    crate::charge_computation(&mut gas_used, ctx, WARM_SLOAD_GAS);
+    charge_precompile_gas(&mut gas_used, WARM_SLOAD_GAS);
     let (params, existing_program) = {
         let internals = input.internals_mut();
         let arb_state = ctx
@@ -542,7 +507,7 @@ fn handle_activate_program(
             .map_err(ArbPrecompileError::fatal)?;
         (params, existing)
     };
-    crate::charge_storage_read(&mut gas_used, ctx, STORAGE_READ_GAS);
+    charge_precompile_gas(&mut gas_used, STORAGE_READ_GAS);
 
     // An already-current program short-circuits before reconstructing its WASM,
     // so a fragmented root is not billed for fragment reads it never needs.
@@ -551,7 +516,6 @@ fn handle_activate_program(
     {
         return crate::revert_sol_error(
             &mut gas_used,
-            ctx,
             IArbWasm::ProgramUpToDate {}.abi_encode(),
             input.gas,
         );
@@ -560,7 +524,6 @@ fn handle_activate_program(
     if code_bytes.is_empty() {
         return crate::revert_sol_error(
             &mut gas_used,
-            ctx,
             IArbWasm::ProgramNotWasm {}.abi_encode(),
             input.gas,
         );
@@ -577,7 +540,6 @@ fn handle_activate_program(
         }
         return crate::revert_sol_error(
             &mut gas_used,
-            ctx,
             IArbWasm::ProgramNotWasm {}.abi_encode(),
             input.gas,
         );
@@ -620,9 +582,8 @@ fn handle_activate_program(
                         "out of gas reading fragment",
                     ));
                 }
-                crate::charge_storage_read(
+                charge_precompile_gas(
                     &mut gas_used,
-                    ctx,
                     arb_stylus::fragment_read_gas(warm, code.len() as u64),
                 );
                 Ok(code)
@@ -659,13 +620,13 @@ fn handle_activate_program(
     ) {
         Ok(info) => info,
         Err(_) => {
-            crate::charge_computation(&mut gas_used, ctx, gas_available);
+            charge_precompile_gas(&mut gas_used, gas_available);
             return Err(ArbPrecompileError::empty_revert(gas_used).into());
         }
     };
 
     let prover_gas_used = gas_available.saturating_sub(gas_for_prover);
-    crate::charge_computation(&mut gas_used, ctx, prover_gas_used);
+    charge_precompile_gas(&mut gas_used, prover_gas_used);
 
     // Re-activating a cached program reads its previous module hash so the stale
     // cache entry can be evicted before the new one is stored.
@@ -681,7 +642,7 @@ fn handle_activate_program(
                 .get_module_hash(internals, code_hash)
                 .map_err(ArbPrecompileError::fatal)?
         };
-        crate::charge_storage_read(&mut gas_used, ctx, STORAGE_READ_GAS);
+        charge_precompile_gas(&mut gas_used, STORAGE_READ_GAS);
     }
 
     {
@@ -695,7 +656,7 @@ fn handle_activate_program(
             .set_module_hash(internals, code_hash, info.module_hash)
             .map_err(ArbPrecompileError::fatal)?;
     }
-    crate::charge_storage_write(&mut gas_used, ctx, STORAGE_WRITE_GAS);
+    charge_precompile_gas(&mut gas_used, STORAGE_WRITE_GAS);
 
     let data_fee = {
         let internals = input.internals_mut();
@@ -709,8 +670,8 @@ fn handle_activate_program(
             .update_model(internals, info.asm_estimate, time)
             .map_err(ArbPrecompileError::fatal)?
     };
-    crate::charge_storage_read(&mut gas_used, ctx, 5 * STORAGE_READ_GAS);
-    crate::charge_storage_write(&mut gas_used, ctx, 2 * STORAGE_WRITE_GAS);
+    charge_precompile_gas(&mut gas_used, 5 * STORAGE_READ_GAS);
+    charge_precompile_gas(&mut gas_used, 2 * STORAGE_WRITE_GAS);
 
     let estimate_kb = div_ceil(info.asm_estimate as u64, 1024).min(0xFF_FFFF) as u32;
     let new_program = Program {
@@ -734,7 +695,7 @@ fn handle_activate_program(
             .set_program(internals, code_hash, new_program)
             .map_err(ArbPrecompileError::fatal)?;
     }
-    crate::charge_storage_write(&mut gas_used, ctx, STORAGE_WRITE_GAS);
+    charge_precompile_gas(&mut gas_used, STORAGE_WRITE_GAS);
 
     let stashed_outer_value = ctx.stylus_call_value();
     let inner_call_value = input.value;
@@ -746,7 +707,6 @@ fn handle_activate_program(
     if effective_value < data_fee {
         return crate::revert_sol_error(
             &mut gas_used,
-            ctx,
             IArbWasm::ProgramInsufficientValue {
                 have: effective_value,
                 want: data_fee,
@@ -768,7 +728,7 @@ fn handle_activate_program(
                 .network_fee_account(internals)
                 .map_err(ArbPrecompileError::fatal)?
         };
-        crate::charge_storage_read(&mut gas_used, ctx, STORAGE_READ_GAS);
+        charge_precompile_gas(&mut gas_used, STORAGE_READ_GAS);
         let _ = input
             .internals_mut()
             .transfer(ARBWASM_ADDRESS, network_addr, data_fee);
@@ -780,7 +740,7 @@ fn handle_activate_program(
         }
         ctx.set_stylus_activation_addr(Some(program_address));
     } else {
-        crate::charge_storage_read(&mut gas_used, ctx, STORAGE_READ_GAS);
+        charge_precompile_gas(&mut gas_used, STORAGE_READ_GAS);
         ctx.set_stylus_activation_addr(Some(program_address));
         ctx.set_stylus_activation_data_fee(data_fee);
     }
@@ -795,7 +755,7 @@ fn handle_activate_program(
     ver[30..32].copy_from_slice(&params.version.to_be_bytes());
     event_data.extend_from_slice(&ver);
     let event_gas = 3 * LOG_TOPIC_GAS + LOG_DATA_GAS * event_data.len() as u64;
-    crate::charge_history_growth(&mut gas_used, ctx, event_gas);
+    charge_precompile_gas(&mut gas_used, event_gas);
     input.internals_mut().log(Log::new_unchecked(
         ARBWASM_ADDRESS,
         vec![event_topic, code_hash],
@@ -811,7 +771,7 @@ fn handle_activate_program(
         output
     };
     let return_gas = COPY_WORD_GAS * (return_data.len() as u64).div_ceil(32);
-    crate::charge_computation(&mut gas_used, ctx, return_gas);
+    charge_precompile_gas(&mut gas_used, return_gas);
 
     if gas_used > input.gas {
         return Err(ArbPrecompileError::OutOfGas.into());
@@ -826,7 +786,7 @@ fn handle_codehash_keepalive(
 ) -> PrecompileResult {
     let mut gas_used = 0u64;
     let args_cost = COPY_WORD_GAS * (input.data.len() as u64).saturating_sub(4).div_ceil(32);
-    crate::charge_l2_calldata(&mut gas_used, ctx, args_cost);
+    charge_precompile_gas(&mut gas_used, args_cost);
 
     load_arbos(&mut input)?;
     let time = ctx.block.block_timestamp;
@@ -846,13 +806,12 @@ fn handle_codehash_keepalive(
             .map_err(ArbPrecompileError::fatal)?;
         (params, program)
     };
-    crate::charge_params_read(&mut gas_used, ctx);
-    crate::charge_storage_read(&mut gas_used, ctx, 2 * STORAGE_READ_GAS);
+    charge_precompile_gas(&mut gas_used, crate::gas::WARM_SLOAD_GAS);
+    charge_precompile_gas(&mut gas_used, 2 * STORAGE_READ_GAS);
 
     if program.version == 0 {
         return crate::revert_sol_error(
             &mut gas_used,
-            ctx,
             IArbWasm::ProgramNotActivated {}.abi_encode(),
             input.gas,
         );
@@ -860,7 +819,6 @@ fn handle_codehash_keepalive(
     if program.version != params.version {
         return crate::revert_sol_error(
             &mut gas_used,
-            ctx,
             IArbWasm::ProgramNeedsUpgrade {
                 version: program.version,
                 stylusVersion: params.version,
@@ -873,7 +831,6 @@ fn handle_codehash_keepalive(
     if age > (params.expiry_days as u64) * 86400 {
         return crate::revert_sol_error(
             &mut gas_used,
-            ctx,
             IArbWasm::ProgramExpired { ageInSeconds: age }.abi_encode(),
             input.gas,
         );
@@ -881,7 +838,6 @@ fn handle_codehash_keepalive(
     if age < (params.keepalive_days as u64) * 86400 {
         return crate::revert_sol_error(
             &mut gas_used,
-            ctx,
             IArbWasm::ProgramKeepaliveTooSoon { ageInSeconds: age }.abi_encode(),
             input.gas,
         );
@@ -901,8 +857,8 @@ fn handle_codehash_keepalive(
             .update_model(internals, asm_size, time)
             .map_err(ArbPrecompileError::fatal)?
     };
-    crate::charge_storage_read(&mut gas_used, ctx, 5 * STORAGE_READ_GAS);
-    crate::charge_storage_write(&mut gas_used, ctx, 2 * STORAGE_WRITE_GAS);
+    charge_precompile_gas(&mut gas_used, 5 * STORAGE_READ_GAS);
+    charge_precompile_gas(&mut gas_used, 2 * STORAGE_WRITE_GAS);
 
     program.activated_at = hours_since_arbitrum(time);
     program.age_seconds = 0;
@@ -917,7 +873,7 @@ fn handle_codehash_keepalive(
             .set_program(internals, codehash, program)
             .map_err(ArbPrecompileError::fatal)?;
     }
-    crate::charge_storage_write(&mut gas_used, ctx, STORAGE_WRITE_GAS);
+    charge_precompile_gas(&mut gas_used, STORAGE_WRITE_GAS);
 
     let stashed_outer_value = ctx.stylus_call_value();
     let inner_call_value = input.value;
@@ -929,7 +885,6 @@ fn handle_codehash_keepalive(
     if effective_value < data_fee {
         return crate::revert_sol_error(
             &mut gas_used,
-            ctx,
             IArbWasm::ProgramInsufficientValue {
                 have: effective_value,
                 want: data_fee,
@@ -951,7 +906,7 @@ fn handle_codehash_keepalive(
                 .network_fee_account(internals)
                 .map_err(ArbPrecompileError::fatal)?
         };
-        crate::charge_storage_read(&mut gas_used, ctx, STORAGE_READ_GAS);
+        charge_precompile_gas(&mut gas_used, STORAGE_READ_GAS);
         let _ = input
             .internals_mut()
             .transfer(ARBWASM_ADDRESS, network_addr, data_fee);
@@ -963,7 +918,7 @@ fn handle_codehash_keepalive(
         }
         ctx.set_stylus_keepalive_hash(Some(codehash));
     } else {
-        crate::charge_storage_read(&mut gas_used, ctx, STORAGE_READ_GAS);
+        charge_precompile_gas(&mut gas_used, STORAGE_READ_GAS);
         ctx.set_stylus_keepalive_hash(Some(codehash));
         ctx.set_stylus_activation_data_fee(data_fee);
     }
@@ -972,7 +927,7 @@ fn handle_codehash_keepalive(
     let mut event_data = Vec::with_capacity(32);
     event_data.extend_from_slice(&data_fee.to_be_bytes::<32>());
     let event_gas = 3 * LOG_TOPIC_GAS + LOG_DATA_GAS * event_data.len() as u64;
-    crate::charge_history_growth(&mut gas_used, ctx, event_gas);
+    charge_precompile_gas(&mut gas_used, event_gas);
     input.internals_mut().log(Log::new_unchecked(
         ARBWASM_ADDRESS,
         vec![event_topic, codehash],
