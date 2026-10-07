@@ -710,7 +710,8 @@ contracts/test/prover/proofs/read-inboxmsg-10.json:
 contracts/test/prover/proofs/global-state.json:
 	echo "[]" > $@
 
-# 0x8033 is not in the one-step prover yet (BLK-435).
+# TODO(NIT-5831): generate real proofs once the OSP serves 0x8033. The -wavmio
+# case needs wasi_stub and host_io linked, like the rust-%.json rule above.
 contracts/test/prover/proofs/parent-chain-inputs.json contracts/test/prover/proofs/parent-chain-inputs-wavmio.json:
 	echo "[]" > $@
 
