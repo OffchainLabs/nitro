@@ -1,5 +1,7 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+use std::sync::Arc;
+
 use alloy_consensus::transaction::{Recovered, SignerRecoverable};
 use alloy_eips::eip2718::Decodable2718;
 use alloy_evm::{
@@ -19,9 +21,12 @@ use arb_test_utils::{ArbosHarness, EmptyDb};
 use arbos::retryables::retryable_escrow_address;
 use reth_chainspec::ChainSpec;
 use reth_evm::{ConfigureEvm, EvmEnv};
-use revm::bytecode::opcode::{CALL, CALLDATACOPY, CALLDATASIZE, POP, PUSH0, PUSH1, PUSH3, STOP};
-use revm::{database::State, inspector::NoOpInspector, primitives::hardfork::SpecId};
-use std::sync::Arc;
+use revm::{
+    bytecode::opcode::{CALL, CALLDATACOPY, CALLDATASIZE, POP, PUSH0, PUSH1, PUSH3, STOP},
+    database::State,
+    inspector::NoOpInspector,
+    primitives::hardfork::SpecId,
+};
 
 type TestExecutor<'a> = ArbBlockExecutor<
     'a,

@@ -565,7 +565,8 @@ where
             if let Some(ticket_id) = decode_retry_tx(&next).map(|retry| retry.ticket_id)
                 && !self.retryable_exists(ticket_id)
             {
-                // Go skips RetryTx whose ticket was deleted earlier in the block, without charging gas.
+                // Go skips RetryTx whose ticket was deleted earlier in the block, without charging
+                // gas.
                 continue;
             }
             return Some(next);
