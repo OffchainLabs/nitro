@@ -752,7 +752,7 @@ where
                         }
                     }
                 }
-                Err(ref err) if is_block_gas_limit_reached(err) => break,
+                Err(ref err) if is_block_gas_limit_reached(err) => continue,
                 Err(err) => {
                     warn!(target: "block_producer", error = %err, "Transaction execution failed, skipping");
                 }
