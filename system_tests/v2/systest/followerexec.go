@@ -128,10 +128,6 @@ func (p *followerExecPool) shutdown() {
 		return
 	}
 	defer p.mu.Unlock()
-	if p.abandonedBy != "" {
-		log.Printf("systest: external exec client left running: %q's abandoned teardown may still use it", p.abandonedBy)
-		return
-	}
 	if p.proc == nil {
 		return
 	}
