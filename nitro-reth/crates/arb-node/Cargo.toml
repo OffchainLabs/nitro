@@ -9,6 +9,7 @@ version.workspace = true
 
 [dependencies]
 alloy-consensus = { workspace = true }
+alloy-rlp = { workspace = true }
 alloy-eips = { workspace = true }
 alloy-evm = { workspace = true }
 alloy-genesis = { workspace = true }
@@ -16,6 +17,7 @@ alloy-provider = { workspace = true }
 alloy-primitives = { workspace = true, features = ["map-foldhash"] }
 alloy-rpc-types-engine = { workspace = true, features = ["std", "serde"] }
 alloy-rpc-types-eth = { workspace = true }
+alloy-serde = { workspace = true }
 alloy-sol-types = { workspace = true }
 arb-chainspec = { workspace = true }
 arb-errors = { workspace = true }
@@ -31,6 +33,7 @@ arb-stylus = { workspace = true }
 arb-txpool = { workspace = true }
 arbos = { workspace = true }
 async-trait = { workspace = true }
+base64 = { workspace = true }
 clap = { workspace = true, features = ["derive"] }
 crossbeam-channel = { workspace = true }
 eyre = { workspace = true }

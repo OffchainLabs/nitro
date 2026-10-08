@@ -11,14 +11,16 @@ mod parent_chain;
 use std::{collections::BTreeMap, fmt, sync::Arc};
 
 use ::arbos::{header::compute_arbos_mixhash, types::ParsedInitMessage};
+use alloy_consensus::Header;
 use alloy_genesis::{ChainConfig, Genesis, GenesisAccount};
-use alloy_primitives::{Address, B256, Bytes, U256};
+use alloy_primitives::{Address, B64, B256, Bytes, U256};
 pub use arbos::{
     ArbOSInit, DEFAULT_CHAIN_OWNER, INITIAL_ARBOS_VERSION, apply_cached_init,
     initialize_arbos_state, is_arbos_initialized,
 };
 pub use classic::{
-    classic_tip_genesis, classic_tip_genesis_from_chain_data, locate_classic_chain_data,
+    ClassicImport, classic_tip_genesis, classic_tip_genesis_from_chain_data,
+    locate_classic_chain_data,
 };
 pub use document::NitroGenesis;
 pub(crate) use document::chain_spec_from_nitro_genesis;
@@ -178,6 +180,28 @@ fn chain_spec_from_init_message(
     .map(Arc::new)
 }
 
+pub fn classic_import_header(
+    parent_hash: B256,
+    number: u64,
+    timestamp: u64,
+    state_root: B256,
+    arbos_version: u64,
+) -> Header {
+    Header {
+        parent_hash,
+        state_root,
+        difficulty: U256::from(1),
+        number,
+        gas_limit: NITRO_GENESIS_GAS_LIMIT,
+        timestamp,
+        extra_data: Bytes::from_static(&[0; 32]),
+        mix_hash: compute_arbos_mixhash(0, 0, arbos_version, false),
+        nonce: B64::from(1u64.to_be_bytes()),
+        base_fee_per_gas: Some(NITRO_GENESIS_BASE_FEE as u64),
+        ..Default::default()
+    }
+}
+
 pub(crate) fn build_genesis(
     mut genesis: Genesis,
     arbitrum: &ArbitrumChainConfig,
@@ -285,12 +309,32 @@ fn bundle_to_alloc(
 
 #[cfg(test)]
 mod tests {
+    use std::str::FromStr;
+
     use alloy_genesis::GenesisAccount;
     use arb_storage::ARBOS_STATE_ADDRESS;
     use reth_chainspec::ChainSpec;
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn classic_import_header_matches_arbitrum_one_transition() {
+        let header = classic_import_header(
+            B256::from_str("0xa903d86321a537beab1a892c387c3198a6dd75dbd4a68346b04642770d20d8fe")
+                .unwrap(),
+            22_207_817,
+            0x630f70f6,
+            B256::from_str("0x7f2bfc4481d02bfcfc606ebb949384ef78d03a0f30a2dc9cccd652eb80926ae1")
+                .unwrap(),
+            6,
+        );
+        assert_eq!(
+            header.hash_slow(),
+            B256::from_str("0x7d237dd685b96381544e223f8906e35645d63b89c19983f2246db48568c07986")
+                .unwrap()
+        );
+    }
 
     fn serialized_chain_config(genesis_block_num: u64) -> String {
         json!({

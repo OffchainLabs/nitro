@@ -282,6 +282,10 @@ impl ArbChainSpec {
         self.arbitrum.genesis_block_num
     }
 
+    pub(crate) fn arbitrum_config(&self) -> &ArbitrumChainConfig {
+        &self.arbitrum
+    }
+
     pub fn classic_tip_or_nitro_genesis_block_number(&self) -> u64 {
         self.arbitrum.genesis_block_num.saturating_sub(1)
     }
