@@ -471,11 +471,11 @@ func TestPostHookCtxErrorSuppression(t *testing.T) {
 }
 
 func shortTeardownTimeout(t *testing.T) {
-	savedTimeout, savedAbandoned := teardownTimeout, abandonedTeardowns.Load()
+	savedTimeout, savedAbandoned := teardownTimeout, teardownAbandoned.Load()
 	teardownTimeout = 50 * time.Millisecond
 	t.Cleanup(func() {
 		teardownTimeout = savedTimeout
-		abandonedTeardowns.Store(savedAbandoned)
+		teardownAbandoned.Store(savedAbandoned)
 		followerExecs.abandonedBy = ""
 	})
 	t.Setenv("NITRO_TEST_HANG_DUMP_DIR", t.TempDir())

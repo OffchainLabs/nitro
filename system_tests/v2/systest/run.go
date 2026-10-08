@@ -29,7 +29,7 @@ const defaultTestTimeout = 10 * time.Minute
 // instead of every scenario still running at go test's -timeout.
 var teardownTimeout = 2 * time.Minute
 
-var abandonedTeardowns atomic.Int64
+var teardownAbandoned atomic.Bool
 
 // Run is the framework entry point: it schedules the registered tests and
 // runs them through the weighted worker pool. Call it
@@ -72,8 +72,8 @@ func RunTestMain(m *testing.M) {
 	code := m.Run()
 	// Stopping the shared validation node could hang the exit while an
 	// abandoned teardown's validator still uses it.
-	if n := abandonedTeardowns.Load(); n > 0 {
-		log.Printf("systest: %d teardown(s) abandoned; leaving the shared validation node running", n)
+	if teardownAbandoned.Load() {
+		log.Print("systest: a teardown was abandoned; leaving the shared validation node running")
 	} else {
 		validators.shutdown()
 	}
@@ -271,7 +271,7 @@ func stopWithin(t testing.TB, env *Env, name string, cleanup func()) bool {
 	if env != nil {
 		env.abandon()
 	}
-	abandonedTeardowns.Add(1)
+	teardownAbandoned.Store(true)
 	stacks, path, err := testhelpers.WriteGoroutineDump(fmt.Sprintf("teardown for %q still running after %v", name, teardownTimeout))
 	if err != nil {
 		path = fmt.Sprintf("not written: %v", err)
