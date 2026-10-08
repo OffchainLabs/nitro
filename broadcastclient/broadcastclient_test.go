@@ -826,14 +826,14 @@ func TestBroadcasterSendsCachedMessagesOnClientConnect(t *testing.T) {
 	var clients []*accumulatingTransactionStreamer
 	for i := 0; i < 2; i++ {
 		ts := &accumulatingTransactionStreamer{}
-		broadcastClient, err := newTestBroadcastClient(DefaultTestConfig, b.ListenerAddr(), chainId, 0, ts, nil, make(chan error, 10), &sequencerAddr, t)
+		broadcastClient, err := newTestBroadcastClient(DefaultTestConfig, b.ListenerAddr(), chainId, 0, ts, nil, feedErrChan, &sequencerAddr, t)
 		Require(t, err)
 		broadcastClient.Start(ctx)
 		t.Cleanup(broadcastClient.StopAndWait)
 		clients = append(clients, ts)
 	}
 	for i, ts := range clients {
-		awaitSeqNum(t, ts, 1, 10*time.Second)
+		awaitSeqNum(t, ts, 1, feedErrChan, 10*time.Second)
 		var got []arbutil.MessageIndex
 		for _, msg := range ts.getMessages() {
 			got = append(got, msg.SequenceNumber)
@@ -856,7 +856,7 @@ func TestBroadcasterSendsCachedMessagesOnClientConnect(t *testing.T) {
 }
 
 // awaitSeqNum waits until a message with the given sequence number arrives.
-func awaitSeqNum(t *testing.T, ts *accumulatingTransactionStreamer, seqNum arbutil.MessageIndex, timeout time.Duration) {
+func awaitSeqNum(t *testing.T, ts *accumulatingTransactionStreamer, seqNum arbutil.MessageIndex, errChan <-chan error, timeout time.Duration) {
 	t.Helper()
 	deadline := time.After(timeout)
 	for {
@@ -866,6 +866,8 @@ func awaitSeqNum(t *testing.T, ts *accumulatingTransactionStreamer, seqNum arbut
 			}
 		}
 		select {
+		case err := <-errChan:
+			t.Fatalf("feed error while waiting for message with sequence number %d: %v", seqNum, err)
 		case <-deadline:
 			t.Fatalf("timed out waiting for message with sequence number %d", seqNum)
 		case <-time.After(10 * time.Millisecond):
@@ -1012,7 +1014,7 @@ func TestBroadcasterRequestedSequenceNumber(t *testing.T) {
 			// comparison below deterministic. It also has to arrive at all: a
 			// client sent none of the backlog must still get what follows.
 			Require(t, b.BroadcastFeedMessages(feedMessage(t, b, sentinelSeqNum)))
-			awaitSeqNum(t, ts, sentinelSeqNum, 10*time.Second)
+			awaitSeqNum(t, ts, sentinelSeqNum, clientFeedErrChan, 10*time.Second)
 
 			expected := append(append([]uint64{}, tc.expectedFromBacklog...), sentinelSeqNum)
 			var got []uint64
