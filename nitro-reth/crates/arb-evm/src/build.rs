@@ -45,7 +45,7 @@ use revm::{
     inspector::Inspector,
 };
 use revm_database::{TransitionAccount, states::CacheAccount};
-
+use arbos::header::extract_l1_block_number_from_mix_hash;
 use crate::{
     context::ArbBlockExecutionCtx,
     executor::DefaultArbOsHooks,
@@ -1117,7 +1117,7 @@ where
                 && self.arb_ctx.l1_block_number == 0
             {
                 self.arb_ctx.l1_block_number =
-                    crate::config::l1_block_number_from_mix_hash(&prevrandao);
+                    extract_l1_block_number_from_mix_hash(prevrandao);
             }
         }
 

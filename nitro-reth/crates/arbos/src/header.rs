@@ -102,6 +102,12 @@ pub fn extract_l1_block_number_from_mix_hash(mix_hash: B256) -> u64 {
     u64::from_be_bytes(buf)
 }
 
+/// L1 block number for the `NUMBER` opcode: monotonic, so a reported value
+/// below the parent's (recovered from its mix_hash) is clamped up to it.
+pub fn monotonic_l1_block_number(reported: u64, parent_mix_hash: B256) -> u64 {
+    reported.max(extract_l1_block_number_from_mix_hash(parent_mix_hash))
+}
+
 /// Convert a u64 to a left-padded B256 (big-endian in last 8 bytes).
 fn uint_to_hash_u64_be(k: u64) -> B256 {
     let mut out = [0u8; 32];

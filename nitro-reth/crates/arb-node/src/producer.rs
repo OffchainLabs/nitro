@@ -31,12 +31,16 @@ use arb_evm::{
         execute_and_commit_tx, filter_unchanged_storage,
     },
     build::is_block_gas_limit_reached,
-    config::{ArbEvmConfig, arbos_version_from_mix_hash, monotonic_l1_block_number},
+    config::ArbEvmConfig,
 };
 use arb_primitives::{ArbPrimitives, signed_tx::ArbTransactionSigned};
 use arb_rpc::block_producer::BlockProducer;
 use arbos::{
-    header::{ArbHeaderInfo, compute_arbos_mixhash, derive_arb_header_info},
+    header::{
+        ArbHeaderInfo, compute_arbos_mixhash, derive_arb_header_info,
+        extract_arbos_version_from_mix_hash, extract_send_count_from_mix_hash,
+        monotonic_l1_block_number,
+    },
     internal_tx::{self, create_internal_tx, recorded_l1_block_number},
     parse_l2::{ParsedTransaction, parse_l2_transactions, parsed_tx_to_signed},
     types::{MessageWithMetadata, parse_init_message},
@@ -460,23 +464,19 @@ where
         let time_passed = timestamp.saturating_sub(parent_header.timestamp());
 
         let parent_mix_hash = parent_header.mix_hash().unwrap_or_default();
-        let parent_arbos_version = arbos_version_from_mix_hash(&parent_mix_hash);
+        let parent_arbos_version = extract_arbos_version_from_mix_hash(parent_mix_hash);
 
         // The StartBlock tx carries the reported value verbatim; the EVM sees
         // the monotonic one.
         let l1_block_number = input.message.header.block_number;
         let block_l1_block_number = monotonic_l1_block_number(
             recorded_l1_block_number(l1_block_number, parent_arbos_version),
-            &parent_mix_hash,
+            parent_mix_hash,
         );
         let arbos_version = parent_arbos_version; // May upgrade during StartBlock
 
         // Construct a provisional mix_hash for the EVM environment.
-        let send_count = {
-            let mut buf = [0u8; 8];
-            buf.copy_from_slice(&parent_mix_hash.0[0..8]);
-            u64::from_be_bytes(buf)
-        };
+        let send_count = extract_send_count_from_mix_hash(parent_mix_hash);
         let provisional_mix_hash =
             compute_arbos_mixhash(send_count, block_l1_block_number, arbos_version, false);
 
