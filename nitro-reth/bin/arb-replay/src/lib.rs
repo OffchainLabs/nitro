@@ -2,6 +2,8 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Fixtures shared between the replay guest binary and its runner test.
 
+pub mod wavm_inbox;
+
 use alloy_primitives::{Address, B256, address, b256};
 use arbos::programs::types::{EvmData, ProgParams};
 

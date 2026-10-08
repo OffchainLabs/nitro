@@ -77,6 +77,7 @@ impl ParentChainProofReader for RpcProofReader {
 mod tests {
     use alloy_provider::mock::Asserter;
     use alloy_rpc_client::RpcClient;
+    use mel0_chain_storage::test_utils::header_at;
 
     use super::*;
 
@@ -126,15 +127,7 @@ mod tests {
 
     #[tokio::test]
     async fn header_by_hash_returns_the_block_header() {
-        let inner = alloy_consensus::Header {
-            number: 42,
-            ..Default::default()
-        };
-        let header = Header {
-            hash: inner.hash_slow(),
-            inner,
-            ..Default::default()
-        };
+        let header = header_at(42, B256::ZERO);
         let block: alloy_rpc_types_eth::Block = alloy_rpc_types_eth::Block::new(
             header.clone(),
             alloy_rpc_types_eth::BlockTransactions::Hashes(vec![]),

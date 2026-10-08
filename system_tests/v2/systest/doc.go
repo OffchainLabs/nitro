@@ -29,6 +29,9 @@
 //
 // Any test that validates weighs 4, and no option sets weight directly.
 //
+// The L1 is a separate process running the pinned upstream geth for the
+// NITRO_TEST_L1_FORK preset in l1-forks.json.
+//
 // # Rules
 //
 // Test names are one namespace across all suite packages. A duplicate name
