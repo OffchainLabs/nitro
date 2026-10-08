@@ -22,6 +22,7 @@ pub use classic::{
     ClassicImport, classic_tip_genesis, classic_tip_genesis_from_chain_data,
     locate_classic_chain_data,
 };
+pub use database::{chain_spec_for_classic_import, store_classic_chain_config};
 pub use document::NitroGenesis;
 pub(crate) use document::chain_spec_from_nitro_genesis;
 use document::resolve_chain_spec_from_genesis_file;
