@@ -1,6 +1,7 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-//! Recording the preimages a MEL0 replay needs to read the inbox accumulators.
+//! Recording the preimages a MEL0 replay needs to read the inbox accumulators,
+//! starting from the MEL config address.
 //!
 //! Fills the replay's oracle by making the same reads over `eth_getProof`,
 //! checking what the node serves before recording it. The layout and the walk
@@ -23,7 +24,7 @@ pub use mel0_chain_storage::{AccumulatorReads, ReadError};
 pub use mock::{MockProofReader, ProofCall};
 pub use parent_chain::{ParentChainError, ParentChainProofReader, RpcProofReader};
 pub use proof::{ProofError, record_header, record_trie_storage_proof};
-pub use recorder::read_and_record_bridge_accumulators;
+pub use recorder::read_and_record;
 
 /// Something went wrong while recording.
 #[derive(Debug, thiserror::Error)]
