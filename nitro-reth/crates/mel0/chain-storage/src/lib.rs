@@ -10,6 +10,7 @@
 
 #![cfg_attr(not(test), warn(unused_crate_dependencies))]
 
+mod accumulator;
 mod config;
 mod error;
 mod parent_chain;
@@ -19,9 +20,10 @@ mod slots;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test_utils;
 
+pub use accumulator::{AccumulatorReads, AccumulatorRequest};
 pub use config::bridge_address;
 pub use error::ReadError;
-pub use parent_chain::{AccumulatorReads, AccumulatorRequest, ParentChainState};
+pub use parent_chain::ParentChainState;
 pub use slots::{
     BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_ROLLUP_ADDR_SLOT,
     BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, MEL_CONFIG_BRIDGE_SLOT, array_element_slot, slot,

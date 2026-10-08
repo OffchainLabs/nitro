@@ -65,7 +65,7 @@ pub async fn read_and_record<P: ParentChainProofReader>(
 
     // Answer from the recording, as a replay would, so the two cannot disagree.
     let reads = ParentChainState::open(&mut recorded, block_hash, config)
-        .and_then(|mut replay| replay.read(request))
+        .and_then(|mut replay| request.read(&mut replay))
         .map_err(RecordingError::ReadBack)?;
 
     merge(preimages, recorded);
@@ -394,7 +394,7 @@ mod tests {
             .unwrap_or_else(|err| panic!("{}: recording failed: {err}", case.name));
 
             let replayed = ParentChainState::open(&mut preimages, block_hash(&fixture), MEL_CONFIG)
-                .and_then(|mut replay| replay.read(request))
+                .and_then(|mut replay| request.read(&mut replay))
                 .unwrap_or_else(|err| panic!("{}: replay failed: {err}", case.name));
 
             assert_eq!(recorded, case.want, "{}: recorded", case.name);
@@ -436,7 +436,7 @@ mod tests {
         .unwrap();
 
         let replayed = ParentChainState::open(&mut preimages, block_hash(&fixture), MEL_CONFIG)
-            .and_then(|mut replay| replay.read(request))
+            .and_then(|mut replay| request.read(&mut replay))
             .unwrap();
 
         // The premise: this trie has interior structure the shallow one lacks.
@@ -616,27 +616,26 @@ mod tests {
         let mut replay =
             ParentChainState::open(&mut preimages, block_hash(&fixture), MEL_CONFIG).unwrap();
 
-        assert_eq!(replay.batch_count().unwrap(), BATCH_COUNT);
+        assert_eq!(
+            AccumulatorRequest::default()
+                .read(&mut replay)
+                .unwrap()
+                .batch_count,
+            BATCH_COUNT
+        );
         // The element's own leaf is what was never recorded, not some earlier
         // node: the walk reaches the storage root and stops below it.
-        let unrecorded = |result| {
-            matches!(
-                &result,
-                Err(ReadError::Storage(StorageReadError::SlotUnresolved { slot, source, .. }))
-                    if *slot == array_element_slot(
-                        BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT,
-                        BATCH_INDEX,
-                    ) && matches!(**source, TrieWalkError::MissingNode { .. })
-            )
-        };
-        assert!(unrecorded(replay.sequencer_acc(BATCH_INDEX).map(|_| ())));
-        assert!(unrecorded(
-            replay
-                .read(AccumulatorRequest {
-                    delayed: &[],
-                    sequencer: &[BATCH_INDEX],
-                })
-                .map(|_| ())
+        let err = AccumulatorRequest {
+            delayed: &[],
+            sequencer: &[BATCH_INDEX],
+        }
+        .read(&mut replay)
+        .unwrap_err();
+        assert!(matches!(
+            &err,
+            ReadError::Storage(StorageReadError::SlotUnresolved { slot, source, .. })
+                if *slot == array_element_slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, BATCH_INDEX)
+                    && matches!(**source, TrieWalkError::MissingNode { .. })
         ));
     }
 
