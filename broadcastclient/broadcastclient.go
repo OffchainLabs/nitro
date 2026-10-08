@@ -402,14 +402,14 @@ func (bc *BroadcastClient) connect(ctx context.Context, nextSeqNum arbutil.Messa
 	if config.RequireChainId && !foundChainId {
 		err := conn.Close()
 		if err != nil {
-			return nil, fmt.Errorf("error closing connection when missing chain id: %w", err)
+			return nil, fmt.Errorf("%w; error closing connection: %w", ErrMissingChainId, err)
 		}
 		return nil, ErrMissingChainId
 	}
 	if config.RequireFeedVersion && !foundFeedServerVersion {
 		err := conn.Close()
 		if err != nil {
-			return nil, fmt.Errorf("error closing connection when missing feed server version: %w", err)
+			return nil, fmt.Errorf("%w; error closing connection: %w", ErrMissingFeedServerVersion, err)
 		}
 		return nil, ErrMissingFeedServerVersion
 	}
