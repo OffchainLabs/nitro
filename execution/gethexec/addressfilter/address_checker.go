@@ -19,16 +19,8 @@ import (
 // aggregation.
 type HashedAddressChecker struct {
 	stopwaiter.StopWaiter
-	store       *HashStoreSet
-	workChan    chan workItem
-	workerCount int
-
-	// closeMu is held for reading across every send to workChan. Closing the channel under the
-	// write lock therefore can't race a send.
-	closeMu sync.RWMutex
-	// closed starts true so a checker that never started does its lookups inline.
-	closed   bool
-	stopping <-chan struct{}
+	store    *HashStoreSet
+	workChan chan workItem
 }
 
 // HashedAddressCheckerState tracks address filtering for a single transaction.
@@ -57,42 +49,25 @@ func NewHashedAddressChecker(
 	}
 
 	c := &HashedAddressChecker{
-		store:       store,
-		workChan:    make(chan workItem, queueSize),
-		workerCount: workerCount,
-		closed:      true,
+		store:    store,
+		workChan: make(chan workItem, queueSize),
 	}
-
+	for range workerCount {
+		c.LaunchUntrackedThread(c.worker)
+	}
 	return c
 }
 
 func (c *HashedAddressChecker) Start(ctx context.Context) {
 	c.StopWaiter.Start(ctx, c)
-	workerCtx := c.GetContext()
+}
 
-	c.closeMu.Lock()
-	c.closed = false
-	c.stopping = workerCtx.Done()
-	c.closeMu.Unlock()
-
-	for i := 0; i < c.workerCount; i++ {
-		c.LaunchThread(func(context.Context) {
-			for item := range c.workChan {
-				c.processItem(item)
-			}
-		})
+// worker never exits, because IsFiltered waits on every queued lookup and has no way to report a
+// canceled one.
+func (c *HashedAddressChecker) worker() {
+	for item := range c.workChan {
+		c.processItem(item)
 	}
-	// AfterFunc runs even when Start follows a stop and LaunchThread starts no workers. Its drain
-	// completes anything queued in that case.
-	context.AfterFunc(workerCtx, func() {
-		c.closeMu.Lock()
-		c.closed = true
-		close(c.workChan)
-		c.closeMu.Unlock()
-		for item := range c.workChan {
-			c.processItem(item)
-		}
-	})
 }
 
 func (c *HashedAddressChecker) NewTxState() state.AddressCheckerState {
@@ -112,22 +87,9 @@ func (c *HashedAddressChecker) processItem(item workItem) {
 	}
 }
 
-// TouchAddress falls back to a lookup on the caller's goroutine when the workers are stopping or
-// were never started. The answer still comes from the store instead of failing closed.
 func (s *HashedAddressCheckerState) TouchAddress(touched *filter.FilteredAddressWithReason) {
 	s.pending.Add(1)
-	item := workItem{addr: touched, state: s}
-	c := s.checker
-	c.closeMu.RLock()
-	defer c.closeMu.RUnlock()
-	if !c.closed {
-		select {
-		case c.workChan <- item:
-			return
-		case <-c.stopping:
-		}
-	}
-	c.processItem(item)
+	s.checker.workChan <- workItem{addr: touched, state: s}
 }
 
 func (s *HashedAddressCheckerState) report(record filter.FilteredAddressRecord) {
