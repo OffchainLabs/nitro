@@ -406,7 +406,8 @@ func (e *Env) l2MessageBatchData(txes types.Transactions) []byte {
 }
 
 // Go spawns fn in a goroutine. Errors and panics surface via t.Errorf and cancel env.Ctx;
-// context.Canceled / DeadlineExceeded are ignored once env.Ctx is done. Joined
+// context.Canceled / DeadlineExceeded are ignored once env.Ctx is done. A FailNow
+// in fn, such as a failing env.L2.Info helper, also cancels env.Ctx. Joined
 // by the runner via wait() after env.Ctx is cancelled, so fn must observe ctx to exit.
 //
 // Use env.Group instead when the scenario waits for the work before asserting.
@@ -414,27 +415,23 @@ func (e *Env) Go(fn func() error) {
 	e.running.Add(1)
 	e.goWG.Go(func() {
 		defer e.running.Add(-1)
+		clean := false
 		defer func() {
 			if r := recover(); r != nil {
 				e.guarded(func() { e.t.Errorf("env.Go panic: %v\n%s", r, debug.Stack()) })
-				if e.cancel != nil {
-					e.cancel()
-				}
+			}
+			if !clean && e.cancel != nil {
+				e.cancel()
 			}
 		}()
 		err := fn()
-		if err == nil {
-			return
-		}
 		// Suppress ctx errors only when our own ctx is done (teardown/timeout); a
 		// wrapped deadline from an unrelated call mid-test is a real failure.
-		if suppressedAtShutdown(e.Ctx, err) {
+		if err == nil || suppressedAtShutdown(e.Ctx, err) {
+			clean = true
 			return
 		}
 		e.guarded(func() { e.t.Errorf("env.Go: %v", err) })
-		if e.cancel != nil {
-			e.cancel()
-		}
 	})
 }
 
@@ -582,7 +579,9 @@ type Group struct {
 }
 
 // Go starts fn as a worker in the group. Returning an error cancels ctx for the
-// other workers, and Wait reports the first error received.
+// other workers, and Wait reports the first error received. A FailNow in fn
+// cancels env.Ctx and leaves Wait nothing to report, because the test has
+// already failed.
 //
 // Cancellation only reaches calls fn threads ctx through. The env.L2 and env.L1
 // helpers are bound to env.Ctx, not to this ctx, so a worker built from them
@@ -605,13 +604,18 @@ func (g *Group) Go(fn func(context.Context) error) {
 		defer g.e.goWG.Done()
 		defer g.e.running.Add(-1)
 		defer g.inFlight.Add(-1)
+		returned := false
 		defer func() {
 			if r := recover(); r != nil {
 				err = fmt.Errorf("panic: %v\n%s", r, debug.Stack())
+			} else if !returned && g.e.cancel != nil {
+				g.e.cancel()
 			}
 			g.record(err)
 		}()
-		return fn(g.ctx)
+		err = fn(g.ctx)
+		returned = true
+		return err
 	})
 }
 

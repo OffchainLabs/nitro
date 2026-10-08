@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
 
@@ -51,6 +52,18 @@ func TestSequencerConfigValidate(t *testing.T) {
 			c.MaxBlockSpeed = 250 * time.Millisecond
 			c.PGA.RoundsPerBlock = 6
 		}, false},
+		{"size penalty disabled", func(c *SequencerConfig) {
+			c.PGA.SizePenaltyExponent = 0
+		}, false},
+		{"cubic size penalty", func(c *SequencerConfig) {
+			c.PGA.SizePenaltyExponent = 3
+		}, false},
+		{"max size penalty exponent", func(c *SequencerConfig) {
+			c.PGA.SizePenaltyExponent = MaxPGASizePenaltyExponent
+		}, false},
+		{"size penalty exponent above max", func(c *SequencerConfig) {
+			c.PGA.SizePenaltyExponent = MaxPGASizePenaltyExponent + 1
+		}, true},
 		{"round length below 5ms", func(c *SequencerConfig) {
 			c.MaxBlockSpeed = 10 * time.Millisecond
 			c.PGA.RoundsPerBlock = 6
@@ -521,6 +534,68 @@ func TestPausedSequencerTakesNoDelayedTurn(t *testing.T) {
 	}
 }
 
+// TestDelayedSequencingPanicThrottlesDelayedTurns drives a real panic through
+// a delayed turn: the engine has no chain, so sequencing the head delayed
+// message panics on the nil blockchain.
+func TestDelayedSequencingPanicThrottlesDelayedTurns(t *testing.T) {
+	ctx := context.Background()
+	engine := &ExecutionEngine{}
+	engine.delayedMsgs.Push(&delayedMsg{msgIdx: 7})
+	configFetcher := func() *SequencerConfig { c := DefaultSequencerConfig; return &c }
+	seq, err := NewSequencer(engine, nil, configFetcher, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq.Activate()
+
+	before := time.Now()
+	sequencedMsg, wait := seq.StartSequencing(ctx)
+	after := time.Now()
+	if sequencedMsg != nil {
+		t.Error("panicking delayed turn produced a sequenced message")
+	}
+	if wait != 0 {
+		t.Errorf("wait = %v, want 0 for a taken turn", wait)
+	}
+	if seq.pendingDelayedMsgCommit {
+		t.Error("pendingDelayedMsgCommit set after a panicking delayed turn")
+	}
+	if seq.sequencingState.lastTurn != delayedSequencingTurn {
+		t.Errorf("lastTurn = %v, want delayedSequencingTurn", seq.sequencingState.lastTurn)
+	}
+	throttledUntil := seq.sequencingState.delayedSequencingThrottledUntil
+	if throttledUntil.Before(before.Add(delayedSequencingPanicThrottle)) || throttledUntil.After(after.Add(delayedSequencingPanicThrottle)) {
+		t.Errorf("delayedSequencingThrottledUntil = %v, want within [%v, %v]", throttledUntil, before.Add(delayedSequencingPanicThrottle), after.Add(delayedSequencingPanicThrottle))
+	}
+	if !engine.createBlocksMutex.TryLock() {
+		t.Fatal("createBlocksMutex still locked after the panic")
+	}
+	engine.createBlocksMutex.Unlock()
+	if !engine.delayedMsgsMutex.TryLock() {
+		t.Fatal("delayedMsgsMutex still locked after the panic")
+	}
+	engine.delayedMsgsMutex.Unlock()
+	seq.EndSequencing(ctx, nil)
+	if engine.delayedMsgs.Len() != 1 {
+		t.Error("delayed message should stay queued after a panicking turn")
+	}
+
+	sequencedMsg, wait = seq.StartSequencing(ctx)
+	if sequencedMsg != nil {
+		t.Error("throttled delayed turn produced a sequenced message")
+	}
+	if wait <= DefaultSequencerConfig.MaxBlockSpeed {
+		t.Errorf("wait = %v, want longer than MaxBlockSpeed %v while the delayed turn is throttled after a panic", wait, DefaultSequencerConfig.MaxBlockSpeed)
+	}
+	if seq.sequencingState.lastTurn != delayedSequencingTurn {
+		t.Errorf("lastTurn = %v, want delayedSequencingTurn (no turn taken while throttled)", seq.sequencingState.lastTurn)
+	}
+	seq.EndSequencing(ctx, nil)
+	if engine.delayedMsgs.Len() != 1 {
+		t.Error("delayed message should stay queued while throttled")
+	}
+}
+
 func TestSequencerDoesntBlockWithoutTransactions(t *testing.T) {
 	engine := &ExecutionEngine{}
 	configFetcher := func() *SequencerConfig { c := DefaultSequencerConfig; return &c }
@@ -543,5 +618,43 @@ func TestSequencerDoesntBlockWithoutTransactions(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("StartSequencing blocked without transactions")
+	}
+}
+
+func TestDeactivationResetsFilteredTxWaitMetric(t *testing.T) {
+	for name, deactivate := range map[string]func(*Sequencer){
+		"Pause": func(seq *Sequencer) { seq.Pause() },
+		"ForwardTo": func(seq *Sequencer) {
+			if err := seq.ForwardTo("http://127.0.0.1:1"); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			engine := &ExecutionEngine{}
+			configFetcher := func() *SequencerConfig { c := DefaultSequencerConfig; return &c }
+			seq, err := NewSequencer(engine, nil, configFetcher, nil, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seq.StopWaiter.Start(context.Background(), seq)
+			defer seq.StopWaiter.StopOnly()
+			seq.Activate()
+			haltFilteredTx(engine, []common.Hash{{1}})
+			engine.delayedMsgsMutex.Lock()
+			engine.waitingForFilteredTx.FirstSeen = time.Now().Add(-time.Minute)
+			engine.delayedMsgsMutex.Unlock()
+			engine.updateFilteredTxWaitMetric()
+			if got := delayedSequencerFilteredTxWaitSeconds.Snapshot().Value(); got < 60 {
+				t.Fatalf("while halted: filtered_tx_wait_seconds=%d, want at least 60", got)
+			}
+			deactivate(seq)
+			if seq.IsActive() {
+				t.Fatal("sequencer still active")
+			}
+			if got := delayedSequencerFilteredTxWaitSeconds.Snapshot().Value(); got != 0 {
+				t.Fatalf("after %s: filtered_tx_wait_seconds=%d, want 0", name, got)
+			}
+		})
 	}
 }

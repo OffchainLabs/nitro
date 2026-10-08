@@ -68,12 +68,13 @@ func Run(t *testing.T) {
 
 // RunTestMain is the shared TestMain body.
 func RunTestMain(m *testing.M) {
+	testhelpers.InitDefaultTestLog()
 	testhelpers.StartHangDump()
 	code := m.Run()
-	// Stopping the shared validation node could hang the exit while an
-	// abandoned teardown's validator still uses it.
+	// Stopping the shared validation nodes could hang the exit while an
+	// abandoned teardown's validator still uses one.
 	if teardownAbandoned.Load() {
-		log.Print("systest: a teardown was abandoned; leaving the shared validation node running")
+		log.Print("systest: a teardown was abandoned; leaving the shared validation nodes running")
 	} else {
 		validators.shutdown()
 	}

@@ -3,7 +3,7 @@
 use core::convert::Infallible;
 
 use alloy_primitives::{Address, U256};
-use arb_primitives::{multigas::MultiGas, tx_types::ArbTxType};
+use arb_primitives::tx_types::ArbTxType;
 
 /// Context passed to ArbOS hooks at the start of transaction execution.
 #[derive(Debug, Clone)]
@@ -44,8 +44,6 @@ pub struct GasChargingResult {
     pub compute_hold_gas: u64,
     /// Calldata units to add to L1 pricing state's units_since_update.
     pub calldata_units: u64,
-    /// Multi-dimensional gas consumed during gas charging (L1 calldata component).
-    pub multi_gas: MultiGas,
 }
 
 /// Context passed to the end-of-transaction hook.

@@ -99,8 +99,11 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 		execCfg.Sequencer.Enable = false
 	}
 
+	for _, f := range fp.spec.exec {
+		f(execCfg, env)
+	}
 	if fp.spec.validates {
-		mustEnableValidation(t, execCfg, nodeConfig, "follower validation requires wasm machines")
+		mustEnableValidation(t, spec.validator, execCfg, nodeConfig, spec.ChainTipRecorder, "follower validation requires wasm machines")
 	}
 	var validatorTxOpts *bind.TransactOpts
 	if spec.Topology == TopologyStakingValidation {
@@ -112,9 +115,6 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 	}
 	for _, f := range fp.spec.node {
 		f(nodeConfig, env)
-	}
-	for _, f := range fp.spec.exec {
-		f(execCfg, env)
 	}
 	for _, f := range fp.spec.stack {
 		f(stackCfg, env)

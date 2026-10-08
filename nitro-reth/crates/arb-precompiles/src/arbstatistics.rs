@@ -8,7 +8,9 @@ use alloy_sol_types::SolInterface;
 use arb_context::ArbPrecompileCtx;
 use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
 
-use crate::{gas::COPY_WORD_GAS, interfaces::IArbStatistics};
+use crate::{
+    charge_precompile_gas, gas::COPY_WORD_GAS, init_precompile_gas, interfaces::IArbStatistics,
+};
 
 /// ArbStatistics precompile address (0x6f).
 pub const ARBSTATISTICS_ADDRESS: Address = Address::new([
@@ -25,7 +27,7 @@ pub fn create_arbstatistics_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecomp
 fn handler(input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResult {
     let mut gas_used = 0u64;
     let gas_limit = input.gas;
-    crate::init_precompile_gas(&mut gas_used, ctx, input.data.len());
+    init_precompile_gas(&mut gas_used, input.data.len());
 
     let call = match IArbStatistics::ArbStatisticsCalls::abi_decode(input.data) {
         Ok(c) => c,
@@ -62,7 +64,7 @@ fn handle_get_stats(
     for _ in 0..5 {
         out.extend_from_slice(&U256::ZERO.to_be_bytes::<32>());
     }
-    crate::charge_computation(gas_used, ctx, 6 * COPY_WORD_GAS);
+    charge_precompile_gas(gas_used, 6 * COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(input.gas),
         out.into(),
