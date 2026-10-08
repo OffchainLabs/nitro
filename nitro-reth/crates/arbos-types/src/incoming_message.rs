@@ -34,7 +34,7 @@ pub const MAX_L2_MESSAGE_SIZE: usize = 256 * 1024;
 pub const DEFAULT_INITIAL_L1_BASE_FEE: u64 = 50_000_000_000; // 50 Gwei
 
 /// Header of an L1 incoming message.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct L1IncomingMessageHeader {
     pub kind: u8,
     pub poster: Address,
@@ -115,14 +115,14 @@ impl Decodable for L1IncomingMessageHeader {
 }
 
 /// Statistics about a batch of data (for L1 cost estimation).
-#[derive(Debug, Clone, Copy, Default, RlpEncodable, RlpDecodable)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, RlpEncodable, RlpDecodable)]
 pub struct BatchDataStats {
     pub length: u64,
     pub non_zeros: u64,
 }
 
 /// An L1 incoming message containing the header and L2 payload.
-#[derive(Debug, Clone, Default, RlpEncodable, RlpDecodable)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, RlpEncodable, RlpDecodable)]
 #[rlp(trailing)]
 pub struct L1IncomingMessage {
     pub header: L1IncomingMessageHeader,

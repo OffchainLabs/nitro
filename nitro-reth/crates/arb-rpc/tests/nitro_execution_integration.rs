@@ -38,6 +38,7 @@ impl BlockProducer for Stub {
         &self,
         msg_idx: u64,
         input: MessageWithMetadata,
+        _: Option<MessageWithMetadata>,
     ) -> Result<ProducedBlock, BlockProducerError> {
         self.produces.lock().push((msg_idx, input));
         Ok(ProducedBlock {
@@ -105,7 +106,7 @@ fn cache_init_message_records_payload() {
 fn produce_block_returns_hash_derived_from_msg_idx() {
     let stub = Arc::new(Stub::default());
     let out = rt()
-        .block_on(stub.produce_block(7, sample_input()))
+        .block_on(stub.produce_block(7, sample_input(), None))
         .unwrap();
     assert_eq!(out.block_hash, B256::repeat_byte(7));
     assert_eq!(out.send_root, B256::repeat_byte(0x55));
@@ -115,7 +116,7 @@ fn produce_block_returns_hash_derived_from_msg_idx() {
 fn produce_block_preserves_input_fields() {
     let stub = Arc::new(Stub::default());
     let inp = sample_input();
-    rt().block_on(stub.produce_block(42, inp)).unwrap();
+    rt().block_on(stub.produce_block(42, inp, None)).unwrap();
     let recorded = stub.produces.lock();
     assert_eq!(recorded.len(), 1);
     let (idx, ref captured) = recorded[0];
@@ -190,6 +191,7 @@ fn default_set_finality_is_noop_ok() {
             &self,
             _: u64,
             _: MessageWithMetadata,
+            _: Option<MessageWithMetadata>,
         ) -> Result<ProducedBlock, BlockProducerError> {
             unreachable!()
         }
@@ -215,6 +217,7 @@ fn default_reset_to_block_returns_unsupported_error() {
             &self,
             _: u64,
             _: MessageWithMetadata,
+            _: Option<MessageWithMetadata>,
         ) -> Result<ProducedBlock, BlockProducerError> {
             unreachable!()
         }
