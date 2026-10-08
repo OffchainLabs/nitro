@@ -850,7 +850,7 @@ func TestBroadcasterSendsCachedMessagesOnClientConnect(t *testing.T) {
 
 	select {
 	case err := <-feedErrChan:
-		t.Fatalf("Broadcaster error: %s", err.Error())
+		t.Fatalf("feed error: %v", err)
 	default:
 	}
 }
