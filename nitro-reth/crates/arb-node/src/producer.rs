@@ -61,7 +61,7 @@ use revm::{
 };
 use revm_database::{CacheState, State, states::bundle_state::BundleRetention};
 use tracing::{debug, info, warn};
-
+use arbos::header::read_l2_base_fee;
 use crate::{
     chainspec::ArbChainSpec,
     flush::{FlushScheduler, read_dirty_pages_mb},
@@ -452,14 +452,15 @@ where
         let parent_header = self.parent_header(head_num)?;
 
         let parent_mix_hash = parent_header.mix_hash().unwrap_or_default();
-        let derived = derive_next_block(
-            ParentBlock {
-                number: parent_header.number(),
-                timestamp: parent_header.timestamp(),
-                mix_hash: parent_mix_hash,
-            },
-            &input.message.header,
-        );
+        let parent = ParentBlock {
+            hash: parent_header.hash(),
+            number: parent_header.number(),
+            timestamp: parent_header.timestamp(),
+            mix_hash: parent_mix_hash,
+            gas_limit: parent_header.gas_limit(),
+            base_fee_per_gas: parent_header.base_fee_per_gas(),
+        };
+        let derived = derive_next_block(parent, &input.message.header);
         let l2_block_number = derived.number;
         let timestamp = derived.timestamp;
         let time_passed = derived.time_passed;
@@ -483,38 +484,22 @@ where
             CachedStateMetrics::default(),
         ));
 
-        // Read the L2 baseFee from the parent's committed state.
-        let l2_base_fee = {
-            let read_slot = |addr: Address, slot: B256| state_provider.storage(addr, slot);
-            arbos::header::read_l2_base_fee(&read_slot)
-                .map_err(|e| BlockProducerError::Storage(e.to_string()))?
-                .or(parent_header.base_fee_per_gas())
-        };
+        let read_slot = |addr: Address, slot: B256| state_provider.storage(addr, slot);
+
+        // Read the L2 baseFee from the parent's committed state; the header
+        // falls back to the parent's when ArbOS state has none.
+        let base_fee_from_state = read_l2_base_fee(&read_slot)
+            .map_err(|e| BlockProducerError::Storage(e.to_string()))?;
 
         // Build a provisional header for the EVM config.
-        let provisional_header = Header {
-            parent_hash: parent_header.hash(),
-            ommers_hash: EMPTY_OMMER_ROOT_HASH,
-            beneficiary: input.message.header.poster,
-            state_root: B256::ZERO, // placeholder
-            transactions_root: B256::ZERO,
-            receipts_root: B256::ZERO,
-            withdrawals_root: None,
-            logs_bloom: Default::default(),
-            timestamp,
-            mix_hash: provisional_mix_hash,
-            nonce: B64::from(input.delayed_messages_read.to_be_bytes()),
-            base_fee_per_gas: l2_base_fee,
-            number: l2_block_number,
-            gas_limit: parent_header.gas_limit(),
-            difficulty: U256::from(1),
-            gas_used: 0,
-            extra_data: Default::default(),
-            parent_beacon_block_root: None,
-            blob_gas_used: None,
-            excess_blob_gas: None,
-            requests_hash: None,
-        };
+        let provisional_header = arbos::header::provisional_header(
+            &parent,
+            &derived,
+            &input.message.header,
+            input.delayed_messages_read,
+            base_fee_from_state,
+        );
+        let l2_base_fee = provisional_header.base_fee_per_gas;
 
         let evm_env = self
             .evm_config
