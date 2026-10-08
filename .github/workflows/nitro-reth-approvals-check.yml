@@ -14,8 +14,6 @@ on:
   merge_group:
   pull_request_target:
     branches: [master, main, '*-release', '*-backports']
-    # GitHub sends edited when it retargets a stacked PR onto one of these
-    # branches. The branches filter dropped every earlier event on that PR.
     types: [synchronize, opened, reopened, edited]
   pull_request_review:
 
