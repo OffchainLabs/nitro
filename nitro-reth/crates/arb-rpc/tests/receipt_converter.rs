@@ -4,8 +4,8 @@
 //!
 //! Locks the exact RPC receipt shape for each `ArbReceiptKind`. Fields
 //! covered: envelope type (override for Arbitrum tx types ≥ 0x64),
-//! `gasUsedForL1`, `l1BlockNumber` when a block is provided, `multiGasUsed`,
-//! and `effectiveGasPrice` per tx type when CollectTips is set.
+//! `gasUsedForL1`, `l1BlockNumber` when a block is provided, the absence of
+//! `multiGasUsed`, and `effectiveGasPrice` per tx type when CollectTips is set.
 
 use alloy_consensus::{
     Block, BlockBody, Header, Receipt as AlloyReceipt, TxLegacy, transaction::Recovered,
@@ -13,7 +13,7 @@ use alloy_consensus::{
 use alloy_primitives::{B256, Bytes, Log, Signature, TxKind, U256, address};
 use arb_alloy_consensus::tx::{ArbDepositTx, ArbInternalTx, ArbRetryTx, ArbSubmitRetryableTx};
 use arb_primitives::{
-    ArbReceipt, ArbReceiptKind, ArbTransactionSigned, ArbTypedTransaction, multigas::MultiGas,
+    ArbReceipt, ArbReceiptKind, ArbTransactionSigned, ArbTypedTransaction,
     receipt::ArbDepositReceipt,
 };
 use arb_rpc::ArbReceiptConverter;
@@ -198,20 +198,7 @@ fn internal_receipt_overrides_type_to_0x6a() {
 }
 
 #[test]
-fn receipt_includes_multi_gas_used_when_nonzero() {
-    let mut r = ArbReceipt::new(ArbReceiptKind::Legacy(AlloyReceipt {
-        status: true.into(),
-        cumulative_gas_used: 21_000,
-        logs: vec![],
-    }));
-    r.multi_gas_used = MultiGas::new(arb_primitives::multigas::ResourceKind::Computation, 100);
-    let tx = legacy_tx();
-    let out = convert_one(r, &tx, 21_000);
-    assert!(out.other.contains_key("multiGasUsed"));
-}
-
-#[test]
-fn receipt_omits_multi_gas_used_when_zero() {
+fn receipt_omits_multi_gas_used() {
     let r = ArbReceipt::new(ArbReceiptKind::Legacy(AlloyReceipt {
         status: true.into(),
         cumulative_gas_used: 21_000,

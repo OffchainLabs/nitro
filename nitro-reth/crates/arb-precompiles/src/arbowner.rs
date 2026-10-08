@@ -5,13 +5,16 @@ use std::sync::Arc;
 use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
 use alloy_primitives::{Address, B256, U256};
 use alloy_sol_types::{SolEvent, SolInterface};
+use arb_chainspec::arbos_version::{
+    ARBOS_VERSION_59, ARBOS_VERSION_60, ARBOS_VERSION_MULTI_CONSTRAINT_FIX,
+};
 use arb_context::ArbPrecompileCtx;
-use arb_primitives::multigas::NUM_RESOURCE_KIND;
 use arb_storage::{
     ARBOS_STATE_ADDRESS, STORAGE_READ_GAS, STORAGE_WRITE_GAS, STORAGE_WRITE_ZERO_GAS, write_cost,
 };
 use arbos::{
     address_set::AddressSet,
+    l1_pricing::L1_PRICER_FUNDS_POOL_ADDRESS,
     programs::params::{
         COST_SCALAR_PERCENT, MIN_CACHED_GAS_UNITS, MIN_INIT_GAS_UNITS, StylusParams,
     },
@@ -22,9 +25,11 @@ use revm::{
 };
 
 use crate::{
-    ArbPrecompileError,
+    ArbPrecompileError, burn_all_revert, charge_precompile_gas, check_method_version,
     gas::{COPY_WORD_GAS, WARM_SLOAD_GAS},
+    init_precompile_gas,
     interfaces::IArbOwner,
+    reject_delegate_nonpure, reject_nonpayable_value, reject_static_unless_read,
 };
 
 /// ArbOwner precompile address (0x70).
@@ -33,10 +38,6 @@ pub const ARBOWNER_ADDRESS: Address = Address::new([
     0x00, 0x00, 0x00, 0x70,
 ]);
 
-const ARBOS_VERSION_60: u64 = 60;
-
-use arbos::l1_pricing::L1_PRICER_FUNDS_POOL_ADDRESS;
-
 pub fn create_arbowner_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
     DynPrecompile::new_stateful(PrecompileId::custom("arbowner"), move |input| {
         handler(input, &ctx)
@@ -44,27 +45,23 @@ pub fn create_arbowner_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
 }
 
 fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResult {
-    // Access-controlled methods report zero gas at the receipt; the per-tx
-    // multi-gas accumulator must also reflect that so they cannot escalate the
-    // v60 backlog. Snapshot here and restore on every return path.
-    let mg_snapshot = ctx.snapshot_precompile_multi_gas();
     let mut gas_used = 0u64;
     let gas_limit = input.gas;
     let data = input.data;
     if data.len() < 4 {
-        ctx.restore_precompile_multi_gas(mg_snapshot);
-        return crate::burn_all_revert(gas_limit);
+        return burn_all_revert(gas_limit);
     }
     let selector: [u8; 4] = [data[0], data[1], data[2], data[3]];
 
-    if let Some(r) = crate::reject_nonpayable_value(input.value, data, gas_limit, &[]) {
-        ctx.restore_precompile_multi_gas(mg_snapshot);
-        return r;
+    if let Some(nonpayable_value_revert) =
+        reject_nonpayable_value(input.value, data, gas_limit, &[])
+    {
+        return nonpayable_value_revert;
     }
 
     // Only the read-only owner queries are allowed under STATICCALL/read-only;
     // every setter reverts before the owner check.
-    if let Some(r) = crate::reject_static_unless_read(
+    if let Some(static_write_revert) = reject_static_unless_read(
         input.is_static,
         data,
         gas_limit,
@@ -80,36 +77,32 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
             [0xee, 0x95, 0xa8, 0x24], // getInfraFeeAccount()
         ],
     ) {
-        ctx.restore_precompile_multi_gas(mg_snapshot);
-        return r;
+        return static_write_revert;
     }
 
     // No owner method is pure, so none may be reached via DELEGATECALL.
-    if let Some(r) = crate::reject_delegate_nonpure(
+    if let Some(delegate_call_revert) = reject_delegate_nonpure(
         input.target_address != input.bytecode_address,
         data,
         gas_limit,
         &[],
     ) {
-        ctx.restore_precompile_multi_gas(mg_snapshot);
-        return r;
+        return delegate_call_revert;
     }
 
     if let Err(e) = verify_owner(&mut input, &mut gas_used, ctx) {
-        ctx.restore_precompile_multi_gas(mg_snapshot);
         return Err(e.into());
     }
 
     let call = match IArbOwner::ArbOwnerCalls::abi_decode(data) {
         Ok(c) => c,
         Err(_) => {
-            ctx.restore_precompile_multi_gas(mg_snapshot);
-            return crate::burn_all_revert(gas_limit);
+            return burn_all_revert(gas_limit);
         }
     };
 
     gas_used = 0;
-    crate::init_precompile_gas(&mut gas_used, ctx, data.len());
+    init_precompile_gas(&mut gas_used, data.len());
 
     use IArbOwner::ArbOwnerCalls as Calls;
     let is_read_only = matches!(
@@ -131,14 +124,14 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
             handle_get_network_fee_account(&mut input, &mut gas_used, ctx)
         }
         Calls::getInfraFeeAccount(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 5, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 5, 0) {
+                return method_not_active_revert;
             }
             handle_get_infra_fee_account(&mut input, &mut gas_used, ctx)
         }
         Calls::getFilteredFundsRecipient(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 60, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 60, 0) {
+                return method_not_active_revert;
             }
             handle_get_filtered_funds_recipient(&mut input, &mut gas_used, ctx)
         }
@@ -149,8 +142,8 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
             handle_get_all_members(&mut input, &mut gas_used, AddressSetKind::ChainOwners, ctx)
         }
         Calls::getAllTransactionFilterers(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 60, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 60, 0) {
+                return method_not_active_revert;
             }
             handle_get_all_members(
                 &mut input,
@@ -160,8 +153,8 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
             )
         }
         Calls::getAllNativeTokenOwners(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 41, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 41, 0) {
+                return method_not_active_revert;
             }
             handle_get_all_members(
                 &mut input,
@@ -171,8 +164,8 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
             )
         }
         Calls::isTransactionFilterer(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 60, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 60, 0) {
+                return method_not_active_revert;
             }
             handle_is_member(
                 &mut input,
@@ -182,8 +175,8 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
             )
         }
         Calls::isNativeTokenOwner(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 41, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 41, 0) {
+                return method_not_active_revert;
             }
             handle_is_member(
                 &mut input,
@@ -202,14 +195,14 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
             handle_set_network_fee_account(&mut input, &mut gas_used, ctx)
         }
         Calls::setInfraFeeAccount(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 5, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 5, 0) {
+                return method_not_active_revert;
             }
             handle_set_infra_fee_account(&mut input, &mut gas_used, ctx)
         }
         Calls::setBrotliCompressionLevel(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 20, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 20, 0) {
+                return method_not_active_revert;
             }
             handle_set_brotli_compression_level(&mut input, &mut gas_used, ctx)
         }
@@ -226,8 +219,8 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
         Calls::setL2BaseFee(_) => handle_set_l2_base_fee(&mut input, &mut gas_used, ctx),
         Calls::setMinimumL2BaseFee(_) => handle_set_min_l2_base_fee(&mut input, &mut gas_used, ctx),
         Calls::setMaxBlockGasLimit(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 50, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 50, 0) {
+                return method_not_active_revert;
             }
             handle_set_max_block_gas_limit(&mut input, &mut gas_used, ctx)
         }
@@ -243,8 +236,8 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
             handle_set_l2_backlog_tolerance(&mut input, &mut gas_used, ctx)
         }
         Calls::setGasBacklog(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 50, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 50, 0) {
+                return method_not_active_revert;
             }
             handle_set_gas_backlog(&mut input, &mut gas_used, ctx)
         }
@@ -264,8 +257,8 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
         }
         Calls::setL1PricePerUnit(_) => handle_set_l1_price_per_unit(&mut input, &mut gas_used, ctx),
         Calls::setParentGasFloorPerToken(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 50, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 50, 0) {
+                return method_not_active_revert;
             }
             handle_set_parent_gas_floor_per_token(&mut input, &mut gas_used, ctx)
         }
@@ -276,16 +269,16 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
             handle_set_amortized_cost_cap_bips(&mut input, &mut gas_used, ctx)
         }
         Calls::releaseL1PricerSurplusFunds(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 10, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 10, 0) {
+                return method_not_active_revert;
             }
             handle_release_l1_pricer_surplus_funds(&mut input, &mut gas_used, ctx)
         }
 
         // Stylus/Wasm parameter setters (all require ArbOS >= 30)
         Calls::setInkPrice(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 30, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 30, 0) {
+                return method_not_active_revert;
             }
             match read_u32_param(gas_used, data) {
                 Err(e) => Err(e.into()),
@@ -298,36 +291,36 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
             }
         }
         Calls::setWasmMaxStackDepth(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 30, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 30, 0) {
+                return method_not_active_revert;
             }
             let val = read_u32_param(gas_used, data)?;
             write_stylus_param(&mut input, &mut gas_used, |p| p.max_stack_depth = val, ctx)
         }
         Calls::setWasmFreePages(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 30, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 30, 0) {
+                return method_not_active_revert;
             }
             let val = read_u16_param(gas_used, data, 0)?;
             write_stylus_param(&mut input, &mut gas_used, |p| p.free_pages = val, ctx)
         }
         Calls::setWasmPageGas(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 30, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 30, 0) {
+                return method_not_active_revert;
             }
             let val = read_u16_param(gas_used, data, 0)?;
             write_stylus_param(&mut input, &mut gas_used, |p| p.page_gas = val, ctx)
         }
         Calls::setWasmPageLimit(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 30, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 30, 0) {
+                return method_not_active_revert;
             }
             let val = read_u16_param(gas_used, data, 0)?;
             write_stylus_param(&mut input, &mut gas_used, |p| p.page_limit = val, ctx)
         }
         Calls::setWasmMinInitGas(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 30, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 30, 0) {
+                return method_not_active_revert;
             }
             let gas = read_u8_param(gas_used, data, 0)?;
             let cached = read_u16_param(gas_used, data, 1)?;
@@ -344,8 +337,8 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
             )
         }
         Calls::setWasmInitCostScalar(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 30, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 30, 0) {
+                return method_not_active_revert;
             }
             let percent = read_u64_param(gas_used, data)?;
             let stored = saturating_u8(div_ceil(percent, COST_SCALAR_PERCENT));
@@ -357,51 +350,48 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
             )
         }
         Calls::setWasmExpiryDays(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 30, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 30, 0) {
+                return method_not_active_revert;
             }
             let val = read_u16_param(gas_used, data, 0)?;
             write_stylus_param(&mut input, &mut gas_used, |p| p.expiry_days = val, ctx)
         }
         Calls::setWasmKeepaliveDays(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 30, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 30, 0) {
+                return method_not_active_revert;
             }
             let val = read_u16_param(gas_used, data, 0)?;
             write_stylus_param(&mut input, &mut gas_used, |p| p.keepalive_days = val, ctx)
         }
         Calls::setWasmBlockCacheSize(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 30, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 30, 0) {
+                return method_not_active_revert;
             }
             let val = read_u16_param(gas_used, data, 0)?;
             write_stylus_param(&mut input, &mut gas_used, |p| p.block_cache_size = val, ctx)
         }
         Calls::setWasmMaxSize(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 40, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 40, 0) {
+                return method_not_active_revert;
             }
             let val = read_u32_param(gas_used, data)?;
             write_stylus_param(&mut input, &mut gas_used, |p| p.max_wasm_size = val, ctx)
         }
         Calls::setWasmActivationGas(_) => {
-            if let Some(r) = crate::check_method_version(
-                ctx,
-                gas_limit,
-                arb_chainspec::arbos_version::ARBOS_VERSION_59,
-                0,
-            ) {
-                return r;
+            if let Some(method_not_active_revert) =
+                check_method_version(ctx, gas_limit, ARBOS_VERSION_59, 0)
+            {
+                return method_not_active_revert;
             }
             if data.len() < 36 {
-                return crate::burn_all_revert(gas_limit);
+                return burn_all_revert(gas_limit);
             }
             let val = U256::from_be_slice(&data[4..36]);
             handle_set_activation_gas(&mut input, &mut gas_used, val, ctx)
         }
         Calls::setMaxStylusContractFragments(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 60, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 60, 0) {
+                return method_not_active_revert;
             }
             let val = read_u8_param(gas_used, data, 0)?;
             write_stylus_param(
@@ -412,34 +402,36 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
             )
         }
         Calls::addWasmCacheManager(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 30, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 30, 0) {
+                return method_not_active_revert;
             }
             handle_add_cache_manager(&mut input, &mut gas_used, ctx)
         }
         Calls::removeWasmCacheManager(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 30, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 30, 0) {
+                return method_not_active_revert;
             }
             handle_remove_cache_manager(&mut input, &mut gas_used, ctx)
         }
         Calls::setCalldataPriceIncrease(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 40, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 40, 0) {
+                return method_not_active_revert;
             }
             handle_set_calldata_price_increase(&mut input, &mut gas_used, ctx)
         }
         Calls::setCollectTips(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, ARBOS_VERSION_60, 0) {
-                return r;
+            if let Some(method_not_active_revert) =
+                check_method_version(ctx, gas_limit, ARBOS_VERSION_60, 0)
+            {
+                return method_not_active_revert;
             }
             handle_set_collect_tips(&mut input, &mut gas_used, ctx)
         }
 
         // Transaction filtering (all ArbOS >= 60)
         Calls::addTransactionFilterer(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 60, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 60, 0) {
+                return method_not_active_revert;
             }
             handle_add_to_set_with_feature_check(
                 &mut input,
@@ -451,8 +443,8 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
             )
         }
         Calls::removeTransactionFilterer(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 60, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 60, 0) {
+                return method_not_active_revert;
             }
             handle_remove_from_set(
                 &mut input,
@@ -463,8 +455,8 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
             )
         }
         Calls::setTransactionFilteringFrom(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 60, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 60, 0) {
+                return method_not_active_revert;
             }
             handle_set_feature_time(
                 &mut input,
@@ -474,22 +466,22 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
             )
         }
         Calls::setFilteredFundsRecipient(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 60, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 60, 0) {
+                return method_not_active_revert;
             }
             handle_set_filtered_funds_recipient(&mut input, &mut gas_used, ctx)
         }
 
         // Native token management (all ArbOS >= 41)
         Calls::setNativeTokenManagementFrom(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 41, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 41, 0) {
+                return method_not_active_revert;
             }
             handle_set_feature_time(&mut input, &mut gas_used, FeatureTimeKind::NativeToken, ctx)
         }
         Calls::addNativeTokenOwner(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 41, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 41, 0) {
+                return method_not_active_revert;
             }
             handle_add_to_set_with_feature_check(
                 &mut input,
@@ -501,8 +493,8 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
             )
         }
         Calls::removeNativeTokenOwner(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 41, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 41, 0) {
+                return method_not_active_revert;
             }
             handle_remove_from_set(
                 &mut input,
@@ -515,22 +507,24 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
 
         // Gas pricing constraints
         Calls::setGasPricingConstraints(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 50, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 50, 0) {
+                return method_not_active_revert;
             }
             handle_set_gas_pricing_constraints(&mut input, &mut gas_used, ctx)
         }
-        Calls::setMultiGasPricingConstraints(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 60, 0) {
-                return r;
+        Calls::setMultiGasPricingConstraints(c) => {
+            if let Some(method_not_active_revert) =
+                check_method_version(ctx, gas_limit, ARBOS_VERSION_60, 0)
+            {
+                return method_not_active_revert;
             }
-            handle_set_multi_gas_pricing_constraints(&mut input, &mut gas_used, ctx)
+            handle_set_multi_gas_pricing_constraints(c.constraints.is_empty(), gas_used, gas_limit)
         }
 
         // Chain config (ArbOS >= 11)
         Calls::setChainConfig(_) => {
-            if let Some(r) = crate::check_method_version(ctx, gas_limit, 11, 0) {
-                return r;
+            if let Some(method_not_active_revert) = check_method_version(ctx, gas_limit, 11, 0) {
+                return method_not_active_revert;
             }
             handle_set_chain_config(&mut input, &mut gas_used, ctx)
         }
@@ -550,7 +544,6 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
         }
         Err(_) => Ok(PrecompileOutput::new_reverted(0, Default::default())),
     };
-    ctx.restore_precompile_multi_gas(mg_snapshot);
     // Over-budget reverts billing zero gas, not out-of-gas burning the forwarded amount.
     if gas_used > gas_limit {
         return Ok(PrecompileOutput::new_reverted(0, Default::default()));
@@ -577,7 +570,7 @@ fn verify_owner(
         .chain_owners
         .is_member(internals, caller)
         .map_err(ArbPrecompileError::fatal)?;
-    crate::charge_precompile_gas(gas_used, 2 * STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, 2 * STORAGE_READ_GAS);
     if !is_owner {
         return Err(ArbPrecompileError::empty_revert(*gas_used));
     }
@@ -680,7 +673,7 @@ fn handle_get_network_fee_account(
     let addr = arb_state
         .network_fee_account(internals)
         .map_err(ArbPrecompileError::fatal)?;
-    crate::charge_precompile_gas(gas_used, STORAGE_READ_GAS + COPY_WORD_GAS);
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS + COPY_WORD_GAS);
     field_read_output(gas_limit, *gas_used, U256::from_be_slice(addr.as_slice()))
 }
 
@@ -699,7 +692,7 @@ fn handle_get_infra_fee_account(
     let addr = arb_state
         .infra_fee_account(internals)
         .map_err(ArbPrecompileError::fatal)?;
-    crate::charge_precompile_gas(gas_used, STORAGE_READ_GAS + COPY_WORD_GAS);
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS + COPY_WORD_GAS);
     field_read_output(gas_limit, *gas_used, U256::from_be_slice(addr.as_slice()))
 }
 
@@ -718,7 +711,7 @@ fn handle_get_filtered_funds_recipient(
     let addr = arb_state
         .filtered_funds_recipient(internals)
         .map_err(ArbPrecompileError::fatal)?;
-    crate::charge_precompile_gas(gas_used, STORAGE_READ_GAS + COPY_WORD_GAS);
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS + COPY_WORD_GAS);
     field_read_output(gas_limit, *gas_used, U256::from_be_slice(addr.as_slice()))
 }
 
@@ -731,7 +724,7 @@ fn handle_set_network_fee_account(
 ) -> PrecompileResult {
     let data = input.data;
     if data.len() < 36 {
-        return crate::burn_all_revert(input.gas);
+        return burn_all_revert(input.gas);
     }
     let gas_limit = input.gas;
     let addr = Address::from_slice(&data[16..36]);
@@ -747,7 +740,7 @@ fn handle_set_network_fee_account(
     ctx.block
         .state_params_dirty
         .store(true, std::sync::atomic::Ordering::Relaxed);
-    crate::charge_precompile_gas(gas_used, write_cost(addr.is_zero()));
+    charge_precompile_gas(gas_used, write_cost(addr.is_zero()));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
@@ -761,7 +754,7 @@ fn handle_set_infra_fee_account(
 ) -> PrecompileResult {
     let data = input.data;
     if data.len() < 36 {
-        return crate::burn_all_revert(input.gas);
+        return burn_all_revert(input.gas);
     }
     let gas_limit = input.gas;
     let addr = Address::from_slice(&data[16..36]);
@@ -777,7 +770,7 @@ fn handle_set_infra_fee_account(
     ctx.block
         .state_params_dirty
         .store(true, std::sync::atomic::Ordering::Relaxed);
-    crate::charge_precompile_gas(gas_used, write_cost(addr.is_zero()));
+    charge_precompile_gas(gas_used, write_cost(addr.is_zero()));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
@@ -791,7 +784,7 @@ fn handle_set_brotli_compression_level(
 ) -> PrecompileResult {
     let data = input.data;
     if data.len() < 36 {
-        return crate::burn_all_revert(input.gas);
+        return burn_all_revert(input.gas);
     }
     let gas_limit = input.gas;
     let level: u64 = U256::from_be_slice(&data[4..36]).try_into().unwrap_or(0);
@@ -812,7 +805,7 @@ fn handle_set_brotli_compression_level(
         }
         Err(e) => return Err(ArbPrecompileError::fatal(e).into()),
     }
-    crate::charge_precompile_gas(gas_used, write_cost(level == 0));
+    charge_precompile_gas(gas_used, write_cost(level == 0));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
@@ -826,7 +819,7 @@ fn handle_set_filtered_funds_recipient(
 ) -> PrecompileResult {
     let data = input.data;
     if data.len() < 36 {
-        return crate::burn_all_revert(input.gas);
+        return burn_all_revert(input.gas);
     }
     let gas_limit = input.gas;
     let addr = Address::from_slice(&data[16..36]);
@@ -844,7 +837,7 @@ fn handle_set_filtered_funds_recipient(
         IArbOwner::FilteredFundsRecipientSet::SIGNATURE_HASH,
         addr,
     );
-    crate::charge_precompile_gas(gas_used, write_cost(addr.is_zero()));
+    charge_precompile_gas(gas_used, write_cost(addr.is_zero()));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
@@ -858,7 +851,7 @@ fn handle_schedule_upgrade(
 ) -> PrecompileResult {
     let data = input.data;
     if data.len() < 68 {
-        return crate::burn_all_revert(input.gas);
+        return burn_all_revert(input.gas);
     }
     let gas_limit = input.gas;
     let new_version: u64 = U256::from_be_slice(&data[4..36]).try_into().unwrap_or(0);
@@ -872,7 +865,7 @@ fn handle_schedule_upgrade(
     arb_state
         .schedule_arbos_upgrade(internals, new_version, timestamp)
         .map_err(ArbPrecompileError::fatal)?;
-    crate::charge_precompile_gas(
+    charge_precompile_gas(
         gas_used,
         write_cost(new_version == 0) + write_cost(timestamp == 0),
     );
@@ -891,7 +884,7 @@ fn handle_set_speed_limit(
 ) -> PrecompileResult {
     let data = input.data;
     if data.len() < 36 {
-        return crate::burn_all_revert(input.gas);
+        return burn_all_revert(input.gas);
     }
     let gas_limit = input.gas;
     let val: u64 = U256::from_be_slice(&data[4..36]).try_into().unwrap_or(0);
@@ -905,7 +898,7 @@ fn handle_set_speed_limit(
         .l2_pricing_state
         .set_speed_limit_per_second(internals, val)
         .map_err(ArbPrecompileError::fatal)?;
-    crate::charge_precompile_gas(gas_used, write_cost(val == 0));
+    charge_precompile_gas(gas_used, write_cost(val == 0));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
@@ -919,7 +912,7 @@ fn handle_set_l2_base_fee(
 ) -> PrecompileResult {
     let data = input.data;
     if data.len() < 36 {
-        return crate::burn_all_revert(input.gas);
+        return burn_all_revert(input.gas);
     }
     let gas_limit = input.gas;
     let val = U256::from_be_slice(&data[4..36]);
@@ -933,7 +926,7 @@ fn handle_set_l2_base_fee(
         .l2_pricing_state
         .set_base_fee_wei(internals, val)
         .map_err(ArbPrecompileError::fatal)?;
-    crate::charge_precompile_gas(gas_used, write_cost(val.is_zero()));
+    charge_precompile_gas(gas_used, write_cost(val.is_zero()));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
@@ -947,7 +940,7 @@ fn handle_set_min_l2_base_fee(
 ) -> PrecompileResult {
     let data = input.data;
     if data.len() < 36 {
-        return crate::burn_all_revert(input.gas);
+        return burn_all_revert(input.gas);
     }
     let gas_limit = input.gas;
     let val = U256::from_be_slice(&data[4..36]);
@@ -964,7 +957,7 @@ fn handle_set_min_l2_base_fee(
     ctx.block
         .state_params_dirty
         .store(true, std::sync::atomic::Ordering::Relaxed);
-    crate::charge_precompile_gas(gas_used, write_cost(val.is_zero()));
+    charge_precompile_gas(gas_used, write_cost(val.is_zero()));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
@@ -978,7 +971,7 @@ fn handle_set_max_block_gas_limit(
 ) -> PrecompileResult {
     let data = input.data;
     if data.len() < 36 {
-        return crate::burn_all_revert(input.gas);
+        return burn_all_revert(input.gas);
     }
     let gas_limit = input.gas;
     let val: u64 = U256::from_be_slice(&data[4..36]).try_into().unwrap_or(0);
@@ -992,7 +985,7 @@ fn handle_set_max_block_gas_limit(
         .l2_pricing_state
         .set_max_per_block_gas_limit(internals, val)
         .map_err(ArbPrecompileError::fatal)?;
-    crate::charge_precompile_gas(gas_used, write_cost(val == 0));
+    charge_precompile_gas(gas_used, write_cost(val == 0));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
@@ -1006,7 +999,7 @@ fn handle_set_max_tx_gas_limit(
 ) -> PrecompileResult {
     let data = input.data;
     if data.len() < 36 {
-        return crate::burn_all_revert(input.gas);
+        return burn_all_revert(input.gas);
     }
     let gas_limit = input.gas;
     let val: u64 = U256::from_be_slice(&data[4..36]).try_into().unwrap_or(0);
@@ -1027,7 +1020,7 @@ fn handle_set_max_tx_gas_limit(
             .set_max_per_tx_gas_limit(internals, val)
             .map_err(ArbPrecompileError::fatal)?;
     }
-    crate::charge_precompile_gas(gas_used, write_cost(val == 0));
+    charge_precompile_gas(gas_used, write_cost(val == 0));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
@@ -1041,7 +1034,7 @@ fn handle_set_l2_pricing_inertia(
 ) -> PrecompileResult {
     let data = input.data;
     if data.len() < 36 {
-        return crate::burn_all_revert(input.gas);
+        return burn_all_revert(input.gas);
     }
     let gas_limit = input.gas;
     let val: u64 = U256::from_be_slice(&data[4..36]).try_into().unwrap_or(0);
@@ -1055,7 +1048,7 @@ fn handle_set_l2_pricing_inertia(
         .l2_pricing_state
         .set_pricing_inertia(internals, val)
         .map_err(ArbPrecompileError::fatal)?;
-    crate::charge_precompile_gas(gas_used, write_cost(val == 0));
+    charge_precompile_gas(gas_used, write_cost(val == 0));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
@@ -1069,7 +1062,7 @@ fn handle_set_l2_backlog_tolerance(
 ) -> PrecompileResult {
     let data = input.data;
     if data.len() < 36 {
-        return crate::burn_all_revert(input.gas);
+        return burn_all_revert(input.gas);
     }
     let gas_limit = input.gas;
     let val: u64 = U256::from_be_slice(&data[4..36]).try_into().unwrap_or(0);
@@ -1083,7 +1076,7 @@ fn handle_set_l2_backlog_tolerance(
         .l2_pricing_state
         .set_backlog_tolerance(internals, val)
         .map_err(ArbPrecompileError::fatal)?;
-    crate::charge_precompile_gas(gas_used, write_cost(val == 0));
+    charge_precompile_gas(gas_used, write_cost(val == 0));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
@@ -1097,7 +1090,7 @@ fn handle_set_gas_backlog(
 ) -> PrecompileResult {
     let data = input.data;
     if data.len() < 36 {
-        return crate::burn_all_revert(input.gas);
+        return burn_all_revert(input.gas);
     }
     let gas_limit = input.gas;
     let val: u64 = U256::from_be_slice(&data[4..36]).try_into().unwrap_or(0);
@@ -1111,7 +1104,7 @@ fn handle_set_gas_backlog(
         .l2_pricing_state
         .set_gas_backlog(internals, val)
         .map_err(ArbPrecompileError::fatal)?;
-    crate::charge_precompile_gas(gas_used, write_cost(val == 0));
+    charge_precompile_gas(gas_used, write_cost(val == 0));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
@@ -1127,7 +1120,7 @@ fn handle_set_l1_equilibration_units(
 ) -> PrecompileResult {
     let data = input.data;
     if data.len() < 36 {
-        return crate::burn_all_revert(input.gas);
+        return burn_all_revert(input.gas);
     }
     let gas_limit = input.gas;
     let val = U256::from_be_slice(&data[4..36]);
@@ -1141,7 +1134,7 @@ fn handle_set_l1_equilibration_units(
         .l1_pricing_state
         .set_equilibration_units(internals, val)
         .map_err(ArbPrecompileError::fatal)?;
-    crate::charge_precompile_gas(gas_used, write_cost(val.is_zero()));
+    charge_precompile_gas(gas_used, write_cost(val.is_zero()));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
@@ -1155,7 +1148,7 @@ fn handle_set_l1_inertia(
 ) -> PrecompileResult {
     let data = input.data;
     if data.len() < 36 {
-        return crate::burn_all_revert(input.gas);
+        return burn_all_revert(input.gas);
     }
     let gas_limit = input.gas;
     let val: u64 = U256::from_be_slice(&data[4..36]).try_into().unwrap_or(0);
@@ -1169,7 +1162,7 @@ fn handle_set_l1_inertia(
         .l1_pricing_state
         .set_inertia(internals, val)
         .map_err(ArbPrecompileError::fatal)?;
-    crate::charge_precompile_gas(gas_used, write_cost(val == 0));
+    charge_precompile_gas(gas_used, write_cost(val == 0));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
@@ -1183,7 +1176,7 @@ fn handle_set_l1_pay_rewards_to(
 ) -> PrecompileResult {
     let data = input.data;
     if data.len() < 36 {
-        return crate::burn_all_revert(input.gas);
+        return burn_all_revert(input.gas);
     }
     let gas_limit = input.gas;
     let addr = Address::from_slice(&data[16..36]);
@@ -1197,7 +1190,7 @@ fn handle_set_l1_pay_rewards_to(
         .l1_pricing_state
         .set_pay_rewards_to(internals, addr)
         .map_err(ArbPrecompileError::fatal)?;
-    crate::charge_precompile_gas(gas_used, write_cost(addr.is_zero()));
+    charge_precompile_gas(gas_used, write_cost(addr.is_zero()));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
@@ -1211,7 +1204,7 @@ fn handle_set_l1_per_unit_reward(
 ) -> PrecompileResult {
     let data = input.data;
     if data.len() < 36 {
-        return crate::burn_all_revert(input.gas);
+        return burn_all_revert(input.gas);
     }
     let gas_limit = input.gas;
     let val: u64 = U256::from_be_slice(&data[4..36]).try_into().unwrap_or(0);
@@ -1225,7 +1218,7 @@ fn handle_set_l1_per_unit_reward(
         .l1_pricing_state
         .set_per_unit_reward(internals, val)
         .map_err(ArbPrecompileError::fatal)?;
-    crate::charge_precompile_gas(gas_used, write_cost(val == 0));
+    charge_precompile_gas(gas_used, write_cost(val == 0));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
@@ -1239,7 +1232,7 @@ fn handle_set_l1_price_per_unit(
 ) -> PrecompileResult {
     let data = input.data;
     if data.len() < 36 {
-        return crate::burn_all_revert(input.gas);
+        return burn_all_revert(input.gas);
     }
     let gas_limit = input.gas;
     let val = U256::from_be_slice(&data[4..36]);
@@ -1253,7 +1246,7 @@ fn handle_set_l1_price_per_unit(
         .l1_pricing_state
         .set_price_per_unit(internals, val)
         .map_err(ArbPrecompileError::fatal)?;
-    crate::charge_precompile_gas(gas_used, write_cost(val.is_zero()));
+    charge_precompile_gas(gas_used, write_cost(val.is_zero()));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
@@ -1267,7 +1260,7 @@ fn handle_set_parent_gas_floor_per_token(
 ) -> PrecompileResult {
     let data = input.data;
     if data.len() < 36 {
-        return crate::burn_all_revert(input.gas);
+        return burn_all_revert(input.gas);
     }
     let gas_limit = input.gas;
     let val: u64 = U256::from_be_slice(&data[4..36]).try_into().unwrap_or(0);
@@ -1281,7 +1274,7 @@ fn handle_set_parent_gas_floor_per_token(
         .l1_pricing_state
         .set_parent_gas_floor_per_token(internals, val)
         .map_err(ArbPrecompileError::fatal)?;
-    crate::charge_precompile_gas(gas_used, write_cost(val == 0));
+    charge_precompile_gas(gas_used, write_cost(val == 0));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
@@ -1295,7 +1288,7 @@ fn handle_set_per_batch_gas_cost(
 ) -> PrecompileResult {
     let data = input.data;
     if data.len() < 36 {
-        return crate::burn_all_revert(input.gas);
+        return burn_all_revert(input.gas);
     }
     let gas_limit = input.gas;
     let raw = U256::from_be_slice(&data[4..36]);
@@ -1312,7 +1305,7 @@ fn handle_set_per_batch_gas_cost(
         .l1_pricing_state
         .set_per_batch_gas_cost(internals, val_i64)
         .map_err(ArbPrecompileError::fatal)?;
-    crate::charge_precompile_gas(gas_used, write_cost(val_i64 == 0));
+    charge_precompile_gas(gas_used, write_cost(val_i64 == 0));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
@@ -1326,7 +1319,7 @@ fn handle_set_amortized_cost_cap_bips(
 ) -> PrecompileResult {
     let data = input.data;
     if data.len() < 36 {
-        return crate::burn_all_revert(input.gas);
+        return burn_all_revert(input.gas);
     }
     let gas_limit = input.gas;
     let val: u64 = U256::from_be_slice(&data[4..36]).try_into().unwrap_or(0);
@@ -1340,7 +1333,7 @@ fn handle_set_amortized_cost_cap_bips(
         .l1_pricing_state
         .set_amortized_cost_cap_bips(internals, val)
         .map_err(ArbPrecompileError::fatal)?;
-    crate::charge_precompile_gas(gas_used, write_cost(val == 0));
+    charge_precompile_gas(gas_used, write_cost(val == 0));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
@@ -1357,7 +1350,7 @@ fn handle_is_member(
 ) -> PrecompileResult {
     let data = input.data;
     if data.len() < 36 {
-        return crate::burn_all_revert(input.gas);
+        return burn_all_revert(input.gas);
     }
     let gas_limit = input.gas;
     let addr = Address::from_slice(&data[16..36]);
@@ -1375,7 +1368,7 @@ fn handle_is_member(
     } else {
         U256::ZERO
     };
-    crate::charge_precompile_gas(gas_used, STORAGE_READ_GAS + COPY_WORD_GAS);
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS + COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         result.to_be_bytes::<32>().to_vec().into(),
@@ -1411,7 +1404,7 @@ fn handle_get_all_members(
     }
 
     let extra = (1 + count) * STORAGE_READ_GAS + COPY_WORD_GAS;
-    crate::charge_precompile_gas(gas_used, extra);
+    charge_precompile_gas(gas_used, extra);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),
@@ -1425,7 +1418,7 @@ fn handle_add_chain_owner(
 ) -> PrecompileResult {
     let data = input.data;
     if data.len() < 36 {
-        return crate::burn_all_revert(input.gas);
+        return burn_all_revert(input.gas);
     }
     let gas_limit = input.gas;
     let addr = Address::from_slice(&data[16..36]);
@@ -1445,7 +1438,7 @@ fn handle_add_chain_owner(
         emit_address_event(input, IArbOwner::ChainOwnerAdded::SIGNATURE_HASH, addr);
     }
 
-    crate::charge_precompile_gas(
+    charge_precompile_gas(
         gas_used,
         3 * STORAGE_READ_GAS + 2 * STORAGE_WRITE_GAS + write_cost(addr.is_zero()),
     );
@@ -1462,7 +1455,7 @@ fn handle_remove_chain_owner(
 ) -> PrecompileResult {
     let data = input.data;
     if data.len() < 36 {
-        return crate::burn_all_revert(input.gas);
+        return burn_all_revert(input.gas);
     }
     let gas_limit = input.gas;
     let addr = Address::from_slice(&data[16..36]);
@@ -1481,7 +1474,7 @@ fn handle_remove_chain_owner(
     {
         return Err(ArbPrecompileError::empty_revert(*gas_used).into());
     }
-    crate::charge_precompile_gas(gas_used, STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS);
     arb_state
         .chain_owners
         .remove(internals, addr, arbos_version, gas_used)
@@ -1505,7 +1498,7 @@ fn handle_release_l1_pricer_surplus_funds(
 ) -> PrecompileResult {
     let data = input.data;
     if data.len() < 36 {
-        return crate::burn_all_revert(input.gas);
+        return burn_all_revert(input.gas);
     }
     let gas_limit = input.gas;
     let max_wei = U256::from_be_slice(&data[4..36]);
@@ -1530,7 +1523,7 @@ fn handle_release_l1_pricer_surplus_funds(
         .map_err(ArbPrecompileError::fatal)?;
 
     if pool_balance <= recognized {
-        crate::charge_precompile_gas(gas_used, STORAGE_READ_GAS + COPY_WORD_GAS + WARM_SLOAD_GAS);
+        charge_precompile_gas(gas_used, STORAGE_READ_GAS + COPY_WORD_GAS + WARM_SLOAD_GAS);
         return Ok(PrecompileOutput::new(
             (*gas_used).min(gas_limit),
             U256::ZERO.to_be_bytes::<32>().to_vec().into(),
@@ -1548,7 +1541,7 @@ fn handle_release_l1_pricer_surplus_funds(
         .set_l1_fees_available(internals, new_available)
         .map_err(ArbPrecompileError::fatal)?;
 
-    crate::charge_precompile_gas(
+    charge_precompile_gas(
         gas_used,
         STORAGE_READ_GAS + STORAGE_WRITE_GAS + COPY_WORD_GAS + WARM_SLOAD_GAS,
     );
@@ -1582,7 +1575,7 @@ fn write_stylus_param(
         .programs
         .save_params(internals, &params)
         .map_err(ArbPrecompileError::fatal)?;
-    crate::charge_precompile_gas(gas_used, WARM_SLOAD_GAS + STORAGE_WRITE_GAS);
+    charge_precompile_gas(gas_used, WARM_SLOAD_GAS + STORAGE_WRITE_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
@@ -1607,7 +1600,7 @@ fn handle_set_activation_gas(
         .programs
         .set_activation_gas(internals, value_u64)
         .map_err(ArbPrecompileError::fatal)?;
-    crate::charge_precompile_gas(gas_used, write_cost(value_u64 == 0));
+    charge_precompile_gas(gas_used, write_cost(value_u64 == 0));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
@@ -1668,7 +1661,7 @@ fn handle_add_cache_manager(
 ) -> PrecompileResult {
     let data = input.data;
     if data.len() < 36 {
-        return crate::burn_all_revert(input.gas);
+        return burn_all_revert(input.gas);
     }
     let gas_limit = input.gas;
     let addr = Address::from_slice(&data[16..36]);
@@ -1683,7 +1676,7 @@ fn handle_add_cache_manager(
         .cache_managers
         .add(internals, addr)
         .map_err(ArbPrecompileError::fatal)?;
-    crate::charge_precompile_gas(
+    charge_precompile_gas(
         gas_used,
         3 * STORAGE_READ_GAS + 2 * STORAGE_WRITE_GAS + write_cost(addr.is_zero()),
     );
@@ -1700,7 +1693,7 @@ fn handle_remove_cache_manager(
 ) -> PrecompileResult {
     let data = input.data;
     if data.len() < 36 {
-        return crate::burn_all_revert(input.gas);
+        return burn_all_revert(input.gas);
     }
     let gas_limit = input.gas;
     let addr = Address::from_slice(&data[16..36]);
@@ -1719,7 +1712,7 @@ fn handle_remove_cache_manager(
     {
         return Err(ArbPrecompileError::empty_revert(*gas_used).into());
     }
-    crate::charge_precompile_gas(gas_used, STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS);
     arb_state
         .programs
         .cache_managers
@@ -1742,7 +1735,7 @@ fn handle_set_feature_time(
 ) -> PrecompileResult {
     let data = input.data;
     if data.len() < 36 {
-        return crate::burn_all_revert(input.gas);
+        return burn_all_revert(input.gas);
     }
     let gas_limit = input.gas;
     let timestamp: u64 = U256::from_be_slice(&data[4..36])
@@ -1763,7 +1756,7 @@ fn handle_set_feature_time(
 
     if timestamp == 0 {
         write_feature_time(arb_state, internals, kind, 0)?;
-        crate::charge_precompile_gas(gas_used, write_cost(true));
+        charge_precompile_gas(gas_used, write_cost(true));
         return Ok(PrecompileOutput::new(
             (*gas_used).min(gas_limit),
             Vec::new().into(),
@@ -1782,7 +1775,7 @@ fn handle_set_feature_time(
     }
 
     write_feature_time(arb_state, internals, kind, timestamp)?;
-    crate::charge_precompile_gas(gas_used, STORAGE_READ_GAS + STORAGE_WRITE_GAS);
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS + STORAGE_WRITE_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
@@ -1808,7 +1801,7 @@ fn handle_add_to_set_with_feature_check(
 ) -> PrecompileResult {
     let data = input.data;
     if data.len() < 36 {
-        return crate::burn_all_revert(input.gas);
+        return burn_all_revert(input.gas);
     }
     let gas_limit = input.gas;
     let addr = Address::from_slice(&data[16..36]);
@@ -1838,7 +1831,7 @@ fn handle_add_to_set_with_feature_check(
     }
 
     // feature-time read + Add's 3 reads/3 writes.
-    crate::charge_precompile_gas(
+    charge_precompile_gas(
         gas_used,
         4 * STORAGE_READ_GAS + 2 * STORAGE_WRITE_GAS + write_cost(addr.is_zero()),
     );
@@ -1857,7 +1850,7 @@ fn handle_remove_from_set(
 ) -> PrecompileResult {
     let data = input.data;
     if data.len() < 36 {
-        return crate::burn_all_revert(input.gas);
+        return burn_all_revert(input.gas);
     }
     let gas_limit = input.gas;
     let addr = Address::from_slice(&data[16..36]);
@@ -1877,7 +1870,7 @@ fn handle_remove_from_set(
     {
         return Err(ArbPrecompileError::empty_revert(*gas_used).into());
     }
-    crate::charge_precompile_gas(gas_used, STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS);
     set.remove(internals, addr, arbos_version, gas_used)
         .map_err(ArbPrecompileError::fatal)?;
 
@@ -1894,7 +1887,6 @@ fn handle_remove_from_set(
 // Gas constraint helpers
 
 const GAS_CONSTRAINTS_MAX_NUM: usize = 20;
-const MAX_PRICING_EXPONENT_BIPS: u64 = 85_000;
 
 fn handle_set_gas_pricing_constraints(
     input: &mut PrecompileInput<'_>,
@@ -1904,7 +1896,7 @@ fn handle_set_gas_pricing_constraints(
     let data = input.data;
     // Minimum: selector(4) + offset(32) + length(32) = 68 bytes
     if data.len() < 68 {
-        return crate::burn_all_revert(input.gas);
+        return burn_all_revert(input.gas);
     }
     let gas_limit = input.gas;
 
@@ -1914,7 +1906,7 @@ fn handle_set_gas_pricing_constraints(
 
     let expected_len = 68 + (count as usize) * 96;
     if data.len() < expected_len {
-        return crate::burn_all_revert(gas_limit);
+        return burn_all_revert(gas_limit);
     }
 
     load_arbos(input)?;
@@ -1930,9 +1922,7 @@ fn handle_set_gas_pricing_constraints(
         .map_err(ArbPrecompileError::fatal)?;
 
     let arbos_version = arb_state.arbos_version();
-    use arb_chainspec::arbos_version as arb_ver;
-    if (arb_ver::ARBOS_VERSION_MULTI_CONSTRAINT_FIX..arb_ver::ARBOS_VERSION_MULTI_GAS_CONSTRAINTS)
-        .contains(&arbos_version)
+    if (ARBOS_VERSION_MULTI_CONSTRAINT_FIX..ARBOS_VERSION_60).contains(&arbos_version)
         && (count as usize) > GAS_CONSTRAINTS_MAX_NUM
     {
         return Err(ArbPrecompileError::empty_revert(*gas_used).into());
@@ -1961,119 +1951,6 @@ fn handle_set_gas_pricing_constraints(
     }
 
     // The constraint storage is written through the system burner, so it costs
-    // no EVM gas to the transaction, matching `setMultiGasPricingConstraints`.
-    Ok(PrecompileOutput::new(
-        (*gas_used).min(gas_limit),
-        Vec::new().into(),
-    ))
-}
-
-/// ABI: `setMultiGasPricingConstraints(((uint8,uint64)[],uint32,uint64,uint64)[])`.
-/// Each struct has head layout: [resources offset, window_secs, target, backlog].
-fn handle_set_multi_gas_pricing_constraints(
-    input: &mut PrecompileInput<'_>,
-    gas_used: &mut u64,
-    ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
-    let data = input.data;
-    if data.len() < 68 {
-        return crate::burn_all_revert(input.gas);
-    }
-    let gas_limit = input.gas;
-
-    let _outer_offset: usize = U256::from_be_slice(&data[4..36])
-        .try_into()
-        .unwrap_or(0usize);
-    let count: u64 = U256::from_be_slice(&data[36..68])
-        .try_into()
-        .map_err(|_| ArbPrecompileError::empty_revert(*gas_used))?;
-
-    let array_data_start = 68;
-
-    let mut struct_offsets = Vec::with_capacity(count as usize);
-    for i in 0..count as usize {
-        let offset_pos = array_data_start + i * 32;
-        if data.len() < offset_pos + 32 {
-            return crate::burn_all_revert(gas_limit);
-        }
-        let offset: usize = U256::from_be_slice(&data[offset_pos..offset_pos + 32])
-            .try_into()
-            .unwrap_or(0);
-        struct_offsets.push(array_data_start + offset);
-    }
-
-    load_arbos(input)?;
-    let internals = input.internals_mut();
-    let arb_state = ctx
-        .block
-        .arbos_state(internals)
-        .map_err(ArbPrecompileError::fatal)?;
-
-    arb_state
-        .l2_pricing_state
-        .clear_multi_gas_constraints(internals)
-        .map_err(ArbPrecompileError::fatal)?;
-
-    for (i, &struct_start) in struct_offsets.iter().enumerate() {
-        if data.len() < struct_start + 128 {
-            return crate::burn_all_revert(gas_limit);
-        }
-
-        let resources_offset: usize = U256::from_be_slice(&data[struct_start..struct_start + 32])
-            .try_into()
-            .unwrap_or(0);
-        let window: u32 = U256::from_be_slice(&data[struct_start + 32..struct_start + 64])
-            .try_into()
-            .unwrap_or(0);
-        let target: u64 = U256::from_be_slice(&data[struct_start + 64..struct_start + 96])
-            .try_into()
-            .unwrap_or(0);
-        let backlog: u64 = U256::from_be_slice(&data[struct_start + 96..struct_start + 128])
-            .try_into()
-            .unwrap_or(0);
-
-        if target == 0 || window == 0 {
-            return Err(ArbPrecompileError::empty_revert(*gas_used).into());
-        }
-        let resources_start = struct_start + resources_offset;
-
-        if data.len() < resources_start + 32 {
-            return crate::burn_all_revert(gas_limit);
-        }
-
-        let num_resources: usize =
-            U256::from_be_slice(&data[resources_start..resources_start + 32])
-                .try_into()
-                .unwrap_or(0);
-
-        let mut weights = [0u64; NUM_RESOURCE_KIND];
-        for r in 0..num_resources {
-            let r_start = resources_start + 32 + r * 64;
-            if data.len() < r_start + 64 {
-                return crate::burn_all_revert(gas_limit);
-            }
-            let resource: u8 = U256::from_be_slice(&data[r_start..r_start + 32])
-                .try_into()
-                .unwrap_or(0);
-            let weight: u64 = U256::from_be_slice(&data[r_start + 32..r_start + 64])
-                .try_into()
-                .unwrap_or(0);
-
-            if !arb_primitives::multigas::ResourceKind::is_valid_id(resource) {
-                return Err(ArbPrecompileError::empty_revert(*gas_used).into());
-            }
-            weights[resource as usize] = weight;
-        }
-
-        arb_state
-            .l2_pricing_state
-            .add_multi_gas_constraint(internals, target, window, backlog, &weights)
-            .map_err(ArbPrecompileError::fatal)?;
-
-        validate_multi_gas_exponents(internals, arb_state, (i as u64) + 1, *gas_used)?;
-    }
-
-    // The constraint storage is written through the system burner, so it costs
     // no EVM gas to the transaction.
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
@@ -2081,74 +1958,20 @@ fn handle_set_multi_gas_pricing_constraints(
     ))
 }
 
-fn validate_multi_gas_exponents<D, B, C>(
-    backend: &mut C,
-    arb_state: &arbos::arbos_state::ArbosState<'_, D, B>,
-    count: u64,
+/// Multi-gas pricing is not supported, so the only call that succeeds is one
+/// that clears the constraints, which are always empty. Kept so ArbOS 60 blocks replay identically.
+fn handle_set_multi_gas_pricing_constraints(
+    clears_constraints: bool,
     gas_used: u64,
-) -> Result<(), ArbPrecompileError>
-where
-    B: arbos::burn::Burner,
-    C: arb_storage::StorageBackend,
-{
-    use arb_primitives::multigas::ResourceKind;
-    let mut exponents = [0u64; NUM_RESOURCE_KIND];
-
-    for i in 0..count {
-        let constraint = arb_state.l2_pricing_state.open_multi_gas_constraint_at(i);
-        let target = constraint
-            .target(backend)
-            .map_err(ArbPrecompileError::fatal)?;
-        let backlog = constraint
-            .backlog(backend)
-            .map_err(ArbPrecompileError::fatal)?;
-
-        if backlog == 0 {
-            continue;
-        }
-
-        let window = constraint
-            .adjustment_window(backend)
-            .map_err(ArbPrecompileError::fatal)? as u64;
-        let max_weight = constraint
-            .max_weight(backend)
-            .map_err(ArbPrecompileError::fatal)?;
-
-        if max_weight == 0 || target == 0 || window == 0 {
-            continue;
-        }
-
-        let divisor = (window as u128)
-            .saturating_mul(target as u128)
-            .saturating_mul(max_weight as u128);
-
-        for (r, exponent) in exponents.iter_mut().enumerate().take(NUM_RESOURCE_KIND) {
-            let kind = ResourceKind::ALL[r];
-            if kind == ResourceKind::SingleDim {
-                continue;
-            }
-            let weight = constraint
-                .resource_weight(backend, kind)
-                .map_err(ArbPrecompileError::fatal)?;
-            if weight == 0 {
-                continue;
-            }
-
-            let dividend = (backlog as u128)
-                .saturating_mul(weight as u128)
-                .saturating_mul(10_000);
-            let exp = dividend.checked_div(divisor).unwrap_or(0) as u64;
-            *exponent = exponent.saturating_add(exp);
-        }
+    gas_limit: u64,
+) -> PrecompileResult {
+    if !clears_constraints {
+        return Err(ArbPrecompileError::empty_revert(gas_used).into());
     }
-
-    for &exp in &exponents {
-        if exp > MAX_PRICING_EXPONENT_BIPS {
-            return Err(ArbPrecompileError::empty_revert(gas_used));
-        }
-    }
-
-    Ok(())
+    Ok(PrecompileOutput::new(
+        gas_used.min(gas_limit),
+        Vec::new().into(),
+    ))
 }
 
 // SetChainConfig
@@ -2160,7 +1983,7 @@ fn handle_set_chain_config(
 ) -> PrecompileResult {
     let data = input.data;
     if data.len() < 68 {
-        return crate::burn_all_revert(input.gas);
+        return burn_all_revert(input.gas);
     }
     let gas_limit = input.gas;
 
@@ -2169,7 +1992,7 @@ fn handle_set_chain_config(
         .map_err(|_| ArbPrecompileError::empty_revert(*gas_used))?;
 
     if data.len() < 68 + bytes_len {
-        return crate::burn_all_revert(gas_limit);
+        return burn_all_revert(gas_limit);
     }
     let config_bytes = data[68..68 + bytes_len].to_vec();
 
@@ -2200,7 +2023,7 @@ fn handle_set_chain_config(
         + len_write
         + new_full_words * STORAGE_WRITE_GAS
         + tail_write;
-    crate::charge_precompile_gas(gas_used, extra);
+    charge_precompile_gas(gas_used, extra);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
@@ -2214,7 +2037,7 @@ fn handle_set_calldata_price_increase(
 ) -> PrecompileResult {
     let data = input.data;
     if data.len() < 36 {
-        return crate::burn_all_revert(input.gas);
+        return burn_all_revert(input.gas);
     }
     let gas_limit = input.gas;
     let enabled = U256::from_be_slice(&data[4..36]) != U256::ZERO;
@@ -2233,7 +2056,7 @@ fn handle_set_calldata_price_increase(
         .state_params_dirty
         .store(true, std::sync::atomic::Ordering::Relaxed);
 
-    crate::charge_precompile_gas(
+    charge_precompile_gas(
         gas_used,
         STORAGE_READ_GAS + write_cost(new_features == U256::ZERO),
     );
@@ -2250,7 +2073,7 @@ fn handle_set_collect_tips(
 ) -> PrecompileResult {
     let data = input.data;
     if data.len() < 36 {
-        return crate::burn_all_revert(input.gas);
+        return burn_all_revert(input.gas);
     }
     let gas_limit = input.gas;
     let enabled = U256::from_be_slice(&data[4..36]) != U256::ZERO;
@@ -2267,7 +2090,7 @@ fn handle_set_collect_tips(
     ctx.block
         .state_params_dirty
         .store(true, std::sync::atomic::Ordering::Relaxed);
-    crate::charge_precompile_gas(gas_used, write_cost(!enabled));
+    charge_precompile_gas(gas_used, write_cost(!enabled));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),

@@ -13,8 +13,9 @@ use revm::{
 };
 
 use crate::{
-    ArbPrecompileError,
+    ArbPrecompileError, charge_precompile_gas,
     gas::{COPY_WORD_GAS, LOG_DATA_GAS, LOG_GAS, LOG_TOPIC_GAS},
+    init_precompile_gas, init_precompile_gas_pure,
     interfaces::IArbDebug,
 };
 
@@ -36,7 +37,7 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
     if !ctx.block.allow_debug_precompiles {
         return crate::burn_all_revert(gas_limit);
     }
-    crate::init_precompile_gas(&mut gas_used, ctx, input.data.len());
+    init_precompile_gas(&mut gas_used, input.data.len());
 
     let call = match IArbDebug::ArbDebugCalls::abi_decode(input.data) {
         Ok(c) => c,
@@ -49,16 +50,16 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
         ArbDebugCalls::becomeChainOwner(_) => {
             handle_become_chain_owner(&mut input, &mut gas_used, ctx)
         }
-        ArbDebugCalls::events(c) => handle_events(&mut input, &mut gas_used, ctx, c.flag, c.value),
+        ArbDebugCalls::events(c) => handle_events(&mut input, &mut gas_used, c.flag, c.value),
         ArbDebugCalls::eventsView(_) => handle_events_view(&mut input, &mut gas_used, ctx),
         ArbDebugCalls::customRevert(c) => {
             gas_used = 0;
-            crate::init_precompile_gas_pure(&mut gas_used, ctx, input_len);
-            handle_custom_revert(&mut gas_used, ctx, c.number, gas_limit)
+            init_precompile_gas_pure(&mut gas_used, input_len);
+            handle_custom_revert(&mut gas_used, c.number, gas_limit)
         }
         ArbDebugCalls::legacyError(_) => {
             gas_used = 0;
-            crate::init_precompile_gas_pure(&mut gas_used, ctx, input_len);
+            init_precompile_gas_pure(&mut gas_used, input_len);
             Err(ArbPrecompileError::empty_revert(gas_used).into())
         }
         ArbDebugCalls::panic(_) => {
@@ -73,7 +74,7 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
             panic!("called ArbDebug's debug-only Panic method")
         }
         ArbDebugCalls::overwriteContractCode(c) => {
-            handle_overwrite_contract_code(&mut input, &mut gas_used, ctx, c.target, c.newCode)
+            handle_overwrite_contract_code(&mut input, &mut gas_used, c.target, c.newCode)
         }
     };
 
@@ -103,15 +104,15 @@ fn handle_become_chain_owner(
         .chain_owners
         .is_member(internals, caller)
         .map_err(ArbPrecompileError::fatal)?;
-    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS);
 
     if !was_member {
         arb_state
             .chain_owners
             .add(internals, caller)
             .map_err(ArbPrecompileError::fatal)?;
-        crate::charge_storage_read(gas_used, ctx, 2 * STORAGE_READ_GAS);
-        crate::charge_storage_write(gas_used, ctx, 3 * STORAGE_WRITE_GAS);
+        charge_precompile_gas(gas_used, 2 * STORAGE_READ_GAS);
+        charge_precompile_gas(gas_used, 3 * STORAGE_WRITE_GAS);
     }
 
     Ok(PrecompileOutput::new(
@@ -123,7 +124,6 @@ fn handle_become_chain_owner(
 fn handle_events(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
-    ctx: &ArbPrecompileCtx,
     flag: bool,
     value: B256,
 ) -> PrecompileResult {
@@ -146,8 +146,8 @@ fn handle_events(
     let result_words = (out.len() as u64).div_ceil(32);
     let basic_log_gas = LOG_GAS + LOG_TOPIC_GAS * 2 + LOG_DATA_GAS * 32;
     let mixed_log_gas = LOG_GAS + LOG_TOPIC_GAS * 4 + LOG_DATA_GAS * 64;
-    crate::charge_history_growth(gas_used, ctx, basic_log_gas + mixed_log_gas);
-    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS * result_words);
+    charge_precompile_gas(gas_used, basic_log_gas + mixed_log_gas);
+    charge_precompile_gas(gas_used, COPY_WORD_GAS * result_words);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),
@@ -180,7 +180,7 @@ fn handle_events_view(
 
     let basic_log_gas = LOG_GAS + LOG_TOPIC_GAS * 2 + LOG_DATA_GAS * 32;
     let mixed_log_gas = LOG_GAS + LOG_TOPIC_GAS * 4 + LOG_DATA_GAS * 64;
-    crate::charge_history_growth(gas_used, ctx, basic_log_gas + mixed_log_gas);
+    charge_precompile_gas(gas_used, basic_log_gas + mixed_log_gas);
 
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
@@ -188,19 +188,14 @@ fn handle_events_view(
     ))
 }
 
-fn handle_custom_revert(
-    gas_used: &mut u64,
-    ctx: &ArbPrecompileCtx,
-    number: u64,
-    gas_limit: u64,
-) -> PrecompileResult {
+fn handle_custom_revert(gas_used: &mut u64, number: u64, gas_limit: u64) -> PrecompileResult {
     let payload = IArbDebug::Custom {
         _0: number,
         _1: "This spider family wards off bugs: /\\oo/\\ //\\(oo)//\\ /\\oo/\\".to_string(),
         _2: true,
     }
     .abi_encode();
-    crate::sol_error_revert(gas_used, ctx, payload, gas_limit)
+    crate::sol_error_revert(gas_used, payload, gas_limit)
 }
 
 fn emit_basic_event(input: &mut PrecompileInput<'_>, flag: bool, value: B256) {
@@ -223,7 +218,6 @@ fn emit_basic_event(input: &mut PrecompileInput<'_>, flag: bool, value: B256) {
 fn handle_overwrite_contract_code(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
-    ctx: &ArbPrecompileCtx,
     target: Address,
     new_code: Bytes,
 ) -> PrecompileResult {
@@ -253,7 +247,7 @@ fn handle_overwrite_contract_code(
     out.resize(64 + padded_len, 0);
 
     let result_words = (out.len() as u64).div_ceil(32);
-    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS.saturating_mul(result_words));
+    charge_precompile_gas(gas_used, COPY_WORD_GAS.saturating_mul(result_words));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),

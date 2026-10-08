@@ -9,8 +9,9 @@ use arb_context::ArbPrecompileCtx;
 use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
 
 use crate::{
-    ArbPrecompileError,
+    ArbPrecompileError, charge_precompile_gas,
     gas::{COLD_SLOAD_GAS, COPY_WORD_GAS},
+    init_precompile_gas,
     interfaces::IArbInfo,
 };
 
@@ -33,7 +34,7 @@ pub fn create_arbinfo_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
 fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResult {
     let mut gas_used = 0u64;
     let gas_limit = input.gas;
-    crate::init_precompile_gas(&mut gas_used, ctx, input.data.len());
+    init_precompile_gas(&mut gas_used, input.data.len());
 
     let call = match IArbInfo::ArbInfoCalls::abi_decode(input.data) {
         Ok(c) => c,
@@ -53,10 +54,8 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
 
     use IArbInfo::ArbInfoCalls;
     let result = match call {
-        ArbInfoCalls::getBalance(c) => {
-            handle_get_balance(&mut input, &mut gas_used, ctx, c.account)
-        }
-        ArbInfoCalls::getCode(c) => handle_get_code(&mut input, &mut gas_used, ctx, c.account),
+        ArbInfoCalls::getBalance(c) => handle_get_balance(&mut input, &mut gas_used, c.account),
+        ArbInfoCalls::getCode(c) => handle_get_code(&mut input, &mut gas_used, c.account),
     };
     crate::gas_check(ctx, gas_limit, gas_used, result)
 }
@@ -64,7 +63,6 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
 fn handle_get_balance(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
-    ctx: &ArbPrecompileCtx,
     addr: Address,
 ) -> PrecompileResult {
     let gas_limit = input.gas;
@@ -74,8 +72,8 @@ fn handle_get_balance(
             .map(|acct| acct.data.info.balance)
             .map_err(ArbPrecompileError::fatal)
     })?;
-    crate::charge_computation(gas_used, ctx, BALANCE_GAS_EIP1884);
-    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS);
+    charge_precompile_gas(gas_used, BALANCE_GAS_EIP1884);
+    charge_precompile_gas(gas_used, COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         balance.to_be_bytes::<32>().to_vec().into(),
@@ -85,7 +83,6 @@ fn handle_get_balance(
 fn handle_get_code(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
-    ctx: &ArbPrecompileCtx,
     addr: Address,
 ) -> PrecompileResult {
     let gas_limit = input.gas;
@@ -110,8 +107,8 @@ fn handle_get_code(
 
     let code_words = (code.len() as u64).div_ceil(32);
     let result_words = (out.len() as u64).div_ceil(32);
-    crate::charge_storage_read(gas_used, ctx, COLD_SLOAD_GAS + COPY_WORD_GAS * code_words);
-    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS * result_words);
+    charge_precompile_gas(gas_used, COLD_SLOAD_GAS + COPY_WORD_GAS * code_words);
+    charge_precompile_gas(gas_used, COPY_WORD_GAS * result_words);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),
