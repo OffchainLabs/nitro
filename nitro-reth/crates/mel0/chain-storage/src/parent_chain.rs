@@ -177,8 +177,8 @@ impl<R: PreimageResolver> ParentChainState<R> {
 #[cfg(test)]
 mod tests {
     use alloy_primitives::{U256, keccak256};
-    use alloy_trie::{EMPTY_ROOT_HASH, KECCAK_EMPTY, TrieAccount};
-    use arb_chain_state::{PreimageType, Preimages, TrieWalkError, record_preimage};
+    use alloy_trie::EMPTY_ROOT_HASH;
+    use arb_chain_state::{PreimageType, Preimages, TrieWalkError};
 
     use super::*;
     use crate::{
@@ -186,7 +186,7 @@ mod tests {
         test_utils::{
             BRIDGE, DELAYED_ACCS, MEL_CONFIG, MISSING, SEQUENCER_ACCS, StateFixture, assert_proven,
             assert_slot_proven, bridge_fixture, config_fixture, header_at, keccak_bucket,
-            leaf_trie, record_header_preimage, record_proof_node_preimages, word,
+            record_header_preimage, record_proof_node_preimages, word,
         },
     };
 
@@ -467,106 +467,5 @@ mod tests {
                     && *state_root == fixture.state_root()
                     && **source == TrieWalkError::MissingNode { hash: fixture.state_root() }
         ));
-    }
-
-    /// The node half of a one-leaf trie; the wrappers below hash it again.
-    fn leaf_trie_node_of(hashed_key: B256, value: Vec<u8>) -> Vec<u8> {
-        leaf_trie(hashed_key, value).1
-    }
-
-    /// One-leaf tries: the answer can only come from the decoded leaf.
-    fn preimages_with_state_leaf(state_leaf: Vec<u8>) -> (Preimages, B256) {
-        let state_root = keccak256(&state_leaf);
-        let mut preimages = Preimages::new();
-        let block_hash = record_header_preimage(&mut preimages, &header_at(42, state_root));
-        record_preimage(
-            &mut preimages,
-            PreimageType::Keccak256,
-            state_root,
-            state_leaf,
-        );
-        (preimages, block_hash)
-    }
-
-    #[test]
-    fn a_malformed_account_leaf_is_an_error() {
-        // An empty list is not an account.
-        let (mut preimages, block_hash) =
-            preimages_with_state_leaf(leaf_trie_node_of(keccak256(BRIDGE), vec![0xc0]));
-
-        let err = ParentChainState::open(&mut preimages, block_hash, BRIDGE).unwrap_err();
-
-        assert!(matches!(
-            err,
-            StorageReadError::MalformedAccountLeaf { address, .. } if address == BRIDGE
-        ));
-    }
-
-    fn preimages_with_storage_leaf(storage_leaf: Vec<u8>) -> (Preimages, B256) {
-        let account = TrieAccount {
-            nonce: 1,
-            balance: U256::ZERO,
-            storage_root: keccak256(&storage_leaf),
-            code_hash: KECCAK_EMPTY,
-        };
-        let (mut preimages, block_hash) = preimages_with_state_leaf(leaf_trie_node_of(
-            keccak256(BRIDGE),
-            alloy_rlp::encode(account),
-        ));
-        record_preimage(
-            &mut preimages,
-            PreimageType::Keccak256,
-            account.storage_root,
-            storage_leaf,
-        );
-        (preimages, block_hash)
-    }
-
-    #[test]
-    fn a_malformed_storage_leaf_is_an_error() {
-        let length_slot = slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT);
-        // A list is not a word.
-        let (mut preimages, block_hash) =
-            preimages_with_storage_leaf(leaf_trie_node_of(keccak256(length_slot), vec![0xc0]));
-
-        let mut state = ParentChainState::open(&mut preimages, block_hash, BRIDGE).unwrap();
-        let err = state.batch_count().unwrap_err();
-
-        assert!(matches!(
-            err,
-            StorageReadError::MalformedStorageLeaf { slot, .. } if slot == length_slot
-        ));
-    }
-
-    /// Trailing bytes after a valid word are a place two replay implementations
-    /// could disagree, so the decode consumes the leaf exactly.
-    #[test]
-    fn a_storage_leaf_with_trailing_bytes_is_rejected() {
-        let length_slot = slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT);
-        let mut value = alloy_rlp::encode(U256::from(5));
-        value.push(0xff);
-        let (mut preimages, block_hash) =
-            preimages_with_storage_leaf(leaf_trie_node_of(keccak256(length_slot), value));
-
-        let mut state = ParentChainState::open(&mut preimages, block_hash, BRIDGE).unwrap();
-
-        assert!(matches!(
-            state.batch_count().unwrap_err(),
-            StorageReadError::MalformedStorageLeaf { slot, .. } if slot == length_slot
-        ));
-    }
-
-    /// No fixture root in play: 9 is reachable only via the account leaf.
-    #[test]
-    fn the_storage_root_is_the_one_in_the_account_leaf() {
-        let length_slot = slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT);
-        let (mut preimages, block_hash) = preimages_with_storage_leaf(leaf_trie_node_of(
-            keccak256(length_slot),
-            alloy_rlp::encode(U256::from(9)),
-        ));
-
-        let mut state = ParentChainState::open(&mut preimages, block_hash, BRIDGE).unwrap();
-
-        assert_eq!(state.batch_count().unwrap(), 9);
     }
 }

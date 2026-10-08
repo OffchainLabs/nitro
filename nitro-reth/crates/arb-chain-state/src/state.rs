@@ -153,7 +153,7 @@ mod tests {
     use arb_da_provider::{Preimages, record_preimage};
 
     use super::*;
-    use crate::test_utils::{header_at, record_header_preimage};
+    use crate::test_utils::{header_at, leaf_trie, record_header_preimage};
 
     const ACCOUNT: Address = Address::repeat_byte(0xaa);
 
@@ -317,5 +317,62 @@ mod tests {
         for (err, want) in cases {
             assert_eq!(err.to_string(), want);
         }
+    }
+
+    const SLOT: B256 = B256::repeat_byte(0x44);
+
+    /// A one-leaf trie holding `value` at `hashed_key`, recorded; its root.
+    fn one_leaf(preimages: &mut Preimages, hashed_key: B256, value: Vec<u8>) -> B256 {
+        let (root, node) = leaf_trie(hashed_key, value);
+        record_preimage(preimages, PreimageType::Keccak256, root, node);
+        root
+    }
+
+    /// An undecodable account leaf must not read as an absent account, whose
+    /// storage would then read as all zeros.
+    #[test]
+    fn an_account_leaf_that_is_not_an_account_is_malformed() {
+        let mut preimages = Preimages::new();
+        // An empty list is not an account.
+        let state_root = one_leaf(&mut preimages, keccak256(ACCOUNT), vec![0xc0]);
+
+        let err = trie_account_of(&mut preimages, state_root, ACCOUNT).unwrap_err();
+
+        assert!(matches!(
+            err,
+            StorageReadError::MalformedAccountLeaf { address, .. } if address == ACCOUNT
+        ));
+    }
+
+    #[test]
+    fn a_storage_leaf_that_is_not_a_word_is_malformed() {
+        let mut preimages = Preimages::new();
+        // A list is not a word.
+        let storage_root = one_leaf(&mut preimages, keccak256(SLOT), vec![0xc0]);
+
+        let err = storage_word(&mut preimages, ACCOUNT, storage_root, SLOT).unwrap_err();
+
+        assert!(matches!(
+            err,
+            StorageReadError::MalformedStorageLeaf { address, slot, .. }
+                if address == ACCOUNT && slot == SLOT
+        ));
+    }
+
+    /// Trailing bytes after a valid word are a place two replay implementations
+    /// could disagree, so the decode consumes the leaf exactly.
+    #[test]
+    fn a_storage_leaf_with_trailing_bytes_is_malformed() {
+        let mut preimages = Preimages::new();
+        let mut value = alloy_rlp::encode(U256::from(5));
+        value.push(0xff);
+        let storage_root = one_leaf(&mut preimages, keccak256(SLOT), value);
+
+        let err = storage_word(&mut preimages, ACCOUNT, storage_root, SLOT).unwrap_err();
+
+        assert!(matches!(
+            err,
+            StorageReadError::MalformedStorageLeaf { slot, .. } if slot == SLOT
+        ));
     }
 }

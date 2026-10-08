@@ -20,7 +20,6 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 arb-chain-state = { workspace = true, features = ["test-utils"] }
-alloy-rlp = { workspace = true }
 alloy-trie = { workspace = true, features = ["ethereum"] }
 
 [lints]
