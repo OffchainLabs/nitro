@@ -13,6 +13,7 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 
 	"github.com/offchainlabs/nitro/execution/gethexec/pga"
+	"github.com/offchainlabs/nitro/transactionfeed"
 	"github.com/offchainlabs/nitro/util/arbmath"
 )
 
@@ -124,11 +125,15 @@ func (p *pgaTxOrderer) endSizeLimitedRound() {
 	p.mempool.ApplySizeLimitedRoundBoost()
 }
 
+// recordRoundEnd counts a round ending for the given reason and records its execute-phase duration.
 func (p *pgaTxOrderer) recordRoundEnd(reason *metrics.Counter) {
 	pgaRoundsCompletedCounter.Inc(1)
 	reason.Inc(1)
 	pgaRoundExecutionDurationHistogram.Update(p.schedule.RoundElapsed().Microseconds())
-	broadcastRoundEnd(p.broadcaster, p.blockNumber(), p.schedule.Round())
+	if p.broadcaster != nil {
+		blockNumber := p.latestHeader.Number.Uint64() + 1
+		p.broadcaster.BroadcastPGARoundEnd(transactionfeed.BuildPGARoundEndMessage(blockNumber, p.schedule.Round()))
+	}
 }
 
 // promote pushes the drained txs into the priority queue and records the dwell-time metrics.

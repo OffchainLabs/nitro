@@ -99,10 +99,11 @@ func (e *ErrFilteredDelayedMessage) Error() string {
 // that a transaction touched a filtered address and is not in the onchain filter.
 var ErrDelayedTxFiltered = errors.New("delayed transaction filtered")
 
-// transactionBroadcaster is the subset of transactionfeed.Server that block production uses.
+// transactionBroadcaster is the subset of transactionfeed.Server functionality used
+// by the execution engine to broadcast transactions as they are accepted.
 type transactionBroadcaster interface {
 	BroadcastTransaction(msg *transactionfeed.TransactionFeedMessage)
-	BroadcastRoundEnd(msg *transactionfeed.RoundEndMessage)
+	BroadcastPGARoundEnd(msg *transactionfeed.PGARoundEndMessage)
 }
 
 // DelayedFilteringSequencingHooks extends NoopSequencingHooks with address filtering
@@ -727,9 +728,6 @@ func (s *ExecutionEngine) ResequenceReorgedMessage(msg *arbostypes.MessageWithMe
 	if err != nil {
 		return nil, fmt.Errorf("failed to re-sequence old sequencer message removed by reorg: %w", err)
 	}
-	if sequencedMsg != nil {
-		broadcastRoundEnd(s.transactionBroadcaster, lastBlockHeader.Number.Uint64()+1, 0)
-	}
 	return sequencedMsg, nil
 }
 
@@ -1153,7 +1151,6 @@ func (s *ExecutionEngine) broadcastBlockTxs(block *types.Block, receipts types.R
 		}
 		s.transactionBroadcaster.BroadcastTransaction(msg)
 	}
-	broadcastRoundEnd(s.transactionBroadcaster, header.Number.Uint64(), 0)
 }
 
 // must hold createBlockMutex

@@ -51,6 +51,11 @@ func makeExpiredPGAQueueItem(t *testing.T, nonce uint64, gasTipCap int64) (txQue
 	return newRegularTxQueueItem(ctx, tx, nil, resultChan, false, 0), resultChan
 }
 
+// testLatestHeader is the parent of the block the PGA tests build, testBlockNumber.
+func testLatestHeader() *types.Header {
+	return &types.Header{Number: big.NewInt(testBlockNumber - 1)}
+}
+
 // testPGAOrdererConfig is the shared orderer config for PGA tests: splitting its 250ms block
 // into two rounds yields testPGARoundLength.
 func testPGAOrdererConfig() txOrdererConfig {
@@ -80,8 +85,8 @@ func newTestPGATxOrdererWithRounds(seq txOrdererSequencer, rounds uint) *pgaTxOr
 	return NewPGATxOrderer(context.Background(), seq, config, testPGAConfig(rounds), nil)
 }
 
-// The RoundEnd goes out when the round ends, not when the block does.
-func TestPGATxOrdererBroadcastsRoundEnd(t *testing.T) {
+// The PGARoundEnd goes out when the round ends, not when the block does.
+func TestPGATxOrdererBroadcastsPGARoundEnd(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		broadcaster := &recordingBroadcaster{}
 		config := testPGAOrdererConfig()
@@ -96,19 +101,19 @@ func TestPGATxOrdererBroadcastsRoundEnd(t *testing.T) {
 		if _, reason := o.NextQueueItem(nil, math.MaxInt, math.MaxUint64); reason != fetchedTx {
 			t.Fatalf("round-1 yield = %v, want fetchedTx", reason)
 		}
-		broadcaster.requireRoundEnds(t, testBlockNumber)
+		broadcaster.requirePGARoundEnds(t, testBlockNumber)
 
 		// Round 1 expires.
 		time.Sleep(testPGARoundLength + time.Millisecond)
 		if _, reason := o.NextQueueItem(nil, math.MaxInt, math.MaxUint64); reason != fetchedTx {
 			t.Fatalf("round-2 yield = %v, want fetchedTx", reason)
 		}
-		broadcaster.requireRoundEnds(t, testBlockNumber, 1)
+		broadcaster.requirePGARoundEnds(t, testBlockNumber, 1)
 
 		if _, reason := o.NextQueueItem(nil, math.MaxInt, math.MaxUint64); reason != exhaustedQueue {
 			t.Fatalf("final NextQueueItem = %v, want exhaustedQueue", reason)
 		}
-		broadcaster.requireRoundEnds(t, testBlockNumber, 1, 2)
+		broadcaster.requirePGARoundEnds(t, testBlockNumber, 1, 2)
 	})
 }
 

@@ -247,7 +247,7 @@ func (s *Server) BroadcastTransaction(msg *TransactionFeedMessage) {
 	s.broadcastMessage(msg)
 }
 
-func (s *Server) BroadcastRoundEnd(msg *RoundEndMessage) {
+func (s *Server) BroadcastPGARoundEnd(msg *PGARoundEndMessage) {
 	s.broadcastMessage(msg)
 }
 

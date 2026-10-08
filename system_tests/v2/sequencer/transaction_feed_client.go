@@ -73,14 +73,14 @@ func waitForServerClients(env *systest.Env, server *transactionfeed.Server, want
 
 // feedClient records every message a transaction feed server sends it.
 type feedClient struct {
-	env       *systest.Env
-	server    *transactionfeed.Server
-	conn      net.Conn
-	mu        sync.Mutex
-	received  []*transactionfeed.TransactionFeedMessage
-	roundEnds []*transactionfeed.RoundEndMessage
-	order     []any
-	err       error
+	env          *systest.Env
+	server       *transactionfeed.Server
+	conn         net.Conn
+	mu           sync.Mutex
+	received     []*transactionfeed.TransactionFeedMessage
+	pgaRoundEnds []*transactionfeed.PGARoundEndMessage
+	order        []any
+	err          error
 }
 
 func decodeFeedMessage(data []byte) (any, error) {
@@ -94,8 +94,8 @@ func decodeFeedMessage(data []byte) (any, error) {
 	switch envelope.Kind {
 	case transactionfeed.MessageKindTransaction:
 		msg = &transactionfeed.TransactionFeedMessage{}
-	case transactionfeed.MessageKindRoundEnd:
-		msg = &transactionfeed.RoundEndMessage{}
+	case transactionfeed.MessageKindPGARoundEnd:
+		msg = &transactionfeed.PGARoundEndMessage{}
 	default:
 		return nil, fmt.Errorf("unknown transaction feed message kind %q", envelope.Kind)
 	}
@@ -127,8 +127,8 @@ func openServerFeedClient(env *systest.Env, server *transactionfeed.Server) *fee
 			switch m := msg.(type) {
 			case *transactionfeed.TransactionFeedMessage:
 				c.received = append(c.received, m)
-			case *transactionfeed.RoundEndMessage:
-				c.roundEnds = append(c.roundEnds, m)
+			case *transactionfeed.PGARoundEndMessage:
+				c.pgaRoundEnds = append(c.pgaRoundEnds, m)
 			}
 			c.order = append(c.order, msg)
 			c.mu.Unlock()
@@ -182,20 +182,16 @@ func (c *feedClient) awaitOne(txHash common.Hash) *transactionfeed.TransactionFe
 	return c.await(txHash, 1)[0]
 }
 
-func (c *feedClient) awaitRoundEnd(blockNumber uint64) *transactionfeed.RoundEndMessage {
-	return c.awaitRoundEnds(blockNumber, 1)[0]
-}
-
-// awaitRoundEnds returns the RoundEnds recorded for blockNumber, in arrival order, once there
-// are at least count.
-func (c *feedClient) awaitRoundEnds(blockNumber uint64, count int) []*transactionfeed.RoundEndMessage {
-	var msgs []*transactionfeed.RoundEndMessage
-	c.env.WaitFor(fmt.Sprintf("%d RoundEnd(s) for block %d", count, blockNumber), func() bool {
+// awaitPGARoundEnds returns the PGARoundEnds recorded for blockNumber, in arrival order, once
+// there are at least count.
+func (c *feedClient) awaitPGARoundEnds(blockNumber uint64, count int) []*transactionfeed.PGARoundEndMessage {
+	var msgs []*transactionfeed.PGARoundEndMessage
+	c.env.WaitFor(fmt.Sprintf("%d PGARoundEnd(s) for block %d", count, blockNumber), func() bool {
 		c.requireNoError()
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		msgs = nil
-		for _, m := range c.roundEnds {
+		for _, m := range c.pgaRoundEnds {
 			if m.BlockNumber == blockNumber {
 				msgs = append(msgs, m)
 			}
@@ -205,12 +201,10 @@ func (c *feedClient) awaitRoundEnds(blockNumber uint64, count int) []*transactio
 	return msgs
 }
 
-// requireBlockRounds fails unless the block's RoundEnds carry wantRounds as their pga_round, in
-// that order, with every tx of the block attributed to the RoundEnd that follows it. The feed
-// allows an empty group, but the scenarios only check blocks they filled, so the helper expects
-// at least one tx before each RoundEnd with pga_round 0. Call it after the block's last RoundEnd
-// arrived.
-func (c *feedClient) requireBlockRounds(blockNumber uint64, wantRounds ...uint64) {
+// requireBlockPGARounds fails unless the block's PGARoundEnds carry wantRounds as their
+// pga_round, in that order, and every tx of the block precedes the PGARoundEnd of its round.
+// Call it after the block's last PGARoundEnd arrived.
+func (c *feedClient) requireBlockPGARounds(blockNumber uint64, wantRounds ...uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	var seen []string
@@ -225,15 +219,12 @@ func (c *feedClient) requireBlockRounds(blockNumber uint64, wantRounds ...uint64
 			}
 			seen = append(seen, fmt.Sprintf("tx(%d)", m.PGARound))
 			openTxRounds = append(openTxRounds, m.PGARound)
-		case *transactionfeed.RoundEndMessage:
+		case *transactionfeed.PGARoundEndMessage:
 			if m.BlockNumber != blockNumber {
 				continue
 			}
 			seen = append(seen, fmt.Sprintf("end(%d)", m.PGARound))
 			gotRounds = append(gotRounds, m.PGARound)
-			if m.PGARound == 0 && len(openTxRounds) == 0 {
-				wellFormed = false
-			}
 			for _, round := range openTxRounds {
 				wellFormed = wellFormed && round == m.PGARound
 			}

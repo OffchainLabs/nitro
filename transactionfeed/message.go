@@ -29,7 +29,7 @@ type MessageKind string
 
 const (
 	MessageKindTransaction MessageKind = "Transaction"
-	MessageKindRoundEnd    MessageKind = "RoundEnd"
+	MessageKindPGARoundEnd MessageKind = "PGARoundEnd"
 )
 
 // Envelope holds the fields every feed message starts with.
@@ -54,19 +54,18 @@ type TransactionFeedMessage struct {
 	Transaction IncludedTransaction `json:"transaction"`
 }
 
-// RoundEndMessage marks the end of a group of transactions whose order was decided together.
-// The group is a PGA round, or the whole block under other ordering modes, which omit pga_round.
-// A group can be empty. The feed sends the group's transactions and its RoundEnd while the
-// block is still being built, so a block attempt that fails or is retried repeats them under the
-// same block_number. Consumers must treat every message as delivered at least once.
-type RoundEndMessage struct {
+// PGARoundEndMessage marks the end of a PGA round, which can be empty. The feed sends the
+// round's transactions and its PGARoundEnd while the block is still being built, so a block
+// attempt that fails or is retried repeats them under the same block_number. Consumers must
+// treat every message as delivered at least once.
+type PGARoundEndMessage struct {
 	Envelope
 	BlockNumber uint64 `json:"block_number"`
 }
 
-func BuildRoundEndMessage(blockNumber uint64, pgaRound uint64) *RoundEndMessage {
-	return &RoundEndMessage{
-		Envelope:    newEnvelope(MessageKindRoundEnd, pgaRound),
+func BuildPGARoundEndMessage(blockNumber uint64, pgaRound uint64) *PGARoundEndMessage {
+	return &PGARoundEndMessage{
+		Envelope:    newEnvelope(MessageKindPGARoundEnd, pgaRound),
 		BlockNumber: blockNumber,
 	}
 }

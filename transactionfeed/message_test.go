@@ -87,23 +87,15 @@ func TestBuildFeedMessageHappyPath(t *testing.T) {
 	}
 }
 
-func TestBuildRoundEndMessage(t *testing.T) {
-	for _, tc := range []struct {
-		pgaRound uint64
-		want     string
-	}{
-		{0, `"version":2,"kind":"RoundEnd","timestamp_ms":%d,"block_number":7`},
-		{3, `"version":2,"kind":"RoundEnd","timestamp_ms":%d,"pga_round":3,"block_number":7`},
-	} {
-		msg := BuildRoundEndMessage(7, tc.pgaRound)
-		encoded, err := json.Marshal(msg)
-		if err != nil {
-			t.Fatalf("unexpected error marshalling message to JSON: %v", err)
-		}
-		want := "{" + fmt.Sprintf(tc.want, msg.TimestampMs) + "}"
-		if string(encoded) != want {
-			t.Fatalf("pga_round %d: JSON = %s, want %s", tc.pgaRound, encoded, want)
-		}
+func TestBuildPGARoundEndMessage(t *testing.T) {
+	msg := BuildPGARoundEndMessage(7, 3)
+	encoded, err := json.Marshal(msg)
+	if err != nil {
+		t.Fatalf("unexpected error marshalling message to JSON: %v", err)
+	}
+	want := fmt.Sprintf(`{"version":2,"kind":"PGARoundEnd","timestamp_ms":%d,"pga_round":3,"block_number":7}`, msg.TimestampMs)
+	if string(encoded) != want {
+		t.Fatalf("JSON = %s, want %s", encoded, want)
 	}
 }
 

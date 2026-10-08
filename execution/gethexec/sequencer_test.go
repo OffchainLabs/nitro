@@ -305,7 +305,7 @@ func TestCreateBlockRequeuesNeverAttemptedTxs(t *testing.T) {
 		maxBlockTxCandidates: math.MaxInt,
 		maxBlockSpeed:        DefaultSequencerConfig.MaxBlockSpeed,
 	}
-	orderer := newFIFOTxOrderer(newStubOrdererSequencer(item), ordererConfig, DefaultSequencerConfig.PollInterval, nil)
+	orderer := newFIFOTxOrderer(newStubOrdererSequencer(item), ordererConfig, DefaultSequencerConfig.PollInterval)
 
 	statedb, err := engine.bc.StateAt(ordererConfig.latestHeader)
 	if err != nil {
@@ -352,7 +352,7 @@ func TestCreateBlockPanicFailsTxsInsteadOfRequeueing(t *testing.T) {
 		maxBlockTxCandidates: math.MaxInt,
 		maxBlockSpeed:        DefaultSequencerConfig.MaxBlockSpeed,
 	}
-	orderer := newFIFOTxOrderer(newStubOrdererSequencer(item), ordererConfig, DefaultSequencerConfig.PollInterval, nil)
+	orderer := newFIFOTxOrderer(newStubOrdererSequencer(item), ordererConfig, DefaultSequencerConfig.PollInterval)
 
 	statedb, err := engine.bc.StateAt(ordererConfig.latestHeader)
 	if err != nil {

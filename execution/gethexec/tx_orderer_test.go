@@ -57,16 +57,10 @@ func (s *stubOrdererSequencer) drainValidatedTxs(latestHeader *types.Header, sta
 	return drainedTxs
 }
 
-// testLatestHeader is the parent of the block the orderer tests build, testBlockNumber.
-func testLatestHeader() *types.Header {
-	return &types.Header{Number: big.NewInt(testBlockNumber - 1)}
-}
-
 // newTestFIFOTxOrderer builds a FIFO orderer over the given canned items with no drain bound.
 func newTestFIFOTxOrderer(t *testing.T, items ...txQueueItem) *fifoTxOrderer {
 	t.Helper()
-	config := txOrdererConfig{latestHeader: testLatestHeader(), maxBlockTxCandidates: math.MaxInt}
-	return newFIFOTxOrderer(newStubOrdererSequencer(items...), config, 0, nil)
+	return newFIFOTxOrderer(newStubOrdererSequencer(items...), txOrdererConfig{maxBlockTxCandidates: math.MaxInt}, 0)
 }
 
 func queueItemNonces(items []txQueueItem) []uint64 {
@@ -75,26 +69,6 @@ func queueItemNonces(items []txQueueItem) []uint64 {
 		out[i] = it.tx.Nonce()
 	}
 	return out
-}
-
-func TestFIFOTxOrdererBroadcastsRoundEnd(t *testing.T) {
-	item, _ := makeTestQueueItem(t, 0, testBaseFee)
-	broadcaster := &recordingBroadcaster{}
-	config := txOrdererConfig{latestHeader: testLatestHeader(), maxBlockTxCandidates: math.MaxInt}
-	o := newFIFOTxOrderer(newStubOrdererSequencer(item), config, 0, broadcaster)
-	if !o.StartBlock(nil) {
-		t.Fatal("StartBlock = false, want true")
-	}
-
-	if _, reason := o.NextQueueItem(nil, math.MaxInt, math.MaxUint64); reason != fetchedTx {
-		t.Fatalf("NextQueueItem = %v, want fetchedTx", reason)
-	}
-	broadcaster.requireRoundEnds(t, testBlockNumber)
-
-	if _, reason := o.NextQueueItem(nil, math.MaxInt, math.MaxUint64); reason != exhaustedQueue {
-		t.Fatalf("NextQueueItem = %v, want exhaustedQueue", reason)
-	}
-	broadcaster.requireRoundEnds(t, testBlockNumber, 0)
 }
 
 func TestFIFOTxOrdererStartBlockEmpty(t *testing.T) {
@@ -227,7 +201,7 @@ func TestFIFOTxOrdererPassesDrainBound(t *testing.T) {
 		items = append(items, item)
 	}
 	seq := newStubOrdererSequencer(items...)
-	o := newFIFOTxOrderer(seq, txOrdererConfig{latestHeader: testLatestHeader(), maxBlockTxCandidates: 7}, 0, nil)
+	o := newFIFOTxOrderer(seq, txOrdererConfig{maxBlockTxCandidates: 7}, 0)
 
 	if !o.StartBlock(nil) {
 		t.Fatal("StartBlock = false, want true")
@@ -244,8 +218,8 @@ func TestFIFOTxOrdererBlockInterval(t *testing.T) {
 	blockInterval := 200 * time.Millisecond
 	pollInterval := 100 * time.Millisecond
 	item, _ := makeTestQueueItem(t, 0, testBaseFee)
-	config := txOrdererConfig{latestHeader: testLatestHeader(), maxBlockTxCandidates: math.MaxInt, maxBlockSpeed: blockInterval}
-	o := newFIFOTxOrderer(newStubOrdererSequencer(item), config, pollInterval, nil)
+	config := txOrdererConfig{maxBlockTxCandidates: math.MaxInt, maxBlockSpeed: blockInterval}
+	o := newFIFOTxOrderer(newStubOrdererSequencer(item), config, pollInterval)
 	if got := o.BlockInterval(); got != pollInterval {
 		t.Fatalf("BlockInterval = %v, want %v", got, pollInterval)
 	}

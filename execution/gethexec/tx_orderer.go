@@ -10,8 +10,6 @@ import (
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
-
-	"github.com/offchainlabs/nitro/transactionfeed"
 )
 
 // ordererStatus enumerates the reasons a block's tx orderer can stop yielding candidates.
@@ -105,13 +103,6 @@ type txOrderer interface {
 	BlockInterval() time.Duration
 }
 
-func broadcastRoundEnd(broadcaster transactionBroadcaster, blockNumber uint64, pgaRound uint64) {
-	if broadcaster == nil {
-		return
-	}
-	broadcaster.BroadcastRoundEnd(transactionfeed.BuildRoundEndMessage(blockNumber, pgaRound))
-}
-
 // txOrdererConfig carries the constants fixed for one block that every tx orderer uses.
 type txOrdererConfig struct {
 	latestHeader         *types.Header
@@ -119,10 +110,6 @@ type txOrdererConfig struct {
 	maxBlockTxCandidates int
 	maxBlockSpeed        time.Duration
 	maxTxDataSize        int
-}
-
-func (c *txOrdererConfig) blockNumber() uint64 {
-	return c.latestHeader.Number.Uint64() + 1
 }
 
 // txOrdererSequencer is the sequencer functionality the tx orderers depend on.
@@ -137,7 +124,6 @@ type fifoTxOrderer struct {
 	txOrdererConfig
 	seq          txOrdererSequencer
 	pollInterval time.Duration
-	broadcaster  transactionBroadcaster
 	started      bool
 	// The embedded fetcher holds the not-yet-yielded candidates; set by StartBlock, consumed
 	// through NextQueueItem, and emptied by TakeRemaining.
@@ -146,22 +132,12 @@ type fifoTxOrderer struct {
 
 var _ txOrderer = (*fifoTxOrderer)(nil)
 
-func newFIFOTxOrderer(seq txOrdererSequencer, config txOrdererConfig, pollInterval time.Duration, broadcaster transactionBroadcaster) *fifoTxOrderer {
+func newFIFOTxOrderer(seq txOrdererSequencer, config txOrdererConfig, pollInterval time.Duration) *fifoTxOrderer {
 	return &fifoTxOrderer{
 		txOrdererConfig: config,
 		seq:             seq,
 		pollInterval:    pollInterval,
-		broadcaster:     broadcaster,
 	}
-}
-
-// FIFO ordering treats the whole block as one round.
-func (o *fifoTxOrderer) NextQueueItem(statedb *state.StateDB, remainingBlockSize int, blockGasLeft uint64) (txQueueItem, ordererStatus) {
-	item, status := o.fixedTxFetcher.NextQueueItem(statedb, remainingBlockSize, blockGasLeft)
-	if status != fetchedTx {
-		broadcastRoundEnd(o.broadcaster, o.blockNumber(), 0)
-	}
-	return item, status
 }
 
 // StartBlock drains the sequencer's pending txs as the block's candidates.
