@@ -1,6 +1,8 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_primitives::{Address, B256, U256, keccak256};
+use crate::internal_tx::recorded_l1_block_number;
+use crate::types::L1IncomingMessageHeader;
 
 /// ArbOS state storage address.
 pub const ARBOS_STATE_ADDRESS: Address = {
@@ -106,6 +108,60 @@ pub fn extract_l1_block_number_from_mix_hash(mix_hash: B256) -> u64 {
 /// below the parent's (recovered from its mix_hash) is clamped up to it.
 pub fn monotonic_l1_block_number(reported: u64, parent_mix_hash: B256) -> u64 {
     reported.max(extract_l1_block_number_from_mix_hash(parent_mix_hash))
+}
+
+/// The parent block, as deriving the next one sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParentBlock {
+    pub number: u64,
+    pub timestamp: u64,
+    pub mix_hash: B256,
+}
+
+/// Everything about the next block that follows from its parent and the incoming message alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockDerivation {
+    /// The L2 block number.
+    pub number: u64,
+    /// Never earlier than the parent's.
+    pub timestamp: u64,
+    /// Seconds since the parent block.
+    pub time_passed: u64,
+    /// What the EVM sees for `NUMBER`: monotonic, so never below the parent's.
+    pub l1_block_number: u64,
+    /// The parent's version. The StartBlock tx may upgrade it during execution,
+    /// so this is the version the block *starts* at.
+    pub arbos_version: u64,
+    /// Provisional: built before execution, so it carries the parent's send
+    /// count and leaves the collect-tips flag clear.
+    pub mix_hash: B256,
+    /// Carried over from the parent's mix_hash.
+    pub send_count: u64,
+}
+
+/// Derives the next block's header fields from its parent and the L1 message that produced it.
+pub fn derive_next_block(
+    parent: ParentBlock,
+    message: &L1IncomingMessageHeader,
+) -> BlockDerivation {
+    let arbos_version = extract_arbos_version_from_mix_hash(parent.mix_hash);
+    let timestamp = message.timestamp.max(parent.timestamp);
+    let send_count = extract_send_count_from_mix_hash(parent.mix_hash);
+
+    let l1_block_number = monotonic_l1_block_number(
+        recorded_l1_block_number(message.block_number, arbos_version),
+        parent.mix_hash,
+    );
+
+    BlockDerivation {
+        number: parent.number + 1,
+        timestamp,
+        time_passed: timestamp.saturating_sub(parent.timestamp),
+        l1_block_number,
+        arbos_version,
+        mix_hash: compute_arbos_mixhash(send_count, l1_block_number, arbos_version, false),
+        send_count,
+    }
 }
 
 /// Convert a u64 to a left-padded B256 (big-endian in last 8 bytes).

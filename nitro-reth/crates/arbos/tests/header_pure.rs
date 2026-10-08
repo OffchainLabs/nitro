@@ -3,12 +3,15 @@
 use std::{cell::RefCell, collections::HashMap};
 
 use alloy_primitives::{Address, B256, U256};
-use arbos::header::{
-    ARBOS_STATE_ADDRESS, ArbHeaderInfo, compute_arbos_mixhash, derive_arb_header_info,
-    extract_arbos_version_from_mix_hash, extract_l1_block_number_from_mix_hash,
-    extract_send_count_from_mix_hash, extract_send_root_from_header_extra,
-    merkle_root_from_partials, read_arbos_version, read_l2_base_fee, read_l2_per_block_gas_limit,
-    read_storage_hash, read_storage_u64_be,
+use arbos::{
+    header::{
+        ARBOS_STATE_ADDRESS, ArbHeaderInfo, ParentBlock, compute_arbos_mixhash,
+        derive_arb_header_info, derive_next_block, extract_arbos_version_from_mix_hash,
+        extract_l1_block_number_from_mix_hash, extract_send_count_from_mix_hash,
+        extract_send_root_from_header_extra, merkle_root_from_partials, read_arbos_version,
+        read_l2_base_fee, read_l2_per_block_gas_limit, read_storage_hash, read_storage_u64_be,
+    },
+    types::L1IncomingMessageHeader,
 };
 
 #[test]
@@ -247,4 +250,90 @@ fn read_l2_per_block_gas_limit_returns_none_when_missing() {
 fn read_l2_base_fee_returns_none_when_missing() {
     let s = MockStorage::default();
     assert_eq!(read_l2_base_fee(&s.reader()).unwrap(), None);
+}
+
+// ======================================================================
+// derive_next_block: the state-free half of block production
+// ======================================================================
+
+fn message_header(block_number: u64, timestamp: u64) -> L1IncomingMessageHeader {
+    L1IncomingMessageHeader {
+        kind: 3,
+        poster: Address::ZERO,
+        block_number,
+        timestamp,
+        request_id: None,
+        l1_base_fee: None,
+    }
+}
+
+#[test]
+fn derives_the_next_block_fields() {
+    let parent_mix = compute_arbos_mixhash(7, 1_000, 51, false);
+    let parent = ParentBlock {
+        number: 42,
+        timestamp: 500,
+        mix_hash: parent_mix,
+    };
+
+    let derived = derive_next_block(parent, &message_header(1_010, 600));
+
+    assert_eq!(derived.number, 43);
+    assert_eq!(derived.timestamp, 600);
+    assert_eq!(derived.time_passed, 100);
+    assert_eq!(derived.l1_block_number, 1_010);
+    assert_eq!(derived.arbos_version, 51);
+    assert_eq!(derived.send_count, 7);
+    assert_eq!(derived.mix_hash, compute_arbos_mixhash(7, 1_010, 51, false));
+}
+
+/// Block time never runs backwards: a message older than the parent is pinned
+/// to the parent's timestamp, and `time_passed` is zero rather than negative.
+#[test]
+fn timestamp_never_precedes_the_parent() {
+    let parent = ParentBlock {
+        number: 1,
+        timestamp: 900,
+        mix_hash: compute_arbos_mixhash(0, 10, 51, false),
+    };
+
+    let derived = derive_next_block(parent, &message_header(20, 800));
+
+    assert_eq!(derived.timestamp, 900);
+    assert_eq!(derived.time_passed, 0);
+}
+
+/// The L1 block number is monotonic: a sequencer-reported value below the parent's is clamped up to it.
+#[test]
+fn l1_block_number_is_clamped_up_to_the_parent() {
+    let parent = ParentBlock {
+        number: 1,
+        timestamp: 0,
+        mix_hash: compute_arbos_mixhash(0, 10_538_022, 51, false),
+    };
+
+    assert_eq!(
+        derive_next_block(parent, &message_header(10_537_967, 0)).l1_block_number,
+        10_538_022
+    );
+    assert_eq!(
+        derive_next_block(parent, &message_header(10_538_099, 0)).l1_block_number,
+        10_538_099
+    );
+}
+
+/// Before ArbOS 8 the recorded L1 block number is the reported one plus one, and that offset feeds
+/// the monotonic clamp and the mix_hash alike.
+#[test]
+fn pre_arbos8_reported_l1_block_is_incremented() {
+    let parent = ParentBlock {
+        number: 1,
+        timestamp: 0,
+        mix_hash: compute_arbos_mixhash(0, 0, 7, false),
+    };
+
+    let derived = derive_next_block(parent, &message_header(100, 0));
+
+    assert_eq!(derived.l1_block_number, 101);
+    assert_eq!(derived.mix_hash, compute_arbos_mixhash(0, 101, 7, false));
 }
