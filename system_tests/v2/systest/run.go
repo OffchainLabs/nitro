@@ -269,9 +269,6 @@ func stopWithin(t testing.TB, env *Env, name string, cleanup func()) bool {
 	}
 	abandonedAt := time.Now()
 
-	if env != nil {
-		env.abandon()
-	}
 	teardownAbandoned.Store(true)
 	stacks, path, err := testhelpers.WriteGoroutineDump(fmt.Sprintf("teardown for %q still running after %v", name, teardownTimeout))
 	if err != nil {
@@ -279,6 +276,9 @@ func stopWithin(t testing.TB, env *Env, name string, cleanup func()) bool {
 	}
 	t.Errorf("teardown for %q did not finish within %v and its nodes are leaked; full goroutine dump: %s\nstuck teardown goroutine:\n%s",
 		name, teardownTimeout, path, goroutineStack(stacks, gid.Load()))
+	if env != nil {
+		env.abandon()
+	}
 	go func() {
 		if p := <-panicked; p != "" {
 			log.Printf("systest: %q: abandoned teardown panicked %v after the bound: %s", name, time.Since(abandonedAt), p)

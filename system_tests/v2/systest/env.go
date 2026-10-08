@@ -68,8 +68,8 @@ type Env struct {
 	// finished subtest (which panics the test binary in the worker-pool model).
 	asyncMu sync.Mutex
 	dead    bool
-	// abandoned flips true when the runner stops waiting for node teardown. T
-	// has finished by then, so even a node fatal is logged rather than reported.
+	// abandoned flips true when the runner stops waiting for node teardown, just
+	// before T finishes, so a later node fatal is logged rather than reported.
 	abandoned bool
 	// groups records every Group handed out, so teardown can report one whose
 	// Wait was never called rather than swallowing its error.
