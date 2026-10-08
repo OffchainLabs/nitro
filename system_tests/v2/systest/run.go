@@ -298,16 +298,12 @@ func goroutineID() uint64 {
 
 func goroutineStack(stacks []byte, id uint64) string {
 	header := fmt.Appendf(nil, "goroutine %d [", id)
-	start := 0
-	if !bytes.HasPrefix(stacks, header) {
-		i := bytes.Index(stacks, append([]byte("\n\n"), header...))
-		if i < 0 {
-			return fmt.Sprintf("goroutine %d is not in the dump", id)
+	for _, block := range bytes.Split(stacks, []byte("\n\n")) {
+		if bytes.HasPrefix(block, header) {
+			return string(block)
 		}
-		start = i + 2
 	}
-	block, _, _ := bytes.Cut(stacks[start:], []byte("\n\n"))
-	return string(block)
+	return fmt.Sprintf("goroutine %d is not in the dump", id)
 }
 
 func runPostHook(t testing.TB, env *Env, h Hook) {
