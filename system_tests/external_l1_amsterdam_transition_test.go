@@ -15,6 +15,7 @@ import (
 	"github.com/ethereum/go-ethereum/params/forks"
 
 	"github.com/offchainlabs/nitro/arbutil"
+	"github.com/offchainlabs/nitro/util/testhelpers/externall1"
 )
 
 // TestExternalL1AmsterdamTransition runs nitro against an external L1 that
@@ -25,7 +26,7 @@ import (
 // must simply continue. External-only: the in-process L1 runs the fork geth,
 // which has no Amsterdam rules.
 func TestExternalL1AmsterdamTransition(t *testing.T) {
-	if resolveExternalL1Fork(t) != forks.Amsterdam {
+	if externall1.ResolveFork(t) != forks.Amsterdam {
 		t.Skip("requires NITRO_TEST_L1_FORK=amsterdam")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -63,7 +64,7 @@ func TestExternalL1AmsterdamTransition(t *testing.T) {
 		if want {
 			fork = forks.Amsterdam
 		}
-		verifyExternalL1Header(t, ctx, l1RPC, fork)
+		externall1.VerifyHeader(t, ctx, l1RPC, fork)
 	}
 	assertAmsterdamHeaderFields("pre-fork", false)
 

@@ -10,7 +10,9 @@ use arb_context::ArbPrecompileCtx;
 use arb_storage::{ARBOS_STATE_ADDRESS, STORAGE_READ_GAS};
 use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
 
-use crate::{ArbPrecompileError, gas::COPY_WORD_GAS, interfaces::INodeInterface};
+use crate::{
+    ArbPrecompileError, gas::COPY_WORD_GAS, init_precompile_gas, interfaces::INodeInterface,
+};
 
 /// NodeInterface virtual contract address (0xc8).
 pub const NODE_INTERFACE_ADDRESS: Address = Address::new([
@@ -27,7 +29,7 @@ pub fn create_nodeinterface_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecomp
 fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResult {
     let mut gas_used = 0u64;
     let gas_limit = input.gas;
-    crate::init_precompile_gas(&mut gas_used, ctx, input.data.len());
+    init_precompile_gas(&mut gas_used, input.data.len());
 
     let call = match INodeInterface::NodeInterfaceCalls::abi_decode(input.data) {
         Ok(c) => c,

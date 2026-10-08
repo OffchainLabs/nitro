@@ -41,8 +41,8 @@ var batchPosterTests = []systest.Scenario{
 
 func testRunBatchPosterL1SurplusMatchesBatchGas(env *systest.Env) {
 	gasFloorPerToken := params.TxCostFloorPerToken
-	l1Head := env.L1.HeaderByNumber(nil)
-	if env.L1.Backend.BlockChain().Config().IsAmsterdam(l1Head.Number, l1Head.Time, 0) {
+	// Only Amsterdam headers carry a block access list hash.
+	if env.L1.HeaderByNumber(nil).BlockAccessListHash != nil {
 		// ArbOS still counts a zero byte as one token where EIP-7976 counts four,
 		// so this only matches while the batch below stays near-incompressible.
 		gasFloorPerToken = params.TxCostFloorPerToken7976

@@ -1121,27 +1121,14 @@ where
         revm::interpreter::Instruction::new(arb_selfbalance, 5),
     );
 
-    // Attribute this EVM sub-frame's opcodes by multi-gas dimension so a Stylus
-    // contract calling Solidity prices the callee's storage/log gas like the EVM
-    // would. Sub-calls dispatched below surface as `NewFrame`; their forwarded
-    // gas is stripped via the inspector's call/create hooks and attributed by
-    // the callee frame.
-    let mut multi_gas_inspector = crate::multi_gas::MultiGasInspector::default();
     loop {
-        let action = revm::inspector::inspect_instructions(
-            context,
-            &mut interpreter,
-            &mut multi_gas_inspector,
-            &instructions.instruction_table,
-        );
+        let action = interpreter.run_plain(&instructions.instruction_table, context);
 
         match action {
             InterpreterAction::Return(result) => {
-                pre_ctx.add_stylus_multi_gas(multi_gas_inspector.take_multi_gas());
                 return result;
             }
-            InterpreterAction::NewFrame(FrameInput::Call(mut sub_call)) => {
-                revm::Inspector::call(&mut multi_gas_inspector, context, &mut sub_call);
+            InterpreterAction::NewFrame(FrameInput::Call(sub_call)) => {
                 // Dispatch nested call through our trampoline.
                 // For DELEGATECALL, target_address is the storage context (preserved
                 // from parent), and caller is the msg.sender (preserved). For
@@ -1236,8 +1223,7 @@ where
                     interpreter.gas.record_refund(sub_result.refund);
                 }
             }
-            InterpreterAction::NewFrame(FrameInput::Create(mut sub_create)) => {
-                revm::Inspector::create(&mut multi_gas_inspector, context, &mut sub_create);
+            InterpreterAction::NewFrame(FrameInput::Create(sub_create)) => {
                 // Dispatch create through our trampoline
                 let salt = match sub_create.scheme() {
                     revm::interpreter::CreateScheme::Create2 { salt } => {
@@ -1285,7 +1271,6 @@ where
                 }
             }
             InterpreterAction::NewFrame(FrameInput::Empty) => {
-                pre_ctx.add_stylus_multi_gas(multi_gas_inspector.take_multi_gas());
                 return InterpreterResult::new(
                     InstructionResult::Revert,
                     Bytes::new(),
@@ -1316,8 +1301,6 @@ struct StylusRunOutput {
     output: Bytes,
     gas_left: u64,
     sstore_refund: i64,
-    multi_gas: arb_primitives::multigas::MultiGas,
-    sub_call_gas: u64,
 }
 
 /// How a program run aborted before producing an outcome.
@@ -1418,8 +1401,8 @@ where
     let total_gas = inputs.gas_limit;
 
     if total_gas < upfront_cost {
-        // Only the outermost Stylus frame leaves its abort gas undimensioned; a
-        // Stylus ancestor folds a nested abort into its own computation.
+        // Only the outermost Stylus frame's abort gas is left out of the ArbOS 60
+        // refund gas. A Stylus ancestor counts a nested abort as its own gas.
         if stylus_frame_depth == 1 {
             ctx.add_stylus_upfront_oog_gas(total_gas);
         }
@@ -1576,20 +1559,6 @@ where
     if run.sstore_refund != 0 {
         gas_result.record_refund(run.sstore_refund);
     }
-
-    let consumed_gas_left = match run.outcome {
-        UserOutcome::OutOfInk | UserOutcome::OutOfStack => 0,
-        _ => gas_left,
-    };
-    // Gas forwarded to sub-calls is attributed by the callee frame, so exclude
-    // it from this frame's WasmComputation residual.
-    let mut program_multi_gas = run.multi_gas;
-    arbos::programs::attribute_wasm_computation(
-        &mut program_multi_gas,
-        total_gas.saturating_sub(run.sub_call_gas),
-        consumed_gas_left,
-    );
-    ctx.add_stylus_multi_gas(program_multi_gas);
 
     match run.outcome {
         UserOutcome::Success => {
@@ -1750,8 +1719,6 @@ fn run_program(
         output: instance.env().outs.clone().into(),
         gas_left: stylus_config.pricing.ink_to_gas(ink_left).0,
         sstore_refund: instance.env().evm_api.sstore_refund(),
-        multi_gas: instance.env().evm_api.multi_gas(),
-        sub_call_gas: instance.env().evm_api.sub_call_gas(),
     })
 }
 

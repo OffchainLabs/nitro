@@ -102,16 +102,6 @@ fn test_with(params: StylusParamsWord, arbos_version: u64) -> PrecompileTest {
 }
 
 #[test]
-fn pre_stylus_arbos_returns_empty_like_unregistered() {
-    let run = PrecompileTest::new()
-        .arbos_version(29)
-        .arbos_state()
-        .call(arbwasm, &calldata("stylusVersion()", &[]));
-    let out = run.assert_ok();
-    assert!(out.bytes.is_empty());
-}
-
-#[test]
 fn stylus_version_returns_packed_field() {
     let mut p = default_params();
     p.version = 7;

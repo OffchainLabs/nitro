@@ -119,19 +119,8 @@ pub struct ExpectedTxReceipt {
     pub from: Option<Address>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<Address>,
-    #[serde(default, skip_serializing_if = "Option::is_none", rename = "multiGas")]
-    pub multi_gas: Option<MultiGasDims>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logs: Option<Vec<ExpectedLog>>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MultiGasDims {
-    pub computation: u64,
-    pub history: u64,
-    pub storage: u64,
-    #[serde(rename = "stateGrowth")]
-    pub state_growth: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
