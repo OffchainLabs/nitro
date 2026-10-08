@@ -30,6 +30,7 @@ use arbos::{
     balance_ledger::{BalanceLedger, to_i512},
     burn::SystemBurner,
     compute_budget::ComputeBudget,
+    header::extract_l1_block_number_from_mix_hash,
     internal_tx::{self, InternalTxContext},
     l1_pricing, retryables,
     tx_processor::{
@@ -45,7 +46,7 @@ use revm::{
     inspector::Inspector,
 };
 use revm_database::{TransitionAccount, states::CacheAccount};
-use arbos::header::extract_l1_block_number_from_mix_hash;
+
 use crate::{
     context::ArbBlockExecutionCtx,
     executor::DefaultArbOsHooks,
@@ -1116,8 +1117,7 @@ where
             if let Some(prevrandao) = revm::context::Block::prevrandao(block)
                 && self.arb_ctx.l1_block_number == 0
             {
-                self.arb_ctx.l1_block_number =
-                    extract_l1_block_number_from_mix_hash(prevrandao);
+                self.arb_ctx.l1_block_number = extract_l1_block_number_from_mix_hash(prevrandao);
             }
         }
 
