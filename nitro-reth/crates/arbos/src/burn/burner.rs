@@ -1,17 +1,14 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-use arb_primitives::multigas::{MultiGas, ResourceKind};
-
 use crate::util::TracingInfo;
 
 /// Gas burning abstraction for ArbOS operations.
 ///
-/// Tracks multi-dimensional gas usage during ArbOS state modifications.
+/// Tracks gas usage during ArbOS state modifications.
 /// `SystemBurner` is used for internal ArbOS operations that don't have
 /// a notion of remaining gas.
 pub trait Burner {
-    fn burn(&mut self, kind: ResourceKind, amount: u64) -> Result<(), BurnError>;
-    fn burn_multi_gas(&mut self, amount: MultiGas) -> Result<(), BurnError>;
+    fn burn(&mut self, amount: u64) -> Result<(), BurnError>;
     fn burned(&self) -> u64;
     fn gas_left(&self) -> u64;
     fn burn_out(&mut self) -> Result<(), BurnError>;
@@ -34,7 +31,7 @@ pub enum BurnError {
 /// Panics if `gas_left()` is called.
 #[derive(Debug, Clone)]
 pub struct SystemBurner {
-    gas_burnt: MultiGas,
+    gas_burnt: u64,
     tracing_info: Option<TracingInfo>,
     read_only: bool,
 }
@@ -42,7 +39,7 @@ pub struct SystemBurner {
 impl SystemBurner {
     pub fn new(tracing_info: Option<TracingInfo>, read_only: bool) -> Self {
         Self {
-            gas_burnt: MultiGas::zero(),
+            gas_burnt: 0,
             tracing_info,
             read_only,
         }
@@ -50,18 +47,13 @@ impl SystemBurner {
 }
 
 impl Burner for SystemBurner {
-    fn burn(&mut self, kind: ResourceKind, amount: u64) -> Result<(), BurnError> {
-        self.gas_burnt.saturating_increment_into(kind, amount);
-        Ok(())
-    }
-
-    fn burn_multi_gas(&mut self, amount: MultiGas) -> Result<(), BurnError> {
-        self.gas_burnt.saturating_add_into(amount);
+    fn burn(&mut self, amount: u64) -> Result<(), BurnError> {
+        self.gas_burnt = self.gas_burnt.saturating_add(amount);
         Ok(())
     }
 
     fn burned(&self) -> u64 {
-        self.gas_burnt.total()
+        self.gas_burnt
     }
 
     fn gas_left(&self) -> u64 {

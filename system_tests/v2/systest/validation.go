@@ -53,49 +53,72 @@ func configureValidation(execCfg *gethexec.Config, nodeCfg *arbnode.Config, valn
 	return nil
 }
 
-// validatorPool owns the shared JIT valnode for the worker binary.
+// validatorKind picks the spawner behind a valnode's validation API. A valnode
+// serves one kind only, because UseJit picks which spawner backs that API.
+type validatorKind int
+
+const (
+	validatorJIT validatorKind = iota
+	validatorArbitrator
+	validatorKinds
+)
+
+func (k validatorKind) String() string {
+	switch k {
+	case validatorJIT:
+		return "jit"
+	case validatorArbitrator:
+		return "arbitrator"
+	default:
+		return fmt.Sprintf("validatorKind(%d)", int(k))
+	}
+}
+
+// validatorPool owns the worker binary's shared valnodes, one per kind.
 type validatorPool struct {
-	mu     sync.Mutex
-	cancel context.CancelFunc
-	node   *valnodeHandle
+	mu    sync.Mutex
+	start func(context.Context, validatorKind) (*valnodeHandle, error)
+	nodes [validatorKinds]*valnodeHandle
 }
 
 type valnodeHandle struct {
 	stack   *node.Node
 	valNode *valnode.ValidationNode
 	wsURL   string
+	cancel  context.CancelFunc
 }
 
-var validators = &validatorPool{}
+var validators = &validatorPool{start: startValnode}
 
-// endpoint returns the shared valnode's WS URL, starting it once.
-func (p *validatorPool) endpoint() (string, error) {
+// endpoint returns the WS URL of kind's shared valnode, which starts on first use.
+func (p *validatorPool) endpoint(kind validatorKind) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.node != nil {
-		return p.node.wsURL, nil
+	if h := p.nodes[kind]; h != nil {
+		return h.wsURL, nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	h, err := startValnode(ctx)
+	h, err := p.start(ctx, kind)
 	if err != nil {
 		cancel()
 		return "", err
 	}
-	p.cancel = cancel
-	p.node = h
+	h.cancel = cancel
+	p.nodes[kind] = h
 	return h.wsURL, nil
 }
 
 func (p *validatorPool) shutdown() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.node != nil {
-		p.node.valNode.Stop() // join spawner goroutines before closing the stack
-		closeStack("valnode", p.node.stack)
-		p.node = nil
-	}
-	if p.cancel != nil {
-		p.cancel()
+	for kind, h := range p.nodes {
+		if h == nil {
+			continue
+		}
+		h.valNode.Stop() // join spawner goroutines before closing the stack
+		closeStack("valnode", h.stack)
+		h.cancel()
+		p.nodes[kind] = nil
 	}
 }
 
@@ -108,7 +131,7 @@ func machinesAvailable() (bool, error) {
 	return len(locator.ModuleRoots()) > 0, nil
 }
 
-func mustEnableValidation(t *testing.T, execCfg *gethexec.Config, nodeCfg *arbnode.Config, chainTipRecorder bool, missingMsg string) {
+func mustEnableValidation(t *testing.T, kind validatorKind, execCfg *gethexec.Config, nodeCfg *arbnode.Config, chainTipRecorder bool, missingMsg string) {
 	t.Helper()
 	ok, err := machinesAvailable()
 	if err != nil {
@@ -117,17 +140,17 @@ func mustEnableValidation(t *testing.T, execCfg *gethexec.Config, nodeCfg *arbno
 	if !ok {
 		t.Fatalf("systest: %s; run `make build-replay-env`", missingMsg)
 	}
-	url, err := validators.endpoint()
+	url, err := validators.endpoint(kind)
 	if err != nil {
-		t.Fatalf("systest: start valnode: %v", err)
+		t.Fatalf("systest: start %s valnode: %v", kind, err)
 	}
 	if err := configureValidation(execCfg, nodeCfg, url, chainTipRecorder); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// startValnode brings up a standalone JIT validation node.
-func startValnode(ctx context.Context) (*valnodeHandle, error) {
+// startValnode brings up a standalone validation node.
+func startValnode(ctx context.Context, kind validatorKind) (*valnodeHandle, error) {
 	stackConf := node.DefaultConfig
 	stackConf.HTTPPort = 0
 	stackConf.HTTPHost = ""
@@ -146,7 +169,7 @@ func startValnode(ctx context.Context) (*valnodeHandle, error) {
 		return nil, fmt.Errorf("valnode node.New: %w", err)
 	}
 	conf := valnode.TestValidationConfig
-	conf.UseJit = true
+	conf.UseJit = kind == validatorJIT
 	valNode, err := valnode.CreateValidationNode(func() *valnode.Config { return &conf }, stack, nil)
 	if err != nil {
 		closeStack("valnode", stack)
@@ -179,6 +202,15 @@ func validateToHead(e *Env) error {
 	}
 	if len(bvs) == 0 {
 		return fmt.Errorf("validation requested but block validator not configured")
+	}
+	if e.Spec.validator == validatorArbitrator {
+		for _, bv := range bvs {
+			for _, s := range bv.ExecutionSpawners() {
+				if s.Name() != "arbitrator" {
+					return fmt.Errorf("validation used the %q spawner, want the arbitrator", s.Name())
+				}
+			}
+		}
 	}
 	ctx, cancel := context.WithTimeout(e.Ctx, validationBackstop)
 	defer cancel()
