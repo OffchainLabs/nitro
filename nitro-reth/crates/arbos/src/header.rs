@@ -1,9 +1,9 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-use crate::{internal_tx::recorded_l1_block_number, types::L1IncomingMessageHeader};
 use alloy_consensus::{EMPTY_OMMER_ROOT_HASH, Header};
 use alloy_primitives::{Address, B64, B256, Bloom, U256, keccak256};
-use revm::context::result::EVMError::Header;
+
+use crate::{internal_tx::recorded_l1_block_number, types::L1IncomingMessageHeader};
 
 /// ArbOS state storage address.
 pub const ARBOS_STATE_ADDRESS: Address = {
