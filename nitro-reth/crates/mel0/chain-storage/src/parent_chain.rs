@@ -10,11 +10,14 @@ use std::collections::BTreeMap;
 
 use alloy_consensus::Header;
 use alloy_primitives::{Address, B256};
-use arb_chain_state::{BlockStateDb, PreimageResolver, StorageReadError};
+use arb_chain_state::{BlockStateDb, PreimageResolver};
 
-use crate::slots::{
-    BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, array_element_slot,
-    slot, slot_to_u64,
+use crate::{
+    error::ReadError,
+    slots::{
+        BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT,
+        array_element_slot, slot, slot_to_u64,
+    },
 };
 
 /// The accumulator elements to read, by array index. Both lengths are always
@@ -78,7 +81,7 @@ pub struct ParentChainState<R> {
 
 impl<R: PreimageResolver> ParentChainState<R> {
     /// Resolves the header and the Bridge's storage root, ready to read.
-    pub fn open(resolver: R, block_hash: B256, bridge: Address) -> Result<Self, StorageReadError> {
+    pub fn open(resolver: R, block_hash: B256, bridge: Address) -> Result<Self, ReadError> {
         Self::from_db(BlockStateDb::open(resolver, block_hash)?, bridge)
     }
 
@@ -87,7 +90,7 @@ impl<R: PreimageResolver> ParentChainState<R> {
     ///
     /// The Bridge's account is walked here rather than on the first read, so
     /// a recording without its account proof fails to open.
-    pub fn from_db(mut db: BlockStateDb<R>, bridge: Address) -> Result<Self, StorageReadError> {
+    pub fn from_db(mut db: BlockStateDb<R>, bridge: Address) -> Result<Self, ReadError> {
         let storage_root = db.storage_root(bridge)?;
         Ok(Self {
             db,
@@ -121,19 +124,19 @@ impl<R: PreimageResolver> ParentChainState<R> {
     }
 
     /// `delayedInboxAccs.length`.
-    pub fn delayed_count(&mut self) -> Result<u64, StorageReadError> {
+    pub fn delayed_count(&mut self) -> Result<u64, ReadError> {
         self.word(slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT))
             .map(slot_to_u64)
     }
 
     /// `sequencerInboxAccs.length`.
-    pub fn batch_count(&mut self) -> Result<u64, StorageReadError> {
+    pub fn batch_count(&mut self) -> Result<u64, ReadError> {
         self.word(slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT))
             .map(slot_to_u64)
     }
 
     /// `delayedInboxAccs[index]`; zero past the end, given its exclusion proof.
-    pub fn delayed_acc(&mut self, index: u64) -> Result<B256, StorageReadError> {
+    pub fn delayed_acc(&mut self, index: u64) -> Result<B256, ReadError> {
         self.word(array_element_slot(
             BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT,
             index,
@@ -141,7 +144,7 @@ impl<R: PreimageResolver> ParentChainState<R> {
     }
 
     /// `sequencerInboxAccs[index]`; zero past the end, given its exclusion proof.
-    pub fn sequencer_acc(&mut self, index: u64) -> Result<B256, StorageReadError> {
+    pub fn sequencer_acc(&mut self, index: u64) -> Result<B256, ReadError> {
         self.word(array_element_slot(
             BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT,
             index,
@@ -149,10 +152,7 @@ impl<R: PreimageResolver> ParentChainState<R> {
     }
 
     /// Both lengths and the requested elements, as the recorder returns them.
-    pub fn read(
-        &mut self,
-        request: AccumulatorRequest<'_>,
-    ) -> Result<AccumulatorReads, StorageReadError> {
+    pub fn read(&mut self, request: AccumulatorRequest<'_>) -> Result<AccumulatorReads, ReadError> {
         Ok(AccumulatorReads {
             delayed_count: self.delayed_count()?,
             batch_count: self.batch_count()?,
@@ -160,17 +160,17 @@ impl<R: PreimageResolver> ParentChainState<R> {
                 .delayed
                 .iter()
                 .map(|i| Ok((*i, self.delayed_acc(*i)?)))
-                .collect::<Result<_, _>>()?,
+                .collect::<Result<_, ReadError>>()?,
             sequencer_accs: request
                 .sequencer
                 .iter()
                 .map(|n| Ok((*n, self.sequencer_acc(*n)?)))
-                .collect::<Result<_, _>>()?,
+                .collect::<Result<_, ReadError>>()?,
         })
     }
 
-    fn word(&mut self, slot: B256) -> Result<B256, StorageReadError> {
-        self.db.storage_at(self.bridge, slot).map(B256::from)
+    fn word(&mut self, slot: B256) -> Result<B256, ReadError> {
+        Ok(B256::from(self.db.storage_at(self.bridge, slot)?))
     }
 }
 
@@ -178,7 +178,7 @@ impl<R: PreimageResolver> ParentChainState<R> {
 mod tests {
     use alloy_primitives::{U256, keccak256};
     use alloy_trie::EMPTY_ROOT_HASH;
-    use arb_chain_state::{PreimageType, Preimages, TrieWalkError};
+    use arb_chain_state::{PreimageType, Preimages, StorageReadError, TrieWalkError};
 
     use super::*;
     use crate::{
@@ -437,8 +437,11 @@ mod tests {
         ] {
             assert!(matches!(
                 &result,
-                Err(StorageReadError::SlotUnresolved { storage_root: r, source, .. })
-                    if *r == storage_root
+                Err(ReadError::Storage(StorageReadError::SlotUnresolved {
+                    storage_root: r,
+                    source,
+                    ..
+                })) if *r == storage_root
                         && **source == TrieWalkError::MissingNode { hash: storage_root }
             ));
         }
@@ -462,7 +465,7 @@ mod tests {
 
         assert!(matches!(
             &err,
-            StorageReadError::AccountUnresolved { address, state_root, source }
+            ReadError::Storage(StorageReadError::AccountUnresolved { address, state_root, source })
                 if *address == BRIDGE
                     && *state_root == fixture.state_root()
                     && **source == TrieWalkError::MissingNode { hash: fixture.state_root() }

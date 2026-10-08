@@ -13,51 +13,32 @@
 //! ```
 
 use alloy_primitives::{Address, B256};
-use arb_chain_state::{BlockStateDb, PreimageResolver, StorageReadError};
+use arb_chain_state::{BlockStateDb, PreimageResolver};
 
 use crate::{
+    error::ReadError,
     parent_chain::ParentChainState,
     slots::{MEL_CONFIG_BRIDGE_SLOT, slot},
 };
-
-/// The config contract does not settle a Bridge address.
-#[derive(Debug, PartialEq, Eq, thiserror::Error)]
-pub enum ConfigReadError {
-    /// The walk to the Bridge slot could not be completed.
-    #[error(transparent)]
-    Storage(#[from] StorageReadError),
-
-    /// No account at the config address: the state proves it absent.
-    #[error("no MEL config contract at {config} under state root {state_root}")]
-    ConfigAbsent { config: Address, state_root: B256 },
-
-    /// The Bridge slot is proven zero, which a configured chain never has.
-    #[error("MEL config {config} holds an empty Bridge address")]
-    BridgeAddressIsEmpty { config: Address },
-
-    /// The Bridge slot holds a word wider than an address.
-    #[error("MEL config {config} Bridge slot holds {word}, which is not an address")]
-    NotAnAddress { config: Address, word: B256 },
-}
 
 /// The Bridge address the config contract at `config` holds in `db`'s
 /// block, proven from preimages alone.
 pub fn bridge_address<R: PreimageResolver>(
     db: &mut BlockStateDb<R>,
     config: Address,
-) -> Result<Address, ConfigReadError> {
+) -> Result<Address, ReadError> {
     if db.account(config)?.is_none() {
-        return Err(ConfigReadError::ConfigAbsent {
+        return Err(ReadError::ConfigAbsent {
             config,
             state_root: db.state_root(),
         });
     }
     let word = db.storage_at(config, slot(MEL_CONFIG_BRIDGE_SLOT))?;
     if word.is_zero() {
-        return Err(ConfigReadError::BridgeAddressIsEmpty { config });
+        return Err(ReadError::BridgeAddressIsEmpty { config });
     }
     if word.bit_len() > 160 {
-        return Err(ConfigReadError::NotAnAddress {
+        return Err(ReadError::NotAnAddress {
             config,
             word: B256::from(word),
         });
@@ -74,17 +55,17 @@ impl<R: PreimageResolver> ParentChainState<R> {
         resolver: R,
         block_hash: B256,
         config: Address,
-    ) -> Result<Self, ConfigReadError> {
+    ) -> Result<Self, ReadError> {
         let mut db = BlockStateDb::open(resolver, block_hash)?;
         let bridge = bridge_address(&mut db, config)?;
-        Ok(Self::from_db(db, bridge)?)
+        Self::from_db(db, bridge)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use alloy_primitives::U256;
-    use arb_chain_state::{PreimageType, Preimages, TrieWalkError};
+    use arb_chain_state::{PreimageType, Preimages, StorageReadError, TrieWalkError};
 
     use super::*;
     use crate::test_utils::{
@@ -97,7 +78,7 @@ mod tests {
         preimages: &mut Preimages,
         block_hash: B256,
         config: Address,
-    ) -> Result<Address, ConfigReadError> {
+    ) -> Result<Address, ReadError> {
         bridge_address(&mut BlockStateDb::open(preimages, block_hash)?, config)
     }
 
@@ -144,7 +125,7 @@ mod tests {
 
         assert_eq!(
             err,
-            ConfigReadError::ConfigAbsent {
+            ReadError::ConfigAbsent {
                 config: MISSING,
                 state_root: fixture.state_root(),
             }
@@ -160,10 +141,7 @@ mod tests {
 
         let err = bridge_at(&mut preimages, block_hash, MEL_CONFIG).unwrap_err();
 
-        assert_eq!(
-            err,
-            ConfigReadError::BridgeAddressIsEmpty { config: MEL_CONFIG }
-        );
+        assert_eq!(err, ReadError::BridgeAddressIsEmpty { config: MEL_CONFIG });
     }
 
     /// Zero is what an exclusion proof reads; for the Bridge slot it means the
@@ -176,10 +154,7 @@ mod tests {
 
         let err = bridge_at(&mut preimages, block_hash, MEL_CONFIG).unwrap_err();
 
-        assert_eq!(
-            err,
-            ConfigReadError::BridgeAddressIsEmpty { config: MEL_CONFIG }
-        );
+        assert_eq!(err, ReadError::BridgeAddressIsEmpty { config: MEL_CONFIG });
     }
 
     /// The slot is `address`-typed on chain, so the upper twelve bytes are
@@ -194,7 +169,7 @@ mod tests {
 
         assert_eq!(
             err,
-            ConfigReadError::NotAnAddress {
+            ReadError::NotAnAddress {
                 config: MEL_CONFIG,
                 word: B256::from(word),
             }
@@ -210,7 +185,7 @@ mod tests {
 
         assert!(matches!(
             err,
-            ConfigReadError::Storage(StorageReadError::HeaderUnresolved { block_hash: h, .. })
+            ReadError::Storage(StorageReadError::HeaderUnresolved { block_hash: h, .. })
                 if h == block_hash
         ));
     }
@@ -232,7 +207,7 @@ mod tests {
 
         assert!(matches!(
             &err,
-            ConfigReadError::Storage(StorageReadError::AccountUnresolved { address, source, .. })
+            ReadError::Storage(StorageReadError::AccountUnresolved { address, source, .. })
                 if *address == MEL_CONFIG
                     && **source == TrieWalkError::MissingNode { hash: fixture.state_root() }
         ));
@@ -256,7 +231,7 @@ mod tests {
 
         assert!(matches!(
             &err,
-            ConfigReadError::Storage(StorageReadError::SlotUnresolved {
+            ReadError::Storage(StorageReadError::SlotUnresolved {
                 storage_root: r,
                 source,
                 ..
@@ -277,7 +252,7 @@ mod tests {
 
         assert_eq!(
             err,
-            ConfigReadError::ConfigAbsent {
+            ReadError::ConfigAbsent {
                 config: MISSING,
                 state_root: fixture.state_root(),
             }
@@ -292,10 +267,7 @@ mod tests {
         let err =
             ParentChainState::open_via_config(&mut preimages, block_hash, MEL_CONFIG).unwrap_err();
 
-        assert_eq!(
-            err,
-            ConfigReadError::BridgeAddressIsEmpty { config: MEL_CONFIG }
-        );
+        assert_eq!(err, ReadError::BridgeAddressIsEmpty { config: MEL_CONFIG });
     }
 
     #[test]
@@ -307,7 +279,7 @@ mod tests {
 
         assert!(matches!(
             err,
-            ConfigReadError::Storage(StorageReadError::HeaderUnresolved { block_hash: h, .. })
+            ReadError::Storage(StorageReadError::HeaderUnresolved { block_hash: h, .. })
                 if h == block_hash
         ));
     }
@@ -324,7 +296,7 @@ mod tests {
 
         assert!(matches!(
             &err,
-            ConfigReadError::Storage(StorageReadError::AccountUnresolved {
+            ReadError::Storage(StorageReadError::AccountUnresolved {
                 address,
                 state_root,
                 ..

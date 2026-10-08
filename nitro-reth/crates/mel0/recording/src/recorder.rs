@@ -82,7 +82,9 @@ mod tests {
     };
 
     use super::*;
-    use crate::{MockProofReader, ProofError, parent_chain::Result as ParentChainResult};
+    use crate::{
+        MockProofReader, ProofError, ReadError, parent_chain::Result as ParentChainResult,
+    };
 
     const BRIDGE: Address = Address::repeat_byte(0xb0);
     const BLOCK_NUMBER: u64 = 1234;
@@ -856,7 +858,7 @@ mod tests {
         let unrecorded = |result| {
             matches!(
                 &result,
-                Err(StorageReadError::SlotUnresolved { slot, source, .. })
+                Err(ReadError::Storage(StorageReadError::SlotUnresolved { slot, source, .. }))
                     if *slot == array_element_slot(
                         BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT,
                         BATCH_INDEX,

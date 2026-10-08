@@ -9,7 +9,6 @@
 #![cfg_attr(not(test), warn(unused_crate_dependencies))]
 
 use alloy_primitives::B256;
-use arb_chain_state::StorageReadError;
 
 /// An in-memory parent chain, for tests here and downstream.
 #[cfg(any(test, feature = "test-utils"))]
@@ -19,7 +18,7 @@ pub mod parent_chain;
 mod proof;
 mod recorder;
 
-pub use mel0_chain_storage::AccumulatorReads;
+pub use mel0_chain_storage::{AccumulatorReads, ReadError};
 #[cfg(any(test, feature = "test-utils"))]
 pub use mock::{MockProofReader, ProofCall};
 pub use parent_chain::{ParentChainError, ParentChainProofReader, RpcProofReader};
@@ -38,9 +37,10 @@ pub enum RecordingError {
     Proof(#[from] ProofError),
 
     /// The recording passed its proof checks but does not answer the request
-    /// when read back as a replay would.
+    /// when read back as a replay would: a read it cannot settle, or a MEL
+    /// config that names no Bridge a replay would accept.
     #[error("recorded preimages do not read back: {0}")]
-    ReadBack(#[source] StorageReadError),
+    ReadBack(#[source] ReadError),
 
     /// No such block on the parent chain.
     #[error("parent chain has no block {block_hash}")]
