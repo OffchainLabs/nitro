@@ -165,8 +165,18 @@ func testSequencerPriceAdjustsFrom(t *testing.T, initialEstimate uint64) {
 
 	arbGasInfo, err := precompilesgen.NewArbGasInfo(common.HexToAddress("0x6c"), builder.L2.Client)
 	Require(t, err)
-	lastEstimate, err := arbGasInfo.GetL1BaseFeeEstimate(&bind.CallOpts{Context: ctx})
+	pricerAt := func(block uint64) (*big.Int, *big.Int) {
+		opts := &bind.CallOpts{Context: ctx, BlockNumber: arbmath.UintToBig(block)}
+		price, err := arbGasInfo.GetL1BaseFeeEstimate(opts)
+		Require(t, err)
+		storedSurplus, err := arbGasInfo.GetLastL1PricingSurplus(opts)
+		Require(t, err)
+		return price, storedSurplus
+	}
+	checkedBlock, err := builder.L2.Client.BlockNumber(ctx)
 	Require(t, err)
+	checkedPrice, checkedSurplus := pricerAt(checkedBlock)
+	lastEstimate := checkedPrice
 	lastBatchCount, err := builder.L2.ConsensusNode.GetParentChainDataSource().GetBatchCount()
 	Require(t, err)
 	l1Header, err := builder.L1.Client.HeaderByNumber(ctx, nil)
@@ -179,11 +189,25 @@ func testSequencerPriceAdjustsFrom(t *testing.T, initialEstimate uint64) {
 	colors.PrintBlue("    L1 base fee ", l1Header.BaseFee)
 	colors.PrintBlue("    L1 estimate ", lastEstimate)
 
-	numRetrogradeMoves := 0
 	for i := 0; i < 256; i++ {
 		tx, receipt := builder.L2.TransferBalance(t, "Owner", "Owner", common.Big1, builder.L2Info)
 		header, err := builder.L2.Client.HeaderByHash(ctx, receipt.BlockHash)
 		Require(t, err)
+
+		// Each batch posting report is its own L2 block, which lets this loop check one pricer update at
+		// a time. The pricer raises its price on a positive stored surplus, or cuts it on a negative one,
+		// only while that surplus moves the other way.
+		for ; checkedBlock < receipt.BlockNumber.Uint64(); checkedBlock++ {
+			price, storedSurplus := pricerAt(checkedBlock + 1)
+			priceMove := price.Cmp(checkedPrice)
+			if priceMove != 0 && storedSurplus.Sign() == priceMove && storedSurplus.Cmp(checkedSurplus) != -priceMove {
+				Fatal(t, "L1 price moved with its stored surplus's sign while that surplus held or grew:",
+					"price", checkedPrice, "->", price,
+					"stored surplus", checkedSurplus, "->", storedSurplus,
+					"block", checkedBlock+1)
+			}
+			checkedPrice, checkedSurplus = price, storedSurplus
+		}
 
 		builder.L1.TransferBalance(t, "Faucet", "Faucet", common.Big1, builder.L1Info) // generate l1 traffic
 
@@ -194,10 +218,8 @@ func testSequencerPriceAdjustsFrom(t *testing.T, initialEstimate uint64) {
 			l1Header, err = builder.L1.Client.HeaderByNumber(ctx, nil)
 			Require(t, err)
 
-			callOpts := &bind.CallOpts{Context: ctx, BlockNumber: receipt.BlockNumber}
-			actualL1FeePerUnit, err := arbGasInfo.GetL1BaseFeeEstimate(callOpts)
-			Require(t, err)
-			surplus, err := arbGasInfo.GetL1PricingSurplus(callOpts)
+			actualL1FeePerUnit := checkedPrice
+			surplus, err := arbGasInfo.GetL1PricingSurplus(&bind.CallOpts{Context: ctx, BlockNumber: receipt.BlockNumber})
 			Require(t, err)
 
 			// Uncomment for model updates
@@ -210,21 +232,6 @@ func testSequencerPriceAdjustsFrom(t *testing.T, initialEstimate uint64) {
 				estimatedL1FeePerUnit, actualL1FeePerUnit, surplus,
 			)
 
-			oldDiff := arbmath.BigAbs(arbmath.BigSub(lastEstimate, l1Header.BaseFee))
-			newDiff := arbmath.BigAbs(arbmath.BigSub(actualL1FeePerUnit, l1Header.BaseFee))
-			cmpDiff := arbmath.BigGreaterThan(newDiff, oldDiff)
-			signums := surplus.Sign() == arbmath.BigSub(actualL1FeePerUnit, l1Header.BaseFee).Sign()
-
-			if timesPriceAdjusted > 0 && cmpDiff && signums {
-				numRetrogradeMoves++
-				if numRetrogradeMoves > 1 {
-					colors.PrintRed(timesPriceAdjusted, newDiff, oldDiff, lastEstimate, surplus)
-					colors.PrintRed(estimatedL1FeePerUnit, l1Header.BaseFee, actualL1FeePerUnit)
-					Fatal(t, "L1 gas price estimate should tend toward the basefee")
-				}
-			} else {
-				numRetrogradeMoves = 0
-			}
 			diff := arbmath.BigAbs(arbmath.BigSub(actualL1FeePerUnit, estimatedL1FeePerUnit))
 			maxDiffToAllow := arbmath.BigDivByUint(actualL1FeePerUnit, 100)
 			if arbmath.BigLessThan(maxDiffToAllow, diff) { // verify that estimates is within 1% of actual
