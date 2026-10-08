@@ -824,12 +824,18 @@ func TestBroadcasterSendsCachedMessagesOnClientConnect(t *testing.T) {
 	awaitBacklogCount(t, b, 2, 10*time.Second)
 
 	var clients []*accumulatingTransactionStreamer
+	var broadcastClients []*BroadcastClient
+	defer func() {
+		for _, broadcastClient := range broadcastClients {
+			broadcastClient.StopAndWait()
+		}
+	}()
 	for i := 0; i < 2; i++ {
 		ts := &accumulatingTransactionStreamer{}
 		broadcastClient, err := newTestBroadcastClient(DefaultTestConfig, b.ListenerAddr(), chainId, 0, ts, nil, feedErrChan, &sequencerAddr, t)
 		Require(t, err)
 		broadcastClient.Start(ctx)
-		defer broadcastClient.StopAndWait()
+		broadcastClients = append(broadcastClients, broadcastClient)
 		clients = append(clients, ts)
 	}
 	for i, ts := range clients {
