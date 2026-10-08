@@ -6244,7 +6244,6 @@ version = "0.1.5"
 dependencies = [
  "alloy-consensus",
  "alloy-primitives",
- "alloy-trie",
  "arb-chain-state",
  "thiserror 2.0.18",
 ]

@@ -3,9 +3,10 @@
 //! Reading the inbox accumulators out of parent-chain contract storage.
 //!
 //! The replay's half: where the Bridge's `sequencerInboxAccs` and
-//! `delayedInboxAccs` sit, and how to read them from a pinned parent-chain
-//! block through `arb-chain-state`'s preimage walk. No IO, so it compiles to
-//! wasm. Filling the oracle is `mel0-recording`'s job.
+//! `delayedInboxAccs` sit, which Bridge the MEL config names, and how to read
+//! them from a pinned parent-chain block through `arb-chain-state`'s preimage
+//! walk, given only the block hash and the config address. No IO, so it
+//! compiles to wasm. Filling the oracle is `mel0-recording`'s job.
 
 #![cfg_attr(not(test), warn(unused_crate_dependencies))]
 

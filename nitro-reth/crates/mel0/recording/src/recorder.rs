@@ -24,8 +24,8 @@ use crate::{
 ///
 /// The Bridge is the one the recorded config proof names, read out of the
 /// recording as a replay will read it, never the node's say-so. The whole
-/// recording is then read back through [`ParentChainState::open`] on that
-/// Bridge.
+/// recording is then read back through [`ParentChainState::open`],
+/// so a Bridge the replay would refuse is refused here.
 ///
 /// The lengths are always read, since a replay consults them every block.
 /// Indices past the end record an exclusion proof and read as zero, so a
@@ -64,7 +64,7 @@ pub async fn read_and_record<P: ParentChainProofReader>(
     record_trie_storage_proof(&mut recorded, &header, bridge, &slots, &proof)?;
 
     // Answer from the recording, as a replay would, so the two cannot disagree.
-    let reads = ParentChainState::open(&mut recorded, block_hash, bridge)
+    let reads = ParentChainState::open(&mut recorded, block_hash, config)
         .and_then(|mut replay| replay.read(request))
         .map_err(RecordingError::ReadBack)?;
 
@@ -393,7 +393,7 @@ mod tests {
             .await
             .unwrap_or_else(|err| panic!("{}: recording failed: {err}", case.name));
 
-            let replayed = ParentChainState::open(&mut preimages, block_hash(&fixture), BRIDGE)
+            let replayed = ParentChainState::open(&mut preimages, block_hash(&fixture), MEL_CONFIG)
                 .and_then(|mut replay| replay.read(request))
                 .unwrap_or_else(|err| panic!("{}: replay failed: {err}", case.name));
 
@@ -435,7 +435,7 @@ mod tests {
         .await
         .unwrap();
 
-        let replayed = ParentChainState::open(&mut preimages, block_hash(&fixture), BRIDGE)
+        let replayed = ParentChainState::open(&mut preimages, block_hash(&fixture), MEL_CONFIG)
             .and_then(|mut replay| replay.read(request))
             .unwrap();
 
@@ -614,7 +614,7 @@ mod tests {
         .unwrap();
 
         let mut replay =
-            ParentChainState::open(&mut preimages, block_hash(&fixture), BRIDGE).unwrap();
+            ParentChainState::open(&mut preimages, block_hash(&fixture), MEL_CONFIG).unwrap();
 
         assert_eq!(replay.batch_count().unwrap(), BATCH_COUNT);
         // The element's own leaf is what was never recorded, not some earlier
@@ -660,6 +660,14 @@ mod tests {
         (mock, block_hash)
     }
 
+    /// A config pointing at an account with storage but no code.
+    fn config_naming_an_eoa() -> StateFixture {
+        StateFixture::build([
+            config_account(BRIDGE),
+            AccountFixture::with_storage(BRIDGE, [(B256::repeat_byte(0x01), U256::from(5))]),
+        ])
+    }
+
     /// A deployed config whose Bridge slot was never set.
     fn config_without_a_bridge() -> StateFixture {
         StateFixture::build([
@@ -672,7 +680,7 @@ mod tests {
     /// nothing recorded; one that names no Bridge stops before fetching one.
     #[tokio::test]
     async fn a_config_the_replay_would_refuse_records_nothing() {
-        let cases: [(&str, fn() -> StateFixture, Address, ReadError, usize); 2] = [
+        let cases: [(&str, fn() -> StateFixture, Address, ReadError, usize); 3] = [
             (
                 "no account at the config address",
                 bridge_fixture,
@@ -689,6 +697,16 @@ mod tests {
                 MEL_CONFIG,
                 ReadError::BridgeAddressIsEmpty { config: MEL_CONFIG },
                 1,
+            ),
+            (
+                "a Bridge address holding no code",
+                config_naming_an_eoa,
+                MEL_CONFIG,
+                ReadError::BridgeNotAContract {
+                    config: MEL_CONFIG,
+                    bridge: BRIDGE,
+                },
+                2,
             ),
         ];
 

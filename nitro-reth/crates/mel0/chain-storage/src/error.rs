@@ -23,4 +23,9 @@ pub enum ReadError {
     /// The Bridge slot holds a word wider than an address.
     #[error("MEL config {config} Bridge slot holds {word}, which is not an address")]
     NotAnAddress { config: Address, word: B256 },
+
+    /// The address the config names has no account, or one with no code. Its
+    /// accumulators would read as exclusion-proven zeros: an empty inbox.
+    #[error("MEL config {config} names Bridge {bridge}, which holds no contract")]
+    BridgeNotAContract { config: Address, bridge: Address },
 }

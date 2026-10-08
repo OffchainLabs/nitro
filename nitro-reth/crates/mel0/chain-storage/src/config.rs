@@ -17,7 +17,6 @@ use arb_chain_state::{BlockStateDb, PreimageResolver};
 
 use crate::{
     error::ReadError,
-    parent_chain::ParentChainState,
     slots::{MEL_CONFIG_BRIDGE_SLOT, slot},
 };
 
@@ -46,45 +45,24 @@ pub fn bridge_address<R: PreimageResolver>(
     Ok(Address::from_word(B256::from(word)))
 }
 
-impl<R: PreimageResolver> ParentChainState<R> {
-    /// [`open`](Self::open), with the Bridge proven out of the MEL config
-    /// contract at `config` rather than handed in: the shape a replay uses,
-    /// given only the host's block hash and config address. One database
-    /// serves both reads.
-    pub fn open_via_config(
-        resolver: R,
-        block_hash: B256,
-        config: Address,
-    ) -> Result<Self, ReadError> {
-        let mut db = BlockStateDb::open(resolver, block_hash)?;
-        let bridge = bridge_address(&mut db, config)?;
-        Self::from_db(db, bridge)
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use alloy_primitives::U256;
+    use alloy_primitives::{U256, keccak256};
     use arb_chain_state::{PreimageType, Preimages, StorageReadError, TrieWalkError};
 
     use super::*;
-    use crate::test_utils::{
-        AccountFixture, BRIDGE, MEL_CONFIG, MISSING, StateFixture, bridge_fixture, header_at,
-        record_header_preimage, record_proof_node_preimages,
+    use crate::{
+        ParentChainState,
+        test_utils::{
+            AccountFixture, BRIDGE, MEL_CONFIG, MISSING, StateFixture, bridge_fixture, header_at,
+            record_header_preimage, record_proof_node_preimages,
+        },
     };
 
-    /// [`bridge_address`] on a database opened at `block_hash`.
-    fn bridge_at(
-        preimages: &mut Preimages,
-        block_hash: B256,
-        config: Address,
-    ) -> Result<Address, ReadError> {
-        bridge_address(&mut BlockStateDb::open(preimages, block_hash)?, config)
-    }
-
-    /// The oracle a recording of `config`'s Bridge slot leaves behind, and
-    /// the block hash a replay would be given.
-    fn record_config(fixture: &StateFixture, config: Address) -> (Preimages, B256) {
+    /// What a recording for a replay given `config` leaves behind: the
+    /// header, `config`'s Bridge slot, and the accounts of both addresses a
+    /// config here can name. Its block hash.
+    fn record(fixture: &StateFixture, config: Address) -> (Preimages, B256) {
         let mut preimages = Preimages::new();
         let block_hash =
             record_header_preimage(&mut preimages, &header_at(42, fixture.state_root()));
@@ -92,11 +70,14 @@ mod tests {
             &mut preimages,
             &fixture.eip1186_response(config, &[slot(MEL_CONFIG_BRIDGE_SLOT)]),
         );
+        for bridge in [BRIDGE, MISSING] {
+            record_proof_node_preimages(&mut preimages, &fixture.eip1186_response(bridge, &[]));
+        }
         (preimages, block_hash)
     }
 
-    /// A config account holding `storage`, alongside the fixture Bridge so the
-    /// state trie branches.
+    /// A config account holding `storage`, beside a Bridge-addressed account
+    /// that has storage but no code.
     fn config_with_storage(storage: impl IntoIterator<Item = (B256, U256)>) -> StateFixture {
         StateFixture::build([
             AccountFixture::with_storage(MEL_CONFIG, storage),
@@ -104,203 +85,147 @@ mod tests {
         ])
     }
 
-    #[test]
-    fn recovers_the_bridge_the_config_points_at() {
-        let fixture = bridge_fixture();
-        let (mut preimages, block_hash) = record_config(&fixture, MEL_CONFIG);
-
-        let bridge = bridge_at(&mut preimages, block_hash, MEL_CONFIG).unwrap();
-
-        assert_eq!(bridge, BRIDGE);
+    fn address_word(address: Address) -> U256 {
+        U256::from_be_slice(address.as_slice())
     }
 
-    /// An absent config account proves an empty storage, but that is a
-    /// misconfiguration, never a chain whose Bridge is the zero address.
+    /// Every way a fully recorded config can fail to name a usable Bridge.
+    /// Each is an error; none reads as an address or an empty inbox.
     #[test]
-    fn an_absent_config_account_is_an_error() {
+    fn a_config_that_names_no_usable_bridge_is_refused() {
+        let no_config = bridge_fixture();
+        let no_config_root = no_config.state_root();
+        let wide = address_word(BRIDGE) | (U256::from(1) << 160);
+        let bridge_slot = slot(MEL_CONFIG_BRIDGE_SLOT);
+        let cases = [
+            (
+                // Proves an empty storage, but is a misconfiguration, never a
+                // chain whose Bridge is the zero address.
+                "no account at the config address",
+                no_config,
+                MISSING,
+                ReadError::ConfigAbsent {
+                    config: MISSING,
+                    state_root: no_config_root,
+                },
+            ),
+            (
+                // An account leaf with an empty storage trie: unset, not absent.
+                "a config deployed but never initialized",
+                config_with_storage([]),
+                MEL_CONFIG,
+                ReadError::BridgeAddressIsEmpty { config: MEL_CONFIG },
+            ),
+            (
+                // Zero is what an exclusion proof reads; it is refused.
+                "a config with only the slot next to the Bridge's",
+                config_with_storage([(slot(MEL_CONFIG_BRIDGE_SLOT + 1), U256::from(5))]),
+                MEL_CONFIG,
+                ReadError::BridgeAddressIsEmpty { config: MEL_CONFIG },
+            ),
+            (
+                // The slot is `address`-typed, so its upper twelve bytes are
+                // zero; anything else must not be truncated into an address.
+                "a Bridge slot wider than an address",
+                config_with_storage([(bridge_slot, wide)]),
+                MEL_CONFIG,
+                ReadError::NotAnAddress {
+                    config: MEL_CONFIG,
+                    word: B256::from(wide),
+                },
+            ),
+            (
+                // Its accumulators would read as exclusion-proven zeros.
+                "a Bridge address with no account",
+                config_with_storage([(bridge_slot, address_word(MISSING))]),
+                MEL_CONFIG,
+                ReadError::BridgeNotAContract {
+                    config: MEL_CONFIG,
+                    bridge: MISSING,
+                },
+            ),
+            (
+                // Storage, but no code: not a Bridge either.
+                "a Bridge address holding no code",
+                config_with_storage([(bridge_slot, address_word(BRIDGE))]),
+                MEL_CONFIG,
+                ReadError::BridgeNotAContract {
+                    config: MEL_CONFIG,
+                    bridge: BRIDGE,
+                },
+            ),
+        ];
+
+        for (name, fixture, config, want) in cases {
+            let (mut preimages, block_hash) = record(&fixture, config);
+
+            let err = ParentChainState::open(&mut preimages, block_hash, config).unwrap_err();
+
+            assert_eq!(err, want, "{name}");
+        }
+    }
+
+    /// A missing preimage is an error, never an authenticated absence: each
+    /// node on the way to the Bridge surfaces as `Storage`, not as the
+    /// misconfiguration its absence would otherwise prove.
+    #[test]
+    fn a_missing_node_is_a_storage_error_not_a_misconfiguration() {
         let fixture = bridge_fixture();
-        let (mut preimages, block_hash) = record_config(&fixture, MISSING);
-
-        let err = bridge_at(&mut preimages, block_hash, MISSING).unwrap_err();
-
-        assert_eq!(
-            err,
-            ReadError::ConfigAbsent {
-                config: MISSING,
-                state_root: fixture.state_root(),
-            }
+        let state_root = fixture.state_root();
+        let config_root = fixture.storage_root(MEL_CONFIG);
+        let bridge_leaf = keccak256(
+            fixture
+                .eip1186_response(BRIDGE, &[])
+                .account_proof
+                .last()
+                .expect("the Bridge has an account proof"),
         );
-    }
-
-    /// A deployed but never-initialized config has an account leaf and an
-    /// empty storage trie. That is an empty Bridge address, not a missing contract.
-    #[test]
-    fn a_config_account_without_storage_has_an_empty_bridge_not_an_absent_config() {
-        let fixture = config_with_storage([]);
-        let (mut preimages, block_hash) = record_config(&fixture, MEL_CONFIG);
-
-        let err = bridge_at(&mut preimages, block_hash, MEL_CONFIG).unwrap_err();
-
-        assert_eq!(err, ReadError::BridgeAddressIsEmpty { config: MEL_CONFIG });
-    }
-
-    /// Zero is what an exclusion proof reads; for the Bridge slot it means the
-    /// contract was never configured, so it is refused rather than returned.
-    #[test]
-    fn a_zero_bridge_slot_is_empty_not_the_zero_address() {
-        // A config account that exists but holds only the slot next to the Bridge's.
-        let fixture = config_with_storage([(slot(MEL_CONFIG_BRIDGE_SLOT + 1), U256::from(5))]);
-        let (mut preimages, block_hash) = record_config(&fixture, MEL_CONFIG);
-
-        let err = bridge_at(&mut preimages, block_hash, MEL_CONFIG).unwrap_err();
-
-        assert_eq!(err, ReadError::BridgeAddressIsEmpty { config: MEL_CONFIG });
-    }
-
-    /// The slot is `address`-typed on chain, so the upper twelve bytes are
-    /// zero; anything else is not an address and must not be truncated into one.
-    #[test]
-    fn a_word_with_high_bytes_set_is_not_an_address() {
-        let word = U256::from_be_slice(BRIDGE.as_slice()) | (U256::from(1) << 160);
-        let fixture = config_with_storage([(slot(MEL_CONFIG_BRIDGE_SLOT), word)]);
-        let (mut preimages, block_hash) = record_config(&fixture, MEL_CONFIG);
-
-        let err = bridge_at(&mut preimages, block_hash, MEL_CONFIG).unwrap_err();
-
-        assert_eq!(
-            err,
-            ReadError::NotAnAddress {
-                config: MEL_CONFIG,
-                word: B256::from(word),
-            }
-        );
-    }
-
-    /// The walk's own failures surface unchanged; none of them reads as an address.
-    #[test]
-    fn a_missing_header_preimage_is_an_error() {
-        let block_hash = B256::repeat_byte(0x42);
-
-        let err = bridge_at(&mut Preimages::new(), block_hash, MEL_CONFIG).unwrap_err();
-
-        assert!(matches!(
-            err,
-            ReadError::Storage(StorageReadError::HeaderUnresolved { block_hash: h, .. })
-                if h == block_hash
-        ));
-    }
-
-    #[test]
-    fn a_missing_account_node_is_an_error_not_an_absent_config() {
-        let fixture = bridge_fixture();
-        let (mut preimages, block_hash) = record_config(&fixture, MEL_CONFIG);
-        assert!(
-            preimages
-                .get_mut(&PreimageType::Keccak256)
-                .unwrap()
-                .remove(&fixture.state_root())
-                .is_some(),
-            "the state trie's root node was recorded"
-        );
-
-        let err = bridge_at(&mut preimages, block_hash, MEL_CONFIG).unwrap_err();
-
-        assert!(matches!(
-            &err,
-            ReadError::Storage(StorageReadError::AccountUnresolved { address, source, .. })
-                if *address == MEL_CONFIG
-                    && **source == TrieWalkError::MissingNode { hash: fixture.state_root() }
-        ));
-    }
-
-    #[test]
-    fn a_missing_slot_node_is_an_error_not_an_empty_bridge() {
-        let fixture = bridge_fixture();
-        let (mut preimages, block_hash) = record_config(&fixture, MEL_CONFIG);
-        let storage_root = fixture.storage_root(MEL_CONFIG);
-        assert!(
-            preimages
-                .get_mut(&PreimageType::Keccak256)
-                .unwrap()
-                .remove(&storage_root)
-                .is_some(),
-            "the storage trie's root node was recorded"
-        );
-
-        let err = bridge_at(&mut preimages, block_hash, MEL_CONFIG).unwrap_err();
-
-        assert!(matches!(
-            &err,
-            ReadError::Storage(StorageReadError::SlotUnresolved {
-                storage_root: r,
-                source,
-                ..
-            }) if *r == storage_root
-                    && **source == TrieWalkError::MissingNode { hash: storage_root }
-        ));
-    }
-
-    /// Each misconfiguration stops [`ParentChainState::open_via_config`]
-    /// before a Bridge is read, exactly as it stops [`bridge_address`].
-    #[test]
-    fn opening_via_an_absent_config_is_an_error() {
-        let fixture = bridge_fixture();
-        let (mut preimages, block_hash) = record_config(&fixture, MISSING);
-
-        let err =
-            ParentChainState::open_via_config(&mut preimages, block_hash, MISSING).unwrap_err();
-
-        assert_eq!(
-            err,
-            ReadError::ConfigAbsent {
-                config: MISSING,
-                state_root: fixture.state_root(),
-            }
-        );
-    }
-
-    #[test]
-    fn opening_via_a_config_with_an_empty_bridge_is_an_error() {
-        let fixture = config_with_storage([]);
-        let (mut preimages, block_hash) = record_config(&fixture, MEL_CONFIG);
-
-        let err =
-            ParentChainState::open_via_config(&mut preimages, block_hash, MEL_CONFIG).unwrap_err();
-
-        assert_eq!(err, ReadError::BridgeAddressIsEmpty { config: MEL_CONFIG });
-    }
-
-    #[test]
-    fn opening_via_the_config_without_a_header_preimage_is_an_error() {
-        let block_hash = B256::repeat_byte(0x42);
-
-        let err = ParentChainState::open_via_config(&mut Preimages::new(), block_hash, MEL_CONFIG)
-            .unwrap_err();
-
-        assert!(matches!(
-            err,
-            ReadError::Storage(StorageReadError::HeaderUnresolved { block_hash: h, .. })
-                if h == block_hash
-        ));
-    }
-
-    /// The config proof alone settles the Bridge address but not the Bridge's
-    /// account, so opening on it fails rather than reading empty arrays.
-    #[test]
-    fn opening_via_the_config_without_the_bridge_account_proof_is_an_error() {
-        let fixture = bridge_fixture();
-        let (mut preimages, block_hash) = record_config(&fixture, MEL_CONFIG);
-
-        let err =
-            ParentChainState::open_via_config(&mut preimages, block_hash, MEL_CONFIG).unwrap_err();
-
-        assert!(matches!(
-            &err,
-            ReadError::Storage(StorageReadError::AccountUnresolved {
-                address,
+        let missing = |hash| Box::new(TrieWalkError::MissingNode { hash });
+        let cases = [
+            (
+                "the state root, so not an absent config",
                 state_root,
-                ..
-            }) if *address == BRIDGE && *state_root == fixture.state_root()
-        ));
+                StorageReadError::AccountUnresolved {
+                    address: MEL_CONFIG,
+                    state_root,
+                    source: missing(state_root),
+                },
+            ),
+            (
+                "the config's storage root, so not an empty Bridge address",
+                config_root,
+                StorageReadError::SlotUnresolved {
+                    address: MEL_CONFIG,
+                    slot: slot(MEL_CONFIG_BRIDGE_SLOT),
+                    storage_root: config_root,
+                    source: missing(config_root),
+                },
+            ),
+            (
+                "the Bridge's account leaf, so not a Bridge without a contract",
+                bridge_leaf,
+                StorageReadError::AccountUnresolved {
+                    address: BRIDGE,
+                    state_root,
+                    source: missing(bridge_leaf),
+                },
+            ),
+        ];
+
+        for (name, dropped, want) in cases {
+            let (mut preimages, block_hash) = record(&fixture, MEL_CONFIG);
+            assert!(
+                preimages
+                    .get_mut(&PreimageType::Keccak256)
+                    .unwrap()
+                    .remove(&dropped)
+                    .is_some(),
+                "{name}: the node was recorded"
+            );
+
+            let err = ParentChainState::open(&mut preimages, block_hash, MEL_CONFIG).unwrap_err();
+
+            assert_eq!(err, ReadError::Storage(want), "{name}");
+        }
     }
 }

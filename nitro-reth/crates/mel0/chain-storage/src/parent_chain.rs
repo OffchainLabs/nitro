@@ -2,17 +2,18 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Reading the inbox accumulators back out of recorded preimages.
 //!
-//! Block hash → header → state root → Bridge account leaf → storage root →
-//! accumulator words, every step a hash lookup through `arb-chain-state`'s
-//! [`BlockStateDb`].
+//! Block hash → header → state root → MEL config → Bridge address → Bridge
+//! account leaf → storage root → accumulator words, every step a hash lookup
+//! through `arb-chain-state`'s [`BlockStateDb`].
 
 use std::collections::BTreeMap;
 
 use alloy_consensus::Header;
-use alloy_primitives::{Address, B256};
+use alloy_primitives::{Address, B256, KECCAK256_EMPTY};
 use arb_chain_state::{BlockStateDb, PreimageResolver};
 
 use crate::{
+    config::bridge_address,
     error::ReadError,
     slots::{
         BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT,
@@ -80,17 +81,29 @@ pub struct ParentChainState<R> {
 }
 
 impl<R: PreimageResolver> ParentChainState<R> {
-    /// Resolves the header and the Bridge's storage root, ready to read.
-    pub fn open(resolver: R, block_hash: B256, bridge: Address) -> Result<Self, ReadError> {
-        Self::from_db(BlockStateDb::open(resolver, block_hash)?, bridge)
+    /// Opens on `block_hash` with the Bridge proven out of the MEL config
+    /// contract at `config`: the header, the config's Bridge slot, then the
+    /// Bridge's storage root, ready to read. The block hash and config address
+    /// are all a replay is given.
+    ///
+    /// The Bridge must be a contract: a config naming an address with no
+    /// account, or one without code, would otherwise read as an empty inbox.
+    pub fn open(resolver: R, block_hash: B256, config: Address) -> Result<Self, ReadError> {
+        let mut db = BlockStateDb::open(resolver, block_hash)?;
+        let bridge = bridge_address(&mut db, config)?;
+        // Walks the Bridge's account once; `from_db` reuses its storage root.
+        let is_contract = db
+            .account(bridge)?
+            .is_some_and(|account| account.code_hash != KECCAK256_EMPTY);
+        if !is_contract {
+            return Err(ReadError::BridgeNotAContract { config, bridge });
+        }
+        Self::from_db(db, bridge)
     }
 
-    /// Reads the Bridge out of a database already open on the block, so
-    /// other reads of that block share its oracle and walked roots.
-    ///
-    /// The Bridge's account is walked here rather than on the first read, so
-    /// a recording without its account proof fails to open.
-    pub fn from_db(mut db: BlockStateDb<R>, bridge: Address) -> Result<Self, ReadError> {
+    /// Walks the Bridge's account now rather than on the first read, so a
+    /// recording without its account proof fails to open.
+    fn from_db(mut db: BlockStateDb<R>, bridge: Address) -> Result<Self, ReadError> {
         let storage_root = db.storage_root(bridge)?;
         Ok(Self {
             db,
@@ -99,8 +112,8 @@ impl<R: PreimageResolver> ParentChainState<R> {
         })
     }
 
-    /// Gives the database back, the inverse of [`from_db`](Self::from_db),
-    /// so its oracle and walked roots outlive the accumulator reads.
+    /// Gives the database back, so its oracle and walked roots outlive the
+    /// accumulator reads.
     pub fn into_db(self) -> BlockStateDb<R> {
         self.db
     }
@@ -176,31 +189,35 @@ impl<R: PreimageResolver> ParentChainState<R> {
 
 #[cfg(test)]
 mod tests {
-    use alloy_primitives::{U256, keccak256};
-    use alloy_trie::EMPTY_ROOT_HASH;
     use arb_chain_state::{PreimageType, Preimages, StorageReadError, TrieWalkError};
 
     use super::*;
     use crate::{
         slots::MEL_CONFIG_BRIDGE_SLOT,
         test_utils::{
-            BRIDGE, DELAYED_ACCS, MEL_CONFIG, MISSING, SEQUENCER_ACCS, StateFixture, assert_proven,
-            assert_slot_proven, bridge_fixture, header_at, keccak_bucket, record_header_preimage,
-            record_proof_node_preimages, word,
+            BRIDGE, DELAYED_ACCS, MEL_CONFIG, SEQUENCER_ACCS, StateFixture, bridge_fixture,
+            header_at, record_header_preimage, record_proof_node_preimages, word,
         },
     };
 
-    /// The oracle a recording of `slots` leaves behind, and its block hash.
-    fn record_slots(fixture: &StateFixture, account: Address, slots: &[B256]) -> (Preimages, B256) {
+    /// The oracle a recording of the config's Bridge slot and the Bridge's
+    /// `slots` leaves behind, and its block hash.
+    fn record_slots(fixture: &StateFixture, slots: &[B256]) -> (Preimages, B256) {
         let mut preimages = Preimages::new();
         let block_hash =
             record_header_preimage(&mut preimages, &header_at(42, fixture.state_root()));
-        record_proof_node_preimages(&mut preimages, &fixture.eip1186_response(account, slots));
+        record_proof_node_preimages(
+            &mut preimages,
+            &fixture.eip1186_response(MEL_CONFIG, &[slot(MEL_CONFIG_BRIDGE_SLOT)]),
+        );
+        record_proof_node_preimages(&mut preimages, &fixture.eip1186_response(BRIDGE, slots));
         (preimages, block_hash)
     }
 
+    /// From the config address alone to every count and accumulator the
+    /// fixture Bridge holds, its storage root taken from its account leaf.
     #[test]
-    fn reads_the_counts_and_accumulators_the_fixture_holds() {
+    fn reads_the_counts_and_accumulators_of_the_bridge_the_config_names() {
         let fixture = bridge_fixture();
         // Derived, so growing either fixture array is covered rather than
         // silently adding entries nothing reads back.
@@ -210,10 +227,12 @@ mod tests {
             delayed: &delayed,
             sequencer: &sequencer,
         };
-        let (mut preimages, block_hash) = record_slots(&fixture, BRIDGE, &request.slots());
+        let (mut preimages, block_hash) = record_slots(&fixture, &request.slots());
 
-        let mut state = ParentChainState::open(&mut preimages, block_hash, BRIDGE).unwrap();
+        let mut state = ParentChainState::open(&mut preimages, block_hash, MEL_CONFIG).unwrap();
 
+        assert_eq!(state.bridge(), BRIDGE);
+        assert_eq!(state.storage_root(), fixture.storage_root(BRIDGE));
         assert_eq!(state.batch_count().unwrap(), SEQUENCER_ACCS.len() as u64);
         assert_eq!(state.delayed_count().unwrap(), DELAYED_ACCS.len() as u64);
         for (i, acc) in SEQUENCER_ACCS.iter().enumerate() {
@@ -222,56 +241,6 @@ mod tests {
         for (i, acc) in DELAYED_ACCS.iter().enumerate() {
             assert_eq!(state.delayed_acc(i as u64).unwrap(), word(*acc));
         }
-
-        // Independent oracle, against the fixture's root rather than the state's.
-        let nodes = keccak_bucket(&preimages);
-        let storage_root = fixture.storage_root(BRIDGE);
-        assert_slot_proven(
-            &nodes,
-            storage_root,
-            slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
-            Some(U256::from(SEQUENCER_ACCS.len())),
-        );
-        assert_slot_proven(
-            &nodes,
-            storage_root,
-            slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
-            Some(U256::from(DELAYED_ACCS.len())),
-        );
-        for (i, acc) in SEQUENCER_ACCS.iter().enumerate() {
-            let element = array_element_slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, i as u64);
-            assert_slot_proven(&nodes, storage_root, element, Some(U256::from(*acc)));
-        }
-        for (i, acc) in DELAYED_ACCS.iter().enumerate() {
-            let element = array_element_slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, i as u64);
-            assert_slot_proven(&nodes, storage_root, element, Some(U256::from(*acc)));
-        }
-    }
-
-    /// Starting from the config address alone lands on the same Bridge, and
-    /// reads the same accumulators, as being handed the Bridge directly.
-    #[test]
-    fn opening_via_the_config_reads_the_bridge_it_names() {
-        let fixture = bridge_fixture();
-        let request = AccumulatorRequest {
-            delayed: &[0],
-            sequencer: &[0, 1],
-        };
-        let (mut preimages, block_hash) = record_slots(&fixture, BRIDGE, &request.slots());
-        record_proof_node_preimages(
-            &mut preimages,
-            &fixture.eip1186_response(MEL_CONFIG, &[slot(MEL_CONFIG_BRIDGE_SLOT)]),
-        );
-
-        let mut via_config =
-            ParentChainState::open_via_config(&mut preimages, block_hash, MEL_CONFIG).unwrap();
-        let (bridge, storage_root) = (via_config.bridge(), via_config.storage_root());
-        let reads = via_config.read(request).unwrap();
-        let mut direct = ParentChainState::open(&mut preimages, block_hash, BRIDGE).unwrap();
-
-        assert_eq!(bridge, BRIDGE);
-        assert_eq!(storage_root, direct.storage_root());
-        assert_eq!(reads, direct.read(request).unwrap());
     }
 
     #[test]
@@ -304,9 +273,9 @@ mod tests {
             delayed: &delayed,
             sequencer: &sequencer,
         };
-        let (mut preimages, block_hash) = record_slots(&fixture, BRIDGE, &request.slots());
+        let (mut preimages, block_hash) = record_slots(&fixture, &request.slots());
 
-        let reads = ParentChainState::open(&mut preimages, block_hash, BRIDGE)
+        let reads = ParentChainState::open(&mut preimages, block_hash, MEL_CONFIG)
             .unwrap()
             .read(request)
             .unwrap();
@@ -330,6 +299,8 @@ mod tests {
         );
     }
 
+    /// How a replay learns an array has ended: zero, read from a recorded
+    /// exclusion proof (a missing node would be an error instead).
     #[test]
     fn an_index_past_the_end_reads_zero_from_its_exclusion_proof() {
         let fixture = bridge_fixture();
@@ -337,7 +308,6 @@ mod tests {
         let past_delayed = DELAYED_ACCS.len() as u64;
         let (mut preimages, block_hash) = record_slots(
             &fixture,
-            BRIDGE,
             &AccumulatorRequest {
                 delayed: &[past_delayed],
                 sequencer: &[past_seq],
@@ -345,73 +315,18 @@ mod tests {
             .slots(),
         );
 
-        let mut state = ParentChainState::open(&mut preimages, block_hash, BRIDGE).unwrap();
+        let mut state = ParentChainState::open(&mut preimages, block_hash, MEL_CONFIG).unwrap();
 
         assert_eq!(state.sequencer_acc(past_seq).unwrap(), B256::ZERO);
         assert_eq!(state.delayed_acc(past_delayed).unwrap(), B256::ZERO);
-        let nodes = keccak_bucket(&preimages);
-        let storage_root = fixture.storage_root(BRIDGE);
-        assert_proven(
-            &nodes,
-            storage_root,
-            keccak256(array_element_slot(
-                BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT,
-                past_seq,
-            )),
-            None,
-        );
-        assert_proven(
-            &nodes,
-            storage_root,
-            keccak256(array_element_slot(
-                BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT,
-                past_delayed,
-            )),
-            None,
-        );
     }
 
-    #[test]
-    fn an_absent_bridge_reads_as_empty_arrays() {
-        let fixture = bridge_fixture();
-        let (mut preimages, block_hash) = record_slots(
-            &fixture,
-            MISSING,
-            &AccumulatorRequest {
-                delayed: &[0],
-                sequencer: &[0],
-            }
-            .slots(),
-        );
-
-        let mut state = ParentChainState::open(&mut preimages, block_hash, MISSING).unwrap();
-
-        assert_eq!(state.storage_root(), EMPTY_ROOT_HASH);
-        assert_eq!(state.batch_count().unwrap(), 0);
-        assert_eq!(state.delayed_count().unwrap(), 0);
-        assert_eq!(state.sequencer_acc(0).unwrap(), B256::ZERO);
-        assert_eq!(state.delayed_acc(0).unwrap(), B256::ZERO);
-    }
-
-    #[test]
-    fn the_state_accepts_a_flat_keccak_map() {
-        let fixture = bridge_fixture();
-        let (preimages, block_hash) =
-            record_slots(&fixture, BRIDGE, &AccumulatorRequest::default().slots());
-        let mut bucket = keccak_bucket(&preimages);
-
-        let mut state = ParentChainState::open(&mut bucket, block_hash, BRIDGE).unwrap();
-
-        assert_eq!(state.batch_count().unwrap(), SEQUENCER_ACCS.len() as u64);
-        assert_eq!(state.state_root(), fixture.state_root());
-    }
-
+    /// The reads' own failure surfaces as `ReadError::Storage`, never a zero.
     #[test]
     fn a_missing_storage_node_is_an_error_not_a_zero() {
         let fixture = bridge_fixture();
         let (mut preimages, block_hash) = record_slots(
             &fixture,
-            BRIDGE,
             &AccumulatorRequest {
                 delayed: &[],
                 sequencer: &[0],
@@ -429,7 +344,7 @@ mod tests {
         );
 
         // The account proof is intact, so the state opens ...
-        let mut state = ParentChainState::open(&mut preimages, block_hash, BRIDGE).unwrap();
+        let mut state = ParentChainState::open(&mut preimages, block_hash, MEL_CONFIG).unwrap();
         // ... but nothing under the storage root can be settled.
         for result in [
             state.batch_count().map(|_| ()),
@@ -445,30 +360,5 @@ mod tests {
                         && **source == TrieWalkError::MissingNode { hash: storage_root }
             ));
         }
-    }
-
-    #[test]
-    fn a_missing_account_node_is_an_error_not_a_missing_account() {
-        let fixture = bridge_fixture();
-        let (mut preimages, block_hash) =
-            record_slots(&fixture, BRIDGE, &AccumulatorRequest::default().slots());
-        assert!(
-            preimages
-                .get_mut(&PreimageType::Keccak256)
-                .unwrap()
-                .remove(&fixture.state_root())
-                .is_some(),
-            "the state trie's root node was recorded"
-        );
-
-        let err = ParentChainState::open(&mut preimages, block_hash, BRIDGE).unwrap_err();
-
-        assert!(matches!(
-            &err,
-            ReadError::Storage(StorageReadError::AccountUnresolved { address, state_root, source })
-                if *address == BRIDGE
-                    && *state_root == fixture.state_root()
-                    && **source == TrieWalkError::MissingNode { hash: fixture.state_root() }
-        ));
     }
 }
