@@ -142,7 +142,7 @@ fn arb_balance<WIRE: InterpreterTypes, H: Host + ?Sized>(ctx: InstructionContext
             return;
         };
         let gas_cost = if state_load.is_cold { 2600u64 } else { 100u64 };
-        if !ctx.interpreter.gas.record_cost(gas_cost) {
+        if !ctx.interpreter.gas.record_regular_cost(gas_cost) {
             ctx.interpreter
                 .halt(revm::interpreter::InstructionResult::OutOfGas);
             return;
@@ -301,7 +301,7 @@ fn arb_selfdestruct<WIRE: InterpreterTypes, H: Host + ?Sized>(
         .host
         .gas_params()
         .selfdestruct_cost(should_charge_topup, res.is_cold);
-    if !ctx.interpreter.gas.record_cost(gas_cost) {
+    if !ctx.interpreter.gas.record_regular_cost(gas_cost) {
         ctx.interpreter.halt_oog();
         return;
     }
@@ -602,7 +602,7 @@ where
         revm::interpreter::CallValue::Transfer(value)
     };
 
-    let sub_inputs = CallInputs {
+    let mut sub_inputs = CallInputs {
         input: CallInput::Bytes(input.to_vec().into()),
         gas_limit: gas,
         target_address,
@@ -612,7 +612,8 @@ where
         scheme: call_scheme,
         is_static,
         return_memory_offset: 0..0,
-        known_bytecode: None,
+        reservoir: 0,
+        known_bytecode: Default::default(),
     };
 
     {
@@ -632,6 +633,32 @@ where
         };
         register_arb_precompiles(&mut precompiles, pre_arc.clone());
         let mut arb_map = ArbPrecompilesMap::new(precompiles, pre_arc);
+        // Precompiles run without loading the callee; everything else needs
+        // its code for the Stylus dispatch below.
+        if arb_map.inner.get(&code_address).is_none() {
+            match context
+                .journaled_state
+                .inner
+                .load_code(&mut context.journaled_state.database, code_address)
+            {
+                Ok(acc) => {
+                    sub_inputs.known_bytecode = (
+                        acc.data.info.code_hash,
+                        acc.data.info.code.clone().unwrap_or_default(),
+                    );
+                }
+                Err(_) => {
+                    context.journaled_state.inner.checkpoint_revert(checkpoint);
+                    return SubCallResult {
+                        output: Vec::new(),
+                        gas_cost: 0,
+                        success: false,
+                        refund: 0,
+                        pages: read_tx_pages(pre_ctx),
+                    };
+                }
+            }
+        }
         let dispatch_result = <ArbPrecompilesMap as PrecompileProvider<
             revm::Context<BlockEnv, TxEnv, CfgEnv, DB, revm::Journal<DB>, Chain>,
         >>::run(&mut arb_map, context, &sub_inputs);
@@ -640,11 +667,10 @@ where
             Ok(Some(result)) => {
                 let success = result.result.is_ok();
                 let output = result.output.to_vec();
-                // On failure (revert, OOG, error) a non-reverting callee has
-                // returned gas left in result.gas, but a precompile that
-                // signalled OOG/PrecompileError leaves `result.gas` untouched
-                // (see alloy-evm precompile runner). Ethereum semantics charge
-                // the caller for all gas forwarded on non-revert failures.
+                // On failure (revert, OOG, error) a non-reverting callee may
+                // still report gas left in result.gas. Ethereum semantics
+                // charge the caller for all gas forwarded on non-revert
+                // failures.
                 let gas_used = if success || matches!(result.result, InstructionResult::Revert) {
                     gas.saturating_sub(result.gas.remaining())
                 } else {
@@ -678,29 +704,7 @@ where
         }
     }
 
-    let bytecode = match context
-        .journaled_state
-        .inner
-        .load_code(&mut context.journaled_state.database, code_address)
-    {
-        Ok(acc) => acc
-            .data
-            .info
-            .code
-            .as_ref()
-            .map(|c| c.original_bytes())
-            .unwrap_or_default(),
-        Err(_) => {
-            context.journaled_state.inner.checkpoint_revert(checkpoint);
-            return SubCallResult {
-                output: Vec::new(),
-                gas_cost: 0,
-                success: false,
-                refund: 0,
-                pages: read_tx_pages(pre_ctx),
-            };
-        }
-    };
+    let bytecode = sub_inputs.known_bytecode.1.original_bytes();
 
     // EIP-7702: if the callee carries a delegation designator
     // `0xef 0x01 0x00 || delegate_address`, load the delegate's code and use
@@ -963,7 +967,9 @@ where
         scheme: CallScheme::Call,
         is_static: false,
         return_memory_offset: 0..0,
-        known_bytecode: None,
+        reservoir: 0,
+        // Unused: run_evm_bytecode executes the init code passed to it.
+        known_bytecode: Default::default(),
     };
 
     let result = run_evm_bytecode(context, &init_inputs, code, gas, pre_ctx);
@@ -1773,10 +1779,8 @@ fn is_stylus_call(frame_init: &FrameInit, arbos_version: u64) -> Option<Bytes> {
     if arbos_version < arb_chainspec::arbos_version::ARBOS_VERSION_STYLUS {
         return None;
     }
-    if let FrameInput::Call(ref inputs) = frame_init.frame_input
-        && let Some((_, ref code)) = inputs.known_bytecode
-    {
-        let raw = code.original_bytes();
+    if let FrameInput::Call(ref inputs) = frame_init.frame_input {
+        let raw = inputs.known_bytecode.1.original_bytes();
         if arb_stylus::is_stylus_runnable(&raw) {
             return Some(raw);
         }
@@ -1877,27 +1881,10 @@ where
         // Check for Stylus WASM programs (active at ArbOS v31+).
         let arbos_version = self.ctx.block.arbos_version;
         if arbos_version >= arb_chainspec::arbos_version::ARBOS_VERSION_STYLUS {
-            // Use known_bytecode from CallInputs if available (already loaded by
-            // revm's CALL handler), otherwise load from journal.
-            let bytecode = inputs
-                .known_bytecode
-                .as_ref()
-                .map(|(_, code)| code.original_bytes())
-                .or_else(|| {
-                    context
-                        .journaled_state
-                        .inner
-                        .load_code(
-                            &mut context.journaled_state.database,
-                            inputs.bytecode_address,
-                        )
-                        .ok()
-                        .and_then(|acc| acc.data.info.code.as_ref().map(|c| c.original_bytes()))
-                });
-
-            if let Some(bytecode) = bytecode
-                && arb_stylus::is_stylus_runnable(&bytecode)
-            {
+            // Callers load the bytecode (and resolve EIP-7702 delegation)
+            // into known_bytecode before dispatch.
+            let bytecode = inputs.known_bytecode.1.original_bytes();
+            if arb_stylus::is_stylus_runnable(&bytecode) {
                 return Ok(Some(execute_stylus_program(
                     context, inputs, &bytecode, &self.ctx,
                 )));
@@ -2355,6 +2342,10 @@ where
 
     fn block(&self) -> &revm::context::BlockEnv {
         &self.inner.ctx.block
+    }
+
+    fn cfg_env(&self) -> &revm::context::CfgEnv<Self::Spec> {
+        &self.inner.ctx.cfg
     }
 
     fn chain_id(&self) -> u64 {

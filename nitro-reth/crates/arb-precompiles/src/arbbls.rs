@@ -2,7 +2,8 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
 use alloy_primitives::Address;
-use revm::precompile::{PrecompileId, PrecompileResult};
+
+use crate::ArbPrecompileResult;
 
 /// ArbBLS precompile address (0x67).
 pub const ARBBLS_ADDRESS: Address = Address::new([
@@ -11,10 +12,10 @@ pub const ARBBLS_ADDRESS: Address = Address::new([
 ]);
 
 pub fn create_arbbls_precompile() -> DynPrecompile {
-    DynPrecompile::new_stateful(PrecompileId::custom("arbbls"), handler)
+    crate::arb_precompile("arbbls", handler)
 }
 
-fn handler(input: PrecompileInput<'_>) -> PrecompileResult {
+fn handler(input: PrecompileInput<'_>) -> ArbPrecompileResult {
     // ArbBLS is a deprecated precompile with no methods.
     crate::burn_all_revert(input.gas)
 }

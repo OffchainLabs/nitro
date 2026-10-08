@@ -1,11 +1,14 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use core::error::Error;
-use std::borrow::Cow;
 
 use alloy_primitives::Bytes;
 use arb_storage_errors::StorageError;
-use revm::precompile::{PrecompileError, PrecompileOutput, PrecompileResult};
+use revm::precompile::{PrecompileError, PrecompileHalt, PrecompileOutput, PrecompileResult};
+
+/// Result of an Arbitrum precompile handler. Lowered to revm's
+/// [`PrecompileResult`] by [`into_revm_result`].
+pub type ArbPrecompileResult = Result<PrecompileOutput, ArbPrecompileError>;
 
 /// Errors raised by Arbitrum precompiles.
 ///
@@ -54,12 +57,11 @@ impl ArbPrecompileError {
         }
     }
 
-    /// Converts this error into a [`PrecompileResult`], capped by `gas_limit`.
+    /// Converts this error into a [`ArbPrecompileResult`], capped by `gas_limit`.
     ///
-    /// `Revert` produces a successful `PrecompileOutput::new_reverted` carrying
-    /// the configured selector and payload. `OutOfGas` and `Fatal` become
-    /// `Err`-variant `PrecompileError`s.
-    pub fn into_precompile_result(self, gas_limit: u64) -> PrecompileResult {
+    /// `Revert` produces a reverted `PrecompileOutput` carrying the configured
+    /// selector and payload. `OutOfGas` and `Fatal` stay errors.
+    pub fn into_precompile_result(self, gas_limit: u64) -> ArbPrecompileResult {
         match self {
             Self::Revert {
                 selector,
@@ -75,12 +77,13 @@ impl ArbPrecompileError {
                     }
                     None => data,
                 };
-                Ok(PrecompileOutput::new_reverted(
+                Ok(PrecompileOutput::revert(
                     gas_used.min(gas_limit),
                     payload,
+                    0,
                 ))
             }
-            other => Err(other.into()),
+            other => Err(other),
         }
     }
 }
@@ -91,12 +94,22 @@ impl From<StorageError> for ArbPrecompileError {
     }
 }
 
-impl From<ArbPrecompileError> for PrecompileError {
-    fn from(err: ArbPrecompileError) -> Self {
-        match err {
-            ArbPrecompileError::Revert { .. } => PrecompileError::Other(Cow::Borrowed("revert")),
-            ArbPrecompileError::OutOfGas => PrecompileError::OutOfGas,
-            ArbPrecompileError::Fatal(source) => PrecompileError::Fatal(source.to_string()),
+/// Lowers a handler result to revm's: an `Err` `Revert` or `OutOfGas` halts
+/// the frame consuming all gas, and `Fatal` aborts the block. `reservoir` is
+/// passed through untouched since Arbitrum precompiles spend no state gas.
+pub fn into_revm_result(result: ArbPrecompileResult, reservoir: u64) -> PrecompileResult {
+    match result {
+        Ok(output) => Ok(PrecompileOutput {
+            reservoir,
+            ..output
+        }),
+        Err(ArbPrecompileError::Revert { .. }) => Ok(PrecompileOutput::halt(
+            PrecompileHalt::other_static("revert"),
+            reservoir,
+        )),
+        Err(ArbPrecompileError::OutOfGas) => {
+            Ok(PrecompileOutput::halt(PrecompileHalt::OutOfGas, reservoir))
         }
+        Err(ArbPrecompileError::Fatal(source)) => Err(PrecompileError::Fatal(source.to_string())),
     }
 }

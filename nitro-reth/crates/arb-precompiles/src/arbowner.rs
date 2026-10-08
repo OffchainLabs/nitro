@@ -19,13 +19,11 @@ use arbos::{
         COST_SCALAR_PERCENT, MIN_CACHED_GAS_UNITS, MIN_INIT_GAS_UNITS, StylusParams,
     },
 };
-use revm::{
-    precompile::{PrecompileId, PrecompileOutput, PrecompileResult},
-    primitives::Log,
-};
+use revm::{precompile::PrecompileOutput, primitives::Log};
 
 use crate::{
-    ArbPrecompileError, burn_all_revert, charge_precompile_gas, check_method_version,
+    ArbPrecompileError, ArbPrecompileResult, burn_all_revert, charge_precompile_gas,
+    check_method_version,
     gas::{COPY_WORD_GAS, WARM_SLOAD_GAS},
     init_precompile_gas,
     interfaces::IArbOwner,
@@ -39,12 +37,10 @@ pub const ARBOWNER_ADDRESS: Address = Address::new([
 ]);
 
 pub fn create_arbowner_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
-    DynPrecompile::new_stateful(PrecompileId::custom("arbowner"), move |input| {
-        handler(input, &ctx)
-    })
+    crate::arb_precompile("arbowner", move |input| handler(input, &ctx))
 }
 
-fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResult {
+fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> ArbPrecompileResult {
     let mut gas_used = 0u64;
     let gas_limit = input.gas;
     let data = input.data;
@@ -90,9 +86,7 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
         return delegate_call_revert;
     }
 
-    if let Err(e) = verify_owner(&mut input, &mut gas_used, ctx) {
-        return Err(e.into());
-    }
+    verify_owner(&mut input, &mut gas_used, ctx)?;
 
     let call = match IArbOwner::ArbOwnerCalls::abi_decode(data) {
         Ok(c) => c,
@@ -210,9 +204,9 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
 
         // L2 pricing setters
         Calls::setSpeedLimit(_) => match data.get(4..36) {
-            None => Err(ArbPrecompileError::empty_revert(gas_used).into()),
+            None => Err(ArbPrecompileError::empty_revert(gas_used)),
             Some(bytes) if U256::from_be_slice(bytes).is_zero() => {
-                Err(ArbPrecompileError::empty_revert(gas_used).into())
+                Err(ArbPrecompileError::empty_revert(gas_used))
             }
             Some(_) => handle_set_speed_limit(&mut input, &mut gas_used, ctx),
         },
@@ -226,9 +220,9 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
         }
         Calls::setMaxTxGasLimit(_) => handle_set_max_tx_gas_limit(&mut input, &mut gas_used, ctx),
         Calls::setL2GasPricingInertia(_) => match data.get(4..36) {
-            None => Err(ArbPrecompileError::empty_revert(gas_used).into()),
+            None => Err(ArbPrecompileError::empty_revert(gas_used)),
             Some(bytes) if U256::from_be_slice(bytes).is_zero() => {
-                Err(ArbPrecompileError::empty_revert(gas_used).into())
+                Err(ArbPrecompileError::empty_revert(gas_used))
             }
             Some(_) => handle_set_l2_pricing_inertia(&mut input, &mut gas_used, ctx),
         },
@@ -281,9 +275,9 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
                 return method_not_active_revert;
             }
             match read_u32_param(gas_used, data) {
-                Err(e) => Err(e.into()),
+                Err(e) => Err(e),
                 Ok(val) if val == 0 || val > 0xFF_FFFF => {
-                    Err(ArbPrecompileError::empty_revert(gas_used).into())
+                    Err(ArbPrecompileError::empty_revert(gas_used))
                 }
                 Ok(val) => {
                     write_stylus_param(&mut input, &mut gas_used, |p| p.ink_price = val, ctx)
@@ -532,21 +526,21 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
 
     let result = match result {
         Ok(output) => {
-            if output.reverted {
-                Ok(PrecompileOutput::new_reverted(0, output.bytes))
+            if output.is_revert() {
+                Ok(PrecompileOutput::revert(0, output.bytes, 0))
             } else {
                 let arbos_version = ctx.block.arbos_version;
                 if !is_read_only || arbos_version < 11 {
                     emit_owner_acts(&mut input, &selector, data);
                 }
-                Ok(PrecompileOutput::new(0, output.bytes))
+                Ok(PrecompileOutput::new(0, output.bytes, 0))
             }
         }
-        Err(_) => Ok(PrecompileOutput::new_reverted(0, Default::default())),
+        Err(_) => Ok(PrecompileOutput::revert(0, Default::default(), 0)),
     };
     // Over-budget reverts billing zero gas, not out-of-gas burning the forwarded amount.
     if gas_used > gas_limit {
-        return Ok(PrecompileOutput::new_reverted(0, Default::default()));
+        return Ok(PrecompileOutput::revert(0, Default::default(), 0));
     }
     result
 }
@@ -649,10 +643,11 @@ where
     .map_err(ArbPrecompileError::fatal)
 }
 
-fn field_read_output(gas_limit: u64, gas_used: u64, value: U256) -> PrecompileResult {
+fn field_read_output(gas_limit: u64, gas_used: u64, value: U256) -> ArbPrecompileResult {
     Ok(PrecompileOutput::new(
         gas_used.min(gas_limit),
         value.to_be_bytes::<32>().to_vec().into(),
+        0,
     ))
 }
 
@@ -662,7 +657,7 @@ fn handle_get_network_fee_account(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -681,7 +676,7 @@ fn handle_get_infra_fee_account(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -700,7 +695,7 @@ fn handle_get_filtered_funds_recipient(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -721,7 +716,7 @@ fn handle_set_network_fee_account(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let data = input.data;
     if data.len() < 36 {
         return burn_all_revert(input.gas);
@@ -744,6 +739,7 @@ fn handle_set_network_fee_account(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 
@@ -751,7 +747,7 @@ fn handle_set_infra_fee_account(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let data = input.data;
     if data.len() < 36 {
         return burn_all_revert(input.gas);
@@ -774,6 +770,7 @@ fn handle_set_infra_fee_account(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 
@@ -781,7 +778,7 @@ fn handle_set_brotli_compression_level(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let data = input.data;
     if data.len() < 36 {
         return burn_all_revert(input.gas);
@@ -801,14 +798,15 @@ fn handle_set_brotli_compression_level(
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
         Err(arbos::arbos_state::ArbosStateError::InvalidBrotliCompressionLevel) => {
-            return Err(ArbPrecompileError::empty_revert(*gas_used).into());
+            return Err(ArbPrecompileError::empty_revert(*gas_used));
         }
-        Err(e) => return Err(ArbPrecompileError::fatal(e).into()),
+        Err(e) => return Err(ArbPrecompileError::fatal(e)),
     }
     charge_precompile_gas(gas_used, write_cost(level == 0));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 
@@ -816,7 +814,7 @@ fn handle_set_filtered_funds_recipient(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let data = input.data;
     if data.len() < 36 {
         return burn_all_revert(input.gas);
@@ -841,6 +839,7 @@ fn handle_set_filtered_funds_recipient(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 
@@ -848,7 +847,7 @@ fn handle_schedule_upgrade(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let data = input.data;
     if data.len() < 68 {
         return burn_all_revert(input.gas);
@@ -872,6 +871,7 @@ fn handle_schedule_upgrade(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 
@@ -881,7 +881,7 @@ fn handle_set_speed_limit(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let data = input.data;
     if data.len() < 36 {
         return burn_all_revert(input.gas);
@@ -902,6 +902,7 @@ fn handle_set_speed_limit(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 
@@ -909,7 +910,7 @@ fn handle_set_l2_base_fee(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let data = input.data;
     if data.len() < 36 {
         return burn_all_revert(input.gas);
@@ -930,6 +931,7 @@ fn handle_set_l2_base_fee(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 
@@ -937,7 +939,7 @@ fn handle_set_min_l2_base_fee(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let data = input.data;
     if data.len() < 36 {
         return burn_all_revert(input.gas);
@@ -961,6 +963,7 @@ fn handle_set_min_l2_base_fee(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 
@@ -968,7 +971,7 @@ fn handle_set_max_block_gas_limit(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let data = input.data;
     if data.len() < 36 {
         return burn_all_revert(input.gas);
@@ -989,6 +992,7 @@ fn handle_set_max_block_gas_limit(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 
@@ -996,7 +1000,7 @@ fn handle_set_max_tx_gas_limit(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let data = input.data;
     if data.len() < 36 {
         return burn_all_revert(input.gas);
@@ -1024,6 +1028,7 @@ fn handle_set_max_tx_gas_limit(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 
@@ -1031,7 +1036,7 @@ fn handle_set_l2_pricing_inertia(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let data = input.data;
     if data.len() < 36 {
         return burn_all_revert(input.gas);
@@ -1052,6 +1057,7 @@ fn handle_set_l2_pricing_inertia(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 
@@ -1059,7 +1065,7 @@ fn handle_set_l2_backlog_tolerance(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let data = input.data;
     if data.len() < 36 {
         return burn_all_revert(input.gas);
@@ -1080,6 +1086,7 @@ fn handle_set_l2_backlog_tolerance(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 
@@ -1087,7 +1094,7 @@ fn handle_set_gas_backlog(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let data = input.data;
     if data.len() < 36 {
         return burn_all_revert(input.gas);
@@ -1108,6 +1115,7 @@ fn handle_set_gas_backlog(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 
@@ -1117,7 +1125,7 @@ fn handle_set_l1_equilibration_units(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let data = input.data;
     if data.len() < 36 {
         return burn_all_revert(input.gas);
@@ -1138,6 +1146,7 @@ fn handle_set_l1_equilibration_units(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 
@@ -1145,7 +1154,7 @@ fn handle_set_l1_inertia(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let data = input.data;
     if data.len() < 36 {
         return burn_all_revert(input.gas);
@@ -1166,6 +1175,7 @@ fn handle_set_l1_inertia(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 
@@ -1173,7 +1183,7 @@ fn handle_set_l1_pay_rewards_to(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let data = input.data;
     if data.len() < 36 {
         return burn_all_revert(input.gas);
@@ -1194,6 +1204,7 @@ fn handle_set_l1_pay_rewards_to(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 
@@ -1201,7 +1212,7 @@ fn handle_set_l1_per_unit_reward(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let data = input.data;
     if data.len() < 36 {
         return burn_all_revert(input.gas);
@@ -1222,6 +1233,7 @@ fn handle_set_l1_per_unit_reward(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 
@@ -1229,7 +1241,7 @@ fn handle_set_l1_price_per_unit(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let data = input.data;
     if data.len() < 36 {
         return burn_all_revert(input.gas);
@@ -1250,6 +1262,7 @@ fn handle_set_l1_price_per_unit(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 
@@ -1257,7 +1270,7 @@ fn handle_set_parent_gas_floor_per_token(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let data = input.data;
     if data.len() < 36 {
         return burn_all_revert(input.gas);
@@ -1278,6 +1291,7 @@ fn handle_set_parent_gas_floor_per_token(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 
@@ -1285,7 +1299,7 @@ fn handle_set_per_batch_gas_cost(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let data = input.data;
     if data.len() < 36 {
         return burn_all_revert(input.gas);
@@ -1309,6 +1323,7 @@ fn handle_set_per_batch_gas_cost(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 
@@ -1316,7 +1331,7 @@ fn handle_set_amortized_cost_cap_bips(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let data = input.data;
     if data.len() < 36 {
         return burn_all_revert(input.gas);
@@ -1337,6 +1352,7 @@ fn handle_set_amortized_cost_cap_bips(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 
@@ -1347,7 +1363,7 @@ fn handle_is_member(
     gas_used: &mut u64,
     kind: AddressSetKind,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let data = input.data;
     if data.len() < 36 {
         return burn_all_revert(input.gas);
@@ -1372,6 +1388,7 @@ fn handle_is_member(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         result.to_be_bytes::<32>().to_vec().into(),
+        0,
     ))
 }
 
@@ -1380,7 +1397,7 @@ fn handle_get_all_members(
     gas_used: &mut u64,
     kind: AddressSetKind,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     const MAX_MEMBERS: u64 = 65_536;
     load_arbos(input)?;
@@ -1408,6 +1425,7 @@ fn handle_get_all_members(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),
+        0,
     ))
 }
 
@@ -1415,7 +1433,7 @@ fn handle_add_chain_owner(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let data = input.data;
     if data.len() < 36 {
         return burn_all_revert(input.gas);
@@ -1445,6 +1463,7 @@ fn handle_add_chain_owner(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 
@@ -1452,7 +1471,7 @@ fn handle_remove_chain_owner(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let data = input.data;
     if data.len() < 36 {
         return burn_all_revert(input.gas);
@@ -1472,7 +1491,7 @@ fn handle_remove_chain_owner(
         .is_member(internals, addr)
         .map_err(ArbPrecompileError::fatal)?
     {
-        return Err(ArbPrecompileError::empty_revert(*gas_used).into());
+        return Err(ArbPrecompileError::empty_revert(*gas_used));
     }
     charge_precompile_gas(gas_used, STORAGE_READ_GAS);
     arb_state
@@ -1486,6 +1505,7 @@ fn handle_remove_chain_owner(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 
@@ -1495,7 +1515,7 @@ fn handle_release_l1_pricer_surplus_funds(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let data = input.data;
     if data.len() < 36 {
         return burn_all_revert(input.gas);
@@ -1527,6 +1547,7 @@ fn handle_release_l1_pricer_surplus_funds(
         return Ok(PrecompileOutput::new(
             (*gas_used).min(gas_limit),
             U256::ZERO.to_be_bytes::<32>().to_vec().into(),
+            0,
         ));
     }
 
@@ -1548,6 +1569,7 @@ fn handle_release_l1_pricer_surplus_funds(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         wei_to_transfer.to_be_bytes::<32>().to_vec().into(),
+        0,
     ))
 }
 
@@ -1558,7 +1580,7 @@ fn write_stylus_param(
     gas_used: &mut u64,
     mutate: impl FnOnce(&mut StylusParams),
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -1579,6 +1601,7 @@ fn write_stylus_param(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 
@@ -1587,7 +1610,7 @@ fn handle_set_activation_gas(
     gas_used: &mut u64,
     value: U256,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -1604,6 +1627,7 @@ fn handle_set_activation_gas(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 
@@ -1658,7 +1682,7 @@ fn handle_add_cache_manager(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let data = input.data;
     if data.len() < 36 {
         return burn_all_revert(input.gas);
@@ -1683,6 +1707,7 @@ fn handle_add_cache_manager(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 
@@ -1690,7 +1715,7 @@ fn handle_remove_cache_manager(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let data = input.data;
     if data.len() < 36 {
         return burn_all_revert(input.gas);
@@ -1710,7 +1735,7 @@ fn handle_remove_cache_manager(
         .is_member(internals, addr)
         .map_err(ArbPrecompileError::fatal)?
     {
-        return Err(ArbPrecompileError::empty_revert(*gas_used).into());
+        return Err(ArbPrecompileError::empty_revert(*gas_used));
     }
     charge_precompile_gas(gas_used, STORAGE_READ_GAS);
     arb_state
@@ -1721,6 +1746,7 @@ fn handle_remove_cache_manager(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 
@@ -1732,7 +1758,7 @@ fn handle_set_feature_time(
     gas_used: &mut u64,
     kind: FeatureTimeKind,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let data = input.data;
     if data.len() < 36 {
         return burn_all_revert(input.gas);
@@ -1760,6 +1786,7 @@ fn handle_set_feature_time(
         return Ok(PrecompileOutput::new(
             (*gas_used).min(gas_limit),
             Vec::new().into(),
+            0,
         ));
     }
 
@@ -1768,10 +1795,10 @@ fn handle_set_feature_time(
     if (stored > now + FEATURE_ENABLE_DELAY || stored == 0)
         && timestamp < now + FEATURE_ENABLE_DELAY
     {
-        return Err(ArbPrecompileError::empty_revert(*gas_used).into());
+        return Err(ArbPrecompileError::empty_revert(*gas_used));
     }
     if stored > now && stored <= now + FEATURE_ENABLE_DELAY && timestamp < stored {
-        return Err(ArbPrecompileError::empty_revert(*gas_used).into());
+        return Err(ArbPrecompileError::empty_revert(*gas_used));
     }
 
     write_feature_time(arb_state, internals, kind, timestamp)?;
@@ -1779,6 +1806,7 @@ fn handle_set_feature_time(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 
@@ -1798,7 +1826,7 @@ fn handle_add_to_set_with_feature_check(
     feature_kind: FeatureTimeKind,
     event_topic: Option<B256>,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let data = input.data;
     if data.len() < 36 {
         return burn_all_revert(input.gas);
@@ -1819,7 +1847,7 @@ fn handle_add_to_set_with_feature_check(
 
     let enabled_time = read_feature_time(arb_state, internals, feature_kind)?;
     if enabled_time == 0 || enabled_time > now {
-        return Err(ArbPrecompileError::empty_revert(*gas_used).into());
+        return Err(ArbPrecompileError::empty_revert(*gas_used));
     }
 
     address_set(arb_state, set_kind)
@@ -1838,6 +1866,7 @@ fn handle_add_to_set_with_feature_check(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 
@@ -1847,7 +1876,7 @@ fn handle_remove_from_set(
     set_kind: AddressSetKind,
     event_topic: Option<B256>,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let data = input.data;
     if data.len() < 36 {
         return burn_all_revert(input.gas);
@@ -1868,7 +1897,7 @@ fn handle_remove_from_set(
         .is_member(internals, addr)
         .map_err(ArbPrecompileError::fatal)?
     {
-        return Err(ArbPrecompileError::empty_revert(*gas_used).into());
+        return Err(ArbPrecompileError::empty_revert(*gas_used));
     }
     charge_precompile_gas(gas_used, STORAGE_READ_GAS);
     set.remove(internals, addr, arbos_version, gas_used)
@@ -1881,6 +1910,7 @@ fn handle_remove_from_set(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 
@@ -1892,7 +1922,7 @@ fn handle_set_gas_pricing_constraints(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let data = input.data;
     // Minimum: selector(4) + offset(32) + length(32) = 68 bytes
     if data.len() < 68 {
@@ -1925,7 +1955,7 @@ fn handle_set_gas_pricing_constraints(
     if (ARBOS_VERSION_MULTI_CONSTRAINT_FIX..ARBOS_VERSION_60).contains(&arbos_version)
         && (count as usize) > GAS_CONSTRAINTS_MAX_NUM
     {
-        return Err(ArbPrecompileError::empty_revert(*gas_used).into());
+        return Err(ArbPrecompileError::empty_revert(*gas_used));
     }
 
     for i in 0..count {
@@ -1941,7 +1971,7 @@ fn handle_set_gas_pricing_constraints(
             .unwrap_or(0);
 
         if target == 0 || window == 0 {
-            return Err(ArbPrecompileError::empty_revert(*gas_used).into());
+            return Err(ArbPrecompileError::empty_revert(*gas_used));
         }
 
         arb_state
@@ -1955,6 +1985,7 @@ fn handle_set_gas_pricing_constraints(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 
@@ -1964,13 +1995,14 @@ fn handle_set_multi_gas_pricing_constraints(
     clears_constraints: bool,
     gas_used: u64,
     gas_limit: u64,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     if !clears_constraints {
-        return Err(ArbPrecompileError::empty_revert(gas_used).into());
+        return Err(ArbPrecompileError::empty_revert(gas_used));
     }
     Ok(PrecompileOutput::new(
         gas_used.min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 
@@ -1980,7 +2012,7 @@ fn handle_set_chain_config(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let data = input.data;
     if data.len() < 68 {
         return burn_all_revert(input.gas);
@@ -2027,6 +2059,7 @@ fn handle_set_chain_config(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 
@@ -2034,7 +2067,7 @@ fn handle_set_calldata_price_increase(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let data = input.data;
     if data.len() < 36 {
         return burn_all_revert(input.gas);
@@ -2063,6 +2096,7 @@ fn handle_set_calldata_price_increase(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 
@@ -2070,7 +2104,7 @@ fn handle_set_collect_tips(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let data = input.data;
     if data.len() < 36 {
         return burn_all_revert(input.gas);
@@ -2094,6 +2128,7 @@ fn handle_set_collect_tips(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 

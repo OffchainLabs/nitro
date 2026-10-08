@@ -524,6 +524,8 @@ where
             blob_gas_used: None,
             excess_blob_gas: None,
             requests_hash: None,
+            block_access_list_hash: None,
+            slot_number: None,
         };
 
         let evm_env = self
@@ -576,6 +578,7 @@ where
             parent_beacon_block_root: None,
             ommers: &[],
             withdrawals: None,
+            slot_number: None,
             extra_data: exec_extra.into(),
         };
 
@@ -988,6 +991,8 @@ where
             blob_gas_used: None,
             excess_blob_gas: None,
             requests_hash: None,
+            block_access_list_hash: None,
+            slot_number: None,
         };
 
         let block = Block::<ArbTransactionSigned> {
