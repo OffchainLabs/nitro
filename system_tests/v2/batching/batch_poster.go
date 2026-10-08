@@ -1,7 +1,8 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
-// Package batching holds batch poster tests that post from the sequencer's consensus node.
+// Package batching holds tests of batches the sequencer's batch poster posts, and of batches
+// a scenario posts straight to the SequencerInbox.
 package batching
 
 import (
