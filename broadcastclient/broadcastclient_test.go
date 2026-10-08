@@ -1669,3 +1669,38 @@ func TestConnectWithBackoffOnRejectedHandshake(t *testing.T) {
 		})
 	}
 }
+
+func TestStopAndWaitDoesNotWaitForReadTimeout(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	config := wsbroadcastserver.DefaultTestBroadcasterConfig
+	config.Ping = 50 * time.Second
+	config.ClientTimeout = 150 * time.Second
+
+	privateKey, err := crypto.GenerateKey()
+	Require(t, err)
+	sequencerAddr := crypto.PubkeyToAddress(privateKey.PublicKey)
+	dataSigner := signature.DataSignerFromPrivateKey(privateKey)
+
+	feedErrChan := make(chan error, 10)
+	chainId := uint64(8742)
+	b := broadcaster.NewBroadcaster(func() *wsbroadcastserver.BroadcasterConfig { return &config }, chainId, feedErrChan, dataSigner)
+	Require(t, b.Initialize())
+	Require(t, b.Start(ctx))
+	defer b.StopAndWait()
+
+	clientConfig := DefaultTestConfig
+	clientConfig.Timeout = 30 * time.Second
+	broadcastClient, err := newTestBroadcastClient(clientConfig, b.ListenerAddr(), chainId, 0, nil, nil, feedErrChan, &sequencerAddr, t)
+	Require(t, err)
+	broadcastClient.Start(ctx)
+
+	awaitClientCount(t, b, 1, 10*time.Second)
+	start := time.Now()
+	broadcastClient.StopAndWait()
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("StopAndWait took %v on a quiet feed, want it not to wait for the %v read timeout", elapsed, clientConfig.Timeout)
+	}
+}

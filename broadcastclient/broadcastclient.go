@@ -454,6 +454,11 @@ func (bc *BroadcastClient) connect(ctx context.Context, nextSeqNum arbutil.Messa
 	}
 
 	bc.connMutex.Lock()
+	if bc.shuttingDown {
+		bc.connMutex.Unlock()
+		_ = conn.Close()
+		return nil, nil
+	}
 	bc.conn = conn
 	bc.compression = compressionNegotiated
 	bc.connMutex.Unlock()
@@ -626,16 +631,17 @@ func (bc *BroadcastClient) connectWithBackoff(ctx context.Context, backoff *reco
 
 func (bc *BroadcastClient) StopAndWait() {
 	log.Debug("closing broadcaster client connection")
-	bc.StopWaiter.StopAndWait()
+	// Cancel before closing so no reader starts after the close, and close before waiting so a blocked read returns.
+	bc.StopWaiter.StopOnly()
 	bc.connMutex.Lock()
-	defer bc.connMutex.Unlock()
-
 	if !bc.shuttingDown {
 		bc.shuttingDown = true
 		if bc.conn != nil {
 			_ = bc.conn.Close()
 		}
 	}
+	bc.connMutex.Unlock()
+	bc.StopWaiter.StopAndWait()
 }
 
 func (bc *BroadcastClient) isValidSignature(ctx context.Context, message *message.BroadcastFeedMessage) error {
