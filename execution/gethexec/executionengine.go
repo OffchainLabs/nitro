@@ -99,8 +99,7 @@ func (e *ErrFilteredDelayedMessage) Error() string {
 // that a transaction touched a filtered address and is not in the onchain filter.
 var ErrDelayedTxFiltered = errors.New("delayed transaction filtered")
 
-// transactionBroadcaster is the subset of transactionfeed.Server functionality used
-// by the execution engine to broadcast transactions as they are accepted.
+// transactionBroadcaster is the subset of transactionfeed.Server.
 type transactionBroadcaster interface {
 	BroadcastTransaction(msg *transactionfeed.TransactionFeedMessage)
 	BroadcastPGARoundEnd(msg *transactionfeed.PGARoundEndMessage)

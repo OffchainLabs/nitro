@@ -53,10 +53,7 @@ type TransactionFeedMessage struct {
 	Transaction IncludedTransaction `json:"transaction"`
 }
 
-// PGARoundEndMessage marks the end of a PGA round, which can be empty. The feed sends the
-// round's transactions and its PGARoundEnd while the block is still being built, so a block
-// attempt that fails or is retried repeats them under the same block_number. Consumers must
-// treat every message as delivered at least once.
+// PGARoundEndMessage marks the end of a PGA round, which can be empty.
 type PGARoundEndMessage struct {
 	Envelope
 	PGARound    uint64 `json:"pga_round"`

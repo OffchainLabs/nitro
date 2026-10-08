@@ -125,7 +125,6 @@ func (p *pgaTxOrderer) endSizeLimitedRound() {
 	p.mempool.ApplySizeLimitedRoundBoost()
 }
 
-// recordRoundEnd counts a round ending for the given reason and records its execute-phase duration.
 func (p *pgaTxOrderer) recordRoundEnd(reason *metrics.Counter) {
 	pgaRoundsCompletedCounter.Inc(1)
 	reason.Inc(1)
