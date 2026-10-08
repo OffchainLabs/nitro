@@ -21,12 +21,13 @@ use reth_chainspec::ChainSpec;
 use reth_evm::{ConfigureEvm, EvmEnv};
 use revm::{database::State, primitives::hardfork::SpecId};
 
+/// Per tx: `Ok(success)` if included (`false` if reverted), `Err(message)` if rejected.
 fn run_multi_tx_block(
     harness: &mut ArbosHarness,
     base_fee: u64,
     chain_id: u64,
     txs: Vec<arb_primitives::ArbTransactionSigned>,
-) -> Vec<bool> {
+) -> Vec<Result<bool, String>> {
     let chain_spec: Arc<ChainSpec> = Arc::new(ChainSpec::default());
     let cfg = ArbEvmConfig::new(chain_spec);
 
@@ -67,14 +68,19 @@ fn run_multi_tx_block(
             Ok(result) => {
                 let success = result.result.result.is_success();
                 executor.commit_transaction(result).expect("commit");
-                results.push(success);
+                results.push(Ok(success));
             }
-            Err(_) => results.push(false),
+            Err(err) => results.push(Err(err.to_string())),
         }
     }
 
     let _ = executor.finish().expect("finish");
     results
+}
+
+fn assert_rejected(result: &Result<bool, String>, msg: &str) {
+    let err = result.as_ref().expect_err("tx must be rejected");
+    assert!(err.contains(msg), "unexpected error: {err}");
 }
 
 #[test]
@@ -100,7 +106,7 @@ fn three_sequential_transfers_from_same_sender() {
         .collect();
     let results = run_multi_tx_block(&mut s.harness, s.base_fee, s.chain_id, txs);
 
-    assert_eq!(results, vec![true, true, true]);
+    assert_eq!(results, vec![Ok(true), Ok(true), Ok(true)]);
     assert_eq!(nonce_of(s.harness.state(), alice()), 3);
     assert_eq!(
         balance_of(s.harness.state(), RECIPIENT),
@@ -151,7 +157,7 @@ fn three_transfers_from_three_distinct_senders() {
     ];
     let results = run_multi_tx_block(&mut s.harness, s.base_fee, s.chain_id, txs);
 
-    assert_eq!(results, vec![true, true, true]);
+    assert_eq!(results, vec![Ok(true), Ok(true), Ok(true)]);
     assert_eq!(nonce_of(s.harness.state(), alice()), 1);
     assert_eq!(nonce_of(s.harness.state(), bob()), 1);
     assert_eq!(nonce_of(s.harness.state(), charlie()), 1);
@@ -191,8 +197,8 @@ fn nonce_skip_rejects_second_tx() {
     ];
     let results = run_multi_tx_block(&mut s.harness, s.base_fee, s.chain_id, txs);
 
-    assert!(results[0]);
-    assert!(!results[1]);
+    assert_eq!(results[0], Ok(true));
+    assert_rejected(&results[1], "nonce mismatch");
     assert_eq!(nonce_of(s.harness.state(), alice()), 1);
 }
 
@@ -239,9 +245,7 @@ fn revert_in_middle_does_not_block_subsequent_txs() {
     ];
     let results = run_multi_tx_block(&mut s.harness, s.base_fee, s.chain_id, txs);
 
-    assert!(results[0]);
-    assert!(!results[1]);
-    assert!(results[2]);
+    assert_eq!(results, [Ok(true), Ok(false), Ok(true)]);
     assert_eq!(nonce_of(s.harness.state(), alice()), 3);
     assert_eq!(
         balance_of(s.harness.state(), RECIPIENT),
@@ -272,7 +276,7 @@ fn many_small_transfers_in_one_block() {
         .collect();
     let results = run_multi_tx_block(&mut s.harness, s.base_fee, s.chain_id, txs);
 
-    assert!(results.iter().all(|&ok| ok));
+    assert!(results.iter().all(|r| matches!(r, Ok(true))));
     assert_eq!(nonce_of(s.harness.state(), alice()), N);
     assert_eq!(
         balance_of(s.harness.state(), RECIPIENT),
@@ -321,7 +325,7 @@ fn balance_drains_correctly_when_value_plus_gas_exceeds_balance_mid_block() {
     ];
     let results = run_multi_tx_block(&mut s.harness, s.base_fee, s.chain_id, txs);
 
-    let successes: usize = results.iter().filter(|&&ok| ok).count();
+    let successes: usize = results.iter().filter(|r| matches!(r, Ok(true))).count();
     assert!(
         (1..=2).contains(&successes),
         "expected 1 or 2 successes, got {successes}"
@@ -340,6 +344,30 @@ fn set_per_block_gas_limit(state: &mut State<EmptyDb>, limit: u64) {
         .l2_pricing_state
         .set_max_per_block_gas_limit(backend, limit)
         .expect("set per-block gas limit");
+}
+
+fn budget_scaffold(arbos_version: u64, per_block_gas_limit: u64) -> ExecutorScaffold {
+    let mut s = ExecutorScaffold::new();
+    s.harness = ArbosHarness::new()
+        .with_arbos_version(arbos_version)
+        .with_chain_id(CHAIN_ID)
+        .initialize();
+    s = s.with_funded(&[(alice(), U256::from(10u128 * ONE_ETH))]);
+    set_per_block_gas_limit(s.harness.state(), per_block_gas_limit);
+    s
+}
+
+fn alice_tx(nonce: u64, gas_limit: u64) -> ArbTransactionSigned {
+    sign_legacy(
+        CHAIN_ID,
+        nonce,
+        ONE_GWEI,
+        gas_limit,
+        TxKind::Call(RECIPIENT),
+        U256::from(ONE_ETH),
+        Bytes::new(),
+        alice_key(),
+    )
 }
 
 #[test]
@@ -488,139 +516,41 @@ fn deposit_counts_as_user_tx_for_pre_arbos_50_compute_gas_rejection() {
         s.chain_id,
         vec![deposit, oversized],
     );
-    assert_eq!(results, [true, false]);
+    assert_eq!(results[0], Ok(true));
+    assert_rejected(&results[1], "block gas limit reached");
     assert_eq!(balance_of(s.harness.state(), RECIPIENT), U256::ZERO);
     assert_eq!(balance_of(s.harness.state(), charlie()), send);
 }
 
 #[test]
 fn failed_user_tx_is_charged_tx_gas_against_the_block_budget() {
-    // Room for one TX_GAS charge, not two.
-    let per_block_gas_limit = 2 * TX_MIN_GAS - 1;
+    let mut s = budget_scaffold(30, 2 * TX_MIN_GAS - 1);
+    let txs = vec![alice_tx(5, TX_MIN_GAS), alice_tx(0, TX_MIN_GAS)];
+    let results = run_multi_tx_block(&mut s.harness, s.base_fee, s.chain_id, txs);
 
-    let mut s = ExecutorScaffold::new().with_funded(&[(alice(), U256::from(10u128 * ONE_ETH))]);
-    set_per_block_gas_limit(s.harness.state(), per_block_gas_limit);
-
-    let cfg = s.evm_config();
-    let env = s.evm_env();
-    let evm = cfg
-        .block_executor_factory()
-        .evm_factory()
-        .create_evm(s.harness.state(), env);
-    let exec_ctx = EthBlockExecutionCtx {
-        tx_count_hint: Some(2),
-        parent_hash: B256::ZERO,
-        parent_beacon_block_root: None,
-        ommers: &[],
-        withdrawals: None,
-        extra_data: vec![0u8; 32].into(),
-    };
-    let mut executor = cfg
-        .block_executor_factory()
-        .create_arb_executor(evm, exec_ctx, s.chain_id);
-    executor.apply_pre_execution_changes().expect("pre-exec");
-
-    let send = U256::from(ONE_ETH);
-    let transfer = |nonce: u64| {
-        sign_legacy(
-            s.chain_id,
-            nonce,
-            ONE_GWEI,
-            TX_MIN_GAS,
-            TxKind::Call(RECIPIENT),
-            send,
-            Bytes::new(),
-            alice_key(),
-        )
-    };
-
-    // Go charges TX_GAS to the block budget even for a tx that fails validation.
-    let err = executor
-        .execute_transaction_without_commit(recover(transfer(5)))
-        .expect_err("wrong-nonce transfer must be rejected");
-    assert!(
-        err.to_string().contains("nonce mismatch"),
-        "unexpected error: {err}"
-    );
-
-    let err = executor
-        .execute_transaction_without_commit(recover(transfer(0)))
-        .expect_err("transfer after a charged failure must be rejected");
-    assert!(
-        err.to_string().contains("block gas limit reached"),
-        "unexpected error: {err}"
-    );
-    let _ = executor.finish().expect("finish");
-
-    assert_eq!(balance_of(s.harness.state(), RECIPIENT), U256::ZERO);
+    assert_rejected(&results[0], "nonce mismatch");
+    assert_rejected(&results[1], "block gas limit reached");
     assert_eq!(nonce_of(s.harness.state(), alice()), 0);
+    assert_eq!(balance_of(s.harness.state(), RECIPIENT), U256::ZERO);
 }
 
 #[test]
-fn failed_user_tx_consumes_the_pre_arbos_50_first_user_tx_bypass() {
-    const ARBOS_VERSION: u64 = 30;
-    let per_block_gas_limit = 1_000_000;
+fn failed_user_tx_counts_as_processed_user_tx() {
+    let mut s = budget_scaffold(30, 1_000_000);
+    let txs = vec![alice_tx(5, TX_MIN_GAS), alice_tx(0, 2_000_000)];
+    let results = run_multi_tx_block(&mut s.harness, s.base_fee, s.chain_id, txs);
 
-    let mut s = ExecutorScaffold::new();
-    s.harness = ArbosHarness::new()
-        .with_arbos_version(ARBOS_VERSION)
-        .with_chain_id(CHAIN_ID)
-        .initialize();
-    s = s.with_funded(&[(alice(), U256::from(10u128 * ONE_ETH))]);
-    set_per_block_gas_limit(s.harness.state(), per_block_gas_limit);
-
-    let cfg = s.evm_config();
-    let env = s.evm_env();
-    let evm = cfg
-        .block_executor_factory()
-        .evm_factory()
-        .create_evm(s.harness.state(), env);
-    let exec_ctx = EthBlockExecutionCtx {
-        tx_count_hint: Some(2),
-        parent_hash: B256::ZERO,
-        parent_beacon_block_root: None,
-        ommers: &[],
-        withdrawals: None,
-        extra_data: vec![0u8; 32].into(),
-    };
-    let mut executor = cfg
-        .block_executor_factory()
-        .create_arb_executor(evm, exec_ctx, s.chain_id);
-    executor.apply_pre_execution_changes().expect("pre-exec");
-
-    let send = U256::from(ONE_ETH);
-    let transfer = |nonce: u64, gas_limit: u64| {
-        sign_legacy(
-            s.chain_id,
-            nonce,
-            ONE_GWEI,
-            gas_limit,
-            TxKind::Call(RECIPIENT),
-            send,
-            Bytes::new(),
-            alice_key(),
-        )
-    };
-
-    let err = executor
-        .execute_transaction_without_commit(recover(transfer(5, TX_MIN_GAS)))
-        .expect_err("wrong-nonce transfer must be rejected");
-    assert!(
-        err.to_string().contains("nonce mismatch"),
-        "unexpected error: {err}"
-    );
-
-    // The failed tx still increments Go's processed user-tx count, so before ArbOS 50 the next
-    // tx doesn't get the first-user-tx exemption from the compute-gas check.
-    let err = executor
-        .execute_transaction_without_commit(recover(transfer(0, per_block_gas_limit)))
-        .expect_err("oversized transfer after a counted failure must be rejected");
-    assert!(
-        err.to_string().contains("block gas limit reached"),
-        "unexpected error: {err}"
-    );
-    let _ = executor.finish().expect("finish");
-
-    assert_eq!(balance_of(s.harness.state(), RECIPIENT), U256::ZERO);
+    assert_rejected(&results[0], "nonce mismatch");
+    assert_rejected(&results[1], "block gas limit reached");
     assert_eq!(nonce_of(s.harness.state(), alice()), 0);
+    assert_eq!(balance_of(s.harness.state(), RECIPIENT), U256::ZERO);
+}
+
+#[test]
+fn oversized_first_user_tx_is_included() {
+    let mut s = budget_scaffold(30, 1_000_000);
+    let txs = vec![alice_tx(0, 2_000_000)];
+    let results = run_multi_tx_block(&mut s.harness, s.base_fee, s.chain_id, txs);
+
+    assert_eq!(results, [Ok(true)]);
 }
