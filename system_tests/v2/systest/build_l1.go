@@ -100,7 +100,7 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 	}
 
 	deployParams := rollupDeployParamsFor(t, ctx, spec, l1.info, l1.client)
-	addresses, initMsg := deployRollup(t, ctx, l1.info, l1.client, chainConfig, wasmModuleRoot, deployParams)
+	addresses, initMsg := deployRollup(t, ctx, l1.info, l1.client, chainConfig, wasmModuleRoot, deployParams, overrides.RollupConfig)
 
 	seqTxOpts, dataSigner := sequencerCredentials(ctx, l1.info)
 	e := newEnv(t, ctx, spec)
@@ -226,8 +226,7 @@ const (
 	fastConfirmPeriodBlocks = 45818
 )
 
-// rollupDeployParams are the two deploy fields fast confirmation sets. A
-// general hatch over rollupgen.Config is NIT-5795.
+// rollupDeployParams are the two deploy fields fast confirmation sets.
 type rollupDeployParams struct {
 	ConfirmPeriodBlocks   uint64
 	AnyTrustFastConfirmer common.Address
@@ -266,6 +265,7 @@ func deployRollup(
 	chainConfig *params.ChainConfig,
 	wasmModuleRoot common.Hash,
 	deployParams rollupDeployParams,
+	cfgOverrides []func(*rollupgen.Config),
 ) (*chaininfo.RollupAddresses, *arbostypes.ParsedInitMessage) {
 	t.Helper()
 
@@ -325,6 +325,9 @@ func deployRollup(
 		// own blocks decay that to 1 wei, which zeroes every L1 data cost ArbOS charges.
 		DataCostEstimate: new(big.Int).Set(arbostypes.DefaultInitialL1BaseFee),
 	}
+	for _, f := range cfgOverrides {
+		f(&cfg)
+	}
 
 	boldAddresses, err := setup.DeployFullRollupStack(
 		ctx,
@@ -332,7 +335,7 @@ func deployRollup(
 		&rollupOwnerOpts,
 		parentInfo.GetAddress("Sequencer"),
 		cfg,
-		setup.RollupStackConfig{UseBlobs: true, MinimumAssertionPeriod: 0},
+		setup.RollupStackConfig{UseBlobs: true, MinimumAssertionPeriod: cfg.MinimumAssertionPeriod.Int64()},
 	)
 	if err != nil {
 		t.Fatalf("DeployFullRollupStack: %v", err)

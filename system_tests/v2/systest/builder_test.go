@@ -13,6 +13,7 @@ import (
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/execution/gethexec"
+	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
 	"github.com/offchainlabs/nitro/statetransfer"
 	"github.com/offchainlabs/nitro/util/containers"
 )
@@ -168,6 +169,7 @@ func TestOverridesRegisterOnBuilder(t *testing.T) {
 	WithNodeConfigOverride(func(*arbnode.Config) {})(b)
 	WithStackConfigOverride(func(*node.Config) {})(b)
 	WithChainConfigOverride(func(*params.ChainConfig) {})(b)
+	WithRollupConfigOverride(func(*rollupgen.Config) {})(b)
 	if got := len(b.execOverrides); got != 1 {
 		t.Errorf("execOverrides: got %d, want 1", got)
 	}
@@ -180,6 +182,17 @@ func TestOverridesRegisterOnBuilder(t *testing.T) {
 	if got := len(b.chainConfigOverrides); got != 1 {
 		t.Errorf("chainConfigOverrides: got %d, want 1", got)
 	}
+	if got := len(b.rollupConfigOverrides); got != 1 {
+		t.Errorf("rollupConfigOverrides: got %d, want 1", got)
+	}
+}
+
+func TestValidateRejectsRollupConfigOverrideWithoutParentChain(t *testing.T) {
+	mustPanic(t, "WithRollupConfigOverride requires a parent chain", func() {
+		b := newBuilder()
+		WithRollupConfigOverride(func(*rollupgen.Config) {})(b)
+		b.validate()
+	})
 }
 
 func TestValidateRejectsMinAboveMax(t *testing.T) {

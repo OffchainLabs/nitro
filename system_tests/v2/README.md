@@ -171,6 +171,7 @@ they are used.
 | `builder.Build2ndNode(...)` | `WithMultiNode()`, `env.Follower()` |
 | `builder.WithTakeOwnership(false)`, `builder.takeOwnership = false` | `WithoutChainOwner()` |
 | `builder.execConfig`, `nodeConfig`, `chainConfig`, `l2StackConfig` | `WithExecConfigOverride`, `WithNodeConfigOverride`, `WithChainConfigOverride`, `WithStackConfigOverride` |
+| `WithDelayBuffer`, `WithAnchoredGenesisAssertion`, a `MinimumAssertionPeriod` in `RollupStackConfig` | `WithRollupConfigOverride` |
 | `WithArbOSVersion`, `RequireScheme`, `WithDatabase` | `WithArbOS`, `WithStateScheme`, `WithDBEngine` |
 | `builder.L2Info`, `builder.L2.Client`, `builder.L1Info`, `builder.L1.Client` | `env.L2.Info`, `env.L2.Client`, `env.L1.Info`, `env.L1.Client` |
 | `builder.L2.ConsensusNode`, `builder.L2.ExecNode` | `env.L2.Consensus`, `env.L2.ExecNode` |
