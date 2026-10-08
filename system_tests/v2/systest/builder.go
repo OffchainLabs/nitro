@@ -51,6 +51,7 @@ type builder struct {
 	addressFilter    bool
 
 	validation           bool
+	validator            validatorKind
 	chainTipRecorder     bool
 	fastConfirm          FastConfirmMode
 	followerExec         string
@@ -110,6 +111,9 @@ func (b *builder) validate() {
 	}
 	if b.validation && b.topology == TopologyL2Only {
 		panic("systest: WithValidation requires a parent chain")
+	}
+	if b.validator == validatorArbitrator && !b.validates() {
+		panic("systest: WithArbitratorValidation requires a validating node")
 	}
 	if b.chainTipRecorder && !b.validates() {
 		panic("systest: WithChainTipBlockRecorder requires a validating node")
@@ -222,7 +226,7 @@ func (b *builder) mergeParams(sp scheduleParams) {
 }
 
 // weight is the scheduler-slot cost: topology-derived, floored to weightMax
-// when the run validates (JIT validation saturates a core) or has a second follower.
+// when the run validates (validation saturates cores) or has a second follower.
 func (b *builder) weight() weight {
 	if b.validates() || len(b.followers) > 1 {
 		return weightMax
@@ -251,6 +255,7 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		AddressFilter:    b.addressFilter,
 		arbOSInit:        b.arbOSInit,
 		Validate:         b.validation,
+		validator:        b.validator,
 		ChainTipRecorder: b.usesChainTipRecorder(),
 		FastConfirm:      b.fastConfirm,
 		FollowerExec:     b.followerExec,

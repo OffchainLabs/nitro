@@ -49,6 +49,7 @@ import (
 	"github.com/offchainlabs/nitro/util/headerreader"
 	"github.com/offchainlabs/nitro/util/signature"
 	"github.com/offchainlabs/nitro/util/testhelpers"
+	"github.com/offchainlabs/nitro/util/testhelpers/externall1"
 	"github.com/offchainlabs/nitro/validator/server_common"
 )
 
@@ -329,7 +330,7 @@ func setupL1WithRollupAddresses(
 	}
 	nodeConfig.BatchPoster.DataPoster.MaxMempoolTransactions = 18
 	// The external harness registers its process cleanup directly on the test.
-	fork := resolveExternalL1Fork(t)
+	fork := externall1.ResolveFork(t)
 	extL1 := CreateExternalL1(t, ctx, ExternalL1Params{Fork: fork})
 	l1info, l1client = extL1.Info, extL1.Client
 

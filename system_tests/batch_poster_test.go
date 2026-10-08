@@ -33,6 +33,7 @@ import (
 	"github.com/offchainlabs/nitro/solgen/go/bridgegen"
 	"github.com/offchainlabs/nitro/solgen/go/upgrade_executorgen"
 	"github.com/offchainlabs/nitro/util/redisutil"
+	"github.com/offchainlabs/nitro/util/testhelpers/externall1"
 )
 
 func TestBatchPosterParallel(t *testing.T) {
@@ -671,7 +672,7 @@ func TestBatchPosterDelayBufferDontForceNonDelayedMessages(t *testing.T) {
 }
 
 func TestParentChainNonEIP7623(t *testing.T) {
-	if resolveExternalL1Fork(t) >= forks.Amsterdam {
+	if externall1.ResolveFork(t) >= forks.Amsterdam {
 		t.Skip("the EIP-7623 auto-detection probe is not maintained for Amsterdam parent chains")
 	}
 	ctx, cancel := context.WithCancel(context.Background())

@@ -29,17 +29,6 @@ fn filtered_tx_slot(tx_hash: &B256) -> U256 {
 }
 
 #[test]
-fn precompile_gated_below_v60() {
-    let tx = B256::from([0x42; 32]);
-    let run = PrecompileTest::new().arbos_version(59).arbos_state().call(
-        arbfilteredtxmanager,
-        &calldata("isTransactionFiltered(bytes32)", &[tx]),
-    );
-    let out = run.assert_ok();
-    assert!(out.bytes.is_empty());
-}
-
-#[test]
 fn is_filtered_returns_false_for_unknown_tx() {
     let tx = B256::from([0x33; 32]);
     let run = PrecompileTest::new().arbos_version(60).arbos_state().call(

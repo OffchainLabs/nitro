@@ -6,20 +6,26 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 version.workspace = true
-description = "revm Database answering from a preimage oracle: the replay binary's state reads."
+description = "Reading a block's state by hash alone through a preimage oracle, and the revm Database view of it for replay.wasm."
+
+[features]
+# Exposes the trie builders and the content-addressed walker used to check that
+# a recorded preimage set is sufficient. Native-only; tests just need it.
+test-utils = ["dep:alloy-rpc-types-eth"]
 
 [dependencies]
-alloy-primitives = { workspace = true, features = ["std"] }
-alloy-trie = { workspace = true }
+alloy-consensus = { workspace = true }
+alloy-primitives = { workspace = true, features = ["std", "rlp"] }
+alloy-rlp = { workspace = true }
+alloy-rpc-types-eth = { workspace = true, optional = true }
+alloy-trie = { workspace = true, features = ["ethereum"] }
+arb-da-provider = { workspace = true }
 arb-wavmio = { workspace = true }
-mel0-chain-storage = { workspace = true }
 revm = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-alloy-consensus = { workspace = true }
-alloy-rlp = { workspace = true }
-mel0-chain-storage = { workspace = true, features = ["test-utils"] }
+alloy-rpc-types-eth = { workspace = true }
 
 [lints]
 workspace = true
