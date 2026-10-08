@@ -131,12 +131,14 @@ func stepJob(name, cond, run string, enabled map[string]bool) (job ciJob, ok boo
 	if i < 0 || i+1 == len(args) || !slices.Contains(splitCSV(args[i+1]), "systest") {
 		return ciJob{}, false, nil
 	}
-	m := inputExpr.FindStringSubmatch(cond)
-	if m == nil {
-		return ciJob{}, false, fmt.Errorf("%s: unmodeled step condition %q", name, cond)
-	}
-	if !enabled[m[1]] {
-		return ciJob{}, false, nil
+	if cond != "" {
+		m := inputExpr.FindStringSubmatch(cond)
+		if m == nil {
+			return ciJob{}, false, fmt.Errorf("%s: unmodeled step condition %q", name, cond)
+		}
+		if !enabled[m[1]] {
+			return ciJob{}, false, nil
+		}
 	}
 	var systestArgs []string
 	scheme, race, runPattern := StateSchemeHash, false, ""
@@ -362,6 +364,9 @@ jobs:
         if: inputs.run-systest
         run: >-
           gotestsum.sh --tags systest --run '^TestOther$'
+      - name: unconditional
+        run: >-
+          gotestsum.sh --tags systest
 `)
 	writeFile(t, filepath.Join(dir, "suite.yml"), `
 jobs:
@@ -383,8 +388,8 @@ jobs:
 	for _, j := range jobs {
 		names = append(names, j.name)
 	}
-	if !slices.Equal(names, []string{"main", "race", "reth"}) {
-		t.Fatalf("jobs %v, want main, race, reth", names)
+	if !slices.Equal(names, []string{"main", "race", "reth", "unconditional"}) {
+		t.Fatalf("jobs %v, want main, race, reth, unconditional", names)
 	}
 	if !slices.Equal(jobs[0].params.MatrixStates, []StateScheme{StateSchemeHash, StateSchemePath}) {
 		t.Errorf("main matrix %v", jobs[0].params.MatrixStates)
