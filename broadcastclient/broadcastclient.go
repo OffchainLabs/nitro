@@ -29,7 +29,6 @@ import (
 
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/broadcaster/message"
-	"github.com/offchainlabs/nitro/util"
 	"github.com/offchainlabs/nitro/util/contracts"
 	"github.com/offchainlabs/nitro/util/signature"
 	"github.com/offchainlabs/nitro/util/stopwaiter"
@@ -150,7 +149,7 @@ type BroadcastClient struct {
 	conn        net.Conn
 	compression bool
 
-	retryCount atomic.Int64
+	dialCount atomic.Int64
 
 	shuttingDown                    bool
 	confirmedSequenceNumberListener chan arbutil.MessageIndex
@@ -213,16 +212,34 @@ func withJitter(d time.Duration) time.Duration {
 }
 
 type reconnectBackoff struct {
-	current time.Duration
+	current      time.Duration
+	failingSince time.Time
 }
 
 func (b *reconnectBackoff) next(initial, maximum time.Duration) time.Duration {
+	if b.failingSince.IsZero() {
+		b.failingSince = time.Now()
+	}
 	first := b.current == 0
 	b.current = nextReconnectBackoff(b.current, initial, maximum)
 	if first {
 		return rand.N(b.current)
 	}
 	return withJitter(b.current)
+}
+
+func (b *reconnectBackoff) failingFor() time.Duration {
+	if b.failingSince.IsZero() {
+		return 0
+	}
+	return time.Since(b.failingSince)
+}
+
+func (b *reconnectBackoff) failureLogLevel() func(string, ...interface{}) {
+	if b.failingFor() >= reconnectErrorThreshold {
+		return log.Error
+	}
+	return log.Warn
 }
 
 func (b *reconnectBackoff) wait(ctx context.Context, initial, maximum time.Duration) error {
@@ -282,23 +299,11 @@ func (bc *BroadcastClient) Start(ctxIn context.Context) {
 	}
 	bc.LaunchThread(func(ctx context.Context) {
 		var backoff reconnectBackoff
-		errHandler := util.NewEphemeralErrorHandler(reconnectErrorThreshold, "", 0)
-		for {
-			earlyFrameData, err := bc.connect(ctx, bc.nextSeqNum)
-			if isFatalConnectError(err) {
-				bc.reportFatalConnectError(ctx, err)
-				return
-			}
-			if err == nil {
-				bc.startBackgroundReader(earlyFrameData)
-				break
-			}
-			errHandler.LogLevel(err, log.Warn)("failed connect to sequencer broadcast, waiting and retrying", "url", bc.websocketUrl, "err", err)
-			config := bc.config()
-			if err := backoff.wait(ctx, config.ReconnectInitialBackoff, config.ReconnectMaximumBackoff); err != nil {
-				return
-			}
+		earlyFrameData, err := bc.connectWithBackoff(ctx, &backoff)
+		if err != nil {
+			return
 		}
+		bc.startBackgroundReader(earlyFrameData, &backoff)
 	})
 }
 
@@ -453,12 +458,10 @@ func (bc *BroadcastClient) connect(ctx context.Context, nextSeqNum arbutil.Messa
 	return earlyFrameData, nil
 }
 
-func (bc *BroadcastClient) startBackgroundReader(earlyFrameData io.Reader) {
+func (bc *BroadcastClient) startBackgroundReader(earlyFrameData io.Reader, backoff *reconnectBackoff) {
 	bc.LaunchThread(func(ctx context.Context) {
 		connected := false
 		sourcesDisconnectedGauge.Inc(1)
-		var backoff reconnectBackoff
-		errHandler := util.NewEphemeralErrorHandler(reconnectErrorThreshold, "", 0)
 		flateReader := wsbroadcastserver.NewFlateReader()
 		connectedAt := time.Now()
 		lastConnectionResetByPeerErrorTime := time.Now().Add(-2 * time.Minute)
@@ -481,7 +484,7 @@ func (bc *BroadcastClient) startBackgroundReader(earlyFrameData io.Reader) {
 				if strings.Contains(err.Error(), "i/o timeout") {
 					log.Error("Server connection timed out without receiving data", "url", bc.websocketUrl, "err", err)
 				} else if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-					log.Warn("readData returned EOF", "url", bc.websocketUrl, "opcode", int(op), "err", err)
+					backoff.failureLogLevel()("readData returned EOF", "url", bc.websocketUrl, "opcode", int(op), "failingFor", backoff.failingFor(), "err", err)
 				} else if strings.Contains(err.Error(), "connection reset by peer") {
 					logLevel := log.Warn
 					if time.Since(lastConnectionResetByPeerErrorTime) <= time.Minute {
@@ -503,7 +506,7 @@ func (bc *BroadcastClient) startBackgroundReader(earlyFrameData io.Reader) {
 				if err := backoff.wait(ctx, config.ReconnectInitialBackoff, config.ReconnectMaximumBackoff); err != nil {
 					return
 				}
-				earlyFrameData, err = bc.retryConnect(ctx, errHandler)
+				earlyFrameData, err = bc.connectWithBackoff(ctx, backoff)
 				if err != nil {
 					return
 				}
@@ -513,7 +516,6 @@ func (bc *BroadcastClient) startBackgroundReader(earlyFrameData io.Reader) {
 			// Pings count as reads, so a server that accepts and then drops clients would otherwise reset the backoff on every connection.
 			if time.Since(connectedAt) >= minimumHealthyConnection {
 				backoff.reset()
-				errHandler.Reset()
 			}
 
 			if msg != nil {
@@ -580,8 +582,8 @@ func (bc *BroadcastClient) startBackgroundReader(earlyFrameData io.Reader) {
 	})
 }
 
-func (bc *BroadcastClient) GetRetryCount() int64 {
-	return bc.retryCount.Load()
+func (bc *BroadcastClient) GetDialCount() int64 {
+	return bc.dialCount.Load()
 }
 
 func (bc *BroadcastClient) isShuttingDown() bool {
@@ -590,10 +592,9 @@ func (bc *BroadcastClient) isShuttingDown() bool {
 	return bc.shuttingDown
 }
 
-func (bc *BroadcastClient) retryConnect(ctx context.Context, errHandler *util.EphemeralErrorHandler) (io.Reader, error) {
-	var backoff reconnectBackoff
+func (bc *BroadcastClient) connectWithBackoff(ctx context.Context, backoff *reconnectBackoff) (io.Reader, error) {
 	for {
-		bc.retryCount.Add(1)
+		bc.dialCount.Add(1)
 		earlyFrameData, err := bc.connect(ctx, bc.nextSeqNum)
 		if err == nil {
 			return earlyFrameData, nil
@@ -605,7 +606,7 @@ func (bc *BroadcastClient) retryConnect(ctx context.Context, errHandler *util.Ep
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		errHandler.LogLevel(err, log.Warn)("failed to reconnect to sequencer feed, waiting and retrying", "url", bc.websocketUrl, "err", err)
+		backoff.failureLogLevel()("failed to connect to sequencer feed, waiting and retrying", "url", bc.websocketUrl, "failingFor", backoff.failingFor(), "err", err)
 		config := bc.config()
 		if err := backoff.wait(ctx, config.ReconnectInitialBackoff, config.ReconnectMaximumBackoff); err != nil {
 			return nil, err
