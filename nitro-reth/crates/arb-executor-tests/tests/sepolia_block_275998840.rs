@@ -3,8 +3,8 @@
 //! Replays Sepolia block 275,998,840 (v60) — a StartBlock InternalTx then a
 //! Stylus program call that runs fully out of gas — and asserts the sender's net
 //! charge and the network fee account both match canonical. The header base fee
-//! sits above the floor, so the v60 multi-dimensional gas refund is active; this
-//! pins the deferred per-slot refund emitted past the out-of-gas check.
+//! sits above the floor, so the v60 refund is active. This pins the deferred
+//! per-slot refund emitted past the out-of-gas check.
 
 #[cfg(target_arch = "x86_64")]
 #[unsafe(no_mangle)]
@@ -22,10 +22,7 @@ use alloy_evm::{
 };
 use alloy_primitives::{Address, B256, Bytes, Signature, U256, address, b256, hex};
 use arb_alloy_consensus::tx::ArbInternalTx;
-use arb_evm::{
-    config::ArbEvmConfig,
-    multi_gas::{MultiGasInspector, MultiGasSink},
-};
+use arb_evm::config::ArbEvmConfig;
 use arb_primitives::{ArbTransactionSigned, signed_tx::ArbTypedTransaction};
 use arb_storage::{set_account_code, set_account_nonce, write_storage_at};
 use arb_test_utils::{ArbosHarness, EmptyDb};
@@ -288,12 +285,7 @@ fn sepolia_275998840_stylus_oog_refund_matches_canonical() {
         Arc::new(block_ctx),
     )));
 
-    let sink = MultiGasSink::default();
-    let evm = evm_factory.create_evm_with_inspector(
-        harness.state(),
-        env,
-        MultiGasInspector::with_sink(sink.clone()),
-    );
+    let evm = evm_factory.create_evm(harness.state(), env);
     let exec_ctx = EthBlockExecutionCtx {
         tx_count_hint: Some(2),
         parent_hash: PARENT_HASH,
@@ -305,7 +297,6 @@ fn sepolia_275998840_stylus_oog_refund_matches_canonical() {
     let mut executor = cfg
         .block_executor_factory()
         .create_arb_executor(evm, exec_ctx, CHAIN_ID);
-    executor.set_multi_gas_sink(sink);
     executor.arb_ctx.block_timestamp = BLOCK_TIMESTAMP;
     executor.arb_ctx.basefee = U256::from(HEADER_BASE_FEE);
     executor.arb_ctx.l2_block_number = BLOCK_NUMBER;

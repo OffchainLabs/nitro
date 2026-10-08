@@ -125,8 +125,9 @@ type Spec struct {
 	arbOSInit *params.ArbOSInit
 	// l1GenesisOverrides merges into the external L1's genesis chain config.
 	l1GenesisOverrides map[string]any
-	// Validate requests block validation (JIT) for this node.
-	Validate bool
+	// Validate requests block validation for this node.
+	Validate  bool
+	validator validatorKind
 	// ChainTipRecorder puts every validating node on the chain-tip block recorder. A validating
 	// path cell always has it, because the legacy recorder requires hash.
 	ChainTipRecorder bool

@@ -13,6 +13,7 @@ import (
 	"os"
 	"regexp"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +23,7 @@ import (
 	"github.com/ethereum/go-ethereum/log"
 
 	"github.com/offchainlabs/nitro/util/colors"
+	testflag "github.com/offchainlabs/nitro/util/testhelpers/flag"
 )
 
 // Fail a test should an error occur
@@ -190,4 +192,18 @@ func InitTestLog(t *testing.T, level slog.Level) *LogHandler {
 	glogger.Verbosity(level)
 	log.SetDefault(log.NewLogger(glogger))
 	return handler
+}
+
+// InitDefaultTestLog replaces the root logger with a stderr logger at the --test_loglevel level.
+func InitDefaultTestLog() {
+	if *testflag.LogLevelFlag != "" {
+		logLevel, err := strconv.ParseInt(*testflag.LogLevelFlag, 10, 32)
+		if err != nil || logLevel > int64(log.LevelCrit) {
+			log.Warn("-test_loglevel exists but out of bound, ignoring", "logLevel", *testflag.LogLevelFlag, "max", log.LvlTrace)
+			return
+		}
+		glogger := log.NewGlogHandler(log.NewTerminalHandler(os.Stderr, false))
+		glogger.Verbosity(slog.Level(logLevel))
+		log.SetDefault(log.NewLogger(glogger))
+	}
 }

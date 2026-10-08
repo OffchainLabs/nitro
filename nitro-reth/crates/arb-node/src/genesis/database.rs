@@ -121,13 +121,14 @@ mod tests {
     use reth_db_common::init::init_genesis;
     use reth_node_core::{args::DatadirArgs, dirs::PlatformPath};
     use reth_primitives_traits::SealedHeader;
-    use reth_tasks::{RuntimeBuilder, RuntimeConfig};
     use serde_json::json;
 
     use super::*;
     use crate::{
         args::RollupArgs,
-        genesis::{ArbOSInit, GenesisSource},
+        genesis::{
+            ArbOSInit, GenesisSource, resolve_chain_spec as resolve_chain_spec_from_sources,
+        },
     };
 
     fn chain_config(max_uncompressed_batch_size: u64) -> ChainConfig {
@@ -151,10 +152,9 @@ mod tests {
         )
         .expect("data directory");
         let data_dir = ChainPath::new(path, Chain::from(421614), DatadirArgs::default());
-        let chain_spec = ArbChainSpec::pending(chain_config(0)).expect("pending chain spec");
-        let runtime = RuntimeBuilder::new(RuntimeConfig::default())
-            .build()
-            .expect("runtime");
+        let chain_spec =
+            ArbChainSpec::pending(chain_config(0), Default::default()).expect("pending chain spec");
+        let runtime = Runtime::test();
 
         let resolved = resolve_chain_spec(
             &chain_spec,
@@ -179,10 +179,9 @@ mod tests {
 
     #[test]
     fn missing_genesis_header_requires_uninitialized_database() {
-        let runtime = RuntimeBuilder::new(RuntimeConfig::default())
-            .build()
-            .expect("runtime");
-        let chain_spec = ArbChainSpec::pending(chain_config(0)).expect("pending chain spec");
+        let runtime = Runtime::test();
+        let chain_spec =
+            ArbChainSpec::pending(chain_config(0), Default::default()).expect("pending chain spec");
         for has_static_files_directory in [false, true] {
             for is_genesis_initialized in [false, true] {
                 let temp = tempfile::tempdir().expect("temporary directory");
@@ -226,8 +225,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn validates_chain_specs_against_initialized_database() {
+    #[tokio::test]
+    async fn validates_chain_specs_against_initialized_database() {
         let temp = tempfile::tempdir().expect("temporary directory");
         let path = PlatformPath::<DataDirPath>::from_str(
             temp.path().to_str().expect("UTF-8 temporary path"),
@@ -250,9 +249,7 @@ mod tests {
             )
             .expect("stored chain spec"),
         );
-        let runtime = RuntimeBuilder::new(RuntimeConfig::default())
-            .build()
-            .expect("runtime");
+        let runtime = Runtime::test();
         let database_args = DatabaseArguments::default();
         let provider_factory = ProviderFactory::<
             NodeTypesWithDBAdapter<ArbNode, reth_db::DatabaseEnv>,
@@ -272,15 +269,17 @@ mod tests {
 
         let mut supplied_config = stored_config.clone();
         supplied_config.prague_time = Some(1);
-        let supplied_spec =
-            Arc::new(ArbChainSpec::pending(supplied_config).expect("pending chain spec"));
-        let resolution = crate::genesis::resolve_chain_spec(
+        let supplied_spec = Arc::new(
+            ArbChainSpec::pending(supplied_config, Default::default()).expect("pending chain spec"),
+        );
+        let resolution = resolve_chain_spec_from_sources(
             &supplied_spec,
             &RollupArgs::default(),
             &data_dir,
             database_args.clone(),
             runtime.clone(),
         )
+        .await
         .expect("resolve initialized database");
         assert_eq!(resolution.source, GenesisSource::Database);
         let resolved = resolution.chain_spec;
@@ -289,13 +288,14 @@ mod tests {
         assert_eq!(resolved.chain_config().prague_time, Some(1));
 
         for supplied_spec in [&stored_spec, &resolved] {
-            let resolution = crate::genesis::resolve_chain_spec(
+            let resolution = resolve_chain_spec_from_sources(
                 supplied_spec,
                 &RollupArgs::default(),
                 &data_dir,
                 database_args.clone(),
                 runtime.clone(),
             )
+            .await
             .expect("validate resolved chain spec");
             assert!(Arc::ptr_eq(&resolution.chain_spec, supplied_spec));
             assert_eq!(resolution.source, GenesisSource::ChainSpec);
@@ -309,7 +309,10 @@ mod tests {
         ] {
             for is_pending in [false, true] {
                 let supplied_spec = if is_pending {
-                    Arc::new(ArbChainSpec::pending(config.clone()).expect("pending chain spec"))
+                    Arc::new(
+                        ArbChainSpec::pending(config.clone(), Default::default())
+                            .expect("pending chain spec"),
+                    )
                 } else {
                     ArbChainSpec::from_stored_genesis(
                         config.clone(),
@@ -317,13 +320,14 @@ mod tests {
                     )
                     .expect("resolved chain spec")
                 };
-                let error = crate::genesis::resolve_chain_spec(
+                let error = resolve_chain_spec_from_sources(
                     &supplied_spec,
                     &RollupArgs::default(),
                     &data_dir,
                     database_args.clone(),
                     runtime.clone(),
                 )
+                .await
                 .expect_err("incompatible chain config must be rejected");
                 assert!(format!("{error:#}").contains(expected_error));
             }
@@ -346,11 +350,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn validates_empty_and_malformed_stored_chain_configs() {
-        let runtime = RuntimeBuilder::new(RuntimeConfig::default())
-            .build()
-            .expect("runtime");
+    #[tokio::test]
+    async fn validates_empty_and_malformed_stored_chain_configs() {
+        let runtime = Runtime::test();
         for serialized_length in [0u64, 1] {
             let temp = tempfile::tempdir().expect("temporary directory");
             let path = PlatformPath::<DataDirPath>::from_str(
@@ -417,7 +419,10 @@ mod tests {
             ] {
                 for is_pending in [false, true] {
                     let supplied_spec = if is_pending {
-                        Arc::new(ArbChainSpec::pending(config.clone()).expect("pending chain spec"))
+                        Arc::new(
+                            ArbChainSpec::pending(config.clone(), Default::default())
+                                .expect("pending chain spec"),
+                        )
                     } else {
                         ArbChainSpec::from_stored_genesis(
                             config.clone(),
@@ -425,13 +430,14 @@ mod tests {
                         )
                         .expect("resolved chain spec")
                     };
-                    let result = crate::genesis::resolve_chain_spec(
+                    let result = resolve_chain_spec_from_sources(
                         &supplied_spec,
                         &RollupArgs::default(),
                         &data_dir,
                         database_args.clone(),
                         runtime.clone(),
-                    );
+                    )
+                    .await;
                     let expected_error = expected_error
                         .or((serialized_length != 0).then_some("invalid ArbOS chain config"));
                     if let Some(expected_error) = expected_error {
