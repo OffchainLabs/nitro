@@ -2,10 +2,11 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use std::io::{self, Cursor, Read};
 
-use alloy_primitives::{Address, B256, Bytes, U256};
+use alloy_primitives::{Address, B256, Bytes, U256, keccak256};
 use alloy_rlp::{
     Decodable, Encodable, RlpDecodable, RlpEncodable, bytes::BufMut, length_of_length,
 };
+use tracing::warn;
 
 use crate::{
     rlp::NilList,
@@ -204,6 +205,72 @@ impl L1IncomingMessage {
         buf.extend_from_slice(&self.l2_msg);
         buf
     }
+
+    /// Whether this batch posting report still needs its gas fields computed.
+    pub fn is_batch_gas_fields_missing(&self) -> bool {
+        if self.header.kind != L1_MESSAGE_TYPE_BATCH_POSTING_REPORT {
+            return false;
+        }
+        self.batch_data_stats.is_none() || self.legacy_batch_gas_cost.is_none()
+    }
+
+    /// Recomputes `legacy_batch_gas_cost` from `batch_data_stats`, clearing it
+    /// when there are no stats.
+    pub fn reset_legacy_cost_from_batch_stats(&mut self) {
+        self.legacy_batch_gas_cost = self.batch_data_stats.as_ref().map(legacy_cost_for_stats);
+    }
+
+    /// Fills `batch_data_stats` and `legacy_batch_gas_cost` for a batch
+    /// posting report by fetching the reported batch and computing its stats.
+    ///
+    /// The fetched bytes must keccak-hash to the report's `data_hash`.
+    /// Messages that are not batch posting reports, or already carry both
+    /// fields, are left untouched.
+    pub fn fill_in_batch_gas_fields(
+        &mut self,
+        mut fetcher: impl FnMut(u64) -> io::Result<Vec<u8>>,
+    ) -> io::Result<()> {
+        if !self.is_batch_gas_fields_missing() {
+            return Ok(());
+        }
+        if self.batch_data_stats.is_none() {
+            let fields = parse_batch_posting_report_fields(&self.l2_msg).map_err(|e| {
+                io::Error::new(
+                    e.kind(),
+                    format!("failed to parse batch posting report: {e}"),
+                )
+            })?;
+            let batch_data = match fetcher(fields.batch_number) {
+                Ok(data) => data,
+                Err(e) => {
+                    if self.legacy_batch_gas_cost.is_none() {
+                        return Err(io::Error::new(
+                            e.kind(),
+                            format!("failed to fetch batch mentioned by batch posting report: {e}"),
+                        ));
+                    }
+                    // Pre-arbos50 the legacy cost alone suffices, so an
+                    // already-priced message survives a failed fetch; post-50
+                    // the executor rejects the missing stats itself.
+                    warn!("Failed reading batch data for filling message - leaving stats empty");
+                    return Ok(());
+                }
+            };
+            let got_hash = keccak256(&batch_data);
+            if got_hash != fields.data_hash {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "batch fetcher returned incorrect data hash {got_hash} (wanted {} for batch {})",
+                        fields.data_hash, fields.batch_number
+                    ),
+                ));
+            }
+            self.batch_data_stats = Some(get_data_stats(&batch_data));
+        }
+        self.reset_legacy_cost_from_batch_stats();
+        Ok(())
+    }
 }
 
 /// Parses an L1 incoming message from raw bytes.
@@ -364,4 +431,120 @@ pub struct BatchPostingReportFields {
     pub batch_number: u64,
     pub l1_base_fee_estimate: U256,
     pub extra_gas: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The wire body of a batch posting report naming `data_hash` and
+    /// `batch_number`.
+    fn report_body(data_hash: B256, batch_number: u64) -> Vec<u8> {
+        let mut body = Vec::new();
+        body.extend_from_slice(&U256::from(12_345u64).to_be_bytes::<32>()); // timestamp
+        body.extend_from_slice(Address::repeat_byte(0xaa).as_slice()); // poster
+        body.extend_from_slice(data_hash.as_slice());
+        body.extend_from_slice(&U256::from(batch_number).to_be_bytes::<32>());
+        body.extend_from_slice(&U256::from(7u64).to_be_bytes::<32>()); // l1 base fee estimate
+        body
+    }
+
+    /// A batch posting report referencing `batch` as batch number 5.
+    fn report_msg(batch: &[u8]) -> L1IncomingMessage {
+        let mut msg = L1IncomingMessage::default();
+        msg.header.kind = L1_MESSAGE_TYPE_BATCH_POSTING_REPORT;
+        msg.l2_msg = report_body(keccak256(batch), 5).into();
+        msg
+    }
+
+    #[test]
+    fn fill_computes_stats_and_legacy_cost() {
+        let batch = b"some batch bytes \x00\x00 with zeros".to_vec();
+        let mut msg = report_msg(&batch);
+
+        msg.fill_in_batch_gas_fields(|batch_num| {
+            assert_eq!(batch_num, 5);
+            Ok(batch.clone())
+        })
+        .expect("fill");
+
+        let stats = msg.batch_data_stats.expect("stats filled");
+        assert_eq!(stats.length, batch.len() as u64);
+        assert_eq!(
+            stats.non_zeros,
+            batch.iter().filter(|&&b| b != 0).count() as u64
+        );
+        assert_eq!(
+            msg.legacy_batch_gas_cost,
+            Some(legacy_cost_for_stats(&stats))
+        );
+    }
+
+    #[test]
+    fn fill_rejects_wrong_batch_hash() {
+        let mut msg = report_msg(b"the real batch");
+        let err = msg
+            .fill_in_batch_gas_fields(|_| Ok(b"not the real batch".to_vec()))
+            .expect_err("hash mismatch");
+        assert!(err.to_string().contains("incorrect data hash"));
+    }
+
+    #[test]
+    fn fill_ignores_non_report_messages() {
+        let mut msg = L1IncomingMessage::default();
+        msg.header.kind = L1_MESSAGE_TYPE_L2_MESSAGE;
+        msg.fill_in_batch_gas_fields(|_| panic!("fetcher must not run"))
+            .expect("no-op fill");
+        assert!(msg.batch_data_stats.is_none());
+        assert!(msg.legacy_batch_gas_cost.is_none());
+    }
+
+    #[test]
+    fn fill_skips_already_filled_messages() {
+        let batch = b"batch".to_vec();
+        let mut msg = report_msg(&batch);
+        let stats = get_data_stats(&batch);
+        msg.batch_data_stats = Some(stats);
+        msg.legacy_batch_gas_cost = Some(42); // deliberately not recomputed
+
+        msg.fill_in_batch_gas_fields(|_| panic!("fetcher must not run"))
+            .expect("no-op fill");
+        assert_eq!(msg.legacy_batch_gas_cost, Some(42));
+    }
+
+    #[test]
+    fn fill_fetch_failure_without_legacy_cost_errors() {
+        let mut msg = report_msg(b"batch");
+        let err = msg
+            .fill_in_batch_gas_fields(|_| Err(io::Error::other("unavailable")))
+            .expect_err("fetch failure");
+        assert!(err.to_string().contains("failed to fetch batch"));
+    }
+
+    #[test]
+    fn fill_fetch_failure_with_legacy_cost_is_absorbed() {
+        let mut msg = report_msg(b"batch");
+        msg.legacy_batch_gas_cost = Some(42);
+
+        msg.fill_in_batch_gas_fields(|_| Err(io::Error::other("unavailable")))
+            .expect("absorbed fetch failure");
+        assert!(msg.batch_data_stats.is_none());
+        assert_eq!(msg.legacy_batch_gas_cost, Some(42));
+    }
+
+    #[test]
+    fn fill_overwrites_stale_legacy_cost_on_successful_fetch() {
+        let batch = b"batch".to_vec();
+        let mut msg = report_msg(&batch);
+        msg.legacy_batch_gas_cost = Some(42); // stale: disagrees with the batch
+
+        msg.fill_in_batch_gas_fields(|_| Ok(batch.clone()))
+            .expect("fill");
+
+        let stats = msg.batch_data_stats.expect("stats filled");
+        assert_eq!(stats, get_data_stats(&batch));
+        let recomputed = legacy_cost_for_stats(&stats);
+        assert_ne!(recomputed, 42);
+        assert_eq!(msg.legacy_batch_gas_cost, Some(recomputed));
+    }
 }

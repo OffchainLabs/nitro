@@ -1197,21 +1197,23 @@ dependencies = [
 ]
 
 [[package]]
-name = "arb-math"
-version = "0.1.5"
-
-[[package]]
-name = "arb-mel"
+name = "arb-inbox"
 version = "0.1.5"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
  "arb-da-provider",
+ "arbos-types",
  "brotli 0.1.0",
+ "num_enum",
  "thiserror 2.0.18",
  "tokio",
  "tracing",
 ]
+
+[[package]]
+name = "arb-math"
+version = "0.1.5"
 
 [[package]]
 name = "arb-node"
@@ -1382,12 +1384,16 @@ dependencies = [
  "alloy-consensus",
  "alloy-primitives",
  "arb-crypto",
+ "arb-da-provider",
+ "arb-inbox",
  "arb-replay-abi",
  "arb-stylus",
  "arb-wavmio",
  "arbos",
+ "arbos-types",
  "brotli 0.1.0",
  "caller-env",
+ "tokio",
  "wasmer",
  "wat",
 ]
@@ -1653,6 +1659,7 @@ version = "0.1.5"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
+ "tracing",
 ]
 
 [[package]]
