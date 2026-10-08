@@ -32,7 +32,7 @@ use alloy_evm::{
 };
 use alloy_primitives::{Address, B256, U256, address, b256};
 use arb_alloy_consensus::tx::ArbInternalTx;
-use arb_evm::config::ArbEvmConfig;
+use arb_evm::{TryCommitTransaction, config::ArbEvmConfig};
 use arb_primitives::{
     ArbTransactionSigned,
     arbos_versions::{HISTORY_STORAGE_ADDRESS, HISTORY_STORAGE_CODE_ARBITRUM},
@@ -246,7 +246,7 @@ fn v60_internal_tx_start_block_writes_canonical_slots() {
     let result = executor
         .execute_transaction_without_commit(recovered)
         .expect("execute internal tx");
-    executor.commit_transaction(result).expect("commit");
+    executor.try_commit_transaction(result).expect("commit");
     let _ = executor.finish().expect("finish");
 
     let eip2935 = read_slot(

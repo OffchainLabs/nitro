@@ -26,7 +26,7 @@ use alloy_evm::{
 use alloy_primitives::{Address, B256, Bytes, U256, keccak256};
 use alloy_rpc_types_eth::BlockNumberOrTag;
 use arb_evm::{
-    ArbBlockExecutor, ArbEvm, ArbReceiptBuilder,
+    ArbBlockExecutor, ArbEvm, ArbReceiptBuilder, TryCommitTransaction,
     block_producer::{
         BlockProducerError, ProducedBlock, augment_bundle_from_cache, delete_empty_accounts,
         execute_and_commit_tx, filter_unchanged_storage,
@@ -1130,7 +1130,7 @@ where
                 with_trace_buffer(|| executor.execute_transaction_without_commit(recovered));
             match exec_outcome {
                 Ok(result) => {
-                    let commit_result = executor.commit_transaction(result);
+                    let commit_result = executor.try_commit_transaction(result);
                     match commit_result {
                         Ok(_) => {
                             self.engine_metrics
@@ -1529,7 +1529,7 @@ fn drain_scheduled_txs(
             }
         };
 
-        let commit_result = executor.commit_transaction(retry_result);
+        let commit_result = executor.try_commit_transaction(retry_result);
         if let Err(err) = commit_result {
             warn!(
                 target: "block_producer",
