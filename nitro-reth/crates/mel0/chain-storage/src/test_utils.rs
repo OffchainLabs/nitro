@@ -25,7 +25,7 @@ pub const MEL_CONFIG: Address = Address::repeat_byte(0xcf);
 pub const SEQUENCER_ACCS: [u64; 2] = [0xa1, 0xa2];
 pub const DELAYED_ACCS: [u64; 1] = [0xd1];
 
-/// The storage word `value` as [`AccumulatorReader`](crate::AccumulatorReader)
+/// The storage word `value` as [`ParentChainState`](crate::ParentChainState)
 /// returns it.
 pub fn word(value: u64) -> B256 {
     B256::from(U256::from(value))

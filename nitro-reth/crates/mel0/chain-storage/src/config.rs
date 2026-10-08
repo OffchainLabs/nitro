@@ -16,7 +16,7 @@ use alloy_primitives::{Address, B256};
 use arb_chain_state::{BlockStateDb, PreimageResolver, StorageReadError};
 
 use crate::{
-    accumulator::AccumulatorReader,
+    parent_chain::ParentChainState,
     slots::{MEL_CONFIG_BRIDGE_SLOT, slot},
 };
 
@@ -65,7 +65,7 @@ pub fn bridge_address<R: PreimageResolver>(
     Ok(Address::from_word(B256::from(word)))
 }
 
-impl<R: PreimageResolver> AccumulatorReader<R> {
+impl<R: PreimageResolver> ParentChainState<R> {
     /// [`open`](Self::open), with the Bridge proven out of the MEL config
     /// contract at `config` rather than handed in: the shape a replay uses,
     /// given only the host's block hash and config address. One database
@@ -265,7 +265,7 @@ mod tests {
         ));
     }
 
-    /// Each misconfiguration stops [`AccumulatorReader::open_via_config`]
+    /// Each misconfiguration stops [`ParentChainState::open_via_config`]
     /// before a Bridge is read, exactly as it stops [`bridge_address`].
     #[test]
     fn opening_via_an_absent_config_is_an_error() {
@@ -273,7 +273,7 @@ mod tests {
         let (mut preimages, block_hash) = record_config(&fixture, MISSING);
 
         let err =
-            AccumulatorReader::open_via_config(&mut preimages, block_hash, MISSING).unwrap_err();
+            ParentChainState::open_via_config(&mut preimages, block_hash, MISSING).unwrap_err();
 
         assert_eq!(
             err,
@@ -290,7 +290,7 @@ mod tests {
         let (mut preimages, block_hash) = record_config(&fixture, MEL_CONFIG);
 
         let err =
-            AccumulatorReader::open_via_config(&mut preimages, block_hash, MEL_CONFIG).unwrap_err();
+            ParentChainState::open_via_config(&mut preimages, block_hash, MEL_CONFIG).unwrap_err();
 
         assert_eq!(
             err,
@@ -302,7 +302,7 @@ mod tests {
     fn opening_via_the_config_without_a_header_preimage_is_an_error() {
         let block_hash = B256::repeat_byte(0x42);
 
-        let err = AccumulatorReader::open_via_config(&mut Preimages::new(), block_hash, MEL_CONFIG)
+        let err = ParentChainState::open_via_config(&mut Preimages::new(), block_hash, MEL_CONFIG)
             .unwrap_err();
 
         assert!(matches!(
@@ -320,7 +320,7 @@ mod tests {
         let (mut preimages, block_hash) = record_config(&fixture, MEL_CONFIG);
 
         let err =
-            AccumulatorReader::open_via_config(&mut preimages, block_hash, MEL_CONFIG).unwrap_err();
+            ParentChainState::open_via_config(&mut preimages, block_hash, MEL_CONFIG).unwrap_err();
 
         assert!(matches!(
             &err,

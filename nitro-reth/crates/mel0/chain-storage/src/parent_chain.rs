@@ -30,7 +30,7 @@ pub struct AccumulatorRequest<'a> {
 impl AccumulatorRequest<'_> {
     /// Every Bridge slot the request touches: both lengths, then the delayed
     /// elements, then the sequencer elements. A recording of exactly these is
-    /// what [`AccumulatorReader::read`] needs to answer the same request.
+    /// what [`ParentChainState::read`] needs to answer the same request.
     pub fn slots(&self) -> Vec<B256> {
         let mut slots = Vec::with_capacity(2 + self.delayed.len() + self.sequencer.len());
         slots.push(slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT));
@@ -66,17 +66,17 @@ pub struct AccumulatorReads {
     pub sequencer_accs: BTreeMap<u64, B256>,
 }
 
-/// Reads the Bridge's accumulators as of one block, from preimages alone.
+/// One parent-chain block's state, read from preimages alone.
 ///
 /// Open over `&mut preimages` natively, or a host-io resolver in the machine.
 #[derive(Debug)]
-pub struct AccumulatorReader<R> {
+pub struct ParentChainState<R> {
     db: BlockStateDb<R>,
     bridge: Address,
     storage_root: B256,
 }
 
-impl<R: PreimageResolver> AccumulatorReader<R> {
+impl<R: PreimageResolver> ParentChainState<R> {
     /// Resolves the header and the Bridge's storage root, ready to read.
     pub fn open(resolver: R, block_hash: B256, bridge: Address) -> Result<Self, StorageReadError> {
         Self::from_db(BlockStateDb::open(resolver, block_hash)?, bridge)
@@ -212,18 +212,18 @@ mod tests {
         };
         let (mut preimages, block_hash) = record_slots(&fixture, BRIDGE, &request.slots());
 
-        let mut reader = AccumulatorReader::open(&mut preimages, block_hash, BRIDGE).unwrap();
+        let mut state = ParentChainState::open(&mut preimages, block_hash, BRIDGE).unwrap();
 
-        assert_eq!(reader.batch_count().unwrap(), SEQUENCER_ACCS.len() as u64);
-        assert_eq!(reader.delayed_count().unwrap(), DELAYED_ACCS.len() as u64);
+        assert_eq!(state.batch_count().unwrap(), SEQUENCER_ACCS.len() as u64);
+        assert_eq!(state.delayed_count().unwrap(), DELAYED_ACCS.len() as u64);
         for (i, acc) in SEQUENCER_ACCS.iter().enumerate() {
-            assert_eq!(reader.sequencer_acc(i as u64).unwrap(), word(*acc));
+            assert_eq!(state.sequencer_acc(i as u64).unwrap(), word(*acc));
         }
         for (i, acc) in DELAYED_ACCS.iter().enumerate() {
-            assert_eq!(reader.delayed_acc(i as u64).unwrap(), word(*acc));
+            assert_eq!(state.delayed_acc(i as u64).unwrap(), word(*acc));
         }
 
-        // Independent oracle, against the fixture's root not the reader's.
+        // Independent oracle, against the fixture's root rather than the state's.
         let nodes = keccak_bucket(&preimages);
         let storage_root = fixture.storage_root(BRIDGE);
         assert_slot_proven(
@@ -264,10 +264,10 @@ mod tests {
         );
 
         let mut via_config =
-            AccumulatorReader::open_via_config(&mut preimages, block_hash, MEL_CONFIG).unwrap();
+            ParentChainState::open_via_config(&mut preimages, block_hash, MEL_CONFIG).unwrap();
         let (bridge, storage_root) = (via_config.bridge(), via_config.storage_root());
         let reads = via_config.read(request).unwrap();
-        let mut direct = AccumulatorReader::open(&mut preimages, block_hash, BRIDGE).unwrap();
+        let mut direct = ParentChainState::open(&mut preimages, block_hash, BRIDGE).unwrap();
 
         assert_eq!(bridge, BRIDGE);
         assert_eq!(storage_root, direct.storage_root());
@@ -306,7 +306,7 @@ mod tests {
         };
         let (mut preimages, block_hash) = record_slots(&fixture, BRIDGE, &request.slots());
 
-        let reads = AccumulatorReader::open(&mut preimages, block_hash, BRIDGE)
+        let reads = ParentChainState::open(&mut preimages, block_hash, BRIDGE)
             .unwrap()
             .read(request)
             .unwrap();
@@ -345,10 +345,10 @@ mod tests {
             .slots(),
         );
 
-        let mut reader = AccumulatorReader::open(&mut preimages, block_hash, BRIDGE).unwrap();
+        let mut state = ParentChainState::open(&mut preimages, block_hash, BRIDGE).unwrap();
 
-        assert_eq!(reader.sequencer_acc(past_seq).unwrap(), B256::ZERO);
-        assert_eq!(reader.delayed_acc(past_delayed).unwrap(), B256::ZERO);
+        assert_eq!(state.sequencer_acc(past_seq).unwrap(), B256::ZERO);
+        assert_eq!(state.delayed_acc(past_delayed).unwrap(), B256::ZERO);
         let nodes = keccak_bucket(&preimages);
         let storage_root = fixture.storage_root(BRIDGE);
         assert_proven(
@@ -384,26 +384,26 @@ mod tests {
             .slots(),
         );
 
-        let mut reader = AccumulatorReader::open(&mut preimages, block_hash, MISSING).unwrap();
+        let mut state = ParentChainState::open(&mut preimages, block_hash, MISSING).unwrap();
 
-        assert_eq!(reader.storage_root(), EMPTY_ROOT_HASH);
-        assert_eq!(reader.batch_count().unwrap(), 0);
-        assert_eq!(reader.delayed_count().unwrap(), 0);
-        assert_eq!(reader.sequencer_acc(0).unwrap(), B256::ZERO);
-        assert_eq!(reader.delayed_acc(0).unwrap(), B256::ZERO);
+        assert_eq!(state.storage_root(), EMPTY_ROOT_HASH);
+        assert_eq!(state.batch_count().unwrap(), 0);
+        assert_eq!(state.delayed_count().unwrap(), 0);
+        assert_eq!(state.sequencer_acc(0).unwrap(), B256::ZERO);
+        assert_eq!(state.delayed_acc(0).unwrap(), B256::ZERO);
     }
 
     #[test]
-    fn the_reader_accepts_a_flat_keccak_map() {
+    fn the_state_accepts_a_flat_keccak_map() {
         let fixture = bridge_fixture();
         let (preimages, block_hash) =
             record_slots(&fixture, BRIDGE, &AccumulatorRequest::default().slots());
         let mut bucket = keccak_bucket(&preimages);
 
-        let mut reader = AccumulatorReader::open(&mut bucket, block_hash, BRIDGE).unwrap();
+        let mut state = ParentChainState::open(&mut bucket, block_hash, BRIDGE).unwrap();
 
-        assert_eq!(reader.batch_count().unwrap(), SEQUENCER_ACCS.len() as u64);
-        assert_eq!(reader.state_root(), fixture.state_root());
+        assert_eq!(state.batch_count().unwrap(), SEQUENCER_ACCS.len() as u64);
+        assert_eq!(state.state_root(), fixture.state_root());
     }
 
     #[test]
@@ -428,12 +428,12 @@ mod tests {
             "the storage trie's root node was recorded"
         );
 
-        // The account proof is intact, so the reader opens ...
-        let mut reader = AccumulatorReader::open(&mut preimages, block_hash, BRIDGE).unwrap();
+        // The account proof is intact, so the state opens ...
+        let mut state = ParentChainState::open(&mut preimages, block_hash, BRIDGE).unwrap();
         // ... but nothing under the storage root can be settled.
         for result in [
-            reader.batch_count().map(|_| ()),
-            reader.sequencer_acc(0).map(|_| ()),
+            state.batch_count().map(|_| ()),
+            state.sequencer_acc(0).map(|_| ()),
         ] {
             assert!(matches!(
                 &result,
@@ -458,7 +458,7 @@ mod tests {
             "the state trie's root node was recorded"
         );
 
-        let err = AccumulatorReader::open(&mut preimages, block_hash, BRIDGE).unwrap_err();
+        let err = ParentChainState::open(&mut preimages, block_hash, BRIDGE).unwrap_err();
 
         assert!(matches!(
             &err,
@@ -494,7 +494,7 @@ mod tests {
         let (mut preimages, block_hash) =
             preimages_with_state_leaf(leaf_trie_node_of(keccak256(BRIDGE), vec![0xc0]));
 
-        let err = AccumulatorReader::open(&mut preimages, block_hash, BRIDGE).unwrap_err();
+        let err = ParentChainState::open(&mut preimages, block_hash, BRIDGE).unwrap_err();
 
         assert!(matches!(
             err,
@@ -529,8 +529,8 @@ mod tests {
         let (mut preimages, block_hash) =
             preimages_with_storage_leaf(leaf_trie_node_of(keccak256(length_slot), vec![0xc0]));
 
-        let mut reader = AccumulatorReader::open(&mut preimages, block_hash, BRIDGE).unwrap();
-        let err = reader.batch_count().unwrap_err();
+        let mut state = ParentChainState::open(&mut preimages, block_hash, BRIDGE).unwrap();
+        let err = state.batch_count().unwrap_err();
 
         assert!(matches!(
             err,
@@ -548,10 +548,10 @@ mod tests {
         let (mut preimages, block_hash) =
             preimages_with_storage_leaf(leaf_trie_node_of(keccak256(length_slot), value));
 
-        let mut reader = AccumulatorReader::open(&mut preimages, block_hash, BRIDGE).unwrap();
+        let mut state = ParentChainState::open(&mut preimages, block_hash, BRIDGE).unwrap();
 
         assert!(matches!(
-            reader.batch_count().unwrap_err(),
+            state.batch_count().unwrap_err(),
             StorageReadError::MalformedStorageLeaf { slot, .. } if slot == length_slot
         ));
     }
@@ -565,8 +565,8 @@ mod tests {
             alloy_rlp::encode(U256::from(9)),
         ));
 
-        let mut reader = AccumulatorReader::open(&mut preimages, block_hash, BRIDGE).unwrap();
+        let mut state = ParentChainState::open(&mut preimages, block_hash, BRIDGE).unwrap();
 
-        assert_eq!(reader.batch_count().unwrap(), 9);
+        assert_eq!(state.batch_count().unwrap(), 9);
     }
 }

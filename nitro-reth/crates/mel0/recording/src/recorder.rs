@@ -4,7 +4,7 @@
 
 use alloy_primitives::{Address, B256};
 use arb_chain_state::{Preimages, record_preimage};
-use mel0_chain_storage::{AccumulatorReader, AccumulatorReads, AccumulatorRequest};
+use mel0_chain_storage::{AccumulatorReads, AccumulatorRequest, ParentChainState};
 
 use crate::{
     RecordingError,
@@ -53,7 +53,7 @@ pub async fn read_and_record_bridge_accumulators<P: ParentChainProofReader>(
     record_trie_storage_proof(&mut recorded, &header, bridge, &slots, &proof)?;
 
     // Answer from the recording, as a replay would, so the two cannot disagree.
-    let reads = AccumulatorReader::open(&mut recorded, block_hash, bridge)
+    let reads = ParentChainState::open(&mut recorded, block_hash, bridge)
         .and_then(|mut replay| replay.read(request))
         .map_err(RecordingError::ReadBack)?;
 
@@ -343,7 +343,7 @@ mod tests {
     }
 
     /// Every request shape a replay can ask for, recorded and then read back
-    /// through the reader. The recorder answers from its own recording, so
+    /// through [`ParentChainState`]. The recorder answers from its own recording, so
     /// these assert the values rather than that the two agree.
     #[tokio::test]
     async fn a_replay_reads_back_every_request_shape() {
@@ -442,7 +442,7 @@ mod tests {
             .unwrap_or_else(|err| panic!("{}: recording failed: {err}", case.name));
 
             let replayed =
-                AccumulatorReader::open(&mut preimages, block_hash(&fixture), case.bridge)
+                ParentChainState::open(&mut preimages, block_hash(&fixture), case.bridge)
                     .and_then(|mut replay| replay.read(request))
                     .unwrap_or_else(|err| panic!("{}: replay failed: {err}", case.name));
 
@@ -483,7 +483,7 @@ mod tests {
         .await
         .unwrap();
 
-        let replayed = AccumulatorReader::open(&mut preimages, block_hash(&fixture), BRIDGE)
+        let replayed = ParentChainState::open(&mut preimages, block_hash(&fixture), BRIDGE)
             .and_then(|mut replay| replay.read(request))
             .unwrap();
 
@@ -794,7 +794,7 @@ mod tests {
         .await
         .unwrap();
 
-        let replayed = AccumulatorReader::open(&mut preimages, block_hash(&fixture), BRIDGE)
+        let replayed = ParentChainState::open(&mut preimages, block_hash(&fixture), BRIDGE)
             .unwrap()
             .read(AccumulatorRequest {
                 delayed: &[2],
@@ -848,7 +848,7 @@ mod tests {
         .unwrap();
 
         let mut replay =
-            AccumulatorReader::open(&mut preimages, block_hash(&fixture), BRIDGE).unwrap();
+            ParentChainState::open(&mut preimages, block_hash(&fixture), BRIDGE).unwrap();
 
         assert_eq!(replay.batch_count().unwrap(), BATCH_COUNT);
         // The element's own leaf is what was never recorded, not some earlier
