@@ -457,6 +457,12 @@ func TestCICoverageFindings(t *testing.T) {
 			jobs:  []ciJob{main},
 		},
 		{
+			name:  "every run opted out",
+			tests: []*builder{registered("NoScheme", SkipOnStateSchemes(StateSchemeHash, StateSchemePath))},
+			jobs:  []ciJob{main},
+			want:  []string{`NoScheme: no CI job runs it (main: incompatible with state scheme "hash"; main: incompatible with state scheme "path")`},
+		},
+		{
 			name:  "quarantine with a flaky job",
 			tests: []*builder{registered("XFlaky")},
 			jobs:  []ciJob{main, flaky},
