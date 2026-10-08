@@ -27,6 +27,7 @@ import (
 type ciJob struct {
 	name   string
 	params scheduleParams
+	race   bool
 }
 
 func newCIJob(name string, systestArgs []string, scheme StateScheme, race bool) (ciJob, error) {
@@ -43,8 +44,7 @@ func newCIJob(name string, systestArgs []string, scheme StateScheme, race bool) 
 	if err != nil {
 		return ciJob{}, fmt.Errorf("%s: %w", name, err)
 	}
-	p.RaceBuild = containers.Some(race)
-	return ciJob{name: name, params: p}, nil
+	return ciJob{name: name, params: p, race: race}, nil
 }
 
 type workflow struct {
@@ -227,9 +227,11 @@ func shellFields(s string) ([]string, error) {
 // scheduleJob schedules the registry as job's TestRunner would, and returns a schedule panic as an
 // error.
 func scheduleJob(job ciJob) (items []scheduledTest, err error) {
-	savedFrozen := registry.frozen.Load()
+	savedFrozen, savedRace := registry.frozen.Load(), raceEnabled
+	raceEnabled = job.race
 	defer func() {
 		registry.frozen.Store(savedFrozen)
+		raceEnabled = savedRace
 		if r := recover(); r != nil {
 			err = fmt.Errorf("schedule panicked: %v", r)
 		}
@@ -399,7 +401,7 @@ jobs:
 	if !slices.Equal(jobs[0].params.MatrixStates, []StateScheme{StateSchemeHash, StateSchemePath}) {
 		t.Errorf("main matrix %v", jobs[0].params.MatrixStates)
 	}
-	if !jobs[1].params.RaceBuild.UnwrapOr(false) || jobs[1].params.DefaultStateScheme.UnwrapOr("") != StateSchemePath {
+	if !jobs[1].race || jobs[1].params.DefaultStateScheme.UnwrapOr("") != StateSchemePath {
 		t.Errorf("race job %+v", jobs[1])
 	}
 	if jobs[2].params.FollowerExec != "GITHUB_EXPR/arb-reth" {

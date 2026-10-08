@@ -156,11 +156,11 @@ func TestShouldSkip(t *testing.T) {
 		{
 			name: "conflict beside an opt-out is reported, still opted out",
 			setup: func(b *builder) {
-				b.skipOnRace = true
+				b.skipStateSchemes = []StateScheme{StateSchemeHash}
 				b.arbOS = containers.Some(params.ArbosVersion_20)
 				b.minArbOS = params.ArbosVersion_30
 			},
-			sp:           scheduleParams{RaceBuild: containers.Some(true)},
+			sp:           scheduleParams{DefaultStateScheme: containers.Some(StateSchemeHash)},
 			wantReason:   "requires ArbOS>=30, got 20",
 			wantOptedOut: true,
 		},

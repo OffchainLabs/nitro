@@ -153,7 +153,7 @@ func (b *builder) shouldSkip(sp scheduleParams) (reason string, optedOut bool) {
 
 // optOutReason is the skip a test asks for itself, unlike a conflict with the run's params.
 func (b *builder) optOutReason(sp scheduleParams) string {
-	if sp.raceBuild() && b.skipOnRace {
+	if raceEnabled && b.skipOnRace {
 		return "skipped under -race"
 	}
 	if scheme := b.resolvedStateScheme(sp); scheme.IsSome() && slices.Contains(b.skipStateSchemes, scheme.Unwrap()) {

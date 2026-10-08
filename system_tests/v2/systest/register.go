@@ -51,11 +51,7 @@ type scheduleParams struct {
 	// follower on. Empty = in-process geth followers only.
 	FollowerExec string
 	Quarantine   quarantineMode
-	// RaceBuild, when set, replaces this binary's -race setting for a simulated CI job.
-	RaceBuild containers.Option[bool]
 }
-
-func (p scheduleParams) raceBuild() bool { return p.RaceBuild.UnwrapOr(raceEnabled) }
 
 // resolvedScheme returns the explicit StateScheme pin, else the ambient default.
 func (p scheduleParams) resolvedScheme() containers.Option[StateScheme] {
