@@ -59,7 +59,7 @@ func TestProgramArbitratorReturnData(t *testing.T) {
 }
 
 func TestProgramArbitratorLogs(t *testing.T) {
-	testLogs(t, false, false, withProgramArbitratorRecorder)
+	testLogs(t, false, withProgramArbitratorRecorder)
 }
 
 func TestProgramArbitratorCreate(t *testing.T) {
