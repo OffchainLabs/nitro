@@ -256,6 +256,19 @@ fn read_l2_base_fee_returns_none_when_missing() {
 // derive_next_block: the state-free half of block production
 // ======================================================================
 
+/// A parent carrying only the fields the derivation reads; the header-assembly
+/// ones are pinned separately.
+fn parent_block(number: u64, timestamp: u64, mix_hash: B256) -> ParentBlock {
+    ParentBlock {
+        hash: B256::ZERO,
+        number,
+        timestamp,
+        mix_hash,
+        gas_limit: 0,
+        base_fee_per_gas: None,
+    }
+}
+
 fn message_header(block_number: u64, timestamp: u64) -> L1IncomingMessageHeader {
     L1IncomingMessageHeader {
         kind: 3,
@@ -270,11 +283,7 @@ fn message_header(block_number: u64, timestamp: u64) -> L1IncomingMessageHeader 
 #[test]
 fn derives_the_next_block_fields() {
     let parent_mix = compute_arbos_mixhash(7, 1_000, 51, false);
-    let parent = ParentBlock {
-        number: 42,
-        timestamp: 500,
-        mix_hash: parent_mix,
-    };
+    let parent = parent_block(42, 500, parent_mix);
 
     let derived = derive_next_block(parent, &message_header(1_010, 600));
 
@@ -291,11 +300,7 @@ fn derives_the_next_block_fields() {
 /// to the parent's timestamp, and `time_passed` is zero rather than negative.
 #[test]
 fn timestamp_never_precedes_the_parent() {
-    let parent = ParentBlock {
-        number: 1,
-        timestamp: 900,
-        mix_hash: compute_arbos_mixhash(0, 10, 51, false),
-    };
+    let parent = parent_block(1, 900, compute_arbos_mixhash(0, 10, 51, false));
 
     let derived = derive_next_block(parent, &message_header(20, 800));
 
@@ -303,14 +308,11 @@ fn timestamp_never_precedes_the_parent() {
     assert_eq!(derived.time_passed, 0);
 }
 
-/// The L1 block number is monotonic: a sequencer-reported value below the parent's is clamped up to it.
+/// The L1 block number is monotonic: a sequencer-reported value below the parent's is clamped up to
+/// it.
 #[test]
 fn l1_block_number_is_clamped_up_to_the_parent() {
-    let parent = ParentBlock {
-        number: 1,
-        timestamp: 0,
-        mix_hash: compute_arbos_mixhash(0, 10_538_022, 51, false),
-    };
+    let parent = parent_block(1, 0, compute_arbos_mixhash(0, 10_538_022, 51, false));
 
     assert_eq!(
         derive_next_block(parent, &message_header(10_537_967, 0)).l1_block_number,
@@ -326,11 +328,7 @@ fn l1_block_number_is_clamped_up_to_the_parent() {
 /// the monotonic clamp and the mix_hash alike.
 #[test]
 fn pre_arbos8_reported_l1_block_is_incremented() {
-    let parent = ParentBlock {
-        number: 1,
-        timestamp: 0,
-        mix_hash: compute_arbos_mixhash(0, 0, 7, false),
-    };
+    let parent = parent_block(1, 0, compute_arbos_mixhash(0, 0, 7, false));
 
     let derived = derive_next_block(parent, &message_header(100, 0));
 

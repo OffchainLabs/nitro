@@ -113,9 +113,13 @@ pub fn monotonic_l1_block_number(reported: u64, parent_mix_hash: B256) -> u64 {
 /// The parent block, as deriving the next one sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ParentBlock {
+    pub hash: B256,
     pub number: u64,
     pub timestamp: u64,
     pub mix_hash: B256,
+    pub gas_limit: u64,
+    /// The fallback when ArbOS state has no base fee yet.
+    pub base_fee_per_gas: Option<u64>,
 }
 
 /// Everything about the next block that follows from its parent and the incoming message alone.
