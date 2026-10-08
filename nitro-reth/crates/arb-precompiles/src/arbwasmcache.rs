@@ -13,8 +13,9 @@ use arbos::programs::{Program, params::StylusParams};
 use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
 
 use crate::{
-    ArbPrecompileError,
+    ArbPrecompileError, charge_precompile_gas,
     gas::{COLD_ACCOUNT_GAS, COPY_WORD_GAS, LOG_DATA_GAS, LOG_TOPIC_GAS},
+    init_precompile_gas,
     interfaces::{IArbWasm, IArbWasmCache},
 };
 
@@ -37,7 +38,7 @@ pub fn create_arbwasmcache_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompi
 fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResult {
     let mut gas_used = 0u64;
     let gas_limit = input.gas;
-    crate::init_precompile_gas(&mut gas_used, ctx, input.data.len());
+    init_precompile_gas(&mut gas_used, input.data.len());
 
     let call = match IArbWasmCache::ArbWasmCacheCalls::abi_decode(input.data) {
         Ok(c) => c,
@@ -130,8 +131,8 @@ fn handle_is_cache_manager(
     } else {
         U256::ZERO
     };
-    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
-    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS * words_for_bytes(32));
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, COPY_WORD_GAS * words_for_bytes(32));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         result.to_be_bytes::<32>().to_vec().into(),
@@ -169,12 +170,8 @@ fn handle_all_cache_managers(
         out.extend_from_slice(&word);
     }
 
-    crate::charge_storage_read(gas_used, ctx, sloads * STORAGE_READ_GAS);
-    crate::charge_computation(
-        gas_used,
-        ctx,
-        COPY_WORD_GAS * words_for_bytes(out.len() as u64),
-    );
+    charge_precompile_gas(gas_used, sloads * STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, COPY_WORD_GAS * words_for_bytes(out.len() as u64));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),
@@ -206,8 +203,8 @@ fn handle_codehash_is_cached(
     } else {
         U256::ZERO
     };
-    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
-    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS * words_for_bytes(32));
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, COPY_WORD_GAS * words_for_bytes(32));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         result.to_be_bytes::<32>().to_vec().into(),
@@ -280,20 +277,20 @@ fn set_program_cached(
 
     // `pre_set_gas` is `ColdAccountAccessCostEIP2929` (an account read) for
     // `cacheProgram`'s GetCodeHash, and zero otherwise — both are read-class.
-    crate::charge_storage_read(gas_used, ctx, pre_set_gas);
+    charge_precompile_gas(gas_used, pre_set_gas);
 
     load_arbos(input)?;
 
     let (has_access, access_gas) = caller_has_cache_access(input, caller, ctx)?;
-    crate::charge_storage_read(gas_used, ctx, access_gas);
+    charge_precompile_gas(gas_used, access_gas);
     if !has_access {
         return crate::burn_all_revert(gas_limit);
     }
 
     let (params, mut program) = read_params_and_program(input, codehash, now, ctx)?;
     // params is a warm read billed to computation; get_program is one SLOAD.
-    crate::charge_params_read(gas_used, ctx);
-    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, crate::gas::WARM_SLOAD_GAS);
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS);
     let already_cached = program.cached;
     let expiry_seconds = (params.expiry_days as u64).saturating_mul(86_400);
     let expired = program.age_seconds > expiry_seconds;
@@ -304,14 +301,14 @@ fn set_program_cached(
             stylusVersion: params.version,
         }
         .abi_encode();
-        return crate::sol_error_revert(gas_used, ctx, data, gas_limit);
+        return crate::sol_error_revert(gas_used, data, gas_limit);
     }
     if cache && expired {
         let data = IArbWasm::ProgramExpired {
             ageInSeconds: program.age_seconds,
         }
         .abi_encode();
-        return crate::sol_error_revert(gas_used, ctx, data, gas_limit);
+        return crate::sol_error_revert(gas_used, data, gas_limit);
     }
     if already_cached == cache {
         // The cache state is unchanged; return without any further read.
@@ -356,10 +353,10 @@ fn set_program_cached(
 
     // Re-caching reads the previous module hash (one SLOAD), then charges the
     // init cost, the cache-update event, and the program write.
-    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
-    crate::charge_storage_read(gas_used, ctx, prog_init_cost as u64);
-    crate::charge_history_growth(gas_used, ctx, EMIT_UPDATE_PROGRAM_CACHE_GAS);
-    crate::charge_storage_write(gas_used, ctx, sstore_gas);
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, prog_init_cost as u64);
+    charge_precompile_gas(gas_used, EMIT_UPDATE_PROGRAM_CACHE_GAS);
+    charge_precompile_gas(gas_used, sstore_gas);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),

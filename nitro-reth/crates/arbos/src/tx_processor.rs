@@ -434,14 +434,14 @@ impl TxProcessor {
             &mut transfer_fn,
         );
 
-        // Multi-dimensional gas refund: if multi-gas cost < single-gas cost,
-        // refund the difference. Only when effective_base_fee == block_base_fee
-        // (skip during retryable gas estimation).
-        if let Some(multi_cost) = params.multi_dimensional_cost {
+        // The ArbOS 60 refund pays back the difference when the refund cost is
+        // below the single-gas cost. It is skipped when effective_base_fee differs
+        // from block_base_fee, which happens during retryable gas estimation.
+        if let Some(refund_cost) = params.arbos60_refund_cost {
             let should_refund =
-                single_gas_cost > multi_cost && effective_base_fee == params.block_base_fee;
+                single_gas_cost > refund_cost && effective_base_fee == params.block_base_fee;
             if should_refund {
-                let refund_amount = single_gas_cost.saturating_sub(multi_cost);
+                let refund_amount = single_gas_cost.saturating_sub(refund_cost);
                 refund_with_pool(
                     params.network_fee_account,
                     refund_amount,
@@ -547,11 +547,11 @@ pub struct EndTxRetryableParams {
     pub infra_fee_account: Address,
     pub min_base_fee: U256,
     pub arbos_version: u64,
-    /// Multi-dimensional cost if ArbOS >= v60 (None otherwise).
-    /// When set and less than single-gas cost, the difference is refunded.
-    pub multi_dimensional_cost: Option<U256>,
+    /// ArbOS 60 refund cost, set only on ArbOS 60. When it is below the
+    /// single-gas cost, the difference is refunded.
+    pub arbos60_refund_cost: Option<U256>,
     /// Block base fee for comparing with effective_base_fee.
-    /// Multi-gas refund is skipped if effective_base_fee != block_base_fee
+    /// The ArbOS 60 refund is skipped if effective_base_fee != block_base_fee
     /// (retryable estimation case).
     pub block_base_fee: U256,
 }

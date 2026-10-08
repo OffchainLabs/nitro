@@ -21,15 +21,10 @@ use arb_chainspec::{
     self,
     arbos_version::{
         ARBOS_VERSION_40, ARBOS_VERSION_50, ARBOS_VERSION_60, ARBOS_VERSION_FIX_REDEEM_GAS,
-        ARBOS_VERSION_MULTI_GAS_CONSTRAINTS, ARBOS_VERSION_STYLUS,
+        ARBOS_VERSION_STYLUS,
     },
 };
-use arb_primitives::{
-    TX_MIN_GAS,
-    multigas::{MultiGas, NUM_RESOURCE_KIND},
-    signed_tx::ArbTransactionExt,
-    tx_types::ArbTxType,
-};
+use arb_primitives::{TX_MIN_GAS, signed_tx::ArbTransactionExt, tx_types::ArbTxType};
 use arbos::{
     arbos_state::ArbosState,
     balance_ledger::{BalanceLedger, to_i512},
@@ -168,15 +163,12 @@ impl<R, Spec, EvmF> ArbBlockExecutorFactory<R, Spec, EvmF> {
             pending_tx: None,
             compute_budget: ComputeBudget::new(0),
             gas_used_for_l1: Vec::new(),
-            multi_gas_used: Vec::new(),
             balance_ledger: BalanceLedger::new(),
             redeem_queue: VecDeque::new(),
             zombie_accounts: rustc_hash::FxHashSet::default(),
             finalise_deleted: rustc_hash::FxHashSet::default(),
             touched_accounts: rustc_hash::FxHashSet::default(),
-            multi_gas_current_fees: std::sync::OnceLock::new(),
             state_overlay: StateOverlay::new(),
-            multi_gas_sink: crate::multi_gas::MultiGasSink::default(),
         }
     }
 }
@@ -235,7 +227,9 @@ struct PendingArbTx {
     poster_gas: u64,
     /// Gas reth's EVM charged for (0 for paths that bypass reth's EVM).
     evm_gas_used: u64,
-    charged_multi_gas: MultiGas,
+    /// Gas used to compute the ArbOS 60 refund. Only Arbitrum Sepolia and
+    /// Robinhood Chain testnet ran ArbOS 60, so this only matters when syncing them.
+    arbos60_refund_gas: u64,
     gas_price_positive: bool,
     stylus_data_fee: U256,
     retry_context: Option<PendingRetryContext>,
@@ -375,8 +369,6 @@ pub struct ArbBlockExecutor<'a, Evm, Spec, R: ReceiptBuilder> {
     /// Per-receipt poster gas (L1 gas component), parallel to the receipts vector.
     /// Used to populate `gasUsedForL1` in RPC receipt responses.
     pub gas_used_for_l1: Vec<u64>,
-    /// Per-receipt multi-dimensional gas, parallel to the receipts vector.
-    pub multi_gas_used: Vec<MultiGas>,
     /// Ledger of expected balance changes (deposits, withdrawals, native token mints/burns,
     /// `selfdestruct(this)`); `finish` verifies the state's delta against it.
     balance_ledger: BalanceLedger,
@@ -392,21 +384,10 @@ pub struct ArbBlockExecutor<'a, Evm, Spec, R: ReceiptBuilder> {
     /// Accounts modified in the current tx (bypass ops + EVM state).
     /// Per-tx Finalise only processes these, matching Go's journal.dirties.
     touched_accounts: rustc_hash::FxHashSet<Address>,
-    /// Cached per-resource current-block fees, populated lazily on first read
-    /// within a block. SingleDim slot is left zero; callers substitute the
-    /// live base_fee_wei for that slot and for any cached slot that is zero.
-    /// Safe to cache because current-block fees are only written by
-    /// `commit_next_to_current` during `apply_pre_execution_changes` — no user
-    /// tx or precompile path mutates them mid-block.
-    multi_gas_current_fees: std::sync::OnceLock<[U256; NUM_RESOURCE_KIND]>,
     /// Per-transaction overlay of pre-mutation account snapshots. Reset at the
     /// start of each tx and drained into the state's transition set when the
     /// tx commits.
     state_overlay: StateOverlay,
-    /// Shared slot the EVM's multi-gas inspector publishes each transaction's
-    /// per-dimension gas to. Empty unless a [`MultiGasInspector`] is installed,
-    /// in which case it drives the v60 multi-gas backlog.
-    multi_gas_sink: crate::multi_gas::MultiGasSink,
 }
 
 impl<'a, Evm, Spec, R: ReceiptBuilder> ArbBlockExecutor<'a, Evm, Spec, R> {
@@ -420,12 +401,6 @@ impl<'a, Evm, Spec, R: ReceiptBuilder> ArbBlockExecutor<'a, Evm, Spec, R> {
     pub fn with_arb_ctx(mut self, ctx: ArbBlockExecutionCtx) -> Self {
         self.arb_ctx = ctx;
         self
-    }
-
-    /// Install the shared slot the EVM's multi-gas inspector publishes to. Must
-    /// be the same slot held by the [`MultiGasInspector`] installed on `evm`.
-    pub fn set_multi_gas_sink(&mut self, sink: crate::multi_gas::MultiGasSink) {
-        self.multi_gas_sink = sink;
     }
 
     /// Returns the set of zombie account addresses.
@@ -743,7 +718,7 @@ where
                 poster_gas: 0,
                 evm_gas_used: 0,
 
-                charged_multi_gas: MultiGas::default(),
+                arbos60_refund_gas: 0,
                 gas_price_positive: self.arb_ctx.basefee > U256::ZERO,
                 stylus_data_fee: U256::ZERO,
                 retry_context: None,
@@ -835,7 +810,7 @@ where
                 poster_gas: 0,
                 evm_gas_used: 0,
 
-                charged_multi_gas: MultiGas::default(),
+                arbos60_refund_gas: 0,
                 gas_price_positive: self.arb_ctx.basefee > U256::ZERO,
                 stylus_data_fee: U256::ZERO,
                 retry_context: None,
@@ -1051,11 +1026,7 @@ where
             arb_tx_type: Some(ArbTxType::ArbitrumSubmitRetryableTx),
             poster_gas: 0,
             evm_gas_used: gas_used,
-            charged_multi_gas: if fees.can_pay_for_gas {
-                MultiGas::single_dim_gas(user_gas)
-            } else {
-                MultiGas::default()
-            },
+            arbos60_refund_gas: 0,
             gas_price_positive: self.arb_ctx.basefee > U256::ZERO,
             stylus_data_fee: U256::ZERO,
             retry_context: None,
@@ -1170,8 +1141,6 @@ where
         // inherits the storage handle's `'a` lifetime, decoupled from `&arb_state`.
         let state_ref = unsafe { arb_state.backing_storage.state_mut() };
 
-        let _ = arb_state.l2_pricing_state.commit_multi_gas_fees(state_ref);
-
         if let Ok(base_fee) = arb_state.l2_pricing_state.base_fee_wei(state_ref) {
             self.arb_ctx.basefee = base_fee;
         }
@@ -1242,10 +1211,6 @@ where
         let tx_gas_limit = recovered.tx().gas_limit();
         let tx_value = recovered.tx().value();
         let envelope_tx_type = recovered.tx().tx_type();
-        let intrinsic_multi_gas = tx_intrinsic_multi_gas(
-            recovered.tx(),
-            arb_chainspec::spec_id_by_arbos_version(self.arb_ctx.arbos_version),
-        );
         // EIP-7623 calldata floor, charged only when the increase is enabled
         // (the flag already encodes the version gate).
         let calldata_floor_gas = if self
@@ -1468,7 +1433,7 @@ where
                 poster_gas: 0,
                 evm_gas_used: 0,
 
-                charged_multi_gas: MultiGas::default(),
+                arbos60_refund_gas: 0,
                 gas_price_positive: self.arb_ctx.basefee > U256::ZERO,
                 stylus_data_fee: U256::ZERO,
                 retry_context: None,
@@ -1549,7 +1514,7 @@ where
                 poster_gas: 0,
                 evm_gas_used: 0,
 
-                charged_multi_gas: MultiGas::default(),
+                arbos60_refund_gas: 0,
                 gas_price_positive: self.arb_ctx.basefee > U256::ZERO,
                 stylus_data_fee: U256::ZERO,
                 retry_context: None,
@@ -1661,7 +1626,7 @@ where
                             poster_gas: 0,
                             evm_gas_used: 0,
 
-                            charged_multi_gas: MultiGas::default(),
+                            arbos60_refund_gas: 0,
                             gas_price_positive: self.arb_ctx.basefee > U256::ZERO,
                             stylus_data_fee: U256::ZERO,
                             retry_context: None,
@@ -1731,7 +1696,7 @@ where
                         poster_gas: 0,
                         evm_gas_used: 0,
 
-                        charged_multi_gas: MultiGas::default(),
+                        arbos60_refund_gas: 0,
                         gas_price_positive: self.arb_ctx.basefee > U256::ZERO,
                         stylus_data_fee: U256::ZERO,
                         retry_context: None,
@@ -1763,7 +1728,7 @@ where
                         poster_gas: 0,
                         evm_gas_used: 0,
 
-                        charged_multi_gas: MultiGas::default(),
+                        arbos60_refund_gas: 0,
                         gas_price_positive: self.arb_ctx.basefee > U256::ZERO,
                         stylus_data_fee: U256::ZERO,
                         retry_context: None,
@@ -1941,15 +1906,13 @@ where
                         let gas_used = intrinsic
                             .saturating_add(gas_to_consume)
                             .saturating_add(poster_gas);
-                        let charged_multi_gas = MultiGas::single_dim_gas(poster_gas)
-                            .saturating_add(MultiGas::computation_gas(gas_to_consume));
                         self.pending_tx = Some(PendingArbTx {
                             sender,
                             tx_gas_limit,
                             arb_tx_type,
                             poster_gas,
                             evm_gas_used: 0,
-                            charged_multi_gas,
+                            arbos60_refund_gas: gas_used,
                             gas_price_positive: self.arb_ctx.basefee > U256::ZERO,
                             stylus_data_fee: U256::ZERO,
                             retry_context,
@@ -1976,19 +1939,14 @@ where
                         increment_nonce(db, overlay, sender);
                         self.touched_accounts.insert(sender);
                         // Consume all remaining gas.
-                        let gas_remaining = tx_gas_limit
-                            .saturating_sub(poster_gas)
-                            .saturating_sub(compute_hold_gas);
                         let gas_used = tx_gas_limit;
-                        let charged_multi_gas = MultiGas::single_dim_gas(poster_gas)
-                            .saturating_add(MultiGas::computation_gas(gas_remaining));
                         self.pending_tx = Some(PendingArbTx {
                             sender,
                             tx_gas_limit,
                             arb_tx_type,
                             poster_gas,
                             evm_gas_used: 0,
-                            charged_multi_gas,
+                            arbos60_refund_gas: tx_gas_limit.saturating_sub(compute_hold_gas),
                             gas_price_positive: self.arb_ctx.basefee > U256::ZERO,
                             stylus_data_fee: U256::ZERO,
                             retry_context,
@@ -2216,11 +2174,8 @@ where
         // Capture gas_used as reported by reth's EVM (before our adjustments).
         // This represents the gas cost reth already deducted from the sender.
         let evm_gas_used = output.result.result.gas_used();
-        // The EIP-3529 gas refund reduces the single-dimensional gas the sender
-        // pays, but the per-resource multi-gas tracks the raw (pre-refund) usage
-        // — the refund applies only to the single-gas pool, not the resource
-        // dimensions. Carry it so the multi-gas can be reconstituted raw for the
-        // v60 refund and backlog, which reconcile against pre-refund usage.
+        // The EIP-3529 gas refund lowers what the sender pays, but the ArbOS 60
+        // refund is priced on the gas used before it, so keep it around.
         let gas_refunded = match &output.result.result {
             ExecutionResult::Success { gas, .. } => gas.inner_refunded(),
             _ => 0,
@@ -2315,11 +2270,10 @@ where
                         }
                     }
 
-                    let _ = arb_state.l2_pricing_state.shrink_backlog(
-                        state_ref,
-                        donated_gas,
-                        MultiGas::default(),
-                    );
+                    arb_state
+                        .l2_pricing_state
+                        .shrink_backlog(state_ref, donated_gas)
+                        .map_err(BlockExecutionError::other)?;
                     let backlog = arb_state.l2_pricing_state.gas_backlog(state_ref).ok();
                     (encoded_retry_tx, backlog)
                 };
@@ -2363,65 +2317,23 @@ where
             U256::ZERO
         };
 
-        // EVM opcode gas comes from the inspector, Stylus host gas and
-        // dimensioned precompile gas from the per-tx accumulators; each carries
-        // its own dimensions. The intrinsic is added here. Whatever the
-        // dimensioned amounts don't cover is folded into computation as the
-        // remainder, so the split totals evm_gas_used. Poster gas is separate.
-        let stylus_multi_gas = self.precompile_ctx.stylus_multi_gas();
-        let precompile_multi_gas = self.precompile_ctx.precompile_multi_gas();
-        let dimensioned = stylus_multi_gas.saturating_add(precompile_multi_gas);
-        // Target the raw (pre-EIP-3529-refund) gas. The reference tracks
-        // per-resource usage before applying the single-gas refund, so the
-        // multi-gas total reconciles to `evm_gas_used + gas_refunded`. The
-        // inspector already reports raw per-opcode gas (the refund only adjusts
-        // the single-gas pool), so the computation remainder fills the gap on
-        // the no-inspector path without double-counting on the inspector path.
-        let raw_gas_used = evm_gas_used.saturating_add(gas_refunded);
-        // Gas burned by a Stylus frame that aborts at the upfront-cost gate is
-        // spent but belongs to no resource dimension; exclude it from the total
-        // the split must reach so it is not folded into computation.
-        let stylus_upfront_oog_gas = self.precompile_ctx.stylus_upfront_oog_gas();
-        let dimensionable_gas = raw_gas_used.saturating_sub(stylus_upfront_oog_gas);
-        let execution_multi_gas = match self.multi_gas_sink.lock().take() {
-            Some(opcode_gas) => {
-                let observed = intrinsic_multi_gas
-                    .saturating_add(opcode_gas)
-                    .saturating_add(dimensioned);
-                let remainder = dimensionable_gas.saturating_sub(observed.single_gas());
-                observed.saturating_add(MultiGas::computation_gas(remainder))
-            }
-            None => {
-                let remainder = dimensionable_gas.saturating_sub(dimensioned.single_gas());
-                dimensioned.saturating_add(MultiGas::computation_gas(remainder))
-            }
-        };
-        // The per-dimension split must total the raw pre-refund gas. Over-
-        // attribution (more single-gas than the tx actually used) would inflate
-        // the multi-dimensional cost and corrupt the v60 refund.
-        debug_assert_eq!(
-            execution_multi_gas.single_gas(),
-            dimensionable_gas,
-            "multi-gas split must total the dimensionable gas",
-        );
-        let mut charged_multi_gas =
-            MultiGas::single_dim_gas(poster_gas).saturating_add(execution_multi_gas);
-
-        // EIP-7623: a data-heavy tx pays the calldata floor. The receipt gas is
-        // raised to the floor and the top-up is priced as L2 calldata, keeping
-        // charged_multi_gas.single_gas() == gas_used (so the v60 refund stays
-        // exact). The sender pays the floor via the existing sender_extra_gas.
+        // EIP-7623 makes a data-heavy tx pay the calldata floor. The receipt gas is
+        // raised to the floor and the sender pays it through sender_extra_gas.
+        // The ArbOS 60 refund is priced on the gas used before the EIP-3529 refund,
+        // minus any gas a Stylus frame burned failing its upfront cost. When the
+        // floor applies it is priced on the floor plus the refund instead.
         let gas_before_floor = output.result.result.gas_used();
-        if calldata_floor_gas > gas_before_floor {
-            let receipt_top_up = calldata_floor_gas - gas_before_floor;
-            adjust_result_gas_used(&mut output.result.result, receipt_top_up);
-            let dim_single = charged_multi_gas.single_gas();
-            if calldata_floor_gas > dim_single {
-                let dim_top_up = calldata_floor_gas - dim_single;
-                charged_multi_gas =
-                    charged_multi_gas.saturating_add(MultiGas::l2_calldata_gas(dim_top_up));
-            }
-        }
+        let arbos60_refund_gas = if calldata_floor_gas > gas_before_floor {
+            adjust_result_gas_used(
+                &mut output.result.result,
+                calldata_floor_gas - gas_before_floor,
+            );
+            calldata_floor_gas.saturating_add(gas_refunded)
+        } else {
+            gas_before_floor
+                .saturating_add(gas_refunded)
+                .saturating_sub(self.precompile_ctx.stylus_upfront_oog_gas())
+        };
 
         // Capture effective tip per gas (gas_price - base_fee, clamped >= 0).
         // The effective tip per gas captured before EVM execution. Used by
@@ -2435,7 +2347,7 @@ where
             arb_tx_type,
             poster_gas,
             evm_gas_used,
-            charged_multi_gas,
+            arbos60_refund_gas,
             gas_price_positive: self.arb_ctx.basefee > U256::ZERO,
             stylus_data_fee,
             retry_context,
@@ -2623,13 +2535,9 @@ where
                 .insert(arb_precompiles::ARBSYS_ADDRESS);
         }
 
-        // Track poster gas and multi-gas for this receipt (parallel to receipts vector).
+        // Track poster gas for this receipt, in step with the receipts vector.
         let poster_gas_for_receipt = pending.as_ref().map_or(0, |p| p.poster_gas);
         self.gas_used_for_l1.push(poster_gas_for_receipt);
-        let multi_gas_for_receipt = pending
-            .as_ref()
-            .map_or(MultiGas::zero(), |p| p.charged_multi_gas);
-        self.multi_gas_used.push(multi_gas_for_receipt);
 
         // --- Post-execution: fee distribution ---
         if let Some(pending) = pending {
@@ -2681,30 +2589,16 @@ where
                 let delete_balance_storage = arb_state_retry.backing_storage.clone();
                 let escrow_storage = arb_state_retry.backing_storage.clone();
 
-                // Compute multi-dimensional cost for refund (ArbOS v60+).
-                let multi_dimensional_cost =
-                    if self.arb_ctx.arbos_version >= ARBOS_VERSION_MULTI_GAS_CONSTRAINTS {
-                        let cached = self.multi_gas_current_fees.get_or_init(|| {
-                            // SAFETY: see `Storage::state_mut()` invariant.
-                            let state_ref = unsafe { arb_state_retry.backing_storage.state_mut() };
-                            arb_state_retry
-                                .l2_pricing_state
-                                .get_current_multi_gas_fees(state_ref)
-                                .unwrap_or([U256::ZERO; NUM_RESOURCE_KIND])
-                        });
+                let arbos60_refund_cost = (self.arb_ctx.arbos_version == ARBOS_VERSION_60)
+                    .then(|| {
                         // SAFETY: see `Storage::state_mut()` invariant.
                         let state_ref = unsafe { arb_state_retry.backing_storage.state_mut() };
                         arb_state_retry
                             .l2_pricing_state
-                            .multi_dimensional_price_for_refund_with_fees(
-                                state_ref,
-                                pending.charged_multi_gas,
-                                cached,
-                            )
+                            .arbos60_refund_cost(state_ref, pending.arbos60_refund_gas)
                             .ok()
-                    } else {
-                        None
-                    };
+                    })
+                    .flatten();
 
                 let result = self.arb_hooks.as_ref().map(|hooks| {
                     hooks.tx_proc.end_tx_retryable(
@@ -2723,7 +2617,7 @@ where
                             infra_fee_account: self.arb_ctx.infra_fee_account,
                             min_base_fee: self.arb_ctx.min_base_fee,
                             arbos_version: self.arb_ctx.arbos_version,
-                            multi_dimensional_cost,
+                            arbos60_refund_cost,
                             block_base_fee: self.arb_ctx.basefee,
                         },
                         |addr, amount| {
@@ -2868,11 +2762,10 @@ where
 
                     // SAFETY: see `Storage::state_mut()` invariant.
                     let state_ref = unsafe { arb_state_retry.backing_storage.state_mut() };
-                    let _ = arb_state_retry.l2_pricing_state.grow_backlog(
-                        state_ref,
-                        result.compute_gas_for_backlog,
-                        pending.charged_multi_gas,
-                    );
+                    arb_state_retry
+                        .l2_pricing_state
+                        .grow_backlog(state_ref, result.compute_gas_for_backlog)
+                        .map_err(BlockExecutionError::other)?;
                     if let Ok(b) = arb_state_retry.l2_pricing_state.gas_backlog(state_ref) {
                         self.precompile_ctx.block.set_current_gas_backlog(b);
                     }
@@ -2917,8 +2810,7 @@ where
 
                     let arbos_version_active = self.arb_ctx.arbos_version;
                     let basefee_active = self.arb_ctx.basefee;
-                    let charged_multi_gas = pending.charged_multi_gas;
-                    let poster_gas_active = pending.poster_gas;
+                    let arbos60_refund_gas = pending.arbos60_refund_gas;
                     let gas_price_positive_active = pending.gas_price_positive;
 
                     let (refund_done, new_backlog) = {
@@ -2933,30 +2825,17 @@ where
                         let overlay_ptr = &mut self.state_overlay as *mut StateOverlay;
 
                         let mut refund_done = false;
-                        if arbos_version_active >= ARBOS_VERSION_MULTI_GAS_CONSTRAINTS {
+                        if arbos_version_active == ARBOS_VERSION_60 {
                             let total_cost =
                                 basefee_active.saturating_mul(U256::from(gas_used_total));
-                            let cached = self.multi_gas_current_fees.get_or_init(|| {
-                                // SAFETY: see `Storage::state_mut()` invariant.
-                                let state_ref =
-                                    unsafe { arb_state_post.backing_storage.state_mut() };
-                                arb_state_post
-                                    .l2_pricing_state
-                                    .get_current_multi_gas_fees(state_ref)
-                                    .unwrap_or([U256::ZERO; NUM_RESOURCE_KIND])
-                            });
                             // SAFETY: see `Storage::state_mut()` invariant.
                             let state_ref = unsafe { arb_state_post.backing_storage.state_mut() };
-                            let multi_cost = arb_state_post
+                            let refund_cost = arb_state_post
                                 .l2_pricing_state
-                                .multi_dimensional_price_for_refund_with_fees(
-                                    state_ref,
-                                    charged_multi_gas,
-                                    cached,
-                                )
+                                .arbos60_refund_cost(state_ref, arbos60_refund_gas)
                                 .unwrap_or(total_cost);
-                            if total_cost > multi_cost {
-                                let refund_amount = total_cost.saturating_sub(multi_cost);
+                            if total_cost > refund_cost {
+                                let refund_amount = total_cost.saturating_sub(refund_cost);
                                 let _ = arb_util::transfer_balance(
                                     Some(&dist.network_fee_account),
                                     Some(&pending.sender),
@@ -2978,22 +2857,14 @@ where
                             }
                         }
 
-                        // Remove poster gas from the L1Calldata dimension: the
-                        // poster gas was added during gas charging, but for
-                        // backlog growth we only want compute gas in the
-                        // multi-gas.
-                        let used_multi_gas = charged_multi_gas
-                            .saturating_sub(MultiGas::single_dim_gas(poster_gas_active));
-
                         let mut new_backlog: Option<u64> = None;
                         if gas_price_positive_active {
                             // SAFETY: see `Storage::state_mut()` invariant.
                             let state_ref = unsafe { arb_state_post.backing_storage.state_mut() };
-                            let _ = arb_state_post.l2_pricing_state.grow_backlog(
-                                state_ref,
-                                dist.compute_gas_for_backlog,
-                                used_multi_gas,
-                            );
+                            arb_state_post
+                                .l2_pricing_state
+                                .grow_backlog(state_ref, dist.compute_gas_for_backlog)
+                                .map_err(BlockExecutionError::other)?;
                             new_backlog =
                                 arb_state_post.l2_pricing_state.gas_backlog(state_ref).ok();
                         }
@@ -3132,9 +3003,6 @@ where
         for (i, receipt) in result.receipts.iter_mut().enumerate() {
             if let Some(&l1_gas) = self.gas_used_for_l1.get(i) {
                 arb_primitives::SetArbReceiptFields::set_gas_used_for_l1(receipt, l1_gas);
-            }
-            if let Some(&multi_gas) = self.multi_gas_used.get(i) {
-                arb_primitives::SetArbReceiptFields::set_multi_gas_used(receipt, multi_gas);
             }
         }
         Ok((self.inner.evm, result))
@@ -3457,46 +3325,6 @@ fn estimate_intrinsic_gas(tx: &impl Transaction, spec: revm::primitives::hardfor
     }
 
     gas
-}
-
-/// Per-resource intrinsic gas for a transaction. Its total matches
-/// [`estimate_intrinsic_gas`] plus the EIP-7702 authorization cost; the
-/// inspector never observes it because the intrinsic is charged before the
-/// first opcode runs.
-fn tx_intrinsic_multi_gas(
-    tx: &impl Transaction,
-    spec: revm::primitives::hardfork::SpecId,
-) -> MultiGas {
-    let is_create = tx.to().is_none();
-    let data = tx.input();
-    let zero_bytes = data.iter().filter(|&&b| b == 0).count() as u64;
-    let nonzero_bytes = data.len() as u64 - zero_bytes;
-    let (access_list_addresses, access_list_keys) = tx.access_list().map_or((0, 0), |al| {
-        let mut addrs = 0u64;
-        let mut keys = 0u64;
-        for item in al.iter() {
-            addrs += 1;
-            keys += item.storage_keys.len() as u64;
-        }
-        (addrs, keys)
-    });
-    let init_code_words = if is_create
-        && spec.is_enabled_in(revm::primitives::hardfork::SpecId::SHANGHAI)
-        && !data.is_empty()
-    {
-        (data.len() as u64).div_ceil(32)
-    } else {
-        0
-    };
-    crate::multi_gas::intrinsic_multigas(crate::multi_gas::IntrinsicInput {
-        is_create,
-        zero_bytes,
-        nonzero_bytes,
-        init_code_words,
-        access_list_addresses,
-        access_list_keys,
-        auth_list_len: tx.authorization_list().map_or(0, |l| l.len()) as u64,
-    })
 }
 
 /// EIP-7623 calldata floor: `TxGas + tokens * floor cost`, where each non-zero

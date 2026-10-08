@@ -3,11 +3,8 @@
 mod error;
 mod gas_constraint;
 mod model;
-mod multi_gas_constraint;
-mod multi_gas_fees;
 
 use alloy_primitives::U256;
-use arb_primitives::multigas::NUM_RESOURCE_KIND;
 use arb_storage::{
     Storage, StorageBackedBigUint, StorageBackedUint64, StorageBackend, SubStorageVector,
     SystemStateBackend, open_sub_storage_vector,
@@ -15,8 +12,6 @@ use arb_storage::{
 pub use error::L2PricingError;
 pub use gas_constraint::{GasConstraint, open_gas_constraint};
 pub use model::*;
-pub use multi_gas_constraint::{MultiGasConstraint, open_multi_gas_constraint};
-pub use multi_gas_fees::MultiGasFees;
 
 // Storage offsets for L2 pricing state.
 pub const SPEED_LIMIT_PER_SECOND_OFFSET: u64 = 0;
@@ -30,8 +25,6 @@ pub const PER_TX_GAS_LIMIT_OFFSET: u64 = 7;
 
 // Subspace keys for L2 pricing partitions.
 const GAS_CONSTRAINTS_KEY: &[u8] = &[0];
-const MULTI_GAS_CONSTRAINTS_KEY: &[u8] = &[1];
-const MULTI_GAS_BASE_FEES_KEY: &[u8] = &[2];
 
 // Constants.
 pub const GETH_BLOCK_GAS_LIMIT: u64 = 1 << 50;
@@ -62,8 +55,6 @@ pub struct L2PricingState<'a, D> {
     backlog_tolerance: StorageBackedUint64,
     per_tx_gas_limit: StorageBackedUint64,
     gas_constraints: SubStorageVector,
-    multi_gas_constraints: SubStorageVector,
-    multi_gas_base_fees: Storage<'a, D>,
 }
 
 pub fn initialize_l2_pricing_state<D, B: StorageBackend>(
@@ -91,8 +82,6 @@ pub fn open_l2_pricing_state<D>(sto: Storage<'_, D>, arbos_version: u64) -> L2Pr
     let base_key = sto.base_key();
 
     let gc_sto = sto.open_sub_storage(GAS_CONSTRAINTS_KEY);
-    let mgc_sto = sto.open_sub_storage(MULTI_GAS_CONSTRAINTS_KEY);
-    let mgf_sto = sto.open_sub_storage(MULTI_GAS_BASE_FEES_KEY);
 
     L2PricingState {
         arbos_version,
@@ -105,8 +94,6 @@ pub fn open_l2_pricing_state<D>(sto: Storage<'_, D>, arbos_version: u64) -> L2Pr
         backlog_tolerance: StorageBackedUint64::new(base_key, BACKLOG_TOLERANCE_OFFSET),
         per_tx_gas_limit: StorageBackedUint64::new(base_key, PER_TX_GAS_LIMIT_OFFSET),
         gas_constraints: open_sub_storage_vector(gc_sto),
-        multi_gas_constraints: open_sub_storage_vector(mgc_sto),
-        multi_gas_base_fees: mgf_sto,
         backing_storage: sto,
     }
 }
@@ -288,57 +275,7 @@ impl<'a, D> L2PricingState<'a, D> {
         Ok(())
     }
 
-    // --- Multi-Gas Constraints ---
-
-    pub fn multi_gas_constraints_length<B: SystemStateBackend>(
-        &self,
-        backend: &mut B,
-    ) -> Result<u64, L2PricingError> {
-        Ok(self.multi_gas_constraints.length(backend)?)
-    }
-
-    pub fn open_multi_gas_constraint_at(&self, index: u64) -> MultiGasConstraint {
-        open_multi_gas_constraint(self.multi_gas_constraints.at(index))
-    }
-
-    pub fn add_multi_gas_constraint<B: StorageBackend>(
-        &self,
-        backend: &mut B,
-        target: u64,
-        adjustment_window: u32,
-        backlog: u64,
-        weights: &[u64; NUM_RESOURCE_KIND],
-    ) -> Result<(), L2PricingError> {
-        let key = self.multi_gas_constraints.push(backend)?;
-        let c = open_multi_gas_constraint(key);
-        c.set_target(backend, target)?;
-        c.set_adjustment_window(backend, adjustment_window)?;
-        c.set_backlog(backend, backlog)?;
-        c.set_resource_weights(backend, weights)?;
-        Ok(())
-    }
-
-    pub fn clear_multi_gas_constraints<B: StorageBackend>(
-        &self,
-        backend: &mut B,
-    ) -> Result<(), L2PricingError> {
-        let len = self.multi_gas_constraints.length(backend)?;
-        for i in 0..len {
-            let c = self.open_multi_gas_constraint_at(i);
-            c.clear(backend)?;
-        }
-        for _ in 0..len {
-            self.multi_gas_constraints.pop(backend)?;
-        }
-        Ok(())
-    }
-
     pub fn restrict(&self, _err: ()) {
         // No-op restriction
-    }
-
-    /// Per-resource-kind base fee accessor for the current/next block.
-    pub fn multi_gas_fees(&self) -> MultiGasFees<'a, D> {
-        multi_gas_fees::open_multi_gas_fees(self.multi_gas_base_fees.clone())
     }
 }
