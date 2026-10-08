@@ -229,7 +229,7 @@ where
     let in_memory_state: CanonicalInMemoryState<ArbPrimitives> =
         ctx.provider().canonical_in_memory_state();
 
-    let genesis_block_num = chain_spec.genesis_header().number;
+    let genesis_block_number = chain_spec.genesis_header().number;
 
     let flush_interval = std::env::var("ARB_FLUSH_INTERVAL")
         .ok()
@@ -253,11 +253,10 @@ where
         .task_executor()
         .spawn_task(run_progress_reporter(progress_counters));
 
-    let nitro_exec = NitroExecutionHandler::new(
-        ctx.provider().clone(),
-        Arc::new(block_producer),
-        genesis_block_num,
-    );
+    let block_producer = Arc::new(block_producer);
+    block_producer.spawn_producer_task(ctx.node().task_executor())?;
+    let nitro_exec =
+        NitroExecutionHandler::new(ctx.provider().clone(), block_producer, genesis_block_number);
     let nitro_rpc = nitro_exec.into_rpc();
     ctx.modules.merge_configured(nitro_rpc.clone())?;
     ctx.auth_module.merge_auth_methods(nitro_rpc)?;
