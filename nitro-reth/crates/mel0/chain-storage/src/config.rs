@@ -69,7 +69,7 @@ mod tests {
 
     use super::*;
     use crate::test_utils::{
-        AccountFixture, BRIDGE, MEL_CONFIG, MISSING, StateFixture, config_fixture, header_at,
+        AccountFixture, BRIDGE, MEL_CONFIG, MISSING, StateFixture, bridge_fixture, header_at,
         record_header_preimage, record_proof_node_preimages,
     };
 
@@ -106,7 +106,7 @@ mod tests {
 
     #[test]
     fn recovers_the_bridge_the_config_points_at() {
-        let fixture = config_fixture();
+        let fixture = bridge_fixture();
         let (mut preimages, block_hash) = record_config(&fixture, MEL_CONFIG);
 
         let bridge = bridge_at(&mut preimages, block_hash, MEL_CONFIG).unwrap();
@@ -118,7 +118,7 @@ mod tests {
     /// misconfiguration, never a chain whose Bridge is the zero address.
     #[test]
     fn an_absent_config_account_is_an_error() {
-        let fixture = config_fixture();
+        let fixture = bridge_fixture();
         let (mut preimages, block_hash) = record_config(&fixture, MISSING);
 
         let err = bridge_at(&mut preimages, block_hash, MISSING).unwrap_err();
@@ -192,7 +192,7 @@ mod tests {
 
     #[test]
     fn a_missing_account_node_is_an_error_not_an_absent_config() {
-        let fixture = config_fixture();
+        let fixture = bridge_fixture();
         let (mut preimages, block_hash) = record_config(&fixture, MEL_CONFIG);
         assert!(
             preimages
@@ -215,7 +215,7 @@ mod tests {
 
     #[test]
     fn a_missing_slot_node_is_an_error_not_an_empty_bridge() {
-        let fixture = config_fixture();
+        let fixture = bridge_fixture();
         let (mut preimages, block_hash) = record_config(&fixture, MEL_CONFIG);
         let storage_root = fixture.storage_root(MEL_CONFIG);
         assert!(
@@ -244,7 +244,7 @@ mod tests {
     /// before a Bridge is read, exactly as it stops [`bridge_address`].
     #[test]
     fn opening_via_an_absent_config_is_an_error() {
-        let fixture = config_fixture();
+        let fixture = bridge_fixture();
         let (mut preimages, block_hash) = record_config(&fixture, MISSING);
 
         let err =
@@ -288,7 +288,7 @@ mod tests {
     /// account, so opening on it fails rather than reading empty arrays.
     #[test]
     fn opening_via_the_config_without_the_bridge_account_proof_is_an_error() {
-        let fixture = config_fixture();
+        let fixture = bridge_fixture();
         let (mut preimages, block_hash) = record_config(&fixture, MEL_CONFIG);
 
         let err =

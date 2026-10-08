@@ -1,8 +1,9 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! A Bridge to read from in tests: an account with the accumulator arrays laid
-//! out as the contract lays them out, on top of `arb-chain-state`'s fixtures,
-//! which this module re-exports so a test imports everything from one place.
+//! out as the contract lays them out, and a MEL config naming it, on top of
+//! `arb-chain-state`'s fixtures, which this module re-exports so a test imports
+//! everything from one place.
 
 use alloy_primitives::{Address, B256, U256};
 pub use arb_chain_state::test_utils::*;
@@ -18,8 +19,10 @@ pub const BRIDGE: Address = Address::repeat_byte(0xb0);
 pub const OTHER: Address = Address::repeat_byte(0xc0);
 /// An address [`bridge_fixture`] does not hold, for absent-account cases.
 pub const MISSING: Address = Address::repeat_byte(0xde);
-/// The MEL config contract in [`config_fixture`], pointing at [`BRIDGE`].
+/// The MEL config contract in every fixture, pointing at [`BRIDGE`].
 pub const MEL_CONFIG: Address = Address::repeat_byte(0xcf);
+/// The fixture Bridge's code hash: a deployed Bridge is a contract.
+pub const BRIDGE_CODE_HASH: B256 = B256::repeat_byte(0xbc);
 
 /// The accumulators the fixture bridge holds.
 pub const SEQUENCER_ACCS: [u64; 2] = [0xa1, 0xa2];
@@ -31,23 +34,21 @@ pub fn word(value: u64) -> B256 {
     B256::from(U256::from(value))
 }
 
-/// A bridge-shaped account: both array lengths, and entries of each array.
+/// A bridge-shaped account: both array lengths, and entries of each array,
+/// with the MEL config naming it, so a read can start from the config address.
 pub fn bridge_fixture() -> StateFixture {
     StateFixture::build(bridge_accounts())
 }
 
-/// [`bridge_fixture`] plus a MEL config account whose Bridge slot holds
-/// [`BRIDGE`], so a read can start from the config address alone.
-pub fn config_fixture() -> StateFixture {
-    let mut accounts = bridge_accounts();
-    accounts.push(AccountFixture::with_storage(
+/// The [`MEL_CONFIG`] account, its Bridge slot holding `bridge`.
+pub fn config_account(bridge: Address) -> AccountFixture {
+    AccountFixture::with_storage(
         MEL_CONFIG,
         [(
             slot(MEL_CONFIG_BRIDGE_SLOT),
-            U256::from_be_slice(BRIDGE.as_slice()),
+            U256::from_be_slice(bridge.as_slice()),
         )],
-    ));
-    StateFixture::build(accounts)
+    )
 }
 
 fn bridge_accounts() -> Vec<AccountFixture> {
@@ -74,9 +75,10 @@ fn bridge_accounts() -> Vec<AccountFixture> {
         ));
     }
     vec![
-        AccountFixture::with_storage(BRIDGE, storage),
+        AccountFixture::with_storage(BRIDGE, storage).with_code_hash(BRIDGE_CODE_HASH),
         // So the state trie branches rather than holding a lone leaf.
         AccountFixture::with_storage(OTHER, [(B256::repeat_byte(0x01), U256::from(5))]),
+        config_account(BRIDGE),
     ]
 }
 
@@ -120,7 +122,8 @@ pub fn deep_bridge_fixture() -> StateFixture {
         ));
     }
     StateFixture::build([
-        AccountFixture::with_storage(BRIDGE, storage),
+        AccountFixture::with_storage(BRIDGE, storage).with_code_hash(BRIDGE_CODE_HASH),
         AccountFixture::with_storage(OTHER, [(B256::repeat_byte(0x01), U256::from(5))]),
+        config_account(BRIDGE),
     ])
 }

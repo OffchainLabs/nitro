@@ -185,8 +185,8 @@ mod tests {
         slots::MEL_CONFIG_BRIDGE_SLOT,
         test_utils::{
             BRIDGE, DELAYED_ACCS, MEL_CONFIG, MISSING, SEQUENCER_ACCS, StateFixture, assert_proven,
-            assert_slot_proven, bridge_fixture, config_fixture, header_at, keccak_bucket,
-            record_header_preimage, record_proof_node_preimages, word,
+            assert_slot_proven, bridge_fixture, header_at, keccak_bucket, record_header_preimage,
+            record_proof_node_preimages, word,
         },
     };
 
@@ -252,7 +252,7 @@ mod tests {
     /// reads the same accumulators, as being handed the Bridge directly.
     #[test]
     fn opening_via_the_config_reads_the_bridge_it_names() {
-        let fixture = config_fixture();
+        let fixture = bridge_fixture();
         let request = AccumulatorRequest {
             delayed: &[0],
             sequencer: &[0, 1],
