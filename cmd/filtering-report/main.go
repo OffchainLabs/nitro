@@ -135,12 +135,12 @@ func addFlags(f *pflag.FlagSet) {
 	signer.ConfigAddOptions("signer", f)
 }
 
-func parseConfig(args []string) (*FilteringReportConfig, error) {
+func parseConfig(ctx context.Context, args []string) (*FilteringReportConfig, error) {
 	f := pflag.NewFlagSet("", pflag.ContinueOnError)
 
 	addFlags(f)
 
-	k, err := confighelpers.BeginCommonParse(f, args)
+	k, err := confighelpers.BeginCommonParse(ctx, f, args)
 	if err != nil {
 		return nil, err
 	}
@@ -182,7 +182,7 @@ func mainImpl() int {
 	defer cancelFunc()
 
 	nitroVersion := nitroversion.Current()
-	config, err := parseConfig(os.Args[1:])
+	config, err := parseConfig(ctx, os.Args[1:])
 	if err != nil {
 		confighelpers.PrintErrorAndExit(err, printSampleUsage)
 	}

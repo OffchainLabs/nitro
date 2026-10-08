@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"reflect"
 	"strings"
@@ -34,8 +35,14 @@ func ApplyOverrides(ctx context.Context, f *pflag.FlagSet, k *koanf.Koanf) error
 		return err
 	}
 
+	configURL := k.String("conf.url")
+	loadS3 := len(k.String("conf.s3.secret-key")) != 0
+	if loadS3 && len(configURL) > 0 {
+		return errors.New("conf.s3 and conf.url are mutually exclusive")
+	}
+
 	// Load configuration file from S3 if setup
-	if len(k.String("conf.s3.secret-key")) != 0 {
+	if loadS3 {
 		if err := loadS3Variables(k); err != nil {
 			return fmt.Errorf("error loading S3 settings: %w", err)
 		}
@@ -45,8 +52,7 @@ func ApplyOverrides(ctx context.Context, f *pflag.FlagSet, k *koanf.Koanf) error
 		}
 	}
 
-	// URL config file overrides S3 config file
-	configURL := k.String("conf.url")
+	// Load configuration file from URL if setup
 	if len(configURL) > 0 {
 		if err := loadURLConfig(ctx, k, configURL, k.Duration("conf.url-timeout"), k.Int("conf.url-max-size")); err != nil {
 			return fmt.Errorf("error loading config from URL: %w", err)
@@ -57,7 +63,7 @@ func ApplyOverrides(ctx context.Context, f *pflag.FlagSet, k *koanf.Koanf) error
 		}
 	}
 
-	// Local config file overrides S3 and URL config files
+	// Local config file overrides S3 or URL config file
 	configFiles := k.Strings("conf.file")
 	for _, configFile := range configFiles {
 		if len(configFile) > 0 {
@@ -259,8 +265,8 @@ func devFlagArgs() []string {
 	return args
 }
 
-func BeginCommonParse(f *pflag.FlagSet, args []string) (*koanf.Koanf, error) {
-	return BeginCommonParseWithVersion(context.Background(), f, args, nitroversion.Current())
+func BeginCommonParse(ctx context.Context, f *pflag.FlagSet, args []string) (*koanf.Koanf, error) {
+	return BeginCommonParseWithVersion(ctx, f, args, nitroversion.Current())
 }
 
 // BeginCommonParseWithVersion parses common configuration using an explicitly
@@ -370,7 +376,21 @@ func stringToSliceDurationHookFunc(sep string) mapstructure.DecodeHookFunc {
 }
 
 func DumpConfig(k *koanf.Koanf, extraOverrideFields map[string]interface{}) error {
+	c, err := dumpConfig(k, extraOverrideFields)
+	if err != nil {
+		return err
+	}
+
+	fmt.Println(string(c))
+	os.Exit(0)
+	return fmt.Errorf("Unreachable")
+}
+
+func dumpConfig(k *koanf.Koanf, extraOverrideFields map[string]interface{}) ([]byte, error) {
 	overrideFields := map[string]interface{}{"conf.dump": false}
+	if configURL := k.String("conf.url"); configURL != "" {
+		overrideFields["conf.url"] = redactURL(configURL)
+	}
 
 	// Don't keep printing configuration file
 	for k, v := range extraOverrideFields {
@@ -379,15 +399,20 @@ func DumpConfig(k *koanf.Koanf, extraOverrideFields map[string]interface{}) erro
 
 	err := k.Load(confmap.Provider(overrideFields, "."), nil)
 	if err != nil {
-		return fmt.Errorf("error removing extra parameters before dump: %w", err)
+		return nil, fmt.Errorf("error removing extra parameters before dump: %w", err)
 	}
 
 	c, err := k.Marshal(json.Parser())
 	if err != nil {
-		return fmt.Errorf("unable to marshal config file to JSON: %w", err)
+		return nil, fmt.Errorf("unable to marshal config file to JSON: %w", err)
 	}
+	return c, nil
+}
 
-	fmt.Println(string(c))
-	os.Exit(0)
-	return fmt.Errorf("Unreachable")
+func redactURL(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	return u.Redacted()
 }

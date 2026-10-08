@@ -36,17 +36,18 @@ func main() {
 }
 
 func mainImpl() error {
+	ctx := context.Background()
 	args := os.Args[1:]
 	f := pflag.NewFlagSet("", pflag.ContinueOnError)
 
 	ConfigAddOptions(f)
 
-	k, err := confighelpers.BeginCommonParse(f, args)
+	k, err := confighelpers.BeginCommonParse(ctx, f, args)
 	if err != nil {
 		return fmt.Errorf("failed to parse flags: %w", err)
 	}
 
-	err = confighelpers.ApplyOverrides(context.Background(), f, k)
+	err = confighelpers.ApplyOverrides(ctx, f, k)
 	if err != nil {
 		return fmt.Errorf("failed to apply overrides: %w", err)
 	}

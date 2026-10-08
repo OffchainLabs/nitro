@@ -382,7 +382,7 @@ func parseExpressLaneProxyArgs(ctx context.Context, args []string) (*ExpressLane
 
 	ExpressLaneProxyConfigAddOptions(f)
 
-	k, err := confighelpers.BeginCommonParse(f, args)
+	k, err := confighelpers.BeginCommonParse(ctx, f, args)
 	if err != nil {
 		return nil, err
 	}

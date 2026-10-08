@@ -79,7 +79,7 @@ func parseBidderClientArgs(ctx context.Context, args []string) (*timeboost.Bidde
 
 	timeboost.BidderClientConfigAddOptions(f)
 
-	k, err := confighelpers.BeginCommonParse(f, args)
+	k, err := confighelpers.BeginCommonParse(ctx, f, args)
 	if err != nil {
 		return nil, err
 	}
