@@ -6,11 +6,15 @@ package externall1
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/ethclient"
@@ -35,22 +39,30 @@ type forkSpec struct {
 
 // repoRoot locates the repository from this file's path, so the presets and
 // pinned binaries resolve from any package's test directory.
-func repoRoot(t testing.TB) string {
-	t.Helper()
+func repoRoot() string {
 	_, filename, _, ok := runtime.Caller(0)
 	if !ok {
-		t.Fatal("could not locate the repository root; run make build-upstream-geth and set NITRO_TEST_L1_GETH")
+		panic("could not locate the repository root; run make build-upstream-geth and set NITRO_TEST_L1_GETH")
 	}
 	return filepath.Join(filepath.Dir(filename), "..", "..", "..")
 }
 
-// ResolveFork returns the fork preset the external L1 should run. This is the
-// only place the NITRO_TEST_L1_FORK string becomes a typed forks.Fork;
-// everything downstream compares the typed constants. An empty
-// NITRO_TEST_L1_FORK selects the first entry of l1-forks.json.
+// ResolveFork returns ForkFromEnv's preset, failing the test on its error.
 func ResolveFork(t testing.TB) forks.Fork {
 	t.Helper()
-	specs := loadForkSpecs(t)
+	fork, err := ForkFromEnv()
+	require.NoError(t, err)
+	return fork
+}
+
+// ForkFromEnv returns the preset NITRO_TEST_L1_FORK names, or the first entry
+// of l1-forks.json when it is empty. It is the only place the string becomes a
+// typed forks.Fork; everything downstream compares the typed constants.
+func ForkFromEnv() (forks.Fork, error) {
+	specs, err := readForkSpecs()
+	if err != nil {
+		return 0, err
+	}
 	name := os.Getenv("NITRO_TEST_L1_FORK")
 	if name == "" {
 		name = specs[0].Name
@@ -62,13 +74,13 @@ func ResolveFork(t testing.TB) forks.Fork {
 		known = known || spec.Name == name
 	}
 	if !known {
-		t.Fatalf("unknown NITRO_TEST_L1_FORK value %q: expected one of %s (from l1-forks.json)", name, strings.Join(names, ", "))
+		return 0, fmt.Errorf("unknown NITRO_TEST_L1_FORK value %q: expected one of %s (from l1-forks.json)", name, strings.Join(names, ", "))
 	}
 	fork, ok := forkFromName(name)
 	if !ok {
-		t.Fatalf("l1-forks.json preset %q does not match any go-ethereum fork constant", name)
+		return 0, fmt.Errorf("l1-forks.json preset %q does not match any go-ethereum fork constant", name)
 	}
-	return fork
+	return fork, nil
 }
 
 // ForkName is the lowercase preset name used at the string boundaries: the
@@ -95,28 +107,34 @@ func forkFromName(name string) (forks.Fork, bool) {
 // repeated name.
 func loadForkSpecs(t testing.TB) []forkSpec {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(repoRoot(t), "l1-forks.json"))
+	specs, err := readForkSpecs()
+	require.NoError(t, err)
+	return specs
+}
+
+func readForkSpecs() ([]forkSpec, error) {
+	data, err := os.ReadFile(filepath.Join(repoRoot(), "l1-forks.json"))
 	if err != nil {
-		t.Fatalf("reading l1-forks.json: %v", err)
+		return nil, fmt.Errorf("reading l1-forks.json: %w", err)
 	}
 	var specs []forkSpec
 	if err := json.Unmarshal(data, &specs); err != nil {
-		t.Fatalf("l1-forks.json must be a list of fork presets: %v", err)
+		return nil, fmt.Errorf("l1-forks.json must be a list of fork presets: %w", err)
 	}
 	if len(specs) == 0 {
-		t.Fatal("l1-forks.json defines no fork presets")
+		return nil, errors.New("l1-forks.json defines no fork presets")
 	}
 	seen := make(map[string]struct{}, len(specs))
 	for i, spec := range specs {
 		if spec.Name == "" {
-			t.Fatalf("l1-forks.json entry %d has an empty name", i)
+			return nil, fmt.Errorf("l1-forks.json entry %d has an empty name", i)
 		}
 		if _, dup := seen[spec.Name]; dup {
-			t.Fatalf("l1-forks.json has more than one entry named %q", spec.Name)
+			return nil, fmt.Errorf("l1-forks.json has more than one entry named %q", spec.Name)
 		}
 		seen[spec.Name] = struct{}{}
 	}
-	return specs
+	return specs, nil
 }
 
 // forkSpecFor returns the l1-forks.json entry for fork.
@@ -134,9 +152,8 @@ func forkSpecFor(t testing.TB, fork forks.Fork) forkSpec {
 
 // pinnedGethBinary returns the pinned geth binary for the fork preset, one pin
 // per l1-forks.json entry (see build-upstream-geth in the Makefile).
-func pinnedGethBinary(t testing.TB, fork forks.Fork) string {
-	t.Helper()
-	return filepath.Join(repoRoot(t), "target", "bin", "l1-"+ForkName(fork), "geth")
+func pinnedGethBinary(fork forks.Fork) string {
+	return filepath.Join(repoRoot(), "target", "bin", "l1-"+ForkName(fork), "geth")
 }
 
 // VerifyHeader checks that the latest L1 header round-trips from JSON to the

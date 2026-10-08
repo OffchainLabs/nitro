@@ -64,21 +64,39 @@ func (c *MiningClient) headAheadOfWallClock() bool {
 	return c.committedHeadTime.Load() > time.Now().Unix()
 }
 
-// AdvanceTime makes future blocks at least d newer and immediately seals an
-// empty block. It lets transition tests cross timestamp-activated L1 forks.
+// AdvanceTime seals an empty block at least d past the head, and later blocks
+// keep the new offset from wall clock. It lets transition tests cross
+// timestamp-activated L1 forks.
 func (c *MiningClient) AdvanceTime(ctx context.Context, d time.Duration) error {
 	if err := c.acquireSealing(ctx); err != nil {
 		return err
 	}
 	defer c.releaseSealing()
-	c.timeOffset.Add(int64(d))
+	header, err := ethclient.NewClient(c.inner).HeaderByNumber(ctx, nil)
+	if err != nil {
+		return err
+	}
+	previous := c.timeOffset.Load()
+	// Blocks sealed faster than one a second leave the head ahead of wall clock.
+	headLead := int64(time.Until(time.Unix(int64(header.Time), 0))) // #nosec G115 -- a Unix second count fits an int64
+	c.timeOffset.Store(max(previous+int64(d), headLead+int64(d)))
 	empty := []hexutil.Bytes{}
-	_, err := c.commitBlock(ctx, &empty)
+	_, err = c.commitBlock(ctx, &empty)
 	if err != nil {
 		// Undo: a retrying caller would otherwise compound this offset per attempt.
-		c.timeOffset.Add(-int64(d))
+		c.timeOffset.Store(previous)
 	}
 	return err
+}
+
+// ReorgTo runs the package ReorgTo with sealing held off, so no concurrent send
+// can build a block on the head being abandoned.
+func (c *MiningClient) ReorgTo(ctx context.Context, hash common.Hash) error {
+	if err := c.acquireSealing(ctx); err != nil {
+		return err
+	}
+	defer c.releaseSealing()
+	return ReorgTo(ctx, c.inner, hash)
 }
 
 // BlobReader serves the blobs of transactions sent through a MiningClient.

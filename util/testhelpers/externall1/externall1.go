@@ -56,6 +56,10 @@ type Params struct {
 	Fork forks.Fork
 	// Alloc sets these accounts' genesis balances.
 	Alloc map[common.Address]*big.Int
+	// BaseFee replaces the developer genesis base fee when set.
+	BaseFee *big.Int
+	// Coinbase receives the priority fees of every block the MiningClient seals.
+	Coinbase common.Address
 	// GenesisOverrides is layered on top of the fork preset's
 	// forkScheduleOverrides from l1-forks.json and merged into the genesis
 	// chain config. The caller wins per key; a nil value deletes the key.
@@ -129,7 +133,7 @@ func Start(t testing.TB, ctx context.Context, p Params) *L1 {
 	usesModifiedForkSchedule := p.GenesisOverrides != nil
 
 	if gethBinary == "" {
-		gethBinary = pinnedGethBinary(t, p.Fork)
+		gethBinary = pinnedGethBinary(p.Fork)
 	}
 	spec := forkSpecFor(t, p.Fork)
 	devGenesis := dumpDevGenesis(t, gethBinary)
@@ -143,6 +147,12 @@ func Start(t testing.TB, ctx context.Context, p Params) *L1 {
 	overrides := &genesisOverrides{t: t, genesis: devGenesis}
 	for addr, balance := range p.Alloc {
 		overrides.WithBalance(addr, balance)
+	}
+	if p.BaseFee != nil {
+		devGenesis["baseFeePerGas"] = hexutil.EncodeBig(p.BaseFee)
+	}
+	if p.Coinbase != (common.Address{}) {
+		devGenesis["coinbase"] = p.Coinbase.Hex()
 	}
 	devGenesis = overrides.
 		WithGasLimit(GasLimit).
