@@ -864,6 +864,7 @@ where
                 chain_id,
                 parent_arbos_version,
                 l2_block_number,
+                self.chain_spec.nitro_genesis_block_number(),
             )
             .map_err(|e| BlockProducerError::Execution(e.to_string()))?;
         }

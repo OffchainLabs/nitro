@@ -277,6 +277,11 @@ impl ArbChainSpec {
         matches!(self.inner, ArbChainSpecInner::Pending { .. })
     }
 
+    /// The first Nitro block, which carries message index zero.
+    pub fn nitro_genesis_block_number(&self) -> u64 {
+        self.arbitrum.genesis_block_num
+    }
+
     pub(crate) fn chain_config(&self) -> &ChainConfig {
         match &self.inner {
             ArbChainSpecInner::Resolved(chain_spec) => &chain_spec.genesis.config,

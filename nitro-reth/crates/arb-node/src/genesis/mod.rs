@@ -204,6 +204,7 @@ pub(crate) fn build_genesis(
             serialized_chain_config,
         },
         chain_id,
+        arbitrum.genesis_block_num,
         arbitrum.initial_arbos_version,
         arbitrum.initial_chain_owner,
         arbos_init,
