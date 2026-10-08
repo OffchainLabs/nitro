@@ -19,7 +19,7 @@ import (
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/execution/gethexec"
-	"github.com/offchainlabs/nitro/statetransfer"
+	arbtest "github.com/offchainlabs/nitro/system_tests"
 	"github.com/offchainlabs/nitro/util/containers"
 )
 
@@ -62,7 +62,7 @@ type builder struct {
 	nodeOverrides        []func(*arbnode.Config)
 	execOverrides        []func(*gethexec.Config)
 	stackOverrides       []func(*node.Config)
-	initDataOverrides    []func(*statetransfer.ArbosInitializationInfo)
+	initDataOverrides    []func(*arbtest.BlockchainTestInfo)
 	chainConfigOverrides []func(*params.ChainConfig)
 	followers            []followerSpec
 }
@@ -90,7 +90,7 @@ func (b *builder) clone() *builder {
 		out.stackOverrides = append([]func(*node.Config){}, b.stackOverrides...)
 	}
 	if len(b.initDataOverrides) > 0 {
-		out.initDataOverrides = append([]func(*statetransfer.ArbosInitializationInfo){}, b.initDataOverrides...)
+		out.initDataOverrides = append([]func(*arbtest.BlockchainTestInfo){}, b.initDataOverrides...)
 	}
 	if len(b.chainConfigOverrides) > 0 {
 		out.chainConfigOverrides = append([]func(*params.ChainConfig){}, b.chainConfigOverrides...)

@@ -5,6 +5,7 @@ package systest
 
 import (
 	"fmt"
+	"math/big"
 	"strings"
 	"time"
 
@@ -320,7 +321,27 @@ func WithPrestateTracerChecks() TestOption {
 // (accounts, contracts, balances) before the chain is built. Multiple accumulate;
 // each runs once per L2 node per matrix cell, concurrently across cells — keep it stateless.
 func WithInitDataOverride(f func(*statetransfer.ArbosInitializationInfo)) TestOption {
-	return func(b *builder) { b.initDataOverrides = append(b.initDataOverrides, f) }
+	return func(b *builder) {
+		b.initDataOverrides = append(b.initDataOverrides, func(info *arbtest.BlockchainTestInfo) { f(&info.ArbInitData) })
+	}
+}
+
+// WithGenesisAccount funds name with balance in the L2 genesis and keys it in
+// env.L2.Info. Panics at init on an empty name, on Owner or Faucet, which are
+// already funded, and on a nil or negative balance.
+func WithGenesisAccount(name string, balance *big.Int) TestOption {
+	return func(b *builder) {
+		if name == "" || name == "Owner" || name == "Faucet" {
+			panic(fmt.Sprintf("systest: WithGenesisAccount(%q): name must be non-empty and not Owner or Faucet", name))
+		}
+		if balance == nil || balance.Sign() < 0 {
+			panic(fmt.Sprintf("systest: WithGenesisAccount(%q): balance must be non-negative", name))
+		}
+		balance := new(big.Int).Set(balance)
+		b.initDataOverrides = append(b.initDataOverrides, func(info *arbtest.BlockchainTestInfo) {
+			info.GenerateGenesisAccount(name, balance)
+		})
+	}
 }
 
 // WithExecConfigOverride registers a function that mutates the execution config
