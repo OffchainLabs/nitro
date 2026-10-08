@@ -14,7 +14,7 @@ use std::{
 };
 
 use alloy_consensus::{
-    Block, BlockBody, BlockHeader, EMPTY_OMMER_ROOT_HASH, Header, TxReceipt, proofs,
+    Block, BlockBody, BlockHeader, Header, TxReceipt, proofs,
     transaction::{SignerRecoverable, TxHashRef},
 };
 use alloy_eips::eip2718::Decodable2718;
@@ -22,7 +22,7 @@ use alloy_evm::{
     EvmFactory,
     block::{BlockExecutor, BlockExecutorFactory},
 };
-use alloy_primitives::{Address, B64, B256, Bytes, U256};
+use alloy_primitives::{Address, B256, U256};
 use alloy_rpc_types_eth::BlockNumberOrTag;
 use arb_evm::{
     ArbBlockExecutor, ArbEvm, ArbReceiptBuilder,
@@ -36,7 +36,9 @@ use arb_evm::{
 use arb_primitives::{ArbPrimitives, signed_tx::ArbTransactionSigned};
 use arb_rpc::block_producer::BlockProducer;
 use arbos::{
-    header::{ArbHeaderInfo, ParentBlock, derive_arb_header_info, derive_next_block},
+    header::{
+        ArbHeaderInfo, ParentBlock, derive_arb_header_info, derive_next_block, read_l2_base_fee,
+    },
     internal_tx::{self, create_internal_tx},
     parse_l2::{ParsedTransaction, parse_l2_transactions, parsed_tx_to_signed},
     types::{MessageWithMetadata, parse_init_message},
@@ -61,7 +63,7 @@ use revm::{
 };
 use revm_database::{CacheState, State, states::bundle_state::BundleRetention};
 use tracing::{debug, info, warn};
-use arbos::header::read_l2_base_fee;
+
 use crate::{
     chainspec::ArbChainSpec,
     flush::{FlushScheduler, read_dirty_pages_mb},
@@ -462,14 +464,12 @@ where
         };
         let derived = derive_next_block(parent, &input.message.header);
         let l2_block_number = derived.number;
-        let timestamp = derived.timestamp;
         let time_passed = derived.time_passed;
         // The block starts at the parent's version; the StartBlock tx may
         // upgrade it during execution.
         let parent_arbos_version = derived.arbos_version;
         let l1_block_number = input.message.header.block_number;
         let block_l1_block_number = derived.l1_block_number;
-        let provisional_mix_hash = derived.mix_hash;
 
         // Open state at parent block via block hash.
         let raw_state_provider = self
@@ -488,8 +488,8 @@ where
 
         // Read the L2 baseFee from the parent's committed state; the header
         // falls back to the parent's when ArbOS state has none.
-        let base_fee_from_state = read_l2_base_fee(&read_slot)
-            .map_err(|e| BlockProducerError::Storage(e.to_string()))?;
+        let base_fee_from_state =
+            read_l2_base_fee(&read_slot).map_err(|e| BlockProducerError::Storage(e.to_string()))?;
 
         // Build a provisional header for the EVM config.
         let provisional_header = arbos::header::provisional_header(
@@ -499,7 +499,6 @@ where
             input.delayed_messages_read,
             base_fee_from_state,
         );
-        let l2_base_fee = provisional_header.base_fee_per_gas;
 
         let evm_env = self
             .evm_config
@@ -900,70 +899,27 @@ where
             input.message.header.poster,
         )?;
 
-        let final_mix_hash = arb_info
-            .as_ref()
-            .map(|info| info.compute_mix_hash())
-            .unwrap_or(provisional_mix_hash);
+        let send_root = arbos::header::block_send_root(arb_info.as_ref(), &parent_extra);
 
-        let extra_data: Bytes = arb_info
-            .as_ref()
-            .map(|info| {
-                let mut data = info.send_root.to_vec();
-                data.resize(32, 0);
-                data.into()
-            })
-            .unwrap_or_else(|| {
-                let mut data = parent_extra.clone();
-                data.resize(32, 0);
-                data.into()
-            });
-
-        let send_root = arb_info
-            .as_ref()
-            .map(|info| info.send_root)
-            .unwrap_or_else(|| {
-                if parent_extra.len() >= 32 {
-                    B256::from_slice(&parent_extra[..32])
-                } else {
-                    B256::ZERO
-                }
-            });
-
-        // Compute receipt-derived fields.
-        let logs_bloom_val = logs_bloom(receipts.iter().flat_map(|r| r.logs()));
-
-        let transactions_root =
-            proofs::calculate_transaction_root::<ArbTransactionSigned>(&all_txs);
-        let receipts_root = proofs::calculate_receipt_root(
-            &receipts
-                .iter()
-                .map(|r| r.with_bloom_ref())
-                .collect::<Vec<_>>(),
+        let header = arbos::header::finalize_header(
+            provisional_header,
+            arb_info.as_ref(),
+            &parent_extra,
+            &arbos::header::ExecutionOutcome {
+                state_root,
+                transactions_root: proofs::calculate_transaction_root::<ArbTransactionSigned>(
+                    &all_txs,
+                ),
+                receipts_root: proofs::calculate_receipt_root(
+                    &receipts
+                        .iter()
+                        .map(|r| r.with_bloom_ref())
+                        .collect::<Vec<_>>(),
+                ),
+                logs_bloom: logs_bloom(receipts.iter().flat_map(|r| r.logs())),
+                gas_used,
+            },
         );
-
-        let header = Header {
-            parent_hash: parent_header.hash(),
-            ommers_hash: EMPTY_OMMER_ROOT_HASH,
-            beneficiary: input.message.header.poster,
-            state_root,
-            transactions_root,
-            receipts_root,
-            withdrawals_root: None,
-            logs_bloom: logs_bloom_val,
-            timestamp,
-            mix_hash: final_mix_hash,
-            nonce: B64::from(input.delayed_messages_read.to_be_bytes()),
-            base_fee_per_gas: l2_base_fee,
-            number: l2_block_number,
-            gas_limit: parent_header.gas_limit(),
-            difficulty: U256::from(1),
-            gas_used,
-            extra_data,
-            parent_beacon_block_root: None,
-            blob_gas_used: None,
-            excess_blob_gas: None,
-            requests_hash: None,
-        };
 
         let block = Block::<ArbTransactionSigned> {
             header,
@@ -1426,7 +1382,7 @@ fn drain_scheduled_txs<'a>(
 
 #[cfg(test)]
 mod tests {
-    use alloy_primitives::map::B256Map;
+    use alloy_primitives::{Bytes, map::B256Map};
     use revm::{Database, bytecode::Bytecode, database::EmptyDB};
 
     use super::*;

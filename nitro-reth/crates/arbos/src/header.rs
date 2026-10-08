@@ -1,9 +1,9 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-use alloy_consensus::{EMPTY_OMMER_ROOT_HASH, Header};
-use alloy_primitives::{Address, B64, B256, U256, keccak256};
-
 use crate::{internal_tx::recorded_l1_block_number, types::L1IncomingMessageHeader};
+use alloy_consensus::{EMPTY_OMMER_ROOT_HASH, Header};
+use alloy_primitives::{Address, B64, B256, Bloom, U256, keccak256};
+use revm::context::result::EVMError::Header;
 
 /// ArbOS state storage address.
 pub const ARBOS_STATE_ADDRESS: Address = {
@@ -393,5 +393,62 @@ pub fn provisional_header(
         blob_gas_used: None,
         excess_blob_gas: None,
         requests_hash: None,
+    }
+}
+
+/// What a block's header can only learn by executing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExecutionOutcome {
+    pub state_root: B256,
+    pub transactions_root: B256,
+    pub receipts_root: B256,
+    pub logs_bloom: Bloom,
+    pub gas_used: u64,
+}
+
+/// The send root a finalized block reports.
+///
+/// Taken from the executed ArbOS state when it has header info, otherwise carried
+/// over from the parent — a block that emits no outbox message leaves the root
+/// where it was.
+pub fn block_send_root(arb_info: Option<&ArbHeaderInfo>, parent_extra_data: &[u8]) -> B256 {
+    arb_info
+        .map(|info| info.send_root)
+        .unwrap_or_else(|| extract_send_root_from_header_extra(parent_extra_data))
+}
+
+/// Completes [`provisional_header`] with what execution produced.
+///
+/// `arb_info` is the ArbOS header info read back from the executed state, and is
+/// `None` when that state holds none; the mix hash then keeps its provisional
+/// value and the extra data falls back to the parent's.
+pub fn finalize_header(
+    provisional: Header,
+    arb_info: Option<&ArbHeaderInfo>,
+    parent_extra_data: &[u8],
+    outcome: &ExecutionOutcome,
+) -> Header {
+    let mix_hash = arb_info
+        .map(|info| info.compute_mix_hash())
+        .unwrap_or(provisional.mix_hash);
+
+    // Exactly 32 bytes: the send root, or the parent's extra data padded out.
+    let extra_data = {
+        let mut data = arb_info
+            .map(|info| info.send_root.to_vec())
+            .unwrap_or_else(|| parent_extra_data.to_vec());
+        data.resize(32, 0);
+        data.into()
+    };
+
+    Header {
+        state_root: outcome.state_root,
+        transactions_root: outcome.transactions_root,
+        receipts_root: outcome.receipts_root,
+        logs_bloom: outcome.logs_bloom,
+        gas_used: outcome.gas_used,
+        extra_data,
+        mix_hash,
+        ..provisional
     }
 }
