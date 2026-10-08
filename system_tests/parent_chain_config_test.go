@@ -14,13 +14,14 @@ import (
 
 	"github.com/offchainlabs/nitro/arbnode/parent"
 	"github.com/offchainlabs/nitro/util/headerreader"
+	"github.com/offchainlabs/nitro/util/testhelpers/externall1"
 )
 
 // TestParentChainEthConfigForkTransition verifies that the ParentChain poller
 // detects when the parent chain transitions through a fork that changes the
 // blob schedule (e.g., Osaka -> BPO1).
 func TestParentChainEthConfigForkTransition(t *testing.T) {
-	if fork := resolveExternalL1Fork(t); fork != forks.Osaka {
+	if fork := externall1.ResolveFork(t); fork != forks.Osaka {
 		t.Skipf("tests the Osaka-to-BPO1 transition and requires NITRO_TEST_L1_FORK=osaka, got %v", fork)
 	}
 	ctx, cancel := context.WithCancel(context.Background())

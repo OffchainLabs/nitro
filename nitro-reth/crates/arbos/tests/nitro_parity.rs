@@ -281,7 +281,7 @@ mod end_tx_retryable {
             infra_fee_account: infra,
             min_base_fee: U256::from(ONE_GWEI / 2),
             arbos_version,
-            multi_dimensional_cost: None,
+            arbos60_refund_cost: None,
             block_base_fee: U256::from(ONE_GWEI),
         }
     }
@@ -434,14 +434,14 @@ mod end_tx_retryable {
     }
 
     #[test]
-    fn multi_dimensional_refund_pays_difference() {
+    fn arbos60_refund_pays_difference() {
         let p = TxProcessor::new(COINBASE);
         let mut params = base_params(true, 60, INFRA);
         let single = params.effective_base_fee * U256::from(params.gas_used);
-        params.multi_dimensional_cost = Some(single - U256::from(20_000u64) * U256::from(ONE_GWEI));
+        params.arbos60_refund_cost = Some(single - U256::from(20_000u64) * U256::from(ONE_GWEI));
         let (_, transfers) = run(&p, &params);
         let log = transfers.borrow();
-        let refund = single - params.multi_dimensional_cost.unwrap();
+        let refund = single - params.arbos60_refund_cost.unwrap();
         assert!(
             log.iter()
                 .any(|(from, to, amt)| *from == NETWORK && *to == REFUND_TO && *amt == refund)
@@ -449,28 +449,28 @@ mod end_tx_retryable {
     }
 
     #[test]
-    fn multi_dimensional_refund_skipped_when_estimating() {
+    fn arbos60_refund_skipped_when_estimating() {
         let p = TxProcessor::new(COINBASE);
         let mut params = base_params(true, 60, INFRA);
         params.effective_base_fee = U256::from(2 * ONE_GWEI);
         params.block_base_fee = U256::from(ONE_GWEI);
         let single = params.effective_base_fee * U256::from(params.gas_used);
-        params.multi_dimensional_cost = Some(single / U256::from(2u64));
+        params.arbos60_refund_cost = Some(single / U256::from(2u64));
         let (_, transfers) = run(&p, &params);
         let log = transfers.borrow();
-        let multi_refund = single - params.multi_dimensional_cost.unwrap();
+        let arbos60_refund = single - params.arbos60_refund_cost.unwrap();
         assert!(
             !log.iter()
-                .any(|(_, to, amt)| *to == REFUND_TO && *amt == multi_refund)
+                .any(|(_, to, amt)| *to == REFUND_TO && *amt == arbos60_refund)
         );
     }
 
     #[test]
-    fn multi_dimensional_no_refund_when_multi_equals_single() {
+    fn arbos60_no_refund_when_cost_equals_single() {
         let p = TxProcessor::new(COINBASE);
         let mut params = base_params(true, 60, INFRA);
         let single = params.effective_base_fee * U256::from(params.gas_used);
-        params.multi_dimensional_cost = Some(single);
+        params.arbos60_refund_cost = Some(single);
         let (_, transfers_before) = run(&p, &base_params(true, 60, INFRA));
         let (_, transfers_with) = run(&p, &params);
         assert_eq!(
@@ -480,11 +480,11 @@ mod end_tx_retryable {
     }
 
     #[test]
-    fn multi_dimensional_no_refund_when_multi_above_single() {
+    fn arbos60_no_refund_when_cost_above_single() {
         let p = TxProcessor::new(COINBASE);
         let mut params = base_params(true, 60, INFRA);
         let single = params.effective_base_fee * U256::from(params.gas_used);
-        params.multi_dimensional_cost = Some(single * U256::from(2u64));
+        params.arbos60_refund_cost = Some(single * U256::from(2u64));
         let (_, transfers_before) = run(&p, &base_params(true, 60, INFRA));
         let (_, transfers_with) = run(&p, &params);
         assert_eq!(

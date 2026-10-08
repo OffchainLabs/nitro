@@ -122,6 +122,48 @@ func runIsolated(fn func()) {
 	<-done
 }
 
+func TestEnvGoGoexitCancelsCtx(t *testing.T) {
+	tb := &recordingT{}
+	e := newEnv(tb, context.Background(), Spec{})
+	e.Go(func() error {
+		tb.FailNow()
+		return nil
+	})
+	select {
+	case <-e.Ctx.Done():
+	case <-time.After(5 * time.Second): //nolint:forbidigo // deadline for a hang
+		t.Fatal("a Goexit in env.Go must cancel env.Ctx")
+	}
+	e.wait(context.Background())
+	if tb.errCount() != 0 {
+		t.Fatalf("FailNow already reported the failure, got %d extra errors: %v", tb.errCount(), tb.errors)
+	}
+}
+
+func TestGroupWorkerGoexitCancelsCtx(t *testing.T) {
+	tb := &recordingT{}
+	e := newEnv(tb, context.Background(), Spec{})
+	g := e.Group()
+	g.Go(func(context.Context) error {
+		tb.FailNow()
+		return nil
+	})
+	g.Go(func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	select {
+	case <-e.Ctx.Done():
+	case <-time.After(5 * time.Second): //nolint:forbidigo // deadline for a hang
+		t.Fatal("a Goexit in a Group worker must cancel env.Ctx")
+	}
+	g.Wait()
+	e.wait(context.Background())
+	if tb.errCount() != 0 {
+		t.Fatalf("FailNow already reported the failure, got %d extra errors: %v", tb.errCount(), tb.errors)
+	}
+}
+
 func TestGroupWaitJoinsEveryWorker(t *testing.T) {
 	tb := &recordingT{}
 	e := &Env{t: tb, Ctx: context.Background()}

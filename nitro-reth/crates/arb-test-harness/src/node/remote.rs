@@ -296,7 +296,6 @@ fn receipt_from_json(v: &Value) -> Result<TxReceipt> {
             .and_then(|x| x.as_str())
             .and_then(|s| s.parse::<Address>().ok()),
         logs: extract_logs(v),
-        multi_gas: None,
     })
 }
 
@@ -366,7 +365,6 @@ fn arb_receipt_fields(v: &Value) -> ArbReceiptFields {
             .get("l1BlockNumber")
             .and_then(|x| x.as_str())
             .and_then(|s| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok()),
-        multi_gas: None,
     }
 }
 

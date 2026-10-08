@@ -10,17 +10,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
-	"log/slog"
 	"math/big"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"reflect"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -33,7 +30,6 @@ import (
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/arbitrum"
-	"github.com/ethereum/go-ethereum/beacon/engine"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/math"
 	"github.com/ethereum/go-ethereum/core"
@@ -98,6 +94,7 @@ import (
 	"github.com/offchainlabs/nitro/util/signature"
 	"github.com/offchainlabs/nitro/util/testhelpers"
 	"github.com/offchainlabs/nitro/util/testhelpers/env"
+	"github.com/offchainlabs/nitro/util/testhelpers/externall1"
 	testflag "github.com/offchainlabs/nitro/util/testhelpers/flag"
 	"github.com/offchainlabs/nitro/util/testhelpers/github"
 	"github.com/offchainlabs/nitro/validator/inputs"
@@ -133,7 +130,7 @@ type TestClient struct {
 	ClientWrapper          *ClientWrapper
 	ConsensusConfigFetcher ConfigFetcher[arbnode.Config]
 	ExecutionConfigFetcher ConfigFetcher[gethexec.Config]
-	ExternalL1Mining       *externalL1MiningClient
+	ExternalL1Mining       *externall1.MiningClient
 
 	// having cleanup() field makes cleanup customizable from default cleanup methods after calling build
 	cleanup func()
@@ -261,31 +258,7 @@ func (tc *TestClient) RecalibrateNonce(t *testing.T, lInfo info) {
 }
 
 func (tc *TestClient) ReorgToOldBlock(block *types.Block) error {
-	// The external L1 serves the engine API over IPC. A forkchoice update to an
-	// old canonical block moves the head back without truncating the abandoned
-	// blocks, matching core.BlockChain.ReorgToOldBlock semantics.
-	var response engine.ForkChoiceResponse
-	err := tc.Client.Client().CallContext(
-		tc.ctx,
-		&response,
-		"engine_forkchoiceUpdatedV3",
-		engine.ForkchoiceStateV1{HeadBlockHash: block.Hash()},
-		nil,
-	)
-	if err != nil {
-		return err
-	}
-	if response.PayloadStatus.Status != engine.VALID {
-		return fmt.Errorf("forkchoice update to block %s returned status %s", block.Hash(), response.PayloadStatus.Status)
-	}
-	head, err := tc.Client.HeaderByNumber(tc.ctx, nil)
-	if err != nil {
-		return err
-	}
-	if head.Hash() != block.Hash() {
-		return fmt.Errorf("external L1 head is %s after forkchoice update to block %s", head.Hash(), block.Hash())
-	}
-	return nil
+	return externall1.ReorgTo(tc.ctx, tc.Client.Client(), block.Hash())
 }
 
 // InvalidateReorgedOutTx spends the nonce of a transaction a reorg rolled back,
@@ -951,7 +924,7 @@ func (b *NodeBuilder) CheckConfig(t *testing.T) {
 }
 
 func (b *NodeBuilder) BuildL1(t *testing.T) {
-	fork := resolveExternalL1Fork(t)
+	fork := externall1.ResolveFork(t)
 	if fork >= forks.Amsterdam && b.nodeConfig.BatchPoster.ParentChainEip7623 == "auto" {
 		// The gas-delta probe is unreliable on Amsterdam. Test configuration
 		// declares the active rule without changing the selected preset.
@@ -1001,33 +974,6 @@ func (b *NodeBuilder) BuildL1(t *testing.T) {
 		true,
 		deployConfig,
 	)
-}
-
-// resolveExternalL1Fork returns the fork preset the external L1 should run.
-// This is the only place the NITRO_TEST_L1_FORK string becomes a typed
-// forks.Fork; everything downstream compares the typed constants.
-// An empty NITRO_TEST_L1_FORK selects the first entry of l1-forks.json.
-func resolveExternalL1Fork(t *testing.T) forks.Fork {
-	t.Helper()
-	specs := loadExternalL1ForkSpecs(t)
-	name := os.Getenv("NITRO_TEST_L1_FORK")
-	if name == "" {
-		name = specs[0].Name
-	}
-	names := make([]string, 0, len(specs))
-	known := false
-	for _, spec := range specs {
-		names = append(names, spec.Name)
-		known = known || spec.Name == name
-	}
-	if !known {
-		t.Fatalf("unknown NITRO_TEST_L1_FORK value %q: expected one of %s (from l1-forks.json)", name, strings.Join(names, ", "))
-	}
-	fork, ok := externalL1ForkFromName(name)
-	if !ok {
-		t.Fatalf("l1-forks.json preset %q does not match any go-ethereum fork constant", name)
-	}
-	return fork
 }
 
 func clientForStackUseHTTP(stackConfig *node.Config) bool {
@@ -3026,22 +2972,8 @@ func doUntil(t *testing.T, delay time.Duration, max int, lambda func() bool) {
 	Fatal(t, "failed to complete after ", delay*time.Duration(max))
 }
 
-func initDefaultTestLog() {
-	flag.Parse()
-	if *testflag.LogLevelFlag != "" {
-		logLevel, err := strconv.ParseInt(*testflag.LogLevelFlag, 10, 32)
-		if err != nil || logLevel > int64(log.LevelCrit) {
-			log.Warn("-test_loglevel exists but out of bound, ignoring", "logLevel", *testflag.LogLevelFlag, "max", log.LvlTrace)
-		}
-		glogger := log.NewGlogHandler(
-			log.NewTerminalHandler(io.Writer(os.Stderr), false))
-		glogger.Verbosity(slog.Level(logLevel))
-		log.SetDefault(log.NewLogger(glogger))
-	}
-}
-
 func TestMain(m *testing.M) {
-	initDefaultTestLog()
+	testhelpers.InitDefaultTestLog()
 	testhelpers.StartHangDump()
 	initTestCollection()
 	code := m.Run()

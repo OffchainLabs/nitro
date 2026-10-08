@@ -1,9 +1,10 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-//! A Stylus upfront-abort under a Stylus ancestor must be dimensioned (the
-//! ancestor attributes its gas), so no v60 refund is due. A Stylus caller
-//! forwards through an EVM forwarder into a fresh callee capped below its
-//! upfront cost; the sender's net charge must stay `base_fee * gas_used`.
+//! A Stylus upfront-abort under a Stylus ancestor stays in the v60 refund gas,
+//! because only an outermost Stylus frame's abort is left out, so no v60 refund
+//! is due. A Stylus caller forwards through an EVM forwarder into a fresh callee
+//! capped below its upfront cost, and the sender's net charge must stay
+//! `base_fee * gas_used`.
 
 #[cfg(target_arch = "x86_64")]
 #[unsafe(no_mangle)]
@@ -18,18 +19,28 @@ use alloy_evm::{
     block::{BlockExecutor, BlockExecutorFactory},
     eth::EthBlockExecutionCtx,
 };
-use alloy_primitives::{Address, B256, Bytes, Signature, U256, address, hex};
+use alloy_primitives::{Address, B256, Bytes, Signature, TxKind, U256, address, hex, keccak256};
 use arb_alloy_consensus::tx::ArbInternalTx;
-use arb_evm::{
-    config::ArbEvmConfig,
-    multi_gas::{MultiGasInspector, MultiGasSink},
-};
+use arb_context::{ArbPrecompileCtx, BlockCtx};
+use arb_evm::config::ArbEvmConfig;
+use arb_executor_tests::helpers::{deploy_contract, fund_account};
 use arb_primitives::{ArbTransactionSigned, signed_tx::ArbTypedTransaction};
+use arb_storage::{set_account_code, write_storage_at};
+use arb_stylus::{activate_program, decompress_wasm};
 use arb_test_utils::{ArbosHarness, EmptyDb};
-use arbos::internal_tx::encode_start_block;
+use arbos::{
+    arbos_state::ArbosState,
+    burn::SystemBurner,
+    internal_tx::encode_start_block,
+    programs::{Program, hours_since_arbitrum},
+};
 use reth_chainspec::ChainSpec;
 use reth_evm::{ConfigureEvm, EvmEnv};
-use revm::{database::State, primitives::hardfork::SpecId};
+use revm::{
+    context::{BlockEnv, CfgEnv},
+    database::{State, states::bundle_state::BundleRetention},
+    primitives::hardfork::SpecId,
+};
 
 const CHAIN_ID: u64 = 421614;
 const ARBOS_VERSION: u64 = 60;
@@ -46,6 +57,7 @@ const SENDER: Address = address!("d708654494bc0aa70d85579b16471b635b38a304");
 const FORWARDER: Address = address!("00000000000000000000000000000000f0f0f0f0");
 const PROGRAM: Address = address!("2dc1bad4e0a3af9acf003d65dea54dc568e787d2");
 const CALLER: Address = address!("00000000000000000000000000000000cafecafe");
+const STORAGE_CLEARER: Address = address!("00000000000000000000000000000000c1ea4e00");
 
 const PROGRAM_HEX: &str = include_str!(concat!(
     "../../arb-spec-tests/fixtures/regression/stylus_nested_oog/program.hex"
@@ -57,8 +69,12 @@ const CALLER_HEX: &str = include_str!(concat!(
 /// Forwarded gas cap, well below the program's upfront cost.
 const GAS_CAP: u16 = 8_000;
 
-fn hb(s: &str) -> Vec<u8> {
-    hex::decode(s.trim().trim_start_matches("0x")).unwrap()
+const CALLDATA_LEN: u64 = 2_000;
+const FLOOR_GAS: u64 = 21_000 + 10 * CALLDATA_LEN;
+const SSTORE_CLEARS_REFUND: u64 = 4_800;
+
+fn decode_hex_fixture(fixture: &str) -> Vec<u8> {
+    hex::decode(fixture.trim().trim_start_matches("0x")).expect("hex fixture")
 }
 
 /// Runtime that copies its calldata to memory, CALLs `target` with `gas_cap`
@@ -82,35 +98,29 @@ fn forwarder_runtime(target: Address, gas_cap: u16) -> Vec<u8> {
     c
 }
 
-fn seed_l1_price_zero(state: &mut State<EmptyDb>) {
-    use revm::database::states::bundle_state::BundleRetention;
+fn seed_pricing(state: &mut State<EmptyDb>, base_fee: u128) {
     {
-        let arb_state = arbos::arbos_state::ArbosState::open(
-            state,
-            arbos::burn::SystemBurner::new(None, false),
-        )
-        .expect("open arbos state");
-        // SAFETY: no other borrow of the backing state is live for this write.
-        let backend = unsafe { arb_state.backing_storage.state_mut() };
+        let arb_state =
+            ArbosState::open(state, SystemBurner::new(None, false)).expect("open arbos state");
+        let mut backend = arb_state.backing_storage.clone();
         arb_state
             .l1_pricing_state
-            .set_price_per_unit(backend, U256::ZERO)
+            .set_price_per_unit(&mut backend, U256::ZERO)
             .expect("set l1 price");
         let l2 = &arb_state.l2_pricing_state;
-        l2.set_min_base_fee_wei(backend, U256::from(BASE_FEE))
+        l2.set_min_base_fee_wei(&mut backend, U256::from(BASE_FEE))
             .expect("min base fee");
-        l2.set_base_fee_wei(backend, U256::from(BASE_FEE))
+        l2.set_base_fee_wei(&mut backend, U256::from(base_fee))
             .expect("base fee");
     }
     state.merge_transitions(BundleRetention::Reverts);
 }
 
 fn activate_and_seed_program(state: &mut State<EmptyDb>, code: &[u8], version: u16) {
-    use revm::database::states::bundle_state::BundleRetention;
-    let code_hash = alloy_primitives::keccak256(code);
-    let wasm = arb_stylus::decompress_wasm(code).expect("decompress");
+    let code_hash = keccak256(code);
+    let wasm = decompress_wasm(code).expect("decompress");
     let mut gas = u64::MAX;
-    let activation = arb_stylus::activate_program(
+    let activation = activate_program(
         &wasm,
         code_hash.as_ref(),
         version,
@@ -121,38 +131,37 @@ fn activate_and_seed_program(state: &mut State<EmptyDb>, code: &[u8], version: u
     )
     .expect("activate");
     {
-        let arb_state = arbos::arbos_state::ArbosState::open(
-            state,
-            arbos::burn::SystemBurner::new(None, false),
-        )
-        .expect("open arbos state");
-        // SAFETY: no other borrow of the backing state is live for this write.
-        let backend = unsafe { arb_state.backing_storage.state_mut() };
-        let mut params = arb_state.programs.params(backend).expect("load params");
+        let arb_state =
+            ArbosState::open(state, SystemBurner::new(None, false)).expect("open arbos state");
+        let mut backend = arb_state.backing_storage.clone();
+        let mut params = arb_state
+            .programs
+            .params(&mut backend)
+            .expect("load params");
         while params.version < version {
             let next = params.version + 1;
             params.upgrade_to_version(next).expect("upgrade params");
         }
         arb_state
             .programs
-            .save_params(backend, &params)
+            .save_params(&mut backend, &params)
             .expect("save params");
         arb_state
             .programs
-            .set_module_hash(backend, code_hash, activation.module_hash)
+            .set_module_hash(&mut backend, code_hash, activation.module_hash)
             .expect("set module hash");
         arb_state
             .programs
             .set_program(
-                backend,
+                &mut backend,
                 code_hash,
-                arbos::programs::Program {
+                Program {
                     version,
                     init_cost: activation.init_gas,
                     cached_cost: activation.cached_init_gas,
                     footprint: activation.footprint,
                     asm_estimate_kb: activation.asm_estimate.div_ceil(1024),
-                    activated_at: arbos::programs::hours_since_arbitrum(BLOCK_TIMESTAMP),
+                    activated_at: hours_since_arbitrum(BLOCK_TIMESTAMP),
                     age_seconds: 0,
                     cached: false,
                 },
@@ -172,46 +181,74 @@ fn read_balance(state: &mut State<EmptyDb>, a: Address) -> U256 {
         .unwrap_or(U256::ZERO)
 }
 
-#[test]
-fn nested_upfront_oog_under_stylus_earns_no_refund() {
+fn seed_stylus_contracts(state: &mut State<EmptyDb>) {
+    let program_code = decode_hex_fixture(PROGRAM_HEX);
+    set_account_code(state, PROGRAM, Bytes::from(program_code.clone()));
+    activate_and_seed_program(state, &program_code, 3);
+    let caller_code = decode_hex_fixture(CALLER_HEX);
+    set_account_code(state, CALLER, Bytes::from(caller_code.clone()));
+    activate_and_seed_program(state, &caller_code, 3);
+    deploy_contract(
+        state,
+        FORWARDER,
+        forwarder_runtime(PROGRAM, GAS_CAP),
+        U256::ZERO,
+    );
+}
+
+fn seed_storage_clearer(state: &mut State<EmptyDb>) {
+    deploy_contract(
+        state,
+        STORAGE_CLEARER,
+        vec![0x60, 0x00, 0x60, 0x00, 0x55, 0x00],
+        U256::ZERO,
+    );
+    write_storage_at(state, STORAGE_CLEARER, U256::ZERO, U256::from(1)).expect("seed storage slot");
+    {
+        let arb_state =
+            ArbosState::open(state, SystemBurner::new(None, false)).expect("open arbos state");
+        let mut backend = arb_state.backing_storage.clone();
+        arb_state
+            .features
+            .set_calldata_price_increase(&mut backend, true)
+            .expect("enable calldata price increase");
+    }
+    state.merge_transitions(BundleRetention::Reverts);
+}
+
+fn run_user_tx(
+    seed: impl FnOnce(&mut State<EmptyDb>),
+    base_fee: u128,
+    to: Address,
+    call_data: Vec<u8>,
+) -> (u64, U256) {
     let mut harness = ArbosHarness::new()
         .with_arbos_version(ARBOS_VERSION)
         .with_chain_id(CHAIN_ID)
         .with_network_fee_account(NETWORK_FEE_ACCOUNT)
         .initialize();
-
-    let program_code = hb(PROGRAM_HEX);
-    arb_storage::set_account_code(harness.state(), PROGRAM, Bytes::from(program_code.clone()));
-    activate_and_seed_program(harness.state(), &program_code, 3);
-    let caller_code = hb(CALLER_HEX);
-    arb_storage::set_account_code(harness.state(), CALLER, Bytes::from(caller_code.clone()));
-    activate_and_seed_program(harness.state(), &caller_code, 3);
-    arb_executor_tests::helpers::deploy_contract(
-        harness.state(),
-        FORWARDER,
-        forwarder_runtime(PROGRAM, GAS_CAP),
-        U256::ZERO,
-    );
-    arb_executor_tests::helpers::fund_account(
+    seed(harness.state());
+    fund_account(
         harness.state(),
         SENDER,
         U256::from(10u128).pow(U256::from(18u64)),
     );
-    seed_l1_price_zero(harness.state());
+    seed_pricing(harness.state(), base_fee);
     let sender_before = read_balance(harness.state(), SENDER);
 
     let chain_spec: Arc<ChainSpec> = Arc::new(ChainSpec::default());
     let cfg = ArbEvmConfig::new(chain_spec);
 
     let mut env: EvmEnv<SpecId> = EvmEnv {
-        cfg_env: revm::context::CfgEnv::default(),
-        block_env: revm::context::BlockEnv::default(),
+        cfg_env: CfgEnv::default(),
+        block_env: BlockEnv::default(),
     };
     env.cfg_env.chain_id = CHAIN_ID;
     env.cfg_env.disable_base_fee = true;
+    env.cfg_env.disable_eip7623 = true;
     env.cfg_env.tx_gas_limit_cap = Some(u64::MAX);
     env.block_env.timestamp = U256::from(BLOCK_TIMESTAMP);
-    env.block_env.basefee = BASE_FEE as u64;
+    env.block_env.basefee = base_fee as u64;
     env.block_env.gas_limit = 1_125_899_906_842_624;
     env.block_env.number = U256::from(BLOCK_NUMBER);
     env.block_env.prevrandao = Some(B256::from(U256::from(1u64)));
@@ -219,23 +256,16 @@ fn nested_upfront_oog_under_stylus_earns_no_refund() {
     env.block_env.beneficiary = SEQUENCER;
 
     let evm_factory = cfg.block_executor_factory().evm_factory();
-    let block_ctx = arb_context::BlockCtx::new(
+    let block_ctx = BlockCtx::new(
         ARBOS_VERSION,
         BLOCK_TIMESTAMP,
         BLOCK_NUMBER,
         L1_BLOCK_NUMBER,
         false,
     );
-    evm_factory.stage_ctx(Arc::new(arb_context::ArbPrecompileCtx::with_block(
-        Arc::new(block_ctx),
-    )));
+    evm_factory.stage_ctx(Arc::new(ArbPrecompileCtx::with_block(Arc::new(block_ctx))));
 
-    let sink = MultiGasSink::default();
-    let evm = evm_factory.create_evm_with_inspector(
-        harness.state(),
-        env,
-        MultiGasInspector::with_sink(sink.clone()),
-    );
+    let evm = evm_factory.create_evm(harness.state(), env);
     let exec_ctx = EthBlockExecutionCtx {
         tx_count_hint: Some(2),
         parent_hash: PARENT_HASH,
@@ -247,9 +277,8 @@ fn nested_upfront_oog_under_stylus_earns_no_refund() {
     let mut executor = cfg
         .block_executor_factory()
         .create_arb_executor(evm, exec_ctx, CHAIN_ID);
-    executor.set_multi_gas_sink(sink);
     executor.arb_ctx.block_timestamp = BLOCK_TIMESTAMP;
-    executor.arb_ctx.basefee = U256::from(BASE_FEE);
+    executor.arb_ctx.basefee = U256::from(base_fee);
     executor.arb_ctx.l2_block_number = BLOCK_NUMBER;
     executor.arb_ctx.l1_block_number = L1_BLOCK_NUMBER;
     executor.apply_pre_execution_changes().expect("pre-exec");
@@ -266,25 +295,13 @@ fn nested_upfront_oog_under_stylus_earns_no_refund() {
         .expect("startblock");
     executor.commit_transaction(r).expect("commit sb");
 
-    // forward(address target, bytes data) with the forwarder as target and
-    // empty data: routes the call through the Stylus caller into the forwarder.
-    let mut call_data = alloy_primitives::keccak256(b"forward(address,bytes)")[..4].to_vec();
-    let mut w = [0u8; 32];
-    w[12..].copy_from_slice(FORWARDER.as_slice());
-    call_data.extend_from_slice(&w);
-    call_data.extend_from_slice(&{
-        let mut o = [0u8; 32];
-        o[31] = 0x40;
-        o
-    });
-    call_data.extend_from_slice(&[0u8; 32]);
     let tx = ArbTransactionSigned::new_unhashed(
         ArbTypedTransaction::Legacy(TxLegacy {
             chain_id: Some(CHAIN_ID),
             nonce: 0,
-            gas_price: BASE_FEE,
+            gas_price: base_fee,
             gas_limit: 2_000_000,
-            to: alloy_primitives::TxKind::Call(CALLER),
+            to: TxKind::Call(to),
             value: U256::ZERO,
             input: Bytes::from(call_data),
         }),
@@ -298,12 +315,49 @@ fn nested_upfront_oog_under_stylus_earns_no_refund() {
     let _ = executor.finish().expect("finish");
 
     let sender_after = read_balance(harness.state(), SENDER);
-    let paid = sender_before - sender_after;
+    (gas_used, sender_before - sender_after)
+}
+
+#[test]
+fn nested_upfront_oog_under_stylus_earns_no_refund() {
+    let mut call_data = keccak256(b"forward(address,bytes)")[..4].to_vec();
+    let data_offset = U256::from(0x40);
+    let data_length = U256::ZERO;
+    call_data.extend_from_slice(FORWARDER.into_word().as_slice());
+    call_data.extend_from_slice(&data_offset.to_be_bytes::<32>());
+    call_data.extend_from_slice(&data_length.to_be_bytes::<32>());
+    let (gas_used, paid) = run_user_tx(seed_stylus_contracts, BASE_FEE, CALLER, call_data);
     let expected = U256::from(gas_used) * U256::from(BASE_FEE);
     assert_eq!(
         paid,
         expected,
         "sender net charge must equal base_fee * gas_used (no refund); gas_used={gas_used} paid={paid} expected={expected}, over-refund={}",
         expected.saturating_sub(paid),
+    );
+}
+
+#[test]
+fn upfront_oog_without_stylus_ancestor_is_refunded() {
+    let (gas_used, paid) = run_user_tx(seed_stylus_contracts, BASE_FEE, FORWARDER, Vec::new());
+    let expected = U256::from(gas_used - u64::from(GAS_CAP)) * U256::from(BASE_FEE);
+    assert_eq!(
+        paid, expected,
+        "the gas drained by the outermost Stylus abort must be refunded; gas_used={gas_used} paid={paid} expected={expected}",
+    );
+}
+
+#[test]
+fn floor_priced_tx_is_refunded_on_floor_plus_storage_refund() {
+    let (gas_used, paid) = run_user_tx(
+        seed_storage_clearer,
+        2 * BASE_FEE,
+        STORAGE_CLEARER,
+        vec![0u8; CALLDATA_LEN as usize],
+    );
+    assert_eq!(gas_used, FLOOR_GAS, "the calldata floor must set gas used");
+    let expected = U256::from(FLOOR_GAS + SSTORE_CLEARS_REFUND) * U256::from(BASE_FEE);
+    assert_eq!(
+        paid, expected,
+        "sender must pay the floor plus the storage refund at the state base fee; paid={paid} expected={expected}",
     );
 }
