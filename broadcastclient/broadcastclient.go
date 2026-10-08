@@ -177,6 +177,11 @@ func isFatalConnectError(err error) bool {
 		errors.Is(err, ErrIncorrectFeedServerVersion)
 }
 
+func isRateLimited(err error) bool {
+	var statusErr ws.StatusError
+	return errors.As(err, &statusErr) && int(statusErr) == http.StatusTooManyRequests
+}
+
 func (bc *BroadcastClient) reportFatalConnectError(ctx context.Context, err error) {
 	log.Error("Fatal feed connection error, node will shut down", "url", bc.websocketUrl, "err", err)
 	select {
@@ -226,6 +231,10 @@ func (b *reconnectBackoff) next(initial, maximum time.Duration) time.Duration {
 		return rand.N(b.current)
 	}
 	return withJitter(b.current)
+}
+
+func (b *reconnectBackoff) jumpToMaximum(initial, maximum time.Duration) {
+	b.current = nextReconnectBackoff(maximum, initial, maximum)
 }
 
 func (b *reconnectBackoff) failingFor() time.Duration {
@@ -397,11 +406,6 @@ func (bc *BroadcastClient) connect(ctx context.Context, nextSeqNum arbutil.Messa
 		return nil, err
 	}
 	if err != nil {
-		var statusErr ws.StatusError
-		if errors.As(err, &statusErr) && int(statusErr) == http.StatusTooManyRequests {
-			log.Error("rate limit exceeded, please run own local relay because too many nodes are connecting to feed from same IP address",
-				"url", bc.websocketUrl, "err", err)
-		}
 		return nil, fmt.Errorf("broadcast client unable to connect: %w", err)
 	}
 	if config.RequireChainId && !foundChainId {
@@ -606,8 +610,14 @@ func (bc *BroadcastClient) connectWithBackoff(ctx context.Context, backoff *reco
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		backoff.failureLogLevel()("failed to connect to sequencer feed, waiting and retrying", "url", bc.websocketUrl, "failingFor", backoff.failingFor(), "err", err)
 		config := bc.config()
+		if isRateLimited(err) {
+			log.Error("rate limit exceeded, please run own local relay because too many nodes are connecting to feed from same IP address",
+				"url", bc.websocketUrl, "failingFor", backoff.failingFor(), "err", err)
+			backoff.jumpToMaximum(config.ReconnectInitialBackoff, config.ReconnectMaximumBackoff)
+		} else {
+			backoff.failureLogLevel()("failed to connect to sequencer feed, waiting and retrying", "url", bc.websocketUrl, "failingFor", backoff.failingFor(), "err", err)
+		}
 		if err := backoff.wait(ctx, config.ReconnectInitialBackoff, config.ReconnectMaximumBackoff); err != nil {
 			return nil, err
 		}

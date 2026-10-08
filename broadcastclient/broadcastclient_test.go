@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -1469,6 +1470,35 @@ func TestReconnectBackoffFailureLogLevel(t *testing.T) {
 	wantLevel("failing again after a healthy connection", log.Warn)
 }
 
+func TestReconnectBackoffJumpToMaximum(t *testing.T) {
+	t.Parallel()
+	earlier := time.Now().Add(-time.Minute)
+	for _, tc := range []struct {
+		name             string
+		initial, maximum time.Duration
+		start            reconnectBackoff
+		capped           time.Duration
+	}{
+		{"before any wait", time.Second, 4 * time.Second, reconnectBackoff{}, 4 * time.Second},
+		{"partway up", time.Second, 4 * time.Second, reconnectBackoff{current: 2 * time.Second, failingSince: earlier}, 4 * time.Second},
+		{"maximum below initial", time.Second, 0, reconnectBackoff{}, time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := tc.start
+			b.jumpToMaximum(tc.initial, tc.maximum)
+			if got := b.next(tc.initial, tc.maximum); got <= tc.capped/2 || got > tc.capped {
+				t.Errorf("next() after jumpToMaximum = %v, want in (%v, %v]", got, tc.capped/2, tc.capped)
+			}
+			if b.failingSince.IsZero() {
+				t.Error("failingSince unset after the wait, so failures would never escalate to Error")
+			}
+			if !tc.start.failingSince.IsZero() && !b.failingSince.Equal(tc.start.failingSince) {
+				t.Errorf("failingSince moved from %v to %v", tc.start.failingSince, b.failingSince)
+			}
+		})
+	}
+}
+
 func TestReconnectBackoffWaitStopsOnCancel(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1599,80 +1629,43 @@ func TestHealthyConnectionResetsBackoff(t *testing.T) {
 	}
 }
 
-func TestConnectWithBackoffContinuesReaderBackoff(t *testing.T) {
-	t.Parallel()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusServiceUnavailable)
-	}))
-	defer server.Close()
+func TestConnectWithBackoffOnRejectedHandshake(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		status             int
+		start              reconnectBackoff
+		minDials, maxDials int64
+		rateLimited        bool
+	}{
+		{"rate limited jumps to the maximum", http.StatusTooManyRequests, reconnectBackoff{}, 1, 1, true},
+		{"other rejections back off from the initial wait", http.StatusServiceUnavailable, reconnectBackoff{}, 3, math.MaxInt64, false},
+		{"continues the reader's backoff", http.StatusServiceUnavailable, reconnectBackoff{current: 4 * time.Second}, 1, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logHandler := testhelpers.InitTestLog(t, slog.LevelDebug)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+			}))
+			defer server.Close()
 
-	clientConfig := DefaultTestConfig
-	clientConfig.ReconnectInitialBackoff = 100 * time.Millisecond
-	clientConfig.ReconnectMaximumBackoff = 8 * time.Second
-	broadcastClient, err := newTestBroadcastClient(clientConfig, server.Listener.Addr(), 0, 0, nil, nil, make(chan error, 10), nil, t)
-	Require(t, err)
+			clientConfig := DefaultTestConfig
+			clientConfig.ReconnectInitialBackoff = 100 * time.Millisecond
+			clientConfig.ReconnectMaximumBackoff = 8 * time.Second
+			broadcastClient, err := newTestBroadcastClient(clientConfig, server.Listener.Addr(), 0, 0, nil, nil, make(chan error, 10), nil, t)
+			Require(t, err)
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	backoff := reconnectBackoff{current: 4 * time.Second}
-	if _, err := broadcastClient.connectWithBackoff(ctx, &backoff); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("connectWithBackoff() err = %v, want %v", err, context.DeadlineExceeded)
-	}
-	if dials := broadcastClient.GetDialCount(); dials != 1 {
-		t.Errorf("connectWithBackoff dialled %d times in 1s after the reader backed off to 4s, want 1", dials)
-	}
-}
-
-func TestConnectReportsRateLimit(t *testing.T) {
-	logHandler := testhelpers.InitTestLog(t, slog.LevelDebug)
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Retry-After", "3600")
-		w.WriteHeader(http.StatusTooManyRequests)
-	}))
-	defer server.Close()
-
-	broadcastClient, err := newTestBroadcastClient(DefaultTestConfig, server.Listener.Addr(), 0, 0, nil, nil, make(chan error, 10), nil, t)
-	Require(t, err)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	_, err = broadcastClient.connect(ctx, 0)
-	if err == nil {
-		t.Fatal("expected connect to fail against a 429 handshake")
-	}
-	if isFatalConnectError(err) {
-		t.Error("a rate-limited connection must back off, not shut the node down")
-	}
-	var statusErr ws.StatusError
-	if !errors.As(err, &statusErr) {
-		t.Fatalf("rejected handshake is not a ws.StatusError: %T %v", err, err)
-	}
-	if int(statusErr) != http.StatusTooManyRequests {
-		t.Errorf("got status %d, want %d", int(statusErr), http.StatusTooManyRequests)
-	}
-	if !logHandler.WasLoggedAtLevel("rate limit exceeded", slog.LevelError) {
-		t.Error("rate limit was not reported to the operator")
-	}
-}
-
-func TestConnectDoesNotReportRateLimitForOtherRejections(t *testing.T) {
-	logHandler := testhelpers.InitTestLog(t, slog.LevelDebug)
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusServiceUnavailable)
-	}))
-	defer server.Close()
-
-	broadcastClient, err := newTestBroadcastClient(DefaultTestConfig, server.Listener.Addr(), 0, 0, nil, nil, make(chan error, 10), nil, t)
-	Require(t, err)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if _, err = broadcastClient.connect(ctx, 0); err == nil {
-		t.Fatal("expected connect to fail against a 503 handshake")
-	}
-	if logHandler.WasLoggedAtLevel("rate limit exceeded", slog.LevelError) {
-		t.Error("a 503 was misreported as a rate limit, telling operators to run a local relay")
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			backoff := tc.start
+			if _, err := broadcastClient.connectWithBackoff(ctx, &backoff); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("connectWithBackoff() err = %v, want %v", err, context.DeadlineExceeded)
+			}
+			if dials := broadcastClient.GetDialCount(); dials < tc.minDials || dials > tc.maxDials {
+				t.Errorf("dialled %d times in 1s, want between %d and %d", dials, tc.minDials, tc.maxDials)
+			}
+			if logged := logHandler.WasLoggedAtLevel("rate limit exceeded", slog.LevelError); logged != tc.rateLimited {
+				t.Errorf("rate limit logged at Error = %v, want %v", logged, tc.rateLimited)
+			}
+		})
 	}
 }
