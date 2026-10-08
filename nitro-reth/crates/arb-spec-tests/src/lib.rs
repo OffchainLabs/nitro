@@ -11,7 +11,7 @@ pub mod runner;
 pub use case::SpecCase;
 pub use execution::{
     AcceptedDiff, ExecutionExpectations, ExecutionFixture, ExpectedLog, ExpectedStateDiff,
-    ExpectedTxReceipt, MultiGasDims, StorageSlotExpectation,
+    ExpectedTxReceipt, StorageSlotExpectation,
 };
 pub use fixture::{Action, Assertions, Fixture, Setup};
 pub use mode::FixtureMode;

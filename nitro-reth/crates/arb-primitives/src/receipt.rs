@@ -11,8 +11,6 @@ use alloy_rlp::{Decodable, Encodable};
 use arb_alloy_consensus::tx::ArbTxType;
 use reth_primitives_traits::InMemorySize;
 
-use crate::multigas::MultiGas;
-
 /// Arbitrum receipt: wraps the per-type receipt kind with L1 gas metadata.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArbReceipt {
@@ -20,9 +18,6 @@ pub struct ArbReceipt {
     /// Gas units used for L1 calldata posting (poster gas).
     /// Populated by the block executor after receipt construction.
     pub gas_used_for_l1: u64,
-    /// Multi-dimensional gas usage breakdown.
-    /// Populated when multi-gas tracking is enabled (ArbOS v60+).
-    pub multi_gas_used: MultiGas,
 }
 
 impl ArbReceipt {
@@ -31,7 +26,6 @@ impl ArbReceipt {
         Self {
             kind,
             gas_used_for_l1: 0,
-            multi_gas_used: MultiGas::zero(),
         }
     }
 
@@ -44,16 +38,11 @@ impl ArbReceipt {
 /// Trait for setting Arbitrum-specific fields on a receipt after construction.
 pub trait SetArbReceiptFields {
     fn set_gas_used_for_l1(&mut self, gas: u64);
-    fn set_multi_gas_used(&mut self, multi_gas: MultiGas);
 }
 
 impl SetArbReceiptFields for ArbReceipt {
     fn set_gas_used_for_l1(&mut self, gas: u64) {
         self.gas_used_for_l1 = gas;
-    }
-
-    fn set_multi_gas_used(&mut self, multi_gas: MultiGas) {
-        self.multi_gas_used = multi_gas;
     }
 }
 
@@ -311,7 +300,6 @@ impl ArbReceiptKind {
 impl InMemorySize for ArbReceipt {
     fn size(&self) -> usize {
         core::mem::size_of::<u64>() // gas_used_for_l1
-            + core::mem::size_of::<MultiGas>() // multi_gas_used
     }
 }
 
@@ -592,12 +580,11 @@ impl serde::Serialize for ArbReceipt {
         S: serde::Serializer,
     {
         use serde::ser::SerializeStruct;
-        let mut state = serializer.serialize_struct("ArbReceipt", 5)?;
+        let mut state = serializer.serialize_struct("ArbReceipt", 4)?;
         state.serialize_field("status", &self.status())?;
         state.serialize_field("cumulative_gas_used", &self.cumulative_gas_used())?;
         state.serialize_field("ty", &self.ty())?;
         state.serialize_field("gas_used_for_l1", &self.gas_used_for_l1)?;
-        state.serialize_field("multi_gas_used", &self.multi_gas_used)?;
         state.end()
     }
 }
@@ -615,8 +602,6 @@ impl<'de> serde::Deserialize<'de> for ArbReceipt {
             ty: u8,
             #[serde(default)]
             gas_used_for_l1: u64,
-            #[serde(default)]
-            multi_gas_used: MultiGas,
         }
         let helper = Helper::deserialize(deserializer)?;
         let kind = if helper.ty == 0x64 {
@@ -632,7 +617,6 @@ impl<'de> serde::Deserialize<'de> for ArbReceipt {
         Ok(ArbReceipt {
             kind,
             gas_used_for_l1: helper.gas_used_for_l1,
-            multi_gas_used: helper.multi_gas_used,
         })
     }
 }
@@ -655,17 +639,6 @@ impl reth_codecs::Compact for ArbReceipt {
         buf.put_slice(&encoded);
         // Append gas_used_for_l1 for storage.
         buf.put_u64(self.gas_used_for_l1);
-        // Append multi_gas_used (8 dimensions + total + refund = 10 u64s).
-        for i in 0..crate::multigas::NUM_RESOURCE_KIND {
-            buf.put_u64(
-                self.multi_gas_used.get(
-                    crate::multigas::ResourceKind::from_u8(i as u8)
-                        .unwrap_or(crate::multigas::ResourceKind::Unknown),
-                ),
-            );
-        }
-        buf.put_u64(self.multi_gas_used.total());
-        buf.put_u64(self.multi_gas_used.refund());
         0
     }
 
@@ -694,26 +667,9 @@ impl reth_codecs::Compact for ArbReceipt {
             tail -= 8;
         }
 
-        // The multi-gas section is `[gas: K x u64][total][refund]`. K was
-        // NUM_RESOURCE_KIND at write time and may differ from the current value,
-        // so derive it from the section length instead of assuming it — receipts
-        // written under a smaller or larger K decode without over-reading.
-        if tail >= 16 {
-            let kinds_on_disk = (tail - 16) / 8;
-            let store = kinds_on_disk.min(crate::multigas::NUM_RESOURCE_KIND);
-            let mut gas = [0u64; crate::multigas::NUM_RESOURCE_KIND];
-            for slot in gas.iter_mut().take(store) {
-                *slot = slice.get_u64();
-            }
-            // Consume any kinds beyond what this build's array holds (a tail
-            // written under a larger NUM_RESOURCE_KIND) to keep the cursor aligned.
-            for _ in store..kinds_on_disk {
-                slice.advance(8);
-            }
-            let total = slice.get_u64();
-            let refund = slice.get_u64();
-            receipt.multi_gas_used = MultiGas::from_raw(gas, total, refund);
-        }
+        // Receipts written before multi-gas support was dropped carry a trailing
+        // multi-gas section. Skip it so existing databases still decode.
+        slice.advance(tail);
 
         (receipt, slice)
     }
@@ -781,27 +737,6 @@ mod tests {
         assert_eq!(receipt.cumulative_gas_used(), 21_000);
     }
 
-    const NUM: usize = crate::multigas::NUM_RESOURCE_KIND;
-
-    /// Encode a receipt with an arbitrary `gas.len()` multi-gas width, mirroring
-    /// `to_compact` so tests can replay tails written under a different
-    /// `NUM_RESOURCE_KIND`.
-    fn compact_with_kinds(receipt: &ArbReceipt, gas: &[u64], total: u64, refund: u64) -> Vec<u8> {
-        use bytes::BufMut;
-        let mut body = Vec::new();
-        receipt.encode_2718(&mut body);
-        let mut buf = Vec::new();
-        buf.put_u32(body.len() as u32);
-        buf.put_slice(&body);
-        buf.put_u64(receipt.gas_used_for_l1);
-        for &g in gas {
-            buf.put_u64(g);
-        }
-        buf.put_u64(total);
-        buf.put_u64(refund);
-        buf
-    }
-
     fn decode(buf: &[u8]) -> ArbReceipt {
         let (receipt, rest) = <ArbReceipt as reth_codecs::Compact>::from_compact(buf, buf.len());
         assert!(rest.is_empty(), "{} trailing bytes left", rest.len());
@@ -809,30 +744,15 @@ mod tests {
     }
 
     #[test]
-    fn from_compact_round_trips_current_kinds() {
+    fn to_compact_writes_no_multi_gas_section() {
         let mut receipt = ArbReceipt::new(ArbReceiptKind::Eip1559(alloy_receipt()));
         receipt.gas_used_for_l1 = 4242;
-        let gas: [u64; NUM] = std::array::from_fn(|i| (i as u64 + 1) * 10);
-        receipt.multi_gas_used = MultiGas::from_raw(gas, 999, 7);
         let mut buf = Vec::new();
         reth_codecs::Compact::to_compact(&receipt, &mut buf);
-        let decoded = decode(&buf);
-        assert_eq!(decoded.gas_used_for_l1, 4242);
-        assert_eq!(decoded.multi_gas_used, receipt.multi_gas_used);
-    }
-
-    #[test]
-    fn from_compact_pads_receipt_with_fewer_kinds() {
-        // An 8-kind, 80-byte tail written before NUM_RESOURCE_KIND grew — the
-        // case that previously over-read and panicked.
-        let mut receipt = ArbReceipt::new(ArbReceiptKind::Eip1559(alloy_receipt()));
-        receipt.gas_used_for_l1 = 11;
-        let gas: Vec<u64> = (1..=8).map(|n| n * 100).collect();
-        let decoded = decode(&compact_with_kinds(&receipt, &gas, 800, 5));
-        let mut expected = [0u64; NUM];
-        expected[..gas.len()].copy_from_slice(&gas);
-        assert_eq!(decoded.gas_used_for_l1, 11);
-        assert_eq!(decoded.multi_gas_used, MultiGas::from_raw(expected, 800, 5));
+        let mut body = Vec::new();
+        receipt.encode_2718(&mut body);
+        assert_eq!(buf.len(), 4 + body.len() + 8);
+        assert_eq!(decode(&buf), receipt);
     }
 
     // Canonical Arbitrum Sepolia block 1 auto-redeem retry tx (0x873c5ee3…);
@@ -895,22 +815,6 @@ mod tests {
             b256!("13cb79b086a427f3db7ebe6ec2bb90a806a3b0368ecee6020144f352e37dbdf6"),
             "submit-retryable hash mismatch; our preimage = 0x{}",
             hex::encode(&enc)
-        );
-    }
-
-    #[test]
-    fn from_compact_truncates_receipt_with_more_kinds() {
-        // A tail written under a larger NUM_RESOURCE_KIND: extra kinds are
-        // consumed (no over-read) but dropped.
-        let mut receipt = ArbReceipt::new(ArbReceiptKind::Eip1559(alloy_receipt()));
-        receipt.gas_used_for_l1 = 22;
-        let gas: Vec<u64> = (1..=(NUM as u64 + 1)).map(|n| n * 100).collect();
-        let decoded = decode(&compact_with_kinds(&receipt, &gas, 1000, 9));
-        let mut expected = [0u64; NUM];
-        expected.copy_from_slice(&gas[..NUM]);
-        assert_eq!(
-            decoded.multi_gas_used,
-            MultiGas::from_raw(expected, 1000, 9)
         );
     }
 }
