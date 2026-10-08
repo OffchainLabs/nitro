@@ -1131,7 +1131,7 @@ func Require(t *testing.T, err error, printables ...interface{}) {
 	testhelpers.RequireImpl(t, err, printables...)
 }
 
-func startSwitchableProxy(t *testing.T, upstream net.Addr) (net.Addr, func(net.Addr)) {
+func startSwitchableProxy(t *testing.T, upstream net.Addr, connLifetime time.Duration) (net.Addr, func(net.Addr), func() int) {
 	t.Helper()
 	hostPort := func(addr net.Addr) string {
 		return fmt.Sprintf("127.0.0.1:%d", testhelpers.AddrTCPPort(addr, t))
@@ -1142,6 +1142,7 @@ func startSwitchableProxy(t *testing.T, upstream net.Addr) (net.Addr, func(net.A
 
 	var mu sync.Mutex
 	target := hostPort(upstream)
+	conns := make(map[net.Conn]struct{})
 	go func() {
 		for {
 			downstream, err := listener.Accept()
@@ -1156,16 +1157,34 @@ func startSwitchableProxy(t *testing.T, upstream net.Addr) (net.Addr, func(net.A
 				_ = downstream.Close()
 				continue
 			}
+			mu.Lock()
+			conns[downstream] = struct{}{}
+			conns[up] = struct{}{}
+			mu.Unlock()
 			go func() { _, _ = io.Copy(up, downstream); _ = up.Close() }()
 			go func() { _, _ = io.Copy(downstream, up); _ = downstream.Close() }()
+			if connLifetime > 0 {
+				time.AfterFunc(connLifetime, func() { _ = downstream.Close(); _ = up.Close() })
+			}
 		}
 	}()
 
-	return listener.Addr(), func(addr net.Addr) {
+	setUpstream := func(addr net.Addr) {
 		mu.Lock()
 		defer mu.Unlock()
 		target = hostPort(addr)
 	}
+	dropConns := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		dropped := len(conns)
+		for conn := range conns {
+			_ = conn.Close()
+		}
+		clear(conns)
+		return dropped
+	}
+	return listener.Addr(), setUpstream, dropConns
 }
 
 func TestReaderBacksOffBetweenReconnects(t *testing.T) {
@@ -1277,7 +1296,7 @@ func TestFatalErrorOnReconnectStopsReader(t *testing.T) {
 	Require(t, good.Start(ctx))
 	stopGood := sync.OnceFunc(good.StopAndWait)
 	defer stopGood()
-	proxyAddr, setUpstream := startSwitchableProxy(t, good.ListenerAddr())
+	proxyAddr, setUpstream, _ := startSwitchableProxy(t, good.ListenerAddr(), 0)
 
 	clientConfig := DefaultTestConfig
 	clientConfig.RequireChainId = true
@@ -1361,10 +1380,7 @@ func TestNextReconnectBackoff(t *testing.T) {
 		{"initial above maximum", 10 * time.Second, 5 * time.Second, 0, 10 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			config := DefaultConfig
-			config.ReconnectInitialBackoff = tc.initial
-			config.ReconnectMaximumBackoff = tc.maximum
-			if got := nextReconnectBackoff(tc.current, &config); got != tc.expected {
+			if got := nextReconnectBackoff(tc.current, tc.initial, tc.maximum); got != tc.expected {
 				t.Errorf("nextReconnectBackoff(%v) = %v, want %v", tc.current, got, tc.expected)
 			}
 		})
@@ -1373,32 +1389,173 @@ func TestNextReconnectBackoff(t *testing.T) {
 
 func TestReconnectBackoff(t *testing.T) {
 	t.Parallel()
-	const reset = -1
-	config := DefaultConfig
-	config.ReconnectInitialBackoff = time.Second
-	config.ReconnectMaximumBackoff = 4 * time.Second
-	for _, tc := range []struct {
-		name  string
-		start reconnectBackoff
-		steps []time.Duration
-	}{
-		{"backs off from the first retry", reconnectBackoff{}, []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 4 * time.Second}},
-		{"skips only the first wait", reconnectBackoff{skipNext: true}, []time.Duration{0, time.Second, 2 * time.Second, 4 * time.Second}},
-		{"reset skips again and restarts doubling", reconnectBackoff{skipNext: true}, []time.Duration{0, time.Second, 2 * time.Second, reset, 0, time.Second}},
-		{"reset before any wait", reconnectBackoff{}, []time.Duration{reset, 0, time.Second}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			b := tc.start
-			for i, want := range tc.steps {
-				if want == reset {
-					b.reset()
-					continue
-				}
-				if got := b.next(&config); got != want {
-					t.Fatalf("step %d: next() = %v, want %v", i, got, want)
-				}
+	const initial, maximum = time.Second, 4 * time.Second
+	firstWaits := make(map[time.Duration]bool)
+	cappedWaits := make(map[time.Duration]bool)
+	for range 100 {
+		var b reconnectBackoff
+		first := b.next(initial, maximum)
+		if first >= initial {
+			t.Fatalf("first next() = %v, want under %v", first, initial)
+		}
+		firstWaits[first] = true
+		b.reset()
+		for i, want := range []struct{ lo, hi time.Duration }{
+			{0, initial - 1},
+			{initial + 1, 2 * initial},
+			{2*initial + 1, maximum},
+			{maximum/2 + 1, maximum},
+			{0, -1},
+			{0, initial - 1},
+			{initial + 1, 2 * initial},
+		} {
+			if want.hi < 0 {
+				b.reset()
+				continue
 			}
-		})
+			got := b.next(initial, maximum)
+			if got < want.lo || got > want.hi {
+				t.Fatalf("step %d: next() = %v, want in [%v, %v]", i, got, want.lo, want.hi)
+			}
+			if i == 3 {
+				cappedWaits[got] = true
+			}
+		}
+	}
+	if len(firstWaits) < 2 {
+		t.Error("first wait never varied, so clients dropped together would redial together")
+	}
+	if len(cappedWaits) < 2 {
+		t.Error("wait at the maximum never varied, so clients failing together would retry together")
+	}
+}
+
+func TestReconnectBackoffWaitStopsOnCancel(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var b reconnectBackoff
+	start := time.Now()
+	if err := b.wait(ctx, time.Hour, time.Hour); !errors.Is(err, context.Canceled) {
+		t.Errorf("wait() err = %v, want %v", err, context.Canceled)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("wait() took %v after cancel", elapsed)
+	}
+}
+
+func TestShortLivedConnectionsBackOff(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	config := wsbroadcastserver.DefaultTestBroadcasterConfig
+	config.Ping = 50 * time.Millisecond
+	config.ClientTimeout = 150 * time.Second
+
+	privateKey, err := crypto.GenerateKey()
+	Require(t, err)
+	sequencerAddr := crypto.PubkeyToAddress(privateKey.PublicKey)
+	dataSigner := signature.DataSignerFromPrivateKey(privateKey)
+
+	feedErrChan := make(chan error, 10)
+	chainId := uint64(8742)
+	b := broadcaster.NewBroadcaster(func() *wsbroadcastserver.BroadcasterConfig { return &config }, chainId, feedErrChan, dataSigner)
+	Require(t, b.Initialize())
+	Require(t, b.Start(ctx))
+	defer b.StopAndWait()
+	proxyAddr, _, _ := startSwitchableProxy(t, b.ListenerAddr(), 300*time.Millisecond)
+
+	clientConfig := DefaultTestConfig
+	clientConfig.ReconnectInitialBackoff = 200 * time.Millisecond
+	clientConfig.ReconnectMaximumBackoff = 8 * time.Second
+	clientConfig.Timeout = time.Second
+	broadcastClient, err := newTestBroadcastClient(clientConfig, proxyAddr, chainId, 0, nil, nil, feedErrChan, &sequencerAddr, t)
+	Require(t, err)
+	broadcastClient.Start(ctx)
+	defer broadcastClient.StopAndWait()
+
+	// Pings arrive on every connection, so resetting on any read would redial about 10 times.
+	time.Sleep(3 * time.Second)
+	select {
+	case err := <-feedErrChan:
+		t.Fatalf("Broadcaster error: %s", err.Error())
+	default:
+	}
+	if dials := broadcastClient.GetRetryCount(); dials < 1 || dials > 6 {
+		t.Errorf("client redialled %d times in 3s against a server dropping connections after 300ms, want between 1 and 6", dials)
+	}
+}
+
+func TestHealthyConnectionResetsBackoff(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	config := wsbroadcastserver.DefaultTestBroadcasterConfig
+	config.Ping = 50 * time.Millisecond
+	config.ClientTimeout = 150 * time.Second
+
+	privateKey, err := crypto.GenerateKey()
+	Require(t, err)
+	sequencerAddr := crypto.PubkeyToAddress(privateKey.PublicKey)
+	dataSigner := signature.DataSignerFromPrivateKey(privateKey)
+
+	feedErrChan := make(chan error, 10)
+	chainId := uint64(8742)
+	b := broadcaster.NewBroadcaster(func() *wsbroadcastserver.BroadcasterConfig { return &config }, chainId, feedErrChan, dataSigner)
+	Require(t, b.Initialize())
+	Require(t, b.Start(ctx))
+	defer b.StopAndWait()
+	proxyAddr, _, dropConns := startSwitchableProxy(t, b.ListenerAddr(), 0)
+
+	clientConfig := DefaultTestConfig
+	clientConfig.ReconnectInitialBackoff = 200 * time.Millisecond
+	clientConfig.ReconnectMaximumBackoff = 8 * time.Second
+	clientConfig.Timeout = time.Second
+	broadcastClient, err := newTestBroadcastClient(clientConfig, proxyAddr, chainId, 0, nil, nil, feedErrChan, &sequencerAddr, t)
+	Require(t, err)
+	broadcastClient.Start(ctx)
+	defer broadcastClient.StopAndWait()
+
+	waitForRetries := func(want int64, within time.Duration) time.Duration {
+		t.Helper()
+		start := time.Now()
+		for broadcastClient.GetRetryCount() < want {
+			if time.Since(start) > within {
+				t.Fatalf("client made %d redials, want %d within %v", broadcastClient.GetRetryCount(), want, within)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		return time.Since(start)
+	}
+
+	dropWhenConnected := func() {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for dropConns() == 0 {
+			if time.Now().After(deadline) {
+				t.Fatal("client did not reconnect through the proxy")
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+
+	// Short-lived connections grow the backoff to at least 1.6s, so the next redial is quick only if a healthy connection resets it.
+	for i := range int64(4) {
+		dropWhenConnected()
+		waitForRetries(i+1, 5*time.Second)
+	}
+	time.Sleep(minimumHealthyConnection + 3*time.Second)
+	retries := broadcastClient.GetRetryCount()
+	dropWhenConnected()
+	if elapsed := waitForRetries(retries+1, 10*time.Second); elapsed > time.Second {
+		t.Errorf("redial took %v after a connection that stayed up %v, want under 1s", elapsed, minimumHealthyConnection)
+	}
+	select {
+	case err := <-feedErrChan:
+		t.Fatalf("Broadcaster error: %s", err.Error())
+	default:
 	}
 }
 

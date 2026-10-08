@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"strconv"
@@ -92,8 +93,8 @@ func (c *Config) Validate() error {
 type ConfigFetcher func() *Config
 
 func ConfigAddOptions(prefix string, f *pflag.FlagSet) {
-	f.Duration(prefix+".reconnect-initial-backoff", DefaultConfig.ReconnectInitialBackoff, "initial duration to wait before reconnect")
-	f.Duration(prefix+".reconnect-maximum-backoff", DefaultConfig.ReconnectMaximumBackoff, "maximum duration to wait before reconnect")
+	f.Duration(prefix+".reconnect-initial-backoff", DefaultConfig.ReconnectInitialBackoff, "initial duration to wait before reconnect, randomized down to zero")
+	f.Duration(prefix+".reconnect-maximum-backoff", DefaultConfig.ReconnectMaximumBackoff, "maximum duration to wait before reconnect, randomized down to half")
 	f.Bool(prefix+".require-chain-id", DefaultConfig.RequireChainId, "require chain id to be present on connect")
 	f.Bool(prefix+".require-feed-version", DefaultConfig.RequireFeedVersion, "require feed version to be present on connect")
 	f.Duration(prefix+".timeout", DefaultConfig.Timeout, "duration to wait before timing out connection to sequencer feed")
@@ -168,6 +169,8 @@ const fallbackReconnectBackoff = 500 * time.Millisecond
 
 const reconnectErrorThreshold = 5 * time.Minute
 
+const minimumHealthyConnection = 10 * time.Second
+
 func isFatalConnectError(err error) bool {
 	return errors.Is(err, ErrMissingChainId) ||
 		errors.Is(err, ErrIncorrectChainId) ||
@@ -183,12 +186,10 @@ func (bc *BroadcastClient) reportFatalConnectError(ctx context.Context, err erro
 	}
 }
 
-func nextReconnectBackoff(current time.Duration, config *Config) time.Duration {
-	initial := config.ReconnectInitialBackoff
+func nextReconnectBackoff(current, initial, maximum time.Duration) time.Duration {
 	if initial <= 0 {
 		initial = fallbackReconnectBackoff
 	}
-	maximum := config.ReconnectMaximumBackoff
 	if maximum < initial {
 		maximum = initial
 	}
@@ -203,22 +204,44 @@ func nextReconnectBackoff(current time.Duration, config *Config) time.Duration {
 	return next
 }
 
-type reconnectBackoff struct {
-	current  time.Duration
-	skipNext bool
+func withJitter(d time.Duration) time.Duration {
+	half := d / 2
+	if half <= 0 {
+		return d
+	}
+	return d - rand.N(half)
 }
 
-func (b *reconnectBackoff) next(config *Config) time.Duration {
-	if b.skipNext {
-		b.skipNext = false
-		return 0
+type reconnectBackoff struct {
+	current time.Duration
+}
+
+func (b *reconnectBackoff) next(initial, maximum time.Duration) time.Duration {
+	first := b.current == 0
+	b.current = nextReconnectBackoff(b.current, initial, maximum)
+	if first {
+		return rand.N(b.current)
 	}
-	b.current = nextReconnectBackoff(b.current, config)
-	return b.current
+	return withJitter(b.current)
+}
+
+func (b *reconnectBackoff) wait(ctx context.Context, initial, maximum time.Duration) error {
+	delay := b.next(initial, maximum)
+	if delay == 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func (b *reconnectBackoff) reset() {
-	*b = reconnectBackoff{skipNext: true}
+	*b = reconnectBackoff{}
 }
 
 func NewBroadcastClient(
@@ -271,12 +294,9 @@ func (bc *BroadcastClient) Start(ctxIn context.Context) {
 				break
 			}
 			errHandler.LogLevel(err, log.Warn)("failed connect to sequencer broadcast, waiting and retrying", "url", bc.websocketUrl, "err", err)
-			timer := time.NewTimer(backoff.next(bc.config()))
-			select {
-			case <-ctx.Done():
-				timer.Stop()
+			config := bc.config()
+			if err := backoff.wait(ctx, config.ReconnectInitialBackoff, config.ReconnectMaximumBackoff); err != nil {
 				return
-			case <-timer.C:
 			}
 		}
 	})
@@ -437,9 +457,10 @@ func (bc *BroadcastClient) startBackgroundReader(earlyFrameData io.Reader) {
 	bc.LaunchThread(func(ctx context.Context) {
 		connected := false
 		sourcesDisconnectedGauge.Inc(1)
-		backoff := reconnectBackoff{skipNext: true}
+		var backoff reconnectBackoff
 		errHandler := util.NewEphemeralErrorHandler(reconnectErrorThreshold, "", 0)
 		flateReader := wsbroadcastserver.NewFlateReader()
+		connectedAt := time.Now()
 		lastConnectionResetByPeerErrorTime := time.Now().Add(-2 * time.Minute)
 		for {
 			select {
@@ -479,27 +500,21 @@ func (bc *BroadcastClient) startBackgroundReader(earlyFrameData io.Reader) {
 				}
 				_ = bc.conn.Close()
 
-				if wait := backoff.next(bc.config()); wait == 0 {
-					log.Info("First reconnection attempt, skipping backoff", "url", bc.websocketUrl)
-				} else {
-					timer := time.NewTimer(wait)
-					select {
-					case <-ctx.Done():
-						timer.Stop()
-						return
-					case <-timer.C:
-					}
-				}
-				var retryErr error
-				earlyFrameData, retryErr = bc.retryConnect(ctx, errHandler)
-				if retryErr != nil {
+				if err := backoff.wait(ctx, config.ReconnectInitialBackoff, config.ReconnectMaximumBackoff); err != nil {
 					return
 				}
+				earlyFrameData, err = bc.retryConnect(ctx, errHandler)
+				if err != nil {
+					return
+				}
+				connectedAt = time.Now()
 				continue
 			}
-			// On reads, not dials: a connection that delivers nothing is still an outage.
-			backoff.reset()
-			errHandler.Reset()
+			// Pings count as reads, so a server that accepts and then drops clients would otherwise reset the backoff on every connection.
+			if time.Since(connectedAt) >= minimumHealthyConnection {
+				backoff.reset()
+				errHandler.Reset()
+			}
 
 			if msg != nil {
 				res := message.BroadcastMessage{}
@@ -576,18 +591,8 @@ func (bc *BroadcastClient) isShuttingDown() bool {
 }
 
 func (bc *BroadcastClient) retryConnect(ctx context.Context, errHandler *util.EphemeralErrorHandler) (io.Reader, error) {
-	var waitDuration time.Duration = 0 // Don't wait for first reconnect
 	var backoff reconnectBackoff
-
 	for {
-		timer := time.NewTimer(waitDuration)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil, ctx.Err()
-		case <-timer.C:
-		}
-
 		bc.retryCount.Add(1)
 		earlyFrameData, err := bc.connect(ctx, bc.nextSeqNum)
 		if err == nil {
@@ -600,10 +605,11 @@ func (bc *BroadcastClient) retryConnect(ctx context.Context, errHandler *util.Ep
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-
-		waitDuration = backoff.next(bc.config())
-		errHandler.LogLevel(err, log.Warn)("failed to reconnect to sequencer feed, waiting and retrying",
-			"url", bc.websocketUrl, "wait", waitDuration, "err", err)
+		errHandler.LogLevel(err, log.Warn)("failed to reconnect to sequencer feed, waiting and retrying", "url", bc.websocketUrl, "err", err)
+		config := bc.config()
+		if err := backoff.wait(ctx, config.ReconnectInitialBackoff, config.ReconnectMaximumBackoff); err != nil {
+			return nil, err
+		}
 	}
 }
 
