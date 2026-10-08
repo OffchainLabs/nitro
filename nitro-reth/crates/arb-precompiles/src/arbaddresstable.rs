@@ -10,7 +10,10 @@ use arb_storage::{ARBOS_STATE_ADDRESS, STORAGE_READ_GAS, STORAGE_WRITE_GAS, writ
 use arbos::address_table::AddressTableError;
 use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
 
-use crate::{ArbPrecompileError, gas::COPY_WORD_GAS, interfaces::IArbAddressTable};
+use crate::{
+    ArbPrecompileError, charge_precompile_gas, gas::COPY_WORD_GAS, init_precompile_gas,
+    interfaces::IArbAddressTable,
+};
 
 /// ArbAddressTable precompile address (0x66).
 pub const ARBADDRESSTABLE_ADDRESS: Address = Address::new([
@@ -27,7 +30,7 @@ pub fn create_arbaddresstable_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPreco
 fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResult {
     let mut gas_used = 0u64;
     let gas_limit = input.gas;
-    crate::init_precompile_gas(&mut gas_used, ctx, input.data.len());
+    init_precompile_gas(&mut gas_used, input.data.len());
 
     let call = match IArbAddressTable::ArbAddressTableCalls::abi_decode(input.data) {
         Ok(c) => c,
@@ -91,8 +94,8 @@ fn handle_size(
         .size(internals)
         .map_err(ArbPrecompileError::fatal)?;
 
-    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
-    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS);
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         U256::from(size).to_be_bytes::<32>().to_vec().into(),
@@ -118,8 +121,8 @@ fn handle_address_exists(
         .map_err(ArbPrecompileError::fatal)?;
     let value = if exists { U256::from(1u64) } else { U256::ZERO };
 
-    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
-    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS);
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         value.to_be_bytes::<32>().to_vec().into(),
@@ -144,12 +147,12 @@ fn handle_lookup(
         .lookup(internals, addr)
         .map_err(ArbPrecompileError::fatal)?;
     if !exists {
-        crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
+        charge_precompile_gas(gas_used, STORAGE_READ_GAS);
         return Err(ArbPrecompileError::empty_revert(*gas_used).into());
     }
 
-    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
-    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS);
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         U256::from(index).to_be_bytes::<32>().to_vec().into(),
@@ -179,7 +182,7 @@ fn handle_lookup_index(
     {
         Some(a) => a,
         None => {
-            crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
+            charge_precompile_gas(gas_used, STORAGE_READ_GAS);
             return Err(ArbPrecompileError::empty_revert(*gas_used).into());
         }
     };
@@ -187,8 +190,8 @@ fn handle_lookup_index(
     let mut out = [0u8; 32];
     out[12..32].copy_from_slice(addr.as_slice());
 
-    crate::charge_storage_read(gas_used, ctx, 2 * STORAGE_READ_GAS);
-    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS);
+    charge_precompile_gas(gas_used, 2 * STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.to_vec().into(),
@@ -215,21 +218,17 @@ fn handle_register(
         .map_err(ArbPrecompileError::fatal)?;
 
     if already_registered {
-        crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
-        crate::charge_computation(gas_used, ctx, COPY_WORD_GAS);
+        charge_precompile_gas(gas_used, STORAGE_READ_GAS);
+        charge_precompile_gas(gas_used, COPY_WORD_GAS);
         return Ok(PrecompileOutput::new(
             (*gas_used).min(gas_limit),
             U256::from(index).to_be_bytes::<32>().to_vec().into(),
         ));
     }
 
-    crate::charge_storage_read(gas_used, ctx, 2 * STORAGE_READ_GAS);
-    crate::charge_storage_write(
-        gas_used,
-        ctx,
-        2 * STORAGE_WRITE_GAS + write_cost(addr.is_zero()),
-    );
-    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS);
+    charge_precompile_gas(gas_used, 2 * STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, 2 * STORAGE_WRITE_GAS + write_cost(addr.is_zero()));
+    charge_precompile_gas(gas_used, COPY_WORD_GAS);
 
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
@@ -263,8 +262,8 @@ fn handle_compress(
     output.extend(std::iter::repeat_n(0u8, pad));
 
     let result_words = (output.len() as u64).div_ceil(32);
-    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
-    crate::charge_computation(gas_used, ctx, result_words * COPY_WORD_GAS);
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, result_words * COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         output.into(),
@@ -300,7 +299,7 @@ fn handle_decompress(
         Ok(v) => v,
         Err(AddressTableError::Storage(s)) => return Err(ArbPrecompileError::fatal(s).into()),
         Err(AddressTableError::IndexOutOfRange(_)) => {
-            crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
+            charge_precompile_gas(gas_used, STORAGE_READ_GAS);
             return Err(ArbPrecompileError::empty_revert(*gas_used).into());
         }
         Err(AddressTableError::InvalidEncoding) => {
@@ -315,8 +314,8 @@ fn handle_decompress(
     // `body_sloads` counts the framework `OpenArbosState` SLOAD plus the body's
     // own reads; init already charged the framework SLOAD, so subtract one.
     let body_sloads: u64 = if raw_address { 0 } else { 2 };
-    crate::charge_storage_read(gas_used, ctx, body_sloads * STORAGE_READ_GAS);
-    crate::charge_computation(gas_used, ctx, 2 * COPY_WORD_GAS);
+    charge_precompile_gas(gas_used, body_sloads * STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, 2 * COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         output.into(),

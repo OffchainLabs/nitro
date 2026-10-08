@@ -23,6 +23,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::{case::SpecError, mode::FixtureMode};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrefetchHint {
+    None,
+    NextMessage,
+    WrongMessage,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExecutionFixture {
     pub name: String,
@@ -119,19 +126,8 @@ pub struct ExpectedTxReceipt {
     pub from: Option<Address>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<Address>,
-    #[serde(default, skip_serializing_if = "Option::is_none", rename = "multiGas")]
-    pub multi_gas: Option<MultiGasDims>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logs: Option<Vec<ExpectedLog>>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MultiGasDims {
-    pub computation: u64,
-    pub history: u64,
-    pub storage: u64,
-    #[serde(rename = "stateGrowth")]
-    pub state_growth: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -234,15 +230,30 @@ impl ExecutionFixture {
     }
 
     pub fn run(&self, rpc_url: &str) -> Result<(), SpecError> {
+        self.run_with_prefetch(rpc_url, PrefetchHint::None)
+    }
+
+    pub fn run_with_prefetch(&self, rpc_url: &str, hint: PrefetchHint) -> Result<(), SpecError> {
         let client = RpcClient::new(rpc_url);
 
         let mut next_idx = 1u64;
         for (i, msg) in self.messages.iter().enumerate() {
             let idx = msg.msg_idx.unwrap_or(next_idx);
+            let prefetch = match hint {
+                PrefetchHint::None => None,
+                PrefetchHint::NextMessage => self.messages.get(i + 1),
+                PrefetchHint::WrongMessage => self.messages.get(i + 2),
+            }
+            .map_or(serde_json::Value::Null, |prefetch| {
+                serde_json::json!({
+                    "message": prefetch.message,
+                    "delayedMessagesRead": prefetch.delayed_messages_read,
+                })
+            });
             let params = serde_json::json!([
                 idx,
                 { "message": msg.message, "delayedMessagesRead": msg.delayed_messages_read },
-                serde_json::Value::Null,
+                prefetch,
             ]);
             client
                 .call::<serde_json::Value>("nitroexecution_digestMessage", params)

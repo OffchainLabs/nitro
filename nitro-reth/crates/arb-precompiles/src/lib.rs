@@ -80,7 +80,7 @@ pub use nodeinterface_debug::{
 };
 use revm::precompile::{PrecompileError, PrecompileId, PrecompileOutput, PrecompileResult};
 
-use crate::gas::{COPY_WORD_GAS, WARM_SLOAD_GAS};
+use crate::gas::COPY_WORD_GAS;
 
 /// RIP-7212 P256VERIFY precompile address (ArbOS v30+).
 pub const P256VERIFY_ADDRESS: Address = address!("0000000000000000000000000000000000000100");
@@ -235,83 +235,20 @@ pub(crate) fn without_access_list_effect<R>(
     result
 }
 
-/// Charge precompile gas for an ArbOS state read, recording it as
-/// `StorageAccessRead` for the v60 multi-dimensional pricing backlog (mirrors
-/// the reference, which dimensions every state `Get` as a storage read). The
-/// single-gas total is unchanged; only the resource breakdown is recorded.
-pub fn charge_storage_read(gas_used: &mut u64, ctx: &arb_context::ArbPrecompileCtx, gas: u64) {
-    charge_precompile_gas(gas_used, gas);
-    ctx.add_precompile_multi_gas(
-        arb_primitives::multigas::ResourceKind::StorageAccessRead,
-        gas,
-    );
-}
-
-/// Charge precompile gas for an ArbOS state write, recording it as
-/// `StorageAccessWrite`. See [`charge_storage_read`].
-pub fn charge_storage_write(gas_used: &mut u64, ctx: &arb_context::ArbPrecompileCtx, gas: u64) {
-    charge_precompile_gas(gas_used, gas);
-    ctx.add_precompile_multi_gas(
-        arb_primitives::multigas::ResourceKind::StorageAccessWrite,
-        gas,
-    );
-}
-
-/// Charge precompile gas for calldata processing (the framework `argsCost` and
-/// any per-call copy fees on caller-supplied data), recording it as
-/// `L2Calldata`. The single-gas total is unchanged; only the resource
-/// breakdown is recorded.
-pub fn charge_l2_calldata(gas_used: &mut u64, ctx: &arb_context::ArbPrecompileCtx, gas: u64) {
-    charge_precompile_gas(gas_used, gas);
-    ctx.add_precompile_multi_gas(arb_primitives::multigas::ResourceKind::L2Calldata, gas);
-}
-
-/// Charge precompile gas for emitting a log, recording it as `HistoryGrowth`.
-pub fn charge_history_growth(gas_used: &mut u64, ctx: &arb_context::ArbPrecompileCtx, gas: u64) {
-    charge_precompile_gas(gas_used, gas);
-    ctx.add_precompile_multi_gas(arb_primitives::multigas::ResourceKind::HistoryGrowth, gas);
-}
-
-/// Charge precompile gas attributed to pure computation: constant per-method
-/// work, the framework `resultCost` for encoding return data, and any other
-/// non-resource-bound costs. Mirrors the reference framework's
-/// `Burn(Computation, ...)` calls.
-pub fn charge_computation(gas_used: &mut u64, ctx: &arb_context::ArbPrecompileCtx, gas: u64) {
-    charge_precompile_gas(gas_used, gas);
-    ctx.add_precompile_multi_gas(arb_primitives::multigas::ResourceKind::Computation, gas);
-}
-
-/// Charge the warm StylusParams read (`WarmStorageReadCostEIP2929`). The params slot is read
-/// frequently and billed to `Computation`, not as a storage read; centralized so every reader
-/// attributes it to the same resource.
-pub fn charge_params_read(gas_used: &mut u64, ctx: &arb_context::ArbPrecompileCtx) {
-    charge_computation(gas_used, ctx, WARM_SLOAD_GAS);
-}
-
-/// Initialize gas tracking for a precompile call: charge `argsCost` as
-/// `L2Calldata` and the `OpenArbosState` read (1 SLOAD) as
-/// `StorageAccessRead`, mirroring the reference framework's per-call
-/// dimensioned framework gas.
-pub fn init_precompile_gas(
-    gas_used: &mut u64,
-    ctx: &arb_context::ArbPrecompileCtx,
-    input_len: usize,
-) {
+/// Initialize gas tracking for a precompile call by charging `argsCost` and the
+/// 800 gas `OpenArbosState` read, the same as the reference framework.
+pub fn init_precompile_gas(gas_used: &mut u64, input_len: usize) {
     let args_cost = COPY_WORD_GAS * (input_len as u64).saturating_sub(4).div_ceil(32);
-    charge_l2_calldata(gas_used, ctx, args_cost);
-    charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, args_cost);
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS);
 }
 
 /// Initialize gas tracking for a `pure` precompile method: like
 /// [`init_precompile_gas`] but skips the `OpenArbosState` SLOAD, matching the
 /// reference framework's pure-method path which does not open ArbOS state.
-pub fn init_precompile_gas_pure(
-    gas_used: &mut u64,
-    ctx: &arb_context::ArbPrecompileCtx,
-    input_len: usize,
-) {
+pub fn init_precompile_gas_pure(gas_used: &mut u64, input_len: usize) {
     let args_cost = COPY_WORD_GAS * (input_len as u64).saturating_sub(4).div_ceil(32);
-    charge_l2_calldata(gas_used, ctx, args_cost);
+    charge_precompile_gas(gas_used, args_cost);
 }
 
 /// Pre-dispatch error: consumes all supplied gas and reverts.
@@ -326,11 +263,10 @@ fn burn_all_revert(gas_limit: u64) -> PrecompileResult {
 /// computation. Consumes all gas if the result cannot be afforded.
 pub(crate) fn revert_sol_error(
     gas_used: &mut u64,
-    ctx: &arb_context::ArbPrecompileCtx,
     payload: Vec<u8>,
     input_gas: u64,
 ) -> PrecompileResult {
-    charge_computation(gas_used, ctx, 3 * (payload.len() as u64).div_ceil(32));
+    charge_precompile_gas(gas_used, 3 * (payload.len() as u64).div_ceil(32));
     if *gas_used > input_gas {
         return Err(ArbPrecompileError::OutOfGas.into());
     }
@@ -409,14 +345,9 @@ pub fn reject_delegate_nonpure(
 /// as a revert. Adds the copy cost for the payload to the accumulated gas,
 /// attributed to `Computation` to mirror the reference framework's
 /// `resultCost` burn.
-pub fn sol_error_revert(
-    gas_used: &mut u64,
-    ctx: &ArbPrecompileCtx,
-    payload: Vec<u8>,
-    gas_limit: u64,
-) -> PrecompileResult {
+pub fn sol_error_revert(gas_used: &mut u64, payload: Vec<u8>, gas_limit: u64) -> PrecompileResult {
     let result_cost = COPY_WORD_GAS * (payload.len() as u64).div_ceil(32);
-    charge_computation(gas_used, ctx, result_cost);
+    charge_precompile_gas(gas_used, result_cost);
     Ok(PrecompileOutput::new_reverted(
         (*gas_used).min(gas_limit),
         payload.into(),

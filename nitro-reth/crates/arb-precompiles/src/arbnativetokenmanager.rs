@@ -10,8 +10,9 @@ use arb_storage::{ARBOS_STATE_ADDRESS, STORAGE_READ_GAS};
 use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
 
 use crate::{
-    ArbPrecompileError,
+    ArbPrecompileError, charge_precompile_gas,
     gas::{LOG_DATA_GAS, LOG_TOPIC_GAS, WARM_SLOAD_GAS},
+    init_precompile_gas,
     interfaces::IArbNativeTokenManager,
 };
 
@@ -48,7 +49,7 @@ pub fn create_arbnativetokenmanager_precompile(ctx: Arc<ArbPrecompileCtx>) -> Dy
 fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResult {
     let mut gas_used = 0u64;
     let gas_limit = input.gas;
-    crate::init_precompile_gas(&mut gas_used, ctx, input.data.len());
+    init_precompile_gas(&mut gas_used, input.data.len());
 
     let call = match IArbNativeTokenManager::ArbNativeTokenManagerCalls::abi_decode(input.data) {
         Ok(c) => c,
@@ -143,9 +144,9 @@ fn handle_mint(
         event_data.into(),
     ));
 
-    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
-    crate::charge_computation(gas_used, ctx, MINT_BURN_GAS);
-    crate::charge_history_growth(gas_used, ctx, EVENT_GAS);
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, MINT_BURN_GAS);
+    charge_precompile_gas(gas_used, EVENT_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         vec![].into(),
@@ -173,8 +174,8 @@ fn handle_burn(
     let current_balance = acct.data.info.balance;
 
     if current_balance < amount {
-        crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
-        crate::charge_computation(gas_used, ctx, MINT_BURN_GAS);
+        charge_precompile_gas(gas_used, STORAGE_READ_GAS);
+        charge_precompile_gas(gas_used, MINT_BURN_GAS);
         return Ok(PrecompileOutput::new_reverted(
             (*gas_used).min(gas_limit),
             Default::default(),
@@ -198,9 +199,9 @@ fn handle_burn(
         event_data.into(),
     ));
 
-    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
-    crate::charge_computation(gas_used, ctx, MINT_BURN_GAS);
-    crate::charge_history_growth(gas_used, ctx, EVENT_GAS);
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, MINT_BURN_GAS);
+    charge_precompile_gas(gas_used, EVENT_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         vec![].into(),
