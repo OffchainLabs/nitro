@@ -213,35 +213,7 @@ pub(crate) fn build_genesis(
 
     state.merge_transitions(BundleRetention::PlainState);
     // Convert generated accounts.
-    for (address, account) in state.take_bundle().state {
-        let Some(info) = account.info else {
-            continue;
-        };
-        let storage = account
-            .storage
-            .into_iter()
-            .filter(|(_, value)| !value.present_value.is_zero())
-            .map(|(slot, value)| {
-                (
-                    B256::from(slot.to_be_bytes::<32>()),
-                    B256::from(value.present_value.to_be_bytes::<32>()),
-                )
-            })
-            .collect::<BTreeMap<_, _>>();
-        genesis.alloc.insert(
-            address,
-            GenesisAccount {
-                balance: info.balance,
-                nonce: Some(info.nonce),
-                code: info
-                    .code
-                    .map(|code| code.original_bytes())
-                    .filter(|code| !code.is_empty()),
-                storage: (!storage.is_empty()).then_some(storage),
-                private_key: None,
-            },
-        );
-    }
+    genesis.alloc.extend(bundle_to_alloc(&state.take_bundle()));
 
     // Apply supplied accounts over generated ArbOS state.
     for (address, mut supplied) in supplied_alloc {
@@ -268,6 +240,43 @@ pub(crate) fn build_genesis(
         coinbase: Address::ZERO,
         ..genesis
     })
+}
+
+fn bundle_to_alloc(
+    bundle: &revm_database::states::bundle_state::BundleState,
+) -> BTreeMap<Address, GenesisAccount> {
+    let mut alloc = BTreeMap::new();
+    for (address, account) in &bundle.state {
+        let Some(info) = &account.info else {
+            continue;
+        };
+        let storage = account
+            .storage
+            .iter()
+            .filter(|(_, value)| !value.present_value.is_zero())
+            .map(|(slot, value)| {
+                (
+                    B256::from(slot.to_be_bytes::<32>()),
+                    B256::from(value.present_value.to_be_bytes::<32>()),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        alloc.insert(
+            *address,
+            GenesisAccount {
+                balance: info.balance,
+                nonce: Some(info.nonce),
+                code: info
+                    .code
+                    .as_ref()
+                    .filter(|code| !code.original_bytes().is_empty())
+                    .map(|code| code.original_bytes()),
+                storage: (!storage.is_empty()).then_some(storage),
+                private_key: None,
+            },
+        );
+    }
+    alloc
 }
 
 #[cfg(test)]

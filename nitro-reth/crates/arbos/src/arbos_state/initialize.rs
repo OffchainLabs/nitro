@@ -98,7 +98,7 @@ pub fn make_genesis_block(
 /// Returns `(balance_credits, escrow_credits)` where:
 /// - `balance_credits`: expired retryable beneficiaries to credit
 /// - `escrow_credits`: (escrow_address, callvalue) for active retryable escrow funding
-pub fn initialize_retryables<D: Database, C: StorageBackend>(
+pub fn initialize_retryables<D, C: StorageBackend>(
     backend: &mut C,
     rs: &RetryableState<D>,
     mut retryables_data: Vec<InitRetryableData>,
