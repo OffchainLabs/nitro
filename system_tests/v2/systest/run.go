@@ -259,13 +259,23 @@ func stopWithin(t testing.TB, env *Env, name string, cleanup func()) bool {
 	}()
 	timer := time.NewTimer(teardownTimeout) //nolint:forbidigo // bounds a node Stop that may ignore every ctx
 	defer timer.Stop()
-	select {
-	case p := <-panicked:
+	reportPanic := func(p string) {
 		if p != "" {
 			t.Errorf("teardown for %q panicked: %s", name, p)
 		}
+	}
+	select {
+	case p := <-panicked:
+		reportPanic(p)
 		return true
 	case <-timer.C:
+	}
+	// A cleanup that returned as the timer fired could lose the random select.
+	select {
+	case p := <-panicked:
+		reportPanic(p)
+		return true
+	default:
 	}
 	abandonedAt := time.Now()
 
