@@ -120,12 +120,14 @@ func ciJobs(dir string) ([]ciJob, error) {
 
 // stepJob reads a gotestsum.sh step. ok is false for a step that never runs TestRunner.
 func stepJob(name, cond, run string, enabled map[string]bool) (job ciJob, ok bool, err error) {
-	args, err := shellFields(githubExpr.ReplaceAllString(run, "GITHUB_EXPR"))
+	run = githubExpr.ReplaceAllString(run, "GITHUB_EXPR")
+	words := strings.Fields(run)
+	if len(words) == 0 || !strings.HasSuffix(strings.Trim(words[0], `"'`), "gotestsum.sh") {
+		return ciJob{}, false, nil
+	}
+	args, err := shellFields(run)
 	if err != nil {
 		return ciJob{}, false, fmt.Errorf("%s: %w", name, err)
-	}
-	if len(args) == 0 || !strings.HasSuffix(args[0], "gotestsum.sh") {
-		return ciJob{}, false, nil
 	}
 	i := slices.Index(args, "--tags")
 	if i < 0 || i+1 == len(args) || !slices.Contains(splitCSV(args[i+1]), "systest") {
@@ -367,6 +369,9 @@ jobs:
       - name: unconditional
         run: >-
           gotestsum.sh --tags systest
+      - name: script
+        if: inputs.run-systest
+        run: echo don\'t parse
 `)
 	writeFile(t, filepath.Join(dir, "suite.yml"), `
 jobs:
