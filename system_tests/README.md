@@ -79,7 +79,10 @@ NITRO_TEST_L1_GETH=/path/to/geth NITRO_TEST_L1_FORK=amsterdam go test ./system_t
 
 ## Where the code lives
 
-- `external_l1.go`: starts and drives the geth process, reads `l1-forks.json`.
+- `util/testhelpers/externall1`: starts and drives the geth process, reads
+  `l1-forks.json`. System tests v2 use it too.
+- `external_l1.go`: `CreateExternalL1`, which adds v1's test accounts and
+  funding on top.
 - `common_test.go`: `NodeBuilder`, which calls into the above when a test asks
   for an external L1 with `DefaultConfig(t, true)`.
 - `l1-forks.json` (repo root): the ordered list of presets, shared with the
