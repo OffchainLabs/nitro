@@ -3,6 +3,7 @@
 //! Nitro genesis construction and ArbOS state initialization.
 
 mod arbos;
+mod classic;
 mod database;
 mod document;
 mod parent_chain;
@@ -15,6 +16,9 @@ use alloy_primitives::{Address, B256, Bytes, U256};
 pub use arbos::{
     ArbOSInit, DEFAULT_CHAIN_OWNER, INITIAL_ARBOS_VERSION, apply_cached_init,
     initialize_arbos_state, is_arbos_initialized,
+};
+pub use classic::{
+    classic_tip_genesis, classic_tip_genesis_from_chain_data, locate_classic_chain_data,
 };
 pub use document::NitroGenesis;
 pub(crate) use document::chain_spec_from_nitro_genesis;

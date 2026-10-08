@@ -1231,6 +1231,7 @@ dependencies = [
  "arb-chainspec",
  "arb-errors",
  "arb-evm",
+ "arb-geth-freezer",
  "arb-parent-chain-client",
  "arb-payload",
  "arb-primitives",

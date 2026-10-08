@@ -282,6 +282,10 @@ impl ArbChainSpec {
         self.arbitrum.genesis_block_num
     }
 
+    pub fn classic_tip_or_nitro_genesis_block_number(&self) -> u64 {
+        self.arbitrum.genesis_block_num.saturating_sub(1)
+    }
+
     pub(crate) fn chain_config(&self) -> &ChainConfig {
         match &self.inner {
             ArbChainSpecInner::Resolved(chain_spec) => &chain_spec.genesis.config,
@@ -310,6 +314,8 @@ impl ArbChainSpec {
         let arbitrum = ArbitrumChainConfig::from_chain_config(&chain_config)?;
         let mut chain_spec = ChainSpec::from_genesis(Genesis {
             config: chain_config,
+            number: Some(genesis_header.number),
+            timestamp: genesis_header.timestamp,
             ..Default::default()
         });
         chain_spec.genesis_header = genesis_header;
