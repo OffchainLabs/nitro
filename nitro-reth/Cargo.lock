@@ -1623,6 +1623,7 @@ dependencies = [
 name = "arbos"
 version = "0.1.5"
 dependencies = [
+ "alloy-consensus",
  "alloy-eips",
  "alloy-primitives",
  "alloy-rlp",

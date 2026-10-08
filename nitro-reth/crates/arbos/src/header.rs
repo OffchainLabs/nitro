@@ -1,8 +1,9 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-use alloy_primitives::{Address, B256, U256, keccak256};
-use crate::internal_tx::recorded_l1_block_number;
-use crate::types::L1IncomingMessageHeader;
+use alloy_consensus::{EMPTY_OMMER_ROOT_HASH, Header};
+use alloy_primitives::{Address, B64, B256, U256, keccak256};
+
+use crate::{internal_tx::recorded_l1_block_number, types::L1IncomingMessageHeader};
 
 /// ArbOS state storage address.
 pub const ARBOS_STATE_ADDRESS: Address = {
@@ -355,4 +356,42 @@ pub fn read_l2_base_fee<E, F: Fn(Address, B256) -> Result<Option<U256>, E>>(
     let l2_pricing_subspace = subspace(root_storage_key, &[1u8]);
     let price_per_unit_slot = storage_key_map(&l2_pricing_subspace, uint_to_hash_u64_be(2));
     read_storage_u64_be(read_slot, addr, price_per_unit_slot)
+}
+
+/// Builds the header the EVM environment is configured from, before the block executes.
+///
+/// Provisional in three ways: the state, transactions and receipts roots are placeholders the
+/// caller fills in after execution; `gas_used` is zero; and `mix_hash` carries the parent's send
+/// count, since this block's is not known until its outbox messages are emitted.
+pub fn provisional_header(
+    parent: &ParentBlock,
+    derived: &BlockDerivation,
+    message: &L1IncomingMessageHeader,
+    delayed_messages_read: u64,
+    base_fee_from_state: Option<u64>,
+) -> Header {
+    Header {
+        parent_hash: parent.hash,
+        ommers_hash: EMPTY_OMMER_ROOT_HASH,
+        beneficiary: message.poster,
+        state_root: B256::ZERO,
+        transactions_root: B256::ZERO,
+        receipts_root: B256::ZERO,
+        withdrawals_root: None,
+        logs_bloom: Default::default(),
+        timestamp: derived.timestamp,
+        mix_hash: derived.mix_hash,
+        // ArbOS stores the count of delayed messages read so far in the nonce.
+        nonce: B64::from(delayed_messages_read.to_be_bytes()),
+        base_fee_per_gas: base_fee_from_state.or(parent.base_fee_per_gas),
+        number: derived.number,
+        gas_limit: parent.gas_limit,
+        difficulty: U256::from(1),
+        gas_used: 0,
+        extra_data: Default::default(),
+        parent_beacon_block_root: None,
+        blob_gas_used: None,
+        excess_blob_gas: None,
+        requests_hash: None,
+    }
 }

@@ -2,14 +2,15 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use std::{cell::RefCell, collections::HashMap};
 
-use alloy_primitives::{Address, B256, U256};
+use alloy_primitives::{Address, B64, B256, U256};
 use arbos::{
     header::{
         ARBOS_STATE_ADDRESS, ArbHeaderInfo, ParentBlock, compute_arbos_mixhash,
         derive_arb_header_info, derive_next_block, extract_arbos_version_from_mix_hash,
         extract_l1_block_number_from_mix_hash, extract_send_count_from_mix_hash,
-        extract_send_root_from_header_extra, merkle_root_from_partials, read_arbos_version,
-        read_l2_base_fee, read_l2_per_block_gas_limit, read_storage_hash, read_storage_u64_be,
+        extract_send_root_from_header_extra, merkle_root_from_partials, provisional_header,
+        read_arbos_version, read_l2_base_fee, read_l2_per_block_gas_limit, read_storage_hash,
+        read_storage_u64_be,
     },
     types::L1IncomingMessageHeader,
 };
@@ -334,4 +335,86 @@ fn pre_arbos8_reported_l1_block_is_incremented() {
 
     assert_eq!(derived.l1_block_number, 101);
     assert_eq!(derived.mix_hash, compute_arbos_mixhash(0, 101, 7, false));
+}
+
+// ======================================================================
+// provisional_header: the pre-execution header the EVM env is built from
+// ======================================================================
+
+/// A parent with the fields header assembly inherits.
+fn parent_for_header() -> ParentBlock {
+    ParentBlock {
+        hash: B256::repeat_byte(0xab),
+        number: 42,
+        timestamp: 500,
+        mix_hash: compute_arbos_mixhash(7, 1_000, 51, false),
+        gas_limit: 32_000_000,
+        base_fee_per_gas: Some(123),
+    }
+}
+
+#[test]
+fn provisional_header_carries_the_parent_and_derived_fields() {
+    let parent = parent_for_header();
+    let message = message_header(1_010, 600);
+    let derived = derive_next_block(parent, &message);
+
+    let header = provisional_header(&parent, &derived, &message, 9, None);
+
+    assert_eq!(header.parent_hash, parent.hash);
+    assert_eq!(header.number, derived.number);
+    assert_eq!(header.timestamp, derived.timestamp);
+    assert_eq!(header.mix_hash, derived.mix_hash);
+    assert_eq!(header.beneficiary, message.poster);
+    assert_eq!(header.gas_limit, parent.gas_limit, "inherited unchanged");
+    assert_eq!(
+        header.nonce,
+        B64::from(9u64.to_be_bytes()),
+        "ArbOS keeps the delayed-message count in the nonce"
+    );
+}
+
+/// The roots and gas are placeholders until the block has executed.
+#[test]
+fn provisional_header_leaves_post_execution_fields_empty() {
+    let parent = parent_for_header();
+    let message = message_header(1_010, 600);
+    let derived = derive_next_block(parent, &message);
+
+    let header = provisional_header(&parent, &derived, &message, 0, None);
+
+    assert_eq!(header.state_root, B256::ZERO);
+    assert_eq!(header.transactions_root, B256::ZERO);
+    assert_eq!(header.receipts_root, B256::ZERO);
+    assert_eq!(header.gas_used, 0);
+}
+
+/// ArbOS state wins; the parent's base fee is only the fallback.
+#[test]
+fn provisional_header_prefers_the_base_fee_in_state() {
+    let parent = parent_for_header();
+    let message = message_header(1_010, 600);
+    let derived = derive_next_block(parent, &message);
+
+    let from_state = provisional_header(&parent, &derived, &message, 0, Some(777));
+    assert_eq!(from_state.base_fee_per_gas, Some(777));
+
+    let fallback = provisional_header(&parent, &derived, &message, 0, None);
+    assert_eq!(fallback.base_fee_per_gas, parent.base_fee_per_gas);
+}
+
+/// With neither a state value nor a parent one, the header carries no base fee
+/// rather than defaulting to zero.
+#[test]
+fn provisional_header_leaves_the_base_fee_absent_when_neither_has_one() {
+    let parent = ParentBlock {
+        base_fee_per_gas: None,
+        ..parent_for_header()
+    };
+    let message = message_header(1_010, 600);
+    let derived = derive_next_block(parent, &message);
+
+    let header = provisional_header(&parent, &derived, &message, 0, None);
+
+    assert_eq!(header.base_fee_per_gas, None);
 }
