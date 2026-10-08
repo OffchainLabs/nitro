@@ -229,7 +229,7 @@ where
     let in_memory_state: CanonicalInMemoryState<ArbPrimitives> =
         ctx.provider().canonical_in_memory_state();
 
-    let genesis_block_number = chain_spec.genesis_header().number;
+    let genesis_block_number = chain_spec.nitro_genesis_block_number();
 
     let flush_interval = std::env::var("ARB_FLUSH_INTERVAL")
         .ok()
