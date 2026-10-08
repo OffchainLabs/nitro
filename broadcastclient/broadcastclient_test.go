@@ -1637,9 +1637,9 @@ func TestConnectWithBackoffOnRejectedHandshake(t *testing.T) {
 		minDials, maxDials int64
 		rateLimited        bool
 	}{
-		{"rate limited jumps to the maximum", http.StatusTooManyRequests, reconnectBackoff{}, 1, 1, true},
-		{"other rejections back off from the initial wait", http.StatusServiceUnavailable, reconnectBackoff{}, 3, math.MaxInt64, false},
-		{"continues the reader's backoff", http.StatusServiceUnavailable, reconnectBackoff{current: 4 * time.Second}, 1, 1, false},
+		{name: "rate limited jumps to the maximum", status: http.StatusTooManyRequests, minDials: 1, maxDials: 1, rateLimited: true},
+		{name: "other rejections back off from the initial wait", status: http.StatusServiceUnavailable, minDials: 3, maxDials: math.MaxInt64},
+		{name: "continues the reader's backoff", status: http.StatusServiceUnavailable, start: reconnectBackoff{current: 4 * time.Second}, minDials: 1, maxDials: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logHandler := testhelpers.InitTestLog(t, slog.LevelDebug)
