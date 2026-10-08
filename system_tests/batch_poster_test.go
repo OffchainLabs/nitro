@@ -882,9 +882,14 @@ func TestBatchPosterAccessListHotReload(t *testing.T) {
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
 	builder.L2Info.GenerateAccount("User2")
 	builder.nodeConfig.BatchPoster.PollInterval = time.Hour // we call MaybePostSequencerBatch manually
+	// A one-hour MaxDelay keeps the loop from posting before StopAndWait. StopAndWait canceling
+	// a post mid-send strands its nonce, because the stopped DataPoster never resends it.
+	builder.nodeConfig.BatchPoster.MaxDelay = time.Hour
 	cleanup := builder.Build(t)
 	defer cleanup()
 	builder.L2.ConsensusNode.BatchPoster.StopAndWait() // stop the loop so the flag flip lands between batches
+	builder.nodeConfig.BatchPoster.MaxDelay = 0
+	builder.L2.ConsensusConfigFetcher.Set(builder.nodeConfig)
 
 	postBatchTx := func(phase string) *types.Transaction {
 		t.Helper()
