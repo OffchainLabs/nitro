@@ -37,20 +37,19 @@ type Envelope struct {
 	Version     MessageVersion `json:"version"`
 	Kind        MessageKind    `json:"kind"`
 	TimestampMs uint64         `json:"timestamp_ms"`
-	PGARound    uint64         `json:"pga_round,omitzero"`
 }
 
-func newEnvelope(kind MessageKind, pgaRound uint64) Envelope {
+func newEnvelope(kind MessageKind) Envelope {
 	return Envelope{
 		Version:     MessageV2,
 		Kind:        kind,
 		TimestampMs: arbmath.SaturatingUCast[uint64](time.Now().UnixMilli()),
-		PGARound:    pgaRound,
 	}
 }
 
 type TransactionFeedMessage struct {
 	Envelope
+	PGARound    uint64              `json:"pga_round,omitzero"`
 	Transaction IncludedTransaction `json:"transaction"`
 }
 
@@ -60,12 +59,14 @@ type TransactionFeedMessage struct {
 // treat every message as delivered at least once.
 type PGARoundEndMessage struct {
 	Envelope
+	PGARound    uint64 `json:"pga_round"`
 	BlockNumber uint64 `json:"block_number"`
 }
 
 func BuildPGARoundEndMessage(blockNumber uint64, pgaRound uint64) *PGARoundEndMessage {
 	return &PGARoundEndMessage{
-		Envelope:    newEnvelope(MessageKindPGARoundEnd, pgaRound),
+		Envelope:    newEnvelope(MessageKindPGARoundEnd),
+		PGARound:    pgaRound,
 		BlockNumber: blockNumber,
 	}
 }
@@ -145,7 +146,8 @@ func buildFeedMessage(header *types.Header, tx *types.Transaction, receipt *type
 	}
 
 	return &TransactionFeedMessage{
-		Envelope: newEnvelope(MessageKindTransaction, pgaRound),
+		Envelope: newEnvelope(MessageKindTransaction),
+		PGARound: pgaRound,
 		Transaction: IncludedTransaction{
 			BlockNumber: header.Number.Uint64(),
 			TxIndex:     arbmath.SaturatingUUCast[uint32](receipt.TransactionIndex),
