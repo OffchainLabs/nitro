@@ -18,7 +18,6 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm/program"
-	"github.com/ethereum/go-ethereum/eth"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/node"
 
@@ -29,6 +28,7 @@ import (
 	"github.com/offchainlabs/nitro/solgen/go/bridgegen"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
 	"github.com/offchainlabs/nitro/util/containers"
+	"github.com/offchainlabs/nitro/util/testhelpers/externall1"
 )
 
 // ChainHandle is the client+info surface shared by every layer (L1, L2). Its
@@ -259,19 +259,12 @@ func (h *L2Handle) stopped() bool {
 	return h.stop == nil
 }
 
-// L1Handle is the live parent-chain client plus low-level escape hatches for
-// tests that drive L1 directly (delayed inbox, deposits, reorgs).
+// L1Handle is the live parent-chain client for tests that drive L1 directly
+// (delayed inbox, deposits, reorgs).
 type L1Handle struct {
 	ChainHandle
 
-	// Low-level escape hatches: Backend for forced reorgs, Stack for endpoints.
-	Backend *eth.Ethereum
-	Stack   *node.Node
-
-	// miner seals this chain's blocks. Unexported: AdvanceTime and ReorgTo are
-	// the supported ways to drive it, and both need sealing held off while they
-	// run.
-	miner *l1Miner
+	miner *externall1.MiningClient
 
 	// Shared artifacts a second L2 node needs to follow this chain.
 	blobReader containers.Option[daprovider.BlobReader]

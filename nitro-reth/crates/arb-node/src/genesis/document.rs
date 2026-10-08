@@ -4,11 +4,12 @@ use std::{path::Path, sync::Arc};
 
 use alloy_genesis::{ChainConfig, Genesis};
 use alloy_primitives::U256;
+use arbos::types::ParsedInitMessage;
 use eyre::{WrapErr, ensure, eyre};
 use serde::{Deserialize, Serialize, Serializer, ser::Error as _};
 
-use super::ArbOSInit;
-use crate::chainspec::{ArbChainSpec, ArbitrumChainConfig};
+use super::{ArbOSInit, chain_spec_from_init_message};
+use crate::chainspec::ArbChainSpec;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -103,7 +104,7 @@ pub(crate) fn chain_spec_from_nitro_genesis(
 ) -> eyre::Result<Arc<ArbChainSpec>> {
     let NitroGenesis {
         config,
-        mut genesis,
+        genesis,
         serialized_chain_config,
         arbos_init,
     } = nitro_genesis;
@@ -111,36 +112,19 @@ pub(crate) fn chain_spec_from_nitro_genesis(
         config.is_none(),
         "`config` field is deprecated and not supported; use `serializedChainConfig` instead"
     );
-    ensure!(
-        !serialized_chain_config.is_empty(),
-        "serializedChainConfig is empty"
-    );
-
-    let serialized_config: ChainConfig = serde_json::from_str(&serialized_chain_config)
-        .map_err(|err| eyre!("invalid serializedChainConfig: {err}"))?;
-    ensure!(
-        chain_config.chain_id == serialized_config.chain_id,
-        "chain-info chain id {} does not match serializedChainConfig chain id {}",
-        chain_config.chain_id,
-        serialized_config.chain_id
-    );
-    ArbitrumChainConfig::from_chain_config(&chain_config)?;
-    ArbitrumChainConfig::from_chain_config(&serialized_config)?;
-    ensure!(
-        chain_config == serialized_config,
-        "chain-info config does not match serializedChainConfig"
-    );
-
-    genesis.config = chain_config;
-    ArbChainSpec::from_nitro_genesis(
+    let init_message = ParsedInitMessage {
+        chain_id: U256::from(chain_config.chain_id),
+        initial_l1_base_fee: arbos_init.initial_l1_base_fee,
+        serialized_chain_config: serialized_chain_config.into_bytes(),
+    };
+    chain_spec_from_init_message(
+        chain_config,
         genesis,
-        serialized_chain_config.into_bytes(),
-        arbos_init.initial_l1_base_fee,
+        init_message,
         ArbOSInit {
             native_token_supply_management_enabled: arbos_init
                 .native_token_supply_management_enabled,
             transaction_filtering_enabled: arbos_init.transaction_filtering_enabled,
         },
     )
-    .map(Arc::new)
 }

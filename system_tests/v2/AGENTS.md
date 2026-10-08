@@ -14,7 +14,7 @@ Read [README.md](README.md) first for running and adding tests, and `go doc -all
 - `systest.Test`: registers at package init. Panics on conflicting options, duplicate names, or late calls.
 - `Run(t)`: called only by `TestRunner`. Applies `-systest.*` flags, schedules, runs in a weighted parallel pool.
 - `RunScenarios(t, slice)`, `RunScenario(t, fn)`: IDE wrappers. They use the runner's schedule, run sequentially, and skip when `CI` is set. The README says which settings still apply.
-- `RunTestMain(m)`: required `TestMain` body. Shuts down the shared validation node and follower processes.
+- `RunTestMain(m)`: required `TestMain` body. Shuts down the shared validation nodes and follower processes.
 
 ## Waiting
 

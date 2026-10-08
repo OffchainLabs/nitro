@@ -56,9 +56,13 @@ endif
 # makes every go invocation under make use exactly this toolchain — the
 # `toolchain` directive in go.mod only upgrades older installs, never
 # downgrades newer ones. Bump these two and go.mod's toolchain together.
-export GOTOOLCHAIN := go1.25.12
+go_toolchain := go1.25.12
+export GOTOOLCHAIN := $(go_toolchain)
 GOLANGCI_LINT_VERSION := v2.5.0
 golangci_lint := target/bin/golangci-lint
+# The external geth builds with the repo's Go, as on CI's runners, rather than
+# whatever Go is installed, unless geth's go.mod requires a newer one.
+upstream_geth_toolchain ?= $(go_toolchain)+auto
 # External L1 fork presets, read from l1-forks.json — the single source
 # also feeding CI's fork matrix, the nightly pin-freshness check, and the
 # system-test harness. The file is an ordered list; its first entry is the
@@ -66,7 +70,6 @@ golangci_lint := target/bin/golangci-lint
 # $(output_root)/bin/l1-%/geth pattern rule below. Amsterdam is the fork under
 # development and the preset CI runs; osaka stays for the parent-chain tests
 # that skip once the parent chain reaches Amsterdam.
-upstream_geth_toolchain ?= auto
 # Only the preset under test is built, following the variable the tests read.
 upstream_geth_fork ?= $(or $(NITRO_TEST_L1_FORK),$(shell jq -r '.[0].name' l1-forks.json))
 # Recursively expanded: output_root is defined further down.

@@ -331,6 +331,10 @@ type FallibleBatchFetcher func(batchNum uint64) ([]byte, error)
 
 // Wraps FallibleBatchFetcher into FallibleBatchFetcherWithParentBlock to ignore parentChainBlock
 func FromFallibleBatchFetcher(f FallibleBatchFetcher) FallibleBatchFetcherWithParentBlock {
+	// Nil stays nil, so FillInBatchGasFieldsWithParentBlock still skips the fill.
+	if f == nil {
+		return nil
+	}
 	return func(batchNum uint64, _ uint64) ([]byte, error) {
 		return f(batchNum)
 	}
