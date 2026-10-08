@@ -12,12 +12,15 @@ alloy-consensus = { workspace = true }
 alloy-eips = { workspace = true }
 alloy-evm = { workspace = true }
 alloy-genesis = { workspace = true }
+alloy-provider = { workspace = true }
 alloy-primitives = { workspace = true, features = ["map-foldhash"] }
 alloy-rpc-types-engine = { workspace = true, features = ["std", "serde"] }
 alloy-rpc-types-eth = { workspace = true }
+alloy-sol-types = { workspace = true }
 arb-chainspec = { workspace = true }
 arb-errors = { workspace = true }
 arb-evm = { workspace = true }
+arb-parent-chain-client = { workspace = true }
 arb-payload = { workspace = true }
 arb-primitives = { workspace = true }
 arb-rpc = { workspace = true }
