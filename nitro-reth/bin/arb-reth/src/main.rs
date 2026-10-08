@@ -24,6 +24,7 @@ use arb_node::{
     launcher::ArbEngineLauncher,
 };
 use clap::Parser;
+use commands::ClassicImportCommand;
 use reth::{
     CliRunner,
     cli::{Cli, Commands},
@@ -50,7 +51,9 @@ fn main() {
 }
 
 fn run() -> eyre::Result<()> {
-    if let Some(sub @ ("re-execute" | "repair")) = std::env::args().nth(1).as_deref() {
+    if let Some(sub @ ("classic-import" | "re-execute" | "repair")) =
+        std::env::args().nth(1).as_deref()
+    {
         return run_offline(sub);
     }
 
@@ -131,6 +134,10 @@ fn run_offline(sub: &str) -> eyre::Result<()> {
     let runtime = runner.runtime();
 
     match sub {
+        "classic-import" => {
+            let cmd = ClassicImportCommand::parse_from(argv);
+            runner.run_until_ctrl_c(cmd.execute(runtime))
+        }
         "re-execute" => {
             let cmd = commands::re_execute::Command::<ArbChainSpecParser>::parse_from(argv);
             ensure_offline_chain_is_resolved(cmd.chain_spec(), "re-execute")?;
