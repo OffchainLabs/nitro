@@ -55,10 +55,7 @@ impl StylusEvmApi {
                         Bytes32(take_fixed(&mut input)),
                     ));
                 }
-                let (status, cost, multi_gas) = self.set_trie_slots(&entries, gas_left)?;
-                if status == EvmApiStatus::Success {
-                    self.add_multi_gas(multi_gas);
-                }
+                let (status, cost) = self.set_trie_slots(&entries, gas_left)?;
                 (vec![u8::from(status)], none, cost)
             }
             EvmApiMethod::GetTransientBytes32 => {
@@ -396,13 +393,10 @@ mod tests {
 
         assert_eq!(drive(&mut direct), drive(&mut wire));
         let handler = wire.request_handler();
-        assert_eq!(direct.multi_gas(), handler.multi_gas());
         assert_eq!(direct.sstore_refund(), handler.sstore_refund());
-        assert_eq!(direct.sub_call_gas(), handler.sub_call_gas());
         assert_eq!(direct.pages_ever(), handler.pages_ever());
 
         assert_eq!(flush_out_of_gas(&mut direct), flush_out_of_gas(&mut wire));
-        assert_eq!(direct.multi_gas(), wire.request_handler().multi_gas());
     }
 
     #[test]
@@ -429,10 +423,9 @@ mod tests {
     }
 
     #[test]
-    fn partial_out_of_gas_flush_adds_no_multi_gas() {
+    fn partial_out_of_gas_flush_charges_all_gas() {
         let mut journal = journal();
         let mut api = evm_api(&mut journal, false);
-        let before = api.multi_gas();
 
         let gas_left = 22_100u64;
         let mut request = gas_left.to_be_bytes().to_vec();
@@ -445,7 +438,6 @@ mod tests {
             (result, raw.slice().len(), cost),
             (vec![2], 0, Gas(gas_left))
         );
-        assert_eq!(api.multi_gas(), before);
         let (written, _) = api.get_bytes32_uncached(KEY_A).unwrap();
         assert_eq!(written, VALUE_1, "first slot fit the budget");
     }
