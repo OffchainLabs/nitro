@@ -6,6 +6,7 @@ package arbnode
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"math/big"
 	"math/rand"
 	"testing"
@@ -318,4 +319,42 @@ func Require(t *testing.T, err error, printables ...interface{}) {
 func Fail(t *testing.T, printables ...interface{}) {
 	t.Helper()
 	testhelpers.FailImpl(t, printables...)
+}
+
+type unansweredMarkFeedStartClient struct {
+	*execClientWrapper
+	called chan struct{}
+}
+
+func (c *unansweredMarkFeedStartClient) MarkFeedStart(to arbutil.MessageIndex) containers.PromiseInterface[struct{}] {
+	close(c.called)
+	promise := containers.NewPromise[struct{}](nil)
+	return &promise
+}
+
+func TestAddMessagesAndEndBatchReturnsWhenCallerContextIsDone(t *testing.T) {
+	_, streamer, _, _ := NewTransactionStreamerForTest(t, t.Context(), common.Address{})
+	wrapper, ok := streamer.execClient.(*execClientWrapper)
+	if !ok {
+		t.Fatalf("execClient is %T, want *execClientWrapper", streamer.execClient)
+	}
+	execClient := &unansweredMarkFeedStartClient{wrapper, make(chan struct{})}
+	streamer.execClient = execClient
+
+	callerCtx, cancelCaller := context.WithCancel(t.Context())
+	messages := []arbostypes.MessageWithMetadata{buildL2NormalMessage()}
+	done := make(chan error, 1)
+	go func() {
+		done <- streamer.AddMessagesAndEndBatch(callerCtx, 1, true, messages, nil, nil)
+	}()
+	waitForProcessedMessageCountSignal(t, execClient.called, "the MarkFeedStart request")
+	cancelCaller()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			Fail(t, "expected context.Canceled, got", err)
+		}
+	case <-time.After(processedMessageCountTestTimeout):
+		Fail(t, "AddMessagesAndEndBatch kept waiting on MarkFeedStart after its context was canceled")
+	}
 }
