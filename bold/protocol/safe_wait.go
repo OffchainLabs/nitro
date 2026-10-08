@@ -12,6 +12,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/rpc"
 
+	"github.com/offchainlabs/nitro/bold/retry"
 	"github.com/offchainlabs/nitro/util/arbmath"
 )
 
@@ -20,18 +21,20 @@ const (
 	maxSafeWaitInterval = 30 * time.Second
 )
 
-// WaitForTxToBeSafe waits until the block containing tx is at or behind the safeBlockNum head,
-// following the tx if it gets reorged into a different block.
+// WaitForTxToBeSafe waits until the block containing tx is at or behind the blockTag head,
+// following the tx if it gets reorged into a different block, and returns its latest receipt.
 func WaitForTxToBeSafe(
 	ctx context.Context,
 	backend ChainBackend,
 	tx *types.Transaction,
 	receipt *types.Receipt,
-	safeBlockNum rpc.BlockNumber,
+	blockTag rpc.BlockNumber,
 ) (*types.Receipt, error) {
 	var txHeader *types.Header
 	for {
-		safeHeader, err := backend.HeaderByNumber(ctx, big.NewInt(int64(safeBlockNum)))
+		safeHeader, err := retry.UntilSucceeds(ctx, func() (*types.Header, error) {
+			return backend.HeaderByNumber(ctx, big.NewInt(int64(blockTag)))
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -39,7 +42,9 @@ func WaitForTxToBeSafe(
 			break
 		}
 		if txHeader == nil {
-			txHeader, err = backend.HeaderByNumber(ctx, receipt.BlockNumber)
+			txHeader, err = retry.UntilSucceeds(ctx, func() (*types.Header, error) {
+				return backend.HeaderByNumber(ctx, receipt.BlockNumber)
+			})
 			if err != nil {
 				return nil, err
 			}
@@ -57,9 +62,9 @@ func WaitForTxToBeSafe(
 		return nil, err
 	}
 	if receiptLatest.BlockNumber.Cmp(receipt.BlockNumber) != 0 {
-		return WaitForTxToBeSafe(ctx, backend, tx, receiptLatest, safeBlockNum)
+		return WaitForTxToBeSafe(ctx, backend, tx, receiptLatest, blockTag)
 	}
-	return receipt, nil
+	return receiptLatest, nil
 }
 
 // safeWaitInterval estimates how long the safe head needs to reach the tx's block from their

@@ -5,6 +5,7 @@ package protocol
 
 import (
 	"context"
+	"errors"
 	"math"
 	"math/big"
 	"testing"
@@ -42,9 +43,13 @@ type fakeSafeBackend struct {
 	safeQueries     int
 	txHeaderFetches int
 	latestReceipt   *types.Receipt
+	headerErr       error
 }
 
 func (b *fakeSafeBackend) HeaderByNumber(_ context.Context, number *big.Int) (*types.Header, error) {
+	if b.headerErr != nil {
+		return nil, b.headerErr
+	}
 	if number.Sign() < 0 {
 		head := b.safeHeads[min(b.safeQueries, len(b.safeHeads)-1)]
 		b.safeQueries++
@@ -90,6 +95,23 @@ func TestWaitForTxToBeSafe(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, uint64(11), got.BlockNumber.Uint64())
 		require.Equal(t, 3, backend.safeQueries)
+	})
+
+	t.Run("returns latest receipt after same-height reorg", func(t *testing.T) {
+		reorged := receiptAt(10)
+		reorged.BlockHash = common.HexToHash("0x1")
+		backend := &fakeSafeBackend{safeHeads: []uint64{12}, latestReceipt: reorged}
+		got, err := WaitForTxToBeSafe(t.Context(), backend, tx, receiptAt(10), rpc.SafeBlockNumber)
+		require.NoError(t, err)
+		require.Same(t, reorged, got)
+	})
+
+	t.Run("retries header errors until context ends", func(t *testing.T) {
+		backend := &fakeSafeBackend{headerErr: errors.New("rpc unavailable"), latestReceipt: receiptAt(10)}
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		defer cancel()
+		_, err := WaitForTxToBeSafe(ctx, backend, tx, receiptAt(10), rpc.SafeBlockNumber)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
 	})
 
 	t.Run("context deadline", func(t *testing.T) {
