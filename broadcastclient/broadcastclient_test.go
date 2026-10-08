@@ -829,7 +829,7 @@ func TestBroadcasterSendsCachedMessagesOnClientConnect(t *testing.T) {
 		broadcastClient, err := newTestBroadcastClient(DefaultTestConfig, b.ListenerAddr(), chainId, 0, ts, nil, feedErrChan, &sequencerAddr, t)
 		Require(t, err)
 		broadcastClient.Start(ctx)
-		t.Cleanup(broadcastClient.StopAndWait)
+		defer broadcastClient.StopAndWait()
 		clients = append(clients, ts)
 	}
 	for i, ts := range clients {
