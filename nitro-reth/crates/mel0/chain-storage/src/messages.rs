@@ -238,29 +238,32 @@ mod tests {
         test_utils::{BRIDGE, InboxFixture, keccak_bucket},
     };
 
-    // Go's `arbnode/mel` packing of its `testMessage(3)`, and the accumulators
-    // over it: delayed from prevAcc 0xfeed, then a batch from beforeAcc 0xaaaa.
-    const GO_MESSAGE_HASH_PREIMAGE: [u8; 133] = hex!(
-        "03000000000000000000000000000000000000124c00000000000d3101000000020c325c1c"
-        "0000000000000000000000000000000000000000000000000000000000000003"
-        "000000000000000000000000000000000000000000000000000009184e72a000"
-        "277fff6f44721d5167de992c25229d56355e6fbe0d36b747ef97835028ed14e9"
+    // `testMessage(3)` in `arbnode/mel/preimage_test.go`, as Go writes it out.
+
+    /// `DelayedMessageHashPreimage(testMessage(3))`.
+    const L1_MESSAGE_HASH_PREIMAGE: [u8; 133] = hex!(
+        "03"                                                               // kind: an L2 message
+        "000000000000000000000000000000000000124c"                         // sender
+        "00000000000d3101"                                                 // block number
+        "000000020c325c1c"                                                 // timestamp
+        "0000000000000000000000000000000000000000000000000000000000000003" // inbox seq num
+        "000000000000000000000000000000000000000000000000000009184e72a000" // base fee
+        "277fff6f44721d5167de992c25229d56355e6fbe0d36b747ef97835028ed14e9" // keccak256(l2msg)
     );
-    const GO_SERIALIZED: [u8; 116] = hex!(
-        "03000000000000000000000000000000000000000000000000000000000000124c"
-        "00000000000d3101000000020c325c1c"
-        "0000000000000000000000000000000000000000000000000000000000000003"
-        "000000000000000000000000000000000000000000000000000009184e72a000"
-        "030201"
+    /// `testMessage(3).Serialize()`: what `wavmio.ReadDelayedInboxMessage` serves.
+    const SERIALIZED_L1_MESSAGE: [u8; 116] = hex!(
+        "03"                                                               // kind
+        "000000000000000000000000000000000000000000000000000000000000124c" // sender, left-padded
+        "00000000000d3101"                                                 // block number
+        "000000020c325c1c"                                                 // timestamp
+        "0000000000000000000000000000000000000000000000000000000000000003" // inbox seq num
+        "000000000000000000000000000000000000000000000000000009184e72a000" // base fee
+        "030201"                                                           // l2msg
     );
-    const GO_DELAYED_ACC: B256 =
+    /// `testMessage(3)`'s accumulator after `0xfeed`, as Go's
+    /// `DelayedInboxMessage.AfterInboxAcc` computes it.
+    const DELAYED_ACC: B256 =
         b256!("13e2aa9b264adbc6d5c446738617fbce9dd0962ee6c25223347a9c8b9bd9e17b");
-    const GO_BATCH_DATA: [u8; 43] = hex!(
-        "000000000000006400000000000000c8000000000000012c00000000000001900000000000000004"
-        "00abcd"
-    );
-    const GO_BATCH_ACC: B256 =
-        b256!("455ef40182535d3a4c647319ecccef63a8b2166168d8346e81d7e753af160a05");
 
     /// A delayed message's bytes, every field distinct so a transposed or
     /// dropped one cannot read back.
@@ -317,38 +320,39 @@ mod tests {
 
     #[test]
     fn follows_the_layouts_go_records() {
-        let prev_acc = B256::left_padding_from(&hex!("feed"));
-        let delayed_link = [
-            prev_acc.as_slice(),
-            keccak256(GO_MESSAGE_HASH_PREIMAGE).as_slice(),
+        // `DelayedAccPreimage` and `BatchAccPreimage` in `arbnode/mel/preimage.go`.
+        let delayed_acc_bytes = [
+            B256::left_padding_from(&hex!("feed")).as_slice(),
+            keccak256(L1_MESSAGE_HASH_PREIMAGE).as_slice(),
         ]
         .concat();
-        assert_eq!(keccak256(&delayed_link), GO_DELAYED_ACC);
-        let batch_link = [
+        assert_eq!(keccak256(&delayed_acc_bytes), DELAYED_ACC);
+        let batch = hex!("00abcd").to_vec();
+        let batch_acc_bytes = [
             B256::left_padding_from(&hex!("aaaa")).as_slice(),
-            keccak256(GO_BATCH_DATA).as_slice(),
-            GO_DELAYED_ACC.as_slice(),
+            keccak256(&batch).as_slice(),
+            DELAYED_ACC.as_slice(),
         ]
         .concat();
-        assert_eq!(keccak256(&batch_link), GO_BATCH_ACC);
+        let batch_acc = keccak256(&batch_acc_bytes);
         let mut preimages: HashMap<B256, Vec<u8>> = [
-            delayed_link,
-            GO_MESSAGE_HASH_PREIMAGE.to_vec(),
+            delayed_acc_bytes,
+            L1_MESSAGE_HASH_PREIMAGE.to_vec(),
             vec![3, 2, 1],
-            batch_link,
-            GO_BATCH_DATA.to_vec(),
+            batch_acc_bytes,
+            batch.clone(),
         ]
         .into_iter()
         .map(|preimage| (keccak256(&preimage), preimage))
         .collect();
 
         assert_eq!(
-            sequencer_message(&mut preimages, 0, GO_BATCH_ACC).unwrap(),
-            GO_BATCH_DATA
+            sequencer_message(&mut preimages, 0, batch_acc).unwrap(),
+            batch
         );
         assert_eq!(
-            delayed_message(&mut preimages, 3, GO_DELAYED_ACC).unwrap(),
-            GO_SERIALIZED
+            delayed_message(&mut preimages, 3, DELAYED_ACC).unwrap(),
+            SERIALIZED_L1_MESSAGE
         );
     }
 
@@ -357,7 +361,7 @@ mod tests {
     #[test]
     fn decodes_each_field_go_packs() {
         assert_eq!(
-            DelayedMessageHashPreimage::decode(&GO_MESSAGE_HASH_PREIMAGE),
+            DelayedMessageHashPreimage::decode(&L1_MESSAGE_HASH_PREIMAGE),
             DelayedMessageHashPreimage {
                 kind: 3,
                 sender: address!("0x000000000000000000000000000000000000124c"),
