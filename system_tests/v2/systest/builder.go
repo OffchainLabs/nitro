@@ -15,12 +15,14 @@ import (
 
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/params/forks"
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/statetransfer"
 	"github.com/offchainlabs/nitro/util/containers"
+	"github.com/offchainlabs/nitro/util/testhelpers/externall1"
 )
 
 // builder is the mutable state collected by TestOptions during Test.
@@ -49,7 +51,10 @@ type builder struct {
 	exclusive        bool
 	addressFilter    bool
 
+	requiredL1Fork       containers.Option[forks.Fork]
+	l1GenesisOverrides   map[string]any
 	validation           bool
+	validator            validatorKind
 	chainTipRecorder     bool
 	fastConfirm          FastConfirmMode
 	followerExec         string
@@ -110,8 +115,17 @@ func (b *builder) validate() {
 	if b.validation && b.topology == TopologyL2Only {
 		panic("systest: WithValidation requires a parent chain")
 	}
+	if b.validator == validatorArbitrator && !b.validates() {
+		panic("systest: WithArbitratorValidation requires a validating node")
+	}
 	if b.chainTipRecorder && !b.validates() {
 		panic("systest: WithChainTipBlockRecorder requires a validating node")
+	}
+	if b.requiredL1Fork.IsSome() && b.topology == TopologyL2Only {
+		panic("systest: RequireL1Fork requires a parent chain")
+	}
+	if b.l1GenesisOverrides != nil && b.topology == TopologyL2Only {
+		panic("systest: WithL1GenesisOverrides requires a parent chain")
 	}
 	hasFollowerTopology := b.topology == TopologyMultiNode || b.topology == TopologyStakingValidation
 	if hasFollowerTopology != (len(b.followers) > 0) {
@@ -168,6 +182,14 @@ func (b *builder) shouldSkip(sp scheduleParams) string {
 			return fmt.Sprintf("incompatible with state scheme %q", s)
 		}
 	}
+	if b.requiredL1Fork.IsSome() {
+		want := b.requiredL1Fork.Unwrap()
+		// An unresolvable L1 fork fails the test in createL1Chain. A skip would hide the bad
+		// value. A panic here would stop every test in the binary.
+		if got, err := externall1.ForkFromEnv(); err == nil && got != want {
+			return fmt.Sprintf("requires the %s L1 preset, got %s", externall1.ForkName(want), externall1.ForkName(got))
+		}
+	}
 	if !sp.categoryEnabled(b.category) {
 		return fmt.Sprintf("category %q not enabled", b.category)
 	}
@@ -221,7 +243,7 @@ func (b *builder) mergeParams(sp scheduleParams) {
 }
 
 // weight is the scheduler-slot cost: topology-derived, floored to weightMax
-// when the run validates (JIT validation saturates a core) or has a second follower.
+// when the run validates (validation saturates cores) or has a second follower.
 func (b *builder) weight() weight {
 	if b.validates() || len(b.followers) > 1 {
 		return weightMax
@@ -235,23 +257,25 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		name = name + "/" + nameSuffix
 	}
 	return Spec{
-		Name:             name,
-		Weight:           b.weight(),
-		ArbOSVersion:     b.arbOS,
-		StateScheme:      b.stateScheme,
-		DBEngine:         b.dbEngine,
-		Category:         b.category,
-		Topology:         b.topology,
-		Timeout:          b.timeout,
-		Exclusive:        b.exclusive,
-		SkipChainOwner:   b.skipChainOwner,
-		ExposeRPC:        b.exposeRPC,
-		AddressFilter:    b.addressFilter,
-		arbOSInit:        b.arbOSInit,
-		Validate:         b.validation,
-		ChainTipRecorder: b.usesChainTipRecorder(),
-		FastConfirm:      b.fastConfirm,
-		FollowerExec:     b.followerExec,
+		Name:               name,
+		Weight:             b.weight(),
+		ArbOSVersion:       b.arbOS,
+		StateScheme:        b.stateScheme,
+		DBEngine:           b.dbEngine,
+		Category:           b.category,
+		Topology:           b.topology,
+		Timeout:            b.timeout,
+		Exclusive:          b.exclusive,
+		SkipChainOwner:     b.skipChainOwner,
+		ExposeRPC:          b.exposeRPC,
+		AddressFilter:      b.addressFilter,
+		arbOSInit:          b.arbOSInit,
+		l1GenesisOverrides: b.l1GenesisOverrides,
+		Validate:           b.validation,
+		validator:          b.validator,
+		ChainTipRecorder:   b.usesChainTipRecorder(),
+		FastConfirm:        b.fastConfirm,
+		FollowerExec:       b.followerExec,
 	}
 }
 

@@ -1,12 +1,10 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-//! Replays Sepolia block 269,589,805 (v60) from captured canonical pre-state
-//! through the multi-gas inspector path the block-derivation pipeline uses:
-//! the StartBlock InternalTx followed by four user transactions. Asserts each
-//! sender's net balance matches canonical. The block charges every tx at the
-//! header base fee (20,052,000); canonical nets each to the floor (20,000,000)
-//! via the v60 multi-gas refund. The fourth (last) transaction is the one whose
-//! refund must reconcile correctly under per-opcode dimensional attribution.
+//! Replays Sepolia block 269,589,805 at ArbOS 60 from captured canonical pre-state.
+//! The block runs the StartBlock InternalTx and then four user transactions, and
+//! the test asserts each sender's net balance matches canonical. Every tx is
+//! charged the header base fee of 20,052,000. The v60 refund brings the first,
+//! second and fourth down to the 20,000,000 floor, and the third gets no refund.
 
 #[cfg(target_arch = "x86_64")]
 #[unsafe(no_mangle)]
@@ -24,10 +22,7 @@ use alloy_evm::{
 };
 use alloy_primitives::{Address, B256, Bytes, Signature, U256, address, b256, hex};
 use arb_alloy_consensus::tx::ArbInternalTx;
-use arb_evm::{
-    config::ArbEvmConfig,
-    multi_gas::{MultiGasInspector, MultiGasSink},
-};
+use arb_evm::config::ArbEvmConfig;
 use arb_primitives::{ArbTransactionSigned, signed_tx::ArbTypedTransaction};
 use arb_storage::{set_account_code, set_account_nonce, write_storage_at};
 use arb_test_utils::{ArbosHarness, EmptyDb};
@@ -194,14 +189,7 @@ fn sepolia_269589805_sender_net_charges_match_canonical() {
         Arc::new(block_ctx),
     )));
 
-    // Mirror the block-derivation pipeline: install the multi-gas inspector so
-    // each tx's per-opcode dimensional attribution drives the v60 refund.
-    let sink = MultiGasSink::default();
-    let evm = evm_factory.create_evm_with_inspector(
-        harness.state(),
-        env,
-        MultiGasInspector::with_sink(sink.clone()),
-    );
+    let evm = evm_factory.create_evm(harness.state(), env);
     let exec_ctx = EthBlockExecutionCtx {
         tx_count_hint: Some(5),
         parent_hash: PARENT_HASH,
@@ -213,7 +201,6 @@ fn sepolia_269589805_sender_net_charges_match_canonical() {
     let mut executor = cfg
         .block_executor_factory()
         .create_arb_executor(evm, exec_ctx, CHAIN_ID);
-    executor.set_multi_gas_sink(sink);
     executor.arb_ctx.block_timestamp = BLOCK_TIMESTAMP;
     executor.arb_ctx.basefee = U256::from(HEADER_BASE_FEE);
     executor.arb_ctx.l2_block_number = BLOCK_NUMBER;

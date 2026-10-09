@@ -121,9 +121,12 @@ type DangerousConfig struct {
 }
 
 type PGAConfig struct {
-	DangerousForceFIFO bool `koanf:"dangerous-force-fifo"`
-	RoundsPerBlock     uint `koanf:"rounds-per-block"`
+	DangerousForceFIFO  bool `koanf:"dangerous-force-fifo"`
+	RoundsPerBlock      uint `koanf:"rounds-per-block"`
+	SizePenaltyExponent uint `koanf:"size-penalty-exponent"`
 }
+
+const MaxPGASizePenaltyExponent = 10
 
 // pgaRoundLength returns the length of a PGA round. It is derived from the
 // block time rather than configured directly, so MaxBlockSpeed remains the
@@ -194,6 +197,9 @@ func (c *SequencerConfig) Validate() error {
 	if roundLength := pgaRoundLength(c.MaxBlockSpeed, c.PGA.RoundsPerBlock); roundLength < 5*time.Millisecond {
 		return fmt.Errorf("pga round length must be at least 5ms, got %v (max-block-speed %v / pga.rounds-per-block %d)", roundLength, c.MaxBlockSpeed, c.PGA.RoundsPerBlock)
 	}
+	if c.PGA.SizePenaltyExponent > MaxPGASizePenaltyExponent {
+		return fmt.Errorf("pga.size-penalty-exponent must be at most %d, got %d", MaxPGASizePenaltyExponent, c.PGA.SizePenaltyExponent)
+	}
 	if c.PollInterval <= 0 {
 		return fmt.Errorf("sequencer poll-interval must be positive, got %v", c.PollInterval)
 	}
@@ -238,8 +244,9 @@ var DefaultDangerousConfig = DangerousConfig{
 }
 
 var DefaultPGAConfig = PGAConfig{
-	DangerousForceFIFO: false,
-	RoundsPerBlock:     1,
+	DangerousForceFIFO:  false,
+	RoundsPerBlock:      1,
+	SizePenaltyExponent: 1,
 }
 
 func SequencerConfigAddOptions(prefix string, f *pflag.FlagSet) {
@@ -276,6 +283,7 @@ func DangerousAddOptions(prefix string, f *pflag.FlagSet) {
 func PGAAddOptions(prefix string, f *pflag.FlagSet) {
 	f.Bool(prefix+".dangerous-force-fifo", DefaultPGAConfig.DangerousForceFIFO, "force FIFO transaction ordering even when the chain collects tips, disabling the priority gas auction (PGA)")
 	f.Uint(prefix+".rounds-per-block", DefaultPGAConfig.RoundsPerBlock, "number of PGA rounds per block; the round length is max-block-speed divided by this value")
+	f.Uint(prefix+".size-penalty-exponent", DefaultPGAConfig.SizePenaltyExponent, "exponent k of the factor ((max-tx-data-size - txSize) / max-tx-data-size)^k that scales the PGA round boost of transactions deferred by a block that ended for data size; 0 disables the penalty")
 }
 
 func EventFilterAddOptions(prefix string, f *pflag.FlagSet) {
@@ -1264,12 +1272,13 @@ func (s *Sequencer) createBlockWithRegularTxs(ctx context.Context) (*execution.S
 		baseFee:              baseFee,
 		maxBlockTxCandidates: config.MaxBlockTxCandidates,
 		maxBlockSpeed:        config.MaxBlockSpeed,
+		maxTxDataSize:        config.MaxTxDataSize,
 	}
 	strategy := "FIFO"
 	var orderer txOrderer = newFIFOTxOrderer(s, ordererConfig, config.PollInterval)
 	if collectTips && !config.PGA.DangerousForceFIFO {
 		strategy = "PGA"
-		orderer = NewPGATxOrderer(ctx, s, ordererConfig, config.PGA.RoundsPerBlock)
+		orderer = NewPGATxOrderer(ctx, s, ordererConfig, config.PGA, s.execEngine.transactionBroadcaster)
 		pgaOrderingCounter.Inc(1)
 	} else {
 		fifoOrderingCounter.Inc(1)
@@ -1599,6 +1608,8 @@ func (s *Sequencer) InitializeExpressLaneService(
 }
 
 const maxConsecutiveExpectedSurplusFailures = 20
+
+const delayedSequencingPanicThrottle = time.Minute
 
 var (
 	usableBytesInBlob    = big.NewInt(int64(len(kzg4844.Blob{}) * 31 / 32))
@@ -1935,17 +1946,27 @@ func (s *Sequencer) StartSequencing(ctx context.Context) (*execution.SequencedMs
 		s.sequencingState = sequencingStateAfterRegularSequencing(s.sequencingState, throttleRegularSequencingFor, now)
 		return sequencedMsg, 0
 	case delayedSequencingTurn:
-		sequencedMsg, err := s.execEngine.SequenceDelayedMessage()
-		producedMsg := err == nil && sequencedMsg != nil
-		s.pendingDelayedMsgCommit = producedMsg
-		s.sequencingState = sequencingStateAfterDelayedSequencing(s.sequencingState, producedMsg, now, config.MaxBlockSpeed)
-		if err != nil {
-			return nil, 0
-		}
+		sequencedMsg, throttleDelayedSequencingFor := s.sequenceDelayedMessage(config)
+		s.pendingDelayedMsgCommit = sequencedMsg != nil
+		s.sequencingState = sequencingStateAfterDelayedSequencing(s.sequencingState, throttleDelayedSequencingFor, now)
 		return sequencedMsg, 0
 	default:
 		return nil, wait
 	}
+}
+
+func (s *Sequencer) sequenceDelayedMessage(config *SequencerConfig) (sequencedMsg *execution.SequencedMsg, throttleDelayedSequencingFor time.Duration) {
+	defer func() {
+		if panicErr := recover(); panicErr != nil {
+			log.Error("delayed message sequencing panicked", "panic", panicErr, "backtrace", string(debug.Stack()))
+			throttleDelayedSequencingFor = delayedSequencingPanicThrottle
+		}
+	}()
+	sequencedMsg, err := s.execEngine.SequenceDelayedMessage()
+	if err != nil || sequencedMsg == nil {
+		return nil, config.MaxBlockSpeed
+	}
+	return sequencedMsg, 0
 }
 
 func (s *Sequencer) StopAndWait() {

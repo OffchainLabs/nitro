@@ -28,7 +28,11 @@ func TestFragments(t *testing.T) { systest.RunScenarios(t, fragmentTests) }
 
 func TestGasComparison(t *testing.T) { systest.RunScenarios(t, gasComparisonTests) }
 
+func TestHostioTracer(t *testing.T) { systest.RunScenarios(t, hostioTracerTests) }
+
 func TestInk(t *testing.T) { systest.RunScenarios(t, inkTests) }
+
+func TestOpcodeTrace(t *testing.T) { systest.RunScenarios(t, opcodeTraceTests) }
 
 func TestOpenPages(t *testing.T) { systest.RunScenarios(t, openPagesTests) }
 

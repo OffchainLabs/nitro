@@ -8,7 +8,7 @@ use alloy_sol_types::SolInterface;
 use arb_context::ArbPrecompileCtx;
 use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
 
-use crate::{gas::COPY_WORD_GAS, interfaces::INodeInterfaceDebug};
+use crate::{gas::COPY_WORD_GAS, init_precompile_gas, interfaces::INodeInterfaceDebug};
 
 /// NodeInterfaceDebug virtual contract address (0xc9).
 pub const NODE_INTERFACE_DEBUG_ADDRESS: Address = Address::new([
@@ -25,7 +25,7 @@ pub fn create_nodeinterface_debug_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynP
 fn handler(input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResult {
     let mut gas_used = 0u64;
     let gas_limit = input.gas;
-    crate::init_precompile_gas(&mut gas_used, ctx, input.data.len());
+    init_precompile_gas(&mut gas_used, input.data.len());
 
     let call = match INodeInterfaceDebug::NodeInterfaceDebugCalls::abi_decode(input.data) {
         Ok(c) => c,

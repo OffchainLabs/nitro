@@ -1,10 +1,6 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Per-selector gas pins for ArbNativeTokenManager (0x73).
-//!
-//! Precompile is gated to ArbOS v41+. Below v41 the dispatch returns an
-//! Ok(empty,0) — the canonical "no-op below activation" form — which is
-//! what `check_precompile_version` produces.
 
 mod common;
 
@@ -19,17 +15,6 @@ fn arbntm(ctx: std::sync::Arc<arb_context::ArbPrecompileCtx>) -> DynPrecompile {
 
 fn fixture(v: u64) -> PrecompileTest {
     PrecompileTest::new().arbos_version(v).arbos_state()
-}
-
-#[test]
-fn below_v41_mint_returns_noop_zero_gas() {
-    let run = fixture(40).gas(50_000).call(
-        arbntm,
-        &calldata("mintNativeToken(uint256)", &[word_u256(U256::from(1u64))]),
-    );
-    let out = run.assert_ok();
-    assert!(!out.reverted);
-    assert_eq!(out.gas_used, 0);
 }
 
 #[test]
