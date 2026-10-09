@@ -32,24 +32,16 @@ func testRunMaintenanceWithoutSeqCoordinator(env *systest.Env) {
 		env.L2.TransferBalance("Owner", account, big.NewInt(1e12))
 	}
 
-	maybeRunMaintenanceDone := make(chan struct{})
-	env.Go(func() error {
-		env.L2.Consensus.MaintenanceRunner.MaybeRunMaintenance(env.Ctx)
-		close(maybeRunMaintenanceDone)
+	maintenance := env.Group()
+	maintenance.Go(func(ctx context.Context) error {
+		env.L2.Consensus.MaintenanceRunner.MaybeRunMaintenance(ctx)
 		return nil
 	})
-	ctx, cancel := context.WithTimeout(env.Ctx, 10*time.Second)
-	defer cancel()
-	select {
-	case <-maybeRunMaintenanceDone:
-	case <-ctx.Done():
-		env.Require(ctx.Err(), "maintenance did not complete in time")
-	}
+	maintenance.Wait()
 
 	env.WaitForLog("Execution is not running maintenance anymore, maintenance completed successfully")
 	env.WaitForLog("Flushed trie db through maintenance completed successfully")
 
-	// checks that balances are correct after maintenance
 	for i := 2; i < 3+numberOfTransfers; i++ {
 		account := fmt.Sprintf("User%d", i)
 		env.EqualBig(big.NewInt(1e12), env.L2.BalanceAt(env.L2.Info.GetAddress(account)), "balance of "+account)
