@@ -120,7 +120,7 @@ func TestParentChainInputsReachTheMachineHash(t *testing.T) {
 	machine, err := LoadSimpleMachine(wasmPath, modulePaths, true)
 	testhelpers.RequireImpl(t, err)
 	defer machine.Destroy()
-	testhelpers.RequireImpl(t, machine.SetEndParentChainBlockHash(blockHash))
+	testhelpers.RequireImpl(t, machine.SetTargetParentChainBlockHash(blockHash))
 	testhelpers.RequireImpl(t, machine.SetMelConfigAddress(config))
 
 	// Setting the inputs must not change the starting hash.
@@ -152,7 +152,7 @@ func TestParentChainInputsReachTheMachineHash(t *testing.T) {
 	other, err := LoadSimpleMachine(wasmPath, modulePaths, true)
 	testhelpers.RequireImpl(t, err)
 	defer other.Destroy()
-	testhelpers.RequireImpl(t, other.SetEndParentChainBlockHash(blockHash))
+	testhelpers.RequireImpl(t, other.SetTargetParentChainBlockHash(blockHash))
 	testhelpers.RequireImpl(t, other.SetMelConfigAddress(common.HexToAddress("0x01")))
 	runToCompletion(other)
 	if other.Hash() == machine.Hash() {

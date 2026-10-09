@@ -290,7 +290,7 @@ pub unsafe extern "C" fn arbitrator_set_global_state(mach: *mut Machine, gs: Glo
 /// 32-byte-aligned `Bytes32`; the callee dereferences and copies it. Passing a null or unaligned
 /// `block_hash` is undefined behavior.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn arbitrator_set_end_parent_chain_block_hash(
+pub unsafe extern "C" fn arbitrator_set_target_parent_chain_block_hash(
     mach: *mut Machine,
     block_hash: *const Bytes32,
 ) {
