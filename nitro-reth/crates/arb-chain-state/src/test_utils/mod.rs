@@ -9,6 +9,8 @@
 //! a recording with the code that produced it would let one bug hide another.
 
 #[cfg(test)]
+mod bundle_tests;
+#[cfg(test)]
 mod counting;
 mod proof;
 mod record;
@@ -27,6 +29,7 @@ pub use proof::{assert_proven, assert_slot_proven, walk_recorded};
 pub use record::{
     file_header, keccak_bucket, leaf_trie, record_header_preimage, record_proof_node_preimages,
 };
+use revm::database::{BundleAccount, BundleState};
 
 /// A header pinned to `state_root`, with a hash that matches its encoding.
 pub fn header_at(number: u64, state_root: B256) -> Header {
@@ -71,6 +74,28 @@ impl AccountFixture {
             storage_root,
             code_hash: KECCAK_EMPTY,
         }
+    }
+
+    fn from_bundle_account(address: Address, account: &BundleAccount) -> Option<Self> {
+        let info = account.info.as_ref()?;
+        if info.is_empty() {
+            return None;
+        }
+        assert_eq!(
+            info.code_hash, KECCAK_EMPTY,
+            "{address} has code; AccountFixture cannot represent it"
+        );
+        Some(Self {
+            address,
+            nonce: info.nonce,
+            balance: info.balance,
+            storage: account
+                .storage
+                .iter()
+                .filter(|(_, slot)| !slot.present_value.is_zero())
+                .map(|(key, slot)| (B256::from(*key), slot.present_value))
+                .collect(),
+        })
     }
 }
 
@@ -124,6 +149,18 @@ pub struct StateFixture {
 }
 
 impl StateFixture {
+    pub fn from_bundle(bundle: &BundleState) -> Self {
+        Self::build(
+            bundle
+                .state
+                .iter()
+                .filter_map(|(address, account)| {
+                    AccountFixture::from_bundle_account(*address, account)
+                })
+                .collect::<Vec<_>>(),
+        )
+    }
+
     pub fn build(accounts: impl IntoIterator<Item = AccountFixture>) -> Self {
         let accounts: Vec<_> = accounts.into_iter().collect();
 
