@@ -154,11 +154,16 @@ impl InboxFixture {
         // `Messages.messageHash`'s preimage (`contracts/src/bridge/Messages.sol`):
         // the sender unpadded, the body hashed.
         let (header, l2_msg) = msg.split_at(113);
-        let fields = [&header[..1], &header[13..], keccak256(l2_msg).as_slice()].concat();
+        let delayed_msg_bytes =
+            [&header[..1], &header[13..], keccak256(l2_msg).as_slice()].concat();
         let prev_acc = self.delayed_accs.last().copied().unwrap_or_default();
-        let link = [prev_acc.as_slice(), keccak256(&fields).as_slice()].concat();
-        self.delayed_accs.push(keccak256(&link));
-        for preimage in [link, fields, l2_msg.to_vec()] {
+        let acc_bytes = [
+            prev_acc.as_slice(),
+            keccak256(&delayed_msg_bytes).as_slice(),
+        ]
+        .concat();
+        self.delayed_accs.push(keccak256(&acc_bytes));
+        for preimage in [acc_bytes, delayed_msg_bytes, l2_msg.to_vec()] {
             record_keccak_preimage(&mut self.message_preimages, preimage);
         }
         self.delayed_messages.push(msg);
@@ -173,14 +178,14 @@ impl InboxFixture {
             read => self.delayed_accs[read as usize - 1],
         };
         let before_acc = self.sequencer_accs.last().copied().unwrap_or_default();
-        let link = [
+        let acc_bytes = [
             before_acc.as_slice(),
             keccak256(&data).as_slice(),
             delayed_acc.as_slice(),
         ]
         .concat();
-        self.sequencer_accs.push(keccak256(&link));
-        for preimage in [link, data.clone()] {
+        self.sequencer_accs.push(keccak256(&acc_bytes));
+        for preimage in [acc_bytes, data.clone()] {
             record_keccak_preimage(&mut self.message_preimages, preimage);
         }
         self.batches.push(data);
