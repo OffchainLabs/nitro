@@ -38,25 +38,25 @@ func TestWithValidationStampsBuilder(t *testing.T) {
 }
 
 func TestValidatorPoolStartsEachKindOnce(t *testing.T) {
-	started := map[validatorKind]int{}
-	p := &validatorPool{start: func(_ context.Context, kind validatorKind) (*valnodeHandle, error) {
+	started := map[ValidatorKind]int{}
+	p := &validatorPool{start: func(_ context.Context, kind ValidatorKind) (*valnodeHandle, error) {
 		started[kind]++
-		return &valnodeHandle{wsURL: "ws://" + kind.String()}, nil
+		return &valnodeHandle{wsURL: "ws://" + string(kind)}, nil
 	}}
 	for range 2 {
-		url, err := p.endpoint(validatorJIT)
+		url, err := p.endpoint(ValidatorJIT)
 		if err != nil || url != "ws://jit" {
 			t.Fatalf("endpoint(jit) = %q, %v", url, err)
 		}
 	}
-	if started[validatorArbitrator] != 0 {
+	if started[ValidatorArbitrator] != 0 {
 		t.Fatal("a JIT-only run started the arbitrator valnode")
 	}
-	url, err := p.endpoint(validatorArbitrator)
+	url, err := p.endpoint(ValidatorArbitrator)
 	if err != nil || url != "ws://arbitrator" {
 		t.Fatalf("endpoint(arbitrator) = %q, %v", url, err)
 	}
-	if started[validatorJIT] != 1 || started[validatorArbitrator] != 1 {
+	if started[ValidatorJIT] != 1 || started[ValidatorArbitrator] != 1 {
 		t.Fatalf("starts = %v, want one per kind", started)
 	}
 }
@@ -232,40 +232,56 @@ func TestValidationOptionPanics(t *testing.T) {
 	})
 }
 
-func TestArbitratorValidationStampsSpec(t *testing.T) {
+func TestValidatorStampsSpec(t *testing.T) {
 	for name, opts := range map[string][]TestOption{
 		"sequencer": {WithL1(), WithValidation()},
 		"follower":  {WithMultiNode(FollowerValidates())},
 		"staker":    {WithStakingValidation()},
 	} {
 		b := newBuilder()
-		WithArbitratorValidation()(b)
+		WithValidator(ValidatorArbitrator)(b)
 		for _, o := range opts {
 			o(b)
 		}
 		b.validate()
-		if got := b.freeze("").validator; got != validatorArbitrator {
+		if got := b.freeze("").validator; got.IsNone() || got.Unwrap() != ValidatorArbitrator {
 			t.Errorf("%s: validator = %v, want arbitrator", name, got)
 		}
 	}
 	jit := newBuilder()
 	WithL1()(jit)
 	WithValidation()(jit)
-	if got := jit.freeze("").validator; got != validatorJIT {
+	if got := jit.freeze("").validator; got.IsNone() || got.Unwrap() != ValidatorJIT {
 		t.Errorf("default validator = %v, want jit", got)
+	}
+	WithValidator(ValidatorJIT)(jit)
+	if got := jit.freeze("").validator; got.IsNone() || got.Unwrap() != ValidatorJIT {
+		t.Errorf("pinned validator = %v, want jit", got)
+	}
+	if got := newBuilder().freeze("").validator; got.IsSome() {
+		t.Errorf("non-validating validator = %v, want none", got.Unwrap())
 	}
 }
 
-func TestArbitratorValidationOptionPanics(t *testing.T) {
-	mustPanic(t, "WithArbitratorValidation applied twice", func() {
-		b := newBuilder()
-		WithArbitratorValidation()(b)
-		WithArbitratorValidation()(b)
+func TestValidatorOptionPanics(t *testing.T) {
+	mustPanic(t, "WithValidator invalid kind", func() {
+		WithValidator("bogus")(newBuilder())
 	})
-	mustPanic(t, "WithArbitratorValidation requires a validating node", func() {
+	mustPanic(t, "WithValidator applied twice", func() {
+		b := newBuilder()
+		WithValidator(ValidatorJIT)(b)
+		WithValidator(ValidatorArbitrator)(b)
+	})
+	mustPanic(t, "WithValidator requires a validating node", func() {
 		b := newBuilder()
 		WithMultiNode()(b)
-		WithArbitratorValidation()(b)
+		WithValidator(ValidatorArbitrator)(b)
+		b.validate()
+	})
+	mustPanic(t, "MatrixValidator requires a validating node", func() {
+		b := newBuilder()
+		WithL1()(b)
+		MatrixValidator(ValidatorJIT, ValidatorArbitrator)(b)
 		b.validate()
 	})
 }

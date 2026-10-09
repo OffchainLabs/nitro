@@ -58,7 +58,8 @@ also `go test`'s default for the whole binary.
 To rerun a CI failure such as `TestRunner/worker-3/Transfer/path`, pass the
 name to `-systest.tests` and each suffix as the matching flag:
 `-systest.tests=Transfer -systest.state-scheme=path`. A suffix like `arbos40`
-becomes `-systest.arbos=40`. Some CI jobs add flags of their own, including
+becomes `-systest.arbos=40`, and `arbitrator` becomes
+`-systest.matrix.validator=arbitrator`. Some CI jobs add flags of their own, including
 test-binary flags after `--`, and the job's log prints the command it ran.
 
 | Flag | Effect |
@@ -66,6 +67,7 @@ test-binary flags after `--`, and the job's log prints the command it ran.
 | `-systest.tests` | Comma-separated glob patterns matched against test names. |
 | `-systest.state-scheme` | Runs every test on `hash` or `path`. |
 | `-systest.matrix.state-scheme` | Runs each test once per listed scheme, e.g. `hash,path`. |
+| `-systest.matrix.validator` | Runs each test that validates once per listed validator, e.g. `jit,arbitrator`. |
 | `-systest.dry-run` | Prints each scheduled run and why it would be skipped, then exits. |
 | `-systest.flaky` | Runs only quarantined tests, which are skipped otherwise. |
 
