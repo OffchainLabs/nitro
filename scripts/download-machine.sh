@@ -22,12 +22,12 @@ machine_wasms=(replay.wasm forward.wasm host_io.wasm program_exec.wasm soft-floa
 
 if [ "$repo" = "OffchainLabs/nitro" ]; then
 	url_base="https://github.com/$repo/releases/download/$tag"
-	wget "$url_base/machine.v2.wavm.br"
+	curl -fLO --no-progress-meter --retry 5 --retry-all-errors "$url_base/machine.v2.wavm.br"
 
 	for asset in "${machine_wasms[@]}"; do
-		status_code="$(curl -LI --retry 3 --retry-all-errors "$url_base/$asset" -so /dev/null -w '%{http_code}')"
+		status_code="$(curl -LI --retry 5 --retry-all-errors "$url_base/$asset" -so /dev/null -w '%{http_code}')"
 		if [ "$status_code" -ne 404 ]; then
-			wget "$url_base/$asset"
+			curl -fLO --no-progress-meter --retry 5 --retry-all-errors "$url_base/$asset"
 		fi
 	done
 
