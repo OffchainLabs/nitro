@@ -722,7 +722,7 @@ func TestRunOneHungEnvCleanupLeavesNodesRunning(t *testing.T) {
 	rt := &recordingT{}
 	nodesStopped := false
 	item := scheduledTest{
-		Spec:     Spec{Name: "HungCleanup", FollowerExec: "arb-reth"},
+		Spec:     Spec{Name: "HungCleanup", FollowerExec: "arb-reth", Timeout: teardownTimeout},
 		Scenario: func(e *Env) { e.Cleanup(func() { hangInStop(release) }) },
 	}
 	runOneWith(rt, item, newEnvBuild(rt, func() { nodesStopped = true }))
@@ -757,5 +757,19 @@ func TestRunOneZeroTimeoutLeavesEnvCleanupUnbounded(t *testing.T) {
 	runOneWith(rt, item, newEnvBuild(rt, func() { order = append(order, "nodes") }))
 	if want := []string{"cleanup", "nodes"}; !slices.Equal(order, want) || rt.errCount() != 0 {
 		t.Errorf("teardown order %v, want %v; errors %v", order, want, rt.errors)
+	}
+}
+
+func TestRunOneEnvCleanupWaitingOnCtxIsNotAbandoned(t *testing.T) {
+	shortTeardownTimeout(t)
+	rt := &recordingT{}
+	nodesStopped := false
+	item := scheduledTest{
+		Spec:     Spec{Name: "X", Timeout: 4 * teardownTimeout},
+		Scenario: func(e *Env) { e.Cleanup(func() { <-e.Ctx.Done() }) },
+	}
+	runOneWith(rt, item, newEnvBuild(rt, func() { nodesStopped = true }))
+	if !nodesStopped || rt.errCount() != 0 {
+		t.Errorf("nodesStopped=%v errors=%v", nodesStopped, rt.errors)
 	}
 }

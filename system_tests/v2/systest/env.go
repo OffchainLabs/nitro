@@ -69,7 +69,7 @@ type Env struct {
 	// worker-pool model).
 	asyncMu sync.Mutex
 	dead    bool
-	// abandoned flips true when the runner stops waiting for node teardown, just
+	// abandoned flips true when the runner stops waiting for teardown, just
 	// before T finishes, so a later node fatal is logged rather than reported.
 	abandoned bool
 	// groups records every Group handed out, so teardown can report one whose
@@ -550,6 +550,9 @@ func suppressedAtShutdown(ctx context.Context, err error) bool {
 // Ctx. The remaining cleanups and node teardown still run. Any scenario
 // goroutine or cleanup may call Cleanup. Once the cleanups have run, Cleanup
 // runs fn at once in the calling goroutine.
+//
+// A cleanup still running teardownTimeout past Ctx's deadline fails the
+// scenario and leaks its nodes. The older cleanups run only if that one returns.
 func (e *Env) Cleanup(fn func()) {
 	e.asyncMu.Lock()
 	if !e.cleanupsRan {
