@@ -74,8 +74,7 @@ func RecreateMissingStates(ctx context.Context, executionDB ethdb.Database, bc *
 			if err != nil {
 				return fmt.Errorf("processing block %d failed: %w", current, err)
 			}
-			arbosVersion := types.DeserializeHeaderExtraInformation(currentBlock.Header()).ArbOSFormatVersion
-			rules := bc.Config().Rules(currentBlock.Number(), currentBlock.Difficulty().Sign() == 0, currentBlock.Time(), arbosVersion)
+			rules := types.RulesForHeader(bc.Config(), currentBlock.Header())
 			root, err := previousState.Commit(rules, current)
 			if err != nil {
 				return fmt.Errorf("StateDB commit failed, number %d root %v: %w", current, currentBlock.Root(), err)

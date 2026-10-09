@@ -355,8 +355,7 @@ func (s *BlocksReExecutor) commitStateAndVerify(statedb *state.StateDB, block *t
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
 	expected, blockNumber := block.Root(), block.NumberU64()
-	arbosVersion := types.DeserializeHeaderExtraInformation(block.Header()).ArbOSFormatVersion
-	rules := s.blockchain.Config().Rules(block.Number(), block.Difficulty().Sign() == 0, block.Time(), arbosVersion)
+	rules := types.RulesForHeader(s.blockchain.Config(), block.Header())
 	result, err := statedb.Commit(rules, blockNumber)
 	if err != nil {
 		return nil, arbitrum.NoopStateRelease, err
