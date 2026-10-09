@@ -55,7 +55,7 @@ func WithSeqCoordinator(r *PreBuild[*Redis], opts ...CoordinatorOption) TestOpti
 			panic("systest: WithSeqCoordinator applied twice")
 		}
 		b.coordinator = spec
-		b.skipExternalFollower = true
+		WithoutExternalFollower()(b)
 		for _, p := range spec.instances() {
 			WithPreBuild(p)(b)
 		}
