@@ -10,7 +10,11 @@ mod parent_chain;
 
 use std::{collections::BTreeMap, fmt, sync::Arc};
 
-use ::arbos::{header::compute_arbos_mixhash, types::ParsedInitMessage};
+use ::arbos::{
+    header::compute_arbos_mixhash,
+    l2_pricing::{GETH_BLOCK_GAS_LIMIT, INITIAL_BASE_FEE_WEI},
+    types::ParsedInitMessage,
+};
 use alloy_consensus::Header;
 use alloy_genesis::{ChainConfig, Genesis, GenesisAccount};
 use alloy_primitives::{Address, B64, B256, Bytes, U256};
@@ -38,9 +42,6 @@ use crate::{
     args::RollupArgs,
     chainspec::{ArbChainSpec, ArbitrumChainConfig, ensure_chain_config_compatible},
 };
-
-const NITRO_GENESIS_GAS_LIMIT: u64 = 1 << 50;
-const NITRO_GENESIS_BASE_FEE: u128 = 100_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GenesisSource {
@@ -191,14 +192,20 @@ pub fn classic_import_header(
     Header {
         parent_hash,
         state_root,
-        difficulty: U256::from(1),
         number,
-        gas_limit: NITRO_GENESIS_GAS_LIMIT,
         timestamp,
+        ..nitro_genesis_header(arbos_version)
+    }
+}
+
+fn nitro_genesis_header(arbos_version: u64) -> Header {
+    Header {
+        difficulty: U256::from(1),
+        gas_limit: GETH_BLOCK_GAS_LIMIT,
         extra_data: Bytes::from_static(&[0; 32]),
         mix_hash: compute_arbos_mixhash(0, 0, arbos_version, false),
         nonce: B64::from(1u64.to_be_bytes()),
-        base_fee_per_gas: Some(NITRO_GENESIS_BASE_FEE as u64),
+        base_fee_per_gas: Some(INITIAL_BASE_FEE_WEI),
         ..Default::default()
     }
 }
@@ -259,14 +266,15 @@ pub(crate) fn build_genesis(
     }
 
     // Set canonical header fields.
+    let header = nitro_genesis_header(arbitrum.initial_arbos_version);
     Ok(Genesis {
-        nonce: 1,
-        extra_data: Bytes::from_static(&[0; 32]),
-        mix_hash: compute_arbos_mixhash(0, 0, arbitrum.initial_arbos_version, false),
-        difficulty: U256::from(1),
-        gas_limit: NITRO_GENESIS_GAS_LIMIT,
-        base_fee_per_gas: Some(NITRO_GENESIS_BASE_FEE),
-        coinbase: Address::ZERO,
+        nonce: header.nonce.into(),
+        extra_data: header.extra_data,
+        mix_hash: header.mix_hash,
+        difficulty: header.difficulty,
+        gas_limit: header.gas_limit,
+        base_fee_per_gas: header.base_fee_per_gas.map(u128::from),
+        coinbase: header.beneficiary,
         ..genesis
     })
 }
@@ -403,8 +411,11 @@ mod tests {
         assert_eq!(genesis.extra_data, Bytes::from_static(&[0; 32]));
         assert_eq!(genesis.mix_hash, expected_mix_hash);
         assert_eq!(genesis.difficulty, U256::from(1));
-        assert_eq!(genesis.gas_limit, NITRO_GENESIS_GAS_LIMIT);
-        assert_eq!(genesis.base_fee_per_gas, Some(NITRO_GENESIS_BASE_FEE));
+        assert_eq!(genesis.gas_limit, GETH_BLOCK_GAS_LIMIT);
+        assert_eq!(
+            genesis.base_fee_per_gas,
+            Some(u128::from(INITIAL_BASE_FEE_WEI))
+        );
         assert_eq!(genesis.coinbase, Address::ZERO);
         assert!(!genesis.alloc.is_empty());
         assert_eq!(chain_spec.genesis_header().mix_hash, expected_mix_hash);

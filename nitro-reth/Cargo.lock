@@ -1437,6 +1437,7 @@ dependencies = [
  "alloy-trie",
  "arb-node",
  "arb-primitives",
+ "arbos",
  "clap",
  "eyre",
  "reth",

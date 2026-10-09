@@ -86,8 +86,6 @@ pub(super) struct Account {
     #[serde(deserialize_with = "alloy_serde::displayfromstr::deserialize")]
     pub(super) balance: U256,
     pub(super) contract_info: Option<Contract>,
-    #[serde(default)]
-    _classic_hash: B256,
 }
 
 impl Account {

@@ -41,17 +41,14 @@ pub struct ClassicImport {
 }
 
 impl ClassicImport {
-    pub async fn prepare(
+    pub async fn read_init_message(
         chain_spec: &ArbChainSpec,
-        state_import_file: &Path,
         parent_chain_url: &str,
-        timestamp: u64,
-    ) -> eyre::Result<Self> {
-        let init = read_init_message_for_chain_spec(chain_spec, Some(parent_chain_url)).await?;
-        Self::from_message(chain_spec, state_import_file, timestamp, init)
+    ) -> eyre::Result<ParsedInitMessage> {
+        read_init_message_for_chain_spec(chain_spec, Some(parent_chain_url)).await
     }
 
-    fn from_message(
+    pub fn prepare(
         chain_spec: &ArbChainSpec,
         state_import_file: &Path,
         timestamp: u64,
@@ -354,7 +351,7 @@ mod tests {
             },
         )
         .unwrap();
-        let import = ClassicImport::from_message(
+        let import = ClassicImport::prepare(
             &chain_spec,
             &dir.path().join("index.json"),
             0,
@@ -451,7 +448,7 @@ mod tests {
             },
         )
         .unwrap();
-        let import = ClassicImport::from_message(
+        let import = ClassicImport::prepare(
             &chain_spec,
             &dir.path().join("index.json"),
             50,

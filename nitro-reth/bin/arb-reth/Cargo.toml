@@ -17,6 +17,7 @@ alloy-genesis = { workspace = true }
 alloy-primitives = { workspace = true }
 arb-primitives = { workspace = true }
 arb-node = { workspace = true }
+arbos = { workspace = true }
 clap = { workspace = true, features = ["derive"] }
 eyre = { workspace = true }
 reth = { workspace = true }
