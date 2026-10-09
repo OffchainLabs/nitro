@@ -11,6 +11,7 @@
 
 use alloy_primitives::{Address, B256, U256};
 use arb_chain_state::{PreimageError, PreimageResolver, PreimageType, StorageReadError};
+use arbos_types::{L1IncomingMessage, L1IncomingMessageHeader};
 
 /// A batch or delayed message could not be read from the preimages.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -93,7 +94,7 @@ pub(crate) fn delayed_message<R: PreimageResolver>(
         });
     }
     let l2_msg = resolve(resolver, "message data hash", delayed_msg.data_hash, None)?;
-    Ok(delayed_msg.serialize(&l2_msg))
+    Ok(delayed_msg.into_message(l2_msg).serialize())
 }
 
 /// The keccak preimage of `hash`, checked to be `len` bytes when given.
@@ -191,19 +192,20 @@ impl DelayedMessageHashPreimage {
         }
     }
 
-    /// The message as Go's `L1IncomingMessage.Serialize` lays it out: the sender
-    /// left-padded, then `l2_msg` in place of `data_hash`.
-    fn serialize(&self, l2_msg: &[u8]) -> Vec<u8> {
-        [
-            &[self.kind][..],
-            self.sender.into_word().as_slice(),
-            &self.block_number.to_be_bytes(),
-            &self.timestamp.to_be_bytes(),
-            &self.inbox_seq_num.to_be_bytes::<32>(),
-            &self.base_fee_l1.to_be_bytes::<32>(),
-            l2_msg,
-        ]
-        .concat()
+    /// The delayed message this preimage commits to, `l2_msg` being its body.
+    fn into_message(self, l2_msg: Vec<u8>) -> L1IncomingMessage {
+        L1IncomingMessage {
+            header: L1IncomingMessageHeader {
+                kind: self.kind,
+                poster: self.sender,
+                block_number: self.block_number,
+                timestamp: self.timestamp,
+                request_id: Some(B256::from(self.inbox_seq_num)),
+                l1_base_fee: Some(self.base_fee_l1),
+            },
+            l2_msg: l2_msg.into(),
+            ..Default::default()
+        }
     }
 }
 
@@ -343,7 +345,8 @@ mod tests {
         );
     }
 
-    /// Field by field, so a label swapped in both decode and serialize cannot hide.
+    /// Field by field, so a label swapped in both `decode` and `into_message`
+    /// cannot hide.
     #[test]
     fn decodes_each_field_go_packs() {
         assert_eq!(
