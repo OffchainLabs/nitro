@@ -2,7 +2,6 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_primitives::U256;
 use arb_chainspec::arbos_version as version;
-use arb_primitives::multigas::{MultiGas, NUM_RESOURCE_KIND, ResourceKind};
 use arb_storage::{StorageBackend, SystemStateBackend};
 use revm::Database;
 
@@ -14,7 +13,6 @@ pub enum GasModel {
     Unknown,
     Legacy,
     SingleGasConstraints,
-    MultiGasConstraints,
 }
 
 /// Whether a backlog update grows or shrinks the backlog.
@@ -34,12 +32,6 @@ impl<D: Database> L2PricingState<'_, D> {
         &self,
         backend: &mut B,
     ) -> Result<GasModel, L2PricingError> {
-        if self.arbos_version >= version::ARBOS_VERSION_60 {
-            let mgc_len = self.multi_gas_constraints_length(backend)?;
-            if mgc_len > 0 {
-                return Ok(GasModel::MultiGasConstraints);
-            }
-        }
         if self.arbos_version >= version::ARBOS_VERSION_50 {
             let gc_len = self.gas_constraints_length(backend)?;
             if gc_len > 0 {
@@ -54,9 +46,8 @@ impl<D: Database> L2PricingState<'_, D> {
         &self,
         backend: &mut B,
         used_gas: u64,
-        used_multi_gas: MultiGas,
     ) -> Result<(), L2PricingError> {
-        self.update_backlog(backend, BacklogOperation::Grow, used_gas, used_multi_gas)
+        self.update_backlog(backend, BacklogOperation::Grow, used_gas)
     }
 
     /// Shrink the gas backlog for the active pricing model.
@@ -64,9 +55,8 @@ impl<D: Database> L2PricingState<'_, D> {
         &self,
         backend: &mut B,
         used_gas: u64,
-        used_multi_gas: MultiGas,
     ) -> Result<(), L2PricingError> {
-        self.update_backlog(backend, BacklogOperation::Shrink, used_gas, used_multi_gas)
+        self.update_backlog(backend, BacklogOperation::Shrink, used_gas)
     }
 
     /// Dispatch backlog update to the active pricing model.
@@ -75,7 +65,6 @@ impl<D: Database> L2PricingState<'_, D> {
         backend: &mut B,
         op: BacklogOperation,
         used_gas: u64,
-        used_multi_gas: MultiGas,
     ) -> Result<(), L2PricingError> {
         match self.gas_model_to_use(backend)? {
             GasModel::Legacy | GasModel::Unknown => {
@@ -83,9 +72,6 @@ impl<D: Database> L2PricingState<'_, D> {
             }
             GasModel::SingleGasConstraints => {
                 self.update_single_gas_constraints_backlogs_op(backend, op, used_gas)
-            }
-            GasModel::MultiGasConstraints => {
-                self.update_multi_gas_constraints_backlogs_op(backend, op, used_multi_gas)
             }
         }
     }
@@ -116,23 +102,6 @@ impl<D: Database> L2PricingState<'_, D> {
         Ok(())
     }
 
-    fn update_multi_gas_constraints_backlogs_op<B: StorageBackend>(
-        &self,
-        backend: &mut B,
-        op: BacklogOperation,
-        multi_gas: MultiGas,
-    ) -> Result<(), L2PricingError> {
-        let len = self.multi_gas_constraints_length(backend)?;
-        for i in 0..len {
-            let c = self.open_multi_gas_constraint_at(i);
-            match op {
-                BacklogOperation::Grow => c.grow_backlog(backend, multi_gas)?,
-                BacklogOperation::Shrink => c.shrink_backlog(backend, multi_gas)?,
-            }
-        }
-        Ok(())
-    }
-
     /// Update the pricing model for a new block.
     pub fn update_pricing_model<B: StorageBackend>(
         &self,
@@ -147,9 +116,6 @@ impl<D: Database> L2PricingState<'_, D> {
             }
             GasModel::SingleGasConstraints => {
                 self.update_pricing_model_single_constraints(backend, time_passed)
-            }
-            GasModel::MultiGasConstraints => {
-                self.update_pricing_model_multi_constraints(backend, time_passed)
             }
         }
     }
@@ -215,105 +181,6 @@ impl<D: Database> L2PricingState<'_, D> {
         self.set_base_fee_wei(backend, base_fee)
     }
 
-    fn update_pricing_model_multi_constraints<B: StorageBackend>(
-        &self,
-        backend: &mut B,
-        time_passed: u64,
-    ) -> Result<(), L2PricingError> {
-        self.update_multi_gas_constraints_backlogs(backend, time_passed)?;
-
-        let exponent_per_kind = self.calc_multi_gas_constraints_exponents(backend)?;
-
-        let mut max_base_fee = self.min_base_fee_wei(backend)?;
-        let fees = &self.multi_gas_base_fees;
-
-        for (i, &exp) in exponent_per_kind.iter().enumerate() {
-            let base_fee = self.calc_base_fee_from_exponent(backend, exp)?;
-            if let Some(kind) = ResourceKind::from_u8(i as u8) {
-                let mgf = super::multi_gas_fees::open_multi_gas_fees(fees.clone());
-                mgf.set_next_block_fee(backend, kind, base_fee)?;
-            }
-            if base_fee > max_base_fee {
-                max_base_fee = base_fee;
-            }
-        }
-
-        self.set_base_fee_wei(backend, max_base_fee)
-    }
-
-    fn update_multi_gas_constraints_backlogs<B: StorageBackend>(
-        &self,
-        backend: &mut B,
-        time_passed: u64,
-    ) -> Result<(), L2PricingError> {
-        let len = self.multi_gas_constraints_length(backend)?;
-        for i in 0..len {
-            let c = self.open_multi_gas_constraint_at(i);
-            let target = c.target(backend)?;
-            let backlog = c.backlog(backend)?;
-            let gas = time_passed.saturating_mul(target);
-            let new_backlog = backlog.saturating_sub(gas);
-            c.set_backlog(backend, new_backlog)?;
-        }
-        Ok(())
-    }
-
-    /// Calculate exponent (in basis points) per resource kind across all constraints.
-    pub fn calc_multi_gas_constraints_exponents<B: StorageBackend>(
-        &self,
-        backend: &mut B,
-    ) -> Result<[u64; NUM_RESOURCE_KIND], L2PricingError> {
-        let len = self.multi_gas_constraints_length(backend)?;
-        let mut exponent_per_kind = [0i64; NUM_RESOURCE_KIND];
-
-        for i in 0..len {
-            let c = self.open_multi_gas_constraint_at(i);
-            let target = c.target(backend)?;
-            let backlog = c.backlog(backend)?;
-
-            if backlog == 0 {
-                continue;
-            }
-
-            let window = c.adjustment_window(backend)?;
-            let max_weight = c.max_weight(backend)?;
-
-            if target == 0 || window == 0 || max_weight == 0 {
-                continue;
-            }
-
-            let divisor_u64 = (window as u64).saturating_mul(target.saturating_mul(max_weight));
-            let divisor = saturating_cast_to_i64(divisor_u64);
-            if divisor == 0 {
-                continue;
-            }
-
-            for kind in ResourceKind::ALL {
-                if kind == ResourceKind::SingleDim {
-                    continue;
-                }
-                let weight = c.resource_weight(backend, kind)?;
-                if weight == 0 {
-                    continue;
-                }
-
-                let product = backlog.saturating_mul(weight);
-                let cast = saturating_cast_to_i64(product);
-                let dividend = natural_to_bips(cast);
-
-                let exp = dividend / divisor;
-                exponent_per_kind[kind as usize] =
-                    exponent_per_kind[kind as usize].saturating_add(exp);
-            }
-        }
-
-        let mut result = [0u64; NUM_RESOURCE_KIND];
-        for i in 0..NUM_RESOURCE_KIND {
-            result[i] = exponent_per_kind[i].max(0) as u64;
-        }
-        Ok(result)
-    }
-
     /// Calculate base fee from an exponent in basis points.
     /// base_fee = min_base_fee * exp(exponent_bips / 10000)
     pub fn calc_base_fee_from_exponent<B: StorageBackend>(
@@ -334,56 +201,6 @@ impl<D: Database> L2PricingState<'_, D> {
         } else {
             Ok(base_fee)
         }
-    }
-
-    pub fn get_multi_gas_base_fee_per_resource<B: SystemStateBackend>(
-        &self,
-        backend: &mut B,
-    ) -> Result<[U256; NUM_RESOURCE_KIND], L2PricingError> {
-        let base_fee = self.base_fee_wei(backend)?;
-        let mgf = super::multi_gas_fees::open_multi_gas_fees(self.multi_gas_base_fees.clone());
-        let mut fees = [U256::ZERO; NUM_RESOURCE_KIND];
-        for kind in ResourceKind::ALL {
-            if kind == ResourceKind::SingleDim {
-                fees[kind as usize] = base_fee;
-                continue;
-            }
-            let fee = mgf.get_current_block_fee(backend, kind)?;
-            fees[kind as usize] = if fee.is_zero() { base_fee } else { fee };
-        }
-        Ok(fees)
-    }
-
-    /// Reads the 8 current-block multi-gas fees (non-SingleDim). Intended for
-    /// block-level caching by the executor: these values are only written by
-    /// `commit_next_to_current`, which runs before any tx in the block.
-    /// Zero is kept (not substituted to base_fee_wei) so the caller can do the
-    /// substitution with a fresh base_fee read on every use.
-    pub fn get_current_multi_gas_fees<B: SystemStateBackend>(
-        &self,
-        backend: &mut B,
-    ) -> Result<[U256; NUM_RESOURCE_KIND], L2PricingError> {
-        let mgf = super::multi_gas_fees::open_multi_gas_fees(self.multi_gas_base_fees.clone());
-        let mut fees = [U256::ZERO; NUM_RESOURCE_KIND];
-        for kind in ResourceKind::ALL {
-            if kind == ResourceKind::SingleDim {
-                continue;
-            }
-            fees[kind as usize] = mgf.get_current_block_fee(backend, kind)?;
-        }
-        Ok(fees)
-    }
-
-    /// Rotate next-block multi-gas fees into current-block fees.
-    pub fn commit_multi_gas_fees<B: StorageBackend>(
-        &self,
-        backend: &mut B,
-    ) -> Result<(), L2PricingError> {
-        if self.gas_model_to_use(backend)? != GasModel::MultiGasConstraints {
-            return Ok(());
-        }
-        let mgf = super::multi_gas_fees::open_multi_gas_fees(self.multi_gas_base_fees.clone());
-        mgf.commit_next_to_current(backend)
     }
 
     /// Calculate the cost for a backlog update operation.
@@ -432,85 +249,12 @@ impl<D: Database> L2PricingState<'_, D> {
         self.add_gas_constraint(backend, target, adjustment_window, backlog)
     }
 
-    /// Convert single-gas constraints to multi-gas constraints (for upgrades).
-    pub fn set_multi_gas_constraints_from_single_gas_constraints<B: StorageBackend>(
+    pub fn arbos60_refund_cost<B: SystemStateBackend>(
         &self,
         backend: &mut B,
-    ) -> Result<(), L2PricingError> {
-        self.clear_multi_gas_constraints(backend)?;
-
-        let length = self.gas_constraints_length(backend)?;
-
-        for i in 0..length {
-            let c = self.open_gas_constraint_at(i);
-
-            let target = c.target(backend)?;
-            let window = c.adjustment_window(backend)?;
-            let backlog = c.backlog(backend)?;
-
-            let weights = [1u64; NUM_RESOURCE_KIND];
-
-            let adjustment_window: u32 = if window > u32::MAX as u64 {
-                u32::MAX
-            } else {
-                window as u32
-            };
-
-            self.add_multi_gas_constraint(backend, target, adjustment_window, backlog, &weights)?;
-        }
-        Ok(())
-    }
-
-    /// Compute total cost for a multi-gas usage, for refund calculations.
-    ///
-    /// Returns `sum(gas_used[kind] * base_fee[kind])` across all resource kinds.
-    pub fn multi_dimensional_price_for_refund<B: SystemStateBackend>(
-        &self,
-        backend: &mut B,
-        gas_used: MultiGas,
+        gas: u64,
     ) -> Result<U256, L2PricingError> {
-        let fees = self.get_multi_gas_base_fee_per_resource(backend)?;
-        let mut total = U256::ZERO;
-        for kind in ResourceKind::ALL {
-            let amount = gas_used.get(kind);
-            if amount == 0 {
-                continue;
-            }
-            total = total.saturating_add(U256::from(amount).saturating_mul(fees[kind as usize]));
-        }
-        Ok(total)
-    }
-
-    /// Variant of `multi_dimensional_price_for_refund` that uses precomputed
-    /// current-block multi-gas fees (as returned by `get_current_multi_gas_fees`).
-    ///
-    /// Single-dimensional gas and any resource whose current-block fee is zero
-    /// are valued at the live `base_fee_wei` (the per-block floor), matching
-    /// `get_multi_gas_base_fee_per_resource`. The refund reconciles the
-    /// single-gas cost the sender paid (`base_fee × gasUsed`) against this
-    /// multi-dimensional cost over the raw, pre-refund resource usage.
-    pub fn multi_dimensional_price_for_refund_with_fees<B: SystemStateBackend>(
-        &self,
-        backend: &mut B,
-        gas_used: MultiGas,
-        cached_fees: &[U256; NUM_RESOURCE_KIND],
-    ) -> Result<U256, L2PricingError> {
-        let base_fee = self.base_fee_wei(backend)?;
-        let mut total = U256::ZERO;
-        for kind in ResourceKind::ALL {
-            let amount = gas_used.get(kind);
-            if amount == 0 {
-                continue;
-            }
-            let fee = if kind == ResourceKind::SingleDim {
-                base_fee
-            } else {
-                let cached = cached_fees[kind as usize];
-                if cached.is_zero() { base_fee } else { cached }
-            };
-            total = total.saturating_add(U256::from(amount).saturating_mul(fee));
-        }
-        Ok(total)
+        Ok(self.base_fee_wei(backend)?.saturating_mul(U256::from(gas)))
     }
 }
 
@@ -548,7 +292,6 @@ fn apply_gas_delta_op(op: BacklogOperation, backlog: u64, delta: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use alloy_primitives::{Address, B256, U256, address, keccak256};
-    use arb_primitives::multigas::MultiGas;
     use arb_storage::Storage;
     use revm::{Database, database::StateBuilder};
 
@@ -627,8 +370,7 @@ mod tests {
         assert_eq!(initial_backlog, 0, "Initial gasBacklog should be 0");
 
         // Grow backlog by 100000 gas
-        let result =
-            l2_pricing.grow_backlog(unsafe { &mut *state_ptr }, 100_000, MultiGas::default());
+        let result = l2_pricing.grow_backlog(unsafe { &mut *state_ptr }, 100_000);
         assert!(result.is_ok(), "grow_backlog should succeed");
 
         // Verify gasBacklog is now 100000
@@ -639,8 +381,7 @@ mod tests {
         );
 
         // Grow again by 50000
-        let result =
-            l2_pricing.grow_backlog(unsafe { &mut *state_ptr }, 50_000, MultiGas::default());
+        let result = l2_pricing.grow_backlog(unsafe { &mut *state_ptr }, 50_000);
         assert!(result.is_ok(), "second grow_backlog should succeed");
 
         let after_second_grow = l2_pricing.gas_backlog(unsafe { &mut *state_ptr }).unwrap();
@@ -650,8 +391,7 @@ mod tests {
         );
 
         // Shrink by 30000
-        let result =
-            l2_pricing.shrink_backlog(unsafe { &mut *state_ptr }, 30_000, MultiGas::default());
+        let result = l2_pricing.shrink_backlog(unsafe { &mut *state_ptr }, 30_000);
         assert!(result.is_ok(), "shrink_backlog should succeed");
 
         let after_shrink = l2_pricing.gas_backlog(unsafe { &mut *state_ptr }).unwrap();
@@ -993,8 +733,7 @@ mod tests {
                 "gasBacklog should still be 552756 before grow"
             );
 
-            let result =
-                l2_pricing.grow_backlog(unsafe { &mut *state_ptr }, 357_751, MultiGas::default());
+            let result = l2_pricing.grow_backlog(unsafe { &mut *state_ptr }, 357_751);
             assert!(result.is_ok(), "grow_backlog should succeed");
 
             let backlog_after = l2_pricing.gas_backlog(unsafe { &mut *state_ptr }).unwrap();
@@ -1275,8 +1014,7 @@ mod tests {
                 "gasBacklog should be 552756 before grow"
             );
 
-            let _ =
-                l2_pricing.grow_backlog(unsafe { &mut *state_ptr }, 357_751, MultiGas::default());
+            let _ = l2_pricing.grow_backlog(unsafe { &mut *state_ptr }, 357_751);
 
             let backlog_after = l2_pricing.gas_backlog(unsafe { &mut *state_ptr }).unwrap();
             assert_eq!(backlog_after, 910_507, "gasBacklog should be 910507");
@@ -1417,8 +1155,7 @@ mod tests {
 
             let _backlog_before = l2_pricing.gas_backlog(unsafe { &mut *state_ptr }).unwrap();
 
-            let _ =
-                l2_pricing.grow_backlog(unsafe { &mut *state_ptr }, 357_751, MultiGas::default());
+            let _ = l2_pricing.grow_backlog(unsafe { &mut *state_ptr }, 357_751);
 
             let _backlog_after = l2_pricing.gas_backlog(unsafe { &mut *state_ptr }).unwrap();
         }
@@ -1600,7 +1337,7 @@ mod tests {
             let l2_pricing2 =
                 super::super::open_l2_pricing_state(backing.open_sub_storage(&[1]), 10);
             l2_pricing2
-                .grow_backlog(unsafe { &mut *state_ptr }, 357751, MultiGas::default())
+                .grow_backlog(unsafe { &mut *state_ptr }, 357751)
                 .unwrap();
             let after_grow = l2_pricing2.gas_backlog(unsafe { &mut *state_ptr }).unwrap();
             assert_eq!(after_grow, 552756 + 357751, "backlog should be sum");
@@ -1773,7 +1510,7 @@ mod tests {
             let _read_before_grow = l2_pricing2.gas_backlog(unsafe { &mut *state_ptr }).unwrap();
 
             l2_pricing2
-                .grow_backlog(unsafe { &mut *state_ptr }, 357751, MultiGas::default())
+                .grow_backlog(unsafe { &mut *state_ptr }, 357751)
                 .unwrap();
             let _after_grow = l2_pricing2.gas_backlog(unsafe { &mut *state_ptr }).unwrap();
 
@@ -1916,7 +1653,7 @@ mod tests {
             let _read_before_grow = l2_pricing2.gas_backlog(unsafe { &mut *state_ptr }).unwrap();
 
             l2_pricing2
-                .grow_backlog(unsafe { &mut *state_ptr }, 357751, MultiGas::default())
+                .grow_backlog(unsafe { &mut *state_ptr }, 357751)
                 .unwrap();
             let _after_grow = l2_pricing2.gas_backlog(unsafe { &mut *state_ptr }).unwrap();
 
@@ -2056,7 +1793,7 @@ mod tests {
                 super::super::open_l2_pricing_state(backing.open_sub_storage(&[1]), 10);
             let _read_val = l2_pricing2.gas_backlog(unsafe { &mut *state_ptr }).unwrap();
             l2_pricing2
-                .grow_backlog(unsafe { &mut *state_ptr }, 357751, MultiGas::default())
+                .grow_backlog(unsafe { &mut *state_ptr }, 357751)
                 .unwrap();
             let after_grow = l2_pricing2.gas_backlog(unsafe { &mut *state_ptr }).unwrap();
             assert_eq!(after_grow, 552756 + 357751, "backlog should be sum");
@@ -2264,7 +2001,7 @@ mod tests {
             let _read_before = l2_pricing2.gas_backlog(unsafe { &mut *state_ptr }).unwrap();
 
             l2_pricing2
-                .grow_backlog(unsafe { &mut *state_ptr }, 357751, MultiGas::default())
+                .grow_backlog(unsafe { &mut *state_ptr }, 357751)
                 .unwrap();
             let _after_grow = l2_pricing2.gas_backlog(unsafe { &mut *state_ptr }).unwrap();
 
@@ -2480,7 +2217,7 @@ mod tests {
             let l2_pricing2 =
                 super::super::open_l2_pricing_state(backing.open_sub_storage(&[1]), 10);
             l2_pricing2
-                .grow_backlog(unsafe { &mut *state_ptr }, 357751, MultiGas::default())
+                .grow_backlog(unsafe { &mut *state_ptr }, 357751)
                 .unwrap();
             let _after_grow = l2_pricing2.gas_backlog(unsafe { &mut *state_ptr }).unwrap();
 

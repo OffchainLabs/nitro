@@ -5,13 +5,13 @@ on:
   merge_group:
   pull_request_target:
     branches: [master, main, '*-release', '*-backports']
-    types: [synchronize, opened, reopened, labeled, unlabeled]
+    types: [synchronize, opened, reopened, labeled, unlabeled, edited]
 
 jobs:
   # Nitro Reth-only PRs don't need design approval; see the nitro_reth
   # category in _detect-changes.yml for what counts as reth-only.
   changes:
-    if: github.event_name == 'pull_request_target'
+    if: github.event_name == 'pull_request_target' && (github.event.action != 'edited' || github.event.changes.base)
     uses: ./.github/workflows/_detect-changes.yml
     secrets: inherit
     permissions:
@@ -22,7 +22,9 @@ jobs:
     runs-on: ubuntu-4
     timeout-minutes: 10
     needs: changes
-    if: always()
+    # changes skips a merge_group run by design and a title or body edit by
+    # its guard. Only the edit should skip this job.
+    if: always() && (github.event_name == 'merge_group' || needs.changes.result != 'skipped')
     permissions:
       statuses: write
     steps:

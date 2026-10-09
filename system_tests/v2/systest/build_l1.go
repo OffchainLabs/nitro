@@ -12,20 +12,11 @@ import (
 	"testing"
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
-	"github.com/ethereum/go-ethereum/accounts/keystore"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/crypto/kzg4844"
-	"github.com/ethereum/go-ethereum/eth"
-	"github.com/ethereum/go-ethereum/eth/catalyst"
-	"github.com/ethereum/go-ethereum/eth/ethconfig"
-	"github.com/ethereum/go-ethereum/eth/filters"
-	"github.com/ethereum/go-ethereum/eth/tracers"
 	"github.com/ethereum/go-ethereum/ethclient"
-	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
-	"github.com/ethereum/go-ethereum/rpc"
+	"github.com/ethereum/go-ethereum/params/forks"
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbnode/parent"
@@ -41,7 +32,7 @@ import (
 	"github.com/offchainlabs/nitro/util/containers"
 	"github.com/offchainlabs/nitro/util/headerreader"
 	"github.com/offchainlabs/nitro/util/signature"
-	"github.com/offchainlabs/nitro/util/testhelpers"
+	"github.com/offchainlabs/nitro/util/testhelpers/externall1"
 	"github.com/offchainlabs/nitro/wsbroadcastserver"
 )
 
@@ -65,11 +56,6 @@ const (
 	bigStepChallengeLeafHeight   = uint64(1 << 10)
 	smallStepChallengeLeafHeight = uint64(1 << 10)
 )
-
-// simulatedParentChainID matches geth's DeveloperGenesisBlock chain id (1337).
-var simulatedParentChainID = big.NewInt(1337)
-
-const l1GasLimit = 150_000_000
 
 // sequencerCredentials derives the batch-poster transactor and feed data signer
 // from the funded Sequencer account on the parent chain.
@@ -99,12 +85,14 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 	var rb rollbackGuard
 	defer rb.run()
 
-	l1 := createL1Chain(t, l1AccountsFor(spec))
-	closeL1Chain := func() {
-		l1.client.Close()
-		closeStack("l1", l1.stack)
-	}
+	l1 := createL1Chain(t, ctx, spec)
+	closeL1Chain := l1.close
 	rb.stage(closeL1Chain)
+	// v1's BuildL1 sets this too. The batch poster's gas-delta probe is
+	// unreliable on Amsterdam.
+	if l1.fork >= forks.Amsterdam && nodeConfig.BatchPoster.ParentChainEip7623 == "auto" {
+		nodeConfig.BatchPoster.ParentChainEip7623 = "yes"
+	}
 
 	wasmModuleRoot := latestWasmModuleRoot(t)
 	if wasmModuleRoot == (common.Hash{}) {
@@ -135,15 +123,9 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 	rb.stage(cleanup)
 	becomeChainOwner(t, ctx, spec, l2Handle.Client, l2Handle.Info)
 
-	l1Handle := &L1Handle{
-		ChainHandle: ChainHandle{Client: l1.client, Info: l1.info, e: e, name: "l1"},
-		Backend:     l1.backend,
-		Stack:       l1.stack,
-		miner:       l1.miner,
-		blobReader:  l1.blobReader,
-		initMsg:     initMsg,
-		wasmRoot:    wasmModuleRoot,
-	}
+	l1Handle := l1.handle(e)
+	l1Handle.initMsg = initMsg
+	l1Handle.wasmRoot = wasmModuleRoot
 
 	e.L2 = l2Handle
 	e.L1 = l1Handle
@@ -161,7 +143,7 @@ func newParentChain(t *testing.T, ctx context.Context, l1Client *ethclient.Clien
 	l1Reader := newL1Reader(t, ctx, l1Client, func() *headerreader.Config {
 		return &nodeFetcher.Get().ParentChainReader
 	})
-	return parent.NewParentChainWithConfig(ctx, simulatedParentChainID, l1Reader,
+	return parent.NewParentChainWithConfig(ctx, externall1.ChainID, l1Reader,
 		func() *parent.Config { return &parent.TestConfig })
 }
 
@@ -181,138 +163,60 @@ func newL1Reader(t *testing.T, ctx context.Context, l1Client *ethclient.Client, 
 
 // l1Chain is a started parent chain and the pieces callers drive it through.
 type l1Chain struct {
-	info    *arbtest.BlockchainTestInfo
-	client  *ethclient.Client
-	backend *eth.Ethereum
-	stack   *node.Node
-	// miner seals this chain's blocks, and is how a scenario moves L1 time or
-	// rewinds the head.
-	miner      *l1Miner
+	info       *arbtest.BlockchainTestInfo
+	client     *ethclient.Client
+	miner      *externall1.MiningClient
+	fork       forks.Fork
 	blobReader containers.Option[daprovider.BlobReader]
+	close      func()
 }
 
-// createL1Chain starts a geth devnet (PoS via SimulatedBeacon) funding the
-// given accounts at genesis.
-func createL1Chain(t *testing.T, accounts []string) l1Chain {
-	t.Helper()
+func (c l1Chain) handle(e *Env) *L1Handle {
+	return &L1Handle{
+		ChainHandle: ChainHandle{Client: c.client, Info: c.info, e: e, name: "l1"},
+		miner:       c.miner,
+		blobReader:  c.blobReader,
+	}
+}
 
+// createL1Chain starts the pinned upstream geth for the NITRO_TEST_L1_FORK
+// preset, funding the spec's L1 accounts at genesis.
+func createL1Chain(t *testing.T, ctx context.Context, spec Spec) l1Chain {
+	t.Helper()
+	fork := externall1.ResolveFork(t)
 	l1Info := arbtest.NewL1TestInfo(t)
 	l1Info.GenerateAccount("Faucet")
-	for _, acct := range accounts {
+	for _, acct := range l1AccountsFor(spec) {
 		l1Info.GenerateAccount(acct)
 	}
-
-	stackCfg := testhelpers.CreateStackConfigForTest(t.TempDir())
-	stackCfg.DataDir = ""
-	stack, err := node.New(stackCfg)
-	if err != nil {
-		t.Fatalf("L1 node.New: %v", err)
+	if fork >= forks.Amsterdam {
+		l1Info.TransferGas = max(l1Info.TransferGas, externall1.AmsterdamNewAccountTransferGas)
+		l1Info.NewAccountTransferGas = externall1.AmsterdamNewAccountTransferGas
 	}
-	started := false
-	defer func() {
-		if !started {
-			closeStack("l1", stack)
-		}
-	}()
-
-	nodeConf := ethconfig.Defaults
-	nodeConf.NetworkId = simulatedParentChainID.Uint64()
-	faucetAddr := l1Info.GetAddress("Faucet")
-	l1Genesis := core.DeveloperGenesisBlock(l1GasLimit, &faucetAddr)
-	// The dev config activates Bogota, a placeholder for the fork after
-	// Amsterdam, at genesis. Clearing BogotaTime keeps the L1 on Amsterdam, as
-	// the l1-forks.json amsterdam preset does. Bogota alone pairs Amsterdam gas
-	// costs with the Osaka tx gas cap, which the rollup creation tx exceeds.
-	l1Genesis.Config.BogotaTime = nil            //nolint:staticcheck
-	l1Genesis.Config.AmsterdamTime = new(uint64) //nolint:staticcheck
-
-	bigBalance := new(big.Int).SetUint64(math.MaxInt64)
-	for _, acct := range accounts {
-		addr := l1Info.GetAddress(acct)
-		if l1Genesis.Alloc[addr].Balance == nil {
-			l1Genesis.Alloc[addr] = types.Account{Balance: new(big.Int).Set(bigBalance)}
-		} else {
-			l1Genesis.Alloc[addr].Balance.Add(l1Genesis.Alloc[addr].Balance, bigBalance)
-		}
+	alloc := make(map[common.Address]*big.Int, len(l1Info.Accounts))
+	for _, account := range l1Info.Accounts {
+		alloc[account.Address] = new(big.Int).SetUint64(math.MaxInt64)
 	}
-	// The dev genesis funds the Faucet with 2^256-9 wei, so the priority fees it
-	// collects as Etherbase would wrap its balance to near zero.
-	l1Genesis.Alloc[faucetAddr] = types.Account{Balance: new(big.Int).Lsh(common.Big1, 255)}
-	l1Genesis.BaseFee = big.NewInt(50 * params.GWei)
-	nodeConf.Genesis = l1Genesis
-	nodeConf.Miner.Etherbase = faucetAddr
-	nodeConf.Miner.PendingFeeRecipient = faucetAddr
-	nodeConf.Miner.GasCeil = l1GasLimit
-	nodeConf.SyncMode = ethconfig.FullSync
-	// Amsterdam's gas schedule puts one rollup deploy tx's fee over the default
-	// 1 ether cap. v1's external geth also runs with --rpc.txfeecap 0.
-	nodeConf.RPCTxFeeCap = 0
-	// The local tracker re-adds RPC-sent transactions a rewind orphaned, 10s
-	// after start and then every minute. ethclient/simulated disables it too.
-	nodeConf.TxPool.NoLocals = true
-
-	l1Backend, err := eth.New(stack, &nodeConf)
-	if err != nil {
-		t.Fatalf("eth.New: %v", err)
-	}
-
-	simBeacon, err := catalyst.NewSimulatedBeacon(0, common.Address{}, l1Backend)
-	if err != nil {
-		t.Fatalf("NewSimulatedBeacon: %v", err)
-	}
-	if err := simBeacon.Initialize(context.Background()); err != nil {
-		t.Fatalf("SimulatedBeacon.Initialize: %v", err)
-	}
-	stack.RegisterLifecycle(simBeacon)
-	// Registered after the beacon so it stops first. Replacing
-	// catalyst.RegisterSimulatedBeaconAPIs also drops the dev and testing RPC
-	// namespaces, which nothing in v2 calls.
-	l1Miner := newL1Miner(simBeacon, l1Backend.TxPool())
-	stack.RegisterLifecycle(l1Miner)
-
-	tempKeyStore := keystore.NewKeyStore(t.TempDir(), keystore.LightScryptN, keystore.LightScryptP)
-	faucetAccount, err := tempKeyStore.ImportECDSA(l1Info.Accounts["Faucet"].PrivateKey, "passphrase")
-	if err != nil {
-		t.Fatalf("ImportECDSA: %v", err)
-	}
-	if err := tempKeyStore.Unlock(faucetAccount, "passphrase"); err != nil {
-		t.Fatalf("keystore Unlock: %v", err)
-	}
-	l1Backend.AccountManager().AddBackend(tempKeyStore)
-
-	// eth.New already registered l1Backend as a stack lifecycle; a manual Stop
-	// would double-close the peer-dropper channel.
-	stack.RegisterAPIs([]rpc.API{{
-		Namespace: "eth",
-		Service:   filters.NewFilterAPI(filters.NewFilterSystem(l1Backend.APIBackend, filters.Config{})),
-	}})
-	stack.RegisterAPIs(tracers.APIs(l1Backend.APIBackend))
-
-	if err := stack.Start(); err != nil {
-		t.Fatalf("L1 stack.Start: %v", err)
-	}
-
-	started = true
+	faucet := l1Info.GetAddress("Faucet")
+	// Not near 2^256, because the priority fees the Faucet collects as coinbase
+	// would wrap its balance to near zero.
+	alloc[faucet] = new(big.Int).Lsh(common.Big1, 255)
+	l1 := externall1.Start(t, ctx, externall1.Params{
+		Fork:     fork,
+		Alloc:    alloc,
+		BaseFee:  big.NewInt(50 * params.GWei),
+		Coinbase: faucet,
+		// A nil map leaves the pin staleness check on for a custom geth binary.
+		GenesisOverrides: spec.l1GenesisOverrides,
+	})
 	return l1Chain{
 		info:       l1Info,
-		client:     ethclient.NewClient(stack.Attach()),
-		backend:    l1Backend,
-		stack:      stack,
-		miner:      l1Miner,
-		blobReader: containers.Some[daprovider.BlobReader](&sharedL1BlobReader{beacon: simBeacon}),
+		client:     l1.Client,
+		miner:      l1.MiningClient,
+		fork:       fork,
+		blobReader: containers.Some[daprovider.BlobReader](l1.BlobReader),
+		close:      l1.Close,
 	}
-}
-
-type sharedL1BlobReader struct {
-	beacon *catalyst.SimulatedBeacon
-}
-
-func (r *sharedL1BlobReader) Initialize(context.Context) error {
-	return nil
-}
-
-func (r *sharedL1BlobReader) GetBlobs(ctx context.Context, batchBlockHash common.Hash, versionedHashes []common.Hash) ([]kzg4844.Blob, error) {
-	return r.beacon.GetBlobs(ctx, batchBlockHash, versionedHashes)
 }
 
 // The confirmation deadline reads the parent assertion's config hash, which

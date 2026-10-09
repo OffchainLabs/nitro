@@ -68,13 +68,13 @@ fn run() -> eyre::Result<()> {
             .datadir
             .clone()
             .resolve_datadir(command.chain.chain());
-        let resolution = resolve_chain_spec(
+        let resolution = runner.block_on(resolve_chain_spec(
             &command.chain,
             &command.ext,
             &data_dir,
             command.db.database_args(),
             runner.runtime(),
-        )?;
+        ))?;
         command.chain = resolution.chain_spec.clone();
         (Some(runner), Some(resolution))
     } else {

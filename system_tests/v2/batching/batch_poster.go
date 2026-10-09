@@ -41,8 +41,8 @@ var batchPosterTests = []systest.Scenario{
 
 func testRunBatchPosterL1SurplusMatchesBatchGas(env *systest.Env) {
 	gasFloorPerToken := params.TxCostFloorPerToken
-	l1Head := env.L1.HeaderByNumber(nil)
-	if env.L1.Backend.BlockChain().Config().IsAmsterdam(l1Head.Number, l1Head.Time, 0) {
+	// Only Amsterdam headers carry a block access list hash.
+	if env.L1.HeaderByNumber(nil).BlockAccessListHash != nil {
 		// ArbOS still counts a zero byte as one token where EIP-7976 counts four,
 		// so this only matches while the batch below stays near-incompressible.
 		gasFloorPerToken = params.TxCostFloorPerToken7976
@@ -68,17 +68,9 @@ func testRunBatchPosterL1SurplusMatchesBatchGas(env *systest.Env) {
 	env.L2.SendTx(tx)
 	l2Block := env.L2.EnsureTxSucceeded(tx).BlockNumber.Uint64()
 
-	source := env.L2.Consensus.GetParentChainDataSource()
-	var batchNum uint64
-	env.WaitFor("batch containing the large tx", func() bool {
-		var found bool
-		var err error
-		batchNum, found, err = source.FindInboxBatchContainingMessage(arbutil.MessageIndex(l2Block))
-		env.Require(err)
-		return found
-	})
+	batchNum := env.L2.WaitForBatchContaining(arbutil.MessageIndex(l2Block))
 
-	batchBlock, err := source.GetBatchParentChainBlock(batchNum)
+	batchBlock, err := env.L2.Consensus.GetParentChainDataSource().GetBatchParentChainBlock(batchNum)
 	env.Require(err)
 	seqInbox := env.L1.SequencerInbox()
 	// One query is enough, because the node found the batch by reading this log.
