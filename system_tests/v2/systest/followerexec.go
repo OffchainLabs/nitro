@@ -128,6 +128,11 @@ func (p *followerExecPool) shutdown() {
 		return
 	}
 	defer p.mu.Unlock()
+	// An abandoned teardown's late release writes p.proc without the lock.
+	if p.abandonedBy != "" {
+		log.Printf("systest: %q's teardown was abandoned; leaving the external exec client running", p.abandonedBy)
+		return
+	}
 	if p.proc == nil {
 		return
 	}
