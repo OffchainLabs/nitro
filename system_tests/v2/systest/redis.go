@@ -29,9 +29,10 @@ type Redis struct {
 // URL into node config.
 //
 // Under --test_redis, the instance is a database of that server, flushed when
-// acquired. Database 0 is left to v1's tests. A run waits for a free database.
-// Two test binaries sharing one server can see each other's keys. Without the
-// flag, the instance is a miniredis, whose TTLs never expire on their own.
+// acquired. The database the flag names is left to v1's tests. A run waits for
+// a free database. Two test binaries sharing one server can see each other's
+// keys. Without the flag, the instance is a miniredis, whose TTLs never expire
+// on their own.
 func StartRedis(s *PreBuildEnv) *Redis {
 	t := s.T
 	t.Helper()
@@ -105,10 +106,15 @@ func (p *redisDBPool) acquire(ctx context.Context, redisURL string) (int, error)
 		// With ctx, one run's cancellation would cache an error for every later run.
 		countCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
+		opts, err := redis.ParseURL(redisURL)
+		if err != nil {
+			p.err = fmt.Errorf("parsing --test_redis %q: %w", redisURL, err)
+			return
+		}
 		var n int
 		n, p.err = redisDatabaseCount(countCtx, redisURL)
 		if p.err == nil {
-			p.fill(n)
+			p.fill(n, opts.DB)
 		}
 	})
 	if p.err != nil {
@@ -122,10 +128,12 @@ func (p *redisDBPool) acquire(ctx context.Context, redisURL string) (int, error)
 	}
 }
 
-func (p *redisDBPool) fill(databases int) {
+func (p *redisDBPool) fill(databases, reserved int) {
 	p.free = make(chan int, databases)
-	for db := 1; db < databases; db++ {
-		p.free <- db
+	for db := range databases {
+		if db != reserved {
+			p.free <- db
+		}
 	}
 }
 

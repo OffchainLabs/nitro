@@ -30,10 +30,10 @@ func TestWithRedisDB(t *testing.T) {
 	}
 }
 
-func TestRedisDBPoolSkipsZeroAndBlocksWhenEmpty(t *testing.T) {
+func TestRedisDBPoolSkipsReservedAndBlocksWhenEmpty(t *testing.T) {
 	var p redisDBPool
 	p.once.Do(func() {})
-	p.fill(3)
+	p.fill(3, 1)
 	ctx := t.Context()
 	first, err := p.acquire(ctx, "")
 	if err != nil {
@@ -43,8 +43,8 @@ func TestRedisDBPoolSkipsZeroAndBlocksWhenEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first == second || first == 0 || second == 0 {
-		t.Fatalf("acquired databases %d and %d, want 1 and 2", first, second)
+	if first == second || first == 1 || second == 1 {
+		t.Fatalf("acquired databases %d and %d, want 0 and 2", first, second)
 	}
 
 	short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
