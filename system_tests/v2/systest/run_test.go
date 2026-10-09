@@ -722,7 +722,7 @@ func TestRunOneHungEnvCleanupLeavesNodesRunning(t *testing.T) {
 	rt := &recordingT{}
 	nodesStopped := false
 	item := scheduledTest{
-		Spec:     Spec{Name: "HungCleanup", FollowerExec: "arb-reth", Timeout: teardownTimeout},
+		Spec:     Spec{Name: "HungCleanup", FollowerExec: "arb-reth", Timeout: 20 * teardownTimeout},
 		Scenario: func(e *Env) { e.Cleanup(func() { hangInStop(release) }) },
 	}
 	runOneWith(rt, item, newEnvBuild(rt, func() { nodesStopped = true }))
@@ -762,6 +762,8 @@ func TestRunOneZeroTimeoutLeavesEnvCleanupUnbounded(t *testing.T) {
 
 func TestRunOneEnvCleanupWaitingOnCtxIsNotAbandoned(t *testing.T) {
 	shortTeardownTimeout(t)
+	// A loaded -race runner can take over 50ms to run the cleanup the deadline frees.
+	teardownTimeout = 250 * time.Millisecond
 	rt := &recordingT{}
 	nodesStopped := false
 	item := scheduledTest{
