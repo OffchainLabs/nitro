@@ -53,14 +53,14 @@ pub(crate) fn sequencer_message<R: PreimageResolver>(
     if acc.is_zero() {
         return Err(MessageReadError::BatchNotFound { index });
     }
-    let link = resolve(
+    let preimage_bytes = resolve(
         resolver,
         "batch accumulator",
         acc,
         Some(BatchAccPreimage::LEN),
     )?;
-    let link = BatchAccPreimage::decode(&link);
-    resolve(resolver, "batch data hash", link.data_hash, None)
+    let preimage = BatchAccPreimage::decode(&preimage_bytes);
+    resolve(resolver, "batch data hash", preimage.data_hash, None)
 }
 
 /// Delayed message `index`'s bytes, given `delayedInboxAccs[index]`.
@@ -72,28 +72,28 @@ pub(crate) fn delayed_message<R: PreimageResolver>(
     if acc.is_zero() {
         return Err(MessageReadError::DelayedMessageNotFound { index });
     }
-    let link = resolve(
+    let preimage_bytes = resolve(
         resolver,
         "delayed accumulator",
         acc,
         Some(DelayedAccPreimage::LEN),
     )?;
-    let link = DelayedAccPreimage::decode(&link);
-    let message = resolve(
+    let preimage = DelayedAccPreimage::decode(&preimage_bytes);
+    let delayed_msg_bytes = resolve(
         resolver,
         "message hash",
-        link.message_hash,
+        preimage.message_hash,
         Some(DelayedMessageHashPreimage::LEN),
     )?;
-    let message = DelayedMessageHashPreimage::decode(&message);
-    if message.inbox_seq_num != U256::from(index) {
+    let delayed_msg = DelayedMessageHashPreimage::decode(&delayed_msg_bytes);
+    if delayed_msg.inbox_seq_num != U256::from(index) {
         return Err(MessageReadError::WrongSequenceNumber {
             index,
-            seq_num: message.inbox_seq_num,
+            seq_num: delayed_msg.inbox_seq_num,
         });
     }
-    let l2_msg = resolve(resolver, "message data hash", message.data_hash, None)?;
-    Ok(message.serialize(&l2_msg))
+    let l2_msg = resolve(resolver, "message data hash", delayed_msg.data_hash, None)?;
+    Ok(delayed_msg.serialize(&l2_msg))
 }
 
 /// The keccak preimage of `hash`, checked to be `len` bytes when given.
