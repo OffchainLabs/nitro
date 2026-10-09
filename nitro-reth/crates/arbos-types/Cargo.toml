@@ -10,6 +10,7 @@ version.workspace = true
 [dependencies]
 alloy-primitives = { workspace = true, features = ["std", "rlp"] }
 alloy-rlp.workspace = true
+tracing.workspace = true
 
 [lints]
 workspace = true

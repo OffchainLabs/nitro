@@ -5,6 +5,7 @@ package transactionfeed
 
 import (
 	"encoding/json"
+	"fmt"
 	"math/big"
 	"strings"
 	"testing"
@@ -72,6 +73,29 @@ func TestBuildFeedMessageHappyPath(t *testing.T) {
 	}
 	if msg.Transaction.BlockNumber != header.Number.Uint64() {
 		t.Fatalf("block number mismatch: got %d want %d", msg.Transaction.BlockNumber, header.Number.Uint64())
+	}
+	if msg.Version != MessageV2 || msg.Kind != MessageKindTransaction {
+		t.Fatalf("envelope = (version %d, kind %q), want (%d, %q)", msg.Version, msg.Kind, MessageV2, MessageKindTransaction)
+	}
+	encoded, err := json.Marshal(msg)
+	if err != nil {
+		t.Fatalf("unexpected error marshalling message to JSON: %v", err)
+	}
+	wantPrefix := fmt.Sprintf(`{"version":2,"kind":"Transaction","timestamp_ms":%d,"transaction":{`, msg.TimestampMs)
+	if !strings.HasPrefix(string(encoded), wantPrefix) {
+		t.Fatalf("JSON = %s, want prefix %s", encoded, wantPrefix)
+	}
+}
+
+func TestBuildPGARoundEndMessage(t *testing.T) {
+	msg := BuildPGARoundEndMessage(7, 3)
+	encoded, err := json.Marshal(msg)
+	if err != nil {
+		t.Fatalf("unexpected error marshalling message to JSON: %v", err)
+	}
+	want := fmt.Sprintf(`{"version":2,"kind":"PGARoundEnd","timestamp_ms":%d,"pga_round":3,"block_number":7}`, msg.TimestampMs)
+	if string(encoded) != want {
+		t.Fatalf("JSON = %s, want %s", encoded, want)
 	}
 }
 

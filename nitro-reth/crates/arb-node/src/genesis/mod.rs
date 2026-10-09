@@ -5,11 +5,12 @@
 mod arbos;
 mod database;
 mod document;
+mod parent_chain;
 
 use std::{collections::BTreeMap, fmt, sync::Arc};
 
 use ::arbos::{header::compute_arbos_mixhash, types::ParsedInitMessage};
-use alloy_genesis::{Genesis, GenesisAccount};
+use alloy_genesis::{ChainConfig, Genesis, GenesisAccount};
 use alloy_primitives::{Address, B256, Bytes, U256};
 pub use arbos::{
     ArbOSInit, DEFAULT_CHAIN_OWNER, INITIAL_ARBOS_VERSION, apply_cached_init,
@@ -19,6 +20,7 @@ pub use document::NitroGenesis;
 pub(crate) use document::chain_spec_from_nitro_genesis;
 use document::resolve_chain_spec_from_genesis_file;
 use eyre::{WrapErr, ensure, eyre};
+use parent_chain::resolve_chain_spec_from_parent_chain_initialize_message;
 use reth_db::mdbx::DatabaseArguments;
 use reth_node_core::dirs::{ChainPath, DataDirPath};
 use reth_tasks::Runtime;
@@ -27,7 +29,7 @@ use revm_database::states::bundle_state::BundleRetention;
 
 use crate::{
     args::RollupArgs,
-    chainspec::{ArbChainSpec, ArbitrumChainConfig, ensure_resolved},
+    chainspec::{ArbChainSpec, ArbitrumChainConfig, ensure_chain_config_compatible},
 };
 
 const NITRO_GENESIS_GAS_LIMIT: u64 = 1 << 50;
@@ -38,6 +40,7 @@ pub enum GenesisSource {
     Database,
     GenesisFile,
     ChainSpec,
+    ParentChain,
 }
 
 impl fmt::Display for GenesisSource {
@@ -46,6 +49,7 @@ impl fmt::Display for GenesisSource {
             Self::Database => "database",
             Self::GenesisFile => "genesis-file",
             Self::ChainSpec => "chain-spec",
+            Self::ParentChain => "parent-chain",
         })
     }
 }
@@ -57,32 +61,25 @@ pub struct ChainSpecResolution {
     pub ignored_genesis_file: bool,
 }
 
-fn resolve_chain_spec_without_database(
-    chain_spec: &Arc<ArbChainSpec>,
+fn validate_initialization_sources(
+    chain_spec: &ArbChainSpec,
     rollup_args: &RollupArgs,
-) -> eyre::Result<Arc<ArbChainSpec>> {
-    if let Some(genesis_path) = &rollup_args.genesis {
-        ensure!(
-            chain_spec.is_pending(),
-            "--genesis can only be used with chain-info that has no embedded genesis"
-        );
-        return resolve_chain_spec_from_genesis_file(chain_spec, genesis_path);
-    }
-    ensure_resolved(chain_spec, "requires --genesis")?;
-    Ok(Arc::clone(chain_spec))
+) -> eyre::Result<()> {
+    ensure!(
+        rollup_args.genesis.is_none() || chain_spec.is_pending(),
+        "--genesis can only be used with chain-info that has no embedded genesis"
+    );
+    Ok(())
 }
 
-pub fn resolve_chain_spec(
+pub async fn resolve_chain_spec(
     chain_spec: &Arc<ArbChainSpec>,
     rollup_args: &RollupArgs,
     data_dir: &ChainPath<DataDirPath>,
     database_args: DatabaseArguments,
     runtime: Runtime,
 ) -> eyre::Result<ChainSpecResolution> {
-    ensure!(
-        rollup_args.genesis.is_none() || chain_spec.is_pending(),
-        "--genesis can only be used with chain-info that has no embedded genesis"
-    );
+    validate_initialization_sources(chain_spec, rollup_args)?;
 
     if let Some(resolved) =
         database::resolve_chain_spec(chain_spec, data_dir, database_args, runtime).wrap_err_with(
@@ -102,16 +99,79 @@ pub fn resolve_chain_spec(
         });
     }
 
-    let chain_spec = resolve_chain_spec_without_database(chain_spec, rollup_args)?;
+    if let Some(genesis_path) = &rollup_args.genesis {
+        return Ok(ChainSpecResolution {
+            chain_spec: resolve_chain_spec_from_genesis_file(chain_spec, genesis_path)?,
+            source: GenesisSource::GenesisFile,
+            ignored_genesis_file: false,
+        });
+    }
+
+    if !chain_spec.is_pending() {
+        return Ok(ChainSpecResolution {
+            chain_spec: Arc::clone(chain_spec),
+            source: GenesisSource::ChainSpec,
+            ignored_genesis_file: false,
+        });
+    }
+
     Ok(ChainSpecResolution {
-        source: if rollup_args.genesis.is_some() {
-            GenesisSource::GenesisFile
-        } else {
-            GenesisSource::ChainSpec
-        },
-        chain_spec,
+        chain_spec: resolve_chain_spec_from_parent_chain_initialize_message(
+            chain_spec,
+            rollup_args.parent_chain_url.as_deref(),
+        )
+        .await?,
+        source: GenesisSource::ParentChain,
         ignored_genesis_file: false,
     })
+}
+
+fn chain_spec_from_init_message(
+    chain_config: ChainConfig,
+    mut genesis: Genesis,
+    init_message: ParsedInitMessage,
+    arbos_init: ArbOSInit,
+) -> eyre::Result<Arc<ArbChainSpec>> {
+    ensure!(
+        !init_message.serialized_chain_config.is_empty(),
+        "serializedChainConfig is empty"
+    );
+    let serialized_config: ChainConfig =
+        serde_json::from_slice(&init_message.serialized_chain_config)
+            .map_err(|err| eyre!("invalid serializedChainConfig: {err}"))?;
+    ensure!(
+        chain_config.chain_id == serialized_config.chain_id,
+        "--chain id {} does not match initialization chain id {}",
+        chain_config.chain_id,
+        serialized_config.chain_id
+    );
+    ensure!(
+        init_message.chain_id == U256::from(serialized_config.chain_id),
+        "initialization message chain id {} does not match serializedChainConfig chain id {}",
+        init_message.chain_id,
+        serialized_config.chain_id
+    );
+    let chain_arbitrum = ArbitrumChainConfig::from_chain_config(&chain_config)
+        .map_err(|err| eyre!("invalid --chain Arbitrum config: {err}"))?;
+    let genesis_arbitrum = ArbitrumChainConfig::from_chain_config(&serialized_config)
+        .map_err(|err| eyre!("invalid initialization Arbitrum config: {err}"))?;
+    ensure!(
+        chain_arbitrum.initial_arbos_version == genesis_arbitrum.initial_arbos_version,
+        "--chain ArbOS version {} does not match initialization ArbOS version {}",
+        chain_arbitrum.initial_arbos_version,
+        genesis_arbitrum.initial_arbos_version
+    );
+    ensure_chain_config_compatible(&serialized_config, &chain_config, 0, 0)
+        .wrap_err("--chain config is incompatible with initialization serializedChainConfig")?;
+
+    genesis.config = chain_config;
+    ArbChainSpec::from_nitro_genesis(
+        genesis,
+        init_message.serialized_chain_config,
+        init_message.initial_l1_base_fee,
+        arbos_init,
+    )
+    .map(Arc::new)
 }
 
 pub(crate) fn build_genesis(
@@ -480,10 +540,9 @@ mod tests {
     #[test]
     fn resolves_pending_chain_info_from_genesis_file() {
         let serialized_chain_config = serialized_chain_config(0);
-        let pending = Arc::new(
-            ArbChainSpec::pending(genesis(&serialized_chain_config).config)
-                .expect("pending chain spec"),
-        );
+        let pending =
+            ArbChainSpec::pending(genesis(&serialized_chain_config).config, Default::default())
+                .expect("pending chain spec");
         let path = std::env::temp_dir().join(format!(
             "arb-node-genesis-{}-{}.json",
             std::process::id(),
@@ -497,14 +556,8 @@ mod tests {
         )
         .expect("write genesis");
 
-        let resolved = resolve_chain_spec_without_database(
-            &pending,
-            &RollupArgs {
-                genesis: Some(path.clone()),
-                ..Default::default()
-            },
-        )
-        .expect("resolve genesis file");
+        let resolved =
+            resolve_chain_spec_from_genesis_file(&pending, &path).expect("resolve genesis file");
         std::fs::remove_file(path).expect("remove genesis");
 
         assert!(!resolved.is_pending());
@@ -514,20 +567,14 @@ mod tests {
     #[test]
     fn validates_explicit_genesis_source() {
         let serialized_chain_config = serialized_chain_config(0);
-        let resolved = Arc::new(
-            ArbChainSpec::from_nitro_genesis(
-                genesis(&serialized_chain_config),
-                serialized_chain_config.into_bytes(),
-                U256::from(1),
-                ArbOSInit::default(),
-            )
-            .expect("resolved chain spec"),
-        );
-        let unchanged = resolve_chain_spec_without_database(&resolved, &RollupArgs::default())
-            .expect("reuse resolved chain spec");
-        assert!(Arc::ptr_eq(&resolved, &unchanged));
-
-        let error = resolve_chain_spec_without_database(
+        let resolved = ArbChainSpec::from_nitro_genesis(
+            genesis(&serialized_chain_config),
+            serialized_chain_config.into_bytes(),
+            U256::from(1),
+            ArbOSInit::default(),
+        )
+        .expect("resolved chain spec");
+        let error = validate_initialization_sources(
             &resolved,
             &RollupArgs {
                 genesis: Some("genesis.json".into()),
@@ -541,11 +588,43 @@ mod tests {
                 .contains("can only be used with chain-info")
         );
 
+        let pending = ArbChainSpec::pending(resolved.chain_config().clone(), Default::default())
+            .expect("pending spec");
+        validate_initialization_sources(&pending, &RollupArgs::default())
+            .expect("parent-chain resolution is the default for pending chain-info");
+    }
+
+    #[test]
+    fn accepts_parent_chain_url_with_any_chain_info() {
+        let serialized_chain_config = serialized_chain_config(0);
         let pending =
-            Arc::new(ArbChainSpec::pending(resolved.chain_config().clone()).expect("pending spec"));
-        let error = resolve_chain_spec_without_database(&pending, &RollupArgs::default())
-            .expect_err("pending chain spec must require external genesis");
-        assert!(error.to_string().contains("requires --genesis"));
+            ArbChainSpec::pending(genesis(&serialized_chain_config).config, Default::default())
+                .expect("pending spec");
+        validate_initialization_sources(
+            &pending,
+            &RollupArgs {
+                genesis: Some("genesis.json".into()),
+                parent_chain_url: Some("http://localhost:8545".into()),
+                ..Default::default()
+            },
+        )
+        .expect("parent-chain URL can accompany a genesis file");
+
+        let resolved = ArbChainSpec::from_nitro_genesis(
+            genesis(&serialized_chain_config),
+            serialized_chain_config.into_bytes(),
+            U256::from(1),
+            ArbOSInit::default(),
+        )
+        .expect("resolved chain spec");
+        validate_initialization_sources(
+            &resolved,
+            &RollupArgs {
+                parent_chain_url: Some("http://localhost:8545".into()),
+                ..Default::default()
+            },
+        )
+        .expect("parent-chain URL can accompany resolved chain-info");
     }
 
     #[test]

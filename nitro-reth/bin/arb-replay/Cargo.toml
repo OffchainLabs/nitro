@@ -19,9 +19,11 @@ mel_0 = []
 [dependencies]
 alloy-consensus = { workspace = true, features = ["k256"] }
 alloy-primitives = { workspace = true }
+arb-inbox = { workspace = true }
 arb-stylus = { workspace = true }
 arb-wavmio = { workspace = true }
 arbos = { workspace = true }
+arbos-types = { workspace = true }
 wat = { workspace = true }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
@@ -33,8 +35,10 @@ nitro-brotli = { workspace = true }
 nitro-brotli = { workspace = true, features = ["link"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+arb-da-provider = { workspace = true }
 arb-replay-abi = { workspace = true }
 caller-env = { workspace = true, features = ["brotli", "wasmer_traits"] }
+tokio = { workspace = true, features = ["macros", "rt"] }
 wasmer = { workspace = true, features = ["sys", "cranelift"] }
 
 [lints]

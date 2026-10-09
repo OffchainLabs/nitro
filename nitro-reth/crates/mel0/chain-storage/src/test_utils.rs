@@ -8,8 +8,8 @@ use alloy_primitives::{Address, B256, U256};
 pub use arb_chain_state::test_utils::*;
 
 use crate::slots::{
-    BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, array_element_slot,
-    slot,
+    BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT,
+    MEL_CONFIG_BRIDGE_SLOT, array_element_slot, slot,
 };
 
 /// The Bridge in [`bridge_fixture`].
@@ -18,6 +18,8 @@ pub const BRIDGE: Address = Address::repeat_byte(0xb0);
 pub const OTHER: Address = Address::repeat_byte(0xc0);
 /// An address [`bridge_fixture`] does not hold, for absent-account cases.
 pub const MISSING: Address = Address::repeat_byte(0xde);
+/// The MEL config contract in [`config_fixture`], pointing at [`BRIDGE`].
+pub const MEL_CONFIG: Address = Address::repeat_byte(0xcf);
 
 /// The accumulators the fixture bridge holds.
 pub const SEQUENCER_ACCS: [u64; 2] = [0xa1, 0xa2];
@@ -31,6 +33,24 @@ pub fn word(value: u64) -> B256 {
 
 /// A bridge-shaped account: both array lengths, and entries of each array.
 pub fn bridge_fixture() -> StateFixture {
+    StateFixture::build(bridge_accounts())
+}
+
+/// [`bridge_fixture`] plus a MEL config account whose Bridge slot holds
+/// [`BRIDGE`], so a read can start from the config address alone.
+pub fn config_fixture() -> StateFixture {
+    let mut accounts = bridge_accounts();
+    accounts.push(AccountFixture::with_storage(
+        MEL_CONFIG,
+        [(
+            slot(MEL_CONFIG_BRIDGE_SLOT),
+            U256::from_be_slice(BRIDGE.as_slice()),
+        )],
+    ));
+    StateFixture::build(accounts)
+}
+
+fn bridge_accounts() -> Vec<AccountFixture> {
     let mut storage = vec![
         (
             slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
@@ -53,11 +73,11 @@ pub fn bridge_fixture() -> StateFixture {
             U256::from(*acc),
         ));
     }
-    StateFixture::build([
+    vec![
         AccountFixture::with_storage(BRIDGE, storage),
         // So the state trie branches rather than holding a lone leaf.
         AccountFixture::with_storage(OTHER, [(B256::repeat_byte(0x01), U256::from(5))]),
-    ])
+    ]
 }
 
 /// How many entries [`deep_bridge_fixture`] puts in each accumulator array.
