@@ -283,7 +283,7 @@ pub unsafe extern "C" fn arbitrator_set_global_state(mach: *mut Machine, gs: Glo
     }
 }
 
-/// Sets the target parent-chain block hash served by `wavm_get_end_parent_chain_block_hash`.
+/// Sets the target parent-chain block hash served by `wavm_get_target_parent_chain_block_hash`.
 ///
 /// # Safety
 /// `mach` must point to a valid, non-null `Machine`. `block_hash` must point to a readable,

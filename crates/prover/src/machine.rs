@@ -3753,7 +3753,7 @@ mod parent_chain_input_tests {
     fn wat(block_hash_ptr: u32, config_ptr: u32) -> String {
         format!(
             r#"(module
-                (import "env" "wavm_get_end_parent_chain_block_hash" (func $get_block_hash (param i32)))
+                (import "env" "wavm_get_target_parent_chain_block_hash" (func $get_block_hash (param i32)))
                 (import "env" "wavm_get_mel_config_address" (func $get_config (param i32)))
                 (import "env" "wavm_halt_and_set_finished" (func $halt))
                 (memory 1)

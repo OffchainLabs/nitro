@@ -29,7 +29,7 @@ pub enum Hostio {
     WavmSetGlobalStateBytes32,
     WavmGetGlobalStateU64,
     WavmSetGlobalStateU64,
-    WavmGetEndParentChainBlockHash,
+    WavmGetTargetParentChainBlockHash,
     WavmGetMelConfigAddress,
     WavmValidateCertificate,
     WavmReadKeccakPreimage,
@@ -80,7 +80,7 @@ impl FromStr for Hostio {
             ("env", "wavm_set_globalstate_bytes32") => WavmSetGlobalStateBytes32,
             ("env", "wavm_get_globalstate_u64") => WavmGetGlobalStateU64,
             ("env", "wavm_set_globalstate_u64") => WavmSetGlobalStateU64,
-            ("env", "wavm_get_end_parent_chain_block_hash") => WavmGetEndParentChainBlockHash,
+            ("env", "wavm_get_target_parent_chain_block_hash") => WavmGetTargetParentChainBlockHash,
             ("env", "wavm_get_mel_config_address") => WavmGetMelConfigAddress,
             ("env", "wavm_validate_certificate") => WavmValidateCertificate,
             ("env", "wavm_read_keccak_256_preimage") => WavmReadKeccakPreimage,
@@ -145,7 +145,7 @@ impl Hostio {
             WavmSetGlobalStateBytes32        => func!([I32, I32]),
             WavmGetGlobalStateU64            => func!([I32], [I64]),
             WavmSetGlobalStateU64            => func!([I32, I64]),
-            WavmGetEndParentChainBlockHash => func!([I32]),
+            WavmGetTargetParentChainBlockHash => func!([I32]),
             WavmGetMelConfigAddress          => func!([I32]),
             WavmValidateCertificate          => func!([I32, I32], [I32]),
             WavmReadKeccakPreimage           => func!([I32, I32], [I32]),
@@ -245,7 +245,7 @@ impl Hostio {
                 opcode!(LocalGet, 1);
                 opcode!(SetGlobalStateU64);
             }
-            WavmGetEndParentChainBlockHash => {
+            WavmGetTargetParentChainBlockHash => {
                 opcode!(LocalGet, 0);
                 opcode!(
                     GetParentChainInput,
