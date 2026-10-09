@@ -1,6 +1,7 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-//! The Bridge's storage layout, and the slot arithmetic to address it.
+//! The Bridge's and MEL config's storage layouts, and the slot arithmetic to
+//! address them.
 
 use alloy_primitives::{B256, U256, keccak256};
 
@@ -13,6 +14,14 @@ pub const BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT: u64 = 6;
 pub const BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT: u64 = 7;
 /// `rollup`.
 pub const BRIDGE_ROLLUP_ADDR_SLOT: u64 = 8;
+
+/// The MEL config contract's slot holding the Bridge address.
+///
+/// Placeholder until BLK-433 settles whether the config address names a
+/// dedicated `MELConfig` contract or the Rollup: slot 0 is where a dedicated
+/// contract's lone `address bridge` field lands. Consensus once a module root
+/// ships; keep in sync with the contracts.
+pub const MEL_CONFIG_BRIDGE_SLOT: u64 = 0;
 
 /// The 32-byte storage key of a top-level slot.
 pub fn slot(slot: u64) -> B256 {

@@ -54,7 +54,7 @@ jobs:
           cache: false
 
       - name: Install gotestsum
-        run: sudo apt update && sudo apt install -y gotestsum
+        run: ./.github/workflows/ci-apt-install.sh gotestsum
 
       - name: Run gotestsum.sh smoke tests
         run: ./scripts/test-gotestsum.sh

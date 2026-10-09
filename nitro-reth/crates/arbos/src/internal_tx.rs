@@ -268,6 +268,17 @@ pub fn create_internal_tx(chain_id: u64, data: &[u8]) -> ArbTransactionSigned {
     )
 }
 
+/// Errors raised while building a batch posting report internal tx.
+#[derive(thiserror::Error, Debug)]
+pub enum BatchPostingReportError {
+    /// The message carries neither batch data stats nor a legacy gas cost.
+    #[error("no gas data field in a batch posting report")]
+    MissingGasData,
+    /// ArbOS 50+ requires batch data stats, but the message has none.
+    #[error("no gas data stats in a batch posting report post arbos 50")]
+    MissingDataStats,
+}
+
 /// Builds the batch posting report internal tx, choosing the V1 or V2 ABI by
 /// ArbOS version. V2 (ArbOS 50+) carries raw batch data stats and extra gas
 /// separately; V1 folds legacy gas cost and extra gas into one field.
@@ -276,9 +287,32 @@ pub fn build_batch_posting_report_tx(
     arbos_version: u64,
     report: &BatchPostingReportTransaction,
     message: &L1IncomingMessage,
-) -> ArbTransactionSigned {
+) -> Result<ArbTransactionSigned, BatchPostingReportError> {
+    // When stats are present they are authoritative: the legacy cost is
+    // recomputed from them, and a disagreeing stored value only logs.
+    let legacy_gas = match (&message.batch_data_stats, message.legacy_batch_gas_cost) {
+        (Some(stats), stored) => {
+            let computed = legacy_cost_for_stats(stats);
+            if let Some(stored) = stored
+                && stored != computed
+            {
+                tracing::error!(
+                    local = computed,
+                    legacy = stored,
+                    timestamp = report.batch_timestamp,
+                    "legacy gas doesn't fit local compute"
+                );
+            }
+            computed
+        }
+        (None, Some(stored)) => stored,
+        (None, None) => return Err(BatchPostingReportError::MissingGasData),
+    };
+
     let data = if arbos_version >= arbos_version::ARBOS_VERSION_50 {
-        let stats = message.batch_data_stats.unwrap_or_default();
+        let stats = message
+            .batch_data_stats
+            .ok_or(BatchPostingReportError::MissingDataStats)?;
         encode_batch_posting_report_v2(
             report.batch_timestamp,
             report.batch_poster,
@@ -289,7 +323,6 @@ pub fn build_batch_posting_report_tx(
             report.l1_base_fee_estimate,
         )
     } else {
-        let legacy_gas = message.legacy_batch_gas_cost.unwrap_or(0);
         let batch_data_gas = legacy_gas.saturating_add(report.extra_gas);
         encode_batch_posting_report(
             report.batch_timestamp,
@@ -299,7 +332,7 @@ pub fn build_batch_posting_report_tx(
             report.l1_base_fee_estimate,
         )
     };
-    create_internal_tx(chain_id, &data)
+    Ok(create_internal_tx(chain_id, &data))
 }
 
 // ---------------------------------------------------------------------------

@@ -1,21 +1,24 @@
 [package]
-name = "arb-mel"
-version.workspace = true
+name = "arb-inbox"
+authors.workspace = true
 edition.workspace = true
-rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
 
 [dependencies]
-# Internal crates
-arb-da-provider = { workspace = true }
+num_enum.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
 
 # Alloy
-alloy-primitives = { workspace = true, features = ["std"] }
-alloy-rlp = { workspace = true }
+alloy-primitives.workspace = true
+alloy-rlp.workspace = true
 
-# Common
-thiserror = { workspace = true }
-tracing = { workspace = true }
+# Internal
+arb-da-provider.workspace = true
+arbos-types.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt"] }

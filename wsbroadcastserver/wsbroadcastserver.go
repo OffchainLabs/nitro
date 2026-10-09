@@ -21,6 +21,7 @@ import (
 	"github.com/gobwas/ws/wsflate"
 	"github.com/mailru/easygo/netpoll"
 	"github.com/spf13/pflag"
+	"golang.org/x/net/http/httpguts"
 
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/metrics"
@@ -62,8 +63,10 @@ type BroadcasterConfig struct {
 	ClientTimeout      time.Duration           `koanf:"client-timeout" reload:"hot"` // reloaded value will affect all clients (next time the timeout is checked)
 	Queue              int                     `koanf:"queue"`
 	Workers            int                     `koanf:"workers"`
-	MaxSendQueue       int                     `koanf:"max-send-queue" reload:"hot"`  // reloaded value will affect only new connections
-	RequireVersion     bool                    `koanf:"require-version" reload:"hot"` // reloaded value will affect only future upgrades to websocket
+	MaxSendQueue       int                     `koanf:"max-send-queue" reload:"hot"`        // reloaded value will affect only new connections
+	RequireVersion     bool                    `koanf:"require-version" reload:"hot"`       // reloaded value will affect only future upgrades to websocket
+	ClientIPHeader     string                  `koanf:"client-ip-header" reload:"hot"`      // reloaded value will affect only future upgrades to websocket
+	ClientIPFromSocket bool                    `koanf:"client-ip-from-socket" reload:"hot"` // reloaded value will affect only future upgrades to websocket
 	LogConnect         bool                    `koanf:"log-connect"`
 	LogDisconnect      bool                    `koanf:"log-disconnect"`
 	EnableCompression  bool                    `koanf:"enable-compression" reload:"hot"`  // if reloaded to false will cause disconnection of clients with enabled compression on next broadcast
@@ -79,7 +82,34 @@ func (bc *BroadcasterConfig) Validate() error {
 	if !bc.EnableCompression && bc.RequireCompression {
 		return errors.New("require-compression cannot be true while enable-compression is false")
 	}
+	if bc.ClientIPFromSocket && bc.ClientIPHeader != "" {
+		return errors.New("client-ip-from-socket and client-ip-header are mutually exclusive")
+	}
+	if bc.ClientIPHeader != "" && !httpguts.ValidHeaderFieldName(bc.ClientIPHeader) {
+		return fmt.Errorf("client-ip-header %q is not a valid HTTP header name", bc.ClientIPHeader)
+	}
 	return nil
+}
+
+// parseClientIPHeader extracts the client IP from a trusted forwarding header,
+// taking the last (proxy-written) entry of a comma-separated list.
+// Unparseable, non-global-unicast, and private values are rejected rather
+// than falling back.
+func parseClientIPHeader(value string) (net.IP, error) {
+	values := strings.Split(value, ",")
+	entry := strings.TrimSpace(values[len(values)-1])
+	ip := net.ParseIP(entry)
+	if ip == nil {
+		// Some load balancers (e.g. Azure Application Gateway) write
+		// "ip:port" entries.
+		if host, _, err := net.SplitHostPort(entry); err == nil {
+			ip = net.ParseIP(host)
+		}
+	}
+	if ip == nil || !ip.IsGlobalUnicast() || ip.IsPrivate() {
+		return nil, fmt.Errorf("invalid client IP header value: %q", value)
+	}
+	return ip, nil
 }
 
 type BroadcasterConfigFetcher func() *BroadcasterConfig
@@ -98,6 +128,8 @@ func BroadcasterConfigAddOptions(prefix string, f *pflag.FlagSet) {
 	f.Int(prefix+".workers", DefaultBroadcasterConfig.Workers, "number of threads to reserve for HTTP to WS upgrade")
 	f.Int(prefix+".max-send-queue", DefaultBroadcasterConfig.MaxSendQueue, "maximum number of messages allowed to accumulate before client is disconnected")
 	f.Bool(prefix+".require-version", DefaultBroadcasterConfig.RequireVersion, "don't connect if client version not present")
+	f.String(prefix+".client-ip-header", DefaultBroadcasterConfig.ClientIPHeader, "HTTP header set by a trusted proxy from which to take the client IP for connection limiting, e.g. X-Forwarded-For; defaults to CF-Connecting-IP")
+	f.Bool(prefix+".client-ip-from-socket", DefaultBroadcasterConfig.ClientIPFromSocket, "take the client IP for connection limiting from the TCP socket address instead of a trusted proxy header; mutually exclusive with client-ip-header")
 	f.Bool(prefix+".log-connect", DefaultBroadcasterConfig.LogConnect, "log every client connect")
 	f.Bool(prefix+".log-disconnect", DefaultBroadcasterConfig.LogDisconnect, "log every client disconnect")
 	f.Bool(prefix+".enable-compression", DefaultBroadcasterConfig.EnableCompression, "enable per message deflate compression support")
@@ -123,6 +155,8 @@ var DefaultBroadcasterConfig = BroadcasterConfig{
 	Workers:            100,
 	MaxSendQueue:       4096,
 	RequireVersion:     false,
+	ClientIPHeader:     "",
+	ClientIPFromSocket: false,
 	LogConnect:         false,
 	LogDisconnect:      false,
 	EnableCompression:  false,
@@ -148,6 +182,8 @@ var DefaultTestBroadcasterConfig = BroadcasterConfig{
 	Workers:            100,
 	MaxSendQueue:       4096,
 	RequireVersion:     false,
+	ClientIPHeader:     "",
+	ClientIPFromSocket: false,
 	LogConnect:         false,
 	LogDisconnect:      false,
 	EnableCompression:  true,
@@ -225,6 +261,21 @@ func (s *WSBroadcastServer) StartWithHeader(ctx context.Context, header ws.Hands
 		return errors.New("broadcast server already started")
 	}
 
+	// Validate explicitly: the relay wires this config in directly without
+	// going through the node's config Validate chain.
+	startConfig := s.config()
+	if err := startConfig.Validate(); err != nil {
+		return err
+	}
+	switch {
+	case startConfig.ClientIPFromSocket:
+		log.Info("feed client IP detection using TCP socket address")
+	case startConfig.ClientIPHeader == "":
+		log.Info("feed client IP detection using trusted header", "header", HTTPHeaderCloudflareConnectingIP)
+	default:
+		log.Info("feed client IP detection using trusted header", "header", startConfig.ClientIPHeader)
+	}
+
 	s.clientManager.Start(ctx)
 
 	// handle incoming connection requests.
@@ -259,6 +310,13 @@ func (s *WSBroadcastServer) StartWithHeader(ctx context.Context, header ws.Hands
 		var feedClientVersionSeen bool
 		var connectingIP net.IP
 		var requestedSeqNum arbutil.MessageIndex
+		clientIPHeader := ""
+		if !config.ClientIPFromSocket {
+			clientIPHeader = HTTPHeaderCloudflareConnectingIP
+			if config.ClientIPHeader != "" {
+				clientIPHeader = textproto.CanonicalMIMEHeaderKey(config.ClientIPHeader)
+			}
+		}
 		upgrader := ws.Upgrader{
 			OnRequest: func(uri []byte) error {
 				if strings.Contains(string(uri), LivenessProbeURI) {
@@ -294,8 +352,16 @@ func (s *WSBroadcastServer) StartWithHeader(ctx context.Context, header ws.Hands
 						)
 					}
 					requestedSeqNum = arbutil.MessageIndex(num)
-				} else if headerName == HTTPHeaderCloudflareConnectingIP {
-					connectingIP = net.ParseIP(string(value))
+				} else if clientIPHeader != "" && headerName == clientIPHeader {
+					ip, err := parseClientIPHeader(string(value))
+					if err != nil {
+						log.Debug("rejecting feed connection with invalid client IP header", "err", err, "remoteAddr", conn.RemoteAddr())
+						return ws.RejectConnectionError(
+							ws.RejectionStatus(http.StatusBadRequest),
+							ws.RejectionReason(fmt.Sprintf("Invalid %s header", headerName)),
+						)
+					}
+					connectingIP = ip
 					log.Trace("Client IP parsed from header", "ip", connectingIP, "header", headerName, "value", string(value))
 				}
 
