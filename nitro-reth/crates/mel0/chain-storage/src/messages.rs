@@ -98,6 +98,10 @@ pub(crate) fn delayed_message<R: PreimageResolver>(
 }
 
 /// The keccak preimage of `hash`, checked to be `len` bytes when given.
+///
+/// Not hashed again: every `hash` comes from a proven accumulator or from a
+/// preimage under one, so as in `arb-chain-state`'s walk the lookup is
+/// content-addressed, and in the machine the oracle proves each read.
 fn resolve<R: PreimageResolver>(
     resolver: &mut R,
     what: &'static str,
