@@ -1,2 +1,2 @@
 ### Fixed
-- The data-streaming receiver drops an idle stream when its window ends, not up to a window later
+- The data-streaming receiver drops idle streams on time and no longer crashes on a conflicting chunk

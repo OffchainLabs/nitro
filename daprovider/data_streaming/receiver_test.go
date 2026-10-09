@@ -4,10 +4,12 @@
 package data_streaming
 
 import (
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/offchainlabs/nitro/util/testhelpers"
@@ -28,4 +30,21 @@ func TestDataStreaming_StoreDropsMessageOneWindowAfterLastChunk(t *testing.T) {
 
 	require.ErrorContains(t, store.addNewChunk(id, 1, []byte{1}), "unknown message")
 	require.Equal(t, int32(1), expirations.Load())
+}
+
+func TestDataStreaming_StoreAbortsConflictingChunksConcurrently(t *testing.T) {
+	store := newMessageStore(maxPendingMessages, messageCollectionExpiry, nil)
+
+	var wg sync.WaitGroup
+	for range maxPendingMessages {
+		wg.Go(func() {
+			id, err := store.registerNewMessage(1, timeout, 1, 1)
+			if !assert.NoError(t, err) {
+				return
+			}
+			assert.NoError(t, store.addNewChunk(id, 0, []byte{0}))
+			assert.ErrorContains(t, store.addNewChunk(id, 0, []byte{1}), "different chunk data")
+		})
+	}
+	wg.Wait()
 }

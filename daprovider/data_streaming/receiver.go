@@ -226,8 +226,8 @@ func (ms *messageStore) registerNewMessage(nChunks, timeout, chunkSize, totalSiz
 
 func (ms *messageStore) addNewChunk(id MessageId, chunkId uint64, chunk []byte) error {
 	ms.mutex.Lock()
+	defer ms.mutex.Unlock()
 	message, ok := ms.messages[id]
-	ms.mutex.Unlock()
 
 	if !ok {
 		return fmt.Errorf("unknown message(%d)", id)
