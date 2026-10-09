@@ -11,7 +11,8 @@ use alloy_consensus::BlockHeader;
 use alloy_primitives::B256;
 use alloy_rpc_types_eth::BlockNumberOrTag;
 use arbos::types::{
-    BatchDataStats, L1IncomingMessage, L1IncomingMessageHeader, MessageWithMetadata,
+    BatchDataStats, L1_MESSAGE_TYPE_INITIALIZE, L1IncomingMessage, L1IncomingMessageHeader,
+    MessageWithMetadata,
 };
 use base64::{
     Engine as _, alphabet,
@@ -232,7 +233,7 @@ where
         &self,
         msg_idx: u64,
         message: RpcMessageWithMetadata,
-        _message_for_prefetch: Option<RpcMessageWithMetadata>,
+        message_for_prefetch: Option<RpcMessageWithMetadata>,
     ) -> RpcResult<RpcMessageResult> {
         let block_num = self.message_index_to_block_number(msg_idx);
         let kind = message.message.header.kind;
@@ -241,7 +242,7 @@ where
         // Handle init message (Kind=11) — cache params, return genesis block.
         // The Init message does NOT produce a block. Its params are applied
         // during the first real block's execution.
-        if kind == 11 {
+        if kind == L1_MESSAGE_TYPE_INITIALIZE {
             let l2_msg = decode_l2_msg(&message.message.l2_msg).inspect_err(|err| {
                 warn!(target: "nitroexecution", msg_idx, block_num, kind, %err, "digestMessage failed to decode init message");
             })?;
@@ -277,9 +278,19 @@ where
             warn!(target: "nitroexecution", msg_idx, block_num, kind, %err, "digestMessage failed to decode L2 message");
         })?;
 
+        let next = message_for_prefetch
+            .filter(|next| next.message.header.kind != L1_MESSAGE_TYPE_INITIALIZE)
+            .and_then(|next| {
+                next.to_message_with_metadata()
+                    .inspect_err(|err| {
+                        debug!(target: "nitroexecution", msg_idx, %err, "not prefetching undecodable next message");
+                    })
+                    .ok()
+            });
+
         let result = self
             .block_producer
-            .produce_block(msg_idx, input)
+            .produce_block(msg_idx, input, next)
             .await
             .map_err(RpcError::from)
             .inspect_err(|err| {
@@ -327,7 +338,7 @@ where
             let input = wrapped.message.to_message_with_metadata()?;
             let produced = self
                 .block_producer
-                .produce_block(msg_idx, input)
+                .produce_block(msg_idx, input, None)
                 .await
                 .map_err(RpcError::from)?;
             results.push(RpcMessageResult {

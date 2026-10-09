@@ -39,7 +39,7 @@ runs:
     - name: Install LLVM link dependencies
       if: ${{ inputs.llvm == 'true' }}
       shell: bash
-      run: sudo apt-get update && sudo apt-get install -y libzstd-dev
+      run: '"${{ github.action_path }}/../../workflows/ci-apt-install.sh" libzstd-dev'
 
     - name: Install SP1 toolchain
       shell: bash

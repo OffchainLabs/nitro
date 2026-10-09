@@ -35,7 +35,7 @@ runs:
         app-private-key: ${{ inputs.app-private-key }}
     - name: Install build deps
       shell: bash
-      run: sudo apt-get update && sudo apt-get install -y build-essential clang libclang-dev cmake
+      run: '"${{ github.action_path }}/../../workflows/ci-apt-install.sh" build-essential clang libclang-dev cmake'
     - name: Build brotli static libs
       if: inputs.brotli == 'true'
       shell: bash
