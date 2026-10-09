@@ -146,7 +146,7 @@ func bootNode(h *L2Handle) {
 	ctx, cancel := context.WithCancel(b.ctx)
 	rb.stage(cancel)
 	stack, executionDB, consensusDB, blockchain := createBlockChain(
-		t, b.chainCfg, b.stackCfg, b.execCfg, b.initMsg, b.arbOSInit, &b.initData)
+		t, h.name, b.chainCfg, b.stackCfg, b.execCfg, b.initMsg, b.arbOSInit, &b.initData)
 	rb.stage(func() { cancel(); blockchain.Stop(); closeStack(h.name, stack) })
 
 	var parentChain *parent.ParentChain
@@ -246,6 +246,7 @@ func newL2Info(t *testing.T, chainConfig *params.ChainConfig, initData []func(*s
 // synthesizes the L2-only fake message; L1 topologies pass the real one.
 func createBlockChain(
 	t *testing.T,
+	name string,
 	chainConfig *params.ChainConfig,
 	stackCfg *node.Config,
 	execCfg *gethexec.Config,
@@ -264,7 +265,7 @@ func createBlockChain(
 	if err != nil {
 		t.Fatalf("node.New: %v", err)
 	}
-	rb.stage(func() { closeStack("l2", stack) })
+	rb.stage(func() { closeStack(name, stack) })
 
 	memory := stackCfg.DBEngine == env.MemoryDB
 	executionDB := rawdb.WrapDatabaseWithWasm(
