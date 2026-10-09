@@ -1419,6 +1419,7 @@ dependencies = [
  "reth-chainspec",
  "reth-cli",
  "reth-cli-commands",
+ "reth-cli-runner",
  "reth-cli-util",
  "reth-config",
  "reth-consensus",
