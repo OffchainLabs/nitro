@@ -31,6 +31,8 @@ pub use record::{
 };
 use revm::database::{BundleAccount, BundleState};
 
+use crate::Preimages;
+
 /// A header pinned to `state_root`, with a hash that matches its encoding.
 pub fn header_at(number: u64, state_root: B256) -> Header {
     let inner = alloy_consensus::Header {
@@ -241,6 +243,13 @@ impl StateFixture {
             storage_hash: self.storage_root(address),
             account_proof: self.state.proof_for(keccak256(address)),
             storage_proof,
+        }
+    }
+
+    pub fn record_all(&self, preimages: &mut Preimages) {
+        for account in &self.accounts {
+            let slots: Vec<B256> = account.storage.keys().copied().collect();
+            record_proof_node_preimages(preimages, &self.eip1186_response(account.address, &slots));
         }
     }
 

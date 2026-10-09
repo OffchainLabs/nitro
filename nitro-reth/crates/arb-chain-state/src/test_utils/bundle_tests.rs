@@ -8,12 +8,16 @@
 
 use alloy_primitives::{Address, B256, U256, keccak256};
 use revm::{
+    Database,
     database::BundleState,
     primitives::{KECCAK_EMPTY, StorageKey, StorageKeyMap, StorageValue},
     state::AccountInfo,
 };
 
-use crate::test_utils::{AccountFixture, StateFixture};
+use crate::{
+    BlockStateDb, Preimages,
+    test_utils::{AccountFixture, StateFixture, file_header},
+};
 
 const ALICE: Address = Address::repeat_byte(0xaa);
 const BOB: Address = Address::repeat_byte(0xbb);
@@ -141,6 +145,35 @@ fn a_destroyed_account_is_dropped() {
         StateFixture::from_bundle(&destroyed).state_root(),
         StateFixture::build(without_bob).state_root(),
         "an account the bundle destroyed reached the trie"
+    );
+}
+
+#[test]
+fn a_recorded_bundle_serves_every_read() {
+    let fixture = StateFixture::from_bundle(&bundle());
+    let mut preimages = Preimages::default();
+    fixture.record_all(&mut preimages);
+    let last = file_header(&mut preimages, 9, B256::ZERO, fixture.state_root());
+
+    let mut db = BlockStateDb::open(preimages, last).expect("open over the recorded fixture");
+
+    let alice = db.basic(ALICE).unwrap().expect("alice is in the trie");
+    assert_eq!(alice.nonce, 7);
+    assert_eq!(alice.balance, U256::from(1_000u64));
+
+    assert_eq!(db.storage(ALICE, SLOT_1).unwrap(), U256::from(11u64));
+    assert_eq!(db.storage(ALICE, SLOT_2).unwrap(), U256::from(22u64));
+
+    // Neither was named when recording, and both resolve by exclusion.
+    assert_eq!(
+        db.storage(ALICE, SLOT_CLEARED).unwrap(),
+        U256::ZERO,
+        "a cleared slot must read back zero, not fail"
+    );
+    assert_eq!(
+        db.basic(Address::repeat_byte(0xee)).unwrap(),
+        None,
+        "an account that was never in the bundle must prove absent"
     );
 }
 
