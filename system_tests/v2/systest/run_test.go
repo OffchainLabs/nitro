@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -467,5 +468,164 @@ func TestPostHookCtxErrorSuppression(t *testing.T) {
 	runPostHook(tb3, e3, func(*Env) error { return fmt.Errorf("stalled: %w", context.DeadlineExceeded) })
 	if tb3.errCount() != 1 {
 		t.Fatalf("deadline hook error must be reported, got %d", tb3.errCount())
+	}
+}
+
+func newEnvBuild(rt *recordingT, stopNodes func()) buildFunc {
+	return func(ctx context.Context, spec Spec, _ overrides) (*Env, func()) {
+		return newEnv(rt, ctx, spec), stopNodes
+	}
+}
+
+func TestEnvCleanupRunsInReverseBeforeTeardown(t *testing.T) {
+	rt := &recordingT{}
+	var order []string
+	item := scheduledTest{
+		Spec: Spec{Name: "X", Timeout: time.Minute},
+		Scenario: func(e *Env) {
+			for _, name := range []string{"first", "second", "third"} {
+				e.Cleanup(func() {
+					order = append(order, name)
+					if e.Ctx.Err() != nil {
+						order = append(order, "ctx canceled")
+					}
+				})
+			}
+		},
+		PostHooks: []Hook{func(*Env) error { order = append(order, "post-hook"); return nil }},
+	}
+	runOneWith(rt, item, newEnvBuild(rt, func() { order = append(order, "nodes") }))
+	want := []string{"post-hook", "third", "second", "first", "nodes"}
+	if !slices.Equal(order, want) {
+		t.Errorf("teardown order %v, want %v", order, want)
+	}
+	if rt.errCount() != 0 {
+		t.Errorf("unexpected errors: %v", rt.errors)
+	}
+}
+
+func TestEnvCleanupRunsAfterScenarioFailure(t *testing.T) {
+	rt := &recordingT{}
+	var order []string
+	item := scheduledTest{
+		Spec: Spec{Name: "X"},
+		Scenario: func(e *Env) {
+			e.Cleanup(func() { order = append(order, "cleanup") })
+			e.Require(errors.New("boom"))
+		},
+		PostHooks: []Hook{func(*Env) error { order = append(order, "post-hook"); return nil }},
+	}
+	runIsolated(func() {
+		runOneWith(rt, item, newEnvBuild(rt, func() { order = append(order, "nodes") }))
+	})
+	want := []string{"cleanup", "nodes"}
+	if !slices.Equal(order, want) {
+		t.Errorf("teardown order %v, want %v", order, want)
+	}
+	if rt.errCount() != 1 {
+		t.Errorf("want only the scenario's failure, got %d: %v", rt.errCount(), rt.errors)
+	}
+}
+
+func TestEnvCleanupFailuresStillRunTheRest(t *testing.T) {
+	rt := &recordingT{}
+	var order []string
+	item := scheduledTest{
+		Spec: Spec{Name: "X"},
+		Scenario: func(e *Env) {
+			e.Cleanup(func() { order = append(order, "ok") })
+			e.Cleanup(func() { order = append(order, "require"); e.Require(errors.New("first")) })
+			e.Cleanup(func() { order = append(order, "panic"); panic("cleanup boom") })
+			e.Cleanup(func() { order = append(order, "require again"); e.Require(errors.New("second")) })
+		},
+	}
+	runIsolated(func() {
+		runOneWith(rt, item, newEnvBuild(rt, func() { order = append(order, "nodes") }))
+	})
+	want := []string{"require again", "panic", "require", "ok", "nodes"}
+	if !slices.Equal(order, want) {
+		t.Errorf("teardown order %v, want %v", order, want)
+	}
+	if rt.errCount() != 3 {
+		t.Errorf("want one error per failed cleanup, got %d: %v", rt.errCount(), rt.errors)
+	}
+}
+
+func TestEnvCleanupRegisteredByGoroutineAndCleanup(t *testing.T) {
+	rt := &recordingT{}
+	var order []string
+	item := scheduledTest{
+		Spec: Spec{Name: "X", Timeout: time.Minute},
+		Scenario: func(e *Env) {
+			registered := make(chan struct{})
+			e.Go(func() error {
+				e.Cleanup(func() { order = append(order, "from env.Go") })
+				close(registered)
+				<-e.Ctx.Done()
+				return nil
+			})
+			<-registered
+			e.Cleanup(func() {
+				order = append(order, "outer")
+				e.Cleanup(func() { order = append(order, "nested") })
+			})
+		},
+	}
+	runOneWith(rt, item, newEnvBuild(rt, func() { order = append(order, "nodes") }))
+	want := []string{"outer", "nested", "from env.Go", "nodes"}
+	if !slices.Equal(order, want) {
+		t.Errorf("teardown order %v, want %v", order, want)
+	}
+	if rt.errCount() != 0 {
+		t.Errorf("unexpected errors: %v", rt.errors)
+	}
+}
+
+func TestEnvCleanupRegisteredAfterCleanupsRanRunsAtOnce(t *testing.T) {
+	rt := &recordingT{}
+	ran := false
+	item := scheduledTest{
+		Spec: Spec{Name: "X", Timeout: time.Minute},
+		Scenario: func(e *Env) {
+			e.Go(func() error {
+				<-e.Ctx.Done()
+				e.Cleanup(func() { ran = true })
+				return nil
+			})
+		},
+	}
+	runOneWith(rt, item, newEnvBuild(rt, func() {}))
+	if !ran {
+		t.Error("a cleanup registered after the cleanups ran never ran")
+	}
+	if rt.errCount() != 0 {
+		t.Errorf("unexpected errors: %v", rt.errors)
+	}
+}
+
+func TestEnvCleanupFailureCancelsCtx(t *testing.T) {
+	failures := map[string]func(*Env){
+		"assertion": func(e *Env) { e.Require(errors.New("boom")) },
+		"panic":     func(*Env) { panic("boom") },
+	}
+	for name, fail := range failures {
+		t.Run(name, func(t *testing.T) {
+			rt := &recordingT{}
+			var laterCtxErr error
+			item := scheduledTest{
+				Spec: Spec{Name: "X", Timeout: time.Minute},
+				Scenario: func(e *Env) {
+					e.Cleanup(func() { laterCtxErr = e.Ctx.Err() })
+					e.Cleanup(func() { fail(e) })
+				},
+			}
+			runIsolated(func() { runOneWith(rt, item, newEnvBuild(rt, func() {})) })
+			if laterCtxErr == nil {
+				t.Error("the cleanup after a failed one saw a live Ctx")
+			}
+			if rt.errCount() != 1 {
+				t.Errorf("want only the cleanup's failure, got %d: %v", rt.errCount(), rt.errors)
+			}
+		})
 	}
 }
