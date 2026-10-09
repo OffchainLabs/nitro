@@ -218,12 +218,10 @@ func testBasic(t *testing.T, messageSizeMean, messageSizeStdDev, concurrency int
 	ctx, streamer := prepareTestEnv(t, nil)
 
 	var wg sync.WaitGroup
-	for i := 0; i < concurrency; i++ {
+	for _, messageSize := range distinctMessageSizes(concurrency, messageSizeMean, messageSizeStdDev) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-
-			messageSize := int(rand.NormFloat64()*float64(messageSizeStdDev) + float64(messageSizeMean))
 
 			message := testhelpers.RandomizeSlice(make([]byte, messageSize))
 			result, err := streamer.StreamData(ctx, message, timeout)
@@ -232,6 +230,20 @@ func testBasic(t *testing.T, messageSizeMean, messageSizeStdDev, concurrency int
 		}()
 	}
 	wg.Wait()
+}
+
+// distinctMessageSizes draws n normally distributed sizes, none repeated. One signer starting two streams of
+// equal size in the same second signs identical start requests, and the receiver rejects the second as a replay.
+func distinctMessageSizes(n, mean, stdDev int) []int {
+	sizes := make([]int, 0, n)
+	for range n {
+		size := int(rand.NormFloat64()*float64(stdDev) + float64(mean))
+		for slices.Contains(sizes, size) {
+			size++
+		}
+		sizes = append(sizes, size)
+	}
+	return sizes
 }
 
 func prepareTestEnv(t *testing.T, onChunkInjection func(uint64) error) (context.Context, *DataStreamer[ProtocolResult]) {
