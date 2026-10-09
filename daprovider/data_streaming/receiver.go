@@ -209,14 +209,15 @@ func (ms *messageStore) registerNewMessage(nChunks, timeout, chunkSize, totalSiz
 		message.mutex.Lock()
 		lastUpdate := message.lastUpdateTime
 		message.mutex.Unlock()
-		if time.Since(lastUpdate) > ms.messageCollectionExpiry {
+		remaining := time.Until(lastUpdate.Add(ms.messageCollectionExpiry))
+		if remaining <= 0 {
 			if ms.expirationCallback != nil {
 				ms.expirationCallback(id)
 			}
 			delete(ms.messages, id)
 			return
 		}
-		time.AfterFunc(ms.messageCollectionExpiry, gcRoutine)
+		time.AfterFunc(remaining, gcRoutine)
 	}
 	go gcRoutine()
 
