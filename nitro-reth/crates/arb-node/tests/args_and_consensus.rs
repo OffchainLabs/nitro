@@ -20,6 +20,7 @@ fn rollup_args_defaults_to_non_sequencer() {
     let args: RollupArgs = RollupArgs::default();
     assert!(!args.sequencer);
     assert!(args.genesis.is_none());
+    assert!(args.parent_chain_url.is_none());
 }
 
 #[test]
@@ -45,6 +46,16 @@ fn rollup_args_parses_genesis_path() {
     assert_eq!(
         cli.rollup.genesis.as_deref(),
         Some(std::path::Path::new("genesis.json"))
+    );
+}
+
+#[test]
+fn rollup_args_parses_parent_chain_url() {
+    let cli = TestCli::try_parse_from(["test", "--parent-chain-url", "http://localhost:8545"])
+        .expect("parse");
+    assert_eq!(
+        cli.rollup.parent_chain_url.as_deref(),
+        Some("http://localhost:8545")
     );
 }
 

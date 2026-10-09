@@ -5,4 +5,5 @@
 
 pub mod arbcrypto;
 pub mod programs;
+pub mod wavm_inbox;
 pub mod wavmio;
