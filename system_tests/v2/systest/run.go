@@ -273,11 +273,11 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 // stopWithin reports whether cleanup returned within bound. A late
 // cleanup keeps running, because a goroutine can't be stopped.
 func stopWithin(t testing.TB, name string, bound time.Duration, cleanup func()) bool {
-	var gid atomic.Uint64
+	gidCh := make(chan uint64, 1)
 	// panicked carries the recovered panic and its stack, or "" for a clean return.
 	panicked := make(chan string, 1)
 	go func() {
-		gid.Store(goroutineID())
+		gidCh <- goroutineID()
 		defer func() {
 			if r := recover(); r != nil {
 				panicked <- fmt.Sprintf("%v\n%s", r, debug.Stack())
@@ -287,6 +287,8 @@ func stopWithin(t testing.TB, name string, bound time.Duration, cleanup func()) 
 		}()
 		cleanup()
 	}()
+	// Without the goroutine's ID, an abandoned teardown can't name its stack.
+	gid := <-gidCh
 	timer := time.NewTimer(bound) //nolint:forbidigo // bounds a teardown that may ignore every ctx
 	defer timer.Stop()
 	reportPanic := func(p string) {
@@ -315,7 +317,7 @@ func stopWithin(t testing.TB, name string, bound time.Duration, cleanup func()) 
 		path = fmt.Sprintf("not written: %v", err)
 	}
 	t.Errorf("teardown for %q did not finish within %v and its nodes are leaked; full goroutine dump: %s\nstuck teardown goroutine:\n%s",
-		name, bound, path, goroutineStack(stacks, gid.Load()))
+		name, bound, path, goroutineStack(stacks, gid))
 	go func() {
 		if p := <-panicked; p != "" {
 			log.Printf("systest: %q: abandoned teardown panicked %v after the bound: %s", name, time.Since(abandonedAt), p)
