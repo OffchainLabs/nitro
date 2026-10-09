@@ -126,7 +126,7 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 		closeL1Chain()
 	}
 	rb.stage(cleanup)
-	if nodeConfig.SeqCoordinator.Enable {
+	if overrides.coordinator != nil {
 		e.WaitForChosenSequencer(l2Handle)
 	}
 	becomeChainOwner(t, ctx, spec, l2Handle.Client, l2Handle.Info)
