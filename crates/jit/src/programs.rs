@@ -17,11 +17,8 @@
 //! The trampolines are generated from `replay.wasm`'s own import signatures
 //! rather than a hardcoded list, so a machine that adds or drops a `programs`
 //! entry point needs no change here. Four are explicit instead:
-//! `create_stylus_config` and `activate_v2`, which carry the chain's Stylus
-//! version the Stylus host store is started with, and `program_requires_prepare`
-//! and `program_prepare`, which the validation environment answers itself, as
-//! the proof machine's `user_host.wasm` does
-//! (`crates/wasm-libraries/user-host/src/link.rs`).
+//! - `create_stylus_config` and `activate_v2`, either of which triggers creating the bridge
+//! - `program_requires_prepare`` and `program_prepare`, which the validation environment answers itself
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -298,10 +295,7 @@ fn rpc(
 
 /// The bridge to the Stylus host store.
 ///
-/// Go's `activateProgram` and `CallProgramLoop` (`arbos/programs/wasm.go`)
-/// each carry the Stylus version in their first crossing, which is what starts
-/// it. A crossing with no bridge means a machine whose order differs, and
-/// fails the validation rather than running programs at a default version.
+/// must be already stated.
 fn bridge(env: &mut FunctionEnvMut<WasmEnv>) -> Result<Arc<StylusHostBridge>> {
     match &env.data().bridge {
         Some(bridge) => Ok(bridge.clone()),
