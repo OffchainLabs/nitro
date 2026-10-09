@@ -117,6 +117,10 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 	seqTxOpts, dataSigner := sequencerCredentials(ctx, l1.info)
 	e := newEnv(t, ctx, spec)
 	e.preBuilt = overrides.preBuilt
+	if overrides.coordinator != nil {
+		overrides.coordinator.writePriorities(e, coordinatorMembers(spec, overrides))
+		overrides.coordinator.join(e, nodeConfig, "l2")
+	}
 	l2Info := newL2Info(t, chainConfig, overrides.InitData)
 	l2Handle := &L2Handle{
 		ChainHandle:   ChainHandle{Info: l2Info, e: e, name: "l2"},
@@ -134,6 +138,9 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 		closeL1Chain()
 	}
 	rb.stage(cleanup)
+	if nodeConfig.SeqCoordinator.Enable {
+		e.WaitForChosenSequencer(l2Handle)
+	}
 	becomeChainOwner(t, ctx, spec, l2Handle.Client, l2Handle.Info)
 
 	l1Handle := &L1Handle{

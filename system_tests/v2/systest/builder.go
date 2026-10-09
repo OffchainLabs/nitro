@@ -65,6 +65,7 @@ type builder struct {
 	chainConfigOverrides []func(*params.ChainConfig)
 	followers            []followerSpec
 	preBuilds            []preBuilder
+	coordinator          *coordinatorSpec
 }
 
 func newBuilder() *builder {
@@ -128,6 +129,9 @@ func (b *builder) validate() {
 		if f.sequences && f.execClientOnly {
 			panic("systest: FollowerSequences conflicts with FollowerExecutionClientOnly, whose consensus has no sequencer")
 		}
+	}
+	if b.coordinator != nil && b.topology == TopologyL2Only {
+		panic("systest: WithSeqCoordinator requires a parent chain")
 	}
 	if b.fastConfirm != FastConfirmOff && b.topology != TopologyStakingValidation {
 		panic("systest: fast confirmation requires WithStakingValidation")
