@@ -797,16 +797,12 @@ func TestBroadcastClientReconnectsOnServerDisconnect(t *testing.T) {
 	}
 }
 
-func TestBroadcasterSendsCachedMessagesOnClientConnectFlaky(t *testing.T) {
+func TestBroadcasterSendsCachedMessagesOnClientConnect(t *testing.T) {
 	t.Parallel()
-	/* Uncomment to enable logging
-	glogger := log.NewGlogHandler(log.StreamHandler(os.Stderr, log.TerminalFormat(false)))
-	glogger.Verbosity(log.LvlTrace)
-	log.Root().SetHandler(glogger)
-	*/
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	settings := wsbroadcastserver.DefaultTestBroadcasterConfig
+	settings.Ping = 1 * time.Second
 
 	privateKey, err := crypto.GenerateKey()
 	Require(t, err)
@@ -825,120 +821,48 @@ func TestBroadcasterSendsCachedMessagesOnClientConnectFlaky(t *testing.T) {
 	Require(t, err)
 	err = b.BroadcastFeedMessages(feedMessage(t, b, 1))
 	Require(t, err)
+	awaitBacklogCount(t, b, 2, 10*time.Second)
 
-	var wg sync.WaitGroup
+	var clients []*accumulatingTransactionStreamer
+	var broadcastClients []*BroadcastClient
+	defer func() {
+		for _, broadcastClient := range broadcastClients {
+			broadcastClient.StopAndWait()
+		}
+	}()
 	for i := 0; i < 2; i++ {
-		wg.Add(1)
-		connectAndGetCachedMessages(ctx, b.ListenerAddr(), chainId, t, i, feedErrChan, &sequencerAddr, &wg)
+		ts := &accumulatingTransactionStreamer{}
+		broadcastClient, err := newTestBroadcastClient(DefaultTestConfig, b.ListenerAddr(), chainId, 0, ts, nil, feedErrChan, &sequencerAddr, t)
+		Require(t, err)
+		broadcastClient.Start(ctx)
+		broadcastClients = append(broadcastClients, broadcastClient)
+		clients = append(clients, ts)
 	}
+	for i, ts := range clients {
+		awaitSeqNum(t, ts, 1, feedErrChan, 10*time.Second)
+		var got []arbutil.MessageIndex
+		for _, msg := range ts.getMessages() {
+			got = append(got, msg.SequenceNumber)
+		}
+		if len(got) != 2 || got[0] != 0 || got[1] != 1 {
+			t.Fatalf("client %d: expected messages [0 1], got %v", i, got)
+		}
+	}
+
+	b.Confirm(0) // remove the first message we generated
+	awaitBacklogCount(t, b, 1, 2*time.Second)
+	b.Confirm(1)
+	awaitBacklogCount(t, b, 0, 2*time.Second)
 
 	select {
 	case err := <-feedErrChan:
-		t.Fatalf("Broadcaster error: %s\n", err.Error())
-	case <-time.After(10 * time.Millisecond):
+		t.Fatalf("feed error: %v", err)
+	default:
 	}
-	wg.Wait()
-
-	// give the above connections time to reconnect
-	time.Sleep(1 * time.Second)
-
-	// Confirmed Accumulator will also broadcast to the clients.
-	b.Confirm(0) // remove the first message we generated
-
-	updateTimer := time.NewTimer(2 * time.Second)
-	defer updateTimer.Stop()
-	for {
-		if b.GetCachedMessageCount() == 1 { // should have left the second message
-			break
-		}
-
-		select {
-		case <-updateTimer.C:
-			t.Fatal("confirmed accumulator did not get updated")
-		case err := <-feedErrChan:
-			t.Errorf("Broadcaster error: %s\n", err.Error())
-		default:
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-
-	b.Confirm(1)
-
-	updateTimer2 := time.NewTimer(2 * time.Second)
-	defer updateTimer2.Stop()
-	for {
-		if b.GetCachedMessageCount() == 0 { // should have left the second message
-			break
-		}
-
-		select {
-		case <-updateTimer2.C:
-			t.Fatal("cache did not get cleared")
-		default:
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-func connectAndGetCachedMessages(ctx context.Context, addr net.Addr, chainId uint64, t *testing.T, clientIndex int, feedErrChan chan error, sequencerAddr *common.Address, wg *sync.WaitGroup) {
-	ts := newDummyTransactionStreamer(chainId, nil)
-	broadcastClient, err := newTestBroadcastClient(
-		DefaultTestConfig,
-		addr,
-		chainId,
-		0,
-		ts,
-		nil,
-		feedErrChan,
-		sequencerAddr,
-		t,
-	)
-	Require(t, err)
-	broadcastClient.Start(ctx)
-
-	go func() {
-		defer wg.Done()
-		defer broadcastClient.StopAndWait()
-
-		gotMsg := false
-		// Wait for client to receive first item
-		timer := time.NewTimer(10 * time.Second)
-		defer timer.Stop()
-		select {
-		case receivedMsg := <-ts.messageReceiver:
-			t.Logf("client %d received first message: %v\n", clientIndex, receivedMsg)
-			gotMsg = true
-		case err := <-feedErrChan:
-			t.Errorf("client %d feed error: %v\n", clientIndex, err)
-		case <-timer.C:
-		case <-ctx.Done():
-		}
-		if !gotMsg {
-			t.Errorf("client %d did not receive first batch item\n", clientIndex)
-			return
-		}
-
-		gotMsg = false
-		// Wait for client to receive second item
-		timer2 := time.NewTimer(10 * time.Second)
-		defer timer2.Stop()
-		select {
-		case receivedMsg := <-ts.messageReceiver:
-			t.Logf("client %d received second message: %v\n", clientIndex, receivedMsg)
-			gotMsg = true
-		case err := <-feedErrChan:
-			t.Errorf("client %d feed error: %v\n", clientIndex, err)
-		case <-timer2.C:
-		case <-ctx.Done():
-		}
-		if !gotMsg {
-			t.Errorf("client %d did not receive second batch item\n", clientIndex)
-		}
-	}()
 }
 
 // awaitSeqNum waits until a message with the given sequence number arrives.
-func awaitSeqNum(t *testing.T, ts *accumulatingTransactionStreamer, seqNum arbutil.MessageIndex, timeout time.Duration) {
+func awaitSeqNum(t *testing.T, ts *accumulatingTransactionStreamer, seqNum arbutil.MessageIndex, errChan <-chan error, timeout time.Duration) {
 	t.Helper()
 	deadline := time.After(timeout)
 	for {
@@ -948,6 +872,8 @@ func awaitSeqNum(t *testing.T, ts *accumulatingTransactionStreamer, seqNum arbut
 			}
 		}
 		select {
+		case err := <-errChan:
+			t.Fatalf("feed error while waiting for message with sequence number %d: %v", seqNum, err)
 		case <-deadline:
 			t.Fatalf("timed out waiting for message with sequence number %d", seqNum)
 		case <-time.After(10 * time.Millisecond):
@@ -1094,7 +1020,7 @@ func TestBroadcasterRequestedSequenceNumber(t *testing.T) {
 			// comparison below deterministic. It also has to arrive at all: a
 			// client sent none of the backlog must still get what follows.
 			Require(t, b.BroadcastFeedMessages(feedMessage(t, b, sentinelSeqNum)))
-			awaitSeqNum(t, ts, sentinelSeqNum, 10*time.Second)
+			awaitSeqNum(t, ts, sentinelSeqNum, clientFeedErrChan, 10*time.Second)
 
 			expected := append(append([]uint64{}, tc.expectedFromBacklog...), sentinelSeqNum)
 			var got []uint64
