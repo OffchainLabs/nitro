@@ -20,15 +20,15 @@ import (
 	"github.com/offchainlabs/nitro/validator/mel0standin"
 )
 
-// TEMPORARY (NIT-5968): runs nitro-reth's MEL0 exit-early replay under the
-// arbitrator against the Go recorder's commitment. Skips unless the wasm from
-// `make build-mel0-standin-machine` is present.
+// TEMPORARY (NIT-5968): runs nitro-reth's MEL0 replay, which exits early to the
+// piggybacked end state, under the arbitrator against the Go recorder's
+// commitment. Skips unless the wasm from `make build-mel0-machine` is present.
 func TestMel0StandInReplaysTheCommittedEndState(t *testing.T) {
 	_, filename, _, _ := runtime.Caller(0)
 	machines := path.Join(path.Dir(filename), "../../target/machines")
-	wasm := path.Join(machines, "mel0-standin/replay.wasm")
+	wasm := path.Join(machines, "mel0/replay.wasm")
 	if _, err := os.Stat(wasm); err != nil {
-		t.Skipf("%s missing; run `make build-mel0-standin-machine`", wasm)
+		t.Skipf("%s missing; run `make build-mel0-machine`", wasm)
 	}
 	var libs []string
 	for _, lib := range []string{"forward", "soft-float", "wasi_stub", "host_io", "user_host", "arbcompress", "arbcrypto", "program_exec"} {
