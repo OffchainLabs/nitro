@@ -667,24 +667,8 @@ fn missing(what: &str, build_with: &str) -> Result<()> {
     Ok(())
 }
 
-/// Compiles the machine's library modules, or `None` when the artifacts have
-/// not been built.
-fn compile_libraries() -> Result<Option<crate::link::CompiledLibraries>> {
-    let dir = std::path::Path::new("../../target/machines/latest");
-    for name in ["user_host.wasm", "forward.wasm", "program_exec.wasm"] {
-        if !dir.join(name).exists() {
-            missing(name, "make build-replay-env")?;
-            return Ok(None);
-        }
-    }
-    Ok(Some(crate::link::CompiledLibraries::compile(
-        dir,
-        make_jit_store().engine().clone(),
-    )?))
-}
-
-/// Builds the Stylus host store at [`STYLUS_VERSION`], or `None` when the
-/// artifacts have not been built.
+/// Builds the Stylus host store, or `None` when the artifacts have not been
+/// built.
 ///
 /// `asms` maps module hash to the activated program artifact, standing in for
 /// what a validation input carries.
@@ -693,11 +677,17 @@ fn load_machine(
 ) -> Result<Option<Loaded>> {
     use wasmer::{Memory, MemoryType};
 
-    use crate::stylus_host::build_store;
+    use crate::{link::CompiledLibraries, stylus_host::build_store};
 
-    let Some(libraries) = compile_libraries()? else {
-        return Ok(None);
-    };
+    let dir = std::path::Path::new("../../target/machines/latest");
+    for name in ["user_host.wasm", "forward.wasm", "program_exec.wasm"] {
+        if !dir.join(name).exists() {
+            missing(name, "make build-replay-env")?;
+            return Ok(None);
+        }
+    }
+
+    let libraries = CompiledLibraries::compile(dir, make_jit_store().engine().clone())?;
     let mut host = build_store(&libraries, asms, Default::default(), STYLUS_VERSION)?;
 
     // Stands in for replay.wasm's memory. Under a cothread it lives in the
@@ -1003,59 +993,41 @@ fn new_program_links_and_meters() -> Result<()> {
 ///
 /// The replay store stays on this thread and holds `program_exec.wasm` plus a
 /// memory standing in for replay's. The Stylus host store — `user_host.wasm`,
-/// `forward.wasm` and the programs they run — lives on a cothread, started by
-/// `programs::start_bridge` as in the binary. Everything this thread asks of
-/// user_host is an RPC carrying a window onto its own memory, exactly as
-/// `programs` does it in the binary.
+/// `forward.wasm` and the programs they run — lives on a cothread. Everything
+/// this thread asks of user_host is an RPC carrying a window onto its own
+/// memory, exactly as `programs` does it in the binary.
 struct CothreadHarness {
     store: Store,
     memory: wasmer::Memory,
-    env: wasmer::FunctionEnv<crate::machine::WasmEnv>,
     program_exec: Instance,
+    bridge: std::sync::Arc<crate::bridge::StylusHostBridge>,
 }
 
 impl CothreadHarness {
-    /// Started at [`STYLUS_VERSION`], as the first version-carrying `programs`
-    /// call would start it.
     fn new(asms: std::collections::HashMap<arbutil::Bytes32, Vec<u8>>) -> Result<Option<Self>> {
-        let Some(mut m) = Self::unstarted(asms)? else {
-            return Ok(None);
-        };
-        m.start_bridge(STYLUS_VERSION)?;
-        Ok(Some(m))
-    }
-
-    /// The replay side alone: the cothread is not started, which is the
-    /// binary's state until a `programs` call carries the Stylus version.
-    fn unstarted(
-        asms: std::collections::HashMap<arbutil::Bytes32, Vec<u8>>,
-    ) -> Result<Option<Self>> {
         use std::sync::Arc;
 
         use wasmer::{FunctionEnv, Memory, MemoryType};
 
         use crate::machine::WasmEnv;
 
-        let Some(libraries) = compile_libraries()? else {
+        let Some(loaded) = load_machine(asms)? else {
             return Ok(None);
         };
-        let libraries = Arc::new(libraries);
+        let libraries = loaded.libraries;
+        let bridge = Arc::new(loaded.host.spawn()?);
 
-        // The replay store holds the same `WasmEnv` the binary uses, with the
-        // fields the loader fills pre-set: the memory to lend the cothread, the
-        // compiled libraries and the activated programs. Everything below is
-        // then the binary's own wiring rather than a copy of it.
+        // The replay store holds the same `WasmEnv` the binary uses, with the two fields
+        // `programs` reads pre-set: the memory to lend the cothread, and the
+        // cothread itself, already started. Everything below is then the
+        // binary's own wiring rather than a copy of it.
         let mut store = make_jit_store();
         let memory = Memory::new(&mut store, MemoryType::new(4, None, false))?;
         let env = FunctionEnv::new(&mut store, WasmEnv::default());
         {
             let data = env.as_mut(&mut store);
             data.memory = Some(memory.clone());
-            data.libraries = Some(libraries.clone());
-            data.module_asms = asms
-                .into_iter()
-                .map(|(hash, asm)| (hash, Arc::from(asm)))
-                .collect();
+            data.bridge = Some(bridge.clone());
         }
 
         let program_exec = crate::programs::instantiate_program_exec(&mut store, &env, &libraries)?;
@@ -1063,22 +1035,9 @@ impl CothreadHarness {
         Ok(Some(Self {
             store,
             memory,
-            env,
             program_exec,
+            bridge,
         }))
-    }
-
-    fn start_bridge(&mut self, version: u16) -> Result<()> {
-        let mut env = self.env.clone().into_mut(&mut self.store);
-        crate::programs::start_bridge(&mut env, version)?;
-        Ok(())
-    }
-
-    fn bridge(&self) -> Result<std::sync::Arc<crate::bridge::StylusHostBridge>> {
-        match &self.env.as_ref(&self.store).bridge {
-            Some(bridge) => Ok(bridge.clone()),
-            None => bail!("the cothread is not started"),
-        }
     }
 
     /// Calls a `program_exec` export, which runs on this thread.
@@ -1096,8 +1055,10 @@ impl DriveUserHost for CothreadHarness {
         // SAFETY: the memory is this thread's, and the call blocks this thread
         // until the cothread is done with the window. This is the same crossing
         // `programs::rpc` makes in the binary, through the same helper.
-        let bridge = self.bridge()?;
-        unsafe { bridge.call_lending_memory(&self.memory, &self.store, name, args) }
+        unsafe {
+            self.bridge
+                .call_lending_memory(&self.memory, &self.store, name, args)
+        }
     }
 
     fn write(&mut self, ptr: u32, bytes: &[u8]) -> Result<()> {

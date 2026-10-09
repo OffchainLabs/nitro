@@ -329,12 +329,6 @@ impl StylusHostStore {
         &self.user_host
     }
 
-    /// For tests that compare a program's behavior across versions on one
-    /// store.
-    pub(crate) fn set_stylus_version(&mut self, version: u16) {
-        self.store.set_stylus_version(version)
-    }
-
     /// Both halves at once, for the callers that build imports against this
     /// store and so need to borrow the arena and the handle together.
     pub(crate) fn parts(&mut self) -> (&mut Store, &FunctionEnv<StylusHostEnv>) {
