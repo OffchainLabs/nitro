@@ -185,7 +185,7 @@ func TestHashedAddressCheckerHeavy(t *testing.T) {
 	)
 }
 
-func newStoppableChecker(t *testing.T, workerCount, queueSize int) (*HashedAddressChecker, common.Address) {
+func newCheckerWithOneFilteredAddress(t *testing.T, workerCount, queueSize int) (*HashedAddressChecker, common.Address) {
 	t.Helper()
 	salt := uuid.New()
 	addrFiltered := common.HexToAddress("0xdead000000000000000000000000000000000001")
@@ -244,7 +244,7 @@ func TestHashedAddressCheckerLooksUpWhenNotRunning(t *testing.T) {
 	} {
 		for _, queueSize := range []int{0, 8192} {
 			t.Run(fmt.Sprintf("%s/queue%d", tc.name, queueSize), func(t *testing.T) {
-				checker, addrFiltered := newStoppableChecker(t, 4, queueSize)
+				checker, addrFiltered := newCheckerWithOneFilteredAddress(t, 4, queueSize)
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				tc.setup(ctx, checker)
@@ -272,7 +272,7 @@ func TestHashedAddressCheckerLooksUpWhenNotRunning(t *testing.T) {
 
 func TestHashedAddressCheckerCancelUnderLoad(t *testing.T) {
 	// One slot for 50 senders means most of them are blocked on the send when cancel arrives.
-	checker, addrFiltered := newStoppableChecker(t, 2, 1)
+	checker, addrFiltered := newCheckerWithOneFilteredAddress(t, 2, 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	checker.Start(ctx)
