@@ -101,9 +101,29 @@ func TestPreCheckTxChecksConditionsLast(t *testing.T) {
 		strictness uint
 		wantErr    error
 	}{
-		{"unfunded", unfunded, 0, 100_000, 0, TxPreCheckerStrictnessLikelyCompatible, core.ErrInsufficientFunds},
-		{"nonce too high", funded, 5, 100_000, 0, TxPreCheckerStrictnessFullValidation, core.ErrNonceTooHigh},
-		{"no gas for L1 data", funded, 0, 21_000, 1_000_000_000, TxPreCheckerStrictnessLikelyCompatible, core.ErrIntrinsicGas},
+		{
+			name:       "unfunded",
+			key:        unfunded,
+			gas:        100_000,
+			strictness: TxPreCheckerStrictnessLikelyCompatible,
+			wantErr:    core.ErrInsufficientFunds,
+		},
+		{
+			name:       "nonce too high",
+			key:        funded,
+			nonce:      5,
+			gas:        100_000,
+			strictness: TxPreCheckerStrictnessFullValidation,
+			wantErr:    core.ErrNonceTooHigh,
+		},
+		{
+			name:       "no gas for L1 data",
+			key:        funded,
+			gas:        21_000,
+			l1Price:    1_000_000_000,
+			strictness: TxPreCheckerStrictnessLikelyCompatible,
+			wantErr:    core.ErrIntrinsicGas,
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
