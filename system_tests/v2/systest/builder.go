@@ -172,10 +172,30 @@ func (b *builder) usesChainTipRecorder() bool {
 	return b.validates() && (b.chainTipRecorder || b.stateScheme.UnwrapOr("") == StateSchemePath)
 }
 
-func (b *builder) shouldSkip(sp scheduleParams) string {
+func (b *builder) shouldSkip(sp scheduleParams) (reason string, optedOut bool) {
+	optOut := b.optOutReason(sp)
+	// A conflict is reported first, because the opt-out's suggested fix wouldn't run the test.
+	if conflict := b.conflictReason(sp); conflict != "" {
+		return conflict, optOut != ""
+	}
+	return optOut, optOut != ""
+}
+
+// optOutReason is the skip a test asks for itself, unlike a conflict with the run's params.
+func (b *builder) optOutReason(sp scheduleParams) string {
 	if raceEnabled && b.skipOnRace {
 		return "skipped under -race"
 	}
+	if scheme := b.resolvedStateScheme(sp); scheme.IsSome() && slices.Contains(b.skipStateSchemes, scheme.Unwrap()) {
+		return fmt.Sprintf("incompatible with state scheme %q", scheme.Unwrap())
+	}
+	if sp.Quarantine == quarantineSkip && isQuarantined(b.name) {
+		return "quarantined as flaky; runs with -systest.flaky"
+	}
+	return ""
+}
+
+func (b *builder) conflictReason(sp scheduleParams) string {
 	if b.arbOS.IsSome() && sp.ArbOS.IsSome() && sp.ArbOS.Unwrap() != b.arbOS.Unwrap() {
 		return fmt.Sprintf("ArbOS %d conflicts with ArbOS pin %d", b.arbOS.Unwrap(), sp.ArbOS.Unwrap())
 	}
@@ -192,12 +212,6 @@ func (b *builder) shouldSkip(sp scheduleParams) string {
 	if b.dbEngine.IsSome() && sp.DBEngine.IsSome() && b.dbEngine.Unwrap() != sp.DBEngine.Unwrap() {
 		return fmt.Sprintf("db engine %q conflicts with db engine pin %q", b.dbEngine.Unwrap(), sp.DBEngine.Unwrap())
 	}
-	scheme := b.resolvedStateScheme(sp)
-	for _, s := range b.skipStateSchemes {
-		if scheme.IsSome() && scheme.Unwrap() == s {
-			return fmt.Sprintf("incompatible with state scheme %q", s)
-		}
-	}
 	if b.requiredL1Fork.IsSome() {
 		want := b.requiredL1Fork.Unwrap()
 		// An unresolvable L1 fork fails the test in createL1Chain. A skip would hide the bad
@@ -208,9 +222,6 @@ func (b *builder) shouldSkip(sp scheduleParams) string {
 	}
 	if !sp.categoryEnabled(b.category) {
 		return fmt.Sprintf("category %q not enabled", b.category)
-	}
-	if sp.Quarantine == quarantineSkip && isQuarantined(b.name) {
-		return "quarantined as flaky; runs with -systest.flaky"
 	}
 	return ""
 }
