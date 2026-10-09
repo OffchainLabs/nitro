@@ -206,6 +206,8 @@ func createL1Chain(t *testing.T, ctx context.Context, spec Spec) l1Chain {
 		Alloc:    alloc,
 		BaseFee:  big.NewInt(50 * params.GWei),
 		Coinbase: faucet,
+		// A nil map leaves the pin staleness check on for a custom geth binary.
+		GenesisOverrides: spec.l1GenesisOverrides,
 	})
 	return l1Chain{
 		info:       l1Info,
