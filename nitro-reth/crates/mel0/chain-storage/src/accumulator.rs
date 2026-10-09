@@ -201,7 +201,7 @@ mod tests {
         test_utils::{
             BRIDGE, DELAYED_ACCS, MEL_CONFIG, MISSING, SEQUENCER_ACCS, StateFixture, assert_proven,
             assert_slot_proven, bridge_fixture, config_fixture, header_at, keccak_bucket,
-            leaf_trie, record_header_preimage, record_proof_node_preimages, word,
+            leaf_trie, record_header_preimage, record_proof_node_preimages, sample_inbox, word,
         },
     };
 
@@ -583,5 +583,63 @@ mod tests {
         let mut reader = AccumulatorReader::open(&mut preimages, block_hash, BRIDGE).unwrap();
 
         assert_eq!(reader.batch_count().unwrap(), 9);
+    }
+
+    #[test]
+    fn reads_every_batch_and_delayed_message_back() {
+        let inbox = sample_inbox();
+        let (mut preimages, block_hash) = inbox.record();
+        let mut reader = AccumulatorReader::open(&mut preimages, block_hash, BRIDGE).unwrap();
+
+        for (n, batch) in inbox.batches.iter().enumerate() {
+            assert_eq!(&reader.sequencer_message(n as u64).unwrap(), batch);
+        }
+        for (i, msg) in inbox.delayed_messages.iter().enumerate() {
+            assert_eq!(&reader.delayed_message(i as u64).unwrap(), msg);
+        }
+    }
+
+    /// Past the end, the exclusion proof reads zero, and no message is there.
+    #[test]
+    fn a_message_past_the_end_is_not_found() {
+        let inbox = sample_inbox();
+        let (mut preimages, block_hash) = inbox.record();
+        let mut reader = AccumulatorReader::open(&mut preimages, block_hash, BRIDGE).unwrap();
+        let batches = inbox.batches.len() as u64;
+        let delayed = inbox.delayed_messages.len() as u64;
+
+        assert_eq!(
+            reader.sequencer_message(batches).unwrap_err(),
+            MessageReadError::BatchNotFound { index: batches }
+        );
+        assert_eq!(
+            reader.delayed_message(delayed).unwrap_err(),
+            MessageReadError::DelayedMessageNotFound { index: delayed }
+        );
+    }
+
+    /// Only a proven absence is a missing message.
+    #[test]
+    fn a_message_under_an_unprovable_accumulator_is_a_storage_error() {
+        let (mut preimages, block_hash) = sample_inbox().record();
+        let storage_root = AccumulatorReader::open(&mut preimages, block_hash, BRIDGE)
+            .unwrap()
+            .storage_root();
+        let bucket = preimages.get_mut(&PreimageType::Keccak256).unwrap();
+        assert!(bucket.remove(&storage_root).is_some());
+        let mut reader = AccumulatorReader::open(&mut preimages, block_hash, BRIDGE).unwrap();
+
+        assert!(matches!(
+            reader.sequencer_message(0),
+            Err(MessageReadError::Storage(
+                StorageReadError::SlotUnresolved { .. }
+            ))
+        ));
+        assert!(matches!(
+            reader.delayed_message(0),
+            Err(MessageReadError::Storage(
+                StorageReadError::SlotUnresolved { .. }
+            ))
+        ));
     }
 }

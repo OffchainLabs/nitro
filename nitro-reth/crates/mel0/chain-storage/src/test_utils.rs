@@ -215,3 +215,42 @@ impl InboxFixture {
 fn record_keccak_preimage(preimages: &mut Preimages, value: Vec<u8>) {
     record_preimage(preimages, PreimageType::Keccak256, keccak256(&value), value);
 }
+
+/// Three delayed messages, then batches reading none and two of them.
+pub fn sample_inbox() -> InboxFixture {
+    let mut inbox = InboxFixture::default();
+    for seq_num in 0..3 {
+        inbox.push_delayed_message(delayed_message_at(seq_num));
+    }
+    inbox.push_batch(batch_at(0, 0));
+    inbox.push_batch(batch_at(1, 2));
+    inbox
+}
+
+/// A delayed message's bytes, every field distinct so a transposed or
+/// dropped one cannot read back.
+pub fn delayed_message_at(seq_num: u64) -> Vec<u8> {
+    [
+        &[3u8][..],
+        Address::repeat_byte(0x11).into_word().as_slice(),
+        &(0x2222 + seq_num).to_be_bytes(),
+        &(0x3333 + seq_num).to_be_bytes(),
+        B256::from(U256::from(seq_num)).as_slice(),
+        B256::from(U256::from(0x4444)).as_slice(),
+        &[seq_num as u8, 0xde, 0xad, 0xbe, 0xef],
+    ]
+    .concat()
+}
+
+/// Batch `index`'s bytes: the 40-byte header, ending in `after_delayed`, then
+/// a payload.
+pub fn batch_at(index: u64, after_delayed: u64) -> Vec<u8> {
+    let mut data: Vec<u8> = [100, 200, 300, 400]
+        .map(|bound| bound + index)
+        .into_iter()
+        .chain([after_delayed])
+        .flat_map(u64::to_be_bytes)
+        .collect();
+    data.extend([index as u8, 0xab, 0xcd]);
+    data
+}

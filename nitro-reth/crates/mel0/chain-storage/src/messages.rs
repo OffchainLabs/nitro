@@ -233,10 +233,7 @@ mod tests {
     use arb_chain_state::Preimages;
 
     use super::*;
-    use crate::{
-        AccumulatorReader,
-        test_utils::{BRIDGE, InboxFixture, keccak_bucket},
-    };
+    use crate::test_utils::{InboxFixture, delayed_message_at, keccak_bucket, sample_inbox};
 
     // `testMessage(3)` in `arbnode/mel/preimage_test.go`, as Go writes it out.
 
@@ -265,58 +262,8 @@ mod tests {
     const DELAYED_ACC: B256 =
         b256!("13e2aa9b264adbc6d5c446738617fbce9dd0962ee6c25223347a9c8b9bd9e17b");
 
-    /// A delayed message's bytes, every field distinct so a transposed or
-    /// dropped one cannot read back.
-    fn delayed_message_at(seq_num: u64) -> Vec<u8> {
-        [
-            &[3u8][..],
-            B256::left_padding_from(Address::repeat_byte(0x11).as_slice()).as_slice(),
-            &(0x2222 + seq_num).to_be_bytes(),
-            &(0x3333 + seq_num).to_be_bytes(),
-            B256::from(U256::from(seq_num)).as_slice(),
-            B256::from(U256::from(0x4444)).as_slice(),
-            &[seq_num as u8, 0xde, 0xad, 0xbe, 0xef],
-        ]
-        .concat()
-    }
-
-    fn batch_at(index: u64, after_delayed: u64) -> Vec<u8> {
-        let mut data: Vec<u8> = [100, 200, 300, 400]
-            .map(|bound| bound + index)
-            .into_iter()
-            .chain([after_delayed])
-            .flat_map(u64::to_be_bytes)
-            .collect();
-        data.extend([index as u8, 0xab, 0xcd]);
-        data
-    }
-
-    /// Three delayed messages, then batches reading none and two of them.
-    fn inbox() -> InboxFixture {
-        let mut inbox = InboxFixture::default();
-        for i in 0..3 {
-            inbox.push_delayed_message(delayed_message_at(i));
-        }
-        inbox.push_batch(batch_at(0, 0));
-        inbox.push_batch(batch_at(1, 2));
-        inbox
-    }
-
-    type Read = fn(&mut AccumulatorReader<&mut Preimages>) -> MessageReadError;
-
-    #[test]
-    fn reads_every_batch_and_delayed_message_back() {
-        let inbox = inbox();
-        let (mut preimages, block_hash) = inbox.record();
-        let mut reader = AccumulatorReader::open(&mut preimages, block_hash, BRIDGE).unwrap();
-
-        for (n, batch) in inbox.batches.iter().enumerate() {
-            assert_eq!(&reader.sequencer_message(n as u64).unwrap(), batch);
-        }
-        for (i, msg) in inbox.delayed_messages.iter().enumerate() {
-            assert_eq!(&reader.delayed_message(i as u64).unwrap(), msg);
-        }
-    }
+    /// One read through the plain functions, over the sample inbox's preimages.
+    type Read = fn(&mut Preimages, &InboxFixture) -> MessageReadError;
 
     #[test]
     fn follows_the_layouts_go_records() {
@@ -374,34 +321,33 @@ mod tests {
         );
     }
 
+    /// A real accumulator is a keccak hash, so zero marks an index past the end.
     #[test]
-    fn an_index_past_the_end_is_not_found() {
-        let inbox = inbox();
-        let (mut preimages, block_hash) = inbox.record();
-        let mut reader = AccumulatorReader::open(&mut preimages, block_hash, BRIDGE).unwrap();
-        let batches = inbox.batches.len() as u64;
-        let delayed = inbox.delayed_messages.len() as u64;
+    fn a_zero_accumulator_is_past_the_end() {
+        let mut preimages = Preimages::new();
 
         assert_eq!(
-            reader.sequencer_message(batches).unwrap_err(),
-            MessageReadError::BatchNotFound { index: batches }
+            sequencer_message(&mut preimages, 4, B256::ZERO).unwrap_err(),
+            MessageReadError::BatchNotFound { index: 4 }
         );
         assert_eq!(
-            reader.delayed_message(delayed).unwrap_err(),
-            MessageReadError::DelayedMessageNotFound { index: delayed }
+            delayed_message(&mut preimages, 4, B256::ZERO).unwrap_err(),
+            MessageReadError::DelayedMessageNotFound { index: 4 }
         );
     }
 
     #[test]
     fn a_missing_preimage_is_reported_with_its_hash() {
-        let inbox = inbox();
-        let (preimages, block_hash) = inbox.record();
-        let bucket = keccak_bucket(&preimages);
+        let inbox = sample_inbox();
+        let bucket = keccak_bucket(&inbox.message_preimages);
         let message_hash = DelayedAccPreimage::decode(&bucket[&inbox.delayed_accs[2]]).message_hash;
         let message_data_hash =
             DelayedMessageHashPreimage::decode(&bucket[&message_hash]).data_hash;
-        let batch: Read = |reader| reader.sequencer_message(1).unwrap_err();
-        let delayed: Read = |reader| reader.delayed_message(2).unwrap_err();
+        let batch: Read = |preimages, inbox| {
+            sequencer_message(preimages, 1, inbox.sequencer_accs[1]).unwrap_err()
+        };
+        let delayed: Read =
+            |preimages, inbox| delayed_message(preimages, 2, inbox.delayed_accs[2]).unwrap_err();
 
         for (what, hash, read) in [
             ("batch accumulator", inbox.sequencer_accs[1], batch),
@@ -410,13 +356,12 @@ mod tests {
             ("message hash", message_hash, delayed),
             ("message data hash", message_data_hash, delayed),
         ] {
-            let mut preimages = preimages.clone();
+            let mut preimages = inbox.message_preimages.clone();
             let bucket = preimages.get_mut(&PreimageType::Keccak256).unwrap();
             assert!(bucket.remove(&hash).is_some(), "{what} was recorded");
-            let mut reader = AccumulatorReader::open(&mut preimages, block_hash, BRIDGE).unwrap();
 
             assert_eq!(
-                read(&mut reader),
+                read(&mut preimages, &inbox),
                 MessageReadError::Unresolved {
                     what,
                     hash,
@@ -432,13 +377,16 @@ mod tests {
     /// Lookups are by hash alone, so a short or long preimage is served as is.
     #[test]
     fn a_preimage_of_the_wrong_length_is_rejected() {
-        let inbox = inbox();
-        let (preimages, block_hash) = inbox.record();
-        let message_hash =
-            DelayedAccPreimage::decode(&keccak_bucket(&preimages)[&inbox.delayed_accs[0]])
-                .message_hash;
-        let batch: Read = |reader| reader.sequencer_message(0).unwrap_err();
-        let delayed: Read = |reader| reader.delayed_message(0).unwrap_err();
+        let inbox = sample_inbox();
+        let message_hash = DelayedAccPreimage::decode(
+            &keccak_bucket(&inbox.message_preimages)[&inbox.delayed_accs[0]],
+        )
+        .message_hash;
+        let batch: Read = |preimages, inbox| {
+            sequencer_message(preimages, 0, inbox.sequencer_accs[0]).unwrap_err()
+        };
+        let delayed: Read =
+            |preimages, inbox| delayed_message(preimages, 0, inbox.delayed_accs[0]).unwrap_err();
 
         for (what, hash, want, read) in [
             ("batch accumulator", inbox.sequencer_accs[0], 96, batch),
@@ -446,14 +394,12 @@ mod tests {
             ("message hash", message_hash, 133, delayed),
         ] {
             for len in [want - 1, want + 1] {
-                let mut preimages = preimages.clone();
+                let mut preimages = inbox.message_preimages.clone();
                 let bucket = preimages.get_mut(&PreimageType::Keccak256).unwrap();
                 bucket.get_mut(&hash).unwrap().resize(len, 0);
-                let mut reader =
-                    AccumulatorReader::open(&mut preimages, block_hash, BRIDGE).unwrap();
 
                 assert_eq!(
-                    read(&mut reader),
+                    read(&mut preimages, &inbox),
                     MessageReadError::WrongLength {
                         what,
                         hash,
@@ -469,41 +415,14 @@ mod tests {
     fn a_delayed_message_must_carry_its_own_index() {
         let mut inbox = InboxFixture::default();
         inbox.push_delayed_message(delayed_message_at(5));
-        let (mut preimages, block_hash) = inbox.record();
-        let mut reader = AccumulatorReader::open(&mut preimages, block_hash, BRIDGE).unwrap();
 
         assert_eq!(
-            reader.delayed_message(0).unwrap_err(),
+            delayed_message(&mut inbox.message_preimages, 0, inbox.delayed_accs[0]).unwrap_err(),
             MessageReadError::WrongSequenceNumber {
                 index: 0,
                 seq_num: U256::from(5)
             }
         );
-    }
-
-    /// Only a proven absence is a missing message.
-    #[test]
-    fn an_unprovable_accumulator_is_a_storage_error() {
-        let (mut preimages, block_hash) = inbox().record();
-        let storage_root = AccumulatorReader::open(&mut preimages, block_hash, BRIDGE)
-            .unwrap()
-            .storage_root();
-        let bucket = preimages.get_mut(&PreimageType::Keccak256).unwrap();
-        assert!(bucket.remove(&storage_root).is_some());
-        let mut reader = AccumulatorReader::open(&mut preimages, block_hash, BRIDGE).unwrap();
-
-        assert!(matches!(
-            reader.sequencer_message(0),
-            Err(MessageReadError::Storage(
-                StorageReadError::SlotUnresolved { .. }
-            ))
-        ));
-        assert!(matches!(
-            reader.delayed_message(0),
-            Err(MessageReadError::Storage(
-                StorageReadError::SlotUnresolved { .. }
-            ))
-        ));
     }
 
     #[test]
