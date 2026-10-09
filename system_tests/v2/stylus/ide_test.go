@@ -20,6 +20,8 @@ func TestActivationGas(t *testing.T) { systest.RunScenarios(t, activationGasTest
 
 func TestCallDepth(t *testing.T) { systest.RunScenarios(t, callDepthTests) }
 
+func TestCalls(t *testing.T) { systest.RunScenarios(t, callsTests) }
+
 func TestFragmentLimits(t *testing.T) { systest.RunScenarios(t, fragmentLimitTests) }
 
 func TestFragments(t *testing.T) { systest.RunScenarios(t, fragmentTests) }
