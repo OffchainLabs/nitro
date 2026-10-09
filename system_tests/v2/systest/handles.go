@@ -236,6 +236,8 @@ type L2Handle struct {
 	stopMu sync.Mutex
 	// stop is nil once the node is stopped.
 	stop func()
+
+	parentOfL3 bool
 }
 
 // Stop shuts the node down and leaves its data directory and the parent chain in

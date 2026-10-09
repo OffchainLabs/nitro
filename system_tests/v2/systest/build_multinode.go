@@ -70,14 +70,18 @@ func followersFor(spec Spec, declared []followerSpec) []followerParams {
 		out = append(out, followerParams{validatorAccount: "Validator2", strategy: "ResolveNodes", spec: followerSpec{validates: true}})
 	}
 	for i := range out {
-		out[i].name = "follower"
-		if i > 0 {
-			out[i].name = fmt.Sprintf("follower%d", i+1)
-		}
+		out[i].name = followerName("follower", i)
 		out[i].external = spec.FollowerExec != ""
 		out[i].stakes = spec.Topology == TopologyStakingValidation
 	}
 	return out
+}
+
+func followerName(prefix string, i int) string {
+	if i == 0 {
+		return prefix
+	}
+	return fmt.Sprintf("%s%d", prefix, i+1)
 }
 
 // buildFollowerNode spins a follower of seq that reads seq's batches from its

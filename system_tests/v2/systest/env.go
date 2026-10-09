@@ -55,6 +55,11 @@ type Env struct {
 	// L1 is the parent chain handle. Nil for TopologyL2Only scenarios. L1.Info
 	// has funded Faucet, RollupOwner, Sequencer, Validator, and User accounts.
 	L1 *L1Handle
+	// L3 is the L3 sequencer, whose parent chain is L2. Nil unless WithL3. L3.Info
+	// starts with Owner and Faucet, and Owner is not a chain owner.
+	L3 *L2Handle
+	// L3Followers are the WithL3Follower handles.
+	L3Followers []*L2Handle
 	// Spec holds the settings this run uses. Its ArbOSVersion and DBEngine are None
 	// unless the test, a flag, or a matrix cell sets them, and None means the default.
 	Spec Spec

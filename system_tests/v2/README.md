@@ -171,6 +171,7 @@ they are used.
 | `ctx`, `cancel`, `builder.Build(t)`, `cleanup()`, `t.Parallel()` | delete; use `env.Ctx` |
 | `DefaultConfig(t, true)` | `WithL1()` |
 | `builder.Build2ndNode(...)` | `WithMultiNode()`, `env.Follower()` |
+| `builder.BuildL3OnL2(t)`, `builder.Build2ndNodeOnL3(...)`, `builder.L3Info`, `builder.L3` | `WithL3()`, `WithL3Follower()`, `env.L3.Info`, `env.L3`, `env.L3Followers` |
 | `builder.WithTakeOwnership(false)`, `builder.takeOwnership = false` | `WithoutChainOwner()` |
 | `builder.execConfig`, `nodeConfig`, `chainConfig`, `l2StackConfig` | `WithExecConfigOverride`, `WithNodeConfigOverride`, `WithChainConfigOverride`, `WithStackConfigOverride` |
 | `WithArbOSVersion`, `RequireScheme`, `WithDatabase` | `WithArbOS`, `WithStateScheme`, `WithDBEngine` |

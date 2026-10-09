@@ -198,3 +198,14 @@ func TestRestartRejectsInMemoryDatabases(t *testing.T) {
 		t.Fatalf("restartable = %v, want the in-memory error", err)
 	}
 }
+
+func TestRestartRejectsTheL2UnderAnL3(t *testing.T) {
+	h := &L2Handle{
+		ChainHandle: ChainHandle{e: &Env{}, name: "l2"},
+		boot:        &nodeBoot{stackCfg: &node.Config{}},
+		parentOfL3:  true,
+	}
+	if err := h.restartable(); err == nil || !strings.Contains(err.Error(), "WithL3") {
+		t.Fatalf("restartable = %v, want the WithL3 error", err)
+	}
+}

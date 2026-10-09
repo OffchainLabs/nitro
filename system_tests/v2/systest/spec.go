@@ -110,6 +110,8 @@ type Spec struct {
 	DBEngine     containers.Option[DBEngine]
 	Category     string
 	Topology     Topology
+	// L3 builds an L3 sequencer on the L2 (WithL3).
+	L3 bool
 	// Timeout is the per-scenario wall-clock backstop. 0 = use the runner default.
 	Timeout time.Duration
 	// Exclusive runs the test with no other scheduled test running.

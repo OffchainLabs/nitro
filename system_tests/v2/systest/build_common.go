@@ -54,11 +54,21 @@ type overrides struct {
 	InitData    []func(*statetransfer.ArbosInitializationInfo)
 	ChainConfig []func(*params.ChainConfig)
 	Followers   []followerSpec
+	L3Followers []followerSpec
 }
 
-// buildNode constructs the node layout selected by spec.Topology and returns the
-// scenario Env plus a cleanup the runner owns.
+// buildNode constructs the node layout selected by spec.Topology and spec.L3,
+// and returns the scenario Env plus a cleanup the runner owns.
 func buildNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides) (*Env, func()) {
+	t.Helper()
+	env, cleanup := buildTopology(t, ctx, spec, overrides)
+	if spec.L3 {
+		cleanup = buildL3(t, ctx, spec, overrides, env, cleanup)
+	}
+	return env, cleanup
+}
+
+func buildTopology(t *testing.T, ctx context.Context, spec Spec, overrides overrides) (*Env, func()) {
 	t.Helper()
 	switch spec.Topology {
 	case TopologyL2Only:
