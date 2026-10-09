@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"math/big"
 	"strings"
 	"testing"
@@ -30,6 +31,10 @@ import (
 	"github.com/offchainlabs/nitro/util/colors"
 	"github.com/offchainlabs/nitro/util/testhelpers"
 )
+
+func watFile(name string) string {
+	return fmt.Sprintf("../crates/stylus/tests/%v.wat", name)
+}
 
 func transientStorageTest(t *testing.T, jit bool, builderOpts ...func(*NodeBuilder)) {
 	builder, auth, cleanup := setupProgramTest(t, jit, builderOpts...)

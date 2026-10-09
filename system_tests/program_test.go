@@ -330,10 +330,6 @@ func rustFile(name string) string {
 	return fmt.Sprintf("../crates/stylus/tests/target/wasm32-unknown-unknown/release/%v.wasm", name)
 }
 
-func watFile(name string) string {
-	return fmt.Sprintf("../crates/stylus/tests/%v.wat", name)
-}
-
 func waitForSequencer(t *testing.T, builder *NodeBuilder, block uint64) {
 	t.Helper()
 	msgIndex, err := arbutil.BlockNumberToMessageIndex(block, 0)
