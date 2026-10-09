@@ -53,7 +53,7 @@ func registerFlags(fs *flag.FlagSet) cliFlags {
 
 		dryRun: fs.Bool("systest.dry-run", false, "print each scheduled run with its weight, settings, and skip reason, then exit without running"),
 
-		testTimeout: fs.Duration("systest.test-timeout", defaultTestTimeout, "time limit for each scenario, to stop a hang (0 = none). Keep it below go test's -timeout so a hang fails one test instead of the whole binary"),
+		testTimeout: fs.Duration("systest.test-timeout", defaultTestTimeout, fmt.Sprintf("time limit for each scenario, to stop a hang (0 = none, which also lifts the %v teardown bound). Keep it at least %v below go test's -timeout so a hang fails one test instead of the whole binary", teardownTimeout, teardownTimeout)),
 	}
 }
 
