@@ -16,10 +16,11 @@ log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 
 for attempt in $(seq 1 "$attempts"); do
+    # A failed log write mustn't replace apt's status under pipefail.
     {
         sudo timeout --kill-after=10 "$timeout_secs" apt-get update &&
             sudo apt-get install -y --no-upgrade "$@"
-    } 2>&1 | tee "$log" && exit
+    } 2>&1 | { tee "$log" || true; } && exit
     status=$?
     case $status in
         # timeout exits 124 after its TERM and 137 after its KILL.
