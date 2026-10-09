@@ -5,12 +5,14 @@ package systest
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/params/forks"
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/execution/gethexec"
@@ -391,6 +393,26 @@ func WithL1() TestOption {
 	}
 }
 
+// WithL1GenesisOverrides merges overrides into the external L1's genesis chain
+// config, on top of the preset's forkScheduleOverrides in l1-forks.json. The
+// test wins per key, and a nil value deletes the key. Later calls win per key
+// too. Panics on an L2-only test.
+func WithL1GenesisOverrides(overrides map[string]any) TestOption {
+	return func(b *builder) {
+		if b.l1GenesisOverrides == nil {
+			b.l1GenesisOverrides = map[string]any{}
+		}
+		maps.Copy(b.l1GenesisOverrides, overrides)
+	}
+}
+
+// RequireL1Fork skips the test unless NITRO_TEST_L1_FORK selects fork's preset.
+// Panics on an L2-only test. When the L1 fork can't be resolved, the test
+// runs and fails when it builds the L1.
+func RequireL1Fork(fork forks.Fork) TestOption {
+	return func(b *builder) { b.requiredL1Fork = containers.Some(fork) }
+}
+
 // WithMultiNode builds an L1 + sequencer L2 plus a follower L2 syncing
 // via L1 (env.Followers()), configured by opts. Each call adds another follower,
 // in env.L2Followers order. Panics if combined with another topology option.
@@ -454,22 +476,33 @@ func FollowerSequences() FollowerOption {
 	return func(s *followerSpec) { s.sequences = true }
 }
 
-// FollowerValidates runs block validation (JIT) on this follower. WithValidation
+// FollowerValidates runs block validation on this follower. WithValidation
 // validates on the sequencer only.
 func FollowerValidates() FollowerOption {
 	return func(s *followerSpec) { s.validates = true }
 }
 
-// WithValidation enables block validation (JIT) for this test. Requires a
-// topology with a parent chain, and panics without one. Validation runs after
-// the scenario returns and needs the hash state scheme, so a path scheme from a
-// flag or matrix cell skips the test.
+// WithValidation enables block validation for this test, with JIT unless
+// WithArbitratorValidation is also set. Requires a topology with a parent chain,
+// and panics without one. Validation runs after the scenario returns and needs
+// the hash state scheme, so a path scheme from a flag or matrix cell skips the test.
 func WithValidation() TestOption {
 	return func(b *builder) {
 		if b.validation {
 			panic("systest: WithValidation applied twice")
 		}
 		b.validation = true
+	}
+}
+
+// WithArbitratorValidation makes every validating node in this test run the arbitrator
+// instead of JIT. Panics unless the test validates.
+func WithArbitratorValidation() TestOption {
+	return func(b *builder) {
+		if b.validator == validatorArbitrator {
+			panic("systest: WithArbitratorValidation applied twice")
+		}
+		b.validator = validatorArbitrator
 	}
 }
 

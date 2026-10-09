@@ -29,10 +29,21 @@ pub struct ArbChainSpec {
     arbitrum: ArbitrumChainConfig,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ParentChainGenesis {
+    pub(crate) parent_chain_id: u64,
+    pub(crate) bridge: Address,
+    pub(crate) deployed_at: u64,
+    pub(crate) has_genesis_state: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ArbChainSpecInner {
     Resolved(Box<ChainSpec>),
-    Pending(Box<ChainConfig>),
+    Pending {
+        chain_config: Box<ChainConfig>,
+        parent_chain_genesis: ParentChainGenesis,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -229,10 +240,16 @@ impl ArbChainSpec {
         })
     }
 
-    pub(crate) fn pending(chain_config: ChainConfig) -> eyre::Result<Self> {
+    pub(crate) fn pending(
+        chain_config: ChainConfig,
+        parent_chain_genesis: ParentChainGenesis,
+    ) -> eyre::Result<Self> {
         let arbitrum = ArbitrumChainConfig::from_chain_config(&chain_config)?;
         Ok(Self {
-            inner: ArbChainSpecInner::Pending(Box::new(chain_config)),
+            inner: ArbChainSpecInner::Pending {
+                chain_config: Box::new(chain_config),
+                parent_chain_genesis,
+            },
             arbitrum,
         })
     }
@@ -257,13 +274,23 @@ impl ArbChainSpec {
     }
 
     pub fn is_pending(&self) -> bool {
-        matches!(self.inner, ArbChainSpecInner::Pending(_))
+        matches!(self.inner, ArbChainSpecInner::Pending { .. })
     }
 
     pub(crate) fn chain_config(&self) -> &ChainConfig {
         match &self.inner {
             ArbChainSpecInner::Resolved(chain_spec) => &chain_spec.genesis.config,
-            ArbChainSpecInner::Pending(chain_config) => chain_config,
+            ArbChainSpecInner::Pending { chain_config, .. } => chain_config,
+        }
+    }
+
+    pub(crate) fn parent_chain_genesis(&self) -> Option<&ParentChainGenesis> {
+        match &self.inner {
+            ArbChainSpecInner::Pending {
+                parent_chain_genesis,
+                ..
+            } => Some(parent_chain_genesis),
+            ArbChainSpecInner::Resolved(_) => None,
         }
     }
 
@@ -290,7 +317,7 @@ impl ArbChainSpec {
     fn resolved_chain_spec(&self) -> &ChainSpec {
         match &self.inner {
             ArbChainSpecInner::Resolved(chain_spec) => chain_spec,
-            ArbChainSpecInner::Pending(_) => {
+            ArbChainSpecInner::Pending { .. } => {
                 panic!("chain-info must be resolved before the chain spec is used")
             }
         }
@@ -506,7 +533,16 @@ impl ChainSpecParser for ArbChainSpecParser {
         if let Some(chain_info) = chain_info {
             return match chain_info.genesis {
                 Some(genesis) => chain_spec_from_nitro_genesis(chain_info.chain_config, genesis),
-                None => ArbChainSpec::pending(chain_info.chain_config).map(Arc::new),
+                None => ArbChainSpec::pending(
+                    chain_info.chain_config,
+                    ParentChainGenesis {
+                        parent_chain_id: chain_info.parent_chain_id,
+                        bridge: chain_info.rollup.bridge,
+                        deployed_at: chain_info.rollup.deployed_at,
+                        has_genesis_state: chain_info.has_genesis_state,
+                    },
+                )
+                .map(Arc::new),
             };
         }
 
@@ -622,6 +658,10 @@ mod tests {
             .expect("parse chain-info without embedded genesis");
         assert!(spec.is_pending());
         assert_eq!(spec.chain(), 4663);
+        let source = spec.parent_chain_genesis().expect("parent-chain metadata");
+        assert_eq!(source.parent_chain_id, 1);
+        assert_eq!(source.bridge, Address::repeat_byte(0x11));
+        assert_eq!(source.deployed_at, 1);
     }
 
     #[test]
@@ -658,11 +698,11 @@ mod tests {
                 .expect("serialized chain config"),
         )
         .expect("parse serialized chain config");
-        serialized_config["londonBlock"] = json!(1);
+        serialized_config["londonBlock"] = json!(0);
         chain_info["genesis"]["serializedChainConfig"] = serialized_config.to_string().into();
         let error = ArbChainSpecParser::parse(&chain_info.to_string())
             .expect_err("mismatched fork config must be rejected");
-        assert!(error.to_string().contains("config does not match"));
+        assert!(error.to_string().contains("config is incompatible"));
     }
 
     #[test]

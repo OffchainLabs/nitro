@@ -31,7 +31,7 @@ func TestBroadcastDroppedCounter(t *testing.T) {
 	cfg.BroadcastBuf = 1
 	s := NewServer(cfg, make(chan error, 1))
 
-	msg := &TransactionFeedMessage{Version: TransactionFeedV1}
+	msg := &TransactionFeedMessage{Envelope: newEnvelope(MessageKindTransaction)}
 	droppedStart := broadcastDroppedCounter.Snapshot().Count()
 	queuedStart := broadcastQueuedCounter.Snapshot().Count()
 	sizeCountStart := messageSizeBytesHistogram.Snapshot().Count()
@@ -78,7 +78,7 @@ func TestServerConcurrentClients(t *testing.T) {
 	broadcasterWg.Add(1)
 	go func() {
 		defer broadcasterWg.Done()
-		msg := &TransactionFeedMessage{Version: TransactionFeedV1}
+		msg := &TransactionFeedMessage{Envelope: newEnvelope(MessageKindTransaction)}
 		for {
 			select {
 			case <-stopBroadcast:

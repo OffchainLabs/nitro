@@ -7,7 +7,6 @@ pub mod params;
 pub mod types;
 
 use alloy_primitives::{B256, U256};
-use arb_primitives::multigas::{MultiGas, ResourceKind};
 pub use arb_storage::layout::programs::DATA_PRICER_KEY;
 use arb_storage::{
     Storage, StorageBackedUint64, StorageBackend, SystemStateBackend,
@@ -443,34 +442,6 @@ pub struct ActivationInfo {
     pub cached_init_gas: u16,
     pub asm_estimate: u32,
     pub footprint: u16,
-}
-
-/// Attribute residual WASM gas consumption to the WasmComputation resource kind.
-///
-/// After a Stylus program executes, the total gas consumed may exceed what was
-/// individually tracked through MultiGas accounting. This function assigns the
-/// residual (unaccounted) gas to `ResourceKind::WasmComputation`.
-pub fn attribute_wasm_computation(used_multi_gas: &mut MultiGas, starting_gas: u64, gas_left: u64) {
-    let used_gas = starting_gas.saturating_sub(gas_left);
-    let accounted_gas = used_multi_gas.single_gas();
-
-    let residual = if accounted_gas > used_gas {
-        tracing::trace!(
-            used_gas,
-            accounted_gas,
-            "negative WASM computation residual"
-        );
-        0
-    } else {
-        used_gas - accounted_gas
-    };
-
-    let (updated, overflow) =
-        used_multi_gas.safe_increment(ResourceKind::WasmComputation, residual);
-    if overflow {
-        tracing::trace!(residual, "WASM computation gas overflow");
-    }
-    *used_multi_gas = updated;
 }
 
 /// Hours since Arbitrum began, rounded down.

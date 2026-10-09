@@ -28,6 +28,7 @@ impl BlockProducer for RecordingProducer {
         &self,
         msg_idx: u64,
         _input: MessageWithMetadata,
+        _: Option<MessageWithMetadata>,
     ) -> Result<ProducedBlock, BlockProducerError> {
         self.produces.lock().push(msg_idx);
         Ok(ProducedBlock {
@@ -65,6 +66,7 @@ fn default_set_finality_is_noop_ok() {
             &self,
             _: u64,
             _: MessageWithMetadata,
+            _: Option<MessageWithMetadata>,
         ) -> Result<ProducedBlock, BlockProducerError> {
             unimplemented!()
         }
@@ -86,6 +88,7 @@ fn default_reset_to_block_returns_unsupported_error() {
             &self,
             _: u64,
             _: MessageWithMetadata,
+            _: Option<MessageWithMetadata>,
         ) -> Result<ProducedBlock, BlockProducerError> {
             unimplemented!()
         }
@@ -157,7 +160,7 @@ fn block_production_input_fields_preserved() {
         .enable_all()
         .build()
         .unwrap();
-    let out = rt.block_on(rec.produce_block(7, input)).unwrap();
+    let out = rt.block_on(rec.produce_block(7, input, None)).unwrap();
     assert_eq!(out.block_hash, B256::repeat_byte(7));
     assert_eq!(rec.produces.lock().clone(), vec![7]);
 }

@@ -12,7 +12,10 @@ use arb_storage::{
 use arbos::address_set::AddressSetError;
 use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
 
-use crate::{ArbPrecompileError, gas::COPY_WORD_GAS, interfaces::IArbOwnerPublic};
+use crate::{
+    ArbPrecompileError, charge_precompile_gas, gas::COPY_WORD_GAS, init_precompile_gas,
+    interfaces::IArbOwnerPublic,
+};
 
 /// ArbOwnerPublic precompile address (0x6b).
 pub const ARBOWNERPUBLIC_ADDRESS: Address = Address::new([
@@ -29,7 +32,7 @@ pub fn create_arbownerpublic_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecom
 fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResult {
     let mut gas_used = 0u64;
     let gas_limit = input.gas;
-    crate::init_precompile_gas(&mut gas_used, ctx, input.data.len());
+    init_precompile_gas(&mut gas_used, input.data.len());
 
     let call = match IArbOwnerPublic::ArbOwnerPublicCalls::abi_decode(input.data) {
         Ok(c) => c,
@@ -237,14 +240,9 @@ fn load_arbos(input: &mut PrecompileInput<'_>) -> Result<(), ArbPrecompileError>
     Ok(())
 }
 
-fn field_read_output(
-    gas_used: &mut u64,
-    ctx: &ArbPrecompileCtx,
-    gas_limit: u64,
-    value: U256,
-) -> PrecompileResult {
-    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
-    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS);
+fn field_read_output(gas_used: &mut u64, gas_limit: u64, value: U256) -> PrecompileResult {
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         value.to_be_bytes::<32>().to_vec().into(),
@@ -266,12 +264,7 @@ fn read_network_fee_account(
     let addr = arb_state
         .network_fee_account(internals)
         .map_err(ArbPrecompileError::fatal)?;
-    field_read_output(
-        gas_used,
-        ctx,
-        gas_limit,
-        U256::from_be_slice(addr.as_slice()),
-    )
+    field_read_output(gas_used, gas_limit, U256::from_be_slice(addr.as_slice()))
 }
 
 fn read_infra_fee_account(
@@ -295,12 +288,7 @@ fn read_infra_fee_account(
             .infra_fee_account(internals)
             .map_err(ArbPrecompileError::fatal)?
     };
-    field_read_output(
-        gas_used,
-        ctx,
-        gas_limit,
-        U256::from_be_slice(addr.as_slice()),
-    )
+    field_read_output(gas_used, gas_limit, U256::from_be_slice(addr.as_slice()))
 }
 
 fn read_brotli_compression_level(
@@ -318,7 +306,7 @@ fn read_brotli_compression_level(
     let value = arb_state
         .brotli_compression_level(internals)
         .map_err(ArbPrecompileError::fatal)?;
-    field_read_output(gas_used, ctx, gas_limit, U256::from(value))
+    field_read_output(gas_used, gas_limit, U256::from(value))
 }
 
 fn read_native_token_management_from(
@@ -336,7 +324,7 @@ fn read_native_token_management_from(
     let value = arb_state
         .native_token_management_from_time(internals)
         .map_err(ArbPrecompileError::fatal)?;
-    field_read_output(gas_used, ctx, gas_limit, U256::from(value))
+    field_read_output(gas_used, gas_limit, U256::from(value))
 }
 
 fn read_transaction_filtering_from(
@@ -354,7 +342,7 @@ fn read_transaction_filtering_from(
     let value = arb_state
         .transaction_filtering_from_time(internals)
         .map_err(ArbPrecompileError::fatal)?;
-    field_read_output(gas_used, ctx, gas_limit, U256::from(value))
+    field_read_output(gas_used, gas_limit, U256::from(value))
 }
 
 fn read_filtered_funds_recipient(
@@ -372,12 +360,7 @@ fn read_filtered_funds_recipient(
     let addr = arb_state
         .filtered_funds_recipient(internals)
         .map_err(ArbPrecompileError::fatal)?;
-    field_read_output(
-        gas_used,
-        ctx,
-        gas_limit,
-        U256::from_be_slice(addr.as_slice()),
-    )
+    field_read_output(gas_used, gas_limit, U256::from_be_slice(addr.as_slice()))
 }
 
 fn read_parent_gas_floor_per_token(
@@ -396,7 +379,7 @@ fn read_parent_gas_floor_per_token(
         .l1_pricing_state
         .parent_gas_floor_per_token(internals)
         .map_err(ArbPrecompileError::fatal)?;
-    field_read_output(gas_used, ctx, gas_limit, U256::from(value))
+    field_read_output(gas_used, gas_limit, U256::from(value))
 }
 
 fn handle_scheduled_upgrade(
@@ -423,8 +406,8 @@ fn handle_scheduled_upgrade(
     out.extend_from_slice(&U256::from(version).to_be_bytes::<32>());
     out.extend_from_slice(&U256::from(timestamp).to_be_bytes::<32>());
 
-    crate::charge_storage_read(gas_used, ctx, 2 * STORAGE_READ_GAS);
-    crate::charge_computation(gas_used, ctx, 2 * COPY_WORD_GAS);
+    charge_precompile_gas(gas_used, 2 * STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, 2 * COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),
@@ -454,8 +437,8 @@ fn handle_is_chain_owner(
         U256::ZERO
     };
 
-    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
-    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS);
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         result.to_be_bytes::<32>().to_vec().into(),
@@ -485,8 +468,8 @@ fn handle_is_native_token_owner(
         U256::ZERO
     };
 
-    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
-    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS);
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         result.to_be_bytes::<32>().to_vec().into(),
@@ -516,8 +499,8 @@ fn handle_is_transaction_filterer(
         U256::ZERO
     };
 
-    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
-    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS);
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         result.to_be_bytes::<32>().to_vec().into(),
@@ -599,8 +582,8 @@ fn handle_get_all_set_members(
         out.extend_from_slice(&word);
     }
 
-    crate::charge_storage_read(gas_used, ctx, (1 + count) * STORAGE_READ_GAS);
-    crate::charge_computation(gas_used, ctx, (2 + count) * COPY_WORD_GAS);
+    charge_precompile_gas(gas_used, (1 + count) * STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, (2 + count) * COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),
@@ -626,11 +609,11 @@ fn handle_rectify_chain_owner(
         Ok(()) => {}
         Err(AddressSetError::Storage(s)) => return Err(ArbPrecompileError::fatal(s).into()),
         Err(AddressSetError::NotMember) => {
-            crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
+            charge_precompile_gas(gas_used, STORAGE_READ_GAS);
             return Err(ArbPrecompileError::empty_revert(*gas_used).into());
         }
         Err(AddressSetError::MappingAlreadyConsistent) => {
-            crate::charge_storage_read(gas_used, ctx, 4 * STORAGE_READ_GAS);
+            charge_precompile_gas(gas_used, 4 * STORAGE_READ_GAS);
             return Err(ArbPrecompileError::empty_revert(*gas_used).into());
         }
     }
@@ -646,13 +629,9 @@ fn handle_rectify_chain_owner(
         ));
 
     const RECTIFY_EVENT_GAS: u64 = 1_006;
-    crate::charge_storage_read(gas_used, ctx, 7 * STORAGE_READ_GAS);
-    crate::charge_storage_write(
-        gas_used,
-        ctx,
-        STORAGE_WRITE_ZERO_GAS + 3 * STORAGE_WRITE_GAS,
-    );
-    crate::charge_history_growth(gas_used, ctx, RECTIFY_EVENT_GAS);
+    charge_precompile_gas(gas_used, 7 * STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, STORAGE_WRITE_ZERO_GAS + 3 * STORAGE_WRITE_GAS);
+    charge_precompile_gas(gas_used, RECTIFY_EVENT_GAS);
     // No return value: result cost covers zero words.
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
@@ -681,8 +660,8 @@ fn handle_is_calldata_price_increase_enabled(
     } else {
         U256::ZERO
     };
-    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
-    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS);
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         value.to_be_bytes::<32>().to_vec().into(),
@@ -711,8 +690,8 @@ fn handle_max_stylus_fragments(
     }
     let mut out = [0u8; 32];
     out[31] = count;
-    crate::charge_params_read(gas_used, ctx);
-    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS);
+    charge_precompile_gas(gas_used, crate::gas::WARM_SLOAD_GAS);
+    charge_precompile_gas(gas_used, COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.to_vec().into(),
@@ -739,8 +718,8 @@ fn handle_get_collect_tips(
     if value {
         out[31] = 1;
     }
-    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
-    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS);
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.to_vec().into(),

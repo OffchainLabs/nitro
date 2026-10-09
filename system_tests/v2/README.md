@@ -20,6 +20,16 @@ make test-go-deps
 `make test-go-deps` includes `make build-replay-env`, which block validation
 needs, and the Stylus test programs.
 
+## The parent chain
+
+Every test with a parent chain runs it as a separate process: the pinned
+upstream geth for one preset in `l1-forks.json`, as v1 system tests do.
+`make test-go-deps` builds it. `NITRO_TEST_L1_FORK` picks the preset and
+`NITRO_TEST_L1_GETH` a binary of your own, as
+[system_tests/README.md](../README.md) describes.
+`WithL1GenesisOverrides` changes the external L1's genesis chain config, such
+as a fork time, and `RequireL1Fork` skips a test on every other preset.
+
 ## Running
 
 Run from the repo root:
@@ -57,6 +67,7 @@ test-binary flags after `--`, and the job's log prints the command it ran.
 | `-systest.state-scheme` | Runs every test on `hash` or `path`. |
 | `-systest.matrix.state-scheme` | Runs each test once per listed scheme, e.g. `hash,path`. |
 | `-systest.dry-run` | Prints each scheduled run and why it would be skipped, then exits. |
+| `-systest.flaky` | Runs only quarantined tests, which are skipped otherwise. |
 
 `-args -h` lists every flag, with its default, its skips, and which tests
 `-systest.follower-exec` applies to.
@@ -136,6 +147,18 @@ Add a changelog fragment, as the [root AGENTS.md](../../AGENTS.md#changelog-frag
 describes. A new option documents its conflicts, panics, and non-obvious skips in
 its own doc comment, where `go doc` shows them.
 
+### Quarantining a flaky test
+
+A test whose name contains `Flaky` is quarantined. `TestRunner` skips it
+unless `-systest.flaky` is set. With that flag, `TestRunner` runs only
+quarantined tests. CI runs them in its `flaky` job. A failure there doesn't
+fail the run. The IDE wrappers run quarantined tests like any other.
+
+To quarantine a test, end its name with `Flaky`: rename `testRunX` to
+`testRunXFlaky`, or register it with `systest.Named("XFlaky")`. Remove the
+suffix to take it out of quarantine. To run it locally, pass
+`-args -systest.flaky -systest.tests=XFlaky`.
+
 ### Migrating a v1 test
 
 Delete the v1 test in the commit that adds the scenario, and keep its name:
@@ -157,6 +180,7 @@ they are used.
 | `builder.L2.DeploySimple(t, auth)` | `localgen.DeploySimple(&auth, env.L2.Client)`, then `EnsureTxSucceeded(tx)` |
 | `Require(t, err)`, `Fatal(t, ...)` | `env.Require(err)`, `env.True`, `env.ErrorContains`, … |
 | goroutines using `t` | `env.Go`, `env.Group` |
+| `t.Cleanup(fn)` | `env.Cleanup(fn)`, which runs before the nodes stop |
 | a server started before `builder.Build(t)` and set in its config | `NewPreBuild`, then `WithPreBuild` and `Get` |
 | `redisutil.CreateTestRedis` | `NewRedis`, or `StartRedis` inside a pre-build that sets the URL |
 | `SeqCoordinator.Enable`, `initRedisForTest`, then `Build2ndNode` with its own `MyUrl` | `WithMultiNode(FollowerSequences())` and `WithSeqCoordinator` |

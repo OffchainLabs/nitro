@@ -15,4 +15,9 @@ pub struct RollupArgs {
     /// Path to a Nitro genesis JSON file used to initialize chain state.
     #[arg(long = "genesis", value_name = "PATH")]
     pub genesis: Option<PathBuf>,
+
+    /// Parent chain RPC URL. Also used to fetch the initialization message when the
+    /// chain-info has no genesis.
+    #[arg(long = "parent-chain-url", value_name = "URL")]
+    pub parent_chain_url: Option<String>,
 }

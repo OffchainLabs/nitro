@@ -37,7 +37,7 @@ var inkTests = []systest.Scenario{
 	systest.Test(testRunSimpleInkUsage, withInkArbOS),
 	systest.Test(testRunAccountCodeInkUsage, withInkArbOS),
 	systest.Test(testRunPowInkUsage, withInkArbOS),
-	systest.Test(testRunStorageInkCost, systest.MinArbOS(params.ArbosVersion_StylusChargingFixes)),
+	systest.Test(testRunStorageInkCost, withStylusChargingFixesArbOS),
 	systest.Test(testRunLogInkUsage, withInkArbOS),
 	systest.Test(testRunReturnDataInkUsage, withInkArbOS),
 	systest.Test(testRunCallInkUsage, systest.MinArbOS(params.ArbosVersion_StylusFixes)),
@@ -51,6 +51,8 @@ var inkTests = []systest.Scenario{
 }
 
 var withInkArbOS = systest.MinArbOS(params.ArbosVersion_Stylus)
+
+var withStylusChargingFixesArbOS = systest.MinArbOS(params.ArbosVersion_StylusChargingFixes)
 
 func testRunSimpleInkUsage(env *systest.Env) {
 	hostioTest := env.L2.DeployWasm("Owner", systest.RustProgram("hostio-test"))
@@ -212,7 +214,7 @@ func testRunCallInkUsage(env *systest.Env) {
 	writeArgs := env.L2.DeployWasm("Owner", systest.WatProgram("write-args"))
 	evmHostioTest := deployLocalgen(env, localgen.DeployHostioTest)
 	msgValue := hostioTestCalldata(env, "msgValue")
-	burnData := burnArbGasCalldata(env)
+	burnData := burnArbGasCalldata(env, 0)
 
 	for _, tc := range []struct {
 		hostio string
@@ -319,19 +321,24 @@ func traceHostioInk(env *systest.Env, program common.Address, data []byte, value
 
 // hostioInkUsage returns the ink each hostio call in tx cost, by hostio name and in call order.
 func hostioInkUsage(env *systest.Env, tx *types.Transaction) map[string][]uint64 {
-	var trace []gethexec.HostioTraceInfo
-	err := env.L2.Client.Client().CallContext(env.Ctx, &trace, "debug_traceTransaction", tx.Hash(), map[string]string{"tracer": "stylusTracer"})
-	env.Require(err, "stylusTracer trace of %v", tx.Hash())
 	usage := map[string][]uint64{}
-	for _, call := range trace {
+	for _, call := range stylusTrace(env, tx.Hash(), "stylusTracer") {
 		usage[call.Name] = append(usage[call.Name], call.StartInk-call.EndInk)
 	}
 	return usage
 }
 
-func burnArbGasCalldata(env *systest.Env) []byte {
+// stylusTrace returns tx's hostio trace under tracer, a tracer name or JS tracer source.
+func stylusTrace(env *systest.Env, tx common.Hash, tracer string) []gethexec.HostioTraceInfo {
+	var trace []gethexec.HostioTraceInfo
+	err := env.L2.Client.Client().CallContext(env.Ctx, &trace, "debug_traceTransaction", tx, map[string]string{"tracer": tracer})
+	env.Require(err, "trace of %v", tx)
+	return trace
+}
+
+func burnArbGasCalldata(env *systest.Env, gas uint64) []byte {
 	burnArbGas, _ := util.NewCallParser(precompilesgen.ArbosTestABI, "burnArbGas")
-	data, err := burnArbGas(big.NewInt(0))
+	data, err := burnArbGas(new(big.Int).SetUint64(gas))
 	env.Require(err)
 	return data
 }

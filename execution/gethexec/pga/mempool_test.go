@@ -21,12 +21,20 @@ type pgaMempoolTestEnv struct {
 	currId  int
 }
 
-const testRoundsPerBlock = 2
+const (
+	testRoundsPerBlock      = 2
+	testMaxTxDataSize       = 1000
+	testSizePenaltyExponent = 1
+)
+
+func newTestMempool(baseFee int64) *Mempool[mockTx] {
+	return NewMempool[mockTx](testRoundsPerBlock, big.NewInt(baseFee), testMaxTxDataSize, testSizePenaltyExponent)
+}
 
 // newPgaMempoolTestEnv builds an env whose mempool keys priorities against the given basefee.
 func newPgaMempoolTestEnv(baseFee int64) *pgaMempoolTestEnv {
 	return &pgaMempoolTestEnv{
-		mempool: NewMempool[mockTx](testRoundsPerBlock, big.NewInt(baseFee)),
+		mempool: newTestMempool(baseFee),
 	}
 }
 
@@ -139,7 +147,7 @@ func TestPgaMempoolNextBlockRekeysAgainstNewBaseFee(t *testing.T) {
 	}
 
 	// The next block builds a fresh mempool against the higher basefee and re-keys the requeued txs.
-	next := NewMempool[mockTx](testRoundsPerBlock, big.NewInt(55))
+	next := newTestMempool(55)
 	next.Push(itemA)
 	next.Push(itemB)
 
@@ -170,7 +178,7 @@ func TestPgaMempoolNextBlockDropsRequeuedFeeCapTooLow(t *testing.T) {
 	}
 
 	// The next block re-keys the requeued txs against base 60: A stays, B drops.
-	next := NewMempool[mockTx](testRoundsPerBlock, big.NewInt(60))
+	next := newTestMempool(60)
 	for {
 		item, ok := env.mempool.ValidateAndPeek()
 		if !ok {
@@ -355,7 +363,7 @@ func TestPgaMempoolBoostFoldedIntoNextBlock(t *testing.T) {
 	// The next block's mempool re-keys against base 50: remaining = fee(50) + boost = 7 + 25 = 32, proving the boost
 	// folds into the recomputed priority.
 	leftover := mustPop(t, env.mempool)
-	next := NewMempool[mockTx](testRoundsPerBlock, big.NewInt(50))
+	next := newTestMempool(50)
 	next.Push(leftover)
 	got := mustPop(t, next)
 	if got.id != remaining.id || got.GetPriority() != 32 {
@@ -483,5 +491,74 @@ func TestPgaMempoolTakeRemaining(t *testing.T) {
 	remaining = env.mempool.TakeRemaining()
 	if len(remaining) != 0 {
 		t.Fatalf("TakeRemaining was not empty after the first call, want 0, got %d", len(remaining))
+	}
+}
+
+// A round cut short by the block data limit boosts the leftovers by size. A small tx keeps the full boost, a half-size
+// tx gets half, and a tx filling the block gets none, so the queue re-sorts to favor the small ones.
+func TestPgaMempoolSizeLimitedBoostFavorsSmallTxs(t *testing.T) {
+	env := newPgaMempoolTestEnv(40)
+
+	included := env.makePgaTestItem(constFee(100))
+	small := env.makePgaTestItem(constFee(0))
+	small.size = 0
+	half := env.makePgaTestItem(constFee(1))
+	half.size = testMaxTxDataSize / 2
+	full := env.makePgaTestItem(constFee(2))
+	full.size = testMaxTxDataSize
+	env.mempool.PushBatch([]mockTx{included, small, half, full})
+
+	top := mustPop(t, env.mempool)
+	if top.id != included.id {
+		t.Fatalf("first pop = id %d, want included (id %d)", top.id, included.id)
+	}
+	env.mempool.RecordIncludedTx(top.GetPriority())
+
+	// Boost delta is 100 / 4 = 25, so small gets 25, half gets 12 (priority 1 + 12), full gets 0, flipping the fee order.
+	env.mempool.ApplySizeLimitedRoundBoost()
+	wantOrder := []struct {
+		id       int
+		priority uint64
+	}{{small.id, 25}, {half.id, 13}, {full.id, 2}}
+	for _, want := range wantOrder {
+		got := mustPop(t, env.mempool)
+		if got.id != want.id || got.GetPriority() != want.priority {
+			t.Fatalf("pop = (id %d, prio %d), want (id %d, prio %d)", got.id, got.GetPriority(), want.id, want.priority)
+		}
+	}
+	if env.mempool.PriorityQueueLen() != 0 {
+		t.Fatalf("len = %d after popping every tx, want 0", env.mempool.PriorityQueueLen())
+	}
+}
+
+func TestPgaMempoolSizeLimitedBoostDisabled(t *testing.T) {
+	m := NewMempool[mockTx](testRoundsPerBlock, big.NewInt(40), testMaxTxDataSize, 0)
+	env := &pgaMempoolTestEnv{mempool: m}
+
+	included := env.makePgaTestItem(constFee(100))
+	full := env.makePgaTestItem(constFee(0))
+	full.size = testMaxTxDataSize
+	m.PushBatch([]mockTx{included, full})
+
+	top := mustPop(t, m)
+	m.RecordIncludedTx(top.GetPriority())
+	m.ApplySizeLimitedRoundBoost()
+	got := mustPop(t, m)
+	if got.id != full.id || got.GetPriority() != 25 {
+		t.Fatalf("pop = (id %d, prio %d), want the full-size tx with the flat boost 25", got.id, got.GetPriority())
+	}
+}
+
+func TestPgaMempoolSizeLimitedBoostResetsInclusion(t *testing.T) {
+	env := newPgaMempoolTestEnv(40)
+	remaining := env.makePgaTestItem(constFee(0))
+	env.mempool.Push(remaining)
+	env.mempool.RecordIncludedTx(100)
+
+	env.mempool.ApplySizeLimitedRoundBoost()
+	env.mempool.ApplyRoundBoost()
+	got := mustPop(t, env.mempool)
+	if got.GetPriority() != 25 {
+		t.Fatalf("priority = %d, want 25 (one boost of 100 / 4, none from the empty round)", got.GetPriority())
 	}
 }

@@ -294,7 +294,7 @@ func createBlockChain(
 	coreCacheConfig := gethexec.DefaultCacheConfigWithExtraFor(&execCfg.Caching, false, false)
 	blockchain, err := gethexec.WriteOrTestBlockChain(
 		executionDB, coreCacheConfig, initReader, chainConfig, arbOSInit, liveTracer(t, execCfg), initMsg,
-		&gethexec.ConfigDefault.TxIndexer, 0, execCfg.ExposeMultiGas)
+		&gethexec.ConfigDefault.TxIndexer, 0)
 	if err != nil {
 		t.Fatalf("WriteOrTestBlockChain: %v", err)
 	}

@@ -4,6 +4,7 @@
 package systest
 
 import (
+	"context"
 	"math/big"
 	"reflect"
 	"strings"
@@ -33,6 +34,30 @@ func TestWithValidationStampsBuilder(t *testing.T) {
 	}
 	if hooks := expandedHooks(t, b); len(hooks) != 1 {
 		t.Errorf("postHooks = %d, want 1 (validateToHead)", len(hooks))
+	}
+}
+
+func TestValidatorPoolStartsEachKindOnce(t *testing.T) {
+	started := map[validatorKind]int{}
+	p := &validatorPool{start: func(_ context.Context, kind validatorKind) (*valnodeHandle, error) {
+		started[kind]++
+		return &valnodeHandle{wsURL: "ws://" + kind.String()}, nil
+	}}
+	for range 2 {
+		url, err := p.endpoint(validatorJIT)
+		if err != nil || url != "ws://jit" {
+			t.Fatalf("endpoint(jit) = %q, %v", url, err)
+		}
+	}
+	if started[validatorArbitrator] != 0 {
+		t.Fatal("a JIT-only run started the arbitrator valnode")
+	}
+	url, err := p.endpoint(validatorArbitrator)
+	if err != nil || url != "ws://arbitrator" {
+		t.Fatalf("endpoint(arbitrator) = %q, %v", url, err)
+	}
+	if started[validatorJIT] != 1 || started[validatorArbitrator] != 1 {
+		t.Fatalf("starts = %v, want one per kind", started)
 	}
 }
 
@@ -203,6 +228,44 @@ func TestValidationOptionPanics(t *testing.T) {
 		b := newBuilder()
 		WithL1()(b)
 		WithChainTipBlockRecorder()(b)
+		b.validate()
+	})
+}
+
+func TestArbitratorValidationStampsSpec(t *testing.T) {
+	for name, opts := range map[string][]TestOption{
+		"sequencer": {WithL1(), WithValidation()},
+		"follower":  {WithMultiNode(FollowerValidates())},
+		"staker":    {WithStakingValidation()},
+	} {
+		b := newBuilder()
+		WithArbitratorValidation()(b)
+		for _, o := range opts {
+			o(b)
+		}
+		b.validate()
+		if got := b.freeze("").validator; got != validatorArbitrator {
+			t.Errorf("%s: validator = %v, want arbitrator", name, got)
+		}
+	}
+	jit := newBuilder()
+	WithL1()(jit)
+	WithValidation()(jit)
+	if got := jit.freeze("").validator; got != validatorJIT {
+		t.Errorf("default validator = %v, want jit", got)
+	}
+}
+
+func TestArbitratorValidationOptionPanics(t *testing.T) {
+	mustPanic(t, "WithArbitratorValidation applied twice", func() {
+		b := newBuilder()
+		WithArbitratorValidation()(b)
+		WithArbitratorValidation()(b)
+	})
+	mustPanic(t, "WithArbitratorValidation requires a validating node", func() {
+		b := newBuilder()
+		WithMultiNode()(b)
+		WithArbitratorValidation()(b)
 		b.validate()
 	})
 }
