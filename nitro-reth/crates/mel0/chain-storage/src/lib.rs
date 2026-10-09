@@ -7,7 +7,8 @@
 //! `delayedInboxAccs` sit, and how to read them from a pinned parent-chain
 //! block through `arb-chain-state`'s preimage walk. No IO, so it compiles to
 //! wasm. Filling the oracle is `mel0-recording`'s job for the accumulators,
-//! Go's `RecordInboxPreimages` for the messages.
+//! `StatelessBlockValidator.RecordInboxPreimages`
+//! (`staker/stateless_block_validator.go`) for the messages.
 
 #![cfg_attr(not(test), warn(unused_crate_dependencies))]
 

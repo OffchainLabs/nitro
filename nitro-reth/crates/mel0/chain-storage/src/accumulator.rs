@@ -151,13 +151,13 @@ impl<R: PreimageResolver> AccumulatorReader<R> {
         ))
     }
 
-    /// Batch `index`'s posted bytes, as `readInboxMessage` serves them.
+    /// Batch `index`'s posted bytes, as `wavmio.ReadInboxMessage` serves them.
     pub fn sequencer_message(&mut self, index: u64) -> Result<Vec<u8>, MessageReadError> {
         let acc = self.sequencer_acc(index)?;
         messages::sequencer_message(self.db.resolver_mut(), index, acc)
     }
 
-    /// Delayed message `index`'s bytes, as `readDelayedInboxMessage` serves them.
+    /// Delayed message `index`'s bytes, as `wavmio.ReadDelayedInboxMessage` serves them.
     pub fn delayed_message(&mut self, index: u64) -> Result<Vec<u8>, MessageReadError> {
         let acc = self.delayed_acc(index)?;
         messages::delayed_message(self.db.resolver_mut(), index, acc)

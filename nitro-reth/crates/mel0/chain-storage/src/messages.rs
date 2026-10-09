@@ -1,8 +1,10 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Following an accumulator down to the message bytes it commits to, through the
-//! preimages Go's `RecordInboxPreimages` records (layouts in `arbnode/mel/preimage.go`).
-//! The bytes are what `readInboxMessage` and `readDelayedInboxMessage` serve.
+//! preimages `StatelessBlockValidator.RecordInboxPreimages`
+//! (`staker/stateless_block_validator.go`) records, laid out as in
+//! `arbnode/mel/preimage.go`. The bytes are what `wavmio.ReadInboxMessage` and
+//! `wavmio.ReadDelayedInboxMessage` (`wavmio/higher.go`) serve.
 //!
 //! ```text
 //! sequencerInboxAccs[n] -> BatchAccPreimage   -> posted batch bytes
@@ -124,7 +126,8 @@ fn resolve<R: PreimageResolver>(
     Ok(bytes)
 }
 
-/// `sequencerInboxAccs[n]`'s preimage, as `AbsBridge` accumulates it.
+/// `sequencerInboxAccs[n]`'s preimage, as `AbsBridge`
+/// (`contracts/src/bridge/AbsBridge.sol`) accumulates it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct BatchAccPreimage {
     before_acc: B256,
@@ -165,8 +168,8 @@ impl DelayedAccPreimage {
     }
 }
 
-/// `Messages.messageHash`'s preimage: a delayed message with its sender
-/// unpadded and its body hashed.
+/// `Messages.messageHash`'s preimage (`contracts/src/bridge/Messages.sol`): a
+/// delayed message with its sender unpadded and its body hashed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct DelayedMessageHashPreimage {
     kind: u8,

@@ -135,8 +135,10 @@ pub fn deep_bridge_fixture() -> StateFixture {
     ])
 }
 
-/// Batches and delayed messages accumulated as `AbsBridge` accumulates them,
-/// with the preimages Go's `RecordInboxPreimages` records for each.
+/// Batches and delayed messages accumulated as `AbsBridge`
+/// (`contracts/src/bridge/AbsBridge.sol`) accumulates them, with the preimages
+/// `StatelessBlockValidator.RecordInboxPreimages`
+/// (`staker/stateless_block_validator.go`) records for each.
 #[derive(Debug, Default)]
 pub struct InboxFixture {
     pub batches: Vec<Vec<u8>>,
@@ -147,9 +149,10 @@ pub struct InboxFixture {
 }
 
 impl InboxFixture {
-    /// `msg` is the delayed message as `readDelayedInboxMessage` serves it.
+    /// `msg` is the delayed message as `wavmio.ReadDelayedInboxMessage` serves it.
     pub fn push_delayed_message(&mut self, msg: Vec<u8>) {
-        // `Messages.messageHash`'s preimage: the sender unpadded, the body hashed.
+        // `Messages.messageHash`'s preimage (`contracts/src/bridge/Messages.sol`):
+        // the sender unpadded, the body hashed.
         let (header, l2_msg) = msg.split_at(113);
         let fields = [&header[..1], &header[13..], keccak256(l2_msg).as_slice()].concat();
         let prev_acc = self.delayed_accs.last().copied().unwrap_or_default();
