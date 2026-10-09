@@ -199,7 +199,15 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 		env        *Env
 		cleanup    = func() {}
 		scenarioOk bool
+		abandoned  bool
 	)
+	stop := func(fn func()) bool {
+		if timeout <= 0 {
+			fn()
+			return true
+		}
+		return stopWithin(t, env, item.Spec.Name, fn)
+	}
 	// Teardown defers, registered before buildNode so a construction panic fails
 	// only this test, not the worker binary. LIFO: scenario-recover -> post-hooks
 	// (ctx live unless a failure cancelled it) -> env.Cleanup functions ->
@@ -211,16 +219,18 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 		if env != nil {
 			env.wait(runCtx)
 		}
-		if timeout <= 0 {
-			cleanup()
-		} else if !stopWithin(t, env, item.Spec.Name, cleanup) && item.Spec.FollowerExec != "" {
+		// The nodes stay up after an abandoned env.Cleanup, which may still use them.
+		if !abandoned {
+			abandoned = !stop(cleanup)
+		}
+		if abandoned && item.Spec.FollowerExec != "" {
 			// followerExecs.mu is still held, because its Unlock was deferred first.
 			followerExecs.abandonedBy = item.Spec.Name
 		}
 	}()
 	defer func() {
 		if env != nil {
-			env.runCleanups()
+			abandoned = !stop(env.runCleanups)
 		}
 	}()
 	defer func() {

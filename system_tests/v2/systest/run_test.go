@@ -714,3 +714,48 @@ func TestEnvCleanupFailureCancelsCtx(t *testing.T) {
 		})
 	}
 }
+
+func TestRunOneHungEnvCleanupLeavesNodesRunning(t *testing.T) {
+	shortTeardownTimeout(t)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	rt := &recordingT{}
+	nodesStopped := false
+	item := scheduledTest{
+		Spec:     Spec{Name: "HungCleanup", FollowerExec: "arb-reth"},
+		Scenario: func(e *Env) { e.Cleanup(func() { hangInStop(release) }) },
+	}
+	runOneWith(rt, item, newEnvBuild(rt, func() { nodesStopped = true }))
+	if nodesStopped {
+		t.Error("node teardown ran while an abandoned env.Cleanup could still use the nodes")
+	}
+	if rt.errCount() != 1 || !strings.Contains(rt.errors[0], "hangInStop") {
+		t.Errorf("want 1 error holding the stuck stack, got %v", rt.errors)
+	}
+	if followerExecs.abandonedBy != "HungCleanup" {
+		t.Errorf("external exec client abandoned by %q, want HungCleanup", followerExecs.abandonedBy)
+	}
+}
+
+func TestRunOneZeroTimeoutLeavesEnvCleanupUnbounded(t *testing.T) {
+	shortTeardownTimeout(t)
+	saved := *flagTestTimeout
+	t.Cleanup(func() { *flagTestTimeout = saved })
+	*flagTestTimeout = 0
+
+	rt := &recordingT{}
+	var order []string
+	item := scheduledTest{
+		Spec: Spec{Name: "X"},
+		Scenario: func(e *Env) {
+			e.Cleanup(func() {
+				<-time.After(4 * teardownTimeout) //nolint:forbidigo // a cleanup slower than the bound
+				order = append(order, "cleanup")
+			})
+		},
+	}
+	runOneWith(rt, item, newEnvBuild(rt, func() { order = append(order, "nodes") }))
+	if want := []string{"cleanup", "nodes"}; !slices.Equal(order, want) || rt.errCount() != 0 {
+		t.Errorf("teardown order %v, want %v; errors %v", order, want, rt.errors)
+	}
+}
