@@ -11,7 +11,6 @@ import (
 	"io"
 	"math/big"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -20,11 +19,14 @@ import (
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/params"
 
+	"github.com/offchainlabs/nitro/arbos/arbostypes"
+	"github.com/offchainlabs/nitro/bold/testing/setup"
 	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/cmd/genericconf"
 	"github.com/offchainlabs/nitro/cmd/util"
-	"github.com/offchainlabs/nitro/deploy"
+	"github.com/offchainlabs/nitro/solgen/go/localgen"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
+	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
 	"github.com/offchainlabs/nitro/util/headerreader"
 	"github.com/offchainlabs/nitro/validator/server_common"
 )
@@ -41,13 +43,9 @@ func main() {
 	l1conn := flag.String("l1conn", "", "l1 connection")
 	l1keystore := flag.String("l1keystore", "", "l1 private key store")
 	deployAccount := flag.String("l1DeployAccount", "", "l1 seq account to use (default is first account in keystore)")
-	ownerAddressString := flag.String("ownerAddress", "", "the rollup owner's address")
-	sequencerAddressString := flag.String("sequencerAddress", "", "the sequencer's address")
-	batchPostersString := flag.String("batchPosters", "", "the comma separated array of addresses of batch posters. Defaults to sequencer address")
-	batchPosterManagerAddressString := flag.String("batchPosterManger", "", "the batch poster manger's address. Defaults to owner address")
-	nativeTokenAddressString := flag.String("nativeTokenAddress", "0x0000000000000000000000000000000000000000", "address of the ERC20 token which is used as native L2 currency")
-	maxDataSizeUint := flag.Uint64("maxDataSize", 117964, "maximum data size of a batch or a cross-chain message (default = 90% of Geth's 128KB tx size limit)")
-	loserEscrowAddressString := flag.String("loserEscrowAddress", "", "the address which half of challenge loser's funds accumulate at")
+	sequencerAddressString := flag.String("sequencerAddress", "", "the sequencer's address, authorized as the only batch poster")
+	stakeTokenAddressString := flag.String("stakeToken", "", "address of the ERC20 token validators stake. Defaults to a newly deployed WETH")
+	loserEscrowAddressString := flag.String("loserEscrowAddress", "", "the address which half of challenge loser's funds accumulate at. Defaults to the owner")
 	wasmmoduleroot := flag.String("wasmmoduleroot", "", "WASM module root hash")
 	wasmrootpath := flag.String("wasmrootpath", "", "path to machine folders")
 	l1passphrase := flag.String("l1passphrase", "passphrase", "l1 private key file passphrase")
@@ -57,18 +55,14 @@ func main() {
 	l2ChainConfig := flag.String("l2chainconfig", "l2_chain_config.json", "L2 chain config json file")
 	l2ChainName := flag.String("l2chainname", "", "L2 chain name (will be included in chain info output json file)")
 	l2ChainInfo := flag.String("l2chaininfo", "l2_chain_info.json", "L2 chain info output json file")
-	authorizevalidators := flag.Uint64("authorizevalidators", 0, "Number of validators to preemptively authorize")
-	txTimeout := flag.Duration("txtimeout", 10*time.Minute, "Timeout when waiting for a transaction to be included in a block")
-	prod := flag.Bool("prod", false, "Whether to configure the rollup for production or testing")
+	txTimeout := flag.Duration("txtimeout", 10*time.Minute, "Timeout for the whole rollup deployment")
+	flag.Usage = func() {
+		fmt.Fprintf(flag.CommandLine.Output(), "Usage of %s, which deploys a BOLD rollup for dev and test chains:\n", os.Args[0])
+		flag.PrintDefaults()
+	}
 	flag.Parse()
 	l1ChainId := new(big.Int).SetUint64(*l1ChainIdUint)
-	maxDataSize := new(big.Int).SetUint64(*maxDataSizeUint)
 
-	if *prod {
-		if *wasmmoduleroot == "" {
-			panic("must specify wasm module root when launching prod chain")
-		}
-	}
 	if *l2ChainName == "" {
 		panic("must specify l2 chain name")
 	}
@@ -98,48 +92,15 @@ func main() {
 	}
 	sequencerAddress := common.HexToAddress(*sequencerAddressString)
 
-	if !common.IsHexAddress(*ownerAddressString) {
-		panic("please specify a valid rollup owner address")
-	}
-	ownerAddress := common.HexToAddress(*ownerAddressString)
+	// DeployFullRollupStack configures the rollup through the UpgradeExecutor, whose only executor is the owner.
+	ownerAddress := l1TransactionOpts.From
 
-	if *prod && !common.IsHexAddress(*loserEscrowAddressString) {
-		panic("please specify a valid loser escrow address")
-	}
-
-	var batchPosters []common.Address
-	if len(*batchPostersString) > 0 {
-		batchPostersArr := strings.Split(*batchPostersString, ",")
-		for _, address := range batchPostersArr {
-			if !common.IsHexAddress(address) {
-				log.Error("invalid address in batch posters array", "address", address)
-				continue
-			}
-			batchPosters = append(batchPosters, common.HexToAddress(address))
+	loserEscrowAddress := ownerAddress
+	if *loserEscrowAddressString != "" {
+		if !common.IsHexAddress(*loserEscrowAddressString) {
+			panic("specified loser escrow address is invalid")
 		}
-		if len(batchPosters) != len(batchPostersArr) {
-			panic("found at least one invalid address in batch posters array")
-		}
-	}
-	if len(batchPosters) == 0 {
-		log.Info("batch posters array was empty, defaulting to sequencer address")
-		batchPosters = append(batchPosters, sequencerAddress)
-	}
-
-	var batchPosterManagerAddress common.Address
-	if common.IsHexAddress(*batchPosterManagerAddressString) {
-		batchPosterManagerAddress = common.HexToAddress(*batchPosterManagerAddressString)
-	} else {
-		if len(*batchPosterManagerAddressString) > 0 {
-			panic("please specify a valid batch poster manager address")
-		}
-		log.Info("batch poster manager address was empty, defaulting to owner address")
-		batchPosterManagerAddress = ownerAddress
-	}
-
-	loserEscrowAddress := common.HexToAddress(*loserEscrowAddressString)
-	if sequencerAddress != (common.Address{}) && ownerAddress != l1TransactionOpts.From {
-		panic("cannot specify sequencer address if owner is not deployer")
+		loserEscrowAddress = common.HexToAddress(*loserEscrowAddressString)
 	}
 
 	var moduleRoot common.Hash
@@ -177,23 +138,49 @@ func main() {
 	l1Reader.Start(ctx)
 	defer l1Reader.StopAndWait()
 
-	nativeToken := common.HexToAddress(*nativeTokenAddressString)
-	deployedAddresses, err := deploy.DeployLegacyOnParentChain(
-		ctx,
-		l1Reader,
+	deployCtx, cancel := context.WithTimeout(ctx, *txTimeout)
+	defer cancel()
+	var stakeToken common.Address
+	if *stakeTokenAddressString == "" {
+		var tx *types.Transaction
+		stakeToken, tx, _, err = localgen.DeployTestWETH9(l1TransactionOpts, l1client, "Weth", "WETH")
+		if err != nil {
+			panic(fmt.Errorf("failed to submit stake token deploy: %w", err))
+		}
+		if _, err := l1Reader.WaitForTxApproval(deployCtx, tx); err != nil {
+			panic(fmt.Errorf("failed to deploy stake token: %w", err))
+		}
+	} else {
+		if !common.IsHexAddress(*stakeTokenAddressString) {
+			panic("specified stake token address is invalid")
+		}
+		stakeToken = common.HexToAddress(*stakeTokenAddressString)
+	}
+
+	parentChainIsArbitrum := l1Reader.IsParentChainArbitrum()
+	boldAddresses, err := setup.DeployFullRollupStack(
+		deployCtx,
+		l1client,
 		l1TransactionOpts,
-		batchPosters,
-		batchPosterManagerAddress,
-		*authorizevalidators,
-		deploy.GenerateLegacyRollupConfig(*prod, moduleRoot, ownerAddress, &chainConfig, chainConfigJson, loserEscrowAddress),
-		nativeToken,
-		maxDataSize,
-		true,
+		sequencerAddress,
+		generateRollupConfig(moduleRoot, ownerAddress, &chainConfig, chainConfigJson, loserEscrowAddress, stakeToken),
+		setup.RollupStackConfig{UseBlobs: !parentChainIsArbitrum},
 	)
 	if err != nil {
 		flag.Usage()
 		log.Error("error deploying on l1")
 		panic(err)
+	}
+	deployedAddresses := &chaininfo.RollupAddresses{
+		Bridge:                 boldAddresses.Bridge,
+		Inbox:                  boldAddresses.Inbox,
+		SequencerInbox:         boldAddresses.SequencerInbox,
+		Rollup:                 boldAddresses.Rollup,
+		UpgradeExecutor:        boldAddresses.UpgradeExecutor,
+		ValidatorUtils:         boldAddresses.ValidatorUtils,
+		ValidatorWalletCreator: boldAddresses.ValidatorWalletCreator,
+		StakeToken:             stakeToken,
+		DeployedAt:             boldAddresses.DeployedAt,
 	}
 	deployData, err := json.Marshal(deployedAddresses)
 	if err != nil {
@@ -202,7 +189,6 @@ func main() {
 	if err := os.WriteFile(*outfile, deployData, 0600); err != nil {
 		panic(err)
 	}
-	parentChainIsArbitrum := l1Reader.IsParentChainArbitrum()
 	chainsInfo := []chaininfo.ChainInfo{
 		{
 			ChainName:             *l2ChainName,
@@ -218,5 +204,48 @@ func main() {
 	}
 	if err := os.WriteFile(*l2ChainInfo, chainsInfoJson, 0600); err != nil {
 		panic(err)
+	}
+}
+
+func generateRollupConfig(wasmModuleRoot common.Hash, rollupOwner common.Address, chainConfig *params.ChainConfig, serializedChainConfig []byte, loserStakeEscrow common.Address, stakeToken common.Address) rollupgen.Config {
+	return rollupgen.Config{
+		MiniStakeValues:     []*big.Int{big.NewInt(5), big.NewInt(4), big.NewInt(3), big.NewInt(2), big.NewInt(1)},
+		ConfirmPeriodBlocks: 20,
+		StakeToken:          stakeToken,
+		BaseStake:           big.NewInt(1),
+		WasmModuleRoot:      wasmModuleRoot,
+		Owner:               rollupOwner,
+		LoserStakeEscrow:    loserStakeEscrow,
+		// DeployFullRollupStack overrides this with RollupStackConfig.MinimumAssertionPeriod.
+		MinimumAssertionPeriod: big.NewInt(0),
+		ValidatorAfkBlocks:     201600,
+		ChainId:                chainConfig.ChainID,
+		ChainConfig:            string(serializedChainConfig),
+		SequencerInboxMaxTimeVariation: rollupgen.ISequencerInboxMaxTimeVariation{
+			DelayBlocks:   big.NewInt(60 * 60 * 24 / 15),
+			FutureBlocks:  big.NewInt(12),
+			DelaySeconds:  big.NewInt(60 * 60 * 24),
+			FutureSeconds: big.NewInt(60 * 60),
+		},
+		LayerZeroBlockEdgeHeight:     big.NewInt(1 << 5),
+		LayerZeroBigStepEdgeHeight:   big.NewInt(1 << 10),
+		LayerZeroSmallStepEdgeHeight: big.NewInt(1 << 10),
+		GenesisAssertionState: rollupgen.AssertionState{
+			GlobalState:    rollupgen.GlobalState{},
+			MachineStatus:  1, // Finished
+			EndHistoryRoot: [32]byte{},
+		},
+		GenesisInboxCount:          common.Big0,
+		NumBigStepLevel:            3,
+		ChallengeGracePeriodBlocks: 3,
+		// Threshold 0 leaves the delay buffer off.
+		BufferConfig: rollupgen.BufferConfig{
+			Threshold:            0,
+			Max:                  14400,
+			ReplenishRateInBasis: 500,
+		},
+		// At 0 the rollup reports the parent chain's current base fee. A dev L1 decays that to 1 wei,
+		// which zeroes every L1 data cost ArbOS charges.
+		DataCostEstimate: new(big.Int).Set(arbostypes.DefaultInitialL1BaseFee),
 	}
 }
