@@ -54,6 +54,12 @@ impl<R: PreimageResolver> ParentChainState<R> {
         Ok(Self { db, config, bridge })
     }
 
+    /// The resolver the state reads through, for preimages beyond the state
+    /// trie, such as the messages the Bridge's accumulators commit to.
+    pub fn resolver_mut(&mut self) -> &mut R {
+        self.db.resolver_mut()
+    }
+
     /// Gives the database back, so its oracle and walked roots outlive the
     /// state's reads.
     pub fn into_db(self) -> BlockStateDb<R> {
@@ -105,7 +111,7 @@ mod tests {
     use crate::{
         slots::{MEL_CONFIG_BRIDGE_SLOT, slot},
         test_utils::{
-            BRIDGE, MEL_CONFIG, bridge_fixture, bridge_with_accs, header_at,
+            BRIDGE, MEL_CONFIG, bridge_fixture, bridge_with_accs, header_at, keccak_bucket,
             record_header_preimage, record_proof_node_preimages, sample_inbox,
         },
     };
@@ -133,6 +139,31 @@ mod tests {
         assert_eq!(
             state.storage(MEL_CONFIG, bridge_slot).unwrap(),
             B256::from(U256::from_be_slice(BRIDGE.as_slice()))
+        );
+    }
+
+    /// The resolver lent out is the one the state was opened over.
+    #[test]
+    fn the_resolver_is_the_one_opened_over() {
+        let fixture = bridge_fixture();
+        let mut preimages = Preimages::new();
+        let block_hash =
+            record_header_preimage(&mut preimages, &header_at(42, fixture.state_root()));
+        record_proof_node_preimages(
+            &mut preimages,
+            &fixture.eip1186_response(MEL_CONFIG, &[slot(MEL_CONFIG_BRIDGE_SLOT)]),
+        );
+        record_proof_node_preimages(&mut preimages, &fixture.eip1186_response(BRIDGE, &[]));
+        let header = keccak_bucket(&preimages)[&block_hash].clone();
+
+        let mut state = ParentChainState::open(&mut preimages, block_hash, MEL_CONFIG).unwrap();
+
+        assert_eq!(
+            state
+                .resolver_mut()
+                .resolve_typed_preimage(PreimageType::Keccak256, block_hash)
+                .unwrap(),
+            header
         );
     }
 
