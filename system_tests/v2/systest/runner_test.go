@@ -20,6 +20,7 @@ import (
 	_ "github.com/offchainlabs/nitro/system_tests/v2/filtering"
 	_ "github.com/offchainlabs/nitro/system_tests/v2/gas"
 	_ "github.com/offchainlabs/nitro/system_tests/v2/genesis"
+	_ "github.com/offchainlabs/nitro/system_tests/v2/l3"
 	_ "github.com/offchainlabs/nitro/system_tests/v2/messaging"
 	_ "github.com/offchainlabs/nitro/system_tests/v2/rpc"
 	_ "github.com/offchainlabs/nitro/system_tests/v2/sequencer"
