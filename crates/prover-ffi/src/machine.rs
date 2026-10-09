@@ -295,7 +295,7 @@ pub unsafe extern "C" fn arbitrator_set_end_parent_chain_block_hash(
     block_hash: *const Bytes32,
 ) {
     unsafe {
-        (*mach).set_parent_chain_input(ParentChainInput::TargetBlockHash, *block_hash);
+        (*mach).set_parent_chain_input(ParentChainInput::TargetParentChainBlockHash, *block_hash);
     }
 }
 

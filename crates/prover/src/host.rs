@@ -247,7 +247,10 @@ impl Hostio {
             }
             WavmGetEndParentChainBlockHash => {
                 opcode!(LocalGet, 0);
-                opcode!(GetParentChainInput, ParentChainInput::TargetBlockHash);
+                opcode!(
+                    GetParentChainInput,
+                    ParentChainInput::TargetParentChainBlockHash
+                );
             }
             WavmGetMelConfigAddress => {
                 opcode!(LocalGet, 0);
