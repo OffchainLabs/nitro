@@ -3,9 +3,8 @@
 //! Recording the preimages a replay needs to read the inbox accumulators.
 
 use alloy_primitives::{Address, B256};
-use mel0_chain_storage::{
-    AccumulatorReader, AccumulatorReads, AccumulatorRequest, Preimages, record_preimage,
-};
+use arb_chain_state::{Preimages, record_preimage};
+use mel0_chain_storage::{AccumulatorReader, AccumulatorReads, AccumulatorRequest};
 
 use crate::{
     RecordingError,
@@ -51,17 +50,11 @@ pub async fn read_and_record_bridge_accumulators<P: ParentChainProofReader>(
     let proof = reader
         .account_proof(bridge, slots.clone(), header.hash)
         .await?;
-    record_trie_storage_proof(
-        &mut recorded,
-        header.inner.state_root,
-        bridge,
-        &slots,
-        &proof,
-    )?;
+    record_trie_storage_proof(&mut recorded, &header, bridge, &slots, &proof)?;
 
     // Answer from the recording, as a replay would, so the two cannot disagree.
-    let reads = AccumulatorReader::open(&recorded, block_hash, bridge)
-        .and_then(|replay| replay.read(request))
+    let reads = AccumulatorReader::open(&mut recorded, block_hash, bridge)
+        .and_then(|mut replay| replay.read(request))
         .map_err(RecordingError::ReadBack)?;
 
     for (preimage_type, bucket) in recorded {
@@ -77,9 +70,10 @@ mod tests {
     use alloy_primitives::{U256, keccak256};
     use alloy_rlp::Decodable;
     use alloy_rpc_types_eth::Header;
+    use arb_chain_state::{StorageReadError, TrieWalkError};
     use mel0_chain_storage::{
-        BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, StorageReadError,
-        TrieWalkError, array_element_slot, slot,
+        BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT,
+        array_element_slot, slot,
         test_utils::{
             AccountFixture, DEEP_ACCS, StateFixture, assert_proven, assert_slot_proven,
             deep_bridge_fixture, deep_delayed_acc, deep_sequencer_acc, header_at, keccak_bucket,
@@ -447,9 +441,10 @@ mod tests {
             .await
             .unwrap_or_else(|err| panic!("{}: recording failed: {err}", case.name));
 
-            let replayed = AccumulatorReader::open(&preimages, block_hash(&fixture), case.bridge)
-                .and_then(|replay| replay.read(request))
-                .unwrap_or_else(|err| panic!("{}: replay failed: {err}", case.name));
+            let replayed =
+                AccumulatorReader::open(&mut preimages, block_hash(&fixture), case.bridge)
+                    .and_then(|mut replay| replay.read(request))
+                    .unwrap_or_else(|err| panic!("{}: replay failed: {err}", case.name));
 
             assert_eq!(replayed, case.want, "{}", case.name);
         }
@@ -488,8 +483,8 @@ mod tests {
         .await
         .unwrap();
 
-        let replayed = AccumulatorReader::open(&preimages, block_hash(&fixture), BRIDGE)
-            .and_then(|replay| replay.read(request))
+        let replayed = AccumulatorReader::open(&mut preimages, block_hash(&fixture), BRIDGE)
+            .and_then(|mut replay| replay.read(request))
             .unwrap();
 
         // The premise: this trie has interior structure the shallow one lacks.
@@ -799,7 +794,7 @@ mod tests {
         .await
         .unwrap();
 
-        let replayed = AccumulatorReader::open(&preimages, block_hash(&fixture), BRIDGE)
+        let replayed = AccumulatorReader::open(&mut preimages, block_hash(&fixture), BRIDGE)
             .unwrap()
             .read(AccumulatorRequest {
                 delayed: &[2],
@@ -852,7 +847,8 @@ mod tests {
         .await
         .unwrap();
 
-        let replay = AccumulatorReader::open(&preimages, block_hash(&fixture), BRIDGE).unwrap();
+        let mut replay =
+            AccumulatorReader::open(&mut preimages, block_hash(&fixture), BRIDGE).unwrap();
 
         assert_eq!(replay.batch_count().unwrap(), BATCH_COUNT);
         // The element's own leaf is what was never recorded, not some earlier

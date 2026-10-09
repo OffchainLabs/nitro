@@ -322,7 +322,6 @@ func ProduceBlock(
 	chainContext core.ChainContext,
 	isMsgForPrefetch bool,
 	runCtx *core.MessageRunContext,
-	exposeMultiGas bool,
 ) (*types.Block, *state.StateDB, types.Receipts, error) {
 	chainConfig := chainContext.Config()
 	lastArbosVersion := types.DeserializeHeaderExtraInformation(lastBlockHeader).ArbOSFormatVersion
@@ -337,7 +336,7 @@ func ProduceBlock(
 	hooks := NewNoopSequencingHooks(txes)
 
 	return ProduceBlockAdvanced(
-		message.Header, delayedMessagesRead, lastBlockHeader, statedb, chainContext, hooks, isMsgForPrefetch, runCtx, exposeMultiGas, nil,
+		message.Header, delayedMessagesRead, lastBlockHeader, statedb, chainContext, hooks, isMsgForPrefetch, runCtx, nil,
 	)
 }
 
@@ -351,7 +350,6 @@ func ProduceBlockAdvanced(
 	sequencingHooks SequencingHooks,
 	isMsgForPrefetch bool,
 	runCtx *core.MessageRunContext,
-	exposeMultiGas bool,
 	addressChecker state.AddressChecker,
 ) (*types.Block, *state.StateDB, types.Receipts, error) {
 
@@ -375,10 +373,6 @@ func ProduceBlockAdvanced(
 	chainConfig := chainContext.Config()
 
 	l2Pricing := arbState.L2PricingState()
-	err = l2Pricing.CommitMultiGasFees()
-	if err != nil {
-		return nil, nil, nil, err
-	}
 	baseFee, err := l2Pricing.BaseFeeWei()
 	if err != nil {
 		return nil, nil, nil, err
@@ -565,7 +559,7 @@ func ProduceBlockAdvanced(
 			// tx's gas leaks into subsequent receipts via DeriveFields).
 			preTxGasPool := gethGas.Snapshot()
 			blockContext := core.NewEVMBlockContext(header, chainContext, &header.Coinbase)
-			evm := vm.NewEVM(blockContext, buildState.statedb, chainConfig, vm.Config{ExposeMultiGas: exposeMultiGas})
+			evm := vm.NewEVM(blockContext, buildState.statedb, chainConfig, vm.Config{})
 			receipt, _, result, err := core.ApplyTransactionWithResultFilter(
 				evm,
 				gethGas,

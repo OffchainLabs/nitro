@@ -8,7 +8,7 @@ use alloy_sol_types::SolInterface;
 use arb_context::ArbPrecompileCtx;
 use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
 
-use crate::interfaces::IArbosTest;
+use crate::{charge_precompile_gas, init_precompile_gas_pure, interfaces::IArbosTest};
 
 /// ArbosTest precompile address (0x69). Burns arbitrary amounts of L2 gas.
 pub const ARBOSTEST_ADDRESS: Address = Address::new([
@@ -29,7 +29,7 @@ fn handler(input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResu
         return crate::burn_all_revert(gas_limit);
     }
     // `burnArbGas` is `pure` (no state access) — skip the OpenArbosState SLOAD.
-    crate::init_precompile_gas_pure(&mut gas_used, ctx, input.data.len());
+    init_precompile_gas_pure(&mut gas_used, input.data.len());
 
     let call = match IArbosTest::ArbosTestCalls::abi_decode(input.data) {
         Ok(c) => c,
@@ -42,19 +42,12 @@ fn handler(input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResu
 
     use IArbosTest::ArbosTestCalls;
     let result = match call {
-        ArbosTestCalls::burnArbGas(c) => {
-            handle_burn_arb_gas(&mut gas_used, ctx, gas_limit, c.gasAmount)
-        }
+        ArbosTestCalls::burnArbGas(c) => handle_burn_arb_gas(&mut gas_used, gas_limit, c.gasAmount),
     };
     crate::gas_check(ctx, gas_limit, gas_used, result)
 }
 
-fn handle_burn_arb_gas(
-    gas_used: &mut u64,
-    ctx: &ArbPrecompileCtx,
-    gas_limit: u64,
-    amount: U256,
-) -> PrecompileResult {
+fn handle_burn_arb_gas(gas_used: &mut u64, gas_limit: u64, amount: U256) -> PrecompileResult {
     let Ok(to_burn) = u64::try_from(amount) else {
         return Ok(PrecompileOutput::new_reverted(
             *gas_used,
@@ -64,6 +57,6 @@ fn handle_burn_arb_gas(
     // Burning more than the remaining gas consumes all of it yet still
     // succeeds; smaller amounts are charged as computation as usual.
     let remaining = gas_limit.saturating_sub(*gas_used);
-    crate::charge_computation(gas_used, ctx, to_burn.min(remaining));
+    charge_precompile_gas(gas_used, to_burn.min(remaining));
     Ok(PrecompileOutput::new(*gas_used, Default::default()))
 }

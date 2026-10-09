@@ -24,15 +24,19 @@ type Mempool[T Tx] struct {
 	baseFee              *big.Int  // basefee of the block under construction
 	boostDivisor         uint64    // used to compute the priority boost
 	lastIncludedPriority uint64    // the priority of the last transaction included in the pga round
+	maxTxDataSize        int       // block data budget the size penalty is measured against
+	sizePenaltyExponent  uint      // exponent of the size penalty; 0 disables it
 }
 
-func NewMempool[T Tx](roundsPerBlock uint, baseFee *big.Int) *Mempool[T] {
+func NewMempool[T Tx](roundsPerBlock uint, baseFee *big.Int, maxTxDataSize int, sizePenaltyExponent uint) *Mempool[T] {
 	if roundsPerBlock == 0 {
 		panic("roundsPerBlock is zero; impossible")
 	}
 	return &Mempool[T]{
-		boostDivisor: 2 * uint64(roundsPerBlock),
-		baseFee:      baseFee,
+		boostDivisor:        2 * uint64(roundsPerBlock),
+		baseFee:             baseFee,
+		maxTxDataSize:       maxTxDataSize,
+		sizePenaltyExponent: sizePenaltyExponent,
 	}
 }
 
@@ -44,8 +48,24 @@ func (m *Mempool[T]) PriorityQueueLen() int {
 // ApplyRoundBoost advances the mempool to a new PGA round: it applies the anti-starvation boost, derived from the
 // last included transaction, to the transactions still in the priority queue.
 func (m *Mempool[T]) ApplyRoundBoost() {
-	m.heap.applyRoundBoundary(m.lastIncludedPriority / m.boostDivisor)
+	m.heap.applyRoundBoundary(m.roundBoost())
 	m.lastIncludedPriority = 0
+}
+
+// ApplySizeLimitedRoundBoost advances the mempool past a round cut short by the block data limit. Each queued
+// transaction receives the round boost scaled down by its size, down to zero for a transaction that fills the block.
+func (m *Mempool[T]) ApplySizeLimitedRoundBoost() {
+	boost := m.roundBoost()
+	if m.sizePenaltyExponent == 0 || boost == 0 {
+		m.heap.applyRoundBoundary(boost)
+	} else {
+		m.heap.applySizeScaledRoundBoundary(boost, m.maxTxDataSize, m.sizePenaltyExponent)
+	}
+	m.lastIncludedPriority = 0
+}
+
+func (m *Mempool[T]) roundBoost() uint64 {
+	return m.lastIncludedPriority / m.boostDivisor
 }
 
 // RecordIncludedTx records the priority of a transaction just included in the block during the current round.

@@ -32,17 +32,6 @@ fn codehash_calldata(name: &str, hash: B256) -> alloy_primitives::Bytes {
 }
 
 #[test]
-fn below_stylus_returns_noop_zero_gas() {
-    // Precompile-level gating: ArbOS < v30 → Ok(empty, 0).
-    let run = fixture(29)
-        .gas(50_000)
-        .call(arbwasmcache, &calldata("allCacheManagers()", &[]));
-    let out = run.assert_ok();
-    assert!(!out.reverted);
-    assert_eq!(out.gas_used, 0);
-}
-
-#[test]
 fn all_cache_managers_empty_v30_gas_pin() {
     // 1 OpenArbosState + 1 size SLOAD = 2 SLOAD body; result is 2 head words
     // (offset + count). argsCost = 0.

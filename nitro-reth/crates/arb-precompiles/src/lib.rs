@@ -37,6 +37,11 @@ use alloy_evm::{
     EvmInternals,
     precompiles::{DynPrecompile, PrecompileInput, PrecompilesMap},
 };
+use alloy_primitives::{Address, address};
+use arb_chainspec::arbos_version::{
+    ARBOS_VERSION_30, ARBOS_VERSION_41, ARBOS_VERSION_50, ARBOS_VERSION_STYLUS,
+    ARBOS_VERSION_TRANSACTION_FILTERING,
+};
 use arb_context::ArbPrecompileCtx;
 use arb_storage::STORAGE_READ_GAS;
 pub use arbaddresstable::{ARBADDRESSTABLE_ADDRESS, create_arbaddresstable_precompile};
@@ -75,26 +80,125 @@ pub use nodeinterface_debug::{
 };
 use revm::precompile::{PrecompileError, PrecompileId, PrecompileOutput, PrecompileResult};
 
-use crate::gas::{COPY_WORD_GAS, WARM_SLOAD_GAS};
+use crate::gas::COPY_WORD_GAS;
 
 /// RIP-7212 P256VERIFY precompile address (ArbOS v30+).
-pub const P256VERIFY_ADDRESS: alloy_primitives::Address =
-    alloy_primitives::address!("0000000000000000000000000000000000000100");
+pub const P256VERIFY_ADDRESS: Address = address!("0000000000000000000000000000000000000100");
 
 /// modexp precompile address (0x05).
-const MODEXP_ADDRESS: alloy_primitives::Address =
-    alloy_primitives::address!("0000000000000000000000000000000000000005");
+const MODEXP_ADDRESS: Address = address!("0000000000000000000000000000000000000005");
 
 /// BLS12-381 precompile addresses (EIP-2537), enabled from ArbOS v50.
-const BLS12_381_ADDRESSES: [alloy_primitives::Address; 7] = [
-    alloy_primitives::address!("000000000000000000000000000000000000000b"),
-    alloy_primitives::address!("000000000000000000000000000000000000000c"),
-    alloy_primitives::address!("000000000000000000000000000000000000000d"),
-    alloy_primitives::address!("000000000000000000000000000000000000000e"),
-    alloy_primitives::address!("000000000000000000000000000000000000000f"),
-    alloy_primitives::address!("0000000000000000000000000000000000000010"),
-    alloy_primitives::address!("0000000000000000000000000000000000000011"),
+const BLS12_381_ADDRESSES: [Address; 7] = [
+    address!("000000000000000000000000000000000000000b"),
+    address!("000000000000000000000000000000000000000c"),
+    address!("000000000000000000000000000000000000000d"),
+    address!("000000000000000000000000000000000000000e"),
+    address!("000000000000000000000000000000000000000f"),
+    address!("0000000000000000000000000000000000000010"),
+    address!("0000000000000000000000000000000000000011"),
 ];
+
+const KZG_POINT_EVALUATION_ADDRESS: Address = address!("000000000000000000000000000000000000000a");
+
+const ARB_PRECOMPILES: &[ArbPrecompile] = &[
+    ArbPrecompile {
+        address: ARBSYS_ADDRESS,
+        introduced_in: 0,
+        create: create_arbsys_precompile,
+    },
+    ArbPrecompile {
+        address: ARBGASINFO_ADDRESS,
+        introduced_in: 0,
+        create: create_arbgasinfo_precompile,
+    },
+    ArbPrecompile {
+        address: ARBINFO_ADDRESS,
+        introduced_in: 0,
+        create: create_arbinfo_precompile,
+    },
+    ArbPrecompile {
+        address: ARBSTATISTICS_ADDRESS,
+        introduced_in: 0,
+        create: create_arbstatistics_precompile,
+    },
+    ArbPrecompile {
+        address: ARBFUNCTIONTABLE_ADDRESS,
+        introduced_in: 0,
+        create: create_arbfunctiontable_precompile,
+    },
+    ArbPrecompile {
+        address: ARBOSACTS_ADDRESS,
+        introduced_in: 0,
+        create: create_arbosacts_precompile,
+    },
+    ArbPrecompile {
+        address: ARBOSTEST_ADDRESS,
+        introduced_in: 0,
+        create: create_arbostest_precompile,
+    },
+    ArbPrecompile {
+        address: ARBOWNERPUBLIC_ADDRESS,
+        introduced_in: 0,
+        create: create_arbownerpublic_precompile,
+    },
+    ArbPrecompile {
+        address: ARBADDRESSTABLE_ADDRESS,
+        introduced_in: 0,
+        create: create_arbaddresstable_precompile,
+    },
+    ArbPrecompile {
+        address: ARBAGGREGATOR_ADDRESS,
+        introduced_in: 0,
+        create: create_arbaggregator_precompile,
+    },
+    ArbPrecompile {
+        address: ARBRETRYABLETX_ADDRESS,
+        introduced_in: 0,
+        create: create_arbretryabletx_precompile,
+    },
+    ArbPrecompile {
+        address: ARBOWNER_ADDRESS,
+        introduced_in: 0,
+        create: create_arbowner_precompile,
+    },
+    ArbPrecompile {
+        address: ARBBLS_ADDRESS,
+        introduced_in: 0,
+        create: |_| create_arbbls_precompile(),
+    },
+    ArbPrecompile {
+        address: ARBDEBUG_ADDRESS,
+        introduced_in: 0,
+        create: create_arbdebug_precompile,
+    },
+    ArbPrecompile {
+        address: ARBWASM_ADDRESS,
+        introduced_in: ARBOS_VERSION_STYLUS,
+        create: create_arbwasm_precompile,
+    },
+    ArbPrecompile {
+        address: ARBWASMCACHE_ADDRESS,
+        introduced_in: ARBOS_VERSION_STYLUS,
+        create: create_arbwasmcache_precompile,
+    },
+    ArbPrecompile {
+        address: ARBNATIVETOKENMANAGER_ADDRESS,
+        introduced_in: ARBOS_VERSION_41,
+        create: create_arbnativetokenmanager_precompile,
+    },
+    ArbPrecompile {
+        address: ARBFILTEREDTXMANAGER_ADDRESS,
+        introduced_in: ARBOS_VERSION_TRANSACTION_FILTERING,
+        create: create_arbfilteredtxmanager_precompile,
+    },
+];
+
+struct ArbPrecompile {
+    address: Address,
+    introduced_in: u64,
+    create: fn(Arc<ArbPrecompileCtx>) -> DynPrecompile,
+}
 
 fn create_p256verify_precompile() -> DynPrecompile {
     DynPrecompile::new(PrecompileId::P256Verify, |input: PrecompileInput<'_>| {
@@ -131,91 +235,20 @@ pub(crate) fn without_access_list_effect<R>(
     result
 }
 
-/// Charge precompile gas for an ArbOS state read, recording it as
-/// `StorageAccessRead` for the v60 multi-dimensional pricing backlog (mirrors
-/// the reference, which dimensions every state `Get` as a storage read). The
-/// single-gas total is unchanged; only the resource breakdown is recorded.
-pub fn charge_storage_read(gas_used: &mut u64, ctx: &arb_context::ArbPrecompileCtx, gas: u64) {
-    charge_precompile_gas(gas_used, gas);
-    ctx.add_precompile_multi_gas(
-        arb_primitives::multigas::ResourceKind::StorageAccessRead,
-        gas,
-    );
-}
-
-/// Charge precompile gas for an ArbOS state write, recording it as
-/// `StorageAccessWrite`. See [`charge_storage_read`].
-pub fn charge_storage_write(gas_used: &mut u64, ctx: &arb_context::ArbPrecompileCtx, gas: u64) {
-    charge_precompile_gas(gas_used, gas);
-    ctx.add_precompile_multi_gas(
-        arb_primitives::multigas::ResourceKind::StorageAccessWrite,
-        gas,
-    );
-}
-
-/// Charge precompile gas for calldata processing (the framework `argsCost` and
-/// any per-call copy fees on caller-supplied data), recording it as
-/// `L2Calldata`. The single-gas total is unchanged; only the resource
-/// breakdown is recorded.
-pub fn charge_l2_calldata(gas_used: &mut u64, ctx: &arb_context::ArbPrecompileCtx, gas: u64) {
-    charge_precompile_gas(gas_used, gas);
-    ctx.add_precompile_multi_gas(arb_primitives::multigas::ResourceKind::L2Calldata, gas);
-}
-
-/// Charge precompile gas for emitting a log, recording it as `HistoryGrowth`.
-pub fn charge_history_growth(gas_used: &mut u64, ctx: &arb_context::ArbPrecompileCtx, gas: u64) {
-    charge_precompile_gas(gas_used, gas);
-    ctx.add_precompile_multi_gas(arb_primitives::multigas::ResourceKind::HistoryGrowth, gas);
-}
-
-/// Charge precompile gas attributed to pure computation: constant per-method
-/// work, the framework `resultCost` for encoding return data, and any other
-/// non-resource-bound costs. Mirrors the reference framework's
-/// `Burn(Computation, ...)` calls.
-pub fn charge_computation(gas_used: &mut u64, ctx: &arb_context::ArbPrecompileCtx, gas: u64) {
-    charge_precompile_gas(gas_used, gas);
-    ctx.add_precompile_multi_gas(arb_primitives::multigas::ResourceKind::Computation, gas);
-}
-
-/// Charge the warm StylusParams read (`WarmStorageReadCostEIP2929`). The params slot is read
-/// frequently and billed to `Computation`, not as a storage read; centralized so every reader
-/// attributes it to the same resource.
-pub fn charge_params_read(gas_used: &mut u64, ctx: &arb_context::ArbPrecompileCtx) {
-    charge_computation(gas_used, ctx, WARM_SLOAD_GAS);
-}
-
-/// Initialize gas tracking for a precompile call: charge `argsCost` as
-/// `L2Calldata` and the `OpenArbosState` read (1 SLOAD) as
-/// `StorageAccessRead`, mirroring the reference framework's per-call
-/// dimensioned framework gas.
-pub fn init_precompile_gas(
-    gas_used: &mut u64,
-    ctx: &arb_context::ArbPrecompileCtx,
-    input_len: usize,
-) {
+/// Initialize gas tracking for a precompile call by charging `argsCost` and the
+/// 800 gas `OpenArbosState` read, the same as the reference framework.
+pub fn init_precompile_gas(gas_used: &mut u64, input_len: usize) {
     let args_cost = COPY_WORD_GAS * (input_len as u64).saturating_sub(4).div_ceil(32);
-    charge_l2_calldata(gas_used, ctx, args_cost);
-    charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, args_cost);
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS);
 }
 
 /// Initialize gas tracking for a `pure` precompile method: like
 /// [`init_precompile_gas`] but skips the `OpenArbosState` SLOAD, matching the
 /// reference framework's pure-method path which does not open ArbOS state.
-pub fn init_precompile_gas_pure(
-    gas_used: &mut u64,
-    ctx: &arb_context::ArbPrecompileCtx,
-    input_len: usize,
-) {
+pub fn init_precompile_gas_pure(gas_used: &mut u64, input_len: usize) {
     let args_cost = COPY_WORD_GAS * (input_len as u64).saturating_sub(4).div_ceil(32);
-    charge_l2_calldata(gas_used, ctx, args_cost);
-}
-
-fn check_precompile_version(ctx: &ArbPrecompileCtx, min_version: u64) -> Option<PrecompileResult> {
-    if ctx.block.arbos_version < min_version {
-        Some(Ok(PrecompileOutput::new(0, Default::default())))
-    } else {
-        None
-    }
+    charge_precompile_gas(gas_used, args_cost);
 }
 
 /// Pre-dispatch error: consumes all supplied gas and reverts.
@@ -230,11 +263,10 @@ fn burn_all_revert(gas_limit: u64) -> PrecompileResult {
 /// computation. Consumes all gas if the result cannot be afforded.
 pub(crate) fn revert_sol_error(
     gas_used: &mut u64,
-    ctx: &arb_context::ArbPrecompileCtx,
     payload: Vec<u8>,
     input_gas: u64,
 ) -> PrecompileResult {
-    charge_computation(gas_used, ctx, 3 * (payload.len() as u64).div_ceil(32));
+    charge_precompile_gas(gas_used, 3 * (payload.len() as u64).div_ceil(32));
     if *gas_used > input_gas {
         return Err(ArbPrecompileError::OutOfGas.into());
     }
@@ -313,14 +345,9 @@ pub fn reject_delegate_nonpure(
 /// as a revert. Adds the copy cost for the payload to the accumulated gas,
 /// attributed to `Computation` to mirror the reference framework's
 /// `resultCost` burn.
-pub fn sol_error_revert(
-    gas_used: &mut u64,
-    ctx: &ArbPrecompileCtx,
-    payload: Vec<u8>,
-    gas_limit: u64,
-) -> PrecompileResult {
+pub fn sol_error_revert(gas_used: &mut u64, payload: Vec<u8>, gas_limit: u64) -> PrecompileResult {
     let result_cost = COPY_WORD_GAS * (payload.len() as u64).div_ceil(32);
-    charge_computation(gas_used, ctx, result_cost);
+    charge_precompile_gas(gas_used, result_cost);
     Ok(PrecompileOutput::new_reverted(
         (*gas_used).min(gas_limit),
         payload.into(),
@@ -361,9 +388,6 @@ fn check_method_version(
     }
 }
 
-const KZG_POINT_EVALUATION_ADDRESS: alloy_primitives::Address =
-    alloy_primitives::address!("000000000000000000000000000000000000000a");
-
 /// Registers Arbitrum precompiles into `map` and applies the per-ArbOS-version
 /// adjustments to the standard Ethereum precompile set.
 ///
@@ -372,61 +396,17 @@ const KZG_POINT_EVALUATION_ADDRESS: alloy_primitives::Address =
 /// a thread-local.
 pub fn register_arb_precompiles(map: &mut PrecompilesMap, ctx: Arc<ArbPrecompileCtx>) {
     let arbos_version = ctx.block.arbos_version;
-    map.extend_precompiles([
-        (ARBSYS_ADDRESS, create_arbsys_precompile(ctx.clone())),
-        (
-            ARBGASINFO_ADDRESS,
-            create_arbgasinfo_precompile(ctx.clone()),
-        ),
-        (ARBINFO_ADDRESS, create_arbinfo_precompile(ctx.clone())),
-        (
-            ARBSTATISTICS_ADDRESS,
-            create_arbstatistics_precompile(ctx.clone()),
-        ),
-        (
-            ARBFUNCTIONTABLE_ADDRESS,
-            create_arbfunctiontable_precompile(ctx.clone()),
-        ),
-        (ARBOSACTS_ADDRESS, create_arbosacts_precompile(ctx.clone())),
-        (ARBOSTEST_ADDRESS, create_arbostest_precompile(ctx.clone())),
-        (
-            ARBOWNERPUBLIC_ADDRESS,
-            create_arbownerpublic_precompile(ctx.clone()),
-        ),
-        (
-            ARBADDRESSTABLE_ADDRESS,
-            create_arbaddresstable_precompile(ctx.clone()),
-        ),
-        (
-            ARBAGGREGATOR_ADDRESS,
-            create_arbaggregator_precompile(ctx.clone()),
-        ),
-        (
-            ARBRETRYABLETX_ADDRESS,
-            create_arbretryabletx_precompile(ctx.clone()),
-        ),
-        (ARBOWNER_ADDRESS, create_arbowner_precompile(ctx.clone())),
-        (ARBBLS_ADDRESS, create_arbbls_precompile()),
-        (ARBDEBUG_ADDRESS, create_arbdebug_precompile(ctx.clone())),
-        (ARBWASM_ADDRESS, create_arbwasm_precompile(ctx.clone())),
-        (
-            ARBWASMCACHE_ADDRESS,
-            create_arbwasmcache_precompile(ctx.clone()),
-        ),
-        (
-            ARBFILTEREDTXMANAGER_ADDRESS,
-            create_arbfilteredtxmanager_precompile(ctx.clone()),
-        ),
-        (
-            ARBNATIVETOKENMANAGER_ADDRESS,
-            create_arbnativetokenmanager_precompile(ctx.clone()),
-        ),
-    ]);
+    map.extend_precompiles(
+        ARB_PRECOMPILES
+            .iter()
+            .filter(|precompile| arbos_version >= precompile.introduced_in)
+            .map(|precompile| (precompile.address, (precompile.create)(ctx.clone()))),
+    );
 
-    if arbos_version >= arb_chainspec::arbos_version::ARBOS_VERSION_50 {
+    if arbos_version >= ARBOS_VERSION_50 {
         // P256VERIFY adopts the EIP-7951 Osaka schedule (6900 gas) at v50+.
         map.extend_precompiles([(P256VERIFY_ADDRESS, create_p256verify_osaka_precompile())]);
-    } else if arbos_version >= arb_chainspec::arbos_version::ARBOS_VERSION_30 {
+    } else if arbos_version >= ARBOS_VERSION_30 {
         // RIP-7212 P256VERIFY at 3450 gas (ArbOS 30..49).
         map.extend_precompiles([(P256VERIFY_ADDRESS, create_p256verify_precompile())]);
     } else {
@@ -434,7 +414,7 @@ pub fn register_arb_precompiles(map: &mut PrecompilesMap, ctx: Arc<ArbPrecompile
         map.apply_precompile(&P256VERIFY_ADDRESS, |_| None);
     }
 
-    if arbos_version >= arb_chainspec::arbos_version::ARBOS_VERSION_50 {
+    if arbos_version >= ARBOS_VERSION_50 {
         // ArbOS 50+ switches modexp to the EIP-7823 + EIP-7883 gas schedule.
         map.extend_precompiles([(MODEXP_ADDRESS, create_modexp_osaka_precompile())]);
     } else {

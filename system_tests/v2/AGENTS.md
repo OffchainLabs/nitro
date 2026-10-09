@@ -14,7 +14,7 @@ Read [README.md](README.md) first for running and adding tests, and `go doc -all
 - `systest.Test`: registers at package init. Panics on conflicting options, duplicate names, or late calls.
 - `Run(t)`: called only by `TestRunner`. Applies `-systest.*` flags, schedules, runs in a weighted parallel pool.
 - `RunScenarios(t, slice)`, `RunScenario(t, fn)`: IDE wrappers. They use the runner's schedule, run sequentially, and skip when `CI` is set. The README says which settings still apply.
-- `RunTestMain(m)`: required `TestMain` body. Shuts down the shared validation node and follower processes.
+- `RunTestMain(m)`: required `TestMain` body. Shuts down the shared validation nodes and follower processes.
 
 ## Waiting
 
@@ -28,6 +28,7 @@ Never use `time.Sleep` or a hand-rolled retry loop to wait. Every wait stops whe
 | L2 state | `env.WaitFor(desc, fn)` |
 | Needs L1 blocks (batches, confirmations) | `env.WaitForL1State(desc, fn)`. The dev L1 mines only on demand, so `env.WaitFor` times out here. |
 | A node has read n batches | `WaitForBatchCount(n)` |
+| A node has read the batch holding message i | `WaitForBatchContaining(i)` |
 | Followers caught up | `env.WaitForFollowersSync()` |
 | Delayed inbox | `env.SendSignedTxViaL1`, or `env.PostSignedTxToDelayedInbox` then `env.L1.WaitForDelayBlocks()` |
 | L1 timestamp | `env.L1.AdvanceTime(d)` |

@@ -12,7 +12,7 @@ use walkdir::WalkDir;
 
 use crate::{
     case::{SpecCase, SpecError},
-    execution::ExecutionFixture,
+    execution::{ExecutionFixture, PrefetchHint},
     mode::FixtureMode,
 };
 
@@ -23,6 +23,16 @@ pub const BINARY_ENV: &str = "ARB_SPEC_BINARY";
 /// missing/misnamed binary fails the job loudly instead of silently
 /// pruning coverage.
 pub const REQUIRE_BINARY_ENV: &str = "ARB_SPEC_REQUIRE_BINARY";
+const PREFETCHED_COMMITTED_METRIC: &str =
+    "reth_arb_block_producer_prefetched_blocks_committed_total";
+const PREFETCHED_DISCARDED_METRIC: &str =
+    "reth_arb_block_producer_prefetched_blocks_discarded_total";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PrefetchCounts {
+    pub committed: u64,
+    pub discarded: u64,
+}
 
 pub fn run_fixture(path: &Path) -> Result<(), SpecError> {
     let case = SpecCase::load(path)?;
@@ -67,6 +77,45 @@ pub fn run_execution_fixture(path: &Path, rpc_url: Option<&str>) -> Result<(), S
         SpecError::Assertion(msg) => SpecError::Assertion(format!("{label}: {msg}")),
         other => other,
     })
+}
+
+pub fn run_execution_fixture_with_prefetch(
+    path: &Path,
+    hint: PrefetchHint,
+) -> Result<PrefetchCounts, SpecError> {
+    let fixture = ExecutionFixture::load(path)?;
+    let binary = std::env::var(BINARY_ENV)
+        .map_err(|_| SpecError::Action(format!("{BINARY_ENV} must point at arb-reth")))?;
+    let node = SpawnedNode::start(&fixture, Path::new(&binary))?;
+    fixture
+        .run_with_prefetch(&node.rpc_url, hint)
+        .map_err(|err| match err {
+            SpecError::Assertion(msg) => SpecError::Assertion(format!("{}: {msg}", path.display())),
+            other => other,
+        })?;
+    let metrics = ureq::get(&node.metrics_url)
+        .call()
+        .map_err(|err| SpecError::Action(format!("scrape {}: {err}", node.metrics_url)))?
+        .into_string()
+        .map_err(|err| SpecError::Action(format!("read metrics: {err}")))?;
+    Ok(PrefetchCounts {
+        committed: counter_value(&metrics, PREFETCHED_COMMITTED_METRIC)?,
+        discarded: counter_value(&metrics, PREFETCHED_DISCARDED_METRIC)?,
+    })
+}
+
+fn counter_value(metrics: &str, name: &str) -> Result<u64, SpecError> {
+    let Some(line) = metrics
+        .lines()
+        .find(|line| line.split_whitespace().next() == Some(name))
+    else {
+        return Ok(0);
+    };
+    line.split_whitespace()
+        .nth(1)
+        .and_then(|value| value.parse::<f64>().ok())
+        .map(|value| value as u64)
+        .ok_or_else(|| SpecError::Action(format!("unparsable metric line: {line}")))
 }
 
 pub fn run_execution_dir(dir: &Path) {
@@ -174,6 +223,7 @@ fn pick_distinct_free_ports<const N: usize>() -> Result<[u16; N], SpecError> {
 
 struct SpawnedNode {
     pub rpc_url: String,
+    metrics_url: String,
     child: Option<Child>,
     workdir: PathBuf,
 }
@@ -214,7 +264,7 @@ impl SpawnedNode {
         let log_err = log_file
             .try_clone()
             .map_err(|e| SpecError::Action(format!("clone log fd: {e}")))?;
-        let [http_port, auth_port, p2p_port] = pick_distinct_free_ports()?;
+        let [http_port, auth_port, p2p_port, metrics_port] = pick_distinct_free_ports()?;
         let mut cmd = Command::new(binary);
         cmd.env(
             "RUST_LOG",
@@ -243,6 +293,7 @@ impl SpawnedNode {
             .arg(format!("--port={p2p_port}"))
             .arg("--disable-discovery")
             .arg("--db.exclusive=true")
+            .arg(format!("--metrics=127.0.0.1:{metrics_port}"))
             .stdout(Stdio::from(log_file))
             .stderr(Stdio::from(log_err))
             .spawn()
@@ -285,6 +336,7 @@ impl SpawnedNode {
 
         Ok(SpawnedNode {
             rpc_url,
+            metrics_url: format!("http://127.0.0.1:{metrics_port}"),
             child: Some(child),
             workdir,
         })
