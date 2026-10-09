@@ -49,10 +49,12 @@ pub(crate) mod hostios;
 ///
 /// The Stylus middleware runs at compile time and `deserialize_unchecked` skips
 /// the artifact's header check, so what matters here is the target and compiler
-/// backend, not the Stylus version an artifact was compiled at. That version is
-/// `create_stylus_config`'s business, inside the loaded `user_host.wasm`, and
-/// jit never sees it: the Go side compiles artifacts at the chain's version and
-/// this reads them back at the default.
+/// backend, not the Stylus version an artifact was compiled at: the Go side
+/// compiles artifacts at the chain's version and this reads them back at the
+/// default. The version does reach this store, but as the *store's* setting
+/// rather than the engine's: [`build_store`] takes the one the first
+/// `create_stylus_config` or `activate_v2` of the validation carried, and
+/// wasmer reads it at run time for `memory.fill` semantics and table limits.
 fn stylus_engine() -> Engine {
     CompileConfig::default().engine(stylus::target_cache::target_native())
 }
@@ -65,14 +67,21 @@ fn stylus_engine() -> Engine {
 /// they share one stream; giving user_host its own would silently desync what
 /// replay sees.
 ///
+/// `stylus_version` is the chain's, which wasmer consults when a program runs
+/// (`memory.fill` semantics, table limits). It is a store-wide setting, so the
+/// library modules run under it too; the prover compiles those at version 0,
+/// but nothing rustc emits can tell the difference.
+///
 /// The returned store is not yet on a cothread. Handing it over is
 /// [`StylusHostStore::spawn`]'s job.
 pub(crate) fn build_store(
     libraries: &CompiledLibraries,
     asms: HashMap<Bytes32, Vec<u8>>,
     go_state: Arc<Mutex<GoRuntimeState>>,
+    stylus_version: u16,
 ) -> Result<StylusHostStore> {
     let mut store = Store::new(libraries.engine().clone());
+    store.set_stylus_version(stylus_version);
     let env = FunctionEnv::new(&mut store, StylusHostEnv::default());
     {
         let data = env.as_mut(&mut store);
@@ -320,6 +329,12 @@ impl StylusHostStore {
 
     pub(crate) fn user_host(&self) -> &Instance {
         &self.user_host
+    }
+
+    /// Changes the version [`build_store`] set, for tests that compare a
+    /// program's behavior across versions on one store.
+    pub(crate) fn set_stylus_version(&mut self, version: u16) {
+        self.store.set_stylus_version(version)
     }
 
     /// Both halves at once, for the callers that build imports against this

@@ -667,8 +667,24 @@ fn missing(what: &str, build_with: &str) -> Result<()> {
     Ok(())
 }
 
-/// Builds the Stylus host store, or `None` when the artifacts have not been
-/// built.
+/// Compiles the machine's library modules, or `None` when the artifacts have
+/// not been built.
+fn compile_libraries() -> Result<Option<crate::link::CompiledLibraries>> {
+    let dir = std::path::Path::new("../../target/machines/latest");
+    for name in ["user_host.wasm", "forward.wasm", "program_exec.wasm"] {
+        if !dir.join(name).exists() {
+            missing(name, "make build-replay-env")?;
+            return Ok(None);
+        }
+    }
+    Ok(Some(crate::link::CompiledLibraries::compile(
+        dir,
+        make_jit_store().engine().clone(),
+    )?))
+}
+
+/// Builds the Stylus host store at [`STYLUS_VERSION`], or `None` when the
+/// artifacts have not been built.
 ///
 /// `asms` maps module hash to the activated program artifact, standing in for
 /// what a validation input carries.
@@ -677,18 +693,12 @@ fn load_machine(
 ) -> Result<Option<Loaded>> {
     use wasmer::{Memory, MemoryType};
 
-    use crate::{link::CompiledLibraries, stylus_host::build_store};
+    use crate::stylus_host::build_store;
 
-    let dir = std::path::Path::new("../../target/machines/latest");
-    for name in ["user_host.wasm", "forward.wasm", "program_exec.wasm"] {
-        if !dir.join(name).exists() {
-            missing(name, "make build-replay-env")?;
-            return Ok(None);
-        }
-    }
-
-    let libraries = CompiledLibraries::compile(dir, make_jit_store().engine().clone())?;
-    let mut host = build_store(&libraries, asms, Default::default())?;
+    let Some(libraries) = compile_libraries()? else {
+        return Ok(None);
+    };
+    let mut host = build_store(&libraries, asms, Default::default(), STYLUS_VERSION)?;
 
     // Stands in for replay.wasm's memory. Under a cothread it lives in the
     // other store and is reached through a RawCallerMemory instead.
@@ -993,41 +1003,59 @@ fn new_program_links_and_meters() -> Result<()> {
 ///
 /// The replay store stays on this thread and holds `program_exec.wasm` plus a
 /// memory standing in for replay's. The Stylus host store — `user_host.wasm`,
-/// `forward.wasm` and the programs they run — lives on a cothread. Everything
-/// this thread asks of user_host is an RPC carrying a window onto its own
-/// memory, exactly as `programs` does it in the binary.
+/// `forward.wasm` and the programs they run — lives on a cothread, started by
+/// `programs::start_bridge` as in the binary. Everything this thread asks of
+/// user_host is an RPC carrying a window onto its own memory, exactly as
+/// `programs` does it in the binary.
 struct CothreadHarness {
     store: Store,
     memory: wasmer::Memory,
+    env: wasmer::FunctionEnv<crate::machine::WasmEnv>,
     program_exec: Instance,
-    bridge: std::sync::Arc<crate::bridge::StylusHostBridge>,
 }
 
 impl CothreadHarness {
+    /// The harness with its cothread started at [`STYLUS_VERSION`], as the
+    /// first version-carrying `programs` call starts it in the binary.
     fn new(asms: std::collections::HashMap<arbutil::Bytes32, Vec<u8>>) -> Result<Option<Self>> {
+        let Some(mut m) = Self::unstarted(asms)? else {
+            return Ok(None);
+        };
+        m.start_bridge(STYLUS_VERSION)?;
+        Ok(Some(m))
+    }
+
+    /// The replay side alone: the cothread is not started, which is the
+    /// binary's state until a `programs` call carries the Stylus version.
+    fn unstarted(
+        asms: std::collections::HashMap<arbutil::Bytes32, Vec<u8>>,
+    ) -> Result<Option<Self>> {
         use std::sync::Arc;
 
         use wasmer::{FunctionEnv, Memory, MemoryType};
 
         use crate::machine::WasmEnv;
 
-        let Some(loaded) = load_machine(asms)? else {
+        let Some(libraries) = compile_libraries()? else {
             return Ok(None);
         };
-        let libraries = loaded.libraries;
-        let bridge = Arc::new(loaded.host.spawn()?);
+        let libraries = Arc::new(libraries);
 
-        // The replay store holds the same `WasmEnv` the binary uses, with the two fields
-        // `programs` reads pre-set: the memory to lend the cothread, and the
-        // cothread itself, already started. Everything below is then the
-        // binary's own wiring rather than a copy of it.
+        // The replay store holds the same `WasmEnv` the binary uses, with the
+        // fields the loader fills pre-set: the memory to lend the cothread, the
+        // compiled libraries and the activated programs. Everything below is
+        // then the binary's own wiring rather than a copy of it.
         let mut store = make_jit_store();
         let memory = Memory::new(&mut store, MemoryType::new(4, None, false))?;
         let env = FunctionEnv::new(&mut store, WasmEnv::default());
         {
             let data = env.as_mut(&mut store);
             data.memory = Some(memory.clone());
-            data.bridge = Some(bridge.clone());
+            data.libraries = Some(libraries.clone());
+            data.module_asms = asms
+                .into_iter()
+                .map(|(hash, asm)| (hash, Arc::from(asm)))
+                .collect();
         }
 
         let program_exec = crate::programs::instantiate_program_exec(&mut store, &env, &libraries)?;
@@ -1035,9 +1063,23 @@ impl CothreadHarness {
         Ok(Some(Self {
             store,
             memory,
+            env,
             program_exec,
-            bridge,
         }))
+    }
+
+    /// Starts the cothread the way the binary does.
+    fn start_bridge(&mut self, version: u16) -> Result<()> {
+        let mut env = self.env.clone().into_mut(&mut self.store);
+        crate::programs::start_bridge(&mut env, version)?;
+        Ok(())
+    }
+
+    fn bridge(&self) -> Result<std::sync::Arc<crate::bridge::StylusHostBridge>> {
+        match &self.env.as_ref(&self.store).bridge {
+            Some(bridge) => Ok(bridge.clone()),
+            None => bail!("the cothread is not started"),
+        }
     }
 
     /// Calls a `program_exec` export, which runs on this thread.
@@ -1055,10 +1097,8 @@ impl DriveUserHost for CothreadHarness {
         // SAFETY: the memory is this thread's, and the call blocks this thread
         // until the cothread is done with the window. This is the same crossing
         // `programs::rpc` makes in the binary, through the same helper.
-        unsafe {
-            self.bridge
-                .call_lending_memory(&self.memory, &self.store, name, args)
-        }
+        let bridge = self.bridge()?;
+        unsafe { bridge.call_lending_memory(&self.memory, &self.store, name, args) }
     }
 
     fn write(&mut self, ptr: u32, bytes: &[u8]) -> Result<()> {
@@ -1282,4 +1322,205 @@ fn caller_memory_rejects_use_on_the_capturing_thread() {
 
     let mut buf = [0u8; 4];
     let _ = window.read(0, &mut buf);
+}
+
+// ---------------------------------------------------------------------------
+// The Stylus version: captured by the trampolines, consulted by the store
+// ---------------------------------------------------------------------------
+
+/// The four explicit `programs` trampolines, and the bridge starting on the
+/// first one that carries the Stylus version.
+///
+/// A stand-in for `replay.wasm` imports them with the Go-side signatures, so
+/// instantiating it is also the check that the typed trampolines match what a
+/// real replay imports. The prepare pair is answered on this thread with no
+/// cothread running; any other crossing before a version arrives is refused;
+/// the first `create_stylus_config` starts the cothread and pins the version;
+/// an `activate_v2` at another version is logged and not applied.
+#[test]
+fn stylus_version_starts_the_bridge_through_the_trampolines() -> Result<()> {
+    use wasmer::Imports;
+
+    let program = stylus_test_program("keccak");
+    if !program.exists() {
+        missing(&program.display().to_string(), "make test-go-deps")?;
+        return Ok(());
+    }
+    let (module_hash, asm) = activate_and_compile(&std::fs::read(&program)?, STYLUS_VERSION)?;
+    let Some(mut m) =
+        CothreadHarness::unstarted(std::collections::HashMap::from([(module_hash, asm)]))?
+    else {
+        return Ok(());
+    };
+
+    let wat = r#"(module
+        (import "programs" "create_stylus_config"
+            (func $create (param i32 i32 i32 i32) (result i64)))
+        (import "programs" "activate_v2"
+            (func $activate (param i32 i32 i32 i32 i32 i32 i32 i64 i32 i32 i32 i32 i32 i32) (result i32)))
+        (import "programs" "program_requires_prepare" (func $requires (param i32) (result i32)))
+        (import "programs" "program_prepare"
+            (func $prepare (param i32 i64 i32 i32 i32 i32 i32 i32)))
+        (import "programs" "pop" (func $pop))
+        (func (export "create_stylus_config") (param i32 i32 i32 i32) (result i64)
+            local.get 0 local.get 1 local.get 2 local.get 3
+            call $create)
+        (func (export "activate_v2")
+            (param i32 i32 i32 i32 i32 i32 i32 i64 i32 i32 i32 i32 i32 i32) (result i32)
+            local.get 0 local.get 1 local.get 2 local.get 3 local.get 4 local.get 5 local.get 6
+            local.get 7 local.get 8 local.get 9 local.get 10 local.get 11 local.get 12 local.get 13
+            call $activate)
+        (func (export "program_requires_prepare") (param i32) (result i32)
+            local.get 0
+            call $requires)
+        (func (export "program_prepare") (param i32 i64 i32 i32 i32 i32 i32 i32)
+            local.get 0 local.get 1 local.get 2 local.get 3
+            local.get 4 local.get 5 local.get 6 local.get 7
+            call $prepare)
+        (func (export "pop") call $pop)
+    )"#;
+    let module = Module::new(&m.store, wasmer::wat2wasm(wat.as_bytes())?)?;
+    let programs =
+        crate::programs::programs_namespace(&mut m.store, &m.env, &module, m.program_exec.clone())?;
+    let mut imports = Imports::new();
+    imports.register_namespace("programs", programs);
+    let replay = Instance::new(&mut m.store, &module, &imports)?;
+    let recorded = |m: &CothreadHarness| m.env.as_ref(&m.store).stylus_version;
+    let started = |m: &CothreadHarness| m.env.as_ref(&m.store).bridge.is_some();
+
+    // The prepare pair never needs the cothread.
+    let requires = replay
+        .exports
+        .get_typed_function::<u32, u32>(&m.store, "program_requires_prepare")?;
+    assert_eq!(requires.call(&mut m.store, 0x200)?, 0);
+    replay.exports.get_function("program_prepare")?.call(
+        &mut m.store,
+        &[
+            Value::I32(0x10000),
+            Value::I64(0),
+            Value::I32(0x200),
+            Value::I32(0x100),
+            Value::I32(0),
+            Value::I32(PAGE_LIMIT as i32),
+            Value::I32(0),
+            Value::I32(STYLUS_VERSION as i32),
+        ],
+    )?;
+    assert!(!started(&m), "the prepare pair crossed the bridge");
+    assert_eq!(recorded(&m), None);
+
+    // Anything else does, and there is none yet.
+    let error = replay
+        .exports
+        .get_typed_function::<(), ()>(&m.store, "pop")?
+        .call(&mut m.store)
+        .expect_err("crossed to a cothread that was never started")
+        .to_string();
+    assert!(
+        error.contains("before a call carrying the Stylus version"),
+        "unexpected error: {error}"
+    );
+
+    // The first version-carrying call starts it and pins the version, after
+    // which linking a program works.
+    const GAS: u64 = 1_000_000;
+    let create = replay
+        .exports
+        .get_typed_function::<(u32, u32, u32, u32), u64>(&m.store, "create_stylus_config")?;
+    let config = create.call(&mut m.store, STYLUS_VERSION as u32, MAX_DEPTH, INK_PRICE, 0)?;
+    assert_ne!(config, 0, "create_stylus_config returned no handle");
+    assert!(started(&m));
+    assert_eq!(recorded(&m), Some(STYLUS_VERSION));
+    assert_eq!(new_program(&mut m, module_hash, b"\x01", GAS)?, 1);
+
+    // A later call at another version still goes through — this one fails
+    // activation on an empty wasm and reports the error's length — but is
+    // logged rather than applied.
+    const PAGES: u32 = 0x190;
+    const GAS_PTR: u32 = 0x180;
+    m.write(PAGES, &PAGE_LIMIT.to_le_bytes())?;
+    m.write(GAS_PTR, &GAS.to_le_bytes())?;
+    let err_len = replay.exports.get_function("activate_v2")?.call(
+        &mut m.store,
+        &[
+            Value::I32(0x10000), // wasm_ptr
+            Value::I32(0),       // wasm_size
+            Value::I32(PAGES as i32),
+            Value::I32(0x194), // asm_estimate_ptr
+            Value::I32(0x198), // init_cost_ptr
+            Value::I32(0x19a), // cached_init_cost_ptr
+            Value::I32(STYLUS_VERSION as i32 + 1),
+            Value::I64(ARBOS_VERSION as i64),
+            Value::I32(0),     // debug
+            Value::I32(0x100), // codehash
+            Value::I32(0x140), // module_hash_ptr
+            Value::I32(GAS_PTR as i32),
+            Value::I32(0x200), // err_buf
+            Value::I32(1024),  // err_buf_len
+        ],
+    )?;
+    assert_ne!(
+        err_len[0],
+        Value::I32(0),
+        "activating an empty wasm succeeded"
+    );
+    assert_eq!(
+        recorded(&m),
+        Some(STYLUS_VERSION),
+        "a later version replaced the first"
+    );
+    Ok(())
+}
+
+/// The store's Stylus version is what wasmer consults when a program runs: at
+/// [`STYLUS_VERSION`], below 3, a `memory.fill` value above 0xFF traps; from 3
+/// on it fills with the low byte, which is what the prover's `bulk_memory_v2.wat` does
+/// (`stylus::test::misc::test_memory_fill_value_overflow_nonzero`).
+///
+/// The program is `crates/prover/test-cases/memory-fill-overflow.wat`'s
+/// `run_nonzero`, moved into the entry point because compiling for Stylus
+/// keeps no other export.
+#[test]
+fn store_version_selects_memory_fill_semantics() -> Result<()> {
+    use prover::programs::STYLUS_ENTRY_POINT;
+
+    let wat = r#"(module
+        (func (export "user_entrypoint") (param $args_len i32) (result i32)
+            (memory.fill (i32.const 0xbbb) (i32.const 0x1ab) (i32.const 10))
+            (i32.const 0))
+        (memory (export "memory") 1 1))"#;
+    let wasm = wasmer::wat2wasm(wat.as_bytes())?.to_vec();
+    let (module_hash, asm) = activate_and_compile(&wasm, 3)?;
+    let Some(mut m) = load_machine(std::collections::HashMap::from([(module_hash, asm)]))? else {
+        return Ok(());
+    };
+
+    const GAS: u64 = 1_000_000_000;
+    let module = new_program(&mut m, module_hash, b"", GAS)?;
+    let instance = m
+        .host
+        .env()
+        .as_ref(m.host.store())
+        .program_instance(module as usize)?
+        .clone();
+    let run = instance
+        .exports
+        .get_typed_function::<u32, u32>(m.host.store(), STYLUS_ENTRY_POINT)?;
+    let memory = instance.exports.get_memory("memory")?.clone();
+
+    let error = run
+        .call(m.host.store_mut(), 0)
+        .expect_err("memory.fill with a value above 0xFF should trap below version 3")
+        .to_string();
+    assert!(
+        error.contains("memory.fill value exceeds 8 bits"),
+        "unexpected error: {error}"
+    );
+
+    m.host.set_stylus_version(3);
+    assert_eq!(run.call(m.host.store_mut(), 0)?, 0);
+    let mut filled = [0u8; 10];
+    memory.view(m.host.store()).read(0xbbb, &mut filled)?;
+    assert_eq!(filled, [0xab; 10], "memory.fill did not use the low byte");
+    Ok(())
 }
