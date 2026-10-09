@@ -181,9 +181,9 @@ func TestMatchScenarios(t *testing.T) {
 }
 
 func TestRunOneZeroTimeoutMeansNoDeadline(t *testing.T) {
-	saved := *flagTestTimeout
-	t.Cleanup(func() { *flagTestTimeout = saved })
-	*flagTestTimeout = 0
+	saved := *cli.testTimeout
+	t.Cleanup(func() { *cli.testTimeout = saved })
+	*cli.testTimeout = 0
 
 	rt := &recordingT{}
 	var hasDeadline bool
@@ -521,9 +521,9 @@ func TestRunOneHungCleanupFailsOnlyThatScenario(t *testing.T) {
 
 func TestRunOneZeroTimeoutLeavesTeardownUnbounded(t *testing.T) {
 	shortTeardownTimeout(t)
-	saved := *flagTestTimeout
-	t.Cleanup(func() { *flagTestTimeout = saved })
-	*flagTestTimeout = 0
+	saved := *cli.testTimeout
+	t.Cleanup(func() { *cli.testTimeout = saved })
+	*cli.testTimeout = 0
 
 	rt := &recordingT{}
 	cleaned := false
@@ -739,9 +739,9 @@ func TestRunOneHungEnvCleanupLeavesNodesRunning(t *testing.T) {
 
 func TestRunOneZeroTimeoutLeavesEnvCleanupUnbounded(t *testing.T) {
 	shortTeardownTimeout(t)
-	saved := *flagTestTimeout
-	t.Cleanup(func() { *flagTestTimeout = saved })
-	*flagTestTimeout = 0
+	saved := *cli.testTimeout
+	t.Cleanup(func() { *cli.testTimeout = saved })
+	*cli.testTimeout = 0
 
 	rt := &recordingT{}
 	var order []string
