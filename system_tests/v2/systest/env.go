@@ -63,14 +63,18 @@ type Env struct {
 	// running counts in-flight goroutines from env.Go and env.Group alike,
 	// reported on a Wait timeout.
 	running atomic.Int64
-	// asyncMu guards writes to T and the groups slice. dead flips true after
-	// Wait returns; later writes are dropped so a leaked goroutine can't hit a
-	// finished subtest (which panics the test binary in the worker-pool model).
+	// asyncMu guards writes to T, the groups slice, and cleanups. dead flips
+	// true after Wait returns; later writes are dropped so a leaked goroutine
+	// can't hit a finished subtest (which panics the test binary in the
+	// worker-pool model).
 	asyncMu sync.Mutex
 	dead    bool
 	// groups records every Group handed out, so teardown can report one whose
 	// Wait was never called rather than swallowing its error.
 	groups []*Group
+
+	cleanups    []func()
+	cleanupsRan bool
 }
 
 func (e *Env) Require(err error, msgAndArgs ...any) {
@@ -489,6 +493,11 @@ func (e *Env) guarded(fn func()) {
 		}
 		runtime.Goexit()
 	}
+	e.cancelIfAborted(fn)
+}
+
+// cancelIfAborted runs fn and cancels Ctx if fn panics or calls Goexit.
+func (e *Env) cancelIfAborted(fn func()) {
 	completed := false
 	defer func() {
 		if !completed && e.cancel != nil {
@@ -504,6 +513,57 @@ func (e *Env) guarded(fn func()) {
 func suppressedAtShutdown(ctx context.Context, err error) bool {
 	return ctx != nil && ctx.Err() != nil &&
 		(errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
+}
+
+// Cleanup registers fn to run after the scenario and its post-hooks return,
+// whether the scenario passed or failed. Cleanups run in reverse order of
+// registration, before teardown cancels Ctx and stops the nodes. Ctx is live
+// unless a failure or the time limit canceled it.
+//
+// Goroutines from Go and an unwaited Group are still running during cleanup.
+// A goroutine that uses what fn closes has to tolerate the close, because Go
+// reports any error that isn't a context error.
+//
+// A cleanup that fails an assertion or panics fails the scenario and cancels
+// Ctx. The remaining cleanups and node teardown still run. Any scenario
+// goroutine or cleanup may call Cleanup. Once the cleanups have run, Cleanup
+// runs fn at once in the calling goroutine.
+func (e *Env) Cleanup(fn func()) {
+	e.asyncMu.Lock()
+	if !e.cleanupsRan {
+		e.cleanups = append(e.cleanups, fn)
+		e.asyncMu.Unlock()
+		return
+	}
+	e.asyncMu.Unlock()
+	// Unlike a dead write in guarded, fn isn't dropped, because dropping it
+	// would leak whatever it releases.
+	fn()
+}
+
+// runCleanups runs the registered cleanups newest first, including any they
+// register. Deferring the rest before each call keeps a Goexit from skipping them.
+func (e *Env) runCleanups() {
+	fn, ok := e.popCleanup()
+	if !ok {
+		return
+	}
+	defer e.runCleanups()
+	defer recoverAndReport(e.t, "env.Cleanup for %q", e.Spec.Name)
+	e.cancelIfAborted(fn)
+}
+
+func (e *Env) popCleanup() (func(), bool) {
+	e.asyncMu.Lock()
+	defer e.asyncMu.Unlock()
+	n := len(e.cleanups)
+	if n == 0 {
+		e.cleanupsRan = true
+		return nil, false
+	}
+	fn := e.cleanups[n-1]
+	e.cleanups = e.cleanups[:n-1]
+	return fn, true
 }
 
 // Group returns a set of goroutines the scenario waits on, for the "start N

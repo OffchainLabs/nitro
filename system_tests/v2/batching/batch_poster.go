@@ -69,17 +69,9 @@ func testRunBatchPosterL1SurplusMatchesBatchGas(env *systest.Env) {
 	env.L2.SendTx(tx)
 	l2Block := env.L2.EnsureTxSucceeded(tx).BlockNumber.Uint64()
 
-	source := env.L2.Consensus.GetParentChainDataSource()
-	var batchNum uint64
-	env.WaitFor("batch containing the large tx", func() bool {
-		var found bool
-		var err error
-		batchNum, found, err = source.FindInboxBatchContainingMessage(arbutil.MessageIndex(l2Block))
-		env.Require(err)
-		return found
-	})
+	batchNum := env.L2.WaitForBatchContaining(arbutil.MessageIndex(l2Block))
 
-	batchBlock, err := source.GetBatchParentChainBlock(batchNum)
+	batchBlock, err := env.L2.Consensus.GetParentChainDataSource().GetBatchParentChainBlock(batchNum)
 	env.Require(err)
 	seqInbox := env.L1.SequencerInbox()
 	// One query is enough, because the node found the batch by reading this log.
