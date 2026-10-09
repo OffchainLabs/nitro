@@ -16,6 +16,7 @@ arb-chain-state = { workspace = true }
 
 alloy-consensus = { workspace = true }
 alloy-primitives = { workspace = true, features = ["std"] }
+thiserror = { workspace = true }
 
 [dev-dependencies]
 arb-chain-state = { workspace = true, features = ["test-utils"] }

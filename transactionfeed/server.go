@@ -244,6 +244,14 @@ func (s *Server) sendUnregister(cc *clientConn) {
 }
 
 func (s *Server) BroadcastTransaction(msg *TransactionFeedMessage) {
+	s.broadcastMessage(msg)
+}
+
+func (s *Server) BroadcastPGARoundEnd(msg *PGARoundEndMessage) {
+	s.broadcastMessage(msg)
+}
+
+func (s *Server) broadcastMessage(msg any) {
 	data, err := json.Marshal(msg)
 	if err != nil {
 		log.Error("Failed to marshal transaction feed message", "err", err)
