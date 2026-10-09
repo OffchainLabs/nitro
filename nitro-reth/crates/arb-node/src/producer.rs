@@ -37,11 +37,12 @@ use arb_primitives::{ArbPrimitives, signed_tx::ArbTransactionSigned};
 use arb_rpc::block_producer::BlockProducer;
 use arbos::{
     header::{
-        ArbHeaderInfo, ParentBlock, derive_arb_header_info, derive_next_block, read_l2_base_fee,
+        ArbHeaderInfo, ExecutionOutcome, ParentBlock, block_send_root, derive_arb_header_info,
+        derive_next_block, finalize_header, provisional_header, read_l2_base_fee,
     },
     internal_tx::{self, create_internal_tx},
     parse_l2::{ParsedTransaction, parse_l2_transactions, parsed_tx_to_signed},
-    types::{MessageWithMetadata, parse_init_message},
+    types::{MessageWithMetadata, ParsedInitMessage, parse_init_message},
 };
 use parking_lot::{Mutex, RwLock};
 use reth_chain_state::{CanonicalInMemoryState, ExecutedBlock, NewCanonicalChain};
@@ -152,7 +153,7 @@ pub struct ArbBlockProducer<Provider> {
     flushing_trie_input: Mutex<Option<Arc<TrieInputSorted>>>,
     pending_flush: AtomicBool,
     produce_lock: tokio::sync::Mutex<()>,
-    cached_init: Mutex<Option<arbos::types::ParsedInitMessage>>,
+    cached_init: Mutex<Option<ParsedInitMessage>>,
     /// Finality markers propagated by `nitroexecution_setFinalityData`.
     finality: Mutex<FinalityMarkers>,
     /// External shared slot pushed to on every set_finality update so
@@ -492,7 +493,7 @@ where
             read_l2_base_fee(&read_slot).map_err(|e| BlockProducerError::Storage(e.to_string()))?;
 
         // Build a provisional header for the EVM config.
-        let provisional_header = arbos::header::provisional_header(
+        let provisional_header = provisional_header(
             &parent,
             &derived,
             &input.message.header,
@@ -899,13 +900,13 @@ where
             input.message.header.poster,
         )?;
 
-        let send_root = arbos::header::block_send_root(arb_info.as_ref(), &parent_extra);
+        let send_root = block_send_root(arb_info.as_ref(), &parent_extra);
 
-        let header = arbos::header::finalize_header(
+        let header = finalize_header(
             provisional_header,
             arb_info.as_ref(),
             &parent_extra,
-            &arbos::header::ExecutionOutcome {
+            &ExecutionOutcome {
                 state_root,
                 transactions_root: proofs::calculate_transaction_root::<ArbTransactionSigned>(
                     &all_txs,
