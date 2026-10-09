@@ -97,14 +97,37 @@ fn elements<R: PreimageResolver>(
     array_slot: u64,
     indices: &[u64],
 ) -> Result<BTreeMap<u64, B256>, ReadError> {
-    let bridge = state.bridge();
     indices
         .iter()
-        .map(|index| {
-            let word = state.storage(bridge, array_element_slot(array_slot, *index))?;
-            Ok((*index, word))
-        })
+        .map(|index| Ok((*index, element(state, array_slot, *index)?)))
         .collect()
+}
+
+/// The Bridge array at `array_slot`, at `index`; zero past the end, given its
+/// exclusion proof.
+fn element<R: PreimageResolver>(
+    state: &mut ParentChainState<R>,
+    array_slot: u64,
+    index: u64,
+) -> Result<B256, ReadError> {
+    let bridge = state.bridge();
+    state.storage(bridge, array_element_slot(array_slot, index))
+}
+
+/// `sequencerInboxAccs[index]`, for the message readers.
+pub(crate) fn sequencer_acc<R: PreimageResolver>(
+    state: &mut ParentChainState<R>,
+    index: u64,
+) -> Result<B256, ReadError> {
+    element(state, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, index)
+}
+
+/// `delayedInboxAccs[index]`, for the message readers.
+pub(crate) fn delayed_acc<R: PreimageResolver>(
+    state: &mut ParentChainState<R>,
+    index: u64,
+) -> Result<B256, ReadError> {
+    element(state, BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, index)
 }
 
 #[cfg(test)]

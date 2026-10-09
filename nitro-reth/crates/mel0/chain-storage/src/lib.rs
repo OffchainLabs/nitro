@@ -27,7 +27,7 @@ pub mod test_utils;
 pub use accumulator::{AccumulatorReads, AccumulatorRequest};
 pub use config::bridge_address;
 pub use error::ReadError;
-pub use messages::MessageReadError;
+pub use messages::{MessageReadError, delayed_message, sequencer_message};
 pub use parent_chain::ParentChainState;
 pub use slots::{
     BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_ROLLUP_ADDR_SLOT,

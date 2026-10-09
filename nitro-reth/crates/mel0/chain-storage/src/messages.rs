@@ -15,7 +15,11 @@ use alloy_primitives::{Address, B256, U256};
 use arb_chain_state::{PreimageError, PreimageResolver, PreimageType};
 use arbos_types::{L1IncomingMessage, L1IncomingMessageHeader};
 
-use crate::error::ReadError;
+use crate::{
+    accumulator::{delayed_acc, sequencer_acc},
+    error::ReadError,
+    parent_chain::ParentChainState,
+};
 
 /// A batch or delayed message could not be read from the preimages.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -48,8 +52,28 @@ pub enum MessageReadError {
     WrongSequenceNumber { index: u64, seq_num: U256 },
 }
 
+/// Batch `index`'s posted bytes, as `wavmio.ReadInboxMessage` serves them,
+/// from the Bridge `state` was opened on.
+pub fn sequencer_message<R: PreimageResolver>(
+    state: &mut ParentChainState<R>,
+    index: u64,
+) -> Result<Vec<u8>, MessageReadError> {
+    let acc = sequencer_acc(state, index)?;
+    batch_from_acc(state.resolver_mut(), index, acc)
+}
+
+/// Delayed message `index`'s bytes, as `wavmio.ReadDelayedInboxMessage` serves
+/// them, from the Bridge `state` was opened on.
+pub fn delayed_message<R: PreimageResolver>(
+    state: &mut ParentChainState<R>,
+    index: u64,
+) -> Result<Vec<u8>, MessageReadError> {
+    let acc = delayed_acc(state, index)?;
+    delayed_from_acc(state.resolver_mut(), index, acc)
+}
+
 /// Batch `index`'s posted bytes, given `sequencerInboxAccs[index]`.
-pub(crate) fn sequencer_message<R: PreimageResolver>(
+fn batch_from_acc<R: PreimageResolver>(
     resolver: &mut R,
     index: u64,
     acc: B256,
@@ -69,7 +93,7 @@ pub(crate) fn sequencer_message<R: PreimageResolver>(
 }
 
 /// Delayed message `index`'s bytes, given `delayedInboxAccs[index]`.
-pub(crate) fn delayed_message<R: PreimageResolver>(
+fn delayed_from_acc<R: PreimageResolver>(
     resolver: &mut R,
     index: u64,
     acc: B256,
@@ -232,10 +256,13 @@ mod tests {
     use std::collections::HashMap;
 
     use alloy_primitives::{address, b256, hex, keccak256};
-    use arb_chain_state::Preimages;
+    use arb_chain_state::{Preimages, StorageReadError};
 
     use super::*;
-    use crate::test_utils::{InboxFixture, delayed_message_at, keccak_bucket, sample_inbox};
+    use crate::test_utils::{
+        BRIDGE, InboxFixture, MEL_CONFIG, bridge_with_accs, delayed_message_at, keccak_bucket,
+        sample_inbox,
+    };
 
     // `testMessage(3)` in `arbnode/mel/preimage_test.go`, as Go writes it out.
 
@@ -295,12 +322,9 @@ mod tests {
         .map(|preimage| (keccak256(&preimage), preimage))
         .collect();
 
+        assert_eq!(batch_from_acc(&mut preimages, 0, batch_acc).unwrap(), batch);
         assert_eq!(
-            sequencer_message(&mut preimages, 0, batch_acc).unwrap(),
-            batch
-        );
-        assert_eq!(
-            delayed_message(&mut preimages, 3, DELAYED_ACC).unwrap(),
+            delayed_from_acc(&mut preimages, 3, DELAYED_ACC).unwrap(),
             SERIALIZED_L1_MESSAGE
         );
     }
@@ -329,11 +353,11 @@ mod tests {
         let mut preimages = Preimages::new();
 
         assert_eq!(
-            sequencer_message(&mut preimages, 4, B256::ZERO).unwrap_err(),
+            batch_from_acc(&mut preimages, 4, B256::ZERO).unwrap_err(),
             MessageReadError::BatchNotFound { index: 4 }
         );
         assert_eq!(
-            delayed_message(&mut preimages, 4, B256::ZERO).unwrap_err(),
+            delayed_from_acc(&mut preimages, 4, B256::ZERO).unwrap_err(),
             MessageReadError::DelayedMessageNotFound { index: 4 }
         );
     }
@@ -345,11 +369,10 @@ mod tests {
         let message_hash = DelayedAccPreimage::decode(&bucket[&inbox.delayed_accs[2]]).message_hash;
         let message_data_hash =
             DelayedMessageHashPreimage::decode(&bucket[&message_hash]).data_hash;
-        let batch: Read = |preimages, inbox| {
-            sequencer_message(preimages, 1, inbox.sequencer_accs[1]).unwrap_err()
-        };
+        let batch: Read =
+            |preimages, inbox| batch_from_acc(preimages, 1, inbox.sequencer_accs[1]).unwrap_err();
         let delayed: Read =
-            |preimages, inbox| delayed_message(preimages, 2, inbox.delayed_accs[2]).unwrap_err();
+            |preimages, inbox| delayed_from_acc(preimages, 2, inbox.delayed_accs[2]).unwrap_err();
 
         for (what, hash, read) in [
             ("batch accumulator", inbox.sequencer_accs[1], batch),
@@ -384,11 +407,10 @@ mod tests {
             &keccak_bucket(&inbox.message_preimages)[&inbox.delayed_accs[0]],
         )
         .message_hash;
-        let batch: Read = |preimages, inbox| {
-            sequencer_message(preimages, 0, inbox.sequencer_accs[0]).unwrap_err()
-        };
+        let batch: Read =
+            |preimages, inbox| batch_from_acc(preimages, 0, inbox.sequencer_accs[0]).unwrap_err();
         let delayed: Read =
-            |preimages, inbox| delayed_message(preimages, 0, inbox.delayed_accs[0]).unwrap_err();
+            |preimages, inbox| delayed_from_acc(preimages, 0, inbox.delayed_accs[0]).unwrap_err();
 
         for (what, hash, want, read) in [
             ("batch accumulator", inbox.sequencer_accs[0], 96, batch),
@@ -419,7 +441,7 @@ mod tests {
         inbox.push_delayed_message(delayed_message_at(5));
 
         assert_eq!(
-            delayed_message(&mut inbox.message_preimages, 0, inbox.delayed_accs[0]).unwrap_err(),
+            delayed_from_acc(&mut inbox.message_preimages, 0, inbox.delayed_accs[0]).unwrap_err(),
             MessageReadError::WrongSequenceNumber {
                 index: 0,
                 seq_num: U256::from(5)
@@ -473,5 +495,63 @@ mod tests {
         for (err, want) in cases {
             assert_eq!(err.to_string(), want);
         }
+    }
+
+    #[test]
+    fn reads_every_batch_and_delayed_message_back() {
+        let inbox = sample_inbox();
+        let (mut preimages, block_hash) = inbox.record();
+        let mut state = ParentChainState::open(&mut preimages, block_hash, MEL_CONFIG).unwrap();
+
+        for (n, batch) in inbox.batches.iter().enumerate() {
+            assert_eq!(&sequencer_message(&mut state, n as u64).unwrap(), batch);
+        }
+        for (i, msg) in inbox.delayed_messages.iter().enumerate() {
+            assert_eq!(&delayed_message(&mut state, i as u64).unwrap(), msg);
+        }
+    }
+
+    /// Past the end, the exclusion proof reads zero, and no message is there.
+    #[test]
+    fn a_message_past_the_end_is_not_found() {
+        let inbox = sample_inbox();
+        let (mut preimages, block_hash) = inbox.record();
+        let mut state = ParentChainState::open(&mut preimages, block_hash, MEL_CONFIG).unwrap();
+        let batches = inbox.batches.len() as u64;
+        let delayed = inbox.delayed_messages.len() as u64;
+
+        assert_eq!(
+            sequencer_message(&mut state, batches).unwrap_err(),
+            MessageReadError::BatchNotFound { index: batches }
+        );
+        assert_eq!(
+            delayed_message(&mut state, delayed).unwrap_err(),
+            MessageReadError::DelayedMessageNotFound { index: delayed }
+        );
+    }
+
+    /// Only a proven absence is a missing message.
+    #[test]
+    fn a_message_under_an_unprovable_accumulator_is_a_storage_error() {
+        let inbox = sample_inbox();
+        let (mut preimages, block_hash) = inbox.record();
+        let storage_root =
+            bridge_with_accs(&inbox.delayed_accs, &inbox.sequencer_accs).storage_root(BRIDGE);
+        let bucket = preimages.get_mut(&PreimageType::Keccak256).unwrap();
+        assert!(bucket.remove(&storage_root).is_some());
+        let mut state = ParentChainState::open(&mut preimages, block_hash, MEL_CONFIG).unwrap();
+
+        assert!(matches!(
+            sequencer_message(&mut state, 0),
+            Err(MessageReadError::Read(ReadError::Storage(
+                StorageReadError::SlotUnresolved { .. }
+            )))
+        ));
+        assert!(matches!(
+            delayed_message(&mut state, 0),
+            Err(MessageReadError::Read(ReadError::Storage(
+                StorageReadError::SlotUnresolved { .. }
+            )))
+        ));
     }
 }

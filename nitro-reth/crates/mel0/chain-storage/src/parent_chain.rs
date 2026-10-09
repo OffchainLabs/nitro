@@ -12,15 +12,7 @@ use alloy_consensus::Header;
 use alloy_primitives::{Address, B256, KECCAK256_EMPTY};
 use arb_chain_state::{BlockStateDb, PreimageResolver};
 
-use crate::{
-    config::bridge_address,
-    error::ReadError,
-    messages::{self, MessageReadError},
-    slots::{
-        BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT,
-        array_element_slot,
-    },
-};
+use crate::{config::bridge_address, error::ReadError};
 
 /// One parent-chain block's state, read from preimages alone.
 ///
@@ -86,33 +78,19 @@ impl<R: PreimageResolver> ParentChainState<R> {
     pub fn storage(&mut self, address: Address, slot: B256) -> Result<B256, ReadError> {
         Ok(B256::from(self.db.storage_at(address, slot)?))
     }
-
-    /// Batch `index`'s posted bytes, as `wavmio.ReadInboxMessage` serves them.
-    pub fn sequencer_message(&mut self, index: u64) -> Result<Vec<u8>, MessageReadError> {
-        let slot = array_element_slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, index);
-        let acc = self.storage(self.bridge, slot)?;
-        messages::sequencer_message(self.db.resolver_mut(), index, acc)
-    }
-
-    /// Delayed message `index`'s bytes, as `wavmio.ReadDelayedInboxMessage` serves them.
-    pub fn delayed_message(&mut self, index: u64) -> Result<Vec<u8>, MessageReadError> {
-        let slot = array_element_slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, index);
-        let acc = self.storage(self.bridge, slot)?;
-        messages::delayed_message(self.db.resolver_mut(), index, acc)
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use alloy_primitives::U256;
-    use arb_chain_state::{PreimageType, Preimages, StorageReadError};
+    use arb_chain_state::{PreimageType, Preimages};
 
     use super::*;
     use crate::{
         slots::{MEL_CONFIG_BRIDGE_SLOT, slot},
         test_utils::{
-            BRIDGE, MEL_CONFIG, bridge_fixture, bridge_with_accs, header_at, keccak_bucket,
-            record_header_preimage, record_proof_node_preimages, sample_inbox,
+            BRIDGE, MEL_CONFIG, bridge_fixture, header_at, keccak_bucket, record_header_preimage,
+            record_proof_node_preimages,
         },
     };
 
@@ -165,63 +143,5 @@ mod tests {
                 .unwrap(),
             header
         );
-    }
-
-    #[test]
-    fn reads_every_batch_and_delayed_message_back() {
-        let inbox = sample_inbox();
-        let (mut preimages, block_hash) = inbox.record();
-        let mut state = ParentChainState::open(&mut preimages, block_hash, MEL_CONFIG).unwrap();
-
-        for (n, batch) in inbox.batches.iter().enumerate() {
-            assert_eq!(&state.sequencer_message(n as u64).unwrap(), batch);
-        }
-        for (i, msg) in inbox.delayed_messages.iter().enumerate() {
-            assert_eq!(&state.delayed_message(i as u64).unwrap(), msg);
-        }
-    }
-
-    /// Past the end, the exclusion proof reads zero, and no message is there.
-    #[test]
-    fn a_message_past_the_end_is_not_found() {
-        let inbox = sample_inbox();
-        let (mut preimages, block_hash) = inbox.record();
-        let mut state = ParentChainState::open(&mut preimages, block_hash, MEL_CONFIG).unwrap();
-        let batches = inbox.batches.len() as u64;
-        let delayed = inbox.delayed_messages.len() as u64;
-
-        assert_eq!(
-            state.sequencer_message(batches).unwrap_err(),
-            MessageReadError::BatchNotFound { index: batches }
-        );
-        assert_eq!(
-            state.delayed_message(delayed).unwrap_err(),
-            MessageReadError::DelayedMessageNotFound { index: delayed }
-        );
-    }
-
-    /// Only a proven absence is a missing message.
-    #[test]
-    fn a_message_under_an_unprovable_accumulator_is_a_storage_error() {
-        let inbox = sample_inbox();
-        let (mut preimages, block_hash) = inbox.record();
-        let storage_root =
-            bridge_with_accs(&inbox.delayed_accs, &inbox.sequencer_accs).storage_root(BRIDGE);
-        let bucket = preimages.get_mut(&PreimageType::Keccak256).unwrap();
-        assert!(bucket.remove(&storage_root).is_some());
-        let mut state = ParentChainState::open(&mut preimages, block_hash, MEL_CONFIG).unwrap();
-
-        assert!(matches!(
-            state.sequencer_message(0),
-            Err(MessageReadError::Read(ReadError::Storage(
-                StorageReadError::SlotUnresolved { .. }
-            )))
-        ));
-        assert!(matches!(
-            state.delayed_message(0),
-            Err(MessageReadError::Read(ReadError::Storage(
-                StorageReadError::SlotUnresolved { .. }
-            )))
-        ));
     }
 }
