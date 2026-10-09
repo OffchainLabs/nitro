@@ -14,7 +14,7 @@ for attempt in $(seq 1 "$attempts"); do
     sudo timeout --kill-after=10 "$timeout_secs" apt-get update && status=0 || status=$?
     case $status in
         0)
-            sudo apt-get install -y "$@"
+            sudo apt-get install -y --no-upgrade "$@"
             exit
             ;;
         # timeout exits 124 after its TERM and 137 after its KILL.
