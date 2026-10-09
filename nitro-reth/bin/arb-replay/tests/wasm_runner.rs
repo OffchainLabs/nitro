@@ -908,13 +908,14 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
     assert_eq!(
         env.activation,
         Some(ActivationCall {
-            wasm: wat::parse_str(arb_replay::ACTIVATE_FIXTURE_WAT).expect("compile fixture wat"),
-            codehash: arb_replay::ACTIVATION_PARAMS.codehash,
-            stylus_version: u32::from(arb_replay::ACTIVATION_PARAMS.stylus_version),
-            arbos_version: arb_replay::ACTIVATION_PARAMS.arbos_version,
-            debug: u32::from(arb_replay::ACTIVATION_PARAMS.debug),
-            page_limit: arb_replay::ACTIVATION_PARAMS.page_limit,
-            gas: arb_replay::ACTIVATION_PARAMS.gas,
+            wasm: wat::parse_str(arb_replay::programs::ACTIVATE_FIXTURE_WAT)
+                .expect("compile fixture wat"),
+            codehash: arb_replay::programs::ACTIVATION_PARAMS.codehash,
+            stylus_version: u32::from(arb_replay::programs::ACTIVATION_PARAMS.stylus_version),
+            arbos_version: arb_replay::programs::ACTIVATION_PARAMS.arbos_version,
+            debug: u32::from(arb_replay::programs::ACTIVATION_PARAMS.debug),
+            page_limit: arb_replay::programs::ACTIVATION_PARAMS.page_limit,
+            gas: arb_replay::programs::ACTIVATION_PARAMS.gas,
             err_buf_len: 1024,
         }),
         "guest passed unexpected activation arguments"
@@ -922,7 +923,7 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
     let expected = format!(
         "arb-replay stylus activation: ok (module 0x{}, footprint {MOCK_FOOTPRINT}, init {MOCK_INIT_GAS}, cached {MOCK_CACHED_INIT_GAS}, asm {MOCK_ASM_ESTIMATE}, gas left {})",
         "42".repeat(32),
-        arb_replay::ACTIVATION_PARAMS.gas - MOCK_ACTIVATION_GAS_COST,
+        arb_replay::programs::ACTIVATION_PARAMS.gas - MOCK_ACTIVATION_GAS_COST,
     );
     assert!(
         stdout.contains(&expected),
@@ -932,7 +933,7 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
     // Keccak: the printed digest must equal the mock's marked answer (proving
     // the guest surfaced the host's result, not an in-wasm hash), and the
     // recorded preimage pins the argument bytes.
-    let expected_digest = marked_keccak(arb_replay::KECCAK_PAYLOAD);
+    let expected_digest = marked_keccak(arb_replay::arbcrypto::KECCAK_PAYLOAD);
     assert!(
         stdout.contains(&format!(
             "arb-replay keccak256: ok (digest {expected_digest})"
@@ -941,7 +942,7 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
     );
     assert!(
         env.keccak_preimages
-            .contains(&arb_replay::KECCAK_PAYLOAD.to_vec()),
+            .contains(&arb_replay::arbcrypto::KECCAK_PAYLOAD.to_vec()),
         "keccak payload preimage not recorded: {:?}",
         env.keccak_preimages
     );
@@ -950,7 +951,7 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
     // and the printed signer must be the canned pubkey's address — derived
     // through the same marked keccak, which also proves the provider's address
     // derivation used the host.
-    let f = &arb_replay::ECRECOVER_FIXTURE;
+    let f = &arb_replay::arbcrypto::ECRECOVER_FIXTURE;
     let mut expected_sig = [0u8; 65];
     expected_sig[..32].copy_from_slice(f.r.as_slice());
     expected_sig[32..64].copy_from_slice(f.s.as_slice());
@@ -974,7 +975,7 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
     );
 
     // The programs section pins every `programs` import's ABI and CallProgramLoop's call sequence.
-    let params = arb_replay::NEW_PROGRAM_PARAMS;
+    let params = arb_replay::programs::NEW_PROGRAM_PARAMS;
     assert_eq!(
         env.program_requires_prepare,
         Some(params.module_hash),
@@ -984,7 +985,7 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
         env.program_prepare.is_none(),
         "guest prepared although the runner said no"
     );
-    let program_params = arb_replay::PROGRAM_PARAMS;
+    let program_params = arb_replay::programs::PROGRAM_PARAMS;
     assert_eq!(
         env.create_stylus_config,
         Some(StylusConfigCall {
@@ -995,7 +996,7 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
         }),
         "guest passed unexpected create_stylus_config arguments"
     );
-    let evm_data = arb_replay::EVM_DATA;
+    let evm_data = arb_replay::programs::EVM_DATA;
     assert_eq!(
         env.create_evm_data,
         Some(EvmDataCall {
@@ -1036,7 +1037,7 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
     );
     let first = MOCK_REQUEST_ID;
     let done = MOCK_REQUEST_ID + 1;
-    let response = arb_replay::SET_RESPONSE_PARAMS;
+    let response = arb_replay::programs::SET_RESPONSE_PARAMS;
     assert_eq!(
         env.calls,
         [
@@ -1073,7 +1074,7 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
     // The wavmio section: the recorder pins the wire ABI — argument routing, the
     // 32-byte chunk protocol, and register indices — while the echoed report pins
     // that the served bytes survived the trip into the guest.
-    let p = arb_replay::WAVMIO_PARAMS;
+    let p = arb_replay::wavmio::WAVMIO_PARAMS;
     let w = &env.wavmio;
     assert_eq!(w.hook_fires, 1, "beforeFirstIO must fire exactly once");
     assert!(
@@ -1181,7 +1182,7 @@ fn replay_wasm_panics_on_stylus_system_error() {
     assert!(
         stdout.contains(&format!(
             "Stylus system error not resolved (module=0x{}, status={MOCK_SYSTEM_ERROR_STATUS}): {}",
-            hex::encode(arb_replay::MODULE_HASH),
+            hex::encode(arb_replay::programs::MODULE_HASH),
             String::from_utf8_lossy(MOCK_OUTS),
         )),
         "system error panic missing from guest output: {stdout:?}"
@@ -1204,14 +1205,15 @@ fn replay_wasm_prepares_when_the_runner_asks() {
     let instance = instantiate_guest(&mut store, &wasm, &func_env);
     run_guest(&mut store, &instance).expect("guest must succeed when the runner asks to prepare");
 
-    let activation = arb_replay::ACTIVATION_PARAMS;
+    let activation = arb_replay::programs::ACTIVATION_PARAMS;
     assert_eq!(
         func_env.as_ref(&store).program_prepare,
         Some(PrepareCall {
-            wasm: wat::parse_str(arb_replay::ACTIVATE_FIXTURE_WAT).expect("compile fixture wat"),
-            module_hash: arb_replay::NEW_PROGRAM_PARAMS.module_hash,
+            wasm: wat::parse_str(arb_replay::programs::ACTIVATE_FIXTURE_WAT)
+                .expect("compile fixture wat"),
+            module_hash: arb_replay::programs::NEW_PROGRAM_PARAMS.module_hash,
             codehash: activation.codehash,
-            max_wasm_size: arb_replay::PREPARE_MAX_WASM_SIZE,
+            max_wasm_size: arb_replay::programs::PREPARE_MAX_WASM_SIZE,
             page_limit: u32::from(activation.page_limit),
             debug: u32::from(activation.debug),
             stylus_version: u32::from(activation.stylus_version),
