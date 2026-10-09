@@ -51,10 +51,16 @@ func makeExpiredPGAQueueItem(t *testing.T, nonce uint64, gasTipCap int64) (txQue
 	return newRegularTxQueueItem(ctx, tx, nil, resultChan, false, 0), resultChan
 }
 
+// testLatestHeader is the parent of the block the PGA tests build, testBlockNumber.
+func testLatestHeader() *types.Header {
+	return &types.Header{Number: big.NewInt(testBlockNumber - 1)}
+}
+
 // testPGAOrdererConfig is the shared orderer config for PGA tests: splitting its 250ms block
 // into two rounds yields testPGARoundLength.
 func testPGAOrdererConfig() txOrdererConfig {
 	return txOrdererConfig{
+		latestHeader:         testLatestHeader(),
 		baseFee:              big.NewInt(testBaseFee),
 		maxBlockTxCandidates: math.MaxInt,
 		maxBlockSpeed:        2 * testPGARoundLength,
@@ -68,7 +74,7 @@ func testPGAConfig(rounds uint) PGAConfig {
 }
 
 func newTestPGATxOrderer(seq txOrdererSequencer) *pgaTxOrderer {
-	return NewPGATxOrderer(context.Background(), seq, testPGAOrdererConfig(), testPGAConfig(2))
+	return NewPGATxOrderer(context.Background(), seq, testPGAOrdererConfig(), testPGAConfig(2), nil)
 }
 
 // newTestPGATxOrdererWithRounds builds an orderer for a 300ms block split into the given number
@@ -76,7 +82,39 @@ func newTestPGATxOrderer(seq txOrdererSequencer) *pgaTxOrderer {
 func newTestPGATxOrdererWithRounds(seq txOrdererSequencer, rounds uint) *pgaTxOrderer {
 	config := testPGAOrdererConfig()
 	config.maxBlockSpeed = 300 * time.Millisecond
-	return NewPGATxOrderer(context.Background(), seq, config, testPGAConfig(rounds))
+	return NewPGATxOrderer(context.Background(), seq, config, testPGAConfig(rounds), nil)
+}
+
+// The PGARoundEnd goes out when the round ends, not when the block does.
+func TestPGATxOrdererBroadcastsPGARoundEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		broadcaster := &recordingBroadcaster{}
+		config := testPGAOrdererConfig()
+		o := NewPGATxOrderer(context.Background(), newStubOrdererSequencer(
+			makePGAQueueItem(t, 0, 100),
+			makePGAQueueItem(t, 1, 0),
+		), config, testPGAConfig(2), broadcaster)
+		if !o.StartBlock(nil) {
+			t.Fatal("StartBlock = false, want true")
+		}
+
+		if _, reason := o.NextQueueItem(nil, math.MaxInt, math.MaxUint64); reason != fetchedTx {
+			t.Fatalf("round-1 yield = %v, want fetchedTx", reason)
+		}
+		broadcaster.requirePGARoundEnds(t, testBlockNumber)
+
+		// Round 1 expires.
+		time.Sleep(testPGARoundLength + time.Millisecond)
+		if _, reason := o.NextQueueItem(nil, math.MaxInt, math.MaxUint64); reason != fetchedTx {
+			t.Fatalf("round-2 yield = %v, want fetchedTx", reason)
+		}
+		broadcaster.requirePGARoundEnds(t, testBlockNumber, 1)
+
+		if _, reason := o.NextQueueItem(nil, math.MaxInt, math.MaxUint64); reason != exhaustedQueue {
+			t.Fatalf("final NextQueueItem = %v, want exhaustedQueue", reason)
+		}
+		broadcaster.requirePGARoundEnds(t, testBlockNumber, 1, 2)
+	})
 }
 
 // TakeRemaining runs in a deferred cleanup that can fire before StartBlock arms the mempool; it
@@ -190,7 +228,7 @@ func TestPGATxOrdererSizeSealedBlockBoostsBySize(t *testing.T) {
 	small.txSize = 10
 	config := testPGAOrdererConfig()
 	config.maxTxDataSize = maxTxDataSize
-	o := NewPGATxOrderer(context.Background(), newStubOrdererSequencer(included, big, small), config, testPGAConfig(2))
+	o := NewPGATxOrderer(context.Background(), newStubOrdererSequencer(included, big, small), config, testPGAConfig(2), nil)
 
 	if !o.StartBlock(nil) {
 		t.Fatal("StartBlock = false, want true")
@@ -235,7 +273,7 @@ func TestPGATxOrdererSizePenaltyExponentFromConfig(t *testing.T) {
 			config.maxTxDataSize = maxTxDataSize
 			pgaConfig := testPGAConfig(2)
 			pgaConfig.SizePenaltyExponent = tt.exponent
-			o := NewPGATxOrderer(context.Background(), newStubOrdererSequencer(included, half), config, pgaConfig)
+			o := NewPGATxOrderer(context.Background(), newStubOrdererSequencer(included, half), config, pgaConfig, nil)
 
 			if !o.StartBlock(nil) {
 				t.Fatal("StartBlock = false, want true")
@@ -263,7 +301,7 @@ func TestPGATxOrdererGasSealedBlockBoostsFlat(t *testing.T) {
 	big.txSize = maxTxDataSize
 	config := testPGAOrdererConfig()
 	config.maxTxDataSize = maxTxDataSize
-	o := NewPGATxOrderer(context.Background(), newStubOrdererSequencer(included, big), config, testPGAConfig(2))
+	o := NewPGATxOrderer(context.Background(), newStubOrdererSequencer(included, big), config, testPGAConfig(2), nil)
 
 	if !o.StartBlock(nil) {
 		t.Fatal("StartBlock = false, want true")
@@ -352,7 +390,7 @@ func TestPGATxOrdererDrainBoundSubtractsMempool(t *testing.T) {
 		)
 		config := testPGAOrdererConfig()
 		config.maxBlockTxCandidates = 5
-		o := NewPGATxOrderer(context.Background(), seq, config, testPGAConfig(2))
+		o := NewPGATxOrderer(context.Background(), seq, config, testPGAConfig(2), nil)
 
 		if !o.StartBlock(nil) {
 			t.Fatal("StartBlock = false, want true")
@@ -483,7 +521,7 @@ func TestPGATxOrdererCtxCancelEndsBlock(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		seq := newStubOrdererSequencer(makePGAQueueItem(t, 0, 10))
-		o := NewPGATxOrderer(ctx, seq, testPGAOrdererConfig(), testPGAConfig(2))
+		o := NewPGATxOrderer(ctx, seq, testPGAOrdererConfig(), testPGAConfig(2), nil)
 
 		if !o.StartBlock(nil) {
 			t.Fatal("StartBlock = false, want true")
