@@ -131,6 +131,8 @@ func TestRevalidationDoesNotMoveValidationForward(t *testing.T) {
 	// 2nd node syncs the batches without validating any of them, so its last
 	// validated state stays at genesis while its inbox tracker moves ahead.
 	nodeBStack := testhelpers.CreateStackConfigForTest(t.TempDir())
+	// A memory database wouldn't survive the restart below.
+	nodeBStack.DBEngine = rawdb.DBPebble
 	nodeB, cleanupB := builder.Build2ndNode(t, &SecondNodeParams{stackConfig: nodeBStack})
 
 	builder.L2Info.GenerateAccount("BackgroundUser")
