@@ -9,6 +9,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/params/forks"
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/statetransfer"
@@ -104,10 +105,10 @@ func TestDoubleAppliedSilentOptionsNowPanic(t *testing.T) {
 func TestSkipOnStateSchemesSkipsMatchingPin(t *testing.T) {
 	b := newBuilder()
 	SkipOnStateSchemes(StateSchemePath)(b)
-	if got := b.shouldSkip(scheduleParams{StateScheme: containers.Some(StateSchemePath)}); got != `incompatible with state scheme "path"` {
-		t.Fatalf("matching scheme pin: got %q, want skip reason", got)
+	if got, optedOut := b.shouldSkip(scheduleParams{StateScheme: containers.Some(StateSchemePath)}); got != `incompatible with state scheme "path"` || !optedOut {
+		t.Fatalf("matching scheme pin: got %q, opted out %v, want an opted-out skip", got, optedOut)
 	}
-	if got := b.shouldSkip(scheduleParams{StateScheme: containers.Some(StateSchemeHash)}); got != "" {
+	if got, _ := b.shouldSkip(scheduleParams{StateScheme: containers.Some(StateSchemeHash)}); got != "" {
 		t.Fatalf("non-matching scheme pin must not skip, got %q", got)
 	}
 }
@@ -129,11 +130,11 @@ func TestSkipOnRace(t *testing.T) {
 	saved := raceEnabled
 	defer func() { raceEnabled = saved }()
 	raceEnabled = true
-	if got := b.shouldSkip(scheduleParams{}); got != "skipped under -race" {
-		t.Fatalf("race build: got %q, want race skip reason", got)
+	if got, optedOut := b.shouldSkip(scheduleParams{}); got != "skipped under -race" || !optedOut {
+		t.Fatalf("race build: got %q, opted out %v, want an opted-out race skip", got, optedOut)
 	}
 	raceEnabled = false
-	if got := b.shouldSkip(scheduleParams{}); got != "" {
+	if got, _ := b.shouldSkip(scheduleParams{}); got != "" {
 		t.Fatalf("non-race build must not skip, got %q", got)
 	}
 }
@@ -328,4 +329,50 @@ func TestFollowerSequencesRejectsExecutionClientOnly(t *testing.T) {
 		WithMultiNode(FollowerSequences(), FollowerExecutionClientOnly())(b)
 		b.validate()
 	})
+}
+
+func TestParentChainOptionsPanicWithoutOne(t *testing.T) {
+	overrides := WithL1GenesisOverrides(map[string]any{"amsterdamTime": uint64(1)})
+	cases := []struct {
+		name string
+		opts []TestOption
+		want string
+	}{
+		{"RequireL1Fork on L2-only", []TestOption{RequireL1Fork(forks.Amsterdam)}, "RequireL1Fork requires a parent chain"},
+		{"WithL1GenesisOverrides on L2-only", []TestOption{overrides}, "WithL1GenesisOverrides requires a parent chain"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			mustPanic(t, c.want, func() {
+				b := newBuilder()
+				for _, o := range c.opts {
+					o(b)
+				}
+				b.validate()
+			})
+		})
+	}
+}
+
+func TestRequireL1ForkSkipsOtherPresets(t *testing.T) {
+	cases := []struct {
+		name     string
+		envFork  string
+		wantSkip bool
+	}{
+		{"matching preset", "amsterdam", false},
+		{"other preset", "osaka", true},
+		{"unknown preset", "bogus", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("NITRO_TEST_L1_FORK", c.envFork)
+			b := newBuilder()
+			WithL1()(b)
+			RequireL1Fork(forks.Amsterdam)(b)
+			if got, optedOut := b.shouldSkip(scheduleParams{AllCategories: true}); (got != "") != c.wantSkip || optedOut {
+				t.Fatalf("shouldSkip = %q, opted out %v, want a skip: %v, not opted out", got, optedOut, c.wantSkip)
+			}
+		})
+	}
 }
