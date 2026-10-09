@@ -1015,8 +1015,8 @@ struct CothreadHarness {
 }
 
 impl CothreadHarness {
-    /// The harness with its cothread started at [`STYLUS_VERSION`], as the
-    /// first version-carrying `programs` call starts it in the binary.
+    /// Started at [`STYLUS_VERSION`], as the first version-carrying `programs`
+    /// call would start it.
     fn new(asms: std::collections::HashMap<arbutil::Bytes32, Vec<u8>>) -> Result<Option<Self>> {
         let Some(mut m) = Self::unstarted(asms)? else {
             return Ok(None);
@@ -1068,7 +1068,6 @@ impl CothreadHarness {
         }))
     }
 
-    /// Starts the cothread the way the binary does.
     fn start_bridge(&mut self, version: u16) -> Result<()> {
         let mut env = self.env.clone().into_mut(&mut self.store);
         crate::programs::start_bridge(&mut env, version)?;
@@ -1328,15 +1327,10 @@ fn caller_memory_rejects_use_on_the_capturing_thread() {
 // The Stylus version: captured by the trampolines, consulted by the store
 // ---------------------------------------------------------------------------
 
-/// The four explicit `programs` trampolines, and the bridge starting on the
-/// first one that carries the Stylus version.
-///
-/// A stand-in for `replay.wasm` imports them with the Go-side signatures, so
-/// instantiating it is also the check that the typed trampolines match what a
-/// real replay imports. The prepare pair is answered on this thread with no
-/// cothread running; any other crossing before a version arrives is refused;
-/// the first `create_stylus_config` starts the cothread and pins the version;
-/// an `activate_v2` at another version is logged and not applied.
+/// The four explicit `programs` trampolines, through a stand-in for
+/// `replay.wasm` that imports them with the Go-side signatures, so that
+/// instantiating it also checks the typed trampolines against what a real
+/// replay imports.
 #[test]
 fn stylus_version_starts_the_bridge_through_the_trampolines() -> Result<()> {
     use wasmer::Imports;
@@ -1472,14 +1466,11 @@ fn stylus_version_starts_the_bridge_through_the_trampolines() -> Result<()> {
     Ok(())
 }
 
-/// The store's Stylus version is what wasmer consults when a program runs: at
-/// [`STYLUS_VERSION`], below 3, a `memory.fill` value above 0xFF traps; from 3
-/// on it fills with the low byte, which is what the prover's `bulk_memory_v2.wat` does
-/// (`stylus::test::misc::test_memory_fill_value_overflow_nonzero`).
-///
-/// The program is `crates/prover/test-cases/memory-fill-overflow.wat`'s
-/// `run_nonzero`, moved into the entry point because compiling for Stylus
-/// keeps no other export.
+/// Below version 3 wasmer traps a `memory.fill` value above 0xFF; from 3 on it
+/// fills with the low byte, as the prover's `bulk_memory_v2.wat` does
+/// (`stylus::test::misc::test_memory_fill_value_overflow_nonzero`). The program
+/// is `crates/prover/test-cases/memory-fill-overflow.wat`'s `run_nonzero` in
+/// the entry point, since compiling for Stylus keeps no other export.
 #[test]
 fn store_version_selects_memory_fill_semantics() -> Result<()> {
     use prover::programs::STYLUS_ENTRY_POINT;

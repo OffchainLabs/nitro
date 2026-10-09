@@ -17,12 +17,11 @@
 //! The trampolines are generated from `replay.wasm`'s own import signatures
 //! rather than a hardcoded list, so a machine that adds or drops a `programs`
 //! entry point needs no change here. Four are explicit instead:
-//!
-//! - `create_stylus_config` and `activate_v2` carry the chain's Stylus version, which jit reads
-//!   on the way past to start the Stylus host store with ([`record_stylus_version`]);
-//! - `program_requires_prepare` and `program_prepare` exist for the validation environment to
-//!   answer, and are answered here as the proof machine's `user_host.wasm` answers them
-//!   (`crates/wasm-libraries/user-host/src/link.rs`): nothing requires preparing.
+//! `create_stylus_config` and `activate_v2`, which carry the chain's Stylus
+//! version the Stylus host store is started with, and `program_requires_prepare`
+//! and `program_prepare`, which the validation environment answers itself, as
+//! the proof machine's `user_host.wasm` does
+//! (`crates/wasm-libraries/user-host/src/link.rs`).
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -89,10 +88,8 @@ pub(crate) fn programs_namespace(
     Ok(ns)
 }
 
-/// `programs.create_stylus_config`, with the version it carries captured.
-///
-/// The signature is `arbos/programs/wasm_api.go`'s import. A machine whose
-/// import disagrees fails to instantiate rather than binding a wrong function.
+/// `programs.create_stylus_config`; the signature is
+/// `arbos/programs/wasm_api.go`'s import.
 fn create_stylus_config(
     mut env: FunctionEnvMut<WasmEnv>,
     version: u32,
@@ -115,10 +112,7 @@ fn create_stylus_config(
     }
 }
 
-/// `programs.activate_v2`, with the version it carries captured.
-///
-/// The signature is `arbos/programs/wasm.go`'s import; see
-/// [`create_stylus_config`] for why it is spelled out.
+/// `programs.activate_v2`; the signature is `arbos/programs/wasm.go`'s import.
 #[allow(clippy::too_many_arguments)]
 fn activate_v2(
     mut env: FunctionEnvMut<WasmEnv>,
@@ -160,19 +154,15 @@ fn activate_v2(
     }
 }
 
-/// `programs.program_requires_prepare`: nothing does.
-///
-/// Preparation is the validation environment's hook, answered without crossing
-/// the bridge. The proof machine's `user_host.wasm` answers 0 too, so a program
-/// is never prepared under either validator.
+/// `programs.program_requires_prepare`: nothing does. Preparation is the
+/// validation environment's hook, and the proof machine's `user_host.wasm`
+/// answers 0 too, so no program is ever prepared under either validator.
 fn program_requires_prepare(_env: FunctionEnvMut<WasmEnv>, _module_hash_ptr: u32) -> u32 {
     0
 }
 
 /// `programs.program_prepare`: a no-op, as in the proof machine's
-/// `user_host.wasm`. Unreachable while [`program_requires_prepare`] answers 0,
-/// and bound explicitly so that a machine importing it never crosses the
-/// bridge for it.
+/// `user_host.wasm`; unreachable while [`program_requires_prepare`] answers 0.
 #[allow(clippy::too_many_arguments)]
 fn program_prepare(
     _env: FunctionEnvMut<WasmEnv>,
@@ -187,13 +177,9 @@ fn program_prepare(
 ) {
 }
 
-/// Pins this validation's Stylus version from a `programs` call that carries
-/// it.
-///
-/// The first call starts the Stylus host store with it, where wasmer reads it
-/// for `memory.fill` semantics and table limits. Every later call should agree,
-/// as one validation is one block; one that does not is logged and the first
-/// version kept.
+/// Records the Stylus version a `programs` call carried and starts the Stylus
+/// host store with it, where wasmer reads it for `memory.fill` semantics and
+/// table limits. Later calls should agree, one validation being one block.
 fn record_stylus_version(
     env: &mut FunctionEnvMut<WasmEnv>,
     version: u32,
@@ -310,16 +296,12 @@ fn rpc(
         .map_err(runtime_error)
 }
 
-/// The bridge to the Stylus host store, which [`start_bridge`] must have
-/// started.
+/// The bridge to the Stylus host store.
 ///
-/// Every `programs` call that crosses the bridge is preceded, in the Go
-/// side's order, by one that carries the Stylus version and so starts it; the
-/// two that are not, `program_requires_prepare` and `program_prepare`, are
-/// answered without crossing. Reaching here with no bridge means a machine
-/// whose order differs, or a version-carrying entry point this file does not
-/// know, and either must fail the validation rather than run programs at a
-/// default version.
+/// Go's `activateProgram` and `CallProgramLoop` (`arbos/programs/wasm.go`)
+/// each carry the Stylus version in their first crossing, which is what starts
+/// it. A crossing with no bridge means a machine whose order differs, and
+/// fails the validation rather than running programs at a default version.
 fn bridge(env: &mut FunctionEnvMut<WasmEnv>) -> Result<Arc<StylusHostBridge>> {
     match &env.data().bridge {
         Some(bridge) => Ok(bridge.clone()),
@@ -329,9 +311,9 @@ fn bridge(env: &mut FunctionEnvMut<WasmEnv>) -> Result<Arc<StylusHostBridge>> {
     }
 }
 
-/// Starts the Stylus host store on its cothread, built at `stylus_version`.
+/// Starts the Stylus host store on its cothread.
 ///
-/// Started on first use rather than at load, for the fork: `WasmEnv::acquire_input`
+/// On first use rather than at load, for the fork: `WasmEnv::acquire_input`
 /// forks on the first wavmio call, and a cothread spawned before it would not
 /// survive into the child. The library modules must be *compiled* before that
 /// same fork — see [`CompiledLibraries`]. Compile early, instantiate late.

@@ -264,10 +264,9 @@ pub struct WasmEnv {
     /// Handle on the cothread the library modules park on, started by the
     /// first `programs` call that carries the Stylus version.
     pub bridge: Option<Arc<crate::bridge::StylusHostBridge>>,
-    /// The chain's Stylus version, as the first `create_stylus_config` or
-    /// `activate_v2` of this validation reported it. One validation is one
-    /// block, so every program it runs shares it. The Stylus host store is
-    /// built with it; a later call that disagrees is logged and the first kept.
+    /// The chain's Stylus version, from the first `programs` call of this
+    /// validation that carried one. One validation is one block, so every
+    /// program it runs shares it.
     pub stylus_version: Option<u16>,
 }
 

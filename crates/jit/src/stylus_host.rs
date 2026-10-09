@@ -51,10 +51,8 @@ pub(crate) mod hostios;
 /// the artifact's header check, so what matters here is the target and compiler
 /// backend, not the Stylus version an artifact was compiled at: the Go side
 /// compiles artifacts at the chain's version and this reads them back at the
-/// default. The version does reach this store, but as the *store's* setting
-/// rather than the engine's: [`build_store`] takes the one the first
-/// `create_stylus_config` or `activate_v2` of the validation carried, and
-/// wasmer reads it at run time for `memory.fill` semantics and table limits.
+/// default. The version wasmer consults at run time is the store's, set by
+/// [`build_store`].
 fn stylus_engine() -> Engine {
     CompileConfig::default().engine(stylus::target_cache::target_native())
 }
@@ -68,9 +66,9 @@ fn stylus_engine() -> Engine {
 /// replay sees.
 ///
 /// `stylus_version` is the chain's, which wasmer consults when a program runs
-/// (`memory.fill` semantics, table limits). It is a store-wide setting, so the
-/// library modules run under it too; the prover compiles those at version 0,
-/// but nothing rustc emits can tell the difference.
+/// (`memory.fill` semantics, table limits). It is store-wide, so the library
+/// modules run under it too, where the prover uses version 0; nothing rustc
+/// emits can tell the difference.
 ///
 /// The returned store is not yet on a cothread. Handing it over is
 /// [`StylusHostStore::spawn`]'s job.
@@ -331,8 +329,8 @@ impl StylusHostStore {
         &self.user_host
     }
 
-    /// Changes the version [`build_store`] set, for tests that compare a
-    /// program's behavior across versions on one store.
+    /// For tests that compare a program's behavior across versions on one
+    /// store.
     pub(crate) fn set_stylus_version(&mut self, version: u16) {
         self.store.set_stylus_version(version)
     }
