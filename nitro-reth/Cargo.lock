@@ -1085,6 +1085,7 @@ name = "arb-da-provider"
 version = "0.1.5"
 dependencies = [
  "alloy-primitives",
+ "arbutil",
  "async-trait",
  "base64 0.22.1",
  "thiserror 2.0.18",
