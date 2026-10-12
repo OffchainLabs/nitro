@@ -334,6 +334,8 @@ func (c *unansweredMarkFeedStartClient) MarkFeedStart(to arbutil.MessageIndex) c
 
 func TestAddMessagesAndEndBatchReturnsWhenCallerContextIsDone(t *testing.T) {
 	_, streamer, _, _ := NewTransactionStreamerForTest(t, t.Context(), common.Address{})
+	streamer.StopWaiter.Start(t.Context(), streamer)
+	defer streamer.StopAndWait()
 	wrapper, ok := streamer.execClient.(*execClientWrapper)
 	if !ok {
 		t.Fatalf("execClient is %T, want *execClientWrapper", streamer.execClient)
