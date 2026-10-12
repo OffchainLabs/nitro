@@ -1,6 +1,6 @@
 {
   "name": "subcall_reentrancy",
-  "description": "Mirrors program_test.go::TestProgramCalls reentrancy branch. Single Stylus program invokes call_contract on its own address with calldata that triggers a second self-call. Asserts: msg_reentrant returns true on the inner frame (per-address reentrancy counter > 0), false on the outer frame; per-frame storage_load values are consistent across the recursion; ink/gas accounting reflects two full host-function entries. Placeholder l2Msg string needs a multicall-style WASM with msg_reentrant + call_contract dispatch plus signed deploy + signed invoke.",
+  "description": "Mirrors system_tests/v2/stylus/calls.go::ProgramCalls reentrancy branch. Single Stylus program invokes call_contract on its own address with calldata that triggers a second self-call. Asserts: msg_reentrant returns true on the inner frame (per-address reentrancy counter > 0), false on the outer frame; per-frame storage_load values are consistent across the recursion; ink/gas accounting reflects two full host-function entries. Placeholder l2Msg string needs a multicall-style WASM with msg_reentrant + call_contract dispatch plus signed deploy + signed invoke.",
   "genesis": {
     "config": {
       "chainId": 421614,
