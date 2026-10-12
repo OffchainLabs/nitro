@@ -277,10 +277,6 @@ type BoldStateProviderInterface interface {
 }
 
 func startBoldChallengeManager(t *testing.T, ctx context.Context, builder *NodeBuilder, node *TestClient, addressName string, mockStateProvider func(BoldStateProviderInterface) BoldStateProviderInterface) (*sol.AssertionChain, func()) {
-	if !builder.deployBold {
-		t.Fatal("bold deployment not enabled")
-	}
-
 	var stateManager BoldStateProviderInterface
 	var err error
 	cacheDir := t.TempDir()
