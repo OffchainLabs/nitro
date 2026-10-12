@@ -493,8 +493,7 @@ func FollowerValidates() FollowerOption {
 // WithValidation enables block validation for this test, with JIT unless
 // WithValidator or MatrixValidator picks another validator. Requires a topology
 // with a parent chain, and panics without one. Validation runs after the
-// scenario returns and needs the hash state scheme, so a path scheme from a
-// flag or matrix cell skips the test.
+// scenario returns.
 func WithValidation() TestOption {
 	return func(b *builder) {
 		if b.validation {
