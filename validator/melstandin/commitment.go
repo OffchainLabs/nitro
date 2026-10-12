@@ -1,13 +1,13 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
-// Package mel0standin is the recorder side of nitro-reth's MEL0 exit-early
+// Package melstandin is the recorder side of nitro-reth's MEL exit-early
 // replay. TEMPORARY (NIT-5968): delete it together with
-// nitro-reth/bin/arb-replay/src/exit_early.rs once the real MEL0 driver lands.
+// nitro-reth/bin/arb-replay/src/exit_early.rs once the real MEL driver lands.
 //
 //	served target block hash = keccak256(targetBlockHash ‖ keccak256(afterGS))   // 64-byte preimage
 //	afterGS                  = blockHash ‖ sendRoot ‖ batch ‖ posInBatch         // 32 + 32 + 8 + 8 bytes
-package mel0standin
+package melstandin
 
 import (
 	"encoding/binary"

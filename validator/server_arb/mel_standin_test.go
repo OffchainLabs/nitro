@@ -17,18 +17,18 @@ import (
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/util/testhelpers"
 	"github.com/offchainlabs/nitro/validator"
-	"github.com/offchainlabs/nitro/validator/mel0standin"
+	"github.com/offchainlabs/nitro/validator/melstandin"
 )
 
-// TEMPORARY (NIT-5968): runs nitro-reth's MEL0 replay, which exits early to the
+// TEMPORARY (NIT-5968): runs nitro-reth's MEL replay, which exits early to the
 // piggybacked end state, under the arbitrator against the Go recorder's
-// commitment. Skips unless the wasm from `make build-mel0-machine` is present.
-func TestMel0StandInReplaysTheCommittedEndState(t *testing.T) {
+// commitment. Skips unless the wasm from `make build-mel-machine` is present.
+func TestMelStandInReplaysTheCommittedEndState(t *testing.T) {
 	_, filename, _, _ := runtime.Caller(0)
 	machines := path.Join(path.Dir(filename), "../../target/machines")
-	wasm := path.Join(machines, "mel0/replay.wasm")
+	wasm := path.Join(machines, "mel/replay.wasm")
 	if _, err := os.Stat(wasm); err != nil {
-		t.Skipf("%s missing; run `make build-mel0-machine`", wasm)
+		t.Skipf("%s missing; run `make build-mel-machine`", wasm)
 	}
 	var libs []string
 	for _, lib := range []string{"forward", "soft-float", "wasi_stub", "host_io", "user_host", "arbcompress", "arbcrypto", "program_exec"} {
@@ -42,7 +42,7 @@ func TestMel0StandInReplaysTheCommittedEndState(t *testing.T) {
 		PosInBatch: 0x74,
 	}
 	targetBlockHash := common.HexToHash("0x7070707070707070707070707070707070707070707070707070707070707070")
-	commitment := mel0standin.Commit(targetBlockHash, end)
+	commitment := melstandin.Commit(targetBlockHash, end)
 
 	load := func(input common.Hash, preimages map[common.Hash][]byte) *ArbitratorMachine {
 		machine, err := LoadSimpleMachine(wasm, libs, true)
@@ -75,7 +75,7 @@ func TestMel0StandInReplaysTheCommittedEndState(t *testing.T) {
 	// A genuine preimage of the wrong shape: the host serves a 79-byte afterGS
 	// because it hashes right (the FFI resolver aborts on anything that does
 	// not), and the guest must trap on it before writing anything.
-	short := mel0standin.AfterGSBytes(end)[:79]
+	short := melstandin.AfterGSBytes(end)[:79]
 	shortHash := crypto.Keccak256Hash(short)
 	shortCommitment := append(targetBlockHash.Bytes(), shortHash.Bytes()...)
 	shortInput := crypto.Keccak256Hash(shortCommitment)
