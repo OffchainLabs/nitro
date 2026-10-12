@@ -63,6 +63,7 @@ const (
 	ValidatorArbitrator ValidatorKind = "arbitrator"
 )
 
+// Valid reports whether k is a known validator kind.
 func (k ValidatorKind) Valid() bool {
 	switch k {
 	case ValidatorJIT, ValidatorArbitrator:
