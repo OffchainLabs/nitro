@@ -11,10 +11,13 @@
 //! served target block hash = keccak256(targetBlockHash ‖ keccak256(endGlobalState))   // 64-byte stand-in payload
 //! endGlobalState           = blockHash ‖ sendRoot ‖ batch ‖ posInBatch                // 32 + 32 + 8 + 8 bytes
 //! ```
+//!
+//! Both preimages are checked for length only. That they hash to their keys
+//! is the host's guarantee, as for every other preimage replay reads.
 
 use core::fmt;
 
-use alloy_primitives::{B256, keccak256};
+use alloy_primitives::B256;
 use arb_wavmio::{PreimageType, WavmioOracle};
 
 pub const STANDIN_PAYLOAD_LEN: usize = 64;
@@ -92,18 +95,18 @@ impl fmt::Display for EndGlobalState {
 }
 
 /// Unwraps the served target block hash into the real one and the end global
-/// state, and writes the four registers. A malformed preimage panics, which
-/// traps the machine.
+/// state, and writes the four registers. A preimage of the wrong length panics,
+/// which traps the machine.
 pub fn jump_to_recorded_end_state<O: WavmioOracle>(oracle: &mut O) -> (B256, EndGlobalState) {
     let standin_payload_hash = oracle.target_block_hash();
-    let payload = resolve_checked(
+    let payload = resolve_exact(
         oracle,
         standin_payload_hash,
         STANDIN_PAYLOAD_LEN,
         "stand-in payload",
     );
     let payload = StandinPayload::from_bytes(&payload).expect("length checked above");
-    let end = resolve_checked(
+    let end = resolve_exact(
         oracle,
         payload.end_global_state_hash,
         END_GLOBAL_STATE_LEN,
@@ -122,13 +125,9 @@ pub fn jump_to_recorded_end_state<O: WavmioOracle>(oracle: &mut O) -> (B256, End
     (payload.target_block_hash, end)
 }
 
-fn resolve_checked<O: WavmioOracle>(oracle: &mut O, hash: B256, len: usize, what: &str) -> Vec<u8> {
+/// The keccak preimage of `hash`, which must be `len` bytes.
+fn resolve_exact<O: WavmioOracle>(oracle: &mut O, hash: B256, len: usize, what: &str) -> Vec<u8> {
     let bytes = oracle.resolve_typed_preimage(PreimageType::Keccak256, hash);
-    assert_eq!(
-        keccak256(&bytes),
-        hash,
-        "{what} preimage does not hash to its key"
-    );
     assert_eq!(bytes.len(), len, "{what} preimage has the wrong length");
     bytes
 }
@@ -339,15 +338,6 @@ mod tests {
             TARGET_BLOCK_HASH,
             fixture().to_bytes()[..END_GLOBAL_STATE_LEN - 1].to_vec(),
         );
-        jump_to_recorded_end_state(&mut oracle);
-    }
-
-    #[test]
-    #[should_panic(expected = "end global state preimage does not hash to its key")]
-    fn jump_rejects_a_preimage_that_does_not_hash_to_its_key() {
-        let mut oracle = MockOracle::serving(TARGET_BLOCK_HASH, fixture().to_bytes().to_vec());
-        let end_global_state_hash = keccak256(fixture().to_bytes());
-        oracle.preimages.get_mut(&end_global_state_hash).unwrap()[0] ^= 0xff;
         jump_to_recorded_end_state(&mut oracle);
     }
 }

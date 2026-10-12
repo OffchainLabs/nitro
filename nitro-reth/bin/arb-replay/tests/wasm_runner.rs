@@ -15,7 +15,9 @@ use std::{collections::HashMap, env, path::PathBuf, process::Command, sync::Mute
 
 use alloy_primitives::{Address, B256, hex};
 // TEMPORARY (NIT-5968): goes with `exit_early.rs` and the mel tests below.
-use arb_replay::exit_early::{EndGlobalState, StandinPayload};
+use arb_replay::exit_early::{
+    END_GLOBAL_STATE_LEN, EndGlobalState, STANDIN_PAYLOAD_LEN, StandinPayload,
+};
 use caller_env::{
     ExecEnv, GuestPtr, MemAccess,
     wasip1_stub::host as wasi,
@@ -1318,9 +1320,8 @@ fn replay_wasm_surfaces_activation_errors() {
 // TEMPORARY (NIT-5968): the MEL stand-in helpers and the `replay_wasm_mel_*` tests.
 
 /// What the Go recorder (`validator/melstandin`) serves as the target block
-/// hash, and the two preimages under it. Hashed with the runner's marked
-/// keccak, which is what the guest's `keccak256` reaches through the mocked
-/// `arbcrypto` import.
+/// hash, and the two preimages under it. Keyed with the runner's keccak; the
+/// guest only resolves, so which keccak does not matter to it.
 struct Served {
     standin_payload_hash: B256,
     preimages: [(B256, Vec<u8>); 2],
@@ -1474,27 +1475,20 @@ fn replay_wasm_mel_jumps_to_the_recorded_end_state() {
 
 #[test]
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
-fn replay_wasm_mel_traps_on_a_payload_that_does_not_hash_to_its_key() {
+fn replay_wasm_mel_traps_on_a_payload_of_the_wrong_length() {
     let (target_block_hash, end) = mel_fixture();
     let mut served = serve(target_block_hash, &end);
-    // Served under the honest key, but not the bytes the recorder hashed.
-    served.preimages[0].1[0] ^= 0xff;
-    assert_mel_traps(
-        &served,
-        "stand-in payload preimage does not hash to its key",
-    );
+    served.preimages[0].1.truncate(STANDIN_PAYLOAD_LEN - 1);
+    assert_mel_traps(&served, "stand-in payload preimage has the wrong length");
 }
 
 #[test]
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
-fn replay_wasm_mel_traps_on_an_end_global_state_that_does_not_hash_to_its_key() {
+fn replay_wasm_mel_traps_on_an_end_global_state_of_the_wrong_length() {
     let (target_block_hash, end) = mel_fixture();
     let mut served = serve(target_block_hash, &end);
-    served.preimages[1].1[0] ^= 0xff;
-    assert_mel_traps(
-        &served,
-        "end global state preimage does not hash to its key",
-    );
+    served.preimages[1].1.truncate(END_GLOBAL_STATE_LEN - 1);
+    assert_mel_traps(&served, "end global state preimage has the wrong length");
 }
 
 #[test]
