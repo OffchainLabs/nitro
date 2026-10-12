@@ -551,7 +551,7 @@ func suppressedAtShutdown(ctx context.Context, err error) bool {
 // goroutine or cleanup may call Cleanup. Once the cleanups have run, Cleanup
 // runs fn at once in the calling goroutine.
 //
-// A cleanup still running teardownTimeout past Ctx's deadline fails the
+// A cleanup still running two minutes past Ctx's deadline fails the
 // scenario and leaks its nodes. The older cleanups run only if that one returns.
 func (e *Env) Cleanup(fn func()) {
 	e.asyncMu.Lock()
