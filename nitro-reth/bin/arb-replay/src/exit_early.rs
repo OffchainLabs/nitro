@@ -4,12 +4,12 @@
 //! TEMPORARY (NIT-5968): delete this file once the real MEL driver lands.
 //!
 //! MEL exit-early stand-in. The recorder (`validator/melstandin`) piggybacks
-//! the end state on the target block hash; replay unwraps both and writes the
-//! end state to the global state instead of executing anything.
+//! the end global state on the target block hash; replay unwraps both and
+//! writes the end global state to the registers instead of executing anything.
 //!
 //! ```text
-//! served target block hash = keccak256(targetBlockHash ‖ keccak256(afterGS))   // 64-byte preimage
-//! afterGS                  = blockHash ‖ sendRoot ‖ batch ‖ posInBatch         // 32 + 32 + 8 + 8 bytes
+//! served target block hash = keccak256(targetBlockHash ‖ keccak256(endGlobalState))   // 64-byte stand-in payload
+//! endGlobalState           = blockHash ‖ sendRoot ‖ batch ‖ posInBatch                // 32 + 32 + 8 + 8 bytes
 //! ```
 
 use core::fmt;
@@ -17,21 +17,46 @@ use core::fmt;
 use alloy_primitives::{B256, keccak256};
 use arb_wavmio::{PreimageType, WavmioOracle};
 
-pub const COMMITMENT_LEN: usize = 64;
-pub const AFTER_GS_LEN: usize = 80;
+pub const STANDIN_PAYLOAD_LEN: usize = 64;
+pub const END_GLOBAL_STATE_LEN: usize = 80;
+
+/// The preimage of the hash served as the target block hash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StandinPayload {
+    pub target_block_hash: B256,
+    pub end_global_state_hash: B256,
+}
+
+impl StandinPayload {
+    pub fn to_bytes(&self) -> [u8; STANDIN_PAYLOAD_LEN] {
+        let mut out = [0u8; STANDIN_PAYLOAD_LEN];
+        out[..32].copy_from_slice(self.target_block_hash.as_slice());
+        out[32..].copy_from_slice(self.end_global_state_hash.as_slice());
+        out
+    }
+
+    /// Inverse of [`Self::to_bytes`]; `None` unless exactly 64 bytes.
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        let bytes: &[u8; STANDIN_PAYLOAD_LEN] = bytes.try_into().ok()?;
+        Some(Self {
+            target_block_hash: B256::from_slice(&bytes[..32]),
+            end_global_state_hash: B256::from_slice(&bytes[32..]),
+        })
+    }
+}
 
 /// The global state replay leaves behind, in `GlobalState` field order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EndState {
+pub struct EndGlobalState {
     pub block_hash: B256,
     pub send_root: B256,
     pub batch: u64,
     pub pos_in_batch: u64,
 }
 
-impl EndState {
-    pub fn to_bytes(&self) -> [u8; AFTER_GS_LEN] {
-        let mut out = [0u8; AFTER_GS_LEN];
+impl EndGlobalState {
+    pub fn to_bytes(&self) -> [u8; END_GLOBAL_STATE_LEN] {
+        let mut out = [0u8; END_GLOBAL_STATE_LEN];
         out[..32].copy_from_slice(self.block_hash.as_slice());
         out[32..64].copy_from_slice(self.send_root.as_slice());
         out[64..72].copy_from_slice(&self.batch.to_be_bytes());
@@ -41,7 +66,7 @@ impl EndState {
 
     /// Inverse of [`Self::to_bytes`]; `None` unless exactly 80 bytes.
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
-        let bytes: &[u8; AFTER_GS_LEN] = bytes.try_into().ok()?;
+        let bytes: &[u8; END_GLOBAL_STATE_LEN] = bytes.try_into().ok()?;
         let u64_at = |from: usize| {
             let mut buf = [0u8; 8];
             buf.copy_from_slice(&bytes[from..from + 8]);
@@ -56,7 +81,7 @@ impl EndState {
     }
 }
 
-impl fmt::Display for EndState {
+impl fmt::Display for EndGlobalState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
@@ -66,22 +91,35 @@ impl fmt::Display for EndState {
     }
 }
 
-/// Unwraps the served target block hash into the real one and `afterGS`, and
-/// writes the four registers. A malformed preimage panics, which traps the machine.
-pub fn jump_to_recorded_end_state<O: WavmioOracle>(oracle: &mut O) -> (B256, EndState) {
-    let input = oracle.target_block_hash();
-    let commitment = resolve_checked(oracle, input, COMMITMENT_LEN, "commitment");
-    let target_block_hash = B256::from_slice(&commitment[..32]);
-    let after_gs_hash = B256::from_slice(&commitment[32..]);
-    let after_gs = resolve_checked(oracle, after_gs_hash, AFTER_GS_LEN, "afterGS");
-    let end = EndState::from_bytes(&after_gs).expect("length checked above");
+/// Unwraps the served target block hash into the real one and the end global
+/// state, and writes the four registers. A malformed preimage panics, which
+/// traps the machine.
+pub fn jump_to_recorded_end_state<O: WavmioOracle>(oracle: &mut O) -> (B256, EndGlobalState) {
+    let standin_payload_hash = oracle.target_block_hash();
+    let payload = resolve_checked(
+        oracle,
+        standin_payload_hash,
+        STANDIN_PAYLOAD_LEN,
+        "stand-in payload",
+    );
+    let payload = StandinPayload::from_bytes(&payload).expect("length checked above");
+    let end = resolve_checked(
+        oracle,
+        payload.end_global_state_hash,
+        END_GLOBAL_STATE_LEN,
+        "end global state",
+    );
+    let end = EndGlobalState::from_bytes(&end).expect("length checked above");
 
     oracle.set_last_block_hash(end.block_hash);
     oracle.set_send_root(end.send_root);
     oracle.set_inbox_position(end.batch);
     oracle.set_position_within_message(end.pos_in_batch);
-    println!("arb-replay mel exit-early: ok (target block {target_block_hash}, {end})");
-    (target_block_hash, end)
+    println!(
+        "arb-replay mel exit-early: ok (target block {}, {end})",
+        payload.target_block_hash
+    );
+    (payload.target_block_hash, end)
 }
 
 fn resolve_checked<O: WavmioOracle>(oracle: &mut O, hash: B256, len: usize, what: &str) -> Vec<u8> {
@@ -102,15 +140,20 @@ mod tests {
     use alloy_primitives::{Address, B256, b256, keccak256};
     use arb_wavmio::{PreimageType, WavmioOracle};
 
-    use super::{AFTER_GS_LEN, EndState, jump_to_recorded_end_state};
+    use super::{
+        END_GLOBAL_STATE_LEN, EndGlobalState, STANDIN_PAYLOAD_LEN, StandinPayload,
+        jump_to_recorded_end_state,
+    };
 
     /// Serves preimages under the target block hash it is given and records what
     /// replay wrote. Anything the stand-in must not touch is unreachable,
     /// mirroring a host trap.
     #[derive(Debug, Default)]
     struct MockOracle {
-        input: B256,
+        // What the oracle serves.
+        standin_payload_hash: B256, // as the target block hash
         preimages: HashMap<B256, Vec<u8>>,
+        // What replay asked for and wrote.
         resolved: Vec<B256>,
         last_block_hash: Option<B256>,
         send_root: Option<B256>,
@@ -119,24 +162,29 @@ mod tests {
     }
 
     impl MockOracle {
-        /// What the Go recorder serves for `target_block_hash` and `after_gs`.
-        fn serving(target_block_hash: B256, after_gs: Vec<u8>) -> Self {
-            let after_gs_hash = keccak256(&after_gs);
-            Self::serving_commitment(
-                [target_block_hash.as_slice(), after_gs_hash.as_slice()].concat(),
-                [(after_gs_hash, after_gs)],
+        /// What the Go recorder serves for `target_block_hash` and `end_global_state`.
+        fn serving(target_block_hash: B256, end_global_state: Vec<u8>) -> Self {
+            let end_global_state_hash = keccak256(&end_global_state);
+            Self::serving_payload(
+                StandinPayload {
+                    target_block_hash,
+                    end_global_state_hash,
+                }
+                .to_bytes()
+                .to_vec(),
+                [(end_global_state_hash, end_global_state)],
             )
         }
 
-        fn serving_commitment(
-            commitment: Vec<u8>,
+        fn serving_payload(
+            payload: Vec<u8>,
             others: impl IntoIterator<Item = (B256, Vec<u8>)>,
         ) -> Self {
-            let input = keccak256(&commitment);
-            let mut preimages = HashMap::from([(input, commitment)]);
+            let standin_payload_hash = keccak256(&payload);
+            let mut preimages = HashMap::from([(standin_payload_hash, payload)]);
             preimages.extend(others);
             Self {
-                input,
+                standin_payload_hash,
                 preimages,
                 ..Self::default()
             }
@@ -157,7 +205,7 @@ mod tests {
         }
 
         fn target_block_hash(&mut self) -> B256 {
-            self.input
+            self.standin_payload_hash
         }
 
         fn mel_config_address(&mut self) -> Address {
@@ -207,8 +255,8 @@ mod tests {
 
     const TARGET_BLOCK_HASH: B256 = B256::repeat_byte(0x70);
 
-    fn fixture() -> EndState {
-        EndState {
+    fn fixture() -> EndGlobalState {
+        EndGlobalState {
             block_hash: B256::repeat_byte(0x71),
             send_root: B256::repeat_byte(0x72),
             batch: 0x7373,
@@ -217,25 +265,47 @@ mod tests {
     }
 
     #[test]
-    fn end_state_bytes_follow_the_global_state_layout() {
+    fn end_global_state_bytes_follow_the_global_state_layout() {
         let end = fixture();
         let bytes = end.to_bytes();
         assert_eq!(&bytes[..32], end.block_hash.as_slice());
         assert_eq!(&bytes[32..64], end.send_root.as_slice());
         assert_eq!(&bytes[64..72], &0x7373u64.to_be_bytes());
         assert_eq!(&bytes[72..], &0x74u64.to_be_bytes());
-        assert_eq!(EndState::from_bytes(&bytes), Some(end));
-        assert_eq!(EndState::from_bytes(&bytes[..AFTER_GS_LEN - 1]), None);
-        assert_eq!(EndState::from_bytes(&[0; AFTER_GS_LEN + 1]), None);
+        assert_eq!(EndGlobalState::from_bytes(&bytes), Some(end));
+        assert_eq!(
+            EndGlobalState::from_bytes(&bytes[..END_GLOBAL_STATE_LEN - 1]),
+            None
+        );
+        assert_eq!(
+            EndGlobalState::from_bytes(&[0; END_GLOBAL_STATE_LEN + 1]),
+            None
+        );
     }
 
     #[test]
-    fn jump_writes_the_committed_end_state() {
+    fn standin_payload_bytes_are_the_two_hashes_in_order() {
+        let payload = StandinPayload {
+            target_block_hash: TARGET_BLOCK_HASH,
+            end_global_state_hash: keccak256(fixture().to_bytes()),
+        };
+        let bytes = payload.to_bytes();
+        assert_eq!(&bytes[..32], TARGET_BLOCK_HASH.as_slice());
+        assert_eq!(&bytes[32..], payload.end_global_state_hash.as_slice());
+        assert_eq!(StandinPayload::from_bytes(&bytes), Some(payload));
+        assert_eq!(
+            StandinPayload::from_bytes(&bytes[..STANDIN_PAYLOAD_LEN - 1]),
+            None
+        );
+    }
+
+    #[test]
+    fn jump_writes_the_served_end_global_state() {
         let end = fixture();
         let mut oracle = MockOracle::serving(TARGET_BLOCK_HASH, end.to_bytes().to_vec());
         // Pinned in Go's `melstandin` tests too.
         assert_eq!(
-            oracle.input,
+            oracle.standin_payload_hash,
             b256!("1b2069217d5ca21173b53aca718f5b64e445bc6810b62d13e1b8b981b61ed95d")
         );
 
@@ -245,8 +315,8 @@ mod tests {
         );
         assert_eq!(
             oracle.resolved,
-            vec![oracle.input, keccak256(end.to_bytes())],
-            "the commitment, then afterGS"
+            vec![oracle.standin_payload_hash, keccak256(end.to_bytes())],
+            "the stand-in payload, then the end global state"
         );
         assert_eq!(oracle.last_block_hash, Some(end.block_hash));
         assert_eq!(oracle.send_root, Some(end.send_root));
@@ -255,29 +325,29 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "commitment preimage has the wrong length")]
-    fn jump_rejects_a_commitment_of_the_wrong_length() {
-        let mut oracle = MockOracle::serving_commitment(TARGET_BLOCK_HASH.to_vec(), []);
+    #[should_panic(expected = "stand-in payload preimage has the wrong length")]
+    fn jump_rejects_a_payload_of_the_wrong_length() {
+        let mut oracle = MockOracle::serving_payload(TARGET_BLOCK_HASH.to_vec(), []);
         jump_to_recorded_end_state(&mut oracle);
     }
 
     #[test]
-    #[should_panic(expected = "afterGS preimage has the wrong length")]
-    fn jump_rejects_an_after_gs_of_the_wrong_length() {
+    #[should_panic(expected = "end global state preimage has the wrong length")]
+    fn jump_rejects_an_end_global_state_of_the_wrong_length() {
         // A genuine preimage, wrong shape.
         let mut oracle = MockOracle::serving(
             TARGET_BLOCK_HASH,
-            fixture().to_bytes()[..AFTER_GS_LEN - 1].to_vec(),
+            fixture().to_bytes()[..END_GLOBAL_STATE_LEN - 1].to_vec(),
         );
         jump_to_recorded_end_state(&mut oracle);
     }
 
     #[test]
-    #[should_panic(expected = "afterGS preimage does not hash to its key")]
+    #[should_panic(expected = "end global state preimage does not hash to its key")]
     fn jump_rejects_a_preimage_that_does_not_hash_to_its_key() {
         let mut oracle = MockOracle::serving(TARGET_BLOCK_HASH, fixture().to_bytes().to_vec());
-        let after_gs_hash = keccak256(fixture().to_bytes());
-        oracle.preimages.get_mut(&after_gs_hash).unwrap()[0] ^= 0xff;
+        let end_global_state_hash = keccak256(fixture().to_bytes());
+        oracle.preimages.get_mut(&end_global_state_hash).unwrap()[0] ^= 0xff;
         jump_to_recorded_end_state(&mut oracle);
     }
 }
