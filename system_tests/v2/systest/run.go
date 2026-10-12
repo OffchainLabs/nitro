@@ -30,6 +30,10 @@ const defaultTestTimeout = 10 * time.Minute
 // at go test's -timeout.
 var teardownTimeout = 2 * time.Minute
 
+// teardownMargin is the most teardown can add past the scenario deadline, because
+// the env.Cleanup bound, env.wait, and the node teardown bound run in sequence.
+func teardownMargin() time.Duration { return 2*teardownTimeout + envWaitTimeout }
+
 var teardownAbandoned atomic.Bool
 
 // Run is the framework entry point: it schedules the registered tests and
