@@ -16,9 +16,9 @@ use arb_replay::{
 use nitro_brotli::{DEFAULT_WINDOW_SIZE, Dictionary};
 
 fn main() {
-    // TEMPORARY (NIT-5968): remove once the real MEL0 driver takes over the `mel_0` build.
-    if cfg!(all(feature = "mel_0", target_family = "wasm")) {
-        #[cfg(all(feature = "mel_0", target_family = "wasm"))]
+    // TEMPORARY (NIT-5968): remove once the real MEL driver takes over the `mel` build.
+    if cfg!(all(feature = "mel", target_family = "wasm")) {
+        #[cfg(all(feature = "mel", target_family = "wasm"))]
         {
             // Same host imports as the full build.
             arb_crypto::install();

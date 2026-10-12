@@ -4,7 +4,7 @@
 //! Fixtures shared between the replay guest binary and its runner test.
 
 pub mod arbcrypto;
-// TEMPORARY (NIT-5968): delete once the real MEL0 driver lands.
+// TEMPORARY (NIT-5968): delete once the real MEL driver lands.
 pub mod exit_early;
 pub mod programs;
 pub mod wavm_inbox;

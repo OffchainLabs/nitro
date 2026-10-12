@@ -1,9 +1,9 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
-//! TEMPORARY (NIT-5968): delete this file once the real MEL0 driver lands.
+//! TEMPORARY (NIT-5968): delete this file once the real MEL driver lands.
 //!
-//! MEL0 exit-early stand-in. The recorder (`validator/mel0standin`) piggybacks
+//! MEL exit-early stand-in. The recorder (`validator/melstandin`) piggybacks
 //! the end state on the target block hash; replay unwraps both and writes the
 //! end state to the global state instead of executing anything.
 //!
@@ -80,7 +80,7 @@ pub fn jump_to_recorded_end_state<O: WavmioOracle>(oracle: &mut O) -> (B256, End
     oracle.set_send_root(end.send_root);
     oracle.set_inbox_position(end.batch);
     oracle.set_position_within_message(end.pos_in_batch);
-    println!("arb-replay mel0 exit-early: ok (target block {target_block_hash}, {end})");
+    println!("arb-replay mel exit-early: ok (target block {target_block_hash}, {end})");
     (target_block_hash, end)
 }
 
@@ -233,7 +233,7 @@ mod tests {
     fn jump_writes_the_committed_end_state() {
         let end = fixture();
         let mut oracle = MockOracle::serving(TARGET_BLOCK_HASH, end.to_bytes().to_vec());
-        // Pinned in Go's `mel0standin` tests too.
+        // Pinned in Go's `melstandin` tests too.
         assert_eq!(
             oracle.input,
             b256!("1b2069217d5ca21173b53aca718f5b64e445bc6810b62d13e1b8b981b61ed95d")

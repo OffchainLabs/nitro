@@ -14,7 +14,7 @@
 use std::{collections::HashMap, env, path::PathBuf, process::Command, sync::Mutex};
 
 use alloy_primitives::{Address, B256, hex};
-// TEMPORARY (NIT-5968): goes with `exit_early.rs` and the mel0 tests below.
+// TEMPORARY (NIT-5968): goes with `exit_early.rs` and the mel tests below.
 use arb_replay::exit_early::EndState;
 use caller_env::{
     ExecEnv, GuestPtr, MemAccess,
@@ -1315,9 +1315,9 @@ fn replay_wasm_surfaces_activation_errors() {
     );
 }
 
-// TEMPORARY (NIT-5968): the MEL0 stand-in helpers and both `replay_wasm_mel0_*` tests.
+// TEMPORARY (NIT-5968): the MEL stand-in helpers and both `replay_wasm_mel_*` tests.
 
-/// What the Go recorder (`validator/mel0standin`) serves as the target block
+/// What the Go recorder (`validator/melstandin`) serves as the target block
 /// hash, and the two preimages under it. Hashed with the runner's marked
 /// keccak, which is what the guest's `keccak256` reaches through the mocked
 /// `arbcrypto` import.
@@ -1337,9 +1337,9 @@ fn commit(target_block_hash: B256, end: &EndState) -> Commitment {
     }
 }
 
-/// The real target block hash and end state the MEL0 stand-in tests commit,
+/// The real target block hash and end state the MEL stand-in tests commit,
 /// with distinctive fills so a misrouted register shows up.
-fn mel0_fixture() -> (B256, EndState) {
+fn mel_fixture() -> (B256, EndState) {
     let end = EndState {
         block_hash: B256::repeat_byte(0x71),
         send_root: B256::repeat_byte(0x72),
@@ -1351,7 +1351,7 @@ fn mel0_fixture() -> (B256, EndState) {
 
 /// A runner serving exactly the committed chain. The MEL config address is a
 /// stand-alone fill: the stand-in must never ask for it.
-fn mel0_env(commitment: &Commitment) -> RunnerEnv {
+fn mel_env(commitment: &Commitment) -> RunnerEnv {
     RunnerEnv {
         wavmio: WavmioState {
             target_block_hash: commitment.input.0,
@@ -1369,12 +1369,12 @@ fn mel0_env(commitment: &Commitment) -> RunnerEnv {
 
 #[test]
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
-fn replay_wasm_mel0_jumps_to_the_recorded_end_state() {
-    let wasm = build_wasm(&["mel_0"]);
-    let (target_block_hash, end) = mel0_fixture();
+fn replay_wasm_mel_jumps_to_the_recorded_end_state() {
+    let wasm = build_wasm(&["mel"]);
+    let (target_block_hash, end) = mel_fixture();
     let commitment = commit(target_block_hash, &end);
     let mut store = Store::default();
-    let func_env = FunctionEnv::new(&mut store, mel0_env(&commitment));
+    let func_env = FunctionEnv::new(&mut store, mel_env(&commitment));
 
     let instance = instantiate_guest(&mut store, &wasm, &func_env);
     run_guest(&mut store, &instance).expect("wasm execution");
@@ -1437,20 +1437,20 @@ fn replay_wasm_mel0_jumps_to_the_recorded_end_state() {
     );
 
     let expected =
-        format!("arb-replay mel0 exit-early: ok (target block {target_block_hash}, {end})");
-    assert!(stdout.contains(&expected), "mel0 echo mismatch: {stdout:?}");
+        format!("arb-replay mel exit-early: ok (target block {target_block_hash}, {end})");
+    assert!(stdout.contains(&expected), "mel echo mismatch: {stdout:?}");
 }
 
 #[test]
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
-fn replay_wasm_mel0_traps_on_a_preimage_that_does_not_hash_to_its_key() {
-    let wasm = build_wasm(&["mel_0"]);
-    let (target_block_hash, end) = mel0_fixture();
+fn replay_wasm_mel_traps_on_a_preimage_that_does_not_hash_to_its_key() {
+    let wasm = build_wasm(&["mel"]);
+    let (target_block_hash, end) = mel_fixture();
     let mut commitment = commit(target_block_hash, &end);
     // Served under the honest key, but not the bytes the recorder hashed.
     commitment.preimages[1].1[0] ^= 0xff;
     let mut store = Store::default();
-    let func_env = FunctionEnv::new(&mut store, mel0_env(&commitment));
+    let func_env = FunctionEnv::new(&mut store, mel_env(&commitment));
 
     let instance = instantiate_guest(&mut store, &wasm, &func_env);
     let trap = run_guest(&mut store, &instance)
