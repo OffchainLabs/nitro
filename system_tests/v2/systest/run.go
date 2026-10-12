@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"log"
 	"os"
@@ -33,6 +34,17 @@ var teardownTimeout = 2 * time.Minute
 // teardownMargin is the most teardown can add past the scenario deadline, because
 // the env.Cleanup bound, env.wait, and the node teardown bound run in sequence.
 func teardownMargin() time.Duration { return 2*teardownTimeout + envWaitTimeout }
+
+// goTestTimeout returns go test's -timeout, or 0 when there is none. Tests
+// replace it rather than set the real flag.
+var goTestTimeout = func() time.Duration {
+	f := flag.Lookup("test.timeout")
+	if f == nil {
+		return 0
+	}
+	d, _ := f.Value.(flag.Getter).Get().(time.Duration)
+	return d
+}
 
 var teardownAbandoned atomic.Bool
 
@@ -164,6 +176,11 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 
 	if item.SkipReason != "" {
 		t.Skip(item.SkipReason)
+		return
+	}
+	if limit := goTestTimeout(); item.Spec.Timeout > 0 && limit > 0 && item.Spec.Timeout+teardownMargin() >= limit {
+		t.Errorf("scenario %q: WithTimeout(%v) plus the %v teardown margin reaches go test's -timeout of %v, so a hang would end the whole binary. Lower WithTimeout or raise -timeout",
+			item.Spec.Name, item.Spec.Timeout, teardownMargin(), limit)
 		return
 	}
 

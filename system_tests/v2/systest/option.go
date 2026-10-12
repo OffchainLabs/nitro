@@ -227,6 +227,7 @@ func MaxArbOS(v uint64) TestOption {
 
 // WithTimeout overrides the per-scenario wall-clock backstop
 // (-systest.test-timeout) for this test. Panics if non-positive or applied twice.
+// A run fails without building if d plus the teardown margin reaches go test's -timeout.
 func WithTimeout(d time.Duration) TestOption {
 	return func(b *builder) {
 		if d <= 0 {

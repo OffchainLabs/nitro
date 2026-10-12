@@ -775,3 +775,36 @@ func TestRunOneEnvCleanupWaitingOnCtxIsNotAbandoned(t *testing.T) {
 		t.Errorf("nodesStopped=%v errors=%v", nodesStopped, rt.errors)
 	}
 }
+
+func TestRunOneRejectsWithTimeoutPastGoTestTimeout(t *testing.T) {
+	saved := goTestTimeout
+	defer func() { goTestTimeout = saved }()
+	for _, tc := range []struct {
+		name    string
+		limit   time.Duration
+		timeout time.Duration
+		wantErr bool
+	}{
+		{"reaches -timeout", time.Hour, time.Hour - teardownMargin(), true},
+		{"under -timeout", time.Hour, time.Hour - teardownMargin() - time.Second, false},
+		{"no -timeout", 0, time.Hour, false},
+		{"no WithTimeout", time.Minute, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			goTestTimeout = func() time.Duration { return tc.limit }
+			rt := &recordingT{}
+			built := false
+			item := scheduledTest{Spec: Spec{Name: "X", Timeout: tc.timeout}, Scenario: func(*Env) {}}
+			runOneWith(rt, item, func(context.Context, Spec, overrides) (*Env, func()) {
+				built = true
+				return &Env{t: rt}, func() {}
+			})
+			if gotErr := rt.errCount() > 0; gotErr != tc.wantErr {
+				t.Errorf("failed = %v, want %v (errors: %v)", gotErr, tc.wantErr, rt.errors)
+			}
+			if built == tc.wantErr {
+				t.Errorf("built = %v, want %v", built, !tc.wantErr)
+			}
+		})
+	}
+}
