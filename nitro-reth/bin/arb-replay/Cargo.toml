@@ -13,7 +13,7 @@ name = "arb-replay"
 path = "src/main.rs"
 
 [features]
-# The MEL build. TEMPORARY (NIT-5968): runs the exit-early stand-in until the real driver lands.
+# The MEL build: runs the exit-early stand-in until the real driver lands.
 mel = []
 
 [dependencies]

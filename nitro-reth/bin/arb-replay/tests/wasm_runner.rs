@@ -15,7 +15,9 @@ use std::{collections::HashMap, env, path::PathBuf, process::Command, sync::Mute
 
 use alloy_primitives::{Address, B256, hex};
 // TEMPORARY (NIT-5968): goes with `exit_early.rs` and the mel tests below.
-use arb_replay::exit_early::EndState;
+use arb_replay::exit_early::{
+    END_GLOBAL_STATE_LEN, EndGlobalState, STANDIN_PAYLOAD_LEN, StandinPayload,
+};
 use caller_env::{
     ExecEnv, GuestPtr, MemAccess,
     wasip1_stub::host as wasi,
@@ -1315,32 +1317,39 @@ fn replay_wasm_surfaces_activation_errors() {
     );
 }
 
-// TEMPORARY (NIT-5968): the MEL stand-in helpers and both `replay_wasm_mel_*` tests.
+// TEMPORARY (NIT-5968): the MEL stand-in helpers and the `replay_wasm_mel_*` tests.
 
 /// What the Go recorder (`validator/melstandin`) serves as the target block
-/// hash, and the two preimages under it. Hashed with the runner's marked
-/// keccak, which is what the guest's `keccak256` reaches through the mocked
-/// `arbcrypto` import.
-struct Commitment {
-    input: B256,
+/// hash, and the two preimages under it. Keyed with the runner's keccak; the
+/// guest only resolves, so which keccak does not matter to it.
+struct Served {
+    standin_payload_hash: B256,
     preimages: [(B256, Vec<u8>); 2],
 }
 
-fn commit(target_block_hash: B256, end: &EndState) -> Commitment {
-    let after_gs = end.to_bytes().to_vec();
-    let after_gs_hash = marked_keccak(&after_gs);
-    let commitment = [target_block_hash.as_slice(), after_gs_hash.as_slice()].concat();
-    let input = marked_keccak(&commitment);
-    Commitment {
-        input,
-        preimages: [(input, commitment), (after_gs_hash, after_gs)],
+fn serve(target_block_hash: B256, end: &EndGlobalState) -> Served {
+    let end_global_state = end.to_bytes().to_vec();
+    let end_global_state_hash = marked_keccak(&end_global_state);
+    let payload = StandinPayload {
+        target_block_hash,
+        end_global_state_hash,
+    }
+    .to_bytes()
+    .to_vec();
+    let standin_payload_hash = marked_keccak(&payload);
+    Served {
+        standin_payload_hash,
+        preimages: [
+            (standin_payload_hash, payload),
+            (end_global_state_hash, end_global_state),
+        ],
     }
 }
 
-/// The real target block hash and end state the MEL stand-in tests commit,
-/// with distinctive fills so a misrouted register shows up.
-fn mel_fixture() -> (B256, EndState) {
-    let end = EndState {
+/// The real target block hash and end global state the MEL stand-in tests
+/// serve, with distinctive fills so a misrouted register shows up.
+fn mel_fixture() -> (B256, EndGlobalState) {
+    let end = EndGlobalState {
         block_hash: B256::repeat_byte(0x71),
         send_root: B256::repeat_byte(0x72),
         batch: 0x7373,
@@ -1349,14 +1358,14 @@ fn mel_fixture() -> (B256, EndState) {
     (B256::repeat_byte(0x70), end)
 }
 
-/// A runner serving exactly the committed chain. The MEL config address is a
-/// stand-alone fill: the stand-in must never ask for it.
-fn mel_env(commitment: &Commitment) -> RunnerEnv {
+/// A runner serving exactly `served`. The MEL config address is a stand-alone
+/// fill: the stand-in must never ask for it.
+fn mel_env(served: &Served) -> RunnerEnv {
     RunnerEnv {
         wavmio: WavmioState {
-            target_block_hash: commitment.input.0,
+            target_block_hash: served.standin_payload_hash.0,
             mel_config_address: [0x7f; 32],
-            preimages: commitment
+            preimages: served
                 .preimages
                 .iter()
                 .map(|(hash, bytes)| (hash.0, bytes.clone()))
@@ -1367,14 +1376,36 @@ fn mel_env(commitment: &Commitment) -> RunnerEnv {
     }
 }
 
+/// Runs the stand-in against `served` and asserts the guest trapped with
+/// `reason` before writing any register.
+fn assert_mel_traps(served: &Served, reason: &str) {
+    let wasm = build_wasm(&["mel"]);
+    let mut store = Store::default();
+    let func_env = FunctionEnv::new(&mut store, mel_env(served));
+
+    let instance = instantiate_guest(&mut store, &wasm, &func_env);
+    let trap = run_guest(&mut store, &instance).expect_err("guest must not report success");
+
+    let stdout = guest_stdout(&store, &func_env);
+    let w = &func_env.as_ref(&store).wavmio;
+    assert!(
+        stdout.contains(reason),
+        "trap reason missing from guest output: {stdout:?} (trap: {trap})"
+    );
+    assert!(
+        w.bytes32_writes.is_empty() && w.u64_ops.is_empty(),
+        "a rejected preimage must leave the global state untouched"
+    );
+}
+
 #[test]
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
 fn replay_wasm_mel_jumps_to_the_recorded_end_state() {
     let wasm = build_wasm(&["mel"]);
     let (target_block_hash, end) = mel_fixture();
-    let commitment = commit(target_block_hash, &end);
+    let served = serve(target_block_hash, &end);
     let mut store = Store::default();
-    let func_env = FunctionEnv::new(&mut store, mel_env(&commitment));
+    let func_env = FunctionEnv::new(&mut store, mel_env(&served));
 
     let instance = instantiate_guest(&mut store, &wasm, &func_env);
     run_guest(&mut store, &instance).expect("wasm execution");
@@ -1408,18 +1439,19 @@ fn replay_wasm_mel_jumps_to_the_recorded_end_state() {
     );
 
     // Both hops resolve as Keccak256 under the 32-byte chunk protocol: the
-    // 64-byte commitment ends on an empty chunk, the 80-byte afterGS on a short one.
-    let input = commitment.input.0;
-    let after_gs_hash = commitment.preimages[1].0.0;
+    // 64-byte stand-in payload ends on an empty chunk, the 80-byte end global
+    // state on a short one.
+    let standin_payload_hash = served.standin_payload_hash.0;
+    let end_global_state_hash = served.preimages[1].0.0;
     assert_eq!(
         w.preimage_reads,
         vec![
-            (0, input, 0),
-            (0, input, 32),
-            (0, input, 64),
-            (0, after_gs_hash, 0),
-            (0, after_gs_hash, 32),
-            (0, after_gs_hash, 64),
+            (0, standin_payload_hash, 0),
+            (0, standin_payload_hash, 32),
+            (0, standin_payload_hash, 64),
+            (0, end_global_state_hash, 0),
+            (0, end_global_state_hash, 32),
+            (0, end_global_state_hash, 64),
         ],
         "unexpected preimage resolution calls"
     );
@@ -1443,29 +1475,20 @@ fn replay_wasm_mel_jumps_to_the_recorded_end_state() {
 
 #[test]
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
-fn replay_wasm_mel_traps_on_a_preimage_that_does_not_hash_to_its_key() {
-    let wasm = build_wasm(&["mel"]);
+fn replay_wasm_mel_traps_on_a_payload_of_the_wrong_length() {
     let (target_block_hash, end) = mel_fixture();
-    let mut commitment = commit(target_block_hash, &end);
-    // Served under the honest key, but not the bytes the recorder hashed.
-    commitment.preimages[1].1[0] ^= 0xff;
-    let mut store = Store::default();
-    let func_env = FunctionEnv::new(&mut store, mel_env(&commitment));
+    let mut served = serve(target_block_hash, &end);
+    served.preimages[0].1.truncate(STANDIN_PAYLOAD_LEN - 1);
+    assert_mel_traps(&served, "stand-in payload preimage has the wrong length");
+}
 
-    let instance = instantiate_guest(&mut store, &wasm, &func_env);
-    let trap = run_guest(&mut store, &instance)
-        .expect_err("guest must not report success on a tampered chain");
-
-    let stdout = guest_stdout(&store, &func_env);
-    let w = &func_env.as_ref(&store).wavmio;
-    assert!(
-        stdout.contains("afterGS preimage does not hash to its key"),
-        "integrity failure missing from guest output: {stdout:?} (trap: {trap})"
-    );
-    assert!(
-        w.bytes32_writes.is_empty() && w.u64_ops.is_empty(),
-        "a tampered chain must leave the global state untouched"
-    );
+#[test]
+#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
+fn replay_wasm_mel_traps_on_an_end_global_state_of_the_wrong_length() {
+    let (target_block_hash, end) = mel_fixture();
+    let mut served = serve(target_block_hash, &end);
+    served.preimages[1].1.truncate(END_GLOBAL_STATE_LEN - 1);
+    assert_mel_traps(&served, "end global state preimage has the wrong length");
 }
 
 #[test]
