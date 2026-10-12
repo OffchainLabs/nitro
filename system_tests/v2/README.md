@@ -61,6 +61,10 @@ name to `-systest.tests` and each suffix as the matching flag:
 becomes `-systest.arbos=40`. Some CI jobs add flags of their own, including
 test-binary flags after `--`, and the job's log prints the command it ran.
 
+A test that uses Redis gets an in-process miniredis, whose TTLs never expire on
+their own. To match CI, start a Redis server and end the `-args` with
+`-- --test_redis redis://localhost:6379/0`.
+
 | Flag | Effect |
 |---|---|
 | `-systest.tests` | Comma-separated glob patterns matched against test names. |
