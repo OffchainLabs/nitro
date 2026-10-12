@@ -13,8 +13,8 @@ name = "arb-replay"
 path = "src/main.rs"
 
 [features]
-# The MEL0 build. TEMPORARY (NIT-5968): runs the exit-early stand-in until the real driver lands.
-mel_0 = []
+# The MEL build. TEMPORARY (NIT-5968): runs the exit-early stand-in until the real driver lands.
+mel = []
 
 [dependencies]
 alloy-consensus = { workspace = true, features = ["k256"] }
