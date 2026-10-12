@@ -137,7 +137,7 @@ func NewTransactionStreamerForTest(t *testing.T, ctx context.Context, ownerAddre
 	}
 
 	// Add the init message
-	err = inbox.AddFakeInitMessage()
+	err = inbox.AddFakeInitMessage(ctx)
 	if err != nil {
 		Fail(t, err)
 	}
@@ -242,7 +242,7 @@ func TestTransactionStreamer(t *testing.T) {
 				state.balances[dest].Add(state.balances[dest], value)
 			}
 
-			Require(t, inbox.AddMessages(state.numMessages, false, messages, nil))
+			Require(t, inbox.AddMessages(ctx, state.numMessages, false, messages, nil))
 
 			state.numMessages += arbutil.MessageIndex(len(messages))
 			prevBlockNumber := state.blockNumber

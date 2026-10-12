@@ -720,11 +720,7 @@ func (s *TransactionStreamer) GetProcessedMessageCount(ctx context.Context) (arb
 	return msgCount, nil
 }
 
-func (s *TransactionStreamer) AddMessages(firstMsgIdx arbutil.MessageIndex, messagesAreConfirmed bool, messages []arbostypes.MessageWithMetadata, blockMetadataArr []common.BlockMetadata) error {
-	ctx := context.Background()
-	if s.Started() {
-		ctx = s.GetContext()
-	}
+func (s *TransactionStreamer) AddMessages(ctx context.Context, firstMsgIdx arbutil.MessageIndex, messagesAreConfirmed bool, messages []arbostypes.MessageWithMetadata, blockMetadataArr []common.BlockMetadata) error {
 	return s.AddMessagesAndEndBatch(ctx, firstMsgIdx, messagesAreConfirmed, messages, blockMetadataArr, nil)
 }
 
@@ -928,14 +924,14 @@ func (s *TransactionStreamer) AddBroadcastMessages(feedMessages []*message.Broad
 }
 
 // AddFakeInitMessage should only be used for testing or running a local dev node
-func (s *TransactionStreamer) AddFakeInitMessage() error {
+func (s *TransactionStreamer) AddFakeInitMessage(ctx context.Context) error {
 	chainConfigJson, err := json.Marshal(s.chainConfig)
 	if err != nil {
 		return fmt.Errorf("failed to serialize chain config: %w", err)
 	}
 	chainIdBytes := arbmath.U256Bytes(s.chainConfig.ChainID)
 	msg := append(append(chainIdBytes, 0), chainConfigJson...)
-	return s.AddMessages(0, false, []arbostypes.MessageWithMetadata{{
+	return s.AddMessages(ctx, 0, false, []arbostypes.MessageWithMetadata{{
 		Message: &arbostypes.L1IncomingMessage{
 			Header: &arbostypes.L1IncomingMessageHeader{
 				Kind:      arbostypes.L1MessageType_Initialize,
