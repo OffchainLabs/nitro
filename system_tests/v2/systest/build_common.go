@@ -164,7 +164,7 @@ func bootNode(h *L2Handle) {
 		}
 		// A restarted L2-only node already holds its init message as message 0.
 		if count == 0 {
-			if err := consensusNode.TxStreamer.AddFakeInitMessage(); err != nil {
+			if err := consensusNode.TxStreamer.AddFakeInitMessage(ctx); err != nil {
 				t.Fatalf("AddFakeInitMessage: %v", err)
 			}
 		}

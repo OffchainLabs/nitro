@@ -1269,7 +1269,7 @@ func (b *NodeBuilder) BuildL2(t *testing.T) func() {
 	b.L2.ConsensusConfigFetcher = consensusConfigFetcher
 
 	// Give the node an init message
-	err = b.L2.ConsensusNode.TxStreamer.AddFakeInitMessage()
+	err = b.L2.ConsensusNode.TxStreamer.AddFakeInitMessage(b.ctx)
 	Require(t, err)
 
 	cleanup, err := execution_consensus.InitAndStartExecutionAndConsensusNodes(b.ctx, b.L2.Stack, execNode, b.L2.ConsensusNode)
