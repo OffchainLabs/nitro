@@ -30,6 +30,7 @@ func TestNewL2InfoFundsGenesisAccounts(t *testing.T) {
 	b := newBuilder()
 	WithGenesisAccount("Sender", balance)(b)
 	WithGenesisAccount("Receiver", big.NewInt(0))(b)
+	// Changing the caller's balance after registration must not change the genesis allocation.
 	balance.SetUint64(1)
 	var sawSender bool
 	WithInitDataOverride(func(d *statetransfer.ArbosInitializationInfo) {
