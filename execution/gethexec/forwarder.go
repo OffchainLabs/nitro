@@ -39,7 +39,7 @@ type ForwarderConfig struct {
 var DefaultNodeForwarderConfig = ForwarderConfig{
 	ConnectionTimeout:     30 * time.Second,
 	IdleConnectionTimeout: 15 * time.Second,
-	MaxIdleConnections:    1,
+	MaxIdleConnections:    50,
 	RedisUrl:              "",
 	UpdateInterval:        time.Second,
 	RetryInterval:         100 * time.Millisecond,

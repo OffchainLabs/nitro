@@ -47,8 +47,8 @@ impl<R: PreimageResolver> ParentChainState<R> {
     /// Its account is walked here, so a recording without the Bridge's account
     /// proof fails to open rather than on the first read.
     pub fn open(resolver: R, block_hash: B256, config: Address) -> Result<Self, ReadError> {
-        let mut db = BlockStateDb::open(resolver, block_hash)?;
-        let bridge = bridge_address(&mut db, config)?;
+        let db = BlockStateDb::open(resolver, block_hash)?;
+        let bridge = bridge_address(&db, config)?;
         let is_contract = db
             .account(bridge)?
             .is_some_and(|account| account.code_hash != KECCAK256_EMPTY);
@@ -102,7 +102,7 @@ impl<R: PreimageResolver> ParentChainState<R> {
 /// The Bridge address the config contract at `config` holds in `db`'s
 /// block, proven from preimages alone.
 pub fn bridge_address<R: PreimageResolver>(
-    db: &mut BlockStateDb<R>,
+    db: &BlockStateDb<R>,
     config: Address,
 ) -> Result<Address, ReadError> {
     if db.account(config)?.is_none() {
