@@ -10,7 +10,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use alloy_consensus::{
@@ -21,8 +21,9 @@ use alloy_eips::eip2718::Decodable2718;
 use alloy_evm::{
     EvmFactory,
     block::{BlockExecutor, BlockExecutorFactory},
+    eth::EthBlockExecutionCtx,
 };
-use alloy_primitives::{Address, B256, U256};
+use alloy_primitives::{Address, B256, Bytes, U256, keccak256};
 use alloy_rpc_types_eth::BlockNumberOrTag;
 use arb_evm::{
     ArbBlockExecutor, ArbEvm, ArbReceiptBuilder,
@@ -33,12 +34,16 @@ use arb_evm::{
     build::is_block_gas_limit_reached,
     config::ArbEvmConfig,
 };
-use arb_primitives::{ArbPrimitives, signed_tx::ArbTransactionSigned};
-use arb_rpc::block_producer::BlockProducer;
+use arb_primitives::{ArbPrimitives, ArbReceipt, signed_tx::ArbTransactionSigned};
+use arb_rpc::{
+    block_producer::BlockProducer,
+    stylus_tracer::{cache_trace, with_trace_buffer},
+};
 use arbos::{
     header::{
-        ArbHeaderInfo, ExecutionOutcome, ParentBlock, block_send_root, derive_arb_header_info,
-        derive_next_block, finalize_header, provisional_header, read_l2_base_fee,
+        ArbHeaderInfo, BlockDerivation, ExecutionOutcome, ParentBlock, block_send_root,
+        derive_arb_header_info, derive_next_block, finalize_header, provisional_header,
+        read_l2_base_fee,
     },
     internal_tx::{self, create_internal_tx},
     parse_l2::{ParsedTransaction, parse_l2_transactions, parsed_tx_to_signed},
@@ -54,16 +59,19 @@ use reth_metrics::{
     Metrics,
     metrics::{self, Counter, Gauge, Histogram},
 };
-use reth_primitives_traits::{NodePrimitives, SealedHeader, logs_bloom};
+use reth_primitives_traits::{NodePrimitives, SealedBlock, SealedHeader, logs_bloom};
 use reth_provider::{BlockNumReader, BlockReaderIdExt, HeaderProvider, StateProviderFactory};
 use reth_revm::database::StateProviderDatabase;
 use reth_storage_api::{StateProvider, StateProviderBox};
-use reth_trie_common::{HashedPostState, TrieInputSorted, updates::TrieUpdates};
+use reth_trie_common::{HashedPostState, KeccakKeyHasher, TrieInputSorted, updates::TrieUpdates};
 use revm::{
     database::{BundleState, StateBuilder},
     inspector::NoOpInspector,
 };
-use revm_database::{CacheState, State, states::bundle_state::BundleRetention};
+use revm_database::{
+    AccountStatus, BundleAccount, CacheState, State, states::bundle_state::BundleRetention,
+};
+use rustc_hash::FxHashSet;
 use tracing::{debug, info, warn};
 
 use crate::{
@@ -154,17 +162,118 @@ struct ArbBlockProducerMetrics {
 }
 
 struct PendingBlock {
-    sealed_block: reth_primitives_traits::SealedBlock<Block<ArbTransactionSigned>>,
+    sealed_block: SealedBlock<Block<ArbTransactionSigned>>,
     state_bundle: BundleState,
-    transaction_receipts: Vec<arb_primitives::ArbReceipt>,
+    transaction_receipts: Vec<ArbReceipt>,
     total_gas_used: u64,
-    evm_execution_duration: std::time::Duration,
+    evm_execution_duration: Duration,
     hashed_post_state: HashedPostState,
     trie_updates: TrieUpdates,
     accumulated_trie_input: Arc<TrieInputSorted>,
     send_root: B256,
     state_root: B256,
-    block_build_duration: std::time::Duration,
+    block_build_duration: Duration,
+}
+
+type ProducerExecutor<'a, 'db, 'provider> = ArbBlockExecutor<
+    'a,
+    ArbEvm<
+        &'db mut State<StateProviderDatabase<&'provider (dyn StateProvider + Send)>>,
+        NoOpInspector,
+    >,
+    &'a Arc<ArbChainSpec>,
+    &'a ArbReceiptBuilder,
+>;
+
+struct BlockContext {
+    parent_header: SealedHeader<Header>,
+    derived: BlockDerivation,
+    provisional_header: Header,
+}
+
+impl BlockContext {
+    fn new(
+        input: &MessageWithMetadata,
+        parent_header: SealedHeader<Header>,
+        state_provider: &(dyn StateProvider + Send),
+    ) -> Result<Self, BlockProducerError> {
+        let parent = ParentBlock {
+            hash: parent_header.hash(),
+            number: parent_header.number(),
+            timestamp: parent_header.timestamp(),
+            mix_hash: parent_header.mix_hash().unwrap_or_default(),
+            gas_limit: parent_header.gas_limit(),
+            base_fee_per_gas: parent_header.base_fee_per_gas(),
+        };
+        let derived = derive_next_block(parent, &input.message.header);
+        let read_slot = |address: Address, slot: B256| state_provider.storage(address, slot);
+        let base_fee_from_state = read_l2_base_fee(&read_slot)
+            .map_err(|err| BlockProducerError::Storage(err.to_string()))?;
+        let provisional_header = provisional_header(
+            &parent,
+            &derived,
+            &input.message.header,
+            input.delayed_messages_read,
+            base_fee_from_state,
+        );
+        Ok(Self {
+            parent_header,
+            derived,
+            provisional_header,
+        })
+    }
+
+    fn execution_extra_data(&self, input: &MessageWithMetadata) -> Bytes {
+        let mut extra_data = self.parent_header.extra_data().to_vec();
+        extra_data.resize(32, 0);
+        extra_data.extend_from_slice(&input.delayed_messages_read.to_be_bytes());
+        extra_data.into()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn seal_block(
+        &self,
+        input: &MessageWithMetadata,
+        state_provider: &(dyn StateProvider + Send),
+        bundle: &BundleState,
+        receipts: &[ArbReceipt],
+        transactions: Vec<ArbTransactionSigned>,
+        state_root: B256,
+        gas_used: u64,
+    ) -> Result<(SealedBlock<Block<ArbTransactionSigned>>, B256), BlockProducerError> {
+        let arb_info =
+            derive_header_info_from_state(state_provider, bundle, input.message.header.poster)?;
+        let parent_extra = self.parent_header.extra_data();
+        let send_root = block_send_root(arb_info.as_ref(), parent_extra);
+        let header = finalize_header(
+            self.provisional_header.clone(),
+            arb_info.as_ref(),
+            parent_extra,
+            &ExecutionOutcome {
+                state_root,
+                transactions_root: proofs::calculate_transaction_root::<ArbTransactionSigned>(
+                    &transactions,
+                ),
+                receipts_root: proofs::calculate_receipt_root(
+                    &receipts
+                        .iter()
+                        .map(|receipt| receipt.with_bloom_ref())
+                        .collect::<Vec<_>>(),
+                ),
+                logs_bloom: logs_bloom(receipts.iter().flat_map(|receipt| receipt.logs())),
+                gas_used,
+            },
+        );
+        let block = Block::<ArbTransactionSigned> {
+            header,
+            body: BlockBody {
+                transactions,
+                ommers: Default::default(),
+                withdrawals: None,
+            },
+        };
+        Ok((SealedBlock::seal_slow(block), send_root))
+    }
 }
 
 struct PrefetchedBlock {
@@ -664,208 +773,238 @@ where
     fn execute_block(
         &self,
         input: &MessageWithMetadata,
-        parsed_txs: Vec<ParsedTransaction>,
+        parsed_transactions: Vec<ParsedTransaction>,
     ) -> Result<PendingBlock, BlockProducerError> {
         let block_start = Instant::now();
         self.drain_completed_flush()?;
         let preparation_start = Instant::now();
 
-        let head_num = self.head_block_number()?;
-        let parent_header = self.parent_header(head_num)?;
-
-        let parent_mix_hash = parent_header.mix_hash().unwrap_or_default();
-        let parent = ParentBlock {
-            hash: parent_header.hash(),
-            number: parent_header.number(),
-            timestamp: parent_header.timestamp(),
-            mix_hash: parent_mix_hash,
-            gas_limit: parent_header.gas_limit(),
-            base_fee_per_gas: parent_header.base_fee_per_gas(),
-        };
-        let derived = derive_next_block(parent, &input.message.header);
-        let l2_block_number = derived.number;
-        let time_passed = derived.time_passed;
-        // The block starts at the parent's version; the StartBlock tx may
-        // upgrade it during execution.
-        let parent_arbos_version = derived.arbos_version;
-        let l1_block_number = input.message.header.block_number;
-        let block_l1_block_number = derived.l1_block_number;
-
-        // Open state at parent block via block hash.
-        let raw_state_provider = self
-            .provider
-            .state_by_block_hash(parent_header.hash())
-            .map_err(|e| BlockProducerError::StateAccess(e.to_string()))?;
-
-        let execution_cache = self.caches.execution_cache(parent_header.hash());
-        let state_provider: StateProviderBox = Box::new(CachedStateProvider::new_prewarm(
-            raw_state_provider,
-            execution_cache,
-            CachedStateMetrics::default(),
-        ));
-
-        let read_slot = |addr: Address, slot: B256| state_provider.storage(addr, slot);
-
-        // Read the L2 baseFee from the parent's committed state; the header
-        // falls back to the parent's when ArbOS state has none.
-        let base_fee_from_state =
-            read_l2_base_fee(&read_slot).map_err(|e| BlockProducerError::Storage(e.to_string()))?;
-
-        // Build a provisional header for the EVM config.
-        let provisional_header = provisional_header(
-            &parent,
-            &derived,
-            &input.message.header,
-            input.delayed_messages_read,
-            base_fee_from_state,
-        );
-
+        let head_block_number = self.head_block_number()?;
+        let parent_header = self.parent_header(head_block_number)?;
+        let state_provider = self.parent_state_provider(parent_header.hash())?;
+        let context = BlockContext::new(input, parent_header, state_provider.as_ref())?;
         let evm_env = self
             .evm_config
-            .evm_env(&provisional_header)
+            .evm_env(&context.provisional_header)
             .map_err(|_| BlockProducerError::Execution("evm_env construction failed".into()))?;
-
-        // Bytecodes of contracts deployed in blocks that are executed but not yet
-        // flushed; the DB has no code for them, so a call into one would execute
-        // against empty code. They go in the cache rather than the bundle:
-        // `code_by_hash` checks `cache.contracts` before the database, and the
-        // cache is not part of this block's output.
-        let prestate = {
-            let head_state_opt = self.in_memory_state.state_by_hash(parent_header.hash());
-            let contracts = self
-                .caches
-                .unflushed_contracts(parent_header.hash(), head_state_opt.as_deref());
-            CacheState {
-                contracts: (*contracts).clone(),
-                ..Default::default()
-            }
-        };
-
         let mut db = StateBuilder::new()
             .with_database(StateProviderDatabase::new(state_provider.as_ref()))
-            .with_cached_prestate(prestate)
+            .with_cached_prestate(self.unflushed_contracts_prestate(context.parent_header.hash()))
             .with_bundle_update()
             .build();
 
         let chain_id = self.chain_spec.chain().id();
-
         if let Some(init_msg) = self.cached_init.lock().take() {
             genesis::apply_cached_init(
                 &mut db,
                 &init_msg,
                 chain_id,
-                parent_arbos_version,
-                l2_block_number,
+                context.derived.arbos_version,
+                context.derived.number,
                 self.chain_spec.nitro_genesis_block_number(),
             )
-            .map_err(|e| BlockProducerError::Execution(e.to_string()))?;
+            .map_err(|err| BlockProducerError::Execution(err.to_string()))?;
         }
 
-        let parent_extra = parent_header.extra_data().to_vec();
-        let mut exec_extra = parent_extra.clone();
-        exec_extra.resize(32, 0);
-        exec_extra.extend_from_slice(&input.delayed_messages_read.to_be_bytes());
-
-        let exec_ctx = alloy_evm::eth::EthBlockExecutionCtx {
-            tx_count_hint: Some(parsed_txs.len() + 2), // +2 for internal txs
-            parent_hash: parent_header.hash(),
+        let execution_context = EthBlockExecutionCtx {
+            tx_count_hint: Some(parsed_transactions.len() + 2), // +2 for internal txs
+            parent_hash: context.parent_header.hash(),
             parent_beacon_block_root: None,
             ommers: &[],
             withdrawals: None,
-            extra_data: exec_extra.into(),
+            extra_data: context.execution_extra_data(input),
         };
-
-        // Create the block executor via the factory.
         let evm = self
             .evm_config
             .block_executor_factory()
             .evm_factory()
-            .create_evm(&mut db, evm_env.clone());
+            .create_evm(&mut db, evm_env);
         let mut executor = self
             .evm_config
             .block_executor_factory()
-            .create_arb_executor(evm, exec_ctx, chain_id);
-        executor.arb_ctx.l2_block_number = l2_block_number;
-        executor.arb_ctx.l1_block_number = block_l1_block_number;
-
-        // 256-ancestor populate only fires on a cold cache.
-        let l2_hash_entries = {
-            let mut entries = Vec::new();
-            let parent_num = l2_block_number.saturating_sub(1);
-            entries.push((parent_num, parent_header.hash()));
-            let cache_cold = parent_num > 1
-                && self
-                    .evm_config
-                    .executor_factory
-                    .arb_evm_factory()
-                    .chain_caches()
-                    .l2_block_hashes
-                    .lock()
-                    .get(&parent_num.saturating_sub(1))
-                    .is_none();
-            if cache_cold {
-                let mut hash = parent_header.parent_hash();
-                for i in 2..=256u64 {
-                    let Some(n) = l2_block_number.checked_sub(i) else {
-                        break;
-                    };
-                    entries.push((n, hash));
-                    match self
-                        .provider
-                        .sealed_header_by_number_or_tag(BlockNumberOrTag::Number(n))
-                    {
-                        Ok(Some(h)) => hash = h.parent_hash(),
-                        _ => break,
-                    }
-                }
-            }
-            entries
-        };
+            .create_arb_executor(evm, execution_context, chain_id);
+        executor.arb_ctx.l2_block_number = context.derived.number;
+        executor.arb_ctx.l1_block_number = context.derived.l1_block_number;
+        let l2_hash_entries = self.l2_block_hash_entries(&context);
 
         self.metrics
             .preparation_duration_seconds
             .record(preparation_start.elapsed().as_secs_f64());
         let execution_start = Instant::now();
 
-        // Apply pre-execution changes (loads ArbOS state, fee accounts, block hashes).
         let pre_execution_start = Instant::now();
         let pre_execution_result = executor.apply_pre_execution_changes();
         self.engine_metrics
             .record_pre_execution(pre_execution_start.elapsed());
         pre_execution_result
-            .map_err(|e| BlockProducerError::Execution(format!("pre-exec: {e}")))?;
+            .map_err(|err| BlockProducerError::Execution(format!("pre-exec: {err}")))?;
 
-        for (l2_num, hash) in l2_hash_entries {
+        for (block_number, hash) in l2_hash_entries {
             executor
                 .precompile_ctx
                 .block
-                .cache_l2_block_hash(l2_num, hash);
+                .cache_l2_block_hash(block_number, hash);
         }
 
-        let mut all_txs: Vec<ArbTransactionSigned> = Vec::new();
+        let transactions = self.execute_transactions(
+            &mut executor,
+            input,
+            &context,
+            &parsed_transactions,
+            chain_id,
+        )?;
 
-        // 1. Generate and execute the StartBlock internal tx (always first).
+        let zombie_accounts = executor.zombie_accounts();
+        let finalise_deleted = executor.finalise_deleted().clone();
+
+        let post_execution_start = Instant::now();
+        let finish_result = executor.finish();
+        self.engine_metrics
+            .record_post_execution(post_execution_start.elapsed());
+        let (_, execution_result) =
+            finish_result.map_err(|err| BlockProducerError::Execution(format!("finish: {err}")))?;
+        let execution_duration = execution_start.elapsed();
+        let gas_used = execution_result.gas_used;
+        let receipts: Vec<ArbReceipt> = execution_result.receipts;
+
+        let bundle_processing_start = Instant::now();
+        let bundle = take_block_bundle(
+            &mut db,
+            &finalise_deleted,
+            &zombie_accounts,
+            state_provider.as_ref(),
+        )?;
+        self.metrics
+            .bundle_processing_duration_seconds
+            .record(bundle_processing_start.elapsed().as_secs_f64());
+
+        let state_hashing_start = Instant::now();
+        let hashed_state = HashedPostState::from_bundle_state::<KeccakKeyHasher>(bundle.state());
+        self.metrics
+            .state_hashing_duration_seconds
+            .record(state_hashing_start.elapsed().as_secs_f64());
+
+        let (state_root, trie_updates, accumulated_trie_input) =
+            self.compute_state_root(&hashed_state, gas_used)?;
+
+        let post_processing_start = Instant::now();
+        let (sealed, send_root) = context.seal_block(
+            input,
+            state_provider.as_ref(),
+            &bundle,
+            &receipts,
+            transactions,
+            state_root,
+            gas_used,
+        )?;
+        self.metrics
+            .post_processing_duration_seconds
+            .record(post_processing_start.elapsed().as_secs_f64());
+
+        Ok(PendingBlock {
+            sealed_block: sealed,
+            state_bundle: bundle,
+            transaction_receipts: receipts,
+            total_gas_used: gas_used,
+            evm_execution_duration: execution_duration,
+            hashed_post_state: hashed_state,
+            trie_updates,
+            accumulated_trie_input,
+            send_root,
+            state_root,
+            block_build_duration: block_start.elapsed(),
+        })
+    }
+
+    fn parent_state_provider(
+        &self,
+        parent_hash: B256,
+    ) -> Result<StateProviderBox, BlockProducerError> {
+        let raw_state_provider = self
+            .provider
+            .state_by_block_hash(parent_hash)
+            .map_err(|err| BlockProducerError::StateAccess(err.to_string()))?;
+        let execution_cache = self.caches.execution_cache(parent_hash);
+        Ok(Box::new(CachedStateProvider::new_prewarm(
+            raw_state_provider,
+            execution_cache,
+            CachedStateMetrics::default(),
+        )))
+    }
+
+    fn unflushed_contracts_prestate(&self, parent_hash: B256) -> CacheState {
+        let head_state = self.in_memory_state.state_by_hash(parent_hash);
+        let contracts = self
+            .caches
+            .unflushed_contracts(parent_hash, head_state.as_deref());
+        CacheState {
+            contracts: (*contracts).clone(),
+            ..Default::default()
+        }
+    }
+
+    fn l2_block_hash_entries(&self, context: &BlockContext) -> Vec<(u64, B256)> {
+        let mut entries = Vec::new();
+        let parent_number = context.derived.number.saturating_sub(1);
+        entries.push((parent_number, context.parent_header.hash()));
+        let cache_cold = parent_number > 1
+            && self
+                .evm_config
+                .executor_factory
+                .arb_evm_factory()
+                .chain_caches()
+                .l2_block_hashes
+                .lock()
+                .get(&parent_number.saturating_sub(1))
+                .is_none();
+        if cache_cold {
+            let mut hash = context.parent_header.parent_hash();
+            for distance in 2..=256u64 {
+                let Some(number) = context.derived.number.checked_sub(distance) else {
+                    break;
+                };
+                entries.push((number, hash));
+                match self
+                    .provider
+                    .sealed_header_by_number_or_tag(BlockNumberOrTag::Number(number))
+                {
+                    Ok(Some(header)) => hash = header.parent_hash(),
+                    _ => break,
+                }
+            }
+        }
+        entries
+    }
+
+    fn execute_transactions(
+        &self,
+        executor: &mut ProducerExecutor<'_, '_, '_>,
+        input: &MessageWithMetadata,
+        context: &BlockContext,
+        parsed_transactions: &[ParsedTransaction],
+        chain_id: u64,
+    ) -> Result<Vec<ArbTransactionSigned>, BlockProducerError> {
+        let mut transactions: Vec<ArbTransactionSigned> = Vec::new();
+
         let l1_base_fee = input.message.header.l1_base_fee.unwrap_or(U256::ZERO);
         let start_block_data = internal_tx::encode_start_block(
             l1_base_fee,
-            l1_block_number,
-            l2_block_number,
-            time_passed,
+            input.message.header.block_number,
+            context.derived.number,
+            context.derived.time_passed,
         );
 
         let start_block_tx = create_internal_tx(chain_id, &start_block_data);
         let transaction_start = Instant::now();
-        let start_block_result =
-            execute_and_commit_tx(&mut executor, &start_block_tx, "StartBlock");
-        start_block_result?;
+        execute_and_commit_tx(executor, &start_block_tx, "StartBlock")?;
         self.engine_metrics
             .record_transaction_execution(transaction_start.elapsed());
-        all_txs.push(start_block_tx);
+        transactions.push(start_block_tx);
 
-        // Warm sender caches in parallel; kinds with an embedded `from` are skipped.
+        // Warm sender caches in parallel.
         let sender_recovery_start = Instant::now();
         let pre_recovered: Vec<Option<ArbTransactionSigned>> = {
-            parsed_txs
+            parsed_transactions
                 .par_iter()
                 .map(|parsed| match parsed {
                     ParsedTransaction::InternalStartBlock { .. }
@@ -882,33 +1021,30 @@ where
             .sender_recovery_duration_seconds
             .record(sender_recovery_start.elapsed().as_secs_f64());
 
-        // 2. Execute parsed user transactions.
-        for (idx, parsed) in parsed_txs.iter().enumerate() {
+        for (index, parsed) in parsed_transactions.iter().enumerate() {
             match parsed {
                 ParsedTransaction::InternalStartBlock { .. } => {
-                    // StartBlock is handled above, skip.
                     continue;
                 }
                 ParsedTransaction::BatchPostingReport(report) => {
-                    // Delayed message kind=13 contains a batch posting report.
                     let report_tx = internal_tx::build_batch_posting_report_tx(
                         chain_id,
-                        parent_arbos_version,
+                        context.derived.arbos_version,
                         report,
                         &input.message,
                     )
-                    .map_err(|e| BlockProducerError::Parse(e.to_string()))?;
+                    .map_err(|err| BlockProducerError::Parse(err.to_string()))?;
                     let transaction_start = Instant::now();
-                    execute_and_commit_tx(&mut executor, &report_tx, "BatchPostingReport")?;
+                    execute_and_commit_tx(executor, &report_tx, "BatchPostingReport")?;
                     self.engine_metrics
                         .record_transaction_execution(transaction_start.elapsed());
-                    all_txs.push(report_tx);
+                    transactions.push(report_tx);
                     continue;
                 }
                 _ => {}
             }
 
-            let signed_tx = match pre_recovered.get(idx).and_then(|s| s.clone()) {
+            let signed_tx = match pre_recovered.get(index).and_then(|signed| signed.clone()) {
                 Some(tx) => tx,
                 None => {
                     debug!(target: "block_producer", ?parsed, "Skipping unparseable transaction");
@@ -917,17 +1053,16 @@ where
             };
 
             let recovered = match signed_tx.clone().try_into_recovered() {
-                Ok(r) => r,
-                Err(e) => {
-                    warn!(target: "block_producer", error = %e, "Failed to recover tx sender, skipping");
+                Ok(recovered) => recovered,
+                Err(err) => {
+                    warn!(target: "block_producer", error = %err, "Failed to recover tx sender, skipping");
                     continue;
                 }
             };
             let tx_hash = *signed_tx.tx_hash();
             let transaction_start = Instant::now();
-            let (exec_outcome, hostio_records) = arb_rpc::stylus_tracer::with_trace_buffer(|| {
-                executor.execute_transaction_without_commit(recovered)
-            });
+            let (exec_outcome, hostio_records) =
+                with_trace_buffer(|| executor.execute_transaction_without_commit(recovered));
             match exec_outcome {
                 Ok(result) => {
                     let commit_result = executor.commit_transaction(result);
@@ -935,11 +1070,11 @@ where
                         Ok(_) => {
                             self.engine_metrics
                                 .record_transaction_execution(transaction_start.elapsed());
-                            all_txs.push(signed_tx);
+                            transactions.push(signed_tx);
                             if !hostio_records.is_empty() {
-                                arb_rpc::stylus_tracer::cache_trace(tx_hash, hostio_records);
+                                cache_trace(tx_hash, hostio_records);
                             }
-                            drain_scheduled_txs(&mut executor, &mut all_txs, &self.engine_metrics);
+                            drain_scheduled_txs(executor, &mut transactions, &self.engine_metrics);
                         }
                         Err(err) => {
                             warn!(target: "block_producer", error = %err, "Failed to commit transaction");
@@ -952,99 +1087,14 @@ where
                 }
             }
         }
+        Ok(transactions)
+    }
 
-        let zombie_accounts = executor.zombie_accounts().clone();
-        let finalise_deleted = executor.finalise_deleted().clone();
-
-        let post_execution_start = Instant::now();
-        let finish_result = executor.finish();
-        self.engine_metrics
-            .record_post_execution(post_execution_start.elapsed());
-        let (_, exec_result) =
-            finish_result.map_err(|e| BlockProducerError::Execution(format!("finish: {e}")))?;
-        let execution_duration = execution_start.elapsed();
-        let gas_used = exec_result.gas_used;
-
-        let receipts: Vec<arb_primitives::ArbReceipt> = exec_result.receipts;
-
-        let bundle_processing_start = Instant::now();
-        db.merge_transitions(BundleRetention::Reverts);
-        let mut bundle = db.take_bundle();
-
-        augment_bundle_from_cache(&mut bundle, &db.cache, &mut db.database)?;
-
-        // Mark per-tx finalise deletions, skipping zombie accounts.
-        let keccak_empty_hash = B256::from(alloy_primitives::keccak256([]));
-        for addr in &finalise_deleted {
-            if zombie_accounts.contains(addr) {
-                continue;
-            }
-            if bundle.state.contains_key(addr) {
-                let existed_before = state_provider.basic_account(addr).ok().flatten().is_some();
-                if existed_before {
-                    // Account was in the trie. Only mark as deleted if it's
-                    // still empty — it may have been re-created with non-zero
-                    // state (e.g., nonce=1) by a later tx in this block.
-                    let still_empty = bundle
-                        .state
-                        .get(addr)
-                        .and_then(|a| a.info.as_ref())
-                        .is_none_or(|info| {
-                            info.nonce == 0
-                                && info.balance.is_zero()
-                                && info.code_hash == keccak_empty_hash
-                        });
-                    if still_empty && let Some(bundle_acct) = bundle.state.get_mut(addr) {
-                        bundle_acct.info = None;
-                    }
-                } else {
-                    let still_empty = bundle
-                        .state
-                        .get(addr)
-                        .and_then(|a| a.info.as_ref())
-                        .is_none_or(|info| {
-                            info.nonce == 0
-                                && info.balance.is_zero()
-                                && info.code_hash == keccak_empty_hash
-                        });
-                    if still_empty {
-                        bundle.state.remove(addr);
-                    }
-                }
-                continue;
-            }
-            if let Ok(Some(acct)) = state_provider.basic_account(addr) {
-                let was_originally_empty = acct.balance.is_zero()
-                    && acct.nonce == 0
-                    && acct.bytecode_hash.is_none_or(|h| h == keccak_empty_hash);
-                if was_originally_empty {
-                    continue;
-                }
-                bundle.state.insert(
-                    *addr,
-                    revm_database::BundleAccount {
-                        info: None, // signals trie deletion
-                        original_info: None,
-                        storage: Default::default(),
-                        status: revm_database::AccountStatus::Changed,
-                    },
-                );
-            }
-        }
-
-        filter_unchanged_storage(&mut bundle);
-        delete_empty_accounts(&mut bundle, &zombie_accounts, &mut db.database)?;
-        self.metrics
-            .bundle_processing_duration_seconds
-            .record(bundle_processing_start.elapsed().as_secs_f64());
-
-        let state_hashing_start = Instant::now();
-        let hashed_state =
-            HashedPostState::from_bundle_state::<reth_trie_common::KeccakKeyHasher>(bundle.state());
-        self.metrics
-            .state_hashing_duration_seconds
-            .record(state_hashing_start.elapsed().as_secs_f64());
-
+    fn compute_state_root(
+        &self,
+        hashed_state: &HashedPostState,
+        gas_used: u64,
+    ) -> Result<(B256, TrieUpdates, Arc<TrieInputSorted>), BlockProducerError> {
         let state_root_total_start = Instant::now();
         let (state_root, trie_updates, state_root_duration, accumulated_trie_input) = {
             let acc_arc = self.accumulated_trie_input.lock().clone();
@@ -1112,64 +1162,7 @@ where
             .record_state_root(&trie_updates, state_root_duration.as_secs_f64());
         self.engine_metrics
             .record_state_root_gas_bucket(gas_used, state_root_duration.as_secs_f64());
-        let post_processing_start = Instant::now();
-        // Derive header info (send_root, send_count, etc.) from post-execution state.
-        let arb_info = derive_header_info_from_state(
-            state_provider.as_ref(),
-            &bundle,
-            input.message.header.poster,
-        )?;
-
-        let send_root = block_send_root(arb_info.as_ref(), &parent_extra);
-
-        let header = finalize_header(
-            provisional_header,
-            arb_info.as_ref(),
-            &parent_extra,
-            &ExecutionOutcome {
-                state_root,
-                transactions_root: proofs::calculate_transaction_root::<ArbTransactionSigned>(
-                    &all_txs,
-                ),
-                receipts_root: proofs::calculate_receipt_root(
-                    &receipts
-                        .iter()
-                        .map(|r| r.with_bloom_ref())
-                        .collect::<Vec<_>>(),
-                ),
-                logs_bloom: logs_bloom(receipts.iter().flat_map(|r| r.logs())),
-                gas_used,
-            },
-        );
-
-        let block = Block::<ArbTransactionSigned> {
-            header,
-            body: BlockBody {
-                transactions: all_txs,
-                ommers: Default::default(),
-                withdrawals: None,
-            },
-        };
-
-        let sealed = reth_primitives_traits::SealedBlock::seal_slow(block);
-        self.metrics
-            .post_processing_duration_seconds
-            .record(post_processing_start.elapsed().as_secs_f64());
-
-        let pending = PendingBlock {
-            sealed_block: sealed,
-            state_bundle: bundle,
-            transaction_receipts: receipts,
-            total_gas_used: gas_used,
-            evm_execution_duration: execution_duration,
-            hashed_post_state: hashed_state,
-            trie_updates,
-            accumulated_trie_input,
-            send_root,
-            state_root,
-            block_build_duration: block_start.elapsed(),
-        };
-        Ok(pending)
+        Ok((state_root, trie_updates, accumulated_trie_input))
     }
 
     fn commit_block(&self, pending: PendingBlock) -> Result<ProducedBlock, BlockProducerError> {
@@ -1414,14 +1407,86 @@ fn derive_header_info_from_state(
 /// Execute any scheduled txs (auto-redeems). After a SubmitRetryable or manual Redeem precompile
 /// call, the executor queues retry txs that must execute in the same block, immediately after the
 /// triggering tx; retries scheduled by a retry join the back of the queue.
-fn drain_scheduled_txs<'a>(
-    executor: &mut ArbBlockExecutor<
-        'a,
-        ArbEvm<&mut State<StateProviderDatabase<&(dyn StateProvider + Send)>>, NoOpInspector>,
-        &'a Arc<ArbChainSpec>,
-        &'a ArbReceiptBuilder,
-    >,
-    all_txs: &mut Vec<ArbTransactionSigned>,
+fn take_block_bundle(
+    db: &mut State<StateProviderDatabase<&(dyn StateProvider + Send)>>,
+    finalise_deleted: &FxHashSet<Address>,
+    zombie_accounts: &FxHashSet<Address>,
+    state_provider: &(dyn StateProvider + Send),
+) -> Result<BundleState, BlockProducerError> {
+    db.merge_transitions(BundleRetention::Reverts);
+    let mut bundle = db.take_bundle();
+
+    augment_bundle_from_cache(&mut bundle, &db.cache, &mut db.database)?;
+
+    let keccak_empty_hash = B256::from(keccak256([]));
+    for address in finalise_deleted {
+        if zombie_accounts.contains(address) {
+            continue;
+        }
+        if bundle.state.contains_key(address) {
+            let existed_before = state_provider
+                .basic_account(address)
+                .ok()
+                .flatten()
+                .is_some();
+            if existed_before {
+                let still_empty = bundle
+                    .state
+                    .get(address)
+                    .and_then(|account| account.info.as_ref())
+                    .is_none_or(|info| {
+                        info.nonce == 0
+                            && info.balance.is_zero()
+                            && info.code_hash == keccak_empty_hash
+                    });
+                if still_empty && let Some(bundle_account) = bundle.state.get_mut(address) {
+                    bundle_account.info = None;
+                }
+            } else {
+                let still_empty = bundle
+                    .state
+                    .get(address)
+                    .and_then(|account| account.info.as_ref())
+                    .is_none_or(|info| {
+                        info.nonce == 0
+                            && info.balance.is_zero()
+                            && info.code_hash == keccak_empty_hash
+                    });
+                if still_empty {
+                    bundle.state.remove(address);
+                }
+            }
+            continue;
+        }
+        if let Ok(Some(account)) = state_provider.basic_account(address) {
+            let was_originally_empty = account.balance.is_zero()
+                && account.nonce == 0
+                && account
+                    .bytecode_hash
+                    .is_none_or(|hash| hash == keccak_empty_hash);
+            if was_originally_empty {
+                continue;
+            }
+            bundle.state.insert(
+                *address,
+                BundleAccount {
+                    info: None, // signals trie deletion
+                    original_info: None,
+                    storage: Default::default(),
+                    status: AccountStatus::Changed,
+                },
+            );
+        }
+    }
+
+    filter_unchanged_storage(&mut bundle);
+    delete_empty_accounts(&mut bundle, zombie_accounts, &mut db.database)?;
+    Ok(bundle)
+}
+
+fn drain_scheduled_txs(
+    executor: &mut ProducerExecutor<'_, '_, '_>,
+    transactions: &mut Vec<ArbTransactionSigned>,
     metrics: &EngineApiMetrics,
 ) {
     while let Some(encoded) = executor.next_scheduled_tx() {
@@ -1471,9 +1536,9 @@ fn drain_scheduled_txs<'a>(
         }
 
         metrics.record_transaction_execution(transaction_start.elapsed());
-        all_txs.push(retry_signed);
+        transactions.push(retry_signed);
         if !retry_records.is_empty() {
-            arb_rpc::stylus_tracer::cache_trace(retry_hash, retry_records);
+            cache_trace(retry_hash, retry_records);
         }
     }
 }
