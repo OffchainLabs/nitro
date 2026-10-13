@@ -150,6 +150,7 @@ pub(crate) fn storage_word<R: PreimageResolver>(
 
 #[cfg(test)]
 mod tests {
+    use alloy_rlp::EMPTY_LIST_CODE;
     use arb_da_provider::{Preimages, record_preimage};
 
     use super::*;
@@ -334,7 +335,7 @@ mod tests {
     fn an_account_leaf_that_is_not_an_account_is_malformed() {
         let mut preimages = Preimages::new();
         // An empty list is not an account.
-        let state_root = one_leaf(&mut preimages, keccak256(ACCOUNT), vec![0xc0]);
+        let state_root = one_leaf(&mut preimages, keccak256(ACCOUNT), vec![EMPTY_LIST_CODE]);
 
         let err = trie_account_of(&mut preimages, state_root, ACCOUNT).unwrap_err();
 
@@ -348,7 +349,7 @@ mod tests {
     fn a_storage_leaf_that_is_not_a_word_is_malformed() {
         let mut preimages = Preimages::new();
         // A list is not a word.
-        let storage_root = one_leaf(&mut preimages, keccak256(SLOT), vec![0xc0]);
+        let storage_root = one_leaf(&mut preimages, keccak256(SLOT), vec![EMPTY_LIST_CODE]);
 
         let err = storage_word(&mut preimages, ACCOUNT, storage_root, SLOT).unwrap_err();
 
