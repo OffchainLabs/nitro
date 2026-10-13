@@ -71,7 +71,7 @@ pub struct AccumulatorReads {
 
 /// Reads the Bridge's accumulators as of one block, from preimages alone.
 ///
-/// Open over `&mut preimages` natively, or a host-io resolver in the machine.
+/// Open over `&preimages` natively, or a host-io resolver in the machine.
 #[derive(Debug)]
 pub struct AccumulatorReader<R> {
     db: BlockStateDb<R>,
