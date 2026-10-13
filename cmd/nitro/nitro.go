@@ -467,6 +467,11 @@ func mainImpl() int {
 		log.Error("error initializing database", "err", err)
 		return 1
 	}
+	if cacheConfig.TrieJournalDirectory != "" {
+		if err := nitroinit.DeleteDatabaseTrieJournal(executionDB); err != nil {
+			log.Warn("failed to delete trie journal from database", "err", err)
+		}
+	}
 
 	shouldValidate, err := nitroinit.ShouldValidateGenesisAssertion(l2BlockChain.CurrentBlock(), l2BlockChain.Genesis().Hash(), &nodeConfig.Init)
 	if err != nil {
