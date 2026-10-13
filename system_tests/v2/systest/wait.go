@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+
+	"github.com/offchainlabs/nitro/arbutil"
 )
 
 // backoff parameterises exponential-backoff polling.
@@ -97,6 +99,30 @@ func (h *L2Handle) WaitForBatchCount(n uint64) {
 		return count >= n, nil
 	})
 	h.e.Require(err, "waiting for %s batch count >= %d (last count %d)", h.name, n, last)
+}
+
+// WaitForBatchContaining blocks until this node has read the batch holding
+// message msgIdx, and returns that batch's number.
+func (h *L2Handle) WaitForBatchContaining(msgIdx arbutil.MessageIndex) uint64 {
+	h.e.t.Helper()
+	h.e.requireL1()
+	source := h.Consensus.GetParentChainDataSource()
+	h.e.NotNil(source, "%s reads no parent chain batches", h.name)
+	var signal <-chan struct{}
+	if tracker := h.Consensus.InboxTracker; tracker != nil {
+		var unsubscribe func()
+		signal, unsubscribe = tracker.SubscribeBatchCount()
+		defer unsubscribe()
+	}
+	var batchNum uint64
+	err := defaultBackoff.untilNotified(h.e.Ctx, signal, func() (bool, error) {
+		var found bool
+		var err error
+		batchNum, found, err = source.FindInboxBatchContainingMessage(msgIdx)
+		return found, err
+	})
+	h.e.Require(err, "waiting for %s to read the batch holding message %d", h.name, msgIdx)
+	return batchNum
 }
 
 // WaitForDelayedSequencerHalt blocks until this node's delayed sequencer is halted

@@ -122,6 +122,7 @@ reth-execution-cache = { git = "https://github.com/paradigmxyz/reth.git", tag = 
 reth-payload-primitives = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-cli = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-cli-commands = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
+reth-cli-runner = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-cli-util = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-tracing = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-ethereum = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }

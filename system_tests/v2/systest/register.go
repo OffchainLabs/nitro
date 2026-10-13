@@ -192,7 +192,10 @@ type scheduledTest struct {
 	Scenario   Scenario
 	PostHooks  []Hook
 	SkipReason string
-	overrides  overrides
+	// OptedOut means the test's own SkipOnRace, SkipOnStateSchemes, or Flaky name skips this run,
+	// even when SkipReason names a conflict.
+	OptedOut  bool
+	overrides overrides
 }
 
 // maxWeight returns the heaviest weight among runnable scheduled tests, or 0
