@@ -16,6 +16,7 @@ pub mod genesis;
 pub mod launcher;
 pub mod network;
 pub mod payload;
+pub mod persistence;
 pub mod pool;
 pub mod producer;
 mod progress;

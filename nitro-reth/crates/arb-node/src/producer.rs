@@ -17,7 +17,7 @@ use alloy_consensus::{
     Block, BlockBody, BlockHeader, Header, TxReceipt, proofs,
     transaction::{SignerRecoverable, TxHashRef},
 };
-use alloy_eips::eip2718::Decodable2718;
+use alloy_eips::{BlockNumHash, eip2718::Decodable2718};
 use alloy_evm::{
     EvmFactory,
     block::{BlockExecutor, BlockExecutorFactory},
@@ -70,7 +70,10 @@ use crate::{
     chainspec::ArbChainSpec,
     flush::{FlushScheduler, read_dirty_pages_mb},
     genesis,
-    launcher::FLUSH_HANDLE,
+    launcher::compute_parallel_state_root,
+    persistence::{
+        FLUSH_HANDLE, FlushRequest, FlushResult, start_flush, start_unwind, try_flush_result,
+    },
     progress::ProgressCounters,
 };
 
@@ -397,10 +400,7 @@ where
             })
     }
 
-    fn complete_flush(
-        &self,
-        result: crate::launcher::FlushResult,
-    ) -> Result<(), BlockProducerError> {
+    fn complete_flush(&self, result: FlushResult) -> Result<(), BlockProducerError> {
         if result.count == 0 {
             self.pending_flush.store(false, Ordering::SeqCst);
             self.persistence_failed.store(true, Ordering::SeqCst);
@@ -409,7 +409,7 @@ where
             ));
         }
         self.in_memory_state
-            .remove_persisted_blocks(result.last_num_hash);
+            .remove_persisted_blocks(result.last_block);
         *self.flushing_trie_input.lock() = None;
         self.pending_flush.store(false, Ordering::SeqCst);
         self.invalidate_cached_prestate();
@@ -431,7 +431,7 @@ where
         debug!(
             target: "block_producer",
             flushed = result.count,
-            last_block = result.last_num_hash.number,
+            last_block = result.last_block.number,
             mdbx_commit_latency_ms = commit_latency_ms,
             dirty_pages_mb,
             flush_interval_current,
@@ -439,7 +439,7 @@ where
             "block flush"
         );
         self.progress_counters.record_flush(
-            result.last_num_hash.number,
+            result.last_block.number,
             result.count as u64,
             commit_latency_ms,
             dirty_pages_mb,
@@ -485,7 +485,7 @@ where
         if !self.pending_flush.load(Ordering::SeqCst) {
             return Ok(false);
         }
-        let Some(result) = crate::launcher::try_flush_result() else {
+        let Some(result) = try_flush_result() else {
             return Ok(false);
         };
         self.complete_flush(result)?;
@@ -780,7 +780,7 @@ where
         self.head_block_number
             .store(target_block_number, Ordering::SeqCst);
 
-        if let Some(rx) = crate::launcher::start_unwind(target_block_number) {
+        if let Some(rx) = start_unwind(target_block_number) {
             match rx.recv() {
                 Ok(Ok(())) => {}
                 Ok(Err(err)) => {
@@ -1232,8 +1232,7 @@ where
                 .record(overlay.state.total_len() as f64);
 
             let state_root_start = Instant::now();
-            let state_root_result =
-                crate::launcher::compute_parallel_state_root(overlay, prefix_sets);
+            let state_root_result = compute_parallel_state_root(overlay, prefix_sets);
             let state_root_duration = state_root_start.elapsed();
             let (root, updates) = state_root_result
                 .map_err(|e| BlockProducerError::Execution(format!("state root: {e}")))?;
@@ -1449,7 +1448,7 @@ where
         let Some(last) = blocks.last() else {
             return;
         };
-        let last_num_hash = alloy_eips::BlockNumHash::new(
+        let last_block = BlockNumHash::new(
             last.recovered_block().number(),
             last.recovered_block().hash(),
         );
@@ -1462,15 +1461,12 @@ where
         self.pending_flush.store(true, Ordering::SeqCst);
 
         let count = blocks.len();
-        crate::launcher::start_flush(crate::launcher::FlushRequest {
-            blocks,
-            last_num_hash,
-        });
+        start_flush(FlushRequest { blocks, last_block });
 
         debug!(
             target: "block_producer",
             count,
-            last_block = last_num_hash.number,
+            last_block = last_block.number,
             "Started async flush"
         );
     }
