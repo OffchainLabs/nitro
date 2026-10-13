@@ -14,9 +14,13 @@ func TestMain(m *testing.M) {
 	systest.RunTestMain(m)
 }
 
+func TestActivation(t *testing.T) { systest.RunScenarios(t, activationTests) }
+
 func TestActivationGas(t *testing.T) { systest.RunScenarios(t, activationGasTests) }
 
 func TestCallDepth(t *testing.T) { systest.RunScenarios(t, callDepthTests) }
+
+func TestCalls(t *testing.T) { systest.RunScenarios(t, callsTests) }
 
 func TestFragmentLimits(t *testing.T) { systest.RunScenarios(t, fragmentLimitTests) }
 
@@ -35,3 +39,5 @@ func TestOpenPages(t *testing.T) { systest.RunScenarios(t, openPagesTests) }
 func TestRPCActivation(t *testing.T) { systest.RunScenarios(t, rpcActivationTests) }
 
 func TestStorageCacheLimit(t *testing.T) { systest.RunScenarios(t, storageCacheLimitTests) }
+
+func TestStorageMemory(t *testing.T) { systest.RunScenarios(t, storageMemoryTests) }

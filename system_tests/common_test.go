@@ -1269,7 +1269,7 @@ func (b *NodeBuilder) BuildL2(t *testing.T) func() {
 	b.L2.ConsensusConfigFetcher = consensusConfigFetcher
 
 	// Give the node an init message
-	err = b.L2.ConsensusNode.TxStreamer.AddFakeInitMessage()
+	err = b.L2.ConsensusNode.TxStreamer.AddFakeInitMessage(b.ctx)
 	Require(t, err)
 
 	cleanup, err := execution_consensus.InitAndStartExecutionAndConsensusNodes(b.ctx, b.L2.Stack, execNode, b.L2.ConsensusNode)
@@ -2947,20 +2947,6 @@ func deployContractForwardError(
 	return crypto.CreateAddress(auth.From, nonce), nil
 }
 
-func sendContractCall(
-	t *testing.T, ctx context.Context, to common.Address, client *ethclient.Client, data []byte,
-) []byte {
-	t.Helper()
-	msg := ethereum.CallMsg{
-		To:    &to,
-		Value: big.NewInt(0),
-		Data:  data,
-	}
-	res, err := client.CallContract(ctx, msg, nil)
-	Require(t, err)
-	return res
-}
-
 func doUntil(t *testing.T, delay time.Duration, max int, lambda func() bool) {
 	t.Helper()
 	for i := 0; i < max; i++ {
@@ -2978,16 +2964,6 @@ func TestMain(m *testing.M) {
 	initTestCollection()
 	code := m.Run()
 	os.Exit(code)
-}
-
-func logParser[T any](t *testing.T, source string, name string) func(*types.Log) *T {
-	parser := arbosutil.NewLogParser[T](source, name)
-	return func(log *types.Log) *T {
-		t.Helper()
-		event, err := parser(log)
-		Require(t, err, "failed to parse log")
-		return event
-	}
 }
 
 // recordBlock writes a json file with all of the data needed to validate a block.
