@@ -181,12 +181,12 @@ func L2ConfigAddOptions(prefix string, f *pflag.FlagSet) {
 	f.Uint64(prefix+".id", L2ConfigDefault.ID, "L2 chain ID")
 }
 
-func ParseRelay(_ context.Context, args []string) (*Config, error) {
+func ParseRelay(ctx context.Context, args []string) (*Config, error) {
 	f := pflag.NewFlagSet("", pflag.ContinueOnError)
 
 	ConfigAddOptions(f)
 
-	k, err := confighelpers.BeginCommonParse(f, args)
+	k, err := confighelpers.BeginCommonParse(ctx, f, args)
 	if err != nil {
 		return nil, err
 	}

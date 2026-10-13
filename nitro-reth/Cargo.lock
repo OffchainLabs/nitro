@@ -6248,6 +6248,7 @@ dependencies = [
  "alloy-rlp",
  "alloy-trie",
  "arb-chain-state",
+ "arbos-types",
  "thiserror 2.0.18",
 ]
 

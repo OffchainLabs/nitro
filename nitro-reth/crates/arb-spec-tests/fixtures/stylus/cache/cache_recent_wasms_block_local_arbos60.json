@@ -1,6 +1,6 @@
 {
   "name": "cache_recent_wasms_block_local_arbos60",
-  "description": "Mirrors program_test.go::TestProgramCacheManager block-local recent-wasms behaviour at ArbOS v60. Two invocations of the same program packed into a single L1 batch (i.e. the same L2 block) — the second invocation should hit the per-block recent_wasms cache (introduced at v60) and avoid the long-term cache lookup. Asserts second-invoke gas is strictly less than first-invoke gas by the activation overhead. Placeholder l2Msg strings need WASM bytes + 2x signed invokes within one batch envelope.",
+  "description": "Mirrors system_tests/v2/stylus/activation.go::ProgramCacheManager block-local recent-wasms behaviour at ArbOS v60. Two invocations of the same program packed into a single L1 batch (i.e. the same L2 block) — the second invocation should hit the per-block recent_wasms cache (introduced at v60) and avoid the long-term cache lookup. Asserts second-invoke gas is strictly less than first-invoke gas by the activation overhead. Placeholder l2Msg strings need WASM bytes + 2x signed invokes within one batch envelope.",
   "genesis": {
     "config": {
       "chainId": 421614,

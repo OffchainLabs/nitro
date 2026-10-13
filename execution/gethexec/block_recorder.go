@@ -185,6 +185,7 @@ func (r *BlockRecorder) RecordBlockCreation(
 			wasmTargets = append(wasmTargets, rawdb.LocalTarget())
 		}
 		block, _, _, err := arbos.ProduceBlock(
+			ctx,
 			msg.Message,
 			msg.DelayedMessagesRead,
 			prevHeader,
