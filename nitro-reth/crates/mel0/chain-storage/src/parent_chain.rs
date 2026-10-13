@@ -73,41 +73,50 @@ impl<R: PreimageResolver> ParentChainState<R> {
         self.bridge
     }
 
+    /// The word at `slot` of the Bridge's storage; zero when the slot is
+    /// proven absent. The Bridge is the only contract the state lets callers
+    /// read: the one the config names, checked at open.
+    pub fn bridge_storage(&mut self, slot: B256) -> Result<B256, ReadError> {
+        self.storage(self.bridge, slot)
+    }
+
     /// The word at `slot` of `address`'s storage; zero when the slot or the
     /// whole account is proven absent.
-    pub fn storage(&mut self, address: Address, slot: B256) -> Result<B256, ReadError> {
+    fn storage(&mut self, address: Address, slot: B256) -> Result<B256, ReadError> {
         Ok(B256::from(self.db.storage_at(address, slot)?))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloy_primitives::U256;
     use arb_chain_state::{PreimageType, Preimages};
 
     use super::*;
     use crate::{
-        slots::{MEL_CONFIG_BRIDGE_SLOT, slot},
+        slots::{BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, MEL_CONFIG_BRIDGE_SLOT, slot},
         test_utils::{
-            BRIDGE, MEL_CONFIG, bridge_fixture, header_at, keccak_bucket, record_header_preimage,
-            record_proof_node_preimages,
+            BRIDGE, DELAYED_ACCS, MEL_CONFIG, bridge_fixture, header_at, keccak_bucket,
+            record_header_preimage, record_proof_node_preimages, word,
         },
     };
 
-    /// Opening derives the Bridge from the config, and `storage` reads any
-    /// recorded slot, the config's own included.
+    /// Opening derives the Bridge from the config, and `bridge_storage` reads
+    /// the recorded slots of the Bridge it names.
     #[test]
     fn opening_derives_the_bridge_from_the_config() {
         let fixture = bridge_fixture();
-        let bridge_slot = slot(MEL_CONFIG_BRIDGE_SLOT);
+        let length_slot = slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT);
         let mut preimages = Preimages::new();
         let block_hash =
             record_header_preimage(&mut preimages, &header_at(42, fixture.state_root()));
         record_proof_node_preimages(
             &mut preimages,
-            &fixture.eip1186_response(MEL_CONFIG, &[bridge_slot]),
+            &fixture.eip1186_response(MEL_CONFIG, &[slot(MEL_CONFIG_BRIDGE_SLOT)]),
         );
-        record_proof_node_preimages(&mut preimages, &fixture.eip1186_response(BRIDGE, &[]));
+        record_proof_node_preimages(
+            &mut preimages,
+            &fixture.eip1186_response(BRIDGE, &[length_slot]),
+        );
 
         let mut state = ParentChainState::open(&mut preimages, block_hash, MEL_CONFIG).unwrap();
 
@@ -115,8 +124,8 @@ mod tests {
         assert_eq!(state.bridge(), BRIDGE);
         assert_eq!(state.header().state_root, fixture.state_root());
         assert_eq!(
-            state.storage(MEL_CONFIG, bridge_slot).unwrap(),
-            B256::from(U256::from_be_slice(BRIDGE.as_slice()))
+            state.bridge_storage(length_slot).unwrap(),
+            word(DELAYED_ACCS.len() as u64)
         );
     }
 

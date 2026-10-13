@@ -87,8 +87,7 @@ fn length<R: PreimageResolver>(
     state: &mut ParentChainState<R>,
     array_slot: u64,
 ) -> Result<u64, ReadError> {
-    let bridge = state.bridge();
-    state.storage(bridge, slot(array_slot)).map(slot_to_u64)
+    state.bridge_storage(slot(array_slot)).map(slot_to_u64)
 }
 
 /// The Bridge array at `array_slot`, at each of `indices`.
@@ -110,8 +109,7 @@ fn element<R: PreimageResolver>(
     array_slot: u64,
     index: u64,
 ) -> Result<B256, ReadError> {
-    let bridge = state.bridge();
-    state.storage(bridge, array_element_slot(array_slot, index))
+    state.bridge_storage(array_element_slot(array_slot, index))
 }
 
 /// `sequencerInboxAccs[index]`, for the message readers.
