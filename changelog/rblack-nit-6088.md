@@ -1,2 +1,2 @@
 ### Removed
-- **Breaking:** Removed the `github.com/offchainlabs/nitro/deploy` package
+- **Breaking:** Removed the `deploy` binary and the `github.com/offchainlabs/nitro/deploy` package
