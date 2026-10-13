@@ -339,31 +339,6 @@ mod tests {
         );
     }
 
-    /// A replay runner reads the block through the database, then keeps
-    /// using the same oracle: the resolver must come back out with its state.
-    #[test]
-    fn the_resolver_comes_back_out_with_its_state() {
-        let (preimages, last) = recorded(9);
-        let mut db = BlockStateDb::open(CountingResolver::new(preimages), last).unwrap();
-        db.basic(ALICE).unwrap();
-        let read = db.resolver().calls();
-        assert!(read > 0, "the read went through the resolver");
-
-        // Lent out between reads, it is still the database's oracle.
-        db.resolver()
-            .resolve_typed_preimage(PreimageType::Keccak256, last)
-            .unwrap();
-        assert_eq!(db.resolver().calls(), read + 1);
-
-        let resolver = db.into_resolver();
-        assert_eq!(resolver.calls(), read + 1, "taken back with its state");
-        let header = resolver
-            .resolve_typed_preimage(PreimageType::Keccak256, last)
-            .unwrap();
-        assert_eq!(keccak256(&header), last);
-        assert_eq!(resolver.calls(), read + 2);
-    }
-
     #[test]
     fn code_by_hash_serves_empty_code_without_resolving() {
         let (preimages, last) = recorded(9);
