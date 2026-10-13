@@ -152,7 +152,7 @@ func testGettingState(env *systest.Env) {
 	// The finalizer runs after a collection rather than during it, so one runtime.GC isn't enough.
 	env.WaitFor("head state to be released", func() bool {
 		runtime.GC()
-		_, err = bc.StateAt(header)
+		_, err = bc.StateAt(header.Root, header.Number, header.Time)
 		return err != nil
 	})
 	expectedErr := &trie.MissingNodeError{}
@@ -275,7 +275,7 @@ func removeStatesFromDb(env *systest.Env, bc *core.BlockChain, db ethdb.Database
 	}
 	for i := from; i <= to; i++ {
 		header := bc.GetHeaderByNumber(i)
-		_, err := bc.StateAt(header)
+		_, err := bc.StateAt(header.Root, header.Number, header.Time)
 		env.NotNil(err, "failed to remove state from db")
 		expectedErr := &trie.MissingNodeError{}
 		env.True(errors.As(err, &expectedErr), "failed to remove state from db, err: %v", err)
