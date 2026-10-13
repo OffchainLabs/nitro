@@ -737,6 +737,27 @@ func TestRunOneHungEnvCleanupLeavesNodesRunning(t *testing.T) {
 	}
 }
 
+func TestRunOneAbandonedEnvCleanupPanicSkipsFinishedTest(t *testing.T) {
+	shortTeardownTimeout(t)
+	release := make(chan struct{})
+	done := make(chan struct{})
+	rt := &recordingT{}
+	item := scheduledTest{
+		Spec: Spec{Name: "HungCleanup", Timeout: 20 * teardownTimeout},
+		Scenario: func(e *Env) {
+			e.Cleanup(func() { close(done) })
+			e.Cleanup(func() { panic("boom") })
+			e.Cleanup(func() { hangInStop(release) })
+		},
+	}
+	runOneWith(rt, item, newEnvBuild(rt, func() {}))
+	close(release)
+	<-done
+	if rt.errCount() != 1 || !strings.Contains(rt.errors[0], "hangInStop") {
+		t.Errorf("want only the hang's error, got %v", rt.errors)
+	}
+}
+
 func TestRunOneZeroTimeoutLeavesEnvCleanupUnbounded(t *testing.T) {
 	shortTeardownTimeout(t)
 	saved := *cli.testTimeout

@@ -574,8 +574,24 @@ func (e *Env) runCleanups() {
 		return
 	}
 	defer e.runCleanups()
-	defer recoverAndReport(e.t, "env.Cleanup for %q", e.Spec.Name)
+	defer e.recoverCleanup()
 	e.cancelIfAborted(fn)
+}
+
+// recoverCleanup fails the test on a cleanup's panic. Once the env is dead it
+// logs the panic instead, because an abandoned cleanup can outlive its test.
+func (e *Env) recoverCleanup() {
+	r := recover()
+	if r == nil {
+		return
+	}
+	e.asyncMu.Lock()
+	defer e.asyncMu.Unlock()
+	if e.dead {
+		log.Printf("systest: %q: env.Cleanup panicked after its teardown was abandoned: %v\n%s", e.Spec.Name, r, debug.Stack())
+		return
+	}
+	e.t.Errorf("env.Cleanup for %q panicked: %v\n%s", e.Spec.Name, r, debug.Stack())
 }
 
 func (e *Env) popCleanup() (func(), bool) {
