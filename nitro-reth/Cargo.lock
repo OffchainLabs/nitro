@@ -1620,6 +1620,7 @@ version = "0.1.5"
 dependencies = [
  "alloy-primitives",
  "arbutil",
+ "thiserror 2.0.18",
 ]
 
 [[package]]

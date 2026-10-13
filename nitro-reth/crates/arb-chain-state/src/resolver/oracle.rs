@@ -38,7 +38,7 @@ impl<O: WavmioOracle> PreimageResolver for OracleResolver<O> {
 mod tests {
     use std::cell::RefCell;
 
-    use alloy_primitives::B256;
+    use alloy_primitives::{Address, B256};
     use arb_wavmio::WavmioOracle;
 
     use super::*;
@@ -59,6 +59,12 @@ mod tests {
             unimplemented!()
         }
         fn set_send_root(&mut self, _root: B256) {
+            unimplemented!()
+        }
+        fn target_block_hash(&self) -> B256 {
+            unimplemented!()
+        }
+        fn mel_config_address(&self) -> Address {
             unimplemented!()
         }
         fn inbox_position(&self) -> u64 {

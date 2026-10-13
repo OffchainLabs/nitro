@@ -87,6 +87,14 @@ mod tests {
             unimplemented!()
         }
 
+        fn target_block_hash(&self) -> B256 {
+            unimplemented!()
+        }
+
+        fn mel_config_address(&self) -> Address {
+            unimplemented!()
+        }
+
         fn inbox_position(&self) -> u64 {
             self.inbox_position
         }

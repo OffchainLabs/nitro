@@ -10,10 +10,10 @@
 
 use std::sync::Once;
 
-use alloy_primitives::B256;
+use alloy_primitives::{Address, B256};
 use nitro_arbutil::PreimageType;
 
-use crate::WavmioOracle;
+use crate::{WavmioOracle, address_from_word};
 
 // Global-state register indices, from `wavmio/higher.go`.
 const IDX_LAST_BLOCKHASH: u32 = 0; // bytes32
@@ -50,6 +50,19 @@ impl WavmioOracle for HostOracle {
 
     fn set_send_root(&mut self, root: B256) {
         unsafe { setGlobalStateBytes32(IDX_SEND_ROOT, root.as_ptr()) }
+    }
+
+    fn target_block_hash(&self) -> B256 {
+        let mut hash = B256::ZERO;
+        unsafe { getEndParentChainBlockHash(hash.as_mut_ptr()) }
+        hash
+    }
+
+    /// A missing or malformed address panics, which traps the machine.
+    fn mel_config_address(&self) -> Address {
+        let mut word = B256::ZERO;
+        unsafe { getMelConfigAddress(word.as_mut_ptr()) }
+        address_from_word(word).unwrap_or_else(|err| panic!("{err}"))
     }
 
     fn inbox_position(&self) -> u64 {
@@ -95,6 +108,9 @@ unsafe extern "C" {
     fn setGlobalStateBytes32(idx: u32, src_ptr: *const u8);
     fn getGlobalStateU64(idx: u32) -> u64;
     fn setGlobalStateU64(idx: u32, val: u64);
+    // The first keeps the host's older name for the target block hash (NIT-5941).
+    fn getEndParentChainBlockHash(out_ptr: *mut u8);
+    fn getMelConfigAddress(out_ptr: *mut u8);
     fn readInboxMessage(msg_num: u64, offset: u32, out_ptr: *mut u8) -> u32;
     fn readDelayedInboxMessage(seq_num: u64, offset: u32, out_ptr: *mut u8) -> u32;
     fn resolveTypedPreimage(ty: u32, hash_ptr: *const u8, offset: u32, out_ptr: *mut u8) -> u32;
