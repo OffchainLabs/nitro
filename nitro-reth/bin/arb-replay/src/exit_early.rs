@@ -134,7 +134,7 @@ fn resolve_exact<O: WavmioOracle>(oracle: &mut O, hash: B256, len: usize, what: 
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::{cell::RefCell, collections::HashMap};
 
     use alloy_primitives::{Address, B256, b256, keccak256};
     use arb_wavmio::{PreimageType, WavmioOracle};
@@ -153,7 +153,7 @@ mod tests {
         standin_payload_hash: B256, // as the target block hash
         preimages: HashMap<B256, Vec<u8>>,
         // What replay asked for and wrote.
-        resolved: Vec<B256>,
+        resolved: RefCell<Vec<B256>>,
         last_block_hash: Option<B256>,
         send_root: Option<B256>,
         inbox_position: Option<u64>,
@@ -191,7 +191,7 @@ mod tests {
     }
 
     impl WavmioOracle for MockOracle {
-        fn last_block_hash(&mut self) -> B256 {
+        fn last_block_hash(&self) -> B256 {
             unreachable!("the stand-in never reads a register")
         }
 
@@ -203,15 +203,15 @@ mod tests {
             self.send_root = Some(root);
         }
 
-        fn target_block_hash(&mut self) -> B256 {
+        fn target_block_hash(&self) -> B256 {
             self.standin_payload_hash
         }
 
-        fn mel_config_address(&mut self) -> Address {
+        fn mel_config_address(&self) -> Address {
             unreachable!("the stand-in never reads the MEL config address")
         }
 
-        fn inbox_position(&mut self) -> u64 {
+        fn inbox_position(&self) -> u64 {
             unreachable!("the stand-in never reads a register")
         }
 
@@ -219,7 +219,7 @@ mod tests {
             self.inbox_position = Some(pos);
         }
 
-        fn position_within_message(&mut self) -> u64 {
+        fn position_within_message(&self) -> u64 {
             unreachable!("the stand-in never reads a register")
         }
 
@@ -227,27 +227,27 @@ mod tests {
             self.position_within_message = Some(pos);
         }
 
-        fn read_inbox_message(&mut self, _msg_num: u64) -> Vec<u8> {
+        fn read_inbox_message(&self, _msg_num: u64) -> Vec<u8> {
             unreachable!("the stand-in never reads the inbox")
         }
 
-        fn read_delayed_inbox_message(&mut self, _seq_num: u64) -> Vec<u8> {
+        fn read_delayed_inbox_message(&self, _seq_num: u64) -> Vec<u8> {
             unreachable!("the stand-in never reads the inbox")
         }
 
-        fn resolve_typed_preimage(&mut self, ty: PreimageType, hash: B256) -> Vec<u8> {
+        fn resolve_typed_preimage(&self, ty: PreimageType, hash: B256) -> Vec<u8> {
             assert!(
                 matches!(ty, PreimageType::Keccak256),
                 "both hops are keccak preimages"
             );
-            self.resolved.push(hash);
+            self.resolved.borrow_mut().push(hash);
             self.preimages
                 .get(&hash)
                 .cloned()
                 .unwrap_or_else(|| panic!("no preimage served for {hash}"))
         }
 
-        fn validate_certificate(&mut self, _ty: PreimageType, _hash: B256) -> bool {
+        fn validate_certificate(&self, _ty: PreimageType, _hash: B256) -> bool {
             unreachable!("the stand-in never validates a certificate")
         }
     }
@@ -313,7 +313,7 @@ mod tests {
             (TARGET_BLOCK_HASH, end)
         );
         assert_eq!(
-            oracle.resolved,
+            *oracle.resolved.borrow(),
             vec![oracle.standin_payload_hash, keccak256(end.to_bytes())],
             "the stand-in payload, then the end global state"
         );
