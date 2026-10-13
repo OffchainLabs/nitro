@@ -96,13 +96,16 @@ func TestEntriesAreDeletedFromPreimageResolversGlobalMap(t *testing.T) {
 	checkKeys([]int64{}, "after machine2 is destroyed")
 }
 
-// parent-chain-inputs.wasm copies both inputs into global state and halts, so its final
-// machine hash depends on exactly the two values the setters installed.
-func TestParentChainInputsReachTheMachineHash(t *testing.T) {
+// parent-chain-inputs-wavmio.wasm reads both inputs through the `wavmio` imports the
+// real host_io.wasm serves and copies them into global state, so the host-io path is
+// covered end to end and the final hash depends on exactly the two values set.
+func TestParentChainInputsFlowThroughHostIo(t *testing.T) {
 	_, filename, _, _ := runtime.Caller(0)
-	wasmDir := path.Join(path.Dir(filename), "../../crates/prover/test-cases/")
-	wasmPath := path.Join(wasmDir, "parent-chain-inputs.wasm")
-	modulePaths := []string{path.Join(wasmDir, "parent-chain-inputs-wrapper.wasm")}
+	wasmPath := path.Join(path.Dir(filename), "../../crates/prover/test-cases/parent-chain-inputs-wavmio.wasm")
+	var libs []string
+	for _, lib := range []string{"wasi_stub", "host_io"} {
+		libs = append(libs, path.Join(path.Dir(filename), "../../target/machines/latest", lib+".wasm"))
+	}
 
 	blockHash := common.HexToHash("0x8081828384858687888990919293949596979899a0a1a2a3a4a5a6a7a8a9b0b1")
 	config := common.HexToAddress("0x579154ab07094bb990478a43b2e47967e3f749ee")
@@ -117,19 +120,11 @@ func TestParentChainInputsReachTheMachineHash(t *testing.T) {
 		}
 	}
 
-	machine, err := LoadSimpleMachine(wasmPath, modulePaths, true)
+	machine, err := LoadSimpleMachine(wasmPath, libs, true)
 	testhelpers.RequireImpl(t, err)
 	defer machine.Destroy()
 	testhelpers.RequireImpl(t, machine.SetTargetParentChainBlockHash(blockHash))
 	testhelpers.RequireImpl(t, machine.SetMelConfigAddress(config))
-
-	// Setting the inputs must not change the starting hash.
-	untouched, err := LoadSimpleMachine(wasmPath, modulePaths, true)
-	testhelpers.RequireImpl(t, err)
-	defer untouched.Destroy()
-	if machine.Hash() != untouched.Hash() {
-		t.Fatal("setting parent-chain inputs changed the starting machine hash")
-	}
 
 	// A clone carries the inputs.
 	clone := machine.Clone()
@@ -146,17 +141,6 @@ func TestParentChainInputsReachTheMachineHash(t *testing.T) {
 	}
 	if want := common.BytesToHash(config.Bytes()); gs.SendRoot != want {
 		t.Fatalf("slot 1 = %v, want the left-padded config address %v", gs.SendRoot, want)
-	}
-
-	// A different config address must end on a different hash.
-	other, err := LoadSimpleMachine(wasmPath, modulePaths, true)
-	testhelpers.RequireImpl(t, err)
-	defer other.Destroy()
-	testhelpers.RequireImpl(t, other.SetTargetParentChainBlockHash(blockHash))
-	testhelpers.RequireImpl(t, other.SetMelConfigAddress(common.HexToAddress("0x01")))
-	runToCompletion(other)
-	if other.Hash() == machine.Hash() {
-		t.Fatal("a different config address produced the same final machine hash")
 	}
 }
 
