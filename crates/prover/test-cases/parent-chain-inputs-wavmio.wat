@@ -1,6 +1,6 @@
 ;; Copies both parent-chain inputs into global state through the `wavmio`
 ;; imports. The arbitrator runs it with host_io.wasm, the JIT with its own
-;; bindings; parent-chain-inputs.wat reaches the prover's built-ins directly.
+;; bindings.
 
 (import "wavmio" "getEndParentChainBlockHash" (func $block_hash (param i32)))
 (import "wavmio" "getMelConfigAddress" (func $config (param i32)))
