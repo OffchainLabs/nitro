@@ -158,6 +158,7 @@ const MOCK_REQUEST_TYPE: u32 = 0x1000_0003;
 const MOCK_REQUEST_LEN: u32 = 96;
 const MOCK_REQUEST_DATA: [u8; MOCK_REQUEST_LEN as usize] = [0x5a; MOCK_REQUEST_LEN as usize];
 const MOCK_SYSTEM_ERROR_STATUS: u32 = 7;
+const MOCK_UNKNOWN_STATUS: u32 = 42;
 const MOCK_GAS_LEFT: u64 = 0x1234_5678;
 const MOCK_OUTS: &[u8] = b"arb-replay program output";
 /// The `programs` imports Go declares (`arbos/programs/wasm.go`, `wasm_api.go`).
@@ -1245,6 +1246,31 @@ fn replay_wasm_panics_on_stylus_system_error() {
             String::from_utf8_lossy(MOCK_OUTS),
         )),
         "system error panic missing from guest output: {stdout:?}"
+    );
+}
+
+#[test]
+#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
+fn replay_wasm_maps_unknown_status_to_failure() {
+    let wasm = build_wasm(&[]);
+    let mut store = Store::default();
+    let func_env = FunctionEnv::new(
+        &mut store,
+        RunnerEnv {
+            done_status: MOCK_UNKNOWN_STATUS,
+            ..RunnerEnv::default()
+        },
+    );
+
+    let instance = instantiate_guest(&mut store, &wasm, &func_env);
+    run_guest(&mut store, &instance).expect("guest must survive an unknown status");
+
+    let stdout = guest_stdout(&store, &func_env);
+    assert!(
+        stdout.contains(&format!(
+            "arb-replay stylus program: ok (gas left {MOCK_GAS_LEFT}, status 2, output "
+        )),
+        "unknown status was not mapped to Failure: {stdout:?}"
     );
 }
 

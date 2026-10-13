@@ -111,7 +111,7 @@ pub fn record_trie_storage_proof(
     // walk; it is taken out again before recording, which is `record_header`'s
     // job. A header that does not hash to `header.hash` fails the open.
     nodes.insert(header.hash, alloy_rlp::encode(&header.inner));
-    let mut db = BlockStateDb::open(&mut nodes, header.hash)?;
+    let db = BlockStateDb::open(&nodes, header.hash)?;
     // Walked even when no slot is asked for: the account proof is recorded too.
     db.storage_root(account)?;
 

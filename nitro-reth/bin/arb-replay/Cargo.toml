@@ -24,6 +24,7 @@ arb-stylus = { workspace = true }
 arb-wavmio = { workspace = true }
 arbos = { workspace = true }
 arbos-types = { workspace = true }
+nitro-arbutil = { workspace = true }
 wat = { workspace = true }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
