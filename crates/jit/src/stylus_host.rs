@@ -65,10 +65,7 @@ fn stylus_engine() -> Engine {
 /// they share one stream; giving user_host its own would silently desync what
 /// replay sees.
 ///
-/// `stylus_version` is the chain's, which wasmer consults when a program runs
-/// (`memory.fill` semantics, table limits). It is store-wide, so the library
-/// modules run under it too, where the prover uses version 0; nothing rustc
-/// emits can tell the difference.
+/// `stylus_version` comes from the chain, used in wasmer for non-standard hooks
 ///
 /// The returned store is not yet on a cothread. Handing it over is
 /// [`StylusHostStore::spawn`]'s job.

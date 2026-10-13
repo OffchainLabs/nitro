@@ -18,7 +18,7 @@
 //! rather than a hardcoded list, so a machine that adds or drops a `programs`
 //! entry point needs no change here. Four are explicit instead:
 //! - `create_stylus_config` and `activate_v2`, either of which triggers creating the bridge
-//! - `program_requires_prepare`` and `program_prepare`, which the validation environment answers itself
+//! - `program_requires_prepare`` and `program_prepare`, which the validation environment answers
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -295,7 +295,7 @@ fn rpc(
 
 /// The bridge to the Stylus host store.
 ///
-/// must be already stated.
+/// must be already started.
 fn bridge(env: &mut FunctionEnvMut<WasmEnv>) -> Result<Arc<StylusHostBridge>> {
     match &env.data().bridge {
         Some(bridge) => Ok(bridge.clone()),

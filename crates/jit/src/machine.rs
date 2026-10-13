@@ -261,12 +261,9 @@ pub struct WasmEnv {
     /// The machine's library modules, compiled before any fork and shared with
     /// every child through copy-on-write.
     pub libraries: Option<Arc<crate::link::CompiledLibraries>>,
-    /// Handle on the cothread the library modules park on, started by the
-    /// first `programs` call that carries the Stylus version.
+    /// Handle on the cothread the library modules park on
     pub bridge: Option<Arc<crate::bridge::StylusHostBridge>>,
-    /// The chain's Stylus version, from the first `programs` call of this
-    /// validation that carried one. One validation is one block, so every
-    /// program it runs shares it.
+    /// Stylus version for this block/validation
     pub stylus_version: Option<u16>,
 }
 
