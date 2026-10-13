@@ -26,9 +26,9 @@ import (
 // override is given.
 const defaultTestTimeout = 10 * time.Minute
 
-// teardownTimeout bounds node teardown, a scenario's Stop, and how long
-// env.Cleanup runs past the scenario deadline. A hang fails its own scenario,
-// not every one still running at go test's -timeout.
+// teardownTimeout bounds node teardown, a scenario's Stop, a failed build's
+// rollback, and how long env.Cleanup runs past the scenario deadline. A hang
+// fails its own scenario, not every one still running at go test's -timeout.
 var teardownTimeout = 2 * time.Minute
 
 // teardownMargin is the most a scenario's Stop and its teardown can add past the

@@ -82,7 +82,8 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 		nodeConfig.Feed.Output.Port = "0"
 	}
 
-	var rb rollbackGuard
+	e := newEnv(t, ctx, spec)
+	rb := rollbackGuard{e: e}
 	defer rb.run()
 
 	l1 := createL1Chain(t, ctx, spec)
@@ -103,7 +104,6 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 	addresses, initMsg := deployRollup(t, ctx, l1.info, l1.client, chainConfig, wasmModuleRoot, deployParams)
 
 	seqTxOpts, dataSigner := sequencerCredentials(ctx, l1.info)
-	e := newEnv(t, ctx, spec)
 	l2Info := newL2Info(t, chainConfig, overrides.InitData)
 	l2Handle := &L2Handle{
 		ChainHandle:   ChainHandle{Info: l2Info, e: e, name: "l2"},

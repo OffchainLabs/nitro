@@ -612,6 +612,41 @@ func TestRunOnePanickedStopEndsTheScenario(t *testing.T) {
 	}
 }
 
+func TestRunOneHungRollbackFailsOnlyThatScenario(t *testing.T) {
+	shortTeardownTimeout(t)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	rt := &recordingT{}
+	var env *Env
+	start := time.Now()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		item := scheduledTest{Spec: Spec{Name: "HungRollback", FollowerExec: "arb-reth"}, Scenario: func(*Env) {}}
+		runOneWith(rt, item, func(ctx context.Context, spec Spec, _ overrides) (*Env, func()) {
+			env = newEnv(rt, ctx, spec)
+			rb := rollbackGuard{e: env}
+			defer rb.run()
+			rb.stage(func() { hangInStop(release) })
+			rt.FailNow()
+			return env, func() {}
+		})
+	}()
+	<-done
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("runOneWith took %v with a hung rollback", elapsed)
+	}
+	if rt.errCount() != 1 || !strings.Contains(rt.errors[0], `build rollback for "HungRollback"`) || !strings.Contains(rt.errors[0], "hangInStop") {
+		t.Errorf("want 1 error naming the rollback and holding its stack, got %v", rt.errors)
+	}
+	if !env.abandoned {
+		t.Error("a late fatal from the leaked node would fail a finished test")
+	}
+	if followerExecs.abandonedBy != "HungRollback" {
+		t.Errorf("external exec client still marked usable, abandonedBy=%q", followerExecs.abandonedBy)
+	}
+}
+
 func TestRunOneZeroTimeoutLeavesStopUnbounded(t *testing.T) {
 	shortTeardownTimeout(t)
 	saved := *cli.testTimeout

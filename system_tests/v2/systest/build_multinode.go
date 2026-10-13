@@ -34,7 +34,7 @@ func buildMultiNodeStack(t *testing.T, ctx context.Context, spec Spec, overrides
 		seqCleanup()
 	}
 	// Tear down what was built if a later follower's build fails (Goexit).
-	var rb rollbackGuard
+	rb := rollbackGuard{e: env}
 	rb.stage(cleanup)
 	defer rb.run()
 
@@ -164,7 +164,7 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 		t.Fatalf("systest: sequencer init message: %v", err)
 	}
 	reth, release := followerExecs.acquire(t, ctx, spec.FollowerExec, initMsg)
-	var rb rollbackGuard
+	rb := rollbackGuard{e: env}
 	rb.stage(release)
 	defer rb.run()
 

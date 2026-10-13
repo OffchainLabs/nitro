@@ -72,7 +72,8 @@ type Env struct {
 	// abandoned flips true when the runner stops waiting for teardown, just
 	// before T finishes, so a later node fatal is logged rather than reported.
 	abandoned bool
-	// stopLeaked flips true when a scenario's Stop outlives its bound.
+	// stopLeaked flips true when a scenario's Stop or a build rollback outlives
+	// its bound.
 	stopLeaked bool
 	// groups records every Group handed out, so teardown can report one whose
 	// Wait was never called rather than swallowing its error.
