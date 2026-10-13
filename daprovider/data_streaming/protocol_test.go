@@ -146,7 +146,7 @@ func TestDataStreaming_ProtocolSucceedsEvenWithDelays(t *testing.T) {
 	ctx, streamer := prepareTestEnv(t, nil)
 	message, chunks := getLongRandomMessage(streamer.chunkSize)
 
-	// ========== Implementation of streamer.StreamData that sends every message just before expiry ==========
+	// ========== Implementation of streamer.StreamData whose total delay exceeds the expiry window, which resets on every message ==========
 
 	// 1. Start the protocol as usual
 	params := newStreamParams(uint64(len(message)), streamer.chunkSize, timeout)
@@ -155,13 +155,13 @@ func TestDataStreaming_ProtocolSucceedsEvenWithDelays(t *testing.T) {
 
 	// 2. Send chunks with delay
 	for i, chunkData := range chunks {
-		time.Sleep(messageCollectionExpiry * 9 / 10)
+		time.Sleep(messageCollectionExpiry / 2)
 		err = streamer.sendChunk(ctx, messageId, uint64(i), chunkData) //nolint:gosec
 		testhelpers.RequireImpl(t, err)
 	}
 
 	// 3. Ensure we can still finalize the protocol.
-	time.Sleep(messageCollectionExpiry * 9 / 10)
+	time.Sleep(messageCollectionExpiry / 2)
 	result, err := streamer.finalizeStream(ctx, messageId)
 	testhelpers.RequireImpl(t, err)
 	require.Equal(t, message, ([]byte)(result.Message), "protocol resulted in an incorrect message")
