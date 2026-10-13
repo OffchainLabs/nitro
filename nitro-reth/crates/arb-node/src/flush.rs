@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use alloy_consensus::BlockHeader;
 use alloy_eips::BlockNumHash;
+use alloy_primitives::B256;
 use arb_evm::block_producer::BlockProducerError;
 use arb_primitives::ArbPrimitives;
 use parking_lot::Mutex;
@@ -50,16 +51,26 @@ pub(crate) struct FlushTracker {
     blocks_since_flush: AtomicU64,
     pending: AtomicBool,
     failed: AtomicBool,
+    anchor_hash: Mutex<B256>,
 }
 
 impl FlushTracker {
-    pub(crate) fn new(interval: u64) -> Self {
+    pub(crate) fn new(interval: u64, anchor_hash: B256) -> Self {
         Self {
             scheduler: Mutex::new(FlushScheduler::new(interval)),
             blocks_since_flush: AtomicU64::new(0),
             pending: AtomicBool::new(false),
             failed: AtomicBool::new(false),
+            anchor_hash: Mutex::new(anchor_hash),
         }
+    }
+
+    pub(crate) fn anchor_hash(&self) -> B256 {
+        *self.anchor_hash.lock()
+    }
+
+    pub(crate) fn reset_anchor(&self, anchor_hash: B256) {
+        *self.anchor_hash.lock() = anchor_hash;
     }
 
     pub(crate) fn is_pending(&self) -> bool {
@@ -138,6 +149,7 @@ impl FlushTracker {
                 "background block flush failed".into(),
             ));
         }
+        *self.anchor_hash.lock() = result.last_block.hash;
         self.scheduler
             .lock()
             .observe(result.duration.as_millis() as u64);
