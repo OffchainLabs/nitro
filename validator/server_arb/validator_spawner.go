@@ -128,6 +128,12 @@ func (v *ArbitratorSpawner) loadEntryToMachine(_ context.Context, entry *validat
 		log.Error("error while setting global state for proving", "err", err, "gsStart", entry.StartState)
 		return fmt.Errorf("error while setting global state for proving: %w", err)
 	}
+	if err := mach.SetEndParentChainBlockHash(entry.TargetBlockHash); err != nil {
+		return fmt.Errorf("error while setting the target block hash for proving: %w", err)
+	}
+	if err := mach.SetMelConfigAddress(entry.MelConfigAddress); err != nil {
+		return fmt.Errorf("error while setting the MEL config address for proving: %w", err)
+	}
 	for _, batch := range entry.BatchInfo {
 		err = mach.AddSequencerInboxMessage(batch.Number, batch.Data)
 		if err != nil {
