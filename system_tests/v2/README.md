@@ -176,6 +176,7 @@ they are used.
 | `DefaultConfig(t, true)` | `WithL1()` |
 | `builder.Build2ndNode(...)` | `WithMultiNode()`, `env.Follower()` |
 | `builder.WithTakeOwnership(false)`, `builder.takeOwnership = false` | `WithoutChainOwner()` |
+| `builder.L2Info.GenerateGenesisAccount(name, balance)` before `Build` | `WithGenesisAccount(name, balance)`; `Owner` and `Faucet` are already funded |
 | `builder.execConfig`, `nodeConfig`, `chainConfig`, `l2StackConfig` | `WithExecConfigOverride`, `WithNodeConfigOverride`, `WithChainConfigOverride`, `WithStackConfigOverride` |
 | `WithArbOSVersion`, `RequireScheme`, `WithDatabase` | `WithArbOS`, `WithStateScheme`, `WithDBEngine` |
 | `builder.L2Info`, `builder.L2.Client`, `builder.L1Info`, `builder.L1.Client` | `env.L2.Info`, `env.L2.Client`, `env.L1.Info`, `env.L1.Client` |
