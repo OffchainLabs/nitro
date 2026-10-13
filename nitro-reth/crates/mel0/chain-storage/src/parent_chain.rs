@@ -60,7 +60,7 @@ impl<R: PreimageResolver> ParentChainState<R> {
 
     /// The resolver the state reads through, for preimages beyond the state
     /// trie, such as the messages the Bridge's accumulators commit to.
-    pub fn resolver(&self) -> &R {
+    pub(crate) fn resolver(&self) -> &R {
         self.db.resolver()
     }
 
