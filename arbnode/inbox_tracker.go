@@ -788,7 +788,7 @@ func (t *InboxTracker) AddSequencerBatches(ctx context.Context, client *ethclien
 	}
 
 	// This also writes the batch
-	err = t.txStreamer.AddMessagesAndEndBatch(prevbatchmeta.MessageCount, true, messages, nil, dbBatch)
+	err = t.txStreamer.AddMessagesAndEndBatch(ctx, prevbatchmeta.MessageCount, true, messages, nil, dbBatch)
 	if err != nil {
 		return err
 	}

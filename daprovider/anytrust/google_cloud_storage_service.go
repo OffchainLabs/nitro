@@ -81,8 +81,8 @@ var DefaultGoogleCloudStorageServiceConfig = GoogleCloudStorageServiceConfig{}
 
 func GoogleCloudConfigAddOptions(prefix string, f *pflag.FlagSet) {
 	f.Bool(prefix+".enable", DefaultGoogleCloudStorageServiceConfig.Enable, "EXPERIMENTAL/unsupported - enable storage/retrieval of sequencer batch data from a Google Cloud Storage bucket")
-	f.String(prefix+".access-token", DefaultGoogleCloudStorageServiceConfig.AccessToken, "Google Cloud Storage access token (JSON string)")
-	f.String(prefix+".access-token-file", DefaultGoogleCloudStorageServiceConfig.AccessTokenFile, "Google Cloud Storage access token (JSON file path)")
+	f.String(prefix+".access-token", DefaultGoogleCloudStorageServiceConfig.AccessToken, "Google Cloud Storage service account credentials (JSON string); other credential types must use Application Default Credentials")
+	f.String(prefix+".access-token-file", DefaultGoogleCloudStorageServiceConfig.AccessTokenFile, "Google Cloud Storage service account credentials (JSON file path); other credential types must use Application Default Credentials")
 	f.String(prefix+".bucket", DefaultGoogleCloudStorageServiceConfig.Bucket, "Google Cloud Storage bucket")
 	f.String(prefix+".object-prefix", DefaultGoogleCloudStorageServiceConfig.ObjectPrefix, "prefix to add to Google Cloud Storage objects")
 	f.Bool(prefix+".discard-after-timeout", DefaultGoogleCloudStorageServiceConfig.DiscardAfterTimeout, "discard data after its expiry timeout")
@@ -101,9 +101,9 @@ func NewGoogleCloudStorageService(config GoogleCloudStorageServiceConfig) (Stora
 	// Note that if the credentials are not specified, the client library will find credentials using ADC(Application Default Credentials)
 	// https://cloud.google.com/docs/authentication/provide-credentials-adc.
 	if config.AccessToken != "" {
-		client, err = googlestorage.NewClient(context.Background(), option.WithCredentialsJSON([]byte(config.AccessToken)))
+		client, err = googlestorage.NewClient(context.Background(), option.WithAuthCredentialsJSON(option.ServiceAccount, []byte(config.AccessToken)))
 	} else if config.AccessTokenFile != "" {
-		client, err = googlestorage.NewClient(context.Background(), option.WithCredentialsFile(config.AccessTokenFile))
+		client, err = googlestorage.NewClient(context.Background(), option.WithAuthCredentialsFile(option.ServiceAccount, config.AccessTokenFile))
 	} else {
 		client, err = googlestorage.NewClient(context.Background())
 	}

@@ -115,7 +115,7 @@ func TestRedisSeqCoordinatorPrioritiesFlaky(t *testing.T) {
 			return false
 		}
 		Require(t, err)
-		Require(t, node.TxStreamer.AddMessages(curMsgs, false, []arbostypes.MessageWithMetadata{emptyMessage}, nil))
+		Require(t, node.TxStreamer.AddMessages(ctx, curMsgs, false, []arbostypes.MessageWithMetadata{emptyMessage}, nil))
 		return true
 	}
 

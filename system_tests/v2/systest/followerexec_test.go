@@ -5,6 +5,7 @@ package systest
 
 import (
 	"encoding/json"
+	"math/big"
 	"strings"
 	"testing"
 
@@ -42,6 +43,7 @@ func TestFollowerExecEligibility(t *testing.T) {
 			WithL1()(b)
 			WithInitDataOverride(func(*statetransfer.ArbosInitializationInfo) {})(b)
 		}, scheduleParams{}, "init data override changes the genesis"},
+		{"genesis account", func(b *builder) { WithL1()(b); WithGenesisAccount("Sender", big.NewInt(1))(b) }, scheduleParams{}, "init data override changes the genesis"},
 		{"chain config override", func(b *builder) { WithL1()(b); WithChainConfigOverride(func(*params.ChainConfig) {})(b) }, scheduleParams{}, "chain config override changes the genesis"},
 		{"configured follower", func(b *builder) {
 			WithMultiNode(FollowerExecConfig(func(*gethexec.Config, *Env) {}))(b)

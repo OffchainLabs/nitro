@@ -59,7 +59,7 @@ func (p ArbosPrecompileWrapper) RunAdvanced(
 	)
 	// The zero EIP-8037 state-gas reservoir returned here reaches the caller
 	// verbatim: vm.RunPrecompiledContract hands advanced precompiles only
-	// gas.RegularGas and returns their leftover budget as-is, so a CALL into
+	// gas.ExecutionGas and returns their leftover budget as-is, so a CALL into
 	// an ArbOS precompile zeroes the caller's StateGas. This is only valid
 	// below ArbOS params.ArbosVersion_Amsterdam, where state gas is never
 	// charged; supporting Amsterdam requires the geth-side RunAdvanced

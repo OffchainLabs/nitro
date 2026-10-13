@@ -243,7 +243,7 @@ func TestExecuteNextMsgEphemeralAccumulatorNotFound(t *testing.T) {
 	if !batchPostingReport.Message.IsBatchGasFieldsMissing() {
 		t.Fatal("batch posting report test fixture must have IsBatchGasFieldsMissing() == true; otherwise ExecuteNextMsg won't trigger the batch fetcher")
 	}
-	Require(t, streamer.AddMessages(1, false, []arbostypes.MessageWithMetadata{batchPostingReport}, nil))
+	Require(t, streamer.AddMessages(ctx, 1, false, []arbostypes.MessageWithMetadata{batchPostingReport}, nil))
 
 	// Confirm the error chain still produces AccumulatorNotFoundErr; important
 	// because the handler matches on substring "accumulator not found".
@@ -275,7 +275,7 @@ func TestExecuteNextMsgYieldsWhileBlockProductionMutexHeld(t *testing.T) {
 	defer exec.StopAndWait()
 
 	// consensusHead=1, execHead=0, so ExecuteNextMsg would otherwise have work.
-	Require(t, streamer.AddMessages(1, false, []arbostypes.MessageWithMetadata{buildL2NormalMessage()}, nil))
+	Require(t, streamer.AddMessages(ctx, 1, false, []arbostypes.MessageWithMetadata{buildL2NormalMessage()}, nil))
 
 	execHeadBefore, err := exec.HeadMessageIndex()
 	Require(t, err)
@@ -646,7 +646,7 @@ func TestTriggerSequencingYieldsWhileExecBehindConsensus(t *testing.T) {
 	defer streamer.StopAndWait()
 	// consensusHead=1, execHead=0: exec must catch up via ExecuteNextMsg before
 	// sequencing may resume.
-	Require(t, streamer.AddMessages(1, false, []arbostypes.MessageWithMetadata{buildL2NormalMessage()}, nil))
+	Require(t, streamer.AddMessages(ctx, 1, false, []arbostypes.MessageWithMetadata{buildL2NormalMessage()}, nil))
 
 	delay := streamer.triggerSequencing(ctx)
 
@@ -716,7 +716,7 @@ func TestExecuteNextMsgResetsHandlerOnReadSuccess(t *testing.T) {
 
 	// Add a non-batch-posting-report message so GetMessage succeeds without
 	// hitting batchDataProvider.
-	Require(t, streamer.AddMessages(1, false, []arbostypes.MessageWithMetadata{buildL2NormalMessage()}, nil))
+	Require(t, streamer.AddMessages(ctx, 1, false, []arbostypes.MessageWithMetadata{buildL2NormalMessage()}, nil))
 
 	// Pre-engage the handler as if a prior accumulator-not-found error had fired.
 	handler := streamer.accNotFoundErrHandler

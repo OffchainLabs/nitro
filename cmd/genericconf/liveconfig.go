@@ -89,6 +89,9 @@ func (c *LiveConfig[T]) Start(ctxIn context.Context) {
 			}
 			nodeConfig, err := c.parse(ctx, c.args)
 			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
 				log.Error("error parsing live config", "error", err.Error())
 				continue
 			}

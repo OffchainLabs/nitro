@@ -11,7 +11,7 @@ pub enum UserOutcome {
     Failure = 2,
     OutOfInk = 3,
     OutOfStack = 4,
-    /// `5` is reserved for Go's `userNativeStackOverflow`, not produced here yet.
+    NativeStackOverflow = 5,
     StorageCacheLimitExceeded = 6,
 }
 
@@ -24,6 +24,7 @@ impl UserOutcome {
             2 => Some(Self::Failure),
             3 => Some(Self::OutOfInk),
             4 => Some(Self::OutOfStack),
+            5 => Some(Self::NativeStackOverflow),
             6 => Some(Self::StorageCacheLimitExceeded),
             _ => None,
         }
