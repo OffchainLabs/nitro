@@ -739,6 +739,8 @@ mod tests {
         let fixture = bridge_fixture();
         let header = header(&fixture);
         let block_hash = header.hash;
+        // Only the config's proof is registered, not the Bridge's, so the second
+        // fetch, for the Bridge the config names, is the one that fails.
         let mut reader = MockProofReader::new();
         reader.with_header(header).with_proof(
             block_hash,
