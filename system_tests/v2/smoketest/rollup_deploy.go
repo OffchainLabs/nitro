@@ -17,7 +17,6 @@ const overriddenMinimumAssertionPeriod = 7
 var rollupDeployTests = []systest.Scenario{
 	systest.Test(testRunRollupConfigOverride,
 		systest.WithL1(),
-		systest.WithStateScheme(systest.StateSchemeHash),
 		systest.WithRollupConfigOverride(func(cfg *rollupgen.Config) {
 			cfg.MinimumAssertionPeriod = big.NewInt(overriddenMinimumAssertionPeriod)
 		})),

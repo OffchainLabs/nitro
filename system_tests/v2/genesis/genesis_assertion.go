@@ -18,7 +18,6 @@ import (
 var genesisAssertionTests = []systest.Scenario{
 	systest.Test(testRunGenesisAssertionMigratedChainWrongRollup,
 		systest.WithL1(),
-		systest.WithStateScheme(systest.StateSchemeHash),
 		systest.WithRollupConfigOverride(anchorGenesisAssertion)),
 }
 
