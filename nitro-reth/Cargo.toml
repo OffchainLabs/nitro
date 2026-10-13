@@ -30,6 +30,7 @@ members = [
     "crates/arbos-types",
     "crates/geth-freezer",
     "crates/mel0/chain-storage",
+    "crates/mel0/inbox",
     "crates/mel0/recording",
     "bin/arb-reth",
     "bin/arb-replay",
@@ -78,6 +79,7 @@ arbos = { path = "crates/arbos" }
 arbos-types = { path = "crates/arbos-types" }
 arb-geth-freezer = { path = "crates/geth-freezer" }
 mel0-chain-storage = { path = "crates/mel0/chain-storage" }
+mel0-inbox = { path = "crates/mel0/inbox" }
 mel0-recording = { path = "crates/mel0/recording" }
 
 # Reth SDK (official)
