@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
 # Runs `apt-get update` and installs the given packages, retrying an attempt
-# whose update stalls with no error (NIT-6030) or that reaches a mirror
-# mid-sync, which lists files it can't serve yet (NIT-6076).
+# whose update stalls with no error or that reaches a mirror mid-sync, which
+# lists files it can't serve yet.
 
 set -euo pipefail
 
