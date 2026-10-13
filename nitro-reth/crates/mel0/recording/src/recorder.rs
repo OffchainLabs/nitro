@@ -54,7 +54,7 @@ pub async fn read_and_record_bridge_accumulators<P: ParentChainProofReader>(
 
     // Answer from the recording, as a replay would, so the two cannot disagree.
     let reads = AccumulatorReader::open(&recorded, block_hash, bridge)
-        .and_then(|mut replay| replay.read(request))
+        .and_then(|replay| replay.read(request))
         .map_err(RecordingError::ReadBack)?;
 
     for (preimage_type, bucket) in recorded {
@@ -442,7 +442,7 @@ mod tests {
             .unwrap_or_else(|err| panic!("{}: recording failed: {err}", case.name));
 
             let replayed = AccumulatorReader::open(&preimages, block_hash(&fixture), case.bridge)
-                .and_then(|mut replay| replay.read(request))
+                .and_then(|replay| replay.read(request))
                 .unwrap_or_else(|err| panic!("{}: replay failed: {err}", case.name));
 
             assert_eq!(replayed, case.want, "{}", case.name);
@@ -483,7 +483,7 @@ mod tests {
         .unwrap();
 
         let replayed = AccumulatorReader::open(&preimages, block_hash(&fixture), BRIDGE)
-            .and_then(|mut replay| replay.read(request))
+            .and_then(|replay| replay.read(request))
             .unwrap();
 
         // The premise: this trie has interior structure the shallow one lacks.
@@ -846,7 +846,7 @@ mod tests {
         .await
         .unwrap();
 
-        let mut replay = AccumulatorReader::open(&preimages, block_hash(&fixture), BRIDGE).unwrap();
+        let replay = AccumulatorReader::open(&preimages, block_hash(&fixture), BRIDGE).unwrap();
 
         assert_eq!(replay.batch_count().unwrap(), BATCH_COUNT);
         // The element's own leaf is what was never recorded, not some earlier

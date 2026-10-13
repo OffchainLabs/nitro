@@ -6,6 +6,8 @@ mod error;
 #[cfg(test)]
 pub(crate) mod fixture;
 
+use std::cell::RefCell;
+
 use alloy_consensus::Header;
 use alloy_primitives::{Address, B256, Bytes, U256};
 use alloy_trie::{EMPTY_ROOT_HASH, TrieAccount};
@@ -35,8 +37,8 @@ pub struct BlockStateDb<R> {
     ancestors: Vec<B256>,
     /// Storage roots already walked to, so a second slot of the same account
     /// skips the state-trie walk. The state root never changes, so nothing
-    /// invalidates.
-    storage_roots: AddressMap<B256>,
+    /// invalidates; reads fill it, hence the cell.
+    storage_roots: RefCell<AddressMap<B256>>,
 }
 
 impl<R: PreimageResolver> BlockStateDb<R> {
@@ -50,7 +52,7 @@ impl<R: PreimageResolver> BlockStateDb<R> {
             resolver,
             last_header,
             ancestors: vec![last_block_hash],
-            storage_roots: AddressMap::default(),
+            storage_roots: RefCell::default(),
         })
     }
 
@@ -83,9 +85,9 @@ impl<R: PreimageResolver> BlockStateDb<R> {
     ///
     /// The plain-types twin of [`Database::basic`], for readers that are not
     /// revm. Remembers the storage root the leaf names.
-    pub fn account(&mut self, address: Address) -> Result<Option<TrieAccount>, StorageReadError> {
+    pub fn account(&self, address: Address) -> Result<Option<TrieAccount>, StorageReadError> {
         let leaf = trie_account_of(&self.resolver, self.last_header.state_root, address)?;
-        self.storage_roots.insert(
+        self.storage_roots.borrow_mut().insert(
             address,
             leaf.as_ref()
                 .map_or(EMPTY_ROOT_HASH, |account| account.storage_root),
@@ -95,18 +97,18 @@ impl<R: PreimageResolver> BlockStateDb<R> {
 
     /// `address`'s storage root, walked once and remembered; the empty root
     /// if the account is absent.
-    pub fn storage_root(&mut self, address: Address) -> Result<B256, StorageReadError> {
-        if let Some(root) = self.storage_roots.get(&address) {
+    pub fn storage_root(&self, address: Address) -> Result<B256, StorageReadError> {
+        if let Some(root) = self.storage_roots.borrow().get(&address) {
             return Ok(*root);
         }
         let root = storage_root_of(&self.resolver, self.last_header.state_root, address)?;
-        self.storage_roots.insert(address, root);
+        self.storage_roots.borrow_mut().insert(address, root);
         Ok(root)
     }
 
     /// The word at `slot`, zero when the slot or the whole account is proven
     /// absent. The plain-types twin of [`Database::storage`].
-    pub fn storage_at(&mut self, address: Address, slot: B256) -> Result<U256, StorageReadError> {
+    pub fn storage_at(&self, address: Address, slot: B256) -> Result<U256, StorageReadError> {
         let storage_root = self.storage_root(address)?;
         storage_word(&self.resolver, address, storage_root, slot)
     }

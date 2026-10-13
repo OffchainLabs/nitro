@@ -43,7 +43,7 @@ pub enum ConfigReadError {
 /// The Bridge address the config contract at `config` holds in `db`'s
 /// block, proven from preimages alone.
 pub fn bridge_address<R: PreimageResolver>(
-    db: &mut BlockStateDb<R>,
+    db: &BlockStateDb<R>,
     config: Address,
 ) -> Result<Address, ConfigReadError> {
     if db.account(config)?.is_none() {
@@ -75,8 +75,8 @@ impl<R: PreimageResolver> AccumulatorReader<R> {
         block_hash: B256,
         config: Address,
     ) -> Result<Self, ConfigReadError> {
-        let mut db = BlockStateDb::open(resolver, block_hash)?;
-        let bridge = bridge_address(&mut db, config)?;
+        let db = BlockStateDb::open(resolver, block_hash)?;
+        let bridge = bridge_address(&db, config)?;
         Ok(Self::from_db(db, bridge)?)
     }
 }
@@ -98,7 +98,7 @@ mod tests {
         block_hash: B256,
         config: Address,
     ) -> Result<Address, ConfigReadError> {
-        bridge_address(&mut BlockStateDb::open(preimages, block_hash)?, config)
+        bridge_address(&BlockStateDb::open(preimages, block_hash)?, config)
     }
 
     /// The oracle a recording of `config`'s Bridge slot leaves behind, and
