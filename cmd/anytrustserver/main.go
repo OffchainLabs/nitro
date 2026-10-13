@@ -134,7 +134,7 @@ func parseAnyTrustServer(args []string) (*AnyTrustServerConfig, error) {
 	anytrust.ConfigAddServerOptions("data-availability", f)
 	genericconf.ConfConfigAddOptions("conf", f)
 
-	k, err := confighelpers.BeginCommonParse(f, args)
+	k, err := confighelpers.BeginCommonParse(context.Background(), f, args)
 	if err != nil {
 		return nil, err
 	}

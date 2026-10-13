@@ -1,6 +1,6 @@
 {
   "name": "subcall_wasm_call_wasm",
-  "description": "Mirrors program_test.go::TestProgramCalls (testCalls / fullRecurseTest) for the WASM->CALL->WASM branch. Deploy two Stylus programs (a multicall-style outer wrapper and a storage-writer target), then invoke the outer with calldata that performs CALL into the inner with non-zero value transfer. Asserts: value lands at the inner program, msg.sender at the inner is the outer (not the EOA), storage isolation holds (callee writes do not leak to caller's storage). Placeholder l2Msg strings need WASM bytes for both contracts (multicall + storage helpers) plus signed deploys + signed invoke. Reference WAT to add: a multicall harness in fixtures/_wat/.",
+  "description": "Mirrors system_tests/v2/stylus/calls.go::ProgramCalls for the WASM->CALL->WASM branch. Deploy two Stylus programs (a multicall-style outer wrapper and a storage-writer target), then invoke the outer with calldata that performs CALL into the inner with non-zero value transfer. Asserts: value lands at the inner program, msg.sender at the inner is the outer (not the EOA), storage isolation holds (callee writes do not leak to caller's storage). Placeholder l2Msg strings need WASM bytes for both contracts (multicall + storage helpers) plus signed deploys + signed invoke. Reference WAT to add: a multicall harness in fixtures/_wat/.",
   "genesis": {
     "config": {
       "chainId": 421614,

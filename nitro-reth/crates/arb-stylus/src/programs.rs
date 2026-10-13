@@ -3,7 +3,8 @@
 use alloy_primitives::B256;
 use arbos::programs::types::{ActivationResult, EvmData, ProgParams};
 use nitro_arbutil::evm::{
-    api::{EVM_API_METHOD_REQ_OFFSET, EvmApiMethod, Gas},
+    api::{DataReader, EVM_API_METHOD_REQ_OFFSET, EvmApiMethod, Gas, VecReader},
+    req::RequestHandler,
     user::{UserOutcome, UserOutcomeKind},
 };
 
@@ -230,13 +231,6 @@ fn create_data_handler(evm_data: &EvmData) -> u64 {
     }
 }
 
-/// A request handler's answer: what `set_response` sends back to the program.
-pub struct Response {
-    pub result: Vec<u8>,
-    pub raw_data: Vec<u8>,
-    pub cost: Gas,
-}
-
 /// Port of `CallProgramLoop`: links and runs an activated program, answering its requests
 /// through `handler`. Returns the gas left and the program's outcome.
 pub fn call_program_loop(
@@ -245,7 +239,7 @@ pub fn call_program_loop(
     gas: u64,
     evm_data: &EvmData,
     params: &ProgParams,
-    mut handler: impl FnMut(EvmApiMethod, &[u8]) -> Response,
+    handler: &mut impl RequestHandler<VecReader>,
 ) -> (Gas, UserOutcome) {
     let config_handler = create_config_handler(params);
     let data_handler = create_data_handler(evm_data);
@@ -267,7 +261,15 @@ pub fn call_program_loop(
         unsafe { get_request_data(request_id, request_data.as_mut_ptr()) };
         if request_type < EVM_API_METHOD_REQ_OFFSET {
             unsafe { pop() };
-            let status = UserOutcomeKind::try_from(request_type as u8).expect("bad program status");
+            let status = UserOutcomeKind::try_from(request_type as u8).unwrap_or_else(|_| {
+                tracing::error!(
+                    target: "stylus",
+                    module = %B256::from(*module_hash),
+                    status = request_type,
+                    "program errored with unknown status"
+                );
+                UserOutcomeKind::Failure
+            });
             let (gas_left, outs) = request_data
                 .split_first_chunk::<8>()
                 .expect("short done frame");
@@ -292,15 +294,15 @@ pub fn call_program_loop(
         }
         let method = EvmApiMethod::try_from(request_type - EVM_API_METHOD_REQ_OFFSET)
             .expect("unsupported request type");
-        let response = handler(method, &request_data);
+        let (result, raw_data, cost) = handler.request(method, &request_data);
         unsafe {
             set_response(
                 request_id,
-                response.cost.0,
-                response.result.as_ptr(),
-                response.result.len() as u32,
-                response.raw_data.as_ptr(),
-                response.raw_data.len() as u32,
+                cost.0,
+                result.as_ptr(),
+                result.len() as u32,
+                raw_data.slice().as_ptr(),
+                raw_data.slice().len() as u32,
             );
             request_id = send_response(request_id);
         }

@@ -18,17 +18,54 @@ import (
 
 var messageBuildFailedCounter = metrics.NewRegisteredCounter("arb/transactionfeed/message/buildfailed", nil)
 
-type TransactionFeedMessageVersion uint32
+type MessageVersion uint32
 
 const (
-	TransactionFeedV1 TransactionFeedMessageVersion = 1
+	MessageV2 MessageVersion = 2
 )
 
+// Consumers should ignore messages whose MessageKind they don't know.
+type MessageKind string
+
+const (
+	MessageKindTransaction MessageKind = "Transaction"
+	MessageKindPGARoundEnd MessageKind = "PGARoundEnd"
+)
+
+// Envelope holds the fields every feed message starts with.
+type Envelope struct {
+	Version     MessageVersion `json:"version"`
+	Kind        MessageKind    `json:"kind"`
+	TimestampMs uint64         `json:"timestamp_ms"`
+}
+
+func newEnvelope(kind MessageKind) Envelope {
+	return Envelope{
+		Version:     MessageV2,
+		Kind:        kind,
+		TimestampMs: arbmath.SaturatingUCast[uint64](time.Now().UnixMilli()),
+	}
+}
+
 type TransactionFeedMessage struct {
-	Version     TransactionFeedMessageVersion `json:"version"`
-	TimestampMs uint64                        `json:"timestamp_ms"`
-	PGARound    uint64                        `json:"pga_round,omitzero"`
-	Transaction IncludedTransaction           `json:"transaction"`
+	Envelope
+	PGARound    uint64              `json:"pga_round,omitzero"`
+	Transaction IncludedTransaction `json:"transaction"`
+}
+
+// PGARoundEndMessage marks the end of a PGA round, which can be empty.
+type PGARoundEndMessage struct {
+	Envelope
+	PGARound    uint64 `json:"pga_round"`
+	BlockNumber uint64 `json:"block_number"`
+}
+
+func BuildPGARoundEndMessage(blockNumber uint64, pgaRound uint64) *PGARoundEndMessage {
+	return &PGARoundEndMessage{
+		Envelope:    newEnvelope(MessageKindPGARoundEnd),
+		PGARound:    pgaRound,
+		BlockNumber: blockNumber,
+	}
 }
 
 type IncludedTransaction struct {
@@ -106,9 +143,8 @@ func buildFeedMessage(header *types.Header, tx *types.Transaction, receipt *type
 	}
 
 	return &TransactionFeedMessage{
-		Version:     TransactionFeedV1,
-		PGARound:    pgaRound,
-		TimestampMs: arbmath.SaturatingUCast[uint64](time.Now().UnixMilli()),
+		Envelope: newEnvelope(MessageKindTransaction),
+		PGARound: pgaRound,
 		Transaction: IncludedTransaction{
 			BlockNumber: header.Number.Uint64(),
 			TxIndex:     arbmath.SaturatingUUCast[uint32](receipt.TransactionIndex),

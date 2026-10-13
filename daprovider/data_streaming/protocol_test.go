@@ -6,8 +6,7 @@ package data_streaming
 import (
 	"context"
 	"math/rand"
-	"net"
-	"net/http"
+	"net/http/httptest"
 	"slices"
 	"sync"
 	"testing"
@@ -235,7 +234,7 @@ func testBasic(t *testing.T, messageSizeMean, messageSizeStdDev, concurrency int
 }
 
 func prepareTestEnv(t *testing.T, onChunkInjection func(uint64) error) (context.Context, *DataStreamer[ProtocolResult]) {
-	ctx := context.Background()
+	ctx := t.Context()
 	signer, verifier := prepareCrypto(t)
 	serverUrl := launchServer(t, ctx, verifier, onChunkInjection)
 
@@ -243,6 +242,7 @@ func prepareTestEnv(t *testing.T, onChunkInjection func(uint64) error) (context.
 	rpcClient := rpcclient.NewRpcClient(clientConfig, nil)
 	err := rpcClient.Start(ctx)
 	testhelpers.RequireImpl(t, err)
+	t.Cleanup(rpcClient.Close)
 
 	dataStreamerConfig := TestDataStreamerConfig(rpcMethods)
 	streamer, err := NewDataStreamer[ProtocolResult](dataStreamerConfig, DefaultPayloadSigner(signer), rpcClient)
@@ -256,6 +256,7 @@ func launchServer(t *testing.T, ctx context.Context, signatureVerifier *signatur
 
 	dataStreamReceiver := NewDataStreamReceiver(DefaultPayloadVerifier(signatureVerifier), maxPendingMessages, messageCollectionExpiry, requestValidity, nil)
 	dataStreamReceiver.Start(ctx)
+	t.Cleanup(dataStreamReceiver.StopAndWait)
 
 	err := rpcServer.RegisterName(serverRPCRoot, &TestServer{
 		dataStreamReceiver: dataStreamReceiver,
@@ -263,21 +264,12 @@ func launchServer(t *testing.T, ctx context.Context, signatureVerifier *signatur
 	})
 	testhelpers.RequireImpl(t, err)
 
-	listener, err := net.Listen("tcp", "localhost:0")
-	testhelpers.RequireImpl(t, err)
+	httpServer := httptest.NewUnstartedServer(rpcServer)
+	httpServer.Config.ReadTimeout = genericconf.HTTPServerTimeoutConfigDefault.ReadTimeout
+	httpServer.Start()
+	t.Cleanup(httpServer.Close)
 
-	httpServer := &http.Server{Handler: rpcServer, ReadTimeout: genericconf.HTTPServerTimeoutConfigDefault.ReadTimeout}
-	go func() {
-		err = httpServer.Serve(listener)
-		testhelpers.RequireImpl(t, err)
-	}()
-	go func() {
-		<-ctx.Done()
-		dataStreamReceiver.StopAndWait()
-		_ = httpServer.Shutdown(context.Background())
-	}()
-
-	return listener.Addr().String()
+	return httpServer.Listener.Addr().String()
 }
 
 func getLongRandomMessage(chunkSize uint64) ([]byte, [][]byte) {
