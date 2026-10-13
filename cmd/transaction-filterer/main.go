@@ -112,12 +112,12 @@ func addFlags(f *pflag.FlagSet) {
 	rpcclient.RPCClientAddOptions("sequencer", f, &DefaultTransactionFiltererConfig.Sequencer)
 }
 
-func parseConfig(args []string) (*TransactionFiltererConfig, error) {
+func parseConfig(ctx context.Context, args []string) (*TransactionFiltererConfig, error) {
 	f := pflag.NewFlagSet("", pflag.ContinueOnError)
 
 	addFlags(f)
 
-	k, err := confighelpers.BeginCommonParse(f, args)
+	k, err := confighelpers.BeginCommonParse(ctx, f, args)
 	if err != nil {
 		return nil, err
 	}
@@ -157,7 +157,7 @@ func mainImpl() int {
 	defer cancelFunc()
 
 	nitroVersion := nitroversion.Current()
-	config, err := parseConfig(os.Args[1:])
+	config, err := parseConfig(ctx, os.Args[1:])
 	if err != nil {
 		confighelpers.PrintErrorAndExit(err, printSampleUsage)
 	}

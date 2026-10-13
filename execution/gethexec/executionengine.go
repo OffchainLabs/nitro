@@ -99,10 +99,10 @@ func (e *ErrFilteredDelayedMessage) Error() string {
 // that a transaction touched a filtered address and is not in the onchain filter.
 var ErrDelayedTxFiltered = errors.New("delayed transaction filtered")
 
-// transactionBroadcaster is the subset of transactionfeed.Server functionality used
-// by the execution engine to broadcast transactions as they are accepted.
+// transactionBroadcaster is the subset of transactionfeed.Server.
 type transactionBroadcaster interface {
 	BroadcastTransaction(msg *transactionfeed.TransactionFeedMessage)
+	BroadcastPGARoundEnd(msg *transactionfeed.PGARoundEndMessage)
 }
 
 // DelayedFilteringSequencingHooks extends NoopSequencingHooks with address filtering
@@ -829,6 +829,7 @@ func (s *ExecutionEngine) sequenceTransactionsWithBlockMutex(header *arbostypes.
 
 	startTime := time.Now()
 	block, statedb, receipts, err := arbos.ProduceBlockAdvanced(
+		s.GetContext(),
 		header,
 		delayedMessagesRead,
 		lastBlockHeader,
@@ -1224,6 +1225,7 @@ func (s *ExecutionEngine) createBlockFromNextMessage(msg *arbostypes.MessageWith
 		filteringHooks := NewDelayedFilteringSequencingHooks(txes, s.eventFilter, inboxRequestId, chainConfig.ChainID.Uint64())
 
 		block, statedb, receipts, err := arbos.ProduceBlockAdvanced(
+			s.GetContext(),
 			msg.Message.Header,
 			msg.DelayedMessagesRead,
 			currentHeader,
@@ -1275,6 +1277,7 @@ func (s *ExecutionEngine) createBlockFromNextMessage(msg *arbostypes.MessageWith
 	}
 
 	block, statedb, receipts, err := arbos.ProduceBlock(
+		s.GetContext(),
 		msg.Message,
 		msg.DelayedMessagesRead,
 		currentHeader,

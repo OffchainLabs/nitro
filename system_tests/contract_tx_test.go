@@ -70,7 +70,7 @@ func TestContractTxDeploy(t *testing.T) {
 		l2Msg = append(l2Msg, arbmath.U256Bytes(contractTx.Value)...)
 		l2Msg = append(l2Msg, contractTx.Data...)
 
-		err = builder.L2.ConsensusNode.TxStreamer.AddMessages(msgCount, true, []arbostypes.MessageWithMetadata{
+		err = builder.L2.ConsensusNode.TxStreamer.AddMessages(ctx, msgCount, true, []arbostypes.MessageWithMetadata{
 			{
 				Message: &arbostypes.L1IncomingMessage{
 					Header: &arbostypes.L1IncomingMessageHeader{

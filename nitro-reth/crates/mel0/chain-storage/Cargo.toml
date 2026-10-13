@@ -13,6 +13,8 @@ test-utils = ["arb-chain-state/test-utils"]
 
 [dependencies]
 arb-chain-state = { workspace = true }
+# `L1IncomingMessage`, to serialize a delayed message as nitro does.
+arbos-types = { workspace = true }
 
 alloy-consensus = { workspace = true }
 alloy-primitives = { workspace = true, features = ["std"] }
