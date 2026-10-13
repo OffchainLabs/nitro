@@ -218,14 +218,14 @@ func (p *Pruner) StopAndWait() {
 }
 
 func (p *Pruner) tick(ctx context.Context) time.Duration {
-	behind, err := p.scanAndEnqueueUnfilters(ctx)
+	backoff, err := p.scanAndEnqueueUnfilters(ctx)
 	if err != nil {
 		log.Warn("pruner tick failed", "err", err)
 	}
-	if behind {
-		return 0
+	if backoff {
+		return p.config.PollInterval
 	}
-	return p.config.PollInterval
+	return 0
 }
 
 func canProcessDelayedMsg(delayedMsgIdx, sequencedDelayedCount uint64) bool {
@@ -273,8 +273,8 @@ type msgGroup struct {
 type scanResult struct {
 	Groups          []msgGroup
 	NextParentBlock uint64
-	// Behind is true when finalized parent blocks remain beyond this chunk.
-	Behind bool
+	// Backoff is true when the next tick should wait PollInterval.
+	Backoff bool
 }
 
 // scan never advances pruner state; the caller advances per group on processing success.
@@ -309,7 +309,7 @@ func (p *Pruner) scan(ctx context.Context) (*scanResult, error) {
 		return nil, fmt.Errorf("lookup delayed messages: %w", err)
 	}
 
-	res := &scanResult{NextParentBlock: toBlock + 1, Behind: toBlock < finalizedParentNum}
+	res := &scanResult{NextParentBlock: toBlock + 1, Backoff: toBlock >= finalizedParentNum}
 	for _, msg := range msgs {
 		delayedMsgIdx, err := msg.Message.Header.SeqNum()
 		if err != nil {
@@ -320,14 +320,14 @@ func (p *Pruner) scan(ctx context.Context) (*scanResult, error) {
 		}
 		if !canProcessDelayedMsg(delayedMsgIdx, sequencedDelayedCount) {
 			res.NextParentBlock = msg.ParentChainBlockNumber
-			res.Behind = false
+			res.Backoff = true
 			return res, nil
 		}
 		hashes, err := delayedTxHashes(msg.Message, p.chainId)
 		if err != nil {
 			log.Error("error parsing incoming delayed message", "delayedMsgIdx", delayedMsgIdx, "kind", msg.Message.Header.Kind, "err", err)
 			res.NextParentBlock = msg.ParentChainBlockNumber
-			res.Behind = false
+			res.Backoff = true
 			return res, nil
 		}
 		res.Groups = append(res.Groups, msgGroup{
@@ -340,21 +340,21 @@ func (p *Pruner) scan(ctx context.Context) (*scanResult, error) {
 }
 
 // scanAndEnqueueUnfilters advances per-group on success; nextParentBlock advances only after every group, so a failure mid-chunk retries cleanly.
-// Returns true when the chunk completed and more finalized parent blocks are waiting.
+// Returns true when the next tick should wait PollInterval.
 func (p *Pruner) scanAndEnqueueUnfilters(ctx context.Context) (bool, error) {
 	res, err := p.scan(ctx)
 	if err != nil || res == nil {
-		return false, err
+		return true, err
 	}
 	for _, g := range res.Groups {
 		if !p.processGroup(ctx, g) {
-			return false, nil
+			return true, nil
 		}
 		p.nextDelayedMsgIdx = g.DelayedMsgIdx + 1
 	}
 	p.nextParentBlock = res.NextParentBlock
 	log.Info("pruner progress", "nextParentBlock", p.nextParentBlock, "nextDelayedMsgIdx", p.nextDelayedMsgIdx)
-	return res.Behind, nil
+	return res.Backoff, nil
 }
 
 // processGroup reports whether every hash in g already reads unfiltered; the caller must not advance past g otherwise.
