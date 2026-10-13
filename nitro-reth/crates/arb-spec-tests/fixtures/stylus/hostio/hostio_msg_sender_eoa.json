@@ -1,6 +1,6 @@
 {
   "name": "hostio_msg_sender_eoa",
-  "description": "Mirrors program_test.go::TestProgramCalls msg_sender check from a direct EOA call. Deploy fixtures/_wat/hostio_msg_sender.wat then invoke directly from the funded EOA — the returned 20-byte msg.sender must equal tx.from. Sibling fixtures cover EVM->WASM CALL and DELEGATECALL paths. Placeholder l2Msg strings need WAT->WASM compile + signed deploy + signed invoke.",
+  "description": "Mirrors system_tests/v2/stylus/calls.go::ProgramCalls msg_sender check from a direct EOA call. Deploy fixtures/_wat/hostio_msg_sender.wat then invoke directly from the funded EOA — the returned 20-byte msg.sender must equal tx.from. Sibling fixtures cover EVM->WASM CALL and DELEGATECALL paths. Placeholder l2Msg strings need WAT->WASM compile + signed deploy + signed invoke.",
   "genesis": {
     "config": {
       "chainId": 421614,
