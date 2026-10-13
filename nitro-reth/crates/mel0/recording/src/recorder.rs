@@ -65,7 +65,7 @@ pub async fn read_and_record<P: ParentChainProofReader>(
 
     // Answer from the recording, as a replay would, so the two cannot disagree.
     let reads = ParentChainState::open(&recorded, block_hash, config)
-        .and_then(|mut replay| request.read(&mut replay))
+        .and_then(|replay| request.read(&replay))
         .map_err(RecordingError::ReadBack)?;
 
     merge(preimages, recorded);
@@ -428,7 +428,7 @@ mod tests {
             .unwrap_or_else(|err| panic!("{}: recording failed: {err}", case.name));
 
             let replayed = ParentChainState::open(&preimages, block_hash(&fixture), MEL_CONFIG)
-                .and_then(|mut replay| request.read(&mut replay))
+                .and_then(|replay| request.read(&replay))
                 .unwrap_or_else(|err| panic!("{}: replay failed: {err}", case.name));
 
             assert_eq!(recorded, case.want, "{}: recorded", case.name);
@@ -482,7 +482,7 @@ mod tests {
         .unwrap();
 
         let replayed = ParentChainState::open(&preimages, block_hash(&fixture), MEL_CONFIG)
-            .and_then(|mut replay| request.read(&mut replay))
+            .and_then(|replay| request.read(&replay))
             .unwrap();
 
         // The premise: this trie has interior structure the shallow one lacks.
@@ -659,12 +659,11 @@ mod tests {
         .await
         .unwrap();
 
-        let mut replay =
-            ParentChainState::open(&preimages, block_hash(&fixture), MEL_CONFIG).unwrap();
+        let replay = ParentChainState::open(&preimages, block_hash(&fixture), MEL_CONFIG).unwrap();
 
         assert_eq!(
             AccumulatorRequest::default()
-                .read(&mut replay)
+                .read(&replay)
                 .unwrap()
                 .batch_count,
             BATCH_COUNT
@@ -675,7 +674,7 @@ mod tests {
             delayed: &[],
             sequencer: &[BATCH_INDEX],
         }
-        .read(&mut replay)
+        .read(&replay)
         .unwrap_err();
         assert!(matches!(
             &err,

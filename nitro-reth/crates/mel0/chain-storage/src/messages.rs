@@ -55,7 +55,7 @@ pub enum MessageReadError {
 /// Batch `index`'s posted bytes, as `wavmio.ReadInboxMessage` serves them,
 /// from the Bridge `state` was opened on.
 pub fn sequencer_message<R: PreimageResolver>(
-    state: &mut ParentChainState<R>,
+    state: &ParentChainState<R>,
     index: u64,
 ) -> Result<Vec<u8>, MessageReadError> {
     let acc = sequencer_acc(state, index)?;
@@ -65,7 +65,7 @@ pub fn sequencer_message<R: PreimageResolver>(
 /// Delayed message `index`'s bytes, as `wavmio.ReadDelayedInboxMessage` serves
 /// them, from the Bridge `state` was opened on.
 pub fn delayed_message<R: PreimageResolver>(
-    state: &mut ParentChainState<R>,
+    state: &ParentChainState<R>,
     index: u64,
 ) -> Result<Vec<u8>, MessageReadError> {
     let acc = delayed_acc(state, index)?;
@@ -501,13 +501,13 @@ mod tests {
     fn reads_every_batch_and_delayed_message_back() {
         let inbox = sample_inbox();
         let (preimages, block_hash) = inbox.record();
-        let mut state = ParentChainState::open(&preimages, block_hash, MEL_CONFIG).unwrap();
+        let state = ParentChainState::open(&preimages, block_hash, MEL_CONFIG).unwrap();
 
         for (n, batch) in inbox.batches.iter().enumerate() {
-            assert_eq!(&sequencer_message(&mut state, n as u64).unwrap(), batch);
+            assert_eq!(&sequencer_message(&state, n as u64).unwrap(), batch);
         }
         for (i, msg) in inbox.delayed_messages.iter().enumerate() {
-            assert_eq!(&delayed_message(&mut state, i as u64).unwrap(), msg);
+            assert_eq!(&delayed_message(&state, i as u64).unwrap(), msg);
         }
     }
 
@@ -516,16 +516,16 @@ mod tests {
     fn a_message_past_the_end_is_not_found() {
         let inbox = sample_inbox();
         let (preimages, block_hash) = inbox.record();
-        let mut state = ParentChainState::open(&preimages, block_hash, MEL_CONFIG).unwrap();
+        let state = ParentChainState::open(&preimages, block_hash, MEL_CONFIG).unwrap();
         let batches = inbox.batches.len() as u64;
         let delayed = inbox.delayed_messages.len() as u64;
 
         assert_eq!(
-            sequencer_message(&mut state, batches).unwrap_err(),
+            sequencer_message(&state, batches).unwrap_err(),
             MessageReadError::BatchNotFound { index: batches }
         );
         assert_eq!(
-            delayed_message(&mut state, delayed).unwrap_err(),
+            delayed_message(&state, delayed).unwrap_err(),
             MessageReadError::DelayedMessageNotFound { index: delayed }
         );
     }
@@ -539,16 +539,16 @@ mod tests {
             bridge_with_accs(&inbox.delayed_accs, &inbox.sequencer_accs).storage_root(BRIDGE);
         let bucket = preimages.get_mut(&PreimageType::Keccak256).unwrap();
         assert!(bucket.remove(&storage_root).is_some());
-        let mut state = ParentChainState::open(&preimages, block_hash, MEL_CONFIG).unwrap();
+        let state = ParentChainState::open(&preimages, block_hash, MEL_CONFIG).unwrap();
 
         assert!(matches!(
-            sequencer_message(&mut state, 0),
+            sequencer_message(&state, 0),
             Err(MessageReadError::Read(ReadError::Storage(
                 StorageReadError::SlotUnresolved { .. }
             )))
         ));
         assert!(matches!(
-            delayed_message(&mut state, 0),
+            delayed_message(&state, 0),
             Err(MessageReadError::Read(ReadError::Storage(
                 StorageReadError::SlotUnresolved { .. }
             )))

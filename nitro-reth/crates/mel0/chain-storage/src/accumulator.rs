@@ -54,7 +54,7 @@ impl AccumulatorRequest<'_> {
     /// exclusion proof.
     pub fn read<R: PreimageResolver>(
         &self,
-        state: &mut ParentChainState<R>,
+        state: &ParentChainState<R>,
     ) -> Result<AccumulatorReads, ReadError> {
         Ok(AccumulatorReads {
             delayed_count: length(state, BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT)?,
@@ -84,7 +84,7 @@ pub struct AccumulatorReads {
 
 /// The length of the Bridge array at `array_slot`.
 fn length<R: PreimageResolver>(
-    state: &mut ParentChainState<R>,
+    state: &ParentChainState<R>,
     array_slot: u64,
 ) -> Result<u64, ReadError> {
     state.bridge_storage(slot(array_slot)).map(slot_to_u64)
@@ -92,7 +92,7 @@ fn length<R: PreimageResolver>(
 
 /// The Bridge array at `array_slot`, at each of `indices`.
 fn elements<R: PreimageResolver>(
-    state: &mut ParentChainState<R>,
+    state: &ParentChainState<R>,
     array_slot: u64,
     indices: &[u64],
 ) -> Result<BTreeMap<u64, B256>, ReadError> {
@@ -105,7 +105,7 @@ fn elements<R: PreimageResolver>(
 /// The Bridge array at `array_slot`, at `index`; zero past the end, given its
 /// exclusion proof.
 fn element<R: PreimageResolver>(
-    state: &mut ParentChainState<R>,
+    state: &ParentChainState<R>,
     array_slot: u64,
     index: u64,
 ) -> Result<B256, ReadError> {
@@ -114,7 +114,7 @@ fn element<R: PreimageResolver>(
 
 /// `sequencerInboxAccs[index]`, for the message readers.
 pub(crate) fn sequencer_acc<R: PreimageResolver>(
-    state: &mut ParentChainState<R>,
+    state: &ParentChainState<R>,
     index: u64,
 ) -> Result<B256, ReadError> {
     element(state, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, index)
@@ -122,7 +122,7 @@ pub(crate) fn sequencer_acc<R: PreimageResolver>(
 
 /// `delayedInboxAccs[index]`, for the message readers.
 pub(crate) fn delayed_acc<R: PreimageResolver>(
-    state: &mut ParentChainState<R>,
+    state: &ParentChainState<R>,
     index: u64,
 ) -> Result<B256, ReadError> {
     element(state, BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, index)
@@ -189,9 +189,9 @@ mod tests {
             sequencer: &sequencer,
         };
         let (preimages, block_hash) = record_slots(&fixture, &request.slots());
-        let mut state = ParentChainState::open(&preimages, block_hash, MEL_CONFIG).unwrap();
+        let state = ParentChainState::open(&preimages, block_hash, MEL_CONFIG).unwrap();
 
-        let reads = request.read(&mut state).unwrap();
+        let reads = request.read(&state).unwrap();
 
         assert_eq!(
             reads,
@@ -224,9 +224,9 @@ mod tests {
             sequencer: &[past_seq],
         };
         let (preimages, block_hash) = record_slots(&fixture, &request.slots());
-        let mut state = ParentChainState::open(&preimages, block_hash, MEL_CONFIG).unwrap();
+        let state = ParentChainState::open(&preimages, block_hash, MEL_CONFIG).unwrap();
 
-        let reads = request.read(&mut state).unwrap();
+        let reads = request.read(&state).unwrap();
 
         assert_eq!(reads.sequencer_accs, [(past_seq, B256::ZERO)].into());
         assert_eq!(reads.delayed_accs, [(past_delayed, B256::ZERO)].into());
@@ -252,9 +252,9 @@ mod tests {
         );
 
         // The account proof is intact, so the state opens ...
-        let mut state = ParentChainState::open(&preimages, block_hash, MEL_CONFIG).unwrap();
+        let state = ParentChainState::open(&preimages, block_hash, MEL_CONFIG).unwrap();
         // ... but nothing under the Bridge's storage root can be settled.
-        let err = request.read(&mut state).unwrap_err();
+        let err = request.read(&state).unwrap_err();
 
         assert!(matches!(
             &err,
