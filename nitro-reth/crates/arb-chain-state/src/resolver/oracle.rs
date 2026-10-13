@@ -1,9 +1,12 @@
-// Copyright 2026, Offchain Labs, Inc.
+ // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Letting the database read through the `wavmio` host.
 //!
-//! The host oracle is infallible (a missing preimage traps the machine). This
-//! adapter bridges it to the fallible resolver trait.
+//! The host oracle is infallible (a missing preimage traps the machine) and
+//! takes `&mut self`, while resolving is read-only on this side. This adapter
+//! bridges both differences.
+
+use std::cell::RefCell;
 
 use alloy_primitives::B256;
 use arb_wavmio::WavmioOracle;
@@ -12,25 +15,28 @@ use crate::{PreimageError, PreimageResolver, PreimageType};
 
 /// A `WavmioOracle` seen as a `PreimageResolver`.
 #[derive(Debug)]
-pub struct OracleResolver<O>(O);
+pub struct OracleResolver<O>(RefCell<O>);
 
 impl<O> OracleResolver<O> {
     pub fn new(oracle: O) -> Self {
-        Self(oracle)
+        Self(RefCell::new(oracle))
     }
 
     pub fn into_inner(self) -> O {
-        self.0
+        self.0.into_inner()
     }
 }
 
 impl<O: WavmioOracle> PreimageResolver for OracleResolver<O> {
     fn resolve_typed_preimage(
-        &mut self,
+        &self,
         preimage_type: PreimageType,
         hash: B256,
     ) -> Result<Vec<u8>, PreimageError> {
-        Ok(self.0.resolve_typed_preimage(preimage_type, hash))
+        Ok(self
+            .0
+            .borrow_mut()
+            .resolve_typed_preimage(preimage_type, hash))
     }
 }
 
@@ -88,7 +94,7 @@ mod tests {
 
     #[test]
     fn forwards_every_preimage_type_to_the_host() {
-        let mut resolver = OracleResolver::new(MockOracle::default());
+        let resolver = OracleResolver::new(MockOracle::default());
         let hash = B256::ZERO;
         for ty in [
             PreimageType::Keccak256,
