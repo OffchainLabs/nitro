@@ -15,3 +15,5 @@ func TestMain(m *testing.M) {
 }
 
 func TestBatchPoster(t *testing.T) { systest.RunScenarios(t, batchPosterTests) }
+
+func TestBatchSizeLimit(t *testing.T) { systest.RunScenarios(t, batchSizeLimitTests) }

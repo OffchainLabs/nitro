@@ -83,6 +83,10 @@ on:
       run-systest-reth:
         required: false
         type: boolean
+      arb-reth-artifact:
+        required: false
+        type: string
+        description: "Artifact holding the release arb-reth binary that run-systest-reth follows with."
       run-filtered:
         required: false
         type: boolean
@@ -115,13 +119,13 @@ jobs:
     # execution-spec-tests is the one mode that legitimately needs longer: it also
     # builds the nitro-node-dev image (~15m) and then walks ~4.5k spec tests
     # serially at ~1.6s each, for ~2.4h total (NIT-5479).
-    timeout-minutes: ${{ inputs.run-execution-spec-tests && 150 || inputs.run-systest-reth && 120 || 90 }}
+    timeout-minutes: ${{ inputs.run-execution-spec-tests && 150 || 90 }}
     services:
       redis:
-        # Only the redis test steps use an external redis instance (--test_redis).
+        # Only the steps that pass --test_redis use an external redis instance.
         # An empty image makes the runner skip the service container, so the other
         # matrix jobs don't pull the image (and hit Docker Hub rate limits).
-        image: ${{ (inputs.run-defaults-a || inputs.run-flaky) && 'redis' || '' }}
+        image: ${{ (inputs.run-defaults-a || inputs.run-flaky || inputs.run-systest) && 'redis' || '' }}
         ports:
           - 6379:6379
 
@@ -161,17 +165,16 @@ jobs:
         timeout-minutes: 35
         run: make -j "$BUILD_JOBS" build test-go-deps
 
-      - name: Cache nitro-reth build
+      - name: Download arb-reth
         if: inputs.run-systest-reth
-        uses: Swatinem/rust-cache@v2
+        uses: actions/download-artifact@v8
         with:
-          workspaces: nitro-reth
+          name: ${{ inputs.arb-reth-artifact }}
+          path: nitro-reth/target/release
 
-      - name: Build arb-reth
+      - name: Make arb-reth executable
         if: inputs.run-systest-reth
-        timeout-minutes: 40
-        working-directory: nitro-reth
-        run: cargo build --locked --release -p arb-reth
+        run: chmod +x nitro-reth/target/release/arb-reth
 
       # --------------------- PATHDB MODE ---------------------
 
@@ -229,6 +232,7 @@ jobs:
           --tags systest --packages './system_tests/v2/systest'
           --timeout 30m $COVER --coverprofile systests-v2.txt
           --junitfile test-results/junit-systest.xml
+          --test_redis redis://localhost:6379/0
           --systest-args '-systest.max-weight=16 -systest.matrix.state-scheme=hash,path'
 
       # Replaces the RPC coverage the `systest` tag takes away; retire it once RPC
@@ -306,6 +310,7 @@ jobs:
           ${{ github.workspace }}/.github/workflows/gotestsum.sh
           --tags systest --packages './system_tests/v2/systest' --timeout 12m --run '^TestRunner$'
           --junitfile test-results/junit-flaky-systest.xml
+          --test_redis redis://localhost:6379/0
           --systest-args '-systest.flaky -systest.max-weight=16 -systest.matrix.state-scheme=hash,path'
 
       - name: run flaky redis tests

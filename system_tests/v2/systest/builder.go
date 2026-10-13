@@ -20,7 +20,7 @@ import (
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/execution/gethexec"
-	"github.com/offchainlabs/nitro/statetransfer"
+	arbtest "github.com/offchainlabs/nitro/system_tests"
 	"github.com/offchainlabs/nitro/util/containers"
 	"github.com/offchainlabs/nitro/util/testhelpers/externall1"
 )
@@ -67,10 +67,12 @@ type builder struct {
 	nodeOverrides        []func(*arbnode.Config)
 	execOverrides        []func(*gethexec.Config)
 	stackOverrides       []func(*node.Config)
-	initDataOverrides    []func(*statetransfer.ArbosInitializationInfo)
+	initDataOverrides    []func(*arbtest.BlockchainTestInfo)
 	chainConfigOverrides []func(*params.ChainConfig)
 	followers            []followerSpec
 	l3Followers          []followerSpec
+	preBuilds            []preBuilder
+	coordinator          *coordinatorSpec
 }
 
 func newBuilder() *builder {
@@ -96,7 +98,7 @@ func (b *builder) clone() *builder {
 		out.stackOverrides = append([]func(*node.Config){}, b.stackOverrides...)
 	}
 	if len(b.initDataOverrides) > 0 {
-		out.initDataOverrides = append([]func(*statetransfer.ArbosInitializationInfo){}, b.initDataOverrides...)
+		out.initDataOverrides = append([]func(*arbtest.BlockchainTestInfo){}, b.initDataOverrides...)
 	}
 	if len(b.chainConfigOverrides) > 0 {
 		out.chainConfigOverrides = append([]func(*params.ChainConfig){}, b.chainConfigOverrides...)
@@ -106,6 +108,9 @@ func (b *builder) clone() *builder {
 	}
 	if len(b.l3Followers) > 0 {
 		out.l3Followers = append([]followerSpec{}, b.l3Followers...)
+	}
+	if len(b.preBuilds) > 0 {
+		out.preBuilds = append([]preBuilder{}, b.preBuilds...)
 	}
 	out.dims = map[axis][]axisVariant{}
 	return &out
@@ -143,6 +148,9 @@ func (b *builder) validate() {
 		if f.sequences && f.execClientOnly {
 			panic("systest: FollowerSequences conflicts with FollowerExecutionClientOnly, whose consensus has no sequencer")
 		}
+	}
+	if b.coordinator != nil && b.topology == TopologyL2Only {
+		panic("systest: WithSeqCoordinator requires a parent chain")
 	}
 	if b.fastConfirm != FastConfirmOff && b.topology != TopologyStakingValidation {
 		panic("systest: fast confirmation requires WithStakingValidation")

@@ -15,5 +15,6 @@ func TestMain(m *testing.M) {
 }
 
 func TestRPCFilter(t *testing.T) { systest.RunScenarios(t, rpcFilterTests) }
+func TestReports(t *testing.T)   { systest.RunScenarios(t, reportTests) }
 
 func TestTraceFilteredTx(t *testing.T) { systest.RunScenarios(t, traceFilteredTxTests) }

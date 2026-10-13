@@ -1,6 +1,6 @@
 {
   "name": "hostio_emit_log_zero_topics",
-  "description": "Mirrors program_test.go::TestProgramLogs with 0 topics + non-empty payload. Source: fixtures/_wat/hostio_emit_log.wat. Calldata layout per the WAT header: 1 byte num_topics (0x00) + payload bytes. Pricing for this branch is base log overhead + EVM_LOG_DATA_GAS * payload_len; no per-topic charges. Sibling fixtures cover 2 topics and 4 topics. Placeholder l2Msg strings need WAT->WASM compile + signed deploy + signed invoke.",
+  "description": "Mirrors system_tests/v2/stylus/storage_memory.go::ProgramLogs with 0 topics + non-empty payload. Source: fixtures/_wat/hostio_emit_log.wat. Calldata layout per the WAT header: 1 byte num_topics (0x00) + payload bytes. Pricing for this branch is base log overhead + EVM_LOG_DATA_GAS * payload_len; no per-topic charges. Sibling fixtures cover 2 topics and 4 topics. Placeholder l2Msg strings need WAT->WASM compile + signed deploy + signed invoke.",
   "genesis": {
     "config": {
       "chainId": 421614,

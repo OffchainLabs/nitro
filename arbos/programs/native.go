@@ -560,7 +560,7 @@ func doStylusCall(
 		evmData.encode(),
 		cbool(debug),
 		output,
-		(*u64)(&scope.Contract.Gas.RegularGas),
+		(*u64)(&scope.Contract.Gas.ExecutionGas),
 		u32(runCtx.WasmCacheTag()),
 	))
 	return status, rustBytesIntoBytes(output)
@@ -652,7 +652,7 @@ func callProgram(
 		log.Warn("program failure", "err", err, "msg", msg, "program", address, "depth", depth)
 	}
 	if tracingInfo != nil {
-		tracingInfo.CaptureStylusExit(uint8(status), data, err, scope.Contract.Gas.RegularGas)
+		tracingInfo.CaptureStylusExit(uint8(status), data, err, scope.Contract.Gas.ExecutionGas)
 	}
 	return data, err
 }

@@ -12,6 +12,7 @@ pub mod meter;
 pub mod pages;
 #[cfg(target_family = "wasm")]
 pub mod programs;
+pub mod request_handler;
 pub mod trace;
 
 pub use nitro_arbutil::pricing;
@@ -329,7 +330,7 @@ pub fn activate_program(
 /// Under wasm, activation is the runner's job, reached through the `programs`
 /// host module.
 #[cfg(target_family = "wasm")]
-pub use programs::{Response, activate_program, call_program_loop, prepare_program};
+pub use programs::{activate_program, call_program_loop, prepare_program};
 
 #[cfg(test)]
 mod stylus_root_tests {
