@@ -70,11 +70,11 @@ use crate::{
     chainspec::ArbChainSpec,
     flush::{FlushScheduler, read_dirty_pages_mb},
     genesis,
-    launcher::compute_parallel_state_root,
     persistence::{
         FLUSH_HANDLE, FlushRequest, FlushResult, start_flush, start_unwind, try_flush_result,
     },
     progress::ProgressCounters,
+    state_root::compute_parallel_state_root,
 };
 
 /// Trait to access the in-memory canonical state from a provider.

@@ -20,6 +20,7 @@ pub mod persistence;
 pub mod pool;
 pub mod producer;
 mod progress;
+pub mod state_root;
 pub mod validator;
 
 use std::sync::Arc;

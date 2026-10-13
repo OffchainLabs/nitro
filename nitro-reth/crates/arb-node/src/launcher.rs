@@ -61,25 +61,13 @@ use tokio_stream::wrappers::UnboundedReceiverStream;
 
 use crate::{
     engine::{TreeSender, build_arb_engine_orchestrator},
-    error::LauncherError,
     persistence::{PersistenceService, shutdown_persistence_worker},
+    state_root::StateRootComputers,
 };
 
 static TREE_SENDER: OnceLock<TreeSender<ArbEngineTypes, ArbPrimitives>> = OnceLock::new();
 static ENGINE_HANDLE: OnceLock<ConsensusEngineHandle<ArbEngineTypes>> = OnceLock::new();
-static PARALLEL_STATE_ROOT_FN: OnceLock<ParallelStateRootFn> = OnceLock::new();
 static SHUTDOWN_FLUSH: OnceLock<ShutdownFlushFn> = OnceLock::new();
-
-/// Type-erased parallel state root function.
-type ParallelStateRootFn = Box<
-    dyn Fn(
-            Arc<reth_trie_common::TrieInputSorted>,
-            reth_trie_common::prefix_set::TriePrefixSets,
-        )
-            -> Result<(alloy_primitives::B256, reth_trie::updates::TrieUpdates), LauncherError>
-        + Send
-        + Sync,
->;
 
 type ShutdownFlushFn = Arc<
     dyn Fn() -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'static>> + Send + Sync,
@@ -121,16 +109,6 @@ async fn finish_termination(
             Err(err) => Err(eyre!("failed to send engine termination request: {err}")),
         };
     flush_result.and(termination_result)
-}
-
-pub fn compute_parallel_state_root(
-    overlay: Arc<reth_trie_common::TrieInputSorted>,
-    prefix_sets: reth_trie_common::prefix_set::TriePrefixSets,
-) -> Result<(alloy_primitives::B256, reth_trie::updates::TrieUpdates), LauncherError> {
-    let f = PARALLEL_STATE_ROOT_FN
-        .get()
-        .ok_or(LauncherError::ParallelStateRootNotInitialized)?;
-    f(overlay, prefix_sets)
 }
 
 /// Arbitrum engine node launcher.
@@ -330,38 +308,11 @@ impl ArbEngineLauncher {
 
         PersistenceService::new(ctx.provider_factory().clone()).spawn()?;
 
-        {
-            use reth_chain_state::{
-                AnchoredTrieInput, ComputedTrieData, DeferredTrieData, LazyOverlay,
-            };
-            use reth_provider::providers::OverlayStateProviderFactory;
-            use reth_trie_parallel::root::ParallelStateRoot;
-
-            let pf = ctx.provider_factory().clone();
-            let runtime = ctx.task_executor().clone();
-            let changeset_cache_for_root = changeset_cache.clone();
-
-            let state_root_fn: ParallelStateRootFn = Box::new(move |overlay, prefix_sets| {
-                let anchor_hash = alloy_primitives::B256::ZERO;
-                let computed = ComputedTrieData {
-                    hashed_state: Arc::clone(&overlay.state),
-                    trie_updates: Arc::clone(&overlay.nodes),
-                    anchored_trie_input: Some(AnchoredTrieInput {
-                        anchor_hash,
-                        trie_input: overlay,
-                    }),
-                };
-                let lazy = LazyOverlay::new(anchor_hash, vec![DeferredTrieData::ready(computed)]);
-                let factory =
-                    OverlayStateProviderFactory::new(pf.clone(), changeset_cache_for_root.clone())
-                        .with_lazy_overlay(Some(lazy));
-
-                ParallelStateRoot::new(factory, prefix_sets, runtime.clone())
-                    .incremental_root_with_updates()
-                    .map_err(LauncherError::from)
-            });
-            let _ = PARALLEL_STATE_ROOT_FN.set(state_root_fn);
-        }
+        StateRootComputers::install(
+            ctx.provider_factory().clone(),
+            changeset_cache.clone(),
+            ctx.task_executor().clone(),
+        )?;
 
         let (mut orchestrator, arb_tree_sender) = build_arb_engine_orchestrator(
             engine_kind,
