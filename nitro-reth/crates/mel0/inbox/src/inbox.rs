@@ -23,6 +23,9 @@ pub enum InboxError {
     /// The fill's fetcher returns `io::Result`, so a failed batch read arrives as text.
     #[error("delayed message {seq_num}: {source}")]
     BatchGasFields { seq_num: u64, source: io::Error },
+
+    #[error("invalid batch fetch request {requested}, max {position}")]
+    BatchPastPosition { requested: u64, position: u64 },
 }
 
 /// MEL0's counterpart to arb-replay's `WavmInbox`: the same `InboxBackend`,
@@ -49,6 +52,17 @@ impl<'a, R: PreimageResolver> Mel0Inbox<'a, R> {
             position,
             position_within_message,
         }
+    }
+
+    /// Go's replay `batchFetcher`: refuses a batch past the inbox position.
+    pub fn fetch_batch(&mut self, batch_num: u64) -> Result<Vec<u8>, InboxError> {
+        if batch_num > self.position {
+            return Err(InboxError::BatchPastPosition {
+                requested: batch_num,
+                position: self.position,
+            });
+        }
+        Ok(sequencer_message(self.state, batch_num)?)
     }
 }
 
@@ -177,6 +191,25 @@ mod tests {
         )));
     }
 
+    #[test]
+    fn fetch_batch_refuses_a_batch_past_the_inbox_position() {
+        let inbox = inbox();
+        let mut state = reader(&inbox);
+        let mut backend = Mel0Inbox::new(&mut state, 1, 0);
+
+        assert_eq!(backend.fetch_batch(0).unwrap(), inbox.batches[0]);
+        assert_eq!(backend.fetch_batch(1).unwrap(), inbox.batches[1]);
+        let err = backend.fetch_batch(2).unwrap_err();
+        assert!(matches!(
+            err,
+            InboxError::BatchPastPosition {
+                requested: 2,
+                position: 1
+            }
+        ));
+        assert_eq!(err.to_string(), "invalid batch fetch request 2, max 1");
+    }
+
     /// The multiplexer pops a batch's L2 message, then the delayed message it owes.
     #[tokio::test]
     async fn inbox_multiplexer_pops_through_mel0_inbox() {
@@ -196,6 +229,15 @@ mod tests {
         assert_eq!(l2.message.header.poster, BATCH_POSTER_ADDRESS);
         assert_eq!(l2.message.l2_msg.as_ref(), b"hello l2");
         assert_eq!(l2.delayed_messages_read, 0);
+        // Between pops, as Go's replay fills a popped report's gas fields.
+        assert_eq!(mux.backend_mut().fetch_batch(0).unwrap(), inbox.batches[0]);
+        assert!(matches!(
+            mux.backend_mut().fetch_batch(1).unwrap_err(),
+            InboxError::BatchPastPosition {
+                requested: 1,
+                position: 0
+            }
+        ));
 
         let delayed = mux.pop().await.unwrap();
         assert_eq!(
