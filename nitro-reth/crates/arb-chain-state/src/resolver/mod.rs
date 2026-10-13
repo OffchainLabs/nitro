@@ -43,18 +43,8 @@ pub enum PreimageError {
     },
 }
 
-/// A `&R` or `&mut R` resolves as `R` does, so a resolver can be lent to a walk.
+/// A `&R` resolves as `R` does, so a resolver can be lent to a walk.
 impl<R: PreimageResolver + ?Sized> PreimageResolver for &R {
-    fn resolve_typed_preimage(
-        &self,
-        preimage_type: PreimageType,
-        hash: B256,
-    ) -> Result<Vec<u8>, PreimageError> {
-        (**self).resolve_typed_preimage(preimage_type, hash)
-    }
-}
-
-impl<R: PreimageResolver + ?Sized> PreimageResolver for &mut R {
     fn resolve_typed_preimage(
         &self,
         preimage_type: PreimageType,

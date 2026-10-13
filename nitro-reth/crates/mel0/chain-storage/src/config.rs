@@ -94,7 +94,7 @@ mod tests {
 
     /// [`bridge_address`] on a database opened at `block_hash`.
     fn bridge_at(
-        preimages: &mut Preimages,
+        preimages: &Preimages,
         block_hash: B256,
         config: Address,
     ) -> Result<Address, ConfigReadError> {
@@ -126,9 +126,9 @@ mod tests {
     #[test]
     fn recovers_the_bridge_the_config_points_at() {
         let fixture = config_fixture();
-        let (mut preimages, block_hash) = record_config(&fixture, MEL_CONFIG);
+        let (preimages, block_hash) = record_config(&fixture, MEL_CONFIG);
 
-        let bridge = bridge_at(&mut preimages, block_hash, MEL_CONFIG).unwrap();
+        let bridge = bridge_at(&preimages, block_hash, MEL_CONFIG).unwrap();
 
         assert_eq!(bridge, BRIDGE);
     }
@@ -138,9 +138,9 @@ mod tests {
     #[test]
     fn an_absent_config_account_is_an_error() {
         let fixture = config_fixture();
-        let (mut preimages, block_hash) = record_config(&fixture, MISSING);
+        let (preimages, block_hash) = record_config(&fixture, MISSING);
 
-        let err = bridge_at(&mut preimages, block_hash, MISSING).unwrap_err();
+        let err = bridge_at(&preimages, block_hash, MISSING).unwrap_err();
 
         assert_eq!(
             err,
@@ -156,9 +156,9 @@ mod tests {
     #[test]
     fn a_config_account_without_storage_has_an_empty_bridge_not_an_absent_config() {
         let fixture = config_with_storage([]);
-        let (mut preimages, block_hash) = record_config(&fixture, MEL_CONFIG);
+        let (preimages, block_hash) = record_config(&fixture, MEL_CONFIG);
 
-        let err = bridge_at(&mut preimages, block_hash, MEL_CONFIG).unwrap_err();
+        let err = bridge_at(&preimages, block_hash, MEL_CONFIG).unwrap_err();
 
         assert_eq!(
             err,
@@ -172,9 +172,9 @@ mod tests {
     fn a_zero_bridge_slot_is_empty_not_the_zero_address() {
         // A config account that exists but holds only the slot next to the Bridge's.
         let fixture = config_with_storage([(slot(MEL_CONFIG_BRIDGE_SLOT + 1), U256::from(5))]);
-        let (mut preimages, block_hash) = record_config(&fixture, MEL_CONFIG);
+        let (preimages, block_hash) = record_config(&fixture, MEL_CONFIG);
 
-        let err = bridge_at(&mut preimages, block_hash, MEL_CONFIG).unwrap_err();
+        let err = bridge_at(&preimages, block_hash, MEL_CONFIG).unwrap_err();
 
         assert_eq!(
             err,
@@ -188,9 +188,9 @@ mod tests {
     fn a_word_with_high_bytes_set_is_not_an_address() {
         let word = U256::from_be_slice(BRIDGE.as_slice()) | (U256::from(1) << 160);
         let fixture = config_with_storage([(slot(MEL_CONFIG_BRIDGE_SLOT), word)]);
-        let (mut preimages, block_hash) = record_config(&fixture, MEL_CONFIG);
+        let (preimages, block_hash) = record_config(&fixture, MEL_CONFIG);
 
-        let err = bridge_at(&mut preimages, block_hash, MEL_CONFIG).unwrap_err();
+        let err = bridge_at(&preimages, block_hash, MEL_CONFIG).unwrap_err();
 
         assert_eq!(
             err,
@@ -206,7 +206,7 @@ mod tests {
     fn a_missing_header_preimage_is_an_error() {
         let block_hash = B256::repeat_byte(0x42);
 
-        let err = bridge_at(&mut Preimages::new(), block_hash, MEL_CONFIG).unwrap_err();
+        let err = bridge_at(&Preimages::new(), block_hash, MEL_CONFIG).unwrap_err();
 
         assert!(matches!(
             err,
@@ -228,7 +228,7 @@ mod tests {
             "the state trie's root node was recorded"
         );
 
-        let err = bridge_at(&mut preimages, block_hash, MEL_CONFIG).unwrap_err();
+        let err = bridge_at(&preimages, block_hash, MEL_CONFIG).unwrap_err();
 
         assert!(matches!(
             &err,
@@ -252,7 +252,7 @@ mod tests {
             "the storage trie's root node was recorded"
         );
 
-        let err = bridge_at(&mut preimages, block_hash, MEL_CONFIG).unwrap_err();
+        let err = bridge_at(&preimages, block_hash, MEL_CONFIG).unwrap_err();
 
         assert!(matches!(
             &err,
@@ -270,10 +270,9 @@ mod tests {
     #[test]
     fn opening_via_an_absent_config_is_an_error() {
         let fixture = config_fixture();
-        let (mut preimages, block_hash) = record_config(&fixture, MISSING);
+        let (preimages, block_hash) = record_config(&fixture, MISSING);
 
-        let err =
-            AccumulatorReader::open_via_config(&mut preimages, block_hash, MISSING).unwrap_err();
+        let err = AccumulatorReader::open_via_config(&preimages, block_hash, MISSING).unwrap_err();
 
         assert_eq!(
             err,
@@ -287,10 +286,10 @@ mod tests {
     #[test]
     fn opening_via_a_config_with_an_empty_bridge_is_an_error() {
         let fixture = config_with_storage([]);
-        let (mut preimages, block_hash) = record_config(&fixture, MEL_CONFIG);
+        let (preimages, block_hash) = record_config(&fixture, MEL_CONFIG);
 
         let err =
-            AccumulatorReader::open_via_config(&mut preimages, block_hash, MEL_CONFIG).unwrap_err();
+            AccumulatorReader::open_via_config(&preimages, block_hash, MEL_CONFIG).unwrap_err();
 
         assert_eq!(
             err,
@@ -302,7 +301,7 @@ mod tests {
     fn opening_via_the_config_without_a_header_preimage_is_an_error() {
         let block_hash = B256::repeat_byte(0x42);
 
-        let err = AccumulatorReader::open_via_config(&mut Preimages::new(), block_hash, MEL_CONFIG)
+        let err = AccumulatorReader::open_via_config(&Preimages::new(), block_hash, MEL_CONFIG)
             .unwrap_err();
 
         assert!(matches!(
@@ -317,10 +316,10 @@ mod tests {
     #[test]
     fn opening_via_the_config_without_the_bridge_account_proof_is_an_error() {
         let fixture = config_fixture();
-        let (mut preimages, block_hash) = record_config(&fixture, MEL_CONFIG);
+        let (preimages, block_hash) = record_config(&fixture, MEL_CONFIG);
 
         let err =
-            AccumulatorReader::open_via_config(&mut preimages, block_hash, MEL_CONFIG).unwrap_err();
+            AccumulatorReader::open_via_config(&preimages, block_hash, MEL_CONFIG).unwrap_err();
 
         assert!(matches!(
             &err,
