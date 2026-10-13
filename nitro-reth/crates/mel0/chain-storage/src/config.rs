@@ -48,7 +48,9 @@ pub fn bridge_address<R: PreimageResolver>(
 #[cfg(test)]
 mod tests {
     use alloy_primitives::{U256, keccak256};
-    use arb_chain_state::{PreimageType, Preimages, StorageReadError, TrieWalkError};
+    use arb_chain_state::{
+        PreimageError, PreimageType, Preimages, StorageReadError, TrieWalkError,
+    };
 
     use super::*;
     use crate::{
@@ -180,8 +182,21 @@ mod tests {
                 .last()
                 .expect("the Bridge has an account proof"),
         );
+        // `record` pins the fixture's state under this header.
+        let block_hash = header_at(42, state_root).hash;
         let missing = |hash| Box::new(TrieWalkError::MissingNode { hash });
         let cases = [
+            (
+                "the header, so no state root to walk from",
+                block_hash,
+                StorageReadError::HeaderUnresolved {
+                    block_hash,
+                    source: PreimageError::NotFound {
+                        preimage_type: PreimageType::Keccak256,
+                        hash: block_hash,
+                    },
+                },
+            ),
             (
                 "the state root, so not an absent config",
                 state_root,
@@ -213,7 +228,8 @@ mod tests {
         ];
 
         for (name, dropped, want) in cases {
-            let (mut preimages, block_hash) = record(&fixture, MEL_CONFIG);
+            let (mut preimages, recorded_block_hash) = record(&fixture, MEL_CONFIG);
+            assert_eq!(recorded_block_hash, block_hash);
             assert!(
                 preimages
                     .get_mut(&PreimageType::Keccak256)
