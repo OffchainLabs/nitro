@@ -52,9 +52,9 @@ pub async fn read_and_record<P: ParentChainProofReader>(
         .account_proof(config, config_slots.to_vec(), header.hash)
         .await?;
     record_trie_storage_proof(&mut recorded, &header, config, &config_slots, &proof)?;
-    let bridge = BlockStateDb::open(&mut recorded, block_hash)
+    let bridge = BlockStateDb::open(&recorded, block_hash)
         .map_err(ReadError::from)
-        .and_then(|mut db| bridge_address(&mut db, config))
+        .and_then(|db| bridge_address(&db, config))
         .map_err(RecordingError::ReadBack)?;
 
     let slots = request.slots();
@@ -64,7 +64,7 @@ pub async fn read_and_record<P: ParentChainProofReader>(
     record_trie_storage_proof(&mut recorded, &header, bridge, &slots, &proof)?;
 
     // Answer from the recording, as a replay would, so the two cannot disagree.
-    let reads = ParentChainState::open(&mut recorded, block_hash, config)
+    let reads = ParentChainState::open(&recorded, block_hash, config)
         .and_then(|mut replay| request.read(&mut replay))
         .map_err(RecordingError::ReadBack)?;
 
@@ -427,7 +427,7 @@ mod tests {
             .await
             .unwrap_or_else(|err| panic!("{}: recording failed: {err}", case.name));
 
-            let replayed = ParentChainState::open(&mut preimages, block_hash(&fixture), MEL_CONFIG)
+            let replayed = ParentChainState::open(&preimages, block_hash(&fixture), MEL_CONFIG)
                 .and_then(|mut replay| request.read(&mut replay))
                 .unwrap_or_else(|err| panic!("{}: replay failed: {err}", case.name));
 
@@ -481,7 +481,7 @@ mod tests {
         .await
         .unwrap();
 
-        let replayed = ParentChainState::open(&mut preimages, block_hash(&fixture), MEL_CONFIG)
+        let replayed = ParentChainState::open(&preimages, block_hash(&fixture), MEL_CONFIG)
             .and_then(|mut replay| request.read(&mut replay))
             .unwrap();
 
@@ -660,7 +660,7 @@ mod tests {
         .unwrap();
 
         let mut replay =
-            ParentChainState::open(&mut preimages, block_hash(&fixture), MEL_CONFIG).unwrap();
+            ParentChainState::open(&preimages, block_hash(&fixture), MEL_CONFIG).unwrap();
 
         assert_eq!(
             AccumulatorRequest::default()

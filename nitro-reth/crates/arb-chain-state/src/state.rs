@@ -337,7 +337,7 @@ mod tests {
         // An empty list is not an account.
         let state_root = one_leaf(&mut preimages, keccak256(ACCOUNT), vec![EMPTY_LIST_CODE]);
 
-        let err = trie_account_of(&mut preimages, state_root, ACCOUNT).unwrap_err();
+        let err = trie_account_of(&preimages, state_root, ACCOUNT).unwrap_err();
 
         assert!(matches!(
             err,
@@ -351,7 +351,7 @@ mod tests {
         // A list is not a word.
         let storage_root = one_leaf(&mut preimages, keccak256(SLOT), vec![EMPTY_LIST_CODE]);
 
-        let err = storage_word(&mut preimages, ACCOUNT, storage_root, SLOT).unwrap_err();
+        let err = storage_word(&preimages, ACCOUNT, storage_root, SLOT).unwrap_err();
 
         assert!(matches!(
             err,
@@ -369,7 +369,7 @@ mod tests {
         value.push(0xff);
         let storage_root = one_leaf(&mut preimages, keccak256(SLOT), value);
 
-        let err = storage_word(&mut preimages, ACCOUNT, storage_root, SLOT).unwrap_err();
+        let err = storage_word(&preimages, ACCOUNT, storage_root, SLOT).unwrap_err();
 
         assert!(matches!(
             err,

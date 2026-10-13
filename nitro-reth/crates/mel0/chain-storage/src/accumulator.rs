@@ -188,8 +188,8 @@ mod tests {
             delayed: &delayed,
             sequencer: &sequencer,
         };
-        let (mut preimages, block_hash) = record_slots(&fixture, &request.slots());
-        let mut state = ParentChainState::open(&mut preimages, block_hash, MEL_CONFIG).unwrap();
+        let (preimages, block_hash) = record_slots(&fixture, &request.slots());
+        let mut state = ParentChainState::open(&preimages, block_hash, MEL_CONFIG).unwrap();
 
         let reads = request.read(&mut state).unwrap();
 
@@ -223,8 +223,8 @@ mod tests {
             delayed: &[past_delayed],
             sequencer: &[past_seq],
         };
-        let (mut preimages, block_hash) = record_slots(&fixture, &request.slots());
-        let mut state = ParentChainState::open(&mut preimages, block_hash, MEL_CONFIG).unwrap();
+        let (preimages, block_hash) = record_slots(&fixture, &request.slots());
+        let mut state = ParentChainState::open(&preimages, block_hash, MEL_CONFIG).unwrap();
 
         let reads = request.read(&mut state).unwrap();
 
@@ -252,7 +252,7 @@ mod tests {
         );
 
         // The account proof is intact, so the state opens ...
-        let mut state = ParentChainState::open(&mut preimages, block_hash, MEL_CONFIG).unwrap();
+        let mut state = ParentChainState::open(&preimages, block_hash, MEL_CONFIG).unwrap();
         // ... but nothing under the Bridge's storage root can be settled.
         let err = request.read(&mut state).unwrap_err();
 

@@ -28,7 +28,7 @@ use crate::{
 
 /// One parent-chain block's state, read from preimages alone.
 ///
-/// Open over `&mut preimages` natively, or a host-io resolver in the machine.
+/// Open over `&preimages` natively, or a host-io resolver in the machine.
 #[derive(Debug)]
 pub struct ParentChainState<R> {
     db: BlockStateDb<R>,
@@ -60,8 +60,8 @@ impl<R: PreimageResolver> ParentChainState<R> {
 
     /// The resolver the state reads through, for preimages beyond the state
     /// trie, such as the messages the Bridge's accumulators commit to.
-    pub fn resolver_mut(&mut self) -> &mut R {
-        self.db.resolver_mut()
+    pub fn resolver(&self) -> &R {
+        self.db.resolver()
     }
 
     /// Gives the database back, so its oracle and walked roots outlive the
@@ -88,13 +88,13 @@ impl<R: PreimageResolver> ParentChainState<R> {
     /// The word at `slot` of the Bridge's storage; zero when the slot is
     /// proven absent. The Bridge is the only contract the state lets callers
     /// read: the one the config names, checked at open.
-    pub fn bridge_storage(&mut self, slot: B256) -> Result<B256, ReadError> {
+    pub fn bridge_storage(&self, slot: B256) -> Result<B256, ReadError> {
         self.storage(self.bridge, slot)
     }
 
     /// The word at `slot` of `address`'s storage; zero when the slot or the
     /// whole account is proven absent.
-    fn storage(&mut self, address: Address, slot: B256) -> Result<B256, ReadError> {
+    fn storage(&self, address: Address, slot: B256) -> Result<B256, ReadError> {
         Ok(B256::from(self.db.storage_at(address, slot)?))
     }
 }
@@ -159,7 +159,7 @@ mod tests {
             &fixture.eip1186_response(BRIDGE, &[length_slot]),
         );
 
-        let mut state = ParentChainState::open(&mut preimages, block_hash, MEL_CONFIG).unwrap();
+        let state = ParentChainState::open(&preimages, block_hash, MEL_CONFIG).unwrap();
 
         assert_eq!(state.config(), MEL_CONFIG);
         assert_eq!(state.bridge(), BRIDGE);
@@ -172,7 +172,7 @@ mod tests {
 
     /// The resolver lent out is the one the state was opened over.
     #[test]
-    fn the_resolver_is_the_one_opened_over() {
+    fn resolver_returns_the_one_the_state_was_opened_over() {
         let fixture = bridge_fixture();
         let mut preimages = Preimages::new();
         let block_hash =
@@ -184,11 +184,11 @@ mod tests {
         record_proof_node_preimages(&mut preimages, &fixture.eip1186_response(BRIDGE, &[]));
         let header = keccak_bucket(&preimages)[&block_hash].clone();
 
-        let mut state = ParentChainState::open(&mut preimages, block_hash, MEL_CONFIG).unwrap();
+        let state = ParentChainState::open(&preimages, block_hash, MEL_CONFIG).unwrap();
 
         assert_eq!(
             state
-                .resolver_mut()
+                .resolver()
                 .resolve_typed_preimage(PreimageType::Keccak256, block_hash)
                 .unwrap(),
             header
@@ -293,9 +293,9 @@ mod tests {
         ];
 
         for (name, fixture, config, want) in cases {
-            let (mut preimages, block_hash) = record(&fixture, config);
+            let (preimages, block_hash) = record(&fixture, config);
 
-            let err = ParentChainState::open(&mut preimages, block_hash, config).unwrap_err();
+            let err = ParentChainState::open(&preimages, block_hash, config).unwrap_err();
 
             assert_eq!(err, want, "{name}");
         }
@@ -373,7 +373,7 @@ mod tests {
                 "{name}: the node was recorded"
             );
 
-            let err = ParentChainState::open(&mut preimages, block_hash, MEL_CONFIG).unwrap_err();
+            let err = ParentChainState::open(&preimages, block_hash, MEL_CONFIG).unwrap_err();
 
             assert_eq!(err, ReadError::Storage(want), "{name}");
         }

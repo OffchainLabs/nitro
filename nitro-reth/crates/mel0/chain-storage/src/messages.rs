@@ -59,7 +59,7 @@ pub fn sequencer_message<R: PreimageResolver>(
     index: u64,
 ) -> Result<Vec<u8>, MessageReadError> {
     let acc = sequencer_acc(state, index)?;
-    batch_from_acc(state.resolver_mut(), index, acc)
+    batch_from_acc(state.resolver(), index, acc)
 }
 
 /// Delayed message `index`'s bytes, as `wavmio.ReadDelayedInboxMessage` serves
@@ -69,7 +69,7 @@ pub fn delayed_message<R: PreimageResolver>(
     index: u64,
 ) -> Result<Vec<u8>, MessageReadError> {
     let acc = delayed_acc(state, index)?;
-    delayed_from_acc(state.resolver_mut(), index, acc)
+    delayed_from_acc(state.resolver(), index, acc)
 }
 
 /// Batch `index`'s posted bytes, given `sequencerInboxAccs[index]`.
@@ -500,8 +500,8 @@ mod tests {
     #[test]
     fn reads_every_batch_and_delayed_message_back() {
         let inbox = sample_inbox();
-        let (mut preimages, block_hash) = inbox.record();
-        let mut state = ParentChainState::open(&mut preimages, block_hash, MEL_CONFIG).unwrap();
+        let (preimages, block_hash) = inbox.record();
+        let mut state = ParentChainState::open(&preimages, block_hash, MEL_CONFIG).unwrap();
 
         for (n, batch) in inbox.batches.iter().enumerate() {
             assert_eq!(&sequencer_message(&mut state, n as u64).unwrap(), batch);
@@ -515,8 +515,8 @@ mod tests {
     #[test]
     fn a_message_past_the_end_is_not_found() {
         let inbox = sample_inbox();
-        let (mut preimages, block_hash) = inbox.record();
-        let mut state = ParentChainState::open(&mut preimages, block_hash, MEL_CONFIG).unwrap();
+        let (preimages, block_hash) = inbox.record();
+        let mut state = ParentChainState::open(&preimages, block_hash, MEL_CONFIG).unwrap();
         let batches = inbox.batches.len() as u64;
         let delayed = inbox.delayed_messages.len() as u64;
 
@@ -539,7 +539,7 @@ mod tests {
             bridge_with_accs(&inbox.delayed_accs, &inbox.sequencer_accs).storage_root(BRIDGE);
         let bucket = preimages.get_mut(&PreimageType::Keccak256).unwrap();
         assert!(bucket.remove(&storage_root).is_some());
-        let mut state = ParentChainState::open(&mut preimages, block_hash, MEL_CONFIG).unwrap();
+        let mut state = ParentChainState::open(&preimages, block_hash, MEL_CONFIG).unwrap();
 
         assert!(matches!(
             sequencer_message(&mut state, 0),
