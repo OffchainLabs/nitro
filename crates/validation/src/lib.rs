@@ -222,7 +222,8 @@ pub struct ValidationRequest {
     pub debug_chain: bool,
     #[serde(rename = "max-user-wasmSize", default)]
     pub max_user_wasm_size: u64,
-    /// MEL parent-chain inputs; requests recorded before MEL carry neither.
+    /// MEL parent-chain inputs. Recordings from before MEL carry neither, the
+    /// CI fixture `.github/workflows/testdata/block_inputs.json` among them.
     #[serde(default, with = "As::<DisplayFromStr>")]
     pub target_block_hash: Bytes32,
     #[serde(default, with = "As::<DisplayFromStr>")]
@@ -311,28 +312,6 @@ mod tests {
         padded_address[12..].fill(4);
         assert_eq!(input.target_block_hash, [3u8; 32]);
         assert_eq!(input.mel_config_address, padded_address);
-    }
-
-    /// The fields as Go's `InputJSON` emits them, and their absence in requests
-    /// recorded before MEL.
-    #[test]
-    fn parent_chain_inputs_parse_from_json_and_default_when_absent() {
-        let without = r#"{"Id":1,"HasDelayedMsg":false,"DelayedMsgNr":0,"PreimagesB64":{},
-            "BatchInfo":[],"DelayedMsgB64":"","UserWasms":{},"DebugChain":false,
-            "StartState":{"BlockHash":"0x01","SendRoot":"0x02","Batch":0,"PosInBatch":0}}"#;
-        let req = ValidationRequest::from_reader(without.as_bytes()).unwrap();
-        assert_eq!(req.target_block_hash, Bytes32::default());
-        assert_eq!(req.mel_config_address, Bytes20::default());
-
-        let with = without.replacen(
-            "\"Id\":1,",
-            r#""Id":1,"TargetBlockHash":"0x7171717171717171717171717171717171717171717171717171717171717171",
-            "MelConfigAddress":"0x7070707070707070707070707070707070707070","#,
-            1,
-        );
-        let req = ValidationRequest::from_reader(with.as_bytes()).unwrap();
-        assert_eq!(req.target_block_hash, Bytes32([0x71; 32]));
-        assert_eq!(req.mel_config_address, Bytes20([0x70; 20]));
     }
 
     #[test]
