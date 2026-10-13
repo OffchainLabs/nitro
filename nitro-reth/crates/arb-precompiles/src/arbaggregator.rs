@@ -12,7 +12,10 @@ use arb_storage::{
 use arbos::types::BATCH_POSTER_ADDRESS;
 use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
 
-use crate::{ArbPrecompileError, gas::COPY_WORD_GAS, interfaces::IArbAggregator};
+use crate::{
+    ArbPrecompileError, charge_precompile_gas, gas::COPY_WORD_GAS, init_precompile_gas,
+    interfaces::IArbAggregator,
+};
 
 /// ArbAggregator precompile address (0x6d).
 pub const ARBAGGREGATOR_ADDRESS: Address = Address::new([
@@ -29,7 +32,7 @@ pub fn create_arbaggregator_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecomp
 fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResult {
     let mut gas_used = 0u64;
     let gas_limit = input.gas;
-    crate::init_precompile_gas(&mut gas_used, ctx, input.data.len());
+    init_precompile_gas(&mut gas_used, input.data.len());
 
     let call = match IArbAggregator::ArbAggregatorCalls::abi_decode(input.data) {
         Ok(c) => c,
@@ -67,13 +70,13 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
             addr_word[12..32].copy_from_slice(BATCH_POSTER_ADDRESS.as_slice());
             out.extend_from_slice(&addr_word);
             out.extend_from_slice(&U256::from(1u64).to_be_bytes::<32>());
-            crate::charge_computation(&mut gas_used, ctx, 2 * COPY_WORD_GAS);
+            charge_precompile_gas(&mut gas_used, 2 * COPY_WORD_GAS);
             Ok(PrecompileOutput::new(gas_used.min(gas_limit), out.into()))
         }
         Calls::getDefaultAggregator(_) => {
             let mut out = [0u8; 32];
             out[12..32].copy_from_slice(BATCH_POSTER_ADDRESS.as_slice());
-            crate::charge_computation(&mut gas_used, ctx, COPY_WORD_GAS);
+            charge_precompile_gas(&mut gas_used, COPY_WORD_GAS);
             Ok(PrecompileOutput::new(
                 gas_used.min(gas_limit),
                 out.to_vec().into(),
@@ -82,7 +85,7 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
         Calls::getTxBaseFee(_) => {
             // 1-arg + 1-result-word: init covered the arg copy; body adds the
             // result-copy as computation.
-            crate::charge_computation(&mut gas_used, ctx, COPY_WORD_GAS);
+            charge_precompile_gas(&mut gas_used, COPY_WORD_GAS);
             Ok(PrecompileOutput::new(
                 gas_used.min(gas_limit),
                 U256::ZERO.to_be_bytes::<32>().to_vec().into(),
@@ -139,15 +142,15 @@ fn handle_get_fee_collector(
     let poster_state = match bpt.open_poster(internals, poster, false) {
         Ok(state) => state,
         Err(_) => {
-            crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
+            charge_precompile_gas(gas_used, STORAGE_READ_GAS);
             return Err(ArbPrecompileError::empty_revert(*gas_used).into());
         }
     };
     let pay_to = poster_state
         .pay_to(internals)
         .map_err(ArbPrecompileError::fatal)?;
-    crate::charge_storage_read(gas_used, ctx, 2 * STORAGE_READ_GAS);
-    crate::charge_computation(gas_used, ctx, COPY_WORD_GAS);
+    charge_precompile_gas(gas_used, 2 * STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         U256::from_be_slice(pay_to.as_slice())
@@ -178,21 +181,21 @@ fn handle_set_fee_collector(
     let poster_state = match bpt.open_poster(internals, poster, false) {
         Ok(state) => state,
         Err(_) => {
-            crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
+            charge_precompile_gas(gas_used, STORAGE_READ_GAS);
             return Err(ArbPrecompileError::empty_revert(*gas_used).into());
         }
     };
     let old_collector = poster_state
         .pay_to(internals)
         .map_err(ArbPrecompileError::fatal)?;
-    crate::charge_storage_read(gas_used, ctx, 2 * STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, 2 * STORAGE_READ_GAS);
 
     if caller != poster && caller != old_collector {
         let is_owner = arb_state
             .chain_owners
             .is_member(internals, caller)
             .map_err(ArbPrecompileError::fatal)?;
-        crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
+        charge_precompile_gas(gas_used, STORAGE_READ_GAS);
         if !is_owner {
             return Err(ArbPrecompileError::empty_revert(*gas_used).into());
         }
@@ -201,7 +204,7 @@ fn handle_set_fee_collector(
     poster_state
         .set_pay_to(internals, new_collector)
         .map_err(ArbPrecompileError::fatal)?;
-    crate::charge_storage_write(gas_used, ctx, write_cost(new_collector.is_zero()));
+    charge_precompile_gas(gas_used, write_cost(new_collector.is_zero()));
 
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
@@ -238,8 +241,8 @@ fn handle_get_batch_posters(
         out.extend_from_slice(&word);
     }
 
-    crate::charge_storage_read(gas_used, ctx, (1 + count) * STORAGE_READ_GAS);
-    crate::charge_computation(gas_used, ctx, (2 + count) * COPY_WORD_GAS);
+    charge_precompile_gas(gas_used, (1 + count) * STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, (2 + count) * COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),
@@ -266,7 +269,7 @@ fn handle_add_batch_poster(
         .chain_owners
         .is_member(internals, caller)
         .map_err(ArbPrecompileError::fatal)?;
-    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS);
     if !is_owner {
         return Err(ArbPrecompileError::empty_revert(*gas_used).into());
     }
@@ -275,7 +278,7 @@ fn handle_add_batch_poster(
     let already = bpt
         .contains_poster(internals, new_poster)
         .map_err(ArbPrecompileError::fatal)?;
-    crate::charge_storage_read(gas_used, ctx, STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS);
 
     if already {
         return Ok(PrecompileOutput::new(
@@ -288,10 +291,9 @@ fn handle_add_batch_poster(
         .map_err(ArbPrecompileError::fatal)?;
 
     let addr_write = write_cost(new_poster.is_zero());
-    crate::charge_storage_read(gas_used, ctx, 4 * STORAGE_READ_GAS);
-    crate::charge_storage_write(
+    charge_precompile_gas(gas_used, 4 * STORAGE_READ_GAS);
+    charge_precompile_gas(
         gas_used,
-        ctx,
         STORAGE_WRITE_ZERO_GAS + addr_write + STORAGE_WRITE_GAS + addr_write + STORAGE_WRITE_GAS,
     );
     Ok(PrecompileOutput::new(

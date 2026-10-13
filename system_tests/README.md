@@ -43,15 +43,14 @@ Pick the fork preset with `NITRO_TEST_L1_FORK`. The value must be one of the
 of the file is used.
 
 ```bash
-NITRO_TEST_L1_FORK=amsterdam go test ./system_tests -run '^TestExternalL1AmsterdamTransition$' -count=1
+NITRO_TEST_L1_FORK=osaka go test ./system_tests -run '^TestParentChainEthConfigForkTransition$' -count=1
 ```
 
-That test asserts on Amsterdam-only header fields, so it skips under any other
+That test moves the L1 across Osaka's BPO1 fork, so it skips under any other
 preset, and a skip still prints `ok` and exits 0.
 
-System tests v2 (`system_tests/v2`) has no equivalent yet: its `WithL1()` helper
-builds an in-process L1 and does not honor `NITRO_TEST_L1_FORK`, so there is
-currently no way to run a v2 scenario against a specific L1 fork preset.
+System tests v2 (`system_tests/v2`) honor `NITRO_TEST_L1_FORK` and
+`NITRO_TEST_L1_GETH` the same way.
 
 Each test that starts an external L1 logs which preset and binary it used:
 
@@ -74,12 +73,15 @@ the pinned one. `NITRO_TEST_L1_FORK` still selects the preset, so the expected
 fork schedule and the genesis overrides come from the matching entry.
 
 ```bash
-NITRO_TEST_L1_GETH=/path/to/geth NITRO_TEST_L1_FORK=amsterdam go test ./system_tests -run '^TestExternalL1AmsterdamTransition$' -count=1
+NITRO_TEST_L1_GETH=/path/to/geth NITRO_TEST_L1_FORK=osaka go test ./system_tests -run '^TestParentChainEthConfigForkTransition$' -count=1
 ```
 
 ## Where the code lives
 
-- `external_l1.go`: starts and drives the geth process, reads `l1-forks.json`.
+- `util/testhelpers/externall1`: starts and drives the geth process, reads
+  `l1-forks.json`. System tests v2 use it too.
+- `external_l1.go`: `CreateExternalL1`, which adds v1's test accounts and
+  funding on top.
 - `common_test.go`: `NodeBuilder`, which calls into the above when a test asks
   for an external L1 with `DefaultConfig(t, true)`.
 - `l1-forks.json` (repo root): the ordered list of presets, shared with the

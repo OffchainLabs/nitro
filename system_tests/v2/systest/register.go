@@ -86,7 +86,8 @@ func envDefaultScheme() containers.Option[StateScheme] {
 // the prefix to produce the test name ("Transfer"). Override with Named("X")
 // when the same scenario is registered under multiple configs or when the
 // func name doesn't follow the convention. A name containing "Flaky"
-// quarantines the test: TestRunner skips it unless -systest.flaky is set.
+// quarantines the test: TestRunner skips it by default, and runs only
+// quarantined tests when -systest.flaky is set.
 //
 // Panics on duplicate names or on registration after schedule() — i.e.
 // after the TestRunner has started.
@@ -191,7 +192,10 @@ type scheduledTest struct {
 	Scenario   Scenario
 	PostHooks  []Hook
 	SkipReason string
-	overrides  overrides
+	// OptedOut means the test's own SkipOnRace, SkipOnStateSchemes, or Flaky name skips this run,
+	// even when SkipReason names a conflict.
+	OptedOut  bool
+	overrides overrides
 }
 
 // maxWeight returns the heaviest weight among runnable scheduled tests, or 0

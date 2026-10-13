@@ -8,8 +8,10 @@ use alloy_evm::{
 use alloy_primitives::{Address, B256, Bytes, U256};
 use arb_precompiles::register_arb_precompiles;
 #[cfg(not(target_family = "wasm"))]
+use arb_stylus::config::StylusConfig;
+#[cfg(not(target_family = "wasm"))]
 use arb_stylus::{Gas as StylusGas, meter::MeteredMachine, run::RunProgram};
-use arb_stylus::{StylusEvmApi, StylusFrame, config::StylusConfig};
+use arb_stylus::{StylusEvmApi, StylusFrame};
 use arbos::programs::types::EvmData;
 use revm::{
     ExecuteEvm, InspectEvm, Inspector, SystemCallEvm,
@@ -1121,27 +1123,14 @@ where
         revm::interpreter::Instruction::new(arb_selfbalance, 5),
     );
 
-    // Attribute this EVM sub-frame's opcodes by multi-gas dimension so a Stylus
-    // contract calling Solidity prices the callee's storage/log gas like the EVM
-    // would. Sub-calls dispatched below surface as `NewFrame`; their forwarded
-    // gas is stripped via the inspector's call/create hooks and attributed by
-    // the callee frame.
-    let mut multi_gas_inspector = crate::multi_gas::MultiGasInspector::default();
     loop {
-        let action = revm::inspector::inspect_instructions(
-            context,
-            &mut interpreter,
-            &mut multi_gas_inspector,
-            &instructions.instruction_table,
-        );
+        let action = interpreter.run_plain(&instructions.instruction_table, context);
 
         match action {
             InterpreterAction::Return(result) => {
-                pre_ctx.add_stylus_multi_gas(multi_gas_inspector.take_multi_gas());
                 return result;
             }
-            InterpreterAction::NewFrame(FrameInput::Call(mut sub_call)) => {
-                revm::Inspector::call(&mut multi_gas_inspector, context, &mut sub_call);
+            InterpreterAction::NewFrame(FrameInput::Call(sub_call)) => {
                 // Dispatch nested call through our trampoline.
                 // For DELEGATECALL, target_address is the storage context (preserved
                 // from parent), and caller is the msg.sender (preserved). For
@@ -1236,8 +1225,7 @@ where
                     interpreter.gas.record_refund(sub_result.refund);
                 }
             }
-            InterpreterAction::NewFrame(FrameInput::Create(mut sub_create)) => {
-                revm::Inspector::create(&mut multi_gas_inspector, context, &mut sub_create);
+            InterpreterAction::NewFrame(FrameInput::Create(sub_create)) => {
                 // Dispatch create through our trampoline
                 let salt = match sub_create.scheme() {
                     revm::interpreter::CreateScheme::Create2 { salt } => {
@@ -1285,7 +1273,6 @@ where
                 }
             }
             InterpreterAction::NewFrame(FrameInput::Empty) => {
-                pre_ctx.add_stylus_multi_gas(multi_gas_inspector.take_multi_gas());
                 return InterpreterResult::new(
                     InstructionResult::Revert,
                     Bytes::new(),
@@ -1316,8 +1303,6 @@ struct StylusRunOutput {
     output: Bytes,
     gas_left: u64,
     sstore_refund: i64,
-    multi_gas: arb_primitives::multigas::MultiGas,
-    sub_call_gas: u64,
 }
 
 /// How a program run aborted before producing an outcome.
@@ -1418,8 +1403,8 @@ where
     let total_gas = inputs.gas_limit;
 
     if total_gas < upfront_cost {
-        // Only the outermost Stylus frame leaves its abort gas undimensioned; a
-        // Stylus ancestor folds a nested abort into its own computation.
+        // Only the outermost Stylus frame's abort gas is left out of the ArbOS 60
+        // refund gas. A Stylus ancestor counts a nested abort as its own gas.
         if stylus_frame_depth == 1 {
             ctx.add_stylus_upfront_oog_gas(total_gas);
         }
@@ -1427,6 +1412,7 @@ where
     }
     let gas_for_wasm = total_gas - upfront_cost;
 
+    #[cfg(not(target_family = "wasm"))]
     let stylus_config = StylusConfig::new(params.version, params.max_stack_depth, params.ink_price);
 
     let target_addr = inputs.target_address;
@@ -1527,25 +1513,56 @@ where
             Err(abort)
         }
     };
-    // Stylus execution needs the native wasmer runtime; the wasm-side path
-    // arrives with the `programs` request loop (NIT-5603). Abort the block —
-    // executing a Stylus frame any other way would diverge.
     #[cfg(target_family = "wasm")]
     let run: Result<StylusRunOutput, StylusRunAbort> = {
-        // Consumed by the native arm.
-        let _ = (
-            calldata,
-            &fragment_reader,
-            evm_api,
-            evm_data,
-            stylus_config,
-            gas_for_wasm,
+        let program_params = arbos::programs::types::ProgParams {
+            version: params.version,
+            max_depth: params.max_stack_depth,
+            ink_price: params.ink_price,
+            debug_mode: false,
+        };
+        arb_stylus::prepare_program(
+            &module_hash.0,
+            &code_hash.0,
+            params.max_wasm_size,
+            params.page_limit,
+            false,
+            params.version,
+            || {
+                program_wasm(bytecode, &params, fragment_reader).unwrap_or_else(|err| {
+                    panic!(
+                        "failed to get wasm for program, program address: {target_addr}, err: {err}"
+                    )
+                })
+            },
         );
-        tracing::error!(target: "stylus", codehash = %code_hash, "Stylus execution unavailable on wasm");
-        write_pages(parent_open, pages.ever);
-        Err(StylusRunAbort::Fatal)
+        let mut evm_api = evm_api;
+        evm_api.set_pages(pages);
+        write_pages(pages.open, pages.ever);
+        let (gas_left, outcome) = arb_stylus::call_program_loop(
+            &module_hash.0,
+            calldata,
+            gas_for_wasm,
+            &evm_data,
+            &program_params,
+            &mut evm_api,
+        );
+        write_pages(parent_open, evm_api.pages_ever().max(pages.ever));
+        let (kind, output) = outcome.into_data();
+        match UserOutcome::from_u8(u8::from(kind)) {
+            Some(outcome) => Ok(StylusRunOutput {
+                output: output.into(),
+                outcome,
+                gas_left: gas_left.0,
+                sstore_refund: evm_api.sstore_refund(),
+            }),
+            None => {
+                tracing::error!(target: "stylus", codehash = %code_hash, status = u8::from(kind), "Stylus run aborted");
+                Err(StylusRunAbort::Fatal)
+            }
+        }
     };
-    let run = match run {
+    let mut run = match run {
         Ok(run) => run,
         Err(StylusRunAbort::Revert) => {
             return InterpreterResult::new(InstructionResult::Revert, Bytes::new(), zero_gas());
@@ -1558,6 +1575,9 @@ where
             );
         }
     };
+    if !matches!(run.outcome, UserOutcome::Success | UserOutcome::Revert) {
+        run.output = Bytes::new();
+    }
 
     let gas_left = if !run.output.is_empty()
         && arbos_version >= arb_chainspec::arbos_version::ARBOS_VERSION_STYLUS_FIXES
@@ -1577,20 +1597,6 @@ where
         gas_result.record_refund(run.sstore_refund);
     }
 
-    let consumed_gas_left = match run.outcome {
-        UserOutcome::OutOfInk | UserOutcome::OutOfStack => 0,
-        _ => gas_left,
-    };
-    // Gas forwarded to sub-calls is attributed by the callee frame, so exclude
-    // it from this frame's WasmComputation residual.
-    let mut program_multi_gas = run.multi_gas;
-    arbos::programs::attribute_wasm_computation(
-        &mut program_multi_gas,
-        total_gas.saturating_sub(run.sub_call_gas),
-        consumed_gas_left,
-    );
-    ctx.add_stylus_multi_gas(program_multi_gas);
-
     match run.outcome {
         UserOutcome::Success => {
             InterpreterResult::new(InstructionResult::Return, run.output, gas_result)
@@ -1607,6 +1613,10 @@ where
         UserOutcome::Failure => {
             InterpreterResult::new(InstructionResult::Revert, Bytes::new(), gas_result)
         }
+        UserOutcome::NativeStackOverflow => {
+            tracing::error!(target: "stylus", codehash = %code_hash, "unexpected native stack overflow");
+            InterpreterResult::new(InstructionResult::PrecompileError, Bytes::new(), zero_gas())
+        }
         UserOutcome::StorageCacheLimitExceeded => {
             // Go returns `ErrStorageCacheLimitExceeded`: a VM error, not a
             // revert — the frame consumes all forwarded gas. revm has no
@@ -1616,6 +1626,26 @@ where
             // future producer/RPC path must add the filtering side.
             InterpreterResult::new(InstructionResult::PrecompileError, Bytes::new(), zero_gas())
         }
+    }
+}
+
+/// The program's WASM as activation saw it.
+fn program_wasm(
+    bytecode: &[u8],
+    params: &StylusParams,
+    fragment_reader: impl FnMut(Address) -> Result<Vec<u8>, arb_stylus::StylusError>,
+) -> Result<Vec<u8>, arb_stylus::StylusError> {
+    // A root program's WASM is reconstructed from its fragments.
+    if arb_stylus::is_stylus_root(bytecode) {
+        arb_stylus::get_wasm_from_root(
+            bytecode,
+            params.max_wasm_size,
+            params.max_fragment_count,
+            false,
+            fragment_reader,
+        )
+    } else {
+        arb_stylus::decompress_wasm(bytecode)
     }
 }
 
@@ -1639,19 +1669,7 @@ fn load_module(
         return Ok(loaded);
     }
 
-    // A root program's WASM is reconstructed from its fragments.
-    let decompressed_result = if arb_stylus::is_stylus_root(bytecode) {
-        arb_stylus::get_wasm_from_root(
-            bytecode,
-            params.max_wasm_size,
-            params.max_fragment_count,
-            false,
-            fragment_reader,
-        )
-    } else {
-        arb_stylus::decompress_wasm(bytecode)
-    };
-    let decompressed = match decompressed_result {
+    let decompressed = match program_wasm(bytecode, params, fragment_reader) {
         Ok(w) => w,
         // A backing-store failure is an infrastructure error: abort rather
         // than revert, so a transient read error can't pass as a bad program.
@@ -1750,8 +1768,6 @@ fn run_program(
         output: instance.env().outs.clone().into(),
         gas_left: stylus_config.pricing.ink_to_gas(ink_left).0,
         sstore_refund: instance.env().evm_api.sstore_refund(),
-        multi_gas: instance.env().evm_api.multi_gas(),
-        sub_call_gas: instance.env().evm_api.sub_call_gas(),
     })
 }
 

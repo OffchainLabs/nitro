@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"unsafe"
 
-	"github.com/ethereum/go-ethereum/arbitrum/multigas"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/vm"
@@ -94,7 +93,7 @@ func activateProgram(
 		arbutil.SliceToUnsafePointer(errBuf),
 		uint32(len(errBuf)),
 	)
-	burner.Burn(multigas.ResourceKindComputation, gasSupplied-gasLeft)
+	burner.Burn(gasSupplied - gasLeft)
 	if errLen != 0 {
 		err := errors.New(string(errBuf[:errLen]))
 		return nil, err
@@ -202,8 +201,8 @@ func callProgram(
 	_ Program,
 ) ([]byte, error) {
 	reqHandler := newApiClosures(evm, tracingInfo, scope, memoryModel, runCtx, stylusParams)
-	gasLeft, retData, err := CallProgramLoop(moduleHash, calldata, scope.Contract.Gas.RegularGas, evmData, progParams, reqHandler)
-	scope.Contract.Gas.RegularGas = gasLeft
+	gasLeft, retData, err := CallProgramLoop(moduleHash, calldata, scope.Contract.Gas.ExecutionGas, evmData, progParams, reqHandler)
+	scope.Contract.Gas.ExecutionGas = gasLeft
 	return retData, err
 }
 

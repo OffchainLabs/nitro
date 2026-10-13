@@ -32,7 +32,6 @@ use arb_evm::{
     },
     build::is_block_gas_limit_reached,
     config::{ArbEvmConfig, arbos_version_from_mix_hash, monotonic_l1_block_number},
-    multi_gas::MultiGasInspector,
 };
 use arb_primitives::{ArbPrimitives, signed_tx::ArbTransactionSigned};
 use arb_rpc::block_producer::BlockProducer;
@@ -43,6 +42,7 @@ use arbos::{
     types::{MessageWithMetadata, parse_init_message},
 };
 use parking_lot::{Mutex, RwLock};
+use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use reth_chain_state::{CanonicalInMemoryState, ExecutedBlock, NewCanonicalChain};
 use reth_engine_tree::tree::EngineApiMetrics;
 use reth_evm::ConfigureEvm;
@@ -55,8 +55,11 @@ use reth_primitives_traits::{NodePrimitives, SealedHeader, logs_bloom};
 use reth_provider::{BlockNumReader, BlockReaderIdExt, HeaderProvider, StateProviderFactory};
 use reth_revm::database::StateProviderDatabase;
 use reth_storage_api::{StateProvider, StateProviderBox};
-use reth_trie_common::{HashedPostState, TrieInputSorted};
-use revm::database::{BundleState, StateBuilder};
+use reth_trie_common::{HashedPostState, TrieInputSorted, updates::TrieUpdates};
+use revm::{
+    database::{BundleState, StateBuilder},
+    inspector::NoOpInspector,
+};
 use revm_database::{CacheState, State, states::bundle_state::BundleRetention};
 use tracing::{debug, info, warn};
 
@@ -64,6 +67,7 @@ use crate::{
     chainspec::ArbChainSpec,
     flush::{FlushScheduler, read_dirty_pages_mb},
     genesis,
+    launcher::FLUSH_HANDLE,
     progress::ProgressCounters,
 };
 
@@ -131,8 +135,58 @@ struct ArbBlockProducerMetrics {
     state_root_overlay_duration_seconds: Histogram,
     /// Time spent advancing the execution and prestate caches.
     cache_update_duration_seconds: Histogram,
-    /// Time spent deriving the header, calculating body roots, and publishing canonical state.
+    /// Time spent deriving the header, calculating body roots, and sealing the block.
     post_processing_duration_seconds: Histogram,
+    /// Time spent making an executed block canonical and advancing producer caches.
+    commit_duration_seconds: Histogram,
+    /// Time the producer task waited for the next job after finishing the previous one.
+    idle_duration_seconds: Histogram,
+    /// Prefetched blocks committed without re-execution.
+    prefetched_blocks_committed_total: Counter,
+    /// Prefetched blocks discarded because the next message or head differed.
+    prefetched_blocks_discarded_total: Counter,
+}
+
+struct PendingBlock {
+    sealed_block: reth_primitives_traits::SealedBlock<Block<ArbTransactionSigned>>,
+    state_bundle: BundleState,
+    transaction_receipts: Vec<arb_primitives::ArbReceipt>,
+    total_gas_used: u64,
+    evm_execution_duration: std::time::Duration,
+    hashed_post_state: HashedPostState,
+    trie_updates: TrieUpdates,
+    accumulated_trie_input: Arc<TrieInputSorted>,
+    send_root: B256,
+    state_root: B256,
+    block_build_duration: std::time::Duration,
+}
+
+struct PrefetchedBlock {
+    message_index: u64,
+    message: MessageWithMetadata,
+    execution_result: Result<PendingBlock, BlockProducerError>,
+}
+
+enum ProducerJob {
+    Produce(Box<ProduceRequest>),
+    Reset {
+        target_block_number: u64,
+        result_sender: tokio::sync::oneshot::Sender<Result<(), BlockProducerError>>,
+    },
+    FlushForShutdown {
+        result_sender: tokio::sync::oneshot::Sender<Result<(), BlockProducerError>>,
+    },
+}
+
+struct ProduceRequest {
+    message_index: u64,
+    message: MessageWithMetadata,
+    next_message: Option<MessageWithMetadata>,
+    result_sender: tokio::sync::oneshot::Sender<Result<ProducedBlock, BlockProducerError>>,
+}
+
+fn producer_stopped() -> BlockProducerError {
+    BlockProducerError::Unexpected("block producer task stopped".into())
 }
 
 /// Block producer using reth's save_blocks(Full) for persistence.
@@ -141,13 +195,14 @@ pub struct ArbBlockProducer<Provider> {
     chain_spec: Arc<ArbChainSpec>,
     evm_config: ArbEvmConfig<ArbChainSpec>,
     in_memory_state: CanonicalInMemoryState<ArbPrimitives>,
-    head_block_num: AtomicU64,
+    head_block_number: AtomicU64,
     blocks_since_flush: AtomicU64,
     scheduler: Mutex<FlushScheduler>,
     accumulated_trie_input: Mutex<Arc<TrieInputSorted>>,
     flushing_trie_input: Mutex<Option<Arc<TrieInputSorted>>>,
     pending_flush: AtomicBool,
-    produce_lock: tokio::sync::Mutex<()>,
+    persistence_failed: AtomicBool,
+    shutting_down: AtomicBool,
     cached_init: Mutex<Option<arbos::types::ParsedInitMessage>>,
     /// Finality markers propagated by `nitroexecution_setFinalityData`.
     finality: Mutex<FinalityMarkers>,
@@ -159,6 +214,7 @@ pub struct ArbBlockProducer<Provider> {
     cached_execution: Mutex<Option<CachedExecution>>,
     cached_prestate: Mutex<Option<CachedPrestate>>,
     progress_counters: Arc<ProgressCounters>,
+    producer_job_sender: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<ProducerJob>>,
     metrics: ArbBlockProducerMetrics,
     engine_metrics: EngineApiMetrics,
 }
@@ -199,13 +255,14 @@ where
             chain_spec,
             evm_config,
             in_memory_state,
-            head_block_num: AtomicU64::new(head_block),
+            head_block_number: AtomicU64::new(head_block),
             blocks_since_flush: AtomicU64::new(0),
             scheduler: Mutex::new(FlushScheduler::new(flush_interval)),
             accumulated_trie_input: Mutex::new(Arc::new(TrieInputSorted::default())),
             flushing_trie_input: Mutex::new(None),
             pending_flush: AtomicBool::new(false),
-            produce_lock: tokio::sync::Mutex::new(()),
+            persistence_failed: AtomicBool::new(false),
+            shutting_down: AtomicBool::new(false),
             cached_init: Mutex::new(None),
             finality: Mutex::new(FinalityMarkers::default()),
             validated_watcher: Mutex::new(None),
@@ -213,6 +270,7 @@ where
             cross_block_cache_size,
             cached_execution: Mutex::new(None),
             cached_prestate: Mutex::new(None),
+            producer_job_sender: std::sync::OnceLock::new(),
             metrics: ArbBlockProducerMetrics::default(),
             engine_metrics: EngineApiMetrics::default(),
         };
@@ -316,7 +374,7 @@ where
 {
     /// Get the current head block number (includes in-memory buffered blocks).
     fn head_block_number(&self) -> Result<u64, BlockProducerError> {
-        let head = self.head_block_num.load(Ordering::SeqCst);
+        let head = self.head_block_number.load(Ordering::SeqCst);
         if head > 0 {
             Ok(head)
         } else {
@@ -336,13 +394,17 @@ where
             })
     }
 
-    fn drain_completed_flush(&self) -> bool {
-        if !self.pending_flush.load(Ordering::SeqCst) {
-            return false;
+    fn complete_flush(
+        &self,
+        result: crate::launcher::FlushResult,
+    ) -> Result<(), BlockProducerError> {
+        if result.count == 0 {
+            self.pending_flush.store(false, Ordering::SeqCst);
+            self.persistence_failed.store(true, Ordering::SeqCst);
+            return Err(BlockProducerError::Storage(
+                "background block flush failed".into(),
+            ));
         }
-        let Some(result) = crate::launcher::try_flush_result() else {
-            return false;
-        };
         self.in_memory_state
             .remove_persisted_blocks(result.last_num_hash);
         *self.flushing_trie_input.lock() = None;
@@ -381,10 +443,77 @@ where
             flush_interval_current,
             chain_len_unflushed,
         );
-        true
+        Ok(())
     }
 
-    async fn apply_backpressure(&self) {
+    fn ensure_running(&self) -> Result<(), BlockProducerError> {
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return Err(BlockProducerError::Unexpected(
+                "node is shutting down".into(),
+            ));
+        }
+        self.ensure_persistence_healthy()
+    }
+
+    fn ensure_persistence_healthy(&self) -> Result<(), BlockProducerError> {
+        if self.persistence_failed.load(Ordering::SeqCst) {
+            return Err(BlockProducerError::Storage(
+                "background block flush previously failed; restart required".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn await_pending_flush(&self) -> Result<(), BlockProducerError> {
+        let handle = FLUSH_HANDLE.get().ok_or_else(|| {
+            BlockProducerError::Storage("persistence worker is not initialized".into())
+        })?;
+        let Some(result) = handle.wait_result().await else {
+            self.pending_flush.store(false, Ordering::SeqCst);
+            self.persistence_failed.store(true, Ordering::SeqCst);
+            return Err(BlockProducerError::Storage(
+                "persistence worker stopped before flush".into(),
+            ));
+        };
+        self.complete_flush(result)
+    }
+
+    fn drain_completed_flush(&self) -> Result<bool, BlockProducerError> {
+        if !self.pending_flush.load(Ordering::SeqCst) {
+            return Ok(false);
+        }
+        let Some(result) = crate::launcher::try_flush_result() else {
+            return Ok(false);
+        };
+        self.complete_flush(result)?;
+        Ok(true)
+    }
+
+    pub(crate) async fn flush_for_shutdown(&self) -> Result<(), BlockProducerError> {
+        let (result_sender, result_receiver) = tokio::sync::oneshot::channel();
+        self.send_job(ProducerJob::FlushForShutdown { result_sender })?;
+        result_receiver.await.map_err(|_| producer_stopped())?
+    }
+
+    async fn flush_buffered_blocks(&self) -> Result<(), BlockProducerError> {
+        self.shutting_down.store(true, Ordering::SeqCst);
+        self.ensure_persistence_healthy()?;
+        loop {
+            if self.pending_flush.load(Ordering::SeqCst) {
+                self.await_pending_flush().await?;
+                continue;
+            }
+
+            let has_buffered_blocks = self.in_memory_state.head_state().is_some();
+            if !has_buffered_blocks {
+                return Ok(());
+            }
+
+            self.start_async_flush();
+        }
+    }
+
+    async fn apply_backpressure(&self) -> Result<(), BlockProducerError> {
         let chain_len = self
             .in_memory_state
             .head_state()
@@ -392,39 +521,13 @@ where
             .unwrap_or(0);
         let limit = max_inflight();
         if chain_len <= limit {
-            return;
+            return Ok(());
         }
         if !self.pending_flush.load(Ordering::SeqCst) {
             self.start_async_flush();
         }
         let start = std::time::Instant::now();
-        let notifier = crate::launcher::flush_notifier();
-        loop {
-            if let Some(n) = notifier.as_ref() {
-                // Register interest before checking, so notifications fired
-                // between the check and the await are not missed.
-                let notified = n.notified();
-                if self.drain_completed_flush() {
-                    break;
-                }
-                let waited = tokio::time::timeout(std::time::Duration::from_secs(30), notified)
-                    .await
-                    .is_ok();
-                if !waited {
-                    warn!(
-                        target: "block_producer",
-                        chain_len,
-                        waited_ms = start.elapsed().as_millis() as u64,
-                        "Backpressure: flush notification timed out, polling once"
-                    );
-                }
-            } else {
-                if self.drain_completed_flush() {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            }
-        }
+        self.await_pending_flush().await?;
         self.metrics
             .backpressure_stall_seconds
             .record(start.elapsed().as_secs_f64());
@@ -435,15 +538,277 @@ where
             waited_ms = start.elapsed().as_millis() as u64,
             "Backpressure: drained pending flush"
         );
+        Ok(())
     }
 
-    fn produce_block_with_execution(
+    fn check_next_message(&self, message_index: u64) -> Result<(), BlockProducerError> {
+        let head_block_number = self.head_block_number()?;
+        let expected_block = head_block_number + 1;
+        let actual_block = message_index;
+
+        if expected_block != actual_block {
+            return Err(BlockProducerError::Unexpected(format!(
+                "Expected block {expected_block} but got msg_idx {message_index} (block {actual_block})"
+            )));
+        }
+        Ok(())
+    }
+
+    fn parse_message(
+        &self,
+        message_index: u64,
+        message: &MessageWithMetadata,
+    ) -> Vec<ParsedTransaction> {
+        let chain_id = self.chain_spec.chain().id();
+
+        let message_parse_start = Instant::now();
+        let parsed_transactions = parse_l2_transactions(
+            message.message.header.kind,
+            message.message.header.poster,
+            &message.message.l2_msg,
+            message.message.header.request_id,
+            message.message.header.l1_base_fee,
+            chain_id,
+        )
+            .unwrap_or_else(|err| {
+                warn!(target: "block_producer", error=%err, "Error parsing L2 message, treating as empty");
+                vec![]
+            });
+        self.metrics
+            .message_parse_duration_seconds
+            .record(message_parse_start.elapsed().as_secs_f64());
+
+        debug!(
+            target: "block_producer",
+            msg_idx = message_index,
+            kind = message.message.header.kind,
+            num_txs = parsed_transactions.len(),
+            "Parsed L1 message"
+        );
+        parsed_transactions
+    }
+
+    pub(crate) fn spawn_producer_task(
+        self: &Arc<Self>,
+        task_executor: &reth_tasks::TaskExecutor,
+    ) -> Result<(), BlockProducerError> {
+        let (jobs, receiver) = tokio::sync::mpsc::unbounded_channel();
+        self.producer_job_sender.set(jobs).map_err(|_| {
+            BlockProducerError::Unexpected("block producer task already started".into())
+        })?;
+        task_executor.spawn_critical_blocking_task(
+            "block producer",
+            Self::run_producer_jobs(Arc::clone(self), receiver),
+        );
+        Ok(())
+    }
+
+    fn send_job(&self, job: ProducerJob) -> Result<(), BlockProducerError> {
+        self.producer_job_sender
+            .get()
+            .ok_or_else(producer_stopped)?
+            .send(job)
+            .map_err(|_| producer_stopped())
+    }
+
+    async fn run_producer_jobs(
+        producer: Arc<Self>,
+        mut jobs: tokio::sync::mpsc::UnboundedReceiver<ProducerJob>,
+    ) {
+        let mut prefetched = None;
+        let mut last_job_finished: Option<Instant> = None;
+        while let Some(job) = jobs.recv().await {
+            if let Some(finished) = last_job_finished {
+                producer
+                    .metrics
+                    .idle_duration_seconds
+                    .record(finished.elapsed().as_secs_f64());
+            }
+            prefetched = producer.run_job(job, prefetched.take()).await;
+            last_job_finished = Some(Instant::now());
+        }
+    }
+
+    async fn run_job(
+        &self,
+        job: ProducerJob,
+        prefetched: Option<PrefetchedBlock>,
+    ) -> Option<PrefetchedBlock> {
+        match job {
+            ProducerJob::Produce(request) => {
+                let ProduceRequest {
+                    message_index,
+                    message,
+                    next_message,
+                    result_sender,
+                } = *request;
+                let result = self
+                    .produce_with_prefetched(message_index, &message, prefetched)
+                    .await;
+                let produced = result.is_ok();
+                if result_sender.send(result).is_err() {
+                    warn!(target: "block_producer", message_index, "Block production request dropped before its result was delivered");
+                }
+                let next_message = next_message.filter(|_| produced)?;
+                self.prefetch(message_index + 1, next_message)
+            }
+            ProducerJob::Reset {
+                target_block_number,
+                result_sender,
+            } => {
+                if result_sender
+                    .send(self.reset_head(target_block_number).await)
+                    .is_err()
+                {
+                    warn!(target: "block_producer", target_block_number, "Reset request dropped before its result was delivered");
+                }
+                None
+            }
+            ProducerJob::FlushForShutdown { result_sender } => {
+                if result_sender
+                    .send(self.flush_buffered_blocks().await)
+                    .is_err()
+                {
+                    warn!(target: "block_producer", "Shutdown flush request dropped before its result was delivered");
+                }
+                None
+            }
+        }
+    }
+
+    fn prefetch(
+        &self,
+        message_index: u64,
+        message: MessageWithMetadata,
+    ) -> Option<PrefetchedBlock> {
+        let chain_len = self
+            .in_memory_state
+            .head_state()
+            .map(|state| state.chain().count())
+            .unwrap_or(0);
+        if chain_len >= max_inflight() || self.cached_init.lock().is_some() {
+            return None;
+        }
+        let execution_result = self.check_next_message(message_index).and_then(|()| {
+            let parsed_transactions = self.parse_message(message_index, &message);
+            self.execute_block(&message, parsed_transactions)
+        });
+        Some(PrefetchedBlock {
+            message_index,
+            message,
+            execution_result,
+        })
+    }
+
+    async fn produce_with_prefetched(
+        &self,
+        message_index: u64,
+        message: &MessageWithMetadata,
+        prefetched: Option<PrefetchedBlock>,
+    ) -> Result<ProducedBlock, BlockProducerError> {
+        self.ensure_running()?;
+        self.check_next_message(message_index)?;
+        if let Some(prefetched) = prefetched {
+            if prefetched.message_index == message_index
+                && prefetched.message == *message
+                && let Ok(pending) = prefetched.execution_result
+                && pending.sealed_block.parent_hash
+                    == self.parent_header(self.head_block_number()?)?.hash()
+            {
+                self.metrics.prefetched_blocks_committed_total.increment(1);
+                return self.commit_block(pending);
+            }
+            self.metrics.prefetched_blocks_discarded_total.increment(1);
+        }
+        let parsed_transactions = self.parse_message(message_index, message);
+        self.apply_backpressure().await?;
+        let pending = self.execute_block(message, parsed_transactions)?;
+        self.commit_block(pending)
+    }
+
+    async fn reset_head(&self, target_block_number: u64) -> Result<(), BlockProducerError> {
+        self.ensure_running()?;
+        let current = self.head_block_number.load(Ordering::SeqCst);
+        if target_block_number > current {
+            return Err(BlockProducerError::Unexpected(format!(
+                "reset target {target_block_number} > current head {current}"
+            )));
+        }
+        if target_block_number == current {
+            return Ok(());
+        }
+
+        let header = self
+            .provider
+            .sealed_header_by_number_or_tag(BlockNumberOrTag::Number(target_block_number))
+            .map_err(|err| BlockProducerError::StateAccess(err.to_string()))?
+            .ok_or_else(|| {
+                BlockProducerError::Unexpected(format!(
+                    "reset target block {target_block_number} not found"
+                ))
+            })?;
+
+        if self.pending_flush.load(Ordering::SeqCst) {
+            self.await_pending_flush().await?;
+        }
+
+        let mut old_blocks: Vec<ExecutedBlock<ArbPrimitives>> = Vec::new();
+        for block_number in (target_block_number + 1)..=current {
+            if let Some(state) = self.in_memory_state.state_by_number(block_number) {
+                old_blocks.push(state.block());
+            }
+        }
+
+        if !old_blocks.is_empty() {
+            self.in_memory_state.update_chain(NewCanonicalChain::Reorg {
+                new: Vec::new(),
+                old: old_blocks,
+            });
+        }
+
+        self.invalidate_execution_cache();
+        self.invalidate_cached_prestate();
+
+        self.in_memory_state.set_canonical_head(header.clone());
+
+        self.head_block_number
+            .store(target_block_number, Ordering::SeqCst);
+
+        if let Some(rx) = crate::launcher::start_unwind(target_block_number) {
+            match rx.recv() {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => {
+                    return Err(BlockProducerError::Storage(format!(
+                        "unwind above {target_block_number}: {err}"
+                    )));
+                }
+                Err(err) => {
+                    return Err(BlockProducerError::Storage(format!(
+                        "unwind channel closed: {err}"
+                    )));
+                }
+            }
+        }
+
+        *self.accumulated_trie_input.lock() = Arc::new(TrieInputSorted::default());
+
+        info!(
+            target: "block_producer",
+            target = target_block_number,
+            hash = %header.hash(),
+            old_count = current - target_block_number,
+            "reset head"
+        );
+        Ok(())
+    }
+
+    fn execute_block(
         &self,
         input: &MessageWithMetadata,
         parsed_txs: Vec<ParsedTransaction>,
-    ) -> Result<ProducedBlock, BlockProducerError> {
+    ) -> Result<PendingBlock, BlockProducerError> {
         let block_start = Instant::now();
-        self.drain_completed_flush();
+        self.drain_completed_flush()?;
         let preparation_start = Instant::now();
 
         let head_num = self.head_block_number()?;
@@ -577,25 +942,16 @@ where
             extra_data: exec_extra.into(),
         };
 
-        // Create the block executor via the factory. A multi-gas inspector is
-        // installed so the v60 multi-dimensional pricing backlog is driven by
-        // per-opcode resource attribution; it publishes each tx's multi-gas to
-        // the shared sink the executor reads.
-        let multi_gas_sink = arb_evm::multi_gas::MultiGasSink::default();
+        // Create the block executor via the factory.
         let evm = self
             .evm_config
             .block_executor_factory()
             .evm_factory()
-            .create_evm_with_inspector(
-                &mut db,
-                evm_env.clone(),
-                MultiGasInspector::with_sink(multi_gas_sink.clone()),
-            );
+            .create_evm(&mut db, evm_env.clone());
         let mut executor = self
             .evm_config
             .block_executor_factory()
             .create_arb_executor(evm, exec_ctx, chain_id);
-        executor.set_multi_gas_sink(multi_gas_sink);
         executor.arb_ctx.l2_block_number = l2_block_number;
         executor.arb_ctx.l1_block_number = block_l1_block_number;
 
@@ -676,7 +1032,6 @@ where
         // Warm sender caches in parallel; kinds with an embedded `from` are skipped.
         let sender_recovery_start = Instant::now();
         let pre_recovered: Vec<Option<ArbTransactionSigned>> = {
-            use rayon::prelude::*;
             parsed_txs
                 .par_iter()
                 .map(|parsed| match parsed {
@@ -708,7 +1063,8 @@ where
                         parent_arbos_version,
                         report,
                         &input.message,
-                    );
+                    )
+                    .map_err(|e| BlockProducerError::Parse(e.to_string()))?;
                     let transaction_start = Instant::now();
                     execute_and_commit_tx(&mut executor, &report_tx, "BatchPostingReport")?;
                     self.engine_metrics
@@ -857,7 +1213,7 @@ where
             .record(state_hashing_start.elapsed().as_secs_f64());
 
         let state_root_total_start = Instant::now();
-        let (state_root, trie_updates, state_root_duration) = {
+        let (state_root, trie_updates, state_root_duration, accumulated_trie_input) = {
             let acc_arc = self.accumulated_trie_input.lock().clone();
             let flushing_arc = self.flushing_trie_input.lock().clone();
 
@@ -905,13 +1261,13 @@ where
 
             let mut new_acc_nodes = (*acc_arc.nodes).clone();
             new_acc_nodes.extend_ref_and_sort(&updates.clone_into_sorted());
-            *self.accumulated_trie_input.lock() = Arc::new(TrieInputSorted::new(
+            let accumulated_trie_input = Arc::new(TrieInputSorted::new(
                 Arc::new(new_acc_nodes),
                 new_acc_state_arc,
                 Default::default(),
             ));
 
-            (root, updates, state_root_duration)
+            (root, updates, state_root_duration, accumulated_trie_input)
         };
         self.metrics.state_root_overlay_duration_seconds.record(
             state_root_total_start
@@ -1007,7 +1363,45 @@ where
         };
 
         let sealed = reth_primitives_traits::SealedBlock::seal_slow(block);
+        self.metrics
+            .post_processing_duration_seconds
+            .record(post_processing_start.elapsed().as_secs_f64());
+
+        let pending = PendingBlock {
+            sealed_block: sealed,
+            state_bundle: bundle,
+            transaction_receipts: receipts,
+            total_gas_used: gas_used,
+            evm_execution_duration: execution_duration,
+            hashed_post_state: hashed_state,
+            trie_updates,
+            accumulated_trie_input,
+            send_root,
+            state_root,
+            block_build_duration: block_start.elapsed(),
+        };
+        Ok(pending)
+    }
+
+    fn commit_block(&self, pending: PendingBlock) -> Result<ProducedBlock, BlockProducerError> {
+        let commit_start = Instant::now();
+        let PendingBlock {
+            sealed_block: sealed,
+            state_bundle: bundle,
+            transaction_receipts: receipts,
+            total_gas_used: gas_used,
+            evm_execution_duration: execution_duration,
+            hashed_post_state: hashed_state,
+            trie_updates,
+            accumulated_trie_input,
+            send_root,
+            state_root,
+            block_build_duration,
+        } = pending;
         let block_hash = sealed.hash();
+        let l2_block_number = sealed.number();
+
+        *self.accumulated_trie_input.lock() = accumulated_trie_input;
 
         let cache_update_start = Instant::now();
         self.advance_execution_cache(block_hash, &bundle);
@@ -1057,14 +1451,9 @@ where
             let sealed_header = SealedHeader::new(sealed.header().clone(), sealed.hash());
             self.in_memory_state.set_canonical_head(sealed_header);
         }
-        let post_processing_duration = post_processing_start
-            .elapsed()
-            .saturating_sub(cache_update_duration);
-        self.metrics
-            .post_processing_duration_seconds
-            .record(post_processing_duration.as_secs_f64());
 
-        self.head_block_num.store(l2_block_number, Ordering::SeqCst);
+        self.head_block_number
+            .store(l2_block_number, Ordering::SeqCst);
 
         let num_txs = sealed.body().transactions.len();
         // Update block producer metrics.
@@ -1096,11 +1485,14 @@ where
         self.progress_counters
             .record_block(l2_block_number, num_txs as u64, gas_used);
 
-        let block_duration = block_start.elapsed().as_secs_f64();
+        let commit_duration = commit_start.elapsed();
+        self.metrics
+            .commit_duration_seconds
+            .record(commit_duration.as_secs_f64());
         self.engine_metrics
             .block_validation
             .total_duration
-            .record(block_duration);
+            .record((block_build_duration + commit_duration).as_secs_f64());
 
         Ok(ProducedBlock {
             block_hash,
@@ -1176,146 +1568,27 @@ where
 
     async fn produce_block(
         &self,
-        msg_idx: u64,
-        input: MessageWithMetadata,
+        message_index: u64,
+        message: MessageWithMetadata,
+        next_message: Option<MessageWithMetadata>,
     ) -> Result<ProducedBlock, BlockProducerError> {
-        let _lock = self.produce_lock.lock().await;
-
-        // Validate that this message is the next expected one.
-        let head_num = self.head_block_number()?;
-        let expected_block = head_num + 1;
-        let actual_block = msg_idx;
-
-        if expected_block != actual_block {
-            return Err(BlockProducerError::Unexpected(format!(
-                "Expected block {expected_block} but got msg_idx {msg_idx} (block {actual_block})"
-            )));
-        }
-
-        // Parse L2 transactions from the message.
-        let chain_id = self.chain_spec.chain().id();
-
-        let message_parse_start = Instant::now();
-        let parsed_txs = parse_l2_transactions(
-            input.message.header.kind,
-            input.message.header.poster,
-            &input.message.l2_msg,
-            input.message.header.request_id,
-            input.message.header.l1_base_fee,
-            chain_id,
-        )
-            .unwrap_or_else(|err| {
-                warn!(target: "block_producer", error=%err, "Error parsing L2 message, treating as empty");
-                vec![]
-            });
-        self.metrics
-            .message_parse_duration_seconds
-            .record(message_parse_start.elapsed().as_secs_f64());
-
-        debug!(
-            target: "block_producer",
-            msg_idx,
-            kind = input.message.header.kind,
-            num_txs = parsed_txs.len(),
-            "Parsed L1 message"
-        );
-
-        self.apply_backpressure().await;
-        self.produce_block_with_execution(&input, parsed_txs)
+        let (result_sender, result_receiver) = tokio::sync::oneshot::channel();
+        self.send_job(ProducerJob::Produce(Box::new(ProduceRequest {
+            message_index,
+            message,
+            next_message,
+            result_sender,
+        })))?;
+        result_receiver.await.map_err(|_| producer_stopped())?
     }
 
     async fn reset_to_block(&self, target_block_number: u64) -> Result<(), BlockProducerError> {
-        let _lock = self.produce_lock.lock().await;
-        let current = self.head_block_num.load(Ordering::SeqCst);
-        if target_block_number > current {
-            return Err(BlockProducerError::Unexpected(format!(
-                "reset target {target_block_number} > current head {current}"
-            )));
-        }
-        if target_block_number == current {
-            return Ok(());
-        }
-
-        let header = self
-            .provider
-            .sealed_header_by_number_or_tag(BlockNumberOrTag::Number(target_block_number))
-            .map_err(|e| BlockProducerError::StateAccess(e.to_string()))?
-            .ok_or_else(|| {
-                BlockProducerError::Unexpected(format!(
-                    "reset target block {target_block_number} not found"
-                ))
-            })?;
-
-        // Drain any in-flight flush before unwinding so disk state is consistent.
-        if self.pending_flush.load(Ordering::SeqCst)
-            && let Some(result) = crate::launcher::try_flush_result()
-        {
-            self.in_memory_state
-                .remove_persisted_blocks(result.last_num_hash);
-            *self.flushing_trie_input.lock() = None;
-            self.pending_flush.store(false, Ordering::SeqCst);
-        }
-
-        // Walk blocks above target in the in-memory state and gather
-        // them as "old" for a reorg. Without them, the canonical head
-        // points at the truncated block but consumers still see the
-        // stale blocks in memory.
-        let mut old_blocks: Vec<ExecutedBlock<ArbPrimitives>> = Vec::new();
-        for bn in (target_block_number + 1)..=current {
-            if let Some(state) = self.in_memory_state.state_by_number(bn) {
-                old_blocks.push(state.block());
-            }
-        }
-
-        // Reorg with no new blocks => pure rollback.
-        if !old_blocks.is_empty() {
-            self.in_memory_state.update_chain(NewCanonicalChain::Reorg {
-                new: Vec::new(),
-                old: old_blocks,
-            });
-        }
-
-        self.invalidate_execution_cache();
-        self.invalidate_cached_prestate();
-
-        // Anchor the canonical head at the rolled-back block so RPC
-        // queries like eth_blockNumber return the correct value.
-        self.in_memory_state.set_canonical_head(header.clone());
-
-        // Reset the block producer's counter so the next digestMessage
-        // extends from the new head.
-        self.head_block_num
-            .store(target_block_number, Ordering::SeqCst);
-
-        // Also remove persisted blocks above target from disk. The worker
-        // thread runs this serially with flushes to avoid races.
-        if let Some(rx) = crate::launcher::start_unwind(target_block_number) {
-            match rx.recv() {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => {
-                    return Err(BlockProducerError::Storage(format!(
-                        "unwind above {target_block_number}: {e}"
-                    )));
-                }
-                Err(e) => {
-                    return Err(BlockProducerError::Storage(format!(
-                        "unwind channel closed: {e}"
-                    )));
-                }
-            }
-        }
-
-        // Invalidate any trie-input carrying the now-removed blocks.
-        *self.accumulated_trie_input.lock() = Arc::new(TrieInputSorted::default());
-
-        info!(
-            target: "block_producer",
-            target = target_block_number,
-            hash = %header.hash(),
-            old_count = current - target_block_number,
-            "reset head"
-        );
-        Ok(())
+        let (result_sender, result_receiver) = tokio::sync::oneshot::channel();
+        self.send_job(ProducerJob::Reset {
+            target_block_number,
+            result_sender,
+        })?;
+        result_receiver.await.map_err(|_| producer_stopped())?
     }
 
     fn set_finality(
@@ -1395,7 +1668,7 @@ fn derive_header_info_from_state(
 fn drain_scheduled_txs<'a>(
     executor: &mut ArbBlockExecutor<
         'a,
-        ArbEvm<&mut State<StateProviderDatabase<&(dyn StateProvider + Send)>>, MultiGasInspector>,
+        ArbEvm<&mut State<StateProviderDatabase<&(dyn StateProvider + Send)>>, NoOpInspector>,
         &'a Arc<ArbChainSpec>,
         &'a ArbReceiptBuilder,
     >,

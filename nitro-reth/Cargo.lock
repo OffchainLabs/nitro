@@ -1044,9 +1044,10 @@ dependencies = [
  "alloy-consensus",
  "alloy-primitives",
  "alloy-rlp",
+ "alloy-rpc-types-eth",
  "alloy-trie",
+ "arb-da-provider",
  "arb-wavmio",
- "mel0-chain-storage",
  "revm",
  "thiserror 2.0.18",
 ]
@@ -1140,7 +1141,6 @@ dependencies = [
  "alloy-eips",
  "alloy-evm",
  "alloy-primitives",
- "alloy-rlp",
  "arb-alloy-consensus",
  "arb-chain-state",
  "arb-context",
@@ -1151,7 +1151,6 @@ dependencies = [
  "arb-test-utils",
  "arbos",
  "k256",
- "mel0-chain-storage",
  "reth-chainspec",
  "reth-db-api",
  "reth-evm",
@@ -1198,21 +1197,23 @@ dependencies = [
 ]
 
 [[package]]
-name = "arb-math"
-version = "0.1.5"
-
-[[package]]
-name = "arb-mel"
+name = "arb-inbox"
 version = "0.1.5"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
  "arb-da-provider",
+ "arbos-types",
  "brotli 0.1.0",
+ "num_enum",
  "thiserror 2.0.18",
  "tokio",
  "tracing",
 ]
+
+[[package]]
+name = "arb-math"
+version = "0.1.5"
 
 [[package]]
 name = "arb-node"
@@ -1223,11 +1224,14 @@ dependencies = [
  "alloy-evm",
  "alloy-genesis",
  "alloy-primitives",
+ "alloy-provider",
  "alloy-rpc-types-engine",
  "alloy-rpc-types-eth",
+ "alloy-sol-types",
  "arb-chainspec",
  "arb-errors",
  "arb-evm",
+ "arb-parent-chain-client",
  "arb-payload",
  "arb-primitives",
  "arb-rpc",
@@ -1380,12 +1384,17 @@ dependencies = [
  "alloy-consensus",
  "alloy-primitives",
  "arb-crypto",
+ "arb-da-provider",
+ "arb-inbox",
  "arb-replay-abi",
  "arb-stylus",
  "arb-wavmio",
  "arbos",
+ "arbos-types",
+ "arbutil",
  "brotli 0.1.0",
  "caller-env",
+ "tokio",
  "wasmer",
  "wat",
 ]
@@ -1411,6 +1420,7 @@ dependencies = [
  "reth-chainspec",
  "reth-cli",
  "reth-cli-commands",
+ "reth-cli-runner",
  "reth-cli-util",
  "reth-config",
  "reth-consensus",
@@ -1651,6 +1661,7 @@ version = "0.1.5"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
+ "tracing",
 ]
 
 [[package]]
@@ -6236,9 +6247,9 @@ dependencies = [
  "alloy-consensus",
  "alloy-primitives",
  "alloy-rlp",
- "alloy-rpc-types-eth",
  "alloy-trie",
- "arb-da-provider",
+ "arb-chain-state",
+ "arbos-types",
  "thiserror 2.0.18",
 ]
 
@@ -6255,6 +6266,7 @@ dependencies = [
  "alloy-rpc-types-eth",
  "alloy-transport",
  "alloy-trie",
+ "arb-chain-state",
  "async-trait",
  "mel0-chain-storage",
  "serde_json",

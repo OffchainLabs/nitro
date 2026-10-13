@@ -19,6 +19,9 @@ on:
       reth_only:
         description: 'True if only Nitro Reth and changelog files changed.'
         value: ${{ jobs.changes.outputs.reth_only }}
+      nitro_reth_bench_changed:
+        description: 'True if files that can move the nitro-reth PR benchmark changed.'
+        value: ${{ jobs.changes.outputs.nitro_reth_bench_changed }}
 
 permissions:
   contents: read
@@ -34,6 +37,7 @@ jobs:
       code_changed: ${{ steps.changed.outputs.code_any_changed == 'true' || steps.gitlinks.outputs.any_changed == 'true' }}
       nitro_reth_changed: ${{ steps.changed.outputs.nitro_reth_any_changed }}
       reth_only: ${{ steps.changed.outputs.nitro_reth_any_changed == 'true' && steps.changed.outputs.code_any_changed != 'true' && steps.gitlinks.outputs.any_changed != 'true' }}
+      nitro_reth_bench_changed: ${{ steps.changed.outputs.nitro_reth_bench_any_changed }}
 
     steps:
       - name: Checkout
@@ -77,6 +81,16 @@ jobs:
               - 'crates/caller-env/**'
               - 'crates/prover/**'
               - 'crates/tools/wasmer/**'
+            nitro_reth_bench:
+              - 'nitro-reth/crates/**'
+              - 'nitro-reth/bin/**'
+              - 'nitro-reth/Cargo.toml'
+              - 'nitro-reth/Cargo.lock'
+              - 'nitro-reth/bench/corpus/**'
+              - 'nitro-reth/genesis/**'
+              - '.github/workflows/_nitro-reth-bench-pr.yml'
+              - '.github/workflows/_nitro-reth-build-release.yml'
+              - '.github/workflows/_nitro-reth-release.yml'
             changelog:
               - 'changelog/**.md'
             code:

@@ -36,8 +36,9 @@ pub trait BlockProducer: Send + Sync + 'static {
     /// 6. Return the block hash and send root
     async fn produce_block(
         &self,
-        msg_idx: u64,
-        input: MessageWithMetadata,
+        message_index: u64,
+        message: MessageWithMetadata,
+        next_message: Option<MessageWithMetadata>,
     ) -> Result<ProducedBlock, BlockProducerError>;
 
     /// Reset the canonical chain head to the given block number.

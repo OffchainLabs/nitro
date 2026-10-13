@@ -454,7 +454,7 @@ func TestRecordBlockSdkStorage(t *testing.T) {
 	defer cleanup()
 
 	// sdk-storage mirrors the Solidity SdkStorage contract's ABI, so it is
-	// driven with that contract's calldata (see testSdkStorage).
+	// driven with that contract's calldata, as system_tests/v2/stylus's ProgramSdkStorage is.
 	program := deployWasm(t, builder.ctx, auth, builder.L2.Client, rustFile("sdk-storage"))
 	populate := crypto.Keccak256([]byte("populate()"))[:4]
 	sendRecord(t, builder, prepareTo(builder, program, 1e9, nil, populate))
@@ -518,5 +518,17 @@ func multicallAppendClearCache(args []byte) []byte {
 	args[0] += 1
 	args = binary.BigEndian.AppendUint32(args, 1) // length
 	args = append(args, action)
+	return args
+}
+
+func multicallAppendLoad(args []byte, key common.Hash, emitLog bool) []byte {
+	var action byte = 0x11
+	if emitLog {
+		action |= 0x08
+	}
+	args[0] += 1
+	args = binary.BigEndian.AppendUint32(args, 1+32) // length
+	args = append(args, action)
+	args = append(args, key.Bytes()...)
 	return args
 }

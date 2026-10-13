@@ -10,7 +10,6 @@ import (
 	"github.com/holiman/uint256"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ethereum/go-ethereum/arbitrum/multigas"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/tracing"
@@ -36,301 +35,200 @@ func newMockEVMForTestingWithBaseFee(baseFee *big.Int) *vm.EVM {
 	return evm
 }
 
-func TestStartTxHookReturnsMultigas(t *testing.T) {
-	const plentyOfGas = 13_000_000_000_000 // comfortably > 12.9T posterGas
+// The ArbOS 60 multi-gas refund pays back the gas priced at the block base fee
+// minus the same gas priced at the state base fee, which the start-of-block
+// internal tx has already advanced to the next block's value.
+func TestEndTxHookMultiGasRefundArbOS60(t *testing.T) {
+	const gasLimit uint64 = 1_000_000
+	from := common.HexToAddress("0x1234")
+	blockBaseFee := big.NewInt(2 * l2pricing.InitialBaseFeeWei)
+	stateBaseFee := big.NewInt(l2pricing.InitialBaseFeeWei)
 
 	testCases := []struct {
-		name         string
-		gasRemaining uint64
-		expectErr    error
-		expectZeroMG bool
+		name                string
+		arbosVersion        uint64
+		gasLeft             uint64
+		gasUsedBeforeRefund uint64
+		gasRefund           uint64
+		unattributedGas     uint64
+		expectedTotal       uint64
 	}{
 		{
-			name:         "gasRemaining < gasNeededToStartEVM",
-			gasRemaining: 1,
-			expectErr:    core.ErrIntrinsicGas,
-			expectZeroMG: true,
+			name:                "no evm refund",
+			arbosVersion:        params.ArbosVersion_60,
+			gasLeft:             0,
+			gasUsedBeforeRefund: gasLimit,
+			expectedTotal:       gasLimit,
 		},
 		{
-			name:         "charge posterGas",
-			gasRemaining: plentyOfGas,
-			expectErr:    nil,
-			expectZeroMG: false,
+			name:                "evm refund",
+			arbosVersion:        params.ArbosVersion_60,
+			gasLeft:             100_000,
+			gasUsedBeforeRefund: gasLimit,
+			gasRefund:           100_000,
+			expectedTotal:       gasLimit,
+		},
+		{
+			name:                "calldata floor",
+			arbosVersion:        params.ArbosVersion_60,
+			gasLeft:             gasLimit - 500_000,
+			gasUsedBeforeRefund: 550_000,
+			gasRefund:           100_000,
+			expectedTotal:       600_000,
+		},
+		{
+			name:                "unattributed stylus gas",
+			arbosVersion:        params.ArbosVersion_60,
+			gasLeft:             0,
+			gasUsedBeforeRefund: gasLimit,
+			unattributedGas:     200_000,
+			expectedTotal:       gasLimit - 200_000,
+		},
+		{
+			name:                "no refund at ArbOS 61",
+			arbosVersion:        params.ArbosVersion_61,
+			gasLeft:             0,
+			gasUsedBeforeRefund: gasLimit,
 		},
 	}
 
-	for _, c := range testCases {
-		t.Run(c.name, func(t *testing.T) {
-			// Base fee > 0 to enable L1-charging branch when not skipping
-			evm := newMockEVMForTestingWithBaseFee(big.NewInt(1))
-
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			evm := newMockEVMForTestingWithBaseFee(blockBaseFee)
 			msg := &core.Message{
 				TxRunContext: core.NewMessageReplayContext(),
-				GasTipCap:    uint256.NewInt(1),
+				From:         from,
+				GasLimit:     gasLimit,
+				GasPrice:     uint256.NewInt(0),
 				GasFeeCap:    uint256.NewInt(1),
+				GasTipCap:    uint256.NewInt(0),
 			}
-
 			txProcessor := NewTxProcessor(evm, msg)
+			txProcessor.PosterFee = big.NewInt(0)
+			pricing := txProcessor.state.L2PricingState()
+			pricing.ArbosVersion = tc.arbosVersion
+			require.NoError(t, pricing.SetBaseFeeWei(stateBaseFee))
 
-			gasRem := c.gasRemaining
-			_, mg, err := txProcessor.GasChargingHook(&gasRem, 0)
+			txProcessor.stylusCallDepth = 1
+			txProcessor.RecordMultiGasUnattributedGas(tc.unattributedGas)
+			txProcessor.stylusCallDepth = 2
+			txProcessor.RecordMultiGasUnattributedGas(999_999)
+			txProcessor.stylusCallDepth = 0
 
-			require.Equal(t, c.expectErr, err, "GasChargingHook error mismatch")
+			require.True(t, evm.StateDB.GetBalance(from).IsZero())
+			txProcessor.EndTxHook(tc.gasLeft, tc.gasUsedBeforeRefund, tc.gasRefund, true)
 
-			if c.expectZeroMG {
-				require.Equal(t, multigas.ZeroGas(), mg, "expected ZeroGas for this case")
-			} else {
-				require.Greater(t, mg.Get(multigas.ResourceKindSingleDim), uint64(0), "expected SingleDim > 0")
+			gasUsed := gasLimit - tc.gasLeft
+			expectedRefund := new(big.Int).Sub(
+				arbmath.BigMulByUint(blockBaseFee, gasUsed),
+				arbmath.BigMulByUint(stateBaseFee, tc.expectedTotal),
+			)
+			if tc.arbosVersion != params.ArbosVersion_60 {
+				expectedRefund = common.Big0
 			}
+			require.Equal(t, expectedRefund.String(), evm.StateDB.GetBalance(from).ToBig().String())
 		})
 	}
 }
 
-func TestEndTxHookMultiGasRefundNormalTx(t *testing.T) {
-	const gasLimit uint64 = 1000000
-	const gasLeft uint64 = 0
-	from := common.HexToAddress("0x1234")
-
-	evm := newMockEVMForTestingWithBaseFee(big.NewInt(l2pricing.InitialBaseFeeWei))
-
-	msg := &core.Message{
-		TxRunContext: core.NewMessageReplayContext(),
-		From:         from,
-		GasLimit:     gasLimit,
-		GasPrice:     uint256.NewInt(0),
-		GasFeeCap:    uint256.NewInt(1),
-		GasTipCap:    uint256.NewInt(0),
-	}
-
-	txProcessor := NewTxProcessor(evm, msg)
-	txProcessor.PosterFee = big.NewInt(0)
-
-	initialBalance := evm.StateDB.GetBalance(from)
-	require.True(t, initialBalance.IsZero())
-
-	gasUsed := gasLimit - gasLeft
-
-	// Distribute used gas equally between computation and storage access read.
-	usedMultiGas := multigas.MultiGasFromPairs(
-		multigas.Pair{Kind: multigas.ResourceKindComputation, Amount: gasUsed / 2},
-		multigas.Pair{Kind: multigas.ResourceKindStorageAccessRead, Amount: gasUsed / 2},
-	)
-
-	// Set up multi-gas constraints and spin model to produce different multi-dimensional cost.
-	txProcessor.state.L2PricingState().ArbosVersion = params.ArbosVersion_MultiGasConstraintsVersion
-
-	Require(t, txProcessor.state.L2PricingState().AddMultiGasConstraint(
-		100000,
-		10,
-		200000000000,
-		map[uint8]uint64{
-			uint8(multigas.ResourceKindComputation):   1,
-			uint8(multigas.ResourceKindStorageGrowth): 10,
-		},
-	))
-	txProcessor.state.L2PricingState().UpdatePricingModel(100)
-	err := txProcessor.state.L2PricingState().CommitMultiGasFees()
-	require.NoError(t, err)
-
-	baseFee, err := txProcessor.state.L2PricingState().BaseFeeWei()
-	require.NoError(t, err)
-
-	// Align the EVM block basefee with the pricing state's min basefee.
-	evm.Context.BaseFee = new(big.Int).Set(baseFee)
-
-	singleGasCost := new(big.Int).Mul(baseFee, new(big.Int).SetUint64(gasUsed))
-
-	multiDimensionalCost, err := txProcessor.state.L2PricingState().MultiDimensionalPriceForRefund(usedMultiGas, baseFee)
-	require.NoError(t, err)
-
-	expectedRefund := new(big.Int).Sub(singleGasCost, multiDimensionalCost)
-	require.True(t, expectedRefund.Sign() > 0, "expected refund to be positive", expectedRefund)
-
-	txProcessor.EndTxHook(gasLeft, usedMultiGas, true)
-
-	finalBalance := evm.StateDB.GetBalance(from)
-	require.True(
-		t,
-		arbmath.BigEquals(expectedRefund, finalBalance.ToBig()),
-		"unexpected multi-gas refund amount to sender: got %v, want %v",
-		finalBalance.ToBig(),
-		expectedRefund,
-	)
-}
-
-func TestEndTxHookMultiGasRefundRetryableTx(t *testing.T) {
+// A retryable redeem pays the ArbOS 60 multi-gas refund out of the network fee
+// account, to RefundTo up to what is left of MaxRefund after the gas charge, and
+// the remainder to From. Gas estimation prices the redeem at a GasFeeCap that
+// differs from the block base fee and gets no refund.
+func TestEndTxHookMultiGasRefundRetryableTxArbOS60(t *testing.T) {
 	const gasLimit uint64 = 1_000_000
-	const gasLeft uint64 = 0
-
 	from := common.HexToAddress("0x1111")
 	refundTo := common.HexToAddress("0x2222")
+	blockBaseFee := big.NewInt(2 * l2pricing.InitialBaseFeeWei)
+	stateBaseFee := big.NewInt(l2pricing.InitialBaseFeeWei)
+	singleGasCost := arbmath.BigMulByUint(blockBaseFee, gasLimit)
+	fullRefund := arbmath.BigMulByUint(arbmath.BigSub(blockBaseFee, stateBaseFee), gasLimit)
+	halfRefund := arbmath.BigDivByUint(fullRefund, 2)
 
-	evm := newMockEVMForTestingWithBaseFee(big.NewInt(l2pricing.InitialBaseFeeWei))
-
-	msg := &core.Message{
-		TxRunContext: core.NewMessageReplayContext(),
-		From:         from,
-		GasLimit:     gasLimit,
-		GasPrice:     uint256.NewInt(0),
-		GasFeeCap:    uint256.NewInt(1),
-		GasTipCap:    uint256.NewInt(0),
-	}
-
-	txProcessor := NewTxProcessor(evm, msg)
-	txProcessor.PosterFee = big.NewInt(0)
-
-	require.True(t, evm.StateDB.GetBalance(from).IsZero())
-	require.True(t, evm.StateDB.GetBalance(refundTo).IsZero())
-
-	gasUsed := gasLimit - gasLeft
-	usedMultiGas := multigas.MultiGasFromPairs(
-		multigas.Pair{Kind: multigas.ResourceKindComputation, Amount: gasUsed / 2},
-		multigas.Pair{Kind: multigas.ResourceKindStorageAccessRead, Amount: gasUsed / 2},
-	)
-
-	// Set up multi-gas constraints and spin model to produce a different multi-dimensional cost.
-	pricing := txProcessor.state.L2PricingState()
-	pricing.ArbosVersion = params.ArbosVersion_MultiGasConstraintsVersion
-
-	Require(t, pricing.AddMultiGasConstraint(
-		100000,
-		10,
-		200000000000,
-		map[uint8]uint64{
-			uint8(multigas.ResourceKindComputation):   1,
-			uint8(multigas.ResourceKindStorageGrowth): 10,
+	testCases := []struct {
+		name             string
+		arbosVersion     uint64
+		runCtx           *core.MessageRunContext
+		gasFeeCap        *big.Int
+		maxRefund        *big.Int
+		expectedRefundTo *big.Int
+		expectedFrom     *big.Int
+	}{
+		{
+			name:             "refund within max refund",
+			arbosVersion:     params.ArbosVersion_60,
+			runCtx:           core.NewMessageReplayContext(),
+			gasFeeCap:        blockBaseFee,
+			maxRefund:        arbmath.BigAdd(singleGasCost, fullRefund),
+			expectedRefundTo: fullRefund,
+			expectedFrom:     common.Big0,
 		},
-	))
-	pricing.UpdatePricingModel(100)
-	err := txProcessor.state.L2PricingState().CommitMultiGasFees()
-	require.NoError(t, err)
-
-	baseFee, err := pricing.BaseFeeWei()
-	require.NoError(t, err)
-
-	// Align the EVM block basefee with the pricing state's base fee.
-	evm.Context.BaseFee = new(big.Int).Set(baseFee)
-
-	// For retryables, simple gas price is GasFeeCap. Use the same as BaseFeeWei.
-	gasFeeCap := new(big.Int).Set(baseFee)
-	simpleGasCost := new(big.Int).Mul(gasFeeCap, new(big.Int).SetUint64(gasUsed))
-
-	multiDimensionalCost, err := pricing.MultiDimensionalPriceForRefund(usedMultiGas, baseFee)
-	require.NoError(t, err)
-
-	expectedRefund := new(big.Int).Sub(simpleGasCost, multiDimensionalCost)
-	require.True(t, expectedRefund.Sign() > 0, "expected refund to be positive", expectedRefund)
-
-	// Big MaxRefund so the full multi-gas refund can go to RefundTo.
-	maxRefund := new(big.Int).Mul(expectedRefund, big.NewInt(10))
-
-	inner := &types.ArbitrumRetryTx{
-		From:                from,
-		RefundTo:            refundTo,
-		GasFeeCap:           gasFeeCap,
-		SubmissionFeeRefund: big.NewInt(0),
-		MaxRefund:           maxRefund,
-		Value:               big.NewInt(0),
-		TicketId:            common.HexToHash("0x01"),
-	}
-	retryTx := types.NewTx(inner)
-	msg.Tx = retryTx
-
-	// Pre-fund network fee account so refund(...) can pay the user.
-	networkFeeAccount, err := txProcessor.state.NetworkFeeAccount()
-	require.NoError(t, err)
-
-	util.MintBalance(
-		&networkFeeAccount,
-		new(big.Int).Mul(expectedRefund, big.NewInt(2)), // plenty
-		evm,
-		util.TracingAfterEVM,
-		tracing.BalanceIncreaseNetworkFee,
-	)
-
-	refundToBefore := evm.StateDB.GetBalance(refundTo).ToBig()
-	fromBefore := evm.StateDB.GetBalance(from).ToBig()
-
-	// Retryable path check
-	txProcessor.EndTxHook(gasLeft, usedMultiGas, true)
-
-	refundToAfter := evm.StateDB.GetBalance(refundTo).ToBig()
-	fromAfter := evm.StateDB.GetBalance(from).ToBig()
-
-	refundToDelta := new(big.Int).Sub(refundToAfter, refundToBefore)
-	fromDelta := new(big.Int).Sub(fromAfter, fromBefore)
-
-	// Expect:
-	// - SubmissionFeeRefund = 0
-	// - gasLeft = 0 => gasRefund = 0
-	// - MaxRefund is large enough, so the entire multi-gas refund goes to RefundTo, none to From.
-	require.True(t, fromDelta.Sign() == 0, "expected no refund to From, got %v", fromDelta)
-	require.True(
-		t,
-		arbmath.BigEquals(expectedRefund, refundToDelta),
-		"unexpected multi-gas refund to RefundTo: got %v, want %v",
-		refundToDelta,
-		expectedRefund,
-	)
-}
-
-// TestEndTxHookMultiGasRefundWithEVMRefundCredit verifies that the EndTxHook doesn't give extra refunds when the EVM
-// refunds are greater than the multi-dimensional one.
-// The EVM refunds are given back to the user before EndTxHook is called, in stateTransition.returnGas().
-func TestEndTxHookMultiGasRefundWithEVMRefundCredit(t *testing.T) {
-	const gasLimit uint64 = 1_000_000
-	const evmRefundCredit uint64 = 200_000 // EIP-3529 cap
-	const gasLeft uint64 = evmRefundCredit
-	from := common.HexToAddress("0x1234")
-
-	evm := newMockEVMForTestingWithBaseFee(big.NewInt(l2pricing.InitialBaseFeeWei))
-
-	msg := &core.Message{
-		TxRunContext: core.NewMessageReplayContext(),
-		From:         from,
-		GasLimit:     gasLimit,
-		GasPrice:     uint256.NewInt(0),
-		GasFeeCap:    uint256.NewInt(1),
-		GasTipCap:    uint256.NewInt(0),
-	}
-
-	txProcessor := NewTxProcessor(evm, msg)
-	txProcessor.PosterFee = big.NewInt(0)
-
-	pricing := txProcessor.state.L2PricingState()
-	pricing.ArbosVersion = params.ArbosVersion_MultiGasRefundFix
-
-	// Set a 99/100 ratio to make the multi-gas refund smaller than the EVM refunds.
-	Require(t, pricing.AddMultiGasConstraint(
-		100_000,
-		10,
-		200_000_000_000,
-		map[uint8]uint64{
-			uint8(multigas.ResourceKindComputation):   99,
-			uint8(multigas.ResourceKindStorageGrowth): 100,
+		{
+			name:             "refund exceeding max refund goes to from",
+			arbosVersion:     params.ArbosVersion_60,
+			runCtx:           core.NewMessageReplayContext(),
+			gasFeeCap:        blockBaseFee,
+			maxRefund:        arbmath.BigAdd(singleGasCost, halfRefund),
+			expectedRefundTo: halfRefund,
+			expectedFrom:     halfRefund,
 		},
-	))
-	pricing.UpdatePricingModel(1)
-	require.NoError(t, pricing.CommitMultiGasFees())
+		{
+			name:             "no refund during gas estimation",
+			arbosVersion:     params.ArbosVersion_60,
+			runCtx:           core.NewMessageGasEstimationContext(),
+			gasFeeCap:        arbmath.BigMulByUint(blockBaseFee, 2),
+			maxRefund:        arbmath.BigMulByUint(singleGasCost, 10),
+			expectedRefundTo: common.Big0,
+			expectedFrom:     common.Big0,
+		},
+		{
+			name:             "no refund at ArbOS 61",
+			arbosVersion:     params.ArbosVersion_61,
+			runCtx:           core.NewMessageReplayContext(),
+			gasFeeCap:        blockBaseFee,
+			maxRefund:        arbmath.BigAdd(singleGasCost, fullRefund),
+			expectedRefundTo: common.Big0,
+			expectedFrom:     common.Big0,
+		},
+	}
 
-	baseFee, err := pricing.BaseFeeWei()
-	require.NoError(t, err)
-	evm.Context.BaseFee = baseFee
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			evm := newMockEVMForTestingWithBaseFee(blockBaseFee)
+			inner := &types.ArbitrumRetryTx{
+				From:                from,
+				RefundTo:            refundTo,
+				GasFeeCap:           tc.gasFeeCap,
+				SubmissionFeeRefund: big.NewInt(0),
+				MaxRefund:           tc.maxRefund,
+				Value:               big.NewInt(0),
+				TicketId:            common.HexToHash("0x01"),
+			}
+			msg := &core.Message{
+				TxRunContext: tc.runCtx,
+				Tx:           types.NewTx(inner),
+				From:         from,
+				GasLimit:     gasLimit,
+				GasPrice:     uint256.NewInt(0),
+				GasFeeCap:    uint256.MustFromBig(tc.gasFeeCap),
+				GasTipCap:    uint256.NewInt(0),
+			}
+			txProcessor := NewTxProcessor(evm, msg)
+			txProcessor.PosterFee = big.NewInt(0)
+			pricing := txProcessor.state.L2PricingState()
+			pricing.ArbosVersion = tc.arbosVersion
+			require.NoError(t, pricing.SetBaseFeeWei(stateBaseFee))
 
-	gasUsed := gasLimit - gasLeft
-	peakGasUsed := gasUsed + evmRefundCredit
-	usedMultiGas := multigas.MultiGasFromPairs(
-		multigas.Pair{Kind: multigas.ResourceKindComputation, Amount: peakGasUsed / 2},
-		multigas.Pair{Kind: multigas.ResourceKindStorageGrowth, Amount: peakGasUsed / 2},
-	).WithRefund(evmRefundCredit)
+			networkFeeAccount, err := txProcessor.state.NetworkFeeAccount()
+			require.NoError(t, err)
+			util.MintBalance(&networkFeeAccount, arbmath.BigMulByUint(fullRefund, 2), evm, util.TracingAfterEVM, tracing.BalanceIncreaseNetworkFee)
 
-	multiGasFee, err := pricing.MultiDimensionalPriceForRefund(usedMultiGas, baseFee)
-	require.NoError(t, err)
-	singleGasFee := new(big.Int).Mul(baseFee, new(big.Int).SetUint64(gasUsed))
-	require.Negative(t, singleGasFee.Cmp(multiGasFee), "expected singleGasFee < multiGasFee")
+			require.True(t, evm.StateDB.GetBalance(from).IsZero())
+			require.True(t, evm.StateDB.GetBalance(refundTo).IsZero())
+			txProcessor.EndTxHook(0, gasLimit, 0, true)
 
-	// Expect zero balance because the EVM refunds are given before EndTxHook is called.
-	txProcessor.EndTxHook(gasLeft, usedMultiGas, true)
-	balance := evm.StateDB.GetBalance(from).ToBig()
-	require.Zero(t, balance.Sign(), "unexpected refund in EndTxHook")
+			require.Equal(t, tc.expectedRefundTo.String(), evm.StateDB.GetBalance(refundTo).ToBig().String(), "RefundTo balance")
+			require.Equal(t, tc.expectedFrom.String(), evm.StateDB.GetBalance(from).ToBig().String(), "From balance")
+		})
+	}
 }

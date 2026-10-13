@@ -18,47 +18,73 @@ import (
 	"github.com/offchainlabs/nitro/util/containers"
 )
 
-var (
-	flagTests       = flag.String("systest.tests", "", "comma-separated glob patterns matched against test names such as Transfer, not subtest paths (default: all). A pattern that matches no test panics")
-	flagCategories  = flag.String("systest.categories", defaultCategory, "comma-separated categories to run. Tests without WithCategory are in the \"default\" category. Naming a category that has no tests panics")
-	flagMaxWeight   = flag.Int("systest.max-weight", 0, "maximum total weight of the tests running at once (0 = GOMAXPROCS). A test weighs 1 to 4 depending on its topology. The limit rises if the heaviest scheduled test would not fit")
-	flagArbOS       = flag.Uint64("systest.arbos", 0, "ArbOS version for every test (0 = each test's default). Skips tests that declare a different version with WithArbOS or whose MinArbOS or MaxArbOS excludes this one")
-	flagStateScheme = flag.String("systest.state-scheme", "", "state scheme for every test, hash or path (default: the --test_state_scheme value, else hash). Skips tests that declare the other scheme with WithStateScheme or list this one in SkipOnStateSchemes. Under path, also skips tests that validate")
-	flagDBEngine    = flag.String("systest.db-engine", "", "db engine for every test: pebble, leveldb, or in-memory (default: the --test_database_engine value, else in-memory). Skips tests that declare a different engine with WithDBEngine")
+type cliFlags struct {
+	tests, categories, stateScheme, dbEngine *string
+	maxWeight                                *int
+	arbOS                                    *uint64
+	matrixArbOS, matrixStates, matrixDBs     *string
+	followerExec                             *string
+	flaky, dryRun                            *bool
+	testTimeout                              *time.Duration
+}
 
-	flagMatrixArbOS  = flag.String("systest.matrix.arbos", "", "comma-separated ArbOS versions, e.g. 30,40,50. Runs each test once per version, in place of the test's own MatrixArbOS list. A test that declares its version with WithArbOS still runs once, on that version")
-	flagMatrixStates = flag.String("systest.matrix.state-scheme", "", "comma-separated state schemes, e.g. hash,path. Runs each test once per scheme, in place of the test's own MatrixStateScheme list. A test that declares its scheme with WithStateScheme still runs once, on that scheme")
-	flagMatrixDBs    = flag.String("systest.matrix.db-engine", "", "comma-separated db engines, e.g. pebble,leveldb. Runs each test once per engine, in place of the test's own MatrixDBEngine list. A test that declares its engine with WithDBEngine still runs once, on that engine")
+var cli = registerFlags(flag.CommandLine)
 
-	flagFollowerExec = flag.String("systest.follower-exec", "", "path to an arb-reth binary. Eligible tests run their follower's execution on arb-reth, with per-block parity checks. "+
-		"A WithL1 test gains such a follower and weighs 3 instead of 2. Tests run without it when they are L2-only, change the genesis (including any set ArbOS version or ArbOS matrix, from the test or a flag), "+
-		"use WithStakingValidation, pass WithMultiNode options or call it twice, or opt out with WithoutExternalFollower. The runner logs the reason")
+// registerFlags takes the FlagSet so a test can parse a CI job's arguments with the definitions
+// TestRunner uses.
+func registerFlags(fs *flag.FlagSet) cliFlags {
+	return cliFlags{
+		tests:       fs.String("systest.tests", "", "comma-separated glob patterns matched against test names such as Transfer, not subtest paths (default: all). A pattern that matches no test panics"),
+		categories:  fs.String("systest.categories", defaultCategory, "comma-separated categories to run. Tests without WithCategory are in the \"default\" category. Naming a category that has no tests panics"),
+		maxWeight:   fs.Int("systest.max-weight", 0, "maximum total weight of the tests running at once (0 = GOMAXPROCS). A test weighs 1 to 4 depending on its topology. The limit rises if the heaviest scheduled test would not fit"),
+		arbOS:       fs.Uint64("systest.arbos", 0, "ArbOS version for every test (0 = each test's default). Skips tests that declare a different version with WithArbOS or whose MinArbOS or MaxArbOS excludes this one"),
+		stateScheme: fs.String("systest.state-scheme", "", "state scheme for every test, hash or path (default: the --test_state_scheme value, else hash). Skips tests that declare the other scheme with WithStateScheme or list this one in SkipOnStateSchemes. Under path, also skips tests that validate"),
+		dbEngine:    fs.String("systest.db-engine", "", "db engine for every test: pebble, leveldb, or in-memory (default: the --test_database_engine value, else in-memory). Skips tests that declare a different engine with WithDBEngine"),
 
-	flagFlaky = flag.Bool("systest.flaky", false, "run only quarantined tests (name contains Flaky), which are skipped otherwise")
+		matrixArbOS:  fs.String("systest.matrix.arbos", "", "comma-separated ArbOS versions, e.g. 30,40,50. Runs each test once per version, in place of the test's own MatrixArbOS list. A test that declares its version with WithArbOS still runs once, on that version"),
+		matrixStates: fs.String("systest.matrix.state-scheme", "", "comma-separated state schemes, e.g. hash,path. Runs each test once per scheme, in place of the test's own MatrixStateScheme list. A test that declares its scheme with WithStateScheme still runs once, on that scheme"),
+		matrixDBs:    fs.String("systest.matrix.db-engine", "", "comma-separated db engines, e.g. pebble,leveldb. Runs each test once per engine, in place of the test's own MatrixDBEngine list. A test that declares its engine with WithDBEngine still runs once, on that engine"),
 
-	flagDryRun = flag.Bool("systest.dry-run", false, "print each scheduled run with its weight, settings, and skip reason, then exit without running")
+		followerExec: fs.String("systest.follower-exec", "", "path to an arb-reth binary. Eligible tests run their follower's execution on arb-reth, with per-block parity checks. "+
+			"A WithL1 test gains such a follower and weighs 3 instead of 2. Tests run without it when they are L2-only, change the genesis (including any set ArbOS version or ArbOS matrix, from the test or a flag), "+
+			"use WithStakingValidation, pass WithMultiNode options or call it twice, or opt out with WithoutExternalFollower. The runner logs the reason"),
 
-	flagTestTimeout = flag.Duration("systest.test-timeout", defaultTestTimeout, "time limit for each scenario, to stop a hang (0 = none). Keep it below go test's -timeout so a hang fails one test instead of the whole binary")
-)
+		flaky: fs.Bool("systest.flaky", false, "run only quarantined tests (name contains Flaky), which are skipped otherwise"),
+
+		dryRun: fs.Bool("systest.dry-run", false, "print each scheduled run with its weight, settings, and skip reason, then exit without running"),
+
+		testTimeout: fs.Duration("systest.test-timeout", defaultTestTimeout, "time limit for each scenario, to stop a hang (0 = none). Keep it below go test's -timeout so a hang fails one test instead of the whole binary"),
+	}
+}
 
 // parseCLI parses the command-line flags and returns the corresponding scheduleParams.
 func parseCLI() scheduleParams {
 	if !flag.Parsed() {
 		flag.Parse()
 	}
-	p, err := buildCLIParams(
-		*flagTests, *flagCategories, *flagArbOS, *flagStateScheme, *flagDBEngine,
-		*flagMatrixArbOS, *flagMatrixStates, *flagMatrixDBs)
+	p, err := cli.params(envDefaultScheme())
 	if err != nil {
 		panic(err.Error())
 	}
-	p.FollowerExec = *flagFollowerExec
+	return p
+}
+
+// params converts parsed flag values to scheduleParams. The caller passes the ambient state
+// scheme, because a simulated CI job must not take this process's --test_state_scheme.
+func (f cliFlags) params(defaultScheme containers.Option[StateScheme]) (scheduleParams, error) {
+	p, err := buildCLIParams(
+		*f.tests, *f.categories, *f.arbOS, *f.stateScheme, *f.dbEngine,
+		*f.matrixArbOS, *f.matrixStates, *f.matrixDBs)
+	if err != nil {
+		return p, err
+	}
+	p.FollowerExec = *f.followerExec
 	p.Quarantine = quarantineSkip
-	if *flagFlaky {
+	if *f.flaky {
 		p.Quarantine = quarantineOnly
 	}
-	p.DefaultStateScheme = envDefaultScheme()
-	return p
+	p.DefaultStateScheme = defaultScheme
+	return p, nil
 }
 
 // buildCLIParams assembles and validates scheduleParams from raw flag values.
@@ -122,15 +148,15 @@ func buildCLIParams(tests, categories string, arbOS uint64, stateScheme, dbEngin
 	return p, nil
 }
 
-func isDryRun() bool { return *flagDryRun }
+func isDryRun() bool { return *cli.dryRun }
 
 // testTimeout is the default per-scenario wall-clock backstop, from
 // -systest.test-timeout. A test's own WithTimeout overrides it; 0 means no deadline.
-func testTimeout() time.Duration { return *flagTestTimeout }
+func testTimeout() time.Duration { return *cli.testTimeout }
 
 // baseCapacity returns -systest.max-weight, or GOMAXPROCS if unset.
 func baseCapacity() int {
-	c := *flagMaxWeight
+	c := *cli.maxWeight
 	if c <= 0 {
 		c = runtime.GOMAXPROCS(0)
 	}

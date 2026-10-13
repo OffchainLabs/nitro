@@ -72,7 +72,7 @@ func BuildBlock(
 	}
 
 	block, _, _, err := arbos.ProduceBlock(
-		l1Message, delayedMessagesRead, lastBlockHeader, statedb, chainContext, false, runCtx, false,
+		ctx, l1Message, delayedMessagesRead, lastBlockHeader, statedb, chainContext, false, runCtx,
 	)
 	return block, err
 }

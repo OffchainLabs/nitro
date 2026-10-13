@@ -34,8 +34,7 @@ var transactionFeedTests = []systest.Scenario{
 	systest.Test(testRunTransactionFeedDisabled),
 	systest.Test(testRunTransactionFeedMultipleSubscribers, withTransactionFeed()),
 	systest.Test(testRunTransactionFeedDynamicFeeTx, withTransactionFeed()),
-	systest.Test(testRunTransactionFeedEffectiveGasPriceWithTips, withTransactionFeed(),
-		systest.WithArbOS(params.ArbosVersion_60)),
+	systest.Test(testRunTransactionFeedEffectiveGasPriceWithTips, withTransactionFeed(), withPGA),
 	// Another scenario's slow eviction would raise the same process-wide counter and hide a missed one.
 	// Pinning the scheme keeps the exclusive run to one matrix cell.
 	systest.Test(testRunTransactionFeedSlowConsumerEviction, systest.WithExclusive(),
@@ -64,7 +63,8 @@ func testRunTransactionFeedDelivery(env *systest.Env) {
 	tx, receipt := transferToNewAccount(env, "User2", big.NewInt(1e12))
 
 	m := feed.awaitOne(tx.Hash())
-	env.Equal(transactionfeed.TransactionFeedV1, m.Version, "feed message version")
+	env.Equal(transactionfeed.MessageV2, m.Version, "feed message version")
+	env.Equal(transactionfeed.MessageKindTransaction, m.Kind, "feed message kind")
 	requireFeedMatchesReceipt(env, m, receipt)
 	env.Empty(m.Transaction.Receipt.ContractAddress, "contract_address of a value transfer")
 	env.True(strings.HasPrefix(m.Transaction.Receipt.EffectiveGasPrice, "0x"), "effective_gas_price not hex: %q", m.Transaction.Receipt.EffectiveGasPrice)
@@ -296,6 +296,19 @@ func testRunTransactionFeedEffectiveGasPriceWithTips(env *systest.Env) {
 	env.Require(err)
 	env.EqualBig(new(big.Int).Add(feedBaseFee, big.NewInt(tip)), feedPrice, "effective_gas_price with tips collected")
 
+	// In this scenario, the PGA orderer closes every round of the block, numbered from 1.
+	var pgaRounds []uint64
+	for round := range uint64(pgaRoundsPerBlock) {
+		pgaRounds = append(pgaRounds, round+1)
+	}
+	tippedBlock := tipped.BlockNumber.Uint64()
+	ends := feed.awaitPGARoundEnds(tippedBlock, len(pgaRounds))
+	env.Equal(transactionfeed.MessageV2, ends[0].Version, "PGARoundEnd version")
+	env.Equal(transactionfeed.MessageKindPGARoundEnd, ends[0].Kind, "PGARoundEnd kind")
+	env.True(ends[len(ends)-1].TimestampMs >= m.TimestampMs,
+		"PGARoundEnd timestamp %d is earlier than its tx's, %d", ends[len(ends)-1].TimestampMs, m.TimestampMs)
+	feed.requireBlockPGARounds(tippedBlock, pgaRounds...)
+
 	stopTips := setCollectTips(env, false)
 	requireFeedPrice(stopTips)
 
@@ -321,7 +334,10 @@ func testRunTransactionFeedSlowConsumerEviction(env *systest.Env) {
 	startSlow := slowCounter.Snapshot().Count()
 
 	msg := &transactionfeed.TransactionFeedMessage{
-		Version: transactionfeed.TransactionFeedV1,
+		Envelope: transactionfeed.Envelope{
+			Version: transactionfeed.MessageV2,
+			Kind:    transactionfeed.MessageKindTransaction,
+		},
 		Transaction: transactionfeed.IncludedTransaction{
 			RawTx:  "0x" + strings.Repeat("ab", 4096),
 			TxHash: "0x" + strings.Repeat("00", 32),
@@ -400,7 +416,6 @@ func testRunTransactionFeedReorgRebroadcast(env *systest.Env) {
 	second := feed.await(tx.Hash(), 2)[1]
 	env.True(second.TimestampMs >= first.TimestampMs,
 		"second broadcast timestamp %d is earlier than the first, %d", second.TimestampMs, first.TimestampMs)
-
 	feed.requireExactly(map[common.Hash]int{tx.Hash(): 2})
 }
 

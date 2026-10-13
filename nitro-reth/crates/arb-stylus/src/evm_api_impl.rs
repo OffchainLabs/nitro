@@ -3,18 +3,17 @@
 
 use alloy_primitives::{Address, B256, Log, U256};
 use arb_chainspec::arbos_version::ARBOS_VERSION_STYLUS_LAST_CODE_CACHE_FIX;
-use arb_primitives::multigas::MultiGas;
 use nitro_arbutil::{
     Bytes20, Bytes32,
     evm::{
-        api::{CreateResponse, EvmApi, VecReader},
+        api::{CreateResponse, EvmApi, EvmApiStatus, VecReader},
         storage::StorageCache,
         user::UserOutcomeKind,
     },
 };
 use revm::Database;
 
-use crate::{Gas, multi_gas, pages::PageTracker};
+use crate::{Gas, pages::PageTracker};
 
 /// EIP-2929 gas costs for storage operations, as plain `u64` (arbutil types
 /// them as `Gas`; this crate's gas accounting is `u64`).
@@ -27,6 +26,8 @@ const WARM_ACCOUNT_ACCESS_COST: u64 = nitro_arbutil::evm::WARM_SLOAD_GAS.0;
 /// Matches Go: `cfg.MaxCodeSize() / params.DefaultMaxCodeSize * params.ExtcodeSizeGasEIP150`
 /// = 24576 / 24576 * 700 = 700.
 const WASM_EXT_CODE_COST: u64 = 700;
+const CALL_VALUE_TRANSFER_GAS: u64 = 9_000;
+const CALL_NEW_ACCOUNT_GAS: u64 = 25_000;
 
 // ── Type-erased journal access ──────────────────────────────────────
 
@@ -246,12 +247,6 @@ pub struct StylusEvmApi {
     do_create: Option<DoCreateFn>,
     /// Most recent `account_code` result; a same-address repeat read is free.
     last_code: Option<(Address, Vec<u8>)>,
-    /// Per-dimension gas attributed across this program's host calls. The
-    /// `WasmComputation` residual is added by the caller once the program ends.
-    multi_gas: MultiGas,
-    /// Gas forwarded to and consumed by sub-calls. Excluded from this frame's
-    /// residual because the callee frame attributes its own dimensions.
-    sub_call_gas: u64,
     /// WASM memory-page accounting for this program run.
     pages: PageTracker,
 }
@@ -359,8 +354,6 @@ impl StylusEvmApi {
             do_call,
             do_create,
             last_code: None,
-            multi_gas: MultiGas::zero(),
-            sub_call_gas: 0,
             pages: PageTracker::default(),
         }
     }
@@ -375,26 +368,6 @@ impl StylusEvmApi {
         self.pages.ever
     }
 
-    /// Per-dimension gas attributed across this program's host calls.
-    pub fn multi_gas(&self) -> MultiGas {
-        self.multi_gas
-    }
-
-    /// Gas forwarded to and consumed by sub-calls; the caller excludes it from
-    /// this frame's `WasmComputation` residual.
-    pub fn sub_call_gas(&self) -> u64 {
-        self.sub_call_gas
-    }
-
-    fn add_multi_gas(&mut self, gas: MultiGas) {
-        self.multi_gas = self.multi_gas.saturating_add(gas);
-    }
-
-    fn record_sub_call(&mut self, base_cost_gas: MultiGas, sub_gas: u64) {
-        self.multi_gas = self.multi_gas.saturating_add(base_cost_gas);
-        self.sub_call_gas = self.sub_call_gas.saturating_add(sub_gas);
-    }
-
     /// Get a mutable reference to the type-erased journal.
     fn journal(&mut self) -> &mut dyn JournalAccess {
         // SAFETY: `self.journal` was set by `Self::new`, whose caller
@@ -403,6 +376,89 @@ impl StylusEvmApi {
         // upholds this: the EVM context owning the journal is kept alive
         // and is not borrowed elsewhere while host functions run.
         unsafe { &mut *self.journal }
+    }
+
+    /// One storage read with its access cost; the uncached half of `get_bytes32`.
+    pub(crate) fn get_bytes32_uncached(&mut self, key: Bytes32) -> eyre::Result<(Bytes32, Gas)> {
+        let storage_key = U256::from_be_bytes(key.0);
+        let addr = self.address;
+        let (value_u256, is_cold) = self.journal().sload(addr, storage_key)?;
+        let value = Bytes32::from(value_u256.to_be_bytes());
+
+        let sload_cost = if is_cold {
+            COLD_SLOAD_COST
+        } else {
+            WARM_STORAGE_READ_COST
+        };
+        Ok((value, Gas(sload_cost)))
+    }
+
+    /// Port of Go's `setTrieSlots`: writes `entries` in order until `gas_left` runs out.
+    pub(crate) fn set_trie_slots(
+        &mut self,
+        entries: &[(Bytes32, Bytes32)],
+        gas_left: Gas,
+    ) -> eyre::Result<(EvmApiStatus, Gas)> {
+        if entries.is_empty() {
+            return Ok((EvmApiStatus::Success, Gas(0)));
+        }
+
+        if self.read_only {
+            return Ok((EvmApiStatus::WriteProtection, Gas(0)));
+        }
+
+        let mut total_gas = 0u64;
+        let mut remaining = gas_left.0;
+        let mut is_out_of_gas = false;
+
+        for (key, value) in entries {
+            let storage_key = U256::from_be_bytes(key.0);
+            let storage_value = U256::from_be_bytes(value.0);
+
+            let addr = self.address;
+            let info = self.journal().sstore(addr, storage_key, storage_value)?;
+
+            let sstore_cost = sstore_gas_cost(&info);
+            if sstore_cost > remaining {
+                is_out_of_gas = true;
+                total_gas = gas_left.0;
+                break;
+            }
+            remaining -= sstore_cost;
+            total_gas += sstore_cost;
+            self.sstore_refund += sstore_refund(&info);
+        }
+
+        // A budget that was exhausted — by partial OOG or by hitting exactly
+        // zero — must surface as a non-Success outcome so the caller traps.
+        if is_out_of_gas || remaining == 0 {
+            const ARBOS_VERSION_DIA: u64 = 50;
+            let status = if self.arbos_version < ARBOS_VERSION_DIA {
+                EvmApiStatus::Failure
+            } else {
+                EvmApiStatus::OutOfGas
+            };
+            return Ok((status, Gas(total_gas)));
+        }
+
+        Ok((EvmApiStatus::Success, Gas(total_gas)))
+    }
+
+    /// One code read with its touch cost; the uncached half of `account_code`. The caller
+    /// applies the gas rule.
+    pub(crate) fn account_code_uncached(
+        &mut self,
+        address: Address,
+    ) -> eyre::Result<(Vec<u8>, Gas)> {
+        let (code, is_cold) = self.journal().account_code(address)?;
+        // WasmAccountTouchCost(withCode=true): extCodeCost + cold/warm access cost
+        let access_cost = if is_cold {
+            COLD_ACCOUNT_ACCESS_COST
+        } else {
+            WARM_ACCOUNT_ACCESS_COST
+        };
+        let gas_cost = WASM_EXT_CODE_COST + access_cost;
+        Ok((code, Gas(gas_cost)))
     }
 
     /// Return the accumulated SSTORE refund from flush operations.
@@ -432,21 +488,11 @@ impl EvmApi<VecReader> for StylusEvmApi {
             value
         } else {
             self.storage_cache.ensure_capacity()?;
-            let storage_key = U256::from_be_bytes(key.0);
-            let addr = self.address;
-            let (value_u256, is_cold) = self.journal().sload(addr, storage_key)?;
-            let value = Bytes32::from(value_u256.to_be_bytes());
-
-            let sload_cost = if is_cold {
-                COLD_SLOAD_COST
-            } else {
-                WARM_STORAGE_READ_COST
-            };
+            let (value, sload_cost) = self.get_bytes32_uncached(key)?;
             cost = Gas(cost
                 .0
-                .saturating_add(sload_cost)
+                .saturating_add(sload_cost.0)
                 .saturating_add(evm_api_gas_to_use.0));
-            self.add_multi_gas(multi_gas::state_load(is_cold));
 
             self.storage_cache.insert_known(key, value)?;
             value
@@ -467,56 +513,13 @@ impl EvmApi<VecReader> for StylusEvmApi {
         gas_left: Gas,
     ) -> eyre::Result<(Gas, UserOutcomeKind)> {
         let dirty = self.storage_cache.flush(clear);
-
-        if dirty.is_empty() {
-            return Ok((Gas(0), UserOutcomeKind::Success));
-        }
-
-        if self.read_only {
-            return Ok((Gas(0), UserOutcomeKind::Failure));
-        }
-
-        let mut total_gas = 0u64;
-        let mut remaining = gas_left.0;
-        let mut is_out_of_gas = false;
-
-        for (key, value) in &dirty {
-            let storage_key = U256::from_be_bytes(key.0);
-            let storage_value = U256::from_be_bytes(value.0);
-
-            let addr = self.address;
-            let info = self.journal().sstore(addr, storage_key, storage_value)?;
-
-            let sstore_cost = sstore_gas_cost(&info);
-            if sstore_cost > remaining {
-                is_out_of_gas = true;
-                total_gas = gas_left.0;
-                break;
-            }
-            remaining -= sstore_cost;
-            total_gas += sstore_cost;
-            self.sstore_refund += sstore_refund(&info);
-            self.add_multi_gas(multi_gas::state_store(
-                info.is_cold,
-                info.original_value,
-                info.present_value,
-                info.new_value,
-            ));
-        }
-
-        // A budget that was exhausted — by partial OOG or by hitting exactly
-        // zero — must surface as a non-Success outcome so the caller traps.
-        if is_out_of_gas || remaining == 0 {
-            const ARBOS_VERSION_DIA: u64 = 50;
-            let outcome = if self.arbos_version < ARBOS_VERSION_DIA {
-                UserOutcomeKind::Failure
-            } else {
-                UserOutcomeKind::OutOfInk
-            };
-            return Ok((Gas(total_gas), outcome));
-        }
-
-        Ok((Gas(total_gas), UserOutcomeKind::Success))
+        let (status, gas) = self.set_trie_slots(&dirty, gas_left)?;
+        let outcome = match status {
+            EvmApiStatus::Success => UserOutcomeKind::Success,
+            EvmApiStatus::Failure | EvmApiStatus::WriteProtection => UserOutcomeKind::Failure,
+            EvmApiStatus::OutOfGas => UserOutcomeKind::OutOfInk,
+        };
+        Ok((gas, outcome))
     }
 
     fn get_transient_bytes32(&mut self, key: Bytes32) -> eyre::Result<Bytes32> {
@@ -568,8 +571,7 @@ impl EvmApi<VecReader> for StylusEvmApi {
             }
         };
 
-        let (base_cost, oog, call_mg) =
-            wasm_call_cost(self.journal(), contract, &value, gas_left.0);
+        let (base_cost, oog) = wasm_call_cost(self.journal(), contract, &value, gas_left.0);
         if oog {
             self.return_data = Vec::new();
             return Ok((0, Gas(gas_left.0), UserOutcomeKind::Failure));
@@ -600,7 +602,6 @@ impl EvmApi<VecReader> for StylusEvmApi {
         (self.pages.open, self.pages.ever) = result.pages;
         self.return_data = result.output;
         let cost = base_cost.saturating_add(result.gas_cost);
-        self.record_sub_call(call_mg, result.gas_cost);
         self.sstore_refund = self.sstore_refund.saturating_add(result.refund);
 
         let outcome = if result.success {
@@ -631,8 +632,7 @@ impl EvmApi<VecReader> for StylusEvmApi {
             }
         };
 
-        let (base_cost, oog, call_mg) =
-            wasm_call_cost(self.journal(), contract, &U256::ZERO, gas_left.0);
+        let (base_cost, oog) = wasm_call_cost(self.journal(), contract, &U256::ZERO, gas_left.0);
         if oog {
             self.return_data = Vec::new();
             return Ok((0, Gas(gas_left.0), UserOutcomeKind::Failure));
@@ -657,7 +657,6 @@ impl EvmApi<VecReader> for StylusEvmApi {
         (self.pages.open, self.pages.ever) = result.pages;
         self.return_data = result.output;
         let cost = base_cost.saturating_add(result.gas_cost);
-        self.record_sub_call(call_mg, result.gas_cost);
         self.sstore_refund = self.sstore_refund.saturating_add(result.refund);
 
         let outcome = if result.success {
@@ -688,8 +687,7 @@ impl EvmApi<VecReader> for StylusEvmApi {
             }
         };
 
-        let (base_cost, oog, call_mg) =
-            wasm_call_cost(self.journal(), contract, &U256::ZERO, gas_left.0);
+        let (base_cost, oog) = wasm_call_cost(self.journal(), contract, &U256::ZERO, gas_left.0);
         if oog {
             self.return_data = Vec::new();
             return Ok((0, Gas(gas_left.0), UserOutcomeKind::Failure));
@@ -714,7 +712,6 @@ impl EvmApi<VecReader> for StylusEvmApi {
         (self.pages.open, self.pages.ever) = result.pages;
         self.return_data = result.output;
         let cost = base_cost.saturating_add(result.gas_cost);
-        self.record_sub_call(call_mg, result.gas_cost);
         self.sstore_refund = self.sstore_refund.saturating_add(result.refund);
 
         let outcome = if result.success {
@@ -772,7 +769,6 @@ impl EvmApi<VecReader> for StylusEvmApi {
         (self.pages.open, self.pages.ever) = result.pages;
         self.return_data = result.output.clone();
         let cost = base_cost.saturating_add(result.gas_cost);
-        self.record_sub_call(MultiGas::computation_gas(base_cost), result.gas_cost);
 
         let response = match result.address {
             Some(addr) => CreateResponse::Success(Bytes20::from(addr.into_array())),
@@ -833,7 +829,6 @@ impl EvmApi<VecReader> for StylusEvmApi {
         (self.pages.open, self.pages.ever) = result.pages;
         self.return_data = result.output.clone();
         let cost = base_cost.saturating_add(result.gas_cost);
-        self.record_sub_call(MultiGas::computation_gas(base_cost), result.gas_cost);
 
         let response = match result.address {
             Some(addr) => CreateResponse::Success(Bytes20::from(addr.into_array())),
@@ -866,7 +861,6 @@ impl EvmApi<VecReader> for StylusEvmApi {
         }
 
         let log_data = data[topic_bytes..].to_vec();
-        self.add_multi_gas(multi_gas::log(topics as u64, log_data.len() as u64));
 
         let addr = self.address;
         let log = Log::new(addr, topic_list, log_data.into()).expect("too many log topics");
@@ -884,7 +878,6 @@ impl EvmApi<VecReader> for StylusEvmApi {
         } else {
             WARM_ACCOUNT_ACCESS_COST
         };
-        self.add_multi_gas(multi_gas::account_touch(is_cold, 0));
         Ok((Bytes32::from(balance.to_be_bytes()), Gas(gas_cost)))
     }
 
@@ -900,23 +893,15 @@ impl EvmApi<VecReader> for StylusEvmApi {
         {
             return Ok((VecReader::new(data.clone()), Gas(0)));
         }
-        let (code, is_cold) = self.journal().account_code(address)?;
-        // WasmAccountTouchCost(withCode=true): extCodeCost + cold/warm access cost
-        let access_cost = if is_cold {
-            COLD_ACCOUNT_ACCESS_COST
-        } else {
-            WARM_ACCOUNT_ACCESS_COST
-        };
-        let gas_cost = WASM_EXT_CODE_COST + access_cost;
-        self.add_multi_gas(multi_gas::account_touch(is_cold, WASM_EXT_CODE_COST));
+        let (code, gas_cost) = self.account_code_uncached(address)?;
         // If insufficient gas, return empty code but still charge
-        if gas_left.0 < gas_cost {
-            return Ok((VecReader::new(Vec::new()), Gas(gas_cost)));
+        if gas_left < gas_cost {
+            return Ok((VecReader::new(Vec::new()), gas_cost));
         }
         if !code.is_empty() || self.arbos_version < ARBOS_VERSION_STYLUS_LAST_CODE_CACHE_FIX {
             self.last_code = Some((address, code.clone()));
         }
-        Ok((VecReader::new(code), Gas(gas_cost)))
+        Ok((VecReader::new(code), gas_cost))
     }
 
     fn account_codehash(&mut self, address: Bytes20) -> eyre::Result<(Bytes32, Gas)> {
@@ -928,7 +913,6 @@ impl EvmApi<VecReader> for StylusEvmApi {
         } else {
             WARM_ACCOUNT_ACCESS_COST
         };
-        self.add_multi_gas(multi_gas::account_touch(is_cold, 0));
         Ok((Bytes32::from(hash.0), Gas(gas_cost)))
     }
 
@@ -948,31 +932,32 @@ impl EvmApi<VecReader> for StylusEvmApi {
     }
 }
 
-/// Compute the caller's base gas cost for a CALL from Stylus, with its
-/// per-dimension split.
+/// Compute the caller's base gas cost for a CALL from Stylus.
 ///
 /// Matches Go's `WasmCallCost`: EIP-2929 warm/cold access + value transfer +
-/// new account creation cost. Returns `(cost, out_of_gas, multi_gas)`; on
-/// out-of-gas the dimensions are zero (the failing call consumes all gas).
+/// new account creation cost. Returns the cost and whether the call ran out of gas.
 fn wasm_call_cost(
     journal: &mut dyn JournalAccess,
     contract: Address,
     value: &U256,
     budget: u64,
-) -> (u64, bool, MultiGas) {
+) -> (u64, bool) {
     let is_cold = !journal.address_in_access_list(contract);
     if is_cold {
         journal.add_address_to_access_list(contract);
     }
-    let transfers_value = !value.is_zero();
-    let new_account = transfers_value && journal.is_account_empty(contract).unwrap_or(false);
-
-    let mg = multi_gas::call_cost(is_cold, transfers_value, new_account);
-    let total = mg.single_gas();
-    if total > budget {
-        return (total, true, MultiGas::zero());
+    let mut total = if is_cold {
+        COLD_ACCOUNT_ACCESS_COST
+    } else {
+        WARM_ACCOUNT_ACCESS_COST
+    };
+    if !value.is_zero() {
+        total += CALL_VALUE_TRANSFER_GAS;
+        if journal.is_account_empty(contract).unwrap_or(false) {
+            total += CALL_NEW_ACCOUNT_GAS;
+        }
     }
-    (total, false, mg)
+    (total, total > budget)
 }
 
 /// EIP-3529 SSTORE refund constants (post-London).

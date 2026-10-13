@@ -15,6 +15,8 @@ pub unsafe extern "C" fn __rust_probestack() {}
 
 mod commands;
 
+use std::time::Duration;
+
 use arb_node::{
     ArbNode,
     args::RollupArgs,
@@ -29,9 +31,12 @@ use reth::{
     cli::{Cli, Commands},
 };
 use reth_chainspec::EthChainSpec;
+use reth_cli_runner::CliRunnerConfig;
 use reth_tasks::{RayonConfig, RuntimeConfig};
 use reth_tracing::{RethTracer, Tracer};
 use tracing::{info, warn};
+
+const NODE_GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 fn main() {
     reth_cli_util::sigsegv_handler::install();
@@ -63,18 +68,22 @@ fn run() -> eyre::Result<()> {
                 proof_account_worker_threads: command.engine.account_worker_count,
                 prewarming_threads: command.engine.prewarming_threads,
                 ..Default::default()
-            }))?;
+            }))?
+            .with_config(
+                CliRunnerConfig::default()
+                    .with_graceful_shutdown_timeout(NODE_GRACEFUL_SHUTDOWN_TIMEOUT),
+            );
         let data_dir = command
             .datadir
             .clone()
             .resolve_datadir(command.chain.chain());
-        let resolution = resolve_chain_spec(
+        let resolution = runner.block_on(resolve_chain_spec(
             &command.chain,
             &command.ext,
             &data_dir,
             command.db.database_args(),
             runner.runtime(),
-        )?;
+        ))?;
         command.chain = resolution.chain_spec.clone();
         (Some(runner), Some(resolution))
     } else {

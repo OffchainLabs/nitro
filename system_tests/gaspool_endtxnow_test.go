@@ -157,8 +157,8 @@ func TestRetryableAutoRedeemSurvivesLargeGasLimit(t *testing.T) {
 			msg := submitRetryableMessage(sender, tc.gasLimit, maxFeePerGas)
 
 			block, _, _, err := arbos.ProduceBlock(
-				msg, 1, lastHeader, statedb, chainContext, false,
-				core.NewMessageCommitContext(nil), false,
+				t.Context(), msg, 1, lastHeader, statedb, chainContext, false,
+				core.NewMessageCommitContext(nil),
 			)
 			if err != nil {
 				t.Fatalf("ProduceBlock: %v", err)
