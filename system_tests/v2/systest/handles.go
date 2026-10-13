@@ -270,6 +270,16 @@ type L1Handle struct {
 	blobReader containers.Option[daprovider.BlobReader]
 	initMsg    *arbostypes.ParsedInitMessage
 	wasmRoot   common.Hash
+
+	httpURL string
+}
+
+// HTTPEndpoint returns the parent chain's HTTP RPC URL. It fails the scenario
+// unless the test registered with WithL1HTTP.
+func (h *L1Handle) HTTPEndpoint() string {
+	h.e.t.Helper()
+	h.e.True(h.httpURL != "", "L1 HTTP endpoint requested; register the test with systest.WithL1HTTP()")
+	return h.httpURL
 }
 
 // EnsureTxSucceeded waits for tx to succeed, then until its block is tagged safe:

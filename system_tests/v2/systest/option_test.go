@@ -147,6 +147,7 @@ func TestOptionsCarryToSpec(t *testing.T) {
 	WithoutChainOwner()(b)
 	WithRPCEndpoints()(b)
 	WithAddressFilter()(b)
+	WithL1HTTP()(b)
 	spec := b.freeze("")
 	if spec.arbOSInit == nil || !spec.arbOSInit.TransactionFilteringEnabled {
 		t.Fatalf("Spec.arbOSInit = %+v, want WithArbOSInit's value", spec.arbOSInit)
@@ -159,6 +160,9 @@ func TestOptionsCarryToSpec(t *testing.T) {
 	}
 	if !spec.AddressFilter {
 		t.Fatal("WithAddressFilter did not set Spec.AddressFilter")
+	}
+	if !spec.l1HTTP {
+		t.Fatal("WithL1HTTP did not set Spec.l1HTTP")
 	}
 }
 
@@ -347,6 +351,7 @@ func TestParentChainOptionsPanicWithoutOne(t *testing.T) {
 	}{
 		{"RequireL1Fork on L2-only", []TestOption{RequireL1Fork(forks.Amsterdam)}, "RequireL1Fork requires a parent chain"},
 		{"WithL1GenesisOverrides on L2-only", []TestOption{overrides}, "WithL1GenesisOverrides requires a parent chain"},
+		{"WithL1HTTP on L2-only", []TestOption{WithL1HTTP()}, "WithL1HTTP requires a parent chain"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

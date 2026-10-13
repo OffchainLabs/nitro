@@ -125,6 +125,7 @@ type Spec struct {
 	arbOSInit *params.ArbOSInit
 	// l1GenesisOverrides merges into the external L1's genesis chain config.
 	l1GenesisOverrides map[string]any
+	l1HTTP             bool
 	// Validate requests block validation for this node.
 	Validate  bool
 	validator validatorKind

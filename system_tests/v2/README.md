@@ -29,6 +29,8 @@ upstream geth for one preset in `l1-forks.json`, as v1 system tests do.
 [system_tests/README.md](../README.md) describes.
 `WithL1GenesisOverrides` changes the external L1's genesis chain config, such
 as a fork time, and `RequireL1Fork` skips a test on every other preset.
+`WithL1HTTP` also serves the L1 over HTTP at `env.L1.HTTPEndpoint()`, for a
+process the test starts.
 
 ## Running
 

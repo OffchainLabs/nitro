@@ -168,6 +168,7 @@ type l1Chain struct {
 	miner      *externall1.MiningClient
 	fork       forks.Fork
 	blobReader containers.Option[daprovider.BlobReader]
+	httpURL    string
 	close      func()
 }
 
@@ -176,6 +177,7 @@ func (c l1Chain) handle(e *Env) *L1Handle {
 		ChainHandle: ChainHandle{Client: c.client, Info: c.info, e: e, name: "l1"},
 		miner:       c.miner,
 		blobReader:  c.blobReader,
+		httpURL:     c.httpURL,
 	}
 }
 
@@ -208,6 +210,7 @@ func createL1Chain(t *testing.T, ctx context.Context, spec Spec) l1Chain {
 		Coinbase: faucet,
 		// A nil map leaves the pin staleness check on for a custom geth binary.
 		GenesisOverrides: spec.l1GenesisOverrides,
+		HTTP:             spec.l1HTTP,
 	})
 	return l1Chain{
 		info:       l1Info,
@@ -215,6 +218,7 @@ func createL1Chain(t *testing.T, ctx context.Context, spec Spec) l1Chain {
 		miner:      l1.MiningClient,
 		fork:       fork,
 		blobReader: containers.Some[daprovider.BlobReader](l1.BlobReader),
+		httpURL:    l1.HTTPEndpoint,
 		close:      l1.Close,
 	}
 }
