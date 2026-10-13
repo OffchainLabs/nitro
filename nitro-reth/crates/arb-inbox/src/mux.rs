@@ -117,6 +117,11 @@ impl<'a, B: InboxBackend> InboxMultiplexer<'a, B> {
         self.delayed_messages_read
     }
 
+    /// The backend, for reads between pops such as Go's replay `batchFetcher`.
+    pub fn backend_mut(&mut self) -> &mut B {
+        &mut self.backend
+    }
+
     /// Reads the message at the backend's position within the cached batch.
     ///
     /// `Ok(None)` means the segment was garbage.
