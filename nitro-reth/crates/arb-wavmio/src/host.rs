@@ -38,7 +38,7 @@ impl HostOracle {
 }
 
 impl WavmioOracle for HostOracle {
-    fn last_block_hash(&mut self) -> B256 {
+    fn last_block_hash(&self) -> B256 {
         let mut hash = B256::ZERO;
         unsafe { getGlobalStateBytes32(IDX_LAST_BLOCKHASH, hash.as_mut_ptr()) }
         hash
@@ -52,7 +52,7 @@ impl WavmioOracle for HostOracle {
         unsafe { setGlobalStateBytes32(IDX_SEND_ROOT, root.as_ptr()) }
     }
 
-    fn inbox_position(&mut self) -> u64 {
+    fn inbox_position(&self) -> u64 {
         unsafe { getGlobalStateU64(IDX_INBOX_POSITION) }
     }
 
@@ -60,7 +60,7 @@ impl WavmioOracle for HostOracle {
         unsafe { setGlobalStateU64(IDX_INBOX_POSITION, pos) }
     }
 
-    fn position_within_message(&mut self) -> u64 {
+    fn position_within_message(&self) -> u64 {
         unsafe { getGlobalStateU64(IDX_POSITION_WITHIN_MESSAGE) }
     }
 
@@ -68,21 +68,21 @@ impl WavmioOracle for HostOracle {
         unsafe { setGlobalStateU64(IDX_POSITION_WITHIN_MESSAGE, pos) }
     }
 
-    fn read_inbox_message(&mut self, msg_num: u64) -> Vec<u8> {
+    fn read_inbox_message(&self, msg_num: u64) -> Vec<u8> {
         read_buffer(|offset, out| unsafe { readInboxMessage(msg_num, offset, out) })
     }
 
-    fn read_delayed_inbox_message(&mut self, seq_num: u64) -> Vec<u8> {
+    fn read_delayed_inbox_message(&self, seq_num: u64) -> Vec<u8> {
         read_buffer(|offset, out| unsafe { readDelayedInboxMessage(seq_num, offset, out) })
     }
 
-    fn resolve_typed_preimage(&mut self, ty: PreimageType, hash: B256) -> Vec<u8> {
+    fn resolve_typed_preimage(&self, ty: PreimageType, hash: B256) -> Vec<u8> {
         read_buffer(|offset, out| unsafe {
             resolveTypedPreimage(u32::from(u8::from(ty)), hash.as_ptr(), offset, out)
         })
     }
 
-    fn validate_certificate(&mut self, ty: PreimageType, hash: B256) -> bool {
+    fn validate_certificate(&self, ty: PreimageType, hash: B256) -> bool {
         unsafe { validateCertificate(u32::from(u8::from(ty)), hash.as_ptr()) != 0 }
     }
 }

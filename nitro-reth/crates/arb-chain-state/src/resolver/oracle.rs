@@ -2,11 +2,8 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Letting the database read through the `wavmio` host.
 //!
-//! The host oracle is infallible (a missing preimage traps the machine) and
-//! takes `&mut self`, while resolving is read-only on this side. This adapter
-//! bridges both differences.
-
-use std::cell::RefCell;
+//! The host oracle is infallible (a missing preimage traps the machine). This
+//! adapter bridges it to the fallible resolver trait.
 
 use alloy_primitives::B256;
 use arb_wavmio::WavmioOracle;
@@ -15,15 +12,15 @@ use crate::{PreimageError, PreimageResolver, PreimageType};
 
 /// A `WavmioOracle` seen as a `PreimageResolver`.
 #[derive(Debug)]
-pub struct OracleResolver<O>(RefCell<O>);
+pub struct OracleResolver<O>(O);
 
 impl<O> OracleResolver<O> {
     pub fn new(oracle: O) -> Self {
-        Self(RefCell::new(oracle))
+        Self(oracle)
     }
 
     pub fn into_inner(self) -> O {
-        self.0.into_inner()
+        self.0
     }
 }
 
@@ -33,15 +30,14 @@ impl<O: WavmioOracle> PreimageResolver for OracleResolver<O> {
         preimage_type: PreimageType,
         hash: B256,
     ) -> Result<Vec<u8>, PreimageError> {
-        Ok(self
-            .0
-            .borrow_mut()
-            .resolve_typed_preimage(preimage_type, hash))
+        Ok(self.0.resolve_typed_preimage(preimage_type, hash))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use alloy_primitives::B256;
     use arb_wavmio::WavmioOracle;
 
@@ -52,11 +48,11 @@ mod tests {
     /// records what it was asked, as the host would see it.
     #[derive(Default)]
     struct MockOracle {
-        asked: Vec<(u8, B256)>,
+        asked: RefCell<Vec<(u8, B256)>>,
     }
 
     impl WavmioOracle for MockOracle {
-        fn last_block_hash(&mut self) -> B256 {
+        fn last_block_hash(&self) -> B256 {
             unimplemented!()
         }
         fn set_last_block_hash(&mut self, _hash: B256) {
@@ -65,29 +61,29 @@ mod tests {
         fn set_send_root(&mut self, _root: B256) {
             unimplemented!()
         }
-        fn inbox_position(&mut self) -> u64 {
+        fn inbox_position(&self) -> u64 {
             unimplemented!()
         }
         fn set_inbox_position(&mut self, _pos: u64) {
             unimplemented!()
         }
-        fn position_within_message(&mut self) -> u64 {
+        fn position_within_message(&self) -> u64 {
             unimplemented!()
         }
         fn set_position_within_message(&mut self, _pos: u64) {
             unimplemented!()
         }
-        fn read_inbox_message(&mut self, _msg_num: u64) -> Vec<u8> {
+        fn read_inbox_message(&self, _msg_num: u64) -> Vec<u8> {
             unimplemented!()
         }
-        fn read_delayed_inbox_message(&mut self, _seq_num: u64) -> Vec<u8> {
+        fn read_delayed_inbox_message(&self, _seq_num: u64) -> Vec<u8> {
             unimplemented!()
         }
-        fn resolve_typed_preimage(&mut self, ty: PreimageType, hash: B256) -> Vec<u8> {
-            self.asked.push((u8::from(ty), hash));
+        fn resolve_typed_preimage(&self, ty: PreimageType, hash: B256) -> Vec<u8> {
+            self.asked.borrow_mut().push((u8::from(ty), hash));
             vec![hash[0]; 3]
         }
-        fn validate_certificate(&mut self, _ty: PreimageType, _hash: B256) -> bool {
+        fn validate_certificate(&self, _ty: PreimageType, _hash: B256) -> bool {
             unimplemented!()
         }
     }
@@ -107,6 +103,7 @@ mod tests {
         let asked: Vec<u8> = resolver
             .into_inner()
             .asked
+            .into_inner()
             .into_iter()
             .map(|(ty, _)| ty)
             .collect();
