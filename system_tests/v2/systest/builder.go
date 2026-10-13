@@ -20,7 +20,7 @@ import (
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/execution/gethexec"
-	"github.com/offchainlabs/nitro/statetransfer"
+	arbtest "github.com/offchainlabs/nitro/system_tests"
 	"github.com/offchainlabs/nitro/util/containers"
 	"github.com/offchainlabs/nitro/util/testhelpers/externall1"
 )
@@ -67,9 +67,11 @@ type builder struct {
 	nodeOverrides        []func(*arbnode.Config)
 	execOverrides        []func(*gethexec.Config)
 	stackOverrides       []func(*node.Config)
-	initDataOverrides    []func(*statetransfer.ArbosInitializationInfo)
+	initDataOverrides    []func(*arbtest.BlockchainTestInfo)
 	chainConfigOverrides []func(*params.ChainConfig)
 	followers            []followerSpec
+	preBuilds            []preBuilder
+	coordinator          *coordinatorSpec
 }
 
 func newBuilder() *builder {
@@ -95,13 +97,16 @@ func (b *builder) clone() *builder {
 		out.stackOverrides = append([]func(*node.Config){}, b.stackOverrides...)
 	}
 	if len(b.initDataOverrides) > 0 {
-		out.initDataOverrides = append([]func(*statetransfer.ArbosInitializationInfo){}, b.initDataOverrides...)
+		out.initDataOverrides = append([]func(*arbtest.BlockchainTestInfo){}, b.initDataOverrides...)
 	}
 	if len(b.chainConfigOverrides) > 0 {
 		out.chainConfigOverrides = append([]func(*params.ChainConfig){}, b.chainConfigOverrides...)
 	}
 	if len(b.followers) > 0 {
 		out.followers = append([]followerSpec{}, b.followers...)
+	}
+	if len(b.preBuilds) > 0 {
+		out.preBuilds = append([]preBuilder{}, b.preBuilds...)
 	}
 	out.dims = map[axis][]axisVariant{}
 	return &out
@@ -140,6 +145,9 @@ func (b *builder) validate() {
 			panic("systest: FollowerSequences conflicts with FollowerExecutionClientOnly, whose consensus has no sequencer")
 		}
 	}
+	if b.coordinator != nil && b.topology == TopologyL2Only {
+		panic("systest: WithSeqCoordinator requires a parent chain")
+	}
 	if b.fastConfirm != FastConfirmOff && b.topology != TopologyStakingValidation {
 		panic("systest: fast confirmation requires WithStakingValidation")
 	}
@@ -157,10 +165,30 @@ func (b *builder) usesChainTipRecorder() bool {
 	return b.validates() && (b.chainTipRecorder || b.stateScheme.UnwrapOr("") == StateSchemePath)
 }
 
-func (b *builder) shouldSkip(sp scheduleParams) string {
+func (b *builder) shouldSkip(sp scheduleParams) (reason string, optedOut bool) {
+	optOut := b.optOutReason(sp)
+	// A conflict is reported first, because the opt-out's suggested fix wouldn't run the test.
+	if conflict := b.conflictReason(sp); conflict != "" {
+		return conflict, optOut != ""
+	}
+	return optOut, optOut != ""
+}
+
+// optOutReason is the skip a test asks for itself, unlike a conflict with the run's params.
+func (b *builder) optOutReason(sp scheduleParams) string {
 	if raceEnabled && b.skipOnRace {
 		return "skipped under -race"
 	}
+	if scheme := b.resolvedStateScheme(sp); scheme.IsSome() && slices.Contains(b.skipStateSchemes, scheme.Unwrap()) {
+		return fmt.Sprintf("incompatible with state scheme %q", scheme.Unwrap())
+	}
+	if sp.Quarantine == quarantineSkip && isQuarantined(b.name) {
+		return "quarantined as flaky; runs with -systest.flaky"
+	}
+	return ""
+}
+
+func (b *builder) conflictReason(sp scheduleParams) string {
 	if b.arbOS.IsSome() && sp.ArbOS.IsSome() && sp.ArbOS.Unwrap() != b.arbOS.Unwrap() {
 		return fmt.Sprintf("ArbOS %d conflicts with ArbOS pin %d", b.arbOS.Unwrap(), sp.ArbOS.Unwrap())
 	}
@@ -177,12 +205,6 @@ func (b *builder) shouldSkip(sp scheduleParams) string {
 	if b.dbEngine.IsSome() && sp.DBEngine.IsSome() && b.dbEngine.Unwrap() != sp.DBEngine.Unwrap() {
 		return fmt.Sprintf("db engine %q conflicts with db engine pin %q", b.dbEngine.Unwrap(), sp.DBEngine.Unwrap())
 	}
-	scheme := b.resolvedStateScheme(sp)
-	for _, s := range b.skipStateSchemes {
-		if scheme.IsSome() && scheme.Unwrap() == s {
-			return fmt.Sprintf("incompatible with state scheme %q", s)
-		}
-	}
 	if b.requiredL1Fork.IsSome() {
 		want := b.requiredL1Fork.Unwrap()
 		// An unresolvable L1 fork fails the test in createL1Chain. A skip would hide the bad
@@ -193,9 +215,6 @@ func (b *builder) shouldSkip(sp scheduleParams) string {
 	}
 	if !sp.categoryEnabled(b.category) {
 		return fmt.Sprintf("category %q not enabled", b.category)
-	}
-	if sp.Quarantine == quarantineSkip && isQuarantined(b.name) {
-		return "quarantined as flaky; runs with -systest.flaky"
 	}
 	return ""
 }

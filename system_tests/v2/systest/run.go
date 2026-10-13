@@ -195,7 +195,8 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 	// only this test, not the worker binary. LIFO: scenario-recover -> post-hooks
 	// (ctx live unless a failure cancelled it) -> env.Cleanup functions ->
 	// cancel/env.wait/node cleanup; node cleanup runs last so a post-hook or
-	// env.Cleanup Goexit (fatal sugar) can't skip node teardown.
+	// env.Cleanup Goexit (fatal sugar) can't skip node teardown. Pre-build
+	// servers stop later still, in t.Cleanup, so they outlive the nodes.
 	defer func() {
 		defer recoverAndReport(t, "teardown for %q", item.Spec.Name)
 		cancel()
@@ -220,7 +221,7 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 	}()
 	defer recoverAndReport(t, "scenario %q", item.Spec.Name)
 
-	env, cleanup = build(ctx, item.Spec, item.overrides)
+	env, cleanup = build(ctx, item.Spec, runPreBuilds(t, ctx, item.Spec, item.overrides))
 	env.logs = logs
 	item.Scenario(env)
 

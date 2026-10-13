@@ -72,6 +72,8 @@ type Env struct {
 	// groups records every Group handed out, so teardown can report one whose
 	// Wait was never called rather than swallowing its error.
 	groups []*Group
+	// preBuilt maps each WithPreBuild handle to what its start returned.
+	preBuilt map[any]any
 	// logs is nil unless the test uses WithLogCapture.
 	logs *logCapture
 

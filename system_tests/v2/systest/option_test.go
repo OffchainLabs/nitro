@@ -4,9 +4,11 @@
 package systest
 
 import (
+	"math/big"
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/params/forks"
@@ -106,10 +108,10 @@ func TestDoubleAppliedSilentOptionsNowPanic(t *testing.T) {
 func TestSkipOnStateSchemesSkipsMatchingPin(t *testing.T) {
 	b := newBuilder()
 	SkipOnStateSchemes(StateSchemePath)(b)
-	if got := b.shouldSkip(scheduleParams{StateScheme: containers.Some(StateSchemePath)}); got != `incompatible with state scheme "path"` {
-		t.Fatalf("matching scheme pin: got %q, want skip reason", got)
+	if got, optedOut := b.shouldSkip(scheduleParams{StateScheme: containers.Some(StateSchemePath)}); got != `incompatible with state scheme "path"` || !optedOut {
+		t.Fatalf("matching scheme pin: got %q, opted out %v, want an opted-out skip", got, optedOut)
 	}
-	if got := b.shouldSkip(scheduleParams{StateScheme: containers.Some(StateSchemeHash)}); got != "" {
+	if got, _ := b.shouldSkip(scheduleParams{StateScheme: containers.Some(StateSchemeHash)}); got != "" {
 		t.Fatalf("non-matching scheme pin must not skip, got %q", got)
 	}
 }
@@ -144,11 +146,11 @@ func TestSkipOnRace(t *testing.T) {
 	saved := raceEnabled
 	defer func() { raceEnabled = saved }()
 	raceEnabled = true
-	if got := b.shouldSkip(scheduleParams{}); got != "skipped under -race" {
-		t.Fatalf("race build: got %q, want race skip reason", got)
+	if got, optedOut := b.shouldSkip(scheduleParams{}); got != "skipped under -race" || !optedOut {
+		t.Fatalf("race build: got %q, opted out %v, want an opted-out race skip", got, optedOut)
 	}
 	raceEnabled = false
-	if got := b.shouldSkip(scheduleParams{}); got != "" {
+	if got, _ := b.shouldSkip(scheduleParams{}); got != "" {
 		t.Fatalf("non-race build must not skip, got %q", got)
 	}
 }
@@ -236,6 +238,11 @@ func TestOptionValueValidation(t *testing.T) {
 		{"WithDBEngine invalid", []TestOption{WithDBEngine("rocksdb")}, "WithDBEngine invalid"},
 		{"WithTimeout zero", []TestOption{WithTimeout(0)}, "must be positive"},
 		{"WithTimeout negative", []TestOption{WithTimeout(-time.Second)}, "must be positive"},
+		{"WithGenesisAccount empty", []TestOption{WithGenesisAccount("", common.Big1)}, "name must be non-empty and not Owner or Faucet"},
+		{"WithGenesisAccount Owner", []TestOption{WithGenesisAccount("Owner", common.Big1)}, "name must be non-empty and not Owner or Faucet"},
+		{"WithGenesisAccount Faucet", []TestOption{WithGenesisAccount("Faucet", common.Big1)}, "name must be non-empty and not Owner or Faucet"},
+		{"WithGenesisAccount nil balance", []TestOption{WithGenesisAccount("A", nil)}, "balance must be non-negative"},
+		{"WithGenesisAccount negative balance", []TestOption{WithGenesisAccount("A", big.NewInt(-1))}, "balance must be non-negative"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -384,8 +391,8 @@ func TestRequireL1ForkSkipsOtherPresets(t *testing.T) {
 			b := newBuilder()
 			WithL1()(b)
 			RequireL1Fork(forks.Amsterdam)(b)
-			if got := b.shouldSkip(scheduleParams{AllCategories: true}); (got != "") != c.wantSkip {
-				t.Fatalf("shouldSkip = %q, want a skip: %v", got, c.wantSkip)
+			if got, optedOut := b.shouldSkip(scheduleParams{AllCategories: true}); (got != "") != c.wantSkip || optedOut {
+				t.Fatalf("shouldSkip = %q, opted out %v, want a skip: %v, not opted out", got, optedOut, c.wantSkip)
 			}
 		})
 	}

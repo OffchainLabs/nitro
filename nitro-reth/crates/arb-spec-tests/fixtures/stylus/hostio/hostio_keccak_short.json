@@ -1,6 +1,6 @@
 {
   "name": "hostio_keccak_short",
-  "description": "Mirrors program_test.go::TestProgramKeccak with a short (<32 byte) input. Deploy fixtures/_wat/hostio_keccak.wat, invoke with calldata that fits inside a single keccak absorption block (e.g. 7 bytes \"abcdefg\"). Stylus charges base ink + KECCAK_WORD_INK per absorbed word, so the short variant pins the per-block constant. Sibling fixtures cover 32-byte and 2048-byte inputs to drive the per-word cost. Placeholder l2Msg strings need WAT->WASM compile + signed deploy + signed invoke.",
+  "description": "Mirrors system_tests/v2/stylus/activation.go::ProgramKeccak with a short (<32 byte) input. Deploy fixtures/_wat/hostio_keccak.wat, invoke with calldata that fits inside a single keccak absorption block (e.g. 7 bytes \"abcdefg\"). Stylus charges base ink + KECCAK_WORD_INK per absorbed word, so the short variant pins the per-block constant. Sibling fixtures cover 32-byte and 2048-byte inputs to drive the per-word cost. Placeholder l2Msg strings need WAT->WASM compile + signed deploy + signed invoke.",
   "genesis": {
     "config": {
       "chainId": 421614,

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/big"
 	"os"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -384,7 +385,7 @@ func main() {
 		message := readMessage(chainConfig.ArbitrumChainParams.DataAvailabilityCommittee, chainConfig)
 
 		chainContext := WavmChainContext{chainConfig: chainConfig}
-		newBlock, _, _, err = arbos.ProduceBlock(message.Message, message.DelayedMessagesRead, lastBlockHeader, statedb, chainContext, false, core.NewMessageReplayContext())
+		newBlock, _, _, err = arbos.ProduceBlock(context.Background(), message.Message, message.DelayedMessagesRead, lastBlockHeader, statedb, chainContext, false, core.NewMessageReplayContext())
 		if err != nil {
 			panic(err)
 		}
@@ -413,7 +414,8 @@ func main() {
 			panic(fmt.Sprintf("Error initializing ArbOS: %v", err.Error()))
 		}
 
-		newBlock = arbosState.MakeGenesisBlock(common.Hash{}, 0, 0, statedb.IntermediateRoot(true), chainConfig)
+		genesisRules := chainConfig.Rules(new(big.Int).SetUint64(chainConfig.ArbitrumChainParams.GenesisBlockNum), false, 0, chainConfig.ArbitrumChainParams.InitialArbOSVersion)
+		newBlock = arbosState.MakeGenesisBlock(common.Hash{}, 0, 0, statedb.IntermediateRoot(genesisRules), chainConfig)
 
 	}
 
