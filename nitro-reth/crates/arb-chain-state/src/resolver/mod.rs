@@ -149,7 +149,7 @@ mod tests {
         for preimage_type in [
             PreimageType::Sha2_256,
             PreimageType::EthVersionedHash,
-            PreimageType::DaCertificate,
+            PreimageType::DACertificate,
         ] {
             assert_eq!(
                 bucket.resolve_typed_preimage(preimage_type, HASH),

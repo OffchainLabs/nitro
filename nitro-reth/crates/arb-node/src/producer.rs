@@ -14,7 +14,7 @@ use std::{
 };
 
 use alloy_consensus::{
-    Block, BlockBody, BlockHeader, EMPTY_OMMER_ROOT_HASH, Header, TxReceipt, proofs,
+    Block, BlockBody, BlockHeader, Header, TxReceipt, proofs,
     transaction::{SignerRecoverable, TxHashRef},
 };
 use alloy_eips::eip2718::Decodable2718;
@@ -22,7 +22,7 @@ use alloy_evm::{
     EvmFactory,
     block::{BlockExecutor, BlockExecutorFactory},
 };
-use alloy_primitives::{Address, B64, B256, Bytes, U256};
+use alloy_primitives::{Address, B256, U256};
 use alloy_rpc_types_eth::BlockNumberOrTag;
 use arb_evm::{
     ArbBlockExecutor, ArbEvm, ArbReceiptBuilder,
@@ -31,15 +31,18 @@ use arb_evm::{
         execute_and_commit_tx, filter_unchanged_storage,
     },
     build::is_block_gas_limit_reached,
-    config::{ArbEvmConfig, arbos_version_from_mix_hash, monotonic_l1_block_number},
+    config::ArbEvmConfig,
 };
 use arb_primitives::{ArbPrimitives, signed_tx::ArbTransactionSigned};
 use arb_rpc::block_producer::BlockProducer;
 use arbos::{
-    header::{ArbHeaderInfo, compute_arbos_mixhash, derive_arb_header_info},
-    internal_tx::{self, create_internal_tx, recorded_l1_block_number},
+    header::{
+        ArbHeaderInfo, ExecutionOutcome, ParentBlock, block_send_root, derive_arb_header_info,
+        derive_next_block, finalize_header, provisional_header, read_l2_base_fee,
+    },
+    internal_tx::{self, create_internal_tx},
     parse_l2::{ParsedTransaction, parse_l2_transactions, parsed_tx_to_signed},
-    types::{MessageWithMetadata, parse_init_message},
+    types::{MessageWithMetadata, ParsedInitMessage, parse_init_message},
 };
 use parking_lot::{Mutex, RwLock};
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
@@ -67,6 +70,7 @@ use crate::{
     chainspec::ArbChainSpec,
     flush::{FlushScheduler, read_dirty_pages_mb},
     genesis,
+    launcher::FLUSH_HANDLE,
     progress::ProgressCounters,
 };
 
@@ -172,6 +176,9 @@ enum ProducerJob {
         target_block_number: u64,
         result_sender: tokio::sync::oneshot::Sender<Result<(), BlockProducerError>>,
     },
+    FlushForShutdown {
+        result_sender: tokio::sync::oneshot::Sender<Result<(), BlockProducerError>>,
+    },
 }
 
 struct ProduceRequest {
@@ -197,7 +204,9 @@ pub struct ArbBlockProducer<Provider> {
     accumulated_trie_input: Mutex<Arc<TrieInputSorted>>,
     flushing_trie_input: Mutex<Option<Arc<TrieInputSorted>>>,
     pending_flush: AtomicBool,
-    cached_init: Mutex<Option<arbos::types::ParsedInitMessage>>,
+    persistence_failed: AtomicBool,
+    shutting_down: AtomicBool,
+    cached_init: Mutex<Option<ParsedInitMessage>>,
     /// Finality markers propagated by `nitroexecution_setFinalityData`.
     finality: Mutex<FinalityMarkers>,
     /// External shared slot pushed to on every set_finality update so
@@ -255,6 +264,8 @@ where
             accumulated_trie_input: Mutex::new(Arc::new(TrieInputSorted::default())),
             flushing_trie_input: Mutex::new(None),
             pending_flush: AtomicBool::new(false),
+            persistence_failed: AtomicBool::new(false),
+            shutting_down: AtomicBool::new(false),
             cached_init: Mutex::new(None),
             finality: Mutex::new(FinalityMarkers::default()),
             validated_watcher: Mutex::new(None),
@@ -386,13 +397,17 @@ where
             })
     }
 
-    fn drain_completed_flush(&self) -> bool {
-        if !self.pending_flush.load(Ordering::SeqCst) {
-            return false;
+    fn complete_flush(
+        &self,
+        result: crate::launcher::FlushResult,
+    ) -> Result<(), BlockProducerError> {
+        if result.count == 0 {
+            self.pending_flush.store(false, Ordering::SeqCst);
+            self.persistence_failed.store(true, Ordering::SeqCst);
+            return Err(BlockProducerError::Storage(
+                "background block flush failed".into(),
+            ));
         }
-        let Some(result) = crate::launcher::try_flush_result() else {
-            return false;
-        };
         self.in_memory_state
             .remove_persisted_blocks(result.last_num_hash);
         *self.flushing_trie_input.lock() = None;
@@ -431,10 +446,77 @@ where
             flush_interval_current,
             chain_len_unflushed,
         );
-        true
+        Ok(())
     }
 
-    async fn apply_backpressure(&self) {
+    fn ensure_running(&self) -> Result<(), BlockProducerError> {
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return Err(BlockProducerError::Unexpected(
+                "node is shutting down".into(),
+            ));
+        }
+        self.ensure_persistence_healthy()
+    }
+
+    fn ensure_persistence_healthy(&self) -> Result<(), BlockProducerError> {
+        if self.persistence_failed.load(Ordering::SeqCst) {
+            return Err(BlockProducerError::Storage(
+                "background block flush previously failed; restart required".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn await_pending_flush(&self) -> Result<(), BlockProducerError> {
+        let handle = FLUSH_HANDLE.get().ok_or_else(|| {
+            BlockProducerError::Storage("persistence worker is not initialized".into())
+        })?;
+        let Some(result) = handle.wait_result().await else {
+            self.pending_flush.store(false, Ordering::SeqCst);
+            self.persistence_failed.store(true, Ordering::SeqCst);
+            return Err(BlockProducerError::Storage(
+                "persistence worker stopped before flush".into(),
+            ));
+        };
+        self.complete_flush(result)
+    }
+
+    fn drain_completed_flush(&self) -> Result<bool, BlockProducerError> {
+        if !self.pending_flush.load(Ordering::SeqCst) {
+            return Ok(false);
+        }
+        let Some(result) = crate::launcher::try_flush_result() else {
+            return Ok(false);
+        };
+        self.complete_flush(result)?;
+        Ok(true)
+    }
+
+    pub(crate) async fn flush_for_shutdown(&self) -> Result<(), BlockProducerError> {
+        let (result_sender, result_receiver) = tokio::sync::oneshot::channel();
+        self.send_job(ProducerJob::FlushForShutdown { result_sender })?;
+        result_receiver.await.map_err(|_| producer_stopped())?
+    }
+
+    async fn flush_buffered_blocks(&self) -> Result<(), BlockProducerError> {
+        self.shutting_down.store(true, Ordering::SeqCst);
+        self.ensure_persistence_healthy()?;
+        loop {
+            if self.pending_flush.load(Ordering::SeqCst) {
+                self.await_pending_flush().await?;
+                continue;
+            }
+
+            let has_buffered_blocks = self.in_memory_state.head_state().is_some();
+            if !has_buffered_blocks {
+                return Ok(());
+            }
+
+            self.start_async_flush();
+        }
+    }
+
+    async fn apply_backpressure(&self) -> Result<(), BlockProducerError> {
         let chain_len = self
             .in_memory_state
             .head_state()
@@ -442,39 +524,13 @@ where
             .unwrap_or(0);
         let limit = max_inflight();
         if chain_len <= limit {
-            return;
+            return Ok(());
         }
         if !self.pending_flush.load(Ordering::SeqCst) {
             self.start_async_flush();
         }
         let start = std::time::Instant::now();
-        let notifier = crate::launcher::flush_notifier();
-        loop {
-            if let Some(n) = notifier.as_ref() {
-                // Register interest before checking, so notifications fired
-                // between the check and the await are not missed.
-                let notified = n.notified();
-                if self.drain_completed_flush() {
-                    break;
-                }
-                let waited = tokio::time::timeout(std::time::Duration::from_secs(30), notified)
-                    .await
-                    .is_ok();
-                if !waited {
-                    warn!(
-                        target: "block_producer",
-                        chain_len,
-                        waited_ms = start.elapsed().as_millis() as u64,
-                        "Backpressure: flush notification timed out, polling once"
-                    );
-                }
-            } else {
-                if self.drain_completed_flush() {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            }
-        }
+        self.await_pending_flush().await?;
         self.metrics
             .backpressure_stall_seconds
             .record(start.elapsed().as_secs_f64());
@@ -485,6 +541,7 @@ where
             waited_ms = start.elapsed().as_millis() as u64,
             "Backpressure: drained pending flush"
         );
+        Ok(())
     }
 
     fn check_next_message(&self, message_index: u64) -> Result<(), BlockProducerError> {
@@ -603,10 +660,19 @@ where
                 result_sender,
             } => {
                 if result_sender
-                    .send(self.reset_head(target_block_number))
+                    .send(self.reset_head(target_block_number).await)
                     .is_err()
                 {
                     warn!(target: "block_producer", target_block_number, "Reset request dropped before its result was delivered");
+                }
+                None
+            }
+            ProducerJob::FlushForShutdown { result_sender } => {
+                if result_sender
+                    .send(self.flush_buffered_blocks().await)
+                    .is_err()
+                {
+                    warn!(target: "block_producer", "Shutdown flush request dropped before its result was delivered");
                 }
                 None
             }
@@ -643,6 +709,7 @@ where
         message: &MessageWithMetadata,
         prefetched: Option<PrefetchedBlock>,
     ) -> Result<ProducedBlock, BlockProducerError> {
+        self.ensure_running()?;
         self.check_next_message(message_index)?;
         if let Some(prefetched) = prefetched {
             if prefetched.message_index == message_index
@@ -657,12 +724,13 @@ where
             self.metrics.prefetched_blocks_discarded_total.increment(1);
         }
         let parsed_transactions = self.parse_message(message_index, message);
-        self.apply_backpressure().await;
+        self.apply_backpressure().await?;
         let pending = self.execute_block(message, parsed_transactions)?;
         self.commit_block(pending)
     }
 
-    fn reset_head(&self, target_block_number: u64) -> Result<(), BlockProducerError> {
+    async fn reset_head(&self, target_block_number: u64) -> Result<(), BlockProducerError> {
+        self.ensure_running()?;
         let current = self.head_block_number.load(Ordering::SeqCst);
         if target_block_number > current {
             return Err(BlockProducerError::Unexpected(format!(
@@ -683,13 +751,8 @@ where
                 ))
             })?;
 
-        if self.pending_flush.load(Ordering::SeqCst)
-            && let Some(result) = crate::launcher::try_flush_result()
-        {
-            self.in_memory_state
-                .remove_persisted_blocks(result.last_num_hash);
-            *self.flushing_trie_input.lock() = None;
-            self.pending_flush.store(false, Ordering::SeqCst);
+        if self.pending_flush.load(Ordering::SeqCst) {
+            self.await_pending_flush().await?;
         }
 
         let mut old_blocks: Vec<ExecutedBlock<ArbPrimitives>> = Vec::new();
@@ -748,40 +811,29 @@ where
         parsed_txs: Vec<ParsedTransaction>,
     ) -> Result<PendingBlock, BlockProducerError> {
         let block_start = Instant::now();
-        self.drain_completed_flush();
+        self.drain_completed_flush()?;
         let preparation_start = Instant::now();
 
         let head_num = self.head_block_number()?;
-        let l2_block_number = head_num + 1;
         let parent_header = self.parent_header(head_num)?;
 
-        let timestamp = input
-            .message
-            .header
-            .timestamp
-            .max(parent_header.timestamp());
-        let time_passed = timestamp.saturating_sub(parent_header.timestamp());
-
         let parent_mix_hash = parent_header.mix_hash().unwrap_or_default();
-        let parent_arbos_version = arbos_version_from_mix_hash(&parent_mix_hash);
-
-        // The StartBlock tx carries the reported value verbatim; the EVM sees
-        // the monotonic one.
-        let l1_block_number = input.message.header.block_number;
-        let block_l1_block_number = monotonic_l1_block_number(
-            recorded_l1_block_number(l1_block_number, parent_arbos_version),
-            &parent_mix_hash,
-        );
-        let arbos_version = parent_arbos_version; // May upgrade during StartBlock
-
-        // Construct a provisional mix_hash for the EVM environment.
-        let send_count = {
-            let mut buf = [0u8; 8];
-            buf.copy_from_slice(&parent_mix_hash.0[0..8]);
-            u64::from_be_bytes(buf)
+        let parent = ParentBlock {
+            hash: parent_header.hash(),
+            number: parent_header.number(),
+            timestamp: parent_header.timestamp(),
+            mix_hash: parent_mix_hash,
+            gas_limit: parent_header.gas_limit(),
+            base_fee_per_gas: parent_header.base_fee_per_gas(),
         };
-        let provisional_mix_hash =
-            compute_arbos_mixhash(send_count, block_l1_block_number, arbos_version, false);
+        let derived = derive_next_block(parent, &input.message.header);
+        let l2_block_number = derived.number;
+        let time_passed = derived.time_passed;
+        // The block starts at the parent's version; the StartBlock tx may
+        // upgrade it during execution.
+        let parent_arbos_version = derived.arbos_version;
+        let l1_block_number = input.message.header.block_number;
+        let block_l1_block_number = derived.l1_block_number;
 
         // Open state at parent block via block hash.
         let raw_state_provider = self
@@ -796,38 +848,21 @@ where
             CachedStateMetrics::default(),
         ));
 
-        // Read the L2 baseFee from the parent's committed state.
-        let l2_base_fee = {
-            let read_slot = |addr: Address, slot: B256| state_provider.storage(addr, slot);
-            arbos::header::read_l2_base_fee(&read_slot)
-                .map_err(|e| BlockProducerError::Storage(e.to_string()))?
-                .or(parent_header.base_fee_per_gas())
-        };
+        let read_slot = |addr: Address, slot: B256| state_provider.storage(addr, slot);
+
+        // Read the L2 baseFee from the parent's committed state; the header
+        // falls back to the parent's when ArbOS state has none.
+        let base_fee_from_state =
+            read_l2_base_fee(&read_slot).map_err(|e| BlockProducerError::Storage(e.to_string()))?;
 
         // Build a provisional header for the EVM config.
-        let provisional_header = Header {
-            parent_hash: parent_header.hash(),
-            ommers_hash: EMPTY_OMMER_ROOT_HASH,
-            beneficiary: input.message.header.poster,
-            state_root: B256::ZERO, // placeholder
-            transactions_root: B256::ZERO,
-            receipts_root: B256::ZERO,
-            withdrawals_root: None,
-            logs_bloom: Default::default(),
-            timestamp,
-            mix_hash: provisional_mix_hash,
-            nonce: B64::from(input.delayed_messages_read.to_be_bytes()),
-            base_fee_per_gas: l2_base_fee,
-            number: l2_block_number,
-            gas_limit: parent_header.gas_limit(),
-            difficulty: U256::from(1),
-            gas_used: 0,
-            extra_data: Default::default(),
-            parent_beacon_block_root: None,
-            blob_gas_used: None,
-            excess_blob_gas: None,
-            requests_hash: None,
-        };
+        let provisional_header = provisional_header(
+            &parent,
+            &derived,
+            &input.message.header,
+            input.delayed_messages_read,
+            base_fee_from_state,
+        );
 
         let evm_env = self
             .evm_config
@@ -1228,70 +1263,27 @@ where
             input.message.header.poster,
         )?;
 
-        let final_mix_hash = arb_info
-            .as_ref()
-            .map(|info| info.compute_mix_hash())
-            .unwrap_or(provisional_mix_hash);
+        let send_root = block_send_root(arb_info.as_ref(), &parent_extra);
 
-        let extra_data: Bytes = arb_info
-            .as_ref()
-            .map(|info| {
-                let mut data = info.send_root.to_vec();
-                data.resize(32, 0);
-                data.into()
-            })
-            .unwrap_or_else(|| {
-                let mut data = parent_extra.clone();
-                data.resize(32, 0);
-                data.into()
-            });
-
-        let send_root = arb_info
-            .as_ref()
-            .map(|info| info.send_root)
-            .unwrap_or_else(|| {
-                if parent_extra.len() >= 32 {
-                    B256::from_slice(&parent_extra[..32])
-                } else {
-                    B256::ZERO
-                }
-            });
-
-        // Compute receipt-derived fields.
-        let logs_bloom_val = logs_bloom(receipts.iter().flat_map(|r| r.logs()));
-
-        let transactions_root =
-            proofs::calculate_transaction_root::<ArbTransactionSigned>(&all_txs);
-        let receipts_root = proofs::calculate_receipt_root(
-            &receipts
-                .iter()
-                .map(|r| r.with_bloom_ref())
-                .collect::<Vec<_>>(),
+        let header = finalize_header(
+            provisional_header,
+            arb_info.as_ref(),
+            &parent_extra,
+            &ExecutionOutcome {
+                state_root,
+                transactions_root: proofs::calculate_transaction_root::<ArbTransactionSigned>(
+                    &all_txs,
+                ),
+                receipts_root: proofs::calculate_receipt_root(
+                    &receipts
+                        .iter()
+                        .map(|r| r.with_bloom_ref())
+                        .collect::<Vec<_>>(),
+                ),
+                logs_bloom: logs_bloom(receipts.iter().flat_map(|r| r.logs())),
+                gas_used,
+            },
         );
-
-        let header = Header {
-            parent_hash: parent_header.hash(),
-            ommers_hash: EMPTY_OMMER_ROOT_HASH,
-            beneficiary: input.message.header.poster,
-            state_root,
-            transactions_root,
-            receipts_root,
-            withdrawals_root: None,
-            logs_bloom: logs_bloom_val,
-            timestamp,
-            mix_hash: final_mix_hash,
-            nonce: B64::from(input.delayed_messages_read.to_be_bytes()),
-            base_fee_per_gas: l2_base_fee,
-            number: l2_block_number,
-            gas_limit: parent_header.gas_limit(),
-            difficulty: U256::from(1),
-            gas_used,
-            extra_data,
-            parent_beacon_block_root: None,
-            blob_gas_used: None,
-            excess_blob_gas: None,
-            requests_hash: None,
-        };
 
         let block = Block::<ArbTransactionSigned> {
             header,
@@ -1671,7 +1663,7 @@ fn drain_scheduled_txs<'a>(
 
 #[cfg(test)]
 mod tests {
-    use alloy_primitives::map::B256Map;
+    use alloy_primitives::{Bytes, map::B256Map};
     use revm::{Database, bytecode::Bytecode, database::EmptyDB};
 
     use super::*;

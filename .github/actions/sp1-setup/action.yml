@@ -41,6 +41,20 @@ runs:
       shell: bash
       run: '"${{ github.action_path }}/../../workflows/ci-apt-install.sh" libzstd-dev'
 
+    # sp1up fetches from GitHub releases on every run. A transient error there fails the job.
+    # The step retries any failure because sp1up's exit status doesn't single out a download error.
     - name: Install SP1 toolchain
       shell: bash
-      run: make -C crates/sp1 install-sp1
+      run: |
+        attempts=3
+        for attempt in $(seq 1 "$attempts"); do
+          if make -C crates/sp1 install-sp1; then
+            exit 0
+          fi
+          echo "::warning::SP1 toolchain install attempt $attempt of $attempts failed"
+          if [ "$attempt" -lt "$attempts" ]; then
+            sleep 30
+          fi
+        done
+        echo "::error::SP1 toolchain install failed on all $attempts attempts"
+        exit 1

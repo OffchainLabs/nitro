@@ -30,7 +30,6 @@ import (
 var (
 	knownConfigs = map[uint64]*params.ChainConfig{
 		params.MainnetChainConfig.ChainID.Uint64():         params.MainnetChainConfig,
-		params.HoleskyChainConfig.ChainID.Uint64():         params.HoleskyChainConfig,
 		params.SepoliaChainConfig.ChainID.Uint64():         params.SepoliaChainConfig,
 		params.AllDevChainProtocolChanges.ChainID.Uint64(): params.AllDevChainProtocolChanges,
 	}

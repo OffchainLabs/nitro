@@ -9,6 +9,7 @@ version.workspace = true
 
 [dependencies]
 alloy-eips = { workspace = true }
+alloy-consensus = { workspace = true }
 alloy-primitives = { workspace = true, features = ["std", "map-foldhash"] }
 alloy-rlp = { workspace = true, features = ["derive"] }
 arb-alloy-consensus = { workspace = true }
