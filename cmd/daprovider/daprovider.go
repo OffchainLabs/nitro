@@ -118,7 +118,7 @@ func parseDAProvider(args []string) (*Config, error) {
 
 	genericconf.ConfConfigAddOptions("conf", f)
 
-	k, err := confighelpers.BeginCommonParse(f, args)
+	k, err := confighelpers.BeginCommonParse(context.Background(), f, args)
 	if err != nil {
 		return nil, err
 	}

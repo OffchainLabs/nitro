@@ -1419,6 +1419,7 @@ dependencies = [
  "reth-chainspec",
  "reth-cli",
  "reth-cli-commands",
+ "reth-cli-runner",
  "reth-cli-util",
  "reth-config",
  "reth-consensus",
@@ -6247,6 +6248,7 @@ dependencies = [
  "alloy-rlp",
  "alloy-trie",
  "arb-chain-state",
+ "arbos-types",
  "thiserror 2.0.18",
 ]
 

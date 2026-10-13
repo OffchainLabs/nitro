@@ -803,7 +803,7 @@ func (c *SeqCoordinator) update(ctx context.Context) (time.Duration, error) {
 		msgToRead++
 	}
 	if len(messages) > 0 {
-		if err := c.streamer.AddMessages(localMsgCount, false, messages, blockMetadataArr); err != nil {
+		if err := c.streamer.AddMessages(ctx, localMsgCount, false, messages, blockMetadataArr); err != nil {
 			if errors.Is(err, broadcastclient.TransactionStreamerBlockCreationStopped) {
 				return time.Duration(0), broadcastclient.TransactionStreamerBlockCreationStopped
 			}

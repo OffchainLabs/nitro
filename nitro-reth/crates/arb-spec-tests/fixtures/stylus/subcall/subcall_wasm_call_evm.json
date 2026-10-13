@@ -1,6 +1,6 @@
 {
   "name": "subcall_wasm_call_evm",
-  "description": "Mirrors program_test.go::TestProgramCalls 'Calling the ArbosTest precompile (Rust => precompile)' branch. Outer Stylus program performs CALL into a non-WASM EVM target (a precompile or vanilla Solidity contract). Tests the WASM->EVM context swap: gas budget propagation through 63/64ths, return data plumbing back into evm_return_data_len, msg.sender at the EVM frame equals the WASM caller's address. Placeholder l2Msg strings need WASM multicall + EVM target bytecode plus signed deploys + signed invoke.",
+  "description": "Mirrors system_tests/v2/stylus/calls.go::ProgramCalls 'Calling the ArbosTest precompile (Rust => precompile)' branch. Outer Stylus program performs CALL into a non-WASM EVM target (a precompile or vanilla Solidity contract). Tests the WASM->EVM context swap: gas budget propagation through 63/64ths, return data plumbing back into evm_return_data_len, msg.sender at the EVM frame equals the WASM caller's address. Placeholder l2Msg strings need WASM multicall + EVM target bytecode plus signed deploys + signed invoke.",
   "genesis": {
     "config": {
       "chainId": 421614,

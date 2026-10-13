@@ -27,6 +27,8 @@ upstream geth for one preset in `l1-forks.json`, as v1 system tests do.
 `make test-go-deps` builds it. `NITRO_TEST_L1_FORK` picks the preset and
 `NITRO_TEST_L1_GETH` a binary of your own, as
 [system_tests/README.md](../README.md) describes.
+`WithL1GenesisOverrides` changes the external L1's genesis chain config, such
+as a fork time, and `RequireL1Fork` skips a test on every other preset.
 
 ## Running
 
@@ -128,18 +130,22 @@ A new suite package needs its own `ide_test.go`, with a `TestMain` that calls
 func TestMain(m *testing.M) { systest.RunTestMain(m) }
 ```
 
-It also needs a blank import in `systest/runner_test.go`, or `TestRunner` never
+It also needs a blank import in `systest/suites_test.go`, or `TestRunner` never
 sees it:
 
 ```go
 _ "github.com/offchainlabs/nitro/system_tests/v2/<package>"
 ```
 
-`go test -tags systest ./system_tests/v2/systest -run TestSubpackagesAreImported`
-fails when the import is missing.
+`go test ./system_tests/v2/systest -run TestSubpackagesAreImported` fails when
+the import is missing.
 
-No CI job passes `-systest.categories`, so a test with `WithCategory` never
-runs in CI.
+`TestCIRunsEveryScenario` reads `.github/workflows` and fails when no CI job
+runs a scenario, or runs it on one of the state schemes, DB engines, or ArbOS
+versions some job asks for. A test's own pins and `SkipOn*` options don't
+count. A test a job names for `-systest.follower-exec` must be able to take an
+external follower. No CI job passes `-systest.categories`, so a test with
+`WithCategory` fails it.
 
 Add a changelog fragment, as the [root AGENTS.md](../../AGENTS.md#changelog-fragments)
 describes. A new option documents its conflicts, panics, and non-obvious skips in
@@ -178,6 +184,7 @@ they are used.
 | `builder.L2.DeploySimple(t, auth)` | `localgen.DeploySimple(&auth, env.L2.Client)`, then `EnsureTxSucceeded(tx)` |
 | `Require(t, err)`, `Fatal(t, ...)` | `env.Require(err)`, `env.True`, `env.ErrorContains`, … |
 | goroutines using `t` | `env.Go`, `env.Group` |
+| `t.Cleanup(fn)` | `env.Cleanup(fn)`, which runs before the nodes stop |
 
 Then verify, in order:
 

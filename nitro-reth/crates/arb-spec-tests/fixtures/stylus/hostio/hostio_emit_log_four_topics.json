@@ -1,6 +1,6 @@
 {
   "name": "hostio_emit_log_four_topics",
-  "description": "Mirrors program_test.go::TestProgramLogs at the 4-topic boundary (max allowed). Source: fixtures/_wat/hostio_emit_log.wat. Calldata: 0x04 + 4 * 32-byte topics + payload. Catches off-by-one regressions in the topics<=4 guard inside emit_log; the 5-topic case (revert) is also worth a sibling fixture but not in this set. Placeholder l2Msg strings need WAT->WASM compile + signed deploy + signed invoke.",
+  "description": "Mirrors system_tests/v2/stylus/storage_memory.go::ProgramLogs at the 4-topic boundary (max allowed). Source: fixtures/_wat/hostio_emit_log.wat. Calldata: 0x04 + 4 * 32-byte topics + payload. Catches off-by-one regressions in the topics<=4 guard inside emit_log; the 5-topic case (revert) is also worth a sibling fixture but not in this set. Placeholder l2Msg strings need WAT->WASM compile + signed deploy + signed invoke.",
   "genesis": {
     "config": {
       "chainId": 421614,

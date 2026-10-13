@@ -1,6 +1,6 @@
 {
   "name": "subcall_wasm_delegatecall_wasm",
-  "description": "Mirrors program_test.go::TestProgramCalls fullRecurseTest under DELEGATECALL between two WASM programs. Outer multicall delegate-calls into a storage-writer WASM target — under DELEGATECALL the storage write must land in the OUTER program's slot space (delegated), and msg.sender must be preserved from the original EOA. Asserts both invariants. Placeholder l2Msg strings need multicall + storage WASM bytes plus signed deploys + signed invoke.",
+  "description": "Mirrors system_tests/v2/stylus/calls.go::ProgramCalls under DELEGATECALL between two WASM programs. Outer multicall delegate-calls into a storage-writer WASM target — under DELEGATECALL the storage write must land in the OUTER program's slot space (delegated), and msg.sender must be preserved from the original EOA. Asserts both invariants. Placeholder l2Msg strings need multicall + storage WASM bytes plus signed deploys + signed invoke.",
   "genesis": {
     "config": {
       "chainId": 421614,

@@ -13,12 +13,14 @@
 use std::{
     future::Future,
     pin::Pin,
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
+    time::Duration,
 };
 
 use alloy_consensus::BlockHeader;
 use arb_payload::ArbEngineTypes;
 use arb_primitives::ArbPrimitives;
+use eyre::eyre;
 use futures::{FutureExt, StreamExt, stream::FusedStream, stream_select};
 use reth_chainspec::{EthChainSpec, EthereumHardforks};
 use reth_engine_tree::{
@@ -63,10 +65,13 @@ use crate::{
     error::LauncherError,
 };
 
+const FLUSH_RESULT_POLL_INTERVAL: Duration = Duration::from_millis(5);
+
 static TREE_SENDER: OnceLock<TreeSender<ArbEngineTypes, ArbPrimitives>> = OnceLock::new();
 static ENGINE_HANDLE: OnceLock<ConsensusEngineHandle<ArbEngineTypes>> = OnceLock::new();
-static FLUSH_HANDLE: OnceLock<FlushHandle> = OnceLock::new();
+pub(crate) static FLUSH_HANDLE: OnceLock<FlushHandle> = OnceLock::new();
 static PARALLEL_STATE_ROOT_FN: OnceLock<ParallelStateRootFn> = OnceLock::new();
+static SHUTDOWN_FLUSH: OnceLock<ShutdownFlushFn> = OnceLock::new();
 
 /// Request sent to the background persistence thread.
 pub enum PersistenceRequest {
@@ -74,6 +79,9 @@ pub enum PersistenceRequest {
     Unwind {
         target: u64,
         done: crossbeam_channel::Sender<Result<(), LauncherError>>,
+    },
+    Shutdown {
+        done: crossbeam_channel::Sender<()>,
     },
 }
 
@@ -91,10 +99,24 @@ pub struct FlushResult {
 }
 
 /// Handle to the background persistence thread.
-struct FlushHandle {
+pub struct FlushHandle {
     sender: std::sync::mpsc::Sender<PersistenceRequest>,
     result_rx: crossbeam_channel::Receiver<FlushResult>,
-    flush_done: Arc<tokio::sync::Notify>,
+    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl FlushHandle {
+    pub async fn wait_result(&self) -> Option<FlushResult> {
+        loop {
+            match self.result_rx.try_recv() {
+                Ok(result) => return Some(result),
+                Err(crossbeam_channel::TryRecvError::Disconnected) => return None,
+                Err(crossbeam_channel::TryRecvError::Empty) => {
+                    tokio::time::sleep(FLUSH_RESULT_POLL_INTERVAL).await;
+                }
+            }
+        }
+    }
 }
 
 /// Type-erased parallel state root function.
@@ -106,6 +128,10 @@ type ParallelStateRootFn = Box<
             -> Result<(alloy_primitives::B256, reth_trie::updates::TrieUpdates), LauncherError>
         + Send
         + Sync,
+>;
+
+type ShutdownFlushFn = Arc<
+    dyn Fn() -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'static>> + Send + Sync,
 >;
 
 pub fn tree_sender() -> Option<&'static TreeSender<ArbEngineTypes, ArbPrimitives>> {
@@ -149,9 +175,72 @@ pub fn try_flush_result() -> Option<FlushResult> {
         .and_then(|handle| handle.result_rx.try_recv().ok())
 }
 
-/// Returns the notifier signalled after each successful flush commit.
-pub fn flush_notifier() -> Option<Arc<tokio::sync::Notify>> {
-    FLUSH_HANDLE.get().map(|handle| handle.flush_done.clone())
+fn shutdown_persistence_worker() -> Result<(), String> {
+    let handle = FLUSH_HANDLE
+        .get()
+        .ok_or_else(|| "persistence worker is not initialized".to_string())?;
+    shutdown_persistence_handle(handle)
+}
+
+fn shutdown_persistence_handle(handle: &FlushHandle) -> Result<(), String> {
+    let (done_tx, done_rx) = crossbeam_channel::bounded(1);
+
+    let send_result = handle
+        .sender
+        .send(PersistenceRequest::Shutdown { done: done_tx })
+        .map_err(|err| format!("failed to stop persistence worker: {err}"));
+
+    let stop_result = match send_result {
+        Ok(()) => done_rx
+            .recv()
+            .map_err(|err| format!("persistence worker stopped without acknowledgement: {err}")),
+        Err(err) => Err(err),
+    };
+
+    let thread = handle
+        .thread
+        .lock()
+        .map_err(|_| "persistence worker thread lock is poisoned".to_string())?
+        .take();
+    let join_result = thread
+        .map(|thread| {
+            thread
+                .join()
+                .map_err(|_| "persistence worker panicked".to_string())
+        })
+        .unwrap_or(Ok(()));
+
+    stop_result.and(join_result)
+}
+
+pub(crate) fn register_shutdown_flush(flush: ShutdownFlushFn) -> Result<(), &'static str> {
+    SHUTDOWN_FLUSH
+        .set(flush)
+        .map_err(|_| "shutdown flush already registered")
+}
+
+async fn finish_termination(
+    flush: Option<&ShutdownFlushFn>,
+    engine: &TreeSender<ArbEngineTypes, ArbPrimitives>,
+) -> eyre::Result<()> {
+    let flush_result = if let Some(flush) = flush {
+        flush().await.map_err(|err| {
+            error!(target: "reth::cli", %err, "Failed to flush buffered blocks on shutdown");
+            eyre!("failed to flush buffered blocks on shutdown: {err}")
+        })
+    } else {
+        Ok(())
+    };
+
+    let (terminated_tx, terminated_rx) = oneshot::channel();
+    let termination_result =
+        match engine.send(FromOrchestrator::Terminate { tx: terminated_tx }.into()) {
+            Ok(()) => terminated_rx
+                .await
+                .map_err(|err| eyre!("engine stopped without termination acknowledgement: {err}")),
+            Err(err) => Err(eyre!("failed to send engine termination request: {err}")),
+        };
+    flush_result.and(termination_result)
 }
 
 pub fn compute_parallel_state_root(
@@ -369,10 +458,8 @@ impl ArbEngineLauncher {
             let pf = ctx.provider_factory().clone();
             let (req_tx, req_rx) = std::sync::mpsc::channel::<PersistenceRequest>();
             let (res_tx, res_rx) = crossbeam_channel::bounded::<FlushResult>(1);
-            let flush_done = Arc::new(tokio::sync::Notify::new());
-            let flush_done_thread = flush_done.clone();
 
-            std::thread::Builder::new()
+            let thread = std::thread::Builder::new()
                 .name("arb-persistence".into())
                 .spawn(move || {
                     while let Ok(req) = req_rx.recv() {
@@ -406,7 +493,6 @@ impl ArbEngineLauncher {
                                         });
                                     }
                                 }
-                                flush_done_thread.notify_one();
                             }
                             PersistenceRequest::Unwind { target, done } => {
                                 let start = std::time::Instant::now();
@@ -432,16 +518,24 @@ impl ArbEngineLauncher {
                                 }
                                 let _ = done.send(result);
                             }
+                            PersistenceRequest::Shutdown { done } => {
+                                if let Err(err) = done.send(()) {
+                                    error!(target: "reth::cli", %err, "Failed to acknowledge persistence worker shutdown");
+                                }
+                                break;
+                            }
                         }
                     }
                 })
                 .expect("failed to spawn persistence thread");
 
-            let _ = FLUSH_HANDLE.set(FlushHandle {
-                sender: req_tx,
-                result_rx: res_rx,
-                flush_done,
-            });
+            FLUSH_HANDLE
+                .set(FlushHandle {
+                    sender: req_tx,
+                    result_rx: res_rx,
+                    thread: Mutex::new(Some(thread)),
+                })
+                .map_err(|_| eyre!("persistence thread already initialized"))?;
         }
 
         {
@@ -496,8 +590,12 @@ impl ArbEngineLauncher {
             ctx.task_executor().clone(),
         );
 
-        let _ = TREE_SENDER.set(arb_tree_sender);
-        let _ = ENGINE_HANDLE.set(beacon_engine_handle.clone());
+        TREE_SENDER
+            .set(arb_tree_sender.clone())
+            .map_err(|_| eyre!("engine tree sender already initialized"))?;
+        ENGINE_HANDLE
+            .set(beacon_engine_handle.clone())
+            .map_err(|_| eyre!("engine handle already initialized"))?;
         info!(target: "reth::cli", "Arbitrum engine tree sender and handle captured");
 
         info!(target: "reth::cli", "Consensus engine initialized");
@@ -536,7 +634,7 @@ impl ArbEngineLauncher {
             .payload_builder_handle()
             .subscribe()
             .await
-            .map_err(|e| eyre::eyre!("Failed to subscribe to payload builder events: {:?}", e))?
+            .map_err(|err| eyre!("Failed to subscribe to payload builder events: {:?}", err))?
             .into_built_payload_stream()
             .fuse();
 
@@ -555,8 +653,10 @@ impl ArbEngineLauncher {
                 network_handle.update_sync_state(SyncState::Idle);
             }
 
-            let mut res = Ok(());
+            let mut result = Ok(());
             let mut shutdown_rx = shutdown_rx.fuse();
+            let mut shutdown_guard = None;
+            let mut shutdown_done = None;
 
             loop {
                 tokio::select! {
@@ -578,7 +678,7 @@ impl ArbEngineLauncher {
                             }
                             ChainEvent::FatalError => {
                                 error!(target: "reth::cli", "Fatal error in consensus engine");
-                                res = Err(eyre::eyre!("Fatal error in consensus engine"));
+                                result = Err(eyre!("Fatal error in consensus engine"));
                                 break
                             }
                             ChainEvent::Handler(ev) => {
@@ -615,27 +715,32 @@ impl ArbEngineLauncher {
                     shutdown_req = &mut shutdown_rx => {
                         if let Ok(req) = shutdown_req {
                             debug!(target: "reth::cli", "received engine shutdown request");
-                            orchestrator.handler_mut().handler_mut().on_event(
-                                FromOrchestrator::Terminate { tx: req.done_tx }.into()
-                            );
+                            shutdown_done = Some(req.done_tx);
+                            break;
                         }
                     }
-                    _guard = &mut on_graceful_shutdown => {
-                        // Shutdown signal received.
-                        // Send Terminate so the engine OS thread can exit cleanly before we
-                        // drop the orchestrator.
+                    guard = &mut on_graceful_shutdown => {
+                        shutdown_guard = Some(guard);
                         debug!(target: "reth::cli", "shutdown signal received, terminating engine");
-                        let (done_tx, done_rx) = oneshot::channel();
-                        orchestrator.handler_mut().handler_mut().on_event(
-                            FromOrchestrator::Terminate { tx: done_tx }.into()
-                        );
-                        let _ = done_rx.await;
                         break;
                     }
                 }
             }
 
-            let _ = exit.send(res);
+            result = result.and(finish_termination(SHUTDOWN_FLUSH.get(), &arb_tree_sender).await);
+
+            if let Err(err) = shutdown_persistence_worker() {
+                error!(target: "reth::cli", %err, "Failed to stop persistence worker");
+                result = result.and(Err(eyre!("failed to stop persistence worker: {err}")));
+            }
+
+            if let Some(done) = shutdown_done
+                && done.send(()).is_err()
+            {
+                debug!(target: "reth::cli", "engine shutdown receiver dropped");
+            }
+            let _ = exit.send(result);
+            drop(shutdown_guard);
         };
         ctx.task_executor()
             .spawn_critical_with_graceful_shutdown_signal("consensus engine", consensus_engine);
@@ -690,5 +795,205 @@ where
 
     fn launch_node(self, target: NodeBuilderWithComponents<T, CB, AO>) -> Self::Future {
         Box::pin(self.launch_node(target))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        time::Duration,
+    };
+
+    use reth_engine_tree::engine::FromEngine;
+
+    use super::*;
+
+    struct DropProbe(Arc<AtomicBool>);
+
+    impl Drop for DropProbe {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test]
+    async fn flush_wait_detects_worker_disconnect_without_notification() {
+        let (result_tx, result_rx) = crossbeam_channel::bounded(1);
+        let handle = FlushHandle {
+            sender: std::sync::mpsc::channel().0,
+            result_rx,
+            thread: Mutex::new(None),
+        };
+        let mut wait = Box::pin(handle.wait_result());
+
+        // Disconnect after the receive has been scheduled.
+        assert!(wait.as_mut().now_or_never().is_none());
+        drop(result_tx);
+
+        let result = tokio::time::timeout(Duration::from_secs(1), wait)
+            .await
+            .expect("worker disconnect should wake the flush waiter");
+        assert!(result.is_none());
+    }
+
+    #[tokio::test]
+    async fn flush_wait_keeps_waiting_for_a_healthy_worker() {
+        let (result_tx, result_rx) = crossbeam_channel::bounded(1);
+        let handle = FlushHandle {
+            sender: std::sync::mpsc::channel().0,
+            result_rx,
+            thread: Mutex::new(None),
+        };
+        let mut wait = Box::pin(handle.wait_result());
+
+        assert!(wait.as_mut().now_or_never().is_none());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(wait.as_mut().now_or_never().is_none());
+
+        result_tx
+            .send(FlushResult {
+                last_num_hash: alloy_eips::BlockNumHash::new(42, alloy_primitives::B256::ZERO),
+                count: 1,
+                duration: Duration::from_millis(20),
+            })
+            .unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(1), wait)
+            .await
+            .expect("result channel should wake the flush waiter")
+            .expect("healthy flush should complete");
+        assert_eq!(result.last_num_hash.number, 42);
+        assert_eq!(result.count, 1);
+    }
+
+    #[tokio::test]
+    async fn cancelled_flush_wait_leaves_the_result_for_the_next_waiter() {
+        let (result_tx, result_rx) = crossbeam_channel::bounded(1);
+        let handle = FlushHandle {
+            sender: std::sync::mpsc::channel().0,
+            result_rx,
+            thread: Mutex::new(None),
+        };
+        let mut cancelled = Box::pin(handle.wait_result());
+        assert!(cancelled.as_mut().now_or_never().is_none());
+        drop(cancelled);
+
+        result_tx
+            .send(FlushResult {
+                last_num_hash: alloy_eips::BlockNumHash::new(7, alloy_primitives::B256::ZERO),
+                count: 1,
+                duration: Duration::from_millis(1),
+            })
+            .unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(1), handle.wait_result())
+            .await
+            .expect("next waiter should receive the result")
+            .expect("healthy flush should complete");
+        assert_eq!(result.last_num_hash.number, 7);
+    }
+
+    #[tokio::test]
+    async fn termination_waits_for_flush_and_engine_acknowledgement() {
+        let (flush_tx, flush_rx) = oneshot::channel();
+        let flush_rx = Mutex::new(Some(flush_rx));
+        let flush: ShutdownFlushFn = Arc::new(move || {
+            let rx = flush_rx.lock().unwrap().take().unwrap();
+            Box::pin(async move { rx.await.map_err(|err| err.to_string()) })
+        });
+        let (engine_tx, engine_rx) = crossbeam_channel::unbounded();
+        let mut termination = Box::pin(finish_termination(Some(&flush), &engine_tx));
+
+        assert!(termination.as_mut().now_or_never().is_none());
+        assert!(matches!(
+            engine_rx.try_recv(),
+            Err(crossbeam_channel::TryRecvError::Empty)
+        ));
+
+        flush_tx.send(()).unwrap();
+        assert!(termination.as_mut().now_or_never().is_none());
+        let FromEngine::Event(FromOrchestrator::Terminate { tx }) = engine_rx.try_recv().unwrap()
+        else {
+            panic!("expected engine termination request");
+        };
+        tx.send(()).unwrap();
+        termination.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn flush_failure_still_terminates_engine_and_preserves_error() {
+        let flush: ShutdownFlushFn = Arc::new(|| Box::pin(async { Err("commit failed".into()) }));
+        let (engine_tx, engine_rx) = crossbeam_channel::unbounded();
+        let mut termination = Box::pin(finish_termination(Some(&flush), &engine_tx));
+
+        assert!(termination.as_mut().now_or_never().is_none());
+        let FromEngine::Event(FromOrchestrator::Terminate { tx }) = engine_rx.try_recv().unwrap()
+        else {
+            panic!("expected engine termination request");
+        };
+        drop(tx);
+        assert!(
+            termination
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("commit failed")
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_engine_acknowledgement_is_an_error() {
+        let (engine_tx, engine_rx) = crossbeam_channel::unbounded();
+        let mut termination = Box::pin(finish_termination(None, &engine_tx));
+        assert!(termination.as_mut().now_or_never().is_none());
+        drop(engine_rx.try_recv().unwrap());
+        let result = termination.await;
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("engine stopped without termination acknowledgement")
+        );
+    }
+
+    #[tokio::test]
+    async fn disconnected_engine_does_not_wait_for_acknowledgement() {
+        let (engine_tx, engine_rx) = crossbeam_channel::unbounded();
+        drop(engine_rx);
+        let error = finish_termination(None, &engine_tx).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("failed to send engine termination request")
+        );
+    }
+
+    #[test]
+    fn persistence_shutdown_joins_worker_before_returning() {
+        let (request_tx, request_rx) = std::sync::mpsc::channel();
+        let (_result_tx, result_rx) = crossbeam_channel::bounded(1);
+        let resource_dropped = Arc::new(AtomicBool::new(false));
+        let drop_probe = DropProbe(Arc::clone(&resource_dropped));
+        let thread = std::thread::spawn(move || {
+            let _drop_probe = drop_probe;
+            while let Ok(request) = request_rx.recv() {
+                if let PersistenceRequest::Shutdown { done } = request {
+                    done.send(()).expect("shutdown receiver should remain open");
+                    break;
+                }
+            }
+        });
+        let handle = FlushHandle {
+            sender: request_tx,
+            result_rx,
+            thread: Mutex::new(Some(thread)),
+        };
+
+        shutdown_persistence_handle(&handle).unwrap();
+
+        assert!(resource_dropped.load(Ordering::SeqCst));
+        assert!(handle.thread.lock().unwrap().is_none());
     }
 }
