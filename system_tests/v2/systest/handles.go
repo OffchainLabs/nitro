@@ -243,8 +243,32 @@ type L2Handle struct {
 
 // Stop shuts the node down and leaves its data directory and the parent chain in
 // place. Stop does nothing on a stopped node. A goroutine still using the node's
-// clients gets errors that fail the scenario.
+// clients gets errors that fail the scenario. A Stop still running after two
+// minutes fails the scenario and leaks the node.
 func (h *L2Handle) Stop() {
+	h.e.t.Helper()
+	h.stopMu.Lock()
+	defer h.stopMu.Unlock()
+	stop := h.stop
+	if stop == nil {
+		return
+	}
+	// Clearing stop first keeps teardown off a node whose Stop hung.
+	h.stop = nil
+	returned := false
+	finished := h.e.boundedStop(fmt.Sprintf("%s.Stop in %q", h.name, h.e.Spec.Name), func() {
+		stop()
+		returned = true
+	})
+	// Restart must not boot over a data directory a hung or panicked stop may
+	// still hold.
+	if !finished || !returned {
+		h.e.guarded(h.e.t.FailNow)
+	}
+}
+
+// stopNode is Stop without its bound, for callers that bound the stop themselves.
+func (h *L2Handle) stopNode() {
 	h.stopMu.Lock()
 	defer h.stopMu.Unlock()
 	if h.stop != nil {

@@ -95,12 +95,12 @@ func buildL2Node(t *testing.T, ctx context.Context, spec Spec, overrides overrid
 		},
 	}
 	bootNode(h)
-	rb.stage(h.Stop)
+	rb.stage(h.stopNode)
 	becomeChainOwner(t, ctx, spec, h.Client, h.Info)
 	e.L2 = h
 
 	rb.commit()
-	return e, h.Stop
+	return e, h.stopNode
 }
 
 // nodeBoot is everything bootNode needs to start an L2 node, kept on the handle

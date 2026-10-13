@@ -26,14 +26,14 @@ import (
 // override is given.
 const defaultTestTimeout = 10 * time.Minute
 
-// teardownTimeout bounds node teardown and how long env.Cleanup runs past the
-// scenario deadline. A hang fails its own scenario, not every one still running
-// at go test's -timeout.
+// teardownTimeout bounds node teardown, a scenario's Stop, and how long
+// env.Cleanup runs past the scenario deadline. A hang fails its own scenario,
+// not every one still running at go test's -timeout.
 var teardownTimeout = 2 * time.Minute
 
-// teardownMargin is the most teardown can add past the scenario deadline, because
-// the env.Cleanup bound, env.wait, and the node teardown bound run in sequence.
-func teardownMargin() time.Duration { return 2*teardownTimeout + envWaitTimeout }
+// teardownMargin is the most a scenario's Stop and its teardown can add past the
+// deadline, because their bounds and env.wait run in sequence.
+func teardownMargin() time.Duration { return 3*teardownTimeout + envWaitTimeout }
 
 // goTestTimeout returns go test's -timeout, or 0 when there is none. Tests
 // replace it rather than set the real flag.
@@ -246,15 +246,13 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 		if !abandoned {
 			abandoned = !stop(teardownTimeout, cleanup)
 		}
-		if !abandoned {
-			return
+		// Read after cleanup, which waits for a hung Stop to give up its stopMu.
+		if env != nil && env.leakedStop() {
+			abandoned = true
 		}
-		if env != nil {
-			env.abandon()
-		}
-		if item.Spec.FollowerExec != "" {
+		if abandoned {
 			// followerExecs.mu is still held, because its Unlock was deferred first.
-			followerExecs.abandonedBy = item.Spec.Name
+			abandonTeardown(env, item.Spec)
 		}
 	}()
 	defer func() {
@@ -289,6 +287,17 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 		return
 	}
 	scenarioOk = true
+}
+
+// abandonTeardown marks env, which may be nil, and the external exec client as
+// left to a hung stop. The caller must hold followerExecs.mu.
+func abandonTeardown(env *Env, spec Spec) {
+	if env != nil {
+		env.abandon()
+	}
+	if spec.FollowerExec != "" {
+		followerExecs.abandonedBy = spec.Name
+	}
 }
 
 // stopWithin reports whether cleanup returned within bound. A late

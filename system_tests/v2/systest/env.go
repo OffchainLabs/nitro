@@ -72,6 +72,8 @@ type Env struct {
 	// abandoned flips true when the runner stops waiting for teardown, just
 	// before T finishes, so a later node fatal is logged rather than reported.
 	abandoned bool
+	// stopLeaked flips true when a scenario's Stop outlives its bound.
+	stopLeaked bool
 	// groups records every Group handed out, so teardown can report one whose
 	// Wait was never called rather than swallowing its error.
 	groups []*Group
@@ -528,6 +530,29 @@ func (e *Env) abandon() {
 	e.asyncMu.Lock()
 	defer e.asyncMu.Unlock()
 	e.abandoned = true
+}
+
+func (e *Env) leakedStop() bool {
+	e.asyncMu.Lock()
+	defer e.asyncMu.Unlock()
+	return e.stopLeaked
+}
+
+// boundedStop reports whether stop returned within teardownTimeout. Without a
+// scenario time limit, stop runs unbounded, as teardown does.
+func (e *Env) boundedStop(what string, stop func()) bool {
+	e.t.Helper()
+	if _, ok := e.Ctx.Deadline(); !ok {
+		stop()
+		return true
+	}
+	if stopWithin(e.t, what, teardownTimeout, stop) {
+		return true
+	}
+	e.asyncMu.Lock()
+	defer e.asyncMu.Unlock()
+	e.stopLeaked = true
+	return false
 }
 
 // suppressedAtShutdown reports whether err is a ctx error to swallow because

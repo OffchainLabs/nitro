@@ -29,7 +29,7 @@ func buildMultiNodeStack(t *testing.T, ctx context.Context, spec Spec, overrides
 	env, seqCleanup := buildL1L2Node(t, ctx, spec, overrides)
 	cleanup := func() {
 		for _, f := range slices.Backward(env.L2Followers) {
-			f.Stop()
+			f.stopNode()
 		}
 		seqCleanup()
 	}
@@ -230,7 +230,7 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 		client.Close()
 		release()
 	}
-	rb.stage(h.Stop)
+	rb.stage(h.stopNode)
 	rb.commit()
 	return h
 }

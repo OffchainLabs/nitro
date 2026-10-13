@@ -117,7 +117,7 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 	}
 	bootNode(l2Handle)
 	cleanup := func() {
-		l2Handle.Stop()
+		l2Handle.stopNode()
 		closeL1Chain()
 	}
 	rb.stage(cleanup)

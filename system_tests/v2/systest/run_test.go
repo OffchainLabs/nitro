@@ -556,6 +556,78 @@ func TestRunOneLeakedFollowerExecFailsNextFast(t *testing.T) {
 	}
 }
 
+// runL2Stop runs a scenario that calls Stop on an l2 stopping through stop, in
+// its own goroutine because a failed Stop Goexits.
+func runL2Stop(rt *recordingT, spec Spec, stop func()) (returned, tornDown bool) {
+	scenario := func(e *Env) {
+		e.L2.Stop()
+		returned = true
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runOneWith(rt, scheduledTest{Spec: spec, Scenario: scenario}, func(ctx context.Context, spec Spec, _ overrides) (*Env, func()) {
+			e := newEnv(rt, ctx, spec)
+			e.L2 = &L2Handle{ChainHandle: ChainHandle{e: e, name: "l2"}, stop: stop}
+			return e, func() { e.L2.stopNode(); tornDown = true }
+		})
+	}()
+	<-done
+	return returned, tornDown
+}
+
+func TestRunOneHungStopFailsOnlyThatScenario(t *testing.T) {
+	shortTeardownTimeout(t)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	rt := &recordingT{}
+	start := time.Now()
+	returned, tornDown := runL2Stop(rt, Spec{Name: "HungStop", FollowerExec: "arb-reth"}, func() { hangInStop(release) })
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("runOneWith took %v with a hung Stop", elapsed)
+	}
+	if returned {
+		t.Error("Stop returned after its bound, so Restart would boot over the hung node")
+	}
+	if !tornDown {
+		t.Error("teardown skipped the other nodes after a hung Stop")
+	}
+	if rt.errCount() != 1 || !strings.Contains(rt.errors[0], `l2.Stop in "HungStop"`) || !strings.Contains(rt.errors[0], "hangInStop") {
+		t.Errorf("want 1 error naming the Stop and holding its stack, got %v", rt.errors)
+	}
+	if followerExecs.abandonedBy != "HungStop" {
+		t.Errorf("external exec client still marked usable, abandonedBy=%q", followerExecs.abandonedBy)
+	}
+}
+
+func TestRunOnePanickedStopEndsTheScenario(t *testing.T) {
+	shortTeardownTimeout(t)
+	rt := &recordingT{}
+	returned, _ := runL2Stop(rt, Spec{Name: "PanickedStop"}, func() { panic("boom") })
+	if returned {
+		t.Error("Stop returned after its stop panicked, so Restart would boot over a half-stopped node")
+	}
+	if rt.errCount() != 1 || !strings.Contains(rt.errors[0], "boom") {
+		t.Errorf("want 1 error holding the panic, got %v", rt.errors)
+	}
+}
+
+func TestRunOneZeroTimeoutLeavesStopUnbounded(t *testing.T) {
+	shortTeardownTimeout(t)
+	saved := *cli.testTimeout
+	t.Cleanup(func() { *cli.testTimeout = saved })
+	*cli.testTimeout = 0
+
+	rt := &recordingT{}
+	slowStop := func() {
+		<-time.After(4 * teardownTimeout) //nolint:forbidigo // a Stop slower than the bound
+	}
+	returned, _ := runL2Stop(rt, Spec{Name: "X"}, slowStop)
+	if !returned || rt.errCount() != 0 {
+		t.Errorf("returned=%v errors=%v", returned, rt.errors)
+	}
+}
+
 func newEnvBuild(rt *recordingT, stopNodes func()) buildFunc {
 	return func(ctx context.Context, spec Spec, _ overrides) (*Env, func()) {
 		return newEnv(rt, ctx, spec), stopNodes
