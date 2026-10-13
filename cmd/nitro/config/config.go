@@ -233,7 +233,7 @@ func ParseNodeWithVersion(ctx context.Context, args []string, version nitroversi
 
 	NodeConfigAddOptions(f)
 
-	k, err := confighelpers.BeginCommonParseWithVersion(f, args, version)
+	k, err := confighelpers.BeginCommonParseWithVersion(ctx, f, args, version)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -248,7 +248,7 @@ func ParseNodeWithVersion(ctx context.Context, args []string, version nitroversi
 		return nil, nil, err
 	}
 
-	err = confighelpers.ApplyOverrides(f, k)
+	err = confighelpers.ApplyOverrides(ctx, f, k)
 	if err != nil {
 		return nil, nil, err
 	}

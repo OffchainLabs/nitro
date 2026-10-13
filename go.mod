@@ -58,6 +58,7 @@ require (
 	golang.org/x/tools v0.49.0
 	google.golang.org/api v0.264.0
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1
+	gopkg.in/yaml.v3 v3.0.1
 )
 
 require (

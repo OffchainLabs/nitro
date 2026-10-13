@@ -1371,7 +1371,7 @@ func (v *BlockValidator) Initialize(ctx context.Context) error {
 		v.currentWasmModuleRoot = v.GetLatestWasmModuleRoot()
 	case "current":
 		if (v.currentWasmModuleRoot == common.Hash{}) {
-			return errors.New("wasmModuleRoot set to 'current' but not set from chain, enable staker in at least watchtower mode")
+			return errors.New("--node.block-validator.current-module-root is 'current' but the wasm module root was not read from the chain; enable the staker with --node.staker.enable (watchtower mode is enough), or set --node.block-validator.current-module-root to 'latest' or to a module root hash")
 		}
 	default:
 		v.currentWasmModuleRoot = common.HexToHash(currentModuleRoot)

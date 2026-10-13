@@ -1,6 +1,6 @@
 {
   "name": "subcall_wasm_staticcall_wasm",
-  "description": "Mirrors program_test.go::TestProgramCalls 'Checking static call write protection'. Outer WASM multicall STATICCALLs into a storage-writer WASM target with calldata that attempts an SSTORE — the inner program's storage_flush_cache must revert with WriteProtection. Asserts the outer call also reverts (propagated failure), no state mutation persists, and gas accounting reflects the failed sub-call cost. Placeholder l2Msg strings need multicall + storage WASM bytes plus signed deploys + signed invoke.",
+  "description": "Mirrors system_tests/v2/stylus/calls.go::ProgramCalls 'Checking static call write protection'. Outer WASM multicall STATICCALLs into a storage-writer WASM target with calldata that attempts an SSTORE — the inner program's storage_flush_cache must revert with WriteProtection. Asserts the outer call also reverts (propagated failure), no state mutation persists, and gas accounting reflects the failed sub-call cost. Placeholder l2Msg strings need multicall + storage WASM bytes plus signed deploys + signed invoke.",
   "genesis": {
     "config": {
       "chainId": 421614,

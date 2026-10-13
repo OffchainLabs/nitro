@@ -1,6 +1,6 @@
 {
   "name": "subcall_wasm_create_wasm",
-  "description": "Mirrors program_test.go::TestProgramCreate (testCreate) for the WASM->CREATE1->WASM branch. Outer Stylus deployer invokes create1 with init code that itself is a Stylus program (e.g. the keccak hostio). Asserts: the new contract address is keccak256(rlp([sender, nonce]))[12:], the deployer's nonce increments, endowment value transfers atomically, and the resulting program executes on subsequent invocation. Placeholder l2Msg strings need create-deployer + payload WASM bytes plus signed deploy + signed invoke.",
+  "description": "Mirrors system_tests/v2/stylus/calls.go::ProgramCreate for the WASM->CREATE1->WASM branch. Outer Stylus deployer invokes create1 with init code that itself is a Stylus program (e.g. the keccak hostio). Asserts: the new contract address is keccak256(rlp([sender, nonce]))[12:], the deployer's nonce increments, endowment value transfers atomically, and the resulting program executes on subsequent invocation. Placeholder l2Msg strings need create-deployer + payload WASM bytes plus signed deploy + signed invoke.",
   "genesis": {
     "config": {
       "chainId": 421614,
