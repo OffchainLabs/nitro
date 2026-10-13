@@ -6,81 +6,33 @@ package api
 import (
 	"context"
 	"errors"
-	"math/big"
 	"net/http"
 	"testing"
-	"time"
 
-	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/node"
 )
 
-func startTestFilterer(t *testing.T) *TransactionFiltererService {
-	t.Helper()
-	txFilterer := NewTransactionFiltererService(nil, &bind.TransactOpts{})
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	if err := txFilterer.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(txFilterer.StopAndWait)
-	return txFilterer
-}
-
 func TestFilterContextCancelledWhenQueueFull(t *testing.T) {
-	txFilterer := NewTransactionFiltererService(nil, &bind.TransactOpts{})
-
-	for range filterQueueSize {
-		txFilterer.queue <- common.Hash{}
-	}
+	filterQueue := make(chan common.Hash, 1)
+	filterQueue <- common.Hash{}
+	api := &TransactionFiltererAPI{filterQueue: filterQueue}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	err := txFilterer.Filter(ctx, common.Hash{2})
+	err := api.Filter(ctx, common.Hash{2})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got: %v", err)
 	}
 }
 
-func TestFilterConsumesFromQueue(t *testing.T) {
-	txFilterer := startTestFilterer(t)
-
-	const n = 5
-	for i := range n {
-		if err := txFilterer.Filter(context.Background(), common.BytesToHash([]byte{byte(i)})); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	timeout := time.After(5 * time.Second)
-	for len(txFilterer.queue) > 0 {
-		select {
-		case <-timeout:
-			t.Fatal("timed out waiting for queue to drain")
-		default:
-			time.Sleep(10 * time.Millisecond)
-		}
-	}
-}
-
-func newTestStack(t *testing.T) (*node.Node, *TransactionFiltererService) {
+func newTestStack(t *testing.T) *node.Node {
 	t.Helper()
-	key, err := crypto.GenerateKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	txOpts, err := bind.NewKeyedTransactorWithChainID(key, big.NewInt(1))
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	stackConfig := DefaultStackConfig
 	stackConfig.HTTPHost = "127.0.0.1"
 	stackConfig.HTTPPort = 0
-	stack, txFilterer, err := NewStack(&stackConfig, txOpts, nil)
+	stack, err := NewStack(&stackConfig, make(chan common.Hash, 1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,11 +40,11 @@ func newTestStack(t *testing.T) (*node.Node, *TransactionFiltererService) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { stack.Close() })
-	return stack, txFilterer
+	return stack
 }
 
 func TestLiveness(t *testing.T) {
-	stack, _ := newTestStack(t)
+	stack := newTestStack(t)
 
 	resp, err := http.Get(stack.HTTPEndpoint() + "/liveness")
 	if err != nil {
@@ -105,7 +57,7 @@ func TestLiveness(t *testing.T) {
 }
 
 func TestReadiness(t *testing.T) {
-	stack, _ := newTestStack(t)
+	stack := newTestStack(t)
 
 	resp, err := http.Get(stack.HTTPEndpoint() + "/readiness")
 	if err != nil {

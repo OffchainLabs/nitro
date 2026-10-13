@@ -328,7 +328,7 @@ mod tests {
     impl InboxBackend for MockBackend {
         type Error = String;
 
-        fn peek_sequencer_inbox(&mut self) -> Result<(Vec<u8>, B256), Self::Error> {
+        fn peek_sequencer_inbox(&self) -> Result<(Vec<u8>, B256), Self::Error> {
             self.batches
                 .get(self.position as usize)
                 .cloned()
@@ -336,7 +336,7 @@ mod tests {
                 .ok_or_else(|| "peek past end of sequencer batches".into())
         }
 
-        fn sequencer_inbox_position(&mut self) -> u64 {
+        fn sequencer_inbox_position(&self) -> u64 {
             self.position
         }
 
@@ -344,7 +344,7 @@ mod tests {
             self.position += 1;
         }
 
-        fn position_within_message(&mut self) -> u64 {
+        fn position_within_message(&self) -> u64 {
             self.position_within_message
         }
 
@@ -353,7 +353,7 @@ mod tests {
         }
 
         fn read_delayed_inbox(
-            &mut self,
+            &self,
             sequence_number: u64,
         ) -> Result<L1IncomingMessage, Self::Error> {
             self.delayed

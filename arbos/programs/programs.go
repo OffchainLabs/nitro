@@ -203,7 +203,7 @@ func (p Programs) CallProgram(
 ) ([]byte, error) {
 	contract := scope.Contract
 	codeHash := contract.CodeHash
-	startingGas := contract.Gas.RegularGas
+	startingGas := contract.Gas.ExecutionGas
 	debugMode := evm.ChainConfig().DebugMode()
 
 	params, err := p.Params()
@@ -298,8 +298,8 @@ func (p Programs) CallProgram(
 			// is only correct below ArbOS params.ArbosVersion_Amsterdam, where
 			// the EIP-8037 reservoir is always empty: on exceptional halts the
 			// EVM instead restores the reservoir to its initial value and
-			// books the burn under UsedRegularGas (GasBudget.ExitHalt).
-			contract.Gas.RegularGas = 0
+			// books the burn under UsedExecutionGas (GasBudget.ExitHalt).
+			contract.Gas.ExecutionGas = 0
 			contract.Gas.StateGas = 0
 			// #nosec G115
 			metrics.GetOrRegisterCounter(fmt.Sprintf("arb/arbos/stylus/gas_used/%s", runCtx.RunModeMetricName()), nil).Inc(int64(startingGas))
@@ -307,11 +307,11 @@ func (p Programs) CallProgram(
 		}
 
 		maxGasToReturn := startingGas - evmCost
-		contract.Gas.RegularGas = arbmath.MinInt(contract.Gas.RegularGas, maxGasToReturn)
+		contract.Gas.ExecutionGas = arbmath.MinInt(contract.Gas.ExecutionGas, maxGasToReturn)
 	}
 
 	// #nosec G115
-	metrics.GetOrRegisterCounter(fmt.Sprintf("arb/arbos/stylus/gas_used/%s", runCtx.RunModeMetricName()), nil).Inc(int64(startingGas - contract.Gas.RegularGas))
+	metrics.GetOrRegisterCounter(fmt.Sprintf("arb/arbos/stylus/gas_used/%s", runCtx.RunModeMetricName()), nil).Inc(int64(startingGas - contract.Gas.ExecutionGas))
 	return ret, err
 }
 

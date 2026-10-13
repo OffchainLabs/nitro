@@ -22,12 +22,12 @@ impl<O: WavmioOracle> WavmInbox<O> {
 impl<O: WavmioOracle> InboxBackend for WavmInbox<O> {
     type Error = io::Error;
 
-    fn peek_sequencer_inbox(&mut self) -> Result<(Vec<u8>, B256), Self::Error> {
+    fn peek_sequencer_inbox(&self) -> Result<(Vec<u8>, B256), Self::Error> {
         let position = self.oracle.inbox_position();
         Ok((self.oracle.read_inbox_message(position), B256::ZERO))
     }
 
-    fn sequencer_inbox_position(&mut self) -> u64 {
+    fn sequencer_inbox_position(&self) -> u64 {
         self.oracle.inbox_position()
     }
 
@@ -35,7 +35,7 @@ impl<O: WavmioOracle> InboxBackend for WavmInbox<O> {
         self.oracle.advance_inbox_message();
     }
 
-    fn position_within_message(&mut self) -> u64 {
+    fn position_within_message(&self) -> u64 {
         self.oracle.position_within_message()
     }
 
@@ -43,13 +43,10 @@ impl<O: WavmioOracle> InboxBackend for WavmInbox<O> {
         self.oracle.set_position_within_message(position);
     }
 
-    fn read_delayed_inbox(
-        &mut self,
-        sequence_number: u64,
-    ) -> Result<L1IncomingMessage, Self::Error> {
+    fn read_delayed_inbox(&self, sequence_number: u64) -> Result<L1IncomingMessage, Self::Error> {
         let data = self.oracle.read_delayed_inbox_message(sequence_number);
         let mut msg = parse_incoming_l1_message(&data)?;
-        let oracle = &mut self.oracle;
+        let oracle = &self.oracle;
         msg.fill_in_batch_gas_fields(|batch_num| Ok(oracle.read_inbox_message(batch_num)))?;
         Ok(msg)
     }
@@ -78,7 +75,7 @@ mod tests {
     }
 
     impl WavmioOracle for MockOracle {
-        fn last_block_hash(&mut self) -> B256 {
+        fn last_block_hash(&self) -> B256 {
             unimplemented!()
         }
 
@@ -90,15 +87,15 @@ mod tests {
             unimplemented!()
         }
 
-        fn target_block_hash(&mut self) -> B256 {
+        fn target_block_hash(&self) -> B256 {
             unimplemented!()
         }
 
-        fn mel_config_address(&mut self) -> Address {
+        fn mel_config_address(&self) -> Address {
             unimplemented!()
         }
 
-        fn inbox_position(&mut self) -> u64 {
+        fn inbox_position(&self) -> u64 {
             self.inbox_position
         }
 
@@ -106,7 +103,7 @@ mod tests {
             self.inbox_position = pos;
         }
 
-        fn position_within_message(&mut self) -> u64 {
+        fn position_within_message(&self) -> u64 {
             self.position_within_message
         }
 
@@ -114,19 +111,19 @@ mod tests {
             self.position_within_message = pos;
         }
 
-        fn read_inbox_message(&mut self, msg_num: u64) -> Vec<u8> {
+        fn read_inbox_message(&self, msg_num: u64) -> Vec<u8> {
             self.batches[msg_num as usize].clone()
         }
 
-        fn read_delayed_inbox_message(&mut self, seq_num: u64) -> Vec<u8> {
+        fn read_delayed_inbox_message(&self, seq_num: u64) -> Vec<u8> {
             self.delayed[seq_num as usize].clone()
         }
 
-        fn resolve_typed_preimage(&mut self, _ty: PreimageType, _hash: B256) -> Vec<u8> {
+        fn resolve_typed_preimage(&self, _ty: PreimageType, _hash: B256) -> Vec<u8> {
             unimplemented!()
         }
 
-        fn validate_certificate(&mut self, _ty: PreimageType, _hash: B256) -> bool {
+        fn validate_certificate(&self, _ty: PreimageType, _hash: B256) -> bool {
             unimplemented!()
         }
     }
@@ -169,7 +166,7 @@ mod tests {
 
     #[test]
     fn peek_reads_current_batch_without_advancing() {
-        let mut inbox = WavmInbox::new(MockOracle {
+        let inbox = WavmInbox::new(MockOracle {
             inbox_position: 1,
             batches: vec![b"zero".to_vec(), b"one".to_vec()],
             ..Default::default()
@@ -187,7 +184,7 @@ mod tests {
         wire.header.kind = L1_MESSAGE_TYPE_END_OF_BLOCK;
         wire.header.timestamp = 999;
 
-        let mut inbox = WavmInbox::new(MockOracle {
+        let inbox = WavmInbox::new(MockOracle {
             delayed: vec![wire.serialize()],
             ..Default::default()
         });
@@ -200,7 +197,7 @@ mod tests {
     #[test]
     fn delayed_batch_posting_report_gets_gas_fields_filled() {
         let batch_bytes = batch(b"referenced batch");
-        let mut inbox = WavmInbox::new(MockOracle {
+        let inbox = WavmInbox::new(MockOracle {
             batches: vec![batch_bytes.clone()],
             delayed: vec![report(&batch_bytes)],
             ..Default::default()
