@@ -1391,6 +1391,7 @@ dependencies = [
  "arb-wavmio",
  "arbos",
  "arbos-types",
+ "arbutil",
  "brotli 0.1.0",
  "caller-env",
  "tokio",
