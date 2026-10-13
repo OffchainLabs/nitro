@@ -57,8 +57,7 @@ func WithArbOS(v uint64) TestOption {
 }
 
 // WithStateScheme declares the state scheme this test runs on. Panics if
-// applied twice, if combined with MatrixStateScheme, or if the test validates
-// and s is not hash.
+// applied twice or if combined with MatrixStateScheme.
 func WithStateScheme(s StateScheme) TestOption {
 	return func(b *builder) {
 		if !s.Valid() {
@@ -120,8 +119,7 @@ func MatrixArbOS(vs ...uint64) TestOption {
 	}
 }
 
-// MatrixStateScheme declares a matrix axis over state schemes. A test that
-// validates skips its path cell.
+// MatrixStateScheme declares a matrix axis over state schemes.
 // Panics if no values are given, if combined with WithStateScheme, or if
 // applied twice.
 func MatrixStateScheme(ss ...StateScheme) TestOption {
@@ -497,8 +495,7 @@ func WithChainTipBlockRecorder() TestOption {
 }
 
 // WithStakingValidation builds an L1 + sequencer L2 plus a follower L2 (env.L2Followers) that
-// runs block validation and a staker. Requires wasm machines. As with
-// WithValidation, a path scheme from a flag or matrix cell skips the test.
+// runs block validation and a staker. Requires wasm machines.
 // Panics if combined with another topology option.
 func WithStakingValidation() TestOption {
 	return func(b *builder) {
