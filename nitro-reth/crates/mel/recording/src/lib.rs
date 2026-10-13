@@ -1,10 +1,10 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-//! Recording the preimages a MEL0 replay needs to read the inbox accumulators.
+//! Recording the preimages a MEL replay needs to read the inbox accumulators.
 //!
 //! Fills the replay's oracle by making the same reads over `eth_getProof`,
 //! checking what the node serves before recording it. The layout and the walk
-//! live in [`mel0_chain_storage`] and `arb_chain_state`, which the replay links too.
+//! live in [`mel_chain_storage`] and `arb_chain_state`, which the replay links too.
 
 #![cfg_attr(not(test), warn(unused_crate_dependencies))]
 
@@ -19,7 +19,7 @@ pub mod parent_chain;
 mod proof;
 mod recorder;
 
-pub use mel0_chain_storage::AccumulatorReads;
+pub use mel_chain_storage::AccumulatorReads;
 #[cfg(any(test, feature = "test-utils"))]
 pub use mock::{MockProofReader, ProofCall};
 pub use parent_chain::{ParentChainError, ParentChainProofReader, RpcProofReader};

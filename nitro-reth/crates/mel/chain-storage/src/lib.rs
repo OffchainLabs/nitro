@@ -6,7 +6,7 @@
 //! The replay's half: where the Bridge's `sequencerInboxAccs` and
 //! `delayedInboxAccs` sit, and how to read them from a pinned parent-chain
 //! block through `arb-chain-state`'s preimage walk. No IO, so it compiles to
-//! wasm. Filling the oracle is `mel0-recording`'s job for the accumulators,
+//! wasm. Filling the oracle is `mel-recording`'s job for the accumulators,
 //! `StatelessBlockValidator.RecordInboxPreimages`
 //! (`staker/stateless_block_validator.go`) for the messages.
 

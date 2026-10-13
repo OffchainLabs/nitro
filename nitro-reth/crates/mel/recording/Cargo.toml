@@ -1,5 +1,5 @@
 [package]
-name = "mel0-recording"
+name = "mel-recording"
 authors.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,11 +9,11 @@ version.workspace = true
 
 [features]
 # Exposes `MockProofReader` for downstream crates' tests.
-test-utils = ["mel0-chain-storage/test-utils"]
+test-utils = ["mel-chain-storage/test-utils"]
 
 [dependencies]
 arb-chain-state = { workspace = true }
-mel0-chain-storage = { workspace = true }
+mel-chain-storage = { workspace = true }
 
 alloy-primitives = { workspace = true }
 alloy-provider = { workspace = true }
@@ -25,7 +25,7 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 # The trie builders the recording tests build their state from.
-mel0-chain-storage = { workspace = true, features = ["test-utils"] }
+mel-chain-storage = { workspace = true, features = ["test-utils"] }
 alloy-consensus = { workspace = true }
 alloy-rpc-client = { workspace = true }
 # `ethereum` supplies `TrieAccount`; the tests decode an account leaf and run

@@ -6254,7 +6254,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e7465ac9959cc2b1404e8e2367b43684a6d13790fe23056cc8c6c5a6b7bcb94"
 
 [[package]]
-name = "mel0-chain-storage"
+name = "mel-chain-storage"
 version = "0.1.5"
 dependencies = [
  "alloy-consensus",
@@ -6267,7 +6267,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "mel0-recording"
+name = "mel-recording"
 version = "0.1.5"
 dependencies = [
  "alloy-consensus",
@@ -6281,7 +6281,7 @@ dependencies = [
  "alloy-trie",
  "arb-chain-state",
  "async-trait",
- "mel0-chain-storage",
+ "mel-chain-storage",
  "serde_json",
  "thiserror 2.0.18",
  "tokio",

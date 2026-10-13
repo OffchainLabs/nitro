@@ -4,7 +4,7 @@
 
 use alloy_primitives::{Address, B256};
 use arb_chain_state::{Preimages, record_preimage};
-use mel0_chain_storage::{AccumulatorReader, AccumulatorReads, AccumulatorRequest};
+use mel_chain_storage::{AccumulatorReader, AccumulatorReads, AccumulatorRequest};
 
 use crate::{
     RecordingError,
@@ -71,7 +71,7 @@ mod tests {
     use alloy_rlp::Decodable;
     use alloy_rpc_types_eth::Header;
     use arb_chain_state::{StorageReadError, TrieWalkError};
-    use mel0_chain_storage::{
+    use mel_chain_storage::{
         BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT,
         array_element_slot, slot,
         test_utils::{
