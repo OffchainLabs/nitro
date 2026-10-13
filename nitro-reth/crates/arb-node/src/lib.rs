@@ -7,10 +7,12 @@
 
 pub mod addons;
 pub mod args;
+mod block_caches;
 pub mod chainspec;
 pub mod consensus;
 pub mod engine;
 pub mod error;
+mod finality;
 pub mod flush;
 pub mod genesis;
 pub mod launcher;

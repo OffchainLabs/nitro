@@ -17,7 +17,7 @@ use alloy_consensus::{
     Block, BlockBody, BlockHeader, Header, TxReceipt, proofs,
     transaction::{SignerRecoverable, TxHashRef},
 };
-use alloy_eips::{BlockNumHash, eip2718::Decodable2718};
+use alloy_eips::eip2718::Decodable2718;
 use alloy_evm::{
     EvmFactory,
     block::{BlockExecutor, BlockExecutorFactory},
@@ -49,7 +49,7 @@ use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use reth_chain_state::{CanonicalInMemoryState, ExecutedBlock, NewCanonicalChain};
 use reth_engine_tree::tree::EngineApiMetrics;
 use reth_evm::ConfigureEvm;
-use reth_execution_cache::{CachedStateMetrics, CachedStateProvider, ExecutionCache};
+use reth_execution_cache::{CachedStateMetrics, CachedStateProvider};
 use reth_metrics::{
     Metrics,
     metrics::{self, Counter, Gauge, Histogram},
@@ -67,12 +67,12 @@ use revm_database::{CacheState, State, states::bundle_state::BundleRetention};
 use tracing::{debug, info, warn};
 
 use crate::{
+    block_caches::BlockCaches,
     chainspec::ArbChainSpec,
-    flush::{FlushScheduler, read_dirty_pages_mb},
+    finality::FinalityTracker,
+    flush::{FlushTracker, read_dirty_pages_mb},
     genesis,
-    persistence::{
-        FLUSH_HANDLE, FlushRequest, FlushResult, start_flush, start_unwind, try_flush_result,
-    },
+    persistence::{FlushResult, start_unwind},
     progress::ProgressCounters,
     state_root::compute_parallel_state_root,
 };
@@ -202,44 +202,17 @@ pub struct ArbBlockProducer<Provider> {
     evm_config: ArbEvmConfig<ArbChainSpec>,
     in_memory_state: CanonicalInMemoryState<ArbPrimitives>,
     head_block_number: AtomicU64,
-    blocks_since_flush: AtomicU64,
-    scheduler: Mutex<FlushScheduler>,
     accumulated_trie_input: Mutex<Arc<TrieInputSorted>>,
     flushing_trie_input: Mutex<Option<Arc<TrieInputSorted>>>,
-    pending_flush: AtomicBool,
-    persistence_failed: AtomicBool,
+    flush: FlushTracker,
     shutting_down: AtomicBool,
     cached_init: Mutex<Option<ParsedInitMessage>>,
-    /// Finality markers propagated by `nitroexecution_setFinalityData`.
-    finality: Mutex<FinalityMarkers>,
-    /// External shared slot pushed to on every set_finality update so
-    /// the `arb_getValidatedBlock` RPC handler can read it without
-    /// holding a strong reference to the producer.
-    validated_watcher: Mutex<Option<Arc<RwLock<B256>>>>,
-    cross_block_cache_size: usize,
-    cached_execution: Mutex<Option<CachedExecution>>,
-    cached_prestate: Mutex<Option<CachedPrestate>>,
+    finality: FinalityTracker,
+    caches: BlockCaches,
     progress_counters: Arc<ProgressCounters>,
     producer_job_sender: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<ProducerJob>>,
     metrics: ArbBlockProducerMetrics,
     engine_metrics: EngineApiMetrics,
-}
-
-#[derive(Debug, Default, Clone)]
-struct FinalityMarkers {
-    safe: Option<B256>,
-    finalized: Option<B256>,
-    validated: Option<B256>,
-}
-
-struct CachedExecution {
-    parent_hash: B256,
-    cache: ExecutionCache,
-}
-
-struct CachedPrestate {
-    parent_hash: B256,
-    contracts: Arc<alloy_primitives::map::B256Map<revm::bytecode::Bytecode>>,
 }
 
 impl<Provider> ArbBlockProducer<Provider>
@@ -262,20 +235,14 @@ where
             evm_config,
             in_memory_state,
             head_block_number: AtomicU64::new(head_block),
-            blocks_since_flush: AtomicU64::new(0),
-            scheduler: Mutex::new(FlushScheduler::new(flush_interval)),
             accumulated_trie_input: Mutex::new(Arc::new(TrieInputSorted::default())),
             flushing_trie_input: Mutex::new(None),
-            pending_flush: AtomicBool::new(false),
-            persistence_failed: AtomicBool::new(false),
+            flush: FlushTracker::new(flush_interval),
             shutting_down: AtomicBool::new(false),
             cached_init: Mutex::new(None),
-            finality: Mutex::new(FinalityMarkers::default()),
-            validated_watcher: Mutex::new(None),
+            finality: FinalityTracker::default(),
+            caches: BlockCaches::new(cross_block_cache_size),
             progress_counters: Arc::clone(&progress_counters),
-            cross_block_cache_size,
-            cached_execution: Mutex::new(None),
-            cached_prestate: Mutex::new(None),
             producer_job_sender: std::sync::OnceLock::new(),
             metrics: ArbBlockProducerMetrics::default(),
             engine_metrics: EngineApiMetrics::default(),
@@ -283,88 +250,8 @@ where
         (producer, progress_counters)
     }
 
-    fn get_or_create_execution_cache(&self, parent_hash: B256) -> ExecutionCache {
-        let mut guard = self.cached_execution.lock();
-        if let Some(cached) = guard.as_ref()
-            && cached.parent_hash == parent_hash
-        {
-            return cached.cache.clone();
-        }
-        let cache = ExecutionCache::new(self.cross_block_cache_size);
-        *guard = Some(CachedExecution {
-            parent_hash,
-            cache: cache.clone(),
-        });
-        cache
-    }
-
-    fn advance_execution_cache(&self, new_block_hash: B256, bundle: &BundleState) {
-        let mut guard = self.cached_execution.lock();
-        if let Some(cached) = guard.as_mut() {
-            if cached.cache.insert_state(bundle).is_err() {
-                *guard = None;
-            } else {
-                cached.parent_hash = new_block_hash;
-            }
-        }
-    }
-
-    fn invalidate_execution_cache(&self) {
-        *self.cached_execution.lock() = None;
-    }
-
-    fn get_or_build_prestate(
-        &self,
-        parent_hash: B256,
-        head_state: Option<&reth_chain_state::BlockState<ArbPrimitives>>,
-    ) -> Arc<alloy_primitives::map::B256Map<revm::bytecode::Bytecode>> {
-        let mut cache = self.cached_prestate.lock();
-        if let Some(c) = cache.as_ref()
-            && c.parent_hash == parent_hash
-        {
-            return c.contracts.clone();
-        }
-        let mut contracts: alloy_primitives::map::B256Map<revm::bytecode::Bytecode> =
-            Default::default();
-        if let Some(head_state) = head_state {
-            for block_state in head_state.chain() {
-                let exec_output = &block_state.block().execution_output;
-                for (hash, code) in &exec_output.state.contracts {
-                    contracts.entry(*hash).or_insert_with(|| code.clone());
-                }
-            }
-        }
-        let arc = Arc::new(contracts);
-        *cache = Some(CachedPrestate {
-            parent_hash,
-            contracts: arc.clone(),
-        });
-        arc
-    }
-
-    fn extend_cached_prestate(&self, new_block_hash: B256, bundle: &BundleState) {
-        let mut cache = self.cached_prestate.lock();
-        let mut contracts = cache
-            .take()
-            .map(|cached| Arc::unwrap_or_clone(cached.contracts))
-            .unwrap_or_default();
-        for (hash, code) in &bundle.contracts {
-            contracts.entry(*hash).or_insert_with(|| code.clone());
-        }
-        *cache = Some(CachedPrestate {
-            parent_hash: new_block_hash,
-            contracts: Arc::new(contracts),
-        });
-    }
-
-    fn invalidate_cached_prestate(&self) {
-        *self.cached_prestate.lock() = None;
-    }
-
-    /// Currently-tracked finality markers (for RPC / debugging use).
     pub fn finality_markers(&self) -> (Option<B256>, Option<B256>, Option<B256>) {
-        let f = self.finality.lock();
-        (f.safe, f.finalized, f.validated)
+        self.finality.markers()
     }
 }
 
@@ -400,28 +287,16 @@ where
             })
     }
 
-    fn complete_flush(&self, result: FlushResult) -> Result<(), BlockProducerError> {
-        if result.count == 0 {
-            self.pending_flush.store(false, Ordering::SeqCst);
-            self.persistence_failed.store(true, Ordering::SeqCst);
-            return Err(BlockProducerError::Storage(
-                "background block flush failed".into(),
-            ));
-        }
+    fn complete_flush(&self, result: FlushResult) {
         self.in_memory_state
             .remove_persisted_blocks(result.last_block);
         *self.flushing_trie_input.lock() = None;
-        self.pending_flush.store(false, Ordering::SeqCst);
-        self.invalidate_cached_prestate();
+        self.caches.invalidate_unflushed_contracts();
         let commit_latency_ms = result.duration.as_millis() as u64;
         self.metrics
             .flush_commit_duration_seconds
             .record(result.duration.as_secs_f64());
-        let flush_interval_current = {
-            let mut sched = self.scheduler.lock();
-            sched.observe(commit_latency_ms);
-            sched.current_interval()
-        };
+        let flush_interval_current = self.flush.interval();
         let dirty_pages_mb = read_dirty_pages_mb().unwrap_or(0);
         let chain_len_unflushed = self
             .in_memory_state
@@ -446,7 +321,6 @@ where
             flush_interval_current,
             chain_len_unflushed,
         );
-        Ok(())
     }
 
     fn ensure_running(&self) -> Result<(), BlockProducerError> {
@@ -455,40 +329,20 @@ where
                 "node is shutting down".into(),
             ));
         }
-        self.ensure_persistence_healthy()
-    }
-
-    fn ensure_persistence_healthy(&self) -> Result<(), BlockProducerError> {
-        if self.persistence_failed.load(Ordering::SeqCst) {
-            return Err(BlockProducerError::Storage(
-                "background block flush previously failed; restart required".into(),
-            ));
-        }
-        Ok(())
+        self.flush.ensure_healthy()
     }
 
     async fn await_pending_flush(&self) -> Result<(), BlockProducerError> {
-        let handle = FLUSH_HANDLE.get().ok_or_else(|| {
-            BlockProducerError::Storage("persistence worker is not initialized".into())
-        })?;
-        let Some(result) = handle.wait_result().await else {
-            self.pending_flush.store(false, Ordering::SeqCst);
-            self.persistence_failed.store(true, Ordering::SeqCst);
-            return Err(BlockProducerError::Storage(
-                "persistence worker stopped before flush".into(),
-            ));
-        };
-        self.complete_flush(result)
+        let result = self.flush.wait_completed().await?;
+        self.complete_flush(result);
+        Ok(())
     }
 
     fn drain_completed_flush(&self) -> Result<bool, BlockProducerError> {
-        if !self.pending_flush.load(Ordering::SeqCst) {
-            return Ok(false);
-        }
-        let Some(result) = try_flush_result() else {
+        let Some(result) = self.flush.try_completed()? else {
             return Ok(false);
         };
-        self.complete_flush(result)?;
+        self.complete_flush(result);
         Ok(true)
     }
 
@@ -500,9 +354,9 @@ where
 
     async fn flush_buffered_blocks(&self) -> Result<(), BlockProducerError> {
         self.shutting_down.store(true, Ordering::SeqCst);
-        self.ensure_persistence_healthy()?;
+        self.flush.ensure_healthy()?;
         loop {
-            if self.pending_flush.load(Ordering::SeqCst) {
+            if self.flush.is_pending() {
                 self.await_pending_flush().await?;
                 continue;
             }
@@ -526,7 +380,7 @@ where
         if chain_len <= limit {
             return Ok(());
         }
-        if !self.pending_flush.load(Ordering::SeqCst) {
+        if !self.flush.is_pending() {
             self.start_async_flush();
         }
         let start = std::time::Instant::now();
@@ -754,7 +608,7 @@ where
                 ))
             })?;
 
-        if self.pending_flush.load(Ordering::SeqCst) {
+        if self.flush.is_pending() {
             self.await_pending_flush().await?;
         }
 
@@ -772,8 +626,7 @@ where
             });
         }
 
-        self.invalidate_execution_cache();
-        self.invalidate_cached_prestate();
+        self.caches.invalidate();
 
         self.in_memory_state.set_canonical_head(header.clone());
 
@@ -844,7 +697,7 @@ where
             .state_by_block_hash(parent_header.hash())
             .map_err(|e| BlockProducerError::StateAccess(e.to_string()))?;
 
-        let execution_cache = self.get_or_create_execution_cache(parent_header.hash());
+        let execution_cache = self.caches.execution_cache(parent_header.hash());
         let state_provider: StateProviderBox = Box::new(CachedStateProvider::new_prewarm(
             raw_state_provider,
             execution_cache,
@@ -879,8 +732,9 @@ where
         // cache is not part of this block's output.
         let prestate = {
             let head_state_opt = self.in_memory_state.state_by_hash(parent_header.hash());
-            let contracts =
-                self.get_or_build_prestate(parent_header.hash(), head_state_opt.as_deref());
+            let contracts = self
+                .caches
+                .unflushed_contracts(parent_header.hash(), head_state_opt.as_deref());
             CacheState {
                 contracts: (*contracts).clone(),
                 ..Default::default()
@@ -1339,8 +1193,7 @@ where
         *self.accumulated_trie_input.lock() = accumulated_trie_input;
 
         let cache_update_start = Instant::now();
-        self.advance_execution_cache(block_hash, &bundle);
-        self.extend_cached_prestate(block_hash, &bundle);
+        self.caches.advance(block_hash, &bundle);
         let cache_update_duration = cache_update_start.elapsed();
         self.metrics
             .cache_update_duration_seconds
@@ -1401,9 +1254,7 @@ where
                 .increment(num_txs as u64);
         }
 
-        let since_flush = self.blocks_since_flush.fetch_add(1, Ordering::SeqCst) + 1;
-        let should_flush = self.scheduler.lock().should_flush(since_flush);
-        if should_flush && !self.pending_flush.load(Ordering::SeqCst) {
+        if self.flush.record_block() {
             self.start_async_flush();
         }
 
@@ -1435,7 +1286,6 @@ where
         })
     }
 
-    /// Start an async (non-blocking) flush to the background persistence thread.
     fn start_async_flush(&self) {
         let mut blocks: Vec<ExecutedBlock<ArbPrimitives>> = Vec::new();
         if let Some(head_state) = self.in_memory_state.head_state() {
@@ -1444,31 +1294,15 @@ where
             }
         }
         blocks.reverse();
-
-        let Some(last) = blocks.last() else {
+        if blocks.is_empty() {
             return;
-        };
-        let last_block = BlockNumHash::new(
-            last.recovered_block().number(),
-            last.recovered_block().hash(),
-        );
+        }
 
         // Double-buffer: move current accumulator to flushing slot.
         let current = std::mem::take(&mut *self.accumulated_trie_input.lock());
         *self.flushing_trie_input.lock() = Some(current);
 
-        self.blocks_since_flush.store(0, Ordering::SeqCst);
-        self.pending_flush.store(true, Ordering::SeqCst);
-
-        let count = blocks.len();
-        start_flush(FlushRequest { blocks, last_block });
-
-        debug!(
-            target: "block_producer",
-            count,
-            last_block = last_block.number,
-            "Started async flush"
-        );
+        self.flush.start(blocks);
     }
 }
 
@@ -1529,17 +1363,7 @@ where
         finalized: Option<B256>,
         validated: Option<B256>,
     ) -> Result<(), BlockProducerError> {
-        let mut f = self.finality.lock();
-        if safe.is_some() {
-            f.safe = safe;
-        }
-        if finalized.is_some() {
-            f.finalized = finalized;
-        }
-        if validated.is_some() {
-            f.validated = validated;
-        }
-        drop(f);
+        self.finality.update(safe, finalized, validated);
 
         // Propagate to reth's canonical in-memory state so
         // eth_getBlockByNumber("safe" | "finalized") returns the
@@ -1554,19 +1378,12 @@ where
         {
             self.in_memory_state.set_finalized(sealed);
         }
-        // `validated` is Arbitrum-specific — reth's canonical state
-        // exposes only safe/finalized. Push to the external watcher
-        // so `arb_getValidatedBlock` RPC returns the latest value.
-        if let Some(h) = validated
-            && let Some(w) = self.validated_watcher.lock().as_ref()
-        {
-            *w.write() = h;
-        }
+        self.finality.publish_validated(validated);
         Ok(())
     }
 
     fn attach_validated_watcher(&self, watcher: Arc<RwLock<B256>>) {
-        *self.validated_watcher.lock() = Some(watcher);
+        self.finality.attach_validated_watcher(watcher);
     }
 }
 
