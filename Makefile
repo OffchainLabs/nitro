@@ -257,7 +257,7 @@ test-go-deps: \
 	$(stylus_test_wasms) \
 	$(arbitrator_stylus_lib) \
 	$(arbitrator_generated_header) \
-	$(patsubst %,$(arbitrator_cases)/%.wasm, global-state read-inboxmsg-10 global-state-wrapper const errored parent-chain-inputs parent-chain-inputs-wrapper parent-chain-inputs-wavmio)
+	$(patsubst %,$(arbitrator_cases)/%.wasm, global-state read-inboxmsg-10 global-state-wrapper const errored parent-chain-inputs-wavmio)
 
 .PHONY: build-upstream-geth ## Install the per-fork upstream geth binaries used to run external L1
 build-upstream-geth: $(upstream_geth_binaries)
@@ -724,9 +724,9 @@ contracts/test/prover/proofs/read-inboxmsg-10.json:
 contracts/test/prover/proofs/global-state.json:
 	echo "[]" > $@
 
-# TODO(NIT-5831): generate real proofs once the OSP serves 0x8033. The -wavmio
-# case needs wasi_stub and host_io linked, like the rust-%.json rule above.
-contracts/test/prover/proofs/parent-chain-inputs.json contracts/test/prover/proofs/parent-chain-inputs-wavmio.json:
+# TODO(NIT-5831): generate real proofs once the OSP serves 0x8033. The case
+# needs wasi_stub and host_io linked, like the rust-%.json rule above.
+contracts/test/prover/proofs/parent-chain-inputs-wavmio.json:
 	echo "[]" > $@
 
 contracts/test/prover/proofs/forward-test.json: $(arbitrator_cases)/forward-test.wasm $(arbitrator_tests_forward_deps) $(prover_bin)
