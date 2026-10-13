@@ -312,6 +312,40 @@ mod tests {
         want: AccumulatorReads,
     }
 
+    /// Each slot `reads` answers, paired with the value it read.
+    fn read_slots(reads: &AccumulatorReads) -> Vec<(B256, U256)> {
+        let element = |len_slot, (index, acc): (&u64, &B256)| {
+            (
+                array_element_slot(len_slot, *index),
+                U256::from_be_bytes(acc.0),
+            )
+        };
+        [
+            (
+                slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
+                U256::from(reads.delayed_count),
+            ),
+            (
+                slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
+                U256::from(reads.batch_count),
+            ),
+        ]
+        .into_iter()
+        .chain(
+            reads
+                .delayed_accs
+                .iter()
+                .map(|e| element(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, e)),
+        )
+        .chain(
+            reads
+                .sequencer_accs
+                .iter()
+                .map(|e| element(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, e)),
+        )
+        .collect()
+    }
+
     /// Every request shape a replay can ask for, recorded and then read back
     /// through [`ParentChainState`]. The recorder answers from its own recording, so
     /// these assert the values rather than that the two agree.
@@ -399,6 +433,18 @@ mod tests {
 
             assert_eq!(recorded, case.want, "{}: recorded", case.name);
             assert_eq!(replayed, case.want, "{}: replayed", case.name);
+
+            // The recording proves every value on its own: a zero by an
+            // exclusion proof, never by a missing node.
+            let nodes = keccak_bucket(&preimages);
+            for (slot, value) in read_slots(&case.want) {
+                assert_slot_proven(
+                    &nodes,
+                    fixture.storage_root(BRIDGE),
+                    slot,
+                    (!value.is_zero()).then_some(value),
+                );
+            }
         }
     }
 
