@@ -236,7 +236,7 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 	// cancel/env.wait/node cleanup; node cleanup runs last so a post-hook or
 	// env.Cleanup Goexit (fatal sugar) can't skip node teardown. Only a hung
 	// env.Cleanup skips it. Pre-build servers stop later still, in t.Cleanup,
-	// so they outlive the nodes.
+	// so they outlive the nodes unless teardown was abandoned.
 	defer func() {
 		defer recoverAndReport(t, "teardown for %q", item.Spec.Name)
 		cancel()
