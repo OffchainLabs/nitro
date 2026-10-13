@@ -49,6 +49,18 @@ jobs:
     uses: ./.github/workflows/_nitro-reth-tests.yml
     secrets: inherit
 
+  # --- Build arb-reth once for spec tests, the PR bench, and systest-reth (not required by can_proceed) ---
+  nitro-reth-release:
+    needs: [changes, l1-forks]
+    if: needs.changes.outputs.nitro_reth_changed == 'true' || needs.changes.outputs.code_changed == 'true'
+    uses: ./.github/workflows/_nitro-reth-release.yml
+    secrets: inherit
+    with:
+      run-spec-tests: ${{ needs.changes.outputs.nitro_reth_changed == 'true' }}
+      run-systest-reth: true
+      run-bench: ${{ github.event_name == 'pull_request' && needs.changes.outputs.nitro_reth_bench_changed == 'true' }}
+      l1-fork: ${{ needs.l1-forks.outputs.default }}
+
   # --- Full GO tests (not required by can_proceed) ---
   go-tests:
     name: go-tests (l1-fork=${{ matrix.l1-fork }})
@@ -63,28 +75,14 @@ jobs:
     with:
       l1-fork: ${{ matrix.l1-fork }}
 
-  # --- v2 system tests with an arb-reth follower (not required by can_proceed) ---
-  # Outside go-tests because code_changed excludes nitro-reth, whose changes this leg has to see.
-  systest-reth:
-    needs: [changes, l1-forks]
-    if: needs.changes.outputs.code_changed == 'true' || needs.changes.outputs.nitro_reth_changed == 'true'
-    uses: ./.github/workflows/_go-tests.yml
-    secrets: inherit
-    with:
-      cache-save: false
-      run-name: systest-reth-${{ needs.l1-forks.outputs.default }}
-      display-name: systest-reth
-      l1-fork: ${{ needs.l1-forks.outputs.default }}
-      run-systest-reth: true
-
   # --- Record the tested tree so the merge queue can skip an identical re-run ---
   record-tested-tree:
     runs-on: ubuntu-4
     timeout-minutes: 10
-    needs: [go-tests, systest-reth]
+    needs: [go-tests, nitro-reth-release]
     # The tree is recorded even when go-tests was skipped, because a merge group
     # with the same tree has no Go change either.
-    if: ${{ !cancelled() && needs.systest-reth.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.go-tests.result) }}
+    if: ${{ !cancelled() && needs.nitro-reth-release.outputs.systest-reth-result == 'success' && contains(fromJSON('["success","skipped"]'), needs.go-tests.result) }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -112,8 +110,8 @@ jobs:
 
   # --- Summarize test results (not required by can_proceed) ---
   codecov:
-    needs: [go-tests, systest-reth, rust-tests]
-    if: '!cancelled() && (needs.go-tests.result != ''skipped'' || needs.systest-reth.result != ''skipped'' || needs.rust-tests.result != ''skipped'')'
+    needs: [go-tests, nitro-reth-release, rust-tests]
+    if: '!cancelled() && (needs.go-tests.result != ''skipped'' || needs.nitro-reth-release.result != ''skipped'' || needs.rust-tests.result != ''skipped'')'
     uses: ./.github/workflows/_codecov.yml
     secrets: inherit
     permissions:

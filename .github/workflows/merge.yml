@@ -51,6 +51,18 @@ jobs:
     uses: ./.github/workflows/_nitro-reth-tests.yml
     secrets: inherit
 
+  # --- Build arb-reth once for spec tests and systest-reth ---
+  nitro-reth-release:
+    needs: [changes, tested-tree, l1-forks]
+    # !cancelled() so a failed marker lookup falls back to running systest-reth
+    if: ${{ !cancelled() && github.event.action != 'destroyed' && needs.l1-forks.result == 'success' && (needs.changes.outputs.nitro_reth_changed == 'true' || (needs.changes.outputs.code_changed == 'true' && needs.tested-tree.outputs.already-tested != 'true')) }}
+    uses: ./.github/workflows/_nitro-reth-release.yml
+    secrets: inherit
+    with:
+      run-spec-tests: ${{ needs.changes.outputs.nitro_reth_changed == 'true' }}
+      run-systest-reth: ${{ needs.tested-tree.outputs.already-tested != 'true' }}
+      l1-fork: ${{ needs.l1-forks.outputs.default }}
+
   # --- Skip the Go suite if this exact tree already passed PR CI ---
   tested-tree:
     if: github.event.action != 'destroyed'
@@ -101,24 +113,10 @@ jobs:
     with:
       l1-fork: ${{ matrix.l1-fork }}
 
-  # --- v2 system tests with an arb-reth follower ---
-  # Outside go-tests because code_changed excludes nitro-reth, whose changes this leg has to see.
-  systest-reth:
-    needs: [changes, tested-tree, l1-forks]
-    if: ${{ !cancelled() && github.event.action != 'destroyed' && needs.l1-forks.result == 'success' && (needs.changes.outputs.code_changed == 'true' || needs.changes.outputs.nitro_reth_changed == 'true') && needs.tested-tree.outputs.already-tested != 'true' }}
-    uses: ./.github/workflows/_go-tests.yml
-    secrets: inherit
-    with:
-      cache-save: false
-      run-name: systest-reth-${{ needs.l1-forks.outputs.default }}
-      display-name: systest-reth
-      l1-fork: ${{ needs.l1-forks.outputs.default }}
-      run-systest-reth: true
-
   # --- Summarize test results ---
   codecov:
-    needs: [go-tests, systest-reth, rust-tests]
-    if: '!cancelled() && github.event.action != ''destroyed'' && (needs.go-tests.result != ''skipped'' || needs.systest-reth.result != ''skipped'' || needs.rust-tests.result != ''skipped'')'
+    needs: [go-tests, nitro-reth-release, rust-tests]
+    if: '!cancelled() && github.event.action != ''destroyed'' && (needs.go-tests.result != ''skipped'' || contains(fromJSON(''["success","failure"]''), needs.nitro-reth-release.outputs.systest-reth-result) || needs.rust-tests.result != ''skipped'')'
     uses: ./.github/workflows/_codecov.yml
     secrets: inherit
     permissions:
@@ -182,9 +180,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh run cancel "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY"
 
-  cancel-after-go-tests:
-    needs: go-tests
-    if: ${{ !cancelled() && github.event.action != 'destroyed' && needs['go-tests'].result == 'failure' }}
+  cancel-after-nitro-reth-release:
+    needs: nitro-reth-release
+    if: ${{ !cancelled() && github.event.action != 'destroyed' && needs['nitro-reth-release'].result == 'failure' }}
     runs-on: ubuntu-4
     timeout-minutes: 5
     permissions:
@@ -195,9 +193,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh run cancel "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY"
 
-  cancel-after-systest-reth:
-    needs: systest-reth
-    if: ${{ !cancelled() && github.event.action != 'destroyed' && needs['systest-reth'].result == 'failure' }}
+  cancel-after-go-tests:
+    needs: go-tests
+    if: ${{ !cancelled() && github.event.action != 'destroyed' && needs['go-tests'].result == 'failure' }}
     runs-on: ubuntu-4
     timeout-minutes: 5
     permissions:
@@ -226,7 +224,7 @@ jobs:
     timeout-minutes: 5
     # can_proceed waits for codecov without checking its result. Otherwise the
     # destroyed run for a merged group could cancel the upload.
-    needs: [changes, fast, rust-tests, cargo-lock-check, nitro-reth-tests, go-tests, systest-reth, tested-tree, l1-forks, codecov]
+    needs: [changes, fast, rust-tests, cargo-lock-check, nitro-reth-tests, nitro-reth-release, go-tests, tested-tree, l1-forks, codecov]
     if: always() && github.event.action != 'destroyed'
     steps:
       - name: Aggregate results
@@ -234,13 +232,12 @@ jobs:
           fast_result="${{ needs.fast.result }}"
           l1_forks_result="${{ needs['l1-forks'].result }}"
           go_tests_result="${{ needs['go-tests'].result }}"
-          systest_reth_result="${{ needs['systest-reth'].result }}"
           rust_tests_result="${{ needs['rust-tests'].result }}"
           nitro_reth_result="${{ needs['nitro-reth-tests'].result }}"
+          nitro_reth_release_result="${{ needs['nitro-reth-release'].result }}"
           cargo_lock_result="${{ needs['cargo-lock-check'].result }}"
           already_tested="${{ needs['tested-tree'].outputs.already-tested }}"
           code_changed="${{ needs.changes.outputs.code_changed }}"
-          nitro_reth_changed="${{ needs.changes.outputs.nitro_reth_changed }}"
           ok=1
           if [ "$fast_result" != "success" ]; then
             ok=0
@@ -258,12 +255,6 @@ jobs:
             ok=0
             echo "Go tests job failed or was skipped"
           fi
-          if [ "$systest_reth_result" == "skipped" ] && { [ "$already_tested" == "true" ] || { [ "$code_changed" != "true" ] && [ "$nitro_reth_changed" != "true" ]; }; }; then
-            echo "Reth follower tests skipped: tree already passed PR CI or no code or Nitro Reth change"
-          elif [ "$systest_reth_result" != "success" ]; then
-            ok=0
-            echo "Reth follower tests job failed or was skipped"
-          fi
           if [ "$rust_tests_result" != "success" ] && [ "$rust_tests_result" != "skipped" ]; then
             ok=0
             echo "Rust job failed"
@@ -271,6 +262,10 @@ jobs:
           if [ "$nitro_reth_result" != "success" ] && [ "$nitro_reth_result" != "skipped" ]; then
             ok=0
             echo "Nitro Reth job failed"
+          fi
+          if [ "$nitro_reth_release_result" != "success" ] && [ "$nitro_reth_release_result" != "skipped" ]; then
+            ok=0
+            echo "Nitro Reth release binary job failed"
           fi
           # Skipped when no Rust manifest changed, which is a pass.
           if [ "$cargo_lock_result" != "success" ] && [ "$cargo_lock_result" != "skipped" ]; then
