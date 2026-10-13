@@ -90,6 +90,14 @@ mod tests {
             unimplemented!()
         }
 
+        fn target_block_hash(&mut self) -> B256 {
+            unimplemented!()
+        }
+
+        fn mel_config_address(&mut self) -> Address {
+            unimplemented!()
+        }
+
         fn inbox_position(&mut self) -> u64 {
             self.inbox_position
         }

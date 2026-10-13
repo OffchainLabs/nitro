@@ -262,11 +262,13 @@ func TestValidationServerAPI(t *testing.T) {
 		Preimages: daprovider.PreimagesMap{
 			arbutil.Keccak256PreimageType: globalstateToTestPreimages(endState),
 		},
-		UserWasms:  make(map[rawdb.WasmTarget]map[common.Hash][]byte),
-		BatchInfo:  []validator.BatchInfo{},
-		DelayedMsg: []byte{},
-		StartState: startState,
-		DebugChain: false,
+		UserWasms:        make(map[rawdb.WasmTarget]map[common.Hash][]byte),
+		BatchInfo:        []validator.BatchInfo{},
+		DelayedMsg:       []byte{},
+		StartState:       startState,
+		DebugChain:       false,
+		TargetBlockHash:  common.Hash{},
+		MelConfigAddress: common.Address{},
 	}
 	valRun := client.Launch(&valInput, mockWasmModuleRoots[0])
 	res, err := valRun.Await(ctx)
@@ -367,11 +369,13 @@ func TestValidationServerAPIWithBoldValidationConsumerProducer(t *testing.T) {
 		Preimages: map[arbutil.PreimageType]map[common.Hash][]byte{
 			arbutil.Keccak256PreimageType: globalstateToTestPreimages(endState),
 		},
-		UserWasms:  make(map[rawdb.WasmTarget]map[common.Hash][]byte),
-		BatchInfo:  []validator.BatchInfo{},
-		DelayedMsg: []byte{},
-		StartState: startState,
-		DebugChain: false,
+		UserWasms:        make(map[rawdb.WasmTarget]map[common.Hash][]byte),
+		BatchInfo:        []validator.BatchInfo{},
+		DelayedMsg:       []byte{},
+		StartState:       startState,
+		DebugChain:       false,
+		TargetBlockHash:  common.Hash{},
+		MelConfigAddress: common.Address{},
 	}
 	proof, err := client.GetProofAt(ctx, mockWasmModuleRoots[0], &valInput, 0)
 	Require(t, err)
@@ -457,11 +461,13 @@ func TestThrottledValidationSpawner(t *testing.T) {
 		Preimages: daprovider.PreimagesMap{
 			arbutil.Keccak256PreimageType: globalstateToTestPreimages(endState),
 		},
-		UserWasms:  make(map[rawdb.WasmTarget]map[common.Hash][]byte),
-		BatchInfo:  []validator.BatchInfo{},
-		DelayedMsg: []byte{},
-		StartState: startState,
-		DebugChain: false,
+		UserWasms:        make(map[rawdb.WasmTarget]map[common.Hash][]byte),
+		BatchInfo:        []validator.BatchInfo{},
+		DelayedMsg:       []byte{},
+		StartState:       startState,
+		DebugChain:       false,
+		TargetBlockHash:  common.Hash{},
+		MelConfigAddress: common.Address{},
 	}
 
 	// Launch 4 validations without delay - they complete immediately
@@ -547,15 +553,17 @@ func TestExecutionKeepAlive(t *testing.T) {
 	Require(t, err)
 
 	valInput := validator.ValidationInput{
-		Id:            0,
-		HasDelayedMsg: false,
-		DelayedMsgNr:  0,
-		Preimages:     daprovider.PreimagesMap{},
-		UserWasms:     make(map[rawdb.WasmTarget]map[common.Hash][]byte),
-		BatchInfo:     []validator.BatchInfo{},
-		DelayedMsg:    []byte{},
-		StartState:    validator.GoGlobalState{},
-		DebugChain:    false,
+		Id:               0,
+		HasDelayedMsg:    false,
+		DelayedMsgNr:     0,
+		Preimages:        daprovider.PreimagesMap{},
+		UserWasms:        make(map[rawdb.WasmTarget]map[common.Hash][]byte),
+		BatchInfo:        []validator.BatchInfo{},
+		DelayedMsg:       []byte{},
+		StartState:       validator.GoGlobalState{},
+		DebugChain:       false,
+		TargetBlockHash:  common.Hash{},
+		MelConfigAddress: common.Address{},
 	}
 	runDefault, err := clientDefault.CreateExecutionRun(mockWasmModuleRoots[0], &valInput, false).Await(ctx)
 	Require(t, err)

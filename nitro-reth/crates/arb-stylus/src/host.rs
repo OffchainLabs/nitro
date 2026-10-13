@@ -271,7 +271,7 @@ pub fn transient_store_bytes32<E: EvmApi>(
         .evm_api
         .set_transient_bytes32(key, value)
         .map_err(|e| StylusError::Internal(e.to_string()))?;
-    if status == UserOutcomeKind::Failure {
+    if status != UserOutcomeKind::Success {
         return StylusError::logical("transient store failed");
     }
     if trace_on {

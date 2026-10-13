@@ -12,11 +12,19 @@ fn user_outcome_from_u8_all_defined_values() {
     assert_eq!(UserOutcome::from_u8(2), Some(UserOutcome::Failure));
     assert_eq!(UserOutcome::from_u8(3), Some(UserOutcome::OutOfInk));
     assert_eq!(UserOutcome::from_u8(4), Some(UserOutcome::OutOfStack));
+    assert_eq!(
+        UserOutcome::from_u8(5),
+        Some(UserOutcome::NativeStackOverflow)
+    );
+    assert_eq!(
+        UserOutcome::from_u8(6),
+        Some(UserOutcome::StorageCacheLimitExceeded)
+    );
 }
 
 #[test]
 fn user_outcome_from_u8_rejects_undefined() {
-    assert_eq!(UserOutcome::from_u8(5), None);
+    assert_eq!(UserOutcome::from_u8(7), None);
     assert_eq!(UserOutcome::from_u8(255), None);
 }
 
