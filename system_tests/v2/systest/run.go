@@ -228,7 +228,7 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 			fn()
 			return true
 		}
-		return stopWithin(t, item.Spec.Name, bound, fn)
+		return stopWithin(t, fmt.Sprintf("teardown for %q", item.Spec.Name), bound, fn)
 	}
 	// Teardown defers, registered before buildNode so a construction panic fails
 	// only this test, not the worker binary. LIFO: scenario-recover -> post-hooks
@@ -293,7 +293,7 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 
 // stopWithin reports whether cleanup returned within bound. A late
 // cleanup keeps running, because a goroutine can't be stopped.
-func stopWithin(t testing.TB, name string, bound time.Duration, cleanup func()) bool {
+func stopWithin(t testing.TB, what string, bound time.Duration, cleanup func()) bool {
 	gidCh := make(chan uint64, 1)
 	// panicked carries the recovered panic and its stack, or "" for a clean return.
 	panicked := make(chan string, 1)
@@ -314,7 +314,7 @@ func stopWithin(t testing.TB, name string, bound time.Duration, cleanup func()) 
 	defer timer.Stop()
 	reportPanic := func(p string) {
 		if p != "" {
-			t.Errorf("teardown for %q panicked: %s", name, p)
+			t.Errorf("%s panicked: %s", what, p)
 		}
 	}
 	select {
@@ -333,17 +333,17 @@ func stopWithin(t testing.TB, name string, bound time.Duration, cleanup func()) 
 	abandonedAt := time.Now()
 
 	teardownAbandoned.Store(true)
-	stacks, path, err := testhelpers.WriteGoroutineDump(fmt.Sprintf("teardown for %q still running after %v", name, bound))
+	stacks, path, err := testhelpers.WriteGoroutineDump(fmt.Sprintf("%s still running after %v", what, bound))
 	if err != nil {
 		path = fmt.Sprintf("not written: %v", err)
 	}
-	t.Errorf("teardown for %q did not finish within %v and its nodes are leaked; full goroutine dump: %s\nstuck teardown goroutine:\n%s",
-		name, bound, path, goroutineStack(stacks, gid))
+	t.Errorf("%s did not finish within %v and its nodes are leaked; full goroutine dump: %s\nstuck goroutine:\n%s",
+		what, bound, path, goroutineStack(stacks, gid))
 	go func() {
 		if p := <-panicked; p != "" {
-			log.Printf("systest: %q: abandoned teardown panicked %v after the bound: %s", name, time.Since(abandonedAt), p)
+			log.Printf("systest: abandoned %s panicked %v after the bound: %s", what, time.Since(abandonedAt), p)
 		} else {
-			log.Printf("systest: %q: abandoned teardown returned %v after the bound", name, time.Since(abandonedAt))
+			log.Printf("systest: abandoned %s returned %v after the bound", what, time.Since(abandonedAt))
 		}
 	}()
 	return false
