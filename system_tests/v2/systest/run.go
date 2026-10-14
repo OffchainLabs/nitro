@@ -25,9 +25,9 @@ import (
 // override is given.
 const defaultTestTimeout = 10 * time.Minute
 
-// teardownTimeout bounds node teardown and how long env.Cleanup runs past the
-// scenario deadline. A hang fails its own scenario, not every one still running
-// at go test's -timeout.
+// teardownTimeout bounds node teardown with the pre-build stops after it, and
+// how long env.Cleanup runs past the scenario deadline. A hang fails its own
+// scenario, not every one still running at go test's -timeout.
 var teardownTimeout = 2 * time.Minute
 
 // teardownMargin is the most teardown can add past the scenario deadline, because
@@ -212,6 +212,7 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 	var (
 		env        *Env
 		cleanup    = func() {}
+		preBuilds  = newPreBuildT(t, item.Spec.Name)
 		scenarioOk bool
 		abandoned  bool
 	)
@@ -227,17 +228,31 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 	// (ctx live unless a failure cancelled it) -> env.Cleanup functions ->
 	// cancel/env.wait/node cleanup; node cleanup runs last so a post-hook or
 	// env.Cleanup Goexit (fatal sugar) can't skip node teardown. Only a hung
-	// env.Cleanup skips it. Pre-build servers stop later still, in t.Cleanup,
-	// so they outlive the nodes unless teardown was abandoned.
+	// env.Cleanup skips it. Pre-build servers stop after the nodes, within what
+	// is left of the node bound.
 	defer func() {
 		defer recoverAndReport(t, "teardown for %q", item.Spec.Name)
 		cancel()
 		if env != nil {
 			env.wait(runCtx)
 		}
+		nodesStart := time.Now()
 		// The nodes stay up after an abandoned env.Cleanup, which may still use them.
 		if !abandoned {
 			abandoned = !stop(teardownTimeout, cleanup)
+		}
+		switch {
+		case abandoned:
+			// The stops run unwaited, because a hung teardown would otherwise keep a
+			// server's release, such as a --test_redis database, from ever running.
+			preBuilds.late.Store(true)
+			go preBuilds.runCleanups()
+		case len(item.overrides.preBuilds) == 0:
+			// Without this case, a node teardown that used the whole bound would read
+			// as a hung server stop in a run with no pre-builds.
+		case !stop(max(0, teardownTimeout-time.Since(nodesStart)), preBuilds.runCleanups):
+			// A hung server stop leaks only the server, so the run isn't abandoned.
+			preBuilds.late.Store(true)
 		}
 		if !abandoned {
 			return
@@ -272,7 +287,7 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 	}()
 	defer recoverAndReport(t, "scenario %q", item.Spec.Name)
 
-	env, cleanup = build(ctx, item.Spec, runPreBuilds(t, ctx, item.Spec, item.overrides))
+	env, cleanup = build(ctx, item.Spec, runPreBuilds(preBuilds, ctx, item.Spec, item.overrides))
 	item.Scenario(env)
 
 	// A scenario that ignores ctx can return "passing" after its deadline; fail
