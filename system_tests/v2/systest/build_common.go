@@ -54,6 +54,10 @@ type overrides struct {
 	InitData    []func(*arbtest.BlockchainTestInfo)
 	ChainConfig []func(*params.ChainConfig)
 	Followers   []followerSpec
+	preBuilds   []preBuilder
+	// preBuilt holds what each of preBuilds returned.
+	preBuilt    map[any]any
+	coordinator *coordinatorSpec
 }
 
 // buildNode constructs the node layout selected by spec.Topology and returns the
@@ -84,6 +88,7 @@ func buildL2Node(t *testing.T, ctx context.Context, spec Spec, overrides overrid
 	defer rb.run()
 
 	e := newEnv(t, ctx, spec)
+	e.preBuilt = overrides.preBuilt
 	l2Info := newL2Info(t, chainConfig, overrides.InitData)
 	h := &L2Handle{
 		ChainHandle:   ChainHandle{Info: l2Info, e: e, name: "l2"},

@@ -62,7 +62,7 @@ pub enum TrieWalkError {
 /// wrong path and reads as a proven zero. [`crate::storage_root_of`] and
 /// [`crate::storage_word`] hash it for you.
 pub(crate) fn read_trie_value<R: PreimageResolver>(
-    resolver: &mut R,
+    resolver: &R,
     trie_root: B256,
     hashed_key: B256,
 ) -> Result<Option<Vec<u8>>, TrieWalkError> {
@@ -276,7 +276,7 @@ mod tests {
     fn an_empty_root_resolves_to_absent_without_any_nodes() {
         assert_eq!(
             read_trie_value(
-                &mut HashMap::<B256, Vec<u8>>::new(),
+                &HashMap::<B256, Vec<u8>>::new(),
                 EMPTY_ROOT_HASH,
                 B256::repeat_byte(1)
             ),
@@ -288,23 +288,19 @@ mod tests {
     fn a_missing_root_is_an_error_not_an_absence() {
         let root = B256::repeat_byte(0xaa);
         assert_eq!(
-            read_trie_value(
-                &mut HashMap::<B256, Vec<u8>>::new(),
-                root,
-                B256::repeat_byte(1)
-            ),
+            read_trie_value(&HashMap::<B256, Vec<u8>>::new(), root, B256::repeat_byte(1)),
             Err(TrieWalkError::MissingNode { hash: root })
         );
     }
 
     #[test]
     fn a_branch_without_our_child_proves_absence() {
-        let (root, mut nodes) = trie_of(&[
+        let (root, nodes) = trie_of(&[
             (B256::repeat_byte(0x11), vec![1]),
             (B256::repeat_byte(0x22), vec![2]),
         ]);
         assert_eq!(
-            read_trie_value(&mut nodes, root, B256::repeat_byte(0x99)),
+            read_trie_value(&nodes, root, B256::repeat_byte(0x99)),
             Ok(None)
         );
     }
@@ -314,15 +310,12 @@ mod tests {
     fn a_leaf_with_a_different_key_proves_absence_rather_than_yielding_its_value() {
         // One leaf only, so the root *is* that leaf and any key reaches it.
         let present = B256::repeat_byte(0x11);
-        let (root, mut nodes) = trie_of(&[(present, vec![0xaa])]);
-        assert_eq!(
-            read_trie_value(&mut nodes, root, present),
-            Ok(Some(vec![0xaa]))
-        );
+        let (root, nodes) = trie_of(&[(present, vec![0xaa])]);
+        assert_eq!(read_trie_value(&nodes, root, present), Ok(Some(vec![0xaa])));
 
         let absent = B256::repeat_byte(0x22);
         assert_eq!(
-            read_trie_value(&mut nodes, root, absent),
+            read_trie_value(&nodes, root, absent),
             Ok(None),
             "a different leaf must not be read as this key's value"
         );
@@ -334,18 +327,18 @@ mod tests {
         let mut near = [0x11; 32];
         near[31] = 0x99;
         let near = B256::from(near);
-        let (root, mut nodes) = trie_of(&[
+        let (root, nodes) = trie_of(&[
             (B256::repeat_byte(0x11), vec![0xaa]),
             (B256::repeat_byte(0x22), vec![0xbb]),
         ]);
 
         // `near` shares its leading nibbles with the 0x11 leaf.
-        assert_eq!(read_trie_value(&mut nodes, root, near), Ok(None));
+        assert_eq!(read_trie_value(&nodes, root, near), Ok(None));
     }
 
     #[test]
     fn keys_sharing_a_long_prefix_resolve_through_an_extension_node() {
-        let mut trie = deep_trie();
+        let trie = deep_trie();
 
         let kinds: Vec<_> = trie
             .nodes
@@ -359,7 +352,7 @@ mod tests {
 
         for (key, value) in &trie.leaves {
             assert_eq!(
-                read_trie_value(&mut trie.nodes, trie.root, *key),
+                read_trie_value(&trie.nodes, trie.root, *key),
                 Ok(Some(value.clone()))
             );
         }
@@ -367,11 +360,11 @@ mod tests {
 
     #[test]
     fn a_diverging_extension_proves_absence() {
-        let mut trie = deep_trie();
+        let trie = deep_trie();
         let mut elsewhere = [0xab; 32];
         elsewhere[0] = 0xcd; // leaves the shared prefix immediately
         assert_eq!(
-            read_trie_value(&mut trie.nodes, trie.root, B256::from(elsewhere)),
+            read_trie_value(&trie.nodes, trie.root, B256::from(elsewhere)),
             Ok(None)
         );
     }
@@ -392,7 +385,7 @@ mod tests {
 
         for (key, value) in &trie.leaves {
             assert_eq!(
-                read_trie_value(&mut without_leaves, trie.root, *key),
+                read_trie_value(&without_leaves, trie.root, *key),
                 Ok(Some(value.clone()))
             );
         }
@@ -404,11 +397,11 @@ mod tests {
             .map(|i| (keccak256(B256::repeat_byte(i)), vec![i + 1]))
             .collect();
         leaves.sort();
-        let (root, mut nodes) = trie_of(&leaves);
+        let (root, nodes) = trie_of(&leaves);
 
         let (target, expected) = &leaves[0];
         assert_eq!(
-            read_trie_value(&mut nodes, root, *target),
+            read_trie_value(&nodes, root, *target),
             Ok(Some(expected.clone()))
         );
 
@@ -427,7 +420,7 @@ mod tests {
         let mut pruned = nodes.clone();
         pruned.remove(&leaf_hash);
         assert_eq!(
-            read_trie_value(&mut pruned, root, *target),
+            read_trie_value(&pruned, root, *target),
             Err(TrieWalkError::MissingNode { hash: leaf_hash })
         );
     }
@@ -479,9 +472,9 @@ mod tests {
         );
         let extension_hash = keccak256(&extension);
 
-        let mut nodes = HashMap::from([(extension_hash, extension), (leaf_hash, leaf)]);
+        let nodes = HashMap::from([(extension_hash, extension), (leaf_hash, leaf)]);
         assert_eq!(
-            read_trie_value(&mut nodes, extension_hash, target),
+            read_trie_value(&nodes, extension_hash, target),
             Err(TrieWalkError::OversizedPath { hash: leaf_hash })
         );
     }
@@ -491,7 +484,7 @@ mod tests {
     fn a_preimage_map_reports_a_missing_node_the_same_way() {
         let root = B256::repeat_byte(0xaa);
         assert_eq!(
-            read_trie_value(&mut Preimages::new(), root, B256::repeat_byte(0x11)),
+            read_trie_value(&Preimages::new(), root, B256::repeat_byte(0x11)),
             Err(TrieWalkError::MissingNode { hash: root })
         );
     }
@@ -503,7 +496,7 @@ mod tests {
         struct WrongScheme;
         impl PreimageResolver for WrongScheme {
             fn resolve_typed_preimage(
-                &mut self,
+                &self,
                 preimage_type: PreimageType,
                 _hash: B256,
             ) -> Result<Vec<u8>, PreimageError> {
@@ -516,7 +509,7 @@ mod tests {
 
         let root = B256::repeat_byte(0xaa);
         assert_eq!(
-            read_trie_value(&mut WrongScheme, root, B256::repeat_byte(1)),
+            read_trie_value(&WrongScheme, root, B256::repeat_byte(1)),
             Err(TrieWalkError::Unresolved {
                 hash: root,
                 source: PreimageError::UnsupportedType {
@@ -537,9 +530,9 @@ mod tests {
         );
         let hash = keccak256(&node);
 
-        let mut nodes = HashMap::from([(hash, node)]);
+        let nodes = HashMap::from([(hash, node)]);
         assert_eq!(
-            read_trie_value(&mut nodes, hash, B256::repeat_byte(0xaa)),
+            read_trie_value(&nodes, hash, B256::repeat_byte(0xaa)),
             Err(TrieWalkError::OversizedPath { hash })
         );
     }
@@ -550,9 +543,9 @@ mod tests {
         let node = two_item_node(&packed_path(LeafNode::EVEN_FLAG, &[0xbb; 33]), &[0x64]);
         let hash = keccak256(&node);
 
-        let mut nodes = HashMap::from([(hash, node)]);
+        let nodes = HashMap::from([(hash, node)]);
         assert_eq!(
-            read_trie_value(&mut nodes, hash, B256::repeat_byte(0xbb)),
+            read_trie_value(&nodes, hash, B256::repeat_byte(0xbb)),
             Err(TrieWalkError::OversizedPath { hash })
         );
     }
@@ -561,10 +554,10 @@ mod tests {
     fn bytes_that_are_not_a_node_are_an_error() {
         let raw = hex!("c0").to_vec(); // an empty list
         let hash = keccak256(&raw);
-        let mut nodes = HashMap::from([(hash, raw)]);
+        let nodes = HashMap::from([(hash, raw)]);
 
         assert!(matches!(
-            read_trie_value(&mut nodes, hash, B256::repeat_byte(1)),
+            read_trie_value(&nodes, hash, B256::repeat_byte(1)),
             Err(TrieWalkError::UndecodableNode { .. })
         ));
     }
@@ -573,8 +566,8 @@ mod tests {
     fn a_legitimate_full_length_path_still_resolves() {
         // A root leaf carries the full 64-nibble key: the longest legitimate path.
         let key = keccak256(B256::repeat_byte(7));
-        let (root, mut nodes) = trie_of(&[(key, vec![0x42])]);
-        assert_eq!(read_trie_value(&mut nodes, root, key), Ok(Some(vec![0x42])));
+        let (root, nodes) = trie_of(&[(key, vec![0x42])]);
+        assert_eq!(read_trie_value(&nodes, root, key), Ok(Some(vec![0x42])));
     }
 
     /// A 17-item branch whose only child sits at nibble 0, referenced by hash.
@@ -599,9 +592,9 @@ mod tests {
         );
         let extension_hash = keccak256(&extension);
 
-        let mut nodes = HashMap::from([(extension_hash, extension), (branch_hash, branch)]);
+        let nodes = HashMap::from([(extension_hash, extension), (branch_hash, branch)]);
         assert_eq!(
-            read_trie_value(&mut nodes, extension_hash, target),
+            read_trie_value(&nodes, extension_hash, target),
             Err(TrieWalkError::PathExhaustedAtBranch { hash: branch_hash })
         );
     }
@@ -617,9 +610,9 @@ mod tests {
         );
         let extension_hash = keccak256(&extension);
 
-        let mut nodes = HashMap::from([(extension_hash, extension), (EMPTY_ROOT_HASH, vec![0x80])]);
+        let nodes = HashMap::from([(extension_hash, extension), (EMPTY_ROOT_HASH, vec![0x80])]);
         assert_eq!(
-            read_trie_value(&mut nodes, extension_hash, target),
+            read_trie_value(&nodes, extension_hash, target),
             Err(TrieWalkError::MalformedNode {
                 hash: EMPTY_ROOT_HASH,
                 message: "empty-root node reached mid-walk",
@@ -639,11 +632,11 @@ mod tests {
                 (B256::from(key), vec![nibble + 1])
             })
             .collect();
-        let (root, mut nodes) = trie_of(&leaves);
+        let (root, nodes) = trie_of(&leaves);
 
         for (key, value) in &leaves {
             assert_eq!(
-                read_trie_value(&mut nodes, root, *key),
+                read_trie_value(&nodes, root, *key),
                 Ok(Some(value.clone())),
                 "the child at nibble {} was not reached",
                 key[0] >> 4
@@ -662,11 +655,8 @@ mod tests {
         );
         let extension_hash = keccak256(&extension);
 
-        let mut nodes = HashMap::from([(extension_hash, extension)]);
-        assert_eq!(
-            read_trie_value(&mut nodes, extension_hash, target),
-            Ok(None)
-        );
+        let nodes = HashMap::from([(extension_hash, extension)]);
+        assert_eq!(read_trie_value(&nodes, extension_hash, target), Ok(None));
     }
 
     /// Bytes that fail even the first RLP header, which an RPC can serve.
@@ -674,10 +664,10 @@ mod tests {
     fn empty_node_bytes_are_an_error_not_a_panic() {
         let raw = Vec::new();
         let hash = keccak256(&raw);
-        let mut nodes = HashMap::from([(hash, raw)]);
+        let nodes = HashMap::from([(hash, raw)]);
 
         assert!(matches!(
-            read_trie_value(&mut nodes, hash, B256::repeat_byte(1)),
+            read_trie_value(&nodes, hash, B256::repeat_byte(1)),
             Err(TrieWalkError::UndecodableNode { .. })
         ));
     }
@@ -690,10 +680,10 @@ mod tests {
         let long_list = rlp_list(&[&[0x11u8; 40][..]]);
         let raw = rlp_list(&[&long_list, &[0x02][..]]);
         let hash = keccak256(&raw);
-        let mut nodes = HashMap::from([(hash, raw)]);
+        let nodes = HashMap::from([(hash, raw)]);
 
         assert!(matches!(
-            read_trie_value(&mut nodes, hash, B256::repeat_byte(1)),
+            read_trie_value(&nodes, hash, B256::repeat_byte(1)),
             Err(TrieWalkError::UndecodableNode { .. })
         ));
     }
@@ -706,10 +696,10 @@ mod tests {
         let path = rlp_string(&packed_path(ExtensionNode::ODD_FLAG, &[0x00; 32]));
         let raw = rlp_string(&[&path[..], &[0x00; 6][..]].concat());
         let hash = keccak256(&raw);
-        let mut nodes = HashMap::from([(hash, raw)]);
+        let nodes = HashMap::from([(hash, raw)]);
 
         assert!(matches!(
-            read_trie_value(&mut nodes, hash, B256::repeat_byte(1)),
+            read_trie_value(&nodes, hash, B256::repeat_byte(1)),
             Err(TrieWalkError::UndecodableNode { .. })
         ));
     }
