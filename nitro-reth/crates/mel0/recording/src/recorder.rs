@@ -109,7 +109,7 @@ mod tests {
         BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT,
         array_element_slot, slot,
         test_utils::{
-            AccountFixture, BRIDGE, BRIDGE_CODE_HASH, DEEP_ACCS, MEL_CONFIG, MISSING, StateFixture,
+            AccountFixture, BRIDGE, BRIDGE_CODE, DEEP_ACCS, MEL_CONFIG, MISSING, StateFixture,
             assert_proven, assert_slot_proven, bridge_fixture, config_account, deep_bridge_fixture,
             deep_delayed_acc, deep_sequencer_acc, header_at, keccak_bucket, word,
         },
@@ -154,7 +154,7 @@ mod tests {
                     ),
                 ],
             )
-            .with_code_hash(BRIDGE_CODE_HASH),
+            .with_code(BRIDGE_CODE),
             AccountFixture::with_storage(
                 Address::repeat_byte(0xc0),
                 [(B256::repeat_byte(0x01), U256::from(1))],

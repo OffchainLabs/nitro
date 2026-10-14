@@ -6,7 +6,7 @@
 //! everything from one place.
 //! [`InboxFixture`] adds the messages the accumulators commit to.
 
-use alloy_primitives::{Address, B256, U256, keccak256};
+use alloy_primitives::{Address, B256, Bytes, U256, keccak256};
 pub use arb_chain_state::test_utils::*;
 use arb_chain_state::{PreimageType, Preimages, record_preimage};
 
@@ -26,8 +26,8 @@ pub const OTHER: Address = Address::repeat_byte(0xc0);
 pub const MISSING: Address = Address::repeat_byte(0xde);
 /// The MEL config contract in every fixture, pointing at [`BRIDGE`].
 pub const MEL_CONFIG: Address = Address::repeat_byte(0xcf);
-/// The fixture Bridge's code hash: a deployed Bridge is a contract.
-pub const BRIDGE_CODE_HASH: B256 = B256::repeat_byte(0xbc);
+/// The fixture Bridge's code: a deployed Bridge is a contract.
+pub const BRIDGE_CODE: Bytes = Bytes::from_static(b"bridge code");
 
 /// The accumulators the fixture bridge holds.
 pub const SEQUENCER_ACCS: [u64; 2] = [0xa1, 0xa2];
@@ -85,7 +85,7 @@ fn bridge_accounts(delayed_accs: &[B256], sequencer_accs: &[B256]) -> Vec<Accoun
         ));
     }
     vec![
-        AccountFixture::with_storage(BRIDGE, storage).with_code_hash(BRIDGE_CODE_HASH),
+        AccountFixture::with_storage(BRIDGE, storage).with_code(BRIDGE_CODE),
         // So the state trie branches rather than holding a lone leaf.
         AccountFixture::with_storage(OTHER, [(B256::repeat_byte(0x01), U256::from(5))]),
         config_account(BRIDGE),
@@ -132,7 +132,7 @@ pub fn deep_bridge_fixture() -> StateFixture {
         ));
     }
     StateFixture::build([
-        AccountFixture::with_storage(BRIDGE, storage).with_code_hash(BRIDGE_CODE_HASH),
+        AccountFixture::with_storage(BRIDGE, storage).with_code(BRIDGE_CODE),
         AccountFixture::with_storage(OTHER, [(B256::repeat_byte(0x01), U256::from(5))]),
         config_account(BRIDGE),
     ])

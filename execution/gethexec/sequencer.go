@@ -1257,7 +1257,7 @@ func readBaseFeeAndCollectTips(statedb *state.StateDB) (*big.Int, bool, error) {
 func (s *Sequencer) createBlockWithRegularTxs(ctx context.Context) (*execution.SequencedMsg, time.Duration) {
 	config := s.config()
 	latestHeader := s.execEngine.bc.CurrentBlock()
-	statedb, err := s.execEngine.bc.StateAt(latestHeader)
+	statedb, err := s.execEngine.bc.StateAt(latestHeader.Root, latestHeader.Number, latestHeader.Time)
 	if err != nil {
 		log.Error("failed to get the latest state to sequence a block", "err", err)
 		return nil, config.MaxBlockSpeed

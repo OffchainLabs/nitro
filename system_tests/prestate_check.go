@@ -186,7 +186,7 @@ func dumpState(bc *core.BlockChain, blockNumber uint64) (stateDump, error) {
 	if block == nil {
 		return nil, fmt.Errorf("block %d not found", blockNumber)
 	}
-	sdb, err := bc.StateAt(block.Header())
+	sdb, err := bc.StateAt(block.Root(), block.Number(), block.Time())
 	if err != nil {
 		return nil, err
 	}
