@@ -61,7 +61,7 @@ func waitForChosenSequencer(t *testing.T, ctx context.Context, redisClient redis
 	})
 }
 
-func TestRedisSeqCoordinatorPrioritiesFlaky(t *testing.T) {
+func TestRedisSeqCoordinatorPriorities(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
