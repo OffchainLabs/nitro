@@ -42,14 +42,9 @@ use arbos::{
 use reth_evm::TransactionEnvMut;
 use revm::{
     context::{TxEnv, result::ExecutionResult},
-    context_interface::{
-        Transaction as RevmTransaction,
-        cfg::gas::calculate_initial_tx_gas,
-        transaction::{AccessListItemTr, TransactionType},
-    },
+    context_interface::cfg::gas::calculate_initial_tx_gas_for_tx,
     database::State,
     inspector::Inspector,
-    primitives::hardfork::SpecId,
 };
 use revm_database::{TransitionAccount, states::CacheAccount};
 
@@ -1807,7 +1802,7 @@ where
             && !hooks.is_eth_call
         {
             let spec = spec_id_by_arbos_version(self.arb_ctx.arbos_version);
-            let intrinsic_gas = intrinsic_gas(&tx_env, spec);
+            let intrinsic_gas = calculate_initial_tx_gas_for_tx(tx_env.clone(), spec).initial_gas;
             let gas_after_intrinsic = tx_gas_limit.saturating_sub(intrinsic_gas);
             let gas_after_poster = gas_after_intrinsic.saturating_sub(poster_gas);
 
@@ -1907,7 +1902,8 @@ where
                         // runs on this path, so add intrinsic manually:
                         // gasUsed = intrinsic + adjustedGas + posterGas.
                         let spec = spec_id_by_arbos_version(self.arb_ctx.arbos_version);
-                        let intrinsic_gas = intrinsic_gas(&tx_env, spec);
+                        let intrinsic_gas =
+                            calculate_initial_tx_gas_for_tx(tx_env.clone(), spec).initial_gas;
                         let gas_used = intrinsic_gas
                             .saturating_add(gas_to_consume)
                             .saturating_add(poster_gas);
@@ -3275,27 +3271,6 @@ fn apply_fee_distribution<DB: Database>(
     );
 }
 
-fn intrinsic_gas(tx: &impl RevmTransaction, spec: SpecId) -> u64 {
-    let (access_list_accounts, access_list_storages) = if tx.tx_type() == TransactionType::Legacy {
-        (0, 0)
-    } else {
-        tx.access_list().map_or((0, 0), |access_list| {
-            access_list.fold((0, 0), |(accounts, storages), item| {
-                (accounts + 1, storages + item.storage_slots().count() as u64)
-            })
-        })
-    };
-    calculate_initial_tx_gas(
-        spec,
-        tx.input(),
-        tx.kind().is_create(),
-        access_list_accounts,
-        access_list_storages,
-        tx.authorization_list_len() as u64,
-    )
-    .initial_gas
-}
-
 /// EIP-7623 calldata floor: `TxGas + tokens * floor cost`, where each non-zero
 /// data byte is four tokens and each zero byte one. Applied only when the
 /// calldata-price increase feature is enabled.
@@ -3390,17 +3365,10 @@ fn decode_retry_tx_gas(encoded: &[u8]) -> Option<u64> {
 mod tests {
     use std::collections::HashMap;
 
-    use alloy_eips::eip7702::{Authorization, SignedAuthorization};
-    use alloy_primitives::{Address, B256, Bytes, U256};
+    use alloy_primitives::{B256, U256};
     use arb_context::BlockCtx;
-    use arb_primitives::TX_MIN_GAS;
-    use revm::{
-        context::{TxEnv, either::Either},
-        context_interface::cfg::gas::NON_ZERO_BYTE_DATA_COST_ISTANBUL,
-        primitives::{TxKind, eip7702::PER_EMPTY_ACCOUNT_COST, hardfork::SpecId},
-    };
 
-    use super::{intrinsic_gas, populate_l2_block_hash_window};
+    use super::populate_l2_block_hash_window;
 
     #[test]
     fn fills_window_from_parent_and_lookup() {
@@ -3435,31 +3403,5 @@ mod tests {
         );
         assert_eq!(block.cached_l2_block_hash(998), None);
         assert_eq!(block.cached_l2_block_hash(997), None);
-    }
-
-    #[test]
-    fn intrinsic_gas_charges_each_authorization_like_geth() {
-        let authorization = SignedAuthorization::new_unchecked(
-            Authorization {
-                chain_id: U256::from(42_161),
-                address: Address::repeat_byte(0x63),
-                nonce: 2,
-            },
-            0,
-            U256::from(1),
-            U256::from(1),
-        );
-        let transaction = TxEnv {
-            tx_type: 4,
-            kind: TxKind::Call(Address::repeat_byte(0x42)),
-            data: Bytes::from_static(&[0xaa]),
-            authorization_list: vec![Either::Left(authorization)],
-            ..Default::default()
-        };
-
-        assert_eq!(
-            intrinsic_gas(&transaction, SpecId::PRAGUE),
-            TX_MIN_GAS + NON_ZERO_BYTE_DATA_COST_ISTANBUL + PER_EMPTY_ACCOUNT_COST
-        );
     }
 }

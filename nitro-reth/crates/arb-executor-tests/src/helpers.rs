@@ -147,6 +147,18 @@ pub fn nonce_of(state: &mut State<EmptyDb>, addr: Address) -> u64 {
         .unwrap_or(0)
 }
 
+pub fn set_per_block_gas_limit(state: &mut State<EmptyDb>, limit: u64) {
+    let arb_state =
+        arbos::arbos_state::ArbosState::open(state, arbos::burn::SystemBurner::new(None, false))
+            .expect("open arbos state");
+    // SAFETY: re-borrow the backing state to write the gas limit.
+    let backend = unsafe { arb_state.backing_storage.state_mut() };
+    arb_state
+        .l2_pricing_state
+        .set_max_per_block_gas_limit(backend, limit)
+        .expect("set per-block gas limit");
+}
+
 pub fn sign_legacy(
     chain_id: u64,
     nonce: u64,
