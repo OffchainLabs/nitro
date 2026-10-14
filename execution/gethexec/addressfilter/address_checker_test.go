@@ -195,6 +195,13 @@ func newCheckerWithOneFilteredAddress(t *testing.T, workerCount, queueSize int) 
 	return NewHashedAddressChecker(NewHashStoreSet([]*HashStore{store}), workerCount, queueSize), addrFiltered
 }
 
+func TestNewHashedAddressCheckerRejectsNoWorkers(t *testing.T) {
+	store := NewHashStoreSet([]*HashStore{NewHashStore(100)})
+	for _, workerCount := range []int{0, -1} {
+		require.Panics(t, func() { NewHashedAddressChecker(store, workerCount, 8192) }, "workerCount %d", workerCount)
+	}
+}
+
 func touch(state *HashedAddressCheckerState, addr common.Address) {
 	state.TouchAddress(&filter.FilteredAddressWithReason{Address: addr, FilterReason: filter.FilterReason{Reason: filter.ReasonFrom, EventRuleMatch: nil}})
 }

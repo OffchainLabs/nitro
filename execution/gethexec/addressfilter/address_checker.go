@@ -47,6 +47,9 @@ func NewHashedAddressChecker(
 	if store == nil {
 		panic("HashStoreSet cannot be nil")
 	}
+	if workerCount <= 0 {
+		panic("workerCount must be positive")
+	}
 
 	c := &HashedAddressChecker{
 		store:    store,
