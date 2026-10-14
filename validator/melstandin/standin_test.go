@@ -10,6 +10,8 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
 
+	"github.com/offchainlabs/nitro/arbutil"
+	"github.com/offchainlabs/nitro/daprovider"
 	"github.com/offchainlabs/nitro/validator"
 )
 
@@ -47,33 +49,35 @@ func TestPayloadBytesAreTheTwoHashesInOrder(t *testing.T) {
 	if !bytes.Equal(got, want) {
 		t.Fatalf("payload = %x, want %x", got, want)
 	}
-	parsed, err := ParsePayload(got)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if parsed != payload {
-		t.Fatalf("parsed %+v, want %+v", parsed, payload)
-	}
-	if _, err := ParsePayload(got[:PayloadLen-1]); err == nil {
-		t.Fatal("a short payload parsed")
+	if len(got) != PayloadLen {
+		t.Fatalf("payload is %d bytes, want %d", len(got), PayloadLen)
 	}
 }
 
-func TestServeMatchesTheGuestFixture(t *testing.T) {
-	s := Serve(fixtureTargetBlockHash, fixtureEnd)
-	if s.PayloadHash != fixturePayloadHash {
-		t.Fatalf("payload hash = %v, want %v", s.PayloadHash, fixturePayloadHash)
+func TestInjectEndStateMatchesTheGuestFixture(t *testing.T) {
+	recorded := common.HexToHash("0x4444444444444444444444444444444444444444444444444444444444444444")
+	targetBlockHash := fixtureTargetBlockHash
+	preimages := daprovider.PreimagesMap{arbutil.Keccak256PreimageType: {recorded: []byte("recorded")}}
+
+	InjectEndState(&targetBlockHash, preimages, fixtureEnd)
+
+	if targetBlockHash != fixturePayloadHash {
+		t.Fatalf("target block hash = %v, want %v", targetBlockHash, fixturePayloadHash)
 	}
-	if len(s.Preimages) != 2 {
-		t.Fatalf("got %d preimages, want 2", len(s.Preimages))
+	keccak := preimages[arbutil.Keccak256PreimageType]
+	if len(preimages) != 1 || len(keccak) != 3 {
+		t.Fatalf("got %v, want the recorded preimage plus two keccak256 ones", preimages)
+	}
+	if !bytes.Equal(keccak[recorded], []byte("recorded")) {
+		t.Fatal("the recorded preimage was lost")
 	}
 	endGlobalState := EndGlobalStateBytes(fixtureEnd)
 	endGlobalStateHash := crypto.Keccak256Hash(endGlobalState)
 	payload := append(fixtureTargetBlockHash.Bytes(), endGlobalStateHash.Bytes()...)
-	if !bytes.Equal(s.Preimages[fixturePayloadHash], payload) {
-		t.Fatalf("payload preimage = %x, want %x", s.Preimages[fixturePayloadHash], payload)
+	if !bytes.Equal(keccak[fixturePayloadHash], payload) {
+		t.Fatalf("payload preimage = %x, want %x", keccak[fixturePayloadHash], payload)
 	}
-	if !bytes.Equal(s.Preimages[endGlobalStateHash], endGlobalState) {
-		t.Fatalf("end global state preimage = %x, want %x", s.Preimages[endGlobalStateHash], endGlobalState)
+	if !bytes.Equal(keccak[endGlobalStateHash], endGlobalState) {
+		t.Fatalf("end global state preimage = %x, want %x", keccak[endGlobalStateHash], endGlobalState)
 	}
 }

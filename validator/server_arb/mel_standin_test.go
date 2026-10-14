@@ -15,6 +15,7 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 
 	"github.com/offchainlabs/nitro/arbutil"
+	"github.com/offchainlabs/nitro/daprovider"
 	"github.com/offchainlabs/nitro/util/testhelpers"
 	"github.com/offchainlabs/nitro/validator"
 	"github.com/offchainlabs/nitro/validator/melstandin"
@@ -42,13 +43,17 @@ func TestMelStandInReplaysTheCommittedEndState(t *testing.T) {
 		PosInBatch: 0x74,
 	}
 	targetBlockHash := common.HexToHash("0x7070707070707070707070707070707070707070707070707070707070707070")
-	served := melstandin.Serve(targetBlockHash, end)
+	// What the recorder sets on the validation input: the target block hash with the end
+	// state injected, and the preimages.
+	withEndState := targetBlockHash
+	preimages := daprovider.PreimagesMap{}
+	melstandin.InjectEndState(&withEndState, preimages, end)
 
-	load := func(payloadHash common.Hash, preimages map[common.Hash][]byte) *ArbitratorMachine {
+	load := func(targetBlockHash common.Hash, preimages map[common.Hash][]byte) *ArbitratorMachine {
 		machine, err := LoadSimpleMachine(wasm, libs, true)
 		testhelpers.RequireImpl(t, err)
 		t.Cleanup(machine.Destroy)
-		testhelpers.RequireImpl(t, machine.SetEndParentChainBlockHash(payloadHash))
+		testhelpers.RequireImpl(t, machine.SetEndParentChainBlockHash(targetBlockHash))
 		testhelpers.RequireImpl(t, machine.SetPreimageResolver(func(ty arbutil.PreimageType, hash common.Hash) ([]byte, error) {
 			if preimage, ok := preimages[hash]; ok && ty == arbutil.Keccak256PreimageType {
 				return preimage, nil
@@ -63,10 +68,10 @@ func TestMelStandInReplaysTheCommittedEndState(t *testing.T) {
 		}
 	}
 
-	machine := load(served.PayloadHash, served.Preimages)
+	machine := load(withEndState, preimages[arbutil.Keccak256PreimageType])
 	run(machine)
 	if machine.IsErrored() {
-		t.Fatal("machine errored on the served payload")
+		t.Fatal("machine errored on the injected end state")
 	}
 	if got := machine.GetGlobalState(); got != end {
 		t.Fatalf("end global state %v, want %v", got, end)
