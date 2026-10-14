@@ -1806,14 +1806,13 @@ where
             let gas_after_intrinsic = tx_gas_limit.saturating_sub(intrinsic_gas);
             let gas_after_poster = gas_after_intrinsic.saturating_sub(poster_gas);
 
-            let (configured_limit, already_charged) = if hooks.arbos_version < ARBOS_VERSION_50 {
-                (hooks.per_block_gas_limit, 0)
+            let max_compute = if hooks.arbos_version < ARBOS_VERSION_50 {
+                hooks.per_block_gas_limit
             } else {
-                (hooks.per_tx_gas_limit, intrinsic_gas)
+                hooks.per_tx_gas_limit.saturating_sub(intrinsic_gas)
             };
-            let max_compute = configured_limit.saturating_sub(already_charged);
 
-            if configured_limit > 0 && gas_after_poster > max_compute {
+            if gas_after_poster > max_compute {
                 compute_hold_gas = gas_after_poster - max_compute;
                 hooks.tx_proc.compute_hold_gas = compute_hold_gas;
             }

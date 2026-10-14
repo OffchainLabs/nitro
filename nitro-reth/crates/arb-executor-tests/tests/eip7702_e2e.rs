@@ -330,8 +330,21 @@ fn eip7702_transaction_above_the_gas_cap_executes_with_the_full_cap() {
 
 #[test]
 fn eip7702_transaction_with_intrinsic_gas_above_the_per_tx_limit_holds_all_gas() {
+    let (success, gas_used) =
+        run_delegated_loop_with_per_tx_gas_limit(TX_MIN_GAS + PER_EMPTY_ACCOUNT_COST);
+    assert!(!success, "the delegated call has no gas to run");
+    assert_eq!(gas_used, TX_MIN_GAS + 2 * PER_EMPTY_ACCOUNT_COST);
+}
+
+#[test]
+fn eip7702_transaction_with_a_zero_per_tx_limit_holds_all_gas() {
+    let (success, gas_used) = run_delegated_loop_with_per_tx_gas_limit(0);
+    assert!(!success, "the delegated call has no gas to run");
+    assert_eq!(gas_used, TX_MIN_GAS + 2 * PER_EMPTY_ACCOUNT_COST);
+}
+
+fn run_delegated_loop_with_per_tx_gas_limit(per_tx_gas_limit: u64) -> (bool, u64) {
     let chain_id = 421614u64;
-    let per_tx_gas_limit = TX_MIN_GAS + PER_EMPTY_ACCOUNT_COST;
     let infinite_loop = Address::repeat_byte(0x77);
 
     let mut s = arb_executor_tests::helpers::ExecutorScaffold {
@@ -370,8 +383,5 @@ fn eip7702_transaction_with_intrinsic_gas_above_the_per_tx_limit_holds_all_gas()
         alice_key(),
     );
 
-    let (success, gas_used) =
-        run_tx(&mut s.harness, s.base_fee, chain_id, tx, alice()).expect("execute");
-    assert!(!success, "the delegated call has no gas to run");
-    assert_eq!(gas_used, TX_MIN_GAS + 2 * PER_EMPTY_ACCOUNT_COST);
+    run_tx(&mut s.harness, s.base_fee, chain_id, tx, alice()).expect("execute")
 }
