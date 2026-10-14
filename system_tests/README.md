@@ -3,7 +3,9 @@
 End-to-end tests that start real Nitro nodes. Most of them also start a real
 go-ethereum (geth) process as the parent chain (the "external L1").
 
-System tests v2 have their own [README](v2/README.md).
+Write new system tests in v2, which has its own [README](v2/README.md). A test
+goes here only when it needs a topology v2 can't build yet, such as an AnyTrust
+committee or a BOLD challenge.
 
 ## Before the first run
 
