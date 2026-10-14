@@ -1632,7 +1632,9 @@ dependencies = [
 name = "arb-test-utils"
 version = "0.1.5"
 dependencies = [
+ "alloy-consensus",
  "alloy-primitives",
+ "arb-chain-state",
  "arb-storage",
  "arbos",
  "revm",

@@ -14,3 +14,5 @@ func TestMain(m *testing.M) {
 }
 
 func TestGenesisContractState(t *testing.T) { systest.RunScenarios(t, contractStateTests) }
+
+func TestGenesisAssertion(t *testing.T) { systest.RunScenarios(t, genesisAssertionTests) }
