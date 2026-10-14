@@ -42,13 +42,6 @@ pub fn compute_arbos_mixhash(
     B256::from(mix)
 }
 
-pub fn extract_collect_tips_from_mix_hash(mix_hash: B256, arbos_version: u64) -> bool {
-    if arbos_version == arb_chainspec::arbos_version::ARBOS_VERSION_COLLECT_TIPS_OLD {
-        return true;
-    }
-    mix_hash.0[25] & 0x1 == 1
-}
-
 /// Extract the send root from the first 32 bytes of header extra_data.
 pub fn extract_send_root_from_header_extra(extra: &[u8]) -> B256 {
     if extra.len() >= 32 {
@@ -289,15 +282,6 @@ pub fn derive_arb_header_info<E, F: Fn(Address, B256) -> Result<Option<U256>, E>
         arbos_format_version: arbos_version,
         collect_tips,
     }))
-}
-
-/// Get the storage address and slot for the ArbOS L1 block number.
-pub fn arbos_l1_block_number_slot() -> (Address, B256) {
-    let addr = ARBOS_STATE_ADDRESS;
-    let root_storage_key: &[u8] = &[];
-    let blockhashes_sub = subspace(root_storage_key, &[6u8]);
-    let l1_block_num_slot = storage_key_map(&blockhashes_sub, uint_to_hash_u64_be(0));
-    (addr, l1_block_num_slot)
 }
 
 /// Read ArbOS version from storage.
