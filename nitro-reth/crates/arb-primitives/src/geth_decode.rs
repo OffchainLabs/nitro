@@ -209,10 +209,11 @@ fn rlp_list(type_prefix: Option<u8>, fields: &[u8]) -> Vec<u8> {
 mod tests {
     use alloy_consensus::{
         Transaction,
+        crypto::secp256k1::sign_message,
         transaction::{SignerRecoverable, TxHashRef},
     };
     use alloy_eips::eip2718::{Decodable2718, Encodable2718};
-    use alloy_primitives::{address, b256, hex};
+    use alloy_primitives::{Address, address, b256, hex};
     use alloy_rlp::EMPTY_LIST_CODE;
     use reth_codecs::Compact;
 
@@ -228,6 +229,7 @@ mod tests {
     const OVER_128_BITS: &[u8] = &[0x01; 17];
     const MAX_256_BITS: &[u8] = &[0xff; 32];
     const OVER_256_BITS: &[u8] = &[0x01; 33];
+    const PRIVATE_KEY_ONE_ADDRESS: Address = address!("7e5f4552091a69125d5dfcb7b8c2659029395bdf");
 
     const ARB_ONE_OVERSIZED_TIP_TRANSACTION: [u8; 203] = hex!(
         "02f8c882a4b1059a063917877cec0556b21269d695bdcbf7a87a9fffffffc465360083c65d4084047b0b3a9403c37f20f7cb695a187146ce07dd84d7bb26d20f80b844095ea7b30000000000000000000000005fe95716c964ed10a2a72a666807a22f4781afc3ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffc080a029abd0b713bd5de270827790b79e82bb7e0369bfc60268e131324cad237751d8a05f2e5b504ecd537a0c7033a41b0964375a989b4b80f6da56e492c4c550039487"
@@ -335,6 +337,37 @@ mod tests {
         encode_transaction(None, &fields)
     }
 
+    fn signed_legacy_transaction(chain_id: Option<u64>) -> Vec<u8> {
+        let unsigned_fields = vec![
+            rlp(&[5]),
+            rlp(OVER_128_BITS),
+            rlp(&[0x52, 0x08]),
+            rlp(&[0x03; 20]),
+            rlp(&[]),
+            rlp(&[]),
+        ];
+        let mut signing_fields = unsigned_fields.clone();
+        if let Some(chain_id) = chain_id {
+            signing_fields.extend([encode(chain_id), rlp(&[]), rlp(&[])]);
+        }
+        let signature = sign_message(
+            B256::with_last_byte(1),
+            keccak256(encode_transaction(None, &signing_fields)),
+        )
+        .expect("sign legacy transaction");
+        let recovery_id = match chain_id {
+            Some(chain_id) => 35 + 2 * chain_id + u64::from(signature.v()),
+            None => 27 + u64::from(signature.v()),
+        };
+        let mut fields = unsigned_fields;
+        fields.extend([
+            encode(recovery_id),
+            encode(signature.r()),
+            encode(signature.s()),
+        ]);
+        encode_transaction(None, &fields)
+    }
+
     fn rejected(encoded: &[u8]) -> bool {
         ArbTransactionSigned::decode_2718_exact(encoded)
             .expect("geth decodes it")
@@ -361,6 +394,20 @@ mod tests {
         .unwrap();
         assert_eq!(signed.max_priority_fee_per_gas(), Some(u128::MAX));
         assert_eq!(signed.max_fee_per_gas(), 0xc65d40);
+    }
+
+    #[test]
+    fn decodes_legacy_transaction_with_gas_price_above_128_bits() {
+        for chain_id in [Some(42_161), None] {
+            let encoded = signed_legacy_transaction(chain_id);
+            let signed =
+                ArbTransactionSigned::decode_2718_exact(&encoded).expect("geth decodes it");
+
+            assert_eq!(signed.recover_signer().unwrap(), PRIVATE_KEY_ONE_ADDRESS);
+            assert_eq!(*signed.tx_hash(), keccak256(&encoded));
+            assert_eq!(signed.encoded_2718(), encoded);
+            assert_eq!(signed.max_fee_per_gas(), u128::MAX);
+        }
     }
 
     #[test]
