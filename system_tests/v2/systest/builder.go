@@ -285,7 +285,7 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		Category:           b.category,
 		Topology:           b.topology,
 		Timeout:            b.timeout,
-		Exclusive:          b.exclusive || b.logCapture,
+		Exclusive:          b.exclusive || b.logCapture, // A capture can't tell a concurrent test's records from its own.
 		LogCapture:         b.logCapture,
 		SkipChainOwner:     b.skipChainOwner,
 		ExposeRPC:          b.exposeRPC,
