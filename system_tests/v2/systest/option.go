@@ -582,8 +582,7 @@ func WithChainTipBlockRecorder() TestOption {
 }
 
 // WithStakingValidation builds an L1 + sequencer L2 plus a follower L2 (env.L2Followers) that
-// runs block validation and a staker. Requires wasm machines. As with
-// WithValidation, a path scheme from a flag or matrix cell skips the test.
+// runs block validation and a staker. Requires wasm machines.
 // Panics if combined with another topology option.
 func WithStakingValidation() TestOption {
 	return func(b *builder) {
