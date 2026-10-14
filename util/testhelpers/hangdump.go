@@ -29,7 +29,7 @@ func StartHangDump() {
 	if !flag.Parsed() {
 		flag.Parse()
 	}
-	timeout := testTimeout()
+	timeout := TestTimeout()
 	if timeout <= 0 {
 		return
 	}
@@ -37,7 +37,8 @@ func StartHangDump() {
 	time.AfterFunc(timeout-lead, func() { writeHangDump(timeout, lead) })
 }
 
-func testTimeout() time.Duration {
+// TestTimeout returns go test's -timeout, or 0 when there is none.
+func TestTimeout() time.Duration {
 	f := flag.Lookup("test.timeout")
 	if f == nil {
 		return 0
