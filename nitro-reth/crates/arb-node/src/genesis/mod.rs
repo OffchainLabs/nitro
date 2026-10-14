@@ -26,6 +26,7 @@ pub use classic::{
     ClassicImport, classic_tip_genesis, classic_tip_genesis_from_chain_data,
     locate_classic_chain_data,
 };
+use database::{best_block_number, resolve_chain_spec_from_database};
 pub use database::{chain_spec_for_classic_import, store_classic_chain_config};
 pub use document::NitroGenesis;
 pub(crate) use document::chain_spec_from_nitro_genesis;
@@ -34,6 +35,7 @@ use eyre::{WrapErr, ensure, eyre};
 use parent_chain::resolve_chain_spec_from_parent_chain_initialize_message;
 use reth_db::mdbx::DatabaseArguments;
 use reth_node_core::dirs::{ChainPath, DataDirPath};
+use reth_storage_api::BlockNumReader;
 use reth_tasks::Runtime;
 use revm::database::{EmptyDB, State, StateBuilder};
 use revm_database::states::bundle_state::BundleRetention;
@@ -87,18 +89,40 @@ pub async fn resolve_chain_spec(
     database_args: DatabaseArguments,
     runtime: Runtime,
 ) -> eyre::Result<ChainSpecResolution> {
+    resolve_chain_spec_at(
+        chain_spec,
+        rollup_args,
+        data_dir,
+        database_args,
+        runtime,
+        best_block_number,
+    )
+    .await
+}
+
+pub async fn resolve_chain_spec_at(
+    chain_spec: &Arc<ArbChainSpec>,
+    rollup_args: &RollupArgs,
+    data_dir: &ChainPath<DataDirPath>,
+    database_args: DatabaseArguments,
+    runtime: Runtime,
+    compatibility_block: impl FnOnce(&dyn BlockNumReader) -> eyre::Result<u64>,
+) -> eyre::Result<ChainSpecResolution> {
     validate_initialization_sources(chain_spec, rollup_args)?;
 
-    if let Some(resolved) =
-        database::resolve_chain_spec(chain_spec, data_dir, database_args, runtime).wrap_err_with(
-            || {
-                format!(
-                    "resolve genesis from database at {}",
-                    data_dir.db().display()
-                )
-            },
-        )?
-        && chain_spec.is_pending()
+    if let Some(resolved) = resolve_chain_spec_from_database(
+        chain_spec,
+        data_dir,
+        database_args,
+        runtime,
+        compatibility_block,
+    )
+    .wrap_err_with(|| {
+        format!(
+            "resolve genesis from database at {}",
+            data_dir.db().display()
+        )
+    })? && chain_spec.is_pending()
     {
         return Ok(ChainSpecResolution {
             chain_spec: resolved,

@@ -5,20 +5,23 @@ use alloy_eips::BlockHashOrNumber;
 use alloy_primitives::B256;
 use arb_node::{
     ArbNode, args::RollupArgs, chainspec::ArbChainSpecParser, cli_components,
-    genesis::resolve_chain_spec,
+    genesis::resolve_chain_spec_at,
 };
 use clap::{Parser, Subcommand};
+use reth::args::LogArgs;
 use reth_chainspec::{ChainSpecProvider, EthChainSpec};
 use reth_cli_commands::common::{AccessRights, Environment, EnvironmentArgs};
 use reth_consensus::noop::NoopConsensus;
-use reth_db::DatabaseEnv;
 use reth_downloaders::{bodies::noop::NoopBodiesDownloader, headers::noop::NoopHeaderDownloader};
 use reth_exex::ExExManagerHandle;
-use reth_provider::{BlockNumReader, ProviderFactory, providers::ProviderNodeTypes};
+use reth_provider::BlockNumReader;
 use reth_stages::{
-    ExecutionStageThresholds, Pipeline, StageSet, sets::DefaultStages, stages::ExecutionStage,
+    ExecutionStageThresholds, Pipeline, StageId, StageSet,
+    sets::{DefaultStages, OfflineStages},
+    stages::ExecutionStage,
 };
 use reth_static_file::StaticFileProducer;
+use reth_tracing::FileWorkerGuard;
 use tokio::sync::watch;
 use tracing::info;
 
@@ -31,23 +34,39 @@ pub struct UnwindCommand {
     #[command(flatten)]
     env: EnvironmentArgs<ArbChainSpecParser>,
 
+    #[command(flatten)]
+    logs: LogArgs,
+
     #[command(subcommand)]
     command: Subcommands,
+
+    /// Unwind all stages except headers, bodies, and sender recovery.
+    #[arg(long)]
+    offline: bool,
 }
 
 impl UnwindCommand {
+    pub fn init_tracing(&mut self) -> eyre::Result<Option<FileWorkerGuard>> {
+        self.logs.log_file_directory = self
+            .logs
+            .log_file_directory
+            .join(self.env.chain.chain().to_string());
+        self.logs.init_tracing()
+    }
+
     pub async fn execute(mut self, runtime: reth_tasks::Runtime) -> eyre::Result<()> {
         let data_dir = self
             .env
             .datadir
             .clone()
             .resolve_datadir(self.env.chain.chain());
-        let resolution = resolve_chain_spec(
+        let resolution = resolve_chain_spec_at(
             &self.env.chain,
             &RollupArgs::default(),
             &data_dir,
             self.env.db.database_args(),
             runtime.clone(),
+            |provider| self.command.unwind_target(provider),
         )
         .await?;
         self.env.chain = resolution.chain_spec;
@@ -58,8 +77,12 @@ impl UnwindCommand {
             config,
             ..
         } = self.env.init::<ArbNode>(AccessRights::RW, runtime)?;
-        let target = self.command.unwind_target(&provider_factory)?;
+        let target = self.command.unwind_target(&provider_factory.provider()?)?;
         let (evm_config, _) = cli_components(provider_factory.chain_spec());
+
+        if self.offline {
+            info!(target: "reth::cli", "Performing an unwind for offline-only data");
+        }
 
         let highest_static_file_block = provider_factory.provider()?.last_block_number()?;
         info!(target: "reth::cli", ?target, ?highest_static_file_block, prune_config = ?config.prune, "Executing a pipeline unwind");
@@ -67,9 +90,19 @@ impl UnwindCommand {
         let stage_config = &config.stages;
         let prune_modes = config.prune.segments.clone();
         let (tip_tx, tip_rx) = watch::channel(B256::ZERO);
-        let mut pipeline = Pipeline::builder()
-            .with_tip_sender(tip_tx)
-            .add_stages(
+        let builder = if self.offline {
+            Pipeline::builder().add_stages(
+                OfflineStages::new(
+                    evm_config,
+                    NoopConsensus::arc(),
+                    config.stages,
+                    prune_modes.clone(),
+                )
+                .builder()
+                .disable(StageId::SenderRecovery),
+            )
+        } else {
+            Pipeline::builder().with_tip_sender(tip_tx).add_stages(
                 DefaultStages::new(
                     provider_factory.clone(),
                     tip_rx,
@@ -94,10 +127,11 @@ impl UnwindCommand {
                     ExExManagerHandle::empty(),
                 )),
             )
-            .build(
-                provider_factory.clone(),
-                StaticFileProducer::new(provider_factory, prune_modes),
-            );
+        };
+        let mut pipeline = builder.build(
+            provider_factory.clone(),
+            StaticFileProducer::new(provider_factory, prune_modes),
+        );
         pipeline.move_to_static_files()?;
         pipeline.unwind(target, None)?;
         info!(target: "reth::cli", ?target, "Unwound blocks");
@@ -111,16 +145,12 @@ enum Subcommands {
     #[command(name = "to-block")]
     ToBlock { target: BlockHashOrNumber },
     /// Unwind the given number of blocks from the current tip.
-    #[command(name = "number-of-blocks")]
+    #[command(name = "number-of-blocks", alias = "num-blocks")]
     NumberOfBlocks { amount: u64 },
 }
 
 impl Subcommands {
-    fn unwind_target<N: ProviderNodeTypes<DB = DatabaseEnv>>(
-        &self,
-        factory: &ProviderFactory<N>,
-    ) -> eyre::Result<u64> {
-        let provider = factory.provider()?;
+    fn unwind_target(&self, provider: &dyn BlockNumReader) -> eyre::Result<u64> {
         let last = provider.last_block_number()?;
         let target = match self {
             Self::ToBlock { target } => match target {
@@ -156,5 +186,35 @@ mod tests {
                 target: BlockHashOrNumber::Number(100)
             }
         );
+    }
+
+    #[test]
+    fn parses_upstream_flags() {
+        let chain_info = r#"{"chain-config":{"chainId":4663,"arbitrum":{"EnableArbOS":true,"InitialArbOSVersion":32,"InitialChainOwner":"0x0000000000000000000000000000000000000000"}}}"#;
+        let command = UnwindCommand::parse_from([
+            "arb-reth",
+            "--chain",
+            chain_info,
+            "--offline",
+            "--log.file.max-files",
+            "0",
+            "num-blocks",
+            "100",
+        ]);
+
+        assert!(command.offline);
+        assert_eq!(command.logs.log_file_max_files, Some(0));
+        assert_eq!(command.command, Subcommands::NumberOfBlocks { amount: 100 });
+
+        let command = UnwindCommand::parse_from([
+            "arb-reth",
+            "--chain",
+            chain_info,
+            "number-of-blocks",
+            "100",
+        ]);
+
+        assert!(!command.offline);
+        assert_eq!(command.command, Subcommands::NumberOfBlocks { amount: 100 });
     }
 }

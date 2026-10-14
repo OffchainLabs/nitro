@@ -129,10 +129,10 @@ fn run_stage_unwind() -> eyre::Result<()> {
         .chain(std::env::args_os().skip(3))
         .collect();
 
-    let _guard = RethTracer::new().init()?;
+    let mut command = UnwindCommand::parse_from(arguments);
+    let _guard = command.init_tracing()?;
     let runner = CliRunner::try_default_runtime()?;
     let runtime = runner.runtime();
-    let command = UnwindCommand::parse_from(arguments);
     runner.run_until_ctrl_c(command.execute(runtime))
 }
 
@@ -155,7 +155,10 @@ fn run_offline(sub: &str) -> eyre::Result<()> {
         .chain(std::env::args_os().skip(2))
         .collect();
 
-    let _guard = RethTracer::new().init()?;
+    let _guard = RethTracer::new().init().unwrap_or_else(|err| {
+        eprintln!("Failed to initialize tracing: {err:?}");
+        None
+    });
 
     let runner = CliRunner::try_default_runtime()?;
     let runtime = runner.runtime();

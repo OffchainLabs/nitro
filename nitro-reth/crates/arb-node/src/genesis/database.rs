@@ -103,11 +103,16 @@ fn stored_genesis_header(
         .ok_or_else(|| eyre!("initialized database has no genesis header at block {number}"))
 }
 
-pub(super) fn resolve_chain_spec(
+pub(super) fn best_block_number(provider: &dyn BlockNumReader) -> eyre::Result<u64> {
+    Ok(provider.best_block_number()?)
+}
+
+pub(super) fn resolve_chain_spec_from_database(
     chain_spec: &ArbChainSpec,
     data_dir: &ChainPath<DataDirPath>,
     database_args: DatabaseArguments,
     runtime: Runtime,
+    compatibility_block: impl FnOnce(&dyn BlockNumReader) -> eyre::Result<u64>,
 ) -> eyre::Result<Option<Arc<ArbChainSpec>>> {
     let db_path = data_dir.db();
     if !db_path
@@ -185,15 +190,15 @@ pub(super) fn resolve_chain_spec(
             }
         };
         if let Some(stored_chain_config) = stored_chain_config {
-            let latest_block_number = provider.best_block_number()?;
-            let latest_header = provider
-                .header_by_number(latest_block_number)?
-                .ok_or_else(|| eyre!("initialized database has no canonical head header"))?;
+            let block_number = compatibility_block(&provider)?;
+            let header = provider.header_by_number(block_number)?.ok_or_else(|| {
+                eyre!("initialized database has no header at block {block_number}")
+            })?;
             ensure_chain_config_compatible(
                 &stored_chain_config,
                 chain_spec.chain_config(),
-                latest_block_number,
-                latest_header.timestamp,
+                block_number,
+                header.timestamp,
             )
             .wrap_err(
                 "--chain config is incompatible with the chain config stored in the database",
@@ -257,11 +262,12 @@ mod tests {
             ArbChainSpec::pending(chain_config(0), Default::default()).expect("pending chain spec");
         let runtime = Runtime::test();
 
-        let resolved = resolve_chain_spec(
+        let resolved = resolve_chain_spec_from_database(
             &chain_spec,
             &data_dir,
             DatabaseArguments::default(),
             runtime,
+            best_block_number,
         )
         .expect("missing database");
 
@@ -328,8 +334,13 @@ mod tests {
                 }
                 drop(database);
 
-                let result =
-                    resolve_chain_spec(&chain_spec, &data_dir, database_args, runtime.clone());
+                let result = resolve_chain_spec_from_database(
+                    &chain_spec,
+                    &data_dir,
+                    database_args,
+                    runtime.clone(),
+                    best_block_number,
+                );
                 if is_genesis_initialized {
                     assert!(
                         result
@@ -463,9 +474,15 @@ mod tests {
         drop(database);
 
         assert!(
-            resolve_chain_spec(&supplied_spec, &data_dir, database_args, runtime)
-                .expect("static files without initialization checkpoint")
-                .is_none()
+            resolve_chain_spec_from_database(
+                &supplied_spec,
+                &data_dir,
+                database_args,
+                runtime,
+                best_block_number,
+            )
+            .expect("static files without initialization checkpoint")
+            .is_none()
         );
     }
 
