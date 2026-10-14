@@ -261,8 +261,7 @@ does, then changes what the closure returns.
 A test with no ArbOS option runs on the `arb-dev-test` chain's
 `InitialArbOSVersion` in `cmd/chaininfo/arbitrum_chain_info.json`. The dry
 run's `ARBOS` column shows `-` for that default. `-systest.arbos` overrides it
-for those tests. `WithArbOS` pins a version. The test then skips under any
-other `-systest.arbos`.
+for those tests.
 
 ### Quarantining a flaky test
 

@@ -18,14 +18,17 @@ import (
 // change carries over to later restarts.
 type RestartOption func(*nodeBoot)
 
+// RestartWithNodeConfig changes the restarted node's consensus config.
 func RestartWithNodeConfig(f func(*arbnode.Config)) RestartOption {
 	return func(b *nodeBoot) { f(b.nodeCfg) }
 }
 
+// RestartWithExecConfig changes the restarted node's execution config.
 func RestartWithExecConfig(f func(*gethexec.Config)) RestartOption {
 	return func(b *nodeBoot) { f(b.execCfg) }
 }
 
+// RestartWithStackConfig changes the restarted node's geth stack config.
 func RestartWithStackConfig(f func(*node.Config)) RestartOption {
 	return func(b *nodeBoot) { f(b.stackCfg) }
 }
