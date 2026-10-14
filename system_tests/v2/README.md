@@ -91,6 +91,48 @@ apply. The wrappers ignore `-systest.tests`, `-systest.categories`,
 `-systest.arbos`, `-systest.state-scheme`, `-systest.db-engine`, the
 `-systest.matrix.*` flags, and `-systest.follower-exec`. The wrappers skip themselves when `CI` is set.
 
+### What CI runs
+
+CI runs `TestRunner` in these jobs, each a mode of
+`.github/workflows/_go-tests.yml`:
+
+| Job | Runs |
+|---|---|
+| `systest` | Every scenario on `hash` and `path`, against a Redis server. A second step runs them with consensus and execution talking over RPC. |
+| `systest-race` | Every scenario under `-race` on `hash`. |
+| `flaky` | Quarantined tests only. A failure doesn't fail the run. |
+| `systest-reth` | The scenarios the job names, with an `arb-reth` follower. |
+| `systest-pebble` | Every scenario on the pebble DB engine, nightly only. |
+
+A test's own pins and `SkipOn*` options apply in every job. Every job but
+`flaky` also runs the framework's unit tests.
+
+CI runs every job but `systest-pebble` on a pull request that changes code.
+None of them blocks the pull request. The merge queue requires the same jobs to
+pass, except `flaky`, unless an identical tree already passed them on the pull
+request.
+
+To run one scenario under the race detector, as `systest-race` does:
+
+```bash
+go test -tags systest ./system_tests/v2/systest -run TestRunner -race -timeout 30m \
+  -args -systest.tests=Transfer
+```
+
+### Logs and hangs
+
+A test logs at info level by default. Pass a level after `--` at the end of
+the `-args`, as an integer slog level where lower is more verbose:
+`-- --test_loglevel=-4` logs at debug. CI passes `8`, which logs errors only.
+
+When `go test` is about to hit its `-timeout`, the binary writes every
+goroutine's stack to a `hang-dump-*.txt` file and prints its path to stderr.
+The nodes' teardown, or an `env.Cleanup` function, that runs past its bound
+writes the same kind of file and names it in the test's error. The files go in
+`$NITRO_TEST_HANG_DUMP_DIR`, or the system temp directory when it's unset. CI
+uploads them as the job's `<run>-hang-dumps` artifact. A scenario that times out writes no dump.
+Neither does an `env.Go` goroutine still running at teardown.
+
 ## Adding tests
 
 Each suite package covers one area of Nitro, named by its directory, such as
@@ -162,9 +204,10 @@ count. A test a job names for `-systest.follower-exec` must be able to take an
 external follower. No CI job passes `-systest.categories`, so a test with
 `WithCategory` fails it.
 
-Add a changelog fragment, as the [root AGENTS.md](../../AGENTS.md#changelog-fragments)
-describes. A new option documents its conflicts, panics, and non-obvious skips in
-its own doc comment, where `go doc` shows them.
+Run `make fmt` and `make lint` before committing. Add a changelog fragment, as
+the [root AGENTS.md](../../AGENTS.md#changelog-fragments) describes. A new
+option documents its conflicts, panics, and non-obvious skips in its own doc
+comment, where `go doc` shows them.
 
 ### Asserting a rejected transaction
 
@@ -266,4 +309,4 @@ Then verify, in order:
 1. `go vet -tags systest ./system_tests/...`
 2. The dry run with `-systest.tests=<Name>`, checking the weight, cells, and skips.
 3. The package's `ide_test.go` wrapper.
-4. `TestRunner` with `-systest.tests=<Name>` under each flag set in `.github/workflows/_go-tests.yml`, then again with `-race`.
+4. `TestRunner` with `-systest.tests=<Name>` under each job's flags in [What CI runs](#what-ci-runs), including the race detector.
