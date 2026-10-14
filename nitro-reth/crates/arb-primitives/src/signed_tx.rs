@@ -7,8 +7,8 @@ use core::{
 };
 
 use alloy_consensus::{
-    SignableTransaction, Transaction as ConsensusTx, TxLegacy, Typed2718,
-    transaction::{RlpEcdsaDecodableTx, RlpEcdsaEncodableTx, TxHashRef},
+    SignableTransaction, Transaction as ConsensusTx, TxLegacy, TxType, Typed2718,
+    transaction::{RlpEcdsaDecodableTx, RlpEcdsaEncodableTx, SignerRecoverable, TxHashRef},
 };
 use alloy_eips::eip2718::{Decodable2718, Eip2718Error, Eip2718Result, Encodable2718, IsTyped2718};
 use alloy_primitives::{Address, B256, Bytes, Signature, TxHash, TxKind, U256, keccak256};
@@ -20,7 +20,10 @@ use arb_alloy_consensus::tx::{
 use reth_primitives_traits::{
     InMemorySize,
     crypto::secp256k1::{recover_signer, recover_signer_unchecked},
+    transaction::signed::RecoveryError,
 };
+
+use crate::geth_decode::GethDecoded;
 
 /// Internal ArbOS address used as sender for internal transactions.
 const ARBOS_ADDRESS: Address =
@@ -124,6 +127,13 @@ pub struct ArbTransactionSigned {
     /// 0x00FF_FFFF_FFFF_FFFF)`. Brotli compression level is stable across a block, so this
     /// cache avoids repeated brotli compression of the same tx bytes within that block.
     poster_units_cache: reth_primitives_traits::sync::OnceLock<u64>,
+    original_encoding: Option<Box<OriginalEncoding>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OriginalEncoding {
+    encoded_2718: Bytes,
+    signature_hash: Option<B256>,
 }
 
 impl Deref for ArbTransactionSigned {
@@ -142,6 +152,7 @@ impl ArbTransactionSigned {
             input_cache: Default::default(),
             sender_cache: Default::default(),
             poster_units_cache: Default::default(),
+            original_encoding: None,
         }
     }
 
@@ -153,6 +164,7 @@ impl ArbTransactionSigned {
             input_cache: Default::default(),
             sender_cache: Default::default(),
             poster_units_cache: Default::default(),
+            original_encoding: None,
         }
     }
 
@@ -192,12 +204,6 @@ impl ArbTransactionSigned {
     /// Returns the inner typed transaction.
     pub fn inner(&self) -> &ArbTypedTransaction {
         &self.transaction
-    }
-
-    /// Consume self and return (transaction, signature, hash).
-    pub fn split(self) -> (ArbTypedTransaction, Signature, B256) {
-        let hash = *self.hash.get_or_init(|| self.compute_hash());
-        (self.transaction, self.signature, hash)
     }
 
     pub const fn tx_type(&self) -> ArbTxTypeLocal {
@@ -291,10 +297,17 @@ impl TxHashRef for ArbTransactionSigned {
 // ---------------------------------------------------------------------------
 
 impl ArbTransactionSigned {
-    fn recover_signer_inner(
-        &self,
-        strict: bool,
-    ) -> Result<Address, reth_primitives_traits::transaction::signed::RecoveryError> {
+    fn recover_signer_inner(&self, strict: bool) -> Result<Address, RecoveryError> {
+        if let Some(original) = &self.original_encoding {
+            let Some(signature_hash) = original.signature_hash else {
+                return Err(RecoveryError::new());
+            };
+            return if strict {
+                recover_signer(&self.signature, signature_hash)
+            } else {
+                recover_signer_unchecked(&self.signature, signature_hash)
+            };
+        }
         match &self.transaction {
             ArbTypedTransaction::Deposit(tx) => Ok(tx.from),
             ArbTypedTransaction::Unsigned(tx) => Ok(tx.from),
@@ -351,10 +364,8 @@ impl ArbTransactionSigned {
     }
 }
 
-impl alloy_consensus::transaction::SignerRecoverable for ArbTransactionSigned {
-    fn recover_signer(
-        &self,
-    ) -> Result<Address, reth_primitives_traits::transaction::signed::RecoveryError> {
+impl SignerRecoverable for ArbTransactionSigned {
+    fn recover_signer(&self) -> Result<Address, RecoveryError> {
         if let Some(addr) = self.sender_cache.get() {
             return Ok(*addr);
         }
@@ -363,9 +374,7 @@ impl alloy_consensus::transaction::SignerRecoverable for ArbTransactionSigned {
         Ok(addr)
     }
 
-    fn recover_signer_unchecked(
-        &self,
-    ) -> Result<Address, reth_primitives_traits::transaction::signed::RecoveryError> {
+    fn recover_signer_unchecked(&self) -> Result<Address, RecoveryError> {
         if let Some(addr) = self.sender_cache.get() {
             return Ok(*addr);
         }
@@ -426,6 +435,9 @@ impl Encodable2718 for ArbTransactionSigned {
     }
 
     fn encode_2718_len(&self) -> usize {
+        if let Some(original) = &self.original_encoding {
+            return original.encoded_2718.len();
+        }
         match &self.transaction {
             ArbTypedTransaction::Legacy(tx) => tx.eip2718_encoded_length(&self.signature),
             ArbTypedTransaction::Deposit(tx) => tx.length() + 1,
@@ -442,6 +454,10 @@ impl Encodable2718 for ArbTransactionSigned {
     }
 
     fn encode_2718(&self, out: &mut dyn alloy_rlp::bytes::BufMut) {
+        if let Some(original) = &self.original_encoding {
+            out.put_slice(&original.encoded_2718);
+            return;
+        }
         match &self.transaction {
             ArbTypedTransaction::Legacy(tx) => tx.eip2718_encode(&self.signature, out),
             ArbTypedTransaction::Deposit(tx) => {
@@ -514,32 +530,54 @@ impl Decodable2718 for ArbTransactionSigned {
         }
 
         // Standard Ethereum typed transactions.
-        match alloy_consensus::TxType::try_from(ty).map_err(|_| Eip2718Error::UnexpectedType(ty))? {
-            alloy_consensus::TxType::Legacy => Err(Eip2718Error::UnexpectedType(0)),
-            alloy_consensus::TxType::Eip2930 => {
-                let (tx, sig) = alloy_consensus::TxEip2930::rlp_decode_with_signature(buf)?;
-                Ok(Self::new_unhashed(ArbTypedTransaction::Eip2930(tx), sig))
-            }
-            alloy_consensus::TxType::Eip1559 => {
-                let (tx, sig) = alloy_consensus::TxEip1559::rlp_decode_with_signature(buf)?;
-                Ok(Self::new_unhashed(ArbTypedTransaction::Eip1559(tx), sig))
-            }
-            alloy_consensus::TxType::Eip4844 => {
+        match TxType::try_from(ty).map_err(|_| Eip2718Error::UnexpectedType(ty))? {
+            TxType::Legacy => Err(Eip2718Error::UnexpectedType(0)),
+            TxType::Eip2930 => Self::decode_signed(ty, buf, ArbTypedTransaction::Eip2930),
+            TxType::Eip1559 => Self::decode_signed(ty, buf, ArbTypedTransaction::Eip1559),
+            TxType::Eip4844 => {
                 let (tx, sig) = alloy_consensus::TxEip4844::rlp_decode_with_signature(buf)?;
                 Ok(Self::new_unhashed(ArbTypedTransaction::Eip4844(tx), sig))
             }
-            alloy_consensus::TxType::Eip7702 => {
-                let (tx, sig) = alloy_consensus::TxEip7702::rlp_decode_with_signature(buf)?;
-                Ok(Self::new_unhashed(ArbTypedTransaction::Eip7702(tx), sig))
-            }
+            TxType::Eip7702 => Self::decode_signed(ty, buf, ArbTypedTransaction::Eip7702),
         }
     }
 
     fn fallback_decode(buf: &mut &[u8]) -> Eip2718Result<Self> {
-        let (tx, sig, hash) = TxLegacy::rlp_decode_signed(buf)?.into_parts();
-        let signed_tx = Self::new_unhashed(ArbTypedTransaction::Legacy(tx), sig);
-        signed_tx.hash.get_or_init(|| hash);
-        Ok(signed_tx)
+        Self::decode_signed(TxType::Legacy as u8, buf, ArbTypedTransaction::Legacy)
+    }
+}
+
+impl ArbTransactionSigned {
+    fn decode_signed<T: RlpEcdsaDecodableTx + ConsensusTx>(
+        transaction_type: u8,
+        buf: &mut &[u8],
+        wrap: fn(T) -> ArbTypedTransaction,
+    ) -> Eip2718Result<Self> {
+        let mut attempt = *buf;
+        match T::rlp_decode_with_signature(&mut attempt) {
+            Ok((transaction, signature)) => {
+                *buf = attempt;
+                Ok(Self::new_unhashed(wrap(transaction), signature))
+            }
+            Err(err) => Self::decode_geth_only(transaction_type, buf, wrap).map_err(|_| err.into()),
+        }
+    }
+
+    fn decode_geth_only<T: RlpEcdsaDecodableTx + ConsensusTx>(
+        transaction_type: u8,
+        buf: &mut &[u8],
+        wrap: fn(T) -> ArbTypedTransaction,
+    ) -> alloy_rlp::Result<Self> {
+        let decoded = GethDecoded::decode(transaction_type, buf)?;
+        let (transaction, signature) =
+            T::rlp_decode_with_signature(&mut decoded.alloy_list.as_slice())?;
+        let original_encoding = OriginalEncoding {
+            encoded_2718: decoded.encoded_2718(),
+            signature_hash: decoded.signature_hash(transaction.chain_id()),
+        };
+        let mut signed = Self::new_unhashed(wrap(transaction), signature);
+        signed.original_encoding = Some(Box::new(original_encoding));
+        Ok(signed)
     }
 }
 
