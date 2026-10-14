@@ -22,12 +22,22 @@ machine_wasms=(replay.wasm forward.wasm host_io.wasm program_exec.wasm soft-floa
 
 if [ "$repo" = "OffchainLabs/nitro" ]; then
 	url_base="https://github.com/$repo/releases/download/$tag"
-	curl -fLO --no-progress-meter --retry 5 "$url_base/machine.v2.wavm.br"
+	retry=(--retry 15 --retry-delay 10 --retry-all-errors --speed-limit 1024 --speed-time 30)
+
+	# Probe each asset first because a GET with --retry-all-errors retries a 404 for minutes.
+	status_of() {
+		curl -LI --no-progress-meter "${retry[@]}" "$url_base/$1" -o /dev/null -w '%{http_code}'
+	}
+
+	if [ "$(status_of machine.v2.wavm.br)" -eq 404 ]; then
+		echo "ERROR: machine.v2.wavm.br not found in $repo release $tag" >&2
+		exit 1
+	fi
+	curl -fLO --no-progress-meter "${retry[@]}" "$url_base/machine.v2.wavm.br"
 
 	for asset in "${machine_wasms[@]}"; do
-		status_code="$(curl -LI --retry 5 --retry-all-errors "$url_base/$asset" -so /dev/null -w '%{http_code}')"
-		if [ "$status_code" -ne 404 ]; then
-			curl -fLO --no-progress-meter --retry 5 "$url_base/$asset"
+		if [ "$(status_of "$asset")" -ne 404 ]; then
+			curl -fLO --no-progress-meter "${retry[@]}" "$url_base/$asset"
 		fi
 	done
 
