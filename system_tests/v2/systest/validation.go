@@ -86,7 +86,7 @@ type valnodeHandle struct {
 	cancel  context.CancelFunc
 }
 
-var validators = &validatorPool{start: startValnode}
+var validators = &validatorPool{start: startValnode, nodes: map[ValidatorKind]*valnodeHandle{}}
 
 // endpoint returns the WS URL of kind's shared valnode, which starts on first use.
 func (p *validatorPool) endpoint(kind ValidatorKind) (string, error) {
@@ -102,9 +102,6 @@ func (p *validatorPool) endpoint(kind ValidatorKind) (string, error) {
 		return "", err
 	}
 	h.cancel = cancel
-	if p.nodes == nil {
-		p.nodes = map[ValidatorKind]*valnodeHandle{}
-	}
 	p.nodes[kind] = h
 	return h.wsURL, nil
 }

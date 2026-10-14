@@ -39,10 +39,13 @@ func TestWithValidationStampsBuilder(t *testing.T) {
 
 func TestValidatorPoolStartsEachKindOnce(t *testing.T) {
 	started := map[ValidatorKind]int{}
-	p := &validatorPool{start: func(_ context.Context, kind ValidatorKind) (*valnodeHandle, error) {
-		started[kind]++
-		return &valnodeHandle{wsURL: "ws://" + string(kind)}, nil
-	}}
+	p := &validatorPool{
+		start: func(_ context.Context, kind ValidatorKind) (*valnodeHandle, error) {
+			started[kind]++
+			return &valnodeHandle{wsURL: "ws://" + string(kind)}, nil
+		},
+		nodes: map[ValidatorKind]*valnodeHandle{},
+	}
 	for range 2 {
 		url, err := p.endpoint(ValidatorJIT)
 		if err != nil || url != "ws://jit" {
