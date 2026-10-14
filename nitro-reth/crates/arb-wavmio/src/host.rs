@@ -52,7 +52,7 @@ impl WavmioOracle for HostOracle {
         unsafe { setGlobalStateBytes32(IDX_SEND_ROOT, root.as_ptr()) }
     }
 
-    fn target_block_hash(&self) -> B256 {
+    fn target_parent_chain_block_hash(&self) -> B256 {
         let mut hash = B256::ZERO;
         unsafe { getTargetParentChainBlockHash(hash.as_mut_ptr()) }
         hash

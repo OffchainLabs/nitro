@@ -2,7 +2,7 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Resolving the MEL config address to the Bridge it names.
 //!
-//! A MEL0 replay is handed a target block hash and a config address, both
+//! A MEL0 replay is handed a target parent-chain block hash and a config address, both
 //! consensus inputs the OSP authenticates. Which Bridge to read is not handed
 //! over; it is proven out of the config contract's storage at that block, so
 //! one replay binary serves every chain:
