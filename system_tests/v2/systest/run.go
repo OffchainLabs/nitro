@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"log"
 	"os"
@@ -37,14 +36,7 @@ func teardownMargin() time.Duration { return 2*teardownTimeout + envWaitTimeout 
 
 // goTestTimeout returns go test's -timeout, or 0 when there is none. Tests
 // replace it rather than set the real flag.
-var goTestTimeout = func() time.Duration {
-	f := flag.Lookup("test.timeout")
-	if f == nil {
-		return 0
-	}
-	d, _ := f.Value.(flag.Getter).Get().(time.Duration)
-	return d
-}
+var goTestTimeout = testhelpers.TestTimeout
 
 var teardownAbandoned atomic.Bool
 
