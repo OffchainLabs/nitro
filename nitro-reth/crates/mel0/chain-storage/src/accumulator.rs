@@ -1,19 +1,17 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-//! Reading the inbox accumulators back out of recorded preimages.
-//!
-//! Block hash → header → state root → Bridge account leaf → storage root →
-//! accumulator words, every step a hash lookup through `arb-chain-state`'s
-//! [`BlockStateDb`].
+//! The Bridge's inbox accumulators: which slots a request touches, for the
+//! recorder, and reading them back through a [`ParentChainState`], for the
+//! replay. The Bridge's accumulator layout lives here and nowhere else.
 
 use std::collections::BTreeMap;
 
-use alloy_consensus::Header;
-use alloy_primitives::{Address, B256};
-use arb_chain_state::{BlockStateDb, PreimageResolver, StorageReadError};
+use alloy_primitives::B256;
+use arb_chain_state::PreimageResolver;
 
 use crate::{
-    messages::{self, MessageReadError},
+    error::ReadError,
+    parent_chain::ParentChainState,
     slots::{
         BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT,
         array_element_slot, slot, slot_to_u64,
@@ -33,7 +31,7 @@ pub struct AccumulatorRequest<'a> {
 impl AccumulatorRequest<'_> {
     /// Every Bridge slot the request touches: both lengths, then the delayed
     /// elements, then the sequencer elements. A recording of exactly these is
-    /// what [`AccumulatorReader::read`] needs to answer the same request.
+    /// what [`read`](Self::read) needs to answer the same request.
     pub fn slots(&self) -> Vec<B256> {
         let mut slots = Vec::with_capacity(2 + self.delayed.len() + self.sequencer.len());
         slots.push(slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT));
@@ -49,6 +47,21 @@ impl AccumulatorRequest<'_> {
                 .map(|i| array_element_slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, *i)),
         );
         slots
+    }
+
+    /// Both lengths and the requested elements off `state`'s Bridge, as the
+    /// recorder returns them. An index past the end reads as zero, given its
+    /// exclusion proof.
+    pub fn read<R: PreimageResolver>(
+        &self,
+        state: &ParentChainState<R>,
+    ) -> Result<AccumulatorReads, ReadError> {
+        Ok(AccumulatorReads {
+            delayed_count: length(state, BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT)?,
+            batch_count: length(state, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT)?,
+            delayed_accs: elements(state, BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, self.delayed)?,
+            sequencer_accs: elements(state, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, self.sequencer)?,
+        })
     }
 }
 
@@ -69,224 +82,77 @@ pub struct AccumulatorReads {
     pub sequencer_accs: BTreeMap<u64, B256>,
 }
 
-/// Reads the Bridge's accumulators as of one block, from preimages alone.
-///
-/// Open over `&preimages` natively, or a host-io resolver in the machine.
-#[derive(Debug)]
-pub struct AccumulatorReader<R> {
-    db: BlockStateDb<R>,
-    bridge: Address,
-    storage_root: B256,
+/// The length of the Bridge array at `array_slot`.
+fn length<R: PreimageResolver>(
+    state: &ParentChainState<R>,
+    array_slot: u64,
+) -> Result<u64, ReadError> {
+    state.bridge_storage(slot(array_slot)).map(slot_to_u64)
 }
 
-impl<R: PreimageResolver> AccumulatorReader<R> {
-    /// Resolves the header and the Bridge's storage root, ready to read.
-    pub fn open(resolver: R, block_hash: B256, bridge: Address) -> Result<Self, StorageReadError> {
-        Self::from_db(BlockStateDb::open(resolver, block_hash)?, bridge)
-    }
+/// The Bridge array at `array_slot`, at each of `indices`.
+fn elements<R: PreimageResolver>(
+    state: &ParentChainState<R>,
+    array_slot: u64,
+    indices: &[u64],
+) -> Result<BTreeMap<u64, B256>, ReadError> {
+    indices
+        .iter()
+        .map(|index| Ok((*index, element(state, array_slot, *index)?)))
+        .collect()
+}
 
-    /// Reads the Bridge out of a database already open on the block, so
-    /// other reads of that block share its oracle and walked roots.
-    ///
-    /// The Bridge's account is walked here rather than on the first read, so
-    /// a recording without its account proof fails to open.
-    pub fn from_db(db: BlockStateDb<R>, bridge: Address) -> Result<Self, StorageReadError> {
-        let storage_root = db.storage_root(bridge)?;
-        Ok(Self {
-            db,
-            bridge,
-            storage_root,
-        })
-    }
+/// The Bridge array at `array_slot`, at `index`; zero past the end, given its
+/// exclusion proof.
+fn element<R: PreimageResolver>(
+    state: &ParentChainState<R>,
+    array_slot: u64,
+    index: u64,
+) -> Result<B256, ReadError> {
+    state.bridge_storage(array_element_slot(array_slot, index))
+}
 
-    /// Gives the database back, the inverse of [`from_db`](Self::from_db),
-    /// so its oracle and walked roots outlive the accumulator reads.
-    pub fn into_db(self) -> BlockStateDb<R> {
-        self.db
-    }
+/// `sequencerInboxAccs[index]`, for the message readers.
+pub(crate) fn sequencer_acc<R: PreimageResolver>(
+    state: &ParentChainState<R>,
+    index: u64,
+) -> Result<B256, ReadError> {
+    element(state, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, index)
+}
 
-    /// The pinned block's header.
-    pub fn header(&self) -> &Header {
-        self.db.header()
-    }
-
-    pub fn state_root(&self) -> B256 {
-        self.db.state_root()
-    }
-
-    pub fn bridge(&self) -> Address {
-        self.bridge
-    }
-
-    /// The Bridge's storage root, taken from its account leaf.
-    pub fn storage_root(&self) -> B256 {
-        self.storage_root
-    }
-
-    /// `delayedInboxAccs.length`.
-    pub fn delayed_count(&self) -> Result<u64, StorageReadError> {
-        self.word(slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT))
-            .map(slot_to_u64)
-    }
-
-    /// `sequencerInboxAccs.length`.
-    pub fn batch_count(&self) -> Result<u64, StorageReadError> {
-        self.word(slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT))
-            .map(slot_to_u64)
-    }
-
-    /// `delayedInboxAccs[index]`; zero past the end, given its exclusion proof.
-    pub fn delayed_acc(&self, index: u64) -> Result<B256, StorageReadError> {
-        self.word(array_element_slot(
-            BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT,
-            index,
-        ))
-    }
-
-    /// `sequencerInboxAccs[index]`; zero past the end, given its exclusion proof.
-    pub fn sequencer_acc(&self, index: u64) -> Result<B256, StorageReadError> {
-        self.word(array_element_slot(
-            BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT,
-            index,
-        ))
-    }
-
-    /// Batch `index`'s posted bytes, as `wavmio.ReadInboxMessage` serves them.
-    pub fn sequencer_message(&self, index: u64) -> Result<Vec<u8>, MessageReadError> {
-        let acc = self.sequencer_acc(index)?;
-        messages::sequencer_message(self.db.resolver(), index, acc)
-    }
-
-    /// Delayed message `index`'s bytes, as `wavmio.ReadDelayedInboxMessage` serves them.
-    pub fn delayed_message(&self, index: u64) -> Result<Vec<u8>, MessageReadError> {
-        let acc = self.delayed_acc(index)?;
-        messages::delayed_message(self.db.resolver(), index, acc)
-    }
-
-    /// Both lengths and the requested elements, as the recorder returns them.
-    pub fn read(
-        &self,
-        request: AccumulatorRequest<'_>,
-    ) -> Result<AccumulatorReads, StorageReadError> {
-        Ok(AccumulatorReads {
-            delayed_count: self.delayed_count()?,
-            batch_count: self.batch_count()?,
-            delayed_accs: request
-                .delayed
-                .iter()
-                .map(|i| Ok((*i, self.delayed_acc(*i)?)))
-                .collect::<Result<_, _>>()?,
-            sequencer_accs: request
-                .sequencer
-                .iter()
-                .map(|n| Ok((*n, self.sequencer_acc(*n)?)))
-                .collect::<Result<_, _>>()?,
-        })
-    }
-
-    fn word(&self, slot: B256) -> Result<B256, StorageReadError> {
-        self.db.storage_at(self.bridge, slot).map(B256::from)
-    }
+/// `delayedInboxAccs[index]`, for the message readers.
+pub(crate) fn delayed_acc<R: PreimageResolver>(
+    state: &ParentChainState<R>,
+    index: u64,
+) -> Result<B256, ReadError> {
+    element(state, BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, index)
 }
 
 #[cfg(test)]
 mod tests {
-    use alloy_primitives::{U256, keccak256};
-    use alloy_trie::{EMPTY_ROOT_HASH, KECCAK_EMPTY, TrieAccount};
-    use arb_chain_state::{PreimageType, Preimages, TrieWalkError, record_preimage};
+    use arb_chain_state::{PreimageType, Preimages, StorageReadError, TrieWalkError};
 
     use super::*;
     use crate::{
         slots::MEL_CONFIG_BRIDGE_SLOT,
         test_utils::{
-            BRIDGE, DELAYED_ACCS, MEL_CONFIG, MISSING, SEQUENCER_ACCS, StateFixture, assert_proven,
-            assert_slot_proven, bridge_fixture, config_fixture, header_at, keccak_bucket,
-            leaf_trie, record_header_preimage, record_proof_node_preimages, sample_inbox, word,
+            BRIDGE, DELAYED_ACCS, MEL_CONFIG, SEQUENCER_ACCS, StateFixture, bridge_fixture,
+            header_at, record_header_preimage, record_proof_node_preimages, word,
         },
     };
 
-    /// The oracle a recording of `slots` leaves behind, and its block hash.
-    fn record_slots(fixture: &StateFixture, account: Address, slots: &[B256]) -> (Preimages, B256) {
+    /// The oracle a recording of the config's Bridge slot and the Bridge's
+    /// `slots` leaves behind, and its block hash.
+    fn record_slots(fixture: &StateFixture, slots: &[B256]) -> (Preimages, B256) {
         let mut preimages = Preimages::new();
         let block_hash =
             record_header_preimage(&mut preimages, &header_at(42, fixture.state_root()));
-        record_proof_node_preimages(&mut preimages, &fixture.eip1186_response(account, slots));
-        (preimages, block_hash)
-    }
-
-    #[test]
-    fn reads_the_counts_and_accumulators_the_fixture_holds() {
-        let fixture = bridge_fixture();
-        // Derived, so growing either fixture array is covered rather than
-        // silently adding entries nothing reads back.
-        let delayed: Vec<u64> = (0..DELAYED_ACCS.len() as u64).collect();
-        let sequencer: Vec<u64> = (0..SEQUENCER_ACCS.len() as u64).collect();
-        let request = AccumulatorRequest {
-            delayed: &delayed,
-            sequencer: &sequencer,
-        };
-        let (preimages, block_hash) = record_slots(&fixture, BRIDGE, &request.slots());
-
-        let reader = AccumulatorReader::open(&preimages, block_hash, BRIDGE).unwrap();
-
-        assert_eq!(reader.batch_count().unwrap(), SEQUENCER_ACCS.len() as u64);
-        assert_eq!(reader.delayed_count().unwrap(), DELAYED_ACCS.len() as u64);
-        for (i, acc) in SEQUENCER_ACCS.iter().enumerate() {
-            assert_eq!(reader.sequencer_acc(i as u64).unwrap(), word(*acc));
-        }
-        for (i, acc) in DELAYED_ACCS.iter().enumerate() {
-            assert_eq!(reader.delayed_acc(i as u64).unwrap(), word(*acc));
-        }
-
-        // Independent oracle, against the fixture's root not the reader's.
-        let nodes = keccak_bucket(&preimages);
-        let storage_root = fixture.storage_root(BRIDGE);
-        assert_slot_proven(
-            &nodes,
-            storage_root,
-            slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT),
-            Some(U256::from(SEQUENCER_ACCS.len())),
-        );
-        assert_slot_proven(
-            &nodes,
-            storage_root,
-            slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT),
-            Some(U256::from(DELAYED_ACCS.len())),
-        );
-        for (i, acc) in SEQUENCER_ACCS.iter().enumerate() {
-            let element = array_element_slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT, i as u64);
-            assert_slot_proven(&nodes, storage_root, element, Some(U256::from(*acc)));
-        }
-        for (i, acc) in DELAYED_ACCS.iter().enumerate() {
-            let element = array_element_slot(BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, i as u64);
-            assert_slot_proven(&nodes, storage_root, element, Some(U256::from(*acc)));
-        }
-    }
-
-    /// Starting from the config address alone lands on the same Bridge, and
-    /// reads the same accumulators, as being handed the Bridge directly.
-    #[test]
-    fn opening_via_the_config_reads_the_bridge_it_names() {
-        let fixture = config_fixture();
-        let request = AccumulatorRequest {
-            delayed: &[0],
-            sequencer: &[0, 1],
-        };
-        let (mut preimages, block_hash) = record_slots(&fixture, BRIDGE, &request.slots());
         record_proof_node_preimages(
             &mut preimages,
             &fixture.eip1186_response(MEL_CONFIG, &[slot(MEL_CONFIG_BRIDGE_SLOT)]),
         );
-
-        let via_config =
-            AccumulatorReader::open_via_config(&preimages, block_hash, MEL_CONFIG).unwrap();
-        let (bridge, storage_root) = (via_config.bridge(), via_config.storage_root());
-        let reads = via_config.read(request).unwrap();
-        let direct = AccumulatorReader::open(&preimages, block_hash, BRIDGE).unwrap();
-
-        assert_eq!(bridge, BRIDGE);
-        assert_eq!(storage_root, direct.storage_root());
-        assert_eq!(reads, direct.read(request).unwrap());
+        record_proof_node_preimages(&mut preimages, &fixture.eip1186_response(BRIDGE, slots));
+        (preimages, block_hash)
     }
 
     #[test]
@@ -308,23 +174,24 @@ mod tests {
         );
     }
 
-    /// Requested back to front, so the map is keyed by index rather than
-    /// carrying wherever an index happened to sit in the request.
+    /// Every count and accumulator the fixture Bridge holds, requested back to
+    /// front, so the map is keyed by index rather than carrying wherever an
+    /// index happened to sit in the request.
     #[test]
-    fn read_keys_by_index_whatever_order_was_requested() {
+    fn reads_every_count_and_accumulator_keyed_by_index() {
         let fixture = bridge_fixture();
+        // Derived, so growing either fixture array is covered rather than
+        // silently adding entries nothing reads back.
         let delayed: Vec<u64> = (0..DELAYED_ACCS.len() as u64).rev().collect();
         let sequencer: Vec<u64> = (0..SEQUENCER_ACCS.len() as u64).rev().collect();
         let request = AccumulatorRequest {
             delayed: &delayed,
             sequencer: &sequencer,
         };
-        let (preimages, block_hash) = record_slots(&fixture, BRIDGE, &request.slots());
+        let (preimages, block_hash) = record_slots(&fixture, &request.slots());
+        let state = ParentChainState::open(&preimages, block_hash, MEL_CONFIG).unwrap();
 
-        let reads = AccumulatorReader::open(&preimages, block_hash, BRIDGE)
-            .unwrap()
-            .read(request)
-            .unwrap();
+        let reads = request.read(&state).unwrap();
 
         assert_eq!(
             reads,
@@ -345,94 +212,35 @@ mod tests {
         );
     }
 
+    /// How a replay learns an array has ended: zero, read from a recorded
+    /// exclusion proof (a missing node would be an error instead).
     #[test]
     fn an_index_past_the_end_reads_zero_from_its_exclusion_proof() {
         let fixture = bridge_fixture();
         let past_seq = SEQUENCER_ACCS.len() as u64;
         let past_delayed = DELAYED_ACCS.len() as u64;
-        let (preimages, block_hash) = record_slots(
-            &fixture,
-            BRIDGE,
-            &AccumulatorRequest {
-                delayed: &[past_delayed],
-                sequencer: &[past_seq],
-            }
-            .slots(),
-        );
+        let request = AccumulatorRequest {
+            delayed: &[past_delayed],
+            sequencer: &[past_seq],
+        };
+        let (preimages, block_hash) = record_slots(&fixture, &request.slots());
+        let state = ParentChainState::open(&preimages, block_hash, MEL_CONFIG).unwrap();
 
-        let reader = AccumulatorReader::open(&preimages, block_hash, BRIDGE).unwrap();
+        let reads = request.read(&state).unwrap();
 
-        assert_eq!(reader.sequencer_acc(past_seq).unwrap(), B256::ZERO);
-        assert_eq!(reader.delayed_acc(past_delayed).unwrap(), B256::ZERO);
-        let nodes = keccak_bucket(&preimages);
-        let storage_root = fixture.storage_root(BRIDGE);
-        assert_proven(
-            &nodes,
-            storage_root,
-            keccak256(array_element_slot(
-                BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT,
-                past_seq,
-            )),
-            None,
-        );
-        assert_proven(
-            &nodes,
-            storage_root,
-            keccak256(array_element_slot(
-                BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT,
-                past_delayed,
-            )),
-            None,
-        );
+        assert_eq!(reads.sequencer_accs, [(past_seq, B256::ZERO)].into());
+        assert_eq!(reads.delayed_accs, [(past_delayed, B256::ZERO)].into());
     }
 
-    #[test]
-    fn an_absent_bridge_reads_as_empty_arrays() {
-        let fixture = bridge_fixture();
-        let (preimages, block_hash) = record_slots(
-            &fixture,
-            MISSING,
-            &AccumulatorRequest {
-                delayed: &[0],
-                sequencer: &[0],
-            }
-            .slots(),
-        );
-
-        let reader = AccumulatorReader::open(&preimages, block_hash, MISSING).unwrap();
-
-        assert_eq!(reader.storage_root(), EMPTY_ROOT_HASH);
-        assert_eq!(reader.batch_count().unwrap(), 0);
-        assert_eq!(reader.delayed_count().unwrap(), 0);
-        assert_eq!(reader.sequencer_acc(0).unwrap(), B256::ZERO);
-        assert_eq!(reader.delayed_acc(0).unwrap(), B256::ZERO);
-    }
-
-    #[test]
-    fn the_reader_accepts_a_flat_keccak_map() {
-        let fixture = bridge_fixture();
-        let (preimages, block_hash) =
-            record_slots(&fixture, BRIDGE, &AccumulatorRequest::default().slots());
-        let bucket = keccak_bucket(&preimages);
-
-        let reader = AccumulatorReader::open(&bucket, block_hash, BRIDGE).unwrap();
-
-        assert_eq!(reader.batch_count().unwrap(), SEQUENCER_ACCS.len() as u64);
-        assert_eq!(reader.state_root(), fixture.state_root());
-    }
-
+    /// The read's own failure surfaces as `ReadError::Storage`, never a zero.
     #[test]
     fn a_missing_storage_node_is_an_error_not_a_zero() {
         let fixture = bridge_fixture();
-        let (mut preimages, block_hash) = record_slots(
-            &fixture,
-            BRIDGE,
-            &AccumulatorRequest {
-                delayed: &[],
-                sequencer: &[0],
-            }
-            .slots(),
-        );
+        let request = AccumulatorRequest {
+            delayed: &[],
+            sequencer: &[0],
+        };
+        let (mut preimages, block_hash) = record_slots(&fixture, &request.slots());
         let storage_root = fixture.storage_root(BRIDGE);
         assert!(
             preimages
@@ -443,203 +251,19 @@ mod tests {
             "the storage trie's root node was recorded"
         );
 
-        // The account proof is intact, so the reader opens ...
-        let reader = AccumulatorReader::open(&preimages, block_hash, BRIDGE).unwrap();
-        // ... but nothing under the storage root can be settled.
-        for result in [
-            reader.batch_count().map(|_| ()),
-            reader.sequencer_acc(0).map(|_| ()),
-        ] {
-            assert!(matches!(
-                &result,
-                Err(StorageReadError::SlotUnresolved { storage_root: r, source, .. })
-                    if *r == storage_root
-                        && **source == TrieWalkError::MissingNode { hash: storage_root }
-            ));
-        }
-    }
-
-    #[test]
-    fn a_missing_account_node_is_an_error_not_a_missing_account() {
-        let fixture = bridge_fixture();
-        let (mut preimages, block_hash) =
-            record_slots(&fixture, BRIDGE, &AccumulatorRequest::default().slots());
-        assert!(
-            preimages
-                .get_mut(&PreimageType::Keccak256)
-                .unwrap()
-                .remove(&fixture.state_root())
-                .is_some(),
-            "the state trie's root node was recorded"
-        );
-
-        let err = AccumulatorReader::open(&preimages, block_hash, BRIDGE).unwrap_err();
+        // The account proof is intact, so the state opens ...
+        let state = ParentChainState::open(&preimages, block_hash, MEL_CONFIG).unwrap();
+        // ... but nothing under the Bridge's storage root can be settled.
+        let err = request.read(&state).unwrap_err();
 
         assert!(matches!(
             &err,
-            StorageReadError::AccountUnresolved { address, state_root, source }
-                if *address == BRIDGE
-                    && *state_root == fixture.state_root()
-                    && **source == TrieWalkError::MissingNode { hash: fixture.state_root() }
-        ));
-    }
-
-    /// The node half of a one-leaf trie; the wrappers below hash it again.
-    fn leaf_trie_node_of(hashed_key: B256, value: Vec<u8>) -> Vec<u8> {
-        leaf_trie(hashed_key, value).1
-    }
-
-    /// One-leaf tries: the answer can only come from the decoded leaf.
-    fn preimages_with_state_leaf(state_leaf: Vec<u8>) -> (Preimages, B256) {
-        let state_root = keccak256(&state_leaf);
-        let mut preimages = Preimages::new();
-        let block_hash = record_header_preimage(&mut preimages, &header_at(42, state_root));
-        record_preimage(
-            &mut preimages,
-            PreimageType::Keccak256,
-            state_root,
-            state_leaf,
-        );
-        (preimages, block_hash)
-    }
-
-    #[test]
-    fn a_malformed_account_leaf_is_an_error() {
-        // An empty list is not an account.
-        let (preimages, block_hash) =
-            preimages_with_state_leaf(leaf_trie_node_of(keccak256(BRIDGE), vec![0xc0]));
-
-        let err = AccumulatorReader::open(&preimages, block_hash, BRIDGE).unwrap_err();
-
-        assert!(matches!(
-            err,
-            StorageReadError::MalformedAccountLeaf { address, .. } if address == BRIDGE
-        ));
-    }
-
-    fn preimages_with_storage_leaf(storage_leaf: Vec<u8>) -> (Preimages, B256) {
-        let account = TrieAccount {
-            nonce: 1,
-            balance: U256::ZERO,
-            storage_root: keccak256(&storage_leaf),
-            code_hash: KECCAK_EMPTY,
-        };
-        let (mut preimages, block_hash) = preimages_with_state_leaf(leaf_trie_node_of(
-            keccak256(BRIDGE),
-            alloy_rlp::encode(account),
-        ));
-        record_preimage(
-            &mut preimages,
-            PreimageType::Keccak256,
-            account.storage_root,
-            storage_leaf,
-        );
-        (preimages, block_hash)
-    }
-
-    #[test]
-    fn a_malformed_storage_leaf_is_an_error() {
-        let length_slot = slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT);
-        // A list is not a word.
-        let (preimages, block_hash) =
-            preimages_with_storage_leaf(leaf_trie_node_of(keccak256(length_slot), vec![0xc0]));
-
-        let reader = AccumulatorReader::open(&preimages, block_hash, BRIDGE).unwrap();
-        let err = reader.batch_count().unwrap_err();
-
-        assert!(matches!(
-            err,
-            StorageReadError::MalformedStorageLeaf { slot, .. } if slot == length_slot
-        ));
-    }
-
-    /// Trailing bytes after a valid word are a place two replay implementations
-    /// could disagree, so the decode consumes the leaf exactly.
-    #[test]
-    fn a_storage_leaf_with_trailing_bytes_is_rejected() {
-        let length_slot = slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT);
-        let mut value = alloy_rlp::encode(U256::from(5));
-        value.push(0xff);
-        let (preimages, block_hash) =
-            preimages_with_storage_leaf(leaf_trie_node_of(keccak256(length_slot), value));
-
-        let reader = AccumulatorReader::open(&preimages, block_hash, BRIDGE).unwrap();
-
-        assert!(matches!(
-            reader.batch_count().unwrap_err(),
-            StorageReadError::MalformedStorageLeaf { slot, .. } if slot == length_slot
-        ));
-    }
-
-    /// No fixture root in play: 9 is reachable only via the account leaf.
-    #[test]
-    fn the_storage_root_is_the_one_in_the_account_leaf() {
-        let length_slot = slot(BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT);
-        let (preimages, block_hash) = preimages_with_storage_leaf(leaf_trie_node_of(
-            keccak256(length_slot),
-            alloy_rlp::encode(U256::from(9)),
-        ));
-
-        let reader = AccumulatorReader::open(&preimages, block_hash, BRIDGE).unwrap();
-
-        assert_eq!(reader.batch_count().unwrap(), 9);
-    }
-
-    #[test]
-    fn reads_every_batch_and_delayed_message_back() {
-        let inbox = sample_inbox();
-        let (preimages, block_hash) = inbox.record();
-        let reader = AccumulatorReader::open(&preimages, block_hash, BRIDGE).unwrap();
-
-        for (n, batch) in inbox.batches.iter().enumerate() {
-            assert_eq!(&reader.sequencer_message(n as u64).unwrap(), batch);
-        }
-        for (i, msg) in inbox.delayed_messages.iter().enumerate() {
-            assert_eq!(&reader.delayed_message(i as u64).unwrap(), msg);
-        }
-    }
-
-    /// Past the end, the exclusion proof reads zero, and no message is there.
-    #[test]
-    fn a_message_past_the_end_is_not_found() {
-        let inbox = sample_inbox();
-        let (preimages, block_hash) = inbox.record();
-        let reader = AccumulatorReader::open(&preimages, block_hash, BRIDGE).unwrap();
-        let batches = inbox.batches.len() as u64;
-        let delayed = inbox.delayed_messages.len() as u64;
-
-        assert_eq!(
-            reader.sequencer_message(batches).unwrap_err(),
-            MessageReadError::BatchNotFound { index: batches }
-        );
-        assert_eq!(
-            reader.delayed_message(delayed).unwrap_err(),
-            MessageReadError::DelayedMessageNotFound { index: delayed }
-        );
-    }
-
-    /// Only a proven absence is a missing message.
-    #[test]
-    fn a_message_under_an_unprovable_accumulator_is_a_storage_error() {
-        let (mut preimages, block_hash) = sample_inbox().record();
-        let storage_root = AccumulatorReader::open(&preimages, block_hash, BRIDGE)
-            .unwrap()
-            .storage_root();
-        let bucket = preimages.get_mut(&PreimageType::Keccak256).unwrap();
-        assert!(bucket.remove(&storage_root).is_some());
-        let reader = AccumulatorReader::open(&preimages, block_hash, BRIDGE).unwrap();
-
-        assert!(matches!(
-            reader.sequencer_message(0),
-            Err(MessageReadError::Storage(
-                StorageReadError::SlotUnresolved { .. }
-            ))
-        ));
-        assert!(matches!(
-            reader.delayed_message(0),
-            Err(MessageReadError::Storage(
-                StorageReadError::SlotUnresolved { .. }
-            ))
+            ReadError::Storage(StorageReadError::SlotUnresolved {
+                storage_root: r,
+                source,
+                ..
+            }) if *r == storage_root
+                && **source == TrieWalkError::MissingNode { hash: storage_root }
         ));
     }
 }
