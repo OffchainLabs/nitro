@@ -4,13 +4,10 @@
 package addressfilter
 
 import (
-	"context"
 	"sync"
 
 	"github.com/ethereum/go-ethereum/arbitrum/filter"
 	"github.com/ethereum/go-ethereum/core/state"
-
-	"github.com/offchainlabs/nitro/util/stopwaiter"
 )
 
 // HashedAddressChecker is a global, shared address checker that filters
@@ -18,7 +15,6 @@ import (
 // the stores; this checker only manages async execution and per-tx
 // aggregation.
 type HashedAddressChecker struct {
-	stopwaiter.StopWaiter
 	store    *HashStoreSet
 	workChan chan workItem
 }
@@ -56,13 +52,9 @@ func NewHashedAddressChecker(
 		workChan: make(chan workItem, queueSize),
 	}
 	for range workerCount {
-		c.LaunchUntrackedThread(c.worker)
+		go c.worker()
 	}
 	return c
-}
-
-func (c *HashedAddressChecker) Start(ctx context.Context) {
-	c.StopWaiter.Start(ctx, c)
 }
 
 // worker never exits, because IsFiltered waits on every queued lookup and has no way to report a
