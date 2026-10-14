@@ -549,13 +549,25 @@ func (e *Env) boundedStop(what string, stop func()) bool {
 		stop()
 		return true
 	}
-	if stopWithin(e.t, what, teardownTimeout, stop) {
+	if stopWithin(guardedTB{e.t, e}, what, teardownTimeout, stop) {
 		return true
 	}
 	e.asyncMu.Lock()
 	defer e.asyncMu.Unlock()
 	e.stopLeaked = true
 	return false
+}
+
+// guardedTB fails through guarded, because a stop can outlast the test that
+// started it once teardown gives up on the scenario.
+type guardedTB struct {
+	testing.TB
+	e *Env
+}
+
+func (g guardedTB) Errorf(format string, args ...any) {
+	g.TB.Helper()
+	g.e.guarded(func() { g.TB.Errorf(format, args...) })
 }
 
 // suppressedAtShutdown reports whether err is a ctx error to swallow because

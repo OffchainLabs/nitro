@@ -632,6 +632,24 @@ func TestRunOnePanickedStopEndsTheScenario(t *testing.T) {
 	}
 }
 
+func TestBoundedStopAfterTeardownDropsItsFailure(t *testing.T) {
+	tb := &recordingT{}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+	e := &Env{t: tb, Ctx: ctx}
+	e.wait(context.Background())
+
+	reached := false
+	runIsolated(func() {
+		e.boundedStop("late stop", func() { panic("boom") })
+		reached = true
+	})
+
+	if reached || tb.errCount() != 0 {
+		t.Fatalf("a stop failing after teardown returned = %v and reported %v, want neither", reached, tb.errors)
+	}
+}
+
 func TestRunOneHungRollbackFailsOnlyThatScenario(t *testing.T) {
 	shortTeardownTimeout(t)
 	release := make(chan struct{})
