@@ -4,9 +4,10 @@ use std::{cell::RefCell, collections::HashMap};
 
 use alloy_consensus::Header;
 use alloy_primitives::{Address, B64, B256, Bloom, U256};
+use arb_storage::ARBOS_STATE_ADDRESS;
 use arbos::{
     header::{
-        ARBOS_STATE_ADDRESS, ArbHeaderInfo, ExecutionOutcome, ParentBlock, block_send_root,
+        ArbHeaderInfo, ExecutionOutcome, ParentBlock, block_send_root,
         compute_arbos_mixhash, derive_arb_header_info, derive_next_block,
         extract_arbos_version_from_mix_hash, extract_l1_block_number_from_mix_hash,
         extract_send_count_from_mix_hash, extract_send_root_from_header_extra, finalize_header,

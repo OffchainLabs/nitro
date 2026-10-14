@@ -2,16 +2,8 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_consensus::{EMPTY_OMMER_ROOT_HASH, Header};
 use alloy_primitives::{Address, B64, B256, Bloom, U256, keccak256};
-
+use arb_storage::ARBOS_STATE_ADDRESS;
 use crate::{internal_tx::recorded_l1_block_number, types::L1IncomingMessageHeader};
-
-/// ArbOS state storage address.
-pub const ARBOS_STATE_ADDRESS: Address = {
-    Address::new([
-        0xA4, 0xB0, 0x5F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
-        0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
-    ])
-};
 
 #[derive(Debug, Clone, Default)]
 pub struct ArbHeaderInfo {
