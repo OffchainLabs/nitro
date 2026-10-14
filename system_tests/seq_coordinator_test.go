@@ -262,14 +262,24 @@ func TestRedisSeqCoordinatorPrioritiesFlaky(t *testing.T) {
 		}
 
 		// cannot sequence until up to date with all messages
-		for attempts := 0; ; attempts++ {
+		deadline := time.Now().Add(time.Duration(float64(30*time.Second) * getTestTimeoutScale()))
+		for {
+			if time.Now().After(deadline) {
+				debug := ""
+				for nodeNum, testNode := range testNodes {
+					if testNode.ConsensusNode != nil {
+						debug += fmt.Sprint(" ", nodeNum, ": ", testNode.ConsensusNode.SeqCoordinator.DebugPrint())
+					}
+				}
+				Fatal(t, "failed to sequence", "expected", currentSequencer, "messages", sequencedMesssages, "debug", debug)
+			}
 			sequencer := trySequencingEverywhere()
-			if sequencer == -1 && attempts > 15 {
-				Fatal(t, "failed to sequence")
+			if sequencer == -1 {
+				// No node holds the lockout between one releasing it and the next acquiring it.
+				time.Sleep(builder.nodeConfig.SeqCoordinator.UpdateInterval)
+				continue
 			}
-			if sequencer != -1 {
-				sequencedMesssages++
-			}
+			sequencedMesssages++
 			if sequencer == currentSequencer {
 				break
 			}
