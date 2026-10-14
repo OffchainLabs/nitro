@@ -6,12 +6,12 @@
 //! starting state by running real code instead of transcribing slots, so every
 //! test here pins it against the transcription it replaces.
 
-use alloy_primitives::{Address, B256, U256, keccak256};
+use alloy_primitives::{Address, B256, Bytes, U256, keccak256};
 use revm::{
     Database,
     database::BundleState,
     primitives::{KECCAK_EMPTY, StorageKey, StorageKeyMap, StorageValue},
-    state::AccountInfo,
+    state::{AccountInfo, Bytecode},
 };
 
 use crate::{
@@ -178,9 +178,42 @@ fn a_recorded_bundle_serves_every_read() {
 }
 
 #[test]
-#[should_panic(expected = "has code; AccountFixture cannot represent it")]
-fn an_account_with_code_is_refused() {
+fn an_account_with_code_keeps_it() {
+    let code = Bytes::from_static(&[0xFE]);
     let with_code = BundleState::builder(0..=0)
+        .state_present_account_info(
+            ALICE,
+            AccountInfo {
+                code_hash: keccak256(&code),
+                code: Some(Bytecode::new_raw(code.clone())),
+                ..info(1, 0)
+            },
+        )
+        .build();
+
+    let fixture = StateFixture::from_bundle(&with_code);
+    let mut preimages = Preimages::default();
+    fixture.record_all(&mut preimages);
+    let last = file_header(&mut preimages, 9, B256::ZERO, fixture.state_root());
+
+    let mut db = BlockStateDb::open(preimages, last).unwrap();
+    let account = db.basic(ALICE).unwrap().expect("alice is in the trie");
+    assert_eq!(
+        account.code_hash,
+        keccak256(&code),
+        "the leaf must commit the deployed code"
+    );
+    assert_eq!(
+        db.code_by_hash(account.code_hash).unwrap().original_bytes(),
+        code,
+        "the oracle must serve the code the leaf commits"
+    );
+}
+
+#[test]
+#[should_panic(expected = "that the bundle does not carry")]
+fn code_the_bundle_does_not_carry_is_refused() {
+    let orphaned = BundleState::builder(0..=0)
         .state_present_account_info(
             ALICE,
             AccountInfo {
@@ -190,5 +223,5 @@ fn an_account_with_code_is_refused() {
         )
         .build();
 
-    StateFixture::from_bundle(&with_code);
+    StateFixture::from_bundle(&orphaned);
 }

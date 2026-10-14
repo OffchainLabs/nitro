@@ -29,9 +29,12 @@ pub use proof::{assert_proven, assert_slot_proven, walk_recorded};
 pub use record::{
     file_header, keccak_bucket, leaf_trie, record_header_preimage, record_proof_node_preimages,
 };
-use revm::database::{BundleAccount, BundleState};
+use revm::{
+    database::{BundleAccount, BundleState},
+    state::{AccountInfo, Bytecode},
+};
 
-use crate::Preimages;
+use crate::{PreimageType, Preimages, record_preimage};
 
 /// A header pinned to `state_root`, with a hash that matches its encoding.
 pub fn header_at(number: u64, state_root: B256) -> Header {
@@ -56,6 +59,9 @@ pub struct AccountFixture {
     /// Slot to value. Zero is not stored on chain; query it for an exclusion
     /// proof instead.
     pub storage: BTreeMap<B256, U256>,
+    /// Deployed code, if any. The leaf commits its hash; the bytes are served
+    /// separately, because revm asks for code by hash.
+    pub code: Option<Bytes>,
 }
 
 impl AccountFixture {
@@ -66,7 +72,12 @@ impl AccountFixture {
             nonce: 1,
             balance: U256::ZERO,
             storage: storage.into_iter().collect(),
+            code: None,
         }
+    }
+
+    pub fn code_hash(&self) -> B256 {
+        self.code.as_ref().map_or(KECCAK_EMPTY, keccak256)
     }
 
     fn trie_account(&self, storage_root: B256) -> TrieAccount {
@@ -74,20 +85,21 @@ impl AccountFixture {
             nonce: self.nonce,
             balance: self.balance,
             storage_root,
-            code_hash: KECCAK_EMPTY,
+            code_hash: self.code_hash(),
         }
     }
 
-    fn from_bundle_account(address: Address, account: &BundleAccount) -> Option<Self> {
+    fn from_bundle_account(
+        address: Address,
+        account: &BundleAccount,
+        bundle: &BundleState,
+    ) -> Option<Self> {
         let info = account.info.as_ref()?;
         if info.is_empty() {
             return None;
         }
-        assert_eq!(
-            info.code_hash, KECCAK_EMPTY,
-            "{address} has code; AccountFixture cannot represent it"
-        );
         Some(Self {
+            code: code_for(address, info, bundle),
             address,
             nonce: info.nonce,
             balance: info.balance,
@@ -99,6 +111,28 @@ impl AccountFixture {
                 .collect(),
         })
     }
+}
+
+fn code_for(address: Address, info: &AccountInfo, bundle: &BundleState) -> Option<Bytes> {
+    if info.code_hash == KECCAK_EMPTY {
+        return None;
+    }
+    let committed = |bytecode: &Bytecode| {
+        let bytes = bytecode.original_bytes();
+        (keccak256(&bytes) == info.code_hash).then_some(bytes)
+    };
+    Some(
+        info.code
+            .as_ref()
+            .and_then(committed)
+            .or_else(|| bundle.contracts.get(&info.code_hash).and_then(committed))
+            .unwrap_or_else(|| {
+                panic!(
+                    "{address} commits code {} that the bundle does not carry",
+                    info.code_hash
+                )
+            }),
+    )
 }
 
 #[derive(Debug)]
@@ -150,17 +184,21 @@ pub struct StateFixture {
     storage: HashMap<Address, BuiltTrie>,
 }
 
+/// The accounts of `bundle`, for a fixture that holds more than the bundle does
+/// — bootstrapped ArbOS state plus a funded EOA, say.
+pub fn accounts_from_bundle(bundle: &BundleState) -> Vec<AccountFixture> {
+    bundle
+        .state
+        .iter()
+        .filter_map(|(address, account)| {
+            AccountFixture::from_bundle_account(*address, account, bundle)
+        })
+        .collect()
+}
+
 impl StateFixture {
     pub fn from_bundle(bundle: &BundleState) -> Self {
-        Self::build(
-            bundle
-                .state
-                .iter()
-                .filter_map(|(address, account)| {
-                    AccountFixture::from_bundle_account(*address, account)
-                })
-                .collect::<Vec<_>>(),
-        )
+        Self::build(accounts_from_bundle(bundle))
     }
 
     pub fn build(accounts: impl IntoIterator<Item = AccountFixture>) -> Self {
@@ -238,7 +276,7 @@ impl StateFixture {
         EIP1186AccountProofResponse {
             address,
             balance: account.map_or(U256::ZERO, |a| a.balance),
-            code_hash: KECCAK_EMPTY,
+            code_hash: account.map_or(KECCAK_EMPTY, AccountFixture::code_hash),
             nonce: account.map_or(0, |a| a.nonce),
             storage_hash: self.storage_root(address),
             account_proof: self.state.proof_for(keccak256(address)),
@@ -250,6 +288,14 @@ impl StateFixture {
         for account in &self.accounts {
             let slots: Vec<B256> = account.storage.keys().copied().collect();
             record_proof_node_preimages(preimages, &self.eip1186_response(account.address, &slots));
+            if let Some(code) = &account.code {
+                record_preimage(
+                    preimages,
+                    PreimageType::Keccak256,
+                    account.code_hash(),
+                    code.to_vec(),
+                );
+            }
         }
     }
 
