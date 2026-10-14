@@ -623,12 +623,18 @@ func TestRunOneHungStopFailsOnlyThatScenario(t *testing.T) {
 func TestRunOnePanickedStopEndsTheScenario(t *testing.T) {
 	shortTeardownTimeout(t)
 	rt := &recordingT{}
-	returned, _ := runL2Stop(rt, Spec{Name: "PanickedStop"}, func() { panic("boom") })
+	returned, tornDown := runL2Stop(rt, Spec{Name: "PanickedStop", FollowerExec: "arb-reth"}, func() { panic("boom") })
 	if returned {
 		t.Error("Stop returned after its stop panicked, so Restart would boot over a half-stopped node")
 	}
+	if !tornDown {
+		t.Error("teardown skipped the other nodes after a panicked Stop")
+	}
 	if rt.errCount() != 1 || !strings.Contains(rt.errors[0], "boom") {
 		t.Errorf("want 1 error holding the panic, got %v", rt.errors)
+	}
+	if followerExecs.abandonedBy != "PanickedStop" {
+		t.Errorf("external exec client still marked usable after a half-run Stop, abandonedBy=%q", followerExecs.abandonedBy)
 	}
 }
 

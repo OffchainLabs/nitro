@@ -73,7 +73,7 @@ type Env struct {
 	// before T finishes, so a later node fatal is logged rather than reported.
 	abandoned bool
 	// stopLeaked flips true when a scenario's Stop or a build rollback outlives
-	// its bound.
+	// its bound or panics.
 	stopLeaked bool
 	// groups records every Group handed out, so teardown can report one whose
 	// Wait was never called rather than swallowing its error.
@@ -541,15 +541,19 @@ func (e *Env) leakedStop() bool {
 	return e.stopLeaked
 }
 
-// boundedStop reports whether stop returned within teardownTimeout. Without a
-// scenario time limit, stop runs unbounded, as teardown does.
+// boundedStop reports whether stop returned without panicking within teardownTimeout.
+// Without a scenario time limit, stop runs unbounded, as teardown does.
 func (e *Env) boundedStop(what string, stop func()) bool {
 	e.t.Helper()
 	if _, ok := e.Ctx.Deadline(); !ok {
 		stop()
 		return true
 	}
-	if stopWithin(guardedTB{e.t, e}, what, teardownTimeout, stop) {
+	returned := false
+	if stopWithin(guardedTB{e.t, e}, what, teardownTimeout, func() {
+		stop()
+		returned = true
+	}) && returned {
 		return true
 	}
 	e.asyncMu.Lock()

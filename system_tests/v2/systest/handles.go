@@ -257,14 +257,9 @@ func (h *L2Handle) Stop() {
 	h.e.guarded(func() {})
 	// Clearing stop first keeps teardown off a node whose Stop hung.
 	h.stop = nil
-	returned := false
-	finished := h.e.boundedStop(fmt.Sprintf("%s.Stop in %q", h.name, h.e.Spec.Name), func() {
-		stop()
-		returned = true
-	})
 	// Restart must not boot over a data directory a hung or panicked stop may
 	// still hold.
-	if !finished || !returned {
+	if !h.e.boundedStop(fmt.Sprintf("%s.Stop in %q", h.name, h.e.Spec.Name), stop) {
 		h.e.guarded(h.e.t.FailNow)
 	}
 }
