@@ -7,28 +7,10 @@ use crate::{internal_tx::recorded_l1_block_number, types::L1IncomingMessageHeade
 
 /// ArbOS state storage address.
 pub const ARBOS_STATE_ADDRESS: Address = {
-    let mut bytes = [0u8; 20];
-    bytes[0] = 0xA4;
-    bytes[1] = 0xB0;
-    bytes[2] = 0x5F;
-    bytes[3] = 0xFF;
-    bytes[4] = 0xFF;
-    bytes[5] = 0xFF;
-    bytes[6] = 0xFF;
-    bytes[7] = 0xFF;
-    bytes[8] = 0xFF;
-    bytes[9] = 0xFF;
-    bytes[10] = 0xFF;
-    bytes[11] = 0xFF;
-    bytes[12] = 0xFF;
-    bytes[13] = 0xFF;
-    bytes[14] = 0xFF;
-    bytes[15] = 0xFF;
-    bytes[16] = 0xFF;
-    bytes[17] = 0xFF;
-    bytes[18] = 0xFF;
-    bytes[19] = 0xFF;
-    Address::new(bytes)
+    Address::new([
+        0xA4, 0xB0, 0x5F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    ])
 };
 
 #[derive(Debug, Clone, Default)]
