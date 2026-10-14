@@ -150,15 +150,16 @@ pub(crate) fn storage_word<R: PreimageResolver>(
 
 #[cfg(test)]
 mod tests {
+    use alloy_rlp::EMPTY_LIST_CODE;
     use arb_da_provider::{Preimages, record_preimage};
 
     use super::*;
-    use crate::test_utils::{header_at, record_header_preimage};
+    use crate::test_utils::{header_at, leaf_trie, record_header_preimage};
 
     const ACCOUNT: Address = Address::repeat_byte(0xaa);
 
     #[test]
-    fn a_recorded_header_resolves_to_itself() {
+    fn resolve_header_returns_the_recorded_header() {
         let header = header_at(42, B256::repeat_byte(0x22));
         let mut preimages = Preimages::new();
         let block_hash = record_header_preimage(&mut preimages, &header);
@@ -170,7 +171,7 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_header_preimage_is_reported_not_guessed() {
+    fn resolve_header_reports_a_missing_preimage_rather_than_guessing() {
         let block_hash = B256::repeat_byte(0x42);
 
         let err = resolve_header(&Preimages::new(), block_hash).unwrap_err();
@@ -183,7 +184,7 @@ mod tests {
 
     /// A perfectly valid header — just not the block's — must be refused.
     #[test]
-    fn a_header_filed_under_another_blocks_hash_is_refused() {
+    fn resolve_header_refuses_a_header_filed_under_another_blocks_hash() {
         let mut preimages = Preimages::new();
         let block_hash =
             record_header_preimage(&mut preimages, &header_at(42, B256::repeat_byte(0x22)));
@@ -204,7 +205,7 @@ mod tests {
 
     /// Hash checked before decode: garbage is a mismatch, never a panic.
     #[test]
-    fn garbage_under_the_block_hash_is_a_hash_mismatch_not_a_decode_error() {
+    fn resolve_header_returns_hash_mismatch_not_decode_error_for_garbage() {
         let block_hash = B256::repeat_byte(0x42);
         let mut preimages = Preimages::new();
         record_preimage(
@@ -223,7 +224,7 @@ mod tests {
     }
 
     #[test]
-    fn bytes_that_hash_to_the_block_hash_but_are_not_a_header_are_malformed() {
+    fn resolve_header_returns_malformed_for_non_header_bytes_with_the_hash() {
         let garbage = vec![0xc0]; // an empty list
         let block_hash = keccak256(&garbage);
         let mut preimages = Preimages::new();
@@ -240,7 +241,7 @@ mod tests {
     /// These strings reach logs through `ProofError::Read`, and every other
     /// error test matches the variant only, so a garbled message would pass.
     #[test]
-    fn every_storage_read_error_reads_as_intended() {
+    fn storage_read_error_displays_every_variant_as_intended() {
         let hash = B256::repeat_byte(0x11);
         let root = B256::repeat_byte(0x22);
         let slot_key = B256::repeat_byte(0x33);
@@ -317,5 +318,62 @@ mod tests {
         for (err, want) in cases {
             assert_eq!(err.to_string(), want);
         }
+    }
+
+    const SLOT: B256 = B256::repeat_byte(0x44);
+
+    /// A one-leaf trie holding `value` at `hashed_key`, recorded; its root.
+    fn one_leaf(preimages: &mut Preimages, hashed_key: B256, value: Vec<u8>) -> B256 {
+        let (root, node) = leaf_trie(hashed_key, value);
+        record_preimage(preimages, PreimageType::Keccak256, root, node);
+        root
+    }
+
+    /// An undecodable account leaf must not read as an absent account, whose
+    /// storage would then read as all zeros.
+    #[test]
+    fn trie_account_of_returns_error_for_malformed_account_leaf() {
+        let mut preimages = Preimages::new();
+        // An empty list is not an account.
+        let state_root = one_leaf(&mut preimages, keccak256(ACCOUNT), vec![EMPTY_LIST_CODE]);
+
+        let err = trie_account_of(&preimages, state_root, ACCOUNT).unwrap_err();
+
+        assert!(matches!(
+            err,
+            StorageReadError::MalformedAccountLeaf { address, .. } if address == ACCOUNT
+        ));
+    }
+
+    #[test]
+    fn storage_word_returns_error_for_malformed_storage_leaf() {
+        let mut preimages = Preimages::new();
+        // A list is not a word.
+        let storage_root = one_leaf(&mut preimages, keccak256(SLOT), vec![EMPTY_LIST_CODE]);
+
+        let err = storage_word(&preimages, ACCOUNT, storage_root, SLOT).unwrap_err();
+
+        assert!(matches!(
+            err,
+            StorageReadError::MalformedStorageLeaf { address, slot, .. }
+                if address == ACCOUNT && slot == SLOT
+        ));
+    }
+
+    /// Trailing bytes after a valid word are a place two replay implementations
+    /// could disagree, so the decode consumes the leaf exactly.
+    #[test]
+    fn storage_word_returns_error_for_trailing_bytes_after_the_word() {
+        let mut preimages = Preimages::new();
+        let mut value = alloy_rlp::encode(U256::from(5));
+        value.push(0xff);
+        let storage_root = one_leaf(&mut preimages, keccak256(SLOT), value);
+
+        let err = storage_word(&preimages, ACCOUNT, storage_root, SLOT).unwrap_err();
+
+        assert!(matches!(
+            err,
+            StorageReadError::MalformedStorageLeaf { slot, .. } if slot == SLOT
+        ));
     }
 }

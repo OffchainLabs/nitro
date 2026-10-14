@@ -1,11 +1,12 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! A Bridge to read from in tests: an account with the accumulator arrays laid
-//! out as the contract lays them out, on top of `arb-chain-state`'s fixtures,
-//! which this module re-exports so a test imports everything from one place.
+//! out as the contract lays them out, and a MEL config naming it, on top of
+//! `arb-chain-state`'s fixtures, which this module re-exports so a test imports
+//! everything from one place.
 //! [`InboxFixture`] adds the messages the accumulators commit to.
 
-use alloy_primitives::{Address, B256, U256, keccak256};
+use alloy_primitives::{Address, B256, Bytes, U256, keccak256};
 pub use arb_chain_state::test_utils::*;
 use arb_chain_state::{PreimageType, Preimages, record_preimage};
 
@@ -23,20 +24,23 @@ pub const BRIDGE: Address = Address::repeat_byte(0xb0);
 pub const OTHER: Address = Address::repeat_byte(0xc0);
 /// An address [`bridge_fixture`] does not hold, for absent-account cases.
 pub const MISSING: Address = Address::repeat_byte(0xde);
-/// The MEL config contract in [`config_fixture`], pointing at [`BRIDGE`].
+/// The MEL config contract in every fixture, pointing at [`BRIDGE`].
 pub const MEL_CONFIG: Address = Address::repeat_byte(0xcf);
+/// The fixture Bridge's code: a deployed Bridge is a contract.
+pub const BRIDGE_CODE: Bytes = Bytes::from_static(b"bridge code");
 
 /// The accumulators the fixture bridge holds.
 pub const SEQUENCER_ACCS: [u64; 2] = [0xa1, 0xa2];
 pub const DELAYED_ACCS: [u64; 1] = [0xd1];
 
-/// The storage word `value` as [`AccumulatorReader`](crate::AccumulatorReader)
+/// The storage word `value` as [`ParentChainState`](crate::ParentChainState)
 /// returns it.
 pub fn word(value: u64) -> B256 {
     B256::from(U256::from(value))
 }
 
-/// A bridge-shaped account: both array lengths, and entries of each array.
+/// A bridge-shaped account: both array lengths, and entries of each array,
+/// with the MEL config naming it, so a read can start from the config address.
 pub fn bridge_fixture() -> StateFixture {
     bridge_with_accs(&DELAYED_ACCS.map(word), &SEQUENCER_ACCS.map(word))
 }
@@ -46,18 +50,15 @@ pub fn bridge_with_accs(delayed_accs: &[B256], sequencer_accs: &[B256]) -> State
     StateFixture::build(bridge_accounts(delayed_accs, sequencer_accs))
 }
 
-/// [`bridge_fixture`] plus a MEL config account whose Bridge slot holds
-/// [`BRIDGE`], so a read can start from the config address alone.
-pub fn config_fixture() -> StateFixture {
-    let mut accounts = bridge_accounts(&DELAYED_ACCS.map(word), &SEQUENCER_ACCS.map(word));
-    accounts.push(AccountFixture::with_storage(
+/// The [`MEL_CONFIG`] account, its Bridge slot holding `bridge`.
+pub fn config_account(bridge: Address) -> AccountFixture {
+    AccountFixture::with_storage(
         MEL_CONFIG,
         [(
             slot(MEL_CONFIG_BRIDGE_SLOT),
-            U256::from_be_slice(BRIDGE.as_slice()),
+            U256::from_be_slice(bridge.as_slice()),
         )],
-    ));
-    StateFixture::build(accounts)
+    )
 }
 
 fn bridge_accounts(delayed_accs: &[B256], sequencer_accs: &[B256]) -> Vec<AccountFixture> {
@@ -84,9 +85,10 @@ fn bridge_accounts(delayed_accs: &[B256], sequencer_accs: &[B256]) -> Vec<Accoun
         ));
     }
     vec![
-        AccountFixture::with_storage(BRIDGE, storage),
+        AccountFixture::with_storage(BRIDGE, storage).with_code(BRIDGE_CODE),
         // So the state trie branches rather than holding a lone leaf.
         AccountFixture::with_storage(OTHER, [(B256::repeat_byte(0x01), U256::from(5))]),
+        config_account(BRIDGE),
     ]
 }
 
@@ -130,8 +132,9 @@ pub fn deep_bridge_fixture() -> StateFixture {
         ));
     }
     StateFixture::build([
-        AccountFixture::with_storage(BRIDGE, storage),
+        AccountFixture::with_storage(BRIDGE, storage).with_code(BRIDGE_CODE),
         AccountFixture::with_storage(OTHER, [(B256::repeat_byte(0x01), U256::from(5))]),
+        config_account(BRIDGE),
     ])
 }
 
@@ -191,9 +194,9 @@ impl InboxFixture {
         self.batches.push(data);
     }
 
-    /// A replay's oracle at one block holding this inbox: the header, proofs of
-    /// every accumulator and of the first index past each end, and the message
-    /// preimages. Returns it with the block hash.
+    /// A replay's oracle at one block holding this inbox: the header, the MEL
+    /// config's Bridge slot, proofs of every accumulator and of the first index
+    /// past each end, and the message preimages. Returns it with the block hash.
     pub fn record(&self) -> (Preimages, B256) {
         let fixture = bridge_with_accs(&self.delayed_accs, &self.sequencer_accs);
         let delayed: Vec<u64> = (0..=self.delayed_accs.len() as u64).collect();
@@ -207,6 +210,10 @@ impl InboxFixture {
         let mut preimages = self.message_preimages.clone();
         let block_hash =
             record_header_preimage(&mut preimages, &header_at(42, fixture.state_root()));
+        record_proof_node_preimages(
+            &mut preimages,
+            &fixture.eip1186_response(MEL_CONFIG, &[slot(MEL_CONFIG_BRIDGE_SLOT)]),
+        );
         record_proof_node_preimages(&mut preimages, &fixture.eip1186_response(BRIDGE, &slots));
         (preimages, block_hash)
     }

@@ -9,7 +9,9 @@ version.workspace = true
 description = "Test fixtures and harness for arbreth crates"
 
 [dependencies]
+alloy-consensus = { workspace = true }
 alloy-primitives = { workspace = true, features = ["std"] }
+arb-chain-state = { workspace = true, features = ["test-utils"] }
 arb-storage = { workspace = true }
 arbos = { workspace = true }
 revm = { workspace = true }

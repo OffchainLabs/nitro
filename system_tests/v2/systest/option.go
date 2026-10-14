@@ -17,6 +17,7 @@ import (
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/execution/gethexec"
+	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
 	"github.com/offchainlabs/nitro/statetransfer"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
 	"github.com/offchainlabs/nitro/util/containers"
@@ -229,6 +230,7 @@ func MaxArbOS(v uint64) TestOption {
 
 // WithTimeout overrides the per-scenario wall-clock backstop
 // (-systest.test-timeout) for this test. Panics if non-positive or applied twice.
+// A run fails without building if d plus the teardown margin reaches go test's -timeout.
 func WithTimeout(d time.Duration) TestOption {
 	return func(b *builder) {
 		if d <= 0 {
@@ -403,6 +405,13 @@ func WithStackConfigOverride(f func(*node.Config)) TestOption {
 // code-size limits, …) before the chain is built. Same contract as WithExecConfigOverride.
 func WithChainConfigOverride(f func(*params.ChainConfig)) TestOption {
 	return func(b *builder) { b.chainConfigOverrides = append(b.chainConfigOverrides, f) }
+}
+
+// WithRollupConfigOverride mutates the BOLD rollup's deploy config after the harness
+// sets its defaults and the fast-confirmation fields. f runs once per run, concurrently
+// across cells — keep it stateless. Panics at init without a parent chain.
+func WithRollupConfigOverride(f func(*rollupgen.Config)) TestOption {
+	return func(b *builder) { b.rollupConfigOverrides = append(b.rollupConfigOverrides, f) }
 }
 
 // WithL1 builds the test on a real parent chain (L1 + sequencer L2 with batch

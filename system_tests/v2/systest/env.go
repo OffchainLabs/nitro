@@ -69,6 +69,9 @@ type Env struct {
 	// worker-pool model).
 	asyncMu sync.Mutex
 	dead    bool
+	// abandoned flips true when the runner stops waiting for teardown, just
+	// before T finishes, so a later node fatal is logged rather than reported.
+	abandoned bool
 	// groups records every Group handed out, so teardown can report one whose
 	// Wait was never called rather than swallowing its error.
 	groups []*Group
@@ -510,6 +513,25 @@ func (e *Env) cancelIfAborted(fn func()) {
 	completed = true
 }
 
+// reportFatal fails the scenario on a node fatal and cancels Ctx. It ignores
+// dead, because node teardown runs after wait marks the env dead.
+func (e *Env) reportFatal(err error) {
+	e.asyncMu.Lock()
+	defer e.asyncMu.Unlock()
+	if e.abandoned {
+		log.Printf("systest: %q: fatal error from consensus node after its teardown was abandoned: %v", e.Spec.Name, err)
+		return
+	}
+	e.t.Errorf("fatal error from consensus node: %v", err)
+	e.cancel()
+}
+
+func (e *Env) abandon() {
+	e.asyncMu.Lock()
+	defer e.asyncMu.Unlock()
+	e.abandoned = true
+}
+
 // suppressedAtShutdown reports whether err is a ctx error to swallow because
 // ctx itself is already done.
 func suppressedAtShutdown(ctx context.Context, err error) bool {
@@ -530,6 +552,9 @@ func suppressedAtShutdown(ctx context.Context, err error) bool {
 // Ctx. The remaining cleanups and node teardown still run. Any scenario
 // goroutine or cleanup may call Cleanup. Once the cleanups have run, Cleanup
 // runs fn at once in the calling goroutine.
+//
+// A cleanup still running two minutes past Ctx's deadline fails the
+// scenario and leaks its nodes. The older cleanups run only if that one returns.
 func (e *Env) Cleanup(fn func()) {
 	e.asyncMu.Lock()
 	if !e.cleanupsRan {
@@ -551,8 +576,24 @@ func (e *Env) runCleanups() {
 		return
 	}
 	defer e.runCleanups()
-	defer recoverAndReport(e.t, "env.Cleanup for %q", e.Spec.Name)
+	defer e.recoverCleanup()
 	e.cancelIfAborted(fn)
+}
+
+// recoverCleanup fails the test on a cleanup's panic. Once the env is dead it
+// logs the panic instead, because an abandoned cleanup can outlive its test.
+func (e *Env) recoverCleanup() {
+	r := recover()
+	if r == nil {
+		return
+	}
+	e.asyncMu.Lock()
+	defer e.asyncMu.Unlock()
+	if e.dead {
+		log.Printf("systest: %q: env.Cleanup panicked after its teardown was abandoned: %v\n%s", e.Spec.Name, r, debug.Stack())
+		return
+	}
+	e.t.Errorf("env.Cleanup for %q panicked: %v\n%s", e.Spec.Name, r, debug.Stack())
 }
 
 func (e *Env) popCleanup() (func(), bool) {

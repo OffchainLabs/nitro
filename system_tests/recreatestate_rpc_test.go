@@ -103,7 +103,7 @@ func testSkippingSavingStateAndRecreatingAfterRestart(t *testing.T, cacheConfig 
 			continue
 		}
 		gas += block.GasUsed()
-		_, err := bc.StateAt(block.Header())
+		_, err := bc.StateAt(block.Root(), block.Number(), block.Time())
 		blocks++
 		if (skipBlocks == 0 && skipGas == 0) || (skipBlocks != 0 && blocks > skipBlocks) || (skipGas != 0 && gas > skipGas) {
 			if err != nil {
