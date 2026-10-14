@@ -83,6 +83,7 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 	}
 
 	e := newEnv(t, ctx, spec)
+	e.preBuilt = overrides.preBuilt
 	rb := rollbackGuard{e: e}
 	defer rb.run()
 
@@ -104,6 +105,10 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 	addresses, initMsg := deployRollup(t, ctx, l1.info, l1.client, chainConfig, wasmModuleRoot, deployParams)
 
 	seqTxOpts, dataSigner := sequencerCredentials(ctx, l1.info)
+	if overrides.coordinator != nil {
+		overrides.coordinator.writePriorities(e, coordinatorMembers(spec, overrides))
+		overrides.coordinator.join(e, nodeConfig, "l2")
+	}
 	l2Info := newL2Info(t, chainConfig, overrides.InitData)
 	l2Handle := &L2Handle{
 		ChainHandle:   ChainHandle{Info: l2Info, e: e, name: "l2"},
@@ -121,6 +126,9 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 		closeL1Chain()
 	}
 	rb.stage(cleanup)
+	if overrides.coordinator != nil {
+		e.WaitForChosenSequencer(l2Handle)
+	}
 	becomeChainOwner(t, ctx, spec, l2Handle.Client, l2Handle.Info)
 
 	l1Handle := l1.handle(e)

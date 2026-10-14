@@ -134,7 +134,7 @@ func NewBroadcastClients(
 		client, err := clients.makeClient(address, clients.primaryRouter, currentMessageCount)
 		if err != nil {
 			lastClientErr = err
-			log.Warn("init broadcast client failed", "address", address)
+			log.Warn("init broadcast client failed", "address", address, "err", err)
 			continue
 		}
 		clients.primaryClients = append(clients.primaryClients, client)
@@ -322,7 +322,7 @@ func (bcs *BroadcastClients) startSecondaryFeed(ctx context.Context) {
 		latestSeqNum := arbutil.MessageIndex(bcs.latestSequenceNum.Load())
 		client, err := bcs.makeClient(url, bcs.secondaryRouter, latestSeqNum)
 		if err != nil {
-			log.Warn("init broadcast secondary client failed", "address", url)
+			log.Warn("init broadcast secondary client failed, dropping url", "address", url, "err", err)
 			bcs.secondaryURL = append(bcs.secondaryURL[:pos], bcs.secondaryURL[pos+1:]...)
 			return
 		}

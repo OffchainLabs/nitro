@@ -7,11 +7,10 @@ use alloy_primitives::{Address, Bloom, TxKind};
 use alloy_rpc_types_eth::TransactionReceipt;
 use alloy_serde::WithOtherFields;
 use arb_primitives::ArbPrimitives;
+use arbos::header::extract_l1_block_number_from_mix_hash;
 use reth_primitives_traits::SealedBlock;
 use reth_rpc_convert::transaction::{ConvertReceiptInput, ReceiptConverter};
 use reth_rpc_eth_types::EthApiError;
-
-use crate::header::l1_block_number_from_mix_hash;
 
 /// Converts Arbitrum receipts to RPC transaction receipts with extension fields.
 #[derive(Debug, Clone)]
@@ -40,7 +39,7 @@ impl ReceiptConverter<ArbPrimitives> for ArbReceiptConverter {
         block: &SealedBlock<alloy_consensus::Block<arb_primitives::ArbTransactionSigned>>,
     ) -> Result<Vec<Self::RpcReceipt>, Self::Error> {
         let mix_hash = block.header().mix_hash;
-        let l1_block_number = l1_block_number_from_mix_hash(&mix_hash);
+        let l1_block_number = extract_l1_block_number_from_mix_hash(mix_hash);
         // mix_hash[16:24] = ArbOSFormatVersion (BE uint64);
         // mix_hash[25] bit 0 = CollectTips (post-v9 encoding).
         let arbos_version = u64::from_be_bytes(mix_hash.0[16..24].try_into().unwrap_or_default());

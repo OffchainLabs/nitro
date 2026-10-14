@@ -19,6 +19,7 @@ import (
 	"github.com/ethereum/go-ethereum/arbitrum_types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/math"
+	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -480,4 +481,61 @@ func TestSendRawTransactionConditionalPreCheck(t *testing.T) {
 	_, err = builder.L2.EnsureTxSucceeded(tx)
 	Require(t, err)
 	testConditionalTxThatShouldSucceed(t, ctx, 4, builder.L2Info, rpcClient, options)
+}
+
+func TestSendRawTransactionConditionalUnfundedSender(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
+	builder.execConfig.TxPreChecker.Strictness = gethexec.TxPreCheckerStrictnessLikelyCompatible
+	cleanup := builder.Build(t)
+	defer cleanup()
+
+	rpcClient := builder.L2.ConsensusNode.Stack.Attach()
+	builder.L2Info.GenerateAccount("User2")
+	builder.L2Info.GenerateAccount("Unfunded")
+
+	auth := builder.L2Info.GetDefaultTransactOpts("Owner", ctx)
+	contractAddress, simple := builder.L2.DeploySimple(t, auth)
+	tx, err := simple.Increment(&auth)
+	Require(t, err, "failed to call Increment()")
+	_, err = builder.L2.EnsureTxSucceeded(tx)
+	Require(t, err)
+
+	currentRootHash := getStorageRootHash(t, builder.L2.ExecNode, contractAddress)
+	staleRootHash := common.Hash{1}
+	headTime := builder.L2.ExecNode.Backend.ArbInterface().BlockChain().CurrentBlock().Time
+	farFuture := math.HexOrDecimal64(headTime + conditionalTxFarFutureSeconds)
+	conditions := []struct {
+		name    string
+		options *arbitrum_types.ConditionalOptions
+	}{
+		{"holds", &arbitrum_types.ConditionalOptions{
+			KnownAccounts: map[common.Address]arbitrum_types.RootHashOrSlots{contractAddress: {RootHash: &currentRootHash}},
+		}},
+		{"stale root hash", &arbitrum_types.ConditionalOptions{
+			KnownAccounts: map[common.Address]arbitrum_types.RootHashOrSlots{contractAddress: {RootHash: &staleRootHash}},
+		}},
+		{"future timestamp", &arbitrum_types.ConditionalOptions{TimestampMin: &farFuture}},
+	}
+	waitForRequiredStateAge(t, ctx, builder)
+	testConditionalTxThatShouldSucceed(t, ctx, 0, builder.L2Info, rpcClient, conditions[0].options)
+	for i, condition := range conditions[1:] {
+		testConditionalTxThatShouldFail(t, ctx, i+1, builder.L2Info, rpcClient, condition.options, -32003)
+	}
+
+	tx = builder.L2Info.PrepareTx("Unfunded", "User2", builder.L2Info.TransferGas, common.Big0, nil)
+	var firstErr string
+	for i, condition := range conditions {
+		err := arbitrum.SendConditionalTransactionRPC(ctx, rpcClient, tx, condition.options)
+		if err == nil || !strings.Contains(err.Error(), core.ErrInsufficientFunds.Error()) {
+			Fatal(t, "condition:", condition.name, "want:", core.ErrInsufficientFunds, "have:", err)
+		}
+		if i == 0 {
+			firstErr = err.Error()
+		} else if err.Error() != firstErr {
+			Fatal(t, "condition:", condition.name, "have:", err, "want:", firstErr)
+		}
+	}
 }

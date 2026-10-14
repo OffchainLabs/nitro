@@ -6,8 +6,7 @@ package data_streaming
 import (
 	"context"
 	"math/rand"
-	"net"
-	"net/http"
+	"net/http/httptest"
 	"slices"
 	"sync"
 	"testing"
@@ -147,7 +146,7 @@ func TestDataStreaming_ProtocolSucceedsEvenWithDelays(t *testing.T) {
 	ctx, streamer := prepareTestEnv(t, nil)
 	message, chunks := getLongRandomMessage(streamer.chunkSize)
 
-	// ========== Implementation of streamer.StreamData that sends every message just before expiry ==========
+	// ========== Implementation of streamer.StreamData whose total delay exceeds the expiry window, which resets on every message ==========
 
 	// 1. Start the protocol as usual
 	params := newStreamParams(uint64(len(message)), streamer.chunkSize, timeout)
@@ -156,13 +155,13 @@ func TestDataStreaming_ProtocolSucceedsEvenWithDelays(t *testing.T) {
 
 	// 2. Send chunks with delay
 	for i, chunkData := range chunks {
-		time.Sleep(messageCollectionExpiry * 9 / 10)
+		time.Sleep(messageCollectionExpiry / 2)
 		err = streamer.sendChunk(ctx, messageId, uint64(i), chunkData) //nolint:gosec
 		testhelpers.RequireImpl(t, err)
 	}
 
 	// 3. Ensure we can still finalize the protocol.
-	time.Sleep(messageCollectionExpiry * 9 / 10)
+	time.Sleep(messageCollectionExpiry / 2)
 	result, err := streamer.finalizeStream(ctx, messageId)
 	testhelpers.RequireImpl(t, err)
 	require.Equal(t, message, ([]byte)(result.Message), "protocol resulted in an incorrect message")
@@ -218,12 +217,10 @@ func testBasic(t *testing.T, messageSizeMean, messageSizeStdDev, concurrency int
 	ctx, streamer := prepareTestEnv(t, nil)
 
 	var wg sync.WaitGroup
-	for i := 0; i < concurrency; i++ {
+	for _, messageSize := range distinctMessageSizes(concurrency, messageSizeMean, messageSizeStdDev) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-
-			messageSize := int(rand.NormFloat64()*float64(messageSizeStdDev) + float64(messageSizeMean))
 
 			message := testhelpers.RandomizeSlice(make([]byte, messageSize))
 			result, err := streamer.StreamData(ctx, message, timeout)
@@ -234,8 +231,22 @@ func testBasic(t *testing.T, messageSizeMean, messageSizeStdDev, concurrency int
 	wg.Wait()
 }
 
+// distinctMessageSizes draws n normally distributed sizes, none repeated. One signer starting two streams of
+// equal size in the same second signs identical start requests, and the receiver rejects the second as a replay.
+func distinctMessageSizes(n, mean, stdDev int) []int {
+	sizes := make([]int, 0, n)
+	for range n {
+		size := int(rand.NormFloat64()*float64(stdDev) + float64(mean))
+		for slices.Contains(sizes, size) {
+			size++
+		}
+		sizes = append(sizes, size)
+	}
+	return sizes
+}
+
 func prepareTestEnv(t *testing.T, onChunkInjection func(uint64) error) (context.Context, *DataStreamer[ProtocolResult]) {
-	ctx := context.Background()
+	ctx := t.Context()
 	signer, verifier := prepareCrypto(t)
 	serverUrl := launchServer(t, ctx, verifier, onChunkInjection)
 
@@ -243,6 +254,7 @@ func prepareTestEnv(t *testing.T, onChunkInjection func(uint64) error) (context.
 	rpcClient := rpcclient.NewRpcClient(clientConfig, nil)
 	err := rpcClient.Start(ctx)
 	testhelpers.RequireImpl(t, err)
+	t.Cleanup(rpcClient.Close)
 
 	dataStreamerConfig := TestDataStreamerConfig(rpcMethods)
 	streamer, err := NewDataStreamer[ProtocolResult](dataStreamerConfig, DefaultPayloadSigner(signer), rpcClient)
@@ -256,6 +268,7 @@ func launchServer(t *testing.T, ctx context.Context, signatureVerifier *signatur
 
 	dataStreamReceiver := NewDataStreamReceiver(DefaultPayloadVerifier(signatureVerifier), maxPendingMessages, messageCollectionExpiry, requestValidity, nil)
 	dataStreamReceiver.Start(ctx)
+	t.Cleanup(dataStreamReceiver.StopAndWait)
 
 	err := rpcServer.RegisterName(serverRPCRoot, &TestServer{
 		dataStreamReceiver: dataStreamReceiver,
@@ -263,21 +276,12 @@ func launchServer(t *testing.T, ctx context.Context, signatureVerifier *signatur
 	})
 	testhelpers.RequireImpl(t, err)
 
-	listener, err := net.Listen("tcp", "localhost:0")
-	testhelpers.RequireImpl(t, err)
+	httpServer := httptest.NewUnstartedServer(rpcServer)
+	httpServer.Config.ReadTimeout = genericconf.HTTPServerTimeoutConfigDefault.ReadTimeout
+	httpServer.Start()
+	t.Cleanup(httpServer.Close)
 
-	httpServer := &http.Server{Handler: rpcServer, ReadTimeout: genericconf.HTTPServerTimeoutConfigDefault.ReadTimeout}
-	go func() {
-		err = httpServer.Serve(listener)
-		testhelpers.RequireImpl(t, err)
-	}()
-	go func() {
-		<-ctx.Done()
-		dataStreamReceiver.StopAndWait()
-		_ = httpServer.Shutdown(context.Background())
-	}()
-
-	return listener.Addr().String()
+	return httpServer.Listener.Addr().String()
 }
 
 func getLongRandomMessage(chunkSize uint64) ([]byte, [][]byte) {

@@ -148,12 +148,12 @@ func parseAuctioneerArgs(ctx context.Context, args []string) (*AutonomousAuction
 
 	AuctioneerConfigAddOptions(f)
 
-	k, err := confighelpers.BeginCommonParse(f, args)
+	k, err := confighelpers.BeginCommonParse(ctx, f, args)
 	if err != nil {
 		return nil, err
 	}
 
-	err = confighelpers.ApplyOverrides(f, k)
+	err = confighelpers.ApplyOverrides(ctx, f, k)
 	if err != nil {
 		return nil, err
 	}

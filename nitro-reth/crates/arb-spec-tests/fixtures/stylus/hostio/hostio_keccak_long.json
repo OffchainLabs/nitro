@@ -1,6 +1,6 @@
 {
   "name": "hostio_keccak_long",
-  "description": "Mirrors program_test.go::TestProgramKeccak with a 2048-byte input that spans many absorption blocks. Source program: fixtures/_wat/hostio_keccak.wat. Drives the per-word KECCAK_WORD_INK pricing across many iterations and any memory_grow side-effects from the large calldata. Use multiple ETH deposits for funding so the deploy + invoke have headroom for the larger ink budget. Placeholder l2Msg strings need WAT->WASM compile + signed deploy + signed invoke.",
+  "description": "Mirrors system_tests/v2/stylus/activation.go::ProgramKeccak with a 2048-byte input that spans many absorption blocks. Source program: fixtures/_wat/hostio_keccak.wat. Drives the per-word KECCAK_WORD_INK pricing across many iterations and any memory_grow side-effects from the large calldata. Use multiple ETH deposits for funding so the deploy + invoke have headroom for the larger ink budget. Placeholder l2Msg strings need WAT->WASM compile + signed deploy + signed invoke.",
   "genesis": {
     "config": {
       "chainId": 421614,

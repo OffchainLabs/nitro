@@ -185,42 +185,6 @@ func PreCheckTx(bc *core.BlockChain, chainConfig *params.ChainConfig, header *ty
 	if config.Strictness < TxPreCheckerStrictnessLikelyCompatible {
 		return nil
 	}
-	if options != nil {
-		if err := options.Check(extraInfo.L1BlockNumber, header.Time, statedb); err != nil {
-			conditionalTxRejectedByTxPreCheckerCurrentStateCounter.Inc(1)
-			return err
-		}
-		conditionalTxAcceptedByTxPreCheckerCurrentStateCounter.Inc(1)
-		if config.RequiredStateAge > 0 {
-			now := time.Now().Unix()
-			oldHeader := header
-			blocksTraversed := uint(0)
-			// find a block that's old enough
-			// #nosec G115
-			for now-int64(oldHeader.Time) < config.RequiredStateAge &&
-				(config.RequiredStateMaxBlocks <= 0 || blocksTraversed < config.RequiredStateMaxBlocks) &&
-				oldHeader.Number.Uint64() > 0 {
-				previousHeader := bc.GetHeader(oldHeader.ParentHash, oldHeader.Number.Uint64()-1)
-				if previousHeader == nil {
-					break
-				}
-				oldHeader = previousHeader
-				blocksTraversed++
-			}
-			if !headerreader.HeadersEqual(oldHeader, header) {
-				secondOldStatedb, err := bc.StateAt(oldHeader)
-				if err != nil {
-					return fmt.Errorf("failed to get old state: %w", err)
-				}
-				oldExtraInfo := types.DeserializeHeaderExtraInformation(oldHeader)
-				if err := options.Check(oldExtraInfo.L1BlockNumber, oldHeader.Time, secondOldStatedb); err != nil {
-					conditionalTxRejectedByTxPreCheckerOldStateCounter.Inc(1)
-					return arbitrum_types.WrapOptionsCheckError(err, "conditions check failed for old state")
-				}
-			}
-			conditionalTxAcceptedByTxPreCheckerOldStateCounter.Inc(1)
-		}
-	}
 	balance := statedb.GetBalance(sender)
 	cost := tx.Cost()
 	if arbmath.BigLessThan(balance.ToBig(), cost) {
@@ -238,6 +202,49 @@ func PreCheckTx(bc *core.BlockChain, chainConfig *params.ChainConfig, header *ty
 	if tx.Gas() < intrinsic+dataGas.Uint64() {
 		return core.ErrIntrinsicGas
 	}
+	// Checked last: an invalid tx must get the same error with or without conditions.
+	if options != nil {
+		return checkConditionalOptions(bc, header, extraInfo.L1BlockNumber, statedb, options, config)
+	}
+	return nil
+}
+
+func checkConditionalOptions(bc *core.BlockChain, header *types.Header, l1BlockNumber uint64, statedb *state.StateDB, options *arbitrum_types.ConditionalOptions, config *TxPreCheckerConfig) error {
+	if err := options.Check(l1BlockNumber, header.Time, statedb); err != nil {
+		conditionalTxRejectedByTxPreCheckerCurrentStateCounter.Inc(1)
+		return err
+	}
+	conditionalTxAcceptedByTxPreCheckerCurrentStateCounter.Inc(1)
+	if config.RequiredStateAge <= 0 {
+		return nil
+	}
+	now := time.Now().Unix()
+	oldHeader := header
+	blocksTraversed := uint(0)
+	// find a block that's old enough
+	// #nosec G115
+	for now-int64(oldHeader.Time) < config.RequiredStateAge &&
+		(config.RequiredStateMaxBlocks <= 0 || blocksTraversed < config.RequiredStateMaxBlocks) &&
+		oldHeader.Number.Uint64() > 0 {
+		previousHeader := bc.GetHeader(oldHeader.ParentHash, oldHeader.Number.Uint64()-1)
+		if previousHeader == nil {
+			break
+		}
+		oldHeader = previousHeader
+		blocksTraversed++
+	}
+	if !headerreader.HeadersEqual(oldHeader, header) {
+		secondOldStatedb, err := bc.StateAt(oldHeader)
+		if err != nil {
+			return fmt.Errorf("failed to get old state: %w", err)
+		}
+		oldExtraInfo := types.DeserializeHeaderExtraInformation(oldHeader)
+		if err := options.Check(oldExtraInfo.L1BlockNumber, oldHeader.Time, secondOldStatedb); err != nil {
+			conditionalTxRejectedByTxPreCheckerOldStateCounter.Inc(1)
+			return arbitrum_types.WrapOptionsCheckError(err, "conditions check failed for old state")
+		}
+	}
+	conditionalTxAcceptedByTxPreCheckerOldStateCounter.Inc(1)
 	return nil
 }
 

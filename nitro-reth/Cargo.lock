@@ -1085,6 +1085,7 @@ name = "arb-da-provider"
 version = "0.1.5"
 dependencies = [
  "alloy-primitives",
+ "arbutil",
  "async-trait",
  "base64 0.22.1",
  "thiserror 2.0.18",
@@ -1391,6 +1392,7 @@ dependencies = [
  "arb-wavmio",
  "arbos",
  "arbos-types",
+ "arbutil",
  "brotli 0.1.0",
  "caller-env",
  "tokio",
@@ -1419,6 +1421,7 @@ dependencies = [
  "reth-chainspec",
  "reth-cli",
  "reth-cli-commands",
+ "reth-cli-runner",
  "reth-cli-util",
  "reth-config",
  "reth-consensus",
@@ -1617,6 +1620,7 @@ version = "0.1.5"
 dependencies = [
  "alloy-primitives",
  "arbutil",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -1632,6 +1636,7 @@ dependencies = [
 name = "arbos"
 version = "0.1.5"
 dependencies = [
+ "alloy-consensus",
  "alloy-eips",
  "alloy-primitives",
  "alloy-rlp",
@@ -2865,6 +2870,17 @@ name = "cfg_aliases"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "613afe47fcd5fac7ccf1db93babcb082c5994d996f20b8b159f2ad1658eb5724"
+
+[[package]]
+name = "chacha20"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.3.0",
+ "rand_core 0.10.1",
+]
 
 [[package]]
 name = "chrono"
@@ -4705,11 +4721,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "899def5c37c4fd7b2664648c28120ecec138e4d395b459e5ca34f9cce2dd77fd"
 dependencies = [
  "cfg-if",
- "js-sys",
  "libc",
  "r-efi",
  "wasip2",
- "wasm-bindgen",
 ]
 
 [[package]]
@@ -4722,6 +4736,7 @@ dependencies = [
  "js-sys",
  "libc",
  "r-efi",
+ "rand_core 0.10.1",
  "wasip2",
  "wasip3",
  "wasm-bindgen",
@@ -6247,6 +6262,7 @@ dependencies = [
  "alloy-rlp",
  "alloy-trie",
  "arb-chain-state",
+ "arbos-types",
  "thiserror 2.0.18",
 ]
 
@@ -7476,15 +7492,16 @@ dependencies = [
 
 [[package]]
 name = "quinn-proto"
-version = "0.11.15"
+version = "0.11.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4fcb935c5bec503c2f0e306bdd3e58bb9029dcb14fa8d9ac76e3a5256ac0763e"
+checksum = "0e750cca55fe4f0439a15d0bb529da9651e79993e8e72c61a899a36d462befbe"
 dependencies = [
  "aws-lc-rs",
  "bytes",
- "getrandom 0.3.4",
+ "getrandom 0.4.1",
  "lru-slab",
- "rand 0.9.4",
+ "rand 0.10.2",
+ "rand_pcg",
  "ring",
  "rustc-hash",
  "rustls",
@@ -7569,6 +7586,8 @@ version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c7f5fa3a058cd35567ef9bfa5e75732bee0f9e4c55fa90477bef2dfcdbc4be80"
 dependencies = [
+ "chacha20",
+ "getrandom 0.4.1",
  "rand_core 0.10.1",
 ]
 

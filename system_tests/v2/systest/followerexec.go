@@ -243,7 +243,9 @@ func followerExecChainSpec(t *testing.T, initMsg *arbostypes.ParsedInitMessage) 
 		statedb.SetBalance(account.Addr, uint256.MustFromBig(account.EthBalance), tracing.BalanceChangeUnspecified)
 		statedb.SetNonce(account.Addr, account.Nonce, tracing.NonceChangeUnspecified)
 	}
-	root, err := statedb.Commit(chainConfig.ArbitrumChainParams.GenesisBlockNum, true, false)
+	genesisBlockNum := chainConfig.ArbitrumChainParams.GenesisBlockNum
+	rules := chainConfig.Rules(new(big.Int).SetUint64(genesisBlockNum), false, 0, chainConfig.ArbitrumChainParams.InitialArbOSVersion)
+	root, err := statedb.Commit(rules, genesisBlockNum)
 	if err != nil {
 		return nil, fmt.Errorf("commit genesis state: %w", err)
 	}

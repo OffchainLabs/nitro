@@ -2,9 +2,8 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Letting the database read through the `wavmio` host.
 //!
-//! The host oracle is infallible (a missing preimage traps the machine) and
-//! speaks the host's own preimage-type enum. This adapter bridges it to the
-//! fallible resolver trait.
+//! The host oracle is infallible (a missing preimage traps the machine). This
+//! adapter bridges it to the fallible resolver trait.
 
 use alloy_primitives::B256;
 use arb_wavmio::WavmioOracle;
@@ -31,26 +30,13 @@ impl<O: WavmioOracle> PreimageResolver for OracleResolver<O> {
         preimage_type: PreimageType,
         hash: B256,
     ) -> Result<Vec<u8>, PreimageError> {
-        Ok(self
-            .0
-            .resolve_typed_preimage(host_type(preimage_type), hash))
-    }
-}
-
-/// The two enums agree on discriminants; spelling the match out keeps a new
-/// variant on either side from being silently mis-sent to the host.
-fn host_type(preimage_type: PreimageType) -> arb_wavmio::PreimageType {
-    match preimage_type {
-        PreimageType::Keccak256 => arb_wavmio::PreimageType::Keccak256,
-        PreimageType::Sha2_256 => arb_wavmio::PreimageType::Sha2_256,
-        PreimageType::EthVersionedHash => arb_wavmio::PreimageType::EthVersionedHash,
-        PreimageType::DaCertificate => arb_wavmio::PreimageType::DACertificate,
+        Ok(self.0.resolve_typed_preimage(preimage_type, hash))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloy_primitives::B256;
+    use alloy_primitives::{Address, B256};
     use arb_wavmio::WavmioOracle;
 
     use super::*;
@@ -73,6 +59,12 @@ mod tests {
         fn set_send_root(&mut self, _root: B256) {
             unimplemented!()
         }
+        fn target_block_hash(&mut self) -> B256 {
+            unimplemented!()
+        }
+        fn mel_config_address(&mut self) -> Address {
+            unimplemented!()
+        }
         fn inbox_position(&mut self) -> u64 {
             unimplemented!()
         }
@@ -91,24 +83,24 @@ mod tests {
         fn read_delayed_inbox_message(&mut self, _seq_num: u64) -> Vec<u8> {
             unimplemented!()
         }
-        fn resolve_typed_preimage(&mut self, ty: arb_wavmio::PreimageType, hash: B256) -> Vec<u8> {
+        fn resolve_typed_preimage(&mut self, ty: PreimageType, hash: B256) -> Vec<u8> {
             self.asked.push((u8::from(ty), hash));
             vec![hash[0]; 3]
         }
-        fn validate_certificate(&mut self, _ty: arb_wavmio::PreimageType, _hash: B256) -> bool {
+        fn validate_certificate(&mut self, _ty: PreimageType, _hash: B256) -> bool {
             unimplemented!()
         }
     }
 
     #[test]
-    fn maps_every_preimage_type_onto_the_host_discriminant() {
+    fn forwards_every_preimage_type_to_the_host() {
         let mut resolver = OracleResolver::new(MockOracle::default());
         let hash = B256::ZERO;
         for ty in [
             PreimageType::Keccak256,
             PreimageType::Sha2_256,
             PreimageType::EthVersionedHash,
-            PreimageType::DaCertificate,
+            PreimageType::DACertificate,
         ] {
             resolver.resolve_typed_preimage(ty, hash).unwrap();
         }
