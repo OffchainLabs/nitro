@@ -60,7 +60,7 @@ pub fn prepare_machine(preimages: PathBuf, machines: PathBuf) -> eyre::Result<Ma
 
     mach.set_parent_chain_input(
         ParentChainInput::TargetParentChainBlockHash,
-        data.target_block_hash,
+        data.target_parent_chain_block_hash,
     );
     mach.set_parent_chain_input(
         ParentChainInput::MelConfigAddress,

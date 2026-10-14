@@ -96,7 +96,7 @@ pub fn get_target_parent_chain_block_hash(
     input: &ValidationInput,
     out_ptr: GuestPtr,
 ) -> Result<(), WavmioError> {
-    mem.write_slice(out_ptr, &input.target_block_hash);
+    mem.write_slice(out_ptr, &input.target_parent_chain_block_hash);
     Ok(())
 }
 

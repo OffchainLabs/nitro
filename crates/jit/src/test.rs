@@ -1297,7 +1297,7 @@ fn jit_serves_the_parent_chain_inputs() -> Result<()> {
     let mut mel_config_address = [0u8; 32];
     mel_config_address[12..].fill(0x70);
     let input = ValidationInput {
-        target_block_hash: [0x71; 32],
+        target_parent_chain_block_hash: [0x71; 32],
         mel_config_address,
         ..Default::default()
     };
