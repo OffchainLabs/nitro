@@ -1802,17 +1802,18 @@ where
             && !hooks.is_eth_call
         {
             let spec = spec_id_by_arbos_version(self.arb_ctx.arbos_version);
-            let intrinsic_gas = calculate_initial_tx_gas_for_tx(tx_env.clone(), spec).initial_gas;
+            let intrinsic_gas = calculate_initial_tx_gas_for_tx(&tx_env, spec).initial_gas;
             let gas_after_intrinsic = tx_gas_limit.saturating_sub(intrinsic_gas);
             let gas_after_poster = gas_after_intrinsic.saturating_sub(poster_gas);
 
-            let max_compute = if hooks.arbos_version < ARBOS_VERSION_50 {
-                hooks.per_block_gas_limit
+            let (configured_limit, already_charged) = if hooks.arbos_version < ARBOS_VERSION_50 {
+                (hooks.per_block_gas_limit, 0)
             } else {
-                hooks.per_tx_gas_limit.saturating_sub(intrinsic_gas)
+                (hooks.per_tx_gas_limit, intrinsic_gas)
             };
+            let max_compute = configured_limit.saturating_sub(already_charged);
 
-            if max_compute > 0 && gas_after_poster > max_compute {
+            if configured_limit > 0 && gas_after_poster > max_compute {
                 compute_hold_gas = gas_after_poster - max_compute;
                 hooks.tx_proc.compute_hold_gas = compute_hold_gas;
             }
@@ -1903,7 +1904,7 @@ where
                         // gasUsed = intrinsic + adjustedGas + posterGas.
                         let spec = spec_id_by_arbos_version(self.arb_ctx.arbos_version);
                         let intrinsic_gas =
-                            calculate_initial_tx_gas_for_tx(tx_env.clone(), spec).initial_gas;
+                            calculate_initial_tx_gas_for_tx(&tx_env, spec).initial_gas;
                         let gas_used = intrinsic_gas
                             .saturating_add(gas_to_consume)
                             .saturating_add(poster_gas);

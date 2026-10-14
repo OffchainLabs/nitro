@@ -13,6 +13,7 @@ use alloy_primitives::{Address, B256, Bytes, TxKind, U256, address, keccak256};
 use arb_evm::config::ArbEvmConfig;
 use arb_primitives::ArbTransactionSigned;
 use arb_test_utils::{ArbosHarness, EmptyDb};
+use arbos::{arbos_state::ArbosState, burn::SystemBurner};
 use reth_chainspec::ChainSpec;
 use reth_evm::EvmEnv;
 use revm::{
@@ -149,14 +150,22 @@ pub fn nonce_of(state: &mut State<EmptyDb>, addr: Address) -> u64 {
 
 pub fn set_per_block_gas_limit(state: &mut State<EmptyDb>, limit: u64) {
     let arb_state =
-        arbos::arbos_state::ArbosState::open(state, arbos::burn::SystemBurner::new(None, false))
-            .expect("open arbos state");
-    // SAFETY: re-borrow the backing state to write the gas limit.
-    let backend = unsafe { arb_state.backing_storage.state_mut() };
+        ArbosState::open(state, SystemBurner::new(None, false)).expect("open arbos state");
+    let mut backend = arb_state.backing_storage.clone();
     arb_state
         .l2_pricing_state
-        .set_max_per_block_gas_limit(backend, limit)
+        .set_max_per_block_gas_limit(&mut backend, limit)
         .expect("set per-block gas limit");
+}
+
+pub fn set_per_tx_gas_limit(state: &mut State<EmptyDb>, limit: u64) {
+    let arb_state =
+        ArbosState::open(state, SystemBurner::new(None, false)).expect("open arbos state");
+    let mut backend = arb_state.backing_storage.clone();
+    arb_state
+        .l2_pricing_state
+        .set_max_per_tx_gas_limit(&mut backend, limit)
+        .expect("set per-tx gas limit");
 }
 
 pub fn sign_legacy(
