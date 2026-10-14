@@ -241,7 +241,7 @@ all: build build-replay-env test-gen-proofs
 	@touch .make/all
 
 .PHONY: build ## Build Nitro binaries.
-build: $(patsubst %,$(output_root)/bin/%, nitro deploy relay daprovider anytrustserver autonomous-auctioneer bidder-client anytrusttool blobtool el-proxy mockexternalsigner seq-coordinator-invalidate nitro-val seq-coordinator-manager dbconv genesis-generator transaction-filterer filtering-report stylus-raw-deploycode transaction-feed-client)
+build: $(patsubst %,$(output_root)/bin/%, nitro relay daprovider anytrustserver autonomous-auctioneer bidder-client anytrusttool blobtool el-proxy mockexternalsigner seq-coordinator-invalidate nitro-val seq-coordinator-manager dbconv genesis-generator transaction-filterer filtering-report stylus-raw-deploycode transaction-feed-client)
 	@printf $(done)
 
 .PHONY: build-node-deps ## Build dependencies needed by Nitro node binaries.
@@ -255,7 +255,7 @@ test-go-deps: \
 	$(stylus_test_wasms) \
 	$(arbitrator_stylus_lib) \
 	$(arbitrator_generated_header) \
-	$(patsubst %,$(arbitrator_cases)/%.wasm, global-state read-inboxmsg-10 global-state-wrapper const errored parent-chain-inputs parent-chain-inputs-wrapper)
+	$(patsubst %,$(arbitrator_cases)/%.wasm, global-state read-inboxmsg-10 global-state-wrapper const errored parent-chain-inputs-wavmio)
 
 .PHONY: build-upstream-geth ## Install the per-fork upstream geth binaries used to run external L1
 build-upstream-geth: $(upstream_geth_binaries)
@@ -433,9 +433,6 @@ $(output_root)/bin/l1-%/geth: $(DEP_PREDICATE) l1-forks.json
 
 $(output_root)/bin/nitro: $(DEP_PREDICATE) build-node-deps
 	go build $(GOLANG_PARAMS) -o $@ "$(CURDIR)/cmd/nitro"
-
-$(output_root)/bin/deploy: $(DEP_PREDICATE) build-node-deps
-	go build $(GOLANG_PARAMS) -o $@ "$(CURDIR)/cmd/deploy"
 
 $(output_root)/bin/relay: $(DEP_PREDICATE) build-node-deps
 	go build $(GOLANG_PARAMS) -o $@ "$(CURDIR)/cmd/relay"
@@ -713,8 +710,9 @@ contracts/test/prover/proofs/read-inboxmsg-10.json:
 contracts/test/prover/proofs/global-state.json:
 	echo "[]" > $@
 
-# 0x8033 is not in the one-step prover yet (BLK-435).
-contracts/test/prover/proofs/parent-chain-inputs.json:
+# TODO(NIT-5831): generate real proofs once the OSP serves 0x8033. The case
+# needs wasi_stub and host_io linked, like the rust-%.json rule above.
+contracts/test/prover/proofs/parent-chain-inputs-wavmio.json:
 	echo "[]" > $@
 
 contracts/test/prover/proofs/forward-test.json: $(arbitrator_cases)/forward-test.wasm $(arbitrator_tests_forward_deps) $(prover_bin)

@@ -22,6 +22,7 @@ mod mock;
 mod registry;
 
 pub use mock::MockDaReader;
+pub use nitro_arbutil::PreimageType;
 pub use registry::{DaReaderRegistry, DaReaderSource};
 
 /// Something went wrong while reading from the DA provider.
@@ -30,9 +31,6 @@ pub enum DaError {
     /// A base64-encoded byte field in the response could not be decoded.
     #[error(transparent)]
     Base64(#[from] base64::DecodeError),
-    /// The provider returned a preimage type this client doesn't recognise.
-    #[error("unknown preimage type: {0}")]
-    UnknownPreimageType(u8),
     /// The sequencer message isn't in the shape the DA provider registered for
     /// its header byte expects, so no payload can be recovered from it.
     ///
@@ -64,33 +62,6 @@ impl DaError {
 
 /// Return type of [`DaReader`].
 pub type Result<T, E = DaError> = std::result::Result<T, E>;
-
-/// Identifies the hashing scheme a preimage is keyed under.
-///
-/// Mirrors Nitro's `arbutil.PreimageType`. The variant discriminants are the
-/// on-the-wire values.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[repr(u8)]
-pub enum PreimageType {
-    Keccak256 = 0,
-    Sha2_256 = 1,
-    EthVersionedHash = 2,
-    DaCertificate = 3,
-}
-
-impl TryFrom<u8> for PreimageType {
-    type Error = DaError;
-
-    fn try_from(value: u8) -> Result<Self> {
-        match value {
-            0 => Ok(Self::Keccak256),
-            1 => Ok(Self::Sha2_256),
-            2 => Ok(Self::EthVersionedHash),
-            3 => Ok(Self::DaCertificate),
-            other => Err(DaError::UnknownPreimageType(other)),
-        }
-    }
-}
 
 pub type Payload = Vec<u8>;
 pub type Preimages = HashMap<PreimageType, HashMap<B256, Vec<u8>>>;

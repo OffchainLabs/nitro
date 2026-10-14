@@ -158,7 +158,7 @@ func stepJob(name, cond, run string, enabled map[string]bool) (job ciJob, ok boo
 		case "$COVER", "--no-rerun", "--consensus_execution_in_same_process_use_rpc":
 		case "--race":
 			race = true
-		case "--tags", "--packages", "--timeout", "--coverprofile", "--junitfile":
+		case "--tags", "--packages", "--timeout", "--coverprofile", "--junitfile", "--test_redis":
 			_, err = value()
 		case "--systest-args":
 			v, err = value()

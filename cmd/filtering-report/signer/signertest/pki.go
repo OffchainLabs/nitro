@@ -27,7 +27,7 @@ type PKI struct {
 	CAPriv ed25519.PrivateKey
 }
 
-func NewPKI(t *testing.T) *PKI {
+func NewPKI(t testing.TB) *PKI {
 	t.Helper()
 	caPub, caPriv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -73,7 +73,7 @@ func DefaultLeafOptions(uri string) LeafOptions {
 	}
 }
 
-func (p *PKI) IssueLeaf(t *testing.T, opts LeafOptions) (priv ed25519.PrivateKey, leafDER []byte) {
+func (p *PKI) IssueLeaf(t testing.TB, opts LeafOptions) (priv ed25519.PrivateKey, leafDER []byte) {
 	t.Helper()
 	leafPub, leafPriv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -98,7 +98,7 @@ func (p *PKI) IssueLeaf(t *testing.T, opts LeafOptions) (priv ed25519.PrivateKey
 	return leafPriv, leafDER
 }
 
-func EncodePEMBundle(t *testing.T, priv ed25519.PrivateKey, leafDER []byte) (keyPEM, certPEM []byte) {
+func EncodePEMBundle(t testing.TB, priv ed25519.PrivateKey, leafDER []byte) (keyPEM, certPEM []byte) {
 	t.Helper()
 	keyDER, err := x509.MarshalPKCS8PrivateKey(priv)
 	if err != nil {
@@ -109,7 +109,7 @@ func EncodePEMBundle(t *testing.T, priv ed25519.PrivateKey, leafDER []byte) (key
 	return keyPEM, certPEM
 }
 
-func WriteCombinedPEM(t *testing.T, dir string, priv ed25519.PrivateKey, leafDER []byte) string {
+func WriteCombinedPEM(t testing.TB, dir string, priv ed25519.PrivateKey, leafDER []byte) string {
 	t.Helper()
 	keyPEM, certPEM := EncodePEMBundle(t, priv, leafDER)
 	path := filepath.Join(dir, "combined.pem")
@@ -119,7 +119,7 @@ func WriteCombinedPEM(t *testing.T, dir string, priv ed25519.PrivateKey, leafDER
 	return path
 }
 
-func WriteCAPEMFile(t *testing.T, dir string, caPEM []byte) string {
+func WriteCAPEMFile(t testing.TB, dir string, caPEM []byte) string {
 	t.Helper()
 	path := filepath.Join(dir, "ca.pem")
 	if err := os.WriteFile(path, caPEM, 0o600); err != nil {
@@ -128,7 +128,7 @@ func WriteCAPEMFile(t *testing.T, dir string, caPEM []byte) string {
 	return path
 }
 
-func SigningFixture(t *testing.T, opts LeafOptions) (pemPath, caPath string) {
+func SigningFixture(t testing.TB, opts LeafOptions) (pemPath, caPath string) {
 	t.Helper()
 	pki := NewPKI(t)
 	leafPriv, leafDER := pki.IssueLeaf(t, opts)
@@ -141,7 +141,7 @@ type SigningPair struct {
 	Verifier *Verifier
 }
 
-func NewSigningPair(t *testing.T) *SigningPair {
+func NewSigningPair(t testing.TB) *SigningPair {
 	t.Helper()
 	leaf := DefaultLeafOptions(DefaultTestSAN)
 	pemPath, caPath := SigningFixture(t, leaf)
