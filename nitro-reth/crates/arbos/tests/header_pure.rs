@@ -7,12 +7,10 @@ use alloy_primitives::{Address, B64, B256, Bloom, U256};
 use arb_storage::ARBOS_STATE_ADDRESS;
 use arbos::{
     header::{
-        ArbHeaderInfo, ExecutionOutcome, ParentBlock, block_send_root,
-        compute_arbos_mixhash, derive_arb_header_info, derive_next_block,
-        extract_arbos_version_from_mix_hash, extract_l1_block_number_from_mix_hash,
-        extract_send_count_from_mix_hash, extract_send_root_from_header_extra, finalize_header,
-        merkle_root_from_partials, provisional_header, read_arbos_version, read_l2_base_fee,
-        read_l2_per_block_gas_limit, read_storage_hash, read_storage_u64_be,
+        ArbHeaderInfo, ExecutionOutcome, ParentBlock, block_send_root, compute_arbos_mixhash,
+        derive_arb_header_info, derive_next_block, extract_arbos_version_from_mix_hash,
+        extract_l1_block_number_from_mix_hash, extract_send_count_from_mix_hash, finalize_header,
+        provisional_header, read_l2_base_fee, read_l2_per_block_gas_limit,
     },
     types::L1IncomingMessageHeader,
 };
@@ -63,23 +61,6 @@ fn mixhash_old_arbos_version_9_ignores_collect_tips_flag() {
 }
 
 #[test]
-fn extract_send_root_shorter_than_32_returns_zero() {
-    assert_eq!(extract_send_root_from_header_extra(&[]), B256::ZERO);
-    assert_eq!(extract_send_root_from_header_extra(&[0xFF; 31]), B256::ZERO);
-}
-
-#[test]
-fn extract_send_root_uses_first_32_bytes_only() {
-    let mut extra = vec![0u8; 64];
-    extra[0..32].copy_from_slice(&[0xAB; 32]);
-    extra[32..64].copy_from_slice(&[0xCD; 32]);
-    assert_eq!(
-        extract_send_root_from_header_extra(&extra),
-        B256::repeat_byte(0xAB)
-    );
-}
-
-#[test]
 fn compute_mix_hash_via_arb_header_info() {
     let info = ArbHeaderInfo {
         send_root: B256::ZERO,
@@ -117,48 +98,6 @@ impl MockStorage {
     ) -> impl Fn(Address, B256) -> Result<Option<U256>, std::convert::Infallible> + '_ {
         |addr, slot| Ok(self.map.borrow().get(&(addr, slot)).copied())
     }
-}
-
-#[test]
-fn read_storage_u64_be_returns_last_8_bytes() {
-    let s = MockStorage::default();
-    let addr = Address::ZERO;
-    let slot = B256::ZERO;
-    s.set(addr, slot, U256::from(0x1234567890ABCDEFu64));
-    assert_eq!(
-        read_storage_u64_be(&s.reader(), addr, slot).unwrap(),
-        Some(0x1234567890ABCDEF)
-    );
-}
-
-#[test]
-fn read_storage_u64_be_returns_none_if_unset() {
-    let s = MockStorage::default();
-    assert_eq!(
-        read_storage_u64_be(&s.reader(), Address::ZERO, B256::ZERO).unwrap(),
-        None
-    );
-}
-
-#[test]
-fn read_storage_hash_converts_u256_to_b256() {
-    let s = MockStorage::default();
-    let addr = Address::ZERO;
-    let slot = B256::ZERO;
-    s.set(addr, slot, U256::from_be_slice(&[0xAA; 32]));
-    assert_eq!(
-        read_storage_hash(&s.reader(), addr, slot).unwrap(),
-        Some(B256::repeat_byte(0xAA))
-    );
-}
-
-#[test]
-fn merkle_root_size_zero_is_zero_hash() {
-    let s = MockStorage::default();
-    assert_eq!(
-        merkle_root_from_partials(&s.reader(), Address::ZERO, &[], 0).unwrap(),
-        Some(B256::ZERO)
-    );
 }
 
 #[test]
@@ -226,21 +165,11 @@ fn header_reads_propagate_backing_store_errors() {
     // A backing-store failure must propagate, never be swallowed into a
     // default/None that would read as a wrong (zero) header field.
     let failing = |_a: Address, _s: B256| -> Result<Option<U256>, &'static str> { Err("db down") };
-    assert_eq!(
-        read_storage_u64_be(&failing, Address::ZERO, B256::ZERO),
-        Err("db down")
-    );
     assert_eq!(read_l2_base_fee(&failing), Err("db down"));
     assert_eq!(
         derive_arb_header_info(&failing, arbos::l1_pricing::BATCH_POSTER_ADDRESS).err(),
         Some("db down")
     );
-}
-
-#[test]
-fn read_arbos_version_returns_none_when_missing() {
-    let s = MockStorage::default();
-    assert_eq!(read_arbos_version(&s.reader()).unwrap(), None);
 }
 
 #[test]

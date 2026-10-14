@@ -3,6 +3,7 @@
 use alloy_consensus::{EMPTY_OMMER_ROOT_HASH, Header};
 use alloy_primitives::{Address, B64, B256, Bloom, U256, keccak256};
 use arb_storage::ARBOS_STATE_ADDRESS;
+
 use crate::{internal_tx::recorded_l1_block_number, types::L1IncomingMessageHeader};
 
 #[derive(Debug, Clone, Default)]
@@ -43,7 +44,7 @@ pub fn compute_arbos_mixhash(
 }
 
 /// Extract the send root from the first 32 bytes of header extra_data.
-pub fn extract_send_root_from_header_extra(extra: &[u8]) -> B256 {
+fn extract_send_root_from_header_extra(extra: &[u8]) -> B256 {
     if extra.len() >= 32 {
         B256::from_slice(&extra[..32])
     } else {
@@ -177,7 +178,7 @@ fn calc_num_partials(size: u64) -> u64 {
 /// `read_slot` returns `Ok(None)` for an absent (zero) slot and `Err` for a
 /// backing-store failure; the error propagates so a failed read never silently
 /// reads as zero.
-pub fn read_storage_u64_be<E, F: Fn(Address, B256) -> Result<Option<U256>, E>>(
+fn read_storage_u64_be<E, F: Fn(Address, B256) -> Result<Option<U256>, E>>(
     read_slot: &F,
     addr: Address,
     slot: B256,
@@ -192,7 +193,7 @@ pub fn read_storage_u64_be<E, F: Fn(Address, B256) -> Result<Option<U256>, E>>(
 }
 
 /// Read a B256 hash from storage at a given slot.
-pub fn read_storage_hash<E, F: Fn(Address, B256) -> Result<Option<U256>, E>>(
+fn read_storage_hash<E, F: Fn(Address, B256) -> Result<Option<U256>, E>>(
     read_slot: &F,
     addr: Address,
     slot: B256,
@@ -204,7 +205,7 @@ pub fn read_storage_hash<E, F: Fn(Address, B256) -> Result<Option<U256>, E>>(
 }
 
 /// Compute the Merkle root from partials stored in state.
-pub fn merkle_root_from_partials<E, F: Fn(Address, B256) -> Result<Option<U256>, E>>(
+fn merkle_root_from_partials<E, F: Fn(Address, B256) -> Result<Option<U256>, E>>(
     read_slot: &F,
     addr: Address,
     send_merkle_storage_key: &[u8],
@@ -282,16 +283,6 @@ pub fn derive_arb_header_info<E, F: Fn(Address, B256) -> Result<Option<U256>, E>
         arbos_format_version: arbos_version,
         collect_tips,
     }))
-}
-
-/// Read ArbOS version from storage.
-pub fn read_arbos_version<E, F: Fn(Address, B256) -> Result<Option<U256>, E>>(
-    read_slot: &F,
-) -> Result<Option<u64>, E> {
-    let addr = ARBOS_STATE_ADDRESS;
-    let root_storage_key: &[u8] = &[];
-    let version_slot = storage_key_map(root_storage_key, uint_to_hash_u64_be(0));
-    read_storage_u64_be(read_slot, addr, version_slot)
 }
 
 /// Read the L2 per-block gas limit from storage.
