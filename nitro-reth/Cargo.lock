@@ -1614,6 +1614,7 @@ dependencies = [
  "alloy-primitives",
  "arb-node",
  "arb-primitives",
+ "arb-storage",
  "arbos",
  "arbos-types",
  "axum",
