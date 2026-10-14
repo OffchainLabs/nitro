@@ -72,7 +72,6 @@ import (
 	"github.com/offchainlabs/nitro/daprovider/data_streaming"
 	"github.com/offchainlabs/nitro/daprovider/referenceda"
 	dapserver "github.com/offchainlabs/nitro/daprovider/server"
-	"github.com/offchainlabs/nitro/deploy"
 	"github.com/offchainlabs/nitro/execution"
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/execution/gethexec/eventfilter"
@@ -355,7 +354,6 @@ func ExecConfigDefaultTest(t *testing.T, stateScheme string) *gethexec.Config {
 
 // DeployConfig contains options for deployOnParentChain
 type DeployConfig struct {
-	DeployBold                 bool
 	DeployReferenceDAContracts bool
 	DelayBufferThreshold       uint64
 	// GenesisAssertionState, when set, replaces the empty genesis assertion the
@@ -380,33 +378,31 @@ type NodeBuilder struct {
 	l2StackConfig *node.Config
 	valnodeConfig *valnode.Config
 	l3Config      *NitroConfig
-	deployBold    bool
 	parallelise   bool
 	L1Info        info
 	L2Info        info
 	L3Info        info
 
 	// L1, L2, L3 Node parameters
-	dataDir                     string
-	isSequencer                 bool
-	takeOwnership               bool
-	withL1                      bool
-	defaultStateScheme          string
-	addresses                   *chaininfo.RollupAddresses
-	l3Addresses                 *chaininfo.RollupAddresses
-	initMessage                 *arbostypes.ParsedInitMessage
-	l3InitMessage               *arbostypes.ParsedInitMessage
-	withProdConfirmPeriodBlocks bool
-	delayBufferThreshold        uint64
-	genesisAssertionState       *rollupgen.AssertionState
-	genesisInboxCount           *big.Int
-	withL1ClientWrapper         bool
-	deployReferenceDAContracts  bool
-	withReferenceDAProvider     bool
-	externalL1GenesisOverrides  map[string]interface{}
-	TrieNoAsyncFlush            bool
-	NoHistoryIndexDelay         bool
-	WithPrestateTracerChecks    bool
+	dataDir                    string
+	isSequencer                bool
+	takeOwnership              bool
+	withL1                     bool
+	defaultStateScheme         string
+	addresses                  *chaininfo.RollupAddresses
+	l3Addresses                *chaininfo.RollupAddresses
+	initMessage                *arbostypes.ParsedInitMessage
+	l3InitMessage              *arbostypes.ParsedInitMessage
+	delayBufferThreshold       uint64
+	genesisAssertionState      *rollupgen.AssertionState
+	genesisInboxCount          *big.Int
+	withL1ClientWrapper        bool
+	deployReferenceDAContracts bool
+	withReferenceDAProvider    bool
+	externalL1GenesisOverrides map[string]interface{}
+	TrieNoAsyncFlush           bool
+	NoHistoryIndexDelay        bool
+	WithPrestateTracerChecks   bool
 
 	// ReferenceDA server (created if withReferenceDAProvider is true)
 	referenceDAServer *http.Server
@@ -426,8 +422,7 @@ type NitroConfig struct {
 	stackConfig   *node.Config
 	valnodeConfig *valnode.Config
 
-	withProdConfirmPeriodBlocks bool
-	isSequencer                 bool
+	isSequencer bool
 }
 
 func L3NitroConfigDefaultTest(t *testing.T) *NitroConfig {
@@ -461,8 +456,7 @@ func L3NitroConfigDefaultTest(t *testing.T) *NitroConfig {
 		stackConfig:   testhelpers.CreateStackConfigForTest(t.TempDir()),
 		valnodeConfig: &valnodeConfig,
 
-		withProdConfirmPeriodBlocks: false,
-		isSequencer:                 true,
+		isSequencer: true,
 	}
 }
 
@@ -475,7 +469,6 @@ func (b *NodeBuilder) DefaultConfig(t *testing.T, withL1 bool) *NodeBuilder {
 	// most used values across current tests are set here as default
 	b.withL1 = withL1
 	b.parallelise = true
-	b.deployBold = true
 	b.takeOwnership = true
 	if withL1 {
 		b.isSequencer = true
@@ -545,18 +538,8 @@ func (b *NodeBuilder) WithArbOSInit(arbOSInit *params.ArbOSInit) *NodeBuilder {
 	return b
 }
 
-func (b *NodeBuilder) WithProdConfirmPeriodBlocks() *NodeBuilder {
-	b.withProdConfirmPeriodBlocks = true
-	return b
-}
-
 func (b *NodeBuilder) WithNoHistoryIndexDelay() *NodeBuilder {
 	b.NoHistoryIndexDelay = true
-	return b
-}
-
-func (b *NodeBuilder) WithPreBoldDeployment() *NodeBuilder {
-	b.deployBold = false
 	return b
 }
 
@@ -955,22 +938,19 @@ func (b *NodeBuilder) BuildL1(t *testing.T) {
 	locator, err := server_common.NewMachineLocator(b.valnodeConfig.Wasm.RootPath)
 	Require(t, err)
 	deployConfig := DeployConfig{
-		DeployBold:                 b.deployBold,
 		DeployReferenceDAContracts: b.deployReferenceDAContracts,
 		DelayBufferThreshold:       b.delayBufferThreshold,
 		GenesisAssertionState:      b.genesisAssertionState,
 		GenesisInboxCount:          b.genesisInboxCount,
 	}
-	t.Logf("BuildL1 deployConfig: DeployBold=%v, DeployReferenceDAContracts=%v", deployConfig.DeployBold, deployConfig.DeployReferenceDAContracts)
+	t.Logf("BuildL1 deployConfig: DeployReferenceDAContracts=%v", deployConfig.DeployReferenceDAContracts)
 	b.addresses, b.initMessage = deployOnParentChain(
 		t,
 		b.ctx,
 		b.L1Info,
 		b.L1.Client,
-		&headerreader.TestConfig,
 		b.chainConfig,
 		locator.LatestWasmModuleRoot(),
-		b.withProdConfirmPeriodBlocks,
 		true,
 		deployConfig,
 	)
@@ -1081,10 +1061,7 @@ func (b *NodeBuilder) BuildL3OnL2(t *testing.T) func() {
 	locator, err := server_common.NewMachineLocator(b.l3Config.valnodeConfig.Wasm.RootPath)
 	Require(t, err)
 
-	parentChainReaderConfig := headerreader.TestConfig
-	parentChainReaderConfig.Dangerous.WaitForTxApprovalSafePoll = 0
 	deployConfig := DeployConfig{
-		DeployBold:                 b.deployBold,
 		DeployReferenceDAContracts: false, // L3 doesn't need ReferenceDA
 		DelayBufferThreshold:       0,
 		GenesisAssertionState:      b.genesisAssertionState,
@@ -1095,10 +1072,8 @@ func (b *NodeBuilder) BuildL3OnL2(t *testing.T) func() {
 		b.ctx,
 		b.L2Info,
 		b.L2.Client,
-		&parentChainReaderConfig,
 		b.l3Config.chainConfig,
 		locator.LatestWasmModuleRoot(),
-		b.l3Config.withProdConfirmPeriodBlocks,
 		false,
 		deployConfig,
 	)
@@ -1269,7 +1244,7 @@ func (b *NodeBuilder) BuildL2(t *testing.T) func() {
 	b.L2.ConsensusConfigFetcher = consensusConfigFetcher
 
 	// Give the node an init message
-	err = b.L2.ConsensusNode.TxStreamer.AddFakeInitMessage()
+	err = b.L2.ConsensusNode.TxStreamer.AddFakeInitMessage(b.ctx)
 	Require(t, err)
 
 	cleanup, err := execution_consensus.InitAndStartExecutionAndConsensusNodes(b.ctx, b.L2.Stack, execNode, b.L2.ConsensusNode)
@@ -2003,10 +1978,8 @@ func deployOnParentChain(
 	ctx context.Context,
 	parentChainInfo info,
 	parentChainClient *ethclient.Client,
-	parentChainReaderConfig *headerreader.Config,
 	chainConfig *params.ChainConfig,
 	wasmModuleRoot common.Hash,
-	prodConfirmPeriodBlocks bool,
 	chainSupportsBlobs bool,
 	deployConfig DeployConfig,
 ) (*chaininfo.RollupAddresses, *arbostypes.ParsedInitMessage) {
@@ -2031,25 +2004,15 @@ func deployOnParentChain(
 	serializedChainConfig, err := json.Marshal(chainConfig)
 	Require(t, err)
 
-	arbSys, _ := precompilesgen.NewArbSys(types.ArbSysAddress, parentChainClient)
-	parentChainReader, err := headerreader.New(ctx, parentChainClient, func() *headerreader.Config { return parentChainReaderConfig }, arbSys)
-	Require(t, err)
-	parentChainReader.Start(ctx)
-	defer parentChainReader.StopAndWait()
-
-	nativeToken := common.Address{}
-	maxDataSize := big.NewInt(117964)
-
-	// Deploy ReferenceDA contracts if enabled (needed for both BOLD and legacy)
 	if deployConfig.DeployReferenceDAContracts {
 		t.Logf("Deploying ReferenceDA contracts (deployConfig.DeployReferenceDAContracts = true)")
 		// Deploy ReferenceDAProofValidator with trusted signers
 		// Using Sequencer as the trusted signer since it's the one signing certificates
 		trustedSigners := []common.Address{parentChainInfo.GetAddress("Sequencer")}
 		refDAValidatorAddr, tx, _, err := localgen.DeployReferenceDAProofValidator(
-			&parentChainTransactionOpts, parentChainReader.Client(), trustedSigners)
+			&parentChainTransactionOpts, parentChainClient, trustedSigners)
 		Require(t, err)
-		_, err = EnsureTxSucceeded(ctx, parentChainReader.Client(), tx)
+		_, err = EnsureTxSucceeded(ctx, parentChainClient, tx)
 		Require(t, err)
 
 		// Store the validator address in parentChainInfo
@@ -2057,119 +2020,100 @@ func deployOnParentChain(
 		t.Logf("Set ReferenceDAProofValidator contract address: %s", refDAValidatorAddr.Hex())
 	}
 
-	var addresses *chaininfo.RollupAddresses
-	if deployConfig.DeployBold {
-		stakeToken, tx, _, err := localgen.DeployTestWETH9(
-			&parentChainTransactionOpts,
-			parentChainReader.Client(),
-			"Weth",
-			"WETH",
-		)
-		Require(t, err)
-		_, err = EnsureTxSucceeded(ctx, parentChainReader.Client(), tx)
-		Require(t, err)
-		miniStakeValues := []*big.Int{big.NewInt(5), big.NewInt(4), big.NewInt(3), big.NewInt(2), big.NewInt(1)}
-		genesisExecutionState := rollupgen.AssertionState{
-			GlobalState:    rollupgen.GlobalState{},
-			MachineStatus:  1, // Finished
-			EndHistoryRoot: [32]byte{},
-		}
-		genesisInboxCount := common.Big0
-		if deployConfig.GenesisAssertionState != nil {
-			genesisExecutionState = *deployConfig.GenesisAssertionState
-			genesisInboxCount = deployConfig.GenesisInboxCount
-		}
-		bufferConfig := rollupgen.BufferConfig{
-			Threshold:            deployConfig.DelayBufferThreshold, // number of blocks
-			Max:                  14400,                             // 2 days of blocks
-			ReplenishRateInBasis: 500,                               // 5%
-		}
-		cfg := rollupgen.Config{
-			MiniStakeValues:        miniStakeValues,
-			ConfirmPeriodBlocks:    120,
-			StakeToken:             stakeToken,
-			BaseStake:              big.NewInt(1),
-			WasmModuleRoot:         wasmModuleRoot,
-			Owner:                  parentChainTransactionOpts.From,
-			LoserStakeEscrow:       parentChainTransactionOpts.From,
-			MinimumAssertionPeriod: big.NewInt(75),
-			ValidatorAfkBlocks:     201600,
-			ChainId:                chainConfig.ChainID,
-			ChainConfig:            string(serializedChainConfig),
-			SequencerInboxMaxTimeVariation: rollupgen.ISequencerInboxMaxTimeVariation{
-				DelayBlocks:   big.NewInt(60 * 60 * 24 / 15),
-				FutureBlocks:  big.NewInt(12),
-				DelaySeconds:  big.NewInt(60 * 60 * 24),
-				FutureSeconds: big.NewInt(60 * 60),
-			},
-			LayerZeroBlockEdgeHeight:     new(big.Int).SetUint64(blockChallengeLeafHeight),
-			LayerZeroBigStepEdgeHeight:   new(big.Int).SetUint64(bigStepChallengeLeafHeight),
-			LayerZeroSmallStepEdgeHeight: new(big.Int).SetUint64(smallStepChallengeLeafHeight),
-			GenesisAssertionState:        genesisExecutionState,
-			GenesisInboxCount:            genesisInboxCount,
-			AnyTrustFastConfirmer:        common.Address{},
-			NumBigStepLevel:              3,
-			ChallengeGracePeriodBlocks:   3,
-			BufferConfig:                 bufferConfig,
-			DataCostEstimate:             big.NewInt(0),
-		}
-
-		// Deploy custom OSP for ReferenceDA if enabled
-		var customOspAddr common.Address
-		if deployConfig.DeployReferenceDAContracts {
-			refDAValidatorAddr := parentChainInfo.GetAddress("ReferenceDAProofValidator")
-			customOspAddr = deployCustomDAOSP(t, ctx, parentChainReader.Client(), &parentChainTransactionOpts, refDAValidatorAddr)
-			t.Logf("Deployed custom OneStepProofEntry at %s", customOspAddr.Hex())
-		}
-
-		parentReader := parentChainReader.Client()
-		rollupStackConfig := setup.RollupStackConfig{
-			UseMockBridge:          false,
-			UseMockOneStepProver:   false,
-			UseBlobs:               chainSupportsBlobs,
-			MinimumAssertionPeriod: 0,
-		}
-
-		if deployConfig.DeployReferenceDAContracts {
-			rollupStackConfig.CustomDAOsp = customOspAddr
-		}
-
-		boldAddresses, err := setup.DeployFullRollupStack(
-			ctx,
-			parentReader,
-			&parentChainTransactionOpts,
-			parentChainInfo.GetAddress("Sequencer"),
-			cfg,
-			rollupStackConfig,
-		)
-		Require(t, err)
-		addresses = &chaininfo.RollupAddresses{
-			Bridge:                 boldAddresses.Bridge,
-			Inbox:                  boldAddresses.Inbox,
-			SequencerInbox:         boldAddresses.SequencerInbox,
-			Rollup:                 boldAddresses.Rollup,
-			NativeToken:            nativeToken,
-			UpgradeExecutor:        boldAddresses.UpgradeExecutor,
-			ValidatorUtils:         boldAddresses.ValidatorUtils,
-			ValidatorWalletCreator: boldAddresses.ValidatorWalletCreator,
-			StakeToken:             stakeToken,
-			DeployedAt:             boldAddresses.DeployedAt,
-		}
-	} else {
-		addresses, err = deploy.DeployLegacyOnParentChain(
-			ctx,
-			parentChainReader,
-			&parentChainTransactionOpts,
-			[]common.Address{parentChainInfo.GetAddress("Sequencer")},
-			parentChainInfo.GetAddress("RollupOwner"),
-			0,
-			deploy.GenerateLegacyRollupConfig(prodConfirmPeriodBlocks, wasmModuleRoot, parentChainInfo.GetAddress("RollupOwner"), chainConfig, serializedChainConfig, common.Address{}),
-			nativeToken,
-			maxDataSize,
-			chainSupportsBlobs,
-		)
-	}
+	stakeToken, tx, _, err := localgen.DeployTestWETH9(
+		&parentChainTransactionOpts,
+		parentChainClient,
+		"Weth",
+		"WETH",
+	)
 	Require(t, err)
+	_, err = EnsureTxSucceeded(ctx, parentChainClient, tx)
+	Require(t, err)
+	miniStakeValues := []*big.Int{big.NewInt(5), big.NewInt(4), big.NewInt(3), big.NewInt(2), big.NewInt(1)}
+	genesisExecutionState := rollupgen.AssertionState{
+		GlobalState:    rollupgen.GlobalState{},
+		MachineStatus:  1, // Finished
+		EndHistoryRoot: [32]byte{},
+	}
+	genesisInboxCount := common.Big0
+	if deployConfig.GenesisAssertionState != nil {
+		genesisExecutionState = *deployConfig.GenesisAssertionState
+		genesisInboxCount = deployConfig.GenesisInboxCount
+	}
+	bufferConfig := rollupgen.BufferConfig{
+		Threshold:            deployConfig.DelayBufferThreshold, // number of blocks
+		Max:                  14400,                             // 2 days of blocks
+		ReplenishRateInBasis: 500,                               // 5%
+	}
+	cfg := rollupgen.Config{
+		MiniStakeValues:        miniStakeValues,
+		ConfirmPeriodBlocks:    120,
+		StakeToken:             stakeToken,
+		BaseStake:              big.NewInt(1),
+		WasmModuleRoot:         wasmModuleRoot,
+		Owner:                  parentChainTransactionOpts.From,
+		LoserStakeEscrow:       parentChainTransactionOpts.From,
+		MinimumAssertionPeriod: big.NewInt(75),
+		ValidatorAfkBlocks:     201600,
+		ChainId:                chainConfig.ChainID,
+		ChainConfig:            string(serializedChainConfig),
+		SequencerInboxMaxTimeVariation: rollupgen.ISequencerInboxMaxTimeVariation{
+			DelayBlocks:   big.NewInt(60 * 60 * 24 / 15),
+			FutureBlocks:  big.NewInt(12),
+			DelaySeconds:  big.NewInt(60 * 60 * 24),
+			FutureSeconds: big.NewInt(60 * 60),
+		},
+		LayerZeroBlockEdgeHeight:     new(big.Int).SetUint64(blockChallengeLeafHeight),
+		LayerZeroBigStepEdgeHeight:   new(big.Int).SetUint64(bigStepChallengeLeafHeight),
+		LayerZeroSmallStepEdgeHeight: new(big.Int).SetUint64(smallStepChallengeLeafHeight),
+		GenesisAssertionState:        genesisExecutionState,
+		GenesisInboxCount:            genesisInboxCount,
+		AnyTrustFastConfirmer:        common.Address{},
+		NumBigStepLevel:              3,
+		ChallengeGracePeriodBlocks:   3,
+		BufferConfig:                 bufferConfig,
+		DataCostEstimate:             big.NewInt(0),
+	}
+
+	// Deploy custom OSP for ReferenceDA if enabled
+	var customOspAddr common.Address
+	if deployConfig.DeployReferenceDAContracts {
+		refDAValidatorAddr := parentChainInfo.GetAddress("ReferenceDAProofValidator")
+		customOspAddr = deployCustomDAOSP(t, ctx, parentChainClient, &parentChainTransactionOpts, refDAValidatorAddr)
+		t.Logf("Deployed custom OneStepProofEntry at %s", customOspAddr.Hex())
+	}
+
+	rollupStackConfig := setup.RollupStackConfig{
+		UseMockBridge:          false,
+		UseMockOneStepProver:   false,
+		UseBlobs:               chainSupportsBlobs,
+		MinimumAssertionPeriod: 0,
+	}
+
+	if deployConfig.DeployReferenceDAContracts {
+		rollupStackConfig.CustomDAOsp = customOspAddr
+	}
+
+	boldAddresses, err := setup.DeployFullRollupStack(
+		ctx,
+		parentChainClient,
+		&parentChainTransactionOpts,
+		parentChainInfo.GetAddress("Sequencer"),
+		cfg,
+		rollupStackConfig,
+	)
+	Require(t, err)
+	addresses := &chaininfo.RollupAddresses{
+		Bridge:                 boldAddresses.Bridge,
+		Inbox:                  boldAddresses.Inbox,
+		SequencerInbox:         boldAddresses.SequencerInbox,
+		Rollup:                 boldAddresses.Rollup,
+		UpgradeExecutor:        boldAddresses.UpgradeExecutor,
+		ValidatorUtils:         boldAddresses.ValidatorUtils,
+		ValidatorWalletCreator: boldAddresses.ValidatorWalletCreator,
+		StakeToken:             stakeToken,
+		DeployedAt:             boldAddresses.DeployedAt,
+	}
 	parentChainInfo.SetContract("Bridge", addresses.Bridge)
 	parentChainInfo.SetContract("SequencerInbox", addresses.SequencerInbox)
 	parentChainInfo.SetContract("Inbox", addresses.Inbox)
@@ -2947,20 +2891,6 @@ func deployContractForwardError(
 	return crypto.CreateAddress(auth.From, nonce), nil
 }
 
-func sendContractCall(
-	t *testing.T, ctx context.Context, to common.Address, client *ethclient.Client, data []byte,
-) []byte {
-	t.Helper()
-	msg := ethereum.CallMsg{
-		To:    &to,
-		Value: big.NewInt(0),
-		Data:  data,
-	}
-	res, err := client.CallContract(ctx, msg, nil)
-	Require(t, err)
-	return res
-}
-
 func doUntil(t *testing.T, delay time.Duration, max int, lambda func() bool) {
 	t.Helper()
 	for i := 0; i < max; i++ {
@@ -2978,16 +2908,6 @@ func TestMain(m *testing.M) {
 	initTestCollection()
 	code := m.Run()
 	os.Exit(code)
-}
-
-func logParser[T any](t *testing.T, source string, name string) func(*types.Log) *T {
-	parser := arbosutil.NewLogParser[T](source, name)
-	return func(log *types.Log) *T {
-		t.Helper()
-		event, err := parser(log)
-		Require(t, err, "failed to parse log")
-		return event
-	}
 }
 
 // recordBlock writes a json file with all of the data needed to validate a block.

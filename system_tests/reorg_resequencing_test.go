@@ -75,7 +75,7 @@ func TestReorgResequencing(t *testing.T) {
 		L2msg: append(builder.L2Info.GetAddress("User4").Bytes(), arbmath.Uint64ToU256Bytes(params.Ether)...),
 	}
 	nextHeadMsgIdx := startHeadMsgIdx + 1
-	err = builder.L2.ConsensusNode.TxStreamer.AddMessages(nextHeadMsgIdx, true, []arbostypes.MessageWithMetadata{{
+	err = builder.L2.ConsensusNode.TxStreamer.AddMessages(ctx, nextHeadMsgIdx, true, []arbostypes.MessageWithMetadata{{
 		Message:             newMessage,
 		DelayedMessagesRead: prevMessage.DelayedMessagesRead + 1,
 	}}, nil)
@@ -140,7 +140,7 @@ func TestReorgRewritesChainTipRecordings(t *testing.T) {
 	}
 	err = builder.L2.ConsensusNode.TxStreamer.ReorgAt(reorgPos)
 	Require(t, err)
-	err = builder.L2.ConsensusNode.TxStreamer.AddMessages(reorgPos, true, []arbostypes.MessageWithMetadata{{
+	err = builder.L2.ConsensusNode.TxStreamer.AddMessages(ctx, reorgPos, true, []arbostypes.MessageWithMetadata{{
 		Message:             newMessage,
 		DelayedMessagesRead: prevMessage.DelayedMessagesRead + 1,
 	}}, nil)

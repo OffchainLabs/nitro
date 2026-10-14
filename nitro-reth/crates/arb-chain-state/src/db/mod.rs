@@ -6,6 +6,8 @@ mod error;
 #[cfg(test)]
 pub(crate) mod fixture;
 
+use std::cell::RefCell;
+
 use alloy_consensus::Header;
 use alloy_primitives::{Address, B256, Bytes, U256};
 use alloy_trie::{EMPTY_ROOT_HASH, TrieAccount};
@@ -35,8 +37,8 @@ pub struct BlockStateDb<R> {
     ancestors: Vec<B256>,
     /// Storage roots already walked to, so a second slot of the same account
     /// skips the state-trie walk. The state root never changes, so nothing
-    /// invalidates.
-    storage_roots: AddressMap<B256>,
+    /// invalidates; reads fill it, hence the cell.
+    storage_roots: RefCell<AddressMap<B256>>,
 }
 
 impl<R: PreimageResolver> BlockStateDb<R> {
@@ -44,13 +46,13 @@ impl<R: PreimageResolver> BlockStateDb<R> {
     ///
     /// Only the header is resolved: an account missing from the preimages
     /// fails the first read that needs it, not the open.
-    pub fn open(mut resolver: R, last_block_hash: B256) -> Result<Self, StorageReadError> {
-        let last_header = resolve_header(&mut resolver, last_block_hash)?;
+    pub fn open(resolver: R, last_block_hash: B256) -> Result<Self, StorageReadError> {
+        let last_header = resolve_header(&resolver, last_block_hash)?;
         Ok(Self {
             resolver,
             last_header,
             ancestors: vec![last_block_hash],
-            storage_roots: AddressMap::default(),
+            storage_roots: RefCell::default(),
         })
     }
 
@@ -74,11 +76,6 @@ impl<R: PreimageResolver> BlockStateDb<R> {
         &self.resolver
     }
 
-    /// The oracle, for a caller that drives it between reads.
-    pub fn resolver_mut(&mut self) -> &mut R {
-        &mut self.resolver
-    }
-
     /// Gives the oracle back, so a stateful one outlives the block.
     pub fn into_resolver(self) -> R {
         self.resolver
@@ -88,9 +85,9 @@ impl<R: PreimageResolver> BlockStateDb<R> {
     ///
     /// The plain-types twin of [`Database::basic`], for readers that are not
     /// revm. Remembers the storage root the leaf names.
-    pub fn account(&mut self, address: Address) -> Result<Option<TrieAccount>, StorageReadError> {
-        let leaf = trie_account_of(&mut self.resolver, self.last_header.state_root, address)?;
-        self.storage_roots.insert(
+    pub fn account(&self, address: Address) -> Result<Option<TrieAccount>, StorageReadError> {
+        let leaf = trie_account_of(&self.resolver, self.last_header.state_root, address)?;
+        self.storage_roots.borrow_mut().insert(
             address,
             leaf.as_ref()
                 .map_or(EMPTY_ROOT_HASH, |account| account.storage_root),
@@ -100,20 +97,20 @@ impl<R: PreimageResolver> BlockStateDb<R> {
 
     /// `address`'s storage root, walked once and remembered; the empty root
     /// if the account is absent.
-    pub fn storage_root(&mut self, address: Address) -> Result<B256, StorageReadError> {
-        if let Some(root) = self.storage_roots.get(&address) {
+    pub fn storage_root(&self, address: Address) -> Result<B256, StorageReadError> {
+        if let Some(root) = self.storage_roots.borrow().get(&address) {
             return Ok(*root);
         }
-        let root = storage_root_of(&mut self.resolver, self.last_header.state_root, address)?;
-        self.storage_roots.insert(address, root);
+        let root = storage_root_of(&self.resolver, self.last_header.state_root, address)?;
+        self.storage_roots.borrow_mut().insert(address, root);
         Ok(root)
     }
 
     /// The word at `slot`, zero when the slot or the whole account is proven
     /// absent. The plain-types twin of [`Database::storage`].
-    pub fn storage_at(&mut self, address: Address, slot: B256) -> Result<U256, StorageReadError> {
+    pub fn storage_at(&self, address: Address, slot: B256) -> Result<U256, StorageReadError> {
         let storage_root = self.storage_root(address)?;
-        storage_word(&mut self.resolver, address, storage_root, slot)
+        storage_word(&self.resolver, address, storage_root, slot)
     }
 }
 
@@ -185,7 +182,7 @@ impl<R: PreimageResolver> Database for BlockStateDb<R> {
                 .ancestors
                 .last()
                 .expect("open seeds the last block's hash");
-            let header = resolve_header(&mut self.resolver, oldest_known)?;
+            let header = resolve_header(&self.resolver, oldest_known)?;
             self.ancestors.push(header.parent_hash);
         }
         Ok(self.ancestors[steps])
@@ -283,17 +280,17 @@ mod tests {
         let probe = CountingResolver::new(preimages.clone());
         let mut probe_db = BlockStateDb::open(probe, last).unwrap();
         probe_db.storage(ALICE, SLOT_1.into()).unwrap();
-        let before = probe_db.resolver().calls;
+        let before = probe_db.resolver().calls();
         probe_db.storage(ALICE, SLOT_2.into()).unwrap();
-        let storage_walk = probe_db.resolver().calls - before;
+        let storage_walk = probe_db.resolver().calls() - before;
 
         let resolver = CountingResolver::new(preimages.clone());
         let mut db = BlockStateDb::open(resolver, last).unwrap();
         db.basic(ALICE).unwrap();
-        let before = db.resolver().calls;
+        let before = db.resolver().calls();
         db.storage(ALICE, SLOT_1.into()).unwrap();
         assert_eq!(
-            db.resolver().calls - before,
+            db.resolver().calls() - before,
             storage_walk,
             "storage after basic should walk only the storage trie"
         );
@@ -342,39 +339,14 @@ mod tests {
         );
     }
 
-    /// A replay runner reads the block through the database, then keeps
-    /// using the same oracle: the resolver must come back out with its state.
-    #[test]
-    fn the_resolver_comes_back_out_with_its_state() {
-        let (preimages, last) = recorded(9);
-        let mut db = BlockStateDb::open(CountingResolver::new(preimages), last).unwrap();
-        db.basic(ALICE).unwrap();
-        let read = db.resolver().calls;
-        assert!(read > 0, "the read went through the resolver");
-
-        // Lent out between reads, it is still the database's oracle.
-        db.resolver_mut()
-            .resolve_typed_preimage(PreimageType::Keccak256, last)
-            .unwrap();
-        assert_eq!(db.resolver().calls, read + 1);
-
-        let mut resolver = db.into_resolver();
-        assert_eq!(resolver.calls, read + 1, "taken back with its state");
-        let header = resolver
-            .resolve_typed_preimage(PreimageType::Keccak256, last)
-            .unwrap();
-        assert_eq!(keccak256(&header), last);
-        assert_eq!(resolver.calls, read + 2);
-    }
-
     #[test]
     fn code_by_hash_serves_empty_code_without_resolving() {
         let (preimages, last) = recorded(9);
         let resolver = CountingResolver::new(preimages.clone());
         let mut db = BlockStateDb::open(resolver, last).unwrap();
-        let before = db.resolver().calls;
+        let before = db.resolver().calls();
         assert_eq!(db.code_by_hash(KECCAK_EMPTY).unwrap(), Bytecode::new());
-        assert_eq!(db.resolver().calls, before);
+        assert_eq!(db.resolver().calls(), before);
     }
 
     #[test]
@@ -416,17 +388,17 @@ mod tests {
         let (preimages, [_, _, h9]) = recorded_chain();
         let resolver = CountingResolver::new(preimages.clone());
         let mut db = BlockStateDb::open(resolver, h9).unwrap();
-        let before = db.resolver().calls;
+        let before = db.resolver().calls();
         db.block_hash(7).unwrap();
         assert_eq!(
-            db.resolver().calls,
+            db.resolver().calls(),
             before + 2,
             "headers 9 and 8 give hashes 8 and 7"
         );
         db.block_hash(8).unwrap();
         db.block_hash(7).unwrap();
         assert_eq!(
-            db.resolver().calls,
+            db.resolver().calls(),
             before + 2,
             "served from the walked chain"
         );
@@ -466,7 +438,7 @@ mod tests {
         let mut db = BlockStateDb::open(resolver, last).unwrap();
 
         assert_eq!(db.block_hash(45).unwrap(), hash_of_45);
-        let walked = db.resolver().calls;
+        let walked = db.resolver().calls();
         // Block 44's hash is in header 45, but it is outside the window.
         assert_eq!(
             db.block_hash(44).unwrap_err(),
@@ -475,6 +447,6 @@ mod tests {
                 last_number: 300
             }
         );
-        assert_eq!(db.resolver().calls, walked, "rejected before walking");
+        assert_eq!(db.resolver().calls(), walked, "rejected before walking");
     }
 }

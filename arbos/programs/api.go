@@ -186,7 +186,7 @@ func newApiClosures(
 
 		evm.SetReturnData(ret)
 
-		cost := arbmath.SaturatingUAdd(baseCost, arbmath.SaturatingUSub(gas, returnGas.RegularGas))
+		cost := arbmath.SaturatingUAdd(baseCost, arbmath.SaturatingUSub(gas, returnGas.ExecutionGas))
 
 		return ret, cost, err
 	}
@@ -252,7 +252,7 @@ func newApiClosures(
 			res = nil // returnData is only provided in the revert case (opCreate)
 		}
 		evm.SetReturnData(res)
-		cost := arbmath.SaturatingUSub(startGas, returnGas.RegularGas+one64th) // user gets 1/64th back
+		cost := arbmath.SaturatingUSub(startGas, returnGas.ExecutionGas+one64th) // user gets 1/64th back
 		return addr, res, cost, nil
 	}
 	emitLog := func(topics []common.Hash, data []byte) error {

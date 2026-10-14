@@ -1,0 +1,93 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+
+package systest
+
+import (
+	"context"
+	"slices"
+	"testing"
+
+	"github.com/offchainlabs/nitro/arbnode"
+	"github.com/offchainlabs/nitro/util/redisutil"
+)
+
+func TestWithSeqCoordinatorPanics(t *testing.T) {
+	r, other := NewRedis(), NewRedis()
+	cases := []struct {
+		name string
+		fn   func(*builder)
+		want string
+	}{
+		{"nil Redis", func(b *builder) { WithSeqCoordinator(nil) }, "requires a non-nil Redis"},
+		{"switch to itself", func(b *builder) { WithSeqCoordinator(r, CoordinatorSwitchTo(r)) }, "needs a different Redis"},
+		{"applied twice", func(b *builder) { WithSeqCoordinator(r)(b); WithSeqCoordinator(other)(b) }, "WithSeqCoordinator applied twice"},
+		{"Redis also passed to WithPreBuild", func(b *builder) { WithPreBuild(r)(b); WithSeqCoordinator(r)(b) }, "WithPreBuild applied twice"},
+		{"switch target also passed to WithPreBuild", func(b *builder) {
+			WithSeqCoordinator(r, CoordinatorSwitchTo(other))(b)
+			WithPreBuild(other)(b)
+		}, "WithPreBuild applied twice"},
+		{"no parent chain", func(b *builder) { WithSeqCoordinator(r)(b); b.validate() }, "requires a parent chain"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			mustPanic(t, c.want, func() { c.fn(newBuilder()) })
+		})
+	}
+}
+
+func TestWithSeqCoordinatorReachesEveryCell(t *testing.T) {
+	r, next := NewRedis(), NewRedis()
+	b := newBuilder()
+	b.name = "X"
+	WithMultiNode(FollowerSequences())(b)
+	WithSeqCoordinator(r, CoordinatorSwitchTo(next))(b)
+	MatrixStateScheme(StateSchemeHash, StateSchemePath)(b)
+	b.validate()
+	for _, cell := range expandMatrix(b, scheduleParams{}) {
+		c := cell.overrides.coordinator
+		if c == nil || !slices.Equal([]preBuilder{c.redis, c.switchTo}, []preBuilder{r, next}) {
+			t.Fatalf("cell %q coordinator = %+v", cell.Spec.Name, c)
+		}
+		if !slices.Equal(cell.overrides.preBuilds, []preBuilder{r, next}) {
+			t.Fatalf("cell %q pre-builds = %v, want both instances", cell.Spec.Name, cell.overrides.preBuilds)
+		}
+	}
+}
+
+func TestCoordinatorMembersAreSequencingFollowers(t *testing.T) {
+	b := newBuilder()
+	WithMultiNode(FollowerSequences())(b)
+	WithMultiNode()(b)
+	WithMultiNode(FollowerSequences())(b)
+	got := coordinatorMembers(Spec{}, overrides{Followers: b.followers})
+	if want := []string{"l2", "follower", "follower3"}; !slices.Equal(got, want) {
+		t.Fatalf("members = %v, want %v", got, want)
+	}
+}
+
+func TestCoordinatorWritesPrioritiesAndJoins(t *testing.T) {
+	r, next := NewRedis(), NewRedis()
+	s := &PreBuildEnv{T: t, Ctx: t.Context()}
+	e := newEnv(t, context.Background(), Spec{})
+	e.preBuilt = map[any]any{r: StartRedis(s), next: StartRedis(s)}
+	c := &coordinatorSpec{redis: r, switchTo: next}
+
+	c.writePriorities(e, []string{"l2", "follower"})
+	for _, p := range []*PreBuild[*Redis]{r, next} {
+		got, err := p.Get(e).Client.Get(t.Context(), redisutil.PRIORITIES_KEY).Result()
+		if err != nil || got != "http://l2.invalid,http://follower.invalid" {
+			t.Fatalf("priorities = %q, %v", got, err)
+		}
+	}
+
+	cfg := arbnode.ConfigDefaultL1Test()
+	c.join(e, cfg, "follower")
+	sc := cfg.SeqCoordinator
+	if !sc.Enable || sc.RedisUrl != r.Get(e).URL || sc.NewRedisUrl != next.Get(e).URL || sc.MyUrl != "http://follower.invalid" {
+		t.Fatalf("SeqCoordinator = %+v", sc)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("joined config fails validation: %v", err)
+	}
+}

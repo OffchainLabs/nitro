@@ -109,6 +109,7 @@ reth-trie-common = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.
 reth-db = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-db-api = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-db-common = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
+reth-etl = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-rpc = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-rpc-api = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-rpc-builder = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
@@ -122,6 +123,7 @@ reth-execution-cache = { git = "https://github.com/paradigmxyz/reth.git", tag = 
 reth-payload-primitives = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-cli = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-cli-commands = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
+reth-cli-runner = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-cli-util = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-tracing = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-ethereum = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
@@ -140,7 +142,9 @@ reth-tokio-util = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0
 reth-prune = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-stages-api = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-stages = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
+reth-stages-types = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-static-file = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
+reth-static-file-types = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-config = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-trie-db = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-trie-parallel = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }

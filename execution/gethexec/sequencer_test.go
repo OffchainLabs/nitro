@@ -307,7 +307,7 @@ func TestCreateBlockRequeuesNeverAttemptedTxs(t *testing.T) {
 	}
 	orderer := newFIFOTxOrderer(newStubOrdererSequencer(item), ordererConfig, DefaultSequencerConfig.PollInterval)
 
-	statedb, err := engine.bc.StateAt(ordererConfig.latestHeader)
+	statedb, err := engine.bc.StateAt(ordererConfig.latestHeader.Root, ordererConfig.latestHeader.Number, ordererConfig.latestHeader.Time)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -354,7 +354,7 @@ func TestCreateBlockPanicFailsTxsInsteadOfRequeueing(t *testing.T) {
 	}
 	orderer := newFIFOTxOrderer(newStubOrdererSequencer(item), ordererConfig, DefaultSequencerConfig.PollInterval)
 
-	statedb, err := engine.bc.StateAt(ordererConfig.latestHeader)
+	statedb, err := engine.bc.StateAt(ordererConfig.latestHeader.Root, ordererConfig.latestHeader.Number, ordererConfig.latestHeader.Time)
 	if err != nil {
 		t.Fatal(err)
 	}

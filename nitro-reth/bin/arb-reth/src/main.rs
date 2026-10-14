@@ -15,6 +15,8 @@ pub unsafe extern "C" fn __rust_probestack() {}
 
 mod commands;
 
+use std::time::Duration;
+
 use arb_node::{
     ArbNode,
     args::RollupArgs,
@@ -24,14 +26,18 @@ use arb_node::{
     launcher::ArbEngineLauncher,
 };
 use clap::Parser;
+use commands::ClassicImportCommand;
 use reth::{
     CliRunner,
     cli::{Cli, Commands},
 };
 use reth_chainspec::EthChainSpec;
+use reth_cli_runner::CliRunnerConfig;
 use reth_tasks::{RayonConfig, RuntimeConfig};
 use reth_tracing::{RethTracer, Tracer};
 use tracing::{info, warn};
+
+const NODE_GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 fn main() {
     reth_cli_util::sigsegv_handler::install();
@@ -50,7 +56,9 @@ fn main() {
 }
 
 fn run() -> eyre::Result<()> {
-    if let Some(sub @ ("re-execute" | "repair")) = std::env::args().nth(1).as_deref() {
+    if let Some(sub @ ("classic-import" | "re-execute" | "repair")) =
+        std::env::args().nth(1).as_deref()
+    {
         return run_offline(sub);
     }
 
@@ -63,7 +71,11 @@ fn run() -> eyre::Result<()> {
                 proof_account_worker_threads: command.engine.account_worker_count,
                 prewarming_threads: command.engine.prewarming_threads,
                 ..Default::default()
-            }))?;
+            }))?
+            .with_config(
+                CliRunnerConfig::default()
+                    .with_graceful_shutdown_timeout(NODE_GRACEFUL_SHUTDOWN_TIMEOUT),
+            );
         let data_dir = command
             .datadir
             .clone()
@@ -131,6 +143,10 @@ fn run_offline(sub: &str) -> eyre::Result<()> {
     let runtime = runner.runtime();
 
     match sub {
+        "classic-import" => {
+            let cmd = ClassicImportCommand::parse_from(argv);
+            runner.run_until_ctrl_c(cmd.execute(runtime))
+        }
         "re-execute" => {
             let cmd = commands::re_execute::Command::<ArbChainSpecParser>::parse_from(argv);
             ensure_offline_chain_is_resolved(cmd.chain_spec(), "re-execute")?;

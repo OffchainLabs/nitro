@@ -47,6 +47,7 @@ use crate::{
     args::RollupArgs,
     chainspec::ArbChainSpec,
     consensus::ArbConsensus,
+    launcher::register_shutdown_flush,
     network::ArbNetworkBuilder,
     payload::ArbPayloadServiceBuilder,
     pool::ArbPoolBuilder,
@@ -229,7 +230,7 @@ where
     let in_memory_state: CanonicalInMemoryState<ArbPrimitives> =
         ctx.provider().canonical_in_memory_state();
 
-    let genesis_block_number = chain_spec.genesis_header().number;
+    let genesis_block_number = chain_spec.nitro_genesis_block_number();
 
     let flush_interval = std::env::var("ARB_FLUSH_INTERVAL")
         .ok()
@@ -255,6 +256,20 @@ where
 
     let block_producer = Arc::new(block_producer);
     block_producer.spawn_producer_task(ctx.node().task_executor())?;
+    register_shutdown_flush({
+        let block_producer = Arc::clone(&block_producer);
+        Arc::new(move || {
+            let block_producer = Arc::clone(&block_producer);
+            Box::pin(async move {
+                block_producer
+                    .flush_for_shutdown()
+                    .await
+                    .map_err(|err| err.to_string())
+            })
+        })
+    })
+    .map_err(eyre::Report::msg)?;
+
     let nitro_exec =
         NitroExecutionHandler::new(ctx.provider().clone(), block_producer, genesis_block_number);
     let nitro_rpc = nitro_exec.into_rpc();

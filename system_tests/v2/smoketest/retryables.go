@@ -90,7 +90,8 @@ func testRunRetryableFailingRedeemsSameBlock(env *systest.Env) {
 	_, err = arbRetryableTx.GetTimeout(&bind.CallOpts{Context: env.Ctx}, ticketId)
 	env.Require(err, "ticket must survive failed redeems")
 
-	statedb, err := env.L2.ExecNode.ArbInterface.BlockChain().StateAt(env.L2.HeaderByNumber(blockNumber))
+	header := env.L2.HeaderByNumber(blockNumber)
+	statedb, err := env.L2.ExecNode.ArbInterface.BlockChain().StateAt(header.Root, header.Number, header.Time)
 	env.Require(err, "StateAt")
 	escrow := retryables.RetryableEscrowAddress(ticketId)
 	env.True(!statedb.Exist(escrow), "escrow account %v must be deleted after the last failed retry in the block", escrow)

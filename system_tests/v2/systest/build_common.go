@@ -34,6 +34,7 @@ import (
 	_ "github.com/offchainlabs/nitro/execution/nodeinterface"
 	"github.com/offchainlabs/nitro/execution_consensus"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
+	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
 	"github.com/offchainlabs/nitro/statetransfer"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
 	"github.com/offchainlabs/nitro/util/containers"
@@ -48,12 +49,17 @@ import (
 // the L2 node is built. Populated by WithExecConfigOverride etc. and carried
 // schedule→buildNode. Each slice runs in registration order.
 type overrides struct {
-	Node        []func(*arbnode.Config)
-	Exec        []func(*gethexec.Config)
-	Stack       []func(*node.Config)
-	InitData    []func(*statetransfer.ArbosInitializationInfo)
-	ChainConfig []func(*params.ChainConfig)
-	Followers   []followerSpec
+	Node         []func(*arbnode.Config)
+	Exec         []func(*gethexec.Config)
+	Stack        []func(*node.Config)
+	InitData     []func(*arbtest.BlockchainTestInfo)
+	ChainConfig  []func(*params.ChainConfig)
+	RollupConfig []func(*rollupgen.Config)
+	Followers    []followerSpec
+	preBuilds    []preBuilder
+	// preBuilt holds what each of preBuilds returned.
+	preBuilt    map[any]any
+	coordinator *coordinatorSpec
 }
 
 // buildNode constructs the node layout selected by spec.Topology and returns the
@@ -84,6 +90,7 @@ func buildL2Node(t *testing.T, ctx context.Context, spec Spec, overrides overrid
 	defer rb.run()
 
 	e := newEnv(t, ctx, spec)
+	e.preBuilt = overrides.preBuilt
 	l2Info := newL2Info(t, chainConfig, overrides.InitData)
 	h := &L2Handle{
 		ChainHandle:   ChainHandle{Info: l2Info, e: e, name: "l2"},
@@ -164,7 +171,7 @@ func bootNode(h *L2Handle) {
 		}
 		// A restarted L2-only node already holds its init message as message 0.
 		if count == 0 {
-			if err := consensusNode.TxStreamer.AddFakeInitMessage(); err != nil {
+			if err := consensusNode.TxStreamer.AddFakeInitMessage(ctx); err != nil {
 				t.Fatalf("AddFakeInitMessage: %v", err)
 			}
 		}
@@ -233,11 +240,11 @@ func applyOverrides(o overrides, nodeCfg *arbnode.Config, execCfg *gethexec.Conf
 }
 
 // newL2Info returns the L2 accounts with the InitData overrides applied to the
-// genesis allocation.
-func newL2Info(t *testing.T, chainConfig *params.ChainConfig, initData []func(*statetransfer.ArbosInitializationInfo)) *arbtest.BlockchainTestInfo {
+// accounts and their genesis allocation.
+func newL2Info(t *testing.T, chainConfig *params.ChainConfig, initData []func(*arbtest.BlockchainTestInfo)) *arbtest.BlockchainTestInfo {
 	l2Info := arbtest.NewArbTestInfo(t, chainConfig.ChainID)
 	for _, f := range initData {
-		f(&l2Info.ArbInitData)
+		f(l2Info)
 	}
 	return l2Info
 }

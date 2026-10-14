@@ -56,7 +56,6 @@ type CachingConfig struct {
 	TrienodeHistory                     int64         `koanf:"trienode-history"`
 	EnablePreimages                     bool          `koanf:"enable-preimages"`
 	PathdbMaxDiffLayers                 int           `koanf:"pathdb-max-diff-layers"`
-	StateSizeTracking                   bool          `koanf:"state-size-tracking"`
 	NodeFullValueCheckpoint             uint32        `koanf:"node-full-value-checkpoint"`
 }
 
@@ -85,7 +84,6 @@ func CachingConfigAddOptions(prefix string, f *pflag.FlagSet) {
 	f.Int64(prefix+".trienode-history", DefaultCachingConfig.TrienodeHistory, "number of recent blocks to retain trienode history for (path state-scheme only). 0: full chain, negative: disable")
 	f.Bool(prefix+".enable-preimages", DefaultCachingConfig.EnablePreimages, "enable recording of preimages")
 	f.Int(prefix+".pathdb-max-diff-layers", DefaultCachingConfig.PathdbMaxDiffLayers, "maximum number of diff layers to keep in pathdb (path state-scheme only)")
-	f.Bool(prefix+".state-size-tracking", DefaultCachingConfig.StateSizeTracking, "enable tracking of state size over time")
 	f.Uint32(prefix+".node-full-value-checkpoint", DefaultCachingConfig.NodeFullValueCheckpoint, "rate at which trie nodes are encoded in full-value format in trienode history (path state-scheme only)")
 }
 
@@ -118,7 +116,6 @@ var DefaultCachingConfig = CachingConfig{
 	TrienodeHistory:                     -1,
 	EnablePreimages:                     false,
 	PathdbMaxDiffLayers:                 128,
-	StateSizeTracking:                   false,
 	NodeFullValueCheckpoint:             8,
 }
 
@@ -154,7 +151,6 @@ func DefaultCacheConfigWithExtraFor(cachingConfig *CachingConfig, trieNoAsyncFlu
 		TrienodeHistory:                    cachingConfig.TrienodeHistory,
 		MaxDiffLayers:                      cachingConfig.PathdbMaxDiffLayers,
 		TrieNoAsyncFlush:                   trieNoAsyncFlush,
-		StateSizeTracking:                  cachingConfig.StateSizeTracking,
 		NodeFullValueCheckpoint:            cachingConfig.NodeFullValueCheckpoint,
 		NoHistoryIndexDelay:                noHistoryIndexDelay,
 	}

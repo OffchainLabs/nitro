@@ -287,9 +287,9 @@ func testRunSubmitRetryableProcessResultGasUsed(env *systest.Env) {
 	env.NotNil(block, "block %s not found", receipt.BlockHash)
 	parent := bc.GetBlockByHash(block.ParentHash())
 	env.NotNil(parent, "parent block %s not found", block.ParentHash())
-	statedb, err := bc.StateAt(parent.Header())
+	statedb, err := bc.StateAt(parent.Root(), parent.Number(), parent.Time())
 	env.Require(err)
-	res, err := bc.Processor().Process(env.Ctx, block, statedb, nil, vm.Config{}, nil)
+	res, err := bc.Processor().Process(env.Ctx, block, statedb, nil, nil, vm.Config{}, nil)
 	env.Require(err)
 	env.Equal(block.GasUsed(), res.GasUsed, "ProcessResult.GasUsed against the header")
 }

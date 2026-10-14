@@ -1283,3 +1283,41 @@ fn caller_memory_rejects_use_on_the_capturing_thread() {
     let mut buf = [0u8; 4];
     let _ = window.read(0, &mut buf);
 }
+
+/// The JIT runs the arbitrator's parent-chain-inputs test case and ends with
+/// both inputs in global state.
+#[test]
+fn jit_serves_the_parent_chain_inputs() -> Result<()> {
+    use validation::ValidationInput;
+    use wasmer::FunctionEnv;
+
+    let wat = std::fs::read("../prover/test-cases/parent-chain-inputs-wavmio.wat")?;
+    let wasm = wasmer::wat2wasm(&wat)?.to_vec();
+
+    let mut mel_config_address = [0u8; 32];
+    mel_config_address[12..].fill(0x70);
+    let input = ValidationInput {
+        target_block_hash: [0x71; 32],
+        mel_config_address,
+        ..Default::default()
+    };
+    let mut env = crate::machine::WasmEnv::default();
+    crate::machine::load_validation_input(&mut env, input);
+
+    let mut store = make_jit_store();
+    let func_env = FunctionEnv::new(&mut store, env);
+    let imports = crate::machine::imports(&mut store, &func_env);
+    let module = Module::new(&store, &wasm)?;
+    let instance = Instance::new(&mut store, &module, &imports)?;
+    let memory = instance.exports.get_memory("memory")?.clone();
+    func_env.as_mut(&mut store).memory = Some(memory);
+
+    instance
+        .exports
+        .get_function("_start")?
+        .call(&mut store, &[])?;
+
+    let large_globals = func_env.as_ref(&store).input.large_globals;
+    assert_eq!(large_globals, [[0x71; 32], mel_config_address]);
+    Ok(())
+}
