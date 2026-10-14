@@ -4,6 +4,7 @@
 package systest
 
 import (
+	"log/slog"
 	"math/big"
 	"testing"
 	"time"
@@ -29,7 +30,7 @@ func TestDoublePinPanics(t *testing.T) {
 		{"WithDBEngine twice", []TestOption{WithDBEngine(DBEnginePebble), WithDBEngine(DBEngineLevelDB)}, "WithDBEngine applied twice"},
 		{"Named twice", []TestOption{Named("A"), Named("B")}, "Named applied twice"},
 		{"WithExclusive twice", []TestOption{WithExclusive(), WithExclusive()}, "WithExclusive applied twice"},
-		{"WithLogCapture twice", []TestOption{WithLogCapture(), WithLogCapture()}, "WithLogCapture applied twice"},
+		{"WithLogCapture twice", []TestOption{WithLogCapture(slog.LevelInfo), WithLogCapture(slog.LevelInfo)}, "WithLogCapture applied twice"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -128,14 +129,14 @@ func TestWithExclusiveReachesSpec(t *testing.T) {
 }
 
 func TestWithLogCaptureImpliesExclusive(t *testing.T) {
-	for _, opts := range [][]TestOption{{WithLogCapture()}, {WithLogCapture(), WithExclusive()}} {
+	for _, opts := range [][]TestOption{{WithLogCapture(slog.LevelWarn)}, {WithLogCapture(slog.LevelWarn), WithExclusive()}} {
 		b := newBuilder()
 		for _, o := range opts {
 			o(b)
 		}
 		spec := b.freeze("")
-		if !spec.LogCapture || !spec.Exclusive {
-			t.Errorf("%d options: LogCapture=%v Exclusive=%v, want both true", len(opts), spec.LogCapture, spec.Exclusive)
+		if spec.LogCapture.IsNone() || spec.LogCapture.Unwrap() != slog.LevelWarn || !spec.Exclusive {
+			t.Errorf("%d options: LogCapture=%v (set %v) Exclusive=%v, want WARN and true", len(opts), spec.LogCapture.UnwrapOr(0), spec.LogCapture.IsSome(), spec.Exclusive)
 		}
 	}
 }

@@ -4,6 +4,7 @@
 package systest
 
 import (
+	"log/slog"
 	"time"
 
 	"github.com/ethereum/go-ethereum/params"
@@ -114,8 +115,9 @@ type Spec struct {
 	Timeout time.Duration
 	// Exclusive runs the test with no other scheduled test running.
 	Exclusive bool
-	// LogCapture records the process's log output for the test's Env. It implies Exclusive.
-	LogCapture bool
+	// LogCapture, when set, records the process's log output at that level or above
+	// for the test's Env. It implies Exclusive.
+	LogCapture containers.Option[slog.Level]
 	// SkipChainOwner skips making the Owner account a chain owner during setup.
 	SkipChainOwner bool
 	// ExposeRPC exposes HTTP+WS on the L2 stack, populating L2Handle.HTTPClient/WSClient

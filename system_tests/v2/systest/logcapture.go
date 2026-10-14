@@ -18,8 +18,6 @@ import (
 	"github.com/offchainlabs/nitro/util/changefeed"
 )
 
-const captureLevel = slog.LevelDebug
-
 // activeCapture holds the open capture of a WithLogCapture scenario, or nil.
 var activeCapture atomic.Pointer[logCapture]
 
@@ -39,11 +37,12 @@ func installLogRouter() {
 // Enabled reports true for capturable levels while a capture is open, even when
 // the base would drop them, because geth builds no record for a disabled level.
 func (h *logRouter) Enabled(ctx context.Context, level slog.Level) bool {
-	return h.base.Enabled(ctx, level) || (level >= captureLevel && activeCapture.Load() != nil)
+	c := activeCapture.Load()
+	return h.base.Enabled(ctx, level) || (c != nil && level >= c.level)
 }
 
 func (h *logRouter) Handle(ctx context.Context, r slog.Record) error {
-	if c := activeCapture.Load(); c != nil && r.Level >= captureLevel {
+	if c := activeCapture.Load(); c != nil && r.Level >= c.level {
 		// A fresh record shares nothing with r and puts the derived logger's
 		// attributes first, in the order geth prints them.
 		rec := slog.NewRecord(r.Time, r.Level, r.Message, r.PC)
@@ -72,11 +71,11 @@ func (h *logRouter) WithGroup(string) slog.Handler {
 
 // startLogCapture fails if a capture is already open, because records carry no
 // scenario identity to tell two captures apart.
-func startLogCapture() (*logCapture, error) {
+func startLogCapture(level slog.Level) (*logCapture, error) {
 	if _, ok := log.Root().Handler().(*logRouter); !ok {
 		return nil, errors.New("the root logger isn't the systest router; TestMain must call systest.RunTestMain, and nothing may replace the root logger")
 	}
-	c := &logCapture{}
+	c := &logCapture{level: level}
 	if !activeCapture.CompareAndSwap(nil, c) {
 		return nil, errors.New("another scenario is already capturing logs")
 	}
@@ -89,6 +88,7 @@ func stopLogCapture(c *logCapture) {
 
 // logCapture holds the records of one WithLogCapture scenario, in arrival order.
 type logCapture struct {
+	level   slog.Level
 	mu      sync.Mutex
 	records []slog.Record
 	feed    changefeed.Feed
@@ -126,7 +126,8 @@ func (e *Env) WaitForLog(pattern string) slog.Record {
 	defer unsubscribe()
 	var rec slog.Record
 	next := 0
-	e.Require(waitForNotified(e.Ctx, fmt.Sprintf("a log matching %q", pattern), wake, func() bool {
+	desc := fmt.Sprintf("a log matching %q at %s or above", pattern, log.LevelString(e.logs.level))
+	e.Require(waitForNotified(e.Ctx, desc, wake, func() bool {
 		var found bool
 		rec, next, found = e.logs.find(re, next)
 		return found
@@ -136,7 +137,8 @@ func (e *Env) WaitForLog(pattern string) slog.Record {
 
 // RequireNotLogged fails the scenario if a record captured so far matches
 // pattern, including records from the shared validation node or a leaked
-// goroutine. Wait first for whatever follows an asynchronous log line.
+// goroutine. A record below the capture level can never match. Wait first for
+// whatever follows an asynchronous log line.
 func (e *Env) RequireNotLogged(pattern string) {
 	e.t.Helper()
 	re := e.logPattern(pattern)
@@ -146,7 +148,7 @@ func (e *Env) RequireNotLogged(pattern string) {
 
 func (e *Env) logPattern(pattern string) *regexp.Regexp {
 	e.t.Helper()
-	e.NotNil(e.logs, "log assertion on a scenario without log capture; register it with systest.WithLogCapture()")
+	e.NotNil(e.logs, "log assertion on a scenario without log capture; register it with systest.WithLogCapture(level)")
 	re, err := regexp.Compile(pattern)
 	e.Require(err, "log pattern")
 	return re

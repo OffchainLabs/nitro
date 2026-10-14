@@ -6,6 +6,7 @@ package sequencer
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"math"
 	"math/big"
 	"time"
@@ -17,7 +18,7 @@ import (
 
 var maintenanceTests = []systest.Scenario{
 	systest.Test(testRunMaintenanceWithoutSeqCoordinator,
-		systest.WithLogCapture(),
+		systest.WithLogCapture(slog.LevelInfo),
 		systest.WithNodeConfigOverride(func(c *arbnode.Config) { c.Maintenance.Enable = true }),
 		systest.WithExecConfigOverride(func(c *gethexec.Config) {
 			c.Caching.TrieTimeLimitBeforeFlushMaintenance = time.Duration(math.MaxInt64) // effectively execution will always suggest to run maintenance

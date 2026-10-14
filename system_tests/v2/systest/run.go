@@ -178,9 +178,9 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 
 	// Registered before the teardown defers so the capture outlives node shutdown.
 	var logs *logCapture
-	if item.Spec.LogCapture {
+	if item.Spec.LogCapture.IsSome() {
 		var err error
-		if logs, err = startLogCapture(); err != nil {
+		if logs, err = startLogCapture(item.Spec.LogCapture.Unwrap()); err != nil {
 			t.Fatalf("scenario %q: %v", item.Spec.Name, err)
 		}
 		defer stopLogCapture(logs)

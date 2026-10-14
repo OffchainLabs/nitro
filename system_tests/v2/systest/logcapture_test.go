@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/log"
+
+	"github.com/offchainlabs/nitro/util/containers"
 )
 
 // useLogRouter installs a router over base for one test, because the untagged
@@ -36,7 +38,7 @@ func startTestCapture(t *testing.T) *logCapture {
 
 func mustStartLogCapture(t *testing.T) *logCapture {
 	t.Helper()
-	c, err := startLogCapture()
+	c, err := startLogCapture(slog.LevelDebug)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,15 +70,23 @@ func (h *recordingHandler) Handle(_ context.Context, r slog.Record) error {
 func (h *recordingHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
 func (h *recordingHandler) WithGroup(string) slog.Handler      { return h }
 
-func TestLogCaptureRecordsDebugOverDiscardingBase(t *testing.T) {
-	c := startTestCapture(t)
-	log.Debug("debug line")
-	log.Trace("trace line")
-	if !captured(c, "^debug line$") {
-		t.Error("Debug record not captured")
-	}
-	if captured(c, "^trace line$") {
-		t.Error("Trace record captured below the capture level")
+func TestLogCaptureRecordsItsLevelOverDiscardingBase(t *testing.T) {
+	for _, level := range []slog.Level{log.LevelTrace, slog.LevelDebug, slog.LevelInfo} {
+		t.Run(log.LevelString(level), func(t *testing.T) {
+			useLogRouter(t, log.DiscardHandler())
+			c, err := startLogCapture(level)
+			if err != nil {
+				t.Fatal(err)
+			}
+			log.Root().Write(level, "at level")
+			log.Root().Write(level-1, "below level")
+			if !captured(c, "^at level$") {
+				t.Errorf("%s record not captured", log.LevelString(level))
+			}
+			if captured(c, "^below level$") {
+				t.Errorf("record below %s captured", log.LevelString(level))
+			}
+		})
 	}
 }
 
@@ -96,6 +106,22 @@ func TestLogCaptureKeepsDerivedLoggerAttrs(t *testing.T) {
 	})
 	if want := []string{"node=follower0", "n=1"}; fmt.Sprint(attrs) != fmt.Sprint(want) {
 		t.Errorf("attrs = %v, want %v", attrs, want)
+	}
+}
+
+func TestLogCaptureSkipsRecordsBelowItsLevelThatTheBaseTakes(t *testing.T) {
+	base := &recordingHandler{}
+	useLogRouter(t, base)
+	c, err := startLogCapture(slog.LevelWarn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log.Info("info line")
+	if want := []string{"info line"}; fmt.Sprint(base.messages) != fmt.Sprint(want) {
+		t.Errorf("base got %q, want %q", base.messages, want)
+	}
+	if captured(c, "^info line$") {
+		t.Error("Info record captured below a Warn capture")
 	}
 }
 
@@ -134,13 +160,13 @@ func TestLogCaptureWindowsAreSeparate(t *testing.T) {
 func TestStartLogCaptureRefusesOverlapAndReplacedRoot(t *testing.T) {
 	useLogRouter(t, log.DiscardHandler())
 	c := mustStartLogCapture(t)
-	if _, err := startLogCapture(); err == nil {
+	if _, err := startLogCapture(slog.LevelDebug); err == nil {
 		t.Error("second concurrent capture started")
 	}
 	stopLogCapture(c)
 
 	log.SetDefault(log.NewLogger(log.DiscardHandler()))
-	if _, err := startLogCapture(); err == nil {
+	if _, err := startLogCapture(slog.LevelDebug); err == nil {
 		t.Error("capture started after the root logger was replaced")
 	}
 }
@@ -163,7 +189,7 @@ func TestLogCaptureAttributionUnderPool(t *testing.T) {
 	}
 	captureRan := false
 	items = append(items, scheduledTest{
-		Spec: Spec{Name: "capture", Weight: weightLight, Exclusive: true, LogCapture: true},
+		Spec: Spec{Name: "capture", Weight: weightLight, Exclusive: true, LogCapture: containers.Some(slog.LevelDebug)},
 		Scenario: func(env *Env) {
 			logWhileRunning("capture marker")
 			env.WaitForLog("^capture marker$")

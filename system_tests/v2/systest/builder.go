@@ -5,6 +5,7 @@ package systest
 
 import (
 	"fmt"
+	"log/slog"
 	"reflect"
 	"runtime"
 	"runtime/debug"
@@ -49,7 +50,7 @@ type builder struct {
 	skipChainOwner   bool
 	exposeRPC        bool
 	exclusive        bool
-	logCapture       bool
+	logCapture       containers.Option[slog.Level]
 	addressFilter    bool
 
 	requiredL1Fork       containers.Option[forks.Fork]
@@ -285,7 +286,7 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		Category:           b.category,
 		Topology:           b.topology,
 		Timeout:            b.timeout,
-		Exclusive:          b.exclusive || b.logCapture, // A capture can't tell a concurrent test's records from its own.
+		Exclusive:          b.exclusive || b.logCapture.IsSome(), // A capture can't tell a concurrent test's records from its own.
 		LogCapture:         b.logCapture,
 		SkipChainOwner:     b.skipChainOwner,
 		ExposeRPC:          b.exposeRPC,
