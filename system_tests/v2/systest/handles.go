@@ -244,7 +244,8 @@ type L2Handle struct {
 // Stop shuts the node down and leaves its data directory and the parent chain in
 // place. Stop does nothing on a stopped node. A goroutine still using the node's
 // clients gets errors that fail the scenario. A Stop still running after two
-// minutes fails the scenario and leaks the node.
+// minutes, or at Ctx's deadline (30 seconds past it in an env.Cleanup), fails the
+// scenario and leaks the node.
 func (h *L2Handle) Stop() {
 	h.e.t.Helper()
 	h.stopMu.Lock()
