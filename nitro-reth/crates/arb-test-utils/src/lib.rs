@@ -3,9 +3,11 @@
 //! Test fixtures and harness for the arbreth workspace.
 
 pub mod accounts;
+pub mod chain;
 pub mod db;
 pub mod harness;
 
 pub use accounts::{alice, bob, charlie, dave, eve, frank, test_account};
+pub use chain::ChainFixture;
 pub use db::EmptyDb;
 pub use harness::ArbosHarness;

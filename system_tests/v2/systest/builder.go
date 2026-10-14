@@ -20,6 +20,7 @@ import (
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/execution/gethexec"
+	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
 	"github.com/offchainlabs/nitro/util/containers"
 	"github.com/offchainlabs/nitro/util/testhelpers/externall1"
@@ -63,14 +64,15 @@ type builder struct {
 	postHooks []Hook
 	dims      map[axis][]axisVariant
 
-	nodeOverrides        []func(*arbnode.Config)
-	execOverrides        []func(*gethexec.Config)
-	stackOverrides       []func(*node.Config)
-	initDataOverrides    []func(*arbtest.BlockchainTestInfo)
-	chainConfigOverrides []func(*params.ChainConfig)
-	followers            []followerSpec
-	preBuilds            []preBuilder
-	coordinator          *coordinatorSpec
+	nodeOverrides         []func(*arbnode.Config)
+	execOverrides         []func(*gethexec.Config)
+	stackOverrides        []func(*node.Config)
+	initDataOverrides     []func(*arbtest.BlockchainTestInfo)
+	chainConfigOverrides  []func(*params.ChainConfig)
+	rollupConfigOverrides []func(*rollupgen.Config)
+	followers             []followerSpec
+	preBuilds             []preBuilder
+	coordinator           *coordinatorSpec
 }
 
 func newBuilder() *builder {
@@ -101,6 +103,9 @@ func (b *builder) clone() *builder {
 	if len(b.chainConfigOverrides) > 0 {
 		out.chainConfigOverrides = append([]func(*params.ChainConfig){}, b.chainConfigOverrides...)
 	}
+	if len(b.rollupConfigOverrides) > 0 {
+		out.rollupConfigOverrides = append([]func(*rollupgen.Config){}, b.rollupConfigOverrides...)
+	}
 	if len(b.followers) > 0 {
 		out.followers = append([]followerSpec{}, b.followers...)
 	}
@@ -119,6 +124,9 @@ func (b *builder) validate() {
 	}
 	if b.validation && b.topology == TopologyL2Only {
 		panic("systest: WithValidation requires a parent chain")
+	}
+	if len(b.rollupConfigOverrides) > 0 && b.topology == TopologyL2Only {
+		panic("systest: WithRollupConfigOverride requires a parent chain")
 	}
 	if b.validator == validatorArbitrator && !b.validates() {
 		panic("systest: WithArbitratorValidation requires a validating node")

@@ -8,4 +8,3 @@ pub mod arbcrypto;
 pub mod exit_early;
 pub mod programs;
 pub mod wavm_inbox;
-pub mod wavmio;
