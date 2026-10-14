@@ -74,6 +74,14 @@ impl AccountFixture {
         }
     }
 
+    /// The account with `code` deployed, as a contract has.
+    pub fn with_code(self, code: Bytes) -> Self {
+        Self {
+            code: Some(code),
+            ..self
+        }
+    }
+
     pub fn code_hash(&self) -> B256 {
         self.code.as_ref().map_or(KECCAK_EMPTY, keccak256)
     }
@@ -299,5 +307,30 @@ impl StateFixture {
 
     fn account(&self, address: Address) -> Option<&AccountFixture> {
         self.accounts.iter().find(|a| a.address == address)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CONTRACT: Address = Address::repeat_byte(0xcc);
+    const EOA: Address = Address::repeat_byte(0xee);
+
+    /// The leaf and the `eth_getProof` response a node would serve agree on
+    /// the code hash, set or not.
+    #[test]
+    fn with_code_commits_its_hash_to_the_leaf_and_the_proof_response() {
+        let code = Bytes::from_static(b"contract code");
+        let code_hash = keccak256(&code);
+        let fixture = StateFixture::build([
+            AccountFixture::with_storage(CONTRACT, []).with_code(code),
+            AccountFixture::with_storage(EOA, []),
+        ]);
+
+        assert_eq!(fixture.trie_account(CONTRACT).unwrap().code_hash, code_hash);
+        assert_eq!(fixture.eip1186_response(CONTRACT, &[]).code_hash, code_hash);
+        assert_eq!(fixture.trie_account(EOA).unwrap().code_hash, KECCAK_EMPTY);
+        assert_eq!(fixture.eip1186_response(EOA, &[]).code_hash, KECCAK_EMPTY);
     }
 }
