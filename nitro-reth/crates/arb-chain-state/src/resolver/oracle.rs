@@ -26,7 +26,7 @@ impl<O> OracleResolver<O> {
 
 impl<O: WavmioOracle> PreimageResolver for OracleResolver<O> {
     fn resolve_typed_preimage(
-        &mut self,
+        &self,
         preimage_type: PreimageType,
         hash: B256,
     ) -> Result<Vec<u8>, PreimageError> {
@@ -36,6 +36,8 @@ impl<O: WavmioOracle> PreimageResolver for OracleResolver<O> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use alloy_primitives::{Address, B256};
     use arb_wavmio::WavmioOracle;
 
@@ -46,11 +48,11 @@ mod tests {
     /// records what it was asked, as the host would see it.
     #[derive(Default)]
     struct MockOracle {
-        asked: Vec<(u8, B256)>,
+        asked: RefCell<Vec<(u8, B256)>>,
     }
 
     impl WavmioOracle for MockOracle {
-        fn last_block_hash(&mut self) -> B256 {
+        fn last_block_hash(&self) -> B256 {
             unimplemented!()
         }
         fn set_last_block_hash(&mut self, _hash: B256) {
@@ -59,42 +61,42 @@ mod tests {
         fn set_send_root(&mut self, _root: B256) {
             unimplemented!()
         }
-        fn target_block_hash(&mut self) -> B256 {
+        fn target_block_hash(&self) -> B256 {
             unimplemented!()
         }
-        fn mel_config_address(&mut self) -> Address {
+        fn mel_config_address(&self) -> Address {
             unimplemented!()
         }
-        fn inbox_position(&mut self) -> u64 {
+        fn inbox_position(&self) -> u64 {
             unimplemented!()
         }
         fn set_inbox_position(&mut self, _pos: u64) {
             unimplemented!()
         }
-        fn position_within_message(&mut self) -> u64 {
+        fn position_within_message(&self) -> u64 {
             unimplemented!()
         }
         fn set_position_within_message(&mut self, _pos: u64) {
             unimplemented!()
         }
-        fn read_inbox_message(&mut self, _msg_num: u64) -> Vec<u8> {
+        fn read_inbox_message(&self, _msg_num: u64) -> Vec<u8> {
             unimplemented!()
         }
-        fn read_delayed_inbox_message(&mut self, _seq_num: u64) -> Vec<u8> {
+        fn read_delayed_inbox_message(&self, _seq_num: u64) -> Vec<u8> {
             unimplemented!()
         }
-        fn resolve_typed_preimage(&mut self, ty: PreimageType, hash: B256) -> Vec<u8> {
-            self.asked.push((u8::from(ty), hash));
+        fn resolve_typed_preimage(&self, ty: PreimageType, hash: B256) -> Vec<u8> {
+            self.asked.borrow_mut().push((u8::from(ty), hash));
             vec![hash[0]; 3]
         }
-        fn validate_certificate(&mut self, _ty: PreimageType, _hash: B256) -> bool {
+        fn validate_certificate(&self, _ty: PreimageType, _hash: B256) -> bool {
             unimplemented!()
         }
     }
 
     #[test]
     fn forwards_every_preimage_type_to_the_host() {
-        let mut resolver = OracleResolver::new(MockOracle::default());
+        let resolver = OracleResolver::new(MockOracle::default());
         let hash = B256::ZERO;
         for ty in [
             PreimageType::Keccak256,
@@ -107,6 +109,7 @@ mod tests {
         let asked: Vec<u8> = resolver
             .into_inner()
             .asked
+            .into_inner()
             .into_iter()
             .map(|(ty, _)| ty)
             .collect();

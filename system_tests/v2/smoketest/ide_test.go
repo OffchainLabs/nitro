@@ -25,3 +25,5 @@ func TestMultiNode(t *testing.T) { systest.RunScenarios(t, multiNodeTests) }
 func TestRestart(t *testing.T) { systest.RunScenarios(t, restartTests) }
 
 func TestRetryables(t *testing.T) { systest.RunScenarios(t, retryableTests) }
+
+func TestRollupDeploy(t *testing.T) { systest.RunScenarios(t, rollupDeployTests) }

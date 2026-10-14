@@ -43,7 +43,7 @@ func buildL3(t *testing.T, ctx context.Context, spec Spec, o overrides, env *Env
 	wasmModuleRoot := env.L2.boot.wasmRoot
 	// An Arbitrum parent chain has no blobs.
 	addresses, initMsg := deployRollup(t, ctx, env.L2.Info, env.L2.Client, chainConfig, wasmModuleRoot,
-		rollupDeployParams{ConfirmPeriodBlocks: defaultConfirmPeriodBlocks}, false)
+		rollupDeployParams{ConfirmPeriodBlocks: defaultConfirmPeriodBlocks}, false, nil)
 
 	seqTxOpts, dataSigner := sequencerCredentials(ctx, env.L2.Info)
 	l3Info := newL2Info(t, chainConfig, nil)
