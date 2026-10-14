@@ -292,10 +292,8 @@ fn apply_gas_delta_op(op: BacklogOperation, backlog: u64, delta: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use alloy_primitives::{Address, B256, U256, address, keccak256};
-    use arb_storage::Storage;
+    use arb_storage::{ARBOS_STATE_ADDRESS, Storage};
     use revm::{Database, database::StateBuilder};
-
-    const ARBOS_STATE_ADDRESS: Address = address!("A4B05FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF");
 
     #[derive(Default)]
     struct EmptyDb;
