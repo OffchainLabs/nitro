@@ -253,6 +253,8 @@ func (h *L2Handle) Stop() {
 	if stop == nil {
 		return
 	}
+	// guarded drops a Stop called after env.wait, because its failure could reach a finished test.
+	h.e.guarded(func() {})
 	// Clearing stop first keeps teardown off a node whose Stop hung.
 	h.stop = nil
 	returned := false
