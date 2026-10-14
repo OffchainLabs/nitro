@@ -93,6 +93,13 @@ apply. The wrappers ignore `-systest.tests`, `-systest.categories`,
 
 ## Adding tests
 
+Each suite package covers one area of Nitro, named by its directory, such as
+`arbos`, `batching`, `sequencer`, or `stylus`. Start a new package only when no
+existing one fits. A helper that only one suite uses stays unexported in that
+package. A helper goes in `systest` when a second suite needs it or when it
+needs `Env` internals. A helper in `systest` follows the pitfalls in
+[AGENTS.md](AGENTS.md#pitfalls).
+
 Put the scenario in a plain `.go` file in the suite package that fits, not in
 a `_test.go` file. Register it with `systest.Test` in a package-level slice.
 This example is trimmed from `smoketest/transfers.go`:
@@ -120,6 +127,10 @@ Options follow the scenario, as in
 name is the function's name without `testRun`, so the example registers
 `Transfer`. Use `systest.Named("X")` to register one function twice, or to
 register a closure.
+
+Scenarios built in a loop or by a shared helper register from `func init()`, as
+the scenarios in `sequencer/pga_ordering.go` do, because `systest.Test` panics
+once `TestRunner` has scheduled.
 
 Then add the slice to the package's `ide_test.go`:
 
@@ -154,6 +165,61 @@ external follower. No CI job passes `-systest.categories`, so a test with
 Add a changelog fragment, as the [root AGENTS.md](../../AGENTS.md#changelog-fragments)
 describes. A new option documents its conflicts, panics, and non-obvious skips in
 its own doc comment, where `go doc` shows them.
+
+### Asserting a rejected transaction
+
+`SendTx` fails the test when the node rejects the transaction. To assert a
+rejection, send through the client and check the error, as
+`testRunSequencerNonceTooHigh` does:
+
+```go
+err := env.L2.Client.SendTransaction(env.Ctx, tx)
+env.ErrorContains(err, core.ErrNonceTooHigh.Error())
+```
+
+`PrepareTx` has already advanced the sender's nonce, so the rejected
+transaction leaves a gap. Before the account sends again, set the nonce back
+with `env.L2.Info.GetInfoWithPrivKey(<sender>).Nonce.Store(tx.Nonce())`.
+
+A contract call through a Go binding estimates gas before it sends. A revert
+comes back as the call's error, starting with `execution reverted`.
+
+`EnsureTxFailed` checks only that a mined transaction reverted. To check the
+revert reason, pass its receipt to `arbutil.DetailTxError`, which replays the
+transaction as a call:
+
+```go
+receipt := env.L2.EnsureTxFailed(tx)
+env.ErrorContains(arbutil.DetailTxError(env.Ctx, env.L2.Client, tx, receipt), "reserved symbol")
+```
+
+### Validation
+
+`WithValidation()` runs block validation on the sequencer.
+`FollowerValidates()`, passed to `WithMultiNode`, runs it on that follower.
+Validation runs on both state schemes.
+
+### Changing a node's config
+
+A test's nodes and their config are fixed once it builds. No follower starts
+mid-scenario. A running node's config can't change. A test that needs a
+second config can do one of these:
+
+- Restart the node with the change, as `testRunRestartWithExecConfig` does,
+  using `WithRestartableNode()` and a `RestartWith*Config` option.
+- Register one scenario per config.
+
+A config that reloads while the node runs gets a unit test instead. The test
+hands the component a config-fetcher closure, as `broadcastclients_test.go`
+does, then changes what the closure returns.
+
+### ArbOS version
+
+A test with no ArbOS option runs on the `arb-dev-test` chain's
+`InitialArbOSVersion` in `cmd/chaininfo/arbitrum_chain_info.json`. The dry
+run's `ARBOS` column shows `-` for that default. `-systest.arbos` overrides it
+for those tests. `WithArbOS` pins a version. The test then skips under any
+other `-systest.arbos`.
 
 ### Quarantining a flaky test
 
