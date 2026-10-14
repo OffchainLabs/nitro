@@ -471,8 +471,9 @@ func (r *rollbackGuard) run() {
 		r.fn()
 		return
 	}
-	// The runner never sees the env of a build that failed.
-	if !r.e.boundedStop(fmt.Sprintf("build rollback for %q", r.e.Spec.Name), r.fn) {
+	// The runner never sees a failed build's env. A Restart's env is abandoned
+	// by teardown, after its cleanups run.
+	if !r.e.boundedStop(fmt.Sprintf("build rollback for %q", r.e.Spec.Name), r.fn) && !r.e.built {
 		abandonTeardown(r.e, r.e.Spec)
 	}
 }

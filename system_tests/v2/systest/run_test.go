@@ -656,6 +656,39 @@ func TestBoundedStopAfterTeardownDropsItsFailure(t *testing.T) {
 	}
 }
 
+func TestRunOneHungRestartRollbackAbandonsAtTeardown(t *testing.T) {
+	shortTeardownTimeout(t)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	rt := &recordingT{}
+	abandonedMidScenario := true
+	scenario := func(e *Env) {
+		func() {
+			rb := rollbackGuard{e: e}
+			defer rb.run()
+			rb.stage(func() { hangInStop(release) })
+		}()
+		e.asyncMu.Lock()
+		abandonedMidScenario = e.abandoned
+		e.asyncMu.Unlock()
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		item := scheduledTest{Spec: Spec{Name: "HungRestartRollback", FollowerExec: "arb-reth"}, Scenario: scenario}
+		runOneWith(rt, item, func(ctx context.Context, spec Spec, _ overrides) (*Env, func()) {
+			return newEnv(rt, ctx, spec), func() {}
+		})
+	}()
+	<-done
+	if abandonedMidScenario {
+		t.Error("a hung Restart rollback abandoned the env before its cleanups ran")
+	}
+	if followerExecs.abandonedBy != "HungRestartRollback" {
+		t.Errorf("external exec client still marked usable, abandonedBy=%q", followerExecs.abandonedBy)
+	}
+}
+
 func TestRunOneHungRollbackFailsOnlyThatScenario(t *testing.T) {
 	shortTeardownTimeout(t)
 	release := make(chan struct{})

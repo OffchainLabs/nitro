@@ -272,6 +272,7 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 	env, cleanup = build(ctx, item.Spec, runPreBuilds(t, ctx, item.Spec, item.overrides))
 	// A write during post-hooks would race a scenario goroutine still reading env.Spec.
 	env.Spec = item.Spec
+	env.built = true
 	item.Scenario(env)
 
 	// A scenario that ignores ctx can return "passing" after its deadline; fail
