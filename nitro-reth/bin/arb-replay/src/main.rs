@@ -16,6 +16,16 @@ use arb_replay::{
 use nitro_brotli::{DEFAULT_WINDOW_SIZE, Dictionary};
 
 fn main() {
+    // TEMPORARY (NIT-5968): remove once the real MEL driver takes over the `mel` build.
+    if cfg!(all(feature = "mel", target_family = "wasm")) {
+        #[cfg(all(feature = "mel", target_family = "wasm"))]
+        {
+            // Same host imports as the full build.
+            arb_crypto::install();
+            arb_replay::exit_early::jump_to_recorded_end_state(&mut arb_wavmio::HostOracle::ready());
+        }
+        return;
+    }
     brotli_round_trip();
     stylus_activation();
     keccak_hashing();
