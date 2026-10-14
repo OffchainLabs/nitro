@@ -262,7 +262,6 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 	defer func() {
 		defer recoverAndReport(t, "post-hooks for %q", item.Spec.Name)
 		if scenarioOk {
-			env.Spec = item.Spec
 			for _, h := range item.PostHooks {
 				runPostHook(t, env, h)
 			}
@@ -271,6 +270,8 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 	defer recoverAndReport(t, "scenario %q", item.Spec.Name)
 
 	env, cleanup = build(ctx, item.Spec, runPreBuilds(t, ctx, item.Spec, item.overrides))
+	// A write during post-hooks would race a scenario goroutine still reading env.Spec.
+	env.Spec = item.Spec
 	item.Scenario(env)
 
 	// A scenario that ignores ctx can return "passing" after its deadline; fail
