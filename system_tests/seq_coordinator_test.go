@@ -141,22 +141,21 @@ func TestRedisSeqCoordinatorPrioritiesFlaky(t *testing.T) {
 	}
 
 	waitForMsgEverywhere := func(msgNum arbutil.MessageIndex) {
-		for _, testNode := range testNodes {
+		for nodeNum, testNode := range testNodes {
 			currentNode := testNode.ConsensusNode
 			if currentNode == nil {
 				continue
 			}
-			for attempts := 1; ; attempts++ {
+			pollUntilNoError(t, ctx, 30*time.Second, builder.nodeConfig.SeqCoordinator.UpdateInterval/3, fmt.Sprint(nodeNames[nodeNum], " to reach msg ", msgNum), func() error {
 				msgCount, err := currentNode.TxStreamer.GetMessageCountSync(t)
-				Require(t, err)
+				if err != nil {
+					return err
+				}
 				if msgCount >= msgNum {
-					break
+					return nil
 				}
-				if attempts > 10 {
-					Fatal(t, "timeout waiting for msg ", msgNum, " debug: ", currentNode.SeqCoordinator.DebugPrint())
-				}
-				<-time.After(builder.nodeConfig.SeqCoordinator.UpdateInterval / 3)
-			}
+				return fmt.Errorf("have %d", msgCount)
+			})
 		}
 	}
 
