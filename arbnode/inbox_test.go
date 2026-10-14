@@ -298,7 +298,7 @@ func TestTransactionStreamer(t *testing.T) {
 				Fail(t, "missing state block", state.blockNumber)
 			}
 			for acct, balance := range state.balances {
-				state, err := bc.StateAt(block.Header())
+				state, err := bc.StateAt(block.Root(), block.Number(), block.Time())
 				if err != nil {
 					Fail(t, "error getting block state", err)
 				}

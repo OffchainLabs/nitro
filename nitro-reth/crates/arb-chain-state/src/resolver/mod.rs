@@ -19,7 +19,7 @@ pub use oracle::OracleResolver;
 /// Serves preimages by hash, per hashing scheme.
 pub trait PreimageResolver {
     fn resolve_typed_preimage(
-        &mut self,
+        &self,
         preimage_type: PreimageType,
         hash: B256,
     ) -> Result<Vec<u8>, PreimageError>;
@@ -43,10 +43,10 @@ pub enum PreimageError {
     },
 }
 
-/// A `&mut R` resolves as `R` does, so a resolver can be lent to a walk.
-impl<R: PreimageResolver + ?Sized> PreimageResolver for &mut R {
+/// A `&R` resolves as `R` does, so a resolver can be lent to a walk.
+impl<R: PreimageResolver + ?Sized> PreimageResolver for &R {
     fn resolve_typed_preimage(
-        &mut self,
+        &self,
         preimage_type: PreimageType,
         hash: B256,
     ) -> Result<Vec<u8>, PreimageError> {
@@ -56,7 +56,7 @@ impl<R: PreimageResolver + ?Sized> PreimageResolver for &mut R {
 
 impl PreimageResolver for Preimages {
     fn resolve_typed_preimage(
-        &mut self,
+        &self,
         preimage_type: PreimageType,
         hash: B256,
     ) -> Result<Vec<u8>, PreimageError> {
@@ -73,7 +73,7 @@ impl PreimageResolver for Preimages {
 /// A plain keccak bucket, all a storage walk needs; no other scheme.
 impl PreimageResolver for HashMap<B256, Vec<u8>> {
     fn resolve_typed_preimage(
-        &mut self,
+        &self,
         preimage_type: PreimageType,
         hash: B256,
     ) -> Result<Vec<u8>, PreimageError> {
@@ -140,7 +140,7 @@ mod tests {
 
     #[test]
     fn a_flat_map_serves_keccak_preimages_only() {
-        let mut bucket = HashMap::from([(HASH, vec![7u8])]);
+        let bucket = HashMap::from([(HASH, vec![7u8])]);
 
         assert_eq!(
             bucket.resolve_typed_preimage(PreimageType::Keccak256, HASH),

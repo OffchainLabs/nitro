@@ -69,6 +69,8 @@ type builder struct {
 	initDataOverrides    []func(*arbtest.BlockchainTestInfo)
 	chainConfigOverrides []func(*params.ChainConfig)
 	followers            []followerSpec
+	preBuilds            []preBuilder
+	coordinator          *coordinatorSpec
 }
 
 func newBuilder() *builder {
@@ -101,6 +103,9 @@ func (b *builder) clone() *builder {
 	}
 	if len(b.followers) > 0 {
 		out.followers = append([]followerSpec{}, b.followers...)
+	}
+	if len(b.preBuilds) > 0 {
+		out.preBuilds = append([]preBuilder{}, b.preBuilds...)
 	}
 	out.dims = map[axis][]axisVariant{}
 	return &out
@@ -138,6 +143,9 @@ func (b *builder) validate() {
 		if f.sequences && f.execClientOnly {
 			panic("systest: FollowerSequences conflicts with FollowerExecutionClientOnly, whose consensus has no sequencer")
 		}
+	}
+	if b.coordinator != nil && b.topology == TopologyL2Only {
+		panic("systest: WithSeqCoordinator requires a parent chain")
 	}
 	if b.fastConfirm != FastConfirmOff && b.topology != TopologyStakingValidation {
 		panic("systest: fast confirmation requires WithStakingValidation")

@@ -48,7 +48,7 @@ pub enum MessageReadError {
 
 /// Batch `index`'s posted bytes, given `sequencerInboxAccs[index]`.
 pub(crate) fn sequencer_message<R: PreimageResolver>(
-    resolver: &mut R,
+    resolver: &R,
     index: u64,
     acc: B256,
 ) -> Result<Vec<u8>, MessageReadError> {
@@ -68,7 +68,7 @@ pub(crate) fn sequencer_message<R: PreimageResolver>(
 
 /// Delayed message `index`'s bytes, given `delayedInboxAccs[index]`.
 pub(crate) fn delayed_message<R: PreimageResolver>(
-    resolver: &mut R,
+    resolver: &R,
     index: u64,
     acc: B256,
 ) -> Result<Vec<u8>, MessageReadError> {
@@ -105,7 +105,7 @@ pub(crate) fn delayed_message<R: PreimageResolver>(
 /// preimage under one, so as in `arb-chain-state`'s walk the lookup is
 /// content-addressed, and in the machine the oracle proves each read.
 fn resolve<R: PreimageResolver>(
-    resolver: &mut R,
+    resolver: &R,
     what: &'static str,
     hash: B256,
     len: Option<usize>,
@@ -263,7 +263,7 @@ mod tests {
         b256!("13e2aa9b264adbc6d5c446738617fbce9dd0962ee6c25223347a9c8b9bd9e17b");
 
     /// One read through the plain functions, over the sample inbox's preimages.
-    type Read = fn(&mut Preimages, &InboxFixture) -> MessageReadError;
+    type Read = fn(&Preimages, &InboxFixture) -> MessageReadError;
 
     #[test]
     fn follows_the_layouts_go_records() {
@@ -282,7 +282,7 @@ mod tests {
         ]
         .concat();
         let batch_acc = keccak256(&batch_acc_bytes);
-        let mut preimages: HashMap<B256, Vec<u8>> = [
+        let preimages: HashMap<B256, Vec<u8>> = [
             delayed_acc_bytes,
             L1_MESSAGE_HASH_PREIMAGE.to_vec(),
             vec![3, 2, 1],
@@ -293,12 +293,9 @@ mod tests {
         .map(|preimage| (keccak256(&preimage), preimage))
         .collect();
 
+        assert_eq!(sequencer_message(&preimages, 0, batch_acc).unwrap(), batch);
         assert_eq!(
-            sequencer_message(&mut preimages, 0, batch_acc).unwrap(),
-            batch
-        );
-        assert_eq!(
-            delayed_message(&mut preimages, 3, DELAYED_ACC).unwrap(),
+            delayed_message(&preimages, 3, DELAYED_ACC).unwrap(),
             SERIALIZED_L1_MESSAGE
         );
     }
@@ -324,14 +321,14 @@ mod tests {
     /// A real accumulator is a keccak hash, so zero marks an index past the end.
     #[test]
     fn a_zero_accumulator_is_past_the_end() {
-        let mut preimages = Preimages::new();
+        let preimages = Preimages::new();
 
         assert_eq!(
-            sequencer_message(&mut preimages, 4, B256::ZERO).unwrap_err(),
+            sequencer_message(&preimages, 4, B256::ZERO).unwrap_err(),
             MessageReadError::BatchNotFound { index: 4 }
         );
         assert_eq!(
-            delayed_message(&mut preimages, 4, B256::ZERO).unwrap_err(),
+            delayed_message(&preimages, 4, B256::ZERO).unwrap_err(),
             MessageReadError::DelayedMessageNotFound { index: 4 }
         );
     }
@@ -361,7 +358,7 @@ mod tests {
             assert!(bucket.remove(&hash).is_some(), "{what} was recorded");
 
             assert_eq!(
-                read(&mut preimages, &inbox),
+                read(&preimages, &inbox),
                 MessageReadError::Unresolved {
                     what,
                     hash,
@@ -399,7 +396,7 @@ mod tests {
                 bucket.get_mut(&hash).unwrap().resize(len, 0);
 
                 assert_eq!(
-                    read(&mut preimages, &inbox),
+                    read(&preimages, &inbox),
                     MessageReadError::WrongLength {
                         what,
                         hash,
@@ -417,7 +414,7 @@ mod tests {
         inbox.push_delayed_message(delayed_message_at(5));
 
         assert_eq!(
-            delayed_message(&mut inbox.message_preimages, 0, inbox.delayed_accs[0]).unwrap_err(),
+            delayed_message(&inbox.message_preimages, 0, inbox.delayed_accs[0]).unwrap_err(),
             MessageReadError::WrongSequenceNumber {
                 index: 0,
                 seq_num: U256::from(5)

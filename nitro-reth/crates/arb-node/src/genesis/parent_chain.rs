@@ -43,6 +43,7 @@ pub(super) async fn resolve_chain_spec_from_parent_chain_initialize_message(
     chain_spec: &ArbChainSpec,
     parent_chain_url: Option<&str>,
 ) -> eyre::Result<Arc<ArbChainSpec>> {
+    let parent_chain_url_display = parent_chain_url.unwrap_or("<missing>");
     let source = chain_spec
         .parent_chain_genesis()
         .expect("only pending chain specs reach parent-chain resolution");
@@ -50,6 +51,24 @@ pub(super) async fn resolve_chain_spec_from_parent_chain_initialize_message(
         !source.has_genesis_state,
         "chain-info declares pre-existing genesis state, which cannot be reconstructed from the parent chain; use the existing database or a snapshot"
     );
+    chain_spec_from_init_message(
+        chain_spec.chain_config().clone(),
+        Genesis::default(),
+        read_init_message_for_chain_spec(chain_spec, parent_chain_url).await?,
+        ArbOSInit::default(),
+    )
+    .wrap_err_with(|| {
+        format!("construct genesis from parent-chain initialization at {parent_chain_url_display}")
+    })
+}
+
+pub(super) async fn read_init_message_for_chain_spec(
+    chain_spec: &ArbChainSpec,
+    parent_chain_url: Option<&str>,
+) -> eyre::Result<ParsedInitMessage> {
+    let source = chain_spec
+        .parent_chain_genesis()
+        .ok_or_else(|| eyre!("classic import requires chain-info"))?;
     ensure!(
         source.parent_chain_id != 0,
         "chain-info parent-chain-id is missing or zero"
@@ -63,7 +82,7 @@ pub(super) async fn resolve_chain_spec_from_parent_chain_initialize_message(
         "chain-info rollup.deployed-at is missing"
     );
     let parent_chain_url = parent_chain_url.ok_or_else(|| {
-        eyre!("--parent-chain-url is required to initialize genesis from chain-info")
+        eyre!("--parent-chain-url is required to read the initialization message")
     })?;
     let provider = RootProvider::connect(parent_chain_url)
         .await
@@ -78,19 +97,11 @@ pub(super) async fn resolve_chain_spec_from_parent_chain_initialize_message(
         source.parent_chain_id
     );
 
-    chain_spec_from_init_message(
-        chain_spec.chain_config().clone(),
-        Genesis::default(),
-        read_parent_chain_init_message(&RpcParentChainReader::from(provider), source)
-            .await
-            .wrap_err_with(|| {
-                format!("read initialization message from parent chain at {parent_chain_url}")
-            })?,
-        ArbOSInit::default(),
-    )
-    .wrap_err_with(|| {
-        format!("construct genesis from parent-chain initialization at {parent_chain_url}")
-    })
+    read_parent_chain_init_message(&RpcParentChainReader::from(provider), source)
+        .await
+        .wrap_err_with(|| {
+            format!("read initialization message from parent chain at {parent_chain_url}")
+        })
 }
 
 pub(super) async fn read_parent_chain_init_message<P: ParentChainReader>(

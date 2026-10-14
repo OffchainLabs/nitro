@@ -617,3 +617,76 @@ pub fn parsed_tx_to_signed(
     let sig = alloy_primitives::Signature::new(U256::ZERO, U256::ZERO, false);
     Some(ArbTransactionSigned::new_unhashed(tx, sig))
 }
+
+#[cfg(test)]
+mod tests {
+    use alloy_consensus::transaction::SignerRecoverable;
+    use alloy_primitives::{address, hex};
+    use arb_chainspec::ARBITRUM_ONE_CHAIN_ID;
+
+    use super::*;
+
+    const ARB_ONE_OVERSIZED_TIP_TRANSACTION: &[u8] = &hex!(
+        "02f8c882a4b1059a063917877cec0556b21269d695bdcbf7a87a9fffffffc465360083c65d4084047b0b3a9403c37f20f7cb695a187146ce07dd84d7bb26d20f80b844095ea7b30000000000000000000000005fe95716c964ed10a2a72a666807a22f4781afc3ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffc080a029abd0b713bd5de270827790b79e82bb7e0369bfc60268e131324cad237751d8a05f2e5b504ecd537a0c7033a41b0964375a989b4b80f6da56e492c4c550039487"
+    );
+    const CHAIN_ID_OVER_64_BITS_TRANSACTION: &[u8] = &hex!(
+        "02ee89010101010101010101050183c65d408252089403030303030303030303030303030303030303038080c0800101"
+    );
+    const LEADING_ZERO_TIP_TRANSACTION: &[u8] = &hex!(
+        "02f83882a4b10591000101010101010101010101010101010183c65d408252089403030303030303030303030303030303030303038080c0800101"
+    );
+
+    fn batch(transactions: &[&[u8]]) -> Vec<u8> {
+        let mut message = vec![L2_MESSAGE_KIND_BATCH];
+        for transaction in transactions {
+            let segment = [&[L2_MESSAGE_KIND_SIGNED_TX][..], transaction].concat();
+            message.extend_from_slice(&(segment.len() as u64).to_be_bytes());
+            message.extend_from_slice(&segment);
+        }
+        message
+    }
+
+    fn parse(message: &[u8]) -> Result<Vec<ParsedTransaction>, io::Error> {
+        parse_l2_transactions(
+            L1_MESSAGE_TYPE_L2_MESSAGE,
+            Address::ZERO,
+            message,
+            None,
+            None,
+            ARBITRUM_ONE_CHAIN_ID,
+        )
+    }
+
+    #[test]
+    fn batch_keeps_valid_transactions_next_to_one_geth_rejects() {
+        let parsed = parse(&batch(&[
+            CHAIN_ID_OVER_64_BITS_TRANSACTION,
+            ARB_ONE_OVERSIZED_TIP_TRANSACTION,
+        ]))
+        .expect("geth decodes every transaction in the batch");
+        let signed: Vec<_> = parsed
+            .iter()
+            .map(|transaction| {
+                parsed_tx_to_signed(transaction, ARBITRUM_ONE_CHAIN_ID).expect("decodable")
+            })
+            .collect();
+
+        assert_eq!(signed.len(), 2);
+        assert!(signed[0].recover_signer().is_err());
+        assert_eq!(
+            signed[1].recover_signer().unwrap(),
+            address!("b5e9adc509baba08b1aaf6daa89dca632622f5fa")
+        );
+    }
+
+    #[test]
+    fn batch_with_a_transaction_geth_cannot_decode_is_rejected() {
+        assert!(
+            parse(&batch(&[
+                LEADING_ZERO_TIP_TRANSACTION,
+                ARB_ONE_OVERSIZED_TIP_TRANSACTION
+            ]))
+            .is_err()
+        );
+    }
+}

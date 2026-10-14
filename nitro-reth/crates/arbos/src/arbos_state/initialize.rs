@@ -50,45 +50,6 @@ pub struct AggregatorInitInfo {
     pub fee_collector: Address,
 }
 
-/// Creates a genesis block header.
-///
-/// Returns the fields needed for the genesis block. The actual block
-/// construction uses reth's block types, so this returns a struct
-/// that the genesis pipeline can consume.
-#[derive(Debug, Clone)]
-pub struct GenesisBlockInfo {
-    pub parent_hash: B256,
-    pub block_number: u64,
-    pub timestamp: u64,
-    pub state_root: B256,
-    pub gas_limit: u64,
-    pub base_fee: u64,
-    pub nonce: u64,
-    pub arbos_format_version: u64,
-}
-
-/// Build genesis block info from chain parameters.
-pub fn make_genesis_block(
-    parent_hash: B256,
-    block_number: u64,
-    timestamp: u64,
-    state_root: B256,
-    initial_arbos_version: u64,
-) -> GenesisBlockInfo {
-    use crate::l2_pricing;
-
-    GenesisBlockInfo {
-        parent_hash,
-        block_number,
-        timestamp,
-        state_root,
-        gas_limit: l2_pricing::GETH_BLOCK_GAS_LIMIT,
-        base_fee: l2_pricing::INITIAL_BASE_FEE_WEI,
-        nonce: 1, // genesis reads the init message
-        arbos_format_version: initial_arbos_version,
-    }
-}
-
 /// Initialize retryable tickets from genesis data.
 ///
 /// Expired retryables (timeout <= current_timestamp) are skipped, and their
@@ -98,7 +59,7 @@ pub fn make_genesis_block(
 /// Returns `(balance_credits, escrow_credits)` where:
 /// - `balance_credits`: expired retryable beneficiaries to credit
 /// - `escrow_credits`: (escrow_address, callvalue) for active retryable escrow funding
-pub fn initialize_retryables<D: Database, C: StorageBackend>(
+pub fn initialize_retryables<D, C: StorageBackend>(
     backend: &mut C,
     rs: &RetryableState<D>,
     mut retryables_data: Vec<InitRetryableData>,

@@ -122,10 +122,10 @@ jobs:
     timeout-minutes: ${{ inputs.run-execution-spec-tests && 150 || 90 }}
     services:
       redis:
-        # Only the redis test steps use an external redis instance (--test_redis).
+        # Only the steps that pass --test_redis use an external redis instance.
         # An empty image makes the runner skip the service container, so the other
         # matrix jobs don't pull the image (and hit Docker Hub rate limits).
-        image: ${{ (inputs.run-defaults-a || inputs.run-flaky) && 'redis' || '' }}
+        image: ${{ (inputs.run-defaults-a || inputs.run-flaky || inputs.run-systest) && 'redis' || '' }}
         ports:
           - 6379:6379
 
@@ -232,6 +232,7 @@ jobs:
           --tags systest --packages './system_tests/v2/systest'
           --timeout 30m $COVER --coverprofile systests-v2.txt
           --junitfile test-results/junit-systest.xml
+          --test_redis redis://localhost:6379/0
           --systest-args '-systest.max-weight=16 -systest.matrix.state-scheme=hash,path'
 
       # Replaces the RPC coverage the `systest` tag takes away; retire it once RPC
@@ -309,6 +310,7 @@ jobs:
           ${{ github.workspace }}/.github/workflows/gotestsum.sh
           --tags systest --packages './system_tests/v2/systest' --timeout 12m --run '^TestRunner$'
           --junitfile test-results/junit-flaky-systest.xml
+          --test_redis redis://localhost:6379/0
           --systest-args '-systest.flaky -systest.max-weight=16 -systest.matrix.state-scheme=hash,path'
 
       - name: run flaky redis tests
