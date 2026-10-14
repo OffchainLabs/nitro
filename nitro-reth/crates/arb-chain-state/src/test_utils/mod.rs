@@ -59,8 +59,6 @@ pub struct AccountFixture {
     /// Slot to value. Zero is not stored on chain; query it for an exclusion
     /// proof instead.
     pub storage: BTreeMap<B256, U256>,
-    /// Deployed code, if any. The leaf commits its hash; the bytes are served
-    /// separately, because revm asks for code by hash.
     pub code: Option<Bytes>,
 }
 
