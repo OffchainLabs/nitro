@@ -177,11 +177,11 @@ mod tests {
 
         fn serving_payload(
             payload: Vec<u8>,
-            others: impl IntoIterator<Item = (B256, Vec<u8>)>,
+            other_preimages: impl IntoIterator<Item = (B256, Vec<u8>)>,
         ) -> Self {
             let standin_payload_hash = keccak256(&payload);
             let mut preimages = HashMap::from([(standin_payload_hash, payload)]);
-            preimages.extend(others);
+            preimages.extend(other_preimages);
             Self {
                 standin_payload_hash,
                 preimages,
