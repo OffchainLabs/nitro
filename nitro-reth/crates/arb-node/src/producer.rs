@@ -14,7 +14,7 @@ use std::{
 };
 
 use alloy_consensus::{
-    Block, BlockBody, BlockHeader, EMPTY_OMMER_ROOT_HASH, Header, TxReceipt, proofs,
+    Block, BlockBody, BlockHeader, Header, TxReceipt, proofs,
     transaction::{SignerRecoverable, TxHashRef},
 };
 use alloy_eips::eip2718::Decodable2718;
@@ -22,7 +22,7 @@ use alloy_evm::{
     EvmFactory,
     block::{BlockExecutor, BlockExecutorFactory},
 };
-use alloy_primitives::{Address, B64, B256, Bytes, U256};
+use alloy_primitives::{Address, B256, U256};
 use alloy_rpc_types_eth::BlockNumberOrTag;
 use arb_evm::{
     ArbBlockExecutor, ArbEvm, ArbReceiptBuilder,
@@ -31,15 +31,18 @@ use arb_evm::{
         execute_and_commit_tx, filter_unchanged_storage,
     },
     build::is_block_gas_limit_reached,
-    config::{ArbEvmConfig, arbos_version_from_mix_hash, monotonic_l1_block_number},
+    config::ArbEvmConfig,
 };
 use arb_primitives::{ArbPrimitives, signed_tx::ArbTransactionSigned};
 use arb_rpc::block_producer::BlockProducer;
 use arbos::{
-    header::{ArbHeaderInfo, compute_arbos_mixhash, derive_arb_header_info},
-    internal_tx::{self, create_internal_tx, recorded_l1_block_number},
+    header::{
+        ArbHeaderInfo, ExecutionOutcome, ParentBlock, block_send_root, derive_arb_header_info,
+        derive_next_block, finalize_header, provisional_header, read_l2_base_fee,
+    },
+    internal_tx::{self, create_internal_tx},
     parse_l2::{ParsedTransaction, parse_l2_transactions, parsed_tx_to_signed},
-    types::{MessageWithMetadata, parse_init_message},
+    types::{MessageWithMetadata, ParsedInitMessage, parse_init_message},
 };
 use parking_lot::{Mutex, RwLock};
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
@@ -203,7 +206,7 @@ pub struct ArbBlockProducer<Provider> {
     pending_flush: AtomicBool,
     persistence_failed: AtomicBool,
     shutting_down: AtomicBool,
-    cached_init: Mutex<Option<arbos::types::ParsedInitMessage>>,
+    cached_init: Mutex<Option<ParsedInitMessage>>,
     /// Finality markers propagated by `nitroexecution_setFinalityData`.
     finality: Mutex<FinalityMarkers>,
     /// External shared slot pushed to on every set_finality update so
@@ -544,7 +547,10 @@ where
     fn check_next_message(&self, message_index: u64) -> Result<(), BlockProducerError> {
         let head_block_number = self.head_block_number()?;
         let expected_block = head_block_number + 1;
-        let actual_block = message_index;
+        let actual_block = self
+            .chain_spec
+            .nitro_genesis_block_number()
+            .saturating_add(message_index);
 
         if expected_block != actual_block {
             return Err(BlockProducerError::Unexpected(format!(
@@ -812,36 +818,25 @@ where
         let preparation_start = Instant::now();
 
         let head_num = self.head_block_number()?;
-        let l2_block_number = head_num + 1;
         let parent_header = self.parent_header(head_num)?;
 
-        let timestamp = input
-            .message
-            .header
-            .timestamp
-            .max(parent_header.timestamp());
-        let time_passed = timestamp.saturating_sub(parent_header.timestamp());
-
         let parent_mix_hash = parent_header.mix_hash().unwrap_or_default();
-        let parent_arbos_version = arbos_version_from_mix_hash(&parent_mix_hash);
-
-        // The StartBlock tx carries the reported value verbatim; the EVM sees
-        // the monotonic one.
-        let l1_block_number = input.message.header.block_number;
-        let block_l1_block_number = monotonic_l1_block_number(
-            recorded_l1_block_number(l1_block_number, parent_arbos_version),
-            &parent_mix_hash,
-        );
-        let arbos_version = parent_arbos_version; // May upgrade during StartBlock
-
-        // Construct a provisional mix_hash for the EVM environment.
-        let send_count = {
-            let mut buf = [0u8; 8];
-            buf.copy_from_slice(&parent_mix_hash.0[0..8]);
-            u64::from_be_bytes(buf)
+        let parent = ParentBlock {
+            hash: parent_header.hash(),
+            number: parent_header.number(),
+            timestamp: parent_header.timestamp(),
+            mix_hash: parent_mix_hash,
+            gas_limit: parent_header.gas_limit(),
+            base_fee_per_gas: parent_header.base_fee_per_gas(),
         };
-        let provisional_mix_hash =
-            compute_arbos_mixhash(send_count, block_l1_block_number, arbos_version, false);
+        let derived = derive_next_block(parent, &input.message.header);
+        let l2_block_number = derived.number;
+        let time_passed = derived.time_passed;
+        // The block starts at the parent's version; the StartBlock tx may
+        // upgrade it during execution.
+        let parent_arbos_version = derived.arbos_version;
+        let l1_block_number = input.message.header.block_number;
+        let block_l1_block_number = derived.l1_block_number;
 
         // Open state at parent block via block hash.
         let raw_state_provider = self
@@ -856,38 +851,21 @@ where
             CachedStateMetrics::default(),
         ));
 
-        // Read the L2 baseFee from the parent's committed state.
-        let l2_base_fee = {
-            let read_slot = |addr: Address, slot: B256| state_provider.storage(addr, slot);
-            arbos::header::read_l2_base_fee(&read_slot)
-                .map_err(|e| BlockProducerError::Storage(e.to_string()))?
-                .or(parent_header.base_fee_per_gas())
-        };
+        let read_slot = |addr: Address, slot: B256| state_provider.storage(addr, slot);
+
+        // Read the L2 baseFee from the parent's committed state; the header
+        // falls back to the parent's when ArbOS state has none.
+        let base_fee_from_state =
+            read_l2_base_fee(&read_slot).map_err(|e| BlockProducerError::Storage(e.to_string()))?;
 
         // Build a provisional header for the EVM config.
-        let provisional_header = Header {
-            parent_hash: parent_header.hash(),
-            ommers_hash: EMPTY_OMMER_ROOT_HASH,
-            beneficiary: input.message.header.poster,
-            state_root: B256::ZERO, // placeholder
-            transactions_root: B256::ZERO,
-            receipts_root: B256::ZERO,
-            withdrawals_root: None,
-            logs_bloom: Default::default(),
-            timestamp,
-            mix_hash: provisional_mix_hash,
-            nonce: B64::from(input.delayed_messages_read.to_be_bytes()),
-            base_fee_per_gas: l2_base_fee,
-            number: l2_block_number,
-            gas_limit: parent_header.gas_limit(),
-            difficulty: U256::from(1),
-            gas_used: 0,
-            extra_data: Default::default(),
-            parent_beacon_block_root: None,
-            blob_gas_used: None,
-            excess_blob_gas: None,
-            requests_hash: None,
-        };
+        let provisional_header = provisional_header(
+            &parent,
+            &derived,
+            &input.message.header,
+            input.delayed_messages_read,
+            base_fee_from_state,
+        );
 
         let evm_env = self
             .evm_config
@@ -924,6 +902,7 @@ where
                 chain_id,
                 parent_arbos_version,
                 l2_block_number,
+                self.chain_spec.nitro_genesis_block_number(),
             )
             .map_err(|e| BlockProducerError::Execution(e.to_string()))?;
         }
@@ -1288,70 +1267,27 @@ where
             input.message.header.poster,
         )?;
 
-        let final_mix_hash = arb_info
-            .as_ref()
-            .map(|info| info.compute_mix_hash())
-            .unwrap_or(provisional_mix_hash);
+        let send_root = block_send_root(arb_info.as_ref(), &parent_extra);
 
-        let extra_data: Bytes = arb_info
-            .as_ref()
-            .map(|info| {
-                let mut data = info.send_root.to_vec();
-                data.resize(32, 0);
-                data.into()
-            })
-            .unwrap_or_else(|| {
-                let mut data = parent_extra.clone();
-                data.resize(32, 0);
-                data.into()
-            });
-
-        let send_root = arb_info
-            .as_ref()
-            .map(|info| info.send_root)
-            .unwrap_or_else(|| {
-                if parent_extra.len() >= 32 {
-                    B256::from_slice(&parent_extra[..32])
-                } else {
-                    B256::ZERO
-                }
-            });
-
-        // Compute receipt-derived fields.
-        let logs_bloom_val = logs_bloom(receipts.iter().flat_map(|r| r.logs()));
-
-        let transactions_root =
-            proofs::calculate_transaction_root::<ArbTransactionSigned>(&all_txs);
-        let receipts_root = proofs::calculate_receipt_root(
-            &receipts
-                .iter()
-                .map(|r| r.with_bloom_ref())
-                .collect::<Vec<_>>(),
+        let header = finalize_header(
+            provisional_header,
+            arb_info.as_ref(),
+            &parent_extra,
+            &ExecutionOutcome {
+                state_root,
+                transactions_root: proofs::calculate_transaction_root::<ArbTransactionSigned>(
+                    &all_txs,
+                ),
+                receipts_root: proofs::calculate_receipt_root(
+                    &receipts
+                        .iter()
+                        .map(|r| r.with_bloom_ref())
+                        .collect::<Vec<_>>(),
+                ),
+                logs_bloom: logs_bloom(receipts.iter().flat_map(|r| r.logs())),
+                gas_used,
+            },
         );
-
-        let header = Header {
-            parent_hash: parent_header.hash(),
-            ommers_hash: EMPTY_OMMER_ROOT_HASH,
-            beneficiary: input.message.header.poster,
-            state_root,
-            transactions_root,
-            receipts_root,
-            withdrawals_root: None,
-            logs_bloom: logs_bloom_val,
-            timestamp,
-            mix_hash: final_mix_hash,
-            nonce: B64::from(input.delayed_messages_read.to_be_bytes()),
-            base_fee_per_gas: l2_base_fee,
-            number: l2_block_number,
-            gas_limit: parent_header.gas_limit(),
-            difficulty: U256::from(1),
-            gas_used,
-            extra_data,
-            parent_beacon_block_root: None,
-            blob_gas_used: None,
-            excess_blob_gas: None,
-            requests_hash: None,
-        };
 
         let block = Block::<ArbTransactionSigned> {
             header,
@@ -1731,7 +1667,7 @@ fn drain_scheduled_txs<'a>(
 
 #[cfg(test)]
 mod tests {
-    use alloy_primitives::map::B256Map;
+    use alloy_primitives::{Bytes, map::B256Map};
     use revm::{Database, bytecode::Bytecode, database::EmptyDB};
 
     use super::*;

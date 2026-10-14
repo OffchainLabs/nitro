@@ -11,6 +11,7 @@ base64.workspace = true
 thiserror.workspace = true
 
 alloy-primitives.workspace = true
+nitro-arbutil.workspace = true
 
 [dev-dependencies]
 tokio.workspace = true

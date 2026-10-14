@@ -4,6 +4,7 @@
 package nitroinit
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -834,6 +835,22 @@ func OpenInitializeExecutionDB(ctx context.Context, stack *node.Node, config *co
 	executionDB, l2BlockChain, err = rebuildLocalWasm(ctx, &config.Execution, l2BlockChain, executionDB, wasmDB, config.Init.RebuildLocalWasm)
 
 	return executionDB, initDataReader, l2BlockChain, dbFreshlyCreated, err
+}
+
+var trieJournalKey = []byte("TrieJournal")
+
+// Must run after the blockchain is opened, which loads the journal from the
+// database when the journal file does not exist yet.
+func DeleteDatabaseTrieJournal(executionDB ethdb.Database) error {
+	has, err := executionDB.Has(trieJournalKey)
+	if err != nil || !has {
+		return err
+	}
+	if err := executionDB.Delete(trieJournalKey); err != nil {
+		return err
+	}
+	log.Info("Deleted trie journal from database")
+	return executionDB.Compact(trieJournalKey, append(bytes.Clone(trieJournalKey), 0))
 }
 
 func recreateMissingStates(ctx context.Context, config *config.NodeConfig, executionDB ethdb.Database, l2BlockChain *core.BlockChain, cacheConfig *core.BlockChainConfig) error {

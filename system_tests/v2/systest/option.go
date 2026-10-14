@@ -6,6 +6,8 @@ package systest
 import (
 	"fmt"
 	"maps"
+	"math/big"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/execution/gethexec"
+	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
 	"github.com/offchainlabs/nitro/statetransfer"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
 	"github.com/offchainlabs/nitro/util/containers"
@@ -310,6 +313,26 @@ func WithPostHook(h Hook) TestOption {
 	return func(b *builder) { b.postHooks = append(b.postHooks, h) }
 }
 
+// WithPreBuild runs p's start before each run builds its nodes. Every matrix
+// cell and Named registration gets its own resource. The scenario and a
+// follower's Follower*Config mutators read the result with p.Get.
+//
+// Cleanups registered on PreBuildEnv.T run after the nodes stop. A start that
+// fails through T, panics, or returns after the time limit fails the run before
+// the build, and the cleanups registered so far still run. Panics if p is nil or
+// applied twice.
+func WithPreBuild[T any](p *PreBuild[T]) TestOption {
+	if p == nil {
+		panic("systest: WithPreBuild requires a non-nil PreBuild")
+	}
+	return func(b *builder) {
+		if slices.Contains(b.preBuilds, preBuilder(p)) {
+			panic("systest: WithPreBuild applied twice for one PreBuild")
+		}
+		b.preBuilds = append(b.preBuilds, p)
+	}
+}
+
 // WithPrestateTracerChecks checks the L2's prestateTracer diffs against its
 // state at every block once the scenario completes.
 func WithPrestateTracerChecks() TestOption {
@@ -322,7 +345,27 @@ func WithPrestateTracerChecks() TestOption {
 // (accounts, contracts, balances) before the chain is built. Multiple accumulate;
 // each runs once per L2 node per matrix cell, concurrently across cells — keep it stateless.
 func WithInitDataOverride(f func(*statetransfer.ArbosInitializationInfo)) TestOption {
-	return func(b *builder) { b.initDataOverrides = append(b.initDataOverrides, f) }
+	return func(b *builder) {
+		b.initDataOverrides = append(b.initDataOverrides, func(info *arbtest.BlockchainTestInfo) { f(&info.ArbInitData) })
+	}
+}
+
+// WithGenesisAccount funds name with balance in the L2 genesis and keys it in
+// env.L2.Info. Panics at init on an empty name, on Owner or Faucet, which are
+// already funded, and on a nil or negative balance.
+func WithGenesisAccount(name string, balance *big.Int) TestOption {
+	return func(b *builder) {
+		if name == "" || name == "Owner" || name == "Faucet" {
+			panic(fmt.Sprintf("systest: WithGenesisAccount(%q): name must be non-empty and not Owner or Faucet", name))
+		}
+		if balance == nil || balance.Sign() < 0 {
+			panic(fmt.Sprintf("systest: WithGenesisAccount(%q): balance must be non-negative", name))
+		}
+		balance := new(big.Int).Set(balance)
+		b.initDataOverrides = append(b.initDataOverrides, func(info *arbtest.BlockchainTestInfo) {
+			info.GenerateGenesisAccount(name, balance)
+		})
+	}
 }
 
 // WithExecConfigOverride registers a function that mutates the execution config
@@ -361,6 +404,13 @@ func WithStackConfigOverride(f func(*node.Config)) TestOption {
 // code-size limits, …) before the chain is built. Same contract as WithExecConfigOverride.
 func WithChainConfigOverride(f func(*params.ChainConfig)) TestOption {
 	return func(b *builder) { b.chainConfigOverrides = append(b.chainConfigOverrides, f) }
+}
+
+// WithRollupConfigOverride mutates the BOLD rollup's deploy config after the harness
+// sets its defaults and the fast-confirmation fields. f runs once per run, concurrently
+// across cells — keep it stateless. Panics at init without a parent chain.
+func WithRollupConfigOverride(f func(*rollupgen.Config)) TestOption {
+	return func(b *builder) { b.rollupConfigOverrides = append(b.rollupConfigOverrides, f) }
 }
 
 // WithL1 builds the test on a real parent chain (L1 + sequencer L2 with batch

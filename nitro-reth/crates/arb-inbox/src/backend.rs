@@ -11,16 +11,13 @@ pub trait InboxBackend {
 
     /// Returns the current sequencer message and the hash of the parent-chain
     /// block that posted it, without advancing the cursor.
-    fn peek_sequencer_inbox(&mut self) -> Result<(Vec<u8>, B256), Self::Error>;
+    fn peek_sequencer_inbox(&self) -> Result<(Vec<u8>, B256), Self::Error>;
 
-    fn sequencer_inbox_position(&mut self) -> u64;
+    fn sequencer_inbox_position(&self) -> u64;
     fn advance_sequencer_inbox(&mut self);
 
-    fn position_within_message(&mut self) -> u64;
+    fn position_within_message(&self) -> u64;
     fn set_position_within_message(&mut self, position: u64);
 
-    fn read_delayed_inbox(
-        &mut self,
-        sequence_number: u64,
-    ) -> Result<L1IncomingMessage, Self::Error>;
+    fn read_delayed_inbox(&self, sequence_number: u64) -> Result<L1IncomingMessage, Self::Error>;
 }

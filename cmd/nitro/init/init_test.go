@@ -35,6 +35,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/ethdb"
+	"github.com/ethereum/go-ethereum/ethdb/pebble"
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rlp"
@@ -2677,4 +2678,17 @@ func gracefulShutdown(t *testing.T, ctx context.Context, server *http.Server) {
 	if err := server.Shutdown(ctx); err != nil {
 		t.Logf("HTTP server shutdown error: %v", err)
 	}
+}
+
+func TestDeleteDatabaseTrieJournal(t *testing.T) {
+	kvdb, err := pebble.New(t.TempDir(), 16, 16, "", false, nil)
+	require.NoError(t, err)
+	db := rawdb.NewDatabase(kvdb)
+	defer db.Close()
+
+	require.NoError(t, DeleteDatabaseTrieJournal(db))
+
+	rawdb.WriteTrieJournal(db, []byte{1, 2, 3})
+	require.NoError(t, DeleteDatabaseTrieJournal(db))
+	require.Empty(t, rawdb.ReadTrieJournal(db))
 }

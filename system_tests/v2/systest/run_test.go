@@ -20,10 +20,11 @@ import (
 // testing.TB; the nil TB is never called — runner and testify failure path only touch stubbed methods.
 type recordingT struct {
 	testing.TB
-	ctx     context.Context
-	mu      sync.Mutex
-	errors  []string
-	skipped bool
+	ctx      context.Context
+	mu       sync.Mutex
+	errors   []string
+	skipped  bool
+	cleanups []func()
 }
 
 func (r *recordingT) Context() context.Context {
@@ -44,6 +45,25 @@ func (r *recordingT) Errorf(format string, args ...any) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.errors = append(r.errors, fmt.Sprintf(format, args...))
+}
+
+func (r *recordingT) Fatalf(format string, args ...any) {
+	r.Errorf(format, args...)
+	runtime.Goexit()
+}
+
+func (r *recordingT) Failed() bool { return r.errCount() > 0 }
+
+func (r *recordingT) Cleanup(fn func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.cleanups = append(r.cleanups, fn)
+}
+
+func (r *recordingT) runCleanups() {
+	for _, fn := range slices.Backward(r.cleanups) {
+		fn()
+	}
 }
 
 func (r *recordingT) errCount() int {
