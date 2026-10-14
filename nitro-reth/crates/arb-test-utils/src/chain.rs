@@ -3,9 +3,7 @@
 //! A chain a replay guest can read, built by running the real code.
 //!
 //! [`ArbosHarness`] bootstraps ArbOS, the bundle that falls out becomes a trie,
-//! and every node of that trie is filed under its own hash. What is left is
-//! what a recording node would have left: a block hash, and preimages that
-//! answer any read reachable from it.
+//! and every node of that trie is filed under its own hash.
 
 use alloy_consensus::Header;
 use alloy_primitives::{Address, B256, U256};
