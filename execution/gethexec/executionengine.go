@@ -1313,7 +1313,7 @@ type tipRecordingSession struct {
 
 func (s *ExecutionEngine) beginTipRecording(parentHeader *types.Header, runCtx *core.MessageRunContext, recordAtTip bool) (*tipRecordingSession, error) {
 	if !recordAtTip {
-		statedb, err := s.bc.StateAt(parentHeader)
+		statedb, err := s.bc.StateAt(parentHeader.Root, parentHeader.Number, parentHeader.Time)
 		if err != nil {
 			return nil, err
 		}
@@ -1437,7 +1437,7 @@ func (s *ExecutionEngine) ResultAtMessageIndex(msgIdx arbutil.MessageIndex) (*ex
 func (s *ExecutionEngine) updateL1GasPriceEstimateMetric() {
 	bc := s.bc
 	latestHeader := bc.CurrentBlock()
-	latestState, err := bc.StateAt(latestHeader)
+	latestState, err := bc.StateAt(latestHeader.Root, latestHeader.Number, latestHeader.Time)
 	if err != nil {
 		log.Error("error getting latest statedb while fetching l2 Estimate of L1 GasPrice")
 		return
@@ -1461,7 +1461,7 @@ func (s *ExecutionEngine) updateL1GasPriceEstimateMetric() {
 func (s *ExecutionEngine) getL1PricingSurplusAndUnitsSinceUpdate() (surplus int64, unitsSinceUpdate uint64, err error) {
 	bc := s.bc
 	latestHeader := bc.CurrentBlock()
-	latestState, err := bc.StateAt(latestHeader)
+	latestState, err := bc.StateAt(latestHeader.Root, latestHeader.Number, latestHeader.Time)
 	if err != nil {
 		return 0, 0, fmt.Errorf("error getting latest statedb while fetching current L1 pricing surplus: %w", err)
 	}
@@ -1771,7 +1771,7 @@ func (s *ExecutionEngine) isTxHashInOnchainFilter(txHash common.Hash) (bool, err
 		return false, err
 	}
 
-	statedb, err := s.bc.StateAt(currentHeader)
+	statedb, err := s.bc.StateAt(currentHeader.Root, currentHeader.Number, currentHeader.Time)
 	if err != nil {
 		return false, err
 	}
