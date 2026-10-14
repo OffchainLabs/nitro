@@ -5,7 +5,9 @@ package gethexec
 
 import (
 	"context"
+	"time"
 
+	"github.com/ethereum/go-ethereum/arbitrum"
 	"github.com/ethereum/go-ethereum/arbitrum_types"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -22,6 +24,13 @@ type TransactionPublisher interface {
 	Start(context.Context) error
 	StopAndWait()
 	Started() bool
+}
+
+// SyncTransactionPublisher is a TransactionPublisher that can answer eth_sendRawTransactionSync
+// itself instead of the node waiting for the block.
+type SyncTransactionPublisher interface {
+	ServesTransactionSync() bool
+	PublishTransactionSync(ctx context.Context, tx *types.Transaction, timeout time.Duration) (map[string]interface{}, error)
 }
 
 type ArbInterface struct {
@@ -43,6 +52,18 @@ func (a *ArbInterface) Initialize(node *ExecutionNode) {
 
 func (a *ArbInterface) PublishTransaction(ctx context.Context, tx *types.Transaction, options *arbitrum_types.ConditionalOptions) error {
 	return a.txPublisher.PublishTransaction(ctx, tx, options)
+}
+
+var _ arbitrum.SyncTxPublisher = (*ArbInterface)(nil)
+
+// PublishTransactionSync implements arbitrum.SyncTxPublisher.
+func (a *ArbInterface) PublishTransactionSync(ctx context.Context, tx *types.Transaction, timeout time.Duration) (map[string]interface{}, bool, error) {
+	publisher, ok := a.txPublisher.(SyncTransactionPublisher)
+	if !ok || !publisher.ServesTransactionSync() {
+		return nil, false, nil
+	}
+	receipt, err := publisher.PublishTransactionSync(ctx, tx, timeout)
+	return receipt, true, err
 }
 
 func (a *ArbInterface) PublishExpressLaneTransaction(ctx context.Context, msg *timeboost.JsonExpressLaneSubmission) error {

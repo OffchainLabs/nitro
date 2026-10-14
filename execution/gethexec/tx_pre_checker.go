@@ -249,6 +249,30 @@ func checkConditionalOptions(bc *core.BlockChain, header *types.Header, l1BlockN
 }
 
 func (c *TxPreChecker) PublishTransaction(ctx context.Context, tx *types.Transaction, options *arbitrum_types.ConditionalOptions) error {
+	if err := c.precheck(ctx, tx, options); err != nil {
+		return err
+	}
+	return c.TransactionPublisher.PublishTransaction(ctx, tx, options)
+}
+
+func (c *TxPreChecker) ServesTransactionSync() bool {
+	next, ok := c.TransactionPublisher.(SyncTransactionPublisher)
+	return ok && next.ServesTransactionSync()
+}
+
+// PublishTransactionSync prechecks the tx as PublishTransaction does and hands the Sync call on.
+func (c *TxPreChecker) PublishTransactionSync(ctx context.Context, tx *types.Transaction, timeout time.Duration) (map[string]interface{}, error) {
+	next, ok := c.TransactionPublisher.(SyncTransactionPublisher)
+	if !ok {
+		return nil, errors.New("transaction publisher cannot serve eth_sendRawTransactionSync")
+	}
+	if err := c.precheck(ctx, tx, nil); err != nil {
+		return nil, err
+	}
+	return next.PublishTransactionSync(ctx, tx, timeout)
+}
+
+func (c *TxPreChecker) precheck(ctx context.Context, tx *types.Transaction, options *arbitrum_types.ConditionalOptions) error {
 	block := c.bc.CurrentBlock()
 	statedb, err := c.bc.StateAt(block)
 	if err != nil {
@@ -262,10 +286,7 @@ func (c *TxPreChecker) PublishTransaction(ctx context.Context, tx *types.Transac
 	if err != nil {
 		return err
 	}
-	if err := c.checkFilteredAddresses(ctx, tx, block); err != nil {
-		return err
-	}
-	return c.TransactionPublisher.PublishTransaction(ctx, tx, options)
+	return c.checkFilteredAddresses(ctx, tx, block)
 }
 
 func (c *TxPreChecker) PublishExpressLaneTransaction(ctx context.Context, msg *timeboost.ExpressLaneSubmission) error {

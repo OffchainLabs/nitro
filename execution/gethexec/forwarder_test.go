@@ -93,6 +93,44 @@ func TestTxForwarder_PublishTransactionSync_RelaysTargetErrorCodeAndData(t *test
 	}
 }
 
+func TestArbInterface_PublishTransactionSync_ServesOnlyWhenForwardingSyncCalls(t *testing.T) {
+	for _, forwardSyncCalls := range []bool{false, true} {
+		t.Run(fmt.Sprint("forward-sync-calls=", forwardSyncCalls), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			target := newSequencerStub(t, sequencerReturnsReceipt)
+			forwarder := newTestForwarder(t, ctx, target.URL())
+			forwarder.forwardSyncCalls = forwardSyncCalls
+			arbInterface, err := NewArbInterface(nil, forwarder)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			receipt, served, err := arbInterface.PublishTransactionSync(ctx, testTransaction(), time.Second)
+			if err != nil || served != forwardSyncCalls || (receipt != nil) != forwardSyncCalls {
+				t.Fatalf("got receipt %v, served %v, err %v; want served %v", receipt, served, err, forwardSyncCalls)
+			}
+			wantCalls := 0
+			if forwardSyncCalls {
+				wantCalls = 1
+			}
+			if got := len(target.calls()); got != wantCalls {
+				t.Fatalf("target received %d calls, want %d", got, wantCalls)
+			}
+		})
+	}
+}
+
+func TestArbInterface_PublishTransactionSync_LeavesNonForwardersToTheLocalWait(t *testing.T) {
+	arbInterface, err := NewArbInterface(nil, NewTxDropper())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, served, err := arbInterface.PublishTransactionSync(context.Background(), testTransaction(), time.Second); served || err != nil {
+		t.Fatalf("got served %v, err %v; want the call left to the default handler", served, err)
+	}
+}
+
 func TestTxForwarder_PublishExpressLaneTransaction_FailsOverToNextTarget(t *testing.T) {
 	assertFailsOverToNextTarget(t, publishExpressLaneTransaction())
 }

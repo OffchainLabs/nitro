@@ -36,6 +36,7 @@ type ForwarderConfig struct {
 	RedisUrl              string        `koanf:"redis-url"`
 	UpdateInterval        time.Duration `koanf:"update-interval"`
 	RetryInterval         time.Duration `koanf:"retry-interval"`
+	ForwardSyncCalls      bool          `koanf:"forward-sync-calls"`
 }
 
 var DefaultNodeForwarderConfig = ForwarderConfig{
@@ -45,6 +46,7 @@ var DefaultNodeForwarderConfig = ForwarderConfig{
 	RedisUrl:              "",
 	UpdateInterval:        time.Second,
 	RetryInterval:         100 * time.Millisecond,
+	ForwardSyncCalls:      false,
 }
 
 var DefaultSequencerForwarderConfig = ForwarderConfig{
@@ -58,6 +60,7 @@ var DefaultSequencerForwarderConfig = ForwarderConfig{
 
 func AddOptionsForNodeForwarderConfig(prefix string, f *pflag.FlagSet) {
 	AddOptionsForForwarderConfigImpl(prefix, &DefaultNodeForwarderConfig, f)
+	f.Bool(prefix+".forward-sync-calls", DefaultNodeForwarderConfig.ForwardSyncCalls, "forward eth_sendRawTransactionSync to the sequencer and relay its reply, instead of forwarding a plain send and waiting for the block locally")
 }
 
 func AddOptionsForSequencerForwarderConfig(prefix string, f *pflag.FlagSet) {
@@ -76,9 +79,10 @@ func AddOptionsForForwarderConfigImpl(prefix string, defaultConfig *ForwarderCon
 type TxForwarder struct {
 	ctx context.Context
 
-	enabled   atomic.Bool
-	timeout   time.Duration
-	transport *http.Transport
+	enabled          atomic.Bool
+	timeout          time.Duration
+	transport        *http.Transport
+	forwardSyncCalls bool
 
 	healthMutex   sync.Mutex
 	healthErr     error
@@ -109,9 +113,10 @@ func NewForwarder(targets []string, config *ForwarderConfig) *TxForwarder {
 		ExpectContinueTimeout: 1 * time.Second,
 	}
 	return &TxForwarder{
-		targets:   targets,
-		timeout:   config.ConnectionTimeout,
-		transport: transport,
+		targets:          targets,
+		timeout:          config.ConnectionTimeout,
+		transport:        transport,
+		forwardSyncCalls: config.ForwardSyncCalls,
 	}
 }
 
@@ -146,6 +151,10 @@ func (f *TxForwarder) PublishTransaction(inctx context.Context, tx *types.Transa
 	}
 	log.Error("Failed to publish transaction to any of the forwarding targets", "numTargets", len(f.rpcClients))
 	return errors.New("failed to publish transaction to any of the forwarding targets")
+}
+
+func (f *TxForwarder) ServesTransactionSync() bool {
+	return f.forwardSyncCalls
 }
 
 // PublishTransactionSync sends eth_sendRawTransactionSync to the forwarding target and relays
@@ -409,6 +418,10 @@ func (f *RedisTxForwarder) PublishTransaction(ctx context.Context, tx *types.Tra
 		return ErrNoSequencer
 	}
 	return forwarder.PublishTransaction(ctx, tx, options)
+}
+
+func (f *RedisTxForwarder) ServesTransactionSync() bool {
+	return f.config.ForwardSyncCalls
 }
 
 func (f *RedisTxForwarder) PublishTransactionSync(ctx context.Context, tx *types.Transaction, timeout time.Duration) (map[string]interface{}, error) {
