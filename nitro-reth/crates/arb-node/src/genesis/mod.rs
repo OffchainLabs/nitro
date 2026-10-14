@@ -26,7 +26,9 @@ pub use classic::{
     ClassicImport, classic_tip_genesis, classic_tip_genesis_from_chain_data,
     locate_classic_chain_data,
 };
-use database::{best_block_number, resolve_chain_spec_from_database};
+use database::{
+    best_block_number, resolve_chain_spec_from_database, store_supplied_classic_chain_config,
+};
 pub use database::{chain_spec_for_classic_import, store_classic_chain_config};
 pub use document::NitroGenesis;
 pub(crate) use document::chain_spec_from_nitro_genesis;
@@ -89,15 +91,17 @@ pub async fn resolve_chain_spec(
     database_args: DatabaseArguments,
     runtime: Runtime,
 ) -> eyre::Result<ChainSpecResolution> {
-    resolve_chain_spec_at(
+    let resolution = resolve_chain_spec_at(
         chain_spec,
         rollup_args,
         data_dir,
-        database_args,
+        database_args.clone(),
         runtime,
         best_block_number,
     )
-    .await
+    .await?;
+    store_supplied_classic_chain_config(chain_spec, data_dir, database_args)?;
+    Ok(resolution)
 }
 
 pub async fn resolve_chain_spec_at(

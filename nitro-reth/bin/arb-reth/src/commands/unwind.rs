@@ -8,7 +8,10 @@ use arb_node::{
     genesis::resolve_chain_spec_at,
 };
 use clap::{Parser, Subcommand};
-use reth::args::LogArgs;
+use reth::{
+    CliRunner,
+    args::{LogArgs, OtlpInitStatus, OtlpLogsStatus, TraceArgs},
+};
 use reth_chainspec::{ChainSpecProvider, EthChainSpec};
 use reth_cli_commands::common::{AccessRights, Environment, EnvironmentArgs};
 use reth_consensus::noop::NoopConsensus;
@@ -21,9 +24,9 @@ use reth_stages::{
     stages::ExecutionStage,
 };
 use reth_static_file::StaticFileProducer;
-use reth_tracing::FileWorkerGuard;
+use reth_tracing::{FileWorkerGuard, Layers};
 use tokio::sync::watch;
-use tracing::info;
+use tracing::{info, warn};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -37,6 +40,9 @@ pub struct UnwindCommand {
     #[command(flatten)]
     logs: LogArgs,
 
+    #[command(flatten)]
+    traces: TraceArgs,
+
     #[command(subcommand)]
     command: Subcommands,
 
@@ -46,12 +52,36 @@ pub struct UnwindCommand {
 }
 
 impl UnwindCommand {
-    pub fn init_tracing(&mut self) -> eyre::Result<Option<FileWorkerGuard>> {
+    pub fn init_tracing(&mut self, runner: &CliRunner) -> eyre::Result<Option<FileWorkerGuard>> {
         self.logs.log_file_directory = self
             .logs
             .log_file_directory
             .join(self.env.chain.chain().to_string());
-        self.logs.init_tracing()
+        let mut layers = Layers::new();
+        let otlp_status = runner.block_on(self.traces.init_otlp_tracing(&mut layers))?;
+        let otlp_logs_status = runner.block_on(self.traces.init_otlp_logs(&mut layers))?;
+        let file_guard = self.logs.init_tracing_with_layers(layers, false)?;
+
+        match otlp_status {
+            OtlpInitStatus::Started(endpoint) => {
+                info!(target: "reth::cli", "Started OTLP {:?} tracing export to {endpoint}", self.traces.protocol);
+            }
+            OtlpInitStatus::NoFeature => {
+                warn!(target: "reth::cli", "Provided OTLP tracing arguments do not have effect, compile with the `otlp` feature");
+            }
+            OtlpInitStatus::Disabled => {}
+        }
+        match otlp_logs_status {
+            OtlpLogsStatus::Started(endpoint) => {
+                info!(target: "reth::cli", "Started OTLP {:?} logs export to {endpoint}", self.traces.protocol);
+            }
+            OtlpLogsStatus::NoFeature => {
+                warn!(target: "reth::cli", "Provided OTLP logs arguments do not have effect, compile with the `otlp-logs` feature");
+            }
+            OtlpLogsStatus::Disabled => {}
+        }
+
+        Ok(file_guard)
     }
 
     pub async fn execute(mut self, runtime: reth_tasks::Runtime) -> eyre::Result<()> {
@@ -66,7 +96,13 @@ impl UnwindCommand {
             &data_dir,
             self.env.db.database_args(),
             runtime.clone(),
-            |provider| self.command.unwind_target(provider),
+            |provider| {
+                if self.offline {
+                    Ok(provider.best_block_number()?)
+                } else {
+                    self.command.unwind_target(provider)
+                }
+            },
         )
         .await?;
         self.env.chain = resolution.chain_spec;
@@ -198,12 +234,17 @@ mod tests {
             "--offline",
             "--log.file.max-files",
             "0",
+            "--tracing-otlp=http://localhost:4318/v1/traces",
             "num-blocks",
             "100",
         ]);
 
         assert!(command.offline);
         assert_eq!(command.logs.log_file_max_files, Some(0));
+        assert_eq!(
+            command.traces.otlp.as_ref().map(|url| url.as_str()),
+            Some("http://localhost:4318/v1/traces")
+        );
         assert_eq!(command.command, Subcommands::NumberOfBlocks { amount: 100 });
 
         let command = UnwindCommand::parse_from([

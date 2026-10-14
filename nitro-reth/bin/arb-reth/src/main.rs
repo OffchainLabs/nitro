@@ -15,7 +15,7 @@ pub unsafe extern "C" fn __rust_probestack() {}
 
 mod commands;
 
-use std::time::Duration;
+use std::{ffi::OsString, time::Duration};
 
 use arb_node::{
     ArbNode,
@@ -56,9 +56,8 @@ fn main() {
 }
 
 fn run() -> eyre::Result<()> {
-    let mut args = std::env::args().skip(1);
-    if args.next().as_deref() == Some("stage") && args.next().as_deref() == Some("unwind") {
-        return run_stage_unwind();
+    if let Some(arguments) = stage_unwind_arguments(std::env::args_os().collect()) {
+        return run_stage_unwind(arguments);
     }
 
     if let Some(sub @ ("classic-import" | "re-execute" | "repair")) =
@@ -123,15 +122,18 @@ fn run() -> eyre::Result<()> {
     })
 }
 
-fn run_stage_unwind() -> eyre::Result<()> {
-    let arguments: Vec<_> = std::env::args_os()
-        .take(1)
-        .chain(std::env::args_os().skip(3))
-        .collect();
+fn stage_unwind_arguments(mut arguments: Vec<OsString>) -> Option<Vec<OsString>> {
+    let position = arguments
+        .windows(2)
+        .position(|pair| pair[0] == "stage" && pair[1] == "unwind")?;
+    arguments.drain(position..position + 2);
+    Some(arguments)
+}
 
+fn run_stage_unwind(arguments: Vec<OsString>) -> eyre::Result<()> {
     let mut command = UnwindCommand::parse_from(arguments);
-    let _guard = command.init_tracing()?;
     let runner = CliRunner::try_default_runtime()?;
+    let _guard = command.init_tracing(&runner)?;
     let runtime = runner.runtime();
     runner.run_until_ctrl_c(command.execute(runtime))
 }
@@ -210,5 +212,47 @@ mod tests {
         let error = ensure_non_node_chain_is_resolved(&cli)
             .expect_err("unresolved chain-info must not reach reth");
         assert!(error.to_string().contains("without embedded genesis"));
+    }
+
+    #[test]
+    fn stage_unwind_is_found_after_global_flags() {
+        let chain_info = r#"{"chain-config":{"chainId":4663,"arbitrum":{"EnableArbOS":true,"InitialArbOSVersion":32,"InitialChainOwner":"0x0000000000000000000000000000000000000000"}}}"#;
+        let arguments = stage_unwind_arguments(
+            [
+                "arb-reth",
+                "-vvv",
+                "--log.file.directory",
+                "logs",
+                "stage",
+                "unwind",
+                "--chain",
+                chain_info,
+                "to-block",
+                "100",
+            ]
+            .map(OsString::from)
+            .to_vec(),
+        )
+        .expect("stage unwind after global flags");
+
+        assert_eq!(
+            arguments,
+            [
+                "arb-reth",
+                "-vvv",
+                "--log.file.directory",
+                "logs",
+                "--chain",
+                chain_info,
+                "to-block",
+                "100"
+            ]
+            .map(OsString::from)
+        );
+        UnwindCommand::try_parse_from(arguments).expect("parse stage unwind with global flags");
+        assert!(
+            stage_unwind_arguments(["arb-reth", "stage", "drop"].map(OsString::from).to_vec())
+                .is_none()
+        );
     }
 }
