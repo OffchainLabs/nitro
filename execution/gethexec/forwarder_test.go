@@ -41,6 +41,58 @@ func TestTxForwarder_PublishTransaction_ReturnsErrorWhenContextEnds(t *testing.T
 	assertReturnsErrorWhenContextEnds(t, publishTransaction())
 }
 
+func TestTxForwarder_PublishTransactionSync_FailsOverToNextTarget(t *testing.T) {
+	assertFailsOverToNextTarget(t, publishTransactionSync())
+}
+
+func TestTxForwarder_PublishTransactionSync_ReturnsTargetRejectionWithoutFailover(t *testing.T) {
+	assertReturnsTargetRejectionWithoutFailover(t, publishTransactionSync())
+}
+
+func TestTxForwarder_PublishTransactionSync_DoesNotLeakTargetWhenAllTargetsFail(t *testing.T) {
+	assertDoesNotLeakTargetWhenAllTargetsFail(t, publishTransactionSync())
+}
+
+func TestTxForwarder_PublishTransactionSync_ReturnsErrorWhenContextEnds(t *testing.T) {
+	assertReturnsErrorWhenContextEnds(t, publishTransactionSync())
+}
+
+func TestTxForwarder_PublishTransactionSync_RelaysTargetReceipt(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	target := newSequencerStub(t, sequencerReturnsReceipt)
+	forwarder := newTestForwarder(t, ctx, target.URL())
+
+	receipt, err := forwarder.PublishTransactionSync(ctx, testTransaction(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := json.Marshal(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != testReceiptJSON {
+		t.Fatalf("relayed %s, want %s", got, testReceiptJSON)
+	}
+}
+
+func TestTxForwarder_PublishTransactionSync_RelaysTargetErrorCodeAndData(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	const txHash = "0x0000000000000000000000000000000000000000000000000000000000000001"
+	target := newSequencerStub(t, func(id json.RawMessage) string {
+		return fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"error":{"code":4,"message":"timed out","data":%q}}`, id, txHash)
+	})
+	forwarder := newTestForwarder(t, ctx, target.URL())
+
+	_, err := forwarder.PublishTransactionSync(ctx, testTransaction(), time.Second)
+	var rpcErr rpc.Error
+	var dataErr rpc.DataError
+	if !errors.As(err, &rpcErr) || rpcErr.ErrorCode() != 4 || !errors.As(err, &dataErr) || dataErr.ErrorData() != txHash {
+		t.Fatalf("expected the target's code 4 error with data %s, got %v", txHash, err)
+	}
+}
+
 func TestTxForwarder_PublishExpressLaneTransaction_FailsOverToNextTarget(t *testing.T) {
 	assertFailsOverToNextTarget(t, publishExpressLaneTransaction())
 }
@@ -236,7 +288,7 @@ func assertFailsOverToNextTarget(t *testing.T, op publishOp) {
 			if tc.brokenHandler != nil {
 				brokenTarget = newTestServer(t, tc.brokenHandler).URL
 			}
-			healthy := newSequencerStub(t, sequencerAccepts)
+			healthy := newSequencerStub(t, op.accepts)
 
 			forwarder := newTestForwarder(t, ctx, brokenTarget, healthy.URL())
 			if len(forwarder.targets) != 2 || forwarder.targets[0] == healthy.URL() {
@@ -262,7 +314,7 @@ func assertReturnsTargetRejectionWithoutFailover(t *testing.T, op publishOp) {
 			defer cancel()
 
 			rejecting := newSequencerStub(t, sequencerRejects(-32000, rejection))
-			healthy := newSequencerStub(t, sequencerAccepts)
+			healthy := newSequencerStub(t, op.accepts)
 
 			forwarder := newTestForwarder(t, ctx, rejecting.URL(), healthy.URL())
 
@@ -344,7 +396,7 @@ func assertReturnsErrorWhenContextEnds(t *testing.T, op publishOp) {
 			name:    "cancelled before the submission",
 			timeout: 5 * time.Second,
 			firstTarget: func(t *testing.T, _ context.CancelFunc) string {
-				return newSequencerStub(t, sequencerAccepts).URL()
+				return newSequencerStub(t, op.accepts).URL()
 			},
 			cancelBeforePublish: true,
 			wantErr:             context.Canceled,
@@ -369,7 +421,7 @@ func assertReturnsErrorWhenContextEnds(t *testing.T, op publishOp) {
 			defer cancel()
 
 			first := tc.firstTarget(t, cancel)
-			healthy := newSequencerStub(t, sequencerAccepts)
+			healthy := newSequencerStub(t, op.accepts)
 
 			forwarder := newTestForwarder(t, ctx, first, healthy.URL())
 			forwarder.timeout = tc.timeout
@@ -395,6 +447,7 @@ func assertReturnsErrorWhenContextEnds(t *testing.T, op publishOp) {
 // and the rejections a target answers it with.
 type publishOp struct {
 	rpcMethod  string
+	accepts    sequencerResponse
 	rejections []string
 	publish    func(ctx context.Context, forwarder *TxForwarder) error
 }
@@ -402,6 +455,7 @@ type publishOp struct {
 func publishTransaction() publishOp {
 	return publishOp{
 		rpcMethod:  "eth_sendRawTransaction",
+		accepts:    sequencerAccepts,
 		rejections: []string{"nonce too low", "replacement transaction underpriced", "intrinsic gas too low"},
 		publish: func(ctx context.Context, forwarder *TxForwarder) error {
 			return forwarder.PublishTransaction(ctx, testTransaction(), nil)
@@ -409,9 +463,22 @@ func publishTransaction() publishOp {
 	}
 }
 
+func publishTransactionSync() publishOp {
+	return publishOp{
+		rpcMethod:  "eth_sendRawTransactionSync",
+		accepts:    sequencerReturnsReceipt,
+		rejections: []string{"nonce too low", "replacement transaction underpriced", "intrinsic gas too low"},
+		publish: func(ctx context.Context, forwarder *TxForwarder) error {
+			_, err := forwarder.PublishTransactionSync(ctx, testTransaction(), 100*time.Millisecond)
+			return err
+		},
+	}
+}
+
 func publishExpressLaneTransaction() publishOp {
 	return publishOp{
 		rpcMethod:  "timeboost_sendExpressLaneTransaction",
+		accepts:    sequencerAccepts,
 		rejections: []string{"NOT_EXPRESS_LANE_CONTROLLER", "SEQUENCE_NUMBER_TOO_LOW", "WRONG_CHAIN_ID"},
 		publish: func(ctx context.Context, forwarder *TxForwarder) error {
 			return forwarder.PublishExpressLaneTransaction(ctx, testExpressLaneSubmission())
@@ -422,6 +489,7 @@ func publishExpressLaneTransaction() publishOp {
 func publishAuctionResolutionTransaction() publishOp {
 	return publishOp{
 		rpcMethod:  "auctioneer_submitAuctionResolutionTransaction",
+		accepts:    sequencerAccepts,
 		rejections: []string{"timeboost not enabled", "invalid auctioneer address", "transaction has no recipient"},
 		publish: func(ctx context.Context, forwarder *TxForwarder) error {
 			return forwarder.PublishAuctionResolutionTransaction(ctx, testTransaction())
@@ -510,6 +578,12 @@ func sequencerAccepts(id json.RawMessage) string {
 	return fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":"0x%064x"}`, id, 1)
 }
 
+const testReceiptJSON = `{"blockHash":"0x01","logs":[],"status":"0x1"}`
+
+func sequencerReturnsReceipt(id json.RawMessage) string {
+	return fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":%s}`, id, testReceiptJSON)
+}
+
 func sequencerRejects(code int, message string) sequencerResponse {
 	return func(id json.RawMessage) string {
 		return fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"error":{"code":%d,"message":%q}}`, id, code, message)
@@ -543,6 +617,10 @@ type stoppedSequencerAPI struct{}
 
 func (stoppedSequencerAPI) SendRawTransaction(hexutil.Bytes) (common.Hash, error) {
 	return common.Hash{}, ErrNoSequencer
+}
+
+func (stoppedSequencerAPI) SendRawTransactionSync(hexutil.Bytes, *uint64) (map[string]interface{}, error) {
+	return nil, ErrNoSequencer
 }
 
 func (stoppedSequencerAPI) SendExpressLaneTransaction(json.RawMessage) error {
