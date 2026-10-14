@@ -118,8 +118,8 @@ impl<'a, B: InboxBackend> InboxMultiplexer<'a, B> {
     }
 
     /// The backend, for reads between pops such as Go's replay `batchFetcher`.
-    pub fn backend_mut(&mut self) -> &mut B {
-        &mut self.backend
+    pub fn backend(&self) -> &B {
+        &self.backend
     }
 
     /// Reads the message at the backend's position within the cached batch.

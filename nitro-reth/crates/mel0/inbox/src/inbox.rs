@@ -33,7 +33,7 @@ pub enum InboxError {
 /// `readInboxMessage` / `readDelayedInboxMessage` host calls.
 #[derive(Debug)]
 pub struct Mel0Inbox<'a, R> {
-    state: &'a mut ParentChainState<R>,
+    state: &'a ParentChainState<R>,
     /// The global state's inbox position, kept here rather than in wavmio because the
     /// resolver may hold the oracle; the driver writes it back after popping.
     position: u64,
@@ -43,7 +43,7 @@ pub struct Mel0Inbox<'a, R> {
 
 impl<'a, R: PreimageResolver> Mel0Inbox<'a, R> {
     pub fn new(
-        state: &'a mut ParentChainState<R>,
+        state: &'a ParentChainState<R>,
         position: u64,
         position_within_message: u64,
     ) -> Self {
@@ -55,7 +55,7 @@ impl<'a, R: PreimageResolver> Mel0Inbox<'a, R> {
     }
 
     /// Go's replay `batchFetcher`: refuses a batch past the inbox position.
-    pub fn fetch_batch(&mut self, batch_num: u64) -> Result<Vec<u8>, InboxError> {
+    pub fn fetch_batch(&self, batch_num: u64) -> Result<Vec<u8>, InboxError> {
         if batch_num > self.position {
             return Err(InboxError::BatchPastPosition {
                 requested: batch_num,
@@ -70,11 +70,11 @@ impl<R: PreimageResolver> InboxBackend for Mel0Inbox<'_, R> {
     type Error = InboxError;
 
     /// Zero block hash, as in Go: only the blob reader takes it, and ignores it.
-    fn peek_sequencer_inbox(&mut self) -> Result<(Vec<u8>, B256), InboxError> {
+    fn peek_sequencer_inbox(&self) -> Result<(Vec<u8>, B256), InboxError> {
         Ok((sequencer_message(self.state, self.position)?, B256::ZERO))
     }
 
-    fn sequencer_inbox_position(&mut self) -> u64 {
+    fn sequencer_inbox_position(&self) -> u64 {
         self.position
     }
 
@@ -82,7 +82,7 @@ impl<R: PreimageResolver> InboxBackend for Mel0Inbox<'_, R> {
         self.position += 1;
     }
 
-    fn position_within_message(&mut self) -> u64 {
+    fn position_within_message(&self) -> u64 {
         self.position_within_message
     }
 
@@ -91,7 +91,7 @@ impl<R: PreimageResolver> InboxBackend for Mel0Inbox<'_, R> {
     }
 
     /// As Go's `ParseIncomingL1Message`: a report's batch is fetched with no bound.
-    fn read_delayed_inbox(&mut self, seq_num: u64) -> Result<L1IncomingMessage, InboxError> {
+    fn read_delayed_inbox(&self, seq_num: u64) -> Result<L1IncomingMessage, InboxError> {
         let bytes = delayed_message(self.state, seq_num)?;
         let mut msg = parse_incoming_l1_message(&bytes)
             .map_err(|source| InboxError::MalformedDelayedMessage { seq_num, source })?;
@@ -141,8 +141,8 @@ mod tests {
     #[test]
     fn peek_sequencer_inbox_returns_each_batch_with_a_zero_block_hash() {
         let inbox = inbox();
-        let mut state = reader(&inbox);
-        let mut backend = Mel0Inbox::new(&mut state, 0, 0);
+        let state = reader(&inbox);
+        let mut backend = Mel0Inbox::new(&state, 0, 0);
 
         for (n, batch) in inbox.batches.iter().enumerate() {
             assert_eq!(backend.sequencer_inbox_position(), n as u64);
@@ -162,8 +162,8 @@ mod tests {
     #[test]
     fn read_delayed_inbox_fills_a_batch_posting_report_from_its_batch() {
         let inbox = inbox();
-        let mut state = reader(&inbox);
-        let mut backend = Mel0Inbox::new(&mut state, 0, 0);
+        let state = reader(&inbox);
+        let backend = Mel0Inbox::new(&state, 0, 0);
 
         let report = backend.read_delayed_inbox(2).unwrap();
 
@@ -179,8 +179,8 @@ mod tests {
     fn read_delayed_inbox_returns_batch_gas_fields_error_for_an_unposted_batch() {
         let mut inbox = inbox();
         inbox.push_delayed_message(batch_posting_report(3, &batch(2, 0), 2).serialize());
-        let mut state = reader(&inbox);
-        let mut backend = Mel0Inbox::new(&mut state, 0, 0);
+        let state = reader(&inbox);
+        let backend = Mel0Inbox::new(&state, 0, 0);
 
         let err = backend.read_delayed_inbox(3).unwrap_err();
 
@@ -194,8 +194,8 @@ mod tests {
     #[test]
     fn fetch_batch_refuses_a_batch_past_the_inbox_position() {
         let inbox = inbox();
-        let mut state = reader(&inbox);
-        let mut backend = Mel0Inbox::new(&mut state, 1, 0);
+        let state = reader(&inbox);
+        let backend = Mel0Inbox::new(&state, 1, 0);
 
         assert_eq!(backend.fetch_batch(0).unwrap(), inbox.batches[0]);
         assert_eq!(backend.fetch_batch(1).unwrap(), inbox.batches[1]);
@@ -216,10 +216,10 @@ mod tests {
         let mut inbox = InboxFixture::default();
         inbox.push_delayed_message(delayed_message(0).serialize());
         inbox.push_batch(l2_batch(b"hello l2", 1));
-        let mut state = reader(&inbox);
+        let state = reader(&inbox);
         let da = DaReaderRegistry::new();
         let mut mux = InboxMultiplexer::new(
-            Mel0Inbox::new(&mut state, 0, 0),
+            Mel0Inbox::new(&state, 0, 0),
             0,
             &da,
             DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE,
@@ -230,9 +230,9 @@ mod tests {
         assert_eq!(l2.message.l2_msg.as_ref(), b"hello l2");
         assert_eq!(l2.delayed_messages_read, 0);
         // Between pops, as Go's replay fills a popped report's gas fields.
-        assert_eq!(mux.backend_mut().fetch_batch(0).unwrap(), inbox.batches[0]);
+        assert_eq!(mux.backend().fetch_batch(0).unwrap(), inbox.batches[0]);
         assert!(matches!(
-            mux.backend_mut().fetch_batch(1).unwrap_err(),
+            mux.backend().fetch_batch(1).unwrap_err(),
             InboxError::BatchPastPosition {
                 requested: 1,
                 position: 0
@@ -246,10 +246,9 @@ mod tests {
         );
         assert_eq!(delayed.delayed_messages_read, 1);
         // The batch is done, so the cursor is on the next one.
-        assert_eq!(mux.backend_mut().sequencer_inbox_position(), 1);
-        assert_eq!(mux.backend_mut().position_within_message(), 0);
-        drop(mux);
-        // The driver still holds the state once the multiplexer is gone.
+        assert_eq!(mux.backend().sequencer_inbox_position(), 1);
+        assert_eq!(mux.backend().position_within_message(), 0);
+        // The inbox only borrows the state, so the driver still reads it.
         assert_eq!(state.config(), MEL_CONFIG);
     }
 }
