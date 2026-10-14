@@ -11,14 +11,12 @@ use arb_chain_state::{
     Preimages,
     test_utils::{AccountFixture, StateFixture, accounts_from_bundle, record_header_preimage},
 };
+use arb_chainspec::arbos_version::ARBOS_VERSION_30;
 use arbos::header::compute_arbos_mixhash;
 use revm::database::states::bundle_state::BundleRetention;
 
 use crate::ArbosHarness;
 
-/// The ArbOS version the fixture bootstraps at, and the one its parent header
-/// advertises in the mix hash.
-pub const ARBOS_VERSION: u64 = 30;
 pub const CHAIN_ID: u64 = 412346;
 
 /// The parent block's number, and the L1 block it reports.
@@ -39,7 +37,7 @@ impl ChainFixture {
     /// Bootstraps ArbOS, funds `accounts`, and files the lot.
     pub fn build(accounts: impl IntoIterator<Item = (Address, U256)>) -> Self {
         let mut harness = ArbosHarness::new()
-            .with_arbos_version(ARBOS_VERSION)
+            .with_arbos_version(ARBOS_VERSION_30)
             .with_chain_id(CHAIN_ID)
             .initialize();
 
@@ -70,7 +68,7 @@ impl ChainFixture {
             mix_hash: compute_arbos_mixhash(
                 PARENT_SEND_COUNT,
                 PARENT_L1_BLOCK,
-                ARBOS_VERSION,
+                ARBOS_VERSION_30,
                 false,
             ),
             ..Default::default()
@@ -123,7 +121,7 @@ mod tests {
         assert_eq!(db.state_root(), chain.state.state_root());
         assert_eq!(
             extract_arbos_version_from_mix_hash(db.header().mix_hash),
-            ARBOS_VERSION
+            ARBOS_VERSION_30
         );
         assert_eq!(
             extract_send_count_from_mix_hash(db.header().mix_hash),
@@ -177,7 +175,7 @@ mod tests {
         let arbos =
             ArbosState::open(&mut state, SystemBurner::new(None, false)).expect("open ArbOS state");
 
-        assert_eq!(arbos.arbos_version(), ARBOS_VERSION);
+        assert_eq!(arbos.arbos_version(), ARBOS_VERSION_30);
         assert_eq!(
             // SAFETY: `arbos` borrows `state` for its lifetime, and reading a
             // storage-backed field needs the backend again. The two uses do not
