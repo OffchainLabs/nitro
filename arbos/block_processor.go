@@ -544,8 +544,8 @@ func ProduceBlockAdvanced(
 			snap := buildState.statedb.Snapshot()
 			// The block access list index follows geth's convention of txIndex+1, with
 			// index 0 reserved for pre-execution system calls. It is only consumed when
-			// EIP-7928 block access lists are active, which for Arbitrum chains requires
-			// ArbOS >= params.ArbosVersion_Amsterdam; below that the value is inert.
+			// EIP-7928 block access lists are active; Arbitrum chains do not enable
+			// EIP-7928, so the value is inert.
 			// #nosec G115
 			buildState.statedb.SetTxContext(tx.Hash(), len(buildState.receipts), uint32(len(buildState.receipts)+1)) // the number of successful state transitions
 
