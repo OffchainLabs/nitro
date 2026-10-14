@@ -23,6 +23,7 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+alloy-consensus = { workspace = true }
 arb-test-utils = { workspace = true }
 proptest = { workspace = true }
 revm-database = { workspace = true }
