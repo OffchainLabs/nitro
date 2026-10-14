@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use alloy_consensus::Header;
 use alloy_genesis::ChainConfig;
 use alloy_primitives::{Address, B256, U256, keccak256};
 use arb_primitives::ArbPrimitives;
@@ -8,12 +9,18 @@ use arb_storage::{
     layout::{CHAIN_CONFIG_SUBSPACE, CHAIN_ID_OFFSET},
 };
 use eyre::{WrapErr, ensure, eyre};
-use reth_db::{Database, mdbx::DatabaseArguments, open_db_read_only, tables, transaction::DbTx};
+use reth_db::{
+    Database,
+    mdbx::DatabaseArguments,
+    open_db, open_db_read_only, tables,
+    transaction::{DbTx, DbTxMut},
+};
 use reth_node_core::dirs::{ChainPath, DataDirPath};
 use reth_node_types::NodeTypesWithDBAdapter;
+use reth_primitives_traits::SealedHeader;
 use reth_provider::{
-    HeaderProvider,
-    providers::{ProviderFactory, RocksDBBuilder, StaticFileProvider},
+    HeaderProvider, MetadataProvider,
+    providers::{ProviderFactory, RocksDBBuilder, StaticFileProviderBuilder},
 };
 use reth_stages_api::StageId;
 use reth_storage_api::{BlockNumReader, StateProvider};
@@ -23,6 +30,8 @@ use crate::{
     ArbNode,
     chainspec::{ArbChainSpec, ensure_chain_config_compatible},
 };
+
+const CLASSIC_CHAIN_CONFIG_KEY: &str = "arbitrum_chain_config";
 
 struct StateProviderBackend<'a>(&'a dyn StateProvider);
 
@@ -35,6 +44,63 @@ impl SystemStateBackend for StateProviderBackend<'_> {
             .map(|value| value.unwrap_or_default())
             .map_err(|err| StorageError::Database(DatabaseError::custom(err)))
     }
+}
+
+pub fn store_classic_chain_config<T: DbTxMut>(
+    transaction: &T,
+    chain_config: &ChainConfig,
+) -> eyre::Result<()> {
+    transaction.put::<tables::Metadata>(
+        CLASSIC_CHAIN_CONFIG_KEY.to_string(),
+        serde_json::to_vec(chain_config)?,
+    )?;
+    Ok(())
+}
+
+pub fn chain_spec_for_classic_import(
+    chain_spec: &ArbChainSpec,
+    data_dir: &ChainPath<DataDirPath>,
+    database_args: DatabaseArguments,
+) -> eyre::Result<Option<Arc<ArbChainSpec>>> {
+    if !chain_spec.is_pending() {
+        return Err(eyre!("classic import requires unresolved chain-info"));
+    }
+    if !database_is_initialized(data_dir, database_args)? {
+        return Ok(None);
+    }
+    let header = stored_genesis_header(chain_spec, data_dir)?;
+    ArbChainSpec::from_stored_genesis(chain_spec.chain_config().clone(), header).map(Some)
+}
+
+fn database_is_initialized(
+    data_dir: &ChainPath<DataDirPath>,
+    database_args: DatabaseArguments,
+) -> eyre::Result<bool> {
+    let db_path = data_dir.db();
+    if !db_path
+        .join("mdbx.dat")
+        .try_exists()
+        .wrap_err("check whether the MDBX database exists")?
+    {
+        return Ok(false);
+    }
+    let database = open_db_read_only(&db_path, database_args)?;
+    let transaction = database.tx()?;
+    Ok(transaction
+        .get::<tables::StageCheckpoints>(StageId::Headers.to_string())?
+        .is_some())
+}
+
+fn stored_genesis_header(
+    chain_spec: &ArbChainSpec,
+    data_dir: &ChainPath<DataDirPath>,
+) -> eyre::Result<SealedHeader<Header>> {
+    let number = chain_spec.classic_tip_or_nitro_genesis_block_number();
+    StaticFileProviderBuilder::read_only(data_dir.static_files())
+        .with_genesis_block_number(number)
+        .build::<ArbPrimitives>()?
+        .sealed_header(number)?
+        .ok_or_else(|| eyre!("initialized database has no genesis header at block {number}"))
 }
 
 pub(super) fn resolve_chain_spec(
@@ -52,7 +118,7 @@ pub(super) fn resolve_chain_spec(
         return Ok(None);
     }
 
-    let database = open_db_read_only(&db_path, database_args)?;
+    let database = open_db_read_only(&db_path, database_args.clone())?;
     if database
         .tx()?
         .get::<tables::StageCheckpoints>(StageId::Headers.to_string())?
@@ -66,45 +132,80 @@ pub(super) fn resolve_chain_spec(
         static_files_path.try_exists()?,
         "initialized database has no genesis header"
     );
-    let static_files = StaticFileProvider::<ArbPrimitives>::read_only(static_files_path)?;
+    let genesis_block_number = chain_spec.classic_tip_or_nitro_genesis_block_number();
+    let static_files = StaticFileProviderBuilder::read_only(static_files_path)
+        .with_genesis_block_number(genesis_block_number)
+        .build::<ArbPrimitives>()?;
     let header = static_files
-        .sealed_header(0)?
-        .ok_or_else(|| eyre!("initialized database has no genesis header"))?;
+        .sealed_header(genesis_block_number)?
+        .ok_or_else(|| {
+            eyre!("initialized database has no genesis header at block {genesis_block_number}")
+        })?;
     let provisional = ArbChainSpec::from_stored_genesis(chain_spec.chain_config().clone(), header)?;
-    let provider = ProviderFactory::<NodeTypesWithDBAdapter<ArbNode, _>>::new(
-        database,
-        Arc::clone(&provisional),
-        static_files,
-        RocksDBBuilder::new(data_dir.rocksdb())
-            .with_default_tables()
-            .with_read_only(true)
-            .build()?,
-        runtime,
-    )?
-    .with_read_only_sync(false);
-    let state = provider.latest()?;
-    let mut backend = StateProviderBackend(state.as_ref());
-    let chain_id = StorageBackedBigUint::new(B256::ZERO, CHAIN_ID_OFFSET).get(&mut backend)?;
-    ensure!(
-        chain_id == U256::from(chain_spec.chain_config().chain_id),
-        "attempted to launch node with chain ID {} on ArbOS state with chain ID {chain_id}",
-        chain_spec.chain_config().chain_id
-    );
-    let serialized = StorageBackedBytes::new(keccak256(CHAIN_CONFIG_SUBSPACE)).get(&mut backend)?;
-    if !serialized.is_empty() {
-        let chain_config: ChainConfig = serde_json::from_slice(&serialized)
-            .map_err(|err| eyre!("invalid ArbOS chain config in database: {err}"))?;
-        let latest_block_number = provider.best_block_number()?;
-        let latest_header = provider
-            .header_by_number(latest_block_number)?
-            .ok_or_else(|| eyre!("initialized database has no canonical head header"))?;
-        ensure_chain_config_compatible(
-            &chain_config,
-            chain_spec.chain_config(),
-            latest_block_number,
-            latest_header.timestamp,
-        )
-        .wrap_err("--chain config is incompatible with the chain config stored in the database")?;
+    let is_classic = chain_spec.nitro_genesis_block_number() > 0;
+    {
+        let provider = ProviderFactory::<NodeTypesWithDBAdapter<ArbNode, _>>::new(
+            database,
+            Arc::clone(&provisional),
+            static_files,
+            RocksDBBuilder::new(data_dir.rocksdb())
+                .with_default_tables()
+                .with_read_only(true)
+                .build()?,
+            runtime,
+        )?
+        .with_read_only_sync(false);
+        let stored_chain_config: Option<ChainConfig> = if is_classic {
+            let serialized = provider
+                .get_metadata(CLASSIC_CHAIN_CONFIG_KEY)?
+                .ok_or_else(|| eyre!("initialized Classic database has no stored chain config"))?;
+            Some(
+                serde_json::from_slice(&serialized)
+                    .map_err(|err| eyre!("invalid chain config stored in database: {err}"))?,
+            )
+        } else {
+            let state = provider.latest()?;
+            let mut backend = StateProviderBackend(state.as_ref());
+            let chain_id =
+                StorageBackedBigUint::new(B256::ZERO, CHAIN_ID_OFFSET).get(&mut backend)?;
+            ensure!(
+                chain_id == U256::from(chain_spec.chain_config().chain_id),
+                "attempted to launch node with chain ID {} on ArbOS state with chain ID {chain_id}",
+                chain_spec.chain_config().chain_id
+            );
+            let serialized =
+                StorageBackedBytes::new(keccak256(CHAIN_CONFIG_SUBSPACE)).get(&mut backend)?;
+            if serialized.is_empty() {
+                None
+            } else {
+                Some(
+                    serde_json::from_slice(&serialized)
+                        .map_err(|err| eyre!("invalid ArbOS chain config in database: {err}"))?,
+                )
+            }
+        };
+        if let Some(stored_chain_config) = stored_chain_config {
+            let latest_block_number = provider.best_block_number()?;
+            let latest_header = provider
+                .header_by_number(latest_block_number)?
+                .ok_or_else(|| eyre!("initialized database has no canonical head header"))?;
+            ensure_chain_config_compatible(
+                &stored_chain_config,
+                chain_spec.chain_config(),
+                latest_block_number,
+                latest_header.timestamp,
+            )
+            .wrap_err(
+                "--chain config is incompatible with the chain config stored in the database",
+            )?;
+        }
+    }
+
+    if is_classic {
+        let database = open_db(&db_path, database_args)?;
+        let transaction = database.tx_mut()?;
+        store_classic_chain_config(&transaction, chain_spec.chain_config())?;
+        transaction.commit()?;
     }
 
     Ok(Some(provisional))
@@ -120,7 +221,7 @@ mod tests {
     use reth_db::transaction::DbTxMut;
     use reth_db_common::init::init_genesis;
     use reth_node_core::{args::DatadirArgs, dirs::PlatformPath};
-    use reth_primitives_traits::SealedHeader;
+    use reth_provider::providers::StaticFileProvider;
     use serde_json::json;
 
     use super::*;
@@ -165,6 +266,24 @@ mod tests {
         .expect("missing database");
 
         assert!(resolved.is_none());
+    }
+
+    #[test]
+    fn missing_database_has_no_classic_import_genesis() {
+        let temp = tempfile::tempdir().expect("temporary directory");
+        let path = PlatformPath::<DataDirPath>::from_str(
+            temp.path().to_str().expect("UTF-8 temporary path"),
+        )
+        .expect("data directory");
+        let data_dir = ChainPath::new(path, Chain::from(42161), DatadirArgs::default());
+        let chain_spec =
+            ArbChainSpec::pending(chain_config(0), Default::default()).expect("pending chain spec");
+
+        let stored =
+            chain_spec_for_classic_import(&chain_spec, &data_dir, DatabaseArguments::default())
+                .expect("missing database");
+
+        assert!(stored.is_none());
     }
 
     #[test]

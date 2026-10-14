@@ -5,7 +5,10 @@
 //! Initializes ArbOS system state from a Nitro initialization message.
 
 use ::arbos::{
-    arbos_state::ArbosState, burn::SystemBurner, l1_pricing, l2_pricing, types::ParsedInitMessage,
+    arbos_state::{ArbosState, GENESIS_BLOCK_NUM_OFFSET},
+    burn::SystemBurner,
+    l1_pricing, l2_pricing,
+    types::ParsedInitMessage,
 };
 use alloy_primitives::{Address, B256, Bytes, U256, address};
 use arb_storage::{
@@ -71,6 +74,7 @@ pub fn initialize_arbos_state<D: Database>(
     state: &mut State<D>,
     init_msg: &ParsedInitMessage,
     chain_id: u64,
+    genesis_block_num: u64,
     target_arbos_version: u64,
     chain_owner: Address,
     arbos_init: ArbOSInit,
@@ -106,6 +110,15 @@ pub fn initialize_arbos_state<D: Database>(
         .set(unsafe { backing.state_mut() }, U256::from(chain_id))
         .map_err(|source| GenesisError::StorageWrite {
             what: "chain id",
+            source,
+        })?;
+    backing
+        .set_by_uint64(
+            GENESIS_BLOCK_NUM_OFFSET,
+            B256::from(U256::from(genesis_block_num)),
+        )
+        .map_err(|source| GenesisError::StorageWrite {
+            what: "genesis block number",
             source,
         })?;
 
@@ -284,6 +297,7 @@ pub fn apply_cached_init<D: Database>(
     chain_id: u64,
     parent_arbos_version: u64,
     l2_block_number: u64,
+    genesis_block_number: u64,
 ) -> Result<(), GenesisError> {
     if !is_arbos_initialized(state) {
         // Honor the genesis-declared ArbOS version from the parent
@@ -311,6 +325,7 @@ pub fn apply_cached_init<D: Database>(
             state,
             initial_message,
             chain_id,
+            genesis_block_number,
             initial_version,
             DEFAULT_CHAIN_OWNER,
             ArbOSInit::default(),
@@ -360,4 +375,43 @@ pub fn apply_cached_init<D: Database>(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use ::arbos::arbos_state::arbos_from_input;
+    use revm::database::{EmptyDB, StateBuilder};
+
+    use super::*;
+
+    #[test]
+    fn cached_init_uses_configured_genesis_block_number() {
+        let mut state = StateBuilder::new()
+            .with_database(EmptyDB::default())
+            .with_bundle_update()
+            .build();
+        let genesis_block_number = 22_207_817;
+        apply_cached_init(
+            &mut state,
+            &ParsedInitMessage {
+                chain_id: U256::from(42_161),
+                initial_l1_base_fee: U256::ZERO,
+                serialized_chain_config: Vec::new(),
+            },
+            42_161,
+            6,
+            genesis_block_number,
+            genesis_block_number,
+        )
+        .expect("apply cached init");
+
+        let arbos =
+            arbos_from_input(&mut state, SystemBurner::new(None, false)).expect("open ArbOS state");
+        assert_eq!(
+            arbos
+                .genesis_block_num(&mut state)
+                .expect("read genesis block number"),
+            genesis_block_number
+        );
+    }
 }
