@@ -1245,6 +1245,7 @@ where
         }
 
         // Reset per-tx processor state.
+        self.charged_before_execution = U256::ZERO;
         reset_stylus_pages(&self.precompile_ctx);
         self.precompile_ctx.reset_tx();
         self.precompile_ctx.reset_caller_stack();
