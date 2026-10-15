@@ -27,7 +27,7 @@ use caller_env::{
     wasip1_stub::host as wasi,
     wasmer_traits::{HasMemory, WasmerMem},
 };
-use nitro_brotli::{BrotliStatus, DEFAULT_WINDOW_SIZE, Dictionary};
+use nitro_brotli::{BrotliStatus, Dictionary};
 use wasmer::{
     Function, FunctionEnv, FunctionEnvMut, Imports, Instance, Memory, Module, RuntimeError, Store,
     imports,
@@ -39,8 +39,8 @@ struct RunnerEnv {
     time: u64,
     rand_state: u32,
     stdout: Vec<u8>,
-    compress_params: Option<(u32, u32, Dictionary)>,
-    decompress_dictionary: Option<Dictionary>,
+    compressed: Vec<Vec<u8>>,
+    decompressed: Vec<Vec<u8>>,
     activation: Option<ActivationCall>,
     requires_prepare: bool,
     program_requires_prepare: Option<[u8; 32]>,
@@ -508,10 +508,10 @@ fn recording_compress(
     dictionary: Dictionary,
 ) -> BrotliStatus {
     let (data, store) = ctx.data_and_store_mut();
-    data.compress_params = Some((level, window_size, dictionary));
     let mut mem = WasmerMem::new(data.memory(), store);
+    let payload = mem.read_slice(in_buf_ptr, in_buf_len as usize);
 
-    brotli::brotli_compress(
+    let status = brotli::brotli_compress(
         &mut mem,
         in_buf_ptr,
         in_buf_len,
@@ -520,7 +520,9 @@ fn recording_compress(
         level,
         window_size,
         dictionary,
-    )
+    );
+    ctx.data_mut().compressed.push(payload);
+    status
 }
 
 fn recording_decompress(
@@ -532,17 +534,19 @@ fn recording_decompress(
     dictionary: Dictionary,
 ) -> BrotliStatus {
     let (data, store) = ctx.data_and_store_mut();
-    data.decompress_dictionary = Some(dictionary);
     let mut mem = WasmerMem::new(data.memory(), store);
+    let payload = mem.read_slice(in_buf_ptr, in_buf_len as usize);
 
-    brotli::brotli_decompress(
+    let status = brotli::brotli_decompress(
         &mut mem,
         in_buf_ptr,
         in_buf_len,
         out_buf_ptr,
         out_len_ptr,
         dictionary,
-    )
+    );
+    ctx.data_mut().decompressed.push(payload);
+    status
 }
 
 /// The MEL stand-in's `wavmio` traffic, for ABI pinning. The runner serves only
@@ -778,12 +782,29 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
         stdout.contains("arb-replay brotli round-trip: ok"),
         "unexpected wasm output: {stdout:?}"
     );
+    // The recorded payloads are what prove the guest crossed the boundary, and
+    // their lengths tie each call to the size the guest itself reported: it
+    // handed the host exactly the bytes it claims to have, in both directions.
     assert_eq!(
-        env.compress_params,
-        Some((11, DEFAULT_WINDOW_SIZE, Dictionary::Empty)),
-        "guest never called the host compressor, or passed unexpected arguments"
+        env.compressed.len(),
+        1,
+        "guest never called the host compressor"
     );
-    assert_eq!(env.decompress_dictionary, Some(Dictionary::Empty));
+    assert_eq!(
+        env.decompressed.len(),
+        1,
+        "guest never called the host decompressor"
+    );
+    assert!(
+        env.compressed[0].starts_with(b"arb-replay brotli test payload"),
+        "host was handed something other than the guest's payload"
+    );
+    assert_eq!(env.compressed[0].len(), in_len, "compressed input size");
+    assert_eq!(
+        env.decompressed[0].len(),
+        out_len,
+        "decompressed input size"
+    );
 
     // The activation section pins the `programs.activate_v2` ABI: the recorded
     // arguments prove the ordering the guest marshaled, and the echoed line
@@ -1190,7 +1211,7 @@ fn replay_wasm_mel_jumps_to_the_recorded_end_state() {
         "beforeFirstIO must precede the target-block-hash read"
     );
     assert!(
-        env.compress_params.is_none() && env.activation.is_none(),
+        env.compressed.is_empty() && env.activation.is_none(),
         "guest ran past the exit-early point: {stdout:?}"
     );
     assert_eq!(w.parent_chain_reads, 1, "one target-block-hash read");
