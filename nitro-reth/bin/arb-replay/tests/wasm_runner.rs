@@ -8,7 +8,7 @@
 //! implementations the real JIT runner uses: the guest hashes and decompresses
 //! data the test built host-side, so a wrong answer would fail the work rather
 //! than prove anything. What proves a call crossed the import boundary is the
-//! recording — a guest that hashed in wasm instead would leave it empty.
+//! recorded preimage — a guest that hashed in wasm would leave it empty.
 //!
 //! `wavmio` is answered from [`RunnerEnv::oracle`] — a real chain, built by
 //! running ArbOS, served by hash the way the prover serves one. Reads that the
@@ -52,7 +52,6 @@ struct RunnerEnv {
     time: u64,
     rand_state: u32,
     stdout: Vec<u8>,
-    compressed: Vec<Vec<u8>>,
     decompressed: Vec<Vec<u8>>,
     activation: Option<ActivationCall>,
     requires_prepare: bool,
@@ -60,8 +59,6 @@ struct RunnerEnv {
     program_prepare: Option<PrepareCall>,
     fail_activation: bool,
     keccak_preimages: Vec<Vec<u8>>,
-    ecrecover_calls: Vec<([u8; 32], [u8; 65])>,
-    fail_ecrecovery: bool,
     create_stylus_config: Option<StylusConfigCall>,
     create_evm_data: Option<EvmDataCall>,
     new_program: Option<NewProgramCall>,
@@ -80,7 +77,6 @@ impl Default for RunnerEnv {
             time: 0,
             rand_state: 0,
             stdout: vec![],
-            compressed: vec![],
             decompressed: vec![],
             activation: None,
             requires_prepare: false,
@@ -88,8 +84,6 @@ impl Default for RunnerEnv {
             program_prepare: None,
             fail_activation: false,
             keccak_preimages: vec![],
-            ecrecover_calls: vec![],
-            fail_ecrecovery: false,
             create_stylus_config: None,
             create_evm_data: None,
             new_program: None,
@@ -235,6 +229,10 @@ fn recording_keccak256(
     data.keccak_preimages.push(preimage);
 }
 
+/// `arbcrypto.ecrecovery`: recovers for real.
+///
+/// `arb_crypto::install()` links this import whether or not anything calls it,
+/// and nothing on this path does yet — execution recovers senders, in NIT-6060.
 fn recording_ecrecovery(
     mut ctx: FunctionEnvMut<RunnerEnv>,
     hash_ptr: GuestPtr,
@@ -244,15 +242,9 @@ fn recording_ecrecovery(
     pub_ptr: GuestPtr,
 ) -> u32 {
     let (data, store) = ctx.data_and_store_mut();
-    let fail = data.fail_ecrecovery;
     let mut mem = WasmerMem::new(data.memory(), store);
     assert_eq!(hash_len, 32, "guest passed a non-standard hash length");
     assert_eq!(sig_len, 65, "guest passed a non-standard sig length");
-    data.ecrecover_calls
-        .push((mem.read_fixed(hash_ptr), mem.read_fixed(sig_ptr)));
-    if fail {
-        return 4; // RecoveryFailed
-    }
     arbcrypto::ecrecovery(&mut mem, hash_ptr, hash_len, sig_ptr, sig_len, pub_ptr)
 }
 
@@ -540,35 +532,6 @@ impl ExecEnv for RunnerEnv {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn recording_compress(
-    mut ctx: FunctionEnvMut<RunnerEnv>,
-    in_buf_ptr: GuestPtr,
-    in_buf_len: u32,
-    out_buf_ptr: GuestPtr,
-    out_len_ptr: GuestPtr,
-    level: u32,
-    window_size: u32,
-    dictionary: Dictionary,
-) -> BrotliStatus {
-    let (data, store) = ctx.data_and_store_mut();
-    let mut mem = WasmerMem::new(data.memory(), store);
-    let payload = mem.read_slice(in_buf_ptr, in_buf_len as usize);
-
-    let status = brotli::brotli_compress(
-        &mut mem,
-        in_buf_ptr,
-        in_buf_len,
-        out_buf_ptr,
-        out_len_ptr,
-        level,
-        window_size,
-        dictionary,
-    );
-    ctx.data_mut().compressed.push(payload);
-    status
-}
-
 fn recording_decompress(
     mut ctx: FunctionEnvMut<RunnerEnv>,
     in_buf_ptr: GuestPtr,
@@ -723,14 +686,6 @@ fn write_chunk(mem: &mut WasmerMem, data: &[u8], offset: u32, out_ptr: GuestPtr)
     chunk.len() as u32
 }
 
-/// Extracts `(in, out)` from the guest's "(<in> -> <out> bytes)" report.
-fn parse_sizes(stdout: &str) -> (usize, usize) {
-    let (_, tail) = stdout.split_once('(').expect("no sizes in guest output");
-    let (in_len, tail) = tail.split_once(" -> ").expect("malformed size report");
-    let (out_len, _) = tail.split_once(" bytes").expect("malformed size report");
-    (in_len.parse().unwrap(), out_len.parse().unwrap())
-}
-
 /// Builds `arb-replay.wasm` in release mode (the profile we ship) with the given
 /// features and returns its bytes. Every feature set lands on the same artifact
 /// path, so build-and-read is serialized across tests.
@@ -782,7 +737,6 @@ fn build_imports(store: &mut Store, func_env: &FunctionEnv<RunnerEnv>) -> Import
     }
     let mut imports = imports! {
         "arbcompress" => {
-            "brotli_compress" => func!(recording_compress),
             "brotli_decompress" => func!(recording_decompress),
         },
         "arbcrypto" => {
@@ -876,79 +830,21 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
     let stdout = guest_stdout(&store, &func_env);
     let env = func_env.as_ref(&store);
 
-    let (in_len, out_len) = parse_sizes(&stdout);
-    assert!(
-        stdout.contains("arb-replay brotli round-trip: ok"),
-        "unexpected wasm output: {stdout:?}"
-    );
-    // The recorded payloads are what prove the guest crossed the boundary, and
-    // their lengths tie each call to the size the guest itself reported: it
-    // handed the host exactly the bytes it claims to have, in both directions.
-    assert_eq!(
-        env.compressed.len(),
-        1,
-        "guest never called the host compressor"
-    );
-    // Two decompressions: this section's round trip, then the sequencer batch
-    // the replay section reads. The second ties the compressor to the fixture
-    // — it is the batch's payload with its 40-byte header and encoding byte
-    // stripped, which is what the multiplexer hands the host.
+    let chain = served_chain();
+
+    // Brotli: the guest decompresses the sequencer batch, and nothing else.
+    // The recorded payload is the batch's own, with its 40-byte header and
+    // encoding byte stripped — which is what the multiplexer hands the host.
     assert_eq!(
         env.decompressed.len(),
-        2,
-        "expected the round trip and the batch: {:?}",
+        1,
+        "expected exactly the batch: {:?}",
         env.decompressed.iter().map(Vec::len).collect::<Vec<_>>()
     );
     assert_eq!(
-        env.decompressed[1],
-        served_chain().sequencer_batch[41..],
-        "the second decompression must be the fixture's batch payload"
-    );
-    assert!(
-        env.compressed[0].starts_with(b"arb-replay brotli test payload"),
-        "host was handed something other than the guest's payload"
-    );
-    assert_eq!(env.compressed[0].len(), in_len, "compressed input size");
-    assert_eq!(
-        env.decompressed[0].len(),
-        out_len,
-        "decompressed input size"
-    );
-
-    // The replay section: the guest opened the block the host pinned in
-    // register 0 and walked its header out of the preimages. Nothing is seeded
-    // into the guest, so every field here came back through the host — and a
-    // read of the wrong register panics in the handler rather than drifting,
-    // which is why none of this needs a call count.
-    let chain = served_chain();
-    assert!(
-        stdout.contains(&format!(
-            "arb-replay last block: ok (number {}, state root {}, mix hash {})",
-            chain.parent.number, chain.parent.state_root, chain.parent.mix_hash,
-        )),
-        "guest did not read the served chain: {stdout:?}"
-    );
-
-    // The derivation: the guest popped the fixture's batch and derived the
-    // next header from it. The expectation is computed here from the same two
-    // inputs, so the guest has to agree with `arbos::header`, not merely be
-    // self-consistent.
-    assert!(
-        stdout.contains(&format!(
-            "arb-replay next block: ok (number {}, timestamp {}, l1 block {}, arbos {}, beneficiary {}, parent {})",
-            chain.parent.number + 1,
-            // The batch's lower bound is zero, so the parent's timestamp wins.
-            PARENT_TIMESTAMP,
-            // Likewise for the L1 block: `monotonic_l1_block_number` refuses to
-            // let the batch's zero move it backwards.
-            PARENT_L1_BLOCK,
-            ARBOS_VERSION,
-            // Not the fixture's own poster: the multiplexer synthesizes the
-            // header, naming the sequencer that posted the batch.
-            BATCH_POSTER_ADDRESS,
-            chain.parent_hash,
-        )),
-        "guest derived a different block: {stdout:?}"
+        env.decompressed[0],
+        chain.sequencer_batch[41..],
+        "the guest decompressed something other than the fixture's batch"
     );
 
     // The activation section pins the `programs.activate_v2` ABI: the recorded
@@ -982,31 +878,30 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
     assert!(
         env.keccak_preimages
             .iter()
-            .any(|preimage| keccak256(preimage) == served_chain().parent_hash),
+            .any(|preimage| keccak256(preimage) == chain.parent_hash),
         "the guest never asked the host to hash the header it resolved"
     );
 
-    let f = &arb_replay::arbcrypto::ECRECOVER_FIXTURE;
-    let mut expected_sig = [0u8; 65];
-    expected_sig[..32].copy_from_slice(f.r.as_slice());
-    expected_sig[32..64].copy_from_slice(f.s.as_slice());
-    expected_sig[64] = f.odd_y_parity as u8;
-    assert_eq!(
-        env.ecrecover_calls,
-        vec![(f.hash.0, expected_sig)],
-        "guest passed unexpected ecrecovery arguments"
-    );
+    // The derivation: the guest popped the fixture's batch and derived the next
+    // header from it. The expectation is computed here from the same two
+    // inputs, so the guest has to agree with `arbos::header` rather than merely
+    // be self-consistent.
     assert!(
-        env.keccak_preimages
-            .iter()
-            .any(|preimage| preimage.len() == 64
-                && Address::from_slice(&keccak256(preimage)[12..]) == f.signer),
-        "address derivation did not hash the recovered pubkey through the host: {:?}",
-        env.keccak_preimages
-    );
-    assert!(
-        stdout.contains(&format!("arb-replay ecrecovery: ok (signer {})", f.signer)),
-        "ecrecovery signer mismatch: {stdout:?}"
+        stdout.contains(&format!(
+            "arb-replay next block: ok (number {}, timestamp {}, l1 block {}, arbos {}, beneficiary {}, parent {})",
+            chain.parent.number + 1,
+            // The batch's lower bound is zero, so the parent's timestamp wins.
+            PARENT_TIMESTAMP,
+            // Likewise for the L1 block: `monotonic_l1_block_number` refuses to
+            // let the batch's zero move it backwards.
+            PARENT_L1_BLOCK,
+            ARBOS_VERSION,
+            // Not the fixture's own poster: the multiplexer synthesizes the
+            // header, naming the sequencer that posted the batch.
+            BATCH_POSTER_ADDRESS,
+            chain.parent_hash,
+        )),
+        "guest derived a different block: {stdout:?}"
     );
 
     // The programs section pins every `programs` import's ABI and CallProgramLoop's call sequence.
@@ -1229,10 +1124,6 @@ fn replay_wasm_surfaces_activation_errors() {
 
     let stdout = guest_stdout(&store, &func_env);
     assert!(
-        stdout.contains("arb-replay brotli round-trip: ok"),
-        "unexpected wasm output: {stdout:?}"
-    );
-    assert!(
         !stdout.contains("stylus activation: ok"),
         "guest reported success despite the host failing activation: {stdout:?}"
     );
@@ -1243,37 +1134,5 @@ fn replay_wasm_surfaces_activation_errors() {
     assert!(
         func_env.as_ref(&store).activation.is_some(),
         "activation arguments were not recorded"
-    );
-}
-
-#[test]
-#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
-fn replay_wasm_surfaces_ecrecovery_errors() {
-    let wasm = build_wasm(&[]);
-    let mut store = Store::default();
-    let func_env = FunctionEnv::new(
-        &mut store,
-        RunnerEnv {
-            fail_ecrecovery: true,
-            ..RunnerEnv::default()
-        },
-    );
-
-    let instance = instantiate_guest(&mut store, &wasm, &func_env);
-    let trap = run_guest(&mut store, &instance)
-        .expect_err("guest must not report success when ecrecovery fails");
-
-    let stdout = guest_stdout(&store, &func_env);
-    assert!(
-        !stdout.contains("ecrecovery: ok"),
-        "guest reported success despite the host failing recovery: {stdout:?}"
-    );
-    assert!(
-        stdout.contains("ecrecovery failed"),
-        "host-driven failure missing from guest output: {stdout:?} (trap: {trap})"
-    );
-    assert!(
-        !func_env.as_ref(&store).ecrecover_calls.is_empty(),
-        "ecrecovery arguments were not recorded"
     );
 }

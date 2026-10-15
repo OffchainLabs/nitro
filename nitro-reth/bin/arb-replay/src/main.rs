@@ -2,18 +2,11 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Seed of the classic replay entrypoint (replay.wasm design doc, P3).
 //!
-//! For now it only proves the wasm build works end to end: brotli round-trips through
-//! the `arbcompress` host imports, and a Stylus program activates and runs through the
-//! `programs` host module.
+//! Reads the chain the host serves and derives the next block's header from it.
+//! A Stylus activation and request loop still run alongside, against mocked
+//! `programs` imports, until wasm-side execution lands (NIT-5603).
 
-use std::mem::MaybeUninit;
-
-use alloy_primitives::{Signature, U256};
-use arb_replay::{
-    arbcrypto::ECRECOVER_FIXTURE,
-    programs::{ACTIVATE_FIXTURE_WAT, ACTIVATION_PARAMS},
-};
-use nitro_brotli::{DEFAULT_WINDOW_SIZE, Dictionary};
+use arb_replay::programs::{ACTIVATE_FIXTURE_WAT, ACTIVATION_PARAMS};
 
 fn main() {
     // TEMPORARY (NIT-5968): remove once the real MEL driver takes over the `mel` build.
@@ -26,9 +19,7 @@ fn main() {
         }
         return;
     }
-    brotli_round_trip();
     stylus_activation();
-    signature_recovery();
     #[cfg(target_family = "wasm")]
     stylus_program_lifecycle();
     #[cfg(target_family = "wasm")]
@@ -41,6 +32,11 @@ fn main() {
 /// Wasm-only: natively there is no `wavmio` host to read any of it from.
 #[cfg(target_family = "wasm")]
 fn last_block() {
+    // Routes signature recovery through `arbcrypto.ecrecovery`. Nothing on this
+    // path recovers yet — execution does, in NIT-6060 — but the provider has to
+    // be installed before anything asks, so it is installed with the rest.
+    arb_crypto::install();
+
     use arb_replay::replay::{
         derive_header, next_message, open_last_block, report_derived_block, report_last_block,
     };
@@ -53,25 +49,6 @@ fn last_block() {
     let message = next_message(arb_wavmio::HostOracle::ready(), 0);
     let (derived, header) = derive_header(db.header(), &message);
     report_derived_block(&derived, &header);
-}
-
-/// Round-trips a payload through the raw `arbcompress` host imports.
-fn brotli_round_trip() {
-    let payload = b"arb-replay brotli test payload ".repeat(16);
-
-    let compressed = nitro_brotli::compress(&payload, 11, DEFAULT_WINDOW_SIZE, Dictionary::Empty)
-        .expect("compress failed");
-
-    let mut buf = vec![MaybeUninit::<u8>::uninit(); payload.len() + 64];
-    let decompressed = nitro_brotli::decompress_fixed(&compressed, &mut buf, Dictionary::Empty)
-        .expect("decompress failed");
-    assert_eq!(decompressed, payload, "brotli round-trip mismatch");
-
-    println!(
-        "arb-replay brotli round-trip: ok ({} -> {} bytes)",
-        payload.len(),
-        compressed.len()
-    );
 }
 
 /// Activates the fixture program and echoes the result, so the harness can assert
@@ -102,31 +79,6 @@ fn stylus_activation() {
         result.asm_estimate,
         gas
     );
-}
-
-/// Recovers a fixture signature through alloy's provider-aware funnel — the
-/// exact path sender recovery takes in production. On wasm, `arb_crypto`'s
-/// installed provider routes it through `arbcrypto.ecrecovery`.
-fn signature_recovery() {
-    #[cfg(target_family = "wasm")]
-    arb_crypto::install();
-
-    let f = &ECRECOVER_FIXTURE;
-    let sig = Signature::new(
-        U256::from_be_bytes(f.r.0),
-        U256::from_be_bytes(f.s.0),
-        f.odd_y_parity,
-    );
-    let signer = alloy_consensus::crypto::secp256k1::recover_signer_unchecked(&sig, f.hash)
-        .expect("ecrecovery failed");
-
-    // Under the mocked runner the host answers with a canned key and the
-    // harness asserts the derived address; natively (and under real runners)
-    // recovery must reproduce the fixture's signer.
-    #[cfg(not(target_family = "wasm"))]
-    assert_eq!(signer, f.signer, "ecrecovery signer mismatch");
-
-    println!("arb-replay ecrecovery: ok (signer {signer})");
 }
 
 /// Prepares the fixture program and runs it through the request loop; echoes each request while
