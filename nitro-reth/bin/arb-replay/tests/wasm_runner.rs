@@ -10,8 +10,12 @@
 //! than prove anything. What proves a call crossed the import boundary is the
 //! recording — a guest that hashed in wasm instead would leave it empty.
 //!
-//! `programs` is still faked, with canned handles and a scripted request loop:
-//! no Stylus program is executed here.
+//! `wavmio` is answered from [`RunnerEnv::oracle`] — a real chain, built by
+//! running ArbOS, served by hash the way the prover serves one. Reads that the
+//! fixture cannot answer panic rather than returning something plausible.
+//!
+//! `programs` is the one namespace still faked, with canned handles and a
+//! scripted request loop: no Stylus program is executed here.
 
 #![cfg(not(target_family = "wasm"))]
 
@@ -608,7 +612,7 @@ fn served_chain() -> &'static ChainFixture {
     CHAIN.get_or_init(|| ChainFixture::build([]))
 }
 
-fn mock_get_bytes32(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32, out_ptr: GuestPtr) {
+fn serve_bytes32(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32, out_ptr: GuestPtr) {
     let (data, store) = ctx.data_and_store_mut();
     let value = match idx {
         0 => data.oracle.last_block_hash(),
@@ -617,13 +621,13 @@ fn mock_get_bytes32(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32, out_ptr: Guest
     WasmerMem::new(data.memory(), store).write_slice(out_ptr, value.as_slice());
 }
 
-fn mock_set_bytes32(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32, src_ptr: GuestPtr) {
+fn record_bytes32_write(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32, src_ptr: GuestPtr) {
     let (data, store) = ctx.data_and_store_mut();
     let val = WasmerMem::new(data.memory(), store).read_fixed(src_ptr);
     data.wavmio.bytes32_writes.push((idx, val));
 }
 
-fn mock_get_u64(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32) -> u64 {
+fn serve_u64(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32) -> u64 {
     let data = ctx.data_mut();
     match idx {
         0 => data.oracle.inbox_position(),
@@ -632,11 +636,11 @@ fn mock_get_u64(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32) -> u64 {
     }
 }
 
-fn mock_set_u64(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32, val: u64) {
+fn record_u64_write(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32, val: u64) {
     ctx.data_mut().wavmio.u64_writes.push((idx, val));
 }
 
-fn mock_read_inbox(
+fn serve_inbox_message(
     mut ctx: FunctionEnvMut<RunnerEnv>,
     msg_num: u64,
     offset: u32,
@@ -652,7 +656,7 @@ fn mock_read_inbox(
     )
 }
 
-fn mock_resolve_preimage(
+fn serve_preimage(
     mut ctx: FunctionEnvMut<RunnerEnv>,
     ty: u32,
     hash_ptr: GuestPtr,
@@ -669,14 +673,14 @@ fn mock_resolve_preimage(
 }
 
 /// TEMPORARY (NIT-5968): only the MEL stand-in links this import.
-fn mock_get_end_parent_chain_block_hash(mut ctx: FunctionEnvMut<RunnerEnv>, out_ptr: GuestPtr) {
+fn serve_end_parent_chain_block_hash(mut ctx: FunctionEnvMut<RunnerEnv>, out_ptr: GuestPtr) {
     let (data, store) = ctx.data_and_store_mut();
     data.wavmio.parent_chain_reads += 1;
     let hash = data.oracle.target_block_hash();
     WasmerMem::new(data.memory(), store).write_slice(out_ptr, hash.as_slice());
 }
 
-fn mock_before_first_io(mut ctx: FunctionEnvMut<RunnerEnv>) {
+fn record_before_first_io(mut ctx: FunctionEnvMut<RunnerEnv>) {
     let w = &mut ctx.data_mut().wavmio;
     if w.hook_fires == 0 {
         w.hook_fired_first = w.parent_chain_reads == 0
@@ -778,17 +782,17 @@ fn build_imports(store: &mut Store, func_env: &FunctionEnv<RunnerEnv>) -> Import
             "pop" => func!(mock_pop),
         },
         "hooks" => {
-            "beforeFirstIO" => func!(mock_before_first_io),
+            "beforeFirstIO" => func!(record_before_first_io),
         },
         "wavmio" => {
-            "getGlobalStateBytes32" => func!(mock_get_bytes32),
-            "getGlobalStateU64" => func!(mock_get_u64),
-            "readInboxMessage" => func!(mock_read_inbox),
-            "setGlobalStateBytes32" => func!(mock_set_bytes32),
-            "setGlobalStateU64" => func!(mock_set_u64),
+            "getGlobalStateBytes32" => func!(serve_bytes32),
+            "getGlobalStateU64" => func!(serve_u64),
+            "readInboxMessage" => func!(serve_inbox_message),
+            "setGlobalStateBytes32" => func!(record_bytes32_write),
+            "setGlobalStateU64" => func!(record_u64_write),
             // TEMPORARY (NIT-5968): goes with the MEL stand-in.
-            "getEndParentChainBlockHash" => func!(mock_get_end_parent_chain_block_hash),
-            "resolveTypedPreimage" => func!(mock_resolve_preimage),
+            "getEndParentChainBlockHash" => func!(serve_end_parent_chain_block_hash),
+            "resolveTypedPreimage" => func!(serve_preimage),
         },
     };
     let mut wasi_ns = wasi::exports(store, func_env);
