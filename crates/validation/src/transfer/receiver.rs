@@ -18,7 +18,7 @@ use crate::{
 
 pub fn receive_validation_input(reader: &mut impl Read) -> IOResult<ValidationInput> {
     let (small_globals, large_globals) = receive_globals(reader)?;
-    let [target_block_hash, mel_config_address] = receive_parent_chain_inputs(reader)?;
+    let [target_parent_chain_block_hash, mel_config_address] = receive_parent_chain_inputs(reader)?;
     let sequencer_messages = receive_inbox(reader)?;
     let delayed_messages = receive_inbox(reader)?;
     let preimages = receive_preimages(reader)?;
@@ -32,7 +32,7 @@ pub fn receive_validation_input(reader: &mut impl Read) -> IOResult<ValidationIn
         sequencer_messages,
         delayed_messages,
         module_asms,
-        target_block_hash,
+        target_parent_chain_block_hash,
         mel_config_address,
     })
 }

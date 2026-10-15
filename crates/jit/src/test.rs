@@ -688,7 +688,7 @@ fn load_machine(
     }
 
     let libraries = CompiledLibraries::compile(dir, make_jit_store().engine().clone())?;
-    let mut host = build_store(&libraries, asms, Default::default())?;
+    let mut host = build_store(&libraries, asms, Default::default(), STYLUS_VERSION)?;
 
     // Stands in for replay.wasm's memory. Under a cothread it lives in the
     // other store and is reached through a RawCallerMemory instead.
@@ -1297,7 +1297,7 @@ fn jit_serves_the_parent_chain_inputs() -> Result<()> {
     let mut mel_config_address = [0u8; 32];
     mel_config_address[12..].fill(0x70);
     let input = ValidationInput {
-        target_block_hash: [0x71; 32],
+        target_parent_chain_block_hash: [0x71; 32],
         mel_config_address,
         ..Default::default()
     };

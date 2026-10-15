@@ -1,0 +1,155 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+
+package systest
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"regexp"
+	"slices"
+	"sync"
+	"sync/atomic"
+
+	"github.com/ethereum/go-ethereum/log"
+
+	"github.com/offchainlabs/nitro/util/changefeed"
+)
+
+// activeCapture holds the open capture of a WithLogCapture scenario, or nil.
+var activeCapture atomic.Pointer[logCapture]
+
+// logRouter stays the root handler for the whole binary, because nodes derive
+// their loggers from the root once. Only activeCapture changes.
+type logRouter struct {
+	base  slog.Handler
+	attrs []slog.Attr
+}
+
+// installLogRouter wraps the current root handler, so whatever printed logs
+// before still does, such as geth's INFO stderr default from internal/debug.
+func installLogRouter() {
+	log.SetDefault(log.NewLogger(&logRouter{base: log.Root().Handler()}))
+}
+
+// Enabled reports true for capturable levels while a capture is open, even when
+// the base would drop them, because geth builds no record for a disabled level.
+func (h *logRouter) Enabled(ctx context.Context, level slog.Level) bool {
+	c := activeCapture.Load()
+	return h.base.Enabled(ctx, level) || (c != nil && level >= c.level)
+}
+
+func (h *logRouter) Handle(ctx context.Context, r slog.Record) error {
+	if c := activeCapture.Load(); c != nil && r.Level >= c.level {
+		// A fresh record shares nothing with r and puts the derived logger's
+		// attributes first, in the order geth prints them.
+		rec := slog.NewRecord(r.Time, r.Level, r.Message, r.PC)
+		rec.AddAttrs(h.attrs...)
+		r.Attrs(func(a slog.Attr) bool {
+			rec.AddAttrs(a)
+			return true
+		})
+		c.add(rec)
+	}
+	if !h.base.Enabled(ctx, r.Level) {
+		return nil
+	}
+	return h.base.Handle(ctx, r)
+}
+
+// WithAttrs adds a derived logger's attributes to the records captured through
+// the derived logger, because geth keeps them in the handler, not the record.
+func (h *logRouter) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return &logRouter{base: h.base.WithAttrs(attrs), attrs: append(slices.Clip(h.attrs), attrs...)}
+}
+
+func (h *logRouter) WithGroup(string) slog.Handler {
+	panic("systest: log groups are not supported, as in geth's handlers")
+}
+
+// startLogCapture fails if a capture is already open, because records carry no
+// scenario identity to tell two captures apart.
+func startLogCapture(level slog.Level) (*logCapture, error) {
+	if _, ok := log.Root().Handler().(*logRouter); !ok {
+		return nil, errors.New("the root logger isn't the systest router; TestMain must call systest.RunTestMain, and nothing may replace the root logger")
+	}
+	c := &logCapture{level: level}
+	if !activeCapture.CompareAndSwap(nil, c) {
+		return nil, errors.New("another scenario is already capturing logs")
+	}
+	return c, nil
+}
+
+func stopLogCapture(c *logCapture) {
+	activeCapture.CompareAndSwap(c, nil)
+}
+
+// logCapture holds the records of one WithLogCapture scenario, in arrival order.
+type logCapture struct {
+	level   slog.Level
+	mu      sync.Mutex
+	records []slog.Record
+	feed    changefeed.Feed
+}
+
+func (c *logCapture) add(r slog.Record) {
+	c.mu.Lock()
+	c.records = append(c.records, r)
+	c.mu.Unlock()
+	c.feed.Notify()
+}
+
+// find returns the first record at index from or later whose message matches
+// re, and the index a later search resumes from.
+func (c *logCapture) find(re *regexp.Regexp, from int) (slog.Record, int, bool) {
+	c.mu.Lock()
+	// Records are append-only, so the snapshot stays valid without the lock.
+	recs := c.records[from:]
+	c.mu.Unlock()
+	for i, r := range recs {
+		if re.MatchString(r.Message) {
+			return r, from + i + 1, true
+		}
+	}
+	return slog.Record{}, from + len(recs), false
+}
+
+// WaitForLog blocks until a captured record's message matches the regular
+// expression pattern, and returns the earliest match. It has no deadline of its
+// own and fails the scenario when env.Ctx ends. Requires WithLogCapture.
+func (e *Env) WaitForLog(pattern string) slog.Record {
+	e.t.Helper()
+	re := e.logPattern(pattern)
+	wake, unsubscribe := e.logs.feed.Subscribe()
+	defer unsubscribe()
+	var rec slog.Record
+	next := 0
+	desc := fmt.Sprintf("a log matching %q at %s or above", pattern, log.LevelString(e.logs.level))
+	e.Require(waitForNotified(e.Ctx, desc, wake, func() bool {
+		var found bool
+		rec, next, found = e.logs.find(re, next)
+		return found
+	}))
+	return rec.Clone()
+}
+
+// RequireNotLogged fails the scenario if a record captured so far matches
+// pattern, including records from the shared validation node or a leaked
+// goroutine. A record below the capture level can never match. Wait first for
+// whatever follows an asynchronous log line.
+func (e *Env) RequireNotLogged(pattern string) {
+	e.t.Helper()
+	re := e.logPattern(pattern)
+	rec, _, found := e.logs.find(re, 0)
+	e.True(!found, "logged %q at %v, matching %q", rec.Message, rec.Level, pattern)
+}
+
+func (e *Env) logPattern(pattern string) *regexp.Regexp {
+	e.t.Helper()
+	e.NotNil(e.logs, "log assertion on a scenario without log capture; register it with systest.WithLogCapture(level)")
+	re, err := regexp.Compile(pattern)
+	e.Require(err, "log pattern")
+	return re
+}

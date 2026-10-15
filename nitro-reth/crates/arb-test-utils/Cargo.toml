@@ -12,6 +12,7 @@ description = "Test fixtures and harness for arbreth crates"
 alloy-consensus = { workspace = true }
 alloy-primitives = { workspace = true, features = ["std"] }
 arb-chain-state = { workspace = true, features = ["test-utils"] }
+arb-chainspec = { workspace = true }
 arb-storage = { workspace = true }
 arbos = { workspace = true }
 revm = { workspace = true }

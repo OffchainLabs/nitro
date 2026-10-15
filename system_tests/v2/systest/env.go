@@ -77,6 +77,8 @@ type Env struct {
 	groups []*Group
 	// preBuilt maps each WithPreBuild handle to what its start returned.
 	preBuilt map[any]any
+	// logs is nil unless the test uses WithLogCapture.
+	logs *logCapture
 
 	cleanups    []func()
 	cleanupsRan bool

@@ -159,8 +159,9 @@ its own doc comment, where `go doc` shows them.
 
 A test whose name contains `Flaky` is quarantined. `TestRunner` skips it
 unless `-systest.flaky` is set. With that flag, `TestRunner` runs only
-quarantined tests. CI runs them in its `flaky` job. A failure there doesn't
-fail the run. The IDE wrappers run quarantined tests like any other.
+quarantined tests. The scheduled Quarantine CI workflow runs them on `master`
+and posts to Slack when one fails its first try and its rerun. PR CI and Merge
+CI skip them. The IDE wrappers run quarantined tests like any other.
 
 To quarantine a test, end its name with `Flaky`: rename `testRunX` to
 `testRunXFlaky`, or register it with `systest.Named("XFlaky")`. Remove the
@@ -194,6 +195,7 @@ they are used.
 | a server started before `builder.Build(t)` and set in its config | `NewPreBuild`, then `WithPreBuild` and `Get` |
 | `redisutil.CreateTestRedis` | `NewRedis`, or `StartRedis` inside a pre-build that sets the URL |
 | `SeqCoordinator.Enable`, `initRedisForTest`, then `Build2ndNode` with its own `MyUrl` | `WithMultiNode(FollowerSequences())` and `WithSeqCoordinator` |
+| `testhelpers.InitTestLog`, `logHandler.WasLogged` | `WithLogCapture(level)`, `env.WaitForLog`, `env.RequireNotLogged`. Prefer a state, receipt, or RPC check when one shows the same behavior, because a capturing test runs alone |
 
 Then verify, in order:
 

@@ -78,6 +78,7 @@ func Run(t *testing.T) {
 // RunTestMain is the shared TestMain body.
 func RunTestMain(m *testing.M) {
 	testhelpers.InitDefaultTestLog()
+	installLogRouter()
 	testhelpers.StartHangDump()
 	code := m.Run()
 	// Stopping the shared validation nodes could hang the exit while an
@@ -209,6 +210,16 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 	// also calls cancel before env.wait so ctx-aware goroutines exit promptly.
 	defer cancel()
 
+	// Registered before the teardown defers so the capture outlives node shutdown.
+	var logs *logCapture
+	if item.Spec.LogCapture.IsSome() {
+		var err error
+		if logs, err = startLogCapture(item.Spec.LogCapture.Unwrap()); err != nil {
+			t.Fatalf("scenario %q: %v", item.Spec.Name, err)
+		}
+		defer stopLogCapture(logs)
+	}
+
 	var (
 		env        *Env
 		cleanup    = func() {}
@@ -273,6 +284,7 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 	defer recoverAndReport(t, "scenario %q", item.Spec.Name)
 
 	env, cleanup = build(ctx, item.Spec, runPreBuilds(t, ctx, item.Spec, item.overrides))
+	env.logs = logs
 	item.Scenario(env)
 
 	// A scenario that ignores ctx can return "passing" after its deadline; fail

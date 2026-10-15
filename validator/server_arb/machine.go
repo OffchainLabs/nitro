@@ -166,9 +166,9 @@ func (m *ArbitratorMachine) SetGlobalState(globalState validator.GoGlobalState) 
 	return nil
 }
 
-// SetEndParentChainBlockHash sets the target parent-chain block hash served to the replay
+// SetTargetParentChainBlockHash sets the target parent-chain block hash served to the replay
 // machine. It does not change the machine hash.
-func (m *ArbitratorMachine) SetEndParentChainBlockHash(hash common.Hash) error {
+func (m *ArbitratorMachine) SetTargetParentChainBlockHash(hash common.Hash) error {
 	defer runtime.KeepAlive(m)
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
@@ -179,7 +179,7 @@ func (m *ArbitratorMachine) SetEndParentChainBlockHash(hash common.Hash) error {
 	for index, b := range hash {
 		hashBytes[index] = u8(b)
 	}
-	C.arbitrator_set_end_parent_chain_block_hash(m.ptr, &C.struct_Bytes32{hashBytes})
+	C.arbitrator_set_target_parent_chain_block_hash(m.ptr, &C.struct_Bytes32{hashBytes})
 	return nil
 }
 
