@@ -38,6 +38,7 @@ nitro-brotli = { workspace = true, features = ["link"] }
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 arb-da-provider = { workspace = true }
 arb-replay-abi = { workspace = true }
+arb-test-utils = { workspace = true }
 caller-env = { workspace = true, features = ["brotli", "wasmer_traits"] }
 tokio = { workspace = true, features = ["macros", "rt"] }
 wasmer = { workspace = true, features = ["sys", "cranelift"] }
