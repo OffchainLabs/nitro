@@ -3,6 +3,7 @@
 //! In-memory ArbOS state for unit tests.
 
 use alloy_primitives::{Address, B256, U256};
+use arb_chainspec::arbos_version::ARBOS_VERSION_30;
 use arb_storage::{ARBOS_STATE_ADDRESS, Storage};
 use arbos::{
     arbos_state::{ArbosState, initialize::bootstrap},
@@ -12,7 +13,7 @@ use arbos::{
     retryables::RetryableState,
 };
 use revm::database::{State, StateBuilder};
-use arb_chainspec::arbos_version::ARBOS_VERSION_30;
+
 use crate::db::{EmptyDb, ensure_cache_account};
 
 /// Builder + handle for an in-memory ArbOS state.
