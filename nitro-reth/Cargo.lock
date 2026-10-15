@@ -1635,6 +1635,7 @@ dependencies = [
  "alloy-consensus",
  "alloy-primitives",
  "arb-chain-state",
+ "arb-chainspec",
  "arb-storage",
  "arbos",
  "revm",

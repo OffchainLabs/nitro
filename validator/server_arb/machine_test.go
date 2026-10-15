@@ -123,7 +123,7 @@ func TestParentChainInputsFlowThroughHostIo(t *testing.T) {
 	machine, err := LoadSimpleMachine(wasmPath, libs, true)
 	testhelpers.RequireImpl(t, err)
 	defer machine.Destroy()
-	testhelpers.RequireImpl(t, machine.SetEndParentChainBlockHash(blockHash))
+	testhelpers.RequireImpl(t, machine.SetTargetParentChainBlockHash(blockHash))
 	testhelpers.RequireImpl(t, machine.SetMelConfigAddress(config))
 
 	// A clone carries the inputs.
@@ -137,7 +137,7 @@ func TestParentChainInputsFlowThroughHostIo(t *testing.T) {
 
 	gs := machine.GetGlobalState()
 	if gs.BlockHash != blockHash {
-		t.Fatalf("slot 0 = %v, want the target block hash %v", gs.BlockHash, blockHash)
+		t.Fatalf("slot 0 = %v, want the target parent-chain block hash %v", gs.BlockHash, blockHash)
 	}
 	if want := common.BytesToHash(config.Bytes()); gs.SendRoot != want {
 		t.Fatalf("slot 1 = %v, want the left-padded config address %v", gs.SendRoot, want)

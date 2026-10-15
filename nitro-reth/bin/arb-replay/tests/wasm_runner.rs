@@ -577,8 +577,8 @@ struct WavmioState {
     preimage_reads: Vec<(u32, [u8; 32], u32)>,
     hook_fires: u32,
     hook_fired_first: bool,
-    /// The target block hash served, with how often the guest asked.
-    target_block_hash: [u8; 32],
+    /// The target parent-chain block hash served, with how often the guest asked.
+    target_parent_chain_block_hash: [u8; 32],
     parent_chain_reads: u32,
     /// Preimages served by key; a miss panics, as the host traps.
     preimages: HashMap<[u8; 32], Vec<u8>>,
@@ -619,10 +619,10 @@ fn mock_resolve_preimage(
     write_chunk(&mut mem, &served, offset, out_ptr)
 }
 
-fn mock_get_end_parent_chain_block_hash(mut ctx: FunctionEnvMut<RunnerEnv>, out_ptr: GuestPtr) {
+fn mock_get_target_parent_chain_block_hash(mut ctx: FunctionEnvMut<RunnerEnv>, out_ptr: GuestPtr) {
     let (data, store) = ctx.data_and_store_mut();
     data.wavmio.parent_chain_reads += 1;
-    let hash = data.wavmio.target_block_hash;
+    let hash = data.wavmio.target_parent_chain_block_hash;
     WasmerMem::new(data.memory(), store).write_slice(out_ptr, &hash);
 }
 
@@ -733,7 +733,7 @@ fn build_imports(store: &mut Store, func_env: &FunctionEnv<RunnerEnv>) -> Import
         "wavmio" => {
             "setGlobalStateBytes32" => func!(mock_set_bytes32),
             "setGlobalStateU64" => func!(mock_set_u64),
-            "getEndParentChainBlockHash" => func!(mock_get_end_parent_chain_block_hash),
+            "getTargetParentChainBlockHash" => func!(mock_get_target_parent_chain_block_hash),
             "resolveTypedPreimage" => func!(mock_resolve_preimage),
         },
     };
@@ -1134,11 +1134,11 @@ struct Served {
     preimages: [(B256, Vec<u8>); 2],
 }
 
-fn serve(target_block_hash: B256, end: &EndGlobalState) -> Served {
+fn serve(target_parent_chain_block_hash: B256, end: &EndGlobalState) -> Served {
     let end_global_state = end.to_bytes().to_vec();
     let end_global_state_hash = marked_keccak(&end_global_state);
     let payload = StandinPayload {
-        target_block_hash,
+        target_parent_chain_block_hash,
         end_global_state_hash,
     }
     .to_bytes()
@@ -1153,7 +1153,7 @@ fn serve(target_block_hash: B256, end: &EndGlobalState) -> Served {
     }
 }
 
-/// The real target block hash and end global state the MEL stand-in tests
+/// The real target parent-chain block hash and end global state the MEL stand-in tests
 /// serve, with distinctive fills so a misrouted register shows up.
 fn mel_fixture() -> (B256, EndGlobalState) {
     let end = EndGlobalState {
@@ -1169,7 +1169,7 @@ fn mel_fixture() -> (B256, EndGlobalState) {
 fn mel_env(served: &Served) -> RunnerEnv {
     RunnerEnv {
         wavmio: WavmioState {
-            target_block_hash: served.standin_payload_hash.0,
+            target_parent_chain_block_hash: served.standin_payload_hash.0,
             preimages: served
                 .preimages
                 .iter()
@@ -1207,8 +1207,8 @@ fn assert_mel_traps(served: &Served, reason: &str) {
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
 fn replay_wasm_mel_jumps_to_the_recorded_end_state() {
     let wasm = build_wasm(&["mel"]);
-    let (target_block_hash, end) = mel_fixture();
-    let served = serve(target_block_hash, &end);
+    let (target_parent_chain_block_hash, end) = mel_fixture();
+    let served = serve(target_parent_chain_block_hash, &end);
     let mut store = Store::default();
     let func_env = FunctionEnv::new(&mut store, mel_env(&served));
 
@@ -1263,16 +1263,17 @@ fn replay_wasm_mel_jumps_to_the_recorded_end_state() {
         "unexpected u64 register writes"
     );
 
-    let expected =
-        format!("arb-replay mel exit-early: ok (target block {target_block_hash}, {end})");
+    let expected = format!(
+        "arb-replay mel exit-early: ok (target block {target_parent_chain_block_hash}, {end})"
+    );
     assert!(stdout.contains(&expected), "mel echo mismatch: {stdout:?}");
 }
 
 #[test]
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
 fn replay_wasm_mel_traps_on_a_payload_of_the_wrong_length() {
-    let (target_block_hash, end) = mel_fixture();
-    let mut served = serve(target_block_hash, &end);
+    let (target_parent_chain_block_hash, end) = mel_fixture();
+    let mut served = serve(target_parent_chain_block_hash, &end);
     served.preimages[0].1.truncate(STANDIN_PAYLOAD_LEN - 1);
     assert_mel_traps(&served, "stand-in payload preimage has the wrong length");
 }
@@ -1280,8 +1281,8 @@ fn replay_wasm_mel_traps_on_a_payload_of_the_wrong_length() {
 #[test]
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
 fn replay_wasm_mel_traps_on_an_end_global_state_of_the_wrong_length() {
-    let (target_block_hash, end) = mel_fixture();
-    let mut served = serve(target_block_hash, &end);
+    let (target_parent_chain_block_hash, end) = mel_fixture();
+    let mut served = serve(target_parent_chain_block_hash, &end);
     served.preimages[1].1.truncate(END_GLOBAL_STATE_LEN - 1);
     assert_mel_traps(&served, "end global state preimage has the wrong length");
 }

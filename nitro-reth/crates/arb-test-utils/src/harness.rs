@@ -3,6 +3,7 @@
 //! In-memory ArbOS state for unit tests.
 
 use alloy_primitives::{Address, B256, U256};
+use arb_chainspec::arbos_version::ARBOS_VERSION_30;
 use arb_storage::{ARBOS_STATE_ADDRESS, Storage};
 use arbos::{
     arbos_state::{ArbosState, initialize::bootstrap},
@@ -43,7 +44,7 @@ impl ArbosHarness {
         );
         Self {
             state,
-            arbos_version: 30,
+            arbos_version: ARBOS_VERSION_30,
             chain_id: 412346,
             network_fee_account: Address::ZERO,
             infra_fee_account: Address::ZERO,
