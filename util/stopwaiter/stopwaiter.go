@@ -209,8 +209,8 @@ func (s *StopWaiterSafe) GetWaitChannel() (<-chan interface{}, error) {
 
 // If stop was already called, thread might silently not be launched
 func (s *StopWaiterSafe) LaunchThreadSafe(foo func(context.Context)) error {
-	// Holding the read lock through wg.Add orders every Add before StopOnly, and
-	// so before the Wait that GetWaitChannel's callers start only after stopping.
+	// Holding the read lock blocks StopAndWait until wg.Go has added this thread.
+	// Otherwise a stop right after the Stopped check races wg.Wait against that Add.
 	st := s.RLock()
 	defer s.RUnlock()
 	ctx, err := st.GetContext()
