@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"reflect"
 	"runtime"
@@ -218,8 +219,9 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 	)
 	stop := func(bound time.Duration, fn func(), leaked string) bool {
 		if timeout <= 0 {
-			fn()
-			return true
+			// A lifted bound still runs the cleanup off this goroutine, so a panic
+			// or Goexit in it can't skip the stops after it.
+			bound = math.MaxInt64
 		}
 		return stopWithin(t, item.Spec.Name, bound, fn, leaked)
 	}

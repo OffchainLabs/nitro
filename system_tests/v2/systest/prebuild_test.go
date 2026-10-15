@@ -305,3 +305,24 @@ func TestPreBuildFailedStopStillRunsOlderStops(t *testing.T) {
 		})
 	}
 }
+
+func TestPreBuildStopsRunAfterUnboundedNodeCleanupPanics(t *testing.T) {
+	saved := *cli.testTimeout
+	t.Cleanup(func() { *cli.testTimeout = saved })
+	*cli.testTimeout = 0
+	stopped := false
+	server := NewPreBuild(func(s *PreBuildEnv) int {
+		s.T.Cleanup(func() { stopped = true })
+		return 0
+	})
+	rt := &recordingT{}
+	item := preBuildItem(func(*Env) {}, WithPreBuild(server))
+	item.Spec.Timeout = 0
+	runOneWith(rt, item, newEnvBuild(rt, func() { panic("node cleanup") }))
+	if !stopped {
+		t.Error("a panicking node cleanup must not skip the pre-build stops")
+	}
+	if rt.errCount() != 1 || !strings.Contains(rt.errors[0], "node cleanup") {
+		t.Errorf("want only the panic's error, got %v", rt.errors)
+	}
+}
