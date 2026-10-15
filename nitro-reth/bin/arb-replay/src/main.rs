@@ -32,6 +32,16 @@ fn main() {
     signature_recovery();
     #[cfg(target_family = "wasm")]
     stylus_program_lifecycle();
+    #[cfg(target_family = "wasm")]
+    last_block();
+}
+
+/// Opens the state of the block the host pinned, and reports what it found.
+/// Wasm-only: natively there is no `wavmio` host to read it from.
+#[cfg(target_family = "wasm")]
+fn last_block() {
+    let db = arb_replay::replay::open_last_block(arb_wavmio::HostOracle::ready());
+    arb_replay::replay::report_last_block(db.header());
 }
 
 /// Round-trips a payload through the raw `arbcompress` host imports.

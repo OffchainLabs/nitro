@@ -7,4 +7,5 @@ pub mod arbcrypto;
 // TEMPORARY (NIT-5968): delete once the real MEL driver lands.
 pub mod exit_early;
 pub mod programs;
+pub mod replay;
 pub mod wavm_inbox;
