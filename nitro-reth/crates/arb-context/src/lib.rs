@@ -17,6 +17,7 @@ use arbos::{
     burn::SystemBurner,
 };
 use parking_lot::Mutex;
+use revm::primitives::eip170::MAX_CODE_SIZE;
 
 /// LRU cache of recently invoked Stylus program codehashes.
 #[derive(Debug, Default)]
@@ -70,6 +71,7 @@ pub struct BlockCtx {
     pub l1_block_number_for_evm: u64,
     pub l2_block_number: u64,
     pub allow_debug_precompiles: bool,
+    pub code_size_limit: usize,
     /// Live counter mutated by the executor between transactions in the same block.
     pub current_gas_backlog: AtomicU64,
     /// Set by an owner setter when a transaction changes a per-tx state
@@ -84,7 +86,15 @@ pub struct BlockCtx {
 
 impl Default for BlockCtx {
     fn default() -> Self {
-        Self::new_with_caches(0, 0, 0, 0, false, Arc::new(ChainCaches::default()))
+        Self::new_with_caches(
+            0,
+            0,
+            0,
+            0,
+            false,
+            MAX_CODE_SIZE,
+            Arc::new(ChainCaches::default()),
+        )
     }
 }
 
@@ -118,6 +128,7 @@ impl BlockCtx {
             l1_block_number_for_evm,
             l2_block_number,
             allow_debug_precompiles,
+            MAX_CODE_SIZE,
             Arc::new(ChainCaches::default()),
         )
     }
@@ -128,6 +139,7 @@ impl BlockCtx {
         l1_block_number_for_evm: u64,
         l2_block_number: u64,
         allow_debug_precompiles: bool,
+        code_size_limit: usize,
         chain_caches: Arc<ChainCaches>,
     ) -> Self {
         Self {
@@ -136,6 +148,7 @@ impl BlockCtx {
             l1_block_number_for_evm,
             l2_block_number,
             allow_debug_precompiles,
+            code_size_limit,
             current_gas_backlog: AtomicU64::new(0),
             state_params_dirty: AtomicBool::new(false),
             chain_caches,
@@ -437,7 +450,7 @@ mod tests {
     use super::*;
 
     fn ctx_sharing(caches: &Arc<ChainCaches>) -> BlockCtx {
-        BlockCtx::new_with_caches(60, 0, 0, 0, false, caches.clone())
+        BlockCtx::new_with_caches(60, 0, 0, 0, false, MAX_CODE_SIZE, caches.clone())
     }
 
     #[test]
@@ -453,7 +466,15 @@ mod tests {
 
     #[test]
     fn cache_l2_block_hash_evicts_entries_outside_window() {
-        let block = BlockCtx::new_with_caches(60, 0, 0, 0, false, Arc::new(ChainCaches::default()));
+        let block = BlockCtx::new_with_caches(
+            60,
+            0,
+            0,
+            0,
+            false,
+            MAX_CODE_SIZE,
+            Arc::new(ChainCaches::default()),
+        );
         for n in 0..=512u64 {
             block.cache_l2_block_hash(n, B256::from(U256::from(n)));
         }

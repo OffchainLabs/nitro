@@ -134,6 +134,7 @@ where
             l1_block_number,
             header.number(),
             self.executor_factory.allow_debug_precompiles(),
+            self.code_size_limit,
         );
 
         let cfg_env = arb_cfg_env(
@@ -184,6 +185,7 @@ where
             l1_block_number_initial,
             parent.number().saturating_add(1),
             self.executor_factory.allow_debug_precompiles(),
+            self.code_size_limit,
         );
 
         let cfg_env = arb_cfg_env(
@@ -273,6 +275,7 @@ where
             l1_block_number,
             payload.payload.block_number(),
             self.executor_factory.allow_debug_precompiles(),
+            self.code_size_limit,
         );
 
         let cfg_env = arb_cfg_env(
@@ -414,6 +417,7 @@ fn stage_rpc_block_ctx(
     l1_block_number: u64,
     l2_block_number: u64,
     allow_debug: bool,
+    code_size_limit: usize,
 ) {
     let block_ctx = arb_context::BlockCtx::new_with_caches(
         arbos_version,
@@ -421,6 +425,7 @@ fn stage_rpc_block_ctx(
         l1_block_number,
         l2_block_number,
         allow_debug,
+        code_size_limit,
         factory.chain_caches().clone(),
     );
     let ctx = std::sync::Arc::new(arb_context::ArbPrecompileCtx {

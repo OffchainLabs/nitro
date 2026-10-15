@@ -1130,6 +1130,7 @@ dependencies = [
  "arb-storage",
  "arbos",
  "parking_lot",
+ "revm",
 ]
 
 [[package]]
