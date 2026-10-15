@@ -149,8 +149,6 @@ func (s *FilterService) Start(ctx context.Context) {
 		})
 	}
 
-	s.StartAndTrackChild(s.addressChecker)
-
 	log.Info("address-filter service started",
 		"file_count", len(s.files),
 	)
