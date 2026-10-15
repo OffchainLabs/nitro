@@ -19,10 +19,12 @@ import (
 
 // ArbOS 70 enables the Amsterdam EVM on Arbitrum: EIP-8024 opcodes, EIP-7708
 // transfer logs and the EIP-7997 factory, while the intrinsic gas, calldata
-// floor and block header keep their pre-Amsterdam shape.
+// floor and block header keep their pre-Amsterdam shape. EIP-7708 logs only
+// EVM-level transfers, so ETH deposits stay log-free.
 var amsterdamTests = []systest.Scenario{
 	systest.Test(testRunArbOS70Rules, systest.WithArbOS(params.ArbosVersion_70)),
 	systest.Test(testRunArbOS61To70Upgrade, systest.WithArbOS(params.ArbosVersion_61)),
+	systest.Test(testRunArbOS70DepositHasNoTransferLog, systest.WithArbOS(params.ArbosVersion_70), systest.WithL1()),
 }
 
 // EXCHANGE needs EIP-8024.
@@ -86,6 +88,31 @@ func testRunArbOS61To70Upgrade(env *systest.Env) {
 	env.Equal(params.DeterministicFactoryCode, env.L2.CodeAt(params.DeterministicFactoryAddress, nil), "EIP-7997 factory code after the upgrade")
 	_, receipt = env.L2.TransferBalance("Owner", "User", amount)
 	assertTransferLog(env, receipt, owner, user, amount)
+}
+
+func testRunArbOS70DepositHasNoTransferLog(env *systest.Env) {
+	txOpts := env.L1.TransactOpts("User")
+	txOpts.Value = big.NewInt(13)
+	oldBalance := env.L2.BalanceAt(txOpts.From)
+
+	l1tx, err := env.L1.DelayedInbox().DepositEth439370b1(&txOpts)
+	env.Require(err, "DepositEth")
+	l1Receipt := env.L1.EnsureTxSucceeded(l1tx)
+
+	env.L1.WaitForDelayBlocks()
+	l2tx := env.LookupL2Tx(l1Receipt)
+	receipt := env.L2.EnsureTxSucceeded(l2tx)
+
+	// The bridge aliases the sender while the EOA recipient stays un-aliased,
+	// so this deposit moves value between two different accounts.
+	deposit, ok := l2tx.GetInner().(*types.ArbitrumDepositTx)
+	env.True(ok, "L2 tx type %T", l2tx.GetInner())
+	env.Equal(txOpts.From, deposit.To, "deposit recipient")
+	env.True(deposit.From != deposit.To, "deposit sender equals recipient")
+
+	env.Len(receipt.Logs, 0, "deposit logs")
+	newBalance := env.L2.BalanceAtBlock(txOpts.From, receipt.BlockNumber)
+	env.EqualBig(txOpts.Value, new(big.Int).Sub(newBalance, oldBalance), "deposited amount")
 }
 
 // upgradeArbOS schedules an immediate upgrade to version, sends a tx so a
