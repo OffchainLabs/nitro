@@ -87,7 +87,7 @@ mod tests {
             unimplemented!()
         }
 
-        fn target_block_hash(&self) -> B256 {
+        fn target_parent_chain_block_hash(&self) -> B256 {
             unimplemented!()
         }
 

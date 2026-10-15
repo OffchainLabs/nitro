@@ -1635,6 +1635,7 @@ dependencies = [
  "alloy-consensus",
  "alloy-primitives",
  "arb-chain-state",
+ "arb-chainspec",
  "arb-storage",
  "arbos",
  "revm",
@@ -6307,8 +6308,6 @@ version = "0.1.5"
 dependencies = [
  "alloy-consensus",
  "alloy-primitives",
- "alloy-rlp",
- "alloy-trie",
  "arb-chain-state",
  "arbos-types",
  "thiserror 2.0.18",

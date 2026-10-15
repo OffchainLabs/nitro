@@ -194,6 +194,7 @@ they are used.
 | a server started before `builder.Build(t)` and set in its config | `NewPreBuild`, then `WithPreBuild` and `Get` |
 | `redisutil.CreateTestRedis` | `NewRedis`, or `StartRedis` inside a pre-build that sets the URL |
 | `SeqCoordinator.Enable`, `initRedisForTest`, then `Build2ndNode` with its own `MyUrl` | `WithMultiNode(FollowerSequences())` and `WithSeqCoordinator` |
+| `testhelpers.InitTestLog`, `logHandler.WasLogged` | `WithLogCapture(level)`, `env.WaitForLog`, `env.RequireNotLogged`. Prefer a state, receipt, or RPC check when one shows the same behavior, because a capturing test runs alone |
 
 Then verify, in order:
 
