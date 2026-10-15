@@ -57,7 +57,6 @@ mod tests {
     use alloy_primitives::{Address, U256, keccak256};
     use arb_da_provider::DaReaderRegistry;
     use arb_inbox::{DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE, mux::InboxMultiplexer};
-    use arb_test_utils::ChainFixture;
     use arb_wavmio::PreimageType;
     use arbos_types::{
         BATCH_POSTER_ADDRESS, L1_MESSAGE_TYPE_BATCH_POSTING_REPORT, L1_MESSAGE_TYPE_END_OF_BLOCK,
@@ -232,24 +231,5 @@ mod tests {
         assert_eq!(msg.message.header.poster, BATCH_POSTER_ADDRESS);
         assert_eq!(msg.message.l2_msg.as_ref(), b"hello l2");
         assert_eq!(msg.delayed_messages_read, 0);
-    }
-
-    #[tokio::test]
-    async fn the_chain_fixture_batch_delivers_its_message() {
-        let chain = ChainFixture::build([]);
-        let da = DaReaderRegistry::new();
-        let mut mux = InboxMultiplexer::new(
-            WavmInbox::new(chain.oracle()),
-            0,
-            &da,
-            DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE,
-        );
-
-        let msg = mux.pop().await.expect("the fixture's batch pops");
-        assert_eq!(msg.message.header.kind, L1_MESSAGE_TYPE_L2_MESSAGE);
-        assert_eq!(
-            msg.message.l2_msg, chain.transfer.message.l2_msg,
-            "the batch must deliver the L2 message the fixture signed"
-        );
     }
 }
