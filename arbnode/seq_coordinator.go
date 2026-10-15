@@ -298,7 +298,8 @@ func (c *SeqCoordinator) signedBytesToMsgCount(ctx context.Context, data []byte)
 }
 
 // Acquires or refreshes the chosen one lockout and optionally writes a message into redis atomically.
-func (c *SeqCoordinator) acquireLockoutAndWriteMessage(ctx context.Context, msgCountExpected, msgCountToWrite arbutil.MessageIndex, lastmsg *arbostypes.MessageWithMetadata, blockMetadata common.BlockMetadata) error {
+// A takeover fails while the node avoids the lockout, unlike a refresh.
+func (c *SeqCoordinator) acquireLockoutAndWriteMessage(ctx context.Context, msgCountExpected, msgCountToWrite arbutil.MessageIndex, lastmsg *arbostypes.MessageWithMetadata, blockMetadata common.BlockMetadata, takeover bool) error {
 	var messageData *string
 	var messageSigData *string
 	if lastmsg != nil {
@@ -327,6 +328,9 @@ func (c *SeqCoordinator) acquireLockoutAndWriteMessage(ctx context.Context, msgC
 	c.wantsLockoutMutex.Lock()
 	defer c.wantsLockoutMutex.Unlock()
 	setWantsLockout := c.avoidLockout <= 0
+	if takeover && !setWantsLockout {
+		return fmt.Errorf("%w: avoiding the lockout", execution.ErrRetrySequencer)
+	}
 	lockoutUntil := time.Now().Add(c.config.LockoutDuration)
 	err = c.RedisCoordinator().Client.Watch(ctx, func(tx *redis.Tx) error {
 		current, err := tx.Get(ctx, redisutil.CHOSENSEQ_KEY).Result()
@@ -585,7 +589,7 @@ func (c *SeqCoordinator) updateWithLockout(ctx context.Context, nextChosen strin
 		log.Error("coordinator cannot read message count", "err", err)
 		return c.config.UpdateInterval
 	}
-	err = c.acquireLockoutAndWriteMessage(ctx, localMsgCount, localMsgCount, nil, nil)
+	err = c.acquireLockoutAndWriteMessage(ctx, localMsgCount, localMsgCount, nil, nil, false)
 	if err != nil {
 		log.Warn("coordinator failed chosen-one keepalive", "err", err)
 		return c.retryAfterRedisError()
@@ -828,8 +832,10 @@ func (c *SeqCoordinator) update(ctx context.Context) (time.Duration, error) {
 		log.Warn("sequencer is not synced", detailsList...)
 	}
 
+	wantsLockout := synced && !c.AvoidingLockout()
+
 	// can take over as main sequencer?
-	if synced && localMsgCount >= remoteMsgCount && chosenSeq == c.config.Url() {
+	if wantsLockout && localMsgCount >= remoteMsgCount && chosenSeq == c.config.Url() {
 		if c.sequencer == nil {
 			log.Error("myurl main sequencer, but no sequencer exists")
 			return c.noRedisError(), nil
@@ -843,7 +849,7 @@ func (c *SeqCoordinator) update(ctx context.Context) (time.Duration, error) {
 			// we're here because we don't currently hold the lock
 			// sequencer is already either paused or forwarding
 			c.sequencer.Pause()
-			err := c.acquireLockoutAndWriteMessage(ctx, localMsgCount, localMsgCount, nil, nil)
+			err := c.acquireLockoutAndWriteMessage(ctx, localMsgCount, localMsgCount, nil, nil, true)
 			if err != nil {
 				// this could be just new messages we didn't get yet - even then, we should retry soon
 				log.Info("sequencer failed to become chosen", "err", err, "msgcount", localMsgCount)
@@ -875,7 +881,7 @@ func (c *SeqCoordinator) update(ctx context.Context) (time.Duration, error) {
 
 	// update wanting the lockout
 	var wantsLockoutErr error
-	if synced && !c.AvoidingLockout() {
+	if wantsLockout {
 		//nolint:nilerr	// we want to retry after redis error
 		wantsLockoutErr = c.wantsLockoutUpdate(ctx, c.RedisCoordinator().Client)
 	} else {
@@ -1097,7 +1103,7 @@ func (c *SeqCoordinator) SequencingMessage(pos arbutil.MessageIndex, msg *arbost
 	if !c.CurrentlyChosen() {
 		return fmt.Errorf("%w: not main sequencer", execution.ErrRetrySequencer)
 	}
-	if err := c.acquireLockoutAndWriteMessage(c.GetContext(), pos, pos+1, msg, blockMetadata); err != nil {
+	if err := c.acquireLockoutAndWriteMessage(c.GetContext(), pos, pos+1, msg, blockMetadata, false); err != nil {
 		return err
 	}
 	return nil

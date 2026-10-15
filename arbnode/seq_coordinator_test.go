@@ -6,6 +6,7 @@ package arbnode
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"math/rand"
 	"sync"
@@ -54,7 +55,7 @@ func coordinatorTestThread(ctx context.Context, coord *SeqCoordinator, data *Coo
 			}
 			asIndex := arbutil.MessageIndex(messageCount)
 			holdingLockout := atomicTimeRead(&coord.lockoutUntil)
-			err := coord.acquireLockoutAndWriteMessage(ctx, asIndex, asIndex+1, &arbostypes.EmptyTestMessageWithMetadata, nil)
+			err := coord.acquireLockoutAndWriteMessage(ctx, asIndex, asIndex+1, &arbostypes.EmptyTestMessageWithMetadata, nil, false)
 			if err == nil {
 				sequenced[messageCount] = true
 				data.messageCount.Store(messageCount + 1)
@@ -308,7 +309,7 @@ func TestSeqCoordinatorPropagatesActiveUntilDeadline(t *testing.T) {
 	// Acquiring the lockout propagates lockoutUntil-LockoutSpare, the same value
 	// mirrored into c.lockoutUntil.
 	pos := arbutil.MessageIndex(1)
-	Require(t, coordinator.acquireLockoutAndWriteMessage(ctx, pos, pos+1, &arbostypes.EmptyTestMessageWithMetadata, nil))
+	Require(t, coordinator.acquireLockoutAndWriteMessage(ctx, pos, pos+1, &arbostypes.EmptyTestMessageWithMetadata, nil, false))
 	wantActiveUntil := atomicTimeRead(&coordinator.lockoutUntil)
 	if wantActiveUntil.IsZero() {
 		t.Fatal("coordinator lockoutUntil not set after acquiring lockout")
@@ -324,6 +325,45 @@ func TestSeqCoordinatorPropagatesActiveUntilDeadline(t *testing.T) {
 	Require(t, coordinator.chosenOneRelease(ctx))
 	if got := recorder.lastCall(t); !got.IsZero() {
 		t.Fatalf("SetActiveUntil on release = %v, want zero time", got)
+	}
+}
+
+func TestSeqCoordinatorAvoidingLockoutRefusesTakeover(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	coordConfig := TestSeqCoordinatorConfig
+	coordConfig.Signer.ECDSA.AcceptSequencer = false
+	coordConfig.Signer.SymmetricFallback = true
+	coordConfig.Signer.SymmetricSign = true
+	coordConfig.Signer.Symmetric.Dangerous.DisableSignatureVerification = true
+	coordConfig.Signer.Symmetric.SigningKey = ""
+
+	nullSigner, err := signature.NewSignVerify(&coordConfig.Signer, nil, nil)
+	Require(t, err)
+
+	coordConfig.RedisUrl = redisutil.CreateTestRedis(ctx, t)
+	coordConfig.MyUrl = "test"
+	redisCoordinator, err := redisutil.NewRedisCoordinator(coordConfig.RedisUrl, coordConfig.RedisQuorumSize)
+	Require(t, err)
+	coordinator := &SeqCoordinator{
+		redisCoordinator: redisCoordinator,
+		config:           coordConfig,
+		signer:           nullSigner,
+		avoidLockout:     1,
+	}
+
+	err = coordinator.acquireLockoutAndWriteMessage(ctx, 0, 0, nil, nil, true)
+	if !errors.Is(err, execution.ErrRetrySequencer) {
+		t.Fatalf("takeover while avoiding the lockout: err = %v, want ErrRetrySequencer", err)
+	}
+	if chosen, err := coordinator.CurrentChosenSequencer(ctx); err != nil || chosen != "" {
+		t.Fatalf("chosen sequencer after refused takeover = %q, %v, want none", chosen, err)
+	}
+
+	Require(t, coordinator.acquireLockoutAndWriteMessage(ctx, 0, 0, nil, nil, false))
+	if chosen, err := coordinator.CurrentChosenSequencer(ctx); err != nil || chosen != coordConfig.Url() {
+		t.Fatalf("chosen sequencer after refresh = %q, %v, want %q", chosen, err, coordConfig.Url())
 	}
 }
 
@@ -407,7 +447,7 @@ func TestSeqCoordinatorAddsBlockMetadata(t *testing.T) {
 
 	pos := arbutil.MessageIndex(1)
 	blockMetadataWant := common.BlockMetadata{0, 4}
-	Require(t, coordinator.acquireLockoutAndWriteMessage(ctx, pos, pos+1, &arbostypes.EmptyTestMessageWithMetadata, blockMetadataWant))
+	Require(t, coordinator.acquireLockoutAndWriteMessage(ctx, pos, pos+1, &arbostypes.EmptyTestMessageWithMetadata, blockMetadataWant, false))
 	blockMetadataGot, err := coordinator.blockMetadataAt(ctx, pos)
 	Require(t, err)
 	if !bytes.Equal(blockMetadataWant, blockMetadataGot) {
