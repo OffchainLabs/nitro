@@ -7,6 +7,10 @@ repository.workspace = true
 rust-version.workspace = true
 version.workspace = true
 
+[features]
+# Exposes the batch-wire-format encoders. Native-only; tests and fixtures only.
+test-utils = []
+
 [dependencies]
 num_enum.workspace = true
 thiserror.workspace = true
