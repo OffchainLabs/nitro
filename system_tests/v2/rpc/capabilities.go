@@ -5,7 +5,6 @@ package rpc
 
 import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
-	"github.com/ethereum/go-ethereum/core/state"
 
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
@@ -16,13 +15,20 @@ var archiveNode = systest.WithExecConfigOverride(func(cfg *gethexec.Config) {
 	cfg.Caching.StateHistory = gethexec.DefaultArchiveNodeStateHistory
 })
 
+const inMemoryBlocks = 256
+
+var inMemoryWindow = systest.WithExecConfigOverride(func(cfg *gethexec.Config) {
+	cfg.Caching.BlockCount = inMemoryBlocks
+	cfg.Caching.PathdbMaxDiffLayers = inMemoryBlocks
+})
+
 var capabilitiesTests = []systest.Scenario{
-	systest.Test(testCapabilities(0, state.DefaultTriesInMemory),
+	systest.Test(testCapabilities(0, uint64(gethexec.DefaultCachingConfig.PathdbMaxDiffLayers)),
 		systest.Named("CapabilitiesPathArchive"), systest.WithStateScheme(systest.StateSchemePath), archiveNode),
 	systest.Test(testCapabilities(0, 0),
 		systest.Named("CapabilitiesHashArchive"), systest.WithStateScheme(systest.StateSchemeHash), archiveNode),
-	systest.Test(testCapabilities(state.DefaultTriesInMemory, state.DefaultTriesInMemory),
-		systest.Named("CapabilitiesFullNode")),
+	systest.Test(testCapabilities(inMemoryBlocks, inMemoryBlocks),
+		systest.Named("CapabilitiesFullNode"), inMemoryWindow),
 }
 
 type capabilityResource struct {
