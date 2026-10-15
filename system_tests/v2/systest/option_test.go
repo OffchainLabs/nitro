@@ -4,9 +4,12 @@
 package systest
 
 import (
+	"log/slog"
+	"math/big"
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/params/forks"
@@ -27,6 +30,7 @@ func TestDoublePinPanics(t *testing.T) {
 		{"WithDBEngine twice", []TestOption{WithDBEngine(DBEnginePebble), WithDBEngine(DBEngineLevelDB)}, "WithDBEngine applied twice"},
 		{"Named twice", []TestOption{Named("A"), Named("B")}, "Named applied twice"},
 		{"WithExclusive twice", []TestOption{WithExclusive(), WithExclusive()}, "WithExclusive applied twice"},
+		{"WithLogCapture twice", []TestOption{WithLogCapture(slog.LevelInfo), WithLogCapture(slog.LevelInfo)}, "WithLogCapture applied twice"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -121,6 +125,19 @@ func TestWithExclusiveReachesSpec(t *testing.T) {
 	WithExclusive()(b)
 	if !b.freeze("").Exclusive {
 		t.Fatal("WithExclusive must reach Spec.Exclusive")
+	}
+}
+
+func TestWithLogCaptureImpliesExclusive(t *testing.T) {
+	for _, opts := range [][]TestOption{{WithLogCapture(slog.LevelWarn)}, {WithLogCapture(slog.LevelWarn), WithExclusive()}} {
+		b := newBuilder()
+		for _, o := range opts {
+			o(b)
+		}
+		spec := b.freeze("")
+		if spec.LogCapture.IsNone() || spec.LogCapture.Unwrap() != slog.LevelWarn || !spec.Exclusive {
+			t.Errorf("%d options: LogCapture=%v (set %v) Exclusive=%v, want WARN and true", len(opts), spec.LogCapture.UnwrapOr(0), spec.LogCapture.IsSome(), spec.Exclusive)
+		}
 	}
 }
 
@@ -222,6 +239,11 @@ func TestOptionValueValidation(t *testing.T) {
 		{"WithDBEngine invalid", []TestOption{WithDBEngine("rocksdb")}, "WithDBEngine invalid"},
 		{"WithTimeout zero", []TestOption{WithTimeout(0)}, "must be positive"},
 		{"WithTimeout negative", []TestOption{WithTimeout(-time.Second)}, "must be positive"},
+		{"WithGenesisAccount empty", []TestOption{WithGenesisAccount("", common.Big1)}, "name must be non-empty and not Owner or Faucet"},
+		{"WithGenesisAccount Owner", []TestOption{WithGenesisAccount("Owner", common.Big1)}, "name must be non-empty and not Owner or Faucet"},
+		{"WithGenesisAccount Faucet", []TestOption{WithGenesisAccount("Faucet", common.Big1)}, "name must be non-empty and not Owner or Faucet"},
+		{"WithGenesisAccount nil balance", []TestOption{WithGenesisAccount("A", nil)}, "balance must be non-negative"},
+		{"WithGenesisAccount negative balance", []TestOption{WithGenesisAccount("A", big.NewInt(-1))}, "balance must be non-negative"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

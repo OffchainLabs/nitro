@@ -6,10 +6,13 @@ package systest
 import (
 	"context"
 	"errors"
+	"math/big"
+	"slices"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/params"
 
+	"github.com/offchainlabs/nitro/statetransfer"
 	"github.com/offchainlabs/nitro/util/containers"
 )
 
@@ -19,6 +22,37 @@ func TestChainConfigForSpec(t *testing.T) {
 	}
 	if cc := chainConfigForSpec(Spec{ArbOSVersion: containers.Some(params.ArbosVersion_40)}); cc.ArbitrumChainParams.InitialArbOSVersion != params.ArbosVersion_40 {
 		t.Fatalf("pinned ArbOS: got %d, want 40", cc.ArbitrumChainParams.InitialArbOSVersion)
+	}
+}
+
+func TestNewL2InfoFundsGenesisAccounts(t *testing.T) {
+	balance := big.NewInt(1e18)
+	b := newBuilder()
+	WithGenesisAccount("Sender", balance)(b)
+	WithGenesisAccount("Receiver", big.NewInt(0))(b)
+	// Changing the caller's balance after registration must not change the genesis allocation.
+	balance.SetUint64(1)
+	var sawSender bool
+	WithInitDataOverride(func(d *statetransfer.ArbosInitializationInfo) {
+		for _, a := range d.Accounts {
+			sawSender = sawSender || a.EthBalance.Cmp(big.NewInt(1e18)) == 0
+		}
+	})(b)
+
+	info := newL2Info(t, chainConfigForSpec(Spec{}), b.initDataOverrides)
+	want := map[string]*big.Int{"Sender": big.NewInt(1e18), "Receiver": big.NewInt(0)}
+	for name, bal := range want {
+		addr := info.GetAddress(name)
+		i := slices.IndexFunc(info.ArbInitData.Accounts, func(a statetransfer.AccountInitializationInfo) bool { return a.Addr == addr })
+		if i < 0 {
+			t.Fatalf("%s is not in the genesis allocation", name)
+		}
+		if got := info.ArbInitData.Accounts[i].EthBalance; got.Cmp(bal) != 0 {
+			t.Fatalf("%s genesis balance = %v, want %v", name, got, bal)
+		}
+	}
+	if !sawSender {
+		t.Fatal("an InitData override registered after WithGenesisAccount did not see its account")
 	}
 }
 
@@ -78,7 +112,7 @@ func TestFatalWatcherCancelsEnv(t *testing.T) {
 			e := newEnv(tb, context.Background(), Spec{})
 			fatalCh := make(chan error, 1)
 			fatalCh <- tc.err
-			startFatalWatcher(ctx, tb, fatalCh, e.cancel)()
+			startFatalWatcher(ctx, e, fatalCh)()
 			if canceled := e.Ctx.Err() != nil; canceled != tc.wantReport {
 				t.Fatalf("env.Ctx canceled = %v, want %v", canceled, tc.wantReport)
 			}
@@ -90,5 +124,17 @@ func TestFatalWatcherCancelsEnv(t *testing.T) {
 				t.Fatalf("recorded %d errors, want %d", tb.errCount(), wantErrs)
 			}
 		})
+	}
+}
+
+func TestFatalWatcherSilentAfterAbandon(t *testing.T) {
+	tb := &recordingT{}
+	e := newEnv(tb, context.Background(), Spec{})
+	e.abandon()
+	fatalCh := make(chan error, 1)
+	fatalCh <- errors.New("boom")
+	startFatalWatcher(context.Background(), e, fatalCh)()
+	if tb.errCount() != 0 {
+		t.Fatalf("a fatal after abandon reached t: %v", tb.errors)
 	}
 }

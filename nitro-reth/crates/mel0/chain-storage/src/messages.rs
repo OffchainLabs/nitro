@@ -12,14 +12,20 @@
 //! ```
 
 use alloy_primitives::{Address, B256, U256};
-use arb_chain_state::{PreimageError, PreimageResolver, PreimageType, StorageReadError};
+use arb_chain_state::{PreimageError, PreimageResolver, PreimageType};
 use arbos_types::{L1IncomingMessage, L1IncomingMessageHeader};
+
+use crate::{
+    accumulator::{delayed_acc, sequencer_acc},
+    error::ReadError,
+    parent_chain::ParentChainState,
+};
 
 /// A batch or delayed message could not be read from the preimages.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum MessageReadError {
     #[error(transparent)]
-    Storage(#[from] StorageReadError),
+    Read(#[from] ReadError),
 
     #[error("batch {index} is not in the Bridge at this block")]
     BatchNotFound { index: u64 },
@@ -46,9 +52,29 @@ pub enum MessageReadError {
     WrongSequenceNumber { index: u64, seq_num: U256 },
 }
 
+/// Batch `index`'s posted bytes, as `wavmio.ReadInboxMessage` serves them,
+/// from the Bridge `state` was opened on.
+pub fn sequencer_message<R: PreimageResolver>(
+    state: &ParentChainState<R>,
+    index: u64,
+) -> Result<Vec<u8>, MessageReadError> {
+    let acc = sequencer_acc(state, index)?;
+    batch_from_acc(state.resolver(), index, acc)
+}
+
+/// Delayed message `index`'s bytes, as `wavmio.ReadDelayedInboxMessage` serves
+/// them, from the Bridge `state` was opened on.
+pub fn delayed_message<R: PreimageResolver>(
+    state: &ParentChainState<R>,
+    index: u64,
+) -> Result<Vec<u8>, MessageReadError> {
+    let acc = delayed_acc(state, index)?;
+    delayed_from_acc(state.resolver(), index, acc)
+}
+
 /// Batch `index`'s posted bytes, given `sequencerInboxAccs[index]`.
-pub(crate) fn sequencer_message<R: PreimageResolver>(
-    resolver: &mut R,
+fn batch_from_acc<R: PreimageResolver>(
+    resolver: &R,
     index: u64,
     acc: B256,
 ) -> Result<Vec<u8>, MessageReadError> {
@@ -67,8 +93,8 @@ pub(crate) fn sequencer_message<R: PreimageResolver>(
 }
 
 /// Delayed message `index`'s bytes, given `delayedInboxAccs[index]`.
-pub(crate) fn delayed_message<R: PreimageResolver>(
-    resolver: &mut R,
+fn delayed_from_acc<R: PreimageResolver>(
+    resolver: &R,
     index: u64,
     acc: B256,
 ) -> Result<Vec<u8>, MessageReadError> {
@@ -105,7 +131,7 @@ pub(crate) fn delayed_message<R: PreimageResolver>(
 /// preimage under one, so as in `arb-chain-state`'s walk the lookup is
 /// content-addressed, and in the machine the oracle proves each read.
 fn resolve<R: PreimageResolver>(
-    resolver: &mut R,
+    resolver: &R,
     what: &'static str,
     hash: B256,
     len: Option<usize>,
@@ -230,10 +256,13 @@ mod tests {
     use std::collections::HashMap;
 
     use alloy_primitives::{address, b256, hex, keccak256};
-    use arb_chain_state::Preimages;
+    use arb_chain_state::{Preimages, StorageReadError};
 
     use super::*;
-    use crate::test_utils::{InboxFixture, delayed_message_at, keccak_bucket, sample_inbox};
+    use crate::test_utils::{
+        BRIDGE, InboxFixture, MEL_CONFIG, bridge_with_accs, delayed_message_at, keccak_bucket,
+        sample_inbox,
+    };
 
     // `testMessage(3)` in `arbnode/mel/preimage_test.go`, as Go writes it out.
 
@@ -263,7 +292,7 @@ mod tests {
         b256!("13e2aa9b264adbc6d5c446738617fbce9dd0962ee6c25223347a9c8b9bd9e17b");
 
     /// One read through the plain functions, over the sample inbox's preimages.
-    type Read = fn(&mut Preimages, &InboxFixture) -> MessageReadError;
+    type Read = fn(&Preimages, &InboxFixture) -> MessageReadError;
 
     #[test]
     fn follows_the_layouts_go_records() {
@@ -282,7 +311,7 @@ mod tests {
         ]
         .concat();
         let batch_acc = keccak256(&batch_acc_bytes);
-        let mut preimages: HashMap<B256, Vec<u8>> = [
+        let preimages: HashMap<B256, Vec<u8>> = [
             delayed_acc_bytes,
             L1_MESSAGE_HASH_PREIMAGE.to_vec(),
             vec![3, 2, 1],
@@ -293,12 +322,9 @@ mod tests {
         .map(|preimage| (keccak256(&preimage), preimage))
         .collect();
 
+        assert_eq!(batch_from_acc(&preimages, 0, batch_acc).unwrap(), batch);
         assert_eq!(
-            sequencer_message(&mut preimages, 0, batch_acc).unwrap(),
-            batch
-        );
-        assert_eq!(
-            delayed_message(&mut preimages, 3, DELAYED_ACC).unwrap(),
+            delayed_from_acc(&preimages, 3, DELAYED_ACC).unwrap(),
             SERIALIZED_L1_MESSAGE
         );
     }
@@ -324,14 +350,14 @@ mod tests {
     /// A real accumulator is a keccak hash, so zero marks an index past the end.
     #[test]
     fn a_zero_accumulator_is_past_the_end() {
-        let mut preimages = Preimages::new();
+        let preimages = Preimages::new();
 
         assert_eq!(
-            sequencer_message(&mut preimages, 4, B256::ZERO).unwrap_err(),
+            batch_from_acc(&preimages, 4, B256::ZERO).unwrap_err(),
             MessageReadError::BatchNotFound { index: 4 }
         );
         assert_eq!(
-            delayed_message(&mut preimages, 4, B256::ZERO).unwrap_err(),
+            delayed_from_acc(&preimages, 4, B256::ZERO).unwrap_err(),
             MessageReadError::DelayedMessageNotFound { index: 4 }
         );
     }
@@ -343,11 +369,10 @@ mod tests {
         let message_hash = DelayedAccPreimage::decode(&bucket[&inbox.delayed_accs[2]]).message_hash;
         let message_data_hash =
             DelayedMessageHashPreimage::decode(&bucket[&message_hash]).data_hash;
-        let batch: Read = |preimages, inbox| {
-            sequencer_message(preimages, 1, inbox.sequencer_accs[1]).unwrap_err()
-        };
+        let batch: Read =
+            |preimages, inbox| batch_from_acc(preimages, 1, inbox.sequencer_accs[1]).unwrap_err();
         let delayed: Read =
-            |preimages, inbox| delayed_message(preimages, 2, inbox.delayed_accs[2]).unwrap_err();
+            |preimages, inbox| delayed_from_acc(preimages, 2, inbox.delayed_accs[2]).unwrap_err();
 
         for (what, hash, read) in [
             ("batch accumulator", inbox.sequencer_accs[1], batch),
@@ -361,7 +386,7 @@ mod tests {
             assert!(bucket.remove(&hash).is_some(), "{what} was recorded");
 
             assert_eq!(
-                read(&mut preimages, &inbox),
+                read(&preimages, &inbox),
                 MessageReadError::Unresolved {
                     what,
                     hash,
@@ -382,11 +407,10 @@ mod tests {
             &keccak_bucket(&inbox.message_preimages)[&inbox.delayed_accs[0]],
         )
         .message_hash;
-        let batch: Read = |preimages, inbox| {
-            sequencer_message(preimages, 0, inbox.sequencer_accs[0]).unwrap_err()
-        };
+        let batch: Read =
+            |preimages, inbox| batch_from_acc(preimages, 0, inbox.sequencer_accs[0]).unwrap_err();
         let delayed: Read =
-            |preimages, inbox| delayed_message(preimages, 0, inbox.delayed_accs[0]).unwrap_err();
+            |preimages, inbox| delayed_from_acc(preimages, 0, inbox.delayed_accs[0]).unwrap_err();
 
         for (what, hash, want, read) in [
             ("batch accumulator", inbox.sequencer_accs[0], 96, batch),
@@ -399,7 +423,7 @@ mod tests {
                 bucket.get_mut(&hash).unwrap().resize(len, 0);
 
                 assert_eq!(
-                    read(&mut preimages, &inbox),
+                    read(&preimages, &inbox),
                     MessageReadError::WrongLength {
                         what,
                         hash,
@@ -417,7 +441,7 @@ mod tests {
         inbox.push_delayed_message(delayed_message_at(5));
 
         assert_eq!(
-            delayed_message(&mut inbox.message_preimages, 0, inbox.delayed_accs[0]).unwrap_err(),
+            delayed_from_acc(&inbox.message_preimages, 0, inbox.delayed_accs[0]).unwrap_err(),
             MessageReadError::WrongSequenceNumber {
                 index: 0,
                 seq_num: U256::from(5)
@@ -471,5 +495,63 @@ mod tests {
         for (err, want) in cases {
             assert_eq!(err.to_string(), want);
         }
+    }
+
+    #[test]
+    fn reads_every_batch_and_delayed_message_back() {
+        let inbox = sample_inbox();
+        let (preimages, block_hash) = inbox.record();
+        let state = ParentChainState::open(&preimages, block_hash, MEL_CONFIG).unwrap();
+
+        for (n, batch) in inbox.batches.iter().enumerate() {
+            assert_eq!(&sequencer_message(&state, n as u64).unwrap(), batch);
+        }
+        for (i, msg) in inbox.delayed_messages.iter().enumerate() {
+            assert_eq!(&delayed_message(&state, i as u64).unwrap(), msg);
+        }
+    }
+
+    /// Past the end, the exclusion proof reads zero, and no message is there.
+    #[test]
+    fn a_message_past_the_end_is_not_found() {
+        let inbox = sample_inbox();
+        let (preimages, block_hash) = inbox.record();
+        let state = ParentChainState::open(&preimages, block_hash, MEL_CONFIG).unwrap();
+        let batches = inbox.batches.len() as u64;
+        let delayed = inbox.delayed_messages.len() as u64;
+
+        assert_eq!(
+            sequencer_message(&state, batches).unwrap_err(),
+            MessageReadError::BatchNotFound { index: batches }
+        );
+        assert_eq!(
+            delayed_message(&state, delayed).unwrap_err(),
+            MessageReadError::DelayedMessageNotFound { index: delayed }
+        );
+    }
+
+    /// Only a proven absence is a missing message.
+    #[test]
+    fn a_message_under_an_unprovable_accumulator_is_a_storage_error() {
+        let inbox = sample_inbox();
+        let (mut preimages, block_hash) = inbox.record();
+        let storage_root =
+            bridge_with_accs(&inbox.delayed_accs, &inbox.sequencer_accs).storage_root(BRIDGE);
+        let bucket = preimages.get_mut(&PreimageType::Keccak256).unwrap();
+        assert!(bucket.remove(&storage_root).is_some());
+        let state = ParentChainState::open(&preimages, block_hash, MEL_CONFIG).unwrap();
+
+        assert!(matches!(
+            sequencer_message(&state, 0),
+            Err(MessageReadError::Read(ReadError::Storage(
+                StorageReadError::SlotUnresolved { .. }
+            )))
+        ));
+        assert!(matches!(
+            delayed_message(&state, 0),
+            Err(MessageReadError::Read(ReadError::Storage(
+                StorageReadError::SlotUnresolved { .. }
+            )))
+        ));
     }
 }

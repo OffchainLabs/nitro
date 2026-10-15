@@ -61,6 +61,10 @@ name to `-systest.tests` and each suffix as the matching flag:
 becomes `-systest.arbos=40`. Some CI jobs add flags of their own, including
 test-binary flags after `--`, and the job's log prints the command it ran.
 
+A test that uses Redis gets an in-process miniredis, whose TTLs never expire on
+their own. To match CI, start a Redis server and end the `-args` with
+`-- --test_redis redis://localhost:6379/0`.
+
 | Flag | Effect |
 |---|---|
 | `-systest.tests` | Comma-separated glob patterns matched against test names. |
@@ -176,7 +180,9 @@ they are used.
 | `DefaultConfig(t, true)` | `WithL1()` |
 | `builder.Build2ndNode(...)` | `WithMultiNode()`, `env.Follower()` |
 | `builder.WithTakeOwnership(false)`, `builder.takeOwnership = false` | `WithoutChainOwner()` |
+| `builder.L2Info.GenerateGenesisAccount(name, balance)` before `Build` | `WithGenesisAccount(name, balance)`; `Owner` and `Faucet` are already funded |
 | `builder.execConfig`, `nodeConfig`, `chainConfig`, `l2StackConfig` | `WithExecConfigOverride`, `WithNodeConfigOverride`, `WithChainConfigOverride`, `WithStackConfigOverride` |
+| `WithDelayBuffer`, `WithAnchoredGenesisAssertion`, a `MinimumAssertionPeriod` in `RollupStackConfig` | `WithRollupConfigOverride` |
 | `WithArbOSVersion`, `RequireScheme`, `WithDatabase` | `WithArbOS`, `WithStateScheme`, `WithDBEngine` |
 | `builder.L2Info`, `builder.L2.Client`, `builder.L1Info`, `builder.L1.Client` | `env.L2.Info`, `env.L2.Client`, `env.L1.Info`, `env.L1.Client` |
 | `builder.L2.ConsensusNode`, `builder.L2.ExecNode` | `env.L2.Consensus`, `env.L2.ExecNode` |
@@ -185,6 +191,10 @@ they are used.
 | `Require(t, err)`, `Fatal(t, ...)` | `env.Require(err)`, `env.True`, `env.ErrorContains`, … |
 | goroutines using `t` | `env.Go`, `env.Group` |
 | `t.Cleanup(fn)` | `env.Cleanup(fn)`, which runs before the nodes stop |
+| a server started before `builder.Build(t)` and set in its config | `NewPreBuild`, then `WithPreBuild` and `Get` |
+| `redisutil.CreateTestRedis` | `NewRedis`, or `StartRedis` inside a pre-build that sets the URL |
+| `SeqCoordinator.Enable`, `initRedisForTest`, then `Build2ndNode` with its own `MyUrl` | `WithMultiNode(FollowerSequences())` and `WithSeqCoordinator` |
+| `testhelpers.InitTestLog`, `logHandler.WasLogged` | `WithLogCapture(level)`, `env.WaitForLog`, `env.RequireNotLogged`. Prefer a state, receipt, or RPC check when one shows the same behavior, because a capturing test runs alone |
 
 Then verify, in order:
 

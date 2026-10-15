@@ -5,6 +5,7 @@ package systest
 
 import (
 	"fmt"
+	"log/slog"
 	"reflect"
 	"runtime"
 	"runtime/debug"
@@ -20,7 +21,8 @@ import (
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/execution/gethexec"
-	"github.com/offchainlabs/nitro/statetransfer"
+	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
+	arbtest "github.com/offchainlabs/nitro/system_tests"
 	"github.com/offchainlabs/nitro/util/containers"
 	"github.com/offchainlabs/nitro/util/testhelpers/externall1"
 )
@@ -49,6 +51,7 @@ type builder struct {
 	skipChainOwner   bool
 	exposeRPC        bool
 	exclusive        bool
+	logCapture       containers.Option[slog.Level]
 	addressFilter    bool
 
 	requiredL1Fork       containers.Option[forks.Fork]
@@ -63,12 +66,15 @@ type builder struct {
 	postHooks []Hook
 	dims      map[axis][]axisVariant
 
-	nodeOverrides        []func(*arbnode.Config)
-	execOverrides        []func(*gethexec.Config)
-	stackOverrides       []func(*node.Config)
-	initDataOverrides    []func(*statetransfer.ArbosInitializationInfo)
-	chainConfigOverrides []func(*params.ChainConfig)
-	followers            []followerSpec
+	nodeOverrides         []func(*arbnode.Config)
+	execOverrides         []func(*gethexec.Config)
+	stackOverrides        []func(*node.Config)
+	initDataOverrides     []func(*arbtest.BlockchainTestInfo)
+	chainConfigOverrides  []func(*params.ChainConfig)
+	rollupConfigOverrides []func(*rollupgen.Config)
+	followers             []followerSpec
+	preBuilds             []preBuilder
+	coordinator           *coordinatorSpec
 }
 
 func newBuilder() *builder {
@@ -94,13 +100,19 @@ func (b *builder) clone() *builder {
 		out.stackOverrides = append([]func(*node.Config){}, b.stackOverrides...)
 	}
 	if len(b.initDataOverrides) > 0 {
-		out.initDataOverrides = append([]func(*statetransfer.ArbosInitializationInfo){}, b.initDataOverrides...)
+		out.initDataOverrides = append([]func(*arbtest.BlockchainTestInfo){}, b.initDataOverrides...)
 	}
 	if len(b.chainConfigOverrides) > 0 {
 		out.chainConfigOverrides = append([]func(*params.ChainConfig){}, b.chainConfigOverrides...)
 	}
+	if len(b.rollupConfigOverrides) > 0 {
+		out.rollupConfigOverrides = append([]func(*rollupgen.Config){}, b.rollupConfigOverrides...)
+	}
 	if len(b.followers) > 0 {
 		out.followers = append([]followerSpec{}, b.followers...)
+	}
+	if len(b.preBuilds) > 0 {
+		out.preBuilds = append([]preBuilder{}, b.preBuilds...)
 	}
 	out.dims = map[axis][]axisVariant{}
 	return &out
@@ -114,6 +126,9 @@ func (b *builder) validate() {
 	}
 	if b.validation && b.topology == TopologyL2Only {
 		panic("systest: WithValidation requires a parent chain")
+	}
+	if len(b.rollupConfigOverrides) > 0 && b.topology == TopologyL2Only {
+		panic("systest: WithRollupConfigOverride requires a parent chain")
 	}
 	if b.validator == validatorArbitrator && !b.validates() {
 		panic("systest: WithArbitratorValidation requires a validating node")
@@ -138,6 +153,9 @@ func (b *builder) validate() {
 		if f.sequences && f.execClientOnly {
 			panic("systest: FollowerSequences conflicts with FollowerExecutionClientOnly, whose consensus has no sequencer")
 		}
+	}
+	if b.coordinator != nil && b.topology == TopologyL2Only {
+		panic("systest: WithSeqCoordinator requires a parent chain")
 	}
 	if b.fastConfirm != FastConfirmOff && b.topology != TopologyStakingValidation {
 		panic("systest: fast confirmation requires WithStakingValidation")
@@ -276,7 +294,8 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		Category:           b.category,
 		Topology:           b.topology,
 		Timeout:            b.timeout,
-		Exclusive:          b.exclusive,
+		Exclusive:          b.exclusive || b.logCapture.IsSome(), // A capture can't tell a concurrent test's records from its own.
+		LogCapture:         b.logCapture,
 		SkipChainOwner:     b.skipChainOwner,
 		ExposeRPC:          b.exposeRPC,
 		AddressFilter:      b.addressFilter,

@@ -38,7 +38,7 @@ func registerFlags(fs *flag.FlagSet) cliFlags {
 		categories:  fs.String("systest.categories", defaultCategory, "comma-separated categories to run. Tests without WithCategory are in the \"default\" category. Naming a category that has no tests panics"),
 		maxWeight:   fs.Int("systest.max-weight", 0, "maximum total weight of the tests running at once (0 = GOMAXPROCS). A test weighs 1 to 4 depending on its topology. The limit rises if the heaviest scheduled test would not fit"),
 		arbOS:       fs.Uint64("systest.arbos", 0, "ArbOS version for every test (0 = each test's default). Skips tests that declare a different version with WithArbOS or whose MinArbOS or MaxArbOS excludes this one"),
-		stateScheme: fs.String("systest.state-scheme", "", "state scheme for every test, hash or path (default: the --test_state_scheme value, else hash). Skips tests that declare the other scheme with WithStateScheme or list this one in SkipOnStateSchemes. Under path, also skips tests that validate"),
+		stateScheme: fs.String("systest.state-scheme", "", "state scheme for every test, hash or path (default: the --test_state_scheme value, else hash). Skips tests that declare the other scheme with WithStateScheme or list this one in SkipOnStateSchemes"),
 		dbEngine:    fs.String("systest.db-engine", "", "db engine for every test: pebble, leveldb, or in-memory (default: the --test_database_engine value, else in-memory). Skips tests that declare a different engine with WithDBEngine"),
 
 		matrixArbOS:  fs.String("systest.matrix.arbos", "", "comma-separated ArbOS versions, e.g. 30,40,50. Runs each test once per version, in place of the test's own MatrixArbOS list. A test that declares its version with WithArbOS still runs once, on that version"),
@@ -53,7 +53,7 @@ func registerFlags(fs *flag.FlagSet) cliFlags {
 
 		dryRun: fs.Bool("systest.dry-run", false, "print each scheduled run with its weight, settings, and skip reason, then exit without running"),
 
-		testTimeout: fs.Duration("systest.test-timeout", defaultTestTimeout, "time limit for each scenario, to stop a hang (0 = none). Keep it below go test's -timeout so a hang fails one test instead of the whole binary"),
+		testTimeout: fs.Duration("systest.test-timeout", defaultTestTimeout, fmt.Sprintf("time limit for each scenario, to stop a hang (0 = none, which also lifts the %v teardown bound). Keep it at least %v below go test's -timeout so a hang fails one test instead of the whole binary", teardownTimeout, teardownMargin())),
 	}
 }
 

@@ -122,10 +122,10 @@ jobs:
     timeout-minutes: ${{ inputs.run-execution-spec-tests && 150 || 90 }}
     services:
       redis:
-        # Only the redis test steps use an external redis instance (--test_redis).
+        # Only the steps that pass --test_redis use an external redis instance.
         # An empty image makes the runner skip the service container, so the other
         # matrix jobs don't pull the image (and hit Docker Hub rate limits).
-        image: ${{ (inputs.run-defaults-a || inputs.run-flaky) && 'redis' || '' }}
+        image: ${{ (inputs.run-defaults-a || inputs.run-flaky || inputs.run-systest) && 'redis' || '' }}
         ports:
           - 6379:6379
 
@@ -232,6 +232,7 @@ jobs:
           --tags systest --packages './system_tests/v2/systest'
           --timeout 30m $COVER --coverprofile systests-v2.txt
           --junitfile test-results/junit-systest.xml
+          --test_redis redis://localhost:6379/0
           --systest-args '-systest.max-weight=16 -systest.matrix.state-scheme=hash,path'
 
       # Replaces the RPC coverage the `systest` tag takes away; retire it once RPC
@@ -301,6 +302,8 @@ jobs:
           --junitfile test-results/junit-flaky-path.xml
 
       # gotestsum.sh --flaky would add -run=Flaky, which never matches TestRunner.
+      # -systest.test-timeout has to stay at least 4m30s, the teardown margin, below --timeout.
+      # Otherwise a hung teardown fails the whole binary instead of one scenario.
       - name: run flaky v2 system tests
         if: inputs.run-flaky
         continue-on-error: true
@@ -309,7 +312,8 @@ jobs:
           ${{ github.workspace }}/.github/workflows/gotestsum.sh
           --tags systest --packages './system_tests/v2/systest' --timeout 12m --run '^TestRunner$'
           --junitfile test-results/junit-flaky-systest.xml
-          --systest-args '-systest.flaky -systest.max-weight=16 -systest.matrix.state-scheme=hash,path'
+          --test_redis redis://localhost:6379/0
+          --systest-args '-systest.flaky -systest.max-weight=16 -systest.matrix.state-scheme=hash,path -systest.test-timeout=7m'
 
       - name: run flaky redis tests
         if: inputs.run-flaky
