@@ -20,6 +20,7 @@ mel = []
 alloy-consensus = { workspace = true, features = ["k256"] }
 alloy-primitives = { workspace = true }
 arb-chain-state = { workspace = true }
+arb-da-provider = { workspace = true }
 arb-inbox = { workspace = true }
 arb-stylus = { workspace = true }
 arb-wavmio = { workspace = true }

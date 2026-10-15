@@ -30,8 +30,12 @@ use std::{
 };
 
 use alloy_primitives::{Address, B256, hex, keccak256};
-use arb_test_utils::ChainFixture;
+use arb_test_utils::{
+    ChainFixture,
+    chain::{ARBOS_VERSION, PARENT_L1_BLOCK, PARENT_TIMESTAMP},
+};
 use arb_wavmio::{PreimageType, WavmioOracle};
+use arbos_types::BATCH_POSTER_ADDRESS;
 use caller_env::{
     ExecEnv, GuestPtr, MemAccess, arbcrypto, brotli,
     wasip1_stub::host as wasi,
@@ -656,6 +660,24 @@ fn serve_inbox_message(
     )
 }
 
+/// Linked by `WavmInbox` whether or not a batch needs it. The fixture files no
+/// delayed messages, so the oracle panics if the guest ever actually asks.
+fn serve_delayed_inbox_message(
+    mut ctx: FunctionEnvMut<RunnerEnv>,
+    seq_num: u64,
+    offset: u32,
+    out_ptr: GuestPtr,
+) -> u32 {
+    let (data, store) = ctx.data_and_store_mut();
+    let message = data.oracle.read_delayed_inbox_message(seq_num);
+    write_chunk(
+        &mut WasmerMem::new(data.memory(), store),
+        &message,
+        offset,
+        out_ptr,
+    )
+}
+
 fn serve_preimage(
     mut ctx: FunctionEnvMut<RunnerEnv>,
     ty: u32,
@@ -788,6 +810,7 @@ fn build_imports(store: &mut Store, func_env: &FunctionEnv<RunnerEnv>) -> Import
             "getGlobalStateBytes32" => func!(serve_bytes32),
             "getGlobalStateU64" => func!(serve_u64),
             "readInboxMessage" => func!(serve_inbox_message),
+            "readDelayedInboxMessage" => func!(serve_delayed_inbox_message),
             "setGlobalStateBytes32" => func!(record_bytes32_write),
             "setGlobalStateU64" => func!(record_u64_write),
             // TEMPORARY (NIT-5968): goes with the MEL stand-in.
@@ -866,10 +889,20 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
         1,
         "guest never called the host compressor"
     );
+    // Two decompressions: this section's round trip, then the sequencer batch
+    // the replay section reads. The second ties the compressor to the fixture
+    // — it is the batch's payload with its 40-byte header and encoding byte
+    // stripped, which is what the multiplexer hands the host.
     assert_eq!(
         env.decompressed.len(),
-        1,
-        "guest never called the host decompressor"
+        2,
+        "expected the round trip and the batch: {:?}",
+        env.decompressed.iter().map(Vec::len).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        env.decompressed[1],
+        served_chain().sequencer_batch[41..],
+        "the second decompression must be the fixture's batch payload"
     );
     assert!(
         env.compressed[0].starts_with(b"arb-replay brotli test payload"),
@@ -894,6 +927,28 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
             chain.parent.number, chain.parent.state_root, chain.parent.mix_hash,
         )),
         "guest did not read the served chain: {stdout:?}"
+    );
+
+    // The derivation: the guest popped the fixture's batch and derived the
+    // next header from it. The expectation is computed here from the same two
+    // inputs, so the guest has to agree with `arbos::header`, not merely be
+    // self-consistent.
+    assert!(
+        stdout.contains(&format!(
+            "arb-replay next block: ok (number {}, timestamp {}, l1 block {}, arbos {}, beneficiary {}, parent {})",
+            chain.parent.number + 1,
+            // The batch's lower bound is zero, so the parent's timestamp wins.
+            PARENT_TIMESTAMP,
+            // Likewise for the L1 block: `monotonic_l1_block_number` refuses to
+            // let the batch's zero move it backwards.
+            PARENT_L1_BLOCK,
+            ARBOS_VERSION,
+            // Not the fixture's own poster: the multiplexer synthesizes the
+            // header, naming the sequencer that posted the batch.
+            BATCH_POSTER_ADDRESS,
+            chain.parent_hash,
+        )),
+        "guest derived a different block: {stdout:?}"
     );
 
     // The activation section pins the `programs.activate_v2` ABI: the recorded

@@ -36,12 +36,24 @@ fn main() {
     last_block();
 }
 
-/// Opens the state of the block the host pinned, and reports what it found.
-/// Wasm-only: natively there is no `wavmio` host to read it from.
+/// Opens the state of the block the host pinned, reads the message that
+/// follows it, and derives the header of the block they imply.
+///
+/// Wasm-only: natively there is no `wavmio` host to read any of it from.
 #[cfg(target_family = "wasm")]
 fn last_block() {
-    let db = arb_replay::replay::open_last_block(arb_wavmio::HostOracle::ready());
-    arb_replay::replay::report_last_block(db.header());
+    use arb_replay::replay::{
+        derive_header, next_message, open_last_block, report_derived_block, report_last_block,
+    };
+
+    let db = open_last_block(arb_wavmio::HostOracle::ready());
+    report_last_block(db.header());
+
+    // The database keeps reading through the same host, so the inbox gets its
+    // own handle to it rather than taking the one the state is open over.
+    let message = next_message(arb_wavmio::HostOracle::ready(), 0);
+    let (derived, header) = derive_header(db.header(), &message);
+    report_derived_block(&derived, &header);
 }
 
 /// Round-trips a payload through the raw `arbcompress` host imports.
