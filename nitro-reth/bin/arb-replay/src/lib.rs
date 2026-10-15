@@ -1,8 +1,6 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
-//! Fixtures shared between the replay guest binary and its runner test.
-
 // TEMPORARY (NIT-5968): delete once the real MEL driver lands.
 pub mod exit_early;
 pub mod programs;

@@ -26,6 +26,7 @@ const QUERY_SIZE: usize = 32;
 const INITIAL_CAPACITY: usize = 128;
 
 /// Guards wavmio access: an oracle only exists after the pre-IO checkpoint fired.
+#[derive(Copy, Clone)]
 pub struct HostOracle(());
 
 impl HostOracle {

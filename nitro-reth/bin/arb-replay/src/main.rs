@@ -7,6 +7,17 @@
 //! `programs` imports, until wasm-side execution lands (NIT-5603).
 
 use arb_replay::programs::{ACTIVATE_FIXTURE_WAT, ACTIVATION_PARAMS};
+#[cfg(target_family = "wasm")]
+use {
+    alloy_primitives::hex,
+    arb_replay::programs::{
+        EVM_DATA, NEW_PROGRAM_PARAMS, PREPARE_MAX_WASM_SIZE, PROGRAM_PARAMS, SET_RESPONSE_PARAMS,
+    },
+    arb_replay::replay::{
+        derive_new_block_header, next_message, init_database_at_the_last_block, report_derived_block, report_last_block,
+    }
+};
+use arb_wavmio::HostOracle;
 
 fn main() {
     // TEMPORARY (NIT-5968): remove once the real MEL driver takes over the `mel` build.
@@ -15,7 +26,7 @@ fn main() {
         {
             // Same host imports as the full build.
             arb_crypto::install();
-            arb_replay::exit_early::jump_to_recorded_end_state(&mut arb_wavmio::HostOracle::ready());
+            arb_replay::exit_early::jump_to_recorded_end_state(&mut HostOracle::ready());
         }
         return;
     }
@@ -23,32 +34,7 @@ fn main() {
     #[cfg(target_family = "wasm")]
     stylus_program_lifecycle();
     #[cfg(target_family = "wasm")]
-    last_block();
-}
-
-/// Opens the state of the block the host pinned, reads the message that
-/// follows it, and derives the header of the block they imply.
-///
-/// Wasm-only: natively there is no `wavmio` host to read any of it from.
-#[cfg(target_family = "wasm")]
-fn last_block() {
-    // Routes signature recovery through `arbcrypto.ecrecovery`. Nothing on this
-    // path recovers yet — execution does, in NIT-6060 — but the provider has to
-    // be installed before anything asks, so it is installed with the rest.
-    arb_crypto::install();
-
-    use arb_replay::replay::{
-        derive_header, next_message, open_last_block, report_derived_block, report_last_block,
-    };
-
-    let db = open_last_block(arb_wavmio::HostOracle::ready());
-    report_last_block(db.header());
-
-    // The database keeps reading through the same host, so the inbox gets its
-    // own handle to it rather than taking the one the state is open over.
-    let message = next_message(arb_wavmio::HostOracle::ready(), 0);
-    let (derived, header) = derive_header(db.header(), &message);
-    report_derived_block(&derived, &header);
+    replay_block();
 }
 
 /// Activates the fixture program and echoes the result, so the harness can assert
@@ -85,11 +71,6 @@ fn stylus_activation() {
 /// answering it with the fixture response, then the outcome.
 #[cfg(target_family = "wasm")]
 fn stylus_program_lifecycle() {
-    use alloy_primitives::hex;
-    use arb_replay::programs::{
-        EVM_DATA, NEW_PROGRAM_PARAMS, PREPARE_MAX_WASM_SIZE, PROGRAM_PARAMS, SET_RESPONSE_PARAMS,
-    };
-
     let activation = ACTIVATION_PARAMS;
     let params = NEW_PROGRAM_PARAMS;
     let mut response = SET_RESPONSE_PARAMS;
@@ -117,4 +98,23 @@ fn stylus_program_lifecycle() {
         u8::from(status),
         hex::encode(&output),
     );
+}
+
+/// The actual replay body. Currently, just a fraction of the final work.
+///
+/// Opens the state of the block provided by the host, reads the next message,
+/// and derives the block header.
+#[cfg(target_family = "wasm")]
+fn replay_block() {
+    arb_crypto::install();
+
+    // 1. Initialize database
+    let wavmio_oracle = HostOracle::ready();
+    let db = init_database_at_the_last_block(wavmio_oracle);
+    report_last_block(db.header());
+
+    // 2. Read the message to process.
+    let message = next_message(wavmio_oracle, 0);
+    let (derived, header) = derive_new_block_header(db.header(), &message);
+    report_derived_block(&derived, &header);
 }

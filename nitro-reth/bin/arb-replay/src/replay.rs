@@ -17,14 +17,13 @@ use arbos_types::MessageWithMetadata;
 
 use crate::wavm_inbox::WavmInbox;
 
-/// Opens the state of the block the host pinned in register 0.
-pub fn open_last_block<O: WavmioOracle>(oracle: O) -> BlockStateDb<OracleResolver<O>> {
+pub fn init_database_at_the_last_block<O: WavmioOracle>(oracle: O) -> BlockStateDb<OracleResolver<O>> {
     let last_block_hash = oracle.last_block_hash();
     BlockStateDb::open(OracleResolver::new(oracle), last_block_hash)
         .expect("the host must serve the block it pinned in register 0")
 }
 
-/// Everything the runner needs to see that the guest read the real chain.
+/// Temporary: everything the runner needs to see that the guest read the real chain.
 pub fn report_last_block(header: &Header) {
     println!(
         "arb-replay last block: ok (number {}, state root {}, mix hash {})",
@@ -32,13 +31,8 @@ pub fn report_last_block(header: &Header) {
     );
 }
 
-/// Drives `future` to completion without an executor.
-///
-/// Replay has no runtime and no way to be woken: the host answers every read
-/// inline, so nothing a replay awaits can actually suspend. The inbox is async
-/// only because a DA reader *may* be, and replay registers none. A `Pending`
-/// here would mean that assumption broke, so it panics rather than spinning on
-/// a wake that is never coming.
+/// Temporary hack: drives `future` to completion without an executor. Waits
+/// until multiplexer is not async.
 fn drive<F: Future>(future: F) -> F::Output {
     const VTABLE: RawWakerVTable = RawWakerVTable::new(
         |_| RawWaker::new(core::ptr::null(), &VTABLE),
@@ -72,31 +66,23 @@ pub fn next_message<O: WavmioOracle>(oracle: O, delayed_messages_read: u64) -> M
 ///
 /// Everything execution settles — the roots, the gas used, the bloom — is left
 /// at its zero value for [`arbos::header::finalize_header`] to fill in.
-pub fn derive_header(
+pub fn derive_new_block_header(
     parent_header: &Header,
     message: &MessageWithMetadata,
 ) -> (BlockDerivation, Header) {
-    let parent = ParentBlock {
-        hash: parent_header.hash_slow(),
-        number: parent_header.number,
-        timestamp: parent_header.timestamp,
-        mix_hash: parent_header.mix_hash,
-        gas_limit: parent_header.gas_limit,
-        base_fee_per_gas: parent_header.base_fee_per_gas,
-    };
+    let parent = parent_header.into();
     let derived = derive_next_block(parent, &message.message.header);
     let header = provisional_header(
         &parent,
         &derived,
         &message.message.header,
         message.delayed_messages_read,
-        // The L2 base fee comes from ArbOS state, which this step does not read.
         None,
     );
     (derived, header)
 }
 
-/// What the runner checks the derivation against.
+/// Temporary: what the runner checks the derivation against.
 pub fn report_derived_block(derived: &BlockDerivation, header: &Header) {
     println!(
         "arb-replay next block: ok (number {}, timestamp {}, l1 block {}, arbos {}, beneficiary {}, parent {})",
