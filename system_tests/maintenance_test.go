@@ -64,21 +64,6 @@ func checkMaintenanceRun(t *testing.T, builder *NodeBuilder, ctx context.Context
 	}
 }
 
-func TestMaintenanceWithoutSeqCoordinator(t *testing.T) {
-	logHandler := testhelpers.InitTestLog(t, log.LvlTrace)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	builder := NewNodeBuilder(ctx).DefaultConfig(t, false).DontParalellise()
-	builder.nodeConfig.Maintenance.Enable = true
-	builder.execConfig.Caching.TrieTimeLimitBeforeFlushMaintenance = time.Duration(math.MaxInt64) // effectively execution will always suggest to run maintenance
-	cleanup := builder.Build(t)
-	defer cleanup()
-
-	checkMaintenanceRun(t, builder, ctx, logHandler)
-}
-
 func TestMaintenanceWithSeqCoordinator(t *testing.T) {
 	logHandler := testhelpers.InitTestLog(t, log.LvlTrace)
 

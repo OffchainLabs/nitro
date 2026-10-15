@@ -18,11 +18,11 @@ use alloy_evm::{
 };
 use alloy_primitives::{Address, B256, Log, TxKind, U256, aliases::I512, keccak256};
 use arb_chainspec::{
-    self,
     arbos_version::{
         ARBOS_VERSION_40, ARBOS_VERSION_50, ARBOS_VERSION_60, ARBOS_VERSION_FIX_REDEEM_GAS,
         ARBOS_VERSION_STYLUS,
     },
+    spec_id_by_arbos_version,
 };
 use arb_primitives::{TX_MIN_GAS, signed_tx::ArbTransactionExt, tx_types::ArbTxType};
 use arbos::{
@@ -42,6 +42,7 @@ use arbos::{
 use reth_evm::TransactionEnvMut;
 use revm::{
     context::{TxEnv, result::ExecutionResult},
+    context_interface::cfg::gas::calculate_initial_tx_gas_for_tx,
     database::State,
     inspector::Inspector,
 };
@@ -1800,18 +1801,18 @@ where
         if let Some(hooks) = self.arb_hooks.as_mut()
             && !hooks.is_eth_call
         {
-            let spec = arb_chainspec::spec_id_by_arbos_version(self.arb_ctx.arbos_version);
-            let intrinsic_estimate = estimate_intrinsic_gas(recovered.tx(), spec);
-            let gas_after_intrinsic = tx_gas_limit.saturating_sub(intrinsic_estimate);
+            let spec = spec_id_by_arbos_version(self.arb_ctx.arbos_version);
+            let intrinsic_gas = calculate_initial_tx_gas_for_tx(&tx_env, spec).initial_gas;
+            let gas_after_intrinsic = tx_gas_limit.saturating_sub(intrinsic_gas);
             let gas_after_poster = gas_after_intrinsic.saturating_sub(poster_gas);
 
             let max_compute = if hooks.arbos_version < ARBOS_VERSION_50 {
                 hooks.per_block_gas_limit
             } else {
-                hooks.per_tx_gas_limit.saturating_sub(intrinsic_estimate)
+                hooks.per_tx_gas_limit.saturating_sub(intrinsic_gas)
             };
 
-            if max_compute > 0 && gas_after_poster > max_compute {
+            if gas_after_poster > max_compute {
                 compute_hold_gas = gas_after_poster - max_compute;
                 hooks.tx_proc.compute_hold_gas = compute_hold_gas;
             }
@@ -1900,10 +1901,10 @@ where
                         // RevertedTxHook fires after intrinsic deduction; the EVM never
                         // runs on this path, so add intrinsic manually:
                         // gasUsed = intrinsic + adjustedGas + posterGas.
-                        let spec =
-                            arb_chainspec::spec_id_by_arbos_version(self.arb_ctx.arbos_version);
-                        let intrinsic = estimate_intrinsic_gas(recovered.tx(), spec);
-                        let gas_used = intrinsic
+                        let spec = spec_id_by_arbos_version(self.arb_ctx.arbos_version);
+                        let intrinsic_gas =
+                            calculate_initial_tx_gas_for_tx(&tx_env, spec).initial_gas;
+                        let gas_used = intrinsic_gas
                             .saturating_add(gas_to_consume)
                             .saturating_add(poster_gas);
                         self.pending_tx = Some(PendingArbTx {
@@ -3268,63 +3269,6 @@ fn apply_fee_distribution<DB: Database>(
         backlog_gas = dist.compute_gas_for_backlog,
         "applied fee distribution"
     );
-}
-
-/// Estimate intrinsic gas for a transaction.
-///
-/// Matches geth's `IntrinsicGas()`: base 21000 + calldata cost + create cost +
-/// access list cost + EIP-3860 initcode cost (Shanghai+).
-/// Must be spec-aware to avoid charging initcode cost at pre-Shanghai specs.
-fn estimate_intrinsic_gas(tx: &impl Transaction, spec: revm::primitives::hardfork::SpecId) -> u64 {
-    const TX_CREATE_GAS: u64 = 32_000;
-    const TX_DATA_ZERO_GAS: u64 = 4;
-    const TX_DATA_NON_ZERO_GAS: u64 = 16;
-    const TX_ACCESS_LIST_ADDRESS_GAS: u64 = 2400;
-    const TX_ACCESS_LIST_STORAGE_KEY_GAS: u64 = 1900;
-    const INIT_CODE_WORD_GAS: u64 = 2;
-
-    let is_create = tx.to().is_none();
-
-    let mut gas = TX_MIN_GAS;
-    if is_create {
-        gas += TX_CREATE_GAS;
-    }
-
-    let data = tx.input();
-
-    // Calldata cost.
-    let data_gas: u64 = data
-        .iter()
-        .map(|&b| {
-            if b == 0 {
-                TX_DATA_ZERO_GAS
-            } else {
-                TX_DATA_NON_ZERO_GAS
-            }
-        })
-        .sum();
-    gas = gas.saturating_add(data_gas);
-
-    // EIP-2930: access list cost.
-    if let Some(access_list) = tx.access_list() {
-        for item in access_list.iter() {
-            gas = gas.saturating_add(TX_ACCESS_LIST_ADDRESS_GAS);
-            gas = gas.saturating_add(
-                (item.storage_keys.len() as u64).saturating_mul(TX_ACCESS_LIST_STORAGE_KEY_GAS),
-            );
-        }
-    }
-
-    // EIP-3860: initcode word cost for CREATE txs (Shanghai+).
-    if spec.is_enabled_in(revm::primitives::hardfork::SpecId::SHANGHAI)
-        && is_create
-        && !data.is_empty()
-    {
-        let words = (data.len() as u64).div_ceil(32);
-        gas = gas.saturating_add(words.saturating_mul(INIT_CODE_WORD_GAS));
-    }
-
-    gas
 }
 
 /// EIP-7623 calldata floor: `TxGas + tokens * floor cost`, where each non-zero

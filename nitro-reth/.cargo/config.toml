@@ -47,4 +47,5 @@ wasm-check = [
     "-p", "arb-wavmio",
     "-p", "arbos",
     "-p", "arbos-types",
+    "--features", "arb-replay/mel",
 ]

@@ -108,7 +108,7 @@ pub fn argument_data_to_inbox(argument_data: u64) -> Option<InboxIdentifier> {
 /// Append-only: the numbering is baked into compiled replay binaries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Sequence, FromPrimitive)]
 pub enum ParentChainInput {
-    TargetBlockHash = 0,
+    TargetParentChainBlockHash = 0,
     /// Left-padded to 32 bytes.
     MelConfigAddress = 1,
 }
@@ -3753,7 +3753,7 @@ mod parent_chain_input_tests {
     fn wat(block_hash_ptr: u32, config_ptr: u32) -> String {
         format!(
             r#"(module
-                (import "env" "wavm_get_end_parent_chain_block_hash" (func $get_block_hash (param i32)))
+                (import "env" "wavm_get_target_parent_chain_block_hash" (func $get_block_hash (param i32)))
                 (import "env" "wavm_get_mel_config_address" (func $get_config (param i32)))
                 (import "env" "wavm_halt_and_set_finished" (func $halt))
                 (memory 1)
@@ -3802,7 +3802,7 @@ mod parent_chain_input_tests {
     }
 
     fn set_both(mach: &mut Machine) {
-        mach.set_parent_chain_input(ParentChainInput::TargetBlockHash, block_hash());
+        mach.set_parent_chain_input(ParentChainInput::TargetParentChainBlockHash, block_hash());
         mach.set_parent_chain_input(ParentChainInput::MelConfigAddress, config_leaf());
     }
 
@@ -3856,7 +3856,7 @@ mod parent_chain_input_tests {
     fn unknown_selector_serves_absent() {
         let mut mach = build_machine(BLOCK_HASH_PTR, CONFIG_PTR);
         set_both(&mut mach);
-        step_to_get_parent_chain_input(&mut mach, ParentChainInput::TargetBlockHash);
+        step_to_get_parent_chain_input(&mut mach, ParentChainInput::TargetParentChainBlockHash);
 
         // Patch the instruction to a selector this machine does not know.
         let pc = mach.pc;
@@ -3874,7 +3874,10 @@ mod parent_chain_input_tests {
         set_both(&mut original);
 
         let mut cloned = original.clone();
-        original.set_parent_chain_input(ParentChainInput::TargetBlockHash, Bytes32::default());
+        original.set_parent_chain_input(
+            ParentChainInput::TargetParentChainBlockHash,
+            Bytes32::default(),
+        );
         original.set_parent_chain_input(ParentChainInput::MelConfigAddress, Bytes32::default());
         run_to_completion(&mut cloned);
 
@@ -3908,7 +3911,7 @@ mod parent_chain_input_tests {
     #[test]
     fn proof_carries_the_target_leaf_then_its_merkle_proof() {
         for (input, ptr) in [
-            (ParentChainInput::TargetBlockHash, BLOCK_HASH_PTR),
+            (ParentChainInput::TargetParentChainBlockHash, BLOCK_HASH_PTR),
             (ParentChainInput::MelConfigAddress, CONFIG_PTR),
         ] {
             let mut mach = build_machine(BLOCK_HASH_PTR, CONFIG_PTR);

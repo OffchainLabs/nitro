@@ -4,25 +4,11 @@ use alloy_primitives::{B256, U256, address};
 use arb_test_utils::ArbosHarness;
 use arbos::{
     arbos_state::initialize::{
-        AccountInitInfo, AggregatorInitInfo, ContractInitInfo, GenesisBlockInfo, InitRetryableData,
-        initialize_retryables, make_genesis_block,
+        AccountInitInfo, AggregatorInitInfo, ContractInitInfo, InitRetryableData,
+        initialize_retryables,
     },
     retryables::retryable_escrow_address,
 };
-
-#[test]
-fn make_genesis_block_returns_well_formed_struct() {
-    let g: GenesisBlockInfo =
-        make_genesis_block(B256::ZERO, 0, 1_700_000_000, B256::repeat_byte(0xAA), 30);
-    assert_eq!(g.parent_hash, B256::ZERO);
-    assert_eq!(g.block_number, 0);
-    assert_eq!(g.timestamp, 1_700_000_000);
-    assert_eq!(g.state_root, B256::repeat_byte(0xAA));
-    assert_eq!(g.nonce, 1);
-    assert_eq!(g.arbos_format_version, 30);
-    assert!(g.base_fee > 0);
-    assert!(g.gas_limit > 0);
-}
 
 #[test]
 fn initialize_retryables_skips_expired() {

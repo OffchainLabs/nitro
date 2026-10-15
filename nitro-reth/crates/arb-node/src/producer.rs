@@ -547,7 +547,10 @@ where
     fn check_next_message(&self, message_index: u64) -> Result<(), BlockProducerError> {
         let head_block_number = self.head_block_number()?;
         let expected_block = head_block_number + 1;
-        let actual_block = message_index;
+        let actual_block = self
+            .chain_spec
+            .nitro_genesis_block_number()
+            .saturating_add(message_index);
 
         if expected_block != actual_block {
             return Err(BlockProducerError::Unexpected(format!(
@@ -899,6 +902,7 @@ where
                 chain_id,
                 parent_arbos_version,
                 l2_block_number,
+                self.chain_spec.nitro_genesis_block_number(),
             )
             .map_err(|e| BlockProducerError::Execution(e.to_string()))?;
         }

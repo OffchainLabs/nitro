@@ -49,7 +49,7 @@ pub trait WavmioOracle {
     fn set_last_block_hash(&mut self, hash: B256);
     fn set_send_root(&mut self, root: B256);
 
-    fn target_block_hash(&self) -> B256;
+    fn target_parent_chain_block_hash(&self) -> B256;
     fn mel_config_address(&self) -> Address;
 
     fn inbox_position(&self) -> u64;

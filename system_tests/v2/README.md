@@ -182,6 +182,7 @@ they are used.
 | `builder.WithTakeOwnership(false)`, `builder.takeOwnership = false` | `WithoutChainOwner()` |
 | `builder.L2Info.GenerateGenesisAccount(name, balance)` before `Build` | `WithGenesisAccount(name, balance)`; `Owner` and `Faucet` are already funded |
 | `builder.execConfig`, `nodeConfig`, `chainConfig`, `l2StackConfig` | `WithExecConfigOverride`, `WithNodeConfigOverride`, `WithChainConfigOverride`, `WithStackConfigOverride` |
+| `WithDelayBuffer`, `WithAnchoredGenesisAssertion`, a `MinimumAssertionPeriod` in `RollupStackConfig` | `WithRollupConfigOverride` |
 | `WithArbOSVersion`, `RequireScheme`, `WithDatabase` | `WithArbOS`, `WithStateScheme`, `WithDBEngine` |
 | `builder.L2Info`, `builder.L2.Client`, `builder.L1Info`, `builder.L1.Client` | `env.L2.Info`, `env.L2.Client`, `env.L1.Info`, `env.L1.Client` |
 | `builder.L2.ConsensusNode`, `builder.L2.ExecNode` | `env.L2.Consensus`, `env.L2.ExecNode` |
@@ -193,6 +194,7 @@ they are used.
 | a server started before `builder.Build(t)` and set in its config | `NewPreBuild`, then `WithPreBuild` and `Get` |
 | `redisutil.CreateTestRedis` | `NewRedis`, or `StartRedis` inside a pre-build that sets the URL |
 | `SeqCoordinator.Enable`, `initRedisForTest`, then `Build2ndNode` with its own `MyUrl` | `WithMultiNode(FollowerSequences())` and `WithSeqCoordinator` |
+| `testhelpers.InitTestLog`, `logHandler.WasLogged` | `WithLogCapture(level)`, `env.WaitForLog`, `env.RequireNotLogged`. Prefer a state, receipt, or RPC check when one shows the same behavior, because a capturing test runs alone |
 
 Then verify, in order:
 
