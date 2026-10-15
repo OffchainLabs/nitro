@@ -53,7 +53,7 @@ func TestMelStandInReplaysTheCommittedEndState(t *testing.T) {
 		machine, err := LoadSimpleMachine(wasm, libs, true)
 		testhelpers.RequireImpl(t, err)
 		t.Cleanup(machine.Destroy)
-		testhelpers.RequireImpl(t, machine.SetEndParentChainBlockHash(targetBlockHash))
+		testhelpers.RequireImpl(t, machine.SetTargetParentChainBlockHash(targetBlockHash))
 		testhelpers.RequireImpl(t, machine.SetPreimageResolver(func(ty arbutil.PreimageType, hash common.Hash) ([]byte, error) {
 			if preimage, ok := preimages[hash]; ok && ty == arbutil.Keccak256PreimageType {
 				return preimage, nil
