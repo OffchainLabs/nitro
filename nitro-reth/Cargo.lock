@@ -1111,8 +1111,14 @@ dependencies = [
 name = "arb-chainspec"
 version = "0.1.5"
 dependencies = [
+ "alloy-genesis",
+ "alloy-primitives",
  "reth-chainspec",
  "revm",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "tracing",
 ]
 
 [[package]]
@@ -1150,6 +1156,7 @@ dependencies = [
  "alloy-consensus",
  "alloy-eips 2.0.4",
  "alloy-evm",
+ "alloy-genesis",
  "alloy-primitives",
  "alloy-rlp",
  "alloy-rpc-types-engine",
@@ -1173,6 +1180,7 @@ dependencies = [
  "revm-database",
  "revm-state",
  "rustc-hash",
+ "serde_json",
  "thiserror 2.0.18",
  "tracing",
 ]

@@ -37,11 +37,13 @@ pub struct ArbEvmConfig<ChainSpec = reth_chainspec::ChainSpec> {
     pub executor_factory: ArbBlockExecutorFactory<ArbReceiptBuilder, Arc<ChainSpec>, ArbEvmFactory>,
     pub block_assembler: ArbBlockAssembler<ChainSpec>,
     chain_spec: Arc<ChainSpec>,
+    code_size_limit: usize,
+    init_code_size_limit: usize,
 }
 
 impl<ChainSpec> ArbEvmConfig<ChainSpec>
 where
-    ChainSpec: EthChainSpec + 'static,
+    ChainSpec: EthChainSpec + ArbitrumChainSpec + 'static,
 {
     /// Creates a new Arbitrum EVM configuration with the given chain spec.
     pub fn new(chain_spec: Arc<ChainSpec>) -> Self {
@@ -61,6 +63,8 @@ where
 
     fn build(chain_spec: Arc<ChainSpec>, allow_debug: bool, evm_factory: ArbEvmFactory) -> Self {
         Self {
+            code_size_limit: chain_spec.code_size_limit(),
+            init_code_size_limit: chain_spec.init_code_size_limit(),
             executor_factory: ArbBlockExecutorFactory::new(
                 ArbReceiptBuilder,
                 chain_spec.clone(),
@@ -132,7 +136,13 @@ where
             self.executor_factory.allow_debug_precompiles(),
         );
 
-        let cfg_env = arb_cfg_env(chain_id, spec, arbos_version);
+        let cfg_env = arb_cfg_env(
+            chain_id,
+            spec,
+            arbos_version,
+            self.code_size_limit,
+            self.init_code_size_limit,
+        );
         // Arbitrum sets PREVRANDAO to BigToHash(difficulty), which is 0x...0001.
         let prevrandao = B256::from(U256::from(1));
         let block_env = BlockEnv {
@@ -176,7 +186,13 @@ where
             self.executor_factory.allow_debug_precompiles(),
         );
 
-        let cfg_env = arb_cfg_env(chain_id, spec, arbos_version);
+        let cfg_env = arb_cfg_env(
+            chain_id,
+            spec,
+            arbos_version,
+            self.code_size_limit,
+            self.init_code_size_limit,
+        );
         // Arbitrum sets PREVRANDAO to BigToHash(difficulty), which is 0x...0001.
         let prevrandao = B256::from(U256::from(1));
         let block_env = BlockEnv {
@@ -259,7 +275,13 @@ where
             self.executor_factory.allow_debug_precompiles(),
         );
 
-        let cfg_env = arb_cfg_env(self.chain_spec.chain().id(), spec, arbos_version);
+        let cfg_env = arb_cfg_env(
+            self.chain_spec.chain().id(),
+            spec,
+            arbos_version,
+            self.code_size_limit,
+            self.init_code_size_limit,
+        );
 
         // Arbitrum sets PREVRANDAO to BigToHash(difficulty), which is 0x...0001.
         let prevrandao = B256::from(U256::from(1));
@@ -417,10 +439,18 @@ fn stage_rpc_block_ctx(
 /// Stylus WASM programs can be deployed. Disables the priority fee
 /// ordering check (Arbitrum tips are always dropped). Disables EIP-7623
 /// increased calldata cost (irrelevant on L2 without blobs).
-fn arb_cfg_env(chain_id: u64, spec: SpecId, arbos_version: u64) -> CfgEnv {
+fn arb_cfg_env(
+    chain_id: u64,
+    spec: SpecId,
+    arbos_version: u64,
+    code_size_limit: usize,
+    init_code_size_limit: usize,
+) -> CfgEnv {
     let mut cfg = CfgEnv::new()
         .with_chain_id(chain_id)
         .with_spec_and_mainnet_gas_params(spec);
+    cfg.limit_contract_code_size = Some(code_size_limit);
+    cfg.limit_contract_initcode_size = Some(init_code_size_limit);
     // Arbitrum drops tips — max_priority_fee can exceed max_fee.
     cfg.disable_priority_fee_check = true;
     // EIP-7623 increases calldata cost for blob-less chains; irrelevant on L2.
@@ -453,7 +483,163 @@ fn arb_cfg_env(chain_id: u64, spec: SpecId, arbos_version: u64) -> CfgEnv {
 
 #[cfg(test)]
 mod tests {
+    use alloy_consensus::{
+        EthereumTxEnvelope, SignableTransaction, TxLegacy,
+        crypto::secp256k1::sign_message,
+        transaction::{Recovered, SignerRecoverable},
+    };
+    use alloy_evm::{
+        EvmFactory,
+        block::{BlockExecutor, BlockExecutorFactory},
+    };
+    use alloy_genesis::Genesis;
+    use alloy_primitives::{KECCAK256_EMPTY, TxKind};
+    use arb_primitives::ArbTransactionSigned;
+    use arb_test_utils::ArbosHarness;
     use arbos::header::{compute_arbos_mixhash, monotonic_l1_block_number};
+    use reth_chainspec::ChainSpec;
+    use revm::{
+        database::{PlainAccount, states::account_status::AccountStatus},
+        state::AccountInfo,
+    };
+    use serde_json::json;
+
+    use super::*;
+    use crate::TryCommitTransaction;
+
+    const CHAIN_ID: u64 = 421614;
+    const ARBOS_VERSION: u64 = 30;
+    const RUNTIME_SIZE: usize = 30_000;
+    const PUSH2: u8 = 0x61;
+    const PUSH0: u8 = 0x5f;
+    const RETURN: u8 = 0xf3;
+
+    fn chain_spec(max_code_size: u64) -> ChainSpec {
+        let mut genesis = Genesis::default();
+        genesis.config.chain_id = CHAIN_ID;
+        genesis.config.extra_fields.insert(
+            "arbitrum".to_string(),
+            json!({
+                "EnableArbOS": true,
+                "InitialArbOSVersion": ARBOS_VERSION,
+                "InitialChainOwner": Address::ZERO,
+                "MaxCodeSize": max_code_size,
+            }),
+        );
+        ChainSpec::from(genesis)
+    }
+
+    fn deployed_code_size(max_code_size: u64) -> Option<usize> {
+        let mut harness = ArbosHarness::new()
+            .with_arbos_version(ARBOS_VERSION)
+            .with_chain_id(CHAIN_ID)
+            .initialize();
+
+        let mut initcode = vec![PUSH2];
+        initcode.extend_from_slice(&(RUNTIME_SIZE as u16).to_be_bytes());
+        initcode.extend_from_slice(&[PUSH0, RETURN]);
+        let transaction = TxLegacy {
+            chain_id: Some(CHAIN_ID),
+            nonce: 0,
+            gas_price: 1_000_000_000,
+            gas_limit: 10_000_000,
+            to: TxKind::Create,
+            value: U256::ZERO,
+            input: initcode.into(),
+        };
+        let signature = sign_message(B256::repeat_byte(0x11), transaction.signature_hash())
+            .expect("sign transaction");
+        let transaction = ArbTransactionSigned::from_envelope(EthereumTxEnvelope::Legacy(
+            transaction.into_signed(signature),
+        ));
+        let sender = transaction.recover_signer().expect("recover sender");
+
+        let state = harness.state();
+        state.load_cache_account(sender).expect("load sender");
+        let cached = state
+            .cache
+            .accounts
+            .get_mut(&sender)
+            .expect("cached sender");
+        cached.account = Some(PlainAccount {
+            info: AccountInfo {
+                balance: U256::from(10u64).pow(U256::from(19u64)),
+                nonce: 0,
+                code_hash: KECCAK256_EMPTY,
+                code: None,
+                account_id: None,
+            },
+            storage: Default::default(),
+        });
+        cached.status = AccountStatus::InMemoryChange;
+
+        let config = ArbEvmConfig::new(Arc::new(chain_spec(max_code_size)));
+        let mut mix_hash = [0u8; 32];
+        mix_hash[16..24].copy_from_slice(&ARBOS_VERSION.to_be_bytes());
+        let environment = config
+            .evm_env(&Header {
+                mix_hash: B256::from(mix_hash),
+                timestamp: 1_700_000_000,
+                base_fee_per_gas: Some(100_000_000),
+                gas_limit: 30_000_000,
+                number: 1,
+                ..Default::default()
+            })
+            .expect("evm environment");
+        let evm = config
+            .block_executor_factory()
+            .evm_factory()
+            .create_evm(harness.state(), environment);
+        let mut executor = config.block_executor_factory().create_arb_executor(
+            evm,
+            EthBlockExecutionCtx {
+                tx_count_hint: Some(1),
+                parent_hash: B256::ZERO,
+                parent_beacon_block_root: None,
+                ommers: &[],
+                withdrawals: None,
+                extra_data: vec![0u8; 32].into(),
+                slot_number: None,
+            },
+            CHAIN_ID,
+        );
+        executor
+            .apply_pre_execution_changes()
+            .expect("pre-execution changes");
+        let output = executor
+            .execute_transaction_without_commit(Recovered::new_unchecked(transaction, sender))
+            .expect("execute transaction");
+        executor
+            .try_commit_transaction(output)
+            .expect("commit transaction");
+        executor.finish().expect("finish block");
+
+        harness
+            .state()
+            .cache
+            .accounts
+            .get(&sender.create(0))
+            .and_then(|cached| cached.account.as_ref())
+            .and_then(|account| account.info.code.as_ref())
+            .map(|code| code.original_byte_slice().len())
+    }
+
+    #[test]
+    fn evm_uses_the_chain_config_contract_size_limits() {
+        let config = ArbEvmConfig::new(Arc::new(chain_spec(98_304)));
+        assert_eq!(config.code_size_limit, 98_304);
+        assert_eq!(config.init_code_size_limit, 196_608);
+    }
+
+    #[test]
+    fn raised_max_code_size_allows_a_larger_deploy() {
+        assert_eq!(deployed_code_size(98_304), Some(RUNTIME_SIZE));
+    }
+
+    #[test]
+    fn default_max_code_size_rejects_a_larger_deploy() {
+        assert!(matches!(deployed_code_size(0), None | Some(0)));
+    }
 
     #[test]
     fn l1_block_number_clamps_to_parent() {
