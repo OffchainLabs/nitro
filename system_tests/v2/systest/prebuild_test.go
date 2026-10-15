@@ -206,8 +206,11 @@ func TestPreBuildHungStopFailsOnlyThatScenario(t *testing.T) {
 	if rt.errCount() != 1 {
 		t.Fatalf("want 1 error from the hung stop, got %d: %v", rt.errCount(), rt.errors)
 	}
-	if msg := rt.errors[0]; !strings.Contains(msg, `"X"`) || !strings.Contains(msg, "hangInStop") {
-		t.Errorf("error must name the scenario and hold the stuck stack, got %q", msg)
+	if msg := rt.errors[0]; !strings.Contains(msg, `"X"`) || !strings.Contains(msg, "hangInStop") || !strings.Contains(msg, "pre-build servers are leaked") {
+		t.Errorf("error must name the scenario, the leaked servers, and the stuck stack, got %q", msg)
+	}
+	if teardownAbandoned.Load() {
+		t.Error("a hung pre-build stop must leave the shared validation nodes to RunTestMain")
 	}
 
 	next := &recordingT{}

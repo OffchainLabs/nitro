@@ -515,6 +515,9 @@ func TestRunOneHungCleanupFailsOnlyThatScenario(t *testing.T) {
 	if msg := hung.errors[0]; !strings.Contains(msg, `"Hung"`) || !strings.Contains(msg, "hangInStop") {
 		t.Errorf("error must name the scenario and hold the stuck stack, got %q", msg)
 	}
+	if !teardownAbandoned.Load() {
+		t.Error("a hung node teardown must keep RunTestMain from stopping the shared validation nodes")
+	}
 
 	next := &recordingT{}
 	ran, cleaned := false, false
