@@ -31,7 +31,7 @@ pub use record::{
 };
 use revm::{
     database::{BundleAccount, BundleState},
-    state::{AccountInfo, Bytecode},
+    state::AccountInfo,
 };
 
 use crate::{PreimageType, Preimages, record_preimage};
@@ -120,25 +120,21 @@ impl AccountFixture {
 }
 
 fn code_for(address: Address, info: &AccountInfo, bundle: &BundleState) -> Option<Bytes> {
-    if info.code_hash == KECCAK_EMPTY {
+    if info.is_empty_code_hash() {
         return None;
     }
-    let committed = |bytecode: &Bytecode| {
-        let bytes = bytecode.original_bytes();
-        (keccak256(&bytes) == info.code_hash).then_some(bytes)
-    };
-    Some(
-        info.code
-            .as_ref()
-            .and_then(committed)
-            .or_else(|| bundle.contracts.get(&info.code_hash).and_then(committed))
-            .unwrap_or_else(|| {
-                panic!(
-                    "{address} commits code {} that the bundle does not carry",
-                    info.code_hash
-                )
-            }),
-    )
+    let bytecode = info
+        .code
+        .iter()
+        .chain(bundle.contracts.get(&info.code_hash))
+        .find(|bytecode| bytecode.hash_slow() == info.code_hash)
+        .unwrap_or_else(|| {
+            panic!(
+                "{address} commits code {} that the bundle does not carry",
+                info.code_hash
+            )
+        });
+    Some(bytecode.original_bytes())
 }
 
 #[derive(Debug)]

@@ -43,9 +43,9 @@ pub struct ValidationInput {
     pub sequencer_messages: Inbox,
     pub delayed_messages: Inbox,
     pub module_asms: BTreeMap<[u8; 32], Vec<u8>>,
-    /// MEL parent-chain inputs (`GetParentChainInput`): the target block hash,
+    /// MEL parent-chain inputs (`GetParentChainInput`): the target parent-chain block hash,
     /// and the MEL config address left-padded to 32 bytes.
-    pub target_block_hash: [u8; 32],
+    pub target_parent_chain_block_hash: [u8; 32],
     pub mel_config_address: [u8; 32],
 }
 
@@ -113,7 +113,7 @@ impl ValidationInput {
             sequencer_messages,
             delayed_messages,
             module_asms,
-            target_block_hash: req.target_block_hash.0,
+            target_parent_chain_block_hash: req.target_parent_chain_block_hash.0,
             mel_config_address: Bytes32::from(req.mel_config_address).0,
         })
     }
@@ -225,7 +225,7 @@ pub struct ValidationRequest {
     /// MEL parent-chain inputs. Recordings from before MEL carry neither, the
     /// CI fixture `.github/workflows/testdata/block_inputs.json` among them.
     #[serde(default, with = "As::<DisplayFromStr>")]
-    pub target_block_hash: Bytes32,
+    pub target_parent_chain_block_hash: Bytes32,
     #[serde(default, with = "As::<DisplayFromStr>")]
     pub mel_config_address: Bytes20,
 }
@@ -288,7 +288,7 @@ mod tests {
             user_wasms,
             debug_chain: false,
             max_user_wasm_size: 0,
-            target_block_hash: Bytes32([3u8; 32]),
+            target_parent_chain_block_hash: Bytes32([3u8; 32]),
             mel_config_address: Bytes20([4u8; 20]),
         }
     }
@@ -310,7 +310,7 @@ mod tests {
 
         let mut padded_address = [0u8; 32];
         padded_address[12..].fill(4);
-        assert_eq!(input.target_block_hash, [3u8; 32]);
+        assert_eq!(input.target_parent_chain_block_hash, [3u8; 32]);
         assert_eq!(input.mel_config_address, padded_address);
     }
 

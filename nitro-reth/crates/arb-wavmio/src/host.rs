@@ -53,9 +53,9 @@ impl WavmioOracle for HostOracle {
         unsafe { setGlobalStateBytes32(IDX_SEND_ROOT, root.as_ptr()) }
     }
 
-    fn target_block_hash(&self) -> B256 {
+    fn target_parent_chain_block_hash(&self) -> B256 {
         let mut hash = B256::ZERO;
-        unsafe { getEndParentChainBlockHash(hash.as_mut_ptr()) }
+        unsafe { getTargetParentChainBlockHash(hash.as_mut_ptr()) }
         hash
     }
 
@@ -109,8 +109,7 @@ unsafe extern "C" {
     fn setGlobalStateBytes32(idx: u32, src_ptr: *const u8);
     fn getGlobalStateU64(idx: u32) -> u64;
     fn setGlobalStateU64(idx: u32, val: u64);
-    // The first keeps the host's older name for the target block hash (NIT-5941).
-    fn getEndParentChainBlockHash(out_ptr: *mut u8);
+    fn getTargetParentChainBlockHash(out_ptr: *mut u8);
     fn getMelConfigAddress(out_ptr: *mut u8);
     fn readInboxMessage(msg_num: u64, offset: u32, out_ptr: *mut u8) -> u32;
     fn readDelayedInboxMessage(seq_num: u64, offset: u32, out_ptr: *mut u8) -> u32;

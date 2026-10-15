@@ -20,11 +20,11 @@ struct Served {
     preimages: [(B256, Vec<u8>); 2],
 }
 
-fn serve(target_block_hash: B256, end: &EndGlobalState) -> Served {
+fn serve(target_parent_chain_block_hash: B256, end: &EndGlobalState) -> Served {
     let end_global_state = end.to_bytes().to_vec();
     let end_global_state_hash = keccak256(&end_global_state);
     let payload = StandinPayload {
-        target_block_hash,
+        target_parent_chain_block_hash,
         end_global_state_hash,
     }
     .to_bytes()
@@ -55,7 +55,7 @@ fn mel_fixture() -> (B256, EndGlobalState) {
 fn mel_env(served: &Served) -> RunnerEnv {
     RunnerEnv {
         oracle: Box::new(MelOracle {
-            target_block_hash: served.standin_payload_hash,
+            target_parent_chain_block_hash: served.standin_payload_hash,
             preimages: served.preimages.iter().cloned().collect(),
         }),
         ..RunnerEnv::default()
@@ -68,13 +68,13 @@ fn mel_env(served: &Served) -> RunnerEnv {
 /// Everything else is `unimplemented!`: the stand-in links only the imports it
 /// needs, so a guest reaching further is a bug worth hearing about.
 struct MelOracle {
-    target_block_hash: B256,
+    target_parent_chain_block_hash: B256,
     preimages: HashMap<B256, Vec<u8>>,
 }
 
 impl WavmioOracle for MelOracle {
-    fn target_block_hash(&self) -> B256 {
-        self.target_block_hash
+    fn target_parent_chain_block_hash(&self) -> B256 {
+        self.target_parent_chain_block_hash
     }
 
     fn resolve_typed_preimage(&self, _ty: PreimageType, hash: B256) -> Vec<u8> {
@@ -147,8 +147,8 @@ fn assert_mel_traps(served: &Served, reason: &str) {
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
 fn replay_wasm_mel_jumps_to_the_recorded_end_state() {
     let wasm = build_wasm(&["mel"]);
-    let (target_block_hash, end) = mel_fixture();
-    let served = serve(target_block_hash, &end);
+    let (target_parent_chain_block_hash, end) = mel_fixture();
+    let served = serve(target_parent_chain_block_hash, &end);
     let mut store = Store::default();
     let func_env = FunctionEnv::new(&mut store, mel_env(&served));
 
@@ -203,16 +203,17 @@ fn replay_wasm_mel_jumps_to_the_recorded_end_state() {
         "unexpected u64 register writes"
     );
 
-    let expected =
-        format!("arb-replay mel exit-early: ok (target block {target_block_hash}, {end})");
+    let expected = format!(
+        "arb-replay mel exit-early: ok (target block {target_parent_chain_block_hash}, {end})"
+    );
     assert!(stdout.contains(&expected), "mel echo mismatch: {stdout:?}");
 }
 
 #[test]
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
 fn replay_wasm_mel_traps_on_a_payload_of_the_wrong_length() {
-    let (target_block_hash, end) = mel_fixture();
-    let mut served = serve(target_block_hash, &end);
+    let (target_parent_chain_block_hash, end) = mel_fixture();
+    let mut served = serve(target_parent_chain_block_hash, &end);
     served.preimages[0].1.truncate(STANDIN_PAYLOAD_LEN - 1);
     assert_mel_traps(&served, "stand-in payload preimage has the wrong length");
 }
@@ -220,8 +221,8 @@ fn replay_wasm_mel_traps_on_a_payload_of_the_wrong_length() {
 #[test]
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
 fn replay_wasm_mel_traps_on_an_end_global_state_of_the_wrong_length() {
-    let (target_block_hash, end) = mel_fixture();
-    let mut served = serve(target_block_hash, &end);
+    let (target_parent_chain_block_hash, end) = mel_fixture();
+    let mut served = serve(target_parent_chain_block_hash, &end);
     served.preimages[1].1.truncate(END_GLOBAL_STATE_LEN - 1);
     assert_mel_traps(&served, "end global state preimage has the wrong length");
 }

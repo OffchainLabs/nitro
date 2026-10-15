@@ -30,16 +30,15 @@ use std::{
 };
 
 use alloy_primitives::{Address, B256, hex, keccak256};
+use arb_chainspec::arbos_version::ARBOS_VERSION_30;
 use arb_test_utils::{
     ChainFixture,
-    chain::{ARBOS_VERSION, PARENT_L1_BLOCK, PARENT_TIMESTAMP},
+    chain::{PARENT_L1_BLOCK, PARENT_TIMESTAMP},
 };
 use arb_wavmio::{PreimageType, WavmioOracle};
 use arbos_types::BATCH_POSTER_ADDRESS;
 use caller_env::{
-    ExecEnv,
-    GuestPtr,
-    MemAccess,
+    ExecEnv, GuestPtr, MemAccess,
     arbcrypto::host as arbcrypto,
     brotli::host as brotli,
     wasip1_stub::host as wasi,
@@ -601,10 +600,10 @@ fn serve_preimage(
 }
 
 /// TEMPORARY (NIT-5968): only the MEL stand-in links this import.
-fn serve_end_parent_chain_block_hash(mut ctx: FunctionEnvMut<RunnerEnv>, out_ptr: GuestPtr) {
+fn serve_target_parent_chain_block_hash(mut ctx: FunctionEnvMut<RunnerEnv>, out_ptr: GuestPtr) {
     let (data, store) = ctx.data_and_store_mut();
     data.wavmio.parent_chain_reads += 1;
-    let hash = data.oracle.target_block_hash();
+    let hash = data.oracle.target_parent_chain_block_hash();
     WasmerMem::new(data.memory(), store).write_slice(out_ptr, hash.as_slice());
 }
 
@@ -711,7 +710,7 @@ fn build_imports(store: &mut Store, func_env: &FunctionEnv<RunnerEnv>) -> Import
             "setGlobalStateBytes32" => func!(record_bytes32_write),
             "setGlobalStateU64" => func!(record_u64_write),
             // TEMPORARY (NIT-5968): goes with the MEL stand-in.
-            "getEndParentChainBlockHash" => func!(serve_end_parent_chain_block_hash),
+            "getTargetParentChainBlockHash" => func!(serve_target_parent_chain_block_hash),
             "resolveTypedPreimage" => func!(serve_preimage),
         },
     };
@@ -825,7 +824,7 @@ fn replay_wasm_derives_the_next_block_header() {
                 // Likewise for the L1 block: `monotonic_l1_block_number` refuses to
                 // let the batch's zero move it backwards.
                 PARENT_L1_BLOCK,
-                ARBOS_VERSION,
+                ARBOS_VERSION_30,
                 // Not the fixture's own poster: the multiplexer synthesizes the
                 // header, naming the sequencer that posted the batch.
                 BATCH_POSTER_ADDRESS,
