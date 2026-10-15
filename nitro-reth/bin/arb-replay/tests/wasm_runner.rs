@@ -40,6 +40,8 @@ use caller_env::{
     ExecEnv, GuestPtr, MemAccess, arbcrypto, brotli,
     wasip1_stub::host as wasi,
     wasmer_traits::{HasMemory, WasmerMem},
+    arbcrypto::host::{ecrecovery, keccak256},
+    brotli::host::{brotli_compress, brotli_decompress},
 };
 use nitro_brotli::{BrotliStatus, Dictionary};
 use wasmer::{
@@ -52,13 +54,11 @@ struct RunnerEnv {
     time: u64,
     rand_state: u32,
     stdout: Vec<u8>,
-    decompressed: Vec<Vec<u8>>,
     activation: Option<ActivationCall>,
     requires_prepare: bool,
     program_requires_prepare: Option<[u8; 32]>,
     program_prepare: Option<PrepareCall>,
     fail_activation: bool,
-    keccak_preimages: Vec<Vec<u8>>,
     create_stylus_config: Option<StylusConfigCall>,
     create_evm_data: Option<EvmDataCall>,
     new_program: Option<NewProgramCall>,
@@ -77,13 +77,11 @@ impl Default for RunnerEnv {
             time: 0,
             rand_state: 0,
             stdout: vec![],
-            decompressed: vec![],
             activation: None,
             requires_prepare: false,
             program_requires_prepare: None,
             program_prepare: None,
             fail_activation: false,
-            keccak_preimages: vec![],
             create_stylus_config: None,
             create_evm_data: None,
             new_program: None,
@@ -215,38 +213,6 @@ const GO_PROGRAMS_IMPORTS: [&str; 12] = [
     "set_response",
     "start_program",
 ];
-
-fn recording_keccak256(
-    mut ctx: FunctionEnvMut<RunnerEnv>,
-    in_buf_ptr: GuestPtr,
-    in_buf_len: u32,
-    out_buf_ptr: GuestPtr,
-) {
-    let (data, store) = ctx.data_and_store_mut();
-    let mut mem = WasmerMem::new(data.memory(), store);
-    let preimage = mem.read_slice(in_buf_ptr, in_buf_len as usize);
-    arbcrypto::keccak256(&mut mem, in_buf_ptr, in_buf_len, out_buf_ptr);
-    data.keccak_preimages.push(preimage);
-}
-
-/// `arbcrypto.ecrecovery`: recovers for real.
-///
-/// `arb_crypto::install()` links this import whether or not anything calls it,
-/// and nothing on this path does yet — execution recovers senders, in NIT-6060.
-fn recording_ecrecovery(
-    mut ctx: FunctionEnvMut<RunnerEnv>,
-    hash_ptr: GuestPtr,
-    hash_len: u32,
-    sig_ptr: GuestPtr,
-    sig_len: u32,
-    pub_ptr: GuestPtr,
-) -> u32 {
-    let (data, store) = ctx.data_and_store_mut();
-    let mut mem = WasmerMem::new(data.memory(), store);
-    assert_eq!(hash_len, 32, "guest passed a non-standard hash length");
-    assert_eq!(sig_len, 65, "guest passed a non-standard sig length");
-    arbcrypto::ecrecovery(&mut mem, hash_ptr, hash_len, sig_ptr, sig_len, pub_ptr)
-}
 
 /// Mock `programs.activate_v2`: records every argument and writes distinctive
 /// values through each out-pointer, so the guest's echo pins the whole ABI.
@@ -532,30 +498,6 @@ impl ExecEnv for RunnerEnv {
     }
 }
 
-fn recording_decompress(
-    mut ctx: FunctionEnvMut<RunnerEnv>,
-    in_buf_ptr: GuestPtr,
-    in_buf_len: u32,
-    out_buf_ptr: GuestPtr,
-    out_len_ptr: GuestPtr,
-    dictionary: Dictionary,
-) -> BrotliStatus {
-    let (data, store) = ctx.data_and_store_mut();
-    let mut mem = WasmerMem::new(data.memory(), store);
-    let payload = mem.read_slice(in_buf_ptr, in_buf_len as usize);
-
-    let status = brotli::brotli_decompress(
-        &mut mem,
-        in_buf_ptr,
-        in_buf_len,
-        out_buf_ptr,
-        out_len_ptr,
-        dictionary,
-    );
-    ctx.data_mut().decompressed.push(payload);
-    status
-}
-
 /// What the guest did to the `wavmio` namespace. Only a record — what the host
 /// *answers* comes from [`RunnerEnv::oracle`], so the wasm runner and the
 /// native tests cannot drift apart on what a host is.
@@ -727,21 +669,22 @@ fn build_wasm(features: &[&str]) -> Vec<u8> {
     arb_replay_abi::apply_host_abi(&wasm).expect("apply host ABI")
 }
 
-/// Binds everything the module imports: the mocked `arbcompress` pair plus
-/// the stubbed WASI namespace with a runner-specific `proc_exit`.
 fn build_imports(store: &mut Store, func_env: &FunctionEnv<RunnerEnv>) -> Imports {
     macro_rules! func {
         ($func:expr) => {
             Function::new_typed_with_env(store, func_env, $func)
         };
     }
+
+    brotli::compress::<RunnerEnv>();
     let mut imports = imports! {
         "arbcompress" => {
-            "brotli_decompress" => func!(recording_decompress),
+            "brotli_compress" => func!(brotli_compress::<RunnerEnv>),
+            "brotli_decompress" => func!(brotli_decompress::<RunnerEnv>),
         },
         "arbcrypto" => {
-            "keccak256" => func!(recording_keccak256),
-            "ecrecovery" => func!(recording_ecrecovery),
+            "ecrecovery" => func!(ecrecovery::<RunnerEnv>),
+            "keccak256" => func!(keccak256::<RunnerEnv>),
         },
         "programs" => {
             "activate_v2" => func!(mock_activate_v2),
