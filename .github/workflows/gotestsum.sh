@@ -349,6 +349,7 @@ retry_tests=${retry_tests#|}
 retry_junitfile=""
 if [ "$junitfile" != "" ]; then
   # Named so the CI report step's junit*.xml glob still picks it up.
+  # quarantine_report.py finds the retry report by this name too.
   retry_junitfile="${junitfile%.xml}-retry.xml"
 fi
 
