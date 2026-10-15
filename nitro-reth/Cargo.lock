@@ -1404,11 +1404,14 @@ version = "0.1.5"
 dependencies = [
  "alloy-consensus",
  "alloy-primitives",
+ "arb-chain-state",
+ "arb-chainspec",
  "arb-crypto",
  "arb-da-provider",
  "arb-inbox",
  "arb-replay-abi",
  "arb-stylus",
+ "arb-test-utils",
  "arb-wavmio",
  "arbos",
  "arbos-types",
@@ -1633,11 +1636,16 @@ name = "arb-test-utils"
 version = "0.1.5"
 dependencies = [
  "alloy-consensus",
+ "alloy-eips",
  "alloy-primitives",
  "arb-chain-state",
  "arb-chainspec",
+ "arb-inbox",
+ "arb-primitives",
  "arb-storage",
+ "arb-wavmio",
  "arbos",
+ "arbos-types",
  "revm",
 ]
 
