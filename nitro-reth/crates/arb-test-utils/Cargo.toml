@@ -13,7 +13,9 @@ alloy-consensus = { workspace = true, features = ["k256"] }
 alloy-eips = { workspace = true }
 alloy-primitives = { workspace = true, features = ["std"] }
 arb-chain-state = { workspace = true, features = ["test-utils"] }
+arb-inbox = { workspace = true, features = ["test-utils"] }
 arb-storage = { workspace = true }
+arb-wavmio = { workspace = true }
 arb-primitives = { workspace = true }
 arbos = { workspace = true }
 arbos-types = { workspace = true }
