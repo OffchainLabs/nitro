@@ -82,7 +82,13 @@ func TestRedisSeqCoordinatorPrioritiesFlaky(t *testing.T) {
 	// init DB to known state
 	initRedisForTest(t, ctx, builder.nodeConfig.SeqCoordinator.RedisUrl, nodeNames)
 
+	needsStop := make(map[int]*arbnode.Node)
 	createStartNode := func(nodeNum int) {
+		// Two live coordinators sharing a URL would both claim its lockout.
+		if old, ok := needsStop[nodeNum]; ok {
+			old.StopAndWait()
+			delete(needsStop, nodeNum)
+		}
 		builder.nodeConfig.SeqCoordinator.MyUrl = nodeNames[nodeNum]
 		builder.L2Info = l2Info
 		builder.dataDir = t.TempDir() // set new data dir for each node
@@ -159,11 +165,10 @@ func TestRedisSeqCoordinatorPrioritiesFlaky(t *testing.T) {
 		}
 	}
 
-	var needsStop []*arbnode.Node
 	killNode := func(nodeNum int) {
 		if nodeNum%3 == 0 {
 			testNodes[nodeNum].ConsensusNode.SeqCoordinator.PrepareForShutdown()
-			needsStop = append(needsStop, testNodes[nodeNum].ConsensusNode)
+			needsStop[nodeNum] = testNodes[nodeNum].ConsensusNode
 		} else {
 			testNodes[nodeNum].ConsensusNode.StopAndWait()
 		}
