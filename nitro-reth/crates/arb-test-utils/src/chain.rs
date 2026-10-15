@@ -6,7 +6,7 @@
 //! and every node of that trie is filed under its own hash.
 
 use alloy_consensus::Header;
-use alloy_primitives::{Address, B256, U256};
+use alloy_primitives::{Address, B64, B256, U256};
 use arb_chain_state::{
     Preimages,
     test_utils::{AccountFixture, StateFixture, accounts_from_bundle, record_header_preimage},
@@ -24,6 +24,7 @@ pub const CHAIN_ID: u64 = 412346;
 /// The parent block's number, and the L1 block it reports.
 pub const PARENT_NUMBER: u64 = 9;
 pub const PARENT_TIMESTAMP: u64 = 1_700_000_000;
+pub const PARENT_DELAYED_MESSAGES_READ: u64 = 4;
 pub const PARENT_L1_BLOCK: u64 = 70;
 /// Non-zero, so a guest that defaults the field instead of reading it is caught.
 pub const PARENT_SEND_COUNT: u64 = 3;
@@ -82,6 +83,7 @@ impl ChainFixture {
 
         let parent = Header {
             number: PARENT_NUMBER,
+            nonce: B64::from(PARENT_DELAYED_MESSAGES_READ.to_be_bytes()),
             timestamp: PARENT_TIMESTAMP,
             state_root: state.state_root(),
             mix_hash: compute_arbos_mixhash(

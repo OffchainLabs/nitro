@@ -33,7 +33,7 @@ use alloy_primitives::{Address, B256, hex, keccak256};
 use arb_chainspec::arbos_version::ARBOS_VERSION_30;
 use arb_test_utils::{
     ChainFixture,
-    chain::{PARENT_L1_BLOCK, PARENT_TIMESTAMP},
+    chain::{PARENT_DELAYED_MESSAGES_READ, PARENT_L1_BLOCK, PARENT_TIMESTAMP},
 };
 use arb_wavmio::{PreimageType, WavmioOracle};
 use arbos_types::BATCH_POSTER_ADDRESS;
@@ -817,7 +817,7 @@ fn replay_wasm_derives_the_next_block_header() {
         let chain = served_chain();
         assert!(
             stdout.contains(&format!(
-                "arb-replay next block: ok (number {}, timestamp {}, l1 block {}, arbos {}, beneficiary {}, parent {})",
+                "arb-replay next block: ok (number {}, timestamp {}, l1 block {}, arbos {}, delayed read {}, beneficiary {}, parent {})",
                 chain.parent.number + 1,
                 // The batch's lower bound is zero, so the parent's timestamp wins.
                 PARENT_TIMESTAMP,
@@ -825,6 +825,9 @@ fn replay_wasm_derives_the_next_block_header() {
                 // let the batch's zero move it backwards.
                 PARENT_L1_BLOCK,
                 ARBOS_VERSION_30,
+                // Carried over from the parent's nonce: this batch reads no delayed
+                // messages, so the running count is unchanged.
+                PARENT_DELAYED_MESSAGES_READ,
                 // Not the fixture's own poster: the multiplexer synthesizes the
                 // header, naming the sequencer that posted the batch.
                 BATCH_POSTER_ADDRESS,

@@ -120,14 +120,16 @@ fn replay_block() {
     );
 
     // 2. Read the message to process, and derive the header it implies.
-    let message = next_message(wavmio_oracle, 0);
+    let delayed_messages_read = u64::from_be_bytes(parent.nonce.0);
+    let message = next_message(wavmio_oracle, delayed_messages_read);
     let (derived, header) = derive_new_block_header(parent, &message);
     println!(
-        "arb-replay next block: ok (number {}, timestamp {}, l1 block {}, arbos {}, beneficiary {}, parent {})",
+        "arb-replay next block: ok (number {}, timestamp {}, l1 block {}, arbos {}, delayed read {}, beneficiary {}, parent {})",
         derived.number,
         derived.timestamp,
         derived.l1_block_number,
         derived.arbos_version,
+        u64::from_be_bytes(header.nonce.0),
         header.beneficiary,
         header.parent_hash,
     );
