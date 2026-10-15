@@ -478,6 +478,13 @@ func WithL1GenesisOverrides(overrides map[string]any) TestOption {
 	}
 }
 
+// WithL1HTTP serves the external L1 at L1Handle.HTTPEndpoint for a process the
+// test starts. A transaction sent there isn't mined, and the endpoint has no
+// safe or finalized block. Panics on an L2-only test.
+func WithL1HTTP() TestOption {
+	return func(b *builder) { b.l1HTTP = true }
+}
+
 // RequireL1Fork skips the test unless NITRO_TEST_L1_FORK selects fork's preset.
 // Panics on an L2-only test. When the L1 fork can't be resolved, the test
 // runs and fails when it builds the L1.

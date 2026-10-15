@@ -17,12 +17,14 @@ const l1ControlTestTimeout = 2 * time.Minute
 
 // newTestL1 returns a handle over a parent chain with no rollup and no L2 on
 // it, which is all the L1 control helpers touch.
-func newTestL1(t *testing.T) *L1Handle {
+func newTestL1(t *testing.T, opts ...TestOption) *L1Handle {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), l1ControlTestTimeout)
 	t.Cleanup(cancel)
 
-	spec := Spec{Name: t.Name(), Topology: TopologyL1L2}
+	b := registered(t.Name(), append([]TestOption{WithL1()}, opts...)...)
+	b.validate()
+	spec := b.freeze("")
 	l1 := createL1Chain(t, ctx, spec)
 	t.Cleanup(l1.close)
 
@@ -99,5 +101,19 @@ func TestL1AdvanceTimeFromAheadOfWallClock(t *testing.T) {
 
 	if got := h.HeaderByNumber(nil).Time - before.Time; got < uint64(time.Minute.Seconds()) {
 		t.Fatalf("head advanced %d seconds, want at least %d", got, uint64(time.Minute.Seconds()))
+	}
+}
+
+func TestL1HTTPEndpointServesTheChain(t *testing.T) {
+	h := newTestL1(t, WithL1HTTP())
+	client := dialOptional(t, h.HTTPEndpoint())
+	t.Cleanup(client.Close)
+
+	head, err := client.HeaderByNumber(h.e.Ctx, nil)
+	if err != nil {
+		t.Fatalf("reading the head over HTTP: %v", err)
+	}
+	if want := h.HeaderByNumber(nil).Hash(); head.Hash() != want {
+		t.Fatalf("head over HTTP is %s, want %s", head.Hash(), want)
 	}
 }
