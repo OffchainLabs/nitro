@@ -38,18 +38,6 @@ pub fn batch_posting_report(seq_num: u64, batch: &[u8], batch_number: u64) -> L1
     report
 }
 
-/// Batch `index`: a 40-byte header ending in `afterDelayedMessagesRead`, then a payload.
-pub fn batch(index: u64, after_delayed: u64) -> Vec<u8> {
-    let mut data: Vec<u8> = [100, 200, 300, 400]
-        .map(|bound| bound + index)
-        .into_iter()
-        .chain([after_delayed])
-        .flat_map(u64::to_be_bytes)
-        .collect();
-    data.extend([index as u8, 0xab, 0xcd]);
-    data
-}
-
 /// A batch the multiplexer parses: open bounds, then one brotli-compressed L2 segment.
 pub fn l2_batch(l2: &[u8], after_delayed: u64) -> Vec<u8> {
     // BatchSegmentKindL2Message, then the message, as one RLP string.

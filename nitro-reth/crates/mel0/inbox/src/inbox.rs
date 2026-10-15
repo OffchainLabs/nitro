@@ -111,11 +111,11 @@ mod tests {
     use arbos_types::{BATCH_POSTER_ADDRESS, get_data_stats, legacy_cost_for_stats};
     use mel0_chain_storage::{
         ParentChainState,
-        test_utils::{InboxFixture, MEL_CONFIG},
+        test_utils::{InboxFixture, MEL_CONFIG, batch_at},
     };
 
     use super::*;
-    use crate::fixtures::{batch, batch_posting_report, delayed_message, l2_batch};
+    use crate::fixtures::{batch_posting_report, delayed_message, l2_batch};
 
     /// Delayed 0 and 1, batch 0 reading both, delayed 2 reporting batch 0, batch 1.
     fn inbox() -> InboxFixture {
@@ -123,9 +123,9 @@ mod tests {
         for i in 0..2 {
             inbox.push_delayed_message(delayed_message(i).serialize());
         }
-        inbox.push_batch(batch(0, 2));
+        inbox.push_batch(batch_at(0, 2));
         inbox.push_delayed_message(batch_posting_report(2, &inbox.batches[0], 0).serialize());
-        inbox.push_batch(batch(1, 3));
+        inbox.push_batch(batch_at(1, 3));
         inbox
     }
 
@@ -178,7 +178,7 @@ mod tests {
     #[test]
     fn read_delayed_inbox_returns_batch_gas_fields_error_for_an_unposted_batch() {
         let mut inbox = inbox();
-        inbox.push_delayed_message(batch_posting_report(3, &batch(2, 0), 2).serialize());
+        inbox.push_delayed_message(batch_posting_report(3, &batch_at(2, 0), 2).serialize());
         let state = reader(&inbox);
         let backend = Mel0Inbox::new(&state, 0, 0);
 
