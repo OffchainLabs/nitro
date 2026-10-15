@@ -16,7 +16,9 @@
 //!
 //! The trampolines are generated from `replay.wasm`'s own import signatures
 //! rather than a hardcoded list, so a machine that adds or drops a `programs`
-//! entry point needs no change here.
+//! entry point needs no change here. Four are explicit instead:
+//! - `create_stylus_config` and `activate_v2`, either of which triggers creating the bridge
+//! - `program_requires_prepare`` and `program_prepare`, which the validation environment answers
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -59,18 +61,144 @@ pub(crate) fn programs_namespace(
             continue;
         }
 
-        let Some(ty) = import.ty().func() else {
-            bail!("programs.{name} is not a function import");
+        let func = match name.as_str() {
+            "create_stylus_config" => {
+                Function::new_typed_with_env(store, env, create_stylus_config)
+            }
+            "activate_v2" => Function::new_typed_with_env(store, env, activate_v2),
+            "program_requires_prepare" => {
+                Function::new_typed_with_env(store, env, program_requires_prepare)
+            }
+            "program_prepare" => Function::new_typed_with_env(store, env, program_prepare),
+            _ => {
+                let Some(ty) = import.ty().func() else {
+                    bail!("programs.{name} is not a function import");
+                };
+                let export = format!("programs__{name}");
+                Function::new_with_env(store, env, ty.clone(), move |mut env, args| {
+                    rpc(&mut env, &export, args.to_vec())
+                })
+            }
         };
-        let export = format!("programs__{name}");
-        ns.insert(
-            name,
-            Function::new_with_env(store, env, ty.clone(), move |mut env, args| {
-                rpc(&mut env, &export, args.to_vec())
-            }),
-        );
+        ns.insert(name, func);
     }
     Ok(ns)
+}
+
+/// `programs.create_stylus_config`; the signature is
+/// `arbos/programs/wasm_api.go`'s import.
+fn create_stylus_config(
+    mut env: FunctionEnvMut<WasmEnv>,
+    version: u32,
+    max_depth: u32,
+    ink_price: u32,
+    debug: u32,
+) -> Result<u64, RuntimeError> {
+    record_stylus_version(&mut env, version)?;
+    let args = vec![
+        version.into(),
+        max_depth.into(),
+        ink_price.into(),
+        debug.into(),
+    ];
+    match rpc(&mut env, "programs__create_stylus_config", args)?.as_slice() {
+        [Value::I64(config)] => Ok(*config as u64),
+        other => Err(RuntimeError::new(format!(
+            "create_stylus_config returned {other:?}"
+        ))),
+    }
+}
+
+/// `programs.activate_v2`; the signature is `arbos/programs/wasm.go`'s import.
+#[allow(clippy::too_many_arguments)]
+fn activate_v2(
+    mut env: FunctionEnvMut<WasmEnv>,
+    wasm_ptr: u32,
+    wasm_size: u32,
+    pages_ptr: u32,
+    asm_estimate_ptr: u32,
+    init_cost_ptr: u32,
+    cached_init_cost_ptr: u32,
+    stylus_version: u32,
+    arbos_version: u64,
+    debug: u32,
+    codehash: u32,
+    module_hash_ptr: u32,
+    gas_ptr: u32,
+    err_buf: u32,
+    err_buf_len: u32,
+) -> Result<u32, RuntimeError> {
+    record_stylus_version(&mut env, stylus_version)?;
+    let args = vec![
+        wasm_ptr.into(),
+        wasm_size.into(),
+        pages_ptr.into(),
+        asm_estimate_ptr.into(),
+        init_cost_ptr.into(),
+        cached_init_cost_ptr.into(),
+        stylus_version.into(),
+        arbos_version.into(),
+        debug.into(),
+        codehash.into(),
+        module_hash_ptr.into(),
+        gas_ptr.into(),
+        err_buf.into(),
+        err_buf_len.into(),
+    ];
+    match rpc(&mut env, "programs__activate_v2", args)?.as_slice() {
+        [Value::I32(err_len)] => Ok(*err_len as u32),
+        other => Err(RuntimeError::new(format!("activate_v2 returned {other:?}"))),
+    }
+}
+
+/// `programs.program_requires_prepare`: nothing does. Preparation is the
+/// validation environment's hook, and the proof machine's `user_host.wasm`
+/// answers 0 too, so no program is ever prepared under either validator.
+fn program_requires_prepare(_env: FunctionEnvMut<WasmEnv>, _module_hash_ptr: u32) -> u32 {
+    0
+}
+
+/// `programs.program_prepare`: a no-op, as in the proof machine's
+/// `user_host.wasm`; unreachable while [`program_requires_prepare`] answers 0.
+#[allow(clippy::too_many_arguments)]
+fn program_prepare(
+    _env: FunctionEnvMut<WasmEnv>,
+    _wasm_ptr: u32,
+    _wasm_size: u64,
+    _module_hash_ptr: u32,
+    _codehash_ptr: u32,
+    _max_wasm_size: u32,
+    _page_limit: u32,
+    _debug: u32,
+    _stylus_version: u32,
+) {
+}
+
+/// Records the Stylus version a `programs` call carried and starts the Stylus
+/// host store with it, where wasmer reads it for `memory.fill` semantics and
+/// table limits. Later calls should agree, one validation being one block.
+fn record_stylus_version(
+    env: &mut FunctionEnvMut<WasmEnv>,
+    version: u32,
+) -> Result<(), RuntimeError> {
+    let Ok(version) = u16::try_from(version) else {
+        return Err(RuntimeError::new(format!(
+            "stylus version {version} does not fit in a u16"
+        )));
+    };
+    match env.data().stylus_version {
+        None => {
+            start_bridge(env, version).map_err(runtime_error)?;
+            env.data_mut().stylus_version = Some(version);
+        }
+        Some(current) if current == version => {}
+        Some(first) => {
+            return Err(RuntimeError::new(format!(
+                "JIT: stylus version {version} differs from this validation's {first}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Instantiates `program_exec.wasm` in the replay store.
@@ -167,15 +295,30 @@ fn rpc(
         .map_err(runtime_error)
 }
 
-/// The bridge to the Stylus host store, started on first use.
+/// The bridge to the Stylus host store.
 ///
-/// Lazy for the fork: `WasmEnv::acquire_input` forks on the first wavmio call,
-/// and a cothread spawned before it would not survive into the child. The
-/// library modules must be *compiled* before that same fork — see
-/// [`CompiledLibraries`]. Compile early, instantiate late.
+/// must be already started.
 fn bridge(env: &mut FunctionEnvMut<WasmEnv>) -> Result<Arc<StylusHostBridge>> {
-    if let Some(bridge) = &env.data().bridge {
-        return Ok(bridge.clone());
+    match &env.data().bridge {
+        Some(bridge) => Ok(bridge.clone()),
+        None => bail!(
+            "the Stylus host was reached before a call carrying the Stylus version started it"
+        ),
+    }
+}
+
+/// Starts the Stylus host store on its cothread.
+///
+/// On first use rather than at load, for the fork: `WasmEnv::acquire_input`
+/// forks on the first wavmio call, and a cothread spawned before it would not
+/// survive into the child. The library modules must be *compiled* before that
+/// same fork — see [`CompiledLibraries`]. Compile early, instantiate late.
+pub(crate) fn start_bridge(
+    env: &mut FunctionEnvMut<WasmEnv>,
+    stylus_version: u16,
+) -> Result<Arc<StylusHostBridge>> {
+    if env.data().bridge.is_some() {
+        bail!("the Stylus host was started twice");
     }
 
     let (libraries, asms, go_state) = {
@@ -191,7 +334,7 @@ fn bridge(env: &mut FunctionEnvMut<WasmEnv>) -> Result<Arc<StylusHostBridge>> {
         (libraries, asms, data.go_state.clone())
     };
 
-    let bridge = Arc::new(build_store(&libraries, asms, go_state)?.spawn()?);
+    let bridge = Arc::new(build_store(&libraries, asms, go_state, stylus_version)?.spawn()?);
     env.data_mut().bridge = Some(bridge.clone());
     Ok(bridge)
 }

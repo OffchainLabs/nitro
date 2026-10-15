@@ -16,7 +16,7 @@ unsafe extern "C" {
     pub fn wavm_set_globalstate_bytes32(idx: u32, ptr: *const u8);
     pub fn wavm_get_globalstate_u64(idx: u32) -> u64;
     pub fn wavm_set_globalstate_u64(idx: u32, val: u64);
-    pub fn wavm_get_end_parent_chain_block_hash(ptr: *mut u8);
+    pub fn wavm_get_target_parent_chain_block_hash(ptr: *mut u8);
     pub fn wavm_get_mel_config_address(ptr: *mut u8);
     pub fn wavm_read_keccak_256_preimage(ptr: *mut u8, offset: usize) -> usize;
     pub fn wavm_read_sha2_256_preimage(ptr: *mut u8, offset: usize) -> usize;
@@ -91,14 +91,14 @@ pub unsafe extern "C" fn wavmio__setGlobalStateU64(idx: u32, val: u64) {
     }
 }
 
-/// Reads 32-bytes of the ending parent chain block hash for MEL.
+/// Reads 32-bytes of the target parent-chain block hash for MEL.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn wavmio__getEndParentChainBlockHash(out_ptr: GuestPtr) {
+pub unsafe extern "C" fn wavmio__getTargetParentChainBlockHash(out_ptr: GuestPtr) {
     let mut our_buf = MemoryLeaf([0u8; 32]);
     let our_ptr = our_buf.as_mut_ptr();
     assert_eq!(our_ptr as usize % 32, 0);
     unsafe {
-        wavm_get_end_parent_chain_block_hash(our_ptr);
+        wavm_get_target_parent_chain_block_hash(our_ptr);
     }
     StaticMem.write_slice(out_ptr, &our_buf[..32]);
 }

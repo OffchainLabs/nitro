@@ -8,7 +8,8 @@ pub use arb_node::{
     chainspec::ChainInfo,
     genesis::{ArbOSInit, NitroGenesis},
 };
-use arbos::{header::ARBOS_STATE_ADDRESS, types::DEFAULT_INITIAL_L1_BASE_FEE};
+use arb_storage::ARBOS_STATE_ADDRESS;
+use arbos::types::DEFAULT_INITIAL_L1_BASE_FEE;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 

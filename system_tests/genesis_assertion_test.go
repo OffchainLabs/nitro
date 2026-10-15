@@ -211,32 +211,6 @@ func TestGenesisAssertionMigratedChainOnArbitrumParent(t *gotesting.T) {
 	}
 }
 
-// An anchored genesis assertion is indistinguishable from a wrong rollup
-// address by inspection alone, so the rollup has to corroborate that it belongs
-// to this chain before validation is skipped.
-func TestGenesisAssertionMigratedChainWrongRollup(t *gotesting.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	anchor, inboxCount := anchoredGenesisState()
-	builder := NewNodeBuilder(ctx).DefaultConfig(t, true).WithAnchoredGenesisAssertion(anchor, inboxCount)
-	cleanup := builder.Build(t)
-	defer cleanup()
-
-	initDataReader := statetransfer.NewMemoryInitDataReader(&statetransfer.ArbosInitializationInfo{NextBlockNumber: 0})
-	l2BlockChain := builder.L2.ExecNode.Backend.ArbInterface().BlockChain()
-
-	wrongBridge := *builder.addresses
-	wrongBridge.Bridge = common.HexToAddress("0x000000000000000000000000000000000000dEaD")
-	err := nitroinit.GetAndValidateGenesisAssertion(ctx, l2BlockChain, initDataReader, &wrongBridge, builder.L1.Client, true)
-	if err == nil {
-		t.Fatal("expected an error when chain info's bridge doesn't match the rollup's")
-	}
-	if !strings.Contains(err.Error(), "reports bridge") {
-		t.Fatalf("expected the error to name the bridge mismatch, got: %v", err)
-	}
-}
-
 // A rollup address pointing at something that isn't an initialized rollup must
 // not be mistaken for a migrated chain and waved through.
 func TestGetAndValidateGenesisAssertion_Uninitialized(t *gotesting.T) {

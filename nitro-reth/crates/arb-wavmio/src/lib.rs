@@ -45,25 +45,25 @@ pub enum ConfigAddressError {
 /// implementation is the `wavmio` host-import module; native implementors
 /// (tests, the node) back it with their own state.
 pub trait WavmioOracle {
-    fn last_block_hash(&mut self) -> B256;
+    fn last_block_hash(&self) -> B256;
     fn set_last_block_hash(&mut self, hash: B256);
     fn set_send_root(&mut self, root: B256);
 
-    fn target_block_hash(&mut self) -> B256;
-    fn mel_config_address(&mut self) -> Address;
+    fn target_parent_chain_block_hash(&self) -> B256;
+    fn mel_config_address(&self) -> Address;
 
-    fn inbox_position(&mut self) -> u64;
+    fn inbox_position(&self) -> u64;
     fn set_inbox_position(&mut self, pos: u64);
-    fn position_within_message(&mut self) -> u64;
+    fn position_within_message(&self) -> u64;
     fn set_position_within_message(&mut self, pos: u64);
 
-    fn read_inbox_message(&mut self, msg_num: u64) -> Vec<u8>;
-    fn read_delayed_inbox_message(&mut self, seq_num: u64) -> Vec<u8>;
+    fn read_inbox_message(&self, msg_num: u64) -> Vec<u8>;
+    fn read_delayed_inbox_message(&self, seq_num: u64) -> Vec<u8>;
 
     /// A missing preimage is a protocol violation the host traps on, so
     /// resolution is infallible.
-    fn resolve_typed_preimage(&mut self, ty: PreimageType, hash: B256) -> Vec<u8>;
-    fn validate_certificate(&mut self, ty: PreimageType, hash: B256) -> bool;
+    fn resolve_typed_preimage(&self, ty: PreimageType, hash: B256) -> Vec<u8>;
+    fn validate_certificate(&self, ty: PreimageType, hash: B256) -> bool;
 
     /// Moves to the next sequencer message. Provided here so every
     /// implementation shares the read-then-write semantics of Go's replay.

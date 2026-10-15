@@ -34,6 +34,7 @@ Never use `time.Sleep` or a hand-rolled retry loop to wait. Every wait stops whe
 | Delayed inbox | `env.SendSignedTxViaL1`, or `env.PostSignedTxToDelayedInbox` then `env.L1.WaitForDelayBlocks()` |
 | L1 timestamp | `env.L1.AdvanceTime(d)` |
 | Concurrent workers | `env.Group()`, then `Wait()` |
+| A log line | `WithLogCapture(level)`, then `env.WaitForLog(pattern)` |
 
 `time.Sleep` is allowed only to assert that nothing happens over an interval, with a comment saying so. In harness code, build waits on `waitFor`, `defaultBackoff.until`, or `waitForNotified` in `wait.go`.
 
