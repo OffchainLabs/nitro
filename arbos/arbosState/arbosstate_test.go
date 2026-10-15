@@ -84,19 +84,19 @@ func TestCollectTipsFreeFunction(t *testing.T) {
 func newArbosStateAtVersion(version uint64) (*ArbosState, *state.StateDB, *params.ChainConfig) {
 	config := chaininfo.ArbitrumDevTestChainConfig()
 	config.ArbitrumChainParams.InitialArbOSVersion = version
-	state, statedb := NewArbosMemoryBackedArbOSStateWithConfig(config)
-	return state, statedb, config
+	arbState, statedb := NewArbosMemoryBackedArbOSStateWithConfig(config)
+	return arbState, statedb, config
 }
 
 func TestUpgradeArbos61To70DeploysDeterministicFactory(t *testing.T) {
-	state, statedb, config := newArbosStateAtVersion(params.ArbosVersion_61)
+	arbState, statedb, config := newArbosStateAtVersion(params.ArbosVersion_61)
 	if statedb.GetCodeSize(params.DeterministicFactoryAddress) != 0 {
 		Fail(t, "factory code present before ArbOS 70")
 	}
 	// Walks the Orbit range 62..69 and lands on 70.
-	Require(t, state.UpgradeArbosVersion(params.ArbosVersion_70, false, statedb, config))
-	if state.ArbOSVersion() != params.ArbosVersion_70 {
-		Fail(t, "version", state.ArbOSVersion())
+	Require(t, arbState.UpgradeArbosVersion(params.ArbosVersion_70, false, statedb, config))
+	if arbState.ArbOSVersion() != params.ArbosVersion_70 {
+		Fail(t, "version", arbState.ArbOSVersion())
 	}
 	if !bytes.Equal(statedb.GetCode(params.DeterministicFactoryAddress), params.DeterministicFactoryCode) {
 		Fail(t, "factory code mismatch")
@@ -107,10 +107,10 @@ func TestUpgradeArbos61To70DeploysDeterministicFactory(t *testing.T) {
 }
 
 func TestUpgradeArbos70KeepsExistingFactoryCode(t *testing.T) {
-	state, statedb, config := newArbosStateAtVersion(params.ArbosVersion_61)
+	arbState, statedb, config := newArbosStateAtVersion(params.ArbosVersion_61)
 	existing := []byte{0x60, 0x00, 0x60, 0x00, 0xf3} // PUSH1 0 PUSH1 0 RETURN
 	statedb.SetCode(params.DeterministicFactoryAddress, existing, tracing.CodeChangeUnspecified)
-	Require(t, state.UpgradeArbosVersion(params.ArbosVersion_70, false, statedb, config))
+	Require(t, arbState.UpgradeArbosVersion(params.ArbosVersion_70, false, statedb, config))
 	if !bytes.Equal(statedb.GetCode(params.DeterministicFactoryAddress), existing) {
 		Fail(t, "pre-existing factory code was overwritten")
 	}
@@ -120,9 +120,9 @@ func TestUpgradeArbos70KeepsExistingFactoryCode(t *testing.T) {
 }
 
 func TestInitializeArbos70DeploysDeterministicFactory(t *testing.T) {
-	state, statedb, _ := newArbosStateAtVersion(params.ArbosVersion_70)
-	if state.ArbOSVersion() != params.ArbosVersion_70 {
-		Fail(t, "version", state.ArbOSVersion())
+	arbState, statedb, _ := newArbosStateAtVersion(params.ArbosVersion_70)
+	if arbState.ArbOSVersion() != params.ArbosVersion_70 {
+		Fail(t, "version", arbState.ArbOSVersion())
 	}
 	if !bytes.Equal(statedb.GetCode(params.DeterministicFactoryAddress), params.DeterministicFactoryCode) {
 		Fail(t, "factory code missing at genesis")
@@ -130,8 +130,8 @@ func TestInitializeArbos70DeploysDeterministicFactory(t *testing.T) {
 }
 
 func TestUpgradeArbosPastSupportedVersionFails(t *testing.T) {
-	state, statedb, config := newArbosStateAtVersion(params.ArbosVersion_70)
-	err := state.UpgradeArbosVersion(params.ArbosVersion_70+1, false, statedb, config)
+	arbState, statedb, config := newArbosStateAtVersion(params.ArbosVersion_70)
+	err := arbState.UpgradeArbosVersion(params.ArbosVersion_70+1, false, statedb, config)
 	if !errors.Is(err, ErrFatalNodeOutOfDate) {
 		Fail(t, "upgrade past the supported version succeeded or failed differently:", err)
 	}
