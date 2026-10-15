@@ -195,13 +195,13 @@ func testSequencerPriceAdjustsFrom(t *testing.T, initialEstimate uint64) {
 		Require(t, err)
 
 		// Each batch posting report is its own L2 block, which lets this loop check one pricer update at
-		// a time. The pricer raises its price on a positive stored surplus, or cuts it on a negative one,
-		// only while that surplus moves the other way.
+		// a time. The pricer steers its stored surplus toward zero. It raises the price on a positive
+		// surplus, or cuts it on a negative one, only to slow a surplus already shrinking toward zero.
 		for ; checkedBlock < receipt.BlockNumber.Uint64(); checkedBlock++ {
 			price, storedSurplus := pricerAt(checkedBlock + 1)
 			priceMove := price.Cmp(checkedPrice)
 			if priceMove != 0 && storedSurplus.Sign() == priceMove && storedSurplus.Cmp(checkedSurplus) != -priceMove {
-				Fatal(t, "L1 price moved with its stored surplus's sign while that surplus held or grew:",
+				Fatal(t, "L1 price moved the wrong way for its stored surplus, which wasn't shrinking:",
 					"price", checkedPrice, "->", price,
 					"stored surplus", checkedSurplus, "->", storedSurplus,
 					"block", checkedBlock+1)
