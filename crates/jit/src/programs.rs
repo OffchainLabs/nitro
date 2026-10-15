@@ -191,10 +191,12 @@ fn record_stylus_version(
             start_bridge(env, version).map_err(runtime_error)?;
             env.data_mut().stylus_version = Some(version);
         }
-        Some(current)if current == version => {}
-        Some(first) => return Err(RuntimeError::new(format!(
-            "JIT: stylus version {version} differs from this validation's {first}"
-        ))),
+        Some(current) if current == version => {}
+        Some(first) => {
+            return Err(RuntimeError::new(format!(
+                "JIT: stylus version {version} differs from this validation's {first}"
+            )));
+        }
     }
     Ok(())
 }
