@@ -8,7 +8,6 @@ use core::{
 };
 
 use alloy_consensus::Header;
-use arb_chain_state::{BlockStateDb, OracleResolver};
 use arb_da_provider::DaReaderRegistry;
 use arb_inbox::{DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE, mux::InboxMultiplexer};
 use arb_wavmio::WavmioOracle;
@@ -16,22 +15,6 @@ use arbos::header::{BlockDerivation, derive_next_block, provisional_header};
 use arbos_types::MessageWithMetadata;
 
 use crate::wavm_inbox::WavmInbox;
-
-pub fn init_database_at_the_last_block<O: WavmioOracle>(
-    oracle: O,
-) -> BlockStateDb<OracleResolver<O>> {
-    let last_block_hash = oracle.last_block_hash();
-    BlockStateDb::open(OracleResolver::new(oracle), last_block_hash)
-        .expect("the host must serve the block it pinned in register 0")
-}
-
-/// Temporary: everything the runner needs to see that the guest read the real chain.
-pub fn report_last_block(header: &Header) {
-    println!(
-        "arb-replay last block: ok (number {}, state root {}, mix hash {})",
-        header.number, header.state_root, header.mix_hash,
-    );
-}
 
 /// Temporary hack: drives `future` to completion without an executor. Waits
 /// until multiplexer is not async.
@@ -82,17 +65,4 @@ pub fn derive_new_block_header(
         None,
     );
     (derived, header)
-}
-
-/// Temporary: what the runner checks the derivation against.
-pub fn report_derived_block(derived: &BlockDerivation, header: &Header) {
-    println!(
-        "arb-replay next block: ok (number {}, timestamp {}, l1 block {}, arbos {}, beneficiary {}, parent {})",
-        derived.number,
-        derived.timestamp,
-        derived.l1_block_number,
-        derived.arbos_version,
-        header.beneficiary,
-        header.parent_hash,
-    );
 }

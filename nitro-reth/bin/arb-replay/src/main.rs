@@ -10,15 +10,13 @@ use arb_replay::programs::{ACTIVATE_FIXTURE_WAT, ACTIVATION_PARAMS};
 #[cfg(target_family = "wasm")]
 use {
     alloy_primitives::hex,
+    arb_chain_state::{BlockStateDb, OracleResolver},
     arb_replay::programs::{
         EVM_DATA, NEW_PROGRAM_PARAMS, PREPARE_MAX_WASM_SIZE, PROGRAM_PARAMS, SET_RESPONSE_PARAMS,
     },
-    arb_replay::replay::{
-        derive_new_block_header, init_database_at_the_last_block, next_message,
-        report_derived_block, report_last_block,
-    },
+    arb_replay::replay::{derive_new_block_header, next_message},
     // Wasm-only: natively there is no `wavmio` host to read any of this from.
-    arb_wavmio::HostOracle,
+    arb_wavmio::{HostOracle, WavmioOracle},
 };
 
 fn main() {
@@ -110,13 +108,27 @@ fn stylus_program_lifecycle() {
 fn replay_block() {
     arb_crypto::install();
 
-    // 1. Initialize database
+    // 1. Open the state of the block the host pinned in register 0.
     let wavmio_oracle = HostOracle::ready();
-    let db = init_database_at_the_last_block(wavmio_oracle);
-    report_last_block(db.header());
+    let last_block_hash = wavmio_oracle.last_block_hash();
+    let db = BlockStateDb::open(OracleResolver::new(wavmio_oracle), last_block_hash)
+        .expect("the host must serve the block it pinned in register 0");
+    let parent = db.header();
+    println!(
+        "arb-replay last block: ok (number {}, state root {}, mix hash {})",
+        parent.number, parent.state_root, parent.mix_hash,
+    );
 
-    // 2. Read the message to process.
+    // 2. Read the message to process, and derive the header it implies.
     let message = next_message(wavmio_oracle, 0);
-    let (derived, header) = derive_new_block_header(db.header(), &message);
-    report_derived_block(&derived, &header);
+    let (derived, header) = derive_new_block_header(parent, &message);
+    println!(
+        "arb-replay next block: ok (number {}, timestamp {}, l1 block {}, arbos {}, beneficiary {}, parent {})",
+        derived.number,
+        derived.timestamp,
+        derived.l1_block_number,
+        derived.arbos_version,
+        header.beneficiary,
+        header.parent_hash,
+    );
 }
