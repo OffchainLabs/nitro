@@ -5,6 +5,7 @@ package externall1
 
 import (
 	"context"
+	"net"
 	"strings"
 	"testing"
 
@@ -74,20 +75,21 @@ func TestStartHTTPRetriesATakenPort(t *testing.T) {
 	taken, err := testhelpers.FreeTCPPortListener()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, taken.Close()) })
-	takenPort := testhelpers.AddrTCPPort(taken.Addr(), t)
+	takenAddr, ok := taken.Addr().(*net.TCPAddr)
+	require.True(t, ok)
 
 	picks := 0
-	_, err = startHTTP(ctx, l1.MiningClient, func() (int, error) { picks++; return takenPort, nil })
+	_, err = startHTTP(ctx, l1.MiningClient, func() (*net.TCPAddr, error) { picks++; return takenAddr, nil })
 	require.ErrorContains(t, err, "address already in use")
 	require.Equal(t, httpStartAttempts, picks)
 
 	picks = 0
-	endpoint, err := startHTTP(ctx, l1.MiningClient, func() (int, error) {
+	endpoint, err := startHTTP(ctx, l1.MiningClient, func() (*net.TCPAddr, error) {
 		picks++
 		if picks == 1 {
-			return takenPort, nil
+			return takenAddr, nil
 		}
-		return freePort()
+		return freeAddr()
 	})
 	require.NoError(t, err)
 	require.Equal(t, 2, picks)

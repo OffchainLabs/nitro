@@ -279,7 +279,7 @@ func Start(t testing.TB, ctx context.Context, p Params) *L1 {
 	markSynced(t, startupCtx, rpcClient)
 	var httpEndpoint string
 	if p.HTTP {
-		httpEndpoint, err = startHTTP(startupCtx, rpcClient, freePort)
+		httpEndpoint, err = startHTTP(startupCtx, rpcClient, freeAddr)
 		if err != nil {
 			select {
 			case <-processExited:
@@ -303,19 +303,19 @@ func Start(t testing.TB, ctx context.Context, p Params) *L1 {
 
 const httpStartAttempts = 5
 
-// startHTTP starts geth's HTTP server over IPC on a port from pickPort. It
-// retries on a new port only when another listener took the picked one first.
-func startHTTP(ctx context.Context, client rpc.ClientInterface, pickPort func() (int, error)) (string, error) {
+// startHTTP starts geth's HTTP server over IPC on an address from pickAddr.
+// It picks again only when another listener took the picked address first.
+func startHTTP(ctx context.Context, client rpc.ClientInterface, pickAddr func() (*net.TCPAddr, error)) (string, error) {
 	var err error
 	for range httpStartAttempts {
-		var port int
-		if port, err = pickPort(); err != nil {
+		var addr *net.TCPAddr
+		if addr, err = pickAddr(); err != nil {
 			return "", err
 		}
 		var started bool
-		err = client.CallContext(ctx, &started, "admin_startHTTP", "127.0.0.1", port)
+		err = client.CallContext(ctx, &started, "admin_startHTTP", addr.IP.String(), addr.Port)
 		if err == nil {
-			return fmt.Sprintf("http://127.0.0.1:%d", port), nil
+			return "http://" + addr.String(), nil
 		}
 		if !strings.Contains(err.Error(), "address already in use") {
 			return "", err
@@ -324,16 +324,16 @@ func startHTTP(ctx context.Context, client rpc.ClientInterface, pickPort func() 
 	return "", fmt.Errorf("after %d attempts: %w", httpStartAttempts, err)
 }
 
-func freePort() (int, error) {
+func freeAddr() (*net.TCPAddr, error) {
 	listener, err := testhelpers.FreeTCPPortListener()
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	addr, ok := listener.Addr().(*net.TCPAddr)
 	if !ok {
-		return 0, errors.Join(fmt.Errorf("listener address %v is not TCP", listener.Addr()), listener.Close())
+		return nil, errors.Join(fmt.Errorf("listener address %v is not TCP", listener.Addr()), listener.Close())
 	}
-	return addr.Port, listener.Close()
+	return addr, listener.Close()
 }
 
 // dumpDevGenesis parses the geth binary's developer genesis preset, the base
