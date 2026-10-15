@@ -15,13 +15,21 @@
 
 #![cfg(not(target_family = "wasm"))]
 
-use std::{collections::HashMap, env, path::PathBuf, process::Command, sync::Mutex};
+use std::{
+    collections::HashMap,
+    env,
+    path::PathBuf,
+    process::Command,
+    sync::{Mutex, OnceLock},
+};
 
 use alloy_primitives::{Address, B256, hex, keccak256};
 // TEMPORARY (NIT-5968): goes with `exit_early.rs` and the mel tests below.
 use arb_replay::exit_early::{
     END_GLOBAL_STATE_LEN, EndGlobalState, STANDIN_PAYLOAD_LEN, StandinPayload,
 };
+use arb_test_utils::ChainFixture;
+use arb_wavmio::{PreimageType, WavmioOracle};
 use caller_env::{
     ExecEnv, GuestPtr, MemAccess, arbcrypto, brotli,
     wasip1_stub::host as wasi,
@@ -33,7 +41,6 @@ use wasmer::{
     imports,
 };
 
-#[derive(Default)]
 struct RunnerEnv {
     memory: Option<Memory>,
     time: u64,
@@ -57,6 +64,37 @@ struct RunnerEnv {
     done_status: u32,
     calls: Vec<Call>,
     wavmio: WavmioState,
+    oracle: Box<dyn WavmioOracle + Send>,
+}
+
+impl Default for RunnerEnv {
+    fn default() -> Self {
+        Self {
+            memory: None,
+            time: 0,
+            rand_state: 0,
+            stdout: vec![],
+            compressed: vec![],
+            decompressed: vec![],
+            activation: None,
+            requires_prepare: false,
+            program_requires_prepare: None,
+            program_prepare: None,
+            fail_activation: false,
+            keccak_preimages: vec![],
+            ecrecover_calls: vec![],
+            fail_ecrecovery: false,
+            create_stylus_config: None,
+            create_evm_data: None,
+            new_program: None,
+            start_program: None,
+            next_request: 0,
+            done_status: 0,
+            calls: vec![],
+            wavmio: WavmioState::default(),
+            oracle: Box::new(served_chain().oracle()),
+        }
+    }
 }
 
 /// `programs.activate_v2` arguments as recorded; in/out pointers by their inbound value.
@@ -549,9 +587,16 @@ fn recording_decompress(
     status
 }
 
-/// The MEL stand-in's `wavmio` traffic, for ABI pinning. The runner serves only
-/// the imports the stand-in links: a guest asking for a register read, the inbox,
-/// a certificate or the MEL config address would fail to instantiate.
+/// What the MEL stand-in did to the `wavmio` namespace.
+///
+/// Only the stand-in asserts on this, and it asserts a behaviour rather than an
+/// ABI: it must write the end global state and resolve two preimages to get
+/// there, without executing anything. The classic guest is checked by what it
+/// reports instead — a register read it got wrong would fail the read, not the
+/// count.
+///
+/// What the host *answers* comes from [`RunnerEnv::oracle`], so the wasm runner
+/// and the native tests cannot drift apart on what a host is.
 #[derive(Default)]
 struct WavmioState {
     bytes32_writes: Vec<(u32, [u8; 32])>,
@@ -559,11 +604,26 @@ struct WavmioState {
     preimage_reads: Vec<(u32, [u8; 32], u32)>,
     hook_fires: u32,
     hook_fired_first: bool,
-    /// The target block hash served, with how often the guest asked.
-    target_block_hash: [u8; 32],
     parent_chain_reads: u32,
-    /// Preimages served by key; a miss panics, as the host traps.
-    preimages: HashMap<[u8; 32], Vec<u8>>,
+}
+
+/// The chain every classic run is served, built once for the whole binary.
+///
+/// Bootstrapping ArbOS is cheap but not free, and every test in this file that
+/// runs the guest to completion needs the same chain — the guest reads it
+/// unconditionally, so a run without it would trap on the first preimage.
+fn served_chain() -> &'static ChainFixture {
+    static CHAIN: OnceLock<ChainFixture> = OnceLock::new();
+    CHAIN.get_or_init(|| ChainFixture::build([]))
+}
+
+fn mock_get_bytes32(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32, out_ptr: GuestPtr) {
+    let (data, store) = ctx.data_and_store_mut();
+    let value = match idx {
+        0 => data.oracle.last_block_hash(),
+        _ => panic!("guest read an unknown bytes32 register {idx}"),
+    };
+    WasmerMem::new(data.memory(), store).write_slice(out_ptr, value.as_slice());
 }
 
 fn mock_set_bytes32(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32, src_ptr: GuestPtr) {
@@ -572,8 +632,33 @@ fn mock_set_bytes32(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32, src_ptr: Guest
     data.wavmio.bytes32_writes.push((idx, val));
 }
 
+fn mock_get_u64(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32) -> u64 {
+    let data = ctx.data_mut();
+    match idx {
+        0 => data.oracle.inbox_position(),
+        1 => data.oracle.position_within_message(),
+        _ => panic!("guest read an unknown u64 register {idx}"),
+    }
+}
+
 fn mock_set_u64(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32, val: u64) {
     ctx.data_mut().wavmio.u64_writes.push((idx, val));
+}
+
+fn mock_read_inbox(
+    mut ctx: FunctionEnvMut<RunnerEnv>,
+    msg_num: u64,
+    offset: u32,
+    out_ptr: GuestPtr,
+) -> u32 {
+    let (data, store) = ctx.data_and_store_mut();
+    let batch = data.oracle.read_inbox_message(msg_num);
+    write_chunk(
+        &mut WasmerMem::new(data.memory(), store),
+        &batch,
+        offset,
+        out_ptr,
+    )
 }
 
 fn mock_resolve_preimage(
@@ -585,27 +670,18 @@ fn mock_resolve_preimage(
 ) -> u32 {
     let (data, store) = ctx.data_and_store_mut();
     let mut mem = WasmerMem::new(data.memory(), store);
-    let hash = mem.read_fixed(hash_ptr);
+    let hash: [u8; 32] = mem.read_fixed(hash_ptr);
     data.wavmio.preimage_reads.push((ty, hash, offset));
-    let served = data
-        .wavmio
-        .preimages
-        .get(&hash)
-        .cloned()
-        .unwrap_or_else(|| {
-            panic!(
-                "guest resolved a preimage the runner does not serve: {}",
-                hex::encode(hash)
-            )
-        });
+    let kind = PreimageType::try_from(ty as u8).expect("guest asked for an unknown preimage type");
+    let served = data.oracle.resolve_typed_preimage(kind, hash.into());
     write_chunk(&mut mem, &served, offset, out_ptr)
 }
 
 fn mock_get_end_parent_chain_block_hash(mut ctx: FunctionEnvMut<RunnerEnv>, out_ptr: GuestPtr) {
     let (data, store) = ctx.data_and_store_mut();
     data.wavmio.parent_chain_reads += 1;
-    let hash = data.wavmio.target_block_hash;
-    WasmerMem::new(data.memory(), store).write_slice(out_ptr, &hash);
+    let hash = data.oracle.target_block_hash();
+    WasmerMem::new(data.memory(), store).write_slice(out_ptr, hash.as_slice());
 }
 
 fn mock_before_first_io(mut ctx: FunctionEnvMut<RunnerEnv>) {
@@ -713,6 +789,9 @@ fn build_imports(store: &mut Store, func_env: &FunctionEnv<RunnerEnv>) -> Import
             "beforeFirstIO" => func!(mock_before_first_io),
         },
         "wavmio" => {
+            "getGlobalStateBytes32" => func!(mock_get_bytes32),
+            "getGlobalStateU64" => func!(mock_get_u64),
+            "readInboxMessage" => func!(mock_read_inbox),
             "setGlobalStateBytes32" => func!(mock_set_bytes32),
             "setGlobalStateU64" => func!(mock_set_u64),
             "getEndParentChainBlockHash" => func!(mock_get_end_parent_chain_block_hash),
@@ -804,6 +883,20 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
         env.decompressed[0].len(),
         out_len,
         "decompressed input size"
+    );
+
+    // The replay section: the guest opened the block the host pinned in
+    // register 0 and walked its header out of the preimages. Nothing is seeded
+    // into the guest, so every field here came back through the host — and a
+    // read of the wrong register panics in the handler rather than drifting,
+    // which is why none of this needs a call count.
+    let chain = served_chain();
+    assert!(
+        stdout.contains(&format!(
+            "arb-replay last block: ok (number {}, state root {}, mix hash {})",
+            chain.parent.number, chain.parent.state_root, chain.parent.mix_hash,
+        )),
+        "guest did not read the served chain: {stdout:?}"
     );
 
     // The activation section pins the `programs.activate_v2` ABI: the recorded
@@ -1151,16 +1244,70 @@ fn mel_fixture() -> (B256, EndGlobalState) {
 /// A runner serving exactly `served`.
 fn mel_env(served: &Served) -> RunnerEnv {
     RunnerEnv {
-        wavmio: WavmioState {
-            target_block_hash: served.standin_payload_hash.0,
-            preimages: served
-                .preimages
-                .iter()
-                .map(|(hash, bytes)| (hash.0, bytes.clone()))
-                .collect(),
-            ..WavmioState::default()
-        },
+        oracle: Box::new(MelOracle {
+            target_block_hash: served.standin_payload_hash,
+            preimages: served.preimages.iter().cloned().collect(),
+        }),
         ..RunnerEnv::default()
+    }
+}
+
+/// The two preimages the MEL stand-in resolves, behind the same trait the
+/// classic chain is served through.
+///
+/// Everything else is `unimplemented!`: the stand-in links only the imports it
+/// needs, so a guest reaching further is a bug worth hearing about.
+struct MelOracle {
+    target_block_hash: B256,
+    preimages: HashMap<B256, Vec<u8>>,
+}
+
+impl WavmioOracle for MelOracle {
+    fn target_block_hash(&self) -> B256 {
+        self.target_block_hash
+    }
+
+    fn resolve_typed_preimage(&self, _ty: PreimageType, hash: B256) -> Vec<u8> {
+        self.preimages
+            .get(&hash)
+            .unwrap_or_else(|| panic!("the stand-in serves no preimage under {hash}"))
+            .clone()
+    }
+
+    fn last_block_hash(&self) -> B256 {
+        unimplemented!("the MEL stand-in reads no last block hash")
+    }
+
+    fn set_last_block_hash(&mut self, _hash: B256) {}
+
+    fn set_send_root(&mut self, _root: B256) {}
+
+    fn mel_config_address(&self) -> Address {
+        unimplemented!("the stand-in reads no MEL config address")
+    }
+
+    fn inbox_position(&self) -> u64 {
+        unimplemented!("the stand-in reads no inbox")
+    }
+
+    fn set_inbox_position(&mut self, _pos: u64) {}
+
+    fn position_within_message(&self) -> u64 {
+        unimplemented!("the stand-in reads no inbox")
+    }
+
+    fn set_position_within_message(&mut self, _pos: u64) {}
+
+    fn read_inbox_message(&self, _msg_num: u64) -> Vec<u8> {
+        unimplemented!("the stand-in reads no inbox")
+    }
+
+    fn read_delayed_inbox_message(&self, _seq_num: u64) -> Vec<u8> {
+        unimplemented!("the stand-in reads no inbox")
+    }
+
+    fn validate_certificate(&self, _ty: PreimageType, _hash: B256) -> bool {
+        unimplemented!("the stand-in validates no certificates")
     }
 }
 

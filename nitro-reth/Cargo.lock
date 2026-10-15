@@ -1404,6 +1404,7 @@ version = "0.1.5"
 dependencies = [
  "alloy-consensus",
  "alloy-primitives",
+ "arb-chain-state",
  "arb-crypto",
  "arb-da-provider",
  "arb-inbox",
