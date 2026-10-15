@@ -62,6 +62,9 @@ pub fn derive_new_block_header(
         &derived,
         &message.message.header,
         message.delayed_messages_read,
+        // TODO(NIT-6060): Go reads the L2 base fee out of ArbOS state here.
+        // This step opens the state but does not read it, so the provisional
+        // header falls back to the parent's fee; execution will supply it.
         None,
     );
     (derived, header)
