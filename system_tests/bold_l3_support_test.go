@@ -197,10 +197,6 @@ func fundL3Staker(t *testing.T, ctx context.Context, builder *NodeBuilder, l2Cli
 }
 
 func startL3BoldChallengeManager(t *testing.T, ctx context.Context, builder *NodeBuilder, node *TestClient, addressName string, mockStateProvider func(BoldStateProviderInterface) BoldStateProviderInterface) (*sol.AssertionChain, func()) {
-	if !builder.deployBold {
-		t.Fatal("bold deployment not enabled")
-	}
-
 	var stateManager BoldStateProviderInterface
 	var err error
 	cacheDir := t.TempDir()

@@ -2,7 +2,7 @@
 ;; imports. The arbitrator runs it with host_io.wasm, the JIT with its own
 ;; bindings.
 
-(import "wavmio" "getEndParentChainBlockHash" (func $block_hash (param i32)))
+(import "wavmio" "getTargetParentChainBlockHash" (func $block_hash (param i32)))
 (import "wavmio" "getMelConfigAddress" (func $config (param i32)))
 (import "wavmio" "setGlobalStateBytes32" (func $set (param i32) (param i32)))
 

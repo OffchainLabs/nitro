@@ -14,7 +14,7 @@ Read [README.md](README.md) first for running and adding tests, and `go doc -all
 - `systest.Test`: registers at package init. Panics on conflicting options, duplicate names, or late calls.
 - `Run(t)`: called only by `TestRunner`. Applies `-systest.*` flags, schedules, runs in a weighted parallel pool.
 - `RunScenarios(t, slice)`, `RunScenario(t, fn)`: IDE wrappers. They use the runner's schedule, run sequentially, and skip when `CI` is set. The README says which settings still apply.
-- `RunTestMain(m)`: required `TestMain` body. Shuts down the shared validation nodes and follower processes.
+- `RunTestMain(m)`: required `TestMain` body. Shuts down the follower processes and the shared validation nodes. It leaves the validation nodes and the follower process running after an abandoned teardown, which may still use them.
 
 ## Waiting
 
@@ -34,6 +34,7 @@ Never use `time.Sleep` or a hand-rolled retry loop to wait. Every wait stops whe
 | Delayed inbox | `env.SendSignedTxViaL1`, or `env.PostSignedTxToDelayedInbox` then `env.L1.WaitForDelayBlocks()` |
 | L1 timestamp | `env.L1.AdvanceTime(d)` |
 | Concurrent workers | `env.Group()`, then `Wait()` |
+| A log line | `WithLogCapture(level)`, then `env.WaitForLog(pattern)` |
 
 `time.Sleep` is allowed only to assert that nothing happens over an interval, with a comment saying so. In harness code, build waits on `waitFor`, `defaultBackoff.until`, or `waitForNotified` in `wait.go`.
 
