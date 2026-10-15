@@ -263,8 +263,10 @@ pub struct WasmEnv {
     /// The machine's library modules, compiled before any fork and shared with
     /// every child through copy-on-write.
     pub libraries: Option<Arc<crate::link::CompiledLibraries>>,
-    /// Handle on the cothread the library modules park on, started on first use.
+    /// Handle on the cothread the library modules park on
     pub bridge: Option<Arc<crate::bridge::StylusHostBridge>>,
+    /// Stylus version for this block/validation
+    pub stylus_version: Option<u16>,
 }
 
 impl WasmEnv {

@@ -49,10 +49,10 @@ pub(crate) mod hostios;
 ///
 /// The Stylus middleware runs at compile time and `deserialize_unchecked` skips
 /// the artifact's header check, so what matters here is the target and compiler
-/// backend, not the Stylus version an artifact was compiled at. That version is
-/// `create_stylus_config`'s business, inside the loaded `user_host.wasm`, and
-/// jit never sees it: the Go side compiles artifacts at the chain's version and
-/// this reads them back at the default.
+/// backend, not the Stylus version an artifact was compiled at: the Go side
+/// compiles artifacts at the chain's version and this reads them back at the
+/// default. The version wasmer consults at run time is the store's, set by
+/// [`build_store`].
 fn stylus_engine() -> Engine {
     CompileConfig::default().engine(stylus::target_cache::target_native())
 }
@@ -65,14 +65,18 @@ fn stylus_engine() -> Engine {
 /// they share one stream; giving user_host its own would silently desync what
 /// replay sees.
 ///
+/// `stylus_version` comes from the chain, used in wasmer for non-standard hooks
+///
 /// The returned store is not yet on a cothread. Handing it over is
 /// [`StylusHostStore::spawn`]'s job.
 pub(crate) fn build_store(
     libraries: &CompiledLibraries,
     asms: HashMap<Bytes32, Vec<u8>>,
     go_state: Arc<Mutex<GoRuntimeState>>,
+    stylus_version: u16,
 ) -> Result<StylusHostStore> {
     let mut store = Store::new(libraries.engine().clone());
+    store.set_stylus_version(stylus_version);
     let env = FunctionEnv::new(&mut store, StylusHostEnv::default());
     {
         let data = env.as_mut(&mut store);

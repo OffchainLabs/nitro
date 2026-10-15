@@ -688,7 +688,7 @@ fn load_machine(
     }
 
     let libraries = CompiledLibraries::compile(dir, make_jit_store().engine().clone())?;
-    let mut host = build_store(&libraries, asms, Default::default())?;
+    let mut host = build_store(&libraries, asms, Default::default(), STYLUS_VERSION)?;
 
     // Stands in for replay.wasm's memory. Under a cothread it lives in the
     // other store and is reached through a RawCallerMemory instead.
