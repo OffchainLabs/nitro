@@ -8,9 +8,9 @@
 
 use std::mem::MaybeUninit;
 
-use alloy_primitives::{Signature, U256, keccak256};
+use alloy_primitives::{Signature, U256};
 use arb_replay::{
-    arbcrypto::{ECRECOVER_FIXTURE, KECCAK_PAYLOAD},
+    arbcrypto::ECRECOVER_FIXTURE,
     programs::{ACTIVATE_FIXTURE_WAT, ACTIVATION_PARAMS},
 };
 use nitro_brotli::{DEFAULT_WINDOW_SIZE, Dictionary};
@@ -28,7 +28,6 @@ fn main() {
     }
     brotli_round_trip();
     stylus_activation();
-    keccak_hashing();
     signature_recovery();
     #[cfg(target_family = "wasm")]
     stylus_program_lifecycle();
@@ -103,15 +102,6 @@ fn stylus_activation() {
         result.asm_estimate,
         gas
     );
-}
-
-/// Hashes a fixture payload through `alloy_primitives::keccak256` — the same
-/// funnel revm, alloy-trie, and tx hashing use. On wasm (with `native-keccak`
-/// plus the import rename) the digest comes from the `arbcrypto.keccak256`
-/// host import; natively it is computed in-process.
-fn keccak_hashing() {
-    let digest = keccak256(KECCAK_PAYLOAD);
-    println!("arb-replay keccak256: ok (digest {digest})");
 }
 
 /// Recovers a fixture signature through alloy's provider-aware funnel — the

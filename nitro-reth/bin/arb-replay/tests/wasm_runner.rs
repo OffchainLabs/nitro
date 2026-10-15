@@ -979,18 +979,11 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
         "activation echo mismatch: {stdout:?}"
     );
 
-    let payload = arb_replay::arbcrypto::KECCAK_PAYLOAD;
     assert!(
-        stdout.contains(&format!(
-            "arb-replay keccak256: ok (digest {})",
-            keccak256(payload)
-        )),
-        "keccak digest mismatch: {stdout:?}"
-    );
-    assert!(
-        env.keccak_preimages.contains(&payload.to_vec()),
-        "keccak payload preimage not recorded, so the guest never called the host: {:?}",
         env.keccak_preimages
+            .iter()
+            .any(|preimage| keccak256(preimage) == served_chain().parent_hash),
+        "the guest never asked the host to hash the header it resolved"
     );
 
     let f = &arb_replay::arbcrypto::ECRECOVER_FIXTURE;

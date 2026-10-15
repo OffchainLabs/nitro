@@ -5,10 +5,6 @@
 
 use alloy_primitives::{Address, B256, address, b256};
 
-/// Payload hashed by the keccak section; the wasm runner asserts the host saw
-/// exactly these bytes.
-pub const KECCAK_PAYLOAD: &[u8] = b"arb-replay keccak fixture payload";
-
 /// Inputs and expected signer for the ecrecovery section. Deterministically
 /// generated: key = keccak("arb-replay ecrecovery fixture key"), message =
 /// keccak("arb-replay ecrecovery fixture message"), RFC 6979 signing (low-S).
