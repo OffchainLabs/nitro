@@ -178,7 +178,7 @@ pub(crate) fn imports(store: &mut Store, func_env: &FunctionEnv<WasmEnv>) -> was
             "setGlobalStateBytes32" => func!(wavmio::set_global_state_bytes32::<WasmEnv>),
             "getGlobalStateU64" => func!(wavmio::get_global_state_u64::<WasmEnv>),
             "setGlobalStateU64" => func!(wavmio::set_global_state_u64::<WasmEnv>),
-            "getEndParentChainBlockHash" => func!(wavmio::get_end_parent_chain_block_hash::<WasmEnv>),
+            "getTargetParentChainBlockHash" => func!(wavmio::get_target_parent_chain_block_hash::<WasmEnv>),
             "getMelConfigAddress" => func!(wavmio::get_mel_config_address::<WasmEnv>),
             "readInboxMessage" => func!(wavmio::read_inbox_message::<WasmEnv>),
             "readDelayedInboxMessage" => func!(wavmio::read_delayed_inbox_message::<WasmEnv>),
