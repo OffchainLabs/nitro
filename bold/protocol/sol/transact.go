@@ -109,7 +109,7 @@ func (a *AssertionChain) transact(
 	if config.waitForDesiredBlockNum && a.rpcHeadBlockNumber != rpc.LatestBlockNumber {
 		ctxWaitSafe, cancelWaitSafe := context.WithTimeout(ctx, time.Minute*20)
 		defer cancelWaitSafe()
-		receipt, err = protocol.WaitForTxToBeSafe(ctxWaitSafe, backend, tx, receipt, a.rpcHeadBlockNumber)
+		receipt, err = protocol.WaitForTxToBeSafe(ctxWaitSafe, backend, tx.Hash(), a.rpcHeadBlockNumber)
 		if err != nil {
 			return nil, err
 		}

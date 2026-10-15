@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/rpc"
 
@@ -21,30 +22,34 @@ const (
 	maxSafeWaitInterval = 30 * time.Second
 )
 
-// WaitForTxToBeSafe waits until the block containing tx is at or behind the blockTag head,
-// following the tx if it gets reorged into a different block, and returns its latest receipt.
+// WaitForTxToBeSafe waits until the block containing the tx is at or behind the blockTag head
+// and returns the tx's receipt.
 func WaitForTxToBeSafe(
 	ctx context.Context,
 	backend ChainBackend,
-	tx *types.Transaction,
-	receipt *types.Receipt,
+	txHash common.Hash,
 	blockTag rpc.BlockNumber,
 ) (*types.Receipt, error) {
 	var txHeader *types.Header
 	for {
 		safeHeader, err := retry.UntilSucceeds(ctx, func() (*types.Header, error) {
 			return backend.HeaderByNumber(ctx, big.NewInt(int64(blockTag)))
-		})
+		}, retry.WithInterval(minSafeWaitInterval))
+		if err != nil {
+			return nil, err
+		}
+		// Read after the safe head, so a receipt at or below it is in the safe chain even if the tx was reorged.
+		receipt, err := bind.WaitMinedHash(ctx, backend, txHash)
 		if err != nil {
 			return nil, err
 		}
 		if safeHeader.Number.Cmp(receipt.BlockNumber) >= 0 {
-			break
+			return receipt, nil
 		}
-		if txHeader == nil {
+		if txHeader == nil || txHeader.Number.Cmp(receipt.BlockNumber) != 0 {
 			txHeader, err = retry.UntilSucceeds(ctx, func() (*types.Header, error) {
 				return backend.HeaderByNumber(ctx, receipt.BlockNumber)
-			})
+			}, retry.WithInterval(minSafeWaitInterval))
 			if err != nil {
 				return nil, err
 			}
@@ -55,16 +60,6 @@ func WaitForTxToBeSafe(
 		case <-time.After(safeWaitInterval(txHeader.Time, safeHeader.Time)):
 		}
 	}
-
-	// The tx may have been reorged into a different block while we waited.
-	receiptLatest, err := bind.WaitMined(ctx, backend, tx)
-	if err != nil {
-		return nil, err
-	}
-	if receiptLatest.BlockNumber.Cmp(receipt.BlockNumber) != 0 {
-		return WaitForTxToBeSafe(ctx, backend, tx, receiptLatest, blockTag)
-	}
-	return receiptLatest, nil
 }
 
 // safeWaitInterval estimates how long the safe head needs to reach the tx's block from their

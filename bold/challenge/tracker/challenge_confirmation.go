@@ -150,11 +150,7 @@ func (cc *challengeConfirmer) beginConfirmationJob(
 	// Instead, we wait for the last transaction we made to reach `safe` head if it is not nil
 	// so that we can avoid unnecessary delays per tx.
 	if lastPropagationTx != nil {
-		receipt, innerErr := cc.backend.TransactionReceipt(ctx, lastPropagationTx.Hash())
-		if innerErr != nil {
-			return innerErr
-		}
-		if _, err = protocol.WaitForTxToBeSafe(ctx, cc.backend, lastPropagationTx, receipt, cc.chain.GetDesiredRpcHeadBlockNumber()); err != nil {
+		if _, err = protocol.WaitForTxToBeSafe(ctx, cc.backend, lastPropagationTx.Hash(), cc.chain.GetDesiredRpcHeadBlockNumber()); err != nil {
 			return err
 		}
 	}
