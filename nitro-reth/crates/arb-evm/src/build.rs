@@ -1,6 +1,6 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-use std::collections::VecDeque;
+use std::{collections::VecDeque, sync::Arc};
 
 use alloy_consensus::{Transaction, TransactionEnvelope, TxReceipt};
 use alloy_eips::eip2718::{Encodable2718, Typed2718};
@@ -363,7 +363,7 @@ pub struct ArbBlockExecutor<'a, Evm, Spec, R: ReceiptBuilder> {
     /// Arbitrum-specific block context.
     pub arb_ctx: ArbBlockExecutionCtx,
     /// Per-block precompile context handle (per-tx scratch writes).
-    pub precompile_ctx: std::sync::Arc<arb_context::ArbPrecompileCtx>,
+    pub precompile_ctx: Arc<arb_context::ArbPrecompileCtx>,
     /// Per-tx state between execute and commit.
     pending_tx: Option<PendingArbTx>,
     /// Per-block compute budget for block gas rate limiting.
@@ -434,7 +434,7 @@ impl<'a, Evm, Spec, R: ReceiptBuilder> ArbBlockExecutor<'a, Evm, Spec, R> {
 /// (notably the executor's `inner.db_mut()`) free for concurrent reborrow.
 fn load_state_params<D: Database>(
     arb_ctx: &mut ArbBlockExecutionCtx,
-    precompile_ctx: &mut std::sync::Arc<arb_context::ArbPrecompileCtx>,
+    precompile_ctx: &mut Arc<arb_context::ArbPrecompileCtx>,
     arb_hooks: &mut Option<DefaultArbOsHooks>,
     state: &mut revm::database::State<D>,
     arb_state: &ArbosState<D, impl arbos::burn::Burner>,
@@ -2389,7 +2389,7 @@ where
         {
             let parent_hash = self.arb_ctx.parent_hash;
             let current_l2 = self.arb_ctx.l2_block_number;
-            let block = std::sync::Arc::clone(&self.precompile_ctx.block);
+            let block = Arc::clone(&self.precompile_ctx.block);
             populate_l2_block_hash_window(&block, current_l2, parent_hash, |n| {
                 match state_ref.database.block_hash(n) {
                     Ok(hash) if hash != B256::ZERO => Some(hash),
