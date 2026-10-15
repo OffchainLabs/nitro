@@ -6322,6 +6322,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "mel-inbox"
+version = "0.1.5"
+dependencies = [
+ "alloy-primitives",
+ "arb-chain-state",
+ "arb-da-provider",
+ "arb-inbox",
+ "arbos-types",
+ "brotli 0.1.0",
+ "mel-chain-storage",
+ "thiserror 2.0.18",
+ "tokio",
+]
+
+[[package]]
 name = "mel-recording"
 version = "0.1.5"
 dependencies = [
