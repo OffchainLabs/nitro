@@ -481,6 +481,7 @@ func TestPostHookCtxErrorSuppression(t *testing.T) {
 func shortTeardownTimeout(t *testing.T) {
 	savedTimeout, savedAbandoned := teardownTimeout, teardownAbandoned.Load()
 	teardownTimeout = 50 * time.Millisecond
+	teardownAbandoned.Store(false)
 	t.Cleanup(func() {
 		teardownTimeout = savedTimeout
 		teardownAbandoned.Store(savedAbandoned)
@@ -744,6 +745,9 @@ func TestRunOneHungEnvCleanupLeavesNodesRunning(t *testing.T) {
 	}
 	if followerExecs.abandonedBy != "HungCleanup" {
 		t.Errorf("external exec client abandoned by %q, want HungCleanup", followerExecs.abandonedBy)
+	}
+	if !teardownAbandoned.Load() {
+		t.Error("a hung env.Cleanup must keep RunTestMain from stopping the shared validation nodes")
 	}
 }
 

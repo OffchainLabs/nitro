@@ -221,7 +221,16 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 			fn()
 			return true
 		}
-		return stopWithin(t, item.Spec.Name, leaked, bound, fn)
+		return stopWithin(t, item.Spec.Name, bound, fn, leaked)
+	}
+	// A hung stop that holds the nodes may still use a shared validation node,
+	// which RunTestMain then has to leave running.
+	stopNodes := func(bound time.Duration, fn func()) bool {
+		if stop(bound, fn, "its nodes are leaked") {
+			return true
+		}
+		teardownAbandoned.Store(true)
+		return false
 	}
 	// Teardown defers, registered before buildNode so a construction panic fails
 	// only this test, not the worker binary. LIFO: scenario-recover -> post-hooks
@@ -239,7 +248,7 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 		nodesStart := time.Now()
 		// The nodes stay up after an abandoned env.Cleanup, which may still use them.
 		if !abandoned {
-			abandoned = !stop(teardownTimeout, cleanup, "its nodes are leaked")
+			abandoned = !stopNodes(teardownTimeout, cleanup)
 		}
 		switch {
 		case abandoned:
@@ -257,7 +266,6 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 		if !abandoned {
 			return
 		}
-		teardownAbandoned.Store(true)
 		if env != nil {
 			env.abandon()
 		}
@@ -275,7 +283,7 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 		if dl, ok := ctx.Deadline(); ok {
 			bound += max(0, time.Until(dl))
 		}
-		abandoned = !stop(bound, env.runCleanups, "its nodes are leaked")
+		abandoned = !stopNodes(bound, env.runCleanups)
 	}()
 	defer func() {
 		defer recoverAndReport(t, "post-hooks for %q", item.Spec.Name)
@@ -302,7 +310,7 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 
 // stopWithin reports whether cleanup returned within bound. A late
 // cleanup keeps running, because a goroutine can't be stopped.
-func stopWithin(t testing.TB, name, leaked string, bound time.Duration, cleanup func()) bool {
+func stopWithin(t testing.TB, name string, bound time.Duration, cleanup func(), leaked string) bool {
 	gidCh := make(chan uint64, 1)
 	// panicked carries the recovered panic and its stack, or "" for a clean return.
 	panicked := make(chan string, 1)
