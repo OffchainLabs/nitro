@@ -1,25 +1,29 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Executes `arb-replay.wasm` — rewritten to the machine host ABI by
-//! `arb-replay-abi` — under a JIT-style wasmer runner with *mocked*
-//! `arbcompress`, `arbcrypto`, and `programs` imports. The mocks are only
-//! consistent with each other (marker framing instead of real compression,
-//! marker-prefixed keccak digests, a canned recovery pubkey), so the guest's
-//! sections succeed only if every call crossed the import boundary — silently
-//! reaching any real implementation would produce mismatched output. The mocks
-//! also record the guest's arguments, pinning each ABI end to end.
+//! `arb-replay-abi` — under a JIT-style wasmer runner, with every host import
+//! recording the guest's arguments so each ABI is pinned end to end.
+//!
+//! `arbcompress` and `arbcrypto` are answered by `caller-env`, the same
+//! implementations the real JIT runner uses: the guest hashes and decompresses
+//! data the test built host-side, so a wrong answer would fail the work rather
+//! than prove anything. What proves a call crossed the import boundary is the
+//! recording — a guest that hashed in wasm instead would leave it empty.
+//!
+//! `programs` is still faked, with canned handles and a scripted request loop:
+//! no Stylus program is executed here.
 
 #![cfg(not(target_family = "wasm"))]
 
 use std::{collections::HashMap, env, path::PathBuf, process::Command, sync::Mutex};
 
-use alloy_primitives::{Address, B256, hex};
+use alloy_primitives::{Address, B256, hex, keccak256};
 // TEMPORARY (NIT-5968): goes with `exit_early.rs` and the mel tests below.
 use arb_replay::exit_early::{
     END_GLOBAL_STATE_LEN, EndGlobalState, STANDIN_PAYLOAD_LEN, StandinPayload,
 };
 use caller_env::{
-    ExecEnv, GuestPtr, MemAccess,
+    ExecEnv, GuestPtr, MemAccess, arbcrypto, brotli,
     wasip1_stub::host as wasi,
     wasmer_traits::{HasMemory, WasmerMem},
 };
@@ -28,9 +32,6 @@ use wasmer::{
     Function, FunctionEnv, FunctionEnvMut, Imports, Instance, Memory, Module, RuntimeError, Store,
     imports,
 };
-
-/// Prefix the mock compressor frames its output with.
-const MOCK_MARKER: &[u8] = b"MOCK";
 
 #[derive(Default)]
 struct RunnerEnv {
@@ -177,21 +178,7 @@ const GO_PROGRAMS_IMPORTS: [&str; 12] = [
     "start_program",
 ];
 
-/// The canned public key the ecrecovery mock always answers with.
-fn mock_pubkey() -> [u8; 65] {
-    let mut pubkey = [0x42; 65];
-    pubkey[0] = 0x04; // SEC1 uncompressed tag
-    pubkey
-}
-
-/// The keccak mock's answer: deterministically wrong (marker-prefixed), so a
-/// guest digest matching it can only have come from the host.
-fn marked_keccak(preimage: &[u8]) -> B256 {
-    alloy_primitives::keccak256([MOCK_MARKER, preimage].concat())
-}
-
-/// Mock `arbcrypto.keccak256`: records the preimage, answers marked.
-fn mock_keccak256(
+fn recording_keccak256(
     mut ctx: FunctionEnvMut<RunnerEnv>,
     in_buf_ptr: GuestPtr,
     in_buf_len: u32,
@@ -200,13 +187,11 @@ fn mock_keccak256(
     let (data, store) = ctx.data_and_store_mut();
     let mut mem = WasmerMem::new(data.memory(), store);
     let preimage = mem.read_slice(in_buf_ptr, in_buf_len as usize);
-    mem.write_slice(out_buf_ptr, marked_keccak(&preimage).as_slice());
+    arbcrypto::keccak256(&mut mem, in_buf_ptr, in_buf_len, out_buf_ptr);
     data.keccak_preimages.push(preimage);
 }
 
-/// Mock `arbcrypto.ecrecovery`: records the arguments (pinning the 32/65-byte
-/// ABI), then answers with the canned pubkey — or the RecoveryFailed status.
-fn mock_ecrecovery(
+fn recording_ecrecovery(
     mut ctx: FunctionEnvMut<RunnerEnv>,
     hash_ptr: GuestPtr,
     hash_len: u32,
@@ -224,8 +209,7 @@ fn mock_ecrecovery(
     if fail {
         return 4; // RecoveryFailed
     }
-    mem.write_slice(pub_ptr, &mock_pubkey());
-    0 // success
+    arbcrypto::ecrecovery(&mut mem, hash_ptr, hash_len, sig_ptr, sig_len, pub_ptr)
 }
 
 /// Mock `programs.activate_v2`: records every argument and writes distinctive
@@ -512,21 +496,8 @@ impl ExecEnv for RunnerEnv {
     }
 }
 
-/// Writes `data` to the guest's output buffer, honoring the in/out length pointer.
-fn write_output(mem: &mut WasmerMem, out_buf_ptr: GuestPtr, out_len_ptr: GuestPtr, data: &[u8]) {
-    let capacity = mem.read_u32(out_len_ptr);
-    assert!(
-        data.len() as u32 <= capacity,
-        "guest output buffer too small: {} > {capacity}",
-        data.len()
-    );
-    mem.write_slice(out_buf_ptr, data);
-    mem.write_u32(out_len_ptr, data.len() as u32);
-}
-
-/// Mock `arbcompress.brotli_compress`: frames the input as `MOCK + input`.
 #[allow(clippy::too_many_arguments)]
-fn mock_compress(
+fn recording_compress(
     mut ctx: FunctionEnvMut<RunnerEnv>,
     in_buf_ptr: GuestPtr,
     in_buf_len: u32,
@@ -540,14 +511,19 @@ fn mock_compress(
     data.compress_params = Some((level, window_size, dictionary));
     let mut mem = WasmerMem::new(data.memory(), store);
 
-    let input = mem.read_slice(in_buf_ptr, in_buf_len as usize);
-    let framed = [MOCK_MARKER, &input].concat();
-    write_output(&mut mem, out_buf_ptr, out_len_ptr, &framed);
-    BrotliStatus::Success
+    brotli::brotli_compress(
+        &mut mem,
+        in_buf_ptr,
+        in_buf_len,
+        out_buf_ptr,
+        out_len_ptr,
+        level,
+        window_size,
+        dictionary,
+    )
 }
 
-/// Mock `arbcompress.brotli_decompress`: strips the `MOCK` frame.
-fn mock_decompress(
+fn recording_decompress(
     mut ctx: FunctionEnvMut<RunnerEnv>,
     in_buf_ptr: GuestPtr,
     in_buf_len: u32,
@@ -559,12 +535,14 @@ fn mock_decompress(
     data.decompress_dictionary = Some(dictionary);
     let mut mem = WasmerMem::new(data.memory(), store);
 
-    let input = mem.read_slice(in_buf_ptr, in_buf_len as usize);
-    let payload = input
-        .strip_prefix(MOCK_MARKER)
-        .expect("guest passed data the mock compressor did not produce");
-    write_output(&mut mem, out_buf_ptr, out_len_ptr, payload);
-    BrotliStatus::Success
+    brotli::brotli_decompress(
+        &mut mem,
+        in_buf_ptr,
+        in_buf_len,
+        out_buf_ptr,
+        out_len_ptr,
+        dictionary,
+    )
 }
 
 /// The MEL stand-in's `wavmio` traffic, for ABI pinning. The runner serves only
@@ -706,12 +684,12 @@ fn build_imports(store: &mut Store, func_env: &FunctionEnv<RunnerEnv>) -> Import
     }
     let mut imports = imports! {
         "arbcompress" => {
-            "brotli_compress" => func!(mock_compress),
-            "brotli_decompress" => func!(mock_decompress),
+            "brotli_compress" => func!(recording_compress),
+            "brotli_decompress" => func!(recording_decompress),
         },
         "arbcrypto" => {
-            "keccak256" => func!(mock_keccak256),
-            "ecrecovery" => func!(mock_ecrecovery),
+            "keccak256" => func!(recording_keccak256),
+            "ecrecovery" => func!(recording_ecrecovery),
         },
         "programs" => {
             "activate_v2" => func!(mock_activate_v2),
@@ -795,23 +773,15 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
     let stdout = guest_stdout(&store, &func_env);
     let env = func_env.as_ref(&store);
 
-    // The guest prints "(<in> -> <out> bytes)". The mock's framing makes
-    // out == in + marker exactly — a size real brotli cannot hit on the guest's
-    // repetitive payload, so this proves whose output the guest saw.
     let (in_len, out_len) = parse_sizes(&stdout);
     assert!(
         stdout.contains("arb-replay brotli round-trip: ok"),
         "unexpected wasm output: {stdout:?}"
     );
     assert_eq!(
-        out_len,
-        in_len + MOCK_MARKER.len(),
-        "guest did not see the mock's output: {stdout:?}"
-    );
-    assert_eq!(
         env.compress_params,
         Some((11, DEFAULT_WINDOW_SIZE, Dictionary::Empty)),
-        "guest passed unexpected compress arguments"
+        "guest never called the host compressor, or passed unexpected arguments"
     );
     assert_eq!(env.decompress_dictionary, Some(Dictionary::Empty));
 
@@ -843,27 +813,20 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
         "activation echo mismatch: {stdout:?}"
     );
 
-    // Keccak: the printed digest must equal the mock's marked answer (proving
-    // the guest surfaced the host's result, not an in-wasm hash), and the
-    // recorded preimage pins the argument bytes.
-    let expected_digest = marked_keccak(arb_replay::arbcrypto::KECCAK_PAYLOAD);
+    let payload = arb_replay::arbcrypto::KECCAK_PAYLOAD;
     assert!(
         stdout.contains(&format!(
-            "arb-replay keccak256: ok (digest {expected_digest})"
+            "arb-replay keccak256: ok (digest {})",
+            keccak256(payload)
         )),
-        "keccak digest is not the mock's marked answer: {stdout:?}"
+        "keccak digest mismatch: {stdout:?}"
     );
     assert!(
-        env.keccak_preimages
-            .contains(&arb_replay::arbcrypto::KECCAK_PAYLOAD.to_vec()),
-        "keccak payload preimage not recorded: {:?}",
+        env.keccak_preimages.contains(&payload.to_vec()),
+        "keccak payload preimage not recorded, so the guest never called the host: {:?}",
         env.keccak_preimages
     );
 
-    // Ecrecovery: the recorded call pins the r ‖ s ‖ parity signature layout,
-    // and the printed signer must be the canned pubkey's address — derived
-    // through the same marked keccak, which also proves the provider's address
-    // derivation used the host.
     let f = &arb_replay::arbcrypto::ECRECOVER_FIXTURE;
     let mut expected_sig = [0u8; 65];
     expected_sig[..32].copy_from_slice(f.r.as_slice());
@@ -875,15 +838,15 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
         "guest passed unexpected ecrecovery arguments"
     );
     assert!(
-        env.keccak_preimages.contains(&mock_pubkey()[1..].to_vec()),
-        "address derivation did not hash the host's pubkey: {:?}",
+        env.keccak_preimages
+            .iter()
+            .any(|preimage| preimage.len() == 64
+                && Address::from_slice(&keccak256(preimage)[12..]) == f.signer),
+        "address derivation did not hash the recovered pubkey through the host: {:?}",
         env.keccak_preimages
     );
-    let expected_signer = Address::from_slice(&marked_keccak(&mock_pubkey()[1..])[12..]);
     assert!(
-        stdout.contains(&format!(
-            "arb-replay ecrecovery: ok (signer {expected_signer})"
-        )),
+        stdout.contains(&format!("arb-replay ecrecovery: ok (signer {})", f.signer)),
         "ecrecovery signer mismatch: {stdout:?}"
     );
 
@@ -1127,8 +1090,7 @@ fn replay_wasm_surfaces_activation_errors() {
 // TEMPORARY (NIT-5968): the MEL stand-in helpers and the `replay_wasm_mel_*` tests.
 
 /// What the Go recorder (`validator/melstandin`) serves as the target block
-/// hash, and the two preimages under it. Keyed with the runner's keccak; the
-/// guest only resolves, so which keccak does not matter to it.
+/// hash, and the two preimages under it.
 struct Served {
     standin_payload_hash: B256,
     preimages: [(B256, Vec<u8>); 2],
@@ -1136,14 +1098,14 @@ struct Served {
 
 fn serve(target_block_hash: B256, end: &EndGlobalState) -> Served {
     let end_global_state = end.to_bytes().to_vec();
-    let end_global_state_hash = marked_keccak(&end_global_state);
+    let end_global_state_hash = keccak256(&end_global_state);
     let payload = StandinPayload {
         target_block_hash,
         end_global_state_hash,
     }
     .to_bytes()
     .to_vec();
-    let standin_payload_hash = marked_keccak(&payload);
+    let standin_payload_hash = keccak256(&payload);
     Served {
         standin_payload_hash,
         preimages: [
