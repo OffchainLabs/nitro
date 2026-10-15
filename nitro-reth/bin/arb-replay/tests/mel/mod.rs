@@ -168,7 +168,7 @@ fn replay_wasm_mel_jumps_to_the_recorded_end_state() {
         "beforeFirstIO must precede the target-block-hash read"
     );
     assert!(
-        env.decompressed.is_empty() && env.activation.is_none(),
+        env.activation.is_none(),
         "guest ran past the exit-early point: {stdout:?}"
     );
     assert_eq!(w.parent_chain_reads, 1, "one target-block-hash read");

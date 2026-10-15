@@ -12,12 +12,14 @@ use arb_chain_state::{BlockStateDb, OracleResolver};
 use arb_da_provider::DaReaderRegistry;
 use arb_inbox::{DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE, mux::InboxMultiplexer};
 use arb_wavmio::WavmioOracle;
-use arbos::header::{BlockDerivation, ParentBlock, derive_next_block, provisional_header};
+use arbos::header::{BlockDerivation, derive_next_block, provisional_header};
 use arbos_types::MessageWithMetadata;
 
 use crate::wavm_inbox::WavmInbox;
 
-pub fn init_database_at_the_last_block<O: WavmioOracle>(oracle: O) -> BlockStateDb<OracleResolver<O>> {
+pub fn init_database_at_the_last_block<O: WavmioOracle>(
+    oracle: O,
+) -> BlockStateDb<OracleResolver<O>> {
     let last_block_hash = oracle.last_block_hash();
     BlockStateDb::open(OracleResolver::new(oracle), last_block_hash)
         .expect("the host must serve the block it pinned in register 0")

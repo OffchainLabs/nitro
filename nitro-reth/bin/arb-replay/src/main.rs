@@ -14,10 +14,12 @@ use {
         EVM_DATA, NEW_PROGRAM_PARAMS, PREPARE_MAX_WASM_SIZE, PROGRAM_PARAMS, SET_RESPONSE_PARAMS,
     },
     arb_replay::replay::{
-        derive_new_block_header, next_message, init_database_at_the_last_block, report_derived_block, report_last_block,
-    }
+        derive_new_block_header, init_database_at_the_last_block, next_message,
+        report_derived_block, report_last_block,
+    },
+    // Wasm-only: natively there is no `wavmio` host to read any of this from.
+    arb_wavmio::HostOracle,
 };
-use arb_wavmio::HostOracle;
 
 fn main() {
     // TEMPORARY (NIT-5968): remove once the real MEL driver takes over the `mel` build.
