@@ -161,7 +161,7 @@ pub(super) fn resolve_chain_spec_from_database(
             runtime,
         )?
         .with_read_only_sync(false);
-        let block_number = compatibility_block(&provider)?;
+        let block_number = compatibility_block(&provider)?.min(provider.best_block_number()?);
         let stored_chain_config: Option<ChainConfig> = if is_classic {
             let serialized = provider
                 .get_metadata(CLASSIC_CHAIN_CONFIG_KEY)?
@@ -244,14 +244,15 @@ mod tests {
     use alloy_genesis::{Genesis, GenesisAccount};
     use arb_storage::{ARBOS_STATE_ADDRESS, layout::subspace_slot};
     use reth_chainspec::Chain;
-    use reth_db::transaction::DbTxMut;
+    use reth_db::{init_db, transaction::DbTxMut};
     use reth_db_common::init::init_genesis;
     use reth_execution_types::ExecutionOutcome;
     use reth_node_core::{args::DatadirArgs, dirs::PlatformPath};
     use reth_primitives_traits::{NodePrimitives, SealedBlock};
-    use reth_provider::{BlockWriter, providers::StaticFileProvider};
+    use reth_provider::{BlockWriter, StageCheckpointWriter, providers::StaticFileProvider};
     use reth_prune::{PruneCheckpoint, PruneMode};
     use reth_revm::database::StateProviderDatabase;
+    use reth_stages_api::StageCheckpoint;
     use reth_trie_common::{HashedPostState, KeccakKeyHasher};
     use revm::database::State;
     use revm_database::states::bundle_state::BundleRetention;
@@ -348,8 +349,7 @@ mod tests {
                         .expect("static files directory");
                 }
                 let database_args = DatabaseArguments::default();
-                let database =
-                    reth_db::init_db(data_dir.db(), database_args.clone()).expect("database");
+                let database = init_db(data_dir.db(), database_args.clone()).expect("database");
                 if is_genesis_initialized {
                     let transaction = database.tx_mut().expect("write transaction");
                     transaction
@@ -412,7 +412,7 @@ mod tests {
         let provider_factory = ProviderFactory::<
             NodeTypesWithDBAdapter<ArbNode, reth_db::DatabaseEnv>,
         >::new(
-            reth_db::init_db(data_dir.db(), database_args.clone()).expect("database"),
+            init_db(data_dir.db(), database_args.clone()).expect("database"),
             stored_spec.clone(),
             StaticFileProvider::read_write(data_dir.static_files()).expect("static file provider"),
             RocksDBBuilder::new(data_dir.rocksdb())
@@ -491,7 +491,7 @@ mod tests {
             }
         }
 
-        let database = reth_db::init_db(data_dir.db(), database_args.clone()).expect("database");
+        let database = init_db(data_dir.db(), database_args.clone()).expect("database");
         let transaction = database.tx_mut().expect("write transaction");
         assert!(
             transaction
@@ -544,7 +544,7 @@ mod tests {
         let provider_factory = ProviderFactory::<
             NodeTypesWithDBAdapter<ArbNode, reth_db::DatabaseEnv>,
         >::new(
-            reth_db::init_db(data_dir.db(), database_args.clone()).expect("database"),
+            init_db(data_dir.db(), database_args.clone()).expect("database"),
             stored_spec.clone(),
             StaticFileProvider::read_write(data_dir.static_files()).expect("static file provider"),
             RocksDBBuilder::new(data_dir.rocksdb())
@@ -584,6 +584,7 @@ mod tests {
         )
         .try_recover()
         .expect("empty block has no senders to recover");
+        let block_1_hash = block.hash();
         let provider = provider_factory.provider_rw().expect("write provider");
         provider
             .append_blocks_with_state(
@@ -593,6 +594,27 @@ mod tests {
             )
             .expect("append block 1");
         provider.commit().expect("commit block 1");
+
+        let header_only_block =
+            SealedBlock::<<ArbPrimitives as NodePrimitives>::Block>::from_sealed_parts(
+                SealedHeader::seal_slow(Header {
+                    number: 2,
+                    parent_hash: block_1_hash,
+                    timestamp: 2,
+                    ..Default::default()
+                }),
+                Default::default(),
+            )
+            .try_recover()
+            .expect("empty block has no senders to recover");
+        let provider = provider_factory.provider_rw().expect("write provider");
+        provider
+            .insert_block(&header_only_block)
+            .expect("insert block 2 without executing it");
+        provider
+            .save_stage_checkpoint(StageId::Finish, StageCheckpoint::new(1))
+            .expect("keep execution at block 1");
+        provider.commit().expect("commit block 2");
         drop(provider_factory);
 
         let resolve = |config: &ChainConfig, block_number: u64| {
@@ -621,7 +643,15 @@ mod tests {
             "{error:#}"
         );
 
-        let database = reth_db::init_db(data_dir.db(), database_args.clone()).expect("database");
+        resolve(&changed_config, 2).expect("block 2 is not executed, so block 1 is checked");
+        let error =
+            resolve(&genesis_config, 2).expect_err("block 1 does not have the genesis config");
+        assert!(
+            format!("{error:#}").contains("MaxUncompressedBatchSize"),
+            "{error:#}"
+        );
+
+        let database = init_db(data_dir.db(), database_args.clone()).expect("database");
         let transaction = database.tx_mut().expect("write transaction");
         transaction
             .put::<tables::PruneCheckpoints>(
@@ -690,7 +720,7 @@ mod tests {
             let database_args = DatabaseArguments::default();
             let provider_factory =
                 ProviderFactory::<NodeTypesWithDBAdapter<ArbNode, reth_db::DatabaseEnv>>::new(
-                    reth_db::init_db(data_dir.db(), database_args.clone()).expect("database"),
+                    init_db(data_dir.db(), database_args.clone()).expect("database"),
                     stored_spec.clone(),
                     StaticFileProvider::read_write(data_dir.static_files())
                         .expect("static file provider"),
