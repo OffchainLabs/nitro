@@ -1,6 +1,6 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-//! MEL0's inbox backend.
+//! MEL's inbox backend.
 
 use std::io;
 
@@ -28,11 +28,11 @@ pub enum InboxError {
     BatchPastPosition { requested: u64, position: u64 },
 }
 
-/// MEL0's counterpart to arb-replay's `WavmInbox`: the same `InboxBackend`,
+/// MEL's counterpart to arb-replay's `WavmInbox`: the same `InboxBackend`,
 /// but serving bytes proven from parent-chain state instead of the
 /// `readInboxMessage` / `readDelayedInboxMessage` host calls.
 #[derive(Debug)]
-pub struct Mel0Inbox<'a, R> {
+pub struct MelInbox<'a, R> {
     state: &'a ParentChainState<R>,
     /// The global state's inbox position, kept here rather than in wavmio because the
     /// resolver may hold the oracle; the driver writes it back after popping.
@@ -41,7 +41,7 @@ pub struct Mel0Inbox<'a, R> {
     position_within_message: u64,
 }
 
-impl<'a, R: PreimageResolver> Mel0Inbox<'a, R> {
+impl<'a, R: PreimageResolver> MelInbox<'a, R> {
     pub fn new(
         state: &'a ParentChainState<R>,
         position: u64,
@@ -66,7 +66,7 @@ impl<'a, R: PreimageResolver> Mel0Inbox<'a, R> {
     }
 }
 
-impl<R: PreimageResolver> InboxBackend for Mel0Inbox<'_, R> {
+impl<R: PreimageResolver> InboxBackend for MelInbox<'_, R> {
     type Error = InboxError;
 
     /// Zero block hash, as in Go: only the blob reader takes it, and ignores it.
@@ -142,7 +142,7 @@ mod tests {
     fn peek_sequencer_inbox_returns_each_batch_with_a_zero_block_hash() {
         let inbox = inbox();
         let state = reader(&inbox);
-        let mut backend = Mel0Inbox::new(&state, 0, 0);
+        let mut backend = MelInbox::new(&state, 0, 0);
 
         for (n, batch) in inbox.batches.iter().enumerate() {
             assert_eq!(backend.sequencer_inbox_position(), n as u64);
@@ -163,7 +163,7 @@ mod tests {
     fn read_delayed_inbox_fills_a_batch_posting_report_from_its_batch() {
         let inbox = inbox();
         let state = reader(&inbox);
-        let backend = Mel0Inbox::new(&state, 0, 0);
+        let backend = MelInbox::new(&state, 0, 0);
 
         let report = backend.read_delayed_inbox(2).unwrap();
 
@@ -180,7 +180,7 @@ mod tests {
         let mut inbox = inbox();
         inbox.push_delayed_message(batch_posting_report(3, &batch_at(2, 0), 2).serialize());
         let state = reader(&inbox);
-        let backend = Mel0Inbox::new(&state, 0, 0);
+        let backend = MelInbox::new(&state, 0, 0);
 
         let err = backend.read_delayed_inbox(3).unwrap_err();
 
@@ -195,7 +195,7 @@ mod tests {
     fn fetch_batch_refuses_a_batch_past_the_inbox_position() {
         let inbox = inbox();
         let state = reader(&inbox);
-        let backend = Mel0Inbox::new(&state, 1, 0);
+        let backend = MelInbox::new(&state, 1, 0);
 
         assert_eq!(backend.fetch_batch(0).unwrap(), inbox.batches[0]);
         assert_eq!(backend.fetch_batch(1).unwrap(), inbox.batches[1]);
@@ -212,14 +212,14 @@ mod tests {
 
     /// The multiplexer pops a batch's L2 message, then the delayed message it owes.
     #[tokio::test]
-    async fn inbox_multiplexer_pops_through_mel0_inbox() {
+    async fn inbox_multiplexer_pops_through_mel_inbox() {
         let mut inbox = InboxFixture::default();
         inbox.push_delayed_message(delayed_message_at(0));
         inbox.push_batch(l2_batch(b"hello l2", 1));
         let state = reader(&inbox);
         let da = DaReaderRegistry::new();
         let mut mux = InboxMultiplexer::new(
-            Mel0Inbox::new(&state, 0, 0),
+            MelInbox::new(&state, 0, 0),
             0,
             &da,
             DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE,

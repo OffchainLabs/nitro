@@ -1,5 +1,5 @@
 [package]
-name = "mel0-inbox"
+name = "mel-inbox"
 authors.workspace = true
 edition.workspace = true
 license.workspace = true

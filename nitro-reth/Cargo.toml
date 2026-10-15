@@ -30,8 +30,8 @@ members = [
     "crates/arbos-types",
     "crates/geth-freezer",
     "crates/mel/chain-storage",
+    "crates/mel/inbox",
     "crates/mel/recording",
-    "crates/mel0/inbox",
     "bin/arb-reth",
     "bin/arb-replay",
     "bin/arb-replay-abi",
@@ -79,8 +79,8 @@ arbos = { path = "crates/arbos" }
 arbos-types = { path = "crates/arbos-types" }
 arb-geth-freezer = { path = "crates/geth-freezer" }
 mel-chain-storage = { path = "crates/mel/chain-storage" }
+mel-inbox = { path = "crates/mel/inbox" }
 mel-recording = { path = "crates/mel/recording" }
-mel0-inbox = { path = "crates/mel0/inbox" }
 
 # Reth SDK (official)
 reth = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
