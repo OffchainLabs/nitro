@@ -12,7 +12,7 @@ use arbos::{
     retryables::RetryableState,
 };
 use revm::database::{State, StateBuilder};
-
+use arb_chainspec::arbos_version::ARBOS_VERSION_30;
 use crate::db::{EmptyDb, ensure_cache_account};
 
 /// Builder + handle for an in-memory ArbOS state.
@@ -43,7 +43,7 @@ impl ArbosHarness {
         );
         Self {
             state,
-            arbos_version: 30,
+            arbos_version: ARBOS_VERSION_30,
             chain_id: 412346,
             network_fee_account: Address::ZERO,
             infra_fee_account: Address::ZERO,

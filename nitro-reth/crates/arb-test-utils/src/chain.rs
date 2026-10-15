@@ -36,10 +36,7 @@ pub struct ChainFixture {
 impl ChainFixture {
     /// Bootstraps ArbOS, funds `accounts`, and files the lot.
     pub fn build(accounts: impl IntoIterator<Item = (Address, U256)>) -> Self {
-        let mut harness = ArbosHarness::new()
-            .with_arbos_version(ARBOS_VERSION_30)
-            .with_chain_id(CHAIN_ID)
-            .initialize();
+        let mut harness = ArbosHarness::new().with_chain_id(CHAIN_ID).initialize();
 
         // `ArbosHarness` builds its `State` with bundle updates on, so the
         // bootstrap writes sit in transitions until merged.
