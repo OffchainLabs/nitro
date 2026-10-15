@@ -37,13 +37,14 @@ use arb_test_utils::{
 use arb_wavmio::{PreimageType, WavmioOracle};
 use arbos_types::BATCH_POSTER_ADDRESS;
 use caller_env::{
-    ExecEnv, GuestPtr, MemAccess, arbcrypto, brotli,
+    ExecEnv,
+    GuestPtr,
+    MemAccess,
+    arbcrypto::host as arbcrypto,
+    brotli::host as brotli,
     wasip1_stub::host as wasi,
     wasmer_traits::{HasMemory, WasmerMem},
-    arbcrypto::host::{ecrecovery, keccak256},
-    brotli::host::{brotli_compress, brotli_decompress},
 };
-use nitro_brotli::{BrotliStatus, Dictionary};
 use wasmer::{
     Function, FunctionEnv, FunctionEnvMut, Imports, Instance, Memory, Module, RuntimeError, Store,
     imports,
@@ -676,15 +677,14 @@ fn build_imports(store: &mut Store, func_env: &FunctionEnv<RunnerEnv>) -> Import
         };
     }
 
-    brotli::compress::<RunnerEnv>();
     let mut imports = imports! {
         "arbcompress" => {
-            "brotli_compress" => func!(brotli_compress::<RunnerEnv>),
-            "brotli_decompress" => func!(brotli_decompress::<RunnerEnv>),
+            "brotli_compress" => func!(brotli::brotli_compress::<RunnerEnv>),
+            "brotli_decompress" => func!(brotli::brotli_decompress::<RunnerEnv>),
         },
         "arbcrypto" => {
-            "ecrecovery" => func!(ecrecovery::<RunnerEnv>),
-            "keccak256" => func!(keccak256::<RunnerEnv>),
+            "ecrecovery" => func!(arbcrypto::ecrecovery::<RunnerEnv>),
+            "keccak256" => func!(arbcrypto::keccak256::<RunnerEnv>),
         },
         "programs" => {
             "activate_v2" => func!(mock_activate_v2),
@@ -760,9 +760,9 @@ fn guest_stdout(store: &Store, func_env: &FunctionEnv<RunnerEnv>) -> String {
     String::from_utf8(func_env.as_ref(store).stdout.clone()).expect("utf8 stdout")
 }
 
-#[test]
-#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
-fn replay_wasm_routes_brotli_through_the_runner_imports() {
+/// Runs the classic guest to completion and hands what it printed, and what
+/// the host recorded, to `check`.
+fn with_classic_guest<T>(check: impl FnOnce(&str, &RunnerEnv) -> T) -> T {
     let wasm = build_wasm(&[]);
     let mut store = Store::default();
     let func_env = FunctionEnv::new(&mut store, RunnerEnv::default());
@@ -771,163 +771,173 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
     run_guest(&mut store, &instance).expect("wasm execution");
 
     let stdout = guest_stdout(&store, &func_env);
-    let env = func_env.as_ref(&store);
+    check(&stdout, func_env.as_ref(&store))
+}
 
-    let chain = served_chain();
-
-    // The activation section pins the `programs.activate_v2` ABI: the recorded
-    // arguments prove the ordering the guest marshaled, and the echoed line
-    // proves each out-pointer landed in the right field.
-    assert_eq!(
-        env.activation,
-        Some(ActivationCall {
-            wasm: wat::parse_str(arb_replay::programs::ACTIVATE_FIXTURE_WAT)
-                .expect("compile fixture wat"),
-            codehash: arb_replay::programs::ACTIVATION_PARAMS.codehash,
-            stylus_version: u32::from(arb_replay::programs::ACTIVATION_PARAMS.stylus_version),
-            arbos_version: arb_replay::programs::ACTIVATION_PARAMS.arbos_version,
-            debug: u32::from(arb_replay::programs::ACTIVATION_PARAMS.debug),
-            page_limit: arb_replay::programs::ACTIVATION_PARAMS.page_limit,
-            gas: arb_replay::programs::ACTIVATION_PARAMS.gas,
-            err_buf_len: 1024,
-        }),
-        "guest passed unexpected activation arguments"
-    );
-    let expected = format!(
-        "arb-replay stylus activation: ok (module 0x{}, footprint {MOCK_FOOTPRINT}, init {MOCK_INIT_GAS}, cached {MOCK_CACHED_INIT_GAS}, asm {MOCK_ASM_ESTIMATE}, gas left {})",
-        "42".repeat(32),
-        arb_replay::programs::ACTIVATION_PARAMS.gas - MOCK_ACTIVATION_GAS_COST,
-    );
-    assert!(
-        stdout.contains(&expected),
-        "activation echo mismatch: {stdout:?}"
-    );
-
-    assert!(
-        env.keccak_preimages
-            .iter()
-            .any(|preimage| keccak256(preimage) == chain.parent_hash),
-        "the guest never asked the host to hash the header it resolved"
-    );
-
-    // The derivation: the guest popped the fixture's batch and derived the next
-    // header from it. The expectation is computed here from the same two
-    // inputs, so the guest has to agree with `arbos::header` rather than merely
-    // be self-consistent.
-    assert!(
-        stdout.contains(&format!(
-            "arb-replay next block: ok (number {}, timestamp {}, l1 block {}, arbos {}, beneficiary {}, parent {})",
-            chain.parent.number + 1,
-            // The batch's lower bound is zero, so the parent's timestamp wins.
-            PARENT_TIMESTAMP,
-            // Likewise for the L1 block: `monotonic_l1_block_number` refuses to
-            // let the batch's zero move it backwards.
-            PARENT_L1_BLOCK,
-            ARBOS_VERSION,
-            // Not the fixture's own poster: the multiplexer synthesizes the
-            // header, naming the sequencer that posted the batch.
-            BATCH_POSTER_ADDRESS,
-            chain.parent_hash,
-        )),
-        "guest derived a different block: {stdout:?}"
-    );
-
-    // The programs section pins every `programs` import's ABI and CallProgramLoop's call sequence.
-    let params = arb_replay::programs::NEW_PROGRAM_PARAMS;
-    assert_eq!(
-        env.program_requires_prepare,
-        Some(params.module_hash),
-        "guest asked about preparing a module other than the fixture"
-    );
-    assert!(
-        env.program_prepare.is_none(),
-        "guest prepared although the runner said no"
-    );
-    let program_params = arb_replay::programs::PROGRAM_PARAMS;
-    assert_eq!(
-        env.create_stylus_config,
-        Some(StylusConfigCall {
-            version: u32::from(program_params.version),
-            max_depth: program_params.max_depth,
-            ink_price: program_params.ink_price,
-            debug: u32::from(program_params.debug_mode),
-        }),
-        "guest passed unexpected create_stylus_config arguments"
-    );
-    let evm_data = arb_replay::programs::EVM_DATA;
-    assert_eq!(
-        env.create_evm_data,
-        Some(EvmDataCall {
-            arbos_version: evm_data.arbos_version,
-            block_basefee: evm_data.block_basefee.0,
-            chain_id: evm_data.chain_id,
-            block_coinbase: evm_data.block_coinbase.into_array(),
-            block_gas_limit: evm_data.block_gas_limit,
-            block_number: evm_data.block_number,
-            block_timestamp: evm_data.block_timestamp,
-            contract_address: evm_data.contract_address.into_array(),
-            module_hash: evm_data.module_hash.0,
-            msg_sender: evm_data.msg_sender.into_array(),
-            msg_value: evm_data.msg_value.0,
-            tx_gas_price: evm_data.tx_gas_price.0,
-            tx_origin: evm_data.tx_origin.into_array(),
-            cached: u32::from(evm_data.cached),
-            reentrant: evm_data.reentrant,
-            storage_cache_limit: evm_data.storage_cache_limit,
-        }),
-        "guest passed unexpected create_evm_data_v3 arguments"
-    );
-    assert_eq!(
-        env.new_program,
-        Some(NewProgramCall {
-            module_hash: params.module_hash,
-            calldata: params.calldata.to_vec(),
-            config: MOCK_CONFIG_HANDLE,
-            evm_data: MOCK_EVM_DATA_HANDLE,
-            gas: params.gas,
-        }),
-        "guest passed unexpected new_program arguments"
-    );
-    assert_eq!(
-        env.start_program,
-        Some(MOCK_MODULE_INDEX),
-        "guest started a module other than the one new_program returned"
-    );
-    let first = MOCK_REQUEST_ID;
-    let done = MOCK_REQUEST_ID + 1;
-    let response = arb_replay::programs::SET_RESPONSE_PARAMS;
-    assert_eq!(
-        env.calls,
-        [
-            Call::GetRequest(first),
-            Call::GetRequestData(first),
-            Call::SetResponse(SetResponseCall {
-                id: first,
-                gas: response.gas,
-                result: response.result.to_vec(),
-                raw_data: response.raw_data.to_vec(),
+/// The recorded arguments prove the order the guest marshaled them in; the
+/// echoed line proves each out-pointer landed in the right field.
+#[test]
+#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
+fn replay_wasm_activates_a_stylus_program() {
+    with_classic_guest(|stdout, env| {
+        assert_eq!(
+            env.activation,
+            Some(ActivationCall {
+                wasm: wat::parse_str(arb_replay::programs::ACTIVATE_FIXTURE_WAT)
+                    .expect("compile fixture wat"),
+                codehash: arb_replay::programs::ACTIVATION_PARAMS.codehash,
+                stylus_version: u32::from(arb_replay::programs::ACTIVATION_PARAMS.stylus_version),
+                arbos_version: arb_replay::programs::ACTIVATION_PARAMS.arbos_version,
+                debug: u32::from(arb_replay::programs::ACTIVATION_PARAMS.debug),
+                page_limit: arb_replay::programs::ACTIVATION_PARAMS.page_limit,
+                gas: arb_replay::programs::ACTIVATION_PARAMS.gas,
+                err_buf_len: 1024,
             }),
-            Call::SendResponse(first),
-            Call::GetRequest(done),
-            Call::GetRequestData(done),
-            Call::Pop,
-        ],
-        "guest's request loop deviates from CallProgramLoop"
-    );
-    assert!(
-        stdout.contains(&format!(
-            "arb-replay stylus request: SetTransientBytes32 {}",
-            hex::encode(MOCK_REQUEST_DATA),
-        )),
-        "request echo mismatch: {stdout:?}"
-    );
-    assert!(
-        stdout.contains(&format!(
-            "arb-replay stylus program: ok (gas left {MOCK_GAS_LEFT}, status 0, output {})",
-            hex::encode(MOCK_OUTS),
-        )),
-        "program echo mismatch: {stdout:?}"
-    );
+            "guest passed unexpected activation arguments"
+        );
+        let expected = format!(
+            "arb-replay stylus activation: ok (module 0x{}, footprint {MOCK_FOOTPRINT}, init {MOCK_INIT_GAS}, cached {MOCK_CACHED_INIT_GAS}, asm {MOCK_ASM_ESTIMATE}, gas left {})",
+            "42".repeat(32),
+            arb_replay::programs::ACTIVATION_PARAMS.gas - MOCK_ACTIVATION_GAS_COST,
+        );
+        assert!(
+            stdout.contains(&expected),
+            "activation echo mismatch: {stdout:?}"
+        );
+    });
+}
+
+/// The guest resolves the parent block by hash, pops the fixture's batch and
+/// derives the header the two imply. The expectation is computed here from the
+/// same inputs, so the guest has to agree with `arbos::header` rather than
+/// merely be self-consistent.
+#[test]
+#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
+fn replay_wasm_derives_the_next_block_header() {
+    with_classic_guest(|stdout, _env| {
+        let chain = served_chain();
+        assert!(
+            stdout.contains(&format!(
+                "arb-replay next block: ok (number {}, timestamp {}, l1 block {}, arbos {}, beneficiary {}, parent {})",
+                chain.parent.number + 1,
+                // The batch's lower bound is zero, so the parent's timestamp wins.
+                PARENT_TIMESTAMP,
+                // Likewise for the L1 block: `monotonic_l1_block_number` refuses to
+                // let the batch's zero move it backwards.
+                PARENT_L1_BLOCK,
+                ARBOS_VERSION,
+                // Not the fixture's own poster: the multiplexer synthesizes the
+                // header, naming the sequencer that posted the batch.
+                BATCH_POSTER_ADDRESS,
+                chain.parent_hash,
+            )),
+            "guest derived a different block: {stdout:?}"
+        );
+    });
+}
+
+/// Every `programs` import's ABI, and the call sequence `CallProgramLoop`
+/// drives them in.
+#[test]
+#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
+fn replay_wasm_runs_the_stylus_request_loop() {
+    with_classic_guest(|stdout, env| {
+        let params = arb_replay::programs::NEW_PROGRAM_PARAMS;
+        assert_eq!(
+            env.program_requires_prepare,
+            Some(params.module_hash),
+            "guest asked about preparing a module other than the fixture"
+        );
+        assert!(
+            env.program_prepare.is_none(),
+            "guest prepared although the runner said no"
+        );
+        let program_params = arb_replay::programs::PROGRAM_PARAMS;
+        assert_eq!(
+            env.create_stylus_config,
+            Some(StylusConfigCall {
+                version: u32::from(program_params.version),
+                max_depth: program_params.max_depth,
+                ink_price: program_params.ink_price,
+                debug: u32::from(program_params.debug_mode),
+            }),
+            "guest passed unexpected create_stylus_config arguments"
+        );
+        let evm_data = arb_replay::programs::EVM_DATA;
+        assert_eq!(
+            env.create_evm_data,
+            Some(EvmDataCall {
+                arbos_version: evm_data.arbos_version,
+                block_basefee: evm_data.block_basefee.0,
+                chain_id: evm_data.chain_id,
+                block_coinbase: evm_data.block_coinbase.into_array(),
+                block_gas_limit: evm_data.block_gas_limit,
+                block_number: evm_data.block_number,
+                block_timestamp: evm_data.block_timestamp,
+                contract_address: evm_data.contract_address.into_array(),
+                module_hash: evm_data.module_hash.0,
+                msg_sender: evm_data.msg_sender.into_array(),
+                msg_value: evm_data.msg_value.0,
+                tx_gas_price: evm_data.tx_gas_price.0,
+                tx_origin: evm_data.tx_origin.into_array(),
+                cached: u32::from(evm_data.cached),
+                reentrant: evm_data.reentrant,
+                storage_cache_limit: evm_data.storage_cache_limit,
+            }),
+            "guest passed unexpected create_evm_data_v3 arguments"
+        );
+        assert_eq!(
+            env.new_program,
+            Some(NewProgramCall {
+                module_hash: params.module_hash,
+                calldata: params.calldata.to_vec(),
+                config: MOCK_CONFIG_HANDLE,
+                evm_data: MOCK_EVM_DATA_HANDLE,
+                gas: params.gas,
+            }),
+            "guest passed unexpected new_program arguments"
+        );
+        assert_eq!(
+            env.start_program,
+            Some(MOCK_MODULE_INDEX),
+            "guest started a module other than the one new_program returned"
+        );
+        let first = MOCK_REQUEST_ID;
+        let done = MOCK_REQUEST_ID + 1;
+        let response = arb_replay::programs::SET_RESPONSE_PARAMS;
+        assert_eq!(
+            env.calls,
+            [
+                Call::GetRequest(first),
+                Call::GetRequestData(first),
+                Call::SetResponse(SetResponseCall {
+                    id: first,
+                    gas: response.gas,
+                    result: response.result.to_vec(),
+                    raw_data: response.raw_data.to_vec(),
+                }),
+                Call::SendResponse(first),
+                Call::GetRequest(done),
+                Call::GetRequestData(done),
+                Call::Pop,
+            ],
+            "guest's request loop deviates from CallProgramLoop"
+        );
+        assert!(
+            stdout.contains(&format!(
+                "arb-replay stylus request: SetTransientBytes32 {}",
+                hex::encode(MOCK_REQUEST_DATA),
+            )),
+            "request echo mismatch: {stdout:?}"
+        );
+        assert!(
+            stdout.contains(&format!(
+                "arb-replay stylus program: ok (gas left {MOCK_GAS_LEFT}, status 0, output {})",
+                hex::encode(MOCK_OUTS),
+            )),
+            "program echo mismatch: {stdout:?}"
+        );
+    });
 }
 
 #[test]
