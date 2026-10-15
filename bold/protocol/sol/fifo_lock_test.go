@@ -18,6 +18,13 @@ func TestFIFOSequentialLocking(t *testing.T) {
 	var wg sync.WaitGroup
 	wg.Add(10)
 	require.True(t, f.Lock())
+	holdsLock := true
+	// Frees the parked workers if require.Eventually fails the test before the unlock below.
+	defer func() {
+		if holdsLock {
+			f.Unlock()
+		}
+	}()
 	for i := 0; i < 10; i++ {
 		a := i
 		go func() {
@@ -32,6 +39,7 @@ func TestFIFOSequentialLocking(t *testing.T) {
 		// The FIFO orders waiters by when they enqueue, not when they call Lock.
 		require.Eventually(t, func() bool { return len(f.waitQueue) == i+1 }, 10*time.Second, time.Millisecond)
 	}
+	holdsLock = false
 	f.Unlock()
 	wg.Wait()
 	require.Equal(t, []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}, output)
