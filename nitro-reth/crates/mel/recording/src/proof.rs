@@ -174,7 +174,7 @@ mod tests {
     use alloy_rlp::Decodable;
     use alloy_trie::{Nibbles, TrieAccount, proof::verify_proof};
     use arb_chain_state::TrieWalkError;
-    use mel0_chain_storage::{
+    use mel_chain_storage::{
         BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT,
         array_element_slot, slot, slot_to_u64,
         test_utils::{

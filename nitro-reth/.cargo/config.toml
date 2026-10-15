@@ -36,7 +36,7 @@ wasm-check = [
     "-p", "arb-evm",
     "-p", "arb-inbox",
     "-p", "arb-math",
-    "-p", "mel0-chain-storage",
+    "-p", "mel-chain-storage",
     "-p", "arb-replay",
     "-p", "arb-stylus",
     "-p", "arb-precompiles",
