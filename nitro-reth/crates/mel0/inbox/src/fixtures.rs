@@ -6,7 +6,7 @@ use alloy_primitives::{Address, U256, keccak256};
 use arbos_types::{
     L1_MESSAGE_TYPE_BATCH_POSTING_REPORT, L1IncomingMessage, parse_incoming_l1_message,
 };
-use mel0_chain_storage::test_utils::delayed_message_at;
+use mel_chain_storage::test_utils::delayed_message_at;
 
 /// Delayed message `seq_num`, reporting batch `batch_number` posted as `batch`.
 pub fn batch_posting_report(seq_num: u64, batch: &[u8], batch_number: u64) -> L1IncomingMessage {

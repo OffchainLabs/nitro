@@ -8,7 +8,7 @@ use alloy_primitives::B256;
 use arb_chain_state::PreimageResolver;
 use arb_inbox::backend::InboxBackend;
 use arbos_types::{L1IncomingMessage, parse_incoming_l1_message};
-use mel0_chain_storage::{MessageReadError, ParentChainState, delayed_message, sequencer_message};
+use mel_chain_storage::{MessageReadError, ParentChainState, delayed_message, sequencer_message};
 
 /// The inbox could not serve a read.
 #[derive(Debug, thiserror::Error)]
@@ -109,7 +109,7 @@ mod tests {
     use arb_da_provider::DaReaderRegistry;
     use arb_inbox::{DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE, mux::InboxMultiplexer};
     use arbos_types::{BATCH_POSTER_ADDRESS, get_data_stats, legacy_cost_for_stats};
-    use mel0_chain_storage::{
+    use mel_chain_storage::{
         ParentChainState,
         test_utils::{InboxFixture, MEL_CONFIG, batch_at, delayed_message_at},
     };

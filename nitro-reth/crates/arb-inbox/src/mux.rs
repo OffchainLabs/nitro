@@ -19,7 +19,7 @@ use crate::{
 /// Byte prefixing each batch segment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, TryFromPrimitive)]
 #[repr(u8)]
-enum BatchSegmentKind {
+pub(crate) enum BatchSegmentKind {
     L2Message = 0,
     L2MessageBrotli = 1,
     DelayedMessages = 2,
@@ -318,7 +318,7 @@ mod tests {
     use super::*;
     use crate::{
         DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE,
-        test_utils::{brotli_compress, frame, rlp_segments},
+        test_utils::{brotli_compress, frame, l2_segment, rlp_segments},
     };
 
     /// In-memory InboxBackend for testing.
@@ -374,12 +374,6 @@ mod tests {
         let mut payload = vec![0u8];
         payload.extend_from_slice(&brotli_compress(&rlp_segments(&refs)));
         frame(header, &payload)
-    }
-
-    fn l2_segment(msg: &[u8]) -> Vec<u8> {
-        let mut seg = vec![BatchSegmentKind::L2Message as u8];
-        seg.extend_from_slice(msg);
-        seg
     }
 
     fn delayed_segment() -> Vec<u8> {
