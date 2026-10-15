@@ -62,7 +62,7 @@ use tokio_stream::wrappers::UnboundedReceiverStream;
 use crate::{
     engine::{TreeSender, build_arb_engine_orchestrator},
     persistence::{PersistenceService, shutdown_persistence_worker},
-    state_root::StateRootComputers,
+    state_root::install_parallel_state_root,
 };
 
 static TREE_SENDER: OnceLock<TreeSender<ArbEngineTypes, ArbPrimitives>> = OnceLock::new();
@@ -308,7 +308,7 @@ impl ArbEngineLauncher {
 
         PersistenceService::new(ctx.provider_factory().clone()).spawn()?;
 
-        StateRootComputers::install(
+        install_parallel_state_root(
             ctx.provider_factory().clone(),
             changeset_cache.clone(),
             ctx.task_executor().clone(),

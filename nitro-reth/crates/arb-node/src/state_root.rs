@@ -16,59 +16,40 @@ use reth_trie_parallel::root::ParallelStateRoot;
 
 use crate::error::LauncherError;
 
-static STATE_ROOT_COMPUTERS: OnceLock<StateRootComputers> = OnceLock::new();
+static PARALLEL_STATE_ROOT: OnceLock<ParallelStateRootFn> = OnceLock::new();
 
-type StateRootFn = Box<
+type ParallelStateRootFn = Box<
     dyn Fn(Arc<TrieInputSorted>, TriePrefixSets) -> Result<(B256, TrieUpdates), LauncherError>
         + Send
         + Sync,
 >;
 
-pub struct StateRootComputers {
-    parallel: StateRootFn,
-}
-
-impl StateRootComputers {
-    pub fn install<N: ProviderNodeTypes>(
-        provider_factory: ProviderFactory<N>,
-        changeset_cache: ChangesetCache,
-        runtime: TaskExecutor,
-    ) -> eyre::Result<()> {
-        let computers = Self {
-            parallel: Self::parallel(provider_factory, changeset_cache, runtime),
-        };
-        STATE_ROOT_COMPUTERS
-            .set(computers)
-            .map_err(|_| eyre!("state root computers already initialized"))
-    }
-
-    fn parallel<N: ProviderNodeTypes>(
-        provider_factory: ProviderFactory<N>,
-        changeset_cache: ChangesetCache,
-        runtime: TaskExecutor,
-    ) -> StateRootFn {
-        Box::new(move |overlay, prefix_sets| {
-            let factory =
-                OverlayStateProviderFactory::new(provider_factory.clone(), changeset_cache.clone())
-                    .with_lazy_overlay(Some(anchored_overlay(overlay)));
-            ParallelStateRoot::new(factory, prefix_sets, runtime.clone())
-                .incremental_root_with_updates()
-                .map_err(LauncherError::from)
-        })
-    }
-
-    fn get() -> Result<&'static Self, LauncherError> {
-        STATE_ROOT_COMPUTERS
-            .get()
-            .ok_or(LauncherError::ParallelStateRootNotInitialized)
-    }
+pub fn install_parallel_state_root<N: ProviderNodeTypes>(
+    provider_factory: ProviderFactory<N>,
+    changeset_cache: ChangesetCache,
+    runtime: TaskExecutor,
+) -> eyre::Result<()> {
+    let compute: ParallelStateRootFn = Box::new(move |overlay, prefix_sets| {
+        let factory =
+            OverlayStateProviderFactory::new(provider_factory.clone(), changeset_cache.clone())
+                .with_lazy_overlay(Some(anchored_overlay(overlay)));
+        ParallelStateRoot::new(factory, prefix_sets, runtime.clone())
+            .incremental_root_with_updates()
+            .map_err(LauncherError::from)
+    });
+    PARALLEL_STATE_ROOT
+        .set(compute)
+        .map_err(|_| eyre!("parallel state root already initialized"))
 }
 
 pub fn compute_parallel_state_root(
     overlay: Arc<TrieInputSorted>,
     prefix_sets: TriePrefixSets,
 ) -> Result<(B256, TrieUpdates), LauncherError> {
-    (StateRootComputers::get()?.parallel)(overlay, prefix_sets)
+    let compute = PARALLEL_STATE_ROOT
+        .get()
+        .ok_or(LauncherError::ParallelStateRootNotInitialized)?;
+    compute(overlay, prefix_sets)
 }
 
 fn anchored_overlay(overlay: Arc<TrieInputSorted>) -> LazyOverlay {

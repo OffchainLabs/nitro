@@ -932,6 +932,8 @@ where
         )))
     }
 
+    /// Code of contracts deployed in blocks not yet written to the database. It goes in the cache
+    /// so calls into these contracts find their code, without adding it to the block's output.
     fn unflushed_contracts_prestate(&self, parent_hash: B256) -> CacheState {
         let head_state = self.in_memory_state.state_by_hash(parent_hash);
         let contracts = self
@@ -1404,9 +1406,6 @@ fn derive_header_info_from_state(
         .map_err(|e| BlockProducerError::Storage(e.to_string()))
 }
 
-/// Execute any scheduled txs (auto-redeems). After a SubmitRetryable or manual Redeem precompile
-/// call, the executor queues retry txs that must execute in the same block, immediately after the
-/// triggering tx; retries scheduled by a retry join the back of the queue.
 fn take_block_bundle(
     db: &mut State<StateProviderDatabase<&(dyn StateProvider + Send)>>,
     finalise_deleted: &FxHashSet<Address>,
@@ -1484,6 +1483,8 @@ fn take_block_bundle(
     Ok(bundle)
 }
 
+/// Runs the retry transactions queued by the previous transaction in the same block. Retries
+/// queued by a retry run after the ones already waiting.
 fn drain_scheduled_txs(
     executor: &mut ProducerExecutor<'_, '_, '_>,
     transactions: &mut Vec<ArbTransactionSigned>,
