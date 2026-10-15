@@ -81,7 +81,7 @@ func TestMelStandInReplaysTheCommittedEndState(t *testing.T) {
 	// hash: the guest must trap on it before writing anything.
 	short := melstandin.EndGlobalStateBytes(end)[:79]
 	shortHash := crypto.Keccak256Hash(short)
-	shortPayload := melstandin.Payload{TargetBlockHash: targetBlockHash, EndGlobalStateHash: shortHash}.Bytes()
+	shortPayload := melstandin.Payload{TargetParentChainBlockHash: targetBlockHash, EndGlobalStateHash: shortHash}.Bytes()
 	shortPayloadHash := crypto.Keccak256Hash(shortPayload)
 	trapped := load(shortPayloadHash, map[common.Hash][]byte{shortPayloadHash: shortPayload, shortHash: short})
 	run(trapped)

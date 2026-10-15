@@ -5,8 +5,8 @@
 // replay. TEMPORARY (NIT-5968): delete it together with
 // nitro-reth/bin/arb-replay/src/exit_early.rs once the real MEL driver lands.
 //
-//	served target block hash = keccak256(targetBlockHash ‖ keccak256(endGlobalState))   // 64-byte stand-in payload
-//	endGlobalState           = blockHash ‖ sendRoot ‖ batch ‖ posInBatch                // 32 + 32 + 8 + 8 bytes
+//	served target parent-chain block hash = keccak256(targetParentChainBlockHash ‖ keccak256(endGlobalState))   // 64-byte stand-in payload
+//	endGlobalState                        = blockHash ‖ sendRoot ‖ batch ‖ posInBatch                           // 32 + 32 + 8 + 8 bytes
 package melstandin
 
 import (
@@ -23,25 +23,25 @@ import (
 // PayloadLen is the length of a serialized Payload.
 const PayloadLen = 64
 
-// Payload is the preimage of the hash served as the target block hash.
+// Payload is the preimage of the hash served as the target parent-chain block hash.
 type Payload struct {
-	TargetBlockHash    common.Hash
-	EndGlobalStateHash common.Hash
+	TargetParentChainBlockHash common.Hash
+	EndGlobalStateHash         common.Hash
 }
 
 func (p Payload) Bytes() []byte {
-	return append(p.TargetBlockHash.Bytes(), p.EndGlobalStateHash.Bytes()...)
+	return append(p.TargetParentChainBlockHash.Bytes(), p.EndGlobalStateHash.Bytes()...)
 }
 
-// InjectEndState replaces *targetBlockHash with a hash that also commits to end, and adds the
-// keccak256 preimages replay needs to unwrap it to preimages. Call it once per entry.
-func InjectEndState(targetBlockHash *common.Hash, preimages daprovider.PreimagesMap, end validator.GoGlobalState) {
+// InjectEndState replaces *targetParentChainBlockHash with a hash that also commits to end, and
+// adds the keccak256 preimages replay needs to unwrap it to preimages. Call it once per entry.
+func InjectEndState(targetParentChainBlockHash *common.Hash, preimages daprovider.PreimagesMap, end validator.GoGlobalState) {
 	endGlobalState := EndGlobalStateBytes(end)
 	endGlobalStateHash := crypto.Keccak256Hash(endGlobalState)
-	payload := Payload{TargetBlockHash: *targetBlockHash, EndGlobalStateHash: endGlobalStateHash}.Bytes()
+	payload := Payload{TargetParentChainBlockHash: *targetParentChainBlockHash, EndGlobalStateHash: endGlobalStateHash}.Bytes()
 	payloadHash := crypto.Keccak256Hash(payload)
 
-	*targetBlockHash = payloadHash
+	*targetParentChainBlockHash = payloadHash
 	validator.CopyPreimagesInto(preimages, daprovider.PreimagesMap{
 		arbutil.Keccak256PreimageType: {
 			payloadHash:        payload,

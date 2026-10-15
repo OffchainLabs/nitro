@@ -75,9 +75,9 @@ struct Opts {
     last_block_hash: Option<String>,
     #[arg(long)]
     last_send_root: Option<String>,
-    /// Target block hash served through `GetParentChainInput` (MEL), 32-byte hex.
+    /// Target parent-chain block hash served through `GetParentChainInput` (MEL), 32-byte hex.
     #[arg(long)]
-    target_block_hash: Option<String>,
+    target_parent_chain_block_hash: Option<String>,
     /// MEL config address served through `GetParentChainInput`, 20-byte hex.
     #[arg(long)]
     mel_config_address: Option<String>,
@@ -180,10 +180,13 @@ fn main() -> Result<()> {
     let mut mach = initialize_machine(&opts)?;
 
     // Neither input is part of the machine hash; one left unset stays ABSENT, as under the Go host.
-    if opts.target_block_hash.is_some() {
+    if opts.target_parent_chain_block_hash.is_some() {
         mach.set_parent_chain_input(
-            ParentChainInput::TargetBlockHash,
-            decode_hex_arg(&opts.target_block_hash, "--target-block-hash")?,
+            ParentChainInput::TargetParentChainBlockHash,
+            decode_hex_arg(
+                &opts.target_parent_chain_block_hash,
+                "--target-parent-chain-block-hash",
+            )?,
         );
     }
     if opts.mel_config_address.is_some() {

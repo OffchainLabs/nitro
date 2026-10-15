@@ -41,8 +41,8 @@ func TestEndGlobalStateBytesFollowTheGlobalStateLayout(t *testing.T) {
 
 func TestPayloadBytesAreTheTwoHashesInOrder(t *testing.T) {
 	payload := Payload{
-		TargetBlockHash:    fixtureTargetBlockHash,
-		EndGlobalStateHash: crypto.Keccak256Hash(EndGlobalStateBytes(fixtureEnd)),
+		TargetParentChainBlockHash: fixtureTargetBlockHash,
+		EndGlobalStateHash:         crypto.Keccak256Hash(EndGlobalStateBytes(fixtureEnd)),
 	}
 	got := payload.Bytes()
 	want := append(fixtureTargetBlockHash.Bytes(), payload.EndGlobalStateHash.Bytes()...)
