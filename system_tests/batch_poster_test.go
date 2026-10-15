@@ -881,37 +881,33 @@ func TestBatchPosterAccessListHotReload(t *testing.T) {
 
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
 	builder.L2Info.GenerateAccount("User2")
-	builder.nodeConfig.BatchPoster.PollInterval = time.Hour // we call MaybePostSequencerBatch manually
-	// A one-hour MaxDelay keeps the loop from posting before StopAndWait. StopAndWait canceling
-	// a post mid-send strands its nonce, because the stopped DataPoster never resends it.
-	builder.nodeConfig.BatchPoster.MaxDelay = time.Hour
+	builder.nodeConfig.BatchPoster.PollInterval = time.Millisecond
 	cleanup := builder.Build(t)
 	defer cleanup()
-	builder.L2.ConsensusNode.BatchPoster.StopAndWait() // stop the loop so the flag flip lands between batches
-	builder.nodeConfig.BatchPoster.MaxDelay = 0
-	builder.L2.ConsensusConfigFetcher.Set(builder.nodeConfig)
 
+	// The batch poster loop keeps running and posts on its own. Each phase looks up the batch
+	// holding its own transfer, so a batch built before the flag flip is never the one checked.
 	postBatchTx := func(phase string) *types.Transaction {
 		t.Helper()
-		heightBefore, err := builder.L1.Client.BlockNumber(ctx)
+		_, receipt := builder.L2.TransferBalance(t, "Owner", "User2", common.Big1, builder.L2Info)
+		msgIdx := arbutil.MessageIndex(receipt.BlockNumber.Uint64())
+		batchNum := waitForFindInboxBatch(t, builder.L2.ConsensusNode, msgIdx, 30*time.Second, 100*time.Millisecond)
+		parentBlock, err := builder.L2.ConsensusNode.GetParentChainDataSource().GetBatchParentChainBlock(batchNum)
 		Require(t, err)
-		batchCountBefore := GetBatchCount(t, builder)
-		builder.L2.TransferBalance(t, "Owner", "User2", common.Big1, builder.L2Info)
-		_, err = builder.L2.ConsensusNode.BatchPoster.MaybePostSequencerBatch(ctx)
+		seqInbox, err := arbnode.NewSequencerInbox(builder.L1.Client, builder.addresses.SequencerInbox, int64(parentBlock)) // #nosec G115
 		Require(t, err)
-		pollUntil(t, ctx, 30*time.Second, 100*time.Millisecond, phase+": batch landed on L1", func() bool {
-			return GetBatchCount(t, builder) > batchCountBefore
-		})
-		heightAfter, err := builder.L1.Client.BlockNumber(ctx)
+		block := new(big.Int).SetUint64(parentBlock)
+		batches, err := seqInbox.LookupBatchesInRange(ctx, block, block)
 		Require(t, err)
-		seqInbox, err := arbnode.NewSequencerInbox(builder.L1.Client, builder.addresses.SequencerInbox, int64(heightBefore)) // #nosec G115
-		Require(t, err)
-		batches, err := seqInbox.LookupBatchesInRange(ctx, new(big.Int).SetUint64(heightBefore), new(big.Int).SetUint64(heightAfter))
-		Require(t, err)
-		require.NotZero(t, len(batches), "%s: no batches found between L1 blocks %d and %d", phase, heightBefore, heightAfter)
-		tx, err := arbutil.GetLogTransaction(ctx, builder.L1.Client, batches[len(batches)-1].RawLog)
-		Require(t, err)
-		return tx
+		for _, batch := range batches {
+			if batch.SequenceNumber == batchNum {
+				tx, err := arbutil.GetLogTransaction(ctx, builder.L1.Client, batch.RawLog)
+				Require(t, err)
+				return tx
+			}
+		}
+		t.Fatalf("%s: batch %d not found in L1 block %d", phase, batchNum, parentBlock)
+		return nil
 	}
 
 	tx := postBatchTx("use-access-lists on")
