@@ -1,6 +1,8 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
+use crate::{mux::BatchSegmentKind, sequencer_message::BROTLI_HEADER_BYTE};
+
 pub fn brotli_compress(raw: &[u8]) -> Vec<u8> {
     nitro_brotli::compress(raw, 9, 22, nitro_brotli::Dictionary::Empty)
         .expect("brotli fixture compress")
@@ -28,7 +30,7 @@ pub fn rlp_segments(segments: &[&[u8]]) -> Vec<u8> {
 
 /// An `L2Message` segment: the kind byte followed by the message bytes.
 pub fn l2_segment(msg: &[u8]) -> Vec<u8> {
-    let mut seg = vec![crate::mux::BatchSegmentKind::L2Message as u8];
+    let mut seg = vec![BatchSegmentKind::L2Message as u8];
     seg.extend_from_slice(msg);
     seg
 }
@@ -39,7 +41,8 @@ pub fn l2_segment(msg: &[u8]) -> Vec<u8> {
 /// This is the whole wire format a sequencer produces: the 40-byte bounds
 /// header, the brotli encoding byte, then brotli over the RLP segment list.
 pub fn l2_message_batch(msg: &[u8]) -> Vec<u8> {
-    let mut payload = vec![0u8]; // brotli encoding
+    // The same byte the decoder dispatches on, so a fixture cannot drift from it.
+    let mut payload = vec![BROTLI_HEADER_BYTE];
     payload.extend_from_slice(&brotli_compress(&rlp_segments(&[&l2_segment(msg)])));
     frame([0, u64::MAX, 0, u64::MAX, 0], &payload)
 }
