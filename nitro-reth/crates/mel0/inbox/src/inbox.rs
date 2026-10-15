@@ -111,17 +111,17 @@ mod tests {
     use arbos_types::{BATCH_POSTER_ADDRESS, get_data_stats, legacy_cost_for_stats};
     use mel0_chain_storage::{
         ParentChainState,
-        test_utils::{InboxFixture, MEL_CONFIG, batch_at},
+        test_utils::{InboxFixture, MEL_CONFIG, batch_at, delayed_message_at},
     };
 
     use super::*;
-    use crate::fixtures::{batch_posting_report, delayed_message, l2_batch};
+    use crate::fixtures::{batch_posting_report, l2_batch};
 
     /// Delayed 0 and 1, batch 0 reading both, delayed 2 reporting batch 0, batch 1.
     fn inbox() -> InboxFixture {
         let mut inbox = InboxFixture::default();
         for i in 0..2 {
-            inbox.push_delayed_message(delayed_message(i).serialize());
+            inbox.push_delayed_message(delayed_message_at(i));
         }
         inbox.push_batch(batch_at(0, 2));
         inbox.push_delayed_message(batch_posting_report(2, &inbox.batches[0], 0).serialize());
@@ -214,7 +214,7 @@ mod tests {
     #[tokio::test]
     async fn inbox_multiplexer_pops_through_mel0_inbox() {
         let mut inbox = InboxFixture::default();
-        inbox.push_delayed_message(delayed_message(0).serialize());
+        inbox.push_delayed_message(delayed_message_at(0));
         inbox.push_batch(l2_batch(b"hello l2", 1));
         let state = reader(&inbox);
         let da = DaReaderRegistry::new();

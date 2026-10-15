@@ -2,28 +2,11 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Messages to fill an `InboxFixture` with.
 
-use alloy_primitives::{Address, B256, U256, keccak256};
+use alloy_primitives::{Address, U256, keccak256};
 use arbos_types::{
-    L1_MESSAGE_TYPE_BATCH_POSTING_REPORT, L1_MESSAGE_TYPE_L2_MESSAGE, L1IncomingMessage,
-    L1IncomingMessageHeader,
+    L1_MESSAGE_TYPE_BATCH_POSTING_REPORT, L1IncomingMessage, parse_incoming_l1_message,
 };
-
-/// Delayed message `seq_num`, every field distinct per message.
-pub fn delayed_message(seq_num: u64) -> L1IncomingMessage {
-    L1IncomingMessage {
-        header: L1IncomingMessageHeader {
-            kind: L1_MESSAGE_TYPE_L2_MESSAGE,
-            poster: Address::repeat_byte(0x11),
-            block_number: 0x2222 + seq_num,
-            timestamp: 0x3333 + seq_num,
-            request_id: Some(B256::from(U256::from(seq_num))),
-            l1_base_fee: Some(U256::from(0x4444 + seq_num)),
-        },
-        l2_msg: vec![seq_num as u8, 0xde, 0xad].into(),
-        legacy_batch_gas_cost: None,
-        batch_data_stats: None,
-    }
-}
+use mel0_chain_storage::test_utils::delayed_message_at;
 
 /// Delayed message `seq_num`, reporting batch `batch_number` posted as `batch`.
 pub fn batch_posting_report(seq_num: u64, batch: &[u8], batch_number: u64) -> L1IncomingMessage {
@@ -32,7 +15,7 @@ pub fn batch_posting_report(seq_num: u64, batch: &[u8], batch_number: u64) -> L1
     l2_msg.extend_from_slice(keccak256(batch).as_slice());
     l2_msg.extend_from_slice(&U256::from(batch_number).to_be_bytes::<32>());
     l2_msg.extend_from_slice(&U256::from(0x7777).to_be_bytes::<32>());
-    let mut report = delayed_message(seq_num);
+    let mut report = parse_incoming_l1_message(&delayed_message_at(seq_num)).expect("parses");
     report.header.kind = L1_MESSAGE_TYPE_BATCH_POSTING_REPORT;
     report.l2_msg = l2_msg.into();
     report
