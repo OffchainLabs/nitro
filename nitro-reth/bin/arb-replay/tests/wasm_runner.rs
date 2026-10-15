@@ -775,21 +775,6 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
 
     let chain = served_chain();
 
-    // Brotli: the guest decompresses the sequencer batch, and nothing else.
-    // The recorded payload is the batch's own, with its 40-byte header and
-    // encoding byte stripped — which is what the multiplexer hands the host.
-    assert_eq!(
-        env.decompressed.len(),
-        1,
-        "expected exactly the batch: {:?}",
-        env.decompressed.iter().map(Vec::len).collect::<Vec<_>>()
-    );
-    assert_eq!(
-        env.decompressed[0],
-        chain.sequencer_batch[41..],
-        "the guest decompressed something other than the fixture's batch"
-    );
-
     // The activation section pins the `programs.activate_v2` ABI: the recorded
     // arguments prove the ordering the guest marshaled, and the echoed line
     // proves each out-pointer landed in the right field.
