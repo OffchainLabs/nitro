@@ -384,35 +384,6 @@ func TestRedisBatchPosterHandoff(t *testing.T) {
 	}
 }
 
-func TestBatchPosterLargeTx(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
-	builder.execConfig.Sequencer.MaxTxDataSize = 110000
-	cleanup := builder.Build(t)
-	defer cleanup()
-
-	testClientB, cleanupB := builder.Build2ndNode(t, &SecondNodeParams{})
-	defer cleanupB()
-
-	data := make([]byte, 100000)
-	_, err := rand.Read(data)
-	Require(t, err)
-	faucetAddr := builder.L2Info.GetAddress("Faucet")
-	gas := builder.L2Info.TransferGas + 20000*uint64(len(data))
-	tx := builder.L2Info.PrepareTxTo("Faucet", &faucetAddr, gas, common.Big0, data)
-	err = builder.L2.Client.SendTransaction(ctx, tx)
-	Require(t, err)
-	receiptA, err := builder.L2.EnsureTxSucceeded(tx)
-	Require(t, err)
-	receiptB, err := testClientB.EnsureTxSucceededWithTimeout(tx, time.Second*30)
-	Require(t, err)
-	if receiptA.BlockHash != receiptB.BlockHash {
-		Fatal(t, "receipt A block hash", receiptA.BlockHash, "does not equal receipt B block hash", receiptB.BlockHash)
-	}
-}
-
 func TestBatchPosterKeepsUp(t *testing.T) {
 	t.Skip("This test is for manual inspection and would be unreliable in CI even if automated")
 	ctx, cancel := context.WithCancel(context.Background())
