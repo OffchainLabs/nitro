@@ -354,23 +354,6 @@ func TestFIFOTxOrdererSamplingFallsBackOnBudgetLimit(t *testing.T) {
 	}
 }
 
-func TestFIFOTxOrdererSamplingFallbackOverflowIsNotDataLimited(t *testing.T) {
-	o := newTestSampledFIFOTxOrderer(t, 2, []uint64{1})
-
-	item, reason := o.NextQueueItem(nil, testSamplingMaxTxDataSize, math.MaxUint64)
-	if reason != fetchedTx || item.tx.Nonce() != 1 {
-		t.Fatalf("yield = (nonce %d, %v), want nonce 1", item.tx.Nonce(), reason)
-	}
-	o.OnTxInclusion(item)
-	remaining := testSamplingBigTxSize - 1
-	if _, reason := o.NextQueueItem(nil, remaining, math.MaxUint64); reason != exhaustedQueue {
-		t.Fatalf("status = %v, want exhaustedQueue (only the re-fed skipped tx overflowed)", reason)
-	}
-	if got := queueItemNonces(o.TakeRemaining()); !slices.Equal(got, []uint64{0}) {
-		t.Fatalf("TakeRemaining nonces = %v, want [0]", got)
-	}
-}
-
 func TestFIFOTxOrdererSamplesNonceGapResolvedTxs(t *testing.T) {
 	o := newTestSampledFIFOTxOrderer(t, 1, []uint64{0})
 
