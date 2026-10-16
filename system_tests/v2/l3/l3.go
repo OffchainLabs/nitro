@@ -10,11 +10,16 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
+var l2UserBalance = big.NewInt(1e18)
+
 var l3Tests = []systest.Scenario{
-	systest.Test(testRunSimpleL3, systest.WithL1(), systest.WithL3(), systest.WithL3Follower()),
+	systest.Test(testRunSimpleL3, systest.WithL1(), systest.WithGenesisAccount("User", l2UserBalance),
+		systest.WithL3(), systest.WithL3Follower()),
 }
 
 func testRunSimpleL3(env *systest.Env) {
+	env.EqualBig(l2UserBalance, env.L2.BalanceAt(env.L2.Info.GetAddress("User")), "L2 User balance")
+
 	env.L3.Info.GenerateAccount("User2")
 	user2 := env.L3.Info.GetAddress("User2")
 	amount := big.NewInt(1e12)

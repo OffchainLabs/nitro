@@ -509,9 +509,9 @@ func WithMultiNode(opts ...FollowerOption) TestOption {
 }
 
 // WithL3 builds an L3 sequencer (env.L3) whose parent chain is the L2, and funds
-// RollupOwner, Sequencer, Validator, and User in env.L2.Info. L3 nodes never
-// validate and skip the L2 config overrides. Requires WithL1, WithMultiNode, or
-// WithStakingValidation.
+// whichever of RollupOwner, Sequencer, Validator, and User env.L2.Info lacks. L3
+// nodes never validate and skip the L2 config overrides. Requires WithL1,
+// WithMultiNode, or WithStakingValidation.
 func WithL3() TestOption {
 	return func(b *builder) {
 		if b.l3 {

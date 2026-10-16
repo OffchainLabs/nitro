@@ -68,15 +68,17 @@ func buildL3(t *testing.T, ctx context.Context, spec Spec, o overrides, env *Env
 	return cleanup
 }
 
-// fundL3ParentAccounts funds the accounts the L3 rollup deploy and the L3 nodes
-// sign with on the L2, from the L2's Faucet.
+// fundL3ParentAccounts creates on the L2 each account the L3 rollup deploy and
+// the L3 nodes sign with, funded from the Faucet. An account the scenario
+// already declared keeps its genesis balance.
 func fundL3ParentAccounts(l2 *L2Handle) {
 	l2.e.t.Helper()
 	var txs []*types.Transaction
 	for _, name := range defaultL1Accounts {
-		if !l2.Info.HasAccount(name) {
-			l2.Info.GenerateAccount(name)
+		if l2.Info.HasAccount(name) {
+			continue
 		}
+		l2.Info.GenerateAccount(name)
 		txs = append(txs, l2.Info.PrepareTx("Faucet", name, l2.Info.TransferGas, big.NewInt(math.MaxInt64), nil))
 	}
 	l2.SendWaitTestTransactions(txs)
