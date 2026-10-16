@@ -15,7 +15,7 @@ import (
 
 // stubBuild records the build and the overrides it got.
 func stubBuild(order *[]string, got *overrides) buildFunc {
-	return func(ctx context.Context, env *Env, ov overrides) func() {
+	return func(_ context.Context, _ *Env, ov overrides) func() {
 		*order = append(*order, "build")
 		*got = ov
 		return func() { *order = append(*order, "nodes") }
@@ -205,7 +205,7 @@ func TestPreBuildHungStopFailsOnlyThatScenario(t *testing.T) {
 	if rt.errCount() != 1 {
 		t.Fatalf("want 1 error from the hung stop, got %d: %v", rt.errCount(), rt.errors)
 	}
-	if msg := rt.errors[0]; !strings.Contains(msg, `"X"`) || !strings.Contains(msg, "hangInStop") || !strings.Contains(msg, "pre-build servers are leaked") {
+	if msg := rt.errors[0]; !strings.Contains(msg, `"X"`) || !strings.Contains(msg, "hangInStop") || !strings.Contains(msg, "build-time servers are leaked") {
 		t.Errorf("error must name the scenario, the leaked servers, and the stuck stack, got %q", msg)
 	}
 	if teardownAbandoned.Load() {
@@ -323,5 +323,18 @@ func TestPreBuildStopsRunAfterUnboundedNodeCleanupPanics(t *testing.T) {
 	}
 	if rt.errCount() != 1 || !strings.Contains(rt.errors[0], "node cleanup") {
 		t.Errorf("want only the panic's error, got %v", rt.errors)
+	}
+}
+
+func TestPreBuildContextEndsWithoutAnyCleanup(t *testing.T) {
+	var ctx context.Context
+	server := NewPreBuild(func(s *PreBuildEnv) int {
+		ctx = s.T.Context()
+		return 0
+	})
+	rt := &recordingT{}
+	runOneWith(rt, preBuildItem(func(*Env) {}, WithPreBuild(server)), nodesBuild(func() {}))
+	if ctx.Err() == nil {
+		t.Fatal("a pre-build that registered no cleanup kept a live T.Context() after teardown")
 	}
 }

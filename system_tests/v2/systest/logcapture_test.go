@@ -207,7 +207,7 @@ func TestLogCaptureAttributionUnderPool(t *testing.T) {
 
 	t.Run("pool", func(t *testing.T) {
 		runPool(t, 4, items, func(t *testing.T, item scheduledTest) {
-			runOneWith(t, item, func(ctx context.Context, env *Env, _ overrides) func() {
+			runOneWith(t, item, func(_ context.Context, _ *Env, _ overrides) func() {
 				return func() {}
 			})
 		})

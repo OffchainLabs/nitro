@@ -101,8 +101,8 @@ func runPreBuilds(t testing.TB, ctx context.Context, spec Spec, ov overrides) ov
 	return ov
 }
 
-// preBuildT holds a run's pre-build cleanups, including those that helpers
-// register through T, for teardown to run under its bound.
+// preBuildT holds the cleanups a run registers before its nodes start, through
+// PreBuildEnv.T or env.Cleanup, for teardown to run after the nodes stop.
 type preBuildT struct {
 	testing.TB
 	name   string
@@ -123,6 +123,12 @@ func newPreBuildT(t testing.TB, name string) *preBuildT {
 }
 
 func (p *preBuildT) Context() context.Context { return p.ctx }
+
+func (p *preBuildT) pending() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.cleanups) > 0
+}
 
 // Cleanup runs fn at once if the cleanups have already run, rather than leak
 // what fn releases.
@@ -157,9 +163,9 @@ func (p *preBuildT) runCleanups() {
 		switch {
 		case r == nil:
 		case p.late.Load():
-			log.Printf("systest: %q: pre-build cleanup panicked after teardown stopped waiting: %v\n%s", p.name, r, debug.Stack())
+			log.Printf("systest: %q: build-time cleanup panicked after teardown stopped waiting: %v\n%s", p.name, r, debug.Stack())
 		default:
-			p.Errorf("pre-build cleanup for %q panicked: %v\n%s", p.name, r, debug.Stack())
+			p.Errorf("build-time cleanup for %q panicked: %v\n%s", p.name, r, debug.Stack())
 		}
 	}()
 	fn()

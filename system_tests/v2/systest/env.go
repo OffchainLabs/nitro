@@ -33,7 +33,7 @@ import (
 // newEnv seeds the runtime Env for a node build.
 func newEnv(t testing.TB, ctx context.Context, spec Spec) *Env {
 	ctx, cancel := context.WithCancel(ctx)
-	return &Env{t: t, Ctx: ctx, cancel: cancel, Spec: spec}
+	return &Env{t: t, Ctx: ctx, cancel: cancel, Spec: spec, afterNodes: newPreBuildT(t, spec.Name)}
 }
 
 // Env is the runtime handle passed to a Scenario. A failed assertion ends only
@@ -87,6 +87,16 @@ type Env struct {
 
 	cleanups    []func()
 	cleanupsRan bool
+	// building is set while the runner builds the nodes. Cleanup then registers on
+	// afterNodes, whose cleanups run once the nodes have stopped.
+	building   bool
+	afterNodes *preBuildT
+}
+
+func (e *Env) setBuilding(b bool) {
+	e.asyncMu.Lock()
+	defer e.asyncMu.Unlock()
+	e.building = b
 }
 
 func (e *Env) Require(err error, msgAndArgs ...any) {
@@ -591,10 +601,13 @@ func suppressedAtShutdown(ctx context.Context, err error) bool {
 		(errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
 }
 
-// Cleanup registers fn to run after the scenario and its post-hooks return,
-// whether the scenario passed or failed. Cleanups run in reverse order of
-// registration, before teardown cancels Ctx and stops the nodes. Ctx is live
-// unless a failure or the time limit canceled it.
+// Cleanup registers fn to run at teardown, whether the scenario passed or failed,
+// last registered first. One registered while the nodes build, from a follower's
+// config mutator, runs after the nodes stop, because a node may use what fn stops.
+// The Env's assertions and Ctx no longer work by then. One registered once the
+// nodes are up runs after the scenario and its post-hooks return, before teardown
+// cancels Ctx and stops the nodes. Ctx is live then unless a failure or the time
+// limit canceled it. What follows applies to that kind only.
 //
 // Goroutines from Go and an unwaited Group are still running during cleanup.
 // A goroutine that uses what fn closes has to tolerate the close, because Go
@@ -609,6 +622,11 @@ func suppressedAtShutdown(ctx context.Context, err error) bool {
 // scenario and leaks its nodes. The older cleanups run only if that one returns.
 func (e *Env) Cleanup(fn func()) {
 	e.asyncMu.Lock()
+	if e.building {
+		e.asyncMu.Unlock()
+		e.afterNodes.Cleanup(fn)
+		return
+	}
 	if !e.cleanupsRan {
 		e.cleanups = append(e.cleanups, fn)
 		e.asyncMu.Unlock()
