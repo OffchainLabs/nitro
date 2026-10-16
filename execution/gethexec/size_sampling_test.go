@@ -24,19 +24,16 @@ func TestSizeSamplingExponentFollowsStreakAndCap(t *testing.T) {
 		name         string
 		streak       uint
 		maxExponent  uint
-		graceBlocks  uint
 		wantExponent uint
 	}{
-		{name: "no streak disables sampling", streak: 0, maxExponent: 10, graceBlocks: 0, wantExponent: 0},
-		{name: "max exponent 0 disables sampling", streak: 5, maxExponent: 0, graceBlocks: 0, wantExponent: 0},
-		{name: "streak below the cap sets k=streak", streak: 1, maxExponent: 10, graceBlocks: 0, wantExponent: 1},
-		{name: "streak above the cap uses the cap", streak: 5, maxExponent: 2, graceBlocks: 0, wantExponent: 2},
-		{name: "streak within the grace blocks disables sampling", streak: 1, maxExponent: 10, graceBlocks: 1, wantExponent: 0},
-		{name: "grace blocks are subtracted from k", streak: 3, maxExponent: 10, graceBlocks: 1, wantExponent: 2},
+		{name: "no streak disables sampling", streak: 0, maxExponent: 10, wantExponent: 0},
+		{name: "max exponent 0 disables sampling", streak: 5, maxExponent: 0, wantExponent: 0},
+		{name: "streak below the cap sets k=streak", streak: 1, maxExponent: 10, wantExponent: 1},
+		{name: "streak above the cap uses the cap", streak: 5, maxExponent: 2, wantExponent: 2},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			config := FIFOConfig{SizeSamplingMaxExponent: tt.maxExponent, SizeSamplingGraceBlocks: tt.graceBlocks}
+			config := FIFOConfig{SizeSamplingMaxExponent: tt.maxExponent}
 			s := newSizeSampling(config, testSamplingMaxTxDataSize, tt.streak)
 			if s.exponent != tt.wantExponent {
 				t.Fatalf("exponent = %d, want %d", s.exponent, tt.wantExponent)

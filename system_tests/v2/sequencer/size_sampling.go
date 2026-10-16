@@ -23,7 +23,6 @@ const (
 var withSizeSampling = systest.WithExecConfigOverride(func(c *gethexec.Config) {
 	c.Sequencer.MaxTxDataSize = sizeSamplingMaxTxDataSize
 	c.Sequencer.FIFO.SizeSamplingMaxExponent = 10
-	c.Sequencer.FIFO.SizeSamplingGraceBlocks = 0
 	c.Sequencer.FIFO.SizeSamplingMinTxSize = sizeSamplingMinTxSize
 })
 
