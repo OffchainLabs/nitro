@@ -6,6 +6,7 @@ package systest
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"math/big"
 	"slices"
@@ -37,17 +38,33 @@ import (
 
 // defaultL1Accounts are funded at L1 genesis: RollupOwner deploys the rollup,
 // Sequencer is batch poster + data signer, User drives the delayed inbox.
-// Validator stakes in the staking-validation topology.
+// Validator is the first staking node's account.
 var defaultL1Accounts = []string{"RollupOwner", "Sequencer", "Validator", "User"}
 
-// l1AccountsFor adds Validator2, the Safe's second owner, in the Safe modes.
+// l1AccountsFor adds an account for each staking node past the first, and
+// Validator2, the Safe's second owner, in the Safe modes.
 func l1AccountsFor(spec Spec) []string {
+	accounts := spec.stakers
 	switch spec.FastConfirm {
-	case FastConfirmSafe, FastConfirmSafeWithoutQuorum:
-		return append(slices.Clone(defaultL1Accounts), "Validator2")
-	default:
-		return defaultL1Accounts
+	case FastConfirmSafe:
+		accounts++ // the Safe's second staker
+	case FastConfirmSafeWithoutQuorum:
+		accounts = max(accounts, 2)
 	}
+	out := slices.Clone(defaultL1Accounts)
+	for i := 1; i < accounts; i++ {
+		out = append(out, stakerAccount(i))
+	}
+	return out
+}
+
+// stakerAccount names the parent-chain account the staking node at index i posts
+// from, counting the sequencer first and then followers in WithFollower order.
+func stakerAccount(i int) string {
+	if i == 0 {
+		return "Validator"
+	}
+	return fmt.Sprintf("Validator%d", i+1)
 }
 
 const (
@@ -97,6 +114,11 @@ func buildL1L2Node(t *testing.T, ctx context.Context, e *Env, overrides override
 	if l1.fork >= forks.Amsterdam && cfg.Node.BatchPoster.ParentChainEip7623 == "auto" {
 		cfg.Node.BatchPoster.ParentChainEip7623 = "yes"
 	}
+	var validatorTxOpts *bind.TransactOpts
+	if overrides.Sequencer.stakes {
+		opts := l1.info.GetDefaultTransactOpts(stakerAccount(0), ctx)
+		validatorTxOpts = &opts
+	}
 	l2Info := newL2Info(t, chainConfig, overrides.InitData)
 	l2Handle := &L2Handle{
 		ChainHandle:   ChainHandle{Info: l2Info, e: e, name: "l2"},
@@ -105,7 +127,7 @@ func buildL1L2Node(t *testing.T, ctx context.Context, e *Env, overrides override
 			t: t, ctx: ctx,
 			nodeCfg: cfg.Node, execCfg: cfg.Exec, stackCfg: cfg.Stack, chainCfg: chainConfig, arbOSInit: spec.arbOSInit,
 			initData: l2Info.ArbInitData, initMsg: initMsg, l1Client: l1.client, addresses: addresses,
-			posterTxOpts: seqTxOpts, dataSigner: dataSigner, blobReader: l1.blobReader, wasmRoot: wasmModuleRoot,
+			validatorTxOpts: validatorTxOpts, posterTxOpts: seqTxOpts, dataSigner: dataSigner, blobReader: l1.blobReader, wasmRoot: wasmModuleRoot,
 		},
 	}
 	bootNode(l2Handle)

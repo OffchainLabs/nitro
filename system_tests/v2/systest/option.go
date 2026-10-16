@@ -586,24 +586,15 @@ func WithChainTipBlockRecorder() TestOption {
 	}
 }
 
-// WithStakingValidation builds an L1 + sequencer L2 plus a follower L2 (env.L2Followers) that
-// runs block validation and a staker. Requires wasm machines. Panics if combined
-// with WithFollower or WithMultiNode, because it builds its own follower.
+// WithStakingValidation adds a staking follower. Use WithFollower(Stakes()).
 func WithStakingValidation() TestOption {
-	return func(b *builder) {
-		if b.staking {
-			panic("systest: WithStakingValidation applied twice")
-		}
-		b.staking = true
-		b.followers = append(b.followers, nodeSpec{validates: true})
-		b.postHooks = append(b.postHooks, verifyStaked)
-	}
+	return WithFollower(Stakes())
 }
 
 // WithFastConfirmation makes the staking follower's own validator the rollup's
 // AnyTrustFastConfirmer and puts the confirmation period out of reach. Only
-// fast confirmation can then advance the confirmed assertion. Requires
-// WithStakingValidation.
+// fast confirmation can then advance the confirmed assertion. Requires a
+// staking node.
 func WithFastConfirmation() TestOption {
 	return func(b *builder) {
 		setFastConfirm(b, FastConfirmValidator, "WithFastConfirmation")
@@ -612,7 +603,7 @@ func WithFastConfirmation() TestOption {
 
 // WithSafeFastConfirmation points the rollup's AnyTrustFastConfirmer at a Safe
 // that both staking followers' validators own, so neither confirms alone. This
-// option builds the second follower. Requires WithStakingValidation.
+// option builds the second follower. Requires a staking node.
 func WithSafeFastConfirmation() TestOption {
 	return func(b *builder) {
 		setFastConfirm(b, FastConfirmSafe, "WithSafeFastConfirmation")
@@ -621,8 +612,8 @@ func WithSafeFastConfirmation() TestOption {
 
 // WithSafeFastConfirmationWithoutQuorum deploys the same Safe as
 // WithSafeFastConfirmation but starts only the first staker. The threshold then
-// stays out of reach for as long as a scenario watches. Requires
-// WithStakingValidation.
+// stays out of reach for as long as a scenario watches. Requires a staking
+// node.
 func WithSafeFastConfirmationWithoutQuorum() TestOption {
 	return func(b *builder) {
 		setFastConfirm(b, FastConfirmSafeWithoutQuorum, "WithSafeFastConfirmationWithoutQuorum")

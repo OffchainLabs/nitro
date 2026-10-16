@@ -78,7 +78,7 @@ func coordinatorURL(name string) string { return "http://" + name + ".invalid" }
 // coordinatorMembers names the nodes behind the coordinator, in priority order.
 func coordinatorMembers(spec Spec, ov overrides) []string {
 	members := []string{"l2"}
-	for _, fp := range followersFor(spec, ov.Followers) {
+	for _, fp := range followersFor(spec, ov) {
 		if fp.spec.sequences {
 			members = append(members, fp.name)
 		}
