@@ -146,7 +146,7 @@ func TestL2HandleFeedURLWithoutFeedOutputFails(t *testing.T) {
 	}
 }
 
-// arbSysAPI answers every eth_call with the word ArbSys.arbOSVersion returns on ArbOS 51.
+// arbSysAPI answers every eth_call as ArbSys.arbOSVersion does on ArbOS 51.
 type arbSysAPI struct{}
 
 func (arbSysAPI) Call(ctx context.Context, args json.RawMessage, blk *rpc.BlockNumberOrHash) (hexutil.Bytes, error) {

@@ -166,10 +166,9 @@ func (e *Env) Fail(msgAndArgs ...any) {
 	e.guarded(func() { require.Fail(e.t, "scenario failed", msgAndArgs...) })
 }
 
-// RevertedWith fails the scenario unless err is a node's revert of a call, an
-// estimate, or a send whose reason is exactly reason. An empty reason requires the
-// bare "execution reverted", which a node also answers for revert data it can't
-// decode. A mined revert has no reason, so check it with Reverts.
+// RevertedWith fails the scenario unless err reads exactly "execution reverted: "
+// plus reason, or the bare "execution reverted" when reason is empty. A node also
+// answers bare for revert data it can't decode. Check a mined revert with Reverts.
 func (e *Env) RevertedWith(err error, reason string, msgAndArgs ...any) {
 	e.t.Helper()
 	want := vm.ErrExecutionReverted.Error()

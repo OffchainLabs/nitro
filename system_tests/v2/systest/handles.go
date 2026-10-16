@@ -141,8 +141,8 @@ func (c *ChainHandle) SendAll(txs []*types.Transaction) []*types.Receipt {
 }
 
 // TrySend sends tx and returns the node's answer without waiting for inclusion.
-// When the node refuses tx, TrySend rolls the sender's next nonce in Info back to
-// tx's nonce, unless a later send already took the next one or tx may still land.
+// When the node refuses tx, TrySend gives tx's nonce back to the sender in Info,
+// unless a later tx already took the next nonce or tx may still land.
 func (c *ChainHandle) TrySend(tx *types.Transaction) error {
 	err := c.Client.SendTransaction(c.e.Ctx, tx)
 	var answered rpc.Error
@@ -152,8 +152,8 @@ func (c *ChainHandle) TrySend(tx *types.Transaction) error {
 	return err
 }
 
-// mayStillLand reports whether a node's answer to a send leaves tx able to land:
-// the sequencer's queue timed out, or the tx pool already holds tx.
+// mayStillLand reports whether tx can still land after the node refused it,
+// because the sequencer's queue timed out or the tx pool already holds tx.
 func mayStillLand(err error) bool {
 	msg := err.Error()
 	return msg == context.DeadlineExceeded.Error() || msg == txpool.ErrAlreadyKnown.Error()
@@ -407,9 +407,8 @@ func (h *L2Handle) Config() NodeConfig {
 // arbSysVersionOffset is what ArbSys adds to the ArbOS version it reports.
 const arbSysVersionOffset = 55
 
-// ArbOSVersion reads the chain's current ArbOS version through ArbSys, which
-// every execution client serves. env.ArbOSVersion() is the version the chain
-// started on.
+// ArbOSVersion reads the chain's current ArbOS version through ArbSys, which every
+// execution client serves. env.ArbOSVersion is the version the chain started on.
 func (h *L2Handle) ArbOSVersion() uint64 {
 	h.e.t.Helper()
 	version, err := Bind(h, precompilesgen.NewArbSys, types.ArbSysAddress).ArbOSVersion(h.CallOpts())
