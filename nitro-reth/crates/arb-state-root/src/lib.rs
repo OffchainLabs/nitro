@@ -372,4 +372,27 @@ mod tests {
 
         assert_root(before, post, after);
     }
+
+    #[test]
+    fn a_new_account_splits_the_existing_leaf() {
+        let before = StateFixture::build([AccountFixture::with_storage(addr(0xaa), [])]);
+        let after = StateFixture::build([
+            AccountFixture::with_storage(addr(0xaa), []),
+            AccountFixture::with_storage(addr(0xbb), []),
+        ]);
+
+        let post = HashedPostState {
+            accounts: B256Map::from_iter([(
+                keccak256(addr(0xbb)),
+                Some(Account {
+                    nonce: 1,
+                    balance: U256::ZERO,
+                    bytecode_hash: None,
+                }),
+            )]),
+            storages: B256Map::default(),
+        };
+
+        assert_root(before, post, after);
+    }
 }
