@@ -121,11 +121,12 @@ type txOrdererSequencer interface {
 
 type fifoTxOrderer struct {
 	txOrdererConfig
-	seq          txOrdererSequencer
-	pollInterval time.Duration
-	sampling     sizeSampling
-	started      bool
-	fetcher      fixedTxFetcher
+	seq                 txOrdererSequencer
+	pollInterval        time.Duration
+	sampling            sizeSampling
+	started             bool
+	fetcher             fixedTxFetcher
+	previouslyExhausted bool
 }
 
 var _ txOrderer = (*fifoTxOrderer)(nil)
@@ -160,8 +161,14 @@ func (o *fifoTxOrderer) NextQueueItem(statedb *state.StateDB, remainingBlockSize
 			}
 		case exhaustedQueue, blockSizeLimitReached:
 			if skipped, ok := o.sampling.fallback(); ok {
+				o.previouslyExhausted = status == exhaustedQueue
 				o.fetcher.items = append(o.fetcher.items, skipped...)
 				continue
+			}
+			// A size limit hit only by the re-fed skipped txs must not count as a data-limited
+			// block. Otherwise the sampling keeps feeding its own streak and loops on itself.
+			if o.previouslyExhausted {
+				status = exhaustedQueue
 			}
 		}
 		return item, status
