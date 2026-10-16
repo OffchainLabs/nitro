@@ -86,7 +86,7 @@ fn decode_dynamic_bytes(out: &alloy_primitives::Bytes) -> Vec<u8> {
 
 #[test]
 fn lookup_unregistered_address_reverts() {
-    // gas_check converts PrecompileError::Other to a reverted output at ArbOS >= 11.
+    // gas_check converts a propagated revert to a reverted output at ArbOS >= 11.
     let addr: Address = address!("00000000000000000000000000000000000000bb");
     let run = PrecompileTest::new().arbos_version(30).arbos_state().call(
         arbaddresstable,

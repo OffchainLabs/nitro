@@ -233,8 +233,8 @@ where
     F: Fn(PrecompileInput<'_>) -> ArbPrecompileResult + Send + Sync + 'static,
 {
     DynPrecompile::new_stateful(PrecompileId::custom(name), move |input| {
-        let reservoir = input.reservoir;
-        into_revm_result(handler(input), reservoir)
+        let (gas_limit, reservoir) = (input.gas, input.reservoir);
+        into_revm_result(handler(input), gas_limit, reservoir)
     })
 }
 

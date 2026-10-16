@@ -94,11 +94,20 @@ impl From<StorageError> for ArbPrecompileError {
     }
 }
 
-/// Lowers a handler result to revm's: an `Err` `Revert` or `OutOfGas` halts
-/// the frame consuming all gas, and `Fatal` aborts the block. `reservoir` is
-/// passed through untouched since Arbitrum precompiles spend no state gas.
-pub fn into_revm_result(result: ArbPrecompileResult, reservoir: u64) -> PrecompileResult {
+/// Lowers a handler result to revm's: an `Err` `Revert` or `OutOfGas`, or an
+/// output spending more than `gas_limit`, halts the frame consuming all gas,
+/// and `Fatal` aborts the block. `reservoir` is passed through untouched since
+/// Arbitrum precompiles spend no state gas.
+pub fn into_revm_result(
+    result: ArbPrecompileResult,
+    gas_limit: u64,
+    reservoir: u64,
+) -> PrecompileResult {
     match result {
+        // revm charges nothing for an output over its limit.
+        Ok(output) if output.status.is_success_or_revert() && output.gas_used > gas_limit => {
+            Ok(PrecompileOutput::halt(PrecompileHalt::OutOfGas, reservoir))
+        }
         Ok(output) => Ok(PrecompileOutput {
             reservoir,
             ..output

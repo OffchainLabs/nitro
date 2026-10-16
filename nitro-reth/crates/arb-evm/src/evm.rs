@@ -1881,8 +1881,7 @@ where
         // Check for Stylus WASM programs (active at ArbOS v31+).
         let arbos_version = self.ctx.block.arbos_version;
         if arbos_version >= arb_chainspec::arbos_version::ARBOS_VERSION_STYLUS {
-            // Callers load the bytecode (and resolve EIP-7702 delegation)
-            // into known_bytecode before dispatch.
+            // Callers load the callee's code into known_bytecode before dispatch.
             let bytecode = inputs.known_bytecode.1.original_bytes();
             if arb_stylus::is_stylus_runnable(&bytecode) {
                 return Ok(Some(execute_stylus_program(
