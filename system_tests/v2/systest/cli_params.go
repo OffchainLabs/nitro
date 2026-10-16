@@ -54,7 +54,7 @@ func registerFlags(fs *flag.FlagSet) cliFlags {
 
 		flaky: fs.Bool("systest.flaky", false, "run only quarantined tests (name contains Flaky), which are skipped otherwise"),
 
-		dryRun: fs.Bool("systest.dry-run", false, "print each scheduled run with its weight, settings, and skip reason, then exit without running"),
+		dryRun: fs.Bool("systest.dry-run", false, "print each scheduled run with its weight, nodes, settings, and skip reason, then exit without running"),
 
 		testTimeout: fs.Duration("systest.test-timeout", defaultTestTimeout, fmt.Sprintf("time limit for each scenario, to stop a hang (0 = none, which also lifts the %v teardown bound). Keep it at least %v below go test's -timeout so a hang fails one test instead of the whole binary", teardownTimeout, teardownMargin())),
 	}
@@ -178,7 +178,7 @@ func baseCapacity() int {
 
 func printDryRun(items []scheduledTest) {
 	w := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(w, "NAME\tWEIGHT\tARBOS\tSTATE\tDB\tVALIDATOR\tCATEGORY\tNOTE")
+	fmt.Fprintln(w, "NAME\tWEIGHT\tNODES\tARBOS\tSTATE\tDB\tVALIDATOR\tCATEGORY\tNOTE")
 	for _, it := range items {
 		note := ""
 		if it.SkipReason != "" {
@@ -186,12 +186,54 @@ func printDryRun(items []scheduledTest) {
 		} else if it.Spec.Exclusive {
 			note = "exclusive"
 		}
-		fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			it.Spec.Name, it.Spec.Weight, dashIfNone(it.Spec.ArbOSVersion),
+		fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			it.Spec.Name, it.Spec.Weight, nodesColumn(it), dashIfNone(it.Spec.ArbOSVersion),
 			dashIfNone(it.Spec.StateScheme), dashIfNone(it.Spec.DBEngine), dashIfNone(it.Spec.validator),
 			it.Spec.Category, note)
 	}
 	w.Flush()
+}
+
+// nodesColumn lists the nodes a run builds, declared or implied, such as
+// "l1 seq(validates) follower(stakes)".
+func nodesColumn(it scheduledTest) string {
+	var nodes []string
+	if it.Spec.Topology != TopologyL2Only {
+		nodes = append(nodes, "l1")
+	}
+	var seqRoles []string
+	if it.Spec.Validate {
+		seqRoles = append(seqRoles, "validates")
+	}
+	nodes = append(nodes, "seq"+roleSuffix(seqRoles))
+	for _, fp := range followersFor(it.Spec, it.overrides.Followers) {
+		var roles []string
+		switch {
+		case it.Spec.FollowerExec != "":
+			roles = append(roles, "external")
+		case it.Spec.Topology == TopologyStakingValidation:
+			roles = append(roles, "stakes")
+		default:
+			if fp.spec.validates {
+				roles = append(roles, "validates")
+			}
+			if fp.spec.sequences {
+				roles = append(roles, "sequences")
+			}
+			if fp.spec.execClientOnly {
+				roles = append(roles, "exec-client-only")
+			}
+		}
+		nodes = append(nodes, "follower"+roleSuffix(roles))
+	}
+	return strings.Join(nodes, " ")
+}
+
+func roleSuffix(roles []string) string {
+	if len(roles) == 0 {
+		return ""
+	}
+	return "(" + strings.Join(roles, ",") + ")"
 }
 
 func dashIfNone[T any](o containers.Option[T]) string {
