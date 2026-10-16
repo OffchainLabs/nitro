@@ -18,19 +18,16 @@ import (
 type TransactionPublisher interface {
 	PublishAuctionResolutionTransaction(ctx context.Context, tx *types.Transaction) error
 	PublishExpressLaneTransaction(ctx context.Context, msg *timeboost.ExpressLaneSubmission) error
+	// ServesTransactionSync reports whether PublishTransactionSync answers eth_sendRawTransactionSync;
+	// when it does not, geth submits the tx and waits for the block locally.
+	ServesTransactionSync() bool
+	PublishTransactionSync(ctx context.Context, tx *types.Transaction, timeout time.Duration) (map[string]interface{}, error)
 	PublishTransaction(ctx context.Context, tx *types.Transaction, options *arbitrum_types.ConditionalOptions) error
 	CheckHealth(ctx context.Context) error
 	Initialize(context.Context) error
 	Start(context.Context) error
 	StopAndWait()
 	Started() bool
-}
-
-// SyncTransactionPublisher is a TransactionPublisher that can answer eth_sendRawTransactionSync
-// itself instead of the node waiting for the block.
-type SyncTransactionPublisher interface {
-	ServesTransactionSync() bool
-	PublishTransactionSync(ctx context.Context, tx *types.Transaction, timeout time.Duration) (map[string]interface{}, error)
 }
 
 type ArbInterface struct {
@@ -58,11 +55,10 @@ var _ arbitrum.SyncTxPublisher = (*ArbInterface)(nil)
 
 // PublishTransactionSync implements arbitrum.SyncTxPublisher.
 func (a *ArbInterface) PublishTransactionSync(ctx context.Context, tx *types.Transaction, timeout time.Duration) (map[string]interface{}, bool, error) {
-	publisher, ok := a.txPublisher.(SyncTransactionPublisher)
-	if !ok || !publisher.ServesTransactionSync() {
+	if !a.txPublisher.ServesTransactionSync() {
 		return nil, false, nil
 	}
-	receipt, err := publisher.PublishTransactionSync(ctx, tx, timeout)
+	receipt, err := a.txPublisher.PublishTransactionSync(ctx, tx, timeout)
 	return receipt, true, err
 }
 

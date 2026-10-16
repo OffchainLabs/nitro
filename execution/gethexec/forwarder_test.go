@@ -122,12 +122,17 @@ func TestArbInterface_PublishTransactionSync_ServesOnlyWhenForwardingSyncCalls(t
 }
 
 func TestArbInterface_PublishTransactionSync_LeavesNonForwardersToTheLocalWait(t *testing.T) {
-	arbInterface, err := NewArbInterface(nil, NewTxDropper())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, served, err := arbInterface.PublishTransactionSync(context.Background(), testTransaction(), time.Second); served || err != nil {
-		t.Fatalf("got served %v, err %v; want the call left to the default handler", served, err)
+	for _, publisher := range []TransactionPublisher{NewTxDropper(), &Sequencer{}} {
+		t.Run(fmt.Sprintf("%T", publisher), func(t *testing.T) {
+			// No blockchain: a precheck would panic, so this also shows none runs.
+			arbInterface, err := NewArbInterface(nil, NewTxPreChecker(publisher, nil, nil, nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, served, err := arbInterface.PublishTransactionSync(context.Background(), testTransaction(), time.Second); served || err != nil {
+				t.Fatalf("got served %v, err %v; want the call left to the default handler", served, err)
+			}
+		})
 	}
 }
 
