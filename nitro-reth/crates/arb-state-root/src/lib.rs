@@ -107,7 +107,7 @@ fn reveal_account<R: PreimageResolver>(
     let target = TrieRoot::State {
         root: parent_state_root,
     };
-    reveal(trie, resolver, &target, Nibbles::unpack(account))?;
+    reveal_path(trie, resolver, &target, Nibbles::unpack(account))?;
 
     let Some(leaf) = trie.get_account_value(&account) else {
         return Ok(EMPTY_ROOT_HASH);
@@ -140,7 +140,7 @@ fn apply_storage<R: PreimageResolver>(
             ..Default::default()
         })?;
     } else {
-        reveal(trie, resolver, &target, Nibbles::new())?;
+        reveal_path(trie, resolver, &target, Nibbles::new())?;
     }
 
     for (slot, value) in &storage.storage {
@@ -202,7 +202,7 @@ fn with_reveal<R: PreimageResolver, T>(
         if last == Some(path) {
             return Err(StateRootError::RevealMadeNoProgress { path });
         }
-        reveal(trie, resolver, target, path)?;
+        reveal_path(trie, resolver, target, path)?;
         last = Some(path);
     }
 }
@@ -220,7 +220,7 @@ fn blinded_path(err: &SparseStateTrieError) -> Option<Nibbles> {
     }
 }
 
-fn reveal<R: PreimageResolver>(
+fn reveal_path<R: PreimageResolver>(
     trie: &mut SparseStateTrie,
     resolver: &R,
     target: &TrieRoot,
