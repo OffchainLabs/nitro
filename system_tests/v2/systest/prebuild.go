@@ -58,15 +58,20 @@ type PreBuildEnv struct {
 }
 
 // NodeConfig mutates the consensus config of every L2 node in this run, after
-// the WithNodeConfigOverride mutators. Unlike those, f may close over what
-// start created.
-func (s *PreBuildEnv) NodeConfig(f func(*arbnode.Config)) { s.ov.Node = append(s.ov.Node, f) }
+// the WithNodeConfig hooks. Unlike those, f may close over what start created.
+func (s *PreBuildEnv) NodeConfig(f func(*arbnode.Config)) {
+	s.ov.NodeConfig = append(s.ov.NodeConfig, func(c *NodeConfig, _ *Env) { f(c.Node) })
+}
 
 // ExecConfig mutates the execution config. Same contract as NodeConfig.
-func (s *PreBuildEnv) ExecConfig(f func(*gethexec.Config)) { s.ov.Exec = append(s.ov.Exec, f) }
+func (s *PreBuildEnv) ExecConfig(f func(*gethexec.Config)) {
+	s.ov.NodeConfig = append(s.ov.NodeConfig, func(c *NodeConfig, _ *Env) { f(c.Exec) })
+}
 
 // StackConfig mutates the geth stack config. Same contract as NodeConfig.
-func (s *PreBuildEnv) StackConfig(f func(*node.Config)) { s.ov.Stack = append(s.ov.Stack, f) }
+func (s *PreBuildEnv) StackConfig(f func(*node.Config)) {
+	s.ov.NodeConfig = append(s.ov.NodeConfig, func(c *NodeConfig, _ *Env) { f(c.Stack) })
+}
 
 // preBuilder is a *PreBuild with its result type erased. One test can hold
 // pre-builds of different types.
@@ -81,7 +86,7 @@ func runPreBuilds(t testing.TB, ctx context.Context, spec Spec, ov overrides) ov
 	if len(ov.preBuilds) == 0 {
 		return ov
 	}
-	ov.Node, ov.Exec, ov.Stack = slices.Clip(ov.Node), slices.Clip(ov.Exec), slices.Clip(ov.Stack)
+	ov.NodeConfig = slices.Clip(ov.NodeConfig)
 	ov.preBuilt = make(map[any]any, len(ov.preBuilds))
 	s := &PreBuildEnv{T: t, Ctx: ctx, Spec: spec, ov: &ov}
 	defer func() {

@@ -97,38 +97,35 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 	if fp.spec.sequences {
 		baseNodeConfig = arbnode.ConfigDefaultL1Test()
 	}
-	nodeConfig, _, execCfg, stackCfg := seedConfigs(t, spec, overrides, baseNodeConfig)
-	if fp.spec.sequences {
-		// The sequencer's batch poster already signs with the same L1 key.
-		nodeConfig.BatchPoster.Enable = false
-	} else {
-		// ForwardingTarget "null" makes sends to a non-sequencing follower fail loudly instead of
-		// silently forking the chain.
-		execCfg.Sequencer.Enable = false
-	}
-
-	for _, f := range fp.spec.exec {
-		f(execCfg, env)
-	}
-	if fp.spec.validates {
-		mustEnableValidation(t, spec.validator.Unwrap(), execCfg, nodeConfig, spec.ChainTipRecorder, "follower validation requires wasm machines")
-	}
+	cfg := configureNode(t, env, spec, overrides, fp.spec, baseNodeConfig, func(c *NodeConfig) {
+		if fp.spec.sequences {
+			// The sequencer's batch poster already signs with the same L1 key.
+			c.Node.BatchPoster.Enable = false
+		} else {
+			// ForwardingTarget "null" makes sends to a non-sequencing follower fail loudly instead of
+			// silently forking the chain.
+			c.Exec.Sequencer.Enable = false
+		}
+		if fp.spec.validates {
+			mustEnableValidation(t, spec.validator.Unwrap(), c, spec.ChainTipRecorder, "follower validation requires wasm machines")
+		}
+		if fp.stakes {
+			c.Node.Staker.Enable = true
+			c.Node.Staker.Strategy = fp.strategy
+			tuneBoldStakerForSimulatedL1(c.Node, spec.FastConfirm != FastConfirmOff, fp.name)
+		}
+	}, func(c *NodeConfig) {
+		if fp.spec.validates {
+			mustCheckValidation(t, c, spec.ChainTipRecorder)
+		}
+		if fp.spec.sequences && overrides.coordinator != nil {
+			overrides.coordinator.join(env, c.Node, fp.name)
+		}
+	})
 	var validatorTxOpts *bind.TransactOpts
 	if fp.stakes {
-		nodeConfig.Staker.Enable = true
-		nodeConfig.Staker.Strategy = fp.strategy
-		tuneBoldStakerForSimulatedL1(nodeConfig, spec.FastConfirm != FastConfirmOff, fp.name)
 		opts := parentInfo.GetDefaultTransactOpts(fp.validatorAccount, ctx)
 		validatorTxOpts = &opts
-	}
-	for _, f := range fp.spec.node {
-		f(nodeConfig, env)
-	}
-	if fp.spec.sequences && overrides.coordinator != nil {
-		overrides.coordinator.join(env, nodeConfig, fp.name)
-	}
-	for _, f := range fp.spec.stack {
-		f(stackCfg, env)
 	}
 
 	seqTxOpts, dataSigner := sequencerCredentials(ctx, parentInfo)
@@ -136,7 +133,7 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 		ChainHandle: ChainHandle{Info: seq.Info, e: env, name: fp.name},
 		boot: &nodeBoot{
 			t: t, ctx: ctx,
-			nodeCfg: nodeConfig, execCfg: execCfg, stackCfg: stackCfg, chainCfg: seq.boot.chainCfg, arbOSInit: seq.boot.arbOSInit,
+			nodeCfg: cfg.Node, execCfg: cfg.Exec, stackCfg: cfg.Stack, chainCfg: seq.boot.chainCfg, arbOSInit: seq.boot.arbOSInit,
 			initData: seq.boot.initData, initMsg: seq.boot.initMsg, l1Client: seq.boot.l1Client, addresses: seq.boot.addresses,
 			validatorTxOpts: validatorTxOpts, posterTxOpts: seqTxOpts, dataSigner: dataSigner,
 			blobReader: seq.boot.blobReader, wasmRoot: seq.boot.wasmRoot, execClientOnly: fp.spec.execClientOnly,
@@ -193,13 +190,16 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 		t.Fatalf("systest: genesis mismatch: sequencer %s, external follower %s; the follower chain spec no longer reproduces the harness genesis", seqGenesis.Hash(), followerGenesis.Hash())
 	}
 
-	nodeConfig, chainConfig, execCfg, stackCfg := seedConfigs(t, spec, overrides, arbnode.ConfigDefaultL1NonSequencerTest())
-	applyRPCFlag(execCfg, nodeConfig, stackCfg)
-	nodeConfig.ExecutionRPCClient.URL = reth.httpURL
-	// The sequencer's feed carries its block hash per message; the follower's
-	// consensus verifies each digest against it and fatals on mismatch.
-	nodeConfig.Feed.Input = broadcastclient.DefaultTestConfig
-	nodeConfig.Feed.Input.URL = []string{env.L2.FeedURL()}
+	chainConfig := chainConfigFor(spec, overrides)
+	cfg := configureNode(t, env, spec, overrides, nodeSpec{}, arbnode.ConfigDefaultL1NonSequencerTest(), func(*NodeConfig) {}, func(c *NodeConfig) {
+		applyRPCFlag(c.Exec, c.Node, c.Stack)
+		c.Node.ExecutionRPCClient.URL = reth.httpURL
+		// The sequencer's feed carries its block hash per message; the follower's
+		// consensus verifies each digest against it and fatals on mismatch.
+		c.Node.Feed.Input = broadcastclient.DefaultTestConfig
+		c.Node.Feed.Input.URL = []string{env.L2.FeedURL()}
+	})
+	nodeConfig, stackCfg := cfg.Node, cfg.Stack
 
 	stack, err := node.New(stackCfg)
 	if err != nil {

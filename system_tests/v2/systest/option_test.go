@@ -372,7 +372,7 @@ func TestWithMultiNodeDeclaresEachFollower(t *testing.T) {
 		t.Fatalf("got %d cells, want 1", len(out))
 	}
 	fs := out[0].overrides.Followers
-	if len(fs) != 2 || len(fs[0].node) != 1 || len(fs[0].stack) != 0 || len(fs[1].stack) != 1 {
+	if len(fs) != 2 || len(fs[0].config) != 1 || len(fs[1].config) != 1 {
 		t.Fatalf("followers not carried in declaration order: %+v", fs)
 	}
 }
@@ -437,7 +437,7 @@ func TestWithL3FollowerReachesOverrides(t *testing.T) {
 	if !out[0].Spec.L3 {
 		t.Fatal("WithL3 must reach Spec.L3")
 	}
-	if fs := out[0].overrides.L3Followers; len(fs) != 1 || len(fs[0].node) != 1 {
+	if fs := out[0].overrides.L3Followers; len(fs) != 1 || len(fs[0].config) != 1 {
 		t.Fatalf("L3 followers not carried: %+v", fs)
 	}
 	if len(out[0].overrides.Followers) != 0 {

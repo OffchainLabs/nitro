@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/johannesboyne/gofakes3"
+
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
@@ -44,15 +46,14 @@ import (
 	"github.com/offchainlabs/nitro/util/testhelpers/env"
 	testflag "github.com/offchainlabs/nitro/util/testhelpers/flag"
 	"github.com/offchainlabs/nitro/validator/server_common"
+	"github.com/offchainlabs/nitro/wsbroadcastserver"
 )
 
-// overrides bundles escape-hatch mutators applied to default configs before
-// the L2 node is built. Populated by WithExecConfigOverride etc. and carried
-// schedule→buildNode. Each slice runs in registration order.
+// overrides bundles the mutators and node specs carried schedule→buildNode. Each
+// slice runs in registration order.
 type overrides struct {
-	Node         []func(*arbnode.Config)
-	Exec         []func(*gethexec.Config)
-	Stack        []func(*node.Config)
+	NodeConfig   []func(*NodeConfig, *Env)
+	Sequencer    nodeSpec
 	InitData     []func(*arbtest.BlockchainTestInfo)
 	ChainConfig  []func(*params.ChainConfig)
 	RollupConfig []func(*rollupgen.Config)
@@ -94,21 +95,20 @@ func buildTopology(t *testing.T, ctx context.Context, spec Spec, overrides overr
 func buildL2Node(t *testing.T, ctx context.Context, spec Spec, overrides overrides) (*Env, func()) {
 	t.Helper()
 
-	nodeConfig, chainConfig, execCfg, stackCfg := seedConfigs(t, spec, overrides, arbnode.ConfigDefaultL2Test())
-	addressFilter := newAddressFilter(t, spec, execCfg)
-
 	e := newEnv(t, ctx, spec)
 	e.preBuilt = overrides.preBuilt
 	rb := rollbackGuard{e: e}
 	defer rb.run()
 
+	chainConfig := chainConfigFor(spec, overrides)
+	cfg, addressFilter := configureSequencer(t, e, spec, overrides, arbnode.ConfigDefaultL2Test())
 	l2Info := newL2Info(t, chainConfig, overrides.InitData)
 	h := &L2Handle{
 		ChainHandle:   ChainHandle{Info: l2Info, e: e, name: "l2"},
 		addressFilter: addressFilter,
 		boot: &nodeBoot{
 			t: t, ctx: ctx,
-			nodeCfg: nodeConfig, execCfg: execCfg, stackCfg: stackCfg, chainCfg: chainConfig, arbOSInit: spec.arbOSInit,
+			nodeCfg: cfg.Node, execCfg: cfg.Exec, stackCfg: cfg.Stack, chainCfg: chainConfig, arbOSInit: spec.arbOSInit,
 			initData: l2Info.ArbInitData, wasmRoot: latestWasmModuleRoot(t),
 		},
 	}
@@ -215,16 +215,59 @@ func stackConfigForSpec(t *testing.T, spec Spec) *node.Config {
 	return cfg
 }
 
-func seedConfigs(t *testing.T, spec Spec, o overrides, defaultNodeConfig *arbnode.Config) (*arbnode.Config, *params.ChainConfig, *gethexec.Config, *node.Config) {
-	nodeConfig := cloneConfig(defaultNodeConfig)
+// chainConfigFor returns the L2 chain config with the test's chain-config overrides applied.
+func chainConfigFor(spec Spec, o overrides) *params.ChainConfig {
 	chainConfig := chainConfigForSpec(spec)
 	for _, f := range o.ChainConfig {
 		f(chainConfig)
 	}
-	execCfg := defaultExecConfig(t, spec.StateScheme)
-	stackCfg := stackConfigForSpec(t, spec)
-	applyOverrides(o, nodeConfig, execCfg, stackCfg)
-	return nodeConfig, chainConfig, execCfg, stackCfg
+	return chainConfig
+}
+
+// configureNode builds one node's config: defaults on base, roles, every
+// WithNodeConfig hook, the node's own Config hooks, then afterHooks, which sees their result.
+func configureNode(t *testing.T, e *Env, spec Spec, o overrides, ns nodeSpec, base *arbnode.Config, roles, afterHooks func(*NodeConfig)) *NodeConfig {
+	t.Helper()
+	c := &NodeConfig{Node: cloneConfig(base), Exec: defaultExecConfig(t, spec.StateScheme), Stack: stackConfigForSpec(t, spec)}
+	roles(c)
+	for _, f := range o.NodeConfig {
+		f(c, e)
+	}
+	for _, f := range ns.config {
+		f(c, e)
+	}
+	afterHooks(c)
+	return c
+}
+
+// configureSequencer builds env.L2's config with the roles spec gives it.
+func configureSequencer(t *testing.T, e *Env, spec Spec, o overrides, base *arbnode.Config) (*NodeConfig, gofakes3.Backend) {
+	t.Helper()
+	var addressFilter gofakes3.Backend
+	var checkAddressFilter func(*gethexec.Config) error
+	cfg := configureNode(t, e, spec, o, o.Sequencer, base, func(c *NodeConfig) {
+		addressFilter, checkAddressFilter = newAddressFilter(t, spec, c.Exec)
+		if spec.Validate {
+			mustEnableValidation(t, spec.validator.Unwrap(), c, spec.ChainTipRecorder, "validation requested but no wasm machines found")
+		}
+		if spec.FollowerExec != "" {
+			// The external follower verifies block hashes against this feed.
+			c.Node.Feed.Output = wsbroadcastserver.DefaultTestBroadcasterConfig
+			c.Node.Feed.Output.Enable = true
+			c.Node.Feed.Output.Port = "0"
+		}
+	}, func(c *NodeConfig) {
+		if err := checkAddressFilter(c.Exec); err != nil {
+			t.Fatal(err)
+		}
+		if spec.Validate {
+			mustCheckValidation(t, c, spec.ChainTipRecorder)
+		}
+		if o.coordinator != nil {
+			o.coordinator.join(e, c.Node, "l2")
+		}
+	})
+	return cfg, addressFilter
 }
 
 // applyRPCFlag connects consensus and execution over JSON-RPC when the test flag asks for it.
@@ -232,19 +275,6 @@ func seedConfigs(t *testing.T, spec Spec, o overrides, defaultNodeConfig *arbnod
 func applyRPCFlag(execCfg *gethexec.Config, nodeCfg *arbnode.Config, stackCfg *node.Config) {
 	if *testflag.ConsensusExecutionInSameProcessUseRPC {
 		configureConsensusExecutionOverRPC(execCfg, nodeCfg, stackCfg)
-	}
-}
-
-// applyOverrides runs the registered config mutators in order.
-func applyOverrides(o overrides, nodeCfg *arbnode.Config, execCfg *gethexec.Config, stackCfg *node.Config) {
-	for _, f := range o.Node {
-		f(nodeCfg)
-	}
-	for _, f := range o.Exec {
-		f(execCfg)
-	}
-	for _, f := range o.Stack {
-		f(stackCfg)
 	}
 }
 

@@ -33,7 +33,6 @@ import (
 	"github.com/offchainlabs/nitro/util/headerreader"
 	"github.com/offchainlabs/nitro/util/signature"
 	"github.com/offchainlabs/nitro/util/testhelpers/externall1"
-	"github.com/offchainlabs/nitro/wsbroadcastserver"
 )
 
 // defaultL1Accounts are funded at L1 genesis: RollupOwner deploys the rollup,
@@ -69,18 +68,7 @@ func sequencerCredentials(ctx context.Context, parentInfo *arbtest.BlockchainTes
 func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overrides) (*Env, func()) {
 	t.Helper()
 
-	nodeConfig, chainConfig, execCfg, stackCfg := seedConfigs(t, spec, overrides, arbnode.ConfigDefaultL1Test())
-	addressFilter := newAddressFilter(t, spec, execCfg)
-
-	if spec.Validate {
-		mustEnableValidation(t, spec.validator.Unwrap(), execCfg, nodeConfig, spec.ChainTipRecorder, "validation requested but no wasm machines found")
-	}
-	if spec.FollowerExec != "" {
-		// The external follower verifies block hashes against this feed.
-		nodeConfig.Feed.Output = wsbroadcastserver.DefaultTestBroadcasterConfig
-		nodeConfig.Feed.Output.Enable = true
-		nodeConfig.Feed.Output.Port = "0"
-	}
+	chainConfig := chainConfigFor(spec, overrides)
 
 	e := newEnv(t, ctx, spec)
 	e.preBuilt = overrides.preBuilt
@@ -90,11 +78,6 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 	l1 := createL1Chain(t, ctx, spec)
 	closeL1Chain := l1.close
 	rb.stage(closeL1Chain)
-	// v1's BuildL1 sets this too. The batch poster's gas-delta probe is
-	// unreliable on Amsterdam.
-	if l1.fork >= forks.Amsterdam && nodeConfig.BatchPoster.ParentChainEip7623 == "auto" {
-		nodeConfig.BatchPoster.ParentChainEip7623 = "yes"
-	}
 
 	wasmModuleRoot := latestWasmModuleRoot(t)
 	if wasmModuleRoot == (common.Hash{}) {
@@ -105,9 +88,15 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 	addresses, initMsg := deployRollup(t, ctx, l1.info, l1.client, chainConfig, wasmModuleRoot, deployParams, true, overrides.RollupConfig)
 
 	seqTxOpts, dataSigner := sequencerCredentials(ctx, l1.info)
+	e.L1 = l1.handle(e)
 	if overrides.coordinator != nil {
 		overrides.coordinator.writePriorities(e, coordinatorMembers(spec, overrides))
-		overrides.coordinator.join(e, nodeConfig, "l2")
+	}
+	cfg, addressFilter := configureSequencer(t, e, spec, overrides, arbnode.ConfigDefaultL1Test())
+	// v1's BuildL1 sets this too. The batch poster's gas-delta probe is
+	// unreliable on Amsterdam.
+	if l1.fork >= forks.Amsterdam && cfg.Node.BatchPoster.ParentChainEip7623 == "auto" {
+		cfg.Node.BatchPoster.ParentChainEip7623 = "yes"
 	}
 	l2Info := newL2Info(t, chainConfig, overrides.InitData)
 	l2Handle := &L2Handle{
@@ -115,7 +104,7 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 		addressFilter: addressFilter,
 		boot: &nodeBoot{
 			t: t, ctx: ctx,
-			nodeCfg: nodeConfig, execCfg: execCfg, stackCfg: stackCfg, chainCfg: chainConfig, arbOSInit: spec.arbOSInit,
+			nodeCfg: cfg.Node, execCfg: cfg.Exec, stackCfg: cfg.Stack, chainCfg: chainConfig, arbOSInit: spec.arbOSInit,
 			initData: l2Info.ArbInitData, initMsg: initMsg, l1Client: l1.client, addresses: addresses,
 			posterTxOpts: seqTxOpts, dataSigner: dataSigner, blobReader: l1.blobReader, wasmRoot: wasmModuleRoot,
 		},
@@ -132,7 +121,6 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 	becomeChainOwner(t, ctx, spec, l2Handle.Client, l2Handle.Info)
 
 	e.L2 = l2Handle
-	e.L1 = l1.handle(e)
 
 	rb.commit()
 	return e, cleanup

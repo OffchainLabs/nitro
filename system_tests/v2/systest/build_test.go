@@ -12,6 +12,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/params"
 
+	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/statetransfer"
 	"github.com/offchainlabs/nitro/util/containers"
 )
@@ -136,5 +137,51 @@ func TestFatalWatcherSilentAfterAbandon(t *testing.T) {
 	startFatalWatcher(context.Background(), e, fatalCh)()
 	if tb.errCount() != 0 {
 		t.Fatalf("a fatal after abandon reached t: %v", tb.errors)
+	}
+}
+
+func TestConfigureNodeRunsStepsInOrder(t *testing.T) {
+	var order []string
+	e := newEnv(t, context.Background(), Spec{Name: "Hooked"})
+	ov := overrides{NodeConfig: []func(*NodeConfig, *Env){func(c *NodeConfig, got *Env) {
+		order = append(order, "WithNodeConfig")
+		if c.Exec.Sequencer.Enable {
+			t.Error("a WithNodeConfig hook ran before the node's roles")
+		}
+		if got.Spec.Name != "Hooked" {
+			t.Error("a WithNodeConfig hook got another Env")
+		}
+		c.Exec.RPC.RPCGasCap = 1
+	}}}
+	ns := nodeSpec{config: []func(*NodeConfig, *Env){func(c *NodeConfig, _ *Env) {
+		order = append(order, "Config")
+		if c.Exec.RPC.RPCGasCap != 1 {
+			t.Error("a node's Config hook ran before the WithNodeConfig hooks")
+		}
+		c.Exec.RPC.RPCGasCap = 2
+	}}}
+	configureNode(t, e, Spec{}, ov, ns, arbnode.ConfigDefaultL1NonSequencerTest(), func(c *NodeConfig) {
+		order = append(order, "roles")
+		c.Exec.Sequencer.Enable = false
+	}, func(c *NodeConfig) {
+		order = append(order, "afterHooks")
+		if c.Exec.RPC.RPCGasCap != 2 {
+			t.Error("afterHooks ran before the node's Config hooks")
+		}
+	})
+	if want := []string{"roles", "WithNodeConfig", "Config", "afterHooks"}; !slices.Equal(order, want) {
+		t.Fatalf("order %v, want %v", order, want)
+	}
+}
+
+func TestSequencerConfigReachesOnlyTheSequencer(t *testing.T) {
+	var reached []string
+	mark := func(name string) []func(*NodeConfig, *Env) {
+		return []func(*NodeConfig, *Env){func(*NodeConfig, *Env) { reached = append(reached, name) }}
+	}
+	ov := overrides{Sequencer: nodeSpec{config: mark("sequencer")}, Followers: []nodeSpec{{config: mark("follower")}}}
+	configureSequencer(t, newEnv(t, context.Background(), Spec{}), Spec{}, ov, arbnode.ConfigDefaultL2Test())
+	if !slices.Equal(reached, []string{"sequencer"}) {
+		t.Fatalf("configuring the sequencer ran %v, want only its own hook", reached)
 	}
 }

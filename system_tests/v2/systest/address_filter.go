@@ -6,6 +6,9 @@ package systest
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -27,12 +30,13 @@ const (
 
 var addressFilterSalt = uuid.MustParse("3ccf0cbf-b23f-47ba-9c2f-4e7bd672b4c7")
 
-// newAddressFilter returns nil unless spec asks for a filter. The fake S3 has
-// to exist before the build because the node syncs the bucket in Initialize.
-func newAddressFilter(t *testing.T, spec Spec, execCfg *gethexec.Config) gofakes3.Backend {
+// newAddressFilter returns a nil backend and a no-op check unless spec asks for a
+// filter. The fake S3 has to exist before the build because the node syncs the
+// bucket in Initialize. check errors if a config hook replaced the filter's Files.
+func newAddressFilter(t *testing.T, spec Spec, execCfg *gethexec.Config) (backend gofakes3.Backend, check func(*gethexec.Config) error) {
 	t.Helper()
 	if !spec.AddressFilter {
-		return nil
+		return nil, func(*gethexec.Config) error { return nil }
 	}
 	emptyList, err := hashListJSON(nil)
 	if err != nil {
@@ -45,9 +49,6 @@ func newAddressFilter(t *testing.T, spec Spec, execCfg *gethexec.Config) gofakes
 	filtering.Enable = true
 	if filtering.TransactionFiltererRPCClient.URL == "" {
 		filtering.TransactionFiltererRPCClient.URL = gethexec.TransactionFiltererURLNone
-	}
-	if len(filtering.AddressFilter.Files) > 0 {
-		t.Fatalf("systest: WithAddressFilter conflicts with an exec override that sets AddressFilter.Files")
 	}
 	filtering.AddressFilter.Files = []addressfilter.FileConfig{{
 		Config: s3syncer.Config{
@@ -66,7 +67,13 @@ func newAddressFilter(t *testing.T, spec Spec, execCfg *gethexec.Config) gofakes
 		},
 		PollInterval: addressfilter.DefaultFileConfig.PollInterval,
 	}}
-	return backend
+	files := slices.Clone(filtering.AddressFilter.Files)
+	return backend, func(execCfg *gethexec.Config) error {
+		if !reflect.DeepEqual(execCfg.TransactionFiltering.AddressFilter.Files, files) {
+			return errors.New("systest: WithAddressFilter conflicts with a config hook that sets AddressFilter.Files")
+		}
+		return nil
+	}
 }
 
 // SetFilteredAddresses replaces the filtered set with addrs and returns once

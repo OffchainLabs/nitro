@@ -358,8 +358,8 @@ func WithPostHook(h Hook) TestOption {
 }
 
 // WithPreBuild runs p's start before each run builds its nodes. Every matrix
-// cell and Named registration gets its own resource. The scenario and a
-// follower's Follower*Config mutators read the result with p.Get.
+// cell and Named registration gets its own resource. The scenario and the
+// nodes' Config hooks read the result with p.Get.
 //
 // Cleanups registered on PreBuildEnv.T run after the nodes stop. A start that
 // fails through T, panics, or returns after the time limit fails the run before
@@ -412,12 +412,10 @@ func WithGenesisAccount(name string, balance *big.Int) TestOption {
 	}
 }
 
-// WithExecConfigOverride registers a function that mutates the execution config
-// of every L2 node built, after defaults are applied and before the config is
-// frozen. Escape hatch for v1-style raw poking. Multiple accumulate; each runs
-// once per L2 node per matrix cell, concurrently across cells — keep it stateless.
+// WithExecConfigOverride mutates the execution config of every L2 node. It's
+// shorthand for a WithNodeConfig hook that changes c.Exec.
 func WithExecConfigOverride(f func(*gethexec.Config)) TestOption {
-	return func(b *builder) { b.execOverrides = append(b.execOverrides, f) }
+	return WithNodeConfig(func(c *NodeConfig, _ *Env) { f(c.Exec) })
 }
 
 // WithoutExternalFollower opts the scenario out of -systest.follower-exec, as a
@@ -432,16 +430,16 @@ func WithRestartableNode() TestOption {
 	return Compose(WithDBEngine(DBEnginePebble), WithoutExternalFollower())
 }
 
-// WithNodeConfigOverride mutates the consensus (arbnode) config of every L2
-// node built. Same contract as WithExecConfigOverride.
+// WithNodeConfigOverride mutates the consensus config of every L2 node. It's
+// shorthand for a WithNodeConfig hook that changes c.Node.
 func WithNodeConfigOverride(f func(*arbnode.Config)) TestOption {
-	return func(b *builder) { b.nodeOverrides = append(b.nodeOverrides, f) }
+	return WithNodeConfig(func(c *NodeConfig, _ *Env) { f(c.Node) })
 }
 
-// WithStackConfigOverride mutates the geth stack config (HTTP, WS, P2P,
-// DB engine, …) of every L2 node built. Same contract as WithExecConfigOverride.
+// WithStackConfigOverride mutates the geth stack config of every L2 node. It's
+// shorthand for a WithNodeConfig hook that changes c.Stack.
 func WithStackConfigOverride(f func(*node.Config)) TestOption {
-	return func(b *builder) { b.stackOverrides = append(b.stackOverrides, f) }
+	return WithNodeConfig(func(c *NodeConfig, _ *Env) { f(c.Stack) })
 }
 
 // WithChainConfigOverride mutates the L2 chain config (ArbOS chain params,
@@ -512,8 +510,8 @@ func WithL3() TestOption {
 }
 
 // WithL3Follower adds an L3 follower (env.L3Followers) that syncs from the L3's
-// batches on the L2. Only the Follower*Config options apply. Requires WithL3.
-func WithL3Follower(opts ...FollowerOption) TestOption {
+// batches on the L2. It takes Config hooks but no roles. Requires WithL3.
+func WithL3Follower(opts ...NodeOption) TestOption {
 	return func(b *builder) {
 		var f nodeSpec
 		for _, o := range opts {
@@ -526,20 +524,19 @@ func WithL3Follower(opts ...FollowerOption) TestOption {
 // FollowerOption is NodeOption under its older name.
 type FollowerOption = NodeOption
 
-// FollowerNodeConfig mutates this follower's consensus config. The Env holds the built
-// L1, the sequencer, and earlier followers, whose endpoints exist only after build.
+// FollowerNodeConfig is shorthand for a Config hook that changes c.Node.
 func FollowerNodeConfig(f func(*arbnode.Config, *Env)) FollowerOption {
-	return func(s *nodeSpec) { s.node = append(s.node, f) }
+	return Config(func(c *NodeConfig, e *Env) { f(c.Node, e) })
 }
 
-// FollowerExecConfig mutates this follower's execution config. Its Env is FollowerNodeConfig's.
+// FollowerExecConfig is shorthand for a Config hook that changes c.Exec.
 func FollowerExecConfig(f func(*gethexec.Config, *Env)) FollowerOption {
-	return func(s *nodeSpec) { s.exec = append(s.exec, f) }
+	return Config(func(c *NodeConfig, e *Env) { f(c.Exec, e) })
 }
 
-// FollowerStackConfig mutates this follower's geth stack config. Its Env is FollowerNodeConfig's.
+// FollowerStackConfig is shorthand for a Config hook that changes c.Stack.
 func FollowerStackConfig(f func(*node.Config, *Env)) FollowerOption {
-	return func(s *nodeSpec) { s.stack = append(s.stack, f) }
+	return Config(func(c *NodeConfig, e *Env) { f(c.Stack, e) })
 }
 
 // FollowerExecutionClientOnly is ExecutionClientOnly under its older name.
