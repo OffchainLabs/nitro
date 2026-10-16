@@ -56,8 +56,9 @@ type builder struct {
 
 	requiredL1Fork       containers.Option[forks.Fork]
 	l1GenesisOverrides   map[string]any
+	l1HTTP               bool
 	validation           bool
-	validator            validatorKind
+	validator            containers.Option[ValidatorKind]
 	chainTipRecorder     bool
 	fastConfirm          FastConfirmMode
 	followerExec         string
@@ -130,8 +131,11 @@ func (b *builder) validate() {
 	if len(b.rollupConfigOverrides) > 0 && b.topology == TopologyL2Only {
 		panic("systest: WithRollupConfigOverride requires a parent chain")
 	}
-	if b.validator == validatorArbitrator && !b.validates() {
-		panic("systest: WithArbitratorValidation requires a validating node")
+	if b.validator.IsSome() && !b.validates() {
+		panic("systest: WithValidator requires a validating node")
+	}
+	if _, ok := b.dims[axisValidator]; ok && !b.validates() {
+		panic("systest: MatrixValidator requires a validating node")
 	}
 	if b.chainTipRecorder && !b.validates() {
 		panic("systest: WithChainTipBlockRecorder requires a validating node")
@@ -141,6 +145,9 @@ func (b *builder) validate() {
 	}
 	if b.l1GenesisOverrides != nil && b.topology == TopologyL2Only {
 		panic("systest: WithL1GenesisOverrides requires a parent chain")
+	}
+	if b.l1HTTP && b.topology == TopologyL2Only {
+		panic("systest: WithL1HTTP requires a parent chain")
 	}
 	hasFollowerTopology := b.topology == TopologyMultiNode || b.topology == TopologyStakingValidation
 	if hasFollowerTopology != (len(b.followers) > 0) {
@@ -166,6 +173,13 @@ func (b *builder) validate() {
 // WithValidation, FollowerValidates, or WithStakingValidation's staker follower.
 func (b *builder) validates() bool {
 	return b.validation || slices.ContainsFunc(b.followers, func(f followerSpec) bool { return f.validates })
+}
+
+func (b *builder) resolvedValidator() containers.Option[ValidatorKind] {
+	if !b.validates() {
+		return containers.None[ValidatorKind]()
+	}
+	return containers.Some(b.validator.UnwrapOr(ValidatorJIT))
 }
 
 // usesChainTipRecorder reports whether this cell validates on the chain-tip block recorder. Call
@@ -301,8 +315,9 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		AddressFilter:      b.addressFilter,
 		arbOSInit:          b.arbOSInit,
 		l1GenesisOverrides: b.l1GenesisOverrides,
+		l1HTTP:             b.l1HTTP,
 		Validate:           b.validation,
-		validator:          b.validator,
+		validator:          b.resolvedValidator(),
 		ChainTipRecorder:   b.usesChainTipRecorder(),
 		FastConfirm:        b.fastConfirm,
 		FollowerExec:       b.followerExec,
