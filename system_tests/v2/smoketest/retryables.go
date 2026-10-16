@@ -33,8 +33,7 @@ var retryableTests = []systest.Scenario{
 func testRunRetryableFailingRedeemsSameBlock(env *systest.Env) {
 	ownerOpts := env.L2.TransactOpts("Owner")
 	simpleAddr, deployTx, _, err := localgen.DeploySimple(&ownerOpts, env.L2.Client)
-	env.Require(err, "DeploySimple")
-	env.L2.EnsureTxSucceeded(deployTx)
+	env.L2.Succeeds(deployTx, err)
 	simpleABI, err := localgen.SimpleMetaData.GetAbi()
 	env.Require(err, "Simple ABI")
 
@@ -42,7 +41,7 @@ func testRunRetryableFailingRedeemsSameBlock(env *systest.Env) {
 	beneficiary := env.L2.Info.GetAddress("Beneficiary")
 	submitOpts := env.L1.TransactOpts("User")
 	submitOpts.Value = big.NewInt(params.Ether)
-	l1tx, err := env.L1.DelayedInbox().CreateRetryableTicket(
+	l1Receipt := env.L1.Succeeds(env.L1.DelayedInbox().CreateRetryableTicket(
 		&submitOpts,
 		simpleAddr,
 		common.Big0,
@@ -52,11 +51,9 @@ func testRunRetryableFailingRedeemsSameBlock(env *systest.Env) {
 		big.NewInt(1e6),
 		big.NewInt(l2pricing.InitialBaseFeeWei*2),
 		simpleABI.Methods["pleaseRevert"].ID,
-	)
-	env.Require(err, "CreateRetryableTicket")
-	l1Receipt := env.L1.EnsureTxSucceeded(l1tx)
+	))
 	env.L1.WaitForDelayBlocks()
-	submitReceipt := env.L2.EnsureTxSucceeded(env.LookupL2Tx(l1Receipt))
+	submitReceipt := env.L2.Succeeds(env.LookupL2Tx(l1Receipt), nil)
 	env.Len(submitReceipt.Logs, 2, "retryable submission logs")
 	ticketId := submitReceipt.Logs[0].Topics[1]
 	autoRedeem := retryReceipt(env, submitReceipt.Logs[1].Topics[2])

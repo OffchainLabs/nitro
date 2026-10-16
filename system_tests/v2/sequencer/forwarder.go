@@ -33,9 +33,9 @@ func testRunStaticForwarder(env *systest.Env) {
 	user2 := env.L2.Info.GetAddress("User2")
 	amount := big.NewInt(1e12)
 	tx := env.L2.Info.PrepareTx("Owner", "User2", env.L2.Info.TransferGas, amount, nil)
-	env.Follower().SendTx(tx)
+	env.Require(env.Follower().TrySend(tx))
 
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(tx, nil)
 	env.EqualBig(amount, env.L2.BalanceAt(user2), "sequencer balance")
 	env.Follower().RequireNoReceipt(tx)
 	env.EqualBig(big.NewInt(0), env.Follower().BalanceAt(user2), "forwarder balance")
@@ -73,6 +73,6 @@ func testRunSetForwardToWhilePaused(env *systest.Env) {
 
 	env.L2.RequireNoReceipt(tx)
 	env.EqualBig(big.NewInt(0), env.L2.BalanceAt(user2), "paused sequencer balance")
-	env.Follower().EnsureTxSucceeded(tx)
+	env.Follower().Succeeds(tx, nil)
 	env.EqualBig(big.NewInt(1e12), env.Follower().BalanceAt(user2), "second sequencer balance")
 }

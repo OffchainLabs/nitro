@@ -89,9 +89,7 @@ func testRunTipCollectionDelayedInboxDropsTips(env *systest.Env) {
 	env.Require(err)
 	ownerAuth := env.L2.TransactOpts("Owner")
 	// Zero the reward rate so L1 pricing rewards can't skew the network-fee delta
-	rewardTx, err := arbOwner.SetL1PricingRewardRate(&ownerAuth, 0)
-	env.Require(err, "SetL1PricingRewardRate")
-	env.L2.EnsureTxSucceeded(rewardTx)
+	env.L2.Succeeds(arbOwner.SetL1PricingRewardRate(&ownerAuth, 0))
 
 	// Enable tip collection so direct txs would collect tips
 	setCollectTips(env, true)
@@ -136,8 +134,7 @@ func testRunTipCollectionGetPaidGasPrice(env *systest.Env) {
 	deployCode := program.New().ReturnViaCodeCopy(runtimeCode).Bytes()
 	deployGas := env.L2.EstimateGas(ethereum.CallMsg{From: env.L2.Info.GetAddress("Faucet"), Data: deployCode})
 	deployTx := env.L2.Info.PrepareTxTo("Faucet", nil, deployGas, nil, deployCode)
-	env.L2.SendTx(deployTx)
-	contractAddr := env.L2.EnsureTxSucceeded(deployTx).ContractAddress
+	contractAddr := env.L2.Send(deployTx).ContractAddress
 
 	callContract := func(tipCap *big.Int) *big.Int {
 		info := env.L2.Info.GetInfoWithPrivKey("Faucet")
@@ -149,8 +146,7 @@ func testRunTipCollectionGetPaidGasPrice(env *systest.Env) {
 			GasFeeCap: gasFeeCap,
 			Nonce:     info.Nonce.Add(1) - 1,
 		})
-		env.L2.SendTx(tx)
-		env.L2.EnsureTxSucceeded(tx)
+		env.L2.Send(tx)
 		slot0, err := env.L2.Client.StorageAt(env.Ctx, contractAddr, common.Hash{}, nil)
 		env.Require(err, "StorageAt")
 		return new(big.Int).SetBytes(slot0)
@@ -250,9 +246,7 @@ func setCollectTips(env *systest.Env, collect bool) {
 	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)
 	env.Require(err)
 	auth := env.L2.TransactOpts("Owner")
-	tx, err := arbOwner.SetCollectTips(&auth, collect)
-	env.Require(err, "SetCollectTips")
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetCollectTips(&auth, collect))
 }
 
 func collectTipsEnabled(env *systest.Env) bool {
@@ -279,8 +273,7 @@ func sendTxWithTip(env *systest.Env, baseFee, tip *big.Int) (*big.Int, *types.Re
 		Value:     big.NewInt(1),
 		Nonce:     info.Nonce.Add(1) - 1,
 	})
-	env.L2.SendTx(tx)
-	receipt := env.L2.EnsureTxSucceeded(tx)
+	receipt := env.L2.Send(tx)
 
 	networkAfter := env.L2.BalanceAt(networkFeeAddr)
 	revenue := new(big.Int).Sub(networkAfter, networkBefore)

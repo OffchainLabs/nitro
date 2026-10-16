@@ -66,9 +66,7 @@ func runOwnerManagement(env *systest.Env, ownerType string) {
 	env.True(!isOwner, "account should not be owner initially")
 
 	// 2. Add account as owner
-	tx, err := addOwner(arbOwner, &auth, ownerType, testAddr)
-	env.Require(err)
-	receipt := env.L2.EnsureTxSucceeded(tx)
+	receipt := env.L2.Succeeds(addOwner(arbOwner, &auth, ownerType, testAddr))
 
 	// 3. Verify Added event was emitted (only for ArbOS 60)
 	shouldEmit := env.Spec.ArbOSVersion.UnwrapOr(0) >= params.ArbosVersion_60
@@ -81,9 +79,7 @@ func runOwnerManagement(env *systest.Env, ownerType string) {
 	env.True(isOwner, "account should be owner after adding")
 
 	// 5. Remove account as owner
-	tx, err = removeOwner(arbOwner, &auth, ownerType, testAddr)
-	env.Require(err)
-	receipt = env.L2.EnsureTxSucceeded(tx)
+	receipt = env.L2.Succeeds(removeOwner(arbOwner, &auth, ownerType, testAddr))
 
 	// 6. Verify Removed event was emitted (only for ArbOS 60)
 	foundEvent = findAndParseEvent(receipt.Logs, removedTopic, parseRemoved, testAddr)

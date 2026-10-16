@@ -31,8 +31,7 @@ func testRunMultiNodeSync(env *systest.Env) {
 	env.L2.Info.GenerateAccount("User2")
 
 	tx := env.L2.Info.PrepareTx("Owner", "User2", env.L2.Info.TransferGas, big.NewInt(1e12), nil)
-	env.L2.SendTx(tx)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Send(tx)
 
 	env.WaitForFollowersSync()
 

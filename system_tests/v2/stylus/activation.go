@@ -94,9 +94,7 @@ func programKeccak(archs []string) systest.Scenario {
 		_, mock := deployProgramTest(env)
 		for _, address := range []common.Address{program, sameCode} {
 			auth := env.L2.TransactOpts("Owner")
-			tx, err := mock.CallKeccak(&auth, address, args)
-			env.Require(err)
-			env.L2.EnsureTxSucceeded(tx)
+			env.L2.Succeeds(mock.CallKeccak(&auth, address, args))
 		}
 	}
 }
@@ -128,8 +126,7 @@ func programActivateTwice(archs []string) systest.Scenario {
 		args := argsForMulticall(vm.CALL, types.ArbWasmAddress, nil, pack(activateProgram(keccakA)))
 		args = multicallAppend(args, vm.CALL, types.ArbDebugAddress, pack(legacyError()))
 		tx := env.L2.Info.PrepareTxTo("Owner", &multicall, 1e9, oneEth, args)
-		env.L2.SendTx(tx)
-		env.L2.EnsureTxFailed(tx)
+		env.L2.Reverts(tx, env.L2.TrySend(tx))
 		requireCall(env, keccakA, keccakArgs, "ProgramNotActivated")
 		requireWasmStore(env, archs, 1)
 
@@ -137,8 +134,7 @@ func programActivateTwice(archs []string) systest.Scenario {
 		args = argsForMulticall(vm.CALL, types.ArbWasmAddress, oneEth, pack(activateProgram(keccakA)))
 		args = multicallAppend(args, vm.CALL, mockAddress, pack(callKeccak(keccakB, keccakArgs)))
 		tx = env.L2.Info.PrepareTxTo("Owner", &multicall, 1e9, oneEth, args)
-		env.L2.SendTx(tx)
-		env.L2.EnsureTxSucceeded(tx)
+		env.L2.Send(tx)
 		requireWasmStore(env, archs, 2)
 	}
 }
@@ -186,7 +182,7 @@ func testRunStylusUpgrade(env *systest.Env) {
 func testRunProgramActivateFails(env *systest.Env) {
 	badExport := env.L2.DeployUnactivatedWasm("Owner", systest.WatProgram("bad-mods/bad-export"))
 	tx := env.L2.ActivateWasmTx("Owner", badExport)
-	receipt := env.L2.EnsureTxFailed(tx)
+	receipt := env.L2.Reverts(tx, nil)
 	env.ErrorContains(arbutil.DetailTxError(env.Ctx, env.L2.Client, tx, receipt), "reserved symbol")
 }
 
@@ -199,39 +195,38 @@ func testRunStylusPrecompileMethodsSimple(env *systest.Env) {
 	program := env.L2.DeployWasm("Owner", systest.RustProgram("keccak"))
 	codehash := crypto.Keccak256Hash(env.L2.CodeAt(program, nil))
 	auth := env.L2.TransactOpts("Owner")
-	ensure := func(tx *types.Transaction, err error) { ensure(env, tx, err) }
 
 	const expiryDays = 1
-	ensure(arbOwner.SetWasmExpiryDays(&auth, expiryDays))
+	env.L2.Succeeds(arbOwner.SetWasmExpiryDays(&auth, expiryDays))
 	requireGetter(env, "ExpiryDays", uint16(expiryDays), func() (uint16, error) { return arbWasm.ExpiryDays(nil) })
 	timeLeft, err := arbWasm.ProgramTimeLeft(nil, program)
 	env.Require(err)
 	// Activation time is kept in whole hours, so up to an hour of the expiry has passed.
 	env.True(expiryDays*24*3600-timeLeft <= 3600, "ProgramTimeLeft %d for an expiry of %d days", timeLeft, expiryDays)
 
-	ensure(arbOwner.SetWasmBlockCacheSize(&auth, 100))
+	env.L2.Succeeds(arbOwner.SetWasmBlockCacheSize(&auth, 100))
 	requireGetter(env, "BlockCacheSize", uint16(100), func() (uint16, error) { return arbWasm.BlockCacheSize(nil) })
-	ensure(arbOwner.SetWasmFreePages(&auth, 3))
+	env.L2.Succeeds(arbOwner.SetWasmFreePages(&auth, 3))
 	requireGetter(env, "FreePages", uint16(3), func() (uint16, error) { return arbWasm.FreePages(nil) })
-	ensure(arbOwner.SetWasmInitCostScalar(&auth, 4))
+	env.L2.Succeeds(arbOwner.SetWasmInitCostScalar(&auth, 4))
 	requireGetter(env, "InitCostScalar", uint64(4), func() (uint64, error) { return arbWasm.InitCostScalar(nil) })
-	ensure(arbOwner.SetInkPrice(&auth, 5))
+	env.L2.Succeeds(arbOwner.SetInkPrice(&auth, 5))
 	requireGetter(env, "InkPrice", uint32(5), func() (uint32, error) { return arbWasm.InkPrice(nil) })
-	ensure(arbOwner.SetWasmKeepaliveDays(&auth, 0))
+	env.L2.Succeeds(arbOwner.SetWasmKeepaliveDays(&auth, 0))
 	requireGetter(env, "KeepaliveDays", uint16(0), func() (uint16, error) { return arbWasm.KeepaliveDays(nil) })
-	ensure(arbOwner.SetWasmMaxStackDepth(&auth, 6))
+	env.L2.Succeeds(arbOwner.SetWasmMaxStackDepth(&auth, 6))
 	requireGetter(env, "MaxStackDepth", uint32(6), func() (uint32, error) { return arbWasm.MaxStackDepth(nil) })
 
 	// Gas settings this low make MinInitGas return its floors.
-	ensure(arbOwner.SetWasmMinInitGas(&auth, 1, 1))
+	env.L2.Succeeds(arbOwner.SetWasmMinInitGas(&auth, 1, 1))
 	minInitGas, err := arbWasm.MinInitGas(nil)
 	env.Require(err)
 	env.Equal(uint64(programs.MinInitGasUnits), minInitGas.Gas, "MinInitGas gas")
 	env.Equal(uint64(programs.MinCachedGasUnits), minInitGas.Cached, "MinInitGas cached")
 
-	ensure(arbOwner.SetWasmPageGas(&auth, 7))
+	env.L2.Succeeds(arbOwner.SetWasmPageGas(&auth, 7))
 	requireGetter(env, "PageGas", uint16(7), func() (uint16, error) { return arbWasm.PageGas(nil) })
-	ensure(arbOwner.SetWasmPageLimit(&auth, 8))
+	env.L2.Succeeds(arbOwner.SetWasmPageLimit(&auth, 8))
 	requireGetter(env, "PageLimit", uint16(8), func() (uint16, error) { return arbWasm.PageLimit(nil) })
 	_, err = arbWasm.PageRamp(nil)
 	env.Require(err)
@@ -242,7 +237,7 @@ func testRunStylusPrecompileMethodsSimple(env *systest.Env) {
 	// A keepalive is allowed because KeepaliveDays is now 0.
 	keepaliveAuth := env.L2.TransactOpts("Owner")
 	keepaliveAuth.Value = oneEth
-	ensure(arbWasm.CodehashKeepalive(&keepaliveAuth, codehash))
+	env.L2.Succeeds(arbWasm.CodehashKeepalive(&keepaliveAuth, codehash))
 }
 
 // testRunProgramActivationLogs checks that activation emits one ProgramActivated log naming the program.
@@ -269,7 +264,6 @@ func testRunProgramCacheManager(env *systest.Env) {
 	env.Require(err)
 	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)
 	env.Require(err)
-	ensure := func(tx *types.Transaction, err error) *types.Receipt { return ensure(env, tx, err) }
 	owner := env.L2.TransactOpts("Owner")
 	setInkPrice(env, 10_000)
 
@@ -288,14 +282,14 @@ func testRunProgramCacheManager(env *systest.Env) {
 	codehash := crypto.Keccak256Hash(env.L2.CodeAt(program, nil))
 
 	manager, tx, mock, err := localgen.DeploySimpleCacheManager(&owner, env.L2.Client)
-	ensure(tx, err)
+	env.L2.Succeeds(tx, err)
 	deny(mock.CacheProgram(&user, program))
 	deny(mock.EvictProgram(&user, program))
 	isManager, err := arbWasmCache.IsCacheManager(nil, manager)
 	env.Require(err)
 	env.True(!isManager, "manager before AddWasmCacheManager")
 
-	ensure(arbOwner.AddWasmCacheManager(&owner, manager))
+	env.L2.Succeeds(arbOwner.AddWasmCacheManager(&owner, manager))
 	isManager, err = arbWasmCache.IsCacheManager(nil, manager)
 	env.Require(err)
 	env.True(isManager, "manager after AddWasmCacheManager")
@@ -305,35 +299,34 @@ func testRunProgramCacheManager(env *systest.Env) {
 
 	// An inactive or missing program can be evicted but not cached.
 	deny(mock.CacheProgram(&user, program))
-	ensure(mock.EvictProgram(&user, program))
+	env.L2.Succeeds(mock.EvictProgram(&user, program))
 	deny(mock.CacheProgram(&user, testhelpers.RandomAddress()))
-	ensure(mock.EvictProgram(&user, testhelpers.RandomAddress()))
+	env.L2.Succeeds(mock.EvictProgram(&user, testhelpers.RandomAddress()))
 
 	env.L2.ActivateWasm("Anyone", program)
-	ensure(mock.CacheProgram(&user, program))
+	env.L2.Succeeds(mock.CacheProgram(&user, program))
 	cached, err := arbWasmCache.CodehashIsCached(nil, codehash)
 	env.Require(err)
 	env.True(cached, "program cached")
 
 	keccak := func() uint64 {
 		tx := env.L2.Info.PrepareTxTo("Owner", &program, 1e9, nil, []byte{0x00})
-		env.L2.SendTx(tx)
-		return env.L2.EnsureTxSucceeded(tx).GasUsedForL2()
+		return env.L2.Send(tx).GasUsedForL2()
 	}
-	ensure(mock.EvictProgram(&user, program))
+	env.L2.Succeeds(mock.EvictProgram(&user, program))
 	miss := keccak()
-	ensure(mock.CacheProgram(&user, program))
+	env.L2.Succeeds(mock.CacheProgram(&user, program))
 	hit := keccak()
 	initGas, err := arbWasm.ProgramInitGas(nil, program)
 	env.Require(err)
 	env.Equal(miss-initGas.Gas, hit-initGas.GasWhenCached, "gas apart from the program's init gas")
 
-	env.Empty(ensure(mock.CacheProgram(&user, program)).Logs, "logs from caching a cached program")
-	evicted, err := arbWasmCache.ParseUpdateProgramCache(*ensure(mock.EvictProgram(&user, program)).Logs[0])
+	env.Empty(env.L2.Succeeds(mock.CacheProgram(&user, program)).Logs, "logs from caching a cached program")
+	evicted, err := arbWasmCache.ParseUpdateProgramCache(*env.L2.Succeeds(mock.EvictProgram(&user, program)).Logs[0])
 	env.Require(err)
 	env.Equal(manager, evicted.Manager, "evicting manager")
 	env.True(!evicted.Cached, "eviction log says cached")
-	recached, err := arbWasmCache.ParseUpdateProgramCache(*ensure(mock.CacheProgram(&user, program)).Logs[0])
+	recached, err := arbWasmCache.ParseUpdateProgramCache(*env.L2.Succeeds(mock.CacheProgram(&user, program)).Logs[0])
 	env.Require(err)
 	env.Equal(codehash, common.Hash(recached.Codehash), "cached codehash")
 	env.True(recached.Cached, "cache log says evicted")
@@ -341,10 +334,10 @@ func testRunProgramCacheManager(env *systest.Env) {
 	isOwner, err := arbOwner.IsChainOwner(nil, owner.From)
 	env.Require(err)
 	env.True(isOwner, "Owner is a chain owner")
-	ensure(arbWasmCache.EvictCodehash(&owner, codehash))
-	ensure(arbWasmCache.CacheProgram(&owner, program))
+	env.L2.Succeeds(arbWasmCache.EvictCodehash(&owner, codehash))
+	env.L2.Succeeds(arbWasmCache.CacheProgram(&owner, program))
 
-	ensure(arbOwner.RemoveWasmCacheManager(&owner, manager))
+	env.L2.Succeeds(arbOwner.RemoveWasmCacheManager(&owner, manager))
 	deny(mock.EvictProgram(&user, program))
 	cached, err = arbWasmCache.CodehashIsCached(nil, codehash)
 	env.Require(err)
@@ -360,34 +353,25 @@ func requireCall(env *systest.Env, to common.Address, args []byte, reason string
 	tx := env.L2.Info.PrepareTxTo("Owner", &to, 1e9, nil, args)
 	if reason == "" {
 		env.L2.CallContract(ethereum.CallMsg{To: &to, Data: args}, nil)
-		env.L2.SendTx(tx)
-		env.L2.EnsureTxSucceeded(tx)
+		env.L2.Send(tx)
 		return
 	}
 	_, err := env.L2.Client.CallContract(env.Ctx, ethereum.CallMsg{To: &to, Data: args}, nil)
 	env.ErrorContains(err, reason)
-	env.L2.SendTx(tx)
-	env.L2.EnsureTxFailed(tx)
-}
-
-// ensure waits for tx, which a binding sent, to succeed.
-func ensure(env *systest.Env, tx *types.Transaction, err error) *types.Receipt {
-	env.Require(err)
-	return env.L2.EnsureTxSucceeded(tx)
+	env.L2.Reverts(tx, env.L2.TrySend(tx))
 }
 
 func setInkPrice(env *systest.Env, price uint32) {
 	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)
 	env.Require(err)
 	auth := env.L2.TransactOpts("Owner")
-	tx, err := arbOwner.SetInkPrice(&auth, price)
-	ensure(env, tx, err)
+	env.L2.Succeeds(arbOwner.SetInkPrice(&auth, price))
 }
 
 func deployProgramTest(env *systest.Env) (common.Address, *localgen.ProgramTest) {
 	auth := env.L2.TransactOpts("Owner")
 	address, tx, mock, err := localgen.DeployProgramTest(&auth, env.L2.Client)
-	ensure(env, tx, err)
+	env.L2.Succeeds(tx, err)
 	return address, mock
 }
 

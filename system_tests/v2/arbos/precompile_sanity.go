@@ -96,8 +96,7 @@ func testRunCustomSolidityErrors(env *systest.Env) {
 func testRunPrecompileErrorGasLeft(env *systest.Env) {
 	auth := env.L2.TransactOpts("Faucet")
 	_, deployTx, simple, err := localgen.DeploySimple(&auth, env.L2.Client)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(deployTx)
+	env.L2.Succeeds(deployTx, err)
 
 	assertNotAllGasConsumed := func(to common.Address, input []byte) {
 		gas, err := simple.CheckGasUsed(&bind.CallOpts{Context: env.Ctx}, to, input)

@@ -60,9 +60,7 @@ func testRunL1BaseFeeEstimateInertia(env *systest.Env) {
 	arbOwner, arbGasInfo := bindArbOwnerAndArbGasInfo(env)
 
 	inertia := uint64(11)
-	tx, err := arbOwner.SetL1BaseFeeEstimateInertia(&auth, inertia)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetL1BaseFeeEstimateInertia(&auth, inertia))
 	arbGasInfoInertia, err := arbGasInfo.GetL1BaseFeeEstimateInertia(&bind.CallOpts{Context: env.Ctx})
 	env.Require(err)
 	env.Equal(inertia, arbGasInfoInertia, "unexpected inertia")
@@ -73,9 +71,7 @@ func testRunL1PricingInertia(env *systest.Env) {
 	arbOwner, arbGasInfo := bindArbOwnerAndArbGasInfo(env)
 
 	inertia := uint64(12)
-	tx, err := arbOwner.SetL1PricingInertia(&auth, inertia)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetL1PricingInertia(&auth, inertia))
 	// GetL1BaseFeeEstimateInertia reads the value SetL1PricingInertia writes.
 	arbGasInfoInertia, err := arbGasInfo.GetL1BaseFeeEstimateInertia(&bind.CallOpts{Context: env.Ctx})
 	env.Require(err)
@@ -87,9 +83,7 @@ func testRunL1PricingRewardRate(env *systest.Env) {
 	arbOwner, arbGasInfo := bindArbOwnerAndArbGasInfo(env)
 
 	perUnitReward := uint64(13)
-	tx, err := arbOwner.SetL1PricingRewardRate(&auth, perUnitReward)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetL1PricingRewardRate(&auth, perUnitReward))
 	arbGasInfoPerUnitReward, err := arbGasInfo.GetL1RewardRate(&bind.CallOpts{Context: env.Ctx})
 	env.Require(err)
 	env.Equal(perUnitReward, arbGasInfoPerUnitReward, "unexpected per unit reward")
@@ -99,9 +93,7 @@ func testRunL1PricingRewardRecipient(env *systest.Env) {
 	auth := env.L2.TransactOpts("Owner")
 	arbOwner, arbGasInfo := bindArbOwnerAndArbGasInfo(env)
 
-	tx, err := arbOwner.SetL1PricingRewardRecipient(&auth, emptyKeccakAddress)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetL1PricingRewardRecipient(&auth, emptyKeccakAddress))
 	arbGasInfoRewardRecipient, err := arbGasInfo.GetL1RewardRecipient(&bind.CallOpts{Context: env.Ctx})
 	env.Require(err)
 	env.Equal(emptyKeccakAddress, arbGasInfoRewardRecipient, "unexpected reward recipient")
@@ -112,9 +104,7 @@ func testRunL2GasPricingInertia(env *systest.Env) {
 	arbOwner, arbGasInfo := bindArbOwnerAndArbGasInfo(env)
 
 	inertia := uint64(14)
-	tx, err := arbOwner.SetL2GasPricingInertia(&auth, inertia)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetL2GasPricingInertia(&auth, inertia))
 	arbGasInfoInertia, err := arbGasInfo.GetPricingInertia(&bind.CallOpts{Context: env.Ctx})
 	env.Require(err)
 	env.Equal(inertia, arbGasInfoInertia, "unexpected inertia")
@@ -125,9 +115,7 @@ func testRunL2GasBacklogTolerance(env *systest.Env) {
 	arbOwner, arbGasInfo := bindArbOwnerAndArbGasInfo(env)
 
 	gasTolerance := uint64(15)
-	tx, err := arbOwner.SetL2GasBacklogTolerance(&auth, gasTolerance)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetL2GasBacklogTolerance(&auth, gasTolerance))
 	arbGasInfoGasTolerance, err := arbGasInfo.GetGasBacklogTolerance(&bind.CallOpts{Context: env.Ctx})
 	env.Require(err)
 	env.Equal(gasTolerance, arbGasInfoGasTolerance, "unexpected gas tolerance")
@@ -138,9 +126,7 @@ func testRunPerBatchGasCharge(env *systest.Env) {
 	arbOwner, arbGasInfo := bindArbOwnerAndArbGasInfo(env)
 
 	perBatchGasCharge := int64(16)
-	tx, err := arbOwner.SetPerBatchGasCharge(&auth, perBatchGasCharge)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetPerBatchGasCharge(&auth, perBatchGasCharge))
 	arbGasInfoPerBatchGasCharge, err := arbGasInfo.GetPerBatchGasCharge(&bind.CallOpts{Context: env.Ctx})
 	env.Require(err)
 	env.Equal(perBatchGasCharge, arbGasInfoPerBatchGasCharge, "unexpected per batch gas charge")
@@ -151,9 +137,7 @@ func testRunL1PricingEquilibrationUnits(env *systest.Env) {
 	arbOwner, arbGasInfo := bindArbOwnerAndArbGasInfo(env)
 
 	equilUnits := big.NewInt(17)
-	tx, err := arbOwner.SetL1PricingEquilibrationUnits(&auth, equilUnits)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetL1PricingEquilibrationUnits(&auth, equilUnits))
 	arbGasInfoEquilUnits, err := arbGasInfo.GetL1PricingEquilibrationUnits(&bind.CallOpts{Context: env.Ctx})
 	env.Require(err)
 	env.EqualBig(equilUnits, arbGasInfoEquilUnits, "unexpected equilibration units")
@@ -165,12 +149,8 @@ func testRunGasAccountingParams(env *systest.Env) {
 
 	speedLimit := uint64(18)
 	blockGasLimit := uint64(19)
-	tx, err := arbOwner.SetSpeedLimit(&auth, speedLimit)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
-	tx, err = arbOwner.SetMaxBlockGasLimit(&auth, blockGasLimit)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetSpeedLimit(&auth, speedLimit))
+	env.L2.Succeeds(arbOwner.SetMaxBlockGasLimit(&auth, blockGasLimit))
 	arbGasInfoSpeedLimit, arbGasInfoPoolSize, arbGasInfoBlockGasLimit, err := arbGasInfo.GetGasAccountingParams(&bind.CallOpts{Context: env.Ctx})
 	env.Require(err)
 	env.EqualBig(new(big.Int).SetUint64(speedLimit), arbGasInfoSpeedLimit, "unexpected speed limit")
@@ -195,12 +175,8 @@ func testRunArbOwnerMaxTxAndBlockGasLimit(env *systest.Env) {
 
 	wantTxGasLimit := uint64(3000000)
 	wantBlockGasLimit := uint64(4000000)
-	tx, err := arbOwner.SetMaxTxGasLimit(&auth, wantTxGasLimit)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
-	tx, err = arbOwner.SetMaxBlockGasLimit(&auth, wantBlockGasLimit)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetMaxTxGasLimit(&auth, wantTxGasLimit))
+	env.L2.Succeeds(arbOwner.SetMaxBlockGasLimit(&auth, wantBlockGasLimit))
 
 	statedb, err := env.L2.ExecNode.Backend.ArbInterface().BlockChain().State()
 	env.Require(err)
@@ -231,9 +207,7 @@ func testRunGetBrotliCompressionLevel(env *systest.Env) {
 	env.Require(err)
 
 	brotliCompressionLevel := uint64(11)
-	tx, err := arbOwner.SetBrotliCompressionLevel(&auth, brotliCompressionLevel)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetBrotliCompressionLevel(&auth, brotliCompressionLevel))
 
 	retrievedBrotliCompressionLevel, err := arbOwnerPublic.GetBrotliCompressionLevel(&bind.CallOpts{Context: env.Ctx})
 	env.Require(err)
@@ -265,9 +239,7 @@ func testRunArbosFeatures(env *systest.Env) {
 	env.Require(err)
 	env.True(!isCDPIEnabled, "expected calldata price increase to be disabled")
 
-	tx, err := arbOwner.SetCalldataPriceIncrease(&auth, true)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetCalldataPriceIncrease(&auth, true))
 
 	isCDPIEnabled, err = arbOwnerPublic.IsCalldataPriceIncreaseEnabled(callOpts)
 	env.Require(err)
@@ -282,9 +254,7 @@ func testRunArbFunctionTable(env *systest.Env) {
 	env.Require(err)
 
 	// Upload is a no-op, so the table stays empty.
-	tx, err := arbFunctionTable.Upload(&auth, []byte{0, 0, 0, 0})
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbFunctionTable.Upload(&auth, []byte{0, 0, 0, 0}))
 
 	size, err := arbFunctionTable.Size(callOpts, emptyKeccakAddress)
 	env.Require(err)
@@ -300,9 +270,7 @@ func testRunArbAggregatorBaseFee(env *systest.Env) {
 	arbAggregator, err := precompilesgen.NewArbAggregator(types.ArbAggregatorAddress, env.L2.Client)
 	env.Require(err)
 
-	tx, err := arbAggregator.SetTxBaseFee(&auth, common.Address{}, big.NewInt(1))
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbAggregator.SetTxBaseFee(&auth, common.Address{}, big.NewInt(1)))
 
 	fee, err := arbAggregator.GetTxBaseFee(&bind.CallOpts{Context: env.Ctx}, common.Address{})
 	env.Require(err)
@@ -319,16 +287,12 @@ func testRunFeeAccounts(env *systest.Env) {
 	env.L2.Info.GenerateAccount("User2")
 	addr := env.L2.Info.GetAddress("User2")
 
-	tx, err := arbOwner.SetNetworkFeeAccount(&auth, addr)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetNetworkFeeAccount(&auth, addr))
 	feeAccount, err := arbOwner.GetNetworkFeeAccount(callOpts)
 	env.Require(err)
 	env.Equal(addr, feeAccount, "unexpected network fee account")
 
-	tx, err = arbOwner.SetInfraFeeAccount(&auth, addr)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetInfraFeeAccount(&auth, addr))
 	feeAccount, err = arbOwner.GetInfraFeeAccount(callOpts)
 	env.Require(err)
 	env.Equal(addr, feeAccount, "unexpected infra fee account")
@@ -345,9 +309,7 @@ func testRunChainOwners(env *systest.Env) {
 
 	env.L2.Info.GenerateAccount("Owner2")
 	chainOwnerAddr2 := env.L2.Info.GetAddress("Owner2")
-	tx, err := arbOwner.AddChainOwner(&auth, chainOwnerAddr2)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.AddChainOwner(&auth, chainOwnerAddr2))
 	isChainOwner, err := arbOwnerPublic.IsChainOwner(callOpts, chainOwnerAddr2)
 	env.Require(err)
 	env.True(isChainOwner, "expected owner2 to be a chain owner")
@@ -359,9 +321,7 @@ func testRunChainOwners(env *systest.Env) {
 	env.Equal(chainOwnersArbOwnerPublic, chainOwnersArbOwner, "expected chain owners to be the same")
 	env.True(slices.Contains(chainOwnersArbOwner, env.L2.Info.GetAddress("Owner")), "expected owner to be in chain owners")
 
-	tx, err = arbOwner.RemoveChainOwner(&auth, chainOwnerAddr2)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.RemoveChainOwner(&auth, chainOwnerAddr2))
 	isChainOwner, err = arbOwnerPublic.IsChainOwner(callOpts, chainOwnerAddr2)
 	env.Require(err)
 	env.True(!isChainOwner, "expected owner2 to not be a chain owner")
@@ -382,9 +342,7 @@ func testRunArbAggregatorBatchPosters(env *systest.Env) {
 	env.Require(err)
 	env.Len(bps, 1, "expected one batch poster")
 
-	tx, err := arbAggregator.AddBatchPoster(&auth, emptyKeccakAddress)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbAggregator.AddBatchPoster(&auth, emptyKeccakAddress))
 
 	bps, err = arbAggregator.GetBatchPosters(callOpts)
 	env.Require(err)
@@ -416,14 +374,10 @@ func testRunArbDebugOverwriteContractCode(env *systest.Env) {
 	env.Len(env.L2.CodeAt(emptyKeccakAddress, nil), 0, "expected code to be empty")
 
 	testCodeA := []byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}
-	tx, err := arbDebug.OverwriteContractCode(&auth, emptyKeccakAddress, testCodeA)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbDebug.OverwriteContractCode(&auth, emptyKeccakAddress, testCodeA))
 	env.Equal(testCodeA, env.L2.CodeAt(emptyKeccakAddress, nil), "unexpected code A")
 
 	testCodeB := []byte{9, 8, 7, 6, 5, 4, 3, 2, 1, 0}
-	tx, err = arbDebug.OverwriteContractCode(&auth, emptyKeccakAddress, testCodeB)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbDebug.OverwriteContractCode(&auth, emptyKeccakAddress, testCodeB))
 	env.Equal(testCodeB, env.L2.CodeAt(emptyKeccakAddress, nil), "unexpected code B")
 }

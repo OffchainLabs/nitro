@@ -192,9 +192,7 @@ func testRunLogSubscription(env *systest.Env) {
 	env.Require(err)
 	defer subscription.Unsubscribe()
 
-	tx, err := arbSys.WithdrawEth(&auth, common.Address{})
-	env.Require(err)
-	receipt := env.L2.EnsureTxSucceeded(tx)
+	receipt := env.L2.Succeeds(arbSys.WithdrawEth(&auth, common.Address{}))
 	env.Len(receipt.Logs, 1, "WithdrawEth logs")
 
 	var subscriptionLog types.Log

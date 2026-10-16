@@ -20,8 +20,7 @@ func testRunBlockHash(env *systest.Env) {
 	auth := env.L2.TransactOpts("Faucet")
 
 	_, tx, simple, err := localgen.DeploySimple(&auth, env.L2.Client)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(tx, err)
 
 	_, err = simple.CheckBlockHashes(&bind.CallOpts{Context: env.Ctx})
 	env.Require(err)

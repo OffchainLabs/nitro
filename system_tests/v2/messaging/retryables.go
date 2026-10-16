@@ -86,8 +86,7 @@ func checkBlocksByNumber(env *systest.Env) error {
 
 func deploySimple(env *systest.Env, auth bind.TransactOpts) (common.Address, *localgen.Simple) {
 	addr, tx, simple, err := localgen.DeploySimple(&auth, env.L2.Client)
-	env.Require(err, "DeploySimple")
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(tx, err)
 	return addr, simple
 }
 
@@ -106,7 +105,7 @@ func submitFailingRetryable(env *systest.Env, simpleAddr common.Address) common.
 	beneficiary := env.L2.Info.GetAddress("Beneficiary")
 	opts := env.L1.TransactOpts("Faucet")
 	opts.Value = arbmath.BigMul(big.NewInt(1e12), big.NewInt(1e12))
-	l1tx, err := env.L1.DelayedInbox().CreateRetryableTicket(
+	l1Receipt := env.L1.Succeeds(env.L1.DelayedInbox().CreateRetryableTicket(
 		&opts,
 		simpleAddr,
 		common.Big0,
@@ -116,12 +115,10 @@ func submitFailingRetryable(env *systest.Env, simpleAddr common.Address) common.
 		arbmath.UintToBig(retryableGasNoCompute),
 		big.NewInt(l2pricing.InitialBaseFeeWei*2),
 		simpleABI.Methods["incrementRedeem"].ID,
-	)
-	env.Require(err, "CreateRetryableTicket")
-	l1Receipt := env.L1.EnsureTxSucceeded(l1tx)
+	))
 	env.L1.WaitForDelayBlocks()
 
-	receipt := env.L2.EnsureTxSucceeded(env.LookupL2Tx(l1Receipt))
+	receipt := env.L2.Succeeds(env.LookupL2Tx(l1Receipt), nil)
 	env.Len(receipt.Logs, 2, "submission logs")
 	autoRedeem := env.L2.WaitForReceipt(receipt.Logs[1].Topics[2])
 	env.Equal(types.ReceiptStatusFailed, autoRedeem.Status, "auto-redeem status")
@@ -236,7 +233,7 @@ func testRunSubmitRetryableImmediateSuccess(env *systest.Env) {
 
 	l1Opts := env.L1.TransactOpts("Faucet")
 	l1Opts.Value = deposit
-	l1tx, err := env.L1.DelayedInbox().CreateRetryableTicket(
+	l1Receipt := env.L1.Succeeds(env.L1.DelayedInbox().CreateRetryableTicket(
 		&l1Opts,
 		user2,
 		callValue,
@@ -246,11 +243,9 @@ func testRunSubmitRetryableImmediateSuccess(env *systest.Env) {
 		arbmath.UintToBig(estimate),
 		big.NewInt(l2pricing.InitialBaseFeeWei*2),
 		data,
-	)
-	env.Require(err, "CreateRetryableTicket")
-	l1Receipt := env.L1.EnsureTxSucceeded(l1tx)
+	))
 	env.L1.WaitForDelayBlocks()
-	env.L2.EnsureTxSucceeded(env.LookupL2Tx(l1Receipt))
+	env.L2.Succeeds(env.LookupL2Tx(l1Receipt), nil)
 
 	env.EqualBig(callValue, env.L2.BalanceAt(user2), "User2 balance")
 	traceEveryBlock(env)
@@ -264,7 +259,7 @@ func testRunSubmitRetryableProcessResultGasUsed(env *systest.Env) {
 	beneficiary := env.L2.Info.GetAddress("Beneficiary")
 	l1Opts := env.L1.TransactOpts("Faucet")
 	l1Opts.Value = arbmath.BigMul(big.NewInt(1e12), big.NewInt(1e12))
-	l1tx, err := env.L1.DelayedInbox().CreateRetryableTicket(
+	l1Receipt := env.L1.Succeeds(env.L1.DelayedInbox().CreateRetryableTicket(
 		&l1Opts,
 		env.L2.Info.GetAddress("User2"),
 		big.NewInt(1e6),
@@ -274,12 +269,10 @@ func testRunSubmitRetryableProcessResultGasUsed(env *systest.Env) {
 		arbmath.UintToBig(retryableGasNoCompute),
 		big.NewInt(l2pricing.InitialBaseFeeWei*2),
 		noComputeCalldata,
-	)
-	env.Require(err, "CreateRetryableTicket")
-	l1Receipt := env.L1.EnsureTxSucceeded(l1tx)
+	))
 	env.L1.WaitForDelayBlocks()
 
-	receipt := env.L2.EnsureTxSucceeded(env.LookupL2Tx(l1Receipt))
+	receipt := env.L2.Succeeds(env.LookupL2Tx(l1Receipt), nil)
 	env.True(receipt.GasUsed != 0, "the submit-retryable tx reported zero gas")
 
 	bc := env.L2.ExecNode.Backend.ArbInterface().BlockChain()
@@ -313,7 +306,7 @@ func testRunSubmitRetryableEmptyEscrow(env *systest.Env) {
 
 	l1Opts := env.L1.TransactOpts("Faucet")
 	l1Opts.Value = deposit
-	l1tx, err := env.L1.DelayedInbox().CreateRetryableTicket(
+	l1Receipt := env.L1.Succeeds(env.L1.DelayedInbox().CreateRetryableTicket(
 		&l1Opts,
 		user2,
 		callValue,
@@ -323,13 +316,11 @@ func testRunSubmitRetryableEmptyEscrow(env *systest.Env) {
 		arbmath.UintToBig(tx.Gas()),
 		big.NewInt(l2pricing.InitialBaseFeeWei*2),
 		data,
-	)
-	env.Require(err, "CreateRetryableTicket")
-	l1Receipt := env.L1.EnsureTxSucceeded(l1tx)
+	))
 	env.L1.WaitForDelayBlocks()
 
 	l2Tx := env.LookupL2Tx(l1Receipt)
-	env.L2.EnsureTxSucceeded(l2Tx)
+	env.L2.Succeeds(l2Tx, nil)
 	env.EqualBig(callValue, env.L2.BalanceAt(user2), "User2 balance")
 
 	state, err := env.L2.ExecNode.Backend.ArbInterface().BlockChain().State()
@@ -355,9 +346,7 @@ func testRunSubmitRetryableFailThenRetry(env *systest.Env) {
 
 	arbRetryableTx, err := precompilesgen.NewArbRetryableTx(types.ArbRetryableTxAddress, env.L2.Client)
 	env.Require(err)
-	tx, err := arbRetryableTx.Redeem(&ownerOpts, ticketID)
-	env.Require(err, "Redeem")
-	receipt := env.L2.EnsureTxSucceeded(tx)
+	receipt := env.L2.Succeeds(arbRetryableTx.Redeem(&ownerOpts, ticketID))
 	redemptionL2Gas := receipt.GasUsed - receipt.GasUsedForL1
 	env.True(redemptionL2Gas <= 1_000_000, "manual retryable redemption used %d L2 gas", redemptionL2Gas)
 
@@ -400,9 +389,7 @@ func keepAlive(env *systest.Env, arbRetryableTx *precompilesgen.ArbRetryableTx, 
 	env.Equal(env.L2.Info.GetAddress("Beneficiary"), beneficiary, "ticket beneficiary")
 
 	ownerOpts := env.L2.TransactOpts("Owner")
-	tx, err := arbRetryableTx.Keepalive(&ownerOpts, ticketID)
-	env.Require(err, "Keepalive")
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbRetryableTx.Keepalive(&ownerOpts, ticketID))
 	timeoutAfter, err := arbRetryableTx.GetTimeout(callOpts, ticketID)
 	env.Require(err, "GetTimeout after Keepalive")
 	env.EqualBig(arbmath.BigAdd(timeoutBefore, big.NewInt(retryables.RetryableLifetimeSeconds)), timeoutAfter,
@@ -434,9 +421,7 @@ func testRunKeepaliveAndCancelRetryable(env *systest.Env) {
 	keepAlive(env, arbRetryableTx, ticketID)
 
 	beneficiaryOpts := env.L2.TransactOpts("Beneficiary")
-	tx, err := arbRetryableTx.Cancel(&beneficiaryOpts, ticketID)
-	env.Require(err, "Cancel")
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbRetryableTx.Cancel(&beneficiaryOpts, ticketID))
 	requireNoTicket(env, arbRetryableTx, ticketID)
 }
 

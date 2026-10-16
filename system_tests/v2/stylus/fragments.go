@@ -84,9 +84,9 @@ func testRunFragmentedContractValidation(env *systest.Env) {
 			tx := env.L2.ActivateWasmTx("Owner", root)
 			env.Logf("activating a root contract with %s, dictionary %d", tc.name, dict)
 			if tc.wantActivates {
-				env.L2.EnsureTxSucceeded(tx)
+				env.L2.Succeeds(tx, nil)
 			} else {
-				env.L2.EnsureTxFailed(tx)
+				env.L2.Reverts(tx, nil)
 			}
 		}
 	}
@@ -111,7 +111,7 @@ func testRunFragmentActivationChargesPerFragmentCodeRead(env *systest.Env) {
 func testRunCantActivateStylusFragmentContract(env *systest.Env) {
 	fragments, _ := fragmentProgram(env, systest.RustProgram("storage"), 1, fragmentDictionary)
 	fragment := env.L2.DeployCode("Owner", fragments[0])
-	env.L2.EnsureTxFailed(env.L2.ActivateWasmTx("Owner", fragment))
+	env.L2.Reverts(env.L2.ActivateWasmTx("Owner", fragment), nil)
 }
 
 func testRunDeployStylusRootContractGreaterThanMaxCodeSize(env *systest.Env) {
@@ -126,7 +126,7 @@ func testRunDeployStylusRootContractGreaterThanMaxCodeSize(env *systest.Env) {
 func testRunCantActivateRootContractBiggerThanMaxWasmSize(env *systest.Env) {
 	root, wasm := deployFragmentedRoot(env, systest.RustProgram("storage"), 2)
 	lowerMaxWasmSize(env, len(wasm))
-	env.L2.EnsureTxFailed(env.L2.ActivateWasmTx("Owner", root))
+	env.L2.Reverts(env.L2.ActivateWasmTx("Owner", root), nil)
 }
 
 func testRunArbOwnerModifyingMaxFragmentCount(env *systest.Env) {
@@ -163,9 +163,7 @@ func testRunArbOwnerSetMaxFragmentCountFailsBeforeArbOS60(env *systest.Env) {
 	auth := env.L2.TransactOpts("Owner")
 	// Estimation fails on a call that reverts.
 	auth.GasLimit = 32_000_000
-	tx, err := arbOwner.SetMaxStylusContractFragments(&auth, 10)
-	env.Require(err)
-	env.L2.EnsureTxFailed(tx)
+	env.L2.Reverts(arbOwner.SetMaxStylusContractFragments(&auth, 10))
 }
 
 func lowerMaxWasmSize(env *systest.Env, wasmSize int) {
@@ -173,18 +171,14 @@ func lowerMaxWasmSize(env *systest.Env, wasmSize int) {
 	env.Require(err)
 	auth := env.L2.TransactOpts("Owner")
 	// #nosec G115 -- the test program is a few kilobytes
-	tx, err := arbOwner.SetWasmMaxSize(&auth, uint32(wasmSize-1))
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetWasmMaxSize(&auth, uint32(wasmSize-1)))
 }
 
 func setMaxFragments(env *systest.Env, count uint8) {
 	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)
 	env.Require(err)
 	auth := env.L2.TransactOpts("Owner")
-	tx, err := arbOwner.SetMaxStylusContractFragments(&auth, count)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetMaxStylusContractFragments(&auth, count))
 }
 
 const fragmentDictionary = arbcompress.StylusProgramDictionary

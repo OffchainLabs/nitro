@@ -63,12 +63,8 @@ func testRunArbNativeTokenManager(env *systest.Env) {
 	env.Len(nativeTokenOwners, 0, "expected no native token owners")
 
 	// adds native token owners
-	tx, err := arbOwner.AddNativeTokenOwner(&authOwner, nativeTokenOwnerAddr)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
-	tx, err = arbOwner.AddNativeTokenOwner(&authOwner, ownerAddr)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.AddNativeTokenOwner(&authOwner, nativeTokenOwnerAddr))
+	env.L2.Succeeds(arbOwner.AddNativeTokenOwner(&authOwner, ownerAddr))
 
 	// checks that the native token owners are set
 	isNativeTokenOwner, err = arbOwner.IsNativeTokenOwner(callOpts, nativeTokenOwnerAddr)
@@ -93,9 +89,7 @@ func testRunArbNativeTokenManager(env *systest.Env) {
 	env.Equal(expectedNativeTokenOwners, nativeTokenOwners, "native token owners differ")
 
 	// removes native token owner
-	tx, err = arbOwner.RemoveNativeTokenOwner(&authOwner, ownerAddr)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.RemoveNativeTokenOwner(&authOwner, ownerAddr))
 	isNativeTokenOwner, err = arbOwner.IsNativeTokenOwner(callOpts, ownerAddr)
 	env.Require(err)
 	env.True(!isNativeTokenOwner, "expected native token owner to not be set")
@@ -119,9 +113,8 @@ func testRunArbNativeTokenManager(env *systest.Env) {
 	env.ErrorContains(err, "execution reverted", "expected burning to fail")
 
 	// funds the native token owner
-	tx = env.L2.Info.PrepareTx("Owner", nativeTokenOwnerName, env.L2.Info.TransferGas, big.NewInt(500000000000000000), nil)
-	env.L2.SendTx(tx)
-	env.L2.EnsureTxSucceeded(tx)
+	tx := env.L2.Info.PrepareTx("Owner", nativeTokenOwnerName, env.L2.Info.TransferGas, big.NewInt(500000000000000000), nil)
+	env.L2.Send(tx)
 
 	authNativeTokenOwner := env.L2.TransactOpts(nativeTokenOwnerName)
 	authNativeTokenOwner.GasLimit = 32000000
@@ -129,9 +122,7 @@ func testRunArbNativeTokenManager(env *systest.Env) {
 	// checks minting
 	toMint := big.NewInt(100)
 	balanceBeforeMinting := env.L2.BalanceAt(nativeTokenOwnerAddr)
-	tx, err = arbNativeTokenManager.MintNativeToken(&authNativeTokenOwner, toMint)
-	env.Require(err)
-	receipt := env.L2.EnsureTxSucceeded(tx)
+	receipt := env.L2.Succeeds(arbNativeTokenManager.MintNativeToken(&authNativeTokenOwner, toMint))
 	requireNativeTokenMinted(env, arbNativeTokenManager, receipt, nativeTokenOwnerAddr, toMint)
 	balanceAfterMinting := env.L2.BalanceAt(nativeTokenOwnerAddr)
 	expectedBalance := new(big.Int).Sub(balanceBeforeMinting, arbmath.BigMulByUint(receipt.EffectiveGasPrice, receipt.GasUsed))
@@ -140,9 +131,7 @@ func testRunArbNativeTokenManager(env *systest.Env) {
 
 	// checks burning
 	toBurn := big.NewInt(50)
-	tx, err = arbNativeTokenManager.BurnNativeToken(&authNativeTokenOwner, toBurn)
-	env.Require(err)
-	receipt = env.L2.EnsureTxSucceeded(tx)
+	receipt = env.L2.Succeeds(arbNativeTokenManager.BurnNativeToken(&authNativeTokenOwner, toBurn))
 	requireNativeTokenBurned(env, arbNativeTokenManager, receipt, nativeTokenOwnerAddr, toBurn)
 	balanceAfterBurning := env.L2.BalanceAt(nativeTokenOwnerAddr)
 	expectedBalance = new(big.Int).Sub(balanceAfterMinting, arbmath.BigMulByUint(receipt.EffectiveGasPrice, receipt.GasUsed))
@@ -158,9 +147,7 @@ func testRunArbNativeTokenManager(env *systest.Env) {
 
 	// After clearing the native token owners, sending L2 to L1 value should
 	// work again.
-	tx, err = arbOwner.RemoveNativeTokenOwner(&authOwner, nativeTokenOwnerAddr)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.RemoveNativeTokenOwner(&authOwner, nativeTokenOwnerAddr))
 	authNativeTokenOwner.Value = big.NewInt(100)
 	_, err = arbSys.SendTxToL1(&authNativeTokenOwner, common.Address{}, []byte{})
 	env.Require(err, "expected sending L2 to L1 value to succeed")
@@ -203,15 +190,11 @@ func testRunNativeTokenManagementDisabledByDefault(env *systest.Env) {
 	env.ErrorContains(err, "execution reverted", "expected enabling native token management to fail")
 
 	// succeeds to enable the feature enough in the future (8 days from now)
-	tx, err := arbOwner.SetNativeTokenManagementFrom(&authOwner, eightDaysFromNow)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetNativeTokenManagementFrom(&authOwner, eightDaysFromNow))
 
 	// succeeds to shorten the time to enable the feature as long as it is still
 	// far enough in the future (7.5 days from now)
-	tx, err = arbOwner.SetNativeTokenManagementFrom(&authOwner, sevenAndAHalfDaysFromNow)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetNativeTokenManagementFrom(&authOwner, sevenAndAHalfDaysFromNow))
 
 	// fails to shorten the time to enable the feature if it is too close to
 	// the current time (6 days from now)
@@ -224,20 +207,15 @@ func testRunArbNativeTokenManagerThroughSolidityContract(env *systest.Env) {
 	authOwner.GasLimit = 32000000
 
 	contractAddr, tx, contract, err := localgen.DeployArbNativeTokenManagerTest(&authOwner, env.L2.Client)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(tx, err)
 
 	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)
 	env.Require(err)
-	tx, err = arbOwner.AddNativeTokenOwner(&authOwner, contractAddr)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.AddNativeTokenOwner(&authOwner, contractAddr))
 
 	toMint := big.NewInt(100)
 	balanceBeforeMinting := env.L2.BalanceAt(contractAddr)
-	tx, err = contract.Mint(&authOwner, toMint)
-	env.Require(err)
-	receipt := env.L2.EnsureTxSucceeded(tx)
+	receipt := env.L2.Succeeds(contract.Mint(&authOwner, toMint))
 
 	arbNativeTokenManager, err := precompilesgen.NewArbNativeTokenManager(types.ArbNativeTokenManagerAddress, env.L2.Client)
 	env.Require(err)
@@ -291,10 +269,8 @@ func testRunNativeTokenManagementNotAvailableBeforeArbos41(env *systest.Env) {
 	balanceBeforeMinting := env.L2.BalanceAt(ownerAddr)
 	arbNativeTokenManager, err := precompilesgen.NewArbNativeTokenManager(types.ArbNativeTokenManagerAddress, env.L2.Client)
 	env.Require(err)
-	tx, err := arbNativeTokenManager.MintNativeToken(&auth, big.NewInt(100))
 	// Before ArbOS 41 the precompile doesn't exist, so the call succeeds and mints nothing.
-	env.Require(err)
-	receipt := env.L2.EnsureTxSucceeded(tx)
+	receipt := env.L2.Succeeds(arbNativeTokenManager.MintNativeToken(&auth, big.NewInt(100)))
 	expectedBalance := new(big.Int).Sub(balanceBeforeMinting, arbmath.BigMulByUint(receipt.EffectiveGasPrice, receipt.GasUsed))
 	env.EqualBig(expectedBalance, env.L2.BalanceAt(ownerAddr), "expected minting to change the caller's balance only by gas")
 }

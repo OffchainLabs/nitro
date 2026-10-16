@@ -42,9 +42,7 @@ func testRunWithdrawalNormalConfirmation(env *systest.Env) {
 
 	auth := env.L2.TransactOpts("Owner")
 	auth.Value = withdrawAmount
-	tx, err := arbSys.WithdrawEth(&auth, receiver)
-	env.Require(err, "WithdrawEth")
-	receipt := env.L2.EnsureTxSucceeded(tx)
+	receipt := env.L2.Succeeds(arbSys.WithdrawEth(&auth, receiver))
 
 	executeWithdrawalWhenConfirmed(env, receipt)
 
@@ -59,8 +57,7 @@ func testRunWithdrawalNormalConfirmation(env *systest.Env) {
 func testRunWithdrawalExecutesL1Calldata(env *systest.Env) {
 	l1Auth := env.L1.TransactOpts("User")
 	simpleAddr, deployTx, simple, err := localgen.DeploySimple(&l1Auth, env.L1.Client)
-	env.Require(err, "DeploySimple")
-	env.L1.EnsureTxSucceeded(deployTx)
+	env.L1.Succeeds(deployTx, err)
 	counterBefore, err := simple.Counter(&bind.CallOpts{Context: env.Ctx})
 	env.Require(err, "Counter")
 
@@ -72,9 +69,7 @@ func testRunWithdrawalExecutesL1Calldata(env *systest.Env) {
 	arbSys, err := precompilesgen.NewArbSys(types.ArbSysAddress, env.L2.Client)
 	env.Require(err, "NewArbSys")
 	auth := env.L2.TransactOpts("Owner")
-	tx, err := arbSys.SendTxToL1(&auth, simpleAddr, incrementCalldata)
-	env.Require(err, "SendTxToL1")
-	receipt := env.L2.EnsureTxSucceeded(tx)
+	receipt := env.L2.Succeeds(arbSys.SendTxToL1(&auth, simpleAddr, incrementCalldata))
 
 	executeWithdrawalWhenConfirmed(env, receipt)
 
@@ -128,7 +123,7 @@ func executeWithdrawalWhenConfirmed(env *systest.Env, receipt *types.Receipt) {
 		}
 		return err == nil
 	})
-	execReceipt := env.L1.EnsureTxSucceeded(execTx)
+	execReceipt := env.L1.Succeeds(execTx, nil)
 
 	outboxAbi, err := bridgegen.AbsOutboxMetaData.GetAbi()
 	env.Require(err, "Outbox abi")
@@ -147,11 +142,9 @@ func executeWithdrawalWhenConfirmed(env *systest.Env, receipt *types.Receipt) {
 func depositEth(env *systest.Env, amount *big.Int) {
 	txOpts := env.L1.TransactOpts("User")
 	txOpts.Value = amount
-	tx, err := env.L1.DelayedInbox().DepositEth439370b1(&txOpts)
-	env.Require(err, "DepositEth")
-	receipt := env.L1.EnsureTxSucceeded(tx)
+	receipt := env.L1.Succeeds(env.L1.DelayedInbox().DepositEth439370b1(&txOpts))
 	env.L1.WaitForDelayBlocks()
-	env.L2.EnsureTxSucceeded(env.LookupL2Tx(receipt))
+	env.L2.Succeeds(env.LookupL2Tx(receipt), nil)
 }
 
 func bindOutbox(env *systest.Env) *bridgegen.Outbox {

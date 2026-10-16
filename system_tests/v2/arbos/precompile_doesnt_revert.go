@@ -43,9 +43,7 @@ func testRunArbAddressTableDoesntRevert(env *systest.Env) {
 	env.Require(err)
 	env.True(!exists, "expected address to not exist")
 
-	tx, err := arbAddressTable.Register(&auth, emptyKeccakAddress)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbAddressTable.Register(&auth, emptyKeccakAddress))
 
 	idx, err := arbAddressTable.Lookup(callOpts, emptyKeccakAddress)
 	env.Require(err)
@@ -58,9 +56,7 @@ func testRunArbAddressTableDoesntRevert(env *systest.Env) {
 	env.Require(err)
 	env.EqualBig(big.NewInt(1), size, "unexpected address table size")
 
-	tx, err = arbAddressTable.Compress(&auth, emptyKeccakAddress)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbAddressTable.Compress(&auth, emptyKeccakAddress))
 
 	res := []uint8{128}
 	_, _, err = arbAddressTable.Decompress(callOpts, res, big.NewInt(0))
@@ -74,9 +70,7 @@ func testRunArbAggregatorDoesntRevert(env *systest.Env) {
 	arbAggregator, err := precompilesgen.NewArbAggregator(types.ArbAggregatorAddress, env.L2.Client)
 	env.Require(err)
 
-	tx, err := arbAggregator.SetFeeCollector(&auth, l1pricing.BatchPosterAddress, common.Address{})
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbAggregator.SetFeeCollector(&auth, l1pricing.BatchPosterAddress, common.Address{}))
 
 	_, err = arbAggregator.GetFeeCollector(callOpts, l1pricing.BatchPosterAddress)
 	env.Require(err)
@@ -112,21 +106,13 @@ func testRunArbOwnerDoesntRevert(env *systest.Env) {
 	chainConfig.ArbitrumChainParams.MaxCodeSize = 100
 	serializedChainConfig, err := json.Marshal(chainConfig)
 	env.Require(err)
-	tx, err := arbOwner.SetChainConfig(&auth, string(serializedChainConfig))
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetChainConfig(&auth, string(serializedChainConfig)))
 
-	tx, err = arbOwner.SetAmortizedCostCapBips(&auth, 77734)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetAmortizedCostCapBips(&auth, 77734))
 
-	tx, err = arbOwner.ReleaseL1PricerSurplusFunds(&auth, big.NewInt(1))
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.ReleaseL1PricerSurplusFunds(&auth, big.NewInt(1)))
 
-	tx, err = arbOwner.SetL2BaseFee(&auth, big.NewInt(1))
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetL2BaseFee(&auth, big.NewInt(1)))
 }
 
 func testRunArbGasInfoDoesntRevert(env *systest.Env) {

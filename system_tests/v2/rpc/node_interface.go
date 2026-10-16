@@ -35,8 +35,7 @@ func testRunL2BlockRangeForL1(env *systest.Env) {
 	recipient := util.RemapL1Address(env.L1.Info.GetAddress("User"))
 	for range blockRangeTransfers {
 		tx := env.L2.Info.PrepareTxTo("Owner", &recipient, env.L2.Info.TransferGas, big.NewInt(1e18), nil)
-		env.L2.SendTx(tx)
-		env.L2.EnsureTxSucceeded(tx)
+		env.L2.Send(tx)
 	}
 
 	nodeInterface, err := node_interfacegen.NewNodeInterface(types.NodeInterfaceAddress, env.L2.Client)
@@ -107,9 +106,7 @@ func testRunOutboxProofs(env *systest.Env) {
 
 	for i := int64(0); i < txnCount; i++ {
 		auth.Value = big.NewInt(i * 1000000000)
-		tx, err := arbSys.WithdrawEth(&auth, common.Address{})
-		env.Require(err, "WithdrawEth")
-		receipt := env.L2.EnsureTxSucceeded(tx)
+		receipt := env.L2.Succeeds(arbSys.WithdrawEth(&auth, common.Address{}))
 
 		env.NotEmpty(receipt.Logs, "WithdrawEth emitted no logs")
 		for _, log := range receipt.Logs {
