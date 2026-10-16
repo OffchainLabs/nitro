@@ -257,8 +257,8 @@ func (e *Env) Followers() []*L2Handle {
 	return e.L2Followers
 }
 
-// ArbOSVersion returns the ArbOS version the chain started on, defaults included.
-func (e *Env) ArbOSVersion() uint64 {
+// InitialArbOSVersion returns the ArbOS version the chain started on, defaults included.
+func (e *Env) InitialArbOSVersion() uint64 {
 	return e.L2.boot.chainCfg.ArbitrumChainParams.InitialArbOSVersion
 }
 
