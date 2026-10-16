@@ -106,8 +106,7 @@ func testRetryableRedeem(t *testing.T, evm *vm.EVM, precompileCtx *Context, expe
 }
 
 func TestRetryableRedeemLegacy(t *testing.T) {
-	config59 := devTestChainConfigAt(params.ArbosVersion_59)
-	evm := newMockEVMForTestingWithConfigs(config59, config59)
+	evm := newMockEVMForTesting()
 	precompileCtx := testContext(common.Address{}, evm)
 
 	model, err := precompileCtx.State.L2PricingState().GasModelToUse()
@@ -121,8 +120,8 @@ func TestRetryableRedeemLegacy(t *testing.T) {
 }
 
 func TestRetryableRedeemLegacyArbOS60(t *testing.T) {
-	// The state starts below ArbOS 60 while the EVM runs at 60.
-	evm := newMockEVMForTestingWithConfigs(devTestChainConfigAt(params.ArbosVersion_59), devTestChainConfigAt(params.ArbosVersion_60))
+	arbosVersion := params.ArbosVersion_60
+	evm := newMockEVMForTestingWithVersion(&arbosVersion)
 	precompileCtx := testContext(common.Address{}, evm)
 
 	model, err := precompileCtx.State.L2PricingState().GasModelToUse()
@@ -136,8 +135,7 @@ func TestRetryableRedeemLegacyArbOS60(t *testing.T) {
 }
 
 func TestRetryableRedeemWithGasConstraints(t *testing.T) {
-	config59 := devTestChainConfigAt(params.ArbosVersion_59)
-	evm := newMockEVMForTestingWithConfigs(config59, config59)
+	evm := newMockEVMForTesting()
 	precompileCtx := testContext(common.Address{}, evm)
 
 	for i := range uint64(l2pricing.GasConstraintsMaxNum) {
