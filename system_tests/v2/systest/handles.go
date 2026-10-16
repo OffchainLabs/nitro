@@ -25,9 +25,12 @@ import (
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
+	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/daprovider"
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/bridgegen"
+	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
+	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
 	"github.com/offchainlabs/nitro/util/containers"
 	"github.com/offchainlabs/nitro/util/testhelpers/externall1"
@@ -368,6 +371,52 @@ func (h *L2Handle) stopped() bool {
 	return h.stop == nil
 }
 
+// HTTPEndpoint returns this node's HTTP RPC URL. It fails the scenario in a test
+// without WithRPCEndpoints, and on the external follower, whose execution client
+// serves its RPC.
+func (h *L2Handle) HTTPEndpoint() string {
+	h.e.t.Helper()
+	h.e.True(h.e.Spec.ExposeRPC, "%s HTTP endpoint requested; register the test with systest.WithRPCEndpoints()", h.name)
+	h.e.NotNil(h.boot, "%s runs on an external execution client, whose HTTP endpoint the harness doesn't expose", h.name)
+	return h.Stack.HTTPEndpoint()
+}
+
+// FeedURL returns the URL of this node's sequencer feed. It fails the scenario
+// when the node's feed output is off.
+func (h *L2Handle) FeedURL() string {
+	h.e.t.Helper()
+	h.e.NotNil(h.Consensus.BroadcastServer, "%s feed URL requested, but its feed output is off", h.name)
+	return fmt.Sprintf("ws://%s/feed", h.Consensus.BroadcastServer.ListenerAddr())
+}
+
+// Config returns a copy of the configuration this node runs with, whose Stack
+// shares its slices with the node's. It fails the scenario on the external
+// follower, which runs no Nitro execution config.
+func (h *L2Handle) Config() NodeConfig {
+	h.e.t.Helper()
+	h.e.NotNil(h.boot, "%s runs on an external execution client and has no node config", h.name)
+	// gob can't encode node.Config's p2p nodes, so the stack config's copy is shallow.
+	stack := *h.boot.stackCfg
+	return NodeConfig{
+		Node:  cloneConfig(h.boot.nodeCfg),
+		Exec:  cloneConfig(h.boot.execCfg),
+		Stack: &stack,
+	}
+}
+
+// arbSysVersionOffset is what ArbSys adds to the ArbOS version it reports.
+const arbSysVersionOffset = 55
+
+// ArbOSVersion reads the chain's current ArbOS version through ArbSys, which
+// every execution client serves. env.ArbOSVersion() is the version the chain
+// started on.
+func (h *L2Handle) ArbOSVersion() uint64 {
+	h.e.t.Helper()
+	version, err := Bind(h, precompilesgen.NewArbSys, types.ArbSysAddress).ArbOSVersion(h.CallOpts())
+	h.e.Require(err, "%s ArbOSVersion", h.name)
+	return version.Uint64() - arbSysVersionOffset
+}
+
 // L1Handle is the live parent-chain client for tests that drive L1 directly
 // (delayed inbox, deposits, reorgs).
 type L1Handle struct {
@@ -379,6 +428,7 @@ type L1Handle struct {
 	blobReader containers.Option[daprovider.BlobReader]
 	initMsg    *arbostypes.ParsedInitMessage
 	wasmRoot   common.Hash
+	addresses  *chaininfo.RollupAddresses
 
 	httpURL string
 }
@@ -409,6 +459,22 @@ func (h *L1Handle) SequencerInbox() *bridgegen.SequencerInbox {
 	seqInbox, err := bridgegen.NewSequencerInbox(h.Info.GetAddress("SequencerInbox"), h.Client)
 	h.e.Require(err, "NewSequencerInbox")
 	return seqInbox
+}
+
+// Rollup binds the deployed rollup's user logic on this chain.
+func (h *L1Handle) Rollup() *rollupgen.RollupUserLogic {
+	h.e.t.Helper()
+	return Bind(h, rollupgen.NewRollupUserLogic, h.addresses.Rollup)
+}
+
+// RollupAddresses returns a copy of the deployed rollup's contract addresses.
+func (h *L1Handle) RollupAddresses() *chaininfo.RollupAddresses {
+	addresses := *h.addresses
+	return &addresses
+}
+
+func (h *L1Handle) BlobReader() daprovider.BlobReader {
+	return h.blobReader.Unwrap()
 }
 
 // WaitForDelayBlocks mines enough blocks to release pending delayed-inbox

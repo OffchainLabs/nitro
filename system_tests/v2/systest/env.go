@@ -254,6 +254,29 @@ func (e *Env) Followers() []*L2Handle {
 	return e.L2Followers
 }
 
+// ArbOSVersion returns the ArbOS version the chain started on, defaults included.
+func (e *Env) ArbOSVersion() uint64 {
+	return e.L2.boot.chainCfg.ArbitrumChainParams.InitialArbOSVersion
+}
+
+// StateScheme returns the state scheme the sequencer runs on, defaults included.
+func (e *Env) StateScheme() StateScheme {
+	return StateScheme(e.L2.boot.execCfg.Caching.StateScheme)
+}
+
+// ValidatorKind returns the kind of valnode the run's validating nodes use. It
+// fails the scenario when no node validates.
+func (e *Env) ValidatorKind() ValidatorKind {
+	e.t.Helper()
+	e.True(e.Spec.validator.IsSome(), "ValidatorKind called on a run where no node validates; register it with systest.WithValidation() or systest.FollowerValidates()")
+	return e.Spec.validator.Unwrap()
+}
+
+// ChainConfig returns a copy of the L2 chain config the run built.
+func (e *Env) ChainConfig() *params.ChainConfig {
+	return cloneConfig(e.L2.boot.chainCfg)
+}
+
 // WaitForFollowersSync blocks until every follower catches up to the sequencer.
 // Fails the test if there is no follower.
 func (e *Env) WaitForFollowersSync() {
