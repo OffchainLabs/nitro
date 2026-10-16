@@ -414,7 +414,7 @@ func (h *L2Handle) Config() NodeConfig {
 const arbSysVersionOffset = 55
 
 // ArbOSVersion reads the chain's current ArbOS version through ArbSys, which every
-// execution client serves. env.ArbOSVersion is the version the chain started on.
+// execution client serves. env.InitialArbOSVersion is the version the chain started on.
 func (h *L2Handle) ArbOSVersion() uint64 {
 	h.e.t.Helper()
 	version, err := Bind(h, precompilesgen.NewArbSys, types.ArbSysAddress).ArbOSVersion(h.CallOpts())

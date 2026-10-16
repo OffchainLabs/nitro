@@ -49,8 +49,8 @@ func envWithBoot(t *testing.T) *Env {
 
 func TestEnvRunAccessors(t *testing.T) {
 	e := envWithBoot(t)
-	if got := e.ArbOSVersion(); got != 51 {
-		t.Errorf("ArbOSVersion = %d, want 51", got)
+	if got := e.InitialArbOSVersion(); got != 51 {
+		t.Errorf("InitialArbOSVersion = %d, want 51", got)
 	}
 	if got := e.StateScheme(); got != StateSchemePath {
 		t.Errorf("StateScheme = %q, want %q", got, StateSchemePath)
@@ -60,7 +60,7 @@ func TestEnvRunAccessors(t *testing.T) {
 		t.Errorf("ChainConfig copy differs:\n%s", diff)
 	}
 	got.ArbitrumChainParams.InitialArbOSVersion = 60
-	if e.ArbOSVersion() != 51 {
+	if e.InitialArbOSVersion() != 51 {
 		t.Error("changing ChainConfig's result changed the run's config")
 	}
 }
