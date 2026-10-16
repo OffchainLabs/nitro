@@ -56,7 +56,7 @@ type builder struct {
 	l1HTTP               bool
 	validator            containers.Option[ValidatorKind]
 	chainTipRecorder     bool
-	fastConfirm          FastConfirmMode
+	fastConfirm          containers.Option[FastConfirmer]
 	followerExec         string
 	skipExternalFollower bool
 
@@ -141,7 +141,7 @@ func (b *builder) validate() {
 	if b.coordinator != nil && !b.hasParentChain() {
 		panic("systest: WithSeqCoordinator requires a parent chain")
 	}
-	if b.fastConfirm != FastConfirmOff && b.stakers() == 0 {
+	if b.fastConfirm.IsSome() && b.stakers() == 0 {
 		panic("systest: fast confirmation requires a staking node; give a node systest.Stakes()")
 	}
 }
@@ -328,7 +328,7 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		Validate:           b.sequencer.validates,
 		validator:          b.resolvedValidator(),
 		ChainTipRecorder:   b.usesChainTipRecorder(),
-		FastConfirm:        b.fastConfirm,
+		fastConfirm:        b.fastConfirm,
 		stakers:            b.stakers(),
 		FollowerExec:       b.followerExec,
 	}

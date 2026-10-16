@@ -41,21 +41,20 @@ import (
 // Validator is the first staking node's account.
 var defaultL1Accounts = []string{"RollupOwner", "Sequencer", "Validator", "User"}
 
-// l1AccountsFor adds an account for each staking node past the first, and
-// Validator2, the Safe's second owner, in the Safe modes.
+// l1AccountsFor adds an account for each staking node past the first and for
+// each extra owner of a fast-confirming Safe.
 func l1AccountsFor(spec Spec) []string {
-	accounts := spec.stakers
-	switch spec.FastConfirm {
-	case FastConfirmSafe:
-		accounts++ // the Safe's second staker
-	case FastConfirmSafeWithoutQuorum:
-		accounts = max(accounts, 2)
-	}
 	out := slices.Clone(defaultL1Accounts)
-	for i := 1; i < accounts; i++ {
+	for i := 1; i < stakerAccounts(spec); i++ {
 		out = append(out, stakerAccount(i))
 	}
 	return out
+}
+
+// stakerAccounts counts the ValidatorN accounts: one per staking node, then the
+// Safe's extra owners.
+func stakerAccounts(spec Spec) int {
+	return spec.stakers + spec.fastConfirm.UnwrapOr(FastConfirmer{}).extraOwners
 }
 
 // stakerAccount names the parent-chain account the staking node at index i posts
@@ -65,6 +64,11 @@ func stakerAccount(i int) string {
 		return "Validator"
 	}
 	return fmt.Sprintf("Validator%d", i+1)
+}
+
+func stakerTxOpts(ctx context.Context, info *arbtest.BlockchainTestInfo, staker int) *bind.TransactOpts {
+	opts := info.GetDefaultTransactOpts(stakerAccount(staker), ctx)
+	return &opts
 }
 
 const (
@@ -110,7 +114,7 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 	e.L1.wasmRoot = wasmModuleRoot
 	e.L1.addresses = addresses
 	if overrides.coordinator != nil {
-		overrides.coordinator.writePriorities(e, coordinatorMembers(spec, overrides))
+		overrides.coordinator.writePriorities(e, coordinatorMembers(overrides))
 	}
 	cfg, addressFilter := configureSequencer(t, e, spec, overrides, arbnode.ConfigDefaultL1Test())
 	// v1's BuildL1 sets this too. The batch poster's gas-delta probe is
@@ -120,8 +124,7 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 	}
 	var validatorTxOpts *bind.TransactOpts
 	if overrides.Sequencer.stakes {
-		opts := l1.info.GetDefaultTransactOpts(stakerAccount(0), ctx)
-		validatorTxOpts = &opts
+		validatorTxOpts = stakerTxOpts(ctx, l1.info, 0)
 	}
 	l2Info := newL2Info(t, chainConfig, overrides.InitData)
 	l2Handle := &L2Handle{
@@ -256,7 +259,7 @@ type rollupDeployParams struct {
 }
 
 // rollupDeployParamsFor returns the deploy params spec asks for, deploying the
-// Safe in the Safe modes.
+// Safe when SafeConfirms is the fast confirmer.
 func rollupDeployParamsFor(
 	t *testing.T,
 	ctx context.Context,
@@ -266,16 +269,18 @@ func rollupDeployParamsFor(
 ) rollupDeployParams {
 	t.Helper()
 
-	switch spec.FastConfirm {
-	case FastConfirmValidator:
-		return rollupDeployParams{ConfirmPeriodBlocks: fastConfirmPeriodBlocks, AnyTrustFastConfirmer: parentInfo.GetAddress("Validator")}
-	case FastConfirmSafe, FastConfirmSafeWithoutQuorum:
-		safe := deployFastConfirmSafe(t, ctx, parentInfo, parentClient,
-			[]common.Address{parentInfo.GetAddress("Validator"), parentInfo.GetAddress("Validator2")})
-		return rollupDeployParams{ConfirmPeriodBlocks: fastConfirmPeriodBlocks, AnyTrustFastConfirmer: safe}
-	default:
+	if spec.fastConfirm.IsNone() {
 		return rollupDeployParams{ConfirmPeriodBlocks: defaultConfirmPeriodBlocks}
 	}
+	if !spec.fastConfirm.Unwrap().safe {
+		return rollupDeployParams{ConfirmPeriodBlocks: fastConfirmPeriodBlocks, AnyTrustFastConfirmer: parentInfo.GetAddress(stakerAccount(0))}
+	}
+	owners := make([]common.Address, stakerAccounts(spec))
+	for i := range owners {
+		owners[i] = parentInfo.GetAddress(stakerAccount(i))
+	}
+	safe := deployFastConfirmSafe(t, ctx, parentInfo, parentClient, owners)
+	return rollupDeployParams{ConfirmPeriodBlocks: fastConfirmPeriodBlocks, AnyTrustFastConfirmer: safe}
 }
 
 // deployRollup deploys the BOLD rollup contracts and returns the rollup addresses
