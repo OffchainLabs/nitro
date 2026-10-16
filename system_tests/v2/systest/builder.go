@@ -325,15 +325,15 @@ func (b *builder) freeze(nameSuffix string) Spec {
 	}
 }
 
-// derivedName extracts a test name from a scenario func: strips the package
-// path and "testRun" prefix, then uppercases the first letter.
+// derivedName extracts a test name from a scenario func or TestCase factory:
+// strips the package path and "testRun" prefix, then uppercases the first letter.
 //
 //	github.com/.../pkg.testRunTransfer -> "Transfer"
 //	github.com/.../pkg.fooBar          -> "FooBar"
 //
 // Reflection is a convenience fallback. Prefer Named("X") for refactor-safety.
-func derivedName(scenario Scenario) string {
-	pc := reflect.ValueOf(scenario).Pointer()
+func derivedName(fn any) string {
+	pc := reflect.ValueOf(fn).Pointer()
 	full := runtime.FuncForPC(pc).Name()
 	if i := strings.LastIndex(full, "/"); i >= 0 {
 		full = full[i+1:]
@@ -345,7 +345,7 @@ func derivedName(scenario Scenario) string {
 	// A remaining dot means a closure or method value (pkg.fn.func1, pkg.T.M):
 	// no derivable name.
 	if full == "" || strings.Contains(full, ".") {
-		panic("systest: scenario func has no derivable name (bare 'testRun' or closure); use systest.Named(...) or rename the function")
+		panic("systest: func has no derivable name (bare 'testRun', a closure, or a method value); name it testRunX, or register it with Test and systest.Named(...)")
 	}
 	runes := []rune(full)
 	runes[0] = unicode.ToUpper(runes[0])

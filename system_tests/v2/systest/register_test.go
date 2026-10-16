@@ -297,3 +297,29 @@ func TestFuncPackage(t *testing.T) {
 		}
 	}
 }
+
+func testRunWithTips(tips []uint64) Scenario { return func(*Env) {} }
+
+func TestTestCaseNamesAfterFactory(t *testing.T) {
+	stubRegistry(t)
+
+	TestCase(testRunWithTips, "Ascending", []uint64{1, 2})
+	TestCase(testRunWithTips, "Descending", []uint64{2, 1})
+	if !registry.names["WithTipsAscending"] || !registry.names["WithTipsDescending"] {
+		t.Fatalf("want WithTipsAscending and WithTipsDescending, got %v", registry.names)
+	}
+	mustPanic(t, "duplicate", func() {
+		TestCase(testRunWithTips, "Ascending", []uint64{3})
+	})
+}
+
+func TestTestCaseRejectsNamedAndSlash(t *testing.T) {
+	stubRegistry(t)
+
+	mustPanic(t, "Named applied twice", func() {
+		TestCase(testRunWithTips, "X", nil, Named("Other"))
+	})
+	mustPanic(t, "must not contain '/'", func() {
+		TestCase(testRunWithTips, "a/b", nil)
+	})
+}

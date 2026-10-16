@@ -94,9 +94,21 @@ func envDefaultScheme() containers.Option[StateScheme] {
 // Panics on duplicate names or on registration after schedule() — i.e.
 // after the TestRunner has started.
 func Test(scenario Scenario, opts ...TestOption) Scenario {
+	register(callerPackage(), scenario, opts)
+	return scenario
+}
+
+// TestCase registers newScenario(params) as one test, named as Test would name newScenario with
+// caseName appended, so TestCase(testRunTipOrder, "Ascending", tips) registers TipOrderAscending.
+// No "/" joins the two, because -systest.tests globs can't match across one. Passing Named panics.
+func TestCase[P any](newScenario func(P) Scenario, caseName string, params P, opts ...TestOption) {
+	register(callerPackage(), newScenario(params), append([]TestOption{Named(derivedName(newScenario) + caseName)}, opts...))
+}
+
+func register(pkgPath string, scenario Scenario, opts []TestOption) {
 	b := newBuilder()
 	b.scenario = scenario
-	b.pkgPath = callerPackage()
+	b.pkgPath = pkgPath
 	for _, o := range opts {
 		o(b)
 	}
@@ -117,7 +129,6 @@ func Test(scenario Scenario, opts ...TestOption) Scenario {
 	}
 	registry.names[name] = true
 	registry.items = append(registry.items, b)
-	return scenario
 }
 
 // testRegistry is the process-wide set of registered tests.
