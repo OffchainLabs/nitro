@@ -4,7 +4,6 @@
 package smoketest
 
 import (
-	"fmt"
 	"math/big"
 
 	"github.com/offchainlabs/nitro/arbnode"
@@ -23,7 +22,7 @@ var multiNodeTests = []systest.Scenario{
 		systest.WithMultiNode(),
 		systest.WithMultiNode(systest.FollowerNodeConfig(func(c *arbnode.Config, env *systest.Env) {
 			c.Feed.Input = broadcastclient.DefaultTestConfig
-			c.Feed.Input.URL = []string{fmt.Sprintf("ws://%s/feed", env.L2.Consensus.BroadcastServer.ListenerAddr())}
+			c.Feed.Input.URL = []string{env.L2.FeedURL()}
 		}))),
 }
 
@@ -31,8 +30,7 @@ func testRunMultiNodeSync(env *systest.Env) {
 	env.L2.Info.GenerateAccount("User2")
 
 	tx := env.L2.Info.PrepareTx("Owner", "User2", env.L2.Info.TransferGas, big.NewInt(1e12), nil)
-	env.L2.SendTx(tx)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Send(tx)
 
 	env.WaitForFollowersSync()
 

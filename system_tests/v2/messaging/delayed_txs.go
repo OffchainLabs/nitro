@@ -25,8 +25,7 @@ var delayedTxTests = []systest.Scenario{
 func fundAliasedFaucet(env *systest.Env) (aliased, simpleAddr common.Address, checkCalls []byte) {
 	aliased = util.RemapL1Address(env.L1.Info.GetAddress("Faucet"))
 	tx := env.L2.Info.PrepareTxTo("Faucet", &aliased, env.L2.Info.TransferGas, big.NewInt(1e18), nil)
-	env.L2.SendTx(tx)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Send(tx)
 
 	simpleAddr, _ = deploySimple(env, env.L2.TransactOpts("Faucet"))
 	simpleABI, err := localgen.SimpleMetaData.GetAbi()
@@ -40,18 +39,16 @@ func testRunArbitrumContractTx(env *systest.Env) {
 	_, simpleAddr, data := fundAliasedFaucet(env)
 
 	opts := env.L1.TransactOpts("Faucet")
-	l1tx, err := env.L1.DelayedInbox().SendContractTransaction(
+	l1Receipt := env.L1.Succeeds(env.L1.DelayedInbox().SendContractTransaction(
 		&opts,
 		arbmath.UintToBig(1e6),
 		arbmath.BigMulByUint(env.L2.Info.GasPrice, 2),
 		simpleAddr,
 		common.Big0,
 		data,
-	)
-	env.Require(err, "SendContractTransaction")
-	l1Receipt := env.L1.EnsureTxSucceeded(l1tx)
+	))
 	env.L1.WaitForDelayBlocks()
-	env.L2.EnsureTxSucceeded(env.LookupL2Tx(l1Receipt))
+	env.L2.Succeeds(env.LookupL2Tx(l1Receipt), nil)
 	traceEveryBlock(env)
 }
 
@@ -71,7 +68,7 @@ func testRunL1FundedUnsignedTransaction(env *systest.Env) {
 	})
 
 	opts := env.L1.TransactOpts("Faucet")
-	l1tx, err := env.L1.DelayedInbox().SendUnsignedTransaction(
+	env.L1.Succeeds(env.L1.DelayedInbox().SendUnsignedTransaction(
 		&opts,
 		arbmath.UintToBig(unsignedTx.Gas()),
 		unsignedTx.GasFeeCap(),
@@ -79,10 +76,8 @@ func testRunL1FundedUnsignedTransaction(env *systest.Env) {
 		*unsignedTx.To(),
 		unsignedTx.Value(),
 		unsignedTx.Data(),
-	)
-	env.Require(err, "SendUnsignedTransaction")
-	env.L1.EnsureTxSucceeded(l1tx)
+	))
 	env.L1.WaitForDelayBlocks()
-	env.L2.EnsureTxSucceeded(unsignedTx)
+	env.L2.Succeeds(unsignedTx, nil)
 	traceEveryBlock(env)
 }

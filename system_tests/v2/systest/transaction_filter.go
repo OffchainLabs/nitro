@@ -17,9 +17,7 @@ func (h *L2Handle) AddTransactionFilterer(account string) {
 	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, h.Client)
 	h.e.Require(err, "NewArbOwner")
 	opts := h.TransactOpts("Owner")
-	tx, err := arbOwner.AddTransactionFilterer(&opts, h.Info.GetAddress(account))
-	h.e.Require(err, "AddTransactionFilterer")
-	h.EnsureTxSucceeded(tx)
+	h.Succeeds(arbOwner.AddTransactionFilterer(&opts, h.Info.GetAddress(account)))
 }
 
 // AddFilteredTransaction adds hash to the onchain filter as filterer. A delayed
@@ -29,7 +27,5 @@ func (h *L2Handle) AddFilteredTransaction(filterer string, hash common.Hash) {
 	manager, err := precompilesgen.NewArbFilteredTransactionsManager(types.ArbFilteredTransactionsManagerAddress, h.Client)
 	h.e.Require(err, "NewArbFilteredTransactionsManager")
 	opts := h.TransactOpts(filterer)
-	tx, err := manager.AddFilteredTransaction(&opts, hash)
-	h.e.Require(err, "AddFilteredTransaction")
-	h.EnsureTxSucceeded(tx)
+	h.Succeeds(manager.AddFilteredTransaction(&opts, hash))
 }

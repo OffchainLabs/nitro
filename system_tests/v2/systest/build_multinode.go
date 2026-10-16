@@ -191,7 +191,7 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 		// The sequencer's feed carries its block hash per message; the follower's
 		// consensus verifies each digest against it and fatals on mismatch.
 		c.Node.Feed.Input = broadcastclient.DefaultTestConfig
-		c.Node.Feed.Input.URL = []string{fmt.Sprintf("ws://%s/feed", env.L2.Consensus.BroadcastServer.ListenerAddr())}
+		c.Node.Feed.Input.URL = []string{env.L2.FeedURL()}
 	})
 	nodeConfig, stackCfg := cfg.Node, cfg.Stack
 
