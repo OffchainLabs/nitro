@@ -6,8 +6,10 @@ pub mod accounts;
 pub mod chain;
 pub mod db;
 pub mod harness;
+pub mod inbox;
 
 pub use accounts::{alice, bob, charlie, dave, eve, frank, test_account};
 pub use chain::ChainFixture;
 pub use db::EmptyDb;
 pub use harness::ArbosHarness;
+pub use inbox::{SignedTransfer, signed_transfer};

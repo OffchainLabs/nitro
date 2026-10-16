@@ -1,0 +1,228 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+//! TEMPORARY (NIT-5968): delete this file once the real MEL driver lands.
+//!
+//! The MEL stand-in's runner tests, a module of `tests/wasm_runner.rs` rather
+//! than a test binary of its own. It shares that harness but nothing else: a different guest build
+//! (`--features mel`), a different oracle, and a contract of its own — jump to the recorded end
+//! state without executing anything.
+
+use arb_replay::exit_early::{
+    END_GLOBAL_STATE_LEN, EndGlobalState, STANDIN_PAYLOAD_LEN, StandinPayload,
+};
+
+use super::*;
+
+/// What the Go recorder (`validator/melstandin`) serves as the target block
+/// hash, and the two preimages under it.
+struct Served {
+    standin_payload_hash: B256,
+    preimages: [(B256, Vec<u8>); 2],
+}
+
+fn serve(target_parent_chain_block_hash: B256, end: &EndGlobalState) -> Served {
+    let end_global_state = end.to_bytes().to_vec();
+    let end_global_state_hash = keccak256(&end_global_state);
+    let payload = StandinPayload {
+        target_parent_chain_block_hash,
+        end_global_state_hash,
+    }
+    .to_bytes()
+    .to_vec();
+    let standin_payload_hash = keccak256(&payload);
+    Served {
+        standin_payload_hash,
+        preimages: [
+            (standin_payload_hash, payload),
+            (end_global_state_hash, end_global_state),
+        ],
+    }
+}
+
+/// The real target block hash and end global state the MEL stand-in tests
+/// serve, with distinctive fills so a misrouted register shows up.
+fn mel_fixture() -> (B256, EndGlobalState) {
+    let end = EndGlobalState {
+        block_hash: B256::repeat_byte(0x71),
+        send_root: B256::repeat_byte(0x72),
+        batch: 0x7373,
+        pos_in_batch: 0x74,
+    };
+    (B256::repeat_byte(0x70), end)
+}
+
+/// A runner serving exactly `served`.
+fn mel_env(served: &Served) -> RunnerEnv {
+    RunnerEnv {
+        oracle: Box::new(MelOracle {
+            target_parent_chain_block_hash: served.standin_payload_hash,
+            preimages: served.preimages.iter().cloned().collect(),
+        }),
+        ..RunnerEnv::default()
+    }
+}
+
+/// The two preimages the MEL stand-in resolves, behind the same trait the
+/// classic chain is served through.
+///
+/// Everything else is `unimplemented!`: the stand-in links only the imports it
+/// needs, so a guest reaching further is a bug worth hearing about.
+struct MelOracle {
+    target_parent_chain_block_hash: B256,
+    preimages: HashMap<B256, Vec<u8>>,
+}
+
+impl WavmioOracle for MelOracle {
+    fn target_parent_chain_block_hash(&self) -> B256 {
+        self.target_parent_chain_block_hash
+    }
+
+    fn resolve_typed_preimage(&self, _ty: PreimageType, hash: B256) -> Vec<u8> {
+        self.preimages
+            .get(&hash)
+            .unwrap_or_else(|| panic!("the stand-in serves no preimage under {hash}"))
+            .clone()
+    }
+
+    fn last_block_hash(&self) -> B256 {
+        unimplemented!("the MEL stand-in reads no last block hash")
+    }
+
+    fn set_last_block_hash(&mut self, _hash: B256) {}
+
+    fn set_send_root(&mut self, _root: B256) {}
+
+    fn mel_config_address(&self) -> Address {
+        unimplemented!("the stand-in reads no MEL config address")
+    }
+
+    fn inbox_position(&self) -> u64 {
+        unimplemented!("the stand-in reads no inbox")
+    }
+
+    fn set_inbox_position(&mut self, _pos: u64) {}
+
+    fn position_within_message(&self) -> u64 {
+        unimplemented!("the stand-in reads no inbox")
+    }
+
+    fn set_position_within_message(&mut self, _pos: u64) {}
+
+    fn read_inbox_message(&self, _msg_num: u64) -> Vec<u8> {
+        unimplemented!("the stand-in reads no inbox")
+    }
+
+    fn read_delayed_inbox_message(&self, _seq_num: u64) -> Vec<u8> {
+        unimplemented!("the stand-in reads no inbox")
+    }
+
+    fn validate_certificate(&self, _ty: PreimageType, _hash: B256) -> bool {
+        unimplemented!("the stand-in validates no certificates")
+    }
+}
+
+/// Runs the stand-in against `served` and asserts the guest trapped with
+/// `reason` before writing any register.
+fn assert_mel_traps(served: &Served, reason: &str) {
+    let wasm = build_wasm(&["mel"]);
+    let mut store = Store::default();
+    let func_env = FunctionEnv::new(&mut store, mel_env(served));
+
+    let instance = instantiate_guest(&mut store, &wasm, &func_env);
+    let trap = run_guest(&mut store, &instance).expect_err("guest must not report success");
+
+    let stdout = guest_stdout(&store, &func_env);
+    let w = &func_env.as_ref(&store).wavmio;
+    assert!(
+        stdout.contains(reason),
+        "trap reason missing from guest output: {stdout:?} (trap: {trap})"
+    );
+    assert!(
+        w.bytes32_writes.is_empty() && w.u64_writes.is_empty(),
+        "a rejected preimage must leave the global state untouched"
+    );
+}
+
+#[test]
+#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
+fn replay_wasm_mel_jumps_to_the_recorded_end_state() {
+    let wasm = build_wasm(&["mel"]);
+    let (target_parent_chain_block_hash, end) = mel_fixture();
+    let served = serve(target_parent_chain_block_hash, &end);
+    let mut store = Store::default();
+    let func_env = FunctionEnv::new(&mut store, mel_env(&served));
+
+    let instance = instantiate_guest(&mut store, &wasm, &func_env);
+    run_guest(&mut store, &instance).expect("wasm execution");
+
+    let stdout = guest_stdout(&store, &func_env);
+    let env = func_env.as_ref(&store);
+    let w = &env.wavmio;
+
+    // The stand-in is the driver's first and only I/O: the checkpoint fires once,
+    // before the target-block-hash read, and nothing runs after it. Any other
+    // wavmio call would have failed at instantiation (see `WavmioState`).
+    assert_eq!(w.hook_fires, 1, "beforeFirstIO must fire exactly once");
+    assert!(
+        w.hook_fired_first,
+        "beforeFirstIO must precede the target-block-hash read"
+    );
+    assert!(
+        env.activation.is_none(),
+        "guest ran past the exit-early point: {stdout:?}"
+    );
+    assert_eq!(w.parent_chain_reads, 1, "one target-block-hash read");
+
+    // Both hops resolve as Keccak256 under the 32-byte chunk protocol: the
+    // 64-byte stand-in payload ends on an empty chunk, the 80-byte end global
+    // state on a short one.
+    let standin_payload_hash = served.standin_payload_hash.0;
+    let end_global_state_hash = served.preimages[1].0.0;
+    assert_eq!(
+        w.preimage_reads,
+        vec![
+            (0, standin_payload_hash, 0),
+            (0, standin_payload_hash, 32),
+            (0, standin_payload_hash, 64),
+            (0, end_global_state_hash, 0),
+            (0, end_global_state_hash, 32),
+            (0, end_global_state_hash, 64),
+        ],
+        "unexpected preimage resolution calls"
+    );
+
+    // The four registers receive exactly the committed end state.
+    assert_eq!(
+        w.bytes32_writes,
+        vec![(0, end.block_hash.0), (1, end.send_root.0)],
+        "unexpected bytes32 register writes"
+    );
+    assert_eq!(
+        w.u64_writes,
+        vec![(0, end.batch), (1, end.pos_in_batch)],
+        "unexpected u64 register writes"
+    );
+
+    let expected = format!(
+        "arb-replay mel exit-early: ok (target block {target_parent_chain_block_hash}, {end})"
+    );
+    assert!(stdout.contains(&expected), "mel echo mismatch: {stdout:?}");
+}
+
+#[test]
+#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
+fn replay_wasm_mel_traps_on_a_payload_of_the_wrong_length() {
+    let (target_parent_chain_block_hash, end) = mel_fixture();
+    let mut served = serve(target_parent_chain_block_hash, &end);
+    served.preimages[0].1.truncate(STANDIN_PAYLOAD_LEN - 1);
+    assert_mel_traps(&served, "stand-in payload preimage has the wrong length");
+}
+
+#[test]
+#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
+fn replay_wasm_mel_traps_on_an_end_global_state_of_the_wrong_length() {
+    let (target_parent_chain_block_hash, end) = mel_fixture();
+    let mut served = serve(target_parent_chain_block_hash, &end);
+    served.preimages[1].1.truncate(END_GLOBAL_STATE_LEN - 1);
+    assert_mel_traps(&served, "end global state preimage has the wrong length");
+}

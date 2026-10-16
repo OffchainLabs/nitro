@@ -6,7 +6,7 @@
 use alloy_primitives::{Address, B256};
 use alloy_rpc_types_eth::Header;
 use arb_chain_state::{BlockStateDb, Preimages, record_preimage};
-use mel0_chain_storage::{
+use mel_chain_storage::{
     AccumulatorReads, AccumulatorRequest, MEL_CONFIG_BRIDGE_SLOT, ParentChainState, ReadError,
     bridge_address, slot,
 };
@@ -105,7 +105,7 @@ mod tests {
     use alloy_primitives::{U256, keccak256};
     use alloy_rlp::Decodable;
     use arb_chain_state::{StorageReadError, TrieWalkError};
-    use mel0_chain_storage::{
+    use mel_chain_storage::{
         BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT,
         array_element_slot, slot,
         test_utils::{

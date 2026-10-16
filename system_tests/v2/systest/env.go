@@ -558,11 +558,15 @@ func (e *Env) boundedStop(what string, stop func()) bool {
 		return true
 	}
 	returned := false
-	if stopWithin(guardedTB{e.t, e}, what, teardownBound(deadline, e.stage.Load()), func() {
+	within := stopWithin(guardedTB{e.t, e}, what, teardownBound(deadline, e.stage.Load()), func() {
 		stop()
 		returned = true
-	}) && returned {
+	}, "its nodes are leaked")
+	if within && returned {
 		return true
+	}
+	if !within {
+		teardownAbandoned.Store(true)
 	}
 	e.asyncMu.Lock()
 	defer e.asyncMu.Unlock()

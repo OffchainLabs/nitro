@@ -20,11 +20,10 @@ import (
 // testing.TB; the nil TB is never called — runner and testify failure path only touch stubbed methods.
 type recordingT struct {
 	testing.TB
-	ctx      context.Context
-	mu       sync.Mutex
-	errors   []string
-	skipped  bool
-	cleanups []func()
+	ctx     context.Context
+	mu      sync.Mutex
+	errors  []string
+	skipped bool
 }
 
 func (r *recordingT) Context() context.Context {
@@ -53,18 +52,6 @@ func (r *recordingT) Fatalf(format string, args ...any) {
 }
 
 func (r *recordingT) Failed() bool { return r.errCount() > 0 }
-
-func (r *recordingT) Cleanup(fn func()) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.cleanups = append(r.cleanups, fn)
-}
-
-func (r *recordingT) runCleanups() {
-	for _, fn := range slices.Backward(r.cleanups) {
-		fn()
-	}
-}
 
 func (r *recordingT) errCount() int {
 	r.mu.Lock()
@@ -494,6 +481,7 @@ func TestPostHookCtxErrorSuppression(t *testing.T) {
 func shortTeardownTimeout(t *testing.T) {
 	savedTimeout, savedStage, savedAbandoned := teardownTimeout, teardownStage, teardownAbandoned.Load()
 	teardownTimeout, teardownStage = 50*time.Millisecond, 50*time.Millisecond
+	teardownAbandoned.Store(false)
 	t.Cleanup(func() {
 		teardownTimeout, teardownStage = savedTimeout, savedStage
 		teardownAbandoned.Store(savedAbandoned)
@@ -527,6 +515,9 @@ func TestRunOneHungCleanupFailsOnlyThatScenario(t *testing.T) {
 	}
 	if msg := hung.errors[0]; !strings.Contains(msg, `"Hung"`) || !strings.Contains(msg, "hangInStop") {
 		t.Errorf("error must name the scenario and hold the stuck stack, got %q", msg)
+	}
+	if !teardownAbandoned.Load() {
+		t.Error("a hung node teardown must keep RunTestMain from stopping the shared validation nodes")
 	}
 
 	next := &recordingT{}
@@ -985,6 +976,9 @@ func TestRunOneHungEnvCleanupLeavesNodesRunning(t *testing.T) {
 	}
 	if followerExecs.abandonedBy != "HungCleanup" {
 		t.Errorf("external exec client abandoned by %q, want HungCleanup", followerExecs.abandonedBy)
+	}
+	if !teardownAbandoned.Load() {
+		t.Error("a hung env.Cleanup must keep RunTestMain from stopping the shared validation nodes")
 	}
 }
 

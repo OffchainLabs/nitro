@@ -4,8 +4,6 @@
 package addressfilter
 
 import (
-	"context"
-	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -43,7 +41,6 @@ func TestHashedAddressCheckerSimple(t *testing.T) {
 	storeHashes(t, store, filterSetID, salt, HashingSchemeStringInput, []common.Hash{hash, hash2}, "test")
 
 	checker := NewHashedAddressChecker(NewHashStoreSet([]*HashStore{store}), 4, 8192)
-	checker.Start(context.Background())
 
 	// Tx 1: filtered address
 	state1 := mustState(t, checker.NewTxState())
@@ -102,7 +99,6 @@ func TestHashedAddressCheckerSimple(t *testing.T) {
 		/* workerCount */ 1,
 		/* queueSize */ 0,
 	)
-	overflowChecker.Start(context.Background())
 
 	// Tx 6: synchronous call
 	overflowState := mustState(t, overflowChecker.NewTxState())
@@ -137,7 +133,6 @@ func TestHashedAddressCheckerHeavy(t *testing.T) {
 	storeHashes(t, store, filterSetID, salt, HashingSchemeStringInput, filteredHashes, "heavy")
 
 	checker := NewHashedAddressChecker(NewHashStoreSet([]*HashStore{store}), 4, 8192)
-	checker.Start(context.Background())
 
 	const txCount = 100
 	const touchesPerTx = 100
@@ -195,6 +190,13 @@ func newCheckerWithOneFilteredAddress(t *testing.T, workerCount, queueSize int) 
 	return NewHashedAddressChecker(NewHashStoreSet([]*HashStore{store}), workerCount, queueSize), addrFiltered
 }
 
+func TestNewHashedAddressCheckerRejectsNoWorkers(t *testing.T) {
+	store := NewHashStoreSet([]*HashStore{NewHashStore(100)})
+	for _, workerCount := range []int{0, -1} {
+		require.Panics(t, func() { NewHashedAddressChecker(store, workerCount, 8192) }, "workerCount %d", workerCount)
+	}
+}
+
 func touch(state *HashedAddressCheckerState, addr common.Address) {
 	state.TouchAddress(&filter.FilteredAddressWithReason{Address: addr, FilterReason: filter.FilterReason{Reason: filter.ReasonFrom, EventRuleMatch: nil}})
 }
@@ -221,61 +223,9 @@ func isFilteredWithin(t *testing.T, state *HashedAddressCheckerState, timeout ti
 	}
 }
 
-func TestHashedAddressCheckerLooksUpWhenNotRunning(t *testing.T) {
-	addrAllowed := common.HexToAddress("0x000000000000000000000000000000000000beef")
-	for _, tc := range []struct {
-		name  string
-		setup func(context.Context, *HashedAddressChecker)
-	}{
-		{"NeverStarted", func(context.Context, *HashedAddressChecker) {}},
-		{"ContextCanceled", func(ctx context.Context, c *HashedAddressChecker) {
-			ctx, cancel := context.WithCancel(ctx)
-			c.Start(ctx)
-			cancel()
-		}},
-		{"StopAndWait", func(ctx context.Context, c *HashedAddressChecker) {
-			c.Start(ctx)
-			c.StopAndWait()
-		}},
-		{"StartAfterStop", func(ctx context.Context, c *HashedAddressChecker) {
-			c.StopAndWait()
-			c.Start(ctx)
-		}},
-	} {
-		for _, queueSize := range []int{0, 8192} {
-			t.Run(fmt.Sprintf("%s/queue%d", tc.name, queueSize), func(t *testing.T) {
-				checker, addrFiltered := newCheckerWithOneFilteredAddress(t, 4, queueSize)
-				ctx, cancel := context.WithCancel(context.Background())
-				defer cancel()
-				tc.setup(ctx, checker)
-
-				for _, want := range []struct {
-					addr     common.Address
-					filtered bool
-				}{{addrFiltered, true}, {addrAllowed, false}} {
-					state := mustState(t, checker.NewTxState())
-					touch(state, want.addr)
-					filtered, records, ok := isFilteredWithin(t, state, 10*time.Second)
-					require.True(t, ok)
-					assert.Equal(t, want.filtered, filtered, "%v", want.addr)
-					if want.filtered {
-						require.Len(t, records, 1)
-						assert.Equal(t, want.addr, records[0].Address)
-					} else {
-						assert.Empty(t, records)
-					}
-				}
-			})
-		}
-	}
-}
-
-func TestHashedAddressCheckerCancelUnderLoad(t *testing.T) {
-	// One slot for 50 senders means most of them are blocked on the send when cancel arrives.
+func TestHashedAddressCheckerSaturatedQueue(t *testing.T) {
+	// One slot for 50 senders keeps most of them blocked on the send.
 	checker, addrFiltered := newCheckerWithOneFilteredAddress(t, 2, 1)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	checker.Start(ctx)
 
 	const txCount = 50
 	const touchesPerTx = 50
@@ -283,20 +233,14 @@ func TestHashedAddressCheckerCancelUnderLoad(t *testing.T) {
 	for tx := range states {
 		states[tx] = mustState(t, checker.NewTxState())
 	}
-	var firstTouches, done sync.WaitGroup
-	firstTouches.Add(txCount)
-	done.Add(txCount)
+	var done sync.WaitGroup
 	for tx, state := range states {
-		go func() {
-			defer done.Done()
+		done.Go(func() {
 			for i := range touchesPerTx {
 				if tx%2 == 0 && i == touchesPerTx/2 {
 					touch(state, addrFiltered)
 				} else {
 					touch(state, common.BytesToAddress([]byte{0xbe, byte(tx), byte(i)}))
-				}
-				if i == 0 {
-					firstTouches.Done()
 				}
 			}
 			filtered, records, ok := isFilteredWithin(t, state, 10*time.Second)
@@ -305,9 +249,7 @@ func TestHashedAddressCheckerCancelUnderLoad(t *testing.T) {
 			}
 			assert.Equal(t, tx%2 == 0, filtered, "tx %d", tx)
 			assert.Equal(t, filtered, len(records) > 0, "tx %d filtered without a record", tx)
-		}()
+		})
 	}
-	firstTouches.Wait()
-	cancel()
 	done.Wait()
 }
