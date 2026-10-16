@@ -31,6 +31,7 @@ import (
 	arbtest "github.com/offchainlabs/nitro/system_tests"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 	"github.com/offchainlabs/nitro/util/arbmath"
+	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
 var tracingTests = []systest.Scenario{
@@ -157,7 +158,7 @@ func testRunDebugAPI(env *systest.Env) {
 	tx, err := arbSys.SendTxToL1(&auth, common.Address{}, []byte{})
 	env.Require(err)
 	receipt := env.L2.EnsureTxSucceeded(tx)
-	env.Len(receipt.Logs, 1, "SendTxToL1 logs")
+	env.Len(testhelpers.LogsFrom(receipt.Logs, types.ArbSysAddress), 1, "SendTxToL1 logs")
 
 	js := `{
 		"onBalanceChange": function(balanceChange) {

@@ -249,11 +249,12 @@ func testRunStylusPrecompileMethodsSimple(env *systest.Env) {
 func testRunProgramActivationLogs(env *systest.Env) {
 	program := env.L2.DeployUnactivatedWasm("Owner", systest.WatProgram("memory"))
 	receipt := env.L2.ActivateWasm("Owner", program)
-	env.Len(receipt.Logs, 1, "activation logs")
+	arbWasmLogs := testhelpers.LogsFrom(receipt.Logs, types.ArbWasmAddress)
+	env.Len(arbWasmLogs, 1, "activation logs")
 
 	arbWasm, err := precompilesgen.NewArbWasm(types.ArbWasmAddress, env.L2.Client)
 	env.Require(err)
-	activated, err := arbWasm.ParseProgramActivated(*receipt.Logs[0])
+	activated, err := arbWasm.ParseProgramActivated(*arbWasmLogs[0])
 	env.Require(err)
 	env.True(activated.Version != 0, "activated at version 0")
 	env.Equal(program, activated.Program, "activated program")
