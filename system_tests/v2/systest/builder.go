@@ -14,13 +14,10 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/params/forks"
 
-	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/cmd/chaininfo"
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
 	"github.com/offchainlabs/nitro/util/containers"
@@ -67,9 +64,7 @@ type builder struct {
 	postHooks []Hook
 	dims      map[axis][]axisVariant
 
-	nodeOverrides         []func(*arbnode.Config)
-	execOverrides         []func(*gethexec.Config)
-	stackOverrides        []func(*node.Config)
+	nodeConfig            []func(*NodeConfig, *Env)
 	initDataOverrides     []func(*arbtest.BlockchainTestInfo)
 	chainConfigOverrides  []func(*params.ChainConfig)
 	rollupConfigOverrides []func(*rollupgen.Config)
@@ -92,14 +87,8 @@ func (b *builder) clone() *builder {
 	if len(b.postHooks) > 0 {
 		out.postHooks = append([]Hook{}, b.postHooks...)
 	}
-	if len(b.nodeOverrides) > 0 {
-		out.nodeOverrides = append([]func(*arbnode.Config){}, b.nodeOverrides...)
-	}
-	if len(b.execOverrides) > 0 {
-		out.execOverrides = append([]func(*gethexec.Config){}, b.execOverrides...)
-	}
-	if len(b.stackOverrides) > 0 {
-		out.stackOverrides = append([]func(*node.Config){}, b.stackOverrides...)
+	if len(b.nodeConfig) > 0 {
+		out.nodeConfig = append([]func(*NodeConfig, *Env){}, b.nodeConfig...)
 	}
 	if len(b.initDataOverrides) > 0 {
 		out.initDataOverrides = append([]func(*arbtest.BlockchainTestInfo){}, b.initDataOverrides...)

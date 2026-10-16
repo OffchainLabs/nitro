@@ -130,24 +130,31 @@ func TestHasUsefulTx(t *testing.T) {
 	}
 }
 
-func TestConfigureValidationRejects(t *testing.T) {
-	pathScheme := &gethexec.Config{}
-	pathScheme.Caching.StateScheme = "path"
-	recorderOverride := &gethexec.Config{}
-	recorderOverride.RecordingDatabase.Mode = gethexec.BlockRecorderModeChainTip
+func TestConfigureValidationRejectsEmptyValidationServerConfigs(t *testing.T) {
+	if err := configureValidation(&NodeConfig{Node: &arbnode.Config{}, Exec: &gethexec.Config{}}, "ws://unused", false); err == nil {
+		t.Fatal("want error, got nil")
+	}
+}
+
+func TestCheckValidationRejectsHookChanges(t *testing.T) {
 	cases := []struct {
 		name     string
-		execCfg  *gethexec.Config
-		nodeCfg  *arbnode.Config
 		chainTip bool
+		hook     func(*gethexec.Config)
 	}{
-		{"path override under the legacy recorder", pathScheme, arbnode.ConfigDefaultL1Test(), false},
-		{"recorder-mode override", recorderOverride, arbnode.ConfigDefaultL1Test(), true},
-		{"empty ValidationServerConfigs", &gethexec.Config{}, &arbnode.Config{}, false},
+		{"path scheme under the legacy recorder", false, func(c *gethexec.Config) { c.Caching.StateScheme = "path" }},
+		{"chain-tip mode under the legacy recorder", false, func(c *gethexec.Config) { c.RecordingDatabase.Mode = gethexec.BlockRecorderModeChainTip }},
+		{"recorder off", false, func(c *gethexec.Config) { c.RecordingDatabase.Mode = gethexec.BlockRecorderModeOff }},
+		{"legacy mode under the chain-tip recorder", true, func(c *gethexec.Config) { c.RecordingDatabase.Mode = gethexec.BlockRecorderModeLegacy }},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if err := configureValidation(c.execCfg, c.nodeCfg, "ws://unused", c.chainTip); err == nil {
+			cfg := &NodeConfig{Node: arbnode.ConfigDefaultL1Test(), Exec: &gethexec.Config{RecordingDatabase: gethexec.DefaultBlockRecorderConfig}}
+			if err := configureValidation(cfg, "ws://unused", c.chainTip); err != nil {
+				t.Fatalf("configureValidation: %v", err)
+			}
+			c.hook(cfg.Exec)
+			if err := checkValidation(cfg, c.chainTip); err == nil {
 				t.Fatal("want error, got nil")
 			}
 		})
@@ -189,8 +196,12 @@ func TestConfigureValidationSetsUpNode(t *testing.T) {
 			execCfg := &gethexec.Config{RecordingDatabase: gethexec.DefaultBlockRecorderConfig}
 			execCfg.Caching.StateScheme = string(c.scheme)
 			nodeCfg := arbnode.ConfigDefaultL1Test()
-			if err := configureValidation(execCfg, nodeCfg, "ws://valnode", c.chainTip); err != nil {
+			cfg := &NodeConfig{Node: nodeCfg, Exec: execCfg}
+			if err := configureValidation(cfg, "ws://valnode", c.chainTip); err != nil {
 				t.Fatalf("unexpected error: %v", err)
+			}
+			if err := checkValidation(cfg, c.chainTip); err != nil {
+				t.Fatalf("checkValidation on the untouched config: %v", err)
 			}
 			if got := execCfg.RecordingDatabase.Mode; got != c.wantMode {
 				t.Errorf("RecordingDatabase.Mode = %q, want %q", got, c.wantMode)

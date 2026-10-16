@@ -247,8 +247,8 @@ func TestOverridesPropagateThroughExpansion(t *testing.T) {
 	if len(out) != 1 {
 		t.Fatalf("expansion: got %d cells, want 1", len(out))
 	}
-	if got := len(out[0].overrides.Exec); got != 1 {
-		t.Fatalf("Exec overrides in expanded: got %d, want 1", got)
+	if got := len(out[0].overrides.NodeConfig); got != 1 {
+		t.Fatalf("NodeConfig hooks in expanded: got %d, want 1", got)
 	}
 }
 

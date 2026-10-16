@@ -3,13 +3,6 @@
 
 package systest
 
-import (
-	"github.com/ethereum/go-ethereum/node"
-
-	"github.com/offchainlabs/nitro/arbnode"
-	"github.com/offchainlabs/nitro/execution/gethexec"
-)
-
 // WithSequencer configures env.L2, the sequencer every test has. Its options
 // accumulate across calls. Panics on Sequences or ExecutionClientOnly, which only
 // a follower takes.
@@ -44,11 +37,9 @@ func WithFollower(opts ...NodeOption) TestOption {
 // change. Giving one node the same role twice panics.
 type NodeOption func(*nodeSpec)
 
-// nodeSpec is one L2 node's declared roles and config mutators.
+// nodeSpec is one L2 node's declared roles and Config hooks.
 type nodeSpec struct {
-	node  []func(*arbnode.Config, *Env)
-	exec  []func(*gethexec.Config, *Env)
-	stack []func(*node.Config, *Env)
+	config []func(*NodeConfig, *Env)
 
 	execClientOnly bool
 	validates      bool
@@ -56,7 +47,7 @@ type nodeSpec struct {
 }
 
 func (s nodeSpec) customized() bool {
-	return len(s.node)+len(s.exec)+len(s.stack) > 0 || s.execClientOnly || s.validates || s.sequences
+	return len(s.config) > 0 || s.execClientOnly || s.validates || s.sequences
 }
 
 // Validates runs a block validator on this node against the test binary's shared
@@ -77,6 +68,22 @@ func Sequences() NodeOption {
 // Validates and Sequences, because that interface can't record blocks or sequence.
 func ExecutionClientOnly() NodeOption {
 	return func(s *nodeSpec) { setRole(&s.execClientOnly, "ExecutionClientOnly") }
+}
+
+// Config changes this node's configuration before the node starts. f runs after the
+// harness's defaults, the node's roles, and every WithNodeConfig hook, and can
+// override what they set. Its Env has env.L1, nil without a parent chain, and every
+// WithPreBuild result. A follower's Env also has env.L2 and the followers declared
+// before it. f runs once per node in every matrix cell, concurrently across cells.
+func Config(f func(*NodeConfig, *Env)) NodeOption {
+	return func(s *nodeSpec) { s.config = append(s.config, f) }
+}
+
+// WithNodeConfig changes the configuration of every L2 node, the sequencer and each
+// follower, before each node's own Config hooks run. f follows Config's rules. For
+// the sequencer, f sees env.L2 nil.
+func WithNodeConfig(f func(*NodeConfig, *Env)) TestOption {
+	return func(b *builder) { b.nodeConfig = append(b.nodeConfig, f) }
 }
 
 func setRole(role *bool, name string) {

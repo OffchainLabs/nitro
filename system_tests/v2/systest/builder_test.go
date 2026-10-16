@@ -195,14 +195,8 @@ func TestOverridesRegisterOnBuilder(t *testing.T) {
 	WithStackConfigOverride(func(*node.Config) {})(b)
 	WithChainConfigOverride(func(*params.ChainConfig) {})(b)
 	WithRollupConfigOverride(func(*rollupgen.Config) {})(b)
-	if got := len(b.execOverrides); got != 1 {
-		t.Errorf("execOverrides: got %d, want 1", got)
-	}
-	if got := len(b.nodeOverrides); got != 1 {
-		t.Errorf("nodeOverrides: got %d, want 1", got)
-	}
-	if got := len(b.stackOverrides); got != 1 {
-		t.Errorf("stackOverrides: got %d, want 1", got)
+	if got := len(b.nodeConfig); got != 3 {
+		t.Errorf("nodeConfig: got %d, want 3", got)
 	}
 	if got := len(b.chainConfigOverrides); got != 1 {
 		t.Errorf("chainConfigOverrides: got %d, want 1", got)

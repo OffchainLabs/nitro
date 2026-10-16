@@ -53,7 +53,9 @@ func TestPreBuildRunsBeforeBuildAndReachesScenario(t *testing.T) {
 		t.Errorf("order %v, want %v", order, want)
 	}
 	var cfg gethexec.Config
-	applyOverrides(got, nil, &cfg, nil)
+	for _, f := range got.NodeConfig {
+		f(&NodeConfig{Exec: &cfg}, nil)
+	}
 	if cfg.TransactionFiltering.FilteringReportRPCClient.URL != "per-run" {
 		t.Errorf("pre-build mutator must run after the static override, got %q", cfg.TransactionFiltering.FilteringReportRPCClient.URL)
 	}
@@ -69,16 +71,16 @@ func TestPreBuildMutatorsStayPerRun(t *testing.T) {
 	})
 	base := preBuildItem(func(*Env) {}, WithExecConfigOverride(func(*gethexec.Config) {}), WithPreBuild(p)).overrides
 	// Spare capacity is what an unclipped append would write into.
-	base.Exec = append(make([]func(*gethexec.Config), 0, 4), base.Exec...)
+	base.NodeConfig = append(make([]func(*NodeConfig, *Env), 0, 4), base.NodeConfig...)
 	for _, name := range []string{"a", "b"} {
 		ov := runPreBuilds(&recordingT{}, context.Background(), Spec{Name: name}, base)
 		var cfg gethexec.Config
-		ov.Exec[1](&cfg)
+		ov.NodeConfig[1](&NodeConfig{Exec: &cfg}, nil)
 		if got := cfg.TransactionFiltering.FilteringReportRPCClient.URL; got != name {
 			t.Errorf("run %q applied %q", name, got)
 		}
 	}
-	if base.Exec[:2][1] != nil {
+	if base.NodeConfig[:2][1] != nil {
 		t.Error("a run's mutator was written into the cell's shared backing array")
 	}
 }

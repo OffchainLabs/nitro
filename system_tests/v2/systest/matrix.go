@@ -130,7 +130,7 @@ func expandMatrix(base *builder, sp scheduleParams) []scheduledTest {
 			PostHooks:  hooks,
 			SkipReason: reason,
 			OptedOut:   optedOut,
-			overrides:  overrides{Node: clone.nodeOverrides, Exec: clone.execOverrides, Stack: clone.stackOverrides, InitData: clone.initDataOverrides, ChainConfig: clone.chainConfigOverrides, RollupConfig: clone.rollupConfigOverrides, Followers: clone.followers, preBuilds: clone.preBuilds, coordinator: clone.coordinator},
+			overrides:  overrides{NodeConfig: clone.nodeConfig, Sequencer: clone.sequencer, InitData: clone.initDataOverrides, ChainConfig: clone.chainConfigOverrides, RollupConfig: clone.rollupConfigOverrides, Followers: clone.followers, preBuilds: clone.preBuilds, coordinator: clone.coordinator},
 		})
 	}
 	return out

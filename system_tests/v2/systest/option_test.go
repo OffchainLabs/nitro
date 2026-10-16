@@ -372,7 +372,7 @@ func TestWithMultiNodeDeclaresEachFollower(t *testing.T) {
 		t.Fatalf("got %d cells, want 1", len(out))
 	}
 	fs := out[0].overrides.Followers
-	if len(fs) != 2 || len(fs[0].node) != 1 || len(fs[0].stack) != 0 || len(fs[1].stack) != 1 {
+	if len(fs) != 2 || len(fs[0].config) != 1 || len(fs[1].config) != 1 {
 		t.Fatalf("followers not carried in declaration order: %+v", fs)
 	}
 }
