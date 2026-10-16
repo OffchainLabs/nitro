@@ -377,6 +377,14 @@ func (f *TxDropper) PublishAuctionResolutionTransaction(ctx context.Context, tx 
 	return txDropperErr
 }
 
+func (f *TxDropper) ServesTransactionSync() bool {
+	return false
+}
+
+func (f *TxDropper) PublishTransactionSync(ctx context.Context, tx *types.Transaction, timeout time.Duration) (map[string]interface{}, error) {
+	return nil, txDropperErr
+}
+
 func (f *TxDropper) CheckHealth(ctx context.Context) error {
 	return txDropperErr
 }
