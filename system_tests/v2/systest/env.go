@@ -22,6 +22,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/params"
 
 	"github.com/offchainlabs/nitro/arbnode"
@@ -139,6 +140,45 @@ func (e *Env) ErrorContains(err error, contains string, msgAndArgs ...any) {
 	e.guarded(func() { require.ErrorContains(e.t, err, contains, msgAndArgs...) })
 }
 
+func (e *Env) False(value bool, msgAndArgs ...any) {
+	e.t.Helper()
+	e.guarded(func() { require.False(e.t, value, msgAndArgs...) })
+}
+
+func (e *Env) Nil(object any, msgAndArgs ...any) {
+	e.t.Helper()
+	e.guarded(func() { require.Nil(e.t, object, msgAndArgs...) })
+}
+
+func (e *Env) Error(err error, msgAndArgs ...any) {
+	e.t.Helper()
+	e.guarded(func() { require.Error(e.t, err, msgAndArgs...) })
+}
+
+func (e *Env) ErrorIs(err, target error, msgAndArgs ...any) {
+	e.t.Helper()
+	e.guarded(func() { require.ErrorIs(e.t, err, target, msgAndArgs...) })
+}
+
+// Fail fails the scenario unconditionally.
+func (e *Env) Fail(msgAndArgs ...any) {
+	e.t.Helper()
+	e.guarded(func() { require.Fail(e.t, "scenario failed", msgAndArgs...) })
+}
+
+// RevertedWith fails the scenario unless err is a node's revert of a call, an
+// estimate, or a send whose reason is exactly reason. An empty reason requires the
+// bare "execution reverted", which a node also answers for revert data it can't
+// decode. A mined revert has no reason, so check it with Reverts.
+func (e *Env) RevertedWith(err error, reason string, msgAndArgs ...any) {
+	e.t.Helper()
+	want := vm.ErrExecutionReverted.Error()
+	if reason != "" {
+		want += ": " + reason
+	}
+	e.guarded(func() { require.EqualError(e.t, err, want, msgAndArgs...) })
+}
+
 // Logf logs to the test log.
 func (e *Env) Logf(format string, args ...any) {
 	e.t.Helper()
@@ -151,6 +191,27 @@ func (e *Env) Logf(format string, args ...any) {
 func (e *Env) WaitFor(desc string, fn func() bool) {
 	e.t.Helper()
 	e.Require(waitFor(e.Ctx, desc, fn))
+}
+
+// Never fails the scenario if cond turns true within d, polling as WaitFor does.
+// It also fails if Ctx ends first, because the check then didn't run for d.
+func (e *Env) Never(desc string, d time.Duration, cond func() bool) {
+	e.t.Helper()
+	ctx, cancel := context.WithTimeout(e.Ctx, d)
+	defer cancel()
+	err := defaultBackoff.until(ctx, func() (bool, error) { return cond(), nil })
+	if err == nil {
+		e.Fail("%s happened within %v", desc, d)
+	}
+	e.Require(e.Ctx.Err(), "checking that %s never happens", desc)
+}
+
+// TempDir returns a directory removed when the scenario's test ends, after node teardown.
+func (e *Env) TempDir() string {
+	e.t.Helper()
+	var dir string
+	e.guarded(func() { dir = e.t.TempDir() })
+	return dir
 }
 
 // l1BlocksPerPoll is how many parent-chain blocks WaitForL1State mines per
