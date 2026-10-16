@@ -7,6 +7,7 @@ members = [
     "crates/arb-math",
     "crates/arb-consensus/parent-chain-client",
     "crates/arb-crypto",
+    "crates/arb-state-root",
     "crates/arb-storage",
     "crates/arb-storage-errors",
     "crates/arb-errors",
@@ -51,6 +52,7 @@ version = "0.1.5"
 # Internal crates
 arb-primitives = { path = "crates/arb-primitives" }
 arb-crypto = { path = "crates/arb-crypto" }
+arb-state-root = { path = "crates/arb-state-root" }
 arb-replay-abi = { path = "bin/arb-replay-abi" }
 arb-chainspec = { path = "crates/arb-chainspec" }
 arb-context = { path = "crates/arb-context" }

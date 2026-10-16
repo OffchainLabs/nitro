@@ -1,0 +1,33 @@
+[package]
+name = "arb-state-root"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+description = "Computing a block's post-state root from a preimage oracle, for replay.wasm."
+
+[dependencies]
+thiserror = { workspace = true }
+
+# Alloy
+alloy-primitives = { workspace = true }
+alloy-rlp = { workspace = true }
+alloy-trie = { workspace = true, features = ["ethereum"] }
+
+# Reth
+reth-trie-common = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0", default-features = false }
+reth-trie-sparse = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0", default-features = false }
+
+# Internal
+arb-chain-state = { workspace = true }
+
+[dev-dependencies]
+# The trie builders the root tests build their pre-state from.
+arb-chain-state = { workspace = true, features = ["test-utils"] }
+# `Account`, to write a change set by hand.
+reth-primitives-traits = { workspace = true }
+
+[lints]
+workspace = true
