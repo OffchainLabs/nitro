@@ -32,6 +32,7 @@ import (
 type builder struct {
 	name     string // Named() override, else derived from the scenario func
 	scenario Scenario
+	pkgPath  string // import path of the suite package that registered the test
 
 	topology Topology
 	timeout  time.Duration // 0 = use the runner default

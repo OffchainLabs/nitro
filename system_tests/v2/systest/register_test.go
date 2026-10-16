@@ -269,3 +269,31 @@ func TestMaxWeight(t *testing.T) {
 		})
 	}
 }
+
+func TestTestRecordsCallerPackage(t *testing.T) {
+	stubRegistry(t)
+
+	Test(testRunFoo)
+	const want = "github.com/offchainlabs/nitro/system_tests/v2/systest"
+	if got := registry.items[0].pkgPath; got != want {
+		t.Fatalf("pkgPath = %q, want %q", got, want)
+	}
+	if got := schedule(scheduleParams{})[0].pkgPath; got != want {
+		t.Fatalf("scheduled pkgPath = %q, want %q", got, want)
+	}
+}
+
+func TestFuncPackage(t *testing.T) {
+	for name, want := range map[string]string{
+		"github.com/x/pkg.init.0":        "github.com/x/pkg",
+		"github.com/x/pkg.fn.func1":      "github.com/x/pkg",
+		"github.com/x/pkg.TestCase[...]": "github.com/x/pkg",
+		"github.com/x/pkg.(*T).M":        "github.com/x/pkg",
+		"main.main":                      "main",
+		"gopkg.in/yaml%2ev3.Marshal":     "gopkg.in/yaml%2ev3",
+	} {
+		if got := funcPackage(name); got != want {
+			t.Errorf("funcPackage(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
