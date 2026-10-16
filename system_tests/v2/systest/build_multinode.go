@@ -53,19 +53,19 @@ type followerParams struct {
 	name             string
 	validatorAccount string
 	strategy         string
-	spec             followerSpec
+	spec             nodeSpec
 }
 
 // followersFor lists the declared followers plus, under FastConfirmSafe, a second
 // staker whose ResolveNodes strategy confirms assertions without posting any of
 // its own.
-func followersFor(spec Spec, declared []followerSpec) []followerParams {
+func followersFor(spec Spec, declared []nodeSpec) []followerParams {
 	var out []followerParams
 	for _, fs := range declared {
 		out = append(out, followerParams{validatorAccount: "Validator", strategy: "MakeNodes", spec: fs})
 	}
 	if spec.FastConfirm == FastConfirmSafe {
-		out = append(out, followerParams{validatorAccount: "Validator2", strategy: "ResolveNodes", spec: followerSpec{validates: true}})
+		out = append(out, followerParams{validatorAccount: "Validator2", strategy: "ResolveNodes", spec: nodeSpec{validates: true}})
 	}
 	for i := range out {
 		out[i].name = "follower"

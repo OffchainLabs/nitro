@@ -55,7 +55,7 @@ type overrides struct {
 	InitData     []func(*arbtest.BlockchainTestInfo)
 	ChainConfig  []func(*params.ChainConfig)
 	RollupConfig []func(*rollupgen.Config)
-	Followers    []followerSpec
+	Followers    []nodeSpec
 	preBuilds    []preBuilder
 	// preBuilt holds what each of preBuilds returned.
 	preBuilt    map[any]any

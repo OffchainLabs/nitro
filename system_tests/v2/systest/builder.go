@@ -58,7 +58,6 @@ type builder struct {
 	requiredL1Fork       containers.Option[forks.Fork]
 	l1GenesisOverrides   map[string]any
 	l1HTTP               bool
-	validation           bool
 	validator            containers.Option[ValidatorKind]
 	chainTipRecorder     bool
 	fastConfirm          FastConfirmMode
@@ -74,7 +73,8 @@ type builder struct {
 	initDataOverrides     []func(*arbtest.BlockchainTestInfo)
 	chainConfigOverrides  []func(*params.ChainConfig)
 	rollupConfigOverrides []func(*rollupgen.Config)
-	followers             []followerSpec
+	sequencer             nodeSpec
+	followers             []nodeSpec
 	preBuilds             []preBuilder
 	coordinator           *coordinatorSpec
 }
@@ -111,7 +111,7 @@ func (b *builder) clone() *builder {
 		out.rollupConfigOverrides = append([]func(*rollupgen.Config){}, b.rollupConfigOverrides...)
 	}
 	if len(b.followers) > 0 {
-		out.followers = append([]followerSpec{}, b.followers...)
+		out.followers = append([]nodeSpec{}, b.followers...)
 	}
 	if len(b.preBuilds) > 0 {
 		out.preBuilds = append([]preBuilder{}, b.preBuilds...)
@@ -136,14 +136,17 @@ func (b *builder) validate() {
 		panic("systest: WithChainTipBlockRecorder requires a validating node")
 	}
 	if b.staking && len(b.followers) > 1 {
-		panic("systest: WithStakingValidation builds its own follower and conflicts with WithMultiNode")
+		panic("systest: WithStakingValidation builds its own follower and conflicts with WithFollower and WithMultiNode")
+	}
+	if len(b.followers) > 0 && !b.hasParentChain() {
+		panic("systest: WithFollower requires a parent chain; add WithL1()")
 	}
 	for _, f := range b.followers {
 		if f.validates && f.execClientOnly {
-			panic("systest: FollowerValidates conflicts with FollowerExecutionClientOnly, whose consensus has no execution recorder")
+			panic("systest: Validates conflicts with ExecutionClientOnly, whose consensus has no execution recorder")
 		}
 		if f.sequences && f.execClientOnly {
-			panic("systest: FollowerSequences conflicts with FollowerExecutionClientOnly, whose consensus has no sequencer")
+			panic("systest: Sequences conflicts with ExecutionClientOnly, whose consensus has no sequencer")
 		}
 	}
 	if b.coordinator != nil && !b.hasParentChain() {
@@ -174,10 +177,10 @@ func (b *builder) topology() Topology {
 	return TopologyL2Only
 }
 
-// validates reports whether any node in this test runs block validation: requested via
-// WithValidation, FollowerValidates, or WithStakingValidation's staker follower.
+// validates reports whether any node in this test runs block validation, including
+// WithStakingValidation's staker follower.
 func (b *builder) validates() bool {
-	return b.validation || slices.ContainsFunc(b.followers, func(f followerSpec) bool { return f.validates })
+	return b.sequencer.validates || slices.ContainsFunc(b.followers, func(f nodeSpec) bool { return f.validates })
 }
 
 func (b *builder) resolvedValidator() containers.Option[ValidatorKind] {
@@ -321,7 +324,7 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		arbOSInit:          b.arbOSInit,
 		l1GenesisOverrides: b.l1GenesisOverrides,
 		l1HTTP:             b.l1HTTP,
-		Validate:           b.validation,
+		Validate:           b.sequencer.validates,
 		validator:          b.resolvedValidator(),
 		ChainTipRecorder:   b.usesChainTipRecorder(),
 		FastConfirm:        b.fastConfirm,

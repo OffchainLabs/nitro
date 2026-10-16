@@ -459,7 +459,7 @@ func (b *builder) followerExecEligible(sp scheduleParams) string {
 		return "init data override changes the genesis"
 	case len(b.chainConfigOverrides) > 0:
 		return "chain config override changes the genesis"
-	case len(b.followers) > 1 || slices.ContainsFunc(b.followers, followerSpec.customized):
+	case len(b.followers) > 1 || slices.ContainsFunc(b.followers, nodeSpec.customized):
 		return "configured or extra followers run in-process"
 	case b.skipExternalFollower:
 		return "the scenario needs an in-process follower"
@@ -479,7 +479,7 @@ func applyFollowerExec(b *builder, sp scheduleParams) {
 	}
 	b.followerExec = sp.FollowerExec
 	if len(b.followers) == 0 {
-		b.followers = append(b.followers, followerSpec{})
+		b.followers = append(b.followers, nodeSpec{})
 	}
 	b.postHooks = append(b.postHooks, (*Env).waitFollowersSynced)
 }

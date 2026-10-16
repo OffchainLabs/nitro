@@ -179,7 +179,7 @@ func TestExpandMatrix(t *testing.T) {
 		{
 			name: "params validator axis goes last on a validating test",
 			setup: func(b *builder) {
-				b.validation = true
+				b.sequencer.validates = true
 			},
 			sp:        scheduleParams{MatrixStates: []StateScheme{StateSchemeHash}, MatrixValidators: []ValidatorKind{ValidatorJIT, ValidatorArbitrator}},
 			wantNames: []string{"X/hash/jit", "X/hash/arbitrator"},
@@ -193,7 +193,7 @@ func TestExpandMatrix(t *testing.T) {
 		{
 			name: "validator pin suppresses params validator axis",
 			setup: func(b *builder) {
-				b.validation = true
+				b.sequencer.validates = true
 				WithValidator(ValidatorArbitrator)(b)
 			},
 			sp:        scheduleParams{MatrixValidators: []ValidatorKind{ValidatorJIT, ValidatorArbitrator}},
@@ -202,7 +202,7 @@ func TestExpandMatrix(t *testing.T) {
 		{
 			name: "one declared validator dim",
 			setup: func(b *builder) {
-				b.validation = true
+				b.sequencer.validates = true
 				MatrixValidator(ValidatorJIT, ValidatorArbitrator)(b)
 			},
 			sp:        scheduleParams{},

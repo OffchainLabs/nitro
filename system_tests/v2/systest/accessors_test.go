@@ -70,8 +70,8 @@ func TestEnvValidatorKind(t *testing.T) {
 	if got := e.ValidatorKind(); got != ValidatorArbitrator {
 		t.Fatalf("ValidatorKind = %q, want %q", got, ValidatorArbitrator)
 	}
-	if errs := recordFailures(func(e *Env) { e.ValidatorKind() }); len(errs) != 1 || !strings.Contains(errs[0], "systest.WithValidation()") {
-		t.Fatalf("failures = %q, want one naming WithValidation", errs)
+	if errs := recordFailures(func(e *Env) { e.ValidatorKind() }); len(errs) != 1 || !strings.Contains(errs[0], "systest.Validates()") {
+		t.Fatalf("failures = %q, want one naming Validates", errs)
 	}
 }
 
