@@ -43,6 +43,8 @@ func TestMelStandInReplaysTheCommittedEndState(t *testing.T) {
 		PosInBatch: 0x74,
 	}
 	targetBlockHash := common.HexToHash("0x7070707070707070707070707070707070707070707070707070707070707070")
+	// Replay traps on an unset or zero config address, and the validator's own entries still carry zero.
+	melConfig := common.HexToAddress("0xcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcf")
 	// What the recorder sets on the validation input: the target block hash with the end
 	// state injected, and the preimages.
 	withEndState := targetBlockHash
@@ -54,6 +56,7 @@ func TestMelStandInReplaysTheCommittedEndState(t *testing.T) {
 		testhelpers.RequireImpl(t, err)
 		t.Cleanup(machine.Destroy)
 		testhelpers.RequireImpl(t, machine.SetTargetParentChainBlockHash(targetBlockHash))
+		testhelpers.RequireImpl(t, machine.SetMelConfigAddress(melConfig))
 		testhelpers.RequireImpl(t, machine.SetPreimageResolver(func(ty arbutil.PreimageType, hash common.Hash) ([]byte, error) {
 			if preimage, ok := preimages[hash]; ok && ty == arbutil.Keccak256PreimageType {
 				return preimage, nil
