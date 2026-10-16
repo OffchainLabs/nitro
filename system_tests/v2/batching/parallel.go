@@ -45,9 +45,28 @@ func testRunRedisBatchPosterParallelWithRedisLock(env *systest.Env) {
 }
 
 func batchPosterParallel(env *systest.Env, redis *systest.Redis, useRedisLock bool) {
+	txs, cfg := sequenceTransfersForPosting(env, big.NewInt(1e18))
+	cfg.RedisLock.Enable = useRedisLock
+	parallelBatchPosters := 1
+	if redis != nil {
+		cfg.RedisUrl = redis.URL
+		parallelBatchPosters = 4
+	}
+	for range parallelBatchPosters {
+		poster := newBatchPoster(env, cfg)
+		poster.Start(env.Ctx)
+		env.Cleanup(poster.StopAndWait)
+	}
+
+	requireFollowerReadTransfers(env, txs)
+}
+
+// sequenceTransfersForPosting sequences 100 transfers to User2 and returns a config that posts them
+// through the external signer, authorized and funded here, about two per batch.
+func sequenceTransfersForPosting(env *systest.Env, signerFunds *big.Int) ([]*types.Transaction, arbnode.BatchPosterConfig) {
 	srv := externalSigner.Get(env)
 	env.L2.Info.GenerateAccount("User2")
-	authorizeBatchPoster(env, srv.Address, big.NewInt(1e18))
+	authorizeBatchPoster(env, srv.Address, signerFunds)
 
 	var txs []*types.Transaction
 	for range 100 {
@@ -63,18 +82,11 @@ func batchPosterParallel(env *systest.Env, redis *systest.Redis, useRedisLock bo
 	env.Require(err)
 	cfg := externalSignerConfig(env, arbnode.TestBatchPosterConfig, srv)
 	cfg.MaxCalldataBatchSize = len(firstTxData) * 2
-	cfg.RedisLock.Enable = useRedisLock
-	parallelBatchPosters := 1
-	if redis != nil {
-		cfg.RedisUrl = redis.URL
-		parallelBatchPosters = 4
-	}
-	for range parallelBatchPosters {
-		poster := newBatchPoster(env, cfg)
-		poster.Start(env.Ctx)
-		env.Cleanup(poster.StopAndWait)
-	}
+	return txs, cfg
+}
 
+// requireFollowerReadTransfers waits for the follower to read the last of txs, then checks User2 was paid.
+func requireFollowerReadTransfers(env *systest.Env, txs []*types.Transaction) {
 	lastTxHash := txs[len(txs)-1].Hash()
 	follower := env.Follower()
 	env.WaitForL1State("follower to read the batch holding the last tx", func() bool {

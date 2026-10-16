@@ -21,3 +21,5 @@ func TestBatchSizeLimit(t *testing.T) { systest.RunScenarios(t, batchSizeLimitTe
 func TestFirstBatchMismatch(t *testing.T) { systest.RunScenarios(t, firstBatchMismatchTests) }
 
 func TestParallel(t *testing.T) { systest.RunScenarios(t, parallelTests) }
+
+func TestHandoff(t *testing.T) { systest.RunScenarios(t, redisHandoffTests) }
