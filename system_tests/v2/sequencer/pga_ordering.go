@@ -9,7 +9,6 @@ import (
 	"math/big"
 	"time"
 
-	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -133,7 +132,7 @@ func init() {
 
 		arbOwnerPublic, err := precompilesgen.NewArbOwnerPublic(types.ArbOwnerPublicAddress, env.L2.Client)
 		env.Require(err)
-		callOpts := &bind.CallOpts{Context: env.Ctx}
+		callOpts := env.L2.CallOpts()
 		infraFeeAccount, err := arbOwnerPublic.GetInfraFeeAccount(callOpts)
 		env.Require(err)
 		env.Equal(common.Address{}, infraFeeAccount, "an infra fee account would take a share of the network fees")

@@ -6,7 +6,6 @@ package smoketest
 import (
 	"math/big"
 
-	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
@@ -84,7 +83,7 @@ func testRunRetryableFailingRedeemsSameBlock(env *systest.Env) {
 
 	arbRetryableTx, err := precompilesgen.NewArbRetryableTx(types.ArbRetryableTxAddress, env.L2.Client)
 	env.Require(err, "NewArbRetryableTx")
-	_, err = arbRetryableTx.GetTimeout(&bind.CallOpts{Context: env.Ctx}, ticketId)
+	_, err = arbRetryableTx.GetTimeout(env.L2.CallOpts(), ticketId)
 	env.Require(err, "ticket must survive failed redeems")
 
 	header := env.L2.HeaderByNumber(blockNumber)

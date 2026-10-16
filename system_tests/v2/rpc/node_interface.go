@@ -9,7 +9,6 @@ import (
 	"math/rand"
 
 	"github.com/ethereum/go-ethereum"
-	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -40,7 +39,7 @@ func testRunL2BlockRangeForL1(env *systest.Env) {
 
 	nodeInterface, err := node_interfacegen.NewNodeInterface(types.NodeInterfaceAddress, env.L2.Client)
 	env.Require(err, "NewNodeInterface")
-	callOpts := &bind.CallOpts{Context: env.Ctx}
+	callOpts := env.L2.CallOpts()
 
 	latestL2, err := env.L2.Client.BlockNumber(env.Ctx)
 	env.Require(err, "BlockNumber")
@@ -80,7 +79,7 @@ func testRunOutboxProofs(env *systest.Env) {
 	merkleTopic := arbSysAbi.Events["SendMerkleUpdate"].ID
 
 	auth := env.L2.TransactOpts("Owner")
-	callOpts := &bind.CallOpts{Context: env.Ctx}
+	callOpts := env.L2.CallOpts()
 
 	arbSys, err := precompilesgen.NewArbSys(types.ArbSysAddress, env.L2.Client)
 	env.Require(err, "NewArbSys")

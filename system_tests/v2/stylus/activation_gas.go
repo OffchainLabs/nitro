@@ -49,7 +49,7 @@ func testRunStylusActivationGasVersionGating(env *systest.Env) {
 	tx, err := arbOwner.SetWasmActivationGas(&auth, 1_000_000)
 	env.L2.Reverts(tx, err)
 
-	_, err = arbWasm.ActivationGas(nil)
+	_, err = arbWasm.ActivationGas(env.L2.CallOpts())
 	env.True(err != nil, "ActivationGas succeeded before ArbOS 59")
 }
 
@@ -92,7 +92,7 @@ func setActivationGas(env *systest.Env, arbOwner *precompilesgen.ArbOwner, gas u
 }
 
 func requireActivationGas(env *systest.Env, arbWasm *precompilesgen.ArbWasm, want uint64) {
-	got, err := arbWasm.ActivationGas(nil)
+	got, err := arbWasm.ActivationGas(env.L2.CallOpts())
 	env.Require(err)
 	env.Equal(want, got, "ArbWasm.ActivationGas")
 }

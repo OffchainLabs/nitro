@@ -43,7 +43,7 @@ func testRunProgramCalls(env *systest.Env) {
 	multicall := env.L2.DeployWasm("Owner", systest.RustProgram("multicall"))
 	arbInfo, err := precompilesgen.NewArbInfo(types.ArbInfoAddress, env.L2.Client)
 	env.Require(err)
-	code, err := arbInfo.GetCode(nil, multicall)
+	code, err := arbInfo.GetCode(env.L2.CallOpts(), multicall)
 	env.Require(err)
 	env.Equal(env.L2.CodeAt(multicall, nil), code, "ArbInfo.GetCode")
 
@@ -140,7 +140,7 @@ func testRunProgramCalls(env *systest.Env) {
 	value := testhelpers.RandomCallValue(1e12)
 	send(argsForMulticall(vm.CALL, eoa, value, nil), value)
 	env.EqualBig(value, env.L2.BalanceAt(eoa), "balance sent to an EOA")
-	balance, err := arbInfo.GetBalance(nil, eoa)
+	balance, err := arbInfo.GetBalance(env.L2.CallOpts(), eoa)
 	env.Require(err)
 	env.EqualBig(value, balance, "ArbInfo.GetBalance")
 }

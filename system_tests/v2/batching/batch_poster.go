@@ -115,7 +115,7 @@ func testRunBatchPosterPostsReportOnlyBatchAfterMaxEmptyBatchDelay(env *systest.
 	poster.StopAndWait()
 
 	// The node's own count can lag the contract when the scenario starts.
-	initialBatchCount, err := env.L1.SequencerInbox().BatchCount(&bind.CallOpts{Context: env.Ctx})
+	initialBatchCount, err := env.L1.SequencerInbox().BatchCount(env.L1.CallOpts())
 	env.Require(err)
 
 	posted, err := poster.MaybePostSequencerBatch(env.Ctx)

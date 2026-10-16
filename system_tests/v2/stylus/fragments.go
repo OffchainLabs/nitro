@@ -9,7 +9,6 @@ import (
 	"slices"
 
 	"github.com/ethereum/go-ethereum"
-	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/state"
@@ -133,7 +132,7 @@ func testRunArbOwnerModifyingMaxFragmentCount(env *systest.Env) {
 	arbOwnerPublic, err := precompilesgen.NewArbOwnerPublic(types.ArbOwnerPublicAddress, env.L2.Client)
 	env.Require(err)
 	requireMaxFragments := func(want uint8) {
-		got, err := arbOwnerPublic.GetMaxStylusContractFragments(&bind.CallOpts{Context: env.Ctx})
+		got, err := arbOwnerPublic.GetMaxStylusContractFragments(env.L2.CallOpts())
 		env.Require(err)
 		env.Equal(want, got, "max Stylus contract fragments")
 	}
@@ -153,7 +152,7 @@ func testRunFragmentedContractFailsBeforeArbOS60(env *systest.Env) {
 func testRunArbOwnerPublicGetMaxFragmentCountFailsBeforeArbOS60(env *systest.Env) {
 	arbOwnerPublic, err := precompilesgen.NewArbOwnerPublic(types.ArbOwnerPublicAddress, env.L2.Client)
 	env.Require(err)
-	_, err = arbOwnerPublic.GetMaxStylusContractFragments(&bind.CallOpts{Context: env.Ctx})
+	_, err = arbOwnerPublic.GetMaxStylusContractFragments(env.L2.CallOpts())
 	env.True(err != nil, "GetMaxStylusContractFragments succeeded before ArbOS 60")
 }
 

@@ -4,8 +4,6 @@
 package blocks
 
 import (
-	"github.com/ethereum/go-ethereum/accounts/abi/bind"
-
 	"github.com/offchainlabs/nitro/solgen/go/localgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
@@ -22,6 +20,6 @@ func testRunBlockHash(env *systest.Env) {
 	_, tx, simple, err := localgen.DeploySimple(&auth, env.L2.Client)
 	env.L2.Succeeds(tx, err)
 
-	_, err = simple.CheckBlockHashes(&bind.CallOpts{Context: env.Ctx})
+	_, err = simple.CheckBlockHashes(env.L2.CallOpts())
 	env.Require(err)
 }

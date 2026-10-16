@@ -7,7 +7,6 @@ import (
 	"math/big"
 	"slices"
 
-	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -61,7 +60,7 @@ func testRunL1BaseFeeEstimateInertia(env *systest.Env) {
 
 	inertia := uint64(11)
 	env.L2.Succeeds(arbOwner.SetL1BaseFeeEstimateInertia(&auth, inertia))
-	arbGasInfoInertia, err := arbGasInfo.GetL1BaseFeeEstimateInertia(&bind.CallOpts{Context: env.Ctx})
+	arbGasInfoInertia, err := arbGasInfo.GetL1BaseFeeEstimateInertia(env.L2.CallOpts())
 	env.Require(err)
 	env.Equal(inertia, arbGasInfoInertia, "unexpected inertia")
 }
@@ -73,7 +72,7 @@ func testRunL1PricingInertia(env *systest.Env) {
 	inertia := uint64(12)
 	env.L2.Succeeds(arbOwner.SetL1PricingInertia(&auth, inertia))
 	// GetL1BaseFeeEstimateInertia reads the value SetL1PricingInertia writes.
-	arbGasInfoInertia, err := arbGasInfo.GetL1BaseFeeEstimateInertia(&bind.CallOpts{Context: env.Ctx})
+	arbGasInfoInertia, err := arbGasInfo.GetL1BaseFeeEstimateInertia(env.L2.CallOpts())
 	env.Require(err)
 	env.Equal(inertia, arbGasInfoInertia, "unexpected inertia")
 }
@@ -84,7 +83,7 @@ func testRunL1PricingRewardRate(env *systest.Env) {
 
 	perUnitReward := uint64(13)
 	env.L2.Succeeds(arbOwner.SetL1PricingRewardRate(&auth, perUnitReward))
-	arbGasInfoPerUnitReward, err := arbGasInfo.GetL1RewardRate(&bind.CallOpts{Context: env.Ctx})
+	arbGasInfoPerUnitReward, err := arbGasInfo.GetL1RewardRate(env.L2.CallOpts())
 	env.Require(err)
 	env.Equal(perUnitReward, arbGasInfoPerUnitReward, "unexpected per unit reward")
 }
@@ -94,7 +93,7 @@ func testRunL1PricingRewardRecipient(env *systest.Env) {
 	arbOwner, arbGasInfo := bindArbOwnerAndArbGasInfo(env)
 
 	env.L2.Succeeds(arbOwner.SetL1PricingRewardRecipient(&auth, emptyKeccakAddress))
-	arbGasInfoRewardRecipient, err := arbGasInfo.GetL1RewardRecipient(&bind.CallOpts{Context: env.Ctx})
+	arbGasInfoRewardRecipient, err := arbGasInfo.GetL1RewardRecipient(env.L2.CallOpts())
 	env.Require(err)
 	env.Equal(emptyKeccakAddress, arbGasInfoRewardRecipient, "unexpected reward recipient")
 }
@@ -105,7 +104,7 @@ func testRunL2GasPricingInertia(env *systest.Env) {
 
 	inertia := uint64(14)
 	env.L2.Succeeds(arbOwner.SetL2GasPricingInertia(&auth, inertia))
-	arbGasInfoInertia, err := arbGasInfo.GetPricingInertia(&bind.CallOpts{Context: env.Ctx})
+	arbGasInfoInertia, err := arbGasInfo.GetPricingInertia(env.L2.CallOpts())
 	env.Require(err)
 	env.Equal(inertia, arbGasInfoInertia, "unexpected inertia")
 }
@@ -116,7 +115,7 @@ func testRunL2GasBacklogTolerance(env *systest.Env) {
 
 	gasTolerance := uint64(15)
 	env.L2.Succeeds(arbOwner.SetL2GasBacklogTolerance(&auth, gasTolerance))
-	arbGasInfoGasTolerance, err := arbGasInfo.GetGasBacklogTolerance(&bind.CallOpts{Context: env.Ctx})
+	arbGasInfoGasTolerance, err := arbGasInfo.GetGasBacklogTolerance(env.L2.CallOpts())
 	env.Require(err)
 	env.Equal(gasTolerance, arbGasInfoGasTolerance, "unexpected gas tolerance")
 }
@@ -127,7 +126,7 @@ func testRunPerBatchGasCharge(env *systest.Env) {
 
 	perBatchGasCharge := int64(16)
 	env.L2.Succeeds(arbOwner.SetPerBatchGasCharge(&auth, perBatchGasCharge))
-	arbGasInfoPerBatchGasCharge, err := arbGasInfo.GetPerBatchGasCharge(&bind.CallOpts{Context: env.Ctx})
+	arbGasInfoPerBatchGasCharge, err := arbGasInfo.GetPerBatchGasCharge(env.L2.CallOpts())
 	env.Require(err)
 	env.Equal(perBatchGasCharge, arbGasInfoPerBatchGasCharge, "unexpected per batch gas charge")
 }
@@ -138,7 +137,7 @@ func testRunL1PricingEquilibrationUnits(env *systest.Env) {
 
 	equilUnits := big.NewInt(17)
 	env.L2.Succeeds(arbOwner.SetL1PricingEquilibrationUnits(&auth, equilUnits))
-	arbGasInfoEquilUnits, err := arbGasInfo.GetL1PricingEquilibrationUnits(&bind.CallOpts{Context: env.Ctx})
+	arbGasInfoEquilUnits, err := arbGasInfo.GetL1PricingEquilibrationUnits(env.L2.CallOpts())
 	env.Require(err)
 	env.EqualBig(equilUnits, arbGasInfoEquilUnits, "unexpected equilibration units")
 }
@@ -151,7 +150,7 @@ func testRunGasAccountingParams(env *systest.Env) {
 	blockGasLimit := uint64(19)
 	env.L2.Succeeds(arbOwner.SetSpeedLimit(&auth, speedLimit))
 	env.L2.Succeeds(arbOwner.SetMaxBlockGasLimit(&auth, blockGasLimit))
-	arbGasInfoSpeedLimit, arbGasInfoPoolSize, arbGasInfoBlockGasLimit, err := arbGasInfo.GetGasAccountingParams(&bind.CallOpts{Context: env.Ctx})
+	arbGasInfoSpeedLimit, arbGasInfoPoolSize, arbGasInfoBlockGasLimit, err := arbGasInfo.GetGasAccountingParams(env.L2.CallOpts())
 	env.Require(err)
 	env.EqualBig(new(big.Int).SetUint64(speedLimit), arbGasInfoSpeedLimit, "unexpected speed limit")
 	env.EqualBig(new(big.Int).SetUint64(blockGasLimit), arbGasInfoPoolSize, "unexpected pool size")
@@ -162,7 +161,7 @@ func testRunCurrentTxL1GasFees(env *systest.Env) {
 	arbGasInfo, err := precompilesgen.NewArbGasInfo(types.ArbGasInfoAddress, env.L2.Client)
 	env.Require(err)
 
-	currTxL1GasFees, err := arbGasInfo.GetCurrentTxL1GasFees(&bind.CallOpts{Context: env.Ctx})
+	currTxL1GasFees, err := arbGasInfo.GetCurrentTxL1GasFees(env.L2.CallOpts())
 	env.Require(err)
 	env.NotNil(currTxL1GasFees, "currTxL1GasFees is nil")
 	env.True(currTxL1GasFees.Sign() > 0, "expected currTxL1GasFees to be greater than 0, got %v", currTxL1GasFees)
@@ -171,7 +170,7 @@ func testRunCurrentTxL1GasFees(env *systest.Env) {
 func testRunArbOwnerMaxTxAndBlockGasLimit(env *systest.Env) {
 	auth := env.L2.TransactOpts("Owner")
 	arbOwner, arbGasInfo := bindArbOwnerAndArbGasInfo(env)
-	callOpts := &bind.CallOpts{Context: env.Ctx}
+	callOpts := env.L2.CallOpts()
 
 	wantTxGasLimit := uint64(3000000)
 	wantBlockGasLimit := uint64(4000000)
@@ -209,7 +208,7 @@ func testRunGetBrotliCompressionLevel(env *systest.Env) {
 	brotliCompressionLevel := uint64(11)
 	env.L2.Succeeds(arbOwner.SetBrotliCompressionLevel(&auth, brotliCompressionLevel))
 
-	retrievedBrotliCompressionLevel, err := arbOwnerPublic.GetBrotliCompressionLevel(&bind.CallOpts{Context: env.Ctx})
+	retrievedBrotliCompressionLevel, err := arbOwnerPublic.GetBrotliCompressionLevel(env.L2.CallOpts())
 	env.Require(err)
 	env.Equal(brotliCompressionLevel, retrievedBrotliCompressionLevel, "unexpected brotli compression level")
 }
@@ -218,7 +217,7 @@ func testRunArbStatistics(env *systest.Env) {
 	arbStatistics, err := precompilesgen.NewArbStatistics(types.ArbStatisticsAddress, env.L2.Client)
 	env.Require(err)
 
-	blockNum, _, _, _, _, _, err := arbStatistics.GetStats(&bind.CallOpts{Context: env.Ctx})
+	blockNum, _, _, _, _, _, err := arbStatistics.GetStats(env.L2.CallOpts())
 	env.Require(err)
 
 	expectedBlockNum, err := env.L2.Client.BlockNumber(env.Ctx)
@@ -228,7 +227,7 @@ func testRunArbStatistics(env *systest.Env) {
 
 func testRunArbosFeatures(env *systest.Env) {
 	auth := env.L2.TransactOpts("Owner")
-	callOpts := &bind.CallOpts{Context: env.Ctx}
+	callOpts := env.L2.CallOpts()
 
 	arbOwnerPublic, err := precompilesgen.NewArbOwnerPublic(types.ArbOwnerPublicAddress, env.L2.Client)
 	env.Require(err)
@@ -248,7 +247,7 @@ func testRunArbosFeatures(env *systest.Env) {
 
 func testRunArbFunctionTable(env *systest.Env) {
 	auth := env.L2.TransactOpts("Owner")
-	callOpts := &bind.CallOpts{Context: env.Ctx}
+	callOpts := env.L2.CallOpts()
 
 	arbFunctionTable, err := precompilesgen.NewArbFunctionTable(types.ArbFunctionTableAddress, env.L2.Client)
 	env.Require(err)
@@ -272,14 +271,14 @@ func testRunArbAggregatorBaseFee(env *systest.Env) {
 
 	env.L2.Succeeds(arbAggregator.SetTxBaseFee(&auth, common.Address{}, big.NewInt(1)))
 
-	fee, err := arbAggregator.GetTxBaseFee(&bind.CallOpts{Context: env.Ctx}, common.Address{})
+	fee, err := arbAggregator.GetTxBaseFee(env.L2.CallOpts(), common.Address{})
 	env.Require(err)
 	env.EqualBig(big.NewInt(0), fee, "unexpected tx base fee")
 }
 
 func testRunFeeAccounts(env *systest.Env) {
 	auth := env.L2.TransactOpts("Owner")
-	callOpts := &bind.CallOpts{Context: env.Ctx}
+	callOpts := env.L2.CallOpts()
 
 	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)
 	env.Require(err)
@@ -300,7 +299,7 @@ func testRunFeeAccounts(env *systest.Env) {
 
 func testRunChainOwners(env *systest.Env) {
 	auth := env.L2.TransactOpts("Owner")
-	callOpts := &bind.CallOpts{Context: env.Ctx}
+	callOpts := env.L2.CallOpts()
 
 	arbOwnerPublic, err := precompilesgen.NewArbOwnerPublic(types.ArbOwnerPublicAddress, env.L2.Client)
 	env.Require(err)
@@ -333,7 +332,7 @@ func testRunChainOwners(env *systest.Env) {
 
 func testRunArbAggregatorBatchPosters(env *systest.Env) {
 	auth := env.L2.TransactOpts("Owner")
-	callOpts := &bind.CallOpts{Context: env.Ctx}
+	callOpts := env.L2.CallOpts()
 
 	arbAggregator, err := precompilesgen.NewArbAggregator(types.ArbAggregatorAddress, env.L2.Client)
 	env.Require(err)
@@ -351,7 +350,7 @@ func testRunArbAggregatorBatchPosters(env *systest.Env) {
 }
 
 func testRunArbAggregatorGetPreferredAggregator(env *systest.Env) {
-	callOpts := &bind.CallOpts{Context: env.Ctx}
+	callOpts := env.L2.CallOpts()
 
 	arbAggregator, err := precompilesgen.NewArbAggregator(types.ArbAggregatorAddress, env.L2.Client)
 	env.Require(err)

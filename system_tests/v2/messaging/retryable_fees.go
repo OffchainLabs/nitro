@@ -6,7 +6,6 @@ package messaging
 import (
 	"math/big"
 
-	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
@@ -144,7 +143,7 @@ func testRunSubmissionGasCosts(env *systest.Env) {
 
 	arbGasInfo, err := precompilesgen.NewArbGasInfo(types.ArbGasInfoAddress, env.L2.Client)
 	env.Require(err)
-	minimumBaseFee, err := arbGasInfo.GetMinimumGasPrice(&bind.CallOpts{Context: env.Ctx})
+	minimumBaseFee, err := arbGasInfo.GetMinimumGasPrice(env.L2.CallOpts())
 	env.Require(err)
 	expectedFee := arbmath.BigMulByUint(l2BaseFee, usefulGas)
 	expectedInfraFee := arbmath.BigMulByUint(minimumBaseFee, usefulGas)
@@ -204,7 +203,7 @@ func testRunSubmitManyRetryableFailThenRetry(env *systest.Env) {
 	redemptionL2Gas := receipt.GasUsed - receipt.GasUsedForL1
 	env.True(redemptionL2Gas <= 1_000_000_000, "manual retryable redemption used %d L2 gas", redemptionL2Gas)
 
-	counter, err := simple.Counter(&bind.CallOpts{Context: env.Ctx})
+	counter, err := simple.Counter(env.L2.CallOpts())
 	env.Require(err)
 	env.Equal(uint64(count), counter, "Simple counter after the redeems")
 	env.EqualBig(arbmath.BigMulByUint(callValue, count), env.L2.BalanceAt(receive), "the receiver gets every call value")
@@ -256,7 +255,7 @@ func testRunRetryableSubmissionAndRedeemFees(env *systest.Env) {
 	retryReceipt := env.L2.WaitForReceipt(retryTxID)
 	env.Equal(types.ReceiptStatusSuccessful, retryReceipt.Status, "retry status")
 
-	counter, err := simple.Counter(&bind.CallOpts{Context: env.Ctx})
+	counter, err := simple.Counter(env.L2.CallOpts())
 	env.Require(err)
 	env.Equal(uint64(1), counter, "Simple counter after the retry")
 	env.Len(retryReceipt.Logs, 1, "retry logs")
@@ -272,7 +271,7 @@ func testRunRetryableSubmissionAndRedeemFees(env *systest.Env) {
 
 	arbGasInfo, err := precompilesgen.NewArbGasInfo(types.ArbGasInfoAddress, env.L2.Client)
 	env.Require(err)
-	minimumBaseFee, err := arbGasInfo.GetMinimumGasPrice(&bind.CallOpts{Context: env.Ctx})
+	minimumBaseFee, err := arbGasInfo.GetMinimumGasPrice(env.L2.CallOpts())
 	env.Require(err)
 
 	submissionBaseFee := env.L2.HeaderByNumber(submissionReceipt.BlockNumber).BaseFee

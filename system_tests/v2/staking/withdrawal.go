@@ -8,7 +8,6 @@ package staking
 import (
 	"math/big"
 
-	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
 
@@ -58,7 +57,7 @@ func testRunWithdrawalExecutesL1Calldata(env *systest.Env) {
 	l1Auth := env.L1.TransactOpts("User")
 	simpleAddr, deployTx, simple, err := localgen.DeploySimple(&l1Auth, env.L1.Client)
 	env.L1.Succeeds(deployTx, err)
-	counterBefore, err := simple.Counter(&bind.CallOpts{Context: env.Ctx})
+	counterBefore, err := simple.Counter(env.L1.CallOpts())
 	env.Require(err, "Counter")
 
 	simpleAbi, err := localgen.SimpleMetaData.GetAbi()
@@ -73,7 +72,7 @@ func testRunWithdrawalExecutesL1Calldata(env *systest.Env) {
 
 	executeWithdrawalWhenConfirmed(env, receipt)
 
-	counterAfter, err := simple.Counter(&bind.CallOpts{Context: env.Ctx})
+	counterAfter, err := simple.Counter(env.L1.CallOpts())
 	env.Require(err, "Counter")
 	env.Equal(counterBefore+1, counterAfter, "L1 counter after the outbox executed the call")
 }
@@ -82,7 +81,7 @@ func testRunWithdrawalExecutesL1Calldata(env *systest.Env) {
 // assertion holding it to confirm, and executes it on the outbox. Execution
 // reverts at gas estimation until that assertion's send root reaches the outbox.
 func executeWithdrawalWhenConfirmed(env *systest.Env, receipt *types.Receipt) {
-	callOpts := &bind.CallOpts{Context: env.Ctx}
+	callOpts := env.L2.CallOpts()
 
 	arbSys, err := precompilesgen.NewArbSys(types.ArbSysAddress, env.L2.Client)
 	env.Require(err, "NewArbSys")
@@ -148,7 +147,7 @@ func depositEth(env *systest.Env, amount *big.Int) {
 }
 
 func bindOutbox(env *systest.Env) *bridgegen.Outbox {
-	addr, err := bindRollup(env).Outbox(&bind.CallOpts{Context: env.Ctx})
+	addr, err := bindRollup(env).Outbox(env.L1.CallOpts())
 	env.Require(err, "Outbox")
 	outbox, err := bridgegen.NewOutbox(addr, env.L1.Client)
 	env.Require(err, "NewOutbox")

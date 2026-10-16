@@ -70,14 +70,14 @@ func programKeccak(archs []string) systest.Scenario {
 		env.ErrorContains(err, "ProgramUpToDate", "activating a second copy of the same code")
 		requireWasmStore(env, archs, 1)
 
-		stylusVersion, err := arbWasm.StylusVersion(nil)
+		stylusVersion, err := arbWasm.StylusVersion(env.L2.CallOpts())
 		env.Require(err)
 		env.True(stylusVersion != 0, "Stylus version 0")
-		codehashVersion, err := arbWasm.CodehashVersion(nil, crypto.Keccak256Hash(env.L2.CodeAt(program, nil)))
+		codehashVersion, err := arbWasm.CodehashVersion(env.L2.CallOpts(), crypto.Keccak256Hash(env.L2.CodeAt(program, nil)))
 		env.Require(err)
 		env.Equal(stylusVersion, codehashVersion, "codehash version")
 		for _, address := range []common.Address{program, sameCode} {
-			version, err := arbWasm.ProgramVersion(nil, address)
+			version, err := arbWasm.ProgramVersion(env.L2.CallOpts(), address)
 			env.Require(err)
 			env.Equal(stylusVersion, version, "program version of %v", address)
 		}
@@ -149,11 +149,11 @@ func testRunStylusUpgrade(env *systest.Env) {
 	args := append([]byte{0x01}, []byte("hello, you fool")...)
 
 	requireVersions := func(stylus uint16, program uint16) {
-		got, err := arbWasm.StylusVersion(nil)
+		got, err := arbWasm.StylusVersion(env.L2.CallOpts())
 		env.Require(err)
 		env.Equal(stylus, got, "Stylus version")
 		if program != 0 {
-			got, err = arbWasm.ProgramVersion(nil, keccak)
+			got, err = arbWasm.ProgramVersion(env.L2.CallOpts(), keccak)
 			env.Require(err)
 			env.Equal(program, got, "program version")
 		}
@@ -198,40 +198,40 @@ func testRunStylusPrecompileMethodsSimple(env *systest.Env) {
 
 	const expiryDays = 1
 	env.L2.Succeeds(arbOwner.SetWasmExpiryDays(&auth, expiryDays))
-	requireGetter(env, "ExpiryDays", uint16(expiryDays), func() (uint16, error) { return arbWasm.ExpiryDays(nil) })
-	timeLeft, err := arbWasm.ProgramTimeLeft(nil, program)
+	requireGetter(env, "ExpiryDays", uint16(expiryDays), func() (uint16, error) { return arbWasm.ExpiryDays(env.L2.CallOpts()) })
+	timeLeft, err := arbWasm.ProgramTimeLeft(env.L2.CallOpts(), program)
 	env.Require(err)
 	// Activation time is kept in whole hours, so up to an hour of the expiry has passed.
 	env.True(expiryDays*24*3600-timeLeft <= 3600, "ProgramTimeLeft %d for an expiry of %d days", timeLeft, expiryDays)
 
 	env.L2.Succeeds(arbOwner.SetWasmBlockCacheSize(&auth, 100))
-	requireGetter(env, "BlockCacheSize", uint16(100), func() (uint16, error) { return arbWasm.BlockCacheSize(nil) })
+	requireGetter(env, "BlockCacheSize", uint16(100), func() (uint16, error) { return arbWasm.BlockCacheSize(env.L2.CallOpts()) })
 	env.L2.Succeeds(arbOwner.SetWasmFreePages(&auth, 3))
-	requireGetter(env, "FreePages", uint16(3), func() (uint16, error) { return arbWasm.FreePages(nil) })
+	requireGetter(env, "FreePages", uint16(3), func() (uint16, error) { return arbWasm.FreePages(env.L2.CallOpts()) })
 	env.L2.Succeeds(arbOwner.SetWasmInitCostScalar(&auth, 4))
-	requireGetter(env, "InitCostScalar", uint64(4), func() (uint64, error) { return arbWasm.InitCostScalar(nil) })
+	requireGetter(env, "InitCostScalar", uint64(4), func() (uint64, error) { return arbWasm.InitCostScalar(env.L2.CallOpts()) })
 	env.L2.Succeeds(arbOwner.SetInkPrice(&auth, 5))
-	requireGetter(env, "InkPrice", uint32(5), func() (uint32, error) { return arbWasm.InkPrice(nil) })
+	requireGetter(env, "InkPrice", uint32(5), func() (uint32, error) { return arbWasm.InkPrice(env.L2.CallOpts()) })
 	env.L2.Succeeds(arbOwner.SetWasmKeepaliveDays(&auth, 0))
-	requireGetter(env, "KeepaliveDays", uint16(0), func() (uint16, error) { return arbWasm.KeepaliveDays(nil) })
+	requireGetter(env, "KeepaliveDays", uint16(0), func() (uint16, error) { return arbWasm.KeepaliveDays(env.L2.CallOpts()) })
 	env.L2.Succeeds(arbOwner.SetWasmMaxStackDepth(&auth, 6))
-	requireGetter(env, "MaxStackDepth", uint32(6), func() (uint32, error) { return arbWasm.MaxStackDepth(nil) })
+	requireGetter(env, "MaxStackDepth", uint32(6), func() (uint32, error) { return arbWasm.MaxStackDepth(env.L2.CallOpts()) })
 
 	// Gas settings this low make MinInitGas return its floors.
 	env.L2.Succeeds(arbOwner.SetWasmMinInitGas(&auth, 1, 1))
-	minInitGas, err := arbWasm.MinInitGas(nil)
+	minInitGas, err := arbWasm.MinInitGas(env.L2.CallOpts())
 	env.Require(err)
 	env.Equal(uint64(programs.MinInitGasUnits), minInitGas.Gas, "MinInitGas gas")
 	env.Equal(uint64(programs.MinCachedGasUnits), minInitGas.Cached, "MinInitGas cached")
 
 	env.L2.Succeeds(arbOwner.SetWasmPageGas(&auth, 7))
-	requireGetter(env, "PageGas", uint16(7), func() (uint16, error) { return arbWasm.PageGas(nil) })
+	requireGetter(env, "PageGas", uint16(7), func() (uint16, error) { return arbWasm.PageGas(env.L2.CallOpts()) })
 	env.L2.Succeeds(arbOwner.SetWasmPageLimit(&auth, 8))
-	requireGetter(env, "PageLimit", uint16(8), func() (uint16, error) { return arbWasm.PageLimit(nil) })
-	_, err = arbWasm.PageRamp(nil)
+	requireGetter(env, "PageLimit", uint16(8), func() (uint16, error) { return arbWasm.PageLimit(env.L2.CallOpts()) })
+	_, err = arbWasm.PageRamp(env.L2.CallOpts())
 	env.Require(err)
 
-	asmSize, err := arbWasm.CodehashAsmSize(nil, codehash)
+	asmSize, err := arbWasm.CodehashAsmSize(env.L2.CallOpts(), codehash)
 	env.Require(err)
 	env.True(asmSize != 0, "CodehashAsmSize is 0")
 	// A keepalive is allowed because KeepaliveDays is now 0.
@@ -285,15 +285,15 @@ func testRunProgramCacheManager(env *systest.Env) {
 	env.L2.Succeeds(tx, err)
 	deny(mock.CacheProgram(&user, program))
 	deny(mock.EvictProgram(&user, program))
-	isManager, err := arbWasmCache.IsCacheManager(nil, manager)
+	isManager, err := arbWasmCache.IsCacheManager(env.L2.CallOpts(), manager)
 	env.Require(err)
 	env.True(!isManager, "manager before AddWasmCacheManager")
 
 	env.L2.Succeeds(arbOwner.AddWasmCacheManager(&owner, manager))
-	isManager, err = arbWasmCache.IsCacheManager(nil, manager)
+	isManager, err = arbWasmCache.IsCacheManager(env.L2.CallOpts(), manager)
 	env.Require(err)
 	env.True(isManager, "manager after AddWasmCacheManager")
-	managers, err := arbWasmCache.AllCacheManagers(nil)
+	managers, err := arbWasmCache.AllCacheManagers(env.L2.CallOpts())
 	env.Require(err)
 	env.Equal([]common.Address{manager}, managers, "cache managers")
 
@@ -305,7 +305,7 @@ func testRunProgramCacheManager(env *systest.Env) {
 
 	env.L2.ActivateWasm("Anyone", program)
 	env.L2.Succeeds(mock.CacheProgram(&user, program))
-	cached, err := arbWasmCache.CodehashIsCached(nil, codehash)
+	cached, err := arbWasmCache.CodehashIsCached(env.L2.CallOpts(), codehash)
 	env.Require(err)
 	env.True(cached, "program cached")
 
@@ -317,7 +317,7 @@ func testRunProgramCacheManager(env *systest.Env) {
 	miss := keccak()
 	env.L2.Succeeds(mock.CacheProgram(&user, program))
 	hit := keccak()
-	initGas, err := arbWasm.ProgramInitGas(nil, program)
+	initGas, err := arbWasm.ProgramInitGas(env.L2.CallOpts(), program)
 	env.Require(err)
 	env.Equal(miss-initGas.Gas, hit-initGas.GasWhenCached, "gas apart from the program's init gas")
 
@@ -331,7 +331,7 @@ func testRunProgramCacheManager(env *systest.Env) {
 	env.Equal(codehash, common.Hash(recached.Codehash), "cached codehash")
 	env.True(recached.Cached, "cache log says evicted")
 
-	isOwner, err := arbOwner.IsChainOwner(nil, owner.From)
+	isOwner, err := arbOwner.IsChainOwner(env.L2.CallOpts(), owner.From)
 	env.Require(err)
 	env.True(isOwner, "Owner is a chain owner")
 	env.L2.Succeeds(arbWasmCache.EvictCodehash(&owner, codehash))
@@ -339,10 +339,10 @@ func testRunProgramCacheManager(env *systest.Env) {
 
 	env.L2.Succeeds(arbOwner.RemoveWasmCacheManager(&owner, manager))
 	deny(mock.EvictProgram(&user, program))
-	cached, err = arbWasmCache.CodehashIsCached(nil, codehash)
+	cached, err = arbWasmCache.CodehashIsCached(env.L2.CallOpts(), codehash)
 	env.Require(err)
 	env.True(cached, "program still cached")
-	managers, err = arbWasmCache.AllCacheManagers(nil)
+	managers, err = arbWasmCache.AllCacheManagers(env.L2.CallOpts())
 	env.Require(err)
 	env.Empty(managers, "cache managers after RemoveWasmCacheManager")
 }

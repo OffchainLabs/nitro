@@ -126,7 +126,7 @@ func submitFailingRetryable(env *systest.Env, simpleAddr common.Address) common.
 }
 
 func requireNoTicket(env *systest.Env, arbRetryableTx *precompilesgen.ArbRetryableTx, ticketID common.Hash) {
-	_, err := arbRetryableTx.GetTimeout(&bind.CallOpts{Context: env.Ctx}, ticketID)
+	_, err := arbRetryableTx.GetTimeout(env.L2.CallOpts(), ticketID)
 	env.NotNil(err, "GetTimeout found ticket %s", ticketID)
 	env.Equal(noTicketErr, err.Error())
 }
@@ -183,7 +183,7 @@ func testRunRetryableNoExist(env *systest.Env) {
 func testRunGetLifetime(env *systest.Env) {
 	arbRetryableTx, err := precompilesgen.NewArbRetryableTx(types.ArbRetryableTxAddress, env.L2.Client)
 	env.Require(err)
-	lifetime, err := arbRetryableTx.GetLifetime(&bind.CallOpts{Context: env.Ctx})
+	lifetime, err := arbRetryableTx.GetLifetime(env.L2.CallOpts())
 	env.Require(err)
 	env.EqualBig(big.NewInt(retryables.RetryableLifetimeSeconds), lifetime, "retryable lifetime")
 }
@@ -354,7 +354,7 @@ func testRunSubmitRetryableFailThenRetry(env *systest.Env) {
 	retryReceipt := env.L2.WaitForReceipt(receipt.Logs[0].Topics[2])
 	env.Equal(types.ReceiptStatusSuccessful, retryReceipt.Status, "retry status")
 
-	counter, err := simple.Counter(&bind.CallOpts{Context: env.Ctx})
+	counter, err := simple.Counter(env.L2.CallOpts())
 	env.Require(err)
 	env.Equal(uint64(1), counter, "Simple counter after the retry")
 
@@ -373,7 +373,7 @@ func testRunRetryableExpiry(env *systest.Env) {
 
 	arbRetryableTx, err := precompilesgen.NewArbRetryableTx(types.ArbRetryableTxAddress, env.L2.Client)
 	env.Require(err)
-	_, err = arbRetryableTx.GetTimeout(&bind.CallOpts{Context: env.Ctx}, ticketID)
+	_, err = arbRetryableTx.GetTimeout(env.L2.CallOpts(), ticketID)
 	env.Require(err, "GetTimeout before expiry")
 
 	warpTime(env, 0, retryables.RetryableLifetimeSeconds)
@@ -381,7 +381,7 @@ func testRunRetryableExpiry(env *systest.Env) {
 }
 
 func keepAlive(env *systest.Env, arbRetryableTx *precompilesgen.ArbRetryableTx, ticketID common.Hash) {
-	callOpts := &bind.CallOpts{Context: env.Ctx}
+	callOpts := env.L2.CallOpts()
 	timeoutBefore, err := arbRetryableTx.GetTimeout(callOpts, ticketID)
 	env.Require(err, "GetTimeout")
 	beneficiary, err := arbRetryableTx.GetBeneficiary(callOpts, ticketID)
@@ -405,7 +405,7 @@ func testRunKeepaliveAndRetryableExpiry(env *systest.Env) {
 	keepAlive(env, arbRetryableTx, ticketID)
 
 	timestamp := warpTime(env, 0, retryables.RetryableLifetimeSeconds)
-	_, err = arbRetryableTx.GetTimeout(&bind.CallOpts{Context: env.Ctx}, ticketID)
+	_, err = arbRetryableTx.GetTimeout(env.L2.CallOpts(), ticketID)
 	env.Require(err, "GetTimeout one lifetime after Keepalive")
 
 	warpTime(env, timestamp, retryables.RetryableLifetimeSeconds)

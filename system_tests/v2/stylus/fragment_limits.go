@@ -7,7 +7,6 @@ import (
 	"bytes"
 
 	"github.com/ethereum/go-ethereum"
-	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -61,7 +60,7 @@ func runCacheAfterLimitDecrease(env *systest.Env, lower func(*systest.Env, int))
 	env.Require(err)
 	auth := env.L2.TransactOpts("Owner")
 	env.L2.Succeeds(arbWasmCache.CacheProgram(&auth, root))
-	cached, err := arbWasmCache.CodehashIsCached(&bind.CallOpts{Context: env.Ctx}, crypto.Keccak256Hash(env.L2.CodeAt(root, nil)))
+	cached, err := arbWasmCache.CodehashIsCached(env.L2.CallOpts(), crypto.Keccak256Hash(env.L2.CodeAt(root, nil)))
 	env.Require(err)
 	env.True(cached, "program cached")
 	env.Equal(compiled, compiledModuleKeys(env, activation), "wasm store keys of the cached program's module")

@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum"
-	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/state"
@@ -221,7 +220,7 @@ func testRunProgramMemory(env *systest.Env) {
 	memCost = model.GasCost(127, 0, 0)
 	env.True(arbmath.WithinRange(gasCost, memCost, memCost+1e5), "gas used %d, memory model %d", gasCost, memCost)
 
-	footprint, err := arbWasm.ProgramMemoryFootprint(nil, growHuge)
+	footprint, err := arbWasm.ProgramMemoryFootprint(env.L2.CallOpts(), growHuge)
 	env.Require(err)
 	env.Equal(uint16(120), footprint, "grow-120's memory footprint")
 
@@ -295,7 +294,7 @@ func testRunProgramMemoryGrowOverflowCompatibility(env *systest.Env) {
 	arbWasm, err := precompilesgen.NewArbWasm(types.ArbWasmAddress, env.L2.Client)
 	env.Require(err)
 	requireStylusVersion := func(want uint16) {
-		got, err := arbWasm.StylusVersion(nil)
+		got, err := arbWasm.StylusVersion(env.L2.CallOpts())
 		env.Require(err)
 		env.Equal(want, got, "Stylus version")
 	}
@@ -348,7 +347,9 @@ func testRunProgramEvmData(env *systest.Env) {
 	ecrecover := common.BytesToAddress([]byte{1})
 	args := slices.Concat(funded[:], ecrecover[:], types.ArbosTestAddress[:], evmData[:], burn)
 	gas := uint64(1_000_000_000)
-	result, err := mock.StaticcallEvmData(&bind.CallOpts{From: testhelpers.RandomAddress()}, evmData, funded, gas, args)
+	opts := env.L2.CallOpts()
+	opts.From = testhelpers.RandomAddress()
+	result, err := mock.StaticcallEvmData(opts, evmData, funded, gas, args)
 	env.Require(err)
 	env.True(len(result) >= 36, "evm-data returned %d bytes", len(result))
 	inkPrice := uint64(binary.BigEndian.Uint32(result[0:4]))

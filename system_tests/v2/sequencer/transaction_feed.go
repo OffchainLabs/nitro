@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -221,7 +220,7 @@ func testRunTransactionFeedCascadingRedeemRollback(env *systest.Env) {
 	}
 	feed.requireExactly(want)
 
-	_, err = arbRetryable.GetTimeout(&bind.CallOpts{Context: env.Ctx}, ticketId)
+	_, err = arbRetryable.GetTimeout(env.L2.CallOpts(), ticketId)
 	env.Require(err, "retryable ticket should survive the rolled-back redeem")
 }
 

@@ -32,7 +32,7 @@ func testRunNativeTokenOwnerManagement(env *systest.Env) {
 
 func runOwnerManagement(env *systest.Env, ownerType string) {
 	auth := env.L2.TransactOpts("Owner")
-	callOpts := &bind.CallOpts{Context: env.Ctx}
+	callOpts := env.L2.CallOpts()
 
 	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)
 	env.Require(err)

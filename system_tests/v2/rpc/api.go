@@ -17,7 +17,6 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/ethereum/go-ethereum"
-	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -245,7 +244,7 @@ func testRunGetL1ConfirmationsForL2(env *systest.Env) {
 }
 
 func getL1Confirmations(env *systest.Env, nodeInterface *node_interfacegen.NodeInterface, block *types.Block) (uint64, uint64) {
-	confsNodeInterface, err := nodeInterface.GetL1Confirmations(&bind.CallOpts{Context: env.Ctx}, block.Hash())
+	confsNodeInterface, err := nodeInterface.GetL1Confirmations(env.L2.CallOpts(), block.Hash())
 	env.Require(err, "NodeInterface.GetL1Confirmations")
 	var confsRPC uint64
 	env.Require(env.L2.Client.Client().CallContext(env.Ctx, &confsRPC, "arb_getL1Confirmations", block.Number()), "arb_getL1Confirmations")

@@ -8,7 +8,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
@@ -34,7 +33,7 @@ var nativeTokenTests = []systest.Scenario{
 func testRunArbNativeTokenManager(env *systest.Env) {
 	authOwner := env.L2.TransactOpts("Owner")
 	ownerAddr := env.L2.Info.GetAddress("Owner")
-	callOpts := &bind.CallOpts{Context: env.Ctx}
+	callOpts := env.L2.CallOpts()
 
 	// first tests native token owner management
 
@@ -155,7 +154,7 @@ func testRunArbNativeTokenManager(env *systest.Env) {
 
 func testRunNativeTokenManagementDisabledByDefault(env *systest.Env) {
 	authOwner := env.L2.TransactOpts("Owner")
-	callOpts := &bind.CallOpts{Context: env.Ctx}
+	callOpts := env.L2.CallOpts()
 
 	// tests that native token owner management is disabled by default
 	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)

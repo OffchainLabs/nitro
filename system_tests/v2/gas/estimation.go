@@ -7,7 +7,6 @@ import (
 	"math/big"
 
 	ethereum "github.com/ethereum/go-ethereum"
-	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
@@ -49,7 +48,7 @@ func testRunDeploy(env *systest.Env) {
 
 	env.L2.Succeeds(simple.Increment(&auth))
 
-	counter, err := simple.Counter(&bind.CallOpts{Context: env.Ctx})
+	counter, err := simple.Counter(env.L2.CallOpts())
 	env.Require(err, "failed to get counter")
 	env.Equal(uint64(1), counter, "unexpected counter value")
 }
@@ -176,7 +175,7 @@ func testRunEstimate(env *systest.Env) {
 		env.L2.TransferBalance("Owner", "Owner", common.Big0)
 
 		// check if the price has equilibrated
-		_, _, _, _, _, setPrice, err := arbGasInfo.GetPricesInWei(&bind.CallOpts{Context: env.Ctx})
+		_, _, _, _, _, setPrice, err := arbGasInfo.GetPricesInWei(env.L2.CallOpts())
 		env.Require(err, "could not get L2 gas price")
 		if gasPrice.Cmp(setPrice) == 0 {
 			equilibrated = true
@@ -201,7 +200,7 @@ func testRunEstimate(env *systest.Env) {
 
 	env.L2.Succeeds(simple.Increment(&auth))
 
-	counter, err := simple.Counter(&bind.CallOpts{Context: env.Ctx})
+	counter, err := simple.Counter(env.L2.CallOpts())
 	env.Require(err, "failed to get counter")
 	env.Equal(uint64(1), counter, "unexpected counter value")
 }
@@ -212,7 +211,7 @@ func testRunBlockDifficulty(env *systest.Env) {
 	env.L2.Succeeds(deployTx, err)
 
 	env.L2.Succeeds(simple.StoreDifficulty(&auth))
-	difficulty, err := simple.GetBlockDifficulty(&bind.CallOpts{Context: env.Ctx})
+	difficulty, err := simple.GetBlockDifficulty(env.L2.CallOpts())
 	env.Require(err)
 	env.EqualBig(common.Big1, difficulty, "unexpected block difficulty")
 }

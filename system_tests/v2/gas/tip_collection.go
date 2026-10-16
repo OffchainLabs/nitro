@@ -7,7 +7,6 @@ import (
 	"math/big"
 
 	ethereum "github.com/ethereum/go-ethereum"
-	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -175,7 +174,7 @@ func testRunTipCollectionPrecompileVersionGating(env *systest.Env) {
 
 	arbOwnerPublic, err := precompilesgen.NewArbOwnerPublic(types.ArbOwnerPublicAddress, env.L2.Client)
 	env.Require(err)
-	_, err = arbOwnerPublic.GetCollectTips(&bind.CallOpts{Context: env.Ctx})
+	_, err = arbOwnerPublic.GetCollectTips(env.L2.CallOpts())
 	env.NotNil(err, "GetCollectTips should revert on pre-v60")
 }
 
@@ -237,7 +236,7 @@ func chainBaseFee(env *systest.Env) *big.Int {
 func networkFeeAccount(env *systest.Env) common.Address {
 	arbOwnerPublic, err := precompilesgen.NewArbOwnerPublic(types.ArbOwnerPublicAddress, env.L2.Client)
 	env.Require(err)
-	addr, err := arbOwnerPublic.GetNetworkFeeAccount(&bind.CallOpts{Context: env.Ctx})
+	addr, err := arbOwnerPublic.GetNetworkFeeAccount(env.L2.CallOpts())
 	env.Require(err, "GetNetworkFeeAccount")
 	return addr
 }
@@ -252,7 +251,7 @@ func setCollectTips(env *systest.Env, collect bool) {
 func collectTipsEnabled(env *systest.Env) bool {
 	arbOwnerPublic, err := precompilesgen.NewArbOwnerPublic(types.ArbOwnerPublicAddress, env.L2.Client)
 	env.Require(err)
-	collect, err := arbOwnerPublic.GetCollectTips(&bind.CallOpts{Context: env.Ctx})
+	collect, err := arbOwnerPublic.GetCollectTips(env.L2.CallOpts())
 	env.Require(err, "GetCollectTips")
 	return collect
 }

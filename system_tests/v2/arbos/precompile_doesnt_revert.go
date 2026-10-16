@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"math/big"
 
-	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
@@ -34,7 +33,7 @@ var precompileDoesntRevertTests = []systest.Scenario{
 
 func testRunArbAddressTableDoesntRevert(env *systest.Env) {
 	auth := env.L2.TransactOpts("Owner")
-	callOpts := &bind.CallOpts{Context: env.Ctx}
+	callOpts := env.L2.CallOpts()
 
 	arbAddressTable, err := precompilesgen.NewArbAddressTable(types.ArbAddressTableAddress, env.L2.Client)
 	env.Require(err)
@@ -65,7 +64,7 @@ func testRunArbAddressTableDoesntRevert(env *systest.Env) {
 
 func testRunArbAggregatorDoesntRevert(env *systest.Env) {
 	auth := env.L2.TransactOpts("Owner")
-	callOpts := &bind.CallOpts{Context: env.Ctx}
+	callOpts := env.L2.CallOpts()
 
 	arbAggregator, err := precompilesgen.NewArbAggregator(types.ArbAggregatorAddress, env.L2.Client)
 	env.Require(err)
@@ -77,7 +76,7 @@ func testRunArbAggregatorDoesntRevert(env *systest.Env) {
 }
 
 func testRunArbosTestDoesntRevert(env *systest.Env) {
-	callOpts := &bind.CallOpts{Context: env.Ctx}
+	callOpts := env.L2.CallOpts()
 
 	arbosTest, err := precompilesgen.NewArbosTest(types.ArbosTestAddress, env.L2.Client)
 	env.Require(err)
@@ -87,7 +86,7 @@ func testRunArbosTestDoesntRevert(env *systest.Env) {
 }
 
 func testRunArbSysDoesntRevert(env *systest.Env) {
-	callOpts := &bind.CallOpts{Context: env.Ctx}
+	callOpts := env.L2.CallOpts()
 
 	arbSys, err := precompilesgen.NewArbSys(types.ArbSysAddress, env.L2.Client)
 	env.Require(err)
@@ -116,7 +115,7 @@ func testRunArbOwnerDoesntRevert(env *systest.Env) {
 }
 
 func testRunArbGasInfoDoesntRevert(env *systest.Env) {
-	callOpts := &bind.CallOpts{Context: env.Ctx}
+	callOpts := env.L2.CallOpts()
 
 	arbGasInfo, err := precompilesgen.NewArbGasInfo(types.ArbGasInfoAddress, env.L2.Client)
 	env.Require(err)
@@ -153,7 +152,7 @@ func testRunArbGasInfoDoesntRevert(env *systest.Env) {
 }
 
 func testRunArbRetryableTxDoesntRevert(env *systest.Env) {
-	callOpts := &bind.CallOpts{Context: env.Ctx}
+	callOpts := env.L2.CallOpts()
 
 	arbRetryableTx, err := precompilesgen.NewArbRetryableTx(types.ArbRetryableTxAddress, env.L2.Client)
 	env.Require(err)
