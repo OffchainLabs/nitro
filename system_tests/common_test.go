@@ -1274,7 +1274,8 @@ func (b *NodeBuilder) BuildL2(t *testing.T) func() {
 		if b.chainConfig.ArbitrumChainParams.InitialArbOSVersion >= params.ArbosVersion_60 {
 			arbowner, err := precompilesgen.NewArbOwner(common.HexToAddress("70"), b.L2.Client)
 			Require(t, err)
-			// A fixed limit skips gas estimation, which DisableArbOwnerEthCall rejects.
+			// A fixed limit skips gas estimation, which fails when a test enables
+			// DisableArbOwnerEthCall before Build.
 			debugAuth.GasLimit = 32_000_000
 			tx, err = arbowner.SetCollectTips(&debugAuth, true)
 			Require(t, err)
