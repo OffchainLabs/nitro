@@ -182,13 +182,14 @@ func testSequencerPriceAdjustsFrom(t *testing.T, initialEstimate uint64) {
 	numRetrogradeMoves := 0
 	for i := 0; i < 256; i++ {
 		tx, receipt := builder.L2.TransferBalance(t, "Owner", "Owner", common.Big1, builder.L2Info)
-		header, err := builder.L2.Client.HeaderByHash(ctx, receipt.BlockHash)
-		Require(t, err)
 
 		builder.L1.TransferBalance(t, "Faucet", "Faucet", common.Big1, builder.L1Info) // generate l1 traffic
 
 		units := compressedTxSize(t, tx) * params.TxDataNonZeroGasEIP2028
-		estimatedL1FeePerUnit := arbmath.BigDivByUint(arbmath.BigMulByUint(header.BaseFee, receipt.GasUsedForL1), units)
+		// ArbOS converts the poster cost into gas at the price the tx pays, which
+		// includes the tip once tips are collected, so the receipt's effective gas
+		// price inverts that conversion.
+		estimatedL1FeePerUnit := arbmath.BigDivByUint(arbmath.BigMulByUint(receipt.EffectiveGasPrice, receipt.GasUsedForL1), units)
 
 		if !arbmath.BigEquals(lastEstimate, estimatedL1FeePerUnit) {
 			l1Header, err = builder.L1.Client.HeaderByNumber(ctx, nil)
