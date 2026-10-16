@@ -33,9 +33,10 @@ type builder struct {
 	scenario Scenario
 	pkgPath  string // import path of the suite package that registered the test
 
-	topology Topology
-	l3       bool
-	timeout  time.Duration // 0 = use the runner default
+	l1      bool
+	staking bool
+	l3      bool
+	timeout time.Duration // 0 = use the runner default
 
 	arbOS       containers.Option[uint64]
 	stateScheme containers.Option[StateScheme]
@@ -130,12 +131,6 @@ func (b *builder) validate() {
 	if b.maxArbOS != 0 && b.minArbOS > b.maxArbOS {
 		panic(fmt.Sprintf("systest: MinArbOS(%d) > MaxArbOS(%d)", b.minArbOS, b.maxArbOS))
 	}
-	if b.validation && b.topology == TopologyL2Only {
-		panic("systest: WithValidation requires a parent chain")
-	}
-	if len(b.rollupConfigOverrides) > 0 && b.topology == TopologyL2Only {
-		panic("systest: WithRollupConfigOverride requires a parent chain")
-	}
 	if b.validator.IsSome() && !b.validates() {
 		panic("systest: WithValidator requires a validating node")
 	}
@@ -145,18 +140,8 @@ func (b *builder) validate() {
 	if b.chainTipRecorder && !b.validates() {
 		panic("systest: WithChainTipBlockRecorder requires a validating node")
 	}
-	if b.requiredL1Fork.IsSome() && b.topology == TopologyL2Only {
-		panic("systest: RequireL1Fork requires a parent chain")
-	}
-	if b.l1GenesisOverrides != nil && b.topology == TopologyL2Only {
-		panic("systest: WithL1GenesisOverrides requires a parent chain")
-	}
-	if b.l1HTTP && b.topology == TopologyL2Only {
-		panic("systest: WithL1HTTP requires a parent chain")
-	}
-	hasFollowerTopology := b.topology == TopologyMultiNode || b.topology == TopologyStakingValidation
-	if hasFollowerTopology != (len(b.followers) > 0) {
-		panic(fmt.Sprintf("systest: topology %d has %d followers; only WithMultiNode and WithStakingValidation declare followers", b.topology, len(b.followers)))
+	if b.staking && len(b.followers) > 1 {
+		panic("systest: WithStakingValidation builds its own follower and conflicts with WithMultiNode")
 	}
 	for _, f := range b.followers {
 		if f.validates && f.execClientOnly {
@@ -166,13 +151,13 @@ func (b *builder) validate() {
 			panic("systest: FollowerSequences conflicts with FollowerExecutionClientOnly, whose consensus has no sequencer")
 		}
 	}
-	if b.coordinator != nil && b.topology == TopologyL2Only {
+	if b.coordinator != nil && !b.hasParentChain() {
 		panic("systest: WithSeqCoordinator requires a parent chain")
 	}
-	if b.fastConfirm != FastConfirmOff && b.topology != TopologyStakingValidation {
+	if b.fastConfirm != FastConfirmOff && !b.staking {
 		panic("systest: fast confirmation requires WithStakingValidation")
 	}
-	if b.l3 && b.topology == TopologyL2Only {
+	if b.l3 && !b.hasParentChain() {
 		panic("systest: WithL3 requires WithL1, WithMultiNode, or WithStakingValidation")
 	}
 	if len(b.l3Followers) > 0 && !b.l3 {
@@ -183,6 +168,26 @@ func (b *builder) validate() {
 			panic("systest: WithL3Follower takes only FollowerNodeConfig, FollowerExecConfig, and FollowerStackConfig")
 		}
 	}
+}
+
+// hasParentChain reports whether the test asked for a parent chain, or for anything that
+// needs one.
+func (b *builder) hasParentChain() bool {
+	return b.l1 || b.validates() || len(b.rollupConfigOverrides) > 0 ||
+		b.requiredL1Fork.IsSome() || b.l1GenesisOverrides != nil || b.l1HTTP
+}
+
+// topology isn't stored, because applyFollowerExec adds a follower after Test registers the test.
+func (b *builder) topology() Topology {
+	switch {
+	case b.staking:
+		return TopologyStakingValidation
+	case len(b.followers) > 0:
+		return TopologyMultiNode
+	case b.hasParentChain():
+		return TopologyL1L2
+	}
+	return TopologyL2Only
 }
 
 // validates reports whether any node in this test runs block validation: requested via
@@ -306,7 +311,7 @@ func (b *builder) weight() weight {
 	if b.validates() || len(b.followers) > 1 {
 		return weightMax
 	}
-	w := specWeight(b.topology)
+	w := specWeight(b.topology())
 	if b.l3 {
 		w += weight(1 + len(b.l3Followers))
 	}
@@ -325,7 +330,7 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		StateScheme:        b.stateScheme,
 		DBEngine:           b.dbEngine,
 		Category:           b.category,
-		Topology:           b.topology,
+		Topology:           b.topology(),
 		L3:                 b.l3,
 		Timeout:            b.timeout,
 		Exclusive:          b.exclusive || b.logCapture.IsSome(), // A capture can't tell a concurrent test's records from its own.

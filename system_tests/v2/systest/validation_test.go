@@ -217,11 +217,6 @@ func TestValidationOptionPanics(t *testing.T) {
 		WithValidation()(b)
 		WithValidation()(b)
 	})
-	mustPanic(t, "requires a parent chain", func() {
-		b := newBuilder()
-		WithValidation()(b)
-		b.validate()
-	})
 	mustPanic(t, "WithChainTipBlockRecorder applied twice", func() {
 		b := newBuilder()
 		WithChainTipBlockRecorder()(b)
@@ -369,8 +364,8 @@ func TestMatrixPathCellValidatesOnChainTip(t *testing.T) {
 func TestStakingValidationTopology(t *testing.T) {
 	b := newBuilder()
 	WithStakingValidation()(b)
-	if b.topology != TopologyStakingValidation {
-		t.Fatalf("topology = %v, want TopologyStakingValidation", b.topology)
+	if b.topology() != TopologyStakingValidation {
+		t.Fatalf("topology = %v, want TopologyStakingValidation", b.topology())
 	}
 	if w := b.weight(); w != weightMax {
 		t.Fatalf("weight = %d, want weightMax (%d)", w, weightMax)
@@ -381,8 +376,8 @@ func TestStakingValidationTopology(t *testing.T) {
 
 	// WithValidation must not downgrade a higher topology.
 	WithValidation()(b)
-	if b.topology != TopologyStakingValidation {
-		t.Fatalf("WithValidation downgraded topology to %v", b.topology)
+	if b.topology() != TopologyStakingValidation {
+		t.Fatalf("WithValidation downgraded topology to %v", b.topology())
 	}
 	if hooks := expandedHooks(t, b); len(hooks) != 2 {
 		t.Fatalf("postHooks with WithValidation = %d, want 2 (validateToHead, verifyStaked)", len(hooks))
@@ -404,10 +399,8 @@ func TestStakingValidationTopologyConflicts(t *testing.T) {
 		want string
 	}{
 		{"WithStakingValidation twice", []TestOption{WithStakingValidation(), WithStakingValidation()}, "WithStakingValidation applied twice"},
-		{"WithMultiNode then WithStakingValidation", []TestOption{WithMultiNode(), WithStakingValidation()}, "conflicts with another topology"},
-		{"WithStakingValidation then WithMultiNode", []TestOption{WithStakingValidation(), WithMultiNode()}, "conflicts with another topology"},
-		{"WithStakingValidation then WithL1", []TestOption{WithStakingValidation(), WithL1()}, "conflicts with another topology"},
-		{"WithL1 then WithStakingValidation", []TestOption{WithL1(), WithStakingValidation()}, "conflicts with another topology"},
+		{"WithMultiNode then WithStakingValidation", []TestOption{WithMultiNode(), WithStakingValidation()}, "conflicts with WithMultiNode"},
+		{"WithStakingValidation then WithMultiNode", []TestOption{WithStakingValidation(), WithMultiNode()}, "conflicts with WithMultiNode"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -416,6 +409,7 @@ func TestStakingValidationTopologyConflicts(t *testing.T) {
 				for _, o := range c.opts {
 					o(b)
 				}
+				b.validate()
 			})
 		})
 	}

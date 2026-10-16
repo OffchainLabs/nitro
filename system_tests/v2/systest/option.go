@@ -452,24 +452,22 @@ func WithChainConfigOverride(f func(*params.ChainConfig)) TestOption {
 
 // WithRollupConfigOverride mutates the BOLD rollup's deploy config after the harness
 // sets its defaults and the fast-confirmation fields. f runs once per run, concurrently
-// across cells — keep it stateless. Panics at init without a parent chain.
+// across cells — keep it stateless. Implies WithL1.
 func WithRollupConfigOverride(f func(*rollupgen.Config)) TestOption {
 	return func(b *builder) { b.rollupConfigOverrides = append(b.rollupConfigOverrides, f) }
 }
 
 // WithL1 builds the test on a real parent chain (L1 + sequencer L2 with batch
-// posting and inbox reading) instead of the default L2-only node. Panics
-// if combined with another topology option.
+// posting and inbox reading) instead of the default L2-only node. Options that
+// need a parent chain imply WithL1. A test passes WithL1 only when nothing else does.
 func WithL1() TestOption {
-	return func(b *builder) {
-		setTopology(b, TopologyL1L2, "WithL1")
-	}
+	return func(b *builder) { b.l1 = true }
 }
 
 // WithL1GenesisOverrides merges overrides into the external L1's genesis chain
 // config, on top of the preset's forkScheduleOverrides in l1-forks.json. The
 // test wins per key, and a nil value deletes the key. Later calls win per key
-// too. Panics on an L2-only test.
+// too. Implies WithL1.
 func WithL1GenesisOverrides(overrides map[string]any) TestOption {
 	return func(b *builder) {
 		if b.l1GenesisOverrides == nil {
@@ -481,13 +479,13 @@ func WithL1GenesisOverrides(overrides map[string]any) TestOption {
 
 // WithL1HTTP serves the external L1 at L1Handle.HTTPEndpoint for a process the
 // test starts. A transaction sent there isn't mined, and the endpoint has no
-// safe or finalized block. Panics on an L2-only test.
+// safe or finalized block. Implies WithL1.
 func WithL1HTTP() TestOption {
 	return func(b *builder) { b.l1HTTP = true }
 }
 
 // RequireL1Fork skips the test unless NITRO_TEST_L1_FORK selects fork's preset.
-// Panics on an L2-only test. When the L1 fork can't be resolved, the test
+// Implies WithL1. When the L1 fork can't be resolved, the test
 // runs and fails when it builds the L1.
 func RequireL1Fork(fork forks.Fork) TestOption {
 	return func(b *builder) { b.requiredL1Fork = containers.Some(fork) }
@@ -495,12 +493,10 @@ func RequireL1Fork(fork forks.Fork) TestOption {
 
 // WithMultiNode builds an L1 + sequencer L2 plus a follower L2 syncing
 // via L1 (env.Followers()), configured by opts. Each call adds another follower,
-// in env.L2Followers order. Panics if combined with another topology option.
+// in env.L2Followers order.
 func WithMultiNode(opts ...FollowerOption) TestOption {
 	return func(b *builder) {
-		if b.topology != TopologyMultiNode {
-			setTopology(b, TopologyMultiNode, "WithMultiNode")
-		}
+		b.l1 = true
 		var f followerSpec
 		for _, o := range opts {
 			o(&f)
@@ -589,9 +585,8 @@ func FollowerValidates() FollowerOption {
 }
 
 // WithValidation enables block validation for this test, with JIT unless
-// WithValidator or MatrixValidator picks another validator. Requires a topology
-// with a parent chain, and panics without one. Validation runs after the
-// scenario returns.
+// WithValidator or MatrixValidator picks another validator. Adds the parent
+// chain. Validation runs after the scenario returns.
 func WithValidation() TestOption {
 	return func(b *builder) {
 		if b.validation {
@@ -630,11 +625,14 @@ func WithChainTipBlockRecorder() TestOption {
 }
 
 // WithStakingValidation builds an L1 + sequencer L2 plus a follower L2 (env.L2Followers) that
-// runs block validation and a staker. Requires wasm machines.
-// Panics if combined with another topology option.
+// runs block validation and a staker. Requires wasm machines. Panics if combined
+// with WithMultiNode.
 func WithStakingValidation() TestOption {
 	return func(b *builder) {
-		setTopology(b, TopologyStakingValidation, "WithStakingValidation")
+		if b.staking {
+			panic("systest: WithStakingValidation applied twice")
+		}
+		b.staking = true
 		b.followers = append(b.followers, followerSpec{validates: true})
 		b.postHooks = append(b.postHooks, verifyStaked)
 	}
@@ -667,17 +665,6 @@ func WithSafeFastConfirmationWithoutQuorum() TestOption {
 	return func(b *builder) {
 		setFastConfirm(b, FastConfirmSafeWithoutQuorum, "WithSafeFastConfirmationWithoutQuorum")
 	}
-}
-
-// setTopology pins the node layout, rejecting a second topology option.
-func setTopology(b *builder, topo Topology, name string) {
-	if b.topology == topo {
-		panic(fmt.Sprintf("systest: %s applied twice", name))
-	}
-	if b.topology != TopologyL2Only {
-		panic(fmt.Sprintf("systest: %s conflicts with another topology option", name))
-	}
-	b.topology = topo
 }
 
 // setFastConfirm picks the fast confirmer, rejecting a second fast-confirmation
