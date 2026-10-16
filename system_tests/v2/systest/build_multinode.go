@@ -22,7 +22,6 @@ import (
 )
 
 // buildMultiNodeStack builds a sequencer stack plus its followers.
-// Under TopologyStakingValidation the follower also runs block validation and a staker.
 func buildMultiNodeStack(t *testing.T, ctx context.Context, spec Spec, overrides overrides) (*Env, func()) {
 	t.Helper()
 
@@ -38,7 +37,7 @@ func buildMultiNodeStack(t *testing.T, ctx context.Context, spec Spec, overrides
 	rb.stage(cleanup)
 	defer rb.run()
 
-	for _, fp := range followersFor(spec, overrides.Followers) {
+	for _, fp := range followersFor(spec, overrides) {
 		env.L2Followers = append(env.L2Followers, buildFollowerNode(t, ctx, spec, overrides, env, fp))
 	}
 
@@ -46,38 +45,46 @@ func buildMultiNodeStack(t *testing.T, ctx context.Context, spec Spec, overrides
 	return env, cleanup
 }
 
-// followerParams is one follower to build. Its validatorAccount and strategy
-// apply only under TopologyStakingValidation. A Safe fast-confirmer has to own
-// the validatorAccount.
+// followerParams is one follower to build. A staking follower posts from account,
+// which a Safe fast-confirmer has to own.
 type followerParams struct {
-	name             string
-	validatorAccount string
-	strategy         string
-	spec             nodeSpec
+	name    string
+	account string
+	spec    nodeSpec
 }
 
 // followersFor lists the declared followers plus, under FastConfirmSafe, a second
 // staker whose ResolveNodes strategy confirms assertions without posting any of
 // its own.
-func followersFor(spec Spec, declared []nodeSpec) []followerParams {
-	var out []followerParams
-	for _, fs := range declared {
-		out = append(out, followerParams{validatorAccount: "Validator", strategy: "MakeNodes", spec: fs})
-	}
+func followersFor(spec Spec, o overrides) []followerParams {
+	declared := o.Followers
 	if spec.FastConfirm == FastConfirmSafe {
-		out = append(out, followerParams{validatorAccount: "Validator2", strategy: "ResolveNodes", spec: nodeSpec{validates: true}})
+		declared = append(slices.Clone(declared), nodeSpec{stakes: true, config: []func(*NodeConfig, *Env){resolveNodes}})
 	}
-	for i := range out {
-		out[i].name = "follower"
+	staker := 0
+	if o.Sequencer.stakes {
+		staker++
+	}
+	out := make([]followerParams, len(declared))
+	for i, fs := range declared {
+		out[i] = followerParams{name: "follower", spec: fs}
 		if i > 0 {
 			out[i].name = fmt.Sprintf("follower%d", i+1)
+		}
+		if fs.stakes {
+			out[i].account = stakerAccount(staker)
+			staker++
 		}
 	}
 	return out
 }
 
+// resolveNodes makes a staker confirm assertions without posting its own.
+func resolveNodes(c *NodeConfig, _ *Env) {
+	c.Node.Staker.Strategy = "ResolveNodes"
+}
+
 // buildFollowerNode spins a follower L2 reusing the sequencer's L1 setup.
-// Under TopologyStakingValidation it also runs block validation and a staker.
 func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides, env *Env, fp followerParams) *L2Handle {
 	t.Helper()
 
@@ -90,7 +97,6 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 		baseNodeConfig = arbnode.ConfigDefaultL1Test()
 	}
 	chainConfig := chainConfigFor(spec, overrides)
-	staking := spec.Topology == TopologyStakingValidation
 	cfg := configureNode(t, env, spec, overrides, fp.spec, baseNodeConfig, func(c *NodeConfig) {
 		if fp.spec.sequences {
 			// The sequencer's batch poster already signs with the same L1 key.
@@ -103,10 +109,8 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 		if fp.spec.validates {
 			mustEnableValidation(t, spec.validator.Unwrap(), c, spec.ChainTipRecorder, "follower validation requires wasm machines")
 		}
-		if staking {
-			c.Node.Staker.Enable = true
-			c.Node.Staker.Strategy = fp.strategy
-			tuneBoldStakerForSimulatedL1(c.Node, spec.FastConfirm != FastConfirmOff, fp.name)
+		if fp.spec.stakes {
+			enableStaker(c, spec, fp.name)
 		}
 	}, func(c *NodeConfig) {
 		if fp.spec.validates {
@@ -117,8 +121,8 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 		}
 	})
 	var validatorTxOpts *bind.TransactOpts
-	if staking {
-		opts := env.L1.Info.GetDefaultTransactOpts(fp.validatorAccount, ctx)
+	if fp.spec.stakes {
+		opts := env.L1.Info.GetDefaultTransactOpts(fp.account, ctx)
 		validatorTxOpts = &opts
 	}
 
@@ -135,6 +139,14 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 	}
 	bootNode(h)
 	return h
+}
+
+// enableStaker turns on a node's staker with the harness's default strategy, which
+// the node's Config hooks can change.
+func enableStaker(c *NodeConfig, spec Spec, name string) {
+	c.Node.Staker.Enable = true
+	c.Node.Staker.Strategy = "MakeNodes"
+	tuneBoldStakerForSimulatedL1(c.Node, spec.FastConfirm != FastConfirmOff, name)
 }
 
 // tuneBoldStakerForSimulatedL1 keeps the staker responsive on the devnet parent chain,

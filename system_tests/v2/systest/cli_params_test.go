@@ -85,6 +85,7 @@ func TestNodesColumn(t *testing.T) {
 		{"validating nodes", []TestOption{WithSequencer(Validates()), WithFollower(Validates())}, scheduleParams{}, "l1 seq(validates) follower(validates)"},
 		{"follower roles", []TestOption{WithL1(), WithFollower(Sequences()), WithFollower(ExecutionClientOnly())}, scheduleParams{}, "l1 seq follower(sequences) follower(exec-client-only)"},
 		{"staking", []TestOption{WithStakingValidation()}, scheduleParams{}, "l1 seq follower(stakes)"},
+		{"staking sequencer", []TestOption{WithSequencer(Stakes()), WithFollower()}, scheduleParams{}, "l1 seq(stakes) follower"},
 		{"the Safe's second staker", []TestOption{WithStakingValidation(), WithSafeFastConfirmation()}, scheduleParams{}, "l1 seq follower(stakes) follower(stakes)"},
 		{"external follower", []TestOption{WithL1()}, scheduleParams{FollowerExec: "arb-reth"}, "l1 seq follower(external)"},
 	}

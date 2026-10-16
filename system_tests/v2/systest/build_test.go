@@ -185,3 +185,31 @@ func TestSequencerConfigReachesOnlyTheSequencer(t *testing.T) {
 		t.Fatalf("configuring the sequencer ran %v, want only its own hook", reached)
 	}
 }
+
+func TestStakingNodesTakeAccountsInNodeOrder(t *testing.T) {
+	b := newBuilder()
+	b.name = "X"
+	WithFollower(Stakes())(b)
+	WithFollower()(b)
+	WithFollower(Stakes())(b)
+	WithSequencer(Stakes())(b)
+	b.validate()
+	it := expandMatrix(b, scheduleParams{})[0]
+
+	var got []string
+	for _, fp := range followersFor(it.Spec, it.overrides) {
+		got = append(got, fp.account)
+	}
+	if want := []string{"Validator2", "", "Validator3"}; !slices.Equal(got, want) {
+		t.Fatalf("follower accounts = %q, want %q", got, want)
+	}
+	accounts := l1AccountsFor(it.Spec)
+	for _, acct := range []string{"Validator", "Validator2", "Validator3"} {
+		if !slices.Contains(accounts, acct) {
+			t.Errorf("l1AccountsFor = %q, missing %s", accounts, acct)
+		}
+	}
+	if slices.Contains(accounts, "Validator4") {
+		t.Errorf("l1AccountsFor = %q, funds more stakers than declared", accounts)
+	}
+}

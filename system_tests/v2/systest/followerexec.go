@@ -447,8 +447,6 @@ func (b *builder) followerExecEligible(sp scheduleParams) string {
 	switch {
 	case b.topology() == TopologyL2Only:
 		return "L2-only scenarios assume no parent chain"
-	case b.topology() == TopologyStakingValidation:
-		return "staking-validation follower runs a staker; external exec clients lack the recorder API"
 	case b.arbOS.IsSome() || sp.ArbOS.IsSome():
 		return "pinned ArbOS version changes the genesis"
 	case len(b.dims[axisArbOS]) > 0 || len(sp.MatrixArbOS) > 0:
