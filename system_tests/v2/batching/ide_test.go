@@ -19,3 +19,5 @@ func TestBatchPoster(t *testing.T) { systest.RunScenarios(t, batchPosterTests) }
 func TestBatchSizeLimit(t *testing.T) { systest.RunScenarios(t, batchSizeLimitTests) }
 
 func TestFirstBatchMismatch(t *testing.T) { systest.RunScenarios(t, firstBatchMismatchTests) }
+
+func TestParallel(t *testing.T) { systest.RunScenarios(t, parallelTests) }
