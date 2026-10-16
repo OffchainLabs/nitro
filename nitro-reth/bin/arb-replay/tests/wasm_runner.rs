@@ -1248,8 +1248,8 @@ fn replay_wasm_mel_jumps_to_the_recorded_end_state() {
         "guest ran past the exit-early point: {stdout:?}"
     );
     assert_eq!(
-        w.parent_chain_reads, 3,
-        "both inputs, then the stand-in's own target-block-hash read"
+        w.parent_chain_reads, 2,
+        "one read per parent-chain input; the stand-in reuses the target word"
     );
     let inputs = format!(
         "arb-replay mel inputs: ok (target parent-chain block hash {}, mel config {MEL_CONFIG})",
