@@ -6340,6 +6340,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "mel-provider"
+version = "0.1.5"
+dependencies = [
+ "alloy-primitives",
+ "alloy-provider",
+ "alloy-rpc-types-eth",
+ "arb-chain-state",
+ "async-trait",
+ "base64 0.22.1",
+ "clap",
+ "eyre",
+ "jsonrpsee",
+ "mel-chain-storage",
+ "mel-recording",
+ "serde",
+ "serde_json",
+ "serde_with",
+ "tokio",
+ "tracing",
+ "tracing-subscriber 0.3.23",
+]
+
+[[package]]
 name = "mel-recording"
 version = "0.1.5"
 dependencies = [
