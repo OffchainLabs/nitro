@@ -49,7 +49,7 @@ func registerFlags(fs *flag.FlagSet) cliFlags {
 			"A test that declares its validator with WithValidator still runs once, on that validator, and a test that doesn't validate runs once"),
 
 		followerExec: fs.String("systest.follower-exec", "", "path to an arb-reth binary. Eligible tests run their follower's execution on arb-reth, with per-block parity checks. "+
-			"A WithL1 test gains such a follower and weighs 3 instead of 2. Tests run without it when they are L2-only, change the genesis (including any set ArbOS version or ArbOS matrix, from the test or a flag), "+
+			"A WithL1 test gains such a follower and weighs 3 instead of 2. Tests run without it when they are L2-only, change the genesis (including an ArbOS version the test sets, or an ArbOS matrix from the test or a flag; -systest.arbos applies to the follower as well), "+
 			"use WithStakingValidation, pass WithMultiNode options or call it twice, or opt out with WithoutExternalFollower. The runner logs the reason"),
 
 		flaky: fs.Bool("systest.flaky", false, "run only quarantined tests (name contains Flaky), which are skipped otherwise"),

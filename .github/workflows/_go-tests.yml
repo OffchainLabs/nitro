@@ -255,13 +255,15 @@ jobs:
           --timeout 70m --junitfile test-results/junit-systest-pebble.xml
           --systest-args '-systest.max-weight=16 -systest.matrix.db-engine=pebble'
 
+      # -systest.arbos pins the newest ArbOS version arb-reth supports; the suite's
+      # default is MaxDebugArbosVersionSupported, which is ahead of it.
       - name: run v2 system tests (reth follower smoketest)
         if: inputs.run-systest-reth
         run: >-
           ${{ github.workspace }}/.github/workflows/gotestsum.sh
           --tags systest --packages './system_tests/v2/systest'
           --timeout 20m --junitfile test-results/junit-systest-reth.xml
-          --systest-args '-systest.tests=MultiNodeSync,DelayInboxSimple,DepositETH -systest.follower-exec=${{ github.workspace }}/nitro-reth/target/release/arb-reth'
+          --systest-args '-systest.tests=MultiNodeSync,DelayInboxSimple,DepositETH -systest.arbos=60 -systest.follower-exec=${{ github.workspace }}/nitro-reth/target/release/arb-reth'
 
       - name: run v2 system tests (race)
         if: inputs.run-systest-race
