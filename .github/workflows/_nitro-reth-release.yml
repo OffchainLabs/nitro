@@ -64,18 +64,22 @@ jobs:
       feature-artifact: arb-reth-release
       baseline-artifact: arb-reth-baseline
 
+  # Paused: the system tests default to MaxDebugArbosVersionSupported, which arb-reth
+  # does not support yet. Re-enable once arb-reth follows that version, or once
+  # WithArbOS and related functionality are supported alongside external followers.
+  #
   # systest-reth runs on nitro-reth changes, which go-tests' code_changed gate skips.
   # In the Go matrix, waiting on build would hold every leg.
   # ci_coverage_test.go reads run-systest-reth only as a literal bool.
-  systest-reth:
-    needs: build
-    if: inputs.run-systest-reth
-    uses: ./.github/workflows/_go-tests.yml
-    secrets: inherit
-    with:
-      cache-save: false
-      run-name: systest-reth-${{ inputs.l1-fork }}
-      display-name: systest-reth
-      l1-fork: ${{ inputs.l1-fork }}
-      run-systest-reth: true
-      arb-reth-artifact: arb-reth-release
+  # systest-reth:
+  #   needs: build
+  #   if: inputs.run-systest-reth
+  #   uses: ./.github/workflows/_go-tests.yml
+  #   secrets: inherit
+  #   with:
+  #     cache-save: false
+  #     run-name: systest-reth-${{ inputs.l1-fork }}
+  #     display-name: systest-reth
+  #     l1-fork: ${{ inputs.l1-fork }}
+  #     run-systest-reth: true
+  #     arb-reth-artifact: arb-reth-release

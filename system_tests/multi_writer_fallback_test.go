@@ -173,7 +173,7 @@ func TestMultiWriterFailure_CustomDAShutdownNoFallbackAvailable(t *testing.T) {
 	// 1. Setup L1 chain and contracts
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
 	// Use standard dev test config (not AnyTrust) since we're not using AnyTrust
-	builder.chainConfig = chaininfo.ArbitrumDevTestChainConfig()
+	builder.chainConfig = devTestChainConfig()
 	builder.parallelise = false
 
 	// Deploy ReferenceDA validator contract
@@ -644,7 +644,7 @@ func TestMultiWriterFallback_CustomDAToCalldataWithBatchResizing(t *testing.T) {
 
 	// 1. Setup L1 chain and contracts
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
-	builder.chainConfig = chaininfo.ArbitrumDevTestChainConfig()
+	builder.chainConfig = devTestChainConfig()
 	builder.parallelise = false
 
 	// Deploy ReferenceDA validator contract
@@ -1040,7 +1040,7 @@ func TestBatchResizingWithoutFallback_MessageTooLarge(t *testing.T) {
 
 	// 1. Setup L1 chain and contracts
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
-	builder.chainConfig = chaininfo.ArbitrumDevTestChainConfig()
+	builder.chainConfig = devTestChainConfig()
 	builder.parallelise = false
 
 	// Deploy ReferenceDA validator contract

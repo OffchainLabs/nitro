@@ -19,7 +19,6 @@ import (
 	"github.com/ethereum/go-ethereum/params/forks"
 
 	"github.com/offchainlabs/nitro/arbnode"
-	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
@@ -251,10 +250,8 @@ func (b *builder) resolvedStateScheme(sp scheduleParams) containers.Option[State
 	return sp.resolvedScheme()
 }
 
-// defaultArbOSVersion is the ArbOS version a test gets when neither the test
-// nor params pin one. Resolved from the dev test chain config.
 func defaultArbOSVersion() uint64 {
-	return chaininfo.ArbitrumDevTestChainConfig().ArbitrumChainParams.InitialArbOSVersion
+	return params.MaxDebugArbosVersionSupported
 }
 
 // raceEnabled reports whether the binary was built with the race detector.

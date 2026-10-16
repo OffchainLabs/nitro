@@ -255,13 +255,16 @@ jobs:
           --timeout 70m --junitfile test-results/junit-systest-pebble.xml
           --systest-args '-systest.max-weight=16 -systest.matrix.db-engine=pebble'
 
-      - name: run v2 system tests (reth follower smoketest)
-        if: inputs.run-systest-reth
-        run: >-
-          ${{ github.workspace }}/.github/workflows/gotestsum.sh
-          --tags systest --packages './system_tests/v2/systest'
-          --timeout 20m --junitfile test-results/junit-systest-reth.xml
-          --systest-args '-systest.tests=MultiNodeSync,DelayInboxSimple,DepositETH -systest.follower-exec=${{ github.workspace }}/nitro-reth/target/release/arb-reth'
+      # Paused: the system tests default to MaxDebugArbosVersionSupported, which arb-reth
+      # does not support yet. Re-enable once arb-reth follows that version, or once
+      # WithArbOS and related functionality are supported alongside external followers.
+      # - name: run v2 system tests (reth follower smoketest)
+      #   if: inputs.run-systest-reth
+      #   run: >-
+      #     ${{ github.workspace }}/.github/workflows/gotestsum.sh
+      #     --tags systest --packages './system_tests/v2/systest'
+      #     --timeout 20m --junitfile test-results/junit-systest-reth.xml
+      #     --systest-args '-systest.tests=MultiNodeSync,DelayInboxSimple,DepositETH -systest.follower-exec=${{ github.workspace }}/nitro-reth/target/release/arb-reth'
 
       - name: run v2 system tests (race)
         if: inputs.run-systest-race
