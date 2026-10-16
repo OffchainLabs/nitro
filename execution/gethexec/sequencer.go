@@ -664,8 +664,15 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	}
 }
 
-// PublishTransactionSync leaves Sync to geth's local wait; the live sequencer serves it from NIT-6062.
+// PublishTransactionSync forwards Sync while this sequencer is inactive. The live sequencer leaves
+// it to geth's local wait; it serves it itself from NIT-6062.
 func (s *Sequencer) PublishTransactionSync(ctx context.Context, tx *types.Transaction, timeout time.Duration) (map[string]interface{}, bool, error) {
+	if forwarder := s.getForwarder(); forwarder != nil {
+		receipt, _, err := forwarder.PublishTransactionSync(ctx, tx, timeout)
+		if !errors.Is(err, ErrNoSequencer) {
+			return receipt, true, err
+		}
+	}
 	return nil, false, nil
 }
 

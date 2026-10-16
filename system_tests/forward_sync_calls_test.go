@@ -84,6 +84,8 @@ func buildSyncForwarder(t *testing.T, ctx context.Context, forwardSyncCalls bool
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
 	builder.l2StackConfig.IPCPath = ipcPath
 	builder.nodeConfig.BatchPoster.Enable = false
+	// The live sequencer then prechecks the forwarded call and leaves it to geth's local wait.
+	builder.execConfig.Sequencer.Forwarder.ForwardSyncCalls = forwardSyncCalls
 	cleanupSeq := builder.Build(t)
 	t.Cleanup(cleanupSeq)
 

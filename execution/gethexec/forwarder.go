@@ -56,6 +56,7 @@ var DefaultSequencerForwarderConfig = ForwarderConfig{
 	RedisUrl:              "",
 	UpdateInterval:        time.Second,
 	RetryInterval:         100 * time.Millisecond,
+	ForwardSyncCalls:      false,
 }
 
 func AddOptionsForNodeForwarderConfig(prefix string, f *pflag.FlagSet) {
@@ -65,6 +66,7 @@ func AddOptionsForNodeForwarderConfig(prefix string, f *pflag.FlagSet) {
 
 func AddOptionsForSequencerForwarderConfig(prefix string, f *pflag.FlagSet) {
 	AddOptionsForForwarderConfigImpl(prefix, &DefaultSequencerForwarderConfig, f)
+	f.Bool(prefix+".forward-sync-calls", DefaultSequencerForwarderConfig.ForwardSyncCalls, "an inactive sequencer forwards eth_sendRawTransactionSync to the active one and relays its reply, instead of forwarding a plain send and waiting for the block locally")
 }
 
 func AddOptionsForForwarderConfigImpl(prefix string, defaultConfig *ForwarderConfig, f *pflag.FlagSet) {

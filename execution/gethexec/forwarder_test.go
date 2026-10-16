@@ -137,6 +137,37 @@ func TestTxDropper_PublishTransactionSync_ServesItsError(t *testing.T) {
 	}
 }
 
+func TestSequencer_PublishTransactionSync_RelaysActiveSequencerReceiptWhileInactive(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	target := newSequencerStub(t, sequencerReturnsReceipt)
+	sequencer := &Sequencer{forwarder: newTestForwarder(t, ctx, target.URL())}
+
+	receipt, served, err := sequencer.PublishTransactionSync(ctx, testTransaction(), time.Second)
+	if err != nil || !served {
+		t.Fatalf("got served %v, err %v; want the active sequencer's receipt", served, err)
+	}
+	if got, err := json.Marshal(receipt); err != nil || string(got) != testReceiptJSON {
+		t.Fatalf("relayed %s (%v), want %s", got, err, testReceiptJSON)
+	}
+}
+
+func TestSequencer_PublishTransactionSync_LeavesCallToGethWhenForwarderStops(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	target := newSequencerStub(t, sequencerReturnsReceipt)
+	forwarder := newTestForwarder(t, ctx, target.URL())
+	forwarder.Disable() // as when this sequencer has just become active
+	sequencer := &Sequencer{forwarder: forwarder}
+
+	if _, served, err := sequencer.PublishTransactionSync(ctx, testTransaction(), time.Second); served || err != nil {
+		t.Fatalf("got served %v, err %v; want the call left to the default handler", served, err)
+	}
+	if got := target.calls(); len(got) != 0 {
+		t.Fatalf("disabled forwarder reached the target: %v", got)
+	}
+}
+
 func TestSequencer_PublishTransactionSync_LeavesActiveSequencerToTheLocalWait(t *testing.T) {
 	if _, served, err := (&Sequencer{}).PublishTransactionSync(context.Background(), testTransaction(), time.Second); served || err != nil {
 		t.Fatalf("got served %v, err %v; want the call left to the default handler", served, err)
