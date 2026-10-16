@@ -29,7 +29,8 @@ import (
 )
 
 func TestArbOwner(t *testing.T) {
-	evm := newMockEVMForTesting()
+	config60 := devTestChainConfigAt(params.ArbosVersion_60)
+	evm := newMockEVMForTestingWithConfigs(config60, config60)
 	caller := common.BytesToAddress(crypto.Keccak256([]byte{})[:20])
 	tracer := util.NewTracingInfo(evm, testhelpers.RandomAddress(), types.ArbosAddress, util.TracingDuringEVM)
 	state, err := arbosState.OpenArbosState(evm.StateDB, burn.NewSystemBurner(tracer, false))
@@ -179,10 +180,7 @@ func TestArbOwner(t *testing.T) {
 		Fail(t, "Expected", l2BaseFee, "got", retrievedL2BaseFee)
 	}
 
-	initialMaxWasmSize := uint32(128 * 1024)
-	if state.ArbOSVersion() >= params.ArbosVersion_60 {
-		initialMaxWasmSize = 256 * 1024
-	}
+	initialMaxWasmSize := uint32(256 * 1024)
 	params, err := state.Programs().Params()
 	Require(t, err)
 	maxWasmSize := params.MaxWasmSize
