@@ -22,7 +22,7 @@ var fastConfirmTests = []systest.Scenario{
 // testRunFastConfirmation runs with the rollup's confirmation period out of
 // reach, so nothing but fast confirmation could move the confirmed assertion.
 func testRunFastConfirmation(env *systest.Env) {
-	rollup := bindRollup(env)
+	rollup := env.L1.Rollup()
 	genesis := latestConfirmed(env, rollup)
 	env.WaitForL1State("an assertion to be fast-confirmed", func() bool {
 		return latestConfirmed(env, rollup) != genesis
@@ -48,7 +48,7 @@ func latestConfirmed(env *systest.Env, rollup *rollupgen.RollupUserLogic) [32]by
 func testRunSafeFastConfirmation(env *systest.Env) {
 	testRunFastConfirmation(env)
 
-	safe := bindSafe(env, bindRollup(env))
+	safe := bindSafe(env, env.L1.Rollup())
 	for _, owner := range []string{"Validator", "Validator2"} {
 		env.True(safeApprovedBy(env, safe, env.L1.Info.GetAddress(owner)),
 			"confirmation happened without %s approving", owner)
@@ -58,7 +58,7 @@ func testRunSafeFastConfirmation(env *systest.Env) {
 // testRunSafeFastConfirmationWithoutQuorum runs with the Safe's threshold
 // unreachable rather than slow.
 func testRunSafeFastConfirmationWithoutQuorum(env *systest.Env) {
-	rollup := bindRollup(env)
+	rollup := env.L1.Rollup()
 	safe := bindSafe(env, rollup)
 	genesis := latestConfirmed(env, rollup)
 	env.WaitForL1State("the sole staker to approve a fast confirmation", func() bool {

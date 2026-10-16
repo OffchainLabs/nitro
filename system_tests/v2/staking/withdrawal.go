@@ -15,7 +15,6 @@ import (
 	"github.com/offchainlabs/nitro/solgen/go/localgen"
 	"github.com/offchainlabs/nitro/solgen/go/node_interfacegen"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
-	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
@@ -147,16 +146,9 @@ func depositEth(env *systest.Env, amount *big.Int) {
 }
 
 func bindOutbox(env *systest.Env) *bridgegen.Outbox {
-	addr, err := bindRollup(env).Outbox(env.L1.CallOpts())
+	addr, err := env.L1.Rollup().Outbox(env.L1.CallOpts())
 	env.Require(err, "Outbox")
 	outbox, err := bridgegen.NewOutbox(addr, env.L1.Client)
 	env.Require(err, "NewOutbox")
 	return outbox
-}
-
-// bindRollup binds the rollup the staking follower posts assertions to.
-func bindRollup(env *systest.Env) *rollupgen.RollupUserLogic {
-	rollup, err := rollupgen.NewRollupUserLogic(env.L2.Consensus.DeployInfo.Rollup, env.L1.Client)
-	env.Require(err, "NewRollupUserLogic")
-	return rollup
 }

@@ -411,7 +411,7 @@ func testRunTransactionFeedReorgRebroadcast(env *systest.Env) {
 
 func testRunTransactionFeedInactiveSequencer(env *systest.Env) {
 	inactive := env.Follower()
-	env.Require(inactive.ExecNode.ForwardTo(env.L2.Stack.HTTPEndpoint()), "ForwardTo")
+	env.Require(inactive.ExecNode.ForwardTo(env.L2.HTTPEndpoint()), "ForwardTo")
 	feed := startFeedClient(env)
 	defer feed.close()
 	inactiveFeed := startNodeFeedClient(env, inactive)
