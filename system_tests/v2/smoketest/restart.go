@@ -13,13 +13,13 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-var restartTests = []systest.Scenario{
-	systest.Test(testRunStopSequencer, systest.WithL1(), systest.WithoutExternalFollower()),
-	systest.Test(testRunStopFollower, systest.WithMultiNode(), systest.WithoutExternalFollower()),
-	systest.Test(testRunRestartL2Only, systest.WithRestartableNode(), noLogIndex),
-	systest.Test(testRunRestartSequencer, systest.WithRestartableNode(), noLogIndex, systest.WithMultiNode()),
-	systest.Test(testRunRestartFollower, systest.WithRestartableNode(), noLogIndex, systest.WithMultiNode()),
-	systest.Test(testRunRestartWithExecConfig, systest.WithRestartableNode(), noLogIndex),
+func init() {
+	systest.Test(testRunStopSequencer, systest.WithL1(), systest.WithoutExternalFollower())
+	systest.Test(testRunStopFollower, systest.WithMultiNode(), systest.WithoutExternalFollower())
+	systest.Test(testRunRestartL2Only, systest.WithRestartableNode(), noLogIndex)
+	systest.Test(testRunRestartSequencer, systest.WithRestartableNode(), noLogIndex, systest.WithMultiNode())
+	systest.Test(testRunRestartFollower, systest.WithRestartableNode(), noLogIndex, systest.WithMultiNode())
+	systest.Test(testRunRestartWithExecConfig, systest.WithRestartableNode(), noLogIndex)
 }
 
 // noLogIndex turns off geth's log index, whose reload is most of a -race restart.
