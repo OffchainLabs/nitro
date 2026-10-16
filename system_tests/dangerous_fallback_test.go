@@ -16,6 +16,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 
 	"github.com/offchainlabs/nitro/arbnode"
+	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/daprovider"
 	"github.com/offchainlabs/nitro/daprovider/anytrust"
 )
@@ -27,7 +28,7 @@ func TestDangerousAlwaysFallback_BatchPosterPostsToParentChain(t *testing.T) {
 	defer cancel()
 
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
-	builder.chainConfig = devTestAnyTrustChainConfig()
+	builder.chainConfig = chaininfo.ArbitrumDevTestAnyTrustChainConfig()
 	builder.parallelise = false
 	builder.BuildL1(t)
 
@@ -60,7 +61,7 @@ func TestDangerousAlwaysFallback_OverridesEnabledAnyTrust(t *testing.T) {
 	defer cancel()
 
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
-	builder.chainConfig = devTestAnyTrustChainConfig()
+	builder.chainConfig = chaininfo.ArbitrumDevTestAnyTrustChainConfig()
 	builder.parallelise = false
 	builder.BuildL1(t)
 
@@ -102,7 +103,7 @@ func TestDangerousAlwaysFallback_SyncingFatalsOnAnyTrustBatch(t *testing.T) {
 	defer cancel()
 
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
-	builder.chainConfig = devTestAnyTrustChainConfig()
+	builder.chainConfig = chaininfo.ArbitrumDevTestAnyTrustChainConfig()
 	builder.parallelise = false
 	builder.BuildL1(t)
 
@@ -167,7 +168,7 @@ func TestDangerousAlwaysFallback_SyncingReadsFromCommittee(t *testing.T) {
 	defer cancel()
 
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
-	builder.chainConfig = devTestAnyTrustChainConfig()
+	builder.chainConfig = chaininfo.ArbitrumDevTestAnyTrustChainConfig()
 	builder.parallelise = false
 	builder.BuildL1(t)
 

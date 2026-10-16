@@ -441,7 +441,7 @@ func L3NitroConfigDefaultTest(t *testing.T) *NitroConfig {
 		MuirGlacierBlock:    big.NewInt(0),
 		BerlinBlock:         big.NewInt(0),
 		LondonBlock:         big.NewInt(0),
-		ArbitrumChainParams: devTestChainConfig().ArbitrumChainParams,
+		ArbitrumChainParams: chaininfo.ArbitrumDevTestParams(),
 		Clique: &params.CliqueConfig{
 			Period: 0,
 			Epoch:  0,
@@ -476,7 +476,7 @@ func (b *NodeBuilder) DefaultConfig(t *testing.T, withL1 bool) *NodeBuilder {
 	} else {
 		b.nodeConfig = arbnode.ConfigDefaultL2Test()
 	}
-	b.chainConfig = devTestChainConfig()
+	b.chainConfig = chaininfo.ArbitrumDevTestChainConfig()
 	b.L1Info = NewL1TestInfo(t)
 	b.L2Info = NewArbTestInfo(t, b.chainConfig.ChainID)
 	b.dataDir = t.TempDir()
@@ -524,18 +524,6 @@ func configureConsensusExecutionOverRPC(execConfig *gethexec.Config, nodeConfig 
 	execConfig.RPCServer.Public = true
 	execConfig.RPCServer.Authenticated = false
 	execConfig.ConsensusRPCClient.URL = "self"
-}
-
-func devTestChainConfig() *params.ChainConfig {
-	chainConfig := chaininfo.ArbitrumDevTestChainConfig()
-	chainConfig.ArbitrumChainParams.InitialArbOSVersion = params.MaxDebugArbosVersionSupported
-	return chainConfig
-}
-
-func devTestAnyTrustChainConfig() *params.ChainConfig {
-	chainConfig := chaininfo.ArbitrumDevTestAnyTrustChainConfig()
-	chainConfig.ArbitrumChainParams.InitialArbOSVersion = params.MaxDebugArbosVersionSupported
-	return chainConfig
 }
 
 func (b *NodeBuilder) WithArbOSVersion(arbosVersion uint64) *NodeBuilder {
@@ -881,7 +869,7 @@ func CurrentlyRunning() (map[string]int64, map[string]int64) {
 
 func (b *NodeBuilder) CheckConfig(t *testing.T) {
 	if b.chainConfig == nil {
-		b.chainConfig = devTestChainConfig()
+		b.chainConfig = chaininfo.ArbitrumDevTestChainConfig()
 	}
 	if b.nodeConfig == nil {
 		b.nodeConfig = arbnode.ConfigDefaultL1Test()
@@ -2620,7 +2608,7 @@ func setupConfigWithAnyTrust(
 	t *testing.T, ctx context.Context, daModeString string,
 ) (*params.ChainConfig, *arbnode.Config, *anytrust.LifecycleManager, string, *blsSignatures.PublicKey) {
 	l1NodeConfigA := arbnode.ConfigDefaultL1Test()
-	chainConfig := devTestChainConfig()
+	chainConfig := chaininfo.ArbitrumDevTestChainConfig()
 	var dbPath string
 	var err error
 
@@ -2628,7 +2616,7 @@ func setupConfigWithAnyTrust(
 	switch daModeString {
 	case "files":
 		enableFileStorage = true
-		chainConfig = devTestAnyTrustChainConfig()
+		chainConfig = chaininfo.ArbitrumDevTestAnyTrustChainConfig()
 	case "onchain":
 		enableAnyTrust = false
 	case "referenceda":

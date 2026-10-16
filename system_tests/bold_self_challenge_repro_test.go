@@ -33,6 +33,7 @@ import (
 	"github.com/offchainlabs/nitro/bold/protocol/sol"
 	"github.com/offchainlabs/nitro/bold/state"
 	"github.com/offchainlabs/nitro/bold/testing/setup"
+	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/execution_consensus"
 	"github.com/offchainlabs/nitro/solgen/go/bridgegen"
 	"github.com/offchainlabs/nitro/solgen/go/mocksgen"
@@ -280,7 +281,7 @@ type reproRig struct {
 func setupBoldSelfChallengeRepro(t *testing.T, ctx context.Context) *reproRig {
 	t.Helper()
 	transferGas := util.NormalizeL2GasForL1GasInitial(800_000, params.GWei)
-	l2chainConfig := devTestChainConfig()
+	l2chainConfig := chaininfo.ArbitrumDevTestChainConfig()
 	l2info := NewBlockChainTestInfo(
 		t,
 		types.NewArbitrumSigner(types.NewLondonSigner(l2chainConfig.ChainID)),

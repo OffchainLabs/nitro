@@ -20,6 +20,7 @@ import (
 	"github.com/offchainlabs/nitro/arbos/arbosState"
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
 	"github.com/offchainlabs/nitro/arbos/l2pricing"
+	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/statetransfer"
 	"github.com/offchainlabs/nitro/util/testhelpers/env"
 )
@@ -29,7 +30,7 @@ import (
 func newRetryableTestState(t *testing.T) (*state.StateDB, *types.Header, core.ChainContext, *params.ChainConfig) {
 	t.Helper()
 	executionDB := rawdb.NewMemoryDatabase()
-	chainConfig := devTestChainConfig()
+	chainConfig := chaininfo.ArbitrumDevTestChainConfig()
 	serializedChainConfig, err := json.Marshal(chainConfig)
 	if err != nil {
 		t.Fatalf("marshalling chain config: %v", err)

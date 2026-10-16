@@ -19,6 +19,7 @@ import (
 	"github.com/offchainlabs/nitro/arbos/arbosState"
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
 	"github.com/offchainlabs/nitro/arbos/burn"
+	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/gethhook"
 	"github.com/offchainlabs/nitro/precompiles"
 )
@@ -35,7 +36,7 @@ func FuzzPrecompiles(f *testing.F) {
 			panic(err)
 		}
 		burner := burn.NewSystemBurner(nil, false)
-		chainConfig := devTestChainConfig()
+		chainConfig := chaininfo.ArbitrumDevTestChainConfig()
 		_, err = arbosState.InitializeArbosState(sdb, burner, chainConfig, nil, arbostypes.TestInitMessage)
 		if err != nil {
 			panic(err)

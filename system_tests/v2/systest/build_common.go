@@ -181,11 +181,13 @@ func bootNode(h *L2Handle) {
 	rb.commit()
 }
 
-// chainConfigForSpec returns the dev-test chain config at the spec's ArbOS
-// version, or at defaultArbOSVersion when the spec sets none.
+// chainConfigForSpec returns the dev-test chain config with the spec's ArbOS
+// version pinned (when set).
 func chainConfigForSpec(spec Spec) *params.ChainConfig {
 	chainConfig := chaininfo.ArbitrumDevTestChainConfig()
-	chainConfig.ArbitrumChainParams.InitialArbOSVersion = spec.ArbOSVersion.UnwrapOr(defaultArbOSVersion())
+	if spec.ArbOSVersion.IsSome() {
+		chainConfig.ArbitrumChainParams.InitialArbOSVersion = spec.ArbOSVersion.Unwrap()
+	}
 	return chainConfig
 }
 

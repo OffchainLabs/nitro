@@ -1,2 +1,2 @@
-### Ignored
-- System tests default to the newest debug ArbOS version; the arb-reth smoketest runs at ArbOS 60.
+### Changed
+- Dev-test chains and system tests default to the newest debug ArbOS version.

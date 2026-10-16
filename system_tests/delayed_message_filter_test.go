@@ -29,6 +29,7 @@ import (
 	"github.com/offchainlabs/nitro/arbos/l2pricing"
 	"github.com/offchainlabs/nitro/arbos/retryables"
 	arbosutil "github.com/offchainlabs/nitro/arbos/util"
+	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	filteringreportapi "github.com/offchainlabs/nitro/cmd/filtering-report/api"
 	"github.com/offchainlabs/nitro/cmd/filtering-report/forwarder"
 	"github.com/offchainlabs/nitro/cmd/filtering-report/signer/signertest"
@@ -1622,7 +1623,7 @@ func lookupRetryableSubmissionTx(t *testing.T, p *retryableFilterTestParams, l1R
 		if message.Message.Header.Kind != arbostypes.L1MessageType_SubmitRetryable {
 			continue
 		}
-		txs, _, err := arbos.ParseL2Transactions(message.Message, devTestChainConfig().ChainID, params.MaxDebugArbosVersionSupported)
+		txs, _, err := arbos.ParseL2Transactions(message.Message, chaininfo.ArbitrumDevTestChainConfig().ChainID, params.MaxDebugArbosVersionSupported)
 		require.NoError(t, err)
 		for _, tx := range txs {
 			if tx.Type() == types.ArbitrumSubmitRetryableTxType {
@@ -3279,7 +3280,7 @@ func TestTransactionFiltererPruner(t *testing.T) {
 	}
 	pruneCfg.ParentChain.Bridge = builder.L1Info.GetAddress("Bridge").Hex()
 	// The harness L1 client emulates the finalized tag, so it is injected rather than dialed.
-	filterPruner, err := pruner.NewWithClients(pruneCfg, devTestChainConfig().ChainID.Int64(), builder.L1.Client, builder.L2.Client, txFilterer.UnfilterQueue)
+	filterPruner, err := pruner.NewWithClients(pruneCfg, chaininfo.ArbitrumDevTestChainConfig().ChainID.Int64(), builder.L1.Client, builder.L2.Client, txFilterer.UnfilterQueue)
 	require.NoError(t, err)
 	filterPruner.Start(ctx)
 	t.Cleanup(filterPruner.StopAndWait)
