@@ -321,12 +321,9 @@ func lowestValidated(bvs []*staker.BlockValidator) arbutil.MessageIndex {
 	return lowest
 }
 
-// verifyStaked is the WithStakingValidation post-hook: it waits until a
-// validator is staked and an assertion beyond genesis exists on the rollup.
+// verifyStaked is the post-hook of every test with a staking node: it waits until
+// a validator is staked and an assertion beyond genesis exists on the rollup.
 func verifyStaked(e *Env) error {
-	if e.Spec.Topology != TopologyStakingValidation {
-		return nil
-	}
 	if err := e.requireRunning(); err != nil {
 		return err
 	}

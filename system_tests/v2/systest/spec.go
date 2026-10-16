@@ -30,7 +30,7 @@ const (
 	weightLight  weight = iota + 1 // L2-only, single node
 	weightMedium                   // L1 + L2
 	weightHeavy                    // multi-node
-	weightMax                      // staking validation, or any validating run
+	weightMax                      // any validating run, or more than one follower
 )
 
 // specWeight projects a topology onto a scheduler-slot cost.
@@ -40,8 +40,6 @@ func specWeight(topology Topology) weight {
 		return weightMedium
 	case TopologyMultiNode:
 		return weightHeavy
-	case TopologyStakingValidation:
-		return weightMax
 	}
 	return weightLight
 }
@@ -85,10 +83,9 @@ func (e DBEngine) Valid() bool {
 type Topology int
 
 const (
-	TopologyL2Only            Topology = iota // L2-only sequencer, no parent chain
-	TopologyL1L2                              // L1 + sequencer L2 (batch posting + inbox reading)
-	TopologyMultiNode                         // L1 + sequencer L2 + follower L2
-	TopologyStakingValidation                 // L1 + sequencer L2 + follower L2 running block validation + staker
+	TopologyL2Only    Topology = iota // L2-only sequencer, no parent chain
+	TopologyL1L2                      // L1 + sequencer L2 (batch posting + inbox reading)
+	TopologyMultiNode                 // L1 + sequencer L2 + follower L2
 )
 
 // FastConfirmMode selects the rollup's AnyTrustFastConfirmer, if any.
@@ -143,6 +140,9 @@ type Spec struct {
 	// FastConfirmOff stretches the confirmation period out of reach, so only
 	// fast confirmation can advance the confirmed assertion.
 	FastConfirm FastConfirmMode
+	// stakers counts the declared staking nodes, which post from Validator,
+	// Validator2, and on.
+	stakers int
 	// FollowerExec is the external exec client binary the follower runs on,
 	// attached over RPC. Empty = in-process geth.
 	FollowerExec string

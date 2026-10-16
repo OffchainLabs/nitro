@@ -83,7 +83,7 @@ func buildTopology(t *testing.T, ctx context.Context, spec Spec, overrides overr
 		return buildL2Node(t, ctx, spec, overrides)
 	case TopologyL1L2:
 		return buildL1L2Node(t, ctx, spec, overrides)
-	case TopologyMultiNode, TopologyStakingValidation:
+	case TopologyMultiNode:
 		return buildMultiNodeStack(t, ctx, spec, overrides)
 	default:
 		t.Fatalf("systest: unknown topology %d", spec.Topology)
@@ -249,6 +249,9 @@ func configureSequencer(t *testing.T, e *Env, spec Spec, o overrides, base *arbn
 		addressFilter, checkAddressFilter = newAddressFilter(t, spec, c.Exec)
 		if spec.Validate {
 			mustEnableValidation(t, spec.validator.Unwrap(), c, spec.ChainTipRecorder, "validation requested but no wasm machines found")
+		}
+		if o.Sequencer.stakes {
+			enableStaker(c, spec, "l2")
 		}
 		if spec.FollowerExec != "" {
 			// The external follower verifies block hashes against this feed.
