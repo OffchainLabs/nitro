@@ -54,7 +54,7 @@ pub fn state_root<R: PreimageResolver>(
 ) -> Result<B256, StateRootError> {
     let mut trie: SparseStateTrie = Default::default();
     trie.set_updates(false);
-    let state = Target::State {
+    let state = TrieRoot::State {
         root: parent_state_root,
     };
 
@@ -104,7 +104,7 @@ fn reveal_account<R: PreimageResolver>(
     parent_state_root: B256,
     account: B256,
 ) -> Result<B256, StateRootError> {
-    let target = Target::State {
+    let target = TrieRoot::State {
         root: parent_state_root,
     };
     reveal(trie, resolver, &target, Nibbles::unpack(account))?;
@@ -131,7 +131,7 @@ fn apply_storage<R: PreimageResolver>(
     } else {
         storage_root
     };
-    let target = Target::Storage { account, root };
+    let target = TrieRoot::Storage { account, root };
 
     // `Blind` is not retriable, so the trie exists before the first leaf op.
     if root == EMPTY_ROOT_HASH {
@@ -168,7 +168,7 @@ fn apply_storage<R: PreimageResolver>(
 fn remove_account<R: PreimageResolver>(
     trie: &mut SparseStateTrie,
     resolver: &R,
-    state: &Target,
+    state: &TrieRoot,
     account: B256,
 ) -> Result<(), StateRootError> {
     with_reveal(trie, resolver, state, |trie| {
@@ -178,7 +178,7 @@ fn remove_account<R: PreimageResolver>(
 
 /// Which trie a reveal walks, and the root it walks from.
 #[derive(Debug)]
-enum Target {
+enum TrieRoot {
     State { root: B256 },
     Storage { account: B256, root: B256 },
 }
@@ -187,7 +187,7 @@ enum Target {
 fn with_reveal<R: PreimageResolver, T>(
     trie: &mut SparseStateTrie,
     resolver: &R,
-    target: &Target,
+    target: &TrieRoot,
     mut op: impl FnMut(&mut SparseStateTrie) -> SparseStateTrieResult<T>,
 ) -> Result<T, StateRootError> {
     let mut last = None;
@@ -223,11 +223,11 @@ fn blinded_path(err: &SparseStateTrieError) -> Option<Nibbles> {
 fn reveal<R: PreimageResolver>(
     trie: &mut SparseStateTrie,
     resolver: &R,
-    target: &Target,
+    target: &TrieRoot,
     path: Nibbles,
 ) -> Result<(), StateRootError> {
     match *target {
-        Target::State { root } => {
+        TrieRoot::State { root } => {
             let account_subtree = read_proof_nodes(resolver, root, &path).map_err(|source| {
                 StateRootError::StateUnreadable {
                     path,
@@ -239,7 +239,7 @@ fn reveal<R: PreimageResolver>(
                 ..Default::default()
             })?;
         }
-        Target::Storage { account, root } => {
+        TrieRoot::Storage { account, root } => {
             let subtree = read_proof_nodes(resolver, root, &path).map_err(|source| {
                 StateRootError::StorageUnreadable {
                     account,
