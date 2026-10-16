@@ -15,10 +15,10 @@ import (
 
 func init() {
 	systest.Test(testRunStopSequencer, systest.WithL1(), systest.WithoutExternalFollower())
-	systest.Test(testRunStopFollower, systest.WithMultiNode(), systest.WithoutExternalFollower())
+	systest.Test(testRunStopFollower, systest.WithL1(), systest.WithFollower(), systest.WithoutExternalFollower())
 	systest.Test(testRunRestartL2Only, systest.WithRestartableNode(), noLogIndex)
-	systest.Test(testRunRestartSequencer, systest.WithRestartableNode(), noLogIndex, systest.WithMultiNode())
-	systest.Test(testRunRestartFollower, systest.WithRestartableNode(), noLogIndex, systest.WithMultiNode())
+	systest.Test(testRunRestartSequencer, systest.WithRestartableNode(), noLogIndex, systest.WithL1(), systest.WithFollower())
+	systest.Test(testRunRestartFollower, systest.WithRestartableNode(), noLogIndex, systest.WithL1(), systest.WithFollower())
 	systest.Test(testRunRestartWithExecConfig, systest.WithRestartableNode(), noLogIndex)
 }
 

@@ -31,7 +31,7 @@ var rpcFilterTests = []systest.Scenario{
 	systest.Test(testRunRPCFilterEthCallPreservesResultWithScheduledTxes,
 		withETHCallFilter,
 		// The follower is the unfiltered baseline. A node's filtering can't change after it's built.
-		systest.WithMultiNode(systest.FollowerExecConfig(func(c *gethexec.Config, _ *systest.Env) {
+		systest.WithL1(), systest.WithFollower(systest.FollowerExecConfig(func(c *gethexec.Config, _ *systest.Env) {
 			c.TransactionFiltering.EnableETHCallFilter = false
 		})),
 	),

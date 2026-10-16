@@ -38,7 +38,7 @@ var tracingTests = []systest.Scenario{
 		systest.WithExecConfigOverride(func(cfg *gethexec.Config) { cfg.Caching.Archive = true })),
 	// Exclusive, because every live tracer in the process records into liveTraced.
 	systest.Test(testRunLiveTracingInNode, systest.WithoutChainOwner(), systest.WithExclusive(),
-		systest.WithMultiNode(systest.FollowerExecConfig(func(cfg *gethexec.Config, _ *systest.Env) { cfg.VmTrace.TracerName = liveTracerName }))),
+		systest.WithL1(), systest.WithFollower(systest.FollowerExecConfig(func(cfg *gethexec.Config, _ *systest.Env) { cfg.VmTrace.TracerName = liveTracerName }))),
 	systest.Test(testRunDebugAPI),
 	systest.Test(testRunPrestateTracingSimple),
 	systest.Test(testRunArbTxTypesTracingPrestateTracerAndCallTracer, systest.WithL1()),

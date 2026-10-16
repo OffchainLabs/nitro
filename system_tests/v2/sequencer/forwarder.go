@@ -16,11 +16,11 @@ import (
 
 var forwarderTests = []systest.Scenario{
 	systest.Test(testRunStaticForwarder, noBatchPoster, systest.WithRPCEndpoints(),
-		systest.WithMultiNode(systest.FollowerExecConfig(func(c *gethexec.Config, env *systest.Env) {
+		systest.WithL1(), systest.WithFollower(systest.FollowerExecConfig(func(c *gethexec.Config, env *systest.Env) {
 			c.ForwardingTarget = env.L2.HTTPEndpoint()
 		}))),
 	systest.Test(testRunSetForwardToWhilePaused, noBatchPoster, systest.WithRPCEndpoints(), systest.WithoutChainOwner(),
-		systest.WithMultiNode(systest.FollowerSequences(),
+		systest.WithL1(), systest.WithFollower(systest.Sequences(),
 			systest.FollowerExecConfig(func(c *gethexec.Config, _ *systest.Env) {
 				c.Sequencer.MaxBlockSpeed = 100 * time.Millisecond
 			}))),

@@ -13,14 +13,14 @@ import (
 )
 
 func init() {
-	systest.Test(testRunMultiNodeSync, systest.WithMultiNode())
+	systest.Test(testRunMultiNodeSync, systest.WithL1(), systest.WithFollower())
 	systest.Test(testRunFollowersWithOwnConfig,
 		systest.WithNodeConfigOverride(func(c *arbnode.Config) {
 			c.Feed.Output = wsbroadcastserver.DefaultTestBroadcasterConfig
 			c.Feed.Output.Enable = true
 		}),
-		systest.WithMultiNode(),
-		systest.WithMultiNode(systest.FollowerNodeConfig(func(c *arbnode.Config, env *systest.Env) {
+		systest.WithL1(), systest.WithFollower(),
+		systest.WithFollower(systest.FollowerNodeConfig(func(c *arbnode.Config, env *systest.Env) {
 			c.Feed.Input = broadcastclient.DefaultTestConfig
 			c.Feed.Input.URL = []string{env.L2.FeedURL()}
 		})))

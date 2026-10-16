@@ -16,11 +16,11 @@ import (
 )
 
 func init() {
-	systest.Test(testRunBlockValidatorSimple, systest.WithL1(), systest.WithValidation(), systest.MatrixValidator(systest.ValidatorJIT, systest.ValidatorArbitrator))
-	systest.Test(testRunBlockValidatorSimple, systest.Named("BlockValidatorSimpleChainTip"), systest.WithL1(), systest.WithValidation(),
+	systest.Test(testRunBlockValidatorSimple, systest.WithL1(), systest.WithSequencer(systest.Validates()), systest.MatrixValidator(systest.ValidatorJIT, systest.ValidatorArbitrator))
+	systest.Test(testRunBlockValidatorSimple, systest.Named("BlockValidatorSimpleChainTip"), systest.WithL1(), systest.WithSequencer(systest.Validates()),
 		systest.WithChainTipBlockRecorder(), systest.WithStateScheme(systest.StateSchemeHash))
 	systest.Test(testRunStakingValidation, systest.WithStakingValidation())
-	systest.Test(testRunFollowerValidates, systest.WithMultiNode(systest.FollowerValidates()))
+	systest.Test(testRunFollowerValidates, systest.WithL1(), systest.WithFollower(systest.Validates()))
 }
 
 func testRunFollowerValidates(env *systest.Env) {

@@ -490,6 +490,8 @@ func RequireL1Fork(fork forks.Fork) TestOption {
 
 // WithMultiNode adds a follower configured by opts, the same as WithL1() plus
 // WithFollower(opts...).
+//
+// Deprecated: Use WithL1 and WithFollower.
 func WithMultiNode(opts ...FollowerOption) TestOption {
 	return Compose(WithL1(), WithFollower(opts...))
 }
@@ -513,16 +515,24 @@ func FollowerStackConfig(f func(*node.Config, *Env)) FollowerOption {
 }
 
 // FollowerExecutionClientOnly is ExecutionClientOnly under its older name.
+//
+// Deprecated: Use ExecutionClientOnly.
 func FollowerExecutionClientOnly() FollowerOption { return ExecutionClientOnly() }
 
 // FollowerSequences is Sequences under its older name.
+//
+// Deprecated: Use Sequences.
 func FollowerSequences() FollowerOption { return Sequences() }
 
 // FollowerValidates is Validates under its older name.
+//
+// Deprecated: Use Validates.
 func FollowerValidates() FollowerOption { return Validates() }
 
 // WithValidation runs a block validator on the sequencer, the same as
 // WithSequencer(Validates()).
+//
+// Deprecated: Use WithSequencer(Validates()).
 func WithValidation() TestOption { return WithSequencer(Validates()) }
 
 // WithValidator declares the validator every validating node in this test runs. Panics

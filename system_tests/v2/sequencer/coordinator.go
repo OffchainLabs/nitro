@@ -16,7 +16,7 @@ var oldCoordinatorRedis, newCoordinatorRedis = systest.NewRedis(), systest.NewRe
 
 var coordinatorTests = []systest.Scenario{
 	systest.Test(testRunRedisSwitchover, noBatchPoster,
-		systest.WithMultiNode(systest.FollowerSequences()),
+		systest.WithL1(), systest.WithFollower(systest.Sequences()),
 		systest.WithSeqCoordinator(oldCoordinatorRedis, systest.CoordinatorSwitchTo(newCoordinatorRedis))),
 }
 

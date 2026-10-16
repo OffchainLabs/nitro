@@ -21,8 +21,8 @@ import (
 // plus a chain-tip twin pinned to hash, because a path cell already validates on chain-tip.
 func validatedCells(name string, run systest.Scenario, opts ...systest.TestOption) []systest.Scenario {
 	return []systest.Scenario{
-		systest.Test(run, slices.Concat([]systest.TestOption{systest.Named(name), systest.WithL1(), systest.WithValidation()}, opts)...),
-		systest.Test(run, slices.Concat([]systest.TestOption{systest.Named(name + "ChainTip"), systest.WithL1(), systest.WithValidation(), systest.WithChainTipBlockRecorder(), systest.WithStateScheme(systest.StateSchemeHash)}, opts)...),
+		systest.Test(run, slices.Concat([]systest.TestOption{systest.Named(name), systest.WithL1(), systest.WithSequencer(systest.Validates())}, opts)...),
+		systest.Test(run, slices.Concat([]systest.TestOption{systest.Named(name + "ChainTip"), systest.WithL1(), systest.WithSequencer(systest.Validates()), systest.WithChainTipBlockRecorder(), systest.WithStateScheme(systest.StateSchemeHash)}, opts)...),
 	}
 }
 

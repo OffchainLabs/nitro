@@ -57,7 +57,7 @@ var apiTests = []systest.Scenario{
 		})),
 	systest.Test(testRunEthConfig, systest.WithArbOS(params.ArbosVersion_59)),
 	systest.Test(testRunEthSyncing,
-		systest.WithMultiNode(systest.FollowerExecConfig(func(cfg *gethexec.Config, _ *systest.Env) {
+		systest.WithL1(), systest.WithFollower(systest.FollowerExecConfig(func(cfg *gethexec.Config, _ *systest.Env) {
 			cfg.SyncMonitor.MsgLag = arbnode.TestSyncMonitorConfig.MsgLag
 		}))),
 	systest.Test(testRunLogSubscription, systest.WithPrestateTracerChecks()),

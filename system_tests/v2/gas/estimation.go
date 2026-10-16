@@ -36,7 +36,7 @@ var estimationTests = []systest.Scenario{
 
 func rpcGasLimitTest(name string, gasCap uint64, wantErr bool) systest.Scenario {
 	return systest.Test(testEstimationWithRPCGasLimit(gasCap, wantErr), systest.Named(name),
-		systest.WithMultiNode(systest.FollowerExecConfig(func(cfg *gethexec.Config, _ *systest.Env) { cfg.RPC.RPCGasCap = gasCap })))
+		systest.WithL1(), systest.WithFollower(systest.FollowerExecConfig(func(cfg *gethexec.Config, _ *systest.Env) { cfg.RPC.RPCGasCap = gasCap })))
 }
 
 func testRunDeploy(env *systest.Env) {

@@ -27,11 +27,11 @@ var retryableFeeTests = []systest.Scenario{
 	// Below ArbOS 6 elevateBaseFee raises the base fee past the test info's gas price.
 	systest.Test(testRunSubmitManyRetryableFailThenRetry, withSetup(
 		systest.MinArbOS(params.ArbosVersion_6),
-		systest.WithValidation(),
+		systest.WithSequencer(systest.Validates()),
 	)...),
 	systest.Test(testRunRetryableSubmissionAndRedeemFees, withSetup(
 		systest.MinArbOS(params.ArbosVersion_11),
-		systest.WithValidation(),
+		systest.WithSequencer(systest.Validates()),
 	)...),
 }
 
