@@ -192,17 +192,19 @@ func (e *Env) WaitFor(desc string, fn func() bool) {
 	e.Require(waitFor(e.Ctx, desc, fn))
 }
 
-// Never fails the scenario if cond turns true within d, polling as WaitFor does.
-// It also fails if Ctx ends first, because the check then didn't run for d.
+// Never fails the scenario if cond turns true within d, checking it as WaitFor does
+// and once more at d. It also fails if Ctx ends first, because the check then didn't
+// run for d.
 func (e *Env) Never(desc string, d time.Duration, cond func() bool) {
 	e.t.Helper()
 	ctx, cancel := context.WithTimeout(e.Ctx, d)
 	defer cancel()
 	err := defaultBackoff.until(ctx, func() (bool, error) { return cond(), nil })
-	if err == nil {
+	e.Require(e.Ctx.Err(), "checking that %s never happens", desc)
+	// The backoff's last poll can come up to 2s before d.
+	if err == nil || cond() {
 		e.Fail("%s happened within %v", desc, d)
 	}
-	e.Require(e.Ctx.Err(), "checking that %s never happens", desc)
 }
 
 // TempDir returns a directory removed when the scenario's test ends, after node teardown.

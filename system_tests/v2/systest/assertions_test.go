@@ -103,6 +103,12 @@ func TestNever(t *testing.T) {
 	if got := recordFailures(func(e *Env) { e.Never("something", time.Minute, func() bool { return true }) }); len(got) != 1 || !strings.Contains(got[0], "something happened within 1m0s") {
 		t.Fatalf("a condition that turns true recorded %q, want one naming it", got)
 	}
+	// The backoff polls at about 0, 50, 125, and 237ms, so only the check at d sees this turn true.
+	start := time.Now()
+	late := func() bool { return time.Since(start) > 300*time.Millisecond }
+	if got := recordFailures(func(e *Env) { e.Never("something late", 400*time.Millisecond, late) }); len(got) != 1 {
+		t.Fatalf("a condition that turns true near d recorded %q, want one failure", got)
+	}
 	ended := recordFailures(func(e *Env) {
 		e.cancel()
 		e.Never("nothing", time.Minute, func() bool { return false })
