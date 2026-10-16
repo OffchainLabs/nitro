@@ -138,14 +138,18 @@ func runPackage(t *testing.T, pkgPath string, items []scheduledTest, run func(*t
 
 // RunScenario runs every registration of scenario — each Named/matrix variant
 // the func was registered under, with its own options.
+//
+// Deprecated: register from init and use RunPackage.
 func RunScenario(t *testing.T, scenario Scenario) {
 	RunScenarios(t, []Scenario{scenario})
 }
 
-// RunScenarios is the IDE entry point: it schedules the registered tests through
-// the same schedule the runner uses, then runs those matching the given
-// scenario funcs. Filters, pins, and category gating are ignored; registered
-// options (matrix, WithValidation, …) are honored; dedupes by func.
+// RunScenarios schedules the registered tests through the same schedule the
+// runner uses, then runs those matching the given scenario funcs. Filters,
+// pins, and category gating are ignored; registered options (matrix,
+// WithValidation, …) are honored; dedupes by func.
+//
+// Deprecated: register from init and use RunPackage.
 func RunScenarios(t *testing.T, scenarios []Scenario) {
 	if os.Getenv("CI") != "" {
 		t.Skip("IDE wrapper: covered by TestRunner on CI")

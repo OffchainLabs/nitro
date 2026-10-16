@@ -5,7 +5,7 @@ Read [README.md](README.md) first for running and adding tests, and `go doc -all
 ## Layout
 
 - `systest/`: the harness. Registry `register.go`, options `option.go`, matrix `matrix.go`, pool `pool.go`, node builds `build_*.go`, `Env` and handles `env.go` and `handles.go`, polling `wait.go`, validation `validation.go`, Stylus helpers `stylus.go`, package doc `doc.go`.
-- Other directories are suite packages: scenarios in plain `.go` files (never `_test.go`) plus one `ide_test.go`.
+- Other directories are suite packages: scenarios in plain `.go` files (never `_test.go`), registered from `init`, plus one `ide_test.go` whose `TestScenarios` calls `RunPackage`.
 - `systest/runner_test.go` (package `systest_test`, tag `systest`) defines `TestRunner`. `systest/suites_test.go` blank-imports every suite package and defines `TestCIRunsEveryScenario`.
 - `system_tests/test_info.go` is v1 code that v2 uses for `Info`. Changes there affect v1.
 
@@ -13,7 +13,8 @@ Read [README.md](README.md) first for running and adding tests, and `go doc -all
 
 - `systest.Test`: registers at package init. Panics on conflicting options, duplicate names, or late calls.
 - `Run(t)`: called only by `TestRunner`. Applies `-systest.*` flags, schedules, runs in a weighted parallel pool.
-- `RunScenarios(t, slice)`, `RunScenario(t, fn)`: IDE wrappers. They use the runner's schedule, run sequentially, and skip when `CI` is set. The README says which settings still apply.
+- `systest.TestCase`: registers one case of a parameterized scenario, named after its factory plus the case name.
+- `RunPackage(t)`: the IDE entry point in each `ide_test.go`. It uses the runner's schedule, runs the package's tests sequentially, and skips when `CI` is set. The README says which settings still apply. `RunScenarios` and `RunScenario` are deprecated.
 - `RunTestMain(m)`: required `TestMain` body. Shuts down the follower processes and the shared validation nodes. It leaves the validation nodes and the follower process running after an abandoned teardown, which may still use them.
 
 ## Waiting

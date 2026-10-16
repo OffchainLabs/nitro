@@ -80,19 +80,12 @@ func envDefaultScheme() containers.Option[StateScheme] {
 	return containers.None[StateScheme]()
 }
 
-// Test registers a test scenario. Collect into a package-level slice:
-//
-//	var transferTests = []systest.Scenario{systest.Test(testRunTransfer)}
-//
-// Naming convention: name the scenario func "testRunX"; the framework strips
-// the prefix to produce the test name ("Transfer"). Override with Named("X")
-// when the same scenario is registered under multiple configs or when the
-// func name doesn't follow the convention. A name containing "Flaky"
-// quarantines the test: TestRunner skips it by default, and runs only
-// quarantined tests when -systest.flaky is set.
-//
-// Panics on duplicate names or on registration after schedule() — i.e.
-// after the TestRunner has started.
+// Test registers scenario, named after its function with the testRun prefix removed, or by Named.
+// Call it from an init function in a suite package. A name containing "Flaky" quarantines the test:
+// TestRunner skips it by default, and runs only quarantined tests when -systest.flaky is set. Test
+// panics on conflicting options, a duplicate name, a closure or method value without Named, or a
+// call after Run or RunPackage has scheduled. The returned scenario is a holdover for callers that
+// still collect scenarios in slices.
 func Test(scenario Scenario, opts ...TestOption) Scenario {
 	register(callerPackage(), scenario, opts)
 	return scenario
