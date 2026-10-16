@@ -243,7 +243,6 @@ fn tx_ctx_setters_round_trip_every_field() {
     ctx.set_sender(sender);
     ctx.set_effective_gas_price(7_777);
     ctx.set_poster_fee(8_888);
-    ctx.set_poster_balance_correction(9_999);
     ctx.set_retryable_id(retryable);
     ctx.set_redeemer(redeemer);
     ctx.set_tx_is_aliased(true);
@@ -256,7 +255,6 @@ fn tx_ctx_setters_round_trip_every_field() {
     assert_eq!(snap.sender, sender);
     assert_eq!(snap.effective_gas_price, 7_777);
     assert_eq!(snap.poster_fee, 8_888);
-    assert_eq!(snap.poster_balance_correction, 9_999);
     assert_eq!(snap.retryable_id, retryable);
     assert_eq!(snap.redeemer, redeemer);
     assert!(snap.tx_is_aliased);
@@ -293,7 +291,6 @@ fn reset_tx_restores_every_field_to_default() {
     ctx.set_sender(address!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
     ctx.set_effective_gas_price(1);
     ctx.set_poster_fee(2);
-    ctx.set_poster_balance_correction(3);
     ctx.set_retryable_id(b256!(
         "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
     ));
@@ -312,7 +309,6 @@ fn reset_tx_restores_every_field_to_default() {
     assert_eq!(snap.sender, Address::ZERO);
     assert_eq!(snap.effective_gas_price, 0);
     assert_eq!(snap.poster_fee, 0);
-    assert_eq!(snap.poster_balance_correction, 0);
     assert_eq!(snap.retryable_id, B256::ZERO);
     assert_eq!(snap.redeemer, Address::ZERO);
     assert!(!snap.tx_is_aliased);

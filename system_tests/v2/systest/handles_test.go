@@ -181,11 +181,48 @@ func TestHandleSendWaitTestTransactions(t *testing.T) {
 
 func TestL2HandleStopRunsOnce(t *testing.T) {
 	var calls int
-	h := &L2Handle{stop: func() { calls++ }}
+	h := &L2Handle{ChainHandle: ChainHandle{e: &Env{t: t, Ctx: context.Background()}}, stop: func() { calls++ }}
 	h.Stop()
 	h.Stop()
 	if calls != 1 {
 		t.Fatalf("stop ran %d times, want 1", calls)
+	}
+}
+
+func TestL2HandleStopAfterTeardownIsDropped(t *testing.T) {
+	tb := &recordingT{}
+	e := &Env{t: tb, Ctx: context.Background()}
+	e.wait(context.Background())
+	var calls int
+	h := &L2Handle{ChainHandle: ChainHandle{e: e}, stop: func() { calls++ }}
+
+	reached := false
+	runIsolated(func() {
+		h.Stop()
+		reached = true
+	})
+
+	if reached || calls != 0 {
+		t.Fatalf("Stop after teardown returned = %v and stopped %d time(s), want neither", reached, calls)
+	}
+	if tb.errCount() != 0 {
+		t.Fatalf("dropping a post-teardown Stop must not report, got %v", tb.errors)
+	}
+}
+
+func TestL2HandleStopAfterTeardownOnAStoppedNodeReturns(t *testing.T) {
+	e := &Env{t: &recordingT{}, Ctx: context.Background()}
+	e.wait(context.Background())
+	h := &L2Handle{ChainHandle: ChainHandle{e: e}}
+
+	reached := false
+	runIsolated(func() {
+		h.Stop()
+		reached = true
+	})
+
+	if !reached {
+		t.Fatal("Stop on a stopped node must return after teardown, so a late cleanup runs to its end")
 	}
 }
 

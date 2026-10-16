@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 alloy-consensus = { workspace = true }
+alloy-eips = { workspace = true }
 alloy-genesis = { workspace = true }
 alloy-primitives = { workspace = true }
 arb-primitives = { workspace = true }
@@ -32,9 +33,11 @@ reth-codecs = { workspace = true }
 reth-db = { workspace = true }
 reth-db-api = { workspace = true }
 reth-db-common = { workspace = true }
+reth-downloaders = { workspace = true }
 reth-engine-tree = { workspace = true }
 reth-etl = { workspace = true }
 reth-evm = { workspace = true }
+reth-exex = { workspace = true }
 reth-primitives-traits = { workspace = true }
 reth-provider = { workspace = true }
 reth-prune = { workspace = true }
