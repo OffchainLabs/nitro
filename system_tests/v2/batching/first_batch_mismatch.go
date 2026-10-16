@@ -46,6 +46,8 @@ func allowPostingFirstBatchWhenSequencerMessageCountMismatch(env *systest.Env, e
 	tx, err := env.L1.SequencerInbox().AddSequencerL2Batch(&seqOpts, big.NewInt(1), nil, big.NewInt(1), common.Address{}, big.NewInt(1), big.NewInt(10))
 	env.Require(err)
 	env.L1.EnsureTxSucceeded(tx)
+	// The poster reads the bad batch's metadata from the sequencer's inbox tracker.
+	env.L2.WaitForBatchCount(2)
 
 	accountName := "User2"
 	env.L2.Info.GenerateAccount(accountName)
