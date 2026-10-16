@@ -212,14 +212,6 @@ func TestOverridesRegisterOnBuilder(t *testing.T) {
 	}
 }
 
-func TestValidateRejectsRollupConfigOverrideWithoutParentChain(t *testing.T) {
-	mustPanic(t, "WithRollupConfigOverride requires a parent chain", func() {
-		b := newBuilder()
-		WithRollupConfigOverride(func(*rollupgen.Config) {})(b)
-		b.validate()
-	})
-}
-
 func TestValidateRejectsMinAboveMax(t *testing.T) {
 	mustPanic(t, "MinArbOS(40) > MaxArbOS(30)", func() {
 		b := newBuilder()
@@ -234,20 +226,6 @@ func TestValidateAllowsValidArbOSRange(t *testing.T) {
 	MinArbOS(params.ArbosVersion_30)(b)
 	MaxArbOS(params.ArbosVersion_40)(b)
 	b.validate() // must not panic
-}
-
-func TestValidateRejectsFollowersWithoutFollowerTopology(t *testing.T) {
-	mustPanic(t, "only WithMultiNode and WithStakingValidation declare followers", func() {
-		b := newBuilder()
-		WithL1()(b)
-		b.followers = append(b.followers, followerSpec{})
-		b.validate()
-	})
-	mustPanic(t, "only WithMultiNode and WithStakingValidation declare followers", func() {
-		b := newBuilder()
-		b.topology = TopologyMultiNode
-		b.validate()
-	})
 }
 
 func TestFreezeCarriesNameAndCategory(t *testing.T) {

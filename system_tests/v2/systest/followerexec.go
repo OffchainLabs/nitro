@@ -445,9 +445,9 @@ func (p *followerExecProc) stop() {
 // anything that changes the genesis (or needs geth follower internals) is out.
 func (b *builder) followerExecEligible(sp scheduleParams) string {
 	switch {
-	case b.topology == TopologyL2Only:
+	case b.topology() == TopologyL2Only:
 		return "L2-only scenarios assume no parent chain"
-	case b.topology == TopologyStakingValidation:
+	case b.topology() == TopologyStakingValidation:
 		return "staking-validation follower runs a staker; external exec clients lack the recorder API"
 	case b.arbOS.IsSome() || sp.ArbOS.IsSome():
 		return "pinned ArbOS version changes the genesis"
@@ -478,8 +478,7 @@ func applyFollowerExec(b *builder, sp scheduleParams) {
 		return
 	}
 	b.followerExec = sp.FollowerExec
-	if b.topology == TopologyL1L2 {
-		b.topology = TopologyMultiNode
+	if len(b.followers) == 0 {
 		b.followers = append(b.followers, followerSpec{})
 	}
 	b.postHooks = append(b.postHooks, (*Env).waitFollowersSynced)
