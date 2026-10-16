@@ -75,8 +75,6 @@ type Env struct {
 	// stopLeaked flips true when a scenario's Stop or a build rollback outlives
 	// its bound or panics.
 	stopLeaked bool
-	// built is set once the runner holds the env and will read stopLeaked at teardown.
-	built bool
 	// stage is the teardown stage running now, whose end bounds a Stop called in it.
 	stage atomic.Int32
 	// groups records every Group handed out, so teardown can report one whose

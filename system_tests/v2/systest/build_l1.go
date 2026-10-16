@@ -65,9 +65,10 @@ func sequencerCredentials(ctx context.Context, parentInfo *arbtest.BlockchainTes
 }
 
 // buildL1L2Node brings up an L1 parent chain, deploys the rollup, and starts a
-// sequencer L2 wired to it. Returns Env (with L1 populated) and cleanup.
-func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overrides) (*Env, func()) {
+// sequencer L2 wired to it, filling e.L1 and e.L2. Returns the cleanup.
+func buildL1L2Node(t *testing.T, ctx context.Context, e *Env, overrides overrides) func() {
 	t.Helper()
+	spec := e.Spec
 
 	nodeConfig, chainConfig, execCfg, stackCfg := seedConfigs(t, spec, overrides, arbnode.ConfigDefaultL1Test())
 	addressFilter := newAddressFilter(t, spec, execCfg)
@@ -82,8 +83,6 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 		nodeConfig.Feed.Output.Port = "0"
 	}
 
-	e := newEnv(t, ctx, spec)
-	e.preBuilt = overrides.preBuilt
 	rb := rollbackGuard{e: e}
 	defer rb.run()
 
@@ -139,7 +138,7 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 	e.L1 = l1Handle
 
 	rb.commit()
-	return e, cleanup
+	return cleanup
 }
 
 // newParentChain builds the parent chain an L2 node's exec and consensus nodes

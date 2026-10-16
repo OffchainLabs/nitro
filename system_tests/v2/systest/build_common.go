@@ -63,32 +63,31 @@ type overrides struct {
 	coordinator *coordinatorSpec
 }
 
-// buildNode constructs the node layout selected by spec.Topology and returns the
-// scenario Env plus a cleanup the runner owns.
-func buildNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides) (*Env, func()) {
+// buildNode constructs the node layout selected by e.Spec.Topology into e and
+// returns a cleanup the runner owns.
+func buildNode(t *testing.T, ctx context.Context, e *Env, overrides overrides) func() {
 	t.Helper()
-	switch spec.Topology {
+	switch e.Spec.Topology {
 	case TopologyL2Only:
-		return buildL2Node(t, ctx, spec, overrides)
+		return buildL2Node(t, ctx, e, overrides)
 	case TopologyL1L2:
-		return buildL1L2Node(t, ctx, spec, overrides)
+		return buildL1L2Node(t, ctx, e, overrides)
 	case TopologyMultiNode, TopologyStakingValidation:
-		return buildMultiNodeStack(t, ctx, spec, overrides)
+		return buildMultiNodeStack(t, ctx, e, overrides)
 	default:
-		t.Fatalf("systest: unknown topology %d", spec.Topology)
-		return nil, nil
+		t.Fatalf("systest: unknown topology %d", e.Spec.Topology)
+		return nil
 	}
 }
 
 // buildL2Node spins up an L2-only node, with no parent chain (TopologyL2Only).
-func buildL2Node(t *testing.T, ctx context.Context, spec Spec, overrides overrides) (*Env, func()) {
+func buildL2Node(t *testing.T, ctx context.Context, e *Env, overrides overrides) func() {
 	t.Helper()
+	spec := e.Spec
 
 	nodeConfig, chainConfig, execCfg, stackCfg := seedConfigs(t, spec, overrides, arbnode.ConfigDefaultL2Test())
 	addressFilter := newAddressFilter(t, spec, execCfg)
 
-	e := newEnv(t, ctx, spec)
-	e.preBuilt = overrides.preBuilt
 	rb := rollbackGuard{e: e}
 	defer rb.run()
 
@@ -108,7 +107,7 @@ func buildL2Node(t *testing.T, ctx context.Context, spec Spec, overrides overrid
 	e.L2 = h
 
 	rb.commit()
-	return e, h.stopNode
+	return h.stopNode
 }
 
 // nodeBoot is everything bootNode needs to start an L2 node, kept on the handle
@@ -473,11 +472,8 @@ func (r *rollbackGuard) run() {
 		r.fn()
 		return
 	}
-	// The runner never sees a failed build's env. A Restart's env is abandoned
-	// by teardown, after its cleanups run.
-	if !r.e.boundedStop(fmt.Sprintf("build rollback for %q", r.e.Spec.Name), r.fn) && !r.e.built {
-		abandonTeardown(r.e, r.e.Spec)
-	}
+	// A leaked rollback marks the env, and teardown abandons it after its cleanups run.
+	r.e.boundedStop(fmt.Sprintf("build rollback for %q", r.e.Spec.Name), r.fn)
 }
 
 // closeStack closes a node stack on teardown, logging (not dropping) any close
