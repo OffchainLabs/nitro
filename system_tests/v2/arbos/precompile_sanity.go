@@ -125,7 +125,7 @@ func testRunPurePrecompileMethodCalls(env *systest.Env) {
 	env.Require(err, "failed to get the ChainID")
 	env.Equal(chaininfo.ArbitrumDevTestChainConfig().ChainID.Uint64(), chainId.Uint64(), "wrong ChainID")
 
-	arbosVersion := env.Spec.ArbOSVersion.Unwrap()
+	arbosVersion := env.ArbOSVersion()
 	expectedArbosVersion := 55 + arbosVersion // Nitro versions start at 56
 	arbSysArbosVersion, err := arbSys.ArbOSVersion(env.L2.CallOpts())
 	env.Require(err)
