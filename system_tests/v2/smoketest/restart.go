@@ -23,7 +23,7 @@ func init() {
 }
 
 // noLogIndex turns off geth's log index, whose reload is most of a -race restart.
-var noLogIndex = systest.WithExecConfigOverride(func(c *gethexec.Config) { c.RPC.LogNoHistory = true })
+var noLogIndex = systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) { c.Exec.RPC.LogNoHistory = true })
 
 func testRunStopSequencer(env *systest.Env) {
 	env.L2.Info.GenerateAccount("User2")

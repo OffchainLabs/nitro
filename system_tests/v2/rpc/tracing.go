@@ -25,7 +25,6 @@ import (
 	"github.com/offchainlabs/nitro/arbos/burn"
 	"github.com/offchainlabs/nitro/arbos/l2pricing"
 	"github.com/offchainlabs/nitro/arbos/retryables"
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/node_interfacegen"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
@@ -35,10 +34,10 @@ import (
 
 var tracingTests = []systest.Scenario{
 	systest.Test(testRunDebugTraceCallForRecentBlock, systest.WithL1(), systest.WithoutChainOwner(),
-		systest.WithExecConfigOverride(func(cfg *gethexec.Config) { cfg.Caching.Archive = true })),
+		systest.WithNodeConfig(func(cfg *systest.NodeConfig, _ *systest.Env) { cfg.Exec.Caching.Archive = true })),
 	// Exclusive, because every live tracer in the process records into liveTraced.
 	systest.Test(testRunLiveTracingInNode, systest.WithoutChainOwner(), systest.WithExclusive(),
-		systest.WithL1(), systest.WithFollower(systest.FollowerExecConfig(func(cfg *gethexec.Config, _ *systest.Env) { cfg.VmTrace.TracerName = liveTracerName }))),
+		systest.WithL1(), systest.WithFollower(systest.Config(func(cfg *systest.NodeConfig, _ *systest.Env) { cfg.Exec.VmTrace.TracerName = liveTracerName }))),
 	systest.Test(testRunDebugAPI),
 	systest.Test(testRunPrestateTracingSimple),
 	systest.Test(testRunArbTxTypesTracingPrestateTracerAndCallTracer, systest.WithL1()),

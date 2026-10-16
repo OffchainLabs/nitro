@@ -11,15 +11,14 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 
 	"github.com/offchainlabs/nitro/arbos/programs"
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
 var storageCacheLimitTests = []systest.Scenario{
 	systest.Test(testRunStylusStorageCacheLimit,
 		systest.MinArbOS(params.ArbosVersion_Stylus),
-		systest.WithExecConfigOverride(func(c *gethexec.Config) {
-			c.StylusTarget.MaxStorageCacheSlots = 1
+		systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) {
+			c.Exec.StylusTarget.MaxStorageCacheSlots = 1
 		}),
 	),
 }

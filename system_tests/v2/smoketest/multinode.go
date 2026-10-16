@@ -6,7 +6,6 @@ package smoketest
 import (
 	"math/big"
 
-	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/broadcastclient"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 	"github.com/offchainlabs/nitro/wsbroadcastserver"
@@ -15,14 +14,14 @@ import (
 func init() {
 	systest.Test(testRunMultiNodeSync, systest.WithL1(), systest.WithFollower())
 	systest.Test(testRunFollowersWithOwnConfig,
-		systest.WithNodeConfigOverride(func(c *arbnode.Config) {
-			c.Feed.Output = wsbroadcastserver.DefaultTestBroadcasterConfig
-			c.Feed.Output.Enable = true
+		systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) {
+			c.Node.Feed.Output = wsbroadcastserver.DefaultTestBroadcasterConfig
+			c.Node.Feed.Output.Enable = true
 		}),
 		systest.WithL1(), systest.WithFollower(),
-		systest.WithFollower(systest.FollowerNodeConfig(func(c *arbnode.Config, env *systest.Env) {
-			c.Feed.Input = broadcastclient.DefaultTestConfig
-			c.Feed.Input.URL = []string{env.L2.FeedURL()}
+		systest.WithFollower(systest.Config(func(c *systest.NodeConfig, env *systest.Env) {
+			c.Node.Feed.Input = broadcastclient.DefaultTestConfig
+			c.Node.Feed.Input.URL = []string{env.L2.FeedURL()}
 		})))
 }
 

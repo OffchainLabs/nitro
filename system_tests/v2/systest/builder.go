@@ -126,7 +126,7 @@ func (b *builder) validate() {
 		panic("systest: WithChainTipBlockRecorder requires a validating node")
 	}
 	if b.staking && len(b.followers) > 1 {
-		panic("systest: WithStakingValidation builds its own follower and conflicts with WithFollower and WithMultiNode")
+		panic("systest: WithStakingValidation builds its own follower and conflicts with WithFollower")
 	}
 	if len(b.followers) > 0 && !b.hasParentChain() {
 		panic("systest: WithFollower requires a parent chain; add WithL1()")

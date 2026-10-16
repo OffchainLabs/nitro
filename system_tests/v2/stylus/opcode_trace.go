@@ -20,7 +20,6 @@ import (
 	"github.com/ethereum/go-ethereum/core/vm/program"
 	"github.com/ethereum/go-ethereum/crypto"
 
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/localgen"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
@@ -36,7 +35,7 @@ var opcodeTraceTests = []systest.Scenario{
 	systest.Test(testRunStylusOpcodeTraceMath, withInkArbOS),
 	systest.Test(testRunStylusOpcodeTraceExit, withInkArbOS,
 		// The sequencer would otherwise refuse the panicking program's cheap revert instead of mining it.
-		systest.WithExecConfigOverride(func(c *gethexec.Config) { c.Sequencer.MaxRevertGasReject = 0 }),
+		withMinedReverts,
 	),
 	systest.Test(testRunStylusOpcodeTraceEvmData, withInkArbOS),
 	systest.Test(testRunStylusOpcodeTraceLog, withInkArbOS),
