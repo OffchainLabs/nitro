@@ -123,6 +123,7 @@ type DangerousConfig struct {
 
 type FIFOConfig struct {
 	SizeSamplingMaxExponent uint `koanf:"size-sampling-max-exponent" reload:"hot"`
+	SizeSamplingGraceBlocks uint `koanf:"size-sampling-grace-blocks" reload:"hot"`
 	SizeSamplingMinTxSize   int  `koanf:"size-sampling-min-tx-size" reload:"hot"`
 }
 
@@ -263,6 +264,7 @@ var DefaultDangerousConfig = DangerousConfig{
 
 var DefaultFIFOConfig = FIFOConfig{
 	SizeSamplingMaxExponent: 10,
+	SizeSamplingGraceBlocks: 1,
 	SizeSamplingMinTxSize:   1024,
 }
 
@@ -305,7 +307,8 @@ func DangerousAddOptions(prefix string, f *pflag.FlagSet) {
 }
 
 func FIFOAddOptions(prefix string, f *pflag.FlagSet) {
-	f.Uint(prefix+".size-sampling-max-exponent", DefaultFIFOConfig.SizeSamplingMaxExponent, "cap on the exponent k of the FIFO size sampling, which admits a transaction with probability ((max-tx-data-size - txSize) / max-tx-data-size)^k; k grows by one for each consecutive block that ended for data size; 0 disables the sampling")
+	f.Uint(prefix+".size-sampling-max-exponent", DefaultFIFOConfig.SizeSamplingMaxExponent, "cap on the exponent k of the FIFO size sampling, which admits a transaction with probability ((max-tx-data-size - txSize) / max-tx-data-size)^k; k grows by one for each consecutive block that ended for data size beyond size-sampling-grace-blocks; 0 disables the sampling")
+	f.Uint(prefix+".size-sampling-grace-blocks", DefaultFIFOConfig.SizeSamplingGraceBlocks, "the FIFO size sampling starts once more than this many consecutive blocks ended for data size")
 	f.Int(prefix+".size-sampling-min-tx-size", DefaultFIFOConfig.SizeSamplingMinTxSize, "transactions up to this many bytes are always admitted by the FIFO size sampling")
 }
 

@@ -271,7 +271,7 @@ func newTestSampledFIFOTxOrderer(t *testing.T, nonceCount uint64, admit []uint64
 		items = append(items, item)
 	}
 	config := txOrdererConfig{maxBlockTxCandidates: math.MaxInt, maxTxDataSize: testSamplingMaxTxDataSize}
-	fifoConfig := FIFOConfig{SizeSamplingMaxExponent: 1, SizeSamplingMinTxSize: 0}
+	fifoConfig := FIFOConfig{SizeSamplingMaxExponent: 1, SizeSamplingGraceBlocks: 0, SizeSamplingMinTxSize: 0}
 	o := newFIFOTxOrderer(newStubOrdererSequencer(items...), config, fifoConfig, 0, 1)
 	o.sampling.randomBips = fixedBips(5000)
 	if !o.StartBlock(nil) {

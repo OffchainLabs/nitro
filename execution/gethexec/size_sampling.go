@@ -31,8 +31,8 @@ func newSizeSampling(config FIFOConfig, maxTxDataSize int, dataLimitedBlockStrea
 		maxTxDataSize: maxTxDataSize,
 		randomBips:    defaultRandomBips,
 	}
-	if config.SizeSamplingMaxExponent > 0 {
-		s.exponent = min(dataLimitedBlockStreak, config.SizeSamplingMaxExponent)
+	if config.SizeSamplingMaxExponent > 0 && dataLimitedBlockStreak > config.SizeSamplingGraceBlocks {
+		s.exponent = min(dataLimitedBlockStreak-config.SizeSamplingGraceBlocks, config.SizeSamplingMaxExponent)
 	}
 	return s
 }
