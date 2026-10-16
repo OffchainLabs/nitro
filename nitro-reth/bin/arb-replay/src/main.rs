@@ -22,7 +22,9 @@ fn main() {
         {
             // Same host imports as the full build.
             arb_crypto::install();
-            arb_replay::exit_early::jump_to_recorded_end_state(&mut arb_wavmio::HostOracle::ready());
+            let mut oracle = arb_wavmio::HostOracle::ready();
+            read_mel_inputs(&oracle);
+            arb_replay::exit_early::jump_to_recorded_end_state(&mut oracle);
         }
         return;
     }
@@ -32,6 +34,21 @@ fn main() {
     signature_recovery();
     #[cfg(target_family = "wasm")]
     stylus_program_lifecycle();
+}
+
+/// Reads the two parent-chain inputs MEL extraction runs up to, and echoes them
+/// so the harness can assert both ends of each call.
+///
+/// An input the host never set (all ones, or zero) traps rather than being used.
+/// A config word with non-zero high 12 bytes traps too: it is not an address
+/// the host could have padded, so truncating it would hide a host bug.
+#[cfg(all(feature = "mel", target_family = "wasm"))]
+fn read_mel_inputs(oracle: &impl arb_wavmio::WavmioOracle) {
+    let target_parent_chain_block_hash = oracle.target_parent_chain_block_hash();
+    let mel_config_address = oracle.mel_config_address();
+    println!(
+        "arb-replay mel inputs: ok (target parent-chain block hash {target_parent_chain_block_hash}, mel config {mel_config_address})"
+    );
 }
 
 /// Round-trips a payload through the raw `arbcompress` host imports.

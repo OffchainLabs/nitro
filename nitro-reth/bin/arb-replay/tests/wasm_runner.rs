@@ -579,6 +579,8 @@ struct WavmioState {
     hook_fired_first: bool,
     /// The target parent-chain block hash served, with how often the guest asked.
     target_parent_chain_block_hash: [u8; 32],
+    /// The MEL config address word served raw, so a test can serve an unset or malformed one.
+    mel_config_word: [u8; 32],
     parent_chain_reads: u32,
     /// Preimages served by key; a miss panics, as the host traps.
     preimages: HashMap<[u8; 32], Vec<u8>>,
@@ -624,6 +626,13 @@ fn mock_get_target_parent_chain_block_hash(mut ctx: FunctionEnvMut<RunnerEnv>, o
     data.wavmio.parent_chain_reads += 1;
     let hash = data.wavmio.target_parent_chain_block_hash;
     WasmerMem::new(data.memory(), store).write_slice(out_ptr, &hash);
+}
+
+fn mock_get_mel_config_address(mut ctx: FunctionEnvMut<RunnerEnv>, out_ptr: GuestPtr) {
+    let (data, store) = ctx.data_and_store_mut();
+    data.wavmio.parent_chain_reads += 1;
+    let word = data.wavmio.mel_config_word;
+    WasmerMem::new(data.memory(), store).write_slice(out_ptr, &word);
 }
 
 fn mock_before_first_io(mut ctx: FunctionEnvMut<RunnerEnv>) {
@@ -734,6 +743,7 @@ fn build_imports(store: &mut Store, func_env: &FunctionEnv<RunnerEnv>) -> Import
             "setGlobalStateBytes32" => func!(mock_set_bytes32),
             "setGlobalStateU64" => func!(mock_set_u64),
             "getTargetParentChainBlockHash" => func!(mock_get_target_parent_chain_block_hash),
+            "getMelConfigAddress" => func!(mock_get_mel_config_address),
             "resolveTypedPreimage" => func!(mock_resolve_preimage),
         },
     };
@@ -1132,7 +1142,11 @@ fn replay_wasm_surfaces_activation_errors() {
 struct Served {
     standin_payload_hash: B256,
     preimages: [(B256, Vec<u8>); 2],
+    mel_config_word: B256,
 }
+
+/// Distinctive, so a word served to the wrong input shows up in the echo.
+const MEL_CONFIG: Address = Address::repeat_byte(0xcf);
 
 fn serve(target_parent_chain_block_hash: B256, end: &EndGlobalState) -> Served {
     let end_global_state = end.to_bytes().to_vec();
@@ -1150,6 +1164,7 @@ fn serve(target_parent_chain_block_hash: B256, end: &EndGlobalState) -> Served {
             (standin_payload_hash, payload),
             (end_global_state_hash, end_global_state),
         ],
+        mel_config_word: B256::left_padding_from(MEL_CONFIG.as_slice()),
     }
 }
 
@@ -1170,6 +1185,7 @@ fn mel_env(served: &Served) -> RunnerEnv {
     RunnerEnv {
         wavmio: WavmioState {
             target_parent_chain_block_hash: served.standin_payload_hash.0,
+            mel_config_word: served.mel_config_word.0,
             preimages: served
                 .preimages
                 .iter()
@@ -1219,19 +1235,30 @@ fn replay_wasm_mel_jumps_to_the_recorded_end_state() {
     let env = func_env.as_ref(&store);
     let w = &env.wavmio;
 
-    // The stand-in is the driver's first and only I/O: the checkpoint fires once,
-    // before the target-block-hash read, and nothing runs after it. Any other
-    // wavmio call would have failed at instantiation (see `WavmioState`).
+    // The inputs and the stand-in are the driver's only I/O: the checkpoint fires
+    // once, before the first parent-chain read, and nothing runs after the stand-in.
+    // Any other wavmio call would have failed at instantiation (see `WavmioState`).
     assert_eq!(w.hook_fires, 1, "beforeFirstIO must fire exactly once");
     assert!(
         w.hook_fired_first,
-        "beforeFirstIO must precede the target-block-hash read"
+        "beforeFirstIO must precede the parent-chain reads"
     );
     assert!(
         env.compress_params.is_none() && env.activation.is_none(),
         "guest ran past the exit-early point: {stdout:?}"
     );
-    assert_eq!(w.parent_chain_reads, 1, "one target-block-hash read");
+    assert_eq!(
+        w.parent_chain_reads, 3,
+        "both inputs, then the stand-in's own target-block-hash read"
+    );
+    let inputs = format!(
+        "arb-replay mel inputs: ok (target parent-chain block hash {}, mel config {MEL_CONFIG})",
+        served.standin_payload_hash
+    );
+    assert!(
+        stdout.contains(&inputs),
+        "mel inputs echo mismatch: {stdout:?}"
+    );
 
     // Both hops resolve as Keccak256 under the 32-byte chunk protocol: the
     // 64-byte stand-in payload ends on an empty chunk, the 80-byte end global
@@ -1285,6 +1312,33 @@ fn replay_wasm_mel_traps_on_an_end_global_state_of_the_wrong_length() {
     let mut served = serve(target_parent_chain_block_hash, &end);
     served.preimages[1].1.truncate(END_GLOBAL_STATE_LEN - 1);
     assert_mel_traps(&served, "end global state preimage has the wrong length");
+}
+
+#[test]
+#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
+fn replay_wasm_mel_traps_on_an_absent_target_parent_chain_block_hash() {
+    let (target_parent_chain_block_hash, end) = mel_fixture();
+    let mut served = serve(target_parent_chain_block_hash, &end);
+    served.standin_payload_hash = arb_wavmio::ABSENT_INPUT;
+    assert_mel_traps(&served, "the target parent-chain block hash was not set");
+}
+
+#[test]
+#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
+fn replay_wasm_mel_traps_on_an_absent_mel_config_address() {
+    let (target_parent_chain_block_hash, end) = mel_fixture();
+    let mut served = serve(target_parent_chain_block_hash, &end);
+    served.mel_config_word = arb_wavmio::ABSENT_INPUT;
+    assert_mel_traps(&served, "the MEL config address was not set");
+}
+
+#[test]
+#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
+fn replay_wasm_mel_traps_on_a_mel_config_word_with_high_bytes_set() {
+    let (target_parent_chain_block_hash, end) = mel_fixture();
+    let mut served = serve(target_parent_chain_block_hash, &end);
+    served.mel_config_word[0] = 1;
+    assert_mel_traps(&served, "is not a left-padded address");
 }
 
 #[test]
