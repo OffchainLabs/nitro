@@ -6,6 +6,7 @@ package systest
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"sync"
 	"testing"
@@ -86,11 +87,11 @@ func buildL2Node(t *testing.T, ctx context.Context, spec Spec, overrides overrid
 	nodeConfig, chainConfig, execCfg, stackCfg := seedConfigs(t, spec, overrides, arbnode.ConfigDefaultL2Test())
 	addressFilter := newAddressFilter(t, spec, execCfg)
 
-	var rb rollbackGuard
-	defer rb.run()
-
 	e := newEnv(t, ctx, spec)
 	e.preBuilt = overrides.preBuilt
+	rb := rollbackGuard{e: e}
+	defer rb.run()
+
 	l2Info := newL2Info(t, chainConfig, overrides.InitData)
 	h := &L2Handle{
 		ChainHandle:   ChainHandle{Info: l2Info, e: e, name: "l2"},
@@ -102,12 +103,12 @@ func buildL2Node(t *testing.T, ctx context.Context, spec Spec, overrides overrid
 		},
 	}
 	bootNode(h)
-	rb.stage(h.Stop)
+	rb.stage(h.stopNode)
 	becomeChainOwner(t, ctx, spec, h.Client, h.Info)
 	e.L2 = h
 
 	rb.commit()
-	return e, h.Stop
+	return e, h.stopNode
 }
 
 // nodeBoot is everything bootNode needs to start an L2 node, kept on the handle
@@ -144,7 +145,7 @@ func bootNode(h *L2Handle) {
 	b := h.boot
 	t := b.t
 	t.Helper()
-	var rb rollbackGuard
+	rb := rollbackGuard{e: h.e}
 	defer rb.run()
 	applyRPCFlag(b.execCfg, b.nodeCfg, b.stackCfg)
 
@@ -153,7 +154,7 @@ func bootNode(h *L2Handle) {
 	ctx, cancel := context.WithCancel(b.ctx)
 	rb.stage(cancel)
 	stack, executionDB, consensusDB, blockchain := createBlockChain(
-		t, b.chainCfg, b.stackCfg, b.execCfg, b.initMsg, b.arbOSInit, &b.initData)
+		t, h.e, b.chainCfg, b.stackCfg, b.execCfg, b.initMsg, b.arbOSInit, &b.initData)
 	rb.stage(func() { cancel(); blockchain.Stop(); closeStack(h.name, stack) })
 
 	var parentChain *parent.ParentChain
@@ -253,6 +254,7 @@ func newL2Info(t *testing.T, chainConfig *params.ChainConfig, initData []func(*a
 // synthesizes the L2-only fake message; L1 topologies pass the real one.
 func createBlockChain(
 	t *testing.T,
+	e *Env,
 	chainConfig *params.ChainConfig,
 	stackCfg *node.Config,
 	execCfg *gethexec.Config,
@@ -263,7 +265,7 @@ func createBlockChain(
 	t.Helper()
 
 	var stack *node.Node
-	var rb rollbackGuard
+	rb := rollbackGuard{e: e}
 	defer rb.run()
 
 	var err error
@@ -457,13 +459,24 @@ func becomeChainOwner(t *testing.T, ctx context.Context, spec Spec, client *ethc
 type rollbackGuard struct {
 	fn   func()
 	done bool
+	// e, when set, bounds the cleanup the way a scenario's Stop is bounded.
+	e *Env
 }
 
 func (r *rollbackGuard) stage(fn func()) { r.fn = fn }
 func (r *rollbackGuard) commit()         { r.done = true }
 func (r *rollbackGuard) run() {
-	if !r.done && r.fn != nil {
+	if r.done || r.fn == nil {
+		return
+	}
+	if r.e == nil {
 		r.fn()
+		return
+	}
+	// The runner never sees a failed build's env. A Restart's env is abandoned
+	// by teardown, after its cleanups run.
+	if !r.e.boundedStop(fmt.Sprintf("build rollback for %q", r.e.Spec.Name), r.fn) && !r.e.built {
+		abandonTeardown(r.e, r.e.Spec)
 	}
 }
 
