@@ -126,7 +126,6 @@ type TestClient struct {
 	Stack                  *node.Node
 	ConsensusNode          *arbnode.Node
 	ExecNode               *gethexec.ExecutionNode
-	ClientWrapper          *ClientWrapper
 	ConsensusConfigFetcher ConfigFetcher[arbnode.Config]
 	ExecutionConfigFetcher ConfigFetcher[gethexec.Config]
 	ExternalL1Mining       *externall1.MiningClient
@@ -397,7 +396,6 @@ type NodeBuilder struct {
 	delayBufferThreshold       uint64
 	genesisAssertionState      *rollupgen.AssertionState
 	genesisInboxCount          *big.Int
-	withL1ClientWrapper        bool
 	deployReferenceDAContracts bool
 	withReferenceDAProvider    bool
 	externalL1GenesisOverrides map[string]interface{}
@@ -667,15 +665,6 @@ func (b *NodeBuilder) ExecConfigDefaultTest(t *testing.T, sequencer bool) *gethe
 	return ExecConfigDefaultNonSequencerTest(t, b.defaultStateScheme)
 }
 
-// WithL1ClientWrapper creates a ClientWrapper for the L1 RPC client before passing it to the L2 node.
-func (b *NodeBuilder) WithL1ClientWrapper(t *testing.T) *NodeBuilder {
-	if !b.withL1 {
-		Fatal(t, "WithL1ClientWrapper only works when L1 is enabled")
-	}
-	b.withL1ClientWrapper = true
-	return b
-}
-
 // WithExternalL1GenesisOverrides changes the external geth genesis chain
 // config. The overrides are layered on top of the fork preset's
 // forkScheduleOverrides from l1-forks.json: the caller wins per key and a nil
@@ -936,15 +925,13 @@ func (b *NodeBuilder) BuildL1(t *testing.T) {
 	}
 	b.L1 = NewTestClient(b.ctx)
 	extL1 := CreateExternalL1(t, b.ctx, ExternalL1Params{
-		Info:              b.L1Info,
-		Fork:              fork,
-		WithClientWrapper: b.withL1ClientWrapper,
-		GenesisOverrides:  b.externalL1GenesisOverrides,
+		Info:             b.L1Info,
+		Fork:             fork,
+		GenesisOverrides: b.externalL1GenesisOverrides,
 	})
 	b.L1Info = extL1.Info
 	b.L1.Client = extL1.Client
 	b.L1.GethClient = extL1.GethClient
-	b.L1.ClientWrapper = extL1.ClientWrapper
 	b.L1.ExternalL1Mining = extL1.MiningClient
 	b.L1.L1BlobReader = extL1.BlobReader
 	b.L1.cleanup = extL1.Close
