@@ -3,7 +3,7 @@
 //! One parent-chain block's state, anchored where a replay is: the block hash
 //! and the MEL config address.
 //!
-//! A MEL0 replay is handed a target block hash and a config address, both
+//! A MEL replay is handed a target parent-chain block hash and a config address, both
 //! consensus inputs the OSP authenticates. Which Bridge to read is not handed
 //! over; it is proven out of the config contract's storage at that block, so
 //! one replay binary serves every chain:

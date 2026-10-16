@@ -77,7 +77,7 @@ impl ParentChainProofReader for RpcProofReader {
 mod tests {
     use alloy_provider::mock::Asserter;
     use alloy_rpc_client::RpcClient;
-    use mel0_chain_storage::test_utils::header_at;
+    use mel_chain_storage::test_utils::header_at;
 
     use super::*;
 
