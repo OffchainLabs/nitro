@@ -26,10 +26,10 @@ const maxEmptyBatchDelay = time.Second
 // reportPostSlack covers the delayed sequencer reading the report and the wait's poll interval.
 const reportPostSlack = 10 * time.Second
 
-var batchPosterTests = []systest.Scenario{
+func init() {
 	systest.Test(testRunBatchPosterL1SurplusMatchesBatchGas, systest.WithL1(),
 		systest.MinArbOS(params.ArbosVersion_50),
-		systest.WithNodeConfigOverride(func(c *arbnode.Config) { c.DelayedSequencer.FinalizeDistance = 1 })),
+		systest.WithNodeConfigOverride(func(c *arbnode.Config) { c.DelayedSequencer.FinalizeDistance = 1 }))
 	systest.Test(testRunBatchPosterPostsReportOnlyBatchAfterMaxEmptyBatchDelay, systest.WithL1(),
 		systest.WithNodeConfigOverride(func(c *arbnode.Config) {
 			c.DelayedSequencer.FinalizeDistance = 1
@@ -37,7 +37,7 @@ var batchPosterTests = []systest.Scenario{
 			// A short non-zero max delay posts the first batch at once.
 			c.BatchPoster.MaxDelay = time.Millisecond
 			c.BatchPoster.PollInterval = time.Hour
-		})),
+		}))
 }
 
 func testRunBatchPosterL1SurplusMatchesBatchGas(env *systest.Env) {

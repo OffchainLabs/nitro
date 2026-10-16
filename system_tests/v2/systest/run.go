@@ -44,9 +44,8 @@ var teardownAbandoned atomic.Bool
 // runs them through the weighted worker pool. Call it
 // from a single test in a package that blank-imports the test subpackages.
 //
-// Run is the sole concurrency authority — workers call t.Parallel(), scenarios
-// never do. Names appear as TestRunner/worker-N/Foo[/matrix-suffix]; a single
-// scheduled test collapses to TestRunner/Foo.
+// Run is the sole concurrency authority, and scenarios never call t.Parallel().
+// Every run reports as TestRunner/<Name>[/<cell>], whichever worker runs it.
 func Run(t *testing.T) {
 	sp := parseCLI()
 	items := schedule(sp)
@@ -90,6 +89,31 @@ func RunTestMain(m *testing.M) {
 	}
 	followerExecs.shutdown()
 	os.Exit(code)
+}
+
+// RunPackage runs every test the calling package registered, one subtest per run, in sequence, with
+// each test's own options. It's a suite's IDE entry point, so it ignores the -systest.* flags and
+// skips when CI is set.
+func RunPackage(t *testing.T) {
+	if os.Getenv("CI") != "" {
+		t.Skip("IDE entry point: covered by TestRunner on CI")
+	}
+	sp := scheduleParams{AllCategories: true, DefaultStateScheme: envDefaultScheme()}
+	runPackage(t, callerPackage(), schedule(sp), runOne)
+}
+
+func runPackage(t *testing.T, pkgPath string, items []scheduledTest, run func(*testing.T, scheduledTest)) {
+	ran := false
+	for _, item := range items {
+		if item.pkgPath != pkgPath {
+			continue
+		}
+		ran = true
+		t.Run(item.Spec.Name, func(t *testing.T) { run(t, item) })
+	}
+	if !ran {
+		t.Errorf("systest: package %s registered no tests", pkgPath)
+	}
 }
 
 // RunScenario runs every registration of scenario — each Named/matrix variant

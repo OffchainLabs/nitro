@@ -10,8 +10,8 @@ import (
 
 // WithL1() is used because Arbitrum resolves block.number to the L1
 // block number. Nothing here drives the L1; it only has to exist.
-var blockHashTests = []systest.Scenario{
-	systest.Test(testRunBlockHash, systest.WithL1()),
+func init() {
+	systest.Test(testRunBlockHash, systest.WithL1())
 }
 
 func testRunBlockHash(env *systest.Env) {

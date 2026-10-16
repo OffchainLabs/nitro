@@ -16,8 +16,8 @@ import (
 
 const blocksToMine = 300
 
-var historicalBlockHashTests = []systest.Scenario{
-	systest.Test(testRunHistoricalBlockHash, systest.MinArbOS(params.ArbosVersion_40)),
+func init() {
+	systest.Test(testRunHistoricalBlockHash, systest.MinArbOS(params.ArbosVersion_40))
 }
 
 func testRunHistoricalBlockHash(env *systest.Env) {

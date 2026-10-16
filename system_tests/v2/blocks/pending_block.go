@@ -11,9 +11,9 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-var pendingBlockTests = []systest.Scenario{
-	systest.Test(testRunPendingBlockArbBlockHashReturnsLatest),
-	systest.Test(testRunPendingBlockTimeAndNumberAdvance),
+func init() {
+	systest.Test(testRunPendingBlockArbBlockHashReturnsLatest)
+	systest.Test(testRunPendingBlockTimeAndNumberAdvance)
 }
 
 func testRunPendingBlockTimeAndNumberAdvance(env *systest.Env) {
