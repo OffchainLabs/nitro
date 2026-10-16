@@ -51,12 +51,21 @@ func TestMelStandInReplaysTheCommittedEndState(t *testing.T) {
 	preimages := daprovider.PreimagesMap{}
 	melstandin.InjectEndState(&withEndState, preimages, end)
 
-	load := func(targetBlockHash common.Hash, preimages map[common.Hash][]byte) *ArbitratorMachine {
+	type input func(*ArbitratorMachine) error
+	target := func(hash common.Hash) input {
+		return func(m *ArbitratorMachine) error { return m.SetTargetParentChainBlockHash(hash) }
+	}
+	config := func(address common.Address) input {
+		return func(m *ArbitratorMachine) error { return m.SetMelConfigAddress(address) }
+	}
+	// An input not set is absent: the machine serves all ones for it.
+	load := func(preimages map[common.Hash][]byte, inputs ...input) *ArbitratorMachine {
 		machine, err := LoadSimpleMachine(wasm, libs, true)
 		testhelpers.RequireImpl(t, err)
 		t.Cleanup(machine.Destroy)
-		testhelpers.RequireImpl(t, machine.SetTargetParentChainBlockHash(targetBlockHash))
-		testhelpers.RequireImpl(t, machine.SetMelConfigAddress(melConfig))
+		for _, set := range inputs {
+			testhelpers.RequireImpl(t, set(machine))
+		}
 		testhelpers.RequireImpl(t, machine.SetPreimageResolver(func(ty arbutil.PreimageType, hash common.Hash) ([]byte, error) {
 			if preimage, ok := preimages[hash]; ok && ty == arbutil.Keccak256PreimageType {
 				return preimage, nil
@@ -71,7 +80,7 @@ func TestMelStandInReplaysTheCommittedEndState(t *testing.T) {
 		}
 	}
 
-	machine := load(withEndState, preimages[arbutil.Keccak256PreimageType])
+	machine := load(preimages[arbutil.Keccak256PreimageType], target(withEndState), config(melConfig))
 	run(machine)
 	if machine.IsErrored() {
 		t.Fatal("machine errored on the injected end state")
@@ -86,12 +95,32 @@ func TestMelStandInReplaysTheCommittedEndState(t *testing.T) {
 	shortHash := crypto.Keccak256Hash(short)
 	shortPayload := melstandin.Payload{TargetParentChainBlockHash: targetBlockHash, EndGlobalStateHash: shortHash}.Bytes()
 	shortPayloadHash := crypto.Keccak256Hash(shortPayload)
-	trapped := load(shortPayloadHash, map[common.Hash][]byte{shortPayloadHash: shortPayload, shortHash: short})
+	trapped := load(map[common.Hash][]byte{shortPayloadHash: shortPayload, shortHash: short}, target(shortPayloadHash), config(melConfig))
 	run(trapped)
 	if !trapped.IsErrored() {
 		t.Fatal("a malformed end global state validated")
 	}
 	if got := trapped.GetGlobalState(); got != (validator.GoGlobalState{}) {
 		t.Fatalf("a malformed end global state wrote %v", got)
+	}
+
+	// A parent-chain input the host never set, or a zero config address, must trap
+	// before the guest writes anything.
+	for _, tc := range []struct {
+		name   string
+		inputs []input
+	}{
+		{"absent MEL config address", []input{target(withEndState)}},
+		{"zero MEL config address", []input{target(withEndState), config(common.Address{})}},
+		{"absent target parent-chain block hash", []input{config(melConfig)}},
+	} {
+		unset := load(preimages[arbutil.Keccak256PreimageType], tc.inputs...)
+		run(unset)
+		if !unset.IsErrored() {
+			t.Fatalf("%s: validated", tc.name)
+		}
+		if got := unset.GetGlobalState(); got != (validator.GoGlobalState{}) {
+			t.Fatalf("%s: wrote %v", tc.name, got)
+		}
 	}
 }
