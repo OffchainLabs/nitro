@@ -16,10 +16,12 @@ import (
 	ethereum "github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/txpool"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm/program"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/node"
+	"github.com/ethereum/go-ethereum/rpc"
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
@@ -101,6 +103,113 @@ func (c *ChainHandle) EstimateGas(msg ethereum.CallMsg) uint64 {
 	gas, err := c.Client.EstimateGas(c.e.Ctx, msg)
 	c.e.Require(err, "%s EstimateGas", c.name)
 	return gas
+}
+
+func (c *ChainHandle) BlockNumber() uint64 {
+	c.e.t.Helper()
+	n, err := c.Client.BlockNumber(c.e.Ctx)
+	c.e.Require(err, "%s BlockNumber", c.name)
+	return n
+}
+
+// CallOpts returns call options under the scenario's context, so a call ends with the scenario.
+func (c *ChainHandle) CallOpts() *bind.CallOpts {
+	return &bind.CallOpts{Context: c.e.Ctx}
+}
+
+// Send sends a prepared tx and requires it to succeed.
+func (c *ChainHandle) Send(tx *types.Transaction) *types.Receipt {
+	c.e.t.Helper()
+	c.e.Require(c.Client.SendTransaction(c.e.Ctx, tx), "%s send tx", c.name)
+	return c.Succeeds(tx, nil)
+}
+
+// SendAll sends every tx, then requires each to succeed.
+func (c *ChainHandle) SendAll(txs []*types.Transaction) []*types.Receipt {
+	c.e.t.Helper()
+	for _, tx := range txs {
+		c.e.Require(c.Client.SendTransaction(c.e.Ctx, tx), "%s send tx", c.name)
+	}
+	receipts := make([]*types.Receipt, 0, len(txs))
+	for _, tx := range txs {
+		receipts = append(receipts, c.Succeeds(tx, nil))
+	}
+	return receipts
+}
+
+// TrySend sends tx and returns the node's answer without waiting for inclusion.
+// When the node refuses tx, TrySend rolls the sender's next nonce in Info back to
+// tx's nonce, unless a later send already took the next one or tx may still land.
+func (c *ChainHandle) TrySend(tx *types.Transaction) error {
+	err := c.Client.SendTransaction(c.e.Ctx, tx)
+	var answered rpc.Error
+	if errors.As(err, &answered) && !mayStillLand(err) {
+		c.rollBackNonce(tx)
+	}
+	return err
+}
+
+// mayStillLand reports whether a node's answer to a send leaves tx able to land:
+// the sequencer's queue timed out, or the tx pool already holds tx.
+func mayStillLand(err error) bool {
+	msg := err.Error()
+	return msg == context.DeadlineExceeded.Error() || msg == txpool.ErrAlreadyKnown.Error()
+}
+
+func (c *ChainHandle) rollBackNonce(tx *types.Transaction) {
+	sender, err := types.Sender(c.Info.Signer, tx)
+	if err != nil {
+		return
+	}
+	for _, account := range c.Info.CopyAccounts() {
+		if account.Address == sender {
+			account.Nonce.CompareAndSwap(tx.Nonce()+1, tx.Nonce())
+			return
+		}
+	}
+}
+
+// Succeeds requires a sent tx to succeed and returns its receipt. err is the
+// send's error, so a binding call's two results pass straight in, as in
+// env.L2.Succeeds(owner.SetL1PricePerUnit(&opts, price)). A tx sent another way passes nil.
+func (c *ChainHandle) Succeeds(tx *types.Transaction, err error) *types.Receipt {
+	c.e.t.Helper()
+	c.requireSent(tx, err)
+	receipt, err := ensureTxSucceededWithin(c.e.Ctx, c.Client, tx, DefaultTxWaitTimeout)
+	c.e.Require(err, "%s Succeeds", c.name)
+	return receipt
+}
+
+// Reverts requires a sent tx to be mined and revert, with err as in Succeeds.
+func (c *ChainHandle) Reverts(tx *types.Transaction, err error) *types.Receipt {
+	c.e.t.Helper()
+	c.requireSent(tx, err)
+	receipt, err := waitForTxWithTimeout(c.e.Ctx, c.Client, tx.Hash(), DefaultTxWaitTimeout)
+	c.e.Require(err, "%s Reverts wait tx %s", c.name, tx.Hash())
+	c.e.Equal(types.ReceiptStatusFailed, receipt.Status, "%s transaction %s unexpectedly succeeded", c.name, tx.Hash())
+	return receipt
+}
+
+func (c *ChainHandle) requireSent(tx *types.Transaction, err error) {
+	c.e.t.Helper()
+	c.e.Require(err, "%s send tx", c.name)
+	c.e.NotNil(tx, "%s: no tx to wait for", c.name)
+}
+
+// Chain is a chain handle that Bind binds a contract on. Its method is unexported
+// so that only the harness's handles satisfy it.
+type Chain interface{ chain() *ChainHandle }
+
+func (c *ChainHandle) chain() *ChainHandle { return c }
+
+// Bind binds a generated contract at addr on chain, failing the scenario on
+// error, as in systest.Bind(env.L2, precompilesgen.NewArbOwner, types.ArbOwnerAddress).
+func Bind[T any](chain Chain, newContract func(common.Address, bind.ContractBackend) (*T, error), addr common.Address) *T {
+	c := chain.chain()
+	c.e.t.Helper()
+	contract, err := newContract(addr, c.Client)
+	c.e.Require(err, "%s bind %T at %v", c.name, contract, addr)
+	return contract
 }
 
 // EnsureTxSucceeded polls until tx is included on this chain, up to

@@ -5,14 +5,17 @@ package systest
 
 import (
 	"context"
+	"errors"
 	"math/big"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/core/txpool"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/node"
@@ -29,6 +32,7 @@ type stubEthAPI struct {
 	head     uint64
 	nonce    hexutil.Uint64
 	sends    int
+	refuse   error
 	receipts map[common.Hash]*types.Receipt
 }
 
@@ -70,9 +74,19 @@ func (s *stubEthAPI) SendRawTransaction(ctx context.Context, input hexutil.Bytes
 	}
 	s.mu.Lock()
 	s.sends++
+	refuse := s.refuse
 	s.mu.Unlock()
+	if refuse != nil {
+		return refuse
+	}
 	s.mint(tx.Hash(), types.ReceiptStatusSuccessful)
 	return nil
+}
+
+func (s *stubEthAPI) BlockNumber() hexutil.Uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return hexutil.Uint64(s.head)
 }
 
 func (s *stubEthAPI) GetTransactionCount(ctx context.Context, addr common.Address, blk rpc.BlockNumberOrHash) (hexutil.Uint64, error) {
@@ -196,5 +210,190 @@ func TestRestartRejectsInMemoryDatabases(t *testing.T) {
 	}
 	if err := h.restartable(); err == nil || !strings.Contains(err.Error(), "in-memory") {
 		t.Fatalf("restartable = %v, want the in-memory error", err)
+	}
+}
+
+// failuresOf runs fn with h on a recording env and returns the failures fn reported.
+func failuresOf(h *ChainHandle, fn func()) []string {
+	tb := &recordingT{}
+	saved := h.e
+	h.e = newEnv(tb, context.Background(), Spec{})
+	defer func() { h.e = saved }()
+	runIsolated(fn)
+	return tb.errors
+}
+
+func faucetNonce(h *ChainHandle) uint64 {
+	return h.Info.GetInfoWithPrivKey("Faucet").Nonce.Load()
+}
+
+func transferTx(h *ChainHandle) *types.Transaction {
+	return h.Info.PrepareTx("Faucet", "Faucet", h.Info.TransferGas, common.Big1, nil)
+}
+
+func TestHandleBlockNumber(t *testing.T) {
+	h := newStubHandle(t, &stubEthAPI{head: 9})
+	if got := h.BlockNumber(); got != 9 {
+		t.Fatalf("block number = %d, want 9", got)
+	}
+}
+
+func TestHandleCallOptsUseScenarioContext(t *testing.T) {
+	h := newStubHandle(t, &stubEthAPI{})
+	if got := h.CallOpts().Context; got != h.e.Ctx {
+		t.Fatalf("call opts context = %v, want the scenario's", got)
+	}
+}
+
+func TestHandleSend(t *testing.T) {
+	api := &stubEthAPI{}
+	h := newStubHandle(t, api)
+	tx := transferTx(h)
+	if got := h.Send(tx).TxHash; got != tx.Hash() || api.sends != 1 {
+		t.Fatalf("receipt hash = %s, sends = %d, want %s, 1", got, api.sends, tx.Hash())
+	}
+}
+
+func TestHandleSendFailsOnRefusal(t *testing.T) {
+	api := &stubEthAPI{refuse: errors.New("nonce too low")}
+	h := newStubHandle(t, api)
+	tx := transferTx(h)
+	if errs := failuresOf(h, func() { h.Send(tx) }); len(errs) != 1 || !strings.Contains(errs[0], "nonce too low") {
+		t.Fatalf("failures = %q, want the refusal", errs)
+	}
+}
+
+func TestHandleSendAll(t *testing.T) {
+	api := &stubEthAPI{}
+	h := newStubHandle(t, api)
+	txs := []*types.Transaction{
+		transferTx(h),
+		transferTx(h),
+	}
+	receipts := h.SendAll(txs)
+	if len(receipts) != 2 || api.sends != 2 {
+		t.Fatalf("receipts = %d, sends = %d, want 2, 2", len(receipts), api.sends)
+	}
+	for i, r := range receipts {
+		if r.TxHash != txs[i].Hash() {
+			t.Fatalf("receipt %d hash = %s, want %s", i, r.TxHash, txs[i].Hash())
+		}
+	}
+}
+
+func TestHandleTrySendRollsBackNonceOnRefusal(t *testing.T) {
+	api := &stubEthAPI{refuse: errors.New("nonce too low")}
+	h := newStubHandle(t, api)
+	tx := transferTx(h)
+	if err := h.TrySend(tx); err == nil || !strings.Contains(err.Error(), "nonce too low") {
+		t.Fatalf("TrySend = %v, want the refusal", err)
+	}
+	if got := faucetNonce(h); got != tx.Nonce() {
+		t.Fatalf("next nonce = %d, want %d", got, tx.Nonce())
+	}
+}
+
+func TestHandleTrySendKeepsLaterNonce(t *testing.T) {
+	api := &stubEthAPI{refuse: errors.New("nonce too low")}
+	h := newStubHandle(t, api)
+	tx := transferTx(h)
+	transferTx(h)
+	if err := h.TrySend(tx); err == nil {
+		t.Fatal("TrySend succeeded, want the refusal")
+	}
+	if got := faucetNonce(h); got != tx.Nonce()+2 {
+		t.Fatalf("next nonce = %d, want %d", got, tx.Nonce()+2)
+	}
+}
+
+func TestHandleTrySendKeepsNonceWhenTxMayStillLand(t *testing.T) {
+	for _, answer := range []error{context.DeadlineExceeded, txpool.ErrAlreadyKnown} {
+		h := newStubHandle(t, &stubEthAPI{refuse: answer})
+		tx := transferTx(h)
+		if err := h.TrySend(tx); err == nil {
+			t.Fatalf("TrySend succeeded, want %q", answer)
+		}
+		if got := faucetNonce(h); got != tx.Nonce()+1 {
+			t.Fatalf("after %q, next nonce = %d, want %d", answer, got, tx.Nonce()+1)
+		}
+	}
+}
+
+func TestHandleTrySendKeepsNonceWhenContextEnds(t *testing.T) {
+	h := newStubHandle(t, &stubEthAPI{})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	h.e = newEnv(t, ctx, Spec{})
+	tx := transferTx(h)
+	if err := h.TrySend(tx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("TrySend = %v, want context.Canceled", err)
+	}
+	if got := faucetNonce(h); got != tx.Nonce()+1 {
+		t.Fatalf("next nonce = %d, want %d", got, tx.Nonce()+1)
+	}
+}
+
+func TestHandleSucceeds(t *testing.T) {
+	api := &stubEthAPI{}
+	h := newStubHandle(t, api)
+	tx := transferTx(h)
+	api.mint(tx.Hash(), types.ReceiptStatusSuccessful)
+	if got := h.Succeeds(tx, nil).TxHash; got != tx.Hash() {
+		t.Fatalf("receipt hash = %s, want %s", got, tx.Hash())
+	}
+
+	reverted := transferTx(h)
+	api.mint(reverted.Hash(), types.ReceiptStatusFailed)
+	for name, fn := range map[string]func(){
+		"send error": func() { h.Succeeds(tx, errors.New("send failed")) },
+		"nil tx":     func() { h.Succeeds(nil, nil) },
+		"reverted":   func() { h.Succeeds(reverted, nil) },
+	} {
+		if errs := failuresOf(h, fn); len(errs) != 1 {
+			t.Fatalf("%s: failures = %q, want 1", name, errs)
+		}
+	}
+}
+
+func TestHandleReverts(t *testing.T) {
+	api := &stubEthAPI{}
+	h := newStubHandle(t, api)
+	tx := transferTx(h)
+	api.mint(tx.Hash(), types.ReceiptStatusFailed)
+	if got := h.Reverts(tx, nil).Status; got != types.ReceiptStatusFailed {
+		t.Fatalf("status = %d, want failed", got)
+	}
+
+	succeeded := transferTx(h)
+	api.mint(succeeded.Hash(), types.ReceiptStatusSuccessful)
+	for name, fn := range map[string]func(){
+		"send error": func() { h.Reverts(tx, errors.New("send failed")) },
+		"nil tx":     func() { h.Reverts(nil, nil) },
+		"succeeded":  func() { h.Reverts(succeeded, nil) },
+	} {
+		if errs := failuresOf(h, fn); len(errs) != 1 {
+			t.Fatalf("%s: failures = %q, want 1", name, errs)
+		}
+	}
+}
+
+func TestBind(t *testing.T) {
+	h := newStubHandle(t, &stubEthAPI{})
+	addr := common.HexToAddress("0x64")
+	var gotAddr common.Address
+	var gotBackend bind.ContractBackend
+	contract := Bind(h, func(a common.Address, b bind.ContractBackend) (*int, error) {
+		gotAddr, gotBackend = a, b
+		return new(int), nil
+	}, addr)
+	if contract == nil || gotAddr != addr || gotBackend != bind.ContractBackend(h.Client) {
+		t.Fatalf("Bind = %v with address %v and backend %v, want a contract at %v on the handle's client", contract, gotAddr, gotBackend, addr)
+	}
+
+	errs := failuresOf(h, func() {
+		Bind(h, func(common.Address, bind.ContractBackend) (*int, error) { return nil, errors.New("no ABI") }, addr)
+	})
+	if len(errs) != 1 || !strings.Contains(errs[0], "no ABI") {
+		t.Fatalf("failures = %q, want the constructor's error", errs)
 	}
 }
