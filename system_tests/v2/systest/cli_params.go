@@ -50,7 +50,7 @@ func registerFlags(fs *flag.FlagSet) cliFlags {
 
 		followerExec: fs.String("systest.follower-exec", "", "path to an arb-reth binary. Eligible tests run their follower's execution on arb-reth, with per-block parity checks. "+
 			"A test with a parent chain and no follower gains such a follower and weighs 3 instead of 2. Tests run without it when they are L2-only, change the genesis (including any set ArbOS version or ArbOS matrix, from the test or a flag), "+
-			"use WithStakingValidation, declare more than one follower or a follower with options, or opt out with WithoutExternalFollower. The runner logs the reason"),
+			"declare more than one follower or a follower with options, or opt out with WithoutExternalFollower. The runner logs the reason"),
 
 		flaky: fs.Bool("systest.flaky", false, "run only quarantined tests (name contains Flaky), which are skipped otherwise"),
 
@@ -201,22 +201,13 @@ func nodesColumn(it scheduledTest) string {
 	if it.Spec.Topology != TopologyL2Only {
 		nodes = append(nodes, "l1")
 	}
-	var seqRoles []string
-	if it.Spec.Validate {
-		seqRoles = append(seqRoles, "validates")
-	}
-	nodes = append(nodes, "seq"+roleSuffix(seqRoles))
-	for _, fp := range followersFor(it.Spec, it.overrides.Followers) {
+	nodes = append(nodes, "seq"+roleSuffix(validationRoles(it.overrides.Sequencer)))
+	for _, fp := range followersFor(it.overrides) {
 		var roles []string
-		switch {
-		case it.Spec.FollowerExec != "":
+		if it.Spec.FollowerExec != "" {
 			roles = append(roles, "external")
-		case it.Spec.Topology == TopologyStakingValidation:
-			roles = append(roles, "stakes")
-		default:
-			if fp.spec.validates {
-				roles = append(roles, "validates")
-			}
+		} else {
+			roles = validationRoles(fp.spec)
 			if fp.spec.sequences {
 				roles = append(roles, "sequences")
 			}
@@ -227,6 +218,18 @@ func nodesColumn(it scheduledTest) string {
 		nodes = append(nodes, "follower"+roleSuffix(roles))
 	}
 	return strings.Join(nodes, " ")
+}
+
+// validationRoles prints a staking node as stakes alone, because Stakes implies
+// Validates.
+func validationRoles(s nodeSpec) []string {
+	switch {
+	case s.stakes:
+		return []string{"stakes"}
+	case s.validates:
+		return []string{"validates"}
+	}
+	return nil
 }
 
 func roleSuffix(roles []string) string {

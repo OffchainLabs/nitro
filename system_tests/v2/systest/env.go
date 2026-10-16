@@ -51,10 +51,11 @@ type Env struct {
 	// WithoutChainOwner.
 	L2 *L2Handle
 	// L2Followers are the follower handles. Empty unless
-	// TopologyMultiNode or TopologyStakingValidation.
+	// TopologyMultiNode.
 	L2Followers []*L2Handle
 	// L1 is the parent chain handle. Nil for TopologyL2Only scenarios. L1.Info
-	// has funded Faucet, RollupOwner, Sequencer, Validator, and User accounts.
+	// has funded Faucet, RollupOwner, Sequencer, Validator, and User accounts,
+	// plus Validator2 and on for further staking nodes and Safe owners.
 	L1 *L1Handle
 	// Spec holds the settings this run uses. Its ArbOSVersion and DBEngine are None
 	// unless the test, a flag, or a matrix cell sets them, and None means the default.
@@ -290,7 +291,7 @@ func (e *Env) WaitForFollowersSync() {
 // requireFollower fails the scenario if it has no follower node.
 func (e *Env) requireFollower() {
 	e.t.Helper()
-	e.NotEmpty(e.L2Followers, "follower helper called on a scenario without followers; register it with systest.WithFollower() or systest.WithStakingValidation()")
+	e.NotEmpty(e.L2Followers, "follower helper called on a scenario without followers; register it with systest.WithFollower()")
 }
 
 // waitFollowersSynced blocks until every follower executes the sequencer's
