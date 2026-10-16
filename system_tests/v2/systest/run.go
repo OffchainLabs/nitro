@@ -44,9 +44,8 @@ var teardownAbandoned atomic.Bool
 // runs them through the weighted worker pool. Call it
 // from a single test in a package that blank-imports the test subpackages.
 //
-// Run is the sole concurrency authority — workers call t.Parallel(), scenarios
-// never do. Names appear as TestRunner/worker-N/Foo[/matrix-suffix]; a single
-// scheduled test collapses to TestRunner/Foo.
+// Run is the sole concurrency authority, and scenarios never call t.Parallel().
+// Every run reports as TestRunner/<Name>[/<cell>], whichever worker runs it.
 func Run(t *testing.T) {
 	sp := parseCLI()
 	items := schedule(sp)

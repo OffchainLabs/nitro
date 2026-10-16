@@ -65,8 +65,7 @@ type Env struct {
 	running atomic.Int64
 	// asyncMu guards writes to T, the groups slice, and cleanups. dead flips
 	// true after Wait returns; later writes are dropped so a leaked goroutine
-	// can't hit a finished subtest (which panics the test binary in the
-	// worker-pool model).
+	// can't hit a finished subtest, which panics the test binary.
 	asyncMu sync.Mutex
 	dead    bool
 	// abandoned flips true when the runner stops waiting for teardown, just
