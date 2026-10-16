@@ -282,7 +282,7 @@ func (e *Env) StateScheme() StateScheme {
 // fails the scenario when no node validates.
 func (e *Env) ValidatorKind() ValidatorKind {
 	e.t.Helper()
-	e.True(e.Spec.validator.IsSome(), "ValidatorKind called on a run where no node validates; register it with systest.WithValidation() or systest.FollowerValidates()")
+	e.True(e.Spec.validator.IsSome(), "ValidatorKind called on a run where no node validates; give a node systest.Validates()")
 	return e.Spec.validator.Unwrap()
 }
 
@@ -302,7 +302,7 @@ func (e *Env) WaitForFollowersSync() {
 // requireFollower fails the scenario if it has no follower node.
 func (e *Env) requireFollower() {
 	e.t.Helper()
-	e.NotEmpty(e.L2Followers, "follower helper called on a scenario without followers; register it with systest.WithMultiNode() or systest.WithStakingValidation()")
+	e.NotEmpty(e.L2Followers, "follower helper called on a scenario without followers; register it with systest.WithFollower() or systest.WithStakingValidation()")
 }
 
 // waitFollowersSynced blocks until every follower executes the sequencer's

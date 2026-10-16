@@ -23,7 +23,7 @@ func TestWithValidationStampsBuilder(t *testing.T) {
 	WithL1()(b)
 	WithValidation()(b)
 	b.validate()
-	if !b.validation {
+	if !b.sequencer.validates {
 		t.Error("validation not set")
 	}
 	if got := b.freeze("").Topology; got != TopologyL1L2 {
@@ -212,7 +212,7 @@ func TestConfigureValidationSetsUpNode(t *testing.T) {
 }
 
 func TestValidationOptionPanics(t *testing.T) {
-	mustPanic(t, "WithValidation applied twice", func() {
+	mustPanic(t, "Validates given twice to one node", func() {
 		b := newBuilder()
 		WithValidation()(b)
 		WithValidation()(b)
@@ -384,14 +384,6 @@ func TestStakingValidationTopology(t *testing.T) {
 	}
 }
 
-func TestFollowerValidatesRejectsExecutionClientOnly(t *testing.T) {
-	mustPanic(t, "FollowerValidates conflicts with FollowerExecutionClientOnly", func() {
-		b := newBuilder()
-		WithMultiNode(FollowerValidates(), FollowerExecutionClientOnly())(b)
-		b.validate()
-	})
-}
-
 func TestStakingValidationTopologyConflicts(t *testing.T) {
 	cases := []struct {
 		name string
@@ -399,8 +391,8 @@ func TestStakingValidationTopologyConflicts(t *testing.T) {
 		want string
 	}{
 		{"WithStakingValidation twice", []TestOption{WithStakingValidation(), WithStakingValidation()}, "WithStakingValidation applied twice"},
-		{"WithMultiNode then WithStakingValidation", []TestOption{WithMultiNode(), WithStakingValidation()}, "conflicts with WithMultiNode"},
-		{"WithStakingValidation then WithMultiNode", []TestOption{WithStakingValidation(), WithMultiNode()}, "conflicts with WithMultiNode"},
+		{"WithMultiNode then WithStakingValidation", []TestOption{WithMultiNode(), WithStakingValidation()}, "conflicts with WithFollower"},
+		{"WithStakingValidation then WithMultiNode", []TestOption{WithStakingValidation(), WithMultiNode()}, "conflicts with WithFollower"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

@@ -491,18 +491,10 @@ func RequireL1Fork(fork forks.Fork) TestOption {
 	return func(b *builder) { b.requiredL1Fork = containers.Some(fork) }
 }
 
-// WithMultiNode builds an L1 + sequencer L2 plus a follower L2 syncing
-// via L1 (env.Followers()), configured by opts. Each call adds another follower,
-// in env.L2Followers order.
+// WithMultiNode adds a follower configured by opts, the same as WithL1() plus
+// WithFollower(opts...).
 func WithMultiNode(opts ...FollowerOption) TestOption {
-	return func(b *builder) {
-		b.l1 = true
-		var f followerSpec
-		for _, o := range opts {
-			o(&f)
-		}
-		b.followers = append(b.followers, f)
-	}
+	return Compose(WithL1(), WithFollower(opts...))
 }
 
 // WithL3 builds an L3 sequencer (env.L3) whose parent chain is the L2, and funds
@@ -523,7 +515,7 @@ func WithL3() TestOption {
 // batches on the L2. Only the Follower*Config options apply. Requires WithL3.
 func WithL3Follower(opts ...FollowerOption) TestOption {
 	return func(b *builder) {
-		var f followerSpec
+		var f nodeSpec
 		for _, o := range opts {
 			o(&f)
 		}
@@ -531,70 +523,37 @@ func WithL3Follower(opts ...FollowerOption) TestOption {
 	}
 }
 
-// FollowerOption configures one WithMultiNode or WithL3Follower follower. Its
-// config mutators run after the harness's follower defaults.
-type FollowerOption func(*followerSpec)
-
-// followerSpec is one WithMultiNode or WithL3Follower follower.
-type followerSpec struct {
-	node  []func(*arbnode.Config, *Env)
-	exec  []func(*gethexec.Config, *Env)
-	stack []func(*node.Config, *Env)
-
-	execClientOnly bool
-	validates      bool
-	sequences      bool
-}
-
-func (f followerSpec) customized() bool {
-	return len(f.node)+len(f.exec)+len(f.stack) > 0 || f.execClientOnly || f.validates || f.sequences
-}
+// FollowerOption is NodeOption under its older name.
+type FollowerOption = NodeOption
 
 // FollowerNodeConfig mutates this follower's consensus config. The Env holds the built
 // L1, the sequencer, and earlier followers, whose endpoints exist only after build.
 func FollowerNodeConfig(f func(*arbnode.Config, *Env)) FollowerOption {
-	return func(s *followerSpec) { s.node = append(s.node, f) }
+	return func(s *nodeSpec) { s.node = append(s.node, f) }
 }
 
 // FollowerExecConfig mutates this follower's execution config. Its Env is FollowerNodeConfig's.
 func FollowerExecConfig(f func(*gethexec.Config, *Env)) FollowerOption {
-	return func(s *followerSpec) { s.exec = append(s.exec, f) }
+	return func(s *nodeSpec) { s.exec = append(s.exec, f) }
 }
 
 // FollowerStackConfig mutates this follower's geth stack config. Its Env is FollowerNodeConfig's.
 func FollowerStackConfig(f func(*node.Config, *Env)) FollowerOption {
-	return func(s *followerSpec) { s.stack = append(s.stack, f) }
+	return func(s *nodeSpec) { s.stack = append(s.stack, f) }
 }
 
-// FollowerExecutionClientOnly connects this follower's consensus to its execution
-// node through the plain ExecutionClient interface, with no recorder or sequencer.
-func FollowerExecutionClientOnly() FollowerOption {
-	return func(s *followerSpec) { s.execClientOnly = true }
-}
+// FollowerExecutionClientOnly is ExecutionClientOnly under its older name.
+func FollowerExecutionClientOnly() FollowerOption { return ExecutionClientOnly() }
 
-// FollowerSequences makes this follower a second sequencer, built from
-// arbnode.ConfigDefaultL1Test with its batch poster off.
-func FollowerSequences() FollowerOption {
-	return func(s *followerSpec) { s.sequences = true }
-}
+// FollowerSequences is Sequences under its older name.
+func FollowerSequences() FollowerOption { return Sequences() }
 
-// FollowerValidates runs block validation on this follower. WithValidation
-// validates on the sequencer only.
-func FollowerValidates() FollowerOption {
-	return func(s *followerSpec) { s.validates = true }
-}
+// FollowerValidates is Validates under its older name.
+func FollowerValidates() FollowerOption { return Validates() }
 
-// WithValidation enables block validation for this test, with JIT unless
-// WithValidator or MatrixValidator picks another validator. Adds the parent
-// chain. Validation runs after the scenario returns.
-func WithValidation() TestOption {
-	return func(b *builder) {
-		if b.validation {
-			panic("systest: WithValidation applied twice")
-		}
-		b.validation = true
-	}
-}
+// WithValidation runs a block validator on the sequencer, the same as
+// WithSequencer(Validates()).
+func WithValidation() TestOption { return WithSequencer(Validates()) }
 
 // WithValidator declares the validator every validating node in this test runs. Panics
 // unless the test validates, if applied twice, or if combined with MatrixValidator.
@@ -626,14 +585,14 @@ func WithChainTipBlockRecorder() TestOption {
 
 // WithStakingValidation builds an L1 + sequencer L2 plus a follower L2 (env.L2Followers) that
 // runs block validation and a staker. Requires wasm machines. Panics if combined
-// with WithMultiNode.
+// with WithFollower or WithMultiNode, because it builds its own follower.
 func WithStakingValidation() TestOption {
 	return func(b *builder) {
 		if b.staking {
 			panic("systest: WithStakingValidation applied twice")
 		}
 		b.staking = true
-		b.followers = append(b.followers, followerSpec{validates: true})
+		b.followers = append(b.followers, nodeSpec{validates: true})
 		b.postHooks = append(b.postHooks, verifyStaked)
 	}
 }
