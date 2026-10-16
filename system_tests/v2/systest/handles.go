@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	ethereum "github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/txpool"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm/program"
@@ -142,21 +144,25 @@ func (c *ChainHandle) SendAll(txs []*types.Transaction) []*types.Receipt {
 
 // TrySend sends tx and returns the node's answer without waiting for inclusion.
 // When the node refuses tx, TrySend gives tx's nonce back to the sender in Info,
-// unless a later tx already took the next nonce or tx may still land.
+// unless a later tx already took the next nonce or the refusal leaves that nonce in use.
 func (c *ChainHandle) TrySend(tx *types.Transaction) error {
 	err := c.Client.SendTransaction(c.e.Ctx, tx)
 	var answered rpc.Error
-	if errors.As(err, &answered) && !mayStillLand(err) {
+	if errors.As(err, &answered) && !nonceStillInUse(err) {
 		c.rollBackNonce(tx)
 	}
 	return err
 }
 
-// mayStillLand reports whether tx can still land after the node refused it,
-// because the sequencer's queue timed out or the tx pool already holds tx.
-func mayStillLand(err error) bool {
-	msg := err.Error()
-	return msg == context.DeadlineExceeded.Error() || msg == txpool.ErrAlreadyKnown.Error()
+// nonceStillInUse reports whether a node's refusal leaves tx's nonce taken, by tx
+// itself after a queue timeout or as a pooled duplicate, or by another tx.
+func nonceStillInUse(err error) bool {
+	for _, inUse := range []error{context.DeadlineExceeded, txpool.ErrAlreadyKnown, core.ErrNonceTooLow, txpool.ErrReplaceUnderpriced} {
+		if strings.Contains(err.Error(), inUse.Error()) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *ChainHandle) rollBackNonce(tx *types.Transaction) {

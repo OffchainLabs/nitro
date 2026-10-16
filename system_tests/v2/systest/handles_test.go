@@ -6,6 +6,7 @@ package systest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/big"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/txpool"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
@@ -282,10 +284,10 @@ func TestHandleSendAll(t *testing.T) {
 }
 
 func TestHandleTrySendRollsBackNonceOnRefusal(t *testing.T) {
-	api := &stubEthAPI{refuse: errors.New("nonce too low")}
+	api := &stubEthAPI{refuse: core.ErrInsufficientFunds}
 	h := newStubHandle(t, api)
 	tx := transferTx(h)
-	if err := h.TrySend(tx); err == nil || !strings.Contains(err.Error(), "nonce too low") {
+	if err := h.TrySend(tx); err == nil || !strings.Contains(err.Error(), core.ErrInsufficientFunds.Error()) {
 		t.Fatalf("TrySend = %v, want the refusal", err)
 	}
 	if got := faucetNonce(h); got != tx.Nonce() {
@@ -294,7 +296,7 @@ func TestHandleTrySendRollsBackNonceOnRefusal(t *testing.T) {
 }
 
 func TestHandleTrySendKeepsLaterNonce(t *testing.T) {
-	api := &stubEthAPI{refuse: errors.New("nonce too low")}
+	api := &stubEthAPI{refuse: core.ErrInsufficientFunds}
 	h := newStubHandle(t, api)
 	tx := transferTx(h)
 	transferTx(h)
@@ -306,8 +308,13 @@ func TestHandleTrySendKeepsLaterNonce(t *testing.T) {
 	}
 }
 
-func TestHandleTrySendKeepsNonceWhenTxMayStillLand(t *testing.T) {
-	for _, answer := range []error{context.DeadlineExceeded, txpool.ErrAlreadyKnown} {
+func TestHandleTrySendKeepsNonceStillInUse(t *testing.T) {
+	for _, answer := range []error{
+		context.DeadlineExceeded,
+		txpool.ErrAlreadyKnown,
+		fmt.Errorf("%w: next nonce 3, tx nonce 1", core.ErrNonceTooLow),
+		txpool.ErrReplaceUnderpriced,
+	} {
 		h := newStubHandle(t, &stubEthAPI{refuse: answer})
 		tx := transferTx(h)
 		if err := h.TrySend(tx); err == nil {
