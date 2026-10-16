@@ -92,6 +92,31 @@ func RunTestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+// RunPackage runs every test the calling package registered, one subtest per run, in sequence, with
+// each test's own options. It's a suite's IDE entry point, so it ignores the -systest.* flags and
+// skips when CI is set.
+func RunPackage(t *testing.T) {
+	if os.Getenv("CI") != "" {
+		t.Skip("IDE entry point: covered by TestRunner on CI")
+	}
+	sp := scheduleParams{AllCategories: true, DefaultStateScheme: envDefaultScheme()}
+	runPackage(t, callerPackage(), schedule(sp), runOne)
+}
+
+func runPackage(t *testing.T, pkgPath string, items []scheduledTest, run func(*testing.T, scheduledTest)) {
+	ran := false
+	for _, item := range items {
+		if item.pkgPath != pkgPath {
+			continue
+		}
+		ran = true
+		t.Run(item.Spec.Name, func(t *testing.T) { run(t, item) })
+	}
+	if !ran {
+		t.Errorf("systest: package %s registered no tests", pkgPath)
+	}
+}
+
 // RunScenario runs every registration of scenario — each Named/matrix variant
 // the func was registered under, with its own options.
 func RunScenario(t *testing.T, scenario Scenario) {
