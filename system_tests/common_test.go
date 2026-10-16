@@ -532,6 +532,12 @@ func devTestChainConfig() *params.ChainConfig {
 	return chainConfig
 }
 
+func devTestAnyTrustChainConfig() *params.ChainConfig {
+	chainConfig := chaininfo.ArbitrumDevTestAnyTrustChainConfig()
+	chainConfig.ArbitrumChainParams.InitialArbOSVersion = params.MaxDebugArbosVersionSupported
+	return chainConfig
+}
+
 func (b *NodeBuilder) WithArbOSVersion(arbosVersion uint64) *NodeBuilder {
 	newChainConfig := *b.chainConfig
 	newChainConfig.ArbitrumChainParams.InitialArbOSVersion = arbosVersion
@@ -2622,7 +2628,7 @@ func setupConfigWithAnyTrust(
 	switch daModeString {
 	case "files":
 		enableFileStorage = true
-		chainConfig = chaininfo.ArbitrumDevTestAnyTrustChainConfig()
+		chainConfig = devTestAnyTrustChainConfig()
 	case "onchain":
 		enableAnyTrust = false
 	case "referenceda":
