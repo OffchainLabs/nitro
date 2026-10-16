@@ -17,7 +17,7 @@ import (
 
 func init() {
 	systest.Test(testRunBlockValidatorSimple, systest.WithL1(), systest.WithSequencer(systest.Validates()), systest.MatrixValidatorKind(systest.ValidatorJIT, systest.ValidatorArbitrator))
-	systest.Test(testRunStakingValidation, systest.WithStakingValidation())
+	systest.Test(testRunStakingValidation, systest.WithFollower(systest.Stakes()))
 	systest.Test(testRunFollowerValidates, systest.WithL1(), systest.WithFollower(systest.Validates()))
 }
 

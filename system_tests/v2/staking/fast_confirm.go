@@ -12,11 +12,18 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
+var staker = systest.WithFollower(systest.Stakes())
+
+// resolver confirms assertions without posting its own, so the Safe's second owner has a node.
+var resolver = systest.WithFollower(systest.Stakes(), systest.Config(func(c *systest.NodeConfig, _ *systest.Env) {
+	c.Node.Staker.Strategy = "ResolveNodes"
+}))
+
 func init() {
-	systest.Test(testRunFastConfirmation, systest.WithStakingValidation(), systest.WithFastConfirmation())
-	systest.Test(testRunWithdrawalNormalConfirmation, systest.Named("FastConfirmationWithdrawal"), systest.WithStakingValidation(), systest.WithFastConfirmation())
-	systest.Test(testRunSafeFastConfirmation, systest.WithStakingValidation(), systest.WithSafeFastConfirmation())
-	systest.Test(testRunSafeFastConfirmationWithoutQuorum, systest.WithStakingValidation(), systest.WithSafeFastConfirmationWithoutQuorum())
+	systest.Test(testRunFastConfirmation, staker, systest.WithFastConfirmation(systest.ValidatorConfirms()))
+	systest.Test(testRunWithdrawalNormalConfirmation, systest.Named("FastConfirmationWithdrawal"), staker, systest.WithFastConfirmation(systest.ValidatorConfirms()))
+	systest.Test(testRunSafeFastConfirmation, staker, resolver, systest.WithFastConfirmation(systest.SafeConfirms(0)))
+	systest.Test(testRunSafeFastConfirmationWithoutQuorum, staker, systest.WithFastConfirmation(systest.SafeConfirms(1)))
 }
 
 // testRunFastConfirmation runs with the rollup's confirmation period out of
