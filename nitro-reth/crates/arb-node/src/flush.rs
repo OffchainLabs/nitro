@@ -149,7 +149,7 @@ impl FlushTracker {
                 "background block flush failed".into(),
             ));
         }
-        *self.anchor_hash.lock() = result.last_block.hash;
+        self.reset_anchor(result.last_block.hash);
         self.scheduler
             .lock()
             .observe(result.duration.as_millis() as u64);

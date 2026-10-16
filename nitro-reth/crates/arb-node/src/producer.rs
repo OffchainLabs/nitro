@@ -17,7 +17,7 @@ use alloy_consensus::{
     Block, BlockBody, BlockHeader, Header, TxReceipt, proofs,
     transaction::{SignerRecoverable, TxHashRef},
 };
-use alloy_eips::eip2718::Decodable2718;
+use alloy_eips::{BlockNumHash, eip2718::Decodable2718};
 use alloy_evm::{
     EvmFactory,
     block::{BlockExecutionResult, BlockExecutor, BlockExecutorFactory},
@@ -52,7 +52,8 @@ use arbos::{
 use parking_lot::{Mutex, RwLock};
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use reth_chain_state::{
-    CanonicalInMemoryState, DeferredTrieData, ExecutedBlock, LazyOverlay, NewCanonicalChain,
+    CanonicalInMemoryState, ComputedTrieData, DeferredTrieData, ExecutedBlock, LazyOverlay,
+    NewCanonicalChain,
 };
 use reth_engine_tree::tree::EngineApiMetrics;
 use reth_evm::ConfigureEvm;
@@ -71,10 +72,10 @@ use reth_provider::{
 };
 use reth_revm::database::StateProviderDatabase;
 use reth_storage_api::{StateProvider, StateProviderBox};
-use reth_tasks::TaskExecutor;
 use reth_trie_common::{
-    HashedPostState, KeccakKeyHasher, TrieInputSorted, prefix_set::TriePrefixSets,
-    updates::TrieUpdates,
+    HashedPostState, HashedPostStateSorted, KeccakKeyHasher, TrieInputSorted,
+    prefix_set::TriePrefixSets,
+    updates::{TrieUpdates, TrieUpdatesSorted},
 };
 use revm::{
     database::{BundleState, StateBuilder},
@@ -323,13 +324,13 @@ pub struct ArbBlockProducer<Provider> {
     in_memory_state: CanonicalInMemoryState<ArbPrimitives>,
     head_block_number: AtomicU64,
     flush: FlushTracker,
+    trie_overlay: Mutex<Arc<TrieInputSorted>>,
     shutting_down: AtomicBool,
     cached_init: Mutex<Option<ParsedInitMessage>>,
     finality: FinalityTracker,
     caches: BlockCaches,
     progress_counters: Arc<ProgressCounters>,
     producer_job_sender: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<ProducerJob>>,
-    task_executor: TaskExecutor,
     metrics: ArbBlockProducerMetrics,
     engine_metrics: EngineApiMetrics,
 }
@@ -345,25 +346,23 @@ where
         in_memory_state: CanonicalInMemoryState<ArbPrimitives>,
         flush_interval: u64,
         cross_block_cache_size: usize,
-        head_block: u64,
-        head_block_hash: B256,
-        task_executor: TaskExecutor,
+        head: BlockNumHash,
     ) -> (Self, Arc<ProgressCounters>) {
-        let progress_counters = Arc::new(ProgressCounters::new(head_block));
+        let progress_counters = Arc::new(ProgressCounters::new(head.number));
         let producer = Self {
             provider,
             chain_spec,
             evm_config,
             in_memory_state,
-            head_block_number: AtomicU64::new(head_block),
-            flush: FlushTracker::new(flush_interval, head_block_hash),
+            head_block_number: AtomicU64::new(head.number),
+            flush: FlushTracker::new(flush_interval, head.hash),
+            trie_overlay: Mutex::new(Arc::new(TrieInputSorted::default())),
             shutting_down: AtomicBool::new(false),
             cached_init: Mutex::new(None),
             finality: FinalityTracker::default(),
             caches: BlockCaches::new(cross_block_cache_size),
             progress_counters: Arc::clone(&progress_counters),
             producer_job_sender: std::sync::OnceLock::new(),
-            task_executor,
             metrics: ArbBlockProducerMetrics::default(),
             engine_metrics: EngineApiMetrics::default(),
         };
@@ -381,12 +380,27 @@ where
             .unwrap_or_default()
     }
 
-    fn current_trie_overlay(&self) -> (LazyOverlay, B256) {
-        let anchor_hash = self.flush.anchor_hash();
-        (
-            LazyOverlay::new(anchor_hash, self.in_memory_trie_data()),
-            anchor_hash,
-        )
+    fn rebuild_trie_overlay(&self) {
+        let overlay = LazyOverlay::new(self.flush.anchor_hash(), self.in_memory_trie_data());
+        *self.trie_overlay.lock() = Arc::new(overlay.get().clone());
+    }
+
+    fn extend_trie_overlay(
+        &self,
+        hashed_state: &HashedPostStateSorted,
+        trie_updates: &TrieUpdatesSorted,
+    ) {
+        let mut trie_overlay = self.trie_overlay.lock();
+        let overlay = Arc::make_mut(&mut trie_overlay);
+        Arc::make_mut(&mut overlay.state).extend_ref_and_sort(hashed_state);
+        Arc::make_mut(&mut overlay.nodes).extend_ref_and_sort(trie_updates);
+        let metrics = &self.engine_metrics.block_validation;
+        metrics
+            .anchored_overlay_trie_updates_size
+            .record(overlay.nodes.total_len() as f64);
+        metrics
+            .anchored_overlay_hashed_state_size
+            .record(overlay.state.total_len() as f64);
     }
 
     fn legacy_state_root_input(
@@ -395,8 +409,7 @@ where
     ) -> (Arc<TrieInputSorted>, TriePrefixSets) {
         let block_state = hashed_state.clone().into_sorted();
         let prefix_sets = block_state.construct_prefix_sets().freeze();
-        let (overlay, _) = self.current_trie_overlay();
-        let parent = overlay.get();
+        let parent = Arc::clone(&*self.trie_overlay.lock());
         let mut state = (*parent.state).clone();
         state.extend_ref_and_sort(&block_state);
         let overlay = TrieInputSorted::new(
@@ -405,31 +418,6 @@ where
             Default::default(),
         );
         (Arc::new(overlay), prefix_sets)
-    }
-
-    fn spawn_trie_data_task(&self, trie_data: DeferredTrieData) {
-        let metrics = self.engine_metrics.block_validation.clone();
-        self.task_executor.spawn_blocking(move || {
-            let compute_start = Instant::now();
-            let computed = trie_data.wait_cloned();
-            metrics
-                .deferred_trie_compute_duration
-                .record(compute_start.elapsed().as_secs_f64());
-            metrics
-                .hashed_post_state_size
-                .record(computed.hashed_state.total_len() as f64);
-            metrics
-                .trie_updates_sorted_size
-                .record(computed.trie_updates.total_len() as f64);
-            if let Some(anchored) = &computed.anchored_trie_input {
-                metrics
-                    .anchored_overlay_trie_updates_size
-                    .record(anchored.trie_input.nodes.total_len() as f64);
-                metrics
-                    .anchored_overlay_hashed_state_size
-                    .record(anchored.trie_input.state.total_len() as f64);
-            }
-        });
     }
 
     pub fn finality_markers(&self) -> (Option<B256>, Option<B256>, Option<B256>) {
@@ -472,6 +460,7 @@ where
     fn complete_flush(&self, result: FlushResult) {
         self.in_memory_state
             .remove_persisted_blocks(result.last_block);
+        self.rebuild_trie_overlay();
         self.caches.invalidate_unflushed_contracts();
         let commit_latency_ms = result.duration.as_millis() as u64;
         self.metrics
@@ -833,6 +822,7 @@ where
         if self.in_memory_state.head_state().is_none() {
             self.flush.reset_anchor(header.hash());
         }
+        self.rebuild_trie_overlay();
 
         info!(
             target: "block_producer",
@@ -1226,19 +1216,25 @@ where
                 .record_block_execution(&execution_output, execution_duration);
             self.engine_metrics
                 .record_block_execution_gas_bucket(gas_used, execution_duration);
-            let mut ancestors = self.in_memory_trie_data();
-            ancestors.reverse();
-            let trie_data = DeferredTrieData::pending(
-                Arc::new(hashed_state),
-                Arc::new(trie_updates),
-                self.flush.anchor_hash(),
-                ancestors,
-            );
-            self.spawn_trie_data_task(trie_data.clone());
-            let executed = ExecutedBlock::with_deferred_trie_data(
+            let hashed_state = Arc::new(hashed_state.into_sorted());
+            let trie_updates = Arc::new(trie_updates.into_sorted());
+            self.engine_metrics
+                .block_validation
+                .hashed_post_state_size
+                .record(hashed_state.total_len() as f64);
+            self.engine_metrics
+                .block_validation
+                .trie_updates_sorted_size
+                .record(trie_updates.total_len() as f64);
+            self.extend_trie_overlay(&hashed_state, &trie_updates);
+            let executed = ExecutedBlock::new(
                 recovered,
                 Arc::new(execution_output),
-                trie_data,
+                ComputedTrieData {
+                    hashed_state,
+                    trie_updates,
+                    anchored_trie_input: None,
+                },
             );
 
             self.in_memory_state

@@ -245,12 +245,10 @@ where
         .unwrap_or(flush::DEFAULT_FLUSH_INTERVAL);
     let cross_block_cache_size = ctx.config().engine.tree_config().cross_block_cache_size();
 
-    let head_block = ctx.provider().last_block_number()?;
-    let head_block_hash = ctx
+    let head = ctx
         .provider()
-        .sealed_header_by_number_or_tag(BlockNumberOrTag::Number(head_block))?
-        .ok_or_else(|| ProviderError::HeaderNotFound(head_block.into()))?
-        .hash();
+        .sealed_header_by_number_or_tag(BlockNumberOrTag::Latest)?
+        .ok_or(ProviderError::BestBlockNotFound)?;
 
     let (block_producer, progress_counters) = ArbBlockProducer::new(
         ctx.provider().clone(),
@@ -259,9 +257,7 @@ where
         in_memory_state,
         flush_interval,
         cross_block_cache_size,
-        head_block,
-        head_block_hash,
-        ctx.node().task_executor().clone(),
+        head.num_hash(),
     );
 
     ctx.node()
