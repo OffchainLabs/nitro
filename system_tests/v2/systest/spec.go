@@ -88,16 +88,6 @@ const (
 	TopologyMultiNode                 // L1 + sequencer L2 + follower L2
 )
 
-// FastConfirmMode selects the rollup's AnyTrustFastConfirmer, if any.
-type FastConfirmMode int
-
-const (
-	FastConfirmOff               FastConfirmMode = iota
-	FastConfirmValidator                         // the staking follower's own validator
-	FastConfirmSafe                              // a Safe both staking followers' validators own, so neither confirms alone
-	FastConfirmSafeWithoutQuorum                 // the same Safe with only the first staker, so its threshold stays out of reach
-)
-
 // Spec is the resolved per-variant config. Scenarios receive it by value on
 // Env.Spec, so any mutation is local to that scenario and affects nothing else.
 type Spec struct {
@@ -136,10 +126,10 @@ type Spec struct {
 	// ChainTipRecorder puts every validating node on the chain-tip block recorder. A validating
 	// path cell always has it, because the legacy recorder requires hash.
 	ChainTipRecorder bool
-	// FastConfirm picks the rollup's AnyTrustFastConfirmer. Any mode but
-	// FastConfirmOff stretches the confirmation period out of reach, so only
+	// fastConfirm picks the rollup's AnyTrustFastConfirmer. Any confirmer
+	// stretches the confirmation period out of reach, so only
 	// fast confirmation can advance the confirmed assertion.
-	FastConfirm FastConfirmMode
+	fastConfirm containers.Option[FastConfirmer]
 	// stakers counts the declared staking nodes, which post from Validator,
 	// Validator2, and on.
 	stakers int

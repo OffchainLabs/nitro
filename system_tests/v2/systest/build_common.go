@@ -251,7 +251,7 @@ func configureSequencer(t *testing.T, e *Env, spec Spec, o overrides, base *arbn
 			mustEnableValidation(t, spec.validator.Unwrap(), c, spec.ChainTipRecorder, "validation requested but no wasm machines found")
 		}
 		if o.Sequencer.stakes {
-			enableStaker(c, spec, "l2")
+			enableStaker(c, spec, "l2", 0)
 		}
 		if spec.FollowerExec != "" {
 			// The external follower verifies block hashes against this feed.

@@ -203,7 +203,7 @@ func nodesColumn(it scheduledTest) string {
 		nodes = append(nodes, "l1")
 	}
 	nodes = append(nodes, "seq"+roleSuffix(validationRoles(it.overrides.Sequencer)))
-	for _, fp := range followersFor(it.Spec, it.overrides) {
+	for _, fp := range followersFor(it.overrides) {
 		var roles []string
 		if it.Spec.FollowerExec != "" {
 			roles = append(roles, "external")
