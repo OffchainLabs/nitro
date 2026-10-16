@@ -83,6 +83,7 @@ func TestNodesColumn(t *testing.T) {
 		{"parent chain", []TestOption{WithL1()}, scheduleParams{}, "l1 seq"},
 		{"implied parent chain", []TestOption{WithL1HTTP()}, scheduleParams{}, "l1 seq"},
 		{"validating nodes", []TestOption{WithSequencer(Validates()), WithFollower(Validates())}, scheduleParams{}, "l1 seq(validates) follower(validates)"},
+		{"parent-chain faults", []TestOption{WithSequencer(ParentChainFaults()), WithFollower(ParentChainFaults())}, scheduleParams{}, "l1 seq(parent-chain-faults) follower(parent-chain-faults)"},
 		{"follower roles", []TestOption{WithL1(), WithFollower(Sequences()), WithFollower(ExecutionClientOnly())}, scheduleParams{}, "l1 seq follower(sequences) follower(exec-client-only)"},
 		{"staking", []TestOption{WithStakingValidation()}, scheduleParams{}, "l1 seq follower(stakes)"},
 		{"the Safe's second staker", []TestOption{WithStakingValidation(), WithSafeFastConfirmation()}, scheduleParams{}, "l1 seq follower(stakes) follower(stakes)"},

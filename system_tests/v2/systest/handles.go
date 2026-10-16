@@ -422,6 +422,14 @@ func (h *L2Handle) Config() NodeConfig {
 	}
 }
 
+// ParentChainFaults returns the injector for this node's parent-chain faults. It
+// fails the scenario unless the node declared ParentChainFaults.
+func (h *L2Handle) ParentChainFaults() *ParentChainFaultInjector {
+	h.e.t.Helper()
+	h.e.True(h.boot != nil && h.boot.faults != nil, "%s didn't declare ParentChainFaults", h.name)
+	return h.boot.faults
+}
+
 // arbSysVersionOffset is what ArbSys adds to the ArbOS version it reports.
 const arbSysVersionOffset = 55
 

@@ -108,6 +108,9 @@ func buildL1L2Node(t *testing.T, ctx context.Context, e *Env, overrides override
 			posterTxOpts: seqTxOpts, dataSigner: dataSigner, blobReader: l1.blobReader, wasmRoot: wasmModuleRoot,
 		},
 	}
+	if overrides.Sequencer.parentChainFaults {
+		l2Handle.boot.injectParentChainFaults()
+	}
 	bootNode(l2Handle)
 	cleanup := func() {
 		l2Handle.stopNode()
