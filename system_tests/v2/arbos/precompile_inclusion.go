@@ -77,7 +77,7 @@ var (
 // matrix cell's ArbOS version.
 func testRunPrecompileInclusion(env *systest.Env) {
 	var cases []precompileCase
-	switch v := env.ArbOSVersion(); v {
+	switch v := env.InitialArbOSVersion(); v {
 	case params.ArbosVersion_11:
 		cases = []precompileCase{ecrecover.Included(), bn256AddByzantium.Included(), blake2F.Included(), kzgPointEvaluation.NotIncluded(), p256Verify.NotIncluded(), bls12381G1Add.NotIncluded(), bls12381G1MultiExp.NotIncluded()}
 	case params.ArbosVersion_30:

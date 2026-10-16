@@ -69,7 +69,7 @@ func runOwnerManagement(env *systest.Env, ownerType string) {
 	receipt := env.L2.Succeeds(addOwner(arbOwner, &auth, ownerType, testAddr))
 
 	// 3. Verify Added event was emitted (only for ArbOS 60)
-	shouldEmit := env.ArbOSVersion() >= params.ArbosVersion_60
+	shouldEmit := env.InitialArbOSVersion() >= params.ArbosVersion_60
 	foundEvent := findAndParseEvent(receipt.Logs, addedTopic, parseAdded, testAddr)
 	env.Equal(shouldEmit, foundEvent, "%sAdded event emission mismatch", ownerType)
 

@@ -59,7 +59,7 @@ func testRunTipCollectionPreV60(env *systest.Env) {
 	baseFee := chainBaseFee(env)
 
 	tip := big.NewInt(10)
-	if env.ArbOSVersion() <= params.ArbosVersion_9 {
+	if env.InitialArbOSVersion() <= params.ArbosVersion_9 {
 		assertTipCollected(env, baseFee, tip, "v9")
 	} else {
 		assertTipDropped(env, baseFee, tip, "pre-v60")

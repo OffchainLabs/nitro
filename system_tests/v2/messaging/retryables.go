@@ -289,7 +289,7 @@ func testRunSubmitRetryableProcessResultGasUsed(env *systest.Env) {
 
 func testRunSubmitRetryableEmptyEscrow(env *systest.Env) {
 	setup(env)
-	arbosVersion := env.ArbOSVersion()
+	arbosVersion := env.InitialArbOSVersion()
 	user2 := env.L2.Info.GetAddress("User2")
 	beneficiary := env.L2.Info.GetAddress("Beneficiary")
 	deposit := arbmath.BigMul(big.NewInt(1e12), big.NewInt(1e12))
