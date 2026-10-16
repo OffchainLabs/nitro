@@ -664,13 +664,9 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	}
 }
 
-// ServesTransactionSync is false: the live sequencer leaves Sync to geth's local wait until NIT-6062.
-func (s *Sequencer) ServesTransactionSync() bool {
-	return false
-}
-
-func (s *Sequencer) PublishTransactionSync(ctx context.Context, tx *types.Transaction, timeout time.Duration) (map[string]interface{}, error) {
-	return nil, errors.New("the sequencer does not serve eth_sendRawTransactionSync")
+// PublishTransactionSync leaves Sync to geth's local wait; the live sequencer serves it from NIT-6062.
+func (s *Sequencer) PublishTransactionSync(ctx context.Context, tx *types.Transaction, timeout time.Duration) (map[string]interface{}, bool, error) {
+	return nil, false, nil
 }
 
 func (s *Sequencer) PublishAuctionResolutionTransaction(ctx context.Context, tx *types.Transaction) error {

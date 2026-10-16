@@ -472,7 +472,7 @@ func CreateExecutionNode(
 
 	txPreChecker := NewTxPreChecker(txPublisher, l2BlockChain, txprecheckConfigFetcher, precheckerFilterer)
 	txPublisher = txPreChecker
-	arbInterface, err := NewArbInterface(l2BlockChain, txPublisher)
+	arbInterface, err := NewArbInterface(l2BlockChain, txPublisher, sequencer == nil && config.Forwarder.ForwardSyncCalls)
 	if err != nil {
 		return nil, err
 	}

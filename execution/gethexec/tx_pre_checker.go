@@ -256,9 +256,9 @@ func (c *TxPreChecker) PublishTransaction(ctx context.Context, tx *types.Transac
 }
 
 // PublishTransactionSync prechecks the tx as PublishTransaction does and hands the Sync call on.
-func (c *TxPreChecker) PublishTransactionSync(ctx context.Context, tx *types.Transaction, timeout time.Duration) (map[string]interface{}, error) {
+func (c *TxPreChecker) PublishTransactionSync(ctx context.Context, tx *types.Transaction, timeout time.Duration) (map[string]interface{}, bool, error) {
 	if err := c.precheck(ctx, tx, nil); err != nil {
-		return nil, err
+		return nil, true, err
 	}
 	return c.TransactionPublisher.PublishTransactionSync(ctx, tx, timeout)
 }

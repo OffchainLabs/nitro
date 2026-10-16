@@ -63,9 +63,9 @@ func TestTxForwarder_PublishTransactionSync_RelaysTargetReceipt(t *testing.T) {
 	target := newSequencerStub(t, sequencerReturnsReceipt)
 	forwarder := newTestForwarder(t, ctx, target.URL())
 
-	receipt, err := forwarder.PublishTransactionSync(ctx, testTransaction(), time.Second)
-	if err != nil {
-		t.Fatal(err)
+	receipt, served, err := forwarder.PublishTransactionSync(ctx, testTransaction(), time.Second)
+	if err != nil || !served {
+		t.Fatalf("got served %v, err %v; want the target's receipt", served, err)
 	}
 	got, err := json.Marshal(receipt)
 	if err != nil {
@@ -85,7 +85,7 @@ func TestTxForwarder_PublishTransactionSync_RelaysTargetErrorCodeAndData(t *test
 	})
 	forwarder := newTestForwarder(t, ctx, target.URL())
 
-	_, err := forwarder.PublishTransactionSync(ctx, testTransaction(), time.Second)
+	_, _, err := forwarder.PublishTransactionSync(ctx, testTransaction(), time.Second)
 	var rpcErr rpc.Error
 	var dataErr rpc.DataError
 	if !errors.As(err, &rpcErr) || rpcErr.ErrorCode() != 4 || !errors.As(err, &dataErr) || dataErr.ErrorData() != txHash {
@@ -100,8 +100,7 @@ func TestArbInterface_PublishTransactionSync_ServesOnlyWhenForwardingSyncCalls(t
 			defer cancel()
 			target := newSequencerStub(t, sequencerReturnsReceipt)
 			forwarder := newTestForwarder(t, ctx, target.URL())
-			forwarder.forwardSyncCalls = forwardSyncCalls
-			arbInterface, err := NewArbInterface(nil, forwarder)
+			arbInterface, err := NewArbInterface(nil, forwarder, forwardSyncCalls)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -121,18 +120,26 @@ func TestArbInterface_PublishTransactionSync_ServesOnlyWhenForwardingSyncCalls(t
 	}
 }
 
-func TestArbInterface_PublishTransactionSync_LeavesNonForwardersToTheLocalWait(t *testing.T) {
-	for _, publisher := range []TransactionPublisher{NewTxDropper(), &Sequencer{}} {
-		t.Run(fmt.Sprintf("%T", publisher), func(t *testing.T) {
-			// No blockchain: a precheck would panic, so this also shows none runs.
-			arbInterface, err := NewArbInterface(nil, NewTxPreChecker(publisher, nil, nil, nil))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, served, err := arbInterface.PublishTransactionSync(context.Background(), testTransaction(), time.Second); served || err != nil {
-				t.Fatalf("got served %v, err %v; want the call left to the default handler", served, err)
-			}
-		})
+func TestArbInterface_PublishTransactionSync_SkipsPrecheckWhenNotForwardingSyncCalls(t *testing.T) {
+	// No blockchain: a precheck would panic, so this shows none runs.
+	arbInterface, err := NewArbInterface(nil, NewTxPreChecker(NewTxDropper(), nil, nil, nil), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, served, err := arbInterface.PublishTransactionSync(context.Background(), testTransaction(), time.Second); served || err != nil {
+		t.Fatalf("got served %v, err %v; want the call left to the default handler", served, err)
+	}
+}
+
+func TestTxDropper_PublishTransactionSync_ServesItsError(t *testing.T) {
+	if _, served, err := NewTxDropper().PublishTransactionSync(context.Background(), testTransaction(), time.Second); !served || !errors.Is(err, txDropperErr) {
+		t.Fatalf("got served %v, err %v; want txDropperErr served", served, err)
+	}
+}
+
+func TestSequencer_PublishTransactionSync_LeavesActiveSequencerToTheLocalWait(t *testing.T) {
+	if _, served, err := (&Sequencer{}).PublishTransactionSync(context.Background(), testTransaction(), time.Second); served || err != nil {
+		t.Fatalf("got served %v, err %v; want the call left to the default handler", served, err)
 	}
 }
 
@@ -512,7 +519,7 @@ func publishTransactionSync() publishOp {
 		accepts:    sequencerReturnsReceipt,
 		rejections: []string{"nonce too low", "replacement transaction underpriced", "intrinsic gas too low"},
 		publish: func(ctx context.Context, forwarder *TxForwarder) error {
-			_, err := forwarder.PublishTransactionSync(ctx, testTransaction(), 100*time.Millisecond)
+			_, _, err := forwarder.PublishTransactionSync(ctx, testTransaction(), 100*time.Millisecond)
 			return err
 		},
 	}
