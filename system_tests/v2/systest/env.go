@@ -58,6 +58,8 @@ type Env struct {
 	L1 *L1Handle
 	// Spec holds the settings this run uses. Its ArbOSVersion and DBEngine are None
 	// unless the test, a flag, or a matrix cell sets them, and None means the default.
+	//
+	// Deprecated: Use ArbOSVersion, StateScheme, or ValidatorKind, which report defaults too.
 	Spec Spec
 
 	goWG sync.WaitGroup
@@ -408,9 +410,7 @@ func (e *Env) PostSignedTxToDelayedInbox(delayedTx *types.Transaction) *types.Re
 	txbytes, err := delayedTx.MarshalBinary()
 	e.Require(err, "MarshalBinary")
 	wrapped := append([]byte{arbos.L2MessageKind_SignedTx}, txbytes...)
-	l1tx, err := e.L1.DelayedInbox().SendL2Message(&opts, wrapped)
-	e.Require(err, "SendL2Message")
-	return e.L1.EnsureTxSucceeded(l1tx)
+	return e.L1.Succeeds(e.L1.DelayedInbox().SendL2Message(&opts, wrapped))
 }
 
 // SendSignedTxViaL1 posts a signed L2 tx through the L1 delayed inbox, advances
@@ -419,7 +419,7 @@ func (e *Env) SendSignedTxViaL1(delayedTx *types.Transaction) *types.Receipt {
 	e.t.Helper()
 	e.PostSignedTxToDelayedInbox(delayedTx)
 	e.L1.WaitForDelayBlocks()
-	return e.L2.EnsureTxSucceeded(delayedTx)
+	return e.L2.Succeeds(delayedTx, nil)
 }
 
 // SendSignedTxBatchViaL1 posts a batch of signed L2 txs through the delayed
@@ -428,13 +428,11 @@ func (e *Env) SendSignedTxBatchViaL1(txes types.Transactions) types.Receipts {
 	e.t.Helper()
 	e.requireL1()
 	opts := e.L1.Info.GetDefaultTransactOpts("User", e.Ctx)
-	l1tx, err := e.L1.DelayedInbox().SendL2Message(&opts, e.l2MessageBatchData(txes))
-	e.Require(err, "SendL2Message batch")
-	e.L1.EnsureTxSucceeded(l1tx)
+	e.L1.Succeeds(e.L1.DelayedInbox().SendL2Message(&opts, e.l2MessageBatchData(txes)))
 	e.L1.WaitForDelayBlocks()
 	receipts := make(types.Receipts, 0, len(txes))
 	for _, tx := range txes {
-		receipts = append(receipts, e.L2.EnsureTxSucceeded(tx))
+		receipts = append(receipts, e.L2.Succeeds(tx, nil))
 	}
 	return receipts
 }
