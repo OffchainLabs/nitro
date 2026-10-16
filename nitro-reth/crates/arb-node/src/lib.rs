@@ -7,18 +7,22 @@
 
 pub mod addons;
 pub mod args;
+mod block_caches;
 pub mod chainspec;
 pub mod consensus;
 pub mod engine;
 pub mod error;
+mod finality;
 pub mod flush;
 pub mod genesis;
 pub mod launcher;
 pub mod network;
 pub mod payload;
+pub mod persistence;
 pub mod pool;
 pub mod producer;
 mod progress;
+pub mod state_root;
 pub mod validator;
 
 use std::sync::Arc;

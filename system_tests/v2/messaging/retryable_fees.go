@@ -26,26 +26,13 @@ var retryableFeeTests = []systest.Scenario{
 	// Below ArbOS 11 the infra fee account receives nothing from retryables.
 	systest.Test(testRunSubmissionGasCosts, withSetup(systest.MinArbOS(params.ArbosVersion_11))...),
 	// Below ArbOS 6 elevateBaseFee raises the base fee past the test info's gas price.
-	// Validation requires the hash scheme, so the path-scheme registrations skip it.
 	systest.Test(testRunSubmitManyRetryableFailThenRetry, withSetup(
 		systest.MinArbOS(params.ArbosVersion_6),
-		systest.WithStateScheme(systest.StateSchemeHash),
-		systest.WithValidation(),
-	)...),
-	systest.Test(testRunSubmitManyRetryableFailThenRetry, withSetup(
-		systest.Named("SubmitManyRetryableFailThenRetryPathScheme"),
-		systest.MinArbOS(params.ArbosVersion_6),
-		systest.WithStateScheme(systest.StateSchemePath),
-	)...),
-	systest.Test(testRunRetryableSubmissionAndRedeemFees, withSetup(
-		systest.MinArbOS(params.ArbosVersion_11),
-		systest.WithStateScheme(systest.StateSchemeHash),
 		systest.WithValidation(),
 	)...),
 	systest.Test(testRunRetryableSubmissionAndRedeemFees, withSetup(
-		systest.Named("RetryableSubmissionAndRedeemFeesPathScheme"),
 		systest.MinArbOS(params.ArbosVersion_11),
-		systest.WithStateScheme(systest.StateSchemePath),
+		systest.WithValidation(),
 	)...),
 }
 

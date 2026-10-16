@@ -61,7 +61,7 @@ mod tests {
         fn set_send_root(&mut self, _root: B256) {
             unimplemented!()
         }
-        fn target_block_hash(&self) -> B256 {
+        fn target_parent_chain_block_hash(&self) -> B256 {
             unimplemented!()
         }
         fn mel_config_address(&self) -> Address {

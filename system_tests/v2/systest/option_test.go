@@ -4,6 +4,7 @@
 package systest
 
 import (
+	"log/slog"
 	"math/big"
 	"testing"
 	"time"
@@ -29,6 +30,7 @@ func TestDoublePinPanics(t *testing.T) {
 		{"WithDBEngine twice", []TestOption{WithDBEngine(DBEnginePebble), WithDBEngine(DBEngineLevelDB)}, "WithDBEngine applied twice"},
 		{"Named twice", []TestOption{Named("A"), Named("B")}, "Named applied twice"},
 		{"WithExclusive twice", []TestOption{WithExclusive(), WithExclusive()}, "WithExclusive applied twice"},
+		{"WithLogCapture twice", []TestOption{WithLogCapture(slog.LevelInfo), WithLogCapture(slog.LevelInfo)}, "WithLogCapture applied twice"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -126,6 +128,19 @@ func TestWithExclusiveReachesSpec(t *testing.T) {
 	}
 }
 
+func TestWithLogCaptureImpliesExclusive(t *testing.T) {
+	for _, opts := range [][]TestOption{{WithLogCapture(slog.LevelWarn)}, {WithLogCapture(slog.LevelWarn), WithExclusive()}} {
+		b := newBuilder()
+		for _, o := range opts {
+			o(b)
+		}
+		spec := b.freeze("")
+		if spec.LogCapture.IsNone() || spec.LogCapture.Unwrap() != slog.LevelWarn || !spec.Exclusive {
+			t.Errorf("%d options: LogCapture=%v (set %v) Exclusive=%v, want WARN and true", len(opts), spec.LogCapture.UnwrapOr(0), spec.LogCapture.IsSome(), spec.Exclusive)
+		}
+	}
+}
+
 func TestSkipOnRace(t *testing.T) {
 	b := newBuilder()
 	SkipOnRace()(b)
@@ -147,6 +162,7 @@ func TestOptionsCarryToSpec(t *testing.T) {
 	WithoutChainOwner()(b)
 	WithRPCEndpoints()(b)
 	WithAddressFilter()(b)
+	WithL1HTTP()(b)
 	spec := b.freeze("")
 	if spec.arbOSInit == nil || !spec.arbOSInit.TransactionFilteringEnabled {
 		t.Fatalf("Spec.arbOSInit = %+v, want WithArbOSInit's value", spec.arbOSInit)
@@ -159,6 +175,9 @@ func TestOptionsCarryToSpec(t *testing.T) {
 	}
 	if !spec.AddressFilter {
 		t.Fatal("WithAddressFilter did not set Spec.AddressFilter")
+	}
+	if !spec.l1HTTP {
+		t.Fatal("WithL1HTTP did not set Spec.l1HTTP")
 	}
 }
 
@@ -347,6 +366,7 @@ func TestParentChainOptionsPanicWithoutOne(t *testing.T) {
 	}{
 		{"RequireL1Fork on L2-only", []TestOption{RequireL1Fork(forks.Amsterdam)}, "RequireL1Fork requires a parent chain"},
 		{"WithL1GenesisOverrides on L2-only", []TestOption{overrides}, "WithL1GenesisOverrides requires a parent chain"},
+		{"WithL1HTTP on L2-only", []TestOption{WithL1HTTP()}, "WithL1HTTP requires a parent chain"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

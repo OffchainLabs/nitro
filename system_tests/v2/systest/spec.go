@@ -4,6 +4,7 @@
 package systest
 
 import (
+	"log/slog"
 	"time"
 
 	"github.com/ethereum/go-ethereum/params"
@@ -116,6 +117,9 @@ type Spec struct {
 	Timeout time.Duration
 	// Exclusive runs the test with no other scheduled test running.
 	Exclusive bool
+	// LogCapture, when set, records the process's log output at that level or above
+	// for the test's Env. It implies Exclusive.
+	LogCapture containers.Option[slog.Level]
 	// SkipChainOwner skips making the Owner account a chain owner during setup.
 	SkipChainOwner bool
 	// ExposeRPC exposes HTTP+WS on the L2 stack, populating L2Handle.HTTPClient/WSClient
@@ -127,9 +131,11 @@ type Spec struct {
 	arbOSInit *params.ArbOSInit
 	// l1GenesisOverrides merges into the external L1's genesis chain config.
 	l1GenesisOverrides map[string]any
+	l1HTTP             bool
 	// Validate requests block validation for this node.
-	Validate  bool
-	validator validatorKind
+	Validate bool
+	// validator is None when no node in the test validates.
+	validator containers.Option[ValidatorKind]
 	// ChainTipRecorder puts every validating node on the chain-tip block recorder. A validating
 	// path cell always has it, because the legacy recorder requires hash.
 	ChainTipRecorder bool

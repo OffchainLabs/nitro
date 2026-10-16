@@ -4,13 +4,10 @@
 package addressfilter
 
 import (
-	"context"
 	"sync"
 
 	"github.com/ethereum/go-ethereum/arbitrum/filter"
 	"github.com/ethereum/go-ethereum/core/state"
-
-	"github.com/offchainlabs/nitro/util/stopwaiter"
 )
 
 // HashedAddressChecker is a global, shared address checker that filters
@@ -18,10 +15,8 @@ import (
 // the stores; this checker only manages async execution and per-tx
 // aggregation.
 type HashedAddressChecker struct {
-	stopwaiter.StopWaiter
-	store       *HashStoreSet
-	workChan    chan workItem
-	workerCount int
+	store    *HashStoreSet
+	workChan chan workItem
 }
 
 // HashedAddressCheckerState tracks address filtering for a single transaction.
@@ -30,7 +25,6 @@ type HashedAddressChecker struct {
 type HashedAddressCheckerState struct {
 	checker           *HashedAddressChecker
 	mu                sync.Mutex
-	filtered          bool
 	filteredAddresses []filter.FilteredAddressRecord
 	pending           sync.WaitGroup
 }
@@ -49,23 +43,25 @@ func NewHashedAddressChecker(
 	if store == nil {
 		panic("HashStoreSet cannot be nil")
 	}
-
-	c := &HashedAddressChecker{
-		store:       store,
-		workChan:    make(chan workItem, queueSize),
-		workerCount: workerCount,
+	if workerCount <= 0 {
+		panic("workerCount must be positive")
 	}
 
+	c := &HashedAddressChecker{
+		store:    store,
+		workChan: make(chan workItem, queueSize),
+	}
+	for range workerCount {
+		go c.worker()
+	}
 	return c
 }
 
-func (c *HashedAddressChecker) Start(ctx context.Context) {
-	c.StopWaiter.Start(ctx, c)
-
-	for i := 0; i < c.workerCount; i++ {
-		c.LaunchThread(func(ctx context.Context) {
-			c.worker(ctx)
-		})
+// worker never exits, because IsFiltered waits on every queued lookup and has no way to report a
+// canceled one.
+func (c *HashedAddressChecker) worker() {
+	for item := range c.workChan {
+		c.processItem(item)
 	}
 }
 
@@ -79,59 +75,25 @@ func (c *HashedAddressChecker) processItem(item workItem) {
 	defer item.state.pending.Done()
 	restricted, filterSetID := c.store.IsRestricted(item.addr.Address)
 	if restricted {
-		record := filter.FilteredAddressRecord{
+		item.state.report(filter.FilteredAddressRecord{
 			FilterSetID:               filterSetID.String(),
 			FilteredAddressWithReason: *item.addr,
-		}
-		item.state.report(&record)
-	}
-}
-
-// worker runs for the lifetime of the checker; workChan is never closed.
-func (c *HashedAddressChecker) worker(ctx context.Context) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case item := <-c.workChan:
-			c.processItem(item)
-		}
+		})
 	}
 }
 
 func (s *HashedAddressCheckerState) TouchAddress(touched *filter.FilteredAddressWithReason) {
 	s.pending.Add(1)
-
-	// If the checker is stopped, conservatively mark filtered
-	if s.checker.Stopped() {
-		s.report(nil)
-		s.pending.Done()
-		return
-	}
-
-	select {
-	case s.checker.workChan <- workItem{addr: touched, state: s}:
-		// ok
-	case <-s.checker.GetContext().Done():
-		// shutting down, conservatively mark filtered
-		s.report(nil)
-		s.pending.Done()
-	}
+	s.checker.workChan <- workItem{addr: touched, state: s}
 }
 
-// report records a filtered address. Called when the address is confirmed
-// restricted, or conservatively during shutdown when restriction cannot be verified.
-// record may be nil when the restriction status is unknown (e.g. during shutdown).
-func (s *HashedAddressCheckerState) report(record *filter.FilteredAddressRecord) {
+func (s *HashedAddressCheckerState) report(record filter.FilteredAddressRecord) {
 	s.mu.Lock()
-	s.filtered = true
-	if record != nil {
-		s.filteredAddresses = append(s.filteredAddresses, *record)
-	}
+	s.filteredAddresses = append(s.filteredAddresses, record)
 	s.mu.Unlock()
 }
 
 func (s *HashedAddressCheckerState) IsFiltered() (bool, []filter.FilteredAddressRecord) {
 	s.pending.Wait()
-	return s.filtered, s.filteredAddresses
+	return len(s.filteredAddresses) > 0, s.filteredAddresses
 }

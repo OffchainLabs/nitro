@@ -111,7 +111,7 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 		f(execCfg, env)
 	}
 	if fp.spec.validates {
-		mustEnableValidation(t, spec.validator, execCfg, nodeConfig, spec.ChainTipRecorder, "follower validation requires wasm machines")
+		mustEnableValidation(t, spec.validator.Unwrap(), execCfg, nodeConfig, spec.ChainTipRecorder, "follower validation requires wasm machines")
 	}
 	var validatorTxOpts *bind.TransactOpts
 	if fp.stakes {
@@ -226,7 +226,7 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 		}
 		t.Fatalf("follower InitAndStart: %v", err)
 	}
-	stopWatcher := startFatalWatcher(ctx, t, fatalCh, env.cancel)
+	stopWatcher := startFatalWatcher(ctx, env, fatalCh)
 	rb.stage(func() { cleanup(); stopWatcher(); release() })
 
 	client, err := reth.dialClient(ctx)
