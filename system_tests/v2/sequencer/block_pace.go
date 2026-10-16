@@ -9,7 +9,6 @@ import (
 
 	"github.com/ethereum/go-ethereum/core/types"
 
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
@@ -24,7 +23,7 @@ var blockPaceTests = []systest.Scenario{
 	// Pinning the scheme keeps the exclusive run to one matrix cell.
 	systest.Test(testRunRegularBlocksAreMaxBlockSpeedApart, systest.WithExclusive(),
 		systest.WithStateScheme(systest.StateSchemeHash),
-		systest.WithExecConfigOverride(func(cfg *gethexec.Config) { cfg.Sequencer.MaxBlockSpeed = maxBlockSpeed })),
+		systest.WithNodeConfig(func(cfg *systest.NodeConfig, _ *systest.Env) { cfg.Exec.Sequencer.MaxBlockSpeed = maxBlockSpeed })),
 }
 
 func testRunRegularBlocksAreMaxBlockSpeedApart(env *systest.Env) {

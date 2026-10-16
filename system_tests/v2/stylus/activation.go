@@ -18,7 +18,6 @@ import (
 	"github.com/offchainlabs/nitro/arbos/programs"
 	"github.com/offchainlabs/nitro/arbos/util"
 	"github.com/offchainlabs/nitro/arbutil"
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/localgen"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
@@ -39,7 +38,7 @@ var activationTests = slices.Concat(
 	validatedCells("StylusUpgrade", testRunStylusUpgrade, systest.WithArbOS(params.ArbosVersion_Stylus), withMinedReverts),
 	validatedCells("ProgramActivateFails", testRunProgramActivateFails, withStylusFloor,
 		// The failure's reason is read by replaying the activation as an eth_call.
-		systest.WithExecConfigOverride(func(c *gethexec.Config) { c.StylusTarget.AllowOffchainActivation = true }),
+		systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) { c.Exec.StylusTarget.AllowOffchainActivation = true }),
 	),
 	[]systest.Scenario{
 		// ArbWasm.MinInitGas reverts before ArbOS 32.

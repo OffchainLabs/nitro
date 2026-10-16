@@ -26,7 +26,7 @@ func CoordinatorSwitchTo(r *PreBuild[*Redis]) CoordinatorOption {
 	return func(c *coordinatorSpec) { c.switchTo = r }
 }
 
-// WithSeqCoordinator puts env.L2 and every FollowerSequences follower behind a
+// WithSeqCoordinator puts env.L2 and every Sequences follower behind a
 // sequencer coordinator on r's instance. Priorities follow build order, with
 // env.L2 first. The build returns once env.L2 is chosen.
 //

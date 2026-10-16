@@ -12,7 +12,6 @@ import (
 
 	"github.com/offchainlabs/nitro/arbos/arbosState"
 	"github.com/offchainlabs/nitro/arbos/programs"
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
@@ -37,7 +36,7 @@ func targetCells(name string, program func([]string) systest.Scenario, opts ...s
 
 // withExtraArchs compiles activated programs for archs as well as the local target.
 func withExtraArchs(archs ...string) systest.TestOption {
-	return systest.WithExecConfigOverride(func(c *gethexec.Config) { c.StylusTarget.ExtraArchs = slices.Clone(archs) })
+	return systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) { c.Exec.StylusTarget.ExtraArchs = slices.Clone(archs) })
 }
 
 // requireWasmStore asserts that the node's wasm store holds exactly modules compiled modules,

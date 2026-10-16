@@ -13,7 +13,6 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
 
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
@@ -26,13 +25,17 @@ const (
 var nonceTests = []systest.Scenario{
 	systest.Test(testRunSequencerParallelNonces, systest.WithoutChainOwner(),
 		systest.WithDBEngine(systest.DBEnginePebble),
-		systest.WithExecConfigOverride(func(cfg *gethexec.Config) { cfg.Sequencer.NonceFailureCacheExpiry = time.Minute })),
+		systest.WithNodeConfig(func(cfg *systest.NodeConfig, _ *systest.Env) {
+			cfg.Exec.Sequencer.NonceFailureCacheExpiry = time.Minute
+		})),
 	systest.Test(testRunSequencerNonceTooHigh, systest.WithoutChainOwner(),
-		systest.WithExecConfigOverride(func(cfg *gethexec.Config) { cfg.Sequencer.NonceFailureCacheExpiry = nonceFailureExpiry })),
+		systest.WithNodeConfig(func(cfg *systest.NodeConfig, _ *systest.Env) {
+			cfg.Exec.Sequencer.NonceFailureCacheExpiry = nonceFailureExpiry
+		})),
 	systest.Test(testRunSequencerNonceTooHighQueueFull, systest.WithoutChainOwner(),
-		systest.WithExecConfigOverride(func(cfg *gethexec.Config) {
-			cfg.Sequencer.NonceFailureCacheSize = queueFullCacheSize
-			cfg.Sequencer.NonceFailureCacheExpiry = time.Minute
+		systest.WithNodeConfig(func(cfg *systest.NodeConfig, _ *systest.Env) {
+			cfg.Exec.Sequencer.NonceFailureCacheSize = queueFullCacheSize
+			cfg.Exec.Sequencer.NonceFailureCacheExpiry = time.Minute
 		})),
 }
 

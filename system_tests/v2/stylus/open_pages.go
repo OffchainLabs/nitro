@@ -10,7 +10,6 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
 
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
@@ -25,7 +24,7 @@ var openPagesTests = []systest.Scenario{
 }
 
 func withMaxOpenPages(pages uint16) systest.TestOption {
-	return systest.WithExecConfigOverride(func(c *gethexec.Config) { c.StylusTarget.MaxOpenPages = pages })
+	return systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) { c.Exec.StylusTarget.MaxOpenPages = pages })
 }
 
 // testRunProgramMaxStylusOpenPages asserts that a program growing past MaxOpenPages
