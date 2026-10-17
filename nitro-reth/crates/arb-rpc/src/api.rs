@@ -912,7 +912,19 @@ where
 {
     /// `eth_gasPrice` returns just the latest base fee — there is no
     /// priority-fee market on this chain.
+    #[allow(clippy::manual_async_fn)]
     fn gas_price(&self) -> impl std::future::Future<Output = Result<U256, Self::Error>> + Send
+    where
+        Self: reth_rpc_eth_api::helpers::LoadBlock,
+    {
+        async move { Ok(EthFees::base_fee(self).await?.unwrap_or_default()) }
+    }
+
+    /// `eth_baseFee` reports the head base fee unchanged, like Nitro; reth's
+    /// default projects it with Ethereum's EIP-1559 formula.
+    fn base_fee(
+        &self,
+    ) -> impl std::future::Future<Output = Result<Option<U256>, Self::Error>> + Send
     where
         Self: reth_rpc_eth_api::helpers::LoadBlock,
     {
@@ -925,11 +937,9 @@ where
                 .map_err(|e| EthApiError::Internal(e.into()))?;
             let header_opt = HeaderProvider::sealed_header(self.provider(), best)
                 .map_err(|e| EthApiError::Internal(e.into()))?;
-            let base_fee = match header_opt {
-                Some(sealed) => sealed.header().base_fee_per_gas().unwrap_or_default(),
-                None => 0,
-            };
-            Ok(U256::from(base_fee))
+            Ok(header_opt
+                .and_then(|sealed| sealed.header().base_fee_per_gas())
+                .map(U256::from))
         }
     }
 
