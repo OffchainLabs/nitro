@@ -4,13 +4,19 @@
 package systest
 
 import (
+	"errors"
+
 	"github.com/ethereum/go-ethereum/core/types"
 )
 
+// ErrNotSequenced marks a tx that SequenceInOneBlock never tried, because the
+// block reached its size or gas limit first.
+var ErrNotSequenced = errors.New("not sequenced: block size or gas limit reached")
+
 // SequenceInOneBlock sequences txs into one block through the sequencer's
 // filters, bypassing its queue. The block always takes its parent's timestamp.
-// It returns each tx's error in input order, nil for an included tx, and a nil
-// block when every tx fails.
+// It returns one error per tx in input order, ErrNotSequenced for a tx it
+// never tried, and a nil block when no tx is included.
 func (h *L2Handle) SequenceInOneBlock(txs ...*types.Transaction) (*types.Block, []error) {
 	h.e.t.Helper()
 	h.e.True(h.ExecNode != nil && h.ExecNode.Sequencer != nil, "%s doesn't sequence in process", h.name)
@@ -30,11 +36,18 @@ func (h *L2Handle) SequenceInOneBlock(txs ...*types.Transaction) (*types.Block, 
 	}
 	seq.DispatchPendingFilteredTxReportsForTest(nil)
 
-	results := hooks.SequencedTxes()
-	h.e.Equal(len(txs), len(results), "%s sequencing results per tx", h.name)
-	errs := make([]error, len(results))
-	for i, res := range results {
+	// The sequencer skips txs that don't fit but keeps input order for the rest.
+	errs := make([]error, len(txs))
+	i := 0
+	for _, res := range hooks.SequencedTxes() {
+		for ; txs[i].Hash() != res.Tx.Hash(); i++ {
+			errs[i] = ErrNotSequenced
+		}
 		errs[i] = res.Err
+		i++
+	}
+	for ; i < len(txs); i++ {
+		errs[i] = ErrNotSequenced
 	}
 	return block, errs
 }
