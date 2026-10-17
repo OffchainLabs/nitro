@@ -178,7 +178,7 @@ pub(crate) fn imports(store: &mut Store, func_env: &FunctionEnv<WasmEnv>) -> was
             "setGlobalStateBytes32" => func!(wavmio::set_global_state_bytes32::<WasmEnv>),
             "getGlobalStateU64" => func!(wavmio::get_global_state_u64::<WasmEnv>),
             "setGlobalStateU64" => func!(wavmio::set_global_state_u64::<WasmEnv>),
-            "getEndParentChainBlockHash" => func!(wavmio::get_end_parent_chain_block_hash::<WasmEnv>),
+            "getTargetParentChainBlockHash" => func!(wavmio::get_target_parent_chain_block_hash::<WasmEnv>),
             "getMelConfigAddress" => func!(wavmio::get_mel_config_address::<WasmEnv>),
             "readInboxMessage" => func!(wavmio::read_inbox_message::<WasmEnv>),
             "readDelayedInboxMessage" => func!(wavmio::read_delayed_inbox_message::<WasmEnv>),
@@ -263,8 +263,10 @@ pub struct WasmEnv {
     /// The machine's library modules, compiled before any fork and shared with
     /// every child through copy-on-write.
     pub libraries: Option<Arc<crate::link::CompiledLibraries>>,
-    /// Handle on the cothread the library modules park on, started on first use.
+    /// Handle on the cothread the library modules park on
     pub bridge: Option<Arc<crate::bridge::StylusHostBridge>>,
+    /// Stylus version for this block/validation
+    pub stylus_version: Option<u16>,
 }
 
 impl WasmEnv {

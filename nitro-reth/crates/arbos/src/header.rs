@@ -91,6 +91,19 @@ pub struct ParentBlock {
     pub base_fee_per_gas: Option<u64>,
 }
 
+impl From<&Header> for ParentBlock {
+    fn from(parent_header: &Header) -> Self {
+        Self {
+            hash: parent_header.hash_slow(),
+            number: parent_header.number,
+            timestamp: parent_header.timestamp,
+            mix_hash: parent_header.mix_hash,
+            gas_limit: parent_header.gas_limit,
+            base_fee_per_gas: parent_header.base_fee_per_gas,
+        }
+    }
+}
+
 /// Everything about the next block that follows from its parent and the incoming message alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlockDerivation {

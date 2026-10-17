@@ -34,6 +34,7 @@ Never wait with a timer or a hand-rolled retry loop. Under `system_tests/v2/`, `
 | Delayed inbox | `env.SendSignedTxViaL1`, or `env.PostSignedTxToDelayedInbox` then `env.L1.WaitForDelayBlocks()` |
 | L1 timestamp | `env.L1.AdvanceTime(d)` |
 | Concurrent workers | `env.Group()`, then `Wait()` |
+| A log line | `WithLogCapture(level)`, then `env.WaitForLog(pattern)` |
 
 A timer is allowed only in these cases, each with `//nolint:forbidigo // <why>` on its line:
 

@@ -29,12 +29,12 @@ func buildMultiNodeStack(t *testing.T, ctx context.Context, spec Spec, overrides
 	env, seqCleanup := buildL1L2Node(t, ctx, spec, overrides)
 	cleanup := func() {
 		for _, f := range slices.Backward(env.L2Followers) {
-			f.Stop()
+			f.stopNode()
 		}
 		seqCleanup()
 	}
 	// Tear down what was built if a later follower's build fails (Goexit).
-	var rb rollbackGuard
+	rb := rollbackGuard{e: env}
 	rb.stage(cleanup)
 	defer rb.run()
 
@@ -103,7 +103,7 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 		f(execCfg, env)
 	}
 	if fp.spec.validates {
-		mustEnableValidation(t, spec.validator, execCfg, nodeConfig, spec.ChainTipRecorder, "follower validation requires wasm machines")
+		mustEnableValidation(t, spec.validator.Unwrap(), execCfg, nodeConfig, spec.ChainTipRecorder, "follower validation requires wasm machines")
 	}
 	var validatorTxOpts *bind.TransactOpts
 	if spec.Topology == TopologyStakingValidation {
@@ -167,7 +167,7 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 		t.Fatalf("systest: sequencer init message: %v", err)
 	}
 	reth, release := followerExecs.acquire(t, ctx, spec.FollowerExec, initMsg)
-	var rb rollbackGuard
+	rb := rollbackGuard{e: env}
 	rb.stage(release)
 	defer rb.run()
 
@@ -233,7 +233,7 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 		client.Close()
 		release()
 	}
-	rb.stage(h.Stop)
+	rb.stage(h.stopNode)
 	rb.commit()
 	return h
 }

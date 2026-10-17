@@ -1404,11 +1404,14 @@ version = "0.1.5"
 dependencies = [
  "alloy-consensus",
  "alloy-primitives",
+ "arb-chain-state",
+ "arb-chainspec",
  "arb-crypto",
  "arb-da-provider",
  "arb-inbox",
  "arb-replay-abi",
  "arb-stylus",
+ "arb-test-utils",
  "arb-wavmio",
  "arbos",
  "arbos-types",
@@ -1434,6 +1437,7 @@ name = "arb-reth"
 version = "0.1.5"
 dependencies = [
  "alloy-consensus",
+ "alloy-eips",
  "alloy-genesis",
  "alloy-primitives",
  "alloy-trie",
@@ -1454,9 +1458,11 @@ dependencies = [
  "reth-db",
  "reth-db-api",
  "reth-db-common",
+ "reth-downloaders",
  "reth-engine-tree",
  "reth-etl",
  "reth-evm",
+ "reth-exex",
  "reth-primitives-traits",
  "reth-provider",
  "reth-prune",
@@ -1633,10 +1639,16 @@ name = "arb-test-utils"
 version = "0.1.5"
 dependencies = [
  "alloy-consensus",
+ "alloy-eips",
  "alloy-primitives",
  "arb-chain-state",
+ "arb-chainspec",
+ "arb-inbox",
+ "arb-primitives",
  "arb-storage",
+ "arb-wavmio",
  "arbos",
+ "arbos-types",
  "revm",
 ]
 
@@ -6302,7 +6314,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e7465ac9959cc2b1404e8e2367b43684a6d13790fe23056cc8c6c5a6b7bcb94"
 
 [[package]]
-name = "mel0-chain-storage"
+name = "mel-chain-storage"
 version = "0.1.5"
 dependencies = [
  "alloy-consensus",
@@ -6313,7 +6325,22 @@ dependencies = [
 ]
 
 [[package]]
-name = "mel0-recording"
+name = "mel-inbox"
+version = "0.1.5"
+dependencies = [
+ "alloy-primitives",
+ "arb-chain-state",
+ "arb-da-provider",
+ "arb-inbox",
+ "arbos-types",
+ "brotli 0.1.0",
+ "mel-chain-storage",
+ "thiserror 2.0.18",
+ "tokio",
+]
+
+[[package]]
+name = "mel-recording"
 version = "0.1.5"
 dependencies = [
  "alloy-consensus",
@@ -6327,7 +6354,7 @@ dependencies = [
  "alloy-trie",
  "arb-chain-state",
  "async-trait",
- "mel0-chain-storage",
+ "mel-chain-storage",
  "serde_json",
  "thiserror 2.0.18",
  "tokio",

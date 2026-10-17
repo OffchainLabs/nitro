@@ -7,7 +7,7 @@
 //! `delayedInboxAccs` sit, which Bridge the MEL config names, and how to read
 //! them from a pinned parent-chain block through `arb-chain-state`'s preimage
 //! walk, given only the block hash and the config address. No IO, so it
-//! compiles to wasm. Filling the oracle is `mel0-recording`'s job for the
+//! compiles to wasm. Filling the oracle is `mel-recording`'s job for the
 //! accumulators, `StatelessBlockValidator.RecordInboxPreimages`
 //! (`staker/stateless_block_validator.go`) for the messages.
 

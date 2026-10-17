@@ -23,6 +23,7 @@ type cliFlags struct {
 	maxWeight                                *int
 	arbOS                                    *uint64
 	matrixArbOS, matrixStates, matrixDBs     *string
+	matrixValidators                         *string
 	followerExec                             *string
 	flaky, dryRun                            *bool
 	testTimeout                              *time.Duration
@@ -38,12 +39,14 @@ func registerFlags(fs *flag.FlagSet) cliFlags {
 		categories:  fs.String("systest.categories", defaultCategory, "comma-separated categories to run. Tests without WithCategory are in the \"default\" category. Naming a category that has no tests panics"),
 		maxWeight:   fs.Int("systest.max-weight", 0, "maximum total weight of the tests running at once (0 = GOMAXPROCS). A test weighs 1 to 4 depending on its topology. The limit rises if the heaviest scheduled test would not fit"),
 		arbOS:       fs.Uint64("systest.arbos", 0, "ArbOS version for every test (0 = each test's default). Skips tests that declare a different version with WithArbOS or whose MinArbOS or MaxArbOS excludes this one"),
-		stateScheme: fs.String("systest.state-scheme", "", "state scheme for every test, hash or path (default: the --test_state_scheme value, else hash). Skips tests that declare the other scheme with WithStateScheme or list this one in SkipOnStateSchemes. Under path, also skips tests that validate"),
+		stateScheme: fs.String("systest.state-scheme", "", "state scheme for every test, hash or path (default: the --test_state_scheme value, else hash). Skips tests that declare the other scheme with WithStateScheme or list this one in SkipOnStateSchemes"),
 		dbEngine:    fs.String("systest.db-engine", "", "db engine for every test: pebble, leveldb, or in-memory (default: the --test_database_engine value, else in-memory). Skips tests that declare a different engine with WithDBEngine"),
 
 		matrixArbOS:  fs.String("systest.matrix.arbos", "", "comma-separated ArbOS versions, e.g. 30,40,50. Runs each test once per version, in place of the test's own MatrixArbOS list. A test that declares its version with WithArbOS still runs once, on that version"),
 		matrixStates: fs.String("systest.matrix.state-scheme", "", "comma-separated state schemes, e.g. hash,path. Runs each test once per scheme, in place of the test's own MatrixStateScheme list. A test that declares its scheme with WithStateScheme still runs once, on that scheme"),
 		matrixDBs:    fs.String("systest.matrix.db-engine", "", "comma-separated db engines, e.g. pebble,leveldb. Runs each test once per engine, in place of the test's own MatrixDBEngine list. A test that declares its engine with WithDBEngine still runs once, on that engine"),
+		matrixValidators: fs.String("systest.matrix.validator", "", "comma-separated validators, jit or arbitrator. Runs each test that validates once per validator, in place of the test's own MatrixValidator list. "+
+			"A test that declares its validator with WithValidator still runs once, on that validator, and a test that doesn't validate runs once"),
 
 		followerExec: fs.String("systest.follower-exec", "", "path to an arb-reth binary. Eligible tests run their follower's execution on arb-reth, with per-block parity checks. "+
 			"A WithL1 test gains such a follower and weighs 3 instead of 2. Tests run without it when they are L2-only, change the genesis (including any set ArbOS version or ArbOS matrix, from the test or a flag), "+
@@ -53,7 +56,7 @@ func registerFlags(fs *flag.FlagSet) cliFlags {
 
 		dryRun: fs.Bool("systest.dry-run", false, "print each scheduled run with its weight, settings, and skip reason, then exit without running"),
 
-		testTimeout: fs.Duration("systest.test-timeout", defaultTestTimeout, fmt.Sprintf("time limit for each scenario, to stop a hang (0 = none, which also lifts the %v teardown bound). Keep it at least %v below go test's -timeout so a hang fails one test instead of the whole binary", teardownTimeout, teardownMargin())),
+		testTimeout: fs.Duration("systest.test-timeout", defaultTestTimeout, fmt.Sprintf("time limit for each scenario, to stop a hang (0 = none, which also lifts the teardown bounds). Keep it at least %v below go test's -timeout so a hang fails one test instead of the whole binary", teardownMargin())),
 	}
 }
 
@@ -74,7 +77,7 @@ func parseCLI() scheduleParams {
 func (f cliFlags) params(defaultScheme containers.Option[StateScheme]) (scheduleParams, error) {
 	p, err := buildCLIParams(
 		*f.tests, *f.categories, *f.arbOS, *f.stateScheme, *f.dbEngine,
-		*f.matrixArbOS, *f.matrixStates, *f.matrixDBs)
+		*f.matrixArbOS, *f.matrixStates, *f.matrixDBs, *f.matrixValidators)
 	if err != nil {
 		return p, err
 	}
@@ -88,7 +91,7 @@ func (f cliFlags) params(defaultScheme containers.Option[StateScheme]) (schedule
 }
 
 // buildCLIParams assembles and validates scheduleParams from raw flag values.
-func buildCLIParams(tests, categories string, arbOS uint64, stateScheme, dbEngine, matrixArbOS, matrixStates, matrixDBs string) (scheduleParams, error) {
+func buildCLIParams(tests, categories string, arbOS uint64, stateScheme, dbEngine, matrixArbOS, matrixStates, matrixDBs, matrixValidators string) (scheduleParams, error) {
 	p := scheduleParams{
 		Tests:      splitSet(tests),
 		Categories: splitSet(categories),
@@ -145,6 +148,16 @@ func buildCLIParams(tests, categories string, arbOS uint64, stateScheme, dbEngin
 		}
 		p.MatrixDBs = append(p.MatrixDBs, de)
 	}
+	for _, s := range splitCSV(matrixValidators) {
+		k := ValidatorKind(s)
+		if !k.Valid() {
+			return p, fmt.Errorf("systest: invalid -systest.matrix.validator %q", s)
+		}
+		if slices.Contains(p.MatrixValidators, k) {
+			return p, fmt.Errorf("systest: duplicate -systest.matrix.validator value %q", s)
+		}
+		p.MatrixValidators = append(p.MatrixValidators, k)
+	}
 	return p, nil
 }
 
@@ -165,7 +178,7 @@ func baseCapacity() int {
 
 func printDryRun(items []scheduledTest) {
 	w := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(w, "NAME\tWEIGHT\tARBOS\tSTATE\tDB\tCATEGORY\tNOTE")
+	fmt.Fprintln(w, "NAME\tWEIGHT\tARBOS\tSTATE\tDB\tVALIDATOR\tCATEGORY\tNOTE")
 	for _, it := range items {
 		note := ""
 		if it.SkipReason != "" {
@@ -173,9 +186,9 @@ func printDryRun(items []scheduledTest) {
 		} else if it.Spec.Exclusive {
 			note = "exclusive"
 		}
-		fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\t%s\t%s\n",
+		fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			it.Spec.Name, it.Spec.Weight, dashIfNone(it.Spec.ArbOSVersion),
-			dashIfNone(it.Spec.StateScheme), dashIfNone(it.Spec.DBEngine),
+			dashIfNone(it.Spec.StateScheme), dashIfNone(it.Spec.DBEngine), dashIfNone(it.Spec.validator),
 			it.Spec.Category, note)
 	}
 	w.Flush()
