@@ -224,8 +224,11 @@ env.ErrorContains(err, core.ErrNonceTooHigh.Error())
 transaction leaves a gap. Before the account sends again, set the nonce back
 with `env.L2.Info.GetInfoWithPrivKey(<sender>).Nonce.Store(tx.Nonce())`.
 
-A contract call through a Go binding estimates gas before it sends. A revert
-comes back as the call's error, starting with `execution reverted`.
+A contract call through a Go binding estimates gas before it sends only when
+`auth.GasLimit` is 0. A revert then comes back as the call's error, starting
+with `execution reverted`. A call that sets the limit, as `ActivateWasmTx`
+does, skips estimation. Its revert is mined, so check it with
+`EnsureTxFailed`.
 
 `EnsureTxFailed` checks only that a mined transaction reverted. To check the
 revert reason, pass its receipt to `arbutil.DetailTxError`, which replays the
