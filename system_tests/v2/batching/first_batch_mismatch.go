@@ -4,10 +4,7 @@
 package batching
 
 import (
-	"context"
-	"errors"
 	"math/big"
-	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 
@@ -68,8 +65,7 @@ func allowPostingFirstBatchWhenSequencerMessageCountMismatch(env *systest.Env, e
 	} else {
 		// The sequencer inbox rejects the batch at gas estimation.
 		env.ErrorContains(err, "execution reverted", "first batch posted despite the message count mismatch (posted %v)", posted)
-		_, err = follower.WaitForTx(tx, time.Second*3)
-		env.True(errors.Is(err, context.DeadlineExceeded), "tx received by non batch poster node with AllowPostingFirstBatchWhenSequencerMessageCountMismatch disabled (err %v)", err)
+		follower.RequireNoReceipt(tx)
 	}
 	env.EqualBig(wantBalance, follower.BalanceAt(env.L2.Info.GetAddress(accountName)), "follower balance")
 }
