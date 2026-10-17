@@ -52,11 +52,11 @@ use arbos::{
 use parking_lot::{Mutex, RwLock};
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use reth_chain_state::{
-    CanonicalInMemoryState, ComputedTrieData, ExecutedBlock, LazyOverlay, NewCanonicalChain,
+    CanonicalInMemoryState, ComputedTrieData, ExecutedBlock, NewCanonicalChain,
 };
 use reth_engine_tree::tree::EngineApiMetrics;
 use reth_evm::ConfigureEvm;
-use reth_execution_cache::{CachedStateMetrics, CachedStateProvider};
+use reth_execution_cache::CachedStateProvider;
 use reth_execution_types::BlockExecutionOutput;
 use reth_metrics::{
     Metrics,
@@ -375,9 +375,34 @@ where
             .unwrap_or_default()
     }
 
+    /// Merges the in-memory blocks above the flush anchor, as reth v2.2's `LazyOverlay` did.
     fn rebuild_trie_overlay(&self) {
-        let overlay = LazyOverlay::new(self.in_memory_blocks());
-        *self.trie_overlay.lock() = overlay.get(self.flush.anchor_hash());
+        let blocks = self.in_memory_blocks();
+        let anchor_hash = self.flush.anchor_hash();
+        let overlay = if blocks.is_empty() {
+            TrieInputSorted::default()
+        } else {
+            let last = blocks
+                .iter()
+                .position(|block| block.recovered_block().parent_hash() == anchor_hash)
+                .unwrap_or_else(|| {
+                    panic!("no in-memory block has the trie overlay anchor {anchor_hash} as parent")
+                });
+            let trie_data: Vec<_> = blocks[..=last]
+                .iter()
+                .map(ExecutedBlock::trie_data)
+                .collect();
+            TrieInputSorted {
+                state: HashedPostStateSorted::merge_batch(
+                    trie_data.iter().map(|data| Arc::clone(&data.hashed_state)),
+                ),
+                nodes: TrieUpdatesSorted::merge_batch(
+                    trie_data.iter().map(|data| Arc::clone(&data.trie_updates)),
+                ),
+                prefix_sets: Default::default(),
+            }
+        };
+        *self.trie_overlay.lock() = Arc::new(overlay);
     }
 
     fn extend_trie_overlay(
@@ -389,13 +414,6 @@ where
         let overlay = Arc::make_mut(&mut trie_overlay);
         Arc::make_mut(&mut overlay.state).extend_ref_and_sort(hashed_state);
         Arc::make_mut(&mut overlay.nodes).extend_ref_and_sort(trie_updates);
-        let metrics = &self.engine_metrics.block_validation;
-        metrics
-            .anchored_overlay_trie_updates_size
-            .record(overlay.nodes.total_len() as f64);
-        metrics
-            .anchored_overlay_hashed_state_size
-            .record(overlay.state.total_len() as f64);
     }
 
     fn legacy_state_root_input(
@@ -977,7 +995,6 @@ where
         Ok(Box::new(CachedStateProvider::new_prewarm(
             raw_state_provider,
             execution_cache,
-            CachedStateMetrics::default(),
         )))
     }
 
@@ -1220,7 +1237,6 @@ where
                 ComputedTrieData {
                     hashed_state,
                     trie_updates,
-                    anchored_trie_input: None,
                 },
             );
 
