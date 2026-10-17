@@ -38,8 +38,13 @@ func testRunRedisBatchPosterHandoff(env *systest.Env) {
 		env.True(!posted, "batch poster %s should not have posted just after %s, iter: %d", nameB, nameA, i)
 		// a nil error means B returned early and never reached the lock, leaving the handoff untested
 		env.ErrorContains(err, "failed to acquire lock", "batch poster %s, iter: %d", nameB, i)
-		// Dropping the key expires the lease, because the scenario can't advance either Redis's clock.
-		env.Require(redis.Client.Del(env.Ctx, batchPosterRedisLockKey).Err())
+		if redis.Miniredis != nil {
+			redis.Miniredis.FastForward(cfg.RedisLock.LockoutDuration)
+		} else {
+			// The scenario can't advance a real Redis's clock.
+			// Dropping the key stands in for the lease's TTL.
+			env.Require(redis.Client.Del(env.Ctx, batchPosterRedisLockKey).Err())
+		}
 		// the holder's own lockedUntil sits RefreshDuration out and gates AttemptLock
 		refreshed := time.Now().Add(cfg.RedisLock.RefreshDuration)
 		env.WaitFor("the holder's lock refresh time to pass", func() bool { return time.Now().After(refreshed) })
