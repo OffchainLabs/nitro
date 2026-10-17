@@ -104,17 +104,17 @@ CI runs `TestRunner` in these jobs, each a mode of
 |---|---|
 | `systest` | Every scenario on `hash` and `path`, against a Redis server. A second step runs them with consensus and execution talking over RPC. |
 | `systest-race` | Every scenario under `-race` on `hash`. |
-| `flaky` | Quarantined tests only. A failure doesn't fail the run. |
+| `flaky` | Quarantined tests only, from the scheduled Quarantine CI workflow on `master`. |
 | `systest-reth` | The scenarios the job names, with an `arb-reth` follower. |
 | `systest-pebble` | Every scenario on the pebble DB engine, nightly only. |
 
 A test's own pins and `SkipOn*` options apply in every job. Every job but
 `flaky` also runs the framework's unit tests.
 
-CI runs every job but `systest-pebble` on a pull request that changes code.
-None of them blocks the pull request. The merge queue requires the same jobs to
-pass, except `flaky`, unless an identical tree already passed them on the pull
-request.
+CI runs every job but `systest-pebble` and `flaky` on a pull request that
+changes code. None of them blocks the pull request. The merge queue requires
+the same jobs to pass, unless an identical tree already passed them on the
+pull request.
 
 To run one scenario under the race detector, as `systest-race` does:
 
