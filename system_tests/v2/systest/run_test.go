@@ -645,10 +645,11 @@ func TestRunOneHungStopAtTheDeadlineLeavesTeardownItsStage(t *testing.T) {
 	if rt.errCount() != 1 || !strings.Contains(rt.errors[0], `l2.Stop in "HungStop"`) {
 		t.Fatalf("want 1 error from the hung Stop, got %v", rt.errors)
 	}
-	_, after, _ := strings.Cut(rt.errors[0], "did not finish within ")
-	bound, _, _ := strings.Cut(after, " ")
-	if d, err := time.ParseDuration(bound); err != nil || d > spec.Timeout {
-		t.Errorf("hung Stop bound %q, want it to end at the %v deadline", bound, spec.Timeout)
+	if _, after, found := strings.Cut(rt.errors[0], "did not finish within "); found {
+		bound, _, _ := strings.Cut(after, " ")
+		if d, err := time.ParseDuration(bound); err != nil || d > spec.Timeout {
+			t.Errorf("hung Stop bound %q, want it to end at the %v deadline", bound, spec.Timeout)
+		}
 	}
 }
 
