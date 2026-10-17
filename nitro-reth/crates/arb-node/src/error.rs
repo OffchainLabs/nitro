@@ -7,8 +7,8 @@
 //! genesis initializer with concrete typed variants.
 
 use arbos::arbos_state::ArbosStateError;
+use reth_execution_errors::StorageRootError;
 use reth_storage_errors::provider::ProviderError;
-use reth_trie_parallel::root::ParallelStateRootError;
 
 /// Errors surfaced by the `arb-node` launcher infrastructure.
 #[derive(Debug, thiserror::Error)]
@@ -22,9 +22,9 @@ pub enum LauncherError {
     #[error(transparent)]
     Provider(#[from] ProviderError),
 
-    /// Parallel state-root computation failed.
+    /// A storage-root computation within the parallel state root failed.
     #[error(transparent)]
-    ParallelStateRoot(#[from] ParallelStateRootError),
+    StorageRoot(#[from] StorageRootError),
 
     /// The parallel state-root callback was queried before the launcher
     /// finished wiring it up. This indicates a startup-ordering bug.

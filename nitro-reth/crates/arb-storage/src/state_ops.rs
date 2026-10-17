@@ -1,6 +1,6 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-use std::collections::HashMap;
+use std::borrow::Cow;
 
 use alloy_primitives::{Address, Bytes, U256, address, keccak256};
 use arb_storage_errors::{DatabaseError, DatabaseErrorInfo, StorageError};
@@ -81,7 +81,7 @@ pub fn write_storage_at<D: Database>(
     slot: U256,
     value: U256,
 ) -> Result<(), StorageError> {
-    use revm_database::states::StorageSlot;
+    use revm_state::{EvmStorage, EvmStorageSlot, TransactionId};
 
     ensure_cache_account(state, account);
 
@@ -149,15 +149,20 @@ pub fn write_storage_at<D: Database>(
             "write_storage_at applying transition"
         );
     }
-    let mut storage_changes: revm_database::StorageWithOriginalValues = HashMap::default();
-    storage_changes.insert(slot, StorageSlot::new_changed(original_value, value));
+    // revm drops slots whose original equals present, so the original must be the
+    // pre-write value: the DB value would drop a write that restores it.
+    let mut storage_changes = EvmStorage::default();
+    storage_changes.insert(
+        slot,
+        EvmStorageSlot::new_changed(prev_value, value, TransactionId::ZERO),
+    );
 
     let transition = revm::database::TransitionAccount {
         info,
         status: current_status,
         previous_info,
         previous_status,
-        storage: storage_changes,
+        storage: Some(Cow::Owned(storage_changes)),
         storage_was_destroyed: false,
     };
 
@@ -221,7 +226,7 @@ pub fn set_account_nonce<D: Database>(
         status: current_status,
         previous_info,
         previous_status,
-        storage: HashMap::default(),
+        storage: None,
         storage_was_destroyed: false,
     };
     state.apply_transition(vec![(addr, transition)]);
@@ -268,7 +273,7 @@ pub fn set_account_code<D: Database>(
         status: current_status,
         previous_info,
         previous_status,
-        storage: HashMap::default(),
+        storage: None,
         storage_was_destroyed: false,
     };
     state.apply_transition(vec![(addr, transition)]);
@@ -370,6 +375,28 @@ mod tests {
                 !acct.storage.contains_key(&slot),
                 "Slot written with zero should not appear in bundle"
             );
+        }
+    }
+
+    #[test]
+    fn test_write_restoring_db_value_reaches_bundle() {
+        let slot = U256::from(42);
+        for merge_between in [false, true] {
+            let mut state = make_state();
+            write_storage_at(&mut state, ARBOS_STATE_ADDRESS, slot, U256::from(5)).unwrap();
+            if merge_between {
+                state.merge_transitions(BundleRetention::Reverts);
+            }
+            write_storage_at(&mut state, ARBOS_STATE_ADDRESS, slot, U256::ZERO).unwrap();
+
+            state.merge_transitions(BundleRetention::Reverts);
+            let bundle = state.take_bundle();
+            let present = bundle
+                .state
+                .get(&ARBOS_STATE_ADDRESS)
+                .and_then(|acct| acct.storage.get(&slot))
+                .map_or(U256::ZERO, |slot| slot.present_value);
+            assert_eq!(present, U256::ZERO, "merge_between={merge_between}");
         }
     }
 

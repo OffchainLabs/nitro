@@ -13,10 +13,8 @@ use reth_trie_common::{
     HashedPostState, HashedStorage, MultiProof, StorageMultiProof, TrieAccount,
 };
 use reth_trie_sparse::{
-    SparseStateTrie,
-    errors::{
-        SparseStateTrieError, SparseStateTrieErrorKind, SparseStateTrieResult, SparseTrieErrorKind,
-    },
+    LeafUpdate, SparseStateTrie,
+    errors::{SparseStateTrieError, SparseStateTrieErrorKind},
 };
 
 /// Nothing the oracle serves settles the new root.
@@ -59,24 +57,37 @@ pub fn state_root<R: PreimageResolver>(
     reveal_path(&mut trie, resolver, &state, Nibbles::new())?;
 
     for account in touched_accounts(post_state) {
-        let storage_root = reveal_account(&mut trie, resolver, parent_state_root, account)?;
+        let leaf = reveal_account(&mut trie, resolver, parent_state_root, account)?;
+        let mut storage_root = leaf.map_or(EMPTY_ROOT_HASH, |leaf| leaf.storage_root);
 
         if let Some(storage) = post_state.storages.get(&account) {
-            apply_storage(&mut trie, resolver, account, storage_root, storage)?;
+            storage_root = apply_storage(&mut trie, resolver, account, storage_root, storage)?;
         }
 
-        let kept = match post_state.accounts.get(&account) {
-            Some(Some(info)) => with_reveal(&mut trie, resolver, &state, |trie| {
-                trie.update_account(account, *info)
-            })?,
-            Some(None) => false,
-            None => with_reveal(&mut trie, resolver, &state, |trie| {
-                trie.update_account_storage_root(account)
-            })?,
+        let leaf = match post_state.accounts.get(&account) {
+            Some(Some(info)) if !(info.is_empty() && storage_root == EMPTY_ROOT_HASH) => {
+                Some(info.into_trie_account(storage_root))
+            }
+            Some(_) => None,
+            // Only the storage moved, so an absent account stays absent.
+            None => match leaf {
+                Some(leaf) => {
+                    let leaf = TrieAccount {
+                        storage_root,
+                        ..leaf
+                    };
+                    (leaf != TrieAccount::default()).then_some(leaf)
+                }
+                None => continue,
+            },
         };
-        if !kept {
-            remove_account(&mut trie, resolver, &state, account)?;
-        }
+        let value = leaf.map_or_else(Vec::new, alloy_rlp::encode);
+        update_leaves(
+            &mut trie,
+            resolver,
+            &state,
+            B256Map::from_iter([(account, LeafUpdate::Changed(value))]),
+        )?;
     }
 
     Ok(trie.root()?)
@@ -96,34 +107,34 @@ fn touched_accounts(post_state: &HashedPostState) -> Vec<B256> {
     accounts
 }
 
-/// Reveals `account`'s leaf in the state trie, returning the storage root it
-/// names.
+/// Reveals `account`'s leaf in the state trie, returning it if it exists.
 fn reveal_account<R: PreimageResolver>(
     trie: &mut SparseStateTrie,
     resolver: &R,
     parent_state_root: B256,
     account: B256,
-) -> Result<B256, StateRootError> {
+) -> Result<Option<TrieAccount>, StateRootError> {
     let target = TrieRoot::State {
         root: parent_state_root,
     };
     reveal_path(trie, resolver, &target, Nibbles::unpack(account))?;
 
-    let Some(leaf) = trie.get_account_value(&account) else {
-        return Ok(EMPTY_ROOT_HASH);
-    };
-    Ok(TrieAccount::decode(&mut &leaf[..])
-        .map_err(|err| StateRootError::SparseTrie(err.into()))?
-        .storage_root)
+    trie.get_account_value(&account)
+        .map(|leaf| {
+            TrieAccount::decode(&mut &leaf[..])
+                .map_err(|err| StateRootError::SparseTrie(err.into()))
+        })
+        .transpose()
 }
 
+/// Applies `storage` to `account`'s storage trie, returning its new root.
 fn apply_storage<R: PreimageResolver>(
     trie: &mut SparseStateTrie,
     resolver: &R,
     account: B256,
     storage_root: B256,
     storage: &HashedStorage,
-) -> Result<(), StateRootError> {
+) -> Result<B256, StateRootError> {
     // A wipe discards the old trie, so its nodes are never read and never had
     // to be recorded.
     let root = if storage.wiped {
@@ -133,35 +144,27 @@ fn apply_storage<R: PreimageResolver>(
     };
     let target = TrieRoot::Storage { account, root };
 
-    // `Blind` is not retriable, so the trie exists before the first leaf op.
+    // A blind trie only asks for proofs, so reveal its root first.
     reveal_path(trie, resolver, &target, Nibbles::new())?;
 
-    for (slot, value) in &storage.storage {
-        let path = Nibbles::unpack(slot);
-        if value.is_zero() {
-            with_reveal(trie, resolver, &target, |trie| {
-                trie.remove_storage_leaf(account, &path)
-            })?;
-        } else {
-            let encoded = alloy_rlp::encode(value);
-            with_reveal(trie, resolver, &target, |trie| {
-                trie.update_storage_leaf(account, path, encoded.clone())
-            })?;
-        }
-    }
+    let updates = storage
+        .storage
+        .iter()
+        .map(|(slot, value)| {
+            let value = if value.is_zero() {
+                Vec::new()
+            } else {
+                alloy_rlp::encode(value)
+            };
+            (*slot, LeafUpdate::Changed(value))
+        })
+        .collect();
+    update_leaves(trie, resolver, &target, updates)?;
 
-    Ok(())
-}
-
-fn remove_account<R: PreimageResolver>(
-    trie: &mut SparseStateTrie,
-    resolver: &R,
-    state: &TrieRoot,
-    account: B256,
-) -> Result<(), StateRootError> {
-    with_reveal(trie, resolver, state, |trie| {
-        trie.remove_account_leaf(&Nibbles::unpack(account))
-    })
+    trie.storage_root(&account)
+        .ok_or_else(|| StateRootError::RevealMadeNoProgress {
+            path: Nibbles::new(),
+        })
 }
 
 /// Which trie a reveal walks, and the root it walks from.
@@ -171,40 +174,48 @@ enum TrieRoot {
     Storage { account: B256, root: B256 },
 }
 
-/// Runs `op`, revealing whatever node it asks for, until it stops asking.
-fn with_reveal<R: PreimageResolver, T>(
+/// Applies `updates` to the trie `target` names, revealing each blinded path
+/// it asks for, until every update lands.
+fn update_leaves<R: PreimageResolver>(
     trie: &mut SparseStateTrie,
     resolver: &R,
     target: &TrieRoot,
-    mut op: impl FnMut(&mut SparseStateTrie) -> SparseStateTrieResult<T>,
-) -> Result<T, StateRootError> {
-    let mut last = None;
+    mut updates: B256Map<LeafUpdate>,
+) -> Result<(), StateRootError> {
+    let mut last = Vec::new();
     loop {
-        let err = match op(trie) {
-            Ok(value) => return Ok(value),
-            Err(err) => err,
+        let mut wanted = Vec::new();
+        let collect = |key: B256, min_len: u8| {
+            wanted.push(Nibbles::unpack(key).slice(..usize::from(min_len)));
         };
-        let Some(path) = blinded_path(&err) else {
-            return Err(StateRootError::SparseTrie(err));
-        };
-        if last == Some(path) {
+        match *target {
+            TrieRoot::State { .. } => trie
+                .trie_mut()
+                .update_leaves(&mut updates, collect)
+                .map_err(SparseStateTrieError::from)?,
+            TrieRoot::Storage { account, .. } => trie
+                .get_or_create_storage_trie_mut(account)
+                .update_leaves(&mut updates, collect)
+                .map_err(|err| {
+                    SparseStateTrieError::from(SparseStateTrieErrorKind::SparseStorageTrie(
+                        account,
+                        err.into_kind(),
+                    ))
+                })?,
+        }
+        if updates.is_empty() {
+            return Ok(());
+        }
+        wanted.sort_unstable();
+        wanted.dedup();
+        if wanted.is_empty() || wanted == last {
+            let path = wanted.first().copied().unwrap_or_default();
             return Err(StateRootError::RevealMadeNoProgress { path });
         }
-        reveal_path(trie, resolver, target, path)?;
-        last = Some(path);
-    }
-}
-
-/// The path of the node `err` waits on, if that is all that is wrong with it.
-fn blinded_path(err: &SparseStateTrieError) -> Option<Nibbles> {
-    let kind = match err.kind() {
-        SparseStateTrieErrorKind::Sparse(kind) => kind,
-        SparseStateTrieErrorKind::SparseStorageTrie(_, kind) => kind,
-        _ => return None,
-    };
-    match kind {
-        SparseTrieErrorKind::BlindedNode(path) => Some(*path),
-        _ => None,
+        for path in &wanted {
+            reveal_path(trie, resolver, target, *path)?;
+        }
+        last = wanted;
     }
 }
 

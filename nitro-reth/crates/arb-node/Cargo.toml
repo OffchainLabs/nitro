@@ -51,6 +51,7 @@ reth-engine-tree = { workspace = true }
 reth-execution-cache = { workspace = true }
 reth-engine-util = { workspace = true }
 reth-evm = { workspace = true }
+reth-execution-errors = { workspace = true }
 reth-execution-types = { workspace = true }
 reth-exex = { workspace = true }
 reth-metrics = { workspace = true }
@@ -78,10 +79,9 @@ reth-tasks = { workspace = true }
 reth-tokio-util = { workspace = true }
 reth-tracing = { workspace = true }
 reth-transaction-pool = { workspace = true }
-reth-trie = { workspace = true }
+reth-trie = { workspace = true, features = ["metrics"] }
 reth-trie-common = { workspace = true, features = ["std"] }
 reth-trie-db = { workspace = true }
-reth-trie-parallel = { workspace = true }
 revm = { workspace = true }
 revm-database = { workspace = true }
 rustc-hash = { workspace = true }
@@ -97,7 +97,6 @@ revm = { workspace = true, features = ["secp256k1", "c-kzg", "blst", "portable"]
 
 [dev-dependencies]
 reth-db-common = { workspace = true }
-reth-revm = { workspace = true, features = ["test-utils"] }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 

@@ -21,6 +21,7 @@ use arb_payload::ArbEngineTypes;
 use arb_primitives::ArbPrimitives;
 use eyre::eyre;
 use futures::{FutureExt, StreamExt, stream::FusedStream, stream_select};
+use reth_chain_state::StateTrieOverlayManager;
 use reth_chainspec::{EthChainSpec, EthereumHardforks};
 use reth_db::{Database, database_metrics::DatabaseMetrics};
 use reth_engine_tree::{
@@ -65,7 +66,7 @@ use tokio_stream::wrappers::UnboundedReceiverStream;
 use crate::{
     engine::{TreeSender, build_arb_engine_orchestrator},
     persistence::{PersistenceService, shutdown_persistence_worker},
-    state_root::{StateRootComputers, StateRootStrategy},
+    state_root::StateRootComputers,
 };
 
 static TREE_SENDER: OnceLock<TreeSender<ArbEngineTypes, ArbPrimitives>> = OnceLock::new();
@@ -283,6 +284,8 @@ impl ArbEngineLauncher {
             engine_events: event_sender.clone(),
         };
         let validator_builder = add_ons.engine_validator_builder();
+        let state_trie_overlays =
+            StateTrieOverlayManager::new(ctx.task_executor().state_trie_overlay_worker_pool());
 
         let engine_validator = validator_builder
             .clone()
@@ -290,9 +293,11 @@ impl ArbEngineLauncher {
                 &add_ons_ctx,
                 engine_tree_config.clone(),
                 changeset_cache.clone(),
+                state_trie_overlays.clone(),
             )
             .await?;
 
+        let reorg_state_trie_overlays = state_trie_overlays.clone();
         let consensus_engine_stream = UnboundedReceiverStream::from(consensus_engine_rx)
             .maybe_skip_fcu(node_config.debug.skip_fcu)
             .maybe_skip_new_payload(node_config.debug.skip_new_payload)
@@ -302,7 +307,12 @@ impl ArbEngineLauncher {
                 || async {
                     let reorg_cache = ChangesetCache::new();
                     validator_builder
-                        .build_tree_validator(&add_ons_ctx, engine_tree_config.clone(), reorg_cache)
+                        .build_tree_validator(
+                            &add_ons_ctx,
+                            engine_tree_config.clone(),
+                            reorg_cache,
+                            reorg_state_trie_overlays.clone(),
+                        )
                         .await
                 },
                 node_config.debug.reorg_frequency,
@@ -317,18 +327,8 @@ impl ArbEngineLauncher {
             EngineApiKind::Ethereum
         };
 
-        PersistenceService::new(
-            ctx.provider_factory().clone(),
-            changeset_cache.clone(),
-            StateRootStrategy::from_config(&engine_tree_config) == StateRootStrategy::Streaming,
-        )
-        .spawn()?;
-        StateRootComputers::install(
-            ctx.provider_factory().clone(),
-            ctx.task_executor().clone(),
-            ctx.components().evm_config().clone(),
-            &engine_tree_config,
-        )?;
+        PersistenceService::new(ctx.provider_factory().clone(), changeset_cache.clone()).spawn()?;
+        StateRootComputers::install(ctx.provider_factory().clone(), ctx.task_executor().clone())?;
 
         let (mut orchestrator, arb_tree_sender) = build_arb_engine_orchestrator(
             engine_kind,
@@ -342,6 +342,7 @@ impl ArbEngineLauncher {
             pruner,
             ctx.components().payload_builder_handle().clone(),
             engine_validator,
+            state_trie_overlays,
             engine_tree_config,
             ctx.sync_metrics_tx(),
             ctx.components().evm_config().clone(),

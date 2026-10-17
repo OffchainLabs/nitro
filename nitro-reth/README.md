@@ -33,7 +33,7 @@ To sync from a snapshot instead of from genesis, see [Snapshots](https://arbreth
 
 ### Build from Source
 
-**Requirements:** Rust 1.93+, clang, cmake
+**Requirements:** Rust 1.95+, clang, cmake
 
 The build scripts pull C and contract sources from git submodules, so fetch them first or the build fails:
 

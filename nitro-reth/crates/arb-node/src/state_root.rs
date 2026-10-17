@@ -1,53 +1,37 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-use std::{
-    collections::hash_map::Entry,
-    mem,
-    sync::{
-        Arc, OnceLock,
-        atomic::{AtomicBool, Ordering},
-        mpsc::RecvTimeoutError,
-    },
-    time::{Duration, Instant},
-};
+use std::sync::{Arc, OnceLock, mpsc};
 
-use alloy_evm::block::OnStateHook;
-use alloy_primitives::{B256, keccak256};
-use arb_evm::block_producer::BlockProducerError;
-use arb_primitives::ArbPrimitives;
+use alloy_primitives::{B256, map::B256Map};
+use alloy_rlp::{BufMut, Encodable};
 use eyre::eyre;
-use parking_lot::Mutex;
-use reth_engine_tree::tree::{PayloadProcessor, TreeConfig, precompile_cache::PrecompileCacheMap};
-use reth_evm::ConfigureEvm;
+use reth_engine_tree::tree::TreeConfig;
+use reth_execution_errors::StorageRootError;
 use reth_metrics::{
     Metrics,
-    metrics::{self, Counter, Histogram},
+    metrics::{self, Histogram},
 };
 use reth_provider::{
-    DBProvider, DatabaseProviderFactory, DatabaseProviderROFactory, ProviderFactory,
+    DBProvider, DatabaseProviderFactory, DatabaseProviderROFactory, ProviderError, ProviderFactory,
     ProviderResult, StorageSettingsCache,
     providers::{OverlayStateProvider, ProviderNodeTypes},
 };
-use reth_storage_api::StateProvider;
+use reth_storage_errors::db::DatabaseError;
 use reth_tasks::TaskExecutor;
-use reth_trie::StateRoot;
-use reth_trie_common::{
-    HashedPostState, HashedStorage, TrieInputSorted, prefix_set::TriePrefixSets,
-    updates::TrieUpdates,
+use reth_trie::{
+    HashBuilder, Nibbles, StateRoot, StorageRoot, StorageRootProgress, TRIE_ACCOUNT_RLP_MAX_SIZE,
+    TrieType,
+    hashed_cursor::HashedCursorFactory,
+    metrics::TrieRootMetrics,
+    node_iter::{TrieElement, TrieNodeIter},
+    prefix_set::{PrefixSet, TriePrefixSets},
+    stats::TrieTracker,
+    trie_cursor::TrieCursorFactory,
+    walker::TrieWalker,
 };
-use reth_trie_parallel::{
-    root::{ParallelStateRoot, ParallelStateRootError},
-    state_root_task::{
-        StateRootComputeOutcome, StateRootHandle, StateRootMessage, evm_state_to_hashed_post_state,
-    },
-};
-use revm::state::{Account, EvmState};
-use tracing::debug;
+use reth_trie_common::{TrieInputSorted, updates::TrieUpdates};
 
 use crate::error::LauncherError;
-
-const STATE_UPDATE_BATCHES_PER_BLOCK: usize = 32;
-const SMALL_BLOCK_TRANSACTIONS: usize = 30;
 
 static STATE_ROOT_COMPUTERS: OnceLock<StateRootComputers> = OnceLock::new();
 
@@ -57,22 +41,18 @@ type StateRootFn = Box<
         + Sync,
 >;
 
-type StreamingStateRootFn =
-    Box<dyn Fn(Arc<TrieInputSorted>, B256, bool) -> StateRootHandle + Send + Sync>;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StateRootStrategy {
-    Streaming,
     ParallelAfterExecution,
     SerialAfterExecution,
 }
 
 impl StateRootStrategy {
+    /// reth v2.4 made its state-root task engine-private, so `use_state_root_task` only affects
+    /// engine validation, not produced blocks.
     pub(crate) const fn from_config(config: &TreeConfig) -> Self {
         if config.state_root_fallback() {
             Self::SerialAfterExecution
-        } else if config.use_state_root_task() {
-            Self::Streaming
         } else {
             Self::ParallelAfterExecution
         }
@@ -82,26 +62,16 @@ impl StateRootStrategy {
 pub struct StateRootComputers {
     parallel: StateRootFn,
     serial: StateRootFn,
-    streaming: StreamingStateRootFn,
-    state_root_task_timeout: Option<Duration>,
 }
 
 impl StateRootComputers {
-    pub fn install<N, Evm>(
+    pub fn install<N: ProviderNodeTypes>(
         provider_factory: ProviderFactory<N>,
         runtime: TaskExecutor,
-        evm_config: Evm,
-        config: &TreeConfig,
-    ) -> eyre::Result<()>
-    where
-        N: ProviderNodeTypes<Primitives = ArbPrimitives>,
-        Evm: ConfigureEvm<Primitives = ArbPrimitives> + 'static,
-    {
+    ) -> eyre::Result<()> {
         let computers = Self {
-            parallel: Self::parallel(provider_factory.clone(), runtime.clone()),
-            serial: Self::serial(provider_factory.clone()),
-            streaming: Self::streaming(provider_factory, runtime, evm_config, config.clone()),
-            state_root_task_timeout: config.state_root_task_timeout(),
+            parallel: Self::parallel(provider_factory.clone(), runtime),
+            serial: Self::serial(provider_factory),
         };
         STATE_ROOT_COMPUTERS
             .set(computers)
@@ -112,14 +82,13 @@ impl StateRootComputers {
         provider_factory: ProviderFactory<N>,
         runtime: TaskExecutor,
     ) -> StateRootFn {
+        let metrics = ParallelStateRootMetrics::default();
         Box::new(move |overlay, prefix_sets| {
             let factory = DbTipOverlayFactory {
                 factory: provider_factory.clone(),
                 overlay,
             };
-            ParallelStateRoot::new(factory, prefix_sets, runtime.clone())
-                .incremental_root_with_updates()
-                .map_err(LauncherError::from)
+            parallel_root_with_updates(factory, prefix_sets, &runtime, &metrics)
         })
     }
 
@@ -134,27 +103,6 @@ impl StateRootComputers {
                 .with_prefix_sets(prefix_sets)
                 .root_with_updates()
                 .map_err(|err| LauncherError::Provider(err.into()))
-        })
-    }
-
-    fn streaming<N, Evm>(
-        provider_factory: ProviderFactory<N>,
-        runtime: TaskExecutor,
-        evm_config: Evm,
-        config: TreeConfig,
-    ) -> StreamingStateRootFn
-    where
-        N: ProviderNodeTypes<Primitives = ArbPrimitives>,
-        Evm: ConfigureEvm<Primitives = ArbPrimitives> + 'static,
-    {
-        let payload_processor =
-            PayloadProcessor::new(runtime, evm_config, &config, PrecompileCacheMap::default());
-        Box::new(move |overlay, parent_state_root, halve_workers| {
-            let factory = DbTipOverlayFactory {
-                factory: provider_factory.clone(),
-                overlay,
-            };
-            payload_processor.spawn_state_root(factory, parent_state_root, halve_workers, &config)
         })
     }
 
@@ -179,6 +127,163 @@ pub fn compute_serial_state_root(
     (StateRootComputers::get()?.serial)(overlay, prefix_sets)
 }
 
+/// Port of reth v2.3 `ParallelStateRoot::incremental_root_with_updates`, removed in v2.4.
+///
+/// Storage roots of changed accounts are computed on blocking tasks while the account trie is
+/// walked on the calling thread.
+fn parallel_root_with_updates<F>(
+    factory: F,
+    prefix_sets: TriePrefixSets,
+    runtime: &TaskExecutor,
+    metrics: &ParallelStateRootMetrics,
+) -> Result<(B256, TrieUpdates), LauncherError>
+where
+    F: DatabaseProviderROFactory<Provider: TrieCursorFactory + HashedCursorFactory>
+        + Clone
+        + Send
+        + 'static,
+{
+    let tracker = TrieTracker::default();
+    // Changed accounts and storage prefix sets overlap; the storage prefix set must win.
+    let mut storage_root_targets: B256Map<PrefixSet> = prefix_sets
+        .account_prefix_set
+        .iter()
+        .map(|nibbles| (B256::from_slice(&nibbles.pack()), PrefixSet::default()))
+        .collect();
+    storage_root_targets.extend(prefix_sets.storage_prefix_sets);
+    let precomputed_storage_roots = storage_root_targets.len();
+
+    let mut targets: Vec<_> = storage_root_targets.into_iter().collect();
+    targets.sort_unstable_by_key(|(address, _)| *address);
+    let handle = runtime.handle().clone();
+    let mut storage_roots = B256Map::with_capacity_and_hasher(targets.len(), Default::default());
+    for (hashed_address, prefix_set) in targets {
+        let factory = factory.clone();
+        let storage_metrics = metrics.storage_trie.clone();
+        let (tx, rx) = mpsc::sync_channel(1);
+        drop(handle.spawn_blocking(move || {
+            let result = (|| -> Result<_, LauncherError> {
+                let provider = factory.database_provider_ro()?;
+                Ok(StorageRoot::new_hashed(
+                    &provider,
+                    &provider,
+                    hashed_address,
+                    prefix_set,
+                    storage_metrics,
+                )
+                .calculate(true)?)
+            })();
+            let _ = tx.send(result);
+        }));
+        storage_roots.insert(hashed_address, rx);
+    }
+
+    let mut trie_updates = TrieUpdates::default();
+    let provider = factory.database_provider_ro()?;
+    let walker = TrieWalker::<_>::state_trie(
+        provider
+            .account_trie_cursor()
+            .map_err(ProviderError::Database)?,
+        prefix_sets.account_prefix_set,
+    )
+    .with_deletions_retained(true);
+    let mut account_node_iter = TrieNodeIter::state_trie(
+        walker,
+        provider
+            .hashed_account_cursor()
+            .map_err(ProviderError::Database)?,
+    );
+
+    let mut missed_leaves = 0u64;
+    let mut hash_builder = HashBuilder::default().with_updates(true);
+    let mut account_rlp = Vec::with_capacity(TRIE_ACCOUNT_RLP_MAX_SIZE);
+    while let Some(node) = account_node_iter
+        .try_next()
+        .map_err(ProviderError::Database)?
+    {
+        match node {
+            TrieElement::Branch(node) => {
+                hash_builder.add_branch(node.key, node.value, node.children_are_in_trie);
+            }
+            TrieElement::Leaf(hashed_address, account) => {
+                let storage_root_result = match storage_roots.remove(&hashed_address) {
+                    Some(rx) => rx.recv().map_err(|_| {
+                        StorageRootError::Database(DatabaseError::Other(format!(
+                            "channel closed for {hashed_address}"
+                        )))
+                    })??,
+                    // Not every intermediate node is stored, so unmodified leaves can be re-added.
+                    None => {
+                        missed_leaves += 1;
+                        StorageRoot::new_hashed(
+                            &provider,
+                            &provider,
+                            hashed_address,
+                            Default::default(),
+                            metrics.storage_trie.clone(),
+                        )
+                        .calculate(true)?
+                    }
+                };
+
+                let StorageRootProgress::Complete(storage_root, _, updates) = storage_root_result
+                else {
+                    return Err(StorageRootError::Database(DatabaseError::Other(
+                        "StorageRoot returned Progress variant in parallel trie calculation"
+                            .to_string(),
+                    ))
+                    .into());
+                };
+                trie_updates.insert_storage_updates(hashed_address, updates);
+
+                account_rlp.clear();
+                account
+                    .into_trie_account(storage_root)
+                    .encode(&mut account_rlp as &mut dyn BufMut);
+                hash_builder.add_leaf(Nibbles::unpack(hashed_address), &account_rlp);
+            }
+        }
+    }
+
+    let root = hash_builder.root();
+    let removed_keys = account_node_iter.walker.take_removed_keys();
+    trie_updates.finalize(hash_builder, removed_keys, prefix_sets.destroyed_accounts);
+
+    metrics.state_trie.record(tracker.finish());
+    metrics
+        .parallel
+        .precomputed_storage_roots
+        .record(precomputed_storage_roots as f64);
+    metrics.parallel.missed_leaves.record(missed_leaves as f64);
+
+    Ok((root, trie_updates))
+}
+
+struct ParallelStateRootMetrics {
+    state_trie: TrieRootMetrics,
+    storage_trie: TrieRootMetrics,
+    parallel: ParallelTrieMetrics,
+}
+
+impl Default for ParallelStateRootMetrics {
+    fn default() -> Self {
+        Self {
+            state_trie: TrieRootMetrics::new(TrieType::State),
+            storage_trie: TrieRootMetrics::new(TrieType::Storage),
+            parallel: ParallelTrieMetrics::new_with_labels(&[("type", "root")]),
+        }
+    }
+}
+
+#[derive(Metrics)]
+#[metrics(scope = "trie_parallel")]
+struct ParallelTrieMetrics {
+    /// The number of storage roots computed in parallel.
+    precomputed_storage_roots: Histogram,
+    /// The number of leaves for which we did not pre-compute the storage roots.
+    missed_leaves: Histogram,
+}
+
 #[derive(Clone)]
 struct DbTipOverlayFactory<F> {
     factory: F,
@@ -200,325 +305,5 @@ where
             Arc::clone(&self.overlay.state),
             is_v2,
         ))
-    }
-}
-
-#[derive(Metrics)]
-#[metrics(scope = "arb_block_producer")]
-pub(crate) struct StreamingStateRootMetrics {
-    /// Wall-clock duration of the streaming state-root task, including overlapped execution.
-    streaming_state_root_total_duration_seconds: Histogram,
-    /// Time block production waits for the streaming state-root task after execution.
-    streaming_state_root_wait_duration_seconds: Histogram,
-    /// Blocks where the state root task disagreed with the serial calculation.
-    pub(crate) streaming_state_root_mismatches_total: Counter,
-    /// Number of blocks routed through the legacy root due to unsupported state transitions.
-    pub(crate) streaming_state_root_fallbacks_total: Counter,
-    /// Blocks where the state root task did not finish within the tree config's timeout.
-    streaming_state_root_timeouts_total: Counter,
-}
-
-pub(crate) struct StreamingStateRoot {
-    handle: StateRootHandle,
-    state_root_task_timeout: Option<Duration>,
-    started: Instant,
-    saw_selfdestruct: Arc<AtomicBool>,
-    committed: Arc<Mutex<EvmState>>,
-}
-
-impl StreamingStateRoot {
-    pub(crate) fn spawn(
-        overlay: Arc<TrieInputSorted>,
-        parent_state_root: B256,
-        transaction_count: usize,
-    ) -> Result<Self, LauncherError> {
-        let computers = StateRootComputers::get()?;
-        let handle = (computers.streaming)(
-            overlay,
-            parent_state_root,
-            transaction_count < SMALL_BLOCK_TRANSACTIONS,
-        );
-        Ok(Self {
-            handle,
-            state_root_task_timeout: computers.state_root_task_timeout,
-            started: Instant::now(),
-            saw_selfdestruct: Arc::new(AtomicBool::new(false)),
-            committed: Arc::new(Mutex::new(EvmState::default())),
-        })
-    }
-
-    pub(crate) fn state_hook(&self, transaction_count: usize) -> Box<dyn OnStateHook> {
-        let updates_sender = self.handle.updates_tx().clone();
-        let saw_selfdestruct = Arc::clone(&self.saw_selfdestruct);
-        let committed = Arc::clone(&self.committed);
-        let batch_size = (transaction_count / STATE_UPDATE_BATCHES_PER_BLOCK).max(1);
-        let mut batch = EvmState::default();
-        let mut batched_transactions = 0;
-        Box::new(move |state: &EvmState| {
-            if saw_selfdestruct.load(Ordering::Relaxed) {
-                return;
-            }
-            let mut changes = EvmState::default();
-            for (address, account) in state {
-                if !account.is_touched() || (account.is_created() && account.is_selfdestructed()) {
-                    continue;
-                }
-                if account.is_selfdestructed() {
-                    saw_selfdestruct.store(true, Ordering::Relaxed);
-                    return;
-                }
-                let storage = account
-                    .storage
-                    .iter()
-                    .filter(|(_, value)| value.is_changed())
-                    .map(|(slot, value)| (*slot, value.clone()))
-                    .collect();
-                // No original info, so the task always applies the account like the
-                // `committed` replay does.
-                let mut change = Account::default().with_info(account.info.clone());
-                change.transaction_id = account.transaction_id;
-                change.storage = storage;
-                change.status = account.status;
-                changes.insert(*address, change);
-            }
-            for (address, account) in changes {
-                match batch.entry(address) {
-                    Entry::Occupied(mut entry) => {
-                        let batched = entry.get_mut();
-                        batched.info = account.info;
-                        batched.status = account.status;
-                        batched.storage.extend(account.storage);
-                    }
-                    Entry::Vacant(entry) => {
-                        entry.insert(account);
-                    }
-                }
-            }
-            batched_transactions += 1;
-            if batched_transactions < batch_size {
-                return;
-            }
-            batched_transactions = 0;
-            let changes = mem::take(&mut batch);
-            {
-                let mut committed = committed.lock();
-                for (address, account) in &changes {
-                    let previous = committed.entry(*address).or_default();
-                    previous.info = account.info.clone();
-                    previous.status = account.status;
-                    previous.storage.extend(
-                        account
-                            .storage
-                            .iter()
-                            .map(|(slot, value)| (*slot, value.clone())),
-                    );
-                }
-            }
-            if let Err(err) = updates_sender.send(StateRootMessage::StateUpdate(changes)) {
-                debug!(target: "block_producer", %err, "State root task stopped receiving state updates");
-            }
-        })
-    }
-
-    pub(crate) fn final_state_update<P: StateProvider + ?Sized>(
-        &self,
-        hashed_state: &HashedPostState,
-        state_provider: &P,
-    ) -> Result<Option<HashedPostState>, BlockProducerError> {
-        if self.saw_selfdestruct.load(Ordering::Relaxed) {
-            return Ok(None);
-        }
-        streaming_final_state_update(hashed_state, &self.committed.lock(), state_provider)
-    }
-
-    pub(crate) fn finish(
-        mut self,
-        final_state_update: HashedPostState,
-        metrics: &StreamingStateRootMetrics,
-    ) -> Result<StateRootComputeOutcome, BlockProducerError> {
-        self.handle
-            .updates_tx()
-            .send(StateRootMessage::HashedStateUpdate(final_state_update))
-            .map_err(|_| {
-                BlockProducerError::Execution(
-                    "streaming state root stopped before final state update".into(),
-                )
-            })?;
-        self.handle
-            .updates_tx()
-            .send(StateRootMessage::FinishedStateUpdates)
-            .map_err(|_| {
-                BlockProducerError::Execution(
-                    "streaming state root stopped before completion".into(),
-                )
-            })?;
-        let wait_started = Instant::now();
-        let outcome = match self.state_root_task_timeout {
-            None => self.handle.state_root(),
-            Some(timeout) => self
-                .handle
-                .take_state_root_rx()
-                .recv_timeout(timeout)
-                .unwrap_or_else(|err| {
-                    let reason = match err {
-                        RecvTimeoutError::Timeout => {
-                            metrics.streaming_state_root_timeouts_total.increment(1);
-                            format!("timed out after {timeout:?}")
-                        }
-                        RecvTimeoutError::Disconnected => "sparse trie task dropped".to_string(),
-                    };
-                    Err(ParallelStateRootError::Other(reason))
-                }),
-        }
-        .map_err(|err| BlockProducerError::Execution(format!("streaming state root: {err}")));
-        metrics
-            .streaming_state_root_wait_duration_seconds
-            .record(wait_started.elapsed().as_secs_f64());
-        metrics
-            .streaming_state_root_total_duration_seconds
-            .record(self.started.elapsed().as_secs_f64());
-        outcome
-    }
-}
-
-fn streaming_final_state_update<P: StateProvider + ?Sized>(
-    hashed_state: &HashedPostState,
-    committed: &EvmState,
-    state_provider: &P,
-) -> Result<Option<HashedPostState>, BlockProducerError> {
-    if hashed_state.storages.values().any(|storage| storage.wiped)
-        || hashed_state
-            .accounts
-            .values()
-            .any(|account| account.is_some_and(|account| account.is_empty()))
-    {
-        return Ok(None);
-    }
-    let mut final_state = hashed_state.clone();
-    for (address, account) in committed {
-        let hashed_address = keccak256(address);
-        if let Entry::Vacant(entry) = final_state.accounts.entry(hashed_address) {
-            let account = state_provider
-                .basic_account(address)
-                .map_err(|err| BlockProducerError::Storage(err.to_string()))?;
-            if account.is_some_and(|account| account.is_empty()) {
-                return Ok(None);
-            }
-            entry.insert(account);
-        }
-        if !account.storage.is_empty() {
-            let storage = final_state
-                .storages
-                .entry(hashed_address)
-                .or_insert_with(|| HashedStorage::new(false));
-            for slot in account.storage.keys() {
-                let hashed_slot = keccak256(B256::from(*slot));
-                if let Entry::Vacant(entry) = storage.storage.entry(hashed_slot) {
-                    let value = state_provider
-                        .storage(*address, B256::from(*slot))
-                        .map_err(|err| BlockProducerError::Storage(err.to_string()))?
-                        .unwrap_or_default();
-                    entry.insert(value);
-                }
-            }
-        }
-    }
-    let streamed = evm_state_to_hashed_post_state(committed.clone());
-    final_state
-        .accounts
-        .retain(|address, account| streamed.accounts.get(address) != Some(account));
-    final_state.storages.retain(|address, storage| {
-        if let Some(previous) = streamed.storages.get(address) {
-            storage
-                .storage
-                .retain(|slot, value| previous.storage.get(slot) != Some(value));
-        }
-        !storage.storage.is_empty()
-    });
-    Ok(Some(final_state))
-}
-
-#[cfg(test)]
-mod tests {
-    use alloy_primitives::{Address, U256};
-    use reth_primitives_traits::Account as StoredAccount;
-    use reth_revm::test_utils::StateProviderTest;
-    use revm::state::AccountInfo;
-
-    use super::*;
-
-    const ADDRESS: Address = Address::repeat_byte(0x11);
-
-    fn stored_account(balance: u64) -> StoredAccount {
-        StoredAccount {
-            balance: U256::from(balance),
-            ..Default::default()
-        }
-    }
-
-    fn pre_block_state(account: StoredAccount) -> StateProviderTest {
-        let mut state = StateProviderTest::default();
-        state.insert_account(ADDRESS, account, None, Default::default());
-        state
-    }
-
-    fn streamed(balance: u64) -> EvmState {
-        let account = Account::default()
-            .with_info(AccountInfo {
-                balance: U256::from(balance),
-                ..Default::default()
-            })
-            .with_touched_mark();
-        EvmState::from_iter([(ADDRESS, account)])
-    }
-
-    fn final_state(account: Option<StoredAccount>) -> HashedPostState {
-        let mut state = HashedPostState::default();
-        state.accounts.insert(keccak256(ADDRESS), account);
-        state
-    }
-
-    #[test]
-    fn an_empty_final_account_requires_the_legacy_root() {
-        let update = streaming_final_state_update(
-            &final_state(Some(StoredAccount::default())),
-            &streamed(0),
-            &StateProviderTest::default(),
-        )
-        .expect("final state update");
-        assert_eq!(update, None);
-    }
-
-    #[test]
-    fn a_streamed_account_that_was_empty_before_the_block_requires_the_legacy_root() {
-        let update = streaming_final_state_update(
-            &HashedPostState::default(),
-            &streamed(0),
-            &pre_block_state(StoredAccount::default()),
-        )
-        .expect("final state update");
-        assert_eq!(update, None);
-    }
-
-    #[test]
-    fn a_final_account_already_streamed_is_not_sent_again() {
-        let update = streaming_final_state_update(
-            &final_state(Some(stored_account(2))),
-            &streamed(2),
-            &pre_block_state(stored_account(1)),
-        )
-        .expect("final state update");
-        assert_eq!(update, Some(HashedPostState::default()));
-    }
-
-    #[test]
-    fn a_streamed_account_missing_from_the_final_state_is_restored() {
-        let update = streaming_final_state_update(
-            &HashedPostState::default(),
-            &streamed(2),
-            &pre_block_state(stored_account(1)),
-        )
-        .expect("final state update");
-        assert_eq!(update, Some(final_state(Some(stored_account(1)))));
     }
 }

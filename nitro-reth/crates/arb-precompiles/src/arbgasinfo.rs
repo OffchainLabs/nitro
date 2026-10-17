@@ -9,7 +9,7 @@ use arb_chainspec::arbos_version::{ARBOS_VERSION_4, ARBOS_VERSION_60};
 use arb_context::ArbPrecompileCtx;
 use arb_storage::{ARBOS_STATE_ADDRESS, STORAGE_READ_GAS, STORAGE_WRITE_GAS};
 use arbos::l1_pricing::TX_DATA_NON_ZERO_GAS_EIP2028;
-use revm::{context_interface::block::Block, precompile::PrecompileOutput};
+use revm::precompile::PrecompileOutput;
 
 use crate::{
     ArbPrecompileError, ArbPrecompileResult, burn_all_revert, charge_precompile_gas,
