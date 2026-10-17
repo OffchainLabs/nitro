@@ -4,8 +4,6 @@
 package batching
 
 import (
-	"context"
-	"errors"
 	"time"
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
@@ -72,8 +70,7 @@ func batchPosterDelayBuffer(env *systest.Env, delayBufferEnabled bool) {
 		env.SendSignedTxBatchViaL1(txs)
 
 		requireNoBatchPost(env, poster, "batch posted before the delay buffer threshold")
-		_, err := env.Follower().WaitForTx(txs[0], 100*time.Millisecond)
-		env.True(errors.Is(err, context.DeadlineExceeded), "expected context-deadline exceeded error, but got: %v", err)
+		env.Follower().RequireNoReceipt(txs[0])
 		requireBatchCount(env, wantBatchCount)
 
 		env.L1.AdvanceBlocks(delayBufferThreshold)
@@ -83,7 +80,7 @@ func batchPosterDelayBuffer(env *systest.Env, delayBufferEnabled bool) {
 			continue
 		}
 		// Past the threshold, the delay buffer forces the batch.
-		_, err = poster.MaybePostSequencerBatch(env.Ctx)
+		_, err := poster.MaybePostSequencerBatch(env.Ctx)
 		env.Require(err)
 		for _, tx := range txs {
 			env.Follower().EnsureTxSucceeded(tx)
