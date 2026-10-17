@@ -244,6 +244,7 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 	var (
 		env        = newEnv(t, ctx, item.Spec)
 		cleanup    = func() {}
+		built      bool
 		scenarioOk bool
 		abandoned  bool
 	)
@@ -310,6 +311,11 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 		}
 	}()
 	defer func() {
+		// A failed build's cleanups all wait for the nodes. A cleanup stage the
+		// build outlived would report leaked nodes.
+		if !built {
+			return
+		}
 		env.stage.Store(cleanupStage)
 		// A cleanup waiting on a live Ctx is never abandoned.
 		abandoned = !stopNodes(time.Until(stageEnd(deadline, cleanupStage)), env.runCleanups)
@@ -331,6 +337,7 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 		ov := runPreBuilds(env.afterNodes, ctx, item.Spec, item.overrides)
 		env.preBuilt = ov.preBuilt
 		cleanup = build(ctx, env, ov)
+		built = true
 	}()
 	item.Scenario(env)
 

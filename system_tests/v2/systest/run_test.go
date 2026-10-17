@@ -1089,6 +1089,32 @@ func TestRunOneRunsBuildCleanupsAfterAFailedBuild(t *testing.T) {
 	}
 }
 
+func TestRunOneBuildFailingPastTheCleanupStageLeaksNothing(t *testing.T) {
+	shortTeardownTimeout(t)
+	teardownTimeout, teardownStage = time.Hour, 250*time.Millisecond
+	rt := &recordingT{}
+	cleaned := false
+	spec := Spec{Name: "LateFailedBuild", Timeout: 10 * time.Millisecond, FollowerExec: "arb-reth"}
+	runIsolated(func() {
+		runOneWith(rt, scheduledTest{Spec: spec, Scenario: func(*Env) {}}, func(ctx context.Context, e *Env, _ overrides) func() {
+			deadline, _ := ctx.Deadline()
+			<-time.After(time.Until(stageEnd(deadline, cleanupStage)) + teardownStage/2) //nolint:forbidigo // a build that ignores ctx past the cleanup stage
+			e.Cleanup(func() { cleaned = true })
+			rt.Fatalf("build failed")
+			return func() {}
+		})
+	})
+	if !cleaned {
+		t.Error("the build-time cleanup never ran")
+	}
+	if rt.errCount() != 1 {
+		t.Errorf("want only the build's error, got %v", rt.errors)
+	}
+	if teardownAbandoned.Load() || followerExecs.abandonedBy != "" {
+		t.Errorf("a failed build that started no nodes abandoned its teardown, abandonedBy=%q", followerExecs.abandonedBy)
+	}
+}
+
 func TestRunOneStopsBuildTimeCleanupsAfterTheNodes(t *testing.T) {
 	rt := &recordingT{}
 	var order []string
