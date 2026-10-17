@@ -13,10 +13,8 @@ use arb_alloy_consensus::tx::{
     ArbContractTx, ArbDepositTx, ArbInternalTx, ArbRetryTx, ArbSubmitRetryableTx, ArbUnsignedTx,
 };
 use arb_primitives::ArbTypedTransaction;
-use arb_rpc::{
-    header::{ArbHeaderConverter, l1_block_number_from_mix_hash},
-    response::arb_tx_fields,
-};
+use arb_rpc::{header::ArbHeaderConverter, response::arb_tx_fields};
+use arbos::header::extract_l1_block_number_from_mix_hash;
 use reth_primitives_traits::SealedHeader;
 use reth_rpc_convert::transaction::HeaderConverter;
 
@@ -28,7 +26,7 @@ use reth_rpc_convert::transaction::HeaderConverter;
 fn l1_block_number_extracted_from_bytes_8_15() {
     let mut mix = [0u8; 32];
     mix[8..16].copy_from_slice(&42u64.to_be_bytes());
-    assert_eq!(l1_block_number_from_mix_hash(&B256::from(mix)), 42);
+    assert_eq!(extract_l1_block_number_from_mix_hash(B256::from(mix)), 42);
 }
 
 #[test]
@@ -37,12 +35,12 @@ fn l1_block_number_ignores_other_bytes() {
     mix[0..8].copy_from_slice(&99u64.to_be_bytes());
     mix[8..16].copy_from_slice(&5u64.to_be_bytes());
     mix[16..24].copy_from_slice(&77u64.to_be_bytes());
-    assert_eq!(l1_block_number_from_mix_hash(&B256::from(mix)), 5);
+    assert_eq!(extract_l1_block_number_from_mix_hash(B256::from(mix)), 5);
 }
 
 #[test]
 fn l1_block_number_zero_mix_hash_returns_zero() {
-    assert_eq!(l1_block_number_from_mix_hash(&B256::ZERO), 0);
+    assert_eq!(extract_l1_block_number_from_mix_hash(B256::ZERO), 0);
 }
 
 // ======================================================================

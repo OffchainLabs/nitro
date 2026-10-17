@@ -15,6 +15,8 @@ pub unsafe extern "C" fn __rust_probestack() {}
 
 mod commands;
 
+use std::{ffi::OsString, time::Duration};
+
 use arb_node::{
     ArbNode,
     args::RollupArgs,
@@ -24,14 +26,18 @@ use arb_node::{
     launcher::ArbEngineLauncher,
 };
 use clap::Parser;
+use commands::{ClassicImportCommand, UnwindCommand};
 use reth::{
     CliRunner,
     cli::{Cli, Commands},
 };
 use reth_chainspec::EthChainSpec;
+use reth_cli_runner::CliRunnerConfig;
 use reth_tasks::{RayonConfig, RuntimeConfig};
 use reth_tracing::{RethTracer, Tracer};
 use tracing::{info, warn};
+
+const NODE_GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 fn main() {
     reth_cli_util::sigsegv_handler::install();
@@ -50,7 +56,13 @@ fn main() {
 }
 
 fn run() -> eyre::Result<()> {
-    if let Some(sub @ ("re-execute" | "repair")) = std::env::args().nth(1).as_deref() {
+    if let Some(arguments) = stage_unwind_arguments(std::env::args_os().collect()) {
+        return run_stage_unwind(arguments);
+    }
+
+    if let Some(sub @ ("classic-import" | "re-execute" | "repair")) =
+        std::env::args().nth(1).as_deref()
+    {
         return run_offline(sub);
     }
 
@@ -63,18 +75,22 @@ fn run() -> eyre::Result<()> {
                 proof_account_worker_threads: command.engine.account_worker_count,
                 prewarming_threads: command.engine.prewarming_threads,
                 ..Default::default()
-            }))?;
+            }))?
+            .with_config(
+                CliRunnerConfig::default()
+                    .with_graceful_shutdown_timeout(NODE_GRACEFUL_SHUTDOWN_TIMEOUT),
+            );
         let data_dir = command
             .datadir
             .clone()
             .resolve_datadir(command.chain.chain());
-        let resolution = resolve_chain_spec(
+        let resolution = runner.block_on(resolve_chain_spec(
             &command.chain,
             &command.ext,
             &data_dir,
             command.db.database_args(),
             runner.runtime(),
-        )?;
+        ))?;
         command.chain = resolution.chain_spec.clone();
         (Some(runner), Some(resolution))
     } else {
@@ -106,6 +122,22 @@ fn run() -> eyre::Result<()> {
     })
 }
 
+fn stage_unwind_arguments(mut arguments: Vec<OsString>) -> Option<Vec<OsString>> {
+    let position = arguments
+        .windows(2)
+        .position(|pair| pair[0] == "stage" && pair[1] == "unwind")?;
+    arguments.drain(position..position + 2);
+    Some(arguments)
+}
+
+fn run_stage_unwind(arguments: Vec<OsString>) -> eyre::Result<()> {
+    let mut command = UnwindCommand::parse_from(arguments);
+    let runner = CliRunner::try_default_runtime()?;
+    let _guard = command.init_tracing(&runner)?;
+    let runtime = runner.runtime();
+    runner.run_until_ctrl_c(command.execute(runtime))
+}
+
 fn ensure_non_node_chain_is_resolved(
     cli: &Cli<ArbChainSpecParser, RollupArgs>,
 ) -> eyre::Result<()> {
@@ -120,24 +152,31 @@ fn ensure_non_node_chain_is_resolved(
 
 fn run_offline(sub: &str) -> eyre::Result<()> {
     // Strip the subcommand token before clap parses the flags-only struct.
-    let mut args = std::env::args_os();
-    let bin = args.next().unwrap_or_default();
-    let _ = args.next();
-    let argv: Vec<_> = std::iter::once(bin).chain(args).collect();
+    let arguments: Vec<_> = std::env::args_os()
+        .take(1)
+        .chain(std::env::args_os().skip(2))
+        .collect();
 
-    let _guard = RethTracer::new().init().ok().flatten();
+    let _guard = RethTracer::new().init().unwrap_or_else(|err| {
+        eprintln!("Failed to initialize tracing: {err:?}");
+        None
+    });
 
     let runner = CliRunner::try_default_runtime()?;
     let runtime = runner.runtime();
 
     match sub {
+        "classic-import" => {
+            let cmd = ClassicImportCommand::parse_from(arguments);
+            runner.run_until_ctrl_c(cmd.execute(runtime))
+        }
         "re-execute" => {
-            let cmd = commands::re_execute::Command::<ArbChainSpecParser>::parse_from(argv);
+            let cmd = commands::re_execute::Command::<ArbChainSpecParser>::parse_from(arguments);
             ensure_offline_chain_is_resolved(cmd.chain_spec(), "re-execute")?;
             runner.run_until_ctrl_c(cmd.execute::<ArbNode>(cli_components, runtime))
         }
         "repair" => {
-            let cmd = commands::repair::Command::<ArbChainSpecParser>::parse_from(argv);
+            let cmd = commands::repair::Command::<ArbChainSpecParser>::parse_from(arguments);
             ensure_offline_chain_is_resolved(cmd.chain_spec(), "repair")?;
             runner.run_until_ctrl_c(cmd.execute::<ArbNode>(cli_components, runtime))
         }
@@ -173,5 +212,47 @@ mod tests {
         let error = ensure_non_node_chain_is_resolved(&cli)
             .expect_err("unresolved chain-info must not reach reth");
         assert!(error.to_string().contains("without embedded genesis"));
+    }
+
+    #[test]
+    fn stage_unwind_is_found_after_global_flags() {
+        let chain_info = r#"{"chain-config":{"chainId":4663,"arbitrum":{"EnableArbOS":true,"InitialArbOSVersion":32,"InitialChainOwner":"0x0000000000000000000000000000000000000000"}}}"#;
+        let arguments = stage_unwind_arguments(
+            [
+                "arb-reth",
+                "-vvv",
+                "--log.file.directory",
+                "logs",
+                "stage",
+                "unwind",
+                "--chain",
+                chain_info,
+                "to-block",
+                "100",
+            ]
+            .map(OsString::from)
+            .to_vec(),
+        )
+        .expect("stage unwind after global flags");
+
+        assert_eq!(
+            arguments,
+            [
+                "arb-reth",
+                "-vvv",
+                "--log.file.directory",
+                "logs",
+                "--chain",
+                chain_info,
+                "to-block",
+                "100"
+            ]
+            .map(OsString::from)
+        );
+        UnwindCommand::try_parse_from(arguments).expect("parse stage unwind with global flags");
+        assert!(
+            stage_unwind_arguments(["arb-reth", "stage", "drop"].map(OsString::from).to_vec())
+                .is_none()
+        );
     }
 }

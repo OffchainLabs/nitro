@@ -8,8 +8,10 @@ use alloy_evm::{
 use alloy_primitives::{Address, B256, Bytes, U256};
 use arb_precompiles::register_arb_precompiles;
 #[cfg(not(target_family = "wasm"))]
+use arb_stylus::config::StylusConfig;
+#[cfg(not(target_family = "wasm"))]
 use arb_stylus::{Gas as StylusGas, meter::MeteredMachine, run::RunProgram};
-use arb_stylus::{StylusEvmApi, StylusFrame, config::StylusConfig};
+use arb_stylus::{StylusEvmApi, StylusFrame};
 use arbos::programs::types::EvmData;
 use revm::{
     ExecuteEvm, InspectEvm, Inspector, SystemCallEvm,
@@ -50,9 +52,6 @@ const NUMBER_OPCODE: u8 = 0x43;
 
 /// BLOCKHASH opcode (0x40).
 const BLOCKHASH_OPCODE: u8 = 0x40;
-
-/// BALANCE opcode (0x31).
-const BALANCE_OPCODE: u8 = 0x31;
 
 /// Arbitrum NUMBER: returns the L1 block number recorded during StartBlock.
 ///
@@ -114,123 +113,6 @@ fn arb_blockhash<WIRE: InterpreterTypes, H: Host + ?Sized>(ctx: InstructionConte
 }
 
 // SHA3 tracer removed — can't easily wrap standard handler
-
-/// Arbitrum BALANCE: subtracts the poster-fee correction when a contract
-/// reads the transaction sender's balance, so that the observed value matches
-/// a full-`gas_limit * basefee` buy-gas charge.
-fn arb_balance<WIRE: InterpreterTypes, H: Host + ?Sized>(ctx: InstructionContext<'_, H, WIRE>) {
-    let addr_u256 = match ctx.interpreter.stack.pop() {
-        Some(v) => v,
-        None => {
-            ctx.interpreter
-                .halt(revm::interpreter::InstructionResult::StackUnderflow);
-            return;
-        }
-    };
-
-    let addr = alloy_primitives::Address::from_word(alloy_primitives::B256::from(
-        addr_u256.to_be_bytes::<32>(),
-    ));
-
-    let sender = ctx.host.caller();
-    let correction = poster_balance_correction_word();
-
-    let spec_id = ctx.interpreter.runtime_flag.spec_id();
-    if spec_id.is_enabled_in(revm::primitives::hardfork::SpecId::BERLIN) {
-        let Some(state_load) = ctx.host.balance(addr) else {
-            ctx.interpreter.halt_fatal();
-            return;
-        };
-        let gas_cost = if state_load.is_cold { 2600u64 } else { 100u64 };
-        if !ctx.interpreter.gas.record_regular_cost(gas_cost) {
-            ctx.interpreter
-                .halt(revm::interpreter::InstructionResult::OutOfGas);
-            return;
-        }
-
-        let balance = if addr == sender {
-            state_load.data.saturating_sub(correction)
-        } else {
-            state_load.data
-        };
-
-        if !ctx.interpreter.stack.push(balance) {
-            ctx.interpreter
-                .halt(revm::interpreter::InstructionResult::StackOverflow);
-        }
-    } else {
-        let Some(state_load) = ctx.host.balance(addr) else {
-            ctx.interpreter.halt_fatal();
-            return;
-        };
-
-        let balance = if addr == sender {
-            state_load.data.saturating_sub(correction)
-        } else {
-            state_load.data
-        };
-
-        if !ctx.interpreter.stack.push(balance) {
-            ctx.interpreter
-                .halt(revm::interpreter::InstructionResult::StackOverflow);
-        }
-    }
-}
-
-/// SELFBALANCE opcode (0x47).
-const SELFBALANCE_OPCODE: u8 = 0x47;
-
-/// Arbitrum SELFBALANCE: adjusts for poster fee correction if the executing
-/// contract IS the tx sender (edge case: sender calls own address).
-fn arb_selfbalance<WIRE: InterpreterTypes, H: Host + ?Sized>(ctx: InstructionContext<'_, H, WIRE>) {
-    let target = ctx.interpreter.input.target_address();
-
-    let Some(state_load) = ctx.host.balance(target) else {
-        ctx.interpreter.halt_fatal();
-        return;
-    };
-
-    let sender = ctx.host.caller();
-    let balance = if target == sender {
-        state_load
-            .data
-            .saturating_sub(poster_balance_correction_word())
-    } else {
-        state_load.data
-    };
-
-    if !ctx.interpreter.stack.push(balance) {
-        ctx.interpreter
-            .halt(revm::interpreter::InstructionResult::StackOverflow);
-    }
-}
-
-// EVM opcodes are wired into revm via a `[Instruction; 256]` table built from
-// bare `fn` pointers, so the `arb_balance` / `arb_selfbalance` overrides cannot
-// accept an extra ctx parameter. The executor publishes the active tx's
-// `poster_balance_correction` into this thread-local at the same point it
-// stages the precompile ctx; opcode reads stay zero-cost and consensus-only.
-//
-// Scope: arb-evm only — `arb-precompiles` is forbidden from holding any
-// `thread_local!` by the lint job in `.github/workflows/lint.yml`.
-thread_local! {
-    static POSTER_BALANCE_CORRECTION: std::cell::Cell<u128> = const { std::cell::Cell::new(0) };
-}
-
-/// Publish the poster-balance correction word for the active tx so that
-/// `arb_balance` / `arb_selfbalance` opcode reads observe it.
-pub fn set_poster_balance_correction(value: u128) {
-    POSTER_BALANCE_CORRECTION.with(|cell| cell.set(value));
-}
-
-/// Reset the per-tx poster-balance correction to zero.
-pub fn clear_poster_balance_correction() {
-    POSTER_BALANCE_CORRECTION.with(|cell| cell.set(0));
-}
-
-fn poster_balance_correction_word() -> U256 {
-    POSTER_BALANCE_CORRECTION.with(|cell| U256::from(cell.get()))
-}
 
 /// BLOBBASEFEE is not supported on Arbitrum — execution halts.
 fn arb_blob_basefee<WIRE: InterpreterTypes, H: Host + ?Sized>(
@@ -1118,14 +1000,6 @@ where
         BLOCKHASH_OPCODE,
         revm::interpreter::Instruction::new(arb_blockhash, 20),
     );
-    instructions.insert_instruction(
-        BALANCE_OPCODE,
-        revm::interpreter::Instruction::new(arb_balance, 0),
-    );
-    instructions.insert_instruction(
-        SELFBALANCE_OPCODE,
-        revm::interpreter::Instruction::new(arb_selfbalance, 5),
-    );
 
     loop {
         let action = interpreter.run_plain(&instructions.instruction_table, context);
@@ -1416,6 +1290,7 @@ where
     }
     let gas_for_wasm = total_gas - upfront_cost;
 
+    #[cfg(not(target_family = "wasm"))]
     let stylus_config = StylusConfig::new(params.version, params.max_stack_depth, params.ink_price);
 
     let target_addr = inputs.target_address;
@@ -1516,25 +1391,56 @@ where
             Err(abort)
         }
     };
-    // Stylus execution needs the native wasmer runtime; the wasm-side path
-    // arrives with the `programs` request loop (NIT-5603). Abort the block —
-    // executing a Stylus frame any other way would diverge.
     #[cfg(target_family = "wasm")]
     let run: Result<StylusRunOutput, StylusRunAbort> = {
-        // Consumed by the native arm.
-        let _ = (
-            calldata,
-            &fragment_reader,
-            evm_api,
-            evm_data,
-            stylus_config,
-            gas_for_wasm,
+        let program_params = arbos::programs::types::ProgParams {
+            version: params.version,
+            max_depth: params.max_stack_depth,
+            ink_price: params.ink_price,
+            debug_mode: false,
+        };
+        arb_stylus::prepare_program(
+            &module_hash.0,
+            &code_hash.0,
+            params.max_wasm_size,
+            params.page_limit,
+            false,
+            params.version,
+            || {
+                program_wasm(bytecode, &params, fragment_reader).unwrap_or_else(|err| {
+                    panic!(
+                        "failed to get wasm for program, program address: {target_addr}, err: {err}"
+                    )
+                })
+            },
         );
-        tracing::error!(target: "stylus", codehash = %code_hash, "Stylus execution unavailable on wasm");
-        write_pages(parent_open, pages.ever);
-        Err(StylusRunAbort::Fatal)
+        let mut evm_api = evm_api;
+        evm_api.set_pages(pages);
+        write_pages(pages.open, pages.ever);
+        let (gas_left, outcome) = arb_stylus::call_program_loop(
+            &module_hash.0,
+            calldata,
+            gas_for_wasm,
+            &evm_data,
+            &program_params,
+            &mut evm_api,
+        );
+        write_pages(parent_open, evm_api.pages_ever().max(pages.ever));
+        let (kind, output) = outcome.into_data();
+        match UserOutcome::from_u8(u8::from(kind)) {
+            Some(outcome) => Ok(StylusRunOutput {
+                output: output.into(),
+                outcome,
+                gas_left: gas_left.0,
+                sstore_refund: evm_api.sstore_refund(),
+            }),
+            None => {
+                tracing::error!(target: "stylus", codehash = %code_hash, status = u8::from(kind), "Stylus run aborted");
+                Err(StylusRunAbort::Fatal)
+            }
+        }
     };
-    let run = match run {
+    let mut run = match run {
         Ok(run) => run,
         Err(StylusRunAbort::Revert) => {
             return InterpreterResult::new(InstructionResult::Revert, Bytes::new(), zero_gas());
@@ -1547,6 +1453,9 @@ where
             );
         }
     };
+    if !matches!(run.outcome, UserOutcome::Success | UserOutcome::Revert) {
+        run.output = Bytes::new();
+    }
 
     let gas_left = if !run.output.is_empty()
         && arbos_version >= arb_chainspec::arbos_version::ARBOS_VERSION_STYLUS_FIXES
@@ -1582,6 +1491,10 @@ where
         UserOutcome::Failure => {
             InterpreterResult::new(InstructionResult::Revert, Bytes::new(), gas_result)
         }
+        UserOutcome::NativeStackOverflow => {
+            tracing::error!(target: "stylus", codehash = %code_hash, "unexpected native stack overflow");
+            InterpreterResult::new(InstructionResult::PrecompileError, Bytes::new(), zero_gas())
+        }
         UserOutcome::StorageCacheLimitExceeded => {
             // Go returns `ErrStorageCacheLimitExceeded`: a VM error, not a
             // revert — the frame consumes all forwarded gas. revm has no
@@ -1591,6 +1504,26 @@ where
             // future producer/RPC path must add the filtering side.
             InterpreterResult::new(InstructionResult::PrecompileError, Bytes::new(), zero_gas())
         }
+    }
+}
+
+/// The program's WASM as activation saw it.
+fn program_wasm(
+    bytecode: &[u8],
+    params: &StylusParams,
+    fragment_reader: impl FnMut(Address) -> Result<Vec<u8>, arb_stylus::StylusError>,
+) -> Result<Vec<u8>, arb_stylus::StylusError> {
+    // A root program's WASM is reconstructed from its fragments.
+    if arb_stylus::is_stylus_root(bytecode) {
+        arb_stylus::get_wasm_from_root(
+            bytecode,
+            params.max_wasm_size,
+            params.max_fragment_count,
+            false,
+            fragment_reader,
+        )
+    } else {
+        arb_stylus::decompress_wasm(bytecode)
     }
 }
 
@@ -1614,19 +1547,7 @@ fn load_module(
         return Ok(loaded);
     }
 
-    // A root program's WASM is reconstructed from its fragments.
-    let decompressed_result = if arb_stylus::is_stylus_root(bytecode) {
-        arb_stylus::get_wasm_from_root(
-            bytecode,
-            params.max_wasm_size,
-            params.max_fragment_count,
-            false,
-            fragment_reader,
-        )
-    } else {
-        arb_stylus::decompress_wasm(bytecode)
-    };
-    let decompressed = match decompressed_result {
+    let decompressed = match program_wasm(bytecode, params, fragment_reader) {
         Ok(w) => w,
         // A backing-store failure is an infrastructure error: abort rather
         // than revert, so a transient read error can't pass as a bad program.
@@ -2508,14 +2429,6 @@ fn build_arb_evm<DB: Database, I>(
     instruction.insert_instruction(
         BLOCKHASH_OPCODE,
         revm::interpreter::Instruction::new(arb_blockhash, 20),
-    );
-    instruction.insert_instruction(
-        BALANCE_OPCODE,
-        revm::interpreter::Instruction::new(arb_balance, 0),
-    );
-    instruction.insert_instruction(
-        SELFBALANCE_OPCODE,
-        revm::interpreter::Instruction::new(arb_selfbalance, 5),
     );
     register_arb_precompiles(&mut precompiles, pre_ctx.clone());
     let arb_precompiles = ArbPrecompilesMap::new(precompiles, pre_ctx);

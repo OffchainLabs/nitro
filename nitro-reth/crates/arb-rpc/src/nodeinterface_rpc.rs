@@ -101,7 +101,7 @@ pub fn decode_single_u64_arg(input: &[u8]) -> Option<u64> {
 
 /// Binary-search headers to find the block-range that was emitted against
 /// the given L1 block. The predicate on each header is
-/// `l1_block_number_from_mix_hash(header.mix_hash)`.
+/// `arbos::header::extract_l1_block_number_from_mix_hash(header.mix_hash)`.
 ///
 /// Returns `(first_block, last_block)` inclusive. If no L2 block maps to
 /// `target_l1_block`, returns `None`.

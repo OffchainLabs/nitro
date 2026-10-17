@@ -29,6 +29,9 @@
 //
 // Any test that validates weighs 4, and no option sets weight directly.
 //
+// The L1 is a separate process running the pinned upstream geth for the
+// NITRO_TEST_L1_FORK preset in l1-forks.json.
+//
 // # Rules
 //
 // Test names are one namespace across all suite packages. A duplicate name
@@ -38,8 +41,9 @@
 // and a scenario uses [Env.Go] or [Env.Group] for concurrent work.
 //
 // Validation is opt-in, through [WithValidation] or [WithStakingValidation].
-// It supports only the hash state scheme. It runs after the scenario returns
-// and validates through the last block that holds a non-internal transaction.
+// It runs after the scenario returns and validates through the last block that
+// holds a non-internal transaction.
+// It uses JIT unless [WithValidator] or [MatrixValidator] picks another validator.
 //
 // [WithCategory] moves a test out of the default category. [Compose] combines
 // options into one reusable preset:

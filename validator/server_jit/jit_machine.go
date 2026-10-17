@@ -161,6 +161,14 @@ func (machine *JitMachine) prove(
 		return state, err
 	}
 
+	// send the MEL parent-chain inputs, the address left-padded to 32 bytes
+	if err := writeExact(entry.TargetParentChainBlockHash[:]); err != nil {
+		return state, err
+	}
+	if err := writeExact(common.BytesToHash(entry.MelConfigAddress.Bytes()).Bytes()); err != nil {
+		return state, err
+	}
+
 	const successByte = 0x0
 	const failureByte = 0x1
 	const anotherByte = 0x3

@@ -129,6 +129,7 @@ dependencies = [
  "alloy-serde 2.0.0",
  "alloy-trie",
  "alloy-tx-macros",
+ "arbitrary",
  "auto_impl",
  "borsh",
  "c-kzg",
@@ -155,6 +156,7 @@ dependencies = [
  "alloy-primitives",
  "alloy-rlp",
  "alloy-serde 2.0.0",
+ "arbitrary",
  "serde",
 ]
 
@@ -183,7 +185,9 @@ checksum = "741bdd7499908b3aa0b159bba11e71c8cddd009a2c2eb7a06e825f1ec87900a5"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
+ "arbitrary",
  "crc",
+ "rand 0.8.6",
  "serde",
  "thiserror 2.0.18",
 ]
@@ -196,7 +200,9 @@ checksum = "9441120fa82df73e8959ae0e4ab8ade03de2aaae61be313fbf5746277847ce25"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
+ "arbitrary",
  "borsh",
+ "rand 0.8.6",
  "serde",
 ]
 
@@ -208,8 +214,10 @@ checksum = "2919c5a56a1007492da313e7a3b6d45ef5edc5d33416fdec63c0d7a2702a0d20"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
+ "arbitrary",
  "borsh",
  "k256",
+ "rand 0.8.6",
  "serde",
  "serde_with",
  "thiserror 2.0.18",
@@ -223,6 +231,7 @@ checksum = "f8222b1d88f9a6d03be84b0f5e76bb60cd83991b43ad8ab6477f0e4a7809b98d"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
+ "arbitrary",
  "borsh",
  "serde",
 ]
@@ -263,6 +272,7 @@ dependencies = [
  "alloy-primitives",
  "alloy-rlp",
  "alloy-serde 2.0.0",
+ "arbitrary",
  "auto_impl",
  "borsh",
  "c-kzg",
@@ -654,6 +664,7 @@ dependencies = [
  "alloy-rlp",
  "alloy-serde 2.0.0",
  "alloy-sol-types",
+ "arbitrary",
  "itertools 0.14.0",
  "serde",
  "serde_json",
@@ -720,6 +731,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4848831ff994c88b1c32b7df9c4c1c3eedea4b535bde5eb3c421ef0bdc5ac052"
 dependencies = [
  "alloy-primitives",
+ "arbitrary",
  "serde",
  "serde_json",
 ]
@@ -914,8 +926,12 @@ checksum = "3f14b5d9b2c2173980202c6ff470d96e7c5e202c65a9f67884ad565226df7fbb"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
+ "arbitrary",
+ "derive_arbitrary",
  "derive_more 2.1.1",
  "nybbles",
+ "proptest",
+ "proptest-derive",
  "serde",
  "smallvec",
  "thiserror 2.0.18",
@@ -1123,6 +1139,7 @@ name = "arb-da-provider"
 version = "0.1.5"
 dependencies = [
  "alloy-primitives",
+ "arbutil",
  "async-trait",
  "base64 0.22.1",
  "thiserror 2.0.18",
@@ -1235,21 +1252,23 @@ dependencies = [
 ]
 
 [[package]]
-name = "arb-math"
-version = "0.1.5"
-
-[[package]]
-name = "arb-mel"
+name = "arb-inbox"
 version = "0.1.5"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
  "arb-da-provider",
+ "arbos-types",
  "brotli 0.1.0",
+ "num_enum",
  "thiserror 2.0.18",
  "tokio",
  "tracing",
 ]
+
+[[package]]
+name = "arb-math"
+version = "0.1.5"
 
 [[package]]
 name = "arb-node"
@@ -1260,11 +1279,17 @@ dependencies = [
  "alloy-evm",
  "alloy-genesis",
  "alloy-primitives",
+ "alloy-provider",
+ "alloy-rlp",
  "alloy-rpc-types-engine",
  "alloy-rpc-types-eth",
+ "alloy-serde 2.0.0",
+ "alloy-sol-types",
  "arb-chainspec",
  "arb-errors",
  "arb-evm",
+ "arb-geth-freezer",
+ "arb-parent-chain-client",
  "arb-payload",
  "arb-primitives",
  "arb-rpc",
@@ -1274,6 +1299,7 @@ dependencies = [
  "arb-txpool",
  "arbos",
  "async-trait",
+ "base64 0.22.1",
  "clap",
  "crossbeam-channel",
  "eyre",
@@ -1416,13 +1442,21 @@ version = "0.1.5"
 dependencies = [
  "alloy-consensus",
  "alloy-primitives",
+ "arb-chain-state",
+ "arb-chainspec",
  "arb-crypto",
+ "arb-da-provider",
+ "arb-inbox",
  "arb-replay-abi",
  "arb-stylus",
+ "arb-test-utils",
  "arb-wavmio",
  "arbos",
+ "arbos-types",
+ "arbutil",
  "brotli 0.1.0",
  "caller-env",
+ "tokio",
  "wasmer",
  "wat",
 ]
@@ -1441,26 +1475,47 @@ name = "arb-reth"
 version = "0.1.5"
 dependencies = [
  "alloy-consensus",
+ "alloy-eips 2.0.0",
+ "alloy-genesis",
+ "alloy-primitives",
+ "alloy-trie",
  "arb-node",
+ "arb-primitives",
+ "arbos",
  "clap",
  "eyre",
  "reth",
  "reth-chainspec",
  "reth-cli",
  "reth-cli-commands",
+ "reth-cli-runner",
  "reth-cli-util",
+ "reth-codecs",
  "reth-config",
  "reth-consensus",
+ "reth-db",
+ "reth-db-api",
+ "reth-db-common",
+ "reth-downloaders",
  "reth-engine-tree",
+ "reth-etl",
  "reth-evm",
+ "reth-exex",
  "reth-primitives-traits",
  "reth-provider",
+ "reth-prune",
  "reth-revm",
  "reth-stages",
+ "reth-stages-types",
  "reth-static-file",
+ "reth-static-file-types",
  "reth-tasks",
  "reth-tracing",
+ "reth-trie",
+ "reth-trie-db",
  "revm-database",
+ "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
 ]
@@ -1603,6 +1658,7 @@ dependencies = [
  "alloy-primitives",
  "arb-node",
  "arb-primitives",
+ "arb-storage",
  "arbos",
  "arbos-types",
  "axum",
@@ -1620,9 +1676,17 @@ dependencies = [
 name = "arb-test-utils"
 version = "0.1.5"
 dependencies = [
+ "alloy-consensus",
+ "alloy-eips 2.0.0",
  "alloy-primitives",
+ "arb-chain-state",
+ "arb-chainspec",
+ "arb-inbox",
+ "arb-primitives",
  "arb-storage",
+ "arb-wavmio",
  "arbos",
+ "arbos-types",
  "revm",
 ]
 
@@ -1646,6 +1710,7 @@ version = "0.1.5"
 dependencies = [
  "alloy-primitives",
  "arbutil",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -1661,6 +1726,7 @@ dependencies = [
 name = "arbos"
 version = "0.1.5"
 dependencies = [
+ "alloy-consensus",
  "alloy-eips 2.0.0",
  "alloy-primitives",
  "alloy-rlp",
@@ -1688,6 +1754,7 @@ version = "0.1.5"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
+ "tracing",
 ]
 
 [[package]]
@@ -2789,6 +2856,7 @@ version = "2.1.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "38d04308254695569fdb9bfe3bacc1c91837a670d0806605eb82d63748fbd3a6"
 dependencies = [
+ "arbitrary",
  "blst",
  "cc",
  "glob",
@@ -3723,6 +3791,7 @@ version = "6.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5041cc499144891f3790297212f32a74fb938e5136a14943f338ef9e0ae276cf"
 dependencies = [
+ "arbitrary",
  "cfg-if",
  "crossbeam-utils",
  "hashbrown 0.14.5",
@@ -4868,6 +4937,12 @@ dependencies = [
  "crunchy",
  "zerocopy",
 ]
+
+[[package]]
+name = "hash-db"
+version = "0.15.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d23bd4e7b5eda0d0f3a307e8b381fdc8ba9000f26fbe912250c0a4cc3956364a"
 
 [[package]]
 name = "hashbrown"
@@ -6258,18 +6333,33 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e7465ac9959cc2b1404e8e2367b43684a6d13790fe23056cc8c6c5a6b7bcb94"
 
 [[package]]
-name = "mel0-chain-storage"
+name = "mel-chain-storage"
 version = "0.1.5"
 dependencies = [
  "alloy-consensus",
  "alloy-primitives",
- "alloy-rlp",
- "alloy-trie",
  "arb-chain-state",
+ "arbos-types",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
-name = "mel0-recording"
+name = "mel-inbox"
+version = "0.1.5"
+dependencies = [
+ "alloy-primitives",
+ "arb-chain-state",
+ "arb-da-provider",
+ "arb-inbox",
+ "arbos-types",
+ "brotli 0.1.0",
+ "mel-chain-storage",
+ "thiserror 2.0.18",
+ "tokio",
+]
+
+[[package]]
+name = "mel-recording"
 version = "0.1.5"
 dependencies = [
  "alloy-consensus",
@@ -6283,7 +6373,7 @@ dependencies = [
  "alloy-trie",
  "arb-chain-state",
  "async-trait",
- "mel0-chain-storage",
+ "mel-chain-storage",
  "serde_json",
  "thiserror 2.0.18",
  "tokio",
@@ -6733,6 +6823,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0d49ff0c0d00d4a502b39df9af3a525e1efeb14b9dabb5bb83335284c1309210"
 dependencies = [
  "alloy-rlp",
+ "arbitrary",
  "cfg-if",
  "proptest",
  "ruint",
@@ -7138,6 +7229,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
+name = "plain_hasher"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1e19e6491bdde87c2c43d70f4c194bc8a758f2eb732df00f61e43f7362e3b4cc"
+dependencies = [
+ "crunchy",
+]
+
+[[package]]
 name = "plotters"
 version = "0.3.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7350,6 +7450,16 @@ dependencies = [
  "rusty-fork",
  "tempfile",
  "unarray",
+]
+
+[[package]]
+name = "proptest-arbitrary-interop"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1981e49bd2432249da8b0e11e5557099a8e74690d6b94e721f7dc0bb7f3555f"
+dependencies = [
+ "arbitrary",
+ "proptest",
 ]
 
 [[package]]
@@ -8066,6 +8176,8 @@ dependencies = [
  "alloy-consensus",
  "alloy-eips 2.0.0",
  "alloy-primitives",
+ "alloy-signer",
+ "alloy-signer-local",
  "derive_more 2.1.1",
  "metrics",
  "parking_lot",
@@ -8244,12 +8356,14 @@ dependencies = [
  "alloy-genesis",
  "alloy-primitives",
  "alloy-trie",
+ "arbitrary",
  "bytes",
  "modular-bitfield",
  "parity-scale-codec",
  "reth-codecs-derive",
  "reth-zstd-compressors",
  "serde",
+ "visibility",
 ]
 
 [[package]]
@@ -8341,6 +8455,7 @@ dependencies = [
  "eyre",
  "metrics",
  "page_size",
+ "parking_lot",
  "quanta",
  "reth-db-api",
  "reth-fs-util",
@@ -8353,6 +8468,7 @@ dependencies = [
  "rustc-hash",
  "strum",
  "sysinfo 0.38.2",
+ "tempfile",
  "thiserror 2.0.18",
  "tracing",
 ]
@@ -8364,11 +8480,13 @@ source = "git+https://github.com/paradigmxyz/reth.git?tag=v2.1.0#d58c6e3d0723a28
 dependencies = [
  "alloy-consensus",
  "alloy-primitives",
+ "arbitrary",
  "arrayvec",
  "bytes",
  "derive_more 2.1.1",
  "metrics",
  "modular-bitfield",
+ "proptest",
  "reth-codecs",
  "reth-db-models",
  "reth-ethereum-primitives",
@@ -8418,6 +8536,7 @@ source = "git+https://github.com/paradigmxyz/reth.git?tag=v2.1.0#d58c6e3d0723a28
 dependencies = [
  "alloy-eips 2.0.0",
  "alloy-primitives",
+ "arbitrary",
  "bytes",
  "modular-bitfield",
  "reth-codecs",
@@ -9687,12 +9806,15 @@ dependencies = [
  "alloy-rlp",
  "alloy-rpc-types-eth",
  "alloy-trie",
+ "arbitrary",
  "byteorder",
  "bytes",
  "dashmap",
  "derive_more 2.1.1",
  "modular-bitfield",
  "once_cell",
+ "proptest",
+ "proptest-arbitrary-interop",
  "quanta",
  "rayon",
  "reth-codecs",
@@ -9726,6 +9848,7 @@ dependencies = [
  "reth-db",
  "reth-db-api",
  "reth-errors",
+ "reth-ethereum-engine-primitives",
  "reth-ethereum-primitives",
  "reth-execution-types",
  "reth-fs-util",
@@ -9742,8 +9865,10 @@ dependencies = [
  "reth-trie",
  "reth-trie-db",
  "revm-database",
+ "revm-state",
  "rocksdb",
  "strum",
+ "tokio",
  "tracing",
 ]
 
@@ -9782,6 +9907,7 @@ version = "2.1.0"
 source = "git+https://github.com/paradigmxyz/reth.git?tag=v2.1.0#d58c6e3d0723a28f655e89da83c3738e47dcc364"
 dependencies = [
  "alloy-primitives",
+ "arbitrary",
  "derive_more 2.1.1",
  "modular-bitfield",
  "reth-codecs",
@@ -10229,6 +10355,7 @@ version = "2.1.0"
 source = "git+https://github.com/paradigmxyz/reth.git?tag=v2.1.0#d58c6e3d0723a28f655e89da83c3738e47dcc364"
 dependencies = [
  "alloy-primitives",
+ "arbitrary",
  "bytes",
  "modular-bitfield",
  "reth-codecs",
@@ -10446,6 +10573,7 @@ dependencies = [
  "reth-trie-sparse",
  "revm-database",
  "tracing",
+ "triehash",
 ]
 
 [[package]]
@@ -10459,11 +10587,14 @@ dependencies = [
  "alloy-rpc-types-eth",
  "alloy-serde 2.0.0",
  "alloy-trie",
+ "arbitrary",
  "arrayvec",
  "bytes",
  "derive_more 2.1.1",
+ "hash-db",
  "itertools 0.14.0",
  "nybbles",
+ "plain_hasher",
  "rayon",
  "reth-codecs",
  "reth-primitives-traits",
@@ -11694,6 +11825,7 @@ version = "1.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "67b1b7a3b5fe4f1376887184045fcf45c69e92af734b7aaddc05fb777b6fbd03"
 dependencies = [
+ "arbitrary",
  "serde",
 ]
 
@@ -12551,6 +12683,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "triehash"
+version = "0.8.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1631b201eb031b563d2e85ca18ec8092508e262a3196ce9bd10a67ec87b9f5c"
+dependencies = [
+ "hash-db",
+ "rlp",
+]
+
+[[package]]
 name = "try-lock"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -12832,6 +12974,17 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "visibility"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d674d135b4a8c1d7e813e2f8d1c9a58308aee4a680323066025e53132218bd91"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.117",
+]
 
 [[package]]
 name = "wait-timeout"

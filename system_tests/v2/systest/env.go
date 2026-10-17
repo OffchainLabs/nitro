@@ -63,14 +63,32 @@ type Env struct {
 	// running counts in-flight goroutines from env.Go and env.Group alike,
 	// reported on a Wait timeout.
 	running atomic.Int64
-	// asyncMu guards writes to T and the groups slice. dead flips true after
-	// Wait returns; later writes are dropped so a leaked goroutine can't hit a
-	// finished subtest (which panics the test binary in the worker-pool model).
+	// asyncMu guards writes to T, the groups slice, and cleanups. dead flips
+	// true after Wait returns; later writes are dropped so a leaked goroutine
+	// can't hit a finished subtest (which panics the test binary in the
+	// worker-pool model).
 	asyncMu sync.Mutex
 	dead    bool
+	// abandoned flips true when the runner stops waiting for teardown, just
+	// before T finishes, so a later node fatal is logged rather than reported.
+	abandoned bool
+	// stopLeaked flips true when a scenario's Stop or a build rollback outlives
+	// its bound or panics.
+	stopLeaked bool
+	// built is set once the runner holds the env and will read stopLeaked at teardown.
+	built bool
+	// stage is the teardown stage running now, whose end bounds a Stop called in it.
+	stage atomic.Int32
 	// groups records every Group handed out, so teardown can report one whose
 	// Wait was never called rather than swallowing its error.
 	groups []*Group
+	// preBuilt maps each WithPreBuild handle to what its start returned.
+	preBuilt map[any]any
+	// logs is nil unless the test uses WithLogCapture.
+	logs *logCapture
+
+	cleanups    []func()
+	cleanupsRan bool
 }
 
 func (e *Env) Require(err error, msgAndArgs ...any) {
@@ -403,7 +421,8 @@ func (e *Env) l2MessageBatchData(txes types.Transactions) []byte {
 }
 
 // Go spawns fn in a goroutine. Errors and panics surface via t.Errorf and cancel env.Ctx;
-// context.Canceled / DeadlineExceeded are ignored once env.Ctx is done. Joined
+// context.Canceled / DeadlineExceeded are ignored once env.Ctx is done. A FailNow
+// in fn, such as a failing env.L2.Info helper, also cancels env.Ctx. Joined
 // by the runner via wait() after env.Ctx is cancelled, so fn must observe ctx to exit.
 //
 // Use env.Group instead when the scenario waits for the work before asserting.
@@ -411,27 +430,23 @@ func (e *Env) Go(fn func() error) {
 	e.running.Add(1)
 	e.goWG.Go(func() {
 		defer e.running.Add(-1)
+		clean := false
 		defer func() {
 			if r := recover(); r != nil {
 				e.guarded(func() { e.t.Errorf("env.Go panic: %v\n%s", r, debug.Stack()) })
-				if e.cancel != nil {
-					e.cancel()
-				}
+			}
+			if !clean && e.cancel != nil {
+				e.cancel()
 			}
 		}()
 		err := fn()
-		if err == nil {
-			return
-		}
 		// Suppress ctx errors only when our own ctx is done (teardown/timeout); a
 		// wrapped deadline from an unrelated call mid-test is a real failure.
-		if suppressedAtShutdown(e.Ctx, err) {
+		if err == nil || suppressedAtShutdown(e.Ctx, err) {
+			clean = true
 			return
 		}
 		e.guarded(func() { e.t.Errorf("env.Go: %v", err) })
-		if e.cancel != nil {
-			e.cancel()
-		}
 	})
 }
 
@@ -492,6 +507,11 @@ func (e *Env) guarded(fn func()) {
 		}
 		runtime.Goexit()
 	}
+	e.cancelIfAborted(fn)
+}
+
+// cancelIfAborted runs fn and cancels Ctx if fn panics or calls Goexit.
+func (e *Env) cancelIfAborted(fn func()) {
 	completed := false
 	defer func() {
 		if !completed && e.cancel != nil {
@@ -502,11 +522,145 @@ func (e *Env) guarded(fn func()) {
 	completed = true
 }
 
+// reportFatal fails the scenario on a node fatal and cancels Ctx. It ignores
+// dead, because node teardown runs after wait marks the env dead.
+func (e *Env) reportFatal(err error) {
+	e.asyncMu.Lock()
+	defer e.asyncMu.Unlock()
+	if e.abandoned {
+		log.Printf("systest: %q: fatal error from consensus node after its teardown was abandoned: %v", e.Spec.Name, err)
+		return
+	}
+	e.t.Errorf("fatal error from consensus node: %v", err)
+	e.cancel()
+}
+
+func (e *Env) abandon() {
+	e.asyncMu.Lock()
+	defer e.asyncMu.Unlock()
+	e.abandoned = true
+}
+
+func (e *Env) leakedStop() bool {
+	e.asyncMu.Lock()
+	defer e.asyncMu.Unlock()
+	return e.stopLeaked
+}
+
+// boundedStop reports whether stop returned without panicking within teardownTimeout,
+// cut short to end with the teardown stage it runs in.
+// Without a scenario time limit, stop runs unbounded, as teardown does.
+func (e *Env) boundedStop(what string, stop func()) bool {
+	e.t.Helper()
+	deadline, ok := e.Ctx.Deadline()
+	if !ok {
+		stop()
+		return true
+	}
+	returned := false
+	within := stopWithin(guardedTB{e.t, e}, what, teardownBound(deadline, e.stage.Load()), func() {
+		stop()
+		returned = true
+	}, "its nodes are leaked")
+	if within && returned {
+		return true
+	}
+	if !within {
+		teardownAbandoned.Store(true)
+	}
+	e.asyncMu.Lock()
+	defer e.asyncMu.Unlock()
+	e.stopLeaked = true
+	return false
+}
+
+// guardedTB fails through guarded, because a stop can outlast the test that
+// started it once teardown gives up on the scenario.
+type guardedTB struct {
+	testing.TB
+	e *Env
+}
+
+func (g guardedTB) Errorf(format string, args ...any) {
+	g.TB.Helper()
+	g.e.guarded(func() { g.TB.Errorf(format, args...) })
+}
+
 // suppressedAtShutdown reports whether err is a ctx error to swallow because
 // ctx itself is already done.
 func suppressedAtShutdown(ctx context.Context, err error) bool {
 	return ctx != nil && ctx.Err() != nil &&
 		(errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
+}
+
+// Cleanup registers fn to run after the scenario and its post-hooks return,
+// whether the scenario passed or failed. Cleanups run in reverse order of
+// registration, before teardown cancels Ctx and stops the nodes. Ctx is live
+// unless a failure or the time limit canceled it.
+//
+// Goroutines from Go and an unwaited Group are still running during cleanup.
+// A goroutine that uses what fn closes has to tolerate the close, because Go
+// reports any error that isn't a context error.
+//
+// A cleanup that fails an assertion or panics fails the scenario and cancels
+// Ctx. The remaining cleanups and node teardown still run. Any scenario
+// goroutine or cleanup may call Cleanup. Once the cleanups have run, Cleanup
+// runs fn at once in the calling goroutine.
+//
+// A cleanup still running 30 seconds past Ctx's deadline fails the
+// scenario and leaks its nodes. The older cleanups run only if that one returns.
+func (e *Env) Cleanup(fn func()) {
+	e.asyncMu.Lock()
+	if !e.cleanupsRan {
+		e.cleanups = append(e.cleanups, fn)
+		e.asyncMu.Unlock()
+		return
+	}
+	e.asyncMu.Unlock()
+	// Unlike a dead write in guarded, fn isn't dropped, because dropping it
+	// would leak whatever it releases.
+	fn()
+}
+
+// runCleanups runs the registered cleanups newest first, including any they
+// register. Deferring the rest before each call keeps a Goexit from skipping them.
+func (e *Env) runCleanups() {
+	fn, ok := e.popCleanup()
+	if !ok {
+		return
+	}
+	defer e.runCleanups()
+	defer e.recoverCleanup()
+	e.cancelIfAborted(fn)
+}
+
+// recoverCleanup fails the test on a cleanup's panic. Once the env is dead it
+// logs the panic instead, because an abandoned cleanup can outlive its test.
+func (e *Env) recoverCleanup() {
+	r := recover()
+	if r == nil {
+		return
+	}
+	e.asyncMu.Lock()
+	defer e.asyncMu.Unlock()
+	if e.dead {
+		log.Printf("systest: %q: env.Cleanup panicked after its teardown was abandoned: %v\n%s", e.Spec.Name, r, debug.Stack())
+		return
+	}
+	e.t.Errorf("env.Cleanup for %q panicked: %v\n%s", e.Spec.Name, r, debug.Stack())
+}
+
+func (e *Env) popCleanup() (func(), bool) {
+	e.asyncMu.Lock()
+	defer e.asyncMu.Unlock()
+	n := len(e.cleanups)
+	if n == 0 {
+		e.cleanupsRan = true
+		return nil, false
+	}
+	fn := e.cleanups[n-1]
+	e.cleanups = e.cleanups[:n-1]
+	return fn, true
 }
 
 // Group returns a set of goroutines the scenario waits on, for the "start N
@@ -560,7 +714,9 @@ type Group struct {
 }
 
 // Go starts fn as a worker in the group. Returning an error cancels ctx for the
-// other workers, and Wait reports the first error received.
+// other workers, and Wait reports the first error received. A FailNow in fn
+// cancels env.Ctx and leaves Wait nothing to report, because the test has
+// already failed.
 //
 // Cancellation only reaches calls fn threads ctx through. The env.L2 and env.L1
 // helpers are bound to env.Ctx, not to this ctx, so a worker built from them
@@ -583,13 +739,18 @@ func (g *Group) Go(fn func(context.Context) error) {
 		defer g.e.goWG.Done()
 		defer g.e.running.Add(-1)
 		defer g.inFlight.Add(-1)
+		returned := false
 		defer func() {
 			if r := recover(); r != nil {
 				err = fmt.Errorf("panic: %v\n%s", r, debug.Stack())
+			} else if !returned && g.e.cancel != nil {
+				g.e.cancel()
 			}
 			g.record(err)
 		}()
-		return fn(g.ctx)
+		err = fn(g.ctx)
+		returned = true
+		return err
 	})
 }
 

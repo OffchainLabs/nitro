@@ -19,10 +19,16 @@ func TestPGAOrdering(t *testing.T) { systest.RunScenarios(t, pgaOrderingTests) }
 
 func TestPGAHandling(t *testing.T) { systest.RunScenarios(t, pgaHandlingTests) }
 
+func TestSizeSampling(t *testing.T) { systest.RunScenarios(t, sizeSamplingTests) }
+
 func TestExecutionClientOnly(t *testing.T) { systest.RunScenarios(t, executionClientOnlyTests) }
 
 func TestForwarder(t *testing.T) { systest.RunScenarios(t, forwarderTests) }
 
 func TestBlockPace(t *testing.T) { systest.RunScenarios(t, blockPaceTests) }
 
+func TestMaintenance(t *testing.T) { systest.RunScenarios(t, maintenanceTests) }
+
 func TestTransactionFeed(t *testing.T) { systest.RunScenarios(t, transactionFeedTests) }
+
+func TestCoordinator(t *testing.T) { systest.RunScenarios(t, coordinatorTests) }

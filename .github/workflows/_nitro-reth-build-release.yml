@@ -49,11 +49,11 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "${{ inputs.workspace }}" == "true" ]]; then
-            cargo build --release --workspace
+            cargo build --locked --release --workspace
           else
-            cargo build --release -p arb-reth --bin arb-reth
+            cargo build --locked --release -p arb-reth --bin arb-reth
             if [[ "${{ inputs.include-bench-driver }}" == "true" ]]; then
-              cargo build --release -p arb-bench --bin arbreth-bench
+              cargo build --locked --release -p arb-bench --bin arbreth-bench
             fi
           fi
       - name: Upload release binaries

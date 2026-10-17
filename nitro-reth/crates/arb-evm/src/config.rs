@@ -10,6 +10,7 @@ use alloy_primitives::{Address, B256, Bytes, U256};
 use alloy_rpc_types_engine::ExecutionData;
 use arb_chainspec::ArbitrumChainSpec;
 use arb_primitives::ArbPrimitives;
+use arbos::header::{extract_arbos_version_from_mix_hash, extract_l1_block_number_from_mix_hash};
 use reth_chainspec::{EthChainSpec, Hardforks};
 use reth_evm::{
     ConfigureEngineEvm, ConfigureEvm, Database, EvmEnv, EvmEnvFor, EvmFor, ExecutableTxIterator,
@@ -113,11 +114,11 @@ where
     fn evm_env(&self, header: &Header) -> Result<EvmEnv<SpecId>, Self::Error> {
         let chain_id = self.chain_spec.chain().id();
         let mix_hash = header.mix_hash().unwrap_or_default();
-        let arbos_version = arbos_version_from_mix_hash(&mix_hash);
+        let arbos_version = extract_arbos_version_from_mix_hash(mix_hash);
         let spec = self.chain_spec.spec_id_by_arbos_version(arbos_version);
 
         // Arbitrum overrides NUMBER to return the L1 block number, not L2.
-        let l1_block_number = l1_block_number_from_mix_hash(&mix_hash);
+        let l1_block_number = extract_l1_block_number_from_mix_hash(mix_hash);
 
         stage_rpc_block_ctx(
             self.executor_factory.arb_evm_factory(),
@@ -159,10 +160,10 @@ where
         attributes: &NextBlockEnvAttributes,
     ) -> Result<EvmEnv<SpecId>, Self::Error> {
         let chain_id = self.chain_spec.chain().id();
-        let arbos_version = arbos_version_from_mix_hash(&attributes.prev_randao);
+        let arbos_version = extract_arbos_version_from_mix_hash(attributes.prev_randao);
         let spec = self.chain_spec.spec_id_by_arbos_version(arbos_version);
 
-        let l1_block_number_initial = l1_block_number_from_mix_hash(&attributes.prev_randao);
+        let l1_block_number_initial = extract_l1_block_number_from_mix_hash(attributes.prev_randao);
         stage_rpc_block_ctx(
             self.executor_factory.arb_evm_factory(),
             arbos_version,
@@ -241,11 +242,11 @@ where
 {
     fn evm_env_for_payload(&self, payload: &ExecutionData) -> Result<EvmEnvFor<Self>, Self::Error> {
         let prev_randao = payload.payload.as_v1().prev_randao;
-        let arbos_version = arbos_version_from_mix_hash(&prev_randao);
+        let arbos_version = extract_arbos_version_from_mix_hash(prev_randao);
         let spec = self.chain_spec.spec_id_by_arbos_version(arbos_version);
 
         // Arbitrum overrides NUMBER to return the L1 block number, not L2.
-        let l1_block_number = l1_block_number_from_mix_hash(&prev_randao);
+        let l1_block_number = extract_l1_block_number_from_mix_hash(prev_randao);
         stage_rpc_block_ctx(
             self.executor_factory.arb_evm_factory(),
             arbos_version,
@@ -327,14 +328,14 @@ where
             parent_beacon_block_root: header.parent_beacon_block_root,
             extra_data: header.extra_data.to_vec(),
             delayed_messages_read: u64::from_be_bytes(header.nonce.0),
-            l1_block_number: l1_block_number_from_mix_hash(&mix_hash),
+            l1_block_number: extract_l1_block_number_from_mix_hash(mix_hash),
             l2_block_number: header.number,
             chain_id: self.chain_spec.chain().id(),
             block_timestamp: header.timestamp,
             basefee: U256::from(header.base_fee_per_gas.unwrap_or_default()),
             time_passed: 0,
             l1_base_fee: U256::ZERO,
-            arbos_version: arbos_version_from_mix_hash(&mix_hash),
+            arbos_version: extract_arbos_version_from_mix_hash(mix_hash),
             coinbase: header.beneficiary,
             // State-derived fields populated by block executor after state open.
             l1_price_per_unit: U256::ZERO,
@@ -352,7 +353,7 @@ where
         prev_randao: &B256,
         extra_data: &[u8],
     ) -> ArbBlockExecutionCtx {
-        let l1_block_number = l1_block_number_from_mix_hash(prev_randao);
+        let l1_block_number = extract_l1_block_number_from_mix_hash(*prev_randao);
         ArbBlockExecutionCtx {
             parent_hash: parent.hash(),
             parent_beacon_block_root: parent.parent_beacon_block_root(),
@@ -447,40 +448,18 @@ fn arb_cfg_env(chain_id: u64, spec: SpecId, arbos_version: u64) -> CfgEnv {
     cfg
 }
 
-/// Extract ArbOS version from header mix_hash (bytes 16-23).
-pub fn arbos_version_from_mix_hash(mix_hash: &B256) -> u64 {
-    let mut buf = [0u8; 8];
-    buf.copy_from_slice(&mix_hash.0[16..24]);
-    u64::from_be_bytes(buf)
-}
-
-/// Extract L1 block number from header mix_hash (bytes 8-15).
-pub fn l1_block_number_from_mix_hash(mix_hash: &B256) -> u64 {
-    let mut buf = [0u8; 8];
-    buf.copy_from_slice(&mix_hash.0[8..16]);
-    u64::from_be_bytes(buf)
-}
-
-/// L1 block number for the `NUMBER` opcode: monotonic, so a reported value
-/// below the parent's (recovered from its mix_hash) is clamped up to it.
-pub fn monotonic_l1_block_number(reported: u64, parent_mix_hash: &B256) -> u64 {
-    reported.max(l1_block_number_from_mix_hash(parent_mix_hash))
-}
-
 #[cfg(test)]
 mod tests {
-    use arbos::header::compute_arbos_mixhash;
-
-    use super::*;
+    use arbos::header::{compute_arbos_mixhash, monotonic_l1_block_number};
 
     #[test]
     fn l1_block_number_clamps_to_parent() {
         let parent = compute_arbos_mixhash(0, 10_538_022, 51, false);
         // A lower sequencer-reported value is clamped up to the parent's.
-        assert_eq!(monotonic_l1_block_number(10_537_967, &parent), 10_538_022);
+        assert_eq!(monotonic_l1_block_number(10_537_967, parent), 10_538_022);
         // A higher value advances normally.
-        assert_eq!(monotonic_l1_block_number(10_538_099, &parent), 10_538_099);
+        assert_eq!(monotonic_l1_block_number(10_538_099, parent), 10_538_099);
         // Equal stays put.
-        assert_eq!(monotonic_l1_block_number(10_538_022, &parent), 10_538_022);
+        assert_eq!(monotonic_l1_block_number(10_538_022, parent), 10_538_022);
     }
 }

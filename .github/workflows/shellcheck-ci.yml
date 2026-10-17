@@ -38,6 +38,9 @@ jobs:
       - name: Run CI version selector smoke tests
         run: ./scripts/test-ci-version-select.sh
 
+      - name: Run CI Python script tests
+        run: python3 -m unittest discover -s .github/workflows -p '*_test.py'
+
   gotestsum-smoke:
     name: Run gotestsum.sh smoke tests
     runs-on: ubuntu-4
@@ -54,7 +57,7 @@ jobs:
           cache: false
 
       - name: Install gotestsum
-        run: sudo apt update && sudo apt install -y gotestsum
+        run: ./.github/workflows/ci-apt-install.sh gotestsum
 
       - name: Run gotestsum.sh smoke tests
         run: ./scripts/test-gotestsum.sh

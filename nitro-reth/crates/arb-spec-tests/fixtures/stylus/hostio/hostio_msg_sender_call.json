@@ -1,6 +1,6 @@
 {
   "name": "hostio_msg_sender_call",
-  "description": "Mirrors program_test.go::TestProgramCalls msg_sender check via an intermediate EVM proxy CALL into the WASM program. Deploys the msg_sender Stylus program (fixtures/_wat/hostio_msg_sender.wat) plus a minimal EVM proxy that performs CALL to the WASM target. Returned msg.sender must equal the proxy's address (not the original EOA). Placeholder l2Msg strings need WAT->WASM compile, EVM proxy bytecode, signed deploy + signed invoke.",
+  "description": "Mirrors system_tests/v2/stylus/calls.go::ProgramCalls msg_sender check via an intermediate EVM proxy CALL into the WASM program. Deploys the msg_sender Stylus program (fixtures/_wat/hostio_msg_sender.wat) plus a minimal EVM proxy that performs CALL to the WASM target. Returned msg.sender must equal the proxy's address (not the original EOA). Placeholder l2Msg strings need WAT->WASM compile, EVM proxy bytecode, signed deploy + signed invoke.",
   "genesis": {
     "config": {
       "chainId": 421614,

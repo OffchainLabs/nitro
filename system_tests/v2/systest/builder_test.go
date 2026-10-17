@@ -13,6 +13,7 @@ import (
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/execution/gethexec"
+	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
 	"github.com/offchainlabs/nitro/statetransfer"
 	"github.com/offchainlabs/nitro/util/containers"
 )
@@ -54,10 +55,11 @@ func fooBody(*Env) {}
 
 func TestShouldSkip(t *testing.T) {
 	tests := []struct {
-		name       string
-		setup      func(*builder)
-		sp         scheduleParams
-		wantReason string
+		name         string
+		setup        func(*builder)
+		sp           scheduleParams
+		wantReason   string
+		wantOptedOut bool
 	}{
 		{
 			name:       "no constraints",
@@ -102,8 +104,9 @@ func TestShouldSkip(t *testing.T) {
 			setup: func(b *builder) {
 				b.skipStateSchemes = []StateScheme{StateSchemePath}
 			},
-			sp:         scheduleParams{DefaultStateScheme: containers.Some(StateSchemePath)},
-			wantReason: `incompatible with state scheme "path"`,
+			sp:           scheduleParams{DefaultStateScheme: containers.Some(StateSchemePath)},
+			wantReason:   `incompatible with state scheme "path"`,
+			wantOptedOut: true,
 		},
 		{
 			name: "below MinArbOS",
@@ -120,8 +123,9 @@ func TestShouldSkip(t *testing.T) {
 				b.stateScheme = containers.Some(StateSchemePath)
 				b.skipStateSchemes = []StateScheme{StateSchemePath}
 			},
-			sp:         scheduleParams{},
-			wantReason: `incompatible with state scheme "path"`,
+			sp:           scheduleParams{},
+			wantReason:   `incompatible with state scheme "path"`,
+			wantOptedOut: true,
 		},
 		{
 			name: "above MaxArbOS",
@@ -146,17 +150,39 @@ func TestShouldSkip(t *testing.T) {
 				b.stateScheme = containers.Some(StateSchemeHash)
 				b.skipStateSchemes = []StateScheme{StateSchemePath, StateSchemeHash}
 			},
-			sp:         scheduleParams{},
-			wantReason: `incompatible with state scheme "hash"`,
+			sp:           scheduleParams{},
+			wantReason:   `incompatible with state scheme "hash"`,
+			wantOptedOut: true,
+		},
+		{
+			name: "conflict beside an opt-out is reported, still opted out",
+			setup: func(b *builder) {
+				b.skipStateSchemes = []StateScheme{StateSchemeHash}
+				b.arbOS = containers.Some(params.ArbosVersion_20)
+				b.minArbOS = params.ArbosVersion_30
+			},
+			sp:           scheduleParams{DefaultStateScheme: containers.Some(StateSchemeHash)},
+			wantReason:   "requires ArbOS>=30, got 20",
+			wantOptedOut: true,
+		},
+		{
+			name: "quarantined test in a disabled category reports the category",
+			setup: func(b *builder) {
+				b.name = "OrderingFlaky"
+				b.category = "challenge"
+			},
+			sp:           scheduleParams{Categories: map[string]bool{"default": true}, Quarantine: quarantineSkip},
+			wantReason:   `category "challenge" not enabled`,
+			wantOptedOut: true,
 		},
 	}
 	for _, c := range tests {
 		t.Run(c.name, func(t *testing.T) {
 			b := newBuilder()
 			c.setup(b)
-			got := b.shouldSkip(c.sp)
-			if got != c.wantReason {
-				t.Fatalf("got %q, want %q", got, c.wantReason)
+			got, optedOut := b.shouldSkip(c.sp)
+			if got != c.wantReason || optedOut != c.wantOptedOut {
+				t.Fatalf("got %q opted out %v, want %q opted out %v", got, optedOut, c.wantReason, c.wantOptedOut)
 			}
 		})
 	}
@@ -168,6 +194,7 @@ func TestOverridesRegisterOnBuilder(t *testing.T) {
 	WithNodeConfigOverride(func(*arbnode.Config) {})(b)
 	WithStackConfigOverride(func(*node.Config) {})(b)
 	WithChainConfigOverride(func(*params.ChainConfig) {})(b)
+	WithRollupConfigOverride(func(*rollupgen.Config) {})(b)
 	if got := len(b.execOverrides); got != 1 {
 		t.Errorf("execOverrides: got %d, want 1", got)
 	}
@@ -180,6 +207,17 @@ func TestOverridesRegisterOnBuilder(t *testing.T) {
 	if got := len(b.chainConfigOverrides); got != 1 {
 		t.Errorf("chainConfigOverrides: got %d, want 1", got)
 	}
+	if got := len(b.rollupConfigOverrides); got != 1 {
+		t.Errorf("rollupConfigOverrides: got %d, want 1", got)
+	}
+}
+
+func TestValidateRejectsRollupConfigOverrideWithoutParentChain(t *testing.T) {
+	mustPanic(t, "WithRollupConfigOverride requires a parent chain", func() {
+		b := newBuilder()
+		WithRollupConfigOverride(func(*rollupgen.Config) {})(b)
+		b.validate()
+	})
 }
 
 func TestValidateRejectsMinAboveMax(t *testing.T) {

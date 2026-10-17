@@ -10,6 +10,10 @@ use std::sync::Arc;
 use alloy_consensus::BlockHeader;
 use alloy_primitives::B256;
 use alloy_rpc_types_eth::BlockNumberOrTag;
+use arbos::header::{
+    extract_arbos_version_from_mix_hash, extract_l1_block_number_from_mix_hash,
+    extract_send_count_from_mix_hash,
+};
 use jsonrpsee::{core::RpcResult, proc_macros::rpc};
 use reth_provider::{BlockNumReader, BlockReaderIdExt, HeaderProvider};
 
@@ -129,9 +133,9 @@ where
         let mix = header.mix_hash().unwrap_or_default();
         let extra = header.extra_data();
 
-        let send_count = u64::from_be_bytes(mix.0[0..8].try_into().unwrap_or_default());
-        let l1_block_number = u64::from_be_bytes(mix.0[8..16].try_into().unwrap_or_default());
-        let arbos_format_version = u64::from_be_bytes(mix.0[16..24].try_into().unwrap_or_default());
+        let send_count = extract_send_count_from_mix_hash(mix);
+        let l1_block_number = extract_l1_block_number_from_mix_hash(mix);
+        let arbos_format_version = extract_arbos_version_from_mix_hash(mix);
 
         let send_root = if extra.len() >= 32 {
             B256::from_slice(&extra[..32])

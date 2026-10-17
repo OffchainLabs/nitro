@@ -22,7 +22,7 @@ import (
 func parseDBConv(args []string) (*dbconv.DBConvConfig, error) {
 	f := pflag.NewFlagSet("dbconv", pflag.ContinueOnError)
 	dbconv.DBConvConfigAddOptions(f)
-	k, err := confighelpers.BeginCommonParse(f, args)
+	k, err := confighelpers.BeginCommonParse(context.Background(), f, args)
 	if err != nil {
 		return nil, err
 	}

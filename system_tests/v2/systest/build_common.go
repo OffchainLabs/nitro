@@ -6,6 +6,7 @@ package systest
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"sync"
 	"testing"
@@ -34,6 +35,7 @@ import (
 	_ "github.com/offchainlabs/nitro/execution/nodeinterface"
 	"github.com/offchainlabs/nitro/execution_consensus"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
+	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
 	"github.com/offchainlabs/nitro/statetransfer"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
 	"github.com/offchainlabs/nitro/util/containers"
@@ -48,12 +50,17 @@ import (
 // the L2 node is built. Populated by WithExecConfigOverride etc. and carried
 // schedule→buildNode. Each slice runs in registration order.
 type overrides struct {
-	Node        []func(*arbnode.Config)
-	Exec        []func(*gethexec.Config)
-	Stack       []func(*node.Config)
-	InitData    []func(*statetransfer.ArbosInitializationInfo)
-	ChainConfig []func(*params.ChainConfig)
-	Followers   []followerSpec
+	Node         []func(*arbnode.Config)
+	Exec         []func(*gethexec.Config)
+	Stack        []func(*node.Config)
+	InitData     []func(*arbtest.BlockchainTestInfo)
+	ChainConfig  []func(*params.ChainConfig)
+	RollupConfig []func(*rollupgen.Config)
+	Followers    []followerSpec
+	preBuilds    []preBuilder
+	// preBuilt holds what each of preBuilds returned.
+	preBuilt    map[any]any
+	coordinator *coordinatorSpec
 }
 
 // buildNode constructs the node layout selected by spec.Topology and returns the
@@ -80,10 +87,11 @@ func buildL2Node(t *testing.T, ctx context.Context, spec Spec, overrides overrid
 	nodeConfig, chainConfig, execCfg, stackCfg := seedConfigs(t, spec, overrides, arbnode.ConfigDefaultL2Test())
 	addressFilter := newAddressFilter(t, spec, execCfg)
 
-	var rb rollbackGuard
+	e := newEnv(t, ctx, spec)
+	e.preBuilt = overrides.preBuilt
+	rb := rollbackGuard{e: e}
 	defer rb.run()
 
-	e := newEnv(t, ctx, spec)
 	l2Info := newL2Info(t, chainConfig, overrides.InitData)
 	h := &L2Handle{
 		ChainHandle:   ChainHandle{Info: l2Info, e: e, name: "l2"},
@@ -95,12 +103,12 @@ func buildL2Node(t *testing.T, ctx context.Context, spec Spec, overrides overrid
 		},
 	}
 	bootNode(h)
-	rb.stage(h.Stop)
+	rb.stage(h.stopNode)
 	becomeChainOwner(t, ctx, spec, h.Client, h.Info)
 	e.L2 = h
 
 	rb.commit()
-	return e, h.Stop
+	return e, h.stopNode
 }
 
 // nodeBoot is everything bootNode needs to start an L2 node, kept on the handle
@@ -137,7 +145,7 @@ func bootNode(h *L2Handle) {
 	b := h.boot
 	t := b.t
 	t.Helper()
-	var rb rollbackGuard
+	rb := rollbackGuard{e: h.e}
 	defer rb.run()
 	applyRPCFlag(b.execCfg, b.nodeCfg, b.stackCfg)
 
@@ -146,7 +154,7 @@ func bootNode(h *L2Handle) {
 	ctx, cancel := context.WithCancel(b.ctx)
 	rb.stage(cancel)
 	stack, executionDB, consensusDB, blockchain := createBlockChain(
-		t, b.chainCfg, b.stackCfg, b.execCfg, b.initMsg, b.arbOSInit, &b.initData)
+		t, h.e, b.chainCfg, b.stackCfg, b.execCfg, b.initMsg, b.arbOSInit, &b.initData)
 	rb.stage(func() { cancel(); blockchain.Stop(); closeStack(h.name, stack) })
 
 	var parentChain *parent.ParentChain
@@ -164,7 +172,7 @@ func bootNode(h *L2Handle) {
 		}
 		// A restarted L2-only node already holds its init message as message 0.
 		if count == 0 {
-			if err := consensusNode.TxStreamer.AddFakeInitMessage(); err != nil {
+			if err := consensusNode.TxStreamer.AddFakeInitMessage(ctx); err != nil {
 				t.Fatalf("AddFakeInitMessage: %v", err)
 			}
 		}
@@ -233,11 +241,11 @@ func applyOverrides(o overrides, nodeCfg *arbnode.Config, execCfg *gethexec.Conf
 }
 
 // newL2Info returns the L2 accounts with the InitData overrides applied to the
-// genesis allocation.
-func newL2Info(t *testing.T, chainConfig *params.ChainConfig, initData []func(*statetransfer.ArbosInitializationInfo)) *arbtest.BlockchainTestInfo {
+// accounts and their genesis allocation.
+func newL2Info(t *testing.T, chainConfig *params.ChainConfig, initData []func(*arbtest.BlockchainTestInfo)) *arbtest.BlockchainTestInfo {
 	l2Info := arbtest.NewArbTestInfo(t, chainConfig.ChainID)
 	for _, f := range initData {
-		f(&l2Info.ArbInitData)
+		f(l2Info)
 	}
 	return l2Info
 }
@@ -246,6 +254,7 @@ func newL2Info(t *testing.T, chainConfig *params.ChainConfig, initData []func(*s
 // synthesizes the L2-only fake message; L1 topologies pass the real one.
 func createBlockChain(
 	t *testing.T,
+	e *Env,
 	chainConfig *params.ChainConfig,
 	stackCfg *node.Config,
 	execCfg *gethexec.Config,
@@ -256,7 +265,7 @@ func createBlockChain(
 	t.Helper()
 
 	var stack *node.Node
-	var rb rollbackGuard
+	rb := rollbackGuard{e: e}
 	defer rb.run()
 
 	var err error
@@ -384,7 +393,7 @@ func startNode(t *testing.T, ctx context.Context, cancel context.CancelFunc, rb 
 	}
 	// Start the fatal watcher as soon as the nodes run, so a fatal during client
 	// setup or becomeChainOwner is reported rather than buffered then possibly lost.
-	stopWatcher := startFatalWatcher(ctx, t, fatalCh, h.e.cancel)
+	stopWatcher := startFatalWatcher(ctx, h.e, fatalCh)
 	rb.stage(func() { cancel(); cleanup(); stopWatcher() })
 
 	var closeClients func()
@@ -450,13 +459,24 @@ func becomeChainOwner(t *testing.T, ctx context.Context, spec Spec, client *ethc
 type rollbackGuard struct {
 	fn   func()
 	done bool
+	// e, when set, bounds the cleanup the way a scenario's Stop is bounded.
+	e *Env
 }
 
 func (r *rollbackGuard) stage(fn func()) { r.fn = fn }
 func (r *rollbackGuard) commit()         { r.done = true }
 func (r *rollbackGuard) run() {
-	if !r.done && r.fn != nil {
+	if r.done || r.fn == nil {
+		return
+	}
+	if r.e == nil {
 		r.fn()
+		return
+	}
+	// The runner never sees a failed build's env. A Restart's env is abandoned
+	// by teardown, after its cleanups run.
+	if !r.e.boundedStop(fmt.Sprintf("build rollback for %q", r.e.Spec.Name), r.fn) && !r.e.built {
+		abandonTeardown(r.e, r.e.Spec)
 	}
 }
 
@@ -471,20 +491,20 @@ func closeStack(name string, stack *node.Node) {
 
 // startFatalWatcher drains consensus-node fatals on a goroutine until the
 // returned stopper is called.
-func startFatalWatcher(ctx context.Context, t testing.TB, fatalCh <-chan error, cancelEnv context.CancelFunc) func() {
+func startFatalWatcher(ctx context.Context, e *Env, fatalCh <-chan error) func() {
 	done := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Add(1)
-	go watchFatalChan(ctx, t, done, fatalCh, cancelEnv, &wg)
+	go watchFatalChan(ctx, e, done, fatalCh, &wg)
 	return func() {
 		close(done)
 		wg.Wait()
 	}
 }
 
-// watchFatalChan fails the test on consensus-node fatals and calls cancelEnv
+// watchFatalChan fails the test on consensus-node fatals and cancels e.Ctx
 // so scenario waits stop. Exits after done is closed and ch is drained.
-func watchFatalChan(ctx context.Context, t testing.TB, done <-chan struct{}, ch <-chan error, cancelEnv context.CancelFunc, wg *sync.WaitGroup) {
+func watchFatalChan(ctx context.Context, e *Env, done <-chan struct{}, ch <-chan error, wg *sync.WaitGroup) {
 	defer wg.Done()
 	report := func(err error) {
 		// Suppress ctx errors only during teardown (ctx done); a fatal wrapping a
@@ -492,10 +512,7 @@ func watchFatalChan(ctx context.Context, t testing.TB, done <-chan struct{}, ch 
 		if suppressedAtShutdown(ctx, err) {
 			return
 		}
-		// Env.guarded would drop a fatal raised during node teardown, which the
-		// runner starts after marking the env dead.
-		t.Errorf("fatal error from consensus node: %v", err)
-		cancelEnv()
+		e.reportFatal(err)
 	}
 	for {
 		select {

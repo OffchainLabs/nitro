@@ -34,14 +34,15 @@ func isQuarantined(name string) bool { return strings.Contains(name, "Flaky") }
 // scheduleParams is schedule's input: filters, axis pins, matrix axes, and
 // feature toggles. The zero value schedules everything with test defaults.
 type scheduleParams struct {
-	Tests        map[string]bool
-	Categories   map[string]bool
-	ArbOS        containers.Option[uint64]
-	StateScheme  containers.Option[StateScheme]
-	DBEngine     containers.Option[DBEngine]
-	MatrixArbOS  []uint64
-	MatrixStates []StateScheme
-	MatrixDBs    []DBEngine
+	Tests            map[string]bool
+	Categories       map[string]bool
+	ArbOS            containers.Option[uint64]
+	StateScheme      containers.Option[StateScheme]
+	DBEngine         containers.Option[DBEngine]
+	MatrixArbOS      []uint64
+	MatrixStates     []StateScheme
+	MatrixDBs        []DBEngine
+	MatrixValidators []ValidatorKind
 
 	AllCategories bool
 	// DefaultStateScheme is the ambient scheme used
@@ -192,7 +193,10 @@ type scheduledTest struct {
 	Scenario   Scenario
 	PostHooks  []Hook
 	SkipReason string
-	overrides  overrides
+	// OptedOut means the test's own SkipOnRace, SkipOnStateSchemes, or Flaky name skips this run,
+	// even when SkipReason names a conflict.
+	OptedOut  bool
+	overrides overrides
 }
 
 // maxWeight returns the heaviest weight among runnable scheduled tests, or 0

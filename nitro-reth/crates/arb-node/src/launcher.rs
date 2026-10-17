@@ -19,6 +19,7 @@ use std::{
 use alloy_consensus::BlockHeader;
 use arb_payload::ArbEngineTypes;
 use arb_primitives::ArbPrimitives;
+use eyre::eyre;
 use futures::{FutureExt, StreamExt, stream::FusedStream, stream_select};
 use reth_chainspec::{EthChainSpec, EthereumHardforks};
 use reth_engine_tree::{
@@ -60,52 +61,16 @@ use tokio_stream::wrappers::UnboundedReceiverStream;
 
 use crate::{
     engine::{TreeSender, build_arb_engine_orchestrator},
-    error::LauncherError,
+    persistence::{PersistenceService, shutdown_persistence_worker},
+    state_root::install_parallel_state_root,
 };
 
 static TREE_SENDER: OnceLock<TreeSender<ArbEngineTypes, ArbPrimitives>> = OnceLock::new();
 static ENGINE_HANDLE: OnceLock<ConsensusEngineHandle<ArbEngineTypes>> = OnceLock::new();
-static FLUSH_HANDLE: OnceLock<FlushHandle> = OnceLock::new();
-static PARALLEL_STATE_ROOT_FN: OnceLock<ParallelStateRootFn> = OnceLock::new();
+static SHUTDOWN_FLUSH: OnceLock<ShutdownFlushFn> = OnceLock::new();
 
-/// Request sent to the background persistence thread.
-pub enum PersistenceRequest {
-    Flush(FlushRequest),
-    Unwind {
-        target: u64,
-        done: crossbeam_channel::Sender<Result<(), LauncherError>>,
-    },
-}
-
-/// Flush payload: buffered blocks to persist.
-pub struct FlushRequest {
-    pub blocks: Vec<reth_chain_state::ExecutedBlock<ArbPrimitives>>,
-    pub last_num_hash: alloy_eips::BlockNumHash,
-}
-
-/// Result from a completed flush.
-pub struct FlushResult {
-    pub last_num_hash: alloy_eips::BlockNumHash,
-    pub count: usize,
-    pub duration: std::time::Duration,
-}
-
-/// Handle to the background persistence thread.
-struct FlushHandle {
-    sender: std::sync::mpsc::Sender<PersistenceRequest>,
-    result_rx: crossbeam_channel::Receiver<FlushResult>,
-    flush_done: Arc<tokio::sync::Notify>,
-}
-
-/// Type-erased parallel state root function.
-type ParallelStateRootFn = Box<
-    dyn Fn(
-            Arc<reth_trie_common::TrieInputSorted>,
-            reth_trie_common::prefix_set::TriePrefixSets,
-        )
-            -> Result<(alloy_primitives::B256, reth_trie::updates::TrieUpdates), LauncherError>
-        + Send
-        + Sync,
+type ShutdownFlushFn = Arc<
+    dyn Fn() -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'static>> + Send + Sync,
 >;
 
 pub fn tree_sender() -> Option<&'static TreeSender<ArbEngineTypes, ArbPrimitives>> {
@@ -116,52 +81,34 @@ pub fn engine_handle() -> Option<&'static ConsensusEngineHandle<ArbEngineTypes>>
     ENGINE_HANDLE.get()
 }
 
-/// Send blocks to the background persistence thread (non-blocking).
-pub fn start_flush(request: FlushRequest) {
-    if let Some(handle) = FLUSH_HANDLE.get()
-        && let Err(e) = handle.sender.send(PersistenceRequest::Flush(request))
-    {
-        error!(target: "reth::cli", "Failed to send flush request: {e}");
-    }
+pub(crate) fn register_shutdown_flush(flush: ShutdownFlushFn) -> Result<(), &'static str> {
+    SHUTDOWN_FLUSH
+        .set(flush)
+        .map_err(|_| "shutdown flush already registered")
 }
 
-/// Send an unwind request to the background persistence thread and return a
-/// receiver for the result. Blocks from `target + 1` onward (and their
-/// execution state + trie state) are removed from disk. This runs on the
-/// same thread as flushes to avoid races with in-flight persistence.
-pub fn start_unwind(target: u64) -> Option<crossbeam_channel::Receiver<Result<(), LauncherError>>> {
-    let handle = FLUSH_HANDLE.get()?;
-    let (done_tx, done_rx) = crossbeam_channel::bounded(1);
-    if let Err(e) = handle.sender.send(PersistenceRequest::Unwind {
-        target,
-        done: done_tx,
-    }) {
-        error!(target: "reth::cli", "Failed to send unwind request: {e}");
-        return None;
-    }
-    Some(done_rx)
-}
+async fn finish_termination(
+    flush: Option<&ShutdownFlushFn>,
+    engine: &TreeSender<ArbEngineTypes, ArbPrimitives>,
+) -> eyre::Result<()> {
+    let flush_result = if let Some(flush) = flush {
+        flush().await.map_err(|err| {
+            error!(target: "reth::cli", %err, "Failed to flush buffered blocks on shutdown");
+            eyre!("failed to flush buffered blocks on shutdown: {err}")
+        })
+    } else {
+        Ok(())
+    };
 
-/// Check if a background flush completed (non-blocking).
-pub fn try_flush_result() -> Option<FlushResult> {
-    FLUSH_HANDLE
-        .get()
-        .and_then(|handle| handle.result_rx.try_recv().ok())
-}
-
-/// Returns the notifier signalled after each successful flush commit.
-pub fn flush_notifier() -> Option<Arc<tokio::sync::Notify>> {
-    FLUSH_HANDLE.get().map(|handle| handle.flush_done.clone())
-}
-
-pub fn compute_parallel_state_root(
-    overlay: Arc<reth_trie_common::TrieInputSorted>,
-    prefix_sets: reth_trie_common::prefix_set::TriePrefixSets,
-) -> Result<(alloy_primitives::B256, reth_trie::updates::TrieUpdates), LauncherError> {
-    let f = PARALLEL_STATE_ROOT_FN
-        .get()
-        .ok_or(LauncherError::ParallelStateRootNotInitialized)?;
-    f(overlay, prefix_sets)
+    let (terminated_tx, terminated_rx) = oneshot::channel();
+    let termination_result =
+        match engine.send(FromOrchestrator::Terminate { tx: terminated_tx }.into()) {
+            Ok(()) => terminated_rx
+                .await
+                .map_err(|err| eyre!("engine stopped without termination acknowledgement: {err}")),
+            Err(err) => Err(eyre!("failed to send engine termination request: {err}")),
+        };
+    flush_result.and(termination_result)
 }
 
 /// Arbitrum engine node launcher.
@@ -359,123 +306,13 @@ impl ArbEngineLauncher {
             EngineApiKind::Ethereum
         };
 
-        // Spawn background persistence thread (like reth's PersistenceHandle).
-        // Handles flush and unwind requests serially — same thread guarantees
-        // no races between saving new blocks and rolling back.
-        {
-            use reth_provider::{DatabaseProviderFactory, SaveBlocksMode};
-            use reth_storage_api::{BlockExecutionWriter, DBProvider};
+        PersistenceService::new(ctx.provider_factory().clone()).spawn()?;
 
-            let pf = ctx.provider_factory().clone();
-            let (req_tx, req_rx) = std::sync::mpsc::channel::<PersistenceRequest>();
-            let (res_tx, res_rx) = crossbeam_channel::bounded::<FlushResult>(1);
-            let flush_done = Arc::new(tokio::sync::Notify::new());
-            let flush_done_thread = flush_done.clone();
-
-            std::thread::Builder::new()
-                .name("arb-persistence".into())
-                .spawn(move || {
-                    while let Ok(req) = req_rx.recv() {
-                        match req {
-                            PersistenceRequest::Flush(flush) => {
-                                let start = std::time::Instant::now();
-                                let count = flush.blocks.len();
-                                let last = flush.last_num_hash;
-
-                                let result = (|| -> Result<(), LauncherError> {
-                                    let provider_rw = pf.database_provider_rw()?;
-                                    provider_rw.save_blocks(flush.blocks, SaveBlocksMode::Full)?;
-                                    provider_rw.commit()?;
-                                    Ok(())
-                                })();
-
-                                match result {
-                                    Ok(()) => {
-                                        let _ = res_tx.send(FlushResult {
-                                            last_num_hash: last,
-                                            count,
-                                            duration: start.elapsed(),
-                                        });
-                                    }
-                                    Err(e) => {
-                                        error!(target: "reth::cli", "Background flush failed: {e}");
-                                        let _ = res_tx.send(FlushResult {
-                                            last_num_hash: last,
-                                            count: 0, // signal failure
-                                            duration: start.elapsed(),
-                                        });
-                                    }
-                                }
-                                flush_done_thread.notify_one();
-                            }
-                            PersistenceRequest::Unwind { target, done } => {
-                                let start = std::time::Instant::now();
-                                let result = (|| -> Result<(), LauncherError> {
-                                    let provider_rw = pf.database_provider_rw()?;
-                                    provider_rw.remove_block_and_execution_above(target)?;
-                                    provider_rw.commit()?;
-                                    Ok(())
-                                })();
-                                match &result {
-                                    Ok(()) => info!(
-                                        target: "reth::cli",
-                                        target,
-                                        duration_ms = start.elapsed().as_millis(),
-                                        "Persisted unwind complete"
-                                    ),
-                                    Err(e) => error!(
-                                        target: "reth::cli",
-                                        target,
-                                        err = %e,
-                                        "Persisted unwind failed"
-                                    ),
-                                }
-                                let _ = done.send(result);
-                            }
-                        }
-                    }
-                })
-                .expect("failed to spawn persistence thread");
-
-            let _ = FLUSH_HANDLE.set(FlushHandle {
-                sender: req_tx,
-                result_rx: res_rx,
-                flush_done,
-            });
-        }
-
-        {
-            use reth_chain_state::{
-                AnchoredTrieInput, ComputedTrieData, DeferredTrieData, LazyOverlay,
-            };
-            use reth_provider::providers::OverlayStateProviderFactory;
-            use reth_trie_parallel::root::ParallelStateRoot;
-
-            let pf = ctx.provider_factory().clone();
-            let runtime = ctx.task_executor().clone();
-            let changeset_cache_for_root = changeset_cache.clone();
-
-            let state_root_fn: ParallelStateRootFn = Box::new(move |overlay, prefix_sets| {
-                let anchor_hash = alloy_primitives::B256::ZERO;
-                let computed = ComputedTrieData {
-                    hashed_state: Arc::clone(&overlay.state),
-                    trie_updates: Arc::clone(&overlay.nodes),
-                    anchored_trie_input: Some(AnchoredTrieInput {
-                        anchor_hash,
-                        trie_input: overlay,
-                    }),
-                };
-                let lazy = LazyOverlay::new(anchor_hash, vec![DeferredTrieData::ready(computed)]);
-                let factory =
-                    OverlayStateProviderFactory::new(pf.clone(), changeset_cache_for_root.clone())
-                        .with_lazy_overlay(Some(lazy));
-
-                ParallelStateRoot::new(factory, prefix_sets, runtime.clone())
-                    .incremental_root_with_updates()
-                    .map_err(LauncherError::from)
-            });
-            let _ = PARALLEL_STATE_ROOT_FN.set(state_root_fn);
-        }
+        install_parallel_state_root(
+            ctx.provider_factory().clone(),
+            changeset_cache.clone(),
+            ctx.task_executor().clone(),
+        )?;
 
         let (mut orchestrator, arb_tree_sender) = build_arb_engine_orchestrator(
             engine_kind,
@@ -496,8 +333,12 @@ impl ArbEngineLauncher {
             ctx.task_executor().clone(),
         );
 
-        let _ = TREE_SENDER.set(arb_tree_sender);
-        let _ = ENGINE_HANDLE.set(beacon_engine_handle.clone());
+        TREE_SENDER
+            .set(arb_tree_sender.clone())
+            .map_err(|_| eyre!("engine tree sender already initialized"))?;
+        ENGINE_HANDLE
+            .set(beacon_engine_handle.clone())
+            .map_err(|_| eyre!("engine handle already initialized"))?;
         info!(target: "reth::cli", "Arbitrum engine tree sender and handle captured");
 
         info!(target: "reth::cli", "Consensus engine initialized");
@@ -536,7 +377,7 @@ impl ArbEngineLauncher {
             .payload_builder_handle()
             .subscribe()
             .await
-            .map_err(|e| eyre::eyre!("Failed to subscribe to payload builder events: {:?}", e))?
+            .map_err(|err| eyre!("Failed to subscribe to payload builder events: {:?}", err))?
             .into_built_payload_stream()
             .fuse();
 
@@ -555,8 +396,10 @@ impl ArbEngineLauncher {
                 network_handle.update_sync_state(SyncState::Idle);
             }
 
-            let mut res = Ok(());
+            let mut result = Ok(());
             let mut shutdown_rx = shutdown_rx.fuse();
+            let mut shutdown_guard = None;
+            let mut shutdown_done = None;
 
             loop {
                 tokio::select! {
@@ -578,7 +421,7 @@ impl ArbEngineLauncher {
                             }
                             ChainEvent::FatalError => {
                                 error!(target: "reth::cli", "Fatal error in consensus engine");
-                                res = Err(eyre::eyre!("Fatal error in consensus engine"));
+                                result = Err(eyre!("Fatal error in consensus engine"));
                                 break
                             }
                             ChainEvent::Handler(ev) => {
@@ -615,27 +458,32 @@ impl ArbEngineLauncher {
                     shutdown_req = &mut shutdown_rx => {
                         if let Ok(req) = shutdown_req {
                             debug!(target: "reth::cli", "received engine shutdown request");
-                            orchestrator.handler_mut().handler_mut().on_event(
-                                FromOrchestrator::Terminate { tx: req.done_tx }.into()
-                            );
+                            shutdown_done = Some(req.done_tx);
+                            break;
                         }
                     }
-                    _guard = &mut on_graceful_shutdown => {
-                        // Shutdown signal received.
-                        // Send Terminate so the engine OS thread can exit cleanly before we
-                        // drop the orchestrator.
+                    guard = &mut on_graceful_shutdown => {
+                        shutdown_guard = Some(guard);
                         debug!(target: "reth::cli", "shutdown signal received, terminating engine");
-                        let (done_tx, done_rx) = oneshot::channel();
-                        orchestrator.handler_mut().handler_mut().on_event(
-                            FromOrchestrator::Terminate { tx: done_tx }.into()
-                        );
-                        let _ = done_rx.await;
                         break;
                     }
                 }
             }
 
-            let _ = exit.send(res);
+            result = result.and(finish_termination(SHUTDOWN_FLUSH.get(), &arb_tree_sender).await);
+
+            if let Err(err) = shutdown_persistence_worker() {
+                error!(target: "reth::cli", %err, "Failed to stop persistence worker");
+                result = result.and(Err(eyre!("failed to stop persistence worker: {err}")));
+            }
+
+            if let Some(done) = shutdown_done
+                && done.send(()).is_err()
+            {
+                debug!(target: "reth::cli", "engine shutdown receiver dropped");
+            }
+            let _ = exit.send(result);
+            drop(shutdown_guard);
         };
         ctx.task_executor()
             .spawn_critical_with_graceful_shutdown_signal("consensus engine", consensus_engine);
@@ -690,5 +538,89 @@ where
 
     fn launch_node(self, target: NodeBuilderWithComponents<T, CB, AO>) -> Self::Future {
         Box::pin(self.launch_node(target))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use reth_engine_tree::engine::FromEngine;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn termination_waits_for_flush_and_engine_acknowledgement() {
+        let (flush_tx, flush_rx) = oneshot::channel();
+        let flush_rx = Mutex::new(Some(flush_rx));
+        let flush: ShutdownFlushFn = Arc::new(move || {
+            let rx = flush_rx.lock().unwrap().take().unwrap();
+            Box::pin(async move { rx.await.map_err(|err| err.to_string()) })
+        });
+        let (engine_tx, engine_rx) = crossbeam_channel::unbounded();
+        let mut termination = Box::pin(finish_termination(Some(&flush), &engine_tx));
+
+        assert!(termination.as_mut().now_or_never().is_none());
+        assert!(matches!(
+            engine_rx.try_recv(),
+            Err(crossbeam_channel::TryRecvError::Empty)
+        ));
+
+        flush_tx.send(()).unwrap();
+        assert!(termination.as_mut().now_or_never().is_none());
+        let FromEngine::Event(FromOrchestrator::Terminate { tx }) = engine_rx.try_recv().unwrap()
+        else {
+            panic!("expected engine termination request");
+        };
+        tx.send(()).unwrap();
+        termination.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn flush_failure_still_terminates_engine_and_preserves_error() {
+        let flush: ShutdownFlushFn = Arc::new(|| Box::pin(async { Err("commit failed".into()) }));
+        let (engine_tx, engine_rx) = crossbeam_channel::unbounded();
+        let mut termination = Box::pin(finish_termination(Some(&flush), &engine_tx));
+
+        assert!(termination.as_mut().now_or_never().is_none());
+        let FromEngine::Event(FromOrchestrator::Terminate { tx }) = engine_rx.try_recv().unwrap()
+        else {
+            panic!("expected engine termination request");
+        };
+        drop(tx);
+        assert!(
+            termination
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("commit failed")
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_engine_acknowledgement_is_an_error() {
+        let (engine_tx, engine_rx) = crossbeam_channel::unbounded();
+        let mut termination = Box::pin(finish_termination(None, &engine_tx));
+        assert!(termination.as_mut().now_or_never().is_none());
+        drop(engine_rx.try_recv().unwrap());
+        let result = termination.await;
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("engine stopped without termination acknowledgement")
+        );
+    }
+
+    #[tokio::test]
+    async fn disconnected_engine_does_not_wait_for_acknowledgement() {
+        let (engine_tx, engine_rx) = crossbeam_channel::unbounded();
+        drop(engine_rx);
+        let error = finish_termination(None, &engine_tx).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("failed to send engine termination request")
+        );
     }
 }

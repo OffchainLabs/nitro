@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -44,6 +45,13 @@ func (r *recordingT) Errorf(format string, args ...any) {
 	defer r.mu.Unlock()
 	r.errors = append(r.errors, fmt.Sprintf(format, args...))
 }
+
+func (r *recordingT) Fatalf(format string, args ...any) {
+	r.Errorf(format, args...)
+	runtime.Goexit()
+}
+
+func (r *recordingT) Failed() bool { return r.errCount() > 0 }
 
 func (r *recordingT) errCount() int {
 	r.mu.Lock()
@@ -180,9 +188,9 @@ func TestMatchScenarios(t *testing.T) {
 }
 
 func TestRunOneZeroTimeoutMeansNoDeadline(t *testing.T) {
-	saved := *flagTestTimeout
-	t.Cleanup(func() { *flagTestTimeout = saved })
-	*flagTestTimeout = 0
+	saved := *cli.testTimeout
+	t.Cleanup(func() { *cli.testTimeout = saved })
+	*cli.testTimeout = 0
 
 	rt := &recordingT{}
 	var hasDeadline bool
@@ -467,5 +475,602 @@ func TestPostHookCtxErrorSuppression(t *testing.T) {
 	runPostHook(tb3, e3, func(*Env) error { return fmt.Errorf("stalled: %w", context.DeadlineExceeded) })
 	if tb3.errCount() != 1 {
 		t.Fatalf("deadline hook error must be reported, got %d", tb3.errCount())
+	}
+}
+
+func shortTeardownTimeout(t *testing.T) {
+	savedTimeout, savedStage, savedAbandoned := teardownTimeout, teardownStage, teardownAbandoned.Load()
+	teardownTimeout, teardownStage = 50*time.Millisecond, 50*time.Millisecond
+	teardownAbandoned.Store(false)
+	t.Cleanup(func() {
+		teardownTimeout, teardownStage = savedTimeout, savedStage
+		teardownAbandoned.Store(savedAbandoned)
+		followerExecs.abandonedBy = ""
+	})
+	t.Setenv("NITRO_TEST_HANG_DUMP_DIR", t.TempDir())
+}
+
+func hangInStop(release <-chan struct{}) { <-release }
+
+// runHung runs spec with a cleanup that blocks until t ends.
+func runHung(t *testing.T, spec Spec) *recordingT {
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	rt := &recordingT{}
+	runOneWith(rt, scheduledTest{Spec: spec, Scenario: func(*Env) {}}, func(ctx context.Context, _ Spec, _ overrides) (*Env, func()) {
+		return &Env{t: rt, Ctx: ctx}, func() { hangInStop(release) }
+	})
+	return rt
+}
+
+func TestRunOneHungCleanupFailsOnlyThatScenario(t *testing.T) {
+	shortTeardownTimeout(t)
+	start := time.Now()
+	hung := runHung(t, Spec{Name: "Hung"})
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("runOneWith took %v with a hung cleanup", elapsed)
+	}
+	if hung.errCount() != 1 {
+		t.Fatalf("want 1 error from the hung teardown, got %d: %v", hung.errCount(), hung.errors)
+	}
+	if msg := hung.errors[0]; !strings.Contains(msg, `"Hung"`) || !strings.Contains(msg, "hangInStop") {
+		t.Errorf("error must name the scenario and hold the stuck stack, got %q", msg)
+	}
+	if !teardownAbandoned.Load() {
+		t.Error("a hung node teardown must keep RunTestMain from stopping the shared validation nodes")
+	}
+
+	next := &recordingT{}
+	ran, cleaned := false, false
+	runOneWith(next, scheduledTest{Spec: Spec{Name: "Next"}, Scenario: func(*Env) { ran = true }}, func(ctx context.Context, _ Spec, _ overrides) (*Env, func()) {
+		return &Env{t: next, Ctx: ctx}, func() { cleaned = true }
+	})
+	if !ran || !cleaned || next.errCount() != 0 {
+		t.Errorf("next scenario: ran=%v cleaned=%v errors=%v", ran, cleaned, next.errors)
+	}
+}
+
+func TestRunOneHungTeardownEndsWithItsStage(t *testing.T) {
+	shortTeardownTimeout(t)
+	teardownTimeout = time.Hour
+	start := time.Now()
+	hung := runHung(t, Spec{Name: "Hung", Timeout: 20 * time.Millisecond})
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("runOneWith took %v with a hung cleanup", elapsed)
+	}
+	if hung.errCount() != 1 {
+		t.Fatalf("want 1 error from the hung teardown, got %d: %v", hung.errCount(), hung.errors)
+	}
+}
+
+func TestRunOneZeroTimeoutLeavesTeardownUnbounded(t *testing.T) {
+	shortTeardownTimeout(t)
+	saved := *cli.testTimeout
+	t.Cleanup(func() { *cli.testTimeout = saved })
+	*cli.testTimeout = 0
+
+	rt := &recordingT{}
+	cleaned := false
+	runOneWith(rt, scheduledTest{Spec: Spec{Name: "X"}, Scenario: func(*Env) {}}, func(ctx context.Context, _ Spec, _ overrides) (*Env, func()) {
+		return &Env{t: rt, Ctx: ctx}, func() {
+			<-time.After(4 * teardownTimeout) //nolint:forbidigo // a teardown slower than the bound
+			cleaned = true
+		}
+	})
+	if !cleaned || rt.errCount() != 0 {
+		t.Errorf("cleaned=%v errors=%v", cleaned, rt.errors)
+	}
+}
+
+func TestRunOneLeakedFollowerExecFailsNextFast(t *testing.T) {
+	shortTeardownTimeout(t)
+	runHung(t, Spec{Name: "HungFollower", FollowerExec: "arb-reth"})
+
+	next := &recordingT{}
+	built := false
+	runOneWith(next, scheduledTest{Spec: Spec{Name: "NextFollower", FollowerExec: "arb-reth"}, Scenario: func(*Env) {}}, func(ctx context.Context, _ Spec, _ overrides) (*Env, func()) {
+		built = true
+		return &Env{t: next, Ctx: ctx}, func() {}
+	})
+	if built {
+		t.Error("a follower-exec scenario built on a client an abandoned teardown still holds")
+	}
+	if next.errCount() != 1 || !strings.Contains(next.errors[0], "HungFollower") {
+		t.Errorf("want 1 error naming the abandoned scenario, got %v", next.errors)
+	}
+}
+
+// runL2Stop runs a scenario that calls Stop on an l2 stopping through stop, in
+// its own goroutine because a failed Stop Goexits.
+func runL2Stop(rt *recordingT, spec Spec, stop func()) (returned, tornDown bool) {
+	scenario := func(e *Env) {
+		e.L2.Stop()
+		returned = true
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runOneWith(rt, scheduledTest{Spec: spec, Scenario: scenario}, l2Build(rt, stop, func() { tornDown = true }))
+	}()
+	<-done
+	return returned, tornDown
+}
+
+// l2Build builds an env whose l2 stops through stop, and calls onTeardown after
+// tearing the l2 down.
+func l2Build(rt *recordingT, stop, onTeardown func()) buildFunc {
+	return func(ctx context.Context, spec Spec, _ overrides) (*Env, func()) {
+		e := newEnv(rt, ctx, spec)
+		e.L2 = &L2Handle{ChainHandle: ChainHandle{e: e, name: "l2"}, stop: stop}
+		return e, func() { e.L2.stopNode(); onTeardown() }
+	}
+}
+
+func TestRunOneHungStopFailsOnlyThatScenario(t *testing.T) {
+	shortTeardownTimeout(t)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	rt := &recordingT{}
+	start := time.Now()
+	returned, tornDown := runL2Stop(rt, Spec{Name: "HungStop", FollowerExec: "arb-reth"}, func() { hangInStop(release) })
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("runOneWith took %v with a hung Stop", elapsed)
+	}
+	if returned {
+		t.Error("Stop returned after its bound, so Restart would boot over the hung node")
+	}
+	if !tornDown {
+		t.Error("teardown skipped the other nodes after a hung Stop")
+	}
+	if rt.errCount() != 1 || !strings.Contains(rt.errors[0], `l2.Stop in "HungStop"`) || !strings.Contains(rt.errors[0], "hangInStop") {
+		t.Errorf("want 1 error naming the Stop and holding its stack, got %v", rt.errors)
+	}
+	if followerExecs.abandonedBy != "HungStop" {
+		t.Errorf("external exec client still marked usable, abandonedBy=%q", followerExecs.abandonedBy)
+	}
+}
+
+func TestRunOneHungStopAtTheDeadlineLeavesTeardownItsStage(t *testing.T) {
+	shortTeardownTimeout(t)
+	teardownTimeout = time.Hour
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	rt := &recordingT{}
+	returned, tornDown := runL2Stop(rt, Spec{Name: "HungStop", Timeout: 100 * time.Millisecond}, func() { hangInStop(release) })
+	if returned || !tornDown {
+		t.Errorf("returned=%v tornDown=%v, want the Stop abandoned and the rest torn down", returned, tornDown)
+	}
+	if rt.errCount() != 1 {
+		t.Errorf("want 1 error from the hung Stop, got %v", rt.errors)
+	}
+}
+
+func TestRunOneTeardownAfterItsStageEndedReportsNoTimeLeft(t *testing.T) {
+	shortTeardownTimeout(t)
+	teardownStage = 10 * time.Millisecond
+	rt := &recordingT{}
+	item := scheduledTest{Spec: Spec{Name: "Late", Timeout: 10 * time.Millisecond}, Scenario: func(*Env) {
+		<-time.After(teardownMargin() + 100*time.Millisecond) //nolint:forbidigo // a scenario that ignores ctx past every stage
+	}}
+	runOneWith(rt, item, newEnvBuild(rt, func() {}))
+	if rt.errCount() != 2 || !strings.Contains(rt.errors[1], `teardown for "Late" started after its stage ended`) {
+		t.Errorf("want the deadline error, then one naming the teardown that had no time, got %v", rt.errors)
+	}
+}
+
+func TestRunOneStopInEnvCleanupGetsTheCleanupStage(t *testing.T) {
+	shortTeardownTimeout(t)
+	teardownTimeout, teardownStage = time.Hour, 250*time.Millisecond
+	rt := &recordingT{}
+	stopped, tornDown := false, false
+	item := scheduledTest{Spec: Spec{Name: "StopInCleanup", Timeout: 50 * time.Millisecond}, Scenario: func(e *Env) {
+		e.Cleanup(func() {
+			<-e.Ctx.Done()
+			<-time.After(teardownStage / 2) //nolint:forbidigo // past the scenario stage's end
+			e.L2.Stop()
+			stopped = true
+		})
+	}}
+	quickStop := func() {}
+	runOneWith(rt, item, l2Build(rt, quickStop, func() { tornDown = true }))
+	if !stopped || !tornDown || rt.errCount() != 0 {
+		t.Errorf("stopped=%v tornDown=%v errors=%v, want the Stop to finish in the cleanup stage", stopped, tornDown, rt.errors)
+	}
+}
+
+func TestRunOnePanickedStopEndsTheScenario(t *testing.T) {
+	shortTeardownTimeout(t)
+	rt := &recordingT{}
+	returned, tornDown := runL2Stop(rt, Spec{Name: "PanickedStop", FollowerExec: "arb-reth"}, func() { panic("boom") })
+	if returned {
+		t.Error("Stop returned after its stop panicked, so Restart would boot over a half-stopped node")
+	}
+	if !tornDown {
+		t.Error("teardown skipped the other nodes after a panicked Stop")
+	}
+	if rt.errCount() != 1 || !strings.Contains(rt.errors[0], "boom") {
+		t.Errorf("want 1 error holding the panic, got %v", rt.errors)
+	}
+	if followerExecs.abandonedBy != "PanickedStop" {
+		t.Errorf("external exec client still marked usable after a half-run Stop, abandonedBy=%q", followerExecs.abandonedBy)
+	}
+}
+
+func TestBoundedStopAfterTeardownDropsItsFailure(t *testing.T) {
+	tb := &recordingT{}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+	e := &Env{t: tb, Ctx: ctx}
+	e.wait(context.Background())
+
+	reached := false
+	runIsolated(func() {
+		e.boundedStop("late stop", func() { panic("boom") })
+		reached = true
+	})
+
+	if reached || tb.errCount() != 0 {
+		t.Fatalf("a stop failing after teardown returned = %v and reported %v, want neither", reached, tb.errors)
+	}
+}
+
+func TestRunOneHungRestartRollbackAbandonsAtTeardown(t *testing.T) {
+	shortTeardownTimeout(t)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	rt := &recordingT{}
+	abandonedMidScenario := true
+	scenario := func(e *Env) {
+		func() {
+			rb := rollbackGuard{e: e}
+			defer rb.run()
+			rb.stage(func() { hangInStop(release) })
+		}()
+		e.asyncMu.Lock()
+		abandonedMidScenario = e.abandoned
+		e.asyncMu.Unlock()
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		item := scheduledTest{Spec: Spec{Name: "HungRestartRollback", FollowerExec: "arb-reth"}, Scenario: scenario}
+		runOneWith(rt, item, func(ctx context.Context, spec Spec, _ overrides) (*Env, func()) {
+			return newEnv(rt, ctx, spec), func() {}
+		})
+	}()
+	<-done
+	if abandonedMidScenario {
+		t.Error("a hung Restart rollback abandoned the env before its cleanups ran")
+	}
+	if followerExecs.abandonedBy != "HungRestartRollback" {
+		t.Errorf("external exec client still marked usable, abandonedBy=%q", followerExecs.abandonedBy)
+	}
+}
+
+func TestRunOneHungRollbackFailsOnlyThatScenario(t *testing.T) {
+	shortTeardownTimeout(t)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	rt := &recordingT{}
+	var env *Env
+	start := time.Now()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		item := scheduledTest{Spec: Spec{Name: "HungRollback", FollowerExec: "arb-reth"}, Scenario: func(*Env) {}}
+		runOneWith(rt, item, func(ctx context.Context, spec Spec, _ overrides) (*Env, func()) {
+			env = newEnv(rt, ctx, spec)
+			rb := rollbackGuard{e: env}
+			defer rb.run()
+			rb.stage(func() { hangInStop(release) })
+			rt.FailNow()
+			return env, func() {}
+		})
+	}()
+	<-done
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("runOneWith took %v with a hung rollback", elapsed)
+	}
+	if rt.errCount() != 1 || !strings.Contains(rt.errors[0], `build rollback for "HungRollback"`) || !strings.Contains(rt.errors[0], "hangInStop") {
+		t.Errorf("want 1 error naming the rollback and holding its stack, got %v", rt.errors)
+	}
+	if !env.abandoned {
+		t.Error("a late fatal from the leaked node would fail a finished test")
+	}
+	if followerExecs.abandonedBy != "HungRollback" {
+		t.Errorf("external exec client still marked usable, abandonedBy=%q", followerExecs.abandonedBy)
+	}
+}
+
+func TestRunOneZeroTimeoutLeavesStopUnbounded(t *testing.T) {
+	shortTeardownTimeout(t)
+	saved := *cli.testTimeout
+	t.Cleanup(func() { *cli.testTimeout = saved })
+	*cli.testTimeout = 0
+
+	rt := &recordingT{}
+	slowStop := func() {
+		<-time.After(4 * teardownTimeout) //nolint:forbidigo // a Stop slower than the bound
+	}
+	returned, _ := runL2Stop(rt, Spec{Name: "X"}, slowStop)
+	if !returned || rt.errCount() != 0 {
+		t.Errorf("returned=%v errors=%v", returned, rt.errors)
+	}
+}
+
+func newEnvBuild(rt *recordingT, stopNodes func()) buildFunc {
+	return func(ctx context.Context, spec Spec, _ overrides) (*Env, func()) {
+		return newEnv(rt, ctx, spec), stopNodes
+	}
+}
+
+func TestEnvCleanupRunsInReverseBeforeTeardown(t *testing.T) {
+	rt := &recordingT{}
+	var order []string
+	item := scheduledTest{
+		Spec: Spec{Name: "X", Timeout: time.Minute},
+		Scenario: func(e *Env) {
+			for _, name := range []string{"first", "second", "third"} {
+				e.Cleanup(func() {
+					order = append(order, name)
+					if e.Ctx.Err() != nil {
+						order = append(order, "ctx canceled")
+					}
+				})
+			}
+		},
+		PostHooks: []Hook{func(*Env) error { order = append(order, "post-hook"); return nil }},
+	}
+	runOneWith(rt, item, newEnvBuild(rt, func() { order = append(order, "nodes") }))
+	want := []string{"post-hook", "third", "second", "first", "nodes"}
+	if !slices.Equal(order, want) {
+		t.Errorf("teardown order %v, want %v", order, want)
+	}
+	if rt.errCount() != 0 {
+		t.Errorf("unexpected errors: %v", rt.errors)
+	}
+}
+
+func TestEnvCleanupRunsAfterScenarioFailure(t *testing.T) {
+	rt := &recordingT{}
+	var order []string
+	item := scheduledTest{
+		Spec: Spec{Name: "X"},
+		Scenario: func(e *Env) {
+			e.Cleanup(func() { order = append(order, "cleanup") })
+			e.Require(errors.New("boom"))
+		},
+		PostHooks: []Hook{func(*Env) error { order = append(order, "post-hook"); return nil }},
+	}
+	runIsolated(func() {
+		runOneWith(rt, item, newEnvBuild(rt, func() { order = append(order, "nodes") }))
+	})
+	want := []string{"cleanup", "nodes"}
+	if !slices.Equal(order, want) {
+		t.Errorf("teardown order %v, want %v", order, want)
+	}
+	if rt.errCount() != 1 {
+		t.Errorf("want only the scenario's failure, got %d: %v", rt.errCount(), rt.errors)
+	}
+}
+
+func TestEnvCleanupFailuresStillRunTheRest(t *testing.T) {
+	rt := &recordingT{}
+	var order []string
+	item := scheduledTest{
+		Spec: Spec{Name: "X"},
+		Scenario: func(e *Env) {
+			e.Cleanup(func() { order = append(order, "ok") })
+			e.Cleanup(func() { order = append(order, "require"); e.Require(errors.New("first")) })
+			e.Cleanup(func() { order = append(order, "panic"); panic("cleanup boom") })
+			e.Cleanup(func() { order = append(order, "require again"); e.Require(errors.New("second")) })
+		},
+	}
+	runIsolated(func() {
+		runOneWith(rt, item, newEnvBuild(rt, func() { order = append(order, "nodes") }))
+	})
+	want := []string{"require again", "panic", "require", "ok", "nodes"}
+	if !slices.Equal(order, want) {
+		t.Errorf("teardown order %v, want %v", order, want)
+	}
+	if rt.errCount() != 3 {
+		t.Errorf("want one error per failed cleanup, got %d: %v", rt.errCount(), rt.errors)
+	}
+}
+
+func TestEnvCleanupRegisteredByGoroutineAndCleanup(t *testing.T) {
+	rt := &recordingT{}
+	var order []string
+	item := scheduledTest{
+		Spec: Spec{Name: "X", Timeout: time.Minute},
+		Scenario: func(e *Env) {
+			registered := make(chan struct{})
+			e.Go(func() error {
+				e.Cleanup(func() { order = append(order, "from env.Go") })
+				close(registered)
+				<-e.Ctx.Done()
+				return nil
+			})
+			<-registered
+			e.Cleanup(func() {
+				order = append(order, "outer")
+				e.Cleanup(func() { order = append(order, "nested") })
+			})
+		},
+	}
+	runOneWith(rt, item, newEnvBuild(rt, func() { order = append(order, "nodes") }))
+	want := []string{"outer", "nested", "from env.Go", "nodes"}
+	if !slices.Equal(order, want) {
+		t.Errorf("teardown order %v, want %v", order, want)
+	}
+	if rt.errCount() != 0 {
+		t.Errorf("unexpected errors: %v", rt.errors)
+	}
+}
+
+func TestEnvCleanupRegisteredAfterCleanupsRanRunsAtOnce(t *testing.T) {
+	rt := &recordingT{}
+	ran := false
+	item := scheduledTest{
+		Spec: Spec{Name: "X", Timeout: time.Minute},
+		Scenario: func(e *Env) {
+			e.Go(func() error {
+				<-e.Ctx.Done()
+				e.Cleanup(func() { ran = true })
+				return nil
+			})
+		},
+	}
+	runOneWith(rt, item, newEnvBuild(rt, func() {}))
+	if !ran {
+		t.Error("a cleanup registered after the cleanups ran never ran")
+	}
+	if rt.errCount() != 0 {
+		t.Errorf("unexpected errors: %v", rt.errors)
+	}
+}
+
+func TestEnvCleanupFailureCancelsCtx(t *testing.T) {
+	failures := map[string]func(*Env){
+		"assertion": func(e *Env) { e.Require(errors.New("boom")) },
+		"panic":     func(*Env) { panic("boom") },
+	}
+	for name, fail := range failures {
+		t.Run(name, func(t *testing.T) {
+			rt := &recordingT{}
+			var laterCtxErr error
+			item := scheduledTest{
+				Spec: Spec{Name: "X", Timeout: time.Minute},
+				Scenario: func(e *Env) {
+					e.Cleanup(func() { laterCtxErr = e.Ctx.Err() })
+					e.Cleanup(func() { fail(e) })
+				},
+			}
+			runIsolated(func() { runOneWith(rt, item, newEnvBuild(rt, func() {})) })
+			if laterCtxErr == nil {
+				t.Error("the cleanup after a failed one saw a live Ctx")
+			}
+			if rt.errCount() != 1 {
+				t.Errorf("want only the cleanup's failure, got %d: %v", rt.errCount(), rt.errors)
+			}
+		})
+	}
+}
+
+func TestRunOneHungEnvCleanupLeavesNodesRunning(t *testing.T) {
+	shortTeardownTimeout(t)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	rt := &recordingT{}
+	nodesStopped := false
+	item := scheduledTest{
+		Spec:     Spec{Name: "HungCleanup", FollowerExec: "arb-reth", Timeout: 20 * teardownTimeout},
+		Scenario: func(e *Env) { e.Cleanup(func() { hangInStop(release) }) },
+	}
+	runOneWith(rt, item, newEnvBuild(rt, func() { nodesStopped = true }))
+	if nodesStopped {
+		t.Error("node teardown ran while an abandoned env.Cleanup could still use the nodes")
+	}
+	if rt.errCount() != 1 || !strings.Contains(rt.errors[0], "hangInStop") {
+		t.Errorf("want 1 error holding the stuck stack, got %v", rt.errors)
+	}
+	if followerExecs.abandonedBy != "HungCleanup" {
+		t.Errorf("external exec client abandoned by %q, want HungCleanup", followerExecs.abandonedBy)
+	}
+	if !teardownAbandoned.Load() {
+		t.Error("a hung env.Cleanup must keep RunTestMain from stopping the shared validation nodes")
+	}
+}
+
+func TestRunOneAbandonedEnvCleanupPanicSkipsFinishedTest(t *testing.T) {
+	shortTeardownTimeout(t)
+	release := make(chan struct{})
+	done := make(chan struct{})
+	rt := &recordingT{}
+	item := scheduledTest{
+		Spec: Spec{Name: "HungCleanup", Timeout: 20 * teardownTimeout},
+		Scenario: func(e *Env) {
+			e.Cleanup(func() { close(done) })
+			e.Cleanup(func() { panic("boom") })
+			e.Cleanup(func() { hangInStop(release) })
+		},
+	}
+	runOneWith(rt, item, newEnvBuild(rt, func() {}))
+	close(release)
+	<-done
+	if rt.errCount() != 1 || !strings.Contains(rt.errors[0], "hangInStop") {
+		t.Errorf("want only the hang's error, got %v", rt.errors)
+	}
+}
+
+func TestRunOneZeroTimeoutLeavesEnvCleanupUnbounded(t *testing.T) {
+	shortTeardownTimeout(t)
+	saved := *cli.testTimeout
+	t.Cleanup(func() { *cli.testTimeout = saved })
+	*cli.testTimeout = 0
+
+	rt := &recordingT{}
+	var order []string
+	item := scheduledTest{
+		Spec: Spec{Name: "X"},
+		Scenario: func(e *Env) {
+			e.Cleanup(func() {
+				<-time.After(4 * teardownTimeout) //nolint:forbidigo // a cleanup slower than the bound
+				order = append(order, "cleanup")
+			})
+		},
+	}
+	runOneWith(rt, item, newEnvBuild(rt, func() { order = append(order, "nodes") }))
+	if want := []string{"cleanup", "nodes"}; !slices.Equal(order, want) || rt.errCount() != 0 {
+		t.Errorf("teardown order %v, want %v; errors %v", order, want, rt.errors)
+	}
+}
+
+func TestRunOneEnvCleanupWaitingOnCtxIsNotAbandoned(t *testing.T) {
+	shortTeardownTimeout(t)
+	// A loaded -race runner can take over 50ms to run the cleanup the deadline frees.
+	teardownStage = 250 * time.Millisecond
+	rt := &recordingT{}
+	nodesStopped := false
+	item := scheduledTest{
+		Spec:     Spec{Name: "X", Timeout: 4 * teardownStage},
+		Scenario: func(e *Env) { e.Cleanup(func() { <-e.Ctx.Done() }) },
+	}
+	runOneWith(rt, item, newEnvBuild(rt, func() { nodesStopped = true }))
+	if !nodesStopped || rt.errCount() != 0 {
+		t.Errorf("nodesStopped=%v errors=%v", nodesStopped, rt.errors)
+	}
+}
+
+func TestRunOneRejectsWithTimeoutPastGoTestTimeout(t *testing.T) {
+	saved := goTestTimeout
+	defer func() { goTestTimeout = saved }()
+	for _, tc := range []struct {
+		name    string
+		limit   time.Duration
+		timeout time.Duration
+		wantErr bool
+	}{
+		{"reaches -timeout", time.Hour, time.Hour - teardownMargin(), true},
+		{"under -timeout", time.Hour, time.Hour - teardownMargin() - time.Second, false},
+		{"no -timeout", 0, time.Hour, false},
+		{"no WithTimeout", time.Minute, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			goTestTimeout = func() time.Duration { return tc.limit }
+			rt := &recordingT{}
+			built := false
+			item := scheduledTest{Spec: Spec{Name: "X", Timeout: tc.timeout}, Scenario: func(*Env) {}}
+			runOneWith(rt, item, func(context.Context, Spec, overrides) (*Env, func()) {
+				built = true
+				return &Env{t: rt}, func() {}
+			})
+			if gotErr := rt.errCount() > 0; gotErr != tc.wantErr {
+				t.Errorf("failed = %v, want %v (errors: %v)", gotErr, tc.wantErr, rt.errors)
+			}
+			if built == tc.wantErr {
+				t.Errorf("built = %v, want %v", built, !tc.wantErr)
+			}
+		})
 	}
 }

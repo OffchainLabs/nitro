@@ -28,11 +28,19 @@ COPY --from=brotli-library-builder /workspace/install/ /
 FROM node:24.4.1-bookworm-slim AS contracts-builder
 RUN apt-get update && \
     apt-get install -y git python3 make g++ curl
-# foundryup-init no longer adds ~/.foundry/bin to the shell profile, so put it on PATH explicitly
 ENV PATH="/root/.foundry/bin:${PATH}"
 COPY versions.env /versions/
 COPY scripts/read-version.sh /versions/scripts/
-RUN FOUNDRY_VERSION=$(/versions/scripts/read-version.sh FOUNDRY_VERSION) && curl --proto '=https' --tlsv1.2 -fsSL --retry 3 https://foundry.paradigm.xyz | bash && foundryup -i "$FOUNDRY_VERSION"
+RUN FOUNDRY_VERSION=$(/versions/scripts/read-version.sh FOUNDRY_VERSION) && \
+    FOUNDRYUP_VERSION=$(/versions/scripts/read-version.sh FOUNDRYUP_VERSION) && \
+    arch=$(dpkg --print-architecture) && \
+    foundryup_sha256=$(/versions/scripts/read-version.sh "FOUNDRYUP_SHA256_$(echo "$arch" | tr a-z A-Z)") && \
+    mkdir -p /root/.foundry/bin && \
+    curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o /root/.foundry/bin/foundryup \
+      "https://github.com/foundry-rs/foundryup/releases/download/${FOUNDRYUP_VERSION}/foundryup_linux_${arch}" && \
+    echo "${foundryup_sha256}  /root/.foundry/bin/foundryup" | sha256sum -c - && \
+    chmod +x /root/.foundry/bin/foundryup && \
+    foundryup -i "$FOUNDRY_VERSION"
 WORKDIR /workspace
 COPY contracts-legacy/package.json contracts-legacy/yarn.lock contracts-legacy/
 RUN cd contracts-legacy && yarn install
@@ -373,7 +381,6 @@ USER root
 # Copy in latest WASM module root
 RUN rm -f /home/user/target/machines/latest
 COPY --from=prover-export /bin/jit                                         /usr/local/bin/
-COPY --from=node-builder  /workspace/target/bin/deploy                     /usr/local/bin/
 COPY --from=node-builder  /workspace/target/bin/seq-coordinator-invalidate /usr/local/bin/
 COPY --from=node-builder  /workspace/target/bin/mockexternalsigner        /usr/local/bin/
 COPY --from=node-builder  /workspace/target/bin/stylus-raw-deploycode        /usr/local/bin/

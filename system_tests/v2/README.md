@@ -20,6 +20,18 @@ make test-go-deps
 `make test-go-deps` includes `make build-replay-env`, which block validation
 needs, and the Stylus test programs.
 
+## The parent chain
+
+Every test with a parent chain runs it as a separate process: the pinned
+upstream geth for one preset in `l1-forks.json`, as v1 system tests do.
+`make test-go-deps` builds it. `NITRO_TEST_L1_FORK` picks the preset and
+`NITRO_TEST_L1_GETH` a binary of your own, as
+[system_tests/README.md](../README.md) describes.
+`WithL1GenesisOverrides` changes the external L1's genesis chain config, such
+as a fork time, and `RequireL1Fork` skips a test on every other preset.
+`WithL1HTTP` also serves the L1 over HTTP at `env.L1.HTTPEndpoint()`, for a
+process the test starts.
+
 ## Running
 
 Run from the repo root:
@@ -48,14 +60,20 @@ also `go test`'s default for the whole binary.
 To rerun a CI failure such as `TestRunner/worker-3/Transfer/path`, pass the
 name to `-systest.tests` and each suffix as the matching flag:
 `-systest.tests=Transfer -systest.state-scheme=path`. A suffix like `arbos40`
-becomes `-systest.arbos=40`. Some CI jobs add flags of their own, including
+becomes `-systest.arbos=40`, and `arbitrator` becomes
+`-systest.matrix.validator=arbitrator`. Some CI jobs add flags of their own, including
 test-binary flags after `--`, and the job's log prints the command it ran.
+
+A test that uses Redis gets an in-process miniredis, whose TTLs never expire on
+their own. To match CI, start a Redis server and end the `-args` with
+`-- --test_redis redis://localhost:6379/0`.
 
 | Flag | Effect |
 |---|---|
 | `-systest.tests` | Comma-separated glob patterns matched against test names. |
 | `-systest.state-scheme` | Runs every test on `hash` or `path`. |
 | `-systest.matrix.state-scheme` | Runs each test once per listed scheme, e.g. `hash,path`. |
+| `-systest.matrix.validator` | Runs each test that validates once per listed validator, e.g. `jit,arbitrator`. |
 | `-systest.dry-run` | Prints each scheduled run and why it would be skipped, then exits. |
 | `-systest.flaky` | Runs only quarantined tests, which are skipped otherwise. |
 
@@ -120,18 +138,22 @@ A new suite package needs its own `ide_test.go`, with a `TestMain` that calls
 func TestMain(m *testing.M) { systest.RunTestMain(m) }
 ```
 
-It also needs a blank import in `systest/runner_test.go`, or `TestRunner` never
+It also needs a blank import in `systest/suites_test.go`, or `TestRunner` never
 sees it:
 
 ```go
 _ "github.com/offchainlabs/nitro/system_tests/v2/<package>"
 ```
 
-`go test -tags systest ./system_tests/v2/systest -run TestSubpackagesAreImported`
-fails when the import is missing.
+`go test ./system_tests/v2/systest -run TestSubpackagesAreImported` fails when
+the import is missing.
 
-No CI job passes `-systest.categories`, so a test with `WithCategory` never
-runs in CI.
+`TestCIRunsEveryScenario` reads `.github/workflows` and fails when no CI job
+runs a scenario, or runs it on one of the state schemes, DB engines, or ArbOS
+versions some job asks for. A test's own pins and `SkipOn*` options don't
+count. A test a job names for `-systest.follower-exec` must be able to take an
+external follower. No CI job passes `-systest.categories`, so a test with
+`WithCategory` fails it.
 
 Add a changelog fragment, as the [root AGENTS.md](../../AGENTS.md#changelog-fragments)
 describes. A new option documents its conflicts, panics, and non-obvious skips in
@@ -141,37 +163,18 @@ its own doc comment, where `go doc` shows them.
 
 A test whose name contains `Flaky` is quarantined. `TestRunner` skips it
 unless `-systest.flaky` is set. With that flag, `TestRunner` runs only
-quarantined tests. CI runs them in its `flaky` job. A failure there doesn't
-fail the run. The IDE wrappers run quarantined tests like any other.
+quarantined tests. The scheduled Quarantine CI workflow runs them on `master`
+and posts to Slack when one fails its first try and its rerun. PR CI and Merge
+CI skip them. The IDE wrappers run quarantined tests like any other.
 
 To quarantine a test, end its name with `Flaky`: rename `testRunX` to
 `testRunXFlaky`, or register it with `systest.Named("XFlaky")`. Remove the
 suffix to take it out of quarantine. To run it locally, pass
 `-args -systest.flaky -systest.tests=XFlaky`.
 
-### Migrating a v1 test
+### Verifying a test
 
-Delete the v1 test in the commit that adds the scenario, and keep its name:
-`TestX` becomes `testRunX`. Keep every assertion, config value, and
-why-comment. Move helpers the deleted file shares with other v1 tests to where
-they are used.
-
-| v1 | v2 |
-|---|---|
-| `ctx`, `cancel`, `builder.Build(t)`, `cleanup()`, `t.Parallel()` | delete; use `env.Ctx` |
-| `DefaultConfig(t, true)` | `WithL1()` |
-| `builder.Build2ndNode(...)` | `WithMultiNode()`, `env.Follower()` |
-| `builder.WithTakeOwnership(false)`, `builder.takeOwnership = false` | `WithoutChainOwner()` |
-| `builder.execConfig`, `nodeConfig`, `chainConfig`, `l2StackConfig` | `WithExecConfigOverride`, `WithNodeConfigOverride`, `WithChainConfigOverride`, `WithStackConfigOverride` |
-| `WithArbOSVersion`, `RequireScheme`, `WithDatabase` | `WithArbOS`, `WithStateScheme`, `WithDBEngine` |
-| `builder.L2Info`, `builder.L2.Client`, `builder.L1Info`, `builder.L1.Client` | `env.L2.Info`, `env.L2.Client`, `env.L1.Info`, `env.L1.Client` |
-| `builder.L2.ConsensusNode`, `builder.L2.ExecNode` | `env.L2.Consensus`, `env.L2.ExecNode` |
-| `GetDefaultTransactOpts(name, ctx)` | `env.L2.TransactOpts(name)` |
-| `builder.L2.DeploySimple(t, auth)` | `localgen.DeploySimple(&auth, env.L2.Client)`, then `EnsureTxSucceeded(tx)` |
-| `Require(t, err)`, `Fatal(t, ...)` | `env.Require(err)`, `env.True`, `env.ErrorContains`, … |
-| goroutines using `t` | `env.Go`, `env.Group` |
-
-Then verify, in order:
+Verify a new scenario in order:
 
 1. `go vet -tags systest ./system_tests/...`
 2. The dry run with `-systest.tests=<Name>`, checking the weight, cells, and skips.
