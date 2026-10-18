@@ -20,7 +20,11 @@ use arb_storage::{
         L1_PRICING_SUBSPACE, L2_PRICING_SUBSPACE, root_slot, subspace_slot,
     },
 };
-use reth_primitives_traits::WithEncoded;
+use reth_evm::{
+    ConfigureEvm,
+    execute::{BlockExecutionError, BlockExecutor},
+};
+use reth_primitives_traits::{BlockTy, RecoveredBlock, WithEncoded};
 use reth_rpc::eth::core::EthApiInner;
 use reth_rpc_convert::{RpcConvert, RpcTxReq};
 use reth_rpc_eth_api::{
@@ -33,7 +37,7 @@ use reth_rpc_eth_api::{
     },
 };
 use reth_rpc_eth_types::{
-    EthApiError, EthStateCache, FeeHistoryCache, GasPriceOracle, PendingBlock,
+    EthApiError, EthStateCache, FeeHistoryCache, GasPriceOracle, PendingBlock, StateCacheDb,
     builder::config::PendingBlockKind,
 };
 use reth_storage_api::{ProviderHeader, StateProviderFactory, TransactionsProvider};
@@ -960,6 +964,24 @@ where
     EthApiError: FromEvmError<N::Evm>,
     Rpc: RpcConvert<Primitives = N::Primitives, Error = EthApiError, Evm = N::Evm>,
 {
+    /// Replays through the block executor; reth's default uses a bare EVM, which skips
+    /// StartBlock, deposits, retryables and poster fees.
+    fn replay_block_until(
+        &self,
+        db: &mut StateCacheDb,
+        block: &RecoveredBlock<BlockTy<Self::Primitives>>,
+        target_tx_index: usize,
+    ) -> Result<(), Self::Error> {
+        let mut executor = self
+            .evm_config()
+            .executor_for_block(db, block.sealed_block())
+            .map_err(BlockExecutionError::other)?;
+        executor.apply_pre_execution_changes()?;
+        for tx in block.transactions_recovered().take(target_tx_index) {
+            executor.execute_transaction(tx)?;
+        }
+        Ok(())
+    }
 }
 
 impl<N, Rpc> GetBlockAccessList for ArbEthApi<N, Rpc>
