@@ -1086,7 +1086,8 @@ func getNewBlockchain(parsedInitMessage *arbostypes.ParsedInitMessage, config *c
 	txIndexWg := sync.WaitGroup{}
 
 	if initDataReader == nil {
-		l2BlockChain, err := gethexec.GetBlockChain(executionDB, cacheConfig, chainConfig, tracer, &config.Execution.TxIndexer)
+		var err error
+		l2BlockChain, err = gethexec.GetBlockChain(executionDB, cacheConfig, chainConfig, tracer, &config.Execution.TxIndexer)
 		if err != nil {
 			return nil, err
 		}
