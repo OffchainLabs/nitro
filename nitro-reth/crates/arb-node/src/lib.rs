@@ -47,6 +47,7 @@ use reth_node_builder::{
 use reth_provider::{
     BlockNumReader, BlockReaderIdExt, HeaderProvider, ProviderError, StateProviderFactory,
 };
+use reth_rpc_builder::config::RethRpcServerConfig;
 use reth_storage_api::{CanonChainTracker, EthStorage};
 
 use crate::{
@@ -187,6 +188,12 @@ where
         if ctx.config().engine.txpool_prewarming_enabled {
             eyre::bail!(
                 "--engine.txpool-prewarming is not supported: the block producer bypasses the engine tree that drives it"
+            );
+        }
+        let rpc_cache = ctx.config().rpc.eth_config().cache;
+        if rpc_cache.cache_computed_bals || rpc_cache.prewarm_bals.is_some() {
+            eyre::bail!(
+                "--rpc-cache.cache-computed-bals and --rpc-cache.prewarm-bals are not supported: eth_getBlockAccessList is unsupported on Arbitrum"
             );
         }
         let chain_spec = ctx.chain_spec();

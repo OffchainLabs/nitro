@@ -1306,6 +1306,7 @@ dependencies = [
  "reth-provider",
  "reth-prune",
  "reth-revm",
+ "reth-rpc-builder",
  "reth-rpc-eth-api",
  "reth-stages-api",
  "reth-storage-api",
