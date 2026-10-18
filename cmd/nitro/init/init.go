@@ -819,7 +819,7 @@ func OpenInitializeExecutionDB(ctx context.Context, stack *node.Node, config *co
 
 	err = pruneExecutionDB(ctx, executionDB, stack, config, cacheConfig, persistentConfig, l1Client, rollupAddrs)
 	if err != nil {
-		return executionDB, nil, nil, false, fmt.Errorf("error pruning: %w", err)
+		return executionDB, nil, l2BlockChain, false, fmt.Errorf("error pruning: %w", err)
 	}
 
 	err = ValidateBlockChain(l2BlockChain, chainConfig)

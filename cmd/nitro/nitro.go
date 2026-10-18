@@ -508,7 +508,9 @@ func mainImpl() int {
 		}
 
 		blocksReExecutor.Start(ctx)
-		deferFuncs = append(deferFuncs, func() { blocksReExecutor.StopAndWait() })
+		// Its threads can outlive a fatal error, so stop them before the
+		// blockchain and the databases they use.
+		deferFuncs = append([]func(){func() { blocksReExecutor.StopAndWait() }}, deferFuncs...)
 		err = blocksReExecutor.WaitForReExecution(ctx)
 		if err != nil {
 			defer log.Error("shut down due to fatal error", "err", err)
