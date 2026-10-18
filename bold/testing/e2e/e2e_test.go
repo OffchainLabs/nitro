@@ -246,6 +246,8 @@ func runEndToEndTest(t *testing.T, cfg *e2eConfig) {
 		challenge.StackWithHeaderProvider(shp),
 	}
 
+	validatorBackend := tickerMinedBackend{bk.Client()}
+
 	name := "honest"
 	txOpts := accounts[1]
 	//nolint:gocritic
@@ -253,7 +255,7 @@ func runEndToEndTest(t *testing.T, cfg *e2eConfig) {
 		baseStackOpts,
 		challenge.StackWithName(name),
 	)
-	honestChain := setupAssertionChain(t, ctx, bk.Client(), rollupAddr.Rollup, txOpts)
+	honestChain := setupAssertionChain(t, ctx, validatorBackend, rollupAddr.Rollup, txOpts)
 	honestManager, err := challenge.NewChallengeStack(honestChain, honestStateManager, honestOpts...)
 	require.NoError(t, err)
 
@@ -289,7 +291,7 @@ func runEndToEndTest(t *testing.T, cfg *e2eConfig) {
 			baseStackOpts,
 			challenge.StackWithName(name),
 		)
-		evilChain := setupAssertionChain(t, ctx, bk.Client(), rollupAddr.Rollup, evilTxOpts)
+		evilChain := setupAssertionChain(t, ctx, validatorBackend, rollupAddr.Rollup, evilTxOpts)
 		evilManager, err := challenge.NewChallengeStack(evilChain, evilStateManager, evilOpts...)
 		require.NoError(t, err)
 		evilChallengeManagers[i] = evilManager
