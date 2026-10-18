@@ -239,6 +239,11 @@ where
             .add_or_replace_configured(stylus_debug.into_rpc())?;
     }
 
+    // traceChain bypasses the Arbitrum executor, so its traces are wrong.
+    ctx.modules.remove_method_from_configured("debug_subscribe");
+    ctx.modules
+        .remove_method_from_configured("debug_unsubscribe");
+
     let chain_spec: Arc<ArbChainSpec> = ctx.config().chain.clone();
     let allow_debug = chain_spec.allow_debug_precompiles();
     let evm_config = ArbEvmConfig::with_allow_debug_precompiles(chain_spec.clone(), allow_debug);
