@@ -57,15 +57,25 @@ type overrides struct {
 	ChainConfig  []func(*params.ChainConfig)
 	RollupConfig []func(*rollupgen.Config)
 	Followers    []followerSpec
+	L3Followers  []followerSpec
 	preBuilds    []preBuilder
 	// preBuilt holds what each of preBuilds returned.
 	preBuilt    map[any]any
 	coordinator *coordinatorSpec
 }
 
-// buildNode constructs the node layout selected by spec.Topology and returns the
-// scenario Env plus a cleanup the runner owns.
+// buildNode constructs the node layout selected by spec.Topology and spec.L3,
+// and returns the scenario Env plus a cleanup the runner owns.
 func buildNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides) (*Env, func()) {
+	t.Helper()
+	env, cleanup := buildTopology(t, ctx, spec, overrides)
+	if spec.L3 {
+		cleanup = buildL3(t, ctx, spec, overrides, env, cleanup)
+	}
+	return env, cleanup
+}
+
+func buildTopology(t *testing.T, ctx context.Context, spec Spec, overrides overrides) (*Env, func()) {
 	t.Helper()
 	switch spec.Topology {
 	case TopologyL2Only:
@@ -154,7 +164,7 @@ func bootNode(h *L2Handle) {
 	ctx, cancel := context.WithCancel(b.ctx)
 	rb.stage(cancel)
 	stack, executionDB, consensusDB, blockchain := createBlockChain(
-		t, h.e, b.chainCfg, b.stackCfg, b.execCfg, b.initMsg, b.arbOSInit, &b.initData)
+		t, h.e, h.name, b.chainCfg, b.stackCfg, b.execCfg, b.initMsg, b.arbOSInit, &b.initData)
 	rb.stage(func() { cancel(); blockchain.Stop(); closeStack(h.name, stack) })
 
 	var parentChain *parent.ParentChain
@@ -255,6 +265,7 @@ func newL2Info(t *testing.T, chainConfig *params.ChainConfig, initData []func(*a
 func createBlockChain(
 	t *testing.T,
 	e *Env,
+	name string,
 	chainConfig *params.ChainConfig,
 	stackCfg *node.Config,
 	execCfg *gethexec.Config,
@@ -273,7 +284,7 @@ func createBlockChain(
 	if err != nil {
 		t.Fatalf("node.New: %v", err)
 	}
-	rb.stage(func() { closeStack("l2", stack) })
+	rb.stage(func() { closeStack(name, stack) })
 
 	memory := stackCfg.DBEngine == env.MemoryDB
 	executionDB := rawdb.WrapDatabaseWithWasm(

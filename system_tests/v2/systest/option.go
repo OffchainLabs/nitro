@@ -508,11 +508,37 @@ func WithMultiNode(opts ...FollowerOption) TestOption {
 	}
 }
 
-// FollowerOption configures one WithMultiNode follower. Its config mutators run after the
-// harness's follower defaults.
+// WithL3 builds an L3 sequencer (env.L3) whose parent chain is the L2, and funds
+// whichever of RollupOwner, Sequencer, Validator, and User env.L2.Info lacks. L3
+// nodes never validate. Of the L2's settings, they use only the ArbOS version,
+// state scheme, DB engine, and WithRPCEndpoints. Requires WithL1, WithMultiNode,
+// or WithStakingValidation.
+func WithL3() TestOption {
+	return func(b *builder) {
+		if b.l3 {
+			panic("systest: WithL3 applied twice")
+		}
+		b.l3 = true
+	}
+}
+
+// WithL3Follower adds an L3 follower (env.L3Followers) that syncs from the L3's
+// batches on the L2. Only the Follower*Config options apply. Requires WithL3.
+func WithL3Follower(opts ...FollowerOption) TestOption {
+	return func(b *builder) {
+		var f followerSpec
+		for _, o := range opts {
+			o(&f)
+		}
+		b.l3Followers = append(b.l3Followers, f)
+	}
+}
+
+// FollowerOption configures one WithMultiNode or WithL3Follower follower. Its
+// config mutators run after the harness's follower defaults.
 type FollowerOption func(*followerSpec)
 
-// followerSpec is one WithMultiNode follower.
+// followerSpec is one WithMultiNode or WithL3Follower follower.
 type followerSpec struct {
 	node  []func(*arbnode.Config, *Env)
 	exec  []func(*gethexec.Config, *Env)
