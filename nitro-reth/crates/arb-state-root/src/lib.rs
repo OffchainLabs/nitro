@@ -10,12 +10,15 @@ use alloy_rlp::Decodable;
 use alloy_trie::{EMPTY_ROOT_HASH, Nibbles};
 use arb_chain_state::{PreimageResolver, TrieWalkError, read_proof_nodes};
 use reth_trie_common::{
-    HashedPostState, HashedStorage, MultiProof, StorageMultiProof, TrieAccount,
+    HashedPostState, HashedStorage, MultiProof, ProofV2TargetParent, StorageMultiProof, TrieAccount,
 };
 use reth_trie_sparse::{
-    LeafUpdate, SparseStateTrie,
+    LeafUpdate, SparseStateTrie, TrieNodeEpoch,
     errors::{SparseStateTrieError, SparseStateTrieErrorKind},
 };
+
+// Epochs only drive pruning, which these one-shot tries never do.
+const EPOCH: TrieNodeEpoch = TrieNodeEpoch::UNMODIFIED;
 
 /// Nothing the oracle serves settles the new root.
 #[derive(Debug, thiserror::Error)]
@@ -89,7 +92,7 @@ pub fn state_root<R: PreimageResolver>(
         )?;
     }
 
-    Ok(trie.root()?)
+    Ok(trie.root(EPOCH)?)
 }
 
 /// Every account the change set names, whether its info moved, its storage
@@ -158,7 +161,7 @@ fn apply_storage<R: PreimageResolver>(
         .collect();
     update_leaves(trie, resolver, &target, updates)?;
 
-    trie.storage_root(&account)
+    trie.storage_root(&account, EPOCH)
         .ok_or_else(|| StateRootError::RevealMadeNoProgress {
             path: Nibbles::new(),
         })
@@ -180,8 +183,10 @@ fn update_leaves<R: PreimageResolver>(
     let mut last = Vec::new();
     loop {
         let mut wanted = Vec::new();
-        let collect = |key: B256, min_len: u8| {
-            wanted.push(Nibbles::unpack(key).slice(..usize::from(min_len)));
+        // The proof starts at the blinded child of `parent`, or at the root.
+        let collect = |key: B256, parent: ProofV2TargetParent| {
+            let len = parent.path_len().map_or(0, |len| len + 1);
+            wanted.push(Nibbles::unpack(key).slice(..len));
         };
         match *target {
             TrieRoot::State { .. } => trie

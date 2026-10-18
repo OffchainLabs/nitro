@@ -10,7 +10,7 @@ use alloy_evm::{
     EvmFactory,
     block::{BlockExecutor, BlockExecutorFactory},
 };
-use alloy_primitives::{Address, B256};
+use alloy_primitives::{Address, B256, keccak256};
 use arb_chain_state::{BlockStateDb, PreimageResolver};
 use arb_evm::{
     block_producer::{execute_and_commit_tx, take_block_bundle},
@@ -153,7 +153,7 @@ pub fn execute_block<R: PreimageResolver + Debug>(
     let bundle = take_block_bundle(&mut state, &finalise_deleted, &zombie_accounts)
         .expect("the bundle the block produced must finalize");
 
-    let hashed_state = HashedPostState::from_bundle_state::<KeccakKeyHasher>(bundle.state());
+    let hashed_state = hash_bundle(&bundle);
     let post_state_root = state_root(
         state.database.resolver(),
         parent_header.state_root,
@@ -180,6 +180,17 @@ pub fn execute_block<R: PreimageResolver + Debug>(
     }
 }
 
+/// Wipes destroyed accounts' storage; replay has no provider to zero the parent slots.
+fn hash_bundle(bundle: &BundleState) -> HashedPostState {
+    let mut hashed = HashedPostState::from_bundle_state::<KeccakKeyHasher>(bundle.state());
+    for (address, account) in bundle.state() {
+        if account.was_destroyed() {
+            hashed.storages.entry(keccak256(address)).or_default().wiped = true;
+        }
+    }
+    hashed
+}
+
 #[cfg(test)]
 mod tests {
     use alloy_consensus::TxReceipt;
@@ -192,6 +203,10 @@ mod tests {
     };
     use arb_wavmio::WavmioOracle;
     use arbos::header::read_chain_id;
+    use revm::{
+        database::{AccountStatus, BundleAccount},
+        state::AccountInfo,
+    };
 
     use super::*;
     use crate::replay::replay_block;
@@ -355,5 +370,22 @@ mod tests {
             U256::from(executed.header.gas_used) * U256::from(base_fee),
             "the fee must be exactly gas used times the L2 base fee"
         );
+    }
+
+    #[test]
+    fn a_destroyed_account_wipes_its_storage() {
+        let address = Address::repeat_byte(0x11);
+        let mut bundle = BundleState::default();
+        bundle.state.insert(
+            address,
+            BundleAccount::new(
+                Some(AccountInfo::default()),
+                None,
+                Default::default(),
+                AccountStatus::Destroyed,
+            ),
+        );
+
+        assert!(hash_bundle(&bundle).storages[&keccak256(address)].wiped);
     }
 }

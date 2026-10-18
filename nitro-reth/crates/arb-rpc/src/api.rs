@@ -1091,6 +1091,13 @@ where
         all_receipts: Option<
             std::sync::Arc<Vec<reth_storage_api::ProviderReceipt<Self::Provider>>>,
         >,
+        block: Option<
+            std::sync::Arc<
+                reth_primitives_traits::RecoveredBlock<
+                    reth_storage_api::ProviderBlock<Self::Provider>,
+                >,
+            >,
+        >,
     ) -> impl std::future::Future<
         Output = Result<reth_rpc_eth_api::RpcReceipt<Self::NetworkTypes>, Self::Error>,
     > + Send {
@@ -1119,11 +1126,14 @@ where
             let (gas_used, next_log_index) =
                 calculate_gas_used_and_next_log_index(meta.index, &all_receipts);
 
-            let block = self
-                .cache()
-                .get_recovered_block(hash)
-                .await
-                .map_err(<Self::Error as FromEthApiError>::from_eth_err)?;
+            let block = match block {
+                Some(block) => Some(block),
+                None => self
+                    .cache()
+                    .get_recovered_block(hash)
+                    .await
+                    .map_err(<Self::Error as FromEthApiError>::from_eth_err)?,
+            };
 
             let input = ConvertReceiptInput {
                 tx: tx.as_recovered_ref(),
