@@ -190,6 +190,11 @@ where
                 "--engine.txpool-prewarming is not supported: the block producer bypasses the engine tree that drives it"
             );
         }
+        if ctx.config().engine.num_state_masking_blocks() != 0 {
+            eyre::bail!(
+                "--engine.num-state-masking-blocks is not supported: the block producer always persists full state; flushing is set by ARB_FLUSH_INTERVAL"
+            );
+        }
         let rpc_cache = ctx.config().rpc.eth_config().cache;
         if rpc_cache.cache_computed_bals || rpc_cache.prewarm_bals.is_some() {
             eyre::bail!(
