@@ -318,7 +318,6 @@ where
         let simulate = async |req_gas: u64| -> Result<(u64, bool), EthApiError> {
             let mut req = inner_req.clone();
             req.as_mut().gas = Some(req_gas);
-            let _permit = self.acquire_owned_blocking_io().await;
             let res = self
                 .transact_call_at(req, at, EvmOverrides::state(state_override.clone()))
                 .await?;
@@ -1317,7 +1316,6 @@ where
             }
 
             if !is_ni && !is_ni_debug {
-                let _permit = self.acquire_owned_blocking_io().await;
                 let res = self
                     .transact_call_at(request, block_number.unwrap_or_default(), overrides)
                     .await?;
@@ -1336,7 +1334,6 @@ where
             let input_bytes = request.as_ref().input.input().cloned().unwrap_or_default();
             if input_bytes.len() < 4 {
                 // Fall back to EVM (which will revert with our precompile).
-                let _permit = self.acquire_owned_blocking_io().await;
                 let res = self
                     .transact_call_at(request, block_number.unwrap_or_default(), overrides)
                     .await?;
@@ -1536,7 +1533,6 @@ where
 
                 _ => {
                     // Delegate to EVM (precompile returns zero / reverts).
-                    let _permit = self.acquire_owned_blocking_io().await;
                     let res = self.transact_call_at(request, at, overrides).await?;
                     <Self::Error as reth_rpc_eth_types::error::api::FromEvmError<N::Evm>>::ensure_success(res.result)
                 }
