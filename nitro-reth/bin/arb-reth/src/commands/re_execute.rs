@@ -33,8 +33,9 @@ use reth_consensus::FullConsensus;
 use reth_evm::{ConfigureEvm, block::BlockExecutor, execute::BlockExecutionError};
 use reth_primitives_traits::{BlockBody, GotExpected, format_gas_throughput};
 use reth_provider::{
-    BlockNumReader, BlockReader, ChainSpecProvider, DBProvider, DatabaseProviderFactory,
-    HeaderProvider, ReceiptProvider, TransactionVariant,
+    BlockHashReader, BlockNumReader, BlockReader, ChainSpecProvider, DBProvider,
+    DatabaseProviderFactory, HeaderProvider, ReceiptProvider, TransactionVariant,
+    providers::BlockchainProvider,
 };
 use reth_revm::database::StateProviderDatabase;
 use revm_database::{State, states::bundle_state::BundleRetention};
@@ -143,6 +144,7 @@ impl<C: ChainSpecParser<ChainSpec: EthChainSpec + Hardforks + EthereumHardforks>
             let cancellation = cancellation.clone();
             let next_block = Arc::clone(&next_block);
             tasks.spawn_blocking(move || -> eyre::Result<()> {
+                let state_provider_factory = BlockchainProvider::new(provider_factory.clone())?;
                 loop {
                     if cancellation.is_cancelled() {
                         break;
@@ -159,9 +161,11 @@ impl<C: ChainSpecParser<ChainSpec: EthChainSpec + Hardforks + EthereumHardforks>
                     // A chunk can outlive MDBX's read-transaction timeout; the DB is read-only here.
                     let provider = DatabaseProviderFactory::database_provider_ro(&provider_factory)?
                         .disable_long_read_transaction_safety();
-                    let state_provider = provider
-                        .history_by_block_number(state_block)
-                        .wrap_err_with(|| format!("failed to load state at block {state_block}"))?;
+                    let state_hash = provider
+                        .block_hash(state_block)?
+                        .ok_or_else(|| eyre::eyre!("block {state_block} missing from local DB"))?;
+                    let state_provider =
+                        state_provider_factory.state_provider_from_database(provider, state_hash);
                     let mut state = State::builder()
                         .with_database(StateProviderDatabase(state_provider))
                         .with_bundle_update()

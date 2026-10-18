@@ -258,12 +258,16 @@ where
         .provider()
         .sealed_header_by_number_or_tag(BlockNumberOrTag::Latest)?
         .ok_or(ProviderError::BestBlockNotFound)?;
+    let overlay_manager = launcher::overlay_manager()
+        .cloned()
+        .ok_or_else(|| eyre::eyre!("overlay manager is not initialized"))?;
 
     let (block_producer, progress_counters) = ArbBlockProducer::new(
         ctx.provider().clone(),
         chain_spec,
         evm_config,
         in_memory_state,
+        overlay_manager,
         flush_interval,
         cross_block_cache_size,
         head.num_hash(),

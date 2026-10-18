@@ -47,6 +47,7 @@ reth-storage-api = { workspace = true }
 reth-storage-errors = { workspace = true }
 reth-tasks = { workspace = true }
 reth-transaction-pool = { workspace = true }
+revm-state = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

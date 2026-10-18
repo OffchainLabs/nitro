@@ -5,10 +5,10 @@
 //! Wraps reth's [`EthApiInner`] to override gas estimation
 //! with L1 posting cost awareness.
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use alloy_consensus::transaction::TransactionMeta;
-use alloy_eip7928::BlockAccessList;
+use alloy_eip7928::{BlockAccessList, bal::DecodedBal};
 use alloy_primitives::{Address, B256, StorageKey, U256};
 use alloy_rpc_types_eth::{
     BlockId,
@@ -38,8 +38,8 @@ use reth_rpc_eth_api::{
     },
 };
 use reth_rpc_eth_types::{
-    EthApiError, EthStateCache, FeeHistoryCache, GasPriceOracle, PendingBlock, StateCacheDb,
-    builder::config::PendingBlockKind,
+    EthApiError, EthApiSettings, EthStateCache, FeeHistoryCache, GasPriceOracle, PendingBlock,
+    StateCacheDb,
 };
 use reth_storage_api::{
     ProviderBlock, ProviderHeader, ProviderReceipt, ProviderTx, StateProviderFactory,
@@ -50,6 +50,7 @@ use reth_tasks::{
     pool::{BlockingTaskGuard, BlockingTaskPool},
 };
 use reth_transaction_pool::{AddedTransactionOutcome, PoolTx, TransactionOrigin};
+use revm_state::bal::Bal as RevmBal;
 use tracing::trace;
 
 /// Type alias matching reth's `SignersForRpc`.
@@ -794,6 +795,10 @@ where
     type NetworkTypes = Rpc::Network;
     type RpcConvert = Rpc;
 
+    fn eth_api_settings(&self) -> &EthApiSettings {
+        self.inner.eth_api_settings()
+    }
+
     fn converter(&self) -> &Self::RpcConvert {
         self.inner.converter()
     }
@@ -907,9 +912,6 @@ where
     Rpc: RpcConvert<Primitives = N::Primitives, Error = EthApiError>,
     Self: LoadPendingBlock,
 {
-    fn max_proof_window(&self) -> u64 {
-        self.inner.eth_proof_window()
-    }
 }
 
 impl<N, Rpc> EthFees for ArbEthApi<N, Rpc>
@@ -969,12 +971,14 @@ where
     Rpc: RpcConvert<Primitives = N::Primitives, Error = EthApiError, Evm = N::Evm>,
 {
     /// Replays through the block executor; reth's default uses a bare EVM, which skips
-    /// StartBlock, deposits, retryables and poster fees.
+    /// StartBlock, deposits, retryables and poster fees. A BAL would miss the executor's direct
+    /// cache writes, so the block is always replayed.
     fn replay_block_until(
         &self,
         db: &mut StateCacheDb,
         block: &RecoveredBlock<BlockTy<Self::Primitives>>,
         target_tx_index: usize,
+        _bal: Option<&DecodedBal<Arc<RevmBal>>>,
     ) -> Result<(), Self::Error> {
         let mut executor = self
             .evm_config()
@@ -1027,10 +1031,6 @@ where
     fn pending_env_builder(&self) -> &dyn PendingEnvBuilder<N::Evm> {
         self.inner.pending_env_builder()
     }
-
-    fn pending_block_kind(&self) -> PendingBlockKind {
-        self.inner.pending_block_kind()
-    }
 }
 
 impl<N, Rpc> LoadBlock for ArbEthApi<N, Rpc>
@@ -1072,10 +1072,6 @@ where
 {
     fn signers(&self) -> &SignersForRpc<Self::Provider, Self::NetworkTypes> {
         self.inner.signers()
-    }
-
-    fn send_raw_transaction_sync_timeout(&self) -> Duration {
-        self.inner.send_raw_transaction_sync_timeout()
     }
 
     async fn send_pool_transaction(
@@ -1179,25 +1175,6 @@ where
     EthApiError: FromEvmError<N::Evm>,
     Rpc: RpcConvert<Primitives = N::Primitives, Error = EthApiError, Evm = N::Evm>,
 {
-    #[inline]
-    fn call_gas_limit(&self) -> u64 {
-        self.inner.gas_cap()
-    }
-
-    #[inline]
-    fn max_simulate_blocks(&self) -> u64 {
-        self.inner.max_simulate_blocks()
-    }
-
-    #[inline]
-    fn compute_state_root_for_eth_simulate(&self) -> bool {
-        self.inner.compute_state_root_for_eth_simulate()
-    }
-
-    #[inline]
-    fn evm_memory_limit(&self) -> u64 {
-        self.inner.evm_memory_limit()
-    }
 }
 
 impl<N, Rpc> EstimateCall for ArbEthApi<N, Rpc>

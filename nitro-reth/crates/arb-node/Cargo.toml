@@ -81,6 +81,7 @@ reth-tracing = { workspace = true }
 reth-transaction-pool = { workspace = true }
 reth-trie = { workspace = true }
 reth-trie-common = { workspace = true, features = ["std"] }
+reth-trie-db = { workspace = true }
 revm = { workspace = true }
 revm-database = { workspace = true }
 rustc-hash = { workspace = true }
