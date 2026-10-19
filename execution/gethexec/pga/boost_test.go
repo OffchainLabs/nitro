@@ -34,8 +34,8 @@ func TestSizeFactorBips(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := sizeFactorBips(tt.txSize, tt.maxTxDataSize, tt.exponent); got != tt.want {
-				t.Fatalf("sizeFactorBips(%d, %d, %d) = %d, want %d", tt.txSize, tt.maxTxDataSize, tt.exponent, got, tt.want)
+			if got := SizeFactorBips(tt.txSize, tt.maxTxDataSize, tt.exponent); got != tt.want {
+				t.Fatalf("SizeFactorBips(%d, %d, %d) = %d, want %d", tt.txSize, tt.maxTxDataSize, tt.exponent, got, tt.want)
 			}
 		})
 	}

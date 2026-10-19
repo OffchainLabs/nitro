@@ -22,12 +22,9 @@ import (
 	"github.com/ethereum/go-ethereum/node"
 
 	"github.com/offchainlabs/nitro/arbnode"
-	"github.com/offchainlabs/nitro/arbos/arbostypes"
-	"github.com/offchainlabs/nitro/daprovider"
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/bridgegen"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
-	"github.com/offchainlabs/nitro/util/containers"
 	"github.com/offchainlabs/nitro/util/testhelpers/externall1"
 )
 
@@ -239,6 +236,8 @@ type L2Handle struct {
 	stopMu sync.Mutex
 	// stop is nil once the node is stopped.
 	stop func()
+
+	parentOfL3 bool
 }
 
 // Stop shuts the node down and leaves its data directory and the parent chain in
@@ -287,11 +286,6 @@ type L1Handle struct {
 	ChainHandle
 
 	miner *externall1.MiningClient
-
-	// Shared artifacts a second L2 node needs to follow this chain.
-	blobReader containers.Option[daprovider.BlobReader]
-	initMsg    *arbostypes.ParsedInitMessage
-	wasmRoot   common.Hash
 
 	httpURL string
 }
