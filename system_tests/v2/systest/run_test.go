@@ -632,16 +632,24 @@ func TestRunOneHungStopFailsOnlyThatScenario(t *testing.T) {
 
 func TestRunOneHungStopAtTheDeadlineLeavesTeardownItsStage(t *testing.T) {
 	shortTeardownTimeout(t)
-	teardownTimeout = time.Hour
+	// The cleanup stage has to outlast the goroutine dump the abandoned Stop writes on a loaded runner.
+	teardownTimeout, teardownStage = 10*time.Second, time.Second
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
 	rt := &recordingT{}
-	returned, tornDown := runL2Stop(rt, Spec{Name: "HungStop", Timeout: 100 * time.Millisecond}, func() { hangInStop(release) })
+	spec := Spec{Name: "HungStop", Timeout: 100 * time.Millisecond}
+	returned, tornDown := runL2Stop(rt, spec, func() { hangInStop(release) })
 	if returned || !tornDown {
 		t.Errorf("returned=%v tornDown=%v, want the Stop abandoned and the rest torn down", returned, tornDown)
 	}
-	if rt.errCount() != 1 {
-		t.Errorf("want 1 error from the hung Stop, got %v", rt.errors)
+	if rt.errCount() != 1 || !strings.Contains(rt.errors[0], `l2.Stop in "HungStop"`) {
+		t.Fatalf("want 1 error from the hung Stop, got %v", rt.errors)
+	}
+	if _, after, found := strings.Cut(rt.errors[0], "did not finish within "); found {
+		bound, _, _ := strings.Cut(after, " ")
+		if d, err := time.ParseDuration(bound); err != nil || d > spec.Timeout {
+			t.Errorf("hung Stop bound %q, want it to end at the %v deadline", bound, spec.Timeout)
+		}
 	}
 }
 
