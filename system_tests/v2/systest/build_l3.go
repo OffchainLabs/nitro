@@ -19,8 +19,9 @@ const l3ChainID = 333333
 
 // buildL3 deploys an L3 rollup on env.L2 and starts the L3 sequencer and its
 // followers. The returned cleanup stops them, then runs baseCleanup.
-func buildL3(t *testing.T, ctx context.Context, spec Spec, o overrides, env *Env, baseCleanup func()) func() {
+func buildL3(t *testing.T, ctx context.Context, o overrides, env *Env, baseCleanup func()) func() {
 	t.Helper()
+	spec := env.Spec
 
 	cleanup := func() {
 		for _, f := range slices.Backward(env.L3Followers) {

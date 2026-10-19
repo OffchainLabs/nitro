@@ -70,7 +70,7 @@ func buildNode(t *testing.T, ctx context.Context, e *Env, overrides overrides) f
 	t.Helper()
 	cleanup := buildTopology(t, ctx, e, overrides)
 	if e.Spec.L3 {
-		cleanup = buildL3(t, ctx, e.Spec, overrides, e, cleanup)
+		cleanup = buildL3(t, ctx, overrides, e, cleanup)
 	}
 	return cleanup
 }
