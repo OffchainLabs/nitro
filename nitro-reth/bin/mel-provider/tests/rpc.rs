@@ -9,7 +9,7 @@ use std::{
 };
 
 use alloy_primitives::{Address, B256, hex};
-use alloy_rpc_types_eth::{Block, Transaction};
+use alloy_rpc_types_eth::{Block, Header, Transaction};
 use arb_chain_state::{PreimageType, Preimages, record_preimage};
 use jsonrpsee::{
     RpcModule,
@@ -24,13 +24,36 @@ use jsonrpsee::{
 };
 use mel_chain_storage::{
     AccumulatorRequest, MEL_CONFIG_BRIDGE_SLOT, ParentChainState, slot,
-    test_utils::{MEL_CONFIG, MISSING, bridge_fixture, header_at, word},
+    test_utils::{
+        DELAYED_ACCS, MEL_CONFIG, MISSING, SEQUENCER_ACCS, bridge_fixture, header_at, word,
+    },
 };
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
 /// Long enough for any parent chain in these tests to answer.
 const TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Port 1 refuses connections; the path stands in for an API key, which no
+/// error may leak.
+const NONEXISTENT_RPC_URL: &str = "http://127.0.0.1:1/secret-key";
+
+/// The one block the fixture parent chain has, pinned to the fixture's state.
+fn fixture_header() -> Header {
+    header_at(42, bridge_fixture().state_root())
+}
+
+/// What reading every index of `accs` and one past its end gives: each entry's
+/// word, then zero.
+fn accs_read_past_the_end(accs: &[u64]) -> BTreeMap<u64, B256> {
+    let mut read: BTreeMap<u64, B256> = accs
+        .iter()
+        .enumerate()
+        .map(|(index, acc)| (index as u64, word(*acc)))
+        .collect();
+    read.insert(accs.len() as u64, B256::ZERO);
+    read
+}
 
 /// A parent chain node holding the fixture MEL config and Bridge at one block,
 /// answering the calls the recorder makes.
@@ -44,7 +67,7 @@ struct ParentChain {
 
 async fn parent_chain() -> ParentChain {
     let fixture = Arc::new(bridge_fixture());
-    let header = header_at(42, fixture.state_root());
+    let header = fixture_header();
     let block_hash = header.hash;
     let proof_calls = Arc::new(Mutex::new(Vec::new()));
 
@@ -123,14 +146,17 @@ fn call_error(result: Result<Value, Error>) -> (i32, String) {
     }
 }
 
-/// Indices past each end included: a replay asks for those too.
+/// Every index of each fixture array and one past its end: a replay asks for
+/// those too.
 #[tokio::test]
 async fn serves_what_a_replay_reads_the_accumulators_from() {
     let parent_chain = parent_chain().await;
     let (client, _provider) = provider(&parent_chain.url, TIMEOUT).await;
+    let delayed: Vec<u64> = (0..=DELAYED_ACCS.len() as u64).collect();
+    let sequencer: Vec<u64> = (0..=SEQUENCER_ACCS.len() as u64).collect();
     let accumulators = AccumulatorRequest {
-        delayed: &[0, 1],
-        sequencer: &[0, 1, 2],
+        delayed: &delayed,
+        sequencer: &sequencer,
     };
 
     let response = get_proof_data(
@@ -154,15 +180,12 @@ async fn serves_what_a_replay_reads_the_accumulators_from() {
     let preimages = decode_preimages(&response);
     let state = ParentChainState::open(&preimages, parent_chain.block_hash, MEL_CONFIG).unwrap();
     let reads = accumulators.read(&state).unwrap();
-    assert_eq!(reads.delayed_count, 1);
-    assert_eq!(reads.batch_count, 2);
-    assert_eq!(
-        reads.delayed_accs,
-        BTreeMap::from([(0, word(0xd1)), (1, B256::ZERO)])
-    );
+    assert_eq!(reads.delayed_count, DELAYED_ACCS.len() as u64);
+    assert_eq!(reads.batch_count, SEQUENCER_ACCS.len() as u64);
+    assert_eq!(reads.delayed_accs, accs_read_past_the_end(&DELAYED_ACCS));
     assert_eq!(
         reads.sequencer_accs,
-        BTreeMap::from([(0, word(0xa1)), (1, word(0xa2)), (2, B256::ZERO)])
+        accs_read_past_the_end(&SEQUENCER_ACCS)
     );
 }
 
@@ -218,9 +241,9 @@ async fn rejects_a_config_address_holding_no_contract() {
 /// A transport error names the URL, which can hold an API key.
 #[tokio::test]
 async fn redacts_a_parent_chain_failure() {
-    let (client, _provider) = provider("http://127.0.0.1:1/secret-key", TIMEOUT).await;
+    let (client, _provider) = provider(NONEXISTENT_RPC_URL, TIMEOUT).await;
 
-    let request = json!({ "blockHash": B256::repeat_byte(0x11), "melConfigAddress": MEL_CONFIG });
+    let request = json!({ "blockHash": fixture_header().hash, "melConfigAddress": MEL_CONFIG });
     let (code, message) = call_error(get_proof_data(&client, request).await);
 
     assert_eq!(code, INTERNAL_ERROR_CODE);
@@ -234,7 +257,7 @@ async fn gives_up_on_a_parent_chain_that_never_answers() {
     let url = format!("http://{}", silent.local_addr().unwrap());
     let (client, _provider) = provider(&url, Duration::from_millis(200)).await;
 
-    let request = json!({ "blockHash": B256::repeat_byte(0x11), "melConfigAddress": MEL_CONFIG });
+    let request = json!({ "blockHash": fixture_header().hash, "melConfigAddress": MEL_CONFIG });
     let (code, _) = call_error(get_proof_data(&client, request).await);
 
     assert_eq!(code, INTERNAL_ERROR_CODE);
