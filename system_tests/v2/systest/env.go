@@ -59,7 +59,7 @@ type Env struct {
 	// Spec holds the settings this run uses. Its ArbOSVersion and DBEngine are None
 	// unless the test, a flag, or a matrix cell sets them, and None means the default.
 	//
-	// Deprecated: Use ArbOSVersion, StateScheme, or ValidatorKind, which report defaults too.
+	// Deprecated: Use InitialArbOSVersion, StateScheme, or ValidatorKind, which report defaults too.
 	Spec Spec
 
 	goWG sync.WaitGroup
