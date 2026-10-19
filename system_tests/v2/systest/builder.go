@@ -33,6 +33,7 @@ type builder struct {
 	scenario Scenario
 
 	topology Topology
+	l3       bool
 	timeout  time.Duration // 0 = use the runner default
 
 	arbOS       containers.Option[uint64]
@@ -73,6 +74,7 @@ type builder struct {
 	chainConfigOverrides  []func(*params.ChainConfig)
 	rollupConfigOverrides []func(*rollupgen.Config)
 	followers             []followerSpec
+	l3Followers           []followerSpec
 	preBuilds             []preBuilder
 	coordinator           *coordinatorSpec
 }
@@ -110,6 +112,9 @@ func (b *builder) clone() *builder {
 	}
 	if len(b.followers) > 0 {
 		out.followers = append([]followerSpec{}, b.followers...)
+	}
+	if len(b.l3Followers) > 0 {
+		out.l3Followers = append([]followerSpec{}, b.l3Followers...)
 	}
 	if len(b.preBuilds) > 0 {
 		out.preBuilds = append([]preBuilder{}, b.preBuilds...)
@@ -165,6 +170,17 @@ func (b *builder) validate() {
 	}
 	if b.fastConfirm != FastConfirmOff && b.topology != TopologyStakingValidation {
 		panic("systest: fast confirmation requires WithStakingValidation")
+	}
+	if b.l3 && b.topology == TopologyL2Only {
+		panic("systest: WithL3 requires WithL1, WithMultiNode, or WithStakingValidation")
+	}
+	if len(b.l3Followers) > 0 && !b.l3 {
+		panic("systest: WithL3Follower requires WithL3")
+	}
+	for _, f := range b.l3Followers {
+		if f.validates || f.sequences || f.execClientOnly {
+			panic("systest: WithL3Follower takes only FollowerNodeConfig, FollowerExecConfig, and FollowerStackConfig")
+		}
 	}
 }
 
@@ -284,11 +300,16 @@ func (b *builder) mergeParams(sp scheduleParams) {
 
 // weight is the scheduler-slot cost: topology-derived, floored to weightMax
 // when the run validates (validation saturates cores) or has a second follower.
+// Each L3 node adds one step, up to weightMax.
 func (b *builder) weight() weight {
 	if b.validates() || len(b.followers) > 1 {
 		return weightMax
 	}
-	return specWeight(b.topology)
+	w := specWeight(b.topology)
+	if b.l3 {
+		w += weight(1 + len(b.l3Followers))
+	}
+	return min(w, weightMax)
 }
 
 func (b *builder) freeze(nameSuffix string) Spec {
@@ -304,6 +325,7 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		DBEngine:           b.dbEngine,
 		Category:           b.category,
 		Topology:           b.topology,
+		L3:                 b.l3,
 		Timeout:            b.timeout,
 		Exclusive:          b.exclusive || b.logCapture.IsSome(), // A capture can't tell a concurrent test's records from its own.
 		LogCapture:         b.logCapture,

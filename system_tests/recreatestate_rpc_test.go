@@ -132,7 +132,7 @@ func testSkippingSavingStateAndRecreatingAfterRestart(t *testing.T, cacheConfig 
 		}
 	}
 	// #nosec G115
-	for i := builtHead + 1; i <= builtHead+uint64(txCount); i += i % 10 {
+	for i := builtHead + 1; i <= builtHead+uint64(txCount); i += max(1, i%10) {
 		_, err = client.BalanceAt(ctx, GetTestAddressForAccountName(t, "User2"), new(big.Int).SetUint64(i))
 		if err != nil {
 			t.Log("skipBlocks:", skipBlocks, "skipGas:", skipGas)

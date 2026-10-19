@@ -18,7 +18,7 @@ Read [README.md](README.md) first for running and adding tests, and `go doc -all
 
 ## Waiting
 
-Never use `time.Sleep` or a hand-rolled retry loop to wait. Every wait stops when `env.Ctx` ends, at the scenario timeout or the first failure.
+Never wait with a timer or a hand-rolled retry loop. Under `system_tests/v2/`, `make lint` rejects `time.Sleep`, `time.After`, and the other timer calls `.golangci.yml` lists for forbidigo. Every wait below stops when `env.Ctx` ends, at the scenario timeout or the first failure.
 
 | Condition | Use |
 |---|---|
@@ -36,7 +36,12 @@ Never use `time.Sleep` or a hand-rolled retry loop to wait. Every wait stops whe
 | Concurrent workers | `env.Group()`, then `Wait()` |
 | A log line | `WithLogCapture(level)`, then `env.WaitForLog(pattern)` |
 
-`time.Sleep` is allowed only to assert that nothing happens over an interval, with a comment saying so. In harness code, build waits on `waitFor`, `defaultBackoff.until`, or `waitForNotified` in `wait.go`.
+A timer is allowed only in these cases, each with `//nolint:forbidigo // <why>` on its line:
+
+- Asserting that nothing happens over an interval.
+- A delay the test injects as its input, such as the jitter in `testRunSequencerParallelNonces` that interleaves concurrent senders. Never one that waits for something to happen.
+- In harness code and its unit tests, a bound or grace period, such as a deadline that fails a hung unit test.
+- In harness code, polling a condition that has no signal. Build harness waits on `waitFor`, `defaultBackoff.until`, or `waitForNotified` in `wait.go`.
 
 ## Conventions
 

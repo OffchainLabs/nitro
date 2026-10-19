@@ -218,7 +218,6 @@ pub struct TxCtx {
     pub sender: Address,
     pub effective_gas_price: u128,
     pub poster_fee: u128,
-    pub poster_balance_correction: u128,
     pub retryable_id: B256,
     pub redeemer: Address,
     pub tx_is_aliased: bool,
@@ -293,10 +292,6 @@ impl ArbPrecompileCtx {
 
     pub fn set_poster_fee(&self, fee: u128) {
         self.tx.lock().poster_fee = fee;
-    }
-
-    pub fn set_poster_balance_correction(&self, correction: u128) {
-        self.tx.lock().poster_balance_correction = correction;
     }
 
     pub fn set_retryable_id(&self, id: B256) {
