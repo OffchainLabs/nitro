@@ -664,16 +664,17 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	}
 }
 
-// PublishTransactionSync forwards Sync while this sequencer is inactive. The live sequencer leaves
-// it to geth's local wait; it serves it itself from NIT-6062.
-func (s *Sequencer) PublishTransactionSync(ctx context.Context, tx *types.Transaction, timeout time.Duration) (map[string]interface{}, bool, error) {
+// PublishTransactionWithReceipt forwards while this sequencer is on standby. The active sequencer
+// returns (nil, nil), leaving the tx to geth's local wait; it serves the receipt itself from NIT-6062.
+func (s *Sequencer) PublishTransactionWithReceipt(ctx context.Context, tx *types.Transaction, params arbitrum_types.RequestParams) (map[string]interface{}, error) {
 	if forwarder := s.getForwarder(); forwarder != nil {
-		receipt, _, err := forwarder.PublishTransactionSync(ctx, tx, timeout)
+		receipt, err := forwarder.PublishTransactionWithReceipt(ctx, tx, params)
+		// ErrNoSequencer: the forwarder was disabled before sending, so the tx was not sent.
 		if !errors.Is(err, ErrNoSequencer) {
-			return receipt, true, err
+			return receipt, err
 		}
 	}
-	return nil, false, nil
+	return nil, nil
 }
 
 func (s *Sequencer) PublishAuctionResolutionTransaction(ctx context.Context, tx *types.Transaction) error {

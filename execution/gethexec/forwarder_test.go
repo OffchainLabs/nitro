@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/arbitrum_types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -41,31 +42,31 @@ func TestTxForwarder_PublishTransaction_ReturnsErrorWhenContextEnds(t *testing.T
 	assertReturnsErrorWhenContextEnds(t, publishTransaction())
 }
 
-func TestTxForwarder_PublishTransactionSync_FailsOverToNextTarget(t *testing.T) {
-	assertFailsOverToNextTarget(t, publishTransactionSync())
+func TestTxForwarder_PublishTransactionWithReceipt_FailsOverToNextTarget(t *testing.T) {
+	assertFailsOverToNextTarget(t, publishTransactionWithReceipt())
 }
 
-func TestTxForwarder_PublishTransactionSync_ReturnsTargetRejectionWithoutFailover(t *testing.T) {
-	assertReturnsTargetRejectionWithoutFailover(t, publishTransactionSync())
+func TestTxForwarder_PublishTransactionWithReceipt_ReturnsTargetRejectionWithoutFailover(t *testing.T) {
+	assertReturnsTargetRejectionWithoutFailover(t, publishTransactionWithReceipt())
 }
 
-func TestTxForwarder_PublishTransactionSync_DoesNotLeakTargetWhenAllTargetsFail(t *testing.T) {
-	assertDoesNotLeakTargetWhenAllTargetsFail(t, publishTransactionSync())
+func TestTxForwarder_PublishTransactionWithReceipt_DoesNotLeakTargetWhenAllTargetsFail(t *testing.T) {
+	assertDoesNotLeakTargetWhenAllTargetsFail(t, publishTransactionWithReceipt())
 }
 
-func TestTxForwarder_PublishTransactionSync_ReturnsErrorWhenContextEnds(t *testing.T) {
-	assertReturnsErrorWhenContextEnds(t, publishTransactionSync())
+func TestTxForwarder_PublishTransactionWithReceipt_ReturnsErrorWhenContextEnds(t *testing.T) {
+	assertReturnsErrorWhenContextEnds(t, publishTransactionWithReceipt())
 }
 
-func TestTxForwarder_PublishTransactionSync_RelaysTargetReceipt(t *testing.T) {
+func TestTxForwarder_PublishTransactionWithReceipt_RelaysTargetReceipt(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	target := newSequencerStub(t, sequencerReturnsReceipt)
 	forwarder := newTestForwarder(t, ctx, target.URL())
 
-	receipt, served, err := forwarder.PublishTransactionSync(ctx, testTransaction(), time.Second)
-	if err != nil || !served {
-		t.Fatalf("got served %v, err %v; want the target's receipt", served, err)
+	receipt, err := forwarder.PublishTransactionWithReceipt(ctx, testTransaction(), testRequestParams)
+	if err != nil {
+		t.Fatal(err)
 	}
 	got, err := json.Marshal(receipt)
 	if err != nil {
@@ -76,7 +77,7 @@ func TestTxForwarder_PublishTransactionSync_RelaysTargetReceipt(t *testing.T) {
 	}
 }
 
-func TestTxForwarder_PublishTransactionSync_RelaysTargetErrorCodeAndData(t *testing.T) {
+func TestTxForwarder_PublishTransactionWithReceipt_RelaysTargetErrorCodeAndData(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	const txHash = "0x0000000000000000000000000000000000000000000000000000000000000001"
@@ -85,7 +86,7 @@ func TestTxForwarder_PublishTransactionSync_RelaysTargetErrorCodeAndData(t *test
 	})
 	forwarder := newTestForwarder(t, ctx, target.URL())
 
-	_, _, err := forwarder.PublishTransactionSync(ctx, testTransaction(), time.Second)
+	_, err := forwarder.PublishTransactionWithReceipt(ctx, testTransaction(), testRequestParams)
 	var rpcErr rpc.Error
 	var dataErr rpc.DataError
 	if !errors.As(err, &rpcErr) || rpcErr.ErrorCode() != 4 || !errors.As(err, &dataErr) || dataErr.ErrorData() != txHash {
@@ -93,66 +94,46 @@ func TestTxForwarder_PublishTransactionSync_RelaysTargetErrorCodeAndData(t *test
 	}
 }
 
-func TestArbInterface_PublishTransactionSync_ServesOnlyWhenForwardingSyncCalls(t *testing.T) {
-	for _, forwardSyncCalls := range []bool{false, true} {
-		t.Run(fmt.Sprint("forward-sync-calls=", forwardSyncCalls), func(t *testing.T) {
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			target := newSequencerStub(t, sequencerReturnsReceipt)
-			forwarder := newTestForwarder(t, ctx, target.URL())
-			arbInterface, err := NewArbInterface(nil, forwarder, forwardSyncCalls)
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			receipt, served, err := arbInterface.PublishTransactionSync(ctx, testTransaction(), time.Second)
-			if err != nil || served != forwardSyncCalls || (receipt != nil) != forwardSyncCalls {
-				t.Fatalf("got receipt %v, served %v, err %v; want served %v", receipt, served, err, forwardSyncCalls)
-			}
-			wantCalls := 0
-			if forwardSyncCalls {
-				wantCalls = 1
-			}
-			if got := len(target.calls()); got != wantCalls {
-				t.Fatalf("target received %d calls, want %d", got, wantCalls)
-			}
-		})
-	}
-}
-
-func TestArbInterface_PublishTransactionSync_SkipsPrecheckWhenNotForwardingSyncCalls(t *testing.T) {
-	// No blockchain: a precheck would panic, so this shows none runs.
-	arbInterface, err := NewArbInterface(nil, NewTxPreChecker(NewTxDropper(), nil, nil, nil), false)
+func TestArbInterface_PublishTransactionWithReceipt_RelaysPublisherReceipt(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	target := newSequencerStub(t, sequencerReturnsReceipt)
+	arbInterface, err := NewArbInterface(nil, newTestForwarder(t, ctx, target.URL()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, served, err := arbInterface.PublishTransactionSync(context.Background(), testTransaction(), time.Second); served || err != nil {
-		t.Fatalf("got served %v, err %v; want the call left to the default handler", served, err)
+
+	receipt, err := arbInterface.PublishTransactionWithReceipt(ctx, testTransaction(), testRequestParams)
+	if err != nil || receipt == nil {
+		t.Fatalf("got receipt %v, err %v; want the target's receipt", receipt, err)
+	}
+	if got := target.calls(); len(got) != 1 || got[0] != "eth_sendRawTransactionSync" {
+		t.Fatalf("target received %v, want one eth_sendRawTransactionSync", got)
 	}
 }
 
-func TestTxDropper_PublishTransactionSync_ServesItsError(t *testing.T) {
-	if _, served, err := NewTxDropper().PublishTransactionSync(context.Background(), testTransaction(), time.Second); !served || !errors.Is(err, txDropperErr) {
-		t.Fatalf("got served %v, err %v; want txDropperErr served", served, err)
+func TestTxDropper_PublishTransactionWithReceipt_ReturnsItsError(t *testing.T) {
+	if receipt, err := NewTxDropper().PublishTransactionWithReceipt(context.Background(), testTransaction(), testRequestParams); receipt != nil || !errors.Is(err, txDropperErr) {
+		t.Fatalf("got receipt %v, err %v; want txDropperErr", receipt, err)
 	}
 }
 
-func TestSequencer_PublishTransactionSync_RelaysActiveSequencerReceiptWhileInactive(t *testing.T) {
+func TestSequencer_PublishTransactionWithReceipt_RelaysActiveSequencerReceiptOnStandby(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	target := newSequencerStub(t, sequencerReturnsReceipt)
 	sequencer := &Sequencer{forwarder: newTestForwarder(t, ctx, target.URL())}
 
-	receipt, served, err := sequencer.PublishTransactionSync(ctx, testTransaction(), time.Second)
-	if err != nil || !served {
-		t.Fatalf("got served %v, err %v; want the active sequencer's receipt", served, err)
+	receipt, err := sequencer.PublishTransactionWithReceipt(ctx, testTransaction(), testRequestParams)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if got, err := json.Marshal(receipt); err != nil || string(got) != testReceiptJSON {
 		t.Fatalf("relayed %s (%v), want %s", got, err, testReceiptJSON)
 	}
 }
 
-func TestSequencer_PublishTransactionSync_LeavesCallToGethWhenForwarderStops(t *testing.T) {
+func TestSequencer_PublishTransactionWithReceipt_LeavesTxToGethWhenForwarderStops(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	target := newSequencerStub(t, sequencerReturnsReceipt)
@@ -160,17 +141,17 @@ func TestSequencer_PublishTransactionSync_LeavesCallToGethWhenForwarderStops(t *
 	forwarder.Disable() // as when this sequencer has just become active
 	sequencer := &Sequencer{forwarder: forwarder}
 
-	if _, served, err := sequencer.PublishTransactionSync(ctx, testTransaction(), time.Second); served || err != nil {
-		t.Fatalf("got served %v, err %v; want the call left to the default handler", served, err)
+	if receipt, err := sequencer.PublishTransactionWithReceipt(ctx, testTransaction(), testRequestParams); receipt != nil || err != nil {
+		t.Fatalf("got receipt %v, err %v; want (nil, nil) so geth submits the tx", receipt, err)
 	}
 	if got := target.calls(); len(got) != 0 {
 		t.Fatalf("disabled forwarder reached the target: %v", got)
 	}
 }
 
-func TestSequencer_PublishTransactionSync_LeavesActiveSequencerToTheLocalWait(t *testing.T) {
-	if _, served, err := (&Sequencer{}).PublishTransactionSync(context.Background(), testTransaction(), time.Second); served || err != nil {
-		t.Fatalf("got served %v, err %v; want the call left to the default handler", served, err)
+func TestSequencer_PublishTransactionWithReceipt_LeavesTxToGethWhenActive(t *testing.T) {
+	if receipt, err := (&Sequencer{}).PublishTransactionWithReceipt(context.Background(), testTransaction(), testRequestParams); receipt != nil || err != nil {
+		t.Fatalf("got receipt %v, err %v; want (nil, nil) so geth submits the tx", receipt, err)
 	}
 }
 
@@ -544,13 +525,13 @@ func publishTransaction() publishOp {
 	}
 }
 
-func publishTransactionSync() publishOp {
+func publishTransactionWithReceipt() publishOp {
 	return publishOp{
 		rpcMethod:  "eth_sendRawTransactionSync",
 		accepts:    sequencerReturnsReceipt,
 		rejections: []string{"nonce too low", "replacement transaction underpriced", "intrinsic gas too low"},
 		publish: func(ctx context.Context, forwarder *TxForwarder) error {
-			_, _, err := forwarder.PublishTransactionSync(ctx, testTransaction(), 100*time.Millisecond)
+			_, err := forwarder.PublishTransactionWithReceipt(ctx, testTransaction(), arbitrum_types.RequestParams{Timeout: 100 * time.Millisecond})
 			return err
 		},
 	}
@@ -658,6 +639,8 @@ func (s *sequencerStub) calls() []string {
 func sequencerAccepts(id json.RawMessage) string {
 	return fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":"0x%064x"}`, id, 1)
 }
+
+var testRequestParams = arbitrum_types.RequestParams{Timeout: time.Second}
 
 const testReceiptJSON = `{"blockHash":"0x01","logs":[],"status":"0x1"}`
 

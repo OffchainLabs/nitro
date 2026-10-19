@@ -36,7 +36,6 @@ type ForwarderConfig struct {
 	RedisUrl              string        `koanf:"redis-url"`
 	UpdateInterval        time.Duration `koanf:"update-interval"`
 	RetryInterval         time.Duration `koanf:"retry-interval"`
-	ForwardSyncCalls      bool          `koanf:"forward-sync-calls"`
 }
 
 var DefaultNodeForwarderConfig = ForwarderConfig{
@@ -46,7 +45,6 @@ var DefaultNodeForwarderConfig = ForwarderConfig{
 	RedisUrl:              "",
 	UpdateInterval:        time.Second,
 	RetryInterval:         100 * time.Millisecond,
-	ForwardSyncCalls:      false,
 }
 
 var DefaultSequencerForwarderConfig = ForwarderConfig{
@@ -56,17 +54,14 @@ var DefaultSequencerForwarderConfig = ForwarderConfig{
 	RedisUrl:              "",
 	UpdateInterval:        time.Second,
 	RetryInterval:         100 * time.Millisecond,
-	ForwardSyncCalls:      false,
 }
 
 func AddOptionsForNodeForwarderConfig(prefix string, f *pflag.FlagSet) {
 	AddOptionsForForwarderConfigImpl(prefix, &DefaultNodeForwarderConfig, f)
-	f.Bool(prefix+".forward-sync-calls", DefaultNodeForwarderConfig.ForwardSyncCalls, "forward eth_sendRawTransactionSync to the sequencer and relay its reply, instead of forwarding a plain send and waiting for the block locally")
 }
 
 func AddOptionsForSequencerForwarderConfig(prefix string, f *pflag.FlagSet) {
 	AddOptionsForForwarderConfigImpl(prefix, &DefaultSequencerForwarderConfig, f)
-	f.Bool(prefix+".forward-sync-calls", DefaultSequencerForwarderConfig.ForwardSyncCalls, "an inactive sequencer forwards eth_sendRawTransactionSync to the active one and relays its reply, instead of forwarding a plain send and waiting for the block locally")
 }
 
 func AddOptionsForForwarderConfigImpl(prefix string, defaultConfig *ForwarderConfig, f *pflag.FlagSet) {
@@ -153,15 +148,15 @@ func (f *TxForwarder) PublishTransaction(inctx context.Context, tx *types.Transa
 	return errors.New("failed to publish transaction to any of the forwarding targets")
 }
 
-// PublishTransactionSync sends eth_sendRawTransactionSync to the forwarding target and relays
-// its reply, receipt or error, unchanged.
-func (f *TxForwarder) PublishTransactionSync(inctx context.Context, tx *types.Transaction, timeout time.Duration) (map[string]interface{}, bool, error) {
+// PublishTransactionWithReceipt sends eth_sendRawTransactionSync to the forwarding target and
+// relays its reply, receipt or error, unchanged.
+func (f *TxForwarder) PublishTransactionWithReceipt(inctx context.Context, tx *types.Transaction, params arbitrum_types.RequestParams) (map[string]interface{}, error) {
 	if !f.enabled.Load() {
-		return nil, true, ErrNoSequencer
+		return nil, ErrNoSequencer
 	}
 	rawTx, err := tx.MarshalBinary()
 	if err != nil {
-		return nil, true, err
+		return nil, err
 	}
 	// Like PublishTransaction, ignore the caller's context: once the target has the tx it may
 	// sequence it. The target gets the whole Sync wait on top of the connection timeout, so its
@@ -170,10 +165,10 @@ func (f *TxForwarder) PublishTransactionSync(inctx context.Context, tx *types.Tr
 	defer cancelFunc()
 	if f.timeout != 0 {
 		var cancelTimeout context.CancelFunc
-		ctx, cancelTimeout = context.WithTimeout(ctx, f.timeout+timeout)
+		ctx, cancelTimeout = context.WithTimeout(ctx, f.timeout+params.Timeout)
 		defer cancelTimeout()
 	}
-	timeoutMs := uint64(timeout.Milliseconds()) // #nosec G115 -- geth resolves a positive timeout
+	timeoutMs := uint64(params.Timeout.Milliseconds()) // #nosec G115 -- geth resolves a positive timeout
 	for pos, rpcClient := range f.rpcClients {
 		var reply map[string]json.RawMessage
 		err := rpcClient.CallContext(ctx, &reply, "eth_sendRawTransactionSync", hexutil.Bytes(rawTx), timeoutMs)
@@ -182,16 +177,16 @@ func (f *TxForwarder) PublishTransactionSync(inctx context.Context, tx *types.Tr
 			for k, v := range reply {
 				receipt[k] = v
 			}
-			return receipt, true, nil
+			return receipt, nil
 		}
 		if returnErr := terminalError(ctx, err); returnErr != nil {
 			log.Warn("error forwarding sync transaction, returning error to client without trying other targets", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err, "returning", returnErr)
-			return nil, true, returnErr
+			return nil, returnErr
 		}
 		log.Warn("error forwarding sync transaction, trying next target if available", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err)
 	}
 	log.Error("Failed to publish sync transaction to any of the forwarding targets", "numTargets", len(f.rpcClients))
-	return nil, true, errors.New("failed to publish transaction to any of the forwarding targets")
+	return nil, errors.New("failed to publish transaction to any of the forwarding targets")
 }
 
 func (f *TxForwarder) PublishExpressLaneTransaction(inctx context.Context, msg *timeboost.ExpressLaneSubmission) error {
@@ -373,8 +368,8 @@ func (f *TxDropper) PublishAuctionResolutionTransaction(ctx context.Context, tx 
 	return txDropperErr
 }
 
-func (f *TxDropper) PublishTransactionSync(ctx context.Context, tx *types.Transaction, timeout time.Duration) (map[string]interface{}, bool, error) {
-	return nil, true, txDropperErr
+func (f *TxDropper) PublishTransactionWithReceipt(ctx context.Context, tx *types.Transaction, params arbitrum_types.RequestParams) (map[string]interface{}, error) {
+	return nil, txDropperErr
 }
 
 func (f *TxDropper) CheckHealth(ctx context.Context) error {
@@ -420,12 +415,12 @@ func (f *RedisTxForwarder) PublishTransaction(ctx context.Context, tx *types.Tra
 	return forwarder.PublishTransaction(ctx, tx, options)
 }
 
-func (f *RedisTxForwarder) PublishTransactionSync(ctx context.Context, tx *types.Transaction, timeout time.Duration) (map[string]interface{}, bool, error) {
+func (f *RedisTxForwarder) PublishTransactionWithReceipt(ctx context.Context, tx *types.Transaction, params arbitrum_types.RequestParams) (map[string]interface{}, error) {
 	forwarder := f.getForwarder()
 	if forwarder == nil {
-		return nil, true, ErrNoSequencer
+		return nil, ErrNoSequencer
 	}
-	return forwarder.PublishTransactionSync(ctx, tx, timeout)
+	return forwarder.PublishTransactionWithReceipt(ctx, tx, params)
 }
 
 func (f *RedisTxForwarder) PublishExpressLaneTransaction(ctx context.Context, msg *timeboost.ExpressLaneSubmission) error {

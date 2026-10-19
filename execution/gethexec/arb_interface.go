@@ -5,7 +5,6 @@ package gethexec
 
 import (
 	"context"
-	"time"
 
 	"github.com/ethereum/go-ethereum/arbitrum"
 	"github.com/ethereum/go-ethereum/arbitrum_types"
@@ -18,9 +17,9 @@ import (
 type TransactionPublisher interface {
 	PublishAuctionResolutionTransaction(ctx context.Context, tx *types.Transaction) error
 	PublishExpressLaneTransaction(ctx context.Context, msg *timeboost.ExpressLaneSubmission) error
-	// PublishTransactionSync answers eth_sendRawTransactionSync. When served is false, geth submits
-	// the tx and waits for the block locally.
-	PublishTransactionSync(ctx context.Context, tx *types.Transaction, timeout time.Duration) (receipt map[string]interface{}, served bool, err error)
+	// PublishTransactionWithReceipt publishes tx and returns its receipt. (nil, nil) means not
+	// handled, and geth submits the tx itself, so it must never be returned once tx was sent.
+	PublishTransactionWithReceipt(ctx context.Context, tx *types.Transaction, params arbitrum_types.RequestParams) (map[string]interface{}, error)
 	PublishTransaction(ctx context.Context, tx *types.Transaction, options *arbitrum_types.ConditionalOptions) error
 	CheckHealth(ctx context.Context) error
 	Initialize(context.Context) error
@@ -30,17 +29,15 @@ type TransactionPublisher interface {
 }
 
 type ArbInterface struct {
-	blockchain       *core.BlockChain
-	node             *ExecutionNode
-	txPublisher      TransactionPublisher
-	forwardSyncCalls bool
+	blockchain  *core.BlockChain
+	node        *ExecutionNode
+	txPublisher TransactionPublisher
 }
 
-func NewArbInterface(blockchain *core.BlockChain, txPublisher TransactionPublisher, forwardSyncCalls bool) (*ArbInterface, error) {
+func NewArbInterface(blockchain *core.BlockChain, txPublisher TransactionPublisher) (*ArbInterface, error) {
 	return &ArbInterface{
-		blockchain:       blockchain,
-		txPublisher:      txPublisher,
-		forwardSyncCalls: forwardSyncCalls,
+		blockchain:  blockchain,
+		txPublisher: txPublisher,
 	}, nil
 }
 
@@ -52,15 +49,12 @@ func (a *ArbInterface) PublishTransaction(ctx context.Context, tx *types.Transac
 	return a.txPublisher.PublishTransaction(ctx, tx, options)
 }
 
-var _ arbitrum.SyncTxPublisher = (*ArbInterface)(nil)
+var _ arbitrum.ArbInterface = (*ArbInterface)(nil)
 
-// PublishTransactionSync implements arbitrum.SyncTxPublisher. Without forward-sync-calls it
-// leaves the call to geth's local wait before any precheck runs.
-func (a *ArbInterface) PublishTransactionSync(ctx context.Context, tx *types.Transaction, timeout time.Duration) (map[string]interface{}, bool, error) {
-	if !a.forwardSyncCalls {
-		return nil, false, nil
-	}
-	return a.txPublisher.PublishTransactionSync(ctx, tx, timeout)
+// PublishTransactionWithReceipt implements arbitrum.ArbInterface; geth calls it only with
+// tx-sync-via-publisher on.
+func (a *ArbInterface) PublishTransactionWithReceipt(ctx context.Context, tx *types.Transaction, params arbitrum_types.RequestParams) (map[string]interface{}, error) {
+	return a.txPublisher.PublishTransactionWithReceipt(ctx, tx, params)
 }
 
 func (a *ArbInterface) PublishExpressLaneTransaction(ctx context.Context, msg *timeboost.JsonExpressLaneSubmission) error {

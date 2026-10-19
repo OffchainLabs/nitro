@@ -255,12 +255,12 @@ func (c *TxPreChecker) PublishTransaction(ctx context.Context, tx *types.Transac
 	return c.TransactionPublisher.PublishTransaction(ctx, tx, options)
 }
 
-// PublishTransactionSync prechecks the tx as PublishTransaction does and hands the Sync call on.
-func (c *TxPreChecker) PublishTransactionSync(ctx context.Context, tx *types.Transaction, timeout time.Duration) (map[string]interface{}, bool, error) {
+// PublishTransactionWithReceipt prechecks the tx as PublishTransaction does and hands it on.
+func (c *TxPreChecker) PublishTransactionWithReceipt(ctx context.Context, tx *types.Transaction, params arbitrum_types.RequestParams) (map[string]interface{}, error) {
 	if err := c.precheck(ctx, tx, nil); err != nil {
-		return nil, true, err
+		return nil, err
 	}
-	return c.TransactionPublisher.PublishTransactionSync(ctx, tx, timeout)
+	return c.TransactionPublisher.PublishTransactionWithReceipt(ctx, tx, params)
 }
 
 func (c *TxPreChecker) precheck(ctx context.Context, tx *types.Transaction, options *arbitrum_types.ConditionalOptions) error {

@@ -1,6 +1,5 @@
 ### Added
-- Forwarders can pass eth_sendRawTransactionSync to the sequencer instead of waiting locally
+- Forwarders and standby sequencers can relay eth_sendRawTransactionSync to the active sequencer
 
 ### Configuration
-- Add `execution.forwarder.forward-sync-calls` (default false) to enable that routing
-- Add `execution.sequencer.forwarder.forward-sync-calls` (default false) for inactive sequencers
+- Add `execution.rpc.tx-sync-via-publisher` (default false) to enable that routing
