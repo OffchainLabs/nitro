@@ -20,7 +20,7 @@ use jsonrpsee::{
     server::{Server, ServerHandle},
     types::{
         ErrorObject, ErrorObjectOwned,
-        error::{INTERNAL_ERROR_CODE, INVALID_PARAMS_CODE},
+        error::{INTERNAL_ERROR_CODE, INVALID_PARAMS_CODE, METHOD_NOT_FOUND_CODE},
     },
 };
 use mel_chain_storage::{
@@ -97,7 +97,7 @@ async fn provider(parent_chain_url: &str, timeout: Duration) -> (HttpClient, Ser
 
 async fn get_proof_data(client: &HttpClient, request: Value) -> Result<Value, Error> {
     client
-        .request("mel_getProofData", rpc_params![request])
+        .request("mel_getProofDataV1", rpc_params![request])
         .await
 }
 
@@ -134,7 +134,6 @@ async fn serves_what_a_replay_reads_the_accumulators_from() {
     let response = get_proof_data(
         &client,
         json!({
-            "version": 1,
             "blockHash": parent_chain.block_hash,
             "melConfigAddress": MEL_CONFIG,
             "delayedIndices": accumulators.delayed,
@@ -165,40 +164,19 @@ async fn serves_what_a_replay_reads_the_accumulators_from() {
     );
 }
 
+/// The version is in the method name, so a version this provider lacks is no
+/// method, not a bad parameter.
 #[tokio::test]
-async fn lists_the_supported_schema_versions() {
+async fn a_version_the_provider_lacks_is_method_not_found() {
     let parent_chain = parent_chain().await;
     let (client, _provider) = provider(&parent_chain.url, TIMEOUT).await;
 
-    let versions: Vec<u64> = client
-        .request("mel_getSupportedSchemaVersions", rpc_params![])
-        .await
-        .unwrap();
+    let request = json!({ "blockHash": parent_chain.block_hash, "melConfigAddress": MEL_CONFIG });
+    let result: Result<Value, Error> = client
+        .request("mel_getProofDataV2", rpc_params![request])
+        .await;
 
-    assert_eq!(versions, [1]);
-}
-
-/// Go's client turns the message back into its sentinel, so it must stay verbatim.
-#[tokio::test]
-async fn rejects_an_unsupported_schema_version() {
-    let parent_chain = parent_chain().await;
-    let (client, _provider) = provider(&parent_chain.url, TIMEOUT).await;
-
-    for version in [0, 2] {
-        let request = json!({
-            "version": version,
-            "blockHash": parent_chain.block_hash,
-            "melConfigAddress": MEL_CONFIG,
-        });
-
-        assert_eq!(
-            call_error(get_proof_data(&client, request).await),
-            (
-                INVALID_PARAMS_CODE,
-                format!("unsupported proof data schema version {version}, supported: [1]")
-            )
-        );
-    }
+    assert_eq!(call_error(result).0, METHOD_NOT_FOUND_CODE);
 }
 
 #[tokio::test]
@@ -207,7 +185,7 @@ async fn reports_a_block_the_parent_chain_lacks() {
     let (client, _provider) = provider(&parent_chain.url, TIMEOUT).await;
     let unknown = B256::repeat_byte(0x99);
 
-    let request = json!({ "version": 1, "blockHash": unknown, "melConfigAddress": MEL_CONFIG });
+    let request = json!({ "blockHash": unknown, "melConfigAddress": MEL_CONFIG });
 
     assert_eq!(
         call_error(get_proof_data(&client, request).await),
@@ -223,7 +201,7 @@ async fn reports_a_block_the_parent_chain_lacks() {
 async fn redacts_a_parent_chain_failure() {
     let (client, _provider) = provider("http://127.0.0.1:1/secret-key", TIMEOUT).await;
 
-    let request = json!({ "version": 1, "blockHash": B256::repeat_byte(0x11), "melConfigAddress": MEL_CONFIG });
+    let request = json!({ "blockHash": B256::repeat_byte(0x11), "melConfigAddress": MEL_CONFIG });
     let (code, message) = call_error(get_proof_data(&client, request).await);
 
     assert_eq!(code, INTERNAL_ERROR_CODE);
@@ -237,7 +215,7 @@ async fn gives_up_on_a_parent_chain_that_never_answers() {
     let url = format!("http://{}", silent.local_addr().unwrap());
     let (client, _provider) = provider(&url, Duration::from_millis(200)).await;
 
-    let request = json!({ "version": 1, "blockHash": B256::repeat_byte(0x11), "melConfigAddress": MEL_CONFIG });
+    let request = json!({ "blockHash": B256::repeat_byte(0x11), "melConfigAddress": MEL_CONFIG });
     let (code, _) = call_error(get_proof_data(&client, request).await);
 
     assert_eq!(code, INTERNAL_ERROR_CODE);

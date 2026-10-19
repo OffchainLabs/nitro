@@ -5,8 +5,6 @@ package mel
 
 import (
 	"context"
-	"errors"
-	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/node"
@@ -16,15 +14,9 @@ import (
 	"github.com/offchainlabs/nitro/util/stopwaiter"
 )
 
-// ProofDataSchemaVersion is the getProofData request schema this client writes.
-const ProofDataSchemaVersion uint64 = 1
-
-var ErrUnsupportedSchemaVersion = errors.New("unsupported proof data schema version")
-
 // ProofDataRequest names the accumulators to read off the Bridge the MEL config names, and the
 // parent chain block to read them at.
 type ProofDataRequest struct {
-	Version          uint64         `json:"version"`
 	BlockHash        common.Hash    `json:"blockHash"`
 	MelConfigAddress common.Address `json:"melConfigAddress"`
 	DelayedIndices   []uint64       `json:"delayedIndices"`
@@ -54,30 +46,14 @@ func (c *Client) StopAndWait() {
 	c.client.Close()
 }
 
-// SupportedSchemaVersions lists the getProofData request schemas the provider accepts.
-func (c *Client) SupportedSchemaVersions(ctx context.Context) ([]uint64, error) {
-	var versions []uint64
-	if err := c.client.CallContext(ctx, &versions, RPCNamespace+"_getSupportedSchemaVersions"); err != nil {
-		return nil, convertError(err)
-	}
-	return versions, nil
-}
-
-// GetProofData fetches the preimages a replay needs to read req's accumulators, keyed by type
-// and hash as DA providers key theirs.
-func (c *Client) GetProofData(ctx context.Context, req ProofDataRequest) (daprovider.PreimagesMap, error) {
+// GetProofDataV1 fetches the preimages a replay needs to read req's accumulators, keyed by type
+// and hash as DA providers key theirs. The version is in the method name, as in the Engine API:
+// a provider without it answers "method not found", and a later MEL version adds GetProofDataV2
+// with its own request type.
+func (c *Client) GetProofDataV1(ctx context.Context, req ProofDataRequest) (daprovider.PreimagesMap, error) {
 	var result daprovider.PreimagesResult
-	if err := c.client.CallContext(ctx, &result, RPCNamespace+"_getProofData", req); err != nil {
-		return nil, convertError(err)
+	if err := c.client.CallContext(ctx, &result, RPCNamespace+"_getProofDataV1", req); err != nil {
+		return nil, err
 	}
 	return result.Preimages, nil
-}
-
-// convertError rebuilds the sentinels consumers branch on, since JSON-RPC flattens errors to
-// strings. Mirrors execution/rpcclient.convertError.
-func convertError(err error) error {
-	if strings.Contains(err.Error(), ErrUnsupportedSchemaVersion.Error()) {
-		return ErrUnsupportedSchemaVersion
-	}
-	return err
 }

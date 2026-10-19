@@ -38,16 +38,13 @@ pub async fn serve(
     Ok((addr, server.start(handler.into_rpc())))
 }
 
-/// The request schemas `getProofData` accepts. MEL1 extends the list.
-pub const SUPPORTED_SCHEMA_VERSIONS: [u64; 1] = [1];
-
-/// `getProofData`'s request: which accumulators to read, off the Bridge the MEL
-/// config names, at which parent chain block. Go encodes a nil index list as `null`.
+/// `getProofDataV1`'s request: which accumulators to read, off the Bridge the
+/// MEL config names, at which parent chain block. Go encodes a nil index list
+/// as `null`.
 #[serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProofDataRequest {
-    pub version: u64,
     pub block_hash: B256,
     pub mel_config_address: Address,
     /// Indices into `delayedInboxAccs`.
@@ -60,7 +57,7 @@ pub struct ProofDataRequest {
     pub batch_indices: Vec<u64>,
 }
 
-/// `getProofData`'s response, shaped as Go's `daprovider.PreimagesResult`.
+/// `getProofDataV1`'s response, shaped as Go's `daprovider.PreimagesResult`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct ProofData {
@@ -68,15 +65,14 @@ pub struct ProofData {
     pub preimages: Preimages,
 }
 
+/// The version is in the method name, as in the Engine API: each version has
+/// its own exact request type, and a provider without one answers `-32601`.
+/// A later MEL version adds `getProofDataV2` here.
 #[rpc(server, namespace = "mel")]
 pub trait MelApi {
-    /// The request schemas `getProofData` accepts.
-    #[method(name = "getSupportedSchemaVersions")]
-    async fn get_supported_schema_versions(&self) -> RpcResult<Vec<u64>>;
-
     /// The preimages a replay needs to read the requested accumulators.
-    #[method(name = "getProofData")]
-    async fn get_proof_data(&self, request: ProofDataRequest) -> RpcResult<ProofData>;
+    #[method(name = "getProofDataV1")]
+    async fn get_proof_data_v1(&self, request: ProofDataRequest) -> RpcResult<ProofData>;
 }
 
 /// Serves `mel_*` by recording from the parent chain, giving up
@@ -98,21 +94,7 @@ impl<P> MelApiHandler<P> {
 
 #[async_trait::async_trait]
 impl<P: ParentChainProofReader + 'static> MelApiServer for MelApiHandler<P> {
-    async fn get_supported_schema_versions(&self) -> RpcResult<Vec<u64>> {
-        Ok(SUPPORTED_SCHEMA_VERSIONS.to_vec())
-    }
-
-    async fn get_proof_data(&self, request: ProofDataRequest) -> RpcResult<ProofData> {
-        if !SUPPORTED_SCHEMA_VERSIONS.contains(&request.version) {
-            return Err(ErrorObject::owned(
-                INVALID_PARAMS_CODE,
-                format!(
-                    "unsupported proof data schema version {}, supported: {SUPPORTED_SCHEMA_VERSIONS:?}",
-                    request.version
-                ),
-                None::<()>,
-            ));
-        }
+    async fn get_proof_data_v1(&self, request: ProofDataRequest) -> RpcResult<ProofData> {
         let accumulators = AccumulatorRequest {
             delayed: &request.delayed_indices,
             sequencer: &request.batch_indices,
@@ -173,7 +155,7 @@ mod tests {
     use super::*;
 
     // Pinned in nitro's `arbnode/mel` client tests too, so both sides agree on the shape.
-    const REQUEST_JSON: &str = r#"{"version":1,"blockHash":"0x1111111111111111111111111111111111111111111111111111111111111111","melConfigAddress":"0xcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcf","delayedIndices":[0,2],"batchIndices":[1]}"#;
+    const REQUEST_JSON: &str = r#"{"blockHash":"0x1111111111111111111111111111111111111111111111111111111111111111","melConfigAddress":"0xcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcf","delayedIndices":[0,2],"batchIndices":[1]}"#;
     const PROOF_DATA_JSON: &str = r#"{"Preimages":{"0":{"0x2222222222222222222222222222222222222222222222222222222222222222":"3q2+7w==","0x3333333333333333333333333333333333333333333333333333333333333333":""},"1":{"0x4444444444444444444444444444444444444444444444444444444444444444":"AQID"}}}"#;
 
     #[test]
@@ -183,7 +165,6 @@ mod tests {
         assert_eq!(
             request,
             ProofDataRequest {
-                version: 1,
                 block_hash: B256::repeat_byte(0x11),
                 mel_config_address: Address::repeat_byte(0xcf),
                 delayed_indices: vec![0, 2],

@@ -26,14 +26,13 @@ import (
 
 // Pinned in nitro-reth's mel-provider tests too, so both sides agree on the bytes.
 const (
-	requestJSON   = `{"version":1,"blockHash":"0x1111111111111111111111111111111111111111111111111111111111111111","melConfigAddress":"0xcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcf","delayedIndices":[0,2],"batchIndices":[1]}`
+	requestJSON   = `{"blockHash":"0x1111111111111111111111111111111111111111111111111111111111111111","melConfigAddress":"0xcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcf","delayedIndices":[0,2],"batchIndices":[1]}`
 	proofDataJSON = `{"Preimages":{"0":{"0x2222222222222222222222222222222222222222222222222222222222222222":"3q2+7w==","0x3333333333333333333333333333333333333333333333333333333333333333":""},"1":{"0x4444444444444444444444444444444444444444444444444444444444444444":"AQID"}}}`
 )
 
 // The request and preimages the pinned JSON holds.
 var (
 	pinnedRequest = mel.ProofDataRequest{
-		Version:          mel.ProofDataSchemaVersion,
 		BlockHash:        common.HexToHash("0x1111111111111111111111111111111111111111111111111111111111111111"),
 		MelConfigAddress: common.HexToAddress("0xcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcf"),
 		DelayedIndices:   []uint64{0, 2},
@@ -61,16 +60,19 @@ func newQueryServer(preimages daprovider.PreimagesMap, err error) *queryServer {
 	return &queryServer{preimages: preimages, err: err, requests: make(chan mel.ProofDataRequest, 1)}
 }
 
-func (s *queryServer) GetSupportedSchemaVersions(ctx context.Context) ([]uint64, error) {
-	return []uint64{mel.ProofDataSchemaVersion}, s.err
-}
-
-func (s *queryServer) GetProofData(ctx context.Context, req mel.ProofDataRequest) (*daprovider.PreimagesResult, error) {
+func (s *queryServer) GetProofDataV1(ctx context.Context, req mel.ProofDataRequest) (*daprovider.PreimagesResult, error) {
 	s.requests <- req
 	if s.err != nil {
 		return nil, s.err
 	}
 	return &daprovider.PreimagesResult{Preimages: s.preimages}, nil
+}
+
+// otherVersionServer serves only a version this client does not speak.
+type otherVersionServer struct{}
+
+func (otherVersionServer) GetProofDataV2(ctx context.Context, req mel.ProofDataRequest) (*daprovider.PreimagesResult, error) {
+	return &daprovider.PreimagesResult{}, nil
 }
 
 // startRPC registers namespace->service pairs on an in-process HTTP RPC server and returns its URL.
@@ -85,9 +87,9 @@ func startRPC(t *testing.T, services map[string]interface{}) string {
 	return ts.URL
 }
 
-func startServer(t *testing.T, srv *queryServer) string {
+func startServer(t *testing.T, service interface{}) string {
 	t.Helper()
-	return startRPC(t, map[string]interface{}{mel.RPCNamespace: srv})
+	return startRPC(t, map[string]interface{}{mel.RPCNamespace: service})
 }
 
 func clientConfigFetcher(url string) rpcclient.ClientConfigFetcher {
@@ -119,38 +121,28 @@ func TestProofDataWireFormatMatchesTheRustProvider(t *testing.T) {
 	require.Equal(t, proofDataJSON, string(encoded))
 }
 
-func TestClient_GetProofData_ReturnsTheProvidersPreimages(t *testing.T) {
+func TestClient_GetProofDataV1_ReturnsTheProvidersPreimages(t *testing.T) {
 	srv := newQueryServer(pinnedPreimages, nil)
 	client, ctx := startQueryClient(t, startServer(t, srv))
 
-	preimages, err := client.GetProofData(ctx, pinnedRequest)
+	preimages, err := client.GetProofDataV1(ctx, pinnedRequest)
 	require.NoError(t, err)
 	require.Equal(t, pinnedPreimages, preimages)
 	require.Equal(t, pinnedRequest, <-srv.requests)
 }
 
-func TestClient_GetProofData_ReinflatesUnsupportedSchemaVersion(t *testing.T) {
-	srv := newQueryServer(nil, errors.New("unsupported proof data schema version 0, supported: [1]"))
-	client, ctx := startQueryClient(t, startServer(t, srv))
-
-	_, err := client.GetProofData(ctx, mel.ProofDataRequest{})
-	require.ErrorIs(t, err, mel.ErrUnsupportedSchemaVersion)
-}
-
-func TestClient_GetProofData_PassesThroughUnrecognizedErrors(t *testing.T) {
+func TestClient_GetProofDataV1_PassesTheProvidersErrorThrough(t *testing.T) {
 	srv := newQueryServer(nil, errors.New("parent chain has no block 0x99"))
 	client, ctx := startQueryClient(t, startServer(t, srv))
 
-	_, err := client.GetProofData(ctx, pinnedRequest)
-	require.Error(t, err)
-	require.NotErrorIs(t, err, mel.ErrUnsupportedSchemaVersion)
+	_, err := client.GetProofDataV1(ctx, pinnedRequest)
 	require.ErrorContains(t, err, "parent chain has no block 0x99")
 }
 
-func TestClient_SupportedSchemaVersions(t *testing.T) {
-	client, ctx := startQueryClient(t, startServer(t, newQueryServer(nil, nil)))
+// The version is in the method name, so a provider without it has no such method.
+func TestClient_GetProofDataV1_IsNoMethodOnAProviderWithoutIt(t *testing.T) {
+	client, ctx := startQueryClient(t, startServer(t, otherVersionServer{}))
 
-	versions, err := client.SupportedSchemaVersions(ctx)
-	require.NoError(t, err)
-	require.Equal(t, []uint64{mel.ProofDataSchemaVersion}, versions)
+	_, err := client.GetProofDataV1(ctx, pinnedRequest)
+	require.ErrorContains(t, err, "does not exist")
 }
