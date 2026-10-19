@@ -130,6 +130,8 @@ fn reexecute_v60_start_block_persists_writes_to_bundle() {
         blob_gas_used: None,
         excess_blob_gas: None,
         requests_hash: None,
+        block_access_list_hash: None,
+        slot_number: None,
     };
 
     let block = Block::<ArbTransactionSigned> {

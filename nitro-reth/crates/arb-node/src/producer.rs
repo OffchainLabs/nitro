@@ -876,6 +876,7 @@ where
             parent_beacon_block_root: None,
             ommers: &[],
             withdrawals: None,
+            slot_number: None,
             extra_data: context.execution_extra_data(input),
         };
         let evm = self
