@@ -134,7 +134,6 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 	l1Handle := l1.handle(e)
 	l1Handle.initMsg = initMsg
 	l1Handle.wasmRoot = wasmModuleRoot
-	l1Handle.addresses = addresses
 
 	e.L2 = l2Handle
 	e.L1 = l1Handle
