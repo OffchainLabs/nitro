@@ -100,6 +100,9 @@ func buildL2Node(t *testing.T, ctx context.Context, e *Env, overrides overrides)
 	defer rb.run()
 
 	chainConfig := chainConfigFor(spec, overrides)
+	if overrides.coordinator != nil {
+		overrides.coordinator.writePriorities(e, coordinatorMembers(spec, overrides))
+	}
 	cfg, addressFilter := configureSequencer(t, e, spec, overrides, arbnode.ConfigDefaultL2Test())
 	l2Info := newL2Info(t, chainConfig, overrides.InitData)
 	h := &L2Handle{
@@ -113,6 +116,9 @@ func buildL2Node(t *testing.T, ctx context.Context, e *Env, overrides overrides)
 	}
 	bootNode(h)
 	rb.stage(h.stopNode)
+	if overrides.coordinator != nil {
+		e.WaitForChosenSequencer(h)
+	}
 	becomeChainOwner(t, ctx, spec, h.Client, h.Info)
 	e.L2 = h
 

@@ -140,9 +140,6 @@ func (b *builder) validate() {
 			panic("systest: Sequences conflicts with ExecutionClientOnly, whose consensus has no sequencer")
 		}
 	}
-	if b.coordinator != nil && !b.hasParentChain() {
-		panic("systest: WithSeqCoordinator requires a parent chain")
-	}
 	if b.fastConfirm != FastConfirmOff && !b.staking {
 		panic("systest: fast confirmation requires WithStakingValidation")
 	}
