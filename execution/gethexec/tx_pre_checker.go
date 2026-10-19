@@ -171,6 +171,16 @@ func PreCheckTx(bc *core.BlockChain, chainConfig *params.ChainConfig, header *ty
 	// carry Difficulty = 1, so a difficulty-based check would wrongly disable
 	// the timestamp-gated fork rules (Shanghai and later).
 	rules := chainConfig.Rules(header.Number, true, header.Time, extraInfo.ArbOSFormatVersion)
+	// The chain owner enables EIP-7976 and EIP-7981 through ArbOwner rather
+	// than the fork rule, so the intrinsic gas check mirrors execution.
+	if arbos.ArbOSVersion() >= params.ArbosVersion_70 {
+		enabled, err := arbos.Features().IsCalldataPriceIncrease7976Enabled()
+		if err != nil {
+			return err
+		}
+		rules.IsEIP7976 = enabled
+		rules.IsEIP7981 = enabled
+	}
 	value, overflow := uint256.FromBig(tx.Value())
 	if overflow {
 		return core.ErrInsufficientFunds

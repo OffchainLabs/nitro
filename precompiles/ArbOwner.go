@@ -571,6 +571,13 @@ func (con ArbOwner) SetCalldataPriceIncrease(c ctx, _ mech, enable bool) error {
 	return c.State.Features().SetCalldataPriceIncrease(enable)
 }
 
+// SetCalldataPriceIncrease7976 sets the EIP-7976 calldata floor and EIP-7981
+// access list pricing on or off. They take effect only while the EIP-7623
+// calldata price increase is enabled.
+func (con ArbOwner) SetCalldataPriceIncrease7976(c ctx, _ mech, enable bool) error {
+	return c.State.Features().SetCalldataPriceIncrease7976(enable)
+}
+
 // SetGasBacklog sets the L2 gas backlog directly (used by single-constraint pricing model only)
 func (con ArbOwner) SetGasBacklog(c ctx, evm mech, backlog uint64) error {
 	return c.State.L2PricingState().SetGasBacklog(backlog)

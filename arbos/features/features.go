@@ -11,6 +11,7 @@ const (
 	// This should work for the first 256 features. After that, either add
 	// another member to the Features struct, or switch to StorageBackedBytes.
 	increasedCalldata int = iota
+	increasedCalldata7976
 )
 
 // Features is a thin wrapper around a storage.StorageBackedBigUint that
@@ -29,6 +30,18 @@ func (f *Features) SetCalldataPriceIncrease(enabled bool) error {
 // feature is enabled.
 func (f *Features) IsIncreasedCalldataPriceEnabled() (bool, error) {
 	return f.isSet(increasedCalldata)
+}
+
+// SetCalldataPriceIncrease7976 sets the EIP-7976 calldata floor and EIP-7981
+// access list pricing on or off depending on the value of enabled.
+func (f *Features) SetCalldataPriceIncrease7976(enabled bool) error {
+	return f.setBit(increasedCalldata7976, enabled)
+}
+
+// IsCalldataPriceIncrease7976Enabled returns true if the EIP-7976 calldata
+// floor and EIP-7981 access list pricing are enabled.
+func (f *Features) IsCalldataPriceIncrease7976Enabled() (bool, error) {
+	return f.isSet(increasedCalldata7976)
 }
 
 func (f *Features) setBit(index int, enabled bool) error {

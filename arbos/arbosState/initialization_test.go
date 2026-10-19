@@ -82,36 +82,59 @@ func tryMarshalUnmarshal(input *statetransfer.ArbosInitializationInfo, t *testin
 
 func checkFeatures(t *testing.T, arbState *ArbosState) {
 	t.Helper()
-	want := false
-	got, err := arbState.Features().IsIncreasedCalldataPriceEnabled()
-	if err != nil {
-		t.Error(err)
+	features := arbState.Features()
+	bits := []struct {
+		name string
+		set  func(bool) error
+		get  func() (bool, error)
+	}{
+		{"IsIncreasedCalldataPriceEnabled", features.SetCalldataPriceIncrease, features.IsIncreasedCalldataPriceEnabled},
+		{"IsCalldataPriceIncrease7976Enabled", features.SetCalldataPriceIncrease7976, features.IsCalldataPriceIncrease7976Enabled},
 	}
-	if got != want {
-		t.Error("IsIncreasedCalldataPriceEnabled got:", got, " want:", want)
+	check := func(want bool) {
+		t.Helper()
+		for _, bit := range bits {
+			got, err := bit.get()
+			if err != nil {
+				t.Error(err)
+			}
+			if got != want {
+				t.Error(bit.name, "got:", got, " want:", want)
+			}
+		}
 	}
-	if err = arbState.Features().SetCalldataPriceIncrease(true); err != nil {
-		t.Error(err)
+	check(false)
+	// Each bit is independent of the others: toggling one leaves the rest unchanged.
+	for _, bit := range bits {
+		if err := bit.set(true); err != nil {
+			t.Error(err)
+		}
+		for _, other := range bits {
+			got, err := other.get()
+			if err != nil {
+				t.Error(err)
+			}
+			if want := other.name == bit.name; got != want {
+				t.Error(other.name, "got:", got, " want:", want, "after setting", bit.name)
+			}
+		}
+		if err := bit.set(false); err != nil {
+			t.Error(err)
+		}
 	}
-	want = true
-	got, err = arbState.Features().IsIncreasedCalldataPriceEnabled()
-	if err != nil {
-		t.Error(err)
+	check(false)
+	for _, bit := range bits {
+		if err := bit.set(true); err != nil {
+			t.Error(err)
+		}
 	}
-	if got != want {
-		t.Error("IsIncreasedCalldataPriceEnabled got:", got, " want:", want)
+	check(true)
+	for _, bit := range bits {
+		if err := bit.set(false); err != nil {
+			t.Error(err)
+		}
 	}
-	if err = arbState.Features().SetCalldataPriceIncrease(false); err != nil {
-		t.Error(err)
-	}
-	want = false
-	got, err = arbState.Features().IsIncreasedCalldataPriceEnabled()
-	if err != nil {
-		t.Error(err)
-	}
-	if got != want {
-		t.Error("IsIncreasedCalldataPriceEnabled got:", got, " want:", want)
-	}
+	check(false)
 }
 
 func pseudorandomRetryableInitForTesting(prand *testhelpers.PseudoRandomDataSource) statetransfer.InitializationDataForRetryable {

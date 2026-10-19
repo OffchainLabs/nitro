@@ -216,6 +216,24 @@ func TestArbOwner(t *testing.T) {
 	if !cdpi {
 		Fail(t)
 	}
+
+	cdpi7976, err := pubPrec.IsCalldataPriceIncrease7976Enabled(callCtx, evm)
+	Require(t, err)
+	if cdpi7976 {
+		Fail(t)
+	}
+	err = prec.SetCalldataPriceIncrease7976(callCtx, evm, true)
+	Require(t, err)
+	cdpi7976, err = pubPrec.IsCalldataPriceIncrease7976Enabled(callCtx, evm)
+	Require(t, err)
+	if !cdpi7976 {
+		Fail(t)
+	}
+	cdpi, err = pubPrec.IsCalldataPriceIncreaseEnabled(callCtx, evm)
+	Require(t, err)
+	if !cdpi {
+		Fail(t, "enabling the EIP-7976 pricing must not clear the EIP-7623 bit")
+	}
 }
 
 func TestArbWasmActivationGas(t *testing.T) {
