@@ -109,7 +109,7 @@ reth-revm = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-storage-api = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-storage-errors = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-trie = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
-reth-trie-common = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
+reth-trie-common = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0", default-features = false }
 reth-db = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-db-api = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-db-common = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
@@ -153,7 +153,7 @@ reth-static-file-types = { git = "https://github.com/paradigmxyz/reth.git", tag 
 reth-config = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-trie-db = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-trie-parallel = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
-reth-trie-sparse = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
+reth-trie-sparse = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0", default-features = false }
 reth-metrics = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 
 # Alloy

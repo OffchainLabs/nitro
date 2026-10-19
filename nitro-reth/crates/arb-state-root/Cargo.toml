@@ -17,8 +17,8 @@ alloy-rlp = { workspace = true }
 alloy-trie = { workspace = true, features = ["ethereum"] }
 
 # Reth
-reth-trie-common = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0", default-features = false }
-reth-trie-sparse = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0", default-features = false }
+reth-trie-common = { workspace = true }
+reth-trie-sparse = { workspace = true }
 
 # Internal
 arb-chain-state = { workspace = true }
