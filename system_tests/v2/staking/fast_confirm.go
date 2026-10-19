@@ -22,7 +22,7 @@ var fastConfirmTests = []systest.Scenario{
 // testRunFastConfirmation runs with the rollup's confirmation period out of
 // reach, so nothing but fast confirmation could move the confirmed assertion.
 func testRunFastConfirmation(env *systest.Env) {
-	rollup := bindRollup(env)
+	rollup := env.L1.Rollup()
 	genesis := latestConfirmed(env, rollup)
 	env.WaitForL1State("an assertion to be fast-confirmed", func() bool {
 		return latestConfirmed(env, rollup) != genesis
@@ -38,7 +38,7 @@ func testRunFastConfirmationWithdrawal(env *systest.Env) {
 // latestConfirmed reads the confirmed assertion's hash. BOLD identifies an
 // assertion by hash rather than by number, leaving change the only comparison.
 func latestConfirmed(env *systest.Env, rollup *rollupgen.RollupUserLogic) [32]byte {
-	hash, err := rollup.LatestConfirmed(&bind.CallOpts{Context: env.Ctx})
+	hash, err := rollup.LatestConfirmed(env.L1.CallOpts())
 	env.Require(err, "LatestConfirmed")
 	return hash
 }
@@ -48,7 +48,7 @@ func latestConfirmed(env *systest.Env, rollup *rollupgen.RollupUserLogic) [32]by
 func testRunSafeFastConfirmation(env *systest.Env) {
 	testRunFastConfirmation(env)
 
-	safe := bindSafe(env, bindRollup(env))
+	safe := bindSafe(env, env.L1.Rollup())
 	for _, owner := range []string{"Validator", "Validator2"} {
 		env.True(safeApprovedBy(env, safe, env.L1.Info.GetAddress(owner)),
 			"confirmation happened without %s approving", owner)
@@ -58,7 +58,7 @@ func testRunSafeFastConfirmation(env *systest.Env) {
 // testRunSafeFastConfirmationWithoutQuorum runs with the Safe's threshold
 // unreachable rather than slow.
 func testRunSafeFastConfirmationWithoutQuorum(env *systest.Env) {
-	rollup := bindRollup(env)
+	rollup := env.L1.Rollup()
 	safe := bindSafe(env, rollup)
 	genesis := latestConfirmed(env, rollup)
 	env.WaitForL1State("the sole staker to approve a fast confirmation", func() bool {
@@ -85,7 +85,7 @@ func safeApprovedBy(env *systest.Env, safe *contractsgen.SafeFilterer, owner com
 }
 
 func bindSafe(env *systest.Env, rollup *rollupgen.RollupUserLogic) *contractsgen.SafeFilterer {
-	address, err := rollup.AnyTrustFastConfirmer(&bind.CallOpts{Context: env.Ctx})
+	address, err := rollup.AnyTrustFastConfirmer(env.L1.CallOpts())
 	env.Require(err, "AnyTrustFastConfirmer")
 	safe, err := contractsgen.NewSafeFilterer(address, env.L1.Client)
 	env.Require(err, "NewSafeFilterer")

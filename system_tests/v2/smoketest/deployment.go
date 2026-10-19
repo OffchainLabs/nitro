@@ -53,8 +53,7 @@ func deployContract(env *systest.Env, size int, expectedErr error) {
 	env.Require(err)
 
 	tx := env.L2.Info.PrepareTxTo("Faucet", nil, deploymentGas, nil, deployCode)
-	env.L2.SendTx(tx)
-	receipt := env.L2.EnsureTxSucceeded(tx)
+	receipt := env.L2.Send(tx)
 
 	deployedCode := env.L2.CodeAt(receipt.ContractAddress, receipt.BlockNumber)
 	env.True(bytes.Equal(contractCode, deployedCode), "deployed code mismatch: want len %d, got len %d", len(contractCode), len(deployedCode))

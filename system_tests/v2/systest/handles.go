@@ -218,17 +218,19 @@ func Bind[T any](chain Chain, newContract func(common.Address, bind.ContractBack
 
 // EnsureTxSucceeded polls until tx is included on this chain, up to
 // DefaultTxWaitTimeout. Fails the test on timeout or revert.
+//
+// Deprecated: Use Send to send tx and wait for it, or Succeeds(tx, nil) for a tx already sent.
 func (c *ChainHandle) EnsureTxSucceeded(tx *types.Transaction) *types.Receipt {
 	c.e.t.Helper()
-	receipt, err := ensureTxSucceededWithin(c.e.Ctx, c.Client, tx, DefaultTxWaitTimeout)
-	c.e.Require(err, "%s EnsureTxSucceeded", c.name)
-	return receipt
+	return c.Succeeds(tx, nil)
 }
 
 // SendTx submits tx to this chain, failing the test if the send is rejected.
+//
+// Deprecated: Use Send to send tx and wait for success, or env.Require(h.TrySend(tx)) to send without waiting.
 func (c *ChainHandle) SendTx(tx *types.Transaction) {
 	c.e.t.Helper()
-	c.e.Require(c.Client.SendTransaction(c.e.Ctx, tx), "%s send tx", c.name)
+	c.e.Require(c.TrySend(tx), "%s send tx", c.name)
 }
 
 // DeployCode deploys code as a contract's runtime code and returns its address.
@@ -238,22 +240,21 @@ func (c *ChainHandle) DeployCode(from string, code []byte) common.Address {
 	gas := c.EstimateGas(ethereum.CallMsg{From: c.Info.GetAddress(from), Data: initCode})
 	// The padding absorbs a parent-chain price update between estimate and inclusion.
 	tx := c.Info.PrepareTxTo(from, nil, gas+gas/5, nil, initCode)
-	c.SendTx(tx)
-	return c.EnsureTxSucceeded(tx).ContractAddress
+	return c.Send(tx).ContractAddress
 }
 
 // EnsureTxFailed waits for tx to be mined and fails the test unless it reverted.
+//
+// Deprecated: Use Reverts(tx, nil), or Reverts(tx, h.TrySend(tx)) to send tx too.
 func (c *ChainHandle) EnsureTxFailed(tx *types.Transaction) *types.Receipt {
 	c.e.t.Helper()
-	receipt, err := waitForTxWithTimeout(c.e.Ctx, c.Client, tx.Hash(), DefaultTxWaitTimeout)
-	c.e.Require(err, "%s EnsureTxFailed wait tx %s", c.name, tx.Hash())
-	if receipt.Status != types.ReceiptStatusFailed {
-		c.e.Require(fmt.Errorf("%s transaction %s unexpectedly succeeded", c.name, tx.Hash()))
-	}
-	return receipt
+	return c.Reverts(tx, nil)
 }
 
 // WaitForTx waits for tx's receipt with no success checks.
+//
+// Deprecated: Use WaitForReceipt(tx.Hash()), which fails the scenario after DefaultTxWaitTimeout
+// instead of returning an error.
 func (c *ChainHandle) WaitForTx(tx *types.Transaction, timeout time.Duration) (*types.Receipt, error) {
 	return waitForTxWithTimeout(c.e.Ctx, c.Client, tx.Hash(), timeout)
 }
@@ -270,12 +271,11 @@ func (c *ChainHandle) WaitForReceipt(hash common.Hash) *types.Receipt {
 // RequireNoReceipt waits for tx indexing to settle, then fails the test if tx has a receipt.
 func (c *ChainHandle) RequireNoReceipt(tx *types.Transaction) {
 	c.e.t.Helper()
-	head, err := c.Client.BlockNumber(c.e.Ctx)
-	c.e.Require(err, "%s BlockNumber", c.name)
 	// A node at genesis holds no tx, and its tx indexer reports indexing until a later head arrives.
-	if head == 0 {
+	if c.BlockNumber() == 0 {
 		return
 	}
+	var err error
 	c.e.WaitFor("tx indexing to settle", func() bool {
 		_, err = c.Client.TransactionReceipt(c.e.Ctx, tx.Hash())
 		return !IsTxIndexing(err)
@@ -288,8 +288,7 @@ func (c *ChainHandle) AdvanceBlocks(n int) {
 	c.e.t.Helper()
 	for range n {
 		tx := c.Info.PrepareTx("Faucet", "Faucet", c.Info.TransferGas, common.Big1, nil)
-		c.SendTx(tx)
-		c.EnsureTxSucceeded(tx)
+		c.Send(tx)
 	}
 }
 
@@ -308,21 +307,15 @@ func (c *ChainHandle) advanceBlock(ctx context.Context) error {
 func (c *ChainHandle) TransferBalance(from, to string, amount *big.Int) (*types.Transaction, *types.Receipt) {
 	c.e.t.Helper()
 	tx := c.Info.PrepareTx(from, to, c.Info.TransferGas, amount, nil)
-	c.SendTx(tx)
-	return tx, c.EnsureTxSucceeded(tx)
+	return tx, c.Send(tx)
 }
 
 // SendWaitTestTransactions submits all txs, then waits for each.
+//
+// Deprecated: Use SendAll.
 func (c *ChainHandle) SendWaitTestTransactions(txs []*types.Transaction) []*types.Receipt {
 	c.e.t.Helper()
-	receipts := make([]*types.Receipt, 0, len(txs))
-	for _, tx := range txs {
-		c.SendTx(tx)
-	}
-	for _, tx := range txs {
-		receipts = append(receipts, c.EnsureTxSucceeded(tx))
-	}
-	return receipts
+	return c.SendAll(txs)
 }
 
 // L2Handle is the live L2 client plus low-level escape hatches for tests
