@@ -31,7 +31,7 @@ func buildL3(t *testing.T, ctx context.Context, spec Spec, o overrides, env *Env
 		}
 		baseCleanup()
 	}
-	var rb rollbackGuard
+	rb := rollbackGuard{e: env}
 	rb.stage(cleanup)
 	defer rb.run()
 
