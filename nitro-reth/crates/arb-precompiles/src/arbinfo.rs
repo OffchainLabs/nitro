@@ -6,10 +6,10 @@ use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
 use alloy_primitives::{Address, U256};
 use alloy_sol_types::SolInterface;
 use arb_context::ArbPrecompileCtx;
-use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
+use revm::precompile::PrecompileOutput;
 
 use crate::{
-    ArbPrecompileError, charge_precompile_gas,
+    ArbPrecompileError, ArbPrecompileResult, charge_precompile_gas,
     gas::{COLD_SLOAD_GAS, COPY_WORD_GAS},
     init_precompile_gas,
     interfaces::IArbInfo,
@@ -26,12 +26,10 @@ pub const ARBINFO_ADDRESS: Address = Address::new([
 const BALANCE_GAS_EIP1884: u64 = 700;
 
 pub fn create_arbinfo_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
-    DynPrecompile::new_stateful(PrecompileId::custom("arbinfo"), move |input| {
-        handler(input, &ctx)
-    })
+    crate::arb_precompile("arbinfo", move |input| handler(input, &ctx))
 }
 
-fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResult {
+fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> ArbPrecompileResult {
     let mut gas_used = 0u64;
     let gas_limit = input.gas;
     init_precompile_gas(&mut gas_used, input.data.len());
@@ -64,7 +62,7 @@ fn handle_get_balance(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     addr: Address,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     let balance = crate::without_access_list_effect(input.internals_mut(), |internals| {
         internals
@@ -77,6 +75,7 @@ fn handle_get_balance(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         balance.to_be_bytes::<32>().to_vec().into(),
+        0,
     ))
 }
 
@@ -84,7 +83,7 @@ fn handle_get_code(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     addr: Address,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     let code = crate::without_access_list_effect(input.internals_mut(), |internals| {
         internals
@@ -112,5 +111,6 @@ fn handle_get_code(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),
+        0,
     ))
 }

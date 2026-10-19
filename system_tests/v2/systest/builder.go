@@ -19,7 +19,6 @@ import (
 	"github.com/ethereum/go-ethereum/params/forks"
 
 	"github.com/offchainlabs/nitro/arbnode"
-	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
@@ -34,6 +33,7 @@ type builder struct {
 	scenario Scenario
 
 	topology Topology
+	l3       bool
 	timeout  time.Duration // 0 = use the runner default
 
 	arbOS       containers.Option[uint64]
@@ -56,8 +56,9 @@ type builder struct {
 
 	requiredL1Fork       containers.Option[forks.Fork]
 	l1GenesisOverrides   map[string]any
+	l1HTTP               bool
 	validation           bool
-	validator            validatorKind
+	validator            containers.Option[ValidatorKind]
 	chainTipRecorder     bool
 	fastConfirm          FastConfirmMode
 	followerExec         string
@@ -73,6 +74,7 @@ type builder struct {
 	chainConfigOverrides  []func(*params.ChainConfig)
 	rollupConfigOverrides []func(*rollupgen.Config)
 	followers             []followerSpec
+	l3Followers           []followerSpec
 	preBuilds             []preBuilder
 	coordinator           *coordinatorSpec
 }
@@ -111,6 +113,9 @@ func (b *builder) clone() *builder {
 	if len(b.followers) > 0 {
 		out.followers = append([]followerSpec{}, b.followers...)
 	}
+	if len(b.l3Followers) > 0 {
+		out.l3Followers = append([]followerSpec{}, b.l3Followers...)
+	}
 	if len(b.preBuilds) > 0 {
 		out.preBuilds = append([]preBuilder{}, b.preBuilds...)
 	}
@@ -130,8 +135,11 @@ func (b *builder) validate() {
 	if len(b.rollupConfigOverrides) > 0 && b.topology == TopologyL2Only {
 		panic("systest: WithRollupConfigOverride requires a parent chain")
 	}
-	if b.validator == validatorArbitrator && !b.validates() {
-		panic("systest: WithArbitratorValidation requires a validating node")
+	if b.validator.IsSome() && !b.validates() {
+		panic("systest: WithValidator requires a validating node")
+	}
+	if _, ok := b.dims[axisValidator]; ok && !b.validates() {
+		panic("systest: MatrixValidator requires a validating node")
 	}
 	if b.chainTipRecorder && !b.validates() {
 		panic("systest: WithChainTipBlockRecorder requires a validating node")
@@ -141,6 +149,9 @@ func (b *builder) validate() {
 	}
 	if b.l1GenesisOverrides != nil && b.topology == TopologyL2Only {
 		panic("systest: WithL1GenesisOverrides requires a parent chain")
+	}
+	if b.l1HTTP && b.topology == TopologyL2Only {
+		panic("systest: WithL1HTTP requires a parent chain")
 	}
 	hasFollowerTopology := b.topology == TopologyMultiNode || b.topology == TopologyStakingValidation
 	if hasFollowerTopology != (len(b.followers) > 0) {
@@ -160,12 +171,30 @@ func (b *builder) validate() {
 	if b.fastConfirm != FastConfirmOff && b.topology != TopologyStakingValidation {
 		panic("systest: fast confirmation requires WithStakingValidation")
 	}
+	if b.l3 && b.topology == TopologyL2Only {
+		panic("systest: WithL3 requires WithL1, WithMultiNode, or WithStakingValidation")
+	}
+	if len(b.l3Followers) > 0 && !b.l3 {
+		panic("systest: WithL3Follower requires WithL3")
+	}
+	for _, f := range b.l3Followers {
+		if f.validates || f.sequences || f.execClientOnly {
+			panic("systest: WithL3Follower takes only FollowerNodeConfig, FollowerExecConfig, and FollowerStackConfig")
+		}
+	}
 }
 
 // validates reports whether any node in this test runs block validation: requested via
 // WithValidation, FollowerValidates, or WithStakingValidation's staker follower.
 func (b *builder) validates() bool {
 	return b.validation || slices.ContainsFunc(b.followers, func(f followerSpec) bool { return f.validates })
+}
+
+func (b *builder) resolvedValidator() containers.Option[ValidatorKind] {
+	if !b.validates() {
+		return containers.None[ValidatorKind]()
+	}
+	return containers.Some(b.validator.UnwrapOr(ValidatorJIT))
 }
 
 // usesChainTipRecorder reports whether this cell validates on the chain-tip block recorder. Call
@@ -237,10 +266,8 @@ func (b *builder) resolvedStateScheme(sp scheduleParams) containers.Option[State
 	return sp.resolvedScheme()
 }
 
-// defaultArbOSVersion is the ArbOS version a test gets when neither the test
-// nor params pin one. Resolved from the dev test chain config.
 func defaultArbOSVersion() uint64 {
-	return chaininfo.ArbitrumDevTestChainConfig().ArbitrumChainParams.InitialArbOSVersion
+	return params.MaxDebugArbosVersionSupported
 }
 
 // raceEnabled reports whether the binary was built with the race detector.
@@ -273,11 +300,16 @@ func (b *builder) mergeParams(sp scheduleParams) {
 
 // weight is the scheduler-slot cost: topology-derived, floored to weightMax
 // when the run validates (validation saturates cores) or has a second follower.
+// Each L3 node adds one step, up to weightMax.
 func (b *builder) weight() weight {
 	if b.validates() || len(b.followers) > 1 {
 		return weightMax
 	}
-	return specWeight(b.topology)
+	w := specWeight(b.topology)
+	if b.l3 {
+		w += weight(1 + len(b.l3Followers))
+	}
+	return min(w, weightMax)
 }
 
 func (b *builder) freeze(nameSuffix string) Spec {
@@ -293,6 +325,7 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		DBEngine:           b.dbEngine,
 		Category:           b.category,
 		Topology:           b.topology,
+		L3:                 b.l3,
 		Timeout:            b.timeout,
 		Exclusive:          b.exclusive || b.logCapture.IsSome(), // A capture can't tell a concurrent test's records from its own.
 		LogCapture:         b.logCapture,
@@ -301,8 +334,9 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		AddressFilter:      b.addressFilter,
 		arbOSInit:          b.arbOSInit,
 		l1GenesisOverrides: b.l1GenesisOverrides,
+		l1HTTP:             b.l1HTTP,
 		Validate:           b.validation,
-		validator:          b.validator,
+		validator:          b.resolvedValidator(),
 		ChainTipRecorder:   b.usesChainTipRecorder(),
 		FastConfirm:        b.fastConfirm,
 		FollowerExec:       b.followerExec,

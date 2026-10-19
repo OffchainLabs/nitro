@@ -568,6 +568,19 @@ func TestL1HelperOnL2OnlyEnvFails(t *testing.T) {
 	}
 }
 
+func TestL1HTTPEndpointWithoutOptionFails(t *testing.T) {
+	tb := &recordingT{}
+	e := &Env{t: tb, L1: &L1Handle{}}
+	e.L1.e = e
+	runIsolated(func() { e.L1.HTTPEndpoint() })
+	if tb.errCount() != 1 {
+		t.Fatalf("HTTPEndpoint without WithL1HTTP must record exactly 1 error, got %d", tb.errCount())
+	}
+	if !strings.Contains(tb.errors[0], "systest.WithL1HTTP()") {
+		t.Fatalf("failure must point at WithL1HTTP, got %q", tb.errors[0])
+	}
+}
+
 // TestWaitForL1StateSatisfied asserts the wait returns before any parent-chain call.
 func TestWaitForL1StateSatisfied(t *testing.T) {
 	tb := &recordingT{}

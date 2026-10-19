@@ -53,6 +53,7 @@ fn run_multi_tx_block(
         parent_beacon_block_root: None,
         ommers: &[],
         withdrawals: None,
+        slot_number: None,
         extra_data: vec![0u8; 32].into(),
     };
 
@@ -351,6 +352,7 @@ fn block_gas_budget_exhaustion_rejects_deposits_and_submit_retryables_too() {
         parent_beacon_block_root: None,
         ommers: &[],
         withdrawals: None,
+        slot_number: None,
         extra_data: vec![0u8; 32].into(),
     };
     let mut executor = cfg

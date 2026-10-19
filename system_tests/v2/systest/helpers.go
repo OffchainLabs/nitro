@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math/big"
 	"strings"
 	"testing"
 	"time"
@@ -16,10 +15,8 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
-	"github.com/ethereum/go-ethereum/rpc"
 
 	"github.com/offchainlabs/nitro/arbutil"
-	"github.com/offchainlabs/nitro/util/headerreader"
 )
 
 // Internal tx-wait plumbing shared by the chain handles and node builders.
@@ -47,27 +44,6 @@ func ensureTxSucceededWithin(ctx context.Context, client *ethclient.Client, tx *
 // IsTxIndexing reports whether err is the RPC error returned while the tx index is still catching up.
 func IsTxIndexing(err error) bool {
 	return err != nil && strings.Contains(strings.ToLower(err.Error()), "indexing is in progress")
-}
-
-// waitForSafeBlock blocks until the chain's safe block reaches target, the
-// timeout elapses, or ctx is cancelled.
-func waitForSafeBlock(ctx context.Context, client *ethclient.Client, target *big.Int, timeout time.Duration) error {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	for {
-		safe, err := client.HeaderByNumber(ctx, big.NewInt(int64(rpc.SafeBlockNumber)))
-		if err != nil {
-			return err
-		}
-		if safe.Number.Cmp(target) >= 0 {
-			return nil
-		}
-		select {
-		case <-time.After(headerreader.TestConfig.Dangerous.WaitForTxApprovalSafePoll): //nolint:forbidigo // the safe tag has no signal yet (NIT-5943)
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
 }
 
 func dialOptional(t testing.TB, url string) *ethclient.Client {

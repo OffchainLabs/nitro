@@ -60,6 +60,8 @@ fn deposit_block(l2_block: u64, parent_hash: B256) -> Block<ArbTransactionSigned
         blob_gas_used: None,
         excess_blob_gas: None,
         requests_hash: None,
+        block_access_list_hash: None,
+        slot_number: None,
     };
     let tx = ArbTransactionSigned::new_unhashed(
         ArbTypedTransaction::Deposit(ArbDepositTx {
