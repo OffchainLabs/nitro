@@ -43,15 +43,19 @@ use crate::transaction::ArbTransaction;
 
 /// BLOBBASEFEE opcode (0x4a).
 const BLOBBASEFEE_OPCODE: u8 = 0x4a;
+const BLOBBASEFEE_OPCODE_GAS: u16 = 2;
 
 /// SELFDESTRUCT opcode (0xff).
 const SELFDESTRUCT_OPCODE: u8 = 0xff;
+const SELFDESTRUCT_OPCODE_GAS: u16 = 5000;
 
 /// NUMBER opcode (0x43).
 const NUMBER_OPCODE: u8 = 0x43;
+const NUMBER_OPCODE_GAS: u16 = 2;
 
 /// BLOCKHASH opcode (0x40).
 const BLOCKHASH_OPCODE: u8 = 0x40;
+const BLOCKHASH_OPCODE_GAS: u16 = 20;
 
 /// Arbitrum NUMBER: returns the L1 block number recorded during StartBlock.
 ///
@@ -174,6 +178,32 @@ fn arb_selfdestruct<WIRE: InterpreterTypes, H: Host + ?Sized>(
     }
 
     Err(InstructionResult::SelfDestruct)
+}
+
+/// Installs Arbitrum's opcode overrides; shared by the top-level EVM and Stylus sub-frames.
+fn install_arb_instructions<H: Host>(instructions: &mut EthInstructions<EthInterpreter, H>) {
+    use revm::interpreter::Instruction;
+
+    instructions.insert_instruction(
+        BLOBBASEFEE_OPCODE,
+        Instruction::new(arb_blob_basefee),
+        BLOBBASEFEE_OPCODE_GAS,
+    );
+    instructions.insert_instruction(
+        SELFDESTRUCT_OPCODE,
+        Instruction::new(arb_selfdestruct),
+        SELFDESTRUCT_OPCODE_GAS,
+    );
+    instructions.insert_instruction(
+        NUMBER_OPCODE,
+        Instruction::new(arb_number),
+        NUMBER_OPCODE_GAS,
+    );
+    instructions.insert_instruction(
+        BLOCKHASH_OPCODE,
+        Instruction::new(arb_blockhash),
+        BLOCKHASH_OPCODE_GAS,
+    );
 }
 
 /// Reset per-tx Stylus state at the start of every transaction.
@@ -956,35 +986,14 @@ where
         gas_limit,
     );
 
-    // Install the Arbitrum opcode overrides on every sub-frame. The outer
-    // factory does the same; this path is taken when a Stylus contract
-    // re-enters EVM bytecode and must see identical semantics (notably NUMBER
-    // returning the L1 block number that EIP-712 signatures depend on).
+    // Stylus re-entering EVM bytecode must see the top-level opcode semantics
+    // (notably NUMBER returning the L1 block number EIP-712 signatures depend on).
     type Ctx<B, T, C, D, Ch> = revm::Context<B, T, C, D, revm::Journal<D>, Ch>;
     let mut instructions = EthInstructions::<
         EthInterpreter,
         Ctx<BlockEnv, TxEnv, CfgEnv, DB, Chain>,
     >::new_mainnet_with_spec(spec.into());
-    instructions.insert_instruction(
-        BLOBBASEFEE_OPCODE,
-        revm::interpreter::Instruction::new(arb_blob_basefee),
-        2,
-    );
-    instructions.insert_instruction(
-        SELFDESTRUCT_OPCODE,
-        revm::interpreter::Instruction::new(arb_selfdestruct),
-        5000,
-    );
-    instructions.insert_instruction(
-        NUMBER_OPCODE,
-        revm::interpreter::Instruction::new(arb_number),
-        2,
-    );
-    instructions.insert_instruction(
-        BLOCKHASH_OPCODE,
-        revm::interpreter::Instruction::new(arb_blockhash),
-        20,
-    );
+    install_arb_instructions(&mut instructions);
 
     loop {
         let action = interpreter.run_plain(
@@ -2403,26 +2412,7 @@ fn build_arb_evm<DB: Database, I>(
         frame_stack: _,
     } = inner;
 
-    instruction.insert_instruction(
-        BLOBBASEFEE_OPCODE,
-        revm::interpreter::Instruction::new(arb_blob_basefee),
-        2,
-    );
-    instruction.insert_instruction(
-        SELFDESTRUCT_OPCODE,
-        revm::interpreter::Instruction::new(arb_selfdestruct),
-        5000,
-    );
-    instruction.insert_instruction(
-        NUMBER_OPCODE,
-        revm::interpreter::Instruction::new(arb_number),
-        2,
-    );
-    instruction.insert_instruction(
-        BLOCKHASH_OPCODE,
-        revm::interpreter::Instruction::new(arb_blockhash),
-        20,
-    );
+    install_arb_instructions(&mut instruction);
     register_arb_precompiles(&mut precompiles, pre_ctx.clone());
     let arb_precompiles = ArbPrecompilesMap::new(precompiles, pre_ctx);
 
