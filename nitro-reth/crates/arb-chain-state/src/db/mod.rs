@@ -19,8 +19,7 @@ use revm::{
 };
 
 use crate::{
-    PreimageResolver, PreimageType, StorageReadError, resolve_header, storage_root_of,
-    storage_word, trie_account_of,
+    PreimageResolver, PreimageType, StorageReadError, resolve_header, storage_word, trie_account_of,
 };
 
 /// A revm `Database` over one block's state, walked from preimages.
@@ -35,10 +34,8 @@ pub struct BlockStateDb<R> {
     /// Block hashes walking back from the last block: `ancestors[i]` is the
     /// hash of block `last_header.number - i`. Grown on demand by `block_hash`.
     ancestors: Vec<B256>,
-    /// Storage roots already walked to, so a second slot of the same account
-    /// skips the state-trie walk. The state root never changes, so nothing
-    /// invalidates; reads fill it, hence the cell.
-    storage_roots: RefCell<AddressMap<B256>>,
+    /// Walked leaves; `None` records a proven-absent account.
+    accounts: RefCell<AddressMap<Option<TrieAccount>>>,
 }
 
 impl<R: PreimageResolver> BlockStateDb<R> {
@@ -52,7 +49,7 @@ impl<R: PreimageResolver> BlockStateDb<R> {
             resolver,
             last_header,
             ancestors: vec![last_block_hash],
-            storage_roots: RefCell::default(),
+            accounts: RefCell::default(),
         })
     }
 
@@ -81,29 +78,21 @@ impl<R: PreimageResolver> BlockStateDb<R> {
         self.resolver
     }
 
-    /// `address`'s account leaf; `None` if the state proves it absent.
-    ///
-    /// The plain-types twin of [`Database::basic`], for readers that are not
-    /// revm. Remembers the storage root the leaf names.
+    /// `None` if the state proves the account absent.
     pub fn account(&self, address: Address) -> Result<Option<TrieAccount>, StorageReadError> {
+        if let Some(leaf) = self.accounts.borrow().get(&address) {
+            return Ok(*leaf);
+        }
         let leaf = trie_account_of(&self.resolver, self.last_header.state_root, address)?;
-        self.storage_roots.borrow_mut().insert(
-            address,
-            leaf.as_ref()
-                .map_or(EMPTY_ROOT_HASH, |account| account.storage_root),
-        );
+        self.accounts.borrow_mut().insert(address, leaf);
         Ok(leaf)
     }
 
-    /// `address`'s storage root, walked once and remembered; the empty root
-    /// if the account is absent.
+    /// The empty root if the account is absent.
     pub fn storage_root(&self, address: Address) -> Result<B256, StorageReadError> {
-        if let Some(root) = self.storage_roots.borrow().get(&address) {
-            return Ok(*root);
-        }
-        let root = storage_root_of(&self.resolver, self.last_header.state_root, address)?;
-        self.storage_roots.borrow_mut().insert(address, root);
-        Ok(root)
+        Ok(self
+            .account(address)?
+            .map_or(EMPTY_ROOT_HASH, |account| account.storage_root))
     }
 
     /// The word at `slot`, zero when the slot or the whole account is proven
@@ -119,8 +108,8 @@ impl<R: PreimageResolver> Database for BlockStateDb<R> {
 
     /// The account leaf, without its code: revm asks for that by hash.
     fn basic(&mut self, address: Address) -> Result<Option<AccountInfo>, Self::Error> {
-        // `account` keeps the storage root the leaf names, so `storage` skips
-        // the state-trie walk revm would otherwise trigger right after `basic`.
+        // `account` keeps the leaf, so `storage` skips the state-trie walk
+        // revm would otherwise trigger right after `basic`.
         Ok(self.account(address)?.map(|account| AccountInfo {
             balance: account.balance,
             nonce: account.nonce,
@@ -274,7 +263,7 @@ mod tests {
     /// leaf it walks to carries the storage root, so the first storage read
     /// must not walk the state trie a second time.
     #[test]
-    fn basic_remembers_the_storage_root_so_storage_skips_the_state_trie() {
+    fn basic_remembers_the_leaf_so_storage_skips_the_state_trie() {
         let (preimages, last) = recorded(9);
         // The storage-trie walk alone, measured where the root is already known.
         let probe = CountingResolver::new(preimages.clone());
@@ -294,6 +283,22 @@ mod tests {
             storage_walk,
             "storage after basic should walk only the storage trie"
         );
+    }
+
+    /// Absent accounts too: a proven absence is an answer, not a miss.
+    #[test]
+    fn each_account_is_walked_once() {
+        let (preimages, last) = recorded(9);
+        let resolver = CountingResolver::new(preimages.clone());
+        let mut db = BlockStateDb::open(resolver, last).unwrap();
+        for address in [ALICE, NOBODY] {
+            let leaf = db.account(address).unwrap();
+            let walked = db.resolver().calls();
+            assert_eq!(db.account(address).unwrap(), leaf);
+            db.basic(address).unwrap();
+            db.storage_root(address).unwrap();
+            assert_eq!(db.resolver().calls(), walked, "served from the cache");
+        }
     }
 
     /// The inherent reads answer exactly what the `Database` ones do, in the

@@ -31,5 +31,5 @@ pub use arb_da_provider::{PreimageType, Preimages, record_preimage};
 pub use db::{BlockStateDb, BlockStateError};
 pub use resolver::{CachingResolver, OracleResolver, PreimageError, PreimageResolver};
 pub use state::StorageReadError;
-pub(crate) use state::{resolve_header, storage_root_of, storage_word, trie_account_of};
+pub(crate) use state::{resolve_header, storage_word, trie_account_of};
 pub use trie::TrieWalkError;
