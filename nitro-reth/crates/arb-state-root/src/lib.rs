@@ -57,6 +57,8 @@ pub fn state_root<R: PreimageResolver>(
     let state = TrieRoot::State {
         root: parent_state_root,
     };
+    reveal_path(&mut trie, resolver, &state, Nibbles::new())?;
+
     for account in touched_accounts(post_state) {
         let storage_root = reveal_account(&mut trie, resolver, parent_state_root, account)?;
 
@@ -363,6 +365,15 @@ mod tests {
         let post = storage_change(addr(0xaa), true, [(slot(3), U256::from(5))]);
 
         assert_root(before, post, after);
+    }
+
+    #[test]
+    fn an_empty_change_set_keeps_the_parent_root() {
+        assert_root(
+            StateFixture::build([AccountFixture::with_storage(addr(0xaa), [])]),
+            HashedPostState::default(),
+            StateFixture::build([AccountFixture::with_storage(addr(0xaa), [])]),
+        );
     }
 
     #[test]
