@@ -630,6 +630,8 @@ func WithValidator(k ValidatorKind) TestOption { return WithValidatorKind(k) }
 
 // WithChainTipBlockRecorder validates this test's hash cells on the chain-tip block recorder,
 // which its path cells always use. Without it, hash cells use the legacy recorder.
+//
+// Deprecated: The harness picks the block recorder from the state scheme.
 func WithChainTipBlockRecorder() TestOption {
 	return func(b *builder) {
 		if b.chainTipRecorder {
