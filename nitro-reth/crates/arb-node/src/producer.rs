@@ -52,8 +52,7 @@ use arbos::{
 use parking_lot::{Mutex, RwLock};
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use reth_chain_state::{
-    CanonicalInMemoryState, ComputedTrieData, DeferredTrieData, ExecutedBlock, LazyOverlay,
-    NewCanonicalChain,
+    CanonicalInMemoryState, ComputedTrieData, ExecutedBlock, LazyOverlay, NewCanonicalChain,
 };
 use reth_engine_tree::tree::EngineApiMetrics;
 use reth_evm::ConfigureEvm;
@@ -369,20 +368,16 @@ where
         (producer, progress_counters)
     }
 
-    fn in_memory_trie_data(&self) -> Vec<DeferredTrieData> {
+    fn in_memory_blocks(&self) -> Vec<ExecutedBlock<ArbPrimitives>> {
         self.in_memory_state
             .head_state()
-            .map(|head| {
-                head.chain()
-                    .map(|state| state.block_ref().trie_data_handle())
-                    .collect()
-            })
+            .map(|head| head.chain().map(|state| state.block()).collect())
             .unwrap_or_default()
     }
 
     fn rebuild_trie_overlay(&self) {
-        let overlay = LazyOverlay::new(self.flush.anchor_hash(), self.in_memory_trie_data());
-        *self.trie_overlay.lock() = Arc::new(overlay.get().clone());
+        let overlay = LazyOverlay::new(self.in_memory_blocks());
+        *self.trie_overlay.lock() = overlay.get(self.flush.anchor_hash());
     }
 
     fn extend_trie_overlay(
