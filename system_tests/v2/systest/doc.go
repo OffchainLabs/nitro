@@ -29,6 +29,9 @@
 // sets weight directly. [WithSequencer] and [WithFollower] take node options
 // such as [Validates] and [Config]. [WithNodeConfig] changes every node.
 //
+// [WithL3] adds an L3 sequencer on the L2 to any topology but the default, and
+// [WithL3Follower] an L3 follower. Each L3 node adds 1 to the weight, up to 4.
+//
 // The L1 is a separate process running the pinned upstream geth for the
 // NITRO_TEST_L1_FORK preset in l1-forks.json.
 //

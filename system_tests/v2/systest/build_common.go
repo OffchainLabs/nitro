@@ -6,6 +6,7 @@ package systest
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"sync"
 	"testing"
@@ -57,15 +58,25 @@ type overrides struct {
 	ChainConfig  []func(*params.ChainConfig)
 	RollupConfig []func(*rollupgen.Config)
 	Followers    []nodeSpec
+	L3Followers  []nodeSpec
 	preBuilds    []preBuilder
 	// preBuilt holds what each of preBuilds returned.
 	preBuilt    map[any]any
 	coordinator *coordinatorSpec
 }
 
-// buildNode constructs the node layout selected by spec.Topology and returns the
-// scenario Env plus a cleanup the runner owns.
+// buildNode constructs the node layout selected by spec.Topology and spec.L3,
+// and returns the scenario Env plus a cleanup the runner owns.
 func buildNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides) (*Env, func()) {
+	t.Helper()
+	env, cleanup := buildTopology(t, ctx, spec, overrides)
+	if spec.L3 {
+		cleanup = buildL3(t, ctx, spec, overrides, env, cleanup)
+	}
+	return env, cleanup
+}
+
+func buildTopology(t *testing.T, ctx context.Context, spec Spec, overrides overrides) (*Env, func()) {
 	t.Helper()
 	switch spec.Topology {
 	case TopologyL2Only:
@@ -84,11 +95,11 @@ func buildNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides
 func buildL2Node(t *testing.T, ctx context.Context, spec Spec, overrides overrides) (*Env, func()) {
 	t.Helper()
 
-	var rb rollbackGuard
-	defer rb.run()
-
 	e := newEnv(t, ctx, spec)
 	e.preBuilt = overrides.preBuilt
+	rb := rollbackGuard{e: e}
+	defer rb.run()
+
 	chainConfig := chainConfigFor(spec, overrides)
 	cfg, addressFilter := configureSequencer(t, e, spec, overrides, arbnode.ConfigDefaultL2Test())
 	l2Info := newL2Info(t, chainConfig, overrides.InitData)
@@ -102,12 +113,12 @@ func buildL2Node(t *testing.T, ctx context.Context, spec Spec, overrides overrid
 		},
 	}
 	bootNode(h)
-	rb.stage(h.Stop)
+	rb.stage(h.stopNode)
 	becomeChainOwner(t, ctx, spec, h.Client, h.Info)
 	e.L2 = h
 
 	rb.commit()
-	return e, h.Stop
+	return e, h.stopNode
 }
 
 // nodeBoot is everything bootNode needs to start an L2 node, kept on the handle
@@ -144,7 +155,7 @@ func bootNode(h *L2Handle) {
 	b := h.boot
 	t := b.t
 	t.Helper()
-	var rb rollbackGuard
+	rb := rollbackGuard{e: h.e}
 	defer rb.run()
 	applyRPCFlag(b.execCfg, b.nodeCfg, b.stackCfg)
 
@@ -153,7 +164,7 @@ func bootNode(h *L2Handle) {
 	ctx, cancel := context.WithCancel(b.ctx)
 	rb.stage(cancel)
 	stack, executionDB, consensusDB, blockchain := createBlockChain(
-		t, b.chainCfg, b.stackCfg, b.execCfg, b.initMsg, b.arbOSInit, &b.initData)
+		t, h.e, h.name, b.chainCfg, b.stackCfg, b.execCfg, b.initMsg, b.arbOSInit, &b.initData)
 	rb.stage(func() { cancel(); blockchain.Stop(); closeStack(h.name, stack) })
 
 	var parentChain *parent.ParentChain
@@ -286,6 +297,8 @@ func newL2Info(t *testing.T, chainConfig *params.ChainConfig, initData []func(*a
 // synthesizes the L2-only fake message; L1 topologies pass the real one.
 func createBlockChain(
 	t *testing.T,
+	e *Env,
+	name string,
 	chainConfig *params.ChainConfig,
 	stackCfg *node.Config,
 	execCfg *gethexec.Config,
@@ -296,7 +309,7 @@ func createBlockChain(
 	t.Helper()
 
 	var stack *node.Node
-	var rb rollbackGuard
+	rb := rollbackGuard{e: e}
 	defer rb.run()
 
 	var err error
@@ -304,7 +317,7 @@ func createBlockChain(
 	if err != nil {
 		t.Fatalf("node.New: %v", err)
 	}
-	rb.stage(func() { closeStack("l2", stack) })
+	rb.stage(func() { closeStack(name, stack) })
 
 	memory := stackCfg.DBEngine == env.MemoryDB
 	executionDB := rawdb.WrapDatabaseWithWasm(
@@ -490,13 +503,24 @@ func becomeChainOwner(t *testing.T, ctx context.Context, spec Spec, client *ethc
 type rollbackGuard struct {
 	fn   func()
 	done bool
+	// e, when set, bounds the cleanup the way a scenario's Stop is bounded.
+	e *Env
 }
 
 func (r *rollbackGuard) stage(fn func()) { r.fn = fn }
 func (r *rollbackGuard) commit()         { r.done = true }
 func (r *rollbackGuard) run() {
-	if !r.done && r.fn != nil {
+	if r.done || r.fn == nil {
+		return
+	}
+	if r.e == nil {
 		r.fn()
+		return
+	}
+	// The runner never sees a failed build's env. A Restart's env is abandoned
+	// by teardown, after its cleanups run.
+	if !r.e.boundedStop(fmt.Sprintf("build rollback for %q", r.e.Spec.Name), r.fn) && !r.e.built {
+		abandonTeardown(r.e, r.e.Spec)
 	}
 }
 

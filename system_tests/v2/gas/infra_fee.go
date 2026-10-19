@@ -31,20 +31,15 @@ func testRunInfraFee(env *systest.Env) {
 
 	// Any address distinct from the network fee account will do.
 	infraFeeAddr := common.BytesToAddress(crypto.Keccak256([]byte{3, 2, 6}))
-	tx, err := arbOwner.SetInfraFeeAccount(&ownerAuth, infraFeeAddr)
-	env.Require(err, "SetInfraFeeAccount")
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetInfraFeeAccount(&ownerAuth, infraFeeAddr))
 
 	_, deployTx, simple, err := localgen.DeploySimple(&ownerAuth, env.L2.Client)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(deployTx)
+	env.L2.Succeeds(deployTx, err)
 
 	networkBefore := env.L2.BalanceAt(networkFeeAddr)
 	infraBefore := env.L2.BalanceAt(infraFeeAddr)
 
-	tx, err = simple.Increment(&ownerAuth)
-	env.Require(err, "Increment")
-	receipt := env.L2.EnsureTxSucceeded(tx)
+	receipt := env.L2.Succeeds(simple.Increment(&ownerAuth))
 
 	// Routing credits the infra account min(minBaseFee, basefee) per compute gas,
 	// and base fee sits at the floor for a scenario this small.
