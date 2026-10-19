@@ -11,8 +11,8 @@ mod oracle;
 
 use std::collections::HashMap;
 
+use crate::{PreimageType, Preimages};
 use alloy_primitives::B256;
-use arb_da_provider::{PreimageType, Preimages};
 pub use cache::CachingResolver;
 pub use oracle::OracleResolver;
 
@@ -92,7 +92,7 @@ impl PreimageResolver for HashMap<B256, Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use arb_da_provider::record_preimage;
+    use crate::record_preimage;
 
     use super::*;
 

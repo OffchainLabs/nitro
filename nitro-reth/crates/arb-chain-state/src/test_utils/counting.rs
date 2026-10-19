@@ -4,8 +4,8 @@
 
 use std::cell::Cell;
 
+use crate::{PreimageType, Preimages};
 use alloy_primitives::B256;
-use arb_da_provider::{PreimageType, Preimages};
 
 use crate::{PreimageError, PreimageResolver};
 

@@ -6,10 +6,10 @@
 //! it. The header's hash is the one that comes from outside the walk, so its
 //! bytes are hashed before decoding; everything below is content-addressed.
 
+use crate::PreimageType;
 use alloy_consensus::Header;
 use alloy_primitives::{Address, B256, U256, keccak256};
 use alloy_trie::{EMPTY_ROOT_HASH, TrieAccount};
-use arb_da_provider::PreimageType;
 
 use crate::{
     resolver::{PreimageError, PreimageResolver},
@@ -150,8 +150,8 @@ pub(crate) fn storage_word<R: PreimageResolver>(
 
 #[cfg(test)]
 mod tests {
+    use crate::{Preimages, record_preimage};
     use alloy_rlp::EMPTY_LIST_CODE;
-    use arb_da_provider::{Preimages, record_preimage};
 
     use super::*;
     use crate::test_utils::{header_at, leaf_trie, record_header_preimage};

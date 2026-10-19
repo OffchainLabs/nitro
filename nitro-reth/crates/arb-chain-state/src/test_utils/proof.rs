@@ -96,9 +96,9 @@ pub fn assert_proven(
 
 #[cfg(test)]
 mod tests {
+    use crate::Preimages;
     use alloy_primitives::Address;
     use alloy_rpc_types_eth::EIP1186AccountProofResponse;
-    use arb_da_provider::Preimages;
 
     use super::*;
     use crate::test_utils::{

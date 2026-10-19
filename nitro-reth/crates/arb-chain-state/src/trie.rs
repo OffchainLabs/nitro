@@ -13,13 +13,13 @@
 //! Node bytes come from an untrusted RPC, and `alloy_trie`/`Nibbles` assert on
 //! over-long paths, so paths are length-screened before decoding.
 
+use crate::PreimageType;
 use alloy_primitives::B256;
 use alloy_rlp::Decodable;
 use alloy_trie::{
     EMPTY_ROOT_HASH, Nibbles,
     nodes::{ExtensionNode, LeafNode, TrieNode},
 };
-use arb_da_provider::PreimageType;
 
 use crate::resolver::{PreimageError, PreimageResolver};
 
@@ -225,9 +225,9 @@ fn extract_packed_path(raw: &[u8]) -> Option<&[u8]> {
 mod tests {
     use std::collections::HashMap;
 
+    use crate::Preimages;
     use alloy_primitives::{Bytes, hex, keccak256};
     use alloy_trie::{HashBuilder, proof::ProofRetainer};
-    use arb_da_provider::Preimages;
 
     use super::*;
 
