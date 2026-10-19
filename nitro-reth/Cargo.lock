@@ -1437,6 +1437,7 @@ name = "arb-reth"
 version = "0.1.5"
 dependencies = [
  "alloy-consensus",
+ "alloy-eips",
  "alloy-genesis",
  "alloy-primitives",
  "alloy-trie",
@@ -1457,9 +1458,11 @@ dependencies = [
  "reth-db",
  "reth-db-api",
  "reth-db-common",
+ "reth-downloaders",
  "reth-engine-tree",
  "reth-etl",
  "reth-evm",
+ "reth-exex",
  "reth-primitives-traits",
  "reth-provider",
  "reth-prune",

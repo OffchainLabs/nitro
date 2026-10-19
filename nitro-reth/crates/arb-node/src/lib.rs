@@ -28,6 +28,7 @@ pub mod validator;
 use std::sync::Arc;
 
 use alloy_consensus::Header;
+use alloy_rpc_types_eth::BlockNumberOrTag;
 use arb_evm::ArbEvmConfig;
 use arb_payload::ArbEngineTypes;
 use arb_primitives::{ArbPrimitives, ArbTransactionSigned};
@@ -43,7 +44,9 @@ use reth_node_builder::{
     components::{ComponentsBuilder, ConsensusBuilder, ExecutorBuilder},
     rpc::{BasicEngineApiBuilder, BasicEngineValidatorBuilder, RpcAddOns, RpcContext},
 };
-use reth_provider::{BlockNumReader, BlockReaderIdExt, HeaderProvider, StateProviderFactory};
+use reth_provider::{
+    BlockNumReader, BlockReaderIdExt, HeaderProvider, ProviderError, StateProviderFactory,
+};
 use reth_storage_api::{CanonChainTracker, EthStorage};
 
 use crate::{
@@ -242,7 +245,10 @@ where
         .unwrap_or(flush::DEFAULT_FLUSH_INTERVAL);
     let cross_block_cache_size = ctx.config().engine.tree_config().cross_block_cache_size();
 
-    let head_block = ctx.provider().last_block_number()?;
+    let head = ctx
+        .provider()
+        .sealed_header_by_number_or_tag(BlockNumberOrTag::Latest)?
+        .ok_or(ProviderError::BestBlockNotFound)?;
 
     let (block_producer, progress_counters) = ArbBlockProducer::new(
         ctx.provider().clone(),
@@ -251,7 +257,7 @@ where
         in_memory_state,
         flush_interval,
         cross_block_cache_size,
-        head_block,
+        head.num_hash(),
     );
 
     ctx.node()
