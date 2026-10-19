@@ -10,12 +10,19 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/alicebob/miniredis/v2"
+
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/trie"
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/execution/gethexec"
+	"github.com/offchainlabs/nitro/pubsub"
 	"github.com/offchainlabs/nitro/util/containers"
+	"github.com/offchainlabs/nitro/util/redisutil"
+	"github.com/offchainlabs/nitro/validator/server_api"
+	valnoderedis "github.com/offchainlabs/nitro/validator/valnode/redis"
 )
 
 func TestWithValidationStampsBuilder(t *testing.T) {
@@ -424,6 +431,27 @@ func TestValidationHooksRejectAStoppedNode(t *testing.T) {
 	for name, hook := range map[string]Hook{"validateToHead": validateToHead, "verifyStaked": verifyStaked} {
 		if err := hook(e); err == nil || !strings.Contains(err.Error(), "left follower stopped") {
 			t.Errorf("%s = %v, want the stopped-node error", name, err)
+		}
+	}
+}
+
+func TestCreateValidationStreams(t *testing.T) {
+	srv := miniredis.RunT(t)
+	root := common.HexToHash("0x01")
+	cfg := valnoderedis.TestValidationServerConfig
+	cfg.RedisURL = "redis://" + srv.Addr()
+	cfg.ModuleRoots = []string{root.Hex()}
+	if err := createValidationStreams(t.Context(), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	client, err := redisutil.RedisClientFromURL(cfg.RedisURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	for _, stream := range []string{server_api.RedisStreamForRoot(cfg.StreamPrefix, root), server_api.RedisBoldStreamForRoot(cfg.StreamPrefix, root)} {
+		if !pubsub.StreamExists(t.Context(), stream, client) {
+			t.Errorf("stream %s missing", stream)
 		}
 	}
 }

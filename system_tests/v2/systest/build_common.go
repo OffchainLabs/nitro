@@ -417,7 +417,7 @@ func newConsensusNode(t *testing.T, ctx context.Context, name string, stack *nod
 }
 
 // latestWasmModuleRoot returns the newest wasm module root under target/machines.
-func latestWasmModuleRoot(t *testing.T) common.Hash {
+func latestWasmModuleRoot(t testing.TB) common.Hash {
 	t.Helper()
 	locator, err := server_common.NewMachineLocator("")
 	if err != nil {
