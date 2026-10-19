@@ -190,6 +190,13 @@ where
                 "--engine.txpool-prewarming is not supported: the block producer bypasses the engine tree that drives it"
             );
         }
+        if ctx.config().engine.backfill_run_threshold
+            != reth_engine_primitives::DEFAULT_BACKFILL_RUN_THRESHOLD
+        {
+            eyre::bail!(
+                "--engine.backfill-threshold is not supported: the block producer follows Nitro messages, not the engine tree's sync"
+            );
+        }
         if ctx.config().engine.num_state_masking_blocks() != 0 {
             bail!(
                 "--engine.num-state-masking-blocks is not supported: the block producer always persists full state; flushing is set by ARB_FLUSH_INTERVAL"
