@@ -17,8 +17,8 @@
 
 use std::mem::MaybeUninit;
 
+use crate::da::DaReaderRegistry;
 use alloy_primitives::B256;
-use arb_da_provider::DaReaderRegistry;
 use tracing::warn;
 
 /// Maximum number of segments parsed from a single sequencer message.
@@ -150,7 +150,7 @@ impl SequencerMessage {
 pub enum InvalidSequencerMessage {
     /// Recovering a batch payload from a data-availability provider failed.
     #[error(transparent)]
-    Da(#[from] arb_da_provider::DaError),
+    Da(#[from] crate::da::DaError),
 
     #[error("failed to decompress batch payload")]
     DecompressionFailed,
@@ -241,7 +241,7 @@ fn is_known_header_byte(b: u8) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use arb_da_provider::{DaReaderRegistry, MockDaReader};
+    use crate::da::{DaReaderRegistry, MockDaReader};
 
     use super::*;
     use crate::test_utils::{brotli_compress, frame, rlp_segments};

@@ -1096,14 +1096,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "arb-da-provider"
-version = "0.1.5"
-dependencies = [
- "alloy-primitives",
- "thiserror 2.0.18",
-]
-
-[[package]]
 name = "arb-errors"
 version = "0.1.5"
 dependencies = [
@@ -1214,7 +1206,6 @@ version = "0.1.5"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
- "arb-da-provider",
  "arbos-types",
  "brotli 0.1.0",
  "num_enum",
@@ -1401,7 +1392,6 @@ dependencies = [
  "arb-chain-state",
  "arb-chainspec",
  "arb-crypto",
- "arb-da-provider",
  "arb-inbox",
  "arb-replay-abi",
  "arb-stylus",
@@ -6323,7 +6313,6 @@ version = "0.1.5"
 dependencies = [
  "alloy-primitives",
  "arb-chain-state",
- "arb-da-provider",
  "arb-inbox",
  "arbos-types",
  "brotli 0.1.0",

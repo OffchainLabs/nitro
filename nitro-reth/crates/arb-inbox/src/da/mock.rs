@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use alloy_primitives::B256;
 
-use super::{DaError, DaReader, Result};
+use super::{DaError, DaReader};
 
 /// Builds a fresh [`DaError`] each time a registered failure is read.
 ///
@@ -88,7 +88,7 @@ impl DaReader for MockDaReader {
         batch_num: u64,
         batch_block_hash: B256,
         sequencer_msg: &[u8],
-    ) -> Result<Vec<u8>> {
+    ) -> Result<Vec<u8>, DaError> {
         match self
             .batches
             .get(&(batch_num, batch_block_hash, sequencer_msg.to_vec()))

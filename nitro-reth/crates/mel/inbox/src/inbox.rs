@@ -106,7 +106,7 @@ impl<R: PreimageResolver> InboxBackend for MelInbox<'_, R> {
 #[cfg(test)]
 mod tests {
     use arb_chain_state::Preimages;
-    use arb_da_provider::DaReaderRegistry;
+    use arb_inbox::DaReaderRegistry;
     use arb_inbox::{DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE, mux::InboxMultiplexer};
     use arbos_types::{BATCH_POSTER_ADDRESS, get_data_stats, legacy_cost_for_stats};
     use mel_chain_storage::{

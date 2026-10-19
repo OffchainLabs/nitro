@@ -2,7 +2,7 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use std::collections::HashMap;
 
-use crate::DaReader;
+use super::DaReader;
 
 /// Selects the [`DaReader`] for a batch by its header byte.
 ///
@@ -52,7 +52,7 @@ mod tests {
     use alloy_primitives::B256;
 
     use super::*;
-    use crate::MockDaReader;
+    use crate::da::MockDaReader;
 
     /// The batch coordinates every registered reader is keyed on.
     const BATCH_NUM: u64 = 1;

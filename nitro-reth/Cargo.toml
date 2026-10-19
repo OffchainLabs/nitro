@@ -3,7 +3,6 @@ members = [
     "crates/arb-primitives",
     "crates/arb-chainspec",
     "crates/arb-context",
-    "crates/arb-consensus/da-provider",
     "crates/arb-math",
     "crates/arb-consensus/parent-chain-client",
     "crates/arb-crypto",
@@ -54,7 +53,6 @@ arb-crypto = { path = "crates/arb-crypto" }
 arb-replay-abi = { path = "bin/arb-replay-abi" }
 arb-chainspec = { path = "crates/arb-chainspec" }
 arb-context = { path = "crates/arb-context" }
-arb-da-provider = { path = "crates/arb-consensus/da-provider" }
 arb-math = { path = "crates/arb-math" }
 arb-parent-chain-client = { path = "crates/arb-consensus/parent-chain-client" }
 arb-storage = { path = "crates/arb-storage" }

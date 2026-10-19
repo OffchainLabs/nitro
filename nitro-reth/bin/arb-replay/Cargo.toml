@@ -21,7 +21,6 @@ alloy-consensus = { workspace = true, features = ["k256"] }
 alloy-primitives = { workspace = true }
 arb-chain-state = { workspace = true }
 arb-chainspec = { workspace = true }
-arb-da-provider = { workspace = true }
 arb-inbox = { workspace = true }
 arb-stylus = { workspace = true }
 arb-wavmio = { workspace = true }
@@ -39,7 +38,6 @@ nitro-brotli = { workspace = true }
 nitro-brotli = { workspace = true, features = ["link"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
-arb-da-provider = { workspace = true }
 arb-replay-abi = { workspace = true }
 arb-chain-state = { workspace = true, features = ["test-utils"] }
 arb-test-utils = { workspace = true }

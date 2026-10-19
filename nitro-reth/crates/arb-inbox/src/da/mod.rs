@@ -10,9 +10,11 @@ use std::error::Error;
 
 use alloy_primitives::B256;
 
+#[cfg(any(test, feature = "test-utils"))]
 mod mock;
 mod registry;
 
+#[cfg(any(test, feature = "test-utils"))]
 pub use mock::MockDaReader;
 pub use registry::{DaReaderRegistry, DuplicateHeaderByte};
 
@@ -48,9 +50,6 @@ impl DaError {
     }
 }
 
-/// Return type of [`DaReader`].
-pub type Result<T, E = DaError> = std::result::Result<T, E>;
-
 /// Recovers a batch's payload from its DA provider.
 pub trait DaReader: Send + Sync {
     /// The payload behind `sequencer_msg`, the batch's full bytes including
@@ -60,5 +59,5 @@ pub trait DaReader: Send + Sync {
         batch_num: u64,
         batch_block_hash: B256,
         sequencer_msg: &[u8],
-    ) -> Result<Vec<u8>>;
+    ) -> Result<Vec<u8>, DaError>;
 }

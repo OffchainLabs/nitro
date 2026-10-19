@@ -8,7 +8,8 @@ rust-version.workspace = true
 version.workspace = true
 
 [features]
-# Exposes the batch-wire-format encoders. Native-only; tests and fixtures only.
+# Exposes the batch-wire-format encoders and the mock DA reader. Native-only;
+# tests and fixtures only.
 test-utils = []
 
 [dependencies]
@@ -21,7 +22,6 @@ alloy-primitives.workspace = true
 alloy-rlp.workspace = true
 
 # Internal
-arb-da-provider.workspace = true
 arbos-types.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
