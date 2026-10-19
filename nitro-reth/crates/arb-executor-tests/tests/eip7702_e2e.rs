@@ -20,7 +20,10 @@ use arb_executor_tests::helpers::{
 };
 use arb_primitives::{ArbTransactionSigned, TX_MIN_GAS};
 use arb_test_utils::ArbosHarness;
-use arbos::programs::params::{ARBOS_VERSION_40, ARBOS_VERSION_50};
+use arbos::{
+    l1_pricing::BATCH_POSTER_ADDRESS,
+    programs::params::{ARBOS_VERSION_40, ARBOS_VERSION_50},
+};
 use reth_chainspec::ChainSpec;
 use reth_evm::{ConfigureEvm, EvmEnv};
 use revm::primitives::{eip7702::PER_EMPTY_ACCOUNT_COST, hardfork::SpecId};
@@ -31,6 +34,17 @@ fn run_tx(
     chain_id: u64,
     tx: ArbTransactionSigned,
     sender: Address,
+) -> Result<(bool, u64), String> {
+    run_tx_with_coinbase(harness, base_fee, chain_id, tx, sender, Address::ZERO)
+}
+
+fn run_tx_with_coinbase(
+    harness: &mut ArbosHarness,
+    base_fee: u64,
+    chain_id: u64,
+    tx: ArbTransactionSigned,
+    sender: Address,
+    coinbase: Address,
 ) -> Result<(bool, u64), String> {
     let chain_spec: Arc<ChainSpec> = Arc::new(ChainSpec::default());
     let cfg = ArbEvmConfig::new(chain_spec);
@@ -48,6 +62,7 @@ fn run_tx(
     env.block_env.number = U256::from(1u64);
     env.block_env.prevrandao = Some(B256::from(U256::from(1u64)));
     env.block_env.difficulty = U256::from(1u64);
+    env.block_env.beneficiary = coinbase;
 
     let evm = cfg
         .block_executor_factory()
@@ -384,4 +399,63 @@ fn run_delegated_loop_with_per_tx_gas_limit(per_tx_gas_limit: u64) -> (bool, u64
     );
 
     run_tx(&mut s.harness, s.base_fee, chain_id, tx, alice()).expect("execute")
+}
+
+#[test]
+fn delegated_sender_can_spend_only_what_is_left_after_the_full_gas_charge() {
+    assert!(delegated_transfer_after_gas_succeeds(0));
+    assert!(!delegated_transfer_after_gas_succeeds(1));
+}
+
+fn delegated_transfer_after_gas_succeeds(wei_above_balance_after_gas: u64) -> bool {
+    let chain_id = 421614u64;
+    let base_fee = 100_000_000u64;
+    let gas_limit = 300_000u64;
+    let balance = U256::from(ONE_ETH);
+    let recipient = Address::repeat_byte(0x55);
+    let forwarder = Address::repeat_byte(0x77);
+
+    let mut s = arb_executor_tests::helpers::ExecutorScaffold {
+        harness: ArbosHarness::new()
+            .with_arbos_version(ARBOS_VERSION_40)
+            .with_chain_id(chain_id)
+            .with_l1_initial_base_fee(U256::from(ONE_GWEI))
+            .initialize(),
+        ..arb_executor_tests::helpers::ExecutorScaffold::new()
+    };
+    fund_account(s.harness.state(), alice(), balance);
+    let mut forwarder_code = vec![
+        0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x35, 0x73,
+    ];
+    forwarder_code.extend_from_slice(recipient.as_slice());
+    forwarder_code.extend_from_slice(&[
+        0x5a, 0xf1, 0x60, 0x29, 0x57, 0x60, 0x00, 0x80, 0xfd, 0x5b, 0x00,
+    ]);
+    deploy_contract(s.harness.state(), forwarder, forwarder_code, U256::ZERO);
+
+    let value = balance - U256::from(gas_limit) * U256::from(base_fee)
+        + U256::from(wei_above_balance_after_gas);
+    let tx = sign_7702(
+        chain_id,
+        0,
+        u128::from(base_fee),
+        0,
+        gas_limit,
+        alice(),
+        U256::ZERO,
+        Bytes::from(value.to_be_bytes::<32>().to_vec()),
+        vec![sign_authorization(chain_id, forwarder, 1, alice_key())],
+        alice_key(),
+    );
+
+    let (success, _) = run_tx_with_coinbase(
+        &mut s.harness,
+        base_fee,
+        chain_id,
+        tx,
+        alice(),
+        BATCH_POSTER_ADDRESS,
+    )
+    .expect("execute");
+    success
 }

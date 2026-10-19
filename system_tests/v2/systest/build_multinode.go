@@ -18,6 +18,7 @@ import (
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/broadcastclient"
 	"github.com/offchainlabs/nitro/execution_consensus"
+	arbtest "github.com/offchainlabs/nitro/system_tests"
 	testenv "github.com/offchainlabs/nitro/util/testhelpers/env"
 )
 
@@ -28,17 +29,18 @@ func buildMultiNodeStack(t *testing.T, ctx context.Context, spec Spec, overrides
 	env, seqCleanup := buildL1L2Node(t, ctx, spec, overrides)
 	cleanup := func() {
 		for _, f := range slices.Backward(env.L2Followers) {
-			f.Stop()
+			f.stopNode()
 		}
 		seqCleanup()
 	}
 	// Tear down what was built if a later follower's build fails (Goexit).
-	var rb rollbackGuard
+	rb := rollbackGuard{e: env}
 	rb.stage(cleanup)
 	defer rb.run()
 
 	for _, fp := range followersFor(overrides) {
-		env.L2Followers = append(env.L2Followers, buildFollowerNode(t, ctx, spec, overrides, env, fp))
+		fp.external = spec.FollowerExec != ""
+		env.L2Followers = append(env.L2Followers, buildFollowerNode(t, ctx, spec, overrides, env, env.L1.Info, env.L2, fp))
 	}
 
 	rb.commit()
@@ -48,9 +50,10 @@ func buildMultiNodeStack(t *testing.T, ctx context.Context, spec Spec, overrides
 // followerParams is one follower to build. A staking follower posts from
 // stakerAccount(staker), which a Safe fast-confirmer has to own.
 type followerParams struct {
-	name   string
-	staker int
-	spec   nodeSpec
+	name     string
+	external bool
+	staker   int
+	spec     nodeSpec
 }
 
 // followersFor lists the declared followers, each staking follower with its index
@@ -62,10 +65,7 @@ func followersFor(o overrides) []followerParams {
 	}
 	out := make([]followerParams, len(o.Followers))
 	for i, fs := range o.Followers {
-		out[i] = followerParams{name: "follower", spec: fs}
-		if i > 0 {
-			out[i].name = fmt.Sprintf("follower%d", i+1)
-		}
+		out[i] = followerParams{name: followerName("follower", i), spec: fs}
 		if fs.stakes {
 			out[i].staker = staker
 			staker++
@@ -79,11 +79,19 @@ func resolveNodes(c *NodeConfig, _ *Env) {
 	c.Node.Staker.Strategy = "ResolveNodes"
 }
 
-// buildFollowerNode spins a follower L2 reusing the sequencer's L1 setup.
-func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides, env *Env, fp followerParams) *L2Handle {
+func followerName(prefix string, i int) string {
+	if i == 0 {
+		return prefix
+	}
+	return fmt.Sprintf("%s%d", prefix, i+1)
+}
+
+// buildFollowerNode spins a follower of seq that reads seq's batches from its
+// parent chain, whose accounts are parentInfo.
+func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides, env *Env, parentInfo *arbtest.BlockchainTestInfo, seq *L2Handle, fp followerParams) *L2Handle {
 	t.Helper()
 
-	if spec.FollowerExec != "" {
+	if fp.external {
 		return buildExternalFollowerNode(t, ctx, spec, overrides, env)
 	}
 
@@ -91,7 +99,6 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 	if fp.spec.sequences {
 		baseNodeConfig = arbnode.ConfigDefaultL1Test()
 	}
-	chainConfig := chainConfigFor(spec, overrides)
 	cfg := configureNode(t, env, spec, overrides, fp.spec, baseNodeConfig, func(c *NodeConfig) {
 		if fp.spec.sequences {
 			// The sequencer's batch poster already signs with the same L1 key.
@@ -117,18 +124,18 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 	})
 	var validatorTxOpts *bind.TransactOpts
 	if fp.spec.stakes {
-		validatorTxOpts = stakerTxOpts(ctx, env.L1.Info, fp.staker)
+		validatorTxOpts = stakerTxOpts(ctx, parentInfo, fp.staker)
 	}
 
-	seqTxOpts, dataSigner := sequencerCredentials(ctx, env.L1.Info)
+	seqTxOpts, dataSigner := sequencerCredentials(ctx, parentInfo)
 	h := &L2Handle{
-		ChainHandle: ChainHandle{Info: env.L2.Info, e: env, name: fp.name},
+		ChainHandle: ChainHandle{Info: seq.Info, e: env, name: fp.name},
 		boot: &nodeBoot{
 			t: t, ctx: ctx,
-			nodeCfg: cfg.Node, execCfg: cfg.Exec, stackCfg: cfg.Stack, chainCfg: chainConfig, arbOSInit: spec.arbOSInit,
-			initData: env.L2.boot.initData, initMsg: env.L1.initMsg, l1Client: env.L1.Client, addresses: env.L2.boot.addresses,
+			nodeCfg: cfg.Node, execCfg: cfg.Exec, stackCfg: cfg.Stack, chainCfg: seq.boot.chainCfg, arbOSInit: seq.boot.arbOSInit,
+			initData: seq.boot.initData, initMsg: seq.boot.initMsg, l1Client: seq.boot.l1Client, addresses: seq.boot.addresses,
 			validatorTxOpts: validatorTxOpts, posterTxOpts: seqTxOpts, dataSigner: dataSigner,
-			blobReader: env.L1.blobReader, wasmRoot: env.L1.wasmRoot, execClientOnly: fp.spec.execClientOnly,
+			blobReader: seq.boot.blobReader, wasmRoot: seq.boot.wasmRoot, execClientOnly: fp.spec.execClientOnly,
 		},
 	}
 	bootNode(h)
@@ -181,7 +188,7 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 		t.Fatalf("systest: sequencer init message: %v", err)
 	}
 	reth, release := followerExecs.acquire(t, ctx, spec.FollowerExec, initMsg)
-	var rb rollbackGuard
+	rb := rollbackGuard{e: env}
 	rb.stage(release)
 	defer rb.run()
 
@@ -219,7 +226,7 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 
 	fatalCh := make(chan error, 10)
 	consensusNode := newConsensusNode(t, ctx, "follower", stack, nil, consensusDB, nodeConfig, chainConfig,
-		env.L1.Client, env.L2.Consensus.DeployInfo, nil, nil, nil, fatalCh, env.L1.blobReader, env.L1.wasmRoot,
+		env.L1.Client, env.L2.Consensus.DeployInfo, nil, nil, nil, fatalCh, env.L2.boot.blobReader, env.L2.boot.wasmRoot,
 		newParentChain(t, ctx, env.L1.Client, nodeConfig), false)
 
 	h := &L2Handle{
@@ -250,7 +257,7 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 		client.Close()
 		release()
 	}
-	rb.stage(h.Stop)
+	rb.stage(h.stopNode)
 	rb.commit()
 	return h
 }

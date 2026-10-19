@@ -52,6 +52,9 @@ func (h *L2Handle) restartable() error {
 	if h.boot == nil {
 		return fmt.Errorf("systest: Restart does not support %s, which runs on an external execution client", h.name)
 	}
+	if h.parentOfL3 {
+		return errors.New("systest: Restart does not support the L2 under WithL3, because the L3 nodes would keep the L2's closed client")
+	}
 	if h.e.Spec.FollowerExec != "" {
 		return errors.New("systest: Restart does not support a scenario with an external follower, whose feed URL would go stale; register the scenario with WithRestartableNode()")
 	}

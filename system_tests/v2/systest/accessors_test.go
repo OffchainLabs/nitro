@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/common/math"
 	"github.com/ethereum/go-ethereum/ethclient"
@@ -19,7 +18,6 @@ import (
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/cmd/chaininfo"
-	"github.com/offchainlabs/nitro/daprovider"
 	"github.com/offchainlabs/nitro/util/containers"
 	"github.com/offchainlabs/nitro/util/testhelpers"
 )
@@ -164,28 +162,5 @@ func TestL2HandleArbOSVersion(t *testing.T) {
 	h := &L2Handle{ChainHandle: ChainHandle{Client: client, e: newEnv(t, t.Context(), Spec{}), name: "l2"}}
 	if got := h.ArbOSVersion(); got != 51 {
 		t.Fatalf("ArbOSVersion = %d, want 51", got)
-	}
-}
-
-type stubBlobReader struct{ daprovider.BlobReader }
-
-func TestL1HandleRollupAccessors(t *testing.T) {
-	addresses := &chaininfo.RollupAddresses{Rollup: common.HexToAddress("0x01"), Bridge: common.HexToAddress("0x02")}
-	reader := &stubBlobReader{}
-	h := &L1Handle{
-		ChainHandle: *newStubHandle(t, &stubEthAPI{}),
-		addresses:   addresses,
-		blobReader:  containers.Some[daprovider.BlobReader](reader),
-	}
-	got := h.RollupAddresses()
-	got.Rollup = common.HexToAddress("0x03")
-	if h.addresses.Rollup != common.HexToAddress("0x01") {
-		t.Fatal("RollupAddresses returned the handle's own addresses, want a copy")
-	}
-	if h.Rollup() == nil {
-		t.Fatal("Rollup returned nil")
-	}
-	if h.BlobReader() != reader {
-		t.Fatal("BlobReader returned another reader")
 	}
 }

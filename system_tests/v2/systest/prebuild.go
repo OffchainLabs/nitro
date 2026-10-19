@@ -5,8 +5,11 @@ package systest
 
 import (
 	"context"
+	"log"
 	"runtime/debug"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/node"
@@ -43,11 +46,12 @@ func (p *PreBuild[T]) Get(env *Env) T {
 
 // PreBuildEnv is what a PreBuild's start gets. No node exists yet.
 type PreBuildEnv struct {
-	// T fails the run. Its Cleanup functions run after the nodes stop, and a
-	// panic in one ends the test binary.
+	// T fails the run. Its Cleanup functions run after the nodes stop, within
+	// what is left of the node teardown bound, and a panic in one fails the run.
 	T testing.TB
 	// Ctx ends at the scenario's time limit, and at teardown before the nodes
-	// stop. A server that must outlive the nodes runs on T.Context() instead.
+	// stop. A server that must outlive the nodes runs on T.Context() instead,
+	// which ends before T's Cleanup functions run.
 	Ctx  context.Context
 	Spec Spec
 	ov   *overrides
@@ -100,4 +104,68 @@ func runPreBuilds(t testing.TB, ctx context.Context, spec Spec, ov overrides) ov
 		}
 	}
 	return ov
+}
+
+// preBuildT holds a run's pre-build cleanups, including those that helpers
+// register through T, for teardown to run under its bound.
+type preBuildT struct {
+	testing.TB
+	name   string
+	ctx    context.Context
+	cancel context.CancelFunc
+	// late is set once teardown stops waiting. A cleanup still running then
+	// outlives its test, where a failure would make testing panic.
+	late atomic.Bool
+
+	mu       sync.Mutex
+	cleanups []func()
+	ran      bool
+}
+
+func newPreBuildT(t testing.TB, name string) *preBuildT {
+	ctx, cancel := context.WithCancel(t.Context())
+	return &preBuildT{TB: t, name: name, ctx: ctx, cancel: cancel}
+}
+
+func (p *preBuildT) Context() context.Context { return p.ctx }
+
+// Cleanup runs fn at once if the cleanups have already run, rather than leak
+// what fn releases.
+func (p *preBuildT) Cleanup(fn func()) {
+	p.mu.Lock()
+	if !p.ran {
+		p.cleanups = append(p.cleanups, fn)
+		p.mu.Unlock()
+		return
+	}
+	p.mu.Unlock()
+	fn()
+}
+
+// runCleanups ends Context, as testing does, then runs the cleanups newest
+// first. Deferring the rest before each call keeps a Goexit from skipping them.
+func (p *preBuildT) runCleanups() {
+	p.cancel()
+	p.mu.Lock()
+	n := len(p.cleanups)
+	if n == 0 {
+		p.ran = true
+		p.mu.Unlock()
+		return
+	}
+	fn := p.cleanups[n-1]
+	p.cleanups = p.cleanups[:n-1]
+	p.mu.Unlock()
+	defer p.runCleanups()
+	defer func() {
+		r := recover()
+		switch {
+		case r == nil:
+		case p.late.Load():
+			log.Printf("systest: %q: pre-build cleanup panicked after teardown stopped waiting: %v\n%s", p.name, r, debug.Stack())
+		default:
+			p.Errorf("pre-build cleanup for %q panicked: %v\n%s", p.name, r, debug.Stack())
+		}
+	}()
+	fn()
 }

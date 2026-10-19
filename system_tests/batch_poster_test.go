@@ -465,77 +465,6 @@ func TestBatchPosterKeepsUp(t *testing.T) {
 	}
 }
 
-func testAllowPostingFirstBatchWhenSequencerMessageCountMismatch(t *testing.T, enabled bool) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	// creates first node with batch poster disabled
-	builder := NewNodeBuilder(ctx).DefaultConfig(t, true).WithTakeOwnership(false)
-	builder.nodeConfig.BatchPoster.Enable = false
-	cleanup := builder.Build(t)
-	defer cleanup()
-	testClientNonBatchPoster := builder.L2
-
-	// adds a batch to the sequencer inbox with a wrong next message count,
-	// should be 2 but it is set to 10
-	seqInbox, err := bridgegen.NewSequencerInbox(builder.L1Info.GetAddress("SequencerInbox"), builder.L1.Client)
-	Require(t, err)
-	seqOpts := builder.L1Info.GetDefaultTransactOpts("Sequencer", ctx)
-	tx, err := seqInbox.AddSequencerL2Batch(&seqOpts, big.NewInt(1), nil, big.NewInt(1), common.Address{}, big.NewInt(1), big.NewInt(10))
-	Require(t, err)
-	_, err = builder.L1.EnsureTxSucceeded(tx)
-	Require(t, err)
-
-	// creates a batch poster
-	nodeConfigBatchPoster := arbnode.ConfigDefaultL1Test()
-	nodeConfigBatchPoster.BatchPoster.Dangerous.AllowPostingFirstBatchWhenSequencerMessageCountMismatch = enabled
-	testClientBatchPoster, cleanupBatchPoster := builder.Build2ndNode(t, &SecondNodeParams{nodeConfig: nodeConfigBatchPoster})
-	defer cleanupBatchPoster()
-
-	// sends a transaction through the batch poster
-	accountName := "User2"
-	builder.L2Info.GenerateAccount(accountName)
-	tx = builder.L2Info.PrepareTx("Owner", accountName, builder.L2Info.TransferGas, big.NewInt(1e12), nil)
-	err = testClientBatchPoster.Client.SendTransaction(ctx, tx)
-	Require(t, err)
-	_, err = testClientBatchPoster.EnsureTxSucceeded(tx)
-	Require(t, err)
-
-	if enabled {
-		// if AllowPostingFirstBatchWhenSequencerMessageCountMismatch is enabled
-		// then the L2 transaction should be posted to L1, and the non batch
-		// poster node should be able to see it
-		_, err = WaitForTx(ctx, testClientNonBatchPoster.Client, tx.Hash(), time.Second*3)
-		Require(t, err)
-		l2balance, err := testClientNonBatchPoster.Client.BalanceAt(ctx, builder.L2Info.GetAddress(accountName), nil)
-		Require(t, err)
-		if l2balance.Cmp(big.NewInt(1e12)) != 0 {
-			t.Fatal("Unexpected balance:", l2balance)
-		}
-	} else {
-		// if AllowPostingFirstBatchWhenSequencerMessageCountMismatch is disabled
-		// then the L2 transaction should not be posted to L1, so the non
-		// batch poster will not be able to see it
-		_, err = WaitForTx(ctx, testClientNonBatchPoster.Client, tx.Hash(), time.Second*3)
-		if err == nil {
-			Fatal(t, "tx received by non batch poster node with AllowPostingFirstBatchWhenSequencerMessageCountMismatch disabled")
-		}
-		l2balance, err := testClientNonBatchPoster.Client.BalanceAt(ctx, builder.L2Info.GetAddress(accountName), nil)
-		Require(t, err)
-		if l2balance.Cmp(big.NewInt(0)) != 0 {
-			t.Fatal("Unexpected balance:", l2balance)
-		}
-	}
-}
-
-func TestAllowPostingFirstBatchWhenSequencerMessageCountMismatchEnabled(t *testing.T) {
-	testAllowPostingFirstBatchWhenSequencerMessageCountMismatch(t, true)
-}
-
-func TestAllowPostingFirstBatchWhenSequencerMessageCountMismatchDisabled(t *testing.T) {
-	testAllowPostingFirstBatchWhenSequencerMessageCountMismatch(t, false)
-}
-
 func GetBatchCount(t *testing.T, builder *NodeBuilder) uint64 {
 	t.Helper()
 	sequenceInbox, err := bridgegen.NewSequencerInbox(builder.L1Info.GetAddress("SequencerInbox"), builder.L1.Client)
@@ -882,32 +811,33 @@ func TestBatchPosterAccessListHotReload(t *testing.T) {
 
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
 	builder.L2Info.GenerateAccount("User2")
-	builder.nodeConfig.BatchPoster.PollInterval = time.Hour // we call MaybePostSequencerBatch manually
+	builder.nodeConfig.BatchPoster.PollInterval = time.Millisecond
 	cleanup := builder.Build(t)
 	defer cleanup()
-	builder.L2.ConsensusNode.BatchPoster.StopAndWait() // stop the loop so the flag flip lands between batches
 
+	// The batch poster loop keeps running and posts on its own. Each phase looks up the batch
+	// holding its own transfer, so a batch built before the flag flip is never the one checked.
 	postBatchTx := func(phase string) *types.Transaction {
 		t.Helper()
-		heightBefore, err := builder.L1.Client.BlockNumber(ctx)
+		_, receipt := builder.L2.TransferBalance(t, "Owner", "User2", common.Big1, builder.L2Info)
+		msgIdx := arbutil.MessageIndex(receipt.BlockNumber.Uint64())
+		batchNum := waitForFindInboxBatch(t, builder.L2.ConsensusNode, msgIdx, 30*time.Second, 100*time.Millisecond)
+		parentBlock, err := builder.L2.ConsensusNode.GetParentChainDataSource().GetBatchParentChainBlock(batchNum)
 		Require(t, err)
-		batchCountBefore := GetBatchCount(t, builder)
-		builder.L2.TransferBalance(t, "Owner", "User2", common.Big1, builder.L2Info)
-		_, err = builder.L2.ConsensusNode.BatchPoster.MaybePostSequencerBatch(ctx)
+		seqInbox, err := arbnode.NewSequencerInbox(builder.L1.Client, builder.addresses.SequencerInbox, int64(parentBlock)) // #nosec G115
 		Require(t, err)
-		pollUntil(t, ctx, 30*time.Second, 100*time.Millisecond, phase+": batch landed on L1", func() bool {
-			return GetBatchCount(t, builder) > batchCountBefore
-		})
-		heightAfter, err := builder.L1.Client.BlockNumber(ctx)
+		block := new(big.Int).SetUint64(parentBlock)
+		batches, err := seqInbox.LookupBatchesInRange(ctx, block, block)
 		Require(t, err)
-		seqInbox, err := arbnode.NewSequencerInbox(builder.L1.Client, builder.addresses.SequencerInbox, int64(heightBefore)) // #nosec G115
-		Require(t, err)
-		batches, err := seqInbox.LookupBatchesInRange(ctx, new(big.Int).SetUint64(heightBefore), new(big.Int).SetUint64(heightAfter))
-		Require(t, err)
-		require.NotZero(t, len(batches), "%s: no batches found between L1 blocks %d and %d", phase, heightBefore, heightAfter)
-		tx, err := arbutil.GetLogTransaction(ctx, builder.L1.Client, batches[len(batches)-1].RawLog)
-		Require(t, err)
-		return tx
+		for _, batch := range batches {
+			if batch.SequenceNumber == batchNum {
+				tx, err := arbutil.GetLogTransaction(ctx, builder.L1.Client, batch.RawLog)
+				Require(t, err)
+				return tx
+			}
+		}
+		t.Fatalf("%s: batch %d not found in L1 block %d", phase, batchNum, parentBlock)
+		return nil
 	}
 
 	tx := postBatchTx("use-access-lists on")

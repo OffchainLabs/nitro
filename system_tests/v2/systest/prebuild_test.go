@@ -131,7 +131,6 @@ func TestPreBuildFailureSkipsBuildAndCleansUp(t *testing.T) {
 				runOneWith(rt, item, stubBuild(rt, &order, &got))
 			}()
 			<-done
-			rt.runCleanups()
 
 			if want := []string{"first stopped"}; !slices.Equal(order, want) {
 				t.Errorf("order %v, want %v", order, want)
@@ -177,5 +176,155 @@ func TestPreBuildGetReturnsNilInterface(t *testing.T) {
 	<-done
 	if rt.errCount() != 0 {
 		t.Errorf("a registered nil result must not fail the scenario: %v", rt.errors)
+	}
+}
+
+// runHungEnvCleanup runs server under a scenario whose env.Cleanup blocks until
+// release closes.
+func runHungEnvCleanup(server *PreBuild[int], release <-chan struct{}) *recordingT {
+	rt := &recordingT{}
+	item := preBuildItem(func(e *Env) { e.Cleanup(func() { hangInStop(release) }) }, WithPreBuild(server))
+	item.Spec.Timeout = 20 * teardownTimeout
+	runOneWith(rt, item, newEnvBuild(rt, func() {}))
+	return rt
+}
+
+func TestPreBuildHungStopFailsOnlyThatScenario(t *testing.T) {
+	shortTeardownTimeout(t)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	hung := NewPreBuild(func(s *PreBuildEnv) int {
+		s.T.Cleanup(func() { hangInStop(release) })
+		return 0
+	})
+	rt := &recordingT{}
+	item := preBuildItem(func(*Env) {}, WithPreBuild(hung))
+	item.Spec.FollowerExec = "arb-reth"
+	start := time.Now()
+	runOneWith(rt, item, newEnvBuild(rt, func() {}))
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("runOneWith took %v with a hung pre-build stop", elapsed)
+	}
+	if rt.errCount() != 1 {
+		t.Fatalf("want 1 error from the hung stop, got %d: %v", rt.errCount(), rt.errors)
+	}
+	if msg := rt.errors[0]; !strings.Contains(msg, `"X"`) || !strings.Contains(msg, "hangInStop") || !strings.Contains(msg, "pre-build servers are leaked") {
+		t.Errorf("error must name the scenario, the leaked servers, and the stuck stack, got %q", msg)
+	}
+	if teardownAbandoned.Load() {
+		t.Error("a hung pre-build stop must leave the shared validation nodes to RunTestMain")
+	}
+
+	next := &recordingT{}
+	ran := false
+	nextItem := preBuildItem(func(*Env) { ran = true })
+	nextItem.Spec.FollowerExec = "arb-reth"
+	runOneWith(next, nextItem, newEnvBuild(next, func() {}))
+	if !ran || next.errCount() != 0 {
+		t.Errorf("next follower-exec scenario: ran=%v errors=%v", ran, next.errors)
+	}
+}
+
+func TestPreBuildStopsRunAfterAbandonedEnvCleanup(t *testing.T) {
+	shortTeardownTimeout(t)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	stopped := make(chan struct{})
+	server := NewPreBuild(func(s *PreBuildEnv) int {
+		s.T.Cleanup(func() { close(stopped) })
+		return 0
+	})
+	runHungEnvCleanup(server, release)
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second): //nolint:forbidigo // bounds a wait for a stop that may never run
+		t.Fatal("pre-build stop never ran after env.Cleanup was abandoned")
+	}
+}
+
+func TestPreBuildLatePanicSkipsFinishedTest(t *testing.T) {
+	shortTeardownTimeout(t)
+	release := make(chan struct{})
+	done := make(chan struct{})
+	server := NewPreBuild(func(s *PreBuildEnv) int {
+		s.T.Cleanup(func() { close(done) })
+		s.T.Cleanup(func() { <-release; panic("boom") })
+		return 0
+	})
+	rt := runHungEnvCleanup(server, release)
+	close(release)
+	<-done
+	if rt.errCount() != 1 || !strings.Contains(rt.errors[0], "hangInStop") {
+		t.Errorf("want only the hang's error, got %v", rt.errors)
+	}
+}
+
+func TestPreBuildContextEndsBeforeItsStops(t *testing.T) {
+	shortTeardownTimeout(t)
+	// A loaded -race runner can take over 50ms to run the stop the cancel frees.
+	teardownTimeout = 250 * time.Millisecond
+	server := NewPreBuild(func(s *PreBuildEnv) int {
+		exited := make(chan struct{})
+		go func() {
+			<-s.T.Context().Done()
+			close(exited)
+		}()
+		s.T.Cleanup(func() { <-exited })
+		return 0
+	})
+	rt := &recordingT{}
+	runOneWith(rt, preBuildItem(func(*Env) {}, WithPreBuild(server)), newEnvBuild(rt, func() {}))
+	if rt.errCount() != 0 {
+		t.Errorf("a stop waiting on T.Context() must not hang: %v", rt.errors)
+	}
+}
+
+func TestPreBuildFailedStopStillRunsOlderStops(t *testing.T) {
+	cases := []struct {
+		name    string
+		stop    func(*PreBuildEnv)
+		wantErr string
+	}{
+		{"panic", func(*PreBuildEnv) { panic("stop boom") }, "stop boom"},
+		{"fatal", func(s *PreBuildEnv) { s.T.Fatalf("stop failed") }, "stop failed"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			stopped := false
+			server := NewPreBuild(func(s *PreBuildEnv) int {
+				s.T.Cleanup(func() { stopped = true })
+				s.T.Cleanup(func() { c.stop(s) })
+				return 0
+			})
+			rt := &recordingT{}
+			runOneWith(rt, preBuildItem(func(*Env) {}, WithPreBuild(server)), newEnvBuild(rt, func() {}))
+			if !stopped {
+				t.Error("the older stop did not run")
+			}
+			if rt.errCount() != 1 || !strings.Contains(rt.errors[0], c.wantErr) {
+				t.Errorf("want one error containing %q, got %v", c.wantErr, rt.errors)
+			}
+		})
+	}
+}
+
+func TestPreBuildStopsRunAfterUnboundedNodeCleanupPanics(t *testing.T) {
+	saved := *cli.testTimeout
+	t.Cleanup(func() { *cli.testTimeout = saved })
+	*cli.testTimeout = 0
+	stopped := false
+	server := NewPreBuild(func(s *PreBuildEnv) int {
+		s.T.Cleanup(func() { stopped = true })
+		return 0
+	})
+	rt := &recordingT{}
+	item := preBuildItem(func(*Env) {}, WithPreBuild(server))
+	item.Spec.Timeout = 0
+	runOneWith(rt, item, newEnvBuild(rt, func() { panic("node cleanup") }))
+	if !stopped {
+		t.Error("a panicking node cleanup must not skip the pre-build stops")
+	}
+	if rt.errCount() != 1 || !strings.Contains(rt.errors[0], "node cleanup") {
+		t.Errorf("want only the panic's error, got %v", rt.errors)
 	}
 }

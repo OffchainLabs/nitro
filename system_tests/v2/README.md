@@ -173,36 +173,9 @@ To quarantine a test, end its name with `Flaky`: rename `testRunX` to
 suffix to take it out of quarantine. To run it locally, pass
 `-args -systest.flaky -systest.tests=XFlaky`.
 
-### Migrating a v1 test
+### Verifying a test
 
-Delete the v1 test in the commit that adds the scenario, and keep its name:
-`TestX` becomes `testRunX`. Keep every assertion, config value, and
-why-comment. Move helpers the deleted file shares with other v1 tests to where
-they are used.
-
-| v1 | v2 |
-|---|---|
-| `ctx`, `cancel`, `builder.Build(t)`, `cleanup()`, `t.Parallel()` | delete; use `env.Ctx` |
-| `DefaultConfig(t, true)` | `WithL1()` |
-| `builder.Build2ndNode(...)` | `WithMultiNode()`, `env.Follower()` |
-| `builder.WithTakeOwnership(false)`, `builder.takeOwnership = false` | `WithoutChainOwner()` |
-| `builder.L2Info.GenerateGenesisAccount(name, balance)` before `Build` | `WithGenesisAccount(name, balance)`; `Owner` and `Faucet` are already funded |
-| `builder.execConfig`, `nodeConfig`, `chainConfig`, `l2StackConfig` | `WithExecConfigOverride`, `WithNodeConfigOverride`, `WithChainConfigOverride`, `WithStackConfigOverride` |
-| `WithDelayBuffer`, `WithAnchoredGenesisAssertion`, a `MinimumAssertionPeriod` in `RollupStackConfig` | `WithRollupConfigOverride` |
-| `WithArbOSVersion`, `RequireScheme`, `WithDatabase` | `WithArbOS`, `WithStateScheme`, `WithDBEngine` |
-| `builder.L2Info`, `builder.L2.Client`, `builder.L1Info`, `builder.L1.Client` | `env.L2.Info`, `env.L2.Client`, `env.L1.Info`, `env.L1.Client` |
-| `builder.L2.ConsensusNode`, `builder.L2.ExecNode` | `env.L2.Consensus`, `env.L2.ExecNode` |
-| `GetDefaultTransactOpts(name, ctx)` | `env.L2.TransactOpts(name)` |
-| `builder.L2.DeploySimple(t, auth)` | `localgen.DeploySimple(&auth, env.L2.Client)`, then `EnsureTxSucceeded(tx)` |
-| `Require(t, err)`, `Fatal(t, ...)` | `env.Require(err)`, `env.True`, `env.ErrorContains`, … |
-| goroutines using `t` | `env.Go`, `env.Group` |
-| `t.Cleanup(fn)` | `env.Cleanup(fn)`, which runs before the nodes stop |
-| a server started before `builder.Build(t)` and set in its config | `NewPreBuild`, then `WithPreBuild` and `Get` |
-| `redisutil.CreateTestRedis` | `NewRedis`, or `StartRedis` inside a pre-build that sets the URL |
-| `SeqCoordinator.Enable`, `initRedisForTest`, then `Build2ndNode` with its own `MyUrl` | `WithMultiNode(FollowerSequences())` and `WithSeqCoordinator` |
-| `testhelpers.InitTestLog`, `logHandler.WasLogged` | `WithLogCapture(level)`, `env.WaitForLog`, `env.RequireNotLogged`. Prefer a state, receipt, or RPC check when one shows the same behavior, because a capturing test runs alone |
-
-Then verify, in order:
+Verify a new scenario in order:
 
 1. `go vet -tags systest ./system_tests/...`
 2. The dry run with `-systest.tests=<Name>`, checking the weight, cells, and skips.
