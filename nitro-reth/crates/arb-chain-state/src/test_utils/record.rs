@@ -5,11 +5,12 @@
 
 use std::collections::HashMap;
 
-use crate::{PreimageType, Preimages, record_preimage};
 use alloy_consensus::Header;
 use alloy_primitives::{B256, keccak256};
 use alloy_rpc_types_eth::EIP1186AccountProofResponse;
 use alloy_trie::Nibbles;
+
+use crate::{PreimageType, Preimages, record_preimage};
 
 /// The keccak preimages of `preimages` — the only bucket a storage walk reads.
 pub fn keccak_bucket(preimages: &Preimages) -> HashMap<B256, Vec<u8>> {

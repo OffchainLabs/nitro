@@ -6,12 +6,12 @@
 //! it. The header's hash is the one that comes from outside the walk, so its
 //! bytes are hashed before decoding; everything below is content-addressed.
 
-use crate::PreimageType;
 use alloy_consensus::Header;
 use alloy_primitives::{Address, B256, U256, keccak256};
 use alloy_trie::{EMPTY_ROOT_HASH, TrieAccount};
 
 use crate::{
+    PreimageType,
     resolver::{PreimageError, PreimageResolver},
     trie::{TrieWalkError, read_trie_value},
 };
@@ -150,11 +150,13 @@ pub(crate) fn storage_word<R: PreimageResolver>(
 
 #[cfg(test)]
 mod tests {
-    use crate::{Preimages, record_preimage};
     use alloy_rlp::EMPTY_LIST_CODE;
 
     use super::*;
-    use crate::test_utils::{header_at, leaf_trie, record_header_preimage};
+    use crate::{
+        Preimages, record_preimage,
+        test_utils::{header_at, leaf_trie, record_header_preimage},
+    };
 
     const ACCOUNT: Address = Address::repeat_byte(0xaa);
 

@@ -4,10 +4,9 @@
 
 use std::cell::Cell;
 
-use crate::{PreimageType, Preimages};
 use alloy_primitives::B256;
 
-use crate::{PreimageError, PreimageResolver};
+use crate::{PreimageError, PreimageResolver, PreimageType, Preimages};
 
 /// Counts resolutions, so a test can show a read was served from cache.
 pub struct CountingResolver {

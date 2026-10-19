@@ -1,7 +1,6 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
-use crate::da::DaReaderRegistry;
 use alloy_primitives::U256;
 use alloy_rlp::Decodable;
 use arbos_types::{
@@ -12,7 +11,7 @@ use num_enum::TryFromPrimitive;
 use tracing::{error, info, warn};
 
 use crate::{
-    InvalidSequencerMessage, SequencerMessage, backend::InboxBackend,
+    InvalidSequencerMessage, SequencerMessage, backend::InboxBackend, da::DaReaderRegistry,
     sequencer_message::decompress_brotli,
 };
 
@@ -308,7 +307,6 @@ fn clamp(value: u64, min: u64, max: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use crate::da::DaReaderRegistry;
     use alloy_primitives::B256;
     use arbos_types::{L1_MESSAGE_TYPE_END_OF_BLOCK, L1_MESSAGE_TYPE_INVALID};
 

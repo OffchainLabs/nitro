@@ -11,10 +11,11 @@ mod oracle;
 
 use std::collections::HashMap;
 
-use crate::{PreimageType, Preimages};
 use alloy_primitives::B256;
 pub use cache::CachingResolver;
 pub use oracle::OracleResolver;
+
+use crate::{PreimageType, Preimages};
 
 /// Serves preimages by hash, per hashing scheme.
 pub trait PreimageResolver {
@@ -92,9 +93,8 @@ impl PreimageResolver for HashMap<B256, Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use crate::record_preimage;
-
     use super::*;
+    use crate::record_preimage;
 
     const HASH: B256 = B256::repeat_byte(0x11);
 

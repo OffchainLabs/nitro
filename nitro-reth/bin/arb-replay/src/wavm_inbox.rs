@@ -55,8 +55,7 @@ impl<O: WavmioOracle> InboxBackend for WavmInbox<O> {
 #[cfg(test)]
 mod tests {
     use alloy_primitives::{Address, U256, keccak256};
-    use arb_inbox::DaReaderRegistry;
-    use arb_inbox::{DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE, mux::InboxMultiplexer};
+    use arb_inbox::{DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE, DaReaderRegistry, mux::InboxMultiplexer};
     use arb_wavmio::PreimageType;
     use arbos_types::{
         BATCH_POSTER_ADDRESS, L1_MESSAGE_TYPE_BATCH_POSTING_REPORT, L1_MESSAGE_TYPE_END_OF_BLOCK,

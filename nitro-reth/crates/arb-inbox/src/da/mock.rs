@@ -6,26 +6,15 @@ use alloy_primitives::B256;
 
 use super::{DaError, DaReader};
 
-/// Builds a fresh [`DaError`] each time a registered failure is read.
-///
-/// A closure rather than a stored `DaError` because `DaError` isn't `Clone`
-/// (it holds boxed trait objects).
+/// Mints a fresh [`DaError`] per read, since `DaError` isn't `Clone`.
 type ErrorFactory = Box<dyn Fn() -> DaError + Send + Sync>;
 
-/// An in-memory [`DaReader`] for tests.
-///
-/// Batches are registered up front with the `with_*` builders, then read back
-/// through the trait. Each batch is keyed by the full
-/// `(batch_num, batch_block_hash, sequencer_msg)` triple the trait looks it up
-/// by, so lookups can happen in any order.
-///
-/// A batch can be registered as a success (via [`Self::with_batch`]) or as a
-/// failure (via [`Self::with_error`] for an arbitrary [`DaError`], or
-/// [`Self::with_provider_error`] for the common "fail with this message" case).
-/// A batch that was never registered reads back as an empty payload.
+/// An in-memory [`DaReader`] for tests, keyed on the full
+/// `(batch_num, batch_block_hash, sequencer_msg)` triple; an unregistered batch
+/// reads back as an empty payload.
 #[derive(Default)]
 pub struct MockDaReader {
-    batches: HashMap<(u64, B256, Vec<u8>), std::result::Result<Vec<u8>, ErrorFactory>>,
+    batches: HashMap<(u64, B256, Vec<u8>), Result<Vec<u8>, ErrorFactory>>,
 }
 
 impl MockDaReader {
@@ -49,8 +38,7 @@ impl MockDaReader {
         self
     }
 
-    /// Registers a batch that fails to recover, minting the error from `error`
-    /// on each read. Use this to inject any [`DaError`] variant.
+    /// Registers a batch that fails to recover with a fresh `error()` per read.
     pub fn with_error(
         &mut self,
         batch_num: u64,
@@ -65,9 +53,7 @@ impl MockDaReader {
         self
     }
 
-    /// Registers a batch that fails to recover with `message` surfaced as a
-    /// provider error — the failure shape a real reader produces. A convenience
-    /// wrapper over [`Self::with_error`].
+    /// Registers a batch that fails to recover with `message` as a [`DaError::Provider`].
     pub fn with_provider_error(
         &mut self,
         batch_num: u64,
@@ -106,18 +92,16 @@ mod tests {
 
     /// The batch coordinates shared across the tests below.
     const BATCH_NUM: u64 = 7;
-    fn block_hash() -> B256 {
-        B256::repeat_byte(0x11)
-    }
+    const BLOCK_HASH: B256 = B256::repeat_byte(0x11);
     const SEQ_MSG: &[u8] = &[0xde, 0xad, 0xbe, 0xef];
 
     #[test]
     fn recover_payload_returns_registered_payload() {
         let mut mock = MockDaReader::new();
-        mock.with_batch(BATCH_NUM, block_hash(), SEQ_MSG, vec![1, 2, 3]);
+        mock.with_batch(BATCH_NUM, BLOCK_HASH, SEQ_MSG, vec![1, 2, 3]);
 
         assert_eq!(
-            mock.recover_payload(BATCH_NUM, block_hash(), SEQ_MSG)
+            mock.recover_payload(BATCH_NUM, BLOCK_HASH, SEQ_MSG)
                 .unwrap(),
             vec![1, 2, 3]
         );
@@ -126,10 +110,10 @@ mod tests {
     #[test]
     fn with_provider_error_surfaces_as_provider_error() {
         let mut mock = MockDaReader::new();
-        mock.with_provider_error(BATCH_NUM, block_hash(), SEQ_MSG, "batch not found");
+        mock.with_provider_error(BATCH_NUM, BLOCK_HASH, SEQ_MSG, "batch not found");
 
         let err = mock
-            .recover_payload(BATCH_NUM, block_hash(), SEQ_MSG)
+            .recover_payload(BATCH_NUM, BLOCK_HASH, SEQ_MSG)
             .unwrap_err();
         assert!(matches!(err, DaError::Provider(_)));
         // The registered message is carried through.
@@ -140,7 +124,7 @@ mod tests {
     fn with_error_replays_arbitrary_variant() {
         let mut mock = MockDaReader::new();
         // A non-provider variant, to show any DaError can be injected.
-        mock.with_error(BATCH_NUM, block_hash(), SEQ_MSG, || {
+        mock.with_error(BATCH_NUM, BLOCK_HASH, SEQ_MSG, || {
             DaError::MalformedSequencerMessage("too short".into())
         });
 
@@ -148,7 +132,7 @@ mod tests {
         // each time.
         for _ in 0..2 {
             let err = mock
-                .recover_payload(BATCH_NUM, block_hash(), SEQ_MSG)
+                .recover_payload(BATCH_NUM, BLOCK_HASH, SEQ_MSG)
                 .unwrap_err();
             assert!(matches!(err, DaError::MalformedSequencerMessage(_)));
         }
@@ -159,7 +143,7 @@ mod tests {
         let mock = MockDaReader::new();
 
         assert!(
-            mock.recover_payload(BATCH_NUM, block_hash(), SEQ_MSG)
+            mock.recover_payload(BATCH_NUM, BLOCK_HASH, SEQ_MSG)
                 .unwrap()
                 .is_empty()
         );
@@ -168,11 +152,11 @@ mod tests {
     #[test]
     fn batches_are_keyed_on_the_full_triple() {
         let mut mock = MockDaReader::new();
-        mock.with_batch(BATCH_NUM, block_hash(), SEQ_MSG, vec![1]);
+        mock.with_batch(BATCH_NUM, BLOCK_HASH, SEQ_MSG, vec![1]);
 
         // Any coordinate off by one misses the registered batch.
         assert!(
-            mock.recover_payload(BATCH_NUM + 1, block_hash(), SEQ_MSG)
+            mock.recover_payload(BATCH_NUM + 1, BLOCK_HASH, SEQ_MSG)
                 .unwrap()
                 .is_empty()
         );
@@ -182,7 +166,7 @@ mod tests {
                 .is_empty()
         );
         assert!(
-            mock.recover_payload(BATCH_NUM, block_hash(), &[0x00])
+            mock.recover_payload(BATCH_NUM, BLOCK_HASH, &[0x00])
                 .unwrap()
                 .is_empty()
         );

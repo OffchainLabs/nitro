@@ -2,8 +2,7 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 use alloy_consensus::Header;
-use arb_inbox::DaReaderRegistry;
-use arb_inbox::{DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE, mux::InboxMultiplexer};
+use arb_inbox::{DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE, DaReaderRegistry, mux::InboxMultiplexer};
 use arb_wavmio::WavmioOracle;
 use arbos::header::{BlockDerivation, derive_next_block, provisional_header};
 use arbos_types::MessageWithMetadata;

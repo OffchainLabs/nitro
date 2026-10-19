@@ -1,6 +1,6 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-use std::collections::HashMap;
+use std::collections::{HashMap, hash_map::Entry};
 
 use super::DaReader;
 
@@ -25,8 +25,6 @@ impl DaReaderRegistry {
         header_byte: u8,
         reader: impl DaReader + 'static,
     ) -> Result<(), DuplicateHeaderByte> {
-        use std::collections::hash_map::Entry;
-
         match self.readers.entry(header_byte) {
             Entry::Occupied(_) => Err(DuplicateHeaderByte(header_byte)),
             Entry::Vacant(vacant) => {
@@ -38,7 +36,7 @@ impl DaReaderRegistry {
 
     /// Returns the reader registered for `header_byte`, or `None` if none registered.
     pub fn get_reader(&self, header_byte: u8) -> Option<&dyn DaReader> {
-        self.readers.get(&header_byte).map(|reader| &**reader)
+        self.readers.get(&header_byte).map(Box::as_ref)
     }
 }
 
@@ -58,21 +56,19 @@ mod tests {
     const BATCH_NUM: u64 = 1;
     const SEQ_MSG: &[u8] = &[0xaa];
 
-    fn block_hash() -> B256 {
-        B256::repeat_byte(0x11)
-    }
+    const BLOCK_HASH: B256 = B256::repeat_byte(0x11);
 
     /// A reader that reads `payload` back for the shared batch coordinates above.
     fn mock_reader(payload: Vec<u8>) -> MockDaReader {
         let mut mock = MockDaReader::new();
-        mock.with_batch(BATCH_NUM, block_hash(), SEQ_MSG, payload);
+        mock.with_batch(BATCH_NUM, BLOCK_HASH, SEQ_MSG, payload);
         mock
     }
 
     /// Reads the payload back through a reader handed out by the registry.
     fn read(reader: &dyn DaReader) -> Vec<u8> {
         reader
-            .recover_payload(BATCH_NUM, block_hash(), SEQ_MSG)
+            .recover_payload(BATCH_NUM, BLOCK_HASH, SEQ_MSG)
             .unwrap()
     }
 

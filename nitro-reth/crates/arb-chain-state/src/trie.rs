@@ -13,7 +13,6 @@
 //! Node bytes come from an untrusted RPC, and `alloy_trie`/`Nibbles` assert on
 //! over-long paths, so paths are length-screened before decoding.
 
-use crate::PreimageType;
 use alloy_primitives::B256;
 use alloy_rlp::Decodable;
 use alloy_trie::{
@@ -21,7 +20,10 @@ use alloy_trie::{
     nodes::{ExtensionNode, LeafNode, TrieNode},
 };
 
-use crate::resolver::{PreimageError, PreimageResolver};
+use crate::{
+    PreimageType,
+    resolver::{PreimageError, PreimageResolver},
+};
 
 /// How many nibbles a key has: 32 bytes, two nibbles each.
 const PATH_NIBBLES: usize = 64;
@@ -225,11 +227,11 @@ fn extract_packed_path(raw: &[u8]) -> Option<&[u8]> {
 mod tests {
     use std::collections::HashMap;
 
-    use crate::Preimages;
     use alloy_primitives::{Bytes, hex, keccak256};
     use alloy_trie::{HashBuilder, proof::ProofRetainer};
 
     use super::*;
+    use crate::Preimages;
 
     /// A trie over hashed keys: its root, plus every node keyed by hash.
     fn trie_of(leaves: &[(B256, Vec<u8>)]) -> (B256, HashMap<B256, Vec<u8>>) {
