@@ -117,6 +117,7 @@ func defaultProtocolParams() protocolParams {
 }
 
 func TestEndToEnd_SmokeTest(t *testing.T) {
+	t.Parallel()
 	timeCfg := defaultTimeParams()
 	timeCfg.blockTime = time.Second
 	runEndToEndTest(t, &e2eConfig{
@@ -134,6 +135,7 @@ func TestEndToEnd_SmokeTest(t *testing.T) {
 }
 
 func TestEndToEnd_TwoEvilValidators(t *testing.T) {
+	t.Parallel()
 	protocolCfg := defaultProtocolParams()
 	timeCfg := defaultTimeParams()
 	timeCfg.assertionPostingInterval = time.Hour
@@ -152,6 +154,7 @@ func TestEndToEnd_TwoEvilValidators(t *testing.T) {
 }
 
 func TestEndToEnd_ManyEvilValidators(t *testing.T) {
+	t.Parallel()
 	protocolCfg := defaultProtocolParams()
 	timeCfg := defaultTimeParams()
 	timeCfg.assertionPostingInterval = time.Hour
