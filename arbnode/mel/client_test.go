@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/rpc"
 
 	"github.com/offchainlabs/nitro/arbnode/mel"
@@ -27,7 +28,7 @@ import (
 // Pinned in nitro-reth's mel-provider tests too, so both sides agree on the bytes.
 const (
 	requestJSON   = `{"blockHash":"0x1111111111111111111111111111111111111111111111111111111111111111","melConfigAddress":"0xcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcf","delayedIndices":[0,2],"batchIndices":[1]}`
-	proofDataJSON = `{"Preimages":{"0":{"0x2222222222222222222222222222222222222222222222222222222222222222":"3q2+7w==","0x3333333333333333333333333333333333333333333333333333333333333333":""},"1":{"0x4444444444444444444444444444444444444444444444444444444444444444":"AQID"}}}`
+	proofDataJSON = `{"preimages":{"0":{"0x2222222222222222222222222222222222222222222222222222222222222222":"0xdeadbeef","0x3333333333333333333333333333333333333333333333333333333333333333":"0x"},"1":{"0x4444444444444444444444444444444444444444444444444444444444444444":"0x010203"}}}`
 )
 
 // The request and preimages the pinned JSON holds.
@@ -49,6 +50,19 @@ var (
 	}
 )
 
+// asResult is preimages as the provider answers them.
+func asResult(preimages daprovider.PreimagesMap) *mel.ProofDataResult {
+	result := &mel.ProofDataResult{Preimages: make(map[arbutil.PreimageType]map[common.Hash]hexutil.Bytes, len(preimages))}
+	for preimageType, bucket := range preimages {
+		values := make(map[common.Hash]hexutil.Bytes, len(bucket))
+		for hash, value := range bucket {
+			values[hash] = value
+		}
+		result.Preimages[preimageType] = values
+	}
+	return result
+}
+
 // queryServer serves the mel namespace. Method names must match the client's.
 type queryServer struct {
 	preimages daprovider.PreimagesMap
@@ -60,19 +74,19 @@ func newQueryServer(preimages daprovider.PreimagesMap, err error) *queryServer {
 	return &queryServer{preimages: preimages, err: err, requests: make(chan mel.ProofDataRequest, 1)}
 }
 
-func (s *queryServer) GetProofDataV1(ctx context.Context, req mel.ProofDataRequest) (*daprovider.PreimagesResult, error) {
+func (s *queryServer) GetProofDataV1(ctx context.Context, req mel.ProofDataRequest) (*mel.ProofDataResult, error) {
 	s.requests <- req
 	if s.err != nil {
 		return nil, s.err
 	}
-	return &daprovider.PreimagesResult{Preimages: s.preimages}, nil
+	return asResult(s.preimages), nil
 }
 
 // otherVersionServer serves only a version this client does not speak.
 type otherVersionServer struct{}
 
-func (otherVersionServer) GetProofDataV2(ctx context.Context, req mel.ProofDataRequest) (*daprovider.PreimagesResult, error) {
-	return &daprovider.PreimagesResult{}, nil
+func (otherVersionServer) GetProofDataV2(ctx context.Context, req mel.ProofDataRequest) (*mel.ProofDataResult, error) {
+	return &mel.ProofDataResult{}, nil
 }
 
 // startRPC registers namespace->service pairs on an in-process HTTP RPC server and returns its URL.
@@ -112,11 +126,11 @@ func TestProofDataWireFormatMatchesTheRustProvider(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, requestJSON, string(encoded))
 
-	var decoded daprovider.PreimagesResult
+	var decoded mel.ProofDataResult
 	require.NoError(t, json.Unmarshal([]byte(proofDataJSON), &decoded))
-	require.Equal(t, pinnedPreimages, decoded.Preimages)
+	require.Equal(t, *asResult(pinnedPreimages), decoded)
 	// The provider writes exactly what Go would.
-	encoded, err = json.Marshal(daprovider.PreimagesResult{Preimages: pinnedPreimages})
+	encoded, err = json.Marshal(asResult(pinnedPreimages))
 	require.NoError(t, err)
 	require.Equal(t, proofDataJSON, string(encoded))
 }

@@ -8,10 +8,9 @@ use std::{
     time::Duration,
 };
 
-use alloy_primitives::{Address, B256};
+use alloy_primitives::{Address, B256, hex};
 use alloy_rpc_types_eth::{Block, Transaction};
 use arb_chain_state::{PreimageType, Preimages, record_preimage};
-use base64::{Engine, engine::general_purpose::STANDARD};
 use jsonrpsee::{
     RpcModule,
     core::client::{ClientT, Error},
@@ -101,13 +100,13 @@ async fn get_proof_data(client: &HttpClient, request: Value) -> Result<Value, Er
         .await
 }
 
-/// The preimages in a response, decoded as Go decodes a `daprovider.PreimagesMap`.
+/// The preimages in a response, decoded as Go decodes a `mel.ProofDataResult`.
 fn decode_preimages(response: &Value) -> Preimages {
     let mut preimages = Preimages::new();
-    for (preimage_type, bucket) in response["Preimages"].as_object().unwrap() {
+    for (preimage_type, bucket) in response["preimages"].as_object().unwrap() {
         let preimage_type = PreimageType::try_from(preimage_type.parse::<u8>().unwrap()).unwrap();
         for (hash, value) in bucket.as_object().unwrap() {
-            let value = STANDARD.decode(value.as_str().unwrap()).unwrap();
+            let value = hex::decode(value.as_str().unwrap()).unwrap();
             record_preimage(&mut preimages, preimage_type, hash.parse().unwrap(), value);
         }
     }

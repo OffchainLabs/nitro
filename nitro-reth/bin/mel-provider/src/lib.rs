@@ -9,10 +9,9 @@
 
 use std::{collections::HashMap, net::SocketAddr, time::Duration};
 
-use alloy_primitives::{Address, B256};
+use alloy_primitives::{Address, B256, hex};
 use alloy_provider::RootProvider;
 use arb_chain_state::Preimages;
-use base64::{Engine, engine::general_purpose::STANDARD};
 use jsonrpsee::{
     core::RpcResult,
     proc_macros::rpc,
@@ -57,9 +56,10 @@ pub struct ProofDataRequest {
     pub batch_indices: Vec<u64>,
 }
 
-/// `getProofDataV1`'s response, shaped as Go's `daprovider.PreimagesResult`.
+/// `getProofDataV1`'s response, in Ethereum JSON-RPC conventions like the
+/// request: camelCase keys and 0x-hex bytes. Go reads it into `mel.ProofDataResult`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "PascalCase")]
+#[serde(rename_all = "camelCase")]
 pub struct ProofData {
     #[serde(serialize_with = "serialize_preimages")]
     pub preimages: Preimages,
@@ -128,8 +128,7 @@ impl<P: ParentChainProofReader + 'static> MelApiServer for MelApiHandler<P> {
     }
 }
 
-/// As Go's `encoding/json` reads a `daprovider.PreimagesMap`: decimal type
-/// keys, 0x-hex hash keys and base64 values.
+/// Decimal type keys, 0x-hex hash keys and 0x-hex values.
 fn serialize_preimages<S: Serializer>(
     preimages: &Preimages,
     serializer: S,
@@ -139,7 +138,7 @@ fn serialize_preimages<S: Serializer>(
         .map(|(preimage_type, bucket)| {
             let bucket = bucket
                 .iter()
-                .map(|(hash, value)| (hash, STANDARD.encode(value)))
+                .map(|(hash, value)| (hash, hex::encode_prefixed(value)))
                 .collect();
             (*preimage_type as u8, bucket)
         })
@@ -156,7 +155,7 @@ mod tests {
 
     // Pinned in nitro's `arbnode/mel` client tests too, so both sides agree on the shape.
     const REQUEST_JSON: &str = r#"{"blockHash":"0x1111111111111111111111111111111111111111111111111111111111111111","melConfigAddress":"0xcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcf","delayedIndices":[0,2],"batchIndices":[1]}"#;
-    const PROOF_DATA_JSON: &str = r#"{"Preimages":{"0":{"0x2222222222222222222222222222222222222222222222222222222222222222":"3q2+7w==","0x3333333333333333333333333333333333333333333333333333333333333333":""},"1":{"0x4444444444444444444444444444444444444444444444444444444444444444":"AQID"}}}"#;
+    const PROOF_DATA_JSON: &str = r#"{"preimages":{"0":{"0x2222222222222222222222222222222222222222222222222222222222222222":"0xdeadbeef","0x3333333333333333333333333333333333333333333333333333333333333333":"0x"},"1":{"0x4444444444444444444444444444444444444444444444444444444444444444":"0x010203"}}}"#;
 
     #[test]
     fn reads_the_request_go_writes() {
@@ -187,7 +186,7 @@ mod tests {
     }
 
     #[test]
-    fn writes_preimages_as_go_reads_a_preimages_map() {
+    fn writes_preimages_as_go_reads_a_proof_data_result() {
         let preimages = HashMap::from([
             (
                 PreimageType::Keccak256,

@@ -6348,7 +6348,6 @@ dependencies = [
  "alloy-rpc-types-eth",
  "arb-chain-state",
  "async-trait",
- "base64 0.22.1",
  "clap",
  "eyre",
  "jsonrpsee",

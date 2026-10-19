@@ -16,7 +16,6 @@ mel-recording = { workspace = true }
 alloy-primitives = { workspace = true, features = ["serde"] }
 alloy-provider = { workspace = true, features = ["reqwest", "reqwest-rustls-tls"] }
 async-trait = { workspace = true }
-base64 = { workspace = true }
 clap = { workspace = true, features = ["derive"] }
 eyre = { workspace = true }
 jsonrpsee = { workspace = true, features = ["macros", "server"] }
