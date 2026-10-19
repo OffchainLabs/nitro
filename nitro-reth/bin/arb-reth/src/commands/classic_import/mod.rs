@@ -249,7 +249,7 @@ mod tests {
     use arb_node::{
         args::RollupArgs,
         chainspec::{ArbChainSpec, ChainInfo},
-        genesis::{GenesisSource, classic_tip_genesis, resolve_chain_spec},
+        genesis::{GenesisSource, classic_tip_genesis, resolve_chain_spec, resolve_chain_spec_at},
     };
     use reth::CliRunner;
     use reth_chainspec::MAINNET;
@@ -620,6 +620,88 @@ mod tests {
         assert!(
             matches!(error, ProviderError::StateAtBlockPruned(22_207_817)),
             "{error}"
+        );
+    }
+
+    #[test]
+    fn checking_at_an_unwind_target_keeps_the_stored_classic_chain_config() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let datadir = dir.path().join("datadir");
+        let index = write_export(&dir.path().join("export"));
+        let mut command = ClassicImportCommand::try_parse_from([
+            "arb-reth",
+            "--chain",
+            test_chain_info(),
+            "--datadir",
+            datadir.to_str().expect("UTF-8 temporary path"),
+            "--state-import-file",
+            index.to_str().expect("UTF-8 temporary path"),
+            "--parent-chain-url",
+            "http://127.0.0.1:1",
+        ])
+        .expect("parse classic-import flags");
+        let pending = command.env.chain.clone();
+        let data_dir = command.env.datadir.clone().resolve_datadir(pending.chain());
+        let database_args = command.env.db.database_args();
+        let runner = CliRunner::try_default_runtime().expect("create runtime");
+        let tip = SealedHeader::new(
+            alloy_consensus::Header {
+                number: 22_207_816,
+                timestamp: 0x630f70f6,
+                ..Default::default()
+            },
+            B256::repeat_byte(0xa9),
+        );
+        command.env.chain = classic_tip_genesis(&pending, tip).expect("Classic tip genesis");
+        drop(
+            command
+                .env
+                .init::<ArbNode>(AccessRights::RW, runner.runtime())
+                .expect("commit the Classic tip as genesis"),
+        );
+        command.env.chain = pending;
+        command
+            .import(runner.runtime(), init_message(test_chain_info()))
+            .expect("import the Classic export");
+
+        let moved_fork = ArbChainSpecParser::parse(&test_chain_info().replace(
+            r#""chainId":412346,"#,
+            r#""chainId":412346,"berlinBlock":22207817,"#,
+        ))
+        .expect("parse chain-info with a moved fork");
+        let start_with_moved_fork = || {
+            runner
+                .block_on(resolve_chain_spec(
+                    &moved_fork,
+                    &RollupArgs::default(),
+                    &data_dir,
+                    database_args.clone(),
+                    runner.runtime(),
+                ))
+                .expect_err("a fork moved below the head must be rejected")
+        };
+
+        let error = start_with_moved_fork();
+        assert!(
+            format!("{error:#}").contains("incompatible Berlin fork"),
+            "{error:#}"
+        );
+
+        runner
+            .block_on(resolve_chain_spec_at(
+                &moved_fork,
+                &RollupArgs::default(),
+                &data_dir,
+                database_args.clone(),
+                runner.runtime(),
+                |_| Ok(22_207_816),
+            ))
+            .expect("the moved fork is compatible at the unwind target");
+
+        let error = start_with_moved_fork();
+        assert!(
+            format!("{error:#}").contains("incompatible Berlin fork"),
+            "{error:#}"
         );
     }
 
