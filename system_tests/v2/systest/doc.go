@@ -23,7 +23,8 @@
 //
 //   - the L2 sequencer alone, weight 1
 //   - a parent chain, from [WithL1] or an option that needs one, weight 2
-//   - an L2 follower from [WithFollower], weight 3
+//   - an L2 follower from [WithFollower], weight 3, which reads the sequencer's
+//     feed when the test has no parent chain
 //   - [WithStakingValidation]: an L2 follower that validates and stakes, weight 4
 //
 // Any test that validates or has more than one follower weighs 4, and no option

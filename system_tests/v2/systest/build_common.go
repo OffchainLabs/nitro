@@ -91,7 +91,7 @@ func buildTopology(t *testing.T, ctx context.Context, e *Env, overrides override
 	}
 }
 
-// buildL2Node spins up an L2-only node, with no parent chain (TopologyL2Only).
+// buildL2Node spins up the sequencer of a test with no parent chain.
 func buildL2Node(t *testing.T, ctx context.Context, e *Env, overrides overrides) func() {
 	t.Helper()
 	spec := e.Spec
@@ -249,8 +249,9 @@ func configureSequencer(t *testing.T, e *Env, spec Spec, o overrides, base *arbn
 		if spec.Validate {
 			mustEnableValidation(t, spec.validator.Unwrap(), c, spec.ChainTipRecorder, "validation requested but no wasm machines found")
 		}
-		if spec.FollowerExec != "" {
-			// The external follower verifies block hashes against this feed.
+		if spec.FollowerExec != "" || (!spec.parentChain && len(o.Followers) > 0) {
+			// The external follower verifies block hashes against this feed, and
+			// a follower without a parent chain has no other source.
 			c.Node.Feed.Output = wsbroadcastserver.DefaultTestBroadcasterConfig
 			c.Node.Feed.Output.Enable = true
 			c.Node.Feed.Output.Port = "0"

@@ -87,7 +87,7 @@ type Topology int
 const (
 	TopologyL2Only            Topology = iota // L2-only sequencer, no parent chain
 	TopologyL1L2                              // L1 + sequencer L2 (batch posting + inbox reading)
-	TopologyMultiNode                         // L1 + sequencer L2 + follower L2
+	TopologyMultiNode                         // sequencer L2 + follower L2, plus L1 when the test has a parent chain
 	TopologyStakingValidation                 // L1 + sequencer L2 + follower L2 running block validation + staker
 )
 
@@ -132,6 +132,7 @@ type Spec struct {
 	// l1GenesisOverrides merges into the external L1's genesis chain config.
 	l1GenesisOverrides map[string]any
 	l1HTTP             bool
+	parentChain        bool
 	// Validate requests block validation for this node.
 	Validate bool
 	// validator is None when no node in the test validates.

@@ -20,7 +20,6 @@ func TestNodeOptionPanics(t *testing.T) {
 		{"ExecutionClientOnly on the sequencer", []TestOption{WithSequencer(ExecutionClientOnly())}, "ExecutionClientOnly is for followers"},
 		{"ExecutionClientOnly with Validates", []TestOption{WithFollower(Validates(), ExecutionClientOnly())}, "Validates conflicts with ExecutionClientOnly"},
 		{"ExecutionClientOnly with Sequences", []TestOption{WithL1(), WithFollower(Sequences(), ExecutionClientOnly())}, "Sequences conflicts with ExecutionClientOnly"},
-		{"follower without a parent chain", []TestOption{WithFollower()}, "WithFollower requires a parent chain"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -54,6 +53,18 @@ func TestValidatingFollowerAddsTheParentChain(t *testing.T) {
 	b.validate()
 	if got := b.topology(); got != TopologyMultiNode {
 		t.Fatalf("topology = %v, want TopologyMultiNode", got)
+	}
+}
+
+func TestFollowerWithoutAParentChain(t *testing.T) {
+	b := newBuilder()
+	WithFollower()(b)
+	b.validate()
+	if got := b.topology(); got != TopologyMultiNode {
+		t.Fatalf("topology = %v, want TopologyMultiNode", got)
+	}
+	if b.freeze("").parentChain {
+		t.Fatal("a follower added a parent chain")
 	}
 }
 

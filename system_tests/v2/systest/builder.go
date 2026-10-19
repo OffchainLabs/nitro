@@ -132,9 +132,6 @@ func (b *builder) validate() {
 	if b.staking && len(b.followers) > 1 {
 		panic("systest: WithStakingValidation builds its own follower and conflicts with WithFollower and WithMultiNode")
 	}
-	if len(b.followers) > 0 && !b.hasParentChain() {
-		panic("systest: WithFollower requires a parent chain; add WithL1()")
-	}
 	for _, f := range b.followers {
 		if f.validates && f.execClientOnly {
 			panic("systest: Validates conflicts with ExecutionClientOnly, whose consensus has no execution recorder")
@@ -333,6 +330,7 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		arbOSInit:          b.arbOSInit,
 		l1GenesisOverrides: b.l1GenesisOverrides,
 		l1HTTP:             b.l1HTTP,
+		parentChain:        b.hasParentChain(),
 		Validate:           b.sequencer.validates,
 		validator:          b.resolvedValidator(),
 		ChainTipRecorder:   b.usesChainTipRecorder(),

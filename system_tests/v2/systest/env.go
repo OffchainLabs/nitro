@@ -51,9 +51,10 @@ type Env struct {
 	// WithoutChainOwner.
 	L2 *L2Handle
 	// L2Followers are the follower handles. Empty unless
-	// TopologyMultiNode or TopologyStakingValidation.
+	// TopologyMultiNode or TopologyStakingValidation. Without a parent chain,
+	// each follower syncs from the sequencer's feed.
 	L2Followers []*L2Handle
-	// L1 is the parent chain handle. Nil for TopologyL2Only scenarios. L1.Info
+	// L1 is the parent chain handle. Nil without a parent chain. L1.Info
 	// has funded Faucet, RollupOwner, Sequencer, Validator, and User accounts.
 	L1 *L1Handle
 	// L3 is the L3 sequencer, whose parent chain is L2. Nil unless WithL3. L3.Info
@@ -347,6 +348,10 @@ func (e *Env) waitFollowersSynced() error {
 			lastErr = err
 			if err != nil || ingestedCount >= target {
 				// Execution catches up on its own once the follower holds the messages.
+				return false
+			}
+			if e.L1 == nil {
+				// The follower syncs from the sequencer's feed, which needs no nudge.
 				return false
 			}
 			// The follower has no sequencer feed: it syncs from the L1 inbox,
