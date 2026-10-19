@@ -20,7 +20,7 @@ use std::mem::MaybeUninit;
 use alloy_primitives::B256;
 use tracing::warn;
 
-use crate::da::{DaError, DaReaderRegistry};
+use crate::{DaError, DaReaderRegistry};
 
 /// Maximum number of segments parsed from a single sequencer message.
 const MAX_SEGMENTS_PER_SEQUENCER_MESSAGE: usize = 100 * 1024;
@@ -244,7 +244,7 @@ fn is_known_header_byte(b: u8) -> bool {
 mod tests {
     use super::*;
     use crate::{
-        da::MockDaReader,
+        MockDaReader,
         test_utils::{brotli_compress, frame, rlp_segments},
     };
 

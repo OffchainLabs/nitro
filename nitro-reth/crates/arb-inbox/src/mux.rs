@@ -11,7 +11,7 @@ use num_enum::TryFromPrimitive;
 use tracing::{error, info, warn};
 
 use crate::{
-    InvalidSequencerMessage, SequencerMessage, backend::InboxBackend, da::DaReaderRegistry,
+    DaReaderRegistry, InvalidSequencerMessage, SequencerMessage, backend::InboxBackend,
     sequencer_message::decompress_brotli,
 };
 
