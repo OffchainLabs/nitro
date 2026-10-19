@@ -211,6 +211,8 @@ func MatrixValidatorKind(ks ...ValidatorKind) TestOption {
 }
 
 // MatrixValidator is MatrixValidatorKind under its older name.
+//
+// Deprecated: Use MatrixValidatorKind.
 func MatrixValidator(ks ...ValidatorKind) TestOption { return MatrixValidatorKind(ks...) }
 
 // WithCategory tags this test with a named category; untagged tests are in the
@@ -622,6 +624,8 @@ func WithValidatorKind(k ValidatorKind) TestOption {
 }
 
 // WithValidator is WithValidatorKind under its older name.
+//
+// Deprecated: Use WithValidatorKind.
 func WithValidator(k ValidatorKind) TestOption { return WithValidatorKind(k) }
 
 // WithChainTipBlockRecorder validates this test's hash cells on the chain-tip block recorder,

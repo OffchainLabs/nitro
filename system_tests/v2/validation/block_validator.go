@@ -16,7 +16,7 @@ import (
 )
 
 func init() {
-	systest.Test(testRunBlockValidatorSimple, systest.WithL1(), systest.WithValidation(), systest.MatrixValidator(systest.ValidatorJIT, systest.ValidatorArbitrator))
+	systest.Test(testRunBlockValidatorSimple, systest.WithL1(), systest.WithValidation(), systest.MatrixValidatorKind(systest.ValidatorJIT, systest.ValidatorArbitrator))
 	systest.Test(testRunBlockValidatorSimple, systest.Named("BlockValidatorSimpleChainTip"), systest.WithL1(), systest.WithValidation(),
 		systest.WithChainTipBlockRecorder(), systest.WithStateScheme(systest.StateSchemeHash))
 	systest.Test(testRunStakingValidation, systest.WithStakingValidation())
