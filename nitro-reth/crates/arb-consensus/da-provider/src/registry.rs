@@ -1,22 +1,16 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-use std::{collections::HashMap, sync::Arc};
+use std::collections::HashMap;
 
 use crate::DaReader;
 
 /// Selects the [`DaReader`] for a batch by its header byte.
 ///
-/// The header byte is the first byte of a sequencer message and
+/// The header byte is the first byte of a sequencer message's payload and
 /// identifies which DA provider produced the batch.
-pub trait DaReaderSource: Send + Sync {
-    /// Returns the reader registered for `header_byte`, or `None` if none registered.
-    fn get_reader(&self, header_byte: u8) -> Option<Arc<dyn DaReader>>;
-}
-
-/// A [`DaReaderSource`] mapping header-byte to [`DaReader`] map.
 #[derive(Default)]
 pub struct DaReaderRegistry {
-    readers: HashMap<u8, Arc<dyn DaReader>>,
+    readers: HashMap<u8, Box<dyn DaReader>>,
 }
 
 impl DaReaderRegistry {
@@ -29,24 +23,22 @@ impl DaReaderRegistry {
     pub fn register(
         &mut self,
         header_byte: u8,
-        reader: Arc<dyn DaReader>,
+        reader: impl DaReader + 'static,
     ) -> Result<(), DuplicateHeaderByte> {
         use std::collections::hash_map::Entry;
 
-        let entry = self.readers.entry(header_byte);
-        match entry {
+        match self.readers.entry(header_byte) {
             Entry::Occupied(_) => Err(DuplicateHeaderByte(header_byte)),
             Entry::Vacant(vacant) => {
-                vacant.insert(reader);
+                vacant.insert(Box::new(reader));
                 Ok(())
             }
         }
     }
-}
 
-impl DaReaderSource for DaReaderRegistry {
-    fn get_reader(&self, header_byte: u8) -> Option<Arc<dyn DaReader>> {
-        self.readers.get(&header_byte).cloned()
+    /// Returns the reader registered for `header_byte`, or `None` if none registered.
+    pub fn get_reader(&self, header_byte: u8) -> Option<&dyn DaReader> {
+        self.readers.get(&header_byte).map(|reader| &**reader)
     }
 }
 
@@ -60,7 +52,7 @@ mod tests {
     use alloy_primitives::B256;
 
     use super::*;
-    use crate::{MockDaReader, Preimages};
+    use crate::MockDaReader;
 
     /// The batch coordinates every registered reader is keyed on.
     const BATCH_NUM: u64 = 1;
@@ -70,29 +62,27 @@ mod tests {
         B256::repeat_byte(0x11)
     }
 
-    /// An `Arc<dyn DaReader>` that reads `payload` back for the shared batch
-    /// coordinates above.
-    fn mock_reader(payload: Vec<u8>) -> Arc<dyn DaReader> {
+    /// A reader that reads `payload` back for the shared batch coordinates above.
+    fn mock_reader(payload: Vec<u8>) -> MockDaReader {
         let mut mock = MockDaReader::new();
-        mock.with_batch(BATCH_NUM, block_hash(), SEQ_MSG, payload, Preimages::new());
-        Arc::new(mock)
+        mock.with_batch(BATCH_NUM, block_hash(), SEQ_MSG, payload);
+        mock
     }
 
     /// Reads the payload back through a reader handed out by the registry.
-    async fn read(reader: &Arc<dyn DaReader>) -> Vec<u8> {
+    fn read(reader: &dyn DaReader) -> Vec<u8> {
         reader
             .recover_payload(BATCH_NUM, block_hash(), SEQ_MSG)
-            .await
             .unwrap()
     }
 
-    #[tokio::test]
-    async fn get_reader_routes_to_registered_reader() {
+    #[test]
+    fn get_reader_routes_to_registered_reader() {
         let mut registry = DaReaderRegistry::new();
         registry.register(0x80, mock_reader(vec![1, 2, 3])).unwrap();
 
         let reader = registry.get_reader(0x80).expect("reader was registered");
-        assert_eq!(read(&reader).await, vec![1, 2, 3]);
+        assert_eq!(read(reader), vec![1, 2, 3]);
     }
 
     #[test]
@@ -110,18 +100,18 @@ mod tests {
         assert!(registry.get_reader(0x50).is_none());
     }
 
-    #[tokio::test]
-    async fn distinct_header_bytes_route_to_distinct_readers() {
+    #[test]
+    fn distinct_header_bytes_route_to_distinct_readers() {
         let mut registry = DaReaderRegistry::new();
         registry.register(0x80, mock_reader(vec![0xaa])).unwrap();
         registry.register(0x50, mock_reader(vec![0xbb])).unwrap();
 
-        assert_eq!(read(&registry.get_reader(0x80).unwrap()).await, vec![0xaa]);
-        assert_eq!(read(&registry.get_reader(0x50).unwrap()).await, vec![0xbb]);
+        assert_eq!(read(registry.get_reader(0x80).unwrap()), vec![0xaa]);
+        assert_eq!(read(registry.get_reader(0x50).unwrap()), vec![0xbb]);
     }
 
-    #[tokio::test]
-    async fn duplicate_registration_errors_and_keeps_original() {
+    #[test]
+    fn duplicate_registration_errors_and_keeps_original() {
         let mut registry = DaReaderRegistry::new();
         registry.register(0x80, mock_reader(vec![0xaa])).unwrap();
 
@@ -132,6 +122,6 @@ mod tests {
         assert_eq!(err.to_string(), "header byte already in registry: 0x80");
 
         // The failed registration must not overwrite the existing reader.
-        assert_eq!(read(&registry.get_reader(0x80).unwrap()).await, vec![0xaa]);
+        assert_eq!(read(registry.get_reader(0x80).unwrap()), vec![0xaa]);
     }
 }
