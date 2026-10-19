@@ -63,11 +63,11 @@ func TestSequencerFeePaid(t *testing.T) {
 	baseFee := builder.L2.GetBaseFee(t)
 	builder.L2Info.GasPrice = baseFee
 
-	testFees := func(tip uint64) (*big.Int, *big.Int) {
+	// Returns the tip the network fee account received for the tx.
+	testFees := func(tip uint64) *big.Int {
 		tipCap := arbmath.BigMulByUint(baseFee, tip)
 		txOpts := builder.L2Info.GetDefaultTransactOpts("Faucet", ctx)
 		txOpts.GasTipCap = tipCap
-		gasPrice := arbmath.BigAdd(baseFee, tipCap)
 
 		networkBefore := builder.L2.GetBalance(t, networkFeeAccount)
 
@@ -75,9 +75,17 @@ func TestSequencerFeePaid(t *testing.T) {
 		Require(t, err)
 		receipt, err := builder.L2.EnsureTxSucceeded(tx)
 		Require(t, err)
+		header, err := builder.L2.Client.HeaderByHash(ctx, receipt.BlockHash)
+		Require(t, err)
 
 		networkAfter := builder.L2.GetBalance(t, networkFeeAccount)
-		l1Charge := arbmath.BigMulByUint(builder.L2Info.GasPrice, receipt.GasUsedForL1)
+
+		// The effective gas price is the block's base fee plus the tip, or the
+		// base fee alone when ArbOS drops tips. The poster's data cost is
+		// converted into gas at that price.
+		paidPrice := receipt.EffectiveGasPrice
+		tipPerGas := arbmath.BigSub(paidPrice, header.BaseFee)
+		l1Charge := arbmath.BigMulByUint(paidPrice, receipt.GasUsedForL1)
 
 		// the network should receive
 		//     1. compute costs
@@ -85,43 +93,36 @@ func TestSequencerFeePaid(t *testing.T) {
 		//     3. tip on the data costs
 		networkRevenue := arbmath.BigSub(networkAfter, networkBefore)
 		gasUsedForL2 := receipt.GasUsed - receipt.GasUsedForL1
-		feePaidForL2 := arbmath.BigMulByUint(gasPrice, gasUsedForL2)
-		tipPaidToNet := arbmath.BigMulByUint(tipCap, receipt.GasUsedForL1)
-		gotTip := arbmath.BigEquals(networkRevenue, arbmath.BigAdd(feePaidForL2, tipPaidToNet))
-		if !gotTip && version == params.ArbosVersion_9 {
-			Fatal(t, "network didn't receive expected payment", networkRevenue, feePaidForL2, tipPaidToNet)
+		feePaidForL2 := arbmath.BigMulByUint(paidPrice, gasUsedForL2)
+		tipPaidOnL1 := arbmath.BigMulByUint(tipPerGas, receipt.GasUsedForL1)
+		if !arbmath.BigEquals(networkRevenue, arbmath.BigAdd(feePaidForL2, tipPaidOnL1)) {
+			Fatal(t, "network didn't receive expected payment", networkRevenue, feePaidForL2, tipPaidOnL1)
 		}
-		if gotTip && version != params.ArbosVersion_9 {
-			Fatal(t, "tips are somehow enabled")
-		}
+		tipPaidToNet := arbmath.BigMulByUint(tipPerGas, receipt.GasUsed)
 
 		txSize := compressedTxSize(t, tx)
 		l1GasBought := arbmath.BigDiv(l1Charge, l1Estimate).Uint64()
 		l1ChargeExpected := arbmath.BigMulByUint(l1Estimate, txSize*params.TxDataNonZeroGasEIP2028)
 		// L1 gas can only be charged in terms of L2 gas, so subtract off any rounding error from the expected value
-		l1ChargeExpected.Sub(l1ChargeExpected, new(big.Int).Mod(l1ChargeExpected, builder.L2Info.GasPrice))
+		l1ChargeExpected.Sub(l1ChargeExpected, new(big.Int).Mod(l1ChargeExpected, paidPrice))
 
 		colors.PrintBlue("bytes ", l1GasBought/params.TxDataNonZeroGasEIP2028, txSize)
 
 		if !arbmath.BigEquals(l1Charge, l1ChargeExpected) {
 			Fatal(t, "the sequencer's future revenue does not match its costs", l1Charge, l1ChargeExpected)
 		}
-		return networkRevenue, tipPaidToNet
+		return tipPaidToNet
 	}
 
-	if version != params.ArbosVersion_9 {
-		testFees(3)
-		return
-	}
+	// ArbOS 9 always collects tips, 10 through 59 always drop them, and 60 on
+	// collect them when the chain owner enables it, which Build does.
+	collectsTips := version == params.ArbosVersion_9 || version >= params.ArbosVersion_60
 
-	net0, tip0 := testFees(0)
-	net2, tip2 := testFees(2)
-
-	if tip0.Sign() != 0 {
-		Fatal(t, "nonzero tip")
+	if tip0 := testFees(0); tip0.Sign() != 0 {
+		Fatal(t, "nonzero tip", tip0)
 	}
-	if arbmath.BigEquals(arbmath.BigSub(net2, tip2), net0) {
-		Fatal(t, "a tip of 2 should yield a total of 3")
+	if tip3 := testFees(3); (tip3.Sign() != 0) != collectsTips {
+		Fatal(t, "tip collection mismatch at ArbOS", version, "collects tips", collectsTips, "got tip", tip3)
 	}
 }
 
@@ -191,8 +192,6 @@ func testSequencerPriceAdjustsFrom(t *testing.T, initialEstimate uint64) {
 
 	for i := 0; i < 256; i++ {
 		tx, receipt := builder.L2.TransferBalance(t, "Owner", "Owner", common.Big1, builder.L2Info)
-		header, err := builder.L2.Client.HeaderByHash(ctx, receipt.BlockHash)
-		Require(t, err)
 
 		// Each batch posting report is its own L2 block, which lets this loop check one pricer update at
 		// a time. The pricer steers its stored surplus toward zero. It raises the price on a positive
@@ -212,7 +211,10 @@ func testSequencerPriceAdjustsFrom(t *testing.T, initialEstimate uint64) {
 		builder.L1.TransferBalance(t, "Faucet", "Faucet", common.Big1, builder.L1Info) // generate l1 traffic
 
 		units := compressedTxSize(t, tx) * params.TxDataNonZeroGasEIP2028
-		estimatedL1FeePerUnit := arbmath.BigDivByUint(arbmath.BigMulByUint(header.BaseFee, receipt.GasUsedForL1), units)
+		// ArbOS converts the poster cost into gas at the price the tx pays, which
+		// includes the tip once tips are collected, so the receipt's effective gas
+		// price inverts that conversion.
+		estimatedL1FeePerUnit := arbmath.BigDivByUint(arbmath.BigMulByUint(receipt.EffectiveGasPrice, receipt.GasUsedForL1), units)
 
 		if !arbmath.BigEquals(lastEstimate, estimatedL1FeePerUnit) {
 			l1Header, err = builder.L1.Client.HeaderByNumber(ctx, nil)
