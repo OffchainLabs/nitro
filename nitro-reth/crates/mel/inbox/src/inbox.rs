@@ -211,8 +211,8 @@ mod tests {
     }
 
     /// The multiplexer pops a batch's L2 message, then the delayed message it owes.
-    #[tokio::test]
-    async fn inbox_multiplexer_pops_through_mel_inbox() {
+    #[test]
+    fn inbox_multiplexer_pops_through_mel_inbox() {
         let mut inbox = InboxFixture::default();
         inbox.push_delayed_message(delayed_message_at(0));
         inbox.push_batch(l2_batch(b"hello l2", 1));
@@ -225,7 +225,7 @@ mod tests {
             DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE,
         );
 
-        let l2 = mux.pop().await.unwrap();
+        let l2 = mux.pop().unwrap();
         assert_eq!(l2.message.header.poster, BATCH_POSTER_ADDRESS);
         assert_eq!(l2.message.l2_msg.as_ref(), b"hello l2");
         assert_eq!(l2.delayed_messages_read, 0);
@@ -239,7 +239,7 @@ mod tests {
             }
         ));
 
-        let delayed = mux.pop().await.unwrap();
+        let delayed = mux.pop().unwrap();
         assert_eq!(
             debug(&delayed.message),
             debug(&parse_incoming_l1_message(&inbox.delayed_messages[0]).unwrap())

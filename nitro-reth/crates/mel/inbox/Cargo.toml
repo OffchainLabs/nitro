@@ -20,7 +20,6 @@ thiserror = { workspace = true }
 mel-chain-storage = { workspace = true, features = ["test-utils"] }
 arb-da-provider = { workspace = true }
 nitro-brotli = { workspace = true, features = ["cc_brotli"] }
-tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]
 workspace = true

@@ -1062,7 +1062,6 @@ dependencies = [
  "alloy-rlp",
  "alloy-rpc-types-eth",
  "alloy-trie",
- "arb-da-provider",
  "arb-wavmio",
  "revm",
  "thiserror 2.0.18",
@@ -1101,11 +1100,7 @@ name = "arb-da-provider"
 version = "0.1.5"
 dependencies = [
  "alloy-primitives",
- "arbutil",
- "async-trait",
- "base64 0.22.1",
  "thiserror 2.0.18",
- "tokio",
 ]
 
 [[package]]
@@ -1224,7 +1219,6 @@ dependencies = [
  "brotli 0.1.0",
  "num_enum",
  "thiserror 2.0.18",
- "tokio",
  "tracing",
 ]
 
@@ -1418,7 +1412,6 @@ dependencies = [
  "arbutil",
  "brotli 0.1.0",
  "caller-env",
- "tokio",
  "wasmer",
  "wat",
 ]
@@ -6336,7 +6329,6 @@ dependencies = [
  "brotli 0.1.0",
  "mel-chain-storage",
  "thiserror 2.0.18",
- "tokio",
 ]
 
 [[package]]
