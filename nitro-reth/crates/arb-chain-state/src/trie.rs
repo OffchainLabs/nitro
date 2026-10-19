@@ -14,7 +14,7 @@
 //! over-long paths, so paths are length-screened before decoding.
 
 use alloy_primitives::{B256, Bytes};
-use alloy_rlp::Decodable;
+use alloy_rlp::{Decodable, EMPTY_STRING_CODE};
 use alloy_trie::{
     EMPTY_ROOT_HASH, Nibbles,
     nodes::{ExtensionNode, LeafNode, TrieNode},
@@ -152,7 +152,10 @@ pub fn read_proof_nodes<R: PreimageResolver>(
     path: &Nibbles,
 ) -> Result<ProofNodes, TrieWalkError> {
     if root == EMPTY_ROOT_HASH {
-        return Ok(ProofNodes::default());
+        return Ok(ProofNodes::from_iter([(
+            Nibbles::new(),
+            Bytes::from([EMPTY_STRING_CODE]),
+        )]));
     }
 
     let mut nodes = Vec::new();
@@ -867,6 +870,20 @@ mod tests {
                 hash: keccak256(&leaf_rlp)
             })
         );
+    }
+
+    #[test]
+    fn the_empty_root_yields_its_own_node() {
+        let proof = read_proof_nodes(
+            &HashMap::<B256, Vec<u8>>::new(),
+            EMPTY_ROOT_HASH,
+            &Nibbles::new(),
+        )
+        .unwrap();
+
+        let node = Bytes::from([EMPTY_STRING_CODE]);
+        assert_eq!(keccak256(&node), EMPTY_ROOT_HASH);
+        assert_eq!(proof.nodes_sorted(), vec![(Nibbles::new(), node)]);
     }
 
     #[test]

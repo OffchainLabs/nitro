@@ -57,7 +57,6 @@ pub fn state_root<R: PreimageResolver>(
     let state = TrieRoot::State {
         root: parent_state_root,
     };
-
     for account in touched_accounts(post_state) {
         let storage_root = reveal_account(&mut trie, resolver, parent_state_root, account)?;
 
@@ -134,14 +133,7 @@ fn apply_storage<R: PreimageResolver>(
     let target = TrieRoot::Storage { account, root };
 
     // `Blind` is not retriable, so the trie exists before the first leaf op.
-    if root == EMPTY_ROOT_HASH {
-        trie.reveal_multiproof(MultiProof {
-            storages: B256Map::from_iter([(account, StorageMultiProof::empty())]),
-            ..Default::default()
-        })?;
-    } else {
-        reveal_path(trie, resolver, &target, Nibbles::new())?;
-    }
+    reveal_path(trie, resolver, &target, Nibbles::new())?;
 
     for (slot, value) in &storage.storage {
         let path = Nibbles::unpack(slot);
@@ -369,6 +361,26 @@ mod tests {
         )]);
 
         let post = storage_change(addr(0xaa), true, [(slot(3), U256::from(5))]);
+
+        assert_root(before, post, after);
+    }
+
+    #[test]
+    fn a_new_account_in_an_empty_trie() {
+        let before = StateFixture::build([]);
+        let after = StateFixture::build([AccountFixture::with_storage(addr(0xbb), [])]);
+
+        let post = HashedPostState {
+            accounts: B256Map::from_iter([(
+                keccak256(addr(0xbb)),
+                Some(Account {
+                    nonce: 1,
+                    balance: U256::ZERO,
+                    bytecode_hash: None,
+                }),
+            )]),
+            storages: B256Map::default(),
+        };
 
         assert_root(before, post, after);
     }
