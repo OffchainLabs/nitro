@@ -35,7 +35,7 @@ var opcodeTraceTests = []systest.Scenario{
 	systest.Test(testRunStylusOpcodeTraceMath, withInkArbOS),
 	systest.Test(testRunStylusOpcodeTraceExit, withInkArbOS,
 		// The sequencer would otherwise refuse the panicking program's cheap revert instead of mining it.
-		systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) { c.Exec.Sequencer.MaxRevertGasReject = 0 }),
+		withMinedReverts,
 	),
 	systest.Test(testRunStylusOpcodeTraceEvmData, withInkArbOS),
 	systest.Test(testRunStylusOpcodeTraceLog, withInkArbOS),
