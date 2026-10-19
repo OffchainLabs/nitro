@@ -3,7 +3,7 @@
 
 use alloy_primitives::U256;
 use alloy_rlp::Decodable;
-use arb_da_provider::DaReaderSource;
+use arb_da_provider::DaReaderRegistry;
 use arbos_types::{
     BATCH_POSTER_ADDRESS, L1_MESSAGE_TYPE_L2_MESSAGE, L1IncomingMessage, L1IncomingMessageHeader,
     MAX_L2_MESSAGE_SIZE, MessageWithMetadata, invalid_l1_message,
@@ -45,7 +45,7 @@ pub enum MultiplexerError<E> {
 /// Port of Go's `inboxMultiplexer` (`arbstate/inbox.go:211`).
 pub struct InboxMultiplexer<'a, B: InboxBackend> {
     backend: B,
-    da_reader_source: &'a dyn DaReaderSource,
+    da_readers: &'a DaReaderRegistry,
     delayed_messages_read: u64,
     max_uncompressed_batch_size: usize,
 
@@ -61,13 +61,13 @@ impl<'a, B: InboxBackend> InboxMultiplexer<'a, B> {
     pub fn new(
         backend: B,
         delayed_messages_read: u64,
-        da_reader_source: &'a dyn DaReaderSource,
+        da_readers: &'a DaReaderRegistry,
         max_uncompressed_batch_size: usize,
     ) -> Self {
         Self {
             backend,
             delayed_messages_read,
-            da_reader_source,
+            da_readers,
             max_uncompressed_batch_size,
             cached_sequencer_message: None,
             cached_sequencer_message_num: 0,
@@ -79,23 +79,20 @@ impl<'a, B: InboxBackend> InboxMultiplexer<'a, B> {
     }
 
     /// Returns the next message and advances past it.
-    pub async fn pop(&mut self) -> Result<MessageWithMetadata, MultiplexerError<B::Error>> {
+    pub fn pop(&mut self) -> Result<MessageWithMetadata, MultiplexerError<B::Error>> {
         if self.cached_sequencer_message.is_none() {
             let (bytes, batch_block_hash) = self
                 .backend
                 .peek_sequencer_inbox()
                 .map_err(MultiplexerError::Backend)?;
             self.cached_sequencer_message_num = self.backend.sequencer_inbox_position();
-            self.cached_sequencer_message = Some(
-                SequencerMessage::parse(
-                    &bytes,
-                    self.cached_sequencer_message_num,
-                    batch_block_hash,
-                    self.max_uncompressed_batch_size,
-                    self.da_reader_source,
-                )
-                .await?,
-            );
+            self.cached_sequencer_message = Some(SequencerMessage::parse(
+                &bytes,
+                self.cached_sequencer_message_num,
+                batch_block_hash,
+                self.max_uncompressed_batch_size,
+                self.da_readers,
+            )?);
         }
         let result = self.get_next_msg();
         // Advance before inspecting the result (Go advances even on error).
@@ -402,8 +399,8 @@ mod tests {
         InboxMultiplexer::new(backend, 0, da, DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE)
     }
 
-    #[tokio::test]
-    async fn pops_l2_messages_in_order() {
+    #[test]
+    fn pops_l2_messages_in_order() {
         let backend = MockBackend {
             batches: vec![batch(
                 [10, 20, 100, 200, 0],
@@ -414,7 +411,7 @@ mod tests {
         let da = no_da();
         let mut mux = make_mux(backend, &da);
 
-        let first = mux.pop().await.expect("first pop");
+        let first = mux.pop().expect("first pop");
         assert_eq!(first.message.header.kind, L1_MESSAGE_TYPE_L2_MESSAGE);
         assert_eq!(first.message.header.poster, BATCH_POSTER_ADDRESS);
         assert_eq!(first.message.header.timestamp, 10); // clamped up to min
@@ -422,12 +419,12 @@ mod tests {
         assert_eq!(first.message.l2_msg.as_ref(), b"first");
         assert_eq!(first.delayed_messages_read, 0);
 
-        let second = mux.pop().await.expect("second pop");
+        let second = mux.pop().expect("second pop");
         assert_eq!(second.message.l2_msg.as_ref(), b"second");
     }
 
-    #[tokio::test]
-    async fn interleaves_delayed_messages() {
+    #[test]
+    fn interleaves_delayed_messages() {
         let backend = MockBackend {
             batches: vec![batch(
                 [0, 0, 0, 0, 2],
@@ -439,21 +436,21 @@ mod tests {
         let da = no_da();
         let mut mux = make_mux(backend, &da);
 
-        let l2 = mux.pop().await.expect("l2 pop");
+        let l2 = mux.pop().expect("l2 pop");
         assert_eq!(l2.message.l2_msg.as_ref(), b"a");
         assert_eq!(l2.delayed_messages_read, 0);
 
-        let d0 = mux.pop().await.expect("first delayed");
+        let d0 = mux.pop().expect("first delayed");
         assert_eq!(d0.message.header.timestamp, 111);
         assert_eq!(d0.delayed_messages_read, 1);
 
-        let d1 = mux.pop().await.expect("second delayed");
+        let d1 = mux.pop().expect("second delayed");
         assert_eq!(d1.message.header.timestamp, 222);
         assert_eq!(d1.delayed_messages_read, 2);
     }
 
-    #[tokio::test]
-    async fn reading_past_delayed_count_yields_invalid_snapped_to_count() {
+    #[test]
+    fn reading_past_delayed_count_yields_invalid_snapped_to_count() {
         let backend = MockBackend {
             batches: vec![batch(
                 [0, 0, 0, 0, 1],
@@ -465,16 +462,16 @@ mod tests {
         let da = no_da();
         let mut mux = make_mux(backend, &da);
 
-        let ok = mux.pop().await.expect("in-count delayed");
+        let ok = mux.pop().expect("in-count delayed");
         assert_eq!(ok.message.header.timestamp, 111);
 
-        let past = mux.pop().await.expect("past-count delayed");
+        let past = mux.pop().expect("past-count delayed");
         assert_eq!(past.message.header.kind, L1_MESSAGE_TYPE_INVALID);
         assert_eq!(past.delayed_messages_read, 1); // snapped to after_delayed_messages
     }
 
-    #[tokio::test]
-    async fn advance_segments_move_timestamp_and_clamp() {
+    #[test]
+    fn advance_segments_move_timestamp_and_clamp() {
         let backend = MockBackend {
             batches: vec![batch(
                 [100, 150, 0, 10, 0],
@@ -490,15 +487,15 @@ mod tests {
         let da = no_da();
         let mut mux = make_mux(backend, &da);
 
-        let x = mux.pop().await.expect("x");
+        let x = mux.pop().expect("x");
         assert_eq!(x.message.header.timestamp, 120); // within [100, 150]
 
-        let y = mux.pop().await.expect("y");
+        let y = mux.pop().expect("y");
         assert_eq!(y.message.header.timestamp, 150); // 220 clamped down to max
     }
 
-    #[tokio::test]
-    async fn clamping_prefers_min_when_bounds_inverted() {
+    #[test]
+    fn clamping_prefers_min_when_bounds_inverted() {
         let backend = MockBackend {
             batches: vec![batch([50, 10, 0, 0, 0], &[l2_segment(b"x")])],
             ..Default::default()
@@ -506,12 +503,12 @@ mod tests {
         let da = no_da();
         let mut mux = make_mux(backend, &da);
 
-        let msg = mux.pop().await.expect("pop");
+        let msg = mux.pop().expect("pop");
         assert_eq!(msg.message.header.timestamp, 50); // min wins, as in Go
     }
 
-    #[tokio::test]
-    async fn resumes_mid_batch_from_backend_position() {
+    #[test]
+    fn resumes_mid_batch_from_backend_position() {
         // A fresh multiplexer over a backend already two submessages in must
         // yield the third message
         let backend = MockBackend {
@@ -525,12 +522,12 @@ mod tests {
         let da = no_da();
         let mut mux = make_mux(backend, &da);
 
-        let msg = mux.pop().await.expect("resumed pop");
+        let msg = mux.pop().expect("resumed pop");
         assert_eq!(msg.message.l2_msg.as_ref(), b"c");
     }
 
-    #[tokio::test]
-    async fn pop_crosses_batch_boundary() {
+    #[test]
+    fn pop_crosses_batch_boundary() {
         let backend = MockBackend {
             batches: vec![
                 batch([0, 0, 0, 0, 1], &[l2_segment(b"first"), delayed_segment()]),
@@ -542,24 +539,24 @@ mod tests {
         let da = no_da();
         let mut mux = make_mux(backend, &da);
 
-        let a = mux.pop().await.expect("first batch l2");
+        let a = mux.pop().expect("first batch l2");
         assert_eq!(a.message.l2_msg.as_ref(), b"first");
-        let d0 = mux.pop().await.expect("first batch delayed");
+        let d0 = mux.pop().expect("first batch delayed");
         assert_eq!(d0.message.header.timestamp, 111);
         assert_eq!(d0.delayed_messages_read, 1);
 
         // First batch is exhausted; this pop must roll over to the second,
         // with the delayed counter carried across the boundary.
-        let b = mux.pop().await.expect("second batch l2");
+        let b = mux.pop().expect("second batch l2");
         assert_eq!(b.message.l2_msg.as_ref(), b"second");
         assert_eq!(b.delayed_messages_read, 1);
-        let d1 = mux.pop().await.expect("second batch delayed");
+        let d1 = mux.pop().expect("second batch delayed");
         assert_eq!(d1.message.header.timestamp, 222);
         assert_eq!(d1.delayed_messages_read, 2);
     }
 
-    #[tokio::test]
-    async fn delayed_counter_starting_above_zero_reads_correct_message() {
+    #[test]
+    fn delayed_counter_starting_above_zero_reads_correct_message() {
         let backend = MockBackend {
             batches: vec![batch([0, 0, 0, 0, 3], &[delayed_segment()])],
             delayed: vec![delayed_msg(111), delayed_msg(222), delayed_msg(333)],
@@ -568,13 +565,13 @@ mod tests {
         let da = no_da();
         let mut mux = InboxMultiplexer::new(backend, 2, &da, DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE);
 
-        let d = mux.pop().await.expect("delayed pop");
+        let d = mux.pop().expect("delayed pop");
         assert_eq!(d.message.header.timestamp, 333);
         assert_eq!(d.delayed_messages_read, 3);
     }
 
-    #[tokio::test]
-    async fn virtual_delayed_segment_past_last_segment() {
+    #[test]
+    fn virtual_delayed_segment_past_last_segment() {
         let backend = MockBackend {
             batches: vec![batch([0, 0, 0, 0, 1], &[l2_segment(b"a")])],
             delayed: vec![delayed_msg(111)],
@@ -583,17 +580,17 @@ mod tests {
         let da = no_da();
         let mut mux = make_mux(backend, &da);
 
-        let l2 = mux.pop().await.expect("l2 pop");
+        let l2 = mux.pop().expect("l2 pop");
         assert_eq!(l2.message.l2_msg.as_ref(), b"a");
 
         // No delayed segment in the batch, but one delayed message is owed.
-        let delayed = mux.pop().await.expect("virtual delayed pop");
+        let delayed = mux.pop().expect("virtual delayed pop");
         assert_eq!(delayed.message.header.timestamp, 111);
         assert_eq!(delayed.delayed_messages_read, 1);
     }
 
-    #[tokio::test]
-    async fn garbage_segment_kind_yields_invalid_and_stream_continues() {
+    #[test]
+    fn garbage_segment_kind_yields_invalid_and_stream_continues() {
         let backend = MockBackend {
             batches: vec![batch([0; 5], &[vec![7, 1, 2, 3], l2_segment(b"after")])],
             ..Default::default()
@@ -601,15 +598,15 @@ mod tests {
         let da = no_da();
         let mut mux = make_mux(backend, &da);
 
-        let bad = mux.pop().await.expect("garbage pop");
+        let bad = mux.pop().expect("garbage pop");
         assert_eq!(bad.message.header.kind, L1_MESSAGE_TYPE_INVALID);
 
-        let after = mux.pop().await.expect("pop after garbage");
+        let after = mux.pop().expect("pop after garbage");
         assert_eq!(after.message.l2_msg.as_ref(), b"after");
     }
 
-    #[tokio::test]
-    async fn brotli_segment_decompresses() {
+    #[test]
+    fn brotli_segment_decompresses() {
         let payload = b"compressed l2 payload".repeat(8);
         let mut seg = vec![BatchSegmentKind::L2MessageBrotli as u8];
         seg.extend_from_slice(&brotli_compress(&payload));
@@ -621,12 +618,12 @@ mod tests {
         let da = no_da();
         let mut mux = make_mux(backend, &da);
 
-        let msg = mux.pop().await.expect("pop");
+        let msg = mux.pop().expect("pop");
         assert_eq!(msg.message.l2_msg.as_ref(), payload.as_slice());
     }
 
-    #[tokio::test]
-    async fn oversized_brotli_segment_drops_to_invalid() {
+    #[test]
+    fn oversized_brotli_segment_drops_to_invalid() {
         let payload = vec![0u8; MAX_L2_MESSAGE_SIZE + 1];
         let mut seg = vec![BatchSegmentKind::L2MessageBrotli as u8];
         seg.extend_from_slice(&brotli_compress(&payload));
@@ -638,12 +635,12 @@ mod tests {
         let da = no_da();
         let mut mux = make_mux(backend, &da);
 
-        let msg = mux.pop().await.expect("pop");
+        let msg = mux.pop().expect("pop");
         assert_eq!(msg.message.header.kind, L1_MESSAGE_TYPE_INVALID);
     }
 
-    #[tokio::test]
-    async fn empty_batch_yields_invalid() {
+    #[test]
+    fn empty_batch_yields_invalid() {
         let backend = MockBackend {
             batches: vec![frame([0; 5], &[])],
             ..Default::default()
@@ -651,33 +648,33 @@ mod tests {
         let da = no_da();
         let mut mux = make_mux(backend, &da);
 
-        let msg = mux.pop().await.expect("pop");
+        let msg = mux.pop().expect("pop");
         assert_eq!(msg.message.header.kind, L1_MESSAGE_TYPE_INVALID);
         assert_eq!(msg.delayed_messages_read, 0);
     }
 
-    #[tokio::test]
-    async fn peek_error_propagates() {
+    #[test]
+    fn peek_error_propagates() {
         let da = no_da();
         let mut mux = make_mux(MockBackend::default(), &da);
-        let result = mux.pop().await;
+        let result = mux.pop();
         assert!(matches!(result, Err(MultiplexerError::Backend(_))));
     }
 
-    #[tokio::test]
-    async fn delayed_read_error_propagates() {
+    #[test]
+    fn delayed_read_error_propagates() {
         let backend = MockBackend {
             batches: vec![batch([0, 0, 0, 0, 1], &[delayed_segment()])],
             ..Default::default()
         };
         let da = no_da();
         let mut mux = make_mux(backend, &da);
-        let result = mux.pop().await;
+        let result = mux.pop();
         assert!(matches!(result, Err(MultiplexerError::Backend(_))));
     }
 
-    #[tokio::test]
-    async fn batch_parse_error_propagates() {
+    #[test]
+    fn batch_parse_error_propagates() {
         // Zeroheavy payloads are unsupported and must fail the pop loudly.
         let backend = MockBackend {
             batches: vec![frame([0; 5], &[0x20])],
@@ -685,7 +682,7 @@ mod tests {
         };
         let da = no_da();
         let mut mux = make_mux(backend, &da);
-        let result = mux.pop().await;
+        let result = mux.pop();
         assert!(matches!(
             result,
             Err(MultiplexerError::Parse(

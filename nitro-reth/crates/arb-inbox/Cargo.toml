@@ -24,9 +24,6 @@ alloy-rlp.workspace = true
 arb-da-provider.workspace = true
 arbos-types.workspace = true
 
-[dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt"] }
-
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 nitro-brotli = { workspace = true, features = ["cc_brotli"] }
 

@@ -18,7 +18,7 @@
 use std::mem::MaybeUninit;
 
 use alloy_primitives::B256;
-use arb_da_provider::DaReaderSource;
+use arb_da_provider::DaReaderRegistry;
 use tracing::warn;
 
 /// Maximum number of segments parsed from a single sequencer message.
@@ -60,14 +60,14 @@ impl SequencerMessage {
     /// Parses a serialized sequencer batch into a [`SequencerMessage`].
     ///
     /// When the payload's header byte selects a data-availability provider, the
-    /// underlying payload is recovered through `da_reader_source` and then decoded
+    /// underlying payload is recovered through `da_readers` and then decoded
     /// like any other batch (mirroring `arbstate.ParseSequencerMessage`).
-    pub async fn parse(
+    pub fn parse(
         data: &[u8],
         batch_num: u64,
         batch_block_hash: B256,
         max_uncompressed_batch_size: usize,
-        da_reader_source: &dyn DaReaderSource,
+        da_readers: &DaReaderRegistry,
     ) -> Result<Self, InvalidSequencerMessage> {
         if data.len() < HEADER_LEN {
             return Err(InvalidSequencerMessage::TooShort);
@@ -108,11 +108,9 @@ impl SequencerMessage {
         let recovered: Vec<u8>;
         let payload: &[u8] =
             if is_anytrust(header_byte) || is_blob_hashes(header_byte) || is_dacert(header_byte) {
-                match da_reader_source.get_reader(header_byte) {
+                match da_readers.get_reader(header_byte) {
                     Some(reader) => {
-                        recovered = reader
-                            .recover_payload(batch_num, batch_block_hash, data)
-                            .await?;
+                        recovered = reader.recover_payload(batch_num, batch_block_hash, data)?;
                         // An empty recovered payload is an empty batch (e.g. a DA
                         // certificate that failed validation and is skipped).
                         if recovered.is_empty() {
@@ -243,9 +241,7 @@ fn is_known_header_byte(b: u8) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
-    use arb_da_provider::{DaReaderRegistry, MockDaReader, Preimages};
+    use arb_da_provider::{DaReaderRegistry, MockDaReader};
 
     use super::*;
     use crate::test_utils::{brotli_compress, frame, rlp_segments};
@@ -270,18 +266,17 @@ mod tests {
         assert!(!is_known_header_byte(L1_AUTHENTICATED_FLAG | 0x02));
     }
 
-    #[tokio::test]
-    async fn rejects_data_shorter_than_header() {
+    #[test]
+    fn rejects_data_shorter_than_header() {
         let result =
-            SequencerMessage::parse(&[0u8; HEADER_LEN - 1], 0, B256::ZERO, usize::MAX, &no_da())
-                .await;
+            SequencerMessage::parse(&[0u8; HEADER_LEN - 1], 0, B256::ZERO, usize::MAX, &no_da());
         assert!(matches!(result, Err(InvalidSequencerMessage::TooShort)));
     }
 
-    #[tokio::test]
-    async fn parses_header_fields_with_empty_payload() -> Result<(), InvalidSequencerMessage> {
+    #[test]
+    fn parses_header_fields_with_empty_payload() -> Result<(), InvalidSequencerMessage> {
         let data = frame([1, 2, 3, 4, 5], &[]);
-        let msg = SequencerMessage::parse(&data, 7, B256::ZERO, usize::MAX, &no_da()).await?;
+        let msg = SequencerMessage::parse(&data, 7, B256::ZERO, usize::MAX, &no_da())?;
         assert_eq!(msg.min_timestamp, 1);
         assert_eq!(msg.max_timestamp, 2);
         assert_eq!(msg.min_l1_block, 3);
@@ -291,8 +286,8 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn parses_brotli_encoded_segments() -> Result<(), InvalidSequencerMessage> {
+    #[test]
+    fn parses_brotli_encoded_segments() -> Result<(), InvalidSequencerMessage> {
         let seg_a: &[u8] = b"hello";
         let seg_b: &[u8] = b"world!!";
         let raw = rlp_segments(&[seg_a, seg_b]);
@@ -306,28 +301,27 @@ mod tests {
             B256::ZERO,
             DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE,
             &no_da(),
-        )
-        .await?;
+        )?;
         assert_eq!(msg.after_delayed_messages, 2);
         assert_eq!(msg.segments, vec![seg_a.to_vec(), seg_b.to_vec()]);
         Ok(())
     }
 
-    #[tokio::test]
-    async fn oversized_decompression_yields_no_segments() -> Result<(), InvalidSequencerMessage> {
+    #[test]
+    fn oversized_decompression_yields_no_segments() -> Result<(), InvalidSequencerMessage> {
         // Cap decompression below the real output; the decode fails (Go
         // parity: no truncation) and the batch parses as empty segments.
         let raw = rlp_segments(&[b"aaaaaaaaaaaaaaaaaaaa"]);
         let mut payload = vec![BROTLI_HEADER_BYTE];
         payload.extend_from_slice(&brotli_compress(&raw));
         let data = frame([0; 5], &payload);
-        let msg = SequencerMessage::parse(&data, 1, B256::ZERO, 1, &no_da()).await?;
+        let msg = SequencerMessage::parse(&data, 1, B256::ZERO, 1, &no_da())?;
         assert!(msg.segments.is_empty());
         Ok(())
     }
 
-    #[tokio::test]
-    async fn oversized_decompression_does_not_yield_truncated_segments()
+    #[test]
+    fn oversized_decompression_does_not_yield_truncated_segments()
     -> Result<(), InvalidSequencerMessage> {
         // Cap decompression at exactly the encoded length of the first segment,
         // so a decode that truncated to the buffer instead of failing would
@@ -346,14 +340,14 @@ mod tests {
         payload.extend_from_slice(&brotli_compress(&raw));
         let data = frame([0; 5], &payload);
 
-        let msg = SequencerMessage::parse(&data, 1, B256::ZERO, cap, &no_da()).await?;
+        let msg = SequencerMessage::parse(&data, 1, B256::ZERO, cap, &no_da())?;
         assert!(msg.segments.is_empty());
         Ok(())
     }
 
-    #[tokio::test]
-    async fn malformed_brotli_payload_yields_empty_batch_not_error()
-    -> Result<(), InvalidSequencerMessage> {
+    #[test]
+    fn malformed_brotli_payload_yields_empty_batch_not_error() -> Result<(), InvalidSequencerMessage>
+    {
         let garbage: &[u8] = b"\xff\xfe\xfd definitely not a brotli stream";
         // Premise: the payload really is undecodable.
         assert!(decompress_brotli(garbage, 1024).is_err());
@@ -361,32 +355,32 @@ mod tests {
         let mut payload = vec![BROTLI_HEADER_BYTE];
         payload.extend_from_slice(garbage);
         let data = frame([0; 5], &payload);
-        let msg = SequencerMessage::parse(&data, 1, B256::ZERO, 1024, &no_da()).await?;
+        let msg = SequencerMessage::parse(&data, 1, B256::ZERO, 1024, &no_da())?;
         assert!(msg.segments.is_empty());
 
         // Same for a brotli header byte with no stream behind it at all.
         let data = frame([0; 5], &[BROTLI_HEADER_BYTE]);
-        let msg = SequencerMessage::parse(&data, 2, B256::ZERO, 1024, &no_da()).await?;
+        let msg = SequencerMessage::parse(&data, 2, B256::ZERO, 1024, &no_da())?;
         assert!(msg.segments.is_empty());
         Ok(())
     }
 
-    #[tokio::test]
-    async fn rejects_zeroheavy_encoding() {
+    #[test]
+    fn rejects_zeroheavy_encoding() {
         let data = frame([0; 5], &[ZEROHEAVY_FLAG]);
-        let result = SequencerMessage::parse(&data, 3, B256::ZERO, usize::MAX, &no_da()).await;
+        let result = SequencerMessage::parse(&data, 3, B256::ZERO, usize::MAX, &no_da());
         assert!(matches!(
             result,
             Err(InvalidSequencerMessage::UnsupportedEncoding("zeroheavy"))
         ));
     }
 
-    #[tokio::test]
-    async fn da_header_byte_without_reader_is_unsupported() {
+    #[test]
+    fn da_header_byte_without_reader_is_unsupported() {
         // A DA header byte with no registered reader is rejected.
         for byte in [ANYTRUST_FLAG, BLOB_HASHES_FLAG, DACERT_FLAG] {
             let data = frame([0; 5], &[byte]);
-            let result = SequencerMessage::parse(&data, 9, B256::ZERO, usize::MAX, &no_da()).await;
+            let result = SequencerMessage::parse(&data, 9, B256::ZERO, usize::MAX, &no_da());
             assert!(
                 matches!(result, Err(InvalidSequencerMessage::UnsupportedDaHeaderByte { batch_num: 9, header_byte }) if header_byte == byte),
                 "expected UnsupportedDaHeaderByte for header byte {byte:#04x}"
@@ -394,8 +388,8 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn recovers_da_payload_and_parses_segments() -> Result<(), InvalidSequencerMessage> {
+    #[test]
+    fn recovers_da_payload_and_parses_segments() -> Result<(), InvalidSequencerMessage> {
         // The payload recovered from the DA provider is itself a brotli-compressed
         // sequencer payload, decoded like any other batch after recovery.
         let seg: &[u8] = b"da-recovered-segment";
@@ -407,9 +401,9 @@ mod tests {
         let block_hash = B256::repeat_byte(0x11);
 
         let mut reader = MockDaReader::new();
-        reader.with_batch(1, block_hash, &data, recovered, Preimages::new());
+        reader.with_batch(1, block_hash, &data, recovered);
         let mut registry = DaReaderRegistry::new();
-        registry.register(ANYTRUST_FLAG, Arc::new(reader)).unwrap();
+        registry.register(ANYTRUST_FLAG, reader).unwrap();
 
         let msg = SequencerMessage::parse(
             &data,
@@ -417,30 +411,29 @@ mod tests {
             block_hash,
             DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE,
             &registry,
-        )
-        .await?;
+        )?;
         assert_eq!(msg.segments, vec![seg.to_vec()]);
         Ok(())
     }
 
-    #[tokio::test]
-    async fn rejects_node_out_of_date_header_byte() {
+    #[test]
+    fn rejects_node_out_of_date_header_byte() {
         // L1-authenticated flag set together with an unknown bit.
         let byte = L1_AUTHENTICATED_FLAG | 0x02;
         let data = frame([0; 5], &[byte]);
-        let result = SequencerMessage::parse(&data, 5, B256::ZERO, usize::MAX, &no_da()).await;
+        let result = SequencerMessage::parse(&data, 5, B256::ZERO, usize::MAX, &no_da());
         assert!(matches!(
             result,
             Err(InvalidSequencerMessage::NodeOutOfDate { batch_num: 5, header_byte }) if header_byte == byte
         ));
     }
 
-    #[tokio::test]
-    async fn unknown_non_authenticated_header_byte_yields_empty_batch()
+    #[test]
+    fn unknown_non_authenticated_header_byte_yields_empty_batch()
     -> Result<(), InvalidSequencerMessage> {
         // A non-authenticated, non-brotli byte falls through to an empty batch.
         let data = frame([0; 5], &[0x04]);
-        let msg = SequencerMessage::parse(&data, 1, B256::ZERO, usize::MAX, &no_da()).await?;
+        let msg = SequencerMessage::parse(&data, 1, B256::ZERO, usize::MAX, &no_da())?;
         assert!(msg.segments.is_empty());
         Ok(())
     }
