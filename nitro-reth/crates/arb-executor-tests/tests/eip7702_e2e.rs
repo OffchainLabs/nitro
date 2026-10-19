@@ -75,6 +75,7 @@ fn run_tx_with_coinbase(
         parent_beacon_block_root: None,
         ommers: &[],
         withdrawals: None,
+        slot_number: None,
         extra_data: vec![0u8; 32].into(),
     };
     let mut executor = cfg
@@ -89,7 +90,7 @@ fn run_tx_with_coinbase(
         .execute_transaction_without_commit(recovered)
         .map_err(|e| format!("exec: {e}"))?;
     let success = result.result.result.is_success();
-    let gas_used = result.result.result.gas_used();
+    let gas_used = result.result.result.tx_gas_used();
     executor
         .commit_transaction(result)
         .map_err(|e| format!("commit: {e}"))?;

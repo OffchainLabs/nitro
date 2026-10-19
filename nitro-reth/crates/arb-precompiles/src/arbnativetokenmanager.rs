@@ -7,10 +7,10 @@ use alloy_primitives::{Address, B256, Log, U256};
 use alloy_sol_types::{SolEvent, SolInterface};
 use arb_context::ArbPrecompileCtx;
 use arb_storage::{ARBOS_STATE_ADDRESS, STORAGE_READ_GAS};
-use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
+use revm::precompile::PrecompileOutput;
 
 use crate::{
-    ArbPrecompileError, charge_precompile_gas,
+    ArbPrecompileError, ArbPrecompileResult, charge_precompile_gas,
     gas::{LOG_DATA_GAS, LOG_TOPIC_GAS, WARM_SLOAD_GAS},
     init_precompile_gas,
     interfaces::IArbNativeTokenManager,
@@ -40,13 +40,10 @@ const MINT_BURN_GAS: u64 = WARM_SLOAD_GAS + CALL_VALUE_TRANSFER_GAS;
 const EVENT_GAS: u64 = 3 * LOG_TOPIC_GAS + 32 * LOG_DATA_GAS;
 
 pub fn create_arbnativetokenmanager_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
-    DynPrecompile::new_stateful(
-        PrecompileId::custom("arbnativetokenmanager"),
-        move |input| handler(input, &ctx),
-    )
+    crate::arb_precompile("arbnativetokenmanager", move |input| handler(input, &ctx))
 }
 
-fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResult {
+fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> ArbPrecompileResult {
     let mut gas_used = 0u64;
     let gas_limit = input.gas;
     init_precompile_gas(&mut gas_used, input.data.len());
@@ -119,7 +116,7 @@ fn handle_mint(
     gas_used: &mut u64,
     amount: U256,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     let caller = input.caller;
     load_arbos(input)?;
@@ -150,6 +147,7 @@ fn handle_mint(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         vec![].into(),
+        0,
     ))
 }
 
@@ -158,7 +156,7 @@ fn handle_burn(
     gas_used: &mut u64,
     amount: U256,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     let caller = input.caller;
     load_arbos(input)?;
@@ -176,9 +174,10 @@ fn handle_burn(
     if current_balance < amount {
         charge_precompile_gas(gas_used, STORAGE_READ_GAS);
         charge_precompile_gas(gas_used, MINT_BURN_GAS);
-        return Ok(PrecompileOutput::new_reverted(
+        return Ok(PrecompileOutput::revert(
             (*gas_used).min(gas_limit),
             Default::default(),
+            0,
         ));
     }
 
@@ -205,5 +204,6 @@ fn handle_burn(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         vec![].into(),
+        0,
     ))
 }

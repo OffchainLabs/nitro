@@ -45,6 +45,8 @@ fn provisional_header() -> Header {
         blob_gas_used: None,
         excess_blob_gas: None,
         requests_hash: None,
+        block_access_list_hash: None,
+        slot_number: None,
     }
 }
 
@@ -95,6 +97,7 @@ fn arb_executor_constructs_via_factory() {
         parent_beacon_block_root: None,
         ommers: &[],
         withdrawals: None,
+        slot_number: None,
         extra_data: extra.into(),
     };
     let _executor = cfg
@@ -151,6 +154,7 @@ fn arb_executor_apply_pre_execution_on_harness_state() {
         parent_beacon_block_root: None,
         ommers: &[],
         withdrawals: None,
+        slot_number: None,
         extra_data: extra.into(),
     };
 

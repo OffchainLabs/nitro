@@ -8,7 +8,7 @@ use alloy_evm::{
     Database, Evm, EvmFactory, RecoveredTx,
     block::{
         BlockExecutionError, BlockExecutionResult, BlockExecutor, BlockExecutorFactory,
-        BlockExecutorFor, ExecutableTx, OnStateHook, StateDB,
+        BlockExecutorFor, ExecutableTx, GasOutput, OnStateHook, StateDB,
     },
     eth::{
         EthBlockExecutionCtx, EthBlockExecutor, EthTxResult, receipt_builder::ReceiptBuilder,
@@ -1806,7 +1806,7 @@ where
             && !hooks.is_eth_call
         {
             let spec = spec_id_by_arbos_version(self.arb_ctx.arbos_version);
-            let intrinsic_gas = calculate_initial_tx_gas_for_tx(&tx_env, spec).initial_gas;
+            let intrinsic_gas = calculate_initial_tx_gas_for_tx(&tx_env, spec).initial_total_gas;
             let gas_after_intrinsic = tx_gas_limit.saturating_sub(intrinsic_gas);
             let gas_after_poster = gas_after_intrinsic.saturating_sub(poster_gas);
 
@@ -1885,7 +1885,7 @@ where
                         // gasUsed = intrinsic + adjustedGas + posterGas.
                         let spec = spec_id_by_arbos_version(self.arb_ctx.arbos_version);
                         let intrinsic_gas =
-                            calculate_initial_tx_gas_for_tx(&tx_env, spec).initial_gas;
+                            calculate_initial_tx_gas_for_tx(&tx_env, spec).initial_total_gas;
                         let gas_used = intrinsic_gas
                             .saturating_add(gas_to_consume)
                             .saturating_add(poster_gas);
@@ -2182,7 +2182,7 @@ where
 
         // Capture gas_used as reported by reth's EVM (before our adjustments).
         // This represents the gas cost reth already deducted from the sender.
-        let evm_gas_used = output.result.result.gas_used();
+        let evm_gas_used = output.result.result.tx_gas_used();
         // The EIP-3529 gas refund lowers what the sender pays, but the ArbOS 60
         // refund is priced on the gas used before it, so keep it around.
         let gas_refunded = match &output.result.result {
@@ -2331,7 +2331,7 @@ where
         // The ArbOS 60 refund is priced on the gas used before the EIP-3529 refund,
         // minus any gas a Stylus frame burned failing its upfront cost. When the
         // floor applies it is priced on the floor plus the refund instead.
-        let gas_before_floor = output.result.result.gas_used();
+        let gas_before_floor = output.result.result.tx_gas_used();
         let arbos60_refund_gas = if calldata_floor_gas > gas_before_floor {
             adjust_result_gas_used(
                 &mut output.result.result,
@@ -2368,10 +2368,13 @@ where
         Ok(output)
     }
 
-    fn commit_transaction(&mut self, output: Self::Result) -> Result<u64, BlockExecutionError> {
+    fn commit_transaction(
+        &mut self,
+        output: Self::Result,
+    ) -> Result<GasOutput, BlockExecutionError> {
         // Extract info needed for fee distribution before the output is consumed.
         let pending = self.pending_tx.take();
-        let gas_used_total = output.result.result.gas_used();
+        let gas_used_total = output.result.result.tx_gas_used();
         let success = matches!(&output.result.result, ExecutionResult::Success { .. });
 
         // Scan receipt logs for L2→L1 withdrawal events and burn value from ArbSys.
@@ -2424,7 +2427,8 @@ where
         self.balance_ledger
             .expect_burn(self.precompile_ctx.tx.lock().selfdestruct_burn);
 
-        let gas_used = self.inner.commit_transaction(output)?;
+        let gas_output = self.inner.commit_transaction(output)?;
+        let gas_used = gas_output.tx_gas_used();
 
         // An owner setter flags a per-tx state-parameter change; refresh the
         // cached values so it takes effect within the block, including the
@@ -3002,7 +3006,7 @@ where
             overlay.drain_and_apply(db, &self.zombie_accounts);
         }
 
-        Ok(gas_used)
+        Ok(gas_output)
     }
 
     fn finish(self) -> Result<(Self::Evm, BlockExecutionResult<R::Receipt>), BlockExecutionError> {
@@ -3017,7 +3021,7 @@ where
         let mut result = BlockExecutionResult {
             receipts: self.inner.receipts,
             requests: Default::default(),
-            gas_used: self.inner.gas_used,
+            gas_used: self.inner.cumulative_tx_gas_used,
             blob_gas_used: self.inner.blob_gas_used,
         };
         // Set Arbitrum-specific fields on each receipt from tracking vectors.
@@ -3052,7 +3056,7 @@ where
 
 /// Builds the gas accounting for a synthetic (non-EVM) execution result.
 fn synthetic_result_gas(gas_used: u64) -> revm::context::result::ResultGas {
-    revm::context::result::ResultGas::new(gas_used, gas_used, 0, 0, 0)
+    revm::context::result::ResultGas::default().with_total_gas_spent(gas_used)
 }
 
 /// Adjust gas_used in an `ExecutionResult` by adding extra gas.
@@ -3063,7 +3067,9 @@ fn adjust_result_gas_used<H>(result: &mut ExecutionResult<H>, extra_gas: u64) {
     match result {
         ExecutionResult::Success { gas, .. }
         | ExecutionResult::Revert { gas, .. }
-        | ExecutionResult::Halt { gas, .. } => gas.set_spent(gas.spent().saturating_add(extra_gas)),
+        | ExecutionResult::Halt { gas, .. } => {
+            gas.set_total_gas_spent(gas.total_gas_spent().saturating_add(extra_gas))
+        }
     }
 }
 
@@ -3548,6 +3554,7 @@ mod tests {
                 parent_beacon_block_root: None,
                 ommers: &[],
                 withdrawals: None,
+                slot_number: None,
                 extra_data: vec![0u8; 32].into(),
             },
             ARB1_CHAIN_ID,
@@ -3568,7 +3575,7 @@ mod tests {
             .execute_transaction_without_commit(Recovered::new_unchecked(transaction, sender))
             .expect("execute transaction");
         let success = output.result.result.is_success();
-        let gas_used = output.result.result.gas_used();
+        let gas_used = output.result.result.tx_gas_used();
         executor
             .commit_transaction(output)
             .expect("commit transaction");

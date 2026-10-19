@@ -70,7 +70,7 @@ pub use arbstatistics::{ARBSTATISTICS_ADDRESS, create_arbstatistics_precompile};
 pub use arbsys::{ARBSYS_ADDRESS, create_arbsys_precompile};
 pub use arbwasm::{ARBWASM_ADDRESS, create_arbwasm_precompile};
 pub use arbwasmcache::{ARBWASMCACHE_ADDRESS, create_arbwasmcache_precompile};
-pub use error::ArbPrecompileError;
+pub use error::{ArbPrecompileError, ArbPrecompileResult, into_revm_result};
 pub use nodeinterface::{
     NODE_INTERFACE_ADDRESS, build_fake_tx_bytes, compute_l1_gas_for_estimate,
     create_nodeinterface_precompile, decode_estimate_args,
@@ -78,7 +78,7 @@ pub use nodeinterface::{
 pub use nodeinterface_debug::{
     NODE_INTERFACE_DEBUG_ADDRESS, create_nodeinterface_debug_precompile,
 };
-use revm::precompile::{PrecompileError, PrecompileId, PrecompileOutput, PrecompileResult};
+use revm::precompile::{PrecompileId, PrecompileOutput};
 
 use crate::gas::COPY_WORD_GAS;
 
@@ -202,19 +202,39 @@ struct ArbPrecompile {
 
 fn create_p256verify_precompile() -> DynPrecompile {
     DynPrecompile::new(PrecompileId::P256Verify, |input: PrecompileInput<'_>| {
-        revm::precompile::secp256r1::p256_verify(input.data, input.gas)
+        Ok(PrecompileOutput::from_eth_result(
+            revm::precompile::secp256r1::p256_verify(input.data, input.gas),
+            input.reservoir,
+        ))
     })
 }
 
 fn create_p256verify_osaka_precompile() -> DynPrecompile {
     DynPrecompile::new(PrecompileId::P256Verify, |input: PrecompileInput<'_>| {
-        revm::precompile::secp256r1::p256_verify_osaka(input.data, input.gas)
+        Ok(PrecompileOutput::from_eth_result(
+            revm::precompile::secp256r1::p256_verify_osaka(input.data, input.gas),
+            input.reservoir,
+        ))
     })
 }
 
 fn create_modexp_osaka_precompile() -> DynPrecompile {
     DynPrecompile::new(PrecompileId::ModExp, |input: PrecompileInput<'_>| {
-        revm::precompile::modexp::osaka_run(input.data, input.gas)
+        Ok(PrecompileOutput::from_eth_result(
+            revm::precompile::modexp::osaka_run(input.data, input.gas),
+            input.reservoir,
+        ))
+    })
+}
+
+/// Wraps an Arbitrum precompile handler as a stateful [`DynPrecompile`].
+fn arb_precompile<F>(name: &'static str, handler: F) -> DynPrecompile
+where
+    F: Fn(PrecompileInput<'_>) -> ArbPrecompileResult + Send + Sync + 'static,
+{
+    DynPrecompile::new_stateful(PrecompileId::custom(name), move |input| {
+        let (gas_limit, reservoir) = (input.gas, input.reservoir);
+        into_revm_result(handler(input), gas_limit, reservoir)
     })
 }
 
@@ -252,11 +272,8 @@ pub fn init_precompile_gas_pure(gas_used: &mut u64, input_len: usize) {
 }
 
 /// Pre-dispatch error: consumes all supplied gas and reverts.
-fn burn_all_revert(gas_limit: u64) -> PrecompileResult {
-    Ok(PrecompileOutput::new_reverted(
-        gas_limit,
-        Default::default(),
-    ))
+fn burn_all_revert(gas_limit: u64) -> ArbPrecompileResult {
+    Ok(PrecompileOutput::revert(gas_limit, Default::default(), 0))
 }
 
 /// Revert with an ABI-encoded Solidity error, charging the result copy as
@@ -265,12 +282,12 @@ pub(crate) fn revert_sol_error(
     gas_used: &mut u64,
     payload: Vec<u8>,
     input_gas: u64,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     charge_precompile_gas(gas_used, 3 * (payload.len() as u64).div_ceil(32));
     if *gas_used > input_gas {
-        return Err(ArbPrecompileError::OutOfGas.into());
+        return Err(ArbPrecompileError::OutOfGas);
     }
-    Ok(PrecompileOutput::new_reverted(*gas_used, payload.into()))
+    Ok(PrecompileOutput::revert(*gas_used, payload.into(), 0))
 }
 
 /// Reject call value sent to a non-payable method, reverting and consuming all
@@ -281,7 +298,7 @@ pub fn reject_nonpayable_value(
     data: &[u8],
     gas_limit: u64,
     payable: &[[u8; 4]],
-) -> Option<PrecompileResult> {
+) -> Option<ArbPrecompileResult> {
     if value.is_zero() {
         return None;
     }
@@ -304,7 +321,7 @@ pub fn reject_static_write(
     data: &[u8],
     gas_limit: u64,
     write: &[[u8; 4]],
-) -> Option<PrecompileResult> {
+) -> Option<ArbPrecompileResult> {
     if is_static && write.contains(&input_selector(data)) {
         return Some(burn_all_revert(gas_limit));
     }
@@ -319,7 +336,7 @@ pub fn reject_static_unless_read(
     data: &[u8],
     gas_limit: u64,
     reads: &[[u8; 4]],
-) -> Option<PrecompileResult> {
+) -> Option<ArbPrecompileResult> {
     if is_static && !reads.contains(&input_selector(data)) {
         return Some(burn_all_revert(gas_limit));
     }
@@ -334,7 +351,7 @@ pub fn reject_delegate_nonpure(
     data: &[u8],
     gas_limit: u64,
     pure: &[[u8; 4]],
-) -> Option<PrecompileResult> {
+) -> Option<ArbPrecompileResult> {
     if is_delegate && !pure.contains(&input_selector(data)) {
         return Some(burn_all_revert(gas_limit));
     }
@@ -345,12 +362,17 @@ pub fn reject_delegate_nonpure(
 /// as a revert. Adds the copy cost for the payload to the accumulated gas,
 /// attributed to `Computation` to mirror the reference framework's
 /// `resultCost` burn.
-pub fn sol_error_revert(gas_used: &mut u64, payload: Vec<u8>, gas_limit: u64) -> PrecompileResult {
+pub fn sol_error_revert(
+    gas_used: &mut u64,
+    payload: Vec<u8>,
+    gas_limit: u64,
+) -> ArbPrecompileResult {
     let result_cost = COPY_WORD_GAS * (payload.len() as u64).div_ceil(32);
     charge_precompile_gas(gas_used, result_cost);
-    Ok(PrecompileOutput::new_reverted(
+    Ok(PrecompileOutput::revert(
         (*gas_used).min(gas_limit),
         payload.into(),
+        0,
     ))
 }
 
@@ -358,14 +380,14 @@ fn gas_check(
     ctx: &ArbPrecompileCtx,
     gas_limit: u64,
     gas_used: u64,
-    result: PrecompileResult,
-) -> PrecompileResult {
+    result: ArbPrecompileResult,
+) -> ArbPrecompileResult {
     if gas_used > gas_limit {
-        return Err(PrecompileError::OutOfGas);
+        return Err(ArbPrecompileError::OutOfGas);
     }
     match result {
-        Err(PrecompileError::Other(_)) if ctx.block.arbos_version >= 11 => Ok(
-            PrecompileOutput::new_reverted(gas_used.min(gas_limit), Default::default()),
+        Err(ArbPrecompileError::Revert { .. }) if ctx.block.arbos_version >= 11 => Ok(
+            PrecompileOutput::revert(gas_used.min(gas_limit), Default::default(), 0),
         ),
         other => other,
     }
@@ -379,7 +401,7 @@ fn check_method_version(
     gas_limit: u64,
     min_version: u64,
     max_version: u64,
-) -> Option<PrecompileResult> {
+) -> Option<ArbPrecompileResult> {
     let v = ctx.block.arbos_version;
     if v < min_version || (max_version > 0 && v > max_version) {
         Some(burn_all_revert(gas_limit))
