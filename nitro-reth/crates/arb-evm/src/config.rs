@@ -213,6 +213,7 @@ where
             parent_beacon_block_root: block.header().parent_beacon_block_root,
             ommers: &[],
             withdrawals: None,
+            slot_number: None,
             extra_data: extra.into(),
         })
     }
@@ -228,6 +229,7 @@ where
             parent_beacon_block_root: attributes.parent_beacon_block_root,
             ommers: &[],
             withdrawals: None,
+            slot_number: None,
             extra_data: attributes.extra_data,
         })
     }
@@ -290,6 +292,7 @@ where
             parent_beacon_block_root: payload.sidecar.parent_beacon_block_root(),
             ommers: &[],
             withdrawals: None,
+            slot_number: None,
             extra_data: payload.payload.as_v1().extra_data.clone(),
         })
     }
