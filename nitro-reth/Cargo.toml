@@ -111,6 +111,7 @@ reth-trie-common = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.
 reth-db = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-db-api = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-db-common = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
+reth-downloaders = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-etl = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-rpc = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }
 reth-rpc-api = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.0.0" }

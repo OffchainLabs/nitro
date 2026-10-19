@@ -53,9 +53,6 @@ const NUMBER_OPCODE: u8 = 0x43;
 /// BLOCKHASH opcode (0x40).
 const BLOCKHASH_OPCODE: u8 = 0x40;
 
-/// BALANCE opcode (0x31).
-const BALANCE_OPCODE: u8 = 0x31;
-
 /// Arbitrum NUMBER: returns the L1 block number recorded during StartBlock.
 ///
 /// `block_env.number` is configured to hold the L1 block number for Arbitrum
@@ -116,123 +113,6 @@ fn arb_blockhash<WIRE: InterpreterTypes, H: Host + ?Sized>(ctx: InstructionConte
 }
 
 // SHA3 tracer removed — can't easily wrap standard handler
-
-/// Arbitrum BALANCE: subtracts the poster-fee correction when a contract
-/// reads the transaction sender's balance, so that the observed value matches
-/// a full-`gas_limit * basefee` buy-gas charge.
-fn arb_balance<WIRE: InterpreterTypes, H: Host + ?Sized>(ctx: InstructionContext<'_, H, WIRE>) {
-    let addr_u256 = match ctx.interpreter.stack.pop() {
-        Some(v) => v,
-        None => {
-            ctx.interpreter
-                .halt(revm::interpreter::InstructionResult::StackUnderflow);
-            return;
-        }
-    };
-
-    let addr = alloy_primitives::Address::from_word(alloy_primitives::B256::from(
-        addr_u256.to_be_bytes::<32>(),
-    ));
-
-    let sender = ctx.host.caller();
-    let correction = poster_balance_correction_word();
-
-    let spec_id = ctx.interpreter.runtime_flag.spec_id();
-    if spec_id.is_enabled_in(revm::primitives::hardfork::SpecId::BERLIN) {
-        let Some(state_load) = ctx.host.balance(addr) else {
-            ctx.interpreter.halt_fatal();
-            return;
-        };
-        let gas_cost = if state_load.is_cold { 2600u64 } else { 100u64 };
-        if !ctx.interpreter.gas.record_cost(gas_cost) {
-            ctx.interpreter
-                .halt(revm::interpreter::InstructionResult::OutOfGas);
-            return;
-        }
-
-        let balance = if addr == sender {
-            state_load.data.saturating_sub(correction)
-        } else {
-            state_load.data
-        };
-
-        if !ctx.interpreter.stack.push(balance) {
-            ctx.interpreter
-                .halt(revm::interpreter::InstructionResult::StackOverflow);
-        }
-    } else {
-        let Some(state_load) = ctx.host.balance(addr) else {
-            ctx.interpreter.halt_fatal();
-            return;
-        };
-
-        let balance = if addr == sender {
-            state_load.data.saturating_sub(correction)
-        } else {
-            state_load.data
-        };
-
-        if !ctx.interpreter.stack.push(balance) {
-            ctx.interpreter
-                .halt(revm::interpreter::InstructionResult::StackOverflow);
-        }
-    }
-}
-
-/// SELFBALANCE opcode (0x47).
-const SELFBALANCE_OPCODE: u8 = 0x47;
-
-/// Arbitrum SELFBALANCE: adjusts for poster fee correction if the executing
-/// contract IS the tx sender (edge case: sender calls own address).
-fn arb_selfbalance<WIRE: InterpreterTypes, H: Host + ?Sized>(ctx: InstructionContext<'_, H, WIRE>) {
-    let target = ctx.interpreter.input.target_address();
-
-    let Some(state_load) = ctx.host.balance(target) else {
-        ctx.interpreter.halt_fatal();
-        return;
-    };
-
-    let sender = ctx.host.caller();
-    let balance = if target == sender {
-        state_load
-            .data
-            .saturating_sub(poster_balance_correction_word())
-    } else {
-        state_load.data
-    };
-
-    if !ctx.interpreter.stack.push(balance) {
-        ctx.interpreter
-            .halt(revm::interpreter::InstructionResult::StackOverflow);
-    }
-}
-
-// EVM opcodes are wired into revm via a `[Instruction; 256]` table built from
-// bare `fn` pointers, so the `arb_balance` / `arb_selfbalance` overrides cannot
-// accept an extra ctx parameter. The executor publishes the active tx's
-// `poster_balance_correction` into this thread-local at the same point it
-// stages the precompile ctx; opcode reads stay zero-cost and consensus-only.
-//
-// Scope: arb-evm only — `arb-precompiles` is forbidden from holding any
-// `thread_local!` by the lint job in `.github/workflows/lint.yml`.
-thread_local! {
-    static POSTER_BALANCE_CORRECTION: std::cell::Cell<u128> = const { std::cell::Cell::new(0) };
-}
-
-/// Publish the poster-balance correction word for the active tx so that
-/// `arb_balance` / `arb_selfbalance` opcode reads observe it.
-pub fn set_poster_balance_correction(value: u128) {
-    POSTER_BALANCE_CORRECTION.with(|cell| cell.set(value));
-}
-
-/// Reset the per-tx poster-balance correction to zero.
-pub fn clear_poster_balance_correction() {
-    POSTER_BALANCE_CORRECTION.with(|cell| cell.set(0));
-}
-
-fn poster_balance_correction_word() -> U256 {
-    POSTER_BALANCE_CORRECTION.with(|cell| U256::from(cell.get()))
-}
 
 /// BLOBBASEFEE is not supported on Arbitrum — execution halts.
 fn arb_blob_basefee<WIRE: InterpreterTypes, H: Host + ?Sized>(
@@ -1113,14 +993,6 @@ where
     instructions.insert_instruction(
         BLOCKHASH_OPCODE,
         revm::interpreter::Instruction::new(arb_blockhash, 20),
-    );
-    instructions.insert_instruction(
-        BALANCE_OPCODE,
-        revm::interpreter::Instruction::new(arb_balance, 0),
-    );
-    instructions.insert_instruction(
-        SELFBALANCE_OPCODE,
-        revm::interpreter::Instruction::new(arb_selfbalance, 5),
     );
 
     loop {
@@ -2567,14 +2439,6 @@ fn build_arb_evm<DB: Database, I>(
     instruction.insert_instruction(
         BLOCKHASH_OPCODE,
         revm::interpreter::Instruction::new(arb_blockhash, 20),
-    );
-    instruction.insert_instruction(
-        BALANCE_OPCODE,
-        revm::interpreter::Instruction::new(arb_balance, 0),
-    );
-    instruction.insert_instruction(
-        SELFBALANCE_OPCODE,
-        revm::interpreter::Instruction::new(arb_selfbalance, 5),
     );
     register_arb_precompiles(&mut precompiles, pre_ctx.clone());
     let arb_precompiles = ArbPrecompilesMap::new(precompiles, pre_ctx);

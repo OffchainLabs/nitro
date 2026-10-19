@@ -9,7 +9,6 @@ import (
 	"math/big"
 	"time"
 
-	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -90,9 +89,7 @@ func setCollectTips(env *systest.Env, collect bool) *types.Receipt {
 	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)
 	env.Require(err)
 	opts := env.L2.TransactOpts("Owner")
-	tx, err := arbOwner.SetCollectTips(&opts, collect)
-	env.Require(err)
-	return env.L2.EnsureTxSucceeded(tx)
+	return env.L2.Succeeds(arbOwner.SetCollectTips(&opts, collect))
 }
 
 // pinBaseFee raises the speed limit so the gas backlog never exceeds its tolerance, which
@@ -101,9 +98,7 @@ func pinBaseFee(env *systest.Env) {
 	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)
 	env.Require(err)
 	opts := env.L2.TransactOpts("Owner")
-	tx, err := arbOwner.SetSpeedLimit(&opts, 1<<50)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetSpeedLimit(&opts, 1<<50))
 }
 
 func init() {
@@ -137,7 +132,7 @@ func init() {
 
 		arbOwnerPublic, err := precompilesgen.NewArbOwnerPublic(types.ArbOwnerPublicAddress, env.L2.Client)
 		env.Require(err)
-		callOpts := &bind.CallOpts{Context: env.Ctx}
+		callOpts := env.L2.CallOpts()
 		infraFeeAccount, err := arbOwnerPublic.GetInfraFeeAccount(callOpts)
 		env.Require(err)
 		env.Equal(common.Address{}, infraFeeAccount, "an infra fee account would take a share of the network fees")
@@ -397,9 +392,7 @@ func signPushedBackBurst(env *systest.Env, minBaseFeeAdd uint64, lowCapPos int) 
 	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)
 	env.Require(err)
 	opts := env.L2.TransactOpts("Owner")
-	tx, err := arbOwner.SetMinimumL2BaseFee(&opts, burst.raisedBaseFee())
-	env.Require(err)
-	burst.raiseBlock = env.L2.EnsureTxSucceeded(tx).BlockNumber
+	burst.raiseBlock = env.L2.Succeeds(arbOwner.SetMinimumL2BaseFee(&opts, burst.raisedBaseFee())).BlockNumber
 	return burst
 }
 

@@ -212,7 +212,7 @@ func enqueueParked(env *systest.Env, bids []*pgaBid, wg *sync.WaitGroup) {
 func requireIncluded(env *systest.Env, bids []*pgaBid) {
 	for _, bid := range bids {
 		env.Require(bid.seqResult, "bid %s", bid.label)
-		bid.receipt = env.L2.EnsureTxSucceeded(bid.tx)
+		bid.receipt = env.L2.Succeeds(bid.tx, nil)
 	}
 }
 

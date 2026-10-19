@@ -6,8 +6,6 @@ package smoketest
 import (
 	"math/big"
 
-	"github.com/ethereum/go-ethereum/accounts/abi/bind"
-
 	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
@@ -23,9 +21,7 @@ var rollupDeployTests = []systest.Scenario{
 }
 
 func testRunRollupConfigOverride(env *systest.Env) {
-	rollup, err := rollupgen.NewRollupUserLogic(env.L2.Consensus.DeployInfo.Rollup, env.L1.Client)
-	env.Require(err)
-	period, err := rollup.MinimumAssertionPeriod(&bind.CallOpts{Context: env.Ctx})
+	period, err := env.L1.Rollup().MinimumAssertionPeriod(env.L1.CallOpts())
 	env.Require(err)
 	env.EqualBig(big.NewInt(overriddenMinimumAssertionPeriod), period)
 }

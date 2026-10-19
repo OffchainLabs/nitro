@@ -73,8 +73,7 @@ func upgradeArbOS(env *systest.Env, version uint64) {
 	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)
 	env.Require(err)
 	auth := env.L2.TransactOpts("Owner")
-	tx, err := arbOwner.ScheduleArbOSUpgrade(&auth, version, 0)
-	ensure(env, tx, err)
+	env.L2.Succeeds(arbOwner.ScheduleArbOSUpgrade(&auth, version, 0))
 	env.L2.TransferBalance("Owner", "Owner", common.Big1)
 
 	statedb, err := env.L2.ExecNode.Backend.BlockChain().State()

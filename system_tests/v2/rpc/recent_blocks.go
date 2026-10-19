@@ -12,7 +12,6 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/rawdb"
-	"github.com/ethereum/go-ethereum/core/types"
 
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
@@ -40,13 +39,7 @@ func probeRecentBlocks(env *systest.Env, probe func(ctx context.Context, blockHa
 			if err := env.L2.Client.SendTransaction(ctx, tx); err != nil {
 				return err
 			}
-			receipt, err := env.L2.WaitForTx(tx, systest.DefaultTxWaitTimeout)
-			if err != nil {
-				return err
-			}
-			if receipt.Status != types.ReceiptStatusSuccessful {
-				return fmt.Errorf("transfer %s failed", tx.Hash())
-			}
+			env.L2.Succeeds(tx, nil)
 		}
 		return nil
 	})
