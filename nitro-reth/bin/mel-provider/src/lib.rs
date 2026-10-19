@@ -26,17 +26,17 @@ use serde::{Deserialize, Serialize, Serializer};
 use serde_with::{DefaultOnNull, serde_as};
 use tracing::Instrument;
 
-/// Serves `mel_*` on `addr`, recording from the parent chain at
-/// `parent_chain_url`. Returns the bound address; dropping the handle stops it.
+/// Serves `mel_*` on `addr`, recording from the parent chain node at
+/// `parent_chain_rpc_url`. Returns the bound address; dropping the handle stops it.
 pub async fn serve(
-    parent_chain_url: &str,
+    parent_chain_rpc_url: &str,
     addr: SocketAddr,
     timeout: Duration,
 ) -> eyre::Result<(SocketAddr, ServerHandle)> {
-    let parent_chain = RpcProofReader::from(RootProvider::connect(parent_chain_url).await?);
+    let parent_chain_rpc = RpcProofReader::from(RootProvider::connect(parent_chain_rpc_url).await?);
     let server = Server::builder().build(addr).await?;
     let addr = server.local_addr()?;
-    let handler = MelApiHandler::new(parent_chain, timeout);
+    let handler = MelApiHandler::new(parent_chain_rpc, timeout);
     Ok((addr, server.start(handler.into_rpc())))
 }
 

@@ -82,12 +82,15 @@ async fn parent_chain() -> ParentChain {
     }
 }
 
-/// The provider, recording from `parent_chain_url`. It stops when its handle drops.
-async fn provider(parent_chain_url: &str, timeout: Duration) -> (HttpClient, ServerHandle) {
-    let (addr, handle) =
-        mel_provider::serve(parent_chain_url, "127.0.0.1:0".parse().unwrap(), timeout)
-            .await
-            .unwrap();
+/// The provider, recording from `parent_chain_rpc_url`. It stops when its handle drops.
+async fn provider(parent_chain_rpc_url: &str, timeout: Duration) -> (HttpClient, ServerHandle) {
+    let (addr, handle) = mel_provider::serve(
+        parent_chain_rpc_url,
+        "127.0.0.1:0".parse().unwrap(),
+        timeout,
+    )
+    .await
+    .unwrap();
     let client = HttpClientBuilder::default()
         .build(format!("http://{addr}"))
         .unwrap();
