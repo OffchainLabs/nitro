@@ -26,14 +26,33 @@ import (
 // override is given.
 const defaultTestTimeout = 10 * time.Minute
 
-// teardownTimeout bounds node teardown with the pre-build stops after it, and
-// how long env.Cleanup runs past the scenario deadline. A hang fails its own
-// scenario, not every one still running at go test's -timeout.
+// teardownTimeout bounds node teardown with the pre-build stops after it, a
+// scenario's Stop, and a failed build's rollback. A hang fails its own scenario,
+// not every one still running at go test's -timeout.
 var teardownTimeout = 2 * time.Minute
 
-// teardownMargin is the most teardown can add past the scenario deadline, because
-// the env.Cleanup bound, env.wait, and the node teardown bound run in sequence.
-func teardownMargin() time.Duration { return 2*teardownTimeout + envWaitTimeout }
+// teardownStage is each teardown stage's share of the time past the scenario deadline.
+var teardownStage = 30 * time.Second
+
+// The stages, in run order. The scenario stage ends at the deadline. Each later stage
+// ends a teardownStage after the one before, so a hang can't take the next stage's time.
+const (
+	scenarioStage = iota // the scenario, its post-hooks, and a failed build
+	cleanupStage
+	waitStage
+	nodeStage
+)
+
+// teardownMargin is how far past the scenario deadline teardown can run.
+func teardownMargin() time.Duration { return nodeStage * teardownStage }
+
+func stageEnd(deadline time.Time, stage int32) time.Time {
+	return deadline.Add(time.Duration(stage) * teardownStage)
+}
+
+func teardownBound(deadline time.Time, stage int32) time.Duration {
+	return min(teardownTimeout, time.Until(stageEnd(deadline, stage)))
+}
 
 // goTestTimeout returns go test's -timeout, or 0 when there is none. Tests
 // replace it rather than set the real flag.
@@ -210,6 +229,7 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 	// satisfies vet's lostcancel even if buildNode t.Fatalfs; the inner defer
 	// also calls cancel before env.wait so ctx-aware goroutines exit promptly.
 	defer cancel()
+	deadline, _ := ctx.Deadline()
 
 	// Registered before the teardown defers so the capture outlives node shutdown.
 	var logs *logCapture
@@ -234,7 +254,7 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 			// or Goexit in it can't skip the stops after it.
 			bound = math.MaxInt64
 		}
-		return stopWithin(t, item.Spec.Name, bound, fn, leaked)
+		return stopWithin(t, fmt.Sprintf("teardown for %q", item.Spec.Name), bound, fn, leaked)
 	}
 	// A hung stop that holds the nodes may still use a shared validation node,
 	// which RunTestMain then has to leave running.
@@ -256,12 +276,23 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 		defer recoverAndReport(t, "teardown for %q", item.Spec.Name)
 		cancel()
 		if env != nil {
-			env.wait(runCtx)
+			waitCtx := runCtx
+			if timeout > 0 {
+				var cancelWait context.CancelFunc
+				waitCtx, cancelWait = context.WithDeadline(runCtx, stageEnd(deadline, waitStage))
+				defer cancelWait()
+			}
+			env.wait(waitCtx)
 		}
 		nodesStart := time.Now()
+		nodeBound := teardownBound(deadline, nodeStage)
 		// The nodes stay up after an abandoned env.Cleanup, which may still use them.
 		if !abandoned {
-			abandoned = !stopNodes(teardownTimeout, cleanup)
+			abandoned = !stopNodes(nodeBound, cleanup)
+		}
+		// Read after cleanup, which waits for a hung Stop to give up its stopMu.
+		if env != nil && env.leakedStop() {
+			abandoned = true
 		}
 		switch {
 		case abandoned:
@@ -272,36 +303,26 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 		case len(item.overrides.preBuilds) == 0:
 			// Without this case, a node teardown that used the whole bound would read
 			// as a hung server stop in a run with no pre-builds.
-		case !stop(max(0, teardownTimeout-time.Since(nodesStart)), preBuilds.runCleanups, "its pre-build servers are leaked"):
+		case !stop(max(0, nodeBound-time.Since(nodesStart)), preBuilds.runCleanups, "its pre-build servers are leaked"):
 			// A hung server stop leaks only the server, so the run isn't abandoned.
 			preBuilds.late.Store(true)
 		}
-		if !abandoned {
-			return
-		}
-		if env != nil {
-			env.abandon()
-		}
-		if item.Spec.FollowerExec != "" {
+		if abandoned {
 			// followerExecs.mu is still held, because its Unlock was deferred first.
-			followerExecs.abandonedBy = item.Spec.Name
+			abandonTeardown(env, item.Spec)
 		}
 	}()
 	defer func() {
 		if env == nil {
 			return
 		}
+		env.stage.Store(cleanupStage)
 		// A cleanup waiting on a live Ctx is never abandoned.
-		bound := teardownTimeout
-		if dl, ok := ctx.Deadline(); ok {
-			bound += max(0, time.Until(dl))
-		}
-		abandoned = !stopNodes(bound, env.runCleanups)
+		abandoned = !stopNodes(time.Until(stageEnd(deadline, cleanupStage)), env.runCleanups)
 	}()
 	defer func() {
 		defer recoverAndReport(t, "post-hooks for %q", item.Spec.Name)
 		if scenarioOk {
-			env.Spec = item.Spec
 			for _, h := range item.PostHooks {
 				runPostHook(t, env, h)
 			}
@@ -310,6 +331,9 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 	defer recoverAndReport(t, "scenario %q", item.Spec.Name)
 
 	env, cleanup = build(ctx, item.Spec, runPreBuilds(preBuilds, ctx, item.Spec, item.overrides))
+	// A write during post-hooks would race a scenario goroutine still reading env.Spec.
+	env.Spec = item.Spec
+	env.built = true
 	env.logs = logs
 	item.Scenario(env)
 
@@ -322,9 +346,20 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 	scenarioOk = true
 }
 
+// abandonTeardown marks env, which may be nil, and the external exec client as
+// left to a hung stop. The caller must hold followerExecs.mu.
+func abandonTeardown(env *Env, spec Spec) {
+	if env != nil {
+		env.abandon()
+	}
+	if spec.FollowerExec != "" {
+		followerExecs.abandonedBy = spec.Name
+	}
+}
+
 // stopWithin reports whether cleanup returned within bound. A late
 // cleanup keeps running, because a goroutine can't be stopped.
-func stopWithin(t testing.TB, name string, bound time.Duration, cleanup func(), leaked string) bool {
+func stopWithin(t testing.TB, what string, bound time.Duration, cleanup func(), leaked string) bool {
 	gidCh := make(chan uint64, 1)
 	// panicked carries the recovered panic and its stack, or "" for a clean return.
 	panicked := make(chan string, 1)
@@ -341,42 +376,55 @@ func stopWithin(t testing.TB, name string, bound time.Duration, cleanup func(), 
 	}()
 	// Without the goroutine's ID, an abandoned teardown can't name its stack.
 	gid := <-gidCh
+	if p, ok := returnedWithin(bound, panicked); ok {
+		if p != "" {
+			t.Errorf("%s panicked: %s", what, p)
+		}
+		return true
+	}
+	abandonedAt := time.Now()
+
+	if bound <= 0 {
+		// A stage given no time hasn't hung, so its stack would show nothing.
+		t.Errorf("%s started after its stage ended and %s", what, leaked)
+	} else {
+		stacks, path, err := testhelpers.WriteGoroutineDump(fmt.Sprintf("%s still running after %v", what, bound))
+		if err != nil {
+			path = fmt.Sprintf("not written: %v", err)
+		}
+		t.Errorf("%s did not finish within %v and %s; full goroutine dump: %s\nstuck goroutine:\n%s",
+			what, bound, leaked, path, goroutineStack(stacks, gid))
+	}
+	go func() {
+		if p := <-panicked; p != "" {
+			log.Printf("systest: abandoned %s panicked %v after the bound: %s", what, time.Since(abandonedAt), p)
+		} else {
+			log.Printf("systest: abandoned %s returned %v after the bound", what, time.Since(abandonedAt))
+		}
+	}()
+	return false
+}
+
+// returnedWithin waits up to bound for the stop's result on panicked. A non-positive
+// bound gives up at once.
+func returnedWithin(bound time.Duration, panicked <-chan string) (string, bool) {
+	if bound <= 0 {
+		return "", false
+	}
 	timer := time.NewTimer(bound) //nolint:forbidigo // bounds a teardown that may ignore every ctx
 	defer timer.Stop()
-	reportPanic := func(p string) {
-		if p != "" {
-			t.Errorf("teardown for %q panicked: %s", name, p)
-		}
-	}
 	select {
 	case p := <-panicked:
-		reportPanic(p)
-		return true
+		return p, true
 	case <-timer.C:
 	}
 	// A cleanup that returned as the timer fired could lose the random select.
 	select {
 	case p := <-panicked:
-		reportPanic(p)
-		return true
+		return p, true
 	default:
+		return "", false
 	}
-	abandonedAt := time.Now()
-
-	stacks, path, err := testhelpers.WriteGoroutineDump(fmt.Sprintf("teardown for %q still running after %v", name, bound))
-	if err != nil {
-		path = fmt.Sprintf("not written: %v", err)
-	}
-	t.Errorf("teardown for %q did not finish within %v and %s; full goroutine dump: %s\nstuck teardown goroutine:\n%s",
-		name, bound, leaked, path, goroutineStack(stacks, gid))
-	go func() {
-		if p := <-panicked; p != "" {
-			log.Printf("systest: %q: abandoned teardown panicked %v after the bound: %s", name, time.Since(abandonedAt), p)
-		} else {
-			log.Printf("systest: %q: abandoned teardown returned %v after the bound", name, time.Since(abandonedAt))
-		}
-	}()
-	return false
 }
 
 func goroutineID() uint64 {

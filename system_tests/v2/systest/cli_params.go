@@ -49,14 +49,15 @@ func registerFlags(fs *flag.FlagSet) cliFlags {
 			"A test that declares its validator with WithValidator still runs once, on that validator, and a test that doesn't validate runs once"),
 
 		followerExec: fs.String("systest.follower-exec", "", "path to an arb-reth binary. Eligible tests run their follower's execution on arb-reth, with per-block parity checks. "+
-			"A WithL1 test gains such a follower and weighs 3 instead of 2. Tests run without it when they are L2-only, change the genesis (including any set ArbOS version or ArbOS matrix, from the test or a flag), "+
-			"use WithStakingValidation, pass WithMultiNode options or call it twice, or opt out with WithoutExternalFollower. The runner logs the reason"),
+			"A WithL1 test gains such a follower and weighs 3 instead of 2. Tests run without it when they are L2-only, change the genesis (including an ArbOS version the test sets, or an ArbOS matrix from the test or a flag; -systest.arbos applies to the follower as well), "+
+			"use WithStakingValidation, pass WithMultiNode options or call it twice, or opt out with WithoutExternalFollower. The runner logs the reason. "+
+			"Pass -systest.arbos=60, the newest ArbOS version arb-reth supports; the suite's default version is ahead of it and arb-reth fails to start there"),
 
 		flaky: fs.Bool("systest.flaky", false, "run only quarantined tests (name contains Flaky), which are skipped otherwise"),
 
 		dryRun: fs.Bool("systest.dry-run", false, "print each scheduled run with its weight, settings, and skip reason, then exit without running"),
 
-		testTimeout: fs.Duration("systest.test-timeout", defaultTestTimeout, fmt.Sprintf("time limit for each scenario, to stop a hang (0 = none, which also lifts the %v teardown bound). Keep it at least %v below go test's -timeout so a hang fails one test instead of the whole binary", teardownTimeout, teardownMargin())),
+		testTimeout: fs.Duration("systest.test-timeout", defaultTestTimeout, fmt.Sprintf("time limit for each scenario, to stop a hang (0 = none, which also lifts the teardown bounds). Keep it at least %v below go test's -timeout so a hang fails one test instead of the whole binary", teardownMargin())),
 	}
 }
 

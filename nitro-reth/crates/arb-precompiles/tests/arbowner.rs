@@ -284,7 +284,7 @@ fn set_l2_gas_pricing_inertia_rejects_zero() {
         &calldata("setL2GasPricingInertia(uint64)", &[word_u256(U256::ZERO)]),
     );
     let out = run.assert_ok();
-    assert!(out.reverted, "zero inertia must revert");
+    assert!(out.is_revert(), "zero inertia must revert");
 }
 
 #[test]
@@ -323,7 +323,7 @@ fn set_gas_backlog_reverts_below_v50() {
         &calldata("setGasBacklog(uint64)", &[word_u256(value)]),
     );
     let out = run.assert_ok();
-    assert!(out.reverted);
+    assert!(out.is_revert());
 }
 
 // ── Native token / transaction filterer events ──────────────────────
@@ -337,7 +337,7 @@ fn add_native_token_owner_requires_feature_enabled() {
         &calldata("addNativeTokenOwner(address)", &[word_address(new_owner)]),
     );
     let out = run.assert_ok();
-    assert!(out.reverted, "feature not enabled must revert");
+    assert!(out.is_revert(), "feature not enabled must revert");
 }
 
 #[test]
@@ -351,7 +351,7 @@ fn set_native_token_management_from_writes_root_field() {
     // in the future of the current block timestamp; the harness uses
     // block_timestamp = 1_700_000_000 by default, so a same-time value reverts.
     let out = run.assert_ok();
-    assert!(out.reverted, "less-than-delay must revert");
+    assert!(out.is_revert(), "less-than-delay must revert");
 }
 
 #[test]
@@ -408,7 +408,7 @@ fn infra_fee_account_round_trip() {
         &calldata("setInfraFeeAccount(address)", &[word_address(new_addr)]),
     );
     let out = set_run.assert_ok();
-    assert!(!out.reverted);
+    assert!(!out.is_revert());
     assert_eq!(
         set_run.storage(ARBOS_STATE_ADDRESS, root_slot(INFRA_FEE_ACCOUNT_OFFSET)),
         U256::from_be_slice(new_addr.as_slice()),

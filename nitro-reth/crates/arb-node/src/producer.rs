@@ -7,7 +7,7 @@
 
 use std::{
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -17,10 +17,10 @@ use alloy_consensus::{
     Block, BlockBody, BlockHeader, Header, TxReceipt, proofs,
     transaction::{SignerRecoverable, TxHashRef},
 };
-use alloy_eips::eip2718::Decodable2718;
+use alloy_eips::{BlockNumHash, eip2718::Decodable2718};
 use alloy_evm::{
     EvmFactory,
-    block::{BlockExecutor, BlockExecutorFactory},
+    block::{BlockExecutionResult, BlockExecutor, BlockExecutorFactory},
     eth::EthBlockExecutionCtx,
 };
 use alloy_primitives::{Address, B256, Bytes, U256, keccak256};
@@ -51,19 +51,32 @@ use arbos::{
 };
 use parking_lot::{Mutex, RwLock};
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
-use reth_chain_state::{CanonicalInMemoryState, ExecutedBlock, NewCanonicalChain};
+use reth_chain_state::{
+    CanonicalInMemoryState, ComputedTrieData, DeferredTrieData, ExecutedBlock, LazyOverlay,
+    NewCanonicalChain,
+};
 use reth_engine_tree::tree::EngineApiMetrics;
 use reth_evm::ConfigureEvm;
 use reth_execution_cache::{CachedStateMetrics, CachedStateProvider};
+use reth_execution_types::BlockExecutionOutput;
 use reth_metrics::{
     Metrics,
     metrics::{self, Counter, Gauge, Histogram},
 };
-use reth_primitives_traits::{NodePrimitives, SealedBlock, SealedHeader, logs_bloom};
-use reth_provider::{BlockNumReader, BlockReaderIdExt, HeaderProvider, StateProviderFactory};
+use reth_primitives_traits::{
+    NodePrimitives, RecoveredBlock, SealedBlock, SealedHeader, logs_bloom,
+};
+use reth_provider::{
+    BlockNumReader, BlockReaderIdExt, HeaderProvider, StateProviderFactory,
+    providers::BlockchainProvider,
+};
 use reth_revm::database::StateProviderDatabase;
 use reth_storage_api::{StateProvider, StateProviderBox};
-use reth_trie_common::{HashedPostState, KeccakKeyHasher, TrieInputSorted, updates::TrieUpdates};
+use reth_trie_common::{
+    HashedPostState, HashedPostStateSorted, KeccakKeyHasher, TrieInputSorted,
+    prefix_set::TriePrefixSets,
+    updates::{TrieUpdates, TrieUpdatesSorted},
+};
 use revm::{
     database::{BundleState, StateBuilder},
     inspector::NoOpInspector,
@@ -96,7 +109,7 @@ pub trait InMemoryStateAccess {
 }
 
 /// Implement `InMemoryStateAccess` for reth's `BlockchainProvider`.
-impl<N> InMemoryStateAccess for reth_provider::providers::BlockchainProvider<N>
+impl<N> InMemoryStateAccess for BlockchainProvider<N>
 where
     N: reth_provider::providers::ProviderNodeTypes,
 {
@@ -109,7 +122,7 @@ where
 const DEFAULT_MAX_INFLIGHT: usize = 512;
 
 fn max_inflight() -> usize {
-    static MAX: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    static MAX: OnceLock<usize> = OnceLock::new();
     *MAX.get_or_init(|| {
         std::env::var("ARB_RETH_MAX_INFLIGHT")
             .ok()
@@ -169,7 +182,6 @@ struct PendingBlock {
     evm_execution_duration: Duration,
     hashed_post_state: HashedPostState,
     trie_updates: TrieUpdates,
-    accumulated_trie_input: Arc<TrieInputSorted>,
     send_root: B256,
     state_root: B256,
     block_build_duration: Duration,
@@ -311,9 +323,8 @@ pub struct ArbBlockProducer<Provider> {
     evm_config: ArbEvmConfig<ArbChainSpec>,
     in_memory_state: CanonicalInMemoryState<ArbPrimitives>,
     head_block_number: AtomicU64,
-    accumulated_trie_input: Mutex<Arc<TrieInputSorted>>,
-    flushing_trie_input: Mutex<Option<Arc<TrieInputSorted>>>,
     flush: FlushTracker,
+    trie_overlay: Mutex<Arc<TrieInputSorted>>,
     shutting_down: AtomicBool,
     cached_init: Mutex<Option<ParsedInitMessage>>,
     finality: FinalityTracker,
@@ -335,18 +346,17 @@ where
         in_memory_state: CanonicalInMemoryState<ArbPrimitives>,
         flush_interval: u64,
         cross_block_cache_size: usize,
-        head_block: u64,
+        head: BlockNumHash,
     ) -> (Self, Arc<ProgressCounters>) {
-        let progress_counters = Arc::new(ProgressCounters::new(head_block));
+        let progress_counters = Arc::new(ProgressCounters::new(head.number));
         let producer = Self {
             provider,
             chain_spec,
             evm_config,
             in_memory_state,
-            head_block_number: AtomicU64::new(head_block),
-            accumulated_trie_input: Mutex::new(Arc::new(TrieInputSorted::default())),
-            flushing_trie_input: Mutex::new(None),
-            flush: FlushTracker::new(flush_interval),
+            head_block_number: AtomicU64::new(head.number),
+            flush: FlushTracker::new(flush_interval, head.hash),
+            trie_overlay: Mutex::new(Arc::new(TrieInputSorted::default())),
             shutting_down: AtomicBool::new(false),
             cached_init: Mutex::new(None),
             finality: FinalityTracker::default(),
@@ -357,6 +367,57 @@ where
             engine_metrics: EngineApiMetrics::default(),
         };
         (producer, progress_counters)
+    }
+
+    fn in_memory_trie_data(&self) -> Vec<DeferredTrieData> {
+        self.in_memory_state
+            .head_state()
+            .map(|head| {
+                head.chain()
+                    .map(|state| state.block_ref().trie_data_handle())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn rebuild_trie_overlay(&self) {
+        let overlay = LazyOverlay::new(self.flush.anchor_hash(), self.in_memory_trie_data());
+        *self.trie_overlay.lock() = Arc::new(overlay.get().clone());
+    }
+
+    fn extend_trie_overlay(
+        &self,
+        hashed_state: &HashedPostStateSorted,
+        trie_updates: &TrieUpdatesSorted,
+    ) {
+        let mut trie_overlay = self.trie_overlay.lock();
+        let overlay = Arc::make_mut(&mut trie_overlay);
+        Arc::make_mut(&mut overlay.state).extend_ref_and_sort(hashed_state);
+        Arc::make_mut(&mut overlay.nodes).extend_ref_and_sort(trie_updates);
+        let metrics = &self.engine_metrics.block_validation;
+        metrics
+            .anchored_overlay_trie_updates_size
+            .record(overlay.nodes.total_len() as f64);
+        metrics
+            .anchored_overlay_hashed_state_size
+            .record(overlay.state.total_len() as f64);
+    }
+
+    fn legacy_state_root_input(
+        &self,
+        hashed_state: &HashedPostState,
+    ) -> (Arc<TrieInputSorted>, TriePrefixSets) {
+        let block_state = hashed_state.clone().into_sorted();
+        let prefix_sets = block_state.construct_prefix_sets().freeze();
+        let parent = Arc::clone(&*self.trie_overlay.lock());
+        let mut state = (*parent.state).clone();
+        state.extend_ref_and_sort(&block_state);
+        let overlay = TrieInputSorted::new(
+            Arc::clone(&parent.nodes),
+            Arc::new(state),
+            Default::default(),
+        );
+        (Arc::new(overlay), prefix_sets)
     }
 
     pub fn finality_markers(&self) -> (Option<B256>, Option<B256>, Option<B256>) {
@@ -382,7 +443,7 @@ where
         } else {
             self.provider
                 .last_block_number()
-                .map_err(|e| BlockProducerError::StateAccess(e.to_string()))
+                .map_err(|err| BlockProducerError::StateAccess(err.to_string()))
         }
     }
 
@@ -390,7 +451,7 @@ where
     fn parent_header(&self, head_num: u64) -> Result<SealedHeader<Header>, BlockProducerError> {
         self.provider
             .sealed_header_by_number_or_tag(BlockNumberOrTag::Number(head_num))
-            .map_err(|e| BlockProducerError::StateAccess(e.to_string()))?
+            .map_err(|err| BlockProducerError::StateAccess(err.to_string()))?
             .ok_or_else(|| {
                 BlockProducerError::StateAccess(format!("Parent block {head_num} not found"))
             })
@@ -399,7 +460,7 @@ where
     fn complete_flush(&self, result: FlushResult) {
         self.in_memory_state
             .remove_persisted_blocks(result.last_block);
-        *self.flushing_trie_input.lock() = None;
+        self.rebuild_trie_overlay();
         self.caches.invalidate_unflushed_contracts();
         let commit_latency_ms = result.duration.as_millis() as u64;
         self.metrics
@@ -492,7 +553,7 @@ where
         if !self.flush.is_pending() {
             self.start_async_flush();
         }
-        let start = std::time::Instant::now();
+        let start = Instant::now();
         self.await_pending_flush().await?;
         self.metrics
             .backpressure_stall_seconds
@@ -758,7 +819,10 @@ where
             }
         }
 
-        *self.accumulated_trie_input.lock() = Arc::new(TrieInputSorted::default());
+        if self.in_memory_state.head_state().is_none() {
+            self.flush.reset_anchor(header.hash());
+        }
+        self.rebuild_trie_overlay();
 
         info!(
             target: "block_producer",
@@ -812,6 +876,7 @@ where
             parent_beacon_block_root: None,
             ommers: &[],
             withdrawals: None,
+            slot_number: None,
             extra_data: context.execution_extra_data(input),
         };
         let evm = self
@@ -884,8 +949,7 @@ where
             .state_hashing_duration_seconds
             .record(state_hashing_start.elapsed().as_secs_f64());
 
-        let (state_root, trie_updates, accumulated_trie_input) =
-            self.compute_state_root(&hashed_state, gas_used)?;
+        let (state_root, trie_updates) = self.compute_state_root(&hashed_state, gas_used)?;
 
         let post_processing_start = Instant::now();
         let (sealed, send_root) = context.seal_block(
@@ -909,7 +973,6 @@ where
             evm_execution_duration: execution_duration,
             hashed_post_state: hashed_state,
             trie_updates,
-            accumulated_trie_input,
             send_root,
             state_root,
             block_build_duration: block_start.elapsed(),
@@ -1096,75 +1159,22 @@ where
         &self,
         hashed_state: &HashedPostState,
         gas_used: u64,
-    ) -> Result<(B256, TrieUpdates, Arc<TrieInputSorted>), BlockProducerError> {
-        let state_root_total_start = Instant::now();
-        let (state_root, trie_updates, state_root_duration, accumulated_trie_input) = {
-            let acc_arc = self.accumulated_trie_input.lock().clone();
-            let flushing_arc = self.flushing_trie_input.lock().clone();
-
-            let block_state_sorted = hashed_state.clone().into_sorted();
-            self.engine_metrics
-                .block_validation
-                .hashed_post_state_size
-                .record(block_state_sorted.total_len() as f64);
-            let prefix_sets = block_state_sorted.construct_prefix_sets().freeze();
-
-            let mut new_acc_state = (*acc_arc.state).clone();
-            new_acc_state.extend_ref_and_sort(&block_state_sorted);
-            let new_acc_state_arc = Arc::new(new_acc_state);
-
-            let (overlay_state_arc, overlay_nodes_arc) = if let Some(f) = &flushing_arc {
-                let mut s = (*f.state).clone();
-                s.extend_ref_and_sort(&new_acc_state_arc);
-                let mut n = (*f.nodes).clone();
-                n.extend_ref_and_sort(&acc_arc.nodes);
-                (Arc::new(s), Arc::new(n))
-            } else {
-                (Arc::clone(&new_acc_state_arc), Arc::clone(&acc_arc.nodes))
-            };
-
-            let overlay = Arc::new(TrieInputSorted::new(
-                overlay_nodes_arc,
-                overlay_state_arc,
-                Default::default(),
-            ));
-            self.engine_metrics
-                .block_validation
-                .anchored_overlay_trie_updates_size
-                .record(overlay.nodes.total_len() as f64);
-            self.engine_metrics
-                .block_validation
-                .anchored_overlay_hashed_state_size
-                .record(overlay.state.total_len() as f64);
-
-            let state_root_start = Instant::now();
-            let state_root_result = compute_parallel_state_root(overlay, prefix_sets);
-            let state_root_duration = state_root_start.elapsed();
-            let (root, updates) = state_root_result
-                .map_err(|e| BlockProducerError::Execution(format!("state root: {e}")))?;
-
-            let mut new_acc_nodes = (*acc_arc.nodes).clone();
-            new_acc_nodes.extend_ref_and_sort(&updates.clone_into_sorted());
-            let accumulated_trie_input = Arc::new(TrieInputSorted::new(
-                Arc::new(new_acc_nodes),
-                new_acc_state_arc,
-                Default::default(),
-            ));
-
-            (root, updates, state_root_duration, accumulated_trie_input)
-        };
-        self.metrics.state_root_overlay_duration_seconds.record(
-            state_root_total_start
-                .elapsed()
-                .saturating_sub(state_root_duration)
-                .as_secs_f64(),
-        );
+    ) -> Result<(B256, TrieUpdates), BlockProducerError> {
+        let overlay_start = Instant::now();
+        let (overlay, prefix_sets) = self.legacy_state_root_input(hashed_state);
+        self.metrics
+            .state_root_overlay_duration_seconds
+            .record(overlay_start.elapsed().as_secs_f64());
+        let state_root_start = Instant::now();
+        let (state_root, trie_updates) = compute_parallel_state_root(overlay, prefix_sets)
+            .map_err(|err| BlockProducerError::Execution(format!("state root: {err}")))?;
+        let state_root_duration = state_root_start.elapsed();
         self.engine_metrics
             .block_validation
             .record_state_root(&trie_updates, state_root_duration.as_secs_f64());
         self.engine_metrics
             .record_state_root_gas_bucket(gas_used, state_root_duration.as_secs_f64());
-        Ok((state_root, trie_updates, accumulated_trie_input))
+        Ok((state_root, trie_updates))
     }
 
     fn commit_block(&self, pending: PendingBlock) -> Result<ProducedBlock, BlockProducerError> {
@@ -1177,15 +1187,12 @@ where
             evm_execution_duration: execution_duration,
             hashed_post_state: hashed_state,
             trie_updates,
-            accumulated_trie_input,
             send_root,
             state_root,
             block_build_duration,
         } = pending;
         let block_hash = sealed.hash();
         let l2_block_number = sealed.number();
-
-        *self.accumulated_trie_input.lock() = accumulated_trie_input;
 
         let cache_update_start = Instant::now();
         self.caches.advance(block_hash, &bundle);
@@ -1196,13 +1203,8 @@ where
 
         // Buffer block in memory for batched persistence.
         {
-            use alloy_evm::block::BlockExecutionResult;
-            use reth_chain_state::ComputedTrieData;
-            use reth_execution_types::BlockExecutionOutput;
-            use reth_primitives_traits::RecoveredBlock;
-
             let recovered = Arc::new(RecoveredBlock::new_sealed(sealed.clone(), vec![]));
-            let exec_output = BlockExecutionOutput {
+            let execution_output = BlockExecutionOutput {
                 state: bundle,
                 result: BlockExecutionResult {
                     receipts,
@@ -1212,19 +1214,29 @@ where
                 },
             };
             self.engine_metrics
-                .record_block_execution(&exec_output, execution_duration);
+                .record_block_execution(&execution_output, execution_duration);
             self.engine_metrics
                 .record_block_execution_gas_bucket(gas_used, execution_duration);
-            let computed = ComputedTrieData {
-                hashed_state: Arc::new(hashed_state.into_sorted()),
-                trie_updates: Arc::new(trie_updates.into_sorted()),
-                anchored_trie_input: None,
-            };
+            let hashed_state = Arc::new(hashed_state.into_sorted());
+            let trie_updates = Arc::new(trie_updates.into_sorted());
+            self.engine_metrics
+                .block_validation
+                .hashed_post_state_size
+                .record(hashed_state.total_len() as f64);
             self.engine_metrics
                 .block_validation
                 .trie_updates_sorted_size
-                .record(computed.trie_updates.total_len() as f64);
-            let executed = ExecutedBlock::new(recovered, Arc::new(exec_output), computed);
+                .record(trie_updates.total_len() as f64);
+            self.extend_trie_overlay(&hashed_state, &trie_updates);
+            let executed = ExecutedBlock::new(
+                recovered,
+                Arc::new(execution_output),
+                ComputedTrieData {
+                    hashed_state,
+                    trie_updates,
+                    anchored_trie_input: None,
+                },
+            );
 
             self.in_memory_state
                 .update_chain(NewCanonicalChain::Commit {
@@ -1289,14 +1301,6 @@ where
             }
         }
         blocks.reverse();
-        if blocks.is_empty() {
-            return;
-        }
-
-        // Double-buffer: move current accumulator to flushing slot.
-        let current = std::mem::take(&mut *self.accumulated_trie_input.lock());
-        *self.flushing_trie_input.lock() = Some(current);
-
         self.flush.start(blocks);
     }
 }
@@ -1314,7 +1318,7 @@ where
 {
     fn cache_init_message(&self, l2_msg: &[u8]) -> Result<(), BlockProducerError> {
         let init_msg = parse_init_message(l2_msg)
-            .map_err(|e| BlockProducerError::Parse(format!("init message: {e}")))?;
+            .map_err(|err| BlockProducerError::Parse(format!("init message: {err}")))?;
 
         info!(
             target: "block_producer",
@@ -1403,7 +1407,7 @@ fn derive_header_info_from_state(
     };
 
     derive_arb_header_info(&read_slot, coinbase)
-        .map_err(|e| BlockProducerError::Storage(e.to_string()))
+        .map_err(|err| BlockProducerError::Storage(err.to_string()))
 }
 
 fn take_block_bundle(
@@ -1511,9 +1515,8 @@ fn drain_scheduled_txs(
         };
 
         let transaction_start = Instant::now();
-        let (retry_outcome, retry_records) = arb_rpc::stylus_tracer::with_trace_buffer(|| {
-            executor.execute_transaction_without_commit(recovered_retry)
-        });
+        let (retry_outcome, retry_records) =
+            with_trace_buffer(|| executor.execute_transaction_without_commit(recovered_retry));
         let retry_result = match retry_outcome {
             Ok(result) => result,
             Err(err) => {

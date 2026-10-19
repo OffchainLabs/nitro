@@ -394,7 +394,7 @@ func TestSendRawTransactionConditionalMultiRoutine(t *testing.T) {
 
 	succeeded := 0
 	for _, receipt := range receipts {
-		if receipt.Status == types.ReceiptStatusSuccessful && len(receipt.Logs) == 1 {
+		if receipt.Status == types.ReceiptStatusSuccessful && len(receipt.Logs) == 1 && receipt.Logs[0].Address == contractAddress {
 			parsed, err := simple.ParseLogAndIncrementCalled(*receipt.Logs[0])
 			Require(t, err)
 			if parsed.Expected.Int64() != parsed.Have.Int64() {
