@@ -24,6 +24,7 @@ use mel_recording::{
 };
 use serde::{Deserialize, Serialize, Serializer};
 use serde_with::{DefaultOnNull, serde_as};
+use tracing::Instrument;
 
 /// Serves `mel_*` on `addr`, recording from the parent chain at
 /// `parent_chain_url`. Returns the bound address; dropping the handle stops it.
@@ -97,6 +98,20 @@ impl<P> MelApiHandler<P> {
 #[async_trait::async_trait]
 impl<P: ParentChainProofReader + 'static> MelApiServer for MelApiHandler<P> {
     async fn get_proof_data_v1(&self, request: ProofDataRequest) -> RpcResult<ProofData> {
+        // Names the request in the warnings below; the transport spans nest under it.
+        let span = tracing::info_span!(
+            "get_proof_data_v1",
+            block_hash = %request.block_hash,
+            config = %request.mel_config_address,
+            delayed = ?request.delayed_indices,
+            batches = ?request.batch_indices,
+        );
+        self.record(request).instrument(span).await
+    }
+}
+
+impl<P: ParentChainProofReader> MelApiHandler<P> {
+    async fn record(&self, request: ProofDataRequest) -> RpcResult<ProofData> {
         let accumulators = AccumulatorRequest {
             delayed: &request.delayed_indices,
             sequencer: &request.batch_indices,
