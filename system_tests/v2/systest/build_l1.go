@@ -70,7 +70,9 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 
 	chainConfig := chainConfigFor(spec, overrides)
 
-	var rb rollbackGuard
+	e := newEnv(t, ctx, spec)
+	e.preBuilt = overrides.preBuilt
+	rb := rollbackGuard{e: e}
 	defer rb.run()
 
 	l1 := createL1Chain(t, ctx, spec)
@@ -83,15 +85,10 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 	}
 
 	deployParams := rollupDeployParamsFor(t, ctx, spec, l1.info, l1.client)
-	addresses, initMsg := deployRollup(t, ctx, l1.info, l1.client, chainConfig, wasmModuleRoot, deployParams, overrides.RollupConfig)
+	addresses, initMsg := deployRollup(t, ctx, l1.info, l1.client, chainConfig, wasmModuleRoot, deployParams, true, overrides.RollupConfig)
 
 	seqTxOpts, dataSigner := sequencerCredentials(ctx, l1.info)
-	e := newEnv(t, ctx, spec)
-	e.preBuilt = overrides.preBuilt
 	e.L1 = l1.handle(e)
-	e.L1.initMsg = initMsg
-	e.L1.wasmRoot = wasmModuleRoot
-	e.L1.addresses = addresses
 	if overrides.coordinator != nil {
 		overrides.coordinator.writePriorities(e, coordinatorMembers(spec, overrides))
 	}
@@ -114,7 +111,7 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 	}
 	bootNode(l2Handle)
 	cleanup := func() {
-		l2Handle.Stop()
+		l2Handle.stopNode()
 		closeL1Chain()
 	}
 	rb.stage(cleanup)
@@ -132,13 +129,17 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 // newParentChain builds the parent chain an L2 node's exec and consensus nodes
 // share. Its l1Reader's poll loop never starts, because the consensus node
 // builds and owns its own started reader.
-func newParentChain(t *testing.T, ctx context.Context, l1Client *ethclient.Client, nodeConfig *arbnode.Config) *parent.ParentChain {
+func newParentChain(t *testing.T, ctx context.Context, parentClient *ethclient.Client, nodeConfig *arbnode.Config) *parent.ParentChain {
 	t.Helper()
+	parentChainID, err := parentClient.ChainID(ctx)
+	if err != nil {
+		t.Fatalf("parent chain ID: %v", err)
+	}
 	nodeFetcher := newConfigFetcher(nodeConfig)
-	l1Reader := newL1Reader(t, ctx, l1Client, func() *headerreader.Config {
+	l1Reader := newL1Reader(t, ctx, parentClient, func() *headerreader.Config {
 		return &nodeFetcher.Get().ParentChainReader
 	})
-	return parent.NewParentChainWithConfig(ctx, externall1.ChainID, l1Reader,
+	return parent.NewParentChainWithConfig(ctx, parentChainID, l1Reader,
 		func() *parent.Config { return &parent.TestConfig })
 }
 
@@ -171,7 +172,6 @@ func (c l1Chain) handle(e *Env) *L1Handle {
 	return &L1Handle{
 		ChainHandle: ChainHandle{Client: c.client, Info: c.info, e: e, name: "l1"},
 		miner:       c.miner,
-		blobReader:  c.blobReader,
 		httpURL:     c.httpURL,
 	}
 }
@@ -266,6 +266,7 @@ func deployRollup(
 	chainConfig *params.ChainConfig,
 	wasmModuleRoot common.Hash,
 	deployParams rollupDeployParams,
+	useBlobs bool,
 	cfgOverrides []func(*rollupgen.Config),
 ) (*chaininfo.RollupAddresses, *arbostypes.ParsedInitMessage) {
 	t.Helper()
@@ -336,7 +337,7 @@ func deployRollup(
 		&rollupOwnerOpts,
 		parentInfo.GetAddress("Sequencer"),
 		cfg,
-		setup.RollupStackConfig{UseBlobs: true, MinimumAssertionPeriod: cfg.MinimumAssertionPeriod.Int64()},
+		setup.RollupStackConfig{UseBlobs: useBlobs, MinimumAssertionPeriod: cfg.MinimumAssertionPeriod.Int64()},
 	)
 	if err != nil {
 		t.Fatalf("DeployFullRollupStack: %v", err)

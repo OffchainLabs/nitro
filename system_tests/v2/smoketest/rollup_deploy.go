@@ -21,7 +21,8 @@ func init() {
 }
 
 func testRunRollupConfigOverride(env *systest.Env) {
-	period, err := env.L1.Rollup().MinimumAssertionPeriod(env.L1.CallOpts())
+	rollup := systest.Bind(env.L1, rollupgen.NewRollupUserLogic, env.L2.Consensus.DeployInfo.Rollup)
+	period, err := rollup.MinimumAssertionPeriod(env.L1.CallOpts())
 	env.Require(err)
 	env.EqualBig(big.NewInt(overriddenMinimumAssertionPeriod), period)
 }

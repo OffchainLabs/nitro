@@ -5,6 +5,8 @@ package stopwaiter
 
 import (
 	"context"
+	"runtime"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -425,5 +427,31 @@ func TestStopOnlyThenStopAndWaitWaitsForChildGoroutines(t *testing.T) {
 	parent.StopAndWait()
 	if !childDone.Load() {
 		t.Error("StopAndWait returned before child goroutine finished")
+	}
+}
+
+// TestLaunchThreadSafeDuringStopAndWait fails under -race, or by a WaitGroup
+// panic, when a launch adds to the wait group that StopAndWait waits on.
+func TestLaunchThreadSafeDuringStopAndWait(t *testing.T) {
+	for range 200 {
+		sw := StopWaiter{}
+		sw.Start(context.Background(), &TestStruct{})
+		// Wait registers as a waiter, which the race detector tracks, only while
+		// the counter is nonzero.
+		sw.LaunchThread(func(ctx context.Context) { <-ctx.Done() })
+
+		var launchers sync.WaitGroup
+		for range runtime.GOMAXPROCS(0) {
+			launchers.Go(func() {
+				for !sw.Stopped() {
+					if err := sw.LaunchThreadSafe(func(context.Context) {}); err != nil {
+						t.Error(err)
+						return
+					}
+				}
+			})
+		}
+		sw.StopAndWait()
+		launchers.Wait()
 	}
 }

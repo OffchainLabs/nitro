@@ -42,8 +42,8 @@ func testRunGenesisAssertionMigratedChainWrongRollup(env *systest.Env) {
 	initDataReader := statetransfer.NewMemoryInitDataReader(&statetransfer.ArbosInitializationInfo{NextBlockNumber: 0})
 	l2BlockChain := env.L2.ExecNode.Backend.ArbInterface().BlockChain()
 
-	wrongBridge := env.L1.RollupAddresses()
+	wrongBridge := *env.L2.Consensus.DeployInfo
 	wrongBridge.Bridge = common.HexToAddress("0x000000000000000000000000000000000000dEaD")
-	err := nitroinit.GetAndValidateGenesisAssertion(env.Ctx, l2BlockChain, initDataReader, wrongBridge, env.L1.Client, true)
+	err := nitroinit.GetAndValidateGenesisAssertion(env.Ctx, l2BlockChain, initDataReader, &wrongBridge, env.L1.Client, true)
 	env.ErrorContains(err, "reports bridge", "expected the error to name the bridge mismatch")
 }

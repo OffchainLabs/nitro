@@ -26,15 +26,10 @@ import (
 	"github.com/ethereum/go-ethereum/rpc"
 
 	"github.com/offchainlabs/nitro/arbnode"
-	"github.com/offchainlabs/nitro/arbos/arbostypes"
-	"github.com/offchainlabs/nitro/cmd/chaininfo"
-	"github.com/offchainlabs/nitro/daprovider"
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/bridgegen"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
-	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
-	"github.com/offchainlabs/nitro/util/containers"
 	"github.com/offchainlabs/nitro/util/testhelpers/externall1"
 )
 
@@ -350,12 +345,36 @@ type L2Handle struct {
 	stopMu sync.Mutex
 	// stop is nil once the node is stopped.
 	stop func()
+
+	parentOfL3 bool
 }
 
 // Stop shuts the node down and leaves its data directory and the parent chain in
 // place. Stop does nothing on a stopped node. A goroutine still using the node's
-// clients gets errors that fail the scenario.
+// clients gets errors that fail the scenario. A Stop still running after two
+// minutes, or at Ctx's deadline (30 seconds past it in an env.Cleanup), fails the
+// scenario and leaks the node.
 func (h *L2Handle) Stop() {
+	h.e.t.Helper()
+	h.stopMu.Lock()
+	defer h.stopMu.Unlock()
+	stop := h.stop
+	if stop == nil {
+		return
+	}
+	// guarded drops a Stop called after env.wait, because its failure could reach a finished test.
+	h.e.guarded(func() {})
+	// Clearing stop first keeps teardown off a node whose Stop hung.
+	h.stop = nil
+	// Restart must not boot over a data directory a hung or panicked stop may
+	// still hold.
+	if !h.e.boundedStop(fmt.Sprintf("%s.Stop in %q", h.name, h.e.Spec.Name), stop) {
+		h.e.guarded(h.e.t.FailNow)
+	}
+}
+
+// stopNode is Stop without its bound, for callers that bound the stop themselves.
+func (h *L2Handle) stopNode() {
 	h.stopMu.Lock()
 	defer h.stopMu.Unlock()
 	if h.stop != nil {
@@ -422,12 +441,6 @@ type L1Handle struct {
 
 	miner *externall1.MiningClient
 
-	// Shared artifacts a second L2 node needs to follow this chain.
-	blobReader containers.Option[daprovider.BlobReader]
-	initMsg    *arbostypes.ParsedInitMessage
-	wasmRoot   common.Hash
-	addresses  *chaininfo.RollupAddresses
-
 	httpURL string
 }
 
@@ -457,22 +470,6 @@ func (h *L1Handle) SequencerInbox() *bridgegen.SequencerInbox {
 	seqInbox, err := bridgegen.NewSequencerInbox(h.Info.GetAddress("SequencerInbox"), h.Client)
 	h.e.Require(err, "NewSequencerInbox")
 	return seqInbox
-}
-
-// Rollup binds the deployed rollup's user logic on this chain.
-func (h *L1Handle) Rollup() *rollupgen.RollupUserLogic {
-	h.e.t.Helper()
-	return Bind(h, rollupgen.NewRollupUserLogic, h.addresses.Rollup)
-}
-
-// RollupAddresses returns a copy of the deployed rollup's contract addresses.
-func (h *L1Handle) RollupAddresses() *chaininfo.RollupAddresses {
-	addresses := *h.addresses
-	return &addresses
-}
-
-func (h *L1Handle) BlobReader() daprovider.BlobReader {
-	return h.blobReader.Unwrap()
 }
 
 // WaitForDelayBlocks mines enough blocks to release pending delayed-inbox

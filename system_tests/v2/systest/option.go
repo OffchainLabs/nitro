@@ -494,6 +494,32 @@ func WithMultiNode(opts ...FollowerOption) TestOption {
 	return Compose(WithL1(), WithFollower(opts...))
 }
 
+// WithL3 builds an L3 sequencer (env.L3) whose parent chain is the L2, and funds
+// whichever of RollupOwner, Sequencer, Validator, and User env.L2.Info lacks. L3
+// nodes never validate. Of the L2's settings, they use only the ArbOS version,
+// state scheme, DB engine, and WithRPCEndpoints. Requires WithL1, WithMultiNode,
+// or WithStakingValidation.
+func WithL3() TestOption {
+	return func(b *builder) {
+		if b.l3 {
+			panic("systest: WithL3 applied twice")
+		}
+		b.l3 = true
+	}
+}
+
+// WithL3Follower adds an L3 follower (env.L3Followers) that syncs from the L3's
+// batches on the L2. It takes Config hooks but no roles. Requires WithL3.
+func WithL3Follower(opts ...NodeOption) TestOption {
+	return func(b *builder) {
+		var f nodeSpec
+		for _, o := range opts {
+			o(&f)
+		}
+		b.l3Followers = append(b.l3Followers, f)
+	}
+}
+
 // FollowerOption is NodeOption under its older name.
 type FollowerOption = NodeOption
 
