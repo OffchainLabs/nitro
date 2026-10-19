@@ -24,10 +24,10 @@ func buildL3(t *testing.T, ctx context.Context, spec Spec, o overrides, env *Env
 
 	cleanup := func() {
 		for _, f := range slices.Backward(env.L3Followers) {
-			f.Stop()
+			f.stopNode()
 		}
 		if env.L3 != nil {
-			env.L3.Stop()
+			env.L3.stopNode()
 		}
 		baseCleanup()
 	}
