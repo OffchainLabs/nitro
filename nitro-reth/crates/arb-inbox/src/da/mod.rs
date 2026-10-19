@@ -51,7 +51,7 @@ impl DaError {
 }
 
 /// Recovers a batch's payload from its DA provider.
-pub trait DaReader: Send + Sync {
+pub trait DaReader {
     /// The payload behind `sequencer_msg`, the batch's full bytes including
     /// the 40-byte header; an empty payload is an empty batch.
     fn recover_payload(
