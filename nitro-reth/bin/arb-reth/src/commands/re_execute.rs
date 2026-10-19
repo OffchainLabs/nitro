@@ -3,13 +3,11 @@
 //! Re-execute blocks from the local archive in parallel.
 //!
 //! Mirrors `reth re-execute` (CLI, defaults, work-stealing, validation,
-//! diagnostics). Three structural differences: `BundleRetention::PlainState`
+//! diagnostics, and `--skip-invalid-blocks` resuming from the invalid block's
+//! stored post-state). Two structural differences: `BundleRetention::PlainState`
 //! retains plain state without per-block reverts so memory scales with
-//! unique cells touched; the per-chunk executor lives for the chunk's
-//! full range and is never recreated mid-chunk; and `--skip-invalid-blocks`
-//! abandons the rest of the chunk on the first invalid block instead of
-//! continuing with a now-stale bundle (which otherwise cascades into
-//! receipt divergence on every following block in the chunk).
+//! unique cells touched; and the per-chunk executor lives for the chunk's
+//! full range, recreated only after an invalid block.
 
 use std::{
     sync::{
@@ -157,19 +155,22 @@ impl<C: ChainSpecParser<ChainSpec: EthChainSpec + Hardforks + EthereumHardforks>
                     }
                     let chunk_end = (chunk_start + blocks_per_chunk).min(max_block);
 
-                    let state_block = chunk_start - 1;
-                    // A chunk can outlive MDBX's read-transaction timeout; the DB is read-only here.
-                    let provider = DatabaseProviderFactory::database_provider_ro(&provider_factory)?
-                        .disable_long_read_transaction_safety();
-                    let state_hash = provider
-                        .block_hash(state_block)?
-                        .ok_or_else(|| eyre::eyre!("block {state_block} missing from local DB"))?;
-                    let state_provider =
-                        state_provider_factory.state_provider_from_database(provider, state_hash);
-                    let mut state = State::builder()
-                        .with_database(StateProviderDatabase(state_provider))
-                        .with_bundle_update()
-                        .build();
+                    let post_state_at = |block_number: u64| -> eyre::Result<_> {
+                        // A chunk can outlive MDBX's read-transaction timeout; the DB is read-only.
+                        let provider =
+                            DatabaseProviderFactory::database_provider_ro(&provider_factory)?
+                                .disable_long_read_transaction_safety();
+                        let hash = provider.block_hash(block_number)?.ok_or_else(|| {
+                            eyre::eyre!("block {block_number} missing from local DB")
+                        })?;
+                        let state_provider =
+                            state_provider_factory.state_provider_from_database(provider, hash);
+                        Ok(State::builder()
+                            .with_database(StateProviderDatabase(state_provider))
+                            .with_bundle_update()
+                            .build())
+                    };
+                    let mut state = post_state_at(chunk_start - 1)?;
 
                     'blocks: for block in chunk_start..chunk_end {
                         if cancellation.is_cancelled() {
@@ -189,8 +190,9 @@ impl<C: ChainSpecParser<ChainSpec: EthChainSpec + Hardforks + EthereumHardforks>
                             Ok(result) => result,
                             Err(err) => {
                                 if skip_invalid_blocks {
+                                    state = post_state_at(block.number())?;
                                     let _ = info_tx.send((block, eyre::Report::new(err)));
-                                    break 'blocks;
+                                    continue 'blocks;
                                 }
                                 return Err(err.into());
                             }
@@ -248,8 +250,9 @@ impl<C: ChainSpecParser<ChainSpec: EthChainSpec + Hardforks + EthereumHardforks>
 
                                         error!(number=?block.number(), ?mismatch, "Gas usage mismatch");
                                         if skip_invalid_blocks {
+                                            state = post_state_at(block.number())?;
                                             let _ = info_tx.send((block, err));
-                                            break 'blocks;
+                                            continue 'blocks;
                                         }
                                         return Err(err);
                                     }
@@ -259,8 +262,9 @@ impl<C: ChainSpecParser<ChainSpec: EthChainSpec + Hardforks + EthereumHardforks>
                             }
 
                             if skip_invalid_blocks {
+                                state = post_state_at(block.number())?;
                                 let _ = info_tx.send((block, err));
-                                break 'blocks;
+                                continue 'blocks;
                             }
                             return Err(err);
                         }
