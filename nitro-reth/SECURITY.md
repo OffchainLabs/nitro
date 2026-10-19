@@ -65,16 +65,6 @@ state is logically borrowed from the EVM frame for the duration of the
 WASM call but the Wasmer API has no way to express that lifetime. Removing
 this compromise requires forking wasmer.
 
-### revm opcode table
-
-`crates/arb-evm/src/evm.rs::POSTER_BALANCE_CORRECTION` is a `thread_local`
-that wires per-tx scratch state (poster fee, redeemer, calldata units)
-into the `arb_balance` / `arb_selfbalance` opcode handlers. revm's
-`Instruction<H>` slot in `[Instruction; 256]` is a bare `fn` pointer that
-cannot capture a closure, so the only way to thread per-tx state into the
-opcode handler is through a thread-local. This is the single remaining
-ambient-state path in `arb-evm`.
-
 ### `Storage::state_mut()`
 
 `Storage<'a, D>` stores its backing state as a raw `NonNull<State<D>>`

@@ -146,7 +146,7 @@ func depositEth(env *systest.Env, amount *big.Int) {
 }
 
 func bindOutbox(env *systest.Env) *bridgegen.Outbox {
-	addr, err := env.L1.Rollup().Outbox(env.L1.CallOpts())
+	addr, err := bindRollup(env).Outbox(env.L1.CallOpts())
 	env.Require(err, "Outbox")
 	outbox, err := bridgegen.NewOutbox(addr, env.L1.Client)
 	env.Require(err, "NewOutbox")
