@@ -212,8 +212,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn multiplexer_pops_through_wavm_inbox() {
+    #[test]
+    fn multiplexer_pops_through_wavm_inbox() {
         let oracle = MockOracle {
             batches: vec![batch(b"hello l2")],
             ..Default::default()
@@ -226,7 +226,7 @@ mod tests {
             DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE,
         );
 
-        let msg = mux.pop().await.expect("pop");
+        let msg = mux.pop().expect("pop");
         assert_eq!(msg.message.header.kind, L1_MESSAGE_TYPE_L2_MESSAGE);
         assert_eq!(msg.message.header.poster, BATCH_POSTER_ADDRESS);
         assert_eq!(msg.message.l2_msg.as_ref(), b"hello l2");

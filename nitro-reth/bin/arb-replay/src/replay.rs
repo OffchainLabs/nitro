@@ -1,12 +1,6 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
-use core::{
-    future::Future,
-    pin::pin,
-    task::{Context, Poll, RawWaker, RawWakerVTable, Waker},
-};
-
 use alloy_consensus::Header;
 use arb_da_provider::DaReaderRegistry;
 use arb_inbox::{DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE, mux::InboxMultiplexer};
@@ -15,25 +9,6 @@ use arbos::header::{BlockDerivation, derive_next_block, provisional_header};
 use arbos_types::MessageWithMetadata;
 
 use crate::wavm_inbox::WavmInbox;
-
-/// Temporary hack: drives `future` to completion without an executor. Waits
-/// until multiplexer is not async.
-fn drive<F: Future>(future: F) -> F::Output {
-    const VTABLE: RawWakerVTable = RawWakerVTable::new(
-        |_| RawWaker::new(core::ptr::null(), &VTABLE),
-        |_| {},
-        |_| {},
-        |_| {},
-    );
-    // SAFETY: the vtable's operations are all no-ops over a null pointer that
-    // is never dereferenced, so the waker upholds its contract trivially.
-    let waker = unsafe { Waker::from_raw(RawWaker::new(core::ptr::null(), &VTABLE)) };
-
-    match pin!(future).poll(&mut Context::from_waker(&waker)) {
-        Poll::Ready(output) => output,
-        Poll::Pending => panic!("a replay future suspended, but replay has nothing to wake it"),
-    }
-}
 
 /// Reads the next message off the sequencer inbox.
 pub fn next_message<O: WavmioOracle>(oracle: O, delayed_messages_read: u64) -> MessageWithMetadata {
@@ -44,7 +19,9 @@ pub fn next_message<O: WavmioOracle>(oracle: O, delayed_messages_read: u64) -> M
         &readers,
         DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE,
     );
-    drive(inbox.pop()).expect("the host must serve a message the multiplexer accepts")
+    inbox
+        .pop()
+        .expect("the host must serve a message the multiplexer accepts")
 }
 
 /// The next block's header, as far as the parent and the message decide it.
