@@ -1575,6 +1575,7 @@ func (n *Node) Start(ctx context.Context) error {
 				}
 			}
 			n.BroadcastClients.Start(ctx)
+			n.SyncMonitor.MarkFeedStarted()
 		}()
 	}
 	if n.blockMetadataFetcher != nil {

@@ -69,6 +69,13 @@ func TestSyncMonitorFeedWaitTimeout(t *testing.T) {
 	defer cleanup()
 
 	monitor := startSyncMonitorForTest(t, streamer, nil, true, 50*time.Millisecond)
+	waitForSyncTarget(t, monitor)
+	time.Sleep(200 * time.Millisecond)
+	if monitor.Synced() {
+		t.Fatal("feed wait timed out before the feed client started")
+	}
+
+	monitor.MarkFeedStarted()
 	expectSyncedEventually(t, monitor, "the feed wait timed out")
 }
 
@@ -84,17 +91,22 @@ func TestSyncMonitorWaitingForFeed(t *testing.T) {
 	streamer, cleanup := startTransactionStreamerForTest(t)
 	defer cleanup()
 
+	justNow := time.Now()
+	longAgo := justNow.Add(-2 * time.Hour)
 	cases := []struct {
 		name             string
 		feedInputEnabled bool
 		coordinator      *SeqCoordinator
 		feedWaitTimeout  time.Duration
+		feedStartedAt    *time.Time
 		want             bool
 	}{
-		{"feed input, no coordinator", true, nil, time.Hour, true},
-		{"feed input with coordinator", true, &SeqCoordinator{}, time.Hour, false},
-		{"no feed input", false, nil, time.Hour, false},
-		{"wait disabled", true, nil, 0, false},
+		{"feed input, no coordinator", true, nil, time.Hour, nil, true},
+		{"feed input with coordinator", true, &SeqCoordinator{}, time.Hour, nil, false},
+		{"no feed input", false, nil, time.Hour, nil, false},
+		{"wait disabled", true, nil, 0, nil, false},
+		{"feed started within the timeout", true, nil, time.Hour, &justNow, true},
+		{"feed started longer ago than the timeout", true, nil, time.Hour, &longAgo, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -104,7 +116,9 @@ func TestSyncMonitorWaitingForFeed(t *testing.T) {
 				txStreamer:       streamer,
 				coordinator:      tc.coordinator,
 				feedInputEnabled: tc.feedInputEnabled,
-				startedAt:        time.Now(),
+			}
+			if tc.feedStartedAt != nil {
+				monitor.feedStartedAt.Store(tc.feedStartedAt)
 			}
 			if got := monitor.waitingForFeed(); got != tc.want {
 				t.Fatalf("waitingForFeed() = %v, want %v", got, tc.want)

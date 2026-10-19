@@ -5,6 +5,7 @@ package arbnode
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/spf13/pflag"
@@ -31,7 +32,7 @@ type SyncMonitor struct {
 	coordinator         *SeqCoordinator
 	feedInputEnabled    bool
 	initialized         bool
-	startedAt           time.Time
+	feedStartedAt       atomic.Pointer[time.Time]
 	syncProgressFetcher MessageSyncProgressFetcher
 
 	syncTargetLock sync.Mutex
@@ -61,7 +62,7 @@ var TestSyncMonitorConfig = SyncMonitorConfig{
 
 func SyncMonitorConfigAddOptions(prefix string, f *pflag.FlagSet) {
 	f.Duration(prefix+".msg-lag", DefaultSyncMonitorConfig.MsgLag, "allowed msg lag while still considered in sync")
-	f.Duration(prefix+".feed-wait-timeout", DefaultSyncMonitorConfig.FeedWaitTimeout, "on a node with a feed input and no sequencer coordinator, how long after startup to report not synced while waiting for the first feed message, since until then the sync target only reflects the local database and L1 (0 disables the wait)")
+	f.Duration(prefix+".feed-wait-timeout", DefaultSyncMonitorConfig.FeedWaitTimeout, "on a node with a feed input and no sequencer coordinator, how long after the feed client starts to report not synced while waiting for the first feed message, since until then the sync target only reflects the local database and L1 (0 disables the wait)")
 }
 
 func (s *SyncMonitor) Initialize(syncProgressFetcher MessageSyncProgressFetcher, txStreamer *TransactionStreamer, coordinator *SeqCoordinator, feedInputEnabled bool) {
@@ -72,14 +73,28 @@ func (s *SyncMonitor) Initialize(syncProgressFetcher MessageSyncProgressFetcher,
 	s.initialized = true
 }
 
+// MarkFeedStarted starts the feed wait timeout. The node calls it once the feed
+// client starts, which only happens after the inbox reader catches up with L1.
+func (s *SyncMonitor) MarkFeedStarted() {
+	now := time.Now()
+	s.feedStartedAt.Store(&now)
+}
+
 // waitingForFeed reports whether the node relies on the feed for messages
 // newer than L1 but has not received any yet. A coordinator reads the remote
 // message count from redis on every sync target update, so it never waits.
+// The timeout runs from when the feed client started, so a slow L1 catch-up
+// doesn't use it up before the feed has had a chance to connect.
 func (s *SyncMonitor) waitingForFeed() bool {
 	if !s.feedInputEnabled || s.coordinator != nil || s.txStreamer.ReceivedFeedMessage() {
 		return false
 	}
-	return time.Since(s.startedAt) < s.config().FeedWaitTimeout
+	timeout := s.config().FeedWaitTimeout
+	if timeout <= 0 {
+		return false
+	}
+	startedAt := s.feedStartedAt.Load()
+	return startedAt == nil || time.Since(*startedAt) < timeout
 }
 
 func (s *SyncMonitor) updateSyncTarget(ctx context.Context) time.Duration {
@@ -230,7 +245,6 @@ func (s *SyncMonitor) SyncProgressMap() map[string]interface{} {
 }
 
 func (s *SyncMonitor) Start(ctx_in context.Context) {
-	s.startedAt = time.Now()
 	s.StopWaiter.Start(ctx_in, s)
 	s.CallIteratively(s.updateSyncTarget)
 }
