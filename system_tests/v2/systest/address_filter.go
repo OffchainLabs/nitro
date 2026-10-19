@@ -30,14 +30,11 @@ const (
 
 var addressFilterSalt = uuid.MustParse("3ccf0cbf-b23f-47ba-9c2f-4e7bd672b4c7")
 
-// newAddressFilter returns a nil backend and a no-op check unless spec asks for a
-// filter. The fake S3 has to exist before the build because the node syncs the
-// bucket in Initialize. check errors if a config hook replaced the filter's Files.
-func newAddressFilter(t *testing.T, spec Spec, execCfg *gethexec.Config) (backend gofakes3.Backend, check func(*gethexec.Config) error) {
+// newAddressFilter turns on filtering in execCfg and returns its fake S3. The fake
+// S3 has to exist before the build because the node syncs the bucket in
+// Initialize. check errors if a config hook replaced the filter's Files.
+func newAddressFilter(t *testing.T, execCfg *gethexec.Config) (backend gofakes3.Backend, check func(*gethexec.Config) error) {
 	t.Helper()
-	if !spec.AddressFilter {
-		return nil, func(*gethexec.Config) error { return nil }
-	}
 	emptyList, err := hashListJSON(nil)
 	if err != nil {
 		t.Fatalf("empty address filter list: %v", err)
@@ -70,18 +67,18 @@ func newAddressFilter(t *testing.T, spec Spec, execCfg *gethexec.Config) (backen
 	files := slices.Clone(filtering.AddressFilter.Files)
 	return backend, func(execCfg *gethexec.Config) error {
 		if !reflect.DeepEqual(execCfg.TransactionFiltering.AddressFilter.Files, files) {
-			return errors.New("systest: WithAddressFilter conflicts with a config hook that sets AddressFilter.Files")
+			return errors.New("systest: AddressFilter conflicts with a config hook that sets AddressFilter.Files")
 		}
 		return nil
 	}
 }
 
 // SetFilteredAddresses replaces the filtered set with addrs and returns once
-// the node has synced it. Only a WithAddressFilter scenario's sequencer has a filter.
+// the node has synced it. Only a node given AddressFilter has a filter.
 func (h *L2Handle) SetFilteredAddresses(addrs ...common.Address) {
 	e := h.e
 	e.t.Helper()
-	e.NotNil(h.addressFilter, "%s has no address filter; the scenario needs WithAddressFilter", h.name)
+	e.NotNil(h.addressFilter, "%s has no address filter; give it systest.AddressFilter()", h.name)
 	body, err := hashListJSON(addrs)
 	e.Require(err)
 	_, err = h.addressFilter.PutObject(addressFilterBucket, addressFilterObjectKey, map[string]string{},

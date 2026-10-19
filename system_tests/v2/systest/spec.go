@@ -125,8 +125,6 @@ type Spec struct {
 	// ExposeRPC exposes HTTP+WS on the L2 stack, populating L2Handle.HTTPClient/WSClient
 	// (Off by default — tests use the in-process Client).
 	ExposeRPC bool
-	// AddressFilter enables transaction filtering on the sequencer, backed by a fake S3 list.
-	AddressFilter bool
 	// arbOSInit seeds ArbOS init params into the L2 genesis. Nil = defaults.
 	arbOSInit *params.ArbOSInit
 	// l1GenesisOverrides merges into the external L1's genesis chain config.

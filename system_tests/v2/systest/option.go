@@ -347,10 +347,10 @@ func WithRPCEndpoints() TestOption {
 	return func(b *builder) { b.exposeRPC = true }
 }
 
-// WithAddressFilter enables transaction filtering on the sequencer, starting
-// from an empty list that L2Handle.SetFilteredAddresses replaces.
+// WithAddressFilter gives the sequencer an address filter. It's the old form of
+// WithSequencer(AddressFilter()). Unlike that form, it may be given twice.
 func WithAddressFilter() TestOption {
-	return func(b *builder) { b.addressFilter = true }
+	return func(b *builder) { b.sequencer.addressFilter = true }
 }
 
 // WithPostHook appends a hook run after the scenario completes without a fatal

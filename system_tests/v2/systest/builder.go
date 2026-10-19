@@ -51,7 +51,6 @@ type builder struct {
 	exposeRPC        bool
 	exclusive        bool
 	logCapture       containers.Option[slog.Level]
-	addressFilter    bool
 
 	requiredL1Fork       containers.Option[forks.Fork]
 	l1GenesisOverrides   map[string]any
@@ -150,7 +149,7 @@ func (b *builder) validate() {
 		panic("systest: WithL3Follower requires WithL3")
 	}
 	for _, f := range b.l3Followers {
-		if f.validates || f.sequences || f.execClientOnly {
+		if f.validates || f.sequences || f.execClientOnly || f.addressFilter {
 			panic("systest: WithL3Follower takes only Config hooks, not roles")
 		}
 	}
@@ -323,7 +322,6 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		LogCapture:         b.logCapture,
 		SkipChainOwner:     b.skipChainOwner,
 		ExposeRPC:          b.exposeRPC,
-		AddressFilter:      b.addressFilter,
 		arbOSInit:          b.arbOSInit,
 		l1GenesisOverrides: b.l1GenesisOverrides,
 		l1HTTP:             b.l1HTTP,

@@ -161,7 +161,7 @@ func TestConfigureNodeRunsStepsInOrder(t *testing.T) {
 		}
 		c.Exec.RPC.RPCGasCap = 2
 	}}}
-	configureNode(t, e, Spec{}, ov, ns, arbnode.ConfigDefaultL1NonSequencerTest(), func(c *NodeConfig) {
+	_, _ = configureNode(t, e, Spec{}, ov, ns, arbnode.ConfigDefaultL1NonSequencerTest(), func(c *NodeConfig) {
 		order = append(order, "roles")
 		c.Exec.Sequencer.Enable = false
 	}, func(c *NodeConfig) {

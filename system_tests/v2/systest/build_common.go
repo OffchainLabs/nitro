@@ -231,9 +231,15 @@ func chainConfigFor(spec Spec, o overrides) *params.ChainConfig {
 
 // configureNode builds one node's config: defaults on base, roles, every
 // WithNodeConfig hook, the node's own Config hooks, then afterHooks, which sees their result.
-func configureNode(t *testing.T, e *Env, spec Spec, o overrides, ns nodeSpec, base *arbnode.Config, roles, afterHooks func(*NodeConfig)) *NodeConfig {
+// It returns the node's address filter, nil unless ns has the AddressFilter role.
+func configureNode(t *testing.T, e *Env, spec Spec, o overrides, ns nodeSpec, base *arbnode.Config, roles, afterHooks func(*NodeConfig)) (*NodeConfig, gofakes3.Backend) {
 	t.Helper()
 	c := &NodeConfig{Node: cloneConfig(base), Exec: defaultExecConfig(t, spec.StateScheme), Stack: stackConfigForSpec(t, spec)}
+	var addressFilter gofakes3.Backend
+	checkAddressFilter := func(*gethexec.Config) error { return nil }
+	if ns.addressFilter {
+		addressFilter, checkAddressFilter = newAddressFilter(t, c.Exec)
+	}
 	roles(c)
 	for _, f := range o.NodeConfig {
 		f(c, e)
@@ -241,17 +247,17 @@ func configureNode(t *testing.T, e *Env, spec Spec, o overrides, ns nodeSpec, ba
 	for _, f := range ns.config {
 		f(c, e)
 	}
+	if err := checkAddressFilter(c.Exec); err != nil {
+		t.Fatal(err)
+	}
 	afterHooks(c)
-	return c
+	return c, addressFilter
 }
 
 // configureSequencer builds env.L2's config with the roles spec gives it.
 func configureSequencer(t *testing.T, e *Env, spec Spec, o overrides, base *arbnode.Config) (*NodeConfig, gofakes3.Backend) {
 	t.Helper()
-	var addressFilter gofakes3.Backend
-	var checkAddressFilter func(*gethexec.Config) error
-	cfg := configureNode(t, e, spec, o, o.Sequencer, base, func(c *NodeConfig) {
-		addressFilter, checkAddressFilter = newAddressFilter(t, spec, c.Exec)
+	return configureNode(t, e, spec, o, o.Sequencer, base, func(c *NodeConfig) {
 		if spec.Validate {
 			mustEnableValidation(t, spec.validator.Unwrap(), c, spec.ChainTipRecorder, "validation requested but no wasm machines found")
 		}
@@ -266,9 +272,6 @@ func configureSequencer(t *testing.T, e *Env, spec Spec, o overrides, base *arbn
 		if spec.FollowerExec != "" && !c.Node.Feed.Output.Enable {
 			t.Fatal("systest: a config hook disabled the sequencer's feed, which the external follower verifies block hashes against")
 		}
-		if err := checkAddressFilter(c.Exec); err != nil {
-			t.Fatal(err)
-		}
 		if spec.Validate {
 			mustCheckValidation(t, c, spec.ChainTipRecorder)
 		}
@@ -276,7 +279,6 @@ func configureSequencer(t *testing.T, e *Env, spec Spec, o overrides, base *arbn
 			o.coordinator.join(e, c.Node, "l2")
 		}
 	})
-	return cfg, addressFilter
 }
 
 // applyRPCFlag connects consensus and execution over JSON-RPC when the test flag asks for it.

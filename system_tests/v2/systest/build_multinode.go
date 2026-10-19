@@ -110,7 +110,7 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 	case fp.spec.sequences:
 		baseNodeConfig = arbnode.ConfigDefaultL1Test()
 	}
-	cfg := configureNode(t, env, spec, overrides, fp.spec, baseNodeConfig, func(c *NodeConfig) {
+	cfg, addressFilter := configureNode(t, env, spec, overrides, fp.spec, baseNodeConfig, func(c *NodeConfig) {
 		if fp.spec.sequences {
 			// The sequencer's batch poster already signs with the same L1 key.
 			c.Node.BatchPoster.Enable = false
@@ -149,7 +149,8 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 	}
 
 	h := &L2Handle{
-		ChainHandle: ChainHandle{Info: seq.Info, e: env, name: fp.name},
+		ChainHandle:   ChainHandle{Info: seq.Info, e: env, name: fp.name},
+		addressFilter: addressFilter,
 		boot: &nodeBoot{
 			t: t, ctx: ctx,
 			nodeCfg: cfg.Node, execCfg: cfg.Exec, stackCfg: cfg.Stack, chainCfg: seq.boot.chainCfg, arbOSInit: seq.boot.arbOSInit,
@@ -210,7 +211,7 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 	}
 
 	chainConfig := chainConfigFor(spec, overrides)
-	cfg := configureNode(t, env, spec, overrides, nodeSpec{}, arbnode.ConfigDefaultL1NonSequencerTest(), func(*NodeConfig) {}, func(c *NodeConfig) {
+	cfg, _ := configureNode(t, env, spec, overrides, nodeSpec{}, arbnode.ConfigDefaultL1NonSequencerTest(), func(*NodeConfig) {}, func(c *NodeConfig) {
 		applyRPCFlag(c.Exec, c.Node, c.Stack)
 		c.Node.ExecutionRPCClient.URL = reth.httpURL
 		// The sequencer's feed carries its block hash per message; the follower's

@@ -44,10 +44,11 @@ type nodeSpec struct {
 	execClientOnly bool
 	validates      bool
 	sequences      bool
+	addressFilter  bool
 }
 
 func (s nodeSpec) customized() bool {
-	return len(s.config) > 0 || s.execClientOnly || s.validates || s.sequences
+	return len(s.config) > 0 || s.execClientOnly || s.validates || s.sequences || s.addressFilter
 }
 
 // Validates runs a block validator on this node against the test binary's shared
@@ -68,6 +69,12 @@ func Sequences() NodeOption {
 // Validates and Sequences, because that interface can't record blocks or sequence.
 func ExecutionClientOnly() NodeOption {
 	return func(s *nodeSpec) { setRole(&s.execClientOnly, "ExecutionClientOnly") }
+}
+
+// AddressFilter turns on transaction filtering on this node, starting from an
+// empty list that the node's SetFilteredAddresses replaces.
+func AddressFilter() NodeOption {
+	return func(s *nodeSpec) { setRole(&s.addressFilter, "AddressFilter") }
 }
 
 // Config changes this node's configuration before the node starts. f runs after the

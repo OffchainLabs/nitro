@@ -39,7 +39,7 @@ func buildL3(t *testing.T, ctx context.Context, o overrides, env *Env, baseClean
 	env.L2.parentOfL3 = true
 	fundL3ParentAccounts(env.L2)
 
-	cfg := configureNode(t, env, spec, overrides{}, nodeSpec{}, arbnode.ConfigDefaultL1Test(), func(*NodeConfig) {}, func(*NodeConfig) {})
+	cfg, _ := configureNode(t, env, spec, overrides{}, nodeSpec{}, arbnode.ConfigDefaultL1Test(), func(*NodeConfig) {}, func(*NodeConfig) {})
 	chainConfig := chainConfigFor(spec, overrides{})
 	chainConfig.ChainID = big.NewInt(l3ChainID)
 	wasmModuleRoot := env.L2.boot.wasmRoot
