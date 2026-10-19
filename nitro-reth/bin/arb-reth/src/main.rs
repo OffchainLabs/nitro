@@ -26,6 +26,7 @@ use arb_node::{
     launcher::ArbEngineLauncher,
 };
 use clap::Parser;
+use commands::{ClassicImportCommand, UnwindCommand};
 use eyre::eyre;
 use reth::{
     CliRunner,

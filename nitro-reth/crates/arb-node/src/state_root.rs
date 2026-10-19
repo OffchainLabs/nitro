@@ -125,7 +125,7 @@ impl StateRootComputers {
         Box::new(move |overlay, prefix_sets| {
             let factory =
                 OverlayStateProviderFactory::new(provider_factory.clone(), changeset_cache.clone())
-                    .with_lazy_overlay(Some(anchored_overlay(overlay)));
+                    .with_lazy_overlay(Some(anchored_overlay(B256::ZERO, overlay)));
             ParallelStateRoot::new(factory, prefix_sets, runtime.clone())
                 .incremental_root_with_updates()
                 .map_err(LauncherError::from)
@@ -139,7 +139,7 @@ impl StateRootComputers {
         Box::new(move |overlay, prefix_sets| {
             let provider =
                 OverlayStateProviderFactory::new(provider_factory.clone(), changeset_cache.clone())
-                    .with_lazy_overlay(Some(anchored_overlay(overlay)))
+                    .with_lazy_overlay(Some(anchored_overlay(B256::ZERO, overlay)))
                     .database_provider_ro()?;
             StateRoot::new(&provider, &provider)
                 .with_prefix_sets(prefix_sets)
@@ -200,8 +200,7 @@ pub fn compute_serial_state_root(
     (StateRootComputers::get()?.serial)(overlay, prefix_sets)
 }
 
-fn anchored_overlay(overlay: Arc<TrieInputSorted>) -> LazyOverlay {
-    let anchor_hash = B256::ZERO;
+pub(crate) fn anchored_overlay(anchor_hash: B256, overlay: Arc<TrieInputSorted>) -> LazyOverlay {
     let computed = ComputedTrieData {
         hashed_state: Arc::clone(&overlay.state),
         trie_updates: Arc::clone(&overlay.nodes),

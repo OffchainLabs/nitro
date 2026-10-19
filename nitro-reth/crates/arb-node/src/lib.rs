@@ -258,9 +258,7 @@ where
         in_memory_state,
         flush_interval,
         cross_block_cache_size,
-        head_block,
-        head_block_hash,
-        ctx.node().task_executor().clone(),
+        head.num_hash(),
         &ctx.config().engine.tree_config(),
     );
 

@@ -95,7 +95,7 @@ use crate::{
     persistence::{FlushResult, start_unwind},
     progress::ProgressCounters,
     state_root::{
-        StateRootStrategy, StreamingStateRoot, StreamingStateRootMetrics,
+        StateRootStrategy, StreamingStateRoot, StreamingStateRootMetrics, anchored_overlay,
         compute_parallel_state_root, compute_serial_state_root,
     },
 };
@@ -333,7 +333,6 @@ pub struct ArbBlockProducer<Provider> {
     caches: BlockCaches,
     progress_counters: Arc<ProgressCounters>,
     producer_job_sender: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<ProducerJob>>,
-    task_executor: TaskExecutor,
     state_root_strategy: StateRootStrategy,
     always_compare_trie_updates: bool,
     metrics: ArbBlockProducerMetrics,
@@ -352,9 +351,7 @@ where
         in_memory_state: CanonicalInMemoryState<ArbPrimitives>,
         flush_interval: u64,
         cross_block_cache_size: usize,
-        head_block: u64,
-        head_block_hash: B256,
-        task_executor: TaskExecutor,
+        head: BlockNumHash,
         tree_config: &TreeConfig,
     ) -> (Self, Arc<ProgressCounters>) {
         let progress_counters = Arc::new(ProgressCounters::new(head.number));
@@ -372,7 +369,6 @@ where
             caches: BlockCaches::new(cross_block_cache_size),
             progress_counters: Arc::clone(&progress_counters),
             producer_job_sender: std::sync::OnceLock::new(),
-            task_executor,
             state_root_strategy: StateRootStrategy::from_config(tree_config),
             always_compare_trie_updates: tree_config.always_compare_trie_updates(),
             metrics: ArbBlockProducerMetrics::default(),
@@ -846,7 +842,8 @@ where
         let head_block_number = self.head_block_number()?;
         let parent_header = self.parent_header(head_block_number)?;
         let streaming_state_root = if self.state_root_strategy == StateRootStrategy::Streaming {
-            let (overlay, anchor_hash) = self.current_trie_overlay();
+            let anchor_hash = self.flush.anchor_hash();
+            let overlay = anchored_overlay(anchor_hash, Arc::clone(&*self.trie_overlay.lock()));
             let streaming = StreamingStateRoot::spawn(
                 overlay,
                 anchor_hash,
