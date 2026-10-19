@@ -298,9 +298,11 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 			// server's release, such as a --test_redis database, from ever running.
 			env.afterNodes.late.Store(true)
 			go env.afterNodes.runCleanups()
-		case len(item.overrides.preBuilds) == 0 && !env.afterNodes.pending():
+		case !env.afterNodes.pending():
 			// Without this case, a node teardown that used the whole bound would read
 			// as a hung server stop in a run with nothing to stop after its nodes.
+			// T.Context() still has to end, because a pre-build server may run on that Context.
+			env.afterNodes.cancel()
 		case !stop(max(0, nodeBound-time.Since(nodesStart)), env.afterNodes.runCleanups, "its build-time servers are leaked"):
 			// A hung server stop leaks only the server, so the run isn't abandoned.
 			env.afterNodes.late.Store(true)
