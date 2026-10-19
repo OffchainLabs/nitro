@@ -665,16 +665,17 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 }
 
 // PublishTransactionWithReceipt forwards while this sequencer is on standby. The active sequencer
-// returns (nil, nil), leaving the tx to geth's local wait; it serves the receipt itself from NIT-6062.
-func (s *Sequencer) PublishTransactionWithReceipt(ctx context.Context, tx *types.Transaction, params arbitrum_types.RequestParams) (map[string]interface{}, error) {
+// sequences the tx as PublishTransaction does and returns (nil, nil), so geth waits for its block
+// locally; it returns the receipt itself from NIT-6062.
+func (s *Sequencer) PublishTransactionWithReceipt(ctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (map[string]interface{}, error) {
 	if forwarder := s.getForwarder(); forwarder != nil {
 		receipt, err := forwarder.PublishTransactionWithReceipt(ctx, tx, params)
-		// ErrNoSequencer: the forwarder was disabled before sending, so the tx was not sent.
+		// ErrNoSequencer: the forwarder was disabled before sending, so the tx is not sent yet.
 		if !errors.Is(err, ErrNoSequencer) {
 			return receipt, err
 		}
 	}
-	return nil, nil
+	return nil, s.PublishTransaction(ctx, tx, nil)
 }
 
 func (s *Sequencer) PublishAuctionResolutionTransaction(ctx context.Context, tx *types.Transaction) error {

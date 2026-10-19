@@ -150,7 +150,7 @@ func (f *TxForwarder) PublishTransaction(inctx context.Context, tx *types.Transa
 
 // PublishTransactionWithReceipt sends eth_sendRawTransactionSync to the forwarding target and
 // relays its reply, receipt or error, unchanged.
-func (f *TxForwarder) PublishTransactionWithReceipt(inctx context.Context, tx *types.Transaction, params arbitrum_types.RequestParams) (map[string]interface{}, error) {
+func (f *TxForwarder) PublishTransactionWithReceipt(inctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (map[string]interface{}, error) {
 	if !f.enabled.Load() {
 		return nil, ErrNoSequencer
 	}
@@ -368,7 +368,7 @@ func (f *TxDropper) PublishAuctionResolutionTransaction(ctx context.Context, tx 
 	return txDropperErr
 }
 
-func (f *TxDropper) PublishTransactionWithReceipt(ctx context.Context, tx *types.Transaction, params arbitrum_types.RequestParams) (map[string]interface{}, error) {
+func (f *TxDropper) PublishTransactionWithReceipt(ctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (map[string]interface{}, error) {
 	return nil, txDropperErr
 }
 
@@ -415,7 +415,7 @@ func (f *RedisTxForwarder) PublishTransaction(ctx context.Context, tx *types.Tra
 	return forwarder.PublishTransaction(ctx, tx, options)
 }
 
-func (f *RedisTxForwarder) PublishTransactionWithReceipt(ctx context.Context, tx *types.Transaction, params arbitrum_types.RequestParams) (map[string]interface{}, error) {
+func (f *RedisTxForwarder) PublishTransactionWithReceipt(ctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (map[string]interface{}, error) {
 	forwarder := f.getForwarder()
 	if forwarder == nil {
 		return nil, ErrNoSequencer

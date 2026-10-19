@@ -256,7 +256,7 @@ func (c *TxPreChecker) PublishTransaction(ctx context.Context, tx *types.Transac
 }
 
 // PublishTransactionWithReceipt prechecks the tx as PublishTransaction does and hands it on.
-func (c *TxPreChecker) PublishTransactionWithReceipt(ctx context.Context, tx *types.Transaction, params arbitrum_types.RequestParams) (map[string]interface{}, error) {
+func (c *TxPreChecker) PublishTransactionWithReceipt(ctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (map[string]interface{}, error) {
 	if err := c.precheck(ctx, tx, nil); err != nil {
 		return nil, err
 	}

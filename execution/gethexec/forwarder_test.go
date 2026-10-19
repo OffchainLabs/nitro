@@ -133,28 +133,6 @@ func TestSequencer_PublishTransactionWithReceipt_RelaysActiveSequencerReceiptOnS
 	}
 }
 
-func TestSequencer_PublishTransactionWithReceipt_LeavesTxToGethWhenForwarderStops(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	target := newSequencerStub(t, sequencerReturnsReceipt)
-	forwarder := newTestForwarder(t, ctx, target.URL())
-	forwarder.Disable() // as when this sequencer has just become active
-	sequencer := &Sequencer{forwarder: forwarder}
-
-	if receipt, err := sequencer.PublishTransactionWithReceipt(ctx, testTransaction(), testRequestParams); receipt != nil || err != nil {
-		t.Fatalf("got receipt %v, err %v; want (nil, nil) so geth submits the tx", receipt, err)
-	}
-	if got := target.calls(); len(got) != 0 {
-		t.Fatalf("disabled forwarder reached the target: %v", got)
-	}
-}
-
-func TestSequencer_PublishTransactionWithReceipt_LeavesTxToGethWhenActive(t *testing.T) {
-	if receipt, err := (&Sequencer{}).PublishTransactionWithReceipt(context.Background(), testTransaction(), testRequestParams); receipt != nil || err != nil {
-		t.Fatalf("got receipt %v, err %v; want (nil, nil) so geth submits the tx", receipt, err)
-	}
-}
-
 func TestTxForwarder_PublishExpressLaneTransaction_FailsOverToNextTarget(t *testing.T) {
 	assertFailsOverToNextTarget(t, publishExpressLaneTransaction())
 }
@@ -531,7 +509,7 @@ func publishTransactionWithReceipt() publishOp {
 		accepts:    sequencerReturnsReceipt,
 		rejections: []string{"nonce too low", "replacement transaction underpriced", "intrinsic gas too low"},
 		publish: func(ctx context.Context, forwarder *TxForwarder) error {
-			_, err := forwarder.PublishTransactionWithReceipt(ctx, testTransaction(), arbitrum_types.RequestParams{Timeout: 100 * time.Millisecond})
+			_, err := forwarder.PublishTransactionWithReceipt(ctx, testTransaction(), arbitrum_types.PublishTxnRequestParams{Timeout: 100 * time.Millisecond})
 			return err
 		},
 	}
@@ -640,7 +618,7 @@ func sequencerAccepts(id json.RawMessage) string {
 	return fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":"0x%064x"}`, id, 1)
 }
 
-var testRequestParams = arbitrum_types.RequestParams{Timeout: time.Second}
+var testRequestParams = arbitrum_types.PublishTxnRequestParams{Timeout: time.Second}
 
 const testReceiptJSON = `{"blockHash":"0x01","logs":[],"status":"0x1"}`
 
