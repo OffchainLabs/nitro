@@ -37,6 +37,20 @@ func TestSendRawTransactionSyncOnForwarder_ReturnsSequencerReceipt(t *testing.T)
 	}
 }
 
+func TestSendRawTransactionSyncOnSequencer_ReturnsReceiptWithTxSyncViaPublisher(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	builder, _ := buildSyncForwarder(t, ctx, true)
+
+	// The active sequencer sequences the tx through its publisher and waits for its own block.
+	tx := builder.L2Info.PrepareTx("Owner", "Owner", builder.L2Info.TransferGas, common.Big0, nil)
+	got, err := sendRawTransactionSync(ctx, builder.L2, tx, 5000)
+	Require(t, err)
+	if string(got["transactionHash"]) != `"`+tx.Hash().Hex()+`"` {
+		t.Fatalf("unexpected receipt %v", got)
+	}
+}
+
 func TestSendRawTransactionSyncOnForwarder_RelaysSequencerError(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
