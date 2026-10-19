@@ -19,7 +19,9 @@ use jsonrpsee::{
     types::{ErrorCode, ErrorObject, error::INVALID_PARAMS_CODE},
 };
 use mel_chain_storage::AccumulatorRequest;
-use mel_recording::{ParentChainProofReader, RecordingError, RpcProofReader, read_and_record};
+use mel_recording::{
+    ParentChainProofReader, ReadError, RecordingError, RpcProofReader, read_and_record,
+};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_with::{DefaultOnNull, serde_as};
 
@@ -109,8 +111,18 @@ impl<P: ParentChainProofReader + 'static> MelApiServer for MelApiHandler<P> {
         );
         match tokio::time::timeout(self.timeout, recording).await {
             Ok(Ok(_)) => Ok(ProofData { preimages }),
-            // The block may just not have reached this parent chain node yet.
-            Ok(Err(err @ RecordingError::MissingHeader { .. })) => Err(ErrorObject::owned(
+            // Fixed by the request: the block hash pins the chain, and the config is
+            // proven against that block's state. A block the node lacks may also just
+            // not have reached it yet, or the node may be on another network.
+            Ok(Err(
+                err @ (RecordingError::MissingHeader { .. }
+                | RecordingError::ReadBack(
+                    ReadError::ConfigAbsent { .. }
+                    | ReadError::BridgeAddressIsEmpty { .. }
+                    | ReadError::NotAnAddress { .. }
+                    | ReadError::BridgeNotAContract { .. },
+                )),
+            )) => Err(ErrorObject::owned(
                 INVALID_PARAMS_CODE,
                 err.to_string(),
                 None::<()>,

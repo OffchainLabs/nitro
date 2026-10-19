@@ -24,7 +24,7 @@ use jsonrpsee::{
 };
 use mel_chain_storage::{
     AccumulatorRequest, MEL_CONFIG_BRIDGE_SLOT, ParentChainState, slot,
-    test_utils::{MEL_CONFIG, bridge_fixture, header_at, word},
+    test_utils::{MEL_CONFIG, MISSING, bridge_fixture, header_at, word},
 };
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -192,6 +192,23 @@ async fn reports_a_block_the_parent_chain_lacks() {
             INVALID_PARAMS_CODE,
             format!("parent chain has no block {unknown}")
         )
+    );
+}
+
+/// A config address naming no usable Bridge is the caller's mistake, like an
+/// unknown block, and the answer says which.
+#[tokio::test]
+async fn rejects_a_config_address_holding_no_contract() {
+    let parent_chain = parent_chain().await;
+    let (client, _provider) = provider(&parent_chain.url, TIMEOUT).await;
+
+    let request = json!({ "blockHash": parent_chain.block_hash, "melConfigAddress": MISSING });
+    let (code, message) = call_error(get_proof_data(&client, request).await);
+
+    assert_eq!(code, INVALID_PARAMS_CODE);
+    assert!(
+        message.contains(&format!("no MEL config contract at {MISSING}")),
+        "{message}"
     );
 }
 
