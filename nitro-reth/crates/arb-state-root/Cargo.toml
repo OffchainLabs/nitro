@@ -24,9 +24,7 @@ reth-trie-sparse = { workspace = true }
 arb-chain-state = { workspace = true }
 
 [dev-dependencies]
-# The trie builders the root tests build their pre-state from.
 arb-chain-state = { workspace = true, features = ["test-utils"] }
-# `Account`, to write a change set by hand.
 reth-primitives-traits = { workspace = true }
 
 [lints]
