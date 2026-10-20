@@ -252,7 +252,7 @@ mod tests {
     use alloy_eips::eip2718::Decodable2718;
     use alloy_primitives::{address, b256, hex};
     use arb_primitives::signed_tx::ArbTransactionSigned;
-    use arbos::parse_l2::{ParsedTransaction, parse_l2_transactions};
+    use arbos::parse_l2::{ParsedTransaction, parse_incoming_transactions};
 
     use super::*;
     use crate::messaging::test_support::{decode_body, round_trip};
@@ -360,15 +360,7 @@ mod tests {
         let b = legacy_builder(hardhat_key_0());
         let msg = b.build().unwrap();
         let parsed = round_trip(&msg);
-        let txs = parse_l2_transactions(
-            parsed.header.kind,
-            parsed.header.poster,
-            &parsed.l2_msg,
-            parsed.header.request_id,
-            parsed.header.l1_base_fee,
-            b.chain_id,
-        )
-        .unwrap();
+        let txs = parse_incoming_transactions(&parsed, b.chain_id).unwrap();
         assert_eq!(txs.len(), 1);
         let rlp = match &txs[0] {
             ParsedTransaction::Signed(rlp) => rlp.clone(),
@@ -384,15 +376,7 @@ mod tests {
         let b = eip2930_builder(hardhat_key_0());
         let msg = b.build().unwrap();
         let parsed = round_trip(&msg);
-        let txs = parse_l2_transactions(
-            parsed.header.kind,
-            parsed.header.poster,
-            &parsed.l2_msg,
-            parsed.header.request_id,
-            parsed.header.l1_base_fee,
-            b.chain_id,
-        )
-        .unwrap();
+        let txs = parse_incoming_transactions(&parsed, b.chain_id).unwrap();
         let rlp = match &txs[0] {
             ParsedTransaction::Signed(rlp) => rlp.clone(),
             other => panic!("unexpected parsed kind: {other:?}"),
@@ -411,15 +395,7 @@ mod tests {
         let b = eip1559_builder(hardhat_key_0());
         let msg = b.build().unwrap();
         let parsed = round_trip(&msg);
-        let txs = parse_l2_transactions(
-            parsed.header.kind,
-            parsed.header.poster,
-            &parsed.l2_msg,
-            parsed.header.request_id,
-            parsed.header.l1_base_fee,
-            b.chain_id,
-        )
-        .unwrap();
+        let txs = parse_incoming_transactions(&parsed, b.chain_id).unwrap();
         let rlp = match &txs[0] {
             ParsedTransaction::Signed(rlp) => rlp.clone(),
             other => panic!("unexpected parsed kind: {other:?}"),
@@ -484,15 +460,7 @@ mod tests {
         let b = eip7702_builder(hardhat_key_0());
         let msg = b.build().unwrap();
         let parsed = round_trip(&msg);
-        let txs = parse_l2_transactions(
-            parsed.header.kind,
-            parsed.header.poster,
-            &parsed.l2_msg,
-            parsed.header.request_id,
-            parsed.header.l1_base_fee,
-            b.chain_id,
-        )
-        .unwrap();
+        let txs = parse_incoming_transactions(&parsed, b.chain_id).unwrap();
         let rlp = match &txs[0] {
             ParsedTransaction::Signed(rlp) => rlp.clone(),
             other => panic!("unexpected parsed kind: {other:?}"),

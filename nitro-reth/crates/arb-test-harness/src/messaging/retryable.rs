@@ -120,7 +120,7 @@ impl MessageBuilder for RetryableSubmitBuilder {
 #[cfg(test)]
 mod tests {
     use alloy_primitives::address;
-    use arbos::parse_l2::{ParsedTransaction, parse_l2_transactions};
+    use arbos::parse_l2::{ParsedTransaction, parse_incoming_transactions};
 
     use super::*;
     use crate::messaging::test_support::{decode_body, round_trip};
@@ -212,15 +212,7 @@ mod tests {
         assert_eq!(msg.header.sender, s.aliased_sender());
 
         let parsed = round_trip(&msg);
-        let txs = parse_l2_transactions(
-            parsed.header.kind,
-            parsed.header.poster,
-            &parsed.l2_msg,
-            parsed.header.request_id,
-            parsed.header.l1_base_fee,
-            42_161,
-        )
-        .unwrap();
+        let txs = parse_incoming_transactions(&parsed, 42_161).unwrap();
         assert_eq!(txs.len(), 1);
         match &txs[0] {
             ParsedTransaction::SubmitRetryable {
@@ -258,15 +250,7 @@ mod tests {
         s.to = Address::ZERO;
         let msg = s.build().unwrap();
         let parsed = round_trip(&msg);
-        let txs = parse_l2_transactions(
-            parsed.header.kind,
-            parsed.header.poster,
-            &parsed.l2_msg,
-            parsed.header.request_id,
-            parsed.header.l1_base_fee,
-            42_161,
-        )
-        .unwrap();
+        let txs = parse_incoming_transactions(&parsed, 42_161).unwrap();
         match &txs[0] {
             ParsedTransaction::SubmitRetryable { to, .. } => assert!(to.is_none()),
             other => panic!("unexpected parsed kind: {other:?}"),

@@ -46,7 +46,7 @@ use arbos::{
         read_l2_base_fee,
     },
     internal_tx::{self, create_internal_tx},
-    parse_l2::{ParsedTransaction, parse_l2_transactions, parsed_tx_to_signed},
+    parse_l2::{ParsedTransaction, parse_incoming_transactions, parsed_tx_to_signed},
     types::{MessageWithMetadata, ParsedInitMessage, parse_init_message},
 };
 use parking_lot::{Mutex, RwLock};
@@ -592,14 +592,7 @@ where
         let chain_id = self.chain_spec.chain().id();
 
         let message_parse_start = Instant::now();
-        let parsed_transactions = parse_l2_transactions(
-            message.message.header.kind,
-            message.message.header.poster,
-            &message.message.l2_msg,
-            message.message.header.request_id,
-            message.message.header.l1_base_fee,
-            chain_id,
-        )
+        let parsed_transactions = parse_incoming_transactions(&message.message, chain_id)
             .unwrap_or_else(|err| {
                 warn!(target: "block_producer", error=%err, "Error parsing L2 message, treating as empty");
                 vec![]

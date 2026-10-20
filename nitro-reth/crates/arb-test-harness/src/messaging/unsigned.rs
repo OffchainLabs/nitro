@@ -57,7 +57,7 @@ impl MessageBuilder for UnsignedUserTxBuilder {
 #[cfg(test)]
 mod tests {
     use alloy_primitives::address;
-    use arbos::parse_l2::{ParsedTransaction, parse_l2_transactions};
+    use arbos::parse_l2::{ParsedTransaction, parse_incoming_transactions};
 
     use super::*;
     use crate::messaging::test_support::{decode_body, round_trip};
@@ -100,15 +100,7 @@ mod tests {
         let s = sample(Bytes::from(vec![0x55, 0x66]), to);
         let msg = s.build().unwrap();
         let parsed = round_trip(&msg);
-        let txs = parse_l2_transactions(
-            parsed.header.kind,
-            parsed.header.poster,
-            &parsed.l2_msg,
-            parsed.header.request_id,
-            parsed.header.l1_base_fee,
-            421_614,
-        )
-        .unwrap();
+        let txs = parse_incoming_transactions(&parsed, 421_614).unwrap();
         assert_eq!(txs.len(), 1);
         match &txs[0] {
             ParsedTransaction::UnsignedUserTx {
@@ -137,15 +129,7 @@ mod tests {
         let s = sample(Bytes::from(vec![0xfe]), Address::ZERO);
         let msg = s.build().unwrap();
         let parsed = round_trip(&msg);
-        let txs = parse_l2_transactions(
-            parsed.header.kind,
-            parsed.header.poster,
-            &parsed.l2_msg,
-            parsed.header.request_id,
-            parsed.header.l1_base_fee,
-            421_614,
-        )
-        .unwrap();
+        let txs = parse_incoming_transactions(&parsed, 421_614).unwrap();
         match &txs[0] {
             ParsedTransaction::UnsignedUserTx { to, .. } => assert!(to.is_none()),
             other => panic!("unexpected parsed kind: {other:?}"),

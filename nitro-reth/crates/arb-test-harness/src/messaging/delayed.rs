@@ -87,15 +87,7 @@ mod tests {
         let s = sample(Bytes::from(vec![0xff, 0xfe]), Some(60));
         let msg = s.build().unwrap();
         let parsed = round_trip(&msg);
-        let txs = arbos::parse_l2::parse_l2_transactions(
-            parsed.header.kind,
-            parsed.header.poster,
-            &parsed.l2_msg,
-            parsed.header.request_id,
-            parsed.header.l1_base_fee,
-            421_614,
-        )
-        .unwrap();
+        let txs = arbos::parse_l2::parse_incoming_transactions(&parsed, 421_614).unwrap();
         assert!(txs.is_empty());
     }
 

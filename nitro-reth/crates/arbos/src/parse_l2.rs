@@ -13,7 +13,7 @@ use crate::types::{
     L1_MESSAGE_TYPE_BATCH_FOR_GAS_ESTIMATION, L1_MESSAGE_TYPE_BATCH_POSTING_REPORT,
     L1_MESSAGE_TYPE_END_OF_BLOCK, L1_MESSAGE_TYPE_ETH_DEPOSIT, L1_MESSAGE_TYPE_INITIALIZE,
     L1_MESSAGE_TYPE_L2_FUNDED_BY_L1, L1_MESSAGE_TYPE_L2_MESSAGE, L1_MESSAGE_TYPE_ROLLUP_EVENT,
-    L1_MESSAGE_TYPE_SUBMIT_RETRYABLE, MAX_L2_MESSAGE_SIZE,
+    L1_MESSAGE_TYPE_SUBMIT_RETRYABLE, L1IncomingMessage, MAX_L2_MESSAGE_SIZE,
     serialization::{
         address_from_256_from_reader, address_from_reader, bytestring_from_reader,
         hash_from_reader, uint64_from_reader, uint256_from_reader,
@@ -100,6 +100,20 @@ pub enum ParsedTransaction {
 }
 
 /// Parse L2 transactions from an L1 incoming message.
+pub fn parse_incoming_transactions(
+    message: &L1IncomingMessage,
+    chain_id: u64,
+) -> Result<Vec<ParsedTransaction>, io::Error> {
+    parse_l2_transactions(
+        message.header.kind,
+        message.header.poster,
+        &message.l2_msg,
+        message.header.request_id,
+        message.header.l1_base_fee,
+        chain_id,
+    )
+}
+
 pub fn parse_l2_transactions(
     kind: u8,
     poster: Address,
