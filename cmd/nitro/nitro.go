@@ -424,9 +424,10 @@ func mainImpl() int {
 		go iostat.RegisterAndPopulateMetrics(ctx, 1, 5)
 	}
 
+	// Run last to first, like defer, so anything is stopped before what it uses.
 	var deferFuncs []func()
 	defer func() {
-		for i := range deferFuncs {
+		for i := len(deferFuncs) - 1; i >= 0; i-- {
 			deferFuncs[i]()
 		}
 	}()
@@ -458,10 +459,10 @@ func mainImpl() int {
 	cacheConfig := gethexec.DefaultCacheConfigFor(&nodeConfig.Execution.Caching)
 	cacheConfig.TrieJournalDirectory = stack.ResolvePath("triedb")
 	executionDB, initDataReader, l2BlockChain, dbFreshlyCreated, err := nitroinit.OpenInitializeExecutionDB(ctx, stack, nodeConfig, new(big.Int).SetUint64(nodeConfig.Chain.ID), cacheConfig, tracer, &nodeConfig.Persistent, l1Client, rollupAddrs)
+	deferFuncs = append(deferFuncs, func() { closeDb(executionDB, "executionDB") })
 	if l2BlockChain != nil {
 		deferFuncs = append(deferFuncs, func() { l2BlockChain.Stop() })
 	}
-	deferFuncs = append(deferFuncs, func() { closeDb(executionDB, "executionDB") })
 	if err != nil {
 		pflag.Usage()
 		log.Error("error initializing database", "err", err)
@@ -508,9 +509,7 @@ func mainImpl() int {
 		}
 
 		blocksReExecutor.Start(ctx)
-		// Its threads can outlive a fatal error, so stop them before the
-		// blockchain and the databases they use.
-		deferFuncs = append([]func(){func() { blocksReExecutor.StopAndWait() }}, deferFuncs...)
+		deferFuncs = append(deferFuncs, func() { blocksReExecutor.StopAndWait() })
 		err = blocksReExecutor.WaitForReExecution(ctx)
 		if err != nil {
 			defer log.Error("shut down due to fatal error", "err", err)
