@@ -17,8 +17,6 @@ import (
 type TransactionPublisher interface {
 	PublishAuctionResolutionTransaction(ctx context.Context, tx *types.Transaction) error
 	PublishExpressLaneTransaction(ctx context.Context, msg *timeboost.ExpressLaneSubmission) error
-	// PublishTransactionWithReceipt submits tx and returns its receipt if it has one. (nil, nil)
-	// means tx was submitted but receipt was unavailable.
 	PublishTransactionWithReceipt(ctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (map[string]interface{}, error)
 	PublishTransaction(ctx context.Context, tx *types.Transaction, options *arbitrum_types.ConditionalOptions) error
 	CheckHealth(ctx context.Context) error
@@ -51,8 +49,6 @@ func (a *ArbInterface) PublishTransaction(ctx context.Context, tx *types.Transac
 
 var _ arbitrum.ArbInterface = (*ArbInterface)(nil)
 
-// PublishTransactionWithReceipt implements arbitrum.ArbInterface; geth calls it only with
-// tx-sync-forward on.
 func (a *ArbInterface) PublishTransactionWithReceipt(ctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (map[string]interface{}, error) {
 	return a.txPublisher.PublishTransactionWithReceipt(ctx, tx, params)
 }
