@@ -14,7 +14,7 @@ use std::{
 };
 
 use alloy_consensus::{
-    Block, BlockBody, BlockHeader, Header, TxReceipt, proofs,
+    Block, BlockBody, BlockHeader, Header,
     transaction::{SignerRecoverable, TxHashRef},
 };
 use alloy_eips::{BlockNumHash, eip2718::Decodable2718};
@@ -63,9 +63,7 @@ use reth_metrics::{
     Metrics,
     metrics::{self, Counter, Gauge, Histogram},
 };
-use reth_primitives_traits::{
-    NodePrimitives, RecoveredBlock, SealedBlock, SealedHeader, logs_bloom,
-};
+use reth_primitives_traits::{NodePrimitives, RecoveredBlock, SealedBlock, SealedHeader};
 use reth_provider::{
     BlockNumReader, BlockReaderIdExt, HeaderProvider, StateProviderFactory,
     providers::BlockchainProvider,
@@ -261,20 +259,7 @@ impl BlockContext {
             self.provisional_header.clone(),
             arb_info.as_ref(),
             parent_extra,
-            &ExecutionOutcome {
-                state_root,
-                transactions_root: proofs::calculate_transaction_root::<ArbTransactionSigned>(
-                    &transactions,
-                ),
-                receipts_root: proofs::calculate_receipt_root(
-                    &receipts
-                        .iter()
-                        .map(|receipt| receipt.with_bloom_ref())
-                        .collect::<Vec<_>>(),
-                ),
-                logs_bloom: logs_bloom(receipts.iter().flat_map(|receipt| receipt.logs())),
-                gas_used,
-            },
+            &ExecutionOutcome::new(&transactions, receipts, gas_used, state_root),
         );
         let block = Block::<ArbTransactionSigned> {
             header,

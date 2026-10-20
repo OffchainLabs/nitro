@@ -1,7 +1,9 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-use alloy_consensus::{EMPTY_OMMER_ROOT_HASH, Header};
-use alloy_primitives::{Address, B64, B256, Bloom, U256, keccak256};
+use alloy_consensus::{EMPTY_OMMER_ROOT_HASH, Header, TxReceipt, proofs};
+use alloy_primitives::{Address, B64, B256, Bloom, U256, keccak256, logs_bloom};
+use proofs::{calculate_receipt_root, calculate_transaction_root};
+use arb_primitives::{ArbReceipt, signed_tx::ArbTransactionSigned};
 use arb_storage::{
     ARBOS_STATE_ADDRESS,
     layout::{
@@ -352,6 +354,28 @@ pub struct ExecutionOutcome {
     pub receipts_root: B256,
     pub logs_bloom: Bloom,
     pub gas_used: u64,
+}
+
+impl ExecutionOutcome {
+    pub fn new(
+        transactions: &[ArbTransactionSigned],
+        receipts: &[ArbReceipt],
+        gas_used: u64,
+        state_root: B256,
+    ) -> Self {
+        Self {
+            state_root,
+            transactions_root: calculate_transaction_root(transactions),
+            receipts_root: calculate_receipt_root(
+                &receipts
+                    .iter()
+                    .map(|receipt| receipt.with_bloom_ref())
+                    .collect::<Vec<_>>(),
+            ),
+            logs_bloom: logs_bloom(receipts.iter().flat_map(|receipt| receipt.logs())),
+            gas_used,
+        }
+    }
 }
 
 /// The send root a finalized block reports.

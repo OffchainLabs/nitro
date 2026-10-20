@@ -2,23 +2,24 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Executing the derived block over preimage-backed state.
 
+use core::convert::Infallible;
 use core::fmt::Debug;
 use std::sync::Arc;
 
-use alloy_consensus::{Header, TxReceipt, proofs};
+use alloy_consensus::Header;
 use alloy_evm::{
     EvmFactory,
     block::{BlockExecutor, BlockExecutorFactory},
     eth::EthBlockExecutionCtx,
 };
-use alloy_primitives::{Address, B256, U256, logs_bloom};
+use alloy_primitives::{Address, B256, U256};
 use arb_chain_state::{BlockStateDb, PreimageResolver};
 use arb_evm::{block_producer::execute_and_commit_tx, config::ArbEvmConfig};
 use arb_primitives::{ArbReceipt, signed_tx::ArbTransactionSigned};
 use arbos::{
     header::{
         ArbHeaderInfo, BlockDerivation, ExecutionOutcome, block_send_root, derive_arb_header_info,
-        finalize_header, read_chain_id, read_l2_base_fee,
+        finalize_header,
     },
     internal_tx::{self, create_internal_tx},
     parse_l2::{ParsedTransaction, parse_incoming_transactions, parsed_tx_to_signed},
@@ -37,22 +38,10 @@ pub struct ExecutedBlock {
     pub send_root: B256,
 }
 
-/// The L2 base fee ArbOS has stored, which the next block's header reports and
-/// the EVM charges against.
-pub fn l2_base_fee<R: PreimageResolver>(db: &BlockStateDb<R>) -> Option<u64> {
-    read_l2_base_fee(&slot_reader(db)).expect("infallible reads")
-}
-
-/// The chain id ArbOS has stored.
-pub fn chain_id<R: PreimageResolver>(db: &BlockStateDb<R>) -> u64 {
-    read_chain_id(&slot_reader(db))
-        .expect("infallible reads")
-        .expect("ArbOS state must carry a chain id")
-}
-
-fn slot_reader<R: PreimageResolver>(
+/// A reader over `db` for the `Fn` the `arbos::header` slot readers want.
+pub fn slot_reader<R: PreimageResolver>(
     db: &BlockStateDb<R>,
-) -> impl Fn(Address, B256) -> Result<Option<U256>, core::convert::Infallible> + '_ {
+) -> impl Fn(Address, B256) -> Result<Option<U256>, Infallible> + '_ {
     move |addr, slot| {
         Ok(Some(db.storage_at(addr, slot).expect(
             "the host must serve the slots replay reads before execution",
@@ -178,22 +167,8 @@ pub fn execute_block<R: PreimageResolver + Debug>(
         provisional,
         arb_info.as_ref(),
         parent_extra,
-        &ExecutionOutcome {
-            // NIT-5898 owns this. Left zero so the gap is visible rather than
-            // a plausible-looking wrong root.
-            state_root: B256::ZERO,
-            transactions_root: proofs::calculate_transaction_root::<ArbTransactionSigned>(
-                &transactions,
-            ),
-            receipts_root: proofs::calculate_receipt_root(
-                &receipts
-                    .iter()
-                    .map(|receipt| receipt.with_bloom_ref())
-                    .collect::<Vec<_>>(),
-            ),
-            logs_bloom: logs_bloom(receipts.iter().flat_map(|receipt| receipt.logs())),
-            gas_used,
-        },
+        // The state root is NIT-5898's.
+        &ExecutionOutcome::new(&transactions, &receipts, gas_used, B256::ZERO),
     );
 
     ExecutedBlock {
@@ -213,7 +188,7 @@ fn arb_header_info<R: PreimageResolver>(
     coinbase: Address,
 ) -> Option<ArbHeaderInfo> {
     let read_slot =
-        |addr: Address, slot: B256| -> Result<Option<U256>, core::convert::Infallible> {
+        |addr: Address, slot: B256| -> Result<Option<U256>, Infallible> {
             if let Some(account) = bundle.state.get(&addr)
                 && let Some(storage_slot) = account.storage.get(&U256::from_be_bytes(slot.0))
             {
@@ -229,12 +204,14 @@ fn arb_header_info<R: PreimageResolver>(
 
 #[cfg(test)]
 mod tests {
+    use alloy_consensus::TxReceipt;
     use arb_chain_state::OracleResolver;
     use arb_test_utils::{
         ChainFixture,
         chain::{CHAIN_ID, RECIPIENT, SENDER_BALANCE, TRANSFER_VALUE},
     };
     use arb_wavmio::WavmioOracle;
+    use arbos::header::read_l2_base_fee;
 
     use super::*;
     use crate::replay::{derive_new_block_header, next_message};
@@ -251,7 +228,7 @@ mod tests {
         let parent = db.header().clone();
 
         let message = next_message(oracle, u64::from_be_bytes(parent.nonce.0));
-        let base_fee = l2_base_fee(&db);
+        let base_fee = read_l2_base_fee(&slot_reader(&db)).expect("infallible reads");
         let (derived, provisional) = derive_new_block_header(&parent, &message, base_fee);
 
         let executed = execute_block(db, &parent, provisional, &derived, &message, CHAIN_ID);
