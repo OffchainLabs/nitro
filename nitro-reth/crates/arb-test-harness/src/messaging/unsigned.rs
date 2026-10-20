@@ -99,7 +99,7 @@ mod tests {
         let to = address!("00000000000000000000000000000000000000bb");
         let s = sample(Bytes::from(vec![0x55, 0x66]), to);
         let msg = s.build().unwrap();
-        let txs = parse_round_trip(&msg, 421_614);
+        let txs = parse_round_trip(&msg);
         assert_eq!(txs.len(), 1);
         match &txs[0] {
             ParsedTransaction::UnsignedUserTx {
@@ -127,7 +127,7 @@ mod tests {
     fn create_uses_zero_to() {
         let s = sample(Bytes::from(vec![0xfe]), Address::ZERO);
         let msg = s.build().unwrap();
-        let txs = parse_round_trip(&msg, 421_614);
+        let txs = parse_round_trip(&msg);
         match &txs[0] {
             ParsedTransaction::UnsignedUserTx { to, .. } => assert!(to.is_none()),
             other => panic!("unexpected parsed kind: {other:?}"),

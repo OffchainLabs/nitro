@@ -19,16 +19,13 @@ proptest! {
         body in prop::collection::vec(any::<u8>(), 0..256),
         request_id in prop::option::of(any::<[u8; 32]>()),
         l1_base_fee in prop::option::of(any::<[u8; 32]>()),
-        chain_id in any::<u64>(),
     ) {
         let _ = parse_transactions_from_parts(
             kind,
             Address::from(poster),
             &body,
             request_id.map(B256::from),
-            l1_base_fee.map(U256::from_be_bytes),
-            chain_id,
-        );
+            l1_base_fee.map(U256::from_be_bytes));
     }
 
     #[test]
@@ -41,19 +38,17 @@ proptest! {
             Address::ZERO,
             &body,
             None,
-            None,
-            42_161,
-        );
+            None);
     }
 }
 
 #[test]
 fn empty_l2_message_returns_err() {
-    assert!(parse_transactions_from_parts(3, Address::ZERO, &[], None, None, 42_161).is_err());
+    assert!(parse_transactions_from_parts(3, Address::ZERO, &[], None, None).is_err());
 }
 
 #[test]
 fn end_of_block_returns_no_txs() {
-    let res = parse_transactions_from_parts(6, Address::ZERO, &[], None, None, 42_161).unwrap();
+    let res = parse_transactions_from_parts(6, Address::ZERO, &[], None, None).unwrap();
     assert!(res.is_empty());
 }

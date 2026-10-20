@@ -82,7 +82,7 @@ pub fn execute_block<R: PreimageResolver + Debug>(
 
     // Step 4: The transactions the message carries.
     let parsed =
-        parse_incoming_transactions(&message.message, chain_id).expect("the message must parse");
+        parse_incoming_transactions(&message.message).expect("the message must parse");
 
     // Step 5: The execution context. `extra_data` is the parent's, padded to 32,
     // then the delayed-message count — the node's `execution_extra_data`.

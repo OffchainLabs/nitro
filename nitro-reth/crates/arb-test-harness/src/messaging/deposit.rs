@@ -92,7 +92,7 @@ mod tests {
     fn parses_into_eth_deposit() {
         let s = sample();
         let msg = s.build().unwrap();
-        let txs = parse_round_trip(&msg, 42_161);
+        let txs = parse_round_trip(&msg);
         assert_eq!(txs.len(), 1);
         match &txs[0] {
             ParsedTransaction::EthDeposit {

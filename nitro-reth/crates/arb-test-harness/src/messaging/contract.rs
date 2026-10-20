@@ -89,7 +89,7 @@ mod tests {
         let to = address!("00000000000000000000000000000000000000bb");
         let s = sample(Bytes::from(vec![0x10, 0x20]), to);
         let msg = s.build().unwrap();
-        let txs = parse_round_trip(&msg, 421_614);
+        let txs = parse_round_trip(&msg);
         assert_eq!(txs.len(), 1);
         match &txs[0] {
             ParsedTransaction::ContractTx {

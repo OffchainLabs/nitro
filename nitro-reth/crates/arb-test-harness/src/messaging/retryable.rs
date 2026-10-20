@@ -211,7 +211,7 @@ mod tests {
         assert_eq!(msg.header.kind, kinds::KIND_SUBMIT_RETRYABLE);
         assert_eq!(msg.header.sender, s.aliased_sender());
 
-        let txs = parse_round_trip(&msg, 42_161);
+        let txs = parse_round_trip(&msg);
         assert_eq!(txs.len(), 1);
         match &txs[0] {
             ParsedTransaction::SubmitRetryable {
@@ -248,7 +248,7 @@ mod tests {
         let mut s = sample(Bytes::new());
         s.to = Address::ZERO;
         let msg = s.build().unwrap();
-        let txs = parse_round_trip(&msg, 42_161);
+        let txs = parse_round_trip(&msg);
         match &txs[0] {
             ParsedTransaction::SubmitRetryable { to, .. } => assert!(to.is_none()),
             other => panic!("unexpected parsed kind: {other:?}"),

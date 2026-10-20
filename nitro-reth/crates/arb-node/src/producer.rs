@@ -574,10 +574,8 @@ where
         message_index: u64,
         message: &MessageWithMetadata,
     ) -> Vec<ParsedTransaction> {
-        let chain_id = self.chain_spec.chain().id();
-
         let message_parse_start = Instant::now();
-        let parsed_transactions = parse_incoming_transactions(&message.message, chain_id)
+        let parsed_transactions = parse_incoming_transactions(&message.message)
             .unwrap_or_else(|err| {
                 warn!(target: "block_producer", error=%err, "Error parsing L2 message, treating as empty");
                 vec![]
