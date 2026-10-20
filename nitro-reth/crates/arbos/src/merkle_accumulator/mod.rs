@@ -21,12 +21,18 @@ pub struct MerkleAccumulator<'a, D> {
     size: StorageBackedUint64,
 }
 
+/// The number of leaves the accumulator holds, at its first slot.
+pub const SIZE_OFFSET: u64 = 0;
+/// Where the per-level partial hashes begin; level `n` lives at
+/// `PARTIALS_BASE_OFFSET + n`.
+pub const PARTIALS_BASE_OFFSET: u64 = 2;
+
 pub fn initialize_merkle_accumulator<D: Database>(_sto: &Storage<'_, D>) {
     // no-op
 }
 
 pub fn open_merkle_accumulator<D>(sto: Storage<'_, D>) -> MerkleAccumulator<'_, D> {
-    let size = StorageBackedUint64::new(sto.base_key(), 0);
+    let size = StorageBackedUint64::new(sto.base_key(), SIZE_OFFSET);
     MerkleAccumulator {
         backing_storage: sto,
         size,
@@ -44,7 +50,7 @@ pub fn calc_num_partials(size: u64) -> u64 {
 
 impl<D> MerkleAccumulator<'_, D> {
     fn partial_slot(&self, level: u64) -> U256 {
-        self.backing_storage.new_slot(2 + level)
+        self.backing_storage.new_slot(PARTIALS_BASE_OFFSET + level)
     }
 
     fn read_partial<B: SystemStateBackend>(
