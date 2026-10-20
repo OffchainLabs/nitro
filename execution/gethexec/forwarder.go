@@ -159,8 +159,9 @@ func (f *TxForwarder) PublishTransactionWithReceipt(inctx context.Context, tx *t
 		return nil, err
 	}
 	// Like PublishTransaction, ignore the caller's context: once the target has the tx it may
-	// sequence it. The target gets the whole Sync wait on top of the connection timeout, so its
-	// own timeout error reaches the caller first.
+	// sequence it. The target starts its params.Timeout wait only after it has submitted the tx,
+	// which the connection timeout already bounds for a plain send, so allow both; otherwise a
+	// sequenced tx could end in a bare deadline error instead of the target's receipt or timeout.
 	ctx, cancelFunc := context.WithCancel(f.ctx)
 	defer cancelFunc()
 	if f.timeout != 0 {
