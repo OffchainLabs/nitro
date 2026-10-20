@@ -79,15 +79,13 @@ impl WavmioOracle for HostOracle {
     }
 
     fn read_inbox_message(&self, msg_num: u64) -> Vec<u8> {
-        read_buffer(
-            |offset, out| unsafe { readInboxMessage(msg_num, offset, out.as_mut_ptr()) } as usize,
-        )
+        read_buffer(|offset, out| unsafe { readInboxMessage(msg_num, offset, out.as_mut_ptr()) })
     }
 
     fn read_delayed_inbox_message(&self, seq_num: u64) -> Vec<u8> {
         read_buffer(|offset, out| unsafe {
             readDelayedInboxMessage(seq_num, offset, out.as_mut_ptr())
-        } as usize)
+        })
     }
 
     fn resolve_typed_preimage(&self, ty: PreimageType, hash: B256) -> Vec<u8> {
@@ -97,7 +95,7 @@ impl WavmioOracle for HostOracle {
                 hash.as_ptr(),
                 offset,
                 out.as_mut_ptr(),
-            ) as usize
+            )
         })
     }
 

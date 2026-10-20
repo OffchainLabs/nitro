@@ -76,19 +76,16 @@ pub trait WavmioOracle {
 /// The most bytes a single host read returns; a shorter chunk ends the read.
 pub const QUERY_SIZE: usize = 32;
 
-// Only the wasm host drains chunked reads; the tests below cover the loop.
-#[cfg(any(target_family = "wasm", test))]
-const INITIAL_CAPACITY: usize = 128;
-
 /// Drains a chunked host read into a vec, requesting [`QUERY_SIZE`] bytes at a
-/// growing offset until the host returns a short chunk (Go's `readBuffer`).
-#[cfg(any(target_family = "wasm", test))]
-pub(crate) fn read_buffer(mut read: impl FnMut(u32, &mut [u8]) -> usize) -> Vec<u8> {
+/// growing offset until the host returns a short chunk.
+pub fn read_buffer(mut read: impl FnMut(u32, &mut [u8]) -> u32) -> Vec<u8> {
+    const INITIAL_CAPACITY: usize = 128;
+
     let mut buf = Vec::with_capacity(INITIAL_CAPACITY);
     let mut offset = 0;
     loop {
         buf.resize(offset + QUERY_SIZE, 0);
-        let count = read(offset as u32, &mut buf[offset..]);
+        let count = read(offset as u32, &mut buf[offset..]) as usize;
         debug_assert!(count <= QUERY_SIZE, "host wrote past the requested chunk");
         offset += count;
         if count < QUERY_SIZE {
@@ -134,7 +131,7 @@ mod tests {
             let end = payload.len().min(offset + QUERY_SIZE);
             let chunk = &payload[offset.min(payload.len())..end];
             out[..chunk.len()].copy_from_slice(chunk);
-            chunk.len()
+            chunk.len() as u32
         });
         (drained, calls)
     }

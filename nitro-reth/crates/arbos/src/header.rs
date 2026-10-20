@@ -1,6 +1,9 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-use alloy_consensus::{EMPTY_OMMER_ROOT_HASH, Header, TxReceipt, proofs};
+use alloy_consensus::{
+    EMPTY_OMMER_ROOT_HASH, Header, TxReceipt,
+    proofs::{calculate_receipt_root, calculate_transaction_root},
+};
 use alloy_primitives::{Address, B64, B256, Bloom, U256, keccak256, logs_bloom};
 use arb_primitives::{ArbReceipt, signed_tx::ArbTransactionSigned};
 use arb_storage::{
@@ -11,7 +14,6 @@ use arb_storage::{
         root_slot, subspace_slot,
     },
 };
-use proofs::{calculate_receipt_root, calculate_transaction_root};
 use revm::database::BundleState;
 
 use crate::{

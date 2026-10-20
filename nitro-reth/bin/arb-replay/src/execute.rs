@@ -52,10 +52,9 @@ pub fn slot_reader<R: PreimageResolver>(
 
 /// Runs the block the parent and the message imply, and finalizes its header.
 ///
-/// The numbered steps are the ones the node does not have to think about: it
-/// takes its chain spec, state provider, block-hash cache and transaction
-/// dispatch from the surrounding node. Each is a piece `ProduceBlockAdvanced`
-/// (NIT-5621) will have to expose for replay and the node to share.
+/// The numbered steps are what replay has to assemble by hand; in the node each
+/// of them comes from the surrounding infrastructure. Together they are the
+/// specification for the `ProduceBlockAdvanced` extraction (NIT-5621).
 pub fn execute_block<R: PreimageResolver + Debug>(
     db: BlockStateDb<R>,
     parent_header: &Header,
@@ -64,28 +63,29 @@ pub fn execute_block<R: PreimageResolver + Debug>(
     message: &MessageWithMetadata,
     chain_id: u64,
 ) -> ExecutedBlock {
-    // Step 1: The chain spec.
+    // Step 1: The chain spec. The node is configured with one; replay builds
+    // it from the chain id it read out of ArbOS state.
     let evm_config = ArbEvmConfig::new(Arc::new(ChainSpec {
         chain: Chain::from_id(chain_id),
         ..Default::default()
     }));
 
-    // Step 2: The EVM environment, from the provisional header.
+    // Step 2: The EVM environment.
     let evm_env = evm_config
         .evm_env(&provisional)
         .expect("ArbEvmConfig::evm_env is infallible for a well-formed header");
 
-    // Step 3: The state the block executes over: the parent's, read by hash.
+    // Step 3: The state the block executes over. The node layers this over a
+    // provider; replay's reads bottom out in the preimage oracle.
     let mut state: State<BlockStateDb<R>> = StateBuilder::new()
         .with_database(db)
         .with_bundle_update()
         .build();
 
-    // Step 4: The transactions the message carries.
+    // Step 4: The transactions. The node is handed them already parsed.
     let parsed = parse_incoming_transactions(&message.message).expect("the message must parse");
 
-    // Step 5: The execution context. `extra_data` is the parent's, padded to 32,
-    // then the delayed-message count — the node's `execution_extra_data`.
+    // Step 5: The execution context.
     let execution_context = EthBlockExecutionCtx {
         tx_count_hint: Some(parsed.len() + 1),
         parent_hash: provisional.parent_hash,
@@ -112,14 +112,7 @@ pub fn execute_block<R: PreimageResolver + Debug>(
         .apply_pre_execution_changes()
         .expect("pre-execution changes");
 
-    // Step 7: The ancestor window `BLOCKHASH` reads from. The node walks a
-    // provider; replay has only the parent it was handed.
-    executor
-        .precompile_ctx
-        .block
-        .cache_l2_block_hash(parent_header.number, provisional.parent_hash);
-
-    // Step 8: The StartBlock internal transaction, always first.
+    // Step 7: The StartBlock internal transaction, always first.
     let mut transactions = Vec::with_capacity(parsed.len() + 1);
     let start_block = create_internal_tx(
         chain_id,
@@ -133,7 +126,7 @@ pub fn execute_block<R: PreimageResolver + Debug>(
     execute_and_commit_tx(&mut executor, &start_block, "StartBlock").expect("StartBlock");
     transactions.push(start_block);
 
-    // Step 9: The dispatch loop. The node parallelizes sender recovery; replay has
+    // Step 8: The dispatch loop. The node parallelizes sender recovery; replay has
     // one thread, so this is the serial form.
     for parsed_tx in &parsed {
         assert!(
@@ -141,7 +134,8 @@ pub fn execute_block<R: PreimageResolver + Debug>(
             "this block carries only signed transactions, got {parsed_tx:?}"
         );
         let signed = parsed_tx_to_signed(parsed_tx, chain_id).expect("re-encode the transaction");
-        execute_and_commit_tx(&mut executor, &signed, "transfer").expect("transfer");
+        execute_and_commit_tx(&mut executor, &signed, "signed tx")
+            .expect("the message's transactions must execute");
         transactions.push(signed);
     }
 
