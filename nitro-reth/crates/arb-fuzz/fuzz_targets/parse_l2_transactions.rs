@@ -28,6 +28,5 @@ fuzz_target!(|data: &[u8]| {
         ])))
     };
 
-    let _ =
-        parse_transactions_from_parts(kind, Address::ZERO, body, request_id, l1_base_fee);
+    let _ = parse_transactions_from_parts(kind, Address::ZERO, body, request_id, l1_base_fee);
 });
