@@ -5,6 +5,7 @@ package systest
 
 import (
 	"fmt"
+	"log/slog"
 	"maps"
 	"math/big"
 	"slices"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/execution/gethexec"
+	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
 	"github.com/offchainlabs/nitro/statetransfer"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
 	"github.com/offchainlabs/nitro/util/containers"
@@ -41,8 +43,9 @@ func Named(name string) TestOption {
 	}
 }
 
-// WithArbOS declares the ArbOS version this test runs on. Panics if applied
-// twice or if combined with MatrixArbOS.
+// WithArbOS declares the ArbOS version this test runs on. The test skips when
+// -systest.arbos names another version. Panics if applied twice or if combined
+// with MatrixArbOS.
 func WithArbOS(v uint64) TestOption {
 	return func(b *builder) {
 		if v == 0 {
@@ -59,8 +62,7 @@ func WithArbOS(v uint64) TestOption {
 }
 
 // WithStateScheme declares the state scheme this test runs on. Panics if
-// applied twice, if combined with MatrixStateScheme, or if the test validates
-// and s is not hash.
+// applied twice or if combined with MatrixStateScheme.
 func WithStateScheme(s StateScheme) TestOption {
 	return func(b *builder) {
 		if !s.Valid() {
@@ -122,8 +124,7 @@ func MatrixArbOS(vs ...uint64) TestOption {
 	}
 }
 
-// MatrixStateScheme declares a matrix axis over state schemes. A test that
-// validates skips its path cell.
+// MatrixStateScheme declares a matrix axis over state schemes.
 // Panics if no values are given, if combined with WithStateScheme, or if
 // applied twice.
 func MatrixStateScheme(ss ...StateScheme) TestOption {
@@ -180,6 +181,35 @@ func MatrixDBEngine(es ...DBEngine) TestOption {
 	}
 }
 
+// MatrixValidator declares a matrix axis over validator kinds. Panics unless the test
+// validates, if no values are given, if combined with WithValidator, or if
+// applied twice.
+func MatrixValidator(ks ...ValidatorKind) TestOption {
+	if len(ks) == 0 {
+		panic("systest: MatrixValidator requires at least one value")
+	}
+	seen := map[ValidatorKind]bool{}
+	for _, k := range ks {
+		if !k.Valid() {
+			panic(fmt.Sprintf("systest: MatrixValidator invalid kind %q", k))
+		}
+		if seen[k] {
+			panic(fmt.Sprintf("systest: MatrixValidator has duplicate value %q", k))
+		}
+		seen[k] = true
+	}
+	variants := mkValidatorAxis(ks)
+	return func(b *builder) {
+		if b.validator.IsSome() {
+			panic(fmt.Sprintf("systest: MatrixValidator(...) conflicts with WithValidator(%q) pin on same axis", b.validator.Unwrap()))
+		}
+		if _, ok := b.dims[axisValidator]; ok {
+			panic("systest: MatrixValidator(...) applied twice")
+		}
+		b.dims[axisValidator] = variants
+	}
+}
+
 // WithCategory tags this test with a named category; untagged tests are in the
 // default one. Tests run only when their category is enabled.
 // Panics if applied twice.
@@ -229,6 +259,7 @@ func MaxArbOS(v uint64) TestOption {
 
 // WithTimeout overrides the per-scenario wall-clock backstop
 // (-systest.test-timeout) for this test. Panics if non-positive or applied twice.
+// A run fails without building if d plus the teardown margin reaches go test's -timeout.
 func WithTimeout(d time.Duration) TestOption {
 	return func(b *builder) {
 		if d <= 0 {
@@ -290,6 +321,20 @@ func WithExclusive() TestOption {
 			panic("systest: WithExclusive applied twice")
 		}
 		b.exclusive = true
+	}
+}
+
+// WithLogCapture records log output at level or above from before the node build
+// until after teardown, for Env.WaitForLog and Env.RequireNotLogged, which any
+// goroutine may call. The level sets what's captured, not what's printed. The
+// test runs alone, as with WithExclusive, because a record carries no scenario
+// identity. Panics if applied twice.
+func WithLogCapture(level slog.Level) TestOption {
+	return func(b *builder) {
+		if b.logCapture.IsSome() {
+			panic("systest: WithLogCapture applied twice")
+		}
+		b.logCapture = containers.Some(level)
 	}
 }
 
@@ -405,6 +450,13 @@ func WithChainConfigOverride(f func(*params.ChainConfig)) TestOption {
 	return func(b *builder) { b.chainConfigOverrides = append(b.chainConfigOverrides, f) }
 }
 
+// WithRollupConfigOverride mutates the BOLD rollup's deploy config after the harness
+// sets its defaults and the fast-confirmation fields. f runs once per run, concurrently
+// across cells — keep it stateless. Panics at init without a parent chain.
+func WithRollupConfigOverride(f func(*rollupgen.Config)) TestOption {
+	return func(b *builder) { b.rollupConfigOverrides = append(b.rollupConfigOverrides, f) }
+}
+
 // WithL1 builds the test on a real parent chain (L1 + sequencer L2 with batch
 // posting and inbox reading) instead of the default L2-only node. Panics
 // if combined with another topology option.
@@ -425,6 +477,13 @@ func WithL1GenesisOverrides(overrides map[string]any) TestOption {
 		}
 		maps.Copy(b.l1GenesisOverrides, overrides)
 	}
+}
+
+// WithL1HTTP serves the external L1 at L1Handle.HTTPEndpoint for a process the
+// test starts. A transaction sent there isn't mined, and the endpoint has no
+// safe or finalized block. Panics on an L2-only test.
+func WithL1HTTP() TestOption {
+	return func(b *builder) { b.l1HTTP = true }
 }
 
 // RequireL1Fork skips the test unless NITRO_TEST_L1_FORK selects fork's preset.
@@ -450,11 +509,37 @@ func WithMultiNode(opts ...FollowerOption) TestOption {
 	}
 }
 
-// FollowerOption configures one WithMultiNode follower. Its config mutators run after the
-// harness's follower defaults.
+// WithL3 builds an L3 sequencer (env.L3) whose parent chain is the L2, and funds
+// whichever of RollupOwner, Sequencer, Validator, and User env.L2.Info lacks. L3
+// nodes never validate. Of the L2's settings, they use only the ArbOS version,
+// state scheme, DB engine, and WithRPCEndpoints. Requires WithL1, WithMultiNode,
+// or WithStakingValidation.
+func WithL3() TestOption {
+	return func(b *builder) {
+		if b.l3 {
+			panic("systest: WithL3 applied twice")
+		}
+		b.l3 = true
+	}
+}
+
+// WithL3Follower adds an L3 follower (env.L3Followers) that syncs from the L3's
+// batches on the L2. Only the Follower*Config options apply. Requires WithL3.
+func WithL3Follower(opts ...FollowerOption) TestOption {
+	return func(b *builder) {
+		var f followerSpec
+		for _, o := range opts {
+			o(&f)
+		}
+		b.l3Followers = append(b.l3Followers, f)
+	}
+}
+
+// FollowerOption configures one WithMultiNode or WithL3Follower follower. Its
+// config mutators run after the harness's follower defaults.
 type FollowerOption func(*followerSpec)
 
-// followerSpec is one WithMultiNode follower.
+// followerSpec is one WithMultiNode or WithL3Follower follower.
 type followerSpec struct {
 	node  []func(*arbnode.Config, *Env)
 	exec  []func(*gethexec.Config, *Env)
@@ -504,9 +589,9 @@ func FollowerValidates() FollowerOption {
 }
 
 // WithValidation enables block validation for this test, with JIT unless
-// WithArbitratorValidation is also set. Requires a topology with a parent chain,
-// and panics without one. Validation runs after the scenario returns and needs
-// the hash state scheme, so a path scheme from a flag or matrix cell skips the test.
+// WithValidator or MatrixValidator picks another validator. Requires a topology
+// with a parent chain, and panics without one. Validation runs after the
+// scenario returns.
 func WithValidation() TestOption {
 	return func(b *builder) {
 		if b.validation {
@@ -516,14 +601,20 @@ func WithValidation() TestOption {
 	}
 }
 
-// WithArbitratorValidation makes every validating node in this test run the arbitrator
-// instead of JIT. Panics unless the test validates.
-func WithArbitratorValidation() TestOption {
+// WithValidator declares the validator every validating node in this test runs. Panics
+// unless the test validates, if applied twice, or if combined with MatrixValidator.
+func WithValidator(k ValidatorKind) TestOption {
 	return func(b *builder) {
-		if b.validator == validatorArbitrator {
-			panic("systest: WithArbitratorValidation applied twice")
+		if !k.Valid() {
+			panic(fmt.Sprintf("systest: WithValidator invalid kind %q", k))
 		}
-		b.validator = validatorArbitrator
+		if b.validator.IsSome() {
+			panic(fmt.Sprintf("systest: WithValidator applied twice (existing=%q, new=%q)", b.validator.Unwrap(), k))
+		}
+		if _, ok := b.dims[axisValidator]; ok {
+			panic(fmt.Sprintf("systest: WithValidator(%q) conflicts with MatrixValidator on same axis", k))
+		}
+		b.validator = containers.Some(k)
 	}
 }
 
@@ -539,8 +630,7 @@ func WithChainTipBlockRecorder() TestOption {
 }
 
 // WithStakingValidation builds an L1 + sequencer L2 plus a follower L2 (env.L2Followers) that
-// runs block validation and a staker. Requires wasm machines. As with
-// WithValidation, a path scheme from a flag or matrix cell skips the test.
+// runs block validation and a staker. Requires wasm machines.
 // Panics if combined with another topology option.
 func WithStakingValidation() TestOption {
 	return func(b *builder) {

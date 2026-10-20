@@ -7,11 +7,13 @@ Guidance for coding agents working in this repository.
 - Building the Go code requires the contract Go bindings. If the build fails with missing packages under `solgen`, run `make contracts` first.
 - Linking native nitro-reth binaries (tests included) requires the prebuilt brotli static libs. If the build fails with `could not find native static library brotlienc-static`, run `./scripts/build-brotli.sh -l` (needs cmake) from the repo root first.
 - Running system tests (`system_tests/`) requires building test dependencies first. Run `make test-go-deps` before running them. See `system_tests/README.md` for choosing the external L1 fork and geth binary.
-- Before working in `system_tests/v2/`, read `system_tests/v2/AGENTS.md`.
+- New system tests go in `system_tests/v2/`, except the cases `system_tests/README.md` names. Read `system_tests/v2/AGENTS.md` before working there.
 
 ## Changelog fragments
 
 Every PR adds one new file to `changelog/`, named `<author>-<issue-or-slug>.md`. Never edit an existing fragment.
+
+Exception: a PR that only touches Nitro Reth (`nitro-reth/` and its workflows) needs no fragment. It is not released yet, and CI skips the check.
 
 ```
 ### <Section>

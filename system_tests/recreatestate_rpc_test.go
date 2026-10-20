@@ -59,12 +59,12 @@ func testSkippingSavingStateAndRecreatingAfterRestart(t *testing.T, cacheConfig 
 
 	client := builder.L2.Client
 	l2info := builder.L2Info
-	genesis, err := client.BlockNumber(ctx)
+	builtHead, err := client.BlockNumber(ctx)
 	Require(t, err)
 
 	l2info.GenerateAccount("User2")
 	// #nosec G115
-	for i := genesis; i < uint64(txCount)+genesis; i++ {
+	for i := builtHead; i < uint64(txCount)+builtHead; i++ {
 		tx := l2info.PrepareTx("Owner", "User2", l2info.TransferGas, common.Big1, nil)
 		err := client.SendTransaction(ctx, tx)
 		Require(t, err)
@@ -82,7 +82,7 @@ func testSkippingSavingStateAndRecreatingAfterRestart(t *testing.T, cacheConfig 
 	}
 	lastBlock := currentHeader.Number.Uint64()
 	// #nosec G115
-	if want := genesis + uint64(txCount); lastBlock < want {
+	if want := builtHead + uint64(txCount); lastBlock < want {
 		Fatal(t, "internal test error - not enough blocks produced during preparation, want:", want, "have:", lastBlock)
 	}
 	expectedBalance, err := client.BalanceAt(ctx, GetTestAddressForAccountName(t, "User2"), new(big.Int).SetUint64(lastBlock))
@@ -95,15 +95,18 @@ func testSkippingSavingStateAndRecreatingAfterRestart(t *testing.T, cacheConfig 
 	bc = builder.L2.ExecNode.Backend.ArbInterface().BlockChain()
 	gas := skipGas
 	blocks := skipBlocks
+	// The node commits the state of the first block it processes and counts the
+	// skips from there, so the walk starts at that block rather than at the head
+	// Build left, whose state may have been skipped.
 	// #nosec G115
-	for i := genesis; i <= genesis+uint64(txCount); i++ {
+	for i := bc.Config().ArbitrumChainParams.GenesisBlockNum + 1; i <= builtHead+uint64(txCount); i++ {
 		block := bc.GetBlockByNumber(i)
 		if block == nil {
 			Fatal(t, "header not found for block number:", i)
 			continue
 		}
 		gas += block.GasUsed()
-		_, err := bc.StateAt(block.Header())
+		_, err := bc.StateAt(block.Root(), block.Number(), block.Time())
 		blocks++
 		if (skipBlocks == 0 && skipGas == 0) || (skipBlocks != 0 && blocks > skipBlocks) || (skipGas != 0 && gas > skipGas) {
 			if err != nil {
@@ -129,7 +132,7 @@ func testSkippingSavingStateAndRecreatingAfterRestart(t *testing.T, cacheConfig 
 		}
 	}
 	// #nosec G115
-	for i := genesis + 1; i <= genesis+uint64(txCount); i += i % 10 {
+	for i := builtHead + 1; i <= builtHead+uint64(txCount); i += max(1, i%10) {
 		_, err = client.BalanceAt(ctx, GetTestAddressForAccountName(t, "User2"), new(big.Int).SetUint64(i))
 		if err != nil {
 			t.Log("skipBlocks:", skipBlocks, "skipGas:", skipGas)

@@ -9,8 +9,5 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-func TestMain(m *testing.M) {
-	systest.RunTestMain(m)
-}
-
-func TestGenesisContractState(t *testing.T) { systest.RunScenarios(t, contractStateTests) }
+func TestMain(m *testing.M)      { systest.RunTestMain(m) }
+func TestScenarios(t *testing.T) { systest.RunPackage(t) }

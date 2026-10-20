@@ -14,11 +14,11 @@ Read [README.md](README.md) first for running and adding tests, and `go doc -all
 - `systest.Test`: registers at package init. Panics on conflicting options, duplicate names, or late calls.
 - `Run(t)`: called only by `TestRunner`. Applies `-systest.*` flags, schedules, runs in a weighted parallel pool.
 - `RunScenarios(t, slice)`, `RunScenario(t, fn)`: IDE wrappers. They use the runner's schedule, run sequentially, and skip when `CI` is set. The README says which settings still apply.
-- `RunTestMain(m)`: required `TestMain` body. Shuts down the shared validation nodes and follower processes.
+- `RunTestMain(m)`: required `TestMain` body. Shuts down the follower processes and the shared validation nodes. It leaves the validation nodes and the follower process running after an abandoned teardown, which may still use them.
 
 ## Waiting
 
-Never use `time.Sleep` or a hand-rolled retry loop to wait. Every wait stops when `env.Ctx` ends, at the scenario timeout or the first failure.
+Never wait with a timer or a hand-rolled retry loop. Under `system_tests/v2/`, `make lint` rejects `time.Sleep`, `time.After`, and the other timer calls `.golangci.yml` lists for forbidigo. Every wait below stops when `env.Ctx` ends, at the scenario timeout or the first failure.
 
 | Condition | Use |
 |---|---|
@@ -34,8 +34,14 @@ Never use `time.Sleep` or a hand-rolled retry loop to wait. Every wait stops whe
 | Delayed inbox | `env.SendSignedTxViaL1`, or `env.PostSignedTxToDelayedInbox` then `env.L1.WaitForDelayBlocks()` |
 | L1 timestamp | `env.L1.AdvanceTime(d)` |
 | Concurrent workers | `env.Group()`, then `Wait()` |
+| A log line | `WithLogCapture(level)`, then `env.WaitForLog(pattern)` |
 
-`time.Sleep` is allowed only to assert that nothing happens over an interval, with a comment saying so. In harness code, build waits on `waitFor`, `defaultBackoff.until`, or `waitForNotified` in `wait.go`.
+A timer is allowed only in these cases, each with `//nolint:forbidigo // <why>` on its line:
+
+- Asserting that nothing happens over an interval.
+- A delay the test injects as its input, such as the jitter in `testRunSequencerParallelNonces` that interleaves concurrent senders. Never one that waits for something to happen.
+- In harness code and its unit tests, a bound or grace period, such as a deadline that fails a hung unit test.
+- In harness code, polling a condition that has no signal. Build harness waits on `waitFor`, `defaultBackoff.until`, or `waitForNotified` in `wait.go`.
 
 ## Conventions
 

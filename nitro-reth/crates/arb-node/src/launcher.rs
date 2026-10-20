@@ -13,8 +13,7 @@
 use std::{
     future::Future,
     pin::Pin,
-    sync::{Arc, Mutex, OnceLock},
-    time::Duration,
+    sync::{Arc, OnceLock},
 };
 
 use alloy_consensus::BlockHeader;
@@ -62,73 +61,13 @@ use tokio_stream::wrappers::UnboundedReceiverStream;
 
 use crate::{
     engine::{TreeSender, build_arb_engine_orchestrator},
-    error::LauncherError,
+    persistence::{PersistenceService, shutdown_persistence_worker},
+    state_root::install_parallel_state_root,
 };
-
-const FLUSH_RESULT_POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 static TREE_SENDER: OnceLock<TreeSender<ArbEngineTypes, ArbPrimitives>> = OnceLock::new();
 static ENGINE_HANDLE: OnceLock<ConsensusEngineHandle<ArbEngineTypes>> = OnceLock::new();
-pub(crate) static FLUSH_HANDLE: OnceLock<FlushHandle> = OnceLock::new();
-static PARALLEL_STATE_ROOT_FN: OnceLock<ParallelStateRootFn> = OnceLock::new();
 static SHUTDOWN_FLUSH: OnceLock<ShutdownFlushFn> = OnceLock::new();
-
-/// Request sent to the background persistence thread.
-pub enum PersistenceRequest {
-    Flush(FlushRequest),
-    Unwind {
-        target: u64,
-        done: crossbeam_channel::Sender<Result<(), LauncherError>>,
-    },
-    Shutdown {
-        done: crossbeam_channel::Sender<()>,
-    },
-}
-
-/// Flush payload: buffered blocks to persist.
-pub struct FlushRequest {
-    pub blocks: Vec<reth_chain_state::ExecutedBlock<ArbPrimitives>>,
-    pub last_num_hash: alloy_eips::BlockNumHash,
-}
-
-/// Result from a completed flush.
-pub struct FlushResult {
-    pub last_num_hash: alloy_eips::BlockNumHash,
-    pub count: usize,
-    pub duration: std::time::Duration,
-}
-
-/// Handle to the background persistence thread.
-pub struct FlushHandle {
-    sender: std::sync::mpsc::Sender<PersistenceRequest>,
-    result_rx: crossbeam_channel::Receiver<FlushResult>,
-    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
-}
-
-impl FlushHandle {
-    pub async fn wait_result(&self) -> Option<FlushResult> {
-        loop {
-            match self.result_rx.try_recv() {
-                Ok(result) => return Some(result),
-                Err(crossbeam_channel::TryRecvError::Disconnected) => return None,
-                Err(crossbeam_channel::TryRecvError::Empty) => {
-                    tokio::time::sleep(FLUSH_RESULT_POLL_INTERVAL).await;
-                }
-            }
-        }
-    }
-}
-
-/// Type-erased parallel state root function.
-type ParallelStateRootFn = Box<
-    dyn Fn(
-            Arc<reth_trie_common::TrieInputSorted>,
-            reth_trie_common::prefix_set::TriePrefixSets,
-        )
-            -> Result<(alloy_primitives::B256, reth_trie::updates::TrieUpdates), LauncherError>
-        + Send
-        + Sync,
->;
 
 type ShutdownFlushFn = Arc<
     dyn Fn() -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'static>> + Send + Sync,
@@ -140,77 +79,6 @@ pub fn tree_sender() -> Option<&'static TreeSender<ArbEngineTypes, ArbPrimitives
 
 pub fn engine_handle() -> Option<&'static ConsensusEngineHandle<ArbEngineTypes>> {
     ENGINE_HANDLE.get()
-}
-
-/// Send blocks to the background persistence thread (non-blocking).
-pub fn start_flush(request: FlushRequest) {
-    if let Some(handle) = FLUSH_HANDLE.get()
-        && let Err(e) = handle.sender.send(PersistenceRequest::Flush(request))
-    {
-        error!(target: "reth::cli", "Failed to send flush request: {e}");
-    }
-}
-
-/// Send an unwind request to the background persistence thread and return a
-/// receiver for the result. Blocks from `target + 1` onward (and their
-/// execution state + trie state) are removed from disk. This runs on the
-/// same thread as flushes to avoid races with in-flight persistence.
-pub fn start_unwind(target: u64) -> Option<crossbeam_channel::Receiver<Result<(), LauncherError>>> {
-    let handle = FLUSH_HANDLE.get()?;
-    let (done_tx, done_rx) = crossbeam_channel::bounded(1);
-    if let Err(e) = handle.sender.send(PersistenceRequest::Unwind {
-        target,
-        done: done_tx,
-    }) {
-        error!(target: "reth::cli", "Failed to send unwind request: {e}");
-        return None;
-    }
-    Some(done_rx)
-}
-
-/// Check if a background flush completed (non-blocking).
-pub fn try_flush_result() -> Option<FlushResult> {
-    FLUSH_HANDLE
-        .get()
-        .and_then(|handle| handle.result_rx.try_recv().ok())
-}
-
-fn shutdown_persistence_worker() -> Result<(), String> {
-    let handle = FLUSH_HANDLE
-        .get()
-        .ok_or_else(|| "persistence worker is not initialized".to_string())?;
-    shutdown_persistence_handle(handle)
-}
-
-fn shutdown_persistence_handle(handle: &FlushHandle) -> Result<(), String> {
-    let (done_tx, done_rx) = crossbeam_channel::bounded(1);
-
-    let send_result = handle
-        .sender
-        .send(PersistenceRequest::Shutdown { done: done_tx })
-        .map_err(|err| format!("failed to stop persistence worker: {err}"));
-
-    let stop_result = match send_result {
-        Ok(()) => done_rx
-            .recv()
-            .map_err(|err| format!("persistence worker stopped without acknowledgement: {err}")),
-        Err(err) => Err(err),
-    };
-
-    let thread = handle
-        .thread
-        .lock()
-        .map_err(|_| "persistence worker thread lock is poisoned".to_string())?
-        .take();
-    let join_result = thread
-        .map(|thread| {
-            thread
-                .join()
-                .map_err(|_| "persistence worker panicked".to_string())
-        })
-        .unwrap_or(Ok(()));
-
-    stop_result.and(join_result)
 }
 
 pub(crate) fn register_shutdown_flush(flush: ShutdownFlushFn) -> Result<(), &'static str> {
@@ -241,16 +109,6 @@ async fn finish_termination(
             Err(err) => Err(eyre!("failed to send engine termination request: {err}")),
         };
     flush_result.and(termination_result)
-}
-
-pub fn compute_parallel_state_root(
-    overlay: Arc<reth_trie_common::TrieInputSorted>,
-    prefix_sets: reth_trie_common::prefix_set::TriePrefixSets,
-) -> Result<(alloy_primitives::B256, reth_trie::updates::TrieUpdates), LauncherError> {
-    let f = PARALLEL_STATE_ROOT_FN
-        .get()
-        .ok_or(LauncherError::ParallelStateRootNotInitialized)?;
-    f(overlay, prefix_sets)
 }
 
 /// Arbitrum engine node launcher.
@@ -431,9 +289,12 @@ impl ArbEngineLauncher {
                 ctx.blockchain_db().clone(),
                 ctx.components().evm_config().clone(),
                 || async {
-                    let reorg_cache = ChangesetCache::new();
                     validator_builder
-                        .build_tree_validator(&add_ons_ctx, engine_tree_config.clone(), reorg_cache)
+                        .build_tree_validator(
+                            &add_ons_ctx,
+                            engine_tree_config.clone(),
+                            changeset_cache.clone(),
+                        )
                         .await
                 },
                 node_config.debug.reorg_frequency,
@@ -448,128 +309,9 @@ impl ArbEngineLauncher {
             EngineApiKind::Ethereum
         };
 
-        // Spawn background persistence thread (like reth's PersistenceHandle).
-        // Handles flush and unwind requests serially — same thread guarantees
-        // no races between saving new blocks and rolling back.
-        {
-            use reth_provider::{DatabaseProviderFactory, SaveBlocksMode};
-            use reth_storage_api::{BlockExecutionWriter, DBProvider};
+        PersistenceService::new(ctx.provider_factory().clone()).spawn()?;
 
-            let pf = ctx.provider_factory().clone();
-            let (req_tx, req_rx) = std::sync::mpsc::channel::<PersistenceRequest>();
-            let (res_tx, res_rx) = crossbeam_channel::bounded::<FlushResult>(1);
-
-            let thread = std::thread::Builder::new()
-                .name("arb-persistence".into())
-                .spawn(move || {
-                    while let Ok(req) = req_rx.recv() {
-                        match req {
-                            PersistenceRequest::Flush(flush) => {
-                                let start = std::time::Instant::now();
-                                let count = flush.blocks.len();
-                                let last = flush.last_num_hash;
-
-                                let result = (|| -> Result<(), LauncherError> {
-                                    let provider_rw = pf.database_provider_rw()?;
-                                    provider_rw.save_blocks(flush.blocks, SaveBlocksMode::Full)?;
-                                    provider_rw.commit()?;
-                                    Ok(())
-                                })();
-
-                                match result {
-                                    Ok(()) => {
-                                        let _ = res_tx.send(FlushResult {
-                                            last_num_hash: last,
-                                            count,
-                                            duration: start.elapsed(),
-                                        });
-                                    }
-                                    Err(e) => {
-                                        error!(target: "reth::cli", "Background flush failed: {e}");
-                                        let _ = res_tx.send(FlushResult {
-                                            last_num_hash: last,
-                                            count: 0, // signal failure
-                                            duration: start.elapsed(),
-                                        });
-                                    }
-                                }
-                            }
-                            PersistenceRequest::Unwind { target, done } => {
-                                let start = std::time::Instant::now();
-                                let result = (|| -> Result<(), LauncherError> {
-                                    let provider_rw = pf.database_provider_rw()?;
-                                    provider_rw.remove_block_and_execution_above(target)?;
-                                    provider_rw.commit()?;
-                                    Ok(())
-                                })();
-                                match &result {
-                                    Ok(()) => info!(
-                                        target: "reth::cli",
-                                        target,
-                                        duration_ms = start.elapsed().as_millis(),
-                                        "Persisted unwind complete"
-                                    ),
-                                    Err(e) => error!(
-                                        target: "reth::cli",
-                                        target,
-                                        err = %e,
-                                        "Persisted unwind failed"
-                                    ),
-                                }
-                                let _ = done.send(result);
-                            }
-                            PersistenceRequest::Shutdown { done } => {
-                                if let Err(err) = done.send(()) {
-                                    error!(target: "reth::cli", %err, "Failed to acknowledge persistence worker shutdown");
-                                }
-                                break;
-                            }
-                        }
-                    }
-                })
-                .expect("failed to spawn persistence thread");
-
-            FLUSH_HANDLE
-                .set(FlushHandle {
-                    sender: req_tx,
-                    result_rx: res_rx,
-                    thread: Mutex::new(Some(thread)),
-                })
-                .map_err(|_| eyre!("persistence thread already initialized"))?;
-        }
-
-        {
-            use reth_chain_state::{
-                AnchoredTrieInput, ComputedTrieData, DeferredTrieData, LazyOverlay,
-            };
-            use reth_provider::providers::OverlayStateProviderFactory;
-            use reth_trie_parallel::root::ParallelStateRoot;
-
-            let pf = ctx.provider_factory().clone();
-            let runtime = ctx.task_executor().clone();
-            let changeset_cache_for_root = changeset_cache.clone();
-
-            let state_root_fn: ParallelStateRootFn = Box::new(move |overlay, prefix_sets| {
-                let anchor_hash = alloy_primitives::B256::ZERO;
-                let computed = ComputedTrieData {
-                    hashed_state: Arc::clone(&overlay.state),
-                    trie_updates: Arc::clone(&overlay.nodes),
-                    anchored_trie_input: Some(AnchoredTrieInput {
-                        anchor_hash,
-                        trie_input: overlay,
-                    }),
-                };
-                let lazy = LazyOverlay::new(anchor_hash, vec![DeferredTrieData::ready(computed)]);
-                let factory =
-                    OverlayStateProviderFactory::new(pf.clone(), changeset_cache_for_root.clone())
-                        .with_lazy_overlay(Some(lazy));
-
-                ParallelStateRoot::new(factory, prefix_sets, runtime.clone())
-                    .incremental_root_with_updates()
-                    .map_err(LauncherError::from)
-            });
-            let _ = PARALLEL_STATE_ROOT_FN.set(state_root_fn);
-        }
+        install_parallel_state_root(ctx.provider_factory().clone(), ctx.task_executor().clone())?;
 
         let (mut orchestrator, arb_tree_sender) = build_arb_engine_orchestrator(
             engine_kind,
@@ -800,100 +542,11 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        sync::{
-            Arc,
-            atomic::{AtomicBool, Ordering},
-        },
-        time::Duration,
-    };
+    use std::sync::{Arc, Mutex};
 
     use reth_engine_tree::engine::FromEngine;
 
     use super::*;
-
-    struct DropProbe(Arc<AtomicBool>);
-
-    impl Drop for DropProbe {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::SeqCst);
-        }
-    }
-
-    #[tokio::test]
-    async fn flush_wait_detects_worker_disconnect_without_notification() {
-        let (result_tx, result_rx) = crossbeam_channel::bounded(1);
-        let handle = FlushHandle {
-            sender: std::sync::mpsc::channel().0,
-            result_rx,
-            thread: Mutex::new(None),
-        };
-        let mut wait = Box::pin(handle.wait_result());
-
-        // Disconnect after the receive has been scheduled.
-        assert!(wait.as_mut().now_or_never().is_none());
-        drop(result_tx);
-
-        let result = tokio::time::timeout(Duration::from_secs(1), wait)
-            .await
-            .expect("worker disconnect should wake the flush waiter");
-        assert!(result.is_none());
-    }
-
-    #[tokio::test]
-    async fn flush_wait_keeps_waiting_for_a_healthy_worker() {
-        let (result_tx, result_rx) = crossbeam_channel::bounded(1);
-        let handle = FlushHandle {
-            sender: std::sync::mpsc::channel().0,
-            result_rx,
-            thread: Mutex::new(None),
-        };
-        let mut wait = Box::pin(handle.wait_result());
-
-        assert!(wait.as_mut().now_or_never().is_none());
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        assert!(wait.as_mut().now_or_never().is_none());
-
-        result_tx
-            .send(FlushResult {
-                last_num_hash: alloy_eips::BlockNumHash::new(42, alloy_primitives::B256::ZERO),
-                count: 1,
-                duration: Duration::from_millis(20),
-            })
-            .unwrap();
-        let result = tokio::time::timeout(Duration::from_secs(1), wait)
-            .await
-            .expect("result channel should wake the flush waiter")
-            .expect("healthy flush should complete");
-        assert_eq!(result.last_num_hash.number, 42);
-        assert_eq!(result.count, 1);
-    }
-
-    #[tokio::test]
-    async fn cancelled_flush_wait_leaves_the_result_for_the_next_waiter() {
-        let (result_tx, result_rx) = crossbeam_channel::bounded(1);
-        let handle = FlushHandle {
-            sender: std::sync::mpsc::channel().0,
-            result_rx,
-            thread: Mutex::new(None),
-        };
-        let mut cancelled = Box::pin(handle.wait_result());
-        assert!(cancelled.as_mut().now_or_never().is_none());
-        drop(cancelled);
-
-        result_tx
-            .send(FlushResult {
-                last_num_hash: alloy_eips::BlockNumHash::new(7, alloy_primitives::B256::ZERO),
-                count: 1,
-                duration: Duration::from_millis(1),
-            })
-            .unwrap();
-        let result = tokio::time::timeout(Duration::from_secs(1), handle.wait_result())
-            .await
-            .expect("next waiter should receive the result")
-            .expect("healthy flush should complete");
-        assert_eq!(result.last_num_hash.number, 7);
-    }
 
     #[tokio::test]
     async fn termination_waits_for_flush_and_engine_acknowledgement() {
@@ -968,32 +621,5 @@ mod tests {
                 .to_string()
                 .contains("failed to send engine termination request")
         );
-    }
-
-    #[test]
-    fn persistence_shutdown_joins_worker_before_returning() {
-        let (request_tx, request_rx) = std::sync::mpsc::channel();
-        let (_result_tx, result_rx) = crossbeam_channel::bounded(1);
-        let resource_dropped = Arc::new(AtomicBool::new(false));
-        let drop_probe = DropProbe(Arc::clone(&resource_dropped));
-        let thread = std::thread::spawn(move || {
-            let _drop_probe = drop_probe;
-            while let Ok(request) = request_rx.recv() {
-                if let PersistenceRequest::Shutdown { done } = request {
-                    done.send(()).expect("shutdown receiver should remain open");
-                    break;
-                }
-            }
-        });
-        let handle = FlushHandle {
-            sender: request_tx,
-            result_rx,
-            thread: Mutex::new(Some(thread)),
-        };
-
-        shutdown_persistence_handle(&handle).unwrap();
-
-        assert!(resource_dropped.load(Ordering::SeqCst));
-        assert!(handle.thread.lock().unwrap().is_none());
     }
 }

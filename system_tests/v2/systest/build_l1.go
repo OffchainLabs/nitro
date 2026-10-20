@@ -73,7 +73,7 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 	addressFilter := newAddressFilter(t, spec, execCfg)
 
 	if spec.Validate {
-		mustEnableValidation(t, spec.validator, execCfg, nodeConfig, spec.ChainTipRecorder, "validation requested but no wasm machines found")
+		mustEnableValidation(t, spec.validator.Unwrap(), execCfg, nodeConfig, spec.ChainTipRecorder, "validation requested but no wasm machines found")
 	}
 	if spec.FollowerExec != "" {
 		// The external follower verifies block hashes against this feed.
@@ -82,7 +82,9 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 		nodeConfig.Feed.Output.Port = "0"
 	}
 
-	var rb rollbackGuard
+	e := newEnv(t, ctx, spec)
+	e.preBuilt = overrides.preBuilt
+	rb := rollbackGuard{e: e}
 	defer rb.run()
 
 	l1 := createL1Chain(t, ctx, spec)
@@ -100,11 +102,9 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 	}
 
 	deployParams := rollupDeployParamsFor(t, ctx, spec, l1.info, l1.client)
-	addresses, initMsg := deployRollup(t, ctx, l1.info, l1.client, chainConfig, wasmModuleRoot, deployParams)
+	addresses, initMsg := deployRollup(t, ctx, l1.info, l1.client, chainConfig, wasmModuleRoot, deployParams, true, overrides.RollupConfig)
 
 	seqTxOpts, dataSigner := sequencerCredentials(ctx, l1.info)
-	e := newEnv(t, ctx, spec)
-	e.preBuilt = overrides.preBuilt
 	if overrides.coordinator != nil {
 		overrides.coordinator.writePriorities(e, coordinatorMembers(spec, overrides))
 		overrides.coordinator.join(e, nodeConfig, "l2")
@@ -122,7 +122,7 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 	}
 	bootNode(l2Handle)
 	cleanup := func() {
-		l2Handle.Stop()
+		l2Handle.stopNode()
 		closeL1Chain()
 	}
 	rb.stage(cleanup)
@@ -131,12 +131,8 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 	}
 	becomeChainOwner(t, ctx, spec, l2Handle.Client, l2Handle.Info)
 
-	l1Handle := l1.handle(e)
-	l1Handle.initMsg = initMsg
-	l1Handle.wasmRoot = wasmModuleRoot
-
 	e.L2 = l2Handle
-	e.L1 = l1Handle
+	e.L1 = l1.handle(e)
 
 	rb.commit()
 	return e, cleanup
@@ -145,13 +141,17 @@ func buildL1L2Node(t *testing.T, ctx context.Context, spec Spec, overrides overr
 // newParentChain builds the parent chain an L2 node's exec and consensus nodes
 // share. Its l1Reader's poll loop never starts, because the consensus node
 // builds and owns its own started reader.
-func newParentChain(t *testing.T, ctx context.Context, l1Client *ethclient.Client, nodeConfig *arbnode.Config) *parent.ParentChain {
+func newParentChain(t *testing.T, ctx context.Context, parentClient *ethclient.Client, nodeConfig *arbnode.Config) *parent.ParentChain {
 	t.Helper()
+	parentChainID, err := parentClient.ChainID(ctx)
+	if err != nil {
+		t.Fatalf("parent chain ID: %v", err)
+	}
 	nodeFetcher := newConfigFetcher(nodeConfig)
-	l1Reader := newL1Reader(t, ctx, l1Client, func() *headerreader.Config {
+	l1Reader := newL1Reader(t, ctx, parentClient, func() *headerreader.Config {
 		return &nodeFetcher.Get().ParentChainReader
 	})
-	return parent.NewParentChainWithConfig(ctx, externall1.ChainID, l1Reader,
+	return parent.NewParentChainWithConfig(ctx, parentChainID, l1Reader,
 		func() *parent.Config { return &parent.TestConfig })
 }
 
@@ -176,6 +176,7 @@ type l1Chain struct {
 	miner      *externall1.MiningClient
 	fork       forks.Fork
 	blobReader containers.Option[daprovider.BlobReader]
+	httpURL    string
 	close      func()
 }
 
@@ -183,7 +184,7 @@ func (c l1Chain) handle(e *Env) *L1Handle {
 	return &L1Handle{
 		ChainHandle: ChainHandle{Client: c.client, Info: c.info, e: e, name: "l1"},
 		miner:       c.miner,
-		blobReader:  c.blobReader,
+		httpURL:     c.httpURL,
 	}
 }
 
@@ -216,6 +217,7 @@ func createL1Chain(t *testing.T, ctx context.Context, spec Spec) l1Chain {
 		Coinbase: faucet,
 		// A nil map leaves the pin staleness check on for a custom geth binary.
 		GenesisOverrides: spec.l1GenesisOverrides,
+		HTTP:             spec.l1HTTP,
 	})
 	return l1Chain{
 		info:       l1Info,
@@ -223,6 +225,7 @@ func createL1Chain(t *testing.T, ctx context.Context, spec Spec) l1Chain {
 		miner:      l1.MiningClient,
 		fork:       fork,
 		blobReader: containers.Some[daprovider.BlobReader](l1.BlobReader),
+		httpURL:    l1.HTTPEndpoint,
 		close:      l1.Close,
 	}
 }
@@ -236,8 +239,7 @@ const (
 	fastConfirmPeriodBlocks = 45818
 )
 
-// rollupDeployParams are the two deploy fields fast confirmation sets. A
-// general hatch over rollupgen.Config is NIT-5795.
+// rollupDeployParams are the two deploy fields fast confirmation sets.
 type rollupDeployParams struct {
 	ConfirmPeriodBlocks   uint64
 	AnyTrustFastConfirmer common.Address
@@ -276,6 +278,8 @@ func deployRollup(
 	chainConfig *params.ChainConfig,
 	wasmModuleRoot common.Hash,
 	deployParams rollupDeployParams,
+	useBlobs bool,
+	cfgOverrides []func(*rollupgen.Config),
 ) (*chaininfo.RollupAddresses, *arbostypes.ParsedInitMessage) {
 	t.Helper()
 
@@ -335,6 +339,9 @@ func deployRollup(
 		// own blocks decay that to 1 wei, which zeroes every L1 data cost ArbOS charges.
 		DataCostEstimate: new(big.Int).Set(arbostypes.DefaultInitialL1BaseFee),
 	}
+	for _, f := range cfgOverrides {
+		f(&cfg)
+	}
 
 	boldAddresses, err := setup.DeployFullRollupStack(
 		ctx,
@@ -342,7 +349,7 @@ func deployRollup(
 		&rollupOwnerOpts,
 		parentInfo.GetAddress("Sequencer"),
 		cfg,
-		setup.RollupStackConfig{UseBlobs: true, MinimumAssertionPeriod: 0},
+		setup.RollupStackConfig{UseBlobs: useBlobs, MinimumAssertionPeriod: cfg.MinimumAssertionPeriod.Int64()},
 	)
 	if err != nil {
 		t.Fatalf("DeployFullRollupStack: %v", err)

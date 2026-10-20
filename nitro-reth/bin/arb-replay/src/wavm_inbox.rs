@@ -55,8 +55,7 @@ impl<O: WavmioOracle> InboxBackend for WavmInbox<O> {
 #[cfg(test)]
 mod tests {
     use alloy_primitives::{Address, U256, keccak256};
-    use arb_da_provider::DaReaderRegistry;
-    use arb_inbox::{DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE, mux::InboxMultiplexer};
+    use arb_inbox::{DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE, DaReaderRegistry, mux::InboxMultiplexer};
     use arb_wavmio::PreimageType;
     use arbos_types::{
         BATCH_POSTER_ADDRESS, L1_MESSAGE_TYPE_BATCH_POSTING_REPORT, L1_MESSAGE_TYPE_END_OF_BLOCK,
@@ -87,7 +86,7 @@ mod tests {
             unimplemented!()
         }
 
-        fn target_block_hash(&self) -> B256 {
+        fn target_parent_chain_block_hash(&self) -> B256 {
             unimplemented!()
         }
 
@@ -212,8 +211,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn multiplexer_pops_through_wavm_inbox() {
+    #[test]
+    fn multiplexer_pops_through_wavm_inbox() {
         let oracle = MockOracle {
             batches: vec![batch(b"hello l2")],
             ..Default::default()
@@ -226,7 +225,7 @@ mod tests {
             DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE,
         );
 
-        let msg = mux.pop().await.expect("pop");
+        let msg = mux.pop().expect("pop");
         assert_eq!(msg.message.header.kind, L1_MESSAGE_TYPE_L2_MESSAGE);
         assert_eq!(msg.message.header.poster, BATCH_POSTER_ADDRESS);
         assert_eq!(msg.message.l2_msg.as_ref(), b"hello l2");

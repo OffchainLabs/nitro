@@ -15,13 +15,12 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-var blockValidatorTests = []systest.Scenario{
-	systest.Test(testRunBlockValidatorSimple, systest.WithL1(), systest.WithValidation()),
-	systest.Test(testRunBlockValidatorSimple, systest.Named("BlockValidatorSimpleArbitrator"), systest.WithL1(), systest.WithValidation(), systest.WithArbitratorValidation()),
+func init() {
+	systest.Test(testRunBlockValidatorSimple, systest.WithL1(), systest.WithValidation(), systest.MatrixValidator(systest.ValidatorJIT, systest.ValidatorArbitrator))
 	systest.Test(testRunBlockValidatorSimple, systest.Named("BlockValidatorSimpleChainTip"), systest.WithL1(), systest.WithValidation(),
-		systest.WithChainTipBlockRecorder(), systest.WithStateScheme(systest.StateSchemeHash)),
-	systest.Test(testRunStakingValidation, systest.WithStakingValidation()),
-	systest.Test(testRunFollowerValidates, systest.WithMultiNode(systest.FollowerValidates())),
+		systest.WithChainTipBlockRecorder(), systest.WithStateScheme(systest.StateSchemeHash))
+	systest.Test(testRunStakingValidation, systest.WithStakingValidation())
+	systest.Test(testRunFollowerValidates, systest.WithMultiNode(systest.FollowerValidates()))
 }
 
 func testRunFollowerValidates(env *systest.Env) {

@@ -10,16 +10,17 @@ use alloy_evm::{
 };
 use alloy_primitives::{Address, B256, Bytes, Signature, TxKind, U256};
 use arb_alloy_consensus::tx::{ArbDepositTx, ArbSubmitRetryableTx};
-use arb_evm::config::ArbEvmConfig;
+use arb_evm::{TryCommitTransaction, config::ArbEvmConfig};
 use arb_executor_tests::helpers::{
     ExecutorScaffold, ONE_ETH, ONE_GWEI, RECIPIENT, alice, alice_key, balance_of, bob, bob_key,
-    charlie, charlie_key, deploy_contract, fund_account, nonce_of, recover, sign_legacy,
+    charlie, charlie_key, deploy_contract, fund_account, nonce_of, recover,
+    set_per_block_gas_limit, sign_legacy,
 };
 use arb_primitives::{ArbTransactionSigned, TX_MIN_GAS, signed_tx::ArbTypedTransaction};
-use arb_test_utils::{ArbosHarness, EmptyDb};
+use arb_test_utils::ArbosHarness;
 use reth_chainspec::ChainSpec;
 use reth_evm::{ConfigureEvm, EvmEnv};
-use revm::{database::State, primitives::hardfork::SpecId};
+use revm::primitives::hardfork::SpecId;
 
 fn run_multi_tx_block(
     harness: &mut ArbosHarness,
@@ -52,6 +53,7 @@ fn run_multi_tx_block(
         parent_beacon_block_root: None,
         ommers: &[],
         withdrawals: None,
+        slot_number: None,
         extra_data: vec![0u8; 32].into(),
     };
 
@@ -66,7 +68,7 @@ fn run_multi_tx_block(
         match executor.execute_transaction_without_commit(recovered) {
             Ok(result) => {
                 let success = result.result.result.is_success();
-                executor.commit_transaction(result).expect("commit");
+                executor.try_commit_transaction(result).expect("commit");
                 results.push(success);
             }
             Err(_) => results.push(false),
@@ -330,18 +332,6 @@ fn balance_drains_correctly_when_value_plus_gas_exceeds_balance_mid_block() {
     assert!(final_recipient <= send * U256::from(2u64));
 }
 
-fn set_per_block_gas_limit(state: &mut State<EmptyDb>, limit: u64) {
-    let arb_state =
-        arbos::arbos_state::ArbosState::open(state, arbos::burn::SystemBurner::new(None, false))
-            .expect("open arbos state");
-    // SAFETY: re-borrow the backing state to write the gas limit.
-    let backend = unsafe { arb_state.backing_storage.state_mut() };
-    arb_state
-        .l2_pricing_state
-        .set_max_per_block_gas_limit(backend, limit)
-        .expect("set per-block gas limit");
-}
-
 #[test]
 fn block_gas_budget_exhaustion_rejects_deposits_and_submit_retryables_too() {
     // A budget that fits exactly two TX_GAS transfers.
@@ -362,6 +352,7 @@ fn block_gas_budget_exhaustion_rejects_deposits_and_submit_retryables_too() {
         parent_beacon_block_root: None,
         ommers: &[],
         withdrawals: None,
+        slot_number: None,
         extra_data: vec![0u8; 32].into(),
     };
     let mut executor = cfg
@@ -388,7 +379,7 @@ fn block_gas_budget_exhaustion_rejects_deposits_and_submit_retryables_too() {
             .execute_transaction_without_commit(recover(transfer(nonce)))
             .expect("transfer within budget must execute");
         assert!(result.result.result.is_success());
-        executor.commit_transaction(result).expect("commit");
+        executor.try_commit_transaction(result).expect("commit");
     }
     let err = executor
         .execute_transaction_without_commit(recover(transfer(2)))

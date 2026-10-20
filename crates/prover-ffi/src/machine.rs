@@ -283,19 +283,19 @@ pub unsafe extern "C" fn arbitrator_set_global_state(mach: *mut Machine, gs: Glo
     }
 }
 
-/// Sets the target parent-chain block hash served by `wavm_get_end_parent_chain_block_hash`.
+/// Sets the target parent-chain block hash served by `wavm_get_target_parent_chain_block_hash`.
 ///
 /// # Safety
 /// `mach` must point to a valid, non-null `Machine`. `block_hash` must point to a readable,
 /// 32-byte-aligned `Bytes32`; the callee dereferences and copies it. Passing a null or unaligned
 /// `block_hash` is undefined behavior.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn arbitrator_set_end_parent_chain_block_hash(
+pub unsafe extern "C" fn arbitrator_set_target_parent_chain_block_hash(
     mach: *mut Machine,
     block_hash: *const Bytes32,
 ) {
     unsafe {
-        (*mach).set_parent_chain_input(ParentChainInput::TargetBlockHash, *block_hash);
+        (*mach).set_parent_chain_input(ParentChainInput::TargetParentChainBlockHash, *block_hash);
     }
 }
 

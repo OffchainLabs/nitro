@@ -4,6 +4,7 @@
 package systest
 
 import (
+	"log/slog"
 	"math/big"
 	"testing"
 	"time"
@@ -29,6 +30,7 @@ func TestDoublePinPanics(t *testing.T) {
 		{"WithDBEngine twice", []TestOption{WithDBEngine(DBEnginePebble), WithDBEngine(DBEngineLevelDB)}, "WithDBEngine applied twice"},
 		{"Named twice", []TestOption{Named("A"), Named("B")}, "Named applied twice"},
 		{"WithExclusive twice", []TestOption{WithExclusive(), WithExclusive()}, "WithExclusive applied twice"},
+		{"WithLogCapture twice", []TestOption{WithLogCapture(slog.LevelInfo), WithLogCapture(slog.LevelInfo)}, "WithLogCapture applied twice"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -126,6 +128,19 @@ func TestWithExclusiveReachesSpec(t *testing.T) {
 	}
 }
 
+func TestWithLogCaptureImpliesExclusive(t *testing.T) {
+	for _, opts := range [][]TestOption{{WithLogCapture(slog.LevelWarn)}, {WithLogCapture(slog.LevelWarn), WithExclusive()}} {
+		b := newBuilder()
+		for _, o := range opts {
+			o(b)
+		}
+		spec := b.freeze("")
+		if spec.LogCapture.IsNone() || spec.LogCapture.Unwrap() != slog.LevelWarn || !spec.Exclusive {
+			t.Errorf("%d options: LogCapture=%v (set %v) Exclusive=%v, want WARN and true", len(opts), spec.LogCapture.UnwrapOr(0), spec.LogCapture.IsSome(), spec.Exclusive)
+		}
+	}
+}
+
 func TestSkipOnRace(t *testing.T) {
 	b := newBuilder()
 	SkipOnRace()(b)
@@ -147,6 +162,7 @@ func TestOptionsCarryToSpec(t *testing.T) {
 	WithoutChainOwner()(b)
 	WithRPCEndpoints()(b)
 	WithAddressFilter()(b)
+	WithL1HTTP()(b)
 	spec := b.freeze("")
 	if spec.arbOSInit == nil || !spec.arbOSInit.TransactionFilteringEnabled {
 		t.Fatalf("Spec.arbOSInit = %+v, want WithArbOSInit's value", spec.arbOSInit)
@@ -159,6 +175,9 @@ func TestOptionsCarryToSpec(t *testing.T) {
 	}
 	if !spec.AddressFilter {
 		t.Fatal("WithAddressFilter did not set Spec.AddressFilter")
+	}
+	if !spec.l1HTTP {
+		t.Fatal("WithL1HTTP did not set Spec.l1HTTP")
 	}
 }
 
@@ -347,6 +366,7 @@ func TestParentChainOptionsPanicWithoutOne(t *testing.T) {
 	}{
 		{"RequireL1Fork on L2-only", []TestOption{RequireL1Fork(forks.Amsterdam)}, "RequireL1Fork requires a parent chain"},
 		{"WithL1GenesisOverrides on L2-only", []TestOption{overrides}, "WithL1GenesisOverrides requires a parent chain"},
+		{"WithL1HTTP on L2-only", []TestOption{WithL1HTTP()}, "WithL1HTTP requires a parent chain"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -380,6 +400,77 @@ func TestRequireL1ForkSkipsOtherPresets(t *testing.T) {
 			if got, optedOut := b.shouldSkip(scheduleParams{AllCategories: true}); (got != "") != c.wantSkip || optedOut {
 				t.Fatalf("shouldSkip = %q, opted out %v, want a skip: %v, not opted out", got, optedOut, c.wantSkip)
 			}
+		})
+	}
+}
+
+func TestWithL3WeighsEachL3Node(t *testing.T) {
+	cases := []struct {
+		name string
+		opts []TestOption
+		want weight
+	}{
+		{"L1L2 and L3", []TestOption{WithL1(), WithL3()}, weightHeavy},
+		{"L1L2, L3, and an L3 follower", []TestOption{WithL1(), WithL3(), WithL3Follower()}, weightMax},
+		{"multi-node and L3", []TestOption{WithMultiNode(), WithL3()}, weightMax},
+		{"L3 and two L3 followers", []TestOption{WithL1(), WithL3(), WithL3Follower(), WithL3Follower()}, weightMax},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			b := newBuilder()
+			for _, o := range c.opts {
+				o(b)
+			}
+			if got := b.weight(); got != c.want {
+				t.Fatalf("weight = %d, want %d", got, c.want)
+			}
+		})
+	}
+}
+
+func TestWithL3FollowerReachesOverrides(t *testing.T) {
+	b := newBuilder()
+	b.name = "X"
+	WithL1()(b)
+	WithL3()(b)
+	WithL3Follower(FollowerNodeConfig(func(*arbnode.Config, *Env) {}))(b)
+	out := expandMatrix(b, scheduleParams{})
+	if len(out) != 1 {
+		t.Fatalf("got %d cells, want 1", len(out))
+	}
+	if !out[0].Spec.L3 {
+		t.Fatal("WithL3 must reach Spec.L3")
+	}
+	if fs := out[0].overrides.L3Followers; len(fs) != 1 || len(fs[0].node) != 1 {
+		t.Fatalf("L3 followers not carried: %+v", fs)
+	}
+	if len(out[0].overrides.Followers) != 0 {
+		t.Fatal("an L3 follower must not become an L2 follower")
+	}
+}
+
+func TestWithL3Panics(t *testing.T) {
+	cases := []struct {
+		name string
+		opts []TestOption
+		want string
+	}{
+		{"WithL3 twice", []TestOption{WithL1(), WithL3(), WithL3()}, "WithL3 applied twice"},
+		{"no parent chain", []TestOption{WithL3()}, "WithL3 requires WithL1, WithMultiNode, or WithStakingValidation"},
+		{"follower without WithL3", []TestOption{WithL1(), WithL3Follower()}, "WithL3Follower requires WithL3"},
+		{"validating L3 follower", []TestOption{WithL1(), WithL3(), WithL3Follower(FollowerValidates())}, "WithL3Follower takes only"},
+		{"sequencing L3 follower", []TestOption{WithL1(), WithL3(), WithL3Follower(FollowerSequences())}, "WithL3Follower takes only"},
+		{"execution-client-only L3 follower", []TestOption{WithL1(), WithL3(), WithL3Follower(FollowerExecutionClientOnly())}, "WithL3Follower takes only"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			mustPanic(t, c.want, func() {
+				b := newBuilder()
+				for _, o := range c.opts {
+					o(b)
+				}
+				b.validate()
+			})
 		})
 	}
 }

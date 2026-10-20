@@ -59,7 +59,7 @@ func TestValidateGenesisAssertion(t *gotesting.T) {
 	ctx, cancelCtx := context.WithCancel(context.Background())
 	defer cancelCtx()
 	var transferGas = util.NormalizeL2GasForL1GasInitial(800_000, params.GWei) // include room for aggregator L1 costs
-	l2chainConfig := chaininfo.ArbitrumDevTestChainConfig()
+	l2chainConfig := devTestChainConfig()
 	l2info := NewBlockChainTestInfo(
 		t,
 		types.NewArbitrumSigner(types.NewLondonSigner(l2chainConfig.ChainID)), big.NewInt(l2pricing.InitialBaseFeeWei*2),
@@ -211,32 +211,6 @@ func TestGenesisAssertionMigratedChainOnArbitrumParent(t *gotesting.T) {
 	}
 }
 
-// An anchored genesis assertion is indistinguishable from a wrong rollup
-// address by inspection alone, so the rollup has to corroborate that it belongs
-// to this chain before validation is skipped.
-func TestGenesisAssertionMigratedChainWrongRollup(t *gotesting.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	anchor, inboxCount := anchoredGenesisState()
-	builder := NewNodeBuilder(ctx).DefaultConfig(t, true).WithAnchoredGenesisAssertion(anchor, inboxCount)
-	cleanup := builder.Build(t)
-	defer cleanup()
-
-	initDataReader := statetransfer.NewMemoryInitDataReader(&statetransfer.ArbosInitializationInfo{NextBlockNumber: 0})
-	l2BlockChain := builder.L2.ExecNode.Backend.ArbInterface().BlockChain()
-
-	wrongBridge := *builder.addresses
-	wrongBridge.Bridge = common.HexToAddress("0x000000000000000000000000000000000000dEaD")
-	err := nitroinit.GetAndValidateGenesisAssertion(ctx, l2BlockChain, initDataReader, &wrongBridge, builder.L1.Client, true)
-	if err == nil {
-		t.Fatal("expected an error when chain info's bridge doesn't match the rollup's")
-	}
-	if !strings.Contains(err.Error(), "reports bridge") {
-		t.Fatalf("expected the error to name the bridge mismatch, got: %v", err)
-	}
-}
-
 // A rollup address pointing at something that isn't an initialized rollup must
 // not be mistaken for a migrated chain and waved through.
 func TestGetAndValidateGenesisAssertion_Uninitialized(t *gotesting.T) {
@@ -326,7 +300,7 @@ func setupL1WithRollupAddresses(
 	}
 	nodeConfig.ParentChainReader.OldHeaderTimeout = time.Minute * 10
 	if chainConfig == nil {
-		chainConfig = chaininfo.ArbitrumDevTestChainConfig()
+		chainConfig = devTestChainConfig()
 	}
 	nodeConfig.BatchPoster.DataPoster.MaxMempoolTransactions = 18
 	// The external harness registers its process cleanup directly on the test.
@@ -555,7 +529,7 @@ func deployContractsOnly(
 		challenge_testing.WithNumBigStepLevels(uint8(3)),       // TODO: Hardcoded.
 		challenge_testing.WithConfirmPeriodBlocks(uint64(120)), // TODO: Hardcoded.
 	)
-	config, err := json.Marshal(chaininfo.ArbitrumDevTestChainConfig())
+	config, err := json.Marshal(devTestChainConfig())
 	Require(t, err)
 	cfg.ChainConfig = string(config)
 

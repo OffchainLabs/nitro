@@ -10,7 +10,7 @@ use alloy_evm::{
 };
 use alloy_primitives::{B256, Signature, U256, address};
 use arb_alloy_consensus::tx::ArbDepositTx;
-use arb_evm::config::ArbEvmConfig;
+use arb_evm::{TryCommitTransaction, config::ArbEvmConfig};
 use arb_executor_tests::helpers::ExecutorScaffold;
 use arb_primitives::{ArbTransactionSigned, signed_tx::ArbTypedTransaction};
 use reth_chainspec::ChainSpec;
@@ -60,6 +60,7 @@ fn arbitrum_deposit_persists_fresh_recipient_to_bundle() {
         parent_beacon_block_root: None,
         ommers: &[],
         withdrawals: None,
+        slot_number: None,
         extra_data: vec![0u8; 32].into(),
     };
     let mut executor = cfg
@@ -84,7 +85,7 @@ fn arbitrum_deposit_persists_fresh_recipient_to_bundle() {
     let result = executor
         .execute_transaction_without_commit(recovered)
         .expect("execute");
-    let _ = executor.commit_transaction(result).expect("commit");
+    let _ = executor.try_commit_transaction(result).expect("commit");
     let _ = executor.finish().expect("finish");
 
     let state = s.harness.state();

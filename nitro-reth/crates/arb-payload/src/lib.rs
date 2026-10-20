@@ -56,6 +56,10 @@ impl PayloadAttributesTrait for ArbPayloadAttributes {
         self.inner.parent_beacon_block_root
     }
 
+    fn slot_number(&self) -> Option<u64> {
+        self.inner.slot_number
+    }
+
     fn payload_id(&self, parent_hash: &B256) -> PayloadId {
         arb_payload_id(parent_hash, self)
     }

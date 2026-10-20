@@ -18,10 +18,10 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-var retryableTests = []systest.Scenario{
+func init() {
 	// Pinned below ArbOS 30: only there does a zero-value transfer from a
 	// destructed account re-create it as a zombie.
-	systest.Test(testRunRetryableFailingRedeemsSameBlock, systest.WithL1(), systest.WithArbOS(params.ArbosVersion_20)),
+	systest.Test(testRunRetryableFailingRedeemsSameBlock, systest.WithL1(), systest.WithArbOS(params.ArbosVersion_20))
 }
 
 // A zombie count recorded for an address in one transaction must not influence
@@ -90,7 +90,8 @@ func testRunRetryableFailingRedeemsSameBlock(env *systest.Env) {
 	_, err = arbRetryableTx.GetTimeout(&bind.CallOpts{Context: env.Ctx}, ticketId)
 	env.Require(err, "ticket must survive failed redeems")
 
-	statedb, err := env.L2.ExecNode.ArbInterface.BlockChain().StateAt(env.L2.HeaderByNumber(blockNumber))
+	header := env.L2.HeaderByNumber(blockNumber)
+	statedb, err := env.L2.ExecNode.ArbInterface.BlockChain().StateAt(header.Root, header.Number, header.Time)
 	env.Require(err, "StateAt")
 	escrow := retryables.RetryableEscrowAddress(ticketId)
 	env.True(!statedb.Exist(escrow), "escrow account %v must be deleted after the last failed retry in the block", escrow)

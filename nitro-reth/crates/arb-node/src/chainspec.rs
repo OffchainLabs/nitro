@@ -180,8 +180,6 @@ pub(crate) fn ensure_chain_config_compatible(
 
     let existing_ubt = extra_fork_time(existing, "ubtTime")?;
     let new_ubt = extra_fork_time(new, "ubtTime")?;
-    let existing_amsterdam = extra_fork_time(existing, "amsterdamTime")?;
-    let new_amsterdam = extra_fork_time(new, "amsterdamTime")?;
     let existing_bogota = extra_fork_time(existing, "bogotaTime")?;
     let new_bogota = extra_fork_time(new, "bogotaTime")?;
     for (name, existing_fork, new_fork) in [
@@ -195,7 +193,7 @@ pub(crate) fn ensure_chain_config_compatible(
         ("BPO3", existing.bpo3_time, new.bpo3_time),
         ("BPO4", existing.bpo4_time, new.bpo4_time),
         ("BPO5", existing.bpo5_time, new.bpo5_time),
-        ("Amsterdam", existing_amsterdam, new_amsterdam),
+        ("Amsterdam", existing.amsterdam_time, new.amsterdam_time),
         ("Bogota", existing_bogota, new_bogota),
     ] {
         ensure_fork_compatible(name, existing_fork, new_fork, head_timestamp)?;
@@ -277,6 +275,19 @@ impl ArbChainSpec {
         matches!(self.inner, ArbChainSpecInner::Pending { .. })
     }
 
+    /// The first Nitro block, which carries message index zero.
+    pub fn nitro_genesis_block_number(&self) -> u64 {
+        self.arbitrum.genesis_block_num
+    }
+
+    pub(crate) fn arbitrum_config(&self) -> &ArbitrumChainConfig {
+        &self.arbitrum
+    }
+
+    pub fn classic_tip_or_nitro_genesis_block_number(&self) -> u64 {
+        self.arbitrum.genesis_block_num.saturating_sub(1)
+    }
+
     pub(crate) fn chain_config(&self) -> &ChainConfig {
         match &self.inner {
             ArbChainSpecInner::Resolved(chain_spec) => &chain_spec.genesis.config,
@@ -305,6 +316,8 @@ impl ArbChainSpec {
         let arbitrum = ArbitrumChainConfig::from_chain_config(&chain_config)?;
         let mut chain_spec = ChainSpec::from_genesis(Genesis {
             config: chain_config,
+            number: Some(genesis_header.number),
+            timestamp: genesis_header.timestamp,
             ..Default::default()
         });
         chain_spec.genesis_header = genesis_header;
@@ -825,7 +838,7 @@ mod tests {
     }
 
     #[test]
-    fn flattened_future_fork_changes_are_compatible_until_activation() {
+    fn parsed_future_fork_changes_are_compatible_until_activation() {
         let existing =
             ArbChainSpecParser::parse(&embedded_chain_info().to_string()).expect("chain-info");
 
@@ -834,10 +847,9 @@ mod tests {
             ("amsterdamTime", "Amsterdam"),
             ("bogotaTime", "Bogota"),
         ] {
-            let mut new = existing.chain_config().clone();
-            new.extra_fields
-                .insert_value(field.to_owned(), 100u64)
-                .expect("insert future fork");
+            let mut json = serde_json::to_value(existing.chain_config()).expect("serialize");
+            json[field] = 100u64.into();
+            let new: ChainConfig = serde_json::from_value(json).expect("parse chain config");
 
             ensure_chain_config_compatible(existing.chain_config(), &new, 0, 99)
                 .expect("future fork change");

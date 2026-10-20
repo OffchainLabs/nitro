@@ -22,15 +22,16 @@ func TestDisableArbOwnerEthCall(t *testing.T) {
 
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, false).DontParalellise()
 	builder.execConfig.DisableArbOwnerEthCall = true
-	cleanup := builder.Build(t)
 	// The DisableArbOwnerEthCall flag is set on the global OwnerPrecompile singleton,
 	// so it persists across tests running in the same process. We must:
 	// 1. Not run in parallel (DontParalellise above) to avoid affecting concurrent tests
-	// 2. Reset the flag on cleanup to avoid affecting subsequent tests
-	defer func() {
+	// 2. Reset the flag even when Build fails, since Build is what sets it, to avoid
+	//    affecting subsequent tests
+	t.Cleanup(func() {
 		gethhook.GetOwnerPrecompile().SetDisableEthCall(false)
-		cleanup()
-	}()
+	})
+	cleanup := builder.Build(t)
+	defer cleanup()
 
 	arbOwnerABI, err := precompilesgen.ArbOwnerMetaData.GetAbi()
 	Require(t, err)

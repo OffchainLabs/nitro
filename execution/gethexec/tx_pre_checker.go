@@ -234,7 +234,7 @@ func checkConditionalOptions(bc *core.BlockChain, header *types.Header, l1BlockN
 		blocksTraversed++
 	}
 	if !headerreader.HeadersEqual(oldHeader, header) {
-		secondOldStatedb, err := bc.StateAt(oldHeader)
+		secondOldStatedb, err := bc.StateAt(oldHeader.Root, oldHeader.Number, oldHeader.Time)
 		if err != nil {
 			return fmt.Errorf("failed to get old state: %w", err)
 		}
@@ -265,7 +265,7 @@ func (c *TxPreChecker) PublishTransactionWithReceipt(ctx context.Context, tx *ty
 
 func (c *TxPreChecker) precheck(ctx context.Context, tx *types.Transaction, options *arbitrum_types.ConditionalOptions) error {
 	block := c.bc.CurrentBlock()
-	statedb, err := c.bc.StateAt(block)
+	statedb, err := c.bc.StateAt(block.Root, block.Number, block.Time)
 	if err != nil {
 		return err
 	}
@@ -295,7 +295,7 @@ func (c *TxPreChecker) PublishExpressLaneTransaction(ctx context.Context, msg *t
 	}
 
 	block := c.bc.CurrentBlock()
-	statedb, err := c.bc.StateAt(block)
+	statedb, err := c.bc.StateAt(block.Root, block.Number, block.Time)
 	if err != nil {
 		return err
 	}
@@ -333,7 +333,7 @@ func (c *TxPreChecker) PublishExpressLaneTransaction(ctx context.Context, msg *t
 
 func (c *TxPreChecker) PublishAuctionResolutionTransaction(ctx context.Context, tx *types.Transaction) error {
 	block := c.bc.CurrentBlock()
-	statedb, err := c.bc.StateAt(block)
+	statedb, err := c.bc.StateAt(block.Root, block.Number, block.Time)
 	if err != nil {
 		return err
 	}
@@ -359,7 +359,7 @@ func (c *TxPreChecker) checkFilteredAddresses(ctx context.Context, tx *types.Tra
 	if c.txFilterer == nil || c.backend == nil || c.config().Strictness < TxPreCheckerStrictnessAlwaysCompatible {
 		return nil
 	}
-	statedb, err := c.bc.StateAt(header)
+	statedb, err := c.bc.StateAt(header.Root, header.Number, header.Time)
 	if err != nil {
 		return err
 	}
