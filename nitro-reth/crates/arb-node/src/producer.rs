@@ -95,8 +95,9 @@ use crate::{
     persistence::{FlushResult, start_unwind},
     progress::ProgressCounters,
     state_root::{
-        StateRootStrategy, StreamingStateRoot, StreamingStateRootMetrics, anchored_overlay,
+        StateRootStrategy, StreamingStateRoot, StreamingStateRootMetrics,
         compute_parallel_state_root, compute_serial_state_root,
+        lazy_overlay_reusing_shared_overlay,
     },
 };
 
@@ -843,7 +844,11 @@ where
         let parent_header = self.parent_header(head_block_number)?;
         let streaming_state_root = if self.state_root_strategy == StateRootStrategy::Streaming {
             let anchor_hash = self.flush.anchor_hash();
-            let overlay = anchored_overlay(anchor_hash, Arc::clone(&*self.trie_overlay.lock()));
+            let overlay = lazy_overlay_reusing_shared_overlay(
+                anchor_hash,
+                self.in_memory_blocks(),
+                Arc::clone(&*self.trie_overlay.lock()),
+            )?;
             let streaming = StreamingStateRoot::spawn(
                 overlay,
                 anchor_hash,

@@ -10,13 +10,16 @@ use std::{
     time::Instant,
 };
 
+use alloy_consensus::BlockHeader;
 use alloy_evm::block::{OnStateHook, StateChangeSource};
 use alloy_primitives::{B256, keccak256};
 use arb_evm::block_producer::BlockProducerError;
 use arb_primitives::ArbPrimitives;
 use eyre::eyre;
 use parking_lot::Mutex;
-use reth_chain_state::{AnchoredTrieInput, ComputedTrieData, DeferredTrieData, LazyOverlay};
+use reth_chain_state::{
+    AnchoredTrieInput, ComputedTrieData, DeferredTrieData, ExecutedBlock, LazyOverlay,
+};
 use reth_engine_tree::tree::{PayloadProcessor, TreeConfig, precompile_cache::PrecompileCacheMap};
 use reth_evm::ConfigureEvm;
 use reth_metrics::{
@@ -24,8 +27,11 @@ use reth_metrics::{
     metrics::{self, Counter, Histogram},
 };
 use reth_provider::{
-    DatabaseProviderROFactory, ProviderFactory,
-    providers::{OverlayStateProviderFactory, ProviderNodeTypes},
+    DBProvider, DatabaseProviderFactory, DatabaseProviderROFactory, ProviderFactory,
+    ProviderResult, StorageSettingsCache,
+    providers::{
+        OverlayBuilder, OverlayStateProvider, OverlayStateProviderFactory, ProviderNodeTypes,
+    },
 };
 use reth_storage_api::StateProvider;
 use reth_tasks::TaskExecutor;
@@ -57,8 +63,9 @@ type StateRootFn = Box<
         + Sync,
 >;
 
-type StreamingStateRootFn =
-    Box<dyn Fn(LazyOverlay, B256, B256, bool) -> StateRootHandle + Send + Sync>;
+type StreamingStateRootFn = Box<
+    dyn Fn(Option<LazyOverlay<ArbPrimitives>>, B256, B256, bool) -> StateRootHandle + Send + Sync,
+>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StateRootStrategy {
@@ -98,12 +105,8 @@ impl StateRootComputers {
         Evm: ConfigureEvm<Primitives = ArbPrimitives> + 'static,
     {
         let computers = Self {
-            parallel: Self::parallel(
-                provider_factory.clone(),
-                changeset_cache.clone(),
-                runtime.clone(),
-            ),
-            serial: Self::serial(provider_factory.clone(), changeset_cache.clone()),
+            parallel: Self::parallel(provider_factory.clone(), runtime.clone()),
+            serial: Self::serial(provider_factory.clone()),
             streaming: Self::streaming(
                 provider_factory,
                 changeset_cache,
@@ -119,28 +122,26 @@ impl StateRootComputers {
 
     fn parallel<N: ProviderNodeTypes>(
         provider_factory: ProviderFactory<N>,
-        changeset_cache: ChangesetCache,
         runtime: TaskExecutor,
     ) -> StateRootFn {
         Box::new(move |overlay, prefix_sets| {
-            let factory =
-                OverlayStateProviderFactory::new(provider_factory.clone(), changeset_cache.clone())
-                    .with_lazy_overlay(Some(anchored_overlay(B256::ZERO, overlay)));
+            let factory = DbTipOverlayFactory {
+                factory: provider_factory.clone(),
+                overlay,
+            };
             ParallelStateRoot::new(factory, prefix_sets, runtime.clone())
                 .incremental_root_with_updates()
                 .map_err(LauncherError::from)
         })
     }
 
-    fn serial<N: ProviderNodeTypes>(
-        provider_factory: ProviderFactory<N>,
-        changeset_cache: ChangesetCache,
-    ) -> StateRootFn {
+    fn serial<N: ProviderNodeTypes>(provider_factory: ProviderFactory<N>) -> StateRootFn {
         Box::new(move |overlay, prefix_sets| {
-            let provider =
-                OverlayStateProviderFactory::new(provider_factory.clone(), changeset_cache.clone())
-                    .with_lazy_overlay(Some(anchored_overlay(B256::ZERO, overlay)))
-                    .database_provider_ro()?;
+            let provider = DbTipOverlayFactory {
+                factory: provider_factory.clone(),
+                overlay,
+            }
+            .database_provider_ro()?;
             StateRoot::new(&provider, &provider)
                 .with_prefix_sets(prefix_sets)
                 .root_with_updates()
@@ -165,10 +166,9 @@ impl StateRootComputers {
             move |overlay, anchor_hash, parent_state_root, halve_workers| {
                 let factory = OverlayStateProviderFactory::new(
                     provider_factory.clone(),
-                    changeset_cache.clone(),
-                )
-                .with_block_hash(Some(anchor_hash))
-                .with_lazy_overlay(Some(overlay));
+                    OverlayBuilder::new(anchor_hash, changeset_cache.clone())
+                        .with_lazy_overlay(overlay),
+                );
                 payload_processor.spawn_state_root(
                     factory,
                     parent_state_root,
@@ -200,16 +200,55 @@ pub fn compute_serial_state_root(
     (StateRootComputers::get()?.serial)(overlay, prefix_sets)
 }
 
-pub(crate) fn anchored_overlay(anchor_hash: B256, overlay: Arc<TrieInputSorted>) -> LazyOverlay {
-    let computed = ComputedTrieData {
-        hashed_state: Arc::clone(&overlay.state),
-        trie_updates: Arc::clone(&overlay.nodes),
+pub(crate) fn lazy_overlay_reusing_shared_overlay(
+    anchor_hash: B256,
+    mut blocks: Vec<ExecutedBlock<ArbPrimitives>>,
+    overlay: Arc<TrieInputSorted>,
+) -> Result<Option<LazyOverlay<ArbPrimitives>>, BlockProducerError> {
+    let Some(tip) = blocks.first_mut() else {
+        return Ok(None);
+    };
+    tip.trie_data = DeferredTrieData::ready(ComputedTrieData {
         anchored_trie_input: Some(AnchoredTrieInput {
             anchor_hash,
             trie_input: overlay,
         }),
-    };
-    LazyOverlay::new(anchor_hash, vec![DeferredTrieData::ready(computed)])
+        ..tip.trie_data()
+    });
+    let anchor_child_index = blocks
+        .iter()
+        .position(|block| block.recovered_block().parent_hash() == anchor_hash)
+        .ok_or_else(|| {
+            BlockProducerError::StateAccess(format!(
+                "no in-memory block builds on persisted anchor {anchor_hash}"
+            ))
+        })?;
+    blocks.truncate(anchor_child_index + 1);
+    Ok(Some(LazyOverlay::new(blocks)))
+}
+
+#[derive(Clone)]
+struct DbTipOverlayFactory<F> {
+    factory: F,
+    overlay: Arc<TrieInputSorted>,
+}
+
+impl<F> DatabaseProviderROFactory for DbTipOverlayFactory<F>
+where
+    F: DatabaseProviderFactory<Provider: DBProvider + StorageSettingsCache>,
+{
+    type Provider = OverlayStateProvider<F::Provider>;
+
+    fn database_provider_ro(&self) -> ProviderResult<Self::Provider> {
+        let provider = self.factory.database_provider_ro()?;
+        let is_v2 = provider.cached_storage_settings().is_v2();
+        Ok(OverlayStateProvider::new(
+            provider,
+            Arc::clone(&self.overlay.nodes),
+            Arc::clone(&self.overlay.state),
+            is_v2,
+        ))
+    }
 }
 
 #[derive(Metrics)]
@@ -234,7 +273,7 @@ pub(crate) struct StreamingStateRoot {
 
 impl StreamingStateRoot {
     pub(crate) fn spawn(
-        overlay: LazyOverlay,
+        overlay: Option<LazyOverlay<ArbPrimitives>>,
         anchor_hash: B256,
         parent_state_root: B256,
         transaction_count: usize,
