@@ -8,9 +8,11 @@ use alloy_consensus::{
 };
 use alloy_eips::eip2718::Encodable2718;
 use alloy_primitives::{Address, B256, TxKind, U256, b256};
-use arb_primitives::TX_MIN_GAS;
 use arbos::parse_l2::L2_MESSAGE_KIND_SIGNED_TX;
 use arbos_types::{L1_MESSAGE_TYPE_L2_MESSAGE, L1IncomingMessage};
+
+/// A transfer's own gas limit. Comfortably above the 21_000 intrinsic cost.
+pub const TRANSFER_GAS_LIMIT: u64 = 1_000_000;
 
 /// The key the fixture's sender signs with.
 pub const SENDER_KEY: B256 =
@@ -37,7 +39,7 @@ pub fn signed_transfer(
         chain_id: Some(chain_id),
         nonce,
         gas_price,
-        gas_limit: TX_MIN_GAS,
+        gas_limit: TRANSFER_GAS_LIMIT,
         to: TxKind::Call(to),
         value,
         input: Default::default(),
