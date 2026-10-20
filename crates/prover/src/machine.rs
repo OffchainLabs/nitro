@@ -2873,6 +2873,10 @@ impl Machine {
                     self.status = MachineStatus::Finished;
                     break;
                 }
+                Opcode::HaltAndSetYielded => {
+                    self.status = MachineStatus::Yielded;
+                    break;
+                }
                 Opcode::NewCoThread => {
                     if self.thread_state.is_cothread() {
                         error!("called NewCoThread from cothread")
@@ -3725,6 +3729,40 @@ mod global_state_tests {
         assert_eq!(mach.get_status(), MachineStatus::Errored);
 
         let expected = crypto::keccak_seq(&[b"Machine errored:", global_state.hash().as_ref()]);
+        assert_eq!(mach.hash(), expected);
+    }
+
+    #[test]
+    fn halt_and_set_yielded_halts_with_yielded_status() {
+        let wasm = wasmer::wat2wasm(
+            br#"
+        (module
+            (import "env" "wavm_halt_and_set_yielded" (func $yield))
+            (func $entry (call $yield) unreachable)
+            (start $entry)
+        )"#,
+        )
+        .unwrap();
+        let bin = binary::parse(&wasm, Path::new("")).unwrap();
+        let mut mach = Machine::from_binaries(
+            &[],
+            bin,
+            false,
+            true,
+            false,
+            false,
+            sample_global_state(),
+            Default::default(),
+            get_empty_preimage_resolver(),
+            None,
+            0,
+        )
+        .unwrap();
+        mach.step_n(1_000).unwrap();
+
+        assert_eq!(mach.get_status(), MachineStatus::Yielded);
+        let expected =
+            crypto::keccak_seq(&[b"Machine yielded:", sample_global_state().hash().as_ref()]);
         assert_eq!(mach.hash(), expected);
     }
 

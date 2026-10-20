@@ -201,6 +201,8 @@ pub enum Opcode {
     UnlinkModule,
     /// Stop exexcuting the machine and move to the finished status
     HaltAndSetFinished,
+    /// Stop executing the machine and move to the yielded status
+    HaltAndSetYielded,
     /// create cothread (cannot be called from cothread)
     NewCoThread,
     /// pop cothread (cannot be called from cothread)
@@ -326,6 +328,7 @@ impl Opcode {
             Opcode::PopCoThread => 0x8031,
             Opcode::SwitchThread => 0x8032,
             Opcode::GetParentChainInput => 0x8033,
+            Opcode::HaltAndSetYielded => 0x8034,
         }
     }
 
@@ -560,6 +563,7 @@ impl Opcode {
             0x8031 => Opcode::PopCoThread,
             0x8032 => Opcode::SwitchThread,
             0x8033 => Opcode::GetParentChainInput,
+            0x8034 => Opcode::HaltAndSetYielded,
 
             other => bail!("wavm decode: unknown opcode repr 0x{other:04X}"),
         })
