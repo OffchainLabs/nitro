@@ -25,6 +25,8 @@ func TestExecutionClientOnly(t *testing.T) { systest.RunScenarios(t, executionCl
 
 func TestForwarder(t *testing.T) { systest.RunScenarios(t, forwarderTests) }
 
+func TestForwardSync(t *testing.T) { systest.RunScenarios(t, forwardSyncTests) }
+
 func TestBlockPace(t *testing.T) { systest.RunScenarios(t, blockPaceTests) }
 
 func TestMaintenance(t *testing.T) { systest.RunScenarios(t, maintenanceTests) }
