@@ -1067,6 +1067,7 @@ pub enum MachineStatus {
     Finished,
     Errored,
     TooFar,
+    Yielded,
 }
 
 impl Display for MachineStatus {
@@ -1076,6 +1077,7 @@ impl Display for MachineStatus {
             Self::Finished => write!(f, "finished"),
             Self::Errored => write!(f, "errored"),
             Self::TooFar => write!(f, "too far"),
+            Self::Yielded => write!(f, "yielded"),
         }
     }
 }
@@ -3142,6 +3144,9 @@ impl Machine {
                 crypto::keccak_seq(&[b"Machine errored:", self.global_state.hash().as_ref()])
             }
             MachineStatus::TooFar => crypto::keccak_seq(&[b"Machine too far:"]),
+            MachineStatus::Yielded => {
+                crypto::keccak_seq(&[b"Machine yielded:", self.global_state.hash().as_ref()])
+            }
         }
     }
 
@@ -3721,6 +3726,22 @@ mod global_state_tests {
 
         let expected = crypto::keccak_seq(&[b"Machine errored:", global_state.hash().as_ref()]);
         assert_eq!(mach.hash(), expected);
+    }
+
+    #[test]
+    fn machine_hash_of_halted_statuses_matches_contract_hash() {
+        // keccak256(abi.encodePacked(prefix, globalStateHash)), as in Machine.sol.
+        let mut mach = Machine::new_finished(sample_global_state());
+        let finished: Bytes32 = "f92009cec991c3c962370fd4d2ef31605c6b89c18e4c68898abb0382bdb27ca4"
+            .parse()
+            .unwrap();
+        assert_eq!(mach.hash(), finished);
+
+        mach.status = MachineStatus::Yielded;
+        let yielded: Bytes32 = "8c4b24d0321cdd25e4ad2fecd2fa3e5267f0dbdf10dae9531131f9824619b830"
+            .parse()
+            .unwrap();
+        assert_eq!(mach.hash(), yielded);
     }
 
     // --- Helpers ---
