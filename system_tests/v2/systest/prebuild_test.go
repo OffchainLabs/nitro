@@ -13,7 +13,6 @@ import (
 	"github.com/offchainlabs/nitro/execution/gethexec"
 )
 
-// stubBuild records the build and the overrides it got.
 func stubBuild(order *[]string, got *overrides) buildFunc {
 	return func(_ context.Context, _ *Env, ov overrides) func() {
 		*order = append(*order, "build")

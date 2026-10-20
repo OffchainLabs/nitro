@@ -91,8 +91,7 @@ type Env struct {
 
 	cleanups    []func()
 	cleanupsRan bool
-	// building is set while the runner builds the nodes. Cleanup then registers on
-	// afterNodes, whose cleanups run once the nodes have stopped.
+	// While building, Cleanup registers fn on afterNodes, which runs it after the nodes stop.
 	building   bool
 	afterNodes *preBuildT
 }
@@ -605,13 +604,17 @@ func suppressedAtShutdown(ctx context.Context, err error) bool {
 		(errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
 }
 
-// Cleanup registers fn to run at teardown, whether the scenario passed or failed,
-// last registered first. One registered while the nodes build, from a follower's
-// config mutator, runs after the nodes stop, because a node may use what fn stops.
-// The Env's assertions and Ctx no longer work by then. One registered once the
-// nodes are up runs after the scenario and its post-hooks return, before teardown
-// cancels Ctx and stops the nodes. Ctx is live then unless a failure or the time
-// limit canceled it. What follows applies to that kind only.
+// Cleanup registers fn to run at teardown, last registered first, whether the
+// scenario passed or failed.
+//
+// A cleanup registered while the nodes build, from a follower's config mutator,
+// runs after the nodes stop, because a node may still use what fn stops. The
+// Env's assertions and Ctx no longer work by then.
+//
+// A cleanup registered once the nodes are up runs after the scenario and its
+// post-hooks return, before teardown cancels Ctx and stops the nodes. Ctx is live
+// then unless a failure or the time limit canceled it. The paragraphs below apply
+// to this kind only.
 //
 // Goroutines from Go and an unwaited Group are still running during cleanup.
 // A goroutine that uses what fn closes has to tolerate the close, because Go

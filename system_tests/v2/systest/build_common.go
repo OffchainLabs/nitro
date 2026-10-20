@@ -481,7 +481,8 @@ func (r *rollbackGuard) run() {
 		r.fn()
 		return
 	}
-	// A leaked rollback marks the env, and teardown abandons it after its cleanups run.
+	// boundedStop marks the env when the rollback leaks. Teardown reads that mark and
+	// abandons the env.
 	r.e.boundedStop(fmt.Sprintf("build rollback for %q", r.e.Spec.Name), r.fn)
 }
 

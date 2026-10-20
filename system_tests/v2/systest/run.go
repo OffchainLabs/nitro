@@ -326,7 +326,7 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 			// Without this case, a node teardown that used the whole bound would read
 			// as a hung server stop in a run with nothing to stop after its nodes.
 			// Running the empty list still ends T.Context(), which a pre-build server may
-			// run on, and makes a Cleanup registered later run at once.
+			// run on. A Cleanup registered later then runs at once.
 			env.afterNodes.runCleanups()
 		case !stop(max(0, nodeBound-time.Since(nodesStart)), env.afterNodes.runCleanups, "its build-time servers are leaked"):
 			// A hung server stop leaks only the server, so the run isn't abandoned.
@@ -338,8 +338,9 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 		}
 	}()
 	defer func() {
-		// A failed build's cleanups all wait for the nodes. A cleanup stage the
-		// build outlived would report leaked nodes.
+		// A failed build has nothing for this stage, because its cleanups all went on
+		// afterNodes. Running the stage after a build that outlived it would report
+		// leaked nodes.
 		if !built {
 			return
 		}

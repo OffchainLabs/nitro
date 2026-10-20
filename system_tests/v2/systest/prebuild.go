@@ -101,7 +101,7 @@ func runPreBuilds(t testing.TB, ctx context.Context, spec Spec, ov overrides) ov
 	return ov
 }
 
-// preBuildT holds the cleanups a run registers before its nodes start, through
+// preBuildT holds the cleanups a run registers before its nodes are up, through
 // PreBuildEnv.T or env.Cleanup, for teardown to run after the nodes stop.
 type preBuildT struct {
 	testing.TB

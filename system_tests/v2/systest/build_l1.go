@@ -65,7 +65,7 @@ func sequencerCredentials(ctx context.Context, parentInfo *arbtest.BlockchainTes
 }
 
 // buildL1L2Node brings up an L1 parent chain, deploys the rollup, and starts a
-// sequencer L2 wired to it, filling e.L1 and e.L2. Returns the cleanup.
+// sequencer L2 wired to it, filling e.L1 and e.L2.
 func buildL1L2Node(t *testing.T, ctx context.Context, e *Env, overrides overrides) func() {
 	t.Helper()
 	spec := e.Spec
