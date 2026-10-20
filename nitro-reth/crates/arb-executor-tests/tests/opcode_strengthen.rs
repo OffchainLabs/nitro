@@ -8,7 +8,7 @@ use alloy_evm::{
     eth::EthBlockExecutionCtx,
 };
 use alloy_primitives::{Address, B256, Bytes, TxKind, U256};
-use arb_evm::config::ArbEvmConfig;
+use arb_evm::{TryCommitTransaction, config::ArbEvmConfig};
 use arb_executor_tests::helpers::{
     CHAIN_ID, ExecutorScaffold, ONE_ETH, ONE_GWEI, alice, alice_key, deploy_contract, fund_account,
     recover, sign_legacy,
@@ -100,7 +100,7 @@ fn execute_call(
         _ => Bytes::new(),
     };
     executor
-        .commit_transaction(result)
+        .try_commit_transaction(result)
         .map_err(|e| format!("commit: {e}"))?;
     let _ = executor.finish().map_err(|e| format!("finish: {e}"))?;
     Ok((success, output))
