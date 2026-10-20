@@ -20,9 +20,9 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-var withdrawalTests = []systest.Scenario{
-	systest.Test(testRunWithdrawalNormalConfirmation, systest.WithStakingValidation()),
-	systest.Test(testRunWithdrawalExecutesL1Calldata, systest.WithStakingValidation()),
+func init() {
+	systest.Test(testRunWithdrawalNormalConfirmation, systest.WithStakingValidation())
+	systest.Test(testRunWithdrawalExecutesL1Calldata, systest.WithStakingValidation())
 }
 
 func testRunWithdrawalNormalConfirmation(env *systest.Env) {

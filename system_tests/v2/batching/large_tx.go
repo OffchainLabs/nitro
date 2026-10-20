@@ -11,9 +11,9 @@ import (
 	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
-var largeTxTests = []systest.Scenario{
+func init() {
 	systest.Test(testRunBatchPosterLargeTx, systest.WithMultiNode(),
-		systest.WithExecConfigOverride(func(c *gethexec.Config) { c.Sequencer.MaxTxDataSize = 110000 })),
+		systest.WithExecConfigOverride(func(c *gethexec.Config) { c.Sequencer.MaxTxDataSize = 110000 }))
 }
 
 func testRunBatchPosterLargeTx(env *systest.Env) {

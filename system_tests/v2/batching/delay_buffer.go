@@ -34,10 +34,10 @@ func delayBufferOptions(threshold uint64) []systest.TestOption {
 	}
 }
 
-var delayBufferTests = []systest.Scenario{
-	systest.Test(testRunBatchPosterDelayBufferEnabled, delayBufferOptions(delayBufferThreshold)...),
-	systest.Test(testRunBatchPosterDelayBufferDisabled, delayBufferOptions(0)...),
-	systest.Test(testRunBatchPosterDelayBufferDontForceNonDelayedMessages, delayBufferOptions(dontForceDelayBufferThreshold)...),
+func init() {
+	systest.Test(testRunBatchPosterDelayBufferEnabled, delayBufferOptions(delayBufferThreshold)...)
+	systest.Test(testRunBatchPosterDelayBufferDisabled, delayBufferOptions(0)...)
+	systest.Test(testRunBatchPosterDelayBufferDontForceNonDelayedMessages, delayBufferOptions(dontForceDelayBufferThreshold)...)
 }
 
 func testRunBatchPosterDelayBufferEnabled(env *systest.Env) {
