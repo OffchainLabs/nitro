@@ -1426,11 +1426,14 @@ name = "arb-replay"
 version = "0.1.5"
 dependencies = [
  "alloy-consensus",
+ "alloy-evm",
  "alloy-primitives",
  "arb-chain-state",
  "arb-chainspec",
  "arb-crypto",
+ "arb-evm",
  "arb-inbox",
+ "arb-primitives",
  "arb-replay-abi",
  "arb-stylus",
  "arb-test-utils",
@@ -1440,6 +1443,10 @@ dependencies = [
  "arbutil",
  "brotli 0.1.0",
  "caller-env",
+ "reth-chainspec",
+ "reth-evm",
+ "reth-primitives-traits",
+ "revm",
  "wasmer",
  "wat",
 ]
