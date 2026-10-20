@@ -16,7 +16,7 @@ use alloy_evm::{
     },
     tx::{FromRecoveredTx, FromTxWithEncoded},
 };
-use alloy_primitives::{Address, B256, Log, TxKind, U256, aliases::I512, keccak256};
+use alloy_primitives::{Address, B256, Bytes, Log, TxKind, U256, aliases::I512, keccak256};
 use arb_chainspec::{
     arbos_version::{
         ARBOS_VERSION_40, ARBOS_VERSION_50, ARBOS_VERSION_60, ARBOS_VERSION_FIX_REDEEM_GAS,
@@ -3310,6 +3310,15 @@ fn tx_floor_data_gas(tx: &impl Transaction) -> u64 {
         .saturating_mul(TX_TOKEN_PER_NONZERO_BYTE)
         .saturating_add(zero);
     TX_MIN_GAS.saturating_add(tokens.saturating_mul(TX_COST_FLOOR_PER_TOKEN))
+}
+
+/// The `extra_data` an executing block carries: the parent's, padded to 32
+/// bytes, then `delayed_messages_read`.
+pub fn encode_extra_fields(parent_extra_data: &[u8], delayed_messages_read: u64) -> Bytes {
+    let mut extra = parent_extra_data.to_vec();
+    extra.resize(32, 0);
+    extra.extend_from_slice(&delayed_messages_read.to_be_bytes());
+    extra.into()
 }
 
 /// Decode delayed_messages_read (bytes 32-39) and L2 block number (bytes 40-47)

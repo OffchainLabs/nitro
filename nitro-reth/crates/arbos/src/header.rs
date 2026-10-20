@@ -2,7 +2,6 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_consensus::{EMPTY_OMMER_ROOT_HASH, Header, TxReceipt, proofs};
 use alloy_primitives::{Address, B64, B256, Bloom, U256, keccak256, logs_bloom};
-use proofs::{calculate_receipt_root, calculate_transaction_root};
 use arb_primitives::{ArbReceipt, signed_tx::ArbTransactionSigned};
 use arb_storage::{
     ARBOS_STATE_ADDRESS,
@@ -12,6 +11,8 @@ use arb_storage::{
         root_slot, subspace_slot,
     },
 };
+use proofs::{calculate_receipt_root, calculate_transaction_root};
+use revm::database::BundleState;
 
 use crate::{
     blockhash::L1_BLOCK_NUMBER_OFFSET,
@@ -239,6 +240,22 @@ fn merkle_root_from_partials<E, F: Fn(Address, B256) -> Result<Option<U256>, E>>
         capacity = capacity.saturating_mul(2);
     }
     Ok(hash_so_far)
+}
+
+/// Reads a slot from `bundle` if the block touched it, and from `fallback`
+/// otherwise — the post-execution view [`derive_arb_header_info`] needs.
+pub fn slot_over_bundle<'a, E>(
+    bundle: &'a BundleState,
+    fallback: impl Fn(Address, B256) -> Result<Option<U256>, E> + 'a,
+) -> impl Fn(Address, B256) -> Result<Option<U256>, E> + 'a {
+    move |address, slot| {
+        if let Some(account) = bundle.state.get(&address)
+            && let Some(written) = account.storage.get(&U256::from_be_bytes(slot.0))
+        {
+            return Ok(Some(written.present_value));
+        }
+        fallback(address, slot)
+    }
 }
 
 /// Derive ArbHeaderInfo from storage reads.

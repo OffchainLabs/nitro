@@ -31,7 +31,7 @@ use arb_evm::{
         BlockProducerError, ProducedBlock, augment_bundle_from_cache, delete_empty_accounts,
         execute_and_commit_tx, filter_unchanged_storage,
     },
-    build::is_block_gas_limit_reached,
+    build::{encode_extra_fields, is_block_gas_limit_reached},
     config::ArbEvmConfig,
 };
 use arb_primitives::{ArbPrimitives, ArbReceipt, signed_tx::ArbTransactionSigned};
@@ -43,7 +43,7 @@ use arbos::{
     header::{
         ArbHeaderInfo, BlockDerivation, ExecutionOutcome, ParentBlock, block_send_root,
         derive_arb_header_info, derive_next_block, finalize_header, provisional_header,
-        read_l2_base_fee,
+        read_l2_base_fee, slot_over_bundle,
     },
     internal_tx::{self, create_internal_tx},
     parse_l2::{ParsedTransaction, parse_incoming_transactions, parsed_tx_to_signed},
@@ -231,13 +231,6 @@ impl BlockContext {
             derived,
             provisional_header,
         })
-    }
-
-    fn execution_extra_data(&self, input: &MessageWithMetadata) -> Bytes {
-        let mut extra_data = self.parent_header.extra_data().to_vec();
-        extra_data.resize(32, 0);
-        extra_data.extend_from_slice(&input.delayed_messages_read.to_be_bytes());
-        extra_data.into()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -853,7 +846,10 @@ where
             ommers: &[],
             withdrawals: None,
             slot_number: None,
-            extra_data: context.execution_extra_data(input),
+            extra_data: encode_extra_fields(
+                context.parent_header.extra_data(),
+                input.delayed_messages_read,
+            ),
         };
         let evm = self
             .evm_config
@@ -1372,15 +1368,9 @@ fn derive_header_info_from_state(
     bundle_state: &BundleState,
     coinbase: Address,
 ) -> Result<Option<ArbHeaderInfo>, BlockProducerError> {
-    let read_slot = |addr: Address, slot: B256| {
-        if let Some(account) = bundle_state.state.get(&addr) {
-            let slot_u256 = U256::from_be_bytes(slot.0);
-            if let Some(storage_slot) = account.storage.get(&slot_u256) {
-                return Ok(Some(storage_slot.present_value));
-            }
-        }
+    let read_slot = slot_over_bundle(bundle_state, |addr, slot| {
         state_provider.storage(addr, slot)
-    };
+    });
 
     derive_arb_header_info(&read_slot, coinbase)
         .map_err(|err| BlockProducerError::Storage(err.to_string()))

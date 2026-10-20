@@ -2,8 +2,7 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Executing the derived block over preimage-backed state.
 
-use core::convert::Infallible;
-use core::fmt::Debug;
+use core::{convert::Infallible, fmt::Debug};
 use std::sync::Arc;
 
 use alloy_consensus::Header;
@@ -14,12 +13,14 @@ use alloy_evm::{
 };
 use alloy_primitives::{Address, B256, U256};
 use arb_chain_state::{BlockStateDb, PreimageResolver};
-use arb_evm::{block_producer::execute_and_commit_tx, config::ArbEvmConfig};
+use arb_evm::{
+    block_producer::execute_and_commit_tx, build::encode_extra_fields, config::ArbEvmConfig,
+};
 use arb_primitives::{ArbReceipt, signed_tx::ArbTransactionSigned};
 use arbos::{
     header::{
         ArbHeaderInfo, BlockDerivation, ExecutionOutcome, block_send_root, derive_arb_header_info,
-        finalize_header,
+        finalize_header, slot_over_bundle,
     },
     internal_tx::{self, create_internal_tx},
     parse_l2::{ParsedTransaction, parse_incoming_transactions, parsed_tx_to_signed},
@@ -81,17 +82,10 @@ pub fn execute_block<R: PreimageResolver + Debug>(
         .build();
 
     // Step 4: The transactions the message carries.
-    let parsed =
-        parse_incoming_transactions(&message.message).expect("the message must parse");
+    let parsed = parse_incoming_transactions(&message.message).expect("the message must parse");
 
     // Step 5: The execution context. `extra_data` is the parent's, padded to 32,
     // then the delayed-message count — the node's `execution_extra_data`.
-    let exec_extra = {
-        let mut data = parent_header.extra_data.to_vec();
-        data.resize(32, 0);
-        data.extend_from_slice(&message.delayed_messages_read.to_be_bytes());
-        data.into()
-    };
     let execution_context = EthBlockExecutionCtx {
         tx_count_hint: Some(parsed.len() + 1),
         parent_hash: provisional.parent_hash,
@@ -99,7 +93,7 @@ pub fn execute_block<R: PreimageResolver + Debug>(
         ommers: &[],
         withdrawals: None,
         slot_number: None,
-        extra_data: exec_extra,
+        extra_data: encode_extra_fields(&parent_header.extra_data, message.delayed_messages_read),
     };
 
     // Step 6: The executor, and the Arbitrum-specific context the node sets by hand.
@@ -187,17 +181,12 @@ fn arb_header_info<R: PreimageResolver>(
     bundle: &BundleState,
     coinbase: Address,
 ) -> Option<ArbHeaderInfo> {
-    let read_slot =
-        |addr: Address, slot: B256| -> Result<Option<U256>, Infallible> {
-            if let Some(account) = bundle.state.get(&addr)
-                && let Some(storage_slot) = account.storage.get(&U256::from_be_bytes(slot.0))
-            {
-                return Ok(Some(storage_slot.present_value));
-            }
-            Ok(Some(db.storage_at(addr, slot).expect(
-                "the host must serve every slot the header info needs",
-            )))
-        };
+    let read_slot = slot_over_bundle(bundle, |addr, slot| {
+        Ok::<_, Infallible>(Some(
+            db.storage_at(addr, slot)
+                .expect("the host must serve every slot the header info needs"),
+        ))
+    });
 
     derive_arb_header_info(&read_slot, coinbase).expect("infallible reads")
 }
