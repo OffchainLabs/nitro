@@ -14,7 +14,10 @@ use {
     arb_replay::programs::{
         EVM_DATA, NEW_PROGRAM_PARAMS, PREPARE_MAX_WASM_SIZE, PROGRAM_PARAMS, SET_RESPONSE_PARAMS,
     },
-    arb_replay::replay::{derive_new_block_header, next_message},
+    arb_replay::{
+        execute::{chain_id, execute_block, l2_base_fee},
+        replay::{derive_new_block_header, next_message},
+    },
     // Wasm-only: natively there is no `wavmio` host to read any of this from.
     arb_wavmio::{HostOracle, WavmioOracle},
 };
@@ -103,7 +106,8 @@ fn stylus_program_lifecycle() {
 /// The actual replay body. Currently, just a fraction of the final work.
 ///
 /// Opens the state of the block provided by the host, reads the next message,
-/// and derives the block header.
+/// derives the block header, and executes the block — everything but the state
+/// root.
 #[cfg(target_family = "wasm")]
 fn replay_block() {
     arb_crypto::install();
@@ -113,7 +117,8 @@ fn replay_block() {
     let last_block_hash = wavmio_oracle.last_block_hash();
     let db = BlockStateDb::open(OracleResolver::new(wavmio_oracle), last_block_hash)
         .expect("the host must serve the block it pinned in register 0");
-    let parent = db.header();
+    let mut db = db;
+    let parent = db.header().clone();
     println!(
         "arb-replay last block: ok (number {}, state root {}, mix hash {})",
         parent.number, parent.state_root, parent.mix_hash,
@@ -122,7 +127,8 @@ fn replay_block() {
     // 2. Read the message to process, and derive the header it implies.
     let delayed_messages_read = u64::from_be_bytes(parent.nonce.0);
     let message = next_message(wavmio_oracle, delayed_messages_read);
-    let (derived, header) = derive_new_block_header(parent, &message);
+    let base_fee = l2_base_fee(&mut db);
+    let (derived, header) = derive_new_block_header(&parent, &message, base_fee);
     println!(
         "arb-replay next block: ok (number {}, timestamp {}, l1 block {}, arbos {}, delayed read {}, beneficiary {}, parent {})",
         derived.number,
@@ -132,5 +138,17 @@ fn replay_block() {
         u64::from_be_bytes(header.nonce.0),
         header.beneficiary,
         header.parent_hash,
+    );
+
+    // 3. Execute it.
+    let chain_id = chain_id(&mut db);
+    let executed = execute_block(db, &parent, header, &derived, &message, chain_id);
+    println!(
+        "arb-replay executed: ok (txs {}, receipts {}, gas used {}, send root {}, receipts root {})",
+        executed.transactions.len(),
+        executed.receipts.len(),
+        executed.gas_used,
+        executed.send_root,
+        executed.header.receipts_root,
     );
 }
