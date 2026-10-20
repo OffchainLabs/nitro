@@ -19,7 +19,6 @@ alloy-primitives = { workspace = true, features = ["std", "rlp"] }
 alloy-rlp = { workspace = true }
 alloy-rpc-types-eth = { workspace = true, optional = true }
 alloy-trie = { workspace = true, features = ["ethereum"] }
-arb-da-provider = { workspace = true }
 arb-wavmio = { workspace = true }
 revm = { workspace = true }
 thiserror = { workspace = true }
