@@ -10,6 +10,7 @@ use alloy_evm::{
 use alloy_primitives::{Address, B256, Bytes, Signature, TxKind, U256, address, keccak256};
 use arb_alloy_consensus::tx::ArbDepositTx;
 use arb_context::{ArbPrecompileCtx, BlockCtx};
+use arb_evm::TryCommitTransaction;
 use arb_executor_tests::helpers::{
     CHAIN_ID, ExecutorScaffold, ONE_ETH, ONE_GWEI, alice, alice_key, recover, sign_legacy,
 };
@@ -58,6 +59,7 @@ fn run_block(
         parent_beacon_block_root: None,
         ommers: &[],
         withdrawals: None,
+        slot_number: None,
         extra_data: vec![0u8; 32].into(),
     };
     let mut executor = cfg
@@ -73,7 +75,7 @@ fn run_block(
             "{:?}",
             result.result.result
         );
-        executor.commit_transaction(result).expect("commit");
+        executor.try_commit_transaction(result).expect("commit");
     }
     inject(executor.inner.evm.db_mut());
     executor.finish().map(|_| ()).map_err(|e| e.to_string())

@@ -104,6 +104,8 @@ fn block_for(l2_block: u64, l1_block: u64, parent_hash: B256) -> Block<ArbTransa
         blob_gas_used: None,
         excess_blob_gas: None,
         requests_hash: None,
+        block_access_list_hash: None,
+        slot_number: None,
     };
     Block {
         header,

@@ -5,9 +5,8 @@
 use std::cell::Cell;
 
 use alloy_primitives::B256;
-use arb_da_provider::{PreimageType, Preimages};
 
-use crate::{PreimageError, PreimageResolver};
+use crate::{PreimageError, PreimageResolver, PreimageType, Preimages};
 
 /// Counts resolutions, so a test can show a read was served from cache.
 pub struct CountingResolver {

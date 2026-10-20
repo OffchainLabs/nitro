@@ -33,8 +33,8 @@ use reth_consensus::FullConsensus;
 use reth_evm::{ConfigureEvm, block::BlockExecutor, execute::BlockExecutionError};
 use reth_primitives_traits::{BlockBody, GotExpected, format_gas_throughput};
 use reth_provider::{
-    BlockNumReader, BlockReader, ChainSpecProvider, DatabaseProviderFactory, HeaderProvider,
-    ReceiptProvider, TransactionVariant,
+    BlockNumReader, BlockReader, ChainSpecProvider, DBProvider, DatabaseProviderFactory,
+    HeaderProvider, ReceiptProvider, TransactionVariant,
 };
 use reth_revm::database::StateProviderDatabase;
 use revm_database::{State, states::bundle_state::BundleRetention};
@@ -156,7 +156,10 @@ impl<C: ChainSpecParser<ChainSpec: EthChainSpec + Hardforks + EthereumHardforks>
                     let chunk_end = (chunk_start + blocks_per_chunk).min(max_block);
 
                     let state_block = chunk_start - 1;
-                    let state_provider = provider_factory
+                    // A chunk can outlive MDBX's read-transaction timeout; the DB is read-only here.
+                    let provider = DatabaseProviderFactory::database_provider_ro(&provider_factory)?
+                        .disable_long_read_transaction_safety();
+                    let state_provider = provider
                         .history_by_block_number(state_block)
                         .wrap_err_with(|| format!("failed to load state at block {state_block}"))?;
                     let mut state = State::builder()

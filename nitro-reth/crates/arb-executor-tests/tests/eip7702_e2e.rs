@@ -13,7 +13,7 @@ use alloy_evm::{
     eth::EthBlockExecutionCtx,
 };
 use alloy_primitives::{Address, B256, Bytes, U256};
-use arb_evm::config::ArbEvmConfig;
+use arb_evm::{TryCommitTransaction, config::ArbEvmConfig};
 use arb_executor_tests::helpers::{
     ONE_ETH, ONE_GWEI, alice, alice_key, bob, bob_key, charlie_key, deploy_contract,
     derive_address, fund_account, set_per_block_gas_limit, set_per_tx_gas_limit,
@@ -75,6 +75,7 @@ fn run_tx_with_coinbase(
         parent_beacon_block_root: None,
         ommers: &[],
         withdrawals: None,
+        slot_number: None,
         extra_data: vec![0u8; 32].into(),
     };
     let mut executor = cfg
@@ -89,9 +90,9 @@ fn run_tx_with_coinbase(
         .execute_transaction_without_commit(recovered)
         .map_err(|e| format!("exec: {e}"))?;
     let success = result.result.result.is_success();
-    let gas_used = result.result.result.gas_used();
+    let gas_used = result.result.result.tx_gas_used();
     executor
-        .commit_transaction(result)
+        .try_commit_transaction(result)
         .map_err(|e| format!("commit: {e}"))?;
     let _ = executor.finish().map_err(|e| format!("finish: {e}"))?;
     Ok((success, gas_used))

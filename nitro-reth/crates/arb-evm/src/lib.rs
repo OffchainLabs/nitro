@@ -9,6 +9,7 @@ extern crate alloc;
 
 pub mod assembler;
 pub mod block_producer;
+pub mod boxed_executor;
 pub mod build;
 pub mod config;
 pub mod context;
@@ -21,7 +22,10 @@ pub mod transaction;
 
 pub use assembler::ArbBlockAssembler;
 pub use block_producer::{BlockProducerError, ProducedBlock};
-pub use build::{ArbBlockExecutor, ArbBlockExecutorFactory, ArbTransactionEnv};
+pub use boxed_executor::ArbBoxedExecutor;
+pub use build::{
+    ArbBlockExecutor, ArbBlockExecutorFactory, ArbTransactionEnv, TryCommitTransaction,
+};
 pub use config::ArbEvmConfig;
 pub use context::{
     ActivatedWasm, ArbBlockExecutionCtx, ArbNextBlockEnvCtx, ArbitrumExtraData,

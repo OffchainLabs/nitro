@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 )
 
 // l1ControlTestTimeout is a hang backstop, not a budget: a devnet boot here
@@ -100,6 +101,26 @@ func TestL1AdvanceTimeFromAheadOfWallClock(t *testing.T) {
 
 	if got := h.HeaderByNumber(nil).Time - before.Time; got < uint64(time.Minute.Seconds()) {
 		t.Fatalf("head advanced %d seconds, want at least %d", got, uint64(time.Minute.Seconds()))
+	}
+}
+
+func TestL1MineInOneBlockSealsOneBlock(t *testing.T) {
+	h := newTestL1(t)
+	want := h.HeaderByNumber(nil).Number.Uint64() + 1
+	txs := []*types.Transaction{
+		h.Info.PrepareTx("User", "User", h.Info.TransferGas, common.Big0, nil),
+		h.Info.PrepareTx("User", "User", h.Info.TransferGas, common.Big0, nil),
+	}
+
+	h.MineInOneBlock(txs...)
+
+	if got := h.HeaderByNumber(nil).Number.Uint64(); got != want {
+		t.Fatalf("head is block %d, want %d", got, want)
+	}
+	for i, tx := range txs {
+		if got := h.EnsureTxSucceeded(tx).BlockNumber.Uint64(); got != want {
+			t.Fatalf("tx %d is in block %d, want %d", i, got, want)
+		}
 	}
 }
 

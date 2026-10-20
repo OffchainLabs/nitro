@@ -86,14 +86,14 @@ fn decode_dynamic_bytes(out: &alloy_primitives::Bytes) -> Vec<u8> {
 
 #[test]
 fn lookup_unregistered_address_reverts() {
-    // gas_check converts PrecompileError::Other to a reverted output at ArbOS >= 11.
+    // gas_check converts a propagated revert to a reverted output at ArbOS >= 11.
     let addr: Address = address!("00000000000000000000000000000000000000bb");
     let run = PrecompileTest::new().arbos_version(30).arbos_state().call(
         arbaddresstable,
         &calldata("lookup(address)", &[word_address(addr)]),
     );
     let out = run.assert_ok();
-    assert!(out.reverted, "lookup of unregistered must revert");
+    assert!(out.is_revert(), "lookup of unregistered must revert");
 }
 
 #[test]
@@ -106,7 +106,7 @@ fn lookup_index_zero_in_empty_table_reverts() {
         ),
     );
     let out = run.assert_ok();
-    assert!(out.reverted, "lookupIndex into empty table must revert");
+    assert!(out.is_revert(), "lookupIndex into empty table must revert");
 }
 
 #[test]
@@ -201,7 +201,7 @@ fn decompress_short_index_returns_registered_address() {
         .call(arbaddresstable, &data.into());
 
     let out = run.assert_ok();
-    assert!(!out.reverted, "decompress short-index must not revert");
+    assert!(!out.is_revert(), "decompress short-index must not revert");
     let (a, n) = decode_address_and_uint(run.output());
     assert_eq!(a, addr);
     assert_eq!(n, U256::from(1));
@@ -228,7 +228,7 @@ fn decompress_raw_21_byte_address_returns_raw() {
         .call(arbaddresstable, &data.into());
 
     let out = run.assert_ok();
-    assert!(!out.reverted, "decompress raw-21 must not revert");
+    assert!(!out.is_revert(), "decompress raw-21 must not revert");
     let (a, n) = decode_address_and_uint(run.output());
     assert_eq!(a, addr);
     assert_eq!(n, U256::from(21));

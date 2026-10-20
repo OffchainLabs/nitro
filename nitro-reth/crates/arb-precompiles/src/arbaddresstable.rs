@@ -8,11 +8,11 @@ use alloy_sol_types::SolInterface;
 use arb_context::ArbPrecompileCtx;
 use arb_storage::{ARBOS_STATE_ADDRESS, STORAGE_READ_GAS, STORAGE_WRITE_GAS, write_cost};
 use arbos::address_table::AddressTableError;
-use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
+use revm::precompile::PrecompileOutput;
 
 use crate::{
-    ArbPrecompileError, charge_precompile_gas, gas::COPY_WORD_GAS, init_precompile_gas,
-    interfaces::IArbAddressTable,
+    ArbPrecompileError, ArbPrecompileResult, charge_precompile_gas, gas::COPY_WORD_GAS,
+    init_precompile_gas, interfaces::IArbAddressTable,
 };
 
 /// ArbAddressTable precompile address (0x66).
@@ -22,12 +22,10 @@ pub const ARBADDRESSTABLE_ADDRESS: Address = Address::new([
 ]);
 
 pub fn create_arbaddresstable_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
-    DynPrecompile::new_stateful(PrecompileId::custom("arbaddresstable"), move |input| {
-        handler(input, &ctx)
-    })
+    crate::arb_precompile("arbaddresstable", move |input| handler(input, &ctx))
 }
 
-fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResult {
+fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> ArbPrecompileResult {
     let mut gas_used = 0u64;
     let gas_limit = input.gas;
     init_precompile_gas(&mut gas_used, input.data.len());
@@ -81,7 +79,7 @@ fn handle_size(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -99,6 +97,7 @@ fn handle_size(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         U256::from(size).to_be_bytes::<32>().to_vec().into(),
+        0,
     ))
 }
 
@@ -107,7 +106,7 @@ fn handle_address_exists(
     gas_used: &mut u64,
     addr: Address,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -126,6 +125,7 @@ fn handle_address_exists(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         value.to_be_bytes::<32>().to_vec().into(),
+        0,
     ))
 }
 
@@ -134,7 +134,7 @@ fn handle_lookup(
     gas_used: &mut u64,
     addr: Address,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -148,7 +148,7 @@ fn handle_lookup(
         .map_err(ArbPrecompileError::fatal)?;
     if !exists {
         charge_precompile_gas(gas_used, STORAGE_READ_GAS);
-        return Err(ArbPrecompileError::empty_revert(*gas_used).into());
+        return Err(ArbPrecompileError::empty_revert(*gas_used));
     }
 
     charge_precompile_gas(gas_used, STORAGE_READ_GAS);
@@ -156,6 +156,7 @@ fn handle_lookup(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         U256::from(index).to_be_bytes::<32>().to_vec().into(),
+        0,
     ))
 }
 
@@ -164,7 +165,7 @@ fn handle_lookup_index(
     gas_used: &mut u64,
     index_u256: U256,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     let index: u64 = index_u256
         .try_into()
@@ -183,7 +184,7 @@ fn handle_lookup_index(
         Some(a) => a,
         None => {
             charge_precompile_gas(gas_used, STORAGE_READ_GAS);
-            return Err(ArbPrecompileError::empty_revert(*gas_used).into());
+            return Err(ArbPrecompileError::empty_revert(*gas_used));
         }
     };
 
@@ -195,6 +196,7 @@ fn handle_lookup_index(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.to_vec().into(),
+        0,
     ))
 }
 
@@ -203,7 +205,7 @@ fn handle_register(
     gas_used: &mut u64,
     addr: Address,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -223,6 +225,7 @@ fn handle_register(
         return Ok(PrecompileOutput::new(
             (*gas_used).min(gas_limit),
             U256::from(index).to_be_bytes::<32>().to_vec().into(),
+            0,
         ));
     }
 
@@ -233,6 +236,7 @@ fn handle_register(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         U256::from(index).to_be_bytes::<32>().to_vec().into(),
+        0,
     ))
 }
 
@@ -241,7 +245,7 @@ fn handle_compress(
     gas_used: &mut u64,
     addr: Address,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -267,6 +271,7 @@ fn handle_compress(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         output.into(),
+        0,
     ))
 }
 
@@ -276,14 +281,14 @@ fn handle_decompress(
     buf: &Bytes,
     offset: U256,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     let ioffset: usize = offset
         .try_into()
         .map_err(|_| ArbPrecompileError::empty_revert(*gas_used))?;
 
     if ioffset >= buf.len() {
-        return Err(ArbPrecompileError::empty_revert(*gas_used).into());
+        return Err(ArbPrecompileError::empty_revert(*gas_used));
     }
     let slice = &buf[ioffset..];
 
@@ -297,13 +302,13 @@ fn handle_decompress(
     let (addr, bytes_read, raw_address) = match arb_state.address_table.decompress(internals, slice)
     {
         Ok(v) => v,
-        Err(AddressTableError::Storage(s)) => return Err(ArbPrecompileError::fatal(s).into()),
+        Err(AddressTableError::Storage(s)) => return Err(ArbPrecompileError::fatal(s)),
         Err(AddressTableError::IndexOutOfRange(_)) => {
             charge_precompile_gas(gas_used, STORAGE_READ_GAS);
-            return Err(ArbPrecompileError::empty_revert(*gas_used).into());
+            return Err(ArbPrecompileError::empty_revert(*gas_used));
         }
         Err(AddressTableError::InvalidEncoding) => {
-            return Err(ArbPrecompileError::empty_revert(*gas_used).into());
+            return Err(ArbPrecompileError::empty_revert(*gas_used));
         }
     };
 
@@ -319,5 +324,6 @@ fn handle_decompress(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         output.into(),
+        0,
     ))
 }

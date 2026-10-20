@@ -9,15 +9,12 @@ use arb_chainspec::arbos_version::{ARBOS_VERSION_4, ARBOS_VERSION_60};
 use arb_context::ArbPrecompileCtx;
 use arb_storage::{ARBOS_STATE_ADDRESS, STORAGE_READ_GAS, STORAGE_WRITE_GAS};
 use arbos::l1_pricing::TX_DATA_NON_ZERO_GAS_EIP2028;
-use revm::{
-    context_interface::block::Block,
-    precompile::{PrecompileId, PrecompileOutput, PrecompileResult},
-};
+use revm::{context_interface::block::Block, precompile::PrecompileOutput};
 
 use crate::{
-    ArbPrecompileError, burn_all_revert, charge_precompile_gas, check_method_version,
-    gas::COPY_WORD_GAS, init_precompile_gas, interfaces::IArbGasInfo, reject_delegate_nonpure,
-    reject_nonpayable_value,
+    ArbPrecompileError, ArbPrecompileResult, burn_all_revert, charge_precompile_gas,
+    check_method_version, gas::COPY_WORD_GAS, init_precompile_gas, interfaces::IArbGasInfo,
+    reject_delegate_nonpure, reject_nonpayable_value,
 };
 
 /// ArbGasInfo precompile address (0x6c).
@@ -31,12 +28,10 @@ const ASSUMED_SIMPLE_TX_SIZE: u64 = 140;
 use arbos::l1_pricing::L1_PRICER_FUNDS_POOL_ADDRESS;
 
 pub fn create_arbgasinfo_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
-    DynPrecompile::new_stateful(PrecompileId::custom("arbgasinfo"), move |input| {
-        handler(input, &ctx)
-    })
+    crate::arb_precompile("arbgasinfo", move |input| handler(input, &ctx))
 }
 
-fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResult {
+fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> ArbPrecompileResult {
     let mut gas_used = 0u64;
     let gas_limit = input.gas;
     init_precompile_gas(&mut gas_used, input.data.len());
@@ -77,6 +72,7 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
             Ok(PrecompileOutput::new(
                 gas_used.min(gas_limit),
                 fee.to_be_bytes::<32>().to_vec().into(),
+                0,
             ))
         }
         Calls::getPricesInArbGas(_) | Calls::getPricesInArbGasWithAggregator(_) => {
@@ -191,7 +187,7 @@ fn load_arbos(input: &mut PrecompileInput<'_>) -> Result<(), ArbPrecompileError>
     Ok(())
 }
 
-fn field_read_output(gas_used: &mut u64, gas_limit: u64, value: U256) -> PrecompileResult {
+fn field_read_output(gas_used: &mut u64, gas_limit: u64, value: U256) -> ArbPrecompileResult {
     // init already charged the OpenArbosState read and L2Calldata; body
     // adds one storage read for the field and the result-copy as computation.
     charge_precompile_gas(gas_used, STORAGE_READ_GAS);
@@ -199,6 +195,7 @@ fn field_read_output(gas_used: &mut u64, gas_limit: u64, value: U256) -> Precomp
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         value.to_be_bytes::<32>().to_vec().into(),
+        0,
     ))
 }
 
@@ -208,7 +205,7 @@ fn read_l1_price_per_unit(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -227,7 +224,7 @@ fn read_l1_inertia(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -246,7 +243,7 @@ fn read_l1_per_unit_reward(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -265,7 +262,7 @@ fn read_l1_pay_rewards_to(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -284,7 +281,7 @@ fn read_l1_last_surplus(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -308,7 +305,7 @@ fn read_l1_per_batch_gas_cost(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -327,7 +324,7 @@ fn read_l1_amortized_cost_cap_bips(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -346,7 +343,7 @@ fn read_l1_equilibration_units(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -365,7 +362,7 @@ fn read_l1_last_update_time(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -384,7 +381,7 @@ fn read_l1_funds_due_for_rewards(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -403,7 +400,7 @@ fn read_l1_units_since_update(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -422,7 +419,7 @@ fn read_l1_fees_available(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -443,7 +440,7 @@ fn read_l2_min_base_fee(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -462,7 +459,7 @@ fn read_l2_gas_backlog(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -481,7 +478,7 @@ fn read_l2_pricing_inertia(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -500,7 +497,7 @@ fn read_l2_backlog_tolerance(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -519,7 +516,7 @@ fn read_l2_per_block_gas_limit(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -538,7 +535,7 @@ fn read_l2_per_tx_gas_limit(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -562,7 +559,7 @@ fn handle_l1_pricing_surplus(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     let arbos_version = ctx.block.arbos_version;
     load_arbos(input)?;
@@ -609,6 +606,7 @@ fn handle_l1_pricing_surplus(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         surplus.to_be_bytes::<32>().to_vec().into(),
+        0,
     ))
 }
 
@@ -616,7 +614,7 @@ fn handle_prices_in_wei(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let data_len = input.data.len();
     let gas_limit = input.gas;
     let arbos_version = ctx.block.arbos_version;
@@ -684,6 +682,7 @@ fn handle_prices_in_wei(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),
+        0,
     ))
 }
 
@@ -691,7 +690,7 @@ fn handle_gas_accounting_params(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
 
@@ -721,6 +720,7 @@ fn handle_gas_accounting_params(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),
+        0,
     ))
 }
 
@@ -728,7 +728,7 @@ fn handle_prices_in_arbgas(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let data_len = input.data.len();
     let gas_limit = input.gas;
 
@@ -786,6 +786,7 @@ fn handle_prices_in_arbgas(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),
+        0,
     ))
 }
 
@@ -800,7 +801,7 @@ fn handle_gas_pricing_constraints(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
 
@@ -847,6 +848,7 @@ fn handle_gas_pricing_constraints(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),
+        0,
     ))
 }
 
@@ -856,7 +858,7 @@ fn handle_gas_pricing_constraints(
 fn handle_multi_gas_pricing_constraints(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
 
@@ -870,6 +872,7 @@ fn handle_multi_gas_pricing_constraints(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),
+        0,
     ))
 }
 
@@ -880,7 +883,7 @@ fn handle_multi_gas_base_fee(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
 
@@ -907,5 +910,6 @@ fn handle_multi_gas_base_fee(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),
+        0,
     ))
 }

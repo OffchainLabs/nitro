@@ -96,7 +96,56 @@ apply. The wrappers ignore `-systest.tests`, `-systest.categories`,
 `-systest.arbos`, `-systest.state-scheme`, `-systest.db-engine`, the
 `-systest.matrix.*` flags, and `-systest.follower-exec`. The wrappers skip themselves when `CI` is set.
 
+### What CI runs
+
+CI runs `TestRunner` in these jobs, each a mode of
+`.github/workflows/_go-tests.yml`:
+
+| Job | Runs |
+|---|---|
+| `systest` | Every scenario on `hash` and `path`, against a Redis server. A second step runs them with consensus and execution talking over RPC. |
+| `systest-race` | Every scenario under `-race` on `hash`. |
+| `flaky` | Quarantined tests only, from the scheduled Quarantine CI workflow on `master`. |
+| `systest-reth` | The scenarios the job names, with an `arb-reth` follower. |
+| `systest-pebble` | Every scenario on the pebble DB engine, nightly only. |
+
+A test's own pins and `SkipOn*` options apply in every job. Every job but
+`flaky` also runs the framework's unit tests.
+
+CI runs every job but `systest-pebble` and `flaky` on a pull request that
+changes code. None of them blocks the pull request. The merge queue requires
+the same jobs to pass, unless an identical tree already passed them on the
+pull request.
+
+To run one scenario under the race detector, as `systest-race` does:
+
+```bash
+go test -tags systest ./system_tests/v2/systest -run TestRunner -race -timeout 30m \
+  -args -systest.tests=Transfer
+```
+
+### Logs and hangs
+
+A test logs at info level by default. Pass a level after `--` at the end of
+the `-args`, as an integer slog level where lower is more verbose:
+`-- --test_loglevel=-4` logs at debug. CI passes `8`, which logs errors only.
+
+When `go test` is about to hit its `-timeout`, the binary writes every
+goroutine's stack to a `hang-dump-*.txt` file and prints its path to stderr.
+The nodes' teardown, or an `env.Cleanup` function, that runs past its bound
+writes the same kind of file and names it in the test's error. The files go in
+`$NITRO_TEST_HANG_DUMP_DIR`, or the system temp directory when it's unset. CI
+uploads them as the job's `<run>-hang-dumps` artifact. A scenario that times out writes no dump.
+Neither does an `env.Go` goroutine still running at teardown.
+
 ## Adding tests
+
+Each suite package covers one area of Nitro, named by its directory, such as
+`arbos`, `batching`, `sequencer`, or `stylus`. Start a new package only when no
+existing one fits. A helper that only one suite uses stays unexported in that
+package. A helper goes in `systest` when a second suite needs it or when it
+needs `Env` internals. A helper in `systest` follows the pitfalls in
+[AGENTS.md](AGENTS.md#pitfalls).
 
 Put the scenario in a plain `.go` file in the suite package that fits, not in
 a `_test.go` file. Register it with `systest.Test` in a package-level slice.
@@ -125,6 +174,10 @@ Options follow the scenario, as in
 name is the function's name without `testRun`, so the example registers
 `Transfer`. Use `systest.Named("X")` to register one function twice, or to
 register a closure.
+
+Scenarios built in a loop or by a shared helper register from `func init()`, as
+the scenarios in `sequencer/pga_ordering.go` do, because `systest.Test` panics
+once `TestRunner` has scheduled.
 
 Then add the slice to the package's `ide_test.go`:
 
@@ -156,9 +209,69 @@ count. A test a job names for `-systest.follower-exec` must be able to take an
 external follower. No CI job passes `-systest.categories`, so a test with
 `WithCategory` fails it.
 
-Add a changelog fragment, as the [root AGENTS.md](../../AGENTS.md#changelog-fragments)
-describes. A new option documents its conflicts, panics, and non-obvious skips in
-its own doc comment, where `go doc` shows them.
+Run `make fmt` and `make lint` before committing. Add a changelog fragment, as
+the [root AGENTS.md](../../AGENTS.md#changelog-fragments) describes. A new
+option documents its conflicts, panics, and non-obvious skips in its own doc
+comment, where `go doc` shows them.
+
+### Asserting a rejected transaction
+
+`SendTx` fails the test when the node rejects the transaction. To assert a
+rejection, send through the client and check the error, as
+`testRunSequencerNonceTooHigh` does:
+
+```go
+err := env.L2.Client.SendTransaction(env.Ctx, tx)
+env.ErrorContains(err, core.ErrNonceTooHigh.Error())
+```
+
+`PrepareTx` has already advanced the sender's nonce, so the rejected
+transaction leaves a gap. Before the account sends again, set the nonce back
+with `env.L2.Info.GetInfoWithPrivKey(<sender>).Nonce.Store(tx.Nonce())`.
+
+A contract call through a Go binding estimates gas before it sends only when
+`auth.GasLimit` is 0. A revert then comes back as the call's error, starting
+with `execution reverted`. A call that sets the limit, as `ActivateWasmTx`
+does, skips estimation. Its revert is mined, so check it with
+`EnsureTxFailed`.
+
+`EnsureTxFailed` checks only that a mined transaction reverted. To check the
+revert reason, pass its receipt to `arbutil.DetailTxError`, which replays the
+transaction as a call:
+
+```go
+receipt := env.L2.EnsureTxFailed(tx)
+env.ErrorContains(arbutil.DetailTxError(env.Ctx, env.L2.Client, tx, receipt), "reserved symbol")
+```
+
+### Validation
+
+`WithValidation()` runs block validation on the sequencer.
+`FollowerValidates()`, passed to `WithMultiNode`, runs it on that follower.
+Validation runs on both state schemes. A path cell validates on the chain-tip
+block recorder, though nitro refuses to run a validator on path in production.
+The path cells catch chain-tip regressions before validators move off hashdb.
+
+### Changing a node's config
+
+A test's nodes and their config are fixed once it builds. No follower starts
+mid-scenario. A running node's config can't change. A test that needs a
+second config can do one of these:
+
+- Restart the node with the change, as `testRunRestartWithExecConfig` does,
+  using `WithRestartableNode()` and a `RestartWith*Config` option.
+- Register one scenario per config.
+
+A config that reloads while the node runs gets a unit test instead. The test
+hands the component a config-fetcher closure, as `broadcastclients_test.go`
+does, then changes what the closure returns.
+
+### ArbOS version
+
+A test with no ArbOS option runs on the `arb-dev-test` chain's
+`InitialArbOSVersion` in `cmd/chaininfo/arbitrum_chain_info.json`. The dry
+run's `ARBOS` column shows `-` for that default. `-systest.arbos` overrides it
+for those tests.
 
 ### Quarantining a flaky test
 
@@ -180,4 +293,4 @@ Verify a new scenario in order:
 1. `go vet -tags systest ./system_tests/...`
 2. The dry run with `-systest.tests=<Name>`, checking the weight, cells, and skips.
 3. The package's `ide_test.go` wrapper.
-4. `TestRunner` with `-systest.tests=<Name>` under each flag set in `.github/workflows/_go-tests.yml`, then again with `-race`.
+4. `TestRunner` with `-systest.tests=<Name>` under each job's flags in [What CI runs](#what-ci-runs), including the race detector.
