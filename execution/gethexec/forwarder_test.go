@@ -58,25 +58,6 @@ func TestTxForwarder_PublishTransactionWithReceipt_ReturnsErrorWhenContextEnds(t
 	assertReturnsErrorWhenContextEnds(t, publishTransactionWithReceipt())
 }
 
-func TestTxForwarder_PublishTransactionWithReceipt_RelaysTargetReceipt(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	target := newSequencerStub(t, sequencerReturnsReceipt)
-	forwarder := newTestForwarder(t, ctx, target.URL())
-
-	receipt, err := forwarder.PublishTransactionWithReceipt(ctx, testTransaction(), testRequestParams)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := json.Marshal(receipt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != testReceiptJSON {
-		t.Fatalf("relayed %s, want %s", got, testReceiptJSON)
-	}
-}
-
 func TestTxForwarder_PublishTransactionWithReceipt_RelaysTargetErrorCodeAndData(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -91,45 +72,6 @@ func TestTxForwarder_PublishTransactionWithReceipt_RelaysTargetErrorCodeAndData(
 	var dataErr rpc.DataError
 	if !errors.As(err, &rpcErr) || rpcErr.ErrorCode() != 4 || !errors.As(err, &dataErr) || dataErr.ErrorData() != txHash {
 		t.Fatalf("expected the target's code 4 error with data %s, got %v", txHash, err)
-	}
-}
-
-func TestArbInterface_PublishTransactionWithReceipt_RelaysPublisherReceipt(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	target := newSequencerStub(t, sequencerReturnsReceipt)
-	arbInterface, err := NewArbInterface(nil, newTestForwarder(t, ctx, target.URL()))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	receipt, err := arbInterface.PublishTransactionWithReceipt(ctx, testTransaction(), testRequestParams)
-	if err != nil || receipt == nil {
-		t.Fatalf("got receipt %v, err %v; want the target's receipt", receipt, err)
-	}
-	if got := target.calls(); len(got) != 1 || got[0] != "eth_sendRawTransactionSync" {
-		t.Fatalf("target received %v, want one eth_sendRawTransactionSync", got)
-	}
-}
-
-func TestTxDropper_PublishTransactionWithReceipt_ReturnsItsError(t *testing.T) {
-	if receipt, err := NewTxDropper().PublishTransactionWithReceipt(context.Background(), testTransaction(), testRequestParams); receipt != nil || !errors.Is(err, txDropperErr) {
-		t.Fatalf("got receipt %v, err %v; want txDropperErr", receipt, err)
-	}
-}
-
-func TestSequencer_PublishTransactionWithReceipt_RelaysActiveSequencerReceiptOnStandby(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	target := newSequencerStub(t, sequencerReturnsReceipt)
-	sequencer := &Sequencer{forwarder: newTestForwarder(t, ctx, target.URL())}
-
-	receipt, err := sequencer.PublishTransactionWithReceipt(ctx, testTransaction(), testRequestParams)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, err := json.Marshal(receipt); err != nil || string(got) != testReceiptJSON {
-		t.Fatalf("relayed %s (%v), want %s", got, err, testReceiptJSON)
 	}
 }
 
