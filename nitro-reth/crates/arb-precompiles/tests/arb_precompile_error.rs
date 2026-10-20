@@ -1,9 +1,13 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_primitives::Bytes;
-use arb_precompiles::ArbPrecompileError;
+use arb_precompiles::{ArbPrecompileError, into_revm_result};
 use arb_storage_errors::{DatabaseError, StorageError};
-use revm::precompile::PrecompileError;
+use revm::{
+    handler::precompile_output_to_interpreter_result,
+    interpreter::InstructionResult,
+    precompile::{PrecompileError, PrecompileHalt, PrecompileOutput},
+};
 
 #[test]
 fn revert_round_trips_through_revm_mapper() {
@@ -16,7 +20,7 @@ fn revert_round_trips_through_revm_mapper() {
     };
 
     let output = err.into_precompile_result(10_000).expect("ok-revert");
-    assert!(output.reverted);
+    assert!(output.is_revert());
     assert_eq!(output.gas_used, 123);
     let bytes = output.bytes.as_ref();
     assert_eq!(&bytes[..4], &selector);
@@ -31,14 +35,55 @@ fn revert_caps_gas_used_at_gas_limit() {
         gas_used: 5_000,
     };
     let output = err.into_precompile_result(1_000).expect("ok-revert");
-    assert!(output.reverted);
+    assert!(output.is_revert());
     assert_eq!(output.gas_used, 1_000);
 }
 
 #[test]
-fn out_of_gas_maps_to_revm_out_of_gas() {
-    let revm_err: PrecompileError = ArbPrecompileError::OutOfGas.into();
-    assert!(matches!(revm_err, PrecompileError::OutOfGas));
+fn out_of_gas_maps_to_revm_out_of_gas_halt() {
+    let output = into_revm_result(Err(ArbPrecompileError::OutOfGas), 10_000, 0).expect("ok-halt");
+    assert_eq!(output.halt_reason(), Some(&PrecompileHalt::OutOfGas));
+}
+
+#[test]
+fn propagated_revert_maps_to_revm_halt() {
+    let output =
+        into_revm_result(Err(ArbPrecompileError::empty_revert(7)), 10_000, 0).expect("ok-halt");
+    assert!(output.is_halt());
+    assert!(!output.halt_reason().unwrap().is_oog());
+}
+
+#[test]
+fn reservoir_passes_through_unchanged() {
+    let output = ArbPrecompileError::empty_revert(7).into_precompile_result(10_000);
+    assert_eq!(into_revm_result(output, 10_000, 42).unwrap().reservoir, 42);
+}
+
+// revm charges nothing for an output over its limit, so it must burn all gas.
+#[test]
+fn output_over_gas_limit_burns_all_gas() {
+    let limit = 1_000;
+    for output in [
+        PrecompileOutput::new(limit + 1, Bytes::from_static(b"out"), 0),
+        PrecompileOutput::revert(limit + 1, Bytes::from_static(b"out"), 0),
+    ] {
+        let output = into_revm_result(Ok(output), limit, 0).expect("ok-halt");
+        let result = precompile_output_to_interpreter_result(output, limit);
+        assert_eq!(result.result, InstructionResult::PrecompileOOG);
+        assert_eq!(result.gas.remaining(), 0);
+        assert!(result.output.is_empty());
+    }
+}
+
+#[test]
+fn output_at_gas_limit_is_charged_in_full() {
+    let limit = 1_000;
+    let output = PrecompileOutput::new(limit, Bytes::from_static(b"out"), 0);
+    let output = into_revm_result(Ok(output), limit, 0).expect("ok-success");
+    let result = precompile_output_to_interpreter_result(output, limit);
+    assert_eq!(result.result, InstructionResult::Return);
+    assert_eq!(result.gas.remaining(), 0);
+    assert_eq!(result.output.as_ref(), b"out");
 }
 
 #[test]
@@ -51,8 +96,7 @@ fn fatal_propagates_source_via_display() {
     let display = format!("{err}");
     assert!(display.contains("disk on fire: hot"));
 
-    let revm_err: PrecompileError = err.into();
-    match revm_err {
+    match into_revm_result(Err(err), 10_000, 0).expect_err("fatal") {
         PrecompileError::Fatal(msg) => assert!(msg.contains("disk on fire: hot")),
         other => panic!("expected Fatal, got {other:?}"),
     }

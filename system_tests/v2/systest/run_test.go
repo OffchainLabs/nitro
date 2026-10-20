@@ -631,16 +631,24 @@ func TestRunOneHungStopFailsOnlyThatScenario(t *testing.T) {
 
 func TestRunOneHungStopAtTheDeadlineLeavesTeardownItsStage(t *testing.T) {
 	shortTeardownTimeout(t)
-	teardownTimeout = time.Hour
+	// The cleanup stage has to outlast the goroutine dump the abandoned Stop writes on a loaded runner.
+	teardownTimeout, teardownStage = 10*time.Second, time.Second
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
 	rt := &recordingT{}
-	returned, tornDown := runL2Stop(rt, Spec{Name: "HungStop", Timeout: 100 * time.Millisecond}, func() { hangInStop(release) })
+	spec := Spec{Name: "HungStop", Timeout: 100 * time.Millisecond}
+	returned, tornDown := runL2Stop(rt, spec, func() { hangInStop(release) })
 	if returned || !tornDown {
 		t.Errorf("returned=%v tornDown=%v, want the Stop abandoned and the rest torn down", returned, tornDown)
 	}
-	if rt.errCount() != 1 {
-		t.Errorf("want 1 error from the hung Stop, got %v", rt.errors)
+	if rt.errCount() != 1 || !strings.Contains(rt.errors[0], `l2.Stop in "HungStop"`) {
+		t.Fatalf("want 1 error from the hung Stop, got %v", rt.errors)
+	}
+	if _, after, found := strings.Cut(rt.errors[0], "did not finish within "); found {
+		bound, _, _ := strings.Cut(after, " ")
+		if d, err := time.ParseDuration(bound); err != nil || d > spec.Timeout {
+			t.Errorf("hung Stop bound %q, want it to end at the %v deadline", bound, spec.Timeout)
+		}
 	}
 }
 
@@ -1128,5 +1136,23 @@ func TestRunOneStopsBuildTimeCleanupsAfterTheNodes(t *testing.T) {
 	}
 	if rt.errCount() != 0 {
 		t.Errorf("unexpected errors: %v", rt.errors)
+	}
+}
+
+func TestRunPackageRunsOnlyItsPackage(t *testing.T) {
+	items := []scheduledTest{
+		{Spec: Spec{Name: "Mine"}, pkgPath: "example.com/a"},
+		{Spec: Spec{Name: "Other"}, pkgPath: "example.com/b"},
+		{Spec: Spec{Name: "MineToo"}, pkgPath: "example.com/a"},
+	}
+	var ran []string
+	t.Run("pkg", func(t *testing.T) {
+		runPackage(t, "example.com/a", items, func(t *testing.T, item scheduledTest) {
+			ran = append(ran, t.Name())
+		})
+	})
+	want := []string{"TestRunPackageRunsOnlyItsPackage/pkg/Mine", "TestRunPackageRunsOnlyItsPackage/pkg/MineToo"}
+	if !slices.Equal(ran, want) {
+		t.Fatalf("ran %v, want %v", ran, want)
 	}
 }

@@ -53,6 +53,7 @@ fn execute_block_with_tx(
         parent_beacon_block_root: None,
         ommers: &[],
         withdrawals: None,
+        slot_number: None,
         extra_data: vec![0u8; 32].into(),
     };
 

@@ -18,4 +18,8 @@ func TestBatchPoster(t *testing.T) { systest.RunScenarios(t, batchPosterTests) }
 
 func TestBatchSizeLimit(t *testing.T) { systest.RunScenarios(t, batchSizeLimitTests) }
 
+func TestLargeTx(t *testing.T) { systest.RunScenarios(t, largeTxTests) }
+
+func TestDelayBuffer(t *testing.T) { systest.RunScenarios(t, delayBufferTests) }
+
 func TestFirstBatchMismatch(t *testing.T) { systest.RunScenarios(t, firstBatchMismatchTests) }

@@ -7,17 +7,19 @@ package arbtest
 
 import (
 	"context"
+	"errors"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbnode/mel"
-	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/daprovider"
 	"github.com/offchainlabs/nitro/daprovider/anytrust"
 	"github.com/offchainlabs/nitro/daprovider/referenceda"
@@ -34,7 +36,7 @@ func TestMultiWriterFailure_CustomDAShutdownWithAnyTrustAvailable(t *testing.T) 
 
 	// 1. Setup L1 chain and contracts
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
-	builder.chainConfig = chaininfo.ArbitrumDevTestAnyTrustChainConfig()
+	builder.chainConfig = devTestAnyTrustChainConfig()
 	builder.parallelise = false
 
 	// Deploy ReferenceDA validator contract
@@ -125,17 +127,14 @@ func TestMultiWriterFailure_CustomDAShutdownWithAnyTrustAvailable(t *testing.T) 
 	Require(t, err)
 	t.Logf("Phase 2: CustomDA server shut down successfully")
 
-	// Record the follower's current block before generating transactions
-	followerBlockBefore, err := l2B.Client.BlockNumber(ctx)
-	Require(t, err)
-	t.Logf("Phase 2: Follower block before shutdown: %d", followerBlockBefore)
-
 	// Generate transactions that would normally trigger a batch
+	var phase2Txs []*types.Transaction
 	for i := 0; i < 10; i++ {
 		tx := builder.L2Info.PrepareTx("Owner", "User2",
 			builder.L2Info.TransferGas, big.NewInt(1e12), nil)
 		err := builder.L2.Client.SendTransaction(ctx, tx)
 		Require(t, err)
+		phase2Txs = append(phase2Txs, tx)
 	}
 	t.Log("Phase 2: Generated transactions on sequencer")
 
@@ -150,15 +149,7 @@ func TestMultiWriterFailure_CustomDAShutdownWithAnyTrustAvailable(t *testing.T) 
 	// Wait for batch poster to attempt and fail
 	time.Sleep(5 * time.Second)
 
-	// Verify follower did NOT sync (batch was not posted)
-	followerBlockAfter, err := l2B.Client.BlockNumber(ctx)
-	Require(t, err)
-	t.Logf("Phase 2: Follower block after waiting: %d", followerBlockAfter)
-
-	if followerBlockAfter > followerBlockBefore {
-		t.Fatalf("Phase 2: Follower synced when it should not have (before=%d, after=%d)",
-			followerBlockBefore, followerBlockAfter)
-	}
+	requireNoFollowerReceipts(t, ctx, l2B.Client, phase2Txs)
 
 	t.Log("SUCCESS: Batch posting failed as expected when CustomDA shut down without fallback signal")
 }
@@ -173,7 +164,7 @@ func TestMultiWriterFailure_CustomDAShutdownNoFallbackAvailable(t *testing.T) {
 	// 1. Setup L1 chain and contracts
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
 	// Use standard dev test config (not AnyTrust) since we're not using AnyTrust
-	builder.chainConfig = chaininfo.ArbitrumDevTestChainConfig()
+	builder.chainConfig = devTestChainConfig()
 	builder.parallelise = false
 
 	// Deploy ReferenceDA validator contract
@@ -239,17 +230,14 @@ func TestMultiWriterFailure_CustomDAShutdownNoFallbackAvailable(t *testing.T) {
 	Require(t, err)
 	t.Logf("Phase 2: CustomDA server shut down successfully")
 
-	// Record the follower's current block before generating transactions
-	followerBlockBefore, err := l2B.Client.BlockNumber(ctx)
-	Require(t, err)
-	t.Logf("Phase 2: Follower block before shutdown: %d", followerBlockBefore)
-
 	// Generate transactions that would normally trigger a batch
+	var phase2Txs []*types.Transaction
 	for i := 0; i < 10; i++ {
 		tx := builder.L2Info.PrepareTx("Owner", "User2",
 			builder.L2Info.TransferGas, big.NewInt(1e12), nil)
 		err := builder.L2.Client.SendTransaction(ctx, tx)
 		Require(t, err)
+		phase2Txs = append(phase2Txs, tx)
 	}
 	t.Log("Phase 2: Generated transactions on sequencer")
 
@@ -264,15 +252,7 @@ func TestMultiWriterFailure_CustomDAShutdownNoFallbackAvailable(t *testing.T) {
 	// Wait for batch poster to attempt and fail
 	time.Sleep(5 * time.Second)
 
-	// Verify follower did NOT sync (batch was not posted)
-	followerBlockAfter, err := l2B.Client.BlockNumber(ctx)
-	Require(t, err)
-	t.Logf("Phase 2: Follower block after waiting: %d", followerBlockAfter)
-
-	if followerBlockAfter > followerBlockBefore {
-		t.Fatalf("Phase 2: Follower synced when it should not have (before=%d, after=%d)",
-			followerBlockBefore, followerBlockAfter)
-	}
+	requireNoFollowerReceipts(t, ctx, l2B.Client, phase2Txs)
 
 	t.Log("SUCCESS: Batch posting failed as expected when CustomDA shut down without fallback signal")
 }
@@ -287,7 +267,7 @@ func TestMultiWriterFailure_AnyTrustShutdownFallbackDisabled(t *testing.T) {
 
 	// 1. Setup L1 chain and contracts
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
-	builder.chainConfig = chaininfo.ArbitrumDevTestAnyTrustChainConfig()
+	builder.chainConfig = devTestAnyTrustChainConfig()
 	builder.parallelise = false
 
 	builder.BuildL1(t)
@@ -369,17 +349,14 @@ func TestMultiWriterFailure_AnyTrustShutdownFallbackDisabled(t *testing.T) {
 	Require(t, err)
 	t.Logf("Phase 2: AnyTrust REST server shut down successfully")
 
-	// Record the follower's current block before generating transactions
-	followerBlockBefore, err := l2B.Client.BlockNumber(ctx)
-	Require(t, err)
-	t.Logf("Phase 2: Follower block before shutdown: %d", followerBlockBefore)
-
 	// Generate transactions that would normally trigger a batch
+	var phase2Txs []*types.Transaction
 	for i := 0; i < 10; i++ {
 		tx := builder.L2Info.PrepareTx("Owner", "User2",
 			builder.L2Info.TransferGas, big.NewInt(1e12), nil)
 		err := builder.L2.Client.SendTransaction(ctx, tx)
 		Require(t, err)
+		phase2Txs = append(phase2Txs, tx)
 	}
 	t.Log("Phase 2: Generated transactions on sequencer")
 
@@ -394,15 +371,7 @@ func TestMultiWriterFailure_AnyTrustShutdownFallbackDisabled(t *testing.T) {
 	// Wait for batch poster to attempt and fail
 	time.Sleep(5 * time.Second)
 
-	// Verify follower did NOT sync (batch was not posted)
-	followerBlockAfter, err := l2B.Client.BlockNumber(ctx)
-	Require(t, err)
-	t.Logf("Phase 2: Follower block after waiting: %d", followerBlockAfter)
-
-	if followerBlockAfter > followerBlockBefore {
-		t.Fatalf("Phase 2: Follower synced when it should not have (before=%d, after=%d)",
-			followerBlockBefore, followerBlockAfter)
-	}
+	requireNoFollowerReceipts(t, ctx, l2B.Client, phase2Txs)
 
 	t.Log("SUCCESS: Batch posting failed as expected when operator disabled fallback to calldata")
 }
@@ -415,7 +384,7 @@ func TestMultiWriterFallback_CustomDAToAnyTrustExplicit(t *testing.T) {
 
 	// 1. Setup L1 chain and contracts
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
-	builder.chainConfig = chaininfo.ArbitrumDevTestAnyTrustChainConfig()
+	builder.chainConfig = devTestAnyTrustChainConfig()
 	builder.parallelise = false
 
 	// Deploy ReferenceDA validator contract
@@ -644,7 +613,7 @@ func TestMultiWriterFallback_CustomDAToCalldataWithBatchResizing(t *testing.T) {
 
 	// 1. Setup L1 chain and contracts
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
-	builder.chainConfig = chaininfo.ArbitrumDevTestChainConfig()
+	builder.chainConfig = devTestChainConfig()
 	builder.parallelise = false
 
 	// Deploy ReferenceDA validator contract
@@ -874,7 +843,7 @@ func TestMultiWriterFallback_AnyTrustToCalldataOnBackendFailure(t *testing.T) {
 
 	// 1. Setup L1 chain and contracts
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
-	builder.chainConfig = chaininfo.ArbitrumDevTestAnyTrustChainConfig()
+	builder.chainConfig = devTestAnyTrustChainConfig()
 	builder.parallelise = false
 
 	builder.BuildL1(t)
@@ -1040,7 +1009,7 @@ func TestBatchResizingWithoutFallback_MessageTooLarge(t *testing.T) {
 
 	// 1. Setup L1 chain and contracts
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
-	builder.chainConfig = chaininfo.ArbitrumDevTestChainConfig()
+	builder.chainConfig = devTestChainConfig()
 	builder.parallelise = false
 
 	// Deploy ReferenceDA validator contract
@@ -1286,4 +1255,26 @@ func TestBatchResizingWithoutFallback_MessageTooLarge(t *testing.T) {
 	t.Logf("Phase 1 max batch: %d bytes, Phase 2 max batch: %d bytes (reduced by %d%%)",
 		phase1MaxPayloadSize, phase2MaxPayloadSize, 100*(phase1MaxPayloadSize-phase2MaxPayloadSize)/phase1MaxPayloadSize)
 	t.Log("ErrMessageTooLarge triggered batch rebuild with smaller size, staying on same DA provider")
+}
+
+// requireNoFollowerReceipts fails the test if the follower has a receipt for any of txs. A check on
+// the follower's head would flake, because the follower can still be reading batches posted before DA went down.
+func requireNoFollowerReceipts(t *testing.T, ctx context.Context, client *ethclient.Client, txs []*types.Transaction) {
+	t.Helper()
+	for _, tx := range txs {
+		var err error
+		for range 50 {
+			_, err = client.TransactionReceipt(ctx, tx.Hash())
+			if err == nil || !strings.Contains(err.Error(), "indexing is in progress") {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		if err == nil {
+			t.Fatalf("follower has a receipt for tx %s", tx.Hash())
+		}
+		if !errors.Is(err, ethereum.NotFound) {
+			t.Fatalf("follower receipt lookup for tx %s: %v", tx.Hash(), err)
+		}
+	}
 }

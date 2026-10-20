@@ -17,7 +17,6 @@ import (
 
 	"github.com/offchainlabs/nitro/arbos"
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
-	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/util/arbmath"
 )
 
@@ -54,7 +53,7 @@ func TestContractTxDeploy(t *testing.T) {
 		// #nosec G115
 		requestId[0] = uint8(stateNonce)
 		contractTx := &types.ArbitrumContractTx{
-			ChainId:   chaininfo.ArbitrumDevTestChainConfig().ChainID,
+			ChainId:   devTestChainConfig().ChainID,
 			RequestId: requestId,
 			From:      from,
 			GasFeeCap: big.NewInt(1e9),

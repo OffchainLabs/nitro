@@ -10,11 +10,11 @@ use arb_storage::{
     ARBOS_STATE_ADDRESS, STORAGE_READ_GAS, STORAGE_WRITE_GAS, STORAGE_WRITE_ZERO_GAS, write_cost,
 };
 use arbos::types::BATCH_POSTER_ADDRESS;
-use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
+use revm::precompile::PrecompileOutput;
 
 use crate::{
-    ArbPrecompileError, charge_precompile_gas, gas::COPY_WORD_GAS, init_precompile_gas,
-    interfaces::IArbAggregator,
+    ArbPrecompileError, ArbPrecompileResult, charge_precompile_gas, gas::COPY_WORD_GAS,
+    init_precompile_gas, interfaces::IArbAggregator,
 };
 
 /// ArbAggregator precompile address (0x6d).
@@ -24,12 +24,10 @@ pub const ARBAGGREGATOR_ADDRESS: Address = Address::new([
 ]);
 
 pub fn create_arbaggregator_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
-    DynPrecompile::new_stateful(PrecompileId::custom("arbaggregator"), move |input| {
-        handler(input, &ctx)
-    })
+    crate::arb_precompile("arbaggregator", move |input| handler(input, &ctx))
 }
 
-fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResult {
+fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> ArbPrecompileResult {
     let mut gas_used = 0u64;
     let gas_limit = input.gas;
     init_precompile_gas(&mut gas_used, input.data.len());
@@ -71,7 +69,11 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
             out.extend_from_slice(&addr_word);
             out.extend_from_slice(&U256::from(1u64).to_be_bytes::<32>());
             charge_precompile_gas(&mut gas_used, 2 * COPY_WORD_GAS);
-            Ok(PrecompileOutput::new(gas_used.min(gas_limit), out.into()))
+            Ok(PrecompileOutput::new(
+                gas_used.min(gas_limit),
+                out.into(),
+                0,
+            ))
         }
         Calls::getDefaultAggregator(_) => {
             let mut out = [0u8; 32];
@@ -80,6 +82,7 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
             Ok(PrecompileOutput::new(
                 gas_used.min(gas_limit),
                 out.to_vec().into(),
+                0,
             ))
         }
         Calls::getTxBaseFee(_) => {
@@ -89,6 +92,7 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
             Ok(PrecompileOutput::new(
                 gas_used.min(gas_limit),
                 U256::ZERO.to_be_bytes::<32>().to_vec().into(),
+                0,
             ))
         }
         Calls::setTxBaseFee(_) => {
@@ -96,6 +100,7 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
             Ok(PrecompileOutput::new(
                 gas_used.min(gas_limit),
                 vec![].into(),
+                0,
             ))
         }
         Calls::getFeeCollector(c) => {
@@ -129,7 +134,7 @@ fn handle_get_fee_collector(
     gas_used: &mut u64,
     poster: Address,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -143,7 +148,7 @@ fn handle_get_fee_collector(
         Ok(state) => state,
         Err(_) => {
             charge_precompile_gas(gas_used, STORAGE_READ_GAS);
-            return Err(ArbPrecompileError::empty_revert(*gas_used).into());
+            return Err(ArbPrecompileError::empty_revert(*gas_used));
         }
     };
     let pay_to = poster_state
@@ -157,6 +162,7 @@ fn handle_get_fee_collector(
             .to_be_bytes::<32>()
             .to_vec()
             .into(),
+        0,
     ))
 }
 
@@ -167,7 +173,7 @@ fn handle_set_fee_collector(
     poster: Address,
     new_collector: Address,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     let caller = input.caller;
     load_arbos(input)?;
@@ -182,7 +188,7 @@ fn handle_set_fee_collector(
         Ok(state) => state,
         Err(_) => {
             charge_precompile_gas(gas_used, STORAGE_READ_GAS);
-            return Err(ArbPrecompileError::empty_revert(*gas_used).into());
+            return Err(ArbPrecompileError::empty_revert(*gas_used));
         }
     };
     let old_collector = poster_state
@@ -197,7 +203,7 @@ fn handle_set_fee_collector(
             .map_err(ArbPrecompileError::fatal)?;
         charge_precompile_gas(gas_used, STORAGE_READ_GAS);
         if !is_owner {
-            return Err(ArbPrecompileError::empty_revert(*gas_used).into());
+            return Err(ArbPrecompileError::empty_revert(*gas_used));
         }
     }
 
@@ -209,6 +215,7 @@ fn handle_set_fee_collector(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         vec![].into(),
+        0,
     ))
 }
 
@@ -216,7 +223,7 @@ fn handle_get_batch_posters(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -246,6 +253,7 @@ fn handle_get_batch_posters(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),
+        0,
     ))
 }
 
@@ -255,7 +263,7 @@ fn handle_add_batch_poster(
     gas_used: &mut u64,
     new_poster: Address,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     let caller = input.caller;
     load_arbos(input)?;
@@ -271,7 +279,7 @@ fn handle_add_batch_poster(
         .map_err(ArbPrecompileError::fatal)?;
     charge_precompile_gas(gas_used, STORAGE_READ_GAS);
     if !is_owner {
-        return Err(ArbPrecompileError::empty_revert(*gas_used).into());
+        return Err(ArbPrecompileError::empty_revert(*gas_used));
     }
 
     let bpt = arb_state.l1_pricing_state.batch_poster_table();
@@ -284,6 +292,7 @@ fn handle_add_batch_poster(
         return Ok(PrecompileOutput::new(
             (*gas_used).min(gas_limit),
             vec![].into(),
+            0,
         ));
     }
 
@@ -299,5 +308,6 @@ fn handle_add_batch_poster(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         vec![].into(),
+        0,
     ))
 }

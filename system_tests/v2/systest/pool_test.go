@@ -6,7 +6,6 @@ package systest
 import (
 	"context"
 	"fmt"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -52,18 +51,20 @@ func TestPlanPool(t *testing.T) {
 	cases := []struct {
 		name        string
 		capacity    int
+		parallel    int
 		items       []scheduledTest
 		wantWorkers int
 		wantErr     bool
 	}{
-		{name: "more items than capacity", capacity: 4, items: poolItems("T", 10, weightLight), wantWorkers: 4},
-		{name: "fewer items than capacity", capacity: 8, items: poolItems("T", 3, weightLight), wantWorkers: 3},
-		{name: "capacity equals heaviest weight", capacity: 4, items: poolItems("T", 2, weightMax), wantWorkers: 2},
-		{name: "capacity below heaviest weight", capacity: 2, items: poolItems("T", 2, weightMax), wantErr: true},
+		{name: "more items than capacity", capacity: 4, parallel: 16, items: poolItems("T", 10, weightLight), wantWorkers: 4},
+		{name: "fewer items than capacity", capacity: 8, parallel: 16, items: poolItems("T", 3, weightLight), wantWorkers: 3},
+		{name: "capacity equals heaviest weight", capacity: 4, parallel: 16, items: poolItems("T", 2, weightMax), wantWorkers: 2},
+		{name: "capacity below heaviest weight", capacity: 2, parallel: 16, items: poolItems("T", 2, weightMax), wantErr: true},
+		{name: "-test.parallel below capacity", capacity: 8, parallel: 2, items: poolItems("T", 12, weightLight), wantWorkers: 2},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			workers, err := planPool(c.capacity, c.items)
+			workers, err := planPool(c.capacity, c.parallel, c.items)
 			if c.wantErr {
 				if err == nil {
 					t.Fatal("expected error, got nil")
@@ -106,18 +107,24 @@ func TestRunPoolRunsEachItemOnce(t *testing.T) {
 	}
 }
 
-func TestRunPoolSingleItemSkipsWorkerLayer(t *testing.T) {
-	ran := 0
-	t.Run("pool", func(t *testing.T) {
-		runPool(t, 1, poolItems("T", 1, weightLight), func(t *testing.T, item scheduledTest) {
-			ran++
-			if strings.Contains(t.Name(), "worker-") {
-				t.Errorf("single item ran under a worker subtest: %s", t.Name())
+func TestRunPoolRunsItemsAsDirectSubtests(t *testing.T) {
+	for _, n := range []int{1, 5} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			parent := t.Name()
+			var mu sync.Mutex
+			var names []string
+			runPool(t, 2, poolItems("T", n, weightLight), func(t *testing.T, item scheduledTest) {
+				mu.Lock()
+				names = append(names, t.Name())
+				mu.Unlock()
+				if want := parent + "/" + item.Spec.Name; t.Name() != want {
+					t.Errorf("item ran as %s, want %s", t.Name(), want)
+				}
+			})
+			if len(names) != n {
+				t.Fatalf("ran %d items, want %d", len(names), n)
 			}
 		})
-	})
-	if ran != 1 {
-		t.Fatalf("ran %d times, want 1", ran)
 	}
 }
 
@@ -131,7 +138,7 @@ func TestPoolCapacityFloorsToMaxWeight(t *testing.T) {
 	if got := poolCapacity(8, items); got != 8 {
 		t.Fatalf("poolCapacity(8) = %d, want 8", got)
 	}
-	if _, err := planPool(poolCapacity(1, items), items); err != nil {
+	if _, err := planPool(poolCapacity(1, items), 16, items); err != nil {
 		t.Fatalf("floored capacity must not deadlock planPool: %v", err)
 	}
 }
@@ -222,7 +229,7 @@ func TestSkippedItemsDontConsumeCapacity(t *testing.T) {
 	if got := maxWeight(items); got != weightLight {
 		t.Fatalf("maxWeight = %d, want %d (skipped items excluded)", got, weightLight)
 	}
-	if _, err := planPool(1, items); err != nil {
+	if _, err := planPool(1, 16, items); err != nil {
 		t.Fatalf("planPool(1) = %v, want nil (skipped heavy item must not require capacity)", err)
 	}
 	var mu sync.Mutex

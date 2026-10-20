@@ -272,6 +272,7 @@ fn run_user_tx(
         parent_beacon_block_root: None,
         ommers: &[],
         withdrawals: None,
+        slot_number: None,
         extra_data: vec![0u8; 32].into(),
     };
     let mut executor = cfg
@@ -310,7 +311,7 @@ fn run_user_tx(
     let result = executor
         .execute_transaction_without_commit(Recovered::new_unchecked(tx, SENDER))
         .expect("user tx");
-    let gas_used = result.result.result.gas_used();
+    let gas_used = result.result.result.tx_gas_used();
     executor.commit_transaction(result).expect("commit user tx");
     let _ = executor.finish().expect("finish");
 
