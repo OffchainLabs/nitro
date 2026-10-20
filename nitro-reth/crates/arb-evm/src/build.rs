@@ -459,14 +459,13 @@ impl<'a, Evm, Spec, R: ReceiptBuilder> ArbBlockExecutor<'a, Evm, Spec, R> {
         self.redeem_queue.pop_front()
     }
 
-    /// Returns the stored commit failure; later calls keep failing.
-    fn check_commit_error(&mut self) -> Result<(), BlockExecutionError> {
-        match self.commit_error.take() {
+    /// Fails while a commit failure is stored; `finish` returns the original.
+    fn check_commit_error(&self) -> Result<(), BlockExecutionError> {
+        match &self.commit_error {
             None => Ok(()),
-            Some(err) => {
-                self.commit_error = Some(BlockExecutionError::msg(err.to_string()));
-                Err(err)
-            }
+            Some(err) => Err(BlockExecutionError::msg(format!(
+                "executor poisoned by an earlier commit failure: {err}"
+            ))),
         }
     }
 }
