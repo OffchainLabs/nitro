@@ -6,7 +6,6 @@ package gethexec
 import (
 	"context"
 
-	"github.com/ethereum/go-ethereum/arbitrum"
 	"github.com/ethereum/go-ethereum/arbitrum_types"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -46,8 +45,6 @@ func (a *ArbInterface) Initialize(node *ExecutionNode) {
 func (a *ArbInterface) PublishTransaction(ctx context.Context, tx *types.Transaction, options *arbitrum_types.ConditionalOptions) error {
 	return a.txPublisher.PublishTransaction(ctx, tx, options)
 }
-
-var _ arbitrum.ArbInterface = (*ArbInterface)(nil)
 
 func (a *ArbInterface) PublishTransactionWithReceipt(ctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (map[string]interface{}, error) {
 	return a.txPublisher.PublishTransactionWithReceipt(ctx, tx, params)
