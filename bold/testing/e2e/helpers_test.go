@@ -195,3 +195,9 @@ func (f *FlakyEthClient) SubscribeFilterLogs(ctx context.Context, query ethereum
 type tickerMinedBackend struct {
 	protocol.ChainBackend
 }
+
+func TestTickerMinedBackendHidesCommit(t *testing.T) {
+	var backend protocol.ChainBackend = tickerMinedBackend{}
+	_, ok := backend.(sol.ChainCommitter)
+	require.False(t, ok)
+}
