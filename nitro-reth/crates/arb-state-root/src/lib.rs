@@ -17,7 +17,6 @@ use reth_trie_sparse::{
     errors::{
         SparseStateTrieError, SparseStateTrieErrorKind, SparseStateTrieResult, SparseTrieErrorKind,
     },
-    provider::DefaultTrieNodeProviderFactory,
 };
 
 /// Nothing the oracle serves settles the new root.
@@ -68,11 +67,11 @@ pub fn state_root<R: PreimageResolver>(
 
         let kept = match post_state.accounts.get(&account) {
             Some(Some(info)) => with_reveal(&mut trie, resolver, &state, |trie| {
-                trie.update_account(account, *info, DefaultTrieNodeProviderFactory)
+                trie.update_account(account, *info)
             })?,
             Some(None) => false,
             None => with_reveal(&mut trie, resolver, &state, |trie| {
-                trie.update_account_storage_root(account, DefaultTrieNodeProviderFactory)
+                trie.update_account_storage_root(account)
             })?,
         };
         if !kept {
@@ -80,7 +79,7 @@ pub fn state_root<R: PreimageResolver>(
         }
     }
 
-    Ok(trie.root(DefaultTrieNodeProviderFactory)?)
+    Ok(trie.root()?)
 }
 
 /// Every account the change set names, whether its info moved, its storage
@@ -141,17 +140,12 @@ fn apply_storage<R: PreimageResolver>(
         let path = Nibbles::unpack(slot);
         if value.is_zero() {
             with_reveal(trie, resolver, &target, |trie| {
-                trie.remove_storage_leaf(account, &path, DefaultTrieNodeProviderFactory)
+                trie.remove_storage_leaf(account, &path)
             })?;
         } else {
             let encoded = alloy_rlp::encode(value);
             with_reveal(trie, resolver, &target, |trie| {
-                trie.update_storage_leaf(
-                    account,
-                    path,
-                    encoded.clone(),
-                    DefaultTrieNodeProviderFactory,
-                )
+                trie.update_storage_leaf(account, path, encoded.clone())
             })?;
         }
     }
@@ -166,7 +160,7 @@ fn remove_account<R: PreimageResolver>(
     account: B256,
 ) -> Result<(), StateRootError> {
     with_reveal(trie, resolver, state, |trie| {
-        trie.remove_account_leaf(&Nibbles::unpack(account), DefaultTrieNodeProviderFactory)
+        trie.remove_account_leaf(&Nibbles::unpack(account))
     })
 }
 
