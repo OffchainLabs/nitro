@@ -566,15 +566,30 @@ func (con ArbOwner) SetChainConfig(c ctx, evm mech, serializedChainConfig []byte
 }
 
 // SetCalldataPriceIncrease sets the increased calldata price feature on or off
-// (EIP-7623)
+// (EIP-7623). Disabling it also disables the EIP-7976 and EIP-7981 pricing,
+// which only applies on top of it, so turning the floor off is a single call.
 func (con ArbOwner) SetCalldataPriceIncrease(c ctx, _ mech, enable bool) error {
+	if !enable && c.State.ArbOSVersion() >= params.ArbosVersion_70 {
+		if err := c.State.Features().SetCalldataPriceIncrease7976(false); err != nil {
+			return err
+		}
+	}
 	return c.State.Features().SetCalldataPriceIncrease(enable)
 }
 
 // SetCalldataPriceIncrease7976 sets the EIP-7976 calldata floor and EIP-7981
-// access list pricing on or off. They take effect only while the EIP-7623
-// calldata price increase is enabled.
+// access list pricing on or off. They apply on top of the EIP-7623 calldata
+// price increase, so enabling them requires that it is already enabled.
 func (con ArbOwner) SetCalldataPriceIncrease7976(c ctx, _ mech, enable bool) error {
+	if enable {
+		enabled7623, err := c.State.Features().IsIncreasedCalldataPriceEnabled()
+		if err != nil {
+			return err
+		}
+		if !enabled7623 {
+			return errors.New("the EIP-7623 calldata price increase must be enabled first")
+		}
+	}
 	return c.State.Features().SetCalldataPriceIncrease7976(enable)
 }
 
