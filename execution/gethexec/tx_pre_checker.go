@@ -172,7 +172,7 @@ func PreCheckTx(bc *core.BlockChain, chainConfig *params.ChainConfig, header *ty
 	// the timestamp-gated fork rules (Shanghai and later).
 	rules := chainConfig.Rules(header.Number, true, header.Time, extraInfo.ArbOSFormatVersion)
 	// The chain owner enables EIP-7976 and EIP-7981 through ArbOwner rather
-	// than the fork rule, so the intrinsic gas check mirrors execution.
+	// than the fork rule, so the intrinsic gas and floor checks mirror execution.
 	if arbos.ArbOSVersion() >= params.ArbosVersion_70 {
 		enabled, err := arbos.Features().IsCalldataPriceIncrease7976Enabled()
 		if err != nil {
@@ -191,6 +191,23 @@ func PreCheckTx(bc *core.BlockChain, chainConfig *params.ChainConfig, header *ty
 	}
 	if tx.Gas() < intrinsic {
 		return core.ErrIntrinsicGas
+	}
+	// Execution rejects a gas limit below the EIP-7623 floor before running
+	// the transaction, so the floor is checked here as well.
+	if arbos.ArbOSVersion() >= params.ArbosVersion_40 {
+		floorEnabled, err := arbos.Features().IsIncreasedCalldataPriceEnabled()
+		if err != nil {
+			return err
+		}
+		if floorEnabled {
+			floor, err := core.FloorDataGas(rules, sender, tx.To(), value, tx.Data(), tx.AccessList())
+			if err != nil {
+				return err
+			}
+			if tx.Gas() < floor {
+				return core.ErrFloorDataGas
+			}
+		}
 	}
 	if config.Strictness < TxPreCheckerStrictnessLikelyCompatible {
 		return nil
