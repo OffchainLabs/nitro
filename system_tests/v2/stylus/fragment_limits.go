@@ -16,25 +16,25 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-// fragmentLimitTests assert that lowering a limit after a fragmented program activates
+// The scenarios in this file assert that lowering a limit after a fragmented program activates
 // leaves the program usable, and that the next activation obeys the new limit.
-var fragmentLimitTests = []systest.Scenario{
+func init() {
 	systest.Test(func(env *systest.Env) { runExecuteAfterLimitDecrease(env, lowerMaxWasmSize, false) },
-		systest.Named("ExecuteWasmWithDecreasedMaxWasmSizeWasmPresent"), withFragmentedPrograms),
+		systest.Named("ExecuteWasmWithDecreasedMaxWasmSizeWasmPresent"), withFragmentedPrograms)
 	systest.Test(func(env *systest.Env) { runExecuteAfterLimitDecrease(env, lowerMaxWasmSize, true) },
-		systest.Named("ExecuteWasmWithDecreasedMaxWasmSizeRecoverWasm"), withFragmentedPrograms),
+		systest.Named("ExecuteWasmWithDecreasedMaxWasmSizeRecoverWasm"), withFragmentedPrograms)
 	systest.Test(func(env *systest.Env) { runCacheAfterLimitDecrease(env, lowerMaxWasmSize) },
-		systest.Named("CacheProgramWithDecreasedMaxWasmSizeRecoverWasm"), withFragmentedPrograms),
+		systest.Named("CacheProgramWithDecreasedMaxWasmSizeRecoverWasm"), withFragmentedPrograms)
 	systest.Test(func(env *systest.Env) { runActivateAfterLimitDecrease(env, lowerMaxWasmSize) },
-		systest.Named("DeployingContractBeforeAndAfterDecreaseMaxWasmSize"), withFragmentedPrograms),
+		systest.Named("DeployingContractBeforeAndAfterDecreaseMaxWasmSize"), withFragmentedPrograms)
 	systest.Test(func(env *systest.Env) { runExecuteAfterLimitDecrease(env, lowerMaxFragmentCount, false) },
-		systest.Named("ExecuteWasmWithDecreasedMaxFragmentCountWasmPresent"), withFragmentedPrograms),
+		systest.Named("ExecuteWasmWithDecreasedMaxFragmentCountWasmPresent"), withFragmentedPrograms)
 	systest.Test(func(env *systest.Env) { runExecuteAfterLimitDecrease(env, lowerMaxFragmentCount, true) },
-		systest.Named("ExecuteWasmWithDecreasedMaxFragmentCountRecoverWasm"), withFragmentedPrograms),
+		systest.Named("ExecuteWasmWithDecreasedMaxFragmentCountRecoverWasm"), withFragmentedPrograms)
 	systest.Test(func(env *systest.Env) { runCacheAfterLimitDecrease(env, lowerMaxFragmentCount) },
-		systest.Named("CacheProgramWithDecreasedMaxFragmentCountRecoverWasm"), withFragmentedPrograms),
+		systest.Named("CacheProgramWithDecreasedMaxFragmentCountRecoverWasm"), withFragmentedPrograms)
 	systest.Test(func(env *systest.Env) { runActivateAfterLimitDecrease(env, lowerMaxFragmentCount) },
-		systest.Named("DeployingContractBeforeAndAfterDecreaseMaxFragmentCount"), withFragmentedPrograms),
+		systest.Named("DeployingContractBeforeAndAfterDecreaseMaxFragmentCount"), withFragmentedPrograms)
 }
 
 func runExecuteAfterLimitDecrease(env *systest.Env, lower func(*systest.Env, int), deleteModule bool) {

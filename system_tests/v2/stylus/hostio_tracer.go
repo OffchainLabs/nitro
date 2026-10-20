@@ -19,8 +19,8 @@ import (
 	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
-var hostioTracerTests = []systest.Scenario{
-	systest.Test(testRunStylusTracer, withInkArbOS),
+func init() {
+	systest.Test(testRunStylusTracer, withInkArbOS)
 }
 
 // testRunStylusTracer asserts the stylusTracer's hostio trace for calls within and across

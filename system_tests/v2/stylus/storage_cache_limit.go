@@ -15,13 +15,13 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-var storageCacheLimitTests = []systest.Scenario{
+func init() {
 	systest.Test(testRunStylusStorageCacheLimit,
 		systest.MinArbOS(params.ArbosVersion_Stylus),
 		systest.WithExecConfigOverride(func(c *gethexec.Config) {
 			c.StylusTarget.MaxStorageCacheSlots = 1
 		}),
-	),
+	)
 }
 
 // testRunStylusStorageCacheLimit asserts that a call caching more storage slots than

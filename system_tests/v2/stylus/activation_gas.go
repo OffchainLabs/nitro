@@ -17,10 +17,10 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-var activationGasTests = []systest.Scenario{
-	systest.Test(testRunStylusActivationGasBlocking, systest.MinArbOS(params.ArbosVersion_59)),
-	systest.Test(testRunStylusActivationGasVersionGating, systest.WithArbOS(params.ArbosVersion_51), withMinedReverts),
-	systest.Test(testRunStylusActivationGasCharge, systest.MinArbOS(params.ArbosVersion_59)),
+func init() {
+	systest.Test(testRunStylusActivationGasBlocking, systest.MinArbOS(params.ArbosVersion_59))
+	systest.Test(testRunStylusActivationGasVersionGating, systest.WithArbOS(params.ArbosVersion_51), withMinedReverts)
+	systest.Test(testRunStylusActivationGasCharge, systest.MinArbOS(params.ArbosVersion_59))
 }
 
 // testRunStylusActivationGasBlocking asserts that SetWasmActivationGas and ActivationGas
