@@ -117,7 +117,6 @@ fn replay_block() {
     let last_block_hash = wavmio_oracle.last_block_hash();
     let db = BlockStateDb::open(OracleResolver::new(wavmio_oracle), last_block_hash)
         .expect("the host must serve the block it pinned in register 0");
-    let mut db = db;
     let parent = db.header().clone();
     println!(
         "arb-replay last block: ok (number {}, state root {}, mix hash {})",
@@ -127,7 +126,7 @@ fn replay_block() {
     // 2. Read the message to process, and derive the header it implies.
     let delayed_messages_read = u64::from_be_bytes(parent.nonce.0);
     let message = next_message(wavmio_oracle, delayed_messages_read);
-    let base_fee = l2_base_fee(&mut db);
+    let base_fee = l2_base_fee(&db);
     let (derived, header) = derive_new_block_header(&parent, &message, base_fee);
     println!(
         "arb-replay next block: ok (number {}, timestamp {}, l1 block {}, arbos {}, delayed read {}, beneficiary {}, parent {})",
@@ -141,13 +140,13 @@ fn replay_block() {
     );
 
     // 3. Execute it.
-    let chain_id = chain_id(&mut db);
+    let chain_id = chain_id(&db);
     let executed = execute_block(db, &parent, header, &derived, &message, chain_id);
     println!(
         "arb-replay executed: ok (txs {}, receipts {}, gas used {}, send root {}, receipts root {})",
         executed.transactions.len(),
         executed.receipts.len(),
-        executed.gas_used,
+        executed.header.gas_used,
         executed.send_root,
         executed.header.receipts_root,
     );

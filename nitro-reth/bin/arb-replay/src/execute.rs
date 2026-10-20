@@ -3,7 +3,7 @@
 //! Executing the derived block over preimage-backed state.
 
 use core::fmt::Debug;
-use std::{cell::RefCell, sync::Arc};
+use std::sync::Arc;
 
 use alloy_consensus::{Header, TxReceipt, proofs};
 use alloy_evm::{
@@ -11,7 +11,7 @@ use alloy_evm::{
     block::{BlockExecutor, BlockExecutorFactory},
     eth::EthBlockExecutionCtx,
 };
-use alloy_primitives::{Address, B256, U256};
+use alloy_primitives::{Address, B256, U256, logs_bloom};
 use arb_chain_state::{BlockStateDb, PreimageResolver};
 use arb_evm::{block_producer::execute_and_commit_tx, config::ArbEvmConfig};
 use arb_primitives::{ArbReceipt, signed_tx::ArbTransactionSigned};
@@ -26,39 +26,35 @@ use arbos::{
 };
 use reth_chainspec::{Chain, ChainSpec};
 use reth_evm::ConfigureEvm;
-use reth_primitives_traits::logs_bloom;
-use revm::database::{BundleState, State, StateBuilder};
+use revm::database::{BundleState, State, StateBuilder, states::bundle_state::BundleRetention};
 
 /// What executing the block produced, short of a state root.
 pub struct ExecutedBlock {
     pub header: Header,
     pub transactions: Vec<ArbTransactionSigned>,
     pub receipts: Vec<ArbReceipt>,
-    pub gas_used: u64,
     pub bundle: BundleState,
     pub send_root: B256,
 }
 
 /// The L2 base fee ArbOS has stored, which the next block's header reports and
 /// the EVM charges against.
-pub fn l2_base_fee<R: PreimageResolver>(db: &mut BlockStateDb<R>) -> Option<u64> {
-    let cell = RefCell::new(db);
-    read_l2_base_fee(&slot_reader(&cell)).expect("infallible reads")
+pub fn l2_base_fee<R: PreimageResolver>(db: &BlockStateDb<R>) -> Option<u64> {
+    read_l2_base_fee(&slot_reader(db)).expect("infallible reads")
 }
 
 /// The chain id ArbOS has stored.
-pub fn chain_id<R: PreimageResolver>(db: &mut BlockStateDb<R>) -> u64 {
-    let cell = RefCell::new(db);
-    read_chain_id(&slot_reader(&cell))
+pub fn chain_id<R: PreimageResolver>(db: &BlockStateDb<R>) -> u64 {
+    read_chain_id(&slot_reader(db))
         .expect("infallible reads")
         .expect("ArbOS state must carry a chain id")
 }
 
-fn slot_reader<'a, R: PreimageResolver>(
-    cell: &'a RefCell<&mut BlockStateDb<R>>,
-) -> impl Fn(Address, B256) -> Result<Option<U256>, core::convert::Infallible> + 'a {
+fn slot_reader<R: PreimageResolver>(
+    db: &BlockStateDb<R>,
+) -> impl Fn(Address, B256) -> Result<Option<U256>, core::convert::Infallible> + '_ {
     move |addr, slot| {
-        Ok(Some(cell.borrow_mut().storage_at(addr, slot).expect(
+        Ok(Some(db.storage_at(addr, slot).expect(
             "the host must serve the slots replay reads before execution",
         )))
     }
@@ -157,9 +153,10 @@ pub fn execute_block<R: PreimageResolver + Debug>(
     // Step 9: The dispatch loop. The node parallelizes sender recovery; replay has
     // one thread, so this is the serial form.
     for parsed_tx in &parsed {
-        let ParsedTransaction::Signed(_) = parsed_tx else {
-            panic!("the POC block carries only signed transactions, got {parsed_tx:?}");
-        };
+        assert!(
+            matches!(parsed_tx, ParsedTransaction::Signed(_)),
+            "this block carries only signed transactions, got {parsed_tx:?}"
+        );
         let signed = parsed_tx_to_signed(parsed_tx, chain_id).expect("re-encode the transaction");
         execute_and_commit_tx(&mut executor, &signed, "transfer").expect("transfer");
         transactions.push(signed);
@@ -169,11 +166,11 @@ pub fn execute_block<R: PreimageResolver + Debug>(
     let gas_used = execution_result.gas_used;
     let receipts = execution_result.receipts;
 
-    state.merge_transitions(revm::database::states::bundle_state::BundleRetention::PlainState);
+    state.merge_transitions(BundleRetention::PlainState);
     let bundle = state.take_bundle();
 
     // The ArbOS header info, read off the post-execution state.
-    let arb_info = arb_header_info(&mut state, &bundle, message.message.header.poster);
+    let arb_info = arb_header_info(&state.database, &bundle, message.message.header.poster);
     let parent_extra = parent_header.extra_data.as_ref();
     let send_root = block_send_root(arb_info.as_ref(), parent_extra);
 
@@ -203,7 +200,6 @@ pub fn execute_block<R: PreimageResolver + Debug>(
         header,
         transactions,
         receipts,
-        gas_used,
         bundle,
         send_root,
     }
@@ -211,8 +207,8 @@ pub fn execute_block<R: PreimageResolver + Debug>(
 
 /// Reads ArbOS's header info out of the post-execution state: the bundle first,
 /// then the preimage-backed parent state underneath.
-fn arb_header_info<R: PreimageResolver + Debug>(
-    state: &mut State<BlockStateDb<R>>,
+fn arb_header_info<R: PreimageResolver>(
+    db: &BlockStateDb<R>,
     bundle: &BundleState,
     coinbase: Address,
 ) -> Option<ArbHeaderInfo> {
@@ -223,7 +219,7 @@ fn arb_header_info<R: PreimageResolver + Debug>(
             {
                 return Ok(Some(storage_slot.present_value));
             }
-            Ok(Some(state.database.storage_at(addr, slot).expect(
+            Ok(Some(db.storage_at(addr, slot).expect(
                 "the host must serve every slot the header info needs",
             )))
         };
@@ -233,8 +229,7 @@ fn arb_header_info<R: PreimageResolver + Debug>(
 
 #[cfg(test)]
 mod tests {
-    use alloy_consensus::TxReceipt;
-    use arb_chain_state::{BlockStateDb, OracleResolver};
+    use arb_chain_state::OracleResolver;
     use arb_test_utils::{
         ChainFixture,
         chain::{CHAIN_ID, RECIPIENT, SENDER_BALANCE, TRANSFER_VALUE},
@@ -251,12 +246,12 @@ mod tests {
         let oracle = chain.oracle();
 
         let last_block_hash = oracle.last_block_hash();
-        let mut db = BlockStateDb::open(OracleResolver::new(oracle.clone()), last_block_hash)
+        let db = BlockStateDb::open(OracleResolver::new(oracle.clone()), last_block_hash)
             .expect("open the parent");
         let parent = db.header().clone();
 
         let message = next_message(oracle, u64::from_be_bytes(parent.nonce.0));
-        let base_fee = l2_base_fee(&mut db);
+        let base_fee = l2_base_fee(&db);
         let (derived, provisional) = derive_new_block_header(&parent, &message, base_fee);
 
         let executed = execute_block(db, &parent, provisional, &derived, &message, CHAIN_ID);
@@ -311,7 +306,7 @@ mod tests {
 
         assert_eq!(
             spent - TRANSFER_VALUE,
-            U256::from(executed.gas_used) * U256::from(base_fee),
+            U256::from(executed.header.gas_used) * U256::from(base_fee),
             "the fee must be exactly gas used times the L2 base fee"
         );
     }

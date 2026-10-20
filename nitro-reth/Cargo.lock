@@ -1445,7 +1445,6 @@ dependencies = [
  "caller-env",
  "reth-chainspec",
  "reth-evm",
- "reth-primitives-traits",
  "revm",
  "wasmer",
  "wat",

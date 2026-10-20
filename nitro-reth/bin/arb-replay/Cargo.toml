@@ -31,7 +31,6 @@ arb-primitives = { workspace = true }
 arbos-types = { workspace = true }
 reth-chainspec = { workspace = true }
 reth-evm = { workspace = true }
-reth-primitives-traits = { workspace = true }
 revm = { workspace = true }
 nitro-arbutil = { workspace = true }
 wat = { workspace = true }
