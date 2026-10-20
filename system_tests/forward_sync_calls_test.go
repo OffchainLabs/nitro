@@ -37,7 +37,7 @@ func TestSendRawTransactionSyncOnForwarder_ReturnsSequencerReceipt(t *testing.T)
 	}
 }
 
-func TestSendRawTransactionSyncOnSequencer_ReturnsReceiptWithTxSyncViaPublisher(t *testing.T) {
+func TestSendRawTransactionSyncOnSequencer_ReturnsReceiptWithTxSyncForward(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	builder, _ := buildSyncForwarder(t, ctx, true)
@@ -92,14 +92,14 @@ func TestSendRawTransactionSyncOnForwarder_WaitsForLocalBlockWhenNotForwarding(t
 
 // buildSyncForwarder starts a sequencer and a node that forwards to it over IPC. The forwarder
 // gets neither the feed nor batches, so it can only answer a Sync call by asking the sequencer.
-func buildSyncForwarder(t *testing.T, ctx context.Context, txSyncViaPublisher bool) (*NodeBuilder, *TestClient) {
+func buildSyncForwarder(t *testing.T, ctx context.Context, txSyncForward bool) (*NodeBuilder, *TestClient) {
 	t.Helper()
 	ipcPath := tmpPath(t, "test.ipc")
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
 	builder.l2StackConfig.IPCPath = ipcPath
 	builder.nodeConfig.BatchPoster.Enable = false
 	// The live sequencer then prechecks the forwarded call and leaves it to geth's local wait.
-	builder.execConfig.RPC.TxSyncViaPublisher = txSyncViaPublisher
+	builder.execConfig.RPC.TxSyncForward = txSyncForward
 	cleanupSeq := builder.Build(t)
 	t.Cleanup(cleanupSeq)
 
@@ -109,7 +109,7 @@ func buildSyncForwarder(t *testing.T, ctx context.Context, txSyncViaPublisher bo
 	nodeConfig.BatchPoster.Enable = false
 	execConfig := builder.ExecConfigDefaultTest(t, false)
 	execConfig.ForwardingTarget = ipcPath
-	execConfig.RPC.TxSyncViaPublisher = txSyncViaPublisher
+	execConfig.RPC.TxSyncForward = txSyncForward
 	forwarder, cleanupFwd := builder.Build2ndNode(t, &SecondNodeParams{nodeConfig: nodeConfig, execConfig: execConfig})
 	t.Cleanup(cleanupFwd)
 	return builder, forwarder
