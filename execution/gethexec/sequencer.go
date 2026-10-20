@@ -2114,7 +2114,6 @@ func (s *Sequencer) DispatchPendingFilteredTxReportsForTest(t *testing.T) {
 	s.pendingFilteredTxReports = nil
 }
 
-func (s *Sequencer) SetAddressFilterServiceForTest(t *testing.T, service *addressfilter.FilterService) {
-	t.Helper()
+func (s *Sequencer) SetAddressFilterServiceForTest(_ *testing.T, service *addressfilter.FilterService) {
 	s.addressFilterService.Store(service)
 }
