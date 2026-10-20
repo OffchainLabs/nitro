@@ -86,7 +86,7 @@ mod tests {
     fn parser_emits_no_transactions() {
         let s = sample(Bytes::from(vec![0xff, 0xfe]), Some(60));
         let msg = s.build().unwrap();
-        let txs = parse_round_trip(&msg, 421_614);
+        let txs = parse_round_trip(&msg);
         assert!(txs.is_empty());
     }
 

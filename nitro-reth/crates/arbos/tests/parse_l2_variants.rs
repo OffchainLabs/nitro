@@ -14,8 +14,6 @@ use arbos::{
     },
 };
 
-const CHAIN_ID: u64 = 42_161;
-
 fn noop_poster() -> Address {
     Address::ZERO
 }
@@ -101,63 +99,54 @@ fn init_msg_len_between_1_and_31_errors() {
 
 #[test]
 fn end_of_block_l1_message_returns_empty() {
-    let r =
-        parse_transactions_from_parts(6, noop_poster(), &[], None, None, CHAIN_ID).expect("parse");
+    let r = parse_transactions_from_parts(6, noop_poster(), &[], None, None).expect("parse");
     assert!(r.is_empty());
 }
 
 #[test]
 fn initialize_l1_message_returns_empty() {
-    let r = parse_transactions_from_parts(
-        L1_MESSAGE_TYPE_INITIALIZE,
-        noop_poster(),
-        &[],
-        None,
-        None,
-        CHAIN_ID,
-    )
-    .expect("parse");
+    let r =
+        parse_transactions_from_parts(L1_MESSAGE_TYPE_INITIALIZE, noop_poster(), &[], None, None)
+            .expect("parse");
     assert!(r.is_empty());
 }
 
 #[test]
 fn rollup_event_l1_message_returns_empty() {
-    let r = parse_transactions_from_parts(8, noop_poster(), &[0x11], None, None, CHAIN_ID)
-        .expect("parse");
+    let r = parse_transactions_from_parts(8, noop_poster(), &[0x11], None, None).expect("parse");
     assert!(r.is_empty());
 }
 
 #[test]
 fn unknown_l1_message_kind_returns_empty() {
-    let r = parse_transactions_from_parts(0xAB, noop_poster(), &[0x11], None, None, CHAIN_ID)
-        .expect("parse");
+    let r = parse_transactions_from_parts(0xAB, noop_poster(), &[0x11], None, None).expect("parse");
     assert!(r.is_empty());
 }
 
 #[test]
 fn batch_for_gas_estimation_errors() {
-    let r = parse_transactions_from_parts(10, noop_poster(), &[], None, None, CHAIN_ID);
+    let r = parse_transactions_from_parts(10, noop_poster(), &[], None, None);
     assert!(r.is_err());
 }
 
 #[test]
 fn eth_deposit_requires_request_id() {
     let data = vec![0u8; 52];
-    let err = parse_transactions_from_parts(12, noop_poster(), &data, None, None, CHAIN_ID);
+    let err = parse_transactions_from_parts(12, noop_poster(), &data, None, None);
     assert!(err.is_err());
 }
 
 #[test]
 fn l2_funded_by_l1_requires_request_id() {
     let data = vec![0u8; 32];
-    let err = parse_transactions_from_parts(7, noop_poster(), &data, None, None, CHAIN_ID);
+    let err = parse_transactions_from_parts(7, noop_poster(), &data, None, None);
     assert!(err.is_err());
 }
 
 #[test]
 fn submit_retryable_requires_request_id() {
     let data = vec![0u8; 32];
-    let err = parse_transactions_from_parts(9, noop_poster(), &data, None, None, CHAIN_ID);
+    let err = parse_transactions_from_parts(9, noop_poster(), &data, None, None);
     assert!(err.is_err());
 }
 
@@ -167,71 +156,41 @@ fn submit_retryable_requires_request_id() {
 
 #[test]
 fn l2_message_empty_errors() {
-    let err = parse_transactions_from_parts(
-        L1_MESSAGE_TYPE_L2_MESSAGE,
-        noop_poster(),
-        &[],
-        None,
-        None,
-        CHAIN_ID,
-    );
+    let err =
+        parse_transactions_from_parts(L1_MESSAGE_TYPE_L2_MESSAGE, noop_poster(), &[], None, None);
     assert!(err.is_err());
 }
 
 #[test]
 fn l2_message_heartbeat_yields_empty() {
     let data = vec![L2_MESSAGE_KIND_HEARTBEAT];
-    let r = parse_transactions_from_parts(
-        L1_MESSAGE_TYPE_L2_MESSAGE,
-        noop_poster(),
-        &data,
-        None,
-        None,
-        CHAIN_ID,
-    )
-    .expect("parse");
+    let r =
+        parse_transactions_from_parts(L1_MESSAGE_TYPE_L2_MESSAGE, noop_poster(), &data, None, None)
+            .expect("parse");
     assert!(r.is_empty());
 }
 
 #[test]
 fn l2_message_non_mutating_call_errors() {
     let data = vec![L2_MESSAGE_KIND_NON_MUTATING_CALL];
-    let r = parse_transactions_from_parts(
-        L1_MESSAGE_TYPE_L2_MESSAGE,
-        noop_poster(),
-        &data,
-        None,
-        None,
-        CHAIN_ID,
-    );
+    let r =
+        parse_transactions_from_parts(L1_MESSAGE_TYPE_L2_MESSAGE, noop_poster(), &data, None, None);
     assert!(r.is_err());
 }
 
 #[test]
 fn l2_message_signed_compressed_tx_errors() {
     let data = vec![7u8];
-    let err = parse_transactions_from_parts(
-        L1_MESSAGE_TYPE_L2_MESSAGE,
-        noop_poster(),
-        &data,
-        None,
-        None,
-        CHAIN_ID,
-    );
+    let err =
+        parse_transactions_from_parts(L1_MESSAGE_TYPE_L2_MESSAGE, noop_poster(), &data, None, None);
     assert!(err.is_err());
 }
 
 #[test]
 fn l2_message_unknown_inner_kind_errors() {
     let data = vec![0xFE];
-    let r = parse_transactions_from_parts(
-        L1_MESSAGE_TYPE_L2_MESSAGE,
-        noop_poster(),
-        &data,
-        None,
-        None,
-        CHAIN_ID,
-    );
+    let r =
+        parse_transactions_from_parts(L1_MESSAGE_TYPE_L2_MESSAGE, noop_poster(), &data, None, None);
     assert!(r.is_err());
 }
 
@@ -249,7 +208,6 @@ fn l2_message_unsigned_tx_parses_all_fields() {
         &payload,
         Some(B256::repeat_byte(0x33)),
         None,
-        CHAIN_ID,
     )
     .expect("parse");
     assert_eq!(r.len(), 1);
@@ -268,7 +226,6 @@ fn l2_batch_at_depth_zero_accepts() {
         &batch,
         None,
         None,
-        CHAIN_ID,
     )
     .expect("parse");
     assert!(r.is_empty());

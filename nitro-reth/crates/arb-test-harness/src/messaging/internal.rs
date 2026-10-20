@@ -197,7 +197,7 @@ mod tests {
             time_passed: 0,
         };
         let msg = sample(kind).build().unwrap();
-        let txs = parse_round_trip(&msg, 421_614);
+        let txs = parse_round_trip(&msg);
         assert!(txs.is_empty());
     }
 

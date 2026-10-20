@@ -71,14 +71,17 @@ mod tests {
     use arbos::types::parse_init_message;
 
     use super::*;
-    use crate::messaging::test_support::{decode_body, round_trip};
+    use crate::messaging::{
+        TEST_CHAIN_ID,
+        test_support::{decode_body, round_trip},
+    };
 
     fn sample(body: HeartbeatBody) -> HeartbeatBuilder {
         HeartbeatBuilder {
             sender: Address::ZERO,
             l1_block_number: 0,
             timestamp: 0,
-            chain_id: U256::from(421_614u64),
+            chain_id: U256::from(TEST_CHAIN_ID),
             body,
             base_fee_l1: 0,
         }
@@ -116,7 +119,7 @@ mod tests {
         let msg = s.build().unwrap();
         let parsed = round_trip(&msg);
         let init = parse_init_message(&parsed.l2_msg).unwrap();
-        assert_eq!(init.chain_id, U256::from(421_614u64));
+        assert_eq!(init.chain_id, U256::from(TEST_CHAIN_ID));
         assert_eq!(init.initial_l1_base_fee, U256::from(30_000_000_000u64));
         assert_eq!(init.serialized_chain_config, b"{\"chainId\":421614}");
     }

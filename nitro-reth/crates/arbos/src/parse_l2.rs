@@ -102,7 +102,6 @@ pub enum ParsedTransaction {
 /// Parse L2 transactions from an L1 incoming message.
 pub fn parse_incoming_transactions(
     message: &L1IncomingMessage,
-    chain_id: u64,
 ) -> Result<Vec<ParsedTransaction>, io::Error> {
     parse_transactions_from_parts(
         message.header.kind,
@@ -110,7 +109,6 @@ pub fn parse_incoming_transactions(
         &message.l2_msg,
         message.header.request_id,
         message.header.l1_base_fee,
-        chain_id,
     )
 }
 
@@ -122,7 +120,6 @@ pub fn parse_transactions_from_parts(
     l2_msg: &[u8],
     request_id: Option<B256>,
     l1_base_fee: Option<U256>,
-    chain_id: u64,
 ) -> Result<Vec<ParsedTransaction>, io::Error> {
     if l2_msg.len() > MAX_L2_MESSAGE_SIZE {
         return Err(io::Error::new(
@@ -131,7 +128,7 @@ pub fn parse_transactions_from_parts(
         ));
     }
     match kind {
-        L1_MESSAGE_TYPE_L2_MESSAGE => parse_l2_message(l2_msg, poster, request_id, 0, chain_id),
+        L1_MESSAGE_TYPE_L2_MESSAGE => parse_l2_message(l2_msg, poster, request_id, 0),
         L1_MESSAGE_TYPE_END_OF_BLOCK => Ok(vec![]),
         L1_MESSAGE_TYPE_L2_FUNDED_BY_L1 => {
             let request_id = request_id.ok_or_else(|| {
@@ -177,13 +174,11 @@ pub fn parse_transactions_from_parts(
 /// Batch-nesting limit: `depth >= 16` → error.
 const MAX_L2_MESSAGE_BATCH_DEPTH: u32 = 16;
 
-#[allow(clippy::only_used_in_recursion)]
 fn parse_l2_message(
     data: &[u8],
     poster: Address,
     request_id: Option<B256>,
     depth: u32,
-    chain_id: u64,
 ) -> Result<Vec<ParsedTransaction>, io::Error> {
     if data.is_empty() {
         return Err(io::Error::new(
@@ -251,8 +246,7 @@ fn parse_l2_message(
                     B256::from(keccak256(preimage))
                 });
                 index += 1;
-                let mut sub_txs =
-                    parse_l2_message(&segment, poster, sub_request_id, depth + 1, chain_id)?;
+                let mut sub_txs = parse_l2_message(&segment, poster, sub_request_id, depth + 1)?;
                 txs.append(&mut sub_txs);
             }
             Ok(txs)
@@ -669,7 +663,6 @@ mod tests {
             message,
             None,
             None,
-            ARBITRUM_ONE_CHAIN_ID,
         )
     }
 
