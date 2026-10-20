@@ -1647,35 +1647,6 @@ func AdvanceL1(
 	}
 }
 
-func SendSignedTxesInBatchViaL1(
-	t *testing.T,
-	ctx context.Context,
-	l1info *BlockchainTestInfo,
-	l1client *ethclient.Client,
-	l2client *ethclient.Client,
-	delayedTxes types.Transactions,
-) types.Receipts {
-	delayedInboxContract, err := bridgegen.NewInbox(l1info.GetAddress("Inbox"), l1client)
-	Require(t, err)
-	usertxopts := l1info.GetDefaultTransactOpts("User", ctx)
-
-	wraped, err := gethexec.L2MessageBatchDataFromTxes(delayedTxes)
-	Require(t, err)
-	l1tx, err := delayedInboxContract.SendL2Message(&usertxopts, wraped)
-	Require(t, err)
-	_, err = EnsureTxSucceeded(ctx, l1client, l1tx)
-	Require(t, err)
-
-	AdvanceL1(t, ctx, l1client, l1info, 30)
-	var receipts types.Receipts
-	for _, tx := range delayedTxes {
-		receipt, err := EnsureTxSucceeded(ctx, l2client, tx)
-		Require(t, err)
-		receipts = append(receipts, receipt)
-	}
-	return receipts
-}
-
 func SendSignedTxViaL1(
 	t *testing.T,
 	ctx context.Context,
