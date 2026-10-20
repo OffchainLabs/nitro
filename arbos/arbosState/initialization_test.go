@@ -104,7 +104,6 @@ func checkFeatures(t *testing.T, arbState *ArbosState) {
 		}
 	}
 	check(false)
-	// Each bit is independent of the others: toggling one leaves the rest unchanged.
 	for _, bit := range bits {
 		if err := bit.set(true); err != nil {
 			t.Error(err)

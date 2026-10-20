@@ -117,8 +117,6 @@ func testRunArbOS70DepositHasNoTransferLog(env *systest.Env) {
 	env.EqualBig(txOpts.Value, new(big.Int).Sub(newBalance, oldBalance), "deposited amount")
 }
 
-// The owner toggle applies the EIP-7976 floor and the EIP-7981 access list
-// pricing on top of the EIP-7623 floor, which the owner enables separately.
 func testRunArbOS70CalldataPriceIncrease7976And7981(env *systest.Env) {
 	callOpts := &bind.CallOpts{Context: env.Ctx}
 	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)

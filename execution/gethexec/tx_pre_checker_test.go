@@ -146,9 +146,6 @@ func TestPreCheckTxChecksConditionsLast(t *testing.T) {
 	}
 }
 
-// The pre-checker enforces the EIP-7623 floor, in its EIP-7976 form when the
-// owner enabled it, and the EIP-7981 access list pricing, so a transaction it
-// accepts is not rejected for gas at execution.
 func TestPreCheckTxCalldataFloor(t *testing.T) {
 	chainConfig := chaininfo.ArbitrumDevTestChainConfig()
 	chainConfig.ArbitrumChainParams.InitialArbOSVersion = params.ArbosVersion_70

@@ -32,14 +32,10 @@ func (f *Features) IsIncreasedCalldataPriceEnabled() (bool, error) {
 	return f.isSet(increasedCalldata)
 }
 
-// SetCalldataPriceIncrease7976And7981 sets the EIP-7976 calldata floor and EIP-7981
-// access list pricing on or off depending on the value of enabled.
 func (f *Features) SetCalldataPriceIncrease7976And7981(enabled bool) error {
 	return f.setBit(increasedCalldata7976And7981, enabled)
 }
 
-// IsCalldataPriceIncrease7976And7981Enabled returns true if the EIP-7976 calldata
-// floor and EIP-7981 access list pricing are enabled.
 func (f *Features) IsCalldataPriceIncrease7976And7981Enabled() (bool, error) {
 	return f.isSet(increasedCalldata7976And7981)
 }

@@ -214,11 +214,8 @@ func TestArbOwner(t *testing.T) {
 	if !cdpi {
 		Fail(t)
 	}
-
 }
 
-// The EIP-7976/EIP-7981 pricing applies on top of the EIP-7623 floor: enabling
-// it requires the EIP-7623 bit, and disabling EIP-7623 clears it.
 func TestArbOwnerCalldataPriceIncrease7976And7981(t *testing.T) {
 	config70 := devTestChainConfigAt(params.ArbosVersion_70)
 	evm := newMockEVMForTestingWithConfigs(config70, config70)
