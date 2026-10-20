@@ -6,9 +6,11 @@ use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
 use alloy_primitives::{Address, U256};
 use alloy_sol_types::SolInterface;
 use arb_context::ArbPrecompileCtx;
-use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
+use revm::precompile::PrecompileOutput;
 
-use crate::{gas::COPY_WORD_GAS, init_precompile_gas, interfaces::INodeInterfaceDebug};
+use crate::{
+    ArbPrecompileResult, gas::COPY_WORD_GAS, init_precompile_gas, interfaces::INodeInterfaceDebug,
+};
 
 /// NodeInterfaceDebug virtual contract address (0xc9).
 pub const NODE_INTERFACE_DEBUG_ADDRESS: Address = Address::new([
@@ -17,12 +19,10 @@ pub const NODE_INTERFACE_DEBUG_ADDRESS: Address = Address::new([
 ]);
 
 pub fn create_nodeinterface_debug_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
-    DynPrecompile::new_stateful(PrecompileId::custom("nodeinterfacedebug"), move |input| {
-        handler(input, &ctx)
-    })
+    crate::arb_precompile("nodeinterfacedebug", move |input| handler(input, &ctx))
 }
 
-fn handler(input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResult {
+fn handler(input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> ArbPrecompileResult {
     let mut gas_used = 0u64;
     let gas_limit = input.gas;
     init_precompile_gas(&mut gas_used, input.data.len());
@@ -41,7 +41,7 @@ fn handler(input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResu
 
 /// Returns a well-formed empty `RetryableInfo` — bridge tooling gets a valid
 /// ABI response; populating it requires RPC-layer state access.
-fn handle_get_retryable(input: &PrecompileInput<'_>) -> PrecompileResult {
+fn handle_get_retryable(input: &PrecompileInput<'_>) -> ArbPrecompileResult {
     let mut out = vec![0u8; 7 * 32 + 32];
     U256::from(7u64 * 32)
         .to_be_bytes::<32>()
@@ -51,5 +51,6 @@ fn handle_get_retryable(input: &PrecompileInput<'_>) -> PrecompileResult {
     Ok(PrecompileOutput::new(
         COPY_WORD_GAS.min(input.gas),
         out.into(),
+        0,
     ))
 }

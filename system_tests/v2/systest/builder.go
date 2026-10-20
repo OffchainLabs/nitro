@@ -31,8 +31,10 @@ import (
 type builder struct {
 	name     string // Named() override, else derived from the scenario func
 	scenario Scenario
+	pkgPath  string // import path of the suite package that registered the test
 
 	topology Topology
+	l3       bool
 	timeout  time.Duration // 0 = use the runner default
 
 	arbOS       containers.Option[uint64]
@@ -73,6 +75,7 @@ type builder struct {
 	chainConfigOverrides  []func(*params.ChainConfig)
 	rollupConfigOverrides []func(*rollupgen.Config)
 	followers             []followerSpec
+	l3Followers           []followerSpec
 	preBuilds             []preBuilder
 	coordinator           *coordinatorSpec
 }
@@ -110,6 +113,9 @@ func (b *builder) clone() *builder {
 	}
 	if len(b.followers) > 0 {
 		out.followers = append([]followerSpec{}, b.followers...)
+	}
+	if len(b.l3Followers) > 0 {
+		out.l3Followers = append([]followerSpec{}, b.l3Followers...)
 	}
 	if len(b.preBuilds) > 0 {
 		out.preBuilds = append([]preBuilder{}, b.preBuilds...)
@@ -165,6 +171,17 @@ func (b *builder) validate() {
 	}
 	if b.fastConfirm != FastConfirmOff && b.topology != TopologyStakingValidation {
 		panic("systest: fast confirmation requires WithStakingValidation")
+	}
+	if b.l3 && b.topology == TopologyL2Only {
+		panic("systest: WithL3 requires WithL1, WithMultiNode, or WithStakingValidation")
+	}
+	if len(b.l3Followers) > 0 && !b.l3 {
+		panic("systest: WithL3Follower requires WithL3")
+	}
+	for _, f := range b.l3Followers {
+		if f.validates || f.sequences || f.execClientOnly {
+			panic("systest: WithL3Follower takes only FollowerNodeConfig, FollowerExecConfig, and FollowerStackConfig")
+		}
 	}
 }
 
@@ -284,11 +301,16 @@ func (b *builder) mergeParams(sp scheduleParams) {
 
 // weight is the scheduler-slot cost: topology-derived, floored to weightMax
 // when the run validates (validation saturates cores) or has a second follower.
+// Each L3 node adds one step, up to weightMax.
 func (b *builder) weight() weight {
 	if b.validates() || len(b.followers) > 1 {
 		return weightMax
 	}
-	return specWeight(b.topology)
+	w := specWeight(b.topology)
+	if b.l3 {
+		w += weight(1 + len(b.l3Followers))
+	}
+	return min(w, weightMax)
 }
 
 func (b *builder) freeze(nameSuffix string) Spec {
@@ -304,6 +326,7 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		DBEngine:           b.dbEngine,
 		Category:           b.category,
 		Topology:           b.topology,
+		L3:                 b.l3,
 		Timeout:            b.timeout,
 		Exclusive:          b.exclusive || b.logCapture.IsSome(), // A capture can't tell a concurrent test's records from its own.
 		LogCapture:         b.logCapture,
@@ -321,15 +344,15 @@ func (b *builder) freeze(nameSuffix string) Spec {
 	}
 }
 
-// derivedName extracts a test name from a scenario func: strips the package
-// path and "testRun" prefix, then uppercases the first letter.
+// derivedName extracts a test name from a scenario func or TestCase factory:
+// strips the package path and "testRun" prefix, then uppercases the first letter.
 //
 //	github.com/.../pkg.testRunTransfer -> "Transfer"
 //	github.com/.../pkg.fooBar          -> "FooBar"
 //
 // Reflection is a convenience fallback. Prefer Named("X") for refactor-safety.
-func derivedName(scenario Scenario) string {
-	pc := reflect.ValueOf(scenario).Pointer()
+func derivedName(fn any) string {
+	pc := reflect.ValueOf(fn).Pointer()
 	full := runtime.FuncForPC(pc).Name()
 	if i := strings.LastIndex(full, "/"); i >= 0 {
 		full = full[i+1:]
@@ -341,7 +364,7 @@ func derivedName(scenario Scenario) string {
 	// A remaining dot means a closure or method value (pkg.fn.func1, pkg.T.M):
 	// no derivable name.
 	if full == "" || strings.Contains(full, ".") {
-		panic("systest: scenario func has no derivable name (bare 'testRun' or closure); use systest.Named(...) or rename the function")
+		panic("systest: func has no derivable name (bare 'testRun', a closure, or a method value); name it testRunX, or register it with Test and systest.Named(...)")
 	}
 	runes := []rune(full)
 	runes[0] = unicode.ToUpper(runes[0])

@@ -6,9 +6,11 @@ use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
 use alloy_primitives::{Address, U256};
 use alloy_sol_types::SolInterface;
 use arb_context::ArbPrecompileCtx;
-use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
+use revm::precompile::PrecompileOutput;
 
-use crate::{charge_precompile_gas, init_precompile_gas_pure, interfaces::IArbosTest};
+use crate::{
+    ArbPrecompileResult, charge_precompile_gas, init_precompile_gas_pure, interfaces::IArbosTest,
+};
 
 /// ArbosTest precompile address (0x69). Burns arbitrary amounts of L2 gas.
 pub const ARBOSTEST_ADDRESS: Address = Address::new([
@@ -17,12 +19,10 @@ pub const ARBOSTEST_ADDRESS: Address = Address::new([
 ]);
 
 pub fn create_arbostest_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
-    DynPrecompile::new_stateful(PrecompileId::custom("arbostest"), move |input| {
-        handler(input, &ctx)
-    })
+    crate::arb_precompile("arbostest", move |input| handler(input, &ctx))
 }
 
-fn handler(input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResult {
+fn handler(input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> ArbPrecompileResult {
     let mut gas_used = 0u64;
     let gas_limit = input.gas;
     if !ctx.block.allow_debug_precompiles {
@@ -47,16 +47,13 @@ fn handler(input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResu
     crate::gas_check(ctx, gas_limit, gas_used, result)
 }
 
-fn handle_burn_arb_gas(gas_used: &mut u64, gas_limit: u64, amount: U256) -> PrecompileResult {
+fn handle_burn_arb_gas(gas_used: &mut u64, gas_limit: u64, amount: U256) -> ArbPrecompileResult {
     let Ok(to_burn) = u64::try_from(amount) else {
-        return Ok(PrecompileOutput::new_reverted(
-            *gas_used,
-            Default::default(),
-        ));
+        return Ok(PrecompileOutput::revert(*gas_used, Default::default(), 0));
     };
     // Burning more than the remaining gas consumes all of it yet still
     // succeeds; smaller amounts are charged as computation as usual.
     let remaining = gas_limit.saturating_sub(*gas_used);
     charge_precompile_gas(gas_used, to_burn.min(remaining));
-    Ok(PrecompileOutput::new(*gas_used, Default::default()))
+    Ok(PrecompileOutput::new(*gas_used, Default::default(), 0))
 }
