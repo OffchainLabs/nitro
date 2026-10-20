@@ -23,9 +23,9 @@ func firstBatchMismatchOptions() []systest.TestOption {
 	}
 }
 
-var firstBatchMismatchTests = []systest.Scenario{
-	systest.Test(testRunAllowPostingFirstBatchWhenSequencerMessageCountMismatchEnabled, firstBatchMismatchOptions()...),
-	systest.Test(testRunAllowPostingFirstBatchWhenSequencerMessageCountMismatchDisabled, firstBatchMismatchOptions()...),
+func init() {
+	systest.Test(testRunAllowPostingFirstBatchWhenSequencerMessageCountMismatchEnabled, firstBatchMismatchOptions()...)
+	systest.Test(testRunAllowPostingFirstBatchWhenSequencerMessageCountMismatchDisabled, firstBatchMismatchOptions()...)
 }
 
 func testRunAllowPostingFirstBatchWhenSequencerMessageCountMismatchEnabled(env *systest.Env) {

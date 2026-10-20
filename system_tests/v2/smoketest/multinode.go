@@ -12,8 +12,8 @@ import (
 	"github.com/offchainlabs/nitro/wsbroadcastserver"
 )
 
-var multiNodeTests = []systest.Scenario{
-	systest.Test(testRunMultiNodeSync, systest.WithMultiNode()),
+func init() {
+	systest.Test(testRunMultiNodeSync, systest.WithMultiNode())
 	systest.Test(testRunFollowersWithOwnConfig,
 		systest.WithNodeConfigOverride(func(c *arbnode.Config) {
 			c.Feed.Output = wsbroadcastserver.DefaultTestBroadcasterConfig
@@ -23,7 +23,7 @@ var multiNodeTests = []systest.Scenario{
 		systest.WithMultiNode(systest.FollowerNodeConfig(func(c *arbnode.Config, env *systest.Env) {
 			c.Feed.Input = broadcastclient.DefaultTestConfig
 			c.Feed.Input.URL = []string{env.L2.FeedURL()}
-		}))),
+		})))
 }
 
 func testRunMultiNodeSync(env *systest.Env) {

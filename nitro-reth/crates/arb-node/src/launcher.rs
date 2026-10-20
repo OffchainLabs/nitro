@@ -289,9 +289,12 @@ impl ArbEngineLauncher {
                 ctx.blockchain_db().clone(),
                 ctx.components().evm_config().clone(),
                 || async {
-                    let reorg_cache = ChangesetCache::new();
                     validator_builder
-                        .build_tree_validator(&add_ons_ctx, engine_tree_config.clone(), reorg_cache)
+                        .build_tree_validator(
+                            &add_ons_ctx,
+                            engine_tree_config.clone(),
+                            changeset_cache.clone(),
+                        )
                         .await
                 },
                 node_config.debug.reorg_frequency,
@@ -308,11 +311,7 @@ impl ArbEngineLauncher {
 
         PersistenceService::new(ctx.provider_factory().clone()).spawn()?;
 
-        install_parallel_state_root(
-            ctx.provider_factory().clone(),
-            changeset_cache.clone(),
-            ctx.task_executor().clone(),
-        )?;
+        install_parallel_state_root(ctx.provider_factory().clone(), ctx.task_executor().clone())?;
 
         let (mut orchestrator, arb_tree_sender) = build_arb_engine_orchestrator(
             engine_kind,
