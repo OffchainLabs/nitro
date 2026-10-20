@@ -808,6 +808,13 @@ func TestTimeboostBulkBlockMetadataAPI(t *testing.T) {
 
 	consensusDB := builder.L2.ConsensusNode.ConsensusDB
 
+	// Clean BlockMetadata of the blocks Build produced, so that only the sample data below remains
+	builtL2, err := builder.L2.Client.BlockNumber(ctx)
+	Require(t, err)
+	for i := uint64(1); i <= builtL2; i++ {
+		Require(t, consensusDB.Delete(dbKey([]byte("t"), i)))
+	}
+
 	// Generate blocks until current block is end
 	start := 1
 	end := 20
@@ -838,7 +845,7 @@ func TestTimeboostBulkBlockMetadataAPI(t *testing.T) {
 
 	l2rpc := builder.L2.Stack.Attach()
 	var result []gethexec.NumberAndBlockMetadata
-	err := l2rpc.CallContext(ctx, &result, "arb_getRawBlockMetadata", rpc.BlockNumber(start), "latest") // Test rpc.BlockNumber feature, send "latest" as an arg instead of blockNumber
+	err = l2rpc.CallContext(ctx, &result, "arb_getRawBlockMetadata", rpc.BlockNumber(start), "latest") // Test rpc.BlockNumber feature, send "latest" as an arg instead of blockNumber
 	Require(t, err)
 
 	if len(result) != len(sampleBulkData) {

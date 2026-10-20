@@ -191,6 +191,7 @@ fn sepolia_269589702_sender_net_charge_matches_canonical() {
         parent_beacon_block_root: None,
         ommers: &[],
         withdrawals: None,
+        slot_number: None,
         extra_data: vec![0u8; 32].into(),
     };
     let mut executor = cfg

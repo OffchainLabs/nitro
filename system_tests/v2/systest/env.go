@@ -55,6 +55,11 @@ type Env struct {
 	// L1 is the parent chain handle. Nil for TopologyL2Only scenarios. L1.Info
 	// has funded Faucet, RollupOwner, Sequencer, Validator, and User accounts.
 	L1 *L1Handle
+	// L3 is the L3 sequencer, whose parent chain is L2. Nil unless WithL3. L3.Info
+	// starts with Owner and Faucet, and Owner is not a chain owner.
+	L3 *L2Handle
+	// L3Followers are the WithL3Follower handles.
+	L3Followers []*L2Handle
 	// Spec holds the settings this run uses. Its ArbOSVersion and DBEngine are None
 	// unless the test, a flag, or a matrix cell sets them, and None means the default.
 	Spec Spec
@@ -72,6 +77,13 @@ type Env struct {
 	// abandoned flips true when the runner stops waiting for teardown, just
 	// before T finishes, so a later node fatal is logged rather than reported.
 	abandoned bool
+	// stopLeaked flips true when a scenario's Stop or a build rollback outlives
+	// its bound or panics.
+	stopLeaked bool
+	// built is set once the runner holds the env and will read stopLeaked at teardown.
+	built bool
+	// stage is the teardown stage running now, whose end bounds a Stop called in it.
+	stage atomic.Int32
 	// groups records every Group handed out, so teardown can report one whose
 	// Wait was never called rather than swallowing its error.
 	groups []*Group
@@ -534,6 +546,51 @@ func (e *Env) abandon() {
 	e.abandoned = true
 }
 
+func (e *Env) leakedStop() bool {
+	e.asyncMu.Lock()
+	defer e.asyncMu.Unlock()
+	return e.stopLeaked
+}
+
+// boundedStop reports whether stop returned without panicking within teardownTimeout,
+// cut short to end with the teardown stage it runs in.
+// Without a scenario time limit, stop runs unbounded, as teardown does.
+func (e *Env) boundedStop(what string, stop func()) bool {
+	e.t.Helper()
+	deadline, ok := e.Ctx.Deadline()
+	if !ok {
+		stop()
+		return true
+	}
+	returned := false
+	within := stopWithin(guardedTB{e.t, e}, what, teardownBound(deadline, e.stage.Load()), func() {
+		stop()
+		returned = true
+	}, "its nodes are leaked")
+	if within && returned {
+		return true
+	}
+	if !within {
+		teardownAbandoned.Store(true)
+	}
+	e.asyncMu.Lock()
+	defer e.asyncMu.Unlock()
+	e.stopLeaked = true
+	return false
+}
+
+// guardedTB fails through guarded, because a stop can outlast the test that
+// started it once teardown gives up on the scenario.
+type guardedTB struct {
+	testing.TB
+	e *Env
+}
+
+func (g guardedTB) Errorf(format string, args ...any) {
+	g.TB.Helper()
+	g.e.guarded(func() { g.TB.Errorf(format, args...) })
+}
+
 // suppressedAtShutdown reports whether err is a ctx error to swallow because
 // ctx itself is already done.
 func suppressedAtShutdown(ctx context.Context, err error) bool {
@@ -555,7 +612,7 @@ func suppressedAtShutdown(ctx context.Context, err error) bool {
 // goroutine or cleanup may call Cleanup. Once the cleanups have run, Cleanup
 // runs fn at once in the calling goroutine.
 //
-// A cleanup still running two minutes past Ctx's deadline fails the
+// A cleanup still running 30 seconds past Ctx's deadline fails the
 // scenario and leaks its nodes. The older cleanups run only if that one returns.
 func (e *Env) Cleanup(fn func()) {
 	e.asyncMu.Lock()

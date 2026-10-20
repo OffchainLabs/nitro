@@ -108,7 +108,7 @@ func testRunArbOwnerDoesntRevert(env *systest.Env) {
 	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)
 	env.Require(err)
 
-	chainConfig := chaininfo.ArbitrumDevTestChainConfig()
+	chainConfig := chaininfo.CopyChainConfig(env.L2.ExecNode.Backend.BlockChain().Config())
 	chainConfig.ArbitrumChainParams.MaxCodeSize = 100
 	serializedChainConfig, err := json.Marshal(chainConfig)
 	env.Require(err)

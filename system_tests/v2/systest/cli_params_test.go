@@ -4,6 +4,7 @@
 package systest
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -12,9 +13,9 @@ import (
 
 func TestBuildCLIParamsValidation(t *testing.T) {
 	cases := []struct {
-		name                           string
-		stateScheme, dbEngine          string
-		mArbOS, mStates, mDBs, wantErr string
+		name                                        string
+		stateScheme, dbEngine                       string
+		mArbOS, mStates, mDBs, mValidators, wantErr string
 	}{
 		{name: "valid empty"},
 		{name: "bad state scheme", stateScheme: "bogus", wantErr: "invalid -systest.state-scheme"},
@@ -25,10 +26,12 @@ func TestBuildCLIParamsValidation(t *testing.T) {
 		{name: "dup matrix arbos", mArbOS: "30,30", wantErr: "duplicate -systest.matrix.arbos"},
 		{name: "dup matrix state", mStates: "hash,hash", wantErr: "duplicate -systest.matrix.state-scheme"},
 		{name: "dup matrix db", mDBs: "pebble,pebble", wantErr: "duplicate -systest.matrix.db-engine"},
+		{name: "bad matrix validator", mValidators: "jit,prover", wantErr: "invalid -systest.matrix.validator"},
+		{name: "dup matrix validator", mValidators: "jit,jit", wantErr: "duplicate -systest.matrix.validator"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			_, err := buildCLIParams("", "default", 0, c.stateScheme, c.dbEngine, c.mArbOS, c.mStates, c.mDBs)
+			_, err := buildCLIParams("", "default", 0, c.stateScheme, c.dbEngine, c.mArbOS, c.mStates, c.mDBs, c.mValidators)
 			if c.wantErr == "" {
 				if err != nil {
 					t.Fatalf("unexpected error: %v", err)
@@ -43,18 +46,18 @@ func TestBuildCLIParamsValidation(t *testing.T) {
 }
 
 func TestBuildCLIParamsRejectsBadGlob(t *testing.T) {
-	if _, err := buildCLIParams("Transfer[", "default", 0, "", "", "", "", ""); err == nil {
+	if _, err := buildCLIParams("Transfer[", "default", 0, "", "", "", "", "", ""); err == nil {
 		t.Fatal("expected error for malformed -systest.tests glob")
 	} else if !strings.Contains(err.Error(), "invalid -systest.tests pattern") {
 		t.Fatalf("got %v, want invalid-pattern error", err)
 	}
-	if _, err := buildCLIParams("Transfer*,Deploy*", "default", 0, "", "", "", "", ""); err != nil {
+	if _, err := buildCLIParams("Transfer*,Deploy*", "default", 0, "", "", "", "", "", ""); err != nil {
 		t.Fatalf("valid globs rejected: %v", err)
 	}
 }
 
 func TestBuildCLIParamsMatrixParsing(t *testing.T) {
-	p, err := buildCLIParams("", "default", 0, "", "", "30,40", "hash,path", "pebble")
+	p, err := buildCLIParams("", "default", 0, "", "", "30,40", "hash,path", "pebble", "arbitrator,jit")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,5 +66,8 @@ func TestBuildCLIParamsMatrixParsing(t *testing.T) {
 	}
 	if len(p.MatrixStates) != 2 || len(p.MatrixDBs) != 1 {
 		t.Fatalf("matrix states=%v dbs=%v, want 2 and 1", p.MatrixStates, p.MatrixDBs)
+	}
+	if !slices.Equal(p.MatrixValidators, []ValidatorKind{ValidatorArbitrator, ValidatorJIT}) {
+		t.Fatalf("MatrixValidators = %v, want [arbitrator jit]", p.MatrixValidators)
 	}
 }

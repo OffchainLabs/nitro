@@ -10,16 +10,19 @@ use alloy_evm::{
 use alloy_primitives::{Address, B256, Bytes, TxKind, U256};
 use arb_evm::config::ArbEvmConfig;
 use arb_executor_tests::helpers::{
-    ExecutorScaffold, ONE_ETH, ONE_GWEI, alice, alice_key, deploy_contract, fund_account, recover,
-    sign_legacy,
+    CHAIN_ID, ExecutorScaffold, ONE_ETH, ONE_GWEI, alice, alice_key, deploy_contract, fund_account,
+    recover, sign_legacy,
 };
 use arb_test_utils::ArbosHarness;
+use arbos::l1_pricing::BATCH_POSTER_ADDRESS;
 use reth_chainspec::ChainSpec;
 use reth_evm::{ConfigureEvm, EvmEnv};
 use revm::{
     context::result::{ExecutionResult, Output},
     primitives::hardfork::SpecId,
 };
+
+const GAS_LIMIT: u64 = 100_000;
 
 fn execute_call(
     harness: &mut ArbosHarness,
@@ -29,6 +32,7 @@ fn execute_call(
     sk: [u8; 32],
     nonce: u64,
     l1_block_number: u64,
+    coinbase: Address,
 ) -> Result<(bool, Bytes), String> {
     let chain_spec: Arc<ChainSpec> = Arc::new(ChainSpec::default());
     let cfg = ArbEvmConfig::new(chain_spec);
@@ -47,6 +51,7 @@ fn execute_call(
     env.block_env.number = U256::from(l1_block_number);
     env.block_env.prevrandao = Some(B256::from(U256::from(1u64)));
     env.block_env.difficulty = U256::from(1u64);
+    env.block_env.beneficiary = coinbase;
 
     let evm = cfg
         .block_executor_factory()
@@ -59,6 +64,7 @@ fn execute_call(
         parent_beacon_block_root: None,
         ommers: &[],
         withdrawals: None,
+        slot_number: None,
         extra_data: vec![0u8; 32].into(),
     };
 
@@ -74,7 +80,7 @@ fn execute_call(
         chain_id,
         nonce,
         ONE_GWEI,
-        100_000,
+        GAS_LIMIT,
         TxKind::Call(to),
         U256::ZERO,
         Bytes::new(),
@@ -128,6 +134,7 @@ fn number_opcode_returns_specific_l1_block_not_l2() {
         alice_key(),
         0,
         42_000_000,
+        Address::ZERO,
     )
     .expect("call");
     assert!(success);
@@ -140,10 +147,16 @@ fn number_opcode_returns_specific_l1_block_not_l2() {
     );
 }
 
-/// BALANCE on the tx sender subtracts the executor-computed poster-fee correction.
 #[test]
-fn balance_opcode_on_sender_subtracts_poster_correction() {
-    let mut s = ExecutorScaffold::new();
+fn balance_opcode_on_sender_reports_the_balance_after_the_full_gas_charge() {
+    let mut s = ExecutorScaffold {
+        harness: ArbosHarness::new()
+            .with_arbos_version(30)
+            .with_chain_id(CHAIN_ID)
+            .with_l1_initial_base_fee(U256::from(ONE_GWEI))
+            .initialize(),
+        ..ExecutorScaffold::new()
+    };
     let alice_balance = U256::from(10u128) * U256::from(ONE_ETH);
     fund_account(s.harness.state(), alice(), alice_balance);
 
@@ -161,14 +174,13 @@ fn balance_opcode_on_sender_subtracts_poster_correction() {
         alice_key(),
         0,
         0,
+        BATCH_POSTER_ADDRESS,
     )
     .expect("call");
     assert!(success);
-    let reported = read_word(&output);
-
-    assert!(
-        reported < alice_balance,
-        "BALANCE on sender must be reduced by poster correction: reported {reported}, balance {alice_balance}"
+    assert_eq!(
+        read_word(&output),
+        alice_balance - U256::from(GAS_LIMIT) * U256::from(s.base_fee)
     );
 }
 
@@ -200,6 +212,7 @@ fn balance_opcode_on_non_sender_returns_full_balance() {
         alice_key(),
         0,
         0,
+        Address::ZERO,
     )
     .expect("call");
     assert!(success);
@@ -235,6 +248,7 @@ fn selfbalance_opcode_on_non_sender_contract_returns_full_balance() {
         alice_key(),
         0,
         0,
+        Address::ZERO,
     )
     .expect("call");
 

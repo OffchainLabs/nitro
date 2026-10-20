@@ -28,6 +28,9 @@ func TestPinMatrixConflictPanics(t *testing.T) {
 		{"MatrixArbOS twice", []TestOption{MatrixArbOS(params.ArbosVersion_30), MatrixArbOS(params.ArbosVersion_40)}, "MatrixArbOS(...) applied twice"},
 		{"MatrixStateScheme twice", []TestOption{MatrixStateScheme(StateSchemeHash), MatrixStateScheme(StateSchemePath)}, "MatrixStateScheme(...) applied twice"},
 		{"MatrixDBEngine twice", []TestOption{MatrixDBEngine(DBEnginePebble), MatrixDBEngine(DBEngineLevelDB)}, "MatrixDBEngine(...) applied twice"},
+		{"WithValidator then MatrixValidator", []TestOption{WithValidator(ValidatorArbitrator), MatrixValidator(ValidatorJIT)}, "MatrixValidator(...) conflicts with WithValidator"},
+		{"MatrixValidator then WithValidator", []TestOption{MatrixValidator(ValidatorJIT), WithValidator(ValidatorArbitrator)}, `WithValidator("arbitrator") conflicts with MatrixValidator`},
+		{"MatrixValidator twice", []TestOption{MatrixValidator(ValidatorJIT), MatrixValidator(ValidatorArbitrator)}, "MatrixValidator(...) applied twice"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -49,9 +52,11 @@ func TestMatrixOptionsRejectInvalidValues(t *testing.T) {
 	}{
 		{"MatrixStateScheme invalid", func() { _ = MatrixStateScheme(StateSchemeHash, "bogus") }, "MatrixStateScheme invalid"},
 		{"MatrixDBEngine invalid", func() { _ = MatrixDBEngine("rocksdb") }, "MatrixDBEngine invalid"},
+		{"MatrixValidator invalid", func() { _ = MatrixValidator("bogus") }, "MatrixValidator invalid"},
 		{"MatrixArbOS duplicate", func() { _ = MatrixArbOS(params.ArbosVersion_30, params.ArbosVersion_30) }, "MatrixArbOS has duplicate"},
 		{"MatrixStateScheme duplicate", func() { _ = MatrixStateScheme(StateSchemeHash, StateSchemeHash) }, "MatrixStateScheme has duplicate"},
 		{"MatrixDBEngine duplicate", func() { _ = MatrixDBEngine(DBEnginePebble, DBEnginePebble) }, "MatrixDBEngine has duplicate"},
+		{"MatrixValidator duplicate", func() { _ = MatrixValidator(ValidatorJIT, ValidatorJIT) }, "MatrixValidator has duplicate"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -69,6 +74,7 @@ func TestMatrixOptionsPanicOnEmpty(t *testing.T) {
 		{"MatrixArbOS()", func() { _ = MatrixArbOS() }, "MatrixArbOS requires"},
 		{"MatrixStateScheme()", func() { _ = MatrixStateScheme() }, "MatrixStateScheme requires"},
 		{"MatrixDBEngine()", func() { _ = MatrixDBEngine() }, "MatrixDBEngine requires"},
+		{"MatrixValidator()", func() { _ = MatrixValidator() }, "MatrixValidator requires"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -111,6 +117,16 @@ func TestAxisVariantApply(t *testing.T) {
 			v.apply(b)
 			if b.dbEngine.IsNone() || b.dbEngine.Unwrap() != want[i] {
 				t.Errorf("variant %d: dbEngine=%v, want %q", i, b.dbEngine, want[i])
+			}
+		}
+	})
+	t.Run("MatrixValidator", func(t *testing.T) {
+		want := []ValidatorKind{ValidatorJIT, ValidatorArbitrator}
+		for i, v := range mkValidatorAxis(want) {
+			b := newBuilder()
+			v.apply(b)
+			if b.validator.IsNone() || b.validator.Unwrap() != want[i] {
+				t.Errorf("variant %d: validator=%v, want %v", i, b.validator, want[i])
 			}
 		}
 	})
@@ -159,6 +175,38 @@ func TestExpandMatrix(t *testing.T) {
 			setup:     func(*builder) {},
 			sp:        scheduleParams{MatrixArbOS: []uint64{params.ArbosVersion_30, params.ArbosVersion_40}, MatrixStates: []StateScheme{StateSchemeHash, StateSchemePath}},
 			wantNames: []string{"X/arbos30/hash", "X/arbos30/path", "X/arbos40/hash", "X/arbos40/path"},
+		},
+		{
+			name: "params validator axis goes last on a validating test",
+			setup: func(b *builder) {
+				b.validation = true
+			},
+			sp:        scheduleParams{MatrixStates: []StateScheme{StateSchemeHash}, MatrixValidators: []ValidatorKind{ValidatorJIT, ValidatorArbitrator}},
+			wantNames: []string{"X/hash/jit", "X/hash/arbitrator"},
+		},
+		{
+			name:      "params validator axis skips a non-validating test",
+			setup:     func(*builder) {},
+			sp:        scheduleParams{MatrixValidators: []ValidatorKind{ValidatorJIT, ValidatorArbitrator}},
+			wantNames: []string{"X"},
+		},
+		{
+			name: "validator pin suppresses params validator axis",
+			setup: func(b *builder) {
+				b.validation = true
+				WithValidator(ValidatorArbitrator)(b)
+			},
+			sp:        scheduleParams{MatrixValidators: []ValidatorKind{ValidatorJIT, ValidatorArbitrator}},
+			wantNames: []string{"X"},
+		},
+		{
+			name: "one declared validator dim",
+			setup: func(b *builder) {
+				b.validation = true
+				MatrixValidator(ValidatorJIT, ValidatorArbitrator)(b)
+			},
+			sp:        scheduleParams{},
+			wantNames: []string{"X/jit", "X/arbitrator"},
 		},
 		{
 			name: "three dims",

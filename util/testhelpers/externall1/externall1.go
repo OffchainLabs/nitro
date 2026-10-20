@@ -9,8 +9,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"math/big"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,6 +33,8 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/params/forks"
 	"github.com/ethereum/go-ethereum/rpc"
+
+	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
 const (
@@ -64,6 +68,9 @@ type Params struct {
 	// forkScheduleOverrides from l1-forks.json and merged into the genesis
 	// chain config. The caller wins per key; a nil value deletes the key.
 	GenesisOverrides map[string]interface{}
+	// HTTP also serves the eth namespace over HTTP at L1.HTTPEndpoint, for a
+	// process the test starts.
+	HTTP bool
 }
 
 // L1 is a started external geth.
@@ -73,6 +80,8 @@ type L1 struct {
 	GethClient   *gethclient.Client
 	MiningClient *MiningClient
 	BlobReader   *BlobReader
+	// HTTPEndpoint is the HTTP RPC URL, empty unless Params.HTTP was set.
+	HTTPEndpoint string
 	// Close shuts down the geth process. It is idempotent and also registered
 	// via t.Cleanup.
 	Close func()
@@ -268,6 +277,18 @@ func Start(t testing.TB, ctx context.Context, p Params) *L1 {
 	logFork(t, startupCtx, rpcClient, p.Fork, gethBinary)
 
 	markSynced(t, startupCtx, rpcClient)
+	var httpEndpoint string
+	if p.HTTP {
+		httpEndpoint, err = startHTTP(startupCtx, rpcClient, freeAddr)
+		if err != nil {
+			select {
+			case <-processExited:
+				t.Fatalf("External geth exited before serving HTTP: %v\n%s", processErr, gethLog.tail(logTailBytes))
+			default:
+				t.Fatalf("Could not start external geth HTTP: %v\n%s", err, gethLog.tail(logTailBytes))
+			}
+		}
+	}
 	blobReader := &BlobReader{blobs: make(map[common.Hash]kzg4844.Blob)}
 	miningClient := newMiningClient(rpcClient, blobReader)
 	return &L1{
@@ -275,8 +296,44 @@ func Start(t testing.TB, ctx context.Context, p Params) *L1 {
 		GethClient:   gethclient.New(rpcClient),
 		MiningClient: miningClient,
 		BlobReader:   blobReader,
+		HTTPEndpoint: httpEndpoint,
 		Close:        cleanup,
 	}
+}
+
+const httpStartAttempts = 5
+
+// startHTTP starts geth's HTTP server over IPC on an address from pickAddr.
+// It picks again only when another listener took the picked address first.
+func startHTTP(ctx context.Context, client rpc.ClientInterface, pickAddr func() (*net.TCPAddr, error)) (string, error) {
+	var err error
+	for range httpStartAttempts {
+		var addr *net.TCPAddr
+		if addr, err = pickAddr(); err != nil {
+			return "", err
+		}
+		var started bool
+		err = client.CallContext(ctx, &started, "admin_startHTTP", addr.IP.String(), addr.Port)
+		if err == nil {
+			return "http://" + addr.String(), nil
+		}
+		if !strings.Contains(err.Error(), "address already in use") {
+			return "", err
+		}
+	}
+	return "", fmt.Errorf("after %d attempts: %w", httpStartAttempts, err)
+}
+
+func freeAddr() (*net.TCPAddr, error) {
+	listener, err := testhelpers.FreeTCPPortListener()
+	if err != nil {
+		return nil, err
+	}
+	addr, ok := listener.Addr().(*net.TCPAddr)
+	if !ok {
+		return nil, errors.Join(fmt.Errorf("listener address %v is not TCP", listener.Addr()), listener.Close())
+	}
+	return addr, listener.Close()
 }
 
 // dumpDevGenesis parses the geth binary's developer genesis preset, the base

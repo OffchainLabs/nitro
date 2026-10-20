@@ -77,6 +77,10 @@ func TestSequencerNonceHandling(t *testing.T) {
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true).WithDatabase(rawdb.DBPebble)
 	builder.execConfig.Sequencer.MaxBlockSpeed = time.Second
 	builder.execConfig.Sequencer.NonceFailureCacheExpiry = 4 * time.Second
+	// The checks below expect every accepted tx in one block, which holds under
+	// FIFO ordering. With tips collected the sequencer runs a PGA whose rounds
+	// split txs by arrival time.
+	builder.execConfig.Sequencer.PGA.DangerousForceFIFO = true
 	cleanup := builder.Build(t)
 	defer cleanup()
 
@@ -153,6 +157,6 @@ func TestSequencerNonceHandling(t *testing.T) {
 		blockNumsOfAcceptedTxs[4] != blockNumsOfAcceptedTxs[0] ||
 		blockNumsOfAcceptedTxs[5] != blockNumsOfAcceptedTxs[0] ||
 		blockNumsOfAcceptedTxs[6] != blockNumsOfAcceptedTxs[0] {
-		t.Fatal("all the following valid txs should have been sequenced in the same block")
+		t.Fatal("all the following valid txs should have been sequenced in the same block, got blocks", blockNumsOfAcceptedTxs)
 	}
 }
