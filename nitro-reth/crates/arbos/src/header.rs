@@ -255,7 +255,7 @@ pub fn derive_arb_header_info<E, F: Fn(Address, B256) -> Result<Option<U256>, E>
     };
 
     let send_merkle_sub = derive_subspace_key(ROOT_STORAGE_KEY, SEND_MERKLE_SUBSPACE);
-    let send_count_slot = subspace_slot(SEND_MERKLE_SUBSPACE, SIZE_OFFSET);
+    let send_count_slot = map_slot(send_merkle_sub.as_slice(), SIZE_OFFSET);
     let send_count = read_storage_u64_be(read_slot, addr, send_count_slot)?.unwrap_or(0);
 
     let send_root =
