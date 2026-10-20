@@ -34,7 +34,8 @@ pub struct BlockStateDb<R> {
     /// Block hashes walking back from the last block: `ancestors[i]` is the
     /// hash of block `last_header.number - i`. Grown on demand by `block_hash`.
     ancestors: Vec<B256>,
-    /// Walked leaves; `None` records a proven-absent account.
+    /// Walked leaves; `None` records a proven-absent account. The state root
+    /// never changes, so nothing invalidates; reads fill it, hence the cell.
     accounts: RefCell<AddressMap<Option<TrieAccount>>>,
 }
 
@@ -78,7 +79,8 @@ impl<R: PreimageResolver> BlockStateDb<R> {
         self.resolver
     }
 
-    /// `None` if the state proves the account absent.
+    /// `None` if the state proves the account absent. The plain-types twin of
+    /// [`Database::basic`].
     pub fn account(&self, address: Address) -> Result<Option<TrieAccount>, StorageReadError> {
         if let Some(leaf) = self.accounts.borrow().get(&address) {
             return Ok(*leaf);
@@ -289,7 +291,7 @@ mod tests {
     #[test]
     fn each_account_is_walked_once() {
         let (preimages, last) = recorded(9);
-        let resolver = CountingResolver::new(preimages.clone());
+        let resolver = CountingResolver::new(preimages);
         let mut db = BlockStateDb::open(resolver, last).unwrap();
         for address in [ALICE, NOBODY] {
             let leaf = db.account(address).unwrap();
