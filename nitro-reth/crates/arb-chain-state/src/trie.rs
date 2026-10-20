@@ -20,9 +20,11 @@ use alloy_trie::{
     nodes::{ExtensionNode, LeafNode, TrieNode},
     proof::ProofNodes,
 };
-use arb_da_provider::PreimageType;
 
-use crate::resolver::{PreimageError, PreimageResolver};
+use crate::{
+    PreimageType,
+    resolver::{PreimageError, PreimageResolver},
+};
 
 /// How many nibbles a key has: 32 bytes, two nibbles each.
 const PATH_NIBBLES: usize = 64;
@@ -322,9 +324,9 @@ mod tests {
         HashBuilder,
         proof::{ProofRetainer, verify_proof},
     };
-    use arb_da_provider::Preimages;
 
     use super::*;
+    use crate::Preimages;
 
     /// A trie over hashed keys: its root, plus every node keyed by hash.
     fn trie_of(leaves: &[(B256, Vec<u8>)]) -> (B256, HashMap<B256, Vec<u8>>) {

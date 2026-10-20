@@ -13,7 +13,7 @@ use alloy_evm::{
 };
 use alloy_primitives::{Address, B256, Bytes, Signature, U256, address};
 use arb_alloy_consensus::tx::ArbSubmitRetryableTx;
-use arb_evm::config::ArbEvmConfig;
+use arb_evm::{TryCommitTransaction, config::ArbEvmConfig};
 use arb_primitives::{ArbTransactionSigned, signed_tx::ArbTypedTransaction};
 use arb_test_utils::{ArbosHarness, EmptyDb};
 use reth_chainspec::ChainSpec;
@@ -133,6 +133,7 @@ fn run_tx(
         parent_beacon_block_root: None,
         ommers: &[],
         withdrawals: None,
+        slot_number: None,
         extra_data: vec![0u8; 32].into(),
     };
     let mut executor = cfg
@@ -146,6 +147,6 @@ fn run_tx(
     let result = executor
         .execute_transaction_without_commit(recovered)
         .expect("exec");
-    executor.commit_transaction(result).expect("commit");
+    executor.try_commit_transaction(result).expect("commit");
     let _ = executor.finish().expect("finish");
 }

@@ -32,7 +32,6 @@ wasm-check = [
     "-p", "arb-context",
     "-p", "arb-crypto",
     "-p", "arb-state-root",
-    "-p", "arb-da-provider",
     "-p", "arb-errors",
     "-p", "arb-evm",
     "-p", "arb-inbox",

@@ -60,6 +60,7 @@ pub(crate) fn tx(nonce: u64, mined_at: Option<(B256, u64)>) -> Transaction {
         block_hash: mined_at.map(|(hash, _)| hash),
         block_number: mined_at.map(|_| 0),
         base_fee: None,
+        block_timestamp: None,
     };
     Transaction::from_transaction(recovered, info)
 }

@@ -59,7 +59,7 @@ func TestValidateGenesisAssertion(t *gotesting.T) {
 	ctx, cancelCtx := context.WithCancel(context.Background())
 	defer cancelCtx()
 	var transferGas = util.NormalizeL2GasForL1GasInitial(800_000, params.GWei) // include room for aggregator L1 costs
-	l2chainConfig := chaininfo.ArbitrumDevTestChainConfig()
+	l2chainConfig := devTestChainConfig()
 	l2info := NewBlockChainTestInfo(
 		t,
 		types.NewArbitrumSigner(types.NewLondonSigner(l2chainConfig.ChainID)), big.NewInt(l2pricing.InitialBaseFeeWei*2),
@@ -300,7 +300,7 @@ func setupL1WithRollupAddresses(
 	}
 	nodeConfig.ParentChainReader.OldHeaderTimeout = time.Minute * 10
 	if chainConfig == nil {
-		chainConfig = chaininfo.ArbitrumDevTestChainConfig()
+		chainConfig = devTestChainConfig()
 	}
 	nodeConfig.BatchPoster.DataPoster.MaxMempoolTransactions = 18
 	// The external harness registers its process cleanup directly on the test.
@@ -529,7 +529,7 @@ func deployContractsOnly(
 		challenge_testing.WithNumBigStepLevels(uint8(3)),       // TODO: Hardcoded.
 		challenge_testing.WithConfirmPeriodBlocks(uint64(120)), // TODO: Hardcoded.
 	)
-	config, err := json.Marshal(chaininfo.ArbitrumDevTestChainConfig())
+	config, err := json.Marshal(devTestChainConfig())
 	Require(t, err)
 	cfg.ChainConfig = string(config)
 

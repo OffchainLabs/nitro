@@ -3,7 +3,6 @@
 //! Block production types and helpers.
 
 use alloy_consensus::transaction::SignerRecoverable;
-use alloy_evm::block::BlockExecutor;
 use alloy_primitives::{Address, B256};
 use arb_primitives::signed_tx::ArbTransactionSigned;
 use revm::{Database, database::BundleState};
@@ -13,6 +12,8 @@ use revm_database::{
 };
 use rustc_hash::FxHashSet;
 use tracing::debug;
+
+use crate::build::TryCommitTransaction;
 
 /// Result of producing a block.
 #[derive(Debug, Clone)]
@@ -45,7 +46,7 @@ pub fn execute_and_commit_tx<E>(
     label: &str,
 ) -> Result<(), BlockProducerError>
 where
-    E: BlockExecutor<Transaction = ArbTransactionSigned>,
+    E: TryCommitTransaction<Transaction = ArbTransactionSigned>,
 {
     let recovered = tx
         .clone()
@@ -57,7 +58,7 @@ where
         .map_err(|e| BlockProducerError::Execution(format!("{label} execution: {e}")))?;
 
     executor
-        .commit_transaction(result)
+        .try_commit_transaction(result)
         .map_err(|e| BlockProducerError::Execution(format!("{label} commit: {e}")))?;
 
     Ok(())
