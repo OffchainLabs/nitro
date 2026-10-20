@@ -129,7 +129,10 @@ pub mod encoding {
 #[cfg(test)]
 pub(crate) mod test_support {
     use alloy_primitives::B256;
-    use arbos::types::{L1IncomingMessage, parse_incoming_l1_message};
+    use arbos::{
+        parse_l2::{ParsedTransaction, parse_incoming_transactions},
+        types::{L1IncomingMessage, parse_incoming_l1_message},
+    };
     use base64::Engine;
 
     use super::*;
@@ -138,6 +141,11 @@ pub(crate) mod test_support {
         base64::engine::general_purpose::STANDARD
             .decode(msg.l2_msg.as_bytes())
             .expect("valid base64 in test fixture")
+    }
+
+    /// The transactions `msg` carries, after a trip through the wire format.
+    pub fn parse_round_trip(msg: &L1Message, chain_id: u64) -> Vec<ParsedTransaction> {
+        parse_incoming_transactions(&round_trip(msg), chain_id).expect("ArbOS parses the message")
     }
 
     pub fn round_trip(msg: &L1Message) -> L1IncomingMessage {

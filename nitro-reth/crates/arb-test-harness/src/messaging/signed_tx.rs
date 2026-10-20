@@ -252,10 +252,10 @@ mod tests {
     use alloy_eips::eip2718::Decodable2718;
     use alloy_primitives::{address, b256, hex};
     use arb_primitives::signed_tx::ArbTransactionSigned;
-    use arbos::parse_l2::{ParsedTransaction, parse_incoming_transactions};
+    use arbos::parse_l2::ParsedTransaction;
 
     use super::*;
-    use crate::messaging::test_support::{decode_body, round_trip};
+    use crate::messaging::test_support::{decode_body, parse_round_trip};
 
     /// Hardhat default account #0 (private key well-known across the ecosystem).
     fn hardhat_key_0() -> B256 {
@@ -359,8 +359,7 @@ mod tests {
     fn legacy_round_trips_through_arbos_parser() {
         let b = legacy_builder(hardhat_key_0());
         let msg = b.build().unwrap();
-        let parsed = round_trip(&msg);
-        let txs = parse_incoming_transactions(&parsed, b.chain_id).unwrap();
+        let txs = parse_round_trip(&msg, b.chain_id);
         assert_eq!(txs.len(), 1);
         let rlp = match &txs[0] {
             ParsedTransaction::Signed(rlp) => rlp.clone(),
@@ -375,8 +374,7 @@ mod tests {
     fn eip2930_round_trips_through_arbos_parser() {
         let b = eip2930_builder(hardhat_key_0());
         let msg = b.build().unwrap();
-        let parsed = round_trip(&msg);
-        let txs = parse_incoming_transactions(&parsed, b.chain_id).unwrap();
+        let txs = parse_round_trip(&msg, b.chain_id);
         let rlp = match &txs[0] {
             ParsedTransaction::Signed(rlp) => rlp.clone(),
             other => panic!("unexpected parsed kind: {other:?}"),
@@ -394,8 +392,7 @@ mod tests {
     fn eip1559_round_trips_through_arbos_parser_create() {
         let b = eip1559_builder(hardhat_key_0());
         let msg = b.build().unwrap();
-        let parsed = round_trip(&msg);
-        let txs = parse_incoming_transactions(&parsed, b.chain_id).unwrap();
+        let txs = parse_round_trip(&msg, b.chain_id);
         let rlp = match &txs[0] {
             ParsedTransaction::Signed(rlp) => rlp.clone(),
             other => panic!("unexpected parsed kind: {other:?}"),
@@ -459,8 +456,7 @@ mod tests {
     fn eip7702_round_trips_through_arbos_parser() {
         let b = eip7702_builder(hardhat_key_0());
         let msg = b.build().unwrap();
-        let parsed = round_trip(&msg);
-        let txs = parse_incoming_transactions(&parsed, b.chain_id).unwrap();
+        let txs = parse_round_trip(&msg, b.chain_id);
         let rlp = match &txs[0] {
             ParsedTransaction::Signed(rlp) => rlp.clone(),
             other => panic!("unexpected parsed kind: {other:?}"),

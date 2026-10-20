@@ -48,10 +48,9 @@ impl MessageBuilder for DelayedTxBuilder {
 #[cfg(test)]
 mod tests {
     use alloy_primitives::address;
-    use arbos::parse_l2::parse_incoming_transactions;
 
     use super::*;
-    use crate::messaging::test_support::{decode_body, round_trip};
+    use crate::messaging::test_support::{decode_body, parse_round_trip};
 
     fn sample(payload: Bytes, timeout: Option<u16>) -> DelayedTxBuilder {
         DelayedTxBuilder {
@@ -87,8 +86,7 @@ mod tests {
     fn parser_emits_no_transactions() {
         let s = sample(Bytes::from(vec![0xff, 0xfe]), Some(60));
         let msg = s.build().unwrap();
-        let parsed = round_trip(&msg);
-        let txs = parse_incoming_transactions(&parsed, 421_614).unwrap();
+        let txs = parse_round_trip(&msg, 421_614);
         assert!(txs.is_empty());
     }
 

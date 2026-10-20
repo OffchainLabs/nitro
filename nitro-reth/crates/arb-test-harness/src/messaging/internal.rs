@@ -118,17 +118,13 @@ impl MessageBuilder for InternalTxBuilder {
 #[cfg(test)]
 mod tests {
     use alloy_primitives::address;
-    use arbos::{
-        internal_tx::{
-            INTERNAL_TX_BATCH_POSTING_REPORT_METHOD_ID,
-            INTERNAL_TX_BATCH_POSTING_REPORT_V2_METHOD_ID, INTERNAL_TX_START_BLOCK_METHOD_ID,
-            decode_start_block_data,
-        },
-        parse_l2::parse_incoming_transactions,
+    use arbos::internal_tx::{
+        INTERNAL_TX_BATCH_POSTING_REPORT_METHOD_ID, INTERNAL_TX_BATCH_POSTING_REPORT_V2_METHOD_ID,
+        INTERNAL_TX_START_BLOCK_METHOD_ID, decode_start_block_data,
     };
 
     use super::*;
-    use crate::messaging::test_support::round_trip;
+    use crate::messaging::test_support::parse_round_trip;
 
     fn sample(kind: InternalTxKind) -> InternalTxBuilder {
         InternalTxBuilder {
@@ -201,8 +197,7 @@ mod tests {
             time_passed: 0,
         };
         let msg = sample(kind).build().unwrap();
-        let parsed = round_trip(&msg);
-        let txs = parse_incoming_transactions(&parsed, 421_614).unwrap();
+        let txs = parse_round_trip(&msg, 421_614);
         assert!(txs.is_empty());
     }
 

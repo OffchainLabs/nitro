@@ -26,7 +26,7 @@ mod trie;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test_utils;
 
-pub use std::collections::HashMap;
+use std::collections::HashMap;
 
 use alloy_primitives::B256;
 pub use arb_wavmio::PreimageType;

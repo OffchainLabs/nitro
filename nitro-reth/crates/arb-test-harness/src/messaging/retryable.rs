@@ -120,10 +120,10 @@ impl MessageBuilder for RetryableSubmitBuilder {
 #[cfg(test)]
 mod tests {
     use alloy_primitives::address;
-    use arbos::parse_l2::{ParsedTransaction, parse_incoming_transactions};
+    use arbos::parse_l2::ParsedTransaction;
 
     use super::*;
-    use crate::messaging::test_support::{decode_body, round_trip};
+    use crate::messaging::test_support::{decode_body, parse_round_trip};
 
     fn sample(data: Bytes) -> RetryableSubmitBuilder {
         RetryableSubmitBuilder {
@@ -211,8 +211,7 @@ mod tests {
         assert_eq!(msg.header.kind, kinds::KIND_SUBMIT_RETRYABLE);
         assert_eq!(msg.header.sender, s.aliased_sender());
 
-        let parsed = round_trip(&msg);
-        let txs = parse_incoming_transactions(&parsed, 42_161).unwrap();
+        let txs = parse_round_trip(&msg, 42_161);
         assert_eq!(txs.len(), 1);
         match &txs[0] {
             ParsedTransaction::SubmitRetryable {
@@ -249,8 +248,7 @@ mod tests {
         let mut s = sample(Bytes::new());
         s.to = Address::ZERO;
         let msg = s.build().unwrap();
-        let parsed = round_trip(&msg);
-        let txs = parse_incoming_transactions(&parsed, 42_161).unwrap();
+        let txs = parse_round_trip(&msg, 42_161);
         match &txs[0] {
             ParsedTransaction::SubmitRetryable { to, .. } => assert!(to.is_none()),
             other => panic!("unexpected parsed kind: {other:?}"),
