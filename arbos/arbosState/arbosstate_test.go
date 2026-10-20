@@ -48,12 +48,10 @@ func TestMemoryBackingEvmStorage(t *testing.T) {
 
 // TestCollectTipsFreeFunction covers the stateDB-level CollectTips used by the sequencer.
 func TestCollectTipsFreeFunction(t *testing.T) {
-	// The dev-test config initializes below ArbOS 60, where CollectTips is false even when the
-	// storage flag is set.
-	state, statedb := NewArbosMemoryBackedArbOSState()
-	if state.ArbOSVersion() >= params.ArbosVersion_60 {
-		Fail(t, "test expects a pre-60 state, got version", state.ArbOSVersion())
-	}
+	// Below ArbOS 60 CollectTips is false even when the storage flag is set.
+	config59 := chaininfo.ArbitrumDevTestChainConfig()
+	config59.ArbitrumChainParams.InitialArbOSVersion = params.ArbosVersion_59
+	state, statedb := NewArbosMemoryBackedArbOSStateWithConfig(config59)
 	Require(t, state.SetCollectTips(true))
 	collect, err := CollectTips(statedb)
 	Require(t, err)

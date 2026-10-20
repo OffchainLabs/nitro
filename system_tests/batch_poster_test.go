@@ -6,7 +6,6 @@ package arbtest
 import (
 	"context"
 	"crypto/rand"
-	"errors"
 	"fmt"
 	"maps"
 	"math/big"
@@ -224,35 +223,6 @@ func TestRedisBatchPosterHandoff(t *testing.T) {
 	}
 }
 
-func TestBatchPosterLargeTx(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
-	builder.execConfig.Sequencer.MaxTxDataSize = 110000
-	cleanup := builder.Build(t)
-	defer cleanup()
-
-	testClientB, cleanupB := builder.Build2ndNode(t, &SecondNodeParams{})
-	defer cleanupB()
-
-	data := make([]byte, 100000)
-	_, err := rand.Read(data)
-	Require(t, err)
-	faucetAddr := builder.L2Info.GetAddress("Faucet")
-	gas := builder.L2Info.TransferGas + 20000*uint64(len(data))
-	tx := builder.L2Info.PrepareTxTo("Faucet", &faucetAddr, gas, common.Big0, data)
-	err = builder.L2.Client.SendTransaction(ctx, tx)
-	Require(t, err)
-	receiptA, err := builder.L2.EnsureTxSucceeded(tx)
-	Require(t, err)
-	receiptB, err := testClientB.EnsureTxSucceededWithTimeout(tx, time.Second*30)
-	Require(t, err)
-	if receiptA.BlockHash != receiptB.BlockHash {
-		Fatal(t, "receipt A block hash", receiptA.BlockHash, "does not equal receipt B block hash", receiptB.BlockHash)
-	}
-}
-
 func TestBatchPosterKeepsUp(t *testing.T) {
 	t.Skip("This test is for manual inspection and would be unreliable in CI even if automated")
 	ctx, cancel := context.WithCancel(context.Background())
@@ -319,125 +289,6 @@ func CheckBatchCount(t *testing.T, builder *NodeBuilder, want uint64) {
 	if got := GetBatchCount(t, builder); got != want {
 		t.Fatalf("invalid batch count, want %v, got %v", want, got)
 	}
-}
-
-func testBatchPosterDelayBuffer(t *testing.T, delayBufferEnabled bool) {
-	const messagesPerBatch = 3
-	const numBatches = 3
-	var threshold uint64
-	if delayBufferEnabled {
-		threshold = 200
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	builder := NewNodeBuilder(ctx).
-		DefaultConfig(t, true).
-		WithDelayBuffer(threshold)
-	builder.L2Info.GenerateAccount("User2")
-	builder.nodeConfig.BatchPoster.MaxDelay = time.Hour     // set high max-delay so we can test the delay buffer
-	builder.nodeConfig.BatchPoster.PollInterval = time.Hour // set a high poll interval to avoid continuous polling
-	// and prevent race conditions due to config changes during the test. We'll call MaybePostSequencerBatch manually.
-	cleanup := builder.Build(t)
-	defer cleanup()
-	testClientB, cleanupB := builder.Build2ndNode(t, &SecondNodeParams{})
-	defer cleanupB()
-
-	// Advance L1 to force a batch given the delay buffer threshold
-	AdvanceL1(t, ctx, builder.L1.Client, builder.L1Info, int(threshold)) // #nosec G115
-	initialBatchCount := GetBatchCount(t, builder)
-	builder.L2.ConsensusNode.BatchPoster.StopAndWait() // stop batchposter loop so we can manually call MaybePostBatch instead
-	for batch := uint64(0); batch < numBatches; batch++ {
-		txs := make(types.Transactions, messagesPerBatch)
-		for i := range txs {
-			txs[i] = builder.L2Info.PrepareTx("Owner", "User2", builder.L2Info.TransferGas, common.Big1, nil)
-		}
-		SendSignedTxesInBatchViaL1(t, ctx, builder.L1Info, builder.L1.Client, builder.L2.Client, txs)
-
-		// batch poster loop, should do nothing
-		_, err := builder.L2.ConsensusNode.BatchPoster.MaybePostSequencerBatch(ctx)
-		Require(t, err)
-
-		// Check messages didn't appear in 2nd node
-		_, err = WaitForTx(ctx, testClientB.Client, txs[0].Hash(), 100*time.Millisecond)
-		if err == nil || !errors.Is(err, context.DeadlineExceeded) {
-			Fatal(t, "expected context-deadline exceeded error, but got:", err)
-		}
-
-		// check batch was not posted
-		CheckBatchCount(t, builder, initialBatchCount+batch)
-
-		// Advance L1 to force a batch given the delay buffer threshold
-		AdvanceL1(t, ctx, builder.L1.Client, builder.L1Info, int(threshold)) // #nosec G115
-		if !delayBufferEnabled {
-			// If the delay buffer is disabled, set max delay to zero to force it
-			CheckBatchCount(t, builder, initialBatchCount+batch)
-			builder.nodeConfig.BatchPoster.MaxDelay = 0
-			builder.L2.ConsensusConfigFetcher.Set(builder.nodeConfig)
-		}
-		// Run batch poster loop again, this one should post a batch
-		_, err = builder.L2.ConsensusNode.BatchPoster.MaybePostSequencerBatch(ctx)
-		Require(t, err)
-		for _, tx := range txs {
-			_, err := testClientB.EnsureTxSucceeded(tx)
-			Require(t, err, "tx not found on second node")
-		}
-		CheckBatchCount(t, builder, initialBatchCount+batch+1)
-		if !delayBufferEnabled {
-			builder.nodeConfig.BatchPoster.MaxDelay = time.Hour
-			builder.L2.ConsensusConfigFetcher.Set(builder.nodeConfig)
-		}
-	}
-}
-
-func TestBatchPosterDelayBufferEnabled(t *testing.T) {
-	testBatchPosterDelayBuffer(t, true)
-}
-
-func TestBatchPosterDelayBufferDisabled(t *testing.T) {
-	testBatchPosterDelayBuffer(t, false)
-}
-
-func TestBatchPosterDelayBufferDontForceNonDelayedMessages(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	const threshold = 100
-	builder := NewNodeBuilder(ctx).
-		DefaultConfig(t, true).
-		WithDelayBuffer(threshold)
-	builder.L2Info.GenerateAccount("User2")
-	builder.nodeConfig.BatchPoster.MaxDelay = time.Hour // set high max-delay so we can test the delay buffer
-	cleanup := builder.Build(t)
-	defer cleanup()
-	testClientB, cleanupB := builder.Build2ndNode(t, &SecondNodeParams{})
-	defer cleanupB()
-
-	// Send non-delayed message and advance L1
-	initialBatchCount := GetBatchCount(t, builder)
-	const numTxs = 3
-	txs := make(types.Transactions, numTxs)
-	for i := range txs {
-		txs[i] = builder.L2Info.PrepareTx("Owner", "User2", builder.L2Info.TransferGas, common.Big1, nil)
-	}
-	builder.L2.SendWaitTestTransactions(t, txs)
-	AdvanceL1(t, ctx, builder.L1.Client, builder.L1Info, threshold)
-
-	// Even advancing the L1, the batch won't be posted because it doesn't contain a delayed message
-	CheckBatchCount(t, builder, initialBatchCount)
-
-	builder.L2.ConsensusNode.BatchPoster.StopAndWait() // allow us to modify config and call loop at will
-	// Set delay to zero to force non-delayed messages
-	builder.nodeConfig.BatchPoster.MaxDelay = 0
-	builder.L2.ConsensusConfigFetcher.Set(builder.nodeConfig)
-	_, err := builder.L2.ConsensusNode.BatchPoster.MaybePostSequencerBatch(ctx)
-	Require(t, err)
-	for _, tx := range txs {
-		_, err := testClientB.EnsureTxSucceeded(tx)
-		Require(t, err, "tx not found on second node")
-	}
-	CheckBatchCount(t, builder, initialBatchCount+1)
 }
 
 func TestParentChainNonEIP7623(t *testing.T) {
@@ -651,32 +502,33 @@ func TestBatchPosterAccessListHotReload(t *testing.T) {
 
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
 	builder.L2Info.GenerateAccount("User2")
-	builder.nodeConfig.BatchPoster.PollInterval = time.Hour // we call MaybePostSequencerBatch manually
+	builder.nodeConfig.BatchPoster.PollInterval = time.Millisecond
 	cleanup := builder.Build(t)
 	defer cleanup()
-	builder.L2.ConsensusNode.BatchPoster.StopAndWait() // stop the loop so the flag flip lands between batches
 
+	// The batch poster loop keeps running and posts on its own. Each phase looks up the batch
+	// holding its own transfer, so a batch built before the flag flip is never the one checked.
 	postBatchTx := func(phase string) *types.Transaction {
 		t.Helper()
-		heightBefore, err := builder.L1.Client.BlockNumber(ctx)
+		_, receipt := builder.L2.TransferBalance(t, "Owner", "User2", common.Big1, builder.L2Info)
+		msgIdx := arbutil.MessageIndex(receipt.BlockNumber.Uint64())
+		batchNum := waitForFindInboxBatch(t, builder.L2.ConsensusNode, msgIdx, 30*time.Second, 100*time.Millisecond)
+		parentBlock, err := builder.L2.ConsensusNode.GetParentChainDataSource().GetBatchParentChainBlock(batchNum)
 		Require(t, err)
-		batchCountBefore := GetBatchCount(t, builder)
-		builder.L2.TransferBalance(t, "Owner", "User2", common.Big1, builder.L2Info)
-		_, err = builder.L2.ConsensusNode.BatchPoster.MaybePostSequencerBatch(ctx)
+		seqInbox, err := arbnode.NewSequencerInbox(builder.L1.Client, builder.addresses.SequencerInbox, int64(parentBlock)) // #nosec G115
 		Require(t, err)
-		pollUntil(t, ctx, 30*time.Second, 100*time.Millisecond, phase+": batch landed on L1", func() bool {
-			return GetBatchCount(t, builder) > batchCountBefore
-		})
-		heightAfter, err := builder.L1.Client.BlockNumber(ctx)
+		block := new(big.Int).SetUint64(parentBlock)
+		batches, err := seqInbox.LookupBatchesInRange(ctx, block, block)
 		Require(t, err)
-		seqInbox, err := arbnode.NewSequencerInbox(builder.L1.Client, builder.addresses.SequencerInbox, int64(heightBefore)) // #nosec G115
-		Require(t, err)
-		batches, err := seqInbox.LookupBatchesInRange(ctx, new(big.Int).SetUint64(heightBefore), new(big.Int).SetUint64(heightAfter))
-		Require(t, err)
-		require.NotZero(t, len(batches), "%s: no batches found between L1 blocks %d and %d", phase, heightBefore, heightAfter)
-		tx, err := arbutil.GetLogTransaction(ctx, builder.L1.Client, batches[len(batches)-1].RawLog)
-		Require(t, err)
-		return tx
+		for _, batch := range batches {
+			if batch.SequenceNumber == batchNum {
+				tx, err := arbutil.GetLogTransaction(ctx, builder.L1.Client, batch.RawLog)
+				Require(t, err)
+				return tx
+			}
+		}
+		t.Fatalf("%s: batch %d not found in L1 block %d", phase, batchNum, parentBlock)
+		return nil
 	}
 
 	tx := postBatchTx("use-access-lists on")

@@ -22,7 +22,7 @@ use alloy_evm::{
 };
 use alloy_primitives::{Address, B256, Bytes, Signature, TxKind, U256, address, b256, hex};
 use arb_alloy_consensus::tx::ArbInternalTx;
-use arb_evm::config::ArbEvmConfig;
+use arb_evm::{TryCommitTransaction, config::ArbEvmConfig};
 use arb_primitives::{
     ArbTransactionSigned,
     arbos_versions::{HISTORY_STORAGE_ADDRESS, HISTORY_STORAGE_CODE_ARBITRUM},
@@ -288,6 +288,7 @@ fn v60_user_call_matches_canonical_post_state() {
         parent_beacon_block_root: None,
         ommers: &[],
         withdrawals: None,
+        slot_number: None,
         extra_data: vec![0u8; 32].into(),
     };
     let mut executor = cfg
@@ -323,7 +324,7 @@ fn v60_user_call_matches_canonical_post_state() {
         .execute_transaction_without_commit(internal_recovered)
         .expect("execute internal tx");
     executor
-        .commit_transaction(internal_result)
+        .try_commit_transaction(internal_result)
         .expect("commit internal tx");
 
     let tx = build_tx();
@@ -343,7 +344,7 @@ fn v60_user_call_matches_canonical_post_state() {
         result.result.result,
     );
     assert_eq!(
-        result.result.result.gas_used(),
+        result.result.result.tx_gas_used(),
         CANON_GAS_USED,
         "gas_used must match canonical",
     );
@@ -352,7 +353,7 @@ fn v60_user_call_matches_canonical_post_state() {
         CANON_LOG_COUNT,
         "log count must match canonical",
     );
-    executor.commit_transaction(result).expect("commit");
+    executor.try_commit_transaction(result).expect("commit");
     let _ = executor.finish().expect("finish");
 
     // Walk every canonical post entry and assert byte-exact parity.

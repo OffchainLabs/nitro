@@ -6,9 +6,8 @@ use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
 use alloy_primitives::Address;
 use alloy_sol_types::{SolError, SolInterface};
 use arb_context::ArbPrecompileCtx;
-use revm::precompile::{PrecompileId, PrecompileResult};
 
-use crate::{init_precompile_gas, interfaces::IArbosActs};
+use crate::{ArbPrecompileResult, init_precompile_gas, interfaces::IArbosActs};
 
 /// ArbosActs precompile address (0xa4b05).
 pub const ARBOSACTS_ADDRESS: Address = Address::new([
@@ -17,13 +16,13 @@ pub const ARBOSACTS_ADDRESS: Address = Address::new([
 ]);
 
 pub fn create_arbosacts_precompile(_ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
-    DynPrecompile::new_stateful(PrecompileId::custom("arbosacts"), handler)
+    crate::arb_precompile("arbosacts", handler)
 }
 
 /// Every method is invoked by ArbOS internally, never by an EVM caller, so a
 /// valid call reverts with `CallerNotArbOS()`. Unknown selectors, static,
 /// delegated, or value-bearing calls consume all gas and revert empty.
-fn handler(input: PrecompileInput<'_>) -> PrecompileResult {
+fn handler(input: PrecompileInput<'_>) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     let known_method = IArbosActs::ArbosActsCalls::abi_decode(input.data).is_ok();
     if !known_method

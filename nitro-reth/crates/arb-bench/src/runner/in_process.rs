@@ -8,7 +8,7 @@ use alloy_evm::{
     eth::EthBlockExecutionCtx,
 };
 use alloy_primitives::{B256, U256};
-use arb_evm::config::ArbEvmConfig;
+use arb_evm::{TryCommitTransaction, config::ArbEvmConfig};
 use arb_executor_tests::helpers::{deploy_contract, fund_account, recover};
 use arb_test_utils::ArbosHarness;
 use reth_chainspec::ChainSpec;
@@ -107,6 +107,7 @@ impl InProcessRunner {
             parent_beacon_block_root: None,
             ommers: &[],
             withdrawals: None,
+            slot_number: None,
             extra_data: vec![0u8; 32].into(),
         };
 
@@ -129,9 +130,9 @@ impl InProcessRunner {
                     if result.result.result.is_success() {
                         success_count += 1;
                     }
-                    gas_used = gas_used.saturating_add(result.result.result.gas_used());
+                    gas_used = gas_used.saturating_add(result.result.result.tx_gas_used());
                     executor
-                        .commit_transaction(result)
+                        .try_commit_transaction(result)
                         .map_err(|e| eyre::eyre!("commit: {e:?}"))?;
                 }
                 Err(e) if !self.config.abort_on_block_error => {
