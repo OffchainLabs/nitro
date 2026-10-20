@@ -10,10 +10,10 @@ use arb_storage::{
     ARBOS_STATE_ADDRESS, STORAGE_READ_GAS, STORAGE_WRITE_GAS, STORAGE_WRITE_ZERO_GAS,
 };
 use arbos::merkle_accumulator::calc_num_partials;
-use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
+use revm::precompile::PrecompileOutput;
 
 use crate::{
-    ArbPrecompileError, charge_precompile_gas,
+    ArbPrecompileError, ArbPrecompileResult, charge_precompile_gas,
     gas::{COPY_WORD_GAS, LOG_DATA_GAS, LOG_GAS, LOG_TOPIC_GAS},
     init_precompile_gas, init_precompile_gas_pure,
     interfaces::IArbSys,
@@ -55,12 +55,10 @@ pub fn send_merkle_update_topic() -> B256 {
 }
 
 pub fn create_arbsys_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
-    DynPrecompile::new_stateful(PrecompileId::custom("arbsys"), move |input| {
-        handler(input, &ctx)
-    })
+    crate::arb_precompile("arbsys", move |input| handler(input, &ctx))
 }
 
-fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResult {
+fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> ArbPrecompileResult {
     let mut gas_used = 0u64;
     let gas_limit = input.gas;
     let data = input.data;
@@ -151,13 +149,14 @@ fn handle_arb_block_number(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let block_num = U256::from(ctx.block.l2_block_number);
     let gas_limit = input.gas;
     charge_precompile_gas(gas_used, COPY_WORD_GAS * words_for_bytes(32));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         block_num.to_be_bytes::<32>().to_vec().into(),
+        0,
     ))
 }
 
@@ -173,7 +172,7 @@ fn handle_arb_block_hash(
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
     requested_u256: U256,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let requested: u64 = requested_u256.try_into().unwrap_or(u64::MAX);
     let current = ctx.block.l2_block_number;
     let gas_limit = input.gas;
@@ -190,12 +189,13 @@ fn handle_arb_block_hash(
                 gas_used,
                 COPY_WORD_GAS * words_for_bytes(revert_data.len() as u64),
             );
-            return Ok(PrecompileOutput::new_reverted(
+            return Ok(PrecompileOutput::revert(
                 (*gas_used).min(gas_limit),
                 revert_data.into(),
+                0,
             ));
         }
-        return Err(ArbPrecompileError::empty_revert(*gas_used).into());
+        return Err(ArbPrecompileError::empty_revert(*gas_used));
     }
 
     // The window is populated before execution, so an in-range miss is an
@@ -203,9 +203,10 @@ fn handle_arb_block_hash(
     let hash = match ctx.block.cached_l2_block_hash(requested) {
         Some(hash) => hash,
         None => {
-            return Err(
-                ArbPrecompileError::fatal(MissingL2BlockHash { requested, current }).into(),
-            );
+            return Err(ArbPrecompileError::fatal(MissingL2BlockHash {
+                requested,
+                current,
+            }));
         }
     };
 
@@ -213,16 +214,18 @@ fn handle_arb_block_hash(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         hash.0.to_vec().into(),
+        0,
     ))
 }
 
-fn handle_arb_chain_id(input: &mut PrecompileInput<'_>, gas_used: &mut u64) -> PrecompileResult {
+fn handle_arb_chain_id(input: &mut PrecompileInput<'_>, gas_used: &mut u64) -> ArbPrecompileResult {
     let chain_id = input.internals().chain_id();
     let gas_limit = input.gas;
     charge_precompile_gas(gas_used, COPY_WORD_GAS * words_for_bytes(32));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         U256::from(chain_id).to_be_bytes::<32>().to_vec().into(),
+        0,
     ))
 }
 
@@ -235,7 +238,7 @@ fn handle_arbos_version(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     let internals = input.internals_mut();
 
@@ -253,6 +256,7 @@ fn handle_arbos_version(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         version.to_be_bytes::<32>().to_vec().into(),
+        0,
     ))
 }
 
@@ -260,7 +264,7 @@ fn handle_is_top_level_call(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let depth = ctx.evm_depth();
     let is_top = depth <= 2;
     let val = if is_top { U256::from(1) } else { U256::ZERO };
@@ -269,6 +273,7 @@ fn handle_is_top_level_call(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         val.to_be_bytes::<32>().to_vec().into(),
+        0,
     ))
 }
 
@@ -276,7 +281,7 @@ fn handle_was_aliased(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     let internals = input.internals_mut();
     internals
@@ -306,6 +311,7 @@ fn handle_was_aliased(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         val.to_be_bytes::<32>().to_vec().into(),
+        0,
     ))
 }
 
@@ -313,7 +319,7 @@ fn handle_caller_without_alias(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     let depth = ctx.evm_depth();
     let address = if depth > 1 {
@@ -346,6 +352,7 @@ fn handle_caller_without_alias(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.to_vec().into(),
+        0,
     ))
 }
 
@@ -353,7 +360,7 @@ fn handle_map_l1_sender(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     l1_addr: Address,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let aliased = apply_l1_alias(l1_addr);
     let gas_limit = input.gas;
     let mut out = [0u8; 32];
@@ -364,15 +371,20 @@ fn handle_map_l1_sender(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.to_vec().into(),
+        0,
     ))
 }
 
-fn handle_get_storage_gas(input: &mut PrecompileInput<'_>, gas_used: &mut u64) -> PrecompileResult {
+fn handle_get_storage_gas(
+    input: &mut PrecompileInput<'_>,
+    gas_used: &mut u64,
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     charge_precompile_gas(gas_used, COPY_WORD_GAS * words_for_bytes(32));
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         U256::ZERO.to_be_bytes::<32>().to_vec().into(),
+        0,
     ))
 }
 
@@ -383,9 +395,9 @@ fn handle_withdraw_eth(
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
     destination: Address,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     if input.is_static {
-        return Err(ArbPrecompileError::empty_revert(*gas_used).into());
+        return Err(ArbPrecompileError::empty_revert(*gas_used));
     }
     do_send_tx_to_l1(input, gas_used, ctx, destination, &[])
 }
@@ -396,9 +408,9 @@ fn handle_send_tx_to_l1(
     ctx: &ArbPrecompileCtx,
     destination: Address,
     calldata: &[u8],
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     if input.is_static {
-        return Err(ArbPrecompileError::empty_revert(*gas_used).into());
+        return Err(ArbPrecompileError::empty_revert(*gas_used));
     }
     do_send_tx_to_l1(input, gas_used, ctx, destination, calldata)
 }
@@ -409,7 +421,7 @@ fn do_send_tx_to_l1(
     ctx: &ArbPrecompileCtx,
     destination: Address,
     calldata: &[u8],
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let caller = input.caller;
     let value = input.value;
     let gas_limit = input.gas;
@@ -439,7 +451,7 @@ fn do_send_tx_to_l1(
             .size(internals)
             .map_err(ArbPrecompileError::fatal)?;
         if num_owners != 0 {
-            return Err(ArbPrecompileError::empty_revert(*gas_used).into());
+            return Err(ArbPrecompileError::empty_revert(*gas_used));
         }
     }
 
@@ -556,6 +568,7 @@ fn do_send_tx_to_l1(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         output.into(),
+        0,
     ))
 }
 
@@ -563,10 +576,10 @@ fn handle_send_merkle_tree_state(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     // Only callable by address zero (for state export).
     if input.caller != Address::ZERO {
-        return Err(ArbPrecompileError::empty_revert(*gas_used).into());
+        return Err(ArbPrecompileError::empty_revert(*gas_used));
     }
     let gas_limit = input.gas;
     let internals = input.internals_mut();
@@ -615,6 +628,7 @@ fn handle_send_merkle_tree_state(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),
+        0,
     ))
 }
 

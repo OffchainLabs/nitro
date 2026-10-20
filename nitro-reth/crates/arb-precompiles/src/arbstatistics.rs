@@ -6,10 +6,11 @@ use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
 use alloy_primitives::{Address, U256};
 use alloy_sol_types::SolInterface;
 use arb_context::ArbPrecompileCtx;
-use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
+use revm::precompile::PrecompileOutput;
 
 use crate::{
-    charge_precompile_gas, gas::COPY_WORD_GAS, init_precompile_gas, interfaces::IArbStatistics,
+    ArbPrecompileResult, charge_precompile_gas, gas::COPY_WORD_GAS, init_precompile_gas,
+    interfaces::IArbStatistics,
 };
 
 /// ArbStatistics precompile address (0x6f).
@@ -19,12 +20,10 @@ pub const ARBSTATISTICS_ADDRESS: Address = Address::new([
 ]);
 
 pub fn create_arbstatistics_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
-    DynPrecompile::new_stateful(PrecompileId::custom("arbstatistics"), move |input| {
-        handler(input, &ctx)
-    })
+    crate::arb_precompile("arbstatistics", move |input| handler(input, &ctx))
 }
 
-fn handler(input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResult {
+fn handler(input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> ArbPrecompileResult {
     let mut gas_used = 0u64;
     let gas_limit = input.gas;
     init_precompile_gas(&mut gas_used, input.data.len());
@@ -56,7 +55,7 @@ fn handle_get_stats(
     input: &PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     // Five Classic-era stats stay zero post-migration; only block number is live.
     let block_number = U256::from(ctx.block.l2_block_number);
     let mut out = Vec::with_capacity(192);
@@ -68,5 +67,6 @@ fn handle_get_stats(
     Ok(PrecompileOutput::new(
         (*gas_used).min(input.gas),
         out.into(),
+        0,
     ))
 }
