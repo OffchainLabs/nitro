@@ -13,9 +13,9 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-var transferTests = []systest.Scenario{
-	systest.Test(testRunTransfer),
-	systest.Test(testRunSelfDestruct),
+func init() {
+	systest.Test(testRunTransfer)
+	systest.Test(testRunSelfDestruct)
 }
 
 func testRunTransfer(env *systest.Env) {
