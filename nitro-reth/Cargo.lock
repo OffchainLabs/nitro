@@ -1665,7 +1665,6 @@ dependencies = [
  "arb-chain-state",
  "arb-chainspec",
  "arb-inbox",
- "arb-primitives",
  "arb-storage",
  "arb-wavmio",
  "arbos",

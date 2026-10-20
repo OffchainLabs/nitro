@@ -6,7 +6,8 @@ use arb_storage::{
     ARBOS_STATE_ADDRESS,
     layout::{
         BLOCKHASHES_SUBSPACE, CHAIN_ID_OFFSET, COLLECT_TIPS_OFFSET, L2_PRICING_SUBSPACE,
-        ROOT_STORAGE_KEY, SEND_MERKLE_SUBSPACE, VERSION_OFFSET,
+        ROOT_STORAGE_KEY, SEND_MERKLE_SUBSPACE, VERSION_OFFSET, derive_subspace_key, map_slot,
+        root_slot, subspace_slot,
     },
 };
 
@@ -162,34 +163,6 @@ pub fn derive_next_block(
     }
 }
 
-/// Convert a u64 to a left-padded B256 (big-endian in last 8 bytes).
-fn uint_to_hash_u64_be(k: u64) -> B256 {
-    let mut out = [0u8; 32];
-    out[24..32].copy_from_slice(&k.to_be_bytes());
-    B256::from(out)
-}
-
-/// Map a storage key + sub-key to a derived storage slot.
-fn storage_key_map(storage_key: &[u8], key: B256) -> B256 {
-    let boundary = 31usize;
-    let mut data = Vec::with_capacity(storage_key.len() + boundary);
-    data.extend_from_slice(storage_key);
-    data.extend_from_slice(&key.0[..boundary]);
-    let h = keccak256(&data);
-    let mut mapped = [0u8; 32];
-    mapped[..boundary].copy_from_slice(&h.0[..boundary]);
-    mapped[boundary] = key.0[boundary];
-    B256::from(mapped)
-}
-
-/// Derive a subspace key from parent + id.
-fn subspace(parent: &[u8], id: &[u8]) -> [u8; 32] {
-    let mut data = Vec::with_capacity(parent.len() + id.len());
-    data.extend_from_slice(parent);
-    data.extend_from_slice(id);
-    keccak256(&data).0
-}
-
 /// Calculate the number of partials in the Merkle accumulator.
 fn calc_num_partials(size: u64) -> u64 {
     if size == 0 {
@@ -206,9 +179,9 @@ fn calc_num_partials(size: u64) -> u64 {
 fn read_storage_u64_be<E, F: Fn(Address, B256) -> Result<Option<U256>, E>>(
     read_slot: &F,
     addr: Address,
-    slot: B256,
+    slot: U256,
 ) -> Result<Option<u64>, E> {
-    let Some(val) = read_slot(addr, slot)? else {
+    let Some(val) = read_slot(addr, B256::from(slot))? else {
         return Ok(None);
     };
     let bytes: [u8; 32] = val.to_be_bytes::<32>();
@@ -221,9 +194,9 @@ fn read_storage_u64_be<E, F: Fn(Address, B256) -> Result<Option<U256>, E>>(
 fn read_storage_hash<E, F: Fn(Address, B256) -> Result<Option<U256>, E>>(
     read_slot: &F,
     addr: Address,
-    slot: B256,
+    slot: U256,
 ) -> Result<Option<B256>, E> {
-    let Some(val) = read_slot(addr, slot)? else {
+    let Some(val) = read_slot(addr, B256::from(slot))? else {
         return Ok(None);
     };
     Ok(Some(B256::from(val.to_be_bytes::<32>())))
@@ -244,8 +217,7 @@ fn merkle_root_from_partials<E, F: Fn(Address, B256) -> Result<Option<U256>, E>>
     let mut capacity = 1u64;
     let num_partials = calc_num_partials(size);
     for level in 0..num_partials {
-        let key = uint_to_hash_u64_be(PARTIALS_BASE_OFFSET + level);
-        let slot = storage_key_map(send_merkle_storage_key, key);
+        let slot = map_slot(send_merkle_storage_key, PARTIALS_BASE_OFFSET + level);
         let partial = read_storage_hash(read_slot, addr, slot)?.unwrap_or(B256::ZERO);
         if partial != B256::ZERO {
             if let Some(mut h) = hash_so_far {
@@ -277,30 +249,25 @@ pub fn derive_arb_header_info<E, F: Fn(Address, B256) -> Result<Option<U256>, E>
 ) -> Result<Option<ArbHeaderInfo>, E> {
     let addr = ARBOS_STATE_ADDRESS;
 
-    let version_slot = storage_key_map(ROOT_STORAGE_KEY, uint_to_hash_u64_be(VERSION_OFFSET));
+    let version_slot = root_slot(VERSION_OFFSET);
     let Some(arbos_version) = read_storage_u64_be(read_slot, addr, version_slot)? else {
         return Ok(None);
     };
 
-    let send_merkle_sub = subspace(ROOT_STORAGE_KEY, SEND_MERKLE_SUBSPACE);
-    let blockhashes_sub = subspace(ROOT_STORAGE_KEY, BLOCKHASHES_SUBSPACE);
-
-    let send_count_slot = storage_key_map(&send_merkle_sub, uint_to_hash_u64_be(SIZE_OFFSET));
+    let send_merkle_sub = derive_subspace_key(ROOT_STORAGE_KEY, SEND_MERKLE_SUBSPACE);
+    let send_count_slot = subspace_slot(SEND_MERKLE_SUBSPACE, SIZE_OFFSET);
     let send_count = read_storage_u64_be(read_slot, addr, send_count_slot)?.unwrap_or(0);
 
-    let send_root = merkle_root_from_partials(read_slot, addr, &send_merkle_sub, send_count)?
-        .unwrap_or(B256::ZERO);
+    let send_root =
+        merkle_root_from_partials(read_slot, addr, send_merkle_sub.as_slice(), send_count)?
+            .unwrap_or(B256::ZERO);
 
-    let l1_block_num_slot = storage_key_map(
-        &blockhashes_sub,
-        uint_to_hash_u64_be(L1_BLOCK_NUMBER_OFFSET),
-    );
+    let l1_block_num_slot = subspace_slot(BLOCKHASHES_SUBSPACE, L1_BLOCK_NUMBER_OFFSET);
     let l1_block_number = read_storage_u64_be(read_slot, addr, l1_block_num_slot)?.unwrap_or(0);
 
     // Tip collection is a block-level property: the flag only applies to blocks
     // produced by the batch poster, not to delayed-message blocks.
-    let collect_tips_slot =
-        storage_key_map(ROOT_STORAGE_KEY, uint_to_hash_u64_be(COLLECT_TIPS_OFFSET));
+    let collect_tips_slot = root_slot(COLLECT_TIPS_OFFSET);
     let collect_tips = read_storage_u64_be(read_slot, addr, collect_tips_slot)?.unwrap_or(0) != 0
         && coinbase == crate::l1_pricing::BATCH_POSTER_ADDRESS;
 
@@ -317,31 +284,23 @@ pub fn derive_arb_header_info<E, F: Fn(Address, B256) -> Result<Option<U256>, E>
 pub fn read_l2_per_block_gas_limit<E, F: Fn(Address, B256) -> Result<Option<U256>, E>>(
     read_slot: &F,
 ) -> Result<Option<u64>, E> {
-    let l2_pricing_subspace = subspace(ROOT_STORAGE_KEY, L2_PRICING_SUBSPACE);
-    let per_block_gas_limit_slot = storage_key_map(
-        &l2_pricing_subspace,
-        uint_to_hash_u64_be(PER_BLOCK_GAS_LIMIT_OFFSET),
-    );
-    read_storage_u64_be(read_slot, ARBOS_STATE_ADDRESS, per_block_gas_limit_slot)
+    let slot = subspace_slot(L2_PRICING_SUBSPACE, PER_BLOCK_GAS_LIMIT_OFFSET);
+    read_storage_u64_be(read_slot, ARBOS_STATE_ADDRESS, slot)
 }
 
 /// Read the L2 base fee from storage.
 pub fn read_l2_base_fee<E, F: Fn(Address, B256) -> Result<Option<U256>, E>>(
     read_slot: &F,
 ) -> Result<Option<u64>, E> {
-    let l2_pricing_subspace = subspace(ROOT_STORAGE_KEY, L2_PRICING_SUBSPACE);
-    let price_per_unit_slot = storage_key_map(
-        &l2_pricing_subspace,
-        uint_to_hash_u64_be(BASE_FEE_WEI_OFFSET),
-    );
-    read_storage_u64_be(read_slot, ARBOS_STATE_ADDRESS, price_per_unit_slot)
+    let slot = subspace_slot(L2_PRICING_SUBSPACE, BASE_FEE_WEI_OFFSET);
+    read_storage_u64_be(read_slot, ARBOS_STATE_ADDRESS, slot)
 }
 
 /// The chain id ArbOS has stored, which replay configures its chain spec from.
 pub fn read_chain_id<E, F: Fn(Address, B256) -> Result<Option<U256>, E>>(
     read_slot: &F,
 ) -> Result<Option<u64>, E> {
-    let slot = storage_key_map(ROOT_STORAGE_KEY, uint_to_hash_u64_be(CHAIN_ID_OFFSET));
+    let slot = root_slot(CHAIN_ID_OFFSET);
     read_storage_u64_be(read_slot, ARBOS_STATE_ADDRESS, slot)
 }
 
