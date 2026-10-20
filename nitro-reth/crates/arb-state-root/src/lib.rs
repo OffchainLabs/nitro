@@ -418,4 +418,42 @@ mod tests {
 
         assert_root(before, post, after);
     }
+
+    // The hashes of slots 0x01.. and 0x26.. share the prefix `ceb`, so the
+    // storage root is an extension.
+    #[test]
+    fn update_under_extension() {
+        let before = StateFixture::build([AccountFixture::with_storage(
+            addr(0xaa),
+            [(slot(1), U256::from(7)), (slot(38), U256::from(9))],
+        )]);
+        let after = StateFixture::build([AccountFixture::with_storage(
+            addr(0xaa),
+            [(slot(1), U256::from(8)), (slot(38), U256::from(9))],
+        )]);
+
+        let post = storage_change(addr(0xaa), false, [(slot(1), U256::from(8))]);
+
+        assert_root(before, post, after);
+    }
+
+    #[test]
+    fn collapse_onto_extension() {
+        let before = StateFixture::build([AccountFixture::with_storage(
+            addr(0xaa),
+            [
+                (slot(1), U256::from(7)),
+                (slot(2), U256::from(5)),
+                (slot(38), U256::from(9)),
+            ],
+        )]);
+        let after = StateFixture::build([AccountFixture::with_storage(
+            addr(0xaa),
+            [(slot(1), U256::from(7)), (slot(38), U256::from(9))],
+        )]);
+
+        let post = storage_change(addr(0xaa), false, [(slot(2), U256::ZERO)]);
+
+        assert_root(before, post, after);
+    }
 }

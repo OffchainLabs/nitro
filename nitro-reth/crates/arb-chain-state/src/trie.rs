@@ -181,7 +181,7 @@ pub fn read_proof_nodes<R: PreimageResolver>(
             } => (decode_node(&node_rlp, source_hash)?, source_hash),
         };
 
-        if walked == *path {
+        if walked.len() >= path.len() && !matches!(node, TrieNode::Extension(_)) {
             return Ok(nodes.into_iter().collect());
         }
 
@@ -196,8 +196,9 @@ pub fn read_proof_nodes<R: PreimageResolver>(
             TrieNode::Leaf(_) => return Ok(nodes.into_iter().collect()),
 
             TrieNode::Extension(extension) => {
+                let at_path = walked == *path;
                 extend(&mut walked, &extension.key, source_hash)?;
-                if !path.starts_with(&walked) {
+                if !at_path && !path.starts_with(&walked) {
                     return if walked.starts_with(path) {
                         Err(TrieWalkError::PathOvershot {
                             hash: source_hash,
