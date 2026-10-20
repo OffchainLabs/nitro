@@ -2081,8 +2081,7 @@ func (s *Sequencer) failQueuedItems() {
 	}
 }
 
-func (s *Sequencer) MakeSameBlockSequencingHooksAndHeaderForTest(t *testing.T, txes types.Transactions) (*arbostypes.L1IncomingMessageHeader, *FullSequencingHooks) {
-	t.Helper()
+func (s *Sequencer) MakeSameBlockSequencingHooksAndHeaderForTest(_ *testing.T, txes types.Transactions) (*arbostypes.L1IncomingMessageHeader, *FullSequencingHooks) {
 	hooks := MakeZeroTxSizeSequencingHooksForTesting(txes, s, nil)
 
 	s.L1BlockAndTimeMutex.Lock()
@@ -2101,8 +2100,7 @@ func (s *Sequencer) MakeSameBlockSequencingHooksAndHeaderForTest(t *testing.T, t
 	return header, hooks
 }
 
-func (s *Sequencer) DispatchPendingFilteredTxReportsForTest(t *testing.T) {
-	t.Helper()
+func (s *Sequencer) DispatchPendingFilteredTxReportsForTest(_ *testing.T) {
 	if len(s.pendingFilteredTxReports) > 0 && s.execEngine.filteringReportRPCClient != nil {
 		reports := s.pendingFilteredTxReports
 		s.LaunchThread(func(ctx context.Context) {

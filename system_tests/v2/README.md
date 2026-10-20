@@ -52,12 +52,13 @@ go test -tags systest ./system_tests/v2/systest -run TestRunner -count=1 -timeou
 file needs `-tags systest`. Without the tag, the package runs only the
 framework's unit tests. The `-systest.*` flags go after `-args`.
 
-Choose scenarios with `-systest.tests`, not `-run`, because subtests are named
-`TestRunner/worker-N/<Name>[/<cell>]` and the worker changes between runs.
+Choose scenarios with `-systest.tests`. Every run is named
+`TestRunner/<Name>[/<cell>]`, so `-run` selects one too, but a cell exists only
+under the flag that adds it.
 Pass `-timeout 30m` or more. Each scenario has a 10-minute limit, which is
 also `go test`'s default for the whole binary.
 
-To rerun a CI failure such as `TestRunner/worker-3/Transfer/path`, pass the
+To rerun a CI failure such as `TestRunner/Transfer/path`, pass the
 name to `-systest.tests` and each suffix as the matching flag:
 `-systest.tests=Transfer -systest.state-scheme=path`. A suffix like `arbos40`
 becomes `-systest.arbos=40`, and `arbitrator` becomes

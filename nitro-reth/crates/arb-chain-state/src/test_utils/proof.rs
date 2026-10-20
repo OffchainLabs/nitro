@@ -98,11 +98,11 @@ pub fn assert_proven(
 mod tests {
     use alloy_primitives::Address;
     use alloy_rpc_types_eth::EIP1186AccountProofResponse;
-    use arb_da_provider::Preimages;
 
     use super::*;
-    use crate::test_utils::{
-        AccountFixture, StateFixture, keccak_bucket, record_proof_node_preimages,
+    use crate::{
+        Preimages,
+        test_utils::{AccountFixture, StateFixture, keccak_bucket, record_proof_node_preimages},
     };
 
     fn addr(byte: u8) -> Address {

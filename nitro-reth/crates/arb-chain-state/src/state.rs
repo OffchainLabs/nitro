@@ -9,9 +9,9 @@
 use alloy_consensus::Header;
 use alloy_primitives::{Address, B256, U256, keccak256};
 use alloy_trie::TrieAccount;
-use arb_da_provider::PreimageType;
 
 use crate::{
+    PreimageType,
     resolver::{PreimageError, PreimageResolver},
     trie::{TrieWalkError, read_trie_value},
 };
@@ -141,10 +141,12 @@ pub(crate) fn storage_word<R: PreimageResolver>(
 #[cfg(test)]
 mod tests {
     use alloy_rlp::EMPTY_LIST_CODE;
-    use arb_da_provider::{Preimages, record_preimage};
 
     use super::*;
-    use crate::test_utils::{header_at, leaf_trie, record_header_preimage};
+    use crate::{
+        Preimages, record_preimage,
+        test_utils::{header_at, leaf_trie, record_header_preimage},
+    };
 
     const ACCOUNT: Address = Address::repeat_byte(0xaa);
 

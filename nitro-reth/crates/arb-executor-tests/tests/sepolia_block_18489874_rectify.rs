@@ -23,7 +23,7 @@ use alloy_primitives::{
     Address, B256, Bytes, Signature, TxKind, U256, address, b256, hex, keccak256,
 };
 use arb_alloy_consensus::tx::ArbInternalTx;
-use arb_evm::config::ArbEvmConfig;
+use arb_evm::{TryCommitTransaction, config::ArbEvmConfig};
 use arb_primitives::{ArbTransactionSigned, signed_tx::ArbTypedTransaction};
 use arb_storage::{ARBOS_STATE_ADDRESS, set_account_code, set_account_nonce, write_storage_at};
 use arb_test_utils::{ArbosHarness, EmptyDb};
@@ -243,7 +243,7 @@ fn rectify_chain_owner_matches_canonical() {
         .execute_transaction_without_commit(internal_recovered)
         .expect("execute internal tx");
     executor
-        .commit_transaction(internal_result)
+        .try_commit_transaction(internal_result)
         .expect("commit internal tx");
 
     let tx = build_tx();
@@ -261,7 +261,7 @@ fn rectify_chain_owner_matches_canonical() {
     let logs = result.result.result.logs().to_vec();
     let status = result.result.result.is_success();
     let gas_used = result.result.result.tx_gas_used();
-    executor.commit_transaction(result).expect("commit");
+    executor.try_commit_transaction(result).expect("commit");
     let _ = executor.finish().expect("finish");
 
     let size = read_slot(

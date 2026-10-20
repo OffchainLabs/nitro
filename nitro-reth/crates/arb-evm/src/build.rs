@@ -8,7 +8,7 @@ use alloy_evm::{
     Database, Evm, EvmFactory, RecoveredTx,
     block::{
         BlockExecutionError, BlockExecutionResult, BlockExecutor, BlockExecutorFactory,
-        BlockExecutorFor, ExecutableTx, GasOutput, OnStateHook, StateDB,
+        CommitChanges, ExecutableTx, GasOutput, OnStateHook, StateDB,
     },
     eth::{
         EthBlockExecutionCtx, EthBlockExecutor, EthTxResult, receipt_builder::ReceiptBuilder,
@@ -49,6 +49,7 @@ use revm::{
 use revm_database::{TransitionAccount, states::CacheAccount};
 
 use crate::{
+    boxed_executor::ArbBoxedExecutor,
     context::ArbBlockExecutionCtx,
     evm::reset_stylus_pages,
     executor::DefaultArbOsHooks,
@@ -65,6 +66,19 @@ pub struct BlockGasLimitReached;
 pub fn is_block_gas_limit_reached(err: &BlockExecutionError) -> bool {
     err.as_internal()
         .is_some_and(|internal| internal.is_other::<BlockGasLimitReached>())
+}
+
+/// Commits a transaction, returning the failure instead of deferring it.
+///
+/// [`BlockExecutor::commit_transaction`] is infallible, so [`ArbBlockExecutor`]
+/// stores a failure and returns it from the next fallible call. Callers that
+/// can act on a failed commit use this instead.
+pub trait TryCommitTransaction: BlockExecutor {
+    /// Commits `output`, returning any failure immediately.
+    fn try_commit_transaction(
+        &mut self,
+        output: Self::Result,
+    ) -> Result<GasOutput, BlockExecutionError>;
 }
 
 /// Extension trait for transaction environments that support gas price mutation.
@@ -129,7 +143,7 @@ impl<R, Spec, EvmF> ArbBlockExecutorFactory<R, Spec, EvmF> {
 
     /// Create an executor with the concrete `ArbBlockExecutor` return type.
     ///
-    /// Unlike the trait method which returns an opaque type, this provides
+    /// Unlike the trait method which returns a boxed executor, this provides
     /// access to Arbitrum-specific methods like `next_scheduled_tx`.
     pub fn create_arb_executor<'a, DB, I>(
         &'a self,
@@ -173,6 +187,7 @@ impl<R, Spec, EvmF> ArbBlockExecutorFactory<R, Spec, EvmF> {
             finalise_deleted: rustc_hash::FxHashSet::default(),
             touched_accounts: rustc_hash::FxHashSet::default(),
             state_overlay: StateOverlay::new(),
+            commit_error: None,
         }
     }
 }
@@ -189,12 +204,17 @@ where
                     + FromTxWithEncoded<R::Transaction>
                     + ArbTransactionEnv,
         > + crate::evm::ArbEvmFactoryStaged,
+    <R::Transaction as TransactionEnvelope>::TxType: Send + 'static,
     Self: 'static,
 {
     type EvmFactory = EvmF;
     type ExecutionCtx<'a> = EthBlockExecutionCtx<'a>;
     type Transaction = R::Transaction;
     type Receipt = R::Receipt;
+    type TxExecutionResult =
+        EthTxResult<EvmF::HaltReason, <R::Transaction as TransactionEnvelope>::TxType>;
+    type Executor<'a, DB: StateDB, I: Inspector<EvmF::Context<DB>>> =
+        ArbBoxedExecutor<'a, EvmF::Evm<DB, I>, R::Transaction, R::Receipt, Self::TxExecutionResult>;
 
     fn evm_factory(&self) -> &Self::EvmFactory {
         &self.evm_factory
@@ -204,18 +224,17 @@ where
         &'a self,
         _evm: EvmF::Evm<DB, I>,
         _ctx: Self::ExecutionCtx<'a>,
-    ) -> impl BlockExecutorFor<'a, Self, DB, I>
+    ) -> Self::Executor<'a, DB, I>
     where
-        DB: StateDB + 'a,
-        I: Inspector<EvmF::Context<DB>> + 'a,
+        DB: StateDB,
+        I: Inspector<EvmF::Context<DB>>,
     {
+        // `ArbBlockExecutor` needs `State`'s cache, which a generic `StateDB` lacks.
         unreachable!(
             "BlockExecutorFactory::create_executor must not be called directly on \
                  ArbBlockExecutorFactory; all execution goes through the \
                  ConfigureEvm::create_executor override on ArbEvmConfig"
         );
-        #[allow(unreachable_code)]
-        EthBlockExecutor::new(_evm, _ctx, &self.spec, &self.receipt_builder)
     }
 }
 
@@ -394,6 +413,9 @@ pub struct ArbBlockExecutor<'a, Evm, Spec, R: ReceiptBuilder> {
     /// start of each tx and drained into the state's transition set when the
     /// tx commits.
     state_overlay: StateOverlay,
+    /// Failure from an infallible [`BlockExecutor::commit_transaction`], returned
+    /// by the next fallible call.
+    commit_error: Option<BlockExecutionError>,
 }
 
 impl<'a, Evm, Spec, R: ReceiptBuilder> ArbBlockExecutor<'a, Evm, Spec, R> {
@@ -435,6 +457,16 @@ impl<'a, Evm, Spec, R: ReceiptBuilder> ArbBlockExecutor<'a, Evm, Spec, R> {
     /// Pops the next scheduled retry tx (e.g. an auto-redeem) pending execution, in FIFO order.
     pub fn next_scheduled_tx(&mut self) -> Option<Vec<u8>> {
         self.redeem_queue.pop_front()
+    }
+
+    /// Fails while a commit failure is stored; `finish` returns the original.
+    fn check_commit_error(&self) -> Result<(), BlockExecutionError> {
+        match &self.commit_error {
+            None => Ok(()),
+            Some(err) => Err(BlockExecutionError::msg(format!(
+                "executor poisoned by an earlier commit failure: {err}"
+            ))),
+        }
     }
 }
 
@@ -569,7 +601,7 @@ where
             Transaction: Transaction + Encodable2718 + ArbTransactionExt,
             Receipt: TxReceipt<Log = Log>,
         >,
-    R::Transaction: TransactionEnvelope,
+    R::Transaction: TransactionEnvelope<TxType: Send + 'static>,
 {
     /// Re-read the per-tx ArbOS state parameters from committed state into the
     /// cached context and hooks: the fee collectors, minimum base fee, brotli
@@ -1091,7 +1123,7 @@ where
             Transaction: Transaction + Encodable2718 + ArbTransactionExt,
             Receipt: TxReceipt<Log = Log> + arb_primitives::SetArbReceiptFields,
         >,
-    R::Transaction: TransactionEnvelope,
+    R::Transaction: TransactionEnvelope<TxType: Send + 'static>,
 {
     type Transaction = R::Transaction;
     type Receipt = R::Receipt;
@@ -1209,6 +1241,7 @@ where
         &mut self,
         tx: impl ExecutableTx<Self>,
     ) -> Result<Self::Result, BlockExecutionError> {
+        self.check_commit_error()?;
         // Decompose the transaction to extract sender, type, and gas limit.
         let (tx_env, recovered) = tx.into_parts();
         let sender = *recovered.signer();
@@ -2368,7 +2401,89 @@ where
         Ok(output)
     }
 
-    fn commit_transaction(
+    fn execute_transaction_with_commit_condition(
+        &mut self,
+        tx: impl ExecutableTx<Self>,
+        f: impl FnOnce(&Self::Result) -> CommitChanges,
+    ) -> Result<Option<GasOutput>, BlockExecutionError> {
+        // Commit fallibly so a failed commit fails this call, not a later one.
+        let output = self.execute_transaction_without_commit(tx)?;
+        if !f(&output).should_commit() {
+            return Ok(None);
+        }
+        self.try_commit_transaction(output).map(Some)
+    }
+
+    fn commit_transaction(&mut self, output: Self::Result) -> GasOutput {
+        // The trait commit is infallible; poison the executor so the next
+        // fallible call surfaces the failure.
+        self.try_commit_transaction(output).unwrap_or_else(|err| {
+            self.commit_error = Some(err);
+            GasOutput::default()
+        })
+    }
+
+    fn finish(self) -> Result<(Self::Evm, BlockExecutionResult<R::Receipt>), BlockExecutionError> {
+        if let Some(err) = self.commit_error {
+            return Err(err);
+        }
+        if let Some(delta) = state_balance_delta(self.inner.evm.db()) {
+            self.balance_ledger
+                .verify(delta, self.precompile_ctx.block.allow_debug_precompiles)
+                .map_err(BlockExecutionError::other)?;
+        }
+        // Skip inner.finish() to avoid Ethereum block rewards.
+        // Arbitrum has no block rewards (no PoW/PoS mining).
+        // Directly extract the EVM and receipts instead.
+        let mut result = BlockExecutionResult {
+            receipts: self.inner.receipts,
+            requests: Default::default(),
+            gas_used: self.inner.cumulative_tx_gas_used,
+            blob_gas_used: self.inner.blob_gas_used,
+        };
+        // Set Arbitrum-specific fields on each receipt from tracking vectors.
+        for (i, receipt) in result.receipts.iter_mut().enumerate() {
+            if let Some(&l1_gas) = self.gas_used_for_l1.get(i) {
+                arb_primitives::SetArbReceiptFields::set_gas_used_for_l1(receipt, l1_gas);
+            }
+        }
+        Ok((self.inner.evm, result))
+    }
+
+    fn set_state_hook(&mut self, hook: Option<Box<dyn OnStateHook>>) {
+        self.inner.set_state_hook(hook);
+    }
+
+    fn evm_mut(&mut self) -> &mut Self::Evm {
+        self.inner.evm_mut()
+    }
+
+    fn evm(&self) -> &Self::Evm {
+        self.inner.evm()
+    }
+
+    fn receipts(&self) -> &[Self::Receipt] {
+        self.inner.receipts()
+    }
+}
+
+impl<'db, DB, E, Spec, R> TryCommitTransaction for ArbBlockExecutor<'_, E, Spec, R>
+where
+    DB: Database + 'db,
+    E: Evm<
+            DB = &'db mut State<DB>,
+            Tx: FromRecoveredTx<R::Transaction>
+                    + FromTxWithEncoded<R::Transaction>
+                    + ArbTransactionEnv,
+        >,
+    Spec: EthExecutorSpec,
+    R: ReceiptBuilder<
+            Transaction: Transaction + Encodable2718 + ArbTransactionExt,
+            Receipt: TxReceipt<Log = Log> + arb_primitives::SetArbReceiptFields,
+        >,
+    R::Transaction: TransactionEnvelope<TxType: Send + 'static>,
+{
+    fn try_commit_transaction(
         &mut self,
         output: Self::Result,
     ) -> Result<GasOutput, BlockExecutionError> {
@@ -2427,7 +2542,7 @@ where
         self.balance_ledger
             .expect_burn(self.precompile_ctx.tx.lock().selfdestruct_burn);
 
-        let gas_output = self.inner.commit_transaction(output)?;
+        let gas_output = self.inner.commit_transaction(output);
         let gas_used = gas_output.tx_gas_used();
 
         // An owner setter flags a per-tx state-parameter change; refresh the
@@ -3008,46 +3123,6 @@ where
 
         Ok(gas_output)
     }
-
-    fn finish(self) -> Result<(Self::Evm, BlockExecutionResult<R::Receipt>), BlockExecutionError> {
-        if let Some(delta) = state_balance_delta(self.inner.evm.db()) {
-            self.balance_ledger
-                .verify(delta, self.precompile_ctx.block.allow_debug_precompiles)
-                .map_err(BlockExecutionError::other)?;
-        }
-        // Skip inner.finish() to avoid Ethereum block rewards.
-        // Arbitrum has no block rewards (no PoW/PoS mining).
-        // Directly extract the EVM and receipts instead.
-        let mut result = BlockExecutionResult {
-            receipts: self.inner.receipts,
-            requests: Default::default(),
-            gas_used: self.inner.cumulative_tx_gas_used,
-            blob_gas_used: self.inner.blob_gas_used,
-        };
-        // Set Arbitrum-specific fields on each receipt from tracking vectors.
-        for (i, receipt) in result.receipts.iter_mut().enumerate() {
-            if let Some(&l1_gas) = self.gas_used_for_l1.get(i) {
-                arb_primitives::SetArbReceiptFields::set_gas_used_for_l1(receipt, l1_gas);
-            }
-        }
-        Ok((self.inner.evm, result))
-    }
-
-    fn set_state_hook(&mut self, hook: Option<Box<dyn OnStateHook>>) {
-        self.inner.set_state_hook(hook);
-    }
-
-    fn evm_mut(&mut self) -> &mut Self::Evm {
-        self.inner.evm_mut()
-    }
-
-    fn evm(&self) -> &Self::Evm {
-        self.inner.evm()
-    }
-
-    fn receipts(&self) -> &[Self::Receipt] {
-        self.inner.receipts()
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3412,7 +3487,7 @@ mod tests {
         state::{AccountInfo, Bytecode},
     };
 
-    use super::populate_l2_block_hash_window;
+    use super::{TryCommitTransaction, populate_l2_block_hash_window};
     use crate::config::ArbEvmConfig;
 
     // Arb1 block 388206428, where nitro-reth diverged from nitro-geth.
@@ -3577,7 +3652,7 @@ mod tests {
         let success = output.result.result.is_success();
         let gas_used = output.result.result.tx_gas_used();
         executor
-            .commit_transaction(output)
+            .try_commit_transaction(output)
             .expect("commit transaction");
         let gas_used_for_l1 = executor.gas_used_for_l1[0];
         executor.finish().expect("finish block");

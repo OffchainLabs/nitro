@@ -26,7 +26,7 @@ use alloy_evm::{
 use alloy_primitives::{Address, B256, Bytes, U256, keccak256};
 use alloy_rpc_types_eth::BlockNumberOrTag;
 use arb_evm::{
-    ArbBlockExecutor, ArbEvm, ArbReceiptBuilder,
+    ArbBlockExecutor, ArbEvm, ArbReceiptBuilder, TryCommitTransaction,
     block_producer::{
         BlockProducerError, ProducedBlock, augment_bundle_from_cache, delete_empty_accounts,
         execute_and_commit_tx, filter_unchanged_storage,
@@ -52,8 +52,7 @@ use arbos::{
 use parking_lot::{Mutex, RwLock};
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use reth_chain_state::{
-    CanonicalInMemoryState, ComputedTrieData, DeferredTrieData, ExecutedBlock, LazyOverlay,
-    NewCanonicalChain,
+    CanonicalInMemoryState, ComputedTrieData, ExecutedBlock, LazyOverlay, NewCanonicalChain,
 };
 use reth_engine_tree::tree::EngineApiMetrics;
 use reth_evm::ConfigureEvm;
@@ -369,20 +368,16 @@ where
         (producer, progress_counters)
     }
 
-    fn in_memory_trie_data(&self) -> Vec<DeferredTrieData> {
+    fn in_memory_blocks(&self) -> Vec<ExecutedBlock<ArbPrimitives>> {
         self.in_memory_state
             .head_state()
-            .map(|head| {
-                head.chain()
-                    .map(|state| state.block_ref().trie_data_handle())
-                    .collect()
-            })
+            .map(|head| head.chain().map(|state| state.block()).collect())
             .unwrap_or_default()
     }
 
     fn rebuild_trie_overlay(&self) {
-        let overlay = LazyOverlay::new(self.flush.anchor_hash(), self.in_memory_trie_data());
-        *self.trie_overlay.lock() = Arc::new(overlay.get().clone());
+        let overlay = LazyOverlay::new(self.in_memory_blocks());
+        *self.trie_overlay.lock() = overlay.get(self.flush.anchor_hash());
     }
 
     fn extend_trie_overlay(
@@ -1130,7 +1125,7 @@ where
                 with_trace_buffer(|| executor.execute_transaction_without_commit(recovered));
             match exec_outcome {
                 Ok(result) => {
-                    let commit_result = executor.commit_transaction(result);
+                    let commit_result = executor.try_commit_transaction(result);
                     match commit_result {
                         Ok(_) => {
                             self.engine_metrics
@@ -1529,7 +1524,7 @@ fn drain_scheduled_txs(
             }
         };
 
-        let commit_result = executor.commit_transaction(retry_result);
+        let commit_result = executor.try_commit_transaction(retry_result);
         if let Err(err) = commit_result {
             warn!(
                 target: "block_producer",

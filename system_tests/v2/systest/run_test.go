@@ -1082,3 +1082,21 @@ func TestRunOneRejectsWithTimeoutPastGoTestTimeout(t *testing.T) {
 		})
 	}
 }
+
+func TestRunPackageRunsOnlyItsPackage(t *testing.T) {
+	items := []scheduledTest{
+		{Spec: Spec{Name: "Mine"}, pkgPath: "example.com/a"},
+		{Spec: Spec{Name: "Other"}, pkgPath: "example.com/b"},
+		{Spec: Spec{Name: "MineToo"}, pkgPath: "example.com/a"},
+	}
+	var ran []string
+	t.Run("pkg", func(t *testing.T) {
+		runPackage(t, "example.com/a", items, func(t *testing.T, item scheduledTest) {
+			ran = append(ran, t.Name())
+		})
+	})
+	want := []string{"TestRunPackageRunsOnlyItsPackage/pkg/Mine", "TestRunPackageRunsOnlyItsPackage/pkg/MineToo"}
+	if !slices.Equal(ran, want) {
+		t.Fatalf("ran %v, want %v", ran, want)
+	}
+}

@@ -22,7 +22,7 @@ use alloy_evm::{
 use alloy_primitives::{Address, B256, Bytes, Signature, TxKind, U256, address, hex, keccak256};
 use arb_alloy_consensus::tx::ArbInternalTx;
 use arb_context::{ArbPrecompileCtx, BlockCtx};
-use arb_evm::config::ArbEvmConfig;
+use arb_evm::{TryCommitTransaction, config::ArbEvmConfig};
 use arb_executor_tests::helpers::{deploy_contract, fund_account};
 use arb_primitives::{ArbTransactionSigned, signed_tx::ArbTypedTransaction};
 use arb_storage::{set_account_code, write_storage_at};
@@ -294,7 +294,7 @@ fn run_user_tx(
     let r = executor
         .execute_transaction_without_commit(Recovered::new_unchecked(sb, ARBOS_ADDRESS))
         .expect("startblock");
-    executor.commit_transaction(r).expect("commit sb");
+    executor.try_commit_transaction(r).expect("commit sb");
 
     let tx = ArbTransactionSigned::new_unhashed(
         ArbTypedTransaction::Legacy(TxLegacy {
@@ -312,7 +312,9 @@ fn run_user_tx(
         .execute_transaction_without_commit(Recovered::new_unchecked(tx, SENDER))
         .expect("user tx");
     let gas_used = result.result.result.tx_gas_used();
-    executor.commit_transaction(result).expect("commit user tx");
+    executor
+        .try_commit_transaction(result)
+        .expect("commit user tx");
     let _ = executor.finish().expect("finish");
 
     let sender_after = read_balance(harness.state(), SENDER);

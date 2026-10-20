@@ -15,10 +15,10 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-var genesisAssertionTests = []systest.Scenario{
+func init() {
 	systest.Test(testRunGenesisAssertionMigratedChainWrongRollup,
 		systest.WithL1(),
-		systest.WithRollupConfigOverride(anchorGenesisAssertion)),
+		systest.WithRollupConfigOverride(anchorGenesisAssertion))
 }
 
 // anchoredGenesis sits past the chain's genesis block, as on a pre-BoLD chain whose
