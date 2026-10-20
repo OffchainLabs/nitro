@@ -570,17 +570,17 @@ func (con ArbOwner) SetChainConfig(c ctx, evm mech, serializedChainConfig []byte
 // which only applies on top of it, so turning the floor off is a single call.
 func (con ArbOwner) SetCalldataPriceIncrease(c ctx, _ mech, enable bool) error {
 	if !enable && c.State.ArbOSVersion() >= params.ArbosVersion_70 {
-		if err := c.State.Features().SetCalldataPriceIncrease7976(false); err != nil {
+		if err := c.State.Features().SetCalldataPriceIncrease7976And7981(false); err != nil {
 			return err
 		}
 	}
 	return c.State.Features().SetCalldataPriceIncrease(enable)
 }
 
-// SetCalldataPriceIncrease7976 sets the EIP-7976 calldata floor and EIP-7981
+// SetCalldataPriceIncrease7976And7981 sets the EIP-7976 calldata floor and EIP-7981
 // access list pricing on or off. They apply on top of the EIP-7623 calldata
 // price increase, so enabling them requires that it is already enabled.
-func (con ArbOwner) SetCalldataPriceIncrease7976(c ctx, _ mech, enable bool) error {
+func (con ArbOwner) SetCalldataPriceIncrease7976And7981(c ctx, _ mech, enable bool) error {
 	if enable {
 		enabled7623, err := c.State.Features().IsIncreasedCalldataPriceEnabled()
 		if err != nil {
@@ -590,7 +590,7 @@ func (con ArbOwner) SetCalldataPriceIncrease7976(c ctx, _ mech, enable bool) err
 			return errors.New("the EIP-7623 calldata price increase must be enabled first")
 		}
 	}
-	return c.State.Features().SetCalldataPriceIncrease7976(enable)
+	return c.State.Features().SetCalldataPriceIncrease7976And7981(enable)
 }
 
 // SetGasBacklog sets the L2 gas backlog directly (used by single-constraint pricing model only)

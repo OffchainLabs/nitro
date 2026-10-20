@@ -415,7 +415,7 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> ArbPrecomp
         }
         // ArbOS 70 method. nitro-reth supports up to ArbOS 60, so the version
         // gate can never pass and the call always reverts as "method not active".
-        Calls::setCalldataPriceIncrease7976(_) => burn_all_revert(gas_limit),
+        Calls::setCalldataPriceIncrease7976And7981(_) => burn_all_revert(gas_limit),
         Calls::setCollectTips(_) => {
             if let Some(method_not_active_revert) =
                 check_method_version(ctx, gas_limit, ARBOS_VERSION_60, 0)

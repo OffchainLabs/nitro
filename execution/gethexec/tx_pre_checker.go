@@ -174,7 +174,7 @@ func PreCheckTx(bc *core.BlockChain, chainConfig *params.ChainConfig, header *ty
 	// The chain owner enables EIP-7976 and EIP-7981 through ArbOwner rather
 	// than the fork rule, so the intrinsic gas and floor checks mirror execution.
 	if arbos.ArbOSVersion() >= params.ArbosVersion_70 {
-		enabled, err := arbos.Features().IsCalldataPriceIncrease7976Enabled()
+		enabled, err := arbos.Features().IsCalldataPriceIncrease7976And7981Enabled()
 		if err != nil {
 			return err
 		}

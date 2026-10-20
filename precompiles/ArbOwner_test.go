@@ -219,7 +219,7 @@ func TestArbOwner(t *testing.T) {
 
 // The EIP-7976/EIP-7981 pricing applies on top of the EIP-7623 floor: enabling
 // it requires the EIP-7623 bit, and disabling EIP-7623 clears it.
-func TestArbOwnerCalldataPriceIncrease7976(t *testing.T) {
+func TestArbOwnerCalldataPriceIncrease7976And7981(t *testing.T) {
 	config70 := devTestChainConfigAt(params.ArbosVersion_70)
 	evm := newMockEVMForTestingWithConfigs(config70, config70)
 	caller := common.BytesToAddress(crypto.Keccak256([]byte{})[:20])
@@ -236,7 +236,7 @@ func TestArbOwnerCalldataPriceIncrease7976(t *testing.T) {
 		t.Helper()
 		got7623, err := pubPrec.IsCalldataPriceIncreaseEnabled(callCtx, evm)
 		Require(t, err)
-		got7976, err := pubPrec.IsCalldataPriceIncrease7976Enabled(callCtx, evm)
+		got7976, err := pubPrec.IsCalldataPriceIncrease7976And7981Enabled(callCtx, evm)
 		Require(t, err)
 		if got7623 != want7623 || got7976 != want7976 {
 			Fail(t, msg, "7623:", got7623, "7976:", got7976)
@@ -244,19 +244,19 @@ func TestArbOwnerCalldataPriceIncrease7976(t *testing.T) {
 	}
 
 	check(false, false, "defaults")
-	if err := prec.SetCalldataPriceIncrease7976(callCtx, evm, true); err == nil {
+	if err := prec.SetCalldataPriceIncrease7976And7981(callCtx, evm, true); err == nil {
 		Fail(t, "enabling the EIP-7976 pricing without the EIP-7623 bit must fail")
 	}
 	check(false, false, "rejected enable")
 
 	Require(t, prec.SetCalldataPriceIncrease(callCtx, evm, true))
-	Require(t, prec.SetCalldataPriceIncrease7976(callCtx, evm, true))
+	Require(t, prec.SetCalldataPriceIncrease7976And7981(callCtx, evm, true))
 	check(true, true, "both enabled")
 
-	Require(t, prec.SetCalldataPriceIncrease7976(callCtx, evm, false))
+	Require(t, prec.SetCalldataPriceIncrease7976And7981(callCtx, evm, false))
 	check(true, false, "step down to the EIP-7623 floor")
 
-	Require(t, prec.SetCalldataPriceIncrease7976(callCtx, evm, true))
+	Require(t, prec.SetCalldataPriceIncrease7976And7981(callCtx, evm, true))
 	Require(t, prec.SetCalldataPriceIncrease(callCtx, evm, false))
 	check(false, false, "disabling EIP-7623 clears EIP-7976")
 }

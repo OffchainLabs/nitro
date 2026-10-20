@@ -646,8 +646,8 @@ func Precompiles() map[addr]ArbosPrecompile {
 
 	ArbOwner.methodsByName["SetCalldataPriceIncrease"].arbosVersion = params.ArbosVersion_40
 	ArbOwnerPublic.methodsByName["IsCalldataPriceIncreaseEnabled"].arbosVersion = params.ArbosVersion_40
-	ArbOwner.methodsByName["SetCalldataPriceIncrease7976"].arbosVersion = params.ArbosVersion_70
-	ArbOwnerPublic.methodsByName["IsCalldataPriceIncrease7976Enabled"].arbosVersion = params.ArbosVersion_70
+	ArbOwner.methodsByName["SetCalldataPriceIncrease7976And7981"].arbosVersion = params.ArbosVersion_70
+	ArbOwnerPublic.methodsByName["IsCalldataPriceIncrease7976And7981Enabled"].arbosVersion = params.ArbosVersion_70
 
 	ArbOwner.methodsByName["SetWasmMaxSize"].arbosVersion = params.ArbosVersion_40
 	ArbOwner.methodsByName["SetWasmActivationGas"].arbosVersion = params.ArbosVersion_59

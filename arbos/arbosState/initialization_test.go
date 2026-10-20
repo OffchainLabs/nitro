@@ -89,7 +89,7 @@ func checkFeatures(t *testing.T, arbState *ArbosState) {
 		get  func() (bool, error)
 	}{
 		{"IsIncreasedCalldataPriceEnabled", features.SetCalldataPriceIncrease, features.IsIncreasedCalldataPriceEnabled},
-		{"IsCalldataPriceIncrease7976Enabled", features.SetCalldataPriceIncrease7976, features.IsCalldataPriceIncrease7976Enabled},
+		{"IsCalldataPriceIncrease7976And7981Enabled", features.SetCalldataPriceIncrease7976And7981, features.IsCalldataPriceIncrease7976And7981Enabled},
 	}
 	check := func(want bool) {
 		t.Helper()

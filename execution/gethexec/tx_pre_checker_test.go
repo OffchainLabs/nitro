@@ -184,7 +184,7 @@ func TestPreCheckTxCalldataFloor(t *testing.T) {
 		if err := arbos.Features().SetCalldataPriceIncrease(eip7623); err != nil {
 			t.Fatal(err)
 		}
-		if err := arbos.Features().SetCalldataPriceIncrease7976(eip7976); err != nil {
+		if err := arbos.Features().SetCalldataPriceIncrease7976And7981(eip7976); err != nil {
 			t.Fatal(err)
 		}
 	}

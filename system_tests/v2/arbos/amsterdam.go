@@ -26,7 +26,7 @@ var amsterdamTests = []systest.Scenario{
 	systest.Test(testRunArbOS70Rules, systest.WithArbOS(params.ArbosVersion_70)),
 	systest.Test(testRunArbOS61To70Upgrade, systest.WithArbOS(params.ArbosVersion_61)),
 	systest.Test(testRunArbOS70DepositHasNoTransferLog, systest.WithArbOS(params.ArbosVersion_70), systest.WithL1()),
-	systest.Test(testRunArbOS70CalldataPriceIncrease7976, systest.WithArbOS(params.ArbosVersion_70)),
+	systest.Test(testRunArbOS70CalldataPriceIncrease7976And7981, systest.WithArbOS(params.ArbosVersion_70)),
 }
 
 // EXCHANGE needs EIP-8024.
@@ -119,7 +119,7 @@ func testRunArbOS70DepositHasNoTransferLog(env *systest.Env) {
 
 // The owner toggle applies the EIP-7976 floor and the EIP-7981 access list
 // pricing on top of the EIP-7623 floor, which the owner enables separately.
-func testRunArbOS70CalldataPriceIncrease7976(env *systest.Env) {
+func testRunArbOS70CalldataPriceIncrease7976And7981(env *systest.Env) {
 	callOpts := &bind.CallOpts{Context: env.Ctx}
 	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)
 	env.Require(err)
@@ -127,7 +127,7 @@ func testRunArbOS70CalldataPriceIncrease7976(env *systest.Env) {
 	env.Require(err)
 	ownerAuth := env.L2.TransactOpts("Owner")
 
-	enabled, err := arbOwnerPublic.IsCalldataPriceIncrease7976Enabled(callOpts)
+	enabled, err := arbOwnerPublic.IsCalldataPriceIncrease7976And7981Enabled(callOpts)
 	env.Require(err)
 	env.True(!enabled, "EIP-7976 pricing enabled by default")
 
@@ -136,10 +136,10 @@ func testRunArbOS70CalldataPriceIncrease7976(env *systest.Env) {
 	// revert happens on chain.
 	noEstimateAuth := ownerAuth
 	noEstimateAuth.GasLimit = 1_000_000
-	tx, err := arbOwner.SetCalldataPriceIncrease7976(&noEstimateAuth, true)
+	tx, err := arbOwner.SetCalldataPriceIncrease7976And7981(&noEstimateAuth, true)
 	env.Require(err)
 	env.L2.EnsureTxFailed(tx)
-	enabled, err = arbOwnerPublic.IsCalldataPriceIncrease7976Enabled(callOpts)
+	enabled, err = arbOwnerPublic.IsCalldataPriceIncrease7976And7981Enabled(callOpts)
 	env.Require(err)
 	env.True(!enabled, "EIP-7976 pricing enabled without EIP-7623")
 
@@ -163,10 +163,10 @@ func testRunArbOS70CalldataPriceIncrease7976(env *systest.Env) {
 	receipt := sendCalldata()
 	env.Equal(params.TxGas+params.TxCostFloorPerToken*uint64(len(data)), receipt.GasUsed, "EIP-7623 floor gas")
 
-	tx, err = arbOwner.SetCalldataPriceIncrease7976(&ownerAuth, true)
+	tx, err = arbOwner.SetCalldataPriceIncrease7976And7981(&ownerAuth, true)
 	env.Require(err)
 	env.L2.EnsureTxSucceeded(tx)
-	enabled, err = arbOwnerPublic.IsCalldataPriceIncrease7976Enabled(callOpts)
+	enabled, err = arbOwnerPublic.IsCalldataPriceIncrease7976And7981Enabled(callOpts)
 	env.Require(err)
 	env.True(enabled, "EIP-7976 pricing enabled by the owner")
 
@@ -201,7 +201,7 @@ func testRunArbOS70CalldataPriceIncrease7976(env *systest.Env) {
 	tx, err = arbOwner.SetCalldataPriceIncrease(&ownerAuth, false)
 	env.Require(err)
 	env.L2.EnsureTxSucceeded(tx)
-	enabled, err = arbOwnerPublic.IsCalldataPriceIncrease7976Enabled(callOpts)
+	enabled, err = arbOwnerPublic.IsCalldataPriceIncrease7976And7981Enabled(callOpts)
 	env.Require(err)
 	env.True(!enabled, "EIP-7976 pricing enabled after disabling EIP-7623")
 	receipt = sendCalldata()
