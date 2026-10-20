@@ -67,7 +67,7 @@ func TestTxForwarder_PublishTransactionWithReceipt_RelaysTargetErrorCodeAndData(
 	})
 	forwarder := newTestForwarder(t, ctx, target.URL())
 
-	_, err := forwarder.PublishTransactionWithReceipt(ctx, testTransaction(), testRequestParams)
+	_, err := forwarder.PublishTransactionWithReceipt(ctx, testTransaction(), arbitrum_types.PublishTxnRequestParams{Timeout: time.Second})
 	var rpcErr rpc.Error
 	var dataErr rpc.DataError
 	if !errors.As(err, &rpcErr) || rpcErr.ErrorCode() != 4 || !errors.As(err, &dataErr) || dataErr.ErrorData() != txHash {
@@ -560,12 +560,8 @@ func sequencerAccepts(id json.RawMessage) string {
 	return fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":"0x%064x"}`, id, 1)
 }
 
-var testRequestParams = arbitrum_types.PublishTxnRequestParams{Timeout: time.Second}
-
-const testReceiptJSON = `{"blockHash":"0x01","logs":[],"status":"0x1"}`
-
 func sequencerReturnsReceipt(id json.RawMessage) string {
-	return fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":%s}`, id, testReceiptJSON)
+	return fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"status":"0x1"}}`, id)
 }
 
 func sequencerRejects(code int, message string) sequencerResponse {
