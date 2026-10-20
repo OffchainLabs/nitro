@@ -9,8 +9,6 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 )
 
-// ErrNotSequenced marks a tx that SequenceInOneBlock never tried, because the
-// block reached its size or gas limit first.
 var ErrNotSequenced = errors.New("not sequenced: block size or gas limit reached")
 
 // SequenceInOneBlock sequences txs into one block through the sequencer's
