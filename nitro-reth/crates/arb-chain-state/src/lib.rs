@@ -29,7 +29,7 @@ pub mod test_utils;
 pub use std::collections::HashMap;
 
 use alloy_primitives::B256;
-use arb_wavmio::PreimageType;
+pub use arb_wavmio::PreimageType;
 pub use db::{BlockStateDb, BlockStateError};
 pub use resolver::{CachingResolver, OracleResolver, PreimageError, PreimageResolver};
 pub use state::StorageReadError;

@@ -1,6 +1,9 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_primitives::{Address, U256};
+use arbos::internal_tx::{
+    encode_batch_posting_report, encode_batch_posting_report_v2, encode_start_block,
+};
 
 use crate::messaging::{
     L1Message, L1MessageHeader, MessageBuilder, encoding::request_id_from_seq, kinds,
@@ -40,7 +43,7 @@ impl InternalTxKind {
                 l1_block_number,
                 l2_block_number,
                 time_passed,
-            } => arbos::internal_tx::encode_start_block(
+            } => encode_start_block(
                 *l1_base_fee,
                 *l1_block_number,
                 *l2_block_number,
@@ -52,7 +55,7 @@ impl InternalTxKind {
                 batch_number,
                 batch_data_gas,
                 l1_base_fee,
-            } => arbos::internal_tx::encode_batch_posting_report(
+            } => encode_batch_posting_report(
                 *batch_timestamp,
                 *batch_poster,
                 *batch_number,
@@ -67,7 +70,7 @@ impl InternalTxKind {
                 batch_calldata_non_zeros,
                 batch_extra_gas,
                 l1_base_fee,
-            } => arbos::internal_tx::encode_batch_posting_report_v2(
+            } => encode_batch_posting_report_v2(
                 *batch_timestamp,
                 *batch_poster,
                 *batch_number,
@@ -115,9 +118,13 @@ impl MessageBuilder for InternalTxBuilder {
 #[cfg(test)]
 mod tests {
     use alloy_primitives::address;
-    use arbos::internal_tx::{
-        INTERNAL_TX_BATCH_POSTING_REPORT_METHOD_ID, INTERNAL_TX_BATCH_POSTING_REPORT_V2_METHOD_ID,
-        INTERNAL_TX_START_BLOCK_METHOD_ID, decode_start_block_data,
+    use arbos::{
+        internal_tx::{
+            INTERNAL_TX_BATCH_POSTING_REPORT_METHOD_ID,
+            INTERNAL_TX_BATCH_POSTING_REPORT_V2_METHOD_ID, INTERNAL_TX_START_BLOCK_METHOD_ID,
+            decode_start_block_data,
+        },
+        parse_l2::parse_incoming_transactions,
     };
 
     use super::*;
@@ -195,7 +202,7 @@ mod tests {
         };
         let msg = sample(kind).build().unwrap();
         let parsed = round_trip(&msg);
-        let txs = arbos::parse_l2::parse_incoming_transactions(&parsed, 421_614).unwrap();
+        let txs = parse_incoming_transactions(&parsed, 421_614).unwrap();
         assert!(txs.is_empty());
     }
 

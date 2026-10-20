@@ -3,6 +3,7 @@
 #![no_main]
 
 use alloy_primitives::{Address, B256, U256};
+use arbos::parse_l2::parse_transactions_from_parts;
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
@@ -27,12 +28,6 @@ fuzz_target!(|data: &[u8]| {
         ])))
     };
 
-    let _ = arbos::parse_l2::parse_l2_transactions(
-        kind,
-        Address::ZERO,
-        body,
-        request_id,
-        l1_base_fee,
-        42_161,
-    );
+    let _ =
+        parse_transactions_from_parts(kind, Address::ZERO, body, request_id, l1_base_fee, 42_161);
 });

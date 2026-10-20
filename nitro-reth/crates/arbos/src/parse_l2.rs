@@ -104,7 +104,7 @@ pub fn parse_incoming_transactions(
     message: &L1IncomingMessage,
     chain_id: u64,
 ) -> Result<Vec<ParsedTransaction>, io::Error> {
-    parse_l2_transactions(
+    parse_transactions_from_parts(
         message.header.kind,
         message.header.poster,
         &message.l2_msg,
@@ -114,7 +114,9 @@ pub fn parse_incoming_transactions(
     )
 }
 
-pub fn parse_l2_transactions(
+/// The same parse as [`parse_incoming_transactions`], for callers that have an
+/// L1 message's fields but not the message itself.
+pub fn parse_transactions_from_parts(
     kind: u8,
     poster: Address,
     l2_msg: &[u8],
@@ -661,7 +663,7 @@ mod tests {
     }
 
     fn parse(message: &[u8]) -> Result<Vec<ParsedTransaction>, io::Error> {
-        parse_l2_transactions(
+        parse_transactions_from_parts(
             L1_MESSAGE_TYPE_L2_MESSAGE,
             Address::ZERO,
             message,

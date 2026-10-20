@@ -1,7 +1,7 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_primitives::{Address, B256, U256};
-use arbos::parse_l2::parse_l2_transactions;
+use arbos::parse_l2::parse_transactions_from_parts;
 use proptest::prelude::*;
 
 const KINDS: &[u8] = &[0, 1, 3, 6, 7, 9, 11, 12, 100, 255];
@@ -21,7 +21,7 @@ proptest! {
         l1_base_fee in prop::option::of(any::<[u8; 32]>()),
         chain_id in any::<u64>(),
     ) {
-        let _ = parse_l2_transactions(
+        let _ = parse_transactions_from_parts(
             kind,
             Address::from(poster),
             &body,
@@ -36,7 +36,7 @@ proptest! {
         kind in any::<u8>(),
         body in prop::collection::vec(any::<u8>(), 0..128),
     ) {
-        let _ = parse_l2_transactions(
+        let _ = parse_transactions_from_parts(
             kind,
             Address::ZERO,
             &body,
@@ -49,11 +49,11 @@ proptest! {
 
 #[test]
 fn empty_l2_message_returns_err() {
-    assert!(parse_l2_transactions(3, Address::ZERO, &[], None, None, 42_161).is_err());
+    assert!(parse_transactions_from_parts(3, Address::ZERO, &[], None, None, 42_161).is_err());
 }
 
 #[test]
 fn end_of_block_returns_no_txs() {
-    let res = parse_l2_transactions(6, Address::ZERO, &[], None, None, 42_161).unwrap();
+    let res = parse_transactions_from_parts(6, Address::ZERO, &[], None, None, 42_161).unwrap();
     assert!(res.is_empty());
 }
