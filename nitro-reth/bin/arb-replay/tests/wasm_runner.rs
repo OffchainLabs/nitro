@@ -1076,3 +1076,14 @@ fn replay_wasm_surfaces_activation_errors() {
         "activation arguments were not recorded"
     );
 }
+
+#[test]
+#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
+fn replay_wasm_executes_the_block() {
+    with_classic_guest(|stdout, _env| {
+        assert!(
+            stdout.contains("arb-replay executed: ok (txs 2, receipts 2, gas used 22872,"),
+            "guest did not execute the block as expected: {stdout:?}"
+        );
+    });
+}
