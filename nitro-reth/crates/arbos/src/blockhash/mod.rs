@@ -12,12 +12,16 @@ pub struct Blockhashes<'a, D> {
     l1_block_number: StorageBackedUint64,
 }
 
+/// The L1 block number this subspace tracks, at its first slot.
+pub const L1_BLOCK_NUMBER_OFFSET: u64 = 0;
+
 pub fn initialize_blockhashes<D: Database>(_backing_storage: &Storage<'_, D>) {
     // no-op: next_block_number is already zero
 }
 
 pub fn open_blockhashes<D>(backing_storage: Storage<'_, D>) -> Blockhashes<'_, D> {
-    let l1_block_number = StorageBackedUint64::new(backing_storage.base_key(), 0);
+    let l1_block_number =
+        StorageBackedUint64::new(backing_storage.base_key(), L1_BLOCK_NUMBER_OFFSET);
     Blockhashes {
         backing_storage,
         l1_block_number,
