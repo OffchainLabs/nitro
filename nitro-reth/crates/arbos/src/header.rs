@@ -2,9 +2,21 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_consensus::{EMPTY_OMMER_ROOT_HASH, Header};
 use alloy_primitives::{Address, B64, B256, Bloom, U256, keccak256};
-use arb_storage::ARBOS_STATE_ADDRESS;
+use arb_storage::{
+    ARBOS_STATE_ADDRESS,
+    layout::{
+        BLOCKHASHES_SUBSPACE, CHAIN_ID_OFFSET, COLLECT_TIPS_OFFSET, L2_PRICING_SUBSPACE,
+        ROOT_STORAGE_KEY, SEND_MERKLE_SUBSPACE, VERSION_OFFSET,
+    },
+};
 
-use crate::{internal_tx::recorded_l1_block_number, types::L1IncomingMessageHeader};
+use crate::{
+    blockhash::L1_BLOCK_NUMBER_OFFSET,
+    internal_tx::recorded_l1_block_number,
+    l2_pricing::{BASE_FEE_WEI_OFFSET, PER_BLOCK_GAS_LIMIT_OFFSET},
+    merkle_accumulator::{PARTIALS_BASE_OFFSET, SIZE_OFFSET},
+    types::L1IncomingMessageHeader,
+};
 
 #[derive(Debug, Clone, Default)]
 pub struct ArbHeaderInfo {
@@ -232,7 +244,7 @@ fn merkle_root_from_partials<E, F: Fn(Address, B256) -> Result<Option<U256>, E>>
     let mut capacity = 1u64;
     let num_partials = calc_num_partials(size);
     for level in 0..num_partials {
-        let key = uint_to_hash_u64_be(2 + level);
+        let key = uint_to_hash_u64_be(PARTIALS_BASE_OFFSET + level);
         let slot = storage_key_map(send_merkle_storage_key, key);
         let partial = read_storage_hash(read_slot, addr, slot)?.unwrap_or(B256::ZERO);
         if partial != B256::ZERO {
@@ -264,28 +276,31 @@ pub fn derive_arb_header_info<E, F: Fn(Address, B256) -> Result<Option<U256>, E>
     coinbase: Address,
 ) -> Result<Option<ArbHeaderInfo>, E> {
     let addr = ARBOS_STATE_ADDRESS;
-    let root_storage_key: &[u8] = &[];
 
-    let version_slot = storage_key_map(root_storage_key, uint_to_hash_u64_be(0));
+    let version_slot = storage_key_map(ROOT_STORAGE_KEY, uint_to_hash_u64_be(VERSION_OFFSET));
     let Some(arbos_version) = read_storage_u64_be(read_slot, addr, version_slot)? else {
         return Ok(None);
     };
 
-    let send_merkle_sub = subspace(root_storage_key, &[5u8]);
-    let blockhashes_sub = subspace(root_storage_key, &[6u8]);
+    let send_merkle_sub = subspace(ROOT_STORAGE_KEY, SEND_MERKLE_SUBSPACE);
+    let blockhashes_sub = subspace(ROOT_STORAGE_KEY, BLOCKHASHES_SUBSPACE);
 
-    let send_count_slot = storage_key_map(&send_merkle_sub, uint_to_hash_u64_be(0));
+    let send_count_slot = storage_key_map(&send_merkle_sub, uint_to_hash_u64_be(SIZE_OFFSET));
     let send_count = read_storage_u64_be(read_slot, addr, send_count_slot)?.unwrap_or(0);
 
     let send_root = merkle_root_from_partials(read_slot, addr, &send_merkle_sub, send_count)?
         .unwrap_or(B256::ZERO);
 
-    let l1_block_num_slot = storage_key_map(&blockhashes_sub, uint_to_hash_u64_be(0));
+    let l1_block_num_slot = storage_key_map(
+        &blockhashes_sub,
+        uint_to_hash_u64_be(L1_BLOCK_NUMBER_OFFSET),
+    );
     let l1_block_number = read_storage_u64_be(read_slot, addr, l1_block_num_slot)?.unwrap_or(0);
 
     // Tip collection is a block-level property: the flag only applies to blocks
     // produced by the batch poster, not to delayed-message blocks.
-    let collect_tips_slot = storage_key_map(root_storage_key, uint_to_hash_u64_be(11));
+    let collect_tips_slot =
+        storage_key_map(ROOT_STORAGE_KEY, uint_to_hash_u64_be(COLLECT_TIPS_OFFSET));
     let collect_tips = read_storage_u64_be(read_slot, addr, collect_tips_slot)?.unwrap_or(0) != 0
         && coinbase == crate::l1_pricing::BATCH_POSTER_ADDRESS;
 
@@ -302,22 +317,32 @@ pub fn derive_arb_header_info<E, F: Fn(Address, B256) -> Result<Option<U256>, E>
 pub fn read_l2_per_block_gas_limit<E, F: Fn(Address, B256) -> Result<Option<U256>, E>>(
     read_slot: &F,
 ) -> Result<Option<u64>, E> {
-    let addr = ARBOS_STATE_ADDRESS;
-    let root_storage_key: &[u8] = &[];
-    let l2_pricing_subspace = subspace(root_storage_key, &[1u8]);
-    let per_block_gas_limit_slot = storage_key_map(&l2_pricing_subspace, uint_to_hash_u64_be(1));
-    read_storage_u64_be(read_slot, addr, per_block_gas_limit_slot)
+    let l2_pricing_subspace = subspace(ROOT_STORAGE_KEY, L2_PRICING_SUBSPACE);
+    let per_block_gas_limit_slot = storage_key_map(
+        &l2_pricing_subspace,
+        uint_to_hash_u64_be(PER_BLOCK_GAS_LIMIT_OFFSET),
+    );
+    read_storage_u64_be(read_slot, ARBOS_STATE_ADDRESS, per_block_gas_limit_slot)
 }
 
 /// Read the L2 base fee from storage.
 pub fn read_l2_base_fee<E, F: Fn(Address, B256) -> Result<Option<U256>, E>>(
     read_slot: &F,
 ) -> Result<Option<u64>, E> {
-    let addr = ARBOS_STATE_ADDRESS;
-    let root_storage_key: &[u8] = &[];
-    let l2_pricing_subspace = subspace(root_storage_key, &[1u8]);
-    let price_per_unit_slot = storage_key_map(&l2_pricing_subspace, uint_to_hash_u64_be(2));
-    read_storage_u64_be(read_slot, addr, price_per_unit_slot)
+    let l2_pricing_subspace = subspace(ROOT_STORAGE_KEY, L2_PRICING_SUBSPACE);
+    let price_per_unit_slot = storage_key_map(
+        &l2_pricing_subspace,
+        uint_to_hash_u64_be(BASE_FEE_WEI_OFFSET),
+    );
+    read_storage_u64_be(read_slot, ARBOS_STATE_ADDRESS, price_per_unit_slot)
+}
+
+/// The chain id ArbOS has stored, which replay configures its chain spec from.
+pub fn read_chain_id<E, F: Fn(Address, B256) -> Result<Option<U256>, E>>(
+    read_slot: &F,
+) -> Result<Option<u64>, E> {
+    let slot = storage_key_map(ROOT_STORAGE_KEY, uint_to_hash_u64_be(CHAIN_ID_OFFSET));
+    read_storage_u64_be(read_slot, ARBOS_STATE_ADDRESS, slot)
 }
 
 /// Builds the header the EVM environment is configured from, before the block executes.
