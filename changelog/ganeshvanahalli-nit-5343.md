@@ -1,2 +1,2 @@
 ### Fixed
-- Closing a database while a background task is still reading it no longer crashes the node
+- Fix a panic on first boot from a snapshot and crashes when closing a database still being read
