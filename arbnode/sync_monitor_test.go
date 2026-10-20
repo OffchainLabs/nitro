@@ -101,12 +101,12 @@ func TestSyncMonitorWaitingForFeed(t *testing.T) {
 		feedStartedAt    *time.Time
 		want             bool
 	}{
-		{"feed input, no coordinator", true, nil, time.Hour, nil, true},
-		{"feed input with coordinator", true, &SeqCoordinator{}, time.Hour, nil, false},
-		{"no feed input", false, nil, time.Hour, nil, false},
-		{"wait disabled", true, nil, 0, nil, false},
-		{"feed started within the timeout", true, nil, time.Hour, &justNow, true},
-		{"feed started longer ago than the timeout", true, nil, time.Hour, &longAgo, false},
+		{name: "feed input, no coordinator", feedInputEnabled: true, feedWaitTimeout: time.Hour, want: true},
+		{name: "feed input with coordinator", feedInputEnabled: true, coordinator: &SeqCoordinator{}, feedWaitTimeout: time.Hour},
+		{name: "no feed input", feedWaitTimeout: time.Hour},
+		{name: "wait disabled", feedInputEnabled: true},
+		{name: "feed started within the timeout", feedInputEnabled: true, feedWaitTimeout: time.Hour, feedStartedAt: &justNow, want: true},
+		{name: "feed started longer ago than the timeout", feedInputEnabled: true, feedWaitTimeout: time.Hour, feedStartedAt: &longAgo},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
