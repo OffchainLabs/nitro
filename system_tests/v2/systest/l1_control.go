@@ -18,6 +18,13 @@ func (h *L1Handle) AdvanceTime(d time.Duration) {
 	h.e.Require(h.miner.AdvanceTime(h.e.Ctx, d), "%s AdvanceTime %v", h.name, d)
 }
 
+// MineInOneBlock seals txs into one L1 block. It fails the scenario and mines
+// nothing if any tx is invalid.
+func (h *L1Handle) MineInOneBlock(txs ...*types.Transaction) {
+	h.e.t.Helper()
+	h.e.Require(h.miner.CommitTransactions(h.e.Ctx, txs), "%s MineInOneBlock", h.name)
+}
+
 // ReorgTo rewinds the parent chain to target. For reorgs of 64 blocks or
 // fewer, geth returns the abandoned blocks' transactions to its pool, where a
 // later block can mine them. The test info's nonce counters follow the pool's

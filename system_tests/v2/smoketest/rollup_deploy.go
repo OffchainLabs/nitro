@@ -14,12 +14,12 @@ import (
 
 const overriddenMinimumAssertionPeriod = 7
 
-var rollupDeployTests = []systest.Scenario{
+func init() {
 	systest.Test(testRunRollupConfigOverride,
 		systest.WithL1(),
 		systest.WithRollupConfigOverride(func(cfg *rollupgen.Config) {
 			cfg.MinimumAssertionPeriod = big.NewInt(overriddenMinimumAssertionPeriod)
-		})),
+		}))
 }
 
 func testRunRollupConfigOverride(env *systest.Env) {

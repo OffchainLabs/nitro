@@ -71,7 +71,7 @@ $ git checkout feature-in-progress-branch
 
 **8. Test your changes.**
 
-Write unit tests or write a [system test](https://github.com/OffchainLabs/nitro/tree/master/system_tests) for your feature before shipping it.
+Write unit tests or write a system test for your feature before shipping it. New system tests go in [system tests v2](system_tests/v2/README.md), except the cases [system_tests/README.md](system_tests/README.md) names.
 
 **9. Add a changelog fragment.**
 

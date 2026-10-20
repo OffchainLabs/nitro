@@ -17,6 +17,10 @@
 
 #![cfg_attr(not(test), warn(unused_crate_dependencies))]
 
+use std::collections::HashMap;
+
+use alloy_primitives::B256;
+
 mod db;
 mod resolver;
 mod state;
@@ -26,10 +30,17 @@ mod trie;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test_utils;
 
-// Shared with `arb-da-provider`, whose DA readers return the same map.
-pub use arb_da_provider::{PreimageType, Preimages, record_preimage};
+pub use arb_wavmio::PreimageType;
 pub use db::{BlockStateDb, BlockStateError};
 pub use resolver::{CachingResolver, OracleResolver, PreimageError, PreimageResolver};
 pub use state::StorageReadError;
 pub(crate) use state::{resolve_header, storage_root_of, storage_word, trie_account_of};
 pub use trie::TrieWalkError;
+
+/// Recorded preimages by type and hash: the native [`PreimageResolver`].
+pub type Preimages = HashMap<PreimageType, HashMap<B256, Vec<u8>>>;
+
+/// Files `value` under the hash a replay will ask for it by.
+pub fn record_preimage(preimages: &mut Preimages, ty: PreimageType, hash: B256, value: Vec<u8>) {
+    preimages.entry(ty).or_default().insert(hash, value);
+}

@@ -13,8 +13,8 @@ use arb_primitives::ArbPrimitives;
 use arbos::header::{extract_arbos_version_from_mix_hash, extract_l1_block_number_from_mix_hash};
 use reth_chainspec::{EthChainSpec, Hardforks};
 use reth_evm::{
-    ConfigureEngineEvm, ConfigureEvm, Database, EvmEnv, EvmEnvFor, EvmFor, ExecutableTxIterator,
-    ExecutionCtxFor, InspectorFor, NextBlockEnvAttributes, block::BlockExecutorFor,
+    BlockExecutorForEvm, ConfigureEngineEvm, ConfigureEvm, Database, EvmEnv, EvmEnvFor, EvmFor,
+    ExecutableTxIterator, ExecutionCtxFor, InspectorFor, NextBlockEnvAttributes,
 };
 use reth_primitives_traits::{SealedBlock, SealedHeader, SignedTransaction, TxTy};
 use reth_storage_errors::any::AnyError;
@@ -24,8 +24,8 @@ use revm::{
 };
 
 use crate::{
-    assembler::ArbBlockAssembler, build::ArbBlockExecutorFactory, context::ArbBlockExecutionCtx,
-    evm::ArbEvmFactory, receipt::ArbReceiptBuilder,
+    assembler::ArbBlockAssembler, boxed_executor::ArbBoxedExecutor, build::ArbBlockExecutorFactory,
+    context::ArbBlockExecutionCtx, evm::ArbEvmFactory, receipt::ArbReceiptBuilder,
 };
 
 /// Arbitrum EVM configuration.
@@ -102,13 +102,16 @@ where
         &'a self,
         evm: EvmFor<Self, &'a mut revm::database::State<DB>, I>,
         ctx: ExecutionCtxFor<'a, Self>,
-    ) -> impl BlockExecutorFor<'a, Self::BlockExecutorFactory, &'a mut revm::database::State<DB>, I>
+    ) -> BlockExecutorForEvm<'a, Self, DB, I>
     where
         DB: Database,
         I: InspectorFor<Self, &'a mut revm::database::State<DB>> + 'a,
     {
-        self.executor_factory
-            .create_arb_executor(evm, ctx, self.chain_spec.chain().id())
+        ArbBoxedExecutor::new(self.executor_factory.create_arb_executor(
+            evm,
+            ctx,
+            self.chain_spec.chain().id(),
+        ))
     }
 
     fn evm_env(&self, header: &Header) -> Result<EvmEnv<SpecId>, Self::Error> {
@@ -213,6 +216,7 @@ where
             parent_beacon_block_root: block.header().parent_beacon_block_root,
             ommers: &[],
             withdrawals: None,
+            slot_number: None,
             extra_data: extra.into(),
         })
     }
@@ -228,6 +232,7 @@ where
             parent_beacon_block_root: attributes.parent_beacon_block_root,
             ommers: &[],
             withdrawals: None,
+            slot_number: None,
             extra_data: attributes.extra_data,
         })
     }
@@ -290,6 +295,7 @@ where
             parent_beacon_block_root: payload.sidecar.parent_beacon_block_root(),
             ommers: &[],
             withdrawals: None,
+            slot_number: None,
             extra_data: payload.payload.as_v1().extra_data.clone(),
         })
     }

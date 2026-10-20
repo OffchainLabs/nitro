@@ -5,17 +5,18 @@ package systest
 
 import (
 	"context"
+	"flag"
 	"fmt"
+	"strconv"
+	"sync"
 	"testing"
 
 	"golang.org/x/sync/semaphore"
 )
 
-// runPool is the concurrency mechanism: it sizes a weighted semaphore to
-// capacity and fans work across min(capacity, len(items)) parallel worker
-// subtests, invoking run per item inside a per-item subtest. A single
-// scheduled item skips the worker layer for output clarity. The per-item run
-// is injected so the scheduling is testable with stubs (see pool_test.go).
+// runPool runs items on worker goroutines that share a weighted semaphore of
+// size capacity. Each item is a direct subtest of t, so its name never depends
+// on which worker ran it. run is injected so pool_test.go can stub it.
 func runPool(t *testing.T, capacity int, items []scheduledTest, run func(*testing.T, scheduledTest)) {
 	t.Helper()
 	if len(items) == 0 {
@@ -26,7 +27,7 @@ func runPool(t *testing.T, capacity int, items []scheduledTest, run func(*testin
 		return
 	}
 
-	workers, err := planPool(capacity, items)
+	workers, err := planPool(capacity, testParallel(), items)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,25 +39,37 @@ func runPool(t *testing.T, capacity int, items []scheduledTest, run func(*testin
 	}
 	close(queue)
 
-	for i := range workers {
-		t.Run(fmt.Sprintf("worker-%d", i), func(t *testing.T) {
-			t.Parallel()
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
 			for item := range queue {
 				runPoolItem(t, t.Context(), sema, capacity, item, run)
 			}
 		})
 	}
+	// Go's testing package requires every t.Run on t to return before t's test function does.
+	wg.Wait()
+}
+
+func testParallel() int {
+	n, err := strconv.Atoi(flag.Lookup("test.parallel").Value.String())
+	if err != nil {
+		panic(fmt.Sprintf("systest: reading -test.parallel: %v", err))
+	}
+	return n
 }
 
 // planPool returns the worker count for items at the given capacity, or an
 // error when capacity can't fit the heaviest item — which would otherwise
-// deadlock the weighted semaphore.
-func planPool(capacity int, items []scheduledTest) (workers int, err error) {
+// deadlock the weighted semaphore. The count is also capped at parallel, the
+// -test.parallel value, so a -systest.max-weight above it doesn't raise how
+// many scenarios run at once.
+func planPool(capacity, parallel int, items []scheduledTest) (workers int, err error) {
 	heaviest := maxWeight(items)
 	if capacity < int(heaviest) {
 		return 0, fmt.Errorf("scheduler capacity (%d) < max scheduled weight (%d) — raise the scheduler capacity or filter out heavier tests", capacity, heaviest)
 	}
-	return min(capacity, len(items)), nil
+	return min(capacity, len(items), parallel), nil
 }
 
 // runPoolItem acquires the weighted slot, runs the item in a subtest, and

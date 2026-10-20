@@ -4,10 +4,7 @@
 package batching
 
 import (
-	"context"
-	"errors"
 	"math/big"
-	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 
@@ -26,9 +23,9 @@ func firstBatchMismatchOptions() []systest.TestOption {
 	}
 }
 
-var firstBatchMismatchTests = []systest.Scenario{
-	systest.Test(testRunAllowPostingFirstBatchWhenSequencerMessageCountMismatchEnabled, firstBatchMismatchOptions()...),
-	systest.Test(testRunAllowPostingFirstBatchWhenSequencerMessageCountMismatchDisabled, firstBatchMismatchOptions()...),
+func init() {
+	systest.Test(testRunAllowPostingFirstBatchWhenSequencerMessageCountMismatchEnabled, firstBatchMismatchOptions()...)
+	systest.Test(testRunAllowPostingFirstBatchWhenSequencerMessageCountMismatchDisabled, firstBatchMismatchOptions()...)
 }
 
 func testRunAllowPostingFirstBatchWhenSequencerMessageCountMismatchEnabled(env *systest.Env) {
@@ -46,6 +43,8 @@ func allowPostingFirstBatchWhenSequencerMessageCountMismatch(env *systest.Env, e
 	tx, err := env.L1.SequencerInbox().AddSequencerL2Batch(&seqOpts, big.NewInt(1), nil, big.NewInt(1), common.Address{}, big.NewInt(1), big.NewInt(10))
 	env.Require(err)
 	env.L1.EnsureTxSucceeded(tx)
+	// The poster reads the bad batch's metadata from the sequencer's inbox tracker.
+	env.L2.WaitForBatchCount(2)
 
 	accountName := "User2"
 	env.L2.Info.GenerateAccount(accountName)
@@ -66,8 +65,7 @@ func allowPostingFirstBatchWhenSequencerMessageCountMismatch(env *systest.Env, e
 	} else {
 		// The sequencer inbox rejects the batch at gas estimation.
 		env.ErrorContains(err, "execution reverted", "first batch posted despite the message count mismatch (posted %v)", posted)
-		_, err = follower.WaitForTx(tx, time.Second*3)
-		env.True(errors.Is(err, context.DeadlineExceeded), "tx received by non batch poster node with AllowPostingFirstBatchWhenSequencerMessageCountMismatch disabled (err %v)", err)
+		follower.RequireNoReceipt(tx)
 	}
 	env.EqualBig(wantBalance, follower.BalanceAt(env.L2.Info.GetAddress(accountName)), "follower balance")
 }

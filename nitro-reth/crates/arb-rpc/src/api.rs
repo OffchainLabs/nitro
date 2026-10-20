@@ -313,7 +313,7 @@ where
             let res = self
                 .transact_call_at(req, at, EvmOverrides::state(state_override.clone()))
                 .await?;
-            Ok((res.result.gas_used(), res.result.is_success()))
+            Ok((res.result.tx_gas_used(), res.result.is_success()))
         };
 
         let compute_cap = rpc_gas_cap.saturating_sub(gas_for_l1).max(1);

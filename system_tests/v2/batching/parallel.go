@@ -26,10 +26,10 @@ func parallelPosterOptions(opts ...systest.TestOption) []systest.TestOption {
 	}, opts...)
 }
 
-var parallelTests = []systest.Scenario{
-	systest.Test(testRunBatchPosterParallel, parallelPosterOptions()...),
-	systest.Test(testRunRedisBatchPosterParallel, parallelPosterOptions(systest.WithPreBuild(parallelPosterRedis))...),
-	systest.Test(testRunRedisBatchPosterParallelWithRedisLock, parallelPosterOptions(systest.WithPreBuild(parallelPosterRedis))...),
+func init() {
+	systest.Test(testRunBatchPosterParallel, parallelPosterOptions()...)
+	systest.Test(testRunRedisBatchPosterParallel, parallelPosterOptions(systest.WithPreBuild(parallelPosterRedis))...)
+	systest.Test(testRunRedisBatchPosterParallelWithRedisLock, parallelPosterOptions(systest.WithPreBuild(parallelPosterRedis))...)
 }
 
 func testRunBatchPosterParallel(env *systest.Env) {

@@ -15,8 +15,8 @@ const batchPosterRedisLockKey = "node.batch-poster.redis-lock.simple-lock-key"
 
 var handoffRedis = systest.NewRedis()
 
-var redisHandoffTests = []systest.Scenario{
-	systest.Test(testRunRedisBatchPosterHandoff, parallelPosterOptions(systest.WithPreBuild(handoffRedis))...),
+func init() {
+	systest.Test(testRunRedisBatchPosterHandoff, parallelPosterOptions(systest.WithPreBuild(handoffRedis))...)
 }
 
 func testRunRedisBatchPosterHandoff(env *systest.Env) {
