@@ -10,8 +10,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/holiman/uint256"
+
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
+	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/params"
 
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
@@ -37,6 +41,8 @@ var nonceTests = []systest.Scenario{
 			cfg.Exec.Sequencer.NonceFailureCacheSize = queueFullCacheSize
 			cfg.Exec.Sequencer.NonceFailureCacheExpiry = time.Minute
 		})),
+	// Set-code transactions exist from ArbOS 40 on.
+	systest.Test(testRunSequencerSelfSponsoredSetCodeNonce, systest.MinArbOS(params.ArbosVersion_40)),
 }
 
 func testRunSequencerParallelNonces(env *systest.Env) {
@@ -96,4 +102,49 @@ func testRunSequencerNonceTooHighQueueFull(env *systest.Env) {
 	env.WaitFor("overflow rejections and parked transactions", func() bool {
 		return rejected.Load() == overflowed && seq.NonceFailureCount() == queueFullCacheSize
 	})
+}
+
+func testRunSequencerSelfSponsoredSetCodeNonce(env *systest.Env) {
+	info := env.L2.Info
+	info.GenerateAccount("User")
+	env.L2.TransferBalance("Owner", "User", big.NewInt(1e18))
+
+	user := info.GetInfoWithPrivKey("User")
+	chainID := uint256.MustFromBig(env.L2.ChainID())
+
+	// A self-sponsored authorization advances the sender's nonce a second time,
+	// after the transaction itself already advanced it, so the authorization
+	// nonce is the transaction nonce plus one and the account nonce advances by
+	// two in total.
+	txNonce := user.Nonce.Add(2) - 2
+	codeAuth, err := types.SignSetCode(user.PrivateKey, types.SetCodeAuthorization{
+		ChainID: *chainID,
+		Address: info.GetAddress("Owner"),
+		Nonce:   txNonce + 1,
+	})
+	env.Require(err, "SignSetCode")
+
+	setCodeTx := info.SignTxAs("User", &types.SetCodeTx{
+		ChainID:   chainID,
+		Nonce:     txNonce,
+		GasTipCap: uint256.MustFromBig(info.GasPrice),
+		GasFeeCap: uint256.MustFromBig(info.GasPrice),
+		Gas:       info.TransferGas + 100_000,
+		To:        info.GetAddress("Owner"),
+		Value:     uint256.NewInt(0),
+		AuthList:  []types.SetCodeAuthorization{codeAuth},
+	})
+	transferTx := info.PrepareTx("User", "Owner", info.TransferGas, common.Big1, nil)
+
+	block, errs := env.L2.SequenceInOneBlock(setCodeTx, transferTx)
+	for i, err := range errs {
+		env.Require(err, "sequencing tx %d", i)
+	}
+	for _, tx := range []*types.Transaction{setCodeTx, transferTx} {
+		env.Equal(block.NumberU64(), env.L2.Succeeds(tx, nil).BlockNumber.Uint64(), "block of tx %s", tx.Hash())
+	}
+
+	nonce, err := env.L2.Client.NonceAt(env.Ctx, user.Address, nil)
+	env.Require(err, "NonceAt")
+	env.Equal(txNonce+3, nonce, "User nonce")
 }

@@ -10,10 +10,10 @@ use arb_storage::{
     ARBOS_STATE_ADDRESS, STORAGE_READ_GAS, STORAGE_WRITE_GAS, STORAGE_WRITE_ZERO_GAS,
 };
 use arbos::programs::{Program, params::StylusParams};
-use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
+use revm::precompile::PrecompileOutput;
 
 use crate::{
-    ArbPrecompileError, charge_precompile_gas,
+    ArbPrecompileError, ArbPrecompileResult, charge_precompile_gas,
     gas::{COLD_ACCOUNT_GAS, COPY_WORD_GAS, LOG_DATA_GAS, LOG_TOPIC_GAS},
     init_precompile_gas,
     interfaces::{IArbWasm, IArbWasmCache},
@@ -30,12 +30,10 @@ pub const ARBWASMCACHE_ADDRESS: Address = Address::new([
 const EMIT_UPDATE_PROGRAM_CACHE_GAS: u64 = 4 * LOG_TOPIC_GAS + 32 * LOG_DATA_GAS;
 
 pub fn create_arbwasmcache_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
-    DynPrecompile::new_stateful(PrecompileId::custom("arbwasmcache"), move |input| {
-        handler(input, &ctx)
-    })
+    crate::arb_precompile("arbwasmcache", move |input| handler(input, &ctx))
 }
 
-fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResult {
+fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> ArbPrecompileResult {
     let mut gas_used = 0u64;
     let gas_limit = input.gas;
     init_precompile_gas(&mut gas_used, input.data.len());
@@ -111,7 +109,7 @@ fn handle_is_cache_manager(
     gas_used: &mut u64,
     addr: Address,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
 
@@ -136,6 +134,7 @@ fn handle_is_cache_manager(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         result.to_be_bytes::<32>().to_vec().into(),
+        0,
     ))
 }
 
@@ -144,7 +143,7 @@ fn handle_all_cache_managers(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
 
@@ -175,6 +174,7 @@ fn handle_all_cache_managers(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),
+        0,
     ))
 }
 
@@ -183,7 +183,7 @@ fn handle_codehash_is_cached(
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
     codehash: B256,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
 
@@ -208,6 +208,7 @@ fn handle_codehash_is_cached(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         result.to_be_bytes::<32>().to_vec().into(),
+        0,
     ))
 }
 
@@ -270,7 +271,7 @@ fn set_program_cached(
     codehash: B256,
     cache: bool,
     pre_set_gas: u64,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let caller = input.caller;
     let now = ctx.block.block_timestamp;
     let gas_limit = input.gas;
@@ -315,6 +316,7 @@ fn set_program_cached(
         return Ok(PrecompileOutput::new(
             (*gas_used).min(gas_limit),
             Vec::new().into(),
+            0,
         ));
     }
 
@@ -360,6 +362,7 @@ fn set_program_cached(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 
@@ -374,7 +377,7 @@ fn handle_cache_codehash(
     ctx: &ArbPrecompileCtx,
     gas_used: &mut u64,
     codehash: B256,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     if let Some(r) = crate::check_method_version(
         ctx,
         input.gas,
@@ -393,7 +396,7 @@ fn handle_cache_program(
     ctx: &ArbPrecompileCtx,
     gas_used: &mut u64,
     addr: Address,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     if let Some(r) = crate::check_method_version(
         ctx,
         input.gas,
@@ -416,6 +419,6 @@ fn handle_evict_codehash(
     ctx: &ArbPrecompileCtx,
     gas_used: &mut u64,
     codehash: B256,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     set_program_cached(input, ctx, gas_used, codehash, false, 0)
 }

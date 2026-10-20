@@ -10,11 +10,11 @@ use arb_storage::{
     ARBOS_STATE_ADDRESS, STORAGE_READ_GAS, STORAGE_WRITE_GAS, STORAGE_WRITE_ZERO_GAS,
 };
 use arbos::address_set::AddressSetError;
-use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
+use revm::precompile::PrecompileOutput;
 
 use crate::{
-    ArbPrecompileError, charge_precompile_gas, gas::COPY_WORD_GAS, init_precompile_gas,
-    interfaces::IArbOwnerPublic,
+    ArbPrecompileError, ArbPrecompileResult, charge_precompile_gas, gas::COPY_WORD_GAS,
+    init_precompile_gas, interfaces::IArbOwnerPublic,
 };
 
 /// ArbOwnerPublic precompile address (0x6b).
@@ -24,12 +24,10 @@ pub const ARBOWNERPUBLIC_ADDRESS: Address = Address::new([
 ]);
 
 pub fn create_arbownerpublic_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
-    DynPrecompile::new_stateful(PrecompileId::custom("arbownerpublic"), move |input| {
-        handler(input, &ctx)
-    })
+    crate::arb_precompile("arbownerpublic", move |input| handler(input, &ctx))
 }
 
-fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResult {
+fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> ArbPrecompileResult {
     let mut gas_used = 0u64;
     let gas_limit = input.gas;
     init_precompile_gas(&mut gas_used, input.data.len());
@@ -240,12 +238,13 @@ fn load_arbos(input: &mut PrecompileInput<'_>) -> Result<(), ArbPrecompileError>
     Ok(())
 }
 
-fn field_read_output(gas_used: &mut u64, gas_limit: u64, value: U256) -> PrecompileResult {
+fn field_read_output(gas_used: &mut u64, gas_limit: u64, value: U256) -> ArbPrecompileResult {
     charge_precompile_gas(gas_used, STORAGE_READ_GAS);
     charge_precompile_gas(gas_used, COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         value.to_be_bytes::<32>().to_vec().into(),
+        0,
     ))
 }
 
@@ -253,7 +252,7 @@ fn read_network_fee_account(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -271,7 +270,7 @@ fn read_infra_fee_account(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -295,7 +294,7 @@ fn read_brotli_compression_level(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -313,7 +312,7 @@ fn read_native_token_management_from(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -331,7 +330,7 @@ fn read_transaction_filtering_from(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -349,7 +348,7 @@ fn read_filtered_funds_recipient(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -367,7 +366,7 @@ fn read_parent_gas_floor_per_token(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -386,7 +385,7 @@ fn handle_scheduled_upgrade(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -411,6 +410,7 @@ fn handle_scheduled_upgrade(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),
+        0,
     ))
 }
 
@@ -419,7 +419,7 @@ fn handle_is_chain_owner(
     gas_used: &mut u64,
     addr: Address,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -442,6 +442,7 @@ fn handle_is_chain_owner(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         result.to_be_bytes::<32>().to_vec().into(),
+        0,
     ))
 }
 
@@ -450,7 +451,7 @@ fn handle_is_native_token_owner(
     gas_used: &mut u64,
     addr: Address,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -473,6 +474,7 @@ fn handle_is_native_token_owner(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         result.to_be_bytes::<32>().to_vec().into(),
+        0,
     ))
 }
 
@@ -481,7 +483,7 @@ fn handle_is_transaction_filterer(
     gas_used: &mut u64,
     addr: Address,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -504,6 +506,7 @@ fn handle_is_transaction_filterer(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         result.to_be_bytes::<32>().to_vec().into(),
+        0,
     ))
 }
 
@@ -517,7 +520,7 @@ fn handle_get_all_chain_owners(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     handle_get_all_set_members(input, gas_used, AddressSetKind::ChainOwners, 256, ctx)
 }
 
@@ -525,7 +528,7 @@ fn handle_get_all_native_token_owners(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     handle_get_all_set_members(
         input,
         gas_used,
@@ -539,7 +542,7 @@ fn handle_get_all_transaction_filterers(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     handle_get_all_set_members(
         input,
         gas_used,
@@ -555,7 +558,7 @@ fn handle_get_all_set_members(
     kind: AddressSetKind,
     cap: u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -587,6 +590,7 @@ fn handle_get_all_set_members(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),
+        0,
     ))
 }
 
@@ -595,7 +599,7 @@ fn handle_rectify_chain_owner(
     gas_used: &mut u64,
     addr: Address,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
 
@@ -607,14 +611,14 @@ fn handle_rectify_chain_owner(
 
     match arb_state.chain_owners.rectify_mapping(internals, addr) {
         Ok(()) => {}
-        Err(AddressSetError::Storage(s)) => return Err(ArbPrecompileError::fatal(s).into()),
+        Err(AddressSetError::Storage(s)) => return Err(ArbPrecompileError::fatal(s)),
         Err(AddressSetError::NotMember) => {
             charge_precompile_gas(gas_used, STORAGE_READ_GAS);
-            return Err(ArbPrecompileError::empty_revert(*gas_used).into());
+            return Err(ArbPrecompileError::empty_revert(*gas_used));
         }
         Err(AddressSetError::MappingAlreadyConsistent) => {
             charge_precompile_gas(gas_used, 4 * STORAGE_READ_GAS);
-            return Err(ArbPrecompileError::empty_revert(*gas_used).into());
+            return Err(ArbPrecompileError::empty_revert(*gas_used));
         }
     }
 
@@ -636,6 +640,7 @@ fn handle_rectify_chain_owner(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 
@@ -643,7 +648,7 @@ fn handle_is_calldata_price_increase_enabled(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -665,6 +670,7 @@ fn handle_is_calldata_price_increase_enabled(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         value.to_be_bytes::<32>().to_vec().into(),
+        0,
     ))
 }
 
@@ -672,7 +678,7 @@ fn handle_max_stylus_fragments(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -695,6 +701,7 @@ fn handle_max_stylus_fragments(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.to_vec().into(),
+        0,
     ))
 }
 
@@ -702,7 +709,7 @@ fn handle_get_collect_tips(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
     let internals = input.internals_mut();
@@ -723,5 +730,6 @@ fn handle_get_collect_tips(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.to_vec().into(),
+        0,
     ))
 }

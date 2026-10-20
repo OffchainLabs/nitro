@@ -43,8 +43,9 @@ func Named(name string) TestOption {
 	}
 }
 
-// WithArbOS declares the ArbOS version this test runs on. Panics if applied
-// twice or if combined with MatrixArbOS.
+// WithArbOS declares the ArbOS version this test runs on. The test skips when
+// -systest.arbos names another version. Panics if applied twice or if combined
+// with MatrixArbOS.
 func WithArbOS(v uint64) TestOption {
 	return func(b *builder) {
 		if v == 0 {

@@ -7,13 +7,10 @@ use alloy_primitives::{Address, B256, Bytes, U256};
 use alloy_sol_types::{SolError, SolEvent, SolInterface};
 use arb_context::ArbPrecompileCtx;
 use arb_storage::{ARBOS_STATE_ADDRESS, STORAGE_READ_GAS, STORAGE_WRITE_GAS};
-use revm::{
-    precompile::{PrecompileId, PrecompileOutput, PrecompileResult},
-    primitives::Log,
-};
+use revm::{precompile::PrecompileOutput, primitives::Log};
 
 use crate::{
-    ArbPrecompileError, charge_precompile_gas,
+    ArbPrecompileError, ArbPrecompileResult, charge_precompile_gas,
     gas::{COPY_WORD_GAS, LOG_DATA_GAS, LOG_GAS, LOG_TOPIC_GAS},
     init_precompile_gas, init_precompile_gas_pure,
     interfaces::IArbDebug,
@@ -26,12 +23,10 @@ pub const ARBDEBUG_ADDRESS: Address = Address::new([
 ]);
 
 pub fn create_arbdebug_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
-    DynPrecompile::new_stateful(PrecompileId::custom("arbdebug"), move |input| {
-        handler(input, &ctx)
-    })
+    crate::arb_precompile("arbdebug", move |input| handler(input, &ctx))
 }
 
-fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResult {
+fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> ArbPrecompileResult {
     let mut gas_used = 0u64;
     let gas_limit = input.gas;
     if !ctx.block.allow_debug_precompiles {
@@ -60,7 +55,7 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
         ArbDebugCalls::legacyError(_) => {
             gas_used = 0;
             init_precompile_gas_pure(&mut gas_used, input_len);
-            Err(ArbPrecompileError::empty_revert(gas_used).into())
+            Err(ArbPrecompileError::empty_revert(gas_used))
         }
         ArbDebugCalls::panic(_) => {
             if let Some(r) = crate::check_method_version(
@@ -85,7 +80,7 @@ fn handle_become_chain_owner(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let caller = input.caller;
     let gas_limit = input.gas;
 
@@ -118,6 +113,7 @@ fn handle_become_chain_owner(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 
@@ -126,7 +122,7 @@ fn handle_events(
     gas_used: &mut u64,
     flag: bool,
     value: B256,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     let caller = input.caller;
     let value_received = input.value;
@@ -151,6 +147,7 @@ fn handle_events(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),
+        0,
     ))
 }
 
@@ -158,11 +155,11 @@ fn handle_events_view(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     // v < 11: view-method log writes are permitted; emit and succeed.
     // v >= 11: framework rejects with ErrWriteProtection.
     if ctx.block.arbos_version >= arb_chainspec::arbos_version::ARBOS_VERSION_11 {
-        return Err(ArbPrecompileError::empty_revert(*gas_used).into());
+        return Err(ArbPrecompileError::empty_revert(*gas_used));
     }
 
     let gas_limit = input.gas;
@@ -185,10 +182,11 @@ fn handle_events_view(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 
-fn handle_custom_revert(gas_used: &mut u64, number: u64, gas_limit: u64) -> PrecompileResult {
+fn handle_custom_revert(gas_used: &mut u64, number: u64, gas_limit: u64) -> ArbPrecompileResult {
     let payload = IArbDebug::Custom {
         _0: number,
         _1: "This spider family wards off bugs: /\\oo/\\ //\\(oo)//\\ /\\oo/\\".to_string(),
@@ -220,7 +218,7 @@ fn handle_overwrite_contract_code(
     gas_used: &mut u64,
     target: Address,
     new_code: Bytes,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
 
     let old_code: Vec<u8> = match input.internals_mut().load_account_code(target) {
@@ -229,12 +227,12 @@ fn handle_overwrite_contract_code(
             .code()
             .map(|bc| bc.original_byte_slice().to_vec())
             .unwrap_or_default(),
-        Err(e) => return Err(ArbPrecompileError::fatal(e).into()),
+        Err(e) => return Err(ArbPrecompileError::fatal(e)),
     };
 
     let bytecode = revm::bytecode::Bytecode::new_raw(new_code.clone());
     if let Err(e) = input.internals_mut().set_code(target, bytecode) {
-        return Err(ArbPrecompileError::fatal(e).into());
+        return Err(ArbPrecompileError::fatal(e));
     }
 
     // ABI-encode `bytes memory oldCode`: offset(0x20) | length(N) | data padded.
@@ -251,6 +249,7 @@ fn handle_overwrite_contract_code(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),
+        0,
     ))
 }
 

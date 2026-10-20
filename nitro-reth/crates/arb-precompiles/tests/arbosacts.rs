@@ -25,7 +25,7 @@ fn valid_calls_revert_with_caller_not_arbos() {
             .arbos_state()
             .call(create_arbosacts_precompile, &calldata(sig, &args));
         let out = run.assert_ok();
-        assert!(out.reverted, "{sig} must revert");
+        assert!(out.is_revert(), "{sig} must revert");
         assert_eq!(
             out.bytes.as_ref(),
             [0xf8u8, 0x12, 0xe6, 0x56].as_slice(),

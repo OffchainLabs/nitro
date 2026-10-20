@@ -20,10 +20,10 @@ use arbos::{
         RetryableError,
     },
 };
-use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
+use revm::precompile::PrecompileOutput;
 
 use crate::{
-    ArbPrecompileError, burn_all_revert, charge_precompile_gas,
+    ArbPrecompileError, ArbPrecompileResult, burn_all_revert, charge_precompile_gas,
     gas::{COPY_WORD_GAS, LOG_DATA_GAS, LOG_GAS, LOG_TOPIC_GAS},
     init_precompile_gas,
     interfaces::IArbRetryableTx,
@@ -59,12 +59,10 @@ pub fn canceled_topic() -> B256 {
 }
 
 pub fn create_arbretryabletx_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
-    DynPrecompile::new_stateful(PrecompileId::custom("arbretryabletx"), move |input| {
-        handler(input, &ctx)
-    })
+    crate::arb_precompile("arbretryabletx", move |input| handler(input, &ctx))
 }
 
-fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResult {
+fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> ArbPrecompileResult {
     let mut gas_used = 0u64;
     let gas_limit = input.gas;
     init_precompile_gas(&mut gas_used, input.data.len());
@@ -106,6 +104,7 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
             Ok(PrecompileOutput::new(
                 (gas_used).min(gas_limit),
                 lifetime.to_be_bytes::<32>().to_vec().into(),
+                0,
             ))
         }
         Calls::getCurrentRedeemer(_) => {
@@ -114,6 +113,7 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
             Ok(PrecompileOutput::new(
                 (gas_used).min(gas_limit),
                 redeemer.to_be_bytes::<32>().to_vec().into(),
+                0,
             ))
         }
         Calls::submitRetryable(_) => {
@@ -163,7 +163,7 @@ fn not_found_revert(
     ctx: &ArbPrecompileCtx,
     gas_used: &mut u64,
     gas_limit: u64,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     if ctx.block.arbos_version < ARBOS_VERSION_3 {
         return burn_all_revert(gas_limit);
     }
@@ -176,7 +176,7 @@ fn handle_get_timeout(
     gas_used: &mut u64,
     ticket_id: B256,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     let now = current_timestamp(input);
     load_arbos(input)?;
@@ -209,6 +209,7 @@ fn handle_get_timeout(
             .to_be_bytes::<32>()
             .to_vec()
             .into(),
+        0,
     ))
 }
 
@@ -217,7 +218,7 @@ fn handle_get_beneficiary(
     ctx: &ArbPrecompileCtx,
     gas_used: &mut u64,
     ticket_id: B256,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     let now = current_timestamp(input);
     load_arbos(input)?;
@@ -249,6 +250,7 @@ fn handle_get_beneficiary(
             .to_be_bytes::<32>()
             .to_vec()
             .into(),
+        0,
     ))
 }
 
@@ -257,7 +259,7 @@ fn handle_redeem(
     ctx: &ArbPrecompileCtx,
     gas_used: &mut u64,
     ticket_id: B256,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     let caller = input.caller;
     let now = current_timestamp(input);
@@ -265,7 +267,7 @@ fn handle_redeem(
     {
         let current_retryable = ctx.tx_snapshot().retryable_id;
         if !current_retryable.is_zero() && current_retryable == ticket_id {
-            return Err(ArbPrecompileError::empty_revert(*gas_used).into());
+            return Err(ArbPrecompileError::empty_revert(*gas_used));
         }
     }
 
@@ -333,11 +335,11 @@ fn handle_redeem(
     let gas_remaining = gas_limit.saturating_sub(gas_used_so_far);
     if gas_remaining < future_gas_costs {
         *gas_used = gas_limit;
-        return Err(ArbPrecompileError::empty_revert(*gas_used).into());
+        return Err(ArbPrecompileError::empty_revert(*gas_used));
     }
     let gas_to_donate = gas_remaining - future_gas_costs;
     if gas_to_donate < TX_MIN_GAS {
-        return Err(ArbPrecompileError::empty_revert(*gas_used).into());
+        return Err(ArbPrecompileError::empty_revert(*gas_used));
     }
 
     let actual_backlog_cost = compute_actual_backlog_cost(input, ctx, gas_to_donate)?;
@@ -378,6 +380,7 @@ fn handle_redeem(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         retry_tx_hash.to_vec().into(),
+        0,
     ))
 }
 
@@ -386,7 +389,7 @@ fn handle_keepalive(
     ctx: &ArbPrecompileCtx,
     gas_used: &mut u64,
     ticket_id: B256,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     let now = current_timestamp(input);
     load_arbos(input)?;
@@ -407,9 +410,9 @@ fn handle_keepalive(
     let lookup = match retryable_state.keepalive(internals, ticket_id, now, window_limit, 0) {
         Ok(l) => l,
         Err(RetryableError::TimeoutTooFarFuture) => {
-            return Err(ArbPrecompileError::empty_revert(*gas_used).into());
+            return Err(ArbPrecompileError::empty_revert(*gas_used));
         }
-        Err(e) => return Err(map_retryable_error(e, *gas_used).into()),
+        Err(e) => return Err(map_retryable_error(e, *gas_used)),
     };
     charge_precompile_gas(gas_used, lookup.extra_gas);
     let new_timeout = match lookup.outcome {
@@ -442,6 +445,7 @@ fn handle_keepalive(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         U256::from(new_timeout).to_be_bytes::<32>().to_vec().into(),
+        0,
     ))
 }
 
@@ -450,7 +454,7 @@ fn handle_cancel(
     ctx: &ArbPrecompileCtx,
     gas_used: &mut u64,
     ticket_id: B256,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     let caller = input.caller;
     let now = current_timestamp(input);
@@ -458,7 +462,7 @@ fn handle_cancel(
     {
         let current_retryable = ctx.tx_snapshot().retryable_id;
         if !current_retryable.is_zero() && current_retryable == ticket_id {
-            return Err(ArbPrecompileError::empty_revert(*gas_used).into());
+            return Err(ArbPrecompileError::empty_revert(*gas_used));
         }
     }
 
@@ -490,7 +494,7 @@ fn handle_cancel(
         }
         CancelOutcome::NotBeneficiary => {
             charge_precompile_gas(gas_used, 2 * STORAGE_READ_GAS);
-            return Err(ArbPrecompileError::empty_revert(*gas_used).into());
+            return Err(ArbPrecompileError::empty_revert(*gas_used));
         }
     };
 
@@ -512,6 +516,7 @@ fn handle_cancel(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),
+        0,
     ))
 }
 

@@ -442,12 +442,13 @@ func (p *followerExecProc) stop() {
 }
 
 // followerExecEligible returns why params may not attach an external exec follower:
-// anything that changes the genesis (or needs geth follower internals) is out.
+// anything the test does that changes the genesis (or needs geth follower internals)
+// is out. A -systest.arbos pin stays eligible since it applies to the follower as well.
 func (b *builder) followerExecEligible(sp scheduleParams) string {
 	switch {
 	case b.topology() == TopologyL2Only:
 		return "L2-only scenarios assume no parent chain"
-	case b.arbOS.IsSome() || sp.ArbOS.IsSome():
+	case b.arbOS.IsSome():
 		return "pinned ArbOS version changes the genesis"
 	case len(b.dims[axisArbOS]) > 0 || len(sp.MatrixArbOS) > 0:
 		return "ArbOS matrix changes the genesis"

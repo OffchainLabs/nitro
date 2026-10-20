@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use alloy_consensus::crypto::{RecoveryError, backend, backend::CryptoProvider};
 use alloy_primitives::{Address, keccak256};
-use revm::precompile::{Crypto, PrecompileError, install_crypto};
+use revm::precompile::{Crypto, PrecompileHalt, install_crypto};
 
 /// Installs the arbcrypto-backed provider into alloy-consensus and revm.
 ///
@@ -127,12 +127,12 @@ impl Crypto for ArbCryptoProvider {
         sig: &[u8; 64],
         recid: u8,
         msg: &[u8; 32],
-    ) -> Result<[u8; 32], PrecompileError> {
+    ) -> Result<[u8; 32], PrecompileHalt> {
         let mut sig_with_id = [0u8; 65];
         sig_with_id[..64].copy_from_slice(sig);
         sig_with_id[64] = recid;
         let pubkey =
-            ecrecover(msg, &sig_with_id).map_err(|_| PrecompileError::Secp256k1RecoverFailed)?;
+            ecrecover(msg, &sig_with_id).map_err(|_| PrecompileHalt::Secp256k1RecoverFailed)?;
         // Match revm's built-in `ecrecover`: the address as a 32-byte word.
         let mut hash = keccak256(&pubkey[1..]);
         hash[..12].fill(0);
