@@ -38,12 +38,12 @@ func batchSizeLimitOptions() []systest.TestOption {
 	}
 }
 
-var batchSizeLimitTests = []systest.Scenario{
-	systest.Test(testRunTooBigBatchGetsRejected, batchSizeLimitOptions()...),
+func init() {
+	systest.Test(testRunTooBigBatchGetsRejected, batchSizeLimitOptions()...)
 	systest.Test(testRunCanIncreaseBatchSizeLimit, append(batchSizeLimitOptions(),
 		systest.WithChainConfigOverride(func(c *params.ChainConfig) {
 			c.ArbitrumChainParams.MaxUncompressedBatchSize = newUncompressedSizeLimit
-		}))...),
+		}))...)
 }
 
 func testRunTooBigBatchGetsRejected(env *systest.Env) {

@@ -15,10 +15,10 @@ import (
 	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
-var contractStateTests = []systest.Scenario{
+func init() {
 	systest.Test(testRunContractState,
 		systest.Named("GenesisContractState"),
-		systest.WithInitDataOverride(seedGenesisContracts)),
+		systest.WithInitDataOverride(seedGenesisContracts))
 }
 
 // Each contract gets a set of storage cells with values, and code that returns a sum of their cell
