@@ -54,34 +54,34 @@ func maxRecreateDepth(depth int64) systest.TestOption {
 	return systest.WithExecConfigOverride(func(cfg *gethexec.Config) { cfg.RPC.MaxRecreateStateDepth = depth })
 }
 
-var recreateStateTests = []systest.Scenario{
+func init() {
 	systest.Test(testRecreateStateForRPC(nil),
 		systest.Named("RecreateStateForRPCNoDepthLimit"), recreateStateOpts,
 		maxRecreateDepth(arbitrum.InfiniteMaxRecreateStateDepth),
-		systest.WithExecConfigOverride(func(cfg *gethexec.Config) { cfg.Caching.SnapshotCache = 0 })), // disable snapshots
+		systest.WithExecConfigOverride(func(cfg *gethexec.Config) { cfg.Caching.SnapshotCache = 0 })) // disable snapshots
 	systest.Test(testRecreateStateForRPC(nil),
 		systest.Named("RecreateStateForRPCBigEnoughDepthLimit"), recreateStateOpts,
-		maxRecreateDepth(depthGasLimit)),
+		maxRecreateDepth(depthGasLimit))
 	systest.Test(testRecreateStateForRPC(arbitrum.ErrDepthLimitExceeded),
 		systest.Named("RecreateStateForRPCDepthLimitExceeded"), recreateStateOpts,
-		maxRecreateDepth(200), systest.WithDBEngine(systest.DBEnginePebble)),
+		maxRecreateDepth(200), systest.WithDBEngine(systest.DBEnginePebble))
 	systest.Test(testRunRecreateStateForRPCMissingBlockParent,
-		recreateStateOpts, maxRecreateDepth(arbitrum.InfiniteMaxRecreateStateDepth)),
+		recreateStateOpts, maxRecreateDepth(arbitrum.InfiniteMaxRecreateStateDepth))
 	systest.Test(testRunRecreateStateForRPCBeyondGenesis,
-		recreateStateOpts, maxRecreateDepth(arbitrum.InfiniteMaxRecreateStateDepth)),
+		recreateStateOpts, maxRecreateDepth(arbitrum.InfiniteMaxRecreateStateDepth))
 	systest.Test(testRunRecreateStateForRPCBlockNotFoundWhileRecreating,
-		recreateStateOpts, maxRecreateDepth(arbitrum.InfiniteMaxRecreateStateDepth)),
-	systest.Test(testGettingState, systest.Named("GettingStateFullNode"), gettingStateOpts),
+		recreateStateOpts, maxRecreateDepth(arbitrum.InfiniteMaxRecreateStateDepth))
+	systest.Test(testGettingState, systest.Named("GettingStateFullNode"), gettingStateOpts)
 	systest.Test(testGettingState, systest.Named("GettingStateSparseArchiveNode"), gettingStateOpts,
 		systest.WithExecConfigOverride(func(cfg *gethexec.Config) {
 			cfg.Caching.Archive = true
 			cfg.Caching.MaxNumberOfBlocksToSkipStateSaving = 128
-		})),
+		}))
 	systest.Test(testRunStateAndHeaderForRecentBlock, systest.WithL1(),
 		systest.WithExecConfigOverride(func(cfg *gethexec.Config) {
 			cfg.Caching.Archive = true
 			cfg.RPC.MaxRecreateStateDepth = 0
-		})),
+		}))
 }
 
 var gettingStateOpts = systest.Compose(

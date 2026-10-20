@@ -26,9 +26,9 @@ var withFilteredDelayedSequencing = systest.Compose(
 	systest.WithAddressFilter(),
 )
 
-var traceFilteredTxTests = []systest.Scenario{
-	systest.Test(testRunTraceFilteredTxBalancedCallstack, withFilteredDelayedSequencing),
-	systest.Test(testRunTraceFilteredTxChainPolicyMessage, withFilteredDelayedSequencing),
+func init() {
+	systest.Test(testRunTraceFilteredTxBalancedCallstack, withFilteredDelayedSequencing)
+	systest.Test(testRunTraceFilteredTxChainPolicyMessage, withFilteredDelayedSequencing)
 }
 
 // sequenceOnchainFilteredLegacyDelayedTx sends a legacy delayed transfer to a

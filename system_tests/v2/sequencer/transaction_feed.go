@@ -23,18 +23,18 @@ import (
 	"github.com/offchainlabs/nitro/util/arbmath"
 )
 
-var transactionFeedTests = []systest.Scenario{
-	systest.Test(testRunTransactionFeedDelivery, withTransactionFeed()),
-	systest.Test(testRunTransactionFeedContractCreation, withTransactionFeed()),
-	systest.Test(testRunTransactionFeedOrdering, withTransactionFeed()),
-	systest.Test(testRunTransactionFeedManualRetryableRedeem, withTransactionFeed(), systest.WithL1()),
+func init() {
+	systest.Test(testRunTransactionFeedDelivery, withTransactionFeed())
+	systest.Test(testRunTransactionFeedContractCreation, withTransactionFeed())
+	systest.Test(testRunTransactionFeedOrdering, withTransactionFeed())
+	systest.Test(testRunTransactionFeedManualRetryableRedeem, withTransactionFeed(), systest.WithL1())
 	systest.Test(testRunTransactionFeedCascadingRedeemRollback, withTransactionFeed(), systest.WithL1(),
 		systest.WithArbOS(params.ArbosVersion_60),
-		systest.WithArbOSInit(params.ArbOSInit{TransactionFilteringEnabled: true}), systest.WithAddressFilter()),
-	systest.Test(testRunTransactionFeedDisabled),
-	systest.Test(testRunTransactionFeedMultipleSubscribers, withTransactionFeed()),
-	systest.Test(testRunTransactionFeedDynamicFeeTx, withTransactionFeed()),
-	systest.Test(testRunTransactionFeedEffectiveGasPriceWithTips, withTransactionFeed(), withPGA),
+		systest.WithArbOSInit(params.ArbOSInit{TransactionFilteringEnabled: true}), systest.WithAddressFilter())
+	systest.Test(testRunTransactionFeedDisabled)
+	systest.Test(testRunTransactionFeedMultipleSubscribers, withTransactionFeed())
+	systest.Test(testRunTransactionFeedDynamicFeeTx, withTransactionFeed())
+	systest.Test(testRunTransactionFeedEffectiveGasPriceWithTips, withTransactionFeed(), withPGA)
 	// Another scenario's slow eviction would raise the same process-wide counter and hide a missed one.
 	// Pinning the scheme keeps the exclusive run to one matrix cell.
 	systest.Test(testRunTransactionFeedSlowConsumerEviction, systest.WithExclusive(),
@@ -42,13 +42,13 @@ var transactionFeedTests = []systest.Scenario{
 			c.ClientBuf = 4
 			// An hour-long write timeout keeps the stalled client's writer blocked until slow eviction.
 			c.WriteTimeout = time.Hour
-		})),
-	systest.Test(testRunTransactionFeedAbruptDisconnect, withTransactionFeed()),
-	systest.Test(testRunTransactionFeedStopAndWaitWithClients, withTransactionFeed()),
-	systest.Test(testRunTransactionFeedDelayedSequencerBroadcast, withTransactionFeed(), systest.WithL1()),
-	systest.Test(testRunTransactionFeedReorgRebroadcast, withTransactionFeed()),
+		}))
+	systest.Test(testRunTransactionFeedAbruptDisconnect, withTransactionFeed())
+	systest.Test(testRunTransactionFeedStopAndWaitWithClients, withTransactionFeed())
+	systest.Test(testRunTransactionFeedDelayedSequencerBroadcast, withTransactionFeed(), systest.WithL1())
+	systest.Test(testRunTransactionFeedReorgRebroadcast, withTransactionFeed())
 	systest.Test(testRunTransactionFeedInactiveSequencer, withTransactionFeed(), systest.WithRPCEndpoints(),
-		systest.WithMultiNode(systest.FollowerSequences())),
+		systest.WithMultiNode(systest.FollowerSequences()))
 }
 
 func transferToNewAccount(env *systest.Env, name string, amount *big.Int) (*types.Transaction, *types.Receipt) {

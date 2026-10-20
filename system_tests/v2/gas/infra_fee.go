@@ -16,8 +16,8 @@ import (
 	"github.com/offchainlabs/nitro/util/arbmath"
 )
 
-var infraFeeTests = []systest.Scenario{
-	systest.Test(testRunInfraFee, systest.MinArbOS(params.ArbosVersion_5)),
+func init() {
+	systest.Test(testRunInfraFee, systest.MinArbOS(params.ArbosVersion_5))
 }
 
 // testRunInfraFee verifies that once an infra fee account is set, L2 gas revenue
