@@ -441,7 +441,7 @@ func L3NitroConfigDefaultTest(t *testing.T) *NitroConfig {
 		MuirGlacierBlock:    big.NewInt(0),
 		BerlinBlock:         big.NewInt(0),
 		LondonBlock:         big.NewInt(0),
-		ArbitrumChainParams: chaininfo.ArbitrumDevTestParams(),
+		ArbitrumChainParams: devTestChainConfig().ArbitrumChainParams,
 		Clique: &params.CliqueConfig{
 			Period: 0,
 			Epoch:  0,
@@ -476,7 +476,7 @@ func (b *NodeBuilder) DefaultConfig(t *testing.T, withL1 bool) *NodeBuilder {
 	} else {
 		b.nodeConfig = arbnode.ConfigDefaultL2Test()
 	}
-	b.chainConfig = chaininfo.ArbitrumDevTestChainConfig()
+	b.chainConfig = devTestChainConfig()
 	b.L1Info = NewL1TestInfo(t)
 	b.L2Info = NewArbTestInfo(t, b.chainConfig.ChainID)
 	b.dataDir = t.TempDir()
@@ -524,6 +524,18 @@ func configureConsensusExecutionOverRPC(execConfig *gethexec.Config, nodeConfig 
 	execConfig.RPCServer.Public = true
 	execConfig.RPCServer.Authenticated = false
 	execConfig.ConsensusRPCClient.URL = "self"
+}
+
+func devTestChainConfig() *params.ChainConfig {
+	chainConfig := chaininfo.ArbitrumDevTestChainConfig()
+	chainConfig.ArbitrumChainParams.InitialArbOSVersion = params.MaxDebugArbosVersionSupported
+	return chainConfig
+}
+
+func devTestAnyTrustChainConfig() *params.ChainConfig {
+	chainConfig := chaininfo.ArbitrumDevTestAnyTrustChainConfig()
+	chainConfig.ArbitrumChainParams.InitialArbOSVersion = params.MaxDebugArbosVersionSupported
+	return chainConfig
 }
 
 func (b *NodeBuilder) WithArbOSVersion(arbosVersion uint64) *NodeBuilder {
@@ -869,7 +881,7 @@ func CurrentlyRunning() (map[string]int64, map[string]int64) {
 
 func (b *NodeBuilder) CheckConfig(t *testing.T) {
 	if b.chainConfig == nil {
-		b.chainConfig = chaininfo.ArbitrumDevTestChainConfig()
+		b.chainConfig = devTestChainConfig()
 	}
 	if b.nodeConfig == nil {
 		b.nodeConfig = arbnode.ConfigDefaultL1Test()
@@ -1268,6 +1280,9 @@ func (b *NodeBuilder) BuildL2(t *testing.T) func() {
 		if b.chainConfig.ArbitrumChainParams.InitialArbOSVersion >= params.ArbosVersion_60 {
 			arbowner, err := precompilesgen.NewArbOwner(common.HexToAddress("70"), b.L2.Client)
 			Require(t, err)
+			// A fixed limit skips gas estimation, which fails when a test enables
+			// DisableArbOwnerEthCall before Build.
+			debugAuth.GasLimit = 32_000_000
 			tx, err = arbowner.SetCollectTips(&debugAuth, true)
 			Require(t, err)
 			_, err = EnsureTxSucceeded(b.ctx, b.L2.Client, tx)
@@ -1630,35 +1645,6 @@ func AdvanceL1(
 			l1info.PrepareTx("Faucet", "Faucet", 30000, big.NewInt(1e12), nil),
 		})
 	}
-}
-
-func SendSignedTxesInBatchViaL1(
-	t *testing.T,
-	ctx context.Context,
-	l1info *BlockchainTestInfo,
-	l1client *ethclient.Client,
-	l2client *ethclient.Client,
-	delayedTxes types.Transactions,
-) types.Receipts {
-	delayedInboxContract, err := bridgegen.NewInbox(l1info.GetAddress("Inbox"), l1client)
-	Require(t, err)
-	usertxopts := l1info.GetDefaultTransactOpts("User", ctx)
-
-	wraped, err := gethexec.L2MessageBatchDataFromTxes(delayedTxes)
-	Require(t, err)
-	l1tx, err := delayedInboxContract.SendL2Message(&usertxopts, wraped)
-	Require(t, err)
-	_, err = EnsureTxSucceeded(ctx, l1client, l1tx)
-	Require(t, err)
-
-	AdvanceL1(t, ctx, l1client, l1info, 30)
-	var receipts types.Receipts
-	for _, tx := range delayedTxes {
-		receipt, err := EnsureTxSucceeded(ctx, l2client, tx)
-		Require(t, err)
-		receipts = append(receipts, receipt)
-	}
-	return receipts
 }
 
 func SendSignedTxViaL1(
@@ -2605,7 +2591,7 @@ func setupConfigWithAnyTrust(
 	t *testing.T, ctx context.Context, daModeString string,
 ) (*params.ChainConfig, *arbnode.Config, *anytrust.LifecycleManager, string, *blsSignatures.PublicKey) {
 	l1NodeConfigA := arbnode.ConfigDefaultL1Test()
-	chainConfig := chaininfo.ArbitrumDevTestChainConfig()
+	chainConfig := devTestChainConfig()
 	var dbPath string
 	var err error
 
@@ -2613,7 +2599,7 @@ func setupConfigWithAnyTrust(
 	switch daModeString {
 	case "files":
 		enableFileStorage = true
-		chainConfig = chaininfo.ArbitrumDevTestAnyTrustChainConfig()
+		chainConfig = devTestAnyTrustChainConfig()
 	case "onchain":
 		enableAnyTrust = false
 	case "referenceda":

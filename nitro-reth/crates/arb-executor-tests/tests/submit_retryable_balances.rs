@@ -18,7 +18,7 @@ use alloy_evm::{
 };
 use alloy_primitives::{Address, B256, Signature, U256, address};
 use arb_alloy_consensus::tx::ArbSubmitRetryableTx;
-use arb_evm::config::ArbEvmConfig;
+use arb_evm::{TryCommitTransaction, config::ArbEvmConfig};
 use arb_executor_tests::helpers::{balance_of, deploy_contract};
 use arb_primitives::{ArbTransactionSigned, signed_tx::ArbTypedTransaction};
 use arb_test_utils::ArbosHarness;
@@ -108,6 +108,7 @@ fn auto_redeem_redeemer_is_coinbase_changeset_baseline() {
         parent_beacon_block_root: None,
         ommers: &[],
         withdrawals: None,
+        slot_number: None,
         extra_data: vec![0u8; 32].into(),
     };
     let mut executor = cfg
@@ -128,7 +129,7 @@ fn auto_redeem_redeemer_is_coinbase_changeset_baseline() {
         "submit should succeed"
     );
     executor
-        .commit_transaction(submit_res)
+        .try_commit_transaction(submit_res)
         .expect("submit commit");
 
     let scheduled = executor
@@ -147,7 +148,7 @@ fn auto_redeem_redeemer_is_coinbase_changeset_baseline() {
         "redeem should succeed"
     );
     executor
-        .commit_transaction(redeem_res)
+        .try_commit_transaction(redeem_res)
         .expect("redeem commit");
 
     let _ = executor.finish().expect("finish");

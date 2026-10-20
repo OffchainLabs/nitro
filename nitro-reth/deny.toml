@@ -164,6 +164,7 @@ unknown-registry = "deny"
 unknown-git = "deny"
 allow-git = [
     "https://github.com/paradigmxyz/reth",
+    "https://github.com/sigp/discv5",
     "https://github.com/OffchainLabs/nitro",
     "https://github.com/OffchainLabs/wasmer",
 ]

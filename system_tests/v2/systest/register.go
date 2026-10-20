@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"path"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -93,8 +94,21 @@ func envDefaultScheme() containers.Option[StateScheme] {
 // Panics on duplicate names or on registration after schedule() — i.e.
 // after the TestRunner has started.
 func Test(scenario Scenario, opts ...TestOption) Scenario {
+	register(callerPackage(), scenario, opts)
+	return scenario
+}
+
+// TestCase registers newScenario(params) as one test, named as Test would name newScenario with
+// caseName appended, so TestCase(testRunTipOrder, "Ascending", tips) registers TipOrderAscending.
+// No "/" joins the two, because -systest.tests globs can't match across one. Passing Named panics.
+func TestCase[P any](newScenario func(P) Scenario, caseName string, params P, opts ...TestOption) {
+	register(callerPackage(), newScenario(params), append([]TestOption{Named(derivedName(newScenario) + caseName)}, opts...))
+}
+
+func register(pkgPath string, scenario Scenario, opts []TestOption) {
 	b := newBuilder()
 	b.scenario = scenario
+	b.pkgPath = pkgPath
 	for _, o := range opts {
 		o(b)
 	}
@@ -115,7 +129,6 @@ func Test(scenario Scenario, opts ...TestOption) Scenario {
 	}
 	registry.names[name] = true
 	registry.items = append(registry.items, b)
-	return scenario
 }
 
 // testRegistry is the process-wide set of registered tests.
@@ -186,6 +199,27 @@ func schedule(sp scheduleParams) []scheduledTest {
 	return out
 }
 
+// callerPackage returns the import path of the package that called its
+// caller, such as the suite package whose init calls Test.
+func callerPackage() string {
+	pc, _, _, ok := runtime.Caller(2)
+	if !ok {
+		panic("systest: no caller to take a package from")
+	}
+	return funcPackage(runtime.FuncForPC(pc).Name())
+}
+
+// funcPackage returns the import path in a runtime function name such as
+// "github.com/x/pkg.init.0". The runtime writes a dot in the path's last
+// element as %2e, so the first dot after the last slash ends the path.
+func funcPackage(name string) string {
+	slash := strings.LastIndex(name, "/")
+	if dot := strings.Index(name[slash+1:], "."); dot >= 0 {
+		return name[:slash+1+dot]
+	}
+	return name
+}
+
 // scheduledTest is one resolved run produced by schedule. The runner iterates
 // over a slice of these and dispatches each to a worker.
 type scheduledTest struct {
@@ -196,6 +230,7 @@ type scheduledTest struct {
 	// OptedOut means the test's own SkipOnRace, SkipOnStateSchemes, or Flaky name skips this run,
 	// even when SkipReason names a conflict.
 	OptedOut  bool
+	pkgPath   string
 	overrides overrides
 }
 
