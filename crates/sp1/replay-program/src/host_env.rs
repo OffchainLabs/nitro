@@ -10,7 +10,7 @@ use wasmer::Memory;
 
 use crate::{
     Escape, platform,
-    yielder::{MainYieldMessage, SendYielder},
+    yielder::{SendYielder, YieldRequest},
 };
 
 /// Data attached to the wasmer `FunctionEnv`, shared by all host functions.
@@ -35,7 +35,7 @@ fn read_input() -> ValidationInput {
 }
 
 impl HostEnv {
-    pub fn new(yielder: &Yielder<(), MainYieldMessage>) -> Self {
+    pub fn new(yielder: &Yielder<(), YieldRequest>) -> Self {
         Self {
             memory: None,
             go_state: GoRuntimeState::default(),

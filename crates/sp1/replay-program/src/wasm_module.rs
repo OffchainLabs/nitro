@@ -11,7 +11,7 @@ use wasmer::{
     RuntimeError, Store, Value, imports, sys::NativeEngineExt,
 };
 
-use crate::{STACK_SIZE, host_env::HostEnv, platform, yielder::MainYieldMessage};
+use crate::{STACK_SIZE, host_env::HostEnv, platform, yielder::YieldRequest};
 
 /// Runs replay.wasm to completion and halts. The module runs inside a coroutine, so the event
 /// loop below can multiplex it with stylus programs (their cothreads arrive with NIT-6138 —
@@ -19,14 +19,14 @@ use crate::{STACK_SIZE, host_env::HostEnv, platform, yielder::MainYieldMessage};
 pub fn run(wasmu: &'static [u8]) -> ! {
     let mut coro = Coroutine::with_stack(
         DefaultStack::new(STACK_SIZE).expect("create default stack"),
-        move |yielder: &Yielder<(), MainYieldMessage>, ()| {
+        move |yielder: &Yielder<(), YieldRequest>, ()| {
             WasmModule::instantiate(wasmu, yielder).run()
         },
     );
 
     let result = match coro.resume(()) {
         CoroutineResult::Yield(msg) => match msg {
-            MainYieldMessage::RunLastChild => {
+            YieldRequest::RunLastCothread => {
                 unreachable!("nothing launches cothreads yet (NIT-6138)")
             }
         },
@@ -54,7 +54,7 @@ struct WasmModule {
 
 impl WasmModule {
     /// Deserializes the AOT-compiled replay.wasm and instantiates it against the host API.
-    fn instantiate(wasmu: &'static [u8], yielder: &Yielder<(), MainYieldMessage>) -> Self {
+    fn instantiate(wasmu: &'static [u8], yielder: &Yielder<(), YieldRequest>) -> Self {
         let mut store = Store::new(Engine::headless());
         let wasmu = bytes::Bytes::from_static(wasmu);
         let module = unsafe { Module::deserialize(&store, wasmu) }.expect("deserialize wasmu");
@@ -86,7 +86,7 @@ impl WasmModule {
 fn build_imports(
     store: &mut Store,
     module: &Module,
-    yielder: &Yielder<(), MainYieldMessage>,
+    yielder: &Yielder<(), YieldRequest>,
 ) -> (Imports, FunctionEnv<HostEnv>) {
     let func_env = FunctionEnv::new(store, HostEnv::new(yielder));
     macro_rules! func {

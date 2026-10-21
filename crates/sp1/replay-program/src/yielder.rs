@@ -13,7 +13,7 @@ pub struct SendYielder {
 }
 
 impl std::ops::Deref for SendYielder {
-    type Target = Yielder<(), MainYieldMessage>;
+    type Target = Yielder<(), YieldRequest>;
 
     fn deref(&self) -> &Self::Target {
         self.yielder()
@@ -21,19 +21,19 @@ impl std::ops::Deref for SendYielder {
 }
 
 impl SendYielder {
-    pub fn new(yielder: &Yielder<(), MainYieldMessage>) -> Self {
+    pub fn new(yielder: &Yielder<(), YieldRequest>) -> Self {
         Self {
             yielder: yielder as *const _ as u64,
         }
     }
 
-    pub fn yielder(&self) -> &Yielder<(), MainYieldMessage> {
+    pub fn yielder(&self) -> &Yielder<(), YieldRequest> {
         unsafe { &*(self.yielder as *const _) }
     }
 }
 
-/// What replay's coroutine asks of the event loop when it suspends.
+/// What replay's coroutine requests of the event loop when it suspends.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum MainYieldMessage {
-    RunLastChild,
+pub enum YieldRequest {
+    RunLastCothread,
 }
