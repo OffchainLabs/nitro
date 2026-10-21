@@ -208,10 +208,11 @@ func deployAndActivateStorageProgram(t *testing.T, ctx context.Context, auth bin
 	Require(t, err)
 	receipt, err := EnsureTxSucceeded(ctx, l2client, tx)
 	Require(t, err)
-	if len(receipt.Logs) != 1 {
-		Fatal(t, "expected 1 log while activating, got ", len(receipt.Logs))
+	arbWasmLogs := testhelpers.LogsFrom(receipt.Logs, types.ArbWasmAddress)
+	if len(arbWasmLogs) != 1 {
+		Fatal(t, "expected 1 log while activating, got ", len(arbWasmLogs))
 	}
-	l, err := arbWasm.ParseProgramActivated(*receipt.Logs[0])
+	l, err := arbWasm.ParseProgramActivated(*arbWasmLogs[0])
 	Require(t, err)
 	return programAddress, l.ModuleHash, wasmExpected
 }

@@ -25,6 +25,7 @@ pub const CHAIN_ID: u64 = 412346;
 pub const PARENT_NUMBER: u64 = 9;
 pub const PARENT_TIMESTAMP: u64 = 1_700_000_000;
 pub const PARENT_DELAYED_MESSAGES_READ: u64 = 4;
+pub const PARENT_GAS_LIMIT: u64 = 32_000_000;
 pub const PARENT_L1_BLOCK: u64 = 70;
 /// Non-zero, so a guest that defaults the field instead of reading it is caught.
 pub const PARENT_SEND_COUNT: u64 = 3;
@@ -84,6 +85,7 @@ impl ChainFixture {
         let parent = Header {
             number: PARENT_NUMBER,
             nonce: B64::from(PARENT_DELAYED_MESSAGES_READ.to_be_bytes()),
+            gas_limit: PARENT_GAS_LIMIT,
             timestamp: PARENT_TIMESTAMP,
             state_root: state.state_root(),
             mix_hash: compute_arbos_mixhash(
