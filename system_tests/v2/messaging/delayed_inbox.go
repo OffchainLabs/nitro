@@ -58,6 +58,8 @@ func testRunDelayedMessagesSequencedInOrder(env *systest.Env) {
 	env.L2.Info.GenerateAccount("Sender")
 	env.L2.TransferBalance("Owner", "Sender", big.NewInt(1e18))
 
+	delayedBefore, err := env.L2.Consensus.GetParentChainDataSource().GetDelayedCount()
+	env.Require(err)
 	txs := make(types.Transactions, numMsgs)
 	recipients := make([]common.Address, numMsgs)
 	for i := range numMsgs {
@@ -68,6 +70,7 @@ func testRunDelayedMessagesSequencedInOrder(env *systest.Env) {
 		env.PostSignedTxToDelayedInbox(txs[i])
 	}
 
+	env.L2.WaitForDelayedCount(delayedBefore + numMsgs)
 	env.L1.WaitForDelayBlocks()
 
 	prevBlock := uint64(0)

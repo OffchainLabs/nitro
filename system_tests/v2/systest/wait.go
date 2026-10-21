@@ -299,7 +299,7 @@ func (h *L2Handle) WaitForBatchCount(n uint64) {
 	h.e.requireL1()
 	source := h.Consensus.GetParentChainDataSource()
 	h.e.NotNil(source, "%s reads no parent chain batches", h.name)
-	signals, unsubscribe := h.subscribeBatchCount()
+	signals, unsubscribe := h.subscribeInbox((*arbnode.InboxTracker).SubscribeBatchCount)
 	defer unsubscribe()
 	h.e.Require(h.e.await(waitSpec{
 		node:    h.name,
@@ -330,7 +330,7 @@ func (h *L2Handle) WaitForBatchContaining(msgIdx arbutil.MessageIndex) uint64 {
 	h.e.requireL1()
 	source := h.Consensus.GetParentChainDataSource()
 	h.e.NotNil(source, "%s reads no parent chain batches", h.name)
-	signals, unsubscribe := h.subscribeBatchCount()
+	signals, unsubscribe := h.subscribeInbox((*arbnode.InboxTracker).SubscribeBatchCount)
 	defer unsubscribe()
 	var batchNum uint64
 	h.e.Require(h.e.await(waitSpec{
@@ -378,15 +378,69 @@ func (h *L2Handle) batchMatchesParent(source arbnode.ParentChainDataSource, seqN
 	return err == nil && have == want, err
 }
 
-// subscribeBatchCount signals each change to this node's batch count and each
-// new parent-chain head, which can bring a batch that replaces a stale one.
-// With no tracker under MEL, only the heads signal.
-func (h *L2Handle) subscribeBatchCount() ([]<-chan struct{}, func()) {
+// WaitForDelayedCount blocks until this node has read at least n delayed
+// messages, and its message n-1 is the one the parent chain's bridge holds. Only
+// a follower with no feed mines blocks for it, so wait on the sequencer to keep
+// a message unfinalized.
+func (h *L2Handle) WaitForDelayedCount(n uint64) {
+	h.e.t.Helper()
+	h.e.requireL1()
+	source := h.Consensus.GetParentChainDataSource()
+	h.e.NotNil(source, "%s reads no parent chain delayed messages", h.name)
+	signals, unsubscribe := h.subscribeInbox((*arbnode.InboxTracker).SubscribeDelayedCount)
+	defer unsubscribe()
+	h.e.Require(h.e.await(waitSpec{
+		node:    h.name,
+		desc:    fmt.Sprintf("delayed message count at least %d", n),
+		signals: signals,
+		check: func() (bool, string, error) {
+			count, err := source.GetDelayedCount()
+			if err != nil || count < n {
+				return false, fmt.Sprint(count), err
+			}
+			if n == 0 {
+				return true, "0", nil
+			}
+			matches, err := h.delayedMatchesParent(source, n-1)
+			if !matches {
+				return false, fmt.Sprintf("%d, delayed message %d not on the parent chain", count, n-1), err
+			}
+			return true, fmt.Sprint(count), nil
+		},
+		drive: h.parentDrive(),
+	}))
+}
+
+// delayedMatchesParent reports whether this node's delayed message seqNum has
+// the accumulator the parent chain's bridge holds at its head.
+func (h *L2Handle) delayedMatchesParent(source arbnode.ParentChainDataSource, seqNum uint64) (bool, error) {
+	head, err := h.parentChain().Client.BlockNumber(h.e.Ctx)
+	if err != nil {
+		return false, err
+	}
+	at := new(big.Int).SetUint64(head)
+	bridge := h.Consensus.InboxReader.DelayedBridge()
+	parentCount, err := bridge.GetMessageCount(h.e.Ctx, at)
+	if err != nil || parentCount <= seqNum {
+		return false, err
+	}
+	have, err := source.GetDelayedAcc(seqNum)
+	if err != nil {
+		return false, err
+	}
+	want, err := bridge.GetAccumulator(h.e.Ctx, seqNum, at, common.Hash{})
+	return err == nil && have == want, err
+}
+
+// subscribeInbox signals each change trackerSub reports on this node's inbox
+// tracker, and each new parent-chain head, which can bring a message that
+// replaces a stale one. With no tracker under MEL, only the heads signal.
+func (h *L2Handle) subscribeInbox(trackerSub func(*arbnode.InboxTracker) (<-chan struct{}, func())) ([]<-chan struct{}, func()) {
 	heads, unsubscribeHeads := h.parentChain().subscribeHeads(h.e.Ctx)
 	if tracker := h.Consensus.InboxTracker; tracker != nil {
-		batches, unsubscribeBatches := tracker.SubscribeBatchCount()
-		return []<-chan struct{}{heads, batches}, func() {
-			unsubscribeBatches()
+		changes, unsubscribeChanges := trackerSub(tracker)
+		return []<-chan struct{}{heads, changes}, func() {
+			unsubscribeChanges()
 			unsubscribeHeads()
 		}
 	}
