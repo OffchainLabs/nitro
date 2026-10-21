@@ -156,9 +156,6 @@ func TestPreCheckTxCalldataFloor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := arbos.L1PricingState().SetPricePerUnit(common.Big0); err != nil {
-		t.Fatal(err)
-	}
 
 	to := common.HexToAddress("0x1234")
 	data := make([]byte, 4000)
