@@ -130,19 +130,15 @@ func testRunArbOS70CalldataPriceIncrease7976And7981(env *systest.Env) {
 	env.True(!enabled, "EIP-7976 pricing enabled by default")
 
 	// The EIP-7976 pricing applies on top of the EIP-7623 floor, so enabling
-	// it first is rejected. The explicit gas limit skips estimation so the
-	// revert happens on chain.
-	noEstimateAuth := ownerAuth
-	noEstimateAuth.GasLimit = 1_000_000
-	tx, err := arbOwner.SetCalldataPriceIncrease7976And7981(&noEstimateAuth, true)
-	env.Require(err)
-	env.L2.EnsureTxFailed(tx)
+	// it first is rejected.
+	_, err = arbOwner.SetCalldataPriceIncrease7976And7981(&ownerAuth, true)
+	env.ErrorContains(err, "execution reverted", "EIP-7976 pricing enabled without EIP-7623")
 	enabled, err = arbOwnerPublic.IsCalldataPriceIncrease7976And7981Enabled(callOpts)
 	env.Require(err)
 	env.True(!enabled, "EIP-7976 pricing enabled without EIP-7623")
 
 	// The poster cost would otherwise lift every transaction above the floor.
-	tx, err = arbOwner.SetL1PricePerUnit(&ownerAuth, common.Big0)
+	tx, err := arbOwner.SetL1PricePerUnit(&ownerAuth, common.Big0)
 	env.Require(err)
 	env.L2.EnsureTxSucceeded(tx)
 	tx, err = arbOwner.SetCalldataPriceIncrease(&ownerAuth, true)
