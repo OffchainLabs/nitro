@@ -30,9 +30,11 @@ use commands::{ClassicImportCommand, UnwindCommand};
 use reth::{
     CliRunner,
     cli::{Cli, Commands},
+    prometheus_exporter::try_install_prometheus_recorder_with_builder,
 };
 use reth_chainspec::EthChainSpec;
 use reth_cli_runner::CliRunnerConfig;
+use reth_node_metrics::PrometheusBuilder;
 use reth_tasks::{RayonConfig, RuntimeConfig};
 use reth_tracing::{RethTracer, Tracer};
 use tracing::{info, warn};
@@ -57,10 +59,10 @@ fn main() {
 }
 
 fn install_metrics_recorder(window: Duration) -> eyre::Result<()> {
-    let builder = reth_node_metrics::PrometheusBuilder::new()
+    let builder = PrometheusBuilder::new()
         .set_bucket_duration(window / METRICS_SUMMARY_BUCKET_COUNT.get())?
         .set_bucket_count(METRICS_SUMMARY_BUCKET_COUNT);
-    reth::prometheus_exporter::try_install_prometheus_recorder_with_builder(builder)?;
+    try_install_prometheus_recorder_with_builder(builder)?;
     Ok(())
 }
 

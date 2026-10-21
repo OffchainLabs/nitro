@@ -7,7 +7,9 @@ use std::{
     path::PathBuf,
 };
 
+use eyre::{ensure, eyre};
 use serde::{Deserialize, Serialize};
+use tracing::{info, warn};
 
 use super::{
     RunnerConfig, Workload,
@@ -67,7 +69,7 @@ pub fn run_bench(
 ) -> eyre::Result<BenchResult> {
     let mut samples = Vec::with_capacity(config.repetitions);
     for repetition in 0..config.repetitions {
-        tracing::info!(repetition, "bench");
+        info!(repetition, "bench");
         // Fresh node per repetition: empty data dir, new process.
         let data_dir = config.work_dir.join(format!("repetition-{repetition}"));
         if data_dir.exists() {
@@ -94,7 +96,7 @@ fn sample(
     reported: &Series,
     seconds: f64,
 ) -> eyre::Result<Series> {
-    eyre::ensure!(seconds > 0.0, "run measured no wall time");
+    ensure!(seconds > 0.0, "run measured no wall time");
     let mut sample = Series::new();
     for definition in &definitions.metrics {
         match definition {
@@ -104,7 +106,7 @@ fn sample(
             MetricDefinition::Histogram { name } => {
                 let count = reported_value(reported, &format!("{name}_count"))?;
                 if count == 0.0 {
-                    tracing::warn!(metric = name, "no observations; omitted");
+                    warn!(metric = name, "no observations; omitted");
                     continue;
                 }
                 let sum = reported_value(reported, &format!("{name}_sum"))?;
@@ -124,7 +126,7 @@ fn reported_value(reported: &Series, key: &str) -> eyre::Result<f64> {
     reported
         .get(key)
         .copied()
-        .ok_or_else(|| eyre::eyre!("node did not report {key}"))
+        .ok_or_else(|| eyre!("node did not report {key}"))
 }
 
 fn aggregate(samples: &[Series]) -> BTreeMap<String, MetricStatistic> {
@@ -141,7 +143,7 @@ fn keys_present_in_every_sample(samples: &[Series]) -> impl Iterator<Item = &Str
     all_keys.into_iter().filter(move |key| {
         let everywhere = samples.iter().all(|sample| sample.contains_key(*key));
         if !everywhere {
-            tracing::warn!(metric = %key, "missing in some repetitions; omitted");
+            warn!(metric = %key, "missing in some repetitions; omitted");
         }
         everywhere
     })
