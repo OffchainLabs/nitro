@@ -102,7 +102,7 @@ func buildL2Node(t *testing.T, ctx context.Context, e *Env, overrides overrides)
 	chainConfig := chainConfigFor(spec, overrides)
 	l2Info := newL2Info(t, chainConfig, overrides.InitData)
 	overrides = e.startPreBuilds(ctx, overrides, l2Info)
-	cfg, addressFilter := configureSequencer(t, e, spec, overrides, arbnode.ConfigDefaultL2Test())
+	cfg, addressFilter := configureSequencer(t, e, spec, overrides, arbnode.ConfigDefaultL2Test(), nil)
 	h := &L2Handle{
 		ChainHandle:   ChainHandle{Info: l2Info, e: e, name: "l2"},
 		addressFilter: addressFilter,
@@ -224,11 +224,11 @@ func chainConfigFor(spec Spec, o overrides) *params.ChainConfig {
 	return chainConfig
 }
 
-// configureNode builds one node's config: defaults on base, roles, every
+// configureNode builds one node's config: defaults on base and rollup, roles, every
 // WithNodeConfig hook, the node's own Config hooks, then afterHooks, which sees their result.
-func configureNode(t *testing.T, e *Env, spec Spec, o overrides, ns nodeSpec, base *arbnode.Config, roles, afterHooks func(*NodeConfig)) *NodeConfig {
+func configureNode(t *testing.T, e *Env, spec Spec, o overrides, ns nodeSpec, base *arbnode.Config, rollup *chaininfo.RollupAddresses, roles, afterHooks func(*NodeConfig)) *NodeConfig {
 	t.Helper()
-	c := &NodeConfig{Node: cloneConfig(base), Exec: defaultExecConfig(t, spec.StateScheme), Stack: stackConfigForSpec(t, spec)}
+	c := &NodeConfig{Node: cloneConfig(base), Exec: defaultExecConfig(t, spec.StateScheme), Stack: stackConfigForSpec(t, spec), Rollup: cloneRollup(rollup)}
 	roles(c)
 	for _, f := range o.NodeConfig {
 		f(c, e)
@@ -241,11 +241,11 @@ func configureNode(t *testing.T, e *Env, spec Spec, o overrides, ns nodeSpec, ba
 }
 
 // configureSequencer builds env.L2's config with the roles spec gives it.
-func configureSequencer(t *testing.T, e *Env, spec Spec, o overrides, base *arbnode.Config) (*NodeConfig, gofakes3.Backend) {
+func configureSequencer(t *testing.T, e *Env, spec Spec, o overrides, base *arbnode.Config, rollup *chaininfo.RollupAddresses) (*NodeConfig, gofakes3.Backend) {
 	t.Helper()
 	var addressFilter gofakes3.Backend
 	var checkAddressFilter func(*gethexec.Config) error
-	cfg := configureNode(t, e, spec, o, o.Sequencer, base, func(c *NodeConfig) {
+	cfg := configureNode(t, e, spec, o, o.Sequencer, base, rollup, func(c *NodeConfig) {
 		addressFilter, checkAddressFilter = newAddressFilter(t, spec, c.Exec)
 		if spec.Validate {
 			mustEnableValidation(t, spec.validator.Unwrap(), c, spec.ChainTipRecorder, "validation requested but no wasm machines found")

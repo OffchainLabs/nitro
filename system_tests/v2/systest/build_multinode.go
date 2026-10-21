@@ -17,6 +17,7 @@ import (
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/broadcastclient"
+	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/execution_consensus"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
 	testenv "github.com/offchainlabs/nitro/util/testhelpers/env"
@@ -41,7 +42,7 @@ func buildMultiNodeStack(t *testing.T, ctx context.Context, env *Env, overrides 
 	defer rb.run()
 
 	for _, fp := range followersFor(spec, overrides.Followers) {
-		env.L2Followers = append(env.L2Followers, buildFollowerNode(t, ctx, spec, overrides, env, env.L1.Info, env.L2, fp))
+		env.L2Followers = append(env.L2Followers, buildFollowerNode(t, ctx, spec, overrides, env, env.L1.Info, env.L2, env.L1.rollup, fp))
 	}
 
 	rb.commit()
@@ -86,8 +87,9 @@ func followerName(prefix string, i int) string {
 }
 
 // buildFollowerNode spins a follower of seq that reads seq's batches from its
-// parent chain, whose accounts are parentInfo. It stakes when fp.stakes is set.
-func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides, env *Env, parentInfo *arbtest.BlockchainTestInfo, seq *L2Handle, fp followerParams) *L2Handle {
+// parent chain, whose accounts are parentInfo and whose deployed rollup is rollup.
+// The follower stakes when fp.stakes is set.
+func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides, env *Env, parentInfo *arbtest.BlockchainTestInfo, seq *L2Handle, rollup *chaininfo.RollupAddresses, fp followerParams) *L2Handle {
 	t.Helper()
 
 	if fp.external {
@@ -98,7 +100,7 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 	if fp.spec.sequences {
 		baseNodeConfig = arbnode.ConfigDefaultL1Test()
 	}
-	cfg := configureNode(t, env, spec, overrides, fp.spec, baseNodeConfig, func(c *NodeConfig) {
+	cfg := configureNode(t, env, spec, overrides, fp.spec, baseNodeConfig, rollup, func(c *NodeConfig) {
 		if fp.spec.sequences {
 			// The sequencer's batch poster already signs with the same L1 key.
 			c.Node.BatchPoster.Enable = false
@@ -138,7 +140,7 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 		boot: &nodeBoot{
 			t: t, ctx: ctx,
 			nodeCfg: cfg.Node, execCfg: cfg.Exec, stackCfg: cfg.Stack, chainCfg: seq.boot.chainCfg, arbOSInit: seq.boot.arbOSInit,
-			initData: seq.boot.initData, initMsg: seq.boot.initMsg, l1Client: seq.boot.l1Client, addresses: seq.boot.addresses,
+			initData: seq.boot.initData, initMsg: seq.boot.initMsg, l1Client: seq.boot.l1Client, addresses: cfg.Rollup,
 			validatorTxOpts: validatorTxOpts, posterTxOpts: seqTxOpts, dataSigner: dataSigner,
 			blobReader: seq.boot.blobReader, wasmRoot: seq.boot.wasmRoot, execClientOnly: fp.spec.execClientOnly,
 		},
@@ -195,7 +197,7 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 	}
 
 	chainConfig := chainConfigFor(spec, overrides)
-	cfg := configureNode(t, env, spec, overrides, nodeSpec{}, arbnode.ConfigDefaultL1NonSequencerTest(), func(*NodeConfig) {}, func(c *NodeConfig) {
+	cfg := configureNode(t, env, spec, overrides, nodeSpec{}, arbnode.ConfigDefaultL1NonSequencerTest(), env.L1.rollup, func(*NodeConfig) {}, func(c *NodeConfig) {
 		applyRPCFlag(c.Exec, c.Node, c.Stack)
 		c.Node.ExecutionRPCClient.URL = reth.httpURL
 		// The sequencer's feed carries its block hash per message; the follower's
@@ -214,7 +216,7 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 
 	fatalCh := make(chan error, 10)
 	consensusNode := newConsensusNode(t, ctx, "follower", stack, nil, consensusDB, nodeConfig, chainConfig,
-		env.L1.Client, env.L2.Consensus.DeployInfo, nil, nil, nil, fatalCh, env.L2.boot.blobReader, env.L2.boot.wasmRoot,
+		env.L1.Client, cfg.Rollup, nil, nil, nil, fatalCh, env.L2.boot.blobReader, env.L2.boot.wasmRoot,
 		newParentChain(t, ctx, env.L1.Client, nodeConfig), false)
 
 	h := &L2Handle{

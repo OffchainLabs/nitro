@@ -89,12 +89,13 @@ func buildL1L2Node(t *testing.T, ctx context.Context, e *Env, ov *overrides) fun
 
 	seqTxOpts, dataSigner := sequencerCredentials(ctx, l1.info)
 	e.L1 = l1.handle(e)
+	e.L1.rollup = addresses
 	l2Info := newL2Info(t, chainConfig, ov.InitData)
 	*ov = e.startPreBuilds(ctx, *ov, l2Info)
 	if ov.coordinator != nil {
 		ov.coordinator.writePriorities(e, coordinatorMembers(spec, *ov))
 	}
-	cfg, addressFilter := configureSequencer(t, e, spec, *ov, arbnode.ConfigDefaultL1Test())
+	cfg, addressFilter := configureSequencer(t, e, spec, *ov, arbnode.ConfigDefaultL1Test(), addresses)
 	// v1's BuildL1 sets this too. The batch poster's gas-delta probe is
 	// unreliable on Amsterdam.
 	if l1.fork >= forks.Amsterdam && cfg.Node.BatchPoster.ParentChainEip7623 == "auto" {
@@ -106,7 +107,7 @@ func buildL1L2Node(t *testing.T, ctx context.Context, e *Env, ov *overrides) fun
 		boot: &nodeBoot{
 			t: t, ctx: ctx,
 			nodeCfg: cfg.Node, execCfg: cfg.Exec, stackCfg: cfg.Stack, chainCfg: chainConfig, arbOSInit: spec.arbOSInit,
-			initData: l2Info.ArbInitData, initMsg: initMsg, l1Client: l1.client, addresses: addresses,
+			initData: l2Info.ArbInitData, initMsg: initMsg, l1Client: l1.client, addresses: cfg.Rollup,
 			posterTxOpts: seqTxOpts, dataSigner: dataSigner, blobReader: l1.blobReader, wasmRoot: wasmModuleRoot,
 		},
 	}

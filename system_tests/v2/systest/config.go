@@ -21,6 +21,7 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 
 	"github.com/offchainlabs/nitro/arbnode"
+	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/consensus"
 	"github.com/offchainlabs/nitro/execution"
 	"github.com/offchainlabs/nitro/execution/gethexec"
@@ -142,4 +143,15 @@ type NodeConfig struct {
 	Node  *arbnode.Config  // consensus
 	Exec  *gethexec.Config // execution
 	Stack *node.Config     // geth stack: data directory, DB engine, HTTP, and WS
+	// Rollup is the rollup contracts this node reads, the deployed ones by default
+	// and nil without a parent chain.
+	Rollup *chaininfo.RollupAddresses
+}
+
+func cloneRollup(r *chaininfo.RollupAddresses) *chaininfo.RollupAddresses {
+	if r == nil {
+		return nil
+	}
+	c := *r
+	return &c
 }
