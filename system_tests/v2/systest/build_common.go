@@ -259,6 +259,9 @@ func configureSequencer(t *testing.T, e *Env, spec Spec, o overrides, base *arbn
 			c.Node.Feed.Output.Port = "0"
 		}
 	}, func(c *NodeConfig) {
+		if spec.FollowerExec != "" && !c.Node.Feed.Output.Enable {
+			t.Fatal("systest: a config hook disabled the sequencer's feed, which the external follower verifies block hashes against")
+		}
 		if err := checkAddressFilter(c.Exec); err != nil {
 			t.Fatal(err)
 		}
