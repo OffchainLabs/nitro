@@ -1,13 +1,17 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use caller_env::{ExecEnv, GoRuntimeState, wasmer_traits::HasMemory, wavmio::HasInput};
+use corosensei::Yielder;
 use once_cell::unsync::Lazy;
 use rand::Rng;
 use replay_io::recv::ValidationPayload;
 use validation::ValidationInput;
 use wasmer::Memory;
 
-use crate::{Escape, platform};
+use crate::{
+    Escape, platform,
+    yielder::{MainYieldMessage, SendYielder},
+};
 
 /// Data attached to the wasmer `FunctionEnv`, shared by all host functions.
 pub struct HostEnv {
@@ -15,16 +19,10 @@ pub struct HostEnv {
     memory: Option<Memory>,
     pub go_state: GoRuntimeState,
     input: Lazy<ValidationInput>,
-}
-
-impl Default for HostEnv {
-    fn default() -> Self {
-        Self {
-            memory: None,
-            go_state: GoRuntimeState::default(),
-            input: Lazy::new(read_input),
-        }
-    }
+    /// Suspends replay's coroutine back to the event loop. Unused until the stylus hostios
+    /// arrive (NIT-6138): nothing yields yet.
+    #[allow(dead_code)]
+    yielder: SendYielder<(), MainYieldMessage>,
 }
 
 fn read_input() -> ValidationInput {
@@ -37,6 +35,15 @@ fn read_input() -> ValidationInput {
 }
 
 impl HostEnv {
+    pub fn new(yielder: &Yielder<(), MainYieldMessage>) -> Self {
+        Self {
+            memory: None,
+            go_state: GoRuntimeState::default(),
+            input: Lazy::new(read_input),
+            yielder: SendYielder::new(yielder),
+        }
+    }
+
     pub(crate) fn set_memory(&mut self, memory: Memory) {
         assert!(self.memory.is_none());
         self.memory = Some(memory);
