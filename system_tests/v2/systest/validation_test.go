@@ -7,6 +7,7 @@ import (
 	"context"
 	"math/big"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -392,6 +393,34 @@ func TestStakingValidationTopology(t *testing.T) {
 	}
 	if hooks := expandedHooks(t, b); len(hooks) != 2 {
 		t.Fatalf("postHooks with WithValidation = %d, want 2 (validateToHead, verifyStaked)", len(hooks))
+	}
+}
+
+func TestHarnessChecksRunBeforeTheTestsOwn(t *testing.T) {
+	own := func(*Env) error { return nil }
+	b := newBuilder()
+	WithPostHook(own)(b)
+	WithStakingValidation()(b)
+	var got []uintptr
+	for _, h := range expandMatrix(b, scheduleParams{})[0].PostHooks {
+		got = append(got, reflect.ValueOf(h).Pointer())
+	}
+	want := []uintptr{reflect.ValueOf(validateToHead).Pointer(), reflect.ValueOf(verifyStaked).Pointer(), reflect.ValueOf(own).Pointer()}
+	if !slices.Equal(got, want) {
+		t.Fatalf("post-hooks = %v, want validateToHead, verifyStaked, then the test's own %v", got, want)
+	}
+
+	b = newBuilder()
+	WithL1()(b)
+	WithPostHook(own)(b)
+	applyFollowerExec(b, scheduleParams{FollowerExec: "arb-reth"})
+	got = nil
+	for _, h := range expandMatrix(b, scheduleParams{})[0].PostHooks {
+		got = append(got, reflect.ValueOf(h).Pointer())
+	}
+	want = []uintptr{reflect.ValueOf((*Env).waitFollowersSynced).Pointer(), reflect.ValueOf(own).Pointer()}
+	if !slices.Equal(got, want) {
+		t.Fatalf("post-hooks = %v, want waitFollowersSynced, then the test's own %v", got, want)
 	}
 }
 

@@ -70,7 +70,7 @@ func TestApplyFollowerExec(t *testing.T) {
 	t.Run("no params value is a no-op", func(t *testing.T) {
 		b := newBuilder()
 		applyFollowerExec(b, scheduleParams{})
-		if b.followerExec != "" || len(b.postHooks) != 0 || b.topology() != TopologyL2Only {
+		if b.followerExec != "" || len(b.harnessChecks()) != 0 || b.topology() != TopologyL2Only {
 			t.Fatalf("builder mutated without params value: %+v", b)
 		}
 	})
@@ -89,8 +89,8 @@ func TestApplyFollowerExec(t *testing.T) {
 				if b.topology() != TopologyMultiNode {
 					t.Fatalf("topology = %v, want TopologyMultiNode", b.topology())
 				}
-				if len(b.postHooks) != 1 {
-					t.Fatalf("postHooks = %d, want 1 (waitFollowersSynced)", len(b.postHooks))
+				if checks := b.harnessChecks(); len(checks) != 1 {
+					t.Fatalf("harnessChecks = %d, want 1 (waitFollowersSynced)", len(checks))
 				}
 			})
 		}
@@ -98,9 +98,9 @@ func TestApplyFollowerExec(t *testing.T) {
 	t.Run("ineligible test runs unchanged", func(t *testing.T) {
 		b := newBuilder()
 		WithStakingValidation()(b)
-		hooks := len(b.postHooks)
+		checks := len(b.harnessChecks())
 		applyFollowerExec(b, scheduleParams{FollowerExec: "arb-reth"})
-		if b.followerExec != "" || len(b.postHooks) != hooks || b.topology() != TopologyStakingValidation {
+		if b.followerExec != "" || len(b.harnessChecks()) != checks || b.topology() != TopologyStakingValidation {
 			t.Fatalf("ineligible builder mutated: %+v", b)
 		}
 	})

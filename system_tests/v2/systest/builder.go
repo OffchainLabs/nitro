@@ -188,6 +188,21 @@ func (b *builder) validates() bool {
 	return b.sequencer.validates || slices.ContainsFunc(b.followers, func(f nodeSpec) bool { return f.validates })
 }
 
+// harnessChecks returns the checks the test's nodes imply, in the order they run.
+func (b *builder) harnessChecks() []Hook {
+	var checks []Hook
+	if b.validates() {
+		checks = append(checks, validateToHead)
+	}
+	if b.staking {
+		checks = append(checks, verifyStaked)
+	}
+	if b.followerExec != "" {
+		checks = append(checks, (*Env).waitFollowersSynced)
+	}
+	return checks
+}
+
 func (b *builder) resolvedValidator() containers.Option[ValidatorKind] {
 	if !b.validates() {
 		return containers.None[ValidatorKind]()

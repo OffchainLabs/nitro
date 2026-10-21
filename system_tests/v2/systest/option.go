@@ -355,7 +355,7 @@ func WithAddressFilter() TestOption {
 
 // WithPostHook appends a hook run after the scenario completes without a fatal
 // assertion. Hook errors fail the test via t.Errorf so all hooks attempt before exit.
-// A validating test runs validateToHead before every WithPostHook hook.
+// The harness's own checks, such as validateToHead, run before every WithPostHook hook.
 func WithPostHook(h Hook) TestOption {
 	return func(b *builder) { b.postHooks = append(b.postHooks, h) }
 }
@@ -596,7 +596,6 @@ func WithStakingValidation() TestOption {
 		}
 		b.staking = true
 		b.followers = append(b.followers, nodeSpec{validates: true})
-		b.postHooks = append(b.postHooks, verifyStaked)
 	}
 }
 
