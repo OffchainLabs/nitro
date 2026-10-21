@@ -241,7 +241,7 @@ func TestValidatorStampsSpec(t *testing.T) {
 		"staker":    {WithStakingValidation()},
 	} {
 		b := newBuilder()
-		WithValidator(ValidatorArbitrator)(b)
+		WithValidatorKind(ValidatorArbitrator)(b)
 		for _, o := range opts {
 			o(b)
 		}
@@ -256,7 +256,7 @@ func TestValidatorStampsSpec(t *testing.T) {
 	if got := jit.freeze("").validator; got.IsNone() || got.Unwrap() != ValidatorJIT {
 		t.Errorf("default validator = %v, want jit", got)
 	}
-	WithValidator(ValidatorJIT)(jit)
+	WithValidatorKind(ValidatorJIT)(jit)
 	if got := jit.freeze("").validator; got.IsNone() || got.Unwrap() != ValidatorJIT {
 		t.Errorf("pinned validator = %v, want jit", got)
 	}
@@ -266,24 +266,24 @@ func TestValidatorStampsSpec(t *testing.T) {
 }
 
 func TestValidatorOptionPanics(t *testing.T) {
-	mustPanic(t, "WithValidator invalid kind", func() {
-		WithValidator("bogus")(newBuilder())
+	mustPanic(t, "WithValidatorKind invalid kind", func() {
+		WithValidatorKind("bogus")(newBuilder())
 	})
-	mustPanic(t, "WithValidator applied twice", func() {
+	mustPanic(t, "WithValidatorKind applied twice", func() {
 		b := newBuilder()
-		WithValidator(ValidatorJIT)(b)
-		WithValidator(ValidatorArbitrator)(b)
+		WithValidatorKind(ValidatorJIT)(b)
+		WithValidatorKind(ValidatorArbitrator)(b)
 	})
-	mustPanic(t, "WithValidator requires a validating node", func() {
+	mustPanic(t, "WithValidatorKind requires a validating node", func() {
 		b := newBuilder()
 		WithMultiNode()(b)
-		WithValidator(ValidatorArbitrator)(b)
+		WithValidatorKind(ValidatorArbitrator)(b)
 		b.validate()
 	})
-	mustPanic(t, "MatrixValidator requires a validating node", func() {
+	mustPanic(t, "MatrixValidatorKind requires a validating node", func() {
 		b := newBuilder()
 		WithL1()(b)
-		MatrixValidator(ValidatorJIT, ValidatorArbitrator)(b)
+		MatrixValidatorKind(ValidatorJIT, ValidatorArbitrator)(b)
 		b.validate()
 	})
 }

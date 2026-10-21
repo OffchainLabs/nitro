@@ -8,7 +8,7 @@
 
 use alloy_consensus::Header;
 use alloy_primitives::{Address, B256, U256, keccak256};
-use alloy_trie::{EMPTY_ROOT_HASH, TrieAccount};
+use alloy_trie::TrieAccount;
 
 use crate::{
     PreimageType,
@@ -109,16 +109,6 @@ pub(crate) fn trie_account_of<R: PreimageResolver>(
         })
     })
     .transpose()
-}
-
-/// `account`'s storage root under `state_root`; the empty root if absent.
-pub(crate) fn storage_root_of<R: PreimageResolver>(
-    resolver: &R,
-    state_root: B256,
-    account: Address,
-) -> Result<B256, StorageReadError> {
-    Ok(trie_account_of(resolver, state_root, account)?
-        .map_or(EMPTY_ROOT_HASH, |account| account.storage_root))
 }
 
 /// The word at `slot` under `storage_root`; zero if proven absent.
