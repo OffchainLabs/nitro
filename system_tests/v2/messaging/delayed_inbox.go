@@ -21,7 +21,7 @@ var delayedInboxTests = []systest.Scenario{
 	systest.Test(testRunDelayInboxBatch, systest.WithL1()),
 	systest.Test(testRunDelayedMessagesSequencedInOrder, systest.WithL1(),
 		systest.WithNodeConfigOverride(func(c *arbnode.Config) { c.DelayedSequencer.FinalizeDistance = 1 })),
-	systest.Test(testRunDepositETH, systest.WithL1(), systest.WithPostHook(checkBlocksByNumber)),
+	systest.Test(testRunDepositETH, systest.WithL1(), systest.WithCheck(checkBlocksByNumber)),
 }
 
 func testRunDelayInboxSimple(env *systest.Env) {
