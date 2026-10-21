@@ -208,7 +208,11 @@ func (e *Env) Logf(format string, args ...any) {
 // new L1 blocks, because the dev L1 mines only on demand and WaitFor times out.
 func (e *Env) WaitFor(desc string, fn func() bool) {
 	e.t.Helper()
-	e.Require(waitFor(e.Ctx, desc, fn))
+	e.Require(e.await(waitSpec{
+		desc:   desc,
+		check:  func() (bool, string, error) { return fn(), "", nil },
+		hintL1: true,
+	}))
 }
 
 // Never fails the scenario if cond turns true within d, checking it as WaitFor does
@@ -240,24 +244,31 @@ func (e *Env) TempDir() string {
 const l1BlocksPerPoll = 5
 
 // WaitForL1State polls fn until it reports true, mining parent-chain blocks
-// each iteration so the condition can be reached at all. Fails the test on
-// timeout, or if the scenario has no parent chain.
+// each iteration so the condition can be reached at all. It re-checks on each
+// new parent-chain head. Fails the test at Ctx's end, or if the scenario has no
+// parent chain.
 func (e *Env) WaitForL1State(desc string, fn func() bool) {
 	e.t.Helper()
 	e.requireL1()
-	ctx, cancel := context.WithTimeout(e.Ctx, validationBackstop)
-	defer cancel()
-	e.Require(defaultBackoff.until(ctx, func() (bool, error) {
-		if fn() {
-			return true, nil
-		}
-		for range l1BlocksPerPoll {
-			if err := e.advanceL1ForPoll(ctx); err != nil {
-				return false, err
+	// A condition that already holds needs no head subscription.
+	if fn() {
+		return
+	}
+	heads, unsubscribe := e.L1.subscribeHeads(e.Ctx)
+	defer unsubscribe()
+	e.Require(e.await(waitSpec{
+		desc:    desc,
+		signals: []<-chan struct{}{heads},
+		check:   func() (bool, string, error) { return fn(), "", nil },
+		drive: func(ctx context.Context) error {
+			for range l1BlocksPerPoll {
+				if err := e.L1.commitEmptyBlock(ctx); err != nil {
+					return err
+				}
 			}
-		}
-		return false, nil
-	}), "waiting for %s", desc)
+			return nil
+		},
+	}))
 }
 
 // Follower returns the first follower handle.
@@ -350,8 +361,8 @@ func (e *Env) waitFollowersSynced() error {
 			}
 			// The follower has no sequencer feed: it syncs from the L1 inbox,
 			// and the simulated L1 only mines on demand.
-			if err := e.advanceL1ForPoll(e.Ctx); err != nil {
-				sendErr = err
+			if err := e.L1.commitEmptyBlock(e.Ctx); err != nil && e.Ctx.Err() == nil {
+				sendErr = fmt.Errorf("advance L1: %w", err)
 				return true
 			}
 			return false

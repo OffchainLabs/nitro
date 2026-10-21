@@ -276,10 +276,14 @@ func (c *ChainHandle) RequireNoReceipt(tx *types.Transaction) {
 		return
 	}
 	var err error
-	c.e.WaitFor("tx indexing to settle", func() bool {
-		_, err = c.Client.TransactionReceipt(c.e.Ctx, tx.Hash())
-		return !IsTxIndexing(err)
-	})
+	c.e.Require(c.e.await(waitSpec{
+		node: c.name,
+		desc: "tx indexing to settle",
+		check: func() (bool, string, error) {
+			_, err = c.Client.TransactionReceipt(c.e.Ctx, tx.Hash())
+			return !IsTxIndexing(err), "", nil
+		},
+	}))
 	c.e.True(errors.Is(err, ethereum.NotFound), "%s tx %s has a receipt (err %v)", c.name, tx.Hash(), err)
 }
 
@@ -290,6 +294,17 @@ func (c *ChainHandle) AdvanceBlocks(n int) {
 		tx := c.Info.PrepareTx("Faucet", "Faucet", c.Info.TransferGas, common.Big1, nil)
 		c.Send(tx)
 	}
+}
+
+// advanceBlock mines one block via a no-op Faucet self-transfer without
+// failing the test, so polling loops keep their own error reporting.
+func (c *ChainHandle) advanceBlock(ctx context.Context) error {
+	tx := c.Info.PrepareTx("Faucet", "Faucet", c.Info.TransferGas, common.Big1, nil)
+	if err := c.Client.SendTransaction(ctx, tx); err != nil {
+		return err
+	}
+	_, err := ensureTxSucceededWithin(ctx, c.Client, tx, DefaultTxWaitTimeout)
+	return err
 }
 
 // TransferBalance sends amount from->to and waits for success.

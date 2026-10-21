@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -25,10 +24,6 @@ import (
 	"github.com/offchainlabs/nitro/validator/server_common"
 	"github.com/offchainlabs/nitro/validator/valnode"
 )
-
-// validationBackstop bounds a harness wait on validation or parent-chain state
-// when e.Ctx has no deadline.
-const validationBackstop = time.Hour
 
 // configureValidation enables block validation on a node against the shared
 // valnode. Errors if execCfg already pins a recorder, or a state scheme the
@@ -207,11 +202,9 @@ func validateToHead(e *Env) error {
 			}
 		}
 	}
-	ctx, cancel := context.WithTimeout(e.Ctx, validationBackstop)
-	defer cancel()
 	// Trailing internal-tx-only blocks are never validated on their own; wait
 	// only up to the last block carrying a scenario tx (v1 block_validator_test parity).
-	block, err := e.L2.Client.BlockByNumber(ctx, nil)
+	block, err := e.L2.Client.BlockByNumber(e.Ctx, nil)
 	if err != nil {
 		return fmt.Errorf("validation head: %w", err)
 	}
@@ -219,7 +212,7 @@ func validateToHead(e *Env) error {
 		if block.NumberU64() == 0 {
 			return fmt.Errorf("validation requested but the chain produced no messages")
 		}
-		block, err = e.L2.Client.BlockByHash(ctx, block.ParentHash())
+		block, err = e.L2.Client.BlockByHash(e.Ctx, block.ParentHash())
 		if err != nil {
 			return fmt.Errorf("validation walk-back: %w", err)
 		}
@@ -232,24 +225,18 @@ func validateToHead(e *Env) error {
 	defer unsubscribe()
 	// Every validator has to be past pos in the same round, because a reorg
 	// can drop one back below it while another is still catching up.
-	last, started := arbutil.MessageIndex(0), false
-	if werr := defaultBackoff.untilNotified(ctx, validated, func() (bool, error) {
-		lowest := lowestValidated(bvs)
-		progressed := started && lowest != last
-		last, started = lowest, true
-		if lowest > pos {
-			return true, nil
-		}
+	if err := e.await(waitSpec{
+		desc:    fmt.Sprintf("block validation past message %d", pos),
+		signals: []<-chan struct{}{validated},
+		check: func() (bool, string, error) {
+			lowest := lowestValidated(bvs)
+			return lowest > pos, fmt.Sprint(lowest), nil
+		},
 		// Followers validate only what they sync from the L1 inbox, and the
-		// simulated L1 only mines on demand. A round that moved needs no nudge.
-		if !progressed {
-			if err := e.advanceL1ForPoll(ctx); err != nil {
-				return false, err
-			}
-		}
-		return false, nil
-	}); werr != nil {
-		return fmt.Errorf("block validation stalled at %d, want %d: %w", lowestValidated(bvs), pos, werr)
+		// simulated L1 only mines on demand.
+		drive: e.L1.commitEmptyBlock,
+	}); err != nil {
+		return err
 	}
 	if e.Spec.ChainTipRecorder {
 		for _, h := range validating {
@@ -268,32 +255,16 @@ func validateToHead(e *Env) error {
 // subscribeValidatedAll merges every validator's signal into one channel, so
 // one wait can watch them all.
 func subscribeValidatedAll(bvs []*staker.BlockValidator) (<-chan struct{}, func()) {
-	merged := make(chan struct{}, 1)
-	done := make(chan struct{})
-	var forwarders sync.WaitGroup
+	signals := make([]<-chan struct{}, 0, len(bvs))
 	stops := make([]func(), 0, len(bvs))
 	for _, bv := range bvs {
 		validated, unsubscribe := bv.SubscribeValidated()
+		signals = append(signals, validated)
 		stops = append(stops, unsubscribe)
-		forwarders.Add(1)
-		go func() {
-			defer forwarders.Done()
-			for {
-				select {
-				case <-validated:
-					select {
-					case merged <- struct{}{}:
-					default:
-					}
-				case <-done:
-					return
-				}
-			}
-		}()
 	}
+	merged, stopMerge := mergeSignals(signals...)
 	return merged, func() {
-		close(done)
-		forwarders.Wait()
+		stopMerge()
 		for _, stop := range stops {
 			stop()
 		}
@@ -327,28 +298,26 @@ func verifyStaked(e *Env) error {
 	if err != nil {
 		return fmt.Errorf("NewRollupUserLogicFilterer: %w", err)
 	}
-	ctx, cancel := context.WithTimeout(e.Ctx, validationBackstop)
-	defer cancel()
-	opts := &bind.CallOpts{Context: ctx}
-	var lastStakers, lastAssertions uint64
-	if werr := defaultBackoff.until(ctx, func() (bool, error) {
-		if err := e.advanceL1ForPoll(ctx); err != nil {
-			return false, err
-		}
-		stakers, err := rollup.StakerCount(opts)
-		if err != nil {
-			return false, fmt.Errorf("StakerCount: %w", err)
-		}
-		assertions, err := assertionsBeyondGenesis(ctx, filterer, deployInfo.DeployedAt)
-		if err != nil {
-			return false, err
-		}
-		lastStakers, lastAssertions = stakers, assertions
-		return stakers >= 1 && assertions >= 1, nil
-	}); werr != nil {
-		return fmt.Errorf("waiting for a staked assertion on the rollup (stakers=%d, assertions beyond genesis=%d): %w", lastStakers, lastAssertions, werr)
-	}
-	return nil
+	opts := &bind.CallOpts{Context: e.Ctx}
+	heads, unsubscribe := e.L1.subscribeHeads(e.Ctx)
+	defer unsubscribe()
+	return e.await(waitSpec{
+		desc:    "a staked assertion on the rollup",
+		signals: []<-chan struct{}{heads},
+		check: func() (bool, string, error) {
+			stakers, err := rollup.StakerCount(opts)
+			if err != nil {
+				return false, "", fmt.Errorf("StakerCount: %w", err)
+			}
+			assertions, err := assertionsBeyondGenesis(e.Ctx, filterer, deployInfo.DeployedAt)
+			if err != nil {
+				return false, "", err
+			}
+			last := fmt.Sprintf("stakers=%d, assertions beyond genesis=%d", stakers, assertions)
+			return stakers >= 1 && assertions >= 1, last, nil
+		},
+		drive: e.L1.commitEmptyBlock,
+	})
 }
 
 // assertionsBeyondGenesis counts posted assertions, excluding the genesis assertion,
@@ -369,15 +338,6 @@ func assertionsBeyondGenesis(ctx context.Context, filterer *rollupgen.RollupUser
 		return 0, fmt.Errorf("AssertionCreated logs: %w", err)
 	}
 	return count, nil
-}
-
-// advanceL1ForPoll mines one L1 block for a poll iteration; deadline errors
-// are swallowed so the poll's own timeout message wins.
-func (e *Env) advanceL1ForPoll(ctx context.Context) error {
-	if err := e.L1.commitEmptyBlock(ctx); err != nil && ctx.Err() == nil {
-		return fmt.Errorf("advance L1: %w", err)
-	}
-	return nil
 }
 
 // hasUsefulTx reports whether the block carries any non-internal transaction.

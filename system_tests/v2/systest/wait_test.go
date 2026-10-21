@@ -6,6 +6,8 @@ package systest
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -67,5 +69,73 @@ func TestBackoffUntilNotifiedWakesOnSignal(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestAwaitDrivesOnlyWithoutProgress(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	e := &Env{t: &recordingT{}, Ctx: ctx}
+	checks, drives := 0, 0
+	err := e.await(waitSpec{
+		desc: "a value that moves for three rounds, then stalls",
+		check: func() (bool, string, error) {
+			checks++
+			return drives == 2, fmt.Sprint(min(checks, 3)), nil
+		},
+		drive: func(context.Context) error {
+			if checks < 4 {
+				t.Errorf("drove after %d checks, while the value was still moving", checks)
+			}
+			drives++
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("await: %v", err)
+	}
+}
+
+func TestAwaitFailureNamesNodeTargetAndLastValue(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	e := &Env{t: &recordingT{}, Ctx: ctx}
+	err := e.await(waitSpec{
+		node:  "follower1",
+		desc:  "batch count at least 6",
+		check: func() (bool, string, error) { return false, "4", nil },
+	})
+	want := "waiting for follower1 batch count at least 6 (last 4, after "
+	if err == nil || !strings.HasPrefix(err.Error(), want) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("got %v, want a deadline error starting %q", err, want)
+	}
+}
+
+func TestAwaitHintsAtAStillL1(t *testing.T) {
+	h := newTestL1(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	e := &Env{t: &recordingT{}, Ctx: ctx, L1: h}
+	err := e.await(waitSpec{
+		desc:   "a condition that needs parent-chain blocks",
+		check:  func() (bool, string, error) { return false, "", nil },
+		hintL1: true,
+	})
+	if err == nil || !strings.Contains(err.Error(), "use WaitForL1State") {
+		t.Fatalf("got %v, want the WaitForL1State hint", err)
+	}
+}
+
+func TestMergeSignalsForwardsEachChannel(t *testing.T) {
+	a, b := make(chan struct{}, 1), make(chan struct{}, 1)
+	merged, stop := mergeSignals(a, nil, b)
+	defer stop()
+	for _, ch := range []chan struct{}{a, b} {
+		ch <- struct{}{}
+		select {
+		case <-merged:
+		case <-time.After(10 * time.Second): //nolint:forbidigo // hang backstop
+			t.Fatal("no merged signal")
+		}
 	}
 }
