@@ -374,7 +374,7 @@ func assertionsBeyondGenesis(ctx context.Context, filterer *rollupgen.RollupUser
 // advanceL1ForPoll mines one L1 block for a poll iteration; deadline errors
 // are swallowed so the poll's own timeout message wins.
 func (e *Env) advanceL1ForPoll(ctx context.Context) error {
-	if err := e.L1.advanceBlock(ctx); err != nil && ctx.Err() == nil {
+	if err := e.L1.commitEmptyBlock(ctx); err != nil && ctx.Err() == nil {
 		return fmt.Errorf("advance L1: %w", err)
 	}
 	return nil

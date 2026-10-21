@@ -20,7 +20,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/errgroup"
 
-	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/params"
@@ -351,17 +350,15 @@ func (e *Env) waitFollowersSynced() error {
 			}
 			// The follower has no sequencer feed: it syncs from the L1 inbox,
 			// and the simulated L1 only mines on demand.
-			tx := e.L1.Info.PrepareTx("Faucet", "Faucet", e.L1.Info.TransferGas, common.Big1, nil)
-			if err := e.L1.Client.SendTransaction(e.Ctx, tx); err != nil {
+			if err := e.advanceL1ForPoll(e.Ctx); err != nil {
 				sendErr = err
 				return true
 			}
-			_, _ = ensureTxSucceededWithin(e.Ctx, e.L1.Client, tx, DefaultTxWaitTimeout)
 			return false
 		})
 		unsubscribe()
 		if sendErr != nil {
-			return fmt.Errorf("%s: advance L1: %w (at %d, want %d)", f.name, sendErr, lastGot, uint64(target))
+			return fmt.Errorf("%s: %w (at %d, want %d)", f.name, sendErr, lastGot, uint64(target))
 		}
 		if werr == nil {
 			if err := e.checkHeaderAtTarget(f, target); err != nil {
