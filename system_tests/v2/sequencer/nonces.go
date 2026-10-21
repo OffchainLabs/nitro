@@ -60,6 +60,7 @@ func testRunSequencerParallelNonces(env *systest.Env) {
 	}
 
 	addr := env.L2.Info.GetAddress("Destination")
+	// The senders run in env.Go, which nothing joins before teardown.
 	env.WaitFor("destination balance to reach 100", func() bool {
 		return env.L2.BalanceAt(addr).Cmp(big.NewInt(100)) == 0
 	})
@@ -96,6 +97,7 @@ func testRunSequencerNonceTooHighQueueFull(env *systest.Env) {
 
 	overflowed := uint64(count - queueFullCacheSize)
 	seq := env.L2.ExecNode.Sequencer
+	// This test counts its own rejections. The parked count signals nothing.
 	env.WaitFor("overflow rejections and parked transactions", func() bool {
 		return rejected.Load() == overflowed && seq.NonceFailureCount() == queueFullCacheSize
 	})

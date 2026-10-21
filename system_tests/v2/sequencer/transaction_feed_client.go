@@ -67,6 +67,7 @@ func waitForFeedClients(env *systest.Env, want int32) {
 }
 
 func waitForServerClients(env *systest.Env, server *transactionfeed.Server, want int32) {
+	// The feed server signals nothing when a client connects.
 	env.WaitFor(fmt.Sprintf("transaction feed to have %d client(s)", want), func() bool {
 		return server.ClientCount() == want
 	})
@@ -170,6 +171,7 @@ func (c *feedClient) await(txHash common.Hash, count int) []*transactionfeed.Tra
 	var msgs []*transactionfeed.TransactionFeedMessage
 	appended, unsubscribe := c.appended.Subscribe()
 	defer unsubscribe()
+	// The feed client is this test's own reader, so no named wait reads its messages.
 	c.env.WaitFor(fmt.Sprintf("%d transaction feed message(s) for tx %v", count, txHash), func() bool {
 		c.requireNoError()
 		c.mu.Lock()
@@ -195,6 +197,7 @@ func (c *feedClient) awaitPGARoundEnds(blockNumber uint64, count int) []*transac
 	var msgs []*transactionfeed.PGARoundEndMessage
 	appended, unsubscribe := c.appended.Subscribe()
 	defer unsubscribe()
+	// The feed client is this test's own reader, so no named wait reads its messages.
 	c.env.WaitFor(fmt.Sprintf("%d PGARoundEnd(s) for block %d", count, blockNumber), func() bool {
 		c.requireNoError()
 		c.mu.Lock()

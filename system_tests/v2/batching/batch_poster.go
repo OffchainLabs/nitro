@@ -84,6 +84,7 @@ func testRunBatchPosterL1SurplusMatchesBatchGas(env *systest.Env) {
 	// A header's nonce is its delayed message count, which this batch's report brings to batchNum+1.
 	var reportBlock uint64
 	next := l2Block
+	// No named wait reads a header's delayed message count yet.
 	env.WaitFor("L2 block that reads the batch posting report", func() bool {
 		latest, err := env.L2.Client.BlockNumber(env.Ctx)
 		env.Require(err)
@@ -135,6 +136,7 @@ func testRunBatchPosterPostsReportOnlyBatchAfterMaxEmptyBatchDelay(env *systest.
 	// The poster posts only once wall clock passes the timestamp plus MaxEmptyBatchDelay.
 	l1Head := time.Unix(int64(env.L1.HeaderByNumber(nil).Time), 0) // #nosec G115 -- block timestamps fit in int64
 	deadline := l1Head.Add(maxEmptyBatchDelay + reportPostSlack)
+	// The poster reads the wall clock, which no control reaches.
 	env.WaitFor("MaxEmptyBatchDelay to post a report-only batch", func() bool {
 		env.True(time.Now().Before(deadline), "no report-only batch by %v", deadline)
 		ok, err := poster.MaybePostSequencerBatch(env.Ctx)

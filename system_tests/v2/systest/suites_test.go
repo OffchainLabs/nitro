@@ -8,7 +8,12 @@ package systest_test
 
 import (
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -56,4 +61,52 @@ func TestSubpackagesAreImported(t *testing.T) {
 
 func TestCIRunsEveryScenario(t *testing.T) {
 	systest.CheckCICoverage(t, "../../../.github/workflows")
+}
+
+func TestEscapeHatchWaitsGiveAReason(t *testing.T) {
+	fset := token.NewFileSet()
+	err := filepath.WalkDir("..", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if d.Name() == "systest" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		file, err := parser.ParseFile(fset, path, nil, parser.ParseComments)
+		if err != nil {
+			return err
+		}
+		// A comment counts only on its own line, at the call's indentation, so a
+		// trailing comment on the statement above doesn't pass.
+		type lineCol struct{ line, col int }
+		commentEnds := map[lineCol]bool{}
+		for _, group := range file.Comments {
+			start, end := fset.Position(group.Pos()), fset.Position(group.End())
+			commentEnds[lineCol{end.Line, start.Column}] = true
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || (sel.Sel.Name != "WaitFor" && sel.Sel.Name != "WaitForL1State") {
+				return true
+			}
+			if pos := fset.Position(call.Pos()); !commentEnds[lineCol{pos.Line - 1, pos.Column}] {
+				t.Errorf("%s:%d: %s needs a comment on the line above saying why no named wait fits", path, pos.Line, sel.Sel.Name)
+			}
+			return true
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk the suites: %v", err)
+	}
 }

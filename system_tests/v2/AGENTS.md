@@ -25,8 +25,8 @@ Never wait with a timer or a hand-rolled retry loop. Under `system_tests/v2/`, `
 | Tx succeeded / reverted | `EnsureTxSucceeded`, `EnsureTxFailed` (30s) |
 | Receipt without checks | `WaitForTx(tx, timeout)`, returns the error |
 | Tx never included | `RequireNoReceipt` |
-| L2 state | `env.WaitFor(desc, fn)` |
-| Needs L1 blocks (confirmations, one contract's storage) | `env.WaitForL1State(desc, fn)`. It wakes on each L1 head and mines five empty L1 blocks on every backoff tick after the first. The dev L1 mines only on demand, so `env.WaitFor` times out here. |
+| State no named wait reads | `env.WaitFor(desc, fn, wake...)`, with a comment on the line above saying why. Pass a `changefeed.Feed` channel the test's own component notifies. |
+| Needs L1 blocks (confirmations, one contract's storage) | `env.WaitForL1State(desc, fn)`, with a comment as above. It wakes on each L1 head and mines five empty L1 blocks on every backoff tick after the first. The dev L1 mines only on demand, so `env.WaitFor` times out here. |
 | A node has read at least n batches, the last one matching the parent chain | `WaitForBatchCount(n)` |
 | A node has read at least n delayed messages, the last one matching the parent chain | `WaitForDelayedCount(n)` |
 | A node has stored at least n messages | `WaitForMessageCount(n)`. After a parent-chain reorg, wait on `WaitForBatchCount` first. |

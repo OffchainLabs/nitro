@@ -96,6 +96,7 @@ func init() {
 		sequencer.Pause()
 		enqueueParked(env, []*pgaBid{n2}, &wg)
 		sequencer.Activate()
+		// No named wait reads the sequencer's queue yet.
 		env.WaitFor("successor left the incoming queue", func() bool {
 			return sequencer.QueuedTxCount() == 0
 		})
