@@ -1,2 +1,2 @@
-### Internal
-- ArbOS 70: chain owners can enable EIP-7976 calldata and EIP-7981 access list pricing.
+### Fixed
+- The tx pre-checker rejects transactions below the EIP-7623 calldata floor at submission.
