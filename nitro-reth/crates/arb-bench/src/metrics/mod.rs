@@ -2,6 +2,7 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 pub mod clock;
 pub mod memory;
+pub mod node_reported;
 pub mod rolling;
 
 use rolling::WindowMetric;
