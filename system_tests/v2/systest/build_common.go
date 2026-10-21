@@ -82,7 +82,7 @@ func buildTopology(t *testing.T, ctx context.Context, e *Env, overrides override
 	case TopologyL2Only:
 		return buildL2Node(t, ctx, e, overrides)
 	case TopologyL1L2:
-		return buildL1L2Node(t, ctx, e, overrides)
+		return buildL1L2Node(t, ctx, e, &overrides)
 	case TopologyMultiNode, TopologyStakingValidation:
 		return buildMultiNodeStack(t, ctx, e, overrides)
 	default:
@@ -100,8 +100,9 @@ func buildL2Node(t *testing.T, ctx context.Context, e *Env, overrides overrides)
 	defer rb.run()
 
 	chainConfig := chainConfigFor(spec, overrides)
-	cfg, addressFilter := configureSequencer(t, e, spec, overrides, arbnode.ConfigDefaultL2Test())
 	l2Info := newL2Info(t, chainConfig, overrides.InitData)
+	overrides = e.startPreBuilds(ctx, overrides, l2Info)
+	cfg, addressFilter := configureSequencer(t, e, spec, overrides, arbnode.ConfigDefaultL2Test())
 	h := &L2Handle{
 		ChainHandle:   ChainHandle{Info: l2Info, e: e, name: "l2"},
 		addressFilter: addressFilter,

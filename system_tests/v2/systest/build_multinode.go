@@ -28,7 +28,7 @@ func buildMultiNodeStack(t *testing.T, ctx context.Context, env *Env, overrides 
 	t.Helper()
 	spec := env.Spec
 
-	seqCleanup := buildL1L2Node(t, ctx, env, overrides)
+	seqCleanup := buildL1L2Node(t, ctx, env, &overrides)
 	cleanup := func() {
 		for _, f := range slices.Backward(env.L2Followers) {
 			f.stopNode()
