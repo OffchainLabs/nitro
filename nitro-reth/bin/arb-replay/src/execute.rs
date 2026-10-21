@@ -43,9 +43,9 @@ pub struct ExecutedBlock {
 pub fn slot_reader<R: PreimageResolver>(
     db: &BlockStateDb<R>,
 ) -> impl SlotReader<Error = Infallible> + '_ {
-    move |addr: Address, slot: B256| {
+    move |address: Address, slot: B256| {
         let value = db
-            .storage_at(addr, slot)
+            .storage_at(address, slot)
             .expect("the host must serve the slots replay reads before execution");
         Ok((!value.is_zero()).then_some(value))
     }

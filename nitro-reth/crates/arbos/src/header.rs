@@ -183,24 +183,24 @@ pub trait SlotReader {
     ///
     /// `Ok(None)` is an absent slot, which in storage is the same thing as one holding zero.
     /// `Err` is a backing-store failure, and propagates so a failed read never reads as zero.
-    fn read_slot(&self, addr: Address, slot: B256) -> Result<Option<U256>, Self::Error>;
+    fn read_slot(&self, address: Address, slot: B256) -> Result<Option<U256>, Self::Error>;
 }
 
 impl<E, F: Fn(Address, B256) -> Result<Option<U256>, E>> SlotReader for F {
     type Error = E;
 
-    fn read_slot(&self, addr: Address, slot: B256) -> Result<Option<U256>, E> {
-        self(addr, slot)
+    fn read_slot(&self, address: Address, slot: B256) -> Result<Option<U256>, E> {
+        self(address, slot)
     }
 }
 
 /// Read a u64 from storage at a given slot (big-endian in last 8 bytes).
 fn read_storage_u64_be<R: SlotReader>(
     reader: &R,
-    addr: Address,
+    address: Address,
     slot: U256,
 ) -> Result<Option<u64>, R::Error> {
-    let Some(val) = reader.read_slot(addr, B256::from(slot))? else {
+    let Some(val) = reader.read_slot(address, B256::from(slot))? else {
         return Ok(None);
     };
     let bytes: [u8; 32] = val.to_be_bytes::<32>();
@@ -212,10 +212,10 @@ fn read_storage_u64_be<R: SlotReader>(
 /// Read a B256 hash from storage at a given slot.
 fn read_storage_hash<R: SlotReader>(
     reader: &R,
-    addr: Address,
+    address: Address,
     slot: U256,
 ) -> Result<Option<B256>, R::Error> {
-    let Some(val) = reader.read_slot(addr, B256::from(slot))? else {
+    let Some(val) = reader.read_slot(address, B256::from(slot))? else {
         return Ok(None);
     };
     Ok(Some(B256::from(val.to_be_bytes::<32>())))
@@ -224,7 +224,7 @@ fn read_storage_hash<R: SlotReader>(
 /// Compute the Merkle root from partials stored in state.
 fn merkle_root_from_partials<R: SlotReader>(
     reader: &R,
-    addr: Address,
+    address: Address,
     send_merkle_storage_key: &[u8],
     size: u64,
 ) -> Result<Option<B256>, R::Error> {
@@ -237,7 +237,7 @@ fn merkle_root_from_partials<R: SlotReader>(
     let num_partials = calc_num_partials(size);
     for level in 0..num_partials {
         let slot = map_slot(send_merkle_storage_key, PARTIALS_BASE_OFFSET + level);
-        let partial = read_storage_hash(reader, addr, slot)?.unwrap_or(B256::ZERO);
+        let partial = read_storage_hash(reader, address, slot)?.unwrap_or(B256::ZERO);
         if partial != B256::ZERO {
             if let Some(mut h) = hash_so_far {
                 while capacity_in_hash < capacity {
@@ -282,28 +282,28 @@ pub fn derive_arb_header_info<R: SlotReader>(
     reader: &R,
     coinbase: Address,
 ) -> Result<Option<ArbHeaderInfo>, R::Error> {
-    let addr = ARBOS_STATE_ADDRESS;
+    let address = ARBOS_STATE_ADDRESS;
 
     let version_slot = root_slot(VERSION_OFFSET);
-    let Some(arbos_version) = read_storage_u64_be(reader, addr, version_slot)? else {
+    let Some(arbos_version) = read_storage_u64_be(reader, address, version_slot)? else {
         return Ok(None);
     };
 
     let send_merkle_sub = derive_subspace_key(ROOT_STORAGE_KEY, SEND_MERKLE_SUBSPACE);
     let send_count_slot = map_slot(send_merkle_sub.as_slice(), SIZE_OFFSET);
-    let send_count = read_storage_u64_be(reader, addr, send_count_slot)?.unwrap_or(0);
+    let send_count = read_storage_u64_be(reader, address, send_count_slot)?.unwrap_or(0);
 
     let send_root =
-        merkle_root_from_partials(reader, addr, send_merkle_sub.as_slice(), send_count)?
+        merkle_root_from_partials(reader, address, send_merkle_sub.as_slice(), send_count)?
             .unwrap_or(B256::ZERO);
 
     let l1_block_num_slot = subspace_slot(BLOCKHASHES_SUBSPACE, L1_BLOCK_NUMBER_OFFSET);
-    let l1_block_number = read_storage_u64_be(reader, addr, l1_block_num_slot)?.unwrap_or(0);
+    let l1_block_number = read_storage_u64_be(reader, address, l1_block_num_slot)?.unwrap_or(0);
 
     // Tip collection is a block-level property: the flag only applies to blocks
     // produced by the batch poster, not to delayed-message blocks.
     let collect_tips_slot = root_slot(COLLECT_TIPS_OFFSET);
-    let collect_tips = read_storage_u64_be(reader, addr, collect_tips_slot)?.unwrap_or(0) != 0
+    let collect_tips = read_storage_u64_be(reader, address, collect_tips_slot)?.unwrap_or(0) != 0
         && coinbase == crate::l1_pricing::BATCH_POSTER_ADDRESS;
 
     Ok(Some(ArbHeaderInfo {

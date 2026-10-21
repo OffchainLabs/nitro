@@ -91,8 +91,8 @@ struct MockStorage {
 }
 
 impl MockStorage {
-    fn set(&self, addr: Address, slot: B256, value: U256) {
-        self.map.borrow_mut().insert((addr, slot), value);
+    fn set(&self, address: Address, slot: B256, value: U256) {
+        self.map.borrow_mut().insert((address, slot), value);
     }
 }
 
@@ -101,8 +101,8 @@ impl MockStorage {
 impl SlotReader for MockStorage {
     type Error = Infallible;
 
-    fn read_slot(&self, addr: Address, slot: B256) -> Result<Option<U256>, Infallible> {
-        Ok(self.map.borrow().get(&(addr, slot)).copied())
+    fn read_slot(&self, address: Address, slot: B256) -> Result<Option<U256>, Infallible> {
+        Ok(self.map.borrow().get(&(address, slot)).copied())
     }
 }
 
