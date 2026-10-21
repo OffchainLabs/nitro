@@ -185,6 +185,11 @@ pub(crate) fn imports(store: &mut Store, func_env: &FunctionEnv<WasmEnv>) -> was
             "resolvePreImage" => func!(wavmio::resolve_keccak_preimage::<WasmEnv>),
             "resolveTypedPreimage" => func!(wavmio::resolve_typed_preimage::<WasmEnv>),
             "validateCertificate" => func!(wavmio::validate_certificate::<WasmEnv>),
+            // The JIT reports no machine status: FINISHED and YIELDED both end the run as a success.
+            "haltAndSetStatus" => func!(|_: WasmEnvMut, status: u32| match status {
+                0 | 1 => Escape::exit(0),
+                _ => Escape::hostio(format!("invalid halt status {status}")),
+            }),
         },
     };
     let mut wasi_ns = wasi::exports(store, func_env);
