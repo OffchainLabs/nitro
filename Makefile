@@ -100,6 +100,8 @@ color_reset = "\e[0;0m"
 done = "%bdone!%b\n" $(color_pink) $(color_reset)
 
 replay_wasm=$(output_latest)/replay.wasm
+# nitro-reth's MEL replay: arb-replay built with `mel`.
+mel_replay_wasm=$(output_root)/machines/mel/replay.wasm
 
 arb_brotli_files = $(wildcard crates/brotli/src/*.* crates/brotli/src/*/*.* crates/brotli/*.toml crates/brotli/*.rs) .make/cbrotli-lib .make/cbrotli-wasm
 
@@ -283,6 +285,9 @@ build-wasm-libs: $(arbitrator_wasm_libs)
 
 .PHONY: build-wasm-bin ## Build the replay WASM binary.
 build-wasm-bin: $(replay_wasm)
+
+.PHONY: build-mel-machine ## Build nitro-reth's MEL replay wasm and its libraries.
+build-mel-machine: $(mel_replay_wasm) $(arbitrator_wasm_libs)
 
 .PHONY: build-solidity ## Build Solidity contracts.
 build-solidity: .make/solidity
@@ -492,6 +497,12 @@ $(output_root)/bin/stylus-raw-deploycode: $(DEP_PREDICATE) build-node-deps
 $(replay_wasm): $(DEP_PREDICATE) $(go_source) .make/solgen
 	mkdir -p `dirname $(replay_wasm)`
 	GOOS=wasip1 GOARCH=wasm go build -o $@ ./cmd/replay/...
+	./scripts/remove_reference_types.sh $@
+
+$(mel_replay_wasm): $(DEP_PREDICATE) $(wildcard nitro-reth/bin/arb-replay/Cargo.toml nitro-reth/bin/arb-replay/src/*.rs nitro-reth/crates/arb-wavmio/src/*.rs nitro-reth/bin/arb-replay-abi/src/*.rs)
+	mkdir -p `dirname $@`
+	cd nitro-reth && cargo build -p arb-replay --release --target wasm32-wasip1 --features mel
+	cd nitro-reth && cargo run -q -p arb-replay-abi -- $(wasm32_wasi)/arb-replay.wasm ../$@
 	./scripts/remove_reference_types.sh $@
 
 $(prover_bin): $(DEP_PREDICATE) $(rust_prover_files)
