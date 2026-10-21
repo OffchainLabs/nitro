@@ -24,10 +24,11 @@ import (
 
 // buildMultiNodeStack builds a sequencer stack plus its followers.
 // Under TopologyStakingValidation the follower also runs block validation and a staker.
-func buildMultiNodeStack(t *testing.T, ctx context.Context, spec Spec, overrides overrides) (*Env, func()) {
+func buildMultiNodeStack(t *testing.T, ctx context.Context, env *Env, overrides overrides) func() {
 	t.Helper()
+	spec := env.Spec
 
-	env, seqCleanup := buildL1L2Node(t, ctx, spec, overrides)
+	seqCleanup := buildL1L2Node(t, ctx, env, overrides)
 	cleanup := func() {
 		for _, f := range slices.Backward(env.L2Followers) {
 			f.stopNode()
@@ -44,7 +45,7 @@ func buildMultiNodeStack(t *testing.T, ctx context.Context, spec Spec, overrides
 	}
 
 	rb.commit()
-	return env, cleanup
+	return cleanup
 }
 
 // followerParams is one follower to build. Its validatorAccount and strategy
@@ -115,6 +116,9 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 			tuneBoldStakerForSimulatedL1(c.Node, spec.FastConfirm != FastConfirmOff, fp.name)
 		}
 	}, func(c *NodeConfig) {
+		if c.Exec.Sequencer.Enable && !fp.spec.sequences {
+			t.Fatalf("systest: a config hook enabled sequencing on follower %s, which forks the chain; declare it with Sequences instead", fp.name)
+		}
 		if fp.spec.validates {
 			mustCheckValidation(t, c, spec.ChainTipRecorder)
 		}

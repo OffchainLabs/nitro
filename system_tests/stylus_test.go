@@ -850,7 +850,11 @@ func testCreate(t *testing.T, jit bool, builderOpts ...func(*NodeBuilder)) {
 	create := func(createArgs []byte, correctStoreAddr common.Address) {
 		tx := l2info.PrepareTxTo("Owner", &createAddr, 1e9, startValue, createArgs)
 		receipt := ensure(tx, l2client.SendTransaction(ctx, tx))
-		storeAddr := common.BytesToAddress(receipt.Logs[0].Topics[0][:])
+		createLogs := testhelpers.LogsFrom(receipt.Logs, createAddr)
+		if len(createLogs) != 1 {
+			Fatal(t, "expected 1 log from the create program, got", len(createLogs))
+		}
+		storeAddr := common.BytesToAddress(createLogs[0].Topics[0][:])
 		if storeAddr == (common.Address{}) {
 			Fatal(t, "failed to deploy storage.wasm")
 		}

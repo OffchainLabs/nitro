@@ -86,10 +86,19 @@ func (m *MockExternalEndpoint) ReceivedCount() int {
 
 func (m *MockExternalEndpoint) AssertNoReport(t testing.TB, within time.Duration) {
 	t.Helper()
+	if err := m.NoReport(context.Background(), within); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (m *MockExternalEndpoint) NoReport(ctx context.Context, within time.Duration) error {
 	select {
 	case r := <-m.reports:
-		t.Fatalf("unexpected report: %s", r.TxHash.Hex())
+		return fmt.Errorf("unexpected report: %s", r.TxHash.Hex())
 	case <-time.After(within):
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("waiting for no report: %w", ctx.Err())
 	}
 }
 

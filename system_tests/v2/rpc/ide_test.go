@@ -25,3 +25,5 @@ func TestCapabilities(t *testing.T) { systest.RunScenarios(t, capabilitiesTests)
 func TestTracing(t *testing.T) { systest.RunScenarios(t, tracingTests) }
 
 func TestAPI(t *testing.T) { systest.RunScenarios(t, apiTests) }
+
+func TestStateOverride(t *testing.T) { systest.RunScenarios(t, stateOverrideTests) }

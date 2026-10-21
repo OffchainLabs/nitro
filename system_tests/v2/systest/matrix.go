@@ -21,7 +21,7 @@ import (
 //
 // scheduleParams matrix axes can supply variants at runtime;
 // they override a declared axis on the same key unless the test pinned the
-// axis with WithArbOS / WithStateScheme / WithDBEngine / WithValidator.
+// axis with WithArbOS / WithStateScheme / WithDBEngine / WithValidatorKind.
 // The validator axis applies only to a test that validates.
 
 // axis identifies one matrix dimension over which a test can be expanded.
