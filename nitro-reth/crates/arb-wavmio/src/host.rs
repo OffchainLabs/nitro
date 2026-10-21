@@ -13,7 +13,9 @@ use std::sync::Once;
 use alloy_primitives::{Address, B256};
 use nitro_arbutil::PreimageType;
 
-use crate::{WavmioOracle, address_from_word, target_parent_chain_block_hash_from_word};
+use crate::{
+    HaltStatus, WavmioOracle, address_from_word, target_parent_chain_block_hash_from_word,
+};
 
 // Global-state register indices, from `wavmio/higher.go`.
 const IDX_LAST_BLOCKHASH: u32 = 0; // bytes32
@@ -35,6 +37,11 @@ impl HostOracle {
         static FIRED: Once = Once::new();
         FIRED.call_once(|| unsafe { beforeFirstIO() });
         HostOracle(())
+    }
+
+    pub fn halt(self, status: HaltStatus) -> ! {
+        unsafe { haltAndSetStatus(status as u32) }
+        unreachable!("the host never returns from a halt")
     }
 }
 
@@ -117,6 +124,7 @@ unsafe extern "C" {
     fn readDelayedInboxMessage(seq_num: u64, offset: u32, out_ptr: *mut u8) -> u32;
     fn resolveTypedPreimage(ty: u32, hash_ptr: *const u8, offset: u32, out_ptr: *mut u8) -> u32;
     fn validateCertificate(ty: u32, hash_ptr: *const u8) -> u32;
+    fn haltAndSetStatus(status: u32);
 }
 
 #[allow(non_snake_case)]
