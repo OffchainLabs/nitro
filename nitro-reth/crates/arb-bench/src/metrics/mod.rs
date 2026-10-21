@@ -1,6 +1,7 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 pub mod clock;
+pub mod definitions;
 pub mod memory;
 pub mod node_reported;
 pub mod rolling;

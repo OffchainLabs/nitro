@@ -1,0 +1,22 @@
+{
+  "metrics": [
+    { "kind": "series", "name": "reth_arb_block_producer_blocks_produced_total" },
+    { "kind": "series", "name": "reth_arb_block_producer_gas_processed_total" },
+    { "kind": "series", "name": "reth_arb_block_producer_transactions_processed_total" },
+    { "kind": "series", "name": "reth_arb_block_producer_backpressure_stall_seconds_sum" },
+    { "kind": "series", "name": "reth_process_resident_memory_bytes" },
+    { "kind": "series", "name": "reth_process_cpu_seconds_total" },
+    { "kind": "histogram", "name": "reth_sync_block_validation_total_duration" },
+    { "kind": "histogram", "name": "reth_sync_execution_execution_histogram" },
+    { "kind": "histogram", "name": "reth_arb_block_producer_message_parse_duration_seconds" },
+    { "kind": "histogram", "name": "reth_arb_block_producer_preparation_duration_seconds" },
+    { "kind": "histogram", "name": "reth_arb_block_producer_sender_recovery_duration_seconds" },
+    { "kind": "histogram", "name": "reth_arb_block_producer_state_hashing_duration_seconds" },
+    { "kind": "histogram", "name": "reth_arb_block_producer_state_root_overlay_duration_seconds" },
+    { "kind": "histogram", "name": "reth_arb_block_producer_post_processing_duration_seconds" },
+    { "kind": "histogram", "name": "reth_arb_block_producer_flush_commit_duration_seconds" },
+    { "kind": "rate", "name": "bench_gas_per_second", "counter": "reth_arb_block_producer_gas_processed_total" },
+    { "kind": "rate", "name": "bench_transactions_per_second", "counter": "reth_arb_block_producer_transactions_processed_total" },
+    { "kind": "rate", "name": "bench_blocks_per_second", "counter": "reth_arb_block_producer_blocks_produced_total" }
+  ]
+}
