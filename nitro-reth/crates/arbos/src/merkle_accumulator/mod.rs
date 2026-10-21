@@ -1,11 +1,17 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+mod error;
+
 use alloy_primitives::{B256, U256, keccak256};
 use arb_storage::{Storage, StorageBackedUint64, StorageBackend, SystemStateBackend};
+pub use error::MerkleAccumulatorError;
 use revm::Database;
 
-mod error;
-pub use error::MerkleAccumulatorError;
+/// The number of leaves the accumulator holds, at its first slot.
+pub const SIZE_OFFSET: u64 = 0;
+/// Where the per-level partial hashes begin; level `n` lives at
+/// `PARTIALS_BASE_OFFSET + n`.
+pub const PARTIALS_BASE_OFFSET: u64 = 2;
 
 /// Event emitted when a Merkle tree node is updated during append.
 #[derive(Debug, Clone)]
@@ -20,12 +26,6 @@ pub struct MerkleAccumulator<'a, D> {
     backing_storage: Storage<'a, D>,
     size: StorageBackedUint64,
 }
-
-/// The number of leaves the accumulator holds, at its first slot.
-pub const SIZE_OFFSET: u64 = 0;
-/// Where the per-level partial hashes begin; level `n` lives at
-/// `PARTIALS_BASE_OFFSET + n`.
-pub const PARTIALS_BASE_OFFSET: u64 = 2;
 
 pub fn initialize_merkle_accumulator<D: Database>(_sto: &Storage<'_, D>) {
     // no-op

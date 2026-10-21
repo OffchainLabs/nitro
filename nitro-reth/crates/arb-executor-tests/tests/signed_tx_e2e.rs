@@ -8,7 +8,7 @@ use alloy_consensus::{
 };
 use alloy_evm::{EvmFactory, block::BlockExecutorFactory, eth::EthBlockExecutionCtx};
 use alloy_primitives::{Address, B256, TxKind, U256, address, keccak256};
-use arb_evm::config::ArbEvmConfig;
+use arb_evm::{TryCommitTransaction, config::ArbEvmConfig};
 use arb_primitives::ArbTransactionSigned;
 use arb_test_utils::{ArbosHarness, EmptyDb};
 use reth_chainspec::ChainSpec;
@@ -163,7 +163,7 @@ fn arb_executor_executes_signed_legacy_transfer() {
     let result = executor
         .execute_transaction_without_commit(recovered)
         .expect("tx execution");
-    let _ = executor.commit_transaction(result).expect("commit");
+    let _ = executor.try_commit_transaction(result).expect("commit");
     let _ = executor.finish().expect("finish");
 
     let recipient_balance = h

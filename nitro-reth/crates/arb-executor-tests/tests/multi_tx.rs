@@ -10,7 +10,7 @@ use alloy_evm::{
 };
 use alloy_primitives::{Address, B256, Bytes, Signature, TxKind, U256};
 use arb_alloy_consensus::tx::{ArbDepositTx, ArbSubmitRetryableTx};
-use arb_evm::config::ArbEvmConfig;
+use arb_evm::{TryCommitTransaction, config::ArbEvmConfig};
 use arb_executor_tests::helpers::{
     ExecutorScaffold, ONE_ETH, ONE_GWEI, RECIPIENT, alice, alice_key, balance_of, bob, bob_key,
     charlie, charlie_key, deploy_contract, fund_account, nonce_of, recover,
@@ -68,7 +68,7 @@ fn run_multi_tx_block(
         match executor.execute_transaction_without_commit(recovered) {
             Ok(result) => {
                 let success = result.result.result.is_success();
-                executor.commit_transaction(result).expect("commit");
+                executor.try_commit_transaction(result).expect("commit");
                 results.push(success);
             }
             Err(_) => results.push(false),
@@ -379,7 +379,7 @@ fn block_gas_budget_exhaustion_rejects_deposits_and_submit_retryables_too() {
             .execute_transaction_without_commit(recover(transfer(nonce)))
             .expect("transfer within budget must execute");
         assert!(result.result.result.is_success());
-        executor.commit_transaction(result).expect("commit");
+        executor.try_commit_transaction(result).expect("commit");
     }
     let err = executor
         .execute_transaction_without_commit(recover(transfer(2)))

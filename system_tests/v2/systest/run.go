@@ -26,7 +26,7 @@ import (
 // override is given.
 const defaultTestTimeout = 10 * time.Minute
 
-// teardownTimeout bounds node teardown with the pre-build stops after it, a
+// teardownTimeout bounds node teardown with the build-time cleanups after it, a
 // scenario's Stop, and a failed build's rollback. A hang fails its own scenario,
 // not every one still running at go test's -timeout.
 var teardownTimeout = 2 * time.Minute
@@ -197,14 +197,14 @@ func poolCapacity(base int, items []scheduledTest) int {
 	return max(base, int(maxWeight(items)))
 }
 
-// buildFunc constructs the node layout for a spec. buildNode in production; a stub
-// in unit tests so runOneWith's teardown/recover logic is exercisable without
-// spinning a real node.
-type buildFunc func(context.Context, Spec, overrides) (*Env, func())
+// buildFunc constructs the node layout for env.Spec into env and returns the
+// node cleanup. buildNode in production; a stub in unit tests so runOneWith's
+// teardown/recover logic is exercisable without spinning a real node.
+type buildFunc func(context.Context, *Env, overrides) func()
 
 func runOne(t *testing.T, item scheduledTest) {
-	runOneWith(t, item, func(ctx context.Context, spec Spec, ov overrides) (*Env, func()) {
-		return buildNode(t, ctx, spec, ov)
+	runOneWith(t, item, func(ctx context.Context, env *Env, ov overrides) func() {
+		return buildNode(t, ctx, env, ov)
 	})
 }
 
@@ -266,9 +266,9 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 	}
 
 	var (
-		env        *Env
+		env        = newEnv(t, ctx, item.Spec)
 		cleanup    = func() {}
-		preBuilds  = newPreBuildT(t, item.Spec.Name)
+		built      bool
 		scenarioOk bool
 		abandoned  bool
 	)
@@ -294,20 +294,18 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 	// (ctx live unless a failure cancelled it) -> env.Cleanup functions ->
 	// cancel/env.wait/node cleanup; node cleanup runs last so a post-hook or
 	// env.Cleanup Goexit (fatal sugar) can't skip node teardown. Only a hung
-	// env.Cleanup skips it. Pre-build servers stop after the nodes, within what
-	// is left of the node bound.
+	// env.Cleanup skips it. Build-time cleanups, such as pre-build servers' stops,
+	// run after the nodes, within what is left of the node bound.
 	defer func() {
 		defer recoverAndReport(t, "teardown for %q", item.Spec.Name)
 		cancel()
-		if env != nil {
-			waitCtx := runCtx
-			if timeout > 0 {
-				var cancelWait context.CancelFunc
-				waitCtx, cancelWait = context.WithDeadline(runCtx, stageEnd(deadline, waitStage))
-				defer cancelWait()
-			}
-			env.wait(waitCtx)
+		waitCtx := runCtx
+		if timeout > 0 {
+			var cancelWait context.CancelFunc
+			waitCtx, cancelWait = context.WithDeadline(runCtx, stageEnd(deadline, waitStage))
+			defer cancelWait()
 		}
+		env.wait(waitCtx)
 		nodesStart := time.Now()
 		nodeBound := teardownBound(deadline, nodeStage)
 		// The nodes stay up after an abandoned env.Cleanup, which may still use them.
@@ -315,21 +313,24 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 			abandoned = !stopNodes(nodeBound, cleanup)
 		}
 		// Read after cleanup, which waits for a hung Stop to give up its stopMu.
-		if env != nil && env.leakedStop() {
+		if env.leakedStop() {
 			abandoned = true
 		}
 		switch {
 		case abandoned:
 			// The stops run unwaited, because a hung teardown would otherwise keep a
 			// server's release, such as a --test_redis database, from ever running.
-			preBuilds.late.Store(true)
-			go preBuilds.runCleanups()
-		case len(item.overrides.preBuilds) == 0:
+			env.afterNodes.late.Store(true)
+			go env.afterNodes.runCleanups()
+		case !env.afterNodes.pending():
 			// Without this case, a node teardown that used the whole bound would read
-			// as a hung server stop in a run with no pre-builds.
-		case !stop(max(0, nodeBound-time.Since(nodesStart)), preBuilds.runCleanups, "its pre-build servers are leaked"):
+			// as a hung server stop in a run with nothing to stop after its nodes.
+			// Running the empty list still ends T.Context(), which a pre-build server may
+			// run on. A Cleanup registered later then runs at once.
+			env.afterNodes.runCleanups()
+		case !stop(max(0, nodeBound-time.Since(nodesStart)), env.afterNodes.runCleanups, "its build-time servers are leaked"):
 			// A hung server stop leaks only the server, so the run isn't abandoned.
-			preBuilds.late.Store(true)
+			env.afterNodes.late.Store(true)
 		}
 		if abandoned {
 			// followerExecs.mu is still held, because its Unlock was deferred first.
@@ -337,7 +338,10 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 		}
 	}()
 	defer func() {
-		if env == nil {
+		// A failed build has nothing for this stage, because its cleanups all went on
+		// afterNodes. Running the stage after a build that outlived it would report
+		// leaked nodes.
+		if !built {
 			return
 		}
 		env.stage.Store(cleanupStage)
@@ -354,11 +358,15 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 	}()
 	defer recoverAndReport(t, "scenario %q", item.Spec.Name)
 
-	env, cleanup = build(ctx, item.Spec, runPreBuilds(preBuilds, ctx, item.Spec, item.overrides))
-	// A write during post-hooks would race a scenario goroutine still reading env.Spec.
-	env.Spec = item.Spec
-	env.built = true
 	env.logs = logs
+	func() {
+		env.setBuilding(true)
+		defer env.setBuilding(false)
+		ov := runPreBuilds(env.afterNodes, ctx, item.Spec, item.overrides)
+		env.preBuilt = ov.preBuilt
+		cleanup = build(ctx, env, ov)
+		built = true
+	}()
 	item.Scenario(env)
 
 	// A scenario that ignores ctx can return "passing" after its deadline; fail
@@ -370,12 +378,10 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 	scenarioOk = true
 }
 
-// abandonTeardown marks env, which may be nil, and the external exec client as
-// left to a hung stop. The caller must hold followerExecs.mu.
+// abandonTeardown marks env and the external exec client as left to a hung
+// stop. The caller must hold followerExecs.mu.
 func abandonTeardown(env *Env, spec Spec) {
-	if env != nil {
-		env.abandon()
-	}
+	env.abandon()
 	if spec.FollowerExec != "" {
 		followerExecs.abandonedBy = spec.Name
 	}

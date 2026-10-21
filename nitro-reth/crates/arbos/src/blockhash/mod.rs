@@ -1,19 +1,19 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+mod error;
+
 use alloy_primitives::{B256, keccak256};
 use arb_storage::{Storage, StorageBackedUint64, StorageBackend, SystemStateBackend};
+pub use error::BlockhashesError;
 use revm::Database;
 
-mod error;
-pub use error::BlockhashesError;
+/// The L1 block number this subspace tracks, at its first slot.
+pub const L1_BLOCK_NUMBER_OFFSET: u64 = 0;
 
 pub struct Blockhashes<'a, D> {
     backing_storage: Storage<'a, D>,
     l1_block_number: StorageBackedUint64,
 }
-
-/// The L1 block number this subspace tracks, at its first slot.
-pub const L1_BLOCK_NUMBER_OFFSET: u64 = 0;
 
 pub fn initialize_blockhashes<D: Database>(_backing_storage: &Storage<'_, D>) {
     // no-op: next_block_number is already zero
