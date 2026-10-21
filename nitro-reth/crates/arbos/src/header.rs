@@ -182,15 +182,15 @@ pub trait SlotReader {
     /// Reads one storage slot of an account.
     ///
     /// `Ok(None)` is an absent slot, which in storage is the same thing as one holding zero.
-    /// `Err` is a backing-store failure
-    fn read_slot(&self, address: Address, slot: B256) -> Result<Option<U256>, Self::Error>;
+    /// `Err` is a backing-store failure, and propagates so a failed read never reads as zero.
+    fn read_slot(&self, addr: Address, slot: B256) -> Result<Option<U256>, Self::Error>;
 }
 
 impl<E, F: Fn(Address, B256) -> Result<Option<U256>, E>> SlotReader for F {
     type Error = E;
 
-    fn read_slot(&self, address: Address, slot: B256) -> Result<Option<U256>, E> {
-        self(address, slot)
+    fn read_slot(&self, addr: Address, slot: B256) -> Result<Option<U256>, E> {
+        self(addr, slot)
     }
 }
 

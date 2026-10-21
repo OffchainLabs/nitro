@@ -96,8 +96,8 @@ impl MockStorage {
     }
 }
 
-/// Implemented directly rather than through a closure, so the readers are exercised
-/// against both routes into [`SlotReader`] — `failing` below is still a closure.
+// Implemented directly rather than through a closure, so the readers are exercised
+// against both routes into SlotReader — `failing` below is still a closure.
 impl SlotReader for MockStorage {
     type Error = Infallible;
 

@@ -39,7 +39,7 @@ pub struct ExecutedBlock {
     pub send_root: B256,
 }
 
-/// A reader over `db` for the `Fn` the `arbos::header` slot readers want.
+/// A [`SlotReader`] over `db`, for the readers in `arbos::header`.
 pub fn slot_reader<R: PreimageResolver>(
     db: &BlockStateDb<R>,
 ) -> impl SlotReader<Error = Infallible> + '_ {
@@ -184,9 +184,9 @@ fn arb_header_info<R: PreimageResolver>(
     bundle: &BundleState,
     coinbase: Address,
 ) -> Option<ArbHeaderInfo> {
-    let read_slot = slot_over_bundle(bundle, slot_reader(db));
+    let reader = slot_over_bundle(bundle, slot_reader(db));
 
-    derive_arb_header_info(&read_slot, coinbase).expect("infallible reads")
+    derive_arb_header_info(&reader, coinbase).expect("infallible reads")
 }
 
 #[cfg(test)]
@@ -235,10 +235,10 @@ mod tests {
             oracle.last_block_hash(),
         )
         .expect("open the parent");
-        let read = slot_reader(&db);
+        let reader = slot_reader(&db);
 
         assert_eq!(
-            read_chain_id(&read).expect("infallible reads"),
+            read_chain_id(&reader).expect("infallible reads"),
             Some(CHAIN_ID),
             "a slot ArbOS wrote must still read back"
         );
@@ -246,7 +246,8 @@ mod tests {
         // The sender is in the trie because it holds a balance, but it is an EOA with no
         // storage, so every slot on it is unwritten.
         assert_eq!(
-            read.read_slot(chain.transfer.sender, B256::from(U256::from(u64::MAX)))
+            reader
+                .read_slot(chain.transfer.sender, B256::from(U256::from(u64::MAX)))
                 .expect("infallible reads"),
             None,
             "an unset slot must read as absent, or the arbos::header fallbacks never fire"
