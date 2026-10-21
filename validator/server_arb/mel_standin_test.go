@@ -4,15 +4,24 @@
 package server_arb
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"maps"
+	"math/big"
 	"os"
 	"path"
 	"runtime"
+	"slices"
 	"testing"
 
+	"github.com/holiman/uint256"
+
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/rlp"
+	"github.com/ethereum/go-ethereum/trie"
 
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/daprovider"
@@ -42,14 +51,20 @@ func TestMelStandInReplaysTheCommittedEndState(t *testing.T) {
 		Batch:      0x7373,
 		PosInBatch: 0x74,
 	}
-	targetBlockHash := common.HexToHash("0x7070707070707070707070707070707070707070707070707070707070707070")
 	// Replay traps on an unset or zero config address, and the validator's own entries still carry zero.
 	melConfig := common.HexToAddress("0xcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcf")
+	// The Go recorder does not record this target state yet.
+	targetBlockHash, targetState := melTargetBlock(t, melConfig, end.Batch)
 	// What the recorder sets on the validation input: the target block hash with the end
 	// state injected, and the preimages.
-	withEndState := targetBlockHash
-	preimages := daprovider.PreimagesMap{}
-	melstandin.InjectEndState(&withEndState, preimages, end)
+	served := func(target common.Hash, end validator.GoGlobalState) (common.Hash, map[common.Hash][]byte) {
+		withEndState := target
+		preimages := daprovider.PreimagesMap{}
+		melstandin.InjectEndState(&withEndState, preimages, end)
+		maps.Copy(preimages[arbutil.Keccak256PreimageType], targetState)
+		return withEndState, preimages[arbutil.Keccak256PreimageType]
+	}
+	withEndState, preimages := served(targetBlockHash, end)
 
 	type input func(*ArbitratorMachine) error
 	target := func(hash common.Hash) input {
@@ -80,14 +95,22 @@ func TestMelStandInReplaysTheCommittedEndState(t *testing.T) {
 		}
 	}
 
-	machine := load(preimages[arbutil.Keccak256PreimageType], target(withEndState), config(melConfig))
-	run(machine)
-	if machine.IsErrored() {
-		t.Fatal("machine errored on the injected end state")
+	runTo := func(name string, target common.Hash, end validator.GoGlobalState, status validator.MachineStatus, want validator.GoGlobalState) {
+		withEndState, preimages := served(target, end)
+		machine := load(preimages, config(melConfig), func(m *ArbitratorMachine) error { return m.SetTargetParentChainBlockHash(withEndState) })
+		run(machine)
+		if got := validator.MachineStatus(machine.Status()); got != status {
+			t.Fatalf("%s: machine status %v, want %v", name, got, status)
+		}
+		if got := machine.GetGlobalState(); got != want {
+			t.Fatalf("%s: end global state %v, want %v", name, got, want)
+		}
 	}
-	if got := machine.GetGlobalState(); got != end {
-		t.Fatalf("end global state %v, want %v", got, end)
-	}
+	runTo("short of the batch count", targetBlockHash, end, validator.MachineStatusYielded, end)
+	atCount := validator.GoGlobalState{BlockHash: end.BlockHash, SendRoot: end.SendRoot, Batch: end.Batch}
+	runTo("at the batch count", targetBlockHash, atCount, validator.MachineStatusFinished, atCount)
+	genesis := crypto.Keccak256Hash([]byte("genesis"))
+	runTo("genesis", genesis, end, validator.MachineStatusFinished, validator.GoGlobalState{})
 
 	// A preimage of the wrong shape, a 79-byte end global state under its own
 	// hash: the guest must trap on it before writing anything.
@@ -114,7 +137,7 @@ func TestMelStandInReplaysTheCommittedEndState(t *testing.T) {
 		{"zero MEL config address", []input{target(withEndState), config(common.Address{})}},
 		{"absent target parent-chain block hash", []input{config(melConfig)}},
 	} {
-		unset := load(preimages[arbutil.Keccak256PreimageType], tc.inputs...)
+		unset := load(preimages, tc.inputs...)
 		run(unset)
 		if !unset.IsErrored() {
 			t.Fatalf("%s: validated", tc.name)
@@ -123,4 +146,43 @@ func TestMelStandInReplaysTheCommittedEndState(t *testing.T) {
 			t.Fatalf("%s: wrote %v", tc.name, got)
 		}
 	}
+}
+
+func melTargetBlock(t *testing.T, config common.Address, batchCount uint64) (common.Hash, map[common.Hash][]byte) {
+	t.Helper()
+	preimages := map[common.Hash][]byte{}
+	build := func(leaves map[common.Hash][]byte) common.Hash {
+		st := trie.NewStackTrie(func(_ []byte, hash common.Hash, blob []byte) {
+			preimages[hash] = common.CopyBytes(blob)
+		})
+		for _, key := range slices.SortedFunc(maps.Keys(leaves), func(a, b common.Hash) int { return bytes.Compare(a[:], b[:]) }) {
+			testhelpers.RequireImpl(t, st.Update(key[:], leaves[key]))
+		}
+		return st.Hash()
+	}
+	storage := func(slot uint64, value common.Hash) map[common.Hash][]byte {
+		encoded, err := rlp.EncodeToBytes(common.TrimLeftZeroes(value[:]))
+		testhelpers.RequireImpl(t, err)
+		return map[common.Hash][]byte{crypto.Keccak256Hash(common.BigToHash(new(big.Int).SetUint64(slot)).Bytes()): encoded}
+	}
+	account := func(root common.Hash, code []byte) []byte {
+		encoded, err := rlp.EncodeToBytes(&types.StateAccount{Nonce: 1, Balance: uint256.NewInt(0), Root: root, CodeHash: crypto.Keccak256(code)})
+		testhelpers.RequireImpl(t, err)
+		return encoded
+	}
+
+	bridge := common.HexToAddress("0xb0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0")
+	// MelConfig slot 1 is the Bridge; Bridge slot 7 is sequencerInboxAccs.length.
+	configRoot := build(storage(1, common.BytesToHash(bridge.Bytes())))
+	bridgeRoot := build(storage(7, common.BigToHash(new(big.Int).SetUint64(batchCount))))
+	stateRoot := build(map[common.Hash][]byte{
+		crypto.Keccak256Hash(config.Bytes()): account(configRoot, nil),
+		crypto.Keccak256Hash(bridge.Bytes()): account(bridgeRoot, []byte("bridge code")),
+	})
+
+	header := &types.Header{Number: big.NewInt(42), Root: stateRoot, Difficulty: big.NewInt(0)}
+	encoded, err := rlp.EncodeToBytes(header)
+	testhelpers.RequireImpl(t, err)
+	preimages[header.Hash()] = encoded
+	return header.Hash(), preimages
 }

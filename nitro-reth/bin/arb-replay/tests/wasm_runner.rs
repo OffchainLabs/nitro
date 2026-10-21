@@ -513,6 +513,7 @@ struct WavmioState {
     hook_fires: u32,
     hook_fired_first: bool,
     parent_chain_reads: u32,
+    halts: Vec<u32>,
 }
 
 /// The chain every classic run is served, built once for the whole binary.
@@ -723,6 +724,11 @@ fn build_imports(store: &mut Store, func_env: &FunctionEnv<RunnerEnv>) -> Import
             "getTargetParentChainBlockHash" => func!(serve_target_parent_chain_block_hash),
             "getMelConfigAddress" => func!(serve_mel_config_address),
             "resolveTypedPreimage" => func!(serve_preimage),
+            // Only the MEL build links this import.
+            "haltAndSetStatus" => func!(|mut ctx: FunctionEnvMut<RunnerEnv>, status: u32| {
+                ctx.data_mut().wavmio.halts.push(status);
+                Err::<(), _>(RuntimeError::new(format!("halted with status {status}")))
+            }),
         },
     };
     let mut wasi_ns = wasi::exports(store, func_env);

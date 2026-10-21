@@ -18,8 +18,13 @@
 
 use core::fmt;
 
-use alloy_primitives::B256;
-use arb_wavmio::{PreimageType, WavmioOracle};
+use alloy_primitives::{Address, B256};
+use arb_chain_state::PreimageResolver;
+use arb_wavmio::{HaltStatus, PreimageType, WavmioOracle};
+
+use crate::assertion_end::{
+    GENESIS_TARGET_PARENT_CHAIN_BLOCK_HASH, batch_count_at_target, reached_batch_count,
+};
 
 pub const STANDIN_PAYLOAD_LEN: usize = 64;
 pub const END_GLOBAL_STATE_LEN: usize = 80;
@@ -95,11 +100,43 @@ impl fmt::Display for EndGlobalState {
     }
 }
 
-/// Unwraps `standin_payload_hash`, the target parent-chain block hash the host served,
-/// into the real one and the end global state, and writes the four registers. A
-/// preimage of the wrong length panics, which traps the machine.
-pub fn jump_to_recorded_end_state<O: WavmioOracle>(
+/// A malformed preimage or an unreadable target state panics, which traps the machine.
+pub fn run<O: WavmioOracle, R: PreimageResolver>(
     oracle: &mut O,
+    resolver: R,
+    standin_payload_hash: B256,
+    config: Address,
+) -> HaltStatus {
+    let (target, end) = read_recorded_end_state(oracle, standin_payload_hash);
+    if target == GENESIS_TARGET_PARENT_CHAIN_BLOCK_HASH {
+        println!("arb-replay mel halt: genesis, finished");
+        return HaltStatus::Finished;
+    }
+    let batch_count = batch_count_at_target(resolver, target, config)
+        .unwrap_or_else(|err| panic!("batch count at target {target}: {err}"));
+    let (batch, pos_in_batch) = (oracle.inbox_position(), oracle.position_within_message());
+    if reached_batch_count(batch, pos_in_batch, batch_count) {
+        println!("arb-replay mel halt: started at batch count {batch_count}, finished");
+        return HaltStatus::Finished;
+    }
+
+    // Provisional (NIT-5968): one jump stands in for any number of blocks.
+    oracle.set_last_block_hash(end.block_hash);
+    oracle.set_send_root(end.send_root);
+    oracle.set_inbox_position(end.batch);
+    oracle.set_position_within_message(end.pos_in_batch);
+    println!("arb-replay mel exit-early: ok (target block {target}, {end})");
+
+    let halt = match reached_batch_count(end.batch, end.pos_in_batch, batch_count) {
+        true => HaltStatus::Finished,
+        false => HaltStatus::Yielded,
+    };
+    println!("arb-replay mel halt: batch count {batch_count}, {halt:?}");
+    halt
+}
+
+fn read_recorded_end_state<O: WavmioOracle>(
+    oracle: &O,
     standin_payload_hash: B256,
 ) -> (B256, EndGlobalState) {
     let payload = resolve_exact(
@@ -116,20 +153,11 @@ pub fn jump_to_recorded_end_state<O: WavmioOracle>(
         "end global state",
     );
     let end = EndGlobalState::from_bytes(&end).expect("length checked above");
-
-    oracle.set_last_block_hash(end.block_hash);
-    oracle.set_send_root(end.send_root);
-    oracle.set_inbox_position(end.batch);
-    oracle.set_position_within_message(end.pos_in_batch);
-    println!(
-        "arb-replay mel exit-early: ok (target block {}, {end})",
-        payload.target_parent_chain_block_hash
-    );
     (payload.target_parent_chain_block_hash, end)
 }
 
 /// The keccak preimage of `hash`, which must be `len` bytes.
-fn resolve_exact<O: WavmioOracle>(oracle: &mut O, hash: B256, len: usize, what: &str) -> Vec<u8> {
+fn resolve_exact<O: WavmioOracle>(oracle: &O, hash: B256, len: usize, what: &str) -> Vec<u8> {
     let bytes = oracle.resolve_typed_preimage(PreimageType::Keccak256, hash);
     assert_eq!(bytes.len(), len, "{what} preimage has the wrong length");
     bytes
@@ -140,12 +168,12 @@ mod tests {
     use std::{cell::RefCell, collections::HashMap};
 
     use alloy_primitives::{Address, B256, b256, keccak256};
-    use arb_wavmio::{PreimageType, WavmioOracle};
+    use arb_chain_state::Preimages;
+    use arb_wavmio::{HaltStatus, PreimageType, WavmioOracle};
+    use mel_chain_storage::test_utils::{MEL_CONFIG, record_batch_count};
 
-    use super::{
-        END_GLOBAL_STATE_LEN, EndGlobalState, STANDIN_PAYLOAD_LEN, StandinPayload,
-        jump_to_recorded_end_state,
-    };
+    use super::{END_GLOBAL_STATE_LEN, EndGlobalState, STANDIN_PAYLOAD_LEN, StandinPayload, run};
+    use crate::assertion_end::GENESIS_TARGET_PARENT_CHAIN_BLOCK_HASH;
 
     /// Serves preimages under the stand-in payload hash it is given and records what
     /// replay wrote. Anything the stand-in must not touch is unreachable,
@@ -155,6 +183,7 @@ mod tests {
         // What the oracle serves.
         standin_payload_hash: B256, // what the host serves as the target parent-chain block hash
         preimages: HashMap<B256, Vec<u8>>,
+        start: (u64, u64), // inbox position, position within message
         // What replay asked for and wrote.
         resolved: RefCell<Vec<B256>>,
         last_block_hash: Option<B256>,
@@ -191,11 +220,28 @@ mod tests {
                 ..Self::default()
             }
         }
+
+        fn starting_at(mut self, batch: u64, pos_in_batch: u64) -> Self {
+            self.start = (batch, pos_in_batch);
+            self
+        }
+
+        fn run(&mut self, target_state: &Preimages) -> HaltStatus {
+            let standin_payload_hash = self.standin_payload_hash;
+            run(self, target_state, standin_payload_hash, MEL_CONFIG)
+        }
+
+        fn wrote_nothing(&self) -> bool {
+            self.last_block_hash.is_none()
+                && self.send_root.is_none()
+                && self.inbox_position.is_none()
+                && self.position_within_message.is_none()
+        }
     }
 
     impl WavmioOracle for MockOracle {
         fn last_block_hash(&self) -> B256 {
-            unreachable!("the stand-in never reads a register")
+            unreachable!("the stand-in never reads the last block hash")
         }
 
         fn set_last_block_hash(&mut self, hash: B256) {
@@ -211,11 +257,11 @@ mod tests {
         }
 
         fn mel_config_address(&self) -> Address {
-            unreachable!("the stand-in never reads the MEL config address")
+            unreachable!("the caller passes the MEL config address in")
         }
 
         fn inbox_position(&self) -> u64 {
-            unreachable!("the stand-in never reads a register")
+            self.start.0
         }
 
         fn set_inbox_position(&mut self, pos: u64) {
@@ -223,7 +269,7 @@ mod tests {
         }
 
         fn position_within_message(&self) -> u64 {
-            unreachable!("the stand-in never reads a register")
+            self.start.1
         }
 
         fn set_position_within_message(&mut self, pos: u64) {
@@ -256,6 +302,7 @@ mod tests {
     }
 
     const TARGET_PARENT_CHAIN_BLOCK_HASH: B256 = B256::repeat_byte(0x70);
+    const BATCH_COUNT: u64 = 3;
 
     fn fixture() -> EndGlobalState {
         EndGlobalState {
@@ -264,6 +311,29 @@ mod tests {
             batch: 0x7373,
             pos_in_batch: 0x74,
         }
+    }
+
+    fn end_at(batch: u64, pos_in_batch: u64) -> EndGlobalState {
+        EndGlobalState {
+            batch,
+            pos_in_batch,
+            ..fixture()
+        }
+    }
+
+    fn standin_to(end: &EndGlobalState) -> (MockOracle, Preimages) {
+        let (target_state, target) = record_batch_count(BATCH_COUNT);
+        (
+            MockOracle::serving(target, end.to_bytes().to_vec()),
+            target_state,
+        )
+    }
+
+    fn assert_wrote(oracle: &MockOracle, end: &EndGlobalState) {
+        assert_eq!(oracle.last_block_hash, Some(end.block_hash));
+        assert_eq!(oracle.send_root, Some(end.send_root));
+        assert_eq!(oracle.inbox_position, Some(end.batch));
+        assert_eq!(oracle.position_within_message, Some(end.pos_in_batch));
     }
 
     #[test]
@@ -302,49 +372,93 @@ mod tests {
     }
 
     #[test]
-    fn jump_writes_the_served_end_global_state() {
-        let end = fixture();
-        let mut oracle =
-            MockOracle::serving(TARGET_PARENT_CHAIN_BLOCK_HASH, end.to_bytes().to_vec());
+    fn standin_payload_hash_matches_the_go_recorder() {
+        let oracle = MockOracle::serving(
+            TARGET_PARENT_CHAIN_BLOCK_HASH,
+            fixture().to_bytes().to_vec(),
+        );
         // Pinned in Go's `melstandin` tests too.
         assert_eq!(
             oracle.standin_payload_hash,
             b256!("1b2069217d5ca21173b53aca718f5b64e445bc6810b62d13e1b8b981b61ed95d")
         );
+    }
 
-        let standin_payload_hash = oracle.standin_payload_hash;
-        assert_eq!(
-            jump_to_recorded_end_state(&mut oracle, standin_payload_hash),
-            (TARGET_PARENT_CHAIN_BLOCK_HASH, end)
-        );
+    #[test]
+    fn run_yields_with_the_end_state_short_of_the_batch_count() {
+        let end = end_at(BATCH_COUNT - 1, 5);
+        let (mut oracle, target_state) = standin_to(&end);
+
+        assert_eq!(oracle.run(&target_state), HaltStatus::Yielded);
         assert_eq!(
             *oracle.resolved.borrow(),
-            vec![standin_payload_hash, keccak256(end.to_bytes())],
-            "the stand-in payload, then the end global state"
+            vec![oracle.standin_payload_hash, keccak256(end.to_bytes())],
+            "the stand-in payload, then the end global state; the target state comes from the resolver"
         );
-        assert_eq!(oracle.last_block_hash, Some(end.block_hash));
-        assert_eq!(oracle.send_root, Some(end.send_root));
-        assert_eq!(oracle.inbox_position, Some(end.batch));
-        assert_eq!(oracle.position_within_message, Some(end.pos_in_batch));
+        assert_wrote(&oracle, &end);
+    }
+
+    #[test]
+    fn run_finishes_with_the_end_state_exactly_at_the_batch_count() {
+        let end = end_at(BATCH_COUNT, 0);
+        let (mut oracle, target_state) = standin_to(&end);
+
+        assert_eq!(oracle.run(&target_state), HaltStatus::Finished);
+        assert_wrote(&oracle, &end);
+    }
+
+    #[test]
+    fn run_yields_with_the_end_state_inside_the_batch_at_the_count() {
+        let end = end_at(BATCH_COUNT, 1);
+        let (mut oracle, target_state) = standin_to(&end);
+
+        assert_eq!(oracle.run(&target_state), HaltStatus::Yielded);
+        assert_wrote(&oracle, &end);
+    }
+
+    #[test]
+    fn run_finishes_without_writing_when_started_at_the_batch_count() {
+        let (oracle, target_state) = standin_to(&end_at(BATCH_COUNT + 1, 0));
+        let mut oracle = oracle.starting_at(BATCH_COUNT, 0);
+
+        assert_eq!(oracle.run(&target_state), HaltStatus::Finished);
+        assert!(oracle.wrote_nothing());
+    }
+
+    #[test]
+    fn run_finishes_at_genesis_without_reading_the_target_state() {
+        let mut oracle = MockOracle::serving(
+            GENESIS_TARGET_PARENT_CHAIN_BLOCK_HASH,
+            fixture().to_bytes().to_vec(),
+        )
+        .starting_at(1, 0);
+
+        assert_eq!(oracle.run(&Preimages::new()), HaltStatus::Finished);
+        assert!(oracle.wrote_nothing());
+    }
+
+    #[test]
+    #[should_panic(expected = "batch count at target")]
+    fn run_traps_without_the_target_state() {
+        let (mut oracle, _) = standin_to(&fixture());
+        oracle.run(&Preimages::new());
     }
 
     #[test]
     #[should_panic(expected = "stand-in payload preimage has the wrong length")]
-    fn jump_rejects_a_payload_of_the_wrong_length() {
+    fn run_rejects_a_payload_of_the_wrong_length() {
         let mut oracle = MockOracle::serving_payload(TARGET_PARENT_CHAIN_BLOCK_HASH.to_vec(), []);
-        let standin_payload_hash = oracle.standin_payload_hash;
-        jump_to_recorded_end_state(&mut oracle, standin_payload_hash);
+        oracle.run(&Preimages::new());
     }
 
     #[test]
     #[should_panic(expected = "end global state preimage has the wrong length")]
-    fn jump_rejects_an_end_global_state_of_the_wrong_length() {
+    fn run_rejects_an_end_global_state_of_the_wrong_length() {
         // A genuine preimage, wrong shape.
         let mut oracle = MockOracle::serving(
             TARGET_PARENT_CHAIN_BLOCK_HASH,
             fixture().to_bytes()[..END_GLOBAL_STATE_LEN - 1].to_vec(),
         );
-        let standin_payload_hash = oracle.standin_payload_hash;
-        jump_to_recorded_end_state(&mut oracle, standin_payload_hash);
+        oracle.run(&Preimages::new());
     }
 }

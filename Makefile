@@ -499,7 +499,7 @@ $(replay_wasm): $(DEP_PREDICATE) $(go_source) .make/solgen
 	GOOS=wasip1 GOARCH=wasm go build -o $@ ./cmd/replay/...
 	./scripts/remove_reference_types.sh $@
 
-$(mel_replay_wasm): $(DEP_PREDICATE) $(wildcard nitro-reth/bin/arb-replay/Cargo.toml nitro-reth/bin/arb-replay/src/*.rs nitro-reth/crates/arb-wavmio/src/*.rs nitro-reth/bin/arb-replay-abi/src/*.rs)
+$(mel_replay_wasm): $(DEP_PREDICATE) $(wildcard nitro-reth/bin/arb-replay/Cargo.toml nitro-reth/bin/arb-replay/src/*.rs nitro-reth/crates/arb-wavmio/src/*.rs nitro-reth/bin/arb-replay-abi/src/*.rs nitro-reth/crates/mel/chain-storage/src/*.rs nitro-reth/crates/arb-chain-state/src/*.rs nitro-reth/crates/arb-chain-state/src/*/*.rs)
 	mkdir -p `dirname $@`
 	cd nitro-reth && cargo build -p arb-replay --release --target wasm32-wasip1 --features mel
 	cd nitro-reth && cargo run -q -p arb-replay-abi -- $(wasm32_wasi)/arb-replay.wasm ../$@
