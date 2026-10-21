@@ -6,8 +6,9 @@ use std::{
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
+        mpsc::RecvTimeoutError,
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use alloy_consensus::BlockHeader;
@@ -42,7 +43,7 @@ use reth_trie_common::{
 };
 use reth_trie_db::ChangesetCache;
 use reth_trie_parallel::{
-    root::ParallelStateRoot,
+    root::{ParallelStateRoot, ParallelStateRootError},
     state_root_task::{
         StateRootComputeOutcome, StateRootHandle, StateRootMessage, evm_state_to_hashed_post_state,
     },
@@ -90,6 +91,7 @@ pub struct StateRootComputers {
     parallel: StateRootFn,
     serial: StateRootFn,
     streaming: StreamingStateRootFn,
+    state_root_task_timeout: Option<Duration>,
 }
 
 impl StateRootComputers {
@@ -114,6 +116,7 @@ impl StateRootComputers {
                 evm_config,
                 config.clone(),
             ),
+            state_root_task_timeout: config.state_root_task_timeout(),
         };
         STATE_ROOT_COMPUTERS
             .set(computers)
@@ -262,10 +265,13 @@ pub(crate) struct StreamingStateRootMetrics {
     pub(crate) streaming_state_root_mismatches_total: Counter,
     /// Number of blocks routed through the legacy root due to unsupported state transitions.
     pub(crate) streaming_state_root_fallbacks_total: Counter,
+    /// Blocks where the state root task did not finish within the tree config's timeout.
+    streaming_state_root_timeouts_total: Counter,
 }
 
 pub(crate) struct StreamingStateRoot {
     handle: StateRootHandle,
+    state_root_task_timeout: Option<Duration>,
     started: Instant,
     saw_selfdestruct: Arc<AtomicBool>,
     committed: Arc<Mutex<EvmState>>,
@@ -278,7 +284,8 @@ impl StreamingStateRoot {
         parent_state_root: B256,
         transaction_count: usize,
     ) -> Result<Self, LauncherError> {
-        let handle = (StateRootComputers::get()?.streaming)(
+        let computers = StateRootComputers::get()?;
+        let handle = (computers.streaming)(
             overlay,
             anchor_hash,
             parent_state_root,
@@ -286,6 +293,7 @@ impl StreamingStateRoot {
         );
         Ok(Self {
             handle,
+            state_root_task_timeout: computers.state_root_task_timeout,
             started: Instant::now(),
             saw_selfdestruct: Arc::new(AtomicBool::new(false)),
             committed: Arc::new(Mutex::new(EvmState::default())),
@@ -403,10 +411,24 @@ impl StreamingStateRoot {
                 )
             })?;
         let wait_started = Instant::now();
-        let outcome = self
-            .handle
-            .state_root()
-            .map_err(|err| BlockProducerError::Execution(format!("streaming state root: {err}")));
+        let outcome = match self.state_root_task_timeout {
+            None => self.handle.state_root(),
+            Some(timeout) => self
+                .handle
+                .take_state_root_rx()
+                .recv_timeout(timeout)
+                .unwrap_or_else(|err| {
+                    let reason = match err {
+                        RecvTimeoutError::Timeout => {
+                            metrics.streaming_state_root_timeouts_total.increment(1);
+                            format!("timed out after {timeout:?}")
+                        }
+                        RecvTimeoutError::Disconnected => "sparse trie task dropped".to_string(),
+                    };
+                    Err(ParallelStateRootError::Other(reason))
+                }),
+        }
+        .map_err(|err| BlockProducerError::Execution(format!("streaming state root: {err}")));
         metrics
             .streaming_state_root_wait_duration_seconds
             .record(wait_started.elapsed().as_secs_f64());
