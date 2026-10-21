@@ -63,8 +63,11 @@ pub fn execute_block<R: PreimageResolver + Debug>(
     message: &MessageWithMetadata,
     chain_id: u64,
 ) -> ExecutedBlock {
-    // Step 1: The chain spec. The node is configured with one; replay builds
-    // it from the chain id it read out of ArbOS state.
+    // Step 1: The chain spec. The node is configured with one; replay has only the chain id it
+    // read out of ArbOS state, so everything else here is a placeholder: the hardforks, the
+    // genesis, and the Arbitrum chain params, `allow_debug_precompiles` among them. ArbOS stores
+    // the real config as JSON under `CHAIN_CONFIG_SUBSPACE`, which Go's replay reads and
+    // cross-checks against the chain id and the genesis block number (NIT-6371).
     let evm_config = ArbEvmConfig::new(Arc::new(ChainSpec {
         chain: Chain::from_id(chain_id),
         ..Default::default()
