@@ -1,7 +1,5 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-use std::marker::PhantomData;
-
 use alloy_primitives::U256;
 use arb_storage::{StorageBackedBigUint, StorageBackend, SystemStateBackend};
 
@@ -11,20 +9,17 @@ pub use error::FeaturesError;
 const INCREASED_CALLDATA: usize = 0;
 
 /// Feature flags backed by a storage BigUint used as a bitmask.
-pub struct Features<'a, D> {
+pub struct Features {
     features: StorageBackedBigUint,
-    // fn-pointer keeps Features Send + Sync now that State<D> holds a non-Sync state hook.
-    _phantom: PhantomData<fn() -> &'a mut revm::database::State<D>>,
 }
 
-pub fn open_features<'a, D>(base_key: alloy_primitives::B256, offset: u64) -> Features<'a, D> {
+pub fn open_features(base_key: alloy_primitives::B256, offset: u64) -> Features {
     Features {
         features: StorageBackedBigUint::new(base_key, offset),
-        _phantom: PhantomData,
     }
 }
 
-impl<D> Features<'_, D> {
+impl Features {
     /// Sets the calldata-pricing feature bit, returning the resulting bitmask
     /// so callers can price the write by value.
     pub fn set_calldata_price_increase<B: StorageBackend>(

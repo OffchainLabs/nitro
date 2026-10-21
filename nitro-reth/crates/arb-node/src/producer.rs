@@ -375,7 +375,7 @@ where
             .unwrap_or_default()
     }
 
-    /// Merges the in-memory blocks above the flush anchor, as reth v2.2's `LazyOverlay` did.
+    /// Merges the in-memory blocks above the flush anchor into one trie overlay.
     fn rebuild_trie_overlay(&self) {
         let blocks = self.in_memory_blocks();
         let anchor_hash = self.flush.anchor_hash();

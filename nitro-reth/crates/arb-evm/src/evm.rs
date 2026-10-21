@@ -153,7 +153,6 @@ fn arb_selfdestruct<WIRE: InterpreterTypes, H: Host + ?Sized>(
     let cold_load_gas = ctx.host.gas_params().selfdestruct_cold_cost();
     let skip_cold_load = ctx.interpreter.gas.remaining() < cold_load_gas;
 
-    // ColdLoadSkipped maps to OutOfGas (halt spends all gas), DBError to FatalExternalError.
     let res = ctx.host.selfdestruct(acting_addr, target, skip_cold_load)?;
 
     // EIP-161: State trie clearing.

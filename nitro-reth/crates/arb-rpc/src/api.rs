@@ -8,7 +8,10 @@
 use std::{sync::Arc, time::Duration};
 
 use alloy_primitives::{Address, B256, StorageKey, U256};
-use alloy_rpc_types_eth::{BlockId, state::StateOverride};
+use alloy_rpc_types_eth::{
+    BlockId,
+    state::{EvmOverrides, StateOverride},
+};
 use arb_storage::{
     ARBOS_STATE_ADDRESS,
     layout::{
@@ -299,8 +302,6 @@ where
     where
         RpcTxReq<<Rpc as RpcConvert>::Network>: From<alloy_rpc_types_eth::TransactionRequest>,
     {
-        use alloy_rpc_types_eth::state::EvmOverrides;
-
         const CALL_STIPEND: u64 = 2300;
         const ERROR_RATIO: f64 = 0.015;
 
@@ -365,7 +366,7 @@ where
         &self,
         input: &alloy_primitives::Bytes,
         at: BlockId,
-        overrides: alloy_rpc_types_eth::state::EvmOverrides,
+        overrides: EvmOverrides,
     ) -> Result<U256, EthApiError>
     where
         RpcTxReq<<Rpc as RpcConvert>::Network>: From<alloy_rpc_types_eth::TransactionRequest>,
@@ -465,7 +466,7 @@ where
         &self,
         input: &alloy_primitives::Bytes,
         at: BlockId,
-        _overrides: alloy_rpc_types_eth::state::EvmOverrides,
+        _overrides: EvmOverrides,
     ) -> Result<alloy_primitives::Bytes, EthApiError>
     where
         RpcTxReq<<Rpc as RpcConvert>::Network>: From<alloy_rpc_types_eth::TransactionRequest>,
@@ -1205,7 +1206,7 @@ where
         &self,
         request: RpcTxReq<<Self::RpcConvert as RpcConvert>::Network>,
         at: BlockId,
-        overrides: alloy_rpc_types_eth::state::EvmOverrides,
+        overrides: EvmOverrides,
     ) -> impl std::future::Future<Output = Result<U256, Self::Error>> + Send {
         async move {
             use alloy_primitives::TxKind;
@@ -1261,7 +1262,7 @@ where
         &self,
         request: RpcTxReq<<Self::RpcConvert as RpcConvert>::Network>,
         block_number: Option<BlockId>,
-        overrides: alloy_rpc_types_eth::state::EvmOverrides,
+        overrides: EvmOverrides,
     ) -> impl std::future::Future<Output = Result<alloy_primitives::Bytes, Self::Error>> + Send
     {
         async move {
