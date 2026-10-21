@@ -1486,6 +1486,7 @@ dependencies = [
  "reth-etl",
  "reth-evm",
  "reth-exex",
+ "reth-node-metrics",
  "reth-primitives-traits",
  "reth-provider",
  "reth-prune",
