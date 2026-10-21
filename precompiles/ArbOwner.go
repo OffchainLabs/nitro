@@ -577,6 +577,9 @@ func (con ArbOwner) SetCalldataPriceIncrease(c ctx, _ mech, enable bool) error {
 	return c.State.Features().SetCalldataPriceIncrease(enable)
 }
 
+// SetCalldataPriceIncrease7976And7981 sets the EIP-7976 calldata floor and the
+// EIP-7981 access list pricing on or off. Both apply on top of the EIP-7623
+// calldata price increase, so enabling them requires it to be enabled first.
 func (con ArbOwner) SetCalldataPriceIncrease7976And7981(c ctx, _ mech, enable bool) error {
 	if enable {
 		enabled7623, err := c.State.Features().IsIncreasedCalldataPriceEnabled()

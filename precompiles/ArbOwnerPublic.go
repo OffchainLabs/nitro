@@ -111,6 +111,8 @@ func (con ArbOwnerPublic) IsCalldataPriceIncreaseEnabled(c ctx, _ mech) (bool, e
 	return c.State.Features().IsIncreasedCalldataPriceEnabled()
 }
 
+// IsCalldataPriceIncrease7976And7981Enabled checks if the EIP-7976 calldata
+// floor and the EIP-7981 access list pricing are enabled
 func (con ArbOwnerPublic) IsCalldataPriceIncrease7976And7981Enabled(c ctx, _ mech) (bool, error) {
 	return c.State.Features().IsCalldataPriceIncrease7976And7981Enabled()
 }
