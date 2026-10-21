@@ -16,7 +16,7 @@ impl std::ops::Deref for SendYielder {
     type Target = Yielder<(), YieldRequest>;
 
     fn deref(&self) -> &Self::Target {
-        self.yielder()
+        unsafe { &*(self.yielder as *const _) }
     }
 }
 
@@ -25,10 +25,6 @@ impl SendYielder {
         Self {
             yielder: yielder as *const _ as u64,
         }
-    }
-
-    pub fn yielder(&self) -> &Yielder<(), YieldRequest> {
-        unsafe { &*(self.yielder as *const _) }
     }
 }
 

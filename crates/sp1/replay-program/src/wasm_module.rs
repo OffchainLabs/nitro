@@ -25,11 +25,9 @@ pub fn run(wasmu: &'static [u8]) -> ! {
     );
 
     match coro.resume(()) {
-        CoroutineResult::Yield(request) => match request {
-            YieldRequest::RunLastCothread => {
-                unreachable!("nothing launches cothreads yet (NIT-6138)")
-            }
-        },
+        CoroutineResult::Yield(YieldRequest::RunLastCothread) => {
+            unreachable!("nothing launches cothreads yet (NIT-6138)")
+        }
         // The guest always halts inside a hostio (`proc_exit`, or the bootload sentinel read),
         // and a trap aborts without returning — replay.wasm never comes back here.
         CoroutineResult::Return(result) => {
