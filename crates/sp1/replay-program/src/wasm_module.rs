@@ -5,26 +5,60 @@ use caller_env::{
     arbcrypto::host as arbcrypto, brotli::host as arbcompress, wasip1_stub::host as wasi,
     wavmio::host as wavmio,
 };
+use corosensei::{Coroutine, CoroutineResult, Yielder, stack::DefaultStack};
 use wasmer::{
     Engine, ExternType, Function, FunctionEnv, FunctionEnvMut, Imports, Instance, Module,
-    RuntimeError, Store, imports, sys::NativeEngineExt,
+    RuntimeError, Store, Value, imports, sys::NativeEngineExt,
 };
 
-use crate::{host_env::HostEnv, platform};
+use crate::{STACK_SIZE, host_env::HostEnv, platform, yielder::MainYieldMessage};
+
+/// Runs replay.wasm to completion and halts. The module runs inside a coroutine, so the event
+/// loop below can multiplex it with stylus programs (their cothreads arrive with NIT-6138 —
+/// today nothing yields).
+pub fn run(wasmu: &'static [u8]) -> ! {
+    let mut coro = Coroutine::with_stack(
+        DefaultStack::new(STACK_SIZE).expect("create default stack"),
+        move |yielder: &Yielder<(), MainYieldMessage>, ()| {
+            WasmModule::instantiate(wasmu, yielder).run()
+        },
+    );
+
+    let result = match coro.resume(()) {
+        CoroutineResult::Yield(msg) => match msg {
+            MainYieldMessage::RunLastChild => {
+                unreachable!("nothing launches cothreads yet (NIT-6138)")
+            }
+        },
+        CoroutineResult::Return(result) => result,
+    };
+    handle_result(result)
+}
+
+/// A normal validation never gets here: the guest halts inside `proc_exit` (or inside the
+/// bootload sentinel read), so returning from replay.wasm is itself a failure.
+fn handle_result(result: Result<Box<[Value]>, RuntimeError>) -> ! {
+    let message = match result {
+        Ok(value) => format!("Machine exited prematurely with: {value:?}"),
+        Err(e) => format!("Runtime error: {e}"),
+    };
+    println!("{message}");
+    platform::exit(1);
+}
 
 /// The instantiated replay.wasm, ready to run against the host API.
-pub struct WasmModule {
+struct WasmModule {
     store: Store,
     instance: Instance,
 }
 
 impl WasmModule {
     /// Deserializes the AOT-compiled replay.wasm and instantiates it against the host API.
-    pub fn instantiate(wasmu: &'static [u8]) -> Self {
+    fn instantiate(wasmu: &'static [u8], yielder: &Yielder<(), MainYieldMessage>) -> Self {
         let mut store = Store::new(Engine::headless());
         let wasmu = bytes::Bytes::from_static(wasmu);
         let module = unsafe { Module::deserialize(&store, wasmu) }.expect("deserialize wasmu");
-        let (imports, func_env) = build_imports(&mut store, &module);
+        let (imports, func_env) = build_imports(&mut store, &module, yielder);
         let instance = Instance::new(&mut store, &module, &imports).expect("instantiate wasmu");
 
         // Imports are built before the memory exists; backfill it from the instance's exports.
@@ -37,20 +71,24 @@ impl WasmModule {
         Self { store, instance }
     }
 
-    pub fn run(&mut self) {
+    fn run(&mut self) -> Result<Box<[Value]>, RuntimeError> {
         let start = self
             .instance
             .exports
             .get_function("_start")
             .expect("_start export");
-        start.call(&mut self.store, &[]).expect("run replay.wasm");
+        start.call(&mut self.store, &[])
     }
 }
 
 /// Builds the host API for replay.wasm. Not-yet-implemented imports get stubs that trap when
 /// called, so instantiation succeeds and a run fails lazily, naming the first missing hostio.
-fn build_imports(store: &mut Store, module: &Module) -> (Imports, FunctionEnv<HostEnv>) {
-    let func_env = FunctionEnv::new(store, HostEnv::default());
+fn build_imports(
+    store: &mut Store,
+    module: &Module,
+    yielder: &Yielder<(), MainYieldMessage>,
+) -> (Imports, FunctionEnv<HostEnv>) {
+    let func_env = FunctionEnv::new(store, HostEnv::new(yielder));
     macro_rules! func {
         ($func:expr) => {
             Function::new_typed_with_env(store, &func_env, $func)
