@@ -40,7 +40,8 @@ use reth_tracing::{RethTracer, Tracer};
 use tracing::{info, warn};
 
 const NODE_GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
-const DEFAULT_PROOF_WORKER_THREADS: usize = 4;
+const DEFAULT_STORAGE_PROOF_WORKERS: usize = 4;
+const DEFAULT_ACCOUNT_PROOF_WORKERS: usize = 4;
 
 fn main() {
     reth_cli_util::sigsegv_handler::install();
@@ -70,8 +71,8 @@ fn run() -> eyre::Result<()> {
     }
 
     DefaultEngineValues::default()
-        .with_storage_worker_count(Some(DEFAULT_PROOF_WORKER_THREADS))
-        .with_account_worker_count(Some(DEFAULT_PROOF_WORKER_THREADS))
+        .with_storage_worker_count(Some(DEFAULT_STORAGE_PROOF_WORKERS))
+        .with_account_worker_count(Some(DEFAULT_ACCOUNT_PROOF_WORKERS))
         .try_init()
         .map_err(|_| eyre!("engine defaults already initialized"))?;
     let mut cli = Cli::<ArbChainSpecParser, RollupArgs>::parse();

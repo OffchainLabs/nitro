@@ -76,6 +76,7 @@ use reth_trie_common::{
     prefix_set::TriePrefixSets,
     updates::{TrieUpdates, TrieUpdatesSorted},
 };
+use reth_trie_parallel::state_root_task::StateRootComputeOutcome;
 use revm::{
     database::{BundleState, StateBuilder},
     inspector::NoOpInspector,
@@ -413,6 +414,7 @@ where
         &self,
         hashed_state: &HashedPostState,
     ) -> (Arc<TrieInputSorted>, TriePrefixSets) {
+        let overlay_start = Instant::now();
         let block_state = hashed_state.clone().into_sorted();
         let prefix_sets = block_state.construct_prefix_sets().freeze();
         let parent = Arc::clone(&*self.trie_overlay.lock());
@@ -423,6 +425,9 @@ where
             Arc::new(state),
             Default::default(),
         );
+        self.metrics
+            .state_root_overlay_duration_seconds
+            .record(overlay_start.elapsed().as_secs_f64());
         (Arc::new(overlay), prefix_sets)
     }
 
@@ -1199,88 +1204,33 @@ where
         let streaming_outcome = streaming.map(|(streaming, final_state_update)| {
             streaming.finish(final_state_update, &self.streaming_metrics)
         });
-        let state_root_input = || {
-            let overlay_start = Instant::now();
-            let input = self.legacy_state_root_input(hashed_state);
-            self.metrics
-                .state_root_overlay_duration_seconds
-                .record(overlay_start.elapsed().as_secs_f64());
-            input
-        };
-        let strategy = if streaming_outcome.is_none()
-            && self.state_root_strategy == StateRootStrategy::Streaming
-        {
-            StateRootStrategy::ParallelAfterExecution
-        } else {
-            self.state_root_strategy
-        };
         let state_root_start = Instant::now();
-        let mut maybe_state_root = None;
-        let mut state_root_task_failed = false;
-        match strategy {
-            StateRootStrategy::Streaming => match streaming_outcome {
-                Some(Ok(outcome)) => {
-                    let task_trie_updates = outcome.trie_updates.as_ref().clone();
-                    if self.always_compare_trie_updates {
-                        let (overlay, prefix_sets) = state_root_input();
-                        match compute_serial_state_root(overlay, prefix_sets) {
-                            Ok((serial_root, serial_trie_updates)) => {
-                                if serial_root == outcome.state_root {
-                                    maybe_state_root =
-                                        Some((outcome.state_root, task_trie_updates));
-                                } else {
-                                    self.streaming_metrics
-                                        .streaming_state_root_mismatches_total
-                                        .increment(1);
-                                    warn!(
-                                        target: "block_producer",
-                                        block_num = block_number,
-                                        task_root = ?outcome.state_root,
-                                        ?serial_root,
-                                        "State root task disagrees with serial computation"
-                                    );
-                                    maybe_state_root = Some((serial_root, serial_trie_updates));
-                                }
-                            }
-                            Err(err) => {
-                                warn!(target: "block_producer", %err, "Error comparing trie updates");
-                                maybe_state_root = Some((outcome.state_root, task_trie_updates));
-                            }
-                        }
-                    } else {
-                        maybe_state_root = Some((outcome.state_root, task_trie_updates));
-                    }
-                }
-                Some(Err(err)) => {
-                    debug!(target: "block_producer", %err, "State root task failed");
-                    state_root_task_failed = true;
-                }
-                None => state_root_task_failed = true,
-            },
-            StateRootStrategy::ParallelAfterExecution => {
-                let (overlay, prefix_sets) = state_root_input();
-                match compute_parallel_state_root(overlay, prefix_sets) {
-                    Ok(result) => maybe_state_root = Some(result),
-                    Err(err) => {
-                        debug!(target: "block_producer", %err, "Parallel state root computation failed");
-                    }
-                }
+        let state_root_task_failed = matches!(streaming_outcome, Some(Err(_)));
+        let attempt = match (self.state_root_strategy, streaming_outcome) {
+            (StateRootStrategy::Streaming, Some(outcome)) => Some(outcome.map(|outcome| {
+                self.checked_streaming_state_root(&outcome, hashed_state, block_number)
+            })),
+            (StateRootStrategy::Streaming | StateRootStrategy::ParallelAfterExecution, _) => {
+                let (overlay, prefix_sets) = self.legacy_state_root_input(hashed_state);
+                Some(
+                    compute_parallel_state_root(overlay, prefix_sets).map_err(|err| {
+                        BlockProducerError::Execution(format!("parallel state root: {err}"))
+                    }),
+                )
             }
-            StateRootStrategy::SerialAfterExecution => {}
-        }
-        let (state_root, trie_updates) = match maybe_state_root {
-            Some(result) => result,
-            None => {
-                if self.state_root_strategy == StateRootStrategy::SerialAfterExecution {
-                    debug!(target: "block_producer", "Using state root fallback for testing");
-                } else {
-                    warn!(target: "block_producer", "Failed to compute state root in parallel");
+            (StateRootStrategy::SerialAfterExecution, _) => None,
+        };
+        let (state_root, trie_updates) = match attempt {
+            Some(Ok(result)) => result,
+            attempt => {
+                if let Some(Err(err)) = attempt {
+                    warn!(target: "block_producer", %err, "Falling back to the serial state root");
                     self.engine_metrics
                         .block_validation
                         .state_root_parallel_fallback_total
                         .increment(1);
                 }
-                let (overlay, prefix_sets) = state_root_input();
+                let (overlay, prefix_sets) = self.legacy_state_root_input(hashed_state);
                 let result = compute_serial_state_root(overlay, prefix_sets)
                     .map_err(|err| BlockProducerError::Execution(format!("state root: {err}")))?;
                 if state_root_task_failed {
@@ -1299,6 +1249,39 @@ where
         self.engine_metrics
             .record_state_root_gas_bucket(gas_used, state_root_duration.as_secs_f64());
         Ok((state_root, trie_updates))
+    }
+
+    fn checked_streaming_state_root(
+        &self,
+        outcome: &StateRootComputeOutcome,
+        hashed_state: &HashedPostState,
+        block_number: u64,
+    ) -> (B256, TrieUpdates) {
+        let task_result = (outcome.state_root, outcome.trie_updates.as_ref().clone());
+        if !self.always_compare_trie_updates {
+            return task_result;
+        }
+        let (overlay, prefix_sets) = self.legacy_state_root_input(hashed_state);
+        match compute_serial_state_root(overlay, prefix_sets) {
+            Ok((serial_root, _)) if serial_root == outcome.state_root => task_result,
+            Ok((serial_root, serial_trie_updates)) => {
+                self.streaming_metrics
+                    .streaming_state_root_mismatches_total
+                    .increment(1);
+                warn!(
+                    target: "block_producer",
+                    block_num = block_number,
+                    task_root = ?outcome.state_root,
+                    ?serial_root,
+                    "State root task disagrees with serial computation"
+                );
+                (serial_root, serial_trie_updates)
+            }
+            Err(err) => {
+                warn!(target: "block_producer", %err, "Error comparing trie updates");
+                task_result
+            }
+        }
     }
 
     fn commit_block(&self, pending: PendingBlock) -> Result<ProducedBlock, BlockProducerError> {
