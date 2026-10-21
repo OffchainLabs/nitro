@@ -5,7 +5,9 @@ package systest
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"math/big"
 	"strings"
 	"sync"
 	"time"
@@ -13,6 +15,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 
+	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbutil"
 )
 
@@ -261,6 +264,14 @@ func (h *L2Handle) onL3() bool {
 	return l3 != nil && h.boot != nil && l3.boot != nil && h.boot.chainCfg.ChainID.Cmp(l3.boot.chainCfg.ChainID) == 0
 }
 
+// parentChain returns the chain this node reads its batches from.
+func (h *L2Handle) parentChain() *ChainHandle {
+	if h.onL3() {
+		return &h.e.L2.ChainHandle
+	}
+	return &h.e.L1.ChainHandle
+}
+
 // drivesParent reports whether this node's waits mine parent-chain blocks,
 // because a follower with no feed reads only what the on-demand parent holds.
 func (h *L2Handle) drivesParent() bool {
@@ -280,61 +291,106 @@ func (h *L2Handle) parentDrive() func(ctx context.Context) error {
 	return h.e.L1.commitEmptyBlock
 }
 
-// WaitForBatchCount blocks until this node has read at least n sequencer batches.
+// WaitForBatchCount blocks until this node has read at least n sequencer
+// batches, and its batch n-1 is the one the parent chain holds. A node keeps a
+// reorged-out batch until the next post replaces it, so stale batches don't count.
 func (h *L2Handle) WaitForBatchCount(n uint64) {
 	h.e.t.Helper()
 	h.e.requireL1()
 	source := h.Consensus.GetParentChainDataSource()
 	h.e.NotNil(source, "%s reads no parent chain batches", h.name)
-	signal, unsubscribe := h.subscribeBatchCount()
+	signals, unsubscribe := h.subscribeBatchCount()
 	defer unsubscribe()
 	h.e.Require(h.e.await(waitSpec{
 		node:    h.name,
 		desc:    fmt.Sprintf("batch count at least %d", n),
-		signals: []<-chan struct{}{signal},
+		signals: signals,
 		check: func() (bool, string, error) {
 			count, err := source.GetBatchCount()
-			if err != nil {
-				return false, "", err
+			if err != nil || count < n {
+				return false, fmt.Sprint(count), err
 			}
-			return count >= n, fmt.Sprint(count), nil
+			if n == 0 {
+				return true, "0", nil
+			}
+			matches, err := h.batchMatchesParent(source, n-1)
+			if !matches {
+				return false, fmt.Sprintf("%d, batch %d not on the parent chain", count, n-1), err
+			}
+			return true, fmt.Sprint(count), nil
 		},
 		drive: h.parentDrive(),
 	}))
 }
 
 // WaitForBatchContaining blocks until this node has read the batch holding
-// message msgIdx, and returns that batch's number.
+// message msgIdx, as the parent chain holds it, and returns that batch's number.
 func (h *L2Handle) WaitForBatchContaining(msgIdx arbutil.MessageIndex) uint64 {
 	h.e.t.Helper()
 	h.e.requireL1()
 	source := h.Consensus.GetParentChainDataSource()
 	h.e.NotNil(source, "%s reads no parent chain batches", h.name)
-	signal, unsubscribe := h.subscribeBatchCount()
+	signals, unsubscribe := h.subscribeBatchCount()
 	defer unsubscribe()
 	var batchNum uint64
 	h.e.Require(h.e.await(waitSpec{
 		node:    h.name,
 		desc:    fmt.Sprintf("the batch holding message %d", msgIdx),
-		signals: []<-chan struct{}{signal},
+		signals: signals,
 		check: func() (bool, string, error) {
 			var found bool
 			var err error
 			batchNum, found, err = source.FindInboxBatchContainingMessage(msgIdx)
-			return found, "", err
+			if err != nil || !found {
+				count, countErr := source.GetBatchCount()
+				return false, fmt.Sprintf("batch count %d", count), errors.Join(err, countErr)
+			}
+			matches, err := h.batchMatchesParent(source, batchNum)
+			if !matches {
+				return false, fmt.Sprintf("batch %d not on the parent chain", batchNum), err
+			}
+			return true, "", nil
 		},
 		drive: h.parentDrive(),
 	}))
 	return batchNum
 }
 
-// subscribeBatchCount signals each change to this node's batch count. With no
-// tracker under MEL, it returns a nil channel and the wait only polls.
-func (h *L2Handle) subscribeBatchCount() (<-chan struct{}, func()) {
-	if tracker := h.Consensus.InboxTracker; tracker != nil {
-		return tracker.SubscribeBatchCount()
+// batchMatchesParent reports whether this node's batch seqNum has the
+// accumulator the parent chain's inbox holds at its head. A parent chain with no
+// batch seqNum is a mismatch, because the inbox reverts a read past its end.
+func (h *L2Handle) batchMatchesParent(source arbnode.ParentChainDataSource, seqNum uint64) (bool, error) {
+	head, err := h.parentChain().Client.BlockNumber(h.e.Ctx)
+	if err != nil {
+		return false, err
 	}
-	return nil, func() {}
+	at := new(big.Int).SetUint64(head)
+	inbox := h.Consensus.InboxReader.SequencerInbox()
+	parentCount, err := inbox.GetBatchCount(h.e.Ctx, at)
+	if err != nil || parentCount <= seqNum {
+		return false, err
+	}
+	have, err := source.GetBatchAcc(seqNum)
+	if err != nil {
+		return false, err
+	}
+	want, err := inbox.GetAccumulator(h.e.Ctx, seqNum, at)
+	return err == nil && have == want, err
+}
+
+// subscribeBatchCount signals each change to this node's batch count and each
+// new parent-chain head, which can bring a batch that replaces a stale one.
+// With no tracker under MEL, only the heads signal.
+func (h *L2Handle) subscribeBatchCount() ([]<-chan struct{}, func()) {
+	heads, unsubscribeHeads := h.parentChain().subscribeHeads(h.e.Ctx)
+	if tracker := h.Consensus.InboxTracker; tracker != nil {
+		batches, unsubscribeBatches := tracker.SubscribeBatchCount()
+		return []<-chan struct{}{heads, batches}, func() {
+			unsubscribeBatches()
+			unsubscribeHeads()
+		}
+	}
+	return []<-chan struct{}{heads}, unsubscribeHeads
 }
 
 // WaitForDelayedSequencerHalt blocks until this node's delayed sequencer is halted
