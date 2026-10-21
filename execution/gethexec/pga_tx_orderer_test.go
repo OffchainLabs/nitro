@@ -14,6 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/ethereum/go-ethereum/arbitrum_types"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
@@ -32,12 +33,12 @@ func makePGAQueueItem(t *testing.T, nonce uint64, gasTipCap int64) txQueueItem {
 		GasTipCap: big.NewInt(gasTipCap),
 		Gas:       21000,
 	})
-	return newRegularTxQueueItem(context.Background(), tx, nil, make(chan error, 1), false, 0)
+	return newRegularTxQueueItem(context.Background(), tx, nil, make(chan arbitrum_types.TxResult, 1), arbitrum_types.WaitForCompletion, false, 0)
 }
 
 // makeExpiredPGAQueueItem builds a queue item whose submission context is already cancelled,
 // returning its result channel.
-func makeExpiredPGAQueueItem(t *testing.T, nonce uint64, gasTipCap int64) (txQueueItem, chan error) {
+func makeExpiredPGAQueueItem(t *testing.T, nonce uint64, gasTipCap int64) (txQueueItem, <-chan arbitrum_types.TxResult) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -47,8 +48,9 @@ func makeExpiredPGAQueueItem(t *testing.T, nonce uint64, gasTipCap int64) (txQue
 		GasTipCap: big.NewInt(gasTipCap),
 		Gas:       21000,
 	})
-	resultChan := make(chan error, 1)
-	return newRegularTxQueueItem(ctx, tx, nil, resultChan, false, 0), resultChan
+	resultChan := make(chan arbitrum_types.TxResult, 1)
+	item := newRegularTxQueueItem(ctx, tx, nil, resultChan, arbitrum_types.WaitForCompletion, false, 0)
+	return item, resultChan
 }
 
 // testLatestHeader is the parent of the block the PGA tests build, testBlockNumber.
@@ -636,11 +638,11 @@ func TestPGATxOrdererStartBlockAllFeeCapRejected(t *testing.T) {
 	if o.StartBlock(nil) {
 		t.Fatal("StartBlock = true with only rejected txs, want false")
 	}
-	for i, resultChan := range []chan error{firstResult, secondResult} {
+	for i, resultChan := range []<-chan arbitrum_types.TxResult{firstResult, secondResult} {
 		select {
-		case err := <-resultChan:
-			if !errors.Is(err, core.ErrFeeCapTooLow) {
-				t.Fatalf("tx %d result = %v, want fee-cap-too-low", i, err)
+		case res := <-resultChan:
+			if !errors.Is(res.Err, core.ErrFeeCapTooLow) {
+				t.Fatalf("tx %d result = %v, want fee-cap-too-low", i, res.Err)
 			}
 		default:
 			t.Fatalf("tx %d got no result, want fee-cap-too-low", i)
@@ -760,9 +762,9 @@ func TestPGATxOrdererExpiredEntriesDontEndBlock(t *testing.T) {
 			t.Fatalf("NextQueueItem waited %v, want the round boundary at %v", waited, testPGARoundLength)
 		}
 		select {
-		case err := <-expiredResult:
-			if !errors.Is(err, context.Canceled) {
-				t.Fatalf("expired tx result = %v, want context.Canceled", err)
+		case res := <-expiredResult:
+			if !errors.Is(res.Err, context.Canceled) {
+				t.Fatalf("expired tx result = %v, want context.Canceled", res.Err)
 			}
 		default:
 			t.Fatal("expired tx got no result, want context.Canceled")
@@ -850,9 +852,9 @@ func TestPGATxOrdererNonceGapResolvedFeeCapRejected(t *testing.T) {
 	o.OnNonceGapResolved(revived)
 
 	select {
-	case err := <-revivedResult:
-		if !errors.Is(err, core.ErrFeeCapTooLow) {
-			t.Fatalf("revived tx result = %v, want fee-cap-too-low", err)
+	case res := <-revivedResult:
+		if !errors.Is(res.Err, core.ErrFeeCapTooLow) {
+			t.Fatalf("revived tx result = %v, want fee-cap-too-low", res.Err)
 		}
 	default:
 		t.Fatal("revived tx got no result, want fee-cap-too-low")
@@ -889,9 +891,9 @@ func TestPGATxOrdererMidBlockRejectedDrainKeepsWaiting(t *testing.T) {
 			t.Fatalf("NextQueueItem waited %v, want two round boundaries at %v", waited, 2*roundLength)
 		}
 		select {
-		case err := <-rejectedResult:
-			if !errors.Is(err, core.ErrFeeCapTooLow) {
-				t.Fatalf("rejected tx result = %v, want fee-cap-too-low", err)
+		case res := <-rejectedResult:
+			if !errors.Is(res.Err, core.ErrFeeCapTooLow) {
+				t.Fatalf("rejected tx result = %v, want fee-cap-too-low", res.Err)
 			}
 		default:
 			t.Fatal("rejected tx got no result, want fee-cap-too-low")

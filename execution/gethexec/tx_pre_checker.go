@@ -124,6 +124,13 @@ func (e NonceError) Unwrap() error {
 	return nil
 }
 
+// isNonceTooHigh reports a NonceError whose tx nonce is ahead of the sender's state nonce.
+// The sequencer parks such a tx until the gap closes instead of rejecting it.
+func isNonceTooHigh(err error) bool {
+	var nonceError NonceError
+	return errors.As(err, &nonceError) && nonceError.txNonce > nonceError.stateNonce
+}
+
 func MakeNonceError(sender common.Address, txNonce uint64, stateNonce uint64) error {
 	if txNonce == stateNonce {
 		return nil

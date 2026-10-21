@@ -106,17 +106,46 @@ func (s *FullSequencingHooks) SequencedTxes() []TxResult {
 	return res
 }
 
-func (s *FullSequencingHooks) TxSucceeded() {
+func (s *FullSequencingHooks) TxSucceeded(exec arbitrum_types.TxExecution) {
 	if s.setLastTxResult(nil) {
 		queueItem := s.sequencedTxs[len(s.sequencedTxs)-1].queueItem
 		s.fetcher.OnTxInclusion(queueItem)
 		// Only successful txs consume the block's size budget.
 		s.sequencedTxsSizeSoFar += queueItem.txSize
+		// A submitter waiting for execution gets its answer now, before the block is done.
+		// The block builder filled the block facts; the sequencer adds its own, then snapshots,
+		// because the builder keeps modifying the live header and receipt. Nothing is copied
+		// for other submissions.
+		if queueItem.waitMode == arbitrum_types.WaitForExecution {
+			exec.PGARound = s.currentPGARound()
+			exec.Timeboosted = queueItem.isTimeboosted
+			queueItem.publishResult(arbitrum_types.TxResult{Value: exec.Snapshot()})
+		}
 	}
 }
 
+// currentPGARound returns the round the block's auction is in, or 0 when the fetcher is not
+// the PGA orderer.
+func (s *FullSequencingHooks) currentPGARound() uint64 {
+	if pgaOrderer, ok := s.fetcher.(*pgaTxOrderer); ok {
+		return pgaOrderer.CurrentRound()
+	}
+	return 0
+}
+
+// TxFailed records the error and answers a submitter waiting for execution right away. A
+// nonce ahead of the sender's is the exception: EndSequencing parks such a tx until the gap
+// closes and it is tried again, so the submitter keeps waiting for that later attempt or the
+// parking timeout. Like the early receipt, the early error is provisional: a block-level
+// outcome decided afterwards is not reported.
 func (s *FullSequencingHooks) TxFailed(err error) {
-	s.setLastTxResult(err)
+	if !s.setLastTxResult(err) {
+		return
+	}
+	queueItem := s.sequencedTxs[len(s.sequencedTxs)-1].queueItem
+	if queueItem.waitMode == arbitrum_types.WaitForExecution && !isNonceTooHigh(err) {
+		queueItem.publishResult(arbitrum_types.TxResult{Err: err})
+	}
 }
 
 // setLastTxResult records the result of the last pulled tx, reporting whether it was recorded.
@@ -145,12 +174,7 @@ func (s *FullSequencingHooks) TxAccepted(header *types.Header, tx *types.Transac
 		return
 	}
 
-	var pgaRound uint64
-	if pgaOrderer, ok := s.fetcher.(*pgaTxOrderer); ok {
-		pgaRound = pgaOrderer.CurrentRound()
-	}
-
-	msg, err := transactionfeed.BuildFeedMessage(header, tx, receipt, pgaRound)
+	msg, err := transactionfeed.BuildFeedMessage(header, tx, receipt, s.currentPGARound())
 	if err != nil {
 		log.Error("Transaction feed: failed to build message", "block", header.Number, "err", err)
 		return

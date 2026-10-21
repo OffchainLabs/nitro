@@ -6,7 +6,9 @@ package sequencer
 import (
 	"encoding/json"
 	"errors"
+	"time"
 
+	"github.com/ethereum/go-ethereum/arbitrum_types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -17,9 +19,11 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-// The follower forwards to the sequencer and gets neither its feed nor its batches, so it can
-// answer eth_sendRawTransactionSync only by forwarding the call.
+// With tx-sync-forward the live sequencer answers eth_sendRawTransactionSync as soon as the tx
+// has executed, with a provisional receipt; a follower forwards to the sequencer and gets
+// neither its feed nor its batches, so it can answer only by forwarding the call.
 func init() {
+	systest.Test(testRunPublishTransactionWithReceiptCompletionMode, noBatchPoster, systest.WithRPCEndpoints())
 	systest.Test(testRunSendRawTransactionSyncForwardReturnsSequencerReceipt, noBatchPoster, systest.WithRPCEndpoints(),
 		txSyncForward, forwardingFollower(true))
 	systest.Test(testRunSendRawTransactionSyncForwardRelaysSequencerError, noBatchPoster, systest.WithRPCEndpoints(),
@@ -41,13 +45,43 @@ func forwardingFollower(txSyncForward bool) systest.TestOption {
 	}))
 }
 
+// The publisher's completion mode answers with the final receipt the chain already holds.
+func testRunPublishTransactionWithReceiptCompletionMode(env *systest.Env) {
+	prechecker, ok := env.L2.ExecNode.TxPublisher.(*gethexec.TxPreChecker)
+	env.True(ok, "tx publisher is %T, want the pre-checker", env.L2.ExecNode.TxPublisher)
+	sequencer, ok := prechecker.TransactionPublisher.(*gethexec.Sequencer)
+	env.True(ok, "pre-checked publisher is %T, want the sequencer", prechecker.TransactionPublisher)
+
+	tx := env.L2.Info.PrepareTx("Owner", "Owner", env.L2.Info.TransferGas, common.Big0, nil)
+	got, err := sequencer.PublishTransactionWithReceipt(env.Ctx, tx, arbitrum_types.PublishTxnRequestParams{
+		Timeout:  5 * time.Second,
+		WaitMode: arbitrum_types.WaitForCompletion,
+	})
+	env.Require(err, "PublishTransactionWithReceipt in completion mode")
+	env.NotNil(got, "completion mode returns a receipt")
+	_, provisional := got["provisional"]
+	env.True(!provisional, "final receipt marked provisional: %v", got["provisional"])
+	final := env.L2.Succeeds(tx, nil)
+	env.Equal(final.BlockHash, got["blockHash"], "block hash vs eth_getTransactionReceipt")
+	env.Equal(tx.Hash(), got["transactionHash"], "receipt tx hash")
+}
+
+// The follower relays the sequencer's provisional receipt: the same receipt the sequencer
+// later serves, minus the block hash it did not have yet, plus the provisional marker.
 func testRunSendRawTransactionSyncForwardReturnsSequencerReceipt(env *systest.Env) {
 	tx := env.L2.Info.PrepareTx("Owner", "Owner", env.L2.Info.TransferGas, common.Big0, nil)
 	got, err := sendRawTransactionSync(env, env.Follower().Client, tx, 5000)
 	env.Require(err, "forwarded eth_sendRawTransactionSync")
+	env.Equal("true", string(got["provisional"]), "provisional marker")
+	env.L2.Succeeds(tx, nil)
 
 	var want map[string]json.RawMessage
 	env.Require(env.L2.Client.Client().CallContext(env.Ctx, &want, "eth_getTransactionReceipt", tx.Hash()), "sequencer receipt")
+	delete(want, "blockHash")
+	for _, provisionalOnly := range []string{"provisional", "timeboosted", "pgaRound"} {
+		delete(got, provisionalOnly)
+	}
+	delete(want, "timeboosted")
 	gotJSON, err := json.Marshal(got)
 	env.Require(err)
 	wantJSON, err := json.Marshal(want)

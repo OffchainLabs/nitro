@@ -123,6 +123,10 @@ type groupCheckpoint struct {
 	txCheckpoint         txCheckpoint
 }
 
+func (s *blockBuildState) hasActiveGroupCheckpoint() bool {
+	return s.activeGroupCP != nil
+}
+
 // saveGroupCheckpoint snapshots the loop state so the entire tx group can be
 // rolled back if a descendant redeem is filtered. header is passed separately
 // because only GasUsed is checkpointed; the rest of the header is immutable
@@ -262,8 +266,11 @@ type SequencingHooks interface {
 	// SupportsGroupRollback returns whether the hooks support checkpointing and
 	// rolling back a group of transactions (user tx + its scheduled redeems).
 	SupportsGroupRollback() bool
-	// TxSucceeded records that the last user tx from NextTxToSequence executed successfully.
-	TxSucceeded()
+	// TxSucceeded records that the last user tx from NextTxToSequence executed successfully
+	// (for a tx with scheduled redeems: once its whole group did). The block processor fills
+	// exec's Header, Tx and Receipt; they point at live block state, which the block
+	// processor keeps modifying until the block is finished.
+	TxSucceeded(exec arbitrum_types.TxExecution)
 	// TxFailed records an error for the last user tx from NextTxToSequence.
 	TxFailed(error)
 	// TxAccepted is called for each transaction appended to the block under construction
@@ -302,7 +309,7 @@ func (n *NoopSequencingHooks) BlockFilter(header *types.Header, db *state.StateD
 	return nil
 }
 
-func (n *NoopSequencingHooks) TxSucceeded() {}
+func (n *NoopSequencingHooks) TxSucceeded(arbitrum_types.TxExecution) {}
 
 func (n *NoopSequencingHooks) TxFailed(error) {}
 
@@ -411,15 +418,21 @@ func ProduceBlockAdvanced(
 	}
 
 	emitGroupAccepted := func() {
-		if buildState.activeGroupCP == nil {
+		if !buildState.hasActiveGroupCheckpoint() {
 			log.Warn("emitGroupAccepted was called with no active group checkpoint")
 			return
 		}
+		sequencingHooks.TxSucceeded(arbitrum_types.TxExecution{
+			Header:  header,
+			Tx:      buildState.activeGroupCP.userTx,
+			Receipt: buildState.receipts[buildState.activeGroupCP.receiptsLen],
+		})
 		// activeGroupCP.completeLen is the index in complete of the group's
 		// first tx
 		for i := buildState.activeGroupCP.completeLen; i < len(buildState.complete); i++ {
 			sequencingHooks.TxAccepted(header, buildState.complete[i], buildState.receipts[i])
 		}
+		buildState.clearGroupCheckpoint()
 	}
 
 	for {
@@ -446,11 +459,9 @@ func ProduceBlockAdvanced(
 			}
 		} else {
 			// Previous group (if any) completed successfully
-			if buildState.activeGroupCP != nil {
-				sequencingHooks.TxSucceeded()
+			if buildState.hasActiveGroupCheckpoint() {
 				emitGroupAccepted()
 			}
-			buildState.clearGroupCheckpoint()
 			var conditionalOptions *arbitrum_types.ConditionalOptions
 			tx, conditionalOptions, err = sequencingHooks.NextTxToSequence(statedb, buildState.blockGasLeft)
 			if err != nil {
@@ -618,7 +629,7 @@ func ProduceBlockAdvanced(
 			// If a redeem was rejected by the address filter and we have an
 			// active group checkpoint, roll back the entire group (user tx + all
 			// redeems) to the pre-group state.
-			if !isUserTx && buildState.activeGroupCP != nil && errors.Is(err, state.ErrSeqFilter) {
+			if !isUserTx && buildState.hasActiveGroupCheckpoint() && errors.Is(err, state.ErrSeqFilter) {
 				// Capture everything before rollback — addressCheckerStateß
 				cp := buildState.activeGroupCP
 				_, filteredAddresses := buildState.statedb.IsAddressFiltered()
@@ -750,18 +761,16 @@ func ProduceBlockAdvanced(
 		buildState.receipts = append(buildState.receipts, receipt)
 
 		if isUserTx {
-			if buildState.activeGroupCP == nil {
-				sequencingHooks.TxSucceeded()
+			if !buildState.hasActiveGroupCheckpoint() {
+				sequencingHooks.TxSucceeded(arbitrum_types.TxExecution{Header: header, Tx: tx, Receipt: receipt})
 				sequencingHooks.TxAccepted(header, tx, receipt)
 			}
 
 			buildState.userTxsProcessed++
 		} else if tx.Type() == types.ArbitrumInternalTxType {
 			sequencingHooks.TxAccepted(header, tx, receipt)
-		} else if buildState.activeGroupCP != nil && len(buildState.redeems) == 0 {
-			sequencingHooks.TxSucceeded()
+		} else if buildState.hasActiveGroupCheckpoint() && len(buildState.redeems) == 0 {
 			emitGroupAccepted()
-			buildState.clearGroupCheckpoint()
 		}
 	}
 
