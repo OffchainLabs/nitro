@@ -184,7 +184,7 @@ func TestPrecompileBucketMembership(t *testing.T) {
 	//
 	// If a new ArbOS version is introduced, add a new bucket entry below and bump
 	// maxKnownArbosVersion.
-	const maxKnownArbosVersion = params.ArbosVersion_61
+	const maxKnownArbosVersion = params.ArbosVersion_70
 
 	if params.MaxDebugArbosVersionSupported > maxKnownArbosVersion {
 		t.Errorf("MaxDebugArbosVersionSupported (%d) > maxKnownArbosVersion (%d); add a new bucket and bump the constant",
