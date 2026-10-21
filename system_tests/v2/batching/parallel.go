@@ -19,9 +19,9 @@ var parallelPosterRedis = systest.NewRedis()
 // in-process follower reads from L1.
 func parallelPosterOptions(opts ...systest.TestOption) []systest.TestOption {
 	return append([]systest.TestOption{
-		systest.WithMultiNode(),
+		systest.WithL1(), systest.WithFollower(),
 		systest.WithoutExternalFollower(),
-		systest.WithNodeConfigOverride(func(c *arbnode.Config) { c.BatchPoster.Enable = false }),
+		systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) { c.Node.BatchPoster.Enable = false }),
 		systest.WithPreBuild(externalSigner),
 	}, opts...)
 }
