@@ -137,10 +137,10 @@ func (b *builder) validate() {
 		panic("systest: WithRollupConfigOverride requires a parent chain")
 	}
 	if b.validator.IsSome() && !b.validates() {
-		panic("systest: WithValidator requires a validating node")
+		panic("systest: WithValidatorKind requires a validating node")
 	}
 	if _, ok := b.dims[axisValidator]; ok && !b.validates() {
-		panic("systest: MatrixValidator requires a validating node")
+		panic("systest: MatrixValidatorKind requires a validating node")
 	}
 	if b.chainTipRecorder && !b.validates() {
 		panic("systest: WithChainTipBlockRecorder requires a validating node")
