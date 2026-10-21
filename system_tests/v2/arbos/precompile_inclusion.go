@@ -20,7 +20,7 @@ import (
 var precompileInclusionTests = []systest.Scenario{
 	systest.Test(testRunPrecompileInclusion,
 		systest.WithExclusive(),
-		systest.MatrixArbOS(params.ArbosVersion_11, params.ArbosVersion_30, params.ArbosVersion_40, params.ArbosVersion_50, params.ArbosVersion_60),
+		systest.MatrixArbOS(params.ArbosVersion_11, params.ArbosVersion_30, params.ArbosVersion_40, params.ArbosVersion_50, params.ArbosVersion_60, params.ArbosVersion_70),
 		systest.WithExecConfigOverride(precompileInclusionOverride)),
 }
 
@@ -84,7 +84,7 @@ func testRunPrecompileInclusion(env *systest.Env) {
 		cases = []precompileCase{ecrecover.Included(), bn256AddByzantium.Included(), kzgPointEvaluation.Included(), p256Verify.Included(), bls12381G1Add.NotIncluded(), bls12381G1MultiExp.NotIncluded()}
 	case params.ArbosVersion_40:
 		cases = []precompileCase{bn256AddByzantium.Included(), kzgPointEvaluation.Included(), p256Verify.Included(), bls12381G1Add.NotIncluded(), bls12381G1MultiExp.NotIncluded()}
-	case params.ArbosVersion_50, params.ArbosVersion_60:
+	case params.ArbosVersion_50, params.ArbosVersion_60, params.ArbosVersion_70:
 		cases = []precompileCase{kzgPointEvaluation.Included(), bls12381G1Add.Included(), bls12381G1MultiExp.Included()}
 	default:
 		env.True(false, "no precompile expectations for ArbOS version %d", v)

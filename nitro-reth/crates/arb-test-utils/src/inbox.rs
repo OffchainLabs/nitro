@@ -8,9 +8,11 @@ use alloy_consensus::{
 };
 use alloy_eips::eip2718::Encodable2718;
 use alloy_primitives::{Address, B256, TxKind, U256, b256};
-use arb_primitives::TX_MIN_GAS;
 use arbos::parse_l2::L2_MESSAGE_KIND_SIGNED_TX;
 use arbos_types::{L1_MESSAGE_TYPE_L2_MESSAGE, L1IncomingMessage};
+
+/// A transfer's own gas limit. Comfortably above the 21_000 intrinsic cost.
+pub const TRANSFER_GAS_LIMIT: u64 = 1_000_000;
 
 /// The key the fixture's sender signs with.
 pub const SENDER_KEY: B256 =
@@ -37,7 +39,7 @@ pub fn signed_transfer(
         chain_id: Some(chain_id),
         nonce,
         gas_price,
-        gas_limit: TX_MIN_GAS,
+        gas_limit: TRANSFER_GAS_LIMIT,
         to: TxKind::Call(to),
         value,
         input: Default::default(),
@@ -70,7 +72,7 @@ mod tests {
     use alloy_consensus::Transaction;
     use alloy_eips::eip2718::Decodable2718;
     use alloy_primitives::address;
-    use arbos::parse_l2::{ParsedTransaction, parse_l2_transactions};
+    use arbos::parse_l2::{ParsedTransaction, parse_incoming_transactions};
 
     use super::*;
 
@@ -101,15 +103,8 @@ mod tests {
         let value = U256::from(1_000u64);
         let transfer = signed_transfer(CHAIN_ID, 3, RECIPIENT, value, 7);
 
-        let parsed = parse_l2_transactions(
-            transfer.message.header.kind,
-            transfer.message.header.poster,
-            &transfer.message.l2_msg,
-            transfer.message.header.request_id,
-            transfer.message.header.l1_base_fee,
-            CHAIN_ID,
-        )
-        .expect("ArbOS parses the message");
+        let parsed =
+            parse_incoming_transactions(&transfer.message).expect("ArbOS parses the message");
 
         let tx = only_signed_tx(&parsed);
         assert_eq!(
