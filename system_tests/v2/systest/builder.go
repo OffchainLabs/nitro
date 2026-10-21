@@ -120,13 +120,13 @@ func (b *builder) validate() {
 	if b.maxArbOS != 0 && b.minArbOS > b.maxArbOS {
 		panic(fmt.Sprintf("systest: MinArbOS(%d) > MaxArbOS(%d)", b.minArbOS, b.maxArbOS))
 	}
-	if b.validator.IsSome() && !b.validates() {
+	if b.validator.IsSome() && !b.usesValnode() {
 		panic("systest: WithValidatorKind requires a validating node")
 	}
-	if _, ok := b.dims[axisValidator]; ok && !b.validates() {
+	if _, ok := b.dims[axisValidator]; ok && !b.usesValnode() {
 		panic("systest: MatrixValidatorKind requires a validating node")
 	}
-	if b.chainTipRecorder && !b.validates() {
+	if b.chainTipRecorder && !b.usesValnode() {
 		panic("systest: WithChainTipBlockRecorder requires a validating node")
 	}
 	if b.staking && len(b.followers) > 1 {
@@ -135,7 +135,15 @@ func (b *builder) validate() {
 	if len(b.followers) > 0 && !b.hasParentChain() {
 		panic("systest: WithFollower requires a parent chain; add WithL1()")
 	}
+	for _, n := range append([]nodeSpec{b.sequencer}, b.followers...) {
+		if n.validates && n.validatesOnRequest {
+			panic("systest: Validates conflicts with ValidatesOnRequest, which runs no block validator")
+		}
+	}
 	for _, f := range b.followers {
+		if f.validatesOnRequest && f.execClientOnly {
+			panic("systest: ValidatesOnRequest conflicts with ExecutionClientOnly, whose consensus has no execution recorder")
+		}
 		if f.validates && f.execClientOnly {
 			panic("systest: Validates conflicts with ExecutionClientOnly, whose consensus has no execution recorder")
 		}
@@ -156,7 +164,7 @@ func (b *builder) validate() {
 		panic("systest: WithL3Follower requires WithL3")
 	}
 	for _, f := range b.l3Followers {
-		if f.validates || f.sequences || f.execClientOnly {
+		if f.usesValnode() || f.sequences || f.execClientOnly {
 			panic("systest: WithL3Follower takes only Config hooks, not roles")
 		}
 	}
@@ -165,7 +173,7 @@ func (b *builder) validate() {
 // hasParentChain reports whether the test asked for a parent chain, or for anything that
 // needs one.
 func (b *builder) hasParentChain() bool {
-	return b.l1 || b.validates() || len(b.rollupConfigOverrides) > 0 ||
+	return b.l1 || b.usesValnode() || len(b.rollupConfigOverrides) > 0 ||
 		b.requiredL1Fork.IsSome() || b.l1GenesisOverrides != nil || b.l1HTTP
 }
 
@@ -188,8 +196,13 @@ func (b *builder) validates() bool {
 	return b.sequencer.validates || slices.ContainsFunc(b.followers, func(f nodeSpec) bool { return f.validates })
 }
 
+// usesValnode reports whether any node connects to a valnode, with or without a block validator.
+func (b *builder) usesValnode() bool {
+	return b.sequencer.usesValnode() || slices.ContainsFunc(b.followers, nodeSpec.usesValnode)
+}
+
 func (b *builder) resolvedValidator() containers.Option[ValidatorKind] {
-	if !b.validates() {
+	if !b.usesValnode() {
 		return containers.None[ValidatorKind]()
 	}
 	return containers.Some(b.validator.UnwrapOr(ValidatorJIT))
@@ -198,7 +211,7 @@ func (b *builder) resolvedValidator() containers.Option[ValidatorKind] {
 // usesChainTipRecorder reports whether this cell validates on the chain-tip block recorder. Call
 // it after mergeParams, so an unpinned scheme has resolved to the cell's.
 func (b *builder) usesChainTipRecorder() bool {
-	return b.validates() && (b.chainTipRecorder || b.stateScheme.UnwrapOr("") == StateSchemePath)
+	return b.usesValnode() && (b.chainTipRecorder || b.stateScheme.UnwrapOr("") == StateSchemePath)
 }
 
 func (b *builder) shouldSkip(sp scheduleParams) (reason string, optedOut bool) {
@@ -334,6 +347,7 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		l1GenesisOverrides: b.l1GenesisOverrides,
 		l1HTTP:             b.l1HTTP,
 		Validate:           b.sequencer.validates,
+		validatesOnRequest: b.sequencer.validatesOnRequest,
 		validator:          b.resolvedValidator(),
 		ChainTipRecorder:   b.usesChainTipRecorder(),
 		FastConfirm:        b.fastConfirm,

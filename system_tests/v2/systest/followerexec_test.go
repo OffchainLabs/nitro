@@ -33,6 +33,7 @@ func TestFollowerExecEligibility(t *testing.T) {
 		{"L2-only", func(b *builder) {}, scheduleParams{}, "L2-only scenarios assume no parent chain"},
 		{"with L1", func(b *builder) { WithL1()(b) }, scheduleParams{}, ""},
 		{"multi-node", func(b *builder) { WithMultiNode()(b) }, scheduleParams{}, ""},
+		{"follower validating on request", func(b *builder) { WithFollower(ValidatesOnRequest())(b) }, scheduleParams{}, "configured or extra followers run in-process"},
 		{"staking validation", func(b *builder) { WithStakingValidation()(b) }, scheduleParams{}, "staking-validation follower runs a staker; external exec clients lack the recorder API"},
 		{"arbos pin", func(b *builder) { WithL1()(b); WithArbOS(params.ArbosVersion_40)(b) }, scheduleParams{}, "pinned ArbOS version changes the genesis"},
 		{"arbos flag", func(b *builder) { WithL1()(b) }, scheduleParams{ArbOS: containers.Some(uint64(params.ArbosVersion_40))}, ""},

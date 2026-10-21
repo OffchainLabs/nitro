@@ -48,6 +48,8 @@
 // It runs after the scenario returns and validates through the last block that
 // holds a non-internal transaction.
 // It uses JIT unless [WithValidator] or [MatrixValidator] picks another validator.
+// [ValidatesOnRequest] connects a node to the valnode without a block validator, for
+// a scenario that validates chosen messages.
 //
 // [WithCategory] moves a test out of the default category. [Compose] combines
 // options into one reusable preset:

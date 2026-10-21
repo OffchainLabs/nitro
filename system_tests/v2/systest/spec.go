@@ -133,7 +133,8 @@ type Spec struct {
 	l1GenesisOverrides map[string]any
 	l1HTTP             bool
 	// Validate requests block validation for this node.
-	Validate bool
+	Validate           bool
+	validatesOnRequest bool
 	// validator is None when no node in the test validates.
 	validator containers.Option[ValidatorKind]
 	// ChainTipRecorder puts every validating node on the chain-tip block recorder. A validating

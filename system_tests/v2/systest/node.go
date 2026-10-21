@@ -41,13 +41,18 @@ type NodeOption func(*nodeSpec)
 type nodeSpec struct {
 	config []func(*NodeConfig, *Env)
 
-	execClientOnly bool
-	validates      bool
-	sequences      bool
+	execClientOnly     bool
+	validates          bool
+	validatesOnRequest bool
+	sequences          bool
 }
 
 func (s nodeSpec) customized() bool {
-	return len(s.config) > 0 || s.execClientOnly || s.validates || s.sequences
+	return len(s.config) > 0 || s.execClientOnly || s.validates || s.validatesOnRequest || s.sequences
+}
+
+func (s nodeSpec) usesValnode() bool {
+	return s.validates || s.validatesOnRequest
 }
 
 // Validates runs a block validator on this node against the test binary's shared
@@ -55,6 +60,13 @@ func (s nodeSpec) customized() bool {
 // the node to validate every message the scenario produced. Implies WithL1.
 func Validates() NodeOption {
 	return func(s *nodeSpec) { setRole(&s.validates, "Validates") }
+}
+
+// ValidatesOnRequest connects this node to the shared valnode without running a block
+// validator. The scenario validates chosen messages with ValidateMessage or reads
+// ValidationInputsAt. The harness checks nothing after the scenario. Implies WithL1.
+func ValidatesOnRequest() NodeOption {
+	return func(s *nodeSpec) { setRole(&s.validatesOnRequest, "ValidatesOnRequest") }
 }
 
 // Sequences makes a follower a second sequencer, with its batch poster off.
@@ -65,7 +77,8 @@ func Sequences() NodeOption {
 
 // ExecutionClientOnly connects a follower's consensus node to its execution node
 // through the plain ExecutionClient interface. Followers only. Conflicts with
-// Validates and Sequences, because that interface can't record blocks or sequence.
+// Validates, ValidatesOnRequest, and Sequences, because that interface can't record
+// blocks or sequence.
 func ExecutionClientOnly() NodeOption {
 	return func(s *nodeSpec) { setRole(&s.execClientOnly, "ExecutionClientOnly") }
 }

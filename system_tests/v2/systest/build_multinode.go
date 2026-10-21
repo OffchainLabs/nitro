@@ -107,8 +107,8 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 			// silently forking the chain.
 			c.Exec.Sequencer.Enable = false
 		}
-		if fp.spec.validates {
-			mustEnableValidation(t, spec.validator.Unwrap(), c, spec.ChainTipRecorder, "follower validation requires wasm machines")
+		if fp.spec.usesValnode() {
+			mustEnableValidation(t, spec.validator.Unwrap(), c, spec.ChainTipRecorder, fp.spec.validates, "follower validation requires wasm machines")
 		}
 		if fp.stakes {
 			c.Node.Staker.Enable = true
@@ -119,8 +119,8 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 		if c.Exec.Sequencer.Enable && !fp.spec.sequences {
 			t.Fatalf("systest: a config hook enabled sequencing on follower %s, which forks the chain; declare it with Sequences instead", fp.name)
 		}
-		if fp.spec.validates {
-			mustCheckValidation(t, c, spec.ChainTipRecorder)
+		if fp.spec.usesValnode() {
+			mustCheckValidation(t, c, spec.ChainTipRecorder, fp.spec.validates)
 		}
 		if fp.spec.sequences && overrides.coordinator != nil {
 			overrides.coordinator.join(env, c.Node, fp.name)

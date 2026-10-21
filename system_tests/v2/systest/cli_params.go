@@ -206,6 +206,9 @@ func nodesColumn(it scheduledTest) string {
 	if it.Spec.Validate {
 		seqRoles = append(seqRoles, "validates")
 	}
+	if it.Spec.validatesOnRequest {
+		seqRoles = append(seqRoles, "validates-on-request")
+	}
 	nodes = append(nodes, "seq"+roleSuffix(seqRoles))
 	for _, fp := range followersFor(it.Spec, it.overrides.Followers) {
 		var roles []string
@@ -217,6 +220,9 @@ func nodesColumn(it scheduledTest) string {
 		default:
 			if fp.spec.validates {
 				roles = append(roles, "validates")
+			}
+			if fp.spec.validatesOnRequest {
+				roles = append(roles, "validates-on-request")
 			}
 			if fp.spec.sequences {
 				roles = append(roles, "sequences")

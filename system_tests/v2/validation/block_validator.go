@@ -12,6 +12,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/core/vm/program"
 
+	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
@@ -21,6 +22,27 @@ func init() {
 		systest.WithChainTipBlockRecorder(), systest.WithStateScheme(systest.StateSchemeHash))
 	systest.Test(testRunStakingValidation, systest.WithStakingValidation())
 	systest.Test(testRunFollowerValidates, systest.WithMultiNode(systest.FollowerValidates()))
+	systest.Test(testRunValidatesOnRequest, systest.WithSequencer(systest.ValidatesOnRequest()))
+	systest.Test(testRunFollowerValidatesOnRequest, systest.WithFollower(systest.ValidatesOnRequest()))
+}
+
+func testRunFollowerValidatesOnRequest(env *systest.Env) {
+	env.L2.Info.GenerateAccount("User2")
+	_, receipt := env.L2.TransferBalance("Owner", "User2", big.NewInt(1e12))
+	env.WaitForFollowersSync()
+	env.Follower().ValidateMessage(arbutil.MessageIndex(receipt.BlockNumber.Uint64()))
+}
+
+func testRunValidatesOnRequest(env *systest.Env) {
+	env.True(env.L2.Consensus.BlockValidator == nil, "sequencer runs a block validator")
+	env.L2.Info.GenerateAccount("User2")
+	_, receipt := env.L2.TransferBalance("Owner", "User2", big.NewInt(1e12))
+	pos := arbutil.MessageIndex(receipt.BlockNumber.Uint64())
+
+	env.L2.ValidateMessage(pos)
+	inputs := env.L2.ValidationInputsAt(pos)
+	env.NotNil(inputs.ExpectedEndState, "expected end state")
+	env.Equal(receipt.BlockHash, inputs.ExpectedEndState.BlockHash, "end state block hash")
 }
 
 func testRunFollowerValidates(env *systest.Env) {

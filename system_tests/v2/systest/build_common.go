@@ -246,8 +246,8 @@ func configureSequencer(t *testing.T, e *Env, spec Spec, o overrides, base *arbn
 	var checkAddressFilter func(*gethexec.Config) error
 	cfg := configureNode(t, e, spec, o, o.Sequencer, base, func(c *NodeConfig) {
 		addressFilter, checkAddressFilter = newAddressFilter(t, spec, c.Exec)
-		if spec.Validate {
-			mustEnableValidation(t, spec.validator.Unwrap(), c, spec.ChainTipRecorder, "validation requested but no wasm machines found")
+		if spec.Validate || spec.validatesOnRequest {
+			mustEnableValidation(t, spec.validator.Unwrap(), c, spec.ChainTipRecorder, spec.Validate, "validation requested but no wasm machines found")
 		}
 		if spec.FollowerExec != "" {
 			// The external follower verifies block hashes against this feed.
@@ -262,8 +262,8 @@ func configureSequencer(t *testing.T, e *Env, spec Spec, o overrides, base *arbn
 		if err := checkAddressFilter(c.Exec); err != nil {
 			t.Fatal(err)
 		}
-		if spec.Validate {
-			mustCheckValidation(t, c, spec.ChainTipRecorder)
+		if spec.Validate || spec.validatesOnRequest {
+			mustCheckValidation(t, c, spec.ChainTipRecorder, spec.Validate)
 		}
 		if o.coordinator != nil {
 			o.coordinator.join(e, c.Node, "l2")

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
+	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/node"
 
@@ -29,9 +30,9 @@ import (
 // when e.Ctx has no deadline.
 const validationBackstop = time.Hour
 
-// configureValidation enables block validation on a node against the shared
-// valnode. It runs before the config hooks, which can point the node at another valnode.
-func configureValidation(c *NodeConfig, valnodeURL string, chainTipRecorder bool) error {
+// configureValidation points a node at the shared valnode. It runs before the config hooks,
+// which can point the node at another valnode.
+func configureValidation(c *NodeConfig, valnodeURL string, chainTipRecorder, blockValidator bool) error {
 	if len(c.Node.BlockValidator.ValidationServerConfigs) == 0 {
 		return fmt.Errorf("systest: validation requires a ValidationServerConfigs entry")
 	}
@@ -41,14 +42,17 @@ func configureValidation(c *NodeConfig, valnodeURL string, chainTipRecorder bool
 		c.Exec.Caching.StateScheme = string(StateSchemeHash)
 		c.Exec.Caching.Archive = true
 	}
-	c.Node.BlockValidator.Enable = true
+	c.Node.BlockValidator.Enable = blockValidator
 	c.Node.BlockValidator.ValidationServerConfigs[0].URL = valnodeURL
 	return nil
 }
 
-// checkValidation errors if a config hook changed the block recorder, or gave the
-// legacy recorder a state scheme it can't use.
-func checkValidation(c *NodeConfig, chainTipRecorder bool) error {
+// checkValidation errors if a config hook changed the block recorder or the block
+// validator's role, or gave the legacy recorder a state scheme it can't use.
+func checkValidation(c *NodeConfig, chainTipRecorder, blockValidator bool) error {
+	if c.Node.BlockValidator.Enable != blockValidator {
+		return fmt.Errorf("systest: pick the block validator with Validates or ValidatesOnRequest; remove the config hook that sets BlockValidator.Enable to %v", c.Node.BlockValidator.Enable)
+	}
 	m := c.Exec.RecordingDatabase.Mode
 	if chainTipRecorder != (m == gethexec.BlockRecorderModeChainTip) || m == gethexec.BlockRecorderModeOff {
 		return fmt.Errorf("systest: pick the block recorder with WithChainTipBlockRecorder; remove the config hook that sets %q", m)
@@ -131,7 +135,7 @@ func machinesAvailable() (bool, error) {
 	return len(locator.ModuleRoots()) > 0, nil
 }
 
-func mustEnableValidation(t *testing.T, kind ValidatorKind, c *NodeConfig, chainTipRecorder bool, missingMsg string) {
+func mustEnableValidation(t *testing.T, kind ValidatorKind, c *NodeConfig, chainTipRecorder, blockValidator bool, missingMsg string) {
 	t.Helper()
 	ok, err := machinesAvailable()
 	if err != nil {
@@ -144,14 +148,14 @@ func mustEnableValidation(t *testing.T, kind ValidatorKind, c *NodeConfig, chain
 	if err != nil {
 		t.Fatalf("systest: start %s valnode: %v", kind, err)
 	}
-	if err := configureValidation(c, url, chainTipRecorder); err != nil {
+	if err := configureValidation(c, url, chainTipRecorder, blockValidator); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func mustCheckValidation(t *testing.T, c *NodeConfig, chainTipRecorder bool) {
+func mustCheckValidation(t *testing.T, c *NodeConfig, chainTipRecorder, blockValidator bool) {
 	t.Helper()
-	if err := checkValidation(c, chainTipRecorder); err != nil {
+	if err := checkValidation(c, chainTipRecorder, blockValidator); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -243,6 +247,42 @@ func (h *L2Handle) WaitForValidation() {
 	bv := h.Consensus.BlockValidator
 	h.e.NotNil(bv, "%s runs no block validator; give it systest.Validates()", h.name)
 	h.e.Require(waitValidated(h.e, []*staker.BlockValidator{bv}))
+}
+
+// ValidateMessage fails the scenario unless the message at pos validates on this node's
+// valnode. It needs Validates or ValidatesOnRequest.
+func (h *L2Handle) ValidateMessage(pos arbutil.MessageIndex) {
+	h.e.t.Helper()
+	sbv := h.statelessValidator(pos)
+	valid, end, err := sbv.ValidateResult(h.e.Ctx, pos, false, sbv.GetLatestWasmModuleRoot())
+	h.e.Require(err, "validating message %d on %s", pos, h.name)
+	h.e.True(valid, "message %d failed validation on %s, ending at %v", pos, h.name, end)
+}
+
+// ValidationInputsAt returns what a validator reads to validate the message at pos. It
+// needs Validates or ValidatesOnRequest.
+func (h *L2Handle) ValidationInputsAt(pos arbutil.MessageIndex, targets ...rawdb.WasmTarget) server_api.InputJSON {
+	h.e.t.Helper()
+	inputs, err := h.statelessValidator(pos).ValidationInputsAt(h.e.Ctx, pos, targets...)
+	h.e.Require(err, "validation inputs for message %d on %s", pos, h.name)
+	return inputs
+}
+
+// statelessValidator returns h's stateless validator once h has read the batch holding
+// pos, which the validator needs to find the message's position. A follower reads that
+// batch only from parent-chain blocks, which the wait mines.
+func (h *L2Handle) statelessValidator(pos arbutil.MessageIndex) *staker.StatelessBlockValidator {
+	h.e.t.Helper()
+	sbv := h.Consensus.StatelessBlockValidator
+	// The node drops a validator that fails to start and logs "validation not set up".
+	h.e.NotNil(sbv, "%s has no stateless validator; give it systest.ValidatesOnRequest(), or check the log for a failed start", h.name)
+	source := h.Consensus.GetParentChainDataSource()
+	h.e.NotNil(source, "%s reads no parent chain batches", h.name)
+	h.e.WaitForL1State(fmt.Sprintf("%s to read the batch holding message %d", h.name, pos), func() bool {
+		_, found, err := source.FindInboxBatchContainingMessage(pos)
+		return err == nil && found
+	})
+	return sbv
 }
 
 // waitValidated waits until every one of bvs has validated past the sequencer's last

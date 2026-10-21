@@ -21,6 +21,8 @@ func TestNodeOptionPanics(t *testing.T) {
 		{"ExecutionClientOnly with Validates", []TestOption{WithFollower(Validates(), ExecutionClientOnly())}, "Validates conflicts with ExecutionClientOnly"},
 		{"ExecutionClientOnly with Sequences", []TestOption{WithL1(), WithFollower(Sequences(), ExecutionClientOnly())}, "Sequences conflicts with ExecutionClientOnly"},
 		{"follower without a parent chain", []TestOption{WithFollower()}, "WithFollower requires a parent chain"},
+		{"ValidatesOnRequest with Validates", []TestOption{WithSequencer(Validates(), ValidatesOnRequest())}, "Validates conflicts with ValidatesOnRequest"},
+		{"ValidatesOnRequest with ExecutionClientOnly", []TestOption{WithFollower(ValidatesOnRequest(), ExecutionClientOnly())}, "ValidatesOnRequest conflicts with ExecutionClientOnly"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -54,6 +56,26 @@ func TestValidatingFollowerAddsTheParentChain(t *testing.T) {
 	b.validate()
 	if got := b.topology(); got != TopologyMultiNode {
 		t.Fatalf("topology = %v, want TopologyMultiNode", got)
+	}
+}
+
+func TestValidatesOnRequestRunsNoBlockValidatorAndNoCheck(t *testing.T) {
+	b := newBuilder()
+	b.name = "X"
+	WithSequencer(ValidatesOnRequest())(b)
+	b.validate()
+	if got := b.topology(); got != TopologyL1L2 {
+		t.Fatalf("topology = %v, want TopologyL1L2, because ValidatesOnRequest adds the parent chain", got)
+	}
+	if w := b.weight(); w != 2 {
+		t.Fatalf("weight = %d, want 2, because no block validator runs", w)
+	}
+	cell := expandMatrix(b, scheduleParams{})[0]
+	if len(cell.PostHooks) != 0 {
+		t.Fatalf("post-hooks = %d, want none", len(cell.PostHooks))
+	}
+	if cell.Spec.validator.IsNone() {
+		t.Fatal("no validator kind for the node's valnode")
 	}
 }
 
