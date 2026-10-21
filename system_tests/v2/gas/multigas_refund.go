@@ -177,12 +177,8 @@ func enableCalldataFloor(env *systest.Env) {
 	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)
 	env.Require(err, "NewArbOwner")
 	ownerAuth := env.L2.TransactOpts("Owner")
-	tx, err := arbOwner.SetCalldataPriceIncrease(&ownerAuth, true)
-	env.Require(err, "SetCalldataPriceIncrease")
-	env.L2.EnsureTxSucceeded(tx)
-	tx, err = arbOwner.SetL1PricePerUnit(&ownerAuth, common.Big0)
-	env.Require(err, "SetL1PricePerUnit")
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetCalldataPriceIncrease(&ownerAuth, true))
+	env.L2.Succeeds(arbOwner.SetL1PricePerUnit(&ownerAuth, common.Big0))
 }
 
 // createUnredeemedTicket submits a retryable ticket through the delayed inbox
@@ -193,7 +189,7 @@ func createUnredeemedTicket(env *systest.Env) common.Hash {
 	beneficiary := env.L2.Info.GetAddress("Beneficiary")
 	submitOpts := env.L1.TransactOpts("User")
 	submitOpts.Value = big.NewInt(params.Ether)
-	l1tx, err := env.L1.DelayedInbox().CreateRetryableTicket(
+	l1Receipt := env.L1.Succeeds(env.L1.DelayedInbox().CreateRetryableTicket(
 		&submitOpts,
 		beneficiary,
 		common.Big0,
@@ -203,12 +199,10 @@ func createUnredeemedTicket(env *systest.Env) common.Hash {
 		common.Big0,
 		common.Big0,
 		nil,
-	)
-	env.Require(err, "CreateRetryableTicket")
-	l1Receipt := env.L1.EnsureTxSucceeded(l1tx)
+	))
 	env.L1.WaitForDelayBlocks()
 	submitTx := env.LookupL2Tx(l1Receipt)
-	submitReceipt := env.L2.EnsureTxSucceeded(submitTx)
+	submitReceipt := env.L2.Succeeds(submitTx, nil)
 	env.Len(submitReceipt.Logs, 1, "a submission without a redeem logs only the ticket creation")
 	return submitTx.Hash()
 }
@@ -226,15 +220,12 @@ func runMultiGasRefund(env *systest.Env, to common.Address, gas uint64, data []b
 	// The refund is paid by the network fee account, which must be able to cover it.
 	feeAccount := networkFeeAccount(env)
 	fundTx := env.L2.Info.PrepareTxTo("Owner", &feeAccount, env.L2.Info.TransferGas, big.NewInt(params.Ether), nil)
-	env.L2.SendTx(fundTx)
-	env.L2.EnsureTxSucceeded(fundTx)
+	env.L2.Send(fundTx)
 
 	// Raise the base fee. The next block's header carries the raised value, while
 	// the block's internal tx drops the state base fee back to the minimum.
 	raisedBaseFee := arbmath.BigMulByUint(chainBaseFee(env), 2)
-	tx, err := arbOwner.SetL2BaseFee(&ownerAuth, raisedBaseFee)
-	env.Require(err, "SetL2BaseFee")
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetL2BaseFee(&ownerAuth, raisedBaseFee))
 
 	// A zero tip makes the sender pay exactly the header base fee per gas.
 	balanceBefore := env.L2.BalanceAt(userAddr)
@@ -248,7 +239,7 @@ func runMultiGasRefund(env *systest.Env, to common.Address, gas uint64, data []b
 		Data:      template.Data(),
 		Nonce:     template.Nonce(),
 	})
-	receipt := env.L2.SendWaitTestTransactions([]*types.Transaction{userTx})[0]
+	receipt := env.L2.Send(userTx)
 	balanceAfter := env.L2.BalanceAt(userAddr)
 
 	headerBaseFee := env.L2.HeaderByNumber(receipt.BlockNumber).BaseFee

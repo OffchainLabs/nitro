@@ -7,7 +7,6 @@ import (
 	"math/big"
 
 	ethereum "github.com/ethereum/go-ethereum"
-	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
@@ -45,14 +44,11 @@ func testRunDeploy(env *systest.Env) {
 	auth.GasMargin = 0 // don't adjust, we want to see if the estimate alone is sufficient
 
 	_, deployTx, simple, err := localgen.DeploySimple(&auth, env.L2.Client)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(deployTx)
+	env.L2.Succeeds(deployTx, err)
 
-	tx, err := simple.Increment(&auth)
-	env.Require(err, "failed to call Increment()")
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(simple.Increment(&auth))
 
-	counter, err := simple.Counter(&bind.CallOpts{Context: env.Ctx})
+	counter, err := simple.Counter(env.L2.CallOpts())
 	env.Require(err, "failed to get counter")
 	env.Equal(uint64(1), counter, "unexpected counter value")
 }
@@ -128,8 +124,7 @@ func testRunComponentEstimate(env *systest.Env) {
 	env.EqualBig(l1BaseFee, l1BaseFeeEstimate, "unexpected L1 basefee estimate")
 	env.EqualBig(l2BaseFee, baseFee, "unexpected L2 basefee")
 
-	env.L2.SendTx(tx)
-	receipt := env.L2.EnsureTxSucceeded(tx)
+	receipt := env.L2.Send(tx)
 
 	l2Used := receipt.GasUsed - receipt.GasUsedForL1
 	env.Logf("True %d - %d = %d", receipt.GasUsed, receipt.GasUsedForL1, l2Used)
@@ -165,9 +160,7 @@ func testRunEstimate(env *systest.Env) {
 	// set the gas price
 	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)
 	env.Require(err, "could not deploy ArbOwner contract")
-	tx, err := arbOwner.SetMinimumL2BaseFee(&auth, gasPrice)
-	env.Require(err, "could not set L2 gas price")
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetMinimumL2BaseFee(&auth, gasPrice))
 
 	// connect to arbGasInfo precompile
 	arbGasInfo, err := precompilesgen.NewArbGasInfo(types.ArbGasInfoAddress, env.L2.Client)
@@ -182,7 +175,7 @@ func testRunEstimate(env *systest.Env) {
 		env.L2.TransferBalance("Owner", "Owner", common.Big0)
 
 		// check if the price has equilibrated
-		_, _, _, _, _, setPrice, err := arbGasInfo.GetPricesInWei(&bind.CallOpts{Context: env.Ctx})
+		_, _, _, _, _, setPrice, err := arbGasInfo.GetPricesInWei(env.L2.CallOpts())
 		env.Require(err, "could not get L2 gas price")
 		if gasPrice.Cmp(setPrice) == 0 {
 			equilibrated = true
@@ -195,8 +188,7 @@ func testRunEstimate(env *systest.Env) {
 
 	// deploy a test contract
 	_, tx, simple, err := localgen.DeploySimple(&auth, env.L2.Client)
-	env.Require(err, "could not deploy contract")
-	receipt := env.L2.EnsureTxSucceeded(tx)
+	receipt := env.L2.Succeeds(tx, err)
 
 	header := env.L2.HeaderByNumber(receipt.BlockNumber)
 	env.EqualBig(gasPrice, header.BaseFee, "header has wrong basefee")
@@ -206,11 +198,9 @@ func testRunEstimate(env *systest.Env) {
 	observedCost := initialBalance.Uint64() - balance.Uint64()
 	env.Equal(expectedCost, observedCost, "unexpected deployment cost")
 
-	tx, err = simple.Increment(&auth)
-	env.Require(err, "failed to call Increment()")
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(simple.Increment(&auth))
 
-	counter, err := simple.Counter(&bind.CallOpts{Context: env.Ctx})
+	counter, err := simple.Counter(env.L2.CallOpts())
 	env.Require(err, "failed to get counter")
 	env.Equal(uint64(1), counter, "unexpected counter value")
 }
@@ -218,13 +208,10 @@ func testRunEstimate(env *systest.Env) {
 func testRunBlockDifficulty(env *systest.Env) {
 	auth := env.L2.TransactOpts("Owner")
 	_, deployTx, simple, err := localgen.DeploySimple(&auth, env.L2.Client)
-	env.Require(err, "could not deploy contract")
-	env.L2.EnsureTxSucceeded(deployTx)
+	env.L2.Succeeds(deployTx, err)
 
-	tx, err := simple.StoreDifficulty(&auth)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
-	difficulty, err := simple.GetBlockDifficulty(&bind.CallOpts{Context: env.Ctx})
+	env.L2.Succeeds(simple.StoreDifficulty(&auth))
+	difficulty, err := simple.GetBlockDifficulty(env.L2.CallOpts())
 	env.Require(err)
 	env.EqualBig(common.Big1, difficulty, "unexpected block difficulty")
 }

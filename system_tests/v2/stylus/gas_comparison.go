@@ -234,7 +234,7 @@ func measureGas(env *systest.Env, evmProgram, stylusProgram common.Address, data
 		env.L2.Info.PrepareTxTo("Owner", &evmProgram, 32_000_000, value, data),
 		env.L2.Info.PrepareTxTo("Owner", &stylusProgram, 32_000_000, value, data),
 	}
-	env.L2.SendWaitTestTransactions(txs)
+	env.L2.SendAll(txs)
 
 	stylusGas := map[string][]float64{}
 	for hostio, inks := range hostioInkUsage(env, txs[1]) {

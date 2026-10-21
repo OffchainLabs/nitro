@@ -9,7 +9,7 @@ use alloy_eips::{eip1559::BaseFeeParams, eip7840::BlobParams};
 use alloy_evm::eth::spec::EthExecutorSpec;
 use alloy_genesis::{ChainConfig, Genesis};
 use alloy_primitives::{Address, B256, U256};
-use arb_chainspec::ArbitrumChainSpec;
+use arb_chainspec::{ArbitrumChainConfig, ArbitrumChainSpec};
 use eyre::{bail, ensure, eyre};
 use reth_chainspec::{
     ChainSpec, DepositContract, EthChainSpec, EthereumHardfork, EthereumHardforks, ForkCondition,
@@ -44,39 +44,6 @@ enum ArbChainSpecInner {
         chain_config: Box<ChainConfig>,
         parent_chain_genesis: ParentChainGenesis,
     },
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "PascalCase")]
-pub struct ArbitrumChainConfig {
-    #[serde(rename = "EnableArbOS")]
-    pub enable_arbos: bool,
-    #[serde(rename = "InitialArbOSVersion")]
-    pub initial_arbos_version: u64,
-    pub initial_chain_owner: Address,
-    #[serde(default)]
-    pub genesis_block_num: u64,
-    #[serde(default)]
-    pub allow_debug_precompiles: bool,
-    #[serde(default)]
-    pub max_uncompressed_batch_size: u64,
-}
-
-impl ArbitrumChainConfig {
-    pub(crate) fn from_chain_config(config: &ChainConfig) -> eyre::Result<Self> {
-        let config = config
-            .extra_fields
-            .get_deserialized::<Self>("arbitrum")
-            .transpose()
-            .map_err(|err| eyre!("invalid arbitrum chain config: {err}"))?
-            .ok_or_else(|| eyre!("chain config has no arbitrum settings"))?;
-        ensure!(config.enable_arbos, "arbitrum EnableArbOS must be true");
-        ensure!(
-            config.initial_arbos_version != 0,
-            "arbitrum InitialArbOSVersion must be greater than zero"
-        );
-        Ok(config)
-    }
 }
 
 pub fn ensure_resolved(chain_spec: &ArbChainSpec, what: &str) -> eyre::Result<()> {
@@ -452,6 +419,14 @@ impl ArbitrumChainSpec for ArbChainSpec {
 
     fn spec_id_by_arbos_version(&self, arbos_version: u64) -> revm::primitives::hardfork::SpecId {
         ArbitrumChainSpec::spec_id_by_arbos_version(self.resolved_chain_spec(), arbos_version)
+    }
+
+    fn code_size_limit(&self) -> usize {
+        self.arbitrum.code_size_limit()
+    }
+
+    fn init_code_size_limit(&self) -> usize {
+        self.arbitrum.init_code_size_limit()
     }
 }
 

@@ -5,7 +5,6 @@ package sequencer
 
 import (
 	"math/big"
-	"time"
 
 	"github.com/redis/go-redis/v9"
 
@@ -41,7 +40,6 @@ func testRunRedisSwitchover(env *systest.Env) {
 func verifyTxIsProcessed(env *systest.Env, balance int64) {
 	tx, _ := env.L2.TransferBalance("Owner", "User2", big.NewInt(1e12))
 
-	_, err := env.Follower().WaitForTx(tx, 5*time.Second)
-	env.Require(err)
+	env.Follower().WaitForReceipt(tx.Hash())
 	env.EqualBig(big.NewInt(balance), env.Follower().BalanceAt(env.L2.Info.GetAddress("User2")), "follower balance")
 }

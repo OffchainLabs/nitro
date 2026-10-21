@@ -39,14 +39,14 @@ func testRunRegularBlocksAreMaxBlockSpeedApart(env *systest.Env) {
 	var prev time.Time
 	for i := range numTxs {
 		lastTx = env.L2.Info.PrepareTx("Owner", "Recipient", env.L2.Info.TransferGas, transferEach, nil)
-		env.L2.SendTx(lastTx)
+		env.Require(env.L2.TrySend(lastTx))
 		now := time.Now()
 		if i > 0 {
 			gaps = append(gaps, now.Sub(prev))
 		}
 		prev = now
 	}
-	env.L2.EnsureTxSucceeded(lastTx)
+	env.L2.Succeeds(lastTx, nil)
 
 	expected := new(big.Int).Mul(big.NewInt(numTxs), transferEach)
 	env.EqualBig(expected, env.L2.BalanceAt(env.L2.Info.GetAddress("Recipient")), "recipient should receive every transfer")

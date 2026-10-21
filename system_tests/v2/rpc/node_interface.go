@@ -9,7 +9,6 @@ import (
 	"math/rand"
 
 	"github.com/ethereum/go-ethereum"
-	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -35,13 +34,12 @@ func testRunL2BlockRangeForL1(env *systest.Env) {
 	recipient := util.RemapL1Address(env.L1.Info.GetAddress("User"))
 	for range blockRangeTransfers {
 		tx := env.L2.Info.PrepareTxTo("Owner", &recipient, env.L2.Info.TransferGas, big.NewInt(1e18), nil)
-		env.L2.SendTx(tx)
-		env.L2.EnsureTxSucceeded(tx)
+		env.L2.Send(tx)
 	}
 
 	nodeInterface, err := node_interfacegen.NewNodeInterface(types.NodeInterfaceAddress, env.L2.Client)
 	env.Require(err, "NewNodeInterface")
-	callOpts := &bind.CallOpts{Context: env.Ctx}
+	callOpts := env.L2.CallOpts()
 
 	latestL2, err := env.L2.Client.BlockNumber(env.Ctx)
 	env.Require(err, "BlockNumber")
@@ -81,7 +79,7 @@ func testRunOutboxProofs(env *systest.Env) {
 	merkleTopic := arbSysAbi.Events["SendMerkleUpdate"].ID
 
 	auth := env.L2.TransactOpts("Owner")
-	callOpts := &bind.CallOpts{Context: env.Ctx}
+	callOpts := env.L2.CallOpts()
 
 	arbSys, err := precompilesgen.NewArbSys(types.ArbSysAddress, env.L2.Client)
 	env.Require(err, "NewArbSys")
@@ -107,9 +105,7 @@ func testRunOutboxProofs(env *systest.Env) {
 
 	for i := int64(0); i < txnCount; i++ {
 		auth.Value = big.NewInt(i * 1000000000)
-		tx, err := arbSys.WithdrawEth(&auth, common.Address{})
-		env.Require(err, "WithdrawEth")
-		receipt := env.L2.EnsureTxSucceeded(tx)
+		receipt := env.L2.Succeeds(arbSys.WithdrawEth(&auth, common.Address{}))
 
 		env.NotEmpty(receipt.Logs, "WithdrawEth emitted no logs")
 		for _, log := range receipt.Logs {

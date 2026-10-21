@@ -70,9 +70,7 @@ func testRunAddressFilterCall(env *systest.Env) {
 	requireDirectFilteredAddress(env, report, targetAddr, filter.ReasonCallTarget)
 
 	cleanTargetAddr, _ := deployAddressFilterTest(env, &auth)
-	tx, err = caller.CallTarget(&auth, cleanTargetAddr)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(caller.CallTarget(&auth, cleanTargetAddr))
 
 	env.Require(endpoint.NoReport(env.Ctx, 500*time.Millisecond))
 }
@@ -105,8 +103,7 @@ func testRunAddressFilterTopLevelDeployment(env *systest.Env) {
 
 func deployAddressFilterTest(env *systest.Env, auth *bind.TransactOpts) (common.Address, *localgen.AddressFilterTest) {
 	addr, tx, contract, err := localgen.DeployAddressFilterTest(auth, env.L2.Client)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(tx, err)
 	return addr, contract
 }
 

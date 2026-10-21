@@ -1338,6 +1338,7 @@ where
                 read_only: is_static,
                 arbos_version,
                 storage_cache_limit: evm_data.storage_cache_limit,
+                code_size_limit: ctx.block.code_size_limit,
             },
             ctx_ptr,
             precompile_ctx_ptr,

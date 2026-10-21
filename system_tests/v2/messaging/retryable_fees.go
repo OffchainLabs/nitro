@@ -6,7 +6,6 @@ package messaging
 import (
 	"math/big"
 
-	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
@@ -47,12 +46,8 @@ func feeAccounts(env *systest.Env) (infra, network common.Address) {
 	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)
 	env.Require(err)
 	ownerOpts := env.L2.TransactOpts("Owner")
-	tx, err := arbOwner.SetNetworkFeeAccount(&ownerOpts, network)
-	env.Require(err, "SetNetworkFeeAccount")
-	env.L2.EnsureTxSucceeded(tx)
-	tx, err = arbOwner.SetInfraFeeAccount(&ownerOpts, infra)
-	env.Require(err, "SetInfraFeeAccount")
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetNetworkFeeAccount(&ownerOpts, network))
+	env.L2.Succeeds(arbOwner.SetInfraFeeAccount(&ownerOpts, infra))
 	return infra, network
 }
 
@@ -75,8 +70,7 @@ func elevateBaseFee(env *systest.Env) {
 			Nonce:     faucet.Nonce.Add(1) - 1,
 			Data:      data,
 		})
-		env.L2.SendTx(tx)
-		env.L2.EnsureTxSucceeded(tx)
+		env.L2.Send(tx)
 	}
 }
 
@@ -111,7 +105,7 @@ func testRunSubmissionGasCosts(env *systest.Env) {
 
 	l1Opts := env.L1.TransactOpts("Faucet")
 	l1Opts.Value = arbmath.BigMul(big.NewInt(1e12), big.NewInt(1e12))
-	l1tx, err := env.L1.DelayedInbox().CreateRetryableTicket(
+	l1Receipt := env.L1.Succeeds(env.L1.DelayedInbox().CreateRetryableTicket(
 		&l1Opts,
 		receive,
 		callValue,
@@ -121,12 +115,10 @@ func testRunSubmissionGasCosts(env *systest.Env) {
 		retryableGas,
 		gasFeeCap,
 		[]byte{},
-	)
-	env.Require(err, "CreateRetryableTicket")
-	l1Receipt := env.L1.EnsureTxSucceeded(l1tx)
+	))
 	env.L1.WaitForDelayBlocks()
 
-	submissionReceipt := env.L2.EnsureTxSucceeded(env.LookupL2Tx(l1Receipt))
+	submissionReceipt := env.L2.Succeeds(env.LookupL2Tx(l1Receipt), nil)
 	env.Len(submissionReceipt.Logs, 2, "submission logs")
 	redeemReceipt := env.L2.WaitForReceipt(submissionReceipt.Logs[1].Topics[2])
 	env.Equal(types.ReceiptStatusSuccessful, redeemReceipt.Status, "auto-redeem status")
@@ -151,7 +143,7 @@ func testRunSubmissionGasCosts(env *systest.Env) {
 
 	arbGasInfo, err := precompilesgen.NewArbGasInfo(types.ArbGasInfoAddress, env.L2.Client)
 	env.Require(err)
-	minimumBaseFee, err := arbGasInfo.GetMinimumGasPrice(&bind.CallOpts{Context: env.Ctx})
+	minimumBaseFee, err := arbGasInfo.GetMinimumGasPrice(env.L2.CallOpts())
 	env.Require(err)
 	expectedFee := arbmath.BigMulByUint(l2BaseFee, usefulGas)
 	expectedInfraFee := arbmath.BigMulByUint(minimumBaseFee, usefulGas)
@@ -179,7 +171,7 @@ func testRunSubmitManyRetryableFailThenRetry(env *systest.Env) {
 	l1Receipts := make([]*types.Receipt, count)
 	for i := range count {
 		// No auto-redeem is scheduled for 100 gas, which is below the intrinsic cost.
-		l1tx, err := env.L1.DelayedInbox().CreateRetryableTicket(
+		l1Receipts[i] = env.L1.Succeeds(env.L1.DelayedInbox().CreateRetryableTicket(
 			&l1Opts,
 			receive,
 			callValue,
@@ -189,15 +181,13 @@ func testRunSubmitManyRetryableFailThenRetry(env *systest.Env) {
 			big.NewInt(100),
 			big.NewInt(l2pricing.InitialBaseFeeWei*2),
 			[]byte{},
-		)
-		env.Require(err, "CreateRetryableTicket %d", i)
-		l1Receipts[i] = env.L1.EnsureTxSucceeded(l1tx)
+		))
 	}
 	env.L1.WaitForDelayBlocks()
 
 	ticketIDs := make([][32]byte, count)
 	for i, l1Receipt := range l1Receipts {
-		receipt := env.L2.EnsureTxSucceeded(env.LookupL2Tx(l1Receipt))
+		receipt := env.L2.Succeeds(env.LookupL2Tx(l1Receipt), nil)
 		env.Len(receipt.Logs, 1, "submission %d logs", i)
 		ticketIDs[i] = receipt.Logs[0].Topics[1]
 	}
@@ -209,13 +199,11 @@ func testRunSubmitManyRetryableFailThenRetry(env *systest.Env) {
 	faucetOpts := env.L2.TransactOpts("Faucet")
 	faucetOpts.GasLimit = 1e8
 	faucetOpts.Value = big.NewInt(int64(len(addressesToCreate)))
-	tx, err := simple.RedeemAllAndCreateAddresses(&faucetOpts, ticketIDs, addressesToCreate)
-	env.Require(err, "RedeemAllAndCreateAddresses")
-	receipt := env.L2.EnsureTxSucceeded(tx)
+	receipt := env.L2.Succeeds(simple.RedeemAllAndCreateAddresses(&faucetOpts, ticketIDs, addressesToCreate))
 	redemptionL2Gas := receipt.GasUsed - receipt.GasUsedForL1
 	env.True(redemptionL2Gas <= 1_000_000_000, "manual retryable redemption used %d L2 gas", redemptionL2Gas)
 
-	counter, err := simple.Counter(&bind.CallOpts{Context: env.Ctx})
+	counter, err := simple.Counter(env.L2.CallOpts())
 	env.Require(err)
 	env.Equal(uint64(count), counter, "Simple counter after the redeems")
 	env.EqualBig(arbmath.BigMulByUint(callValue, count), env.L2.BalanceAt(receive), "the receiver gets every call value")
@@ -235,7 +223,7 @@ func testRunRetryableSubmissionAndRedeemFees(env *systest.Env) {
 	l1Opts := env.L1.TransactOpts("Faucet")
 	l1Opts.Value = arbmath.BigMul(big.NewInt(1e12), big.NewInt(1e12))
 	baseFee := env.L2.HeaderByNumber(nil).BaseFee
-	l1tx, err := env.L1.DelayedInbox().CreateRetryableTicket(
+	l1Receipt := env.L1.Succeeds(env.L1.DelayedInbox().CreateRetryableTicket(
 		&l1Opts,
 		simpleAddr,
 		common.Big0,
@@ -245,16 +233,14 @@ func testRunRetryableSubmissionAndRedeemFees(env *systest.Env) {
 		arbmath.UintToBig(retryableGasNoCompute),
 		arbmath.BigMulByUint(baseFee, 2),
 		simpleABI.Methods["incrementRedeem"].ID,
-	)
-	env.Require(err, "CreateRetryableTicket")
-	l1Receipt := env.L1.EnsureTxSucceeded(l1tx)
+	))
 
 	elevateBaseFee(env)
 	env.L1.WaitForDelayBlocks()
 	elevateBaseFee(env)
 
 	submissionTxOuter := env.LookupL2Tx(l1Receipt)
-	submissionReceipt := env.L2.EnsureTxSucceeded(submissionTxOuter)
+	submissionReceipt := env.L2.Succeeds(submissionTxOuter, nil)
 	env.Len(submissionReceipt.Logs, 2, "submission logs")
 	ticketID := submissionReceipt.Logs[0].Topics[1]
 	autoRedeemReceipt := env.L2.WaitForReceipt(submissionReceipt.Logs[1].Topics[2])
@@ -263,15 +249,13 @@ func testRunRetryableSubmissionAndRedeemFees(env *systest.Env) {
 	faucetOpts := env.L2.TransactOpts("Faucet")
 	arbRetryableTx, err := precompilesgen.NewArbRetryableTx(types.ArbRetryableTxAddress, env.L2.Client)
 	env.Require(err)
-	tx, err := arbRetryableTx.Redeem(&faucetOpts, ticketID)
-	env.Require(err, "Redeem")
-	redeemReceipt := env.L2.EnsureTxSucceeded(tx)
+	redeemReceipt := env.L2.Succeeds(arbRetryableTx.Redeem(&faucetOpts, ticketID))
 	env.Len(redeemReceipt.Logs, 1, "redeem logs")
 	retryTxID := redeemReceipt.Logs[0].Topics[2]
 	retryReceipt := env.L2.WaitForReceipt(retryTxID)
 	env.Equal(types.ReceiptStatusSuccessful, retryReceipt.Status, "retry status")
 
-	counter, err := simple.Counter(&bind.CallOpts{Context: env.Ctx})
+	counter, err := simple.Counter(env.L2.CallOpts())
 	env.Require(err)
 	env.Equal(uint64(1), counter, "Simple counter after the retry")
 	env.Len(retryReceipt.Logs, 1, "retry logs")
@@ -287,7 +271,7 @@ func testRunRetryableSubmissionAndRedeemFees(env *systest.Env) {
 
 	arbGasInfo, err := precompilesgen.NewArbGasInfo(types.ArbGasInfoAddress, env.L2.Client)
 	env.Require(err)
-	minimumBaseFee, err := arbGasInfo.GetMinimumGasPrice(&bind.CallOpts{Context: env.Ctx})
+	minimumBaseFee, err := arbGasInfo.GetMinimumGasPrice(env.L2.CallOpts())
 	env.Require(err)
 
 	submissionBaseFee := env.L2.HeaderByNumber(submissionReceipt.BlockNumber).BaseFee

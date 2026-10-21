@@ -251,7 +251,7 @@ func makeSomeTransfers(env *systest.Env, txCount uint64) (*core.BlockChain, ethd
 	for range txCount {
 		txs = append(txs, env.L2.Info.PrepareTx("Owner", "User2", env.L2.Info.TransferGas, common.Big1, nil))
 	}
-	env.L2.SendWaitTestTransactions(txs)
+	env.L2.SendAll(txs)
 	return env.L2.ExecNode.Backend.ArbInterface().BlockChain(), env.L2.ExecNode.Backend.ChainDb()
 }
 
