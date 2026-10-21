@@ -17,10 +17,6 @@
 
 #![cfg_attr(not(test), warn(unused_crate_dependencies))]
 
-use std::collections::HashMap;
-
-use alloy_primitives::B256;
-
 mod db;
 mod resolver;
 mod state;
@@ -30,6 +26,9 @@ mod trie;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test_utils;
 
+use std::collections::HashMap;
+
+use alloy_primitives::B256;
 pub use arb_wavmio::PreimageType;
 pub use db::{BlockStateDb, BlockStateError};
 pub use resolver::{CachingResolver, OracleResolver, PreimageError, PreimageResolver};

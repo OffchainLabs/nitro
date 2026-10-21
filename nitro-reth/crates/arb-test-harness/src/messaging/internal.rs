@@ -1,6 +1,9 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_primitives::{Address, U256};
+use arbos::internal_tx::{
+    encode_batch_posting_report, encode_batch_posting_report_v2, encode_start_block,
+};
 
 use crate::messaging::{
     L1Message, L1MessageHeader, MessageBuilder, encoding::request_id_from_seq, kinds,
@@ -40,7 +43,7 @@ impl InternalTxKind {
                 l1_block_number,
                 l2_block_number,
                 time_passed,
-            } => arbos::internal_tx::encode_start_block(
+            } => encode_start_block(
                 *l1_base_fee,
                 *l1_block_number,
                 *l2_block_number,
@@ -52,7 +55,7 @@ impl InternalTxKind {
                 batch_number,
                 batch_data_gas,
                 l1_base_fee,
-            } => arbos::internal_tx::encode_batch_posting_report(
+            } => encode_batch_posting_report(
                 *batch_timestamp,
                 *batch_poster,
                 *batch_number,
@@ -67,7 +70,7 @@ impl InternalTxKind {
                 batch_calldata_non_zeros,
                 batch_extra_gas,
                 l1_base_fee,
-            } => arbos::internal_tx::encode_batch_posting_report_v2(
+            } => encode_batch_posting_report_v2(
                 *batch_timestamp,
                 *batch_poster,
                 *batch_number,
@@ -121,7 +124,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::messaging::test_support::round_trip;
+    use crate::messaging::test_support::parse_round_trip;
 
     fn sample(kind: InternalTxKind) -> InternalTxBuilder {
         InternalTxBuilder {
@@ -194,16 +197,7 @@ mod tests {
             time_passed: 0,
         };
         let msg = sample(kind).build().unwrap();
-        let parsed = round_trip(&msg);
-        let txs = arbos::parse_l2::parse_l2_transactions(
-            parsed.header.kind,
-            parsed.header.poster,
-            &parsed.l2_msg,
-            parsed.header.request_id,
-            parsed.header.l1_base_fee,
-            421_614,
-        )
-        .unwrap();
+        let txs = parse_round_trip(&msg);
         assert!(txs.is_empty());
     }
 
