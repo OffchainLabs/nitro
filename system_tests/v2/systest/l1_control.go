@@ -32,6 +32,22 @@ func (h *L1Handle) commitEmptyBlock(ctx context.Context) error {
 	return h.miner.CommitTransactions(ctx, nil)
 }
 
+func (h *L1Handle) commitEmptyBlocks(ctx context.Context, n int) error {
+	for range n {
+		if err := h.commitEmptyBlock(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// AdvanceBlocks commits n empty L1 blocks. A call through the embedded
+// ChainHandle still sends Faucet transfers.
+func (h *L1Handle) AdvanceBlocks(n int) {
+	h.e.t.Helper()
+	h.e.Require(h.commitEmptyBlocks(h.e.Ctx, n), "%s AdvanceBlocks %d", h.name, n)
+}
+
 // ReorgTo rewinds the parent chain to target. For reorgs of 64 blocks or
 // fewer, geth returns the abandoned blocks' transactions to its pool, where a
 // later block can mine them. The test info's nonce counters follow the pool's

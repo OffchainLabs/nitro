@@ -4,6 +4,8 @@
 package staking
 
 import (
+	"time"
+
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 
@@ -60,12 +62,18 @@ func testRunSafeFastConfirmationWithoutQuorum(env *systest.Env) {
 	})
 
 	env.L1.AdvanceBlocks(quorumHoldBlocks)
-	env.Equal(genesis, latestConfirmed(env, rollup), "one owner's approval confirmed an assertion")
+	env.Never("one owner's approval to confirm an assertion", quorumHoldTime, func() bool {
+		return latestConfirmed(env, rollup) != genesis
+	})
 }
 
-// quorumHoldBlocks is how far the parent chain moves while the without-quorum
-// scenario watches for a confirmation that must not arrive.
-const quorumHoldBlocks = 10
+// quorumHoldBlocks and quorumHoldTime are how far the parent chain and the wall
+// clock move while the without-quorum scenario watches. Empty blocks commit in
+// milliseconds, so the time gives the staker's 1s ticks a chance to confirm.
+const (
+	quorumHoldBlocks = 10
+	quorumHoldTime   = 3 * time.Second
+)
 
 // safeApprovedBy reports whether owner has approved any fast-confirmation hash
 // on the rollup's Safe.

@@ -261,14 +261,7 @@ func (e *Env) WaitForL1State(desc string, fn func() bool) {
 		desc:    desc,
 		signals: []<-chan struct{}{heads},
 		check:   func() (bool, string, error) { return fn(), "", nil },
-		drive: func(ctx context.Context) error {
-			for range l1BlocksPerPoll {
-				if err := e.L1.commitEmptyBlock(ctx); err != nil {
-					return err
-				}
-			}
-			return nil
-		},
+		drive:   func(ctx context.Context) error { return e.L1.commitEmptyBlocks(ctx, l1BlocksPerPoll) },
 	}))
 }
 
