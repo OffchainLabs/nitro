@@ -34,8 +34,8 @@ func (f *txFilterer) Setup(statedb *state.StateDB) {
 	}
 	// This is a dummy context for simulation, so the EIP-7928 block access
 	// list index is 0 (the slot reserved for system calls) rather than the
-	// txIndex+1 convention block building uses. The index is only consumed
-	// at ArbOS >= params.ArbosVersion_Amsterdam.
+	// txIndex+1 convention block building uses. Arbitrum chains do not enable
+	// EIP-7928, so the index is inert.
 	statedb.SetTxContext(common.Hash{}, 0, 0)
 }
 

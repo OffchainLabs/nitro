@@ -252,10 +252,13 @@ mod tests {
     use alloy_eips::eip2718::Decodable2718;
     use alloy_primitives::{address, b256, hex};
     use arb_primitives::signed_tx::ArbTransactionSigned;
-    use arbos::parse_l2::{ParsedTransaction, parse_l2_transactions};
+    use arbos::parse_l2::ParsedTransaction;
 
     use super::*;
-    use crate::messaging::test_support::{decode_body, round_trip};
+    use crate::messaging::{
+        TEST_CHAIN_ID,
+        test_support::{decode_body, parse_round_trip},
+    };
 
     /// Hardhat default account #0 (private key well-known across the ecosystem).
     fn hardhat_key_0() -> B256 {
@@ -268,7 +271,7 @@ mod tests {
 
     fn legacy_builder(key: B256) -> SignedL2TxBuilder {
         SignedL2TxBuilder {
-            chain_id: 421_614,
+            chain_id: TEST_CHAIN_ID,
             nonce: 7,
             to: Some(address!("00000000000000000000000000000000000000bb")),
             value: U256::from(123_456u64),
@@ -291,7 +294,7 @@ mod tests {
 
     fn eip2930_builder(key: B256) -> SignedL2TxBuilder {
         SignedL2TxBuilder {
-            chain_id: 421_614,
+            chain_id: TEST_CHAIN_ID,
             nonce: 9,
             to: Some(address!("00000000000000000000000000000000000000cc")),
             value: U256::from(42u64),
@@ -319,7 +322,7 @@ mod tests {
 
     fn eip1559_builder(key: B256) -> SignedL2TxBuilder {
         SignedL2TxBuilder {
-            chain_id: 421_614,
+            chain_id: TEST_CHAIN_ID,
             nonce: 1,
             to: None,
             value: U256::ZERO,
@@ -359,16 +362,7 @@ mod tests {
     fn legacy_round_trips_through_arbos_parser() {
         let b = legacy_builder(hardhat_key_0());
         let msg = b.build().unwrap();
-        let parsed = round_trip(&msg);
-        let txs = parse_l2_transactions(
-            parsed.header.kind,
-            parsed.header.poster,
-            &parsed.l2_msg,
-            parsed.header.request_id,
-            parsed.header.l1_base_fee,
-            b.chain_id,
-        )
-        .unwrap();
+        let txs = parse_round_trip(&msg);
         assert_eq!(txs.len(), 1);
         let rlp = match &txs[0] {
             ParsedTransaction::Signed(rlp) => rlp.clone(),
@@ -383,16 +377,7 @@ mod tests {
     fn eip2930_round_trips_through_arbos_parser() {
         let b = eip2930_builder(hardhat_key_0());
         let msg = b.build().unwrap();
-        let parsed = round_trip(&msg);
-        let txs = parse_l2_transactions(
-            parsed.header.kind,
-            parsed.header.poster,
-            &parsed.l2_msg,
-            parsed.header.request_id,
-            parsed.header.l1_base_fee,
-            b.chain_id,
-        )
-        .unwrap();
+        let txs = parse_round_trip(&msg);
         let rlp = match &txs[0] {
             ParsedTransaction::Signed(rlp) => rlp.clone(),
             other => panic!("unexpected parsed kind: {other:?}"),
@@ -410,16 +395,7 @@ mod tests {
     fn eip1559_round_trips_through_arbos_parser_create() {
         let b = eip1559_builder(hardhat_key_0());
         let msg = b.build().unwrap();
-        let parsed = round_trip(&msg);
-        let txs = parse_l2_transactions(
-            parsed.header.kind,
-            parsed.header.poster,
-            &parsed.l2_msg,
-            parsed.header.request_id,
-            parsed.header.l1_base_fee,
-            b.chain_id,
-        )
-        .unwrap();
+        let txs = parse_round_trip(&msg);
         let rlp = match &txs[0] {
             ParsedTransaction::Signed(rlp) => rlp.clone(),
             other => panic!("unexpected parsed kind: {other:?}"),
@@ -453,7 +429,7 @@ mod tests {
 
     fn eip7702_builder(key: B256) -> SignedL2TxBuilder {
         SignedL2TxBuilder {
-            chain_id: 421_614,
+            chain_id: TEST_CHAIN_ID,
             nonce: 3,
             to: Some(address!("00000000000000000000000000000000000000dd")),
             value: U256::ZERO,
@@ -464,7 +440,7 @@ mod tests {
             max_priority_fee_per_gas: 100_000_000,
             access_list: Vec::new(),
             authorization_list: vec![AuthorizationItem {
-                chain_id: 421_614,
+                chain_id: TEST_CHAIN_ID,
                 address: address!("00000000000000000000000000000000000000ee"),
                 nonce: 0,
                 signing_key: key,
@@ -483,16 +459,7 @@ mod tests {
     fn eip7702_round_trips_through_arbos_parser() {
         let b = eip7702_builder(hardhat_key_0());
         let msg = b.build().unwrap();
-        let parsed = round_trip(&msg);
-        let txs = parse_l2_transactions(
-            parsed.header.kind,
-            parsed.header.poster,
-            &parsed.l2_msg,
-            parsed.header.request_id,
-            parsed.header.l1_base_fee,
-            b.chain_id,
-        )
-        .unwrap();
+        let txs = parse_round_trip(&msg);
         let rlp = match &txs[0] {
             ParsedTransaction::Signed(rlp) => rlp.clone(),
             other => panic!("unexpected parsed kind: {other:?}"),
