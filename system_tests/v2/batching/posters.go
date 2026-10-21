@@ -68,9 +68,8 @@ func authorizeBatchPoster(env *systest.Env, addr common.Address, funds *big.Int)
 	authorizeTx, err := upgradeExecutor.ExecuteCall(&ownerOpts, deployInfo.SequencerInbox, setIsBatchPoster)
 	env.Require(err)
 	fundTx := env.L1.Info.PrepareTxTo("Faucet", &addr, env.L1.Info.TransferGas, funds, nil)
-	env.L1.SendTx(fundTx)
-	env.L1.EnsureTxSucceeded(authorizeTx)
-	env.L1.EnsureTxSucceeded(fundTx)
+	env.L1.Send(fundTx)
+	env.L1.Succeeds(authorizeTx, nil)
 }
 
 // externalSignerConfig returns cfg posting through srv instead of the L1 Sequencer key.

@@ -43,7 +43,7 @@ func testRunProgramCalls(env *systest.Env) {
 	multicall := env.L2.DeployWasm("Owner", systest.RustProgram("multicall"))
 	arbInfo, err := precompilesgen.NewArbInfo(types.ArbInfoAddress, env.L2.Client)
 	env.Require(err)
-	code, err := arbInfo.GetCode(nil, multicall)
+	code, err := arbInfo.GetCode(env.L2.CallOpts(), multicall)
 	env.Require(err)
 	env.Equal(env.L2.CodeAt(multicall, nil), code, "ArbInfo.GetCode")
 
@@ -52,8 +52,7 @@ func testRunProgramCalls(env *systest.Env) {
 	mockAddress, _ := deployProgramTest(env)
 	send := func(args []byte, value *big.Int) *types.Receipt {
 		tx := env.L2.Info.PrepareTxTo("Owner", &multicall, 1e9, value, args)
-		env.L2.SendTx(tx)
-		return env.L2.EnsureTxSucceeded(tx)
+		return env.L2.Send(tx)
 	}
 	// requireRevert asserts that an eth_call reverts with exactly message, then sends the
 	// call on-chain so the validator replays the revert.
@@ -62,8 +61,7 @@ func testRunProgramCalls(env *systest.Env) {
 		env.True(err != nil, "call should have reverted with %q", message)
 		env.Equal("execution reverted"+message, err.Error(), "revert message")
 		tx := env.L2.Info.PrepareTxTo("Owner", &multicall, 1e9, nil, args)
-		env.L2.SendTx(tx)
-		env.L2.EnsureTxFailed(tx)
+		env.L2.Reverts(tx, env.L2.TrySend(tx))
 	}
 
 	// callTree sends a depth-3 binary tree of opcode calls whose leaves each write a random
@@ -142,7 +140,7 @@ func testRunProgramCalls(env *systest.Env) {
 	value := testhelpers.RandomCallValue(1e12)
 	send(argsForMulticall(vm.CALL, eoa, value, nil), value)
 	env.EqualBig(value, env.L2.BalanceAt(eoa), "balance sent to an EOA")
-	balance, err := arbInfo.GetBalance(nil, eoa)
+	balance, err := arbInfo.GetBalance(env.L2.CallOpts(), eoa)
 	env.Require(err)
 	env.EqualBig(value, balance, "ArbInfo.GetBalance")
 }
@@ -169,11 +167,9 @@ func testRunProgramErrors(env *systest.Env) {
 	multicall := env.L2.DeployWasm("Owner", systest.RustProgram("multicall"))
 
 	tx := env.L2.Info.PrepareTxTo("Owner", &fallible, env.L2.Info.TransferGas, nil, []byte{0x01})
-	env.L2.SendTx(tx)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Send(tx)
 	tx = env.L2.Info.PrepareTxTo("Owner", &fallible, env.L2.Info.TransferGas, nil, []byte{0x00})
-	env.L2.SendTx(tx)
-	env.L2.EnsureTxFailed(tx)
+	env.L2.Reverts(tx, env.L2.TrySend(tx))
 
 	// A failure deep in nested calls unwinds cleanly.
 	var args []byte
@@ -181,8 +177,7 @@ func testRunProgramErrors(env *systest.Env) {
 		args = argsForMulticall(vm.CALL, multicall, nil, args)
 	}
 	tx = env.L2.Info.PrepareTxTo("Owner", &multicall, 1e9, nil, args)
-	env.L2.SendTx(tx)
-	env.L2.EnsureTxFailed(tx)
+	env.L2.Reverts(tx, env.L2.TrySend(tx))
 }
 
 // testRunProgramEarlyExit checks that a program exiting early returns its revert data, and that a
@@ -194,11 +189,9 @@ func testRunProgramEarlyExit(env *systest.Env) {
 	data := append([]byte{0x01}, []byte("private key: https://www.youtube.com/watch?v=dQw4w9WgXcQ")...)
 
 	auth := env.L2.TransactOpts("Owner")
-	tx, err := mock.CheckRevertData(&auth, early, data, data)
-	ensure(env, tx, err)
+	env.L2.Succeeds(mock.CheckRevertData(&auth, early, data, data))
 	// A panic discards the data the program wrote.
-	tx, err = mock.CheckRevertData(&auth, panicking, data, []byte{})
-	ensure(env, tx, err)
+	env.L2.Succeeds(mock.CheckRevertData(&auth, panicking, data, []byte{}))
 }
 
 // testRunProgramCreate checks that a program's CREATE and CREATE2 deploy a funded program at the
@@ -213,8 +206,7 @@ func testRunProgramCreate(env *systest.Env) {
 
 	create := func(args []byte, want common.Address, activate bool) {
 		tx := env.L2.Info.PrepareTxTo("Owner", &factory, 1e9, endowment, args)
-		env.L2.SendTx(tx)
-		factoryLogs := testhelpers.LogsFrom(env.L2.EnsureTxSucceeded(tx).Logs, factory)
+		factoryLogs := testhelpers.LogsFrom(env.L2.Send(tx).Logs, factory)
 		env.Len(factoryLogs, 1, "factory logs")
 		created := common.BytesToAddress(factoryLogs[0].Topics[0][:])
 		env.Equal(want, created, "created address")
@@ -241,8 +233,7 @@ func testRunProgramCreate(env *systest.Env) {
 	_, mock := deployProgramTest(env)
 	auth := env.L2.TransactOpts("Owner")
 	auth.Value = endowment
-	tx, err := mock.CheckRevertData(&auth, factory, revertArgs, revertData)
-	ensure(env, tx, err)
+	env.L2.Succeeds(mock.CheckRevertData(&auth, factory, revertArgs, revertData))
 }
 
 // testRunProgramMath checks that the math program's results match what the EVM computes.
@@ -250,8 +241,7 @@ func testRunProgramMath(env *systest.Env) {
 	math := env.L2.DeployWasm("Owner", systest.RustProgram("math"))
 	_, mock := deployProgramTest(env)
 	auth := env.L2.TransactOpts("Owner")
-	tx, err := mock.MathTest(&auth, math)
-	ensure(env, tx, err)
+	env.L2.Succeeds(mock.MathTest(&auth, math))
 }
 
 // testRunProgramInfiniteLoop checks that a program looping forever runs out of gas.
@@ -259,8 +249,7 @@ func testRunProgramInfiniteLoop(env *systest.Env) {
 	user := env.L2.DeployWasm("Owner", systest.WatProgram("../../prover/test-cases/user"))
 	// Four bytes of input select the program's infinite loop.
 	tx := env.L2.Info.PrepareTxTo("Owner", &user, 1_000_000, nil, make([]byte, 4))
-	env.L2.SendTx(tx)
-	receipt := env.L2.EnsureTxFailed(tx)
+	receipt := env.L2.Reverts(tx, env.L2.TrySend(tx))
 	env.ErrorContains(arbutil.DetailTxError(env.Ctx, env.L2.Client, tx, receipt), vm.ErrOutOfGas.Error())
 }
 

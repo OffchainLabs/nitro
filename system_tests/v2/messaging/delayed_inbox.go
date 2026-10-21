@@ -72,7 +72,7 @@ func testRunDelayedMessagesSequencedInOrder(env *systest.Env) {
 
 	prevBlock := uint64(0)
 	for i, tx := range txs {
-		block := env.L2.EnsureTxSucceeded(tx).BlockNumber.Uint64()
+		block := env.L2.Succeeds(tx, nil).BlockNumber.Uint64()
 		env.True(block > prevBlock, "delayed message %d sequenced in block %d, not after block %d", i, block, prevBlock)
 		prevBlock = block
 		env.EqualBig(transferEach, env.L2.BalanceAt(recipients[i]), "balance of delayed recipient %d", i)
@@ -89,12 +89,10 @@ func testRunDepositETH(env *systest.Env) {
 	depositTarget := txOpts.From
 	oldBalance := env.L2.BalanceAt(depositTarget)
 
-	l1tx, err := env.L1.DelayedInbox().DepositEth439370b1(&txOpts)
-	env.Require(err, "DepositEth")
-	l1Receipt := env.L1.EnsureTxSucceeded(l1tx)
+	l1Receipt := env.L1.Succeeds(env.L1.DelayedInbox().DepositEth439370b1(&txOpts))
 
 	env.L1.WaitForDelayBlocks()
-	l2Receipt := env.L2.EnsureTxSucceeded(env.LookupL2Tx(l1Receipt))
+	l2Receipt := env.L2.Succeeds(env.LookupL2Tx(l1Receipt), nil)
 
 	newBalance := env.L2.BalanceAtBlock(depositTarget, l2Receipt.BlockNumber)
 	env.EqualBig(txOpts.Value, new(big.Int).Sub(newBalance, oldBalance), "unexpected deposited amount")
