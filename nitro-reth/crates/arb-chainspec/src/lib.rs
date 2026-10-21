@@ -107,9 +107,9 @@ pub struct ArbitrumChainConfig {
     #[serde(default)]
     pub max_uncompressed_batch_size: u64,
     #[serde(default)]
-    pub max_code_size: u64,
+    max_code_size: u64,
     #[serde(default)]
-    pub max_init_code_size: u64,
+    max_init_code_size: u64,
 }
 
 #[derive(Debug, Error)]
