@@ -169,10 +169,10 @@ func newApiClosures(
 		// caller's state-gas reservoir to the child (opCall passes
 		// NewGasBudget(gas, scope.Contract.Gas.StateGas)) and recover the
 		// leftover via GasBudget.Absorb. This path passes a zero reservoir and
-		// keeps scalar gas accounting, which is only correct below ArbOS
-		// params.ArbosVersion_Amsterdam, where state gas is never charged. The
-		// reservoir hand-off must be plumbed through here before Amsterdam
-		// activates.
+		// keeps scalar gas accounting. Arbitrum chains do not enable EIP-8037
+		// (params.Rules.IsEIP8037 is false at every ArbOS version), so the
+		// reservoir is always zero and this matches the EVM. Enabling EIP-8037
+		// requires plumbing the reservoir hand-off through here.
 		switch opcode {
 		case vm.CALL:
 			ret, returnGas, err = evm.Call(scope.Contract.Address(), contract, input, vm.NewGasBudget(gas, 0), value)
@@ -234,8 +234,8 @@ func newApiClosures(
 			suberr    error
 		)
 
-		// The zero state-gas reservoir is only valid below ArbOS
-		// params.ArbosVersion_Amsterdam; see the EIP-8037 comment in doCall.
+		// The zero state-gas reservoir matches the EVM because Arbitrum chains
+		// do not enable EIP-8037; see the comment in doCall.
 		if opcode == vm.CREATE {
 			res, addr, returnGas, suberr = evm.Create(contract.Address(), code, vm.NewGasBudget(gas, 0), endowment)
 		} else {

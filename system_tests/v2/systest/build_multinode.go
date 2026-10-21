@@ -24,10 +24,11 @@ import (
 
 // buildMultiNodeStack builds a sequencer stack plus its followers.
 // Under TopologyStakingValidation the follower also runs block validation and a staker.
-func buildMultiNodeStack(t *testing.T, ctx context.Context, spec Spec, overrides overrides) (*Env, func()) {
+func buildMultiNodeStack(t *testing.T, ctx context.Context, env *Env, overrides overrides) func() {
 	t.Helper()
+	spec := env.Spec
 
-	env, seqCleanup := buildL1L2Node(t, ctx, spec, overrides)
+	seqCleanup := buildL1L2Node(t, ctx, env, overrides)
 	cleanup := func() {
 		for _, f := range slices.Backward(env.L2Followers) {
 			f.stopNode()
@@ -44,7 +45,7 @@ func buildMultiNodeStack(t *testing.T, ctx context.Context, spec Spec, overrides
 	}
 
 	rb.commit()
-	return env, cleanup
+	return cleanup
 }
 
 // followerParams is one follower to build. Its validatorAccount and strategy

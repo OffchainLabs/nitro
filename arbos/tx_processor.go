@@ -263,12 +263,14 @@ func (p *TxProcessor) StartTxHook() (endTxNow bool, gasUsed uint64, err error, r
 		}
 		util.MintBalance(&from, value.ToBig(), evm, util.TracingBeforeEVM, tracing.BalanceIncreaseDeposit)
 		defer (startTracer())()
-		// We intentionally use the variant here that doesn't do tracing,
-		// because this transfer is represented as the outer eth transaction.
 		// This transfer is necessary because we don't actually invoke the EVM.
+		// It is not traced through the Arbitrum tracer because it is
+		// represented as the outer eth transaction, and it emits no EIP-7708
+		// log because the mint above is not logged either.
 		// Since MintBalance already called AddBalance on `from`,
 		// we don't have EIP-161 concerns around not touching `from`.
-		core.Transfer(evm.StateDB, from, *to, value, evm.ChainRules())
+		evm.StateDB.SubBalance(from, value, tracing.BalanceChangeTransfer)
+		evm.StateDB.AddBalance(*to, value, tracing.BalanceChangeTransfer)
 		return true, 0, txnErr, nil
 	case *types.ArbitrumInternalTx:
 		defer (startTracer())()

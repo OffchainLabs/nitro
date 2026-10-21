@@ -206,7 +206,9 @@ func testRunProgramCreate(env *systest.Env) {
 
 	create := func(args []byte, want common.Address, activate bool) {
 		tx := env.L2.Info.PrepareTxTo("Owner", &factory, 1e9, endowment, args)
-		created := common.BytesToAddress(env.L2.Send(tx).Logs[0].Topics[0][:])
+		factoryLogs := testhelpers.LogsFrom(env.L2.Send(tx).Logs, factory)
+		env.Len(factoryLogs, 1, "factory logs")
+		created := common.BytesToAddress(factoryLogs[0].Topics[0][:])
 		env.Equal(want, created, "created address")
 		env.EqualBig(endowment, env.L2.BalanceAt(created), "created program's balance")
 		if activate {
