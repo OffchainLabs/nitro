@@ -27,6 +27,8 @@ func testRunRedisBatchPosterHandoff(env *systest.Env) {
 	// The assertions require the lock never to change hands, so the lease has
 	// to outlive a post under any scheduling stall. The test expires it.
 	cfg.RedisLock.LockoutDuration = time.Minute
+	// Zero makes every AttemptLock ask Redis instead of trusting the holder's local lease.
+	cfg.RedisLock.RefreshDuration = 0
 
 	nameA, batchPosterA := "BatchPoster1", newBatchPoster(env, cfg)
 	nameB, batchPosterB := "BatchPoster2", newBatchPoster(env, cfg)
@@ -45,9 +47,6 @@ func testRunRedisBatchPosterHandoff(env *systest.Env) {
 			// Dropping the key stands in for the lease's TTL.
 			env.Require(redis.Client.Del(env.Ctx, batchPosterRedisLockKey).Err())
 		}
-		// the holder's own lockedUntil sits RefreshDuration out and gates AttemptLock
-		refreshed := time.Now().Add(cfg.RedisLock.RefreshDuration)
-		env.WaitFor("the holder's lock refresh time to pass", func() bool { return time.Now().After(refreshed) })
 
 		// swap posters
 		nameA, batchPosterA, nameB, batchPosterB = nameB, batchPosterB, nameA, batchPosterA
