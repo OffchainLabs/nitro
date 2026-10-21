@@ -49,9 +49,10 @@ func (h *L1Handle) AdvanceBlocks(n int) {
 }
 
 // ReorgTo rewinds the parent chain to target. For reorgs of 64 blocks or
-// fewer, geth returns the abandoned blocks' transactions to its pool, where a
-// later block can mine them. The test info's nonce counters follow the pool's
-// pending nonces.
+// fewer, geth returns the abandoned blocks' transactions to its pool.
+// AdvanceBlocks' empty blocks never mine them. The test info's nonce counters
+// follow the pool's pending nonces. A node keeps a reorged-out batch until a new
+// batch at its index arrives.
 func (h *L1Handle) ReorgTo(target *types.Header) {
 	h.e.t.Helper()
 	h.e.Require(h.miner.ReorgTo(h.e.Ctx, target.Hash()), "%s ReorgTo block %d", h.name, target.Number)
