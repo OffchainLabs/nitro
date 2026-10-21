@@ -3766,6 +3766,55 @@ mod global_state_tests {
         assert_eq!(mach.hash(), expected);
     }
 
+    // Needs the built libraries (`make build-wasm-libs`).
+    #[cfg(feature = "native")]
+    #[test]
+    fn host_io_halt_and_set_status_maps_only_finished_and_yielded() -> Result<()> {
+        let names = ["soft-float", "wasi_stub", "host_io"];
+        let libs = names
+            .iter()
+            .map(|name| std::fs::read(format!("../../target/machines/latest/{name}.wasm")))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        for (status, expected) in [
+            (0, MachineStatus::Finished),
+            (1, MachineStatus::Yielded),
+            (2, MachineStatus::Errored),
+            (u32::MAX, MachineStatus::Errored),
+        ] {
+            let wat = format!(
+                r#"(module
+                    (import "wavmio" "haltAndSetStatus" (func $halt (param i32)))
+                    (func $entry (call $halt (i32.const {status})))
+                    (start $entry))"#
+            );
+            let wasm = wasmer::wat2wasm(wat.as_bytes())?;
+            let bin = binary::parse(&wasm, Path::new(""))?;
+            let libs = libs
+                .iter()
+                .zip(names)
+                .map(|(wasm, name)| parse(wasm, Path::new(name)))
+                .collect::<Result<Vec<_>>>()?;
+            let mut mach = Machine::from_binaries(
+                &libs,
+                bin,
+                false,
+                true,
+                false,
+                false,
+                sample_global_state(),
+                Default::default(),
+                get_empty_preimage_resolver(),
+                None,
+                0,
+            )?;
+            while !mach.is_halted() {
+                mach.step_n(1 << 20)?;
+            }
+            assert_eq!(mach.get_status(), expected, "status {status}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn machine_hash_of_halted_statuses_matches_contract_hash() {
         // keccak256(abi.encodePacked(prefix, globalStateHash)), as in Machine.sol.
