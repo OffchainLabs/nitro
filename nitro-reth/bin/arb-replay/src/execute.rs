@@ -44,9 +44,10 @@ pub fn slot_reader<R: PreimageResolver>(
     db: &BlockStateDb<R>,
 ) -> impl Fn(Address, B256) -> Result<Option<U256>, Infallible> + '_ {
     move |addr, slot| {
-        Ok(Some(db.storage_at(addr, slot).expect(
-            "the host must serve the slots replay reads before execution",
-        )))
+        let value = db
+            .storage_at(addr, slot)
+            .expect("the host must serve the slots replay reads before execution");
+        Ok((!value.is_zero()).then_some(value))
     }
 }
 
@@ -183,12 +184,7 @@ fn arb_header_info<R: PreimageResolver>(
     bundle: &BundleState,
     coinbase: Address,
 ) -> Option<ArbHeaderInfo> {
-    let read_slot = slot_over_bundle(bundle, |addr, slot| {
-        Ok::<_, Infallible>(Some(
-            db.storage_at(addr, slot)
-                .expect("the host must serve every slot the header info needs"),
-        ))
-    });
+    let read_slot = slot_over_bundle(bundle, slot_reader(db));
 
     derive_arb_header_info(&read_slot, coinbase).expect("infallible reads")
 }
@@ -202,7 +198,7 @@ mod tests {
         chain::{CHAIN_ID, RECIPIENT, SENDER_BALANCE, TRANSFER_VALUE},
     };
     use arb_wavmio::WavmioOracle;
-    use arbos::header::read_l2_base_fee;
+    use arbos::header::{read_chain_id, read_l2_base_fee};
 
     use super::*;
     use crate::replay::{derive_new_block_header, next_message};
@@ -228,6 +224,33 @@ mod tests {
             executed,
             base_fee.expect("the fixture bootstraps a base fee"),
         )
+    }
+
+    #[test]
+    fn an_unset_slot_reads_as_absent_not_as_zero() {
+        let chain = ChainFixture::build([]);
+        let oracle = chain.oracle();
+        let db = BlockStateDb::open(
+            OracleResolver::new(oracle.clone()),
+            oracle.last_block_hash(),
+        )
+        .expect("open the parent");
+        let read = slot_reader(&db);
+
+        assert_eq!(
+            read_chain_id(&read).expect("infallible reads"),
+            Some(CHAIN_ID),
+            "a slot ArbOS wrote must still read back"
+        );
+
+        // The sender is in the trie because it holds a balance, but it is an EOA with no
+        // storage, so every slot on it is unwritten.
+        assert_eq!(
+            read(chain.transfer.sender, B256::from(U256::from(u64::MAX)))
+                .expect("infallible reads"),
+            None,
+            "an unset slot must read as absent, or the arbos::header fallbacks never fire"
+        );
     }
 
     #[test]
