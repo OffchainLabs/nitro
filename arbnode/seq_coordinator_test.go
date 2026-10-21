@@ -55,7 +55,7 @@ func coordinatorTestThread(ctx context.Context, coord *SeqCoordinator, data *Coo
 			}
 			asIndex := arbutil.MessageIndex(messageCount)
 			holdingLockout := atomicTimeRead(&coord.lockoutUntil)
-			err := coord.acquireLockoutAndWriteMessage(ctx, asIndex, asIndex+1, &arbostypes.EmptyTestMessageWithMetadata, nil, false)
+			err := coord.acquireLockoutAndWriteMessage(ctx, asIndex, asIndex+1, &arbostypes.EmptyTestMessageWithMetadata, nil)
 			if err == nil {
 				sequenced[messageCount] = true
 				data.messageCount.Store(messageCount + 1)
@@ -309,7 +309,7 @@ func TestSeqCoordinatorPropagatesActiveUntilDeadline(t *testing.T) {
 	// Acquiring the lockout propagates lockoutUntil-LockoutSpare, the same value
 	// mirrored into c.lockoutUntil.
 	pos := arbutil.MessageIndex(1)
-	Require(t, coordinator.acquireLockoutAndWriteMessage(ctx, pos, pos+1, &arbostypes.EmptyTestMessageWithMetadata, nil, false))
+	Require(t, coordinator.acquireLockoutAndWriteMessage(ctx, pos, pos+1, &arbostypes.EmptyTestMessageWithMetadata, nil))
 	wantActiveUntil := atomicTimeRead(&coordinator.lockoutUntil)
 	if wantActiveUntil.IsZero() {
 		t.Fatal("coordinator lockoutUntil not set after acquiring lockout")
@@ -328,7 +328,7 @@ func TestSeqCoordinatorPropagatesActiveUntilDeadline(t *testing.T) {
 	}
 }
 
-func TestSeqCoordinatorAvoidingLockoutRefusesTakeover(t *testing.T) {
+func TestSeqCoordinatorAvoidingLockoutRefusesAcquireButExtends(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -353,17 +353,20 @@ func TestSeqCoordinatorAvoidingLockoutRefusesTakeover(t *testing.T) {
 		avoidLockout:     1,
 	}
 
-	err = coordinator.acquireLockoutAndWriteMessage(ctx, 0, 0, nil, nil, true)
+	err = coordinator.acquireLockoutAndWriteMessage(ctx, 0, 0, nil, nil)
 	if !errors.Is(err, execution.ErrRetrySequencer) {
-		t.Fatalf("takeover while avoiding the lockout: err = %v, want ErrRetrySequencer", err)
+		t.Fatalf("acquire while avoiding the lockout: err = %v, want ErrRetrySequencer", err)
 	}
 	if chosen, err := coordinator.CurrentChosenSequencer(ctx); err != nil || chosen != "" {
-		t.Fatalf("chosen sequencer after refused takeover = %q, %v, want none", chosen, err)
+		t.Fatalf("chosen sequencer after refused acquire = %q, %v, want none", chosen, err)
 	}
 
-	Require(t, coordinator.acquireLockoutAndWriteMessage(ctx, 0, 0, nil, nil, false))
+	coordinator.avoidLockout = 0
+	Require(t, coordinator.acquireLockoutAndWriteMessage(ctx, 0, 0, nil, nil))
+	coordinator.avoidLockout = 1
+	Require(t, coordinator.acquireLockoutAndWriteMessage(ctx, 0, 0, nil, nil))
 	if chosen, err := coordinator.CurrentChosenSequencer(ctx); err != nil || chosen != coordConfig.Url() {
-		t.Fatalf("chosen sequencer after refresh = %q, %v, want %q", chosen, err, coordConfig.Url())
+		t.Fatalf("chosen sequencer after extending while avoiding = %q, %v, want %q", chosen, err, coordConfig.Url())
 	}
 }
 
@@ -447,7 +450,7 @@ func TestSeqCoordinatorAddsBlockMetadata(t *testing.T) {
 
 	pos := arbutil.MessageIndex(1)
 	blockMetadataWant := common.BlockMetadata{0, 4}
-	Require(t, coordinator.acquireLockoutAndWriteMessage(ctx, pos, pos+1, &arbostypes.EmptyTestMessageWithMetadata, blockMetadataWant, false))
+	Require(t, coordinator.acquireLockoutAndWriteMessage(ctx, pos, pos+1, &arbostypes.EmptyTestMessageWithMetadata, blockMetadataWant))
 	blockMetadataGot, err := coordinator.blockMetadataAt(ctx, pos)
 	Require(t, err)
 	if !bytes.Equal(blockMetadataWant, blockMetadataGot) {
