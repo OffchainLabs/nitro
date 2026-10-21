@@ -11,15 +11,12 @@ use std::{
     sync::Arc,
 };
 
-use arbutil::{Bytes20, Bytes32, Color, DebugColor, PreimageType, format};
+use arbutil::{Bytes32, Color, DebugColor, PreimageType, format};
 use clap::Parser;
 use eyre::{Context, Result, eyre};
 use fnv::{FnvHashMap as HashMap, FnvHashSet as HashSet};
 use prover::{
-    machine::{
-        GlobalState, InboxIdentifier, Machine, MachineStatus, ParentChainInput, PreimageResolver,
-        ProofInfo,
-    },
+    machine::{GlobalState, InboxIdentifier, Machine, MachineStatus, PreimageResolver, ProofInfo},
     prepare::prepare_machine,
     utils::{CBytes, file_bytes, hash_preimage},
     wavm::Opcode,
@@ -75,12 +72,6 @@ struct Opts {
     last_block_hash: Option<String>,
     #[arg(long)]
     last_send_root: Option<String>,
-    /// Target parent-chain block hash served through `GetParentChainInput` (MEL), 32-byte hex.
-    #[arg(long)]
-    target_parent_chain_block_hash: Option<String>,
-    /// MEL config address served through `GetParentChainInput`, 20-byte hex.
-    #[arg(long)]
-    mel_config_address: Option<String>,
     #[arg(long)]
     inbox: Vec<PathBuf>,
     #[arg(long)]
@@ -137,18 +128,6 @@ fn decode_hex_arg(arg: &Option<String>, name: &str) -> Result<Bytes32> {
     }
 }
 
-/// Decodes a 20-byte hex address, left-padded to 32 bytes.
-fn decode_address_arg(arg: &Option<String>, name: &str) -> Result<Bytes32> {
-    let Some(arg) = arg else {
-        return Ok(Bytes32::default());
-    };
-    let bytes = hex::decode(arg.trim_start_matches("0x"))
-        .wrap_err_with(|| format!("failed to parse {name} contents"))?;
-    let address = Bytes20::try_from(bytes.as_slice())
-        .map_err(|_| eyre!("{name} must be 20 bytes, got {}", bytes.len()))?;
-    Ok(address.into())
-}
-
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
 struct SimpleProfile {
     count: u64,
@@ -178,23 +157,6 @@ fn main() -> Result<()> {
     }
 
     let mut mach = initialize_machine(&opts)?;
-
-    // Neither input is part of the machine hash; one left unset stays ABSENT, as under the Go host.
-    if opts.target_parent_chain_block_hash.is_some() {
-        mach.set_parent_chain_input(
-            ParentChainInput::TargetParentChainBlockHash,
-            decode_hex_arg(
-                &opts.target_parent_chain_block_hash,
-                "--target-parent-chain-block-hash",
-            )?,
-        );
-    }
-    if opts.mel_config_address.is_some() {
-        mach.set_parent_chain_input(
-            ParentChainInput::MelConfigAddress,
-            decode_address_arg(&opts.mel_config_address, "--mel-config-address")?,
-        );
-    }
 
     for path in &opts.stylus_modules {
         let err = || eyre!("failed to read module at {}", path.to_string_lossy().red());
