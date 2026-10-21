@@ -37,7 +37,7 @@ var (
 	testTimeoutScaleOnce sync.Once
 )
 
-func getTestTimeoutScale() float64 {
+func GetTestTimeoutScale() float64 {
 	testTimeoutScaleOnce.Do(func() {
 		testTimeoutScale = 1.0
 		if v := os.Getenv("NITRO_TEST_TIMEOUT_SCALE"); v != "" {
@@ -68,7 +68,7 @@ func GetPendingBlockNumber(ctx context.Context, client *ethclient.Client) (*big.
 // CI runners get proportional headroom without every call site needing its
 // own bump.
 func WaitForTx(ctxinput context.Context, client *ethclient.Client, txhash common.Hash, timeout time.Duration) (*types.Receipt, error) {
-	timeout = time.Duration(float64(timeout) * getTestTimeoutScale())
+	timeout = time.Duration(float64(timeout) * GetTestTimeoutScale())
 	ctx, cancel := context.WithTimeout(ctxinput, timeout)
 	defer cancel()
 
