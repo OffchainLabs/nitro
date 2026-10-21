@@ -62,8 +62,8 @@ type builder struct {
 	followerExec         string
 	skipExternalFollower bool
 
-	postHooks []Hook
-	dims      map[axis][]axisVariant
+	checks []Hook
+	dims   map[axis][]axisVariant
 
 	nodeConfig            []func(*NodeConfig, *Env)
 	initDataOverrides     []func(*arbtest.BlockchainTestInfo)
@@ -86,8 +86,8 @@ func (b *builder) clone() *builder {
 	if len(b.skipStateSchemes) > 0 {
 		out.skipStateSchemes = append([]StateScheme{}, b.skipStateSchemes...)
 	}
-	if len(b.postHooks) > 0 {
-		out.postHooks = append([]Hook{}, b.postHooks...)
+	if len(b.checks) > 0 {
+		out.checks = append([]Hook{}, b.checks...)
 	}
 	if len(b.nodeConfig) > 0 {
 		out.nodeConfig = append([]func(*NodeConfig, *Env){}, b.nodeConfig...)

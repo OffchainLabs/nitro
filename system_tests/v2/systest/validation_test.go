@@ -34,7 +34,7 @@ func TestWithValidationStampsBuilder(t *testing.T) {
 		t.Errorf("weight = %d, want weightMax (%d)", w, weightMax)
 	}
 	if hooks := expandedHooks(t, b); len(hooks) != 1 {
-		t.Errorf("postHooks = %d, want 1 (validateToHead)", len(hooks))
+		t.Errorf("checks = %d, want 1 (validateToHead)", len(hooks))
 	}
 }
 
@@ -69,7 +69,7 @@ func TestValidatorPoolStartsEachKindOnce(t *testing.T) {
 // validateToHead runs first.
 func expandedHooks(t *testing.T, b *builder) []Hook {
 	t.Helper()
-	hooks := expandMatrix(b, scheduleParams{})[0].PostHooks
+	hooks := expandMatrix(b, scheduleParams{})[0].Checks
 	if len(hooks) == 0 || reflect.ValueOf(hooks[0]).Pointer() != reflect.ValueOf(validateToHead).Pointer() {
 		t.Fatal("validateToHead is not the first post-hook")
 	}
@@ -97,7 +97,7 @@ func TestFollowerValidatesAddsOneHook(t *testing.T) {
 			}
 			b.validate()
 			if hooks := expandedHooks(t, b); len(hooks) != 1 {
-				t.Fatalf("postHooks = %d, want 1 (validateToHead)", len(hooks))
+				t.Fatalf("checks = %d, want 1 (validateToHead)", len(hooks))
 			}
 			if b.weight() != weightMax {
 				t.Fatalf("weight = %d, want weightMax (%d)", b.weight(), weightMax)
@@ -383,7 +383,7 @@ func TestStakingValidationTopology(t *testing.T) {
 		t.Fatalf("weight = %d, want weightMax (%d)", w, weightMax)
 	}
 	if hooks := expandedHooks(t, b); len(hooks) != 2 {
-		t.Fatalf("postHooks = %d, want 2 (validateToHead, verifyStaked)", len(hooks))
+		t.Fatalf("checks = %d, want 2 (validateToHead, verifyStaked)", len(hooks))
 	}
 
 	// WithValidation must not downgrade a higher topology.
@@ -392,7 +392,7 @@ func TestStakingValidationTopology(t *testing.T) {
 		t.Fatalf("WithValidation downgraded topology to %v", b.topology())
 	}
 	if hooks := expandedHooks(t, b); len(hooks) != 2 {
-		t.Fatalf("postHooks with WithValidation = %d, want 2 (validateToHead, verifyStaked)", len(hooks))
+		t.Fatalf("checks with WithValidation = %d, want 2 (validateToHead, verifyStaked)", len(hooks))
 	}
 }
 
@@ -402,7 +402,7 @@ func TestHarnessChecksRunBeforeTheTestsOwn(t *testing.T) {
 	WithPostHook(own)(b)
 	WithStakingValidation()(b)
 	var got []uintptr
-	for _, h := range expandMatrix(b, scheduleParams{})[0].PostHooks {
+	for _, h := range expandMatrix(b, scheduleParams{})[0].Checks {
 		got = append(got, reflect.ValueOf(h).Pointer())
 	}
 	want := []uintptr{reflect.ValueOf(validateToHead).Pointer(), reflect.ValueOf(verifyStaked).Pointer(), reflect.ValueOf(own).Pointer()}
@@ -415,7 +415,7 @@ func TestHarnessChecksRunBeforeTheTestsOwn(t *testing.T) {
 	WithPostHook(own)(b)
 	applyFollowerExec(b, scheduleParams{FollowerExec: "arb-reth"})
 	got = nil
-	for _, h := range expandMatrix(b, scheduleParams{})[0].PostHooks {
+	for _, h := range expandMatrix(b, scheduleParams{})[0].Checks {
 		got = append(got, reflect.ValueOf(h).Pointer())
 	}
 	want = []uintptr{reflect.ValueOf((*Env).waitFollowersSynced).Pointer(), reflect.ValueOf(own).Pointer()}

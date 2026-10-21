@@ -259,8 +259,8 @@ func TestCloneIsIndependent(t *testing.T) {
 	if b.skipStateSchemes[0] != StateSchemeHash {
 		t.Fatal("clone shares the skipStateSchemes backing array with the original")
 	}
-	c.postHooks[0] = hookB
-	if reflect.ValueOf(b.postHooks[0]).Pointer() != reflect.ValueOf(hookA).Pointer() {
-		t.Fatal("clone shares the postHooks backing array with the original")
+	c.checks[0] = hookB
+	if reflect.ValueOf(b.checks[0]).Pointer() != reflect.ValueOf(hookA).Pointer() {
+		t.Fatal("clone shares the checks backing array with the original")
 	}
 }

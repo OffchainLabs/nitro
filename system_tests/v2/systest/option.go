@@ -357,7 +357,7 @@ func WithAddressFilter() TestOption {
 // assertion. Hook errors fail the test via t.Errorf so all hooks attempt before exit.
 // The harness's own checks, such as validateToHead, run before every WithPostHook hook.
 func WithPostHook(h Hook) TestOption {
-	return func(b *builder) { b.postHooks = append(b.postHooks, h) }
+	return func(b *builder) { b.checks = append(b.checks, h) }
 }
 
 // WithPreBuild runs p's start before each run builds its nodes. Every matrix

@@ -119,12 +119,12 @@ func expandMatrix(base *builder, sp scheduleParams) []scheduledTest {
 			parts = append(parts, v.name)
 		}
 		clone.mergeParams(sp)
-		hooks := append(clone.harnessChecks(), clone.postHooks...)
+		checks := append(clone.harnessChecks(), clone.checks...)
 		reason, optedOut := clone.shouldSkip(sp)
 		out = append(out, scheduledTest{
 			Spec:       clone.freeze(strings.Join(parts, "/")),
 			Scenario:   base.scenario,
-			PostHooks:  hooks,
+			Checks:     checks,
 			SkipReason: reason,
 			OptedOut:   optedOut,
 			pkgPath:    base.pkgPath,
