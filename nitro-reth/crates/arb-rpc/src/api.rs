@@ -7,6 +7,7 @@
 
 use std::{sync::Arc, time::Duration};
 
+use alloy_eip7928::BlockAccessList;
 use alloy_primitives::{Address, B256, StorageKey, U256};
 use alloy_rpc_types_eth::{
     BlockId,
@@ -982,7 +983,7 @@ where
     async fn get_block_access_list(
         &self,
         _block_id: BlockId,
-    ) -> Result<Option<alloy_eip7928::BlockAccessList>, Self::Error> {
+    ) -> Result<Option<BlockAccessList>, Self::Error> {
         Err(EthApiError::Unsupported(
             "eth_getBlockAccessList is not supported on Arbitrum",
         ))

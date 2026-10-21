@@ -377,31 +377,24 @@ where
 
     /// Merges the in-memory blocks above the flush anchor into one trie overlay.
     fn rebuild_trie_overlay(&self) {
-        let blocks = self.in_memory_blocks();
-        let overlay = if blocks.is_empty() {
-            TrieInputSorted::default()
-        } else {
+        let mut blocks = self.in_memory_blocks();
+        if !blocks.is_empty() {
             let anchor_hash = self.flush.anchor_hash();
             // Flushes and resets keep the in-memory chain on top of the anchor; a gap would
             // make every later state root wrong, so stop rather than build a bad overlay.
-            let Some(last) = blocks
+            let anchor_child_index = blocks
                 .iter()
                 .position(|block| block.recovered_block().parent_hash() == anchor_hash)
-            else {
-                panic!("no in-memory block has the trie overlay anchor {anchor_hash} as parent");
-            };
-            let blocks = &blocks[..=last];
-            TrieInputSorted {
-                state: HashedPostStateSorted::merge_batch(
-                    blocks.iter().map(ExecutedBlock::hashed_state),
-                ),
-                nodes: TrieUpdatesSorted::merge_batch(
-                    blocks.iter().map(ExecutedBlock::trie_updates),
-                ),
-                prefix_sets: Default::default(),
-            }
-        };
-        *self.trie_overlay.lock() = Arc::new(overlay);
+                .unwrap_or_else(|| {
+                    panic!("no in-memory block has the trie overlay anchor {anchor_hash} as parent")
+                });
+            blocks.truncate(anchor_child_index + 1);
+        }
+        *self.trie_overlay.lock() = Arc::new(TrieInputSorted::new(
+            TrieUpdatesSorted::merge_batch(blocks.iter().map(ExecutedBlock::trie_updates)),
+            HashedPostStateSorted::merge_batch(blocks.iter().map(ExecutedBlock::hashed_state)),
+            Default::default(),
+        ));
     }
 
     fn extend_trie_overlay(

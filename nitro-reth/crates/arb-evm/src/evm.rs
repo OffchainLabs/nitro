@@ -30,13 +30,13 @@ use revm::{
     inspector::{InspectorHandler, NoOpInspector},
     interpreter::{
         CallInput, CallInputs, CallOutcome, CallScheme, FrameInput, Gas as EvmGas, Host,
-        InstructionContext, InstructionExecResult, InstructionResult, InterpreterResult,
-        InterpreterTypes,
+        Instruction, InstructionContext, InstructionExecResult, InstructionResult,
+        InterpreterResult, InterpreterTypes,
         interpreter::EthInterpreter,
         interpreter_action::FrameInit,
         interpreter_types::{InputsTr, ReturnData, RuntimeFlag, StackTr},
     },
-    primitives::hardfork::SpecId,
+    primitives::{AddressSet, hardfork::SpecId},
 };
 
 use crate::transaction::ArbTransaction;
@@ -179,10 +179,7 @@ fn arb_selfdestruct<WIRE: InterpreterTypes, H: Host + ?Sized>(
     Err(InstructionResult::SelfDestruct)
 }
 
-/// Installs Arbitrum's opcode overrides; shared by the top-level EVM and Stylus sub-frames.
 fn install_arb_instructions<H: Host>(instructions: &mut EthInstructions<EthInterpreter, H>) {
-    use revm::interpreter::Instruction;
-
     instructions.insert_instruction(
         BLOBBASEFEE_OPCODE,
         Instruction::new(arb_blob_basefee),
@@ -1813,7 +1810,7 @@ where
         Ok(None)
     }
 
-    fn warm_addresses(&self) -> &revm::primitives::AddressSet {
+    fn warm_addresses(&self) -> &AddressSet {
         <PrecompilesMap as PrecompileProvider<
             revm::Context<BlockEnv, TxEnv, CfgEnv, DB, revm::Journal<DB>, Chain>,
         >>::warm_addresses(&self.inner)
