@@ -59,6 +59,7 @@ mod tests {
             windows: vec![],
             summary: SummaryMetrics::default(),
             host: HostInfo::default(),
+            node_metrics: Default::default(),
         };
         write_run_result(&r, &path).unwrap();
         let r2 = read_run_result(&path).unwrap();

@@ -37,6 +37,7 @@ pub struct RunResult {
     pub windows: Vec<WindowMetric>,
     pub summary: SummaryMetrics,
     pub host: HostInfo,
+    pub node_metrics: node_reported::Series,
 }
 
 /// Summary statistics across an entire run.
