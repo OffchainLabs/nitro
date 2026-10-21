@@ -139,8 +139,11 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 			validatorTxOpts: validatorTxOpts, posterTxOpts: seqTxOpts, dataSigner: dataSigner,
 			blobReader: seq.boot.blobReader, wasmRoot: seq.boot.wasmRoot, execClientOnly: fp.spec.execClientOnly,
 		},
+		unstarted: fp.spec.startsLater,
 	}
-	bootNode(h)
+	if !h.unstarted {
+		bootNode(h)
+	}
 	return h
 }
 

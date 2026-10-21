@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/offchainlabs/nitro/util/containers"
@@ -122,6 +123,9 @@ func expandMatrix(base *builder, sp scheduleParams) []scheduledTest {
 		hooks := clone.postHooks
 		if clone.validates() {
 			hooks = append([]Hook{validateToHead}, hooks...)
+		}
+		if slices.ContainsFunc(clone.followers, func(f nodeSpec) bool { return f.startsLater }) {
+			hooks = append([]Hook{requireStarted}, hooks...)
 		}
 		reason, optedOut := clone.shouldSkip(sp)
 		out = append(out, scheduledTest{

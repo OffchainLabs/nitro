@@ -156,7 +156,7 @@ func (b *builder) validate() {
 		panic("systest: WithL3Follower requires WithL3")
 	}
 	for _, f := range b.l3Followers {
-		if f.validates || f.sequences || f.execClientOnly {
+		if f.validates || f.sequences || f.execClientOnly || f.startsLater {
 			panic("systest: WithL3Follower takes only Config hooks, not roles")
 		}
 	}

@@ -224,6 +224,9 @@ func nodesColumn(it scheduledTest) string {
 			if fp.spec.execClientOnly {
 				roles = append(roles, "exec-client-only")
 			}
+			if fp.spec.startsLater {
+				roles = append(roles, "starts-later")
+			}
 		}
 		nodes = append(nodes, "follower"+roleSuffix(roles))
 	}
