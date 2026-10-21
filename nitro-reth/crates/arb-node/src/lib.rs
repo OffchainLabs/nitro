@@ -33,8 +33,7 @@ use arb_evm::ArbEvmConfig;
 use arb_payload::ArbEngineTypes;
 use arb_primitives::{ArbPrimitives, ArbTransactionSigned};
 use arb_rpc::{
-    ArbApiHandler, ArbApiServer, ArbEthApiBuilder, MelApiHandler, MelApiServer, MelProvider,
-    NitroExecutionApiServer, NitroExecutionHandler,
+    ArbApiHandler, ArbApiServer, ArbEthApiBuilder, NitroExecutionApiServer, NitroExecutionHandler,
     stylus_debug::{StylusDebugHandler, StylusDebugServer},
 };
 pub use error::{GenesisError, LauncherError};
@@ -286,16 +285,6 @@ where
     let nitro_rpc = nitro_exec.into_rpc();
     ctx.modules.merge_configured(nitro_rpc.clone())?;
     ctx.auth_module.merge_auth_methods(nitro_rpc)?;
-
-    // MEL data-provider RPC (`meldataprovider_*`), served on both the public and auth
-    // modules like `nitroexecution`.
-    // TODO(NIT-5724): wire the real MelProvider backing; None = no-op.
-    let mel_provider: Option<Arc<dyn MelProvider>> = None;
-    if let Some(provider) = mel_provider {
-        let mel_rpc = MelApiHandler::new(provider).into_rpc();
-        ctx.modules.merge_configured(mel_rpc.clone())?;
-        ctx.auth_module.merge_auth_methods(mel_rpc)?;
-    }
 
     Ok(())
 }
