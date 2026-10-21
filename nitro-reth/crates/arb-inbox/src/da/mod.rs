@@ -6,14 +6,13 @@
 //! batch whose header byte selects a DA provider back into its payload, plus
 //! the [`DaReaderRegistry`] that picks a reader by that header byte.
 
-use std::error::Error;
-
-use alloy_primitives::B256;
-
 #[cfg(any(test, feature = "test-utils"))]
 mod mock;
 mod registry;
 
+use std::error::Error;
+
+use alloy_primitives::B256;
 #[cfg(any(test, feature = "test-utils"))]
 pub use mock::MockDaReader;
 pub use registry::{DaReaderRegistry, DuplicateHeaderByte};

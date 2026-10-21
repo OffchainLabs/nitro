@@ -12,7 +12,7 @@ use alloy_primitives::{Address, B256, Bytes, Signature, U256, address};
 use arb_alloy_consensus::tx::{
     ArbContractTx, ArbDepositTx, ArbInternalTx, ArbSubmitRetryableTx, ArbUnsignedTx,
 };
-use arb_evm::config::ArbEvmConfig;
+use arb_evm::{TryCommitTransaction, config::ArbEvmConfig};
 use arb_executor_tests::helpers::{
     ExecutorScaffold, ONE_ETH, ONE_GWEI, RECIPIENT, balance_of, fund_account, nonce_of,
 };
@@ -82,7 +82,7 @@ fn run_arb_tx(
         .map_err(|e| format!("execute: {e}"))?;
     let success = result.result.result.is_success();
     executor
-        .commit_transaction(result)
+        .try_commit_transaction(result)
         .map_err(|e| format!("commit: {e}"))?;
     let _ = executor.finish().map_err(|e| format!("finish: {e}"))?;
     Ok(success)

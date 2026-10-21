@@ -21,7 +21,7 @@ use alloy_evm::{
 };
 use alloy_primitives::{Address, B256, Bytes, Signature, TxKind, U256, address, b256, hex};
 use arb_alloy_consensus::tx::ArbInternalTx;
-use arb_evm::config::ArbEvmConfig;
+use arb_evm::{TryCommitTransaction, config::ArbEvmConfig};
 use arb_primitives::{ArbTransactionSigned, signed_tx::ArbTypedTransaction};
 use arb_storage::{set_account_code, set_account_nonce, write_storage_at};
 use arb_test_utils::{ArbosHarness, EmptyDb};
@@ -214,7 +214,7 @@ fn sepolia_269589702_sender_net_charge_matches_canonical() {
     let r = executor
         .execute_transaction_without_commit(Recovered::new_unchecked(sb, ARBOS_ADDRESS))
         .expect("startblock");
-    executor.commit_transaction(r).expect("commit sb");
+    executor.try_commit_transaction(r).expect("commit sb");
 
     // User tx.
     let tx = build_user_tx();
@@ -223,7 +223,7 @@ fn sepolia_269589702_sender_net_charge_matches_canonical() {
     let r = executor
         .execute_transaction_without_commit(recovered)
         .expect("user tx");
-    executor.commit_transaction(r).expect("commit user");
+    executor.try_commit_transaction(r).expect("commit user");
     let _ = executor.finish().expect("finish");
 
     let got = read_balance(harness.state(), SENDER);

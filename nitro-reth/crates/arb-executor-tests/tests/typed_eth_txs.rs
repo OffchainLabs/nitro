@@ -9,7 +9,7 @@ use alloy_evm::{
     eth::EthBlockExecutionCtx,
 };
 use alloy_primitives::{Address, B256, Bytes, TxKind, U256};
-use arb_evm::config::ArbEvmConfig;
+use arb_evm::{TryCommitTransaction, config::ArbEvmConfig};
 use arb_executor_tests::helpers::{
     ONE_ETH, ONE_GWEI, RECIPIENT, alice, alice_key, balance_of, fund_account, nonce_of, recover,
     sign_1559, sign_2930,
@@ -67,7 +67,7 @@ fn execute_in_fresh_block(
         .map_err(|e| format!("execute: {e}"))?;
     let success = result.result.result.is_success();
     executor
-        .commit_transaction(result)
+        .try_commit_transaction(result)
         .map_err(|e| format!("commit: {e}"))?;
     let _ = executor.finish().map_err(|e| format!("finish: {e}"))?;
     Ok(success)

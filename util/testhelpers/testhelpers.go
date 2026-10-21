@@ -201,6 +201,8 @@ func InitTestLog(t *testing.T, level slog.Level) *LogHandler {
 	handler := newLogHandler(t)
 	glogger := log.NewGlogHandler(handler)
 	glogger.Verbosity(level)
+	prev := log.Root()
+	t.Cleanup(func() { log.SetDefault(prev) })
 	log.SetDefault(log.NewLogger(glogger))
 	return handler
 }
