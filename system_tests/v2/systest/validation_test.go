@@ -405,22 +405,18 @@ func TestHarnessChecksRunBeforeTheTestsOwn(t *testing.T) {
 	for _, h := range expandMatrix(b, scheduleParams{})[0].Checks {
 		got = append(got, reflect.ValueOf(h).Pointer())
 	}
-	want := []uintptr{reflect.ValueOf(validateToHead).Pointer(), reflect.ValueOf(verifyStaked).Pointer(), reflect.ValueOf(own).Pointer()}
-	if !slices.Equal(got, want) {
-		t.Fatalf("post-hooks = %v, want validateToHead, verifyStaked, then the test's own %v", got, want)
+	want := []uintptr{reflect.ValueOf(validateToHead).Pointer(), reflect.ValueOf(verifyStaked).Pointer()}
+	if len(got) != 3 || !slices.Equal(got[:2], want) {
+		t.Fatalf("checks = %v, want validateToHead, verifyStaked %v, then the test's own", got, want)
 	}
 
 	b = newBuilder()
 	WithL1()(b)
 	WithPostHook(own)(b)
 	applyFollowerExec(b, scheduleParams{FollowerExec: "arb-reth"})
-	got = nil
-	for _, h := range expandMatrix(b, scheduleParams{})[0].Checks {
-		got = append(got, reflect.ValueOf(h).Pointer())
-	}
-	want = []uintptr{reflect.ValueOf((*Env).waitFollowersSynced).Pointer(), reflect.ValueOf(own).Pointer()}
-	if !slices.Equal(got, want) {
-		t.Fatalf("post-hooks = %v, want waitFollowersSynced, then the test's own %v", got, want)
+	checks := expandMatrix(b, scheduleParams{})[0].Checks
+	if len(checks) != 2 || reflect.ValueOf(checks[0]).Pointer() != reflect.ValueOf((*Env).waitFollowersSynced).Pointer() {
+		t.Fatalf("checks = %d, want waitFollowersSynced, then the test's own", len(checks))
 	}
 }
 

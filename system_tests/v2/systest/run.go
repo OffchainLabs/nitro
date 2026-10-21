@@ -369,6 +369,9 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 		cleanup = build(ctx, env, ov)
 		built = true
 	}()
+	for _, setup := range item.Setups {
+		setup(env)
+	}
 	item.Scenario(env)
 
 	// A scenario that ignores ctx can return "passing" after its deadline; fail

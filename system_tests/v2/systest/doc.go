@@ -49,6 +49,9 @@
 // holds a non-internal transaction.
 // It uses JIT unless [WithValidator] or [MatrixValidator] picks another validator.
 //
+// [WithSetup] runs before the scenario. [WithCheck] runs after it passes,
+// following the harness's own checks such as validation.
+//
 // [WithCategory] moves a test out of the default category. [Compose] combines
 // options into one reusable preset:
 //

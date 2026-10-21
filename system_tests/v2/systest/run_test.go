@@ -472,6 +472,44 @@ func TestChecksSkipAfterAScenarioGoroutineFails(t *testing.T) {
 	}
 }
 
+func TestSetupsRunInOrderBeforeTheScenario(t *testing.T) {
+	rt := &recordingT{}
+	var order []string
+	b := newBuilder()
+	WithSetup(func(*Env) { order = append(order, "first setup") })(b)
+	WithSetup(func(*Env) { order = append(order, "second setup") })(b)
+	item := scheduledTest{
+		Spec:     Spec{Name: "X"},
+		Scenario: func(*Env) { order = append(order, "scenario") },
+		Setups:   b.setups,
+	}
+	runOneWith(rt, item, nodesBuild(func() {}))
+	if want := []string{"first setup", "second setup", "scenario"}; !slices.Equal(order, want) {
+		t.Errorf("order %v, want %v", order, want)
+	}
+}
+
+func TestFailedSetupSkipsTheScenarioAndChecks(t *testing.T) {
+	rt := &recordingT{}
+	ran := false
+	b := newBuilder()
+	WithSetup(func(e *Env) { e.Fail("setup") })(b)
+	WithCheck(func(*Env) { ran = true })(b)
+	item := scheduledTest{
+		Spec:     Spec{Name: "X"},
+		Scenario: func(*Env) { ran = true },
+		Setups:   b.setups,
+		Checks:   b.checks,
+	}
+	runIsolated(func() { runOneWith(rt, item, nodesBuild(func() {})) })
+	if ran {
+		t.Error("the scenario or a check ran after a failed setup")
+	}
+	if rt.errCount() != 1 {
+		t.Errorf("want only the setup's failure, got %d: %v", rt.errCount(), rt.errors)
+	}
+}
+
 func TestFailedCheckLeavesCtxLiveForTheNext(t *testing.T) {
 	rt := &recordingT{}
 	ran := false

@@ -225,6 +225,7 @@ func funcPackage(name string) string {
 type scheduledTest struct {
 	Spec       Spec
 	Scenario   Scenario
+	Setups     []func(*Env)
 	Checks     []Hook
 	SkipReason string
 	// OptedOut means the test's own SkipOnRace, SkipOnStateSchemes, or Flaky name skips this run,

@@ -62,6 +62,7 @@ type builder struct {
 	followerExec         string
 	skipExternalFollower bool
 
+	setups []func(*Env)
 	checks []Hook
 	dims   map[axis][]axisVariant
 
@@ -85,6 +86,9 @@ func (b *builder) clone() *builder {
 	out := *b
 	if len(b.skipStateSchemes) > 0 {
 		out.skipStateSchemes = append([]StateScheme{}, b.skipStateSchemes...)
+	}
+	if len(b.setups) > 0 {
+		out.setups = append([]func(*Env){}, b.setups...)
 	}
 	if len(b.checks) > 0 {
 		out.checks = append([]Hook{}, b.checks...)

@@ -248,6 +248,9 @@ func TestCloneIsIndependent(t *testing.T) {
 	WithChainConfigOverride(func(*params.ChainConfig) {})(b)
 	MatrixArbOS(params.ArbosVersion_20, params.ArbosVersion_30)(b)
 
+	WithSetup(func(*Env) {})(b)
+	checkA, setupA := reflect.ValueOf(b.checks[0]).Pointer(), reflect.ValueOf(b.setups[0]).Pointer()
+
 	c := b.clone()
 	if len(c.dims) != 0 {
 		t.Fatalf("clone must drop dims, got %d", len(c.dims))
@@ -260,7 +263,11 @@ func TestCloneIsIndependent(t *testing.T) {
 		t.Fatal("clone shares the skipStateSchemes backing array with the original")
 	}
 	c.checks[0] = hookB
-	if reflect.ValueOf(b.checks[0]).Pointer() != reflect.ValueOf(hookA).Pointer() {
+	if reflect.ValueOf(b.checks[0]).Pointer() != checkA {
 		t.Fatal("clone shares the checks backing array with the original")
+	}
+	c.setups[0] = func(*Env) {}
+	if reflect.ValueOf(b.setups[0]).Pointer() != setupA {
+		t.Fatal("clone shares the setups backing array with the original")
 	}
 }

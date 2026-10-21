@@ -124,6 +124,7 @@ func expandMatrix(base *builder, sp scheduleParams) []scheduledTest {
 		out = append(out, scheduledTest{
 			Spec:       clone.freeze(strings.Join(parts, "/")),
 			Scenario:   base.scenario,
+			Setups:     clone.setups,
 			Checks:     checks,
 			SkipReason: reason,
 			OptedOut:   optedOut,
