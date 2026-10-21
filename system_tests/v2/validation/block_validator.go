@@ -29,6 +29,7 @@ func testRunFollowerValidates(env *systest.Env) {
 	env.L2.Info.GenerateAccount("User2")
 	env.L2.TransferBalance("Owner", "User2", big.NewInt(1e12))
 	env.WaitForFollowersSync()
+	env.Follower().WaitForValidation()
 }
 
 func testRunBlockValidatorSimple(env *systest.Env) {

@@ -82,6 +82,15 @@ func TestValidateToHead(t *testing.T) {
 	}
 }
 
+func TestWaitForValidationNeedsABlockValidator(t *testing.T) {
+	failures := recordFailures(func(e *Env) {
+		(&L2Handle{ChainHandle: ChainHandle{e: e, name: "follower"}, Consensus: &arbnode.Node{}}).WaitForValidation()
+	})
+	if len(failures) != 1 || !strings.Contains(failures[0], "follower runs no block validator") {
+		t.Fatalf("failures = %q, want one naming the missing block validator", failures)
+	}
+}
+
 func TestFollowerValidatesAddsOneHook(t *testing.T) {
 	for name, opts := range map[string][]TestOption{
 		"follower only":            {WithMultiNode(FollowerValidates())},

@@ -219,6 +219,35 @@ func validateToHead(e *Env) error {
 			}
 		}
 	}
+	if err := waitValidated(e, bvs); err != nil {
+		return err
+	}
+	if e.Spec.ChainTipRecorder {
+		for _, h := range validating {
+			recorder, ok := h.ExecNode.Recorder.(*gethexec.ChainTipBlockRecorder)
+			if !ok {
+				return fmt.Errorf("validation used %T, want the chain-tip block recorder", h.ExecNode.Recorder)
+			}
+			if recorder.ServedTipRecordings() == 0 {
+				return fmt.Errorf("the chain-tip block recorder served no recordings")
+			}
+		}
+	}
+	return nil
+}
+
+// WaitForValidation waits until this node's block validator has validated every
+// message the scenario has produced so far. It fails on a node without Validates.
+func (h *L2Handle) WaitForValidation() {
+	h.e.t.Helper()
+	bv := h.Consensus.BlockValidator
+	h.e.NotNil(bv, "%s runs no block validator; give it systest.Validates()", h.name)
+	h.e.Require(waitValidated(h.e, []*staker.BlockValidator{bv}))
+}
+
+// waitValidated waits until every one of bvs has validated past the sequencer's last
+// block with a scenario tx.
+func waitValidated(e *Env, bvs []*staker.BlockValidator) error {
 	ctx, cancel := context.WithTimeout(e.Ctx, validationBackstop)
 	defer cancel()
 	// Trailing internal-tx-only blocks are never validated on their own; wait
@@ -262,17 +291,6 @@ func validateToHead(e *Env) error {
 		return false, nil
 	}); werr != nil {
 		return fmt.Errorf("block validation stalled at %d, want %d: %w", lowestValidated(bvs), pos, werr)
-	}
-	if e.Spec.ChainTipRecorder {
-		for _, h := range validating {
-			recorder, ok := h.ExecNode.Recorder.(*gethexec.ChainTipBlockRecorder)
-			if !ok {
-				return fmt.Errorf("validation used %T, want the chain-tip block recorder", h.ExecNode.Recorder)
-			}
-			if recorder.ServedTipRecordings() == 0 {
-				return fmt.Errorf("the chain-tip block recorder served no recordings")
-			}
-		}
 	}
 	return nil
 }
