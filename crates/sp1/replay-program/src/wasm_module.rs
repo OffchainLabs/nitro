@@ -24,26 +24,18 @@ pub fn run(wasmu: &'static [u8]) -> ! {
         },
     );
 
-    let result = match coro.resume(()) {
-        CoroutineResult::Yield(msg) => match msg {
+    match coro.resume(()) {
+        CoroutineResult::Yield(request) => match request {
             YieldRequest::RunLastCothread => {
                 unreachable!("nothing launches cothreads yet (NIT-6138)")
             }
         },
-        CoroutineResult::Return(result) => result,
-    };
-    handle_result(result)
-}
-
-/// A normal validation never gets here: the guest halts inside `proc_exit` (or inside the
-/// bootload sentinel read), so returning from replay.wasm is itself a failure.
-fn handle_result(result: Result<Box<[Value]>, RuntimeError>) -> ! {
-    let message = match result {
-        Ok(value) => format!("Machine exited prematurely with: {value:?}"),
-        Err(e) => format!("Runtime error: {e}"),
-    };
-    println!("{message}");
-    platform::exit(1);
+        // The guest always halts inside a hostio (`proc_exit`, or the bootload sentinel read),
+        // and a trap aborts without returning — replay.wasm never comes back here.
+        CoroutineResult::Return(result) => {
+            unreachable!("replay.wasm returned instead of halting: {result:?}")
+        }
+    }
 }
 
 /// The instantiated replay.wasm, ready to run against the host API.
