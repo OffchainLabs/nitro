@@ -22,7 +22,7 @@ pub struct HostEnv {
     /// Suspends replay's coroutine back to the event loop. Unused until the stylus hostios
     /// arrive (NIT-6138): nothing yields yet.
     #[allow(dead_code)]
-    yielder: SendYielder<(), MainYieldMessage>,
+    yielder: SendYielder,
 }
 
 fn read_input() -> ValidationInput {
