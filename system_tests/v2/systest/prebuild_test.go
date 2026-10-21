@@ -13,13 +13,11 @@ import (
 	"github.com/offchainlabs/nitro/execution/gethexec"
 )
 
-// stubBuild records the build and hands the run's pre-build results to the
-// Env, as the real builders do.
-func stubBuild(t testing.TB, order *[]string, got *overrides) buildFunc {
-	return func(ctx context.Context, _ Spec, ov overrides) (*Env, func()) {
+func stubBuild(order *[]string, got *overrides) buildFunc {
+	return func(_ context.Context, _ *Env, ov overrides) func() {
 		*order = append(*order, "build")
 		*got = ov
-		return &Env{t: t, Ctx: ctx, preBuilt: ov.preBuilt}, func() { *order = append(*order, "nodes") }
+		return func() { *order = append(*order, "nodes") }
 	}
 }
 
@@ -46,7 +44,7 @@ func TestPreBuildRunsBeforeBuildAndReachesScenario(t *testing.T) {
 	static := WithExecConfigOverride(func(c *gethexec.Config) { c.TransactionFiltering.FilteringReportRPCClient.URL = "static" })
 	item := preBuildItem(func(e *Env) { order = append(order, "scenario "+url.Get(e)) }, static, WithPreBuild(url))
 
-	runOneWith(rt, item, stubBuild(rt, &order, &got))
+	runOneWith(rt, item, stubBuild(&order, &got))
 
 	want := []string{"start", "build", "scenario per-run", "nodes"}
 	if !slices.Equal(order, want) {
@@ -91,7 +89,7 @@ func TestPreBuildCleanupRunsAfterNodesStop(t *testing.T) {
 		return 0
 	})
 	item := preBuildItem(func(*Env) {}, WithPreBuild(server))
-	t.Run("run", func(t *testing.T) { runOneWith(t, item, stubBuild(t, &order, &got)) })
+	t.Run("run", func(t *testing.T) { runOneWith(t, item, stubBuild(&order, &got)) })
 
 	want := []string{"build", "nodes", "server"}
 	if !slices.Equal(order, want) {
@@ -126,7 +124,7 @@ func TestPreBuildFailureSkipsBuildAndCleansUp(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				runOneWith(rt, item, stubBuild(rt, &order, &got))
+				runOneWith(rt, item, stubBuild(&order, &got))
 			}()
 			<-done
 
@@ -183,7 +181,7 @@ func runHungEnvCleanup(server *PreBuild[int], release <-chan struct{}) *recordin
 	rt := &recordingT{}
 	item := preBuildItem(func(e *Env) { e.Cleanup(func() { hangInStop(release) }) }, WithPreBuild(server))
 	item.Spec.Timeout = 20 * teardownTimeout
-	runOneWith(rt, item, newEnvBuild(rt, func() {}))
+	runOneWith(rt, item, nodesBuild(func() {}))
 	return rt
 }
 
@@ -199,14 +197,14 @@ func TestPreBuildHungStopFailsOnlyThatScenario(t *testing.T) {
 	item := preBuildItem(func(*Env) {}, WithPreBuild(hung))
 	item.Spec.FollowerExec = "arb-reth"
 	start := time.Now()
-	runOneWith(rt, item, newEnvBuild(rt, func() {}))
+	runOneWith(rt, item, nodesBuild(func() {}))
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Fatalf("runOneWith took %v with a hung pre-build stop", elapsed)
 	}
 	if rt.errCount() != 1 {
 		t.Fatalf("want 1 error from the hung stop, got %d: %v", rt.errCount(), rt.errors)
 	}
-	if msg := rt.errors[0]; !strings.Contains(msg, `"X"`) || !strings.Contains(msg, "hangInStop") || !strings.Contains(msg, "pre-build servers are leaked") {
+	if msg := rt.errors[0]; !strings.Contains(msg, `"X"`) || !strings.Contains(msg, "hangInStop") || !strings.Contains(msg, "build-time servers are leaked") {
 		t.Errorf("error must name the scenario, the leaked servers, and the stuck stack, got %q", msg)
 	}
 	if teardownAbandoned.Load() {
@@ -217,7 +215,7 @@ func TestPreBuildHungStopFailsOnlyThatScenario(t *testing.T) {
 	ran := false
 	nextItem := preBuildItem(func(*Env) { ran = true })
 	nextItem.Spec.FollowerExec = "arb-reth"
-	runOneWith(next, nextItem, newEnvBuild(next, func() {}))
+	runOneWith(next, nextItem, nodesBuild(func() {}))
 	if !ran || next.errCount() != 0 {
 		t.Errorf("next follower-exec scenario: ran=%v errors=%v", ran, next.errors)
 	}
@@ -271,7 +269,7 @@ func TestPreBuildContextEndsBeforeItsStops(t *testing.T) {
 		return 0
 	})
 	rt := &recordingT{}
-	runOneWith(rt, preBuildItem(func(*Env) {}, WithPreBuild(server)), newEnvBuild(rt, func() {}))
+	runOneWith(rt, preBuildItem(func(*Env) {}, WithPreBuild(server)), nodesBuild(func() {}))
 	if rt.errCount() != 0 {
 		t.Errorf("a stop waiting on T.Context() must not hang: %v", rt.errors)
 	}
@@ -295,7 +293,7 @@ func TestPreBuildFailedStopStillRunsOlderStops(t *testing.T) {
 				return 0
 			})
 			rt := &recordingT{}
-			runOneWith(rt, preBuildItem(func(*Env) {}, WithPreBuild(server)), newEnvBuild(rt, func() {}))
+			runOneWith(rt, preBuildItem(func(*Env) {}, WithPreBuild(server)), nodesBuild(func() {}))
 			if !stopped {
 				t.Error("the older stop did not run")
 			}
@@ -318,11 +316,24 @@ func TestPreBuildStopsRunAfterUnboundedNodeCleanupPanics(t *testing.T) {
 	rt := &recordingT{}
 	item := preBuildItem(func(*Env) {}, WithPreBuild(server))
 	item.Spec.Timeout = 0
-	runOneWith(rt, item, newEnvBuild(rt, func() { panic("node cleanup") }))
+	runOneWith(rt, item, nodesBuild(func() { panic("node cleanup") }))
 	if !stopped {
 		t.Error("a panicking node cleanup must not skip the pre-build stops")
 	}
 	if rt.errCount() != 1 || !strings.Contains(rt.errors[0], "node cleanup") {
 		t.Errorf("want only the panic's error, got %v", rt.errors)
+	}
+}
+
+func TestPreBuildContextEndsWithoutAnyCleanup(t *testing.T) {
+	var ctx context.Context
+	server := NewPreBuild(func(s *PreBuildEnv) int {
+		ctx = s.T.Context()
+		return 0
+	})
+	rt := &recordingT{}
+	runOneWith(rt, preBuildItem(func(*Env) {}, WithPreBuild(server)), nodesBuild(func() {}))
+	if ctx.Err() == nil {
+		t.Fatal("a pre-build that registered no cleanup kept a live T.Context() after teardown")
 	}
 }
