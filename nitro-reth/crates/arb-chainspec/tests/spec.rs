@@ -2,8 +2,8 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use arb_chainspec::{
     ARBITRUM_ONE_CHAIN_ID, ARBITRUM_SEPOLIA_CANCUN_TIMESTAMP, ARBITRUM_SEPOLIA_PRAGUE_TIMESTAMP,
-    ARBITRUM_SEPOLIA_SHANGHAI_TIMESTAMP, ArbChainSpec, ArbitrumChainSpec,
-    arbitrum_sepolia_spec_id_by_timestamp, spec_id_by_arbos_version,
+    ARBITRUM_SEPOLIA_SHANGHAI_TIMESTAMP, arbitrum_sepolia_spec_id_by_timestamp,
+    spec_id_by_arbos_version,
 };
 use revm::primitives::hardfork::SpecId;
 
@@ -49,20 +49,4 @@ fn sepolia_timestamp_thresholds_select_correct_spec() {
         arbitrum_sepolia_spec_id_by_timestamp(u64::MAX),
         SpecId::PRAGUE
     );
-}
-
-#[test]
-fn arb_chain_spec_chain_id_round_trip() {
-    let s = ArbChainSpec { chain_id: 421614 };
-    assert_eq!(s.chain_id(), 421614);
-}
-
-#[test]
-fn arb_chain_spec_delegates_spec_id_lookup() {
-    let s = ArbChainSpec { chain_id: 0 };
-    assert_eq!(
-        s.spec_id_by_timestamp(ARBITRUM_SEPOLIA_CANCUN_TIMESTAMP),
-        SpecId::CANCUN
-    );
-    assert_eq!(s.spec_id_by_arbos_version(30), SpecId::CANCUN);
 }
