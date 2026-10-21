@@ -129,19 +129,13 @@ impl<P: ParentChainProofReader> MelApiHandler<P> {
             // Fixed by the request: the block hash pins the chain, and the config is
             // proven against that block's state. A block the node lacks may also just
             // not have reached it yet, or the node may be on another network.
-            Ok(Err(
-                err @ (RecordingError::MissingHeader { .. }
-                | RecordingError::ReadBack(
-                    ReadError::ConfigAbsent { .. }
-                    | ReadError::BridgeAddressIsEmpty { .. }
-                    | ReadError::NotAnAddress { .. }
-                    | ReadError::BridgeNotAContract { .. },
-                )),
-            )) => Err(ErrorObject::owned(
-                INVALID_PARAMS_CODE,
-                err.to_string(),
-                None::<()>,
-            )),
+            Ok(Err(err @ RecordingError::MissingHeader { .. })) => Err(invalid_params(err)),
+            Ok(Err(RecordingError::ReadBack(
+                err @ (ReadError::ConfigAbsent { .. }
+                | ReadError::BridgeAddressIsEmpty { .. }
+                | ReadError::NotAnAddress { .. }
+                | ReadError::BridgeNotAContract { .. }),
+            ))) => Err(invalid_params(err)),
             // May carry parent chain detail, such as its URL, so it is only logged.
             Ok(Err(err)) => {
                 tracing::warn!(%err, "recording proof data failed");
@@ -153,6 +147,11 @@ impl<P: ParentChainProofReader> MelApiHandler<P> {
             }
         }
     }
+}
+
+/// -32602 carrying `err`'s own text, which names no parent chain detail.
+fn invalid_params(err: impl std::fmt::Display) -> jsonrpsee::types::ErrorObjectOwned {
+    ErrorObject::owned(INVALID_PARAMS_CODE, err.to_string(), None::<()>)
 }
 
 /// Decimal type keys, 0x-hex hash keys and 0x-hex values.

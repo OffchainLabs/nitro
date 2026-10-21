@@ -229,12 +229,16 @@ async fn rejects_a_config_address_holding_no_contract() {
     let (client, _provider) = provider(&parent_chain.url, TIMEOUT).await;
 
     let request = json!({ "blockHash": parent_chain.block_hash, "melConfigAddress": MISSING });
-    let (code, message) = call_error(get_proof_data(&client, request).await);
 
-    assert_eq!(code, INVALID_PARAMS_CODE);
-    assert!(
-        message.contains(&format!("no MEL config contract at {MISSING}")),
-        "{message}"
+    assert_eq!(
+        call_error(get_proof_data(&client, request).await),
+        (
+            INVALID_PARAMS_CODE,
+            format!(
+                "no MEL config contract at {MISSING} under state root {}",
+                bridge_fixture().state_root()
+            )
+        )
     );
 }
 
