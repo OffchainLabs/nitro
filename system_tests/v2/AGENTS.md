@@ -34,6 +34,7 @@ Never wait with a timer or a hand-rolled retry loop. Under `system_tests/v2/`, `
 | Delayed inbox | `env.SendSignedTxViaL1`, or `env.PostSignedTxToDelayedInbox` then `env.L1.WaitForDelayBlocks()` |
 | L1 blocks | `env.L1.AdvanceBlocks(n)` commits n empty blocks |
 | L1 timestamp | `env.L1.AdvanceTime(d)` |
+| The wall clock passes t, for a component no control reaches | `env.WaitForWallClock(t)` |
 | Concurrent workers | `env.Group()`, then `Wait()` |
 | A log line | `WithLogCapture(level)`, then `env.WaitForLog(pattern)` |
 
