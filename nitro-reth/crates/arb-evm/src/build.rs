@@ -3387,13 +3387,16 @@ fn tx_floor_data_gas(tx: &impl Transaction) -> u64 {
     TX_MIN_GAS.saturating_add(tokens.saturating_mul(TX_COST_FLOOR_PER_TOKEN))
 }
 
-/// The `extra_data` an executing block carries: the parent's, padded to 32
-/// bytes, then `delayed_messages_read`.
+/// The `extra_data` an executing block carries: the parent's first 32 bytes, zero-padded
+/// or truncated to fit, then `delayed_messages_read`.
 pub fn encode_extra_fields(parent_extra_data: &[u8], delayed_messages_read: u64) -> Bytes {
-    let mut extra = parent_extra_data.to_vec();
-    extra.resize(32, 0);
-    extra.extend_from_slice(&delayed_messages_read.to_be_bytes());
-    extra.into()
+    const PARENT_BYTES: usize = 32;
+
+    let mut extra = [0u8; PARENT_BYTES + 8];
+    let copied = parent_extra_data.len().min(PARENT_BYTES);
+    extra[..copied].copy_from_slice(&parent_extra_data[..copied]);
+    extra[PARENT_BYTES..].copy_from_slice(&delayed_messages_read.to_be_bytes());
+    Bytes::copy_from_slice(&extra)
 }
 
 /// Decode delayed_messages_read (bytes 32-39) and L2 block number (bytes 40-47)
