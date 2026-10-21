@@ -25,6 +25,7 @@ arb-stylus = { workspace = true }
 arb-wavmio = { workspace = true }
 arbos = { workspace = true }
 arbos-types = { workspace = true }
+mel-chain-storage = { workspace = true }
 nitro-arbutil = { workspace = true }
 wat = { workspace = true }
 
@@ -41,6 +42,7 @@ arb-replay-abi = { workspace = true }
 arb-chain-state = { workspace = true, features = ["test-utils"] }
 arb-test-utils = { workspace = true }
 caller-env = { workspace = true, features = ["brotli", "wasmer_traits"] }
+mel-chain-storage = { workspace = true, features = ["test-utils"] }
 wasmer = { workspace = true, features = ["sys", "cranelift"] }
 
 [lints]
