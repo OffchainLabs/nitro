@@ -29,7 +29,6 @@ import (
 	"github.com/offchainlabs/nitro/arbnode/db/read"
 	"github.com/offchainlabs/nitro/arbnode/db/schema"
 	"github.com/offchainlabs/nitro/arbnode/parent"
-	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/node_interfacegen"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
@@ -174,11 +173,7 @@ func testRunEthSyncing(env *systest.Env) {
 	for range numTxs {
 		env.L2.TransferBalance("Owner", "User2", big.NewInt(1e12))
 	}
-	env.WaitForL1State("follower to store the new messages", func() bool {
-		count, err := streamer.GetMessageCount()
-		env.Require(err)
-		return count >= countBefore+arbutil.MessageIndex(numTxs)
-	})
+	follower.WaitForMessageCount(uint64(countBefore) + numTxs)
 
 	progress, err := follower.Client.SyncProgress(env.Ctx)
 	env.Require(err)

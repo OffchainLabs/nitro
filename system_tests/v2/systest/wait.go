@@ -378,6 +378,26 @@ func (h *L2Handle) batchMatchesParent(source arbnode.ParentChainDataSource, seqN
 	return err == nil && have == want, err
 }
 
+// WaitForMessageCount blocks until this node's consensus has stored at least n
+// messages, executed or not. The count alone can't tell a reorged-out message
+// from its replacement, so after a parent-chain reorg call WaitForBatchCount first.
+func (h *L2Handle) WaitForMessageCount(n uint64) {
+	h.e.t.Helper()
+	streamer := h.Consensus.TxStreamer
+	stored, unsubscribe := streamer.SubscribeMessageCount()
+	defer unsubscribe()
+	h.e.Require(h.e.await(waitSpec{
+		node:    h.name,
+		desc:    fmt.Sprintf("message count at least %d", n),
+		signals: []<-chan struct{}{stored},
+		check: func() (bool, string, error) {
+			count, err := streamer.GetMessageCount()
+			return uint64(count) >= n, fmt.Sprint(count), err
+		},
+		drive: h.parentDrive(),
+	}))
+}
+
 // WaitForDelayedCount blocks until this node has read at least n delayed
 // messages, and its message n-1 is the one the parent chain's bridge holds. Only
 // a follower with no feed mines blocks for it, so wait on the sequencer to keep
