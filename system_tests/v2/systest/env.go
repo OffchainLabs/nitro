@@ -203,15 +203,17 @@ func (e *Env) Logf(format string, args ...any) {
 	e.guarded(func() { e.t.Logf(format, args...) })
 }
 
-// WaitFor polls fn until true or env.Ctx cancels. Fails the test with a
-// descriptive message on timeout. Use WaitForL1State for a condition that needs
-// new L1 blocks, because the dev L1 mines only on demand and WaitFor times out.
-func (e *Env) WaitFor(desc string, fn func() bool) {
+// WaitFor waits until fn holds, checking it on a backoff and on each receive
+// from wake, such as a changefeed.Feed the test's own component notifies. Use it
+// only when no named wait reads the condition, and say why on the line above. A
+// condition that needs parent-chain blocks takes WaitForL1State instead.
+func (e *Env) WaitFor(desc string, fn func() bool, wake ...<-chan struct{}) {
 	e.t.Helper()
 	e.Require(e.await(waitSpec{
-		desc:   desc,
-		check:  func() (bool, string, error) { return fn(), "", nil },
-		hintL1: true,
+		desc:    desc,
+		signals: wake,
+		check:   func() (bool, string, error) { return fn(), "", nil },
+		hintL1:  true,
 	}))
 }
 
