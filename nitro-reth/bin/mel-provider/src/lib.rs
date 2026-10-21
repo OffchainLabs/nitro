@@ -42,10 +42,10 @@ pub async fn serve(
 
 /// `getProofDataV1`'s request: which accumulators to read, off the Bridge the
 /// MEL config names, at which parent chain block. Go encodes a nil index list
-/// as `null`.
+/// as `null`. Exact: a key it does not know is refused, not read as empty.
 #[serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProofDataRequest {
     pub block_hash: B256,
     pub mel_config_address: Address,

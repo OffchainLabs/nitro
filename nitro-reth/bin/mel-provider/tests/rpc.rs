@@ -242,6 +242,27 @@ async fn rejects_a_config_address_holding_no_contract() {
     );
 }
 
+/// The request type is exact: a key the provider does not know is refused,
+/// not read as an empty index list that fails much later, in the replay.
+#[tokio::test]
+async fn refuses_a_request_key_it_does_not_know() {
+    let parent_chain = parent_chain().await;
+    let (client, _provider) = provider(&parent_chain.url, TIMEOUT).await;
+
+    let request = json!({
+        "blockHash": parent_chain.block_hash,
+        "melConfigAddress": MEL_CONFIG,
+        "batchIndicies": [1],
+    });
+    let err = match get_proof_data(&client, request).await {
+        Err(Error::Call(err)) => err,
+        other => panic!("expected a call error, got {other:?}"),
+    };
+
+    assert_eq!(err.code(), INVALID_PARAMS_CODE);
+    assert!(format!("{err:?}").contains("batchIndicies"), "{err:?}");
+}
+
 /// A transport error names the URL, which can hold an API key.
 #[tokio::test]
 async fn redacts_a_parent_chain_failure() {
