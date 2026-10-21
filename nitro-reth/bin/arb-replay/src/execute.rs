@@ -139,6 +139,11 @@ pub fn execute_block<R: PreimageResolver + Debug>(
         transactions.push(signed);
     }
 
+    assert!(
+        executor.redeem_queue.is_empty(),
+        "this block schedules retry transactions, which replay does not drain"
+    );
+
     let (_, execution_result) = executor.finish().expect("finish");
     let gas_used = execution_result.gas_used;
     let receipts = execution_result.receipts;
