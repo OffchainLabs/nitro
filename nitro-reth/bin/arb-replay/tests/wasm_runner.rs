@@ -68,6 +68,9 @@ struct RunnerEnv {
     calls: Vec<Call>,
     wavmio: WavmioState,
     oracle: Box<dyn WavmioOracle + Send>,
+    /// Served raw: [`WavmioOracle::mel_config_address`] has already narrowed
+    /// the word, so it cannot carry an unset or malformed one.
+    mel_config_word: B256,
 }
 
 impl Default for RunnerEnv {
@@ -91,6 +94,7 @@ impl Default for RunnerEnv {
             calls: vec![],
             wavmio: WavmioState::default(),
             oracle: Box::new(served_chain().oracle()),
+            mel_config_word: B256::ZERO,
         }
     }
 }
@@ -599,12 +603,19 @@ fn serve_preimage(
     write_chunk(&mut mem, &served, offset, out_ptr)
 }
 
-/// TEMPORARY (NIT-5968): only the MEL stand-in links this import.
+/// Only the MEL build links this import.
 fn serve_target_parent_chain_block_hash(mut ctx: FunctionEnvMut<RunnerEnv>, out_ptr: GuestPtr) {
     let (data, store) = ctx.data_and_store_mut();
     data.wavmio.parent_chain_reads += 1;
     let hash = data.oracle.target_parent_chain_block_hash();
     WasmerMem::new(data.memory(), store).write_slice(out_ptr, hash.as_slice());
+}
+
+/// Only the MEL build links this import.
+fn serve_mel_config_address(mut ctx: FunctionEnvMut<RunnerEnv>, out_ptr: GuestPtr) {
+    let (data, store) = ctx.data_and_store_mut();
+    data.wavmio.parent_chain_reads += 1;
+    WasmerMem::new(data.memory(), store).write_slice(out_ptr, data.mel_config_word.as_slice());
 }
 
 fn record_before_first_io(mut ctx: FunctionEnvMut<RunnerEnv>) {
@@ -709,8 +720,8 @@ fn build_imports(store: &mut Store, func_env: &FunctionEnv<RunnerEnv>) -> Import
             "readDelayedInboxMessage" => func!(serve_delayed_inbox_message),
             "setGlobalStateBytes32" => func!(record_bytes32_write),
             "setGlobalStateU64" => func!(record_u64_write),
-            // TEMPORARY (NIT-5968): goes with the MEL stand-in.
             "getTargetParentChainBlockHash" => func!(serve_target_parent_chain_block_hash),
+            "getMelConfigAddress" => func!(serve_mel_config_address),
             "resolveTypedPreimage" => func!(serve_preimage),
         },
     };
