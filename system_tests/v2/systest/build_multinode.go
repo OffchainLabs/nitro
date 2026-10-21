@@ -116,6 +116,9 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 			tuneBoldStakerForSimulatedL1(c.Node, spec.FastConfirm != FastConfirmOff, fp.name)
 		}
 	}, func(c *NodeConfig) {
+		if c.Exec.Sequencer.Enable && !fp.spec.sequences {
+			t.Fatalf("systest: a config hook enabled sequencing on follower %s, which forks the chain; declare it with Sequences instead", fp.name)
+		}
 		if fp.spec.validates {
 			mustCheckValidation(t, c, spec.ChainTipRecorder)
 		}
