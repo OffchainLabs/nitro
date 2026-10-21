@@ -13,7 +13,7 @@ use std::sync::Once;
 use alloy_primitives::{Address, B256};
 use nitro_arbutil::PreimageType;
 
-use crate::{WavmioOracle, address_from_word};
+use crate::{WavmioOracle, address_from_word, target_parent_chain_block_hash_from_word};
 
 // Global-state register indices, from `wavmio/higher.go`.
 const IDX_LAST_BLOCKHASH: u32 = 0; // bytes32
@@ -53,10 +53,12 @@ impl WavmioOracle for HostOracle {
         unsafe { setGlobalStateBytes32(IDX_SEND_ROOT, root.as_ptr()) }
     }
 
+    /// A missing hash panics, which traps the machine.
     fn target_parent_chain_block_hash(&self) -> B256 {
-        let mut hash = B256::ZERO;
-        unsafe { getTargetParentChainBlockHash(hash.as_mut_ptr()) }
-        hash
+        let mut word = B256::ZERO;
+        unsafe { getTargetParentChainBlockHash(word.as_mut_ptr()) }
+        target_parent_chain_block_hash_from_word(word)
+            .expect("the target parent-chain block hash was not set")
     }
 
     /// A missing or malformed address panics, which traps the machine.
