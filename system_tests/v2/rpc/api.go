@@ -97,7 +97,7 @@ func testRunEthConfig(env *systest.Env) {
 		Last    *config `json:"last"`
 	}
 	// The fork id hashes the genesis block, which the initial ArbOS version shapes.
-	arbosVersion := env.Spec.ArbOSVersion.Unwrap()
+	arbosVersion := env.InitialArbOSVersion()
 	forkIds := map[uint64]string{
 		params.ArbosVersion_59: "0x01be853f",
 		params.ArbosVersion_70: "0xba6d4b76",
