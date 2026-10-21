@@ -148,6 +148,9 @@ func traceEveryBlock(env *systest.Env) {
 // after L1's head when current is 0, and returns that timestamp. The message
 // header is forged because the sequencer stamps blocks with the wall clock.
 func warpTime(env *systest.Env, current, advance uint64) uint64 {
+	// Sequencing by hand races the delayed sequencer for the next message index.
+	// No caller needs a delayed message afterward.
+	env.L2.Consensus.DelayedSequencer.StopAndWait()
 	l1Head := env.L1.HeaderByNumber(nil)
 	if current == 0 {
 		current = l1Head.Time
