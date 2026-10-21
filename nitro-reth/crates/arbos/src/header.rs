@@ -260,17 +260,17 @@ fn merkle_root_from_partials<R: SlotReader>(
 
 /// Reads a slot from `bundle` if the block touched it, and from `fallback`
 /// otherwise — the post-execution view [`derive_arb_header_info`] needs.
-pub fn slot_over_bundle<'a, E>(
+pub fn slot_over_bundle<'a, R: SlotReader + 'a>(
     bundle: &'a BundleState,
-    fallback: impl Fn(Address, B256) -> Result<Option<U256>, E> + 'a,
-) -> impl Fn(Address, B256) -> Result<Option<U256>, E> + 'a {
-    move |address, slot| {
+    fallback: R,
+) -> impl SlotReader<Error = R::Error> + 'a {
+    move |address: Address, slot: B256| {
         if let Some(account) = bundle.state.get(&address)
             && let Some(written) = account.storage.get(&U256::from_be_bytes(slot.0))
         {
             return Ok(Some(written.present_value));
         }
-        fallback(address, slot)
+        fallback.read_slot(address, slot)
     }
 }
 

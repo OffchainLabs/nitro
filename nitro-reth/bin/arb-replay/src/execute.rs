@@ -19,8 +19,8 @@ use arb_evm::{
 use arb_primitives::{ArbReceipt, signed_tx::ArbTransactionSigned};
 use arbos::{
     header::{
-        ArbHeaderInfo, BlockDerivation, ExecutionOutcome, block_send_root, derive_arb_header_info,
-        finalize_header, slot_over_bundle,
+        ArbHeaderInfo, BlockDerivation, ExecutionOutcome, SlotReader, block_send_root,
+        derive_arb_header_info, finalize_header, slot_over_bundle,
     },
     internal_tx::{self, create_internal_tx},
     parse_l2::{ParsedTransaction, parse_incoming_transactions, parsed_tx_to_signed},
@@ -42,8 +42,8 @@ pub struct ExecutedBlock {
 /// A reader over `db` for the `Fn` the `arbos::header` slot readers want.
 pub fn slot_reader<R: PreimageResolver>(
     db: &BlockStateDb<R>,
-) -> impl Fn(Address, B256) -> Result<Option<U256>, Infallible> + '_ {
-    move |addr, slot| {
+) -> impl SlotReader<Error = Infallible> + '_ {
+    move |addr: Address, slot: B256| {
         let value = db
             .storage_at(addr, slot)
             .expect("the host must serve the slots replay reads before execution");
@@ -246,7 +246,7 @@ mod tests {
         // The sender is in the trie because it holds a balance, but it is an EOA with no
         // storage, so every slot on it is unwritten.
         assert_eq!(
-            read(chain.transfer.sender, B256::from(U256::from(u64::MAX)))
+            read.read_slot(chain.transfer.sender, B256::from(U256::from(u64::MAX)))
                 .expect("infallible reads"),
             None,
             "an unset slot must read as absent, or the arbos::header fallbacks never fire"
