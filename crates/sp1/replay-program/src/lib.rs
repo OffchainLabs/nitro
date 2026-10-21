@@ -4,6 +4,7 @@
 pub mod host_env;
 pub mod platform;
 pub mod wasm_module;
+pub mod yielder;
 
 use caller_env::wavmio::WavmioError;
 use thiserror::Error;
