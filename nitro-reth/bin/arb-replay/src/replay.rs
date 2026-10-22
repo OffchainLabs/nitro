@@ -30,6 +30,7 @@ pub fn next_message<O: WavmioOracle>(oracle: O, delayed_messages_read: u64) -> M
 pub fn derive_new_block_header(
     parent_header: &Header,
     message: &MessageWithMetadata,
+    l2_base_fee: Option<u64>,
 ) -> (BlockDerivation, Header) {
     let parent = parent_header.into();
     let derived = derive_next_block(parent, &message.message.header);
@@ -38,10 +39,7 @@ pub fn derive_new_block_header(
         &derived,
         &message.message.header,
         message.delayed_messages_read,
-        // TODO(NIT-6060): Go reads the L2 base fee out of ArbOS state here.
-        // This step opens the state but does not read it, so the provisional
-        // header falls back to the parent's fee; execution will supply it.
-        None,
+        l2_base_fee,
     );
     (derived, header)
 }

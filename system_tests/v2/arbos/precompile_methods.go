@@ -22,28 +22,28 @@ import (
 var emptyKeccakAddress = common.BytesToAddress(crypto.Keccak256([]byte{})[:20])
 
 // Each MinArbOS is the earliest ArbOS version that has every method its scenario calls.
-var precompileMethodTests = []systest.Scenario{
-	systest.Test(testRunL1BaseFeeEstimateInertia),
-	systest.Test(testRunL1PricingInertia),
-	systest.Test(testRunL1PricingRewardRate, systest.MinArbOS(params.ArbosVersion_11)),
-	systest.Test(testRunL1PricingRewardRecipient, systest.MinArbOS(params.ArbosVersion_11)),
-	systest.Test(testRunL2GasPricingInertia),
-	systest.Test(testRunL2GasBacklogTolerance),
-	systest.Test(testRunPerBatchGasCharge),
-	systest.Test(testRunL1PricingEquilibrationUnits, systest.MinArbOS(params.ArbosVersion_20)),
-	systest.Test(testRunGasAccountingParams, systest.MinArbOS(params.ArbosVersion_50)),
-	systest.Test(testRunCurrentTxL1GasFees),
-	systest.Test(testRunArbOwnerMaxTxAndBlockGasLimit, systest.WithArbOS(params.ArbosVersion_50)),
-	systest.Test(testRunGetBrotliCompressionLevel, systest.MinArbOS(params.ArbosVersion_20)),
-	systest.Test(testRunArbStatistics),
-	systest.Test(testRunArbosFeatures, systest.MinArbOS(params.ArbosVersion_40)),
-	systest.Test(testRunArbFunctionTable),
-	systest.Test(testRunArbAggregatorBaseFee),
-	systest.Test(testRunFeeAccounts, systest.MinArbOS(params.ArbosVersion_5)),
-	systest.Test(testRunChainOwners, systest.MinArbOS(params.ArbosVersion_11)),
-	systest.Test(testRunArbAggregatorBatchPosters),
-	systest.Test(testRunArbAggregatorGetPreferredAggregator),
-	systest.Test(testRunArbDebugOverwriteContractCode),
+func init() {
+	systest.Test(testRunL1BaseFeeEstimateInertia)
+	systest.Test(testRunL1PricingInertia)
+	systest.Test(testRunL1PricingRewardRate, systest.MinArbOS(params.ArbosVersion_11))
+	systest.Test(testRunL1PricingRewardRecipient, systest.MinArbOS(params.ArbosVersion_11))
+	systest.Test(testRunL2GasPricingInertia)
+	systest.Test(testRunL2GasBacklogTolerance)
+	systest.Test(testRunPerBatchGasCharge)
+	systest.Test(testRunL1PricingEquilibrationUnits, systest.MinArbOS(params.ArbosVersion_20))
+	systest.Test(testRunGasAccountingParams, systest.MinArbOS(params.ArbosVersion_50))
+	systest.Test(testRunCurrentTxL1GasFees)
+	systest.Test(testRunArbOwnerMaxTxAndBlockGasLimit, systest.WithArbOS(params.ArbosVersion_50))
+	systest.Test(testRunGetBrotliCompressionLevel, systest.MinArbOS(params.ArbosVersion_20))
+	systest.Test(testRunArbStatistics)
+	systest.Test(testRunArbosFeatures, systest.MinArbOS(params.ArbosVersion_40))
+	systest.Test(testRunArbFunctionTable)
+	systest.Test(testRunArbAggregatorBaseFee)
+	systest.Test(testRunFeeAccounts, systest.MinArbOS(params.ArbosVersion_5))
+	systest.Test(testRunChainOwners, systest.MinArbOS(params.ArbosVersion_11))
+	systest.Test(testRunArbAggregatorBatchPosters)
+	systest.Test(testRunArbAggregatorGetPreferredAggregator)
+	systest.Test(testRunArbDebugOverwriteContractCode)
 }
 
 func bindArbOwnerAndArbGasInfo(env *systest.Env) (*precompilesgen.ArbOwner, *precompilesgen.ArbGasInfo) {

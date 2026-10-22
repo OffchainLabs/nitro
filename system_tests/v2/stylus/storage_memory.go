@@ -36,20 +36,18 @@ var withStylusV2 = systest.WithArbOS(params.ArbosVersion_51)
 // program tests on CI.
 var withLongCallTimeout = systest.WithExecConfigOverride(func(c *gethexec.Config) { c.RPC.RPCEVMTimeout = 30 * time.Second })
 
-var storageMemoryTests = slices.Concat(
-	validatedCells("ProgramTransientStorage", testRunProgramTransientStorage, withStylusFloor),
-	validatedCells("ProgramLogs", testRunProgramLogs, withStylusFloor, withMinedReverts),
+func init() {
+	validatedCells("ProgramTransientStorage", testRunProgramTransientStorage, withStylusFloor)
+	validatedCells("ProgramLogs", testRunProgramLogs, withStylusFloor, withMinedReverts)
 	// ArbOwner.setMaxBlockGasLimit requires ArbOS 50 or later.
-	validatedCells("ProgramMemory", testRunProgramMemory, systest.MinArbOS(params.ArbosVersion_50), withMinedReverts, withLongCallTimeout),
-	validatedCells("ProgramMemoryGrowMachineLimit", testRunProgramMemoryGrowMachineLimit, withStylusV2, withMinedReverts, withLongCallTimeout),
-	validatedCells("ProgramEvmData", testRunProgramEvmData, withStylusFloor, systest.WithPrestateTracerChecks(), withLongCallTimeout),
-	[]systest.Scenario{
-		systest.Test(testRunProgramSdkStorage, withStylusFloor),
-		// The scenario is 65537 sequential eth_calls, which take minutes under -race.
-		systest.Test(testRunProgramMemoryGrowOverflowCompatibility, withStylusV2, systest.SkipOnRace(), withLongCallTimeout),
-		systest.Test(testRunProgramMemoryFillOverflow, withStylusV2),
-	},
-)
+	validatedCells("ProgramMemory", testRunProgramMemory, systest.MinArbOS(params.ArbosVersion_50), withMinedReverts, withLongCallTimeout)
+	validatedCells("ProgramMemoryGrowMachineLimit", testRunProgramMemoryGrowMachineLimit, withStylusV2, withMinedReverts, withLongCallTimeout)
+	validatedCells("ProgramEvmData", testRunProgramEvmData, withStylusFloor, systest.WithPrestateTracerChecks(), withLongCallTimeout)
+	systest.Test(testRunProgramSdkStorage, withStylusFloor)
+	// The scenario is 65537 sequential eth_calls, which take minutes under -race.
+	systest.Test(testRunProgramMemoryGrowOverflowCompatibility, withStylusV2, systest.SkipOnRace(), withLongCallTimeout)
+	systest.Test(testRunProgramMemoryFillOverflow, withStylusV2)
+}
 
 func testRunProgramTransientStorage(env *systest.Env) {
 	storage := env.L2.DeployWasm("Owner", systest.RustProgram("storage"))

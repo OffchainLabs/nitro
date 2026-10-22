@@ -75,6 +75,7 @@ impl InProcessRunner {
             windows,
             summary,
             host: HostInfo::collect(),
+            node_metrics: Default::default(),
         })
     }
 

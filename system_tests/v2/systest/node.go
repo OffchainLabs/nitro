@@ -79,9 +79,12 @@ func ParentChainFaults() NodeOption {
 
 // Config changes this node's configuration before the node starts. f runs after the
 // harness's defaults, the node's roles, and every WithNodeConfig hook, and can
-// override what they set. Its Env has env.L1, nil without a parent chain, and every
-// WithPreBuild result. A follower's Env also has env.L2 and the followers declared
-// before it. f runs once per node in every matrix cell, concurrently across cells.
+// change their settings, such as a staker's strategy or a validator's valnode URL.
+// A hook that changes a switch the roles set, such as Node.Staker.Enable or a
+// follower's Exec.Sequencer.Enable, fails the build with the option to use instead.
+// f's Env has env.L1, nil without a parent chain, and every WithPreBuild result. A
+// follower's Env also has env.L2 and the followers declared before it. f runs once
+// per node in every matrix cell, concurrently across cells.
 func Config(f func(*NodeConfig, *Env)) NodeOption {
 	return func(s *nodeSpec) { s.config = append(s.config, f) }
 }
