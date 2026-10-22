@@ -95,6 +95,7 @@ reth-network-peers = { git = "https://github.com/paradigmxyz/reth.git", tag = "v
 reth-node-api = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.3.0" }
 reth-node-builder = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.3.0" }
 reth-node-core = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.3.0" }
+reth-node-metrics = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.3.0" }
 reth-node-types = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.3.0" }
 reth-payload-builder = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.3.0" }
 reth-chain-state = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.3.0" }

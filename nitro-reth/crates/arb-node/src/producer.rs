@@ -14,7 +14,7 @@ use std::{
 };
 
 use alloy_consensus::{
-    Block, BlockBody, BlockHeader, Header, TxReceipt, proofs,
+    Block, BlockBody, BlockHeader, Header,
     transaction::{SignerRecoverable, TxHashRef},
 };
 use alloy_eips::{BlockNumHash, eip2718::Decodable2718};
@@ -23,7 +23,7 @@ use alloy_evm::{
     block::{BlockExecutionResult, BlockExecutor, BlockExecutorFactory},
     eth::EthBlockExecutionCtx,
 };
-use alloy_primitives::{Address, B256, Bytes, U256, keccak256};
+use alloy_primitives::{Address, B256, U256, keccak256};
 use alloy_rpc_types_eth::BlockNumberOrTag;
 use arb_evm::{
     ArbBlockExecutor, ArbEvm, ArbReceiptBuilder, TryCommitTransaction,
@@ -31,7 +31,7 @@ use arb_evm::{
         BlockProducerError, ProducedBlock, augment_bundle_from_cache, delete_empty_accounts,
         execute_and_commit_tx, filter_unchanged_storage,
     },
-    build::is_block_gas_limit_reached,
+    build::{encode_extra_fields, is_block_gas_limit_reached},
     config::ArbEvmConfig,
 };
 use arb_primitives::{ArbPrimitives, ArbReceipt, signed_tx::ArbTransactionSigned};
@@ -43,7 +43,7 @@ use arbos::{
     header::{
         ArbHeaderInfo, BlockDerivation, ExecutionOutcome, ParentBlock, block_send_root,
         derive_arb_header_info, derive_next_block, finalize_header, provisional_header,
-        read_l2_base_fee,
+        read_l2_base_fee, slot_over_bundle,
     },
     internal_tx::{self, create_internal_tx},
     parse_l2::{ParsedTransaction, parse_incoming_transactions, parsed_tx_to_signed},
@@ -62,9 +62,7 @@ use reth_metrics::{
     Metrics,
     metrics::{self, Counter, Gauge, Histogram},
 };
-use reth_primitives_traits::{
-    NodePrimitives, RecoveredBlock, SealedBlock, SealedHeader, logs_bloom,
-};
+use reth_primitives_traits::{NodePrimitives, RecoveredBlock, SealedBlock, SealedHeader};
 use reth_provider::{
     BlockNumReader, BlockReaderIdExt, HeaderProvider, StateProviderFactory,
     providers::BlockchainProvider,
@@ -238,13 +236,6 @@ impl BlockContext {
         })
     }
 
-    fn execution_extra_data(&self, input: &MessageWithMetadata) -> Bytes {
-        let mut extra_data = self.parent_header.extra_data().to_vec();
-        extra_data.resize(32, 0);
-        extra_data.extend_from_slice(&input.delayed_messages_read.to_be_bytes());
-        extra_data.into()
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn seal_block(
         &self,
@@ -264,20 +255,7 @@ impl BlockContext {
             self.provisional_header.clone(),
             arb_info.as_ref(),
             parent_extra,
-            &ExecutionOutcome {
-                state_root,
-                transactions_root: proofs::calculate_transaction_root::<ArbTransactionSigned>(
-                    &transactions,
-                ),
-                receipts_root: proofs::calculate_receipt_root(
-                    &receipts
-                        .iter()
-                        .map(|receipt| receipt.with_bloom_ref())
-                        .collect::<Vec<_>>(),
-                ),
-                logs_bloom: logs_bloom(receipts.iter().flat_map(|receipt| receipt.logs())),
-                gas_used,
-            },
+            &ExecutionOutcome::new(&transactions, receipts, gas_used, state_root),
         );
         let block = Block::<ArbTransactionSigned> {
             header,
@@ -899,7 +877,10 @@ where
             ommers: &[],
             withdrawals: None,
             slot_number: None,
-            extra_data: context.execution_extra_data(input),
+            extra_data: encode_extra_fields(
+                context.parent_header.extra_data(),
+                input.delayed_messages_read,
+            ),
         };
         let evm = self
             .evm_config
@@ -1506,15 +1487,9 @@ fn derive_header_info_from_state(
     bundle_state: &BundleState,
     coinbase: Address,
 ) -> Result<Option<ArbHeaderInfo>, BlockProducerError> {
-    let read_slot = |addr: Address, slot: B256| {
-        if let Some(account) = bundle_state.state.get(&addr) {
-            let slot_u256 = U256::from_be_bytes(slot.0);
-            if let Some(storage_slot) = account.storage.get(&slot_u256) {
-                return Ok(Some(storage_slot.present_value));
-            }
-        }
+    let read_slot = slot_over_bundle(bundle_state, |addr, slot| {
         state_provider.storage(addr, slot)
-    };
+    });
 
     derive_arb_header_info(&read_slot, coinbase)
         .map_err(|err| BlockProducerError::Storage(err.to_string()))
