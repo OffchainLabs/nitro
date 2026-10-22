@@ -41,8 +41,8 @@ import (
 // Validator is the first staking node's account.
 var defaultL1Accounts = []string{"RollupOwner", "Sequencer", "Validator", "User"}
 
-// l1AccountsFor adds an account for each staking node past the first and for
-// each extra owner of a fast-confirming Safe.
+// l1AccountsFor adds the staker accounts past Validator, which defaultL1Accounts
+// already funds.
 func l1AccountsFor(spec Spec) []string {
 	out := slices.Clone(defaultL1Accounts)
 	for i := 1; i < stakerAccounts(spec); i++ {

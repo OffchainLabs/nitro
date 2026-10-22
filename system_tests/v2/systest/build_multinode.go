@@ -49,12 +49,12 @@ func buildMultiNodeStack(t *testing.T, ctx context.Context, env *Env, overrides 
 }
 
 // followerParams is one follower to build. A staking follower posts from
-// stakerAccount(staker), which a Safe fast-confirmer has to own.
+// stakerAccount(stakerIndex), which a Safe fast-confirmer has to own.
 type followerParams struct {
-	name     string
-	external bool
-	staker   int
-	spec     nodeSpec
+	name        string
+	external    bool
+	stakerIndex int // meaningful only when spec.stakes is set
+	spec        nodeSpec
 }
 
 // followersFor lists the declared followers, each staking follower with its index
@@ -68,7 +68,7 @@ func followersFor(o overrides) []followerParams {
 	for i, fs := range o.Followers {
 		out[i] = followerParams{name: followerName("follower", i), spec: fs}
 		if fs.stakes {
-			out[i].staker = staker
+			out[i].stakerIndex = staker
 			staker++
 		}
 	}
@@ -113,7 +113,7 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 			mustEnableValidation(t, spec.validator.Unwrap(), c, spec.ChainTipRecorder, "follower validation requires wasm machines")
 		}
 		if fp.spec.stakes {
-			enableStaker(c, spec, fp.name, fp.staker)
+			enableStaker(c, spec, fp.name, fp.stakerIndex)
 		}
 	}, func(c *NodeConfig) {
 		if c.Exec.Sequencer.Enable && !fp.spec.sequences {
@@ -128,7 +128,7 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 	})
 	var validatorTxOpts *bind.TransactOpts
 	if fp.spec.stakes {
-		validatorTxOpts = stakerTxOpts(ctx, parentInfo, fp.staker)
+		validatorTxOpts = stakerTxOpts(ctx, parentInfo, fp.stakerIndex)
 	}
 
 	seqTxOpts, dataSigner := sequencerCredentials(ctx, parentInfo)
