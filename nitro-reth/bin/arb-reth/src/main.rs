@@ -27,8 +27,10 @@ use arb_node::{
 };
 use clap::Parser;
 use commands::{ClassicImportCommand, UnwindCommand};
+use eyre::eyre;
 use reth::{
     CliRunner,
+    args::DefaultEngineValues,
     cli::{Cli, Commands},
     prometheus_exporter::try_install_prometheus_recorder_with_builder,
 };
@@ -41,6 +43,8 @@ use tracing::{info, warn};
 
 const NODE_GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const METRICS_SUMMARY_BUCKET_COUNT: NonZeroU32 = NonZeroU32::new(3).unwrap();
+const DEFAULT_STORAGE_PROOF_WORKERS: usize = 4;
+const DEFAULT_ACCOUNT_PROOF_WORKERS: usize = 4;
 
 fn main() {
     reth_cli_util::sigsegv_handler::install();
@@ -77,6 +81,11 @@ fn run() -> eyre::Result<()> {
         return run_offline(sub);
     }
 
+    DefaultEngineValues::default()
+        .with_storage_worker_count(Some(DEFAULT_STORAGE_PROOF_WORKERS))
+        .with_account_worker_count(Some(DEFAULT_ACCOUNT_PROOF_WORKERS))
+        .try_init()
+        .map_err(|_| eyre!("engine defaults already initialized"))?;
     let mut cli = Cli::<ArbChainSpecParser, RollupArgs>::parse();
     let (runner, resolution) = if let Commands::Node(command) = &mut cli.command {
         if let Some(secs) = command.ext.metrics_summary_window {

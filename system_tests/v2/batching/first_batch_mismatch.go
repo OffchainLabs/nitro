@@ -40,17 +40,14 @@ func allowPostingFirstBatchWhenSequencerMessageCountMismatch(env *systest.Env, e
 	// adds a batch to the sequencer inbox with a wrong next message count,
 	// should be 2 but it is set to 10
 	seqOpts := env.L1.TransactOpts("Sequencer")
-	tx, err := env.L1.SequencerInbox().AddSequencerL2Batch(&seqOpts, big.NewInt(1), nil, big.NewInt(1), common.Address{}, big.NewInt(1), big.NewInt(10))
-	env.Require(err)
-	env.L1.EnsureTxSucceeded(tx)
+	env.L1.Succeeds(env.L1.SequencerInbox().AddSequencerL2Batch(&seqOpts, big.NewInt(1), nil, big.NewInt(1), common.Address{}, big.NewInt(1), big.NewInt(10)))
 	// The poster reads the bad batch's metadata from the sequencer's inbox tracker.
 	env.L2.WaitForBatchCount(2)
 
 	accountName := "User2"
 	env.L2.Info.GenerateAccount(accountName)
-	tx = env.L2.Info.PrepareTx("Owner", accountName, env.L2.Info.TransferGas, big.NewInt(1e12), nil)
-	env.L2.SendTx(tx)
-	env.L2.EnsureTxSucceeded(tx)
+	tx := env.L2.Info.PrepareTx("Owner", accountName, env.L2.Info.TransferGas, big.NewInt(1e12), nil)
+	env.L2.Send(tx)
 
 	cfg := arbnode.TestBatchPosterConfig
 	cfg.Dangerous.AllowPostingFirstBatchWhenSequencerMessageCountMismatch = enabled
@@ -60,7 +57,7 @@ func allowPostingFirstBatchWhenSequencerMessageCountMismatch(env *systest.Env, e
 	if enabled {
 		env.Require(err)
 		env.True(posted, "first batch not posted despite the message count mismatch")
-		follower.EnsureTxSucceeded(tx)
+		follower.Succeeds(tx, nil)
 		wantBalance = big.NewInt(1e12)
 	} else {
 		// The sequencer inbox rejects the batch at gas estimation.

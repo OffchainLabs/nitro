@@ -39,8 +39,7 @@ func testRunStylusStorageCacheLimit(env *systest.Env) {
 	env.ErrorContains(err, "execution reverted")
 
 	revertTx := env.L2.Info.PrepareTxTo("Owner", &multicall, 1e9, nil, revertArgs)
-	env.L2.SendTx(revertTx)
-	env.L2.EnsureTxFailed(revertTx)
+	env.L2.Reverts(revertTx, env.L2.TrySend(revertTx))
 
 	storeArgs := multicallEmptyArgs()
 	storeArgs = multicallAppendStore(storeArgs, common.HexToHash("0x01"), common.HexToHash("0x11"), false, true)

@@ -156,8 +156,7 @@ func testRunDebugAPI(env *systest.Env) {
 	withdrawalValue := big.NewInt(1000000000)
 	auth.Value = withdrawalValue
 	tx, err := arbSys.SendTxToL1(&auth, common.Address{}, []byte{})
-	env.Require(err)
-	receipt := env.L2.EnsureTxSucceeded(tx)
+	receipt := env.L2.Succeeds(tx, err)
 	env.Len(testhelpers.LogsFrom(receipt.Logs, types.ArbSysAddress), 1, "SendTxToL1 logs")
 
 	js := `{
@@ -231,10 +230,8 @@ func testRunArbTxTypesTracingPrestateTracerAndCallTracer(env *systest.Env) {
 	oldBalance := env.L2.BalanceAt(faucetAddr)
 	txOpts := env.L1.TransactOpts("Faucet")
 	txOpts.Value = big.NewInt(13)
-	l1tx, err := delayedInbox.DepositEth439370b1(&txOpts)
-	env.Require(err)
 	// Mined before the retryable is sent, because LookupL2Tx expects one submission per L1 block.
-	depositReceipt := env.L1.EnsureTxSucceeded(l1tx)
+	depositReceipt := env.L1.Succeeds(delayedInbox.DepositEth439370b1(&txOpts))
 
 	// Test prestate tracing of a ArbitrumSubmitRetryableTx type tx
 	user2Address := env.L2.Info.GetAddress("User2")
@@ -258,14 +255,12 @@ func testRunArbTxTypesTracingPrestateTracerAndCallTracer(env *systest.Env) {
 
 	usertxoptsL1 := env.L1.TransactOpts("Faucet")
 	usertxoptsL1.Value = deposit
-	l1tx, err = delayedInbox.CreateRetryableTicket(&usertxoptsL1, user2Address, callValue, big.NewInt(1e16),
-		beneficiaryAddress, beneficiaryAddress, arbmath.UintToBig(estimate), big.NewInt(l2pricing.InitialBaseFeeWei*2), callData)
-	env.Require(err)
-	retryableReceipt := env.L1.EnsureTxSucceeded(l1tx)
+	retryableReceipt := env.L1.Succeeds(delayedInbox.CreateRetryableTicket(&usertxoptsL1, user2Address, callValue, big.NewInt(1e16),
+		beneficiaryAddress, beneficiaryAddress, arbmath.UintToBig(estimate), big.NewInt(l2pricing.InitialBaseFeeWei*2), callData))
 	env.L1.WaitForDelayBlocks()
 
 	l2Tx := env.LookupL2Tx(depositReceipt)
-	l2Receipt := env.L2.EnsureTxSucceeded(l2Tx)
+	l2Receipt := env.L2.Succeeds(l2Tx, nil)
 	newBalance := env.L2.BalanceAtBlock(faucetAddr, l2Receipt.BlockNumber)
 	env.EqualBig(txOpts.Value, arbmath.BigSub(newBalance, oldBalance), "deposited amount")
 
@@ -279,7 +274,7 @@ func testRunArbTxTypesTracingPrestateTracerAndCallTracer(env *systest.Env) {
 	traceBlockWithCallTracer(env, l2Receipt.BlockNumber)
 
 	l2Tx = env.LookupL2Tx(retryableReceipt)
-	receipt := env.L2.EnsureTxSucceeded(l2Tx)
+	receipt := env.L2.Succeeds(l2Tx, nil)
 	env.EqualBig(callValue, env.L2.BalanceAt(user2Address), "User2 balance")
 	ticketID := receipt.Logs[0].Topics[1]
 	firstRetryTxID := receipt.Logs[1].Topics[2]
@@ -321,8 +316,7 @@ func testRunPrestateTracerRegistersArbitrumStorage(env *systest.Env) {
 
 	// Schedule a noop upgrade
 	tx, err := arbOwner.ScheduleArbOSUpgrade(&auth, 1, 1)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(tx, err)
 
 	statedb, err := env.L2.ExecNode.Backend.ArbInterface().BlockChain().State()
 	env.Require(err)

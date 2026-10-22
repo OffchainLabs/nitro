@@ -17,7 +17,6 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/ethereum/go-ethereum"
-	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -98,7 +97,7 @@ func testRunEthConfig(env *systest.Env) {
 		Last    *config `json:"last"`
 	}
 	// The fork id hashes the genesis block, which the initial ArbOS version shapes.
-	arbosVersion := env.Spec.ArbOSVersion.Unwrap()
+	arbosVersion := env.InitialArbOSVersion()
 	forkIds := map[uint64]string{
 		params.ArbosVersion_59: "0x01be853f",
 		params.ArbosVersion_70: "0xba6d4b76",
@@ -203,9 +202,7 @@ func testRunLogSubscription(env *systest.Env) {
 	env.Require(err)
 	defer subscription.Unsubscribe()
 
-	tx, err := arbSys.WithdrawEth(&auth, common.Address{})
-	env.Require(err)
-	receipt := env.L2.EnsureTxSucceeded(tx)
+	receipt := env.L2.Succeeds(arbSys.WithdrawEth(&auth, common.Address{}))
 	env.Len(receipt.Logs, 1, "WithdrawEth logs")
 
 	var subscriptionLog types.Log
@@ -258,7 +255,7 @@ func testRunGetL1ConfirmationsForL2(env *systest.Env) {
 }
 
 func getL1Confirmations(env *systest.Env, nodeInterface *node_interfacegen.NodeInterface, block *types.Block) (uint64, uint64) {
-	confsNodeInterface, err := nodeInterface.GetL1Confirmations(&bind.CallOpts{Context: env.Ctx}, block.Hash())
+	confsNodeInterface, err := nodeInterface.GetL1Confirmations(env.L2.CallOpts(), block.Hash())
 	env.Require(err, "NodeInterface.GetL1Confirmations")
 	var confsRPC uint64
 	env.Require(env.L2.Client.Client().CallContext(env.Ctx, &confsRPC, "arb_getL1Confirmations", block.Number()), "arb_getL1Confirmations")

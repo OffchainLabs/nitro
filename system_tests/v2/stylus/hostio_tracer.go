@@ -124,8 +124,7 @@ func testRunStylusTracer(env *systest.Env) {
 		},
 	} {
 		tx := env.L2.Info.PrepareTxTo("Owner", &tc.contract, env.L2.Info.TransferGas, nil, tc.args)
-		env.L2.SendTx(tx)
-		env.L2.EnsureTxSucceeded(tx)
+		env.L2.Send(tx)
 
 		native := stylusTrace(env, tx.Hash(), "stylusTracer")
 		env.Empty(cmp.Diff(tc.want, native, traceOptions...), "%s: stylusTracer trace against the expected one", tc.name)

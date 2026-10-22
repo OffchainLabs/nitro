@@ -83,7 +83,7 @@ func batchPosterDelayBuffer(env *systest.Env, delayBufferEnabled bool) {
 		_, err := poster.MaybePostSequencerBatch(env.Ctx)
 		env.Require(err)
 		for _, tx := range txs {
-			env.Follower().EnsureTxSucceeded(tx)
+			env.Follower().Succeeds(tx, nil)
 		}
 		wantBatchCount++
 		requireBatchCount(env, wantBatchCount)
@@ -98,11 +98,8 @@ func testRunBatchPosterDelayBufferDontForceNonDelayedMessages(env *systest.Env) 
 	txs := make(types.Transactions, numTxs)
 	for i := range txs {
 		txs[i] = env.L2.Info.PrepareTx("Owner", "User2", env.L2.Info.TransferGas, common.Big1, nil)
-		env.L2.SendTx(txs[i])
 	}
-	for _, tx := range txs {
-		env.L2.EnsureTxSucceeded(tx)
-	}
+	env.L2.SendAll(txs)
 	env.L1.AdvanceBlocks(dontForceDelayBufferThreshold)
 
 	// Even advancing the L1, the batch won't be posted because it doesn't contain a delayed message
@@ -116,7 +113,7 @@ func testRunBatchPosterDelayBufferDontForceNonDelayedMessages(env *systest.Env) 
 	env.Require(err)
 	env.True(posted, "delay buffer did not force a batch holding a delayed message")
 	for _, tx := range append(txs, delayedTx) {
-		env.Follower().EnsureTxSucceeded(tx)
+		env.Follower().Succeeds(tx, nil)
 	}
 	requireBatchCount(env, initialBatchCount+1)
 }

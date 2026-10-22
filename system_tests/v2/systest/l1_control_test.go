@@ -46,8 +46,7 @@ func TestL1ReorgToMakesTargetTheHead(t *testing.T) {
 	// User sends this transfer, not the Faucet, whose next nonce depends on when
 	// its orphaned transactions return to the pool.
 	tx := h.Info.PrepareTx("User", "User", h.Info.TransferGas, common.Big0, nil)
-	h.SendTx(tx)
-	receipt := h.EnsureTxSucceeded(tx)
+	receipt := h.Send(tx)
 	if parent := h.HeaderByNumber(receipt.BlockNumber).ParentHash; parent != target.Hash() {
 		t.Fatalf("first block after ReorgTo has parent %s, want the target %s", parent, target.Hash())
 	}
