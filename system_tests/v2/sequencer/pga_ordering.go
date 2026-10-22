@@ -11,6 +11,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
+	"github.com/ethereum/go-ethereum/core/txpool"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
 
@@ -285,33 +286,73 @@ func init() {
 }
 
 func init() {
-	// These scenarios enqueue a same-nonce pair of transactions with lower-tip first. Under
-	// PGA the higher tip wins, so a same-nonce pair is effectively replace-by-fee within a
-	// drain; under FIFO the first arrival wins.
+	name := "PGASameNonceFeeBumpWins"
+	scenario := func(env *systest.Env) {
+		enableCollectTips(env)
+		requirePGAAdmission(env)
+
+		first := newPGABid(env, "Sender", 5, notIncluded)
+		replacement := newPGABid(env, "Sender", 50, 0,
+			withLabel("replacement"),
+			withNonce(first.tx.Nonce()),
+			withFeeCap(new(big.Int).Mul(first.tx.GasFeeCap(), big.NewInt(2))))
+
+		enqueueAndSequence(env, []*pgaBid{first, replacement})
+		env.ErrorContains(first.seqResult, core.ErrNonceTooLow.Error(), "losing tx %s", first.label)
+		requireIncluded(env, []*pgaBid{replacement})
+		requirePaidTips(env, []*pgaBid{replacement}, env.L2.HeaderByNumber(replacement.receipt.BlockNumber).BaseFee)
+		requireNoReceipt(env, first)
+	}
+	systest.Test(scenario, systest.Named(name), withPGA)
+}
+
+func init() {
 	testCases := []struct {
 		name     string
-		winner   int
 		ordering systest.TestOption
+		second   func(env *systest.Env, first *pgaBid) *pgaBid
+		wantErr  error
 	}{
-		{"PGASameNonceHigherTipWins", 1, withPGA},
-		{"FIFOSameNonceFirstArrivedWins", 0, withFIFO},
+		{
+			name:     "SameTxResubmissionRejected",
+			ordering: withFIFO,
+			second: func(env *systest.Env, first *pgaBid) *pgaBid {
+				return &pgaBid{sender: first.sender, tip: first.tip, label: "resubmission", wantPos: notIncluded, tx: first.tx}
+			},
+			wantErr: txpool.ErrAlreadyKnown,
+		},
+		{
+			name:     "FIFOSameNonceRejected",
+			ordering: withFIFO,
+			second: func(env *systest.Env, first *pgaBid) *pgaBid {
+				return newPGABid(env, "Sender", 50, notIncluded, withNonce(first.tx.Nonce()))
+			},
+			wantErr: core.ErrNonceTooLow,
+		},
+		{
+			name:     "PGASameNonceUnderpricedReplacementRejected",
+			ordering: withPGA,
+			second: func(env *systest.Env, first *pgaBid) *pgaBid {
+				requirePGAAdmission(env)
+				return newPGABid(env, "Sender", 50, notIncluded, withNonce(first.tx.Nonce()), withFeeCap(first.tx.GasFeeCap()))
+			},
+			wantErr: txpool.ErrReplaceUnderpriced,
+		},
 	}
 	for _, testCase := range testCases {
 		scenario := func(env *systest.Env) {
 			enableCollectTips(env)
 
-			positions := []int{notIncluded, notIncluded}
-			positions[testCase.winner] = 0
-			first := newPGABid(env, "Sender", 5, positions[0])
-			second := newPGABid(env, "Sender", 50, positions[1], withNonce(first.tx.Nonce()))
-			bids := []*pgaBid{first, second}
-			won, lost := bids[testCase.winner], bids[1-testCase.winner]
+			first := newPGABid(env, "Sender", 5, 0)
+			second := testCase.second(env, first)
 
-			enqueueAndSequence(env, bids)
-			env.ErrorContains(lost.seqResult, core.ErrNonceTooLow.Error(), "losing tx %s", lost.label)
-			requireIncluded(env, []*pgaBid{won})
-			requirePaidTips(env, []*pgaBid{won}, env.L2.HeaderByNumber(won.receipt.BlockNumber).BaseFee)
-			requireNoReceipt(env, lost)
+			enqueueAndSequence(env, []*pgaBid{first}, func() { rejectWhileParked(env, second) })
+			env.ErrorContains(second.seqResult, testCase.wantErr.Error(), "rejected tx %s", second.label)
+			requireIncluded(env, []*pgaBid{first})
+			requirePaidTips(env, []*pgaBid{first}, env.L2.HeaderByNumber(first.receipt.BlockNumber).BaseFee)
+			if second.tx.Hash() != first.tx.Hash() {
+				requireNoReceipt(env, second)
+			}
 		}
 		systest.Test(scenario, systest.Named(testCase.name), testCase.ordering)
 	}
