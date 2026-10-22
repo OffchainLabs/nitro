@@ -355,7 +355,8 @@ func WithAddressFilter() TestOption {
 
 // WithSetup runs f after the nodes start and before the scenario, in the scenario's
 // goroutine. Setups run in registration order, so a preset can carry the accounts or
-// contracts its tests share.
+// contracts its tests share. A failed setup fails the test like a failed scenario,
+// and the scenario and its checks don't run.
 func WithSetup(f func(*Env)) TestOption {
 	return func(b *builder) { b.setups = append(b.setups, f) }
 }
