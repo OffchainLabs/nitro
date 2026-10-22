@@ -35,7 +35,7 @@ use arb_test_utils::{
     ChainFixture,
     chain::{PARENT_DELAYED_MESSAGES_READ, PARENT_L1_BLOCK, PARENT_TIMESTAMP},
 };
-use arb_wavmio::{PreimageType, WavmioOracle};
+use arb_wavmio::{PreimageType, QUERY_SIZE, WavmioOracle};
 use arbos_types::BATCH_POSTER_ADDRESS;
 use caller_env::{
     ExecEnv, GuestPtr, MemAccess,
@@ -633,7 +633,7 @@ fn record_before_first_io(mut ctx: FunctionEnvMut<RunnerEnv>) {
 fn write_chunk(mem: &mut WasmerMem, data: &[u8], offset: u32, out_ptr: GuestPtr) -> u32 {
     let offset = offset as usize;
     let chunk = data
-        .get(offset..data.len().min(offset + 32))
+        .get(offset..data.len().min(offset + QUERY_SIZE))
         .expect("guest read past served data");
     mem.write_slice(out_ptr, chunk);
     chunk.len() as u32
@@ -1086,4 +1086,15 @@ fn replay_wasm_surfaces_activation_errors() {
         func_env.as_ref(&store).activation.is_some(),
         "activation arguments were not recorded"
     );
+}
+
+#[test]
+#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
+fn replay_wasm_executes_the_block() {
+    with_classic_guest(|stdout, _env| {
+        assert!(
+            stdout.contains("arb-replay executed: ok (txs 2, receipts 2, gas used 22872,"),
+            "guest did not execute the block as expected: {stdout:?}"
+        );
+    });
 }

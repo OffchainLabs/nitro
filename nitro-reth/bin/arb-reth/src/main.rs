@@ -15,7 +15,7 @@ pub unsafe extern "C" fn __rust_probestack() {}
 
 mod commands;
 
-use std::{ffi::OsString, time::Duration};
+use std::{ffi::OsString, num::NonZeroU32, time::Duration};
 
 use arb_node::{
     ArbNode,
@@ -27,17 +27,24 @@ use arb_node::{
 };
 use clap::Parser;
 use commands::{ClassicImportCommand, UnwindCommand};
+use eyre::eyre;
 use reth::{
     CliRunner,
+    args::DefaultEngineValues,
     cli::{Cli, Commands},
+    prometheus_exporter::try_install_prometheus_recorder_with_builder,
 };
 use reth_chainspec::EthChainSpec;
 use reth_cli_runner::CliRunnerConfig;
+use reth_node_metrics::PrometheusBuilder;
 use reth_tasks::{RayonConfig, RuntimeConfig};
 use reth_tracing::{RethTracer, Tracer};
 use tracing::{info, warn};
 
 const NODE_GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+const METRICS_SUMMARY_BUCKET_COUNT: NonZeroU32 = NonZeroU32::new(3).unwrap();
+const DEFAULT_STORAGE_PROOF_WORKERS: usize = 4;
+const DEFAULT_ACCOUNT_PROOF_WORKERS: usize = 4;
 
 fn main() {
     reth_cli_util::sigsegv_handler::install();
@@ -55,6 +62,14 @@ fn main() {
     }
 }
 
+fn install_metrics_recorder(window: Duration) -> eyre::Result<()> {
+    let builder = PrometheusBuilder::new()
+        .set_bucket_duration(window / METRICS_SUMMARY_BUCKET_COUNT.get())?
+        .set_bucket_count(METRICS_SUMMARY_BUCKET_COUNT);
+    try_install_prometheus_recorder_with_builder(builder)?;
+    Ok(())
+}
+
 fn run() -> eyre::Result<()> {
     if let Some(arguments) = stage_unwind_arguments(std::env::args_os().collect()) {
         return run_stage_unwind(arguments);
@@ -66,8 +81,16 @@ fn run() -> eyre::Result<()> {
         return run_offline(sub);
     }
 
+    DefaultEngineValues::default()
+        .with_storage_worker_count(Some(DEFAULT_STORAGE_PROOF_WORKERS))
+        .with_account_worker_count(Some(DEFAULT_ACCOUNT_PROOF_WORKERS))
+        .try_init()
+        .map_err(|_| eyre!("engine defaults already initialized"))?;
     let mut cli = Cli::<ArbChainSpecParser, RollupArgs>::parse();
     let (runner, resolution) = if let Commands::Node(command) = &mut cli.command {
+        if let Some(secs) = command.ext.metrics_summary_window {
+            install_metrics_recorder(Duration::from_secs(secs))?;
+        }
         let runner =
             CliRunner::try_with_runtime_config(RuntimeConfig::default().with_rayon(RayonConfig {
                 reserved_cpu_cores: command.engine.reserved_cpu_cores,
