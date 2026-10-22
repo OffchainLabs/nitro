@@ -18,13 +18,13 @@ import (
 	"github.com/offchainlabs/nitro/util/arbmath"
 )
 
-var precompileSanityTests = []systest.Scenario{
-	systest.Test(testRunViewLogReverts),
-	systest.Test(testRunArbDebugPanic),
-	systest.Test(testRunArbDebugLegacyError),
-	systest.Test(testRunCustomSolidityErrors),
-	systest.Test(testRunPrecompileErrorGasLeft),
-	systest.Test(testRunPurePrecompileMethodCalls, systest.WithArbOS(params.ArbosVersion_31)),
+func init() {
+	systest.Test(testRunViewLogReverts)
+	systest.Test(testRunArbDebugPanic)
+	systest.Test(testRunArbDebugLegacyError)
+	systest.Test(testRunCustomSolidityErrors)
+	systest.Test(testRunPrecompileErrorGasLeft)
+	systest.Test(testRunPurePrecompileMethodCalls, systest.WithArbOS(params.ArbosVersion_31))
 }
 
 func testRunViewLogReverts(env *systest.Env) {
