@@ -5,19 +5,25 @@
 //! [`ArbosHarness`] bootstraps ArbOS, the bundle that falls out becomes a trie,
 //! and every node of that trie is filed under its own hash.
 
+use std::collections::BTreeMap;
+
 use alloy_consensus::Header;
-use alloy_primitives::{Address, B64, B256, U256};
+use alloy_primitives::{Address, B64, B256, U256, b256};
 use arb_chain_state::{
     Preimages,
     test_utils::{AccountFixture, StateFixture, accounts_from_bundle, record_header_preimage},
 };
 use arb_chainspec::arbos_version::ARBOS_VERSION_30;
-use arb_inbox::test_utils::l2_message_batch;
+use arb_inbox::test_utils::{delayed_message_batch, l2_message_batch};
 use arb_wavmio::{PreimageType, WavmioOracle};
 use arbos::header::compute_arbos_mixhash;
 use revm::database::states::bundle_state::BundleRetention;
 
-use crate::{ArbosHarness, SignedTransfer, signed_transfer};
+use crate::{
+    ArbosHarness, SignedTransfer,
+    inbox::{EthDeposit, eth_deposit},
+    signed_transfer,
+};
 
 pub const CHAIN_ID: u64 = 412346;
 
@@ -39,6 +45,12 @@ pub const TRANSFER_GAS_PRICE: u128 = 1_000_000_000;
 /// The sequencer message the fixture's batch occupies.
 pub const BATCH_POSITION: u64 = 0;
 
+pub const DEPOSIT_FROM: Address = Address::repeat_byte(0xdd);
+pub const DEPOSIT_RECIPIENT: Address = Address::repeat_byte(0xcc);
+pub const DEPOSIT_VALUE: U256 = U256::from_limbs([2_000_000_000_000_000_000, 0, 0, 0]);
+pub const DEPOSIT_REQUEST_ID: B256 =
+    b256!("0x00000000000000000000000000000000000000000000000000000000000000d1");
+
 /// A chain of one block: the state under it, and the preimages that prove it.
 pub struct ChainFixture {
     pub state: StateFixture,
@@ -46,15 +58,47 @@ pub struct ChainFixture {
     pub parent: Header,
     pub parent_hash: B256,
     pub transfer: SignedTransfer,
+    pub deposit: Option<EthDeposit>,
     pub sequencer_batch: Vec<u8>,
+    delayed: BTreeMap<u64, Vec<u8>>,
 }
 
 impl ChainFixture {
     /// Bootstraps ArbOS, funds the transfer's sender and `accounts`, and files
-    /// the lot.
+    /// the lot. The block is one signed transfer, carried in a sequencer batch.
     pub fn build(accounts: impl IntoIterator<Item = (Address, U256)>) -> Self {
         let transfer = signed_transfer(CHAIN_ID, 0, RECIPIENT, TRANSFER_VALUE, TRANSFER_GAS_PRICE);
         let sequencer_batch = l2_message_batch(&transfer.message.l2_msg);
+        Self::assemble(accounts, transfer, sequencer_batch, None, BTreeMap::new())
+    }
+
+    /// The same chain, but the block is one ETH deposit.
+    ///
+    /// A deposit never rides in a sequencer batch: the bridge files it on the
+    /// delayed inbox, and a batch that leaves a higher `after_delayed_messages`
+    /// behind is what makes the multiplexer read it.
+    pub fn build_with_deposit(accounts: impl IntoIterator<Item = (Address, U256)>) -> Self {
+        let transfer = signed_transfer(CHAIN_ID, 0, RECIPIENT, TRANSFER_VALUE, TRANSFER_GAS_PRICE);
+        let deposit = eth_deposit(
+            DEPOSIT_FROM,
+            DEPOSIT_RECIPIENT,
+            DEPOSIT_VALUE,
+            DEPOSIT_REQUEST_ID,
+        );
+        // The parent stopped at `PARENT_DELAYED_MESSAGES_READ`, so the batch owes
+        // exactly one more and the guest reads the message filed at that position.
+        let sequencer_batch = delayed_message_batch(PARENT_DELAYED_MESSAGES_READ + 1);
+        let delayed = BTreeMap::from([(PARENT_DELAYED_MESSAGES_READ, deposit.message.serialize())]);
+        Self::assemble(accounts, transfer, sequencer_batch, Some(deposit), delayed)
+    }
+
+    fn assemble(
+        accounts: impl IntoIterator<Item = (Address, U256)>,
+        transfer: SignedTransfer,
+        sequencer_batch: Vec<u8>,
+        deposit: Option<EthDeposit>,
+        delayed: BTreeMap<u64, Vec<u8>>,
+    ) -> Self {
         // `ArbosHarness` already defaults to ARBOS_VERSION_30.
         let mut harness = ArbosHarness::new().with_chain_id(CHAIN_ID).initialize();
 
@@ -104,7 +148,9 @@ impl ChainFixture {
             parent,
             parent_hash,
             transfer,
+            deposit,
             sequencer_batch,
+            delayed,
         }
     }
 
@@ -114,6 +160,7 @@ impl ChainFixture {
             preimages: self.preimages.clone(),
             last_block_hash: self.parent_hash,
             batches: vec![self.sequencer_batch.clone()],
+            delayed: self.delayed.clone(),
             inbox_position: BATCH_POSITION,
             position_within_message: 0,
             send_root: None,
@@ -127,6 +174,7 @@ pub struct FixtureOracle {
     preimages: Preimages,
     last_block_hash: B256,
     batches: Vec<Vec<u8>>,
+    delayed: BTreeMap<u64, Vec<u8>>,
     inbox_position: u64,
     position_within_message: u64,
     send_root: Option<B256>,
@@ -183,7 +231,10 @@ impl WavmioOracle for FixtureOracle {
     }
 
     fn read_delayed_inbox_message(&self, seq_num: u64) -> Vec<u8> {
-        panic!("the fixture files no delayed messages, but {seq_num} was read")
+        self.delayed
+            .get(&seq_num)
+            .unwrap_or_else(|| panic!("no delayed message filed at {seq_num} in the fixture"))
+            .clone()
     }
 
     fn resolve_typed_preimage(&self, ty: PreimageType, hash: B256) -> Vec<u8> {
