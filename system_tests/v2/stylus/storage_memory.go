@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum"
-	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/state"
@@ -37,20 +36,18 @@ var withStylusV2 = systest.WithArbOS(params.ArbosVersion_51)
 // program tests on CI.
 var withLongCallTimeout = systest.WithExecConfigOverride(func(c *gethexec.Config) { c.RPC.RPCEVMTimeout = 30 * time.Second })
 
-var storageMemoryTests = slices.Concat(
-	validatedCells("ProgramTransientStorage", testRunProgramTransientStorage, withStylusFloor),
-	validatedCells("ProgramLogs", testRunProgramLogs, withStylusFloor, withMinedReverts),
+func init() {
+	validatedCells("ProgramTransientStorage", testRunProgramTransientStorage, withStylusFloor)
+	validatedCells("ProgramLogs", testRunProgramLogs, withStylusFloor, withMinedReverts)
 	// ArbOwner.setMaxBlockGasLimit requires ArbOS 50 or later.
-	validatedCells("ProgramMemory", testRunProgramMemory, systest.MinArbOS(params.ArbosVersion_50), withMinedReverts, withLongCallTimeout),
-	validatedCells("ProgramMemoryGrowMachineLimit", testRunProgramMemoryGrowMachineLimit, withStylusV2, withMinedReverts, withLongCallTimeout),
-	validatedCells("ProgramEvmData", testRunProgramEvmData, withStylusFloor, systest.WithPrestateTracerChecks(), withLongCallTimeout),
-	[]systest.Scenario{
-		systest.Test(testRunProgramSdkStorage, withStylusFloor),
-		// The scenario is 65537 sequential eth_calls, which take minutes under -race.
-		systest.Test(testRunProgramMemoryGrowOverflowCompatibility, withStylusV2, systest.SkipOnRace(), withLongCallTimeout),
-		systest.Test(testRunProgramMemoryFillOverflow, withStylusV2),
-	},
-)
+	validatedCells("ProgramMemory", testRunProgramMemory, systest.MinArbOS(params.ArbosVersion_50), withMinedReverts, withLongCallTimeout)
+	validatedCells("ProgramMemoryGrowMachineLimit", testRunProgramMemoryGrowMachineLimit, withStylusV2, withMinedReverts, withLongCallTimeout)
+	validatedCells("ProgramEvmData", testRunProgramEvmData, withStylusFloor, systest.WithPrestateTracerChecks(), withLongCallTimeout)
+	systest.Test(testRunProgramSdkStorage, withStylusFloor)
+	// The scenario is 65537 sequential eth_calls, which take minutes under -race.
+	systest.Test(testRunProgramMemoryGrowOverflowCompatibility, withStylusV2, systest.SkipOnRace(), withLongCallTimeout)
+	systest.Test(testRunProgramMemoryFillOverflow, withStylusV2)
+}
 
 func testRunProgramTransientStorage(env *systest.Env) {
 	storage := env.L2.DeployWasm("Owner", systest.RustProgram("storage"))
@@ -77,8 +74,7 @@ func testRunProgramTransientStorage(env *systest.Env) {
 		}
 	}
 	tx := env.L2.Info.PrepareTxTo("Owner", &multicall, env.L2.Info.TransferGas, nil, args)
-	env.L2.SendTx(tx)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Send(tx)
 
 	reads := env.L2.CallContract(ethereum.CallMsg{To: &multicall, Data: args}, nil)
 	for i, key := range keys {
@@ -92,15 +88,14 @@ func testRunProgramSdkStorage(env *systest.Env) {
 	rust := env.L2.DeployWasm("Owner", systest.RustProgram("sdk-storage"))
 	auth := env.L2.TransactOpts("Owner")
 	solidity, tx, mock, err := localgen.DeploySdkStorage(&auth, env.L2.Client)
-	ensure(env, tx, err)
+	env.L2.Succeeds(tx, err)
 
 	// mirror sends the Solidity call's calldata to the Rust program, whose storage layout
 	// has to match.
 	mirror := func(tx *types.Transaction, err error) {
-		ensure(env, tx, err)
+		env.L2.Succeeds(tx, err)
 		rustTx := env.L2.Info.PrepareTxTo("Owner", &rust, 1e9, nil, tx.Data())
-		env.L2.SendTx(rustTx)
-		env.L2.EnsureTxSucceeded(rustTx)
+		env.L2.Send(rustTx)
 		statedb, err := env.L2.ExecNode.Backend.BlockChain().State()
 		env.Require(err)
 		env.Equal(statedb.GetStorageRoot(solidity), statedb.GetStorageRoot(rust), "storage roots")
@@ -144,8 +139,7 @@ func testRunProgramLogs(env *systest.Env) {
 		}
 		data := testhelpers.RandomSlice(testhelpers.RandomUint64(0, 48))
 		tx := env.L2.Info.PrepareTxTo("Owner", &logger, 1e9, nil, encode(topics, data))
-		env.L2.SendTx(tx)
-		receipt := env.L2.EnsureTxSucceeded(tx)
+		receipt := env.L2.Send(tx)
 		env.Len(receipt.Logs, 1, "logs with %d topics", count)
 		requireLog(topics, receipt.Logs[0].Topics, data, receipt.Logs[0].Data)
 		logs := traceLogs(tx)
@@ -154,12 +148,10 @@ func testRunProgramLogs(env *systest.Env) {
 	}
 
 	tx := env.L2.Info.PrepareTxTo("Owner", &logger, 1e9, nil, encode(make([]common.Hash, 5), nil))
-	env.L2.SendTx(tx)
-	env.L2.EnsureTxFailed(tx)
+	env.L2.Reverts(tx, env.L2.TrySend(tx))
 
 	tx = env.L2.Info.PrepareTxTo("Owner", &multicall, 1e9, nil, argsForMulticall(vm.DELEGATECALL, logger, nil, []byte{0x00}))
-	env.L2.SendTx(tx)
-	env.Equal(multicall, env.L2.EnsureTxSucceeded(tx).Logs[0].Address, "delegated log's address")
+	env.Equal(multicall, env.L2.Send(tx).Logs[0].Address, "delegated log's address")
 }
 
 func testRunProgramMemory(env *systest.Env) {
@@ -169,10 +161,8 @@ func testRunProgramMemory(env *systest.Env) {
 	env.Require(err)
 	auth := env.L2.TransactOpts("Owner")
 	setGasLimits := func(limit uint64) {
-		tx, err := arbOwner.SetMaxBlockGasLimit(&auth, limit)
-		ensure(env, tx, err)
-		tx, err = arbOwner.SetMaxTxGasLimit(&auth, limit)
-		ensure(env, tx, err)
+		env.L2.Succeeds(arbOwner.SetMaxBlockGasLimit(&auth, limit))
+		env.L2.Succeeds(arbOwner.SetMaxTxGasLimit(&auth, limit))
 	}
 	setInkPrice(env, 1e4)
 	setGasLimits(34_000_000)
@@ -184,8 +174,7 @@ func testRunProgramMemory(env *systest.Env) {
 	memWrite := env.L2.DeployWasm("Owner", systest.WatProgram("grow/mem-write"))
 	send := func(to common.Address, value *big.Int, data []byte) *types.Receipt {
 		tx := env.L2.Info.PrepareTxTo("Owner", &to, 1e9, value, data)
-		env.L2.SendTx(tx)
-		return env.L2.EnsureTxSucceeded(tx)
+		return env.L2.Send(tx)
 	}
 	// requireFailure asserts that an eth_call fails, then sends the call on-chain so the
 	// validator replays the failure.
@@ -193,8 +182,7 @@ func testRunProgramMemory(env *systest.Env) {
 		_, err := env.L2.Client.CallContract(env.Ctx, ethereum.CallMsg{To: &to, Data: data, Gas: 32_000_000}, nil)
 		env.True(err != nil, "call to %v should have failed", to)
 		tx := env.L2.Info.PrepareTxTo("Owner", &to, 1e9, value, data)
-		env.L2.SendTx(tx)
-		env.L2.EnsureTxFailed(tx)
+		env.L2.Reverts(tx, env.L2.TrySend(tx))
 	}
 	model := programs.NewMemoryModel(programs.InitialFreePages, programs.InitialPageGas)
 
@@ -230,7 +218,7 @@ func testRunProgramMemory(env *systest.Env) {
 	memCost = model.GasCost(127, 0, 0)
 	env.True(arbmath.WithinRange(gasCost, memCost, memCost+1e5), "gas used %d, memory model %d", gasCost, memCost)
 
-	footprint, err := arbWasm.ProgramMemoryFootprint(nil, growHuge)
+	footprint, err := arbWasm.ProgramMemoryFootprint(env.L2.CallOpts(), growHuge)
 	env.Require(err)
 	env.Equal(uint16(120), footprint, "grow-120's memory footprint")
 
@@ -270,8 +258,7 @@ func testRunProgramMemoryGrowMachineLimit(env *systest.Env) {
 	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)
 	env.Require(err)
 	auth := env.L2.TransactOpts("Owner")
-	tx, err := arbOwner.SetWasmPageLimit(&auth, 10)
-	ensure(env, tx, err)
+	env.L2.Succeeds(arbOwner.SetWasmPageLimit(&auth, 10))
 
 	// A grow reverts when memory.grow returns -1 at the machine's 65534-page ceiling.
 	const grows, runsOut, reverts = "", "out of gas", "execution reverted"
@@ -305,7 +292,7 @@ func testRunProgramMemoryGrowOverflowCompatibility(env *systest.Env) {
 	arbWasm, err := precompilesgen.NewArbWasm(types.ArbWasmAddress, env.L2.Client)
 	env.Require(err)
 	requireStylusVersion := func(want uint16) {
-		got, err := arbWasm.StylusVersion(nil)
+		got, err := arbWasm.StylusVersion(env.L2.CallOpts())
 		env.Require(err)
 		env.Equal(want, got, "Stylus version")
 	}
@@ -358,7 +345,9 @@ func testRunProgramEvmData(env *systest.Env) {
 	ecrecover := common.BytesToAddress([]byte{1})
 	args := slices.Concat(funded[:], ecrecover[:], types.ArbosTestAddress[:], evmData[:], burn)
 	gas := uint64(1_000_000_000)
-	result, err := mock.StaticcallEvmData(&bind.CallOpts{From: testhelpers.RandomAddress()}, evmData, funded, gas, args)
+	opts := env.L2.CallOpts()
+	opts.From = testhelpers.RandomAddress()
+	result, err := mock.StaticcallEvmData(opts, evmData, funded, gas, args)
 	env.Require(err)
 	env.True(len(result) >= 36, "evm-data returned %d bytes", len(result))
 	inkPrice := uint64(binary.BigEndian.Uint32(result[0:4]))
@@ -367,8 +356,7 @@ func testRunProgramEvmData(env *systest.Env) {
 	env.True(arbmath.Within(gasUsed, inkUsed/inkPrice, 1), "gas used %d, ink used %d at ink price %d", gasUsed, inkUsed, inkPrice)
 
 	tx := env.L2.Info.PrepareTxTo("Owner", &evmData, gas, nil, args)
-	env.L2.SendTx(tx)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Send(tx)
 
 	js := `{
 		"hostio": function(info) { this.names.push(info.name); },

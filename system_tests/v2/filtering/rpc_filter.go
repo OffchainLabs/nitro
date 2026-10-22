@@ -6,7 +6,6 @@ package filtering
 import (
 	"bytes"
 	"math/big"
-	"time"
 
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
@@ -24,18 +23,18 @@ var withETHCallFilter = systest.Compose(
 	systest.WithExecConfigOverride(func(c *gethexec.Config) { c.TransactionFiltering.EnableETHCallFilter = true }),
 )
 
-var rpcFilterTests = []systest.Scenario{
-	systest.Test(testRunRPCFilterEstimateGasDirectAddress, withETHCallFilter),
-	systest.Test(testRunRPCFilterEstimateGasDisabled, systest.WithAddressFilter()),
-	systest.Test(testRunRPCFilterEthCallDirectAddress, withETHCallFilter),
-	systest.Test(testRunRPCFilterEthCallDisabled, systest.WithAddressFilter()),
+func init() {
+	systest.Test(testRunRPCFilterEstimateGasDirectAddress, withETHCallFilter)
+	systest.Test(testRunRPCFilterEstimateGasDisabled, systest.WithAddressFilter())
+	systest.Test(testRunRPCFilterEthCallDirectAddress, withETHCallFilter)
+	systest.Test(testRunRPCFilterEthCallDisabled, systest.WithAddressFilter())
 	systest.Test(testRunRPCFilterEthCallPreservesResultWithScheduledTxes,
 		withETHCallFilter,
 		// The follower is the unfiltered baseline. A node's filtering can't change after it's built.
 		systest.WithMultiNode(systest.FollowerExecConfig(func(c *gethexec.Config, _ *systest.Env) {
 			c.TransactionFiltering.EnableETHCallFilter = false
 		})),
-	),
+	)
 }
 
 // fundFilteredAndNormalUsers funds two accounts and filters the first.
@@ -97,16 +96,12 @@ func testRunRPCFilterEthCallPreservesResultWithScheduledTxes(env *systest.Env) {
 	l1opts := env.L1.TransactOpts("Faucet")
 	l1opts.Value = arbmath.BigMul(big.NewInt(1e12), big.NewInt(1e12))
 	// A zero gas limit skips the auto-redeem and leaves the ticket for the redeem call.
-	l1tx, err := env.L1.DelayedInbox().CreateRetryableTicket(
+	ticket := env.LookupL2Tx(env.L1.Succeeds(env.L1.DelayedInbox().CreateRetryableTicket(
 		&l1opts, user, big.NewInt(1e6), big.NewInt(1e16), user, user,
-		big.NewInt(0), big.NewInt(l2pricing.InitialBaseFeeWei*2), nil)
-	env.Require(err, "CreateRetryableTicket")
-	ticket := env.LookupL2Tx(env.L1.EnsureTxSucceeded(l1tx))
+		big.NewInt(0), big.NewInt(l2pricing.InitialBaseFeeWei*2), nil)))
 	env.L1.WaitForDelayBlocks()
-	ticketReceipt, err := env.L2.WaitForTx(ticket, 30*time.Second)
-	env.Require(err, "ticket on the sequencer")
-	_, err = env.Follower().WaitForTx(ticket, 30*time.Second)
-	env.Require(err, "ticket on the follower")
+	ticketReceipt := env.L2.WaitForReceipt(ticket.Hash())
+	env.Follower().WaitForReceipt(ticket.Hash())
 
 	retryableABI, err := precompilesgen.ArbRetryableTxMetaData.GetAbi()
 	env.Require(err)

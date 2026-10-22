@@ -16,6 +16,7 @@ arb-primitives = { workspace = true }
 arb-storage = { workspace = true }
 arbos = { workspace = true }
 parking_lot = { workspace = true }
+revm = { workspace = true }
 
 [lints]
 workspace = true

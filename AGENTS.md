@@ -8,6 +8,7 @@ Guidance for coding agents working in this repository.
 - Linking native nitro-reth binaries (tests included) requires the prebuilt brotli static libs. If the build fails with `could not find native static library brotlienc-static`, run `./scripts/build-brotli.sh -l` (needs cmake) from the repo root first.
 - Running system tests (`system_tests/`) requires building test dependencies first. Run `make test-go-deps` before running them. See `system_tests/README.md` for choosing the external L1 fork and geth binary.
 - New system tests go in `system_tests/v2/`, except the cases `system_tests/README.md` names. Read `system_tests/v2/AGENTS.md` before working there.
+- The `go-ethereum/` submodule is a separate repository with its own conventions. Read `go-ethereum/AGENTS.md` before working there.
 
 ## Changelog fragments
 

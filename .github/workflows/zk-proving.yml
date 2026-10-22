@@ -140,8 +140,10 @@ jobs:
           grep -q "proof generated and verified successfully" prove.log
 
   # Cycle-regression check: build the runner artifacts for the PR branch and its base in parallel,
-  # then measure both sides on one shared set of block inputs (recorded alongside the PR build)
-  # and post the delta as a PR comment.
+  # each side recording its own block inputs, then measure each binary on its own recordings and
+  # post the delta as a PR comment. The base cannot replay blocks recorded under an ArbOS version
+  # it does not support, so the inputs are not shared; the recording tests are deterministic
+  # (pinned timestamps, fixed storage keys), which keeps the per-block rows comparable.
   bench-head:
     name: Bench setup (PR branch)
     needs: changes
@@ -178,7 +180,7 @@ jobs:
       - name: Upload block inputs
         uses: actions/upload-artifact@v7
         with:
-          name: sp1-bench-block-inputs
+          name: sp1-bench-block-inputs-head
           path: target/sp1/block-inputs/*.json
 
   bench-base:
@@ -186,7 +188,7 @@ jobs:
     needs: changes
     if: github.event_name == 'pull_request' && needs.changes.outputs.code_changed == 'true'
     runs-on: ocl-32cpu-128ram-dind
-    timeout-minutes: 30
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -208,6 +210,9 @@ jobs:
           client-id: ${{ vars.NITRO_CI_APP_CLIENT_ID }}
           app-private-key: ${{ secrets.NITRO_CI_APP_PRIVATE_KEY }}
 
+      - name: Record block inputs
+        run: make -C crates/sp1 record-blocks
+
       - name: Build binaries
         run: make -C crates/sp1 build
 
@@ -219,6 +224,12 @@ jobs:
             target/sp1/replay-runner
             target/sp1/dumped_replay_wasm.elf
             target/sp1/stylus-compiler-program.elf
+
+      - name: Upload block inputs
+        uses: actions/upload-artifact@v7
+        with:
+          name: sp1-bench-block-inputs-base
+          path: target/sp1/block-inputs/*.json
 
   bench-report:
     name: Bench report (SP1 cycles vs the PR base)
@@ -247,8 +258,13 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: sp1-bench-block-inputs
-          path: cycles/block-inputs
+          name: sp1-bench-block-inputs-head
+          path: cycles/block-inputs/head
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: sp1-bench-block-inputs-base
+          path: cycles/block-inputs/base
 
       - name: Make binaries executable
         run: chmod +x cycles/head/replay-runner cycles/base/replay-runner
@@ -257,14 +273,14 @@ jobs:
         run: >
           python3 crates/sp1/cycles.py measure
           --output-dir cycles/head
-          --block-inputs-dir cycles/block-inputs
+          --block-inputs-dir cycles/block-inputs/head
           --snapshot cycles/head.json
 
       - name: Measure SP1 cycles (base branch)
         run: >
           python3 crates/sp1/cycles.py measure
           --output-dir cycles/base
-          --block-inputs-dir cycles/block-inputs
+          --block-inputs-dir cycles/block-inputs/base
           --snapshot cycles/base.json
 
       - name: Compare cycles

@@ -32,22 +32,23 @@ const (
 	evmAPIInk uint64 = 59673
 )
 
-// inkTests pin each hostio's exact ink cost, so a change to hostio pricing fails here.
-var inkTests = []systest.Scenario{
-	systest.Test(testRunSimpleInkUsage, withInkArbOS),
-	systest.Test(testRunAccountCodeInkUsage, withInkArbOS),
-	systest.Test(testRunPowInkUsage, withInkArbOS),
-	systest.Test(testRunStorageInkCost, withStylusChargingFixesArbOS),
-	systest.Test(testRunLogInkUsage, withInkArbOS),
-	systest.Test(testRunReturnDataInkUsage, withInkArbOS),
-	systest.Test(testRunCallInkUsage, systest.MinArbOS(params.ArbosVersion_StylusFixes)),
-	systest.Test(testRunCreateInkUsage, withInkArbOS),
-	systest.Test(testRunKeccakInkUsage, withInkArbOS),
-	systest.Test(testRunWriteResultInkUsage, withInkArbOS),
-	systest.Test(testRunReadArgsInkUsage, withInkArbOS),
-	systest.Test(testRunMsgReentrantInkUsage, withInkArbOS),
-	systest.Test(testRunStorageCacheBytes32InkUsage, withInkArbOS),
-	systest.Test(testRunPayForMemoryGrowInkUsage, withInkArbOS),
+// The scenarios in this file pin each hostio's exact ink cost, so a change to hostio pricing
+// fails here.
+func init() {
+	systest.Test(testRunSimpleInkUsage, withInkArbOS)
+	systest.Test(testRunAccountCodeInkUsage, withInkArbOS)
+	systest.Test(testRunPowInkUsage, withInkArbOS)
+	systest.Test(testRunStorageInkCost, withStylusChargingFixesArbOS)
+	systest.Test(testRunLogInkUsage, withInkArbOS)
+	systest.Test(testRunReturnDataInkUsage, withInkArbOS)
+	systest.Test(testRunCallInkUsage, systest.MinArbOS(params.ArbosVersion_StylusFixes))
+	systest.Test(testRunCreateInkUsage, withInkArbOS)
+	systest.Test(testRunKeccakInkUsage, withInkArbOS)
+	systest.Test(testRunWriteResultInkUsage, withInkArbOS)
+	systest.Test(testRunReadArgsInkUsage, withInkArbOS)
+	systest.Test(testRunMsgReentrantInkUsage, withInkArbOS)
+	systest.Test(testRunStorageCacheBytes32InkUsage, withInkArbOS)
+	systest.Test(testRunPayForMemoryGrowInkUsage, withInkArbOS)
 }
 
 var withInkArbOS = systest.MinArbOS(params.ArbosVersion_Stylus)
@@ -314,8 +315,7 @@ func requireHostioInk(env *systest.Env, program common.Address, hostio, name str
 // traceHostioInk sends data to program and returns the ink each hostio call cost.
 func traceHostioInk(env *systest.Env, program common.Address, data []byte, value *big.Int) map[string][]uint64 {
 	tx := env.L2.Info.PrepareTxTo("Owner", &program, 32_000_000, value, data)
-	env.L2.SendTx(tx)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Send(tx)
 	return hostioInkUsage(env, tx)
 }
 
@@ -366,15 +366,12 @@ func zeroL1Price(env *systest.Env) {
 	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)
 	env.Require(err)
 	auth := env.L2.TransactOpts("Owner")
-	tx, err := arbOwner.SetL1PricePerUnit(&auth, common.Big0)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetL1PricePerUnit(&auth, common.Big0))
 }
 
 func deployLocalgen[C any](env *systest.Env, deploy func(*bind.TransactOpts, bind.ContractBackend) (common.Address, *types.Transaction, C, error)) common.Address {
 	auth := env.L2.TransactOpts("Owner")
 	address, tx, _, err := deploy(&auth, env.L2.Client)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(tx, err)
 	return address
 }

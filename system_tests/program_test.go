@@ -784,10 +784,11 @@ func deployWasmAndGetEntrySizeEstimateBytes(
 	receipt, err := EnsureTxSucceeded(ctx, l2client, tx)
 	Require(t, err, ", wasmName:", wasmName)
 
-	if len(receipt.Logs) != 1 {
-		Fatal(t, "expected 1 log while activating, got ", len(receipt.Logs), ", wasmName:", wasmName)
+	arbWasmLogs := testhelpers.LogsFrom(receipt.Logs, types.ArbWasmAddress)
+	if len(arbWasmLogs) != 1 {
+		Fatal(t, "expected 1 log while activating, got ", len(arbWasmLogs), ", wasmName:", wasmName)
 	}
-	log, err := arbWasm.ParseProgramActivated(*receipt.Logs[0])
+	log, err := arbWasm.ParseProgramActivated(*arbWasmLogs[0])
 	Require(t, err, ", wasmName:", wasmName)
 
 	statedb, err := builder.L2.ExecNode.Backend.ArbInterface().BlockChain().State()
@@ -1332,10 +1333,11 @@ func TestProgramSinglepassOutputSizeLimit(t *testing.T) {
 	Require(t, err)
 	receipt, err := EnsureTxSucceeded(ctx, l2client, tx)
 	Require(t, err)
-	if len(receipt.Logs) != 1 {
-		t.Fatalf("expected one activation log, got %d", len(receipt.Logs))
+	arbWasmLogs := testhelpers.LogsFrom(receipt.Logs, types.ArbWasmAddress)
+	if len(arbWasmLogs) != 1 {
+		t.Fatalf("expected one activation log, got %d", len(arbWasmLogs))
 	}
-	activationLog, err := arbWasm.ParseProgramActivated(*receipt.Logs[0])
+	activationLog, err := arbWasm.ParseProgramActivated(*arbWasmLogs[0])
 	Require(t, err)
 	craneliftTarget, err := rawdb.CraneliftTarget(rawdb.LocalTarget())
 	Require(t, err)

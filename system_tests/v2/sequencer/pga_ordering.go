@@ -9,7 +9,6 @@ import (
 	"math/big"
 	"time"
 
-	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -20,19 +19,9 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-// pgaOrderingTests cover the sequencer's transaction ordering under the priority gas auction.
-// Each test enqueues a burst in a paused sequencer's queue so the burst is drained together when
-// the sequencer resumes.
-var pgaOrderingTests []systest.Scenario
-
-func appendTest(scenario systest.Scenario, name string, opts ...systest.TestOption) {
-	pgaOrderingTests = appendScenario(pgaOrderingTests, scenario, name, opts...)
-}
-
-func appendScenario(tests []systest.Scenario, scenario systest.Scenario, name string, opts ...systest.TestOption) []systest.Scenario {
-	opts = append(opts, systest.Named(name))
-	return append(tests, systest.Test(scenario, opts...))
-}
+// The scenarios in this file cover the sequencer's transaction ordering under the priority gas
+// auction. Each test enqueues a burst in a paused sequencer's queue so the burst is drained
+// together when the sequencer resumes.
 
 const (
 	pgaMaxBlockSpeed  = time.Second
@@ -90,9 +79,7 @@ func setCollectTips(env *systest.Env, collect bool) *types.Receipt {
 	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)
 	env.Require(err)
 	opts := env.L2.TransactOpts("Owner")
-	tx, err := arbOwner.SetCollectTips(&opts, collect)
-	env.Require(err)
-	return env.L2.EnsureTxSucceeded(tx)
+	return env.L2.Succeeds(arbOwner.SetCollectTips(&opts, collect))
 }
 
 // pinBaseFee raises the speed limit so the gas backlog never exceeds its tolerance, which
@@ -101,9 +88,7 @@ func pinBaseFee(env *systest.Env) {
 	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)
 	env.Require(err)
 	opts := env.L2.TransactOpts("Owner")
-	tx, err := arbOwner.SetSpeedLimit(&opts, 1<<50)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetSpeedLimit(&opts, 1<<50))
 }
 
 func init() {
@@ -137,7 +122,7 @@ func init() {
 
 		arbOwnerPublic, err := precompilesgen.NewArbOwnerPublic(types.ArbOwnerPublicAddress, env.L2.Client)
 		env.Require(err)
-		callOpts := &bind.CallOpts{Context: env.Ctx}
+		callOpts := env.L2.CallOpts()
 		infraFeeAccount, err := arbOwnerPublic.GetInfraFeeAccount(callOpts)
 		env.Require(err)
 		env.Equal(common.Address{}, infraFeeAccount, "an infra fee account would take a share of the network fees")
@@ -147,7 +132,7 @@ func init() {
 		after := env.L2.BalanceAtBlock(feeAccount, block)
 		env.EqualBig(wantCredit, new(big.Int).Sub(after, before), "network fee account credit")
 	}
-	appendTest(scenario, name, withPGA)
+	systest.Test(scenario, systest.Named(name), withPGA)
 }
 
 func init() {
@@ -171,7 +156,7 @@ func init() {
 			requirePaidTip(env, bid.receipt, baseFee, 0)
 		}
 	}
-	appendTest(scenario, name, withPGA)
+	systest.Test(scenario, systest.Named(name), withPGA)
 }
 
 func init() {
@@ -201,7 +186,7 @@ func init() {
 			requireBlockOrder(env, bids)
 			requirePaidTips(env, bids, env.L2.HeaderByNumber(block).BaseFee)
 		}
-		appendTest(scenario, name+testCase.suffix, withPGA)
+		systest.Test(scenario, systest.Named(name+testCase.suffix), withPGA)
 	}
 }
 
@@ -222,7 +207,7 @@ func init() {
 		requireBlockOrder(env, bids)
 		requirePaidTips(env, bids, env.L2.HeaderByNumber(block).BaseFee)
 	}
-	appendTest(scenario, name, withPGA)
+	systest.Test(scenario, systest.Named(name), withPGA)
 }
 
 func init() {
@@ -243,7 +228,7 @@ func init() {
 		requireBlockOrder(env, bids)
 		requirePaidTips(env, bids, env.L2.HeaderByNumber(block).BaseFee)
 	}
-	appendTest(scenario, name, withPGA)
+	systest.Test(scenario, systest.Named(name), withPGA)
 }
 
 func init() {
@@ -264,7 +249,7 @@ func init() {
 		requireSameBlock(env, bids)
 		requireBlockOrder(env, bids)
 	}
-	appendTest(scenario, name, withPGA)
+	systest.Test(scenario, systest.Named(name), withPGA)
 }
 
 func init() {
@@ -296,7 +281,7 @@ func init() {
 		requireBlockOrder(env, bids)
 		requirePaidTips(env, bids, blockBaseFee)
 	}
-	appendTest(scenario, name, withPGA)
+	systest.Test(scenario, systest.Named(name), withPGA)
 }
 
 func init() {
@@ -328,7 +313,7 @@ func init() {
 			requirePaidTips(env, []*pgaBid{won}, env.L2.HeaderByNumber(won.receipt.BlockNumber).BaseFee)
 			requireNoReceipt(env, lost)
 		}
-		appendTest(scenario, testCase.name, testCase.ordering)
+		systest.Test(scenario, systest.Named(testCase.name), testCase.ordering)
 	}
 }
 
@@ -355,7 +340,7 @@ func init() {
 		requireSameBlock(env, bids)
 		requireBlockOrder(env, bids)
 	}
-	appendTest(scenario, name, withPGA, withThreeBlockTxCandidates)
+	systest.Test(scenario, systest.Named(name), withPGA, withThreeBlockTxCandidates)
 }
 
 // pushedBackBurst is a burst of three transactions: filler, lowCap, and rival. The filler alone
@@ -397,9 +382,7 @@ func signPushedBackBurst(env *systest.Env, minBaseFeeAdd uint64, lowCapPos int) 
 	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)
 	env.Require(err)
 	opts := env.L2.TransactOpts("Owner")
-	tx, err := arbOwner.SetMinimumL2BaseFee(&opts, burst.raisedBaseFee())
-	env.Require(err)
-	burst.raiseBlock = env.L2.EnsureTxSucceeded(tx).BlockNumber
+	burst.raiseBlock = env.L2.Succeeds(arbOwner.SetMinimumL2BaseFee(&opts, burst.raisedBaseFee())).BlockNumber
 	return burst
 }
 
@@ -436,7 +419,7 @@ func init() {
 		requirePaidTip(env, burst.lowCap.receipt, newBaseFee, burst.lowCap.tip-burst.minBaseFeeAdd)
 		requirePaidTip(env, burst.rival.receipt, newBaseFee, burst.rival.tip)
 	}
-	appendTest(scenario, name, withPGA, withSmallBlockDataBudget)
+	systest.Test(scenario, systest.Named(name), withPGA, withSmallBlockDataBudget)
 }
 
 func init() {
@@ -458,7 +441,7 @@ func init() {
 		requirePaidTip(env, rival, newBaseFee, burst.rival.tip)
 		requireNoReceipt(env, burst.lowCap)
 	}
-	appendTest(scenario, name, withPGA, withSmallBlockDataBudget)
+	systest.Test(scenario, systest.Named(name), withPGA, withSmallBlockDataBudget)
 }
 
 func currentBaseFee(env *systest.Env) *big.Int {

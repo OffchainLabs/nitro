@@ -163,6 +163,7 @@ mod tests {
         Journal,
         context::JournalTr,
         database::{CacheDB, EmptyDB},
+        primitives::eip170::MAX_CODE_SIZE,
         state::{AccountInfo, Bytecode},
     };
 
@@ -241,6 +242,14 @@ mod tests {
     }
 
     fn evm_api(journal: &mut Journal<Db>, read_only: bool) -> StylusEvmApi {
+        evm_api_with_code_size_limit(journal, read_only, MAX_CODE_SIZE)
+    }
+
+    fn evm_api_with_code_size_limit(
+        journal: &mut Journal<Db>,
+        read_only: bool,
+        code_size_limit: usize,
+    ) -> StylusEvmApi {
         // SAFETY: the journal outlives the api; both are locals of the same test.
         unsafe {
             StylusEvmApi::new(
@@ -252,6 +261,7 @@ mod tests {
                     read_only,
                     arbos_version: ARBOS_VERSION,
                     storage_cache_limit: 0,
+                    code_size_limit,
                 },
                 std::ptr::null_mut(),
                 std::ptr::null(),
@@ -397,6 +407,19 @@ mod tests {
         assert_eq!(direct.pages_ever(), handler.pages_ever());
 
         assert_eq!(flush_out_of_gas(&mut direct), flush_out_of_gas(&mut wire));
+    }
+
+    #[test]
+    fn account_code_cost_scales_with_the_code_size_limit() {
+        let cost = |code_size_limit| {
+            let mut journal = journal();
+            let mut api = evm_api_with_code_size_limit(&mut journal, false, code_size_limit);
+            let (_, cost) = api
+                .account_code(ARBOS_VERSION, Bytes20(ACCOUNT.0.0), GAS)
+                .unwrap();
+            cost.0
+        };
+        assert_eq!(cost(4 * MAX_CODE_SIZE), cost(MAX_CODE_SIZE) + 3 * 700);
     }
 
     #[test]

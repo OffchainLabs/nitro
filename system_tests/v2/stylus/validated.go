@@ -19,20 +19,16 @@ import (
 
 // validatedCells registers run validated on the default block recorder for the cell's state scheme,
 // plus a chain-tip twin pinned to hash, because a path cell already validates on chain-tip.
-func validatedCells(name string, run systest.Scenario, opts ...systest.TestOption) []systest.Scenario {
-	return []systest.Scenario{
-		systest.Test(run, slices.Concat([]systest.TestOption{systest.Named(name), systest.WithL1(), systest.WithValidation()}, opts)...),
-		systest.Test(run, slices.Concat([]systest.TestOption{systest.Named(name + "ChainTip"), systest.WithL1(), systest.WithValidation(), systest.WithChainTipBlockRecorder(), systest.WithStateScheme(systest.StateSchemeHash)}, opts)...),
-	}
+func validatedCells(name string, run systest.Scenario, opts ...systest.TestOption) {
+	systest.Test(run, slices.Concat([]systest.TestOption{systest.Named(name), systest.WithL1(), systest.WithValidation()}, opts)...)
+	systest.Test(run, slices.Concat([]systest.TestOption{systest.Named(name + "ChainTip"), systest.WithL1(), systest.WithValidation(), systest.WithChainTipBlockRecorder(), systest.WithStateScheme(systest.StateSchemeHash)}, opts)...)
 }
 
 // targetCells registers program without validation for all wasm targets and for the local target alone.
 // JIT validation requests only the local target, so the arch set can't change the validation result.
-func targetCells(name string, program func([]string) systest.Scenario, opts ...systest.TestOption) []systest.Scenario {
-	return []systest.Scenario{
-		systest.Test(program(allArchs), slices.Concat([]systest.TestOption{systest.Named(name + "AllWasmTargets"), withExtraArchs(allArchs...)}, opts)...),
-		systest.Test(program(localArch), slices.Concat([]systest.TestOption{systest.Named(name + "OnlyLocalTarget"), withExtraArchs(localArch...)}, opts)...),
-	}
+func targetCells(name string, program func([]string) systest.Scenario, opts ...systest.TestOption) {
+	systest.Test(program(allArchs), slices.Concat([]systest.TestOption{systest.Named(name + "AllWasmTargets"), withExtraArchs(allArchs...)}, opts)...)
+	systest.Test(program(localArch), slices.Concat([]systest.TestOption{systest.Named(name + "OnlyLocalTarget"), withExtraArchs(localArch...)}, opts)...)
 }
 
 // withExtraArchs compiles activated programs for archs as well as the local target.
@@ -73,8 +69,7 @@ func upgradeArbOS(env *systest.Env, version uint64) {
 	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)
 	env.Require(err)
 	auth := env.L2.TransactOpts("Owner")
-	tx, err := arbOwner.ScheduleArbOSUpgrade(&auth, version, 0)
-	ensure(env, tx, err)
+	env.L2.Succeeds(arbOwner.ScheduleArbOSUpgrade(&auth, version, 0))
 	env.L2.TransferBalance("Owner", "Owner", common.Big1)
 
 	statedb, err := env.L2.ExecNode.Backend.BlockChain().State()
