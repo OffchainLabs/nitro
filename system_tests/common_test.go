@@ -15,7 +15,6 @@ import (
 	"math/big"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"reflect"
 	"strings"
@@ -95,7 +94,6 @@ import (
 	"github.com/offchainlabs/nitro/util/testhelpers/env"
 	"github.com/offchainlabs/nitro/util/testhelpers/externall1"
 	testflag "github.com/offchainlabs/nitro/util/testhelpers/flag"
-	"github.com/offchainlabs/nitro/util/testhelpers/github"
 	"github.com/offchainlabs/nitro/validator/inputs"
 	"github.com/offchainlabs/nitro/validator/server_api"
 	"github.com/offchainlabs/nitro/validator/server_arb"
@@ -2929,39 +2927,6 @@ func recordBlock(t *testing.T, block uint64, builder *NodeBuilder, targets ...ra
 	}
 }
 
-func populateMachineDir(t *testing.T, cr *github.ConsensusRelease) string {
-	assets, err := cr.RequiredAssets()
-	Require(t, err)
-	baseDir := t.TempDir()
-	machineDir := baseDir + "/machines"
-	err = os.Mkdir(machineDir, 0755)
-	Require(t, err)
-	latestDir := machineDir + "/latest"
-	err = os.Mkdir(latestDir, 0755)
-	Require(t, err)
-	mrFile, err := os.Create(machineDir + "/latest/module-root.txt")
-	Require(t, err)
-	_, err = mrFile.WriteString(cr.WavmModuleRoot)
-	Require(t, err)
-	for name, assetURL := range assets {
-		downloadFile(t, assetURL, latestDir+"/"+name)
-	}
-	return machineDir
-}
-
-func downloadFile(t *testing.T, source url.URL, path string) {
-	resp, err := http.Get(source.String())
-	Require(t, err)
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		Fatal(t, "failed to download", source.String(), resp.Status)
-	}
-	file, err := os.Create(path)
-	Require(t, err)
-	defer file.Close()
-	_, err = io.Copy(file, resp.Body)
-	Require(t, err)
-}
 func sequenceTransactions(
 	t *testing.T,
 	builder *NodeBuilder,

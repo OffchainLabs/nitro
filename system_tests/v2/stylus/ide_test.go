@@ -40,4 +40,6 @@ func TestRPCActivation(t *testing.T) { systest.RunScenarios(t, rpcActivationTest
 
 func TestStorageCacheLimit(t *testing.T) { systest.RunScenarios(t, storageCacheLimitTests) }
 
+func TestStorageFlush(t *testing.T) { systest.RunScenarios(t, storageFlushTests) }
+
 func TestStorageMemory(t *testing.T) { systest.RunScenarios(t, storageMemoryTests) }
