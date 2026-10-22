@@ -6,7 +6,6 @@ package systest
 import (
 	"bytes"
 	"reflect"
-	"slices"
 	"testing"
 
 	"github.com/johannesboyne/gofakes3"
@@ -21,24 +20,16 @@ import (
 func TestNewAddressFilter(t *testing.T) {
 	execCfg := defaultExecConfig(t, containers.None[StateScheme]())
 	before := execCfg.TransactionFiltering
-	if backend, check := newAddressFilter(t, Spec{}, execCfg); backend != nil || check(execCfg) != nil {
-		t.Fatal("Spec{}: want nil backend and a passing check")
+	if backend := newAddressFilter(t, Spec{}, execCfg); backend != nil {
+		t.Fatal("Spec{}: want a nil backend")
 	}
 	if !reflect.DeepEqual(execCfg.TransactionFiltering, before) {
 		t.Fatal("Spec{}: TransactionFiltering changed")
 	}
 
-	backend, check := newAddressFilter(t, Spec{AddressFilter: true}, execCfg)
+	backend := newAddressFilter(t, Spec{AddressFilter: true}, execCfg)
 	if backend == nil {
 		t.Fatal("AddressFilter: want a backend, got nil")
-	}
-	if err := check(execCfg); err != nil {
-		t.Fatalf("check on the untouched config: %v", err)
-	}
-	hooked := *execCfg
-	hooked.TransactionFiltering.AddressFilter.Files = append(slices.Clone(hooked.TransactionFiltering.AddressFilter.Files), addressfilter.FileConfig{})
-	if check(&hooked) == nil {
-		t.Error("check passed after a hook added an AddressFilter.Files entry")
 	}
 	filtering := execCfg.TransactionFiltering
 	if !filtering.Enable {

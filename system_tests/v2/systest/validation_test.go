@@ -137,31 +137,6 @@ func TestConfigureValidationRejectsEmptyValidationServerConfigs(t *testing.T) {
 	}
 }
 
-func TestCheckValidationRejectsHookChanges(t *testing.T) {
-	cases := []struct {
-		name     string
-		chainTip bool
-		hook     func(*gethexec.Config)
-	}{
-		{"path scheme under the legacy recorder", false, func(c *gethexec.Config) { c.Caching.StateScheme = "path" }},
-		{"chain-tip mode under the legacy recorder", false, func(c *gethexec.Config) { c.RecordingDatabase.Mode = gethexec.BlockRecorderModeChainTip }},
-		{"recorder off", false, func(c *gethexec.Config) { c.RecordingDatabase.Mode = gethexec.BlockRecorderModeOff }},
-		{"legacy mode under the chain-tip recorder", true, func(c *gethexec.Config) { c.RecordingDatabase.Mode = gethexec.BlockRecorderModeLegacy }},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			cfg := &NodeConfig{Node: arbnode.ConfigDefaultL1Test(), Exec: &gethexec.Config{RecordingDatabase: gethexec.DefaultBlockRecorderConfig}}
-			if err := configureValidation(cfg, "ws://unused", c.chainTip); err != nil {
-				t.Fatalf("configureValidation: %v", err)
-			}
-			c.hook(cfg.Exec)
-			if err := checkValidation(cfg, c.chainTip); err == nil {
-				t.Fatal("want error, got nil")
-			}
-		})
-	}
-}
-
 func TestConfigureValidationSetsUpNode(t *testing.T) {
 	cases := []struct {
 		name        string
@@ -200,9 +175,6 @@ func TestConfigureValidationSetsUpNode(t *testing.T) {
 			cfg := &NodeConfig{Node: nodeCfg, Exec: execCfg}
 			if err := configureValidation(cfg, "ws://valnode", c.chainTip); err != nil {
 				t.Fatalf("unexpected error: %v", err)
-			}
-			if err := checkValidation(cfg, c.chainTip); err != nil {
-				t.Fatalf("checkValidation on the untouched config: %v", err)
 			}
 			if got := execCfg.RecordingDatabase.Mode; got != c.wantMode {
 				t.Errorf("RecordingDatabase.Mode = %q, want %q", got, c.wantMode)
