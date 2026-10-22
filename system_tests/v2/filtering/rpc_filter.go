@@ -22,18 +22,18 @@ var withETHCallFilter = systest.Compose(
 	systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) { c.Exec.TransactionFiltering.EnableETHCallFilter = true }),
 )
 
-var rpcFilterTests = []systest.Scenario{
-	systest.Test(testRunRPCFilterEstimateGasDirectAddress, withETHCallFilter),
-	systest.Test(testRunRPCFilterEstimateGasDisabled, systest.WithAddressFilter()),
-	systest.Test(testRunRPCFilterEthCallDirectAddress, withETHCallFilter),
-	systest.Test(testRunRPCFilterEthCallDisabled, systest.WithAddressFilter()),
+func init() {
+	systest.Test(testRunRPCFilterEstimateGasDirectAddress, withETHCallFilter)
+	systest.Test(testRunRPCFilterEstimateGasDisabled, systest.WithAddressFilter())
+	systest.Test(testRunRPCFilterEthCallDirectAddress, withETHCallFilter)
+	systest.Test(testRunRPCFilterEthCallDisabled, systest.WithAddressFilter())
 	systest.Test(testRunRPCFilterEthCallPreservesResultWithScheduledTxes,
 		withETHCallFilter,
 		// The follower is the unfiltered baseline. A node's filtering can't change after it's built.
 		systest.WithL1(), systest.WithFollower(systest.Config(func(c *systest.NodeConfig, _ *systest.Env) {
 			c.Exec.TransactionFiltering.EnableETHCallFilter = false
 		})),
-	),
+	)
 }
 
 // fundFilteredAndNormalUsers funds two accounts and filters the first.

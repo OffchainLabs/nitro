@@ -14,13 +14,13 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-var openPagesTests = []systest.Scenario{
-	systest.Test(testRunProgramMaxStylusOpenPages, systest.MinArbOS(params.ArbosVersion_Stylus), withMaxOpenPages(20)),
-	systest.Test(testRunProgramDelayedInboxPageLimitBypass, systest.MinArbOS(params.ArbosVersion_Stylus), withMaxOpenPages(20), systest.WithL1()),
-	systest.Test(testRunProgramMaxStylusOpenPagesInitialFootprint, systest.MinArbOS(params.ArbosVersion_Stylus), withMaxOpenPages(50)),
-	systest.Test(testRunProgramMaxStylusOpenPagesInitialFootprintConsensus, systest.MinArbOS(params.ArbosVersion_59)),
-	systest.Test(testRunProgramNestedStylusCumulativeFootprint, systest.MinArbOS(params.ArbosVersion_59)),
-	systest.Test(testRunProgramNestedStylusCumulativeFootprintNodeLevel, systest.MinArbOS(params.ArbosVersion_Stylus), withMaxOpenPages(128)),
+func init() {
+	systest.Test(testRunProgramMaxStylusOpenPages, systest.MinArbOS(params.ArbosVersion_Stylus), withMaxOpenPages(20))
+	systest.Test(testRunProgramDelayedInboxPageLimitBypass, systest.MinArbOS(params.ArbosVersion_Stylus), withMaxOpenPages(20), systest.WithL1())
+	systest.Test(testRunProgramMaxStylusOpenPagesInitialFootprint, systest.MinArbOS(params.ArbosVersion_Stylus), withMaxOpenPages(50))
+	systest.Test(testRunProgramMaxStylusOpenPagesInitialFootprintConsensus, systest.MinArbOS(params.ArbosVersion_59))
+	systest.Test(testRunProgramNestedStylusCumulativeFootprint, systest.MinArbOS(params.ArbosVersion_59))
+	systest.Test(testRunProgramNestedStylusCumulativeFootprintNodeLevel, systest.MinArbOS(params.ArbosVersion_Stylus), withMaxOpenPages(128))
 }
 
 func withMaxOpenPages(pages uint16) systest.TestOption {

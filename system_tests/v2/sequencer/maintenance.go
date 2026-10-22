@@ -14,13 +14,13 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-var maintenanceTests = []systest.Scenario{
+func init() {
 	systest.Test(testRunMaintenanceWithoutSeqCoordinator,
 		systest.WithLogCapture(slog.LevelInfo),
 		systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) {
 			c.Node.Maintenance.Enable = true
 			c.Exec.Caching.TrieTimeLimitBeforeFlushMaintenance = time.Duration(math.MaxInt64) // effectively execution will always suggest to run maintenance
-		})),
+		}))
 }
 
 func testRunMaintenanceWithoutSeqCoordinator(env *systest.Env) {

@@ -18,12 +18,12 @@ const (
 	blockPaceSlack = 200 * time.Millisecond
 )
 
-var blockPaceTests = []systest.Scenario{
+func init() {
 	// The scenario measures wall-clock block spacing, which other tests' CPU contention would skew.
 	// Pinning the scheme keeps the exclusive run to one matrix cell.
 	systest.Test(testRunRegularBlocksAreMaxBlockSpeedApart, systest.WithExclusive(),
 		systest.WithStateScheme(systest.StateSchemeHash),
-		systest.WithNodeConfig(func(cfg *systest.NodeConfig, _ *systest.Env) { cfg.Exec.Sequencer.MaxBlockSpeed = maxBlockSpeed })),
+		systest.WithNodeConfig(func(cfg *systest.NodeConfig, _ *systest.Env) { cfg.Exec.Sequencer.MaxBlockSpeed = maxBlockSpeed }))
 }
 
 func testRunRegularBlocksAreMaxBlockSpeedApart(env *systest.Env) {

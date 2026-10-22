@@ -14,10 +14,10 @@ import (
 
 var oldCoordinatorRedis, newCoordinatorRedis = systest.NewRedis(), systest.NewRedis()
 
-var coordinatorTests = []systest.Scenario{
+func init() {
 	systest.Test(testRunRedisSwitchover, noBatchPoster,
 		systest.WithL1(), systest.WithFollower(systest.Sequences()),
-		systest.WithSeqCoordinator(oldCoordinatorRedis, systest.CoordinatorSwitchTo(newCoordinatorRedis))),
+		systest.WithSeqCoordinator(oldCoordinatorRedis, systest.CoordinatorSwitchTo(newCoordinatorRedis)))
 }
 
 func testRunRedisSwitchover(env *systest.Env) {

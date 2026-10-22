@@ -43,7 +43,7 @@ var ipcPath = filepath.Join(os.TempDir(), fmt.Sprintf("systest-ipc-%d.ipc", os.G
 // redirect to it fails on ClassicRedirectTimeout rather than on a refusal.
 var hungListener = sync.OnceValues(testhelpers.FreeTCPPortListener)
 
-var apiTests = []systest.Scenario{
+func init() {
 	systest.Test(testRunClassicRedirectURLNotLeaked, systest.WithStateScheme(systest.StateSchemeHash),
 		systest.WithNodeConfig(func(cfg *systest.NodeConfig, _ *systest.Env) {
 			listener, err := hungListener()
@@ -52,23 +52,23 @@ var apiTests = []systest.Scenario{
 			}
 			cfg.Exec.RPC.ClassicRedirect = "http://" + listener.Addr().String()
 			cfg.Exec.RPC.ClassicRedirectTimeout = 100 * time.Millisecond
-		})),
-	systest.Test(testRunEthConfig, systest.MatrixArbOS(params.ArbosVersion_59, params.ArbosVersion_70)),
+		}))
+	systest.Test(testRunEthConfig, systest.MatrixArbOS(params.ArbosVersion_59, params.ArbosVersion_70))
 	systest.Test(testRunEthSyncing,
 		systest.WithL1(), systest.WithFollower(systest.Config(func(cfg *systest.NodeConfig, _ *systest.Env) {
 			cfg.Exec.SyncMonitor.MsgLag = arbnode.TestSyncMonitorConfig.MsgLag
-		}))),
-	systest.Test(testRunLogSubscription, systest.WithPrestateTracerChecks()),
+		})))
+	systest.Test(testRunLogSubscription, systest.WithPrestateTracerChecks())
 	// Exclusive, because every cell in the process would listen on ipcPath.
 	systest.Test(testRunIpcRpc, systest.WithExclusive(),
-		systest.WithNodeConfig(func(cfg *systest.NodeConfig, _ *systest.Env) { cfg.Stack.IPCPath = ipcPath })),
-	systest.Test(testRunGetL1ConfirmationsForL2, systest.WithL1()),
-	systest.Test(testRunParentChainEthConfigPolling, systest.WithL1()),
+		systest.WithNodeConfig(func(cfg *systest.NodeConfig, _ *systest.Env) { cfg.Stack.IPCPath = ipcPath }))
+	systest.Test(testRunGetL1ConfirmationsForL2, systest.WithL1())
+	systest.Test(testRunParentChainEthConfigPolling, systest.WithL1())
 	systest.Test(testRunTimeboostedFieldInReceiptsObject,
 		systest.WithNodeConfig(func(cfg *systest.NodeConfig, _ *systest.Env) {
 			cfg.Node.TransactionStreamer.TrackBlockMetadataFrom = 1
 			cfg.Exec.BlockMetadataApiCacheSize = 0
-		})),
+		}))
 }
 
 func testRunClassicRedirectURLNotLeaked(env *systest.Env) {

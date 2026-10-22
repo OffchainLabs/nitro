@@ -20,10 +20,10 @@ import (
 	"github.com/offchainlabs/nitro/util/arbmath"
 )
 
-var multiGasRefundTests = []systest.Scenario{
-	systest.Test(testRunMultiGasRefundArbOS60Refunds, systest.WithArbOS(params.ArbosVersion_60)),
-	systest.Test(testRunMultiGasRefundArbOS60StylusBurnGasFail, systest.WithArbOS(params.ArbosVersion_60)),
-	systest.Test(testRunMultiGasRefundArbOS60CalldataFloor, systest.WithArbOS(params.ArbosVersion_60)),
+func init() {
+	systest.Test(testRunMultiGasRefundArbOS60Refunds, systest.WithArbOS(params.ArbosVersion_60))
+	systest.Test(testRunMultiGasRefundArbOS60StylusBurnGasFail, systest.WithArbOS(params.ArbosVersion_60))
+	systest.Test(testRunMultiGasRefundArbOS60CalldataFloor, systest.WithArbOS(params.ArbosVersion_60))
 	// The redeem scenario needs the L1 only to feed the delayed inbox. The batch
 	// poster's posting reports are sequenced as their own L2 blocks, and the
 	// scenario requires no block between the base fee raise and the user
@@ -31,8 +31,8 @@ var multiGasRefundTests = []systest.Scenario{
 	systest.Test(testRunMultiGasRefundArbOS60Redeem,
 		systest.WithArbOS(params.ArbosVersion_60),
 		systest.WithL1(),
-		systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) { c.Node.BatchPoster.Enable = false })),
-	systest.Test(testRunMultiGasRefundArbOS61DoesNotRefund, systest.WithArbOS(params.ArbosVersion_61)),
+		systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) { c.Node.BatchPoster.Enable = false }))
+	systest.Test(testRunMultiGasRefundArbOS61DoesNotRefund, systest.WithArbOS(params.ArbosVersion_61))
 }
 
 // On a legacy-priced chain with no multi-gas constraints, ArbOS 60 pays a

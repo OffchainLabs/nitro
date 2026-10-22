@@ -9,8 +9,8 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-var executionClientOnlyTests = []systest.Scenario{
-	systest.Test(testRunExecutionClientOnly, systest.WithL1(), systest.WithFollower(systest.ExecutionClientOnly())),
+func init() {
+	systest.Test(testRunExecutionClientOnly, systest.WithL1(), systest.WithFollower(systest.ExecutionClientOnly()))
 }
 
 func testRunExecutionClientOnly(env *systest.Env) {

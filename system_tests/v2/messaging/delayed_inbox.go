@@ -15,12 +15,12 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-var delayedInboxTests = []systest.Scenario{
-	systest.Test(testRunDelayInboxSimple, systest.WithL1()),
-	systest.Test(testRunDelayInboxBatch, systest.WithL1()),
+func init() {
+	systest.Test(testRunDelayInboxSimple, systest.WithL1())
+	systest.Test(testRunDelayInboxBatch, systest.WithL1())
 	systest.Test(testRunDelayedMessagesSequencedInOrder, systest.WithL1(),
-		systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) { c.Node.DelayedSequencer.FinalizeDistance = 1 })),
-	systest.Test(testRunDepositETH, systest.WithL1(), systest.WithPostHook(checkBlocksByNumber)),
+		systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) { c.Node.DelayedSequencer.FinalizeDistance = 1 }))
+	systest.Test(testRunDepositETH, systest.WithL1(), systest.WithPostHook(checkBlocksByNumber))
 }
 
 func testRunDelayInboxSimple(env *systest.Env) {

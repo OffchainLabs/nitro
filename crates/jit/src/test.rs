@@ -3,6 +3,9 @@
 
 #![cfg(test)]
 
+use std::collections::HashMap;
+
+use arbutil::evm::user::UserOutcomeKind;
 use eyre::{Result, bail};
 use wasmer::{Instance, Module, Store, Value, imports};
 
@@ -672,9 +675,7 @@ fn missing(what: &str, build_with: &str) -> Result<()> {
 ///
 /// `asms` maps module hash to the activated program artifact, standing in for
 /// what a validation input carries.
-fn load_machine(
-    asms: std::collections::HashMap<arbutil::Bytes32, Vec<u8>>,
-) -> Result<Option<Loaded>> {
+fn load_machine(asms: HashMap<arbutil::Bytes32, Vec<u8>>) -> Result<Option<Loaded>> {
     use wasmer::{Memory, MemoryType};
 
     use crate::{link::CompiledLibraries, stylus_host::build_store};
@@ -944,7 +945,7 @@ fn new_program_links_and_meters() -> Result<()> {
         return Ok(());
     }
     let (module_hash, asm) = activate_and_compile(&std::fs::read(&program)?, STYLUS_VERSION)?;
-    let Some(mut m) = load_machine(std::collections::HashMap::from([(module_hash, asm)]))? else {
+    let Some(mut m) = load_machine(HashMap::from([(module_hash, asm)]))? else {
         return Ok(());
     };
 
@@ -1004,7 +1005,7 @@ struct CothreadHarness {
 }
 
 impl CothreadHarness {
-    fn new(asms: std::collections::HashMap<arbutil::Bytes32, Vec<u8>>) -> Result<Option<Self>> {
+    fn new(asms: HashMap<arbutil::Bytes32, Vec<u8>>) -> Result<Option<Self>> {
         use std::sync::Arc;
 
         use wasmer::{FunctionEnv, Memory, MemoryType};
@@ -1095,8 +1096,7 @@ fn keccak_runs_end_to_end_through_loaded_modules() -> Result<()> {
         return Ok(());
     }
     let (module_hash, asm) = activate_and_compile(&std::fs::read(&program)?, STYLUS_VERSION)?;
-    let Some(mut m) = CothreadHarness::new(std::collections::HashMap::from([(module_hash, asm)]))?
-    else {
+    let Some(mut m) = CothreadHarness::new(HashMap::from([(module_hash, asm)]))? else {
         return Ok(());
     };
 
@@ -1135,6 +1135,34 @@ fn keccak_runs_end_to_end_through_loaded_modules() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn non_boolean_program_status_reverts() -> Result<()> {
+    // Not a `UserOutcomeKind` and below 0x100, so without canonicalization it
+    // would reach `set_done` as-is rather than being mistaken for a request.
+    let wat = r#"(module
+        (memory (export "memory") 0 0)
+        (func (export "user_entrypoint") (param $args_len i32) (result i32)
+            (i32.const 42)))"#;
+    let wasm = wasmer::wat2wasm(wat.as_bytes())?.to_vec();
+    let (module_hash, asm) = activate_and_compile(&wasm, STYLUS_VERSION)?;
+    let Some(mut m) = CothreadHarness::new(HashMap::from([(module_hash, asm)]))? else {
+        return Ok(());
+    };
+
+    let module = new_program(&mut m, module_hash, &[], 1_000_000_000)?;
+    let req_id = m.program_exec("programs__start_program", &[Value::I32(module as i32)])?;
+
+    let (outcome, _) = request(&mut m, req_id)?;
+    assert_eq!(
+        outcome,
+        UserOutcomeKind::Revert as i32,
+        "a non-zero, non-boolean status must reach user_host as a revert"
+    );
+
+    m.user_host("programs__pop", vec![])?;
+    Ok(())
+}
+
 /// A Stylus storage read, serviced across the cothread boundary.
 ///
 /// The program reads a slot, which user_host turns into a `GetBytes32` request
@@ -1157,8 +1185,7 @@ fn storage_read_parks_and_resumes_through_the_cothread() -> Result<()> {
         return Ok(());
     }
     let (module_hash, asm) = activate_and_compile(&std::fs::read(&program)?, STYLUS_VERSION)?;
-    let Some(mut m) = CothreadHarness::new(std::collections::HashMap::from([(module_hash, asm)]))?
-    else {
+    let Some(mut m) = CothreadHarness::new(HashMap::from([(module_hash, asm)]))? else {
         return Ok(());
     };
 

@@ -17,11 +17,11 @@ import (
 
 // geth's p256Verify precompile keeps one process-wide ArbOS version, set on every
 // call, which cells at ArbOS 30 or later here and in P256Verify would race on.
-var precompileInclusionTests = []systest.Scenario{
+func init() {
 	systest.Test(testRunPrecompileInclusion,
 		systest.WithExclusive(),
 		systest.MatrixArbOS(params.ArbosVersion_11, params.ArbosVersion_30, params.ArbosVersion_40, params.ArbosVersion_50, params.ArbosVersion_60, params.ArbosVersion_70),
-		systest.WithNodeConfig(precompileInclusionOverride)),
+		systest.WithNodeConfig(precompileInclusionOverride))
 }
 
 func precompileInclusionOverride(cfg *systest.NodeConfig, _ *systest.Env) {

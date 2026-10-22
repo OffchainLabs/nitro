@@ -33,19 +33,19 @@ import (
 	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
-var tracingTests = []systest.Scenario{
+func init() {
 	systest.Test(testRunDebugTraceCallForRecentBlock, systest.WithL1(), systest.WithoutChainOwner(),
-		systest.WithNodeConfig(func(cfg *systest.NodeConfig, _ *systest.Env) { cfg.Exec.Caching.Archive = true })),
+		systest.WithNodeConfig(func(cfg *systest.NodeConfig, _ *systest.Env) { cfg.Exec.Caching.Archive = true }))
 	// Exclusive, because every live tracer in the process records into liveTraced.
 	systest.Test(testRunLiveTracingInNode, systest.WithoutChainOwner(), systest.WithExclusive(),
-		systest.WithL1(), systest.WithFollower(systest.Config(func(cfg *systest.NodeConfig, _ *systest.Env) { cfg.Exec.VmTrace.TracerName = liveTracerName }))),
-	systest.Test(testRunDebugAPI),
-	systest.Test(testRunPrestateTracingSimple),
-	systest.Test(testRunArbTxTypesTracingPrestateTracerAndCallTracer, systest.WithL1()),
+		systest.WithL1(), systest.WithFollower(systest.Config(func(cfg *systest.NodeConfig, _ *systest.Env) { cfg.Exec.VmTrace.TracerName = liveTracerName })))
+	systest.Test(testRunDebugAPI)
+	systest.Test(testRunPrestateTracingSimple)
+	systest.Test(testRunArbTxTypesTracingPrestateTracerAndCallTracer, systest.WithL1())
 	// Below ArbOS 20 the brotli level is 0, which matches every zero-valued slot the check reads.
 	systest.Test(testRunPrestateTracerRegistersArbitrumStorage, systest.WithPrestateTracerChecks(),
-		systest.MinArbOS(params.ArbosVersion_20)),
-	systest.Test(testRunReproTraceTimeoutEmptyCallstackPanic),
+		systest.MinArbOS(params.ArbosVersion_20))
+	systest.Test(testRunReproTraceTimeoutEmptyCallstackPanic)
 }
 
 func testRunDebugTraceCallForRecentBlock(env *systest.Env) {
