@@ -124,9 +124,7 @@ pub enum ParsedTransaction {
 }
 
 /// Parse L2 transactions from an L1 incoming message.
-pub fn parse_incoming_transactions(
-    message: &L1IncomingMessage,
-) -> Result<Vec<ParsedTransaction>, io::Error> {
+pub fn parse_incoming_transactions(message: &L1IncomingMessage) -> ParsedL2Message {
     parse_transactions_from_parts(
         message.header.kind,
         message.header.poster,
@@ -144,47 +142,43 @@ pub fn parse_transactions_from_parts(
     l2_msg: &[u8],
     request_id: Option<B256>,
     l1_base_fee: Option<U256>,
-) -> Result<Vec<ParsedTransaction>, io::Error> {
+) -> ParsedL2Message {
+    use ParsedL2Message::{EmptyBlock, NoBlock, Transactions};
+
     if l2_msg.len() > MAX_L2_MESSAGE_SIZE {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "message too large",
-        ));
+        return EmptyBlock("message too large".into());
     }
-    match kind {
+    let parsed = match kind {
         L1_MESSAGE_TYPE_L2_MESSAGE => parse_l2_message(l2_msg, poster, request_id, 0),
         L1_MESSAGE_TYPE_END_OF_BLOCK => Ok(vec![]),
         L1_MESSAGE_TYPE_L2_FUNDED_BY_L1 => {
-            let request_id = request_id.ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "cannot issue L2 funded by L1 tx without L1 request id",
-                )
-            })?;
+            if l2_msg.is_empty() {
+                return EmptyBlock("L2FundedByL1 message has no data".into());
+            }
+            let Some(request_id) = request_id else {
+                return missing_request_id("L2 funded by L1 tx");
+            };
             parse_l2_funded_by_l1(l2_msg, poster, request_id)
         }
         L1_MESSAGE_TYPE_SUBMIT_RETRYABLE => {
-            let request_id = request_id.ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "cannot issue submit retryable tx without L1 request id",
-                )
-            })?;
+            let Some(request_id) = request_id else {
+                return missing_request_id("submit retryable tx");
+            };
             let l1_base_fee = l1_base_fee.unwrap_or(U256::ZERO);
             parse_submit_retryable_message(l2_msg, poster, request_id, l1_base_fee)
         }
         L1_MESSAGE_TYPE_ETH_DEPOSIT => {
-            let request_id = request_id.ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "cannot issue deposit tx without L1 request id",
-                )
-            })?;
+            let Some(request_id) = request_id else {
+                return missing_request_id("deposit tx");
+            };
             parse_eth_deposit_message(l2_msg, poster, request_id)
         }
         L1_MESSAGE_TYPE_BATCH_POSTING_REPORT => {
             let request_id = request_id.unwrap_or(B256::ZERO);
-            parse_batch_posting_report(l2_msg, poster, request_id)
+            return match parse_batch_posting_report(l2_msg, poster, request_id) {
+                Ok(transactions) => Transactions(transactions),
+                Err(err) => NoBlock(err.to_string()),
+            };
         }
         L1_MESSAGE_TYPE_BATCH_FOR_GAS_ESTIMATION => Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -192,6 +186,10 @@ pub fn parse_transactions_from_parts(
         )),
         L1_MESSAGE_TYPE_INITIALIZE | L1_MESSAGE_TYPE_ROLLUP_EVENT => Ok(vec![]),
         _ => Ok(vec![]),
+    };
+    match parsed {
+        Ok(transactions) => Transactions(transactions),
+        Err(err) => EmptyBlock(err.to_string()),
     }
 }
 
@@ -371,13 +369,6 @@ fn parse_l2_funded_by_l1(
     poster: Address,
     request_id: B256,
 ) -> Result<Vec<ParsedTransaction>, io::Error> {
-    if data.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "L2FundedByL1 message has no data",
-        ));
-    }
-
     let kind = data[0];
 
     // Derive sub-request IDs: keccak256(requestId ++ U256(0)) and keccak256(requestId ++ U256(1))
@@ -680,7 +671,7 @@ mod tests {
         message
     }
 
-    fn parse(message: &[u8]) -> Result<Vec<ParsedTransaction>, io::Error> {
+    fn parse(message: &[u8]) -> ParsedL2Message {
         parse_transactions_from_parts(
             L1_MESSAGE_TYPE_L2_MESSAGE,
             Address::ZERO,
@@ -696,6 +687,7 @@ mod tests {
             CHAIN_ID_OVER_64_BITS_TRANSACTION,
             ARB_ONE_OVERSIZED_TIP_TRANSACTION,
         ]))
+        .transactions()
         .expect("geth decodes every transaction in the batch");
         let signed: Vec<_> = parsed
             .iter()
@@ -719,7 +711,8 @@ mod tests {
                 LEADING_ZERO_TIP_TRANSACTION,
                 ARB_ONE_OVERSIZED_TIP_TRANSACTION
             ]))
-            .is_err()
+            .transactions()
+            .is_none()
         );
     }
 }
