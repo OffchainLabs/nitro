@@ -229,14 +229,15 @@ const (
 	fastConfirmPeriodBlocks = 45818
 )
 
-// rollupDeployParams are the two deploy fields fast confirmation sets.
+// rollupDeployParams are the deploy fields fast confirmation and ReferenceDA set.
 type rollupDeployParams struct {
 	ConfirmPeriodBlocks   uint64
 	AnyTrustFastConfirmer common.Address
+	CustomDAOsp           common.Address
 }
 
 // rollupDeployParamsFor returns the deploy params spec asks for, deploying the
-// Safe in the Safe modes.
+// Safe in the Safe modes and the ReferenceDA contracts under DAReferenceDA.
 func rollupDeployParamsFor(
 	t *testing.T,
 	ctx context.Context,
@@ -246,16 +247,19 @@ func rollupDeployParamsFor(
 ) rollupDeployParams {
 	t.Helper()
 
+	p := rollupDeployParams{ConfirmPeriodBlocks: defaultConfirmPeriodBlocks}
 	switch spec.FastConfirm {
 	case FastConfirmValidator:
-		return rollupDeployParams{ConfirmPeriodBlocks: fastConfirmPeriodBlocks, AnyTrustFastConfirmer: parentInfo.GetAddress("Validator")}
+		p = rollupDeployParams{ConfirmPeriodBlocks: fastConfirmPeriodBlocks, AnyTrustFastConfirmer: parentInfo.GetAddress("Validator")}
 	case FastConfirmSafe, FastConfirmSafeWithoutQuorum:
 		safe := deployFastConfirmSafe(t, ctx, parentInfo, parentClient,
 			[]common.Address{parentInfo.GetAddress("Validator"), parentInfo.GetAddress("Validator2")})
-		return rollupDeployParams{ConfirmPeriodBlocks: fastConfirmPeriodBlocks, AnyTrustFastConfirmer: safe}
-	default:
-		return rollupDeployParams{ConfirmPeriodBlocks: defaultConfirmPeriodBlocks}
+		p = rollupDeployParams{ConfirmPeriodBlocks: fastConfirmPeriodBlocks, AnyTrustFastConfirmer: safe}
 	}
+	if spec.DA == DAReferenceDA {
+		p.CustomDAOsp = deployReferenceDAContracts(t, ctx, parentInfo, parentClient)
+	}
+	return p
 }
 
 // deployRollup deploys the BOLD rollup contracts and returns the rollup addresses
@@ -339,7 +343,7 @@ func deployRollup(
 		&rollupOwnerOpts,
 		parentInfo.GetAddress("Sequencer"),
 		cfg,
-		setup.RollupStackConfig{UseBlobs: useBlobs, MinimumAssertionPeriod: cfg.MinimumAssertionPeriod.Int64()},
+		setup.RollupStackConfig{UseBlobs: useBlobs, MinimumAssertionPeriod: cfg.MinimumAssertionPeriod.Int64(), CustomDAOsp: deployParams.CustomDAOsp},
 	)
 	if err != nil {
 		t.Fatalf("DeployFullRollupStack: %v", err)

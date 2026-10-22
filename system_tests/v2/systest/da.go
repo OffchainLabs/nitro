@@ -31,11 +31,14 @@ import (
 // reach every L2 node and no L3 node.
 func applyDA(b *builder, m DAMode) {
 	b.da = containers.Some(m)
-	if m == DAAnyTrust {
+	switch m {
+	case DAAnyTrust:
 		b.chainConfigOverrides = append(b.chainConfigOverrides, func(c *params.ChainConfig) {
 			c.ArbitrumChainParams.DataAvailabilityCommittee = true
 		})
 		WithPreBuild(anyTrustCommittee)(b)
+	case DAReferenceDA:
+		WithPreBuild(referenceDAProvider)(b)
 	}
 }
 
