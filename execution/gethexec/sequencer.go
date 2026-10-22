@@ -1958,6 +1958,14 @@ func (s *Sequencer) QueuedTxCount() int {
 	return len(s.txQueue)
 }
 
+// QuiescentForTesting reports whether no regular tx is queued and no sequencing turn is running or
+// waiting for EndSequencing. Parked nonce failures wait for their predecessor and don't count.
+func (s *Sequencer) QuiescentForTesting() bool {
+	s.createBlockMutex.Lock()
+	defer s.createBlockMutex.Unlock()
+	return s.pendingQueueItemsResults == nil && !s.pendingDelayedMsgCommit && !s.hasPendingRegularTxs()
+}
+
 // WaitForSequencingPassForTesting blocks until any in-flight sequencing turn has finished, so a
 // test can assert on what that turn did. Tests do not need it after Pause, which waits already.
 func (s *Sequencer) WaitForSequencingPassForTesting() {
