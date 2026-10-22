@@ -1,7 +1,13 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_primitives::Address;
-use arbos::parse_l2::{NoBlockReason, ParsedL2Message, parse_transactions_from_parts};
+use arbos::{
+    parse_l2::{NoBlockReason, ParsedL2Message, parse_transactions_from_parts},
+    types::{
+        L1_MESSAGE_TYPE_ETH_DEPOSIT, L1_MESSAGE_TYPE_L2_FUNDED_BY_L1,
+        L1_MESSAGE_TYPE_SUBMIT_RETRYABLE,
+    },
+};
 
 const KIND_L2_MESSAGE: u8 = 3;
 const KIND_L2_MESSAGE_BATCH_INNER: u8 = 3;
@@ -68,10 +74,18 @@ fn eth_deposit_without_request_id_returns_err() {
     let mut data = Vec::new();
     data.extend_from_slice(&[0u8; 20]);
     data.extend_from_slice(&[0u8; 32]);
-    let res = parse_transactions_from_parts(12, Address::ZERO, &data, None, None);
+    let res = parse_transactions_from_parts(
+        L1_MESSAGE_TYPE_ETH_DEPOSIT,
+        Address::ZERO,
+        &data,
+        None,
+        None,
+    );
     assert_eq!(
         res,
-        ParsedL2Message::NoBlock(NoBlockReason::MissingRequestId { kind: 12 })
+        ParsedL2Message::NoBlock(NoBlockReason::MissingRequestId {
+            kind: L1_MESSAGE_TYPE_ETH_DEPOSIT
+        })
     );
 }
 
@@ -83,10 +97,18 @@ fn submit_retryable_without_request_id_returns_err() {
         data.extend_from_slice(&[0u8; 32]);
     }
     data.extend_from_slice(&[0u8; 32]);
-    let res = parse_transactions_from_parts(9, Address::ZERO, &data, None, None);
+    let res = parse_transactions_from_parts(
+        L1_MESSAGE_TYPE_SUBMIT_RETRYABLE,
+        Address::ZERO,
+        &data,
+        None,
+        None,
+    );
     assert_eq!(
         res,
-        ParsedL2Message::NoBlock(NoBlockReason::MissingRequestId { kind: 9 })
+        ParsedL2Message::NoBlock(NoBlockReason::MissingRequestId {
+            kind: L1_MESSAGE_TYPE_SUBMIT_RETRYABLE
+        })
     );
 }
 
@@ -95,9 +117,17 @@ fn submit_retryable_without_request_id_returns_err() {
 fn l2_funded_by_l1_without_request_id_returns_err() {
     let mut data = vec![0u8];
     data.extend_from_slice(&[0u8; 32 * 5]);
-    let res = parse_transactions_from_parts(7, Address::ZERO, &data, None, None);
+    let res = parse_transactions_from_parts(
+        L1_MESSAGE_TYPE_L2_FUNDED_BY_L1,
+        Address::ZERO,
+        &data,
+        None,
+        None,
+    );
     assert_eq!(
         res,
-        ParsedL2Message::NoBlock(NoBlockReason::MissingRequestId { kind: 7 })
+        ParsedL2Message::NoBlock(NoBlockReason::MissingRequestId {
+            kind: L1_MESSAGE_TYPE_L2_FUNDED_BY_L1
+        })
     );
 }

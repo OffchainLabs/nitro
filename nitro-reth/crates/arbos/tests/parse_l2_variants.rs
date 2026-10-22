@@ -8,10 +8,12 @@ use arbos::{
         parse_transactions_from_parts,
     },
     types::{
-        DEFAULT_INITIAL_L1_BASE_FEE, L1_MESSAGE_TYPE_BATCH_POSTING_REPORT,
-        L1_MESSAGE_TYPE_INITIALIZE, L1_MESSAGE_TYPE_L2_MESSAGE, MAX_L2_MESSAGE_SIZE,
-        get_data_stats, legacy_cost_for_stats, parse_batch_posting_report_fields,
-        parse_incoming_l1_message, parse_init_message,
+        DEFAULT_INITIAL_L1_BASE_FEE, L1_MESSAGE_TYPE_BATCH_FOR_GAS_ESTIMATION,
+        L1_MESSAGE_TYPE_BATCH_POSTING_REPORT, L1_MESSAGE_TYPE_END_OF_BLOCK,
+        L1_MESSAGE_TYPE_ETH_DEPOSIT, L1_MESSAGE_TYPE_INITIALIZE, L1_MESSAGE_TYPE_L2_FUNDED_BY_L1,
+        L1_MESSAGE_TYPE_L2_MESSAGE, L1_MESSAGE_TYPE_ROLLUP_EVENT, L1_MESSAGE_TYPE_SUBMIT_RETRYABLE,
+        MAX_L2_MESSAGE_SIZE, get_data_stats, legacy_cost_for_stats,
+        parse_batch_posting_report_fields, parse_incoming_l1_message, parse_init_message,
     },
 };
 
@@ -104,7 +106,10 @@ fn parse(kind: u8, data: &[u8]) -> ParsedL2Message {
 
 #[test]
 fn end_of_block_l1_message_returns_empty() {
-    assert_eq!(parse(6, &[]), ParsedL2Message::Transactions(vec![]));
+    assert_eq!(
+        parse(L1_MESSAGE_TYPE_END_OF_BLOCK, &[]),
+        ParsedL2Message::Transactions(vec![])
+    );
 }
 
 #[test]
@@ -117,7 +122,10 @@ fn initialize_l1_message_returns_empty() {
 
 #[test]
 fn rollup_event_l1_message_returns_empty() {
-    assert_eq!(parse(8, &[0x11]), ParsedL2Message::Transactions(vec![]));
+    assert_eq!(
+        parse(L1_MESSAGE_TYPE_ROLLUP_EVENT, &[0x11]),
+        ParsedL2Message::Transactions(vec![])
+    );
 }
 
 #[test]
@@ -128,7 +136,7 @@ fn unknown_l1_message_kind_returns_empty() {
 #[test]
 fn batch_for_gas_estimation_errors() {
     assert_eq!(
-        parse(10, &[]),
+        parse(L1_MESSAGE_TYPE_BATCH_FOR_GAS_ESTIMATION, &[]),
         ParsedL2Message::EmptyBlock(
             "L1 message type BatchForGasEstimation is unimplemented".into()
         )
@@ -140,24 +148,30 @@ fn batch_for_gas_estimation_errors() {
 #[test]
 fn eth_deposit_without_request_id_yields_no_block() {
     assert_eq!(
-        parse(12, &[0u8; 52]),
-        ParsedL2Message::NoBlock(NoBlockReason::MissingRequestId { kind: 12 })
+        parse(L1_MESSAGE_TYPE_ETH_DEPOSIT, &[0u8; 52]),
+        ParsedL2Message::NoBlock(NoBlockReason::MissingRequestId {
+            kind: L1_MESSAGE_TYPE_ETH_DEPOSIT
+        })
     );
 }
 
 #[test]
 fn l2_funded_by_l1_without_request_id_yields_no_block() {
     assert_eq!(
-        parse(7, &[0u8; 32]),
-        ParsedL2Message::NoBlock(NoBlockReason::MissingRequestId { kind: 7 })
+        parse(L1_MESSAGE_TYPE_L2_FUNDED_BY_L1, &[0u8; 32]),
+        ParsedL2Message::NoBlock(NoBlockReason::MissingRequestId {
+            kind: L1_MESSAGE_TYPE_L2_FUNDED_BY_L1
+        })
     );
 }
 
 #[test]
 fn submit_retryable_without_request_id_yields_no_block() {
     assert_eq!(
-        parse(9, &[0u8; 32]),
-        ParsedL2Message::NoBlock(NoBlockReason::MissingRequestId { kind: 9 })
+        parse(L1_MESSAGE_TYPE_SUBMIT_RETRYABLE, &[0u8; 32]),
+        ParsedL2Message::NoBlock(NoBlockReason::MissingRequestId {
+            kind: L1_MESSAGE_TYPE_SUBMIT_RETRYABLE
+        })
     );
 }
 
@@ -172,9 +186,9 @@ fn truncated_batch_posting_report_yields_no_block() {
 #[test]
 fn missing_request_id_displays_go_message() {
     for (kind, what) in [
-        (7, "L2 funded by L1 tx"),
-        (9, "submit retryable tx"),
-        (12, "deposit tx"),
+        (L1_MESSAGE_TYPE_L2_FUNDED_BY_L1, "L2 funded by L1 tx"),
+        (L1_MESSAGE_TYPE_SUBMIT_RETRYABLE, "submit retryable tx"),
+        (L1_MESSAGE_TYPE_ETH_DEPOSIT, "deposit tx"),
     ] {
         assert_eq!(
             NoBlockReason::MissingRequestId { kind }.to_string(),
@@ -199,7 +213,7 @@ fn oversized_message_yields_empty_block() {
 #[test]
 fn l2_funded_by_l1_without_data_yields_empty_block() {
     assert_eq!(
-        parse(7, &[]),
+        parse(L1_MESSAGE_TYPE_L2_FUNDED_BY_L1, &[]),
         ParsedL2Message::EmptyBlock("L2FundedByL1 message has no data".into())
     );
 }

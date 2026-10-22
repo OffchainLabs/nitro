@@ -64,7 +64,10 @@ impl fmt::Display for NoBlockReason {
                     L1_MESSAGE_TYPE_SUBMIT_RETRYABLE => "submit retryable tx",
                     L1_MESSAGE_TYPE_ETH_DEPOSIT => "deposit tx",
                     other => {
-                        return write!(f, "cannot issue message kind {other} without L1 request id");
+                        return write!(
+                            f,
+                            "cannot issue message kind {other} without L1 request id"
+                        );
                     }
                 };
                 write!(f, "cannot issue {what} without L1 request id")
