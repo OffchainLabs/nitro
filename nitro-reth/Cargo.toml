@@ -6,6 +6,7 @@ members = [
     "crates/arb-math",
     "crates/arb-consensus/parent-chain-client",
     "crates/arb-crypto",
+    "crates/arb-state-root",
     "crates/arb-storage",
     "crates/arb-storage-errors",
     "crates/arb-errors",
@@ -51,6 +52,7 @@ version = "0.1.5"
 # Internal crates
 arb-primitives = { path = "crates/arb-primitives" }
 arb-crypto = { path = "crates/arb-crypto" }
+arb-state-root = { path = "crates/arb-state-root" }
 arb-replay-abi = { path = "bin/arb-replay-abi" }
 arb-chainspec = { path = "crates/arb-chainspec" }
 arb-context = { path = "crates/arb-context" }
@@ -107,7 +109,7 @@ reth-revm = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.3.0" }
 reth-storage-api = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.3.0" }
 reth-storage-errors = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.3.0" }
 reth-trie = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.3.0" }
-reth-trie-common = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.3.0" }
+reth-trie-common = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.3.0", default-features = false }
 reth-db = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.3.0" }
 reth-db-api = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.3.0" }
 reth-db-common = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.3.0" }
@@ -151,7 +153,7 @@ reth-static-file-types = { git = "https://github.com/paradigmxyz/reth.git", tag 
 reth-config = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.3.0" }
 reth-trie-db = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.3.0" }
 reth-trie-parallel = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.3.0" }
-reth-trie-sparse = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.3.0" }
+reth-trie-sparse = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.3.0", default-features = false }
 reth-metrics = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.3.0" }
 
 # Alloy

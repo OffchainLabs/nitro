@@ -1569,6 +1569,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "arb-state-root"
+version = "0.1.5"
+dependencies = [
+ "alloy-primitives",
+ "alloy-rlp",
+ "alloy-trie",
+ "arb-chain-state",
+ "reth-primitives-traits",
+ "reth-trie-common",
+ "reth-trie-sparse",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "arb-storage"
 version = "0.1.5"
 dependencies = [

@@ -23,14 +23,11 @@ use alloy_evm::{
     block::{BlockExecutionResult, BlockExecutor, BlockExecutorFactory},
     eth::EthBlockExecutionCtx,
 };
-use alloy_primitives::{Address, B256, U256, keccak256};
+use alloy_primitives::{Address, B256, U256};
 use alloy_rpc_types_eth::BlockNumberOrTag;
 use arb_evm::{
     ArbBlockExecutor, ArbEvm, ArbReceiptBuilder, TryCommitTransaction,
-    block_producer::{
-        BlockProducerError, ProducedBlock, augment_bundle_from_cache, delete_empty_accounts,
-        execute_and_commit_tx, filter_unchanged_storage,
-    },
+    block_producer::{BlockProducerError, ProducedBlock, execute_and_commit_tx, take_block_bundle},
     build::{encode_extra_fields, is_block_gas_limit_reached},
     config::ArbEvmConfig,
 };
@@ -79,10 +76,7 @@ use revm::{
     database::{BundleState, StateBuilder},
     inspector::NoOpInspector,
 };
-use revm_database::{
-    AccountStatus, BundleAccount, CacheState, State, states::bundle_state::BundleRetention,
-};
-use rustc_hash::FxHashSet;
+use revm_database::{CacheState, State};
 use tracing::{debug, info, warn};
 
 use crate::{
@@ -943,12 +937,7 @@ where
         let receipts: Vec<ArbReceipt> = execution_result.receipts;
 
         let bundle_processing_start = Instant::now();
-        let bundle = take_block_bundle(
-            &mut db,
-            &finalise_deleted,
-            &zombie_accounts,
-            state_provider.as_ref(),
-        )?;
+        let bundle = take_block_bundle(&mut db, &finalise_deleted, &zombie_accounts)?;
         self.metrics
             .bundle_processing_duration_seconds
             .record(bundle_processing_start.elapsed().as_secs_f64());
@@ -1495,83 +1484,6 @@ fn derive_header_info_from_state(
         .map_err(|err| BlockProducerError::Storage(err.to_string()))
 }
 
-fn take_block_bundle(
-    db: &mut State<StateProviderDatabase<&(dyn StateProvider + Send)>>,
-    finalise_deleted: &FxHashSet<Address>,
-    zombie_accounts: &FxHashSet<Address>,
-    state_provider: &(dyn StateProvider + Send),
-) -> Result<BundleState, BlockProducerError> {
-    db.merge_transitions(BundleRetention::Reverts);
-    let mut bundle = db.take_bundle();
-
-    augment_bundle_from_cache(&mut bundle, &db.cache, &mut db.database)?;
-
-    let keccak_empty_hash = B256::from(keccak256([]));
-    for address in finalise_deleted {
-        if zombie_accounts.contains(address) {
-            continue;
-        }
-        if bundle.state.contains_key(address) {
-            let existed_before = state_provider
-                .basic_account(address)
-                .ok()
-                .flatten()
-                .is_some();
-            if existed_before {
-                let still_empty = bundle
-                    .state
-                    .get(address)
-                    .and_then(|account| account.info.as_ref())
-                    .is_none_or(|info| {
-                        info.nonce == 0
-                            && info.balance.is_zero()
-                            && info.code_hash == keccak_empty_hash
-                    });
-                if still_empty && let Some(bundle_account) = bundle.state.get_mut(address) {
-                    bundle_account.info = None;
-                }
-            } else {
-                let still_empty = bundle
-                    .state
-                    .get(address)
-                    .and_then(|account| account.info.as_ref())
-                    .is_none_or(|info| {
-                        info.nonce == 0
-                            && info.balance.is_zero()
-                            && info.code_hash == keccak_empty_hash
-                    });
-                if still_empty {
-                    bundle.state.remove(address);
-                }
-            }
-            continue;
-        }
-        if let Ok(Some(account)) = state_provider.basic_account(address) {
-            let was_originally_empty = account.balance.is_zero()
-                && account.nonce == 0
-                && account
-                    .bytecode_hash
-                    .is_none_or(|hash| hash == keccak_empty_hash);
-            if was_originally_empty {
-                continue;
-            }
-            bundle.state.insert(
-                *address,
-                BundleAccount {
-                    info: None, // signals trie deletion
-                    original_info: None,
-                    storage: Default::default(),
-                    status: AccountStatus::Changed,
-                },
-            );
-        }
-    }
-
-    filter_unchanged_storage(&mut bundle);
-    delete_empty_accounts(&mut bundle, zombie_accounts, &mut db.database)?;
-    Ok(bundle)
-}
-
 /// Runs the retry transactions queued by the previous transaction in the same block. Retries
 /// queued by a retry run after the ones already waiting.
 fn drain_scheduled_txs(
@@ -1636,6 +1548,7 @@ fn drain_scheduled_txs(
 mod tests {
     use alloy_primitives::{Bytes, map::B256Map};
     use revm::{Database, bytecode::Bytecode, database::EmptyDB};
+    use revm_database::states::bundle_state::BundleRetention;
 
     use super::*;
 
