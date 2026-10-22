@@ -20,11 +20,19 @@ pub use nitro_arbutil::PreimageType;
 /// What the arbitrator serves for a parent-chain input the host never set.
 pub const ABSENT_INPUT: B256 = B256::repeat_byte(0xff);
 
+/// Whether the host set a parent-chain input word.
+fn is_set(word: B256) -> bool {
+    word != ABSENT_INPUT && !word.is_zero()
+}
+
+/// The target parent-chain block hash in the 32-byte word the host serves.
+pub fn target_parent_chain_block_hash_from_word(word: B256) -> Option<B256> {
+    is_set(word).then_some(word)
+}
+
 /// The MEL config address in the 32-byte word the host serves.
 pub fn address_from_word(word: B256) -> Result<Address, ConfigAddressError> {
-    // All ones: the machine does not know this input.
-    // Zero: the validation entry carries no MEL inputs.
-    if word == ABSENT_INPUT || word.is_zero() {
+    if !is_set(word) {
         return Err(ConfigAddressError::Absent);
     }
     let address =
@@ -98,6 +106,18 @@ pub fn read_buffer(mut read: impl FnMut(u32, &mut [u8]) -> u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn target_parent_chain_block_hash_from_word_rejects_an_unset_word() {
+        let hash = B256::repeat_byte(0x70);
+        for (word, want) in [(ABSENT_INPUT, None), (B256::ZERO, None), (hash, Some(hash))] {
+            assert_eq!(
+                target_parent_chain_block_hash_from_word(word),
+                want,
+                "{word}"
+            );
+        }
+    }
 
     #[test]
     fn address_from_word_accepts_only_a_set_left_padded_address() {

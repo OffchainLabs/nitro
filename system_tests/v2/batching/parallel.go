@@ -53,11 +53,8 @@ func batchPosterParallel(env *systest.Env, redis *systest.Redis, useRedisLock bo
 	for range 100 {
 		tx := env.L2.Info.PrepareTx("Owner", "User2", env.L2.Info.TransferGas, common.Big1, nil)
 		txs = append(txs, tx)
-		env.L2.SendTx(tx)
 	}
-	for _, tx := range txs {
-		env.L2.EnsureTxSucceeded(tx)
-	}
+	env.L2.SendAll(txs)
 
 	firstTxData, err := txs[0].MarshalBinary()
 	env.Require(err)

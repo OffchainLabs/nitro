@@ -6,7 +6,7 @@
 //! MEL exit-early stand-in. The recorder (`validator/melstandin`) piggybacks
 //! the end global state on the target parent-chain block hash; replay unwraps
 //! both and writes the end global state to the registers instead of executing
-//! anything.
+//! anything. The caller reads the served word and passes it in.
 //!
 //! ```text
 //! served target parent-chain block hash = keccak256(targetParentChainBlockHash ‖ keccak256(endGlobalState))   // 64-byte stand-in payload
@@ -95,11 +95,13 @@ impl fmt::Display for EndGlobalState {
     }
 }
 
-/// Unwraps the served target parent-chain block hash into the real one and the end global
-/// state, and writes the four registers. A preimage of the wrong length panics,
-/// which traps the machine.
-pub fn jump_to_recorded_end_state<O: WavmioOracle>(oracle: &mut O) -> (B256, EndGlobalState) {
-    let standin_payload_hash = oracle.target_parent_chain_block_hash();
+/// Unwraps `standin_payload_hash`, the target parent-chain block hash the host served,
+/// into the real one and the end global state, and writes the four registers. A
+/// preimage of the wrong length panics, which traps the machine.
+pub fn jump_to_recorded_end_state<O: WavmioOracle>(
+    oracle: &mut O,
+    standin_payload_hash: B256,
+) -> (B256, EndGlobalState) {
     let payload = resolve_exact(
         oracle,
         standin_payload_hash,
@@ -145,13 +147,13 @@ mod tests {
         jump_to_recorded_end_state,
     };
 
-    /// Serves preimages under the target parent-chain block hash it is given and records what
+    /// Serves preimages under the stand-in payload hash it is given and records what
     /// replay wrote. Anything the stand-in must not touch is unreachable,
     /// mirroring a host trap.
     #[derive(Debug, Default)]
     struct MockOracle {
         // What the oracle serves.
-        standin_payload_hash: B256, // as the target parent-chain block hash
+        standin_payload_hash: B256, // what the host serves as the target parent-chain block hash
         preimages: HashMap<B256, Vec<u8>>,
         // What replay asked for and wrote.
         resolved: RefCell<Vec<B256>>,
@@ -178,11 +180,11 @@ mod tests {
 
         fn serving_payload(
             payload: Vec<u8>,
-            others: impl IntoIterator<Item = (B256, Vec<u8>)>,
+            other_preimages: impl IntoIterator<Item = (B256, Vec<u8>)>,
         ) -> Self {
             let standin_payload_hash = keccak256(&payload);
             let mut preimages = HashMap::from([(standin_payload_hash, payload)]);
-            preimages.extend(others);
+            preimages.extend(other_preimages);
             Self {
                 standin_payload_hash,
                 preimages,
@@ -205,7 +207,7 @@ mod tests {
         }
 
         fn target_parent_chain_block_hash(&self) -> B256 {
-            self.standin_payload_hash
+            unreachable!("the caller passes the served target parent-chain block hash in")
         }
 
         fn mel_config_address(&self) -> Address {
@@ -310,13 +312,14 @@ mod tests {
             b256!("1b2069217d5ca21173b53aca718f5b64e445bc6810b62d13e1b8b981b61ed95d")
         );
 
+        let standin_payload_hash = oracle.standin_payload_hash;
         assert_eq!(
-            jump_to_recorded_end_state(&mut oracle),
+            jump_to_recorded_end_state(&mut oracle, standin_payload_hash),
             (TARGET_PARENT_CHAIN_BLOCK_HASH, end)
         );
         assert_eq!(
             *oracle.resolved.borrow(),
-            vec![oracle.standin_payload_hash, keccak256(end.to_bytes())],
+            vec![standin_payload_hash, keccak256(end.to_bytes())],
             "the stand-in payload, then the end global state"
         );
         assert_eq!(oracle.last_block_hash, Some(end.block_hash));
@@ -329,7 +332,8 @@ mod tests {
     #[should_panic(expected = "stand-in payload preimage has the wrong length")]
     fn jump_rejects_a_payload_of_the_wrong_length() {
         let mut oracle = MockOracle::serving_payload(TARGET_PARENT_CHAIN_BLOCK_HASH.to_vec(), []);
-        jump_to_recorded_end_state(&mut oracle);
+        let standin_payload_hash = oracle.standin_payload_hash;
+        jump_to_recorded_end_state(&mut oracle, standin_payload_hash);
     }
 
     #[test]
@@ -340,6 +344,7 @@ mod tests {
             TARGET_PARENT_CHAIN_BLOCK_HASH,
             fixture().to_bytes()[..END_GLOBAL_STATE_LEN - 1].to_vec(),
         );
-        jump_to_recorded_end_state(&mut oracle);
+        let standin_payload_hash = oracle.standin_payload_hash;
+        jump_to_recorded_end_state(&mut oracle, standin_payload_hash);
     }
 }

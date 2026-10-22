@@ -4,12 +4,15 @@
 package forwarder
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"sort"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -594,5 +597,24 @@ func TestForwarder_PoisonQueue_SendFailureLeavesMessageInQueue(t *testing.T) {
 	deleted := queueClient.DeletedReceiptHandles()
 	if len(deleted) != 0 {
 		t.Fatalf("expected 0 deletes when poison queue send fails, got %d", len(deleted))
+	}
+}
+
+func TestMockExternalEndpoint_NoReport(t *testing.T) {
+	endpoint := NewMockExternalEndpoint(t, signertest.NewSigningPair(t).Verifier)
+
+	if err := endpoint.NoReport(t.Context(), 10*time.Millisecond); err != nil {
+		t.Fatalf("expected nil from a quiet endpoint, got %v", err)
+	}
+
+	endpoint.reports <- new(addressfilter.FilteredTxReport)
+	if err := endpoint.NoReport(t.Context(), time.Minute); err == nil || !strings.Contains(err.Error(), "unexpected report") {
+		t.Fatalf("expected an unexpected-report error, got %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := endpoint.NoReport(ctx, time.Minute); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 }

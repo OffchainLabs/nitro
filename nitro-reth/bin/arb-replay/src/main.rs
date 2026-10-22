@@ -30,7 +30,12 @@ fn main() {
         {
             // Same host imports as the full build.
             arb_crypto::install();
-            arb_replay::exit_early::jump_to_recorded_end_state(&mut HostOracle::ready());
+            let mut oracle = HostOracle::ready();
+            let target_parent_chain_block_hash = read_mel_inputs(oracle);
+            arb_replay::exit_early::jump_to_recorded_end_state(
+                &mut oracle,
+                target_parent_chain_block_hash,
+            );
         }
         return;
     }
@@ -39,6 +44,23 @@ fn main() {
     stylus_program_lifecycle();
     #[cfg(target_family = "wasm")]
     replay_block();
+}
+
+/// Reads the two parent-chain inputs MEL extraction runs up to, and echoes them
+/// so the harness can assert both ends of each call. Returns the target
+/// parent-chain block hash, the only one the exit-early stand-in needs.
+///
+/// An input the host never set (all ones, or zero) traps rather than being used.
+/// A config word with non-zero high 12 bytes traps too: it is not an address
+/// the host could have padded, so truncating it would hide a host bug.
+#[cfg(all(feature = "mel", target_family = "wasm"))]
+fn read_mel_inputs(oracle: impl WavmioOracle) -> alloy_primitives::B256 {
+    let target_parent_chain_block_hash = oracle.target_parent_chain_block_hash();
+    let mel_config_address = oracle.mel_config_address();
+    println!(
+        "arb-replay mel inputs: ok (target parent-chain block hash {target_parent_chain_block_hash}, mel config {mel_config_address})"
+    );
+    target_parent_chain_block_hash
 }
 
 /// Activates the fixture program and echoes the result, so the harness can assert

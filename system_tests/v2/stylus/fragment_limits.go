@@ -7,7 +7,6 @@ import (
 	"bytes"
 
 	"github.com/ethereum/go-ethereum"
-	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -46,8 +45,7 @@ func runExecuteAfterLimitDecrease(env *systest.Env, lower func(*systest.Env, int
 
 	key, value := common.Hash{}, common.HexToHash("0x121233445566")
 	tx := env.L2.Info.PrepareTxTo("Owner", &root, env.L2.Info.TransferGas, nil, argsForStorageWrite(key, value))
-	env.L2.SendTx(tx)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Send(tx)
 	stored := env.L2.CallContract(ethereum.CallMsg{To: &root, Data: argsForStorageRead(key)}, nil)
 	env.Equal(value, common.BytesToHash(stored), "stored value")
 	env.Equal(compiled, compiledModuleKeys(env, activation), "wasm store keys of the executed program's module")
@@ -61,10 +59,8 @@ func runCacheAfterLimitDecrease(env *systest.Env, lower func(*systest.Env, int))
 	arbWasmCache, err := precompilesgen.NewArbWasmCache(types.ArbWasmCacheAddress, env.L2.Client)
 	env.Require(err)
 	auth := env.L2.TransactOpts("Owner")
-	tx, err := arbWasmCache.CacheProgram(&auth, root)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
-	cached, err := arbWasmCache.CodehashIsCached(&bind.CallOpts{Context: env.Ctx}, crypto.Keccak256Hash(env.L2.CodeAt(root, nil)))
+	env.L2.Succeeds(arbWasmCache.CacheProgram(&auth, root))
+	cached, err := arbWasmCache.CodehashIsCached(env.L2.CallOpts(), crypto.Keccak256Hash(env.L2.CodeAt(root, nil)))
 	env.Require(err)
 	env.True(cached, "program cached")
 	env.Equal(compiled, compiledModuleKeys(env, activation), "wasm store keys of the cached program's module")
@@ -75,7 +71,7 @@ func runActivateAfterLimitDecrease(env *systest.Env, lower func(*systest.Env, in
 	// Fresh fragments give the root a new codehash, so its activation fails on the
 	// lowered limit rather than as a program already up to date.
 	again, _ := deployFragmentedRoot(env, systest.RustProgram("storage"), 2)
-	env.L2.EnsureTxFailed(env.L2.ActivateWasmTx("Owner", again))
+	env.L2.Reverts(env.L2.ActivateWasmTx("Owner", again), nil)
 }
 
 // activateThenLower activates the storage program as two fragments, then lowers a
