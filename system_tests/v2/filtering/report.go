@@ -45,9 +45,9 @@ var filteringReport = systest.NewPreBuild(func(s *systest.PreBuildEnv) *forwarde
 	return endpoint
 })
 
-var reportTests = []systest.Scenario{
-	systest.Test(testRunAddressFilterTopLevelDeployment, systest.WithAddressFilter(), systest.WithPreBuild(filteringReport)),
-	systest.Test(testRunAddressFilterCall, systest.WithAddressFilter(), systest.WithPreBuild(filteringReport)),
+func init() {
+	systest.Test(testRunAddressFilterTopLevelDeployment, systest.WithAddressFilter(), systest.WithPreBuild(filteringReport))
+	systest.Test(testRunAddressFilterCall, systest.WithAddressFilter(), systest.WithPreBuild(filteringReport))
 }
 
 func testRunAddressFilterCall(env *systest.Env) {
