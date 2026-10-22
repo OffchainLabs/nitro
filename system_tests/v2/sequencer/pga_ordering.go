@@ -303,7 +303,7 @@ func init() {
 		requirePaidTips(env, []*pgaBid{replacement}, env.L2.HeaderByNumber(replacement.receipt.BlockNumber).BaseFee)
 		requireNoReceipt(env, first)
 	}
-	appendTest(scenario, name, withPGA)
+	systest.Test(scenario, systest.Named(name), withPGA)
 }
 
 func init() {
