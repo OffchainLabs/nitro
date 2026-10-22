@@ -56,7 +56,7 @@ use reth_chain_state::{
 };
 use reth_engine_tree::tree::{EngineApiMetrics, TreeConfig};
 use reth_evm::ConfigureEvm;
-use reth_execution_cache::{CachedStateMetrics, CachedStateProvider};
+use reth_execution_cache::{CacheStats, CachedStateMetrics, CachedStateProvider};
 use reth_execution_types::BlockExecutionOutput;
 use reth_metrics::{
     Metrics,
@@ -174,6 +174,18 @@ struct ArbBlockProducerMetrics {
     prefetched_blocks_committed_total: Counter,
     /// Prefetched blocks discarded because the next message or head differed.
     prefetched_blocks_discarded_total: Counter,
+    /// Account reads served from the execution cache.
+    cache_account_hits_total: Counter,
+    /// Account reads that went to the state provider.
+    cache_account_misses_total: Counter,
+    /// Storage reads served from the execution cache.
+    cache_storage_hits_total: Counter,
+    /// Storage reads that went to the state provider.
+    cache_storage_misses_total: Counter,
+    /// Code reads served from the execution cache.
+    cache_code_hits_total: Counter,
+    /// Code reads that went to the state provider.
+    cache_code_misses_total: Counter,
 }
 
 struct PendingBlock {
@@ -316,6 +328,7 @@ pub struct ArbBlockProducer<Provider> {
     state_root_strategy: StateRootStrategy,
     always_compare_trie_updates: bool,
     metrics: ArbBlockProducerMetrics,
+    cache_stats: Arc<CacheStats>,
     streaming_metrics: StreamingStateRootMetrics,
     engine_metrics: EngineApiMetrics,
 }
@@ -352,6 +365,7 @@ where
             state_root_strategy: StateRootStrategy::from_config(tree_config),
             always_compare_trie_updates: tree_config.always_compare_trie_updates(),
             metrics: ArbBlockProducerMetrics::default(),
+            cache_stats: Arc::default(),
             streaming_metrics: StreamingStateRootMetrics::default(),
             engine_metrics: EngineApiMetrics::default(),
         };
@@ -984,6 +998,7 @@ where
         self.metrics
             .post_processing_duration_seconds
             .record(post_processing_start.elapsed().as_secs_f64());
+        self.record_cache_stats();
 
         Ok(PendingBlock {
             sealed_block: sealed,
@@ -1008,11 +1023,36 @@ where
             .state_by_block_hash(parent_hash)
             .map_err(|err| BlockProducerError::StateAccess(err.to_string()))?;
         let execution_cache = self.caches.execution_cache(parent_hash);
-        Ok(Box::new(CachedStateProvider::new_prewarm(
-            raw_state_provider,
-            execution_cache,
-            CachedStateMetrics::default(),
-        )))
+        // Prewarm providers record into CacheStats only; reth's own gauges stay untouched.
+        Ok(Box::new(
+            CachedStateProvider::new_prewarm(
+                raw_state_provider,
+                execution_cache,
+                CachedStateMetrics::default(),
+            )
+            .with_cache_stats(Some(self.cache_stats.clone())),
+        ))
+    }
+
+    fn record_cache_stats(&self) {
+        self.metrics
+            .cache_account_hits_total
+            .absolute(self.cache_stats.account_hits() as u64);
+        self.metrics
+            .cache_account_misses_total
+            .absolute(self.cache_stats.account_misses() as u64);
+        self.metrics
+            .cache_storage_hits_total
+            .absolute(self.cache_stats.storage_hits() as u64);
+        self.metrics
+            .cache_storage_misses_total
+            .absolute(self.cache_stats.storage_misses() as u64);
+        self.metrics
+            .cache_code_hits_total
+            .absolute(self.cache_stats.code_hits() as u64);
+        self.metrics
+            .cache_code_misses_total
+            .absolute(self.cache_stats.code_misses() as u64);
     }
 
     /// Code of contracts deployed in blocks not yet written to the database. It goes in the cache
