@@ -18,6 +18,7 @@ use ::arbos::{
 use alloy_consensus::Header;
 use alloy_genesis::{ChainConfig, Genesis, GenesisAccount};
 use alloy_primitives::{Address, B64, B256, Bytes, U256};
+use arb_chainspec::ArbitrumChainConfig;
 pub use arbos::{
     ArbOSInit, DEFAULT_CHAIN_OWNER, INITIAL_ARBOS_VERSION, apply_cached_init,
     initialize_arbos_state, is_arbos_initialized,
@@ -44,7 +45,7 @@ use revm_database::states::bundle_state::BundleRetention;
 
 use crate::{
     args::RollupArgs,
-    chainspec::{ArbChainSpec, ArbitrumChainConfig, ensure_chain_config_compatible},
+    chainspec::{ArbChainSpec, ensure_chain_config_compatible},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -394,7 +395,9 @@ mod tests {
     }
 
     fn arbitrum(serialized_chain_config: &str) -> eyre::Result<ArbitrumChainConfig> {
-        ArbitrumChainConfig::from_chain_config(&genesis(serialized_chain_config).config)
+        Ok(ArbitrumChainConfig::from_chain_config(
+            &genesis(serialized_chain_config).config,
+        )?)
     }
 
     fn build(

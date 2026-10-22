@@ -18,16 +18,16 @@ import (
 	"github.com/offchainlabs/nitro/util/arbmath"
 )
 
-var nativeTokenTests = []systest.Scenario{
+func init() {
 	systest.Test(testRunArbNativeTokenManager,
 		systest.WithArbOS(params.ArbosVersion_50),
-		systest.WithArbOSInit(params.ArbOSInit{NativeTokenSupplyManagementEnabled: true})),
+		systest.WithArbOSInit(params.ArbOSInit{NativeTokenSupplyManagementEnabled: true}))
 	systest.Test(testRunNativeTokenManagementDisabledByDefault,
-		systest.WithArbOS(params.ArbosVersion_50)),
+		systest.WithArbOS(params.ArbosVersion_50))
 	systest.Test(testRunArbNativeTokenManagerThroughSolidityContract,
 		systest.WithArbOS(params.ArbosVersion_50),
-		systest.WithArbOSInit(params.ArbOSInit{NativeTokenSupplyManagementEnabled: true})),
-	systest.Test(testRunNativeTokenManagementNotAvailableBeforeArbos41, systest.WithArbOS(params.ArbosVersion_40)),
+		systest.WithArbOSInit(params.ArbOSInit{NativeTokenSupplyManagementEnabled: true}))
+	systest.Test(testRunNativeTokenManagementNotAvailableBeforeArbos41, systest.WithArbOS(params.ArbosVersion_40))
 }
 
 func testRunArbNativeTokenManager(env *systest.Env) {

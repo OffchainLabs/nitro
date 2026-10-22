@@ -29,6 +29,7 @@ import (
 	"github.com/offchainlabs/nitro/arbos"
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
 	"github.com/offchainlabs/nitro/arbutil"
+	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
 // newEnv seeds the runtime Env for a node build.
@@ -625,7 +626,7 @@ func (e *Env) reportFatal(err error) {
 		log.Printf("systest: %q: fatal error from consensus node after its teardown was abandoned: %v", e.Spec.Name, err)
 		return
 	}
-	e.t.Errorf("fatal error from consensus node: %v", err)
+	e.t.Errorf("fatal error from consensus node: %v", testhelpers.WithStaleMachineHint(err))
 	e.cancel()
 }
 

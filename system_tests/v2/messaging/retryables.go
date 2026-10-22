@@ -31,21 +31,21 @@ import (
 	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
-var retryableTests = []systest.Scenario{
-	systest.Test(testRunRetryableNoExist),
-	systest.Test(testRunGetLifetime),
-	systest.Test(testRunEstimateRetryableTicketWithNoFundsAndZeroGasPrice, systest.WithPostHook(checkBlocksByNumber)),
-	systest.Test(testRunSubmitRetryableImmediateSuccess, withSetup()...),
-	systest.Test(testRunSubmitRetryableProcessResultGasUsed, withSetup()...),
+func init() {
+	systest.Test(testRunRetryableNoExist)
+	systest.Test(testRunGetLifetime)
+	systest.Test(testRunEstimateRetryableTicketWithNoFundsAndZeroGasPrice, systest.WithPostHook(checkBlocksByNumber))
+	systest.Test(testRunSubmitRetryableImmediateSuccess, withSetup()...)
+	systest.Test(testRunSubmitRetryableProcessResultGasUsed, withSetup()...)
 	systest.Test(testRunSubmitRetryableEmptyEscrow, withSetup(
 		systest.MatrixArbOS(params.ArbosVersion_20, params.ArbosVersion_30),
-	)...),
-	systest.Test(testRunSubmitRetryableFailThenRetry, withSetup()...),
-	systest.Test(testRunRetryableExpiry, withSetup()...),
-	systest.Test(testRunKeepaliveAndRetryableExpiry, withSetup()...),
-	systest.Test(testRunKeepaliveAndCancelRetryable, withSetup()...),
+	)...)
+	systest.Test(testRunSubmitRetryableFailThenRetry, withSetup()...)
+	systest.Test(testRunRetryableExpiry, withSetup()...)
+	systest.Test(testRunKeepaliveAndRetryableExpiry, withSetup()...)
+	systest.Test(testRunKeepaliveAndCancelRetryable, withSetup()...)
 	// Below ArbOS 11 the burn transaction fails with "gas limit reached" and never lands.
-	systest.Test(testRunRetryableRedeemBlockGasUsage, withSetup(systest.MinArbOS(params.ArbosVersion_11))...),
+	systest.Test(testRunRetryableRedeemBlockGasUsage, withSetup(systest.MinArbOS(params.ArbosVersion_11))...)
 }
 
 const noTicketErr = "execution reverted: error NoTicketWithID(): NoTicketWithID()"
