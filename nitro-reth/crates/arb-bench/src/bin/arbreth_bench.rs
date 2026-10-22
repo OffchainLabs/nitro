@@ -2,12 +2,12 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! arbreth-bench CLI.
 
-use std::path::PathBuf;
+use std::{num::NonZeroUsize, path::PathBuf};
 
 use arb_bench::{
     capture::synthetic::generate,
     corpus::manifest::{Manifest, MessageSource},
-    metrics::RunResult,
+    metrics::{RunResult, definitions::MetricDefinitions},
     report::{
         self,
         compare::{ComparisonReport, Verdict, compare},
@@ -16,6 +16,7 @@ use arb_bench::{
     runner::{
         BenchRunner, RunnerConfig, Workload,
         abba::{AbbaConfig, AbbaResult, run_abba},
+        bench::{BenchConfig, run_bench},
         in_process::InProcessRunner,
         subprocess::{SubprocessConfig, SubprocessRunner},
     },
@@ -48,6 +49,8 @@ enum Commands {
     Compare(CompareCommand),
     /// Run a manifest under the standard runner, suitable for `cargo flamegraph`.
     Profile(ProfileCommand),
+    /// Run a manifest K times, each on a fresh `arb-reth`, and record the node's metrics.
+    Bench(BenchCommand),
 }
 
 #[derive(Parser, Debug)]
@@ -146,6 +149,23 @@ struct ProfileCommand {
     block_count_override: Option<usize>,
 }
 
+#[derive(Parser, Debug)]
+struct BenchCommand {
+    /// Manifest path.
+    manifest: PathBuf,
+    /// Metric definitions.
+    #[arg(long, default_value = "bench/metrics/synthetic.json")]
+    metrics: PathBuf,
+    #[arg(short = 'k', long, default_value_t = NonZeroUsize::MIN)]
+    repetitions: NonZeroUsize,
+    #[arg(long, default_value = "target/release/arb-reth")]
+    arbreth_binary: PathBuf,
+    #[arg(long, default_value = "genesis/arbitrum-sepolia.json")]
+    genesis: PathBuf,
+    #[arg(long, default_value = "report_bench_synthetic.json")]
+    out: PathBuf,
+}
+
 #[derive(Copy, Clone, Debug, ValueEnum)]
 enum Preset {
     /// PR-gate slice: 6 categories × short × default.
@@ -195,6 +215,7 @@ fn main() -> eyre::Result<()> {
         Commands::Abba(c) => abba_cmd(c),
         Commands::Compare(c) => compare_cmd(c),
         Commands::Profile(c) => profile_cmd(c),
+        Commands::Bench(c) => bench_cmd(c),
     }
 }
 
@@ -411,6 +432,23 @@ fn profile_cmd(cmd: ProfileCommand) -> eyre::Result<()> {
     let mut runner = InProcessRunner::new(RunnerConfig::default());
     let result = runner.run(workload)?;
     println!("{}", markdown::render_run_summary(&result));
+    Ok(())
+}
+
+fn bench_cmd(cmd: BenchCommand) -> eyre::Result<()> {
+    let manifest = Manifest::from_path(&cmd.manifest)?;
+    let definitions = MetricDefinitions::from_path(&cmd.metrics)?;
+    let workload = build_workload(&manifest)?;
+    let work_dir = tempfile::tempdir()?;
+    let config = BenchConfig {
+        repetitions: cmd.repetitions,
+        arbreth_binary: cmd.arbreth_binary,
+        genesis: cmd.genesis,
+        work_dir: work_dir.path().to_path_buf(),
+    };
+    let result = run_bench(&config, &definitions, &workload)?;
+    report::json::write_bench_result(&result, &cmd.out)?;
+    println!("{}", cmd.out.display());
     Ok(())
 }
 

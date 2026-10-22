@@ -21,8 +21,7 @@ func testRunBatchPosterLargeTx(env *systest.Env) {
 	faucetAddr := env.L2.Info.GetAddress("Faucet")
 	gas := env.L2.Info.TransferGas + 20000*uint64(len(data))
 	tx := env.L2.Info.PrepareTxTo("Faucet", &faucetAddr, gas, common.Big0, data)
-	env.L2.SendTx(tx)
-	receiptA := env.L2.EnsureTxSucceeded(tx)
-	receiptB := env.Follower().EnsureTxSucceeded(tx)
+	receiptA := env.L2.Send(tx)
+	receiptB := env.Follower().Succeeds(tx, nil)
 	env.Equal(receiptA.BlockHash, receiptB.BlockHash, "follower receipt block hash")
 }

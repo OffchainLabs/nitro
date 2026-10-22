@@ -61,8 +61,7 @@ func testRunArbOS70Rules(env *systest.Env) {
 	data := make([]byte, 4000)
 	gas := env.L2.EstimateGas(ethereum.CallMsg{From: owner, To: &user, Data: data})
 	tx := env.L2.Info.PrepareTxTo("Owner", &user, gas+gas/5, nil, data)
-	env.L2.SendTx(tx)
-	receipt = env.L2.EnsureTxSucceeded(tx)
+	receipt = env.L2.Send(tx)
 	env.Equal(params.TxGas+params.TxDataZeroGas*uint64(len(data)), receipt.GasUsed-receipt.GasUsedForL1, "calldata L2 gas")
 
 	// EIP-7843 and EIP-7928 are off: headers carry neither field.
@@ -97,13 +96,11 @@ func testRunArbOS70DepositHasNoTransferLog(env *systest.Env) {
 	txOpts.Value = big.NewInt(13)
 	oldBalance := env.L2.BalanceAt(txOpts.From)
 
-	l1tx, err := env.L1.DelayedInbox().DepositEth439370b1(&txOpts)
-	env.Require(err, "DepositEth")
-	l1Receipt := env.L1.EnsureTxSucceeded(l1tx)
+	l1Receipt := env.L1.Succeeds(env.L1.DelayedInbox().DepositEth439370b1(&txOpts))
 
 	env.L1.WaitForDelayBlocks()
 	l2tx := env.LookupL2Tx(l1Receipt)
-	receipt := env.L2.EnsureTxSucceeded(l2tx)
+	receipt := env.L2.Succeeds(l2tx, nil)
 
 	// The bridge aliases the sender while the EOA recipient stays un-aliased,
 	// so this deposit moves value between two different accounts.
@@ -210,9 +207,7 @@ func upgradeArbOS(env *systest.Env, version uint64) {
 	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)
 	env.Require(err)
 	auth := env.L2.TransactOpts("Owner")
-	tx, err := arbOwner.ScheduleArbOSUpgrade(&auth, version, 0)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.ScheduleArbOSUpgrade(&auth, version, 0))
 	env.L2.TransferBalance("Owner", "Owner", common.Big1)
 
 	arbSys, err := precompilesgen.NewArbSys(types.ArbSysAddress, env.L2.Client)

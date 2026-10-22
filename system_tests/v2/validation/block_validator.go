@@ -44,8 +44,7 @@ func testRunBlockValidatorSimple(env *systest.Env) {
 			Data:  contractCode,
 		})
 		tx := env.L2.Info.PrepareTxTo("Owner", nil, gas, common.Big0, contractCode)
-		env.L2.SendTx(tx)
-		env.L2.EnsureTxSucceeded(tx)
+		env.L2.Send(tx)
 	}
 
 	env.L2.Info.GenerateAccount("User2")
@@ -59,7 +58,7 @@ func testRunStakingValidation(env *systest.Env) {
 		env.L2.Info.PrepareTx("Owner", "User2", env.L2.Info.TransferGas, big.NewInt(1e12), nil),
 		env.L2.Info.PrepareTx("Owner", "User2", env.L2.Info.TransferGas, big.NewInt(1e12), nil),
 	}
-	env.L2.SendWaitTestTransactions(txs)
+	env.L2.SendAll(txs)
 
 	env.WaitForFollowersSync()
 	bal := env.Follower().BalanceAt(env.L2.Info.GetAddress("User2"))

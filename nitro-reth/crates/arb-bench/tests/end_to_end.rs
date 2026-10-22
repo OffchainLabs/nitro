@@ -5,6 +5,7 @@ use std::path::Path;
 use arb_bench::{
     capture::synthetic::generate,
     corpus::manifest::Manifest,
+    metrics::definitions::MetricDefinitions,
     report::{self, compare::Verdict},
     runner::{
         BenchRunner, RunnerConfig,
@@ -29,6 +30,13 @@ fn manifests_in_repo_are_well_formed() {
         m.validate()
             .unwrap_or_else(|e| panic!("manifest {} invalid: {e}", path.display()));
     }
+}
+
+#[test]
+fn metric_definitions_in_repo_are_well_formed() {
+    let path = Path::new("../../bench/metrics/synthetic.json");
+    let definitions = MetricDefinitions::from_path(path).expect("parse");
+    assert!(!definitions.metrics.is_empty());
 }
 
 #[test]
