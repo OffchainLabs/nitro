@@ -27,8 +27,10 @@ use arb_node::{
 };
 use clap::Parser;
 use commands::{ClassicImportCommand, UnwindCommand};
+use eyre::eyre;
 use reth::{
     CliRunner,
+    args::DefaultEngineValues,
     cli::{Cli, Commands},
 };
 use reth_chainspec::EthChainSpec;
@@ -38,6 +40,8 @@ use reth_tracing::{RethTracer, Tracer};
 use tracing::{info, warn};
 
 const NODE_GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+const DEFAULT_STORAGE_PROOF_WORKERS: usize = 4;
+const DEFAULT_ACCOUNT_PROOF_WORKERS: usize = 4;
 
 fn main() {
     reth_cli_util::sigsegv_handler::install();
@@ -66,6 +70,11 @@ fn run() -> eyre::Result<()> {
         return run_offline(sub);
     }
 
+    DefaultEngineValues::default()
+        .with_storage_worker_count(Some(DEFAULT_STORAGE_PROOF_WORKERS))
+        .with_account_worker_count(Some(DEFAULT_ACCOUNT_PROOF_WORKERS))
+        .try_init()
+        .map_err(|_| eyre!("engine defaults already initialized"))?;
     let mut cli = Cli::<ArbChainSpecParser, RollupArgs>::parse();
     let (runner, resolution) = if let Commands::Node(command) = &mut cli.command {
         let runner =

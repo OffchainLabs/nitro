@@ -1111,8 +1111,14 @@ dependencies = [
 name = "arb-chainspec"
 version = "0.1.5"
 dependencies = [
+ "alloy-genesis",
+ "alloy-primitives",
  "reth-chainspec",
  "revm",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "tracing",
 ]
 
 [[package]]
@@ -1124,6 +1130,7 @@ dependencies = [
  "arb-storage",
  "arbos",
  "parking_lot",
+ "revm",
 ]
 
 [[package]]
@@ -1150,6 +1157,7 @@ dependencies = [
  "alloy-consensus",
  "alloy-eips 2.0.4",
  "alloy-evm",
+ "alloy-genesis",
  "alloy-primitives",
  "alloy-rlp",
  "alloy-rpc-types-engine",
@@ -1173,6 +1181,7 @@ dependencies = [
  "revm-database",
  "revm-state",
  "rustc-hash",
+ "serde_json",
  "thiserror 2.0.18",
  "tracing",
 ]
@@ -6339,6 +6348,28 @@ dependencies = [
  "brotli 0.1.0",
  "mel-chain-storage",
  "thiserror 2.0.18",
+]
+
+[[package]]
+name = "mel-provider"
+version = "0.1.5"
+dependencies = [
+ "alloy-primitives",
+ "alloy-provider",
+ "alloy-rpc-types-eth",
+ "arb-chain-state",
+ "async-trait",
+ "clap",
+ "eyre",
+ "jsonrpsee",
+ "mel-chain-storage",
+ "mel-recording",
+ "serde",
+ "serde_json",
+ "serde_with",
+ "tokio",
+ "tracing",
+ "tracing-subscriber 0.3.23",
 ]
 
 [[package]]

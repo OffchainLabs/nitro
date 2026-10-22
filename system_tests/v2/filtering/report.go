@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/arbitrum/filter"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -23,6 +24,7 @@ import (
 	"github.com/offchainlabs/nitro/cmd/genericconf"
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/execution/gethexec/addressfilter"
+	"github.com/offchainlabs/nitro/solgen/go/localgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 	"github.com/offchainlabs/nitro/util/sqsclient"
 )
@@ -45,6 +47,32 @@ var filteringReport = systest.NewPreBuild(func(s *systest.PreBuildEnv) *forwarde
 
 var reportTests = []systest.Scenario{
 	systest.Test(testRunAddressFilterTopLevelDeployment, systest.WithAddressFilter(), systest.WithPreBuild(filteringReport)),
+	systest.Test(testRunAddressFilterCall, systest.WithAddressFilter(), systest.WithPreBuild(filteringReport)),
+}
+
+func testRunAddressFilterCall(env *systest.Env) {
+	endpoint := filteringReport.Get(env)
+
+	auth := env.L2.TransactOpts("Owner")
+	_, caller := deployAddressFilterTest(env, &auth)
+	targetAddr, _ := deployAddressFilterTest(env, &auth)
+
+	env.L2.SetFilteredAddresses(targetAddr)
+
+	unsent := env.L2.TransactOpts("Owner")
+	unsent.NoSend = true
+	tx, err := caller.CallTarget(&unsent, targetAddr)
+	env.Require(err)
+	requireFilteredError(env, env.L2.Client.SendTransaction(env.Ctx, tx), "a CALL to a filtered address")
+
+	report := nextReport(env, endpoint)
+	checkCommonReportFields(env, report, tx)
+	requireDirectFilteredAddress(env, report, targetAddr, filter.ReasonCallTarget)
+
+	cleanTargetAddr, _ := deployAddressFilterTest(env, &auth)
+	env.L2.Succeeds(caller.CallTarget(&auth, cleanTargetAddr))
+
+	env.Require(endpoint.NoReport(env.Ctx, 500*time.Millisecond))
 }
 
 func testRunAddressFilterTopLevelDeployment(env *systest.Env) {
@@ -68,17 +96,32 @@ func testRunAddressFilterTopLevelDeployment(env *systest.Env) {
 	err = env.L2.Client.SendTransaction(env.Ctx, tx)
 	requireFilteredError(env, err, "a top-level deployment to a filtered address")
 
+	report := nextReport(env, endpoint)
+	checkCommonReportFields(env, report, tx)
+	requireDirectFilteredAddress(env, report, createAddr, filter.ReasonCreate)
+}
+
+func deployAddressFilterTest(env *systest.Env, auth *bind.TransactOpts) (common.Address, *localgen.AddressFilterTest) {
+	addr, tx, contract, err := localgen.DeployAddressFilterTest(auth, env.L2.Client)
+	env.L2.Succeeds(tx, err)
+	return addr, contract
+}
+
+func nextReport(env *systest.Env, endpoint *forwarder.MockExternalEndpoint) *addressfilter.FilteredTxReport {
 	ctx, cancel := context.WithTimeout(env.Ctx, 30*time.Second)
 	defer cancel()
 	report, err := endpoint.NextReportContext(ctx)
 	env.Require(err)
-	checkCommonReportFields(env, report, tx)
+	return report
+}
+
+func requireDirectFilteredAddress(env *systest.Env, report *addressfilter.FilteredTxReport, addr common.Address, reason filter.FilterReasonType) {
 	env.True(!report.IsDelayed, "report should not be marked as delayed")
 	i := slices.IndexFunc(report.FilteredAddresses, func(fa filter.FilteredAddressRecord) bool {
-		return fa.Address == createAddr && fa.FilterReason.Reason == filter.ReasonCreate
+		return fa.Address == addr && fa.FilterReason.Reason == reason
 	})
-	env.True(i >= 0, "report should contain filtered address %s with reason %s, got %+v", createAddr.Hex(), filter.ReasonCreate, report.FilteredAddresses)
-	env.True(report.FilteredAddresses[i].FilterReason.EventRuleMatch == nil, "expected nil EventRuleMatch for direct address filter via top-level deployment")
+	env.True(i >= 0, "report should contain filtered address %s with reason %s, got %+v", addr.Hex(), reason, report.FilteredAddresses)
+	env.True(report.FilteredAddresses[i].FilterReason.EventRuleMatch == nil, "expected nil EventRuleMatch for direct address filter with reason %s", reason)
 }
 
 // checkCommonReportFields checks the fields every filtered-tx report has against
