@@ -14,7 +14,9 @@ if [ "$repo" = "OffchainLabs/nitro-private" ]; then
 fi
 
 mkdir "$module_root"
-ln -sfT "$module_root" latest
+# rm stops the script on a real latest directory, where ln -sfn would put the link inside it.
+rm -f latest
+ln -s "$module_root" latest
 cd "$module_root"
 echo "$module_root" > module-root.txt
 
