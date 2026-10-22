@@ -35,6 +35,10 @@ fn rlp_encode(payload: &[u8]) -> Vec<u8> {
     out
 }
 
+fn parse(kind: u8, data: &[u8]) -> ParsedL2Message {
+    parse_transactions_from_parts(kind, Address::ZERO, data, None, None)
+}
+
 fn build_batch_with_inner(inner_segments: Vec<Vec<u8>>) -> Vec<u8> {
     let mut payload = vec![KIND_L2_MESSAGE_BATCH_INNER];
     for seg in inner_segments {
@@ -48,7 +52,7 @@ fn build_batch_with_inner(inner_segments: Vec<Vec<u8>>) -> Vec<u8> {
 fn batch_at_depth_zero_accepts_inner_kind() {
     let inner_kind_payload = vec![6u8];
     let batch = build_batch_with_inner(vec![inner_kind_payload]);
-    let result = parse_transactions_from_parts(KIND_L2_MESSAGE, Address::ZERO, &batch, None, None);
+    let result = parse(KIND_L2_MESSAGE, &batch);
     assert_eq!(
         result,
         ParsedL2Message::Transactions(vec![]),
@@ -60,7 +64,7 @@ fn batch_at_depth_zero_accepts_inner_kind() {
 /// empty, the read fails and Nitro returns an error.
 #[test]
 fn empty_l2_message_returns_err_like_nitro() {
-    let res = parse_transactions_from_parts(KIND_L2_MESSAGE, Address::ZERO, &[], None, None);
+    let res = parse(KIND_L2_MESSAGE, &[]);
     assert_eq!(
         res,
         ParsedL2Message::EmptyBlock("L2 message is empty (missing kind byte)".into())
@@ -74,13 +78,7 @@ fn eth_deposit_without_request_id_returns_err() {
     let mut data = Vec::new();
     data.extend_from_slice(&[0u8; 20]);
     data.extend_from_slice(&[0u8; 32]);
-    let res = parse_transactions_from_parts(
-        L1_MESSAGE_TYPE_ETH_DEPOSIT,
-        Address::ZERO,
-        &data,
-        None,
-        None,
-    );
+    let res = parse(L1_MESSAGE_TYPE_ETH_DEPOSIT, &data);
     assert_eq!(
         res,
         ParsedL2Message::NoBlock(NoBlockReason::MissingRequestId {
@@ -97,13 +95,7 @@ fn submit_retryable_without_request_id_returns_err() {
         data.extend_from_slice(&[0u8; 32]);
     }
     data.extend_from_slice(&[0u8; 32]);
-    let res = parse_transactions_from_parts(
-        L1_MESSAGE_TYPE_SUBMIT_RETRYABLE,
-        Address::ZERO,
-        &data,
-        None,
-        None,
-    );
+    let res = parse(L1_MESSAGE_TYPE_SUBMIT_RETRYABLE, &data);
     assert_eq!(
         res,
         ParsedL2Message::NoBlock(NoBlockReason::MissingRequestId {
@@ -117,13 +109,7 @@ fn submit_retryable_without_request_id_returns_err() {
 fn l2_funded_by_l1_without_request_id_returns_err() {
     let mut data = vec![0u8];
     data.extend_from_slice(&[0u8; 32 * 5]);
-    let res = parse_transactions_from_parts(
-        L1_MESSAGE_TYPE_L2_FUNDED_BY_L1,
-        Address::ZERO,
-        &data,
-        None,
-        None,
-    );
+    let res = parse(L1_MESSAGE_TYPE_L2_FUNDED_BY_L1, &data);
     assert_eq!(
         res,
         ParsedL2Message::NoBlock(NoBlockReason::MissingRequestId {

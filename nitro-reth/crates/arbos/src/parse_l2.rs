@@ -5,6 +5,7 @@ use std::{
     io::{self, Cursor, Read},
 };
 
+use ParsedL2Message::{EmptyBlock, NoBlock, Transactions};
 use alloy_eips::eip2718::{Decodable2718, Typed2718};
 use alloy_primitives::{Address, B256, Bytes, U256, keccak256};
 use arb_primitives::{
@@ -22,7 +23,6 @@ use crate::types::{
         hash_from_reader, uint64_from_reader, uint256_from_reader,
     },
 };
-use ParsedL2Message::{EmptyBlock, NoBlock, Transactions};
 
 /// L2 message kind constants.
 pub const L2_MESSAGE_KIND_UNSIGNED_USER_TX: u8 = 0;
@@ -57,19 +57,17 @@ pub enum NoBlockReason {
 impl fmt::Display for NoBlockReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::MissingRequestId {
+                kind: L1_MESSAGE_TYPE_L2_FUNDED_BY_L1,
+            } => f.write_str("cannot issue L2 funded by L1 tx without L1 request id"),
+            Self::MissingRequestId {
+                kind: L1_MESSAGE_TYPE_SUBMIT_RETRYABLE,
+            } => f.write_str("cannot issue submit retryable tx without L1 request id"),
+            Self::MissingRequestId {
+                kind: L1_MESSAGE_TYPE_ETH_DEPOSIT,
+            } => f.write_str("cannot issue deposit tx without L1 request id"),
             Self::MissingRequestId { kind } => {
-                let what = match *kind {
-                    L1_MESSAGE_TYPE_L2_FUNDED_BY_L1 => "L2 funded by L1 tx",
-                    L1_MESSAGE_TYPE_SUBMIT_RETRYABLE => "submit retryable tx",
-                    L1_MESSAGE_TYPE_ETH_DEPOSIT => "deposit tx",
-                    other => {
-                        return write!(
-                            f,
-                            "cannot issue message kind {other} without L1 request id"
-                        );
-                    }
-                };
-                write!(f, "cannot issue {what} without L1 request id")
+                write!(f, "cannot issue message kind {kind} without L1 request id")
             }
             Self::MalformedBatchPostingReport(reason) => f.write_str(reason),
         }
@@ -729,7 +727,7 @@ mod tests {
                 LEADING_ZERO_TIP_TRANSACTION,
                 ARB_ONE_OVERSIZED_TIP_TRANSACTION
             ])),
-            ParsedL2Message::EmptyBlock("failed to decode signed transaction".into())
+            EmptyBlock("failed to decode signed transaction".into())
         );
     }
 }
