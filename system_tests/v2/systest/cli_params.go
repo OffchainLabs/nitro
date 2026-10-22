@@ -196,7 +196,7 @@ func printDryRun(items []scheduledTest) {
 }
 
 // nodesColumn lists the nodes a run builds, declared or implied, such as
-// "l1 seq(validates) follower(stakes)".
+// "l1 seq(validates) follower(validates,stakes) l3".
 func nodesColumn(it scheduledTest) string {
 	var nodes []string
 	if it.Spec.parentChain {
@@ -209,12 +209,9 @@ func nodesColumn(it scheduledTest) string {
 	nodes = append(nodes, "seq"+roleSuffix(seqRoles))
 	for _, fp := range followersFor(it.Spec, it.overrides.Followers) {
 		var roles []string
-		switch {
-		case it.Spec.FollowerExec != "":
+		if fp.external {
 			roles = append(roles, "external")
-		case it.Spec.Topology == TopologyStakingValidation:
-			roles = append(roles, "stakes")
-		default:
+		} else {
 			if fp.spec.validates {
 				roles = append(roles, "validates")
 			}
@@ -224,8 +221,17 @@ func nodesColumn(it scheduledTest) string {
 			if fp.spec.execClientOnly {
 				roles = append(roles, "exec-client-only")
 			}
+			if fp.stakes {
+				roles = append(roles, "stakes")
+			}
 		}
 		nodes = append(nodes, "follower"+roleSuffix(roles))
+	}
+	if it.Spec.L3 {
+		nodes = append(nodes, "l3")
+		for range it.overrides.L3Followers {
+			nodes = append(nodes, "l3-follower")
+		}
 	}
 	return strings.Join(nodes, " ")
 }

@@ -6,7 +6,6 @@ package systest
 import (
 	"bytes"
 	"context"
-	"slices"
 	"testing"
 
 	"github.com/johannesboyne/gofakes3"
@@ -21,12 +20,11 @@ import (
 
 func TestAddressFilterReachesOnlyItsNode(t *testing.T) {
 	e := newEnv(t, context.Background(), Spec{})
-	noRoles := func(*NodeConfig) {}
-	plain, plainFilter := configureNode(t, e, Spec{}, overrides{}, nodeSpec{}, arbnode.ConfigDefaultL2Test(), noRoles, noRoles)
+	plain, plainFilter := configureSequencer(t, e, Spec{}, overrides{}, arbnode.ConfigDefaultL2Test())
 	if plainFilter != nil || plain.Exec.TransactionFiltering.Enable {
 		t.Fatal("a node without AddressFilter got a filter")
 	}
-	filtering, filter := configureNode(t, e, Spec{}, overrides{}, nodeSpec{addressFilter: true}, arbnode.ConfigDefaultL2Test(), noRoles, noRoles)
+	filtering, filter := configureSequencer(t, e, Spec{}, overrides{Sequencer: nodeSpec{addressFilter: true}}, arbnode.ConfigDefaultL2Test())
 	if filter == nil || !filtering.Exec.TransactionFiltering.Enable {
 		t.Fatal("a node with AddressFilter got no filter")
 	}
@@ -34,17 +32,9 @@ func TestAddressFilterReachesOnlyItsNode(t *testing.T) {
 
 func TestNewAddressFilter(t *testing.T) {
 	execCfg := defaultExecConfig(t, containers.None[StateScheme]())
-	backend, check := newAddressFilter(t, execCfg)
+	backend := newAddressFilter(t, execCfg)
 	if backend == nil {
 		t.Fatal("AddressFilter: want a backend, got nil")
-	}
-	if err := check(execCfg); err != nil {
-		t.Fatalf("check on the untouched config: %v", err)
-	}
-	hooked := *execCfg
-	hooked.TransactionFiltering.AddressFilter.Files = append(slices.Clone(hooked.TransactionFiltering.AddressFilter.Files), addressfilter.FileConfig{})
-	if check(&hooked) == nil {
-		t.Error("check passed after a hook added an AddressFilter.Files entry")
 	}
 	filtering := execCfg.TransactionFiltering
 	if !filtering.Enable {

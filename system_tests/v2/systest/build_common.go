@@ -229,56 +229,37 @@ func chainConfigFor(spec Spec, o overrides) *params.ChainConfig {
 	return chainConfig
 }
 
-// configureNode builds one node's config: defaults on base, roles, every
-// WithNodeConfig hook, the node's own Config hooks, then afterHooks, which sees their result.
-// It returns the node's address filter, nil unless ns has the AddressFilter role.
-func configureNode(t *testing.T, e *Env, spec Spec, o overrides, ns nodeSpec, base *arbnode.Config, roles, afterHooks func(*NodeConfig)) (*NodeConfig, gofakes3.Backend) {
+// newNodeConfig returns a node's harness defaults, with base as its consensus config.
+func newNodeConfig(t *testing.T, spec Spec, base *arbnode.Config) *NodeConfig {
 	t.Helper()
-	c := &NodeConfig{Node: cloneConfig(base), Exec: defaultExecConfig(t, spec.StateScheme), Stack: stackConfigForSpec(t, spec)}
-	var addressFilter gofakes3.Backend
-	checkAddressFilter := func(*gethexec.Config) error { return nil }
-	if ns.addressFilter {
-		addressFilter, checkAddressFilter = newAddressFilter(t, c.Exec)
-	}
-	roles(c)
-	for _, f := range o.NodeConfig {
-		f(c, e)
-	}
-	for _, f := range ns.config {
-		f(c, e)
-	}
-	if err := checkAddressFilter(c.Exec); err != nil {
-		t.Fatal(err)
-	}
-	afterHooks(c)
-	return c, addressFilter
+	return &NodeConfig{Node: cloneConfig(base), Exec: defaultExecConfig(t, spec.StateScheme), Stack: stackConfigForSpec(t, spec)}
 }
 
 // configureSequencer builds env.L2's config with the roles spec gives it.
 func configureSequencer(t *testing.T, e *Env, spec Spec, o overrides, base *arbnode.Config) (*NodeConfig, gofakes3.Backend) {
 	t.Helper()
-	return configureNode(t, e, spec, o, o.Sequencer, base, func(c *NodeConfig) {
-		if spec.Validate {
-			mustEnableValidation(t, spec.validator.Unwrap(), c, spec.ChainTipRecorder, "validation requested but no wasm machines found")
-		}
-		if spec.FollowerExec != "" || (!spec.parentChain && len(o.Followers) > 0) {
-			// The external follower verifies block hashes against this feed, and
-			// a follower without a parent chain has no other source.
-			c.Node.Feed.Output = wsbroadcastserver.DefaultTestBroadcasterConfig
-			c.Node.Feed.Output.Enable = true
-			c.Node.Feed.Output.Port = "0"
-		}
-	}, func(c *NodeConfig) {
-		if spec.FollowerExec != "" && !c.Node.Feed.Output.Enable {
-			t.Fatal("systest: a config hook disabled the sequencer's feed, which the external follower verifies block hashes against")
-		}
-		if spec.Validate {
-			mustCheckValidation(t, c, spec.ChainTipRecorder)
-		}
-		if o.coordinator != nil {
-			o.coordinator.join(e, c.Node, "l2")
-		}
-	})
+	c := newNodeConfig(t, spec, base)
+	var addressFilter gofakes3.Backend
+	if o.Sequencer.addressFilter {
+		addressFilter = newAddressFilter(t, c.Exec)
+	}
+	if spec.Validate {
+		mustEnableValidation(t, spec.validator.Unwrap(), c, spec.ChainTipRecorder, "validation requested but no wasm machines found")
+	}
+	if spec.FollowerExec != "" || (!spec.parentChain && len(o.Followers) > 0) {
+		// The external follower verifies block hashes against this feed, and
+		// a follower without a parent chain has no other source.
+		c.Node.Feed.Output = wsbroadcastserver.DefaultTestBroadcasterConfig
+		c.Node.Feed.Output.Enable = true
+		c.Node.Feed.Output.Port = "0"
+	}
+	if err := applyHooks(c, e, "l2", sequencerPins(spec, o.Sequencer), o.NodeConfig, o.Sequencer.config); err != nil {
+		t.Fatal(err)
+	}
+	if o.coordinator != nil {
+		o.coordinator.join(e, c.Node, "l2")
+	}
+	return c, addressFilter
 }
 
 // applyRPCFlag connects consensus and execution over JSON-RPC when the test flag asks for it.
