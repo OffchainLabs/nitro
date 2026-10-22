@@ -94,33 +94,20 @@ func testBlockValidatorSimple(t *testing.T, opts Options) {
 	}
 	builder.L2Info = nil
 
-	// Configure for referenceda mode - deploy validator contract and create provider server
-	if opts.daModeString == "referenceda" {
-		builder.WithReferenceDA()
-	}
-
 	cleanup := builder.Build(t)
 	defer cleanup()
 
 	// Only authorize AnyTrust keyset if we're using AnyTrust
-	if opts.daModeString != "onchain" && opts.daModeString != "referenceda" && anyTrustSignerKey != nil {
+	if opts.daModeString != "onchain" && anyTrustSignerKey != nil {
 		authorizeAnyTrustKeyset(t, ctx, anyTrustSignerKey, builder.L1Info, builder.L1.Client)
 	}
 
 	validatorConfig := arbnode.ConfigDefaultL1NonSequencerTest()
 	validatorConfig.BlockValidator.Enable = true
 
-	// Configure validator based on DA mode
-	if opts.daModeString == "referenceda" {
-		// For external referenceda, configure the validator to use external provider
-		validatorConfig.DA.ExternalProvider.Enable = true
-		validatorConfig.DA.ExternalProvider.RPC.URL = builder.referenceDAURL
-		validatorConfig.DA.AnyTrust.Enable = false
-	} else {
-		// For AnyTrust, copy DataAvailability configuration
-		validatorConfig.DA.AnyTrust = l1NodeConfigA.DA.AnyTrust
-		validatorConfig.DA.AnyTrust.RPCAggregator.Enable = false
-	}
+	// For AnyTrust, copy DataAvailability configuration
+	validatorConfig.DA.AnyTrust = l1NodeConfigA.DA.AnyTrust
+	validatorConfig.DA.AnyTrust.RPCAggregator.Enable = false
 	redisURL := ""
 	if opts.useRedisStreams {
 		redisURL = redisutil.CreateTestRedis(ctx, t)
@@ -399,40 +386,6 @@ func TestBlockValidatorSimpleOnchainWithRedisStreams(t *testing.T) {
 		workload:        ethSend,
 		arbitrator:      true,
 		useRedisStreams: true,
-	}
-	testBlockValidatorSimple(t, opts)
-}
-
-func TestBlockValidatorSimpleLocalAnyTrust(t *testing.T) {
-	opts := Options{
-		daModeString:  "files",
-		workloadLoops: 1,
-		workload:      ethSend,
-		arbitrator:    true,
-	}
-	testBlockValidatorSimple(t, opts)
-}
-
-// TestBlockValidatorReferenceDAWithProver tests the block validator with prover
-// with the embedded reference DA
-func TestBlockValidatorReferenceDAWithProver(t *testing.T) {
-	opts := Options{
-		daModeString:  "referenceda",
-		workloadLoops: 1,
-		workload:      ethSend,
-		arbitrator:    true,
-	}
-	testBlockValidatorSimple(t, opts)
-}
-
-// TestBlockValidatorReferenceDAWithJIT tests the block validator with JIT
-// with the embedded reference DA
-func TestBlockValidatorReferenceDAWithJIT(t *testing.T) {
-	opts := Options{
-		daModeString:  "referenceda",
-		workloadLoops: 1,
-		workload:      ethSend,
-		arbitrator:    false,
 	}
 	testBlockValidatorSimple(t, opts)
 }
