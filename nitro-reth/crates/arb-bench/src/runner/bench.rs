@@ -71,9 +71,6 @@ pub fn run_bench(
         info!(repetition, "bench");
         // Fresh node per repetition: empty data dir, new process.
         let data_dir = config.work_dir.join(format!("repetition-{repetition}"));
-        if data_dir.exists() {
-            std::fs::remove_dir_all(&data_dir)?;
-        }
         let mut subprocess = SubprocessConfig::new(
             config.arbreth_binary.clone(),
             config.genesis.clone(),
@@ -122,10 +119,12 @@ fn sample(
 }
 
 fn reported_value(reported: &Series, key: &str) -> eyre::Result<f64> {
-    reported
+    let value = reported
         .get(key)
         .copied()
-        .ok_or_else(|| eyre!("node did not report {key}"))
+        .ok_or_else(|| eyre!("node did not report {key}"))?;
+    ensure!(value.is_finite(), "node reported {key} = {value}");
+    Ok(value)
 }
 
 fn aggregate(samples: &[Series]) -> BTreeMap<String, MetricStatistic> {
@@ -186,6 +185,13 @@ mod tests {
     #[test]
     fn sample_fails_on_missing_series() {
         let err = sample(&definitions(), &series(&[]), 1.0).unwrap_err();
+        assert!(err.to_string().contains("cpu"), "{err}");
+    }
+
+    #[test]
+    fn sample_fails_on_non_finite_value() {
+        let reported = series(&[("cpu", f64::NAN)]);
+        let err = sample(&definitions(), &reported, 1.0).unwrap_err();
         assert!(err.to_string().contains("cpu"), "{err}");
     }
 

@@ -35,9 +35,6 @@ fn manifests_in_repo_are_well_formed() {
 #[test]
 fn metric_definitions_in_repo_are_well_formed() {
     let path = Path::new("../../bench/metrics/synthetic.json");
-    if !path.exists() {
-        return;
-    }
     let definitions = MetricDefinitions::from_path(path).expect("parse");
     assert!(!definitions.metrics.is_empty());
 }

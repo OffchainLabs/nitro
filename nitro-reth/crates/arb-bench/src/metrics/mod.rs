@@ -125,6 +125,7 @@ fn percentile_f64(sorted: &[f64], p: f64) -> f64 {
 }
 
 pub(crate) fn median_f64(sorted: &[f64]) -> f64 {
+    assert!(!sorted.is_empty(), "median_f64 called with an empty slice");
     let mid = sorted.len() / 2;
     if sorted.len() % 2 == 1 {
         sorted[mid]

@@ -439,11 +439,12 @@ fn bench_cmd(cmd: BenchCommand) -> eyre::Result<()> {
     let manifest = Manifest::from_path(&cmd.manifest)?;
     let definitions = MetricDefinitions::from_path(&cmd.metrics)?;
     let workload = build_workload(&manifest)?;
+    let work_dir = tempfile::tempdir()?;
     let config = BenchConfig {
         repetitions: cmd.repetitions,
         arbreth_binary: cmd.arbreth_binary,
         genesis: cmd.genesis,
-        work_dir: std::env::temp_dir().join("arbreth-bench-bench"),
+        work_dir: work_dir.path().to_path_buf(),
     };
     let result = run_bench(&config, &definitions, &workload)?;
     report::json::write_bench_result(&result, &cmd.out)?;
