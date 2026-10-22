@@ -22,7 +22,7 @@ Never wait with a timer or a hand-rolled retry loop. Under `system_tests/v2/`, `
 
 | Condition | Use |
 |---|---|
-| Tx succeeded / reverted | `EnsureTxSucceeded`, `EnsureTxFailed` (30s, scaled by `NITRO_TEST_TIMEOUT_SCALE`) |
+| Tx succeeded / reverted | `EnsureTxSucceeded`, `EnsureTxFailed` (30s) |
 | Receipt without checks | `WaitForTx(tx, timeout)`, returns the error |
 | Tx never included | `RequireNoReceipt` |
 | L2 state | `env.WaitFor(desc, fn)` |

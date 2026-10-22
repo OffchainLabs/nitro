@@ -1971,7 +1971,7 @@ func deployOnParentChain(
 ) (*chaininfo.RollupAddresses, *arbostypes.ParsedInitMessage) {
 	// Must precede the transact opts below, which carry this ctx into bind's
 	// nonce, gas and send calls.
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(float64(deployOnParentChainTimeout)*GetTestTimeoutScale()))
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(float64(deployOnParentChainTimeout)*getTestTimeoutScale()))
 	defer cancel()
 
 	var fundingTxs []*types.Transaction
@@ -2251,7 +2251,7 @@ func pollUntilNoError(t *testing.T, ctx context.Context, timeout time.Duration, 
 // interval left as a backstop. A nil signal never fires.
 func pollUntilNotified(t *testing.T, ctx context.Context, timeout time.Duration, interval time.Duration, desc string, signal <-chan struct{}, check func() error) {
 	t.Helper()
-	timeout = time.Duration(float64(timeout) * GetTestTimeoutScale())
+	timeout = time.Duration(float64(timeout) * getTestTimeoutScale())
 	deadline := time.Now().Add(timeout)
 	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
 		deadline = ctxDeadline
@@ -2291,7 +2291,7 @@ func retryUntilFound(t *testing.T, ctx context.Context, maxRetries int, interval
 	// Scale max retries so the total wait budget (maxRetries * interval) respects
 	// NITRO_TEST_TIMEOUT_SCALE. We scale retries rather than interval so check
 	// frequency stays the same.
-	if scale := GetTestTimeoutScale(); scale != 1.0 {
+	if scale := getTestTimeoutScale(); scale != 1.0 {
 		scaled := int(float64(maxRetries) * scale)
 		if scaled > maxRetries {
 			maxRetries = scaled
@@ -2344,7 +2344,7 @@ func goroutineErrorf(t *testing.T, ctx context.Context, cancel context.CancelFun
 // headroom without every call site needing its own bump.
 func waitForFindInboxBatch(t *testing.T, node *arbnode.Node, msgIdx arbutil.MessageIndex, timeout, interval time.Duration) uint64 {
 	t.Helper()
-	timeout = time.Duration(float64(timeout) * GetTestTimeoutScale())
+	timeout = time.Duration(float64(timeout) * getTestTimeoutScale())
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		batchNum, found, err := node.GetParentChainDataSource().FindInboxBatchContainingMessage(msgIdx)

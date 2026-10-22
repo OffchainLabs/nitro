@@ -304,7 +304,7 @@ func followerExecChainSpec(t *testing.T, initMsg *arbostypes.ParsedInitMessage) 
 
 // awaitReady polls until the node answers eth_chainId, keeping the connection.
 func (p *followerExecProc) awaitReady(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, scaled(followerExecStartupTimeout))
+	ctx, cancel := context.WithTimeout(ctx, followerExecStartupTimeout)
 	defer cancel()
 	client, err := rpc.DialContext(ctx, p.httpURL)
 	if err != nil {

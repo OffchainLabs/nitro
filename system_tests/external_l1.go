@@ -36,7 +36,7 @@ func externalL1FaucetBalance() *big.Int {
 // externalL1CallCtx bounds one RPC, scaled the way pollUntil scales the
 // surrounding loop so slow hardware widens both together.
 func externalL1CallCtx(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(ctx, time.Duration(float64(externalL1CallTimeout)*GetTestTimeoutScale()))
+	return context.WithTimeout(ctx, time.Duration(float64(externalL1CallTimeout)*getTestTimeoutScale()))
 }
 
 type ExternalL1Params struct {

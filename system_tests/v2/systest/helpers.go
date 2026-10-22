@@ -17,23 +17,15 @@ import (
 	"github.com/ethereum/go-ethereum/ethclient"
 
 	"github.com/offchainlabs/nitro/arbutil"
-	arbtest "github.com/offchainlabs/nitro/system_tests"
 )
 
 // Internal tx-wait plumbing shared by the chain handles and node builders.
 
-// DefaultTxWaitTimeout is the default wait-for-receipt timeout. The harness's
-// receipt waits scale it by NITRO_TEST_TIMEOUT_SCALE.
+// DefaultTxWaitTimeout is the default wait-for-receipt timeout.
 const DefaultTxWaitTimeout = 30 * time.Second
 
 // DefaultSetupTxTimeout is the wait-for-receipt timeout used during node setup.
 const DefaultSetupTxTimeout = 10 * time.Second
-
-// scaled stretches a fixed harness bound by NITRO_TEST_TIMEOUT_SCALE. Waits
-// that end at env.Ctx skip it, because CI sets the scenario deadline per job.
-func scaled(d time.Duration) time.Duration {
-	return time.Duration(float64(d) * arbtest.GetTestTimeoutScale())
-}
 
 // ensureTxSucceededWithin polls until tx is mined, then runs v1's
 // EnsureTxSucceeded success checks.
@@ -67,7 +59,7 @@ func dialOptional(t testing.TB, url string) *ethclient.Client {
 }
 
 func waitForTxWithTimeout(ctx context.Context, client *ethclient.Client, hash common.Hash, timeout time.Duration) (*types.Receipt, error) {
-	ctx, cancel := context.WithTimeout(ctx, scaled(timeout))
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	var receipt *types.Receipt
