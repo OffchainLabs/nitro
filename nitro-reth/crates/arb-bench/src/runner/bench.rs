@@ -4,6 +4,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    num::NonZeroUsize,
     path::PathBuf,
 };
 
@@ -13,19 +14,17 @@ use tracing::{info, warn};
 
 use super::{
     RunnerConfig, Workload,
-    subprocess::{SubprocessConfig, SubprocessRunner},
+    subprocess::{METRICS_PORT, SubprocessConfig, SubprocessRunner},
 };
 use crate::metrics::{
     definitions::{MetricDefinition, MetricDefinitions},
+    median_f64,
     node_reported::Series,
-    percentile_f64,
 };
-
-const METRICS_PORT: u16 = 38552;
 
 #[derive(Debug, Clone)]
 pub struct BenchConfig {
-    pub repetitions: usize,
+    pub repetitions: NonZeroUsize,
     pub arbreth_binary: PathBuf,
     pub genesis: PathBuf,
     pub work_dir: PathBuf,
@@ -55,7 +54,7 @@ impl MetricStatistic {
     fn from_values(mut values: Vec<f64>) -> Self {
         values.sort_by(f64::total_cmp);
         Self {
-            median: percentile_f64(&values, 50.0),
+            median: median_f64(&values),
             min: values[0],
             max: values[values.len() - 1],
         }
@@ -67,8 +66,8 @@ pub fn run_bench(
     definitions: &MetricDefinitions,
     workload: &Workload,
 ) -> eyre::Result<BenchResult> {
-    let mut samples = Vec::with_capacity(config.repetitions);
-    for repetition in 0..config.repetitions {
+    let mut samples = Vec::with_capacity(config.repetitions.get());
+    for repetition in 0..config.repetitions.get() {
         info!(repetition, "bench");
         // Fresh node per repetition: empty data dir, new process.
         let data_dir = config.work_dir.join(format!("repetition-{repetition}"));
@@ -199,7 +198,7 @@ mod tests {
             series(&[("a", 2.0), ("b", 1.0)]),
         ];
         let statistic = MetricStatistic {
-            median: 3.0,
+            median: 2.5,
             min: 1.0,
             max: 4.0,
         };

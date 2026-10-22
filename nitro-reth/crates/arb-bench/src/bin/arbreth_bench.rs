@@ -440,7 +440,7 @@ fn bench_cmd(cmd: BenchCommand) -> eyre::Result<()> {
     let definitions = MetricDefinitions::from_path(&cmd.metrics)?;
     let workload = build_workload(&manifest)?;
     let config = BenchConfig {
-        repetitions: cmd.repetitions.get(),
+        repetitions: cmd.repetitions,
         arbreth_binary: cmd.arbreth_binary,
         genesis: cmd.genesis,
         work_dir: std::env::temp_dir().join("arbreth-bench-bench"),

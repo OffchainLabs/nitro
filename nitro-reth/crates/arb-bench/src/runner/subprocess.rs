@@ -38,6 +38,10 @@ const SEQUENCER_SENDER: Address =
     alloy_primitives::address!("a4b000000000000000000073657175656e636572");
 const METRICS_SUMMARY_WINDOW_SECS: u64 = 86_400;
 
+const HTTP_PORT: u16 = 38545;
+const AUTHRPC_PORT: u16 = 38551;
+pub const METRICS_PORT: u16 = 38552;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SubprocessConfig {
     pub binary: PathBuf,
@@ -68,8 +72,8 @@ impl SubprocessConfig {
             binary,
             genesis,
             data_dir,
-            http_port: 38545,
-            authrpc_port: 38551,
+            http_port: HTTP_PORT,
+            authrpc_port: AUTHRPC_PORT,
             startup_timeout: Duration::from_secs(60),
             request_timeout: Duration::from_secs(30),
             jwt_secret_path,
