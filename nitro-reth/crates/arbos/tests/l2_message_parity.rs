@@ -1,7 +1,7 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_primitives::Address;
-use arbos::parse_l2::{ParsedL2Message, parse_transactions_from_parts};
+use arbos::parse_l2::{NoBlockReason, ParsedL2Message, parse_transactions_from_parts};
 
 const KIND_L2_MESSAGE: u8 = 3;
 const KIND_L2_MESSAGE_BATCH_INNER: u8 = 3;
@@ -71,7 +71,7 @@ fn eth_deposit_without_request_id_returns_err() {
     let res = parse_transactions_from_parts(12, Address::ZERO, &data, None, None);
     assert_eq!(
         res,
-        ParsedL2Message::NoBlock("cannot issue deposit tx without L1 request id".into())
+        ParsedL2Message::NoBlock(NoBlockReason::MissingRequestId { kind: 12 })
     );
 }
 
@@ -86,7 +86,7 @@ fn submit_retryable_without_request_id_returns_err() {
     let res = parse_transactions_from_parts(9, Address::ZERO, &data, None, None);
     assert_eq!(
         res,
-        ParsedL2Message::NoBlock("cannot issue submit retryable tx without L1 request id".into())
+        ParsedL2Message::NoBlock(NoBlockReason::MissingRequestId { kind: 9 })
     );
 }
 
@@ -98,6 +98,6 @@ fn l2_funded_by_l1_without_request_id_returns_err() {
     let res = parse_transactions_from_parts(7, Address::ZERO, &data, None, None);
     assert_eq!(
         res,
-        ParsedL2Message::NoBlock("cannot issue L2 funded by L1 tx without L1 request id".into())
+        ParsedL2Message::NoBlock(NoBlockReason::MissingRequestId { kind: 7 })
     );
 }

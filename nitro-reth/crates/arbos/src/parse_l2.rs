@@ -1,6 +1,9 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-use std::io::{self, Cursor, Read};
+use std::{
+    fmt,
+    io::{self, Cursor, Read},
+};
 
 use alloy_eips::eip2718::{Decodable2718, Typed2718};
 use alloy_primitives::{Address, B256, Bytes, U256, keccak256};
@@ -32,6 +35,8 @@ pub const L2_MESSAGE_KIND_SIGNED_COMPRESSED_TX: u8 = 7;
 /// The ArbOS version at which heartbeat messages were disabled.
 pub const HEARTBEATS_DISABLED_AT: u64 = 6;
 
+use ParsedL2Message::{EmptyBlock, NoBlock, Transactions};
+
 /// What an L1 message contributes to its block.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ParsedL2Message {
@@ -39,7 +44,34 @@ pub enum ParsedL2Message {
     /// The fault that can occur on the canonical chain: the block is produced empty.
     EmptyBlock(String),
     /// A node or feed bug: no block is produced.
-    NoBlock(String),
+    NoBlock(NoBlockReason),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoBlockReason {
+    /// A delayed message of this kind arrived without an L1 request id.
+    MissingRequestId { kind: u8 },
+    /// The batch posting report body did not parse.
+    MalformedBatchPostingReport(String),
+}
+
+impl fmt::Display for NoBlockReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingRequestId { kind } => {
+                let what = match *kind {
+                    L1_MESSAGE_TYPE_L2_FUNDED_BY_L1 => "L2 funded by L1 tx",
+                    L1_MESSAGE_TYPE_SUBMIT_RETRYABLE => "submit retryable tx",
+                    L1_MESSAGE_TYPE_ETH_DEPOSIT => "deposit tx",
+                    other => {
+                        return write!(f, "cannot issue message kind {other} without L1 request id");
+                    }
+                };
+                write!(f, "cannot issue {what} without L1 request id")
+            }
+            Self::MalformedBatchPostingReport(reason) => f.write_str(reason),
+        }
+    }
 }
 
 impl ParsedL2Message {
@@ -139,8 +171,6 @@ pub fn parse_transactions_from_parts(
     request_id: Option<B256>,
     l1_base_fee: Option<U256>,
 ) -> ParsedL2Message {
-    use ParsedL2Message::{EmptyBlock, NoBlock, Transactions};
-
     if l2_msg.len() > MAX_L2_MESSAGE_SIZE {
         return EmptyBlock("message too large".into());
     }
@@ -152,20 +182,20 @@ pub fn parse_transactions_from_parts(
                 return EmptyBlock("L2FundedByL1 message has no data".into());
             }
             let Some(request_id) = request_id else {
-                return missing_request_id("L2 funded by L1 tx");
+                return NoBlock(NoBlockReason::MissingRequestId { kind });
             };
             parse_l2_funded_by_l1(l2_msg, poster, request_id)
         }
         L1_MESSAGE_TYPE_SUBMIT_RETRYABLE => {
             let Some(request_id) = request_id else {
-                return missing_request_id("submit retryable tx");
+                return NoBlock(NoBlockReason::MissingRequestId { kind });
             };
             let l1_base_fee = l1_base_fee.unwrap_or(U256::ZERO);
             parse_submit_retryable_message(l2_msg, poster, request_id, l1_base_fee)
         }
         L1_MESSAGE_TYPE_ETH_DEPOSIT => {
             let Some(request_id) = request_id else {
-                return missing_request_id("deposit tx");
+                return NoBlock(NoBlockReason::MissingRequestId { kind });
             };
             parse_eth_deposit_message(l2_msg, poster, request_id)
         }
@@ -173,7 +203,7 @@ pub fn parse_transactions_from_parts(
             let request_id = request_id.unwrap_or(B256::ZERO);
             return match parse_batch_posting_report(l2_msg, poster, request_id) {
                 Ok(transactions) => Transactions(transactions),
-                Err(err) => NoBlock(err.to_string()),
+                Err(err) => NoBlock(NoBlockReason::MalformedBatchPostingReport(err.to_string())),
             };
         }
         L1_MESSAGE_TYPE_BATCH_FOR_GAS_ESTIMATION => Err(io::Error::new(
@@ -187,10 +217,6 @@ pub fn parse_transactions_from_parts(
         Ok(transactions) => Transactions(transactions),
         Err(err) => EmptyBlock(err.to_string()),
     }
-}
-
-fn missing_request_id(what: &str) -> ParsedL2Message {
-    ParsedL2Message::NoBlock(format!("cannot issue {what} without L1 request id"))
 }
 
 /// Batch-nesting limit: `depth >= 16` → error.

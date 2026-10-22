@@ -4,7 +4,7 @@ use alloy_primitives::{Address, B256, Bytes, U256};
 use arbos::{
     parse_l2::{
         L2_MESSAGE_KIND_BATCH, L2_MESSAGE_KIND_HEARTBEAT, L2_MESSAGE_KIND_NON_MUTATING_CALL,
-        L2_MESSAGE_KIND_UNSIGNED_USER_TX, ParsedL2Message, ParsedTransaction,
+        L2_MESSAGE_KIND_UNSIGNED_USER_TX, NoBlockReason, ParsedL2Message, ParsedTransaction,
         parse_transactions_from_parts,
     },
     types::{
@@ -141,7 +141,7 @@ fn batch_for_gas_estimation_errors() {
 fn eth_deposit_without_request_id_yields_no_block() {
     assert_eq!(
         parse(12, &[0u8; 52]),
-        ParsedL2Message::NoBlock("cannot issue deposit tx without L1 request id".into())
+        ParsedL2Message::NoBlock(NoBlockReason::MissingRequestId { kind: 12 })
     );
 }
 
@@ -149,7 +149,7 @@ fn eth_deposit_without_request_id_yields_no_block() {
 fn l2_funded_by_l1_without_request_id_yields_no_block() {
     assert_eq!(
         parse(7, &[0u8; 32]),
-        ParsedL2Message::NoBlock("cannot issue L2 funded by L1 tx without L1 request id".into())
+        ParsedL2Message::NoBlock(NoBlockReason::MissingRequestId { kind: 7 })
     );
 }
 
@@ -157,16 +157,30 @@ fn l2_funded_by_l1_without_request_id_yields_no_block() {
 fn submit_retryable_without_request_id_yields_no_block() {
     assert_eq!(
         parse(9, &[0u8; 32]),
-        ParsedL2Message::NoBlock("cannot issue submit retryable tx without L1 request id".into())
+        ParsedL2Message::NoBlock(NoBlockReason::MissingRequestId { kind: 9 })
     );
 }
 
 #[test]
 fn truncated_batch_posting_report_yields_no_block() {
-    assert_eq!(
+    assert!(matches!(
         parse(L1_MESSAGE_TYPE_BATCH_POSTING_REPORT, &[0u8; 32]),
-        ParsedL2Message::NoBlock("failed to fill whole buffer".into())
-    );
+        ParsedL2Message::NoBlock(NoBlockReason::MalformedBatchPostingReport(_))
+    ));
+}
+
+#[test]
+fn missing_request_id_displays_go_message() {
+    for (kind, what) in [
+        (7, "L2 funded by L1 tx"),
+        (9, "submit retryable tx"),
+        (12, "deposit tx"),
+    ] {
+        assert_eq!(
+            NoBlockReason::MissingRequestId { kind }.to_string(),
+            format!("cannot issue {what} without L1 request id")
+        );
+    }
 }
 
 // Go's `buildBlockOnError == true`: the block is produced empty.
