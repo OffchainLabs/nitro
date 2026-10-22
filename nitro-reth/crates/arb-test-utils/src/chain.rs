@@ -17,9 +17,13 @@ use arb_chainspec::arbos_version::ARBOS_VERSION_30;
 use arb_inbox::test_utils::{delayed_message_batch, l2_message_batch};
 use arb_wavmio::{PreimageType, WavmioOracle};
 use arbos::header::compute_arbos_mixhash;
+use arbos_types::BATCH_POSTER_ADDRESS;
 use revm::database::states::bundle_state::BundleRetention;
 
-use crate::{ArbosHarness, EthDeposit, SignedTransfer, eth_deposit, signed_transfer};
+use crate::{
+    ArbosHarness, BatchPostingReport, EthDeposit, SignedTransfer, batch_posting_report,
+    eth_deposit, signed_transfer,
+};
 
 pub const CHAIN_ID: u64 = 412346;
 
@@ -46,6 +50,9 @@ pub const BATCH_POSITION: u64 = 0;
 pub const DEPOSIT_FROM: Address = Address::repeat_byte(0xdd);
 pub const DEPOSIT_RECIPIENT: Address = Address::repeat_byte(0xcc);
 pub const DEPOSIT_VALUE: U256 = U256::from_limbs([2_000_000_000_000_000_000, 0, 0, 0]);
+/// What the fixture's report says the parent chain charged for the batch.
+pub const REPORT_L1_BASE_FEE: U256 = U256::from_limbs([1_000_000_000, 0, 0, 0]);
+
 pub const DEPOSIT_REQUEST_ID: B256 =
     b256!("0x00000000000000000000000000000000000000000000000000000000000000d1");
 
@@ -54,20 +61,21 @@ pub const DEPOSIT_REQUEST_ID: B256 =
 pub enum FixtureBlock {
     Transfer(SignedTransfer),
     Deposit(EthDeposit),
+    Report(BatchPostingReport),
 }
 
 impl FixtureBlock {
     pub fn transfer(&self) -> &SignedTransfer {
         match self {
             Self::Transfer(transfer) => transfer,
-            Self::Deposit(_) => panic!("this fixture's block is a deposit, not a transfer"),
+            other => panic!("this fixture's block is a {other:?}, not a transfer"),
         }
     }
 
     pub fn deposit(&self) -> &EthDeposit {
         match self {
             Self::Deposit(deposit) => deposit,
-            Self::Transfer(_) => panic!("this fixture's block is a transfer, not a deposit"),
+            other => panic!("this fixture's block is a {other:?}, not a deposit"),
         }
     }
 
@@ -76,7 +84,14 @@ impl FixtureBlock {
     fn prefunded(&self) -> Option<(Address, U256)> {
         match self {
             Self::Transfer(transfer) => Some((transfer.sender, SENDER_BALANCE)),
-            Self::Deposit(_) => None,
+            _ => None,
+        }
+    }
+
+    pub fn report(&self) -> &BatchPostingReport {
+        match self {
+            Self::Report(report) => report,
+            other => panic!("this fixture's block is a {other:?}, not a report"),
         }
     }
 }
@@ -125,6 +140,31 @@ impl ChainFixture {
         Self::assemble(
             accounts,
             FixtureBlock::Deposit(deposit),
+            sequencer_batch,
+            delayed,
+        )
+    }
+
+    /// The same chain, but the block is one batch posting report.
+    ///
+    /// Like a deposit it comes off the delayed inbox, with one extra twist: the
+    /// report names a batch, and the guest refetches that batch from the sequencer
+    /// inbox to price it.
+    pub fn build_with_batch_posting_report(
+        accounts: impl IntoIterator<Item = (Address, U256)>,
+    ) -> Self {
+        let sequencer_batch = delayed_message_batch(PARENT_DELAYED_MESSAGES_READ + 1);
+        let report = batch_posting_report(
+            BATCH_POSTER_ADDRESS,
+            BATCH_POSITION,
+            &sequencer_batch,
+            PARENT_TIMESTAMP,
+            REPORT_L1_BASE_FEE,
+        );
+        let delayed = BTreeMap::from([(PARENT_DELAYED_MESSAGES_READ, report.message.serialize())]);
+        Self::assemble(
+            accounts,
+            FixtureBlock::Report(report),
             sequencer_batch,
             delayed,
         )
