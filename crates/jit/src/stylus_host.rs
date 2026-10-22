@@ -451,9 +451,10 @@ fn call_program<S: AsStoreMut>(
     // A trap becomes Failure, matching the recovery landing pad WAVM jumps to
     // when its cothread errors. A jit fault — an unresolved caller, a dead
     // cothread — unwinds to this same point and the status cannot tell it from
-    // a program's own trap, so the log is its only trace.
+    // a program's own trap, so the log is its only trace. Any other status is
+    // canonicalized to 0 or 1, as the prover's `program_call_main` does.
     Ok(match entry.call(&mut store.as_store_mut(), args_len) {
-        Ok(status) => status,
+        Ok(status) => u32::from(status != 0),
         Err(error) => {
             eprintln!("JIT: program {module} trapped: {error}");
             UserOutcomeKind::Failure as u32
