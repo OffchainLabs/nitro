@@ -200,7 +200,7 @@ func TestStakingNodesTakeAccountsInNodeOrder(t *testing.T) {
 	for _, fp := range followersFor(it.overrides) {
 		account := ""
 		if fp.spec.stakes {
-			account = stakerAccount(fp.staker)
+			account = stakerAccount(fp.stakerIndex)
 		}
 		got = append(got, account)
 	}
