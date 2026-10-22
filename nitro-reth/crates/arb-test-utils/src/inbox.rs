@@ -128,11 +128,15 @@ pub fn batch_posting_report(
     body.extend_from_slice(&U256::from(batch_number).to_be_bytes::<32>());
     body.extend_from_slice(&l1_base_fee.to_be_bytes::<32>());
 
-    let mut message = L1IncomingMessage::default();
-    message.header.kind = L1_MESSAGE_TYPE_BATCH_POSTING_REPORT;
-    message.header.poster = poster;
-    message.header.request_id = Some(B256::ZERO);
-    message.l2_msg = body.into();
+    let message = L1IncomingMessage {
+        header: L1IncomingMessageHeader {
+            kind: L1_MESSAGE_TYPE_BATCH_POSTING_REPORT,
+            poster,
+            ..Default::default()
+        },
+        l2_msg: body.into(),
+        ..Default::default()
+    };
 
     BatchPostingReport {
         poster,

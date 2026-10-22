@@ -50,11 +50,11 @@ pub const BATCH_POSITION: u64 = 0;
 pub const DEPOSIT_FROM: Address = Address::repeat_byte(0xdd);
 pub const DEPOSIT_RECIPIENT: Address = Address::repeat_byte(0xcc);
 pub const DEPOSIT_VALUE: U256 = U256::from_limbs([2_000_000_000_000_000_000, 0, 0, 0]);
-/// What the fixture's report says the parent chain charged for the batch.
-pub const REPORT_L1_BASE_FEE: U256 = U256::from_limbs([1_000_000_000, 0, 0, 0]);
-
 pub const DEPOSIT_REQUEST_ID: B256 =
     b256!("0x00000000000000000000000000000000000000000000000000000000000000d1");
+
+/// What the fixture's report says the parent chain charged for the batch.
+pub const REPORT_L1_BASE_FEE: U256 = U256::from_limbs([1_000_000_000, 0, 0, 0]);
 
 /// The one transaction a [`ChainFixture`]'s block carries.
 #[derive(Debug, Clone)]
@@ -79,19 +79,20 @@ impl FixtureBlock {
         }
     }
 
-    /// The accounts this block needs funded before it can run. A deposit needs
-    /// none — it mints, and its sender lives on the parent chain.
-    fn prefunded(&self) -> Option<(Address, U256)> {
-        match self {
-            Self::Transfer(transfer) => Some((transfer.sender, SENDER_BALANCE)),
-            _ => None,
-        }
-    }
-
     pub fn report(&self) -> &BatchPostingReport {
         match self {
             Self::Report(report) => report,
             other => panic!("this fixture's block is a {other:?}, not a report"),
+        }
+    }
+
+    /// The accounts this block needs funded before it can run. Only a transfer
+    /// does: a deposit mints, its sender lives on the parent chain, and a report
+    /// only moves pricing state.
+    fn prefunded(&self) -> Option<(Address, U256)> {
+        match self {
+            Self::Transfer(transfer) => Some((transfer.sender, SENDER_BALANCE)),
+            _ => None,
         }
     }
 }

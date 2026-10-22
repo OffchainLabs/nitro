@@ -22,7 +22,7 @@ use arbos::{
         ArbHeaderInfo, BlockDerivation, ExecutionOutcome, SlotReader, block_send_root,
         derive_arb_header_info, finalize_header, slot_over_bundle,
     },
-    internal_tx::{self, build_batch_posting_report_tx, create_internal_tx},
+    internal_tx::{build_batch_posting_report_tx, create_internal_tx, encode_start_block},
     parse_l2::{ParsedTransaction, parse_incoming_transactions, parsed_tx_to_signed},
     types::MessageWithMetadata,
 };
@@ -120,7 +120,7 @@ pub fn execute_block<R: PreimageResolver + Debug>(
     let mut transactions = Vec::with_capacity(parsed.len() + 1);
     let start_block = create_internal_tx(
         chain_id,
-        &internal_tx::encode_start_block(
+        &encode_start_block(
             message.message.header.l1_base_fee.unwrap_or(U256::ZERO),
             message.message.header.block_number,
             derived.number,
@@ -145,8 +145,8 @@ pub fn execute_block<R: PreimageResolver + Debug>(
                 &message.message,
             )
             .expect("the report must carry the gas data its block was priced with"),
-            converted => parsed_tx_to_signed(converted, chain_id)
-                .unwrap_or_else(|| panic!("{converted:?} is built by the producer, not converted")),
+            other => parsed_tx_to_signed(other, chain_id)
+                .unwrap_or_else(|| panic!("{other:?} is built by the producer, not converted")),
         };
         execute_and_commit_tx(&mut executor, &signed, "message transaction")
             .expect("the message's transactions must execute");
@@ -267,71 +267,22 @@ mod tests {
             .map(|info| info.balance)
     }
 
+    /// Which ArbOS state slots the block wrote.
+    fn arbos_slots_written(executed: &ExecutedBlock) -> BTreeSet<U256> {
+        executed
+            .bundle
+            .state
+            .get(&ARBOS_STATE_ADDRESS)
+            .map(|account| account.storage.keys().copied().collect())
+            .unwrap_or_default()
+    }
+
     /// Every transaction in the block, StartBlock included, has a receipt and succeeded.
     fn assert_all_succeeded(executed: &ExecutedBlock) {
         assert_eq!(executed.receipts.len(), executed.transactions.len());
         for (i, receipt) in executed.receipts.iter().enumerate() {
             assert!(receipt.status(), "transaction {i} reverted");
         }
-    }
-
-    #[test]
-    fn the_report_block_holds_the_report_and_it_succeeds() {
-        let (_, executed, _) = execute_report_block();
-
-        assert_eq!(
-            executed.transactions.len(),
-            2,
-            "StartBlock, then the report"
-        );
-        assert_all_succeeded(&executed);
-
-        // A report is assembled into an internal call, not converted from the
-        // message, so check it is the call ArbOS expects rather than just a tx.
-        let ArbTypedTransaction::Internal(tx) = executed.transactions[1].inner() else {
-            panic!(
-                "expected an internal tx, got {:?}",
-                executed.transactions[1].inner()
-            );
-        };
-        assert_eq!(
-            tx.data[..4],
-            INTERNAL_TX_BATCH_POSTING_REPORT_METHOD_ID,
-            "the report must be the v1 batchPostingReport call"
-        );
-        assert_eq!(
-            tx.data.len(),
-            4 + 32 * 5,
-            "the fixture bootstraps ArbOS 30, which takes the five-argument v1 form"
-        );
-    }
-
-    #[test]
-    fn the_report_writes_pricing_state_no_ordinary_block_touches() {
-        let (_, report_block, _) = execute_report_block();
-        let (_, transfer_block, _) = execute_fixture_block();
-
-        // A transfer block moves ArbOS state too — it updates L2 pricing out of the
-        // gas it burned — so "ArbOS state changed" would not say much. What only a
-        // report does is write the L1 pricing the batch was charged at.
-        let written = |executed: &ExecutedBlock| -> BTreeSet<U256> {
-            executed
-                .bundle
-                .state
-                .get(&ARBOS_STATE_ADDRESS)
-                .map(|account| account.storage.keys().copied().collect())
-                .unwrap_or_default()
-        };
-
-        let by_report = written(&report_block);
-        assert!(!by_report.is_empty(), "the report must move ArbOS state");
-        assert!(
-            by_report
-                .difference(&written(&transfer_block))
-                .next()
-                .is_some(),
-            "the report must write state a transfer block never writes"
-        );
     }
 
     #[test]
@@ -386,6 +337,65 @@ mod tests {
         assert_eq!(
             executed.header.gas_used, 0,
             "a deposit block burns no gas, so no fee can be charged"
+        );
+    }
+
+    #[test]
+    fn the_report_block_holds_the_report_and_it_succeeds() {
+        let (chain, executed, _) = execute_report_block();
+
+        assert_eq!(
+            executed.transactions.len(),
+            2,
+            "StartBlock, then the report"
+        );
+        assert_all_succeeded(&executed);
+
+        // A report is assembled into an internal call, not converted from the
+        // message, so check it is the call ArbOS expects rather than just a tx.
+        let ArbTypedTransaction::Internal(tx) = executed.transactions[1].inner() else {
+            panic!(
+                "expected an internal tx, got {:?}",
+                executed.transactions[1].inner()
+            );
+        };
+        assert_eq!(
+            tx.data[..4],
+            INTERNAL_TX_BATCH_POSTING_REPORT_METHOD_ID,
+            "the report must be the v1 batchPostingReport call"
+        );
+        assert_eq!(
+            tx.data.len(),
+            4 + 32 * 5,
+            "v1 holds below ArbOS 50, and the fixture bootstraps 30"
+        );
+
+        // And that it is *this* fixture's report, not merely a well-formed one:
+        // the poster is the call's second argument.
+        let report = chain.block.report();
+        assert_eq!(
+            tx.data[4 + 32..4 + 32 * 2],
+            B256::left_padding_from(report.poster.as_slice()).0,
+            "the report must name the fixture's poster"
+        );
+    }
+
+    #[test]
+    fn the_report_writes_pricing_state_an_ordinary_block_never_touches() {
+        let (_, report_block, _) = execute_report_block();
+        let (_, transfer_block, _) = execute_fixture_block();
+
+        // A transfer block moves ArbOS state too — it updates L2 pricing out of the
+        // gas it burned — so "ArbOS state changed" would not say much. What only a
+        // report does is write the L1 pricing the batch was charged at.
+        let by_report = arbos_slots_written(&report_block);
+        assert!(!by_report.is_empty(), "the report must move ArbOS state");
+        assert!(
+            by_report
+                .difference(&arbos_slots_written(&transfer_block))
+                .next()
+                .is_some(),
+            "the report must write state a transfer block never writes"
         );
     }
 
