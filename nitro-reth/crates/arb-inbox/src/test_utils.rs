@@ -51,5 +51,8 @@ pub fn l2_message_batch(msg: &[u8]) -> Vec<u8> {
 /// A batch that reads delayed messages rather than carrying an L2 message, the way a deposit or a
 /// retryable reaches the chain.
 pub fn delayed_message_batch(after_delayed_messages: u64) -> Vec<u8> {
-    batch(&[&[BatchSegmentKind::DelayedMessages as u8]], after_delayed_messages)
+    batch(
+        &[&[BatchSegmentKind::DelayedMessages as u8]],
+        after_delayed_messages,
+    )
 }
