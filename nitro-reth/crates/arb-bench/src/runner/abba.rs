@@ -154,6 +154,7 @@ fn average_runs(runs: &[RunResult]) -> eyre::Result<RunResult> {
         windows,
         summary,
         host: runs[0].host.clone(),
+        node_metrics: runs[0].node_metrics.clone(),
     })
 }
 
@@ -275,6 +276,7 @@ mod tests {
                 windows,
                 summary,
                 host: Default::default(),
+                node_metrics: Default::default(),
             })
         }
     }
