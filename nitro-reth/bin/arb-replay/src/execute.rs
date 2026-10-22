@@ -134,7 +134,7 @@ pub fn execute_block<R: PreimageResolver + Debug>(
     // one thread, so this is the serial form.
     for parsed_tx in &parsed {
         let signed = parsed_tx_to_signed(parsed_tx, chain_id)
-            .unwrap_or_else(|| panic!("replay cannot build {parsed_tx:?} itself yet"));
+            .unwrap_or_else(|| panic!("{parsed_tx:?} is built by the producer, not converted"));
         execute_and_commit_tx(&mut executor, &signed, "message transaction")
             .expect("the message's transactions must execute");
         transactions.push(signed);
@@ -201,18 +201,19 @@ mod tests {
     use super::*;
     use crate::replay::{derive_new_block_header, next_message};
 
-    /// Runs the whole pipeline over the fixture, natively: open the parent's
-    /// state by hash, pop the batch, derive the header, execute the block.
+    /// The fixture whose block is one signed transfer.
     fn execute_fixture_block() -> (ChainFixture, ExecutedBlock, u64) {
-        run(ChainFixture::build([]))
+        execute_fixture(ChainFixture::build([]))
     }
 
-    /// The same, over the fixture whose block is one ETH deposit.
+    /// The fixture whose block is one ETH deposit.
     fn execute_deposit_block() -> (ChainFixture, ExecutedBlock, u64) {
-        run(ChainFixture::build_with_deposit([]))
+        execute_fixture(ChainFixture::build_with_deposit([]))
     }
 
-    fn run(chain: ChainFixture) -> (ChainFixture, ExecutedBlock, u64) {
+    /// Runs the whole pipeline over `chain`, natively: open the parent's state
+    /// by hash, pop the batch, derive the header, execute the block.
+    fn execute_fixture(chain: ChainFixture) -> (ChainFixture, ExecutedBlock, u64) {
         let oracle = chain.oracle();
 
         let last_block_hash = oracle.last_block_hash();
@@ -242,6 +243,14 @@ mod tests {
             .map(|info| info.balance)
     }
 
+    /// Every transaction in the block, StartBlock included, has a receipt and succeeded.
+    fn assert_all_succeeded(executed: &ExecutedBlock) {
+        assert_eq!(executed.receipts.len(), executed.transactions.len());
+        for (i, receipt) in executed.receipts.iter().enumerate() {
+            assert!(receipt.status(), "transaction {i} reverted");
+        }
+    }
+
     #[test]
     fn the_deposit_block_holds_the_deposit_and_it_succeeds() {
         let (chain, executed, _) = execute_deposit_block();
@@ -265,10 +274,7 @@ mod tests {
         assert_eq!(tx.value, deposit.value);
         assert_eq!(tx.from, deposit.from);
 
-        assert_eq!(executed.receipts.len(), executed.transactions.len());
-        for (i, receipt) in executed.receipts.iter().enumerate() {
-            assert!(receipt.status(), "transaction {i} reverted");
-        }
+        assert_all_succeeded(&executed);
     }
 
     #[test]
@@ -292,11 +298,8 @@ mod tests {
     }
 
     #[test]
-    fn the_deposit_costs_its_recipient_no_fee() {
+    fn the_deposit_block_burns_no_gas() {
         let (_, executed, _) = execute_deposit_block();
-
-        // Every other transaction kind pays the network fee account. A deposit
-        // carries no gas, so the only balance that moved is the recipient's.
         assert_eq!(
             executed.header.gas_used, 0,
             "a deposit block burns no gas, so no fee can be charged"
@@ -343,33 +346,21 @@ mod tests {
             2,
             "StartBlock, then the transfer"
         );
-        assert_eq!(executed.receipts.len(), executed.transactions.len());
-        for (i, receipt) in executed.receipts.iter().enumerate() {
-            assert!(receipt.status(), "transaction {i} reverted");
-        }
+        assert_all_succeeded(&executed);
     }
 
     #[test]
     fn the_transfer_moves_value_and_the_sender_pays_the_fee() {
         let (chain, executed, base_fee) = execute_fixture_block();
 
-        let balance = |address| {
-            executed
-                .bundle
-                .state
-                .get(&address)
-                .and_then(|account| account.info.as_ref())
-                .map(|info| info.balance)
-        };
-
         assert_eq!(
-            balance(RECIPIENT),
+            balance(&executed, RECIPIENT),
             Some(TRANSFER_VALUE),
             "the recipient must hold exactly what was sent"
         );
 
         let sender = chain.block.transfer().sender;
-        let remaining = balance(sender).expect("the sender is in the bundle");
+        let remaining = balance(&executed, sender).expect("the sender is in the bundle");
         let spent = SENDER_BALANCE - remaining;
         assert!(
             spent > TRANSFER_VALUE,

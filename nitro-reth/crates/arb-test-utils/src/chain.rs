@@ -19,11 +19,7 @@ use arb_wavmio::{PreimageType, WavmioOracle};
 use arbos::header::compute_arbos_mixhash;
 use revm::database::states::bundle_state::BundleRetention;
 
-use crate::{
-    ArbosHarness, SignedTransfer,
-    inbox::{EthDeposit, eth_deposit},
-    signed_transfer,
-};
+use crate::{ArbosHarness, EthDeposit, SignedTransfer, eth_deposit, signed_transfer};
 
 pub const CHAIN_ID: u64 = 412346;
 
@@ -45,6 +41,8 @@ pub const TRANSFER_GAS_PRICE: u128 = 1_000_000_000;
 /// The sequencer message the fixture's batch occupies.
 pub const BATCH_POSITION: u64 = 0;
 
+/// Who the fixture's deposit credits, how much, and the request id the bridge
+/// stamps on it.
 pub const DEPOSIT_FROM: Address = Address::repeat_byte(0xdd);
 pub const DEPOSIT_RECIPIENT: Address = Address::repeat_byte(0xcc);
 pub const DEPOSIT_VALUE: U256 = U256::from_limbs([2_000_000_000_000_000_000, 0, 0, 0]);
@@ -59,8 +57,6 @@ pub enum FixtureBlock {
 }
 
 impl FixtureBlock {
-    /// Panics on a fixture built around another message kind: asking for the
-    /// wrong one is a mistake in the test, not a case to handle.
     pub fn transfer(&self) -> &SignedTransfer {
         match self {
             Self::Transfer(transfer) => transfer,
