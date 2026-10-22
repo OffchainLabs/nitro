@@ -14,6 +14,7 @@ path = "src/main.rs"
 
 [features]
 mel = []
+test-invalid-program = []
 
 [dependencies]
 alloy-consensus = { workspace = true, features = ["k256"] }
@@ -25,6 +26,7 @@ arb-stylus = { workspace = true }
 arb-wavmio = { workspace = true }
 arbos = { workspace = true }
 arbos-types = { workspace = true }
+cfg-if = { workspace = true }
 nitro-arbutil = { workspace = true }
 wat = { workspace = true }
 
@@ -41,6 +43,8 @@ arb-replay-abi = { workspace = true }
 arb-chain-state = { workspace = true, features = ["test-utils"] }
 arb-test-utils = { workspace = true }
 caller-env = { workspace = true, features = ["brotli", "wasmer_traits"] }
+eyre = { workspace = true }
+nitro-prover = { workspace = true }
 wasmer = { workspace = true, features = ["sys", "cranelift"] }
 
 [lints]

@@ -3,16 +3,18 @@
 //! Seed of the classic replay entrypoint (replay.wasm design doc, P3).
 //!
 //! Reads the chain the host serves and derives the next block's header from it.
-//! A Stylus activation and request loop still run alongside, against mocked
-//! `programs` imports, until wasm-side execution lands (NIT-5603).
+//! Alongside, it activates a Stylus program and runs it through the request loop,
+//! against whatever `programs` host the runner provides.
 
-use arb_replay::programs::{ACTIVATE_FIXTURE_WAT, ACTIVATION_PARAMS};
+use alloy_primitives::B256;
+use arb_replay::programs::{ACTIVATE_FIXTURE_WAT, ACTIVATION_PARAMS, INVALID_FIXTURE_WAT};
+use cfg_if::cfg_if;
 #[cfg(target_family = "wasm")]
 use {
     alloy_primitives::hex,
     arb_chain_state::{BlockStateDb, OracleResolver},
     arb_replay::programs::{
-        EVM_DATA, NEW_PROGRAM_PARAMS, PREPARE_MAX_WASM_SIZE, PROGRAM_PARAMS, SET_RESPONSE_PARAMS,
+        NEW_PROGRAM_PARAMS, PREPARE_MAX_WASM_SIZE, PROGRAM_PARAMS, SET_RESPONSE_PARAMS, evm_data,
     },
     arb_replay::replay::{derive_new_block_header, next_message},
     // Wasm-only: natively there is no `wavmio` host to read any of this from.
@@ -35,11 +37,15 @@ fn main() {
         }
         return;
     }
-    stylus_activation();
-    #[cfg(target_family = "wasm")]
-    stylus_program_lifecycle();
-    #[cfg(target_family = "wasm")]
-    replay_block();
+    cfg_if! {
+        if #[cfg(target_family = "wasm")] {
+            let module_hash = stylus_activation();
+            stylus_program_lifecycle(module_hash);
+            replay_block();
+        } else {
+            stylus_activation();
+        }
+    }
 }
 
 /// Reads the two parent-chain inputs MEL extraction runs up to, and echoes them
@@ -60,11 +66,17 @@ fn read_mel_inputs(oracle: impl WavmioOracle) -> alloy_primitives::B256 {
 }
 
 /// Activates the fixture program and echoes the result, so the harness can assert
-/// the ABI end to end. On wasm this reaches the runner through `programs.activate_v2`;
-/// natively the same call runs real prover activation on the same bytes.
-fn stylus_activation() {
+/// the ABI end to end. On wasm this reaches the runner through
+/// `programs.activate_v2`; natively the same call runs real prover activation on
+/// the same bytes.
+fn stylus_activation() -> B256 {
     let p = ACTIVATION_PARAMS;
-    let wasm = wat::parse_str(ACTIVATE_FIXTURE_WAT).expect("compile activation fixture");
+    let fixture = if cfg!(feature = "test-invalid-program") {
+        INVALID_FIXTURE_WAT
+    } else {
+        ACTIVATE_FIXTURE_WAT
+    };
+    let wasm = wat::parse_str(fixture).expect("compile activation fixture");
     let mut gas = p.gas;
 
     let result = arb_stylus::activate_program(
@@ -87,17 +99,18 @@ fn stylus_activation() {
         result.asm_estimate,
         gas
     );
+    result.module_hash
 }
 
-/// Prepares the fixture program and runs it through the request loop; echoes each request while
-/// answering it with the fixture response, then the outcome.
+/// Prepares the program activated under `module_hash` and runs it through the request loop;
+/// echoes each request while answering it with the fixture response, then the outcome.
 #[cfg(target_family = "wasm")]
-fn stylus_program_lifecycle() {
+fn stylus_program_lifecycle(module_hash: B256) {
     let activation = ACTIVATION_PARAMS;
     let params = NEW_PROGRAM_PARAMS;
     let mut response = SET_RESPONSE_PARAMS;
     arb_stylus::prepare_program(
-        &params.module_hash,
+        &module_hash.0,
         &activation.codehash,
         PREPARE_MAX_WASM_SIZE,
         activation.page_limit,
@@ -106,10 +119,10 @@ fn stylus_program_lifecycle() {
         || wat::parse_str(ACTIVATE_FIXTURE_WAT).expect("compile activation fixture"),
     );
     let (gas_left, outcome) = arb_stylus::call_program_loop(
-        &params.module_hash,
+        &module_hash.0,
         params.calldata,
         params.gas,
-        &EVM_DATA,
+        &evm_data(module_hash),
         &PROGRAM_PARAMS,
         &mut response,
     );

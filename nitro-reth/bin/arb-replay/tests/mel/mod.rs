@@ -174,7 +174,7 @@ fn replay_wasm_mel_jumps_to_the_recorded_end_state() {
         "beforeFirstIO must precede the parent-chain reads"
     );
     assert!(
-        env.activation.is_none(),
+        env.stylus.activation.is_none(),
         "guest ran past the exit-early point: {stdout:?}"
     );
     assert_eq!(

@@ -225,6 +225,7 @@ parking_lot = { version = "0.12" }
 lazy_static = { version = "1" }
 hex = { version = "0.4" }
 cc = { version = "1" }
+cfg-if = { version = "1" }
 sha2 = { version = "0.11" }
 base64 = { version = "0.22" }
 jsonrpsee = { version = "0.26.0" }
