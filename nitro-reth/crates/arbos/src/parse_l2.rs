@@ -22,6 +22,7 @@ use crate::types::{
         hash_from_reader, uint64_from_reader, uint256_from_reader,
     },
 };
+use ParsedL2Message::{EmptyBlock, NoBlock, Transactions};
 
 /// L2 message kind constants.
 pub const L2_MESSAGE_KIND_UNSIGNED_USER_TX: u8 = 0;
@@ -34,8 +35,6 @@ pub const L2_MESSAGE_KIND_SIGNED_COMPRESSED_TX: u8 = 7;
 
 /// The ArbOS version at which heartbeat messages were disabled.
 pub const HEARTBEATS_DISABLED_AT: u64 = 6;
-
-use ParsedL2Message::{EmptyBlock, NoBlock, Transactions};
 
 /// What an L1 message contributes to its block.
 #[derive(Debug, PartialEq, Eq)]
