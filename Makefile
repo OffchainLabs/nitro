@@ -289,6 +289,10 @@ build-wasm-bin: $(replay_wasm)
 .PHONY: build-mel-machine ## Build nitro-reth's MEL replay wasm and its libraries.
 build-mel-machine: $(mel_replay_wasm) $(arbitrator_wasm_libs)
 
+.PHONY: download-published-machine ## Download the newest consensus machine the Dockerfile ships, for systest's WithPublishedMachine.
+download-published-machine:
+	./scripts/download-published-machine.sh
+
 .PHONY: build-solidity ## Build Solidity contracts.
 build-solidity: .make/solidity
 

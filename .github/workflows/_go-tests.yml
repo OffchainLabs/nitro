@@ -165,6 +165,11 @@ jobs:
         timeout-minutes: 35
         run: make -j "$BUILD_JOBS" build test-go-deps
 
+      - name: Download the published consensus machine
+        if: inputs.run-systest || inputs.run-systest-pebble || inputs.run-systest-race || inputs.run-systest-reth || inputs.run-flaky
+        timeout-minutes: 10
+        run: make download-published-machine
+
       - name: Download arb-reth
         if: inputs.run-systest-reth
         uses: actions/download-artifact@v8
