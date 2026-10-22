@@ -33,7 +33,7 @@ func testRunStylusActivationGasBlocking(env *systest.Env) {
 
 	setActivationGas(env, arbOwner, math.MaxUint64)
 	requireActivationGas(env, arbWasm, math.MaxUint64)
-	env.L2.EnsureTxFailed(env.L2.ActivateWasmTx("Owner", program))
+	env.L2.Reverts(env.L2.ActivateWasmTx("Owner", program), nil)
 
 	setActivationGas(env, arbOwner, 0)
 	env.L2.ActivateWasm("Owner", program)
@@ -47,10 +47,9 @@ func testRunStylusActivationGasVersionGating(env *systest.Env) {
 	// Estimation fails on a call that reverts.
 	auth.GasLimit = 32_000_000
 	tx, err := arbOwner.SetWasmActivationGas(&auth, 1_000_000)
-	env.Require(err)
-	env.L2.EnsureTxFailed(tx)
+	env.L2.Reverts(tx, err)
 
-	_, err = arbWasm.ActivationGas(nil)
+	_, err = arbWasm.ActivationGas(env.L2.CallOpts())
 	env.True(err != nil, "ActivationGas succeeded before ArbOS 59")
 }
 
@@ -89,13 +88,11 @@ func bindActivationGas(env *systest.Env) (*precompilesgen.ArbOwner, *precompiles
 
 func setActivationGas(env *systest.Env, arbOwner *precompilesgen.ArbOwner, gas uint64) {
 	auth := env.L2.TransactOpts("Owner")
-	tx, err := arbOwner.SetWasmActivationGas(&auth, gas)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetWasmActivationGas(&auth, gas))
 }
 
 func requireActivationGas(env *systest.Env, arbWasm *precompilesgen.ArbWasm, want uint64) {
-	got, err := arbWasm.ActivationGas(nil)
+	got, err := arbWasm.ActivationGas(env.L2.CallOpts())
 	env.Require(err)
 	env.Equal(want, got, "ArbWasm.ActivationGas")
 }
