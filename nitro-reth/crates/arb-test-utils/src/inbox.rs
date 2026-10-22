@@ -103,8 +103,9 @@ mod tests {
         let value = U256::from(1_000u64);
         let transfer = signed_transfer(CHAIN_ID, 3, RECIPIENT, value, 7);
 
-        let parsed =
-            parse_incoming_transactions(&transfer.message).expect("ArbOS parses the message");
+        let parsed = parse_incoming_transactions(&transfer.message)
+            .transactions()
+            .expect("ArbOS parses the message");
 
         let tx = only_signed_tx(&parsed);
         assert_eq!(

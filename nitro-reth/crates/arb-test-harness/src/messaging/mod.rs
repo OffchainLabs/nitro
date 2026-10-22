@@ -89,7 +89,7 @@ pub fn submit_retryable_ticket_id(
         msg.header.request_id,
         Some(U256::from(msg.header.base_fee_l1)),
     )
-    .ok()?;
+    .transactions()?;
     let signed = parsed_tx_to_signed(parsed.first()?, chain_id)?;
     Some(signed.trie_hash())
 }
@@ -147,7 +147,9 @@ pub(crate) mod test_support {
 
     /// The transactions `msg` carries, after a trip through the wire format.
     pub fn parse_round_trip(msg: &L1Message) -> Vec<ParsedTransaction> {
-        parse_incoming_transactions(&round_trip(msg)).expect("ArbOS parses the message")
+        parse_incoming_transactions(&round_trip(msg))
+            .transactions()
+            .expect("ArbOS parses the message")
     }
 
     pub fn round_trip(msg: &L1Message) -> L1IncomingMessage {
