@@ -98,44 +98,37 @@ fn init_msg_len_between_1_and_31_errors() {
 // parse_transactions_from_parts
 // ======================================================================
 
+fn parse(kind: u8, data: &[u8]) -> ParsedL2Message {
+    parse_transactions_from_parts(kind, noop_poster(), data, None, None)
+}
+
 #[test]
 fn end_of_block_l1_message_returns_empty() {
-    let r = parse_transactions_from_parts(6, noop_poster(), &[], None, None)
-        .transactions()
-        .expect("parse");
-    assert!(r.is_empty());
+    assert_eq!(parse(6, &[]), ParsedL2Message::Transactions(vec![]));
 }
 
 #[test]
 fn initialize_l1_message_returns_empty() {
-    let r =
-        parse_transactions_from_parts(L1_MESSAGE_TYPE_INITIALIZE, noop_poster(), &[], None, None)
-            .transactions()
-            .expect("parse");
-    assert!(r.is_empty());
+    assert_eq!(
+        parse(L1_MESSAGE_TYPE_INITIALIZE, &[]),
+        ParsedL2Message::Transactions(vec![])
+    );
 }
 
 #[test]
 fn rollup_event_l1_message_returns_empty() {
-    let r = parse_transactions_from_parts(8, noop_poster(), &[0x11], None, None)
-        .transactions()
-        .expect("parse");
-    assert!(r.is_empty());
+    assert_eq!(parse(8, &[0x11]), ParsedL2Message::Transactions(vec![]));
 }
 
 #[test]
 fn unknown_l1_message_kind_returns_empty() {
-    let r = parse_transactions_from_parts(0xAB, noop_poster(), &[0x11], None, None)
-        .transactions()
-        .expect("parse");
-    assert!(r.is_empty());
+    assert_eq!(parse(0xAB, &[0x11]), ParsedL2Message::Transactions(vec![]));
 }
 
 #[test]
 fn batch_for_gas_estimation_errors() {
-    let r = parse_transactions_from_parts(10, noop_poster(), &[], None, None);
     assert_eq!(
-        r,
+        parse(10, &[]),
         ParsedL2Message::EmptyBlock(
             "L1 message type BatchForGasEstimation is unimplemented".into()
         )
@@ -146,46 +139,32 @@ fn batch_for_gas_estimation_errors() {
 
 #[test]
 fn eth_deposit_without_request_id_yields_no_block() {
-    let data = vec![0u8; 52];
-    let err = parse_transactions_from_parts(12, noop_poster(), &data, None, None);
     assert_eq!(
-        err,
+        parse(12, &[0u8; 52]),
         ParsedL2Message::NoBlock("cannot issue deposit tx without L1 request id".into())
     );
 }
 
 #[test]
 fn l2_funded_by_l1_without_request_id_yields_no_block() {
-    let data = vec![0u8; 32];
-    let err = parse_transactions_from_parts(7, noop_poster(), &data, None, None);
     assert_eq!(
-        err,
+        parse(7, &[0u8; 32]),
         ParsedL2Message::NoBlock("cannot issue L2 funded by L1 tx without L1 request id".into())
     );
 }
 
 #[test]
 fn submit_retryable_without_request_id_yields_no_block() {
-    let data = vec![0u8; 32];
-    let err = parse_transactions_from_parts(9, noop_poster(), &data, None, None);
     assert_eq!(
-        err,
+        parse(9, &[0u8; 32]),
         ParsedL2Message::NoBlock("cannot issue submit retryable tx without L1 request id".into())
     );
 }
 
 #[test]
 fn truncated_batch_posting_report_yields_no_block() {
-    let data = vec![0u8; 32];
-    let err = parse_transactions_from_parts(
-        L1_MESSAGE_TYPE_BATCH_POSTING_REPORT,
-        noop_poster(),
-        &data,
-        None,
-        None,
-    );
     assert_eq!(
-        err,
+        parse(L1_MESSAGE_TYPE_BATCH_POSTING_REPORT, &[0u8; 32]),
         ParsedL2Message::NoBlock("failed to fill whole buffer".into())
     );
 }
@@ -194,17 +173,19 @@ fn truncated_batch_posting_report_yields_no_block() {
 
 #[test]
 fn oversized_message_yields_empty_block() {
-    let data = vec![0u8; MAX_L2_MESSAGE_SIZE + 1];
-    let err =
-        parse_transactions_from_parts(L1_MESSAGE_TYPE_L2_MESSAGE, noop_poster(), &data, None, None);
-    assert_eq!(err, ParsedL2Message::EmptyBlock("message too large".into()));
+    assert_eq!(
+        parse(
+            L1_MESSAGE_TYPE_L2_MESSAGE,
+            &vec![0u8; MAX_L2_MESSAGE_SIZE + 1]
+        ),
+        ParsedL2Message::EmptyBlock("message too large".into())
+    );
 }
 
 #[test]
 fn l2_funded_by_l1_without_data_yields_empty_block() {
-    let err = parse_transactions_from_parts(7, noop_poster(), &[], None, None);
     assert_eq!(
-        err,
+        parse(7, &[]),
         ParsedL2Message::EmptyBlock("L2FundedByL1 message has no data".into())
     );
 }
@@ -215,53 +196,43 @@ fn l2_funded_by_l1_without_data_yields_empty_block() {
 
 #[test]
 fn l2_message_empty_errors() {
-    let err =
-        parse_transactions_from_parts(L1_MESSAGE_TYPE_L2_MESSAGE, noop_poster(), &[], None, None);
     assert_eq!(
-        err,
+        parse(L1_MESSAGE_TYPE_L2_MESSAGE, &[]),
         ParsedL2Message::EmptyBlock("L2 message is empty (missing kind byte)".into())
     );
 }
 
 #[test]
 fn l2_message_heartbeat_yields_empty() {
-    let data = vec![L2_MESSAGE_KIND_HEARTBEAT];
-    let r =
-        parse_transactions_from_parts(L1_MESSAGE_TYPE_L2_MESSAGE, noop_poster(), &data, None, None)
-            .transactions()
-            .expect("parse");
-    assert!(r.is_empty());
+    assert_eq!(
+        parse(L1_MESSAGE_TYPE_L2_MESSAGE, &[L2_MESSAGE_KIND_HEARTBEAT]),
+        ParsedL2Message::Transactions(vec![])
+    );
 }
 
 #[test]
 fn l2_message_non_mutating_call_errors() {
-    let data = vec![L2_MESSAGE_KIND_NON_MUTATING_CALL];
-    let r =
-        parse_transactions_from_parts(L1_MESSAGE_TYPE_L2_MESSAGE, noop_poster(), &data, None, None);
     assert_eq!(
-        r,
+        parse(
+            L1_MESSAGE_TYPE_L2_MESSAGE,
+            &[L2_MESSAGE_KIND_NON_MUTATING_CALL]
+        ),
         ParsedL2Message::EmptyBlock("L2 message kind NonmutatingCall is unimplemented".into())
     );
 }
 
 #[test]
 fn l2_message_signed_compressed_tx_errors() {
-    let data = vec![7u8];
-    let err =
-        parse_transactions_from_parts(L1_MESSAGE_TYPE_L2_MESSAGE, noop_poster(), &data, None, None);
     assert_eq!(
-        err,
+        parse(L1_MESSAGE_TYPE_L2_MESSAGE, &[7u8]),
         ParsedL2Message::EmptyBlock("L2 message kind SignedCompressedTx is unimplemented".into())
     );
 }
 
 #[test]
 fn l2_message_unknown_inner_kind_errors() {
-    let data = vec![0xFE];
-    let r =
-        parse_transactions_from_parts(L1_MESSAGE_TYPE_L2_MESSAGE, noop_poster(), &data, None, None);
     assert_eq!(
-        r,
+        parse(L1_MESSAGE_TYPE_L2_MESSAGE, &[0xFE]),
         ParsedL2Message::EmptyBlock("unknown L2 message kind 254".into())
     );
 }
@@ -293,16 +264,10 @@ fn l2_batch_at_depth_zero_accepts() {
     let mut inner_encoded = rlp_bytes(&inner);
     let mut batch = vec![L2_MESSAGE_KIND_BATCH];
     batch.append(&mut inner_encoded);
-    let r = parse_transactions_from_parts(
-        L1_MESSAGE_TYPE_L2_MESSAGE,
-        noop_poster(),
-        &batch,
-        None,
-        None,
-    )
-    .transactions()
-    .expect("parse");
-    assert!(r.is_empty());
+    assert_eq!(
+        parse(L1_MESSAGE_TYPE_L2_MESSAGE, &batch),
+        ParsedL2Message::Transactions(vec![])
+    );
 }
 
 fn rlp_bytes(payload: &[u8]) -> Vec<u8> {

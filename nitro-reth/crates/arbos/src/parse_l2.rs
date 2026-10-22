@@ -52,10 +52,6 @@ impl ParsedL2Message {
     }
 }
 
-fn missing_request_id(what: &str) -> ParsedL2Message {
-    ParsedL2Message::NoBlock(format!("cannot issue {what} without L1 request id"))
-}
-
 /// Fields of a batch posting report delayed message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BatchPostingReportTransaction {
@@ -191,6 +187,10 @@ pub fn parse_transactions_from_parts(
         Ok(transactions) => Transactions(transactions),
         Err(err) => EmptyBlock(err.to_string()),
     }
+}
+
+fn missing_request_id(what: &str) -> ParsedL2Message {
+    ParsedL2Message::NoBlock(format!("cannot issue {what} without L1 request id"))
 }
 
 /// Batch-nesting limit: `depth >= 16` → error.

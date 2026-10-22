@@ -592,9 +592,14 @@ where
             .message_parse_duration_seconds
             .record(message_parse_start.elapsed().as_secs_f64());
         let parsed_transactions = match parsed {
-            ParsedL2Message::Transactions(parsed_transactions) => parsed_transactions,
+            ParsedL2Message::Transactions(transactions) => transactions,
             ParsedL2Message::EmptyBlock(reason) => {
-                warn!(target: "block_producer", msg_idx = message_index, reason, "Error parsing L2 message, creating empty block");
+                warn!(
+                    target: "block_producer",
+                    msg_idx = message_index,
+                    reason,
+                    "Error parsing L2 message, creating empty block"
+                );
                 vec![]
             }
             ParsedL2Message::NoBlock(reason) => {

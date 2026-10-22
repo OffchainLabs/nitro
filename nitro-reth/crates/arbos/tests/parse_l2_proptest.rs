@@ -52,8 +52,8 @@ fn empty_l2_message_returns_err() {
 
 #[test]
 fn end_of_block_returns_no_txs() {
-    let res = parse_transactions_from_parts(6, Address::ZERO, &[], None, None)
-        .transactions()
-        .unwrap();
-    assert!(res.is_empty());
+    assert_eq!(
+        parse_transactions_from_parts(6, Address::ZERO, &[], None, None),
+        ParsedL2Message::Transactions(vec![])
+    );
 }
