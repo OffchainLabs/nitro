@@ -76,16 +76,6 @@ impl fmt::Display for NoBlockReason {
     }
 }
 
-impl ParsedL2Message {
-    /// The transactions, if the message parsed.
-    pub fn transactions(self) -> Option<Vec<ParsedTransaction>> {
-        match self {
-            Self::Transactions(transactions) => Some(transactions),
-            Self::EmptyBlock(_) | Self::NoBlock(_) => None,
-        }
-    }
-}
-
 /// Fields of a batch posting report delayed message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BatchPostingReportTransaction {
@@ -711,12 +701,12 @@ mod tests {
 
     #[test]
     fn batch_keeps_valid_transactions_next_to_one_geth_rejects() {
-        let parsed = parse(&batch(&[
+        let Transactions(parsed) = parse(&batch(&[
             CHAIN_ID_OVER_64_BITS_TRANSACTION,
             ARB_ONE_OVERSIZED_TIP_TRANSACTION,
-        ]))
-        .transactions()
-        .expect("geth decodes every transaction in the batch");
+        ])) else {
+            panic!("geth decodes every transaction in the batch");
+        };
         let signed: Vec<_> = parsed
             .iter()
             .map(|transaction| {

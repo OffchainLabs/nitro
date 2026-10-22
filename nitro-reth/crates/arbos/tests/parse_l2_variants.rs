@@ -273,15 +273,15 @@ fn l2_message_unsigned_tx_parses_all_fields() {
     payload.extend_from_slice(&[0u8; 32]);
     payload.extend_from_slice(&[0u8; 32]);
     payload.extend_from_slice(&[0u8; 32]);
-    let r = parse_transactions_from_parts(
+    let ParsedL2Message::Transactions(r) = parse_transactions_from_parts(
         L1_MESSAGE_TYPE_L2_MESSAGE,
         noop_poster(),
         &payload,
         Some(B256::repeat_byte(0x33)),
         None,
-    )
-    .transactions()
-    .expect("parse");
+    ) else {
+        panic!("parse");
+    };
     assert_eq!(r.len(), 1);
     assert!(matches!(r[0], ParsedTransaction::UnsignedUserTx { .. }));
 }
