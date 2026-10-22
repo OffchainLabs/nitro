@@ -41,12 +41,16 @@ use arbos::{
 };
 use reth_evm::TransactionEnvMut;
 use revm::{
-    context::{TxEnv, result::ExecutionResult},
+    context::{
+        Block, TxEnv,
+        result::{self, ExecutionResult},
+    },
     context_interface::cfg::gas::calculate_initial_tx_gas_for_tx,
     database::State,
     inspector::Inspector,
 };
 use revm_database::{TransitionAccount, states::CacheAccount};
+use tracing::{trace, warn};
 
 use crate::{
     boxed_executor::ArbBoxedExecutor,
@@ -269,7 +273,7 @@ struct PendingArbTx {
 
 /// Context for a retry tx that needs end-tx processing after EVM execution.
 struct PendingRetryContext {
-    ticket_id: alloy_primitives::B256,
+    ticket_id: B256,
     refund_to: Address,
     max_refund: U256,
     submission_fee_refund: U256,
@@ -472,7 +476,7 @@ fn load_state_params<D: Database>(
     arb_ctx: &mut ArbBlockExecutionCtx,
     precompile_ctx: &mut Arc<arb_context::ArbPrecompileCtx>,
     arb_hooks: &mut Option<DefaultArbOsHooks>,
-    state: &mut revm::database::State<D>,
+    state: &mut State<D>,
     arb_state: &ArbosState<D, impl arbos::burn::Burner>,
 ) {
     let arbos_version = arb_state.arbos_version();
@@ -616,7 +620,7 @@ where
     fn retryable_exists(&mut self, ticket_id: B256) -> bool {
         let current_time = {
             let block = self.inner.evm().block();
-            revm::context::Block::timestamp(block).to::<u64>()
+            Block::timestamp(block).to::<u64>()
         };
         let db: &mut State<DB> = self.inner.evm_mut().db_mut();
         let Ok(arb_state) = ArbosState::open(db, SystemBurner::new(None, false)) else {
@@ -684,7 +688,7 @@ where
     /// Returns a synthetic execution result (endTxNow=true).
     fn execute_submit_retryable(
         &mut self,
-        ticket_id: alloy_primitives::B256,
+        ticket_id: B256,
         tx_type: <R::Transaction as TransactionEnvelope>::TxType,
         mut info: arb_primitives::SubmitRetryableInfo,
     ) -> Result<
@@ -719,14 +723,14 @@ where
 
         // Compute fees (read block info before mutably borrowing db).
         let block = self.inner.evm().block();
-        let current_time = revm::context::Block::timestamp(block).to::<u64>();
+        let current_time = Block::timestamp(block).to::<u64>();
         let effective_base_fee = self.arb_ctx.basefee;
 
         let overlay = &mut self.state_overlay;
         let db: &mut State<DB> = self.inner.evm_mut().db_mut();
 
         // Mint deposit value to sender.
-        let _ = arb_util::mint_balance(&sender, info.deposit_value, |f, t, a| {
+        let _ = mint_balance(&sender, info.deposit_value, |f, t, a| {
             apply_balance_op(db, overlay, f, t, a)
         });
         self.touched_accounts.insert(sender);
@@ -771,7 +775,7 @@ where
         // The deposit was already minted (separate ArbitrumDepositTx), and no
         // further transfers should occur.
         if let Some(ref err) = fees.error {
-            tracing::warn!(
+            warn!(
                 target: "arb::executor",
                 ticket_id = %ticket_id,
                 error = %err,
@@ -795,11 +799,11 @@ where
             });
 
             return Ok(EthTxResult {
-                result: revm::context::result::ResultAndState {
+                result: result::ResultAndState {
                     result: ExecutionResult::Revert {
                         gas: synthetic_result_gas(0),
                         logs: Vec::new(),
-                        output: alloy_primitives::Bytes::new(),
+                        output: Bytes::new(),
                     },
                     state: Default::default(),
                 },
@@ -887,11 +891,11 @@ where
             });
 
             return Ok(EthTxResult {
-                result: revm::context::result::ResultAndState {
+                result: result::ResultAndState {
                     result: ExecutionResult::Revert {
                         gas: synthetic_result_gas(0),
                         logs: Vec::new(),
-                        output: alloy_primitives::Bytes::new(),
+                        output: Bytes::new(),
                     },
                     state: Default::default(),
                 },
@@ -931,7 +935,7 @@ where
             address: arb_precompiles::ARBRETRYABLETX_ADDRESS,
             data: alloy_primitives::LogData::new_unchecked(
                 vec![arb_precompiles::ticket_created_topic(), ticket_id],
-                alloy_primitives::Bytes::new(),
+                Bytes::new(),
             ),
         });
 
@@ -1040,14 +1044,14 @@ where
                                     alloy_rlp::Encodable::encode(&retry_tx, &mut encoded);
                                     hooks.tx_proc.scheduled_txs.push(encoded);
                                 } else {
-                                    tracing::warn!(
+                                    warn!(
                                         target: "arb::executor",
                                         "Cannot schedule auto-redeem: arb_hooks is None"
                                     );
                                 }
                             }
                             Err(_) => {
-                                tracing::warn!(
+                                warn!(
                                     target: "arb::executor",
                                     "Auto-redeem make_tx failed"
                                 );
@@ -1055,14 +1059,14 @@ where
                         }
                     }
                     Ok(None) => {
-                        tracing::warn!(
+                        warn!(
                             target: "arb::executor",
                             %ticket_id,
                             "open_retryable returned None after create"
                         );
                     }
                     Err(_) => {
-                        tracing::warn!(
+                        warn!(
                             target: "arb::executor",
                             "open_retryable failed"
                         );
@@ -1105,11 +1109,11 @@ where
         // Construct synthetic execution result. Filtered retryables always
         // return a failure receipt (filteredErr). Non-filtered txs
         // succeed even when can't pay for gas (retryable was created).
-        let ticket_bytes = alloy_primitives::Bytes::copy_from_slice(ticket_id.as_slice());
+        let ticket_bytes = Bytes::copy_from_slice(ticket_id.as_slice());
 
         if is_filtered {
             Ok(EthTxResult {
-                result: revm::context::result::ResultAndState {
+                result: result::ResultAndState {
                     result: ExecutionResult::Revert {
                         gas: synthetic_result_gas(gas_used),
                         logs: Vec::new(),
@@ -1122,11 +1126,11 @@ where
             })
         } else {
             Ok(EthTxResult {
-                result: revm::context::result::ResultAndState {
+                result: result::ResultAndState {
                     result: ExecutionResult::Success {
-                        reason: revm::context::result::SuccessReason::Return,
+                        reason: result::SuccessReason::Return,
                         gas: synthetic_result_gas(gas_used),
-                        output: revm::context::result::Output::Call(ticket_bytes),
+                        output: result::Output::Call(ticket_bytes),
                         logs: receipt_logs,
                     },
                     state: Default::default(),
@@ -1270,8 +1274,8 @@ where
                 let (block_number, current_time) = {
                     let block = self.inner.evm().block();
                     (
-                        revm::context::Block::number(block).to::<u64>(),
-                        revm::context::Block::timestamp(block).to::<u64>(),
+                        Block::number(block).to::<u64>(),
+                        Block::timestamp(block).to::<u64>(),
                     )
                 };
                 let db: &mut State<DB> = self.inner.evm_mut().db_mut();
@@ -1351,7 +1355,7 @@ where
                     &mut do_transfer,
                     &mut do_balance,
                 ) {
-                    tracing::warn!(
+                    warn!(
                         target: "arb::executor",
                         error = %e,
                         "internal tx processing failed"
@@ -1408,11 +1412,11 @@ where
             }
 
             return Ok(EthTxResult {
-                result: revm::context::result::ResultAndState {
+                result: result::ResultAndState {
                     result: ExecutionResult::Success {
-                        reason: revm::context::result::SuccessReason::Return,
+                        reason: result::SuccessReason::Return,
                         gas: synthetic_result_gas(0),
-                        output: revm::context::result::Output::Call(alloy_primitives::Bytes::new()),
+                        output: result::Output::Call(Bytes::new()),
                         logs: Vec::new(),
                     },
                     state: Default::default(),
@@ -1455,7 +1459,7 @@ where
 
             let overlay = &mut self.state_overlay;
             let db: &mut State<DB> = self.inner.evm_mut().db_mut();
-            let _ = arb_util::mint_balance(&sender, value, |f, t, a| {
+            let _ = mint_balance(&sender, value, |f, t, a| {
                 apply_balance_op(db, overlay, f, t, a)
             });
             let _ = arb_util::transfer_balance(Some(&sender), Some(&to), value, |f, t, a| {
@@ -1490,19 +1494,19 @@ where
                 ExecutionResult::Revert {
                     gas: synthetic_result_gas(0),
                     logs: Vec::new(),
-                    output: alloy_primitives::Bytes::from("filtered transaction"),
+                    output: Bytes::from("filtered transaction"),
                 }
             } else {
                 ExecutionResult::Success {
-                    reason: revm::context::result::SuccessReason::Return,
+                    reason: result::SuccessReason::Return,
                     gas: synthetic_result_gas(0),
-                    output: revm::context::result::Output::Call(alloy_primitives::Bytes::new()),
+                    output: result::Output::Call(Bytes::new()),
                     logs: Vec::new(),
                 }
             };
 
             return Ok(EthTxResult {
-                result: revm::context::result::ResultAndState {
+                result: result::ResultAndState {
                     result,
                     state: Default::default(),
                 },
@@ -1524,7 +1528,7 @@ where
         if is_retry_tx && let Some(info) = recovered.tx().retry_tx_info() {
             let current_time = {
                 let block = self.inner.evm().block();
-                revm::context::Block::timestamp(block).to::<u64>()
+                Block::timestamp(block).to::<u64>()
             };
             let overlay = &mut self.state_overlay;
             let db: &mut State<DB> = self.inner.evm_mut().db_mut();
@@ -1595,11 +1599,11 @@ where
                             actual_gas_price: self.arb_ctx.basefee,
                         });
                         return Ok(EthTxResult {
-                            result: revm::context::result::ResultAndState {
+                            result: result::ResultAndState {
                                 result: ExecutionResult::Revert {
                                     gas: synthetic_result_gas(0),
                                     logs: Vec::new(),
-                                    output: alloy_primitives::Bytes::new(),
+                                    output: Bytes::new(),
                                 },
                                 state: Default::default(),
                             },
@@ -1621,7 +1625,7 @@ where
                         .arb_ctx
                         .basefee
                         .saturating_mul(U256::from(tx_gas_limit));
-                    let _ = arb_util::mint_balance(&sender, prepaid, |f, t, a| {
+                    let _ = mint_balance(&sender, prepaid, |f, t, a| {
                         apply_balance_op(db, overlay, f, t, a)
                     });
                     // Record the pre-exec synthetic credits (escrow value +
@@ -1666,11 +1670,11 @@ where
                     });
                     let err_msg = format!("retryable ticket {} not found", info.ticket_id,);
                     return Ok(EthTxResult {
-                        result: revm::context::result::ResultAndState {
+                        result: result::ResultAndState {
                             result: ExecutionResult::Revert {
                                 gas: synthetic_result_gas(0),
                                 logs: Vec::new(),
-                                output: alloy_primitives::Bytes::from(err_msg.into_bytes()),
+                                output: Bytes::from(err_msg.into_bytes()),
                             },
                             state: Default::default(),
                         },
@@ -1697,11 +1701,11 @@ where
                         actual_gas_price: self.arb_ctx.basefee,
                     });
                     return Ok(EthTxResult {
-                        result: revm::context::result::ResultAndState {
+                        result: result::ResultAndState {
                             result: ExecutionResult::Revert {
                                 gas: synthetic_result_gas(0),
                                 logs: Vec::new(),
-                                output: alloy_primitives::Bytes::from(
+                                output: Bytes::from(
                                     format!("error opening retryable {}", info.ticket_id,)
                                         .into_bytes(),
                                 ),
@@ -1859,11 +1863,11 @@ where
                             actual_gas_price: self.arb_ctx.basefee,
                         });
                         return Ok(EthTxResult {
-                            result: revm::context::result::ResultAndState {
+                            result: result::ResultAndState {
                                 result: ExecutionResult::Revert {
                                     gas: synthetic_result_gas(gas_used),
                                     logs: Vec::new(),
-                                    output: alloy_primitives::Bytes::new(),
+                                    output: Bytes::new(),
                                 },
                                 state: Default::default(),
                             },
@@ -1893,13 +1897,11 @@ where
                             actual_gas_price: self.arb_ctx.basefee,
                         });
                         return Ok(EthTxResult {
-                            result: revm::context::result::ResultAndState {
+                            result: result::ResultAndState {
                                 result: ExecutionResult::Revert {
                                     gas: synthetic_result_gas(gas_used),
                                     logs: Vec::new(),
-                                    output: alloy_primitives::Bytes::from(
-                                        "filtered transaction".as_bytes(),
-                                    ),
+                                    output: Bytes::from("filtered transaction".as_bytes()),
                                 },
                                 state: Default::default(),
                             },
@@ -2196,7 +2198,7 @@ where
                 let (encoded_retry_tx, latest_backlog) = {
                     let current_time = {
                         let block = self.inner.evm().block();
-                        revm::context::Block::timestamp(block).to::<u64>()
+                        Block::timestamp(block).to::<u64>()
                     };
                     let chain_id = self.arb_ctx.chain_id;
                     let basefee = self.arb_ctx.basefee;
@@ -2353,12 +2355,12 @@ where
         // Populate header-derived fields from the EVM block/cfg environment.
         {
             let block = self.inner.evm().block();
-            let timestamp = revm::context::Block::timestamp(block).to::<u64>();
+            let timestamp = Block::timestamp(block).to::<u64>();
             if self.arb_ctx.block_timestamp == 0 {
                 self.arb_ctx.block_timestamp = timestamp;
             }
-            self.arb_ctx.coinbase = revm::context::Block::beneficiary(block);
-            self.arb_ctx.basefee = U256::from(revm::context::Block::basefee(block));
+            self.arb_ctx.coinbase = Block::beneficiary(block);
+            self.arb_ctx.basefee = U256::from(Block::basefee(block));
             // The block env carries no chain id, so the generic execution path
             // (e.g. re-execute) leaves it defaulted; the producer sets it via
             // with_arb_ctx. Source it from the EVM cfg when unset so retryable
@@ -2366,7 +2368,7 @@ where
             if self.arb_ctx.chain_id == 0 {
                 self.arb_ctx.chain_id = self.inner.evm().chain_id();
             }
-            if let Some(prevrandao) = revm::context::Block::prevrandao(block)
+            if let Some(prevrandao) = Block::prevrandao(block)
                 && self.arb_ctx.l1_block_number == 0
             {
                 self.arb_ctx.l1_block_number = extract_l1_block_number_from_mix_hash(prevrandao);
@@ -2438,7 +2440,7 @@ where
             });
         }
 
-        tracing::trace!(
+        trace!(
             target: "arb::executor",
             l1_block = self.arb_ctx.l1_block_number,
             delayed_msgs = self.arb_ctx.delayed_messages_read,
@@ -2659,10 +2661,10 @@ where
         {
             let overlay = &mut self.state_overlay;
             let db: &mut State<DB> = self.inner.evm_mut().db_mut();
-            let _ = arb_util::burn_balance(&p.sender, p.stylus_data_fee, |f, t, a| {
+            let _ = burn_balance(&p.sender, p.stylus_data_fee, |f, t, a| {
                 apply_balance_op(db, overlay, f, t, a)
             });
-            let _ = arb_util::mint_balance(
+            let _ = mint_balance(
                 &self.arb_ctx.network_fee_account,
                 p.stylus_data_fee,
                 |f, t, a| apply_balance_op(db, overlay, f, t, a),
@@ -2719,7 +2721,7 @@ where
         if !withdrawal_value.is_zero() {
             let overlay = &mut self.state_overlay;
             let db: &mut State<DB> = self.inner.evm_mut().db_mut();
-            let _ = arb_util::burn_balance(
+            let _ = burn_balance(
                 &arb_precompiles::ARBSYS_ADDRESS,
                 withdrawal_value,
                 |f, t, a| apply_balance_op(db, overlay, f, t, a),
@@ -3141,7 +3143,7 @@ where
         // dirtied by a non-zero transfer, it's removed from zombie_accounts
         // (matching Go's dirtyCount > zombieEntries check).
         {
-            let keccak_empty = alloy_primitives::B256::from(alloy_primitives::keccak256([]));
+            let keccak_empty = B256::from(keccak256([]));
             let overlay = &mut self.state_overlay;
             let db: &mut State<DB> = self.inner.evm_mut().db_mut();
             let to_remove: Vec<Address> = self
@@ -3196,8 +3198,8 @@ where
 // ---------------------------------------------------------------------------
 
 /// Builds the gas accounting for a synthetic (non-EVM) execution result.
-fn synthetic_result_gas(gas_used: u64) -> revm::context::result::ResultGas {
-    revm::context::result::ResultGas::default().with_total_gas_spent(gas_used)
+fn synthetic_result_gas(gas_used: u64) -> result::ResultGas {
+    result::ResultGas::default().with_total_gas_spent(gas_used)
 }
 
 /// Adjust gas_used in an `ExecutionResult` by adding extra gas.
@@ -3405,16 +3407,16 @@ fn apply_fee_distribution<DB: Database>(
     // Skip the 0-value mint to avoid an EIP-161 touch on the network
     // fee account.
     if !dist.network_fee_amount.is_zero() {
-        let _ = arb_util::mint_balance(
+        let _ = mint_balance(
             &dist.network_fee_account,
             dist.network_fee_amount,
             |f, t, a| apply_balance_op(state, overlay, f, t, a),
         );
     }
-    let _ = arb_util::mint_balance(&dist.infra_fee_account, dist.infra_fee_amount, |f, t, a| {
+    let _ = mint_balance(&dist.infra_fee_account, dist.infra_fee_amount, |f, t, a| {
         apply_balance_op(state, overlay, f, t, a)
     });
-    let _ = arb_util::mint_balance(
+    let _ = mint_balance(
         &dist.poster_fee_destination,
         dist.poster_fee_amount,
         |f, t, a| apply_balance_op(state, overlay, f, t, a),
@@ -3426,7 +3428,7 @@ fn apply_fee_distribution<DB: Database>(
         let _ = l1_state.add_to_l1_fees_available(state, dist.l1_fees_to_add);
     }
 
-    tracing::trace!(
+    trace!(
         target: "arb::executor",
         network_fee = %dist.network_fee_amount,
         infra_fee = %dist.infra_fee_amount,
@@ -3524,7 +3526,7 @@ fn decode_retry_tx(encoded: &[u8]) -> Option<arb_alloy_consensus::tx::ArbRetryTx
         return None;
     }
     if encoded[0] != ArbTxType::ArbitrumRetryTx.as_u8() {
-        tracing::warn!(
+        warn!(
             target: "arb::executor",
             tx_type = encoded[0],
             "unexpected scheduled tx type"
