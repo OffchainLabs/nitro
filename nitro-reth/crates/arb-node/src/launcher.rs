@@ -65,7 +65,7 @@ use tokio_stream::wrappers::UnboundedReceiverStream;
 use crate::{
     engine::{TreeSender, build_arb_engine_orchestrator},
     persistence::{PersistenceService, shutdown_persistence_worker},
-    state_root::install_parallel_state_root,
+    state_root::{StateRootComputers, StateRootStrategy},
 };
 
 static TREE_SENDER: OnceLock<TreeSender<ArbEngineTypes, ArbPrimitives>> = OnceLock::new();
@@ -300,12 +300,9 @@ impl ArbEngineLauncher {
                 ctx.blockchain_db().clone(),
                 ctx.components().evm_config().clone(),
                 || async {
+                    let reorg_cache = ChangesetCache::new();
                     validator_builder
-                        .build_tree_validator(
-                            &add_ons_ctx,
-                            engine_tree_config.clone(),
-                            changeset_cache.clone(),
-                        )
+                        .build_tree_validator(&add_ons_ctx, engine_tree_config.clone(), reorg_cache)
                         .await
                 },
                 node_config.debug.reorg_frequency,
@@ -320,9 +317,19 @@ impl ArbEngineLauncher {
             EngineApiKind::Ethereum
         };
 
-        PersistenceService::new(ctx.provider_factory().clone()).spawn()?;
-
-        install_parallel_state_root(ctx.provider_factory().clone(), ctx.task_executor().clone())?;
+        PersistenceService::new(
+            ctx.provider_factory().clone(),
+            changeset_cache.clone(),
+            StateRootStrategy::from_config(&engine_tree_config) == StateRootStrategy::Streaming,
+        )
+        .spawn()?;
+        StateRootComputers::install(
+            ctx.provider_factory().clone(),
+            changeset_cache.clone(),
+            ctx.task_executor().clone(),
+            ctx.components().evm_config().clone(),
+            &engine_tree_config,
+        )?;
 
         let (mut orchestrator, arb_tree_sender) = build_arb_engine_orchestrator(
             engine_kind,

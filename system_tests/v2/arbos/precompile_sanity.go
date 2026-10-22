@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math/big"
 
-	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
@@ -31,7 +30,7 @@ var precompileSanityTests = []systest.Scenario{
 func testRunViewLogReverts(env *systest.Env) {
 	arbDebug, err := precompilesgen.NewArbDebug(types.ArbDebugAddress, env.L2.Client)
 	env.Require(err, "could not bind ArbDebug")
-	err = arbDebug.EventsView(nil)
+	err = arbDebug.EventsView(env.L2.CallOpts())
 	env.NotNil(err, "unexpected success from EventsView")
 }
 
@@ -45,7 +44,7 @@ func testRunArbDebugPanic(env *systest.Env) {
 }
 
 func testRunArbDebugLegacyError(env *systest.Env) {
-	callOpts := &bind.CallOpts{Context: env.Ctx}
+	callOpts := env.L2.CallOpts()
 	arbDebug, err := precompilesgen.NewArbDebug(types.ArbDebugAddress, env.L2.Client)
 	env.Require(err)
 	err = arbDebug.LegacyError(callOpts)
@@ -53,7 +52,7 @@ func testRunArbDebugLegacyError(env *systest.Env) {
 }
 
 func testRunCustomSolidityErrors(env *systest.Env) {
-	callOpts := &bind.CallOpts{Context: env.Ctx}
+	callOpts := env.L2.CallOpts()
 	auth := env.L2.TransactOpts("Owner")
 
 	ensure := func(customError error, expectedError, scenario string) {
@@ -96,11 +95,10 @@ func testRunCustomSolidityErrors(env *systest.Env) {
 func testRunPrecompileErrorGasLeft(env *systest.Env) {
 	auth := env.L2.TransactOpts("Faucet")
 	_, deployTx, simple, err := localgen.DeploySimple(&auth, env.L2.Client)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(deployTx)
+	env.L2.Succeeds(deployTx, err)
 
 	assertNotAllGasConsumed := func(to common.Address, input []byte) {
-		gas, err := simple.CheckGasUsed(&bind.CallOpts{Context: env.Ctx}, to, input)
+		gas, err := simple.CheckGasUsed(env.L2.CallOpts(), to, input)
 		env.Require(err, "failed to call CheckGasUsed to precompile %v", to)
 		maxGas := big.NewInt(100_000)
 		env.True(!arbmath.BigGreaterThan(gas, maxGas), "precompile %v used %v gas reverting, greater than max expected %v", to, gas, maxGas)
@@ -123,17 +121,17 @@ func testRunPrecompileErrorGasLeft(env *systest.Env) {
 func testRunPurePrecompileMethodCalls(env *systest.Env) {
 	arbSys, err := precompilesgen.NewArbSys(types.ArbSysAddress, env.L2.Client)
 	env.Require(err, "could not deploy ArbSys contract")
-	chainId, err := arbSys.ArbChainID(&bind.CallOpts{Context: env.Ctx})
+	chainId, err := arbSys.ArbChainID(env.L2.CallOpts())
 	env.Require(err, "failed to get the ChainID")
 	env.Equal(chaininfo.ArbitrumDevTestChainConfig().ChainID.Uint64(), chainId.Uint64(), "wrong ChainID")
 
-	arbosVersion := env.Spec.ArbOSVersion.Unwrap()
+	arbosVersion := env.InitialArbOSVersion()
 	expectedArbosVersion := 55 + arbosVersion // Nitro versions start at 56
-	arbSysArbosVersion, err := arbSys.ArbOSVersion(&bind.CallOpts{Context: env.Ctx})
+	arbSysArbosVersion, err := arbSys.ArbOSVersion(env.L2.CallOpts())
 	env.Require(err)
 	env.Equal(expectedArbosVersion, arbSysArbosVersion.Uint64(), "unexpected ArbOS version")
 
-	storageGasAvailable, err := arbSys.GetStorageGasAvailable(&bind.CallOpts{Context: env.Ctx})
+	storageGasAvailable, err := arbSys.GetStorageGasAvailable(env.L2.CallOpts())
 	env.Require(err)
 	env.EqualBig(big.NewInt(0), storageGasAvailable, "unexpected storage gas available")
 }

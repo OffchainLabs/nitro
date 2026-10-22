@@ -138,7 +138,7 @@ func testRunSequencerSelfSponsoredSetCodeNonce(env *systest.Env) {
 		env.Require(err, "sequencing tx %d", i)
 	}
 	for _, tx := range []*types.Transaction{setCodeTx, transferTx} {
-		env.Equal(block.NumberU64(), env.L2.EnsureTxSucceeded(tx).BlockNumber.Uint64(), "block of tx %s", tx.Hash())
+		env.Equal(block.NumberU64(), env.L2.Succeeds(tx, nil).BlockNumber.Uint64(), "block of tx %s", tx.Hash())
 	}
 
 	nonce, err := env.L2.Client.NonceAt(env.Ctx, user.Address, nil)

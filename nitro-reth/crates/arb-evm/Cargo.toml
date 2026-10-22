@@ -40,7 +40,9 @@ tracing = { workspace = true }
 revm = { workspace = true, features = ["secp256k1", "c-kzg", "blst", "portable"] }
 
 [dev-dependencies]
+alloy-genesis = { workspace = true }
 arb-test-utils = { workspace = true }
+serde_json = { workspace = true }
 
 [lints]
 workspace = true

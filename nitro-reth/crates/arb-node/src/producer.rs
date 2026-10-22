@@ -54,7 +54,7 @@ use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use reth_chain_state::{
     CanonicalInMemoryState, ComputedTrieData, ExecutedBlock, NewCanonicalChain,
 };
-use reth_engine_tree::tree::EngineApiMetrics;
+use reth_engine_tree::tree::{EngineApiMetrics, TreeConfig};
 use reth_evm::ConfigureEvm;
 use reth_execution_cache::CachedStateProvider;
 use reth_execution_types::BlockExecutionOutput;
@@ -76,6 +76,7 @@ use reth_trie_common::{
     prefix_set::TriePrefixSets,
     updates::{TrieUpdates, TrieUpdatesSorted},
 };
+use reth_trie_parallel::state_root_task::StateRootComputeOutcome;
 use revm::{
     database::{BundleState, StateBuilder},
     inspector::NoOpInspector,
@@ -94,7 +95,11 @@ use crate::{
     genesis,
     persistence::{FlushResult, start_unwind},
     progress::ProgressCounters,
-    state_root::compute_parallel_state_root,
+    state_root::{
+        StateRootStrategy, StreamingStateRoot, StreamingStateRootMetrics,
+        compute_parallel_state_root, compute_serial_state_root,
+        lazy_overlay_reusing_shared_overlay,
+    },
 };
 
 /// Trait to access the in-memory canonical state from a provider.
@@ -330,7 +335,10 @@ pub struct ArbBlockProducer<Provider> {
     caches: BlockCaches,
     progress_counters: Arc<ProgressCounters>,
     producer_job_sender: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<ProducerJob>>,
+    state_root_strategy: StateRootStrategy,
+    always_compare_trie_updates: bool,
     metrics: ArbBlockProducerMetrics,
+    streaming_metrics: StreamingStateRootMetrics,
     engine_metrics: EngineApiMetrics,
 }
 
@@ -346,6 +354,7 @@ where
         flush_interval: u64,
         cross_block_cache_size: usize,
         head: BlockNumHash,
+        tree_config: &TreeConfig,
     ) -> (Self, Arc<ProgressCounters>) {
         let progress_counters = Arc::new(ProgressCounters::new(head.number));
         let producer = Self {
@@ -362,7 +371,10 @@ where
             caches: BlockCaches::new(cross_block_cache_size),
             progress_counters: Arc::clone(&progress_counters),
             producer_job_sender: std::sync::OnceLock::new(),
+            state_root_strategy: StateRootStrategy::from_config(tree_config),
+            always_compare_trie_updates: tree_config.always_compare_trie_updates(),
             metrics: ArbBlockProducerMetrics::default(),
+            streaming_metrics: StreamingStateRootMetrics::default(),
             engine_metrics: EngineApiMetrics::default(),
         };
         (producer, progress_counters)
@@ -412,6 +424,7 @@ where
         &self,
         hashed_state: &HashedPostState,
     ) -> (Arc<TrieInputSorted>, TriePrefixSets) {
+        let overlay_start = Instant::now();
         let block_state = hashed_state.clone().into_sorted();
         let prefix_sets = block_state.construct_prefix_sets().freeze();
         let parent = Arc::clone(&*self.trie_overlay.lock());
@@ -422,6 +435,9 @@ where
             Arc::new(state),
             Default::default(),
         );
+        self.metrics
+            .state_root_overlay_duration_seconds
+            .record(overlay_start.elapsed().as_secs_f64());
         (Arc::new(overlay), prefix_sets)
     }
 
@@ -841,6 +857,24 @@ where
 
         let head_block_number = self.head_block_number()?;
         let parent_header = self.parent_header(head_block_number)?;
+        let streaming_state_root = if self.state_root_strategy == StateRootStrategy::Streaming {
+            let anchor_hash = self.flush.anchor_hash();
+            let overlay = lazy_overlay_reusing_shared_overlay(
+                anchor_hash,
+                self.in_memory_blocks(),
+                Arc::clone(&*self.trie_overlay.lock()),
+            )?;
+            let streaming = StreamingStateRoot::spawn(
+                overlay,
+                anchor_hash,
+                parent_header.state_root(),
+                parsed_transactions.len(),
+            )
+            .map_err(|err| BlockProducerError::Execution(format!("streaming state root: {err}")))?;
+            Some(streaming)
+        } else {
+            None
+        };
         let state_provider = self.parent_state_provider(parent_header.hash())?;
         let context = BlockContext::new(input, parent_header, state_provider.as_ref())?;
         let evm_env = self
@@ -886,6 +920,9 @@ where
             .create_arb_executor(evm, execution_context, chain_id);
         executor.arb_ctx.l2_block_number = context.derived.number;
         executor.arb_ctx.l1_block_number = context.derived.l1_block_number;
+        if let Some(streaming) = streaming_state_root.as_ref() {
+            executor.set_state_hook(Some(streaming.state_hook(parsed_transactions.len())));
+        }
         let l2_hash_entries = self.l2_block_hash_entries(&context);
 
         self.metrics
@@ -918,6 +955,7 @@ where
         let zombie_accounts = executor.zombie_accounts();
         let finalise_deleted = executor.finalise_deleted().clone();
 
+        executor.set_state_hook(None);
         let post_execution_start = Instant::now();
         let finish_result = executor.finish();
         self.engine_metrics
@@ -941,11 +979,26 @@ where
 
         let state_hashing_start = Instant::now();
         let hashed_state = HashedPostState::from_bundle_state::<KeccakKeyHasher>(bundle.state());
+        let mut final_state_update = None;
+        if let Some(streaming) = streaming_state_root.as_ref() {
+            final_state_update =
+                streaming.final_state_update(&hashed_state, state_provider.as_ref())?;
+        }
+        if streaming_state_root.is_some() && final_state_update.is_none() {
+            self.streaming_metrics
+                .streaming_state_root_fallbacks_total
+                .increment(1);
+        }
         self.metrics
             .state_hashing_duration_seconds
             .record(state_hashing_start.elapsed().as_secs_f64());
 
-        let (state_root, trie_updates) = self.compute_state_root(&hashed_state, gas_used)?;
+        let (state_root, trie_updates) = self.compute_state_root(
+            &hashed_state,
+            streaming_state_root.zip(final_state_update),
+            context.derived.number,
+            gas_used,
+        )?;
 
         let post_processing_start = Instant::now();
         let (sealed, send_root) = context.seal_block(
@@ -1153,16 +1206,51 @@ where
     fn compute_state_root(
         &self,
         hashed_state: &HashedPostState,
+        streaming: Option<(StreamingStateRoot, HashedPostState)>,
+        block_number: u64,
         gas_used: u64,
     ) -> Result<(B256, TrieUpdates), BlockProducerError> {
-        let overlay_start = Instant::now();
-        let (overlay, prefix_sets) = self.legacy_state_root_input(hashed_state);
-        self.metrics
-            .state_root_overlay_duration_seconds
-            .record(overlay_start.elapsed().as_secs_f64());
+        let streaming_outcome = streaming.map(|(streaming, final_state_update)| {
+            streaming.finish(final_state_update, &self.streaming_metrics)
+        });
         let state_root_start = Instant::now();
-        let (state_root, trie_updates) = compute_parallel_state_root(overlay, prefix_sets)
-            .map_err(|err| BlockProducerError::Execution(format!("state root: {err}")))?;
+        let state_root_task_failed = matches!(streaming_outcome, Some(Err(_)));
+        let attempt = match (self.state_root_strategy, streaming_outcome) {
+            (StateRootStrategy::Streaming, Some(outcome)) => Some(outcome.map(|outcome| {
+                self.checked_streaming_state_root(&outcome, hashed_state, block_number)
+            })),
+            (StateRootStrategy::Streaming | StateRootStrategy::ParallelAfterExecution, _) => {
+                let (overlay, prefix_sets) = self.legacy_state_root_input(hashed_state);
+                Some(
+                    compute_parallel_state_root(overlay, prefix_sets).map_err(|err| {
+                        BlockProducerError::Execution(format!("parallel state root: {err}"))
+                    }),
+                )
+            }
+            (StateRootStrategy::SerialAfterExecution, _) => None,
+        };
+        let (state_root, trie_updates) = match attempt {
+            Some(Ok(result)) => result,
+            attempt => {
+                if let Some(Err(err)) = attempt {
+                    warn!(target: "block_producer", %err, "Falling back to the serial state root");
+                    self.engine_metrics
+                        .block_validation
+                        .state_root_parallel_fallback_total
+                        .increment(1);
+                }
+                let (overlay, prefix_sets) = self.legacy_state_root_input(hashed_state);
+                let result = compute_serial_state_root(overlay, prefix_sets)
+                    .map_err(|err| BlockProducerError::Execution(format!("state root: {err}")))?;
+                if state_root_task_failed {
+                    self.engine_metrics
+                        .block_validation
+                        .state_root_task_fallback_success_total
+                        .increment(1);
+                }
+                result
+            }
+        };
         let state_root_duration = state_root_start.elapsed();
         self.engine_metrics
             .block_validation
@@ -1170,6 +1258,39 @@ where
         self.engine_metrics
             .record_state_root_gas_bucket(gas_used, state_root_duration.as_secs_f64());
         Ok((state_root, trie_updates))
+    }
+
+    fn checked_streaming_state_root(
+        &self,
+        outcome: &StateRootComputeOutcome,
+        hashed_state: &HashedPostState,
+        block_number: u64,
+    ) -> (B256, TrieUpdates) {
+        let task_result = (outcome.state_root, outcome.trie_updates.as_ref().clone());
+        if !self.always_compare_trie_updates {
+            return task_result;
+        }
+        let (overlay, prefix_sets) = self.legacy_state_root_input(hashed_state);
+        match compute_serial_state_root(overlay, prefix_sets) {
+            Ok((serial_root, _)) if serial_root == outcome.state_root => task_result,
+            Ok((serial_root, serial_trie_updates)) => {
+                self.streaming_metrics
+                    .streaming_state_root_mismatches_total
+                    .increment(1);
+                warn!(
+                    target: "block_producer",
+                    block_num = block_number,
+                    task_root = ?outcome.state_root,
+                    ?serial_root,
+                    "State root task disagrees with serial computation"
+                );
+                (serial_root, serial_trie_updates)
+            }
+            Err(err) => {
+                warn!(target: "block_producer", %err, "Error comparing trie updates");
+                task_result
+            }
+        }
     }
 
     fn commit_block(&self, pending: PendingBlock) -> Result<ProducedBlock, BlockProducerError> {
