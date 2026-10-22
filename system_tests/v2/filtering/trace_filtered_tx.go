@@ -6,7 +6,6 @@ package filtering
 import (
 	"encoding/json"
 	"math/big"
-	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/state"
@@ -60,8 +59,7 @@ func sequenceOnchainFilteredLegacyDelayedTx(env *systest.Env) (*types.Transactio
 	env.L2.AddFilteredTransaction("Filterer", delayedTx.Hash())
 	env.L2.WaitForDelayedSequencerResume()
 
-	receipt, err := env.L2.WaitForTx(delayedTx, 10*time.Second)
-	env.Require(err, "filtered delayed tx")
+	receipt := env.L2.WaitForReceipt(delayedTx.Hash())
 	env.Equal(types.ReceiptStatusFailed, receipt.Status, "filtered tx should be mined with failed status")
 	env.Equal(delayedTx.Gas(), receipt.GasUsed, "filtered tx should consume all its gas")
 	return delayedTx, receipt

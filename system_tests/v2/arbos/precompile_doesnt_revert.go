@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"math/big"
 
-	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
@@ -34,7 +33,7 @@ var precompileDoesntRevertTests = []systest.Scenario{
 
 func testRunArbAddressTableDoesntRevert(env *systest.Env) {
 	auth := env.L2.TransactOpts("Owner")
-	callOpts := &bind.CallOpts{Context: env.Ctx}
+	callOpts := env.L2.CallOpts()
 
 	arbAddressTable, err := precompilesgen.NewArbAddressTable(types.ArbAddressTableAddress, env.L2.Client)
 	env.Require(err)
@@ -43,9 +42,7 @@ func testRunArbAddressTableDoesntRevert(env *systest.Env) {
 	env.Require(err)
 	env.True(!exists, "expected address to not exist")
 
-	tx, err := arbAddressTable.Register(&auth, emptyKeccakAddress)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbAddressTable.Register(&auth, emptyKeccakAddress))
 
 	idx, err := arbAddressTable.Lookup(callOpts, emptyKeccakAddress)
 	env.Require(err)
@@ -58,9 +55,7 @@ func testRunArbAddressTableDoesntRevert(env *systest.Env) {
 	env.Require(err)
 	env.EqualBig(big.NewInt(1), size, "unexpected address table size")
 
-	tx, err = arbAddressTable.Compress(&auth, emptyKeccakAddress)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbAddressTable.Compress(&auth, emptyKeccakAddress))
 
 	res := []uint8{128}
 	_, _, err = arbAddressTable.Decompress(callOpts, res, big.NewInt(0))
@@ -69,21 +64,19 @@ func testRunArbAddressTableDoesntRevert(env *systest.Env) {
 
 func testRunArbAggregatorDoesntRevert(env *systest.Env) {
 	auth := env.L2.TransactOpts("Owner")
-	callOpts := &bind.CallOpts{Context: env.Ctx}
+	callOpts := env.L2.CallOpts()
 
 	arbAggregator, err := precompilesgen.NewArbAggregator(types.ArbAggregatorAddress, env.L2.Client)
 	env.Require(err)
 
-	tx, err := arbAggregator.SetFeeCollector(&auth, l1pricing.BatchPosterAddress, common.Address{})
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbAggregator.SetFeeCollector(&auth, l1pricing.BatchPosterAddress, common.Address{}))
 
 	_, err = arbAggregator.GetFeeCollector(callOpts, l1pricing.BatchPosterAddress)
 	env.Require(err)
 }
 
 func testRunArbosTestDoesntRevert(env *systest.Env) {
-	callOpts := &bind.CallOpts{Context: env.Ctx}
+	callOpts := env.L2.CallOpts()
 
 	arbosTest, err := precompilesgen.NewArbosTest(types.ArbosTestAddress, env.L2.Client)
 	env.Require(err)
@@ -93,7 +86,7 @@ func testRunArbosTestDoesntRevert(env *systest.Env) {
 }
 
 func testRunArbSysDoesntRevert(env *systest.Env) {
-	callOpts := &bind.CallOpts{Context: env.Ctx}
+	callOpts := env.L2.CallOpts()
 
 	arbSys, err := precompilesgen.NewArbSys(types.ArbSysAddress, env.L2.Client)
 	env.Require(err)
@@ -108,29 +101,21 @@ func testRunArbOwnerDoesntRevert(env *systest.Env) {
 	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)
 	env.Require(err)
 
-	chainConfig := chaininfo.ArbitrumDevTestChainConfig()
+	chainConfig := chaininfo.CopyChainConfig(env.L2.ExecNode.Backend.BlockChain().Config())
 	chainConfig.ArbitrumChainParams.MaxCodeSize = 100
 	serializedChainConfig, err := json.Marshal(chainConfig)
 	env.Require(err)
-	tx, err := arbOwner.SetChainConfig(&auth, string(serializedChainConfig))
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetChainConfig(&auth, string(serializedChainConfig)))
 
-	tx, err = arbOwner.SetAmortizedCostCapBips(&auth, 77734)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetAmortizedCostCapBips(&auth, 77734))
 
-	tx, err = arbOwner.ReleaseL1PricerSurplusFunds(&auth, big.NewInt(1))
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.ReleaseL1PricerSurplusFunds(&auth, big.NewInt(1)))
 
-	tx, err = arbOwner.SetL2BaseFee(&auth, big.NewInt(1))
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetL2BaseFee(&auth, big.NewInt(1)))
 }
 
 func testRunArbGasInfoDoesntRevert(env *systest.Env) {
-	callOpts := &bind.CallOpts{Context: env.Ctx}
+	callOpts := env.L2.CallOpts()
 
 	arbGasInfo, err := precompilesgen.NewArbGasInfo(types.ArbGasInfoAddress, env.L2.Client)
 	env.Require(err)
@@ -167,7 +152,7 @@ func testRunArbGasInfoDoesntRevert(env *systest.Env) {
 }
 
 func testRunArbRetryableTxDoesntRevert(env *systest.Env) {
-	callOpts := &bind.CallOpts{Context: env.Ctx}
+	callOpts := env.L2.CallOpts()
 
 	arbRetryableTx, err := precompilesgen.NewArbRetryableTx(types.ArbRetryableTxAddress, env.L2.Client)
 	env.Require(err)

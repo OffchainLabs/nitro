@@ -7,11 +7,15 @@ use alloy_primitives::{Address, B256, Log, U256};
 use alloy_sol_types::{SolError, SolEvent, SolInterface};
 use arb_context::ArbPrecompileCtx;
 use arb_storage::{ARBOS_STATE_ADDRESS, STORAGE_READ_GAS, STORAGE_WRITE_GAS};
+use arb_stylus::{
+    StylusError, activate_program, decompress_wasm, fragment_read_gas, get_wasm_from_root,
+    is_stylus_deployable, is_stylus_fragment, is_stylus_root,
+};
 use arbos::programs::{Program, hours_since_arbitrum, hours_to_age, params::StylusParams};
-use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
+use revm::precompile::PrecompileOutput;
 
 use crate::{
-    ArbPrecompileError, charge_precompile_gas,
+    ArbPrecompileError, ArbPrecompileResult, charge_precompile_gas,
     gas::{COLD_ACCOUNT_GAS, COPY_WORD_GAS, LOG_DATA_GAS, LOG_TOPIC_GAS, WARM_SLOAD_GAS},
     init_precompile_gas,
     interfaces::IArbWasm,
@@ -32,12 +36,10 @@ const MIN_CACHED_GAS_UNITS: u64 = 32;
 const COST_SCALAR_PERCENT: u64 = 2;
 
 pub fn create_arbwasm_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
-    DynPrecompile::new_stateful(PrecompileId::custom("arbwasm"), move |input| {
-        handler(input, &ctx)
-    })
+    crate::arb_precompile("arbwasm", move |input| handler(input, &ctx))
 }
 
-fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResult {
+fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> ArbPrecompileResult {
     let gas_limit = input.gas;
 
     let call = match IArbWasm::ArbWasmCalls::abi_decode(input.data) {
@@ -115,9 +117,10 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
                 < arb_chainspec::arbos_version::ARBOS_VERSION_STYLUS_CHARGING_FIXES
             {
                 let pre_revert_gas = (STORAGE_READ_GAS + WARM_SLOAD_GAS).min(input.gas);
-                return Ok(PrecompileOutput::new_reverted(
+                return Ok(PrecompileOutput::revert(
                     pre_revert_gas,
                     Default::default(),
+                    0,
                 ));
             }
             let init = (params.min_init_gas as u64).saturating_mul(MIN_INIT_GAS_UNITS);
@@ -380,7 +383,7 @@ fn validate_active_program(
     expiry_days: u16,
     gas_limit: u64,
     lookup_gas: u64,
-) -> Result<(), PrecompileResult> {
+) -> Result<(), ArbPrecompileResult> {
     if program.version == 0 {
         let data = IArbWasm::ProgramNotActivated {}.abi_encode();
         return Err(revert_with_payload(data, lookup_gas, gas_limit));
@@ -405,26 +408,28 @@ fn validate_active_program(
 }
 
 /// Revert with `lookup_gas + CopyGas * ceil(payload_len / 32)` charged.
-fn revert_with_payload(payload: Vec<u8>, lookup_gas: u64, gas_limit: u64) -> PrecompileResult {
+fn revert_with_payload(payload: Vec<u8>, lookup_gas: u64, gas_limit: u64) -> ArbPrecompileResult {
     let result_cost = COPY_WORD_GAS.saturating_mul((payload.len() as u64).div_ceil(32));
     let gas_used = lookup_gas.saturating_add(result_cost);
-    Ok(PrecompileOutput::new_reverted(
+    Ok(PrecompileOutput::revert(
         gas_used.min(gas_limit),
         payload.into(),
+        0,
     ))
 }
 
 /// Return a single `uint256` view result. Charges the result-copy as
 /// computation and returns whatever the gas accumulator currently holds.
-fn ok_u256(gas_used: &mut u64, gas_limit: u64, value: U256) -> PrecompileResult {
+fn ok_u256(gas_used: &mut u64, gas_limit: u64, value: U256) -> ArbPrecompileResult {
     charge_precompile_gas(gas_used, COPY_WORD_GAS);
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         value.to_be_bytes::<32>().to_vec().into(),
+        0,
     ))
 }
 
-fn ok_two_u256(gas_used: &mut u64, gas_limit: u64, a: U256, b: U256) -> PrecompileResult {
+fn ok_two_u256(gas_used: &mut u64, gas_limit: u64, a: U256, b: U256) -> ArbPrecompileResult {
     let mut out = Vec::with_capacity(64);
     out.extend_from_slice(&a.to_be_bytes::<32>());
     out.extend_from_slice(&b.to_be_bytes::<32>());
@@ -432,6 +437,7 @@ fn ok_two_u256(gas_used: &mut u64, gas_limit: u64, a: U256, b: U256) -> Precompi
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         out.into(),
+        0,
     ))
 }
 
@@ -443,7 +449,7 @@ fn handle_activate_program(
     mut input: PrecompileInput<'_>,
     ctx: &ArbPrecompileCtx,
     program_address: Address,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     const ACTIVATION_UPFRONT_GAS: u64 = 1_659_168;
 
     let mut gas_used = 0u64;
@@ -528,14 +534,15 @@ fn handle_activate_program(
             input.gas,
         );
     }
-    if !arb_stylus::is_stylus_deployable(&code_bytes, ctx.block.arbos_version) {
+    if !is_stylus_deployable(&code_bytes, ctx.block.arbos_version) {
         let arbos_v = ctx.block.arbos_version;
         if arbos_v < arb_chainspec::arbos_version::ARBOS_VERSION_STYLUS_CONTRACT_LIMIT
-            || arb_stylus::is_stylus_fragment(&code_bytes)
+            || is_stylus_fragment(&code_bytes)
         {
-            return Ok(PrecompileOutput::new_reverted(
+            return Ok(PrecompileOutput::revert(
                 gas_used.min(input.gas),
                 Default::default(),
+                0,
             ));
         }
         return crate::revert_sol_error(
@@ -549,11 +556,10 @@ fn handle_activate_program(
     // reconstruct it, charging each fragment read and enforcing the size and
     // count limits. A classic program decompresses inline.
     let gas_limit = input.gas;
-    let wasm_result = if arb_stylus::is_stylus_root(&code_bytes) {
-        const MAX_FRAGMENT_CODE_SIZE: u64 = 24_576;
+    let wasm_result = if is_stylus_root(&code_bytes) {
         let max_wasm_size = params.max_wasm_size;
         let max_fragment_count = params.max_fragment_count;
-        arb_stylus::get_wasm_from_root(
+        get_wasm_from_root(
             &code_bytes,
             max_wasm_size,
             max_fragment_count,
@@ -563,7 +569,7 @@ fn handle_activate_program(
                     let load = input
                         .internals_mut()
                         .load_account_code(addr)
-                        .map_err(|e| arb_stylus::StylusError::Activation(format!("{e}")))?;
+                        .map_err(|err| StylusError::Activation(format!("{err}")))?;
                     let code = load
                         .data
                         .code()
@@ -575,31 +581,27 @@ fn handle_activate_program(
                 // Fail before charging the actual read unless a max-sized
                 // fragment read is affordable; out of gas consumes all of it.
                 if gas_limit.saturating_sub(gas_used)
-                    < arb_stylus::fragment_read_gas(warm, MAX_FRAGMENT_CODE_SIZE)
+                    < fragment_read_gas(warm, ctx.block.code_size_limit as u64)
                 {
                     gas_used = gas_limit;
-                    return Err(arb_stylus::StylusError::InvalidProgram(
-                        "out of gas reading fragment",
-                    ));
+                    return Err(StylusError::InvalidProgram("out of gas reading fragment"));
                 }
-                charge_precompile_gas(
-                    &mut gas_used,
-                    arb_stylus::fragment_read_gas(warm, code.len() as u64),
-                );
+                charge_precompile_gas(&mut gas_used, fragment_read_gas(warm, code.len() as u64));
                 Ok(code)
             },
         )
     } else {
-        arb_stylus::decompress_wasm(&code_bytes)
+        decompress_wasm(&code_bytes)
     };
     let wasm = match wasm_result {
         Ok(w) => w,
         Err(_) => {
             // Reconstruction and decompression failures surface as non-solidity
             // errors, which revert with empty data and no result-copy charge.
-            return Ok(PrecompileOutput::new_reverted(
+            return Ok(PrecompileOutput::revert(
                 gas_used.min(input.gas),
                 Default::default(),
+                0,
             ));
         }
     };
@@ -609,7 +611,7 @@ fn handle_activate_program(
     let gas_available = input.gas.saturating_sub(gas_used);
     let mut gas_for_prover = gas_available;
 
-    let info = match arb_stylus::activate_program(
+    let info = match activate_program(
         &wasm,
         code_hash.as_ref(),
         params.version,
@@ -621,7 +623,7 @@ fn handle_activate_program(
         Ok(info) => info,
         Err(_) => {
             charge_precompile_gas(&mut gas_used, gas_available);
-            return Err(ArbPrecompileError::empty_revert(gas_used).into());
+            return Err(ArbPrecompileError::empty_revert(gas_used));
         }
     };
 
@@ -774,16 +776,16 @@ fn handle_activate_program(
     charge_precompile_gas(&mut gas_used, return_gas);
 
     if gas_used > input.gas {
-        return Err(ArbPrecompileError::OutOfGas.into());
+        return Err(ArbPrecompileError::OutOfGas);
     }
-    Ok(PrecompileOutput::new(gas_used, return_data.into()))
+    Ok(PrecompileOutput::new(gas_used, return_data.into(), 0))
 }
 
 fn handle_codehash_keepalive(
     mut input: PrecompileInput<'_>,
     ctx: &ArbPrecompileCtx,
     codehash: B256,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let mut gas_used = 0u64;
     let args_cost = COPY_WORD_GAS * (input.data.len() as u64).saturating_sub(4).div_ceil(32);
     charge_precompile_gas(&mut gas_used, args_cost);
@@ -935,9 +937,9 @@ fn handle_codehash_keepalive(
     ));
 
     if gas_used > input.gas {
-        return Err(ArbPrecompileError::OutOfGas.into());
+        return Err(ArbPrecompileError::OutOfGas);
     }
-    Ok(PrecompileOutput::new(gas_used, Vec::new().into()))
+    Ok(PrecompileOutput::new(gas_used, Vec::new().into(), 0))
 }
 
 #[cfg(test)]

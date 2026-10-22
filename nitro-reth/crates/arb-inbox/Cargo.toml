@@ -7,6 +7,11 @@ repository.workspace = true
 rust-version.workspace = true
 version.workspace = true
 
+[features]
+# Exposes the batch-wire-format encoders and the mock DA reader. Native-only;
+# tests and fixtures only.
+test-utils = []
+
 [dependencies]
 num_enum.workspace = true
 thiserror.workspace = true
@@ -17,11 +22,7 @@ alloy-primitives.workspace = true
 alloy-rlp.workspace = true
 
 # Internal
-arb-da-provider.workspace = true
 arbos-types.workspace = true
-
-[dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 nitro-brotli = { workspace = true, features = ["cc_brotli"] }

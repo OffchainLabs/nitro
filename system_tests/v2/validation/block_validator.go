@@ -15,13 +15,12 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-var blockValidatorTests = []systest.Scenario{
-	systest.Test(testRunBlockValidatorSimple, systest.WithL1(), systest.WithValidation()),
-	systest.Test(testRunBlockValidatorSimple, systest.Named("BlockValidatorSimpleArbitrator"), systest.WithL1(), systest.WithValidation(), systest.WithArbitratorValidation()),
+func init() {
+	systest.Test(testRunBlockValidatorSimple, systest.WithL1(), systest.WithValidation(), systest.MatrixValidator(systest.ValidatorJIT, systest.ValidatorArbitrator))
 	systest.Test(testRunBlockValidatorSimple, systest.Named("BlockValidatorSimpleChainTip"), systest.WithL1(), systest.WithValidation(),
-		systest.WithChainTipBlockRecorder(), systest.WithStateScheme(systest.StateSchemeHash)),
-	systest.Test(testRunStakingValidation, systest.WithStakingValidation()),
-	systest.Test(testRunFollowerValidates, systest.WithMultiNode(systest.FollowerValidates())),
+		systest.WithChainTipBlockRecorder(), systest.WithStateScheme(systest.StateSchemeHash))
+	systest.Test(testRunStakingValidation, systest.WithStakingValidation())
+	systest.Test(testRunFollowerValidates, systest.WithMultiNode(systest.FollowerValidates()))
 }
 
 func testRunFollowerValidates(env *systest.Env) {
@@ -45,8 +44,7 @@ func testRunBlockValidatorSimple(env *systest.Env) {
 			Data:  contractCode,
 		})
 		tx := env.L2.Info.PrepareTxTo("Owner", nil, gas, common.Big0, contractCode)
-		env.L2.SendTx(tx)
-		env.L2.EnsureTxSucceeded(tx)
+		env.L2.Send(tx)
 	}
 
 	env.L2.Info.GenerateAccount("User2")
@@ -60,7 +58,7 @@ func testRunStakingValidation(env *systest.Env) {
 		env.L2.Info.PrepareTx("Owner", "User2", env.L2.Info.TransferGas, big.NewInt(1e12), nil),
 		env.L2.Info.PrepareTx("Owner", "User2", env.L2.Info.TransferGas, big.NewInt(1e12), nil),
 	}
-	env.L2.SendWaitTestTransactions(txs)
+	env.L2.SendAll(txs)
 
 	env.WaitForFollowersSync()
 	bal := env.Follower().BalanceAt(env.L2.Info.GetAddress("User2"))

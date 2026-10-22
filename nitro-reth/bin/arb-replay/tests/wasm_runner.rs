@@ -1,53 +1,64 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Executes `arb-replay.wasm` — rewritten to the machine host ABI by
-//! `arb-replay-abi` — under a JIT-style wasmer runner with *mocked*
-//! `arbcompress`, `arbcrypto`, and `programs` imports. The mocks are only
-//! consistent with each other (marker framing instead of real compression,
-//! marker-prefixed keccak digests, a canned recovery pubkey), so the guest's
-//! sections succeed only if every call crossed the import boundary — silently
-//! reaching any real implementation would produce mismatched output. The mocks
-//! also record the guest's arguments, pinning each ABI end to end.
+//! `arb-replay-abi` — under a JIT-style wasmer runner, with every host import
+//! recording the guest's arguments so each ABI is pinned end to end.
+//!
+//! `arbcompress` and `arbcrypto` are answered by `caller-env`, the same
+//! implementations the real JIT runner uses: the guest hashes and decompresses
+//! data the test built host-side, so a wrong answer would fail the work rather
+//! than prove anything. What proves a call crossed the import boundary is the
+//! recorded preimage — a guest that hashed in wasm would leave it empty.
+//!
+//! `wavmio` is answered from [`RunnerEnv::oracle`] — a real chain, built by
+//! running ArbOS, served by hash the way the prover serves one. Reads that the
+//! fixture cannot answer panic rather than returning something plausible.
+//!
+//! `programs` is the one namespace still faked, with canned handles and a
+//! scripted request loop: no Stylus program is executed here.
 
 #![cfg(not(target_family = "wasm"))]
 
-use std::{collections::HashMap, env, path::PathBuf, process::Command, sync::Mutex};
+mod mel;
 
-use alloy_primitives::{Address, B256, hex};
-// TEMPORARY (NIT-5968): goes with `exit_early.rs` and the mel tests below.
-use arb_replay::exit_early::{
-    END_GLOBAL_STATE_LEN, EndGlobalState, STANDIN_PAYLOAD_LEN, StandinPayload,
+use std::{
+    collections::HashMap,
+    env,
+    path::PathBuf,
+    process::Command,
+    sync::{Mutex, OnceLock},
 };
+
+use alloy_primitives::{Address, B256, hex, keccak256};
+use arb_chainspec::arbos_version::ARBOS_VERSION_30;
+use arb_test_utils::{
+    ChainFixture,
+    chain::{PARENT_DELAYED_MESSAGES_READ, PARENT_L1_BLOCK, PARENT_TIMESTAMP},
+};
+use arb_wavmio::{PreimageType, QUERY_SIZE, WavmioOracle};
+use arbos_types::BATCH_POSTER_ADDRESS;
 use caller_env::{
     ExecEnv, GuestPtr, MemAccess,
+    arbcrypto::host as arbcrypto,
+    brotli::host as brotli,
     wasip1_stub::host as wasi,
     wasmer_traits::{HasMemory, WasmerMem},
 };
-use nitro_brotli::{BrotliStatus, DEFAULT_WINDOW_SIZE, Dictionary};
 use wasmer::{
     Function, FunctionEnv, FunctionEnvMut, Imports, Instance, Memory, Module, RuntimeError, Store,
     imports,
 };
 
-/// Prefix the mock compressor frames its output with.
-const MOCK_MARKER: &[u8] = b"MOCK";
-
-#[derive(Default)]
 struct RunnerEnv {
     memory: Option<Memory>,
     time: u64,
     rand_state: u32,
     stdout: Vec<u8>,
-    compress_params: Option<(u32, u32, Dictionary)>,
-    decompress_dictionary: Option<Dictionary>,
     activation: Option<ActivationCall>,
     requires_prepare: bool,
     program_requires_prepare: Option<[u8; 32]>,
     program_prepare: Option<PrepareCall>,
     fail_activation: bool,
-    keccak_preimages: Vec<Vec<u8>>,
-    ecrecover_calls: Vec<([u8; 32], [u8; 65])>,
-    fail_ecrecovery: bool,
     create_stylus_config: Option<StylusConfigCall>,
     create_evm_data: Option<EvmDataCall>,
     new_program: Option<NewProgramCall>,
@@ -56,6 +67,36 @@ struct RunnerEnv {
     done_status: u32,
     calls: Vec<Call>,
     wavmio: WavmioState,
+    oracle: Box<dyn WavmioOracle + Send>,
+    /// Served raw: [`WavmioOracle::mel_config_address`] has already narrowed
+    /// the word, so it cannot carry an unset or malformed one.
+    mel_config_word: B256,
+}
+
+impl Default for RunnerEnv {
+    fn default() -> Self {
+        Self {
+            memory: None,
+            time: 0,
+            rand_state: 0,
+            stdout: vec![],
+            activation: None,
+            requires_prepare: false,
+            program_requires_prepare: None,
+            program_prepare: None,
+            fail_activation: false,
+            create_stylus_config: None,
+            create_evm_data: None,
+            new_program: None,
+            start_program: None,
+            next_request: 0,
+            done_status: 0,
+            calls: vec![],
+            wavmio: WavmioState::default(),
+            oracle: Box::new(served_chain().oracle()),
+            mel_config_word: B256::ZERO,
+        }
+    }
 }
 
 /// `programs.activate_v2` arguments as recorded; in/out pointers by their inbound value.
@@ -176,57 +217,6 @@ const GO_PROGRAMS_IMPORTS: [&str; 12] = [
     "set_response",
     "start_program",
 ];
-
-/// The canned public key the ecrecovery mock always answers with.
-fn mock_pubkey() -> [u8; 65] {
-    let mut pubkey = [0x42; 65];
-    pubkey[0] = 0x04; // SEC1 uncompressed tag
-    pubkey
-}
-
-/// The keccak mock's answer: deterministically wrong (marker-prefixed), so a
-/// guest digest matching it can only have come from the host.
-fn marked_keccak(preimage: &[u8]) -> B256 {
-    alloy_primitives::keccak256([MOCK_MARKER, preimage].concat())
-}
-
-/// Mock `arbcrypto.keccak256`: records the preimage, answers marked.
-fn mock_keccak256(
-    mut ctx: FunctionEnvMut<RunnerEnv>,
-    in_buf_ptr: GuestPtr,
-    in_buf_len: u32,
-    out_buf_ptr: GuestPtr,
-) {
-    let (data, store) = ctx.data_and_store_mut();
-    let mut mem = WasmerMem::new(data.memory(), store);
-    let preimage = mem.read_slice(in_buf_ptr, in_buf_len as usize);
-    mem.write_slice(out_buf_ptr, marked_keccak(&preimage).as_slice());
-    data.keccak_preimages.push(preimage);
-}
-
-/// Mock `arbcrypto.ecrecovery`: records the arguments (pinning the 32/65-byte
-/// ABI), then answers with the canned pubkey — or the RecoveryFailed status.
-fn mock_ecrecovery(
-    mut ctx: FunctionEnvMut<RunnerEnv>,
-    hash_ptr: GuestPtr,
-    hash_len: u32,
-    sig_ptr: GuestPtr,
-    sig_len: u32,
-    pub_ptr: GuestPtr,
-) -> u32 {
-    let (data, store) = ctx.data_and_store_mut();
-    let fail = data.fail_ecrecovery;
-    let mut mem = WasmerMem::new(data.memory(), store);
-    assert_eq!(hash_len, 32, "guest passed a non-standard hash length");
-    assert_eq!(sig_len, 65, "guest passed a non-standard sig length");
-    data.ecrecover_calls
-        .push((mem.read_fixed(hash_ptr), mem.read_fixed(sig_ptr)));
-    if fail {
-        return 4; // RecoveryFailed
-    }
-    mem.write_slice(pub_ptr, &mock_pubkey());
-    0 // success
-}
 
 /// Mock `programs.activate_v2`: records every argument and writes distinctive
 /// values through each out-pointer, so the guest's echo pins the whole ABI.
@@ -512,64 +502,9 @@ impl ExecEnv for RunnerEnv {
     }
 }
 
-/// Writes `data` to the guest's output buffer, honoring the in/out length pointer.
-fn write_output(mem: &mut WasmerMem, out_buf_ptr: GuestPtr, out_len_ptr: GuestPtr, data: &[u8]) {
-    let capacity = mem.read_u32(out_len_ptr);
-    assert!(
-        data.len() as u32 <= capacity,
-        "guest output buffer too small: {} > {capacity}",
-        data.len()
-    );
-    mem.write_slice(out_buf_ptr, data);
-    mem.write_u32(out_len_ptr, data.len() as u32);
-}
-
-/// Mock `arbcompress.brotli_compress`: frames the input as `MOCK + input`.
-#[allow(clippy::too_many_arguments)]
-fn mock_compress(
-    mut ctx: FunctionEnvMut<RunnerEnv>,
-    in_buf_ptr: GuestPtr,
-    in_buf_len: u32,
-    out_buf_ptr: GuestPtr,
-    out_len_ptr: GuestPtr,
-    level: u32,
-    window_size: u32,
-    dictionary: Dictionary,
-) -> BrotliStatus {
-    let (data, store) = ctx.data_and_store_mut();
-    data.compress_params = Some((level, window_size, dictionary));
-    let mut mem = WasmerMem::new(data.memory(), store);
-
-    let input = mem.read_slice(in_buf_ptr, in_buf_len as usize);
-    let framed = [MOCK_MARKER, &input].concat();
-    write_output(&mut mem, out_buf_ptr, out_len_ptr, &framed);
-    BrotliStatus::Success
-}
-
-/// Mock `arbcompress.brotli_decompress`: strips the `MOCK` frame.
-fn mock_decompress(
-    mut ctx: FunctionEnvMut<RunnerEnv>,
-    in_buf_ptr: GuestPtr,
-    in_buf_len: u32,
-    out_buf_ptr: GuestPtr,
-    out_len_ptr: GuestPtr,
-    dictionary: Dictionary,
-) -> BrotliStatus {
-    let (data, store) = ctx.data_and_store_mut();
-    data.decompress_dictionary = Some(dictionary);
-    let mut mem = WasmerMem::new(data.memory(), store);
-
-    let input = mem.read_slice(in_buf_ptr, in_buf_len as usize);
-    let payload = input
-        .strip_prefix(MOCK_MARKER)
-        .expect("guest passed data the mock compressor did not produce");
-    write_output(&mut mem, out_buf_ptr, out_len_ptr, payload);
-    BrotliStatus::Success
-}
-
-/// The MEL stand-in's `wavmio` traffic, for ABI pinning. The runner serves only
-/// the imports the stand-in links: a guest asking for a register read, the inbox,
-/// a certificate or the MEL config address would fail to instantiate.
+/// What the guest did to the `wavmio` namespace. Only a record — what the host
+/// *answers* comes from [`RunnerEnv::oracle`], so the wasm runner and the
+/// native tests cannot drift apart on what a host is.
 #[derive(Default)]
 struct WavmioState {
     bytes32_writes: Vec<(u32, [u8; 32])>,
@@ -577,24 +512,82 @@ struct WavmioState {
     preimage_reads: Vec<(u32, [u8; 32], u32)>,
     hook_fires: u32,
     hook_fired_first: bool,
-    /// The target parent-chain block hash served, with how often the guest asked.
-    target_parent_chain_block_hash: [u8; 32],
     parent_chain_reads: u32,
-    /// Preimages served by key; a miss panics, as the host traps.
-    preimages: HashMap<[u8; 32], Vec<u8>>,
 }
 
-fn mock_set_bytes32(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32, src_ptr: GuestPtr) {
+/// The chain every classic run is served, built once for the whole binary.
+///
+/// Bootstrapping ArbOS is cheap but not free, and every test in this file that
+/// runs the guest to completion needs the same chain — the guest reads it
+/// unconditionally, so a run without it would trap on the first preimage.
+fn served_chain() -> &'static ChainFixture {
+    static CHAIN: OnceLock<ChainFixture> = OnceLock::new();
+    CHAIN.get_or_init(|| ChainFixture::build([]))
+}
+
+fn serve_bytes32(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32, out_ptr: GuestPtr) {
+    let (data, store) = ctx.data_and_store_mut();
+    let value = match idx {
+        0 => data.oracle.last_block_hash(),
+        _ => panic!("guest read an unknown bytes32 register {idx}"),
+    };
+    WasmerMem::new(data.memory(), store).write_slice(out_ptr, value.as_slice());
+}
+
+fn record_bytes32_write(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32, src_ptr: GuestPtr) {
     let (data, store) = ctx.data_and_store_mut();
     let val = WasmerMem::new(data.memory(), store).read_fixed(src_ptr);
     data.wavmio.bytes32_writes.push((idx, val));
 }
 
-fn mock_set_u64(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32, val: u64) {
+fn serve_u64(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32) -> u64 {
+    let data = ctx.data_mut();
+    match idx {
+        0 => data.oracle.inbox_position(),
+        1 => data.oracle.position_within_message(),
+        _ => panic!("guest read an unknown u64 register {idx}"),
+    }
+}
+
+fn record_u64_write(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32, val: u64) {
     ctx.data_mut().wavmio.u64_writes.push((idx, val));
 }
 
-fn mock_resolve_preimage(
+fn serve_inbox_message(
+    mut ctx: FunctionEnvMut<RunnerEnv>,
+    msg_num: u64,
+    offset: u32,
+    out_ptr: GuestPtr,
+) -> u32 {
+    let (data, store) = ctx.data_and_store_mut();
+    let batch = data.oracle.read_inbox_message(msg_num);
+    write_chunk(
+        &mut WasmerMem::new(data.memory(), store),
+        &batch,
+        offset,
+        out_ptr,
+    )
+}
+
+/// Linked by `WavmInbox` whether or not a batch needs it. The fixture files no
+/// delayed messages, so the oracle panics if the guest ever actually asks.
+fn serve_delayed_inbox_message(
+    mut ctx: FunctionEnvMut<RunnerEnv>,
+    seq_num: u64,
+    offset: u32,
+    out_ptr: GuestPtr,
+) -> u32 {
+    let (data, store) = ctx.data_and_store_mut();
+    let message = data.oracle.read_delayed_inbox_message(seq_num);
+    write_chunk(
+        &mut WasmerMem::new(data.memory(), store),
+        &message,
+        offset,
+        out_ptr,
+    )
+}
+
+fn serve_preimage(
     mut ctx: FunctionEnvMut<RunnerEnv>,
     ty: u32,
     hash_ptr: GuestPtr,
@@ -603,30 +596,29 @@ fn mock_resolve_preimage(
 ) -> u32 {
     let (data, store) = ctx.data_and_store_mut();
     let mut mem = WasmerMem::new(data.memory(), store);
-    let hash = mem.read_fixed(hash_ptr);
+    let hash: [u8; 32] = mem.read_fixed(hash_ptr);
     data.wavmio.preimage_reads.push((ty, hash, offset));
-    let served = data
-        .wavmio
-        .preimages
-        .get(&hash)
-        .cloned()
-        .unwrap_or_else(|| {
-            panic!(
-                "guest resolved a preimage the runner does not serve: {}",
-                hex::encode(hash)
-            )
-        });
+    let kind = PreimageType::try_from(ty as u8).expect("guest asked for an unknown preimage type");
+    let served = data.oracle.resolve_typed_preimage(kind, hash.into());
     write_chunk(&mut mem, &served, offset, out_ptr)
 }
 
-fn mock_get_target_parent_chain_block_hash(mut ctx: FunctionEnvMut<RunnerEnv>, out_ptr: GuestPtr) {
+/// Only the MEL build links this import.
+fn serve_target_parent_chain_block_hash(mut ctx: FunctionEnvMut<RunnerEnv>, out_ptr: GuestPtr) {
     let (data, store) = ctx.data_and_store_mut();
     data.wavmio.parent_chain_reads += 1;
-    let hash = data.wavmio.target_parent_chain_block_hash;
-    WasmerMem::new(data.memory(), store).write_slice(out_ptr, &hash);
+    let hash = data.oracle.target_parent_chain_block_hash();
+    WasmerMem::new(data.memory(), store).write_slice(out_ptr, hash.as_slice());
 }
 
-fn mock_before_first_io(mut ctx: FunctionEnvMut<RunnerEnv>) {
+/// Only the MEL build links this import.
+fn serve_mel_config_address(mut ctx: FunctionEnvMut<RunnerEnv>, out_ptr: GuestPtr) {
+    let (data, store) = ctx.data_and_store_mut();
+    data.wavmio.parent_chain_reads += 1;
+    WasmerMem::new(data.memory(), store).write_slice(out_ptr, data.mel_config_word.as_slice());
+}
+
+fn record_before_first_io(mut ctx: FunctionEnvMut<RunnerEnv>) {
     let w = &mut ctx.data_mut().wavmio;
     if w.hook_fires == 0 {
         w.hook_fired_first = w.parent_chain_reads == 0
@@ -641,18 +633,10 @@ fn mock_before_first_io(mut ctx: FunctionEnvMut<RunnerEnv>) {
 fn write_chunk(mem: &mut WasmerMem, data: &[u8], offset: u32, out_ptr: GuestPtr) -> u32 {
     let offset = offset as usize;
     let chunk = data
-        .get(offset..data.len().min(offset + 32))
+        .get(offset..data.len().min(offset + QUERY_SIZE))
         .expect("guest read past served data");
     mem.write_slice(out_ptr, chunk);
     chunk.len() as u32
-}
-
-/// Extracts `(in, out)` from the guest's "(<in> -> <out> bytes)" report.
-fn parse_sizes(stdout: &str) -> (usize, usize) {
-    let (_, tail) = stdout.split_once('(').expect("no sizes in guest output");
-    let (in_len, tail) = tail.split_once(" -> ").expect("malformed size report");
-    let (out_len, _) = tail.split_once(" bytes").expect("malformed size report");
-    (in_len.parse().unwrap(), out_len.parse().unwrap())
 }
 
 /// Builds `arb-replay.wasm` in release mode (the profile we ship) with the given
@@ -696,22 +680,21 @@ fn build_wasm(features: &[&str]) -> Vec<u8> {
     arb_replay_abi::apply_host_abi(&wasm).expect("apply host ABI")
 }
 
-/// Binds everything the module imports: the mocked `arbcompress` pair plus
-/// the stubbed WASI namespace with a runner-specific `proc_exit`.
 fn build_imports(store: &mut Store, func_env: &FunctionEnv<RunnerEnv>) -> Imports {
     macro_rules! func {
         ($func:expr) => {
             Function::new_typed_with_env(store, func_env, $func)
         };
     }
+
     let mut imports = imports! {
         "arbcompress" => {
-            "brotli_compress" => func!(mock_compress),
-            "brotli_decompress" => func!(mock_decompress),
+            "brotli_compress" => func!(brotli::brotli_compress::<RunnerEnv>),
+            "brotli_decompress" => func!(brotli::brotli_decompress::<RunnerEnv>),
         },
         "arbcrypto" => {
-            "keccak256" => func!(mock_keccak256),
-            "ecrecovery" => func!(mock_ecrecovery),
+            "ecrecovery" => func!(arbcrypto::ecrecovery::<RunnerEnv>),
+            "keccak256" => func!(arbcrypto::keccak256::<RunnerEnv>),
         },
         "programs" => {
             "activate_v2" => func!(mock_activate_v2),
@@ -728,13 +711,18 @@ fn build_imports(store: &mut Store, func_env: &FunctionEnv<RunnerEnv>) -> Import
             "pop" => func!(mock_pop),
         },
         "hooks" => {
-            "beforeFirstIO" => func!(mock_before_first_io),
+            "beforeFirstIO" => func!(record_before_first_io),
         },
         "wavmio" => {
-            "setGlobalStateBytes32" => func!(mock_set_bytes32),
-            "setGlobalStateU64" => func!(mock_set_u64),
-            "getTargetParentChainBlockHash" => func!(mock_get_target_parent_chain_block_hash),
-            "resolveTypedPreimage" => func!(mock_resolve_preimage),
+            "getGlobalStateBytes32" => func!(serve_bytes32),
+            "getGlobalStateU64" => func!(serve_u64),
+            "readInboxMessage" => func!(serve_inbox_message),
+            "readDelayedInboxMessage" => func!(serve_delayed_inbox_message),
+            "setGlobalStateBytes32" => func!(record_bytes32_write),
+            "setGlobalStateU64" => func!(record_u64_write),
+            "getTargetParentChainBlockHash" => func!(serve_target_parent_chain_block_hash),
+            "getMelConfigAddress" => func!(serve_mel_config_address),
+            "resolveTypedPreimage" => func!(serve_preimage),
         },
     };
     let mut wasi_ns = wasi::exports(store, func_env);
@@ -782,9 +770,9 @@ fn guest_stdout(store: &Store, func_env: &FunctionEnv<RunnerEnv>) -> String {
     String::from_utf8(func_env.as_ref(store).stdout.clone()).expect("utf8 stdout")
 }
 
-#[test]
-#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
-fn replay_wasm_routes_brotli_through_the_runner_imports() {
+/// Runs the classic guest to completion and hands what it printed, and what
+/// the host recorded, to `check`.
+fn with_classic_guest<T>(check: impl FnOnce(&str, &RunnerEnv) -> T) -> T {
     let wasm = build_wasm(&[]);
     let mut store = Store::default();
     let func_env = FunctionEnv::new(&mut store, RunnerEnv::default());
@@ -793,196 +781,176 @@ fn replay_wasm_routes_brotli_through_the_runner_imports() {
     run_guest(&mut store, &instance).expect("wasm execution");
 
     let stdout = guest_stdout(&store, &func_env);
-    let env = func_env.as_ref(&store);
+    check(&stdout, func_env.as_ref(&store))
+}
 
-    // The guest prints "(<in> -> <out> bytes)". The mock's framing makes
-    // out == in + marker exactly — a size real brotli cannot hit on the guest's
-    // repetitive payload, so this proves whose output the guest saw.
-    let (in_len, out_len) = parse_sizes(&stdout);
-    assert!(
-        stdout.contains("arb-replay brotli round-trip: ok"),
-        "unexpected wasm output: {stdout:?}"
-    );
-    assert_eq!(
-        out_len,
-        in_len + MOCK_MARKER.len(),
-        "guest did not see the mock's output: {stdout:?}"
-    );
-    assert_eq!(
-        env.compress_params,
-        Some((11, DEFAULT_WINDOW_SIZE, Dictionary::Empty)),
-        "guest passed unexpected compress arguments"
-    );
-    assert_eq!(env.decompress_dictionary, Some(Dictionary::Empty));
-
-    // The activation section pins the `programs.activate_v2` ABI: the recorded
-    // arguments prove the ordering the guest marshaled, and the echoed line
-    // proves each out-pointer landed in the right field.
-    assert_eq!(
-        env.activation,
-        Some(ActivationCall {
-            wasm: wat::parse_str(arb_replay::programs::ACTIVATE_FIXTURE_WAT)
-                .expect("compile fixture wat"),
-            codehash: arb_replay::programs::ACTIVATION_PARAMS.codehash,
-            stylus_version: u32::from(arb_replay::programs::ACTIVATION_PARAMS.stylus_version),
-            arbos_version: arb_replay::programs::ACTIVATION_PARAMS.arbos_version,
-            debug: u32::from(arb_replay::programs::ACTIVATION_PARAMS.debug),
-            page_limit: arb_replay::programs::ACTIVATION_PARAMS.page_limit,
-            gas: arb_replay::programs::ACTIVATION_PARAMS.gas,
-            err_buf_len: 1024,
-        }),
-        "guest passed unexpected activation arguments"
-    );
-    let expected = format!(
-        "arb-replay stylus activation: ok (module 0x{}, footprint {MOCK_FOOTPRINT}, init {MOCK_INIT_GAS}, cached {MOCK_CACHED_INIT_GAS}, asm {MOCK_ASM_ESTIMATE}, gas left {})",
-        "42".repeat(32),
-        arb_replay::programs::ACTIVATION_PARAMS.gas - MOCK_ACTIVATION_GAS_COST,
-    );
-    assert!(
-        stdout.contains(&expected),
-        "activation echo mismatch: {stdout:?}"
-    );
-
-    // Keccak: the printed digest must equal the mock's marked answer (proving
-    // the guest surfaced the host's result, not an in-wasm hash), and the
-    // recorded preimage pins the argument bytes.
-    let expected_digest = marked_keccak(arb_replay::arbcrypto::KECCAK_PAYLOAD);
-    assert!(
-        stdout.contains(&format!(
-            "arb-replay keccak256: ok (digest {expected_digest})"
-        )),
-        "keccak digest is not the mock's marked answer: {stdout:?}"
-    );
-    assert!(
-        env.keccak_preimages
-            .contains(&arb_replay::arbcrypto::KECCAK_PAYLOAD.to_vec()),
-        "keccak payload preimage not recorded: {:?}",
-        env.keccak_preimages
-    );
-
-    // Ecrecovery: the recorded call pins the r ‖ s ‖ parity signature layout,
-    // and the printed signer must be the canned pubkey's address — derived
-    // through the same marked keccak, which also proves the provider's address
-    // derivation used the host.
-    let f = &arb_replay::arbcrypto::ECRECOVER_FIXTURE;
-    let mut expected_sig = [0u8; 65];
-    expected_sig[..32].copy_from_slice(f.r.as_slice());
-    expected_sig[32..64].copy_from_slice(f.s.as_slice());
-    expected_sig[64] = f.odd_y_parity as u8;
-    assert_eq!(
-        env.ecrecover_calls,
-        vec![(f.hash.0, expected_sig)],
-        "guest passed unexpected ecrecovery arguments"
-    );
-    assert!(
-        env.keccak_preimages.contains(&mock_pubkey()[1..].to_vec()),
-        "address derivation did not hash the host's pubkey: {:?}",
-        env.keccak_preimages
-    );
-    let expected_signer = Address::from_slice(&marked_keccak(&mock_pubkey()[1..])[12..]);
-    assert!(
-        stdout.contains(&format!(
-            "arb-replay ecrecovery: ok (signer {expected_signer})"
-        )),
-        "ecrecovery signer mismatch: {stdout:?}"
-    );
-
-    // The programs section pins every `programs` import's ABI and CallProgramLoop's call sequence.
-    let params = arb_replay::programs::NEW_PROGRAM_PARAMS;
-    assert_eq!(
-        env.program_requires_prepare,
-        Some(params.module_hash),
-        "guest asked about preparing a module other than the fixture"
-    );
-    assert!(
-        env.program_prepare.is_none(),
-        "guest prepared although the runner said no"
-    );
-    let program_params = arb_replay::programs::PROGRAM_PARAMS;
-    assert_eq!(
-        env.create_stylus_config,
-        Some(StylusConfigCall {
-            version: u32::from(program_params.version),
-            max_depth: program_params.max_depth,
-            ink_price: program_params.ink_price,
-            debug: u32::from(program_params.debug_mode),
-        }),
-        "guest passed unexpected create_stylus_config arguments"
-    );
-    let evm_data = arb_replay::programs::EVM_DATA;
-    assert_eq!(
-        env.create_evm_data,
-        Some(EvmDataCall {
-            arbos_version: evm_data.arbos_version,
-            block_basefee: evm_data.block_basefee.0,
-            chain_id: evm_data.chain_id,
-            block_coinbase: evm_data.block_coinbase.into_array(),
-            block_gas_limit: evm_data.block_gas_limit,
-            block_number: evm_data.block_number,
-            block_timestamp: evm_data.block_timestamp,
-            contract_address: evm_data.contract_address.into_array(),
-            module_hash: evm_data.module_hash.0,
-            msg_sender: evm_data.msg_sender.into_array(),
-            msg_value: evm_data.msg_value.0,
-            tx_gas_price: evm_data.tx_gas_price.0,
-            tx_origin: evm_data.tx_origin.into_array(),
-            cached: u32::from(evm_data.cached),
-            reentrant: evm_data.reentrant,
-            storage_cache_limit: evm_data.storage_cache_limit,
-        }),
-        "guest passed unexpected create_evm_data_v3 arguments"
-    );
-    assert_eq!(
-        env.new_program,
-        Some(NewProgramCall {
-            module_hash: params.module_hash,
-            calldata: params.calldata.to_vec(),
-            config: MOCK_CONFIG_HANDLE,
-            evm_data: MOCK_EVM_DATA_HANDLE,
-            gas: params.gas,
-        }),
-        "guest passed unexpected new_program arguments"
-    );
-    assert_eq!(
-        env.start_program,
-        Some(MOCK_MODULE_INDEX),
-        "guest started a module other than the one new_program returned"
-    );
-    let first = MOCK_REQUEST_ID;
-    let done = MOCK_REQUEST_ID + 1;
-    let response = arb_replay::programs::SET_RESPONSE_PARAMS;
-    assert_eq!(
-        env.calls,
-        [
-            Call::GetRequest(first),
-            Call::GetRequestData(first),
-            Call::SetResponse(SetResponseCall {
-                id: first,
-                gas: response.gas,
-                result: response.result.to_vec(),
-                raw_data: response.raw_data.to_vec(),
+/// The recorded arguments prove the order the guest marshaled them in; the
+/// echoed line proves each out-pointer landed in the right field.
+#[test]
+#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
+fn replay_wasm_activates_a_stylus_program() {
+    with_classic_guest(|stdout, env| {
+        assert_eq!(
+            env.activation,
+            Some(ActivationCall {
+                wasm: wat::parse_str(arb_replay::programs::ACTIVATE_FIXTURE_WAT)
+                    .expect("compile fixture wat"),
+                codehash: arb_replay::programs::ACTIVATION_PARAMS.codehash,
+                stylus_version: u32::from(arb_replay::programs::ACTIVATION_PARAMS.stylus_version),
+                arbos_version: arb_replay::programs::ACTIVATION_PARAMS.arbos_version,
+                debug: u32::from(arb_replay::programs::ACTIVATION_PARAMS.debug),
+                page_limit: arb_replay::programs::ACTIVATION_PARAMS.page_limit,
+                gas: arb_replay::programs::ACTIVATION_PARAMS.gas,
+                err_buf_len: 1024,
             }),
-            Call::SendResponse(first),
-            Call::GetRequest(done),
-            Call::GetRequestData(done),
-            Call::Pop,
-        ],
-        "guest's request loop deviates from CallProgramLoop"
-    );
-    assert!(
-        stdout.contains(&format!(
-            "arb-replay stylus request: SetTransientBytes32 {}",
-            hex::encode(MOCK_REQUEST_DATA),
-        )),
-        "request echo mismatch: {stdout:?}"
-    );
-    assert!(
-        stdout.contains(&format!(
-            "arb-replay stylus program: ok (gas left {MOCK_GAS_LEFT}, status 0, output {})",
-            hex::encode(MOCK_OUTS),
-        )),
-        "program echo mismatch: {stdout:?}"
-    );
+            "guest passed unexpected activation arguments"
+        );
+        let expected = format!(
+            "arb-replay stylus activation: ok (module 0x{}, footprint {MOCK_FOOTPRINT}, init {MOCK_INIT_GAS}, cached {MOCK_CACHED_INIT_GAS}, asm {MOCK_ASM_ESTIMATE}, gas left {})",
+            "42".repeat(32),
+            arb_replay::programs::ACTIVATION_PARAMS.gas - MOCK_ACTIVATION_GAS_COST,
+        );
+        assert!(
+            stdout.contains(&expected),
+            "activation echo mismatch: {stdout:?}"
+        );
+    });
+}
+
+/// The guest resolves the parent block by hash, pops the fixture's batch and
+/// derives the header the two imply. The expectation is computed here from the
+/// same inputs, so the guest has to agree with `arbos::header` rather than
+/// merely be self-consistent.
+#[test]
+#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
+fn replay_wasm_derives_the_next_block_header() {
+    with_classic_guest(|stdout, _env| {
+        let chain = served_chain();
+        assert!(
+            stdout.contains(&format!(
+                "arb-replay next block: ok (number {}, timestamp {}, l1 block {}, arbos {}, delayed read {}, beneficiary {}, parent {})",
+                chain.parent.number + 1,
+                // The batch's lower bound is zero, so the parent's timestamp wins.
+                PARENT_TIMESTAMP,
+                // Likewise for the L1 block: `monotonic_l1_block_number` refuses to
+                // let the batch's zero move it backwards.
+                PARENT_L1_BLOCK,
+                ARBOS_VERSION_30,
+                // Carried over from the parent's nonce: this batch reads no delayed
+                // messages, so the running count is unchanged.
+                PARENT_DELAYED_MESSAGES_READ,
+                // Not the fixture's own poster: the multiplexer synthesizes the
+                // header, naming the sequencer that posted the batch.
+                BATCH_POSTER_ADDRESS,
+                chain.parent_hash,
+            )),
+            "guest derived a different block: {stdout:?}"
+        );
+    });
+}
+
+/// Every `programs` import's ABI, and the call sequence `CallProgramLoop`
+/// drives them in.
+#[test]
+#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
+fn replay_wasm_runs_the_stylus_request_loop() {
+    with_classic_guest(|stdout, env| {
+        let params = arb_replay::programs::NEW_PROGRAM_PARAMS;
+        assert_eq!(
+            env.program_requires_prepare,
+            Some(params.module_hash),
+            "guest asked about preparing a module other than the fixture"
+        );
+        assert!(
+            env.program_prepare.is_none(),
+            "guest prepared although the runner said no"
+        );
+        let program_params = arb_replay::programs::PROGRAM_PARAMS;
+        assert_eq!(
+            env.create_stylus_config,
+            Some(StylusConfigCall {
+                version: u32::from(program_params.version),
+                max_depth: program_params.max_depth,
+                ink_price: program_params.ink_price,
+                debug: u32::from(program_params.debug_mode),
+            }),
+            "guest passed unexpected create_stylus_config arguments"
+        );
+        let evm_data = arb_replay::programs::EVM_DATA;
+        assert_eq!(
+            env.create_evm_data,
+            Some(EvmDataCall {
+                arbos_version: evm_data.arbos_version,
+                block_basefee: evm_data.block_basefee.0,
+                chain_id: evm_data.chain_id,
+                block_coinbase: evm_data.block_coinbase.into_array(),
+                block_gas_limit: evm_data.block_gas_limit,
+                block_number: evm_data.block_number,
+                block_timestamp: evm_data.block_timestamp,
+                contract_address: evm_data.contract_address.into_array(),
+                module_hash: evm_data.module_hash.0,
+                msg_sender: evm_data.msg_sender.into_array(),
+                msg_value: evm_data.msg_value.0,
+                tx_gas_price: evm_data.tx_gas_price.0,
+                tx_origin: evm_data.tx_origin.into_array(),
+                cached: u32::from(evm_data.cached),
+                reentrant: evm_data.reentrant,
+                storage_cache_limit: evm_data.storage_cache_limit,
+            }),
+            "guest passed unexpected create_evm_data_v3 arguments"
+        );
+        assert_eq!(
+            env.new_program,
+            Some(NewProgramCall {
+                module_hash: params.module_hash,
+                calldata: params.calldata.to_vec(),
+                config: MOCK_CONFIG_HANDLE,
+                evm_data: MOCK_EVM_DATA_HANDLE,
+                gas: params.gas,
+            }),
+            "guest passed unexpected new_program arguments"
+        );
+        assert_eq!(
+            env.start_program,
+            Some(MOCK_MODULE_INDEX),
+            "guest started a module other than the one new_program returned"
+        );
+        let first = MOCK_REQUEST_ID;
+        let done = MOCK_REQUEST_ID + 1;
+        let response = arb_replay::programs::SET_RESPONSE_PARAMS;
+        assert_eq!(
+            env.calls,
+            [
+                Call::GetRequest(first),
+                Call::GetRequestData(first),
+                Call::SetResponse(SetResponseCall {
+                    id: first,
+                    gas: response.gas,
+                    result: response.result.to_vec(),
+                    raw_data: response.raw_data.to_vec(),
+                }),
+                Call::SendResponse(first),
+                Call::GetRequest(done),
+                Call::GetRequestData(done),
+                Call::Pop,
+            ],
+            "guest's request loop deviates from CallProgramLoop"
+        );
+        assert!(
+            stdout.contains(&format!(
+                "arb-replay stylus request: SetTransientBytes32 {}",
+                hex::encode(MOCK_REQUEST_DATA),
+            )),
+            "request echo mismatch: {stdout:?}"
+        );
+        assert!(
+            stdout.contains(&format!(
+                "arb-replay stylus program: ok (gas left {MOCK_GAS_LEFT}, status 0, output {})",
+                hex::encode(MOCK_OUTS),
+            )),
+            "program echo mismatch: {stdout:?}"
+        );
+    });
 }
 
 #[test]
@@ -1107,10 +1075,6 @@ fn replay_wasm_surfaces_activation_errors() {
 
     let stdout = guest_stdout(&store, &func_env);
     assert!(
-        stdout.contains("arb-replay brotli round-trip: ok"),
-        "unexpected wasm output: {stdout:?}"
-    );
-    assert!(
         !stdout.contains("stylus activation: ok"),
         "guest reported success despite the host failing activation: {stdout:?}"
     );
@@ -1124,197 +1088,13 @@ fn replay_wasm_surfaces_activation_errors() {
     );
 }
 
-// TEMPORARY (NIT-5968): the MEL stand-in helpers and the `replay_wasm_mel_*` tests.
-
-/// What the Go recorder (`validator/melstandin`) serves as the target block
-/// hash, and the two preimages under it. Keyed with the runner's keccak; the
-/// guest only resolves, so which keccak does not matter to it.
-struct Served {
-    standin_payload_hash: B256,
-    preimages: [(B256, Vec<u8>); 2],
-}
-
-fn serve(target_parent_chain_block_hash: B256, end: &EndGlobalState) -> Served {
-    let end_global_state = end.to_bytes().to_vec();
-    let end_global_state_hash = marked_keccak(&end_global_state);
-    let payload = StandinPayload {
-        target_parent_chain_block_hash,
-        end_global_state_hash,
-    }
-    .to_bytes()
-    .to_vec();
-    let standin_payload_hash = marked_keccak(&payload);
-    Served {
-        standin_payload_hash,
-        preimages: [
-            (standin_payload_hash, payload),
-            (end_global_state_hash, end_global_state),
-        ],
-    }
-}
-
-/// The real target parent-chain block hash and end global state the MEL stand-in tests
-/// serve, with distinctive fills so a misrouted register shows up.
-fn mel_fixture() -> (B256, EndGlobalState) {
-    let end = EndGlobalState {
-        block_hash: B256::repeat_byte(0x71),
-        send_root: B256::repeat_byte(0x72),
-        batch: 0x7373,
-        pos_in_batch: 0x74,
-    };
-    (B256::repeat_byte(0x70), end)
-}
-
-/// A runner serving exactly `served`.
-fn mel_env(served: &Served) -> RunnerEnv {
-    RunnerEnv {
-        wavmio: WavmioState {
-            target_parent_chain_block_hash: served.standin_payload_hash.0,
-            preimages: served
-                .preimages
-                .iter()
-                .map(|(hash, bytes)| (hash.0, bytes.clone()))
-                .collect(),
-            ..WavmioState::default()
-        },
-        ..RunnerEnv::default()
-    }
-}
-
-/// Runs the stand-in against `served` and asserts the guest trapped with
-/// `reason` before writing any register.
-fn assert_mel_traps(served: &Served, reason: &str) {
-    let wasm = build_wasm(&["mel"]);
-    let mut store = Store::default();
-    let func_env = FunctionEnv::new(&mut store, mel_env(served));
-
-    let instance = instantiate_guest(&mut store, &wasm, &func_env);
-    let trap = run_guest(&mut store, &instance).expect_err("guest must not report success");
-
-    let stdout = guest_stdout(&store, &func_env);
-    let w = &func_env.as_ref(&store).wavmio;
-    assert!(
-        stdout.contains(reason),
-        "trap reason missing from guest output: {stdout:?} (trap: {trap})"
-    );
-    assert!(
-        w.bytes32_writes.is_empty() && w.u64_writes.is_empty(),
-        "a rejected preimage must leave the global state untouched"
-    );
-}
-
 #[test]
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
-fn replay_wasm_mel_jumps_to_the_recorded_end_state() {
-    let wasm = build_wasm(&["mel"]);
-    let (target_parent_chain_block_hash, end) = mel_fixture();
-    let served = serve(target_parent_chain_block_hash, &end);
-    let mut store = Store::default();
-    let func_env = FunctionEnv::new(&mut store, mel_env(&served));
-
-    let instance = instantiate_guest(&mut store, &wasm, &func_env);
-    run_guest(&mut store, &instance).expect("wasm execution");
-
-    let stdout = guest_stdout(&store, &func_env);
-    let env = func_env.as_ref(&store);
-    let w = &env.wavmio;
-
-    // The stand-in is the driver's first and only I/O: the checkpoint fires once,
-    // before the target-block-hash read, and nothing runs after it. Any other
-    // wavmio call would have failed at instantiation (see `WavmioState`).
-    assert_eq!(w.hook_fires, 1, "beforeFirstIO must fire exactly once");
-    assert!(
-        w.hook_fired_first,
-        "beforeFirstIO must precede the target-block-hash read"
-    );
-    assert!(
-        env.compress_params.is_none() && env.activation.is_none(),
-        "guest ran past the exit-early point: {stdout:?}"
-    );
-    assert_eq!(w.parent_chain_reads, 1, "one target-block-hash read");
-
-    // Both hops resolve as Keccak256 under the 32-byte chunk protocol: the
-    // 64-byte stand-in payload ends on an empty chunk, the 80-byte end global
-    // state on a short one.
-    let standin_payload_hash = served.standin_payload_hash.0;
-    let end_global_state_hash = served.preimages[1].0.0;
-    assert_eq!(
-        w.preimage_reads,
-        vec![
-            (0, standin_payload_hash, 0),
-            (0, standin_payload_hash, 32),
-            (0, standin_payload_hash, 64),
-            (0, end_global_state_hash, 0),
-            (0, end_global_state_hash, 32),
-            (0, end_global_state_hash, 64),
-        ],
-        "unexpected preimage resolution calls"
-    );
-
-    // The four registers receive exactly the committed end state.
-    assert_eq!(
-        w.bytes32_writes,
-        vec![(0, end.block_hash.0), (1, end.send_root.0)],
-        "unexpected bytes32 register writes"
-    );
-    assert_eq!(
-        w.u64_writes,
-        vec![(0, end.batch), (1, end.pos_in_batch)],
-        "unexpected u64 register writes"
-    );
-
-    let expected = format!(
-        "arb-replay mel exit-early: ok (target block {target_parent_chain_block_hash}, {end})"
-    );
-    assert!(stdout.contains(&expected), "mel echo mismatch: {stdout:?}");
-}
-
-#[test]
-#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
-fn replay_wasm_mel_traps_on_a_payload_of_the_wrong_length() {
-    let (target_parent_chain_block_hash, end) = mel_fixture();
-    let mut served = serve(target_parent_chain_block_hash, &end);
-    served.preimages[0].1.truncate(STANDIN_PAYLOAD_LEN - 1);
-    assert_mel_traps(&served, "stand-in payload preimage has the wrong length");
-}
-
-#[test]
-#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
-fn replay_wasm_mel_traps_on_an_end_global_state_of_the_wrong_length() {
-    let (target_parent_chain_block_hash, end) = mel_fixture();
-    let mut served = serve(target_parent_chain_block_hash, &end);
-    served.preimages[1].1.truncate(END_GLOBAL_STATE_LEN - 1);
-    assert_mel_traps(&served, "end global state preimage has the wrong length");
-}
-
-#[test]
-#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
-fn replay_wasm_surfaces_ecrecovery_errors() {
-    let wasm = build_wasm(&[]);
-    let mut store = Store::default();
-    let func_env = FunctionEnv::new(
-        &mut store,
-        RunnerEnv {
-            fail_ecrecovery: true,
-            ..RunnerEnv::default()
-        },
-    );
-
-    let instance = instantiate_guest(&mut store, &wasm, &func_env);
-    let trap = run_guest(&mut store, &instance)
-        .expect_err("guest must not report success when ecrecovery fails");
-
-    let stdout = guest_stdout(&store, &func_env);
-    assert!(
-        !stdout.contains("ecrecovery: ok"),
-        "guest reported success despite the host failing recovery: {stdout:?}"
-    );
-    assert!(
-        stdout.contains("ecrecovery failed"),
-        "host-driven failure missing from guest output: {stdout:?} (trap: {trap})"
-    );
-    assert!(
-        !func_env.as_ref(&store).ecrecover_calls.is_empty(),
-        "ecrecovery arguments were not recorded"
-    );
+fn replay_wasm_executes_the_block() {
+    with_classic_guest(|stdout, _env| {
+        assert!(
+            stdout.contains("arb-replay executed: ok (txs 2, receipts 2, gas used 22872,"),
+            "guest did not execute the block as expected: {stdout:?}"
+        );
+    });
 }

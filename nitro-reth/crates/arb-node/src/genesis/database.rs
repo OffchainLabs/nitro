@@ -22,8 +22,9 @@ use reth_provider::{
     HeaderProvider, MetadataProvider,
     providers::{ProviderFactory, RocksDBBuilder, StaticFileProviderBuilder},
 };
+use reth_prune::PruneSegment;
 use reth_stages_api::StageId;
-use reth_storage_api::{BlockNumReader, StateProvider};
+use reth_storage_api::{BlockNumReader, PruneCheckpointReader, StateProvider};
 use reth_tasks::Runtime;
 
 use crate::{
@@ -103,11 +104,16 @@ fn stored_genesis_header(
         .ok_or_else(|| eyre!("initialized database has no genesis header at block {number}"))
 }
 
-pub(super) fn resolve_chain_spec(
+pub(super) fn best_block_number(provider: &dyn BlockNumReader) -> eyre::Result<u64> {
+    Ok(provider.best_block_number()?)
+}
+
+pub(super) fn resolve_chain_spec_from_database(
     chain_spec: &ArbChainSpec,
     data_dir: &ChainPath<DataDirPath>,
     database_args: DatabaseArguments,
     runtime: Runtime,
+    compatibility_block: impl FnOnce(&dyn BlockNumReader) -> eyre::Result<u64>,
 ) -> eyre::Result<Option<Arc<ArbChainSpec>>> {
     let db_path = data_dir.db();
     if !db_path
@@ -155,6 +161,7 @@ pub(super) fn resolve_chain_spec(
             runtime,
         )?
         .with_read_only_sync(false);
+        let block_number = compatibility_block(&provider)?.min(provider.best_block_number()?);
         let stored_chain_config: Option<ChainConfig> = if is_classic {
             let serialized = provider
                 .get_metadata(CLASSIC_CHAIN_CONFIG_KEY)?
@@ -164,7 +171,17 @@ pub(super) fn resolve_chain_spec(
                     .map_err(|err| eyre!("invalid chain config stored in database: {err}"))?,
             )
         } else {
-            let state = provider.latest()?;
+            let pruned_before = provider
+                .provider()?
+                .get_prune_checkpoint(PruneSegment::StorageHistory)?
+                .and_then(|checkpoint| checkpoint.block_number);
+            if let Some(pruned_before) = pruned_before {
+                ensure!(
+                    block_number >= pruned_before,
+                    "cannot read the ArbOS chain config at block {block_number}: state history before block {pruned_before} is pruned"
+                );
+            }
+            let state = provider.history_by_block_number(block_number)?;
             let mut backend = StateProviderBackend(state.as_ref());
             let chain_id =
                 StorageBackedBigUint::new(B256::ZERO, CHAIN_ID_OFFSET).get(&mut backend)?;
@@ -185,15 +202,14 @@ pub(super) fn resolve_chain_spec(
             }
         };
         if let Some(stored_chain_config) = stored_chain_config {
-            let latest_block_number = provider.best_block_number()?;
-            let latest_header = provider
-                .header_by_number(latest_block_number)?
-                .ok_or_else(|| eyre!("initialized database has no canonical head header"))?;
+            let header = provider.header_by_number(block_number)?.ok_or_else(|| {
+                eyre!("initialized database has no header at block {block_number}")
+            })?;
             ensure_chain_config_compatible(
                 &stored_chain_config,
                 chain_spec.chain_config(),
-                latest_block_number,
-                latest_header.timestamp,
+                block_number,
+                header.timestamp,
             )
             .wrap_err(
                 "--chain config is incompatible with the chain config stored in the database",
@@ -201,14 +217,24 @@ pub(super) fn resolve_chain_spec(
         }
     }
 
-    if is_classic {
-        let database = open_db(&db_path, database_args)?;
-        let transaction = database.tx_mut()?;
-        store_classic_chain_config(&transaction, chain_spec.chain_config())?;
-        transaction.commit()?;
-    }
-
     Ok(Some(provisional))
+}
+
+pub(super) fn store_supplied_classic_chain_config(
+    chain_spec: &ArbChainSpec,
+    data_dir: &ChainPath<DataDirPath>,
+    database_args: DatabaseArguments,
+) -> eyre::Result<()> {
+    if chain_spec.nitro_genesis_block_number() == 0
+        || !database_is_initialized(data_dir, database_args.clone())?
+    {
+        return Ok(());
+    }
+    let database = open_db(data_dir.db(), database_args)?;
+    let transaction = database.tx_mut()?;
+    store_classic_chain_config(&transaction, chain_spec.chain_config())?;
+    transaction.commit()?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -218,10 +244,18 @@ mod tests {
     use alloy_genesis::{Genesis, GenesisAccount};
     use arb_storage::{ARBOS_STATE_ADDRESS, layout::subspace_slot};
     use reth_chainspec::Chain;
-    use reth_db::transaction::DbTxMut;
+    use reth_db::{init_db, transaction::DbTxMut};
     use reth_db_common::init::init_genesis;
+    use reth_execution_types::ExecutionOutcome;
     use reth_node_core::{args::DatadirArgs, dirs::PlatformPath};
-    use reth_provider::providers::StaticFileProvider;
+    use reth_primitives_traits::{NodePrimitives, SealedBlock};
+    use reth_provider::{BlockWriter, StageCheckpointWriter, providers::StaticFileProvider};
+    use reth_prune::{PruneCheckpoint, PruneMode};
+    use reth_revm::database::StateProviderDatabase;
+    use reth_stages_api::StageCheckpoint;
+    use reth_trie_common::{HashedPostState, KeccakKeyHasher};
+    use revm::database::State;
+    use revm_database::states::bundle_state::BundleRetention;
     use serde_json::json;
 
     use super::*;
@@ -257,11 +291,12 @@ mod tests {
             ArbChainSpec::pending(chain_config(0), Default::default()).expect("pending chain spec");
         let runtime = Runtime::test();
 
-        let resolved = resolve_chain_spec(
+        let resolved = resolve_chain_spec_from_database(
             &chain_spec,
             &data_dir,
             DatabaseArguments::default(),
             runtime,
+            best_block_number,
         )
         .expect("missing database");
 
@@ -314,8 +349,7 @@ mod tests {
                         .expect("static files directory");
                 }
                 let database_args = DatabaseArguments::default();
-                let database =
-                    reth_db::init_db(data_dir.db(), database_args.clone()).expect("database");
+                let database = init_db(data_dir.db(), database_args.clone()).expect("database");
                 if is_genesis_initialized {
                     let transaction = database.tx_mut().expect("write transaction");
                     transaction
@@ -328,8 +362,13 @@ mod tests {
                 }
                 drop(database);
 
-                let result =
-                    resolve_chain_spec(&chain_spec, &data_dir, database_args, runtime.clone());
+                let result = resolve_chain_spec_from_database(
+                    &chain_spec,
+                    &data_dir,
+                    database_args,
+                    runtime.clone(),
+                    best_block_number,
+                );
                 if is_genesis_initialized {
                     assert!(
                         result
@@ -373,7 +412,7 @@ mod tests {
         let provider_factory = ProviderFactory::<
             NodeTypesWithDBAdapter<ArbNode, reth_db::DatabaseEnv>,
         >::new(
-            reth_db::init_db(data_dir.db(), database_args.clone()).expect("database"),
+            init_db(data_dir.db(), database_args.clone()).expect("database"),
             stored_spec.clone(),
             StaticFileProvider::read_write(data_dir.static_files()).expect("static file provider"),
             RocksDBBuilder::new(data_dir.rocksdb())
@@ -452,7 +491,7 @@ mod tests {
             }
         }
 
-        let database = reth_db::init_db(data_dir.db(), database_args.clone()).expect("database");
+        let database = init_db(data_dir.db(), database_args.clone()).expect("database");
         let transaction = database.tx_mut().expect("write transaction");
         assert!(
             transaction
@@ -463,10 +502,176 @@ mod tests {
         drop(database);
 
         assert!(
-            resolve_chain_spec(&supplied_spec, &data_dir, database_args, runtime)
-                .expect("static files without initialization checkpoint")
-                .is_none()
+            resolve_chain_spec_from_database(
+                &supplied_spec,
+                &data_dir,
+                database_args,
+                runtime,
+                best_block_number,
+            )
+            .expect("static files without initialization checkpoint")
+            .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn reads_the_nitro_chain_config_at_the_check_block() {
+        let temp = tempfile::tempdir().expect("temporary directory");
+        let path = PlatformPath::<DataDirPath>::from_str(
+            temp.path().to_str().expect("UTF-8 temporary path"),
+        )
+        .expect("data directory");
+        let data_dir = ChainPath::new(path, Chain::from(421614), DatadirArgs::default());
+        std::fs::create_dir_all(data_dir.db()).expect("database directory");
+        std::fs::create_dir_all(data_dir.static_files()).expect("static files directory");
+
+        let genesis_config = chain_config(24_576);
+        let changed_config = chain_config(1);
+        let stored_spec = Arc::new(
+            ArbChainSpec::from_nitro_genesis(
+                Genesis {
+                    config: genesis_config.clone(),
+                    ..Default::default()
+                },
+                serde_json::to_vec(&genesis_config).expect("serialize chain config"),
+                U256::from(50_000_000_000u64),
+                ArbOSInit::default(),
+            )
+            .expect("stored chain spec"),
+        );
+        let runtime = Runtime::test();
+        let database_args = DatabaseArguments::default();
+        let provider_factory = ProviderFactory::<
+            NodeTypesWithDBAdapter<ArbNode, reth_db::DatabaseEnv>,
+        >::new(
+            init_db(data_dir.db(), database_args.clone()).expect("database"),
+            stored_spec.clone(),
+            StaticFileProvider::read_write(data_dir.static_files()).expect("static file provider"),
+            RocksDBBuilder::new(data_dir.rocksdb())
+                .with_default_tables()
+                .build()
+                .expect("RocksDB provider"),
+            runtime.clone(),
+        )
+        .expect("provider factory");
+        init_genesis(&provider_factory).expect("initialize genesis");
+
+        let bundle = {
+            let latest = provider_factory.latest().expect("latest state");
+            let mut state = State::builder()
+                .with_database(StateProviderDatabase::new(latest.as_ref()))
+                .with_bundle_update()
+                .build();
+            StorageBackedBytes::new(keccak256(CHAIN_CONFIG_SUBSPACE))
+                .set(
+                    &mut state,
+                    &serde_json::to_vec(&changed_config).expect("serialize chain config"),
+                )
+                .expect("change the ArbOS chain config");
+            state.merge_transitions(BundleRetention::Reverts);
+            state.take_bundle()
+        };
+        let hashed_state =
+            HashedPostState::from_bundle_state::<KeccakKeyHasher>(bundle.state()).into_sorted();
+        let block = SealedBlock::<<ArbPrimitives as NodePrimitives>::Block>::from_sealed_parts(
+            SealedHeader::seal_slow(Header {
+                number: 1,
+                parent_hash: stored_spec.genesis_hash(),
+                timestamp: 1,
+                ..Default::default()
+            }),
+            Default::default(),
+        )
+        .try_recover()
+        .expect("empty block has no senders to recover");
+        let block_1_hash = block.hash();
+        let provider = provider_factory.provider_rw().expect("write provider");
+        provider
+            .append_blocks_with_state(
+                vec![block],
+                &ExecutionOutcome::new(bundle, vec![vec![]], 1, vec![]),
+                hashed_state,
+            )
+            .expect("append block 1");
+        provider.commit().expect("commit block 1");
+
+        let header_only_block =
+            SealedBlock::<<ArbPrimitives as NodePrimitives>::Block>::from_sealed_parts(
+                SealedHeader::seal_slow(Header {
+                    number: 2,
+                    parent_hash: block_1_hash,
+                    timestamp: 2,
+                    ..Default::default()
+                }),
+                Default::default(),
+            )
+            .try_recover()
+            .expect("empty block has no senders to recover");
+        let provider = provider_factory.provider_rw().expect("write provider");
+        provider
+            .insert_block(&header_only_block)
+            .expect("insert block 2 without executing it");
+        provider
+            .save_stage_checkpoint(StageId::Finish, StageCheckpoint::new(1))
+            .expect("keep execution at block 1");
+        provider.commit().expect("commit block 2");
+        drop(provider_factory);
+
+        let resolve = |config: &ChainConfig, block_number: u64| {
+            resolve_chain_spec_from_database(
+                &ArbChainSpec::pending(config.clone(), Default::default())
+                    .expect("pending chain spec"),
+                &data_dir,
+                database_args.clone(),
+                runtime.clone(),
+                |_| Ok(block_number),
+            )
+        };
+
+        resolve(&genesis_config, 0).expect("block 0 has the genesis config");
+        let error =
+            resolve(&changed_config, 0).expect_err("block 0 does not have the changed config");
+        assert!(
+            format!("{error:#}").contains("MaxUncompressedBatchSize"),
+            "{error:#}"
+        );
+        resolve(&changed_config, 1).expect("block 1 has the changed config");
+        let error =
+            resolve(&genesis_config, 1).expect_err("block 1 does not have the genesis config");
+        assert!(
+            format!("{error:#}").contains("MaxUncompressedBatchSize"),
+            "{error:#}"
+        );
+
+        resolve(&changed_config, 2).expect("block 2 is not executed, so block 1 is checked");
+        let error =
+            resolve(&genesis_config, 2).expect_err("block 1 does not have the genesis config");
+        assert!(
+            format!("{error:#}").contains("MaxUncompressedBatchSize"),
+            "{error:#}"
+        );
+
+        let database = init_db(data_dir.db(), database_args.clone()).expect("database");
+        let transaction = database.tx_mut().expect("write transaction");
+        transaction
+            .put::<tables::PruneCheckpoints>(
+                PruneSegment::StorageHistory,
+                PruneCheckpoint {
+                    block_number: Some(1),
+                    tx_number: None,
+                    prune_mode: PruneMode::Full,
+                },
+            )
+            .expect("store prune checkpoint");
+        transaction.commit().expect("commit prune checkpoint");
+        drop(database);
+
+        let error = resolve(&genesis_config, 0).expect_err("pruned history must be rejected");
+        assert!(
+            format!("{error:#}").contains("state history before block 1 is pruned"),
+            "{error:#}"
+        );
+        resolve(&changed_config, 1).expect("the head state is never pruned");
     }
 
     #[tokio::test]
@@ -515,7 +720,7 @@ mod tests {
             let database_args = DatabaseArguments::default();
             let provider_factory =
                 ProviderFactory::<NodeTypesWithDBAdapter<ArbNode, reth_db::DatabaseEnv>>::new(
-                    reth_db::init_db(data_dir.db(), database_args.clone()).expect("database"),
+                    init_db(data_dir.db(), database_args.clone()).expect("database"),
                     stored_spec.clone(),
                     StaticFileProvider::read_write(data_dir.static_files())
                         .expect("static file provider"),

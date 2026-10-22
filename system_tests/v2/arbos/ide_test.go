@@ -27,3 +27,5 @@ func TestPrecompileDoesntRevert(t *testing.T) {
 }
 
 func TestNativeToken(t *testing.T) { systest.RunScenarios(t, nativeTokenTests) }
+
+func TestAmsterdam(t *testing.T) { systest.RunScenarios(t, amsterdamTests) }

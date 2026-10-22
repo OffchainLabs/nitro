@@ -8,10 +8,11 @@ use alloy_primitives::{Address, Bytes, ChainId, Signature, U256, keccak256};
 use alloy_sol_types::SolInterface;
 use arb_context::ArbPrecompileCtx;
 use arb_storage::{ARBOS_STATE_ADDRESS, STORAGE_READ_GAS};
-use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
+use revm::precompile::PrecompileOutput;
 
 use crate::{
-    ArbPrecompileError, gas::COPY_WORD_GAS, init_precompile_gas, interfaces::INodeInterface,
+    ArbPrecompileError, ArbPrecompileResult, gas::COPY_WORD_GAS, init_precompile_gas,
+    interfaces::INodeInterface,
 };
 
 /// NodeInterface virtual contract address (0xc8).
@@ -21,12 +22,10 @@ pub const NODE_INTERFACE_ADDRESS: Address = Address::new([
 ]);
 
 pub fn create_nodeinterface_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
-    DynPrecompile::new_stateful(PrecompileId::custom("nodeinterface"), move |input| {
-        handler(input, &ctx)
-    })
+    crate::arb_precompile("nodeinterface", move |input| handler(input, &ctx))
 }
 
-fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResult {
+fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> ArbPrecompileResult {
     let mut gas_used = 0u64;
     let gas_limit = input.gas;
     init_precompile_gas(&mut gas_used, input.data.len());
@@ -47,7 +46,7 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
         Calls::legacyLookupMessageBatchProof(_) => handle_legacy_lookup_empty(&input),
         Calls::l2BlockRangeForL1(_)
         | Calls::estimateRetryableTicket(_)
-        | Calls::constructOutboxProof(_) => Err(ArbPrecompileError::empty_revert(gas_used).into()),
+        | Calls::constructOutboxProof(_) => Err(ArbPrecompileError::empty_revert(gas_used)),
     };
     crate::gas_check(ctx, gas_limit, gas_used, result)
 }
@@ -60,7 +59,7 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
 fn handle_gas_estimate_components(
     input: &mut PrecompileInput<'_>,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
 
@@ -84,6 +83,7 @@ fn handle_gas_estimate_components(
     Ok(PrecompileOutput::new(
         (2 * STORAGE_READ_GAS + COPY_WORD_GAS).min(gas_limit),
         out.into(),
+        0,
     ))
 }
 
@@ -93,7 +93,7 @@ fn handle_gas_estimate_components(
 fn handle_gas_estimate_l1_component(
     input: &mut PrecompileInput<'_>,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
 
@@ -116,6 +116,7 @@ fn handle_gas_estimate_l1_component(
     Ok(PrecompileOutput::new(
         (2 * STORAGE_READ_GAS + COPY_WORD_GAS).min(gas_limit),
         out.into(),
+        0,
     ))
 }
 
@@ -123,7 +124,7 @@ fn handle_gas_estimate_l1_component(
 fn handle_nitro_genesis_block(
     input: &mut PrecompileInput<'_>,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     load_arbos(input)?;
 
@@ -143,6 +144,7 @@ fn handle_nitro_genesis_block(
             .to_be_bytes::<32>()
             .to_vec()
             .into(),
+        0,
     ))
 }
 
@@ -150,18 +152,20 @@ fn handle_block_l1_num(
     input: &PrecompileInput<'_>,
     ctx: &ArbPrecompileCtx,
     block_num: u64,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let l1_block = ctx.block.cached_l1_block_number(block_num).unwrap_or(0);
     Ok(PrecompileOutput::new(
         COPY_WORD_GAS.min(input.gas),
         U256::from(l1_block).to_be_bytes::<32>().to_vec().into(),
+        0,
     ))
 }
 
-fn handle_zero_u64(input: &PrecompileInput<'_>) -> PrecompileResult {
+fn handle_zero_u64(input: &PrecompileInput<'_>) -> ArbPrecompileResult {
     Ok(PrecompileOutput::new(
         COPY_WORD_GAS.min(input.gas),
         U256::ZERO.to_be_bytes::<32>().to_vec().into(),
+        0,
     ))
 }
 
@@ -172,7 +176,7 @@ fn handle_zero_u64(input: &PrecompileInput<'_>) -> PrecompileResult {
 ///   (bytes32[] proof, uint256 path, address l2Sender, address l1Dest,
 ///    uint256 l2Block, uint256 l1Block, uint256 timestamp, uint256 amount,
 ///    bytes calldataForL1)
-fn handle_legacy_lookup_empty(input: &PrecompileInput<'_>) -> PrecompileResult {
+fn handle_legacy_lookup_empty(input: &PrecompileInput<'_>) -> ArbPrecompileResult {
     let mut out = vec![0u8; 0x160];
     U256::from(0x140u64)
         .to_be_bytes::<32>()
@@ -187,6 +191,7 @@ fn handle_legacy_lookup_empty(input: &PrecompileInput<'_>) -> PrecompileResult {
     Ok(PrecompileOutput::new(
         COPY_WORD_GAS.min(input.gas),
         out.into(),
+        0,
     ))
 }
 

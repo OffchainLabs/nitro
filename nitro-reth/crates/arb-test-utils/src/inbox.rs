@@ -1,0 +1,119 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+//! The messages a replay fixture feeds its guest.
+
+use alloy_consensus::{
+    SignableTransaction, TxEnvelope, TxLegacy, crypto::secp256k1::sign_message,
+    transaction::SignerRecoverable,
+};
+use alloy_eips::eip2718::Encodable2718;
+use alloy_primitives::{Address, B256, TxKind, U256, b256};
+use arbos::parse_l2::L2_MESSAGE_KIND_SIGNED_TX;
+use arbos_types::{L1_MESSAGE_TYPE_L2_MESSAGE, L1IncomingMessage};
+
+/// A transfer's own gas limit. Comfortably above the 21_000 intrinsic cost.
+pub const TRANSFER_GAS_LIMIT: u64 = 1_000_000;
+
+/// The key the fixture's sender signs with.
+pub const SENDER_KEY: B256 =
+    b256!("0x0000000000000000000000000000000000000000000000000000000000000001");
+
+/// A signed transfer, and the L1 message that carries it.
+#[derive(Debug, Clone)]
+pub struct SignedTransfer {
+    pub sender: Address,
+    pub to: Address,
+    pub value: U256,
+    pub message: L1IncomingMessage,
+}
+
+/// One ETH transfer from [`SENDER_KEY`]'s account, as an L1 message.
+pub fn signed_transfer(
+    chain_id: u64,
+    nonce: u64,
+    to: Address,
+    value: U256,
+    gas_price: u128,
+) -> SignedTransfer {
+    let tx = TxLegacy {
+        chain_id: Some(chain_id),
+        nonce,
+        gas_price,
+        gas_limit: TRANSFER_GAS_LIMIT,
+        to: TxKind::Call(to),
+        value,
+        input: Default::default(),
+    };
+    let signature = sign_message(SENDER_KEY, tx.signature_hash()).expect("sign the transfer");
+    let envelope = TxEnvelope::Legacy(tx.into_signed(signature));
+    let sender = envelope
+        .recover_signer()
+        .expect("the signature we just made must recover");
+
+    // `[0x04 ‖ eip2718(signed tx)]` is the SignedTx sub-message ArbOS expects.
+    let mut l2_msg = Vec::with_capacity(1 + envelope.encode_2718_len());
+    l2_msg.push(L2_MESSAGE_KIND_SIGNED_TX);
+    envelope.encode_2718(&mut l2_msg);
+
+    let mut message = L1IncomingMessage::default();
+    message.header.kind = L1_MESSAGE_TYPE_L2_MESSAGE;
+    message.l2_msg = l2_msg.into();
+
+    SignedTransfer {
+        sender,
+        to,
+        value,
+        message,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloy_consensus::Transaction;
+    use alloy_eips::eip2718::Decodable2718;
+    use alloy_primitives::address;
+    use arbos::parse_l2::{ParsedTransaction, parse_incoming_transactions};
+
+    use super::*;
+
+    /// The one transaction `parsed` carries, decoded the way a block producer
+    /// would decode it.
+    fn only_signed_tx(parsed: &[ParsedTransaction]) -> TxEnvelope {
+        assert_eq!(parsed.len(), 1, "one transaction in the message");
+        let ParsedTransaction::Signed(bytes) = &parsed[0] else {
+            panic!("expected a signed transaction, got {:?}", parsed[0]);
+        };
+        TxEnvelope::decode_2718(&mut bytes.as_slice()).expect("decodes as a signed transaction")
+    }
+
+    const CHAIN_ID: u64 = 412346;
+    const RECIPIENT: Address = Address::repeat_byte(0xbb);
+
+    /// Secret key's address.
+    const SENDER: Address = address!("7e5f4552091a69125d5dfcb7b8c2659029395bdf");
+
+    #[test]
+    fn the_sender_is_secret_key_ones_address() {
+        let transfer = signed_transfer(CHAIN_ID, 0, RECIPIENT, U256::from(1u64), 0);
+        assert_eq!(transfer.sender, SENDER);
+    }
+
+    #[test]
+    fn arbos_parses_the_message_back_into_the_transfer() {
+        let value = U256::from(1_000u64);
+        let transfer = signed_transfer(CHAIN_ID, 3, RECIPIENT, value, 7);
+
+        let parsed =
+            parse_incoming_transactions(&transfer.message).expect("ArbOS parses the message");
+
+        let tx = only_signed_tx(&parsed);
+        assert_eq!(
+            tx.recover_signer().expect("recovers"),
+            SENDER,
+            "the transfer is charged to our sender"
+        );
+        assert_eq!(tx.to(), Some(RECIPIENT));
+        assert_eq!(tx.value(), value);
+        assert_eq!(tx.nonce(), 3);
+    }
+}

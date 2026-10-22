@@ -29,7 +29,8 @@ import (
 )
 
 func TestArbOwner(t *testing.T) {
-	evm := newMockEVMForTesting()
+	config60 := devTestChainConfigAt(params.ArbosVersion_60)
+	evm := newMockEVMForTestingWithConfigs(config60, config60)
 	caller := common.BytesToAddress(crypto.Keccak256([]byte{})[:20])
 	tracer := util.NewTracingInfo(evm, testhelpers.RandomAddress(), types.ArbosAddress, util.TracingDuringEVM)
 	state, err := arbosState.OpenArbosState(evm.StateDB, burn.NewSystemBurner(tracer, false))
@@ -40,7 +41,12 @@ func TestArbOwner(t *testing.T) {
 	addr2 := common.BytesToAddress(crypto.Keccak256([]byte{2})[:20])
 	addr3 := common.BytesToAddress(crypto.Keccak256([]byte{3})[:20])
 
-	prec := &ArbOwner{}
+	// The registered implementer carries the event emitters, which the owner
+	// set methods call from ArbOS 60.
+	prec, ok := Precompiles()[types.ArbOwnerAddress].Precompile().implementer.Interface().(*ArbOwner)
+	if !ok {
+		Fail(t, "ArbOwner precompile has an unexpected implementer")
+	}
 	gasInfo := &ArbGasInfo{}
 	callCtx := testContext(caller, evm)
 
@@ -174,23 +180,23 @@ func TestArbOwner(t *testing.T) {
 		Fail(t, "Expected", l2BaseFee, "got", retrievedL2BaseFee)
 	}
 
+	initialMaxWasmSize := uint32(256 * 1024)
 	params, err := state.Programs().Params()
 	Require(t, err)
 	maxWasmSize := params.MaxWasmSize
-	want := 128 * 1024 // Initial maxWasmSize
-	if maxWasmSize != uint32(want) {
-		Fail(t, "Got", maxWasmSize, "want", want)
+	if maxWasmSize != initialMaxWasmSize {
+		Fail(t, "Got", maxWasmSize, "want", initialMaxWasmSize)
 	}
 
-	want = 256 * 1024
-	params.MaxWasmSize = uint32(want)
+	want := 2 * initialMaxWasmSize
+	params.MaxWasmSize = want
 	if err := params.Save(true); err != nil {
 		Fail(t, err)
 	}
 	params, err = state.Programs().Params()
 	Require(t, err)
 	maxWasmSize = params.MaxWasmSize
-	if maxWasmSize != uint32(want) {
+	if maxWasmSize != want {
 		Fail(t, "Got", maxWasmSize, "want", want)
 	}
 

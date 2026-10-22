@@ -53,9 +53,6 @@ const NUMBER_OPCODE: u8 = 0x43;
 /// BLOCKHASH opcode (0x40).
 const BLOCKHASH_OPCODE: u8 = 0x40;
 
-/// BALANCE opcode (0x31).
-const BALANCE_OPCODE: u8 = 0x31;
-
 /// Arbitrum NUMBER: returns the L1 block number recorded during StartBlock.
 ///
 /// `block_env.number` is configured to hold the L1 block number for Arbitrum
@@ -116,123 +113,6 @@ fn arb_blockhash<WIRE: InterpreterTypes, H: Host + ?Sized>(ctx: InstructionConte
 }
 
 // SHA3 tracer removed — can't easily wrap standard handler
-
-/// Arbitrum BALANCE: subtracts the poster-fee correction when a contract
-/// reads the transaction sender's balance, so that the observed value matches
-/// a full-`gas_limit * basefee` buy-gas charge.
-fn arb_balance<WIRE: InterpreterTypes, H: Host + ?Sized>(ctx: InstructionContext<'_, H, WIRE>) {
-    let addr_u256 = match ctx.interpreter.stack.pop() {
-        Some(v) => v,
-        None => {
-            ctx.interpreter
-                .halt(revm::interpreter::InstructionResult::StackUnderflow);
-            return;
-        }
-    };
-
-    let addr = alloy_primitives::Address::from_word(alloy_primitives::B256::from(
-        addr_u256.to_be_bytes::<32>(),
-    ));
-
-    let sender = ctx.host.caller();
-    let correction = poster_balance_correction_word();
-
-    let spec_id = ctx.interpreter.runtime_flag.spec_id();
-    if spec_id.is_enabled_in(revm::primitives::hardfork::SpecId::BERLIN) {
-        let Some(state_load) = ctx.host.balance(addr) else {
-            ctx.interpreter.halt_fatal();
-            return;
-        };
-        let gas_cost = if state_load.is_cold { 2600u64 } else { 100u64 };
-        if !ctx.interpreter.gas.record_cost(gas_cost) {
-            ctx.interpreter
-                .halt(revm::interpreter::InstructionResult::OutOfGas);
-            return;
-        }
-
-        let balance = if addr == sender {
-            state_load.data.saturating_sub(correction)
-        } else {
-            state_load.data
-        };
-
-        if !ctx.interpreter.stack.push(balance) {
-            ctx.interpreter
-                .halt(revm::interpreter::InstructionResult::StackOverflow);
-        }
-    } else {
-        let Some(state_load) = ctx.host.balance(addr) else {
-            ctx.interpreter.halt_fatal();
-            return;
-        };
-
-        let balance = if addr == sender {
-            state_load.data.saturating_sub(correction)
-        } else {
-            state_load.data
-        };
-
-        if !ctx.interpreter.stack.push(balance) {
-            ctx.interpreter
-                .halt(revm::interpreter::InstructionResult::StackOverflow);
-        }
-    }
-}
-
-/// SELFBALANCE opcode (0x47).
-const SELFBALANCE_OPCODE: u8 = 0x47;
-
-/// Arbitrum SELFBALANCE: adjusts for poster fee correction if the executing
-/// contract IS the tx sender (edge case: sender calls own address).
-fn arb_selfbalance<WIRE: InterpreterTypes, H: Host + ?Sized>(ctx: InstructionContext<'_, H, WIRE>) {
-    let target = ctx.interpreter.input.target_address();
-
-    let Some(state_load) = ctx.host.balance(target) else {
-        ctx.interpreter.halt_fatal();
-        return;
-    };
-
-    let sender = ctx.host.caller();
-    let balance = if target == sender {
-        state_load
-            .data
-            .saturating_sub(poster_balance_correction_word())
-    } else {
-        state_load.data
-    };
-
-    if !ctx.interpreter.stack.push(balance) {
-        ctx.interpreter
-            .halt(revm::interpreter::InstructionResult::StackOverflow);
-    }
-}
-
-// EVM opcodes are wired into revm via a `[Instruction; 256]` table built from
-// bare `fn` pointers, so the `arb_balance` / `arb_selfbalance` overrides cannot
-// accept an extra ctx parameter. The executor publishes the active tx's
-// `poster_balance_correction` into this thread-local at the same point it
-// stages the precompile ctx; opcode reads stay zero-cost and consensus-only.
-//
-// Scope: arb-evm only — `arb-precompiles` is forbidden from holding any
-// `thread_local!` by the lint job in `.github/workflows/lint.yml`.
-thread_local! {
-    static POSTER_BALANCE_CORRECTION: std::cell::Cell<u128> = const { std::cell::Cell::new(0) };
-}
-
-/// Publish the poster-balance correction word for the active tx so that
-/// `arb_balance` / `arb_selfbalance` opcode reads observe it.
-pub fn set_poster_balance_correction(value: u128) {
-    POSTER_BALANCE_CORRECTION.with(|cell| cell.set(value));
-}
-
-/// Reset the per-tx poster-balance correction to zero.
-pub fn clear_poster_balance_correction() {
-    POSTER_BALANCE_CORRECTION.with(|cell| cell.set(0));
-}
-
-fn poster_balance_correction_word() -> U256 {
-    POSTER_BALANCE_CORRECTION.with(|cell| U256::from(cell.get()))
-}
 
 /// BLOBBASEFEE is not supported on Arbitrum — execution halts.
 fn arb_blob_basefee<WIRE: InterpreterTypes, H: Host + ?Sized>(
@@ -303,7 +183,7 @@ fn arb_selfdestruct<WIRE: InterpreterTypes, H: Host + ?Sized>(
         .host
         .gas_params()
         .selfdestruct_cost(should_charge_topup, res.is_cold);
-    if !ctx.interpreter.gas.record_cost(gas_cost) {
+    if !ctx.interpreter.gas.record_regular_cost(gas_cost) {
         ctx.interpreter.halt_oog();
         return;
     }
@@ -604,7 +484,7 @@ where
         revm::interpreter::CallValue::Transfer(value)
     };
 
-    let sub_inputs = CallInputs {
+    let mut sub_inputs = CallInputs {
         input: CallInput::Bytes(input.to_vec().into()),
         gas_limit: gas,
         target_address,
@@ -614,7 +494,8 @@ where
         scheme: call_scheme,
         is_static,
         return_memory_offset: 0..0,
-        known_bytecode: None,
+        reservoir: 0,
+        known_bytecode: Default::default(),
     };
 
     {
@@ -634,6 +515,32 @@ where
         };
         register_arb_precompiles(&mut precompiles, pre_arc.clone());
         let mut arb_map = ArbPrecompilesMap::new(precompiles, pre_arc);
+        // Precompiles run without loading the callee; everything else needs
+        // its code for the Stylus dispatch below.
+        if arb_map.inner.get(&code_address).is_none() {
+            match context
+                .journaled_state
+                .inner
+                .load_code(&mut context.journaled_state.database, code_address)
+            {
+                Ok(acc) => {
+                    sub_inputs.known_bytecode = (
+                        acc.data.info.code_hash,
+                        acc.data.info.code.clone().unwrap_or_default(),
+                    );
+                }
+                Err(_) => {
+                    context.journaled_state.inner.checkpoint_revert(checkpoint);
+                    return SubCallResult {
+                        output: Vec::new(),
+                        gas_cost: 0,
+                        success: false,
+                        refund: 0,
+                        pages: read_tx_pages(pre_ctx),
+                    };
+                }
+            }
+        }
         let dispatch_result = <ArbPrecompilesMap as PrecompileProvider<
             revm::Context<BlockEnv, TxEnv, CfgEnv, DB, revm::Journal<DB>, Chain>,
         >>::run(&mut arb_map, context, &sub_inputs);
@@ -642,11 +549,10 @@ where
             Ok(Some(result)) => {
                 let success = result.result.is_ok();
                 let output = result.output.to_vec();
-                // On failure (revert, OOG, error) a non-reverting callee has
-                // returned gas left in result.gas, but a precompile that
-                // signalled OOG/PrecompileError leaves `result.gas` untouched
-                // (see alloy-evm precompile runner). Ethereum semantics charge
-                // the caller for all gas forwarded on non-revert failures.
+                // On failure (revert, OOG, error) a non-reverting callee may
+                // still report gas left in result.gas. Ethereum semantics
+                // charge the caller for all gas forwarded on non-revert
+                // failures.
                 let gas_used = if success || matches!(result.result, InstructionResult::Revert) {
                     gas.saturating_sub(result.gas.remaining())
                 } else {
@@ -680,29 +586,7 @@ where
         }
     }
 
-    let bytecode = match context
-        .journaled_state
-        .inner
-        .load_code(&mut context.journaled_state.database, code_address)
-    {
-        Ok(acc) => acc
-            .data
-            .info
-            .code
-            .as_ref()
-            .map(|c| c.original_bytes())
-            .unwrap_or_default(),
-        Err(_) => {
-            context.journaled_state.inner.checkpoint_revert(checkpoint);
-            return SubCallResult {
-                output: Vec::new(),
-                gas_cost: 0,
-                success: false,
-                refund: 0,
-                pages: read_tx_pages(pre_ctx),
-            };
-        }
-    };
+    let bytecode = sub_inputs.known_bytecode.1.original_bytes();
 
     // EIP-7702: if the callee carries a delegation designator
     // `0xef 0x01 0x00 || delegate_address`, load the delegate's code and use
@@ -965,7 +849,9 @@ where
         scheme: CallScheme::Call,
         is_static: false,
         return_memory_offset: 0..0,
-        known_bytecode: None,
+        reservoir: 0,
+        // Unused: run_evm_bytecode executes the init code passed to it.
+        known_bytecode: Default::default(),
     };
 
     let result = run_evm_bytecode(context, &init_inputs, code, gas, pre_ctx);
@@ -1113,14 +999,6 @@ where
     instructions.insert_instruction(
         BLOCKHASH_OPCODE,
         revm::interpreter::Instruction::new(arb_blockhash, 20),
-    );
-    instructions.insert_instruction(
-        BALANCE_OPCODE,
-        revm::interpreter::Instruction::new(arb_balance, 0),
-    );
-    instructions.insert_instruction(
-        SELFBALANCE_OPCODE,
-        revm::interpreter::Instruction::new(arb_selfbalance, 5),
     );
 
     loop {
@@ -1460,6 +1338,7 @@ where
                 read_only: is_static,
                 arbos_version,
                 storage_cache_limit: evm_data.storage_cache_limit,
+                code_size_limit: ctx.block.code_size_limit,
             },
             ctx_ptr,
             precompile_ctx_ptr,
@@ -1822,10 +1701,8 @@ fn is_stylus_call(frame_init: &FrameInit, arbos_version: u64) -> Option<Bytes> {
     if arbos_version < arb_chainspec::arbos_version::ARBOS_VERSION_STYLUS {
         return None;
     }
-    if let FrameInput::Call(ref inputs) = frame_init.frame_input
-        && let Some((_, ref code)) = inputs.known_bytecode
-    {
-        let raw = code.original_bytes();
+    if let FrameInput::Call(ref inputs) = frame_init.frame_input {
+        let raw = inputs.known_bytecode.1.original_bytes();
         if arb_stylus::is_stylus_runnable(&raw) {
             return Some(raw);
         }
@@ -1926,27 +1803,9 @@ where
         // Check for Stylus WASM programs (active at ArbOS v31+).
         let arbos_version = self.ctx.block.arbos_version;
         if arbos_version >= arb_chainspec::arbos_version::ARBOS_VERSION_STYLUS {
-            // Use known_bytecode from CallInputs if available (already loaded by
-            // revm's CALL handler), otherwise load from journal.
-            let bytecode = inputs
-                .known_bytecode
-                .as_ref()
-                .map(|(_, code)| code.original_bytes())
-                .or_else(|| {
-                    context
-                        .journaled_state
-                        .inner
-                        .load_code(
-                            &mut context.journaled_state.database,
-                            inputs.bytecode_address,
-                        )
-                        .ok()
-                        .and_then(|acc| acc.data.info.code.as_ref().map(|c| c.original_bytes()))
-                });
-
-            if let Some(bytecode) = bytecode
-                && arb_stylus::is_stylus_runnable(&bytecode)
-            {
+            // Callers load the callee's code into known_bytecode before dispatch.
+            let bytecode = inputs.known_bytecode.1.original_bytes();
+            if arb_stylus::is_stylus_runnable(&bytecode) {
                 return Ok(Some(execute_stylus_program(
                     context, inputs, &bytecode, &self.ctx,
                 )));
@@ -2406,6 +2265,10 @@ where
         &self.inner.ctx.block
     }
 
+    fn cfg_env(&self) -> &revm::context::CfgEnv<Self::Spec> {
+        &self.inner.ctx.cfg
+    }
+
     fn chain_id(&self) -> u64 {
         self.inner.ctx.cfg.chain_id
     }
@@ -2567,14 +2430,6 @@ fn build_arb_evm<DB: Database, I>(
     instruction.insert_instruction(
         BLOCKHASH_OPCODE,
         revm::interpreter::Instruction::new(arb_blockhash, 20),
-    );
-    instruction.insert_instruction(
-        BALANCE_OPCODE,
-        revm::interpreter::Instruction::new(arb_balance, 0),
-    );
-    instruction.insert_instruction(
-        SELFBALANCE_OPCODE,
-        revm::interpreter::Instruction::new(arb_selfbalance, 5),
     );
     register_arb_precompiles(&mut precompiles, pre_ctx.clone());
     let arb_precompiles = ArbPrecompilesMap::new(precompiles, pre_ctx);

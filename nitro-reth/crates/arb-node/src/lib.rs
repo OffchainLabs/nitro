@@ -7,29 +7,33 @@
 
 pub mod addons;
 pub mod args;
+mod block_caches;
 pub mod chainspec;
 pub mod consensus;
 pub mod engine;
 pub mod error;
+mod finality;
 pub mod flush;
 pub mod genesis;
 pub mod launcher;
 pub mod network;
 pub mod payload;
+pub mod persistence;
 pub mod pool;
 pub mod producer;
 mod progress;
+pub mod state_root;
 pub mod validator;
 
 use std::sync::Arc;
 
 use alloy_consensus::Header;
+use alloy_rpc_types_eth::BlockNumberOrTag;
 use arb_evm::ArbEvmConfig;
 use arb_payload::ArbEngineTypes;
 use arb_primitives::{ArbPrimitives, ArbTransactionSigned};
 use arb_rpc::{
-    ArbApiHandler, ArbApiServer, ArbEthApiBuilder, MelApiHandler, MelApiServer, MelProvider,
-    NitroExecutionApiServer, NitroExecutionHandler,
+    ArbApiHandler, ArbApiServer, ArbEthApiBuilder, NitroExecutionApiServer, NitroExecutionHandler,
     stylus_debug::{StylusDebugHandler, StylusDebugServer},
 };
 pub use error::{GenesisError, LauncherError};
@@ -39,7 +43,9 @@ use reth_node_builder::{
     components::{ComponentsBuilder, ConsensusBuilder, ExecutorBuilder},
     rpc::{BasicEngineApiBuilder, BasicEngineValidatorBuilder, RpcAddOns, RpcContext},
 };
-use reth_provider::{BlockNumReader, BlockReaderIdExt, HeaderProvider, StateProviderFactory};
+use reth_provider::{
+    BlockNumReader, BlockReaderIdExt, HeaderProvider, ProviderError, StateProviderFactory,
+};
 use reth_storage_api::{CanonChainTracker, EthStorage};
 
 use crate::{
@@ -145,6 +151,7 @@ where
             BasicEngineApiBuilder::default(),
             BasicEngineValidatorBuilder::default(),
             Default::default(),
+            Default::default(),
         )
         .extend_rpc_modules(register_arb_rpc)
     }
@@ -238,7 +245,10 @@ where
         .unwrap_or(flush::DEFAULT_FLUSH_INTERVAL);
     let cross_block_cache_size = ctx.config().engine.tree_config().cross_block_cache_size();
 
-    let head_block = ctx.provider().last_block_number()?;
+    let head = ctx
+        .provider()
+        .sealed_header_by_number_or_tag(BlockNumberOrTag::Latest)?
+        .ok_or(ProviderError::BestBlockNotFound)?;
 
     let (block_producer, progress_counters) = ArbBlockProducer::new(
         ctx.provider().clone(),
@@ -247,7 +257,8 @@ where
         in_memory_state,
         flush_interval,
         cross_block_cache_size,
-        head_block,
+        head.num_hash(),
+        &ctx.config().engine.tree_config(),
     );
 
     ctx.node()
@@ -275,16 +286,6 @@ where
     let nitro_rpc = nitro_exec.into_rpc();
     ctx.modules.merge_configured(nitro_rpc.clone())?;
     ctx.auth_module.merge_auth_methods(nitro_rpc)?;
-
-    // MEL data-provider RPC (`meldataprovider_*`), served on both the public and auth
-    // modules like `nitroexecution`.
-    // TODO(NIT-5724): wire the real MelProvider backing; None = no-op.
-    let mel_provider: Option<Arc<dyn MelProvider>> = None;
-    if let Some(provider) = mel_provider {
-        let mel_rpc = MelApiHandler::new(provider).into_rpc();
-        ctx.modules.merge_configured(mel_rpc.clone())?;
-        ctx.auth_module.merge_auth_methods(mel_rpc)?;
-    }
 
     Ok(())
 }

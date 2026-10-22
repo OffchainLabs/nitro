@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 )
 
 // l1ControlTestTimeout is a hang backstop, not a budget: a devnet boot here
@@ -17,12 +18,14 @@ const l1ControlTestTimeout = 2 * time.Minute
 
 // newTestL1 returns a handle over a parent chain with no rollup and no L2 on
 // it, which is all the L1 control helpers touch.
-func newTestL1(t *testing.T) *L1Handle {
+func newTestL1(t *testing.T, opts ...TestOption) *L1Handle {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), l1ControlTestTimeout)
 	t.Cleanup(cancel)
 
-	spec := Spec{Name: t.Name(), Topology: TopologyL1L2}
+	b := registered(t.Name(), append([]TestOption{WithL1()}, opts...)...)
+	b.validate()
+	spec := b.freeze("")
 	l1 := createL1Chain(t, ctx, spec)
 	t.Cleanup(l1.close)
 
@@ -43,8 +46,7 @@ func TestL1ReorgToMakesTargetTheHead(t *testing.T) {
 	// User sends this transfer, not the Faucet, whose next nonce depends on when
 	// its orphaned transactions return to the pool.
 	tx := h.Info.PrepareTx("User", "User", h.Info.TransferGas, common.Big0, nil)
-	h.SendTx(tx)
-	receipt := h.EnsureTxSucceeded(tx)
+	receipt := h.Send(tx)
 	if parent := h.HeaderByNumber(receipt.BlockNumber).ParentHash; parent != target.Hash() {
 		t.Fatalf("first block after ReorgTo has parent %s, want the target %s", parent, target.Hash())
 	}
@@ -99,5 +101,39 @@ func TestL1AdvanceTimeFromAheadOfWallClock(t *testing.T) {
 
 	if got := h.HeaderByNumber(nil).Time - before.Time; got < uint64(time.Minute.Seconds()) {
 		t.Fatalf("head advanced %d seconds, want at least %d", got, uint64(time.Minute.Seconds()))
+	}
+}
+
+func TestL1MineInOneBlockSealsOneBlock(t *testing.T) {
+	h := newTestL1(t)
+	want := h.HeaderByNumber(nil).Number.Uint64() + 1
+	txs := []*types.Transaction{
+		h.Info.PrepareTx("User", "User", h.Info.TransferGas, common.Big0, nil),
+		h.Info.PrepareTx("User", "User", h.Info.TransferGas, common.Big0, nil),
+	}
+
+	h.MineInOneBlock(txs...)
+
+	if got := h.HeaderByNumber(nil).Number.Uint64(); got != want {
+		t.Fatalf("head is block %d, want %d", got, want)
+	}
+	for i, tx := range txs {
+		if got := h.EnsureTxSucceeded(tx).BlockNumber.Uint64(); got != want {
+			t.Fatalf("tx %d is in block %d, want %d", i, got, want)
+		}
+	}
+}
+
+func TestL1HTTPEndpointServesTheChain(t *testing.T) {
+	h := newTestL1(t, WithL1HTTP())
+	client := dialOptional(t, h.HTTPEndpoint())
+	t.Cleanup(client.Close)
+
+	head, err := client.HeaderByNumber(h.e.Ctx, nil)
+	if err != nil {
+		t.Fatalf("reading the head over HTTP: %v", err)
+	}
+	if want := h.HeaderByNumber(nil).Hash(); head.Hash() != want {
+		t.Fatalf("head over HTTP is %s, want %s", head.Hash(), want)
 	}
 }

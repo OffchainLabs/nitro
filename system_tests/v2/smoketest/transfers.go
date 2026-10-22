@@ -13,17 +13,16 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-var transferTests = []systest.Scenario{
-	systest.Test(testRunTransfer),
-	systest.Test(testRunSelfDestruct),
+func init() {
+	systest.Test(testRunTransfer)
+	systest.Test(testRunSelfDestruct)
 }
 
 func testRunTransfer(env *systest.Env) {
 	env.L2.Info.GenerateAccount("User2")
 
 	tx := env.L2.Info.PrepareTx("Owner", "User2", env.L2.Info.TransferGas, big.NewInt(1e12), nil)
-	env.L2.SendTx(tx)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Send(tx)
 
 	bal := env.L2.BalanceAt(env.L2.Info.GetAddress("Owner"))
 	env.Logf("Owner balance is: %s", bal)
@@ -45,32 +44,24 @@ func testRunSelfDestruct(env *systest.Env) {
 	// Test self-destruct with recipient same as the contract (contract is created and destroyed in the same transaction)
 	auth.Value = big.NewInt(params.Ether)
 	_, tx, _, err := localgen.DeploySelfDestructInConstructorWithoutDestination(&auth, env.L2.Client)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(tx, err)
 
 	// Test self-destruct with recipient different from the contract (contract is created and destroyed in the same transaction)
 	auth.Value = big.NewInt(params.Ether)
 	_, tx, _, err = localgen.DeploySelfDestructInConstructorWithDestination(&auth, env.L2.Client, destination)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(tx, err)
 
 	// Test self-destruct with recipient same as the contract (contract is created and destroyed in different transaction)
 	auth.Value = big.NewInt(params.Ether)
 	_, tx, selfDestructOutsideConstructor, err := localgen.DeploySelfDestructOutsideConstructor(&auth, env.L2.Client)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(tx, err)
 	auth.Value = nil
-	tx, err = selfDestructOutsideConstructor.SelfDestructWithoutDestination(&auth)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(selfDestructOutsideConstructor.SelfDestructWithoutDestination(&auth))
 
 	// Test self-destruct with recipient different from the contract (contract is created and destroyed in different transaction)
 	auth.Value = big.NewInt(params.Ether)
 	_, tx, selfDestructOutsideConstructor, err = localgen.DeploySelfDestructOutsideConstructor(&auth, env.L2.Client)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(tx, err)
 	auth.Value = nil
-	tx, err = selfDestructOutsideConstructor.SelfDestructWithDestination(&auth, destination)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(selfDestructOutsideConstructor.SelfDestructWithDestination(&auth, destination))
 }

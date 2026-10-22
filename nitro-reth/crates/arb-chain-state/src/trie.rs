@@ -19,9 +19,11 @@ use alloy_trie::{
     EMPTY_ROOT_HASH, Nibbles,
     nodes::{ExtensionNode, LeafNode, TrieNode},
 };
-use arb_da_provider::PreimageType;
 
-use crate::resolver::{PreimageError, PreimageResolver};
+use crate::{
+    PreimageType,
+    resolver::{PreimageError, PreimageResolver},
+};
 
 /// How many nibbles a key has: 32 bytes, two nibbles each.
 const PATH_NIBBLES: usize = 64;
@@ -59,7 +61,7 @@ pub enum TrieWalkError {
 /// if the nodes are too incomplete or malformed to tell.
 ///
 /// Crate-private: the key must already be hashed, and a raw slot walks the
-/// wrong path and reads as a proven zero. [`crate::storage_root_of`] and
+/// wrong path and reads as a proven zero. [`crate::trie_account_of`] and
 /// [`crate::storage_word`] hash it for you.
 pub(crate) fn read_trie_value<R: PreimageResolver>(
     resolver: &R,
@@ -227,9 +229,9 @@ mod tests {
 
     use alloy_primitives::{Bytes, hex, keccak256};
     use alloy_trie::{HashBuilder, proof::ProofRetainer};
-    use arb_da_provider::Preimages;
 
     use super::*;
+    use crate::Preimages;
 
     /// A trie over hashed keys: its root, plus every node keyed by hash.
     fn trie_of(leaves: &[(B256, Vec<u8>)]) -> (B256, HashMap<B256, Vec<u8>>) {

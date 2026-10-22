@@ -1,6 +1,6 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-use std::{collections::VecDeque, sync::Arc};
+use std::{collections::VecDeque, mem, sync::Arc};
 
 use alloy_consensus::{Transaction, TransactionEnvelope, TxReceipt};
 use alloy_eips::eip2718::{Encodable2718, Typed2718};
@@ -8,7 +8,7 @@ use alloy_evm::{
     Database, Evm, EvmFactory, RecoveredTx,
     block::{
         BlockExecutionError, BlockExecutionResult, BlockExecutor, BlockExecutorFactory,
-        BlockExecutorFor, ExecutableTx, OnStateHook, StateDB,
+        CommitChanges, ExecutableTx, GasOutput, OnStateHook, StateDB,
     },
     eth::{
         EthBlockExecutionCtx, EthBlockExecutor, EthTxResult, receipt_builder::ReceiptBuilder,
@@ -16,7 +16,7 @@ use alloy_evm::{
     },
     tx::{FromRecoveredTx, FromTxWithEncoded},
 };
-use alloy_primitives::{Address, B256, Log, TxKind, U256, aliases::I512, keccak256};
+use alloy_primitives::{Address, B256, Bytes, Log, TxKind, U256, aliases::I512, keccak256};
 use arb_chainspec::{
     arbos_version::{
         ARBOS_VERSION_40, ARBOS_VERSION_50, ARBOS_VERSION_60, ARBOS_VERSION_FIX_REDEEM_GAS,
@@ -37,7 +37,7 @@ use arbos::{
         EndTxFeeDistribution, EndTxRetryableParams, SubmitRetryableParams, compute_poster_gas,
         compute_submit_retryable_fees,
     },
-    util::{self as arb_util, BalanceError, tx_type_has_poster_costs},
+    util::{self as arb_util, BalanceError, burn_balance, mint_balance, tx_type_has_poster_costs},
 };
 use reth_evm::TransactionEnvMut;
 use revm::{
@@ -49,7 +49,9 @@ use revm::{
 use revm_database::{TransitionAccount, states::CacheAccount};
 
 use crate::{
+    boxed_executor::ArbBoxedExecutor,
     context::ArbBlockExecutionCtx,
+    evm::reset_stylus_pages,
     executor::DefaultArbOsHooks,
     hooks::{ArbOsHooks, EndTxContext},
     state_overlay::StateOverlay,
@@ -64,6 +66,19 @@ pub struct BlockGasLimitReached;
 pub fn is_block_gas_limit_reached(err: &BlockExecutionError) -> bool {
     err.as_internal()
         .is_some_and(|internal| internal.is_other::<BlockGasLimitReached>())
+}
+
+/// Commits a transaction, returning the failure instead of deferring it.
+///
+/// [`BlockExecutor::commit_transaction`] is infallible, so [`ArbBlockExecutor`]
+/// stores a failure and returns it from the next fallible call. Callers that
+/// can act on a failed commit use this instead.
+pub trait TryCommitTransaction: BlockExecutor {
+    /// Commits `output`, returning any failure immediately.
+    fn try_commit_transaction(
+        &mut self,
+        output: Self::Result,
+    ) -> Result<GasOutput, BlockExecutionError>;
 }
 
 /// Extension trait for transaction environments that support gas price mutation.
@@ -128,7 +143,7 @@ impl<R, Spec, EvmF> ArbBlockExecutorFactory<R, Spec, EvmF> {
 
     /// Create an executor with the concrete `ArbBlockExecutor` return type.
     ///
-    /// Unlike the trait method which returns an opaque type, this provides
+    /// Unlike the trait method which returns a boxed executor, this provides
     /// access to Arbitrum-specific methods like `next_scheduled_tx`.
     pub fn create_arb_executor<'a, DB, I>(
         &'a self,
@@ -163,6 +178,7 @@ impl<R, Spec, EvmF> ArbBlockExecutorFactory<R, Spec, EvmF> {
             // through the same `Arc<ArbPrecompileCtx>`.
             precompile_ctx: self.evm_factory.staged_precompile_ctx().unwrap_or_default(),
             pending_tx: None,
+            charged_before_execution: U256::ZERO,
             compute_budget: ComputeBudget::new(0),
             gas_used_for_l1: Vec::new(),
             balance_ledger: BalanceLedger::new(),
@@ -171,6 +187,7 @@ impl<R, Spec, EvmF> ArbBlockExecutorFactory<R, Spec, EvmF> {
             finalise_deleted: rustc_hash::FxHashSet::default(),
             touched_accounts: rustc_hash::FxHashSet::default(),
             state_overlay: StateOverlay::new(),
+            commit_error: None,
         }
     }
 }
@@ -187,12 +204,17 @@ where
                     + FromTxWithEncoded<R::Transaction>
                     + ArbTransactionEnv,
         > + crate::evm::ArbEvmFactoryStaged,
+    <R::Transaction as TransactionEnvelope>::TxType: Send + 'static,
     Self: 'static,
 {
     type EvmFactory = EvmF;
     type ExecutionCtx<'a> = EthBlockExecutionCtx<'a>;
     type Transaction = R::Transaction;
     type Receipt = R::Receipt;
+    type TxExecutionResult =
+        EthTxResult<EvmF::HaltReason, <R::Transaction as TransactionEnvelope>::TxType>;
+    type Executor<'a, DB: StateDB, I: Inspector<EvmF::Context<DB>>> =
+        ArbBoxedExecutor<'a, EvmF::Evm<DB, I>, R::Transaction, R::Receipt, Self::TxExecutionResult>;
 
     fn evm_factory(&self) -> &Self::EvmFactory {
         &self.evm_factory
@@ -202,18 +224,17 @@ where
         &'a self,
         _evm: EvmF::Evm<DB, I>,
         _ctx: Self::ExecutionCtx<'a>,
-    ) -> impl BlockExecutorFor<'a, Self, DB, I>
+    ) -> Self::Executor<'a, DB, I>
     where
-        DB: StateDB + 'a,
-        I: Inspector<EvmF::Context<DB>> + 'a,
+        DB: StateDB,
+        I: Inspector<EvmF::Context<DB>>,
     {
+        // `ArbBlockExecutor` needs `State`'s cache, which a generic `StateDB` lacks.
         unreachable!(
             "BlockExecutorFactory::create_executor must not be called directly on \
                  ArbBlockExecutorFactory; all execution goes through the \
                  ConfigureEvm::create_executor override on ArbEvmConfig"
         );
-        #[allow(unreachable_code)]
-        EthBlockExecutor::new(_evm, _ctx, &self.spec, &self.receipt_builder)
     }
 }
 
@@ -366,6 +387,8 @@ pub struct ArbBlockExecutor<'a, Evm, Spec, R: ReceiptBuilder> {
     pub precompile_ctx: Arc<arb_context::ArbPrecompileCtx>,
     /// Per-tx state between execute and commit.
     pending_tx: Option<PendingArbTx>,
+    /// Paid by the sender before execution for poster and held gas.
+    charged_before_execution: U256,
     /// Per-block compute budget for block gas rate limiting.
     compute_budget: ComputeBudget,
     /// Per-receipt poster gas (L1 gas component), parallel to the receipts vector.
@@ -390,6 +413,9 @@ pub struct ArbBlockExecutor<'a, Evm, Spec, R: ReceiptBuilder> {
     /// start of each tx and drained into the state's transition set when the
     /// tx commits.
     state_overlay: StateOverlay,
+    /// Failure from an infallible [`BlockExecutor::commit_transaction`], returned
+    /// by the next fallible call.
+    commit_error: Option<BlockExecutionError>,
 }
 
 impl<'a, Evm, Spec, R: ReceiptBuilder> ArbBlockExecutor<'a, Evm, Spec, R> {
@@ -425,6 +451,16 @@ impl<'a, Evm, Spec, R: ReceiptBuilder> ArbBlockExecutor<'a, Evm, Spec, R> {
     /// inside the executor are charged automatically.
     pub fn deduct_failed_tx_gas(&mut self, is_user_tx: bool) {
         self.compute_budget.charge_failed_tx(is_user_tx);
+    }
+
+    /// Fails while a commit failure is stored; `finish` returns the original.
+    fn check_commit_error(&self) -> Result<(), BlockExecutionError> {
+        match &self.commit_error {
+            None => Ok(()),
+            Some(err) => Err(BlockExecutionError::msg(format!(
+                "executor poisoned by an earlier commit failure: {err}"
+            ))),
+        }
     }
 }
 
@@ -559,7 +595,7 @@ where
             Transaction: Transaction + Encodable2718 + ArbTransactionExt,
             Receipt: TxReceipt<Log = Log>,
         >,
-    R::Transaction: TransactionEnvelope,
+    R::Transaction: TransactionEnvelope<TxType: Send + 'static>,
 {
     /// Pops the next scheduled retry tx (e.g. an auto-redeem) pending execution, in FIFO order.
     pub fn next_scheduled_tx(&mut self) -> Option<Vec<u8>> {
@@ -1116,7 +1152,7 @@ where
             Transaction: Transaction + Encodable2718 + ArbTransactionExt,
             Receipt: TxReceipt<Log = Log> + arb_primitives::SetArbReceiptFields,
         >,
-    R::Transaction: TransactionEnvelope,
+    R::Transaction: TransactionEnvelope<TxType: Send + 'static>,
 {
     /// Executes `tx` without committing it. Called only by
     /// [`BlockExecutor::execute_transaction_without_commit`], which charges the block budget on
@@ -1164,8 +1200,8 @@ where
         }
 
         // Reset per-tx processor state.
-        crate::evm::reset_stylus_pages(&self.precompile_ctx);
-        crate::evm::clear_poster_balance_correction();
+        self.charged_before_execution = U256::ZERO;
+        reset_stylus_pages(&self.precompile_ctx);
         self.precompile_ctx.reset_tx();
         self.precompile_ctx.reset_caller_stack();
         self.state_overlay.reset_tx();
@@ -1725,7 +1761,7 @@ where
             && !hooks.is_eth_call
         {
             let spec = spec_id_by_arbos_version(self.arb_ctx.arbos_version);
-            let intrinsic_gas = calculate_initial_tx_gas_for_tx(&tx_env, spec).initial_gas;
+            let intrinsic_gas = calculate_initial_tx_gas_for_tx(&tx_env, spec).initial_total_gas;
             let gas_after_intrinsic = tx_gas_limit.saturating_sub(intrinsic_gas);
             let gas_after_poster = gas_after_intrinsic.saturating_sub(poster_gas);
 
@@ -1770,12 +1806,6 @@ where
                 .is_filtered_free(tx_hash_for_filter)
         };
 
-        // Reduce the gas the EVM sees by poster_gas and compute_hold_gas.
-        // poster_gas is subtracted here so that BuyGas charges
-        // (gas_limit - poster_gas - compute_hold_gas) * baseFee. The resulting
-        // balance overshoots the protocol's "full gas_limit charge" BALANCE by
-        // `poster_gas * baseFee`; the custom BALANCE opcode handler subtracts
-        // this correction via a thread-local.
         let mut tx_env = tx_env;
         let gas_deduction = poster_gas.saturating_add(compute_hold_gas);
         if gas_deduction > 0 {
@@ -1783,23 +1813,7 @@ where
             tx_env.set_gas_limit(evm_gas_limit_before.saturating_sub(gas_deduction));
         }
 
-        // BALANCE/SELFBALANCE correction: the reduced gas_limit above makes
-        // BuyGas charge `(posterGas + computeHoldGas) * gasPrice` less than the
-        // protocol requires, so the BALANCE handler subtracts this correction
-        // whenever it queries the sender's balance.
-        {
-            let correction = actual_gas_price
-                .saturating_mul(U256::from(poster_gas.saturating_add(compute_hold_gas)));
-            let correction_u128 = correction.try_into().unwrap_or(u128::MAX);
-            self.precompile_ctx
-                .set_poster_balance_correction(correction_u128);
-            // Publish the same value to the per-thread slot consulted by
-            // `arb_balance` / `arb_selfbalance` opcode overrides — opcodes are
-            // invoked through revm's `fn`-pointer table and cannot accept
-            // ctx as an extra argument.
-            crate::evm::set_poster_balance_correction(correction_u128);
-            self.precompile_ctx.set_sender(sender);
-        }
+        self.precompile_ctx.set_sender(sender);
 
         // --- RevertedTxHook: check for pre-recorded reverted or filtered txs ---
         // Called after gas charging but before EVM execution.
@@ -1826,7 +1840,7 @@ where
                         // gasUsed = intrinsic + adjustedGas + posterGas.
                         let spec = spec_id_by_arbos_version(self.arb_ctx.arbos_version);
                         let intrinsic_gas =
-                            calculate_initial_tx_gas_for_tx(&tx_env, spec).initial_gas;
+                            calculate_initial_tx_gas_for_tx(&tx_env, spec).initial_total_gas;
                         let gas_used = intrinsic_gas
                             .saturating_add(gas_to_consume)
                             .saturating_add(poster_gas);
@@ -2084,20 +2098,46 @@ where
             }
         }
 
+        let charged_before_execution = actual_gas_price
+            .saturating_mul(U256::from(poster_gas.saturating_add(compute_hold_gas)));
+        if !charged_before_execution.is_zero() {
+            let overlay = &mut self.state_overlay;
+            let db: &mut State<DB> = self.inner.evm_mut().db_mut();
+            if let Err(err) = burn_balance(&sender, charged_before_execution, |from, to, amount| {
+                apply_balance_op(db, overlay, from, to, amount)
+            }) {
+                rollback_pre_exec_state(self, calldata_units)?;
+                return Err(BlockExecutionError::other(err));
+            }
+            overlay.drain_and_apply(db, &self.zombie_accounts);
+            self.touched_accounts.insert(sender);
+            self.charged_before_execution = charged_before_execution;
+        }
+
         let mut output = match self
             .inner
             .execute_transaction_without_commit((tx_env, recovered))
         {
-            Ok(o) => o,
-            Err(e) => {
+            Ok(output) => output,
+            Err(err) => {
+                let charged_before_execution = mem::take(&mut self.charged_before_execution);
+                if !charged_before_execution.is_zero() {
+                    let overlay = &mut self.state_overlay;
+                    let db: &mut State<DB> = self.inner.evm_mut().db_mut();
+                    mint_balance(&sender, charged_before_execution, |from, to, amount| {
+                        apply_balance_op(db, overlay, from, to, amount)
+                    })
+                    .map_err(BlockExecutionError::other)?;
+                    overlay.drain_and_apply(db, &self.zombie_accounts);
+                }
                 rollback_pre_exec_state(self, calldata_units)?;
-                return Err(e);
+                return Err(err);
             }
         };
 
         // Capture gas_used as reported by reth's EVM (before our adjustments).
         // This represents the gas cost reth already deducted from the sender.
-        let evm_gas_used = output.result.result.gas_used();
+        let evm_gas_used = output.result.result.tx_gas_used();
         // The EIP-3529 gas refund lowers what the sender pays, but the ArbOS 60
         // refund is priced on the gas used before it, so keep it around.
         let gas_refunded = match &output.result.result {
@@ -2246,7 +2286,7 @@ where
         // The ArbOS 60 refund is priced on the gas used before the EIP-3529 refund,
         // minus any gas a Stylus frame burned failing its upfront cost. When the
         // floor applies it is priced on the floor plus the refund instead.
-        let gas_before_floor = output.result.result.gas_used();
+        let gas_before_floor = output.result.result.tx_gas_used();
         let arbos60_refund_gas = if calldata_floor_gas > gas_before_floor {
             adjust_result_gas_used(
                 &mut output.result.result,
@@ -2298,7 +2338,7 @@ where
             Transaction: Transaction + Encodable2718 + ArbTransactionExt,
             Receipt: TxReceipt<Log = Log> + arb_primitives::SetArbReceiptFields,
         >,
-    R::Transaction: TransactionEnvelope,
+    R::Transaction: TransactionEnvelope<TxType: Send + 'static>,
 {
     type Transaction = R::Transaction;
     type Receipt = R::Receipt;
@@ -2416,6 +2456,7 @@ where
         &mut self,
         tx: impl ExecutableTx<Self>,
     ) -> Result<Self::Result, BlockExecutionError> {
+        self.check_commit_error()?;
         let (tx_env, recovered) = tx.into_parts();
         let is_user_tx = is_user_tx_type(ArbTxType::from_u8(recovered.tx().ty()).ok());
         let result = self.execute_transaction_impl((tx_env, recovered));
@@ -2425,10 +2466,95 @@ where
         result
     }
 
-    fn commit_transaction(&mut self, output: Self::Result) -> Result<u64, BlockExecutionError> {
+    fn execute_transaction_with_commit_condition(
+        &mut self,
+        tx: impl ExecutableTx<Self>,
+        f: impl FnOnce(&Self::Result) -> CommitChanges,
+    ) -> Result<Option<GasOutput>, BlockExecutionError> {
+        // Commit fallibly so a failed commit fails this call, not a later one.
+        let output = self.execute_transaction_without_commit(tx)?;
+        if !f(&output).should_commit() {
+            return Ok(None);
+        }
+        self.try_commit_transaction(output).map(Some)
+    }
+
+    fn commit_transaction(&mut self, output: Self::Result) -> GasOutput {
+        // The trait commit is infallible; poison the executor so the next
+        // fallible call surfaces the failure.
+        self.try_commit_transaction(output).unwrap_or_else(|err| {
+            self.commit_error = Some(err);
+            GasOutput::default()
+        })
+    }
+
+    fn finish(self) -> Result<(Self::Evm, BlockExecutionResult<R::Receipt>), BlockExecutionError> {
+        if let Some(err) = self.commit_error {
+            return Err(err);
+        }
+        if let Some(delta) = state_balance_delta(self.inner.evm.db()) {
+            self.balance_ledger
+                .verify(delta, self.precompile_ctx.block.allow_debug_precompiles)
+                .map_err(BlockExecutionError::other)?;
+        }
+        // Skip inner.finish() to avoid Ethereum block rewards.
+        // Arbitrum has no block rewards (no PoW/PoS mining).
+        // Directly extract the EVM and receipts instead.
+        let mut result = BlockExecutionResult {
+            receipts: self.inner.receipts,
+            requests: Default::default(),
+            gas_used: self.inner.cumulative_tx_gas_used,
+            blob_gas_used: self.inner.blob_gas_used,
+        };
+        // Set Arbitrum-specific fields on each receipt from tracking vectors.
+        for (i, receipt) in result.receipts.iter_mut().enumerate() {
+            if let Some(&l1_gas) = self.gas_used_for_l1.get(i) {
+                arb_primitives::SetArbReceiptFields::set_gas_used_for_l1(receipt, l1_gas);
+            }
+        }
+        Ok((self.inner.evm, result))
+    }
+
+    fn set_state_hook(&mut self, hook: Option<Box<dyn OnStateHook>>) {
+        self.inner.set_state_hook(hook);
+    }
+
+    fn evm_mut(&mut self) -> &mut Self::Evm {
+        self.inner.evm_mut()
+    }
+
+    fn evm(&self) -> &Self::Evm {
+        self.inner.evm()
+    }
+
+    fn receipts(&self) -> &[Self::Receipt] {
+        self.inner.receipts()
+    }
+}
+
+impl<'db, DB, E, Spec, R> TryCommitTransaction for ArbBlockExecutor<'_, E, Spec, R>
+where
+    DB: Database + 'db,
+    E: Evm<
+            DB = &'db mut State<DB>,
+            Tx: FromRecoveredTx<R::Transaction>
+                    + FromTxWithEncoded<R::Transaction>
+                    + ArbTransactionEnv,
+        >,
+    Spec: EthExecutorSpec,
+    R: ReceiptBuilder<
+            Transaction: Transaction + Encodable2718 + ArbTransactionExt,
+            Receipt: TxReceipt<Log = Log> + arb_primitives::SetArbReceiptFields,
+        >,
+    R::Transaction: TransactionEnvelope<TxType: Send + 'static>,
+{
+    fn try_commit_transaction(
+        &mut self,
+        output: Self::Result,
+    ) -> Result<GasOutput, BlockExecutionError> {
         // Extract info needed for fee distribution before the output is consumed.
         let pending = self.pending_tx.take();
-        let gas_used_total = output.result.result.gas_used();
+        let gas_used_total = output.result.result.tx_gas_used();
         let success = matches!(&output.result.result, ExecutionResult::Success { .. });
 
         // Scan receipt logs for L2→L1 withdrawal events and burn value from ArbSys.
@@ -2481,7 +2607,8 @@ where
         self.balance_ledger
             .expect_burn(self.precompile_ctx.tx.lock().selfdestruct_burn);
 
-        let gas_used = self.inner.commit_transaction(output)?;
+        let gas_output = self.inner.commit_transaction(output);
+        let gas_used = gas_output.tx_gas_used();
 
         // An owner setter flags a per-tx state-parameter change; refresh the
         // cached values so it takes effect within the block, including the
@@ -2616,20 +2743,32 @@ where
                 pending.tx_gas_limit
             );
 
-            // Charge the sender for gas reth's buyGas didn't cover: poster_gas
-            // on normal txs, full gas_used on early-return paths. Priced at
-            // actual_gas_price so `tip * posterGas` gets burned here (revm
-            // never minted it to coinbase, since we shrunk gas_limit first).
             let sender_extra_gas = gas_used_total.saturating_sub(pending.evm_gas_used);
-            if sender_extra_gas > 0 {
-                let extra_cost = pending
-                    .actual_gas_price
-                    .saturating_mul(U256::from(sender_extra_gas));
+            let extra_cost = pending
+                .actual_gas_price
+                .saturating_mul(U256::from(sender_extra_gas));
+            let charged_before_execution = mem::take(&mut self.charged_before_execution);
+            if extra_cost != charged_before_execution {
                 let overlay = &mut self.state_overlay;
                 let db: &mut State<DB> = self.inner.evm_mut().db_mut();
-                let _ = arb_util::burn_balance(&pending.sender, extra_cost, |f, t, a| {
-                    apply_balance_op(db, overlay, f, t, a)
-                });
+                let apply_balance_change =
+                    |from: Option<&Address>, to: Option<&Address>, amount| {
+                        apply_balance_op(db, overlay, from, to, amount)
+                    };
+                if extra_cost > charged_before_execution {
+                    burn_balance(
+                        &pending.sender,
+                        extra_cost - charged_before_execution,
+                        apply_balance_change,
+                    )
+                } else {
+                    mint_balance(
+                        &pending.sender,
+                        charged_before_execution - extra_cost,
+                        apply_balance_change,
+                    )
+                }
+                .map_err(BlockExecutionError::other)?;
                 self.touched_accounts.insert(pending.sender);
             }
 
@@ -3048,47 +3187,7 @@ where
             overlay.drain_and_apply(db, &self.zombie_accounts);
         }
 
-        Ok(gas_used)
-    }
-
-    fn finish(self) -> Result<(Self::Evm, BlockExecutionResult<R::Receipt>), BlockExecutionError> {
-        if let Some(delta) = state_balance_delta(self.inner.evm.db()) {
-            self.balance_ledger
-                .verify(delta, self.precompile_ctx.block.allow_debug_precompiles)
-                .map_err(BlockExecutionError::other)?;
-        }
-        // Skip inner.finish() to avoid Ethereum block rewards.
-        // Arbitrum has no block rewards (no PoW/PoS mining).
-        // Directly extract the EVM and receipts instead.
-        let mut result = BlockExecutionResult {
-            receipts: self.inner.receipts,
-            requests: Default::default(),
-            gas_used: self.inner.gas_used,
-            blob_gas_used: self.inner.blob_gas_used,
-        };
-        // Set Arbitrum-specific fields on each receipt from tracking vectors.
-        for (i, receipt) in result.receipts.iter_mut().enumerate() {
-            if let Some(&l1_gas) = self.gas_used_for_l1.get(i) {
-                arb_primitives::SetArbReceiptFields::set_gas_used_for_l1(receipt, l1_gas);
-            }
-        }
-        Ok((self.inner.evm, result))
-    }
-
-    fn set_state_hook(&mut self, hook: Option<Box<dyn OnStateHook>>) {
-        self.inner.set_state_hook(hook);
-    }
-
-    fn evm_mut(&mut self) -> &mut Self::Evm {
-        self.inner.evm_mut()
-    }
-
-    fn evm(&self) -> &Self::Evm {
-        self.inner.evm()
-    }
-
-    fn receipts(&self) -> &[Self::Receipt] {
-        self.inner.receipts()
+        Ok(gas_output)
     }
 }
 
@@ -3098,7 +3197,7 @@ where
 
 /// Builds the gas accounting for a synthetic (non-EVM) execution result.
 fn synthetic_result_gas(gas_used: u64) -> revm::context::result::ResultGas {
-    revm::context::result::ResultGas::new(gas_used, gas_used, 0, 0, 0)
+    revm::context::result::ResultGas::default().with_total_gas_spent(gas_used)
 }
 
 /// Adjust gas_used in an `ExecutionResult` by adding extra gas.
@@ -3109,7 +3208,9 @@ fn adjust_result_gas_used<H>(result: &mut ExecutionResult<H>, extra_gas: u64) {
     match result {
         ExecutionResult::Success { gas, .. }
         | ExecutionResult::Revert { gas, .. }
-        | ExecutionResult::Halt { gas, .. } => gas.set_spent(gas.spent().saturating_add(extra_gas)),
+        | ExecutionResult::Halt { gas, .. } => {
+            gas.set_total_gas_spent(gas.total_gas_spent().saturating_add(extra_gas))
+        }
     }
 }
 
@@ -3352,6 +3453,18 @@ fn tx_floor_data_gas(tx: &impl Transaction) -> u64 {
     TX_MIN_GAS.saturating_add(tokens.saturating_mul(TX_COST_FLOOR_PER_TOKEN))
 }
 
+/// The `extra_data` an executing block carries: the parent's first 32 bytes, zero-padded
+/// or truncated to fit, then `delayed_messages_read`.
+pub fn encode_extra_fields(parent_extra_data: &[u8], delayed_messages_read: u64) -> Bytes {
+    const PARENT_BYTES: usize = 32;
+
+    let mut extra = [0u8; PARENT_BYTES + 8];
+    let copied = parent_extra_data.len().min(PARENT_BYTES);
+    extra[..copied].copy_from_slice(&parent_extra_data[..copied]);
+    extra[PARENT_BYTES..].copy_from_slice(&delayed_messages_read.to_be_bytes());
+    Bytes::copy_from_slice(&extra)
+}
+
 /// Decode delayed_messages_read (bytes 32-39) and L2 block number (bytes 40-47)
 /// from the extra_data field passed through EthBlockExecutionCtx.
 fn decode_extra_fields(extra_bytes: &[u8]) -> (u64, u64) {
@@ -3427,12 +3540,81 @@ fn decode_retry_tx(encoded: &[u8]) -> Option<arb_alloy_consensus::tx::ArbRetryTx
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::{collections::HashMap, sync::Arc};
 
-    use alloy_primitives::{B256, U256};
+    use alloy_consensus::transaction::{Recovered, SignerRecoverable};
+    use alloy_eips::{Decodable2718, eip7702::constants::EIP7702_DELEGATION_DESIGNATOR};
+    use alloy_evm::{
+        EvmFactory,
+        block::{BlockExecutor, BlockExecutorFactory},
+        eth::EthBlockExecutionCtx,
+    };
+    use alloy_primitives::{Address, B256, Bytes, KECCAK256_EMPTY, U256, address, hex};
     use arb_context::BlockCtx;
+    use arb_primitives::ArbTransactionSigned;
+    use arb_test_utils::{ArbosHarness, EmptyDb};
+    use arbos::{arbos_state::ArbosState, burn::SystemBurner, l1_pricing::BATCH_POSTER_ADDRESS};
+    use reth_chainspec::ChainSpec;
+    use reth_evm::{ConfigureEvm, EvmEnv};
+    use revm::{
+        context::{BlockEnv, CfgEnv},
+        database::{PlainAccount, State, states::account_status::AccountStatus},
+        primitives::hardfork::SpecId,
+        state::{AccountInfo, Bytecode},
+    };
 
-    use super::populate_l2_block_hash_window;
+    use super::{TryCommitTransaction, populate_l2_block_hash_window};
+    use crate::config::ArbEvmConfig;
+
+    // Arb1 block 388206428, where nitro-reth diverged from nitro-geth.
+    const ARB1_CHAIN_ID: u64 = 42161;
+    const BLOCK_388206428_BASE_FEE: u64 = 0x33e3a548;
+    const BLOCK_388206428_TIMESTAMP: u64 = 0x68e98e1b;
+    const BLOCK_388206428_L1_PRICE_PER_UNIT: u64 = 1_607_315_134;
+    const SENDER: Address = address!("c702a2e4848466346c7ca61ef5cc77c0ccba2261");
+    const SENDER_BALANCE: u64 = 3_489_568_756_880_831;
+    const DELEGATE: Address = address!("63c0c19a282a1b52b07dd5a65b58948a07dae32b");
+    const CALL_TARGET: Address = address!("9dda6ef3d919c9bc8885d5560999a3640431e8e6");
+    const CANONICAL_GAS_USED: u64 = 71_115;
+    const CANONICAL_GAS_USED_FOR_L1: u64 = 17_813;
+    const TX_RAW: &str =
+        include_str!("../../arb-spec-tests/fixtures/regression/arb1_388206428/tx_raw.hex");
+    const DELEGATE_CODE: &str =
+        include_str!("../../arb-spec-tests/fixtures/regression/arb1_388206428/delegate_code.hex");
+    const CALL_TARGET_CODE: &str = include_str!(
+        "../../arb-spec-tests/fixtures/regression/arb1_388206428/call_target_code.hex"
+    );
+
+    fn seed_account(
+        state: &mut State<EmptyDb>,
+        address: Address,
+        balance: U256,
+        nonce: u64,
+        code: Option<&str>,
+    ) {
+        let bytecode = code.map(|code| {
+            Bytecode::new_raw(Bytes::from(hex::decode(code.trim()).expect("hex code")))
+        });
+        state.load_cache_account(address).expect("load account");
+        let cached = state
+            .cache
+            .accounts
+            .get_mut(&address)
+            .expect("cached account");
+        cached.account = Some(PlainAccount {
+            info: AccountInfo {
+                balance,
+                nonce,
+                code_hash: bytecode
+                    .as_ref()
+                    .map_or(KECCAK256_EMPTY, Bytecode::hash_slow),
+                code: bytecode,
+                account_id: None,
+            },
+            storage: Default::default(),
+        });
+        cached.status = AccountStatus::InMemoryChange;
+    }
 
     #[test]
     fn fills_window_from_parent_and_lookup() {
@@ -3467,5 +3649,115 @@ mod tests {
         );
         assert_eq!(block.cached_l2_block_hash(998), None);
         assert_eq!(block.cached_l2_block_hash(997), None);
+    }
+
+    #[test]
+    fn arb1_block_388206428_delegated_sender_cannot_spend_the_unpaid_gas() {
+        let mut harness = ArbosHarness::new()
+            .with_arbos_version(40)
+            .with_chain_id(ARB1_CHAIN_ID)
+            .with_l1_initial_base_fee(U256::from(BLOCK_388206428_L1_PRICE_PER_UNIT))
+            .initialize();
+        let state = harness.state();
+        {
+            let arb_state =
+                ArbosState::open(state, SystemBurner::new(None, false)).expect("open arbos state");
+            let mut backend = arb_state.backing_storage.clone();
+            arb_state
+                .l2_pricing_state
+                .set_base_fee_wei(&mut backend, U256::from(BLOCK_388206428_BASE_FEE))
+                .expect("set base fee");
+        }
+        seed_account(state, SENDER, U256::from(SENDER_BALANCE), 4, None);
+        seed_account(
+            state,
+            DELEGATE,
+            U256::from(1_000_000_000_000_000u64),
+            1,
+            Some(DELEGATE_CODE),
+        );
+        seed_account(state, CALL_TARGET, U256::ZERO, 2, Some(CALL_TARGET_CODE));
+
+        let config = ArbEvmConfig::new(Arc::new(ChainSpec::default()));
+        let mut environment = EvmEnv {
+            cfg_env: CfgEnv::default(),
+            block_env: BlockEnv::default(),
+        };
+        environment.cfg_env.chain_id = ARB1_CHAIN_ID;
+        environment.cfg_env.disable_base_fee = true;
+        environment.cfg_env.spec = SpecId::PRAGUE;
+        environment.block_env.number = U256::from(388_206_428u64);
+        environment.block_env.timestamp = U256::from(BLOCK_388206428_TIMESTAMP);
+        environment.block_env.basefee = BLOCK_388206428_BASE_FEE;
+        environment.block_env.gas_limit = 30_000_000;
+        environment.block_env.beneficiary = BATCH_POSTER_ADDRESS;
+        environment.block_env.prevrandao = Some(B256::ZERO);
+
+        let evm = config
+            .block_executor_factory()
+            .evm_factory()
+            .create_evm(harness.state(), environment);
+        let mut executor = config.block_executor_factory().create_arb_executor(
+            evm,
+            EthBlockExecutionCtx {
+                tx_count_hint: Some(1),
+                parent_hash: B256::ZERO,
+                parent_beacon_block_root: None,
+                ommers: &[],
+                withdrawals: None,
+                slot_number: None,
+                extra_data: vec![0u8; 32].into(),
+            },
+            ARB1_CHAIN_ID,
+        );
+        executor
+            .apply_pre_execution_changes()
+            .expect("pre-execution changes");
+
+        let transaction = ArbTransactionSigned::decode_2718(
+            &mut hex::decode(TX_RAW.trim())
+                .expect("hex transaction")
+                .as_slice(),
+        )
+        .expect("decode transaction");
+        let sender = transaction.recover_signer().expect("recover sender");
+        assert_eq!(sender, SENDER);
+        let output = executor
+            .execute_transaction_without_commit(Recovered::new_unchecked(transaction, sender))
+            .expect("execute transaction");
+        let success = output.result.result.is_success();
+        let gas_used = output.result.result.tx_gas_used();
+        executor
+            .try_commit_transaction(output)
+            .expect("commit transaction");
+        let gas_used_for_l1 = executor.gas_used_for_l1[0];
+        executor.finish().expect("finish block");
+
+        assert!(!success, "the transfer must fail as on the canonical chain");
+        assert_eq!(gas_used_for_l1, CANONICAL_GAS_USED_FOR_L1);
+        assert_eq!(gas_used, CANONICAL_GAS_USED);
+        let sender_account = harness
+            .state()
+            .cache
+            .accounts
+            .get(&SENDER)
+            .and_then(|cached| cached.account.as_ref())
+            .expect("sender account");
+        assert_eq!(
+            sender_account.info.balance,
+            U256::from(SENDER_BALANCE)
+                - U256::from(CANONICAL_GAS_USED) * U256::from(BLOCK_388206428_BASE_FEE)
+        );
+        assert_eq!(sender_account.info.nonce, 6);
+        let mut delegation = EIP7702_DELEGATION_DESIGNATOR.to_vec();
+        delegation.extend_from_slice(DELEGATE.as_slice());
+        assert_eq!(
+            sender_account
+                .info
+                .code
+                .as_ref()
+                .map(Bytecode::original_bytes),
+            Some(Bytes::from(delegation))
+        );
     }
 }

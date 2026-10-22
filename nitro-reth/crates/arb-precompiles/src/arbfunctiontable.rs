@@ -6,11 +6,11 @@ use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
 use alloy_primitives::{Address, U256};
 use alloy_sol_types::SolInterface;
 use arb_context::ArbPrecompileCtx;
-use revm::precompile::{PrecompileId, PrecompileOutput, PrecompileResult};
+use revm::precompile::PrecompileOutput;
 
 use crate::{
-    ArbPrecompileError, charge_precompile_gas, gas::COPY_WORD_GAS, init_precompile_gas,
-    interfaces::IArbFunctionTable,
+    ArbPrecompileError, ArbPrecompileResult, charge_precompile_gas, gas::COPY_WORD_GAS,
+    init_precompile_gas, interfaces::IArbFunctionTable,
 };
 
 /// ArbFunctionTable precompile address (0x68).
@@ -20,12 +20,10 @@ pub const ARBFUNCTIONTABLE_ADDRESS: Address = Address::new([
 ]);
 
 pub fn create_arbfunctiontable_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
-    DynPrecompile::new_stateful(PrecompileId::custom("arbfunctiontable"), move |input| {
-        handler(input, &ctx)
-    })
+    crate::arb_precompile("arbfunctiontable", move |input| handler(input, &ctx))
 }
 
-fn handler(input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResult {
+fn handler(input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> ArbPrecompileResult {
     let mut gas_used = 0u64;
     let gas_limit = input.gas;
     init_precompile_gas(&mut gas_used, input.data.len());
@@ -60,6 +58,7 @@ fn handler(input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResu
         ArbFunctionTableCalls::upload(_) => Ok(PrecompileOutput::new(
             gas_used.min(gas_limit),
             vec![].into(),
+            0,
         )),
         // Size: no-op returning 0. Cost = OpenArbosState + argsCost + 1-word resultCost.
         ArbFunctionTableCalls::size(_) => {
@@ -67,11 +66,12 @@ fn handler(input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResu
             Ok(PrecompileOutput::new(
                 gas_used.min(gas_limit),
                 U256::ZERO.to_be_bytes::<32>().to_vec().into(),
+                0,
             ))
         }
         // Get unconditionally reverts (table is empty). gas_check will return
         // accumulated_gas (OpenArbosState + argsCost) on the revert path.
-        ArbFunctionTableCalls::get(_) => Err(ArbPrecompileError::empty_revert(gas_used).into()),
+        ArbFunctionTableCalls::get(_) => Err(ArbPrecompileError::empty_revert(gas_used)),
     };
     crate::gas_check(ctx, gas_limit, gas_used, result)
 }

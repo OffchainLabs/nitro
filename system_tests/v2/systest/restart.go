@@ -18,14 +18,17 @@ import (
 // change carries over to later restarts.
 type RestartOption func(*nodeBoot)
 
+// RestartWithNodeConfig changes the restarted node's consensus config.
 func RestartWithNodeConfig(f func(*arbnode.Config)) RestartOption {
 	return func(b *nodeBoot) { f(b.nodeCfg) }
 }
 
+// RestartWithExecConfig changes the restarted node's execution config.
 func RestartWithExecConfig(f func(*gethexec.Config)) RestartOption {
 	return func(b *nodeBoot) { f(b.execCfg) }
 }
 
+// RestartWithStackConfig changes the restarted node's geth stack config.
 func RestartWithStackConfig(f func(*node.Config)) RestartOption {
 	return func(b *nodeBoot) { f(b.stackCfg) }
 }
@@ -51,6 +54,9 @@ func (h *L2Handle) Restart(opts ...RestartOption) {
 func (h *L2Handle) restartable() error {
 	if h.boot == nil {
 		return fmt.Errorf("systest: Restart does not support %s, which runs on an external execution client", h.name)
+	}
+	if h.parentOfL3 {
+		return errors.New("systest: Restart does not support the L2 under WithL3, because the L3 nodes would keep the L2's closed client")
 	}
 	if h.e.Spec.FollowerExec != "" {
 		return errors.New("systest: Restart does not support a scenario with an external follower, whose feed URL would go stale; register the scenario with WithRestartableNode()")

@@ -18,7 +18,7 @@ jobs:
       # report. PR CI runs every shard so the author sees every failure.
       fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
-        test-mode: [defaults-A, defaults-B, flaky, pathdb-A, pathdb-B, consensus-execution-rpc-A, consensus-execution-rpc-B, challenge-A, challenge-B, challenge-C, stylus, l3challenge, systest, systest-race]
+        test-mode: [defaults-A, defaults-B, pathdb-A, pathdb-B, consensus-execution-rpc-A, consensus-execution-rpc-B, challenge-A, challenge-B, challenge-C, stylus, l3challenge, systest, systest-race]
     uses: ./.github/workflows/_go-tests.yml
     secrets: inherit
     with:
@@ -35,7 +35,6 @@ jobs:
       l1-fork: ${{ inputs.l1-fork }}
       run-defaults-a: ${{ matrix.test-mode == 'defaults-A' }}
       run-defaults-b: ${{ matrix.test-mode == 'defaults-B' }}
-      run-flaky: ${{ matrix.test-mode == 'flaky' }}
       run-pathdb-a: ${{ matrix.test-mode == 'pathdb-A' }}
       run-pathdb-b: ${{ matrix.test-mode == 'pathdb-B' }}
       run-consensus-execution-rpc-a: ${{ matrix.test-mode == 'consensus-execution-rpc-A' }}

@@ -6,6 +6,7 @@ package systest
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"sync"
 	"testing"
@@ -56,41 +57,50 @@ type overrides struct {
 	ChainConfig  []func(*params.ChainConfig)
 	RollupConfig []func(*rollupgen.Config)
 	Followers    []followerSpec
+	L3Followers  []followerSpec
 	preBuilds    []preBuilder
 	// preBuilt holds what each of preBuilds returned.
 	preBuilt    map[any]any
 	coordinator *coordinatorSpec
 }
 
-// buildNode constructs the node layout selected by spec.Topology and returns the
-// scenario Env plus a cleanup the runner owns.
-func buildNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides) (*Env, func()) {
+// buildNode constructs the node layout selected by e.Spec.Topology and e.Spec.L3
+// into e and returns a cleanup the runner owns.
+func buildNode(t *testing.T, ctx context.Context, e *Env, overrides overrides) func() {
 	t.Helper()
-	switch spec.Topology {
+	cleanup := buildTopology(t, ctx, e, overrides)
+	if e.Spec.L3 {
+		cleanup = buildL3(t, ctx, overrides, e, cleanup)
+	}
+	return cleanup
+}
+
+func buildTopology(t *testing.T, ctx context.Context, e *Env, overrides overrides) func() {
+	t.Helper()
+	switch e.Spec.Topology {
 	case TopologyL2Only:
-		return buildL2Node(t, ctx, spec, overrides)
+		return buildL2Node(t, ctx, e, overrides)
 	case TopologyL1L2:
-		return buildL1L2Node(t, ctx, spec, overrides)
+		return buildL1L2Node(t, ctx, e, overrides)
 	case TopologyMultiNode, TopologyStakingValidation:
-		return buildMultiNodeStack(t, ctx, spec, overrides)
+		return buildMultiNodeStack(t, ctx, e, overrides)
 	default:
-		t.Fatalf("systest: unknown topology %d", spec.Topology)
-		return nil, nil
+		t.Fatalf("systest: unknown topology %d", e.Spec.Topology)
+		return nil
 	}
 }
 
 // buildL2Node spins up an L2-only node, with no parent chain (TopologyL2Only).
-func buildL2Node(t *testing.T, ctx context.Context, spec Spec, overrides overrides) (*Env, func()) {
+func buildL2Node(t *testing.T, ctx context.Context, e *Env, overrides overrides) func() {
 	t.Helper()
+	spec := e.Spec
 
 	nodeConfig, chainConfig, execCfg, stackCfg := seedConfigs(t, spec, overrides, arbnode.ConfigDefaultL2Test())
 	addressFilter := newAddressFilter(t, spec, execCfg)
 
-	var rb rollbackGuard
+	rb := rollbackGuard{e: e}
 	defer rb.run()
 
-	e := newEnv(t, ctx, spec)
-	e.preBuilt = overrides.preBuilt
 	l2Info := newL2Info(t, chainConfig, overrides.InitData)
 	h := &L2Handle{
 		ChainHandle:   ChainHandle{Info: l2Info, e: e, name: "l2"},
@@ -102,12 +112,12 @@ func buildL2Node(t *testing.T, ctx context.Context, spec Spec, overrides overrid
 		},
 	}
 	bootNode(h)
-	rb.stage(h.Stop)
+	rb.stage(h.stopNode)
 	becomeChainOwner(t, ctx, spec, h.Client, h.Info)
 	e.L2 = h
 
 	rb.commit()
-	return e, h.Stop
+	return h.stopNode
 }
 
 // nodeBoot is everything bootNode needs to start an L2 node, kept on the handle
@@ -144,7 +154,7 @@ func bootNode(h *L2Handle) {
 	b := h.boot
 	t := b.t
 	t.Helper()
-	var rb rollbackGuard
+	rb := rollbackGuard{e: h.e}
 	defer rb.run()
 	applyRPCFlag(b.execCfg, b.nodeCfg, b.stackCfg)
 
@@ -153,7 +163,7 @@ func bootNode(h *L2Handle) {
 	ctx, cancel := context.WithCancel(b.ctx)
 	rb.stage(cancel)
 	stack, executionDB, consensusDB, blockchain := createBlockChain(
-		t, b.chainCfg, b.stackCfg, b.execCfg, b.initMsg, b.arbOSInit, &b.initData)
+		t, h.e, h.name, b.chainCfg, b.stackCfg, b.execCfg, b.initMsg, b.arbOSInit, &b.initData)
 	rb.stage(func() { cancel(); blockchain.Stop(); closeStack(h.name, stack) })
 
 	var parentChain *parent.ParentChain
@@ -181,13 +191,11 @@ func bootNode(h *L2Handle) {
 	rb.commit()
 }
 
-// chainConfigForSpec returns the dev-test chain config with the spec's ArbOS
-// version pinned (when set).
+// chainConfigForSpec returns the dev-test chain config at the spec's ArbOS
+// version, or at defaultArbOSVersion when the spec sets none.
 func chainConfigForSpec(spec Spec) *params.ChainConfig {
 	chainConfig := chaininfo.ArbitrumDevTestChainConfig()
-	if spec.ArbOSVersion.IsSome() {
-		chainConfig.ArbitrumChainParams.InitialArbOSVersion = spec.ArbOSVersion.Unwrap()
-	}
+	chainConfig.ArbitrumChainParams.InitialArbOSVersion = spec.ArbOSVersion.UnwrapOr(defaultArbOSVersion())
 	return chainConfig
 }
 
@@ -253,6 +261,8 @@ func newL2Info(t *testing.T, chainConfig *params.ChainConfig, initData []func(*a
 // synthesizes the L2-only fake message; L1 topologies pass the real one.
 func createBlockChain(
 	t *testing.T,
+	e *Env,
+	name string,
 	chainConfig *params.ChainConfig,
 	stackCfg *node.Config,
 	execCfg *gethexec.Config,
@@ -263,7 +273,7 @@ func createBlockChain(
 	t.Helper()
 
 	var stack *node.Node
-	var rb rollbackGuard
+	rb := rollbackGuard{e: e}
 	defer rb.run()
 
 	var err error
@@ -271,7 +281,7 @@ func createBlockChain(
 	if err != nil {
 		t.Fatalf("node.New: %v", err)
 	}
-	rb.stage(func() { closeStack("l2", stack) })
+	rb.stage(func() { closeStack(name, stack) })
 
 	memory := stackCfg.DBEngine == env.MemoryDB
 	executionDB := rawdb.WrapDatabaseWithWasm(
@@ -457,14 +467,23 @@ func becomeChainOwner(t *testing.T, ctx context.Context, spec Spec, client *ethc
 type rollbackGuard struct {
 	fn   func()
 	done bool
+	// e, when set, bounds the cleanup the way a scenario's Stop is bounded.
+	e *Env
 }
 
 func (r *rollbackGuard) stage(fn func()) { r.fn = fn }
 func (r *rollbackGuard) commit()         { r.done = true }
 func (r *rollbackGuard) run() {
-	if !r.done && r.fn != nil {
-		r.fn()
+	if r.done || r.fn == nil {
+		return
 	}
+	if r.e == nil {
+		r.fn()
+		return
+	}
+	// boundedStop marks the env when the rollback leaks. Teardown reads that mark and
+	// abandons the env.
+	r.e.boundedStop(fmt.Sprintf("build rollback for %q", r.e.Spec.Name), r.fn)
 }
 
 // closeStack closes a node stack on teardown, logging (not dropping) any close

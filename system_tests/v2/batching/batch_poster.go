@@ -26,10 +26,10 @@ const maxEmptyBatchDelay = time.Second
 // reportPostSlack covers the delayed sequencer reading the report and the wait's poll interval.
 const reportPostSlack = 10 * time.Second
 
-var batchPosterTests = []systest.Scenario{
+func init() {
 	systest.Test(testRunBatchPosterL1SurplusMatchesBatchGas, systest.WithL1(),
 		systest.MinArbOS(params.ArbosVersion_50),
-		systest.WithNodeConfigOverride(func(c *arbnode.Config) { c.DelayedSequencer.FinalizeDistance = 1 })),
+		systest.WithNodeConfigOverride(func(c *arbnode.Config) { c.DelayedSequencer.FinalizeDistance = 1 }))
 	systest.Test(testRunBatchPosterPostsReportOnlyBatchAfterMaxEmptyBatchDelay, systest.WithL1(),
 		systest.WithNodeConfigOverride(func(c *arbnode.Config) {
 			c.DelayedSequencer.FinalizeDistance = 1
@@ -37,7 +37,7 @@ var batchPosterTests = []systest.Scenario{
 			// A short non-zero max delay posts the first batch at once.
 			c.BatchPoster.MaxDelay = time.Millisecond
 			c.BatchPoster.PollInterval = time.Hour
-		})),
+		}))
 }
 
 func testRunBatchPosterL1SurplusMatchesBatchGas(env *systest.Env) {
@@ -52,22 +52,15 @@ func testRunBatchPosterL1SurplusMatchesBatchGas(env *systest.Env) {
 	ownerAuth := env.L2.TransactOpts("Owner")
 	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)
 	env.Require(err)
-	tx, err := arbOwner.SetParentGasFloorPerToken(&ownerAuth, gasFloorPerToken)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
-	tx, err = arbOwner.SetL1PricePerUnit(&ownerAuth, big.NewInt(0))
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
-	tx, err = arbOwner.SetL1PricingInertia(&ownerAuth, 1)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetParentGasFloorPerToken(&ownerAuth, gasFloorPerToken))
+	env.L2.Succeeds(arbOwner.SetL1PricePerUnit(&ownerAuth, big.NewInt(0)))
+	env.L2.Succeeds(arbOwner.SetL1PricingInertia(&ownerAuth, 1))
 
 	data := testhelpers.RandomSlice(70000)
 	to := env.L2.Info.GetAddress("Faucet")
 	gas := env.L2.Info.TransferGas + 20000*uint64(len(data))
-	tx = env.L2.Info.PrepareTxTo("Owner", &to, gas, common.Big0, data)
-	env.L2.SendTx(tx)
-	l2Block := env.L2.EnsureTxSucceeded(tx).BlockNumber.Uint64()
+	tx := env.L2.Info.PrepareTxTo("Owner", &to, gas, common.Big0, data)
+	l2Block := env.L2.Send(tx).BlockNumber.Uint64()
 
 	batchNum := env.L2.WaitForBatchContaining(arbutil.MessageIndex(l2Block))
 
@@ -122,7 +115,7 @@ func testRunBatchPosterPostsReportOnlyBatchAfterMaxEmptyBatchDelay(env *systest.
 	poster.StopAndWait()
 
 	// The node's own count can lag the contract when the scenario starts.
-	initialBatchCount, err := env.L1.SequencerInbox().BatchCount(&bind.CallOpts{Context: env.Ctx})
+	initialBatchCount, err := env.L1.SequencerInbox().BatchCount(env.L1.CallOpts())
 	env.Require(err)
 
 	posted, err := poster.MaybePostSequencerBatch(env.Ctx)

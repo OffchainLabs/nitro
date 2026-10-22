@@ -12,11 +12,11 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-var fastConfirmTests = []systest.Scenario{
-	systest.Test(testRunFastConfirmation, systest.WithStakingValidation(), systest.WithFastConfirmation()),
-	systest.Test(testRunFastConfirmationWithdrawal, systest.WithStakingValidation(), systest.WithFastConfirmation()),
-	systest.Test(testRunSafeFastConfirmation, systest.WithStakingValidation(), systest.WithSafeFastConfirmation()),
-	systest.Test(testRunSafeFastConfirmationWithoutQuorum, systest.WithStakingValidation(), systest.WithSafeFastConfirmationWithoutQuorum()),
+func init() {
+	systest.Test(testRunFastConfirmation, systest.WithStakingValidation(), systest.WithFastConfirmation())
+	systest.Test(testRunWithdrawalNormalConfirmation, systest.Named("FastConfirmationWithdrawal"), systest.WithStakingValidation(), systest.WithFastConfirmation())
+	systest.Test(testRunSafeFastConfirmation, systest.WithStakingValidation(), systest.WithSafeFastConfirmation())
+	systest.Test(testRunSafeFastConfirmationWithoutQuorum, systest.WithStakingValidation(), systest.WithSafeFastConfirmationWithoutQuorum())
 }
 
 // testRunFastConfirmation runs with the rollup's confirmation period out of
@@ -29,16 +29,10 @@ func testRunFastConfirmation(env *systest.Env) {
 	})
 }
 
-// testRunFastConfirmationWithdrawal is a separate func because RunScenarios
-// matches by func pointer. A func shared with TestWithdrawal would run in both.
-func testRunFastConfirmationWithdrawal(env *systest.Env) {
-	testRunWithdrawalNormalConfirmation(env)
-}
-
 // latestConfirmed reads the confirmed assertion's hash. BOLD identifies an
 // assertion by hash rather than by number, leaving change the only comparison.
 func latestConfirmed(env *systest.Env, rollup *rollupgen.RollupUserLogic) [32]byte {
-	hash, err := rollup.LatestConfirmed(&bind.CallOpts{Context: env.Ctx})
+	hash, err := rollup.LatestConfirmed(env.L1.CallOpts())
 	env.Require(err, "LatestConfirmed")
 	return hash
 }
@@ -85,9 +79,13 @@ func safeApprovedBy(env *systest.Env, safe *contractsgen.SafeFilterer, owner com
 }
 
 func bindSafe(env *systest.Env, rollup *rollupgen.RollupUserLogic) *contractsgen.SafeFilterer {
-	address, err := rollup.AnyTrustFastConfirmer(&bind.CallOpts{Context: env.Ctx})
+	address, err := rollup.AnyTrustFastConfirmer(env.L1.CallOpts())
 	env.Require(err, "AnyTrustFastConfirmer")
 	safe, err := contractsgen.NewSafeFilterer(address, env.L1.Client)
 	env.Require(err, "NewSafeFilterer")
 	return safe
+}
+
+func bindRollup(env *systest.Env) *rollupgen.RollupUserLogic {
+	return systest.Bind(env.L1, rollupgen.NewRollupUserLogic, env.L2.Consensus.DeployInfo.Rollup)
 }

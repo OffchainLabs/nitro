@@ -17,7 +17,6 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/ethereum/go-ethereum"
-	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -56,7 +55,7 @@ var apiTests = []systest.Scenario{
 			cfg.RPC.ClassicRedirect = "http://" + listener.Addr().String()
 			cfg.RPC.ClassicRedirectTimeout = 100 * time.Millisecond
 		})),
-	systest.Test(testRunEthConfig, systest.WithArbOS(params.ArbosVersion_59)),
+	systest.Test(testRunEthConfig, systest.MatrixArbOS(params.ArbosVersion_59, params.ArbosVersion_70)),
 	systest.Test(testRunEthSyncing,
 		systest.WithMultiNode(systest.FollowerExecConfig(func(cfg *gethexec.Config, _ *systest.Env) {
 			cfg.SyncMonitor.MsgLag = arbnode.TestSyncMonitorConfig.MsgLag
@@ -97,12 +96,20 @@ func testRunEthConfig(env *systest.Env) {
 		Next    *config `json:"next"`
 		Last    *config `json:"last"`
 	}
+	// The fork id hashes the genesis block, which the initial ArbOS version shapes.
+	arbosVersion := env.InitialArbOSVersion()
+	forkIds := map[uint64]string{
+		params.ArbosVersion_59: "0x01be853f",
+		params.ArbosVersion_70: "0xba6d4b76",
+	}
+	forkId, ok := forkIds[arbosVersion]
+	env.True(ok, "no expected fork id for ArbOS %d", arbosVersion)
 	want := &configResponse{
 		Current: &config{
 			ActivationTime: 0,
 			BlobSchedule:   nil,
 			ChainId:        (*hexutil.Big)(hexutil.MustDecodeBig("0x64aba")),
-			ForkId:         (hexutil.Bytes)(hexutil.MustDecode("0x01be853f")),
+			ForkId:         (hexutil.Bytes)(hexutil.MustDecode(forkId)),
 			Precompiles: map[string]common.Address{
 				"ArbAddressTable":       common.HexToAddress("0x0000000000000000000000000000000000000066"),
 				"ArbAggregator":         common.HexToAddress("0x000000000000000000000000000000000000006d"),
@@ -144,6 +151,9 @@ func testRunEthConfig(env *systest.Env) {
 				"HISTORY_STORAGE_ADDRESS": common.HexToAddress("0x0000f90827f1c53a10cb7a02335b175320002935"),
 			},
 		},
+	}
+	if arbosVersion >= params.ArbosVersion_TransactionFiltering {
+		want.Current.Precompiles["ArbFilteredTransactionsManager"] = common.HexToAddress("0x0000000000000000000000000000000000000074")
 	}
 	got := &configResponse{}
 	env.Require(json.Unmarshal(result, got))
@@ -192,9 +202,7 @@ func testRunLogSubscription(env *systest.Env) {
 	env.Require(err)
 	defer subscription.Unsubscribe()
 
-	tx, err := arbSys.WithdrawEth(&auth, common.Address{})
-	env.Require(err)
-	receipt := env.L2.EnsureTxSucceeded(tx)
+	receipt := env.L2.Succeeds(arbSys.WithdrawEth(&auth, common.Address{}))
 	env.Len(receipt.Logs, 1, "WithdrawEth logs")
 
 	var subscriptionLog types.Log
@@ -247,7 +255,7 @@ func testRunGetL1ConfirmationsForL2(env *systest.Env) {
 }
 
 func getL1Confirmations(env *systest.Env, nodeInterface *node_interfacegen.NodeInterface, block *types.Block) (uint64, uint64) {
-	confsNodeInterface, err := nodeInterface.GetL1Confirmations(&bind.CallOpts{Context: env.Ctx}, block.Hash())
+	confsNodeInterface, err := nodeInterface.GetL1Confirmations(env.L2.CallOpts(), block.Hash())
 	env.Require(err, "NodeInterface.GetL1Confirmations")
 	var confsRPC uint64
 	env.Require(env.L2.Client.Client().CallContext(env.Ctx, &confsRPC, "arb_getL1Confirmations", block.Number()), "arb_getL1Confirmations")

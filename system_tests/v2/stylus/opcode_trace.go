@@ -273,11 +273,10 @@ func testRunStylusHugeWriteResultTrace(env *systest.Env) {
 // traceProgramTx sends data to contract and returns the tx's struct-logger trace.
 func traceProgramTx(env *systest.Env, contract common.Address, value *big.Int, data []byte, reverts bool) []arbtest.StructLogRes {
 	tx := env.L2.Info.PrepareTxTo("Owner", &contract, env.L2.Info.TransferGas, value, data)
-	env.L2.SendTx(tx)
 	if reverts {
-		env.L2.EnsureTxFailed(tx)
+		env.L2.Reverts(tx, env.L2.TrySend(tx))
 	} else {
-		env.L2.EnsureTxSucceeded(tx)
+		env.L2.Send(tx)
 	}
 	return structLogs(env, tx)
 }

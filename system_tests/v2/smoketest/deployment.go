@@ -15,29 +15,32 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-var deploymentTests = func() []systest.Scenario {
-	var tests []systest.Scenario
+type deployCase struct {
+	size        int
+	expectedErr error
+}
+
+func init() {
 	for _, size := range []int{0, 1, 1000, 20000, params.DefaultMaxCodeSize} {
-		tests = append(tests, systest.Test(testContractDeploy(size, nil), systest.Named(fmt.Sprintf("ContractDeploy%d", size))))
+		systest.TestCase(testRunContractDeploy, fmt.Sprint(size), deployCase{size: size})
 	}
 	extended := systest.WithChainConfigOverride(func(c *params.ChainConfig) {
 		c.ArbitrumChainParams.MaxCodeSize = params.DefaultMaxCodeSize * 3
 		c.ArbitrumChainParams.MaxInitCodeSize = params.DefaultMaxInitCodeSize * 3
 	})
+	// The extended cases use Named because TestCase would name them ContractDeploy*, not ExtendedContractDeploy*.
 	for _, size := range []int{0, 1, 1000, 20000, 30000, 40000, 60000, params.DefaultMaxCodeSize * 3} {
-		tests = append(tests, systest.Test(testContractDeploy(size, nil), systest.Named(fmt.Sprintf("ExtendedContractDeploy%d", size)), extended))
+		systest.Test(testRunContractDeploy(deployCase{size: size}), systest.Named(fmt.Sprintf("ExtendedContractDeploy%d", size)), extended)
 	}
-	return append(tests,
-		systest.Test(testContractDeploy(40000, vm.ErrMaxCodeSizeExceeded), systest.Named("ContractDeployExceedsCodeSize")),
-		systest.Test(testContractDeploy(60000, vm.ErrMaxInitCodeSizeExceeded), systest.Named("ContractDeployExceedsInitCodeSize")),
-		systest.Test(testContractDeploy(100000, vm.ErrMaxCodeSizeExceeded), systest.Named("ExtendedContractDeployExceedsCodeSize"), extended),
-		systest.Test(testContractDeploy(200000, vm.ErrMaxInitCodeSizeExceeded), systest.Named("ExtendedContractDeployExceedsInitCodeSize"), extended),
-	)
-}()
+	systest.TestCase(testRunContractDeploy, "ExceedsCodeSize", deployCase{40000, vm.ErrMaxCodeSizeExceeded})
+	systest.TestCase(testRunContractDeploy, "ExceedsInitCodeSize", deployCase{60000, vm.ErrMaxInitCodeSizeExceeded})
+	systest.Test(testRunContractDeploy(deployCase{100000, vm.ErrMaxCodeSizeExceeded}), systest.Named("ExtendedContractDeployExceedsCodeSize"), extended)
+	systest.Test(testRunContractDeploy(deployCase{200000, vm.ErrMaxInitCodeSizeExceeded}), systest.Named("ExtendedContractDeployExceedsInitCodeSize"), extended)
+}
 
-func testContractDeploy(size int, expectedErr error) systest.Scenario {
+func testRunContractDeploy(c deployCase) systest.Scenario {
 	return func(env *systest.Env) {
-		deployContract(env, size, expectedErr)
+		deployContract(env, c.size, c.expectedErr)
 	}
 }
 
@@ -53,8 +56,7 @@ func deployContract(env *systest.Env, size int, expectedErr error) {
 	env.Require(err)
 
 	tx := env.L2.Info.PrepareTxTo("Faucet", nil, deploymentGas, nil, deployCode)
-	env.L2.SendTx(tx)
-	receipt := env.L2.EnsureTxSucceeded(tx)
+	receipt := env.L2.Send(tx)
 
 	deployedCode := env.L2.CodeAt(receipt.ContractAddress, receipt.BlockNumber)
 	env.True(bytes.Equal(contractCode, deployedCode), "deployed code mismatch: want len %d, got len %d", len(contractCode), len(deployedCode))

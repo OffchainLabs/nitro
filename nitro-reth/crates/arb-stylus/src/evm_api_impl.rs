@@ -6,26 +6,24 @@ use arb_chainspec::arbos_version::ARBOS_VERSION_STYLUS_LAST_CODE_CACHE_FIX;
 use nitro_arbutil::{
     Bytes20, Bytes32,
     evm::{
+        COLD_ACCOUNT_GAS, COLD_SLOAD_GAS, KECCAK_WORD_GAS, WARM_SLOAD_GAS,
         api::{CreateResponse, EvmApi, EvmApiStatus, VecReader},
         storage::StorageCache,
         user::UserOutcomeKind,
     },
 };
-use revm::Database;
+use revm::{Database, primitives::eip170::MAX_CODE_SIZE};
 
 use crate::{Gas, pages::PageTracker};
 
 /// EIP-2929 gas costs for storage operations, as plain `u64` (arbutil types
 /// them as `Gas`; this crate's gas accounting is `u64`).
-const COLD_SLOAD_COST: u64 = nitro_arbutil::evm::COLD_SLOAD_GAS.0;
-const WARM_STORAGE_READ_COST: u64 = nitro_arbutil::evm::WARM_SLOAD_GAS.0;
-const COLD_ACCOUNT_ACCESS_COST: u64 = nitro_arbutil::evm::COLD_ACCOUNT_GAS.0;
-const WARM_ACCOUNT_ACCESS_COST: u64 = nitro_arbutil::evm::WARM_SLOAD_GAS.0;
+const COLD_SLOAD_COST: u64 = COLD_SLOAD_GAS.0;
+const WARM_STORAGE_READ_COST: u64 = WARM_SLOAD_GAS.0;
+const COLD_ACCOUNT_ACCESS_COST: u64 = COLD_ACCOUNT_GAS.0;
+const WARM_ACCOUNT_ACCESS_COST: u64 = WARM_SLOAD_GAS.0;
 
-/// Extra gas charged when loading account code in Stylus.
-/// Matches Go: `cfg.MaxCodeSize() / params.DefaultMaxCodeSize * params.ExtcodeSizeGasEIP150`
-/// = 24576 / 24576 * 700 = 700.
-const WASM_EXT_CODE_COST: u64 = 700;
+const EXT_CODE_SIZE_GAS: u64 = 700;
 const CALL_VALUE_TRANSFER_GAS: u64 = 9_000;
 const CALL_NEW_ACCOUNT_GAS: u64 = 25_000;
 
@@ -237,6 +235,7 @@ pub struct StylusEvmApi {
     read_only: bool,
     /// ArbOS version — flush semantics are version-gated at v50.
     arbos_version: u64,
+    code_size_limit: usize,
     /// Type-erased context pointer and callbacks for sub-calls.
     ctx_ptr: *mut (),
     /// Type-erased pointer to the `ArbPrecompileCtx` carried alongside
@@ -276,6 +275,7 @@ pub struct StylusFrame {
     pub arbos_version: u64,
     /// Max distinct slots the per-call storage cache may hold; 0 disables the cap.
     pub storage_cache_limit: u32,
+    pub code_size_limit: usize,
 }
 
 impl StylusEvmApi {
@@ -338,6 +338,7 @@ impl StylusEvmApi {
             read_only,
             arbos_version,
             storage_cache_limit,
+            code_size_limit,
         } = frame;
         Self {
             journal,
@@ -349,6 +350,7 @@ impl StylusEvmApi {
             return_data: Vec::new(),
             read_only,
             arbos_version,
+            code_size_limit,
             ctx_ptr,
             precompile_ctx_ptr,
             do_call,
@@ -457,7 +459,8 @@ impl StylusEvmApi {
         } else {
             WARM_ACCOUNT_ACCESS_COST
         };
-        let gas_cost = WASM_EXT_CODE_COST + access_cost;
+        let code_cost = (self.code_size_limit / MAX_CODE_SIZE) as u64 * EXT_CODE_SIZE_GAS;
+        let gas_cost = code_cost + access_cost;
         Ok((code, Gas(gas_cost)))
     }
 
@@ -805,7 +808,7 @@ impl EvmApi<VecReader> for StylusEvmApi {
         };
 
         let keccak_words = (code.len() as u64).div_ceil(32);
-        let keccak_cost = keccak_words.saturating_mul(nitro_arbutil::evm::KECCAK_WORD_GAS.0);
+        let keccak_cost = keccak_words.saturating_mul(KECCAK_WORD_GAS.0);
         let base_cost = 32000u64.saturating_add(keccak_cost);
         if gas.0 < base_cost {
             self.return_data = Vec::new();

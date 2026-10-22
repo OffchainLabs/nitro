@@ -11,7 +11,9 @@ use alloy_evm::{
 };
 use alloy_primitives::{Address, B256, Bytes, Signature, TxKind, U256, address, keccak256};
 use arb_alloy_consensus::tx::ArbRetryTx;
-use arb_evm::{ArbBlockExecutor, ArbEvm, ArbReceiptBuilder, config::ArbEvmConfig};
+use arb_evm::{
+    ArbBlockExecutor, ArbEvm, ArbReceiptBuilder, TryCommitTransaction, config::ArbEvmConfig,
+};
 use arb_executor_tests::helpers::{
     ExecutorScaffold, ONE_ETH, ONE_GWEI, RECIPIENT, alice, alice_key, balance_of, fund_account,
     nonce_of, recover, sign_legacy,
@@ -72,6 +74,7 @@ fn build_executor<'a>(
         parent_beacon_block_root: None,
         ommers: &[],
         withdrawals: None,
+        slot_number: None,
         extra_data: vec![0u8; 32].into(),
     };
     let mut executor = cfg
@@ -101,7 +104,7 @@ fn run_tx(
         .map_err(|e| format!("exec: {e}"))?;
     let success = result.result.result.is_success();
     executor
-        .commit_transaction(result)
+        .try_commit_transaction(result)
         .map_err(|e| format!("commit: {e}"))?;
     let _ = executor.finish().map_err(|e| format!("finish: {e}"))?;
     Ok(success)
@@ -403,7 +406,7 @@ fn scheduled_redeems_execute_in_fifo_order_across_generations() {
             .execute_transaction_without_commit(recover(tx))
             .expect("redeem exec");
         assert!(res.result.result.is_success(), "manual redeem must succeed");
-        executor.commit_transaction(res).expect("redeem commit");
+        executor.try_commit_transaction(res).expect("redeem commit");
     }
 
     // Drain like the producer: pop one, execute, commit; retries scheduled along the way
@@ -420,7 +423,7 @@ fn scheduled_redeems_execute_in_fifo_order_across_generations() {
             .execute_transaction_without_commit(retry.try_into_recovered().expect("recover"))
             .expect("retry exec");
         assert!(res.result.result.is_success(), "retry must succeed");
-        executor.commit_transaction(res).expect("retry commit");
+        executor.try_commit_transaction(res).expect("retry commit");
     }
     let _ = executor.finish().expect("finish");
 
@@ -501,7 +504,7 @@ fn retry_tx_skipped_for_deleted_ticket() {
         .expect("double-redeem exec");
     assert!(res.result.result.is_success(), "double-redeem must succeed");
     executor
-        .commit_transaction(res)
+        .try_commit_transaction(res)
         .expect("double-redeem commit");
 
     assert_eq!(
@@ -520,7 +523,7 @@ fn retry_tx_skipped_for_deleted_ticket() {
         .expect("first retry exec");
     assert!(res.result.result.is_success(), "first retry must succeed");
     executor
-        .commit_transaction(res)
+        .try_commit_transaction(res)
         .expect("first retry commit");
 
     assert!(

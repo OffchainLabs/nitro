@@ -13,17 +13,24 @@ name = "arb-replay"
 path = "src/main.rs"
 
 [features]
-# The MEL build: runs the exit-early stand-in until the real driver lands.
 mel = []
 
 [dependencies]
 alloy-consensus = { workspace = true, features = ["k256"] }
+alloy-evm = { workspace = true }
 alloy-primitives = { workspace = true }
+arb-chain-state = { workspace = true }
+arb-chainspec = { workspace = true }
+arb-evm = { workspace = true }
 arb-inbox = { workspace = true }
+arb-primitives = { workspace = true }
 arb-stylus = { workspace = true }
 arb-wavmio = { workspace = true }
 arbos = { workspace = true }
 arbos-types = { workspace = true }
+reth-chainspec = { workspace = true }
+reth-evm = { workspace = true }
+revm = { workspace = true }
 nitro-arbutil = { workspace = true }
 wat = { workspace = true }
 
@@ -36,10 +43,10 @@ nitro-brotli = { workspace = true }
 nitro-brotli = { workspace = true, features = ["link"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
-arb-da-provider = { workspace = true }
 arb-replay-abi = { workspace = true }
+arb-chain-state = { workspace = true, features = ["test-utils"] }
+arb-test-utils = { workspace = true }
 caller-env = { workspace = true, features = ["brotli", "wasmer_traits"] }
-tokio = { workspace = true, features = ["macros", "rt"] }
 wasmer = { workspace = true, features = ["sys", "cranelift"] }
 
 [lints]

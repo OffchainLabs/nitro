@@ -6,24 +6,38 @@
 //! and every node of that trie is filed under its own hash.
 
 use alloy_consensus::Header;
-use alloy_primitives::{Address, B256, U256};
+use alloy_primitives::{Address, B64, B256, U256};
 use arb_chain_state::{
     Preimages,
     test_utils::{AccountFixture, StateFixture, accounts_from_bundle, record_header_preimage},
 };
 use arb_chainspec::arbos_version::ARBOS_VERSION_30;
+use arb_inbox::test_utils::l2_message_batch;
+use arb_wavmio::{PreimageType, WavmioOracle};
 use arbos::header::compute_arbos_mixhash;
 use revm::database::states::bundle_state::BundleRetention;
 
-use crate::ArbosHarness;
+use crate::{ArbosHarness, SignedTransfer, signed_transfer};
 
 pub const CHAIN_ID: u64 = 412346;
 
 /// The parent block's number, and the L1 block it reports.
 pub const PARENT_NUMBER: u64 = 9;
+pub const PARENT_TIMESTAMP: u64 = 1_700_000_000;
+pub const PARENT_DELAYED_MESSAGES_READ: u64 = 4;
+pub const PARENT_GAS_LIMIT: u64 = 32_000_000;
 pub const PARENT_L1_BLOCK: u64 = 70;
 /// Non-zero, so a guest that defaults the field instead of reading it is caught.
 pub const PARENT_SEND_COUNT: u64 = 3;
+
+/// Where the fixture's transfer sends its value, and how much.
+pub const RECIPIENT: Address = Address::repeat_byte(0xbb);
+pub const TRANSFER_VALUE: U256 = U256::from_limbs([1_000_000_000_000_000_000, 0, 0, 0]);
+pub const SENDER_BALANCE: U256 = U256::from_limbs([10_000_000_000_000_000_000, 0, 0, 0]);
+pub const TRANSFER_GAS_PRICE: u128 = 1_000_000_000;
+
+/// The sequencer message the fixture's batch occupies.
+pub const BATCH_POSITION: u64 = 0;
 
 /// A chain of one block: the state under it, and the preimages that prove it.
 pub struct ChainFixture {
@@ -31,11 +45,17 @@ pub struct ChainFixture {
     pub preimages: Preimages,
     pub parent: Header,
     pub parent_hash: B256,
+    pub transfer: SignedTransfer,
+    pub sequencer_batch: Vec<u8>,
 }
 
 impl ChainFixture {
-    /// Bootstraps ArbOS, funds `accounts`, and files the lot.
+    /// Bootstraps ArbOS, funds the transfer's sender and `accounts`, and files
+    /// the lot.
     pub fn build(accounts: impl IntoIterator<Item = (Address, U256)>) -> Self {
+        let transfer = signed_transfer(CHAIN_ID, 0, RECIPIENT, TRANSFER_VALUE, TRANSFER_GAS_PRICE);
+        let sequencer_batch = l2_message_batch(&transfer.message.l2_msg);
+        // `ArbosHarness` already defaults to ARBOS_VERSION_30.
         let mut harness = ArbosHarness::new().with_chain_id(CHAIN_ID).initialize();
 
         // `ArbosHarness` builds its `State` with bundle updates on, so the
@@ -45,7 +65,10 @@ impl ChainFixture {
         let bundle = state.take_bundle();
 
         let mut fixture_accounts = accounts_from_bundle(&bundle);
-        fixture_accounts.extend(accounts.into_iter().map(|(address, balance)| {
+        let funded = [(transfer.sender, SENDER_BALANCE)]
+            .into_iter()
+            .chain(accounts);
+        fixture_accounts.extend(funded.map(|(address, balance)| {
             // Nonce 0 with a balance is a funded EOA that has never sent a
             // transaction — and non-empty, so the trie holds it.
             let mut account = AccountFixture::with_storage(address, []);
@@ -61,6 +84,9 @@ impl ChainFixture {
 
         let parent = Header {
             number: PARENT_NUMBER,
+            nonce: B64::from(PARENT_DELAYED_MESSAGES_READ.to_be_bytes()),
+            gas_limit: PARENT_GAS_LIMIT,
+            timestamp: PARENT_TIMESTAMP,
             state_root: state.state_root(),
             mix_hash: compute_arbos_mixhash(
                 PARENT_SEND_COUNT,
@@ -77,7 +103,99 @@ impl ChainFixture {
             preimages,
             parent,
             parent_hash,
+            transfer,
+            sequencer_batch,
         }
+    }
+
+    /// The fixture as the `wavmio` host serves it.
+    pub fn oracle(&self) -> FixtureOracle {
+        FixtureOracle {
+            preimages: self.preimages.clone(),
+            last_block_hash: self.parent_hash,
+            batches: vec![self.sequencer_batch.clone()],
+            inbox_position: BATCH_POSITION,
+            position_within_message: 0,
+            send_root: None,
+        }
+    }
+}
+
+/// A [`ChainFixture`] behind the oracle trait the replay guest reads through.
+#[derive(Debug, Clone)]
+pub struct FixtureOracle {
+    preimages: Preimages,
+    last_block_hash: B256,
+    batches: Vec<Vec<u8>>,
+    inbox_position: u64,
+    position_within_message: u64,
+    send_root: Option<B256>,
+}
+
+impl FixtureOracle {
+    pub fn send_root(&self) -> Option<B256> {
+        self.send_root
+    }
+}
+
+impl WavmioOracle for FixtureOracle {
+    fn last_block_hash(&self) -> B256 {
+        self.last_block_hash
+    }
+
+    fn set_last_block_hash(&mut self, hash: B256) {
+        self.last_block_hash = hash;
+    }
+
+    fn set_send_root(&mut self, root: B256) {
+        self.send_root = Some(root);
+    }
+
+    fn target_parent_chain_block_hash(&self) -> B256 {
+        unimplemented!("the fixture serves a classic replay, not a MEL one")
+    }
+
+    fn mel_config_address(&self) -> Address {
+        unimplemented!("the fixture serves a classic replay, not a MEL one")
+    }
+
+    fn inbox_position(&self) -> u64 {
+        self.inbox_position
+    }
+
+    fn set_inbox_position(&mut self, pos: u64) {
+        self.inbox_position = pos;
+    }
+
+    fn position_within_message(&self) -> u64 {
+        self.position_within_message
+    }
+
+    fn set_position_within_message(&mut self, pos: u64) {
+        self.position_within_message = pos;
+    }
+
+    fn read_inbox_message(&self, msg_num: u64) -> Vec<u8> {
+        self.batches
+            .get(msg_num as usize)
+            .unwrap_or_else(|| panic!("no sequencer message {msg_num} in the fixture"))
+            .clone()
+    }
+
+    fn read_delayed_inbox_message(&self, seq_num: u64) -> Vec<u8> {
+        panic!("the fixture files no delayed messages, but {seq_num} was read")
+    }
+
+    fn resolve_typed_preimage(&self, ty: PreimageType, hash: B256) -> Vec<u8> {
+        self.preimages
+            .get(&ty)
+            .and_then(|bucket| bucket.get(&hash))
+            .unwrap_or_else(|| panic!("no {ty:?} preimage filed under {hash}"))
+            .clone()
+    }
+
+    fn validate_certificate(&self, _ty: PreimageType, _hash: B256) -> bool {
+        unimplemented!("the fixture posts no DA certificates")
     }
 }
 
@@ -158,6 +276,23 @@ mod tests {
             .expect("the funded EOA is present");
         assert_eq!(account.balance, U256::from(FUNDING));
         assert_eq!(account.nonce, 0, "a funded EOA has sent nothing yet");
+    }
+
+    #[test]
+    fn the_transfers_sender_is_the_account_that_holds_the_balance() {
+        let chain = fixture();
+        let mut db = BlockStateDb::open(chain.preimages.clone(), chain.parent_hash).unwrap();
+
+        let sender = db
+            .basic(chain.transfer.sender)
+            .unwrap()
+            .expect("the transfer's sender must be in the trie");
+        assert_eq!(sender.balance, SENDER_BALANCE);
+        assert_eq!(sender.nonce, 0, "the transfer is signed with nonce 0");
+        assert!(
+            sender.balance > TRANSFER_VALUE,
+            "the sender must be able to afford the transfer it signed"
+        );
     }
 
     /// The one that matters: ArbOS opens over preimage-backed state and reads

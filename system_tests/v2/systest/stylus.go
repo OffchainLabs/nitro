@@ -80,7 +80,7 @@ func (h *L2Handle) DeployUnactivatedWasm(from, file string) common.Address {
 // ActivateWasm activates a deployed Stylus program and waits for it to succeed.
 func (h *L2Handle) ActivateWasm(from string, program common.Address) *types.Receipt {
 	h.e.t.Helper()
-	return h.EnsureTxSucceeded(h.ActivateWasmTx(from, program))
+	return h.Succeeds(h.ActivateWasmTx(from, program), nil)
 }
 
 // ActivateWasmTx sends an activation of a deployed Stylus program without

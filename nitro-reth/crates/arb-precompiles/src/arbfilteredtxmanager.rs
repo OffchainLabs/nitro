@@ -10,10 +10,10 @@ use arb_storage::{
     ARBOS_STATE_ADDRESS, FILTERED_TX_STATE_ADDRESS, STORAGE_READ_GAS, STORAGE_WRITE_GAS,
     STORAGE_WRITE_ZERO_GAS,
 };
-use revm::precompile::{PrecompileError, PrecompileId, PrecompileOutput, PrecompileResult};
+use revm::precompile::PrecompileOutput;
 
 use crate::{
-    ArbPrecompileError, charge_precompile_gas,
+    ArbPrecompileError, ArbPrecompileResult, charge_precompile_gas,
     gas::{COPY_WORD_GAS, LOG_TOPIC_GAS},
     init_precompile_gas,
     interfaces::IArbFilteredTxManager,
@@ -29,12 +29,10 @@ pub const ARBFILTEREDTXMANAGER_ADDRESS: Address = Address::new([
 const EVENT_GAS: u64 = 3 * LOG_TOPIC_GAS;
 
 pub fn create_arbfilteredtxmanager_precompile(ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
-    DynPrecompile::new_stateful(PrecompileId::custom("arbfilteredtxmanager"), move |input| {
-        handler(input, &ctx)
-    })
+    crate::arb_precompile("arbfilteredtxmanager", move |input| handler(input, &ctx))
 }
 
-fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> PrecompileResult {
+fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> ArbPrecompileResult {
     let gas_limit = input.gas;
 
     // Value, read-only and delegate rejections are handled inside the inner
@@ -72,10 +70,7 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
                 } else {
                     wrapper_gas.min(gas_limit)
                 };
-                return Ok(PrecompileOutput::new_reverted(
-                    final_gas,
-                    Default::default(),
-                ));
+                return Ok(PrecompileOutput::revert(final_gas, Default::default(), 0));
             }
         };
 
@@ -101,18 +96,16 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> Precompile
         wrapper_gas.min(gas_limit)
     };
     match inner_result {
-        Ok(_) if gas_used > gas_limit => Ok(PrecompileOutput::new_reverted(
-            final_gas,
-            Default::default(),
-        )),
+        Ok(_) if gas_used > gas_limit => {
+            Ok(PrecompileOutput::revert(final_gas, Default::default(), 0))
+        }
         Ok(mut output) => {
             output.gas_used = final_gas;
             Ok(output)
         }
-        Err(PrecompileError::Other(_)) => Ok(PrecompileOutput::new_reverted(
-            final_gas,
-            Default::default(),
-        )),
+        Err(ArbPrecompileError::Revert { .. }) => {
+            Ok(PrecompileOutput::revert(final_gas, Default::default(), 0))
+        }
         Err(e) => Err(e),
     }
 }
@@ -156,11 +149,11 @@ fn handle_is_tx_filtered(
     gas_used: &mut u64,
     tx_hash: B256,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     // A view method rejects call value and DELEGATECALL.
     if !input.value.is_zero() || input.target_address != input.bytecode_address {
-        return Err(ArbPrecompileError::empty_revert(*gas_used).into());
+        return Err(ArbPrecompileError::empty_revert(*gas_used));
     }
     load_accounts(input)?;
 
@@ -185,6 +178,7 @@ fn handle_is_tx_filtered(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         is_filtered.to_be_bytes::<32>().to_vec().into(),
+        0,
     ))
 }
 
@@ -193,17 +187,17 @@ fn handle_add_filtered_tx(
     gas_used: &mut u64,
     tx_hash: B256,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     let caller = input.caller;
     // Value, read-only and delegate context revert via the wrapper's gas.
     if !input.value.is_zero() || input.is_static || input.target_address != input.bytecode_address {
-        return Err(ArbPrecompileError::empty_revert(*gas_used).into());
+        return Err(ArbPrecompileError::empty_revert(*gas_used));
     }
     load_accounts(input)?;
 
     if !is_transaction_filterer(input, gas_used, caller, ctx)? {
-        return Err(ArbPrecompileError::empty_revert(*gas_used).into());
+        return Err(ArbPrecompileError::empty_revert(*gas_used));
     }
 
     {
@@ -232,6 +226,7 @@ fn handle_add_filtered_tx(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         vec![].into(),
+        0,
     ))
 }
 
@@ -240,17 +235,17 @@ fn handle_delete_filtered_tx(
     gas_used: &mut u64,
     tx_hash: B256,
     ctx: &ArbPrecompileCtx,
-) -> PrecompileResult {
+) -> ArbPrecompileResult {
     let gas_limit = input.gas;
     let caller = input.caller;
     // Value, read-only and delegate context revert via the wrapper's gas.
     if !input.value.is_zero() || input.is_static || input.target_address != input.bytecode_address {
-        return Err(ArbPrecompileError::empty_revert(*gas_used).into());
+        return Err(ArbPrecompileError::empty_revert(*gas_used));
     }
     load_accounts(input)?;
 
     if !is_transaction_filterer(input, gas_used, caller, ctx)? {
-        return Err(ArbPrecompileError::empty_revert(*gas_used).into());
+        return Err(ArbPrecompileError::empty_revert(*gas_used));
     }
 
     {
@@ -279,5 +274,6 @@ fn handle_delete_filtered_tx(
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         vec![].into(),
+        0,
     ))
 }

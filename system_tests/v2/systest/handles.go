@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,18 +17,19 @@ import (
 	ethereum "github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core"
+	"github.com/ethereum/go-ethereum/core/txpool"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm/program"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/node"
+	"github.com/ethereum/go-ethereum/rpc"
 
 	"github.com/offchainlabs/nitro/arbnode"
-	"github.com/offchainlabs/nitro/arbos/arbostypes"
-	"github.com/offchainlabs/nitro/daprovider"
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/bridgegen"
+	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
-	"github.com/offchainlabs/nitro/util/containers"
 	"github.com/offchainlabs/nitro/util/testhelpers/externall1"
 )
 
@@ -103,19 +105,132 @@ func (c *ChainHandle) EstimateGas(msg ethereum.CallMsg) uint64 {
 	return gas
 }
 
-// EnsureTxSucceeded polls until tx is included on this chain, up to
-// DefaultTxWaitTimeout. Fails the test on timeout or revert.
-func (c *ChainHandle) EnsureTxSucceeded(tx *types.Transaction) *types.Receipt {
+func (c *ChainHandle) BlockNumber() uint64 {
 	c.e.t.Helper()
+	n, err := c.Client.BlockNumber(c.e.Ctx)
+	c.e.Require(err, "%s BlockNumber", c.name)
+	return n
+}
+
+// CallOpts returns call options under the scenario's context, so a call ends with the scenario.
+func (c *ChainHandle) CallOpts() *bind.CallOpts {
+	return &bind.CallOpts{Context: c.e.Ctx}
+}
+
+// Send sends a prepared tx and requires it to succeed.
+func (c *ChainHandle) Send(tx *types.Transaction) *types.Receipt {
+	c.e.t.Helper()
+	c.e.Require(c.Client.SendTransaction(c.e.Ctx, tx), "%s send tx", c.name)
+	return c.Succeeds(tx, nil)
+}
+
+// SendAll sends every tx, then requires each to succeed.
+func (c *ChainHandle) SendAll(txs []*types.Transaction) []*types.Receipt {
+	c.e.t.Helper()
+	for _, tx := range txs {
+		c.e.Require(c.Client.SendTransaction(c.e.Ctx, tx), "%s send tx", c.name)
+	}
+	receipts := make([]*types.Receipt, 0, len(txs))
+	for _, tx := range txs {
+		receipts = append(receipts, c.Succeeds(tx, nil))
+	}
+	return receipts
+}
+
+// TrySend sends tx and returns the node's answer without waiting for inclusion.
+// When the node refuses tx, TrySend gives tx's nonce back to the sender in Info,
+// unless a later tx already took the next nonce or the refusal leaves that nonce in use.
+func (c *ChainHandle) TrySend(tx *types.Transaction) error {
+	err := c.Client.SendTransaction(c.e.Ctx, tx)
+	var answered rpc.Error
+	if errors.As(err, &answered) && !nonceStillInUse(err) {
+		c.rollBackNonce(tx)
+	}
+	return err
+}
+
+// nonceStillInUse reports whether a node's refusal leaves tx's nonce taken, by tx
+// itself after a queue timeout or as a pooled duplicate, or by another tx.
+func nonceStillInUse(err error) bool {
+	for _, inUse := range []error{context.DeadlineExceeded, txpool.ErrAlreadyKnown, core.ErrNonceTooLow, txpool.ErrReplaceUnderpriced} {
+		if strings.Contains(err.Error(), inUse.Error()) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *ChainHandle) rollBackNonce(tx *types.Transaction) {
+	sender, err := types.Sender(c.Info.Signer, tx)
+	if err != nil {
+		return
+	}
+	for _, account := range c.Info.CopyAccounts() {
+		if account.Address == sender {
+			account.Nonce.CompareAndSwap(tx.Nonce()+1, tx.Nonce())
+			return
+		}
+	}
+}
+
+// Succeeds requires a sent tx to succeed and returns its receipt. err is the
+// send's error, so a binding call's two results pass straight in, as in
+// env.L2.Succeeds(owner.SetL1PricePerUnit(&opts, price)). A tx sent another way passes nil.
+func (c *ChainHandle) Succeeds(tx *types.Transaction, err error) *types.Receipt {
+	c.e.t.Helper()
+	c.requireSent(tx, err)
 	receipt, err := ensureTxSucceededWithin(c.e.Ctx, c.Client, tx, DefaultTxWaitTimeout)
-	c.e.Require(err, "%s EnsureTxSucceeded", c.name)
+	c.e.Require(err, "%s Succeeds", c.name)
 	return receipt
 }
 
+// Reverts requires a sent tx to be mined and revert, with err as in Succeeds.
+func (c *ChainHandle) Reverts(tx *types.Transaction, err error) *types.Receipt {
+	c.e.t.Helper()
+	c.requireSent(tx, err)
+	receipt, err := waitForTxWithTimeout(c.e.Ctx, c.Client, tx.Hash(), DefaultTxWaitTimeout)
+	c.e.Require(err, "%s Reverts wait tx %s", c.name, tx.Hash())
+	c.e.Equal(types.ReceiptStatusFailed, receipt.Status, "%s transaction %s unexpectedly succeeded", c.name, tx.Hash())
+	return receipt
+}
+
+func (c *ChainHandle) requireSent(tx *types.Transaction, err error) {
+	c.e.t.Helper()
+	c.e.Require(err, "%s send tx", c.name)
+	c.e.NotNil(tx, "%s: no tx to wait for", c.name)
+}
+
+// Chain is a chain handle that Bind binds a contract on. Its method is unexported
+// so that only the harness's handles satisfy it.
+type Chain interface{ chain() *ChainHandle }
+
+func (c *ChainHandle) chain() *ChainHandle { return c }
+
+// Bind binds a generated contract at addr on chain, failing the scenario on
+// error, as in systest.Bind(env.L2, precompilesgen.NewArbOwner, types.ArbOwnerAddress).
+func Bind[T any](chain Chain, newContract func(common.Address, bind.ContractBackend) (*T, error), addr common.Address) *T {
+	c := chain.chain()
+	c.e.t.Helper()
+	contract, err := newContract(addr, c.Client)
+	c.e.Require(err, "%s bind %T at %v", c.name, contract, addr)
+	return contract
+}
+
+// EnsureTxSucceeded polls until tx is included on this chain, up to
+// DefaultTxWaitTimeout. Fails the test on timeout or revert.
+//
+// Deprecated: Use Send to send tx and wait for it, or Succeeds(tx, nil) for a tx already sent.
+func (c *ChainHandle) EnsureTxSucceeded(tx *types.Transaction) *types.Receipt {
+	c.e.t.Helper()
+	return c.Succeeds(tx, nil)
+}
+
 // SendTx submits tx to this chain, failing the test if the send is rejected.
+//
+// Deprecated: Use Send to send tx and wait for success, or env.Require(h.TrySend(tx)) to send without waiting.
 func (c *ChainHandle) SendTx(tx *types.Transaction) {
 	c.e.t.Helper()
-	c.e.Require(c.Client.SendTransaction(c.e.Ctx, tx), "%s send tx", c.name)
+	c.e.Require(c.TrySend(tx), "%s send tx", c.name)
 }
 
 // DeployCode deploys code as a contract's runtime code and returns its address.
@@ -125,22 +240,21 @@ func (c *ChainHandle) DeployCode(from string, code []byte) common.Address {
 	gas := c.EstimateGas(ethereum.CallMsg{From: c.Info.GetAddress(from), Data: initCode})
 	// The padding absorbs a parent-chain price update between estimate and inclusion.
 	tx := c.Info.PrepareTxTo(from, nil, gas+gas/5, nil, initCode)
-	c.SendTx(tx)
-	return c.EnsureTxSucceeded(tx).ContractAddress
+	return c.Send(tx).ContractAddress
 }
 
 // EnsureTxFailed waits for tx to be mined and fails the test unless it reverted.
+//
+// Deprecated: Use Reverts(tx, nil), or Reverts(tx, h.TrySend(tx)) to send tx too.
 func (c *ChainHandle) EnsureTxFailed(tx *types.Transaction) *types.Receipt {
 	c.e.t.Helper()
-	receipt, err := waitForTxWithTimeout(c.e.Ctx, c.Client, tx.Hash(), DefaultTxWaitTimeout)
-	c.e.Require(err, "%s EnsureTxFailed wait tx %s", c.name, tx.Hash())
-	if receipt.Status != types.ReceiptStatusFailed {
-		c.e.Require(fmt.Errorf("%s transaction %s unexpectedly succeeded", c.name, tx.Hash()))
-	}
-	return receipt
+	return c.Reverts(tx, nil)
 }
 
 // WaitForTx waits for tx's receipt with no success checks.
+//
+// Deprecated: Use WaitForReceipt(tx.Hash()), which fails the scenario after DefaultTxWaitTimeout
+// instead of returning an error.
 func (c *ChainHandle) WaitForTx(tx *types.Transaction, timeout time.Duration) (*types.Receipt, error) {
 	return waitForTxWithTimeout(c.e.Ctx, c.Client, tx.Hash(), timeout)
 }
@@ -157,12 +271,11 @@ func (c *ChainHandle) WaitForReceipt(hash common.Hash) *types.Receipt {
 // RequireNoReceipt waits for tx indexing to settle, then fails the test if tx has a receipt.
 func (c *ChainHandle) RequireNoReceipt(tx *types.Transaction) {
 	c.e.t.Helper()
-	head, err := c.Client.BlockNumber(c.e.Ctx)
-	c.e.Require(err, "%s BlockNumber", c.name)
 	// A node at genesis holds no tx, and its tx indexer reports indexing until a later head arrives.
-	if head == 0 {
+	if c.BlockNumber() == 0 {
 		return
 	}
+	var err error
 	c.e.WaitFor("tx indexing to settle", func() bool {
 		_, err = c.Client.TransactionReceipt(c.e.Ctx, tx.Hash())
 		return !IsTxIndexing(err)
@@ -175,8 +288,7 @@ func (c *ChainHandle) AdvanceBlocks(n int) {
 	c.e.t.Helper()
 	for range n {
 		tx := c.Info.PrepareTx("Faucet", "Faucet", c.Info.TransferGas, common.Big1, nil)
-		c.SendTx(tx)
-		c.EnsureTxSucceeded(tx)
+		c.Send(tx)
 	}
 }
 
@@ -195,21 +307,15 @@ func (c *ChainHandle) advanceBlock(ctx context.Context) error {
 func (c *ChainHandle) TransferBalance(from, to string, amount *big.Int) (*types.Transaction, *types.Receipt) {
 	c.e.t.Helper()
 	tx := c.Info.PrepareTx(from, to, c.Info.TransferGas, amount, nil)
-	c.SendTx(tx)
-	return tx, c.EnsureTxSucceeded(tx)
+	return tx, c.Send(tx)
 }
 
 // SendWaitTestTransactions submits all txs, then waits for each.
+//
+// Deprecated: Use SendAll.
 func (c *ChainHandle) SendWaitTestTransactions(txs []*types.Transaction) []*types.Receipt {
 	c.e.t.Helper()
-	receipts := make([]*types.Receipt, 0, len(txs))
-	for _, tx := range txs {
-		c.SendTx(tx)
-	}
-	for _, tx := range txs {
-		receipts = append(receipts, c.EnsureTxSucceeded(tx))
-	}
-	return receipts
+	return c.SendAll(txs)
 }
 
 // L2Handle is the live L2 client plus low-level escape hatches for tests
@@ -239,12 +345,36 @@ type L2Handle struct {
 	stopMu sync.Mutex
 	// stop is nil once the node is stopped.
 	stop func()
+
+	parentOfL3 bool
 }
 
 // Stop shuts the node down and leaves its data directory and the parent chain in
 // place. Stop does nothing on a stopped node. A goroutine still using the node's
-// clients gets errors that fail the scenario.
+// clients gets errors that fail the scenario. A Stop still running after two
+// minutes, or at Ctx's deadline (30 seconds past it in an env.Cleanup), fails the
+// scenario and leaks the node.
 func (h *L2Handle) Stop() {
+	h.e.t.Helper()
+	h.stopMu.Lock()
+	defer h.stopMu.Unlock()
+	stop := h.stop
+	if stop == nil {
+		return
+	}
+	// guarded drops a Stop called after env.wait, because its failure could reach a finished test.
+	h.e.guarded(func() {})
+	// Clearing stop first keeps teardown off a node whose Stop hung.
+	h.stop = nil
+	// Restart must not boot over a data directory a hung or panicked stop may
+	// still hold.
+	if !h.e.boundedStop(fmt.Sprintf("%s.Stop in %q", h.name, h.e.Spec.Name), stop) {
+		h.e.guarded(h.e.t.FailNow)
+	}
+}
+
+// stopNode is Stop without its bound, for callers that bound the stop themselves.
+func (h *L2Handle) stopNode() {
 	h.stopMu.Lock()
 	defer h.stopMu.Unlock()
 	if h.stop != nil {
@@ -259,6 +389,51 @@ func (h *L2Handle) stopped() bool {
 	return h.stop == nil
 }
 
+// HTTPEndpoint returns this node's HTTP RPC URL. It fails the scenario in a test
+// without WithRPCEndpoints, and on the external follower, whose execution client
+// serves its RPC.
+func (h *L2Handle) HTTPEndpoint() string {
+	h.e.t.Helper()
+	h.e.True(h.e.Spec.ExposeRPC, "%s HTTP endpoint requested; register the test with systest.WithRPCEndpoints()", h.name)
+	h.e.NotNil(h.boot, "%s runs on an external execution client, whose HTTP endpoint the harness doesn't expose", h.name)
+	return h.Stack.HTTPEndpoint()
+}
+
+// FeedURL returns the URL of this node's sequencer feed. It fails the scenario
+// when the node's feed output is off.
+func (h *L2Handle) FeedURL() string {
+	h.e.t.Helper()
+	h.e.NotNil(h.Consensus.BroadcastServer, "%s feed URL requested, but its feed output is off", h.name)
+	return fmt.Sprintf("ws://%s/feed", h.Consensus.BroadcastServer.ListenerAddr())
+}
+
+// Config returns a copy of the configuration this node runs with, whose Stack
+// shares its slices with the node's. It fails the scenario on the external
+// follower, which runs no Nitro execution config.
+func (h *L2Handle) Config() NodeConfig {
+	h.e.t.Helper()
+	h.e.NotNil(h.boot, "%s runs on an external execution client and has no node config", h.name)
+	// gob can't encode node.Config's p2p nodes, so the stack config's copy is shallow.
+	stack := *h.boot.stackCfg
+	return NodeConfig{
+		Node:  cloneConfig(h.boot.nodeCfg),
+		Exec:  cloneConfig(h.boot.execCfg),
+		Stack: &stack,
+	}
+}
+
+// arbSysVersionOffset is what ArbSys adds to the ArbOS version it reports.
+const arbSysVersionOffset = 55
+
+// ArbOSVersion reads the chain's current ArbOS version through ArbSys, which every
+// execution client serves. env.InitialArbOSVersion is the version the chain started on.
+func (h *L2Handle) ArbOSVersion() uint64 {
+	h.e.t.Helper()
+	version, err := Bind(h, precompilesgen.NewArbSys, types.ArbSysAddress).ArbOSVersion(h.CallOpts())
+	h.e.Require(err, "%s ArbOSVersion", h.name)
+	return version.Uint64() - arbSysVersionOffset
+}
+
 // L1Handle is the live parent-chain client for tests that drive L1 directly
 // (delayed inbox, deposits, reorgs).
 type L1Handle struct {
@@ -266,20 +441,15 @@ type L1Handle struct {
 
 	miner *externall1.MiningClient
 
-	// Shared artifacts a second L2 node needs to follow this chain.
-	blobReader containers.Option[daprovider.BlobReader]
-	initMsg    *arbostypes.ParsedInitMessage
-	wasmRoot   common.Hash
+	httpURL string
 }
 
-// EnsureTxSucceeded waits for tx to succeed, then until its block is tagged safe:
-// the simulated beacon tags blocks safe asynchronously, and components that poll
-// the safe tag would race a return at latest (v1 flake fix from 2023, kept for parity).
-func (h *L1Handle) EnsureTxSucceeded(tx *types.Transaction) *types.Receipt {
+// HTTPEndpoint returns the parent chain's HTTP RPC URL. It fails the scenario
+// unless the test registered with WithL1HTTP.
+func (h *L1Handle) HTTPEndpoint() string {
 	h.e.t.Helper()
-	receipt := h.ChainHandle.EnsureTxSucceeded(tx)
-	h.e.Require(waitForSafeBlock(h.e.Ctx, h.Client, receipt.BlockNumber, DefaultTxWaitTimeout), "%s wait safe block for tx %s", h.name, tx.Hash())
-	return receipt
+	h.e.True(h.httpURL != "", "L1 HTTP endpoint requested; register the test with systest.WithL1HTTP()")
+	return h.httpURL
 }
 
 // l1DelayBlocks is how many parent-chain blocks to mine so a delayed-inbox

@@ -9,7 +9,7 @@ use alloy_eips::{eip1559::BaseFeeParams, eip7840::BlobParams};
 use alloy_evm::eth::spec::EthExecutorSpec;
 use alloy_genesis::{ChainConfig, Genesis};
 use alloy_primitives::{Address, B256, U256};
-use arb_chainspec::ArbitrumChainSpec;
+use arb_chainspec::{ArbitrumChainConfig, ArbitrumChainSpec};
 use eyre::{bail, ensure, eyre};
 use reth_chainspec::{
     ChainSpec, DepositContract, EthChainSpec, EthereumHardfork, EthereumHardforks, ForkCondition,
@@ -44,39 +44,6 @@ enum ArbChainSpecInner {
         chain_config: Box<ChainConfig>,
         parent_chain_genesis: ParentChainGenesis,
     },
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "PascalCase")]
-pub struct ArbitrumChainConfig {
-    #[serde(rename = "EnableArbOS")]
-    pub enable_arbos: bool,
-    #[serde(rename = "InitialArbOSVersion")]
-    pub initial_arbos_version: u64,
-    pub initial_chain_owner: Address,
-    #[serde(default)]
-    pub genesis_block_num: u64,
-    #[serde(default)]
-    pub allow_debug_precompiles: bool,
-    #[serde(default)]
-    pub max_uncompressed_batch_size: u64,
-}
-
-impl ArbitrumChainConfig {
-    pub(crate) fn from_chain_config(config: &ChainConfig) -> eyre::Result<Self> {
-        let config = config
-            .extra_fields
-            .get_deserialized::<Self>("arbitrum")
-            .transpose()
-            .map_err(|err| eyre!("invalid arbitrum chain config: {err}"))?
-            .ok_or_else(|| eyre!("chain config has no arbitrum settings"))?;
-        ensure!(config.enable_arbos, "arbitrum EnableArbOS must be true");
-        ensure!(
-            config.initial_arbos_version != 0,
-            "arbitrum InitialArbOSVersion must be greater than zero"
-        );
-        Ok(config)
-    }
 }
 
 pub fn ensure_resolved(chain_spec: &ArbChainSpec, what: &str) -> eyre::Result<()> {
@@ -180,8 +147,6 @@ pub(crate) fn ensure_chain_config_compatible(
 
     let existing_ubt = extra_fork_time(existing, "ubtTime")?;
     let new_ubt = extra_fork_time(new, "ubtTime")?;
-    let existing_amsterdam = extra_fork_time(existing, "amsterdamTime")?;
-    let new_amsterdam = extra_fork_time(new, "amsterdamTime")?;
     let existing_bogota = extra_fork_time(existing, "bogotaTime")?;
     let new_bogota = extra_fork_time(new, "bogotaTime")?;
     for (name, existing_fork, new_fork) in [
@@ -195,7 +160,7 @@ pub(crate) fn ensure_chain_config_compatible(
         ("BPO3", existing.bpo3_time, new.bpo3_time),
         ("BPO4", existing.bpo4_time, new.bpo4_time),
         ("BPO5", existing.bpo5_time, new.bpo5_time),
-        ("Amsterdam", existing_amsterdam, new_amsterdam),
+        ("Amsterdam", existing.amsterdam_time, new.amsterdam_time),
         ("Bogota", existing_bogota, new_bogota),
     ] {
         ensure_fork_compatible(name, existing_fork, new_fork, head_timestamp)?;
@@ -454,6 +419,14 @@ impl ArbitrumChainSpec for ArbChainSpec {
 
     fn spec_id_by_arbos_version(&self, arbos_version: u64) -> revm::primitives::hardfork::SpecId {
         ArbitrumChainSpec::spec_id_by_arbos_version(self.resolved_chain_spec(), arbos_version)
+    }
+
+    fn code_size_limit(&self) -> usize {
+        self.arbitrum.code_size_limit()
+    }
+
+    fn init_code_size_limit(&self) -> usize {
+        self.arbitrum.init_code_size_limit()
     }
 }
 
@@ -840,7 +813,7 @@ mod tests {
     }
 
     #[test]
-    fn flattened_future_fork_changes_are_compatible_until_activation() {
+    fn parsed_future_fork_changes_are_compatible_until_activation() {
         let existing =
             ArbChainSpecParser::parse(&embedded_chain_info().to_string()).expect("chain-info");
 
@@ -849,10 +822,9 @@ mod tests {
             ("amsterdamTime", "Amsterdam"),
             ("bogotaTime", "Bogota"),
         ] {
-            let mut new = existing.chain_config().clone();
-            new.extra_fields
-                .insert_value(field.to_owned(), 100u64)
-                .expect("insert future fork");
+            let mut json = serde_json::to_value(existing.chain_config()).expect("serialize");
+            json[field] = 100u64.into();
+            let new: ChainConfig = serde_json::from_value(json).expect("parse chain config");
 
             ensure_chain_config_compatible(existing.chain_config(), &new, 0, 99)
                 .expect("future fork change");

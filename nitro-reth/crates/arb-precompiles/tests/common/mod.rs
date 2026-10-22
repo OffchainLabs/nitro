@@ -17,7 +17,7 @@ use arb_storage::{
 use revm::{
     Database,
     database::{CacheDB, EmptyDB},
-    precompile::{PrecompileError, PrecompileOutput, PrecompileResult},
+    precompile::{PrecompileError, PrecompileHalt, PrecompileOutput, PrecompileStatus},
     primitives::hardfork::SpecId,
     state::{AccountInfo, EvmState},
 };
@@ -312,6 +312,7 @@ impl PrecompileTest {
             precompile.call(PrecompileInput {
                 data: input,
                 gas: self.gas_limit,
+                reservoir: 0,
                 caller: self.caller,
                 value: self.value,
                 is_static: self.is_static,
@@ -323,15 +324,30 @@ impl PrecompileTest {
 
         let journal_state = ctx.journaled_state.inner.state.clone();
         PrecompileRun {
-            result,
+            result: result
+                .map_err(PrecompileFailure::Fatal)
+                .and_then(|out| match out.status {
+                    PrecompileStatus::Halt(reason) => Err(PrecompileFailure::Halt(reason)),
+                    _ => Ok(out),
+                }),
             db: ctx.journaled_state.database,
             journal_state,
         }
     }
 }
 
+/// A precompile call that neither returned nor reverted.
+#[derive(Debug)]
+pub enum PrecompileFailure {
+    /// Non-fatal halt: the frame fails, consuming all gas.
+    Halt(PrecompileHalt),
+    /// Fatal error that aborts the block.
+    Fatal(PrecompileError),
+}
+
 pub struct PrecompileRun {
-    pub result: PrecompileResult,
+    /// The call's outcome, with a halted output surfaced as `Err`.
+    pub result: Result<PrecompileOutput, PrecompileFailure>,
     pub db: CacheDB<EmptyDB>,
     pub journal_state: EvmState,
 }
@@ -343,7 +359,7 @@ impl PrecompileRun {
             Err(e) => panic!("expected Ok, got Err: {e:?}"),
         }
     }
-    pub fn assert_err(&self) -> &PrecompileError {
+    pub fn assert_err(&self) -> &PrecompileFailure {
         match &self.result {
             Err(e) => e,
             Ok(out) => panic!("expected Err, got Ok with {} bytes", out.bytes.len()),

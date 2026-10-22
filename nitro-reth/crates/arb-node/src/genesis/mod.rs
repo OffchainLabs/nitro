@@ -18,6 +18,7 @@ use ::arbos::{
 use alloy_consensus::Header;
 use alloy_genesis::{ChainConfig, Genesis, GenesisAccount};
 use alloy_primitives::{Address, B64, B256, Bytes, U256};
+use arb_chainspec::ArbitrumChainConfig;
 pub use arbos::{
     ArbOSInit, DEFAULT_CHAIN_OWNER, INITIAL_ARBOS_VERSION, apply_cached_init,
     initialize_arbos_state, is_arbos_initialized,
@@ -25,6 +26,9 @@ pub use arbos::{
 pub use classic::{
     ClassicImport, classic_tip_genesis, classic_tip_genesis_from_chain_data,
     locate_classic_chain_data,
+};
+use database::{
+    best_block_number, resolve_chain_spec_from_database, store_supplied_classic_chain_config,
 };
 pub use database::{chain_spec_for_classic_import, store_classic_chain_config};
 pub use document::NitroGenesis;
@@ -34,13 +38,14 @@ use eyre::{WrapErr, ensure, eyre};
 use parent_chain::resolve_chain_spec_from_parent_chain_initialize_message;
 use reth_db::mdbx::DatabaseArguments;
 use reth_node_core::dirs::{ChainPath, DataDirPath};
+use reth_storage_api::BlockNumReader;
 use reth_tasks::Runtime;
 use revm::database::{EmptyDB, State, StateBuilder};
 use revm_database::states::bundle_state::BundleRetention;
 
 use crate::{
     args::RollupArgs,
-    chainspec::{ArbChainSpec, ArbitrumChainConfig, ensure_chain_config_compatible},
+    chainspec::{ArbChainSpec, ensure_chain_config_compatible},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,18 +92,42 @@ pub async fn resolve_chain_spec(
     database_args: DatabaseArguments,
     runtime: Runtime,
 ) -> eyre::Result<ChainSpecResolution> {
+    let resolution = resolve_chain_spec_at(
+        chain_spec,
+        rollup_args,
+        data_dir,
+        database_args.clone(),
+        runtime,
+        best_block_number,
+    )
+    .await?;
+    store_supplied_classic_chain_config(chain_spec, data_dir, database_args)?;
+    Ok(resolution)
+}
+
+pub async fn resolve_chain_spec_at(
+    chain_spec: &Arc<ArbChainSpec>,
+    rollup_args: &RollupArgs,
+    data_dir: &ChainPath<DataDirPath>,
+    database_args: DatabaseArguments,
+    runtime: Runtime,
+    compatibility_block: impl FnOnce(&dyn BlockNumReader) -> eyre::Result<u64>,
+) -> eyre::Result<ChainSpecResolution> {
     validate_initialization_sources(chain_spec, rollup_args)?;
 
-    if let Some(resolved) =
-        database::resolve_chain_spec(chain_spec, data_dir, database_args, runtime).wrap_err_with(
-            || {
-                format!(
-                    "resolve genesis from database at {}",
-                    data_dir.db().display()
-                )
-            },
-        )?
-        && chain_spec.is_pending()
+    if let Some(resolved) = resolve_chain_spec_from_database(
+        chain_spec,
+        data_dir,
+        database_args,
+        runtime,
+        compatibility_block,
+    )
+    .wrap_err_with(|| {
+        format!(
+            "resolve genesis from database at {}",
+            data_dir.db().display()
+        )
+    })? && chain_spec.is_pending()
     {
         return Ok(ChainSpecResolution {
             chain_spec: resolved,
@@ -366,7 +395,9 @@ mod tests {
     }
 
     fn arbitrum(serialized_chain_config: &str) -> eyre::Result<ArbitrumChainConfig> {
-        ArbitrumChainConfig::from_chain_config(&genesis(serialized_chain_config).config)
+        Ok(ArbitrumChainConfig::from_chain_config(
+            &genesis(serialized_chain_config).config,
+        )?)
     }
 
     fn build(
