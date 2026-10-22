@@ -356,7 +356,7 @@ func (e *Env) waitFollowersSynced() error {
 				sendErr = err
 				return true
 			}
-			_, _ = ensureTxSucceededWithin(e.Ctx, e.L1.Client, tx, DefaultTxWaitTimeout)
+			_, _ = ensureTxSucceeded(e.Ctx, e.L1.Client, tx)
 			return false
 		})
 		unsubscribe()

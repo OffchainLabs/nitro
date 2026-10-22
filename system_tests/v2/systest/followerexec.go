@@ -44,9 +44,6 @@ import (
 )
 
 const (
-	// followerExecStartupTimeout bounds the wait for a spawned external exec
-	// client to answer eth_chainId.
-	followerExecStartupTimeout  = 30 * time.Second
 	followerExecShutdownTimeout = 5 * time.Second
 	followerExecLogTailBytes    = 16 * 1024
 )
@@ -304,8 +301,6 @@ func followerExecChainSpec(t *testing.T, initMsg *arbostypes.ParsedInitMessage) 
 
 // awaitReady polls until the node answers eth_chainId, keeping the connection.
 func (p *followerExecProc) awaitReady(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, followerExecStartupTimeout)
-	defer cancel()
 	client, err := rpc.DialContext(ctx, p.httpURL)
 	if err != nil {
 		return err
