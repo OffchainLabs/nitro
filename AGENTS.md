@@ -10,6 +10,11 @@ Guidance for coding agents working in this repository.
 - New system tests go in `system_tests/v2/`, except the cases `system_tests/README.md` names. Read `system_tests/v2/AGENTS.md` before working there.
 - The `go-ethereum/` submodule is a separate repository with its own conventions. Read `go-ethereum/AGENTS.md` before working there.
 
+## Metrics
+
+- A metric name ends with its kind as the last path segment: `counter`, `gauge`, `histogram`, or `timer`. Example: `arb/sequencer/inflight/replaced/counter`.
+- Ignore the metrics already there. They predate this guidance.
+
 ## Changelog fragments
 
 Every PR adds one new file to `changelog/`, named `<author>-<issue-or-slug>.md`. Never edit an existing fragment.
