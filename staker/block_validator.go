@@ -917,6 +917,7 @@ func (v *BlockValidator) advanceValidations(ctx context.Context) (*arbutil.Messa
 			return &pos, nil
 		}
 		if !validationStatus.DoneEntry.Success {
+			// testhelpers.WithStaleMachineHint matches this message's "validation: failed entry" prefix.
 			v.possiblyFatal(fmt.Errorf("validation: failed entry pos %d, start %v: %w", pos, validationStatus.DoneEntry.Start, validationStatus.DoneEntry.Err))
 			return &pos, nil // if not fatal - retry
 		}

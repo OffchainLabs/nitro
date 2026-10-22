@@ -19,7 +19,7 @@ use alloy_consensus::{
 };
 use alloy_eips::{BlockNumHash, eip2718::Decodable2718};
 use alloy_evm::{
-    EvmFactory,
+    Evm, EvmFactory,
     block::{BlockExecutionResult, BlockExecutor, BlockExecutorFactory},
     eth::EthBlockExecutionCtx,
 };
@@ -52,11 +52,11 @@ use arbos::{
 use parking_lot::{Mutex, RwLock};
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use reth_chain_state::{
-    CanonicalInMemoryState, ComputedTrieData, ExecutedBlock, LazyOverlay, NewCanonicalChain,
+    CanonicalInMemoryState, ComputedTrieData, ExecutedBlock, NewCanonicalChain,
 };
 use reth_engine_tree::tree::{EngineApiMetrics, TreeConfig};
 use reth_evm::ConfigureEvm;
-use reth_execution_cache::{CachedStateMetrics, CachedStateProvider};
+use reth_execution_cache::CachedStateProvider;
 use reth_execution_types::BlockExecutionOutput;
 use reth_metrics::{
     Metrics,
@@ -96,7 +96,6 @@ use crate::{
     state_root::{
         StateRootStrategy, StreamingStateRoot, StreamingStateRootMetrics,
         compute_parallel_state_root, compute_serial_state_root,
-        lazy_overlay_reusing_shared_overlay,
     },
 };
 
@@ -365,9 +364,26 @@ where
             .unwrap_or_default()
     }
 
+    /// Merges the in-memory blocks above the flush anchor into one trie overlay.
     fn rebuild_trie_overlay(&self) {
-        let overlay = LazyOverlay::new(self.in_memory_blocks());
-        *self.trie_overlay.lock() = overlay.get(self.flush.anchor_hash());
+        let mut blocks = self.in_memory_blocks();
+        if !blocks.is_empty() {
+            let anchor_hash = self.flush.anchor_hash();
+            // Flushes and resets keep the in-memory chain on top of the anchor; a gap would
+            // make every later state root wrong, so stop rather than build a bad overlay.
+            let anchor_child_index = blocks
+                .iter()
+                .position(|block| block.recovered_block().parent_hash() == anchor_hash)
+                .unwrap_or_else(|| {
+                    panic!("no in-memory block has the trie overlay anchor {anchor_hash} as parent")
+                });
+            blocks.truncate(anchor_child_index + 1);
+        }
+        *self.trie_overlay.lock() = Arc::new(TrieInputSorted::new(
+            TrieUpdatesSorted::merge_batch(blocks.iter().map(ExecutedBlock::trie_updates)),
+            HashedPostStateSorted::merge_batch(blocks.iter().map(ExecutedBlock::hashed_state)),
+            Default::default(),
+        ));
     }
 
     fn extend_trie_overlay(
@@ -379,13 +395,6 @@ where
         let overlay = Arc::make_mut(&mut trie_overlay);
         Arc::make_mut(&mut overlay.state).extend_ref_and_sort(hashed_state);
         Arc::make_mut(&mut overlay.nodes).extend_ref_and_sort(trie_updates);
-        let metrics = &self.engine_metrics.block_validation;
-        metrics
-            .anchored_overlay_trie_updates_size
-            .record(overlay.nodes.total_len() as f64);
-        metrics
-            .anchored_overlay_hashed_state_size
-            .record(overlay.state.total_len() as f64);
     }
 
     fn legacy_state_root_input(
@@ -826,15 +835,8 @@ where
         let head_block_number = self.head_block_number()?;
         let parent_header = self.parent_header(head_block_number)?;
         let streaming_state_root = if self.state_root_strategy == StateRootStrategy::Streaming {
-            let anchor_hash = self.flush.anchor_hash();
-            let overlay = lazy_overlay_reusing_shared_overlay(
-                anchor_hash,
-                self.in_memory_blocks(),
-                Arc::clone(&*self.trie_overlay.lock()),
-            )?;
             let streaming = StreamingStateRoot::spawn(
-                overlay,
-                anchor_hash,
+                Arc::clone(&*self.trie_overlay.lock()),
                 parent_header.state_root(),
                 parsed_transactions.len(),
             )
@@ -892,7 +894,10 @@ where
         executor.arb_ctx.l2_block_number = context.derived.number;
         executor.arb_ctx.l1_block_number = context.derived.l1_block_number;
         if let Some(streaming) = streaming_state_root.as_ref() {
-            executor.set_state_hook(Some(streaming.state_hook(parsed_transactions.len())));
+            executor
+                .evm_mut()
+                .db_mut()
+                .set_state_hook(Some(streaming.state_hook(parsed_transactions.len())));
         }
         let l2_hash_entries = self.l2_block_hash_entries(&context);
 
@@ -926,7 +931,7 @@ where
         let zombie_accounts = executor.zombie_accounts();
         let finalise_deleted = executor.finalise_deleted().clone();
 
-        executor.set_state_hook(None);
+        executor.evm_mut().db_mut().set_state_hook(None);
         let post_execution_start = Instant::now();
         let finish_result = executor.finish();
         self.engine_metrics
@@ -1011,7 +1016,6 @@ where
         Ok(Box::new(CachedStateProvider::new_prewarm(
             raw_state_provider,
             execution_cache,
-            CachedStateMetrics::default(),
         )))
     }
 
@@ -1322,7 +1326,6 @@ where
                 ComputedTrieData {
                     hashed_state,
                     trie_updates,
-                    anchored_trie_input: None,
                 },
             );
 
