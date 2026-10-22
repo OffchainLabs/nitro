@@ -58,6 +58,7 @@ type builder struct {
 	requiredL1Fork       containers.Option[forks.Fork]
 	l1GenesisOverrides   map[string]any
 	l1HTTP               bool
+	moduleRoot           string
 	validation           bool
 	validator            containers.Option[ValidatorKind]
 	chainTipRecorder     bool
@@ -153,6 +154,9 @@ func (b *builder) validate() {
 	}
 	if b.l1HTTP && b.topology == TopologyL2Only {
 		panic("systest: WithL1HTTP requires a parent chain")
+	}
+	if b.moduleRoot != "" && b.topology == TopologyL2Only {
+		panic("systest: WithModuleRoot requires a parent chain")
 	}
 	hasFollowerTopology := b.topology == TopologyMultiNode || b.topology == TopologyStakingValidation
 	if hasFollowerTopology != (len(b.followers) > 0) {
@@ -336,6 +340,7 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		arbOSInit:          b.arbOSInit,
 		l1GenesisOverrides: b.l1GenesisOverrides,
 		l1HTTP:             b.l1HTTP,
+		moduleRoot:         b.moduleRoot,
 		Validate:           b.validation,
 		validator:          b.resolvedValidator(),
 		ChainTipRecorder:   b.usesChainTipRecorder(),

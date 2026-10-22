@@ -163,6 +163,7 @@ func TestOptionsCarryToSpec(t *testing.T) {
 	WithRPCEndpoints()(b)
 	WithAddressFilter()(b)
 	WithL1HTTP()(b)
+	WithModuleRoot("mel")(b)
 	spec := b.freeze("")
 	if spec.arbOSInit == nil || !spec.arbOSInit.TransactionFilteringEnabled {
 		t.Fatalf("Spec.arbOSInit = %+v, want WithArbOSInit's value", spec.arbOSInit)
@@ -178,6 +179,9 @@ func TestOptionsCarryToSpec(t *testing.T) {
 	}
 	if !spec.l1HTTP {
 		t.Fatal("WithL1HTTP did not set Spec.l1HTTP")
+	}
+	if spec.moduleRoot != "mel" {
+		t.Fatalf("Spec.moduleRoot = %q, want mel", spec.moduleRoot)
 	}
 }
 
@@ -248,6 +252,8 @@ func TestOptionValueValidation(t *testing.T) {
 		{"WithGenesisAccount Faucet", []TestOption{WithGenesisAccount("Faucet", common.Big1)}, "name must be non-empty and not Owner or Faucet"},
 		{"WithGenesisAccount nil balance", []TestOption{WithGenesisAccount("A", nil)}, "balance must be non-negative"},
 		{"WithGenesisAccount negative balance", []TestOption{WithGenesisAccount("A", big.NewInt(-1))}, "balance must be non-negative"},
+		{"WithModuleRoot empty", []TestOption{WithModuleRoot("")}, "WithModuleRoot machine must be non-empty"},
+		{"WithModuleRoot twice", []TestOption{WithModuleRoot("a"), WithModuleRoot("b")}, "WithModuleRoot applied twice"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -367,6 +373,7 @@ func TestParentChainOptionsPanicWithoutOne(t *testing.T) {
 		{"RequireL1Fork on L2-only", []TestOption{RequireL1Fork(forks.Amsterdam)}, "RequireL1Fork requires a parent chain"},
 		{"WithL1GenesisOverrides on L2-only", []TestOption{overrides}, "WithL1GenesisOverrides requires a parent chain"},
 		{"WithL1HTTP on L2-only", []TestOption{WithL1HTTP()}, "WithL1HTTP requires a parent chain"},
+		{"WithModuleRoot on L2-only", []TestOption{WithModuleRoot("mel")}, "WithModuleRoot requires a parent chain"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

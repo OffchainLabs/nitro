@@ -489,6 +489,21 @@ func WithL1HTTP() TestOption {
 	return func(b *builder) { b.l1HTTP = true }
 }
 
+// WithModuleRoot deploys the rollup on the machine in target/machines/<machine>, which every
+// validating node then validates on. The machine has to be built before the test binary starts.
+// Panics if empty, if applied twice, or on an L2-only test.
+func WithModuleRoot(machine string) TestOption {
+	return func(b *builder) {
+		if machine == "" {
+			panic("systest: WithModuleRoot machine must be non-empty")
+		}
+		if b.moduleRoot != "" {
+			panic(fmt.Sprintf("systest: WithModuleRoot applied twice (existing=%q, new=%q)", b.moduleRoot, machine))
+		}
+		b.moduleRoot = machine
+	}
+}
+
 // RequireL1Fork skips the test unless NITRO_TEST_L1_FORK selects fork's preset.
 // Panics on an L2-only test. When the L1 fork can't be resolved, the test
 // runs and fails when it builds the L1.
