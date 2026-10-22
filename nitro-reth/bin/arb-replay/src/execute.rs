@@ -1,0 +1,304 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+//! Executing the derived block over preimage-backed state.
+
+use core::{convert::Infallible, fmt::Debug};
+use std::sync::Arc;
+
+use alloy_consensus::Header;
+use alloy_evm::{
+    EvmFactory,
+    block::{BlockExecutor, BlockExecutorFactory},
+    eth::EthBlockExecutionCtx,
+};
+use alloy_primitives::{Address, B256, U256};
+use arb_chain_state::{BlockStateDb, PreimageResolver};
+use arb_evm::{
+    block_producer::execute_and_commit_tx, build::encode_extra_fields, config::ArbEvmConfig,
+};
+use arb_primitives::{ArbReceipt, signed_tx::ArbTransactionSigned};
+use arbos::{
+    header::{
+        ArbHeaderInfo, BlockDerivation, ExecutionOutcome, block_send_root, derive_arb_header_info,
+        finalize_header, slot_over_bundle,
+    },
+    internal_tx::{self, create_internal_tx},
+    parse_l2::{ParsedTransaction, parse_incoming_transactions, parsed_tx_to_signed},
+    types::MessageWithMetadata,
+};
+use reth_chainspec::{Chain, ChainSpec};
+use reth_evm::ConfigureEvm;
+use revm::database::{BundleState, State, StateBuilder, states::bundle_state::BundleRetention};
+
+/// What executing the block produced, short of a state root.
+pub struct ExecutedBlock {
+    pub header: Header,
+    pub transactions: Vec<ArbTransactionSigned>,
+    pub receipts: Vec<ArbReceipt>,
+    pub bundle: BundleState,
+    pub send_root: B256,
+}
+
+/// A reader over `db` for the `Fn` the `arbos::header` slot readers want.
+pub fn slot_reader<R: PreimageResolver>(
+    db: &BlockStateDb<R>,
+) -> impl Fn(Address, B256) -> Result<Option<U256>, Infallible> + '_ {
+    move |addr, slot| {
+        let value = db
+            .storage_at(addr, slot)
+            .expect("the host must serve the slots replay reads before execution");
+        Ok((!value.is_zero()).then_some(value))
+    }
+}
+
+/// Runs the block the parent and the message imply, and finalizes its header.
+///
+/// The numbered steps are what replay has to assemble by hand; in the node each
+/// of them comes from the surrounding infrastructure. Together they are the
+/// specification for the `ProduceBlockAdvanced` extraction (NIT-5621).
+pub fn execute_block<R: PreimageResolver + Debug>(
+    db: BlockStateDb<R>,
+    parent_header: &Header,
+    provisional: Header,
+    derived: &BlockDerivation,
+    message: &MessageWithMetadata,
+    chain_id: u64,
+) -> ExecutedBlock {
+    // Step 1: The chain spec. The node is configured with one; replay has only the chain id it
+    // read out of ArbOS state, so everything else here is a placeholder: the hardforks, the
+    // genesis, and the Arbitrum chain params, `allow_debug_precompiles` among them. ArbOS stores
+    // the real config as JSON under `CHAIN_CONFIG_SUBSPACE`, which Go's replay reads and
+    // cross-checks against the chain id and the genesis block number (NIT-6371).
+    let evm_config = ArbEvmConfig::new(Arc::new(ChainSpec {
+        chain: Chain::from_id(chain_id),
+        ..Default::default()
+    }));
+
+    // Step 2: The EVM environment.
+    let evm_env = evm_config
+        .evm_env(&provisional)
+        .expect("ArbEvmConfig::evm_env is infallible for a well-formed header");
+
+    // Step 3: The state the block executes over. The node layers this over a
+    // provider; replay's reads bottom out in the preimage oracle.
+    let mut state: State<BlockStateDb<R>> = StateBuilder::new()
+        .with_database(db)
+        .with_bundle_update()
+        .build();
+
+    // Step 4: The transactions. The node is handed them already parsed.
+    let parsed = parse_incoming_transactions(&message.message).expect("the message must parse");
+
+    // Step 5: The execution context.
+    let execution_context = EthBlockExecutionCtx {
+        tx_count_hint: Some(parsed.len() + 1),
+        parent_hash: provisional.parent_hash,
+        parent_beacon_block_root: None,
+        ommers: &[],
+        withdrawals: None,
+        slot_number: None,
+        extra_data: encode_extra_fields(&parent_header.extra_data, message.delayed_messages_read),
+    };
+
+    // Step 6: The executor, and the Arbitrum-specific context the node sets by hand.
+    let evm = evm_config
+        .block_executor_factory()
+        .evm_factory()
+        .create_evm(&mut state, evm_env);
+    let mut executor =
+        evm_config
+            .block_executor_factory()
+            .create_arb_executor(evm, execution_context, chain_id);
+    executor.arb_ctx.l2_block_number = derived.number;
+    executor.arb_ctx.l1_block_number = derived.l1_block_number;
+
+    executor
+        .apply_pre_execution_changes()
+        .expect("pre-execution changes");
+
+    // Step 7: The StartBlock internal transaction, always first.
+    let mut transactions = Vec::with_capacity(parsed.len() + 1);
+    let start_block = create_internal_tx(
+        chain_id,
+        &internal_tx::encode_start_block(
+            message.message.header.l1_base_fee.unwrap_or(U256::ZERO),
+            message.message.header.block_number,
+            derived.number,
+            derived.time_passed,
+        ),
+    );
+    execute_and_commit_tx(&mut executor, &start_block, "StartBlock").expect("StartBlock");
+    transactions.push(start_block);
+
+    // Step 8: The dispatch loop. The node parallelizes sender recovery; replay has
+    // one thread, so this is the serial form.
+    for parsed_tx in &parsed {
+        assert!(
+            matches!(parsed_tx, ParsedTransaction::Signed(_)),
+            "this block carries only signed transactions, got {parsed_tx:?}"
+        );
+        let signed = parsed_tx_to_signed(parsed_tx, chain_id).expect("re-encode the transaction");
+        execute_and_commit_tx(&mut executor, &signed, "signed tx")
+            .expect("the message's transactions must execute");
+        transactions.push(signed);
+    }
+
+    assert!(
+        executor.redeem_queue.is_empty(),
+        "this block schedules retry transactions, which replay does not drain"
+    );
+
+    let (_, execution_result) = executor.finish().expect("finish");
+    let gas_used = execution_result.gas_used;
+    let receipts = execution_result.receipts;
+
+    state.merge_transitions(BundleRetention::PlainState);
+    let bundle = state.take_bundle();
+
+    // The ArbOS header info, read off the post-execution state.
+    let arb_info = arb_header_info(&state.database, &bundle, message.message.header.poster);
+    let parent_extra = parent_header.extra_data.as_ref();
+    let send_root = block_send_root(arb_info.as_ref(), parent_extra);
+
+    let header = finalize_header(
+        provisional,
+        arb_info.as_ref(),
+        parent_extra,
+        // The state root is NIT-5898's.
+        &ExecutionOutcome::new(&transactions, &receipts, gas_used, B256::ZERO),
+    );
+
+    ExecutedBlock {
+        header,
+        transactions,
+        receipts,
+        bundle,
+        send_root,
+    }
+}
+
+/// Reads ArbOS's header info out of the post-execution state: the bundle first,
+/// then the preimage-backed parent state underneath.
+fn arb_header_info<R: PreimageResolver>(
+    db: &BlockStateDb<R>,
+    bundle: &BundleState,
+    coinbase: Address,
+) -> Option<ArbHeaderInfo> {
+    let read_slot = slot_over_bundle(bundle, slot_reader(db));
+
+    derive_arb_header_info(&read_slot, coinbase).expect("infallible reads")
+}
+
+#[cfg(test)]
+mod tests {
+    use alloy_consensus::TxReceipt;
+    use arb_chain_state::OracleResolver;
+    use arb_test_utils::{
+        ChainFixture,
+        chain::{CHAIN_ID, RECIPIENT, SENDER_BALANCE, TRANSFER_VALUE},
+    };
+    use arb_wavmio::WavmioOracle;
+    use arbos::header::{read_chain_id, read_l2_base_fee};
+
+    use super::*;
+    use crate::replay::{derive_new_block_header, next_message};
+
+    /// Runs the whole pipeline over the fixture, natively: open the parent's
+    /// state by hash, pop the batch, derive the header, execute the block.
+    fn execute_fixture_block() -> (ChainFixture, ExecutedBlock, u64) {
+        let chain = ChainFixture::build([]);
+        let oracle = chain.oracle();
+
+        let last_block_hash = oracle.last_block_hash();
+        let db = BlockStateDb::open(OracleResolver::new(oracle.clone()), last_block_hash)
+            .expect("open the parent");
+        let parent = db.header().clone();
+
+        let message = next_message(oracle, u64::from_be_bytes(parent.nonce.0));
+        let base_fee = read_l2_base_fee(&slot_reader(&db)).expect("infallible reads");
+        let (derived, provisional) = derive_new_block_header(&parent, &message, base_fee);
+
+        let executed = execute_block(db, &parent, provisional, &derived, &message, CHAIN_ID);
+        (
+            chain,
+            executed,
+            base_fee.expect("the fixture bootstraps a base fee"),
+        )
+    }
+
+    #[test]
+    fn an_unset_slot_reads_as_absent_not_as_zero() {
+        let chain = ChainFixture::build([]);
+        let oracle = chain.oracle();
+        let db = BlockStateDb::open(
+            OracleResolver::new(oracle.clone()),
+            oracle.last_block_hash(),
+        )
+        .expect("open the parent");
+        let read = slot_reader(&db);
+
+        assert_eq!(
+            read_chain_id(&read).expect("infallible reads"),
+            Some(CHAIN_ID),
+            "a slot ArbOS wrote must still read back"
+        );
+
+        // The sender is in the trie because it holds a balance, but it is an EOA with no
+        // storage, so every slot on it is unwritten.
+        assert_eq!(
+            read(chain.transfer.sender, B256::from(U256::from(u64::MAX)))
+                .expect("infallible reads"),
+            None,
+            "an unset slot must read as absent, or the arbos::header fallbacks never fire"
+        );
+    }
+
+    #[test]
+    fn the_block_holds_both_transactions_and_both_succeed() {
+        let (_, executed, _) = execute_fixture_block();
+
+        assert_eq!(
+            executed.transactions.len(),
+            2,
+            "StartBlock, then the transfer"
+        );
+        assert_eq!(executed.receipts.len(), executed.transactions.len());
+        for (i, receipt) in executed.receipts.iter().enumerate() {
+            assert!(receipt.status(), "transaction {i} reverted");
+        }
+    }
+
+    #[test]
+    fn the_transfer_moves_value_and_the_sender_pays_the_fee() {
+        let (chain, executed, base_fee) = execute_fixture_block();
+
+        let balance = |address| {
+            executed
+                .bundle
+                .state
+                .get(&address)
+                .and_then(|account| account.info.as_ref())
+                .map(|info| info.balance)
+        };
+
+        assert_eq!(
+            balance(RECIPIENT),
+            Some(TRANSFER_VALUE),
+            "the recipient must hold exactly what was sent"
+        );
+
+        let sender = chain.transfer.sender;
+        let remaining = balance(sender).expect("the sender is in the bundle");
+        let spent = SENDER_BALANCE - remaining;
+        assert!(
+            spent > TRANSFER_VALUE,
+            "the sender must pay a fee on top of the transfer: spent {spent}"
+        );
+
+        assert_eq!(
+            spent - TRANSFER_VALUE,
+            U256::from(executed.header.gas_used) * U256::from(base_fee),
+            "the fee must be exactly gas used times the L2 base fee"
+        );
+    }
+}

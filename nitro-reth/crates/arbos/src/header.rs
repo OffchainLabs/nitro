@@ -1,7 +1,11 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-use alloy_consensus::{EMPTY_OMMER_ROOT_HASH, Header};
-use alloy_primitives::{Address, B64, B256, Bloom, U256, keccak256};
+use alloy_consensus::{
+    EMPTY_OMMER_ROOT_HASH, Header, TxReceipt,
+    proofs::{calculate_receipt_root, calculate_transaction_root},
+};
+use alloy_primitives::{Address, B64, B256, Bloom, U256, keccak256, logs_bloom};
+use arb_primitives::{ArbReceipt, signed_tx::ArbTransactionSigned};
 use arb_storage::{
     ARBOS_STATE_ADDRESS,
     layout::{
@@ -10,6 +14,7 @@ use arb_storage::{
         root_slot, subspace_slot,
     },
 };
+use revm::database::BundleState;
 
 use crate::{
     blockhash::L1_BLOCK_NUMBER_OFFSET,
@@ -239,6 +244,22 @@ fn merkle_root_from_partials<E, F: Fn(Address, B256) -> Result<Option<U256>, E>>
     Ok(hash_so_far)
 }
 
+/// Reads a slot from `bundle` if the block touched it, and from `fallback`
+/// otherwise — the post-execution view [`derive_arb_header_info`] needs.
+pub fn slot_over_bundle<'a, E>(
+    bundle: &'a BundleState,
+    fallback: impl Fn(Address, B256) -> Result<Option<U256>, E> + 'a,
+) -> impl Fn(Address, B256) -> Result<Option<U256>, E> + 'a {
+    move |address, slot| {
+        if let Some(account) = bundle.state.get(&address)
+            && let Some(written) = account.storage.get(&U256::from_be_bytes(slot.0))
+        {
+            return Ok(Some(written.present_value));
+        }
+        fallback(address, slot)
+    }
+}
+
 /// Derive ArbHeaderInfo from storage reads.
 ///
 /// Returns `Ok(None)` when the ArbOS version slot is absent (pre-genesis state
@@ -352,6 +373,28 @@ pub struct ExecutionOutcome {
     pub receipts_root: B256,
     pub logs_bloom: Bloom,
     pub gas_used: u64,
+}
+
+impl ExecutionOutcome {
+    pub fn new(
+        transactions: &[ArbTransactionSigned],
+        receipts: &[ArbReceipt],
+        gas_used: u64,
+        state_root: B256,
+    ) -> Self {
+        Self {
+            state_root,
+            transactions_root: calculate_transaction_root(transactions),
+            receipts_root: calculate_receipt_root(
+                &receipts
+                    .iter()
+                    .map(|receipt| receipt.with_bloom_ref())
+                    .collect::<Vec<_>>(),
+            ),
+            logs_bloom: logs_bloom(receipts.iter().flat_map(|receipt| receipt.logs())),
+            gas_used,
+        }
+    }
 }
 
 /// The send root a finalized block reports.

@@ -81,6 +81,28 @@ pub trait WavmioOracle {
     }
 }
 
+/// The most bytes a single host read returns; a shorter chunk ends the read.
+pub const QUERY_SIZE: usize = 32;
+
+/// Drains a chunked host read into a vec, requesting [`QUERY_SIZE`] bytes at a
+/// growing offset until the host returns a short chunk.
+pub fn read_buffer(mut read: impl FnMut(u32, &mut [u8]) -> u32) -> Vec<u8> {
+    const INITIAL_CAPACITY: usize = 128;
+
+    let mut buf = Vec::with_capacity(INITIAL_CAPACITY);
+    let mut offset = 0;
+    loop {
+        buf.resize(offset + QUERY_SIZE, 0);
+        let count = read(offset as u32, &mut buf[offset..]) as usize;
+        debug_assert!(count <= QUERY_SIZE, "host wrote past the requested chunk");
+        offset += count;
+        if count < QUERY_SIZE {
+            buf.truncate(offset);
+            return buf;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,5 +139,53 @@ mod tests {
         ] {
             assert_eq!(address_from_word(word), want, "{word}");
         }
+    }
+
+    /// Serves `payload` the way the host does: at most [`QUERY_SIZE`] bytes per
+    /// call, from the requested offset.
+    fn serve(payload: &[u8]) -> (Vec<u8>, usize) {
+        let mut calls = 0;
+        let drained = read_buffer(|offset, out| {
+            calls += 1;
+            let offset = offset as usize;
+            let end = payload.len().min(offset + QUERY_SIZE);
+            let chunk = &payload[offset.min(payload.len())..end];
+            out[..chunk.len()].copy_from_slice(chunk);
+            chunk.len() as u32
+        });
+        (drained, calls)
+    }
+
+    #[test]
+    fn a_short_final_chunk_ends_the_read() {
+        let payload: Vec<u8> = (0..70).map(|i| i as u8).collect();
+        let (drained, calls) = serve(&payload);
+        assert_eq!(drained, payload);
+        assert_eq!(calls, 3, "32 + 32 + 6");
+    }
+
+    /// The case a fixture cannot be relied on to produce: the payload ends
+    /// exactly on a chunk boundary, so the host has to be asked once more and
+    /// answer zero. Getting this wrong truncates nothing and loops forever, or
+    /// returns early with a full buffer.
+    #[test]
+    fn an_exact_multiple_asks_once_more_and_gets_nothing() {
+        for len in [32usize, 64, 128] {
+            let payload: Vec<u8> = (0..len).map(|i| i as u8).collect();
+            let (drained, calls) = serve(&payload);
+            assert_eq!(drained, payload, "{len} bytes");
+            assert_eq!(
+                calls,
+                len / QUERY_SIZE + 1,
+                "{len} bytes: one call past the end"
+            );
+        }
+    }
+
+    #[test]
+    fn an_empty_payload_reads_as_empty() {
+        let (drained, calls) = serve(&[]);
+        assert!(drained.is_empty());
+        assert_eq!(calls, 1);
     }
 }
