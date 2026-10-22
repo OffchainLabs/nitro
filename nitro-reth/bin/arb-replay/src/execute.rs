@@ -22,8 +22,8 @@ use arbos::{
         ArbHeaderInfo, BlockDerivation, ExecutionOutcome, SlotReader, block_send_root,
         derive_arb_header_info, finalize_header, slot_over_bundle,
     },
-    internal_tx::{self, create_internal_tx},
-    parse_l2::{parse_incoming_transactions, parsed_tx_to_signed},
+    internal_tx::{self, build_batch_posting_report_tx, create_internal_tx},
+    parse_l2::{ParsedTransaction, parse_incoming_transactions, parsed_tx_to_signed},
     types::MessageWithMetadata,
 };
 use reth_chainspec::{Chain, ChainSpec};
@@ -133,8 +133,21 @@ pub fn execute_block<R: PreimageResolver + Debug>(
     // Step 8: The dispatch loop. The node parallelizes sender recovery; replay has
     // one thread, so this is the serial form.
     for parsed_tx in &parsed {
-        let signed = parsed_tx_to_signed(parsed_tx, chain_id)
-            .unwrap_or_else(|| panic!("{parsed_tx:?} is built by the producer, not converted"));
+        let signed = match parsed_tx {
+            // Already in the block: Step 7 built it rather than reading it back.
+            ParsedTransaction::InternalStartBlock { .. } => continue,
+            // The one kind that is assembled rather than converted, because its gas
+            // fields come from the batch it names, not from the message alone.
+            ParsedTransaction::BatchPostingReport(report) => build_batch_posting_report_tx(
+                chain_id,
+                derived.arbos_version,
+                report,
+                &message.message,
+            )
+            .expect("the report must carry the gas data its block was priced with"),
+            converted => parsed_tx_to_signed(converted, chain_id)
+                .unwrap_or_else(|| panic!("{converted:?} is built by the producer, not converted")),
+        };
         execute_and_commit_tx(&mut executor, &signed, "message transaction")
             .expect("the message's transactions must execute");
         transactions.push(signed);
@@ -188,15 +201,21 @@ fn arb_header_info<R: PreimageResolver>(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use alloy_consensus::TxReceipt;
     use arb_chain_state::OracleResolver;
     use arb_primitives::signed_tx::ArbTypedTransaction;
+    use arb_storage::ARBOS_STATE_ADDRESS;
     use arb_test_utils::{
         ChainFixture,
         chain::{CHAIN_ID, DEPOSIT_VALUE, RECIPIENT, SENDER_BALANCE, TRANSFER_VALUE},
     };
     use arb_wavmio::WavmioOracle;
-    use arbos::header::{read_chain_id, read_l2_base_fee};
+    use arbos::{
+        header::{read_chain_id, read_l2_base_fee},
+        internal_tx::INTERNAL_TX_BATCH_POSTING_REPORT_METHOD_ID,
+    };
 
     use super::*;
     use crate::replay::{derive_new_block_header, next_message};
@@ -209,6 +228,11 @@ mod tests {
     /// The fixture whose block is one ETH deposit.
     fn execute_deposit_block() -> (ChainFixture, ExecutedBlock, u64) {
         execute_fixture(ChainFixture::build_with_deposit([]))
+    }
+
+    /// The fixture whose block is one batch posting report.
+    fn execute_report_block() -> (ChainFixture, ExecutedBlock, u64) {
+        execute_fixture(ChainFixture::build_with_batch_posting_report([]))
     }
 
     /// Runs the whole pipeline over `chain`, natively: open the parent's state
@@ -249,6 +273,65 @@ mod tests {
         for (i, receipt) in executed.receipts.iter().enumerate() {
             assert!(receipt.status(), "transaction {i} reverted");
         }
+    }
+
+    #[test]
+    fn the_report_block_holds_the_report_and_it_succeeds() {
+        let (_, executed, _) = execute_report_block();
+
+        assert_eq!(
+            executed.transactions.len(),
+            2,
+            "StartBlock, then the report"
+        );
+        assert_all_succeeded(&executed);
+
+        // A report is assembled into an internal call, not converted from the
+        // message, so check it is the call ArbOS expects rather than just a tx.
+        let ArbTypedTransaction::Internal(tx) = executed.transactions[1].inner() else {
+            panic!(
+                "expected an internal tx, got {:?}",
+                executed.transactions[1].inner()
+            );
+        };
+        assert_eq!(
+            tx.data[..4],
+            INTERNAL_TX_BATCH_POSTING_REPORT_METHOD_ID,
+            "the report must be the v1 batchPostingReport call"
+        );
+        assert_eq!(
+            tx.data.len(),
+            4 + 32 * 5,
+            "the fixture bootstraps ArbOS 30, which takes the five-argument v1 form"
+        );
+    }
+
+    #[test]
+    fn the_report_writes_pricing_state_no_ordinary_block_touches() {
+        let (_, report_block, _) = execute_report_block();
+        let (_, transfer_block, _) = execute_fixture_block();
+
+        // A transfer block moves ArbOS state too — it updates L2 pricing out of the
+        // gas it burned — so "ArbOS state changed" would not say much. What only a
+        // report does is write the L1 pricing the batch was charged at.
+        let written = |executed: &ExecutedBlock| -> BTreeSet<U256> {
+            executed
+                .bundle
+                .state
+                .get(&ARBOS_STATE_ADDRESS)
+                .map(|account| account.storage.keys().copied().collect())
+                .unwrap_or_default()
+        };
+
+        let by_report = written(&report_block);
+        assert!(!by_report.is_empty(), "the report must move ArbOS state");
+        assert!(
+            by_report
+                .difference(&written(&transfer_block))
+                .next()
+                .is_some(),
+            "the report must write state a transfer block never writes"
+        );
     }
 
     #[test]

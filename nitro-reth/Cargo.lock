@@ -1446,6 +1446,7 @@ dependencies = [
  "arb-inbox",
  "arb-primitives",
  "arb-replay-abi",
+ "arb-storage",
  "arb-stylus",
  "arb-test-utils",
  "arb-wavmio",

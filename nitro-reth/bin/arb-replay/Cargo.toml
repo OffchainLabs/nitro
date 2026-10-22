@@ -45,6 +45,7 @@ nitro-brotli = { workspace = true, features = ["link"] }
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 arb-replay-abi = { workspace = true }
 arb-chain-state = { workspace = true, features = ["test-utils"] }
+arb-storage = { workspace = true }
 arb-test-utils = { workspace = true }
 caller-env = { workspace = true, features = ["brotli", "wasmer_traits"] }
 wasmer = { workspace = true, features = ["sys", "cranelift"] }
