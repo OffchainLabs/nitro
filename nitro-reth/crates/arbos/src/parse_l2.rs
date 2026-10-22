@@ -33,7 +33,7 @@ pub const L2_MESSAGE_KIND_SIGNED_COMPRESSED_TX: u8 = 7;
 pub const HEARTBEATS_DISABLED_AT: u64 = 6;
 
 /// What an L1 message contributes to its block.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum ParsedL2Message {
     Transactions(Vec<ParsedTransaction>),
     /// The fault that can occur on the canonical chain: the block is produced empty.
@@ -57,7 +57,7 @@ fn missing_request_id(what: &str) -> ParsedL2Message {
 }
 
 /// Fields of a batch posting report delayed message.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BatchPostingReportTransaction {
     pub batch_timestamp: u64,
     pub batch_poster: Address,
@@ -68,7 +68,7 @@ pub struct BatchPostingReportTransaction {
 }
 
 /// Represents a parsed L2 transaction from an L1 message.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParsedTransaction {
     /// A signed Ethereum transaction (RLP-encoded).
     Signed(Vec<u8>),
@@ -706,13 +706,12 @@ mod tests {
 
     #[test]
     fn batch_with_a_transaction_geth_cannot_decode_is_rejected() {
-        assert!(
+        assert_eq!(
             parse(&batch(&[
                 LEADING_ZERO_TIP_TRANSACTION,
                 ARB_ONE_OVERSIZED_TIP_TRANSACTION
-            ]))
-            .transactions()
-            .is_none()
+            ])),
+            ParsedL2Message::EmptyBlock("failed to decode signed transaction".into())
         );
     }
 }
