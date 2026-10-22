@@ -129,10 +129,10 @@ type FIFOConfig struct {
 }
 
 type PGAConfig struct {
-	DangerousForceFIFO       bool   `koanf:"dangerous-force-fifo"`
-	RoundsPerBlock           uint   `koanf:"rounds-per-block"`
-	SizePenaltyExponent      uint   `koanf:"size-penalty-exponent"`
-	MinReplacementPercentage uint64 `koanf:"min-replacement-percentage"`
+	DangerousForceFIFO                 bool   `koanf:"dangerous-force-fifo"`
+	RoundsPerBlock                     uint   `koanf:"rounds-per-block"`
+	SizePenaltyExponent                uint   `koanf:"size-penalty-exponent"`
+	MinPriorityFeePercentBumpToReplace uint64 `koanf:"min-priority-fee-percent-bump-to-replace"`
 }
 
 const MaxPGASizePenaltyExponent = 10
@@ -272,10 +272,10 @@ var DefaultFIFOConfig = FIFOConfig{
 }
 
 var DefaultPGAConfig = PGAConfig{
-	DangerousForceFIFO:       false,
-	RoundsPerBlock:           1,
-	SizePenaltyExponent:      1,
-	MinReplacementPercentage: 10,
+	DangerousForceFIFO:                 false,
+	RoundsPerBlock:                     1,
+	SizePenaltyExponent:                1,
+	MinPriorityFeePercentBumpToReplace: 10,
 }
 
 func SequencerConfigAddOptions(prefix string, f *pflag.FlagSet) {
@@ -321,7 +321,7 @@ func PGAAddOptions(prefix string, f *pflag.FlagSet) {
 	f.Bool(prefix+".dangerous-force-fifo", DefaultPGAConfig.DangerousForceFIFO, "force FIFO transaction ordering even when the chain collects tips, disabling the priority gas auction (PGA)")
 	f.Uint(prefix+".rounds-per-block", DefaultPGAConfig.RoundsPerBlock, "number of PGA rounds per block; the round length is max-block-speed divided by this value")
 	f.Uint(prefix+".size-penalty-exponent", DefaultPGAConfig.SizePenaltyExponent, "exponent k of the factor ((max-tx-data-size - txSize) / max-tx-data-size)^k that scales the PGA round boost of transactions deferred by a block that ended for data size; 0 disables the penalty")
-	f.Uint64(prefix+".min-replacement-percentage", DefaultPGAConfig.MinReplacementPercentage, "minimum bump in percent of both the priority fee and the fee cap over a pending transaction with the same nonce for the sequencer to queue a replacement")
+	f.Uint64(prefix+".min-priority-fee-percent-bump-to-replace", DefaultPGAConfig.MinPriorityFeePercentBumpToReplace, "minimum bump in percent of both the priority fee and the fee cap over a pending transaction with the same nonce for the sequencer to queue a replacement")
 }
 
 func EventFilterAddOptions(prefix string, f *pflag.FlagSet) {
@@ -634,7 +634,7 @@ func NewSequencer(
 		config:                            configFetcher,
 		senderWhitelist:                   senderWhitelist,
 		nonceCache:                        newNonceCache(config.NonceCacheSize),
-		pendingTxs:                        newPendingTxs(config.PGA.MinReplacementPercentage),
+		pendingTxs:                        newPendingTxs(config.PGA.MinPriorityFeePercentBumpToReplace),
 		l1Timestamp:                       0,
 		isActive:                          false,
 		parentChain:                       parentChain,
