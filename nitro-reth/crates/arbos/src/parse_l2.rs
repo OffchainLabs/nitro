@@ -32,6 +32,30 @@ pub const L2_MESSAGE_KIND_SIGNED_COMPRESSED_TX: u8 = 7;
 /// The ArbOS version at which heartbeat messages were disabled.
 pub const HEARTBEATS_DISABLED_AT: u64 = 6;
 
+/// What an L1 message contributes to its block.
+#[derive(Debug)]
+pub enum ParsedL2Message {
+    Transactions(Vec<ParsedTransaction>),
+    /// The fault that can occur on the canonical chain: the block is produced empty.
+    EmptyBlock(String),
+    /// A node or feed bug: no block is produced.
+    NoBlock(String),
+}
+
+impl ParsedL2Message {
+    /// The transactions, if the message parsed.
+    pub fn transactions(self) -> Option<Vec<ParsedTransaction>> {
+        match self {
+            Self::Transactions(transactions) => Some(transactions),
+            Self::EmptyBlock(_) | Self::NoBlock(_) => None,
+        }
+    }
+}
+
+fn missing_request_id(what: &str) -> ParsedL2Message {
+    ParsedL2Message::NoBlock(format!("cannot issue {what} without L1 request id"))
+}
+
 /// Fields of a batch posting report delayed message.
 #[derive(Debug, Clone)]
 pub struct BatchPostingReportTransaction {
