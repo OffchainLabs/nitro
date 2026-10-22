@@ -46,3 +46,11 @@ pub fn l2_message_batch(msg: &[u8]) -> Vec<u8> {
     payload.extend_from_slice(&brotli_compress(&rlp_segments(&[&l2_segment(msg)])));
     frame([0, u64::MAX, 0, u64::MAX, 0], &payload)
 }
+
+/// A batch that reads delayed messages rather than carrying an L2 message, the
+/// way a deposit or a retryable reaches the chain.
+pub fn delayed_message_batch(after_delayed_messages: u64) -> Vec<u8> {
+    let mut payload = vec![BROTLI_HEADER_BYTE];
+    payload.extend_from_slice(&brotli_compress(&rlp_segments(&[&[BatchSegmentKind::DelayedMessages as u8]])));
+    frame([0, u64::MAX, 0, u64::MAX, after_delayed_messages], &payload)
+}
