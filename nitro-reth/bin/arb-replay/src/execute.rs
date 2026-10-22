@@ -94,7 +94,7 @@ pub fn execute_block<R: PreimageResolver + Debug>(
     let parsed = match parse_incoming_transactions(&message.message) {
         ParsedL2Message::Transactions(parsed) => parsed,
         ParsedL2Message::EmptyBlock(_) => vec![],
-        ParsedL2Message::NoBlock(reason) => panic!("{reason}: cannot proceed to process block"),
+        ParsedL2Message::NoBlock(reason) => panic!("cannot process block: {reason}"),
     };
 
     // Step 5: The execution context.

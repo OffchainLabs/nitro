@@ -598,7 +598,7 @@ where
             }
             ParsedL2Message::NoBlock(reason) => {
                 return Err(BlockProducerError::Parse(format!(
-                    "{reason}: cannot proceed to process block"
+                    "cannot process block: {reason}"
                 )));
             }
         };
