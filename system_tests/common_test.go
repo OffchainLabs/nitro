@@ -2214,7 +2214,7 @@ func StartWatchChanErr(t *testing.T, ctx context.Context, feedErrChan chan error
 				}
 				return
 			}
-			t.Errorf("error occurred: %v", err)
+			t.Errorf("error occurred: %v", testhelpers.WithStaleMachineHint(err))
 			if node != nil {
 				node.StopAndWait()
 			}
