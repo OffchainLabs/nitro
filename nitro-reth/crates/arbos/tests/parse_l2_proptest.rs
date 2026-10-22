@@ -44,11 +44,17 @@ proptest! {
 
 #[test]
 fn empty_l2_message_returns_err() {
-    assert!(parse_transactions_from_parts(3, Address::ZERO, &[], None, None).is_err());
+    assert!(
+        parse_transactions_from_parts(3, Address::ZERO, &[], None, None)
+            .transactions()
+            .is_none()
+    );
 }
 
 #[test]
 fn end_of_block_returns_no_txs() {
-    let res = parse_transactions_from_parts(6, Address::ZERO, &[], None, None).unwrap();
+    let res = parse_transactions_from_parts(6, Address::ZERO, &[], None, None)
+        .transactions()
+        .unwrap();
     assert!(res.is_empty());
 }

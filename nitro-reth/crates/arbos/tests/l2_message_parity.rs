@@ -1,7 +1,7 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_primitives::Address;
-use arbos::parse_l2::parse_transactions_from_parts;
+use arbos::parse_l2::{ParsedL2Message, parse_transactions_from_parts};
 
 const KIND_L2_MESSAGE: u8 = 3;
 const KIND_L2_MESSAGE_BATCH_INNER: u8 = 3;
@@ -43,7 +43,10 @@ fn batch_at_depth_zero_accepts_inner_kind() {
     let inner_kind_payload = vec![6u8];
     let batch = build_batch_with_inner(vec![inner_kind_payload]);
     let result = parse_transactions_from_parts(KIND_L2_MESSAGE, Address::ZERO, &batch, None, None);
-    assert!(result.is_ok(), "kind=3 with inner kind=6 should parse");
+    assert!(
+        matches!(result, ParsedL2Message::Transactions(_)),
+        "kind=3 with inner kind=6 should parse"
+    );
 }
 
 /// Empty L2_MESSAGE payload: Nitro reads the kind byte first; if input is
@@ -52,7 +55,7 @@ fn batch_at_depth_zero_accepts_inner_kind() {
 fn empty_l2_message_returns_err_like_nitro() {
     let res = parse_transactions_from_parts(KIND_L2_MESSAGE, Address::ZERO, &[], None, None);
     assert!(
-        res.is_err(),
+        !matches!(res, ParsedL2Message::Transactions(_)),
         "Nitro errors on empty L2 message data; arbreth returns Ok([])"
     );
 }
@@ -66,7 +69,7 @@ fn eth_deposit_without_request_id_returns_err() {
     data.extend_from_slice(&[0u8; 32]);
     let res = parse_transactions_from_parts(12, Address::ZERO, &data, None, None);
     assert!(
-        res.is_err(),
+        !matches!(res, ParsedL2Message::Transactions(_)),
         "Nitro errors on EthDeposit without request_id; got {res:?}"
     );
 }
@@ -81,7 +84,7 @@ fn submit_retryable_without_request_id_returns_err() {
     data.extend_from_slice(&[0u8; 32]);
     let res = parse_transactions_from_parts(9, Address::ZERO, &data, None, None);
     assert!(
-        res.is_err(),
+        !matches!(res, ParsedL2Message::Transactions(_)),
         "Nitro errors on SubmitRetryable without request_id; got {res:?}"
     );
 }
@@ -93,7 +96,7 @@ fn l2_funded_by_l1_without_request_id_returns_err() {
     data.extend_from_slice(&[0u8; 32 * 5]);
     let res = parse_transactions_from_parts(7, Address::ZERO, &data, None, None);
     assert!(
-        res.is_err(),
+        !matches!(res, ParsedL2Message::Transactions(_)),
         "Nitro errors on L2FundedByL1 without request_id; got {res:?}"
     );
 }

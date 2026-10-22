@@ -4,13 +4,14 @@ use alloy_primitives::{Address, B256, Bytes, U256};
 use arbos::{
     parse_l2::{
         L2_MESSAGE_KIND_BATCH, L2_MESSAGE_KIND_HEARTBEAT, L2_MESSAGE_KIND_NON_MUTATING_CALL,
-        L2_MESSAGE_KIND_UNSIGNED_USER_TX, ParsedTransaction, parse_transactions_from_parts,
+        L2_MESSAGE_KIND_UNSIGNED_USER_TX, ParsedL2Message, ParsedTransaction,
+        parse_transactions_from_parts,
     },
     types::{
         DEFAULT_INITIAL_L1_BASE_FEE, L1_MESSAGE_TYPE_BATCH_POSTING_REPORT,
-        L1_MESSAGE_TYPE_INITIALIZE, L1_MESSAGE_TYPE_L2_MESSAGE, get_data_stats,
-        legacy_cost_for_stats, parse_batch_posting_report_fields, parse_incoming_l1_message,
-        parse_init_message,
+        L1_MESSAGE_TYPE_INITIALIZE, L1_MESSAGE_TYPE_L2_MESSAGE, MAX_L2_MESSAGE_SIZE,
+        get_data_stats, legacy_cost_for_stats, parse_batch_posting_report_fields,
+        parse_incoming_l1_message, parse_init_message,
     },
 };
 
@@ -99,7 +100,9 @@ fn init_msg_len_between_1_and_31_errors() {
 
 #[test]
 fn end_of_block_l1_message_returns_empty() {
-    let r = parse_transactions_from_parts(6, noop_poster(), &[], None, None).expect("parse");
+    let r = parse_transactions_from_parts(6, noop_poster(), &[], None, None)
+        .transactions()
+        .expect("parse");
     assert!(r.is_empty());
 }
 
@@ -107,47 +110,83 @@ fn end_of_block_l1_message_returns_empty() {
 fn initialize_l1_message_returns_empty() {
     let r =
         parse_transactions_from_parts(L1_MESSAGE_TYPE_INITIALIZE, noop_poster(), &[], None, None)
+            .transactions()
             .expect("parse");
     assert!(r.is_empty());
 }
 
 #[test]
 fn rollup_event_l1_message_returns_empty() {
-    let r = parse_transactions_from_parts(8, noop_poster(), &[0x11], None, None).expect("parse");
+    let r = parse_transactions_from_parts(8, noop_poster(), &[0x11], None, None)
+        .transactions()
+        .expect("parse");
     assert!(r.is_empty());
 }
 
 #[test]
 fn unknown_l1_message_kind_returns_empty() {
-    let r = parse_transactions_from_parts(0xAB, noop_poster(), &[0x11], None, None).expect("parse");
+    let r = parse_transactions_from_parts(0xAB, noop_poster(), &[0x11], None, None)
+        .transactions()
+        .expect("parse");
     assert!(r.is_empty());
 }
 
 #[test]
 fn batch_for_gas_estimation_errors() {
     let r = parse_transactions_from_parts(10, noop_poster(), &[], None, None);
-    assert!(r.is_err());
+    assert!(r.transactions().is_none());
 }
 
+// Go's `buildBlockOnError == false`: no block may be produced.
+
 #[test]
-fn eth_deposit_requires_request_id() {
+fn eth_deposit_without_request_id_yields_no_block() {
     let data = vec![0u8; 52];
     let err = parse_transactions_from_parts(12, noop_poster(), &data, None, None);
-    assert!(err.is_err());
+    assert!(matches!(err, ParsedL2Message::NoBlock(_)));
 }
 
 #[test]
-fn l2_funded_by_l1_requires_request_id() {
+fn l2_funded_by_l1_without_request_id_yields_no_block() {
     let data = vec![0u8; 32];
     let err = parse_transactions_from_parts(7, noop_poster(), &data, None, None);
-    assert!(err.is_err());
+    assert!(matches!(err, ParsedL2Message::NoBlock(_)));
 }
 
 #[test]
-fn submit_retryable_requires_request_id() {
+fn submit_retryable_without_request_id_yields_no_block() {
     let data = vec![0u8; 32];
     let err = parse_transactions_from_parts(9, noop_poster(), &data, None, None);
-    assert!(err.is_err());
+    assert!(matches!(err, ParsedL2Message::NoBlock(_)));
+}
+
+#[test]
+fn truncated_batch_posting_report_yields_no_block() {
+    let data = vec![0u8; 32];
+    let err = parse_transactions_from_parts(
+        L1_MESSAGE_TYPE_BATCH_POSTING_REPORT,
+        noop_poster(),
+        &data,
+        None,
+        None,
+    );
+    assert!(matches!(err, ParsedL2Message::NoBlock(_)));
+}
+
+// Go's `buildBlockOnError == true`: the block is produced empty.
+
+#[test]
+fn oversized_message_yields_empty_block() {
+    let data = vec![0u8; MAX_L2_MESSAGE_SIZE + 1];
+    let err =
+        parse_transactions_from_parts(L1_MESSAGE_TYPE_L2_MESSAGE, noop_poster(), &data, None, None);
+    assert!(matches!(err, ParsedL2Message::EmptyBlock(_)));
+}
+
+#[test]
+fn l2_funded_by_l1_without_data_yields_empty_block() {
+    let err = parse_transactions_from_parts(7, noop_poster(), &[], None, None);
+    assert!(matches!(err, ParsedL2Message::EmptyBlock(_)));
 }
 
 // ======================================================================
@@ -158,7 +197,7 @@ fn submit_retryable_requires_request_id() {
 fn l2_message_empty_errors() {
     let err =
         parse_transactions_from_parts(L1_MESSAGE_TYPE_L2_MESSAGE, noop_poster(), &[], None, None);
-    assert!(err.is_err());
+    assert!(err.transactions().is_none());
 }
 
 #[test]
@@ -166,6 +205,7 @@ fn l2_message_heartbeat_yields_empty() {
     let data = vec![L2_MESSAGE_KIND_HEARTBEAT];
     let r =
         parse_transactions_from_parts(L1_MESSAGE_TYPE_L2_MESSAGE, noop_poster(), &data, None, None)
+            .transactions()
             .expect("parse");
     assert!(r.is_empty());
 }
@@ -175,7 +215,7 @@ fn l2_message_non_mutating_call_errors() {
     let data = vec![L2_MESSAGE_KIND_NON_MUTATING_CALL];
     let r =
         parse_transactions_from_parts(L1_MESSAGE_TYPE_L2_MESSAGE, noop_poster(), &data, None, None);
-    assert!(r.is_err());
+    assert!(r.transactions().is_none());
 }
 
 #[test]
@@ -183,7 +223,7 @@ fn l2_message_signed_compressed_tx_errors() {
     let data = vec![7u8];
     let err =
         parse_transactions_from_parts(L1_MESSAGE_TYPE_L2_MESSAGE, noop_poster(), &data, None, None);
-    assert!(err.is_err());
+    assert!(err.transactions().is_none());
 }
 
 #[test]
@@ -191,7 +231,7 @@ fn l2_message_unknown_inner_kind_errors() {
     let data = vec![0xFE];
     let r =
         parse_transactions_from_parts(L1_MESSAGE_TYPE_L2_MESSAGE, noop_poster(), &data, None, None);
-    assert!(r.is_err());
+    assert!(r.transactions().is_none());
 }
 
 #[test]
@@ -209,6 +249,7 @@ fn l2_message_unsigned_tx_parses_all_fields() {
         Some(B256::repeat_byte(0x33)),
         None,
     )
+    .transactions()
     .expect("parse");
     assert_eq!(r.len(), 1);
     assert!(matches!(r[0], ParsedTransaction::UnsignedUserTx { .. }));
@@ -227,6 +268,7 @@ fn l2_batch_at_depth_zero_accepts() {
         None,
         None,
     )
+    .transactions()
     .expect("parse");
     assert!(r.is_empty());
 }
