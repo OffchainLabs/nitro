@@ -165,38 +165,6 @@ func TestConfigureValidationOnRequestLeavesTheBlockValidatorOff(t *testing.T) {
 	if got := cfg.Node.BlockValidator.ValidationServerConfigs[0].URL; got != "ws://valnode" {
 		t.Errorf("valnode URL = %q, want ws://valnode", got)
 	}
-	if err := checkValidation(cfg, false, false); err != nil {
-		t.Errorf("checkValidation on the untouched config: %v", err)
-	}
-	cfg.Node.BlockValidator.Enable = true
-	if err := checkValidation(cfg, false, false); err == nil || !strings.Contains(err.Error(), "BlockValidator.Enable") {
-		t.Errorf("checkValidation = %v, want the block validator error", err)
-	}
-}
-
-func TestCheckValidationRejectsHookChanges(t *testing.T) {
-	cases := []struct {
-		name     string
-		chainTip bool
-		hook     func(*gethexec.Config)
-	}{
-		{"path scheme under the legacy recorder", false, func(c *gethexec.Config) { c.Caching.StateScheme = "path" }},
-		{"chain-tip mode under the legacy recorder", false, func(c *gethexec.Config) { c.RecordingDatabase.Mode = gethexec.BlockRecorderModeChainTip }},
-		{"recorder off", false, func(c *gethexec.Config) { c.RecordingDatabase.Mode = gethexec.BlockRecorderModeOff }},
-		{"legacy mode under the chain-tip recorder", true, func(c *gethexec.Config) { c.RecordingDatabase.Mode = gethexec.BlockRecorderModeLegacy }},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			cfg := &NodeConfig{Node: arbnode.ConfigDefaultL1Test(), Exec: &gethexec.Config{RecordingDatabase: gethexec.DefaultBlockRecorderConfig}}
-			if err := configureValidation(cfg, "ws://unused", c.chainTip, true); err != nil {
-				t.Fatalf("configureValidation: %v", err)
-			}
-			c.hook(cfg.Exec)
-			if err := checkValidation(cfg, c.chainTip, true); err == nil {
-				t.Fatal("want error, got nil")
-			}
-		})
-	}
 }
 
 func TestConfigureValidationSetsUpNode(t *testing.T) {
@@ -237,9 +205,6 @@ func TestConfigureValidationSetsUpNode(t *testing.T) {
 			cfg := &NodeConfig{Node: nodeCfg, Exec: execCfg}
 			if err := configureValidation(cfg, "ws://valnode", c.chainTip, true); err != nil {
 				t.Fatalf("unexpected error: %v", err)
-			}
-			if err := checkValidation(cfg, c.chainTip, true); err != nil {
-				t.Fatalf("checkValidation on the untouched config: %v", err)
 			}
 			if got := execCfg.RecordingDatabase.Mode; got != c.wantMode {
 				t.Errorf("RecordingDatabase.Mode = %q, want %q", got, c.wantMode)

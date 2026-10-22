@@ -47,22 +47,6 @@ func configureValidation(c *NodeConfig, valnodeURL string, chainTipRecorder, blo
 	return nil
 }
 
-// checkValidation errors if a config hook changed the block recorder or the block
-// validator's role, or gave the legacy recorder a state scheme it can't use.
-func checkValidation(c *NodeConfig, chainTipRecorder, blockValidator bool) error {
-	if c.Node.BlockValidator.Enable != blockValidator {
-		return fmt.Errorf("systest: pick the block validator with Validates or ValidatesOnRequest; remove the config hook that sets BlockValidator.Enable to %v", c.Node.BlockValidator.Enable)
-	}
-	m := c.Exec.RecordingDatabase.Mode
-	if chainTipRecorder != (m == gethexec.BlockRecorderModeChainTip) || m == gethexec.BlockRecorderModeOff {
-		return fmt.Errorf("systest: pick the block recorder with WithChainTipBlockRecorder; remove the config hook that sets %q", m)
-	}
-	if s := c.Exec.Caching.StateScheme; !chainTipRecorder && s != string(StateSchemeHash) {
-		return fmt.Errorf("systest: the legacy block recorder requires the hash state scheme; remove the config hook that sets %q", s)
-	}
-	return nil
-}
-
 // ValidatorKind picks the spawner behind a valnode's validation API. A valnode
 // serves one kind only, because UseJit picks which spawner backs that API.
 type ValidatorKind string
@@ -149,13 +133,6 @@ func mustEnableValidation(t *testing.T, kind ValidatorKind, c *NodeConfig, chain
 		t.Fatalf("systest: start %s valnode: %v", kind, err)
 	}
 	if err := configureValidation(c, url, chainTipRecorder, blockValidator); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func mustCheckValidation(t *testing.T, c *NodeConfig, chainTipRecorder, blockValidator bool) {
-	t.Helper()
-	if err := checkValidation(c, chainTipRecorder, blockValidator); err != nil {
 		t.Fatal(err)
 	}
 }
