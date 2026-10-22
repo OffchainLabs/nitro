@@ -337,7 +337,7 @@ func init() {
 			second: func(env *systest.Env, first *pgaBid) *pgaBid {
 				return newPGABid(env, "Sender", 50, notIncluded, withNonce(first.tx.Nonce()))
 			},
-			wantErr: gethexec.ErrNoncePending,
+			wantErr: core.ErrNonceTooLow,
 		},
 		{
 			name:     "PGASameNonceUnderpricedReplacementRejected",
