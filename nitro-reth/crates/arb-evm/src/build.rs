@@ -611,14 +611,15 @@ where
         >,
     R::Transaction: TransactionEnvelope<TxType: Send + 'static>,
 {
-    /// Pops the next scheduled retry tx (e.g. an auto-redeem) pending execution, in FIFO order.
+    /// Pops the next scheduled retry tx (e.g. an auto-redeem) in FIFO order, skipping retries
+    /// whose ticket no longer exists.
     pub fn next_scheduled_tx(&mut self) -> Option<Vec<u8>> {
         while let Some(next) = self.redeem_queue.pop_front() {
             if let Some(ticket_id) = decode_retry_tx(&next).map(|retry| retry.ticket_id)
                 && !self.retryable_exists(ticket_id)
             {
-                // Go skips RetryTx whose ticket was deleted earlier in the block, without charging
-                // gas.
+                // Go skips RetryTx whose ticket was deleted earlier in the block,
+                // without charging gas.
                 continue;
             }
             return Some(next);
@@ -626,7 +627,7 @@ where
         None
     }
 
-    /// Whether retryable exists and hasn't expired
+    /// Whether the retryable exists and hasn't expired.
     fn retryable_exists(&mut self, ticket_id: B256) -> bool {
         let current_time = {
             let block = self.inner.evm().block();
@@ -1168,9 +1169,8 @@ where
         >,
     R::Transaction: TransactionEnvelope<TxType: Send + 'static>,
 {
-    /// Executes `tx` without committing it. Called only by
-    /// [`BlockExecutor::execute_transaction_without_commit`], which charges the block budget on
-    /// failure.
+    /// Called only by [`BlockExecutor::execute_transaction_without_commit`], which charges the
+    /// block budget on failure.
     fn execute_transaction_impl(
         &mut self,
         tx: impl ExecutableTx<Self>,
@@ -2364,7 +2364,6 @@ where
             .expect_delta(state_balance_delta(self.inner.evm().db()).unwrap_or_default());
         self.inner.apply_pre_execution_changes()?;
 
-        // Populate header-derived fields from the EVM block/cfg environment.
         {
             let block = self.inner.evm().block();
             let timestamp = Block::timestamp(block).to::<u64>();
@@ -2387,10 +2386,8 @@ where
             }
         }
 
-        // Ensure L2 block number is set for precompile access.
-        // block_env.number holds L1 block number; L2 comes from the sealed header
-        // (set via arb_context_for_block or with_arb_ctx). If still 0, we're in a
-        // path where it wasn't explicitly set — this shouldn't happen in production.
+        // `block_env.number` is the L1 block number; the L2 number comes from the sealed header
+        // (`arb_context_for_block` or `with_arb_ctx`) and is 0 only on paths that never set it.
         if self.arb_ctx.l2_block_number > 0 {
             self.precompile_ctx
                 .block
@@ -2429,17 +2426,12 @@ where
         if let Ok(l1_block_number) = arb_state.blockhashes.l1_block_number(state_ref) {
             let lower = l1_block_number.saturating_sub(256);
             for n in lower..l1_block_number {
-                // Reborrow `state_ref` for the read; the borrow ends before
-                // the subsequent `block_hashes.insert` writes to the cache.
                 if let Ok(Some(hash)) = arb_state.blockhashes.block_hash(state_ref, n) {
                     state_ref.block_hashes.insert(n, hash);
                 }
             }
         }
 
-        // L2 block hashes for arbBlockHash(): parent from the header, deeper
-        // committed ancestors from the state provider. The producer additionally
-        // surfaces unflushed in-memory ancestors via its own header-chain walk.
         {
             let parent_hash = self.arb_ctx.parent_hash;
             let current_l2 = self.arb_ctx.l2_block_number;
