@@ -23,7 +23,9 @@ use arbos::{
         derive_arb_header_info, finalize_header, slot_over_bundle,
     },
     internal_tx::{self, create_internal_tx},
-    parse_l2::{ParsedTransaction, parse_incoming_transactions, parsed_tx_to_signed},
+    parse_l2::{
+        ParsedL2Message, ParsedTransaction, parse_incoming_transactions, parsed_tx_to_signed,
+    },
     types::MessageWithMetadata,
 };
 use reth_chainspec::{Chain, ChainSpec};
@@ -86,8 +88,14 @@ pub fn execute_block<R: PreimageResolver + Debug>(
         .with_bundle_update()
         .build();
 
-    // Step 4: The transactions. The node is handed them already parsed.
-    let parsed = parse_incoming_transactions(&message.message).expect("the message must parse");
+    // Step 4: The transactions. The node is handed them already parsed. A fault
+    // the canonical chain tolerates yields an empty block; one the node refuses
+    // to build cannot be replayed either.
+    let parsed = match parse_incoming_transactions(&message.message) {
+        ParsedL2Message::Transactions(parsed) => parsed,
+        ParsedL2Message::EmptyBlock(_) => vec![],
+        ParsedL2Message::NoBlock(reason) => panic!("{reason}: cannot proceed to process block"),
+    };
 
     // Step 5: The execution context.
     let execution_context = EthBlockExecutionCtx {
