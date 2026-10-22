@@ -8,17 +8,24 @@
 
 use alloy_primitives::B256;
 use arb_replay::programs::{ACTIVATE_FIXTURE_WAT, ACTIVATION_PARAMS, INVALID_FIXTURE_WAT};
+use arbos::programs::types::ActivationResult;
 use cfg_if::cfg_if;
 #[cfg(target_family = "wasm")]
 use {
     alloy_primitives::hex,
     arb_chain_state::{BlockStateDb, OracleResolver},
     arb_replay::programs::{
-        NEW_PROGRAM_PARAMS, PREPARE_MAX_WASM_SIZE, PROGRAM_PARAMS, SET_RESPONSE_PARAMS, evm_data,
+        CALLER_FIXTURE_WAT, NEW_PROGRAM_PARAMS, PREPARE_MAX_WASM_SIZE, PROGRAM_PARAMS,
+        SET_RESPONSE_PARAMS, contract_call_response, evm_data, parse_contract_call,
     },
     arb_replay::replay::{derive_new_block_header, next_message},
     // Wasm-only: natively there is no `wavmio` host to read any of this from.
     arb_wavmio::{HostOracle, WavmioOracle},
+    nitro_arbutil::evm::{
+        api::{EvmApiMethod, Gas, VecReader},
+        req::RequestHandler,
+        user::UserOutcome,
+    },
 };
 
 fn main() {
@@ -40,7 +47,14 @@ fn main() {
     cfg_if! {
         if #[cfg(target_family = "wasm")] {
             let module_hash = stylus_activation();
-            stylus_program_lifecycle(module_hash);
+            if cfg!(feature = "test-nested-program") {
+                let caller = activate(CALLER_FIXTURE_WAT).0.module_hash;
+                let mut handler = NestedCall { callee: module_hash };
+                stylus_program_lifecycle(caller, CALLER_FIXTURE_WAT, &mut handler);
+            } else {
+                let mut handler = SET_RESPONSE_PARAMS;
+                stylus_program_lifecycle(module_hash, ACTIVATE_FIXTURE_WAT, &mut handler);
+            }
             replay_block();
         } else {
             stylus_activation();
@@ -70,26 +84,12 @@ fn read_mel_inputs(oracle: impl WavmioOracle) -> alloy_primitives::B256 {
 /// `programs.activate_v2`; natively the same call runs real prover activation on
 /// the same bytes.
 fn stylus_activation() -> B256 {
-    let p = ACTIVATION_PARAMS;
     let fixture = if cfg!(feature = "test-invalid-program") {
         INVALID_FIXTURE_WAT
     } else {
         ACTIVATE_FIXTURE_WAT
     };
-    let wasm = wat::parse_str(fixture).expect("compile activation fixture");
-    let mut gas = p.gas;
-
-    let result = arb_stylus::activate_program(
-        &wasm,
-        &p.codehash,
-        p.stylus_version,
-        p.arbos_version,
-        p.page_limit,
-        p.debug,
-        &mut gas,
-    )
-    .expect("activation failed");
-
+    let (result, gas) = activate(fixture);
     println!(
         "arb-replay stylus activation: ok (module {}, footprint {}, init {}, cached {}, asm {}, gas left {})",
         result.module_hash,
@@ -102,30 +102,33 @@ fn stylus_activation() -> B256 {
     result.module_hash
 }
 
-/// Prepares the program activated under `module_hash` and runs it through the request loop;
-/// echoes each request while answering it with the fixture response, then the outcome.
+fn activate(wat: &str) -> (ActivationResult, u64) {
+    let p = ACTIVATION_PARAMS;
+    let wasm = wat::parse_str(wat).expect("compile activation fixture");
+    let mut gas = p.gas;
+    let result = arb_stylus::activate_program(
+        &wasm,
+        &p.codehash,
+        p.stylus_version,
+        p.arbos_version,
+        p.page_limit,
+        p.debug,
+        &mut gas,
+    )
+    .expect("activation failed");
+    (result, gas)
+}
+
+/// Runs the program activated under `module_hash` with the fixture calldata and echoes the
+/// outcome.
 #[cfg(target_family = "wasm")]
-fn stylus_program_lifecycle(module_hash: B256) {
-    let activation = ACTIVATION_PARAMS;
+fn stylus_program_lifecycle(
+    module_hash: B256,
+    wat: &str,
+    handler: &mut impl RequestHandler<VecReader>,
+) {
     let params = NEW_PROGRAM_PARAMS;
-    let mut response = SET_RESPONSE_PARAMS;
-    arb_stylus::prepare_program(
-        &module_hash.0,
-        &activation.codehash,
-        PREPARE_MAX_WASM_SIZE,
-        activation.page_limit,
-        activation.debug,
-        activation.stylus_version,
-        || wat::parse_str(ACTIVATE_FIXTURE_WAT).expect("compile activation fixture"),
-    );
-    let (gas_left, outcome) = arb_stylus::call_program_loop(
-        &module_hash.0,
-        params.calldata,
-        params.gas,
-        &evm_data(module_hash),
-        &PROGRAM_PARAMS,
-        &mut response,
-    );
+    let (gas_left, outcome) = run_program(module_hash, wat, params.calldata, params.gas, handler);
     let (status, output) = outcome.into_data();
     println!(
         "arb-replay stylus program: ok (gas left {}, status {}, output {})",
@@ -133,6 +136,67 @@ fn stylus_program_lifecycle(module_hash: B256) {
         u8::from(status),
         hex::encode(&output),
     );
+}
+
+/// Ports of `handleProgramPrepare` and `CallProgramLoop`, as Go's `callProgram` runs them.
+#[cfg(target_family = "wasm")]
+fn run_program(
+    module_hash: B256,
+    wat: &str,
+    calldata: &[u8],
+    gas: u64,
+    handler: &mut impl RequestHandler<VecReader>,
+) -> (Gas, UserOutcome) {
+    let activation = ACTIVATION_PARAMS;
+    arb_stylus::prepare_program(
+        &module_hash.0,
+        &activation.codehash,
+        PREPARE_MAX_WASM_SIZE,
+        activation.page_limit,
+        activation.debug,
+        activation.stylus_version,
+        || wat::parse_str(wat).expect("compile activation fixture"),
+    );
+    arb_stylus::call_program_loop(
+        &module_hash.0,
+        calldata,
+        gas,
+        &evm_data(module_hash),
+        &PROGRAM_PARAMS,
+        handler,
+    )
+}
+
+/// Answers a `ContractCall` by running the `callee` program with the call's
+/// calldata and gas.
+#[cfg(target_family = "wasm")]
+struct NestedCall {
+    callee: B256,
+}
+
+#[cfg(target_family = "wasm")]
+impl RequestHandler<VecReader> for NestedCall {
+    fn request(
+        &mut self,
+        method: EvmApiMethod,
+        data: impl AsRef<[u8]>,
+    ) -> (Vec<u8>, VecReader, Gas) {
+        assert!(
+            matches!(method, EvmApiMethod::ContractCall),
+            "the caller fixture made a {method:?} request"
+        );
+        let (calldata, gas) = parse_contract_call(data.as_ref());
+        let mut response = SET_RESPONSE_PARAMS;
+        let (gas_left, outcome) = run_program(
+            self.callee,
+            ACTIVATE_FIXTURE_WAT,
+            calldata,
+            gas,
+            &mut response,
+        );
+        let (status, output) = outcome.into_data();
+        contract_call_response(gas, gas_left.0, u8::from(status), output)
+    }
 }
 
 /// The actual replay body. Currently, just a fraction of the final work.

@@ -52,7 +52,7 @@ pub(super) struct StylusHost {
     pub(super) program_prepare: Option<PrepareCall>,
     pub(super) create_stylus_config: Option<StylusConfigCall>,
     pub(super) create_evm_data: Option<EvmDataCall>,
-    pub(super) new_program: Option<NewProgramCall>,
+    pub(super) new_programs: Vec<NewProgramCall>,
     pub(super) calls: Vec<Call>,
 }
 
@@ -77,7 +77,7 @@ impl StylusHost {
             program_prepare: None,
             create_stylus_config: None,
             create_evm_data: None,
-            new_program: None,
+            new_programs: vec![],
             calls: vec![],
         }
     }
@@ -621,7 +621,7 @@ fn new_program(
     let module_hash: [u8; 32] = mem.read_fixed(module_hash_ptr);
     let calldata = mem.read_slice(calldata_ptr, calldata_len as usize);
     let host = &mut data.stylus;
-    host.new_program = Some(NewProgramCall {
+    host.new_programs.push(NewProgramCall {
         module_hash,
         calldata: calldata.clone(),
         gas,

@@ -25,6 +25,26 @@ pub const ACTIVATE_FIXTURE_WAT: &str = r#"
         (i32.const 0)))
 "#;
 
+/// Calls a contract with its own calldata and returns what the call returned.
+pub const CALLER_FIXTURE_WAT: &str = r#"
+(module
+    (import "vm_hooks" "read_args" (func $read_args (param i32)))
+    (import "vm_hooks" "call_contract"
+        (func $call_contract (param i32 i32 i32 i32 i64 i32) (result i32)))
+    (import "vm_hooks" "read_return_data" (func $read_return_data (param i32 i32 i32) (result i32)))
+    (import "vm_hooks" "write_result" (func $write_result (param i32 i32)))
+    (memory (export "memory") 1 1)
+    ;; 0: calldata, 32: callee, 52: value, 84: return data length, 96: return data
+    (func (export "user_entrypoint") (param $args_len i32) (result i32)
+        (call $read_args (i32.const 0))
+        (drop (call $call_contract
+            (i32.const 32) (i32.const 0) (local.get $args_len) (i32.const 52)
+            (i64.const -1) (i32.const 84)))
+        (drop (call $read_return_data (i32.const 96) (i32.const 0) (i32.load (i32.const 84))))
+        (call $write_result (i32.const 96) (i32.load (i32.const 84)))
+        (i32.const 0)))
+"#;
+
 pub const INVALID_FIXTURE_WAT: &str = r#"
 (module
     (memory (export "memory") 1 1))
@@ -127,4 +147,23 @@ impl RequestHandler<VecReader> for SetResponseParams {
             Gas(self.gas),
         )
     }
+}
+
+pub fn parse_contract_call(request: &[u8]) -> (&[u8], u64) {
+    // contract (20), value (32), gas left (8), then the gas requested
+    let (gas, calldata) = request[60..].split_at(8);
+    (calldata, u64::from_be_bytes(gas.try_into().unwrap()))
+}
+
+pub fn contract_call_response(
+    gas: u64,
+    gas_left: u64,
+    status: u8,
+    output: Vec<u8>,
+) -> (Vec<u8>, VecReader, Gas) {
+    (
+        vec![status],
+        VecReader::new(output),
+        Gas(gas.saturating_sub(gas_left)),
+    )
 }

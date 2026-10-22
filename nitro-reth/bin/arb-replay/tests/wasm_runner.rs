@@ -33,8 +33,9 @@ use std::{
 use alloy_primitives::{Address, B256, hex, keccak256};
 use arb_chainspec::arbos_version::ARBOS_VERSION_30;
 use arb_replay::programs::{
-    ACTIVATE_FIXTURE_WAT, ACTIVATION_PARAMS, INVALID_FIXTURE_WAT, NEW_PROGRAM_PARAMS,
-    PREPARE_MAX_WASM_SIZE, PROGRAM_PARAMS, SET_RESPONSE_PARAMS, evm_data,
+    ACTIVATE_FIXTURE_WAT, ACTIVATION_PARAMS, CALLER_FIXTURE_WAT, INVALID_FIXTURE_WAT,
+    NEW_PROGRAM_PARAMS, PREPARE_MAX_WASM_SIZE, PROGRAM_PARAMS, SET_RESPONSE_PARAMS,
+    contract_call_response, evm_data, parse_contract_call,
 };
 use arb_stylus::{
     MeteredMachine, NativeInstance, RunProgram, StylusConfig, StylusError, compile_config,
@@ -54,8 +55,8 @@ use caller_env::{
     wasmer_traits::{HasMemory, WasmerMem},
 };
 use nitro_arbutil::evm::{
-    api::{EVM_API_METHOD_REQ_OFFSET, Gas},
-    req::EvmApiRequestor,
+    api::{EVM_API_METHOD_REQ_OFFSET, EvmApiMethod, Gas, VecReader},
+    req::{EvmApiRequestor, RequestHandler},
     user::UserOutcomeKind,
 };
 use nitro_prover::programs::StylusData;
@@ -88,7 +89,7 @@ impl Default for RunnerEnv {
             time: 0,
             rand_state: 0,
             stdout: vec![],
-            stylus: StylusHost::serving([fixture_module()]),
+            stylus: StylusHost::serving([activated(ACTIVATE_FIXTURE_WAT)]),
             wavmio: WavmioState::default(),
             oracle: Box::new(served_chain().oracle()),
             mel_config_word: B256::ZERO,
@@ -440,33 +441,66 @@ fn activate_with_guest_params(wasm: &[u8]) -> eyre::Result<([u8; 32], StylusData
     Ok((module_hash, info, gas))
 }
 
-/// The fixture program as a validation input carries it: under the module hash
+/// A fixture program as a validation input carries it: under the module hash
 /// its activation produces.
-fn fixture_module() -> ([u8; 32], Activated) {
-    let wasm = fixture_wasm();
+fn activated(wat: &str) -> ([u8; 32], Activated) {
+    let wasm = wat::parse_str(wat).expect("compile fixture wat");
     let (module_hash, ..) = activate_with_guest_params(&wasm).expect("the fixture activates");
     let debug = ACTIVATION_PARAMS.debug;
     (module_hash, Activated { wasm, debug })
 }
 
-/// The fixture program run here, answering its requests with the guest's own
-/// handler: what the guest's request loop must report.
-fn run_directly(module_hash: [u8; 32]) -> (u64, u8, Vec<u8>) {
+/// `wasm` run here under `module_hash`, answering its requests with `handler`:
+/// what the guest's request loop must report.
+fn run_directly(
+    wasm: Vec<u8>,
+    module_hash: [u8; 32],
+    calldata: &[u8],
+    gas: u64,
+    handler: impl RequestHandler<VecReader>,
+) -> (u64, u8, Vec<u8>) {
     let params = PROGRAM_PARAMS;
     let config = StylusConfig::new(params.version, params.max_depth, params.ink_price);
     let compile =
         compile_config(params.version, ACTIVATION_PARAMS.debug).expect("supported version");
     let evm_data = evm_data(B256::from(module_hash));
-    let evm_api = EvmApiRequestor::new(SET_RESPONSE_PARAMS, evm_data.storage_cache_limit);
-    let mut instance =
-        NativeInstance::from_bytes(fixture_wasm(), evm_api, evm_data, &compile, config)
-            .expect("link the fixture");
-    let ink = config.pricing.gas_to_ink(Gas(NEW_PROGRAM_PARAMS.gas));
+    let evm_api = EvmApiRequestor::new(handler, evm_data.storage_cache_limit);
+    let mut instance = NativeInstance::from_bytes(wasm, evm_api, evm_data, &compile, config)
+        .expect("link the fixture");
+    let ink = config.pricing.gas_to_ink(Gas(gas));
     let outcome = instance
-        .run_main(NEW_PROGRAM_PARAMS.calldata, config, ink)
+        .run_main(calldata, config, ink)
         .expect("run the fixture");
     let gas_left = config.pricing.ink_to_gas(instance.ink_left().ink());
     (gas_left.0, outcome as u8, instance.env().outs.clone())
+}
+
+/// The guest's `NestedCall`, run here: answers a `ContractCall` by running the
+/// fixture program directly.
+struct DirectNestedCall {
+    callee: [u8; 32],
+}
+
+impl RequestHandler<VecReader> for DirectNestedCall {
+    fn request(
+        &mut self,
+        method: EvmApiMethod,
+        data: impl AsRef<[u8]>,
+    ) -> (Vec<u8>, VecReader, Gas) {
+        assert!(
+            matches!(method, EvmApiMethod::ContractCall),
+            "the caller fixture made a {method:?} request"
+        );
+        let (calldata, gas) = parse_contract_call(data.as_ref());
+        let (gas_left, status, output) = run_directly(
+            fixture_wasm(),
+            self.callee,
+            calldata,
+            gas,
+            SET_RESPONSE_PARAMS,
+        );
+        contract_call_response(gas, gas_left, status, output)
+    }
 }
 
 /// `programs.program_requires_prepare` as no validator answers it: always.
@@ -585,7 +619,7 @@ fn replay_wasm_derives_the_next_block_header() {
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
 fn replay_wasm_runs_the_stylus_request_loop() {
     with_classic_guest(|stdout, env| {
-        let (module_hash, _) = fixture_module();
+        let (module_hash, _) = activated(ACTIVATE_FIXTURE_WAT);
         let host = &env.stylus;
         assert_eq!(
             host.program_requires_prepare,
@@ -632,12 +666,12 @@ fn replay_wasm_runs_the_stylus_request_loop() {
         );
         let params = NEW_PROGRAM_PARAMS;
         assert_eq!(
-            host.new_program,
-            Some(NewProgramCall {
+            host.new_programs,
+            [NewProgramCall {
                 module_hash,
                 calldata: params.calldata.to_vec(),
                 gas: params.gas,
-            }),
+            }],
             "guest passed unexpected new_program arguments"
         );
         let (first, done) = (0x10001, 0x10002);
@@ -667,7 +701,13 @@ fn replay_wasm_runs_the_stylus_request_loop() {
             )),
             "request echo mismatch: {stdout:?}"
         );
-        let (gas_left, status, output) = run_directly(module_hash);
+        let (gas_left, status, output) = run_directly(
+            fixture_wasm(),
+            module_hash,
+            params.calldata,
+            params.gas,
+            SET_RESPONSE_PARAMS,
+        );
         assert_eq!(
             (status, output.as_slice()),
             (UserOutcome::Success as u8, response.result.as_slice()),
@@ -715,7 +755,7 @@ fn replay_wasm_panics_on_stylus_system_error() {
     });
     ended.expect_err("guest must not report success on a system error");
 
-    let (module_hash, _) = fixture_module();
+    let (module_hash, _) = activated(ACTIVATE_FIXTURE_WAT);
     assert!(
         stdout.contains(&format!(
             "Stylus system error not resolved (module=0x{}, status={SYSTEM_ERROR}): {}",
@@ -739,8 +779,15 @@ fn replay_wasm_maps_unknown_status_to_failure() {
     });
     ended.expect("guest must survive an unknown status");
 
-    let (module_hash, _) = fixture_module();
-    let (gas_left, ..) = run_directly(module_hash);
+    let (module_hash, _) = activated(ACTIVATE_FIXTURE_WAT);
+    let params = NEW_PROGRAM_PARAMS;
+    let (gas_left, ..) = run_directly(
+        fixture_wasm(),
+        module_hash,
+        params.calldata,
+        params.gas,
+        SET_RESPONSE_PARAMS,
+    );
     assert!(
         stdout.contains(&format!(
             "arb-replay stylus program: ok (gas left {gas_left}, status {}, output ",
@@ -763,7 +810,7 @@ fn replay_wasm_prepares_when_the_runner_asks() {
     });
     ended.expect("guest must succeed when the runner asks to prepare");
 
-    let (module_hash, _) = fixture_module();
+    let (module_hash, _) = activated(ACTIVATE_FIXTURE_WAT);
     let activation = ACTIVATION_PARAMS;
     assert_eq!(
         host.program_prepare,
@@ -818,5 +865,107 @@ fn replay_wasm_surfaces_activation_errors() {
             .map(|call| &call.wasm),
         Some(&invalid),
         "guest activated something other than the invalid fixture"
+    );
+}
+
+/// The callee runs on top of the parked caller and is popped first; the caller
+/// then resumes on the request id it was issued before the callee started.
+#[test]
+#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
+fn replay_wasm_runs_a_nested_stylus_program() {
+    let wasm = build_wasm(&["test-nested-program"]);
+    let (callee, callee_module) = activated(ACTIVATE_FIXTURE_WAT);
+    let (caller, caller_module) = activated(CALLER_FIXTURE_WAT);
+    let mut store = Store::default();
+    let func_env = FunctionEnv::new(
+        &mut store,
+        RunnerEnv {
+            stylus: StylusHost::serving([(callee, callee_module), (caller, caller_module)]),
+            ..RunnerEnv::default()
+        },
+    );
+
+    let instance = instantiate_guest(&mut store, &wasm, &func_env);
+    run_guest(&mut store, &instance).expect("wasm execution");
+
+    let stdout = guest_stdout(&store, &func_env);
+    let host = &func_env.as_ref(&store).stylus;
+    let params = NEW_PROGRAM_PARAMS;
+    let [outer, inner] = host.new_programs.as_slice() else {
+        panic!("guest linked {:?}", host.new_programs);
+    };
+    assert_eq!(
+        outer,
+        &NewProgramCall {
+            module_hash: caller,
+            calldata: params.calldata.to_vec(),
+            gas: params.gas,
+        },
+        "guest linked an unexpected caller"
+    );
+    assert_eq!(
+        (inner.module_hash, inner.calldata.as_slice()),
+        (callee, params.calldata.as_slice()),
+        "guest linked an unexpected callee"
+    );
+
+    let (callee_gas_left, ..) = run_directly(
+        fixture_wasm(),
+        callee,
+        params.calldata,
+        inner.gas,
+        SET_RESPONSE_PARAMS,
+    );
+    let (call, load, load_done, call_done) = (0x10001, 0x10002, 0x10003, 0x10004);
+    let response = SET_RESPONSE_PARAMS;
+    assert_eq!(
+        host.calls,
+        [
+            Call::GetRequest(call),
+            Call::GetRequestData(call),
+            Call::GetRequest(load),
+            Call::GetRequestData(load),
+            Call::SetResponse(SetResponseCall {
+                id: load,
+                gas: response.gas,
+                result: response.result.to_vec(),
+                raw_data: response.raw_data.to_vec(),
+            }),
+            Call::SendResponse(load),
+            Call::GetRequest(load_done),
+            Call::GetRequestData(load_done),
+            Call::Pop,
+            Call::SetResponse(SetResponseCall {
+                id: call,
+                gas: inner.gas - callee_gas_left,
+                result: vec![UserOutcome::Success as u8],
+                raw_data: response.result.to_vec(),
+            }),
+            Call::SendResponse(call),
+            Call::GetRequest(call_done),
+            Call::GetRequestData(call_done),
+            Call::Pop,
+        ],
+        "guest's nested request loop deviates from CallProgramLoop"
+    );
+
+    let (gas_left, status, output) = run_directly(
+        wat::parse_str(CALLER_FIXTURE_WAT).expect("compile caller wat"),
+        caller,
+        params.calldata,
+        params.gas,
+        DirectNestedCall { callee },
+    );
+    assert_eq!(
+        (status, output.as_slice()),
+        (UserOutcome::Success as u8, response.result.as_slice()),
+        "the caller should return what the callee returned"
+    );
+    assert!(
+        stdout.contains(&format!(
+            "arb-replay stylus program: ok (gas left {gas_left}, status {status}, output {})",
+            hex::encode(&output),
+        )),
+        "program echo mismatch: {stdout:?}"
     );
 }

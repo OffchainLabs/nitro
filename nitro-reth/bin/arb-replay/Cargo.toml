@@ -15,6 +15,7 @@ path = "src/main.rs"
 [features]
 mel = []
 test-invalid-program = []
+test-nested-program = []
 
 [dependencies]
 alloy-consensus = { workspace = true, features = ["k256"] }
