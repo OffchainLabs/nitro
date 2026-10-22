@@ -54,6 +54,9 @@ func TestFollowerExecEligibility(t *testing.T) {
 		{"sequencer coordinator", func(b *builder) { WithL1()(b); WithSeqCoordinator(NewRedis())(b) }, scheduleParams{}, "the scenario needs an in-process follower"},
 		{"without external follower", func(b *builder) { WithMultiNode()(b); WithoutExternalFollower()(b) }, scheduleParams{}, "the scenario needs an in-process follower"},
 		{"L3", func(b *builder) { WithL1()(b); WithL3()(b) }, scheduleParams{}, ""},
+		{"onchain DA", func(b *builder) { WithDA(DAOnchain)(b) }, scheduleParams{}, ""},
+		{"AnyTrust", func(b *builder) { WithDA(DAAnyTrust)(b) }, scheduleParams{}, "chain config override changes the genesis"},
+		{"DA matrix", func(b *builder) { MatrixDA(DAOnchain, DAAnyTrust)(b) }, scheduleParams{}, "DA matrix can change the genesis"},
 	}
 	for _, c := range tests {
 		t.Run(c.name, func(t *testing.T) {

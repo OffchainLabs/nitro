@@ -81,6 +81,23 @@ func (e DBEngine) Valid() bool {
 	return false
 }
 
+// DAMode is where the batch poster stores batch data.
+type DAMode string
+
+const (
+	DAOnchain  DAMode = "onchain"  // the parent chain, as calldata or blobs
+	DAAnyTrust DAMode = "anytrust" // a one-member AnyTrust committee storing local files
+)
+
+// Valid reports whether m is a known DA mode.
+func (m DAMode) Valid() bool {
+	switch m {
+	case DAOnchain, DAAnyTrust:
+		return true
+	}
+	return false
+}
+
 // Topology selects which node layout buildNode constructs.
 type Topology int
 
@@ -109,6 +126,7 @@ type Spec struct {
 	ArbOSVersion containers.Option[uint64]
 	StateScheme  containers.Option[StateScheme]
 	DBEngine     containers.Option[DBEngine]
+	DA           DAMode
 	Category     string
 	Topology     Topology
 	// L3 builds an L3 sequencer on the L2 (WithL3).
