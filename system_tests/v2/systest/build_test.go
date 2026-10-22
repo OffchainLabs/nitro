@@ -270,3 +270,33 @@ func TestOnlyAConfirmingStakerFastConfirms(t *testing.T) {
 		t.Error("a staker fast-confirms with no fast confirmer")
 	}
 }
+
+func TestSafeFastConfirmationAddsOnlyAResolver(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opts []TestOption
+		want []string
+	}{
+		{"alone", []TestOption{WithSafeFastConfirmation()}, []string{"ResolveNodes"}},
+		{"beside a staking follower", []TestOption{WithStakingValidation(), WithSafeFastConfirmation()}, []string{"MakeNodes", "ResolveNodes"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newBuilder()
+			b.name = "X"
+			Compose(tc.opts...)(b)
+			b.validate()
+			var got []string
+			for i, f := range b.followers {
+				c := &NodeConfig{Node: arbnode.ConfigDefaultL1NonSequencerTest()}
+				enableStaker(c, Spec{}, followerName("follower", i), i)
+				for _, hook := range f.config {
+					hook(c, nil)
+				}
+				got = append(got, c.Node.Staker.Strategy)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("staker strategies = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

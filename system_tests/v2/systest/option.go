@@ -634,8 +634,10 @@ func SafeConfirms(extraOwners int) FastConfirmer {
 }
 
 // WithSafeFastConfirmation makes a Safe of two staking followers the fast
-// confirmer, adding the second follower. Use WithFastConfirmation(SafeConfirms(0))
-// and declare the second staker with WithFollower(Stakes()).
+// confirmer. It adds the second follower, which only resolves assertions. Another
+// staking node has to post them, such as WithStakingValidation's follower. Use
+// WithFastConfirmation(SafeConfirms(0)) and declare the second staker with
+// WithFollower(Stakes()).
 func WithSafeFastConfirmation() TestOption {
 	return Compose(WithFastConfirmation(SafeConfirms(0)), WithFollower(Stakes(), Config(resolveNodes)))
 }
