@@ -62,9 +62,7 @@ func testRunSetForwardToWhilePaused(env *systest.Env) {
 	})
 	// A resend that reaches the sequencer after ForwardTo skips the queue this scenario drains.
 	// queuedBefore counts the tx that the timed-out send above left in the queue.
-	env.WaitFor("the resent tx in the sequencer queue", func() bool {
-		return sent.Load() || sequencer.QueuedTxCount() > queuedBefore
-	})
+	env.L2.WaitForSequencerQueue(queuedBefore + 1)
 	if sent.Load() {
 		env.True(false, "the resent tx left the paused sequencer with result %v instead of staying in the queue", sendErr)
 	}

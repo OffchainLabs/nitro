@@ -1966,12 +1966,6 @@ func (s *Sequencer) QuiescentForTesting() bool {
 	return s.pendingQueueItemsResults == nil && !s.pendingDelayedMsgCommit && !s.hasPendingRegularTxs()
 }
 
-// WaitForSequencingPassForTesting blocks until any in-flight sequencing turn has finished, so a
-// test can assert on what that turn did. Tests do not need it after Pause, which waits already.
-func (s *Sequencer) WaitForSequencingPassForTesting() {
-	s.waitForInFlightSequencingTurn()
-}
-
 func (s *Sequencer) OrderingStrategyForTesting() string {
 	return s.orderingStrategy.Load().String()
 }

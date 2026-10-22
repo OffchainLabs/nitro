@@ -90,10 +90,7 @@ func init() {
 		sequencer.Pause()
 		enqueueParked(env, []*pgaBid{n2}, &wg)
 		sequencer.Activate()
-		env.WaitFor("successor left the incoming queue", func() bool {
-			return sequencer.QueuedTxCount() == 0
-		})
-		sequencer.WaitForSequencingPassForTesting()
+		env.L2.WaitForSequencerQuiescent()
 		env.L2.RequireNoReceipt(n2.tx)
 
 		// The predecessors release it.
