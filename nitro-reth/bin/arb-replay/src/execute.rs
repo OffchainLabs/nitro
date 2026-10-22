@@ -246,7 +246,7 @@ mod tests {
     fn the_deposit_block_holds_the_deposit_and_it_succeeds() {
         let (chain, executed, _) = execute_deposit_block();
 
-        let deposit = chain.deposit.as_ref().expect("the fixture built a deposit");
+        let deposit = chain.block.deposit();
         assert_eq!(
             executed.transactions.len(),
             2,
@@ -274,7 +274,7 @@ mod tests {
     #[test]
     fn the_deposit_credits_the_recipient_and_mints_the_value() {
         let (chain, executed, _) = execute_deposit_block();
-        let deposit = chain.deposit.as_ref().expect("the fixture built a deposit");
+        let deposit = chain.block.deposit();
 
         assert_eq!(
             balance(&executed, deposit.to),
@@ -324,7 +324,10 @@ mod tests {
         // storage, so every slot on it is unwritten.
         assert_eq!(
             reader
-                .read_slot(chain.transfer.sender, B256::from(U256::from(u64::MAX)))
+                .read_slot(
+                    chain.block.transfer().sender,
+                    B256::from(U256::from(u64::MAX))
+                )
                 .expect("infallible reads"),
             None,
             "an unset slot must read as absent, or the arbos::header fallbacks never fire"
@@ -365,7 +368,7 @@ mod tests {
             "the recipient must hold exactly what was sent"
         );
 
-        let sender = chain.transfer.sender;
+        let sender = chain.block.transfer().sender;
         let remaining = balance(sender).expect("the sender is in the bundle");
         let spent = SENDER_BALANCE - remaining;
         assert!(

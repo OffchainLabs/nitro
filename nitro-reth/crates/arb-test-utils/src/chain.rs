@@ -51,25 +51,63 @@ pub const DEPOSIT_VALUE: U256 = U256::from_limbs([2_000_000_000_000_000_000, 0, 
 pub const DEPOSIT_REQUEST_ID: B256 =
     b256!("0x00000000000000000000000000000000000000000000000000000000000000d1");
 
+/// The one transaction a [`ChainFixture`]'s block carries.
+#[derive(Debug, Clone)]
+pub enum FixtureBlock {
+    Transfer(SignedTransfer),
+    Deposit(EthDeposit),
+}
+
+impl FixtureBlock {
+    /// Panics on a fixture built around another message kind: asking for the
+    /// wrong one is a mistake in the test, not a case to handle.
+    pub fn transfer(&self) -> &SignedTransfer {
+        match self {
+            Self::Transfer(transfer) => transfer,
+            Self::Deposit(_) => panic!("this fixture's block is a deposit, not a transfer"),
+        }
+    }
+
+    pub fn deposit(&self) -> &EthDeposit {
+        match self {
+            Self::Deposit(deposit) => deposit,
+            Self::Transfer(_) => panic!("this fixture's block is a transfer, not a deposit"),
+        }
+    }
+
+    /// The accounts this block needs funded before it can run. A deposit needs
+    /// none — it mints, and its sender lives on the parent chain.
+    fn prefunded(&self) -> Option<(Address, U256)> {
+        match self {
+            Self::Transfer(transfer) => Some((transfer.sender, SENDER_BALANCE)),
+            Self::Deposit(_) => None,
+        }
+    }
+}
+
 /// A chain of one block: the state under it, and the preimages that prove it.
 pub struct ChainFixture {
     pub state: StateFixture,
     pub preimages: Preimages,
     pub parent: Header,
     pub parent_hash: B256,
-    pub transfer: SignedTransfer,
-    pub deposit: Option<EthDeposit>,
+    pub block: FixtureBlock,
     pub sequencer_batch: Vec<u8>,
     delayed: BTreeMap<u64, Vec<u8>>,
 }
 
 impl ChainFixture {
-    /// Bootstraps ArbOS, funds the transfer's sender and `accounts`, and files
-    /// the lot. The block is one signed transfer, carried in a sequencer batch.
+    /// Bootstraps ArbOS, funds the block's sender and `accounts`, and files the
+    /// lot. The block is one signed transfer, carried in a sequencer batch.
     pub fn build(accounts: impl IntoIterator<Item = (Address, U256)>) -> Self {
         let transfer = signed_transfer(CHAIN_ID, 0, RECIPIENT, TRANSFER_VALUE, TRANSFER_GAS_PRICE);
         let sequencer_batch = l2_message_batch(&transfer.message.l2_msg);
-        Self::assemble(accounts, transfer, sequencer_batch, None, BTreeMap::new())
+        Self::assemble(
+            accounts,
+            FixtureBlock::Transfer(transfer),
+            sequencer_batch,
+            BTreeMap::new(),
+        )
     }
 
     /// The same chain, but the block is one ETH deposit.
@@ -78,7 +116,6 @@ impl ChainFixture {
     /// delayed inbox, and a batch that leaves a higher `after_delayed_messages`
     /// behind is what makes the multiplexer read it.
     pub fn build_with_deposit(accounts: impl IntoIterator<Item = (Address, U256)>) -> Self {
-        let transfer = signed_transfer(CHAIN_ID, 0, RECIPIENT, TRANSFER_VALUE, TRANSFER_GAS_PRICE);
         let deposit = eth_deposit(
             DEPOSIT_FROM,
             DEPOSIT_RECIPIENT,
@@ -89,14 +126,18 @@ impl ChainFixture {
         // exactly one more and the guest reads the message filed at that position.
         let sequencer_batch = delayed_message_batch(PARENT_DELAYED_MESSAGES_READ + 1);
         let delayed = BTreeMap::from([(PARENT_DELAYED_MESSAGES_READ, deposit.message.serialize())]);
-        Self::assemble(accounts, transfer, sequencer_batch, Some(deposit), delayed)
+        Self::assemble(
+            accounts,
+            FixtureBlock::Deposit(deposit),
+            sequencer_batch,
+            delayed,
+        )
     }
 
     fn assemble(
         accounts: impl IntoIterator<Item = (Address, U256)>,
-        transfer: SignedTransfer,
+        block: FixtureBlock,
         sequencer_batch: Vec<u8>,
-        deposit: Option<EthDeposit>,
         delayed: BTreeMap<u64, Vec<u8>>,
     ) -> Self {
         // `ArbosHarness` already defaults to ARBOS_VERSION_30.
@@ -109,9 +150,7 @@ impl ChainFixture {
         let bundle = state.take_bundle();
 
         let mut fixture_accounts = accounts_from_bundle(&bundle);
-        let funded = [(transfer.sender, SENDER_BALANCE)]
-            .into_iter()
-            .chain(accounts);
+        let funded = block.prefunded().into_iter().chain(accounts);
         fixture_accounts.extend(funded.map(|(address, balance)| {
             // Nonce 0 with a balance is a funded EOA that has never sent a
             // transaction — and non-empty, so the trie holds it.
@@ -147,8 +186,7 @@ impl ChainFixture {
             preimages,
             parent,
             parent_hash,
-            transfer,
-            deposit,
+            block,
             sequencer_batch,
             delayed,
         }
@@ -335,7 +373,7 @@ mod tests {
         let mut db = BlockStateDb::open(chain.preimages.clone(), chain.parent_hash).unwrap();
 
         let sender = db
-            .basic(chain.transfer.sender)
+            .basic(chain.block.transfer().sender)
             .unwrap()
             .expect("the transfer's sender must be in the trie");
         assert_eq!(sender.balance, SENDER_BALANCE);
