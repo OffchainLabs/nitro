@@ -19,19 +19,9 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-// pgaOrderingTests cover the sequencer's transaction ordering under the priority gas auction.
-// Each test enqueues a burst in a paused sequencer's queue so the burst is drained together when
-// the sequencer resumes.
-var pgaOrderingTests []systest.Scenario
-
-func appendTest(scenario systest.Scenario, name string, opts ...systest.TestOption) {
-	pgaOrderingTests = appendScenario(pgaOrderingTests, scenario, name, opts...)
-}
-
-func appendScenario(tests []systest.Scenario, scenario systest.Scenario, name string, opts ...systest.TestOption) []systest.Scenario {
-	opts = append(opts, systest.Named(name))
-	return append(tests, systest.Test(scenario, opts...))
-}
+// The scenarios in this file cover the sequencer's transaction ordering under the priority gas
+// auction. Each test enqueues a burst in a paused sequencer's queue so the burst is drained
+// together when the sequencer resumes.
 
 const (
 	pgaMaxBlockSpeed  = time.Second
@@ -142,7 +132,7 @@ func init() {
 		after := env.L2.BalanceAtBlock(feeAccount, block)
 		env.EqualBig(wantCredit, new(big.Int).Sub(after, before), "network fee account credit")
 	}
-	appendTest(scenario, name, withPGA)
+	systest.Test(scenario, systest.Named(name), withPGA)
 }
 
 func init() {
@@ -166,7 +156,7 @@ func init() {
 			requirePaidTip(env, bid.receipt, baseFee, 0)
 		}
 	}
-	appendTest(scenario, name, withPGA)
+	systest.Test(scenario, systest.Named(name), withPGA)
 }
 
 func init() {
@@ -196,7 +186,7 @@ func init() {
 			requireBlockOrder(env, bids)
 			requirePaidTips(env, bids, env.L2.HeaderByNumber(block).BaseFee)
 		}
-		appendTest(scenario, name+testCase.suffix, withPGA)
+		systest.Test(scenario, systest.Named(name+testCase.suffix), withPGA)
 	}
 }
 
@@ -217,7 +207,7 @@ func init() {
 		requireBlockOrder(env, bids)
 		requirePaidTips(env, bids, env.L2.HeaderByNumber(block).BaseFee)
 	}
-	appendTest(scenario, name, withPGA)
+	systest.Test(scenario, systest.Named(name), withPGA)
 }
 
 func init() {
@@ -238,7 +228,7 @@ func init() {
 		requireBlockOrder(env, bids)
 		requirePaidTips(env, bids, env.L2.HeaderByNumber(block).BaseFee)
 	}
-	appendTest(scenario, name, withPGA)
+	systest.Test(scenario, systest.Named(name), withPGA)
 }
 
 func init() {
@@ -259,7 +249,7 @@ func init() {
 		requireSameBlock(env, bids)
 		requireBlockOrder(env, bids)
 	}
-	appendTest(scenario, name, withPGA)
+	systest.Test(scenario, systest.Named(name), withPGA)
 }
 
 func init() {
@@ -291,7 +281,7 @@ func init() {
 		requireBlockOrder(env, bids)
 		requirePaidTips(env, bids, blockBaseFee)
 	}
-	appendTest(scenario, name, withPGA)
+	systest.Test(scenario, systest.Named(name), withPGA)
 }
 
 func init() {
@@ -323,7 +313,7 @@ func init() {
 			requirePaidTips(env, []*pgaBid{won}, env.L2.HeaderByNumber(won.receipt.BlockNumber).BaseFee)
 			requireNoReceipt(env, lost)
 		}
-		appendTest(scenario, testCase.name, testCase.ordering)
+		systest.Test(scenario, systest.Named(testCase.name), testCase.ordering)
 	}
 }
 
@@ -350,7 +340,7 @@ func init() {
 		requireSameBlock(env, bids)
 		requireBlockOrder(env, bids)
 	}
-	appendTest(scenario, name, withPGA, withThreeBlockTxCandidates)
+	systest.Test(scenario, systest.Named(name), withPGA, withThreeBlockTxCandidates)
 }
 
 // pushedBackBurst is a burst of three transactions: filler, lowCap, and rival. The filler alone
@@ -429,7 +419,7 @@ func init() {
 		requirePaidTip(env, burst.lowCap.receipt, newBaseFee, burst.lowCap.tip-burst.minBaseFeeAdd)
 		requirePaidTip(env, burst.rival.receipt, newBaseFee, burst.rival.tip)
 	}
-	appendTest(scenario, name, withPGA, withSmallBlockDataBudget)
+	systest.Test(scenario, systest.Named(name), withPGA, withSmallBlockDataBudget)
 }
 
 func init() {
@@ -451,7 +441,7 @@ func init() {
 		requirePaidTip(env, rival, newBaseFee, burst.rival.tip)
 		requireNoReceipt(env, burst.lowCap)
 	}
-	appendTest(scenario, name, withPGA, withSmallBlockDataBudget)
+	systest.Test(scenario, systest.Named(name), withPGA, withSmallBlockDataBudget)
 }
 
 func currentBaseFee(env *systest.Env) *big.Int {
