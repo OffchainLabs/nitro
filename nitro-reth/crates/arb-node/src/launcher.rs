@@ -325,7 +325,6 @@ impl ArbEngineLauncher {
         .spawn()?;
         StateRootComputers::install(
             ctx.provider_factory().clone(),
-            changeset_cache.clone(),
             ctx.task_executor().clone(),
             ctx.components().evm_config().clone(),
             &engine_tree_config,

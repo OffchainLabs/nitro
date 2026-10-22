@@ -19,7 +19,7 @@ use alloy_consensus::{
 };
 use alloy_eips::{BlockNumHash, eip2718::Decodable2718};
 use alloy_evm::{
-    EvmFactory,
+    Evm, EvmFactory,
     block::{BlockExecutionResult, BlockExecutor, BlockExecutorFactory},
     eth::EthBlockExecutionCtx,
 };
@@ -98,7 +98,6 @@ use crate::{
     state_root::{
         StateRootStrategy, StreamingStateRoot, StreamingStateRootMetrics,
         compute_parallel_state_root, compute_serial_state_root,
-        lazy_overlay_reusing_shared_overlay,
     },
 };
 
@@ -858,15 +857,8 @@ where
         let head_block_number = self.head_block_number()?;
         let parent_header = self.parent_header(head_block_number)?;
         let streaming_state_root = if self.state_root_strategy == StateRootStrategy::Streaming {
-            let anchor_hash = self.flush.anchor_hash();
-            let overlay = lazy_overlay_reusing_shared_overlay(
-                anchor_hash,
-                self.in_memory_blocks(),
-                Arc::clone(&*self.trie_overlay.lock()),
-            )?;
             let streaming = StreamingStateRoot::spawn(
-                overlay,
-                anchor_hash,
+                Arc::clone(&*self.trie_overlay.lock()),
                 parent_header.state_root(),
                 parsed_transactions.len(),
             )
@@ -921,7 +913,10 @@ where
         executor.arb_ctx.l2_block_number = context.derived.number;
         executor.arb_ctx.l1_block_number = context.derived.l1_block_number;
         if let Some(streaming) = streaming_state_root.as_ref() {
-            executor.set_state_hook(Some(streaming.state_hook(parsed_transactions.len())));
+            executor
+                .evm_mut()
+                .db_mut()
+                .set_state_hook(Some(streaming.state_hook(parsed_transactions.len())));
         }
         let l2_hash_entries = self.l2_block_hash_entries(&context);
 
@@ -955,7 +950,7 @@ where
         let zombie_accounts = executor.zombie_accounts();
         let finalise_deleted = executor.finalise_deleted().clone();
 
-        executor.set_state_hook(None);
+        executor.evm_mut().db_mut().set_state_hook(None);
         let post_execution_start = Instant::now();
         let finish_result = executor.finish();
         self.engine_metrics
