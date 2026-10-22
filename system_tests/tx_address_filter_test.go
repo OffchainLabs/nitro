@@ -447,67 +447,6 @@ func deployAddressFilterTestContract(t *testing.T, ctx context.Context, builder 
 	return addr, contract
 }
 
-func TestAddressFilterCall(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	builder := NewNodeBuilder(ctx).DefaultConfig(t, false)
-	builder.isSequencer = true
-	filteringReportStack, endpoint := SetupFilteringReport(t)
-	builder.execConfig.TransactionFiltering.FilteringReportRPCClient.URL = filteringReportStack.HTTPEndpoint()
-	s3Filter := setupFakeS3AddressFilter(t, builder)
-	cleanup := builder.Build(t)
-	defer cleanup()
-
-	// Deploy caller contract (not filtered)
-	_, caller := deployAddressFilterTestContract(t, ctx, builder)
-
-	// Deploy target contract (will be filtered)
-	targetAddr, _ := deployAddressFilterTestContract(t, ctx, builder)
-
-	// Set up filter to block the target contract
-	s3Filter.setFilteredAddresses(t, ctx, builder.L2.ExecNode, []common.Address{targetAddr})
-
-	// Test: CALL to filtered address should fail
-	auth := builder.L2Info.GetDefaultTransactOpts("Owner", ctx)
-	tx, err := caller.CallTarget(&auth, targetAddr)
-	if err == nil {
-		t.Fatal("expected CALL to filtered address to be rejected")
-	}
-	if !isFilteredError(err) {
-		t.Fatalf("expected filtered error, got: %v", err)
-	}
-
-	report := endpoint.NextReport(t)
-	CheckCommonReportFields(t, ctx, builder, report, tx)
-	if report.IsDelayed {
-		t.Fatal("report should not be marked as delayed")
-	}
-	foundTarget := false
-	for _, fa := range report.FilteredAddresses {
-		if fa.Address == targetAddr && fa.FilterReason.Reason == filter.ReasonCallTarget {
-			if fa.FilterReason.EventRuleMatch != nil {
-				t.Fatal("expected nil EventRuleMatch for direct address filter via CALL")
-			}
-			foundTarget = true
-			break
-		}
-	}
-	if !foundTarget {
-		t.Fatalf("report should contain filtered target address %s with reason %s", targetAddr.Hex(), filter.ReasonCallTarget)
-	}
-
-	// Deploy another target (not filtered) - should succeed
-	cleanTargetAddr, _ := deployAddressFilterTestContract(t, ctx, builder)
-	auth = builder.L2Info.GetDefaultTransactOpts("Owner", ctx)
-	tx, err = caller.CallTarget(&auth, cleanTargetAddr)
-	Require(t, err)
-	_, err = builder.L2.EnsureTxSucceeded(tx)
-	Require(t, err)
-
-	endpoint.AssertNoReport(t, 500*time.Millisecond)
-}
-
 func TestAddressFilterStaticCall(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

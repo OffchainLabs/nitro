@@ -535,6 +535,18 @@ func (state *ArbosState) UpgradeArbosVersion(
 			// ArbosVersion_MultiGasRefundFix: multi-dimensional gas bug fixes.
 			// No state changes needed.
 
+		case 62, 63, 64, 65, 66, 67, 68, 69:
+			// these versions are left to Orbit chains for custom upgrades.
+
+		case params.ArbosVersion_70:
+			// EIP-7997: deploy the deterministic CREATE2 factory where the
+			// address has no code. Chains that already have it keep their
+			// existing code and nonce.
+			if stateDB.GetCodeSize(params.DeterministicFactoryAddress) == 0 {
+				stateDB.SetNonce(params.DeterministicFactoryAddress, 1, tracing.NonceChangeUnspecified)
+				stateDB.SetCode(params.DeterministicFactoryAddress, params.DeterministicFactoryCode, tracing.CodeChangeUnspecified)
+			}
+
 		default:
 			return fmt.Errorf(
 				"the chain is upgrading to unsupported ArbOS version %v, %w",

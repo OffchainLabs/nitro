@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/log"
 
@@ -66,6 +67,16 @@ func RandomAddress() common.Address {
 
 func RandomCallValue(limit int64) *big.Int {
 	return big.NewInt(rand.Int63n(limit))
+}
+
+func LogsFrom(logs []*types.Log, address common.Address) []*types.Log {
+	var from []*types.Log
+	for _, l := range logs {
+		if l.Address == address {
+			from = append(from, l)
+		}
+	}
+	return from
 }
 
 // PrivateKeyToHex returns the zero-padded 64-char hex key.
@@ -190,6 +201,8 @@ func InitTestLog(t *testing.T, level slog.Level) *LogHandler {
 	handler := newLogHandler(t)
 	glogger := log.NewGlogHandler(handler)
 	glogger.Verbosity(level)
+	prev := log.Root()
+	t.Cleanup(func() { log.SetDefault(prev) })
 	log.SetDefault(log.NewLogger(glogger))
 	return handler
 }

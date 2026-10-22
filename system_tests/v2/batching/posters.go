@@ -4,12 +4,21 @@
 package batching
 
 import (
+	"math/big"
+
+	"github.com/ethereum/go-ethereum/common"
+
 	"github.com/offchainlabs/nitro/arbnode"
+	dataposterconfig "github.com/offchainlabs/nitro/arbnode/dataposter/config"
+	"github.com/offchainlabs/nitro/arbnode/dataposter/externalsignertest"
+	"github.com/offchainlabs/nitro/solgen/go/bridgegen"
+	"github.com/offchainlabs/nitro/solgen/go/upgrade_executorgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
 // newBatchPoster builds an unstarted batch poster over the sequencer's node, posting from the L1
-// Sequencer account.
+// Sequencer account unless cfg names an external signer. Each poster gets its own copy of cfg,
+// because NewBatchPoster calling Validate() on a shared one would race.
 func newBatchPoster(env *systest.Env, cfg arbnode.BatchPosterConfig) *arbnode.BatchPoster {
 	// The harness makes the same change to node config, because the gas-delta probe is
 	// unreliable on Amsterdam. Only Amsterdam headers carry a block access list hash.
@@ -32,4 +41,41 @@ func newBatchPoster(env *systest.Env, cfg arbnode.BatchPosterConfig) *arbnode.Ba
 	})
 	env.Require(err, "NewBatchPoster")
 	return poster
+}
+
+// externalSigner starts a TLS signing server with a fresh key, for a poster's
+// DataPoster.ExternalSigner config.
+var externalSigner = systest.NewPreBuild(func(s *systest.PreBuildEnv) *externalsignertest.SignerServer {
+	srv := externalsignertest.NewServer(s.T)
+	go func() {
+		if err := srv.Start(); err != nil {
+			s.T.Errorf("external signer server: %v", err)
+		}
+	}()
+	return srv
+})
+
+// authorizeBatchPoster lets addr post batches to the sequencer inbox and sends addr funds on L1.
+func authorizeBatchPoster(env *systest.Env, addr common.Address, funds *big.Int) {
+	deployInfo := env.L2.Consensus.DeployInfo
+	upgradeExecutor, err := upgrade_executorgen.NewUpgradeExecutor(deployInfo.UpgradeExecutor, env.L1.Client)
+	env.Require(err)
+	sequencerInboxABI, err := bridgegen.SequencerInboxMetaData.GetAbi()
+	env.Require(err)
+	setIsBatchPoster, err := sequencerInboxABI.Pack("setIsBatchPoster", addr, true)
+	env.Require(err)
+	ownerOpts := env.L1.TransactOpts("RollupOwner")
+	authorizeTx, err := upgradeExecutor.ExecuteCall(&ownerOpts, deployInfo.SequencerInbox, setIsBatchPoster)
+	env.Require(err)
+	fundTx := env.L1.Info.PrepareTxTo("Faucet", &addr, env.L1.Info.TransferGas, funds, nil)
+	env.L1.Send(fundTx)
+	env.L1.Succeeds(authorizeTx, nil)
+}
+
+// externalSignerConfig returns cfg posting through srv instead of the L1 Sequencer key.
+func externalSignerConfig(env *systest.Env, cfg arbnode.BatchPosterConfig, srv *externalsignertest.SignerServer) arbnode.BatchPosterConfig {
+	signerCfg, err := dataposterconfig.ExternalSignerTestConfig(srv.Address, srv.URL())
+	env.Require(err)
+	cfg.DataPoster.ExternalSigner = *signerCfg
+	return cfg
 }

@@ -294,11 +294,11 @@ func (p Programs) CallProgram(
 		// Ensure that return data costs as least as much as it would in the EVM.
 		evmCost := evmMemoryCost(uint64(len(ret)))
 		if startingGas < evmCost {
-			// Burn all remaining gas for this call. Zeroing StateGas directly
-			// is only correct below ArbOS params.ArbosVersion_Amsterdam, where
-			// the EIP-8037 reservoir is always empty: on exceptional halts the
-			// EVM instead restores the reservoir to its initial value and
-			// books the burn under UsedExecutionGas (GasBudget.ExitHalt).
+			// Burn all remaining gas for this call. Arbitrum chains do not
+			// enable EIP-8037, so the state-gas reservoir is always empty and
+			// zeroing it directly matches the EVM's exceptional-halt handling
+			// (GasBudget.ExitHalt restores the reservoir to its initial value
+			// and books the burn under UsedExecutionGas).
 			contract.Gas.ExecutionGas = 0
 			contract.Gas.StateGas = 0
 			// #nosec G115

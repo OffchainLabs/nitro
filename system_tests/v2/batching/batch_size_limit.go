@@ -120,9 +120,7 @@ func postBatch(env *systest.Env, batch []byte) uint64 {
 
 	seqInbox := env.L1.SequencerInbox()
 	sequencer := env.L1.TransactOpts("Sequencer")
-	tx, err := seqInbox.AddSequencerL2BatchFromOrigin8f111f3c(&sequencer, seqNum, batch, big.NewInt(1), common.Address{}, big.NewInt(0), big.NewInt(0))
-	env.Require(err)
-	receipt := env.L1.EnsureTxSucceeded(tx)
+	receipt := env.L1.Succeeds(seqInbox.AddSequencerL2BatchFromOrigin8f111f3c(&sequencer, seqNum, batch, big.NewInt(1), common.Address{}, big.NewInt(0), big.NewInt(0)))
 
 	for _, log := range receipt.Logs {
 		event, err := seqInbox.ParseSequencerBatchDelivered(*log)

@@ -7,7 +7,6 @@ import (
 	"bytes"
 
 	"github.com/ethereum/go-ethereum"
-	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -16,25 +15,25 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-// fragmentLimitTests assert that lowering a limit after a fragmented program activates
+// The scenarios in this file assert that lowering a limit after a fragmented program activates
 // leaves the program usable, and that the next activation obeys the new limit.
-var fragmentLimitTests = []systest.Scenario{
+func init() {
 	systest.Test(func(env *systest.Env) { runExecuteAfterLimitDecrease(env, lowerMaxWasmSize, false) },
-		systest.Named("ExecuteWasmWithDecreasedMaxWasmSizeWasmPresent"), withFragmentedPrograms),
+		systest.Named("ExecuteWasmWithDecreasedMaxWasmSizeWasmPresent"), withFragmentedPrograms)
 	systest.Test(func(env *systest.Env) { runExecuteAfterLimitDecrease(env, lowerMaxWasmSize, true) },
-		systest.Named("ExecuteWasmWithDecreasedMaxWasmSizeRecoverWasm"), withFragmentedPrograms),
+		systest.Named("ExecuteWasmWithDecreasedMaxWasmSizeRecoverWasm"), withFragmentedPrograms)
 	systest.Test(func(env *systest.Env) { runCacheAfterLimitDecrease(env, lowerMaxWasmSize) },
-		systest.Named("CacheProgramWithDecreasedMaxWasmSizeRecoverWasm"), withFragmentedPrograms),
+		systest.Named("CacheProgramWithDecreasedMaxWasmSizeRecoverWasm"), withFragmentedPrograms)
 	systest.Test(func(env *systest.Env) { runActivateAfterLimitDecrease(env, lowerMaxWasmSize) },
-		systest.Named("DeployingContractBeforeAndAfterDecreaseMaxWasmSize"), withFragmentedPrograms),
+		systest.Named("DeployingContractBeforeAndAfterDecreaseMaxWasmSize"), withFragmentedPrograms)
 	systest.Test(func(env *systest.Env) { runExecuteAfterLimitDecrease(env, lowerMaxFragmentCount, false) },
-		systest.Named("ExecuteWasmWithDecreasedMaxFragmentCountWasmPresent"), withFragmentedPrograms),
+		systest.Named("ExecuteWasmWithDecreasedMaxFragmentCountWasmPresent"), withFragmentedPrograms)
 	systest.Test(func(env *systest.Env) { runExecuteAfterLimitDecrease(env, lowerMaxFragmentCount, true) },
-		systest.Named("ExecuteWasmWithDecreasedMaxFragmentCountRecoverWasm"), withFragmentedPrograms),
+		systest.Named("ExecuteWasmWithDecreasedMaxFragmentCountRecoverWasm"), withFragmentedPrograms)
 	systest.Test(func(env *systest.Env) { runCacheAfterLimitDecrease(env, lowerMaxFragmentCount) },
-		systest.Named("CacheProgramWithDecreasedMaxFragmentCountRecoverWasm"), withFragmentedPrograms),
+		systest.Named("CacheProgramWithDecreasedMaxFragmentCountRecoverWasm"), withFragmentedPrograms)
 	systest.Test(func(env *systest.Env) { runActivateAfterLimitDecrease(env, lowerMaxFragmentCount) },
-		systest.Named("DeployingContractBeforeAndAfterDecreaseMaxFragmentCount"), withFragmentedPrograms),
+		systest.Named("DeployingContractBeforeAndAfterDecreaseMaxFragmentCount"), withFragmentedPrograms)
 }
 
 func runExecuteAfterLimitDecrease(env *systest.Env, lower func(*systest.Env, int), deleteModule bool) {
@@ -46,8 +45,7 @@ func runExecuteAfterLimitDecrease(env *systest.Env, lower func(*systest.Env, int
 
 	key, value := common.Hash{}, common.HexToHash("0x121233445566")
 	tx := env.L2.Info.PrepareTxTo("Owner", &root, env.L2.Info.TransferGas, nil, argsForStorageWrite(key, value))
-	env.L2.SendTx(tx)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Send(tx)
 	stored := env.L2.CallContract(ethereum.CallMsg{To: &root, Data: argsForStorageRead(key)}, nil)
 	env.Equal(value, common.BytesToHash(stored), "stored value")
 	env.Equal(compiled, compiledModuleKeys(env, activation), "wasm store keys of the executed program's module")
@@ -61,10 +59,8 @@ func runCacheAfterLimitDecrease(env *systest.Env, lower func(*systest.Env, int))
 	arbWasmCache, err := precompilesgen.NewArbWasmCache(types.ArbWasmCacheAddress, env.L2.Client)
 	env.Require(err)
 	auth := env.L2.TransactOpts("Owner")
-	tx, err := arbWasmCache.CacheProgram(&auth, root)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
-	cached, err := arbWasmCache.CodehashIsCached(&bind.CallOpts{Context: env.Ctx}, crypto.Keccak256Hash(env.L2.CodeAt(root, nil)))
+	env.L2.Succeeds(arbWasmCache.CacheProgram(&auth, root))
+	cached, err := arbWasmCache.CodehashIsCached(env.L2.CallOpts(), crypto.Keccak256Hash(env.L2.CodeAt(root, nil)))
 	env.Require(err)
 	env.True(cached, "program cached")
 	env.Equal(compiled, compiledModuleKeys(env, activation), "wasm store keys of the cached program's module")
@@ -75,7 +71,7 @@ func runActivateAfterLimitDecrease(env *systest.Env, lower func(*systest.Env, in
 	// Fresh fragments give the root a new codehash, so its activation fails on the
 	// lowered limit rather than as a program already up to date.
 	again, _ := deployFragmentedRoot(env, systest.RustProgram("storage"), 2)
-	env.L2.EnsureTxFailed(env.L2.ActivateWasmTx("Owner", again))
+	env.L2.Reverts(env.L2.ActivateWasmTx("Owner", again), nil)
 }
 
 // activateThenLower activates the storage program as two fragments, then lowers a

@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -23,18 +22,18 @@ import (
 	"github.com/offchainlabs/nitro/util/arbmath"
 )
 
-var transactionFeedTests = []systest.Scenario{
-	systest.Test(testRunTransactionFeedDelivery, withTransactionFeed()),
-	systest.Test(testRunTransactionFeedContractCreation, withTransactionFeed()),
-	systest.Test(testRunTransactionFeedOrdering, withTransactionFeed()),
-	systest.Test(testRunTransactionFeedManualRetryableRedeem, withTransactionFeed(), systest.WithL1()),
+func init() {
+	systest.Test(testRunTransactionFeedDelivery, withTransactionFeed())
+	systest.Test(testRunTransactionFeedContractCreation, withTransactionFeed())
+	systest.Test(testRunTransactionFeedOrdering, withTransactionFeed())
+	systest.Test(testRunTransactionFeedManualRetryableRedeem, withTransactionFeed(), systest.WithL1())
 	systest.Test(testRunTransactionFeedCascadingRedeemRollback, withTransactionFeed(), systest.WithL1(),
 		systest.WithArbOS(params.ArbosVersion_60),
-		systest.WithArbOSInit(params.ArbOSInit{TransactionFilteringEnabled: true}), systest.WithAddressFilter()),
-	systest.Test(testRunTransactionFeedDisabled),
-	systest.Test(testRunTransactionFeedMultipleSubscribers, withTransactionFeed()),
-	systest.Test(testRunTransactionFeedDynamicFeeTx, withTransactionFeed()),
-	systest.Test(testRunTransactionFeedEffectiveGasPriceWithTips, withTransactionFeed(), withPGA),
+		systest.WithArbOSInit(params.ArbOSInit{TransactionFilteringEnabled: true}), systest.WithAddressFilter())
+	systest.Test(testRunTransactionFeedDisabled)
+	systest.Test(testRunTransactionFeedMultipleSubscribers, withTransactionFeed())
+	systest.Test(testRunTransactionFeedDynamicFeeTx, withTransactionFeed())
+	systest.Test(testRunTransactionFeedEffectiveGasPriceWithTips, withTransactionFeed(), withPGA)
 	// Another scenario's slow eviction would raise the same process-wide counter and hide a missed one.
 	// Pinning the scheme keeps the exclusive run to one matrix cell.
 	systest.Test(testRunTransactionFeedSlowConsumerEviction, systest.WithExclusive(),
@@ -42,13 +41,13 @@ var transactionFeedTests = []systest.Scenario{
 			c.ClientBuf = 4
 			// An hour-long write timeout keeps the stalled client's writer blocked until slow eviction.
 			c.WriteTimeout = time.Hour
-		})),
-	systest.Test(testRunTransactionFeedAbruptDisconnect, withTransactionFeed()),
-	systest.Test(testRunTransactionFeedStopAndWaitWithClients, withTransactionFeed()),
-	systest.Test(testRunTransactionFeedDelayedSequencerBroadcast, withTransactionFeed(), systest.WithL1()),
-	systest.Test(testRunTransactionFeedReorgRebroadcast, withTransactionFeed()),
+		}))
+	systest.Test(testRunTransactionFeedAbruptDisconnect, withTransactionFeed())
+	systest.Test(testRunTransactionFeedStopAndWaitWithClients, withTransactionFeed())
+	systest.Test(testRunTransactionFeedDelayedSequencerBroadcast, withTransactionFeed(), systest.WithL1())
+	systest.Test(testRunTransactionFeedReorgRebroadcast, withTransactionFeed())
 	systest.Test(testRunTransactionFeedInactiveSequencer, withTransactionFeed(), systest.WithRPCEndpoints(),
-		systest.WithMultiNode(systest.FollowerSequences())),
+		systest.WithMultiNode(systest.FollowerSequences()))
 }
 
 func transferToNewAccount(env *systest.Env, name string, amount *big.Int) (*types.Transaction, *types.Receipt) {
@@ -81,8 +80,7 @@ func testRunTransactionFeedContractCreation(env *systest.Env) {
 
 	auth := env.L2.TransactOpts("Owner")
 	deployAddr, deployTx, _, err := localgen.DeploySimple(&auth, env.L2.Client)
-	env.Require(err, "deploy Simple")
-	receipt := env.L2.EnsureTxSucceeded(deployTx)
+	receipt := env.L2.Succeeds(deployTx, err)
 
 	m := feed.awaitOne(deployTx.Hash())
 	requireFeedMatchesReceipt(env, m, receipt)
@@ -125,7 +123,7 @@ func createRetryableTicket(env *systest.Env, to common.Address, callValue, gasLi
 	beneficiary := env.L2.Info.GetAddress("Beneficiary")
 	l1opts := env.L1.TransactOpts("Faucet")
 	l1opts.Value = arbmath.BigMul(big.NewInt(1e12), big.NewInt(1e12))
-	l1tx, err := env.L1.DelayedInbox().CreateRetryableTicket(
+	l1Receipt := env.L1.Succeeds(env.L1.DelayedInbox().CreateRetryableTicket(
 		&l1opts,
 		to,
 		callValue,
@@ -135,11 +133,9 @@ func createRetryableTicket(env *systest.Env, to common.Address, callValue, gasLi
 		gasLimit,
 		big.NewInt(l2pricing.InitialBaseFeeWei*2),
 		data,
-	)
-	env.Require(err, "CreateRetryableTicket")
-	l1Receipt := env.L1.EnsureTxSucceeded(l1tx)
+	))
 	env.L1.WaitForDelayBlocks()
-	return env.L2.EnsureTxSucceeded(env.LookupL2Tx(l1Receipt))
+	return env.L2.Succeeds(env.LookupL2Tx(l1Receipt), nil)
 }
 
 func testRunTransactionFeedManualRetryableRedeem(env *systest.Env) {
@@ -153,8 +149,7 @@ func testRunTransactionFeedManualRetryableRedeem(env *systest.Env) {
 	env.Require(err)
 	redeemerOpts := env.L2.TransactOpts("Owner")
 	redeemTx, err := arbRetryableTx.Redeem(&redeemerOpts, submission.TxHash)
-	env.Require(err)
-	redeemReceipt := env.L2.EnsureTxSucceeded(redeemTx)
+	redeemReceipt := env.L2.Succeeds(redeemTx, err)
 
 	retry := scheduledRetry(env, redeemReceipt)
 	requireFeedMatchesReceipt(env, feed.awaitOne(redeemTx.Hash()), redeemReceipt)
@@ -176,11 +171,9 @@ func registerTransactionFilterer(env *systest.Env) []common.Hash {
 	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)
 	env.Require(err)
 	addFilterer, err := arbOwner.AddTransactionFilterer(&ownerOpts, env.L2.Info.GetAddress("Filterer"))
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(addFilterer)
+	env.L2.Succeeds(addFilterer, err)
 	setRecipient, err := arbOwner.SetFilteredFundsRecipient(&ownerOpts, env.L2.Info.GetAddress("FundsRecipient"))
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(setRecipient)
+	env.L2.Succeeds(setRecipient, err)
 	return []common.Hash{funding.Hash(), addFilterer.Hash(), setRecipient.Hash()}
 }
 
@@ -194,11 +187,9 @@ func testRunTransactionFeedCascadingRedeemRollback(env *systest.Env) {
 	// The retry calls the caller contract, which calls the target that the filter blocks.
 	auth := env.L2.TransactOpts("Owner")
 	callerAddr, callerDeployTx, _, err := localgen.DeployAddressFilterTest(&auth, env.L2.Client)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(callerDeployTx)
+	env.L2.Succeeds(callerDeployTx, err)
 	targetAddr, targetDeployTx, _, err := localgen.DeployAddressFilterTest(&auth, env.L2.Client)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(targetDeployTx)
+	env.L2.Succeeds(targetDeployTx, err)
 	callerABI, err := localgen.AddressFilterTestMetaData.GetAbi()
 	env.Require(err)
 	retryData, err := callerABI.Pack("callTarget", targetAddr)
@@ -229,7 +220,7 @@ func testRunTransactionFeedCascadingRedeemRollback(env *systest.Env) {
 	}
 	feed.requireExactly(want)
 
-	_, err = arbRetryable.GetTimeout(&bind.CallOpts{Context: env.Ctx}, ticketId)
+	_, err = arbRetryable.GetTimeout(env.L2.CallOpts(), ticketId)
 	env.Require(err, "retryable ticket should survive the rolled-back redeem")
 }
 
@@ -278,8 +269,7 @@ func testRunTransactionFeedEffectiveGasPriceWithTips(env *systest.Env) {
 	const tip = 1e9
 	sendTippedTransfer := func() *types.Receipt {
 		tx := signBidTx(env, "Faucet", tip, pgaBidOptions{})
-		env.L2.SendTx(tx)
-		return env.L2.EnsureTxSucceeded(tx)
+		return env.L2.Send(tx)
 	}
 	requireFeedPrice := func(receipt *types.Receipt) *transactionfeed.TransactionFeedMessage {
 		m := feed.awaitOne(receipt.TxHash)
@@ -421,7 +411,7 @@ func testRunTransactionFeedReorgRebroadcast(env *systest.Env) {
 
 func testRunTransactionFeedInactiveSequencer(env *systest.Env) {
 	inactive := env.Follower()
-	env.Require(inactive.ExecNode.ForwardTo(env.L2.Stack.HTTPEndpoint()), "ForwardTo")
+	env.Require(inactive.ExecNode.ForwardTo(env.L2.HTTPEndpoint()), "ForwardTo")
 	feed := startFeedClient(env)
 	defer feed.close()
 	inactiveFeed := startNodeFeedClient(env, inactive)
@@ -429,8 +419,8 @@ func testRunTransactionFeedInactiveSequencer(env *systest.Env) {
 
 	env.L2.Info.GenerateAccount("User2")
 	tx := env.L2.Info.PrepareTx("Owner", "User2", env.L2.Info.TransferGas, big.NewInt(1e12), nil)
-	inactive.SendTx(tx)
-	env.L2.EnsureTxSucceeded(tx)
+	env.Require(inactive.TrySend(tx))
+	env.L2.Succeeds(tx, nil)
 
 	env.L2.Info.GenerateAccount("DelayedDest")
 	submission := createRetryableTicket(env, env.L2.Info.GetAddress("DelayedDest"), big.NewInt(1e6), big.NewInt(1_000_000), nil)
