@@ -1,16 +1,17 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-use std::{cell::RefCell, collections::HashMap};
+use std::{cell::RefCell, collections::HashMap, convert::Infallible};
 
 use alloy_consensus::Header;
 use alloy_primitives::{Address, B64, B256, Bloom, U256};
 use arb_storage::ARBOS_STATE_ADDRESS;
 use arbos::{
     header::{
-        ArbHeaderInfo, ExecutionOutcome, ParentBlock, block_send_root, compute_arbos_mixhash,
-        derive_arb_header_info, derive_next_block, extract_arbos_version_from_mix_hash,
-        extract_l1_block_number_from_mix_hash, extract_send_count_from_mix_hash, finalize_header,
-        provisional_header, read_l2_base_fee, read_l2_per_block_gas_limit,
+        ArbHeaderInfo, ExecutionOutcome, ParentBlock, SlotReader, block_send_root,
+        compute_arbos_mixhash, derive_arb_header_info, derive_next_block,
+        extract_arbos_version_from_mix_hash, extract_l1_block_number_from_mix_hash,
+        extract_send_count_from_mix_hash, finalize_header, provisional_header, read_l2_base_fee,
+        read_l2_per_block_gas_limit,
     },
     types::L1IncomingMessageHeader,
 };
@@ -90,20 +91,24 @@ struct MockStorage {
 }
 
 impl MockStorage {
-    fn set(&self, addr: Address, slot: B256, value: U256) {
-        self.map.borrow_mut().insert((addr, slot), value);
+    fn set(&self, address: Address, slot: B256, value: U256) {
+        self.map.borrow_mut().insert((address, slot), value);
     }
-    fn reader(
-        &self,
-    ) -> impl Fn(Address, B256) -> Result<Option<U256>, std::convert::Infallible> + '_ {
-        |addr, slot| Ok(self.map.borrow().get(&(addr, slot)).copied())
+}
+
+// Implemented directly rather than through a closure, so the readers are exercised
+// against both routes into SlotReader — `failing` below is still a closure.
+impl SlotReader for MockStorage {
+    type Error = Infallible;
+
+    fn read_slot(&self, address: Address, slot: B256) -> Result<Option<U256>, Infallible> {
+        Ok(self.map.borrow().get(&(address, slot)).copied())
     }
 }
 
 #[test]
 fn derive_arb_header_info_reads_version_from_storage() {
     let s = MockStorage::default();
-    let reader = s.reader();
     let version = 30u64;
     let slot = {
         use alloy_primitives::keccak256;
@@ -117,7 +122,7 @@ fn derive_arb_header_info_reads_version_from_storage() {
         B256::from(mapped)
     };
     s.set(ARBOS_STATE_ADDRESS, slot, U256::from(version));
-    let info = derive_arb_header_info(&reader, arbos::l1_pricing::BATCH_POSTER_ADDRESS)
+    let info = derive_arb_header_info(&s, arbos::l1_pricing::BATCH_POSTER_ADDRESS)
         .unwrap()
         .expect("some");
     assert_eq!(info.arbos_format_version, version);
@@ -141,9 +146,8 @@ fn derive_collect_tips_excluded_for_non_batch_poster_coinbase() {
     let s = MockStorage::default();
     s.set(ARBOS_STATE_ADDRESS, root_slot(0), U256::from(60u64)); // version
     s.set(ARBOS_STATE_ADDRESS, root_slot(11), U256::from(1u64)); // collectTips enabled
-    let reader = s.reader();
 
-    let on = derive_arb_header_info(&reader, arbos::l1_pricing::BATCH_POSTER_ADDRESS)
+    let on = derive_arb_header_info(&s, arbos::l1_pricing::BATCH_POSTER_ADDRESS)
         .unwrap()
         .expect("some");
     assert!(
@@ -151,7 +155,7 @@ fn derive_collect_tips_excluded_for_non_batch_poster_coinbase() {
         "a batch-poster block collects tips when enabled"
     );
 
-    let off = derive_arb_header_info(&reader, Address::ZERO)
+    let off = derive_arb_header_info(&s, Address::ZERO)
         .unwrap()
         .expect("some");
     assert!(
@@ -175,13 +179,13 @@ fn header_reads_propagate_backing_store_errors() {
 #[test]
 fn read_l2_per_block_gas_limit_returns_none_when_missing() {
     let s = MockStorage::default();
-    assert_eq!(read_l2_per_block_gas_limit(&s.reader()).unwrap(), None);
+    assert_eq!(read_l2_per_block_gas_limit(&s).unwrap(), None);
 }
 
 #[test]
 fn read_l2_base_fee_returns_none_when_missing() {
     let s = MockStorage::default();
-    assert_eq!(read_l2_base_fee(&s.reader()).unwrap(), None);
+    assert_eq!(read_l2_base_fee(&s).unwrap(), None);
 }
 
 // ======================================================================

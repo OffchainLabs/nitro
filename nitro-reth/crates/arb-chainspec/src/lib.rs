@@ -5,9 +5,21 @@
 //! Defines the ArbOS version progression, hardfork timestamps, and the
 //! [`ArbitrumChainSpec`] trait for version-gated EVM spec selection.
 
+use alloy_genesis::ChainConfig;
+use alloy_primitives::Address;
 use reth_chainspec::ChainSpec;
 pub use reth_chainspec::EthChainSpec;
-use revm::primitives::hardfork::SpecId;
+use revm::primitives::{eip170::MAX_CODE_SIZE, hardfork::SpecId};
+use serde::Deserialize;
+use thiserror::Error;
+use tracing::warn;
+
+pub const ARBITRUM_ONE_CHAIN_ID: u64 = 42161;
+pub const ARBITRUM_SEPOLIA_CHAIN_ID: u64 = 421614;
+
+pub const ARBITRUM_SEPOLIA_SHANGHAI_TIMESTAMP: u64 = 1_706_634_000;
+pub const ARBITRUM_SEPOLIA_CANCUN_TIMESTAMP: u64 = 1_709_229_600;
+pub const ARBITRUM_SEPOLIA_PRAGUE_TIMESTAMP: u64 = 1_746_543_285;
 
 /// ArbOS version constants.
 ///
@@ -72,6 +84,74 @@ pub trait ArbitrumChainSpec {
 
     /// Maps an ArbOS version to the appropriate SpecId.
     fn spec_id_by_arbos_version(&self, arbos_version: u64) -> SpecId;
+
+    /// Largest contract code size from the chain config.
+    fn code_size_limit(&self) -> usize;
+
+    /// Largest contract init code size from the chain config.
+    fn init_code_size_limit(&self) -> usize;
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "PascalCase")]
+pub struct ArbitrumChainConfig {
+    #[serde(rename = "EnableArbOS")]
+    pub enable_arbos: bool,
+    #[serde(rename = "InitialArbOSVersion")]
+    pub initial_arbos_version: u64,
+    pub initial_chain_owner: Address,
+    #[serde(default)]
+    pub genesis_block_num: u64,
+    #[serde(default)]
+    pub allow_debug_precompiles: bool,
+    #[serde(default)]
+    pub max_uncompressed_batch_size: u64,
+    #[serde(default)]
+    max_code_size: u64,
+    #[serde(default)]
+    max_init_code_size: u64,
+}
+
+#[derive(Debug, Error)]
+pub enum ArbitrumChainConfigError {
+    #[error("chain config has no arbitrum settings")]
+    Missing,
+    #[error("invalid arbitrum chain config: {0}")]
+    Invalid(#[from] serde_json::Error),
+    #[error("arbitrum EnableArbOS must be true")]
+    ArbOsDisabled,
+    #[error("arbitrum InitialArbOSVersion must be greater than zero")]
+    ZeroInitialArbOsVersion,
+}
+
+impl ArbitrumChainConfig {
+    pub fn from_chain_config(config: &ChainConfig) -> Result<Self, ArbitrumChainConfigError> {
+        let config: Self = config
+            .extra_fields
+            .get_deserialized("arbitrum")
+            .ok_or(ArbitrumChainConfigError::Missing)??;
+        if !config.enable_arbos {
+            return Err(ArbitrumChainConfigError::ArbOsDisabled);
+        }
+        if config.initial_arbos_version == 0 {
+            return Err(ArbitrumChainConfigError::ZeroInitialArbOsVersion);
+        }
+        Ok(config)
+    }
+
+    pub fn code_size_limit(&self) -> usize {
+        match self.max_code_size {
+            0 => MAX_CODE_SIZE,
+            size => size as usize,
+        }
+    }
+
+    pub fn init_code_size_limit(&self) -> usize {
+        match self.max_init_code_size {
+            0 => 2 * self.code_size_limit(),
+            size => size as usize,
+        }
+    }
 }
 
 /// Map ArbOS version to the appropriate SpecId.
@@ -89,11 +169,6 @@ pub fn spec_id_by_arbos_version(arbos_version: u64) -> SpecId {
     }
 }
 
-/// Arbitrum Sepolia hardfork timestamps.
-pub const ARBITRUM_SEPOLIA_SHANGHAI_TIMESTAMP: u64 = 1_706_634_000;
-pub const ARBITRUM_SEPOLIA_CANCUN_TIMESTAMP: u64 = 1_709_229_600;
-pub const ARBITRUM_SEPOLIA_PRAGUE_TIMESTAMP: u64 = 1_746_543_285;
-
 /// Map timestamp to SpecId for Arbitrum Sepolia.
 pub fn arbitrum_sepolia_spec_id_by_timestamp(timestamp: u64) -> SpecId {
     if timestamp >= ARBITRUM_SEPOLIA_PRAGUE_TIMESTAMP {
@@ -104,26 +179,6 @@ pub fn arbitrum_sepolia_spec_id_by_timestamp(timestamp: u64) -> SpecId {
         SpecId::SHANGHAI
     } else {
         SpecId::MERGE
-    }
-}
-
-/// Simple Arbitrum chain spec.
-#[derive(Clone, Debug, Default)]
-pub struct ArbChainSpec {
-    pub chain_id: u64,
-}
-
-impl ArbitrumChainSpec for ArbChainSpec {
-    fn chain_id(&self) -> u64 {
-        self.chain_id
-    }
-
-    fn spec_id_by_timestamp(&self, timestamp: u64) -> SpecId {
-        arbitrum_sepolia_spec_id_by_timestamp(timestamp)
-    }
-
-    fn spec_id_by_arbos_version(&self, arbos_version: u64) -> SpecId {
-        spec_id_by_arbos_version(arbos_version)
     }
 }
 
@@ -140,10 +195,60 @@ impl ArbitrumChainSpec for ChainSpec {
     fn spec_id_by_arbos_version(&self, arbos_version: u64) -> SpecId {
         spec_id_by_arbos_version(arbos_version)
     }
+
+    fn code_size_limit(&self) -> usize {
+        genesis_arbitrum_config(self).map_or(MAX_CODE_SIZE, |config| config.code_size_limit())
+    }
+
+    fn init_code_size_limit(&self) -> usize {
+        genesis_arbitrum_config(self)
+            .map_or(2 * MAX_CODE_SIZE, |config| config.init_code_size_limit())
+    }
 }
 
-/// Arbitrum One chain ID.
-pub const ARBITRUM_ONE_CHAIN_ID: u64 = 42161;
+fn genesis_arbitrum_config(chain_spec: &ChainSpec) -> Option<ArbitrumChainConfig> {
+    match ArbitrumChainConfig::from_chain_config(&chain_spec.genesis.config) {
+        Ok(config) => Some(config),
+        Err(ArbitrumChainConfigError::Missing) => None,
+        Err(err) => {
+            warn!(target: "arb::chainspec", %err, "ignoring the chain config's arbitrum settings");
+            None
+        }
+    }
+}
 
-/// Arbitrum Sepolia chain ID.
-pub const ARBITRUM_SEPOLIA_CHAIN_ID: u64 = 421614;
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn arbitrum_config(max_code_size: u64, max_init_code_size: u64) -> ArbitrumChainConfig {
+        let mut chain_config = ChainConfig::default();
+        chain_config.extra_fields.insert(
+            "arbitrum".to_string(),
+            json!({
+                "EnableArbOS": true,
+                "InitialArbOSVersion": 30,
+                "InitialChainOwner": Address::ZERO,
+                "MaxCodeSize": max_code_size,
+                "MaxInitCodeSize": max_init_code_size,
+            }),
+        );
+        ArbitrumChainConfig::from_chain_config(&chain_config).expect("arbitrum chain config")
+    }
+
+    #[test]
+    fn contract_size_limits_follow_nitro_geth() {
+        let configured = arbitrum_config(98_304, 100_000);
+        assert_eq!(configured.code_size_limit(), 98_304);
+        assert_eq!(configured.init_code_size_limit(), 100_000);
+
+        let default_init_code = arbitrum_config(98_304, 0);
+        assert_eq!(default_init_code.init_code_size_limit(), 196_608);
+
+        let defaults = arbitrum_config(0, 0);
+        assert_eq!(defaults.code_size_limit(), MAX_CODE_SIZE);
+        assert_eq!(defaults.init_code_size_limit(), 2 * MAX_CODE_SIZE);
+    }
+}

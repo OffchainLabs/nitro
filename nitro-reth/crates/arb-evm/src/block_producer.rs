@@ -7,8 +7,8 @@ use alloy_primitives::{Address, B256};
 use arb_primitives::signed_tx::ArbTransactionSigned;
 use revm::{Database, database::BundleState};
 use revm_database::{
-    AccountStatus, BundleAccount, CacheState, StorageWithOriginalValues,
-    states::plain_account::StorageSlot,
+    AccountStatus, BundleAccount, CacheState, State, StorageWithOriginalValues,
+    states::{bundle_state::BundleRetention, plain_account::StorageSlot},
 };
 use rustc_hash::FxHashSet;
 use tracing::debug;
@@ -207,4 +207,95 @@ where
         }
     }
     Ok(())
+}
+
+/// Everything between execution and hashing: the bundle, the writes made
+/// directly to the cache, and the deletions the trie needs.
+pub fn take_block_bundle<DB: Database>(
+    db: &mut State<DB>,
+    finalise_deleted: &FxHashSet<Address>,
+    zombie_accounts: &FxHashSet<Address>,
+) -> Result<BundleState, BlockProducerError>
+where
+    DB::Error: core::fmt::Display,
+{
+    db.merge_transitions(BundleRetention::Reverts);
+    let mut bundle = db.take_bundle();
+
+    augment_bundle_from_cache(&mut bundle, &db.cache, &mut db.database)?;
+    mark_finalise_deletions(
+        &mut bundle,
+        finalise_deleted,
+        zombie_accounts,
+        &mut db.database,
+    );
+    filter_unchanged_storage(&mut bundle);
+    delete_empty_accounts(&mut bundle, zombie_accounts, &mut db.database)?;
+
+    Ok(bundle)
+}
+
+/// Mark per-tx finalise deletions, skipping zombie accounts.
+fn mark_finalise_deletions<DB: Database>(
+    bundle: &mut BundleState,
+    finalise_deleted: &FxHashSet<Address>,
+    zombie_accounts: &FxHashSet<Address>,
+    db: &mut DB,
+) {
+    let keccak_empty_hash = B256::from(alloy_primitives::keccak256([]));
+    for addr in finalise_deleted {
+        if zombie_accounts.contains(addr) {
+            continue;
+        }
+        if bundle.state.contains_key(addr) {
+            let existed_before = db.basic(*addr).ok().flatten().is_some();
+            if existed_before {
+                // Account was in the trie. Only mark as deleted if it's
+                // still empty — it may have been re-created with non-zero
+                // state (e.g., nonce=1) by a later tx in this block.
+                let still_empty = bundle
+                    .state
+                    .get(addr)
+                    .and_then(|a| a.info.as_ref())
+                    .is_none_or(|info| {
+                        info.nonce == 0
+                            && info.balance.is_zero()
+                            && info.code_hash == keccak_empty_hash
+                    });
+                if still_empty && let Some(bundle_acct) = bundle.state.get_mut(addr) {
+                    bundle_acct.info = None;
+                }
+            } else {
+                let still_empty = bundle
+                    .state
+                    .get(addr)
+                    .and_then(|a| a.info.as_ref())
+                    .is_none_or(|info| {
+                        info.nonce == 0
+                            && info.balance.is_zero()
+                            && info.code_hash == keccak_empty_hash
+                    });
+                if still_empty {
+                    bundle.state.remove(addr);
+                }
+            }
+            continue;
+        }
+        if let Ok(Some(acct)) = db.basic(*addr) {
+            let was_originally_empty =
+                acct.balance.is_zero() && acct.nonce == 0 && acct.code_hash == keccak_empty_hash;
+            if was_originally_empty {
+                continue;
+            }
+            bundle.state.insert(
+                *addr,
+                BundleAccount {
+                    info: None, // signals trie deletion
+                    original_info: None,
+                    storage: Default::default(),
+                    status: AccountStatus::Changed,
+                },
+            );
+        }
+    }
 }

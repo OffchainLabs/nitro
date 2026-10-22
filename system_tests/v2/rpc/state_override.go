@@ -12,8 +12,8 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-var stateOverrideTests = []systest.Scenario{
-	systest.Test(testRunEthCallMoveArbosPrecompile),
+func init() {
+	systest.Test(testRunEthCallMoveArbosPrecompile)
 }
 
 func testRunEthCallMoveArbosPrecompile(env *systest.Env) {
