@@ -9,7 +9,7 @@
 use std::{fmt::Debug, sync::Arc};
 
 use alloy_consensus::{TxReceipt, proofs::calculate_receipt_root};
-use alloy_primitives::Bloom;
+use alloy_primitives::{B256, Bloom};
 use reth_chainspec::{EthChainSpec, EthereumHardforks};
 use reth_consensus::{Consensus, ConsensusError, FullConsensus, HeaderValidator, ReceiptRootBloom};
 use reth_execution_types::BlockExecutionResult;
@@ -93,6 +93,7 @@ where
         block: &RecoveredBlock<N::Block>,
         result: &BlockExecutionResult<N::Receipt>,
         receipt_root_bloom: Option<ReceiptRootBloom>,
+        _block_access_list_hash: Option<B256>,
     ) -> Result<(), ConsensusError> {
         if !self.verify_execution {
             return Ok(());
