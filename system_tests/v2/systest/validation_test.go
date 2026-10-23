@@ -123,13 +123,6 @@ func TestFollowerValidatesAddsOneHook(t *testing.T) {
 	}
 }
 
-func TestVerifyStakedIsTopologyGated(t *testing.T) {
-	// Only the staking-validation topology stakes; elsewhere the hook no-ops.
-	if err := verifyStaked(&Env{Spec: Spec{Topology: TopologyMultiNode}}); err != nil {
-		t.Errorf("non-staking topology: want nil, got %v", err)
-	}
-}
-
 func TestHasUsefulTx(t *testing.T) {
 	mkBlock := func(txs ...*types.Transaction) *types.Block {
 		return types.NewBlock(&types.Header{}, &types.Body{Transactions: txs}, nil, trie.NewStackTrie(nil))
@@ -375,38 +368,63 @@ func TestMatrixPathCellValidatesOnChainTip(t *testing.T) {
 	}
 }
 
-func TestStakingValidationTopology(t *testing.T) {
-	b := newBuilder()
-	WithStakingValidation()(b)
-	if b.topology() != TopologyStakingValidation {
-		t.Fatalf("topology = %v, want TopologyStakingValidation", b.topology())
-	}
-	if w := b.weight(); w != weightMax {
-		t.Fatalf("weight = %d, want weightMax (%d)", w, weightMax)
-	}
-	if hooks := expandedHooks(t, b); len(hooks) != 2 {
-		t.Fatalf("postHooks = %d, want 2 (validateToHead, verifyStaked)", len(hooks))
-	}
-
-	// WithValidation must not downgrade a higher topology.
-	WithValidation()(b)
-	if b.topology() != TopologyStakingValidation {
-		t.Fatalf("WithValidation downgraded topology to %v", b.topology())
-	}
-	if hooks := expandedHooks(t, b); len(hooks) != 2 {
-		t.Fatalf("postHooks with WithValidation = %d, want 2 (validateToHead, verifyStaked)", len(hooks))
+func TestStakingNodeChecks(t *testing.T) {
+	for name, opts := range map[string][]TestOption{
+		"follower":  {WithFollower(Stakes())},
+		"sequencer": {WithSequencer(Stakes())},
+		"wrapper":   {WithStakingValidation()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBuilder()
+			for _, o := range opts {
+				o(b)
+			}
+			b.validate()
+			if !b.hasParentChain() {
+				t.Fatal("Stakes didn't add the parent chain")
+			}
+			if w := b.weight(); w != weightMax {
+				t.Fatalf("weight = %d, want weightMax (%d)", w, weightMax)
+			}
+			hooks := expandedHooks(t, b)
+			if len(hooks) != 2 || reflect.ValueOf(hooks[1]).Pointer() != reflect.ValueOf(verifyStaked).Pointer() {
+				t.Fatalf("postHooks = %d, want validateToHead then verifyStaked", len(hooks))
+			}
+		})
 	}
 }
 
-func TestStakingValidationTopologyConflicts(t *testing.T) {
+func TestStakingBesideDeclaredFollowers(t *testing.T) {
+	for name, opts := range map[string][]TestOption{
+		"WithMultiNode then WithStakingValidation": {WithMultiNode(), WithStakingValidation()},
+		"WithStakingValidation then WithMultiNode": {WithStakingValidation(), WithMultiNode()},
+		"two stakers": {WithStakingValidation(), WithStakingValidation()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBuilder()
+			for _, o := range opts {
+				o(b)
+			}
+			b.validate()
+			if len(b.followers) != 2 {
+				t.Fatalf("followers = %d, want 2", len(b.followers))
+			}
+		})
+	}
+}
+
+func TestStakesConflicts(t *testing.T) {
 	cases := []struct {
 		name string
 		opts []TestOption
 		want string
 	}{
-		{"WithStakingValidation twice", []TestOption{WithStakingValidation(), WithStakingValidation()}, "WithStakingValidation applied twice"},
-		{"WithMultiNode then WithStakingValidation", []TestOption{WithMultiNode(), WithStakingValidation()}, "conflicts with WithFollower"},
-		{"WithStakingValidation then WithMultiNode", []TestOption{WithStakingValidation(), WithMultiNode()}, "conflicts with WithFollower"},
+		{"Stakes twice", []TestOption{WithFollower(Stakes(), Stakes())}, "Stakes given twice"},
+		{"Validates then Stakes", []TestOption{WithFollower(Validates(), Stakes())}, "Stakes implies Validates"},
+		{"Stakes then Validates", []TestOption{WithSequencer(Stakes()), WithSequencer(Validates())}, "Stakes implies Validates"},
+		{"Stakes with ExecutionClientOnly", []TestOption{WithFollower(Stakes(), ExecutionClientOnly())}, "Stakes conflicts with ExecutionClientOnly"},
+		{"fast confirmation without a staker", []TestOption{WithL1(), WithFastConfirmation()}, "requires a staking node"},
+		{"two fast confirmers", []TestOption{WithStakingValidation(), WithFastConfirmation(), WithSafeFastConfirmationWithoutQuorum()}, "fast confirmation given twice"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -421,9 +439,14 @@ func TestStakingValidationTopologyConflicts(t *testing.T) {
 	}
 }
 
+func TestFastConfirmerArgumentsPanic(t *testing.T) {
+	mustPanic(t, "takes one FastConfirmer", func() { WithFastConfirmation(ValidatorConfirms(), SafeConfirms(0)) })
+	mustPanic(t, "zero or more extra owners", func() { SafeConfirms(-1) })
+}
+
 func TestValidationHooksRejectAStoppedNode(t *testing.T) {
 	stopped := &L2Handle{ChainHandle: ChainHandle{name: "follower"}}
-	e := &Env{Spec: Spec{Topology: TopologyStakingValidation}, L2: &L2Handle{stop: func() {}}, L2Followers: []*L2Handle{stopped}}
+	e := &Env{Spec: Spec{Topology: TopologyMultiNode}, L2: &L2Handle{stop: func() {}}, L2Followers: []*L2Handle{stopped}}
 	for name, hook := range map[string]Hook{"validateToHead": validateToHead, "verifyStaked": verifyStaked} {
 		if err := hook(e); err == nil || !strings.Contains(err.Error(), "left follower stopped") {
 			t.Errorf("%s = %v, want the stopped-node error", name, err)

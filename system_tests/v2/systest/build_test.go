@@ -174,3 +174,118 @@ func TestSequencerConfigReachesOnlyTheSequencer(t *testing.T) {
 		t.Fatalf("configuring the sequencer ran %v, want only its own hook", reached)
 	}
 }
+
+func TestStakingNodesTakeAccountsInNodeOrder(t *testing.T) {
+	b := newBuilder()
+	b.name = "X"
+	WithFollower(Stakes())(b)
+	WithFollower()(b)
+	WithFollower(Stakes())(b)
+	WithSequencer(Stakes())(b)
+	b.validate()
+	it := expandMatrix(b, scheduleParams{})[0]
+
+	var got []string
+	for _, fp := range followersFor(it.overrides) {
+		account := ""
+		if fp.spec.stakes {
+			account = stakerAccount(fp.stakerIndex)
+		}
+		got = append(got, account)
+	}
+	if want := []string{"Validator2", "", "Validator3"}; !slices.Equal(got, want) {
+		t.Fatalf("follower accounts = %q, want %q", got, want)
+	}
+	accounts := l1AccountsFor(it.Spec)
+	for _, acct := range []string{"Validator", "Validator2", "Validator3"} {
+		if !slices.Contains(accounts, acct) {
+			t.Errorf("l1AccountsFor = %q, missing %s", accounts, acct)
+		}
+	}
+	if slices.Contains(accounts, "Validator4") {
+		t.Errorf("l1AccountsFor = %q, funds more stakers than declared", accounts)
+	}
+}
+
+func TestSafeConfirmsOwnsEveryStakerAndItsExtraOwners(t *testing.T) {
+	cases := []struct {
+		name string
+		opts []TestOption
+		want []string
+	}{
+		{"validator", []TestOption{WithStakingValidation(), WithFastConfirmation(ValidatorConfirms())}, []string{"Validator"}},
+		{"Safe of two stakers", []TestOption{WithStakingValidation(), WithSafeFastConfirmation()}, []string{"Validator", "Validator2"}},
+		{"Safe without quorum", []TestOption{WithStakingValidation(), WithSafeFastConfirmationWithoutQuorum()}, []string{"Validator", "Validator2"}},
+		{"Safe with a staking sequencer", []TestOption{WithSequencer(Stakes()), WithFollower(Stakes()), WithFastConfirmation(SafeConfirms(2))},
+			[]string{"Validator", "Validator2", "Validator3", "Validator4"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			b := newBuilder()
+			b.name = "X"
+			Compose(c.opts...)(b)
+			b.validate()
+			spec := expandMatrix(b, scheduleParams{})[0].Spec
+			var got []string
+			for i := range stakerAccounts(spec) {
+				got = append(got, stakerAccount(i))
+			}
+			if !slices.Equal(got, c.want) {
+				t.Fatalf("Safe owners = %q, want %q", got, c.want)
+			}
+			if funded := l1AccountsFor(spec); !slices.Equal(funded[len(funded)-len(c.want)+1:], c.want[1:]) {
+				t.Fatalf("l1AccountsFor = %q, want the owners past Validator funded", funded)
+			}
+		})
+	}
+}
+
+func TestOnlyAConfirmingStakerFastConfirms(t *testing.T) {
+	for _, tc := range []struct {
+		confirmer FastConfirmer
+		want      []bool
+	}{
+		{ValidatorConfirms(), []bool{true, false}},
+		{SafeConfirms(0), []bool{true, true}},
+	} {
+		spec := Spec{stakers: 2, fastConfirm: containers.Some(tc.confirmer)}
+		for i, want := range tc.want {
+			if got := fastConfirms(spec, i); got != want {
+				t.Errorf("%+v: staker %d fast-confirms = %v, want %v", tc.confirmer, i, got, want)
+			}
+		}
+	}
+	if fastConfirms(Spec{stakers: 1}, 0) {
+		t.Error("a staker fast-confirms with no fast confirmer")
+	}
+}
+
+func TestSafeFastConfirmationAddsOnlyAResolver(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opts []TestOption
+		want []string
+	}{
+		{"alone", []TestOption{WithSafeFastConfirmation()}, []string{"ResolveNodes"}},
+		{"beside a staking follower", []TestOption{WithStakingValidation(), WithSafeFastConfirmation()}, []string{"MakeNodes", "ResolveNodes"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newBuilder()
+			b.name = "X"
+			Compose(tc.opts...)(b)
+			b.validate()
+			var got []string
+			for i, f := range b.followers {
+				c := &NodeConfig{Node: arbnode.ConfigDefaultL1NonSequencerTest()}
+				enableStaker(c, Spec{}, followerName("follower", i), i)
+				for _, hook := range f.config {
+					hook(c, nil)
+				}
+				got = append(got, c.Node.Staker.Strategy)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("staker strategies = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
