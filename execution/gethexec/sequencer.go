@@ -716,9 +716,8 @@ func (s *Sequencer) buildFilteredTxReport(tx *types.Transaction, header *types.H
 
 // PublishTransaction submits tx and returns once it is in a committed block or finally
 // rejected: the queued tx lives as long as parentCtx plus the queue timeout, and the result
-// arrives on the item's result channel. Internally this is publishTransactionToQueue with
-// arbitrum_types.WaitForCompletion; a caller of that function may ask for
-// arbitrum_types.WaitForExecution instead to be answered as soon as the tx has executed.
+// arrives on the item's result channel. This is submitLocally with
+// arbitrum_types.WaitForCompletion and no request timeout.
 func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Transaction, options *arbitrum_types.ConditionalOptions) error {
 	forwarder := s.getForwarder()
 	if forwarder != nil {
@@ -728,63 +727,11 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 		}
 	}
 
-	config := s.config()
-	if config.RejectNoopReplacements {
-		sender, err := types.Sender(s.currentSigner(), tx)
-		if err != nil {
-			return err
-		}
-		release, err := s.pendingTxs.admit(sender, tx, s.orderingStrategy.Load())
-		if err != nil {
-			return err
-		}
-		// Keep this defer above the cancelFunc defer. The item ctx must be canceled before the
-		// nonce is released, or a new submission can be admitted while the drain still sees
-		// the old copy as live.
-		defer release()
-	}
-
-	queueTimeout := config.QueueTimeout
-	queueCtx, cancelFunc := ctxhelper.WithTimeoutOrCancel(parentCtx, queueTimeout+config.Timeboost.ExpressLaneAdvantage) // Include timeboost delay in ctx timeout
-	defer cancelFunc()
-
-	resultChan := make(chan arbitrum_types.TxResult, 1)
-	err := s.publishTransactionToQueue(queueCtx, tx, options, resultChan, arbitrum_types.WaitForCompletion, false /* delay tx if express lane is active */)
-	if err != nil {
-		return err
-	}
-	res, err := s.waitForResult(parentCtx, context.Background(), resultChan, tx)
+	res, err := s.submitLocally(parentCtx, tx, options, arbitrum_types.WaitForCompletion, 0)
 	if err != nil {
 		return err
 	}
 	return res.Err
-}
-
-// waitForResult waits for a queued tx's result. waitCtx bounds the wait on the caller's
-// behalf: the caller's context, or that plus the request timeout. parentCtx also bounds it
-// with an abort deadline of twice the queue timeout, a safety net for a sequencer that never
-// answers. We do not wait on the queue context: the queue timeout only applies to a tx still
-// sitting in the queue, and a tx already being sequenced must get to report its real result.
-func (s *Sequencer) waitForResult(parentCtx, waitCtx context.Context, resultChan <-chan arbitrum_types.TxResult, tx *types.Transaction) (arbitrum_types.TxResult, error) {
-	now := time.Now()
-	queueTimeout := s.config().QueueTimeout
-	// Just to be safe, make sure we don't run over twice the queue timeout
-	abortCtx, cancel := ctxhelper.WithTimeoutOrCancel(parentCtx, queueTimeout*2)
-	defer cancel()
-
-	select {
-	case res := <-resultChan:
-		return res, nil
-	case <-waitCtx.Done():
-		return arbitrum_types.TxResult{}, waitCtx.Err()
-	case <-abortCtx.Done():
-		err := abortCtx.Err()
-		if parentCtx.Err() == nil {
-			// If we've hit the abort deadline (as opposed to parentCtx being canceled), something went wrong.
-			log.Warn("Transaction sequencing hit abort deadline", "err", err, "submittedAt", now, "queueTimeout", queueTimeout*2, "txHash", tx.Hash())
-		}
-		return arbitrum_types.TxResult{}, err
-	}
 }
 
 // PublishTransactionWithReceipt forwards while this sequencer is on standby; the live
@@ -793,7 +740,7 @@ func (s *Sequencer) waitForResult(parentCtx, waitCtx context.Context, resultChan
 // tx as PublishTransaction does and answers with the final receipt, which the chain already
 // holds by then. It never returns (nil, nil). params.Timeout bounds the wait and withdraws a
 // tx that has not been answered; zero means no request bound, but the queue timeout and the
-// abort deadline of waitForResult still apply.
+// abort deadline of submitLocally still apply.
 func (s *Sequencer) PublishTransactionWithReceipt(ctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (map[string]interface{}, error) {
 	if forwarder := s.getForwarder(); forwarder != nil {
 		receipt, err := forwarder.PublishTransactionWithReceipt(ctx, tx, params)
@@ -803,17 +750,7 @@ func (s *Sequencer) PublishTransactionWithReceipt(ctx context.Context, tx *types
 		}
 	}
 
-	waitCtx, cancelWait := ctxhelper.WithTimeoutOrCancel(ctx, params.Timeout)
-	defer cancelWait()
-	config := s.config()
-	queueCtx, cancelQueue := ctxhelper.WithTimeoutOrCancel(waitCtx, config.QueueTimeout+config.Timeboost.ExpressLaneAdvantage) // Include timeboost delay in ctx timeout
-	defer cancelQueue()
-
-	resultChan := make(chan arbitrum_types.TxResult, 1)
-	if err := s.publishTransactionToQueue(queueCtx, tx, nil, resultChan, params.WaitMode, false /* delay tx if express lane is active */); err != nil {
-		return nil, err
-	}
-	res, err := s.waitForResult(ctx, waitCtx, resultChan, tx)
+	res, err := s.submitLocally(ctx, tx, nil, params.WaitMode, params.Timeout)
 	if err != nil {
 		return nil, err
 	}
@@ -827,6 +764,54 @@ func (s *Sequencer) PublishTransactionWithReceipt(ctx context.Context, tx *types
 		return nil, errors.New("execution result carried no details")
 	}
 	return arbitrum.MarshalProvisionalReceipt(res.Value, s.execEngine.bc.Config()), nil
+}
+
+func (s *Sequencer) submitLocally(ctx context.Context, tx *types.Transaction, options *arbitrum_types.ConditionalOptions, mode arbitrum_types.TxWaitMode, timeout time.Duration) (arbitrum_types.TxResult, error) {
+	config := s.config()
+	if config.RejectNoopReplacements {
+		sender, err := types.Sender(s.currentSigner(), tx)
+		if err != nil {
+			return arbitrum_types.TxResult{}, err
+		}
+		release, err := s.pendingTxs.admit(sender, tx, s.orderingStrategy.Load())
+		if err != nil {
+			return arbitrum_types.TxResult{}, err
+		}
+		// Keep this defer above the context cancel defers. The item ctx must be canceled before
+		// the nonce is released, or a new submission can be admitted while the drain still sees
+		// the old copy as live.
+		defer release()
+	}
+
+	waitCtx, cancelWait := ctxhelper.WithTimeoutOrCancel(ctx, timeout)
+	defer cancelWait()
+	queueTimeout := config.QueueTimeout
+	queueCtx, cancelQueue := ctxhelper.WithTimeoutOrCancel(waitCtx, queueTimeout+config.Timeboost.ExpressLaneAdvantage) // Include timeboost delay in ctx timeout
+	defer cancelQueue()
+
+	resultChan := make(chan arbitrum_types.TxResult, 1)
+	if err := s.publishTransactionToQueue(queueCtx, tx, options, resultChan, mode, false /* delay tx if express lane is active */); err != nil {
+		return arbitrum_types.TxResult{}, err
+	}
+
+	now := time.Now()
+	// Just to be safe, make sure we don't run over twice the queue timeout
+	abortCtx, cancelAbort := ctxhelper.WithTimeoutOrCancel(ctx, queueTimeout*2)
+	defer cancelAbort()
+
+	select {
+	case res := <-resultChan:
+		return res, nil
+	case <-waitCtx.Done():
+		return arbitrum_types.TxResult{}, waitCtx.Err()
+	case <-abortCtx.Done():
+		err := abortCtx.Err()
+		if ctx.Err() == nil {
+			// If we've hit the abort deadline (as opposed to ctx being canceled), something went wrong.
+			log.Warn("Transaction sequencing hit abort deadline", "err", err, "submittedAt", now, "queueTimeout", queueTimeout*2, "txHash", tx.Hash())
+		}
+		return arbitrum_types.TxResult{}, err
+	}
 }
 
 // finalReceipt renders the receipt of a tx whose block this node has already appended, as
