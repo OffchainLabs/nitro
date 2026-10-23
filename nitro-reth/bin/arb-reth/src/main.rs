@@ -182,7 +182,7 @@ fn run_offline(sub: &str) -> eyre::Result<()> {
 
     let _guard = RethTracer::new().init().unwrap_or_else(|err| {
         eprintln!("Failed to initialize tracing: {err:?}");
-        None
+        Default::default()
     });
 
     let runner = CliRunner::try_default_runtime()?;

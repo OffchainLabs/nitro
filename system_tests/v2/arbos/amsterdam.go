@@ -22,11 +22,11 @@ import (
 // floor and block header keep their pre-Amsterdam shape. The chain owner can
 // opt into the EIP-7976 calldata floor and EIP-7981 access list pricing.
 // EIP-7708 logs only EVM-level transfers, so ETH deposits stay log-free.
-var amsterdamTests = []systest.Scenario{
-	systest.Test(testRunArbOS70Rules, systest.WithArbOS(params.ArbosVersion_70)),
-	systest.Test(testRunArbOS61To70Upgrade, systest.WithArbOS(params.ArbosVersion_61)),
-	systest.Test(testRunArbOS70DepositHasNoTransferLog, systest.WithArbOS(params.ArbosVersion_70), systest.WithL1()),
-	systest.Test(testRunArbOS70CalldataPriceIncrease7976And7981, systest.WithArbOS(params.ArbosVersion_70)),
+func init() {
+	systest.Test(testRunArbOS70Rules, systest.WithArbOS(params.ArbosVersion_70))
+	systest.Test(testRunArbOS61To70Upgrade, systest.WithArbOS(params.ArbosVersion_61))
+	systest.Test(testRunArbOS70DepositHasNoTransferLog, systest.WithArbOS(params.ArbosVersion_70), systest.WithL1())
+	systest.Test(testRunArbOS70CalldataPriceIncrease7976And7981, systest.WithArbOS(params.ArbosVersion_70))
 }
 
 // EXCHANGE needs EIP-8024.
