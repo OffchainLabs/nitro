@@ -42,7 +42,6 @@ const (
 )
 
 type Options struct {
-	daModeString    string
 	workloadLoops   int
 	workload        workloadType
 	arbitrator      bool
@@ -69,10 +68,7 @@ func testBlockValidatorSimple(t *testing.T, opts Options) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	chainConfig, l1NodeConfigA, lifecycleManager, _, anyTrustSignerKey := setupConfigWithAnyTrust(t, ctx, opts.daModeString)
-	if lifecycleManager != nil {
-		defer lifecycleManager.StopAndWaitUntil(time.Second)
-	}
+	chainConfig, l1NodeConfigA, _, _, _ := setupConfigWithAnyTrust(t, ctx, "onchain")
 	if opts.workload == upgradeArbOs {
 		chainConfig.ArbitrumChainParams.InitialArbOSVersion = params.ArbosVersion_10
 	}
@@ -97,17 +93,8 @@ func testBlockValidatorSimple(t *testing.T, opts Options) {
 	cleanup := builder.Build(t)
 	defer cleanup()
 
-	// Only authorize AnyTrust keyset if we're using AnyTrust
-	if opts.daModeString != "onchain" && anyTrustSignerKey != nil {
-		authorizeAnyTrustKeyset(t, ctx, anyTrustSignerKey, builder.L1Info, builder.L1.Client)
-	}
-
 	validatorConfig := arbnode.ConfigDefaultL1NonSequencerTest()
 	validatorConfig.BlockValidator.Enable = true
-
-	// For AnyTrust, copy DataAvailability configuration
-	validatorConfig.DA.AnyTrust = l1NodeConfigA.DA.AnyTrust
-	validatorConfig.DA.AnyTrust.RPCAggregator.Enable = false
 	redisURL := ""
 	if opts.useRedisStreams {
 		redisURL = redisutil.CreateTestRedis(ctx, t)
@@ -331,7 +318,6 @@ func TestBlockRecordSimple(t *testing.T) {
 
 func TestBlockValidatorSimpleOnchainUpgradeArbOs(t *testing.T) {
 	opts := Options{
-		daModeString:  "onchain",
 		workloadLoops: 1,
 		workload:      upgradeArbOs,
 		arbitrator:    true,
@@ -341,7 +327,6 @@ func TestBlockValidatorSimpleOnchainUpgradeArbOs(t *testing.T) {
 
 func TestBlockValidatorSimpleOnchain(t *testing.T) {
 	opts := Options{
-		daModeString:  "onchain",
 		workloadLoops: 1,
 		workload:      ethSend,
 		arbitrator:    true,
@@ -354,7 +339,6 @@ func TestBlockValidatorSimpleJITOnchainWithPublishedMachine(t *testing.T) {
 	Require(t, err)
 	machPath := populateMachineDir(t, cr)
 	opts := Options{
-		daModeString:  "onchain",
 		workloadLoops: 1,
 		workload:      ethSend,
 		arbitrator:    false,
@@ -369,7 +353,6 @@ func TestBlockValidatorSimpleOnchainWithPublishedMachine(t *testing.T) {
 	Require(t, err)
 	machPath := populateMachineDir(t, cr)
 	opts := Options{
-		daModeString:  "onchain",
 		workloadLoops: 1,
 		workload:      ethSend,
 		arbitrator:    true,
@@ -381,7 +364,6 @@ func TestBlockValidatorSimpleOnchainWithPublishedMachine(t *testing.T) {
 
 func TestBlockValidatorSimpleOnchainWithRedisStreams(t *testing.T) {
 	opts := Options{
-		daModeString:    "onchain",
 		workloadLoops:   1,
 		workload:        ethSend,
 		arbitrator:      true,
