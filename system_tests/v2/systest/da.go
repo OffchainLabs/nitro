@@ -19,11 +19,9 @@ import (
 	"github.com/offchainlabs/nitro/cmd/genericconf"
 	"github.com/offchainlabs/nitro/daprovider/anytrust"
 	anytrustutil "github.com/offchainlabs/nitro/daprovider/anytrust/util"
-	"github.com/offchainlabs/nitro/daprovider/data_streaming"
 	"github.com/offchainlabs/nitro/solgen/go/bridgegen"
 	"github.com/offchainlabs/nitro/solgen/go/upgrade_executorgen"
 	"github.com/offchainlabs/nitro/util/containers"
-	"github.com/offchainlabs/nitro/util/rpcclient"
 	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
@@ -176,27 +174,15 @@ func authorizeKeyset(t testing.TB, ctx context.Context, l1 *L1Handle, pubkey *bl
 }
 
 // configure points c's reader at the REST server. When posts is set, configure also points c's
-// writer at the RPC server.
+// writer at the RPC server. Every other field keeps what the earlier WithNodeConfig hooks set.
 func (s *anyTrustServer) configure(c *arbnode.Config, posts bool) {
 	c.DA.AnyTrust.Enable = true
-	c.DA.AnyTrust.RestAggregator = anytrust.DefaultRestfulClientAggregatorConfig
 	c.DA.AnyTrust.RestAggregator.Enable = true
 	c.DA.AnyTrust.RestAggregator.Urls = []string{s.restURL}
 	if !posts {
 		return
 	}
-	rpc := rpcclient.DefaultClientConfig
-	rpc.URL = s.backend.URL
-	// A short timeout fails a misconfigured store fast instead of at the scenario deadline.
-	rpc.Timeout = 2 * time.Second
-	c.DA.AnyTrust.RPCAggregator = anytrust.AggregatorConfig{
-		Enable:        true,
-		AssumedHonest: 1,
-		Backends:      anytrust.BackendConfigList{s.backend},
-		RPCClient: anytrust.RPCClientConfig{
-			EnableChunkedStore: true,
-			DataStream:         data_streaming.TestDataStreamerConfig(anytrust.DefaultDataStreamRpcMethods),
-			RPC:                rpc,
-		},
-	}
+	c.DA.AnyTrust.RPCAggregator.Enable = true
+	c.DA.AnyTrust.RPCAggregator.AssumedHonest = 1
+	c.DA.AnyTrust.RPCAggregator.Backends = anytrust.BackendConfigList{s.backend}
 }

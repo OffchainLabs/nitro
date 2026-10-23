@@ -7,9 +7,12 @@ import (
 	"math/big"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbstate"
 	"github.com/offchainlabs/nitro/daprovider"
+	"github.com/offchainlabs/nitro/daprovider/anytrust"
 )
 
 func TestAnyTrustFollowerReadsCommitteeBatches(t *testing.T) {
@@ -40,5 +43,25 @@ func TestMatrixDACellsRegisterTheirBackend(t *testing.T) {
 		if got := slices.Contains(cell.overrides.preBuilds, preBuilder(anyTrustCommittee)); got != anyTrust {
 			t.Errorf("%s: committee pre-build registered = %v, want %v", cell.Spec.Name, got, anyTrust)
 		}
+	}
+}
+
+func TestAnyTrustConfigureKeepsHookSettings(t *testing.T) {
+	server := &anyTrustServer{backend: anytrust.BackendConfig{URL: "http://rpc"}, restURL: "http://rest"}
+	c := arbnode.ConfigDefaultL1Test()
+	c.DA.AnyTrust.RestAggregator.WaitBeforeTryNext = time.Minute
+	c.DA.AnyTrust.RPCAggregator.RPCClient.RPC.Timeout = time.Minute
+	server.configure(c, true)
+	if got := c.DA.AnyTrust.RestAggregator.WaitBeforeTryNext; got != time.Minute {
+		t.Errorf("RestAggregator.WaitBeforeTryNext = %v, want the hook's 1m", got)
+	}
+	if got := c.DA.AnyTrust.RPCAggregator.RPCClient.RPC.Timeout; got != time.Minute {
+		t.Errorf("RPCAggregator.RPCClient.RPC.Timeout = %v, want the hook's 1m", got)
+	}
+	if !slices.Equal(c.DA.AnyTrust.RestAggregator.Urls, []string{"http://rest"}) {
+		t.Errorf("RestAggregator.Urls = %v", c.DA.AnyTrust.RestAggregator.Urls)
+	}
+	if got := c.DA.AnyTrust.RPCAggregator.Backends; len(got) != 1 || got[0] != server.backend {
+		t.Errorf("RPCAggregator.Backends = %v", got)
 	}
 }
