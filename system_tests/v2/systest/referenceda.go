@@ -34,8 +34,8 @@ var referenceDAProvider = NewPreBuild(func(s *PreBuildEnv) string {
 	return url
 })
 
-// startReferenceDAProvider serves certificates the sequencer signs and returns the server's URL.
-// The server runs on t.Context(), which outlives the nodes.
+// startReferenceDAProvider serves certificates signed with the Sequencer account's key at the URL it
+// returns. The server runs on t.Context(), which outlives the nodes.
 func startReferenceDAProvider(t testing.TB, l1 *L1Handle) string {
 	t.Helper()
 	validator := l1.Info.GetAddress("ReferenceDAProofValidator")
@@ -58,7 +58,7 @@ func startReferenceDAProvider(t testing.TB, l1 *L1Handle) string {
 	return server.Addr
 }
 
-// deployReferenceDAContracts deploys a proof validator that trusts the sequencer's signature, and a
+// deployReferenceDAContracts deploys a proof validator that trusts the Sequencer account as a signer, and a
 // one-step prover entry that proves through the validator. It returns the entry's address.
 func deployReferenceDAContracts(t *testing.T, ctx context.Context, parentInfo *arbtest.BlockchainTestInfo, parentClient *ethclient.Client) common.Address {
 	t.Helper()

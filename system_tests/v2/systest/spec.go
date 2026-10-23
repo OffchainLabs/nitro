@@ -85,7 +85,7 @@ type DAMode string
 const (
 	DAOnchain     DAMode = "onchain"     // the parent chain, as calldata or blobs
 	DAAnyTrust    DAMode = "anytrust"    // a one-member AnyTrust committee storing local files
-	DAReferenceDA DAMode = "referenceda" // a ReferenceDA provider whose certificates the sequencer signs
+	DAReferenceDA DAMode = "referenceda" // a ReferenceDA provider signing with the Sequencer account's key
 )
 
 // Valid reports whether m is a known DA mode.
