@@ -90,13 +90,13 @@ func validationPins(spec Spec, validates bool) []pin {
 	enable.fix = "Remove Validates() from the node, or set only the BlockValidator fields the hook means to change."
 	pins := []pin{enable, {
 		field: "Exec.RecordingDatabase.Mode", role: "the test's block recorder",
-		fix: "Pick the block recorder with WithChainTipBlockRecorder().",
+		fix: "The harness picks the block recorder from the state scheme, chain-tip on path and legacy on hash.",
 		get: func(c *NodeConfig) any { return c.Exec.RecordingDatabase.Mode },
 	}}
 	if !spec.ChainTipRecorder {
 		pins = append(pins, pin{
 			field: "Exec.Caching.StateScheme", role: "the legacy block recorder",
-			fix: "Pass WithChainTipBlockRecorder() to validate on another state scheme.",
+			fix: "Pick the state scheme with WithStateScheme() to validate on the chain-tip recorder.",
 			get: func(c *NodeConfig) any { return c.Exec.Caching.StateScheme },
 		})
 	}
