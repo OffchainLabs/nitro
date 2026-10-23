@@ -543,6 +543,10 @@ fn record_bytes32_write(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32, src_ptr: G
 
 fn serve_u64(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32) -> u64 {
     let data = ctx.data_mut();
+    // A register reads back what the guest last wrote, as in the machine.
+    if let Some(&(_, val)) = data.wavmio.u64_writes.iter().rev().find(|(i, _)| *i == idx) {
+        return val;
+    }
     match idx {
         0 => data.oracle.inbox_position(),
         1 => data.oracle.position_within_message(),

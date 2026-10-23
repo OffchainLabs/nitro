@@ -227,7 +227,7 @@ pub(crate) mod tests {
         }
 
         fn inbox_position(&self) -> u64 {
-            self.start.0
+            self.inbox_position.unwrap_or(self.start.0)
         }
 
         fn set_inbox_position(&mut self, pos: u64) {
@@ -235,7 +235,7 @@ pub(crate) mod tests {
         }
 
         fn position_within_message(&self) -> u64 {
-            self.start.1
+            self.position_within_message.unwrap_or(self.start.1)
         }
 
         fn set_position_within_message(&mut self, pos: u64) {

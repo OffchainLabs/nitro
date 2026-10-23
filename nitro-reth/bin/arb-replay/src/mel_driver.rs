@@ -46,7 +46,7 @@ pub fn run_with<O: WavmioOracle, R: PreimageResolver>(oracle: &mut O, resolver: 
     // TEMPORARY (NIT-5968): one jump stands in for any number of blocks.
     exit_early::jump_to_recorded_end_state(oracle, target, &end);
 
-    let halt = match reached_batch_count(end.batch, end.pos_in_batch, batch_count) {
+    let halt = match is_finished(oracle, batch_count) {
         true => HaltStatus::Finished,
         false => HaltStatus::Yielded,
     };
