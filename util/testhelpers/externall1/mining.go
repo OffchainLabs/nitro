@@ -148,7 +148,7 @@ func (c *MiningClient) CallContext(ctx context.Context, result interface{}, meth
 	var sentRaw hexutil.Bytes
 	if method == "eth_sendRawTransaction" {
 		var err error
-		sentTx, sentRaw, err = transactionFromRPCArgs(args)
+		sentTx, sentRaw, err = TransactionFromRPCArgs(args)
 		if err != nil {
 			return err
 		}
@@ -216,7 +216,8 @@ func (c *MiningClient) commitSentTransactions(ctx context.Context, rawTxs []hexu
 	return blockHash, nil
 }
 
-func transactionFromRPCArgs(args []interface{}) (*types.Transaction, hexutil.Bytes, error) {
+// TransactionFromRPCArgs decodes the transaction in eth_sendRawTransaction's args.
+func TransactionFromRPCArgs(args []interface{}) (*types.Transaction, hexutil.Bytes, error) {
 	if len(args) != 1 {
 		return nil, nil, fmt.Errorf("eth_sendRawTransaction expected one argument, got %d", len(args))
 	}
@@ -244,7 +245,7 @@ func (c *MiningClient) BatchCallContext(ctx context.Context, batch []rpc.BatchEl
 	var sentRaws []hexutil.Bytes
 	for _, elem := range batch {
 		if elem.Method == "eth_sendRawTransaction" {
-			tx, raw, err := transactionFromRPCArgs(elem.Args)
+			tx, raw, err := TransactionFromRPCArgs(elem.Args)
 			if err != nil {
 				return err
 			}

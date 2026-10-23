@@ -101,3 +101,21 @@ func TestOldNodeOptionsMatchTheirReplacements(t *testing.T) {
 		})
 	}
 }
+
+func TestParentChainFaultsAddsTheParentChain(t *testing.T) {
+	cases := []struct {
+		opt  TestOption
+		want Topology
+	}{
+		{WithSequencer(ParentChainFaults()), TopologyL1L2},
+		{WithFollower(ParentChainFaults()), TopologyMultiNode},
+	}
+	for _, c := range cases {
+		b := newBuilder()
+		c.opt(b)
+		b.validate()
+		if got := b.topology(); got != c.want {
+			t.Fatalf("topology = %v, want %v", got, c.want)
+		}
+	}
+}

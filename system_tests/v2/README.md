@@ -31,6 +31,8 @@ upstream geth for one preset in `l1-forks.json`, as v1 system tests do.
 as a fork time, and `RequireL1Fork` skips a test on every other preset.
 `WithL1HTTP` also serves the L1 over HTTP at `env.L1.HTTPEndpoint()`, for a
 process the test starts.
+The node option `ParentChainFaults` lets a scenario hold one node's
+parent-chain transactions or fail its blob reads, through `h.ParentChainFaults()`.
 
 ## Running
 

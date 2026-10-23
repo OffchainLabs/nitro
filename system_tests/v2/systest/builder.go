@@ -55,6 +55,7 @@ type builder struct {
 	requiredL1Fork       containers.Option[forks.Fork]
 	l1GenesisOverrides   map[string]any
 	l1HTTP               bool
+	moduleRoot           string
 	validator            containers.Option[ValidatorKind]
 	chainTipRecorder     bool
 	fastConfirm          containers.Option[FastConfirmer]
@@ -173,8 +174,8 @@ func (b *builder) validate() {
 // hasParentChain reports whether the test asked for a parent chain, or for anything that
 // needs one.
 func (b *builder) hasParentChain() bool {
-	return b.l1 || b.usesValnode() || len(b.rollupConfigOverrides) > 0 ||
-		b.requiredL1Fork.IsSome() || b.l1GenesisOverrides != nil || b.l1HTTP
+	return b.l1 || b.usesValnode() || b.injectsParentChainFaults() || len(b.rollupConfigOverrides) > 0 ||
+		b.requiredL1Fork.IsSome() || b.l1GenesisOverrides != nil || b.l1HTTP || b.moduleRoot != ""
 }
 
 // topology isn't stored, because applyFollowerExec adds a follower after Test registers the test.
@@ -186,6 +187,10 @@ func (b *builder) topology() Topology {
 		return TopologyL1L2
 	}
 	return TopologyL2Only
+}
+
+func (b *builder) injectsParentChainFaults() bool {
+	return b.sequencer.parentChainFaults || slices.ContainsFunc(b.followers, func(f nodeSpec) bool { return f.parentChainFaults })
 }
 
 // validates reports whether any node in this test runs block validation, staking
@@ -358,6 +363,7 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		arbOSInit:          b.arbOSInit,
 		l1GenesisOverrides: b.l1GenesisOverrides,
 		l1HTTP:             b.l1HTTP,
+		moduleRoot:         b.moduleRoot,
 		Validate:           b.sequencer.validates,
 		validatesOnRequest: b.sequencer.validatesOnRequest,
 		validator:          b.resolvedValidator(),

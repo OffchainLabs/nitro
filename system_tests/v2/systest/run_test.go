@@ -806,7 +806,8 @@ func TestRunOneZeroTimeoutLeavesStopUnbounded(t *testing.T) {
 }
 
 func nodesBuild(stopNodes func()) buildFunc {
-	return func(_ context.Context, _ *Env, _ overrides) func() {
+	return func(ctx context.Context, env *Env, ov overrides) func() {
+		env.startPreBuilds(ctx, ov, nil)
 		return stopNodes
 	}
 }
