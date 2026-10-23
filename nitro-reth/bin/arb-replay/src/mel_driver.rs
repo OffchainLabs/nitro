@@ -194,7 +194,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "batch count at target")]
+    #[should_panic(expected = "no header preimage for block")]
     fn halt_status_traps_without_the_target_state() {
         let (mut oracle, _) = standin_to(&fixture());
         oracle.run(&Preimages::new());

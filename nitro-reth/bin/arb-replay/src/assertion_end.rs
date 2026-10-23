@@ -28,6 +28,7 @@ pub fn reached_batch_count(batch: u64, pos_in_batch: u64, batch_count: u64) -> b
 #[cfg(test)]
 mod tests {
     use alloy_primitives::keccak256;
+    use arb_chain_state::StorageReadError;
     use mel_chain_storage::test_utils::{MEL_CONFIG, record_batch_count};
 
     use super::*;
@@ -49,7 +50,12 @@ mod tests {
     #[test]
     fn batch_count_at_target_errors_without_the_target_header() {
         let (preimages, _) = record_batch_count(3);
-        assert!(batch_count_at_target(&preimages, B256::repeat_byte(0x70), MEL_CONFIG).is_err());
+        let missing = B256::repeat_byte(0x70);
+        assert!(matches!(
+            batch_count_at_target(&preimages, missing, MEL_CONFIG),
+            Err(ReadError::Storage(StorageReadError::HeaderUnresolved { block_hash, .. }))
+                if block_hash == missing
+        ));
     }
 
     #[test]
