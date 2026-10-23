@@ -796,7 +796,7 @@ contracts/test/prover/proofs/%.json: $(arbitrator_cases)/%.wasm $(prover_bin)
 	go run solgen/gen.go
 	@touch $@
 
-.make/solidity: $(DEP_PREDICATE) safe-smart-account/contracts/*/*.sol safe-smart-account/contracts/*.sol $(wildcard $(patsubst %,%/src/*/*.sol,$(contract_checkouts))) contracts-legacy/src/*/*.sol contracts-local/src/*/*.sol .make/yarndeps $(ORDER_ONLY_PREDICATE) .make
+.make/solidity: $(DEP_PREDICATE) safe-smart-account/contracts/*/*.sol safe-smart-account/contracts/*.sol $(wildcard $(patsubst %,%/src/*/*.sol,$(contract_checkouts)) $(patsubst %,%/src/*/*/*.sol,$(contract_checkouts))) contracts-legacy/src/*/*.sol contracts-local/src/*/*.sol .make/yarndeps $(ORDER_ONLY_PREDICATE) .make
 	$(check_contract_checkouts)
 	npm --prefix safe-smart-account run build
 	for dir in $(contract_checkouts); do yarn --cwd $$dir build && yarn --cwd $$dir build:forge:yul || exit 1; done
