@@ -24,7 +24,6 @@
 //   - the L2 sequencer alone, weight 1
 //   - a parent chain, from [WithL1] or an option that needs one, weight 2
 //   - an L2 follower from [WithFollower], weight 3
-//   - [WithStakingValidation]: an L2 follower that validates and stakes, weight 4
 //
 // Any test that validates or has more than one follower weighs 4, and no option
 // sets weight directly. [WithSequencer] and [WithFollower] take node options
@@ -44,7 +43,7 @@
 // Scenarios never call t.Parallel. The runner decides what runs in parallel,
 // and a scenario uses [Env.Go] or [Env.Group] for concurrent work.
 //
-// Validation is opt-in, through [Validates] on a node or [WithStakingValidation].
+// Validation is opt-in, through [Validates] or [Stakes] on a node.
 // It runs after the scenario returns and validates through the last block that
 // holds a non-internal transaction.
 // It uses JIT unless [WithValidator] or [MatrixValidator] picks another validator.

@@ -33,7 +33,8 @@ func TestFollowerExecEligibility(t *testing.T) {
 		{"L2-only", func(b *builder) {}, scheduleParams{}, "L2-only scenarios assume no parent chain"},
 		{"with L1", func(b *builder) { WithL1()(b) }, scheduleParams{}, ""},
 		{"multi-node", func(b *builder) { WithMultiNode()(b) }, scheduleParams{}, ""},
-		{"staking validation", func(b *builder) { WithStakingValidation()(b) }, scheduleParams{}, "staking-validation follower runs a staker; external exec clients lack the recorder API"},
+		{"staking follower", func(b *builder) { WithFollower(Stakes())(b) }, scheduleParams{}, "configured or extra followers run in-process"},
+		{"staking sequencer", func(b *builder) { WithSequencer(Stakes())(b) }, scheduleParams{}, ""},
 		{"arbos pin", func(b *builder) { WithL1()(b); WithArbOS(params.ArbosVersion_40)(b) }, scheduleParams{}, "pinned ArbOS version changes the genesis"},
 		{"arbos flag", func(b *builder) { WithL1()(b) }, scheduleParams{ArbOS: containers.Some(uint64(params.ArbosVersion_40))}, ""},
 		{"arbos matrix", func(b *builder) { WithL1()(b); MatrixArbOS(params.ArbosVersion_30, params.ArbosVersion_40)(b) }, scheduleParams{}, "ArbOS matrix changes the genesis"},
@@ -100,7 +101,7 @@ func TestApplyFollowerExec(t *testing.T) {
 		WithStakingValidation()(b)
 		checks := len(b.harnessChecks())
 		applyFollowerExec(b, scheduleParams{FollowerExec: "arb-reth"})
-		if b.followerExec != "" || len(b.harnessChecks()) != checks || b.topology() != TopologyStakingValidation {
+		if b.followerExec != "" || len(b.harnessChecks()) != checks || len(b.followers) != 1 {
 			t.Fatalf("ineligible builder mutated: %+v", b)
 		}
 	})
