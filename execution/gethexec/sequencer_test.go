@@ -212,7 +212,7 @@ func TestEndSequencingTracksDataLimitedBlockStreak(t *testing.T) {
 		seq.pendingQueueItemsResults = &pendingQueueItemsResults{
 			hooks: &FullSequencingHooks{
 				ordererStatus: status,
-				sequencedTxs:  []sequencedTx{{queueItem: txQueueItem{resultChan: make(chan arbitrum_types.TxResult, 1), returnedResult: &atomic.Bool{}}, err: txErr}},
+				sequencedTxs:  []sequencedTx{{queueItem: txQueueItem{resultChan: make(chan arbitrum_types.TxResult, 1), returnedResult: &atomic.Bool{}, done: make(chan struct{}), completed: &atomic.Bool{}}, err: txErr}},
 			},
 		}
 		seq.EndSequencing(context.Background(), errWhileSequencing)
@@ -269,7 +269,7 @@ func TestEndSequencingRoutesStagedQueueItems(t *testing.T) {
 		resultChan := make(chan arbitrum_types.TxResult, 1)
 		seq.pendingQueueItemsResults = &pendingQueueItemsResults{
 			hooks: &FullSequencingHooks{
-				sequencedTxs: []sequencedTx{{queueItem: txQueueItem{resultChan: resultChan, returnedResult: &atomic.Bool{}}}},
+				sequencedTxs: []sequencedTx{{queueItem: txQueueItem{resultChan: resultChan, returnedResult: &atomic.Bool{}, done: make(chan struct{}), completed: &atomic.Bool{}}}},
 			},
 		}
 		return seq, resultChan
@@ -516,6 +516,8 @@ func TestBackgroundForwarderExpiresNonceFailuresWhileInactive(t *testing.T) {
 			queueItem: txQueueItem{
 				resultChan:     resultChan,
 				returnedResult: &atomic.Bool{},
+				done:           make(chan struct{}),
+				completed:      &atomic.Bool{},
 				ctx:            context.Background(),
 			},
 			nonceErr: nonceErr,
@@ -559,6 +561,8 @@ func TestFailQueuedItemsResolvesAllQueues(t *testing.T) {
 			queueItem: txQueueItem{
 				resultChan:     parkedChan,
 				returnedResult: &atomic.Bool{},
+				done:           make(chan struct{}),
+				completed:      &atomic.Bool{},
 				ctx:            context.Background(),
 			},
 		},
