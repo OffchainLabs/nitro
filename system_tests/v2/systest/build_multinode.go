@@ -137,6 +137,9 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 			blobReader: seq.boot.blobReader, wasmRoot: seq.boot.wasmRoot, execClientOnly: fp.spec.execClientOnly,
 		},
 	}
+	if fp.spec.parentChainFaults {
+		h.boot.injectParentChainFaults()
+	}
 	bootNode(h)
 	return h
 }

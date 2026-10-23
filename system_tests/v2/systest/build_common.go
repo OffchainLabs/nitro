@@ -146,6 +146,8 @@ type nodeBoot struct {
 	blobReader      containers.Option[daprovider.BlobReader]
 	wasmRoot        common.Hash
 	execClientOnly  bool
+	// faults is nil unless the node declared ParentChainFaults.
+	faults *ParentChainFaultInjector
 }
 
 // bootNode opens h's databases and starts its nodes from h.boot, closing what it
