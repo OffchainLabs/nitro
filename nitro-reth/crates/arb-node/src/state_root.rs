@@ -11,16 +11,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use alloy_consensus::BlockHeader;
-use alloy_evm::block::{OnStateHook, StateChangeSource};
+use alloy_evm::block::OnStateHook;
 use alloy_primitives::{B256, keccak256};
 use arb_evm::block_producer::BlockProducerError;
 use arb_primitives::ArbPrimitives;
 use eyre::eyre;
 use parking_lot::Mutex;
-use reth_chain_state::{
-    AnchoredTrieInput, ComputedTrieData, DeferredTrieData, ExecutedBlock, LazyOverlay,
-};
 use reth_engine_tree::tree::{PayloadProcessor, TreeConfig, precompile_cache::PrecompileCacheMap};
 use reth_evm::ConfigureEvm;
 use reth_metrics::{
@@ -30,9 +26,7 @@ use reth_metrics::{
 use reth_provider::{
     DBProvider, DatabaseProviderFactory, DatabaseProviderROFactory, ProviderFactory,
     ProviderResult, StorageSettingsCache,
-    providers::{
-        OverlayBuilder, OverlayStateProvider, OverlayStateProviderFactory, ProviderNodeTypes,
-    },
+    providers::{OverlayStateProvider, ProviderNodeTypes},
 };
 use reth_storage_api::StateProvider;
 use reth_tasks::TaskExecutor;
@@ -41,7 +35,6 @@ use reth_trie_common::{
     HashedPostState, HashedStorage, TrieInputSorted, prefix_set::TriePrefixSets,
     updates::TrieUpdates,
 };
-use reth_trie_db::ChangesetCache;
 use reth_trie_parallel::{
     root::{ParallelStateRoot, ParallelStateRootError},
     state_root_task::{
@@ -64,9 +57,8 @@ type StateRootFn = Box<
         + Sync,
 >;
 
-type StreamingStateRootFn = Box<
-    dyn Fn(Option<LazyOverlay<ArbPrimitives>>, B256, B256, bool) -> StateRootHandle + Send + Sync,
->;
+type StreamingStateRootFn =
+    Box<dyn Fn(Arc<TrieInputSorted>, B256, bool) -> StateRootHandle + Send + Sync>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StateRootStrategy {
@@ -97,7 +89,6 @@ pub struct StateRootComputers {
 impl StateRootComputers {
     pub fn install<N, Evm>(
         provider_factory: ProviderFactory<N>,
-        changeset_cache: ChangesetCache,
         runtime: TaskExecutor,
         evm_config: Evm,
         config: &TreeConfig,
@@ -109,13 +100,7 @@ impl StateRootComputers {
         let computers = Self {
             parallel: Self::parallel(provider_factory.clone(), runtime.clone()),
             serial: Self::serial(provider_factory.clone()),
-            streaming: Self::streaming(
-                provider_factory,
-                changeset_cache,
-                runtime,
-                evm_config,
-                config.clone(),
-            ),
+            streaming: Self::streaming(provider_factory, runtime, evm_config, config.clone()),
             state_root_task_timeout: config.state_root_task_timeout(),
         };
         STATE_ROOT_COMPUTERS
@@ -154,7 +139,6 @@ impl StateRootComputers {
 
     fn streaming<N, Evm>(
         provider_factory: ProviderFactory<N>,
-        changeset_cache: ChangesetCache,
         runtime: TaskExecutor,
         evm_config: Evm,
         config: TreeConfig,
@@ -165,21 +149,13 @@ impl StateRootComputers {
     {
         let payload_processor =
             PayloadProcessor::new(runtime, evm_config, &config, PrecompileCacheMap::default());
-        Box::new(
-            move |overlay, anchor_hash, parent_state_root, halve_workers| {
-                let factory = OverlayStateProviderFactory::new(
-                    provider_factory.clone(),
-                    OverlayBuilder::new(anchor_hash, changeset_cache.clone())
-                        .with_lazy_overlay(overlay),
-                );
-                payload_processor.spawn_state_root(
-                    factory,
-                    parent_state_root,
-                    halve_workers,
-                    &config,
-                )
-            },
-        )
+        Box::new(move |overlay, parent_state_root, halve_workers| {
+            let factory = DbTipOverlayFactory {
+                factory: provider_factory.clone(),
+                overlay,
+            };
+            payload_processor.spawn_state_root(factory, parent_state_root, halve_workers, &config)
+        })
     }
 
     fn get() -> Result<&'static Self, LauncherError> {
@@ -201,33 +177,6 @@ pub fn compute_serial_state_root(
     prefix_sets: TriePrefixSets,
 ) -> Result<(B256, TrieUpdates), LauncherError> {
     (StateRootComputers::get()?.serial)(overlay, prefix_sets)
-}
-
-pub(crate) fn lazy_overlay_reusing_shared_overlay(
-    anchor_hash: B256,
-    mut blocks: Vec<ExecutedBlock<ArbPrimitives>>,
-    overlay: Arc<TrieInputSorted>,
-) -> Result<Option<LazyOverlay<ArbPrimitives>>, BlockProducerError> {
-    let Some(tip) = blocks.first_mut() else {
-        return Ok(None);
-    };
-    tip.trie_data = DeferredTrieData::ready(ComputedTrieData {
-        anchored_trie_input: Some(AnchoredTrieInput {
-            anchor_hash,
-            trie_input: overlay,
-        }),
-        ..tip.trie_data()
-    });
-    let anchor_child_index = blocks
-        .iter()
-        .position(|block| block.recovered_block().parent_hash() == anchor_hash)
-        .ok_or_else(|| {
-            BlockProducerError::StateAccess(format!(
-                "no in-memory block builds on persisted anchor {anchor_hash}"
-            ))
-        })?;
-    blocks.truncate(anchor_child_index + 1);
-    Ok(Some(LazyOverlay::new(blocks)))
 }
 
 #[derive(Clone)]
@@ -279,15 +228,13 @@ pub(crate) struct StreamingStateRoot {
 
 impl StreamingStateRoot {
     pub(crate) fn spawn(
-        overlay: Option<LazyOverlay<ArbPrimitives>>,
-        anchor_hash: B256,
+        overlay: Arc<TrieInputSorted>,
         parent_state_root: B256,
         transaction_count: usize,
     ) -> Result<Self, LauncherError> {
         let computers = StateRootComputers::get()?;
         let handle = (computers.streaming)(
             overlay,
-            anchor_hash,
             parent_state_root,
             transaction_count < SMALL_BLOCK_TRANSACTIONS,
         );
@@ -307,7 +254,7 @@ impl StreamingStateRoot {
         let batch_size = (transaction_count / STATE_UPDATE_BATCHES_PER_BLOCK).max(1);
         let mut batch = EvmState::default();
         let mut batched_transactions = 0;
-        Box::new(move |source: StateChangeSource, state: &EvmState| {
+        Box::new(move |state: &EvmState| {
             if saw_selfdestruct.load(Ordering::Relaxed) {
                 return;
             }
@@ -326,16 +273,13 @@ impl StreamingStateRoot {
                     .filter(|(_, value)| value.is_changed())
                     .map(|(slot, value)| (*slot, value.clone()))
                     .collect();
-                changes.insert(
-                    *address,
-                    Account {
-                        info: account.info.clone(),
-                        original_info: account.original_info.clone(),
-                        transaction_id: account.transaction_id,
-                        storage,
-                        status: account.status,
-                    },
-                );
+                // No original info, so the task always applies the account like the
+                // `committed` replay does.
+                let mut change = Account::default().with_info(account.info.clone());
+                change.transaction_id = account.transaction_id;
+                change.storage = storage;
+                change.status = account.status;
+                changes.insert(*address, change);
             }
             for (address, account) in changes {
                 match batch.entry(address) {
@@ -370,9 +314,7 @@ impl StreamingStateRoot {
                     );
                 }
             }
-            if let Err(err) =
-                updates_sender.send(StateRootMessage::StateUpdate(source.into(), changes))
-            {
+            if let Err(err) = updates_sender.send(StateRootMessage::StateUpdate(changes)) {
                 debug!(target: "block_producer", %err, "State root task stopped receiving state updates");
             }
         })

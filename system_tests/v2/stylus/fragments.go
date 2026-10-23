@@ -35,18 +35,18 @@ var (
 	withMinedReverts = systest.WithExecConfigOverride(func(c *gethexec.Config) { c.Sequencer.MaxRevertGasReject = 0 })
 )
 
-var fragmentTests = []systest.Scenario{
-	systest.Test(testRunFragmentedContractValidation, withFragmentedPrograms),
-	systest.Test(testRunFragmentActivationChargesPerFragmentCodeRead, withFragmentedPrograms),
-	systest.Test(testRunCantActivateStylusFragmentContract, withFragmentedPrograms),
+func init() {
+	systest.Test(testRunFragmentedContractValidation, withFragmentedPrograms)
+	systest.Test(testRunFragmentActivationChargesPerFragmentCodeRead, withFragmentedPrograms)
+	systest.Test(testRunCantActivateStylusFragmentContract, withFragmentedPrograms)
 	systest.Test(testRunDeployStylusRootContractGreaterThanMaxCodeSize, withFragmentedPrograms,
 		systest.WithChainConfigOverride(func(c *params.ChainConfig) { c.ArbitrumChainParams.MaxCodeSize = 2500 }),
-	),
-	systest.Test(testRunCantActivateRootContractBiggerThanMaxWasmSize, withFragmentedPrograms),
-	systest.Test(testRunArbOwnerModifyingMaxFragmentCount, withContractLimitArbOS),
-	systest.Test(testRunFragmentedContractFailsBeforeArbOS60, beforeContractLimit),
-	systest.Test(testRunArbOwnerPublicGetMaxFragmentCountFailsBeforeArbOS60, beforeContractLimit),
-	systest.Test(testRunArbOwnerSetMaxFragmentCountFailsBeforeArbOS60, beforeContractLimit, withMinedReverts),
+	)
+	systest.Test(testRunCantActivateRootContractBiggerThanMaxWasmSize, withFragmentedPrograms)
+	systest.Test(testRunArbOwnerModifyingMaxFragmentCount, withContractLimitArbOS)
+	systest.Test(testRunFragmentedContractFailsBeforeArbOS60, beforeContractLimit)
+	systest.Test(testRunArbOwnerPublicGetMaxFragmentCountFailsBeforeArbOS60, beforeContractLimit)
+	systest.Test(testRunArbOwnerSetMaxFragmentCountFailsBeforeArbOS60, beforeContractLimit, withMinedReverts)
 }
 
 var fragmentValidationCases = []struct {
