@@ -362,14 +362,15 @@ func WithPostHook(h Hook) TestOption {
 	return func(b *builder) { b.postHooks = append(b.postHooks, h) }
 }
 
-// WithPreBuild runs p's start before each run builds its nodes. Every matrix
-// cell and Named registration gets its own resource. The scenario and the
+// WithPreBuild runs p's start once per run, after the rollup deploys on the L1
+// of a test that has one, and before the first L2 node is configured. Every
+// matrix cell and Named registration gets its own resource. The scenario and the
 // nodes' Config hooks read the result with p.Get.
 //
 // Cleanups registered on PreBuildEnv.T run after the nodes stop. A start that
 // fails through T, panics, or returns after the time limit fails the run before
-// the build, and the cleanups registered so far still run. Panics if p is nil or
-// applied twice.
+// any L2 node boots, and the cleanups registered so far still run. Panics if p is
+// nil or applied twice.
 func WithPreBuild[T any](p *PreBuild[T]) TestOption {
 	if p == nil {
 		panic("systest: WithPreBuild requires a non-nil PreBuild")
@@ -485,6 +486,21 @@ func WithL1GenesisOverrides(overrides map[string]any) TestOption {
 // safe or finalized block. Implies WithL1.
 func WithL1HTTP() TestOption {
 	return func(b *builder) { b.l1HTTP = true }
+}
+
+// WithModuleRoot deploys the rollup on the machine in target/machines/<machine>, which every
+// validating node then validates on. The machine has to be built before the test binary starts.
+// Panics if empty or applied twice. Implies WithL1.
+func WithModuleRoot(machine string) TestOption {
+	return func(b *builder) {
+		if machine == "" {
+			panic("systest: WithModuleRoot machine must be non-empty")
+		}
+		if b.moduleRoot != "" {
+			panic(fmt.Sprintf("systest: WithModuleRoot applied twice (existing=%q, new=%q)", b.moduleRoot, machine))
+		}
+		b.moduleRoot = machine
+	}
 }
 
 // RequireL1Fork skips the test unless NITRO_TEST_L1_FORK selects fork's preset.

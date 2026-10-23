@@ -44,15 +44,16 @@ type NodeOption func(*nodeSpec)
 type nodeSpec struct {
 	config []func(*NodeConfig, *Env)
 
-	execClientOnly bool
-	validates      bool
-	stakes         bool
-	sequences      bool
-	startsLater    bool
+	execClientOnly    bool
+	validates         bool
+	stakes            bool
+	sequences         bool
+	startsLater       bool
+	parentChainFaults bool
 }
 
 func (s nodeSpec) customized() bool {
-	return len(s.config) > 0 || s.execClientOnly || s.validates || s.sequences || s.startsLater
+	return len(s.config) > 0 || s.execClientOnly || s.validates || s.sequences || s.startsLater || s.parentChainFaults
 }
 
 // Validates runs a block validator on this node against the test binary's shared
@@ -103,6 +104,12 @@ func ExecutionClientOnly() NodeOption {
 // Config of a follower declared after it. Followers only.
 func StartsLater() NodeOption {
 	return func(s *nodeSpec) { setRole(&s.startsLater, "StartsLater") }
+}
+
+// ParentChainFaults lets the scenario inject faults into this node's parent-chain
+// client and blob reader through h.ParentChainFaults(). Implies WithL1.
+func ParentChainFaults() NodeOption {
+	return func(s *nodeSpec) { setRole(&s.parentChainFaults, "ParentChainFaults") }
 }
 
 // Config changes this node's configuration before the node starts. f runs after the

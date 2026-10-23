@@ -119,6 +119,9 @@ type Spec struct {
 	// l1GenesisOverrides merges into the external L1's genesis chain config.
 	l1GenesisOverrides map[string]any
 	l1HTTP             bool
+	// moduleRoot names the target/machines directory the rollup deploys on. Empty means the
+	// `latest` machine.
+	moduleRoot string
 	// Validate requests block validation for this node.
 	Validate bool
 	// validator is None when no node in the test validates.

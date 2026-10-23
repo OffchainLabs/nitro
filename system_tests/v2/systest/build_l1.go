@@ -85,12 +85,13 @@ func sequencerCredentials(ctx context.Context, parentInfo *arbtest.BlockchainTes
 }
 
 // buildL1L2Node brings up an L1 parent chain, deploys the rollup, and starts a
-// sequencer L2 wired to it, filling e.L1 and e.L2.
-func buildL1L2Node(t *testing.T, ctx context.Context, e *Env, overrides overrides) func() {
+// sequencer L2 wired to it, filling e.L1 and e.L2. overrides gains the
+// pre-builds' config mutators, which the followers apply too.
+func buildL1L2Node(t *testing.T, ctx context.Context, e *Env, overrides *overrides) func() {
 	t.Helper()
 	spec := e.Spec
 
-	chainConfig := chainConfigFor(spec, overrides)
+	chainConfig := chainConfigFor(spec, *overrides)
 
 	rb := rollbackGuard{e: e}
 	defer rb.run()
@@ -99,7 +100,7 @@ func buildL1L2Node(t *testing.T, ctx context.Context, e *Env, overrides override
 	closeL1Chain := l1.close
 	rb.stage(closeL1Chain)
 
-	wasmModuleRoot := latestWasmModuleRoot(t)
+	wasmModuleRoot := moduleRootFor(t, spec)
 	if wasmModuleRoot == (common.Hash{}) {
 		t.Fatalf("no wasm module root found under target/machines; run `make build-replay-env`")
 	}
@@ -109,10 +110,13 @@ func buildL1L2Node(t *testing.T, ctx context.Context, e *Env, overrides override
 
 	seqTxOpts, dataSigner := sequencerCredentials(ctx, l1.info)
 	e.L1 = l1.handle(e)
+	e.L1.rollup = addresses
+	l2Info := newL2Info(t, chainConfig, overrides.InitData)
+	*overrides = e.startPreBuilds(ctx, *overrides, l2Info)
 	if overrides.coordinator != nil {
-		overrides.coordinator.writePriorities(e, coordinatorMembers(overrides))
+		overrides.coordinator.writePriorities(e, coordinatorMembers(*overrides))
 	}
-	cfg, addressFilter := configureSequencer(t, e, spec, overrides, arbnode.ConfigDefaultL1Test())
+	cfg, addressFilter := configureSequencer(t, e, spec, *overrides, arbnode.ConfigDefaultL1Test(), addresses)
 	// v1's BuildL1 sets this too. The batch poster's gas-delta probe is
 	// unreliable on Amsterdam.
 	if l1.fork >= forks.Amsterdam && cfg.Node.BatchPoster.ParentChainEip7623 == "auto" {
@@ -122,16 +126,18 @@ func buildL1L2Node(t *testing.T, ctx context.Context, e *Env, overrides override
 	if overrides.Sequencer.stakes {
 		validatorTxOpts = stakerTxOpts(ctx, l1.info, 0)
 	}
-	l2Info := newL2Info(t, chainConfig, overrides.InitData)
 	l2Handle := &L2Handle{
 		ChainHandle:   ChainHandle{Info: l2Info, e: e, name: "l2"},
 		addressFilter: addressFilter,
 		boot: &nodeBoot{
 			t: t, ctx: ctx,
 			nodeCfg: cfg.Node, execCfg: cfg.Exec, stackCfg: cfg.Stack, chainCfg: chainConfig, arbOSInit: spec.arbOSInit,
-			initData: l2Info.ArbInitData, initMsg: initMsg, l1Client: l1.client, addresses: addresses,
+			initData: l2Info.ArbInitData, initMsg: initMsg, l1Client: l1.client, addresses: cfg.Rollup,
 			validatorTxOpts: validatorTxOpts, posterTxOpts: seqTxOpts, dataSigner: dataSigner, blobReader: l1.blobReader, wasmRoot: wasmModuleRoot,
 		},
+	}
+	if overrides.Sequencer.parentChainFaults {
+		l2Handle.boot.injectParentChainFaults()
 	}
 	bootNode(l2Handle)
 	cleanup := func() {
