@@ -34,7 +34,7 @@ use reth_evm::ConfigureEvm;
 use reth_trie_common::{HashedPostState, KeccakKeyHasher};
 use revm::database::{BundleState, State, StateBuilder};
 
-/// What executing the block produced, header and state root included.
+/// What executing the block produced: the sealed header and everything under it.
 pub struct ExecutedBlock {
     pub header: Header,
     pub block_hash: B256,

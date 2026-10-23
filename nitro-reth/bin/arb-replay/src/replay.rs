@@ -4,12 +4,10 @@
 use alloy_consensus::Header;
 use arb_inbox::{DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE, DaReaderRegistry, mux::InboxMultiplexer};
 use arb_wavmio::WavmioOracle;
-use arbos::header::{
-    BlockDerivation, derive_next_block, extract_arbos_version_from_mix_hash, provisional_header,
-};
+use arbos::header::{BlockDerivation, derive_next_block, provisional_header};
 use arbos_types::MessageWithMetadata;
 
-use crate::{execute::ExecutedBlock, wavm_inbox::WavmInbox};
+use crate::wavm_inbox::WavmInbox;
 
 /// Reads the next message off the sequencer inbox.
 pub fn next_message<O: WavmioOracle>(oracle: O, delayed_messages_read: u64) -> MessageWithMetadata {

@@ -17,13 +17,12 @@ use {
     },
     arb_replay::{
         execute::{execute_block, slot_reader},
-        replay::{derive_new_block_header, next_message, write_global_state},
+        replay::{derive_new_block_header, next_message},
     },
     // Wasm-only: natively there is no `wavmio` host to read any of this from.
     arb_wavmio::{HostOracle, WavmioOracle},
     arbos::header::{read_chain_id, read_l2_base_fee},
 };
-use arbos::header::extract_arbos_version_from_mix_hash;
 
 fn main() {
     // TEMPORARY (NIT-5968): remove once the real MEL driver takes over the `mel` build.
@@ -180,7 +179,8 @@ fn replay_block() {
     );
 
     // 4. Report it. The host reads these two registers back; everything above exists to produce
-    //    them.
+    //    them. The inbox position is not among them — the multiplexer already advanced it while
+    //    popping the message.
     wavmio_oracle.set_last_block_hash(executed.block_hash);
     wavmio_oracle.set_send_root(executed.send_root);
     println!(
