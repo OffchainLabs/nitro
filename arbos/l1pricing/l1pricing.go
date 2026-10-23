@@ -77,6 +77,7 @@ const (
 	InitialPerUnitReward      = 10
 	InitialPerBatchGasCostV6  = 100_000
 	InitialPerBatchGasCostV12 = 210_000 // overridden as part of the upgrade
+	InitialPerBatchGasCostV70 = 304_160 // for chains created at ArbOS 70 or later
 )
 
 // one minute at 100000 bytes / sec

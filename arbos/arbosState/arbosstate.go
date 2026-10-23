@@ -546,6 +546,9 @@ func (state *ArbosState) UpgradeArbosVersion(
 				stateDB.SetNonce(params.DeterministicFactoryAddress, 1, tracing.NonceChangeUnspecified)
 				stateDB.SetCode(params.DeterministicFactoryAddress, params.DeterministicFactoryCode, tracing.CodeChangeUnspecified)
 			}
+			if firstTime {
+				ensure(state.l1PricingState.SetPerBatchGasCost(l1pricing.InitialPerBatchGasCostV70))
+			}
 
 		default:
 			return fmt.Errorf(
