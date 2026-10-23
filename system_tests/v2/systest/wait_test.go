@@ -116,7 +116,9 @@ func TestAwaitFailureNamesNodeTargetAndLastValue(t *testing.T) {
 }
 
 func TestAwaitCheckErrorKeepsTheLastValue(t *testing.T) {
-	e := &Env{t: &recordingT{}, Ctx: t.Context()}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	e := &Env{t: &recordingT{}, Ctx: ctx}
 	sentinel := errors.New("boom")
 	checks := 0
 	err := e.await(waitSpec{

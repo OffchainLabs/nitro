@@ -72,7 +72,8 @@ type waitSpec struct {
 	desc    string
 	signals []<-chan struct{}
 	// check reads the condition. last describes the value it read, and a
-	// changed last counts as progress.
+	// changed last counts as progress. A failed check's last is dropped, so the
+	// failure reports the previous round's value.
 	check func() (done bool, last string, err error)
 	// drive mines parent-chain blocks after an interval with no progress. Nil
 	// for a wait whose progress needs no parent-chain blocks.
