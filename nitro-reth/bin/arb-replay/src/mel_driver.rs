@@ -14,46 +14,21 @@ use crate::{
     exit_early,
 };
 
-/// Reads the MEL inputs, runs, and halts the machine.
+/// Runs the MEL replay on the host and halts the machine.
 #[cfg(target_family = "wasm")]
 pub fn run() -> ! {
     // Same host imports as the full build.
     arb_crypto::install();
     let mut oracle = arb_wavmio::HostOracle::ready();
-    let (target_parent_chain_block_hash, config) = read_mel_inputs(oracle);
     let resolver = arb_chain_state::OracleResolver::new(oracle);
-    let status = halt_status(
-        &mut oracle,
-        resolver,
-        target_parent_chain_block_hash,
-        config,
-    );
+    let status = run_with(&mut oracle, resolver);
     oracle.halt(status)
 }
 
-/// Reads the two parent-chain inputs MEL extraction runs up to, and echoes them
-/// so the harness can assert both ends of each call.
-///
-/// An input the host never set (all ones, or zero) traps rather than being used.
-/// A config word with non-zero high 12 bytes traps too: it is not an address
-/// the host could have padded, so truncating it would hide a host bug.
-#[cfg(target_family = "wasm")]
-fn read_mel_inputs(oracle: impl WavmioOracle) -> (B256, Address) {
-    let target_parent_chain_block_hash = oracle.target_parent_chain_block_hash();
-    let mel_config_address = oracle.mel_config_address();
-    println!(
-        "arb-replay mel inputs: ok (target parent-chain block hash {target_parent_chain_block_hash}, mel config {mel_config_address})"
-    );
-    (target_parent_chain_block_hash, mel_config_address)
-}
-
-/// A malformed preimage or an unreadable target state panics, which traps the machine.
-pub fn halt_status<O: WavmioOracle, R: PreimageResolver>(
-    oracle: &mut O,
-    resolver: R,
-    target_parent_chain_block_hash: B256,
-    config: Address,
-) -> HaltStatus {
+/// Runs the MEL replay and returns the status to halt with. A malformed preimage or an
+/// unreadable target state panics, which traps the machine.
+pub fn run_with<O: WavmioOracle, R: PreimageResolver>(oracle: &mut O, resolver: R) -> HaltStatus {
+    let (target_parent_chain_block_hash, config) = read_mel_inputs(oracle);
     // TEMPORARY (NIT-5968): the stand-in hides the real target and end state behind the served
     // word.
     let (target, end) = exit_early::read_recorded_end_state(oracle, target_parent_chain_block_hash);
@@ -63,8 +38,7 @@ pub fn halt_status<O: WavmioOracle, R: PreimageResolver>(
     }
     let batch_count = batch_count_at_target(resolver, target, config)
         .unwrap_or_else(|err| panic!("batch count at target {target}: {err}"));
-    let (batch, pos_in_batch) = (oracle.inbox_position(), oracle.position_within_message());
-    if reached_batch_count(batch, pos_in_batch, batch_count) {
+    if is_finished(oracle, batch_count) {
         println!("arb-replay mel halt: started at batch count {batch_count}, finished");
         return HaltStatus::Finished;
     }
@@ -80,6 +54,30 @@ pub fn halt_status<O: WavmioOracle, R: PreimageResolver>(
     halt
 }
 
+/// Reads the two parent-chain inputs MEL extraction runs up to, and echoes them
+/// so the harness can assert both ends of each call.
+///
+/// An input the host never set (all ones, or zero) traps rather than being used.
+/// A config word with non-zero high 12 bytes traps too: it is not an address
+/// the host could have padded, so truncating it would hide a host bug.
+fn read_mel_inputs(oracle: &impl WavmioOracle) -> (B256, Address) {
+    let target_parent_chain_block_hash = oracle.target_parent_chain_block_hash();
+    let mel_config_address = oracle.mel_config_address();
+    println!(
+        "arb-replay mel inputs: ok (target parent-chain block hash {target_parent_chain_block_hash}, mel config {mel_config_address})"
+    );
+    (target_parent_chain_block_hash, mel_config_address)
+}
+
+/// Whether the global-state registers sit at the batch count.
+fn is_finished(oracle: &impl WavmioOracle, batch_count: u64) -> bool {
+    reached_batch_count(
+        oracle.inbox_position(),
+        oracle.position_within_message(),
+        batch_count,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use alloy_primitives::keccak256;
@@ -87,7 +85,7 @@ mod tests {
     use arb_wavmio::HaltStatus;
     use mel_chain_storage::test_utils::{MEL_CONFIG, record_batch_count};
 
-    use super::halt_status;
+    use super::run_with;
     use crate::{
         assertion_end::GENESIS_TARGET_PARENT_CHAIN_BLOCK_HASH,
         exit_early::{
@@ -105,8 +103,8 @@ mod tests {
         }
 
         fn run(&mut self, target_state: &Preimages) -> HaltStatus {
-            let served = self.standin_payload_hash;
-            halt_status(self, target_state, served, MEL_CONFIG)
+            self.config = MEL_CONFIG;
+            run_with(self, target_state)
         }
 
         fn wrote_nothing(&self) -> bool {
@@ -141,7 +139,7 @@ mod tests {
     }
 
     #[test]
-    fn halt_status_yields_with_the_end_state_short_of_the_batch_count() {
+    fn run_with_yields_with_the_end_state_short_of_the_batch_count() {
         let end = end_at(BATCH_COUNT - 1, 5);
         let (mut oracle, target_state) = standin_to(&end);
 
@@ -155,7 +153,7 @@ mod tests {
     }
 
     #[test]
-    fn halt_status_finishes_with_the_end_state_exactly_at_the_batch_count() {
+    fn run_with_finishes_with_the_end_state_exactly_at_the_batch_count() {
         let end = end_at(BATCH_COUNT, 0);
         let (mut oracle, target_state) = standin_to(&end);
 
@@ -164,7 +162,7 @@ mod tests {
     }
 
     #[test]
-    fn halt_status_yields_with_the_end_state_inside_the_batch_at_the_count() {
+    fn run_with_yields_with_the_end_state_inside_the_batch_at_the_count() {
         let end = end_at(BATCH_COUNT, 1);
         let (mut oracle, target_state) = standin_to(&end);
 
@@ -173,7 +171,7 @@ mod tests {
     }
 
     #[test]
-    fn halt_status_finishes_without_writing_when_started_at_the_batch_count() {
+    fn run_with_finishes_without_writing_when_started_at_the_batch_count() {
         let (oracle, target_state) = standin_to(&end_at(BATCH_COUNT + 1, 0));
         let mut oracle = oracle.starting_at(BATCH_COUNT, 0);
 
@@ -182,7 +180,7 @@ mod tests {
     }
 
     #[test]
-    fn halt_status_finishes_at_genesis_without_reading_the_target_state() {
+    fn run_with_finishes_at_genesis_without_reading_the_target_state() {
         let mut oracle = MockOracle::serving(
             GENESIS_TARGET_PARENT_CHAIN_BLOCK_HASH,
             fixture().to_bytes().to_vec(),
@@ -195,7 +193,7 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "no header preimage for block")]
-    fn halt_status_traps_without_the_target_state() {
+    fn run_with_traps_without_the_target_state() {
         let (mut oracle, _) = standin_to(&fixture());
         oracle.run(&Preimages::new());
     }

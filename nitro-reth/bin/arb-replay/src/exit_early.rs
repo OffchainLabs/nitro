@@ -162,6 +162,7 @@ pub(crate) mod tests {
         pub(crate) standin_payload_hash: B256, /* what the host serves as the target
                                                 * parent-chain block hash */
         preimages: HashMap<B256, Vec<u8>>,
+        pub(crate) config: Address,
         pub(crate) start: (u64, u64), // inbox position, position within message
         // What replay asked for and wrote.
         pub(crate) resolved: RefCell<Vec<B256>>,
@@ -218,11 +219,11 @@ pub(crate) mod tests {
         }
 
         fn target_parent_chain_block_hash(&self) -> B256 {
-            unreachable!("the caller passes the served target parent-chain block hash in")
+            self.standin_payload_hash
         }
 
         fn mel_config_address(&self) -> Address {
-            unreachable!("the stand-in never reads the MEL config address")
+            self.config
         }
 
         fn inbox_position(&self) -> u64 {
