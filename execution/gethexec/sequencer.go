@@ -66,6 +66,7 @@ var (
 	txSizeHistogram                         = metrics.NewRegisteredHistogram("arb/sequencer/transactions/txsize", nil, metrics.NewBoundedHistogramSample())
 	txDroppedQueueTimeoutCounter            = metrics.NewRegisteredCounter("arb/sequencer/transactions/dropped/queuetimeout", nil)
 	txDroppedCanceledCounter                = metrics.NewRegisteredCounter("arb/sequencer/transactions/dropped/canceled", nil)
+	txRejectedQueueFullCounter              = metrics.NewRegisteredCounter("arb/sequencer/transactions/rejected/queuefull/counter", nil)
 	conditionalTxRejectedBySequencerCounter = metrics.NewRegisteredCounter("arb/sequencer/conditionaltx/rejected", nil)
 	conditionalTxAcceptedBySequencerCounter = metrics.NewRegisteredCounter("arb/sequencer/conditionaltx/accepted", nil)
 	l1GasPriceGauge                         = metrics.NewRegisteredGauge("arb/sequencer/l1gasprice", nil)
@@ -87,6 +88,8 @@ var (
 	// number of block creation attempts using PGA ordering
 	pgaOrderingCounter = metrics.NewRegisteredCounter("arb/sequencer/ordering/pga", nil)
 )
+
+var ErrQueueFull = errors.New("sequencer transaction queue is full")
 
 type SequencerConfig struct {
 	Enable                       bool             `koanf:"enable"`
@@ -226,6 +229,9 @@ func (c *SequencerConfig) Validate() error {
 	if c.MaxBlockTxCandidates <= 0 {
 		return fmt.Errorf("sequencer max-block-tx-candidates must be positive, got %d", c.MaxBlockTxCandidates)
 	}
+	if c.QueueSize <= 0 {
+		return fmt.Errorf("sequencer queue-size must be positive, got %d", c.QueueSize)
+	}
 
 	return nil
 }
@@ -291,7 +297,7 @@ func SequencerConfigAddOptions(prefix string, f *pflag.FlagSet) {
 	PGAAddOptions(prefix+".pga", f)
 
 	DangerousAddOptions(prefix+".dangerous", f)
-	f.Int(prefix+".queue-size", DefaultSequencerConfig.QueueSize, "size of the pending tx queue")
+	f.Int(prefix+".queue-size", DefaultSequencerConfig.QueueSize, "size of the pending tx queue; new transactions are rejected while it is full")
 	f.Duration(prefix+".queue-timeout", DefaultSequencerConfig.QueueTimeout, "maximum amount of time transaction can wait in queue")
 	f.Int(prefix+".max-block-tx-candidates", DefaultSequencerConfig.MaxBlockTxCandidates, "maximum number of queued transactions considered for a block at the same time (e.g., during a single PGA round)")
 	f.Int(prefix+".nonce-cache-size", DefaultSequencerConfig.NonceCacheSize, "size of the tx sender nonce cache")
@@ -882,6 +888,9 @@ func (s *Sequencer) publishTransactionToQueue(queueCtx context.Context, tx *type
 	case s.txQueue <- queueItem:
 	case <-queueCtx.Done():
 		return queueCtx.Err()
+	default:
+		txRejectedQueueFullCounter.Inc(1)
+		return ErrQueueFull
 	}
 	return nil
 }
