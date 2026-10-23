@@ -45,7 +45,7 @@ var ipcPath = filepath.Join(os.TempDir(), fmt.Sprintf("systest-ipc-%d.ipc", os.G
 // redirect to it fails on ClassicRedirectTimeout rather than on a refusal.
 var hungListener = sync.OnceValues(testhelpers.FreeTCPPortListener)
 
-var apiTests = []systest.Scenario{
+func init() {
 	systest.Test(testRunClassicRedirectURLNotLeaked, systest.WithStateScheme(systest.StateSchemeHash),
 		systest.WithExecConfigOverride(func(cfg *gethexec.Config) {
 			listener, err := hungListener()
@@ -54,21 +54,21 @@ var apiTests = []systest.Scenario{
 			}
 			cfg.RPC.ClassicRedirect = "http://" + listener.Addr().String()
 			cfg.RPC.ClassicRedirectTimeout = 100 * time.Millisecond
-		})),
-	systest.Test(testRunEthConfig, systest.MatrixArbOS(params.ArbosVersion_59, params.ArbosVersion_70)),
+		}))
+	systest.Test(testRunEthConfig, systest.MatrixArbOS(params.ArbosVersion_59, params.ArbosVersion_70))
 	systest.Test(testRunEthSyncing,
 		systest.WithMultiNode(systest.FollowerExecConfig(func(cfg *gethexec.Config, _ *systest.Env) {
 			cfg.SyncMonitor.MsgLag = arbnode.TestSyncMonitorConfig.MsgLag
-		}))),
-	systest.Test(testRunLogSubscription, systest.WithPrestateTracerChecks()),
+		})))
+	systest.Test(testRunLogSubscription, systest.WithPrestateTracerChecks())
 	// Exclusive, because every cell in the process would listen on ipcPath.
 	systest.Test(testRunIpcRpc, systest.WithExclusive(),
-		systest.WithStackConfigOverride(func(cfg *node.Config) { cfg.IPCPath = ipcPath })),
-	systest.Test(testRunGetL1ConfirmationsForL2, systest.WithL1()),
-	systest.Test(testRunParentChainEthConfigPolling, systest.WithL1()),
+		systest.WithStackConfigOverride(func(cfg *node.Config) { cfg.IPCPath = ipcPath }))
+	systest.Test(testRunGetL1ConfirmationsForL2, systest.WithL1())
+	systest.Test(testRunParentChainEthConfigPolling, systest.WithL1())
 	systest.Test(testRunTimeboostedFieldInReceiptsObject,
 		systest.WithNodeConfigOverride(func(cfg *arbnode.Config) { cfg.TransactionStreamer.TrackBlockMetadataFrom = 1 }),
-		systest.WithExecConfigOverride(func(cfg *gethexec.Config) { cfg.BlockMetadataApiCacheSize = 0 })),
+		systest.WithExecConfigOverride(func(cfg *gethexec.Config) { cfg.BlockMetadataApiCacheSize = 0 }))
 }
 
 func testRunClassicRedirectURLNotLeaked(env *systest.Env) {

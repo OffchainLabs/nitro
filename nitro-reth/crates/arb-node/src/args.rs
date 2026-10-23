@@ -20,4 +20,8 @@ pub struct RollupArgs {
     /// chain-info has no genesis.
     #[arg(long = "parent-chain-url", value_name = "URL")]
     pub parent_chain_url: Option<String>,
+
+    /// Seconds of history behind the metrics endpoint's histogram quantiles (reth default 60).
+    #[arg(long = "metrics-summary-window", value_name = "SECONDS")]
+    pub metrics_summary_window: Option<u64>,
 }

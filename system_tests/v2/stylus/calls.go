@@ -26,16 +26,16 @@ import (
 	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
-var callsTests = slices.Concat(
-	validatedCells("ProgramCalls", testRunProgramCalls, withStylusFloor, withMinedReverts),
-	validatedCells("ProgramReturnData", testRunProgramReturnData, withStylusFloor),
-	validatedCells("ProgramErrors", testRunProgramErrors, withStylusFloor, withMinedReverts),
-	validatedCells("ProgramEarlyExit", testRunProgramEarlyExit, withStylusFloor),
-	validatedCells("ProgramCreate", testRunProgramCreate, withStylusFloor),
-	validatedCells("ProgramMath", testRunProgramMath, withStylusFloor),
-	validatedCells("ProgramInfiniteLoopShouldCauseErrOutOfGas", testRunProgramInfiniteLoop, withStylusFloor),
-	[]systest.Scenario{systest.Test(testRunReturnDataCost, withStylusFloor)},
-)
+func init() {
+	validatedCells("ProgramCalls", testRunProgramCalls, withStylusFloor, withMinedReverts)
+	validatedCells("ProgramReturnData", testRunProgramReturnData, withStylusFloor)
+	validatedCells("ProgramErrors", testRunProgramErrors, withStylusFloor, withMinedReverts)
+	validatedCells("ProgramEarlyExit", testRunProgramEarlyExit, withStylusFloor)
+	validatedCells("ProgramCreate", testRunProgramCreate, withStylusFloor)
+	validatedCells("ProgramMath", testRunProgramMath, withStylusFloor)
+	validatedCells("ProgramInfiniteLoopShouldCauseErrOutOfGas", testRunProgramInfiniteLoop, withStylusFloor)
+	systest.Test(testRunReturnDataCost, withStylusFloor)
+}
 
 // testRunProgramCalls checks that a Stylus program's calls, delegate calls, and static calls into
 // programs, precompiles, and EOAs behave as an EVM contract's would.

@@ -19,18 +19,15 @@ use alloy_consensus::{
 };
 use alloy_eips::{BlockNumHash, eip2718::Decodable2718};
 use alloy_evm::{
-    EvmFactory,
+    Evm, EvmFactory,
     block::{BlockExecutionResult, BlockExecutor, BlockExecutorFactory},
     eth::EthBlockExecutionCtx,
 };
-use alloy_primitives::{Address, B256, U256, keccak256};
+use alloy_primitives::{Address, B256, U256};
 use alloy_rpc_types_eth::BlockNumberOrTag;
 use arb_evm::{
     ArbBlockExecutor, ArbEvm, ArbReceiptBuilder, TryCommitTransaction,
-    block_producer::{
-        BlockProducerError, ProducedBlock, augment_bundle_from_cache, delete_empty_accounts,
-        execute_and_commit_tx, filter_unchanged_storage,
-    },
+    block_producer::{BlockProducerError, ProducedBlock, execute_and_commit_tx, take_block_bundle},
     build::{encode_extra_fields, is_block_gas_limit_reached},
     config::ArbEvmConfig,
 };
@@ -46,17 +43,19 @@ use arbos::{
         read_l2_base_fee, slot_over_bundle,
     },
     internal_tx::{self, create_internal_tx},
-    parse_l2::{ParsedTransaction, parse_incoming_transactions, parsed_tx_to_signed},
+    parse_l2::{
+        ParsedL2Message, ParsedTransaction, parse_incoming_transactions, parsed_tx_to_signed,
+    },
     types::{MessageWithMetadata, ParsedInitMessage, parse_init_message},
 };
 use parking_lot::{Mutex, RwLock};
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use reth_chain_state::{
-    CanonicalInMemoryState, ComputedTrieData, ExecutedBlock, LazyOverlay, NewCanonicalChain,
+    CanonicalInMemoryState, ComputedTrieData, ExecutedBlock, NewCanonicalChain,
 };
 use reth_engine_tree::tree::{EngineApiMetrics, TreeConfig};
 use reth_evm::ConfigureEvm;
-use reth_execution_cache::{CachedStateMetrics, CachedStateProvider};
+use reth_execution_cache::CachedStateProvider;
 use reth_execution_types::BlockExecutionOutput;
 use reth_metrics::{
     Metrics,
@@ -79,10 +78,7 @@ use revm::{
     database::{BundleState, StateBuilder},
     inspector::NoOpInspector,
 };
-use revm_database::{
-    AccountStatus, BundleAccount, CacheState, State, states::bundle_state::BundleRetention,
-};
-use rustc_hash::FxHashSet;
+use revm_database::{CacheState, State};
 use tracing::{debug, info, warn};
 
 use crate::{
@@ -96,7 +92,6 @@ use crate::{
     state_root::{
         StateRootStrategy, StreamingStateRoot, StreamingStateRootMetrics,
         compute_parallel_state_root, compute_serial_state_root,
-        lazy_overlay_reusing_shared_overlay,
     },
 };
 
@@ -365,9 +360,26 @@ where
             .unwrap_or_default()
     }
 
+    /// Merges the in-memory blocks above the flush anchor into one trie overlay.
     fn rebuild_trie_overlay(&self) {
-        let overlay = LazyOverlay::new(self.in_memory_blocks());
-        *self.trie_overlay.lock() = overlay.get(self.flush.anchor_hash());
+        let mut blocks = self.in_memory_blocks();
+        if !blocks.is_empty() {
+            let anchor_hash = self.flush.anchor_hash();
+            // Flushes and resets keep the in-memory chain on top of the anchor; a gap would
+            // make every later state root wrong, so stop rather than build a bad overlay.
+            let anchor_child_index = blocks
+                .iter()
+                .position(|block| block.recovered_block().parent_hash() == anchor_hash)
+                .unwrap_or_else(|| {
+                    panic!("no in-memory block has the trie overlay anchor {anchor_hash} as parent")
+                });
+            blocks.truncate(anchor_child_index + 1);
+        }
+        *self.trie_overlay.lock() = Arc::new(TrieInputSorted::new(
+            TrieUpdatesSorted::merge_batch(blocks.iter().map(ExecutedBlock::trie_updates)),
+            HashedPostStateSorted::merge_batch(blocks.iter().map(ExecutedBlock::hashed_state)),
+            Default::default(),
+        ));
     }
 
     fn extend_trie_overlay(
@@ -379,13 +391,6 @@ where
         let overlay = Arc::make_mut(&mut trie_overlay);
         Arc::make_mut(&mut overlay.state).extend_ref_and_sort(hashed_state);
         Arc::make_mut(&mut overlay.nodes).extend_ref_and_sort(trie_updates);
-        let metrics = &self.engine_metrics.block_validation;
-        metrics
-            .anchored_overlay_trie_updates_size
-            .record(overlay.nodes.total_len() as f64);
-        metrics
-            .anchored_overlay_hashed_state_size
-            .record(overlay.state.total_len() as f64);
     }
 
     fn legacy_state_root_input(
@@ -577,16 +582,29 @@ where
         &self,
         message_index: u64,
         message: &MessageWithMetadata,
-    ) -> Vec<ParsedTransaction> {
+    ) -> Result<Vec<ParsedTransaction>, BlockProducerError> {
         let message_parse_start = Instant::now();
-        let parsed_transactions = parse_incoming_transactions(&message.message)
-            .unwrap_or_else(|err| {
-                warn!(target: "block_producer", error=%err, "Error parsing L2 message, treating as empty");
-                vec![]
-            });
+        let parsed = parse_incoming_transactions(&message.message);
         self.metrics
             .message_parse_duration_seconds
             .record(message_parse_start.elapsed().as_secs_f64());
+        let parsed_transactions = match parsed {
+            ParsedL2Message::Transactions(transactions) => transactions,
+            ParsedL2Message::EmptyBlock(reason) => {
+                warn!(
+                    target: "block_producer",
+                    msg_idx = message_index,
+                    reason,
+                    "Error parsing L2 message, creating empty block"
+                );
+                vec![]
+            }
+            ParsedL2Message::NoBlock(reason) => {
+                return Err(BlockProducerError::Parse(format!(
+                    "cannot process block: {reason}"
+                )));
+            }
+        };
 
         debug!(
             target: "block_producer",
@@ -595,7 +613,7 @@ where
             num_txs = parsed_transactions.len(),
             "Parsed L1 message"
         );
-        parsed_transactions
+        Ok(parsed_transactions)
     }
 
     pub(crate) fn spawn_producer_task(
@@ -699,10 +717,10 @@ where
         if chain_len >= max_inflight() || self.cached_init.lock().is_some() {
             return None;
         }
-        let execution_result = self.check_next_message(message_index).and_then(|()| {
-            let parsed_transactions = self.parse_message(message_index, &message);
-            self.execute_block(&message, parsed_transactions)
-        });
+        let execution_result = self
+            .check_next_message(message_index)
+            .and_then(|()| self.parse_message(message_index, &message))
+            .and_then(|parsed_transactions| self.execute_block(&message, parsed_transactions));
         Some(PrefetchedBlock {
             message_index,
             message,
@@ -730,7 +748,7 @@ where
             }
             self.metrics.prefetched_blocks_discarded_total.increment(1);
         }
-        let parsed_transactions = self.parse_message(message_index, message);
+        let parsed_transactions = self.parse_message(message_index, message)?;
         self.apply_backpressure().await?;
         let pending = self.execute_block(message, parsed_transactions)?;
         self.commit_block(pending)
@@ -826,15 +844,8 @@ where
         let head_block_number = self.head_block_number()?;
         let parent_header = self.parent_header(head_block_number)?;
         let streaming_state_root = if self.state_root_strategy == StateRootStrategy::Streaming {
-            let anchor_hash = self.flush.anchor_hash();
-            let overlay = lazy_overlay_reusing_shared_overlay(
-                anchor_hash,
-                self.in_memory_blocks(),
-                Arc::clone(&*self.trie_overlay.lock()),
-            )?;
             let streaming = StreamingStateRoot::spawn(
-                overlay,
-                anchor_hash,
+                Arc::clone(&*self.trie_overlay.lock()),
                 parent_header.state_root(),
                 parsed_transactions.len(),
             )
@@ -892,7 +903,10 @@ where
         executor.arb_ctx.l2_block_number = context.derived.number;
         executor.arb_ctx.l1_block_number = context.derived.l1_block_number;
         if let Some(streaming) = streaming_state_root.as_ref() {
-            executor.set_state_hook(Some(streaming.state_hook(parsed_transactions.len())));
+            executor
+                .evm_mut()
+                .db_mut()
+                .set_state_hook(Some(streaming.state_hook(parsed_transactions.len())));
         }
         let l2_hash_entries = self.l2_block_hash_entries(&context);
 
@@ -926,7 +940,7 @@ where
         let zombie_accounts = executor.zombie_accounts();
         let finalise_deleted = executor.finalise_deleted().clone();
 
-        executor.set_state_hook(None);
+        executor.evm_mut().db_mut().set_state_hook(None);
         let post_execution_start = Instant::now();
         let finish_result = executor.finish();
         self.engine_metrics
@@ -938,12 +952,7 @@ where
         let receipts: Vec<ArbReceipt> = execution_result.receipts;
 
         let bundle_processing_start = Instant::now();
-        let bundle = take_block_bundle(
-            &mut db,
-            &finalise_deleted,
-            &zombie_accounts,
-            state_provider.as_ref(),
-        )?;
+        let bundle = take_block_bundle(&mut db, &finalise_deleted, &zombie_accounts)?;
         self.metrics
             .bundle_processing_duration_seconds
             .record(bundle_processing_start.elapsed().as_secs_f64());
@@ -1011,7 +1020,6 @@ where
         Ok(Box::new(CachedStateProvider::new_prewarm(
             raw_state_provider,
             execution_cache,
-            CachedStateMetrics::default(),
         )))
     }
 
@@ -1322,7 +1330,6 @@ where
                 ComputedTrieData {
                     hashed_state,
                     trie_updates,
-                    anchored_trie_input: None,
                 },
             );
 
@@ -1492,83 +1499,6 @@ fn derive_header_info_from_state(
         .map_err(|err| BlockProducerError::Storage(err.to_string()))
 }
 
-fn take_block_bundle(
-    db: &mut State<StateProviderDatabase<&(dyn StateProvider + Send)>>,
-    finalise_deleted: &FxHashSet<Address>,
-    zombie_accounts: &FxHashSet<Address>,
-    state_provider: &(dyn StateProvider + Send),
-) -> Result<BundleState, BlockProducerError> {
-    db.merge_transitions(BundleRetention::Reverts);
-    let mut bundle = db.take_bundle();
-
-    augment_bundle_from_cache(&mut bundle, &db.cache, &mut db.database)?;
-
-    let keccak_empty_hash = B256::from(keccak256([]));
-    for address in finalise_deleted {
-        if zombie_accounts.contains(address) {
-            continue;
-        }
-        if bundle.state.contains_key(address) {
-            let existed_before = state_provider
-                .basic_account(address)
-                .ok()
-                .flatten()
-                .is_some();
-            if existed_before {
-                let still_empty = bundle
-                    .state
-                    .get(address)
-                    .and_then(|account| account.info.as_ref())
-                    .is_none_or(|info| {
-                        info.nonce == 0
-                            && info.balance.is_zero()
-                            && info.code_hash == keccak_empty_hash
-                    });
-                if still_empty && let Some(bundle_account) = bundle.state.get_mut(address) {
-                    bundle_account.info = None;
-                }
-            } else {
-                let still_empty = bundle
-                    .state
-                    .get(address)
-                    .and_then(|account| account.info.as_ref())
-                    .is_none_or(|info| {
-                        info.nonce == 0
-                            && info.balance.is_zero()
-                            && info.code_hash == keccak_empty_hash
-                    });
-                if still_empty {
-                    bundle.state.remove(address);
-                }
-            }
-            continue;
-        }
-        if let Ok(Some(account)) = state_provider.basic_account(address) {
-            let was_originally_empty = account.balance.is_zero()
-                && account.nonce == 0
-                && account
-                    .bytecode_hash
-                    .is_none_or(|hash| hash == keccak_empty_hash);
-            if was_originally_empty {
-                continue;
-            }
-            bundle.state.insert(
-                *address,
-                BundleAccount {
-                    info: None, // signals trie deletion
-                    original_info: None,
-                    storage: Default::default(),
-                    status: AccountStatus::Changed,
-                },
-            );
-        }
-    }
-
-    filter_unchanged_storage(&mut bundle);
-    delete_empty_accounts(&mut bundle, zombie_accounts, &mut db.database)?;
-    Ok(bundle)
-}
-
 /// Runs the retry transactions queued by the previous transaction in the same block. Retries
 /// queued by a retry run after the ones already waiting.
 fn drain_scheduled_txs(
@@ -1633,6 +1563,7 @@ fn drain_scheduled_txs(
 mod tests {
     use alloy_primitives::{Bytes, map::B256Map};
     use revm::{Database, bytecode::Bytecode, database::EmptyDB};
+    use revm_database::states::bundle_state::BundleRetention;
 
     use super::*;
 
