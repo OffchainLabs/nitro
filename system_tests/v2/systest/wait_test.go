@@ -52,20 +52,24 @@ func TestBackoffUntilReturnsCtxErrOnCancel(t *testing.T) {
 	}
 }
 
-func TestBackoffUntilNotifiedWakesOnSignal(t *testing.T) {
+func TestAwaitWakesOnSignal(t *testing.T) {
 	signal := make(chan struct{}, 1)
-	// With an hour-long delay, only the signal can cause a second call.
-	b := backoff{initial: time.Hour, max: time.Hour, factor: 1}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
+	e := &Env{t: &recordingT{}, Ctx: ctx}
 	calls := 0
-	err := b.untilNotified(ctx, signal, func() (bool, error) {
-		calls++
-		if calls == 1 {
-			signal <- struct{}{}
-			return false, nil
-		}
-		return true, nil
+	// With an hour-long delay, only the signal can cause a second check.
+	err := e.awaitWith(backoff{initial: time.Hour, max: time.Hour, factor: 1}, waitSpec{
+		desc:    "a condition that a signal reports",
+		signals: []<-chan struct{}{signal},
+		check: func() (bool, string, error) {
+			calls++
+			if calls == 1 {
+				signal <- struct{}{}
+				return false, "", nil
+			}
+			return true, "", nil
+		},
 	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -108,6 +112,28 @@ func TestAwaitFailureNamesNodeTargetAndLastValue(t *testing.T) {
 	want := "waiting for follower1 batch count at least 6 (last 4, after "
 	if err == nil || !strings.HasPrefix(err.Error(), want) || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("got %v, want a deadline error starting %q", err, want)
+	}
+}
+
+func TestAwaitCheckErrorKeepsTheLastValue(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	e := &Env{t: &recordingT{}, Ctx: ctx}
+	sentinel := errors.New("boom")
+	checks := 0
+	err := e.await(waitSpec{
+		desc: "a staked assertion on the rollup",
+		check: func() (bool, string, error) {
+			checks++
+			if checks == 1 {
+				return false, "stakers=0", nil
+			}
+			return false, "", sentinel
+		},
+	})
+	want := "waiting for a staked assertion on the rollup (last stakers=0, after "
+	if err == nil || !strings.HasPrefix(err.Error(), want) || !errors.Is(err, sentinel) {
+		t.Fatalf("got %v, want the check error starting %q", err, want)
 	}
 }
 

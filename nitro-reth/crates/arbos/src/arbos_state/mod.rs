@@ -100,7 +100,7 @@ pub struct ArbosState<'a, D, B: Burner> {
     pub native_token_owners: AddressSet<'a, D>,
     pub transaction_filtering_enabled_from_time: StorageBackedUint64,
     pub transaction_filterers: AddressSet<'a, D>,
-    pub features: Features<'a, D>,
+    pub features: Features,
     pub filtered_funds_recipient: StorageBackedAddress,
     pub filtered_transactions: FilteredTransactionsState<'a, D>,
     pub collect_tips: StorageBackedUint64,

@@ -28,6 +28,7 @@ import (
 	"github.com/offchainlabs/nitro/arbos"
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
 	"github.com/offchainlabs/nitro/arbutil"
+	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
 // newEnv seeds the runtime Env for a node build.
@@ -338,51 +339,71 @@ func (e *Env) waitFollowersSynced() error {
 		return err
 	}
 	for _, f := range e.L2Followers {
-		var lastErr, sendErr error
-		var lastGot uint64
 		// Subscribe before the first read, so a change in between wakes the
 		// wait rather than being missed.
 		ingested, unsubscribe := f.Consensus.TxStreamer.SubscribeMessageCount()
-		werr := waitForNotified(e.Ctx, "follower to execute sequencer message count", ingested, func() bool {
-			got, err := f.Consensus.TxStreamer.GetProcessedMessageCount(e.Ctx)
-			lastErr = err
-			lastGot = uint64(got)
-			if err != nil {
-				return false
-			}
-			if got >= target {
-				return true
-			}
-			ingestedCount, err := f.Consensus.TxStreamer.GetMessageCount()
-			lastErr = err
-			if err != nil || ingestedCount >= target {
+		behind := false
+		// An external follower reads its head over RPC, so a failed read is
+		// reported at the deadline rather than failing the wait.
+		var readErr error
+		// A failed read repeats the last good reading, so it isn't counted as
+		// progress and the failure still shows where the follower stopped.
+		var reading string
+		err := e.await(waitSpec{
+			node:    f.name,
+			desc:    fmt.Sprintf("to execute %d sequencer messages", target),
+			signals: []<-chan struct{}{ingested},
+			check: func() (bool, string, error) {
+				behind = false
+				var ingestedCount, processed arbutil.MessageIndex
+				ingestedCount, processed, readErr = readFollowerCounts(e.Ctx, f)
+				if readErr != nil {
+					return false, reading, nil //nolint:nilerr // reported at the deadline
+				}
+				if processed >= target {
+					return true, "", nil
+				}
+				// While messages are missing, only ingestion counts as progress,
+				// so execution catching up doesn't hold off the drive.
+				behind = ingestedCount < target
+				if behind {
+					reading = fmt.Sprintf("ingested %d", ingestedCount)
+				} else {
+					reading = fmt.Sprintf("ingested %d, processed %d", ingestedCount, processed)
+				}
+				return false, reading, nil
+			},
+			drive: func(ctx context.Context) error {
 				// Execution catches up on its own once the follower holds the messages.
-				return false
-			}
-			// The follower has no sequencer feed: it syncs from the L1 inbox,
-			// and the simulated L1 only mines on demand.
-			if err := e.L1.commitEmptyBlock(e.Ctx); err != nil && e.Ctx.Err() == nil {
-				sendErr = fmt.Errorf("advance L1: %w", err)
-				return true
-			}
-			return false
+				if !behind {
+					return nil
+				}
+				// The follower has no sequencer feed: it syncs from the L1 inbox,
+				// and the simulated L1 only mines on demand.
+				return e.L1.commitEmptyBlock(ctx)
+			},
 		})
 		unsubscribe()
-		if sendErr != nil {
-			return fmt.Errorf("%s: %w (at %d, want %d)", f.name, sendErr, lastGot, uint64(target))
+		if err != nil && readErr != nil {
+			return fmt.Errorf("%w (last read error: %w)", err, readErr)
 		}
-		if werr == nil {
-			if err := e.checkHeaderAtTarget(f, target); err != nil {
-				return err
-			}
-			continue
+		if err != nil {
+			return err
 		}
-		if lastErr != nil {
-			return fmt.Errorf("%s: %w (last poll error: %w)", f.name, werr, lastErr)
+		if err := e.checkHeaderAtTarget(f, target); err != nil {
+			return err
 		}
-		return fmt.Errorf("%s: %w (at %d, want %d)", f.name, werr, lastGot, uint64(target))
 	}
 	return nil
+}
+
+func readFollowerCounts(ctx context.Context, f *L2Handle) (ingested, processed arbutil.MessageIndex, err error) {
+	ingested, err = f.Consensus.TxStreamer.GetMessageCount()
+	if err != nil {
+		return 0, 0, err
+	}
+	processed, err = f.Consensus.TxStreamer.GetProcessedMessageCount(ctx)
+	return ingested, processed, err
 }
 
 // checkHeaderAtTarget returns an error unless the follower's header at the
@@ -633,7 +654,7 @@ func (e *Env) reportFatal(err error) {
 		log.Printf("systest: %q: fatal error from consensus node after its teardown was abandoned: %v", e.Spec.Name, err)
 		return
 	}
-	e.t.Errorf("fatal error from consensus node: %v", err)
+	e.t.Errorf("fatal error from consensus node: %v", testhelpers.WithStaleMachineHint(err))
 	e.cancel()
 }
 

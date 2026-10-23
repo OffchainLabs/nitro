@@ -12,7 +12,7 @@ pub mod signed_tx;
 pub mod unsigned;
 
 use alloy_primitives::{Bytes, U256};
-use arbos::parse_l2::{parse_transactions_from_parts, parsed_tx_to_signed};
+use arbos::parse_l2::{ParsedL2Message, parse_transactions_from_parts, parsed_tx_to_signed};
 pub use batch::{BatchBuilder, BatchPostingVariant};
 pub use contract::ContractTxBuilder;
 pub use delayed::DelayedTxBuilder;
@@ -82,14 +82,15 @@ pub fn submit_retryable_ticket_id(
     let body = base64::engine::general_purpose::STANDARD
         .decode(msg.l2_msg.as_bytes())
         .ok()?;
-    let parsed = parse_transactions_from_parts(
+    let ParsedL2Message::Transactions(parsed) = parse_transactions_from_parts(
         msg.header.kind,
         msg.header.sender,
         &body,
         msg.header.request_id,
         Some(U256::from(msg.header.base_fee_l1)),
-    )
-    .ok()?;
+    ) else {
+        return None;
+    };
     let signed = parsed_tx_to_signed(parsed.first()?, chain_id)?;
     Some(signed.trie_hash())
 }
@@ -147,7 +148,11 @@ pub(crate) mod test_support {
 
     /// The transactions `msg` carries, after a trip through the wire format.
     pub fn parse_round_trip(msg: &L1Message) -> Vec<ParsedTransaction> {
-        parse_incoming_transactions(&round_trip(msg)).expect("ArbOS parses the message")
+        let ParsedL2Message::Transactions(parsed) = parse_incoming_transactions(&round_trip(msg))
+        else {
+            panic!("ArbOS parses the message");
+        };
+        parsed
     }
 
     pub fn round_trip(msg: &L1Message) -> L1IncomingMessage {

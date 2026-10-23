@@ -21,7 +21,6 @@ use revm::{
     },
     context_interface::{
         ContextTr, JournalTr,
-        host::LoadError,
         result::{HaltReason, ResultAndState},
     },
     handler::{
@@ -31,38 +30,46 @@ use revm::{
     inspector::{InspectorHandler, NoOpInspector},
     interpreter::{
         CallInput, CallInputs, CallOutcome, CallScheme, FrameInput, Gas as EvmGas, Host,
-        InstructionContext, InstructionResult, InterpreterResult, InterpreterTypes,
+        Instruction, InstructionContext, InstructionExecResult, InstructionResult,
+        InterpreterResult, InterpreterTypes,
         interpreter::EthInterpreter,
         interpreter_action::FrameInit,
         interpreter_types::{InputsTr, ReturnData, RuntimeFlag, StackTr},
     },
-    primitives::hardfork::SpecId,
+    primitives::{AddressSet, hardfork::SpecId},
 };
 
 use crate::transaction::ArbTransaction;
 
 /// BLOBBASEFEE opcode (0x4a).
 const BLOBBASEFEE_OPCODE: u8 = 0x4a;
+const BLOBBASEFEE_OPCODE_GAS: u16 = 2;
 
 /// SELFDESTRUCT opcode (0xff).
 const SELFDESTRUCT_OPCODE: u8 = 0xff;
+const SELFDESTRUCT_OPCODE_GAS: u16 = 5000;
 
 /// NUMBER opcode (0x43).
 const NUMBER_OPCODE: u8 = 0x43;
+const NUMBER_OPCODE_GAS: u16 = 2;
 
 /// BLOCKHASH opcode (0x40).
 const BLOCKHASH_OPCODE: u8 = 0x40;
+const BLOCKHASH_OPCODE_GAS: u16 = 20;
 
 /// Arbitrum NUMBER: returns the L1 block number recorded during StartBlock.
 ///
 /// `block_env.number` is configured to hold the L1 block number for Arbitrum
 /// EVM execution; reading the host preserves consensus semantics without
 /// touching any per-thread global.
-fn arb_number<WIRE: InterpreterTypes, H: Host + ?Sized>(ctx: InstructionContext<'_, H, WIRE>) {
+fn arb_number<WIRE: InterpreterTypes, H: Host + ?Sized>(
+    ctx: InstructionContext<'_, H, WIRE>,
+) -> InstructionExecResult {
     let l1_block = ctx.host.block_number();
     if !ctx.interpreter.stack.push(l1_block) {
-        ctx.interpreter.halt(InstructionResult::StackOverflow);
+        return Err(InstructionResult::StackOverflow);
     }
+    Ok(())
 }
 
 /// Arbitrum BLOCKHASH: uses L1 block number for range check.
@@ -71,88 +78,74 @@ fn arb_number<WIRE: InterpreterTypes, H: Host + ?Sized>(ctx: InstructionContext<
 /// which is the L2 block number. Since Arbitrum's NUMBER opcode returns the L1
 /// block number, BLOCKHASH must also use L1 block numbers for the range check.
 /// Otherwise requests for L1 block hashes would always be out of range.
-fn arb_blockhash<WIRE: InterpreterTypes, H: Host + ?Sized>(ctx: InstructionContext<'_, H, WIRE>) {
-    use revm::interpreter::InstructionResult;
-
-    let requested = match ctx.interpreter.stack.pop() {
-        Some(v) => v,
-        None => {
-            ctx.interpreter.halt(InstructionResult::StackUnderflow);
-            return;
-        }
+fn arb_blockhash<WIRE: InterpreterTypes, H: Host + ?Sized>(
+    ctx: InstructionContext<'_, H, WIRE>,
+) -> InstructionExecResult {
+    let Some(requested) = ctx.interpreter.stack.pop() else {
+        return Err(InstructionResult::StackUnderflow);
     };
 
     let l1_block_number = ctx.host.block_number();
 
     let Some(diff) = l1_block_number.checked_sub(requested) else {
         if !ctx.interpreter.stack.push(U256::ZERO) {
-            ctx.interpreter.halt(InstructionResult::StackOverflow);
+            return Err(InstructionResult::StackOverflow);
         }
-        return;
+        return Ok(());
     };
 
     let diff_u64: u64 = diff.try_into().unwrap_or(u64::MAX);
     if diff_u64 == 0 || diff_u64 > 256 {
         if !ctx.interpreter.stack.push(U256::ZERO) {
-            ctx.interpreter.halt(InstructionResult::StackOverflow);
+            return Err(InstructionResult::StackOverflow);
         }
-        return;
+        return Ok(());
     }
 
     let requested_u64: u64 = requested.try_into().unwrap_or(u64::MAX);
-    match ctx.host.block_hash(requested_u64) {
-        Some(hash) => {
-            if !ctx.interpreter.stack.push(U256::from_be_bytes(hash.0)) {
-                ctx.interpreter.halt(InstructionResult::StackOverflow);
-            }
-        }
-        None => {
-            ctx.interpreter.halt_fatal();
-        }
+    let hash = ctx
+        .host
+        .block_hash(requested_u64)
+        .ok_or(InstructionResult::FatalExternalError)?;
+    if !ctx.interpreter.stack.push(U256::from_be_bytes(hash.0)) {
+        return Err(InstructionResult::StackOverflow);
     }
+    Ok(())
 }
 
 // SHA3 tracer removed — can't easily wrap standard handler
 
 /// BLOBBASEFEE is not supported on Arbitrum — execution halts.
 fn arb_blob_basefee<WIRE: InterpreterTypes, H: Host + ?Sized>(
-    ctx: InstructionContext<'_, H, WIRE>,
-) {
-    ctx.interpreter.halt(InstructionResult::OpcodeNotFound);
+    _ctx: InstructionContext<'_, H, WIRE>,
+) -> InstructionExecResult {
+    Err(InstructionResult::OpcodeNotFound)
 }
 
 /// Arbitrum SELFDESTRUCT: reverts if the acting account is a Stylus program,
 /// otherwise delegates to the standard EIP-6780 selfdestruct logic.
 fn arb_selfdestruct<WIRE: InterpreterTypes, H: Host + ?Sized>(
     ctx: InstructionContext<'_, H, WIRE>,
-) {
+) -> InstructionExecResult {
     if ctx.interpreter.runtime_flag.is_static() {
-        ctx.interpreter
-            .halt(InstructionResult::StateChangeDuringStaticCall);
-        return;
+        return Err(InstructionResult::StateChangeDuringStaticCall);
     }
 
     // Stylus programs cannot be self-destructed.
     let acting_addr = ctx.interpreter.input.target_address();
-    match ctx.host.load_account_code(acting_addr) {
-        Some(code_load) => {
-            if arb_stylus::is_stylus_runnable(&code_load.data) {
-                ctx.interpreter.halt(InstructionResult::Revert);
-                return;
-            }
-        }
-        None => {
-            ctx.interpreter.halt_fatal();
-            return;
-        }
+    let code_load = ctx
+        .host
+        .load_account_code(acting_addr)
+        .ok_or(InstructionResult::FatalExternalError)?;
+    if arb_stylus::is_stylus_runnable(&code_load.data) {
+        return Err(InstructionResult::Revert);
     }
 
     // Standard selfdestruct logic (matching revm's EIP-6780 implementation).
     // Pop U256 and convert to Address manually (avoids pop_address() which
     // triggers a ruint 1.17 const eval panic due to U256->Address byte size mismatch).
     let Some(raw) = ctx.interpreter.stack.pop() else {
-        ctx.interpreter.halt(InstructionResult::StackUnderflow);
-        return;
+        return Err(InstructionResult::StackUnderflow);
     };
     let target = Address::from_word(alloy_primitives::B256::from(raw.to_be_bytes()));
 
@@ -160,17 +153,7 @@ fn arb_selfdestruct<WIRE: InterpreterTypes, H: Host + ?Sized>(
     let cold_load_gas = ctx.host.gas_params().selfdestruct_cold_cost();
     let skip_cold_load = ctx.interpreter.gas.remaining() < cold_load_gas;
 
-    let res = match ctx.host.selfdestruct(acting_addr, target, skip_cold_load) {
-        Ok(res) => res,
-        Err(LoadError::ColdLoadSkipped) => {
-            ctx.interpreter.halt_oog();
-            return;
-        }
-        Err(LoadError::DBError) => {
-            ctx.interpreter.halt_fatal();
-            return;
-        }
-    };
+    let res = ctx.host.selfdestruct(acting_addr, target, skip_cold_load)?;
 
     // EIP-161: State trie clearing.
     let should_charge_topup = if spec.is_enabled_in(SpecId::SPURIOUS_DRAGON) {
@@ -184,8 +167,7 @@ fn arb_selfdestruct<WIRE: InterpreterTypes, H: Host + ?Sized>(
         .gas_params()
         .selfdestruct_cost(should_charge_topup, res.is_cold);
     if !ctx.interpreter.gas.record_regular_cost(gas_cost) {
-        ctx.interpreter.halt_oog();
-        return;
+        return Err(InstructionResult::OutOfGas);
     }
 
     if !res.previously_destroyed {
@@ -194,7 +176,30 @@ fn arb_selfdestruct<WIRE: InterpreterTypes, H: Host + ?Sized>(
             .record_refund(ctx.host.gas_params().selfdestruct_refund());
     }
 
-    ctx.interpreter.halt(InstructionResult::SelfDestruct);
+    Err(InstructionResult::SelfDestruct)
+}
+
+fn install_arb_instructions<H: Host>(instructions: &mut EthInstructions<EthInterpreter, H>) {
+    instructions.insert_instruction(
+        BLOBBASEFEE_OPCODE,
+        Instruction::new(arb_blob_basefee),
+        BLOBBASEFEE_OPCODE_GAS,
+    );
+    instructions.insert_instruction(
+        SELFDESTRUCT_OPCODE,
+        Instruction::new(arb_selfdestruct),
+        SELFDESTRUCT_OPCODE_GAS,
+    );
+    instructions.insert_instruction(
+        NUMBER_OPCODE,
+        Instruction::new(arb_number),
+        NUMBER_OPCODE_GAS,
+    );
+    instructions.insert_instruction(
+        BLOCKHASH_OPCODE,
+        Instruction::new(arb_blockhash),
+        BLOCKHASH_OPCODE_GAS,
+    );
 }
 
 /// Reset per-tx Stylus state at the start of every transaction.
@@ -495,6 +500,7 @@ where
         is_static,
         return_memory_offset: 0..0,
         reservoir: 0,
+        charged_new_account_state_gas: false,
         known_bytecode: Default::default(),
     };
 
@@ -850,6 +856,7 @@ where
         is_static: false,
         return_memory_offset: 0..0,
         reservoir: 0,
+        charged_new_account_state_gas: false,
         // Unused: run_evm_bytecode executes the init code passed to it.
         known_bytecode: Default::default(),
     };
@@ -975,34 +982,21 @@ where
         gas_limit,
     );
 
-    // Install the Arbitrum opcode overrides on every sub-frame. The outer
-    // factory does the same; this path is taken when a Stylus contract
-    // re-enters EVM bytecode and must see identical semantics (notably NUMBER
-    // returning the L1 block number that EIP-712 signatures depend on).
+    // Stylus re-entering EVM bytecode must see the top-level opcode semantics
+    // (notably NUMBER returning the L1 block number EIP-712 signatures depend on).
     type Ctx<B, T, C, D, Ch> = revm::Context<B, T, C, D, revm::Journal<D>, Ch>;
     let mut instructions = EthInstructions::<
         EthInterpreter,
         Ctx<BlockEnv, TxEnv, CfgEnv, DB, Chain>,
     >::new_mainnet_with_spec(spec.into());
-    instructions.insert_instruction(
-        BLOBBASEFEE_OPCODE,
-        revm::interpreter::Instruction::new(arb_blob_basefee, 2),
-    );
-    instructions.insert_instruction(
-        SELFDESTRUCT_OPCODE,
-        revm::interpreter::Instruction::new(arb_selfdestruct, 5000),
-    );
-    instructions.insert_instruction(
-        NUMBER_OPCODE,
-        revm::interpreter::Instruction::new(arb_number, 2),
-    );
-    instructions.insert_instruction(
-        BLOCKHASH_OPCODE,
-        revm::interpreter::Instruction::new(arb_blockhash, 20),
-    );
+    install_arb_instructions(&mut instructions);
 
     loop {
-        let action = interpreter.run_plain(&instructions.instruction_table, context);
+        let action = interpreter.run_plain(
+            instructions.instruction_table(),
+            instructions.gas_table(),
+            context,
+        );
 
         match action {
             InterpreterAction::Return(result) => {
@@ -1732,6 +1726,7 @@ fn execute_stylus_call_concrete<DB: Database>(
             memory_offset: inputs.return_memory_offset.clone(),
             was_precompile_called: false,
             precompile_call_logs: Vec::new(),
+            charged_new_account_state_gas: inputs.charged_new_account_state_gas,
         });
     }
 
@@ -1747,6 +1742,7 @@ fn execute_stylus_call_concrete<DB: Database>(
         memory_offset: inputs.return_memory_offset.clone(),
         was_precompile_called: false,
         precompile_call_logs: Vec::new(),
+        charged_new_account_state_gas: inputs.charged_new_account_state_gas,
     })
 }
 
@@ -1815,7 +1811,7 @@ where
         Ok(None)
     }
 
-    fn warm_addresses(&self) -> Box<impl Iterator<Item = Address>> {
+    fn warm_addresses(&self) -> &AddressSet {
         <PrecompilesMap as PrecompileProvider<
             revm::Context<BlockEnv, TxEnv, CfgEnv, DB, revm::Journal<DB>, Chain>,
         >>::warm_addresses(&self.inner)
@@ -2012,6 +2008,7 @@ where
                     memory_offset: inputs.return_memory_offset.clone(),
                     was_precompile_called: false,
                     precompile_call_logs: Vec::new(),
+                    charged_new_account_state_gas: inputs.charged_new_account_state_gas,
                 })));
             }
             let checkpoint = self.inner.ctx.journal_mut().checkpoint();
@@ -2188,7 +2185,6 @@ impl<DB, I> revm::inspector::InspectorEvmTr for ArbEvm<DB, I>
 where
     DB: Database,
     I: Inspector<EthEvmContext<DB>, EthInterpreter>,
-    revm::Journal<DB>: revm::inspector::JournalExt,
 {
     type Inspector = I;
 
@@ -2230,7 +2226,6 @@ impl<DB, I> InspectEvm for ArbEvm<DB, I>
 where
     DB: Database,
     I: Inspector<EthEvmContext<DB>, EthInterpreter>,
-    revm::Journal<DB>: revm::inspector::JournalExt,
 {
     type Inspector = I;
 
@@ -2250,7 +2245,6 @@ impl<DB, I> Evm for ArbEvm<DB, I>
 where
     DB: Database,
     I: Inspector<EthEvmContext<DB>, EthInterpreter>,
-    revm::Journal<DB>: revm::inspector::JournalExt,
 {
     type DB = DB;
     type Tx = ArbTransaction;
@@ -2415,22 +2409,7 @@ fn build_arb_evm<DB: Database, I>(
         frame_stack: _,
     } = inner;
 
-    instruction.insert_instruction(
-        BLOBBASEFEE_OPCODE,
-        revm::interpreter::Instruction::new(arb_blob_basefee, 2),
-    );
-    instruction.insert_instruction(
-        SELFDESTRUCT_OPCODE,
-        revm::interpreter::Instruction::new(arb_selfdestruct, 5000),
-    );
-    instruction.insert_instruction(
-        NUMBER_OPCODE,
-        revm::interpreter::Instruction::new(arb_number, 2),
-    );
-    instruction.insert_instruction(
-        BLOCKHASH_OPCODE,
-        revm::interpreter::Instruction::new(arb_blockhash, 20),
-    );
+    install_arb_instructions(&mut instruction);
     register_arb_precompiles(&mut precompiles, pre_ctx.clone());
     let arb_precompiles = ArbPrecompilesMap::new(precompiles, pre_ctx);
 
@@ -2442,7 +2421,7 @@ impl EvmFactory for ArbEvmFactory {
     type Evm<DB: Database, I: Inspector<EthEvmContext<DB>, EthInterpreter>> = ArbEvm<DB, I>;
     type Context<DB: Database> = EthEvmContext<DB>;
     type Tx = ArbTransaction;
-    type Error<DBError: core::error::Error + Send + Sync + 'static> = EVMError<DBError>;
+    type Error<DBError: revm::context::DBErrorMarker> = EVMError<DBError>;
     type HaltReason = HaltReason;
     type Spec = SpecId;
     type Precompiles = PrecompilesMap;
