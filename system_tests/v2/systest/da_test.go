@@ -31,6 +31,19 @@ func TestAnyTrustFollowerReadsCommitteeBatches(t *testing.T) {
 	}, WithDA(DAAnyTrust), WithFollower()))
 }
 
+func TestAnyTrustWriterFollowsTheFinalBatchPosterSetting(t *testing.T) {
+	noPoster := Config(func(c *NodeConfig, _ *Env) { c.Node.BatchPoster.Enable = false })
+	runOne(t, preBuildItem(func(env *Env) {
+		env.L2.Info.GenerateAccount("User2")
+		env.L2.TransferBalance("Owner", "User2", big.NewInt(1e12))
+		env.L2.Restart(RestartWithNodeConfig(func(c *arbnode.Config) { c.BatchPoster.Enable = true }))
+		env.L2.WaitForBatchCount(2)
+		batch, _, err := env.L2.Consensus.InboxReader.GetSequencerMessageBytes(env.Ctx, 1)
+		env.Require(err, "read batch 1")
+		env.True(daprovider.IsAnyTrustMessageHeaderByte(batch[arbstate.SequencerMessageHeaderSize]), "batch 1 isn't an AnyTrust certificate")
+	}, WithDA(DAAnyTrust), WithRestartableNode(), WithSequencer(noPoster)))
+}
+
 func TestMatrixDACellsRegisterTheirBackend(t *testing.T) {
 	b := newBuilder()
 	b.name = "X"
@@ -51,7 +64,7 @@ func TestAnyTrustConfigureKeepsHookSettings(t *testing.T) {
 	c := arbnode.ConfigDefaultL1Test()
 	c.DA.AnyTrust.RestAggregator.WaitBeforeTryNext = time.Minute
 	c.DA.AnyTrust.RPCAggregator.RPCClient.RPC.Timeout = time.Minute
-	server.configure(c, true)
+	server.configure(c)
 	if got := c.DA.AnyTrust.RestAggregator.WaitBeforeTryNext; got != time.Minute {
 		t.Errorf("RestAggregator.WaitBeforeTryNext = %v, want the hook's 1m", got)
 	}

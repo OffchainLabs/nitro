@@ -41,7 +41,7 @@ func applyDA(b *builder, m DAMode) {
 // batches through it.
 var anyTrustCommittee = NewPreBuild(func(s *PreBuildEnv) *anyTrustServer {
 	server := startAnyTrustServer(s.T, s.Ctx, s.L1)
-	s.NodeConfig(func(c *arbnode.Config) { server.configure(c, c.BatchPoster.Enable) })
+	s.NodeConfig(server.configure)
 	return server
 })
 
@@ -173,16 +173,20 @@ func authorizeKeyset(t testing.TB, ctx context.Context, l1 *L1Handle, pubkey *bl
 	}
 }
 
-// configure points c's reader at the REST server. When posts is set, configure also points c's
-// writer at the RPC server. Every other field keeps what the earlier WithNodeConfig hooks set.
-func (s *anyTrustServer) configure(c *arbnode.Config, posts bool) {
+// configure enables c's reader on the REST server and points c's writer at the RPC server without
+// enabling it. Every other field keeps what the earlier WithNodeConfig hooks set.
+func (s *anyTrustServer) configure(c *arbnode.Config) {
 	c.DA.AnyTrust.Enable = true
 	c.DA.AnyTrust.RestAggregator.Enable = true
 	c.DA.AnyTrust.RestAggregator.Urls = []string{s.restURL}
-	if !posts {
-		return
-	}
-	c.DA.AnyTrust.RPCAggregator.Enable = true
 	c.DA.AnyTrust.RPCAggregator.AssumedHonest = 1
 	c.DA.AnyTrust.RPCAggregator.Backends = anytrust.BackendConfigList{s.backend}
+}
+
+// matchAnyTrustWriter turns the committee writer on exactly when c posts batches, which arbnode
+// requires. Call it at boot, after every hook and restart option that can change BatchPoster.Enable.
+func matchAnyTrustWriter(spec Spec, c *arbnode.Config) {
+	if spec.DA == DAAnyTrust && c.DA.AnyTrust.Enable {
+		c.DA.AnyTrust.RPCAggregator.Enable = c.BatchPoster.Enable
+	}
 }

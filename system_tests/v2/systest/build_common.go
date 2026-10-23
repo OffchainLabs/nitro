@@ -158,6 +158,7 @@ func bootNode(h *L2Handle) {
 	rb := rollbackGuard{e: h.e}
 	defer rb.run()
 	applyRPCFlag(b.execCfg, b.nodeCfg, b.stackCfg)
+	matchAnyTrustWriter(h.e.Spec, b.nodeCfg)
 
 	// Stop cancels this ctx before shutting the node down, which lets the fatal
 	// watcher suppress shutdown's context errors as it does at teardown.
