@@ -13,13 +13,13 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-var ownershipTests = []systest.Scenario{
+func init() {
 	systest.Test(testRunChainOwnerManagement,
 		systest.MatrixArbOS(params.ArbosVersion_51, params.ArbosVersion_60),
-		systest.WithArbOSInit(params.ArbOSInit{NativeTokenSupplyManagementEnabled: true})),
+		systest.WithArbOSInit(params.ArbOSInit{NativeTokenSupplyManagementEnabled: true}))
 	systest.Test(testRunNativeTokenOwnerManagement,
 		systest.MatrixArbOS(params.ArbosVersion_51, params.ArbosVersion_60),
-		systest.WithArbOSInit(params.ArbOSInit{NativeTokenSupplyManagementEnabled: true})),
+		systest.WithArbOSInit(params.ArbOSInit{NativeTokenSupplyManagementEnabled: true}))
 }
 
 func testRunChainOwnerManagement(env *systest.Env) {

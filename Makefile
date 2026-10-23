@@ -498,10 +498,15 @@ $(output_root)/bin/stylus-raw-deploycode: $(DEP_PREDICATE) build-node-deps
 	go build $(GOLANG_PARAMS) -o $@ "$(CURDIR)/cmd/stylus-raw-deploycode"
 
 # recompile wasm, but don't change timestamp unless files differ
-$(replay_wasm): $(DEP_PREDICATE) $(go_source) .make/solgen
+# The rule always runs, because $(go_source) misses many of replay's Go sources, go-ethereum's among them.
+$(replay_wasm): $(DEP_PREDICATE) FORCE .make/solgen
 	mkdir -p `dirname $(replay_wasm)`
-	GOOS=wasip1 GOARCH=wasm go build -o $@ ./cmd/replay/...
-	./scripts/remove_reference_types.sh $@
+	GOOS=wasip1 GOARCH=wasm go build -o $@.new ./cmd/replay/...
+	./scripts/remove_reference_types.sh $@.new
+	rm $@.new.wat
+	cmp -s $@.new $@ && rm $@.new || mv $@.new $@
+
+FORCE:
 
 $(mel_replay_wasm): $(DEP_PREDICATE) $(wildcard nitro-reth/bin/arb-replay/Cargo.toml nitro-reth/bin/arb-replay/src/*.rs nitro-reth/crates/arb-wavmio/src/*.rs nitro-reth/bin/arb-replay-abi/src/*.rs)
 	mkdir -p `dirname $@`
