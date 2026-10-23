@@ -85,7 +85,7 @@ type DAMode string
 const (
 	DAOnchain     DAMode = "onchain"     // the parent chain, as calldata or blobs
 	DAAnyTrust    DAMode = "anytrust"    // a one-member AnyTrust committee storing local files
-	DAReferenceDA DAMode = "referenceda" // a ReferenceDA provider whose certificates the sequencer signs
+	DAReferenceDA DAMode = "referenceda" // a ReferenceDA provider signing with the Sequencer account's key
 )
 
 // Valid reports whether m is a known DA mode.
@@ -138,6 +138,9 @@ type Spec struct {
 	// l1GenesisOverrides merges into the external L1's genesis chain config.
 	l1GenesisOverrides map[string]any
 	l1HTTP             bool
+	// moduleRoot names the target/machines directory the rollup deploys on. Empty means the
+	// `latest` machine.
+	moduleRoot string
 	// Validate requests block validation for this node.
 	Validate bool
 	// validator is None when no node in the test validates.

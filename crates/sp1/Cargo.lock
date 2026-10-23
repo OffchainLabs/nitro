@@ -3947,6 +3947,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "caller-env",
+ "corosensei",
  "hex",
  "once_cell",
  "rand 0.10.2",
