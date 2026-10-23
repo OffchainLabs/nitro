@@ -43,7 +43,9 @@ use arbos::{
         read_l2_base_fee, slot_over_bundle,
     },
     internal_tx::{self, create_internal_tx},
-    parse_l2::{ParsedTransaction, parse_incoming_transactions, parsed_tx_to_signed},
+    parse_l2::{
+        ParsedL2Message, ParsedTransaction, parse_incoming_transactions, parsed_tx_to_signed,
+    },
     types::{MessageWithMetadata, ParsedInitMessage, parse_init_message},
 };
 use parking_lot::{Mutex, RwLock};
@@ -580,16 +582,29 @@ where
         &self,
         message_index: u64,
         message: &MessageWithMetadata,
-    ) -> Vec<ParsedTransaction> {
+    ) -> Result<Vec<ParsedTransaction>, BlockProducerError> {
         let message_parse_start = Instant::now();
-        let parsed_transactions = parse_incoming_transactions(&message.message)
-            .unwrap_or_else(|err| {
-                warn!(target: "block_producer", error=%err, "Error parsing L2 message, treating as empty");
-                vec![]
-            });
+        let parsed = parse_incoming_transactions(&message.message);
         self.metrics
             .message_parse_duration_seconds
             .record(message_parse_start.elapsed().as_secs_f64());
+        let parsed_transactions = match parsed {
+            ParsedL2Message::Transactions(transactions) => transactions,
+            ParsedL2Message::EmptyBlock(reason) => {
+                warn!(
+                    target: "block_producer",
+                    msg_idx = message_index,
+                    reason,
+                    "Error parsing L2 message, creating empty block"
+                );
+                vec![]
+            }
+            ParsedL2Message::NoBlock(reason) => {
+                return Err(BlockProducerError::Parse(format!(
+                    "cannot process block: {reason}"
+                )));
+            }
+        };
 
         debug!(
             target: "block_producer",
@@ -598,7 +613,7 @@ where
             num_txs = parsed_transactions.len(),
             "Parsed L1 message"
         );
-        parsed_transactions
+        Ok(parsed_transactions)
     }
 
     pub(crate) fn spawn_producer_task(
@@ -702,10 +717,10 @@ where
         if chain_len >= max_inflight() || self.cached_init.lock().is_some() {
             return None;
         }
-        let execution_result = self.check_next_message(message_index).and_then(|()| {
-            let parsed_transactions = self.parse_message(message_index, &message);
-            self.execute_block(&message, parsed_transactions)
-        });
+        let execution_result = self
+            .check_next_message(message_index)
+            .and_then(|()| self.parse_message(message_index, &message))
+            .and_then(|parsed_transactions| self.execute_block(&message, parsed_transactions));
         Some(PrefetchedBlock {
             message_index,
             message,
@@ -733,7 +748,7 @@ where
             }
             self.metrics.prefetched_blocks_discarded_total.increment(1);
         }
-        let parsed_transactions = self.parse_message(message_index, message);
+        let parsed_transactions = self.parse_message(message_index, message)?;
         self.apply_backpressure().await?;
         let pending = self.execute_block(message, parsed_transactions)?;
         self.commit_block(pending)
