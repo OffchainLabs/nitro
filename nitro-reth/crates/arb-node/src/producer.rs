@@ -55,7 +55,7 @@ use reth_chain_state::{
 };
 use reth_engine_tree::tree::{EngineApiMetrics, TreeConfig};
 use reth_evm::ConfigureEvm;
-use reth_execution_cache::CachedStateProvider;
+use reth_execution_cache::{CacheFillMode, CacheStats, CachedStateProvider};
 use reth_execution_types::BlockExecutionOutput;
 use reth_metrics::{
     Metrics,
@@ -169,6 +169,44 @@ struct ArbBlockProducerMetrics {
     prefetched_blocks_committed_total: Counter,
     /// Prefetched blocks discarded because the next message or head differed.
     prefetched_blocks_discarded_total: Counter,
+    /// Account reads served from the execution cache.
+    cache_account_hits_total: Counter,
+    /// Account reads that went to the state provider.
+    cache_account_misses_total: Counter,
+    /// Storage reads served from the execution cache.
+    cache_storage_hits_total: Counter,
+    /// Storage reads that went to the state provider.
+    cache_storage_misses_total: Counter,
+    /// Code reads served from the execution cache.
+    cache_code_hits_total: Counter,
+    /// Code reads that went to the state provider.
+    cache_code_misses_total: Counter,
+}
+
+#[derive(Default)]
+struct CacheLookups {
+    account_hits: u64,
+    account_misses: u64,
+    storage_hits: u64,
+    storage_misses: u64,
+    code_hits: u64,
+    code_misses: u64,
+}
+
+impl CacheLookups {
+    fn from_stats(stats: Option<&CacheStats>) -> Self {
+        let Some(stats) = stats else {
+            return Self::default();
+        };
+        Self {
+            account_hits: stats.account_hits() as u64,
+            account_misses: stats.account_misses() as u64,
+            storage_hits: stats.storage_hits() as u64,
+            storage_misses: stats.storage_misses() as u64,
+            code_hits: stats.code_hits() as u64,
+            code_misses: stats.code_misses() as u64,
+        }
+    }
 }
 
 struct PendingBlock {
@@ -182,6 +220,7 @@ struct PendingBlock {
     send_root: B256,
     state_root: B256,
     block_build_duration: Duration,
+    cache_lookups: CacheLookups,
 }
 
 type ProducerExecutor<'a, 'db, 'provider> = ArbBlockExecutor<
@@ -311,6 +350,7 @@ pub struct ArbBlockProducer<Provider> {
     state_root_strategy: StateRootStrategy,
     always_compare_trie_updates: bool,
     metrics: ArbBlockProducerMetrics,
+    cache_lookups_enabled: bool,
     streaming_metrics: StreamingStateRootMetrics,
     engine_metrics: EngineApiMetrics,
 }
@@ -347,6 +387,7 @@ where
             state_root_strategy: StateRootStrategy::from_config(tree_config),
             always_compare_trie_updates: tree_config.always_compare_trie_updates(),
             metrics: ArbBlockProducerMetrics::default(),
+            cache_lookups_enabled: !tree_config.disable_cache_metrics(),
             streaming_metrics: StreamingStateRootMetrics::default(),
             engine_metrics: EngineApiMetrics::default(),
         };
@@ -854,7 +895,11 @@ where
         } else {
             None
         };
-        let state_provider = self.parent_state_provider(parent_header.hash())?;
+        let cache_stats = self
+            .cache_lookups_enabled
+            .then(|| Arc::new(CacheStats::default()));
+        let state_provider =
+            self.parent_state_provider(parent_header.hash(), cache_stats.clone())?;
         let context = BlockContext::new(input, parent_header, state_provider.as_ref())?;
         let evm_env = self
             .evm_config
@@ -943,6 +988,7 @@ where
         executor.evm_mut().db_mut().set_state_hook(None);
         let post_execution_start = Instant::now();
         let finish_result = executor.finish();
+        let cache_lookups = CacheLookups::from_stats(cache_stats.as_deref());
         self.engine_metrics
             .record_post_execution(post_execution_start.elapsed());
         let (_, execution_result) =
@@ -1005,21 +1051,27 @@ where
             send_root,
             state_root,
             block_build_duration: block_start.elapsed(),
+            cache_lookups,
         })
     }
 
     fn parent_state_provider(
         &self,
         parent_hash: B256,
+        cache_stats: Option<Arc<CacheStats>>,
     ) -> Result<StateProviderBox, BlockProducerError> {
         let raw_state_provider = self
             .provider
             .state_by_block_hash(parent_hash)
             .map_err(|err| BlockProducerError::StateAccess(err.to_string()))?;
         let execution_cache = self.caches.execution_cache(parent_hash);
-        Ok(Box::new(CachedStateProvider::new_prewarm(
+        // Prewarm providers record into CacheStats only; reth's own gauges stay untouched.
+        Ok(Box::new(CachedStateProvider::new_with_mode(
             raw_state_provider,
             execution_cache,
+            CacheFillMode::FillOnMiss,
+            None,
+            cache_stats,
         )))
     }
 
@@ -1286,6 +1338,7 @@ where
             send_root,
             state_root,
             block_build_duration,
+            cache_lookups,
         } = pending;
         let block_hash = sealed.hash();
         let l2_block_number = sealed.number();
@@ -1354,6 +1407,24 @@ where
             self.metrics
                 .transactions_processed_total
                 .increment(num_txs as u64);
+            self.metrics
+                .cache_account_hits_total
+                .increment(cache_lookups.account_hits);
+            self.metrics
+                .cache_account_misses_total
+                .increment(cache_lookups.account_misses);
+            self.metrics
+                .cache_storage_hits_total
+                .increment(cache_lookups.storage_hits);
+            self.metrics
+                .cache_storage_misses_total
+                .increment(cache_lookups.storage_misses);
+            self.metrics
+                .cache_code_hits_total
+                .increment(cache_lookups.code_hits);
+            self.metrics
+                .cache_code_misses_total
+                .increment(cache_lookups.code_misses);
         }
 
         if self.flush.record_block() {

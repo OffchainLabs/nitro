@@ -39,7 +39,8 @@ func buildL3(t *testing.T, ctx context.Context, o overrides, env *Env, baseClean
 	env.L2.parentOfL3 = true
 	fundL3ParentAccounts(env.L2)
 
-	nodeConfig, chainConfig, execCfg, stackCfg := seedConfigs(t, spec, overrides{}, arbnode.ConfigDefaultL1Test())
+	cfg := newNodeConfig(t, spec, arbnode.ConfigDefaultL1Test())
+	chainConfig := chainConfigFor(spec, overrides{})
 	chainConfig.ChainID = big.NewInt(l3ChainID)
 	wasmModuleRoot := env.L2.boot.wasmRoot
 	// An Arbitrum parent chain has no blobs.
@@ -52,7 +53,7 @@ func buildL3(t *testing.T, ctx context.Context, o overrides, env *Env, baseClean
 		ChainHandle: ChainHandle{Info: l3Info, e: env, name: "l3"},
 		boot: &nodeBoot{
 			t: t, ctx: ctx,
-			nodeCfg: nodeConfig, execCfg: execCfg, stackCfg: stackCfg, chainCfg: chainConfig,
+			nodeCfg: cfg.Node, execCfg: cfg.Exec, stackCfg: cfg.Stack, chainCfg: chainConfig,
 			initData: l3Info.ArbInitData, initMsg: initMsg, l1Client: env.L2.Client, addresses: addresses,
 			posterTxOpts: seqTxOpts, dataSigner: dataSigner, wasmRoot: wasmModuleRoot,
 		},

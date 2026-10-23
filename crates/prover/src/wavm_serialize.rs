@@ -700,6 +700,7 @@ mod tests {
             Opcode::LinkModule,
             Opcode::UnlinkModule,
             Opcode::HaltAndSetFinished,
+            Opcode::HaltAndSetYielded,
             Opcode::NewCoThread,
             Opcode::PopCoThread,
             Opcode::SwitchThread,

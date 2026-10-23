@@ -21,7 +21,7 @@ func TestNewAddressFilter(t *testing.T) {
 	execCfg := defaultExecConfig(t, containers.None[StateScheme]())
 	before := execCfg.TransactionFiltering
 	if backend := newAddressFilter(t, Spec{}, execCfg); backend != nil {
-		t.Fatal("Spec{}: want nil backend")
+		t.Fatal("Spec{}: want a nil backend")
 	}
 	if !reflect.DeepEqual(execCfg.TransactionFiltering, before) {
 		t.Fatal("Spec{}: TransactionFiltering changed")
