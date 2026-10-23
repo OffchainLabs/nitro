@@ -26,6 +26,7 @@ import (
 	"github.com/ethereum/go-ethereum/rpc"
 
 	"github.com/offchainlabs/nitro/arbnode"
+	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/bridgegen"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
@@ -418,9 +419,10 @@ func (h *L2Handle) Config() NodeConfig {
 	// gob can't encode node.Config's p2p nodes, so the stack config's copy is shallow.
 	stack := *h.boot.stackCfg
 	return NodeConfig{
-		Node:  cloneConfig(h.boot.nodeCfg),
-		Exec:  cloneConfig(h.boot.execCfg),
-		Stack: &stack,
+		Node:   cloneConfig(h.boot.nodeCfg),
+		Exec:   cloneConfig(h.boot.execCfg),
+		Stack:  &stack,
+		Rollup: cloneRollup(h.boot.addresses),
 	}
 }
 
@@ -450,6 +452,8 @@ type L1Handle struct {
 	ChainHandle
 
 	miner *externall1.MiningClient
+	// rollup is the deployed rollup, where every L2 node's NodeConfig.Rollup starts.
+	rollup *chaininfo.RollupAddresses
 
 	httpURL string
 }
