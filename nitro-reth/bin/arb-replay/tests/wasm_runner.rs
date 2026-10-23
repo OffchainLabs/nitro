@@ -1126,8 +1126,9 @@ fn replay_wasm_reports_the_block_through_the_global_state() {
         );
 
         assert!(
-            !env.wavmio.u64_writes.is_empty(),
-            "reading the message must have moved the inbox position"
+            env.wavmio.u64_writes.iter().any(|(idx, _)| *idx == 0),
+            "popping the message must have advanced the inbox position, not replay itself: {:?}",
+            env.wavmio.u64_writes
         );
     });
 }
