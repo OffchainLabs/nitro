@@ -199,21 +199,19 @@ func TestBatchPosterActuallyPostsBlobsToL1(t *testing.T) {
 	}
 }
 
-// TestBatchPosterAccessListHotReload posts one batch with use-access-lists on
-// (the default for L1 parents) and one after hot-reloading it off, asserting
-// the landed batch transactions carry and drop the access list respectively.
-func TestBatchPosterAccessListHotReload(t *testing.T) {
+// TestBatchPosterIgnoresUseAccessLists checks that the deprecated use-access-lists option has no effect.
+func TestBatchPosterIgnoresUseAccessLists(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
 	builder.L2Info.GenerateAccount("User2")
 	builder.nodeConfig.BatchPoster.PollInterval = time.Millisecond
+	builder.nodeConfig.BatchPoster.UseAccessLists = true
 	cleanup := builder.Build(t)
 	defer cleanup()
 
-	// The batch poster loop keeps running and posts on its own. Each phase looks up the batch
-	// holding its own transfer, so a batch built before the flag flip is never the one checked.
+	// The batch poster loop keeps running and posts on its own, so look up the batch holding the transfer.
 	postBatchTx := func(phase string) *types.Transaction {
 		t.Helper()
 		_, receipt := builder.L2.TransferBalance(t, "Owner", "User2", common.Big1, builder.L2Info)
@@ -238,11 +236,5 @@ func TestBatchPosterAccessListHotReload(t *testing.T) {
 	}
 
 	tx := postBatchTx("use-access-lists on")
-	require.NotEmpty(t, tx.AccessList(), "batch tx posted with use-access-lists on has no access list")
-
-	builder.nodeConfig.BatchPoster.UseAccessLists = false
-	builder.L2.ConsensusConfigFetcher.Set(builder.nodeConfig)
-
-	tx = postBatchTx("use-access-lists off")
-	require.Empty(t, tx.AccessList(), "batch tx posted after hot-reloading use-access-lists off still has an access list")
+	require.Empty(t, tx.AccessList(), "batch tx posted with use-access-lists on has an access list")
 }

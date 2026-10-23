@@ -37,15 +37,14 @@ func init() {
 			c.Node.BatchPoster.PollInterval = time.Hour
 		}))
 	// The scenario posts through its own poster, which the node's poster would race.
-	systest.Test(testRunBatchPosterRereadsUseAccessLists, systest.WithL1(),
+	systest.Test(testRunBatchPosterIgnoresUseAccessLists, systest.WithL1(),
 		systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) { c.Node.BatchPoster.Enable = false }))
 }
 
-func testRunBatchPosterRereadsUseAccessLists(env *systest.Env) {
+func testRunBatchPosterIgnoresUseAccessLists(env *systest.Env) {
 	base := posterConfigForL1(env, arbnode.TestBatchPosterConfig)
 	env.Require(base.Validate())
 	var cfg atomic.Pointer[arbnode.BatchPosterConfig]
-	// Like a reload, each change stores a new config. A poster that keeps an old one fails here.
 	setUseAccessLists := func(useAccessLists bool) {
 		c := base
 		c.UseAccessLists = useAccessLists
@@ -65,11 +64,7 @@ func testRunBatchPosterRereadsUseAccessLists(env *systest.Env) {
 		batchNum := env.L2.WaitForBatchContaining(arbutil.MessageIndex(l2Block))
 		batchTx, _, err := env.L1.Client.TransactionByHash(env.Ctx, findBatchTxHash(env, batchNum))
 		env.Require(err)
-		if useAccessLists {
-			env.NotEmpty(batchTx.AccessList(), "batch tx posted with use-access-lists on has no access list")
-		} else {
-			env.Empty(batchTx.AccessList(), "batch tx posted with use-access-lists off has an access list")
-		}
+		env.Empty(batchTx.AccessList(), "batch tx posted with use-access-lists=%v has an access list", useAccessLists)
 	}
 }
 
