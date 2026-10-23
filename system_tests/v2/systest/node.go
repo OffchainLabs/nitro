@@ -41,15 +41,16 @@ type NodeOption func(*nodeSpec)
 type nodeSpec struct {
 	config []func(*NodeConfig, *Env)
 
-	execClientOnly bool
-	validates      bool
-	stakes         bool
-	sequences      bool
-	addressFilter  bool
+	execClientOnly    bool
+	validates         bool
+	stakes            bool
+	sequences         bool
+	addressFilter     bool
+	parentChainFaults bool
 }
 
 func (s nodeSpec) customized() bool {
-	return len(s.config) > 0 || s.execClientOnly || s.validates || s.sequences || s.addressFilter
+	return len(s.config) > 0 || s.execClientOnly || s.validates || s.sequences || s.addressFilter || s.parentChainFaults
 }
 
 // Validates runs a block validator on this node against the test binary's shared
@@ -98,6 +99,12 @@ func ExecutionClientOnly() NodeOption {
 // empty list that the node's SetFilteredAddresses replaces.
 func AddressFilter() NodeOption {
 	return func(s *nodeSpec) { setRole(&s.addressFilter, "AddressFilter") }
+}
+
+// ParentChainFaults lets the scenario inject faults into this node's parent-chain
+// client and blob reader through h.ParentChainFaults(). Implies WithL1.
+func ParentChainFaults() NodeOption {
+	return func(s *nodeSpec) { setRole(&s.parentChainFaults, "ParentChainFaults") }
 }
 
 // Config changes this node's configuration before the node starts. f runs after the

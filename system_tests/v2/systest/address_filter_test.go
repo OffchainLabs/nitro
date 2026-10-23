@@ -20,11 +20,11 @@ import (
 
 func TestAddressFilterReachesOnlyItsNode(t *testing.T) {
 	e := newEnv(t, context.Background(), Spec{})
-	plain, plainFilter := configureSequencer(t, e, Spec{}, overrides{}, arbnode.ConfigDefaultL2Test())
+	plain, plainFilter := configureSequencer(t, e, Spec{}, overrides{}, arbnode.ConfigDefaultL2Test(), nil)
 	if plainFilter != nil || plain.Exec.TransactionFiltering.Enable {
 		t.Fatal("a node without AddressFilter got a filter")
 	}
-	filtering, filter := configureSequencer(t, e, Spec{}, overrides{Sequencer: nodeSpec{addressFilter: true}}, arbnode.ConfigDefaultL2Test())
+	filtering, filter := configureSequencer(t, e, Spec{}, overrides{Sequencer: nodeSpec{addressFilter: true}}, arbnode.ConfigDefaultL2Test(), nil)
 	if filter == nil || !filtering.Exec.TransactionFiltering.Enable {
 		t.Fatal("a node with AddressFilter got no filter")
 	}
