@@ -19,7 +19,7 @@ const DEFAULT_STYLUS_ARBOS_VERSION: u64 = 31;
 /// Whether the program must be prepared (compiled to the native target) before it can start.
 /// On SP1 every program arrives precompiled in the validation input, so the answer is never.
 pub fn program_requires_prepare(
-    mut _env: FunctionEnvMut<HostEnv>,
+    _env: FunctionEnvMut<HostEnv>,
     _module_hash_ptr: GuestPtr,
 ) -> Result<u32, Escape> {
     Ok(0)
@@ -27,7 +27,7 @@ pub fn program_requires_prepare(
 
 /// See [`program_requires_prepare`]: preparation is a no-op on SP1.
 pub fn program_prepare(
-    mut _env: FunctionEnvMut<HostEnv>,
+    _env: FunctionEnvMut<HostEnv>,
     _wasm_ptr: GuestPtr,
     _wasm_size: u64,
     _module_hash_ptr: GuestPtr,

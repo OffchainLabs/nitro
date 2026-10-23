@@ -11,7 +11,7 @@ use wasmer::{
     RuntimeError, Store, Value, imports, sys::NativeEngineExt,
 };
 
-use crate::{STACK_SIZE, host_env::HostEnv, programs, platform, yielder::YieldRequest};
+use crate::{STACK_SIZE, host_env::HostEnv, platform, programs, yielder::YieldRequest};
 
 /// Runs replay.wasm to completion and halts. The module runs inside a coroutine, so the event
 /// loop below can multiplex it with stylus programs (their cothreads arrive with NIT-6138 —
