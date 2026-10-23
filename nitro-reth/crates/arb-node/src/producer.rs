@@ -38,9 +38,8 @@ use arb_rpc::{
 };
 use arbos::{
     header::{
-        ArbHeaderInfo, BlockDerivation, ExecutionOutcome, ParentBlock, block_send_root,
-        derive_arb_header_info, derive_next_block, finalize_header, provisional_header,
-        read_l2_base_fee, slot_over_bundle,
+        BlockDerivation, ExecutionOutcome, ParentBlock, derive_next_block, finalize_block,
+        provisional_header, read_l2_base_fee,
     },
     internal_tx::{self, create_internal_tx},
     parse_l2::{
@@ -282,16 +281,15 @@ impl BlockContext {
         state_root: B256,
         gas_used: u64,
     ) -> Result<(SealedBlock<Block<ArbTransactionSigned>>, B256), BlockProducerError> {
-        let arb_info =
-            derive_header_info_from_state(state_provider, bundle, input.message.header.poster)?;
-        let parent_extra = self.parent_header.extra_data();
-        let send_root = block_send_root(arb_info.as_ref(), parent_extra);
-        let header = finalize_header(
+        let (header, send_root) = finalize_block(
             self.provisional_header.clone(),
-            arb_info.as_ref(),
-            parent_extra,
+            self.parent_header.extra_data(),
+            bundle,
+            |address: Address, slot: B256| state_provider.storage(address, slot),
+            input.message.header.poster,
             &ExecutionOutcome::new(&transactions, receipts, gas_used, state_root),
-        );
+        )
+        .map_err(|err| BlockProducerError::Storage(err.to_string()))?;
         let block = Block::<ArbTransactionSigned> {
             header,
             body: BlockBody {
@@ -1555,20 +1553,6 @@ where
 // ---------------------------------------------------------------------------
 // Helper functions
 // ---------------------------------------------------------------------------
-
-/// Derive ArbHeaderInfo from post-execution state.
-fn derive_header_info_from_state(
-    state_provider: &dyn StateProvider,
-    bundle_state: &BundleState,
-    coinbase: Address,
-) -> Result<Option<ArbHeaderInfo>, BlockProducerError> {
-    let read_slot = slot_over_bundle(bundle_state, |addr, slot| {
-        state_provider.storage(addr, slot)
-    });
-
-    derive_arb_header_info(&read_slot, coinbase)
-        .map_err(|err| BlockProducerError::Storage(err.to_string()))
-}
 
 /// Runs the retry transactions queued by the previous transaction in the same block. Retries
 /// queued by a retry run after the ones already waiting.

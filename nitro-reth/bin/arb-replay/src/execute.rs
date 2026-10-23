@@ -21,10 +21,7 @@ use arb_evm::{
 use arb_primitives::{ArbReceipt, signed_tx::ArbTransactionSigned};
 use arb_state_root::state_root;
 use arbos::{
-    header::{
-        ArbHeaderInfo, BlockDerivation, ExecutionOutcome, SlotReader, block_send_root,
-        derive_arb_header_info, finalize_header, slot_over_bundle,
-    },
+    header::{BlockDerivation, ExecutionOutcome, SlotReader, finalize_block},
     internal_tx::{self, create_internal_tx},
     parse_l2::{ParsedL2Message, parse_incoming_transactions, parsed_tx_to_signed},
     types::MessageWithMetadata,
@@ -166,11 +163,6 @@ pub fn execute_block<R: PreimageResolver + Debug>(
     let bundle = take_block_bundle(&mut state, &finalise_deleted, &zombie_accounts)
         .expect("the bundle the block produced must finalize");
 
-    // The ArbOS header info, read off the post-execution state.
-    let arb_info = arb_header_info(&state.database, &bundle, message.message.header.poster);
-    let parent_extra = parent_header.extra_data.as_ref();
-    let send_root = block_send_root(arb_info.as_ref(), parent_extra);
-
     let hashed_state = HashedPostState::from_bundle_state::<KeccakKeyHasher>(bundle.state());
     let post_state_root = state_root(
         state.database.resolver(),
@@ -179,12 +171,15 @@ pub fn execute_block<R: PreimageResolver + Debug>(
     )
     .expect("the host must serve the trie nodes the new root needs");
 
-    let header = finalize_header(
+    let (header, send_root) = finalize_block(
         provisional,
-        arb_info.as_ref(),
-        parent_extra,
+        &parent_header.extra_data,
+        &bundle,
+        slot_reader(&state.database),
+        message.message.header.poster,
         &ExecutionOutcome::new(&transactions, &receipts, gas_used, post_state_root),
-    );
+    )
+    .expect("should finalize block");
 
     ExecutedBlock {
         header: SealedHeader::seal_slow(header),
@@ -193,18 +188,6 @@ pub fn execute_block<R: PreimageResolver + Debug>(
         bundle,
         send_root,
     }
-}
-
-/// Reads ArbOS's header info out of the post-execution state: the bundle first,
-/// then the preimage-backed parent state underneath.
-fn arb_header_info<R: PreimageResolver>(
-    db: &BlockStateDb<R>,
-    bundle: &BundleState,
-    coinbase: Address,
-) -> Option<ArbHeaderInfo> {
-    let reader = slot_over_bundle(bundle, slot_reader(db));
-
-    derive_arb_header_info(&reader, coinbase).expect("infallible reads")
 }
 
 #[cfg(test)]

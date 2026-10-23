@@ -451,3 +451,19 @@ pub fn finalize_header(
         ..provisional
     }
 }
+
+/// Seals the block: reads ArbOS's header info off the executed state, and uses it
+/// to finish `provisional` and name the send root.
+pub fn finalize_block<R: SlotReader>(
+    provisional: Header,
+    parent_extra_data: &[u8],
+    bundle: &BundleState,
+    reader: R,
+    coinbase: Address,
+    outcome: &ExecutionOutcome,
+) -> Result<(Header, B256), R::Error> {
+    let arb_info = derive_arb_header_info(&slot_over_bundle(bundle, reader), coinbase)?;
+    let send_root = block_send_root(arb_info.as_ref(), parent_extra_data);
+    let header = finalize_header(provisional, arb_info.as_ref(), parent_extra_data, outcome);
+    Ok((header, send_root))
+}
