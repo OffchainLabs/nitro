@@ -5,7 +5,7 @@ use std::sync::Arc;
 use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
 use alloy_primitives::{Address, U256};
 use alloy_sol_types::SolInterface;
-use arb_chainspec::arbos_version::{ARBOS_VERSION_4, ARBOS_VERSION_60};
+use arb_chainspec::arbos_version::{ARBOS_VERSION_4, ARBOS_VERSION_60, ARBOS_VERSION_61};
 use arb_context::ArbPrecompileCtx;
 use arb_storage::{ARBOS_STATE_ADDRESS, STORAGE_READ_GAS, STORAGE_WRITE_GAS};
 use arbos::l1_pricing::TX_DATA_NON_ZERO_GAS_EIP2028;
@@ -876,7 +876,7 @@ fn handle_multi_gas_pricing_constraints(
     ))
 }
 
-/// Returns `uint256[]` with the state base fee for every multi-gas resource
+/// Returns `uint256[]` with the base fee for every multi-gas resource
 /// kind. The per-kind fee reads are still charged so ArbOS 60 blocks replay
 /// identically.
 fn handle_multi_gas_base_fee(
@@ -885,17 +885,24 @@ fn handle_multi_gas_base_fee(
     ctx: &ArbPrecompileCtx,
 ) -> ArbPrecompileResult {
     let gas_limit = input.gas;
+    let block_basefee = U256::from(input.internals().block_env().basefee());
     load_arbos(input)?;
 
-    let body_sloads = MULTI_GAS_RESOURCE_KINDS + 1;
     let internals = input.internals_mut();
-    let base_fee = ctx
+    let arbos_state = ctx
         .block
         .arbos_state(internals)
-        .map_err(ArbPrecompileError::fatal)?
-        .l2_pricing_state
-        .base_fee_wei(internals)
         .map_err(ArbPrecompileError::fatal)?;
+    let reads_state_base_fee = arbos_state.arbos_version() < ARBOS_VERSION_61;
+    let base_fee = if reads_state_base_fee || block_basefee.is_zero() {
+        arbos_state
+            .l2_pricing_state
+            .base_fee_wei(internals)
+            .map_err(ArbPrecompileError::fatal)?
+    } else {
+        block_basefee
+    };
+    let body_sloads = MULTI_GAS_RESOURCE_KINDS + u64::from(reads_state_base_fee);
 
     let mut out = Vec::with_capacity(64 + MULTI_GAS_RESOURCE_KINDS as usize * 32);
     out.extend_from_slice(&U256::from(32u64).to_be_bytes::<32>());

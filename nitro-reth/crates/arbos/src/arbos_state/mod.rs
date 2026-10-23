@@ -559,6 +559,7 @@ impl<'a, D: Database, B: Burner> ArbosState<'a, D, B> {
                             .open_sub_storage(TRANSACTION_FILTERER_SUBSPACE),
                     )?;
                 }
+                61 => {}
                 _ => {
                     tracing::error!(version = next, "unsupported ArbOS version");
                     return Err(ArbosStateError::UnsupportedRunningVersion(next));

@@ -9,7 +9,9 @@
 mod common;
 
 use alloy_evm::precompiles::DynPrecompile;
-use arb_chainspec::arbos_version::{ARBOS_VERSION_30, ARBOS_VERSION_50, ARBOS_VERSION_60};
+use arb_chainspec::arbos_version::{
+    ARBOS_VERSION_30, ARBOS_VERSION_50, ARBOS_VERSION_60, ARBOS_VERSION_61,
+};
 use arb_precompiles::create_arbgasinfo_precompile;
 use common::{PrecompileTest, calldata};
 
@@ -226,4 +228,10 @@ fn get_multi_gas_pricing_constraints_v60_gas_pin() {
 fn get_multi_gas_base_fee_v60_gas_pin() {
     let run = fixture(ARBOS_VERSION_60).call(arbgasinfo, &calldata("getMultiGasBaseFee()", &[]));
     assert_eq!(run.gas_used(), 8833);
+}
+
+#[test]
+fn get_multi_gas_base_fee_v61_gas_pin() {
+    let run = fixture(ARBOS_VERSION_61).call(arbgasinfo, &calldata("getMultiGasBaseFee()", &[]));
+    assert_eq!(run.gas_used(), 8033);
 }
