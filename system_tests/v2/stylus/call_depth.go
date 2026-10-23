@@ -15,7 +15,7 @@ import (
 
 const stylusCallDepthLimit = 3
 
-var callDepthTests = []systest.Scenario{
+func init() {
 	systest.Test(testRunStylusCallDepthLimit,
 		systest.MinArbOS(params.ArbosVersion_Stylus),
 		systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) {
@@ -23,7 +23,7 @@ var callDepthTests = []systest.Scenario{
 			// Raised from the 5s default, which flaked the v1 program tests' eth_calls on CI.
 			c.Exec.RPC.RPCEVMTimeout = 30 * time.Second
 		}),
-	),
+	)
 }
 
 // testRunStylusCallDepthLimit asserts that --execution.stylus-target.max-stylus-call-depth

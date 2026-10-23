@@ -22,19 +22,19 @@ import (
 	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
-var estimationTests = []systest.Scenario{
-	systest.Test(testRunDeploy),
-	systest.Test(testRunEstimate),
-	systest.Test(testRunBlockDifficulty, systest.MatrixArbOS(params.ArbosVersion_10, params.MaxArbosVersionSupported)),
-	systest.Test(testRunBlobBasefeeReverts),
-	systest.Test(testRunDisableL1Charging),
-	systest.Test(testRunComponentEstimate),
-	rpcGasLimitTest("GasEstimationWithRPCGasLimit", params.TxGas, false),
-	rpcGasLimitTest("GasEstimationWithRPCGasLimitTooLow", params.TxGas-1, true),
+func init() {
+	systest.Test(testRunDeploy)
+	systest.Test(testRunEstimate)
+	systest.Test(testRunBlockDifficulty, systest.MatrixArbOS(params.ArbosVersion_10, params.MaxArbosVersionSupported))
+	systest.Test(testRunBlobBasefeeReverts)
+	systest.Test(testRunDisableL1Charging)
+	systest.Test(testRunComponentEstimate)
+	rpcGasLimitTest("GasEstimationWithRPCGasLimit", params.TxGas, false)
+	rpcGasLimitTest("GasEstimationWithRPCGasLimitTooLow", params.TxGas-1, true)
 }
 
-func rpcGasLimitTest(name string, gasCap uint64, wantErr bool) systest.Scenario {
-	return systest.Test(testEstimationWithRPCGasLimit(gasCap, wantErr), systest.Named(name),
+func rpcGasLimitTest(name string, gasCap uint64, wantErr bool) {
+	systest.Test(testEstimationWithRPCGasLimit(gasCap, wantErr), systest.Named(name),
 		systest.WithL1(), systest.WithFollower(systest.Config(func(cfg *systest.NodeConfig, _ *systest.Env) { cfg.Exec.RPC.RPCGasCap = gasCap })))
 }
 

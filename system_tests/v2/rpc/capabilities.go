@@ -22,13 +22,13 @@ var inMemoryWindow = systest.WithNodeConfig(func(c *systest.NodeConfig, _ *syste
 	c.Exec.Caching.PathdbMaxDiffLayers = inMemoryBlocks
 })
 
-var capabilitiesTests = []systest.Scenario{
-	systest.Test(testCapabilities(0, uint64(gethexec.DefaultCachingConfig.PathdbMaxDiffLayers)),
-		systest.Named("CapabilitiesPathArchive"), systest.WithStateScheme(systest.StateSchemePath), archiveNode),
+func init() {
+	systest.Test(testCapabilities(0, uint64(gethexec.DefaultCachingConfig.PathdbMaxDiffLayers)), // #nosec G115
+		systest.Named("CapabilitiesPathArchive"), systest.WithStateScheme(systest.StateSchemePath), archiveNode)
 	systest.Test(testCapabilities(0, 0),
-		systest.Named("CapabilitiesHashArchive"), systest.WithStateScheme(systest.StateSchemeHash), archiveNode),
+		systest.Named("CapabilitiesHashArchive"), systest.WithStateScheme(systest.StateSchemeHash), archiveNode)
 	systest.Test(testCapabilities(inMemoryBlocks, inMemoryBlocks),
-		systest.Named("CapabilitiesFullNode"), inMemoryWindow),
+		systest.Named("CapabilitiesFullNode"), inMemoryWindow)
 }
 
 type capabilityResource struct {

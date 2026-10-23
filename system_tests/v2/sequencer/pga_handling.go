@@ -23,14 +23,8 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-// pgaHandlingTests cover per-transaction error paths, block limits, and the switches that
+// The scenarios in this file cover per-transaction error paths, block limits, and the switches that
 // select the PGA or FIFO orderer.
-var pgaHandlingTests []systest.Scenario
-
-func appendHandlingTest(scenario systest.Scenario, name string, opts ...systest.TestOption) {
-	pgaHandlingTests = appendScenario(pgaHandlingTests, scenario, name, opts...)
-}
-
 func init() {
 	// The gather-time filters (oversized tx, fee cap below basefee) run before the orderer and
 	// reject with the same errors as under FIFO, while the rest of the burst is unaffected.
@@ -67,7 +61,7 @@ func init() {
 		requireBlockOrder(env, normals)
 		requirePaidTips(env, normals, env.L2.HeaderByNumber(block).BaseFee)
 	}
-	appendHandlingTest(scenario, name, withPGA, withSmallBlockDataBudget)
+	systest.Test(scenario, systest.Named(name), withPGA, withSmallBlockDataBudget)
 }
 
 func init() {
@@ -113,7 +107,7 @@ func init() {
 		requireBlockOrder(env, bids)
 		requirePaidTips(env, bids, env.L2.HeaderByNumber(block).BaseFee)
 	}
-	appendHandlingTest(scenario, name, withPGA)
+	systest.Test(scenario, systest.Named(name), withPGA)
 }
 
 const shortNonceFailureExpiry = 2 * time.Second
@@ -139,7 +133,7 @@ func init() {
 			"orphan tx was rejected before the cache expiry, so it never parked")
 		requireNoReceipt(env, orphan)
 	}
-	appendHandlingTest(scenario, name, withPGA, withShortNonceFailureExpiry)
+	systest.Test(scenario, systest.Named(name), withPGA, withShortNonceFailureExpiry)
 }
 
 func init() {
@@ -173,7 +167,7 @@ func init() {
 		env.Require(err, "TransactionCount")
 		env.Equal(uint(3), txCount, "funded block tx count")
 	}
-	appendHandlingTest(scenario, name, withPGA)
+	systest.Test(scenario, systest.Named(name), withPGA)
 }
 
 func init() {
@@ -232,7 +226,7 @@ func init() {
 		}
 		env.Zero(sequencer.QueuedTxCount(), "sequencer queue is not empty")
 	}
-	appendHandlingTest(scenario, name, withPGA, withSmallBlockDataBudget)
+	systest.Test(scenario, systest.Named(name), withPGA, withSmallBlockDataBudget)
 }
 
 func init() {
@@ -289,7 +283,7 @@ func init() {
 		setCollectTips(env, false)
 		fifoBurst("tips off again")
 	}
-	appendHandlingTest(scenario, name, withPGA)
+	systest.Test(scenario, systest.Named(name), withPGA)
 }
 
 func init() {
@@ -310,7 +304,7 @@ func init() {
 		requireBlockOrder(env, bids)
 		requirePaidTips(env, bids, env.L2.HeaderByNumber(block).BaseFee)
 	}
-	appendHandlingTest(scenario, name, withFIFO)
+	systest.Test(scenario, systest.Named(name), withFIFO)
 }
 
 func init() {
@@ -338,5 +332,5 @@ func init() {
 			requirePaidTip(env, bid.receipt, baseFee, 0)
 		}
 	}
-	appendHandlingTest(scenario, name, systest.WithArbOS(params.ArbosVersion_40), pgaExecConfig)
+	systest.Test(scenario, systest.Named(name), systest.WithArbOS(params.ArbosVersion_40), pgaExecConfig)
 }

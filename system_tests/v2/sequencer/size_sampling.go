@@ -26,8 +26,8 @@ var withSizeSampling = systest.WithNodeConfig(func(c *systest.NodeConfig, _ *sys
 	c.Exec.Sequencer.FIFO.SizeSamplingMinTxSize = sizeSamplingMinTxSize
 })
 
-var sizeSamplingTests = []systest.Scenario{
-	systest.Test(testRunFIFOSizeSamplingLetsSmallTxOvertakeBigOnes, withFIFO, withSizeSampling),
+func init() {
+	systest.Test(testRunFIFOSizeSamplingLetsSmallTxOvertakeBigOnes, withFIFO, withSizeSampling)
 }
 
 func testRunFIFOSizeSamplingLetsSmallTxOvertakeBigOnes(env *systest.Env) {

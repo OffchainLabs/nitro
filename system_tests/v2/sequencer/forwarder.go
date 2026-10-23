@@ -12,16 +12,16 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-var forwarderTests = []systest.Scenario{
+func init() {
 	systest.Test(testRunStaticForwarder, noBatchPoster, systest.WithRPCEndpoints(),
 		systest.WithL1(), systest.WithFollower(systest.Config(func(c *systest.NodeConfig, env *systest.Env) {
 			c.Exec.ForwardingTarget = env.L2.HTTPEndpoint()
-		}))),
+		})))
 	systest.Test(testRunSetForwardToWhilePaused, noBatchPoster, systest.WithRPCEndpoints(), systest.WithoutChainOwner(),
 		systest.WithL1(), systest.WithFollower(systest.Sequences(),
 			systest.Config(func(c *systest.NodeConfig, _ *systest.Env) {
 				c.Exec.Sequencer.MaxBlockSpeed = 100 * time.Millisecond
-			}))),
+			})))
 }
 
 var noBatchPoster = systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) { c.Node.BatchPoster.Enable = false })

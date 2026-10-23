@@ -27,6 +27,7 @@ use arb_stylus::{
 };
 use arbos::programs::types::UserOutcome;
 use common::MockJournal;
+use revm::primitives::eip170::MAX_CODE_SIZE;
 
 const SEED_INK: u64 = 1 << 40;
 const ARBOS_VERSION: u64 = 60;
@@ -114,6 +115,7 @@ fn run(wat: &str, slots: usize, limit: u32, journal: &mut MockJournal) -> UserOu
                 read_only: false,
                 arbos_version: ARBOS_VERSION,
                 storage_cache_limit: limit,
+                code_size_limit: MAX_CODE_SIZE,
             },
             std::ptr::null_mut(),
             std::ptr::null(),

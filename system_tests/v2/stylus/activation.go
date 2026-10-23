@@ -5,7 +5,6 @@ package stylus
 
 import (
 	"math/big"
-	"slices"
 
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
@@ -30,24 +29,22 @@ var (
 	localArch    = []string{string(rawdb.LocalTarget())}
 )
 
-var activationTests = slices.Concat(
-	validatedCells("ProgramKeccak", programKeccak(defaultArchs), withStylusFloor),
-	targetCells("ProgramKeccak", programKeccak, withStylusFloor),
-	validatedCells("ProgramActivateTwice", programActivateTwice(defaultArchs), withStylusFloor, withMinedReverts),
-	targetCells("ProgramActivateTwice", programActivateTwice, withStylusFloor, withMinedReverts),
-	validatedCells("StylusUpgrade", testRunStylusUpgrade, systest.WithArbOS(params.ArbosVersion_Stylus), withMinedReverts),
+func init() {
+	validatedCells("ProgramKeccak", programKeccak(defaultArchs), withStylusFloor)
+	targetCells("ProgramKeccak", programKeccak, withStylusFloor)
+	validatedCells("ProgramActivateTwice", programActivateTwice(defaultArchs), withStylusFloor, withMinedReverts)
+	targetCells("ProgramActivateTwice", programActivateTwice, withStylusFloor, withMinedReverts)
+	validatedCells("StylusUpgrade", testRunStylusUpgrade, systest.WithArbOS(params.ArbosVersion_Stylus), withMinedReverts)
 	validatedCells("ProgramActivateFails", testRunProgramActivateFails, withStylusFloor,
 		// The failure's reason is read by replaying the activation as an eth_call.
 		systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) { c.Exec.StylusTarget.AllowOffchainActivation = true }),
-	),
-	[]systest.Scenario{
-		// ArbWasm.MinInitGas reverts before ArbOS 32.
-		systest.Test(testRunStylusPrecompileMethodsSimple, systest.MinArbOS(params.ArbosVersion_StylusChargingFixes)),
-		systest.Test(testRunProgramActivationLogs, withStylusFloor),
-		// ArbWasmCache.CacheProgram requires ArbOS 31.
-		systest.Test(testRunProgramCacheManager, systest.MinArbOS(params.ArbosVersion_StylusFixes), withMinedReverts),
-	},
-)
+	)
+	// ArbWasm.MinInitGas reverts before ArbOS 32.
+	systest.Test(testRunStylusPrecompileMethodsSimple, systest.MinArbOS(params.ArbosVersion_StylusChargingFixes))
+	systest.Test(testRunProgramActivationLogs, withStylusFloor)
+	// ArbWasmCache.CacheProgram requires ArbOS 31.
+	systest.Test(testRunProgramCacheManager, systest.MinArbOS(params.ArbosVersion_StylusFixes), withMinedReverts)
+}
 
 var (
 	oneEth          = big.NewInt(params.Ether)
