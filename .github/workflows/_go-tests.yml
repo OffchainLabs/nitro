@@ -167,6 +167,7 @@ jobs:
 
       - name: Download the published consensus machine
         if: inputs.run-systest || inputs.run-systest-pebble || inputs.run-systest-race || inputs.run-systest-reth || inputs.run-flaky
+        continue-on-error: ${{ inputs.run-flaky }}
         timeout-minutes: 10
         run: make download-published-machine
 
