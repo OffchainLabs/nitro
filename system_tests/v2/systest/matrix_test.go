@@ -179,7 +179,7 @@ func TestExpandMatrix(t *testing.T) {
 		{
 			name: "params validator axis goes last on a validating test",
 			setup: func(b *builder) {
-				b.validation = true
+				b.sequencer.validates = true
 			},
 			sp:        scheduleParams{MatrixStates: []StateScheme{StateSchemeHash}, MatrixValidators: []ValidatorKind{ValidatorJIT, ValidatorArbitrator}},
 			wantNames: []string{"X/hash/jit", "X/hash/arbitrator"},
@@ -193,7 +193,7 @@ func TestExpandMatrix(t *testing.T) {
 		{
 			name: "validator pin suppresses params validator axis",
 			setup: func(b *builder) {
-				b.validation = true
+				b.sequencer.validates = true
 				WithValidatorKind(ValidatorArbitrator)(b)
 			},
 			sp:        scheduleParams{MatrixValidators: []ValidatorKind{ValidatorJIT, ValidatorArbitrator}},
@@ -202,7 +202,7 @@ func TestExpandMatrix(t *testing.T) {
 		{
 			name: "one declared validator dim",
 			setup: func(b *builder) {
-				b.validation = true
+				b.sequencer.validates = true
 				MatrixValidatorKind(ValidatorJIT, ValidatorArbitrator)(b)
 			},
 			sp:        scheduleParams{},
@@ -247,8 +247,8 @@ func TestOverridesPropagateThroughExpansion(t *testing.T) {
 	if len(out) != 1 {
 		t.Fatalf("expansion: got %d cells, want 1", len(out))
 	}
-	if got := len(out[0].overrides.Exec); got != 1 {
-		t.Fatalf("Exec overrides in expanded: got %d, want 1", got)
+	if got := len(out[0].overrides.NodeConfig); got != 1 {
+		t.Fatalf("NodeConfig hooks in expanded: got %d, want 1", got)
 	}
 }
 
