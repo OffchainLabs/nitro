@@ -8,7 +8,6 @@ import (
 	"math/big"
 	"time"
 
-	"github.com/ccoveille/go-safecast"
 	"github.com/pkg/errors"
 
 	"github.com/ethereum/go-ethereum"
@@ -110,7 +109,7 @@ func (a *AssertionChain) transact(
 	if config.waitForDesiredBlockNum && a.rpcHeadBlockNumber != rpc.LatestBlockNumber {
 		ctxWaitSafe, cancelWaitSafe := context.WithTimeout(ctx, time.Minute*20)
 		defer cancelWaitSafe()
-		receipt, err = a.waitForTxToBeSafe(ctxWaitSafe, backend, tx, receipt)
+		receipt, err = protocol.WaitForTxToBeSafe(ctxWaitSafe, backend, tx.Hash(), a.rpcHeadBlockNumber)
 		if err != nil {
 			return nil, err
 		}
@@ -129,64 +128,6 @@ func (a *AssertionChain) transact(
 		if _, err := backend.CallContract(ctx, callMsg, nil); err != nil {
 			return nil, errors.Wrap(err, "transaction errored")
 		}
-	}
-	return receipt, nil
-}
-
-// waitForTxToBeSafe waits for the transaction to be mined in a block that is safe.
-func (a *AssertionChain) waitForTxToBeSafe(
-	ctx context.Context,
-	backend protocol.ChainBackend,
-	tx *types.Transaction,
-	receipt *types.Receipt,
-) (*types.Receipt, error) {
-	for {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		latestSafeHeader, err := backend.HeaderByNumber(ctx, big.NewInt(int64(a.rpcHeadBlockNumber)))
-		if err != nil {
-			return nil, err
-		}
-		if !latestSafeHeader.Number.IsUint64() {
-			return nil, errors.New("block number is not uint64")
-		}
-		latestSafeHeaderNumber := latestSafeHeader.Number.Uint64()
-		txSafe := latestSafeHeaderNumber >= receipt.BlockNumber.Uint64()
-
-		// If the tx is not yet safe, we can simply wait.
-		if !txSafe {
-			var blocksLeftForTxToBeSafe int64
-			if receipt.BlockNumber.Uint64() > latestSafeHeaderNumber {
-				// Wait for safe head to catch up to the receipt block
-				blocksLeftForTxToBeSafe, err = safecast.ToInt64(receipt.BlockNumber.Uint64() - latestSafeHeaderNumber)
-				if err != nil {
-					return nil, errors.Wrap(err, "could not convert blocks left for tx to be safe to int64")
-				}
-			} else {
-				blocksLeftForTxToBeSafe = 0
-			}
-			timeToWait := a.averageTimeForBlockCreation * time.Duration(blocksLeftForTxToBeSafe)
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-time.After(timeToWait):
-			}
-		} else {
-			break
-		}
-	}
-
-	// This is to handle the case where the transaction is mined in a block, but then the block is reorged.
-	// In this case, we want to wait for the transaction to be mined again.
-	receiptLatest, err := bind.WaitMined(ctx, backend, tx)
-	if err != nil {
-		return nil, err
-	}
-	// If the receipt block number is different from the latest receipt block number, we wait for the transaction
-	// to be in the safe block again.
-	if receiptLatest.BlockNumber.Cmp(receipt.BlockNumber) != 0 {
-		return a.waitForTxToBeSafe(ctx, backend, tx, receiptLatest)
 	}
 	return receipt, nil
 }
