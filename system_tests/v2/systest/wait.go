@@ -33,11 +33,6 @@ var defaultBackoff = backoff{
 // treated as permanent and returned immediately. done=false + err=nil means
 // "not ready yet; keep polling".
 func (b backoff) until(ctx context.Context, fn func() (done bool, err error)) error {
-	return b.untilNotified(ctx, nil, fn)
-}
-
-// untilNotified is until, with signal as an extra wake-up that resets the backoff.
-func (b backoff) untilNotified(ctx context.Context, signal <-chan struct{}, fn func() (done bool, err error)) error {
 	delay := b.initial
 	for {
 		done, err := fn()
@@ -50,9 +45,6 @@ func (b backoff) untilNotified(ctx context.Context, signal <-chan struct{}, fn f
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-signal:
-			delay = b.initial
-			continue
 		case <-time.After(delay): //nolint:forbidigo // backoff for conditions with no signal
 		}
 		delay = time.Duration(float64(delay) * b.factor)
@@ -65,12 +57,7 @@ func (b backoff) untilNotified(ctx context.Context, signal <-chan struct{}, fn f
 // waitFor polls fn until true or ctx cancels. desc names the condition for
 // the failure message.
 func waitFor(ctx context.Context, desc string, fn func() bool) error {
-	return waitForNotified(ctx, desc, nil, fn)
-}
-
-// waitForNotified is waitFor, woken early by signal.
-func waitForNotified(ctx context.Context, desc string, signal <-chan struct{}, fn func() bool) error {
-	err := defaultBackoff.untilNotified(ctx, signal, func() (bool, error) {
+	err := defaultBackoff.until(ctx, func() (bool, error) {
 		return fn(), nil
 	})
 	if err != nil {
@@ -99,10 +86,14 @@ type waitSpec struct {
 // triggers an immediate re-check. The backoff ticks on its own timer, so steady
 // signals can't hold off a drive.
 func (e *Env) await(w waitSpec) error {
+	return e.awaitWith(defaultBackoff, w)
+}
+
+func (e *Env) awaitWith(b backoff, w waitSpec) error {
 	start := time.Now()
 	signal, stop := mergeSignals(w.signals...)
 	defer stop()
-	delay := defaultBackoff.initial
+	delay := b.initial
 	timer := time.NewTimer(delay) //nolint:forbidigo // backoff for conditions with no signal
 	defer timer.Stop()
 	var last, lastAtTick string
@@ -134,9 +125,9 @@ func (e *Env) await(w waitSpec) error {
 		progressed := !ticked || last != lastAtTick
 		lastAtTick, ticked = last, true
 		if progressed {
-			delay = defaultBackoff.initial
+			delay = b.initial
 		} else {
-			delay = min(time.Duration(float64(delay)*defaultBackoff.factor), defaultBackoff.max)
+			delay = min(time.Duration(float64(delay)*b.factor), b.max)
 			if w.drive != nil {
 				if err := w.drive(e.Ctx); err != nil && e.Ctx.Err() == nil {
 					return e.waitFailed(w, last, start, fmt.Errorf("advance the parent chain: %w", err), false)
@@ -373,11 +364,13 @@ func (h *L2Handle) waitForFilteredTxState(desc string, accept func(hashes []comm
 	// rather than being missed.
 	changed, unsubscribe := h.ExecNode.SubscribeWaitingForFilteredTx(nil)
 	defer unsubscribe()
-	var lastHashes []common.Hash
-	var lastWaiting bool
-	err := waitForNotified(h.e.Ctx, h.name+" delayed sequencer to "+desc, changed, func() bool {
-		lastHashes, lastWaiting = h.ExecNode.WaitingForFilteredTx(nil)
-		return accept(lastHashes, lastWaiting)
-	})
-	h.e.Require(err, "last halted %v on %v", lastWaiting, lastHashes)
+	h.e.Require(h.e.await(waitSpec{
+		node:    h.name,
+		desc:    "delayed sequencer to " + desc,
+		signals: []<-chan struct{}{changed},
+		check: func() (bool, string, error) {
+			hashes, waiting := h.ExecNode.WaitingForFilteredTx(nil)
+			return accept(hashes, waiting), fmt.Sprintf("halted %v on %v", waiting, hashes), nil
+		},
+	}))
 }
