@@ -18,6 +18,7 @@ mel = []
 [dependencies]
 alloy-consensus = { workspace = true, features = ["k256"] }
 alloy-evm = { workspace = true }
+alloy-genesis = { workspace = true }
 alloy-primitives = { workspace = true }
 arb-chain-state = { workspace = true }
 arb-chainspec = { workspace = true }
@@ -32,6 +33,8 @@ reth-chainspec = { workspace = true }
 reth-evm = { workspace = true }
 revm = { workspace = true }
 nitro-arbutil = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
 wat = { workspace = true }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
