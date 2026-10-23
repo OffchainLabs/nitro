@@ -779,8 +779,9 @@ contracts/test/prover/proofs/%.json: $(arbitrator_cases)/%.wasm $(prover_bin)
 	cargo test --release
 	@touch $@
 
+# Stale packages must not survive a regenerate.
 .make/solgen: $(DEP_PREDICATE) solgen/gen.go .make/solidity $(ORDER_ONLY_PREDICATE) .make
-	mkdir -p solgen/go/
+	rm -rf solgen/go/
 	go run solgen/gen.go
 	@touch $@
 
