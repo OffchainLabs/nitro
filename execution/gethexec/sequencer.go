@@ -51,7 +51,6 @@ import (
 )
 
 var (
-	sequencerBacklogGauge                   = metrics.NewRegisteredGauge("arb/sequencer/backlog", nil)
 	sequencerQueueGauge                     = metrics.NewRegisteredGauge("arb/sequencer/queue/length", nil)
 	sequencerQueueHistogram                 = metrics.NewRegisteredHistogram("arb/sequencer/queue/histogram", nil, metrics.NewBoundedHistogramSample())
 	sequencerQueueThrottledCounter          = metrics.NewRegisteredCounter("arb/sequencer/queue/throttled", nil)
@@ -844,9 +843,6 @@ func (s *Sequencer) publishTransactionToQueue(queueCtx context.Context, tx *type
 			return errors.New("currently not accepting transactions due to expected surplus being below threshold")
 		}
 	}
-
-	sequencerBacklogGauge.Inc(1)
-	defer sequencerBacklogGauge.Dec(1)
 
 	if len(s.senderWhitelist) > 0 {
 		signer := types.LatestSigner(s.execEngine.bc.Config())
