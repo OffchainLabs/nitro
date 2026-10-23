@@ -45,21 +45,7 @@ func testRunRedisBatchPosterParallelWithRedisLock(env *systest.Env) {
 }
 
 func batchPosterParallel(env *systest.Env, redis *systest.Redis, useRedisLock bool) {
-	srv := externalSigner.Get(env)
-	env.L2.Info.GenerateAccount("User2")
-	authorizeBatchPoster(env, srv.Address, big.NewInt(1e18))
-
-	var txs []*types.Transaction
-	for range 100 {
-		tx := env.L2.Info.PrepareTx("Owner", "User2", env.L2.Info.TransferGas, common.Big1, nil)
-		txs = append(txs, tx)
-	}
-	env.L2.SendAll(txs)
-
-	firstTxData, err := txs[0].MarshalBinary()
-	env.Require(err)
-	cfg := externalSignerConfig(env, arbnode.TestBatchPosterConfig, srv)
-	cfg.MaxCalldataBatchSize = len(firstTxData) * 2
+	txs, cfg := sequenceTransfersForPosting(env, big.NewInt(1e18))
 	cfg.RedisLock.Enable = useRedisLock
 	parallelBatchPosters := 1
 	if redis != nil {
@@ -72,6 +58,32 @@ func batchPosterParallel(env *systest.Env, redis *systest.Redis, useRedisLock bo
 		env.Cleanup(poster.StopAndWait)
 	}
 
+	requireFollowerReadTransfers(env, txs)
+}
+
+// sequenceTransfersForPosting sequences 100 transfers to User2 and returns a config that posts them
+// through the external signer, authorized and funded here, about two per batch.
+func sequenceTransfersForPosting(env *systest.Env, signerFunds *big.Int) ([]*types.Transaction, arbnode.BatchPosterConfig) {
+	srv := externalSigner.Get(env)
+	env.L2.Info.GenerateAccount("User2")
+	authorizeBatchPoster(env, srv.Address, signerFunds)
+
+	var txs []*types.Transaction
+	for range 100 {
+		tx := env.L2.Info.PrepareTx("Owner", "User2", env.L2.Info.TransferGas, common.Big1, nil)
+		txs = append(txs, tx)
+	}
+	env.L2.SendAll(txs)
+
+	firstTxData, err := txs[0].MarshalBinary()
+	env.Require(err)
+	cfg := externalSignerConfig(env, arbnode.TestBatchPosterConfig, srv)
+	cfg.MaxCalldataBatchSize = len(firstTxData) * 2
+	return txs, cfg
+}
+
+// requireFollowerReadTransfers waits for the follower to read the last of txs, then checks User2 was paid.
+func requireFollowerReadTransfers(env *systest.Env, txs []*types.Transaction) {
 	lastTxHash := txs[len(txs)-1].Hash()
 	follower := env.Follower()
 	env.WaitForL1State("follower to read the batch holding the last tx", func() bool {
