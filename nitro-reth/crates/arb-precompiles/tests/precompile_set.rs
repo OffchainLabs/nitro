@@ -49,7 +49,10 @@ fn registered(arbos_version: u64) -> BTreeSet<Address> {
         &mut map,
         Arc::new(ArbPrecompileCtx::with_block(Arc::new(block))),
     );
-    <PrecompilesMap as PrecompileProvider<EthEvmContext<EmptyDB>>>::warm_addresses(&map).collect()
+    <PrecompilesMap as PrecompileProvider<EthEvmContext<EmptyDB>>>::warm_addresses(&map)
+        .iter()
+        .copied()
+        .collect()
 }
 
 fn nitro_precompiles(arbos_version: u64) -> BTreeSet<Address> {
