@@ -14,7 +14,7 @@ use alloy_evm::{
     Evm, FromRecoveredTx, FromTxWithEncoded, RecoveredTx,
     block::{
         BlockExecutionError, BlockExecutionResult, BlockExecutor, CommitChanges, ExecutableTx,
-        GasOutput, OnStateHook, TxResult,
+        GasOutput, TxResult,
     },
 };
 
@@ -34,7 +34,6 @@ trait ErasedBlockExecutor<E: Evm, T, Receipt, Res> {
     ) -> Result<Option<GasOutput>, BlockExecutionError>;
     fn commit_transaction(&mut self, output: Res) -> GasOutput;
     fn finish(self: Box<Self>) -> Result<(E, BlockExecutionResult<Receipt>), BlockExecutionError>;
-    fn set_state_hook(&mut self, hook: Option<Box<dyn OnStateHook>>);
     fn evm_mut(&mut self) -> &mut E;
     fn evm(&self) -> &E;
     fn receipts(&self) -> &[Receipt];
@@ -70,10 +69,6 @@ impl<X: BlockExecutor> ErasedBlockExecutor<X::Evm, X::Transaction, X::Receipt, X
         self: Box<Self>,
     ) -> Result<(X::Evm, BlockExecutionResult<X::Receipt>), BlockExecutionError> {
         BlockExecutor::finish(*self)
-    }
-
-    fn set_state_hook(&mut self, hook: Option<Box<dyn OnStateHook>>) {
-        BlockExecutor::set_state_hook(self, hook)
     }
 
     fn evm_mut(&mut self) -> &mut X::Evm {
@@ -151,10 +146,6 @@ where
         self,
     ) -> Result<(Self::Evm, BlockExecutionResult<Self::Receipt>), BlockExecutionError> {
         self.0.finish()
-    }
-
-    fn set_state_hook(&mut self, hook: Option<Box<dyn OnStateHook>>) {
-        self.0.set_state_hook(hook)
     }
 
     fn evm_mut(&mut self) -> &mut Self::Evm {
