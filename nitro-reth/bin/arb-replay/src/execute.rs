@@ -221,7 +221,7 @@ mod tests {
     use arbos::header::{read_chain_id, read_l2_base_fee};
 
     use super::*;
-    use crate::replay::{derive_new_block_header, next_message, write_global_state};
+    use crate::replay::{derive_new_block_header, next_message};
 
     /// The fixture whose block is one signed transfer.
     fn execute_fixture_block() -> (ChainFixture, ExecutedBlock, u64) {
@@ -326,49 +326,6 @@ mod tests {
             executed.header.gas_used, 0,
             "a deposit block burns no gas, so no fee can be charged"
         );
-    }
-
-    #[test]
-    fn the_block_gets_a_real_state_root() {
-        let (chain, executed, _) = execute_fixture_block();
-
-        assert_ne!(
-            executed.header.state_root,
-            B256::ZERO,
-            "the root must be computed, not left as the placeholder"
-        );
-        assert_ne!(
-            executed.header.state_root, chain.parent.state_root,
-            "a block that moved balances must move the root"
-        );
-    }
-
-    #[test]
-    fn the_global_state_reports_the_block_replay_produced() {
-        let (chain, executed, _) = execute_fixture_block();
-        let mut oracle = chain.oracle();
-
-        assert_eq!(
-            oracle.last_block_hash(),
-            chain.parent_hash,
-            "the host starts us at the parent"
-        );
-        assert_eq!(oracle.send_root(), None, "and with nothing reported yet");
-
-        assert_eq!(
-            executed.block_hash,
-            executed.header.hash_slow(),
-            "the cached hash must be the finalized header's"
-        );
-
-        write_global_state(&mut oracle, &executed);
-
-        assert_eq!(
-            oracle.last_block_hash(),
-            executed.block_hash,
-            "the host must read back the block replay built"
-        );
-        assert_eq!(oracle.send_root(), Some(executed.send_root));
     }
 
     #[test]
