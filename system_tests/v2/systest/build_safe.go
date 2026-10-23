@@ -33,7 +33,7 @@ func deployFastConfirmSafe(
 	if err != nil {
 		t.Fatalf("DeploySafeL2: %v", err)
 	}
-	if _, err := ensureTxSucceededWithin(ctx, parentClient, tx, DefaultSetupTxTimeout); err != nil {
+	if _, err := ensureTxSucceeded(ctx, parentClient, tx); err != nil {
 		t.Fatalf("Safe singleton deploy tx: %v", err)
 	}
 
@@ -41,7 +41,7 @@ func deployFastConfirmSafe(
 	if err != nil {
 		t.Fatalf("DeploySafeProxy: %v", err)
 	}
-	if _, err := ensureTxSucceededWithin(ctx, parentClient, tx, DefaultSetupTxTimeout); err != nil {
+	if _, err := ensureTxSucceeded(ctx, parentClient, tx); err != nil {
 		t.Fatalf("Safe proxy deploy tx: %v", err)
 	}
 
@@ -54,7 +54,7 @@ func deployFastConfirmSafe(
 	if err != nil {
 		t.Fatalf("Safe Setup: %v", err)
 	}
-	if _, err := ensureTxSucceededWithin(ctx, parentClient, tx, DefaultSetupTxTimeout); err != nil {
+	if _, err := ensureTxSucceeded(ctx, parentClient, tx); err != nil {
 		t.Fatalf("Safe setup tx: %v", err)
 	}
 	return proxy
