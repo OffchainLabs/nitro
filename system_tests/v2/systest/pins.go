@@ -23,7 +23,7 @@ func sequencerPins(spec Spec, ns nodeSpec) []pin {
 		field: "Exec.Sequencer.Enable", role: "env.L2, which always sequences",
 		fix: "Use a follower for a node that doesn't sequence.",
 		get: func(c *NodeConfig) any { return c.Exec.Sequencer.Enable },
-	}, stakerPin(false)}
+	}, stakerPin(ns.stakes)}
 	pins = append(pins, validationPins(spec, spec.Validate)...)
 	pins = append(pins, addressFilterPins(ns)...)
 	if spec.FollowerExec != "" {
@@ -65,20 +65,20 @@ func followerPins(spec Spec, fp followerParams) []pin {
 		field: "Node.BatchPoster.Enable", role: "a follower",
 		fix: "Only env.L2 posts batches, because a follower signs with the same parent-chain key.",
 		get: func(c *NodeConfig) any { return c.Node.BatchPoster.Enable },
-	}, stakerPin(fp.stakes)}
+	}, stakerPin(fp.spec.stakes)}
 	pins = append(pins, addressFilterPins(fp.spec)...)
 	return append(pins, validationPins(spec, fp.spec.validates)...)
 }
 
 func stakerPin(stakes bool) pin {
 	p := pin{
-		field: "Node.Staker.Enable", role: "a node that doesn't stake",
-		fix: "Register the test with WithStakingValidation() for a staking follower.",
+		field: "Node.Staker.Enable", role: "a node without Stakes()",
+		fix: "Give the node Stakes() to run a staker.",
 		get: func(c *NodeConfig) any { return c.Node.Staker.Enable },
 	}
 	if stakes {
-		p.role = "WithStakingValidation()"
-		p.fix = "Register the test without WithStakingValidation() for a follower that doesn't stake."
+		p.role = "Stakes()"
+		p.fix = "Remove Stakes() from the node for one that doesn't stake."
 	}
 	return p
 }
@@ -96,13 +96,13 @@ func validationPins(spec Spec, validates bool) []pin {
 	enable.fix = "Remove Validates() from the node, or set only the BlockValidator fields the hook means to change."
 	pins := []pin{enable, {
 		field: "Exec.RecordingDatabase.Mode", role: "the test's block recorder",
-		fix: "Pick the block recorder with WithChainTipBlockRecorder().",
+		fix: "The harness picks the block recorder from the state scheme, chain-tip on path and legacy on hash.",
 		get: func(c *NodeConfig) any { return c.Exec.RecordingDatabase.Mode },
 	}}
 	if !spec.ChainTipRecorder {
 		pins = append(pins, pin{
 			field: "Exec.Caching.StateScheme", role: "the legacy block recorder",
-			fix: "Pass WithChainTipBlockRecorder() to validate on another state scheme.",
+			fix: "Pick the state scheme with WithStateScheme() to validate on the chain-tip recorder.",
 			get: func(c *NodeConfig) any { return c.Exec.Caching.StateScheme },
 		})
 	}

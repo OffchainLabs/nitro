@@ -50,7 +50,7 @@ func registerFlags(fs *flag.FlagSet) cliFlags {
 
 		followerExec: fs.String("systest.follower-exec", "", "path to an arb-reth binary. Eligible tests run their follower's execution on arb-reth, with per-block parity checks. "+
 			"A test with a parent chain and no follower gains such a follower and weighs 3 instead of 2. Tests run without it when they are L2-only, change the genesis (including an ArbOS version the test sets, or an ArbOS matrix from the test or a flag; -systest.arbos applies to the follower as well), "+
-			"use WithStakingValidation, declare more than one follower or a follower with options, or opt out with WithoutExternalFollower. The runner logs the reason. "+
+			"declare more than one follower or a follower with options, or opt out with WithoutExternalFollower. The runner logs the reason. "+
 			"Pass -systest.arbos=60, the newest ArbOS version arb-reth supports; the suite's default version is ahead of it and arb-reth fails to start there"),
 
 		flaky: fs.Bool("systest.flaky", false, "run only quarantined tests (name contains Flaky), which are skipped otherwise"),
@@ -196,33 +196,24 @@ func printDryRun(items []scheduledTest) {
 }
 
 // nodesColumn lists the nodes a run builds, declared or implied, such as
-// "l1 seq(validates) follower(validates,stakes) l3".
+// "l1 seq(validates) follower(stakes) l3".
 func nodesColumn(it scheduledTest) string {
 	var nodes []string
 	if it.Spec.parentChain {
 		nodes = append(nodes, "l1")
 	}
-	var seqRoles []string
-	if it.Spec.Validate {
-		seqRoles = append(seqRoles, "validates")
-	}
-	nodes = append(nodes, "seq"+roleSuffix(seqRoles))
-	for _, fp := range followersFor(it.Spec, it.overrides.Followers) {
+	nodes = append(nodes, "seq"+roleSuffix(validationRoles(it.overrides.Sequencer)))
+	for _, fp := range followersFor(it.overrides) {
 		var roles []string
-		if fp.external {
+		if it.Spec.FollowerExec != "" {
 			roles = append(roles, "external")
 		} else {
-			if fp.spec.validates {
-				roles = append(roles, "validates")
-			}
+			roles = validationRoles(fp.spec)
 			if fp.spec.sequences {
 				roles = append(roles, "sequences")
 			}
 			if fp.spec.execClientOnly {
 				roles = append(roles, "exec-client-only")
-			}
-			if fp.stakes {
-				roles = append(roles, "stakes")
 			}
 		}
 		nodes = append(nodes, "follower"+roleSuffix(roles))
@@ -234,6 +225,18 @@ func nodesColumn(it scheduledTest) string {
 		}
 	}
 	return strings.Join(nodes, " ")
+}
+
+// validationRoles prints a staking node as stakes alone, because Stakes implies
+// Validates.
+func validationRoles(s nodeSpec) []string {
+	switch {
+	case s.stakes:
+		return []string{"stakes"}
+	case s.validates:
+		return []string{"validates"}
+	}
+	return nil
 }
 
 func roleSuffix(roles []string) string {
