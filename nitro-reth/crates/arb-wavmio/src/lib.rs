@@ -17,12 +17,11 @@ mod host;
 pub use host::HostOracle;
 pub use nitro_arbutil::PreimageType;
 
-/// How a run halts the machine, as `wavmio.haltAndSetStatus` takes it.
+/// How a run halts the machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u32)]
 pub enum HaltStatus {
-    Finished = 0,
-    Yielded = 1,
+    Finished,
+    Yielded,
 }
 
 /// What the arbitrator serves for a parent-chain input the host never set.

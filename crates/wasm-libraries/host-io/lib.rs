@@ -117,17 +117,16 @@ pub unsafe extern "C" fn wavmio__getMelConfigAddress(out_ptr: GuestPtr) {
     StaticMem.write_slice(out_ptr, &our_buf[..32]);
 }
 
-/// 0 is FINISHED, 1 is YIELDED; any other value traps so it can never read as a success.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn wavmio__haltAndSetStatus(status: u32) -> ! {
-    unsafe {
-        match status {
-            0 => wavm_halt_and_set_finished(),
-            1 => wavm_halt_and_set_yielded(),
-            _ => {}
-        }
-    }
-    unreachable!("invalid halt status {status}")
+pub unsafe extern "C" fn wavmio__haltAndSetFinished() -> ! {
+    unsafe { wavm_halt_and_set_finished() }
+    unreachable!("the machine halted")
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wavmio__haltAndSetYielded() -> ! {
+    unsafe { wavm_halt_and_set_yielded() }
+    unreachable!("the machine halted")
 }
 
 /// Reads an inbox message

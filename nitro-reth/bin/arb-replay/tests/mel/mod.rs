@@ -220,7 +220,7 @@ impl MelRun {
             "{err}: {:?}",
             self.stdout
         );
-        assert_eq!(self.wavmio.halts, vec![status as u32], "exactly one halt");
+        assert_eq!(self.wavmio.halts, vec![status], "exactly one halt");
     }
 
     fn assert_finished(&self) {

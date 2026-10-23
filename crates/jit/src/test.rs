@@ -1350,17 +1350,17 @@ fn jit_serves_the_parent_chain_inputs() -> Result<()> {
 }
 
 #[test]
-fn imports_halt_and_set_status_exits_only_for_finished() -> Result<()> {
+fn imports_halt_and_set_finished_exits_and_halt_and_set_yielded_is_refused() -> Result<()> {
     use wasmer::FunctionEnv;
 
     use crate::machine::Escape;
 
-    for status in [0u32, 1, 2] {
+    for import in ["haltAndSetFinished", "haltAndSetYielded"] {
         let wat = format!(
             r#"(module
-                (import "wavmio" "haltAndSetStatus" (func $halt (param i32)))
+                (import "wavmio" "{import}" (func $halt))
                 (memory (export "memory") 1)
-                (func (export "_start") (call $halt (i32.const {status})) unreachable))"#
+                (func (export "_start") (call $halt) unreachable))"#
         );
         let wasm = wasmer::wat2wasm(wat.as_bytes())?.to_vec();
 
@@ -1375,11 +1375,12 @@ fn imports_halt_and_set_status_exits_only_for_finished() -> Result<()> {
             .get_function("_start")?
             .call(&mut store, &[])
             .expect_err("a halt must not return to the guest");
-        match (status, Escape::from(err)) {
-            (0, Escape::Exit(0)) => {}
-            (1, Escape::HostIO(msg)) => assert!(msg.contains("cannot report a YIELDED"), "{msg}"),
-            (2, Escape::HostIO(msg)) => assert!(msg.contains("invalid halt status 2"), "{msg}"),
-            (status, escape) => bail!("status {status} ended with {escape}"),
+        match (import, Escape::from(err)) {
+            ("haltAndSetFinished", Escape::Exit(0)) => {}
+            ("haltAndSetYielded", Escape::HostIO(msg)) => {
+                assert!(msg.contains("cannot report a YIELDED"), "{msg}")
+            }
+            (import, escape) => bail!("{import} ended with {escape}"),
         }
     }
     Ok(())

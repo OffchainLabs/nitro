@@ -3769,22 +3769,20 @@ mod global_state_tests {
     // Needs the built libraries (`make build-wasm-libs`).
     #[cfg(feature = "native")]
     #[test]
-    fn host_io_halt_and_set_status_maps_only_finished_and_yielded() -> Result<()> {
+    fn host_io_halt_and_set_finished_and_yielded_set_the_status() -> Result<()> {
         let names = ["soft-float", "wasi_stub", "host_io"];
         let libs = names
             .iter()
             .map(|name| std::fs::read(format!("../../target/machines/latest/{name}.wasm")))
             .collect::<std::io::Result<Vec<_>>>()?;
-        for (status, expected) in [
-            (0, MachineStatus::Finished),
-            (1, MachineStatus::Yielded),
-            (2, MachineStatus::Errored),
-            (u32::MAX, MachineStatus::Errored),
+        for (import, expected) in [
+            ("haltAndSetFinished", MachineStatus::Finished),
+            ("haltAndSetYielded", MachineStatus::Yielded),
         ] {
             let wat = format!(
                 r#"(module
-                    (import "wavmio" "haltAndSetStatus" (func $halt (param i32)))
-                    (func $entry (call $halt (i32.const {status})))
+                    (import "wavmio" "{import}" (func $halt))
+                    (func $entry (call $halt))
                     (start $entry))"#
             );
             let wasm = wasmer::wat2wasm(wat.as_bytes())?;
@@ -3810,7 +3808,7 @@ mod global_state_tests {
             while !mach.is_halted() {
                 mach.step_n(1 << 20)?;
             }
-            assert_eq!(mach.get_status(), expected, "status {status}");
+            assert_eq!(mach.get_status(), expected, "{import}");
         }
         Ok(())
     }

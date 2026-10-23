@@ -35,7 +35,7 @@ use arb_test_utils::{
     ChainFixture,
     chain::{PARENT_DELAYED_MESSAGES_READ, PARENT_L1_BLOCK, PARENT_TIMESTAMP},
 };
-use arb_wavmio::{PreimageType, QUERY_SIZE, WavmioOracle};
+use arb_wavmio::{HaltStatus, PreimageType, QUERY_SIZE, WavmioOracle};
 use arbos_types::BATCH_POSTER_ADDRESS;
 use caller_env::{
     ExecEnv, GuestPtr, MemAccess,
@@ -513,7 +513,7 @@ struct WavmioState {
     hook_fires: u32,
     hook_fired_first: bool,
     parent_chain_reads: u32,
-    halts: Vec<u32>,
+    halts: Vec<HaltStatus>,
 }
 
 /// The chain every classic run is served, built once for the whole binary.
@@ -602,6 +602,12 @@ fn serve_preimage(
     let kind = PreimageType::try_from(ty as u8).expect("guest asked for an unknown preimage type");
     let served = data.oracle.resolve_typed_preimage(kind, hash.into());
     write_chunk(&mut mem, &served, offset, out_ptr)
+}
+
+/// Halts like the machine: the guest never runs again.
+fn halt(mut ctx: FunctionEnvMut<RunnerEnv>, status: HaltStatus) -> Result<(), RuntimeError> {
+    ctx.data_mut().wavmio.halts.push(status);
+    Err(RuntimeError::new(format!("halted with status {status:?}")))
 }
 
 /// Only the MEL build links this import.
@@ -724,11 +730,9 @@ fn build_imports(store: &mut Store, func_env: &FunctionEnv<RunnerEnv>) -> Import
             "getTargetParentChainBlockHash" => func!(serve_target_parent_chain_block_hash),
             "getMelConfigAddress" => func!(serve_mel_config_address),
             "resolveTypedPreimage" => func!(serve_preimage),
-            // Only the MEL build links this import.
-            "haltAndSetStatus" => func!(|mut ctx: FunctionEnvMut<RunnerEnv>, status: u32| {
-                ctx.data_mut().wavmio.halts.push(status);
-                Err::<(), _>(RuntimeError::new(format!("halted with status {status}")))
-            }),
+            // Only the MEL build links these imports.
+            "haltAndSetFinished" => func!(|ctx: FunctionEnvMut<RunnerEnv>| halt(ctx, HaltStatus::Finished)),
+            "haltAndSetYielded" => func!(|ctx: FunctionEnvMut<RunnerEnv>| halt(ctx, HaltStatus::Yielded)),
         },
     };
     let mut wasi_ns = wasi::exports(store, func_env);

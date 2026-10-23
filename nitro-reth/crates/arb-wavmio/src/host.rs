@@ -37,7 +37,10 @@ impl HostOracle {
     }
 
     pub fn halt(self, status: HaltStatus) -> ! {
-        unsafe { haltAndSetStatus(status as u32) }
+        match status {
+            HaltStatus::Finished => unsafe { haltAndSetFinished() },
+            HaltStatus::Yielded => unsafe { haltAndSetYielded() },
+        }
         unreachable!("the host never returns from a halt")
     }
 }
@@ -128,7 +131,8 @@ unsafe extern "C" {
     fn readDelayedInboxMessage(seq_num: u64, offset: u32, out_ptr: *mut u8) -> u32;
     fn resolveTypedPreimage(ty: u32, hash_ptr: *const u8, offset: u32, out_ptr: *mut u8) -> u32;
     fn validateCertificate(ty: u32, hash_ptr: *const u8) -> u32;
-    fn haltAndSetStatus(status: u32);
+    fn haltAndSetFinished();
+    fn haltAndSetYielded();
 }
 
 #[allow(non_snake_case)]
