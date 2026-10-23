@@ -5,6 +5,7 @@ pub mod assertion_end;
 pub mod execute;
 // TEMPORARY (NIT-5968): delete once the real MEL driver lands.
 pub mod exit_early;
+pub mod mel_driver;
 pub mod programs;
 pub mod replay;
 pub mod wavm_inbox;

@@ -27,45 +27,13 @@ fn main() {
     // TEMPORARY (NIT-5968): remove once the real MEL driver takes over the `mel` build.
     if cfg!(all(feature = "mel", target_family = "wasm")) {
         #[cfg(all(feature = "mel", target_family = "wasm"))]
-        {
-            // Same host imports as the full build.
-            arb_crypto::install();
-            let mut oracle = HostOracle::ready();
-            let (target_parent_chain_block_hash, config) = read_mel_inputs(oracle);
-            let resolver = OracleResolver::new(oracle);
-            let status = arb_replay::exit_early::run(
-                &mut oracle,
-                resolver,
-                target_parent_chain_block_hash,
-                config,
-            );
-            // A MEL run always ends with an explicit status, never by returning.
-            oracle.halt(status);
-        }
+        arb_replay::mel_driver::run();
     }
     stylus_activation();
     #[cfg(target_family = "wasm")]
     stylus_program_lifecycle();
     #[cfg(target_family = "wasm")]
     replay_block();
-}
-
-/// Reads the two parent-chain inputs MEL extraction runs up to, and echoes them
-/// so the harness can assert both ends of each call.
-///
-/// An input the host never set (all ones, or zero) traps rather than being used.
-/// A config word with non-zero high 12 bytes traps too: it is not an address
-/// the host could have padded, so truncating it would hide a host bug.
-#[cfg(all(feature = "mel", target_family = "wasm"))]
-fn read_mel_inputs(
-    oracle: impl WavmioOracle,
-) -> (alloy_primitives::B256, alloy_primitives::Address) {
-    let target_parent_chain_block_hash = oracle.target_parent_chain_block_hash();
-    let mel_config_address = oracle.mel_config_address();
-    println!(
-        "arb-replay mel inputs: ok (target parent-chain block hash {target_parent_chain_block_hash}, mel config {mel_config_address})"
-    );
-    (target_parent_chain_block_hash, mel_config_address)
 }
 
 /// Activates the fixture program and echoes the result, so the harness can assert
