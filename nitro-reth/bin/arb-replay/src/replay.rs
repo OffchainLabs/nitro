@@ -2,7 +2,6 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 use alloy_consensus::Header;
-use alloy_primitives::B256;
 use arb_inbox::{DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE, DaReaderRegistry, mux::InboxMultiplexer};
 use arb_wavmio::WavmioOracle;
 use arbos::header::{
@@ -51,15 +50,13 @@ pub fn derive_new_block_header(
 ///
 /// The inbox position is not written here — the multiplexer already advanced it
 /// while popping the message, which is where Go advances it too.
-pub fn write_global_state<O: WavmioOracle>(oracle: &mut O, executed: &ExecutedBlock) -> B256 {
+pub fn write_global_state<O: WavmioOracle>(oracle: &mut O, executed: &ExecutedBlock) {
     assert_ne!(
         extract_arbos_version_from_mix_hash(executed.header.mix_hash),
         0,
         "the finalized header carries no ArbOS version, so its send root cannot be trusted"
     );
 
-    let block_hash = executed.header.hash_slow();
-    oracle.set_last_block_hash(block_hash);
+    oracle.set_last_block_hash(executed.block_hash);
     oracle.set_send_root(executed.send_root);
-    block_hash
 }

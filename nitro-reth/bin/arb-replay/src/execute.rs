@@ -39,6 +39,7 @@ use revm::database::{BundleState, State, StateBuilder};
 /// What executing the block produced, header and state root included.
 pub struct ExecutedBlock {
     pub header: Header,
+    pub block_hash: B256,
     pub transactions: Vec<ArbTransactionSigned>,
     pub receipts: Vec<ArbReceipt>,
     pub bundle: BundleState,
@@ -191,6 +192,7 @@ pub fn execute_block<R: PreimageResolver + Debug>(
     );
 
     ExecutedBlock {
+        block_hash: header.hash_slow(),
         header,
         transactions,
         receipts,
@@ -275,11 +277,17 @@ mod tests {
         );
         assert_eq!(oracle.send_root(), None, "and with nothing reported yet");
 
+        assert_eq!(
+            executed.block_hash,
+            executed.header.hash_slow(),
+            "the cached hash must be the finalized header's"
+        );
+
         write_global_state(&mut oracle, &executed);
 
         assert_eq!(
             oracle.last_block_hash(),
-            executed.header.hash_slow(),
+            executed.block_hash,
             "the host must read back the block replay built"
         );
         assert_eq!(oracle.send_root(), Some(executed.send_root));

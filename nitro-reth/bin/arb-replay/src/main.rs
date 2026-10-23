@@ -180,9 +180,9 @@ fn replay_block() {
 
     // 4. Report it. The host reads these two registers back; everything above exists to produce
     //    them.
-    let block_hash = write_global_state(&mut wavmio_oracle, &executed);
+    write_global_state(&mut wavmio_oracle, &executed);
     println!(
-        "arb-replay global state: ok (block hash {block_hash}, send root {})",
-        executed.send_root,
+        "arb-replay global state: ok (block hash {}, send root {})",
+        executed.block_hash, executed.send_root,
     );
 }
