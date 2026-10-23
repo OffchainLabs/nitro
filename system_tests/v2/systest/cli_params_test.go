@@ -84,9 +84,10 @@ func TestNodesColumn(t *testing.T) {
 		{"implied parent chain", []TestOption{WithL1HTTP()}, scheduleParams{}, "l1 seq"},
 		{"validating nodes", []TestOption{WithSequencer(Validates()), WithFollower(Validates())}, scheduleParams{}, "l1 seq(validates) follower(validates)"},
 		{"follower roles", []TestOption{WithL1(), WithFollower(Sequences()), WithFollower(ExecutionClientOnly())}, scheduleParams{}, "l1 seq follower(sequences) follower(exec-client-only)"},
-		{"staking", []TestOption{WithStakingValidation()}, scheduleParams{}, "l1 seq follower(stakes)"},
-		{"the Safe's second staker", []TestOption{WithStakingValidation(), WithSafeFastConfirmation()}, scheduleParams{}, "l1 seq follower(stakes) follower(stakes)"},
+		{"staking", []TestOption{WithStakingValidation()}, scheduleParams{}, "l1 seq follower(validates,stakes)"},
+		{"the Safe's second staker", []TestOption{WithStakingValidation(), WithSafeFastConfirmation()}, scheduleParams{}, "l1 seq follower(validates,stakes) follower(validates,stakes)"},
 		{"external follower", []TestOption{WithL1()}, scheduleParams{FollowerExec: "arb-reth"}, "l1 seq follower(external)"},
+		{"L3", []TestOption{WithL1(), WithL3(), WithL3Follower()}, scheduleParams{}, "l1 seq l3 l3-follower"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

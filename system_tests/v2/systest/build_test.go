@@ -143,37 +143,26 @@ func TestFatalWatcherSilentAfterAbandon(t *testing.T) {
 	}
 }
 
-func TestConfigureNodeRunsStepsInOrder(t *testing.T) {
-	var order []string
+func TestApplyHooksRunsSharedHooksFirst(t *testing.T) {
 	e := newEnv(t, context.Background(), Spec{Name: "Hooked"})
-	ov := overrides{NodeConfig: []func(*NodeConfig, *Env){func(c *NodeConfig, got *Env) {
-		order = append(order, "WithNodeConfig")
-		if c.Exec.Sequencer.Enable {
-			t.Error("a WithNodeConfig hook ran before the node's roles")
-		}
+	c := newNodeConfig(t, Spec{}, arbnode.ConfigDefaultL1NonSequencerTest(), nil)
+	shared := []func(*NodeConfig, *Env){func(c *NodeConfig, got *Env) {
 		if got.Spec.Name != "Hooked" {
 			t.Error("a WithNodeConfig hook got another Env")
 		}
 		c.Exec.RPC.RPCGasCap = 1
-	}}}
-	ns := nodeSpec{config: []func(*NodeConfig, *Env){func(c *NodeConfig, _ *Env) {
-		order = append(order, "Config")
+	}}
+	own := []func(*NodeConfig, *Env){func(c *NodeConfig, _ *Env) {
 		if c.Exec.RPC.RPCGasCap != 1 {
 			t.Error("a node's Config hook ran before the WithNodeConfig hooks")
 		}
 		c.Exec.RPC.RPCGasCap = 2
-	}}}
-	configureNode(t, e, Spec{}, ov, ns, arbnode.ConfigDefaultL1NonSequencerTest(), nil, func(c *NodeConfig) {
-		order = append(order, "roles")
-		c.Exec.Sequencer.Enable = false
-	}, func(c *NodeConfig) {
-		order = append(order, "afterHooks")
-		if c.Exec.RPC.RPCGasCap != 2 {
-			t.Error("afterHooks ran before the node's Config hooks")
-		}
-	})
-	if want := []string{"roles", "WithNodeConfig", "Config", "afterHooks"}; !slices.Equal(order, want) {
-		t.Fatalf("order %v, want %v", order, want)
+	}}
+	if err := applyHooks(c, e, "node", nil, shared, own); err != nil {
+		t.Fatal(err)
+	}
+	if c.Exec.RPC.RPCGasCap != 2 {
+		t.Fatalf("RPCGasCap = %d, want the node's own hook to win", c.Exec.RPC.RPCGasCap)
 	}
 }
 

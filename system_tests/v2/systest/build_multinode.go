@@ -100,34 +100,29 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 	if fp.spec.sequences {
 		baseNodeConfig = arbnode.ConfigDefaultL1Test()
 	}
-	cfg := configureNode(t, env, spec, overrides, fp.spec, baseNodeConfig, rollup, func(c *NodeConfig) {
-		if fp.spec.sequences {
-			// The sequencer's batch poster already signs with the same L1 key.
-			c.Node.BatchPoster.Enable = false
-		} else {
-			// ForwardingTarget "null" makes sends to a non-sequencing follower fail loudly instead of
-			// silently forking the chain.
-			c.Exec.Sequencer.Enable = false
-		}
-		if fp.spec.validates {
-			mustEnableValidation(t, spec.validator.Unwrap(), c, spec.ChainTipRecorder, "follower validation requires wasm machines")
-		}
-		if fp.stakes {
-			c.Node.Staker.Enable = true
-			c.Node.Staker.Strategy = fp.strategy
-			tuneBoldStakerForSimulatedL1(c.Node, spec.FastConfirm != FastConfirmOff, fp.name)
-		}
-	}, func(c *NodeConfig) {
-		if c.Exec.Sequencer.Enable && !fp.spec.sequences {
-			t.Fatalf("systest: a config hook enabled sequencing on follower %s, which forks the chain; declare it with Sequences instead", fp.name)
-		}
-		if fp.spec.validates {
-			mustCheckValidation(t, c, spec.ChainTipRecorder)
-		}
-		if fp.spec.sequences && overrides.coordinator != nil {
-			overrides.coordinator.join(env, c.Node, fp.name)
-		}
-	})
+	cfg := newNodeConfig(t, spec, baseNodeConfig, rollup)
+	if fp.spec.sequences {
+		// The sequencer's batch poster already signs with the same L1 key.
+		cfg.Node.BatchPoster.Enable = false
+	} else {
+		// ForwardingTarget "null" makes sends to a non-sequencing follower fail loudly instead of
+		// silently forking the chain.
+		cfg.Exec.Sequencer.Enable = false
+	}
+	if fp.spec.validates {
+		mustEnableValidation(t, spec.validator.Unwrap(), cfg, spec.ChainTipRecorder, "follower validation requires wasm machines")
+	}
+	if fp.stakes {
+		cfg.Node.Staker.Enable = true
+		cfg.Node.Staker.Strategy = fp.strategy
+		tuneBoldStakerForSimulatedL1(cfg.Node, spec.FastConfirm != FastConfirmOff, fp.name)
+	}
+	if err := applyHooks(cfg, env, fp.name, followerPins(spec, fp), overrides.NodeConfig, fp.spec.config); err != nil {
+		t.Fatal(err)
+	}
+	if fp.spec.sequences && overrides.coordinator != nil {
+		overrides.coordinator.join(env, cfg.Node, fp.name)
+	}
 	var validatorTxOpts *bind.TransactOpts
 	if fp.stakes {
 		opts := parentInfo.GetDefaultTransactOpts(fp.validatorAccount, ctx)
@@ -197,14 +192,16 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 	}
 
 	chainConfig := chainConfigFor(spec, overrides)
-	cfg := configureNode(t, env, spec, overrides, nodeSpec{}, arbnode.ConfigDefaultL1NonSequencerTest(), env.L1.rollup, func(*NodeConfig) {}, func(c *NodeConfig) {
-		applyRPCFlag(c.Exec, c.Node, c.Stack)
-		c.Node.ExecutionRPCClient.URL = reth.httpURL
-		// The sequencer's feed carries its block hash per message; the follower's
-		// consensus verifies each digest against it and fatals on mismatch.
-		c.Node.Feed.Input = broadcastclient.DefaultTestConfig
-		c.Node.Feed.Input.URL = []string{env.L2.FeedURL()}
-	})
+	cfg := newNodeConfig(t, spec, arbnode.ConfigDefaultL1NonSequencerTest(), env.L1.rollup)
+	if err := applyHooks(cfg, env, "follower", nil, overrides.NodeConfig, nil); err != nil {
+		t.Fatal(err)
+	}
+	applyRPCFlag(cfg.Exec, cfg.Node, cfg.Stack)
+	cfg.Node.ExecutionRPCClient.URL = reth.httpURL
+	// The sequencer's feed carries its block hash per message; the follower's
+	// consensus verifies each digest against it and fatals on mismatch.
+	cfg.Node.Feed.Input = broadcastclient.DefaultTestConfig
+	cfg.Node.Feed.Input.URL = []string{env.L2.FeedURL()}
 	nodeConfig, stackCfg := cfg.Node, cfg.Stack
 
 	stack, err := node.New(stackCfg)

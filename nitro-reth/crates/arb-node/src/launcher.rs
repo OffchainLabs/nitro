@@ -22,6 +22,7 @@ use arb_primitives::ArbPrimitives;
 use eyre::eyre;
 use futures::{FutureExt, StreamExt, stream::FusedStream, stream_select};
 use reth_chainspec::{EthChainSpec, EthereumHardforks};
+use reth_db::{Database, database_metrics::DatabaseMetrics};
 use reth_engine_tree::{
     chain::{ChainEvent, FromOrchestrator},
     engine::{EngineApiKind, EngineApiRequest, EngineRequestHandler},
@@ -35,14 +36,16 @@ use reth_node_api::{
     BuiltPayload, ConsensusEngineHandle, FullNodeTypes, NodeTypes, NodeTypesWithDBAdapter,
 };
 use reth_node_builder::{
-    AddOns, AddOnsContext, FullNode, LaunchContext, LaunchNode, NodeAdapter,
+    AddOns, AddOnsContext, FullNode, LaunchContext, LaunchNode, Node, NodeAdapter,
     NodeBuilderWithComponents, NodeComponents, NodeComponentsBuilder, NodeHandle, NodeTypesAdapter,
+    RethFullAdapter,
     common::{Attached, LaunchContextWith, WithConfigs},
     hooks::NodeHooks,
     rpc::{EngineShutdown, EngineValidatorAddOn, EngineValidatorBuilder, RethRpcAddOns, RpcHandle},
     setup::build_networked_pipeline,
 };
 use reth_node_core::{
+    args::PruneConfigKind,
     dirs::{ChainPath, DataDirPath},
     exit::NodeExitFuture,
     primitives::Head,
@@ -62,7 +65,7 @@ use tokio_stream::wrappers::UnboundedReceiverStream;
 use crate::{
     engine::{TreeSender, build_arb_engine_orchestrator},
     persistence::{PersistenceService, shutdown_persistence_worker},
-    state_root::install_parallel_state_root,
+    state_root::{StateRootComputers, StateRootStrategy},
 };
 
 static TREE_SENDER: OnceLock<TreeSender<ArbEngineTypes, ArbPrimitives>> = OnceLock::new();
@@ -135,16 +138,18 @@ impl ArbEngineLauncher {
 
     /// Launch the node — mirrors EngineNodeLauncher::launch_node exactly,
     /// except uses build_arb_engine_orchestrator to capture the tree sender.
-    async fn launch_node<T, CB, AO>(
+    async fn launch_node<N, DB, T, CB, AO>(
         self,
         target: NodeBuilderWithComponents<T, CB, AO>,
     ) -> eyre::Result<NodeHandle<NodeAdapter<T, CB::Components>, AO>>
     where
+        N: Node<RethFullAdapter<DB, N>>
+            + NodeTypesForProvider<Payload = ArbEngineTypes, Primitives = ArbPrimitives>,
+        DB: Database + DatabaseMetrics + Clone + Unpin + 'static,
         T: FullNodeTypes<
-                Types: NodeTypesForProvider<Payload = ArbEngineTypes, Primitives = ArbPrimitives>,
-                Provider = BlockchainProvider<
-                    NodeTypesWithDBAdapter<<T as FullNodeTypes>::Types, <T as FullNodeTypes>::DB>,
-                >,
+                Types = N,
+                Provider = BlockchainProvider<NodeTypesWithDBAdapter<N, DB>>,
+                DB = DB,
             >,
         CB: NodeComponentsBuilder<T>,
         AO: RethRpcAddOns<NodeAdapter<T, CB::Components>>
@@ -173,6 +178,7 @@ impl ArbEngineLauncher {
         } = hooks;
 
         let changeset_cache = ChangesetCache::new();
+        let disabled_stages = N::disabled_stages();
 
         let ctx = ctx
             .with_configured_globals(engine_tree_config.reserved_cpu_cores())
@@ -183,6 +189,7 @@ impl ArbEngineLauncher {
             .with_provider_factory::<_, <CB::Components as NodeComponents<T>>::Evm>(
                 changeset_cache.clone(),
                 rocksdb_provider,
+                disabled_stages,
             )
             .await?
             .inspect(|_| {
@@ -200,7 +207,10 @@ impl ArbEngineLauncher {
                 >| {
                     info!(target: "reth::cli", "\n{}", this.chain_spec().display_hardforks());
                     let settings = this.provider_factory().cached_storage_settings();
-                    info!(target: "reth::cli", ?settings, "Loaded storage settings");
+                    let pruning_mode =
+                        PruneConfigKind::from_config(&this.prune_config(), this.chain_spec().as_ref())
+                            .as_str();
+                    info!(target: "reth::cli", ?settings, ?pruning_mode, "Loaded storage settings");
                 },
             )
             .with_metrics_task()
@@ -243,6 +253,7 @@ impl ArbEngineLauncher {
                 .clone()
                 .unwrap_or_else(ExExManagerHandle::empty),
             ctx.era_import_source(),
+            disabled_stages,
         )?;
 
         pipeline.move_to_static_files()?;
@@ -289,12 +300,9 @@ impl ArbEngineLauncher {
                 ctx.blockchain_db().clone(),
                 ctx.components().evm_config().clone(),
                 || async {
+                    let reorg_cache = ChangesetCache::new();
                     validator_builder
-                        .build_tree_validator(
-                            &add_ons_ctx,
-                            engine_tree_config.clone(),
-                            changeset_cache.clone(),
-                        )
+                        .build_tree_validator(&add_ons_ctx, engine_tree_config.clone(), reorg_cache)
                         .await
                 },
                 node_config.debug.reorg_frequency,
@@ -309,9 +317,18 @@ impl ArbEngineLauncher {
             EngineApiKind::Ethereum
         };
 
-        PersistenceService::new(ctx.provider_factory().clone()).spawn()?;
-
-        install_parallel_state_root(ctx.provider_factory().clone(), ctx.task_executor().clone())?;
+        PersistenceService::new(
+            ctx.provider_factory().clone(),
+            changeset_cache.clone(),
+            StateRootStrategy::from_config(&engine_tree_config) == StateRootStrategy::Streaming,
+        )
+        .spawn()?;
+        StateRootComputers::install(
+            ctx.provider_factory().clone(),
+            ctx.task_executor().clone(),
+            ctx.components().evm_config().clone(),
+            &engine_tree_config,
+        )?;
 
         let (mut orchestrator, arb_tree_sender) = build_arb_engine_orchestrator(
             engine_kind,
@@ -370,7 +387,7 @@ impl ArbEngineLauncher {
 
         let (engine_shutdown, shutdown_rx) = EngineShutdown::new();
 
-        let initial_target = ctx.initial_backfill_target()?;
+        let initial_target = ctx.initial_backfill_target(disabled_stages)?;
         let mut built_payloads = ctx
             .components()
             .payload_builder_handle()
@@ -451,7 +468,7 @@ impl ArbEngineLauncher {
                     payload = built_payloads.select_next_some(), if !built_payloads.is_terminated() => {
                         if let Some(executed_block) = payload.executed_block() {
                             debug!(target: "reth::cli", block=?executed_block.recovered_block.num_hash(), "inserting built payload");
-                            orchestrator.handler_mut().handler_mut().on_event(EngineApiRequest::InsertExecutedBlock(executed_block.into_executed_payload()).into());
+                            orchestrator.handler_mut().handler_mut().on_event(EngineApiRequest::InsertExecutedBlock(executed_block).into());
                         }
                     }
                     shutdown_req = &mut shutdown_rx => {
@@ -519,13 +536,15 @@ impl ArbEngineLauncher {
     }
 }
 
-impl<T, CB, AO> LaunchNode<NodeBuilderWithComponents<T, CB, AO>> for ArbEngineLauncher
+impl<N, DB, T, CB, AO> LaunchNode<NodeBuilderWithComponents<T, CB, AO>> for ArbEngineLauncher
 where
+    N: Node<RethFullAdapter<DB, N>>
+        + NodeTypesForProvider<Payload = ArbEngineTypes, Primitives = ArbPrimitives>,
+    DB: Database + DatabaseMetrics + Clone + Unpin + 'static,
     T: FullNodeTypes<
-            Types: NodeTypesForProvider<Payload = ArbEngineTypes, Primitives = ArbPrimitives>,
-            Provider = BlockchainProvider<
-                NodeTypesWithDBAdapter<<T as FullNodeTypes>::Types, <T as FullNodeTypes>::DB>,
-            >,
+            Types = N,
+            DB = DB,
+            Provider = BlockchainProvider<NodeTypesWithDBAdapter<N, DB>>,
         >,
     CB: NodeComponentsBuilder<T> + 'static,
     AO: RethRpcAddOns<NodeAdapter<T, CB::Components>>

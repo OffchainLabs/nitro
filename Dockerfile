@@ -32,15 +32,15 @@ ENV PATH="/root/.foundry/bin:${PATH}"
 COPY versions.env /versions/
 COPY scripts/read-version.sh /versions/scripts/
 RUN FOUNDRY_VERSION=$(/versions/scripts/read-version.sh FOUNDRY_VERSION) && \
-    FOUNDRYUP_VERSION=$(/versions/scripts/read-version.sh FOUNDRYUP_VERSION) && \
     arch=$(dpkg --print-architecture) && \
-    foundryup_sha256=$(/versions/scripts/read-version.sh "FOUNDRYUP_SHA256_$(echo "$arch" | tr a-z A-Z)") && \
+    foundry_sha256=$(/versions/scripts/read-version.sh "FOUNDRY_SHA256_$(echo "$arch" | tr a-z A-Z)") && \
+    tarball=foundry_v${FOUNDRY_VERSION}_linux_${arch}.tar.gz && \
+    curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "/tmp/$tarball" \
+      "https://github.com/foundry-rs/foundry/releases/download/v${FOUNDRY_VERSION}/$tarball" && \
+    echo "${foundry_sha256}  /tmp/$tarball" | sha256sum -c - && \
     mkdir -p /root/.foundry/bin && \
-    curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o /root/.foundry/bin/foundryup \
-      "https://github.com/foundry-rs/foundryup/releases/download/${FOUNDRYUP_VERSION}/foundryup_linux_${arch}" && \
-    echo "${foundryup_sha256}  /root/.foundry/bin/foundryup" | sha256sum -c - && \
-    chmod +x /root/.foundry/bin/foundryup && \
-    foundryup -i "$FOUNDRY_VERSION"
+    tar -xzf "/tmp/$tarball" -C /root/.foundry/bin && \
+    rm "/tmp/$tarball"
 WORKDIR /workspace
 COPY contracts-legacy/package.json contracts-legacy/yarn.lock contracts-legacy/
 RUN cd contracts-legacy && yarn install
