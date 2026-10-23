@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/ethereum/go-ethereum/accounts/abi/abigen"
@@ -36,6 +37,16 @@ type moduleInfo struct {
 	contractNames []string
 	abis          []string
 	bytecodes     []string
+}
+
+// moduleSet is keyed by package directory under solgen/go.
+type moduleSet map[string]*moduleInfo
+
+func (m moduleSet) get(dir string) *moduleInfo {
+	if m[dir] == nil {
+		m[dir] = &moduleInfo{}
+	}
+	return m[dir]
 }
 
 func (m *moduleInfo) addArtifact(artifact HardHatArtifact) {
@@ -68,211 +79,33 @@ func main() {
 	}
 	root := filepath.Dir(filename)
 	parent := filepath.Dir(root)
-	filePaths, err := filepath.Glob(filepath.Join(parent, "contracts", "build", "contracts", "src", "*", "*.sol", "*.json"))
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	filePathsInternal, err := filepath.Glob(filepath.Join(parent, "contracts-legacy", "build", "contracts", "src", "*", "*.sol", "*.json"))
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	filePathsSafeSmartAccount, err := filepath.Glob(filepath.Join(parent, "safe-smart-account", "build", "artifacts", "contracts", "*", "*.sol", "*.json"))
-	if err != nil {
-		log.Fatal(err)
-	}
-	filePathsSafeSmartAccountOuter, err := filepath.Glob(filepath.Join(parent, "safe-smart-account", "build", "artifacts", "contracts", "*.sol", "*.json"))
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	filePaths = append(filePaths, filePathsInternal...)
-	filePaths = append(filePaths, filePathsSafeSmartAccount...)
-	filePaths = append(filePaths, filePathsSafeSmartAccountOuter...)
-
-	modules := make(map[string]*moduleInfo)
-
-	for _, path := range filePaths {
-		if strings.Contains(path, ".dbg.json") {
-			continue
+	hardHatPaths := slices.Concat(
+		glob(filepath.Join(parent, "contracts", "build", "contracts", "src", "*", "*.sol", "*.json")),
+		glob(filepath.Join(parent, "contracts-legacy", "build", "contracts", "src", "*", "*.sol", "*.json")),
+		glob(filepath.Join(parent, "safe-smart-account", "build", "artifacts", "contracts", "*", "*.sol", "*.json")),
+		glob(filepath.Join(parent, "safe-smart-account", "build", "artifacts", "contracts", "*.sol", "*.json")),
+	)
+	modules := moduleSet{}
+	for _, path := range hardHatPaths {
+		if !skipArtifact(path) {
+			modules.get(artifactModule(path)).addArtifact(readHardHatArtifact(path))
 		}
-
-		if strings.Contains(path, "precompiles") {
-			continue
-		}
-
-		dir, file := filepath.Split(path)
-		dir, _ = filepath.Split(dir[:len(dir)-1])
-		_, module := filepath.Split(dir[:len(dir)-1])
-		module = strings.ReplaceAll(module, "-", "_")
-
-		if strings.Contains(path, "contracts-legacy") {
-			module += "_legacy_"
-		}
-
-		module += "gen"
-
-		name := file[:len(file)-5]
-
-		data, err := os.ReadFile(path)
-		if err != nil {
-			log.Fatal("could not read", path, "for contract", name, err)
-		}
-
-		artifact := HardHatArtifact{}
-		if err := json.Unmarshal(data, &artifact); err != nil {
-			log.Fatal("failed to parse contract", name, err)
-		}
-		modInfo := modules[module]
-		if modInfo == nil {
-			modInfo = &moduleInfo{}
-			modules[module] = modInfo
-		}
-		modInfo.addArtifact(artifact)
 	}
 
-	yulFilePaths, err := filepath.Glob(filepath.Join(parent, "contracts", "out", "*", "*.yul", "*.json"))
-	if err != nil {
-		log.Fatal(err)
-	}
-	yulFilePathsGasDimensions, err := filepath.Glob(filepath.Join(parent, "contracts-local", "out", "gas-dimensions-yul", "*.yul", "*.json"))
-	if err != nil {
-		log.Fatal(err)
-	}
-	yulFilePaths = append(yulFilePaths, yulFilePathsGasDimensions...)
-	yulModInfo := modules["yulgen"]
-	if yulModInfo == nil {
-		yulModInfo = &moduleInfo{}
-		modules["yulgen"] = yulModInfo
-	}
-	for _, path := range yulFilePaths {
-		_, file := filepath.Split(path)
-		name := file[:len(file)-5]
+	yul := modules.get("yulgen")
+	addFoundryArtifacts(yul, filepath.Join(parent, "contracts", "out", "*", "*.yul", "*.json"))
+	addFoundryArtifacts(yul, filepath.Join(parent, "contracts-local", "out", "gas-dimensions-yul", "*.yul", "*.json"))
+	addFoundryArtifacts(modules.get("gas_dimensionsgen"), filepath.Join(parent, "contracts-local", "out", "gas-dimensions", "*.sol", "*.json"))
+	addFoundryArtifacts(modules.get("localgen"), filepath.Join(parent, "contracts-local", "out", "src", "*.sol", "*.json"))
+	addFoundryArtifacts(modules.get("precompilesgen"), filepath.Join(parent, "contracts-local", "out", "precompiles", "*.sol", "*.json"))
 
-		data, err := os.ReadFile(path)
-		if err != nil {
-			log.Fatal("could not read", path, "for contract", name, err)
-		}
-
-		artifact := FoundryArtifact{}
-		if err := json.Unmarshal(data, &artifact); err != nil {
-			log.Fatal("failed to parse contract", name, err)
-		}
-		yulModInfo.addArtifact(HardHatArtifact{
-			ContractName: name,
-			Abi:          artifact.Abi,
-			Bytecode:     artifact.Bytecode.Object,
-		})
-	}
-
-	gasDimensionsFilePaths, err := filepath.Glob(filepath.Join(parent, "contracts-local", "out", "gas-dimensions", "*.sol", "*.json"))
-	if err != nil {
-		log.Fatal(err)
-	}
-	gasDimensionsModInfo := modules["gas_dimensionsgen"]
-	if gasDimensionsModInfo == nil {
-		gasDimensionsModInfo = &moduleInfo{}
-		modules["gas_dimensionsgen"] = gasDimensionsModInfo
-	}
-	for _, path := range gasDimensionsFilePaths {
-		_, file := filepath.Split(path)
-		name := file[:len(file)-5]
-
-		data, err := os.ReadFile(path)
-		if err != nil {
-			log.Fatal("could not read", path, "for contract", name, err)
-		}
-		artifact := FoundryArtifact{}
-		if err := json.Unmarshal(data, &artifact); err != nil {
-			log.Fatal("failed to parse contract", name, err)
-		}
-		gasDimensionsModInfo.addArtifact(HardHatArtifact{
-			ContractName: name,
-			Abi:          artifact.Abi,
-			Bytecode:     artifact.Bytecode.Object,
-		})
-	}
-
-	localFilePaths, err := filepath.Glob(filepath.Join(parent, "contracts-local", "out", "src", "*.sol", "*.json"))
-	if err != nil {
-		log.Fatal(err)
-	}
-	localModInfo := modules["localgen"]
-	if localModInfo == nil {
-		localModInfo = &moduleInfo{}
-		modules["localgen"] = localModInfo
-	}
-	for _, path := range localFilePaths {
-		_, file := filepath.Split(path)
-		name := file[:len(file)-5]
-
-		data, err := os.ReadFile(path)
-		if err != nil {
-			log.Fatal("could not read", path, "for contract", name, err)
-		}
-		artifact := FoundryArtifact{}
-		if err := json.Unmarshal(data, &artifact); err != nil {
-			log.Fatal("failed to parse contract", name, err)
-		}
-		localModInfo.addArtifact(HardHatArtifact{
-			ContractName: name,
-			Abi:          artifact.Abi,
-			Bytecode:     artifact.Bytecode.Object,
-		})
-	}
-
-	precompilesFilePaths, err := filepath.Glob(filepath.Join(parent, "contracts-local", "out", "precompiles", "*.sol", "*.json"))
-	if err != nil {
-		log.Fatal(err)
-	}
-	precompilesModInfo := modules["precompilesgen"]
-	if precompilesModInfo == nil {
-		precompilesModInfo = &moduleInfo{}
-		modules["precompilesgen"] = precompilesModInfo
-	}
-	for _, path := range precompilesFilePaths {
-		_, file := filepath.Split(path)
-		name := file[:len(file)-5]
-
-		data, err := os.ReadFile(path)
-		if err != nil {
-			log.Fatal("could not read", path, "for contract", name, err)
-		}
-		artifact := FoundryArtifact{}
-		if err := json.Unmarshal(data, &artifact); err != nil {
-			log.Fatal("failed to parse contract", name, err)
-		}
-		precompilesModInfo.addArtifact(HardHatArtifact{
-			ContractName: name,
-			Abi:          artifact.Abi,
-			Bytecode:     artifact.Bytecode.Object,
-		})
-	}
-
-	// add upgrade executor module which is not compiled locally, but imported from 'nitro-contracts' dependencies
+	// The upgrade executor is not compiled locally but imported from the nitro-contracts dependencies
 	upgExecutorPath := filepath.Join(parent, "contracts", "node_modules", "@offchainlabs", "upgrade-executor", "build", "contracts", "src", "UpgradeExecutor.sol", "UpgradeExecutor.json")
-	_, err = os.Stat(upgExecutorPath)
-	if !os.IsNotExist(err) {
-		data, err := os.ReadFile(upgExecutorPath)
-		if err != nil {
-			// log.Fatal(string(output))
-			log.Fatal("could not read", upgExecutorPath, "for contract", "UpgradeExecutor", err)
-		}
-		artifact := HardHatArtifact{}
-		if err := json.Unmarshal(data, &artifact); err != nil {
-			log.Fatal("failed to parse contract", "UpgradeExecutor", err)
-		}
-		modInfo := modules["upgrade_executorgen"]
-		if modInfo == nil {
-			modInfo = &moduleInfo{}
-			modules["upgrade_executorgen"] = modInfo
-		}
-		modInfo.addArtifact(artifact)
+	if _, err := os.Stat(upgExecutorPath); !os.IsNotExist(err) {
+		modules.get("upgrade_executorgen").addArtifact(readHardHatArtifact(upgExecutorPath))
 	}
 
 	for module, info := range modules {
-
 		code, err := abigen.Bind(
 			info.contractNames,
 			info.abis,
@@ -313,4 +146,63 @@ func main() {
 		modules["node_interfacegen"].exportABIs(blockscout)
 		fmt.Println("successfully exported abi files")
 	}
+}
+
+// Precompile bindings come from contracts-local.
+func skipArtifact(path string) bool {
+	return strings.Contains(path, ".dbg.json") || strings.Contains(path, "precompiles")
+}
+
+// HardHat writes artifacts to .../<dir>/<File>.sol/<Contract>.json.
+func sourceDir(artifact string) string {
+	return filepath.Dir(filepath.Dir(artifact))
+}
+
+func glob(pattern string) []string {
+	matches, err := filepath.Glob(pattern)
+	if err != nil {
+		log.Fatal(err)
+	}
+	return matches
+}
+
+func readJSON(path string, v any) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		log.Fatal("could not read ", path, ": ", err)
+	}
+	if err := json.Unmarshal(data, v); err != nil {
+		log.Fatal("failed to parse ", path, ": ", err)
+	}
+}
+
+func readHardHatArtifact(path string) HardHatArtifact {
+	var artifact HardHatArtifact
+	readJSON(path, &artifact)
+	return artifact
+}
+
+// A Foundry artifact has no contract name, so the name comes from the file name.
+func readFoundryArtifact(path string) HardHatArtifact {
+	var artifact FoundryArtifact
+	readJSON(path, &artifact)
+	return HardHatArtifact{
+		ContractName: strings.TrimSuffix(filepath.Base(path), ".json"),
+		Abi:          artifact.Abi,
+		Bytecode:     artifact.Bytecode.Object,
+	}
+}
+
+func addFoundryArtifacts(module *moduleInfo, pattern string) {
+	for _, path := range glob(pattern) {
+		module.addArtifact(readFoundryArtifact(path))
+	}
+}
+
+func artifactModule(path string) string {
+	module := strings.ReplaceAll(filepath.Base(sourceDir(path)), "-", "_")
+	if strings.Contains(path, "contracts-legacy") {
+		module += "_legacy_"
+	}
+	return module + "gen"
 }
