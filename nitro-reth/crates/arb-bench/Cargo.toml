@@ -16,6 +16,7 @@ path = "src/bin/arbreth_bench.rs"
 alloy-eips = { workspace = true }
 alloy-evm = { workspace = true }
 alloy-primitives = { workspace = true, features = ["std", "k256", "serde"] }
+alloy-rlp = { workspace = true }
 arb-evm = { workspace = true }
 arb-executor-tests = { workspace = true }
 arb-primitives = { workspace = true }
