@@ -18,12 +18,12 @@ type pin struct {
 	get   func(*NodeConfig) any
 }
 
-func sequencerPins(spec Spec) []pin {
+func sequencerPins(spec Spec, ns nodeSpec) []pin {
 	pins := []pin{{
 		field: "Exec.Sequencer.Enable", role: "env.L2, which always sequences",
 		fix: "Use a follower for a node that doesn't sequence.",
 		get: func(c *NodeConfig) any { return c.Exec.Sequencer.Enable },
-	}, stakerPin(false)}
+	}, stakerPin(ns.stakes)}
 	pins = append(pins, validationPins(spec, spec.Validate)...)
 	if spec.AddressFilter {
 		pins = append(pins, pin{
@@ -60,19 +60,19 @@ func followerPins(spec Spec, fp followerParams) []pin {
 		field: "Node.BatchPoster.Enable", role: "a follower",
 		fix: "Only env.L2 posts batches, because a follower signs with the same parent-chain key.",
 		get: func(c *NodeConfig) any { return c.Node.BatchPoster.Enable },
-	}, stakerPin(fp.stakes)}
+	}, stakerPin(fp.spec.stakes)}
 	return append(pins, validationPins(spec, fp.spec.validates)...)
 }
 
 func stakerPin(stakes bool) pin {
 	p := pin{
-		field: "Node.Staker.Enable", role: "a node that doesn't stake",
-		fix: "Register the test with WithStakingValidation() for a staking follower.",
+		field: "Node.Staker.Enable", role: "a node without Stakes()",
+		fix: "Give the node Stakes() to run a staker.",
 		get: func(c *NodeConfig) any { return c.Node.Staker.Enable },
 	}
 	if stakes {
-		p.role = "WithStakingValidation()"
-		p.fix = "Register the test without WithStakingValidation() for a follower that doesn't stake."
+		p.role = "Stakes()"
+		p.fix = "Remove Stakes() from the node for one that doesn't stake."
 	}
 	return p
 }
