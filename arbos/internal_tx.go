@@ -59,6 +59,29 @@ func InternalTxStartBlock(
 // but it doesn't need to be exact
 const FloorGasAdditionalTokens uint64 = 172
 
+const (
+	// EIP-7976 counts every calldata byte as 4 tokens, including zero bytes.
+	glamsterdamFloorTokensPerByte uint64 = 4
+
+	// The batch posting call's calldata holds the batch data plus 228 bytes of function selector
+	// and arguments. The raw batch holds the data plus a 40 byte header, so calldata has 188 more bytes.
+	glamsterdamFloorGasAdditionalTokens uint64 = 188 * glamsterdamFloorTokensPerByte
+
+	// EIP-2780 base cost of a call with no value, 12000 plus 3000 to access the recipient.
+	glamsterdamFloorBaseGas uint64 = 15000
+)
+
+func batchCalldataFloorGas(glamsterdam bool, gasFloorPerToken uint64, calldataLength uint64, calldataNonZeros uint64) uint64 {
+	if !glamsterdam {
+		return gasFloorPerToken*(calldataLength+calldataNonZeros*3+FloorGasAdditionalTokens) + params.TxGas
+	}
+	tokens := arbmath.SaturatingUAdd(
+		arbmath.SaturatingUMul(calldataLength, glamsterdamFloorTokensPerByte),
+		glamsterdamFloorGasAdditionalTokens,
+	)
+	return arbmath.SaturatingUAdd(arbmath.SaturatingUMul(gasFloorPerToken, tokens), glamsterdamFloorBaseGas)
+}
+
 func ApplyInternalTxUpdate(tx *types.ArbitrumInternalTx, state *arbosState.ArbosState, evm *vm.EVM) error {
 	if len(tx.Data) < 4 {
 		return fmt.Errorf("internal tx data is too short (only %v bytes, at least 4 required)", len(tx.Data))
@@ -155,7 +178,12 @@ func ApplyInternalTxUpdate(tx *types.ArbitrumInternalTx, state *arbosState.Arbos
 		batchExtraGas := util.SafeMapGet[uint64](inputs, "batchExtraGas")
 		l1BaseFeeWei := util.SafeMapGet[*big.Int](inputs, "l1BaseFeeWei")
 
-		gasSpent := arbostypes.LegacyCostForStats(&arbostypes.BatchDataStats{
+		glamsterdam := state.ArbOSVersion() >= params.ArbosVersion_Amsterdam
+		costForStats := arbostypes.LegacyCostForStats
+		if glamsterdam {
+			costForStats = arbostypes.GlamsterdamCostForStats
+		}
+		gasSpent := costForStats(&arbostypes.BatchDataStats{
 			Length:   batchCalldataLength,
 			NonZeros: batchCalldataNonZeros,
 		})
@@ -175,7 +203,7 @@ func ApplyInternalTxUpdate(tx *types.ArbitrumInternalTx, state *arbosState.Arbos
 			if err != nil {
 				log.Warn("failed reading gasFloorPerToken", "err", err)
 			}
-			floorGasSpent := gasFloorPerToken*(batchCalldataLength+batchCalldataNonZeros*3+FloorGasAdditionalTokens) + params.TxGas
+			floorGasSpent := batchCalldataFloorGas(glamsterdam, gasFloorPerToken, batchCalldataLength, batchCalldataNonZeros)
 			if floorGasSpent > gasSpent {
 				gasSpent = floorGasSpent
 			}
