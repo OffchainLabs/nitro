@@ -1098,3 +1098,45 @@ fn replay_wasm_executes_the_block() {
         );
     });
 }
+
+#[test]
+#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
+fn replay_wasm_reports_the_block_through_the_global_state() {
+    with_classic_guest(|stdout, env| {
+        let writes = &env.wavmio.bytes32_writes;
+        assert_eq!(
+            writes.len(),
+            2,
+            "replay reports exactly the block hash and the send root: {writes:?}"
+        );
+
+        let last_block_hash = writes
+            .iter()
+            .find(|(idx, _)| *idx == 0)
+            .map(|(_, word)| B256::from(*word))
+            .expect("the guest must write the last block hash to register 0");
+        let send_root = writes
+            .iter()
+            .find(|(idx, _)| *idx == 1)
+            .map(|(_, word)| B256::from(*word))
+            .expect("the guest must write the send root to register 1");
+
+        assert_ne!(
+            last_block_hash,
+            env.oracle.last_block_hash(),
+            "the reported block must not be the parent the host served"
+        );
+
+        assert!(
+            stdout.contains(&format!(
+                "arb-replay global state: ok (block hash {last_block_hash}, send root {send_root})"
+            )),
+            "the written words disagree with what the guest reported: {stdout:?}"
+        );
+
+        assert!(
+            !env.wavmio.u64_writes.is_empty(),
+            "reading the message must have moved the inbox position"
+        );
+    });
+}
